@@ -171,6 +171,44 @@ def test_rotate_secret_secondary_to_primary_and_retire(
             fn(Fernet(k2.encode()).encrypt(b"\xff\xfe").decode())
 
 
+@pytest.mark.unit
+def test_two_phase_key_rotation_rolling_window_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    k1, k2 = _fk(), _fk()
+    # Pre-warmup writer/reader only knows K1; cannot decrypt K2 ciphertexts yet.
+    _set_keys(monkeypatch, "legacy-sec", k2)
+    premature_k2_token = encrypt_secret("premature-k2")
+    _set_keys(monkeypatch, "legacy-sec", k1)
+    with pytest.raises(SecretUnavailable):
+        decrypt_secret(premature_k2_token)
+
+    # Phase 1 (warmup: K1,K2) and Phase 2 (switch primary: K2,K1) coexist safely.
+    _set_keys(monkeypatch, "legacy-sec", f"{k1},{k2}")
+    phase1_token = encrypt_secret("from-phase1-k1")
+    assert Fernet(k1.encode()).decrypt(phase1_token.encode()) == b"from-phase1-k1"
+
+    _set_keys(monkeypatch, "legacy-sec", f"{k2},{k1}")
+    phase2_token = encrypt_secret("from-phase2-k2")
+    assert Fernet(k2.encode()).decrypt(phase2_token.encode()) == b"from-phase2-k2"
+    assert decrypt_secret(phase1_token) == "from-phase1-k1"
+
+    _set_keys(monkeypatch, "legacy-sec", f"{k1},{k2}")
+    assert decrypt_secret(phase2_token) == "from-phase2-k2"
+
+    # Phase 3 (re-encrypt under K2,K1) then Phase 4 (retire K1 -> K2 only).
+    _set_keys(monkeypatch, "legacy-sec", f"{k2},{k1}")
+    assert rotate_if_needed(phase2_token) is None
+    rotated_phase1 = rotate_if_needed(phase1_token)
+    assert rotated_phase1 is not None
+
+    _set_keys(monkeypatch, "legacy-sec", k2)
+    assert decrypt_secret(rotated_phase1) == "from-phase1-k1"
+    assert decrypt_secret(phase2_token) == "from-phase2-k2"
+    with pytest.raises(SecretUnavailable):
+        decrypt_secret(phase1_token)
+
+
 _BAD_KEYS = (
     *("", "   ", ", ", f"{_K1},", f",{_K1}", f"{_K1}, ,{_K2}"),
     *("changethis", f"{_K1},changethis", "bad"),
