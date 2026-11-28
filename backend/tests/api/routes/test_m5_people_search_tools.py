@@ -732,40 +732,48 @@ def test_search_uses_first_publication_without_historical_snapshots(
     )
 
 
-def test_published_claim_details_bounds_sql_parameters() -> None:
-    org_id = uuid4()
-    schema_id = uuid4()
+def _run_published_claim_details_spy(
+    employee_count: int, claims_per_employee: int
+) -> list[tuple[int, str]]:
+    org_id = UUID(int=1)
+    schema_id = UUID(int=2)
     now = utc_now()
     p = Principal.system_worker(org_id)
-    employees = [cast(Employee, SimpleNamespace(id=uuid4())) for _ in range(3300)]
+    employees = [
+        cast(Employee, SimpleNamespace(id=UUID(int=100 + e_idx)))
+        for e_idx in range(employee_count)
+    ]
     candidates: list[tuple[Employee, SnapshotClaim, str]] = []
     first_rows: list[tuple[UUID, UUID, UUID]] = []
     version_rows: list[ProfileVersion] = []
-    for emp in employees:
-        for i in range(20):
-            cid = uuid4()
-            vid = uuid4()
-            claim = SnapshotClaim.model_construct(
-                id=cid,
-                assessment_status=AssessmentStatus.CONFIRMED,
-                evidence=[],
+    for e_idx, emp in enumerate(employees):
+        vid = UUID(int=10_000 + e_idx)
+        version_rows.append(
+            cast(
+                ProfileVersion,
+                SimpleNamespace(
+                    id=vid,
+                    org_id=org_id,
+                    subject_employee_id=emp.id,
+                    revision=1,
+                    schema_version_id=schema_id,
+                    published_at=now,
+                    published_by={"actor_type": "system_worker"},
+                ),
+            )
+        )
+        for i in range(claims_per_employee):
+            cid = UUID(int=100_000 + e_idx * claims_per_employee + i)
+            claim = cast(
+                SnapshotClaim,
+                SimpleNamespace(
+                    id=cid,
+                    assessment_status=AssessmentStatus.CONFIRMED,
+                    evidence=(),
+                ),
             )
             candidates.append((emp, claim, f"cap_{i}"))
             first_rows.append((emp.id, cid, vid))
-            version_rows.append(
-                cast(
-                    ProfileVersion,
-                    SimpleNamespace(
-                        id=vid,
-                        org_id=org_id,
-                        subject_employee_id=emp.id,
-                        revision=i + 1,
-                        schema_version_id=schema_id,
-                        published_at=now,
-                        published_by={"actor_type": "system_worker"},
-                    ),
-                )
-            )
 
     class _Result:
         def __init__(self, rows: list[Any]) -> None:
@@ -812,7 +820,7 @@ def test_published_claim_details_bounds_sql_parameters() -> None:
 
     spy = _SpySession()
     details = list(_published_claim_details(cast(Session, spy), p, candidates))
-    assert len(details) == 66000
+    assert len(details) == employee_count * claims_per_employee
     assert spy.queries
     # Previously 135,305 and 66,001 bind params (> PostgreSQL's 65,535 limit).
     assert max(count for count, _ in spy.queries) <= 20
@@ -824,3 +832,17 @@ def test_published_claim_details_bounds_sql_parameters() -> None:
     )
     assert "unnest(" in first_sql
     assert "= ANY (" in version_sql
+    return spy.queries
+
+
+def test_published_claim_details_bounds_sql_parameters() -> None:
+    small_queries = _run_published_claim_details_spy(5, 10)
+    medium_queries = _run_published_claim_details_spy(50, 10)
+    assert [count for count, _ in small_queries] == [
+        count for count, _ in medium_queries
+    ]
+
+
+@pytest.mark.slow
+def test_published_claim_details_bounds_sql_parameters_at_66k_scale() -> None:
+    _run_published_claim_details_spy(3300, 20)

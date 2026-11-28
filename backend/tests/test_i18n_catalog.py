@@ -3,7 +3,9 @@
 import ast
 import re
 import string
+from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -81,16 +83,35 @@ def _check_expr(
         _check_expr(child, rel_path, context, catalog, errors, seen)
 
 
-def scan_i18n_catalog(root: Path, catalog: dict[str, str] | None = None) -> list[str]:
-    active_catalog = EN_CATALOG if catalog is None else catalog
-    errors: list[str] = []
-    seen: set[tuple[str, int, str, str]] = set()
-
+def _read_python_asts(root: Path) -> tuple[tuple[str, ast.Module], ...]:
+    parsed: list[tuple[str, ast.Module]] = []
     for file_path in sorted(root.rglob("*.py")):
         rel = file_path.relative_to(root).as_posix()
         if rel.startswith("i18n/") or rel.startswith("alembic/"):
             continue
         tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+        parsed.append((rel, tree))
+    return tuple(parsed)
+
+
+@lru_cache(maxsize=1)
+def _cached_app_asts() -> tuple[tuple[str, ast.Module], ...]:
+    return _read_python_asts(APP_DIR)
+
+
+def _iter_python_asts(root: Path) -> tuple[tuple[str, ast.Module], ...]:
+    # Share parsed APP_DIR ASTs across i18n tests while keeping tmp_path uncached.
+    if root == APP_DIR:
+        return _cached_app_asts()
+    return _read_python_asts(root)
+
+
+def scan_i18n_catalog(root: Path, catalog: dict[str, str] | None = None) -> list[str]:
+    active_catalog = EN_CATALOG if catalog is None else catalog
+    errors: list[str] = []
+    seen: set[tuple[str, int, str, str]] = set()
+
+    for rel, tree in _iter_python_asts(root):
         for node in ast.walk(tree):
             if isinstance(node, ast.Raise) and node.exc is not None:
                 _check_expr(node.exc, rel, "raise", active_catalog, errors, seen)
@@ -124,22 +145,6 @@ def scan_i18n_catalog(root: Path, catalog: dict[str, str] | None = None) -> list
     return errors
 
 
-def _docstring_node_ids(tree: ast.AST) -> set[int]:
-    ids: set[int] = set()
-    for node in ast.walk(tree):
-        if isinstance(
-            node,
-            (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef),
-        ) and (
-            node.body
-            and isinstance(node.body[0], ast.Expr)
-            and isinstance(node.body[0].value, ast.Constant)
-            and isinstance(node.body[0].value.value, str)
-        ):
-            ids.add(id(node.body[0].value))
-    return ids
-
-
 def _eval_static_str(node: ast.AST) -> str | None:
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
@@ -152,31 +157,61 @@ def _eval_static_str(node: ast.AST) -> str | None:
 
 
 def _collect_referenced_strings(tree: ast.AST) -> set[str]:
-    docstrings = _docstring_node_ids(tree)
     referenced: set[str] = set()
+    ast_cls = ast.AST
+    constant_cls = ast.Constant
+    joined_cls = ast.JoinedStr
+    formatted_cls = ast.FormattedValue
+    binop_cls = ast.BinOp
+    add_cls = ast.Add
+    expr_cls = ast.Expr
+    doc_types = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+    stack: list[ast.AST] = [tree]
+    pop = stack.pop
+    append = stack.append
 
-    def visit(node: ast.AST) -> None:
-        if id(node) in docstrings:
-            return
-        if isinstance(node, ast.JoinedStr):
+    while stack:
+        node = pop()
+        node_type = type(node)
+        if node_type is constant_cls:
+            assert isinstance(node, ast.Constant)
+            if type(node.value) is str:
+                referenced.add(node.value)
+            continue
+        if node_type is joined_cls:
+            assert isinstance(node, ast.JoinedStr)
             for part in node.values:
-                if isinstance(part, ast.FormattedValue):
-                    visit(part.value)
+                if type(part) is formatted_cls:
+                    assert isinstance(part, ast.FormattedValue)
+                    append(part.value)
                     if part.format_spec is not None:
-                        visit(part.format_spec)
-            return
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            combined = _eval_static_str(node)
-            if combined is not None:
-                referenced.add(combined)
-                return
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            referenced.add(node.value)
-            return
-        for child in ast.iter_child_nodes(node):
-            visit(child)
-
-    visit(tree)
+                        append(part.format_spec)
+            continue
+        if node_type is binop_cls:
+            assert isinstance(node, ast.BinOp)
+            if type(node.op) is add_cls:
+                combined = _eval_static_str(node)
+                if combined is not None:
+                    referenced.add(combined)
+                    continue
+        skip_doc: ast.AST | None = None
+        if isinstance(node, doc_types) and node.body:
+            first = node.body[0]
+            if (
+                type(first) is expr_cls
+                and type(first.value) is constant_cls
+                and type(first.value.value) is str
+            ):
+                skip_doc = first
+        for field in node._fields:
+            val: Any = getattr(node, field, None)
+            if isinstance(val, ast_cls):
+                if val is not skip_doc:
+                    append(val)
+            elif type(val) is list:
+                for item in val:
+                    if isinstance(item, ast_cls) and item is not skip_doc:
+                        append(item)
     return referenced
 
 
@@ -185,11 +220,7 @@ def find_orphan_catalog_keys(
 ) -> list[str]:
     active_catalog = EN_CATALOG if catalog is None else catalog
     referenced: set[str] = set()
-    for file_path in sorted(root.rglob("*.py")):
-        rel = file_path.relative_to(root).as_posix()
-        if rel.startswith("i18n/") or rel.startswith("alembic/"):
-            continue
-        tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+    for _, tree in _iter_python_asts(root):
         referenced.update(_collect_referenced_strings(tree))
     return sorted(key for key in active_catalog if key not in referenced)
 
