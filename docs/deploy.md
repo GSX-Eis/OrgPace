@@ -322,10 +322,10 @@ Jira、API key、IM 凭据与会话密文在未设置 `ENCRYPTION_KEYS` 时默�
 
 - **已启用 `ENCRYPTION_KEYS` 的日常零停机轮换（`K1 → K2`，两阶段切换）**：
   1. **阶段 1（双读预热）**：所有读写进程（`backend`、`worker`、`im`）先滚动更新为 `ENCRYPTION_KEYS="<旧主密钥 K1>,<新密钥 K2>"` 并重启确认全员生效（仍用 `K1` 加密，全员均已可解密 `K2`）。
-  2. **阶段 2（切换主写密钥）**：更新为 `ENCRYPTION_KEYS="<新密钥 K2>,<旧主密钥 K1>"` 并滚动重启（此时新写入使用 `K2`，任何尚未重启完成的旧进程已在阶段 1 具备 `K2` 解密能力，真正无读写中断）。
-  3. **阶段 3（预检与分批重加密）**：在 `backend` 容器执行 `python -m app.core.reencrypt_secrets --dry-run`（校验历史密文可解密并核对 `pending_values`）→ `python -m app.core.reencrypt_secrets`（每批独立提交，确认退出码为 `0` 且 `failed=0`、`unresolved=0`）→ 复跑 `--dry-run` 确认 `pending_values=0`。
-  4. **阶段 4（退役旧密钥）**：仅在阶段 3 确认零未完成、零失败后，再更新为 `ENCRYPTION_KEYS="<新密钥 K2>"`（或移除 `K1` / 更换 `SECRET_KEY`）并滚动重启（注意：已外发的 Bot 项目草稿链接若在旧密钥退役后点击将失效）。
-- **首次从历史 `SECRET_KEY` 启用 `ENCRYPTION_KEYS`**：因旧配置仅含派生自 `SECRET_KEY` 的单一密钥，未提前预热新密钥的旧进程无法解密新主密钥密文；首次启用需在短维护窗口暂停 `worker`/`im` 或同步切换全部读写进程（保留原 `SECRET_KEY` 直到完成 `reencrypt_secrets` 预检、分批重加密并复核 `pending_values=0`；此后所有 `K1 → K2` 轮换均支持上述零停机两阶段流程）。
+  2. **阶段 2（切换主写密钥并确认旧写入方清零）**：将所有读写进程（`backend`、`worker`、`im`）更新为 `ENCRYPTION_KEYS="<新密钥 K2>,<旧主密钥 K1>"` 并滚动重启（滚动窗口内尚未重启的旧进程已在阶段 1 具备 `K2` 解密能力，无读写中断）；**必须确认全部读写进程均已生效且不再存在仍以 `K1` 为主写密钥的旧配置进程后，方可进入阶段 3**。
+  3. **阶段 3（预检与分批重加密）**：在 `backend` 容器执行 `python -m app.core.reencrypt_secrets --dry-run`（校验历史密文可解密并核对 `pending_values`）→ `python -m app.core.reencrypt_secrets`（每批独立提交，确认退出码为 `0` 且 `failed=0`、`unresolved=0`）→ 复跑 `--dry-run` 确认退出码为 `0` 且 `pending_values=0`、`failed=0`、`unresolved=0`。
+  4. **阶段 4（退役旧密钥 `K1`）**：仅在阶段 2 确认无 `K1` 写入方且阶段 3 复检确认 `pending_values=0`、`failed=0`、`unresolved=0` 后，再更新为 `ENCRYPTION_KEYS="<新密钥 K2>"`（移除 `K1`）并滚动重启（注意：已外发的 Bot 项目草稿链接若在旧密钥退役后点击将失效；日常轮换 `K1 → K2` 仅通过移除 `K1` 完成退役，不能以更换 `SECRET_KEY` 替代移除 `K1`）。
+- **首次从历史 `SECRET_KEY` 启用 `ENCRYPTION_KEYS`**：因旧配置仅含派生自 `SECRET_KEY` 的单一密钥，未提前预热新密钥的旧进程无法解密新主密钥密文；首次启用需在短维护窗口暂停 `worker`/`im` 或同步切换全部读写进程，并确认所有读写进程均已切至 `ENCRYPTION_KEYS`、无旧 `SECRET_KEY` 单密钥写入方残留（保留原 `SECRET_KEY` 直到完成 `reencrypt_secrets` 预检、分批重加密并复跑 `--dry-run` 确认退出码 `0` 且 `pending_values=0`、`failed=0`、`unresolved=0`；如后续需要退役或更换历史 `SECRET_KEY`，仅在前述全部条件确认完成后再单独变更；此后所有 `K1 → K2` 轮换均支持上述零停机两阶段流程）。
 
 开发演示包含模拟 Jira，正式部署不需要它；离线镜像准备和生产配置仍遵循上文部署流程。
 
