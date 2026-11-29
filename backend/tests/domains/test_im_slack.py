@@ -600,7 +600,6 @@ def test_slack_email_binding(
 def test_slack_attachments_and_redirects(
     demo: tuple,
     db: Session,
-    pi_service: Any,
     slack_server: dict,
     monkeypatch: Any,
     caplog: Any,
@@ -610,8 +609,15 @@ def test_slack_attachments_and_redirects(
     p, st = _setup_slack(db, demo, bind_user=True)
     enable_model(db, p.org_id)
     calls: list[dict[str, Any]] = []
-    monkeypatch.setattr(core, "model_config", lambda _: pi_service.config)
-    monkeypatch.setattr(core.pi_client, "run", lambda **kw: calls.append(kw) or "收到")
+
+    def run_turn(*_a: object, **kw: Any) -> Any:
+        calls.append(kw)
+        return core.pi_client.TurnResult(
+            text="收到", stop_reason="stop", model_calls=1, tool_calls=0
+        )
+
+    monkeypatch.setattr(core.pi_client, "run_turn", run_turn)
+    monkeypatch.setattr(core, "supports_images", lambda _: True)
     s, is_img = slack_server, case in ("png_dm", "same_host_redir", "cdn_redir")
     raw = PNG_BYTES if is_img else b"hello slack attachment"
     fname = "shot.png" if is_img else "notes.txt"
