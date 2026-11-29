@@ -99,6 +99,14 @@ def slack_server(monkeypatch: pytest.MonkeyPatch) -> Generator[dict[str, Any]]:
         "acks": [],
         "responses": {},
         "channels": {},
+        "users": {},
+        "user_email": None,
+        "files": {},
+        "file_requests": [],
+        "file_status": 200,
+        "file_headers": {},
+        "file_body": b"",
+        "file_stream": None,
         "app_id": "A_SYNTH",
         "ws_app_id": "A_SYNTH",
         "hello": None,
@@ -145,12 +153,35 @@ def slack_server(monkeypatch: pytest.MonkeyPatch) -> Generator[dict[str, Any]]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             p = urlparse(self.path)
+            if self.headers.get("x-slack-host"):
+                self._reply_file()
+                return
             self._reply(p.path, {k: v[0] for k, v in parse_qs(p.query).items()})
 
         def do_POST(self) -> None:
             n = int(self.headers.get("Content-Length") or "0")
             raw = self.rfile.read(n) or b"{}"
             self._reply(urlparse(self.path).path, json.loads(raw))
+
+        def _reply_file(self) -> None:
+            host = self.headers.get("x-slack-host", "")
+            hdrs = {k.lower(): v for k, v in self.headers.items()}
+            st["file_requests"].append((host, self.path, hdrs))
+            spec = st["files"].get((host, self.path)) or st["files"].get(self.path)
+            code, r_hdrs, raw = spec or (
+                st["file_status"],
+                st["file_headers"],
+                st["file_body"],
+            )
+            self.send_response(code)
+            for k, v in r_hdrs.items():
+                self.send_header(k, v)
+            self.end_headers()
+            try:
+                if raw:
+                    self.wfile.write(raw)
+            except BrokenPipeError, ConnectionResetError:
+                pass
 
         def _reply(self, path: str, body: dict[str, Any]) -> None:
             m, ch = path.rsplit("/", 1)[-1], str(body.get("channel", ""))
@@ -159,6 +190,11 @@ def slack_server(monkeypatch: pytest.MonkeyPatch) -> Generator[dict[str, Any]]:
             st["ts_seq"] += m == "chat.postMessage"
             bot = {"id": body.get("bot", "B_SYNTH"), "app_id": st["app_id"]}
             im = {"id": ch, "is_im": st["channels"].get(ch, True)}
+            uid = str(body.get("user", ""))
+            prof = {"email": st["user_email"]} if st["user_email"] is not None else {}
+            user_obj = st["users"].get(
+                uid, {"id": uid, "deleted": False, "is_bot": False, "profile": prof}
+            )
             ts = f"1700000000.{st['ts_seq']:06d}"
             ok = {
                 "auth.test": {
@@ -169,6 +205,7 @@ def slack_server(monkeypatch: pytest.MonkeyPatch) -> Generator[dict[str, Any]]:
                 "bots.info": {"bot": bot},
                 "apps.connections.open": {"url": st["wss_url"]},
                 "conversations.info": {"channel": im},
+                "users.info": {"user": user_obj},
                 "chat.postMessage": {"ts": ts, "channel": ch},
                 "chat.update": {"ts": body.get("ts"), "channel": ch},
             }[m]
@@ -188,10 +225,51 @@ def slack_server(monkeypatch: pytest.MonkeyPatch) -> Generator[dict[str, Any]]:
     http_t.start()
     orig_init, orig_conn = httpx.AsyncClient.__init__, slack.connect
 
+    class _FileTransport(httpx.AsyncBaseTransport):
+        def __init__(self) -> None:
+            self._inner = httpx.AsyncHTTPTransport()
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            host = (request.url.host or "").lower()
+            if request.url.scheme != "https" or not (
+                host.endswith(".slack.com") or host.endswith(".slack-edge.com")
+            ):
+                raise AssertionError(f"Blocked unexpected download URL: {request.url}")
+            if st["file_stream"] is not None:
+                hdrs = {k.lower(): v for k, v in request.headers.items()}
+                st["file_requests"].append((host, request.url.raw_path.decode(), hdrs))
+                return httpx.Response(
+                    st["file_status"],
+                    headers=st["file_headers"],
+                    stream=st["file_stream"],
+                )
+            hdrs = dict(request.headers)
+            hdrs["x-slack-host"] = host
+            target = request.url.copy_with(
+                scheme="http", host="127.0.0.1", port=http_srv.server_port
+            )
+            proxied = httpx.Request(
+                request.method,
+                target,
+                headers=hdrs,
+                stream=request.stream,
+                extensions=request.extensions,
+            )
+            return await self._inner.handle_async_request(proxied)
+
+        async def aclose(self) -> None:
+            await self._inner.aclose()
+
     def init_client(client: httpx.AsyncClient, **kw: object) -> None:
-        assert str(kw.pop("base_url")) == "https://slack.com/api/"
-        url = f"http://127.0.0.1:{http_srv.server_port}/api/"
-        orig_init(client, base_url=url, **kw)
+        base = kw.pop("base_url", None)
+        if base is not None:
+            assert str(base) == "https://slack.com/api/"
+            url = f"http://127.0.0.1:{http_srv.server_port}/api/"
+            orig_init(client, base_url=url, **kw)
+            return
+        if kw.get("transport") is None:
+            kw["transport"] = _FileTransport()
+        orig_init(client, **kw)
 
     def connect_ws(_url: object, **kw: object) -> Any:
         url = f"ws://127.0.0.1:{ws_srv.socket.getsockname()[1]}"

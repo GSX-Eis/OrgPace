@@ -1,23 +1,42 @@
 import asyncio
+import ipaddress
 import json
 import logging
 import re
 from collections.abc import AsyncIterator
 from contextlib import suppress
-from dataclasses import replace
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, ClassVar
+from urllib.parse import urljoin, urlsplit
 from uuid import UUID
 
 import httpx
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import WebSocketException
 
-from app.domains.im.adapters.base import Event, ImError
+from app.domains.bot.attachments import MIME, AttachmentError, size_limit
+from app.domains.im.adapters.base import Attachment, Event, ImError
 from app.domains.im.schemas import Platform
 from app.i18n import tr
 
 logger = logging.getLogger(__name__)
-_SECRET_RE = re.compile(r"xapp-|xoxb-|apps\.connections\.open")
+_private_http: ContextVar[bool] = ContextVar("slack_private_http", default=False)
+_SECRET_RE = re.compile(
+    r"xapp-|xoxb-|apps\.connections\.open|files\.slack\.com|slack-edge\.com"
+)
+_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_MIME_EXT = {
+    **{mime: ext for ext, mime in MIME.items() if ext != "jpeg"},
+    "image/jpeg": "jpg",
+}
+_IMG_MAGIC = (
+    ("png", lambda d: d.startswith(b"\x89PNG\r\n\x1a\n")),
+    ("jpg", lambda d: d.startswith(b"\xff\xd8\xff")),
+    ("gif", lambda d: d[:6] in (b"GIF87a", b"GIF89a")),
+    ("webp", lambda d: d[:4] == b"RIFF" and d[8:12] == b"WEBP"),
+)
 _AUTH_ERRS = (
     "account_inactive access_denied bot_not_found ekm_access_denied "
     "forbidden_team invalid_auth missing_scope not_allowed_token_type "
@@ -39,12 +58,16 @@ _STATUS_ERR = {
     429: ("rate_limited", True),
 }
 _HANDSHAKE = ("auth.test", "bots.info", "apps.connections.open")
-_NO_FILE = "该入口暂不支持文件，请在网页上传"
+_FILE_ERR = "无法读取文件，请稍后重试"
+_FILE_PERM_ERR = "无法读取文件，请让管理员在 Slack 应用中开通文件权限"
+_SIZE_ERR = "文件超出限制：图片不超过 5 MB，文件不超过 10 MB"
 
 
 class _PrivateRequest(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
-        return _SECRET_RE.search(record.getMessage()) is None
+        return (
+            not _private_http.get() and _SECRET_RE.search(record.getMessage()) is None
+        )
 
 
 for _n in ("httpx", "httpcore.http11", "httpcore.http2", "httpcore.connection"):
@@ -75,6 +98,69 @@ def _str(val: object) -> str | None:
     return val if isinstance(val, str) and val else None
 
 
+def _file_url(file_info: dict[str, Any]) -> str | None:
+    return _str(file_info.get("url_private_download")) or _str(
+        file_info.get("url_private")
+    )
+
+
+@dataclass(frozen=True)
+class _PendingFile:
+    event: Event
+    file_info: dict[str, Any]
+
+
+def _valid_slack_host(host: str, *, allow_cdn: bool) -> bool:
+    if not host or len(host) > 253:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return False
+    except ValueError:
+        pass
+    labels = host.split(".")
+    if any(not _LABEL_RE.fullmatch(label) for label in labels):
+        return False
+    suffixes = (".slack.com", ".slack-edge.com") if allow_cdn else (".slack.com",)
+    return len(labels) >= 3 and any(host.endswith(sfx) for sfx in suffixes)
+
+
+def _validate_slack_url(raw_url: str, *, allow_cdn: bool) -> str:
+    if (
+        not raw_url
+        or any(ch.isspace() or ord(ch) < 32 for ch in raw_url)
+        or "\\" in raw_url
+    ):
+        raise AttachmentError(_FILE_ERR)
+    try:
+        parsed = urlsplit(raw_url)
+        port = parsed.port
+    except ValueError:
+        raise AttachmentError(_FILE_ERR) from None
+    if (
+        parsed.scheme.lower() != "https"
+        or parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
+        or (port is not None and port != 443)
+    ):
+        raise AttachmentError(_FILE_ERR)
+    host = (parsed.hostname or "").lower()
+    if not _valid_slack_host(host, allow_cdn=allow_cdn):
+        raise AttachmentError(_FILE_ERR)
+    return host
+
+
+def _file_name(file_info: dict[str, Any]) -> str:
+    name = _str(file_info.get("name")) or _str(file_info.get("title")) or ""
+    if Path(name).suffix:
+        return Path(name).name
+    ftype = (_str(file_info.get("filetype")) or "").lower().lstrip(".")
+    mtype = (_str(file_info.get("mimetype")) or "").lower().split(";", 1)[0].strip()
+    ext = ftype if ftype in MIME else _MIME_EXT.get(mtype, "")
+    return f"{Path(name).name or 'file'}.{ext}" if ext else Path(name).name
+
+
 class Slack:
     platform: ClassVar[Platform] = "slack"
     bot_user_id: str | None = None
@@ -88,9 +174,12 @@ class Slack:
         self.client = httpx.AsyncClient(
             base_url=url, timeout=10, follow_redirects=False
         )
+        self.file_client = httpx.AsyncClient(timeout=10, follow_redirects=False)
         self.socket: ClientConnection | None = None
         self.reader: asyncio.Task[None] | None = None
-        self.events: asyncio.Queue[Event | ImError] = asyncio.Queue(maxsize=128)
+        self.events: asyncio.Queue[Event | _PendingFile | ImError] = asyncio.Queue(
+            maxsize=128
+        )
         self._space = asyncio.Event()
         self._put_timeout = 1.0
         self._err: ImError | None = None
@@ -106,6 +195,7 @@ class Slack:
             await self.socket.close()
             self.socket = None
         await self.client.aclose()
+        await self.file_client.aclose()
 
     async def _api(
         self, path: str, *, method: str = "POST", app: bool = False, **kw: Any
@@ -195,6 +285,112 @@ class Slack:
         self.bot_user_id, self.app_id = uid, bot_app
         return f"{tid}:{bid}"
 
+    async def enterprise_email(self, external_user_id: str) -> str | None:
+        if not external_user_id:
+            return None
+        private = _private_http.set(True)
+        try:
+            data = await self._api(
+                "users.info", method="GET", params={"user": external_user_id}
+            )
+            user = data.get("user")
+            if (
+                not isinstance(user, dict)
+                or user.get("deleted") is True
+                or user.get("is_bot") is True
+            ):
+                return None
+            profile = user.get("profile")
+            email = profile.get("email") if isinstance(profile, dict) else None
+            return (
+                email
+                if isinstance(email, str) and "@" in email and email.strip()
+                else None
+            )
+        except ImError, KeyError, TypeError, AttributeError:
+            return None
+        finally:
+            _private_http.reset(private)
+
+    async def _download_attachment(self, file_info: dict[str, Any]) -> Attachment:
+        url = _file_url(file_info)
+        if not url:
+            raise AttachmentError(_FILE_ERR)
+        current_host = _validate_slack_url(url, allow_cdn=False)
+        filename = _file_name(file_info)
+        limit = size_limit(filename)
+        meta_size = file_info.get("size")
+        if (
+            isinstance(meta_size, int)
+            and not isinstance(meta_size, bool)
+            and meta_size > limit
+        ):
+            raise AttachmentError(_SIZE_ERR)
+        token = self.credentials.get("bot_token", "")
+        if not token:
+            raise AttachmentError(_FILE_PERM_ERR)
+        current_url, send_auth = url, True
+        data = bytearray()
+        private = _private_http.set(True)
+        try:
+            for hop in range(4):
+                hdrs = {"Authorization": f"Bearer {token}"} if send_auth else {}
+                async with self.file_client.stream(
+                    "GET", current_url, headers=hdrs
+                ) as response:
+                    if response.status_code in (301, 302, 303, 307, 308):
+                        loc = response.headers.get("location")
+                        if hop >= 3 or not loc:
+                            raise AttachmentError(_FILE_ERR)
+                        next_url = urljoin(current_url, loc)
+                        next_host = _validate_slack_url(next_url, allow_cdn=True)
+                        # Strip Bot Token before following cross-host CDN redirects.
+                        send_auth = send_auth and (next_host == current_host)
+                        current_url, current_host = next_url, next_host
+                        continue
+                    if response.status_code in (401, 403):
+                        raise AttachmentError(_FILE_PERM_ERR)
+                    if response.status_code != 200:
+                        raise AttachmentError(_FILE_ERR)
+                    ctype = (
+                        response.headers.get("content-type", "")
+                        .split(";", 1)[0]
+                        .strip()
+                        .lower()
+                    )
+                    if ctype in ("text/html", "application/xhtml+xml"):
+                        raise AttachmentError(_FILE_PERM_ERR)
+                    content_length = response.headers.get("content-length")
+                    if content_length is not None and int(content_length) > limit:
+                        raise AttachmentError(_SIZE_ERR)
+                    async for chunk in response.aiter_bytes(64 * 1024):
+                        if len(data) + len(chunk) > limit:
+                            raise AttachmentError(_SIZE_ERR)
+                        data.extend(chunk)
+                    break
+        except httpx.HTTPError, ValueError:
+            raise AttachmentError(_FILE_ERR) from None
+        finally:
+            _private_http.reset(private)
+        ext = Path(filename).suffix.lower().lstrip(".")
+        if MIME[ext].startswith("image/"):
+            detected = next((fmt for fmt, check in _IMG_MAGIC if check(data)), None)
+            if detected is None:
+                raise AttachmentError("不支持的附件类型")
+            if ext != detected and not (ext == "jpeg" and detected == "jpg"):
+                filename = f"{Path(filename).stem}.{detected}"
+            return Attachment("image", filename, bytes(data))
+        return Attachment("file", filename, bytes(data))
+
+    async def _resolve_file(self, pending: _PendingFile) -> Event:
+        try:
+            att = await self._download_attachment(pending.file_info)
+            return replace(pending.event, attachment=att)
+        except AttachmentError as err:
+            return replace(pending.event, attachment_error=str(err.detail))
+        except ImError:
+            return replace(pending.event, attachment_error=_FILE_ERR)
+
     def _valid_id(self, kind: str, pl: dict[str, Any]) -> bool:
         if not self.app_id or not self.team_id or pl.get("api_app_id") != self.app_id:
             return False
@@ -209,7 +405,9 @@ class Slack:
             )
         return True
 
-    def _parse(self, frame: dict[str, Any], env_id: str | None) -> Event | None:
+    def _parse(
+        self, frame: dict[str, Any], env_id: str | None
+    ) -> Event | _PendingFile | None:
         kind, pl = frame.get("type"), frame.get("payload")
         if kind == "interactive" and isinstance(pl, str):
             pl = json.loads(pl)
@@ -226,18 +424,45 @@ class Slack:
             ch, sub = _str(ev.get("channel")), ev.get("subtype")
             if ev.get("bot_id") or (self.bot_user_id and uid == self.bot_user_id):
                 return None
-            files = bool(ev.get("files")) or sub == "file_share"
+            raw_files = ev.get("files")
+            raw_txt = ev.get("text")
+            has_file = sub == "file_share" or (
+                isinstance(raw_files, list)
+                and (len(raw_files) > 0 or not _str(raw_txt))
+            )
             if sub and sub != "file_share":
                 return None
             rid = pl.get("event_id") or ev.get("client_msg_id") or ev.get("ts")
-            eid, txt = _str(rid) or env_id, None if files else ev.get("text")
-            if not uid or not ch or not eid or (not files and not isinstance(txt, str)):
+            eid = _str(rid) or env_id
+            txt = _str(raw_txt) if has_file else raw_txt
+            if (
+                not uid
+                or not ch
+                or not eid
+                or (not has_file and not isinstance(txt, str))
+            ):
                 return None
-            err = _NO_FILE if files else None
             im = ev.get("channel_type") == "im"
-            return Event(
-                self.org_id, "slack", eid, uid, ch, im, txt, attachment_error=err
+            base = Event(self.org_id, "slack", eid, uid, ch, im, txt)
+            if not has_file:
+                return base
+            if not im:
+                return replace(base, attachment_error="请私聊我")
+            file_item = (
+                next(
+                    (
+                        f
+                        for f in raw_files
+                        if isinstance(f, dict) and _file_url(f) is not None
+                    ),
+                    None,
+                )
+                if isinstance(raw_files, list)
+                else None
             )
+            if file_item is None:
+                return replace(base, attachment_error=_FILE_ERR)
+            return _PendingFile(base, file_item)
         if pl.get("type") != "block_actions":
             return None
         user = _str((pl.get("user") or {}).get("id"))
@@ -335,6 +560,8 @@ class Slack:
             if isinstance(item, ImError):
                 self._err = None
                 raise item
+            if isinstance(item, _PendingFile):
+                item = await self._resolve_file(item)
             if item.callback_id is not None:
                 try:
                     p = {"channel": item.external_chat_id}

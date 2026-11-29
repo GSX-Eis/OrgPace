@@ -178,6 +178,7 @@ EN: dict[str, str] = {
     "请发送你的回答": "Please send your answer.",
     "该入口暂不支持文件，请在网页上传": "File uploads are not supported in this channel. Please upload on the web.",
     "无法读取文件，请让管理员在飞书开放平台开通文件权限": "Unable to read file. Please ask an administrator to enable file permissions in Feishu Open Platform.",
+    "无法读取文件，请让管理员在 Slack 应用中开通文件权限": "Unable to read file. Please ask an administrator to enable file permissions in the Slack app.",
     "无法读取文件，请稍后重试": "Unable to read file. Please try again later.",
     "内容较长，请在网页查看完整内容并操作。": "Content is too long. Please view the full details and act on the web.",
     "已处理，请查看后续消息。": "Handled. Please see the follow-up message.",
