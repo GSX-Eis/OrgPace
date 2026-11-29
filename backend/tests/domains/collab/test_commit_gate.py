@@ -70,10 +70,9 @@ class _Env:
         self.db.flush()
         return cast(T, row)
 
-    def emp(
-        self, nm: str, did: UUID, *, adm: bool = False, mgr: bool = False
-    ) -> tuple[UUID, UUID, Principal]:
-        uid, emp_id, ml = u(), u(), f"{u().hex[:8]}@t.local"
+    def emp(self, nm: str, did: UUID, **kw: Any) -> tuple[UUID, UUID, Principal]:
+        adm, mgr = bool(kw.get("adm", False)), bool(kw.get("mgr", False))
+        uid, emp_id, ml = u(), kw.get("eid") or u(), f"{u().hex[:8]}@t.local"
         self.db.add(User(id=uid, username=ml, email=ml, hashed_password="x"))
         self.db.flush()
         self.mk(om.Employee, id=emp_id, department_id=did, display_name=nm)
@@ -118,9 +117,14 @@ def _pp(p: Principal, s: Session, gid: UUID, pt: GP, now: datetime = NOW) -> CP:
 
 
 def _dp(
-    p: Principal, s: Session, pid: UUID, d: Any = AD.APPROVED, r: str | None = None
+    p: Principal,
+    s: Session,
+    pid: UUID,
+    d: Any = AD.APPROVED,
+    r: str | None = None,
+    **kw: Any,
 ) -> CP:
-    return decide_patch(p, s, pid, decision=d, reason=r, now=NOW)
+    return decide_patch(p, s, pid, decision=d, reason=r, now=kw.get("now", NOW))
 
 
 def _race(fn1: Any, fn2: Any) -> list[str]:
