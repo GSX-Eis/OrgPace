@@ -1283,6 +1283,8 @@ def test_refresh_resets_backoff_after_connect_enters_poll_and_logs_cancelled(
 
             async def poll(self) -> AsyncIterator[Event]:
                 if self.attempt == 2:
+                    assert g.restart_delays[key] == 4
+                    yield event(org_id, "healthy")
                     assert key not in g.restart_delays
                     raise RuntimeError("synthetic poll secret")
                 if self.attempt == 3:
@@ -1326,6 +1328,8 @@ def test_refresh_resets_backoff_after_connect_enters_poll_and_logs_cancelled(
 
     monkeypatch.setattr(g, "wanted", lambda: wanted)
     monkeypatch.setattr(g, "connection_state", lambda *_args: True)
+    monkeypatch.setattr(g, "enabled", lambda *_args: False)
+    monkeypatch.setattr(g, "dispatch", lambda *_args: None)
     monkeypatch.setattr(gateway.asyncio, "sleep", backoff)
     asyncio.run(run())
     assert "synthetic connect secret" not in caplog.text

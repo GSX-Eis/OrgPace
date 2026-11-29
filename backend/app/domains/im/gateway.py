@@ -393,7 +393,13 @@ class Gateway:
                 with suppress(asyncio.CancelledError):
                     await reminder
 
-    async def poll(self, adapter: Adapter, identity: str, credentials: str) -> None:
+    async def poll(
+        self,
+        adapter: Adapter,
+        identity: str,
+        credentials: str,
+        on_ready: Callable[[], None] | None = None,
+    ) -> None:
         slots = asyncio.Semaphore(4)
         pending: dict[str, asyncio.Task[None]] = {}
         heartbeat_written_at = utc_now()
@@ -427,10 +433,16 @@ class Gateway:
             async with asyncio.TaskGroup() as group:
                 while True:
                     async for event in adapter.poll():
+                        if on_ready is not None:
+                            on_ready()
+                            on_ready = None
                         user = event.external_user_id
                         task = group.create_task(handle(event, pending.get(user)))
                         pending[user] = task
                         task.add_done_callback(partial(finished, user))
+                    if on_ready is not None:
+                        on_ready()
+                        on_ready = None
                     if isinstance(
                         adapter, Wecom
                     ) and utc_now() - heartbeat_written_at >= timedelta(minutes=1):
@@ -484,8 +496,16 @@ class Gateway:
                         return
                     self.adapters[org_id, platform] = credentials, adapter
                     delay = 1
-                    self.restart_delays.pop((org_id, platform), None)
-                    await self.poll(adapter, identity, credentials)
+
+                    def reset_restart_delay() -> None:
+                        self.restart_delays.pop((org_id, platform), None)
+
+                    await self.poll(
+                        adapter,
+                        identity,
+                        credentials,
+                        on_ready=reset_restart_delay,
+                    )
                 except (
                     ImError,
                     SecretUnavailable,
