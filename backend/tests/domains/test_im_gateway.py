@@ -878,16 +878,31 @@ def test_poll_handles_other_people_while_preserving_sender_order(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("code", ["recipient_unavailable", "timeout"])
+@pytest.mark.parametrize(
+    ("source", "code", "retryable"),
+    [
+        ("handle", "recipient_unavailable", True),
+        ("handle", "timeout", True),
+        ("handle", "invalid_response", False),
+        ("poll", "network", True),
+        ("poll", "invalid_credentials", False),
+    ],
+)
 def test_concurrent_poll_errors_and_cancellation(
-    demo: tuple, db: Session, monkeypatch: pytest.MonkeyPatch, code: str
+    demo: tuple,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    source: str,
+    code: str,
+    retryable: bool,
 ) -> None:
     p = principal(db, demo[1]["E02"].org_id, demo[1]["E02"].id)
     setting = enable(db, p)
 
     async def run() -> None:
         instances = []
-        idle_started, idle_stopped, reconnected = (asyncio.Event() for _ in range(3))
+        idle_started, idle_stopped, finished = (asyncio.Event() for _ in range(3))
 
         class Fake:
             def __init__(self, *_args: object) -> None:
@@ -895,19 +910,23 @@ def test_concurrent_poll_errors_and_cancellation(
                 instances.append(self)
 
             async def test_connection(self) -> str:
-                if self.number:
-                    reconnected.set()
+                if source == "poll" and retryable and self.number:
+                    finished.set()
                 return "12345"
 
             async def poll(self) -> AsyncIterator[Event]:
                 if self.number == 0:
                     yield replace(event(p.org_id, "idle"), external_user_id="A")
+                    if source == "poll":
+                        await idle_started.wait()
+                        raise ImError(code, retryable=retryable)
                     yield replace(event(p.org_id, "error"), external_user_id="B")
                     yield replace(event(p.org_id, "after"), external_user_id="C")
                 await asyncio.Event().wait()
 
             async def close(self) -> None:
-                assert idle_stopped.is_set()
+                if source == "poll":
+                    assert idle_stopped.is_set()
 
         async def handle(incoming: Event, *_args: object) -> None:
             if incoming.text == "idle":
@@ -918,10 +937,10 @@ def test_concurrent_poll_errors_and_cancellation(
                     idle_stopped.set()
             elif incoming.text == "error":
                 await idle_started.wait()
-                raise ImError(code, retryable=True)
+                raise ImError(code, retryable=retryable)
             else:
-                if code == "recipient_unavailable":
-                    reconnected.set()
+                if source == "handle":
+                    finished.set()
 
         async def backoff(_seconds: float) -> None:
             assert idle_stopped.is_set()
@@ -934,15 +953,148 @@ def test_concurrent_poll_errors_and_cancellation(
             g.connect(p.org_id, "telegram", setting.credentials)
         )
         try:
-            await asyncio.wait_for(reconnected.wait(), 2)
-            assert len(instances) == (1 if code == "recipient_unavailable" else 2)
-            assert not connection.done()
+            if source == "poll" and not retryable:
+                await asyncio.wait_for(connection, 2)
+                assert len(instances) == 1
+                assert idle_stopped.is_set()
+                assert f"code={code}" in caplog.text
+            else:
+                await asyncio.wait_for(finished.wait(), 2)
+                assert len(instances) == (2 if source == "poll" else 1)
+                assert not connection.done()
+                if source == "handle":
+                    assert not idle_stopped.is_set()
+                    assert f"code={code}" in caplog.text
         finally:
             connection.cancel()
             await asyncio.gather(connection, return_exceptions=True)
             assert idle_stopped.is_set()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("failure_stage", "code", "retryable"),
+    [
+        ("render", "invalid_response", False),
+        ("render", "rate_limited", True),
+        ("clear_buttons", "timeout", True),
+        ("send_text", "unavailable", True),
+    ],
+)
+def test_poll_isolates_single_message_im_errors_with_concurrent_and_followup_users(
+    demo: tuple,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure_stage: str,
+    code: str,
+    retryable: bool,
+) -> None:
+    p = principal(db, demo[1]["E02"].org_id, demo[1]["E02"].id)
+    setting = enable(db, p)
+    assert binding.bind(
+        db,
+        p.org_id,
+        "telegram",
+        "A",
+        "chat-A",
+        "12345",
+        binding.create_code(db, p).code,
+    )
+    g = gateway.Gateway(engine)
+    session_a = actions.conversation(
+        db,
+        p,
+        replace(
+            event(p.org_id, "seed"), external_user_id="A", external_chat_id="chat-A"
+        ),
+        "12345",
+    )
+    reply_a_fail = actions.Reply(
+        session_a.id,
+        bot_s.TurnResponse(messages=[bot_s.TextMessage(text="unused-a")]),
+        clear_buttons=(failure_stage == "clear_buttons"),
+    )
+    db.commit()
+
+    def dispatch(incoming: Event, *_args: object) -> actions.Reply | str:
+        if incoming.external_user_id == "A" and incoming.text == "a-fail":
+            return "str-reply-a" if failure_stage == "send_text" else reply_a_fail
+        if incoming.external_user_id == "A":
+            return "a-followup-ok"
+        return "b-concurrent-ok"
+
+    monkeypatch.setattr(g, "dispatch", dispatch)
+
+    async def run() -> None:
+        a_failed = asyncio.Event()
+        all_delivered = asyncio.Event()
+        delivered: list[tuple[str, str]] = []
+        sent_count = 0
+
+        class Fake:
+            async def poll(self) -> AsyncIterator[Event]:
+                yield replace(
+                    event(p.org_id, "a-fail"),
+                    external_user_id="A",
+                    external_chat_id="chat-A",
+                    message_id="msg-1",
+                )
+                yield replace(
+                    event(p.org_id, "b-msg"),
+                    external_user_id="B",
+                    external_chat_id="chat-B",
+                )
+                yield replace(
+                    event(p.org_id, "a-ok"),
+                    external_user_id="A",
+                    external_chat_id="chat-A",
+                )
+                await asyncio.Event().wait()
+
+            async def clear_buttons(self, _chat: str, _message_id: str) -> None:
+                if failure_stage == "clear_buttons":
+                    a_failed.set()
+                    raise ImError(code, retryable=retryable)
+
+            async def render(self, chat_id: str, body: str, _buttons: list) -> str:
+                if chat_id == "chat-A" and failure_stage == "render":
+                    a_failed.set()
+                    raise ImError(code, retryable=retryable)
+                delivered.append((chat_id, body))
+                return "m-render"
+
+            async def send_text(self, chat_id: str, text: str) -> None:
+                nonlocal sent_count
+                if chat_id == "chat-A" and text == "str-reply-a":
+                    a_failed.set()
+                    raise ImError(code, retryable=retryable)
+                if chat_id == "chat-B":
+                    await asyncio.wait_for(a_failed.wait(), 1)
+                delivered.append((chat_id, text))
+                sent_count += 1
+                if sent_count == 2:
+                    all_delivered.set()
+
+        task = asyncio.create_task(g.poll(Fake(), "12345", setting.credentials))
+        waiter = asyncio.create_task(all_delivered.wait())
+        try:
+            done, _ = await asyncio.wait(
+                [task, waiter], timeout=2, return_when=asyncio.FIRST_COMPLETED
+            )
+            assert waiter in done and not task.done()
+            assert ("chat-B", "b-concurrent-ok") in delivered
+            assert ("chat-A", "a-followup-ok") in delivered
+        finally:
+            task.cancel()
+            waiter.cancel()
+            await asyncio.gather(task, waiter, return_exceptions=True)
+
+    asyncio.run(run())
+    assert f"org={p.org_id} platform=telegram code={code}" in caplog.text
+    assert TOKEN not in caplog.text
+    assert "a-fail" not in caplog.text
 
 
 @pytest.mark.parametrize("status", [404, 409, 500])
@@ -1083,6 +1235,7 @@ def test_refresh_restarts_crashed_task_with_backoff(
             assert not newest.done()
             assert delays == [1, 2]
             assert len(instances) == 3 and all(i.closed for i in instances[:2])
+            assert f"error={type(errors[failure]).__name__}" in caplog.text
             assert "IM connection crashed" in caplog.text
             assert "invalid_credentials" not in caplog.text
         finally:
@@ -1103,3 +1256,77 @@ def test_refresh_restarts_crashed_task_with_backoff(
     monkeypatch.setattr(gateway.asyncio, "sleep", backoff)
     asyncio.run(run())
     assert "synthetic private detail" not in caplog.text
+
+
+def test_refresh_resets_backoff_after_connect_enters_poll_and_logs_cancelled(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    g = gateway.Gateway(engine)
+    org_id = uuid4()
+    key = (org_id, "telegram")
+    credentials = encrypt_secret(json.dumps({"bot_token": TOKEN}))
+    wanted = {key: credentials}
+    delays: list[float] = []
+    attempts = 0
+
+    async def run() -> None:
+        class Fake:
+            def __init__(self, *_args: object) -> None:
+                nonlocal attempts
+                self.attempt = attempts
+                attempts += 1
+
+            async def test_connection(self) -> str:
+                if self.attempt < 2:
+                    raise RuntimeError("synthetic connect secret")
+                return "12345"
+
+            async def poll(self) -> AsyncIterator[Event]:
+                if self.attempt == 2:
+                    assert key not in g.restart_delays
+                    raise RuntimeError("synthetic poll secret")
+                if self.attempt == 3:
+                    raise asyncio.CancelledError()
+                await asyncio.Event().wait()
+                yield event(org_id, "unused")
+
+            async def close(self) -> None:
+                return None
+
+        monkeypatch.setitem(gateway.ADAPTERS, "telegram", Fake)
+        try:
+            await g.refresh()
+            await asyncio.gather(g.tasks[key][1], return_exceptions=True)
+            await g.refresh()
+            assert g.restart_delays[key] == 2
+            await asyncio.gather(g.tasks[key][1], return_exceptions=True)
+            await g.refresh()
+            assert g.restart_delays[key] == 4
+            # Attempt 2 reaches poll(), clearing restart_delays, then crashes.
+            await asyncio.gather(g.tasks[key][1], return_exceptions=True)
+            assert key not in g.restart_delays
+            await g.refresh()
+            assert g.restart_delays[key] == 2
+            # Attempt 3 cancels out of poll() and logs CancelledError without leaking details.
+            await asyncio.gather(g.tasks[key][1], return_exceptions=True)
+            await g.refresh()
+            assert delays == [1, 2, 1]
+            assert g.restart_delays[key] == 4
+            assert "retry_in=1 error=RuntimeError" in caplog.text
+            assert "retry_in=2 error=CancelledError" in caplog.text
+        finally:
+            for _, task in g.tasks.values():
+                task.cancel()
+            await asyncio.gather(
+                *(task for _, task in g.tasks.values()), return_exceptions=True
+            )
+
+    async def backoff(seconds: float) -> None:
+        delays.append(seconds)
+
+    monkeypatch.setattr(g, "wanted", lambda: wanted)
+    monkeypatch.setattr(g, "connection_state", lambda *_args: True)
+    monkeypatch.setattr(gateway.asyncio, "sleep", backoff)
+    asyncio.run(run())
+    assert "synthetic connect secret" not in caplog.text
+    assert "synthetic poll secret" not in caplog.text
