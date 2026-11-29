@@ -162,7 +162,11 @@ def _merge_cap_levels(
 
 
 def _load_caps(
-    db: Session, oid: UUID, eids: list[UUID]
+    db: Session,
+    oid: UUID,
+    eids: list[UUID],
+    *,
+    sources_out: dict[tuple[UUID, str], set[str]] | None = None,
 ) -> tuple[tuple[str, ...], dict[UUID, tuple[sc.CapabilityRecord, ...]]]:
     CS, CD = capm.CapabilitySchemaVersion, capm.CapabilityDefinition
     PV, CE, E = pm.ProfileVersion, pm.ClaimEvidence, em.Evidence
@@ -227,23 +231,25 @@ def _load_caps(
             if not ev_s and cid is not None:
                 ev_s.update(by_c.get(cid, ()))
 
-    ev_meta: dict[UUID, tuple[UUID, datetime | None]] = {}
+    ev_meta: dict[UUID, tuple[UUID, datetime | None, str]] = {}
     if ev_all:
         # Select only non-content columns to enforce zero-text read boundary.
-        q_ev = select(E.id, E.subject_employee_id, E.occurred_at).where(
+        q_ev = select(E.id, E.subject_employee_id, E.occurred_at, E.source).where(
             E.org_id == oid,
             col(E.id).in_(ev_all),
             E.status == em.EvidenceStatus.ACTIVE,
             E.source != em.ASSIGNMENT_FEEDBACK_SOURCE,
         )
-        for eid, subj, occ in db.exec(q_ev).all():
-            ev_meta[eid] = (subj, _utc(occ) if occ is not None else None)
+        for eid, subj, occ, src in db.exec(q_ev).all():
+            ev_meta[eid] = (subj, _utc(occ) if occ is not None else None, src.strip())
 
     by_emp: dict[UUID, dict[str, sc.CapabilityRecord]] = defaultdict(dict)
     for eid_e, _, ck, lvl, st, ev_s in claims:
         act = {i for i in ev_s if (m := ev_meta.get(i)) and m[0] == eid_e}
         lat = max((o for i in act if (o := ev_meta[i][1]) is not None), default=None)
         by_emp[eid_e][ck] = sc.CapabilityRecord(ck, lvl, st, len(act), lat)
+        if sources_out is not None:
+            sources_out[(eid_e, ck)] = {s for i in act if (s := ev_meta[i][2])}
     return cap_lvls, {
         k: tuple(sorted(v.values(), key=lambda r: r.key)) for k, v in by_emp.items()
     }
@@ -381,6 +387,7 @@ def load_world_graph(
     include_pending_holds: bool = True,
     exclude_patch_id: UUID | None = None,
     now: datetime | None = None,
+    cap_sources_out: dict[tuple[UUID, str], set[str]] | None = None,
 ) -> sc.WorldGraph:
     """Assemble an immutable WorldGraph from tenant-scoped read-only queries."""
     CG, CW, CR = cm.CollabGoal, cm.CollabWork, cm.CollabRelation
@@ -388,7 +395,7 @@ def load_world_graph(
     q_e = select(om.Employee).where(om.Employee.org_id == org_id)
     emps = list(session.exec(q_e.order_by(col(om.Employee.id))).all())
     eids = [e.id for e in emps]
-    cap_lvls, caps_emp = _load_caps(session, org_id, eids)
+    cap_lvls, caps_emp = _load_caps(session, org_id, eids, sources_out=cap_sources_out)
     hist = _load_history(session, org_id)
 
     g_rows: list[cm.CollabGoal] = []

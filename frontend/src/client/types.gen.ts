@@ -1077,6 +1077,40 @@ export type Capability = {
 }
 
 /**
+ * CapabilityBottleneckOut
+ */
+export type CapabilityBottleneckOut = {
+  /**
+   * Capability Key
+   */
+  capability_key: string
+  /**
+   * Nominal Demand Percent Weeks
+   */
+  nominal_demand_percent_weeks: number
+  /**
+   * Demand Percent Weeks
+   */
+  demand_percent_weeks?: number | null
+  /**
+   * Available Regular Percent Weeks
+   */
+  available_regular_percent_weeks?: number | null
+  /**
+   * Shortage Percent Weeks
+   */
+  shortage_percent_weeks?: number | null
+  /**
+   * Is Bottleneck
+   */
+  is_bottleneck?: boolean | null
+  /**
+   * Withheld
+   */
+  withheld?: boolean
+}
+
+/**
  * CapabilityChange
  */
 export type CapabilityChange = {
@@ -1193,6 +1227,24 @@ export type CapabilityPublic = {
   level_rubric: {
     [key: string]: JsonValue
   } | null
+}
+
+/**
+ * CapabilityRequirementIn
+ */
+export type CapabilityRequirementIn = {
+  /**
+   * Key
+   */
+  key: string
+  /**
+   * Minimum Level
+   */
+  minimum_level?: string
+  /**
+   * Required
+   */
+  required?: boolean
 }
 
 /**
@@ -2110,6 +2162,33 @@ export type ClaimPublic = {
 }
 
 /**
+ * CollabSchedulePhase
+ */
+export type CollabSchedulePhase = {
+  /**
+   * Start Date
+   */
+  start_date: string
+  /**
+   * End Date
+   */
+  end_date: string
+  /**
+   * Label
+   */
+  label?: string
+}
+
+/**
+ * CollaborationKind
+ */
+export type CollaborationKind =
+  | "co_create"
+  | "mentor_review"
+  | "handoff"
+  | "parallel"
+
+/**
  * CommitmentArrangement
  */
 export type CommitmentArrangement = {
@@ -2126,6 +2205,22 @@ export type CommitmentArrangement = {
    */
   schedule_phases?: Array<SchedulePhase>
 }
+
+/**
+ * CommitmentStatus
+ */
+export type CommitmentStatus = "active" | "done" | "cancelled"
+
+/**
+ * CommitmentTrackingState
+ */
+export type CommitmentTrackingState =
+  | "no_tasks"
+  | "on_track"
+  | "tasks_done"
+  | "overdue"
+  | "handed_over"
+  | "status_unknown"
 
 /**
  * ConclusionCapacityReference
@@ -3206,6 +3301,73 @@ export type DepartmentsPublic = {
 }
 
 /**
+ * DependencyKind
+ */
+export type DependencyKind = "finish_to_start" | "start_to_start"
+
+/**
+ * DependencyOutput
+ */
+export type DependencyOutput = {
+  visibility_mode: VisibilityMode
+  /**
+   * Has Redacted Cross Department
+   */
+  has_redacted_cross_department?: boolean
+  /**
+   * Person Names
+   */
+  person_names?: {
+    [key: string]: string
+  }
+  /**
+   * Goal Titles
+   */
+  goal_titles?: {
+    [key: string]: string
+  }
+  /**
+   * Work Titles
+   */
+  work_titles?: {
+    [key: string]: string
+  }
+  /**
+   * Work Dependencies
+   */
+  work_dependencies?: Array<RelationEdge>
+  /**
+   * Person Collaborations
+   */
+  person_collaborations?: Array<RelationEdge>
+  /**
+   * Resource Conflicts
+   */
+  resource_conflicts?: Array<ResourceConflictOut>
+  /**
+   * Logic Critical Path
+   */
+  logic_critical_path?: Array<string>
+  /**
+   * Logic Critical Path Days
+   */
+  logic_critical_path_days?: number
+  /**
+   * Resource Constrained Critical Path
+   */
+  resource_constrained_critical_path?: Array<string>
+  /**
+   * Resource Constrained Critical Path Days
+   */
+  resource_constrained_critical_path_days?: number
+  /**
+   * Has Cycle
+   */
+  has_cycle?: boolean
+  diff_impact?: ImpactDiffOut | null
+}
+
+/**
  * DetailedCapacityReference
  */
 export type DetailedCapacityReference = {
@@ -4237,6 +4399,70 @@ export type FeasibilityDepartmentItem = {
 }
 
 /**
+ * FeasibilityInput
+ */
+export type FeasibilityInput = {
+  /**
+   * Window Start
+   */
+  window_start: string
+  /**
+   * Window End
+   */
+  window_end: string
+  /**
+   * Required Capabilities
+   */
+  required_capabilities?: Array<CapabilityRequirementIn>
+  /**
+   * Headcount
+   */
+  headcount?: number
+  /**
+   * Allocation Percent
+   */
+  allocation_percent?: number
+  /**
+   * Allow Elastic
+   */
+  allow_elastic?: boolean
+  /**
+   * Label
+   */
+  label?: string
+}
+
+/**
+ * FeasibilityOutput
+ */
+export type FeasibilityOutput = {
+  /**
+   * Withheld
+   */
+  withheld: boolean
+  /**
+   * Conclusion
+   */
+  conclusion: string | null
+  /**
+   * Schedule Phases
+   */
+  schedule_phases?: Array<CollabSchedulePhase>
+  /**
+   * Visible People
+   */
+  visible_people?: Array<VisiblePersonDetail>
+  /**
+   * Matched Count
+   */
+  matched_count?: number | null
+  /**
+   * Has Redacted Cross Department
+   */
+  has_redacted_cross_department?: boolean
+}
+
+/**
  * FeedbackAssignment
  */
 export type FeedbackAssignment = {
@@ -4697,6 +4923,375 @@ export type GeneratedBy = {
 }
 
 /**
+ * GoalCommitmentOut
+ */
+export type GoalCommitmentOut = {
+  /**
+   * Id
+   */
+  id?: string | null
+  /**
+   * Work Id
+   */
+  work_id: string
+  /**
+   * Employee Id
+   */
+  employee_id?: string | null
+  /**
+   * Employee Name
+   */
+  employee_name?: string | null
+  /**
+   * Role In Work
+   */
+  role_in_work?: string | null
+  /**
+   * Allocation Percent
+   */
+  allocation_percent?: number | null
+  /**
+   * Start Date
+   */
+  start_date?: string | null
+  /**
+   * End Date
+   */
+  end_date?: string | null
+  status?: CommitmentStatus | null
+  tracking_state?: CommitmentTrackingState | null
+  /**
+   * Linked Task Id
+   */
+  linked_task_id?: string | null
+  /**
+   * Person Redacted
+   */
+  person_redacted?: boolean
+}
+
+/**
+ * GoalCreateInput
+ */
+export type GoalCreateInput = {
+  /**
+   * Title
+   */
+  title: string
+  /**
+   * Description
+   */
+  description?: string
+  /**
+   * Target Start
+   */
+  target_start: string
+  /**
+   * Target End
+   */
+  target_end: string
+  /**
+   * Priority
+   */
+  priority?: number
+  /**
+   * Context Department Id
+   */
+  context_department_id?: string | null
+  /**
+   * Origin
+   */
+  origin?: string
+}
+
+/**
+ * GoalDetail
+ */
+export type GoalDetail = {
+  /**
+   * Id
+   */
+  id: string
+  /**
+   * Title
+   */
+  title: string
+  /**
+   * Description
+   */
+  description: string
+  /**
+   * Target Start
+   */
+  target_start: string
+  /**
+   * Target End
+   */
+  target_end: string
+  /**
+   * Priority
+   */
+  priority: number
+  status: GoalStatus
+  /**
+   * Owner User Id
+   */
+  owner_user_id?: string | null
+  /**
+   * Owner Name
+   */
+  owner_name?: string | null
+  /**
+   * Is Owner
+   */
+  is_owner?: boolean
+  /**
+   * Origin
+   */
+  origin: string
+  /**
+   * Context Department Id
+   */
+  context_department_id?: string | null
+  /**
+   * Revision
+   */
+  revision: number
+  /**
+   * Created At
+   */
+  created_at: string
+  visibility_mode: VisibilityMode
+  /**
+   * Has Redacted Cross Department
+   */
+  has_redacted_cross_department?: boolean
+  /**
+   * Works
+   */
+  works?: Array<GoalWorkOut>
+  /**
+   * Relations
+   */
+  relations?: Array<GoalRelationOut>
+  /**
+   * Commitments
+   */
+  commitments?: Array<GoalCommitmentOut>
+}
+
+/**
+ * GoalImpact
+ */
+export type GoalImpact = {
+  /**
+   * Goal Id
+   */
+  goal_id: string
+  /**
+   * Before Delivery Date
+   */
+  before_delivery_date: string
+  /**
+   * After Effective Delivery Date
+   */
+  after_effective_delivery_date: string
+  /**
+   * Delay Days
+   */
+  delay_days: number
+}
+
+/**
+ * GoalRelationOut
+ */
+export type GoalRelationOut = {
+  /**
+   * Id
+   */
+  id?: string | null
+  relation_kind: RelationKind
+  /**
+   * Source Work Id
+   */
+  source_work_id?: string | null
+  /**
+   * Target Work Id
+   */
+  target_work_id?: string | null
+  dependency_kind?: DependencyKind | null
+  /**
+   * Work Id
+   */
+  work_id?: string | null
+  /**
+   * Source Employee Id
+   */
+  source_employee_id?: string | null
+  /**
+   * Source Employee Name
+   */
+  source_employee_name?: string | null
+  /**
+   * Target Employee Id
+   */
+  target_employee_id?: string | null
+  /**
+   * Target Employee Name
+   */
+  target_employee_name?: string | null
+  collaboration_kind?: CollaborationKind | null
+  /**
+   * Person Redacted
+   */
+  person_redacted?: boolean
+}
+
+/**
+ * GoalSchedule
+ */
+export type GoalSchedule = {
+  /**
+   * Goal Id
+   */
+  goal_id: string
+  /**
+   * Target Start
+   */
+  target_start: string
+  /**
+   * Target End
+   */
+  target_end: string
+  /**
+   * Milestone Start
+   */
+  milestone_start: string
+  /**
+   * Milestone End
+   */
+  milestone_end: string
+  /**
+   * Projected Delivery Date
+   */
+  projected_delivery_date: string
+  /**
+   * Works
+   */
+  works: Array<WorkSchedule>
+}
+
+/**
+ * GoalStatus
+ */
+export type GoalStatus = "draft" | "active" | "completed" | "cancelled"
+
+/**
+ * GoalSummary
+ */
+export type GoalSummary = {
+  /**
+   * Id
+   */
+  id: string
+  /**
+   * Title
+   */
+  title: string
+  /**
+   * Description
+   */
+  description: string
+  /**
+   * Target Start
+   */
+  target_start: string
+  /**
+   * Target End
+   */
+  target_end: string
+  /**
+   * Priority
+   */
+  priority: number
+  status: GoalStatus
+  /**
+   * Owner User Id
+   */
+  owner_user_id?: string | null
+  /**
+   * Owner Name
+   */
+  owner_name?: string | null
+  /**
+   * Is Owner
+   */
+  is_owner?: boolean
+  /**
+   * Origin
+   */
+  origin: string
+  /**
+   * Context Department Id
+   */
+  context_department_id?: string | null
+  /**
+   * Revision
+   */
+  revision: number
+  /**
+   * Created At
+   */
+  created_at: string
+}
+
+/**
+ * GoalWorkOut
+ */
+export type GoalWorkOut = {
+  /**
+   * Id
+   */
+  id: string
+  /**
+   * Parent Work Id
+   */
+  parent_work_id?: string | null
+  /**
+   * Title
+   */
+  title: string
+  /**
+   * Deliverable
+   */
+  deliverable?: string
+  /**
+   * Required Capabilities
+   */
+  required_capabilities?: Array<{
+    [key: string]: JsonValue
+  }>
+  /**
+   * Window Start
+   */
+  window_start: string
+  /**
+   * Window End
+   */
+  window_end: string
+  work_kind: WorkKind
+  /**
+   * Headcount
+   */
+  headcount?: number | null
+  /**
+   * Allocation Percent
+   */
+  allocation_percent?: number | null
+  status: WorkStatus
+}
+
+/**
  * GrantPublic
  */
 export type GrantPublic = {
@@ -4857,6 +5452,50 @@ export type IdentityUnlinkResult = {
 }
 
 /**
+ * IdleCapabilityPerson
+ */
+export type IdleCapabilityPerson = {
+  /**
+   * Person Id
+   */
+  person_id: string
+  /**
+   * Capability Keys
+   */
+  capability_keys: Array<string>
+  /**
+   * Free Windows
+   */
+  free_windows: Array<[string, number]>
+  /**
+   * Total Free Regular Percent Weeks
+   */
+  total_free_regular_percent_weeks: number
+}
+
+/**
+ * IdleCapabilitySummaryOut
+ */
+export type IdleCapabilitySummaryOut = {
+  /**
+   * Capability Key
+   */
+  capability_key: string
+  /**
+   * Withheld
+   */
+  withheld?: boolean
+  /**
+   * Has Idle Capacity
+   */
+  has_idle_capacity?: boolean | null
+  /**
+   * Total Free Regular Percent Weeks
+   */
+  total_free_regular_percent_weeks?: number | null
+}
+
+/**
  * ImConnectionTest
  */
 export type ImConnectionTest = {
@@ -4927,6 +5566,52 @@ export type Impact = {
    * Text
    */
   text: string
+}
+
+/**
+ * ImpactDiffOut
+ */
+export type ImpactDiffOut = {
+  /**
+   * Work Impacts
+   */
+  work_impacts: Array<WorkImpact>
+  /**
+   * Goal Impacts
+   */
+  goal_impacts: Array<GoalImpact>
+  /**
+   * Max Cascade Delay Days
+   */
+  max_cascade_delay_days: number
+  /**
+   * New Logic Blocking Chains
+   */
+  new_logic_blocking_chains: Array<Array<string>>
+  /**
+   * New Resource Conflict Chains
+   */
+  new_resource_conflict_chains: Array<ResourceConflictChainOut>
+  /**
+   * New Overloaded Weeks
+   */
+  new_overloaded_weeks: Array<[string, string]>
+  /**
+   * Inactive Assigned Works
+   */
+  inactive_assigned_works: Array<[string, string]>
+  /**
+   * Inverted Dependencies
+   */
+  inverted_dependencies: Array<string>
+  /**
+   * New Dependency Cycles
+   */
+  new_dependency_cycles?: Array<Array<string>>
+  /**
+   * New Insufficient Data Weeks
+   */
+  new_insufficient_data_weeks?: Array<[string, string]>
 }
 
 /**
@@ -6340,6 +7025,86 @@ export type PeopleSearchRow = {
 }
 
 /**
+ * PersonWeekLoad
+ */
+export type PersonWeekLoad = {
+  /**
+   * Person Id
+   */
+  person_id: string
+  /**
+   * Week Start
+   */
+  week_start: string
+  /**
+   * Regular Used Percent
+   */
+  regular_used_percent: number
+  /**
+   * Elastic Used Percent
+   */
+  elastic_used_percent: number
+  /**
+   * Total Load Percent
+   */
+  total_load_percent: number
+  /**
+   * Regular Cap Percent
+   */
+  regular_cap_percent: number
+  /**
+   * Elastic Cap Percent
+   */
+  elastic_cap_percent: number
+  /**
+   * Free Regular Percent
+   */
+  free_regular_percent: number
+  /**
+   * Is Overloaded
+   */
+  is_overloaded: boolean
+  /**
+   * Is Insufficient Data
+   */
+  is_insufficient_data: boolean
+  /**
+   * Used Forecast
+   */
+  used_forecast: boolean
+  /**
+   * Committed Work Percent
+   */
+  committed_work_percent: number
+  /**
+   * Work Loads
+   */
+  work_loads: Array<[string, number]>
+}
+
+/**
+ * PersonWorkloadSummary
+ */
+export type PersonWorkloadSummary = {
+  /**
+   * Person Id
+   */
+  person_id: string
+  /**
+   * Active
+   */
+  active: boolean
+  /**
+   * Weeks
+   */
+  weeks: Array<PersonWeekLoad>
+  /**
+   * Free Windows
+   */
+  free_windows: Array<[string, number]>
+}
+
+/**
  * PlanCard
  */
 export type PlanCard = {
@@ -7641,6 +8406,47 @@ export type QuestionsList = {
 }
 
 /**
+ * RelationEdge
+ */
+export type RelationEdge = {
+  /**
+   * Relation Id
+   */
+  relation_id: string
+  /**
+   * Relation Type
+   */
+  relation_type: "work_dependency" | "person_collaboration"
+  /**
+   * Source Id
+   */
+  source_id: string
+  /**
+   * Target Id
+   */
+  target_id: string
+  /**
+   * Kind
+   */
+  kind:
+    | "finish_to_start"
+    | "start_to_start"
+    | "co_create"
+    | "mentor_review"
+    | "handoff"
+    | "parallel"
+  /**
+   * Work Id
+   */
+  work_id?: string | null
+}
+
+/**
+ * RelationKind
+ */
+export type RelationKind = "work_dependency" | "person_collaboration"
+
+/**
  * RequestAction
  */
 export type RequestAction = {
@@ -7777,6 +8583,70 @@ export type ResolveAppealInput = {
    * Status
    */
   status: "upheld" | "reopened"
+}
+
+/**
+ * ResourceConflictChainOut
+ */
+export type ResourceConflictChainOut = {
+  /**
+   * Person Id
+   */
+  person_id: string
+  /**
+   * Week Start
+   */
+  week_start: string
+  /**
+   * Work Ids
+   */
+  work_ids: Array<string>
+  /**
+   * Combined Load Percent
+   */
+  combined_load_percent: number | null
+  /**
+   * Cap Percent
+   */
+  cap_percent: number | null
+  /**
+   * Overloaded
+   */
+  overloaded: boolean
+}
+
+/**
+ * ResourceConflictOut
+ */
+export type ResourceConflictOut = {
+  /**
+   * Work A
+   */
+  work_a: string
+  /**
+   * Work B
+   */
+  work_b: string
+  /**
+   * Person Id
+   */
+  person_id: string
+  /**
+   * Week Start
+   */
+  week_start: string
+  /**
+   * Combined Load Percent
+   */
+  combined_load_percent: number | null
+  /**
+   * Cap Percent
+   */
+  cap_percent: number | null
+  /**
+   * Overloaded
+   */
+  overloaded: boolean
 }
 
 /**
@@ -8266,6 +9136,47 @@ export type SaveDictionary = {
 }
 
 /**
+ * ScheduleOutput
+ */
+export type ScheduleOutput = {
+  visibility_mode: VisibilityMode
+  /**
+   * Has Redacted Cross Department
+   */
+  has_redacted_cross_department?: boolean
+  /**
+   * Total Person Weeks
+   */
+  total_person_weeks?: number | null
+  /**
+   * Total Allocated Percent Weeks
+   */
+  total_allocated_percent_weeks?: number | null
+  /**
+   * Person Names
+   */
+  person_names?: {
+    [key: string]: string
+  }
+  /**
+   * Goal Titles
+   */
+  goal_titles?: {
+    [key: string]: string
+  }
+  /**
+   * Work Titles
+   */
+  work_titles?: {
+    [key: string]: string
+  }
+  /**
+   * Goals
+   */
+  goals?: Array<GoalSchedule>
+}
+
+/**
  * SchedulePhase
  */
 export type SchedulePhase = {
@@ -8277,6 +9188,32 @@ export type SchedulePhase = {
    * End Date
    */
   end_date: string
+}
+
+/**
+ * ScheduleSegment
+ */
+export type ScheduleSegment = {
+  /**
+   * Commitment Id
+   */
+  commitment_id: string
+  /**
+   * Start Date
+   */
+  start_date: string
+  /**
+   * End Date
+   */
+  end_date: string
+  /**
+   * Allocation Percent
+   */
+  allocation_percent: number
+  /**
+   * Weeks
+   */
+  weeks: Array<string>
 }
 
 /**
@@ -9411,6 +10348,37 @@ export type ValidationError = {
 export type Visibility = "standard" | "restricted"
 
 /**
+ * VisibilityMode
+ */
+export type VisibilityMode = "open" | "department_scoped"
+
+/**
+ * VisiblePersonDetail
+ */
+export type VisiblePersonDetail = {
+  /**
+   * Employee Id
+   */
+  employee_id: string
+  /**
+   * Employee Department Id
+   */
+  employee_department_id?: string | null
+  /**
+   * Display Name
+   */
+  display_name: string
+  /**
+   * Matched Capabilities
+   */
+  matched_capabilities?: Array<string>
+  /**
+   * Weekly Loads
+   */
+  weekly_loads?: Array<[string, number]>
+}
+
+/**
  * WeekLoad
  */
 export type WeekLoad = {
@@ -9484,6 +10452,63 @@ export type WorkEventPublic = {
    * Occurred At
    */
   occurred_at: string
+}
+
+/**
+ * WorkImpact
+ */
+export type WorkImpact = {
+  /**
+   * Work Id
+   */
+  work_id: string
+  /**
+   * Goal Id
+   */
+  goal_id: string
+  /**
+   * Direct Delay Days
+   */
+  direct_delay_days: number
+  /**
+   * Cascade Delay Days
+   */
+  cascade_delay_days: number
+  /**
+   * After Effective End
+   */
+  after_effective_end: string
+  /**
+   * Blocked By Work Ids
+   */
+  blocked_by_work_ids: Array<string>
+}
+
+/**
+ * WorkKind
+ */
+export type WorkKind =
+  | "execution"
+  | "co_design"
+  | "review_mentoring"
+  | "verification"
+
+/**
+ * WorkPersonSchedule
+ */
+export type WorkPersonSchedule = {
+  /**
+   * Person Id
+   */
+  person_id: string
+  /**
+   * Role In Work
+   */
+  role_in_work: string
+  /**
+   * Segments
+   */
+  segments: Array<ScheduleSegment>
 }
 
 /**
@@ -9638,6 +10663,37 @@ export type WorkRecordsPublic = {
 }
 
 /**
+ * WorkSchedule
+ */
+export type WorkSchedule = {
+  /**
+   * Work Id
+   */
+  work_id: string
+  /**
+   * Goal Id
+   */
+  goal_id: string
+  /**
+   * Milestone Start
+   */
+  milestone_start: string
+  /**
+   * Milestone End
+   */
+  milestone_end: string
+  /**
+   * People
+   */
+  people: Array<WorkPersonSchedule>
+}
+
+/**
+ * WorkStatus
+ */
+export type WorkStatus = "open" | "in_progress" | "done" | "cancelled"
+
+/**
  * WorkloadAssignmentSegment
  */
 export type WorkloadAssignmentSegment = {
@@ -9755,6 +10811,51 @@ export type WorkloadList = {
    * Count
    */
   count: number
+}
+
+/**
+ * WorkloadOutput
+ */
+export type WorkloadOutput = {
+  visibility_mode: VisibilityMode
+  /**
+   * Has Redacted Cross Department
+   */
+  has_redacted_cross_department?: boolean
+  /**
+   * Total Committed Work Percent Weeks
+   */
+  total_committed_work_percent_weeks?: number | null
+  /**
+   * Total Platform Load Percent Weeks
+   */
+  total_platform_load_percent_weeks?: number | null
+  /**
+   * Person Names
+   */
+  person_names?: {
+    [key: string]: string
+  }
+  /**
+   * Person Weeks
+   */
+  person_weeks?: Array<PersonWeekLoad>
+  /**
+   * Person Summaries
+   */
+  person_summaries?: Array<PersonWorkloadSummary>
+  /**
+   * Capability Bottlenecks
+   */
+  capability_bottlenecks?: Array<CapabilityBottleneckOut>
+  /**
+   * Idle Capabilities
+   */
+  idle_capabilities?: Array<IdleCapabilitySummaryOut>
+  /**
+   * Visible Idle People
+   */
+  visible_idle_people?: Array<IdleCapabilityPerson>
 }
 
 /**
@@ -12450,6 +13551,316 @@ export type capacityTrackingGetDemandTrackingRiskResponses = {
 
 export type capacityTrackingGetDemandTrackingRiskResponse =
   capacityTrackingGetDemandTrackingRiskResponses[keyof capacityTrackingGetDemandTrackingRiskResponses]
+
+export type collabReadScheduleOutputData = {
+  body?: never
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: {
+    /**
+     * Goal Ids
+     */
+    goal_ids?: Array<string> | null
+    /**
+     * Person Ids
+     */
+    person_ids?: Array<string> | null
+    /**
+     * Window Start
+     */
+    window_start?: string | null
+    /**
+     * Window End
+     */
+    window_end?: string | null
+    /**
+     * Allow Elastic
+     */
+    allow_elastic?: boolean
+  }
+  url: "/api/v1/orgs/{org_id}/collab/outputs/schedule"
+}
+
+export type collabReadScheduleOutputErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabReadScheduleOutputError =
+  collabReadScheduleOutputErrors[keyof collabReadScheduleOutputErrors]
+
+export type collabReadScheduleOutputResponses = {
+  /**
+   * Successful Response
+   */
+  200: ScheduleOutput
+}
+
+export type collabReadScheduleOutputResponse =
+  collabReadScheduleOutputResponses[keyof collabReadScheduleOutputResponses]
+
+export type collabReadWorkloadOutputData = {
+  body?: never
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: {
+    /**
+     * Goal Ids
+     */
+    goal_ids?: Array<string> | null
+    /**
+     * Person Ids
+     */
+    person_ids?: Array<string> | null
+    /**
+     * Window Start
+     */
+    window_start?: string | null
+    /**
+     * Window End
+     */
+    window_end?: string | null
+    /**
+     * Allow Elastic
+     */
+    allow_elastic?: boolean
+  }
+  url: "/api/v1/orgs/{org_id}/collab/outputs/workload"
+}
+
+export type collabReadWorkloadOutputErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabReadWorkloadOutputError =
+  collabReadWorkloadOutputErrors[keyof collabReadWorkloadOutputErrors]
+
+export type collabReadWorkloadOutputResponses = {
+  /**
+   * Successful Response
+   */
+  200: WorkloadOutput
+}
+
+export type collabReadWorkloadOutputResponse =
+  collabReadWorkloadOutputResponses[keyof collabReadWorkloadOutputResponses]
+
+export type collabReadDependencyOutputData = {
+  body?: never
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: {
+    /**
+     * Patch Id
+     */
+    patch_id?: string | null
+    /**
+     * Delay Work Id
+     */
+    delay_work_id?: string | null
+    /**
+     * Delay Days
+     */
+    delay_days?: number | null
+    /**
+     * Goal Ids
+     */
+    goal_ids?: Array<string> | null
+    /**
+     * Person Ids
+     */
+    person_ids?: Array<string> | null
+    /**
+     * Window Start
+     */
+    window_start?: string | null
+    /**
+     * Window End
+     */
+    window_end?: string | null
+    /**
+     * Allow Elastic
+     */
+    allow_elastic?: boolean
+  }
+  url: "/api/v1/orgs/{org_id}/collab/outputs/dependency"
+}
+
+export type collabReadDependencyOutputErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabReadDependencyOutputError =
+  collabReadDependencyOutputErrors[keyof collabReadDependencyOutputErrors]
+
+export type collabReadDependencyOutputResponses = {
+  /**
+   * Successful Response
+   */
+  200: DependencyOutput
+}
+
+export type collabReadDependencyOutputResponse =
+  collabReadDependencyOutputResponses[keyof collabReadDependencyOutputResponses]
+
+export type collabEvaluateCollabFeasibilityData = {
+  body: FeasibilityInput
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/feasibility"
+}
+
+export type collabEvaluateCollabFeasibilityErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabEvaluateCollabFeasibilityError =
+  collabEvaluateCollabFeasibilityErrors[keyof collabEvaluateCollabFeasibilityErrors]
+
+export type collabEvaluateCollabFeasibilityResponses = {
+  /**
+   * Successful Response
+   */
+  200: FeasibilityOutput
+}
+
+export type collabEvaluateCollabFeasibilityResponse =
+  collabEvaluateCollabFeasibilityResponses[keyof collabEvaluateCollabFeasibilityResponses]
+
+export type collabListCollabGoalsData = {
+  body?: never
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: {
+    /**
+     * Status
+     */
+    status?: GoalStatus | null
+  }
+  url: "/api/v1/orgs/{org_id}/collab/goals"
+}
+
+export type collabListCollabGoalsErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabListCollabGoalsError =
+  collabListCollabGoalsErrors[keyof collabListCollabGoalsErrors]
+
+export type collabListCollabGoalsResponses = {
+  /**
+   * Response Collab-List Collab Goals
+   *
+   * Successful Response
+   */
+  200: Array<GoalSummary>
+}
+
+export type collabListCollabGoalsResponse =
+  collabListCollabGoalsResponses[keyof collabListCollabGoalsResponses]
+
+export type collabCreateCollabGoalData = {
+  body: GoalCreateInput
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/goals"
+}
+
+export type collabCreateCollabGoalErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabCreateCollabGoalError =
+  collabCreateCollabGoalErrors[keyof collabCreateCollabGoalErrors]
+
+export type collabCreateCollabGoalResponses = {
+  /**
+   * Successful Response
+   */
+  201: GoalSummary
+}
+
+export type collabCreateCollabGoalResponse =
+  collabCreateCollabGoalResponses[keyof collabCreateCollabGoalResponses]
+
+export type collabGetCollabGoalDetailData = {
+  body?: never
+  path: {
+    /**
+     * Goal Id
+     */
+    goal_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}"
+}
+
+export type collabGetCollabGoalDetailErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabGetCollabGoalDetailError =
+  collabGetCollabGoalDetailErrors[keyof collabGetCollabGoalDetailErrors]
+
+export type collabGetCollabGoalDetailResponses = {
+  /**
+   * Successful Response
+   */
+  200: GoalDetail
+}
+
+export type collabGetCollabGoalDetailResponse =
+  collabGetCollabGoalDetailResponses[keyof collabGetCollabGoalDetailResponses]
 
 export type planningAssessFeasibilityData = {
   body: CrossDeptFeasibilityInput

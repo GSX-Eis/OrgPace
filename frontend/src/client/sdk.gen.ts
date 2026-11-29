@@ -359,6 +359,27 @@ import type {
   changeRequestsReadRequestTimelineData,
   changeRequestsReadRequestTimelineErrors,
   changeRequestsReadRequestTimelineResponses,
+  collabCreateCollabGoalData,
+  collabCreateCollabGoalErrors,
+  collabCreateCollabGoalResponses,
+  collabEvaluateCollabFeasibilityData,
+  collabEvaluateCollabFeasibilityErrors,
+  collabEvaluateCollabFeasibilityResponses,
+  collabGetCollabGoalDetailData,
+  collabGetCollabGoalDetailErrors,
+  collabGetCollabGoalDetailResponses,
+  collabListCollabGoalsData,
+  collabListCollabGoalsErrors,
+  collabListCollabGoalsResponses,
+  collabReadDependencyOutputData,
+  collabReadDependencyOutputErrors,
+  collabReadDependencyOutputResponses,
+  collabReadScheduleOutputData,
+  collabReadScheduleOutputErrors,
+  collabReadScheduleOutputResponses,
+  collabReadWorkloadOutputData,
+  collabReadWorkloadOutputErrors,
+  collabReadWorkloadOutputResponses,
   draftingSettingsGetAutoDraftData,
   draftingSettingsGetAutoDraftErrors,
   draftingSettingsGetAutoDraftResponses,
@@ -1846,6 +1867,142 @@ export class CapacityTrackingService {
       responseType: "json",
       security: [{ scheme: "bearer", type: "http" }],
       url: "/api/v1/orgs/{org_id}/capacity/demands/{demand_id}/tracking",
+      ...options,
+    })
+  }
+}
+
+export class CollabService {
+  /**
+   * Read Schedule Output
+   */
+  public static readScheduleOutput<ThrowOnError extends boolean = true>(
+    options: Options<collabReadScheduleOutputData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      collabReadScheduleOutputResponses,
+      collabReadScheduleOutputErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/outputs/schedule",
+      ...options,
+    })
+  }
+
+  /**
+   * Read Workload Output
+   */
+  public static readWorkloadOutput<ThrowOnError extends boolean = true>(
+    options: Options<collabReadWorkloadOutputData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      collabReadWorkloadOutputResponses,
+      collabReadWorkloadOutputErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/outputs/workload",
+      ...options,
+    })
+  }
+
+  /**
+   * Read Dependency Output
+   */
+  public static readDependencyOutput<ThrowOnError extends boolean = true>(
+    options: Options<collabReadDependencyOutputData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      collabReadDependencyOutputResponses,
+      collabReadDependencyOutputErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/outputs/dependency",
+      ...options,
+    })
+  }
+
+  /**
+   * Evaluate Collab Feasibility
+   */
+  public static evaluateCollabFeasibility<ThrowOnError extends boolean = true>(
+    options: Options<collabEvaluateCollabFeasibilityData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabEvaluateCollabFeasibilityResponses,
+      collabEvaluateCollabFeasibilityErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/feasibility",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
+    })
+  }
+
+  /**
+   * List Collab Goals
+   */
+  public static listCollabGoals<ThrowOnError extends boolean = true>(
+    options: Options<collabListCollabGoalsData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      collabListCollabGoalsResponses,
+      collabListCollabGoalsErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/goals",
+      ...options,
+    })
+  }
+
+  /**
+   * Create Collab Goal
+   */
+  public static createCollabGoal<ThrowOnError extends boolean = true>(
+    options: Options<collabCreateCollabGoalData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabCreateCollabGoalResponses,
+      collabCreateCollabGoalErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/goals",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
+    })
+  }
+
+  /**
+   * Get Collab Goal Detail
+   */
+  public static getCollabGoalDetail<ThrowOnError extends boolean = true>(
+    options: Options<collabGetCollabGoalDetailData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      collabGetCollabGoalDetailResponses,
+      collabGetCollabGoalDetailErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}",
       ...options,
     })
   }
