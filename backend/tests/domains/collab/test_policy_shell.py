@@ -335,10 +335,10 @@ def test_p7_p8_manager_routed_with_real_org_hierarchy(db: Session) -> None:
     db.flush()
     db.add(om.Department(id=pid, org_id=oid, name="中心"))
     db.flush()
-    da, db_, dc = [
-        om.Department(org_id=oid, name=n, parent_department_id=pid)
-        for n in ("A", "B", "C")
+    da, db_ = [
+        om.Department(org_id=oid, name=n, parent_department_id=pid) for n in ("A", "B")
     ]
+    dc = om.Department(org_id=oid, name="C")
     db.add_all([da, db_, dc])
     db.flush()
     ud, ed, pd = _seed(db, oid, "Dir", pid, om.Role.DEPT_MANAGER)
@@ -352,7 +352,7 @@ def test_p7_p8_manager_routed_with_real_org_hierarchy(db: Session) -> None:
     db.add_all(
         [
             RL(org_id=oid, employee_id=em, manager_employee_id=ed),
-            RL(org_id=oid, employee_id=es, manager_employee_id=edel),
+            RL(org_id=oid, employee_id=ed, manager_employee_id=edel),
         ]
     )
     db.commit()
