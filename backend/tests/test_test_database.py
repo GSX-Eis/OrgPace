@@ -737,58 +737,48 @@ def _no_py_db_subprocess_env(database_url: str) -> dict[str, str]:
     return env
 
 
-@pytest.mark.unit
-@pytest.mark.parametrize("markexpr", ["unit", "(unit or slow) and (unit or not slow)"])
-def test_m_unit_auto_no_db_mode_subprocess(markexpr: str) -> None:
+def _run_pytest_no_db_subprocess(
+    *pytest_args: str,
+    database_url: str = "postgresql://no-db:no-db@127.0.0.1:1/no_db_mode",
+) -> subprocess.CompletedProcess[str]:
+    """Run pytest on test_test_database.py in an isolated no-DB subprocess."""
     backend_dir = Path(__file__).resolve().parents[1]
-    env = _no_py_db_subprocess_env("postgresql://no-db:no-db@127.0.0.1:1/no_db_mode")
-
-    passed = subprocess.run(
+    return subprocess.run(
         [
             sys.executable,
             "-m",
             "pytest",
             "tests/test_test_database.py",
-            "-k",
-            "test_conftest_shared_template_toggle",
-            "-m",
-            markexpr,
+            *pytest_args,
             "--no-cov",
             "-q",
         ],
         cwd=backend_dir,
-        env=env,
+        env=_no_py_db_subprocess_env(database_url),
         capture_output=True,
         text=True,
         timeout=15,
         check=False,
     )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("markexpr", ["unit", "(unit or slow) and (unit or not slow)"])
+def test_m_unit_auto_no_db_mode_subprocess(markexpr: str) -> None:
+    passed = _run_pytest_no_db_subprocess(
+        "-k", "test_conftest_shared_template_toggle", "-m", markexpr
+    )
     assert passed.returncode == 0, passed.stdout + passed.stderr
     assert "1 passed" in passed.stdout
 
-    if markexpr == "unit":
-        empty = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pytest",
-                "tests/test_test_database.py",
-                "-m",
-                "unit",
-                "-k",
-                "nonexistent_nere1635_case",
-                "--no-cov",
-                "-q",
-            ],
-            cwd=backend_dir,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-        assert empty.returncode == 4, empty.stdout + empty.stderr
-        assert "selected 0 tests" in empty.stderr + empty.stdout
+
+@pytest.mark.unit
+def test_m_unit_auto_no_db_mode_rejects_empty_selection_subprocess() -> None:
+    empty = _run_pytest_no_db_subprocess(
+        "-m", "unit", "-k", "nonexistent_nere1635_case"
+    )
+    assert empty.returncode == 4, empty.stdout + empty.stderr
+    assert "selected 0 tests" in empty.stderr + empty.stdout
 
 
 @pytest.mark.unit
