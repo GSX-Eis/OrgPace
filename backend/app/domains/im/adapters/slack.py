@@ -3,6 +3,7 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from dataclasses import replace
 from typing import Any, ClassVar
 from uuid import UUID
@@ -271,6 +272,7 @@ class Slack:
 
     async def _read(self) -> None:
         assert self.socket is not None
+        graceful = False
         try:
             async for raw in self.socket:
                 try:
@@ -289,26 +291,32 @@ class Slack:
                     try:
                         await self._wait_space()
                     except TimeoutError:
+                        graceful = True
                         raise asyncio.QueueFull
                 if env_id:
                     await self.socket.send(json.dumps({"envelope_id": env_id}))
                 if frame.get("type") == "disconnect":
+                    graceful = True
                     break
                 if ev is not None:
                     self.events.put_nowait(ev)
         except WebSocketException, OSError, asyncio.QueueFull:
             pass
         finally:
+            ws, self.socket = self.socket, None
             if not self._closed:
-                err = ImError("network", retryable=True)
+                err = ImError("network", retryable=True, drain=graceful)
                 self._err = err
                 if not self.events.full():
                     self.events.put_nowait(err)
+            if ws is not None:
+                with suppress(WebSocketException, OSError):
+                    await ws.close()
 
     async def poll(self) -> AsyncIterator[Event]:
-        if self.socket is None:
-            if self._closed:
-                raise ImError("network", retryable=True)
+        if self._closed:
+            raise ImError("network", retryable=True)
+        if self.socket is None and self._err is None and self.events.empty():
             ws, sock_app = await self._open_ws()
             if not self.app_id or sock_app != self.app_id:
                 await ws.close()
@@ -317,13 +325,15 @@ class Slack:
         deadline = asyncio.get_running_loop().time() + 20
         while (rem := deadline - asyncio.get_running_loop().time()) > 0:
             if self.events.empty() and self._err is not None:
-                raise self._err
+                err, self._err = self._err, None
+                raise err
             try:
                 item = await asyncio.wait_for(self.events.get(), rem)
             except TimeoutError:
                 return
             self._space.set()
             if isinstance(item, ImError):
+                self._err = None
                 raise item
             if item.callback_id is not None:
                 try:

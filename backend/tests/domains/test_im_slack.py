@@ -255,8 +255,8 @@ def test_dm_channel_isolation_callbacks_and_disconnect(
 
             s["push"]({"type": "disconnect", "reason": "link_disabled"})
             await poll_err("network", True)
-            await ad.socket.close()
-            ad.socket, s["ws_app_id"] = None, "A_OTHER"
+            assert ad.socket is None
+            s["ws_app_id"] = "A_OTHER"
             await poll_err("credentials", False)
             assert not ad.socket
             s["ws_app_id"] = "A_SYNTH"
@@ -366,3 +366,66 @@ def test_gateway_backoff_resets_only_after_ready(
         with suppress(asyncio.CancelledError):
             asyncio.run(g.connect(p.org_id, "slack", enc))
         assert delays == expected
+
+
+def test_gateway_poll_drains_on_overload_and_keeps_cancel(
+    slack_server: dict, monkeypatch: Any
+) -> None:
+    s = slack_server
+
+    async def run() -> None:
+        ad = slack.Slack(uuid4(), CREDS)
+        ad.events, ad._put_timeout = asyncio.Queue(maxsize=2), 0.02
+        assert await ad.test_connection() == ID
+        ws, _ = await ad._open_ws()
+        ad.socket, ad.reader = ws, asyncio.create_task(ad._read())
+        for i in ("0", "1", "2"):
+            s["push"](_ev(i, i, f"m{i}"))
+        await asyncio.wait_for(ad.reader, 1)
+        assert [a["envelope_id"] for a in s["acks"]] == ["0", "1"]
+        g, started, completed = gateway.Gateway(engine), [], []
+
+        async def handle_ok(ev: Any, *_a: object) -> None:
+            started.append(ev.event_id)
+            await asyncio.sleep(0.02)
+            completed.append(ev.event_id)
+
+        monkeypatch.setattr(g, "handle", handle_ok)
+        with pytest.raises(ImError) as err:
+            await g.poll(ad, ID, "enc")
+        assert (started, completed) == (["0", "1"], ["0", "1"])
+        assert ad.events.empty()
+        assert (err.value.code, err.value.retryable) == ("network", True)
+        await ad.close()
+
+        ad2 = slack.Slack(uuid4(), CREDS)
+        ad2.events, ad2._put_timeout = asyncio.Queue(maxsize=2), 0.02
+        assert await ad2.test_connection() == ID
+        ws2, _ = await ad2._open_ws()
+        ad2.socket, ad2.reader = ws2, asyncio.create_task(ad2._read())
+        for i in ("0", "1", "2"):
+            s["push"](_ev(f"c{i}", i, f"m{i}"))
+        await asyncio.wait_for(ad2.reader, 1)
+        entered, child_cancelled = asyncio.Event(), False
+
+        async def handle_hang(*_a: object) -> None:
+            nonlocal child_cancelled
+            entered.set()
+            try:
+                await asyncio.get_running_loop().create_future()
+            except asyncio.CancelledError:
+                child_cancelled = True
+                raise
+
+        monkeypatch.setattr(g, "handle", handle_hang)
+        task = asyncio.create_task(g.poll(ad2, ID, "enc"))
+        await entered.wait()
+        await asyncio.sleep(0.01)
+        assert ad2.events.empty()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert child_cancelled and task.cancelled()
+        await ad2.close()
+
+    asyncio.run(run())

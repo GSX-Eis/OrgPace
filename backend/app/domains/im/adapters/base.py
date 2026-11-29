@@ -30,8 +30,10 @@ class Event:
 
 
 class ImError(Exception):
-    def __init__(self, code: str, retryable: bool = False) -> None:
-        self.code, self.retryable = code, retryable
+    def __init__(
+        self, code: str, retryable: bool = False, *, drain: bool = False
+    ) -> None:
+        self.code, self.retryable, self.drain = code, retryable, drain
         super().__init__(code)
 
 

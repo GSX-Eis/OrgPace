@@ -443,15 +443,22 @@ class Gateway:
             if on_ready is not None and isinstance(adapter, Feishu)
             else None
         )
+        drain_error: ImError | None = None
         try:
             async with asyncio.TaskGroup() as group:
                 while True:
-                    async for event in adapter.poll():
-                        mark_ready()
-                        user = event.external_user_id
-                        task = group.create_task(handle(event, pending.get(user)))
-                        pending[user] = task
-                        task.add_done_callback(partial(finished, user))
+                    try:
+                        async for event in adapter.poll():
+                            mark_ready()
+                            user = event.external_user_id
+                            task = group.create_task(handle(event, pending.get(user)))
+                            pending[user] = task
+                            task.add_done_callback(partial(finished, user))
+                    except ImError as error:
+                        if not error.drain:
+                            raise
+                        drain_error = error
+                        break
                     mark_ready()
                     if isinstance(
                         adapter, Wecom
@@ -472,6 +479,8 @@ class Gateway:
         finally:
             if ready_handle is not None:
                 ready_handle.cancel()
+        if drain_error is not None:
+            raise drain_error
 
     async def connect(self, org_id: UUID, platform: Platform, credentials: str) -> None:
         delay = 1
