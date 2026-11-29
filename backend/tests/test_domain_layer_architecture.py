@@ -33,6 +33,7 @@ LAYER_BY_DOMAIN: dict[str, int] = {
     "work": 2,
     "capacity": 2,
     "planning": 2,
+    "collab": 2,
     "inbox": 2,
     "employee_tools": 2,
     "manager_tools": 2,

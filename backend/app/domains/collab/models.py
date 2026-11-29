@@ -1,0 +1,276 @@
+from datetime import date, datetime
+from enum import StrEnum
+from uuid import UUID
+
+from pydantic import JsonValue
+from sqlalchemy import (
+    CheckConstraint,
+    Column,
+    DateTime,
+    ForeignKeyConstraint,
+    Index,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlmodel import Field
+
+from app.domains.base import TenantRecord, enum_type, tenant_fk
+
+
+def member_fk(column: str) -> ForeignKeyConstraint:
+    return ForeignKeyConstraint(
+        ["org_id", column], ["org_membership.org_id", "org_membership.user_id"]
+    )
+
+
+def _jlist() -> Column[list[dict[str, JsonValue]]]:
+    return Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+
+
+class GoalStatus(StrEnum):
+    DRAFT, ACTIVE, COMPLETED, CANCELLED = "draft", "active", "completed", "cancelled"
+
+
+class WorkKind(StrEnum):
+    EXECUTION, CO_DESIGN = "execution", "co_design"
+    REVIEW_MENTORING, VERIFICATION = "review_mentoring", "verification"
+
+
+class WorkStatus(StrEnum):
+    OPEN, IN_PROGRESS, DONE, CANCELLED = "open", "in_progress", "done", "cancelled"
+
+
+class RelationKind(StrEnum):
+    WORK_DEPENDENCY, PERSON_COLLABORATION = "work_dependency", "person_collaboration"
+
+
+class DependencyKind(StrEnum):
+    FINISH_TO_START, START_TO_START = "finish_to_start", "start_to_start"
+
+
+class CollaborationKind(StrEnum):
+    CO_CREATE, MENTOR_REVIEW = "co_create", "mentor_review"
+    HANDOFF, PARALLEL = "handoff", "parallel"
+
+
+class CommitmentStatus(StrEnum):
+    ACTIVE, DONE, CANCELLED = "active", "done", "cancelled"
+
+
+class CommitmentTrackingState(StrEnum):
+    NO_TASKS, ON_TRACK, TASKS_DONE = "no_tasks", "on_track", "tasks_done"
+    OVERDUE, HANDED_OVER, STATUS_UNKNOWN = "overdue", "handed_over", "status_unknown"
+
+
+class PatchKind(StrEnum):
+    PROPOSE, ADJUST = "propose", "adjust"
+    FEEDBACK_RESPONSE, CANCEL = "feedback_response", "cancel"
+
+
+class PatchStatus(StrEnum):
+    PENDING, COMMITTED, FAILED, WITHDRAWN = (
+        "pending",
+        "committed",
+        "failed",
+        "withdrawn",
+    )
+
+
+class ApprovalRole(StrEnum):
+    GOAL_OWNER, SELF_CONSENT = "goal_owner", "self_consent"
+    MANAGER_OF_PERSON = "manager_of_person"
+
+
+class ApprovalDecision(StrEnum):
+    APPROVED, REJECTED = "approved", "rejected"
+
+
+_tfk, _mfk, _ix, _uq = tenant_fk, member_fk, Index, UniqueConstraint
+
+
+def _ck(expr: str, name: str) -> CheckConstraint:
+    return CheckConstraint(expr, name=name)
+
+
+_REL_CK = (
+    "(relation_kind = 'work_dependency' AND source_work_id IS NOT NULL "
+    "AND target_work_id IS NOT NULL AND source_work_id <> target_work_id "
+    "AND dependency_kind IN ('finish_to_start', 'start_to_start') "
+    "AND work_id IS NULL AND source_employee_id IS NULL "
+    "AND target_employee_id IS NULL AND collaboration_kind IS NULL) OR "
+    "(relation_kind = 'person_collaboration' AND work_id IS NOT NULL "
+    "AND source_employee_id IS NOT NULL AND target_employee_id IS NOT NULL "
+    "AND source_employee_id <> target_employee_id "
+    "AND collaboration_kind IN ('co_create', 'mentor_review', 'handoff', 'parallel') "
+    "AND source_work_id IS NULL AND target_work_id IS NULL AND dependency_kind IS NULL)"
+)
+_CMT_IX = ("org_id", "employee_id", "status", "start_date", "end_date")
+_APPR_UQ = _uq(
+    "org_id",
+    "patch_id",
+    "approval_role",
+    "subject_employee_id",
+    name="uq_collab_patch_approval_decision",
+    postgresql_nulls_not_distinct=True,
+)
+_UNSET = object()
+
+
+def _ef[E: StrEnum](enum_cls: type[E], default: object = _UNSET) -> E:
+    if default is _UNSET:
+        return Field(sa_type=enum_type(enum_cls))  # type: ignore[no-any-return]
+    return Field(default=default, sa_type=enum_type(enum_cls))  # type: ignore[no-any-return]
+
+
+def _dtf() -> datetime | None:
+    return Field(default=None, sa_type=DateTime(timezone=True))  # type: ignore[no-any-return]
+
+
+class CollabGoal(TenantRecord, table=True):
+    __tablename__ = "collab_goal"
+    __table_args__ = (
+        _uq("org_id", "id"),
+        _mfk("owner_user_id"),
+        _tfk("context_department_id", "department"),
+        _ck("target_end >= target_start", "ck_collab_goal_dates"),
+        _ck("revision >= 1", "ck_collab_goal_revision"),
+        _ix("ix_collab_goal_org_status", "org_id", "status"),
+    )
+    title: str
+    description: str = ""
+    target_start: date
+    target_end: date
+    priority: int = 0
+    status: GoalStatus = _ef(GoalStatus, GoalStatus.DRAFT)
+    owner_user_id: UUID
+    origin: str = "web"
+    context_department_id: UUID | None = None
+    revision: int = 1
+
+
+class CollabWork(TenantRecord, table=True):
+    __tablename__ = "collab_work"
+    __table_args__ = (
+        _uq("org_id", "id"),
+        _tfk("goal_id", "collab_goal"),
+        _tfk("parent_work_id", "collab_work"),
+        _ck(
+            "parent_work_id IS NULL OR parent_work_id <> id",
+            "ck_collab_work_parent_not_self",
+        ),
+        _ck("window_end >= window_start", "ck_collab_work_window"),
+        _ck("headcount IS NULL OR headcount >= 1", "ck_collab_work_headcount"),
+        _ck(
+            "allocation_percent IS NULL OR allocation_percent BETWEEN 1 AND 100",
+            "ck_collab_work_allocation",
+        ),
+        _ix("ix_collab_work_org_goal", "org_id", "goal_id"),
+    )
+    goal_id: UUID
+    parent_work_id: UUID | None = None
+    title: str
+    deliverable: str = ""
+    required_capabilities: list[dict[str, JsonValue]] = Field(
+        default_factory=list, sa_column=_jlist()
+    )
+    window_start: date
+    window_end: date
+    work_kind: WorkKind = _ef(WorkKind, WorkKind.EXECUTION)
+    headcount: int | None = None
+    allocation_percent: int | None = None
+    status: WorkStatus = _ef(WorkStatus, WorkStatus.OPEN)
+
+
+class CollabRelation(TenantRecord, table=True):
+    __tablename__ = "collab_relation"
+    __table_args__ = (
+        _uq("org_id", "id"),
+        _tfk("goal_id", "collab_goal"),
+        _tfk("source_work_id", "collab_work"),
+        _tfk("target_work_id", "collab_work"),
+        _tfk("work_id", "collab_work"),
+        _tfk("source_employee_id", "employee"),
+        _tfk("target_employee_id", "employee"),
+        _ck(_REL_CK, "ck_collab_relation_kind_payload"),
+        _ix("ix_collab_relation_org_goal", "org_id", "goal_id"),
+    )
+    goal_id: UUID
+    relation_kind: RelationKind = _ef(RelationKind)
+    source_work_id: UUID | None = None
+    target_work_id: UUID | None = None
+    dependency_kind: DependencyKind | None = _ef(DependencyKind, None)
+    work_id: UUID | None = None
+    source_employee_id: UUID | None = None
+    target_employee_id: UUID | None = None
+    collaboration_kind: CollaborationKind | None = _ef(CollaborationKind, None)
+
+
+class CollabPatch(TenantRecord, table=True):
+    __tablename__ = "collab_patch"
+    __table_args__ = (
+        _uq("org_id", "id"),
+        _tfk("goal_id", "collab_goal"),
+        _mfk("proposed_by_user_id"),
+        _ck("base_revision >= 1", "ck_collab_patch_base_revision"),
+        _ix("ix_collab_patch_org_status_hold", "org_id", "status", "hold_expires_at"),
+        _ix("ix_collab_patch_org_goal", "org_id", "goal_id"),
+    )
+    goal_id: UUID
+    kind: PatchKind = _ef(PatchKind)
+    status: PatchStatus = _ef(PatchStatus, PatchStatus.PENDING)
+    fail_reason: str | None = None
+    ops: list[dict[str, JsonValue]] = Field(default_factory=list, sa_column=_jlist())
+    proposed_by_user_id: UUID
+    hold_expires_at: datetime | None = _dtf()
+    committed_at: datetime | None = _dtf()
+    base_revision: int = 1
+
+
+class CollabCommitment(TenantRecord, table=True):
+    __tablename__ = "collab_commitment"
+    __table_args__ = (
+        _uq("org_id", "id"),
+        _tfk("goal_id", "collab_goal"),
+        _tfk("work_id", "collab_work"),
+        _tfk("employee_id", "employee"),
+        _tfk("source_patch_id", "collab_patch"),
+        _tfk("linked_task_id", "task"),
+        _ck("allocation_percent BETWEEN 1 AND 100", "ck_collab_commitment_allocation"),
+        _ck("end_date >= start_date", "ck_collab_commitment_dates"),
+        _ix("ix_collab_commitment_org_emp_status_dates", *_CMT_IX),
+    )
+    goal_id: UUID
+    work_id: UUID
+    employee_id: UUID
+    role_in_work: str = "execution"
+    allocation_percent: int
+    start_date: date
+    end_date: date
+    status: CommitmentStatus = _ef(CommitmentStatus, CommitmentStatus.ACTIVE)
+    source_patch_id: UUID | None = None
+    linked_task_id: UUID | None = None
+    tracking_state: CommitmentTrackingState = _ef(
+        CommitmentTrackingState, CommitmentTrackingState.NO_TASKS
+    )
+    tracking_changed_at: datetime | None = _dtf()
+    closed_at: datetime | None = _dtf()
+
+
+class CollabPatchApproval(TenantRecord, table=True):
+    __tablename__ = "collab_patch_approval"
+    __table_args__ = (
+        _uq("org_id", "id"),
+        _tfk("patch_id", "collab_patch"),
+        _mfk("approver_user_id"),
+        _tfk("subject_employee_id", "employee"),
+        _APPR_UQ,
+        _ix("ix_collab_patch_approval_org_patch", "org_id", "patch_id"),
+    )
+    patch_id: UUID
+    approver_user_id: UUID
+    subject_employee_id: UUID | None = None
+    approval_role: ApprovalRole = _ef(ApprovalRole)
+    decision: ApprovalDecision = _ef(ApprovalDecision)
+    reason: str | None = None
+    via: str = "web"

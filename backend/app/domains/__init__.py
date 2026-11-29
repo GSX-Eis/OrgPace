@@ -8,6 +8,7 @@ from app.domains.bot import models as bot
 from app.domains.capability import models as capability
 from app.domains.capacity import models as capacity
 from app.domains.change_request import models as change_request
+from app.domains.collab import models as collab
 from app.domains.drafting import models as drafting
 from app.domains.evidence import models as evidence
 from app.domains.im import models as im
@@ -31,6 +32,7 @@ __all__ = [
     "capability",
     "capacity",
     "change_request",
+    "collab",
     "drafting",
     "evidence",
     "inbox",
