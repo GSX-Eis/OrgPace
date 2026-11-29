@@ -213,7 +213,7 @@ def test_g4_g5_g7_holds_history_and_tenant_isolation(tx_db: Session) -> None:
         d = wb_d | {"actor_employee_id": eid, "task_id": tid, "source_ref": ref}
         env.mk(WorkEvent, d)
     c1 = A.cmt(ga1, w1, eb, 20)
-    A.cmt(ga1, w2, ec, 20)
+    c2 = A.cmt(ga1, w2, ec, 20)
     A.cmt(ga1, w1, ed, 20, False)
     ca2, _ = A.cmt(ga2, wa2, ea, 30), B.cmt(gb, wb, eb1, 40)
     rk_w, dk = cm.RelationKind.WORK_DEPENDENCY, cm.DependencyKind.START_TO_START
@@ -232,7 +232,7 @@ def test_g4_g5_g7_holds_history_and_tenant_isolation(tx_db: Session) -> None:
 
     g1 = A.load(goal_ids=[ga1])
     assert {p.person_id for p in g1.people} == {str(ea), str(eb), str(ec), str(ed)}
-    assert {g.goal_id for g in g1.goals} == {str(ga1)}
+    assert {g.goal_id for g in g1.goals} == {str(ga1)} and len(g1.relations) == 1
     assert {w.work_id for w in g1.works} == {str(w1), str(w2)}
     pa, pb, pc, pd = (g1.person(str(x)) for x in (ea, eb, ec, ed))
     assert pa and pb and pc and pd
@@ -240,7 +240,10 @@ def test_g4_g5_g7_holds_history_and_tenant_isolation(tx_db: Session) -> None:
     assert [c.commitment_id for c in pa.active_commitments] == [str(ca2.id)]
     for px, ex in ((pa, {eb}), (pc, {eb}), (pb, {ea, ec}), (pd, set())):
         assert px.collaboration_history == frozenset(str(x) for x in ex)
-    exp_pb, exp_c = {str(c1.id), str(ch), str(cs)}, {str(c1.id), str(ca2.id)}
+    exp_pb, exp_c = (
+        {str(c1.id), str(ch), str(cs)},
+        {str(c1.id), str(c2.id), str(ca2.id)},
+    )
     assert {c.commitment_id for c in pb.active_commitments} == exp_pb
     for kw in ({"exclude_patch_id": p_ok.id}, {"include_pending_holds": False}):
         assert {c.commitment_id for c in A.load(**kw).all_commitments()} == exp_c
