@@ -43,7 +43,7 @@ class _Exp:
     owners: set[str]
     vis: set[str]
     red_w: set[UUID]
-    hid_k: tuple[str, ...] = ()
+    rel_cnt: tuple[int, int] = (4, 0)
     hid_tok: tuple[str, ...] = ()
     has_red: bool = False
 
@@ -220,19 +220,24 @@ def _chk(
             assert g["owner_user_id"] is None and g["owner_name"] is None
     assert (det["owner_user_id"] is None) == ("owner" not in exp.owners)
     assert det["has_redacted_cross_department"] is exp.has_red
-    for k in exp.hid_k:
+    for k in {"emp_a", "emp_asub", "emp_b1", "emp_b2"} - exp.vis:
         assert str(env.refs[k].eid) not in raw and env.refs[k].name not in raw
     for tok in exp.hid_tok:
         assert tok not in raw
     vis_c = [c for c in det["commitments"] if not c["person_redacted"]]
     red_c = [c for c in det["commitments"] if c["person_redacted"]]
+    assert len(vis_c) == len(exp.vis) and len(red_c) == len(exp.red_w)
     assert {c["employee_id"] for c in vis_c} == {str(env.refs[k].eid) for k in exp.vis}
     assert {c["work_id"] for c in red_c} == {str(w) for w in exp.red_w}
-    red_keys = (
-        "id employee_id employee_name role_in_work status tracking_state "
-        "allocation_percent start_date end_date"
+    pc = [r for r in det["relations"] if r["relation_kind"] == "person_collaboration"]
+    pr = [r for r in pc if r["person_redacted"]]
+    assert (len(pc) - len(pr), len(pr)) == exp.rel_cnt and all(
+        r["id"] is None for r in pr
+    )
+    rk_none = (
+        "id employee_id employee_name role_in_work status tracking_state allocation_percent start_date end_date"
     ).split()
-    assert all(c[f] is None for c in red_c for f in red_keys)
+    assert all(c[f] is None for c in red_c for f in rk_none)
 
 
 def test_c2_create_goal_without_department(
@@ -301,21 +306,14 @@ def test_c3_department_scoped_matrix_and_open_mode(
                 set(),
                 {"emp_a"},
                 {env.w1, env.w2},
-                ("emp_asub", "emp_b1", "emp_b2"),
+                (0, 3),
                 ("on_track", "lead", *hid_all),
                 True,
             ),
         ),
         (
             "emp_asub",
-            _Exp(
-                {"emp_asub"},
-                {"emp_asub"},
-                {env.w1, env.w2},
-                ("emp_a", "emp_b1", "emp_b2"),
-                hid_all,
-                True,
-            ),
+            _Exp({"emp_asub"}, {"emp_asub"}, {env.w1, env.w2}, (0, 3), hid_all, True),
         ),
         (
             "owner",
@@ -323,22 +321,24 @@ def test_c3_department_scoped_matrix_and_open_mode(
                 {"owner", "emp_asub"},
                 {"emp_a", "emp_asub"},
                 {env.w2},
-                ("emp_b1", "emp_b2"),
+                (1, 2),
                 hid_all,
                 True,
             ),
         ),
         ("admin", open_exp),
     )
+    dets: dict[str, dict[str, Any]] = {}
     for role, exp in cases:
         rl, rd = (
             _get(client, env, role, "/goals"),
             _get(client, env, role, f"/goals/{env.gid}"),
         )
         assert rl.status_code == 200 and rd.status_code == 200
-        _chk(env, rl.json(), rd.json(), rd.text, exp)
+        dets[role] = rd.json()
+        _chk(env, rl.json(), dets[role], rd.text, exp)
 
-    ow_det = _get(client, env, "owner", f"/goals/{env.gid}").json()
+    ow_det = dets["owner"]
     sub_c = next(
         c
         for c in ow_det["commitments"]
@@ -411,14 +411,8 @@ def test_c5_c6_cross_tenant_and_disabled_gate(
                 == 404
             )
 
-    fp = Principal(
-        ActorKind.USER,
-        env.foid,
-        env.refs["foreign"].uid,
-        env.refs["foreign"].eid,
-        True,
-        frozenset(),
-    )
+    f_ref = env.refs["foreign"]
+    fp = Principal(ActorKind.USER, env.foid, f_ref.uid, f_ref.eid, True, frozenset())
     gi = queries.GoalCreateInput(title="X", target_start=W1, target_end=W1_E)
     for call in (
         lambda: queries.list_goals(fp, db, org_id=env.oid),
