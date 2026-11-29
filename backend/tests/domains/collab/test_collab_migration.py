@@ -14,9 +14,7 @@ from sqlmodel import Session, SQLModel, select
 
 from app.authz.principal import Principal
 from app.domains.audit.models import ActorKind
-from app.domains.capacity.models import ApprovalMode as AM
-from app.domains.capacity.models import CapacitySetting
-from app.domains.capacity.models import VisibilityMode as VM
+from app.domains.capacity import models as cap
 from app.domains.collab import models as cm
 from app.domains.org import models as om
 from app.domains.org.departments import delete_department
@@ -33,15 +31,13 @@ TABLES = tuple(
         "collab_patch collab_commitment collab_patch_approval"
     ).split()
 )
-_RK = {
-    "sw": "source_work_id",
-    "tw": "target_work_id",
-    "dk": "dependency_kind",
-    "wk": "work_id",
-    "se": "source_employee_id",
-    "te": "target_employee_id",
-    "ck": "collaboration_kind",
-}
+_RK = dict(
+    p.split(":")
+    for p in (
+        "sw:source_work_id tw:target_work_id dk:dependency_kind wk:work_id "
+        "se:source_employee_id te:target_employee_id ck:collaboration_kind"
+    ).split()
+)
 _SeedT = tuple[UUID, UUID, UUID, UUID, UUID, UUID, UUID, UUID, UUID | None]
 
 
@@ -140,7 +136,7 @@ def test_m1_m2_roundtrip_defaults_and_single_head(
     if with_legacy:
         with Session(migration_engine) as db:
             oid, uid = _org_user(db)
-            r = CapacitySetting(org_id=oid, enabled=True, updated_by_user_id=uid)
+            r = cap.CapacitySetting(org_id=oid, enabled=True, updated_by_user_id=uid)
             insert_historical_rows(db, r)
             db.commit()
             cs_id = r.id
@@ -152,9 +148,9 @@ def test_m1_m2_roundtrip_defaults_and_single_head(
         assert mc <= {c["name"] for c in insp.get_columns("capacity_setting")}
         if cs_id and i == 0:
             with Session(migration_engine) as db:
-                r = db.get_one(CapacitySetting, cs_id)
-                assert r.visibility_mode == VM.DEPARTMENT_SCOPED
-                assert r.approval_mode == AM.MANAGER_ROUTED
+                r = db.get_one(cap.CapacitySetting, cs_id)
+                assert r.visibility_mode == cap.VisibilityMode.DEPARTMENT_SCOPED
+                assert r.approval_mode == cap.ApprovalMode.MANAGER_ROUTED
                 for c in mc:
                     q = sa.text(f"UPDATE capacity_setting SET {c} = 'x' WHERE id = :id")
                     with pytest.raises(IntegrityError), db.begin_nested():
@@ -172,14 +168,22 @@ def test_m1_m2_roundtrip_defaults_and_single_head(
 def test_m3_downgrade_protects_collab_data_and_non_default_settings(
     migration_engine: sa.Engine, blocker: str
 ) -> None:
-    vis = VM.OPEN if "open" in blocker else VM.DEPARTMENT_SCOPED
-    app = AM.DIRECT_CONSENT if "direct" in blocker else AM.MANAGER_ROUTED
+    vis = (
+        cap.VisibilityMode.OPEN
+        if "open" in blocker
+        else cap.VisibilityMode.DEPARTMENT_SCOPED
+    )
+    app = (
+        cap.ApprovalMode.DIRECT_CONSENT
+        if "direct" in blocker
+        else cap.ApprovalMode.MANAGER_ROUTED
+    )
     cs_id: UUID | None = None
     with Session(migration_engine) as db:
         if blocker in {"visibility_open", "approval_direct_consent"}:
             oid, uid = _org_user(db)
             db.add(
-                cs := CapacitySetting(
+                cs := cap.CapacitySetting(
                     org_id=oid,
                     enabled=True,
                     updated_by_user_id=uid,
@@ -204,7 +208,7 @@ def test_m3_downgrade_protects_collab_data_and_non_default_settings(
         migrate(migration_engine, "downgrade", PREV)
     with Session(migration_engine) as db:
         if cs_id:
-            sv = db.get_one(CapacitySetting, cs_id)
+            sv = db.get_one(cap.CapacitySetting, cs_id)
             assert (sv.visibility_mode, sv.approval_mode) == (vis, app)
         else:
             cls = getattr(cm, "".join(w.title() for w in blocker.split("_")))
@@ -270,18 +274,17 @@ def _no_target_dept(tm: sa.FromClause, db_cols: set[str]) -> bool:
     return "target_department_id" not in (db_cols | set(tm.c.keys()))
 
 
-def _fk_v(md: sa.MetaData) -> list[str]:
-    return [
-        t.name
-        for t in md.tables.values()
-        if not t.name.startswith("collab_")
-        for fk in t.foreign_keys
-        if fk.column.table.name.startswith("collab_")
-    ]
-
-
 @pytest.mark.unit
 def test_m7_collab_architecture_single_head_and_l0_isolation() -> None:
+    def fk_v(md: sa.MetaData) -> list[str]:
+        return [
+            t.name
+            for t in md.tables.values()
+            if not t.name.startswith("collab_")
+            for fk in t.foreign_keys
+            if fk.column.table.name.startswith("collab_")
+        ]
+
     bdir = Path(__file__).resolve().parents[3]
     cfg = Config(str(bdir / "alembic.ini"))
     cfg.set_main_option("script_location", str(bdir / "app/alembic"))
@@ -289,22 +292,17 @@ def test_m7_collab_architecture_single_head_and_l0_isolation() -> None:
     heads = sd.get_heads()
     revs = {r.revision for r in sd.walk_revisions("base", heads[0])}
     rev = sd.get_revision(CURR)
-    assert len(heads) == 1
-    assert {CURR, PREV} <= revs
+    assert len(heads) == 1 and {CURR, PREV} <= revs
     assert rev is not None and rev.down_revision == PREV
     for n in ast.walk(ast.parse((bdir / "app/domains/collab/models.py").read_text())):
         if isinstance(n, ast.Import):
             assert not any(a.name.startswith("app.domains.capacity") for a in n.names)
         elif isinstance(n, ast.ImportFrom) and n.module:
             assert not n.module.startswith("app.domains.capacity")
-    assert _fk_v(SQLModel.metadata) == []
+    assert fk_v(SQLModel.metadata) == []
     p, tbl, col = sa.MetaData(), sa.Table, sa.Column
-    g_p = tbl(
-        "collab_goal",
-        p,
-        col("id", sa.Integer, primary_key=True),
-        col("target_department_id", sa.Integer),
-    )
-    assert not _no_target_dept(g_p, {"id"})
+    tbl("collab_goal", p, col("id", sa.Integer, primary_key=True))
+    bad = tbl("bad", p, col("target_department_id", sa.Integer))
+    assert not _no_target_dept(bad, {"id"})
     tbl("profile_probe", p, col("goal_id", sa.Integer, sa.ForeignKey("collab_goal.id")))
-    assert _fk_v(p) == ["profile_probe"]
+    assert fk_v(p) == ["profile_probe"]
