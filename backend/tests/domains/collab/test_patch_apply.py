@@ -48,7 +48,7 @@ class _Env:
         )
         self.sub_u, self.sub_e, _ = self._p("S", self.da.id)
         self.peer_u, self.peer_e, _ = self._p("P", self.db_.id)
-        self.other_emp = self.mk(om.Employee, {"display_name": "O"}, self.other_org.id)
+        self.other_u, self.other_emp_id, _ = self._p("O", None, oid=self.other_org.id)
 
     def mk_org(self, nm: str) -> om.Organization:
         r = om.Organization(name=nm, slug=f"pa-{u().hex[:8]}")
@@ -62,25 +62,26 @@ class _Env:
         self.db.flush()
         return r
 
-    def _p(self, nm: str, dp: UUID | None, mg: frozenset[UUID] = frozenset()) -> Any:
-        uid, mail = u(), f"{u().hex[:8]}@t.local"
+    def _p(
+        self,
+        nm: str,
+        dp: UUID | None,
+        mg: frozenset[UUID] = frozenset(),
+        oid: UUID | None = None,
+    ) -> Any:
+        uid, mail, org = u(), f"{u().hex[:8]}@t.local", oid or self.org.id
         self.db.add(User(id=uid, username=mail, email=mail, hashed_password="x"))
         self.db.flush()
-        emp = self.mk(om.Employee, {"department_id": dp, "display_name": nm})
-        self.mk(om.OrgMembership, {"user_id": uid, "employee_id": emp.id})
-        return (
-            uid,
-            emp.id,
-            Principal(ActorKind.USER, self.org.id, uid, emp.id, False, mg),
-        )
+        emp = self.mk(om.Employee, {"department_id": dp, "display_name": nm}, org)
+        self.mk(om.OrgMembership, {"user_id": uid, "employee_id": emp.id}, org)
+        return uid, emp.id, Principal(ActorKind.USER, org, uid, emp.id, False, mg)
 
-    def goal(self, title: str = "G", oid: UUID | None = None) -> cm.CollabGoal:
+    def goal(
+        self, title: str = "G", oid: UUID | None = None, owner: UUID | None = None
+    ) -> cm.CollabGoal:
         d = {"title": title, "target_start": W1, "target_end": W4}
-        return self.mk(
-            cm.CollabGoal,
-            d | {"status": cm.GoalStatus.ACTIVE, "owner_user_id": self.mgr_u},
-            oid,
-        )
+        d |= {"status": cm.GoalStatus.ACTIVE, "owner_user_id": owner or self.mgr_u}
+        return self.mk(cm.CollabGoal, d, oid)
 
     def pr(self, gid: UUID) -> cm.CollabPatch:
         d = {"goal_id": gid, "kind": cm.PatchKind.PROPOSE, "ops": []}
@@ -173,9 +174,9 @@ def test_collect_touched_employee_ids(tx_db: Session) -> None:
         "collaboration_kind": cm.CollaborationKind.CO_CREATE,
     }
     rel = E.rel(g1.id, rd)
-    og = E.goal("OG", E.other_org.id)
+    og = E.goal("OG", E.other_org.id, E.other_u)
     ow = E.work(og.id, "OW", oid=E.other_org.id)
-    E.cmt(og.id, ow.id, E.other_emp.id, 10, oid=E.other_org.id)
+    E.cmt(og.id, ow.id, E.other_emp_id, 10, oid=E.other_org.id)
     rt = sp.InjectRTFeedback("leave", person_id=str(E.sub_e), week_start=W1)
     ops = (
         sp.RemoveWork(str(w_rm.id)),
