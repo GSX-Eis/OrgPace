@@ -17,7 +17,10 @@ from app.domains.scheduling_core import (
     PersonNode,
     ProjectionScope,
     RelationEdge,
+    SolverIncompleteError,
     SplitWork,
+    ValidationFinding,
+    ValidationReport,
     WeeklyAvailability,
     WorkNode,
     WorldGraph,
@@ -86,45 +89,25 @@ def test_public_api_exports_and_purity_gate() -> None:
     assert check_scheduling_core_purity(CORE_DIR) == []
 
 
-def _filled_subgraph(result: sc.SolveResult) -> WorldGraph:
-    filled = set(result.filled_work_ids)
-    g = result.graph
-    return WorldGraph(
-        people=g.people,
-        goals=g.goals,
-        works=tuple(w for w in g.works if w.work_id in filled),
-        relations=tuple(
-            r
-            for r in g.relations
-            if (
-                r.relation_type == "work_dependency"
-                and r.source_id in filled
-                and r.target_id in filled
-            )
-            or (r.relation_type == "person_collaboration" and r.work_id in filled)
-        ),
-        commitments=tuple(c for c in g.commitments if c.work_id in filled),
-        capability_levels=g.capability_levels,
-    )
-
-
 @pytest.mark.parametrize("key", list(EVAL_CASES))
 def test_14_cases_solver_validate_and_projections_cross_check(key: str) -> None:
     graph, cur, elastic = _roles_to_world_graph(EVAL_CASES[key])
+    in_rep = validate(graph, allow_elastic=elastic)
     solver: GraphSolverPort = CpSatGraphSolver()
     result = solver.solve(graph, allow_elastic=elastic, current_week=cur)
 
-    filled_rep = validate(_filled_subgraph(result), allow_elastic=elastic)
+    filled_rep = validate(result.filled_subgraph(), allow_elastic=elastic)
     assert filled_rep.hard_violation_count == 0 and filled_rep.is_feasible
 
     full_rep = validate(result.graph, allow_elastic=elastic)
-    if key == "full-allocation":
-        # Input fixture has an overlapping finish_to_start window on unfillable 1.1 -> 1.2.
-        assert set(result.unfilled_work_ids) == {"1.1", "1.2"}
-        assert [f.code for f in full_rep.hard_findings] == ["dependency_time_inversion"]
-        assert full_rep.hard_findings[0].work_id == "1.2"
-    else:
-        assert full_rep.hard_violation_count == 0 and full_rep.is_feasible
+    assert set(full_rep.hard_findings) <= set(in_rep.hard_findings)
+    unfilled = set(result.unfilled_work_ids)
+    for f in full_rep.hard_findings:
+        assert f.work_id in unfilled
+        if f.code == "dependency_time_inversion":
+            det = dict(f.details)
+            assert det["source_work_id"] in unfilled
+            assert det["target_work_id"] in unfilled
 
     scope = ProjectionScope(allow_elastic=elastic)
     sched = project_schedule(result.graph, scope)
@@ -136,6 +119,52 @@ def test_14_cases_solver_validate_and_projections_cross_check(key: str) -> None:
     assert len(sched.goals) == len(result.graph.goals)
     assert not dep.has_cycle
     assert all(not rc.overloaded for rc in dep.resource_conflicts)
+
+
+def test_unfilled_time_inversion_preserved_and_post_validate_gate_blocks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    p1 = PersonNode(
+        "p1",
+        (CapabilityRecord("be", "senior", "confirmed", 3),),
+        (_wa(W1, other=0), _wa(W2, other=0), _wa(W3, other=0)),
+    )
+    req = (CapabilityRequirement("be", "senior", True),)
+    works = (
+        WorkNode("a", "g1", "A", "D", W1, D13, req, allocation_percent=75),
+        WorkNode("b", "g1", "B", "D", W2, D13, req, allocation_percent=50),
+    )
+    rels = (RelationEdge("dep:a->b", "work_dependency", "a", "b", "finish_to_start"),)
+    g_unfill = WorldGraph((p1,), (GoalNode("g1", "G", W1, D13),), works, rels)
+
+    res_u = CpSatGraphSolver().solve(g_unfill, max_delay_weeks=2, current_week=W1)
+    assert res_u.filled_work_ids == () and set(res_u.unfilled_work_ids) == {"a", "b"}
+    assert res_u.graph.works == works and res_u.graph.relations == rels
+    assert validate(res_u.filled_subgraph()).hard_violation_count == 0
+    assert validate(res_u.graph).hard_violation_count == 1
+
+    g_ok = WorldGraph(
+        (p1,),
+        (GoalNode("g1", "G", W1, D5),),
+        (WorkNode("w_ok", "g1", "W", "D", W1, D5, req, allocation_percent=40),),
+    )
+    monkeypatch.setattr(
+        "app.domains.scheduling_core.cpsat_adapter.validate",
+        lambda *_a, **_kw: ValidationReport(
+            "infeasible",
+            (
+                ValidationFinding(
+                    "over_capacity",
+                    "hard_infeasible",
+                    "injected",
+                    person_id="p1",
+                    week_start=W1,
+                ),
+            ),
+        ),
+    )
+    with pytest.raises(SolverIncompleteError, match="post-solve validate"):
+        CpSatGraphSolver().solve(g_ok, current_week=W1)
 
 
 def test_scenario_b_end_to_end_via_package_root() -> None:

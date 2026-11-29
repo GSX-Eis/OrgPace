@@ -8,6 +8,7 @@ from time import perf_counter
 from typing import Any, Protocol
 
 from . import types as st
+from .validator import ValidationFinding, validate
 
 
 class SolverIncompleteError(RuntimeError):
@@ -20,6 +21,28 @@ class SolveResult:
     filled_work_ids: tuple[str, ...]
     unfilled_work_ids: tuple[str, ...]
     total_delay_weeks: int
+
+    def filled_subgraph(self) -> st.WorldGraph:
+        """Return a WorldGraph restricted to filled works, their edges, and commitments."""
+        filled = set(self.filled_work_ids)
+        g = self.graph
+        return st.WorldGraph(
+            people=g.people,
+            goals=g.goals,
+            works=tuple(w for w in g.works if w.work_id in filled),
+            relations=tuple(
+                r
+                for r in g.relations
+                if (
+                    r.relation_type == "work_dependency"
+                    and r.source_id in filled
+                    and r.target_id in filled
+                )
+                or (r.relation_type == "person_collaboration" and r.work_id in filled)
+            ),
+            commitments=tuple(c for c in g.commitments if c.work_id in filled),
+            capability_levels=g.capability_levels,
+        )
 
 
 class GraphSolverPort(Protocol):
@@ -161,6 +184,17 @@ def _existing_segs(
         parts = _periods(rs, re_) if len(fs) < w.headcount else ((rs, re_),)
         out.extend((ps, pe, fs) for ps, pe in parts)
     return tuple(out)
+
+
+def _touches_filled(
+    f: ValidationFinding, filled: set[str], filled_pw: set[tuple[str, date]]
+) -> bool:
+    if f.code == "work_decomposition_limit_exceeded":
+        return False
+    if f.work_id in filled or (f.person_id, f.week_start) in filled_pw:
+        return True
+    cyc = dict(f.details).get("cycle_work_ids")
+    return isinstance(cyc, str) and any(w in filled for w in cyc.split(","))
 
 
 def _merge_commitments(
@@ -441,6 +475,22 @@ class CpSatGraphSolver:
             commitments=graph.commitments + tuple(new_comms),
         )
         check()
+        filled_set = set(filled_ids)
+        filled_pw = {
+            (c.person_id, ws)
+            for c in out.all_commitments()
+            if c.work_id in filled_set
+            for ws in st.iter_weeks(c.start_date, c.end_date)
+        }
+        rep = validate(out, allow_elastic=allow_elastic)
+        bad_findings = [
+            f for f in rep.hard_findings if _touches_filled(f, filled_set, filled_pw)
+        ]
+        if bad_findings:
+            codes = ", ".join(sorted({f.code for f in bad_findings}))
+            raise SolverIncompleteError(
+                f"Solver output failed post-solve validate: {codes}"
+            )
         return SolveResult(
             out, tuple(filled_ids), tuple(unfilled_ids), sum(delays_by_wid.values())
         )
