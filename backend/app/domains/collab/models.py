@@ -100,14 +100,6 @@ _REL_CK = (
     "AND source_work_id IS NULL AND target_work_id IS NULL AND dependency_kind IS NULL)"
 )
 _CMT_IX = ("org_id", "employee_id", "status", "start_date", "end_date")
-_APPR_UQ = _uq(
-    "org_id",
-    "patch_id",
-    "approval_role",
-    "subject_employee_id",
-    name="uq_collab_patch_approval_decision",
-    postgresql_nulls_not_distinct=True,
-)
 _UNSET = object()
 
 
@@ -263,7 +255,14 @@ class CollabPatchApproval(TenantRecord, table=True):
         _tfk("patch_id", "collab_patch"),
         _mfk("approver_user_id"),
         _tfk("subject_employee_id", "employee"),
-        _APPR_UQ,
+        _uq(
+            "org_id",
+            "patch_id",
+            "approval_role",
+            "subject_employee_id",
+            name="uq_collab_patch_approval_decision",
+            postgresql_nulls_not_distinct=True,
+        ),
         _ix("ix_collab_patch_approval_org_patch", "org_id", "patch_id"),
     )
     patch_id: UUID

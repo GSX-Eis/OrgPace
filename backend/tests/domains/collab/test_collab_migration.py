@@ -18,8 +18,8 @@ from app.domains.capacity.models import ApprovalMode as AM
 from app.domains.capacity.models import CapacitySetting
 from app.domains.capacity.models import VisibilityMode as VM
 from app.domains.collab import models as cm
+from app.domains.org import models as om
 from app.domains.org.departments import delete_department
-from app.domains.org.models import Department, Employee, Organization, OrgMembership
 from app.domains.org.schemas import DepartmentArgs
 from app.domains.work.models import Task
 from app.models import User
@@ -27,13 +27,11 @@ from tests.utils.migrations import insert_historical_rows, migrate
 
 PREV, CURR = "e59a1b2c3d4f", "e60a1b2c3d4f"
 D1, D2 = date(2026, 12, 1), date(2026, 12, 10)
-TABLES = (
-    "collab_goal",
-    "collab_work",
-    "collab_relation",
-    "collab_patch",
-    "collab_commitment",
-    "collab_patch_approval",
+TABLES = tuple(
+    (
+        "collab_goal collab_work collab_relation "
+        "collab_patch collab_commitment collab_patch_approval"
+    ).split()
 )
 _RK = {
     "sw": "source_work_id",
@@ -48,10 +46,13 @@ _SeedT = tuple[UUID, UUID, UUID, UUID, UUID, UUID, UUID, UUID, UUID | None]
 
 
 def _org_user(db: Session) -> tuple[UUID, UUID]:
-    o = Organization(name=f"O-{uuid4()}", slug=f"o-{uuid4()}")
+    o = om.Organization(name=f"O-{uuid4()}", slug=f"o-{uuid4()}")
     u = User(username=f"{uuid4()}@x.com", hashed_password="x")
     insert_historical_rows(db, o, u)
-    db.add(OrgMembership(org_id=o.id, user_id=u.id))
+    m = om.OrgMembership(org_id=o.id, user_id=u.id)
+    db.add(m)
+    db.flush()
+    db.add(om.RoleGrant(org_id=o.id, membership_id=m.id, role=om.Role.ORG_ADMIN))
     db.flush()
     return o.id, u.id
 
@@ -64,13 +65,13 @@ def _work(oid: UUID, gid: UUID, t: str = "设", **kw: object) -> cm.CollabWork:
 
 def _seed(db: Session, *, with_dept: bool = False) -> _SeedT:
     oid, uid = _org_user(db)
-    d = Department(org_id=oid, name="临") if with_dept else None
+    d = om.Department(org_id=oid, name="临") if with_dept else None
     if d:
         db.add(d)
         db.flush()
     e1, e2 = (
-        Employee(org_id=oid, display_name="张"),
-        Employee(org_id=oid, display_name="李"),
+        om.Employee(org_id=oid, display_name="张"),
+        om.Employee(org_id=oid, display_name="李"),
     )
     g = cm.CollabGoal(
         org_id=oid,
@@ -253,7 +254,7 @@ def test_m4_m5_m6_fk_checks_uniqueness_and_de_dept(migration_engine: sa.Engine) 
         db.expire_all()
         kept = db.get_one(cm.CollabGoal, b[4])
         assert (kept.org_id, kept.context_department_id) == (b[0], None)
-        assert db.get(Department, b[8]) is None
+        assert db.get(om.Department, b[8]) is None
         insp = sa.inspect(migration_engine)
         for t in TABLES:
             tm = SQLModel.metadata.tables[t]
