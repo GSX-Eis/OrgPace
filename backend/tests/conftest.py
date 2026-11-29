@@ -24,8 +24,144 @@ NO_DB_ENV_OVERRIDES: dict[str, str] = {
 }
 
 
-def _no_db_mode() -> bool:
-    return os.environ.get("PYTEST_NO_DB", "").strip().lower() in {"1", "true", "yes"}
+_MARKEXPR_TOKEN_RE = re.compile(
+    r"\s+|(\(|\)|,|=)|('[^']*'|\"[^\"]*\")|((?:\w|:|\+|-|\.|\[|\]|\\|/)+)"
+)
+
+
+def _tokenize_markexpr(markexpr: str) -> list[tuple[str, str]] | None:
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    length = len(markexpr)
+    while pos < length:
+        match = _MARKEXPR_TOKEN_RE.match(markexpr, pos)
+        if match is None:
+            return None
+        pos = match.end()
+        punct, string_lit, ident = match.groups()
+        if punct:
+            kind = {"(": "LPAREN", ")": "RPAREN", ",": "COMMA", "=": "EQUAL"}[punct]
+            tokens.append((kind, punct))
+        elif string_lit:
+            if "\\" in string_lit:
+                return None
+            tokens.append(("STRING", string_lit))
+        elif ident:
+            if ident in {"or", "and", "not"}:
+                tokens.append((ident.upper(), ident))
+            else:
+                tokens.append(("IDENT", ident))
+    tokens.append(("EOF", ""))
+    return tokens
+
+
+def _eval_markexpr_3val(
+    tokens: list[tuple[str, str]],
+    *,
+    unit_present: bool,
+) -> tuple[bool, bool] | None:
+    """Evaluate a pytest -m expression under 3-valued logic: (can_be_false, can_be_true)."""
+    index = 0
+
+    def peek() -> tuple[str, str]:
+        return tokens[index]
+
+    def consume(expected: str | None = None) -> tuple[str, str] | None:
+        nonlocal index
+        tok = tokens[index]
+        if expected is not None and tok[0] != expected:
+            return None
+        index += 1
+        return tok
+
+    def parse_expr() -> tuple[bool, bool] | None:
+        left = parse_and()
+        if left is None:
+            return None
+        while peek()[0] == "OR":
+            consume("OR")
+            right = parse_and()
+            if right is None:
+                return None
+            left = (left[0] and right[0], left[1] or right[1])
+        return left
+
+    def parse_and() -> tuple[bool, bool] | None:
+        left = parse_not()
+        if left is None:
+            return None
+        while peek()[0] == "AND":
+            consume("AND")
+            right = parse_not()
+            if right is None:
+                return None
+            left = (left[0] or right[0], left[1] and right[1])
+        return left
+
+    def parse_not() -> tuple[bool, bool] | None:
+        if peek()[0] == "NOT":
+            consume("NOT")
+            inner = parse_not()
+            return (inner[1], inner[0]) if inner is not None else None
+        if peek()[0] == "LPAREN":
+            consume("LPAREN")
+            inner = parse_expr()
+            if inner is None or consume("RPAREN") is None:
+                return None
+            return inner
+        ident_tok = consume("IDENT")
+        if ident_tok is None:
+            return None
+        has_kwargs = False
+        if peek()[0] == "LPAREN":
+            has_kwargs = True
+            consume("LPAREN")
+            while True:
+                if consume("IDENT") is None or consume("EQUAL") is None:
+                    return None
+                val_tok = peek()
+                if val_tok[0] not in {"STRING", "IDENT"}:
+                    return None
+                consume()
+                if peek()[0] == "COMMA":
+                    consume("COMMA")
+                    continue
+                break
+            if consume("RPAREN") is None:
+                return None
+        if ident_tok[1] == "unit":
+            if not unit_present:
+                return (True, False)
+            return (True, True) if has_kwargs else (False, True)
+        return (True, True)
+
+    result = parse_expr()
+    if result is None or peek()[0] != "EOF":
+        return None
+    return result
+
+
+def _markexpr_selects_only_unit(markexpr: str) -> bool:
+    if not markexpr.strip():
+        return False
+    tokens = _tokenize_markexpr(markexpr)
+    if tokens is None:
+        return False
+    without_unit = _eval_markexpr_3val(tokens, unit_present=False)
+    with_unit = _eval_markexpr_3val(tokens, unit_present=True)
+    if without_unit is None or with_unit is None:
+        return False
+    # Never match an item without @pytest.mark.unit, and stay satisfiable for unit items.
+    return not without_unit[1] and with_unit[1]
+
+
+def _no_db_mode(config: pytest.Config | None = None) -> bool:
+    if os.environ.get("PYTEST_NO_DB", "").strip().lower() in {"1", "true", "yes"}:
+        return True
+    if config is None:
+        return False
+    markexpr = getattr(getattr(config, "option", None), "markexpr", "")
+    return isinstance(markexpr, str) and _markexpr_selects_only_unit(markexpr)
 
 
 def _enforce_no_db_env() -> None:
@@ -34,21 +170,21 @@ def _enforce_no_db_env() -> None:
 
 
 @pytest.hookimpl(tryfirst=True)
-def pytest_configure(config: pytest.Config) -> None:  # noqa: ARG001
-    if _no_db_mode():
+def pytest_configure(config: pytest.Config) -> None:
+    if _no_db_mode(config):
         _enforce_no_db_env()
 
 
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(
-    config: pytest.Config,  # noqa: ARG001
+    config: pytest.Config,
     items: list[pytest.Item],
 ) -> None:
-    if not _no_db_mode():
+    if not _no_db_mode(config):
         return
     if not items:
         raise pytest.UsageError(
-            "PYTEST_NO_DB=1 selected 0 tests; run with @pytest.mark.unit tests (e.g. -m unit)."
+            "No-DB mode (PYTEST_NO_DB=1 or -m unit) selected 0 tests; run with @pytest.mark.unit tests (e.g. -m unit)."
         )
     non_unit = [
         item.nodeid for item in items if item.get_closest_marker("unit") is None
@@ -56,7 +192,7 @@ def pytest_collection_modifyitems(
     if non_unit:
         sample = ", ".join(non_unit[:5])
         raise pytest.UsageError(
-            f"PYTEST_NO_DB=1 forbids running non-unit tests without an isolated database ({len(non_unit)} selected, e.g. {sample})."
+            f"No-DB mode (PYTEST_NO_DB=1 or -m unit) forbids running non-unit tests without an isolated database ({len(non_unit)} selected, e.g. {sample})."
         )
 
 
@@ -102,7 +238,7 @@ def _create_template(stack: ExitStack, url: URL) -> str:
 
 @pytest.hookimpl(optionalhook=True)
 def pytest_configure_node(node: WorkerController) -> None:
-    if _no_db_mode():
+    if _no_db_mode(node.config):
         return
     config = node.config
     template = config.stash.get(SHARED_TEMPLATE, None)
@@ -116,7 +252,7 @@ def pytest_configure_node(node: WorkerController) -> None:
 
 @pytest.hookimpl(trylast=True)
 def pytest_sessionstart(session: pytest.Session) -> None:
-    if _no_db_mode():
+    if _no_db_mode(session.config):
         _enforce_no_db_env()
         return
     # pytest-cov starts worker coverage in sessionstart, before application imports.
