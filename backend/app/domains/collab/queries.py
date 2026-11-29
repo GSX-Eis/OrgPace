@@ -455,12 +455,12 @@ def _redact_ops(
 
 
 def _proposer(
-    db: Session, oid: UUID, uid: UUID, ue: Mapping[UUID, om.Employee | None]
+    db: Session, oid: UUID, uid: UUID, u_map: Mapping[UUID, om.Employee | None]
 ) -> Principal:
     OM, RG, U = om.OrgMembership, om.RoleGrant, ActorKind.USER
     mem = db.exec(select(OM).where(OM.org_id == oid, OM.user_id == uid)).one_or_none()
     if mem is None:
-        emp = ue.get(uid)
+        emp = u_map.get(uid)
         return Principal(U, oid, uid, emp.id if emp else None, False, frozenset())
     gs = db.exec(select(RG).where(RG.org_id == oid, RG.membership_id == mem.id)).all()
     mids = frozenset(
@@ -478,7 +478,7 @@ def _pending_for(
     apps: Sequence[cm.CollabPatchApproval],
     mode: cp.ApprovalMode,
     pc: dict[UUID, Principal],
-    ue: Mapping[UUID, om.Employee | None],
+    u_map: Mapping[UUID, om.Employee | None],
     now: datetime,
 ) -> bool:
     if patch.status != cm.PatchStatus.PENDING or patch.proposed_by_user_id == p.user_id:
@@ -488,7 +488,7 @@ def _pending_for(
     if any(a.decision == cm.ApprovalDecision.REJECTED for a in apps):
         return False
     oid, uid = p.org_id, patch.proposed_by_user_id
-    prop = pc.get(uid) or pc.setdefault(uid, _proposer(db, oid, uid, ue))
+    prop = pc.get(uid) or pc.setdefault(uid, _proposer(db, oid, uid, u_map))
     try:
         dec = patch_codec.decode_patch(patch.ops)
         gk: dict[str, Any] = {
@@ -525,10 +525,10 @@ def _serialize_patch(
     p: Principal,
     vis: cp.VisibilityMode,
     emps: Mapping[UUID, om.Employee],
-    ue: Mapping[UUID, om.Employee | None],
+    u_map: Mapping[UUID, om.Employee | None],
     gp: bool,
 ) -> PatchOut:
-    p_uid, p_name, p_red = _vis_u(p, vis, patch.proposed_by_user_id, ue, gp)
+    p_uid, p_name, p_red = _vis_u(p, vis, patch.proposed_by_user_id, u_map, gp)
     ops_out, ops_red = _redact_ops(patch.ops, p, vis, emps, gp)
     red, out, r_rej, v_rej = p_red or ops_red, [], False, False
     seen_ra: set[tuple[cm.ApprovalRole, str, bool]] = set()
@@ -537,7 +537,7 @@ def _serialize_patch(
         sid = a.subject_employee_id
         semp = emps.get(sid) if sid is not None else None
         sok = sid is None or _can(p, vis, semp, gp)
-        auid, _, ured = _vis_u(p, vis, a.approver_user_id, ue, gp)
+        auid, _, ured = _vis_u(p, vis, a.approver_user_id, u_map, gp)
         red = red or (not sok) or ured
         if a.approval_role == SC and sid is None and a.decision == "rejected":
             rad = cp.RedactedApprovalDecision(decision="not_reached", is_redacted=True)
@@ -608,7 +608,7 @@ def _query_patches(
     aq = select(CPA).where(CPA.org_id == oid, col(CPA.patch_id).in_(pids))
     for a in db.exec(aq.order_by(col(CPA.created_at), col(CPA.id))).all():
         amap[a.patch_id].append(a)
-    emps, ue = _people(db, oid)
+    emps, u_map = _people(db, oid)
     eff_now = _utc(now) if now is not None else utc_now()
     pc: dict[UUID, Principal] = {}
     out: list[PatchOut] = []
@@ -617,10 +617,10 @@ def _query_patches(
             continue
         pa = amap.get(r.id, ())
         if pending_for_me and not _pending_for(
-            p, db, r, goal, pa, app_mode, pc, ue, eff_now
+            p, db, r, goal, pa, app_mode, pc, u_map, eff_now
         ):
             continue
-        out.append(_serialize_patch(r, goal.title, pa, p, vis, emps, ue, gp))
+        out.append(_serialize_patch(r, goal.title, pa, p, vis, emps, u_map, gp))
     return out
 
 
