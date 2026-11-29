@@ -84,6 +84,9 @@ def test_demo_password(
             "fragment": "SECRET_TOKEN",
         },
         {
+            "description": "GET https://files.slack.com:443/files-pri/T1/O'Brien_SECRET_TOKEN.txt?sig=1#SECRET_TOKEN"
+        },
+        {
             "msg": "GET https://cdn.slack-edge.com:443/o/SECRET_TOKEN#SECRET_TOKEN xapp-1-SECRET_TOKEN"
         },
     ],
@@ -281,7 +284,7 @@ def test_slack_private_requests(sentry_envelopes: list[Envelope]) -> None:
         "SYNTH_DL_FRAG",
         "SYNTH_CDN_SIG",
         "SYNTH_CDN_FRAG",
-        "SYNTH_DOC.txt",
+        "O'Brien_SYNTH_DOC.txt",
     )
 
     def respond(req: httpx.Request) -> httpx.Response:
@@ -319,7 +322,22 @@ def test_slack_private_requests(sentry_envelopes: list[Envelope]) -> None:
     for p in (ev[0], tx[0]):
         s = json.dumps(p)
         assert all(
-            x not in s for x in (uid, app_t, bot_t, dl_s, dl_f, cdn_s, cdn_f, fn)
+            x not in s
+            for x in (
+                uid,
+                app_t,
+                bot_t,
+                dl_s,
+                dl_f,
+                cdn_s,
+                cdn_f,
+                fn,
+                "O'Brien",
+                "SYNTH_DOC.txt",
+            )
         )
         assert "users.info" in s and "files.slack.com" in s
         assert "cdn.slack-edge.com" in s and "[Filtered]" in s
+    tx_s = json.dumps(tx[0])
+    assert "GET https://files.slack.com/[Filtered]" in tx_s
+    assert "GET https://cdn.slack-edge.com/[Filtered]" in tx_s

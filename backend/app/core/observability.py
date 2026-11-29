@@ -71,6 +71,13 @@ def _scrub_slack_url(raw: str) -> str:
     return f"{p.scheme}://{host}/{pfx}{_REDACTED}"
 
 
+def _scrub_slack_desc(raw: str) -> str:
+    m = _SLACK_FILE_HOST.search(raw)
+    if not m:
+        return _REDACTED
+    return f"{_redact(raw[: m.start()])}{_scrub_slack_url(raw[m.start() :])}"
+
+
 def _redact(value: Any) -> Any:
     if isinstance(value, dict):
         target = " ".join(
@@ -90,6 +97,13 @@ def _redact(value: Any) -> Any:
                 and _SLACK_FILE_HOST.search(item)
             ):
                 value[key] = _scrub_slack_url(item)
+            elif (
+                slack_file
+                and key == "description"
+                and isinstance(item, str)
+                and _SLACK_FILE_HOST.search(item)
+            ):
+                value[key] = _scrub_slack_desc(item)
             elif slack_users and key in _FRAG_KEYS and item:
                 value[key] = _REDACTED
             elif slack_users and key in _QUERY_KEYS and isinstance(item, str):
