@@ -19,9 +19,17 @@ from app.domains import scheduling_core as sc
 from app.domains.audit.models import ActorKind, AuditEvent
 from app.domains.audit.service import list_events
 from app.domains.capacity import models as cap
-from app.domains.collab import commit_gate as cg
 from app.domains.collab import models as cm
 from app.domains.collab import policy
+from app.domains.collab.commit_gate import (
+    CollabNotFound,
+    PatchConflict,
+    PatchFailed,
+    PatchValidationFailed,
+    commit_patch,
+    decide_patch,
+    propose_patch,
+)
 from app.domains.evidence import models as em
 from app.domains.org import models as om
 from app.models import User
@@ -33,13 +41,6 @@ CG, CW, CC = cm.CollabGoal, cm.CollabWork, cm.CollabCommitment
 CP, CA, PS = cm.CollabPatch, cm.CollabPatchApproval, cm.PatchStatus
 AD, CWk, AE = cm.ApprovalDecision, cap.CapacityWeek, AuditEvent
 GP, WN, CE, SW = sc.GraphPatch, sc.WorkNode, sc.CommitmentEdge, sc.ShiftWorkWindow
-propose_patch, decide_patch = cg.propose_patch, cg.decide_patch
-commit_patch, PatchConflict, PatchFailed = (
-    cg.commit_patch,
-    cg.PatchConflict,
-    cg.PatchFailed,
-)
-PatchValidationFailed, CollabNotFound = cg.PatchValidationFailed, cg.CollabNotFound
 
 
 @pytest.fixture
@@ -70,15 +71,9 @@ class _Env:
         return cast(T, row)
 
     def emp(
-        self,
-        nm: str,
-        did: UUID,
-        *,
-        adm: bool = False,
-        mgr: bool = False,
-        eid: UUID | None = None,
+        self, nm: str, did: UUID, *, adm: bool = False, mgr: bool = False
     ) -> tuple[UUID, UUID, Principal]:
-        uid, emp_id, ml = u(), eid or u(), f"{u().hex[:8]}@t.local"
+        uid, emp_id, ml = u(), u(), f"{u().hex[:8]}@t.local"
         self.db.add(User(id=uid, username=ml, email=ml, hashed_password="x"))
         self.db.flush()
         self.mk(om.Employee, id=emp_id, department_id=did, display_name=nm)
@@ -123,14 +118,9 @@ def _pp(p: Principal, s: Session, gid: UUID, pt: GP, now: datetime = NOW) -> CP:
 
 
 def _dp(
-    p: Principal,
-    s: Session,
-    pid: UUID,
-    d: Any = AD.APPROVED,
-    r: str | None = None,
-    now: datetime = NOW,
+    p: Principal, s: Session, pid: UUID, d: Any = AD.APPROVED, r: str | None = None
 ) -> CP:
-    return decide_patch(p, s, pid, decision=d, reason=r, now=now)
+    return decide_patch(p, s, pid, decision=d, reason=r, now=NOW)
 
 
 def _race(fn1: Any, fn2: Any) -> list[str]:

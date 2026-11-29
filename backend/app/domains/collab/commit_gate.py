@@ -372,7 +372,7 @@ def preview_patch(
     now: datetime | None = None,
 ) -> PatchPreview:
     """Pure read-only simulation of a GraphPatch with VisibilityPolicy redaction."""
-    CG, VP, AP = cm.CollabGoal, cp.VisibilityPolicy, cp.ApprovalPolicy
+    CG, VP = cm.CollabGoal, cp.VisibilityPolicy
     goal = session.exec(
         select(CG).where(CG.org_id == principal.org_id, CG.id == goal_id)
     ).one_or_none()
@@ -381,21 +381,12 @@ def preview_patch(
     encode_patch(patch)
     validate_patch_scope(goal_id, patch)
     eff_now = _utc(now) if now is not None else utc_now()
-    vis_mode, app_mode = _load_modes(session, principal.org_id)
-    before = _load_live(session, principal.org_id, goal_id, eff_now)
+    vis_mode, _ = _load_modes(session, principal.org_id)
+    before, fcids = _load_live(session, principal.org_id, goal_id, eff_now)
     _validate_patch_object_ownership(session, principal.org_id, goal_id, patch, before)
     try:
-        formal, after = _apply_preserving_holds(before, patch)
-        plan = AP.resolve_required_approvals(
-            session,
-            org_id=principal.org_id,
-            mode=app_mode,
-            proposer=principal,
-            goal_owner_user_id=goal.owner_user_id,
-            goal_window=(goal.target_start, goal.target_end),
-            graph=formal,
-            patch=patch,
-        )
+        formal, after = _apply_preserving_holds(before, patch, fcids)
+        plan = _resolve_plan(session, principal.org_id, goal, principal, formal, patch)
     except (sc.PatchError, ValueError) as exc:
         raise PatchValidationFailed(
             "Patch could not be applied to current graph", codes=("patch_apply_failed",)
@@ -581,14 +572,13 @@ def _resolve_plan(
     g: sc.WorldGraph,
     patch: sc.GraphPatch,
 ) -> cp.ApprovalPlan:
-    win = (goal.target_start, goal.target_end)
     return cp.ApprovalPolicy.resolve_required_approvals(
         db,
         org_id=oid,
         mode=_load_modes(db, oid)[1],
         proposer=prop,
         goal_owner_user_id=goal.owner_user_id,
-        goal_window=win,
+        goal_window=(goal.target_start, goal.target_end),
         graph=g,
         patch=patch,
     )
@@ -596,14 +586,19 @@ def _resolve_plan(
 
 def _load_live(
     db: Session, oid: UUID, gid: UUID, now: datetime, excl: UUID | None = None
-) -> sc.WorldGraph:
-    kw: dict[str, Any] = {
-        "goal_ids": (gid,),
-        "include_pending_holds": True,
-        "exclude_patch_id": excl,
-        "now": now,
-    }
-    return graph_store.load_world_graph(db, oid, **kw)
+) -> tuple[sc.WorldGraph, set[str]]:
+    CC = cm.CollabCommitment
+    q = select(CC.id).where(CC.org_id == oid, CC.status == cm.CommitmentStatus.ACTIVE)
+    fcids = {str(cid) for cid in db.exec(q).all()}
+    g = graph_store.load_world_graph(
+        db,
+        oid,
+        goal_ids=(gid,),
+        include_pending_holds=True,
+        exclude_patch_id=excl,
+        now=now,
+    )
+    return g, fcids
 
 
 def _lock_opt[T](db: Session, model: type[T], oid: UUID, rid: UUID) -> T | None:
@@ -623,28 +618,35 @@ def _require_web_user(p: Principal, via: str, msg: str) -> UUID:
 
 
 def _apply_preserving_holds(
-    g: sc.WorldGraph, patch: sc.GraphPatch
+    g: sc.WorldGraph, patch: sc.GraphPatch, formal_cids: set[str] | None = None
 ) -> tuple[sc.WorldGraph, sc.WorldGraph]:
-    """Apply GraphPatch to formal edges only, keeping pending ::hold:: edges untouched."""
-    holds: dict[str, tuple[sc.CommitmentEdge, ...]] = {}
-    fp: list[sc.PersonNode] = []
+    """Apply GraphPatch to formal edges only, keeping pending hold edges untouched."""
+
+    def is_h(c: sc.CommitmentEdge) -> bool:
+        return "::hold::" in c.commitment_id or (
+            formal_cids is not None and c.commitment_id not in formal_cids
+        )
+
+    hp: dict[str, tuple[sc.CommitmentEdge, ...]] = {}
+    fp = []
     for p in g.people:
-        cs = p.active_commitments
-        if h := tuple(c for c in cs if "::hold::" in c.commitment_id):
-            holds[p.person_id] = h
-        f = tuple(c for c in cs if "::hold::" not in c.commitment_id)
+        if h := tuple(c for c in p.active_commitments if is_h(c)):
+            hp[p.person_id] = h
+        f = tuple(c for c in p.active_commitments if not is_h(c))
         fp.append(replace(p, active_commitments=f))
-    formal = replace(g, people=tuple(fp))
+    hg = tuple(c for c in g.commitments if is_h(c))
+    fg = tuple(c for c in g.commitments if not is_h(c))
+    formal = replace(g, people=tuple(fp), commitments=fg)
     applied = sc.apply_patch(formal, patch)
-    if not holds:
+    if not hp and not hg:
         return formal, applied
-    mp = [
-        replace(p, active_commitments=(*p.active_commitments, *holds[p.person_id]))
-        if p.person_id in holds
+    mp = tuple(
+        replace(p, active_commitments=(*p.active_commitments, *hp[p.person_id]))
+        if p.person_id in hp
         else p
         for p in applied.people
-    ]
-    return formal, replace(applied, people=tuple(mp))
+    )
+    return formal, replace(applied, people=mp, commitments=(*applied.commitments, *hg))
 
 
 def _approval_state(
@@ -662,9 +664,8 @@ def _approval_state(
     dict[UUID, Principal],
 ]:
     proposer, CA = _user_p(db, oid, pr.proposed_by_user_id), cm.CollabPatchApproval
-    formal, _ = _apply_preserving_holds(
-        _load_live(db, oid, goal.id, now, pr.id), sc.GraphPatch(ops=())
-    )
+    live, fcids = _load_live(db, oid, goal.id, now, pr.id)
+    formal, _ = _apply_preserving_holds(live, sc.GraphPatch(ops=()), fcids)
     plan = _resolve_plan(db, oid, goal, proposer, formal, patch)
     existing = list(
         db.exec(select(CA).where(CA.org_id == oid, CA.patch_id == pr.id)).all()
@@ -744,31 +745,30 @@ def _commit_locked(
     via: str,
     now: datetime,
 ) -> cm.CollabPatch:
-    live_b = _load_live(db, p.org_id, goal.id, now, pr.id)
+    live_b, fcids = _load_live(db, p.org_id, goal.id, now, pr.id)
     codes: tuple[str, ...] = ()
     msg = ""
     try:
         with db.begin_nested() as sp:
             _validate_patch_object_ownership(db, p.org_id, goal.id, patch, live_b)
             patch_apply.apply_patch_to_db(db, p.org_id, goal, pr, patch, now)
-            _, live_a = _apply_preserving_holds(live_b, patch)
+            _, live_a = _apply_preserving_holds(live_b, patch, fcids)
             report = sc.validate(live_a, allow_elastic=allow_elastic)
             if report.is_feasible:
                 cmf = patch_apply.confirm_manager_forecasts
                 cmf(db, p.org_id, goal, pr, live_b, live_a, patch, actors, emps, via)
                 goal.revision += 1
-                pr.status, pr.fail_reason, pr.committed_at = (
-                    cm.PatchStatus.COMMITTED,
-                    None,
-                    now,
-                )
+                PS = cm.PatchStatus
+                pr.status, pr.fail_reason, pr.committed_at = PS.COMMITTED, None, now
                 db.add_all([goal, pr])
-                det: dict[str, JsonValue] = {
-                    "goal_id": str(goal.id),
-                    "goal_revision": goal.revision,
-                    "via": via,
-                }
-                _audit(p, db, "collab.patch_committed", pr.id, det)
+                det: dict[str, JsonValue] = {"goal_id": str(goal.id), "via": via}
+                _audit(
+                    p,
+                    db,
+                    "collab.patch_committed",
+                    pr.id,
+                    {**det, "goal_revision": goal.revision},
+                )
                 db.flush()
                 return pr
             codes = tuple(dict.fromkeys(f.code for f in report.hard_findings))
@@ -815,10 +815,10 @@ def propose_patch(
     eids = patch_apply.collect_touched_employee_ids(session, principal.org_id, patch)
     emps = _lock_emps(session, principal.org_id, eids)
     expire_patches(session, org_id=principal.org_id, now=eff_now)
-    before = _load_live(session, principal.org_id, goal_id, eff_now)
+    before, fcids = _load_live(session, principal.org_id, goal_id, eff_now)
     _validate_patch_object_ownership(session, principal.org_id, goal_id, patch, before)
     try:
-        formal, after = _apply_preserving_holds(before, patch)
+        formal, after = _apply_preserving_holds(before, patch, fcids)
         plan = _resolve_plan(session, principal.org_id, goal, principal, formal, patch)
     except (sc.PatchError, ValueError) as exc:
         raise PatchValidationFailed(
@@ -850,18 +850,8 @@ def propose_patch(
         {"goal_id": str(goal.id), "via": via},
     )
     if plan.can_direct_commit:
-        return _commit_locked(
-            principal,
-            session,
-            goal,
-            pr,
-            patch,
-            emps,
-            (principal,),
-            allow_elastic,
-            via,
-            eff_now,
-        )
+        args = (principal, session, goal, pr, patch, emps)
+        return _commit_locked(*args, (principal,), allow_elastic, via, eff_now)
     return pr
 
 
@@ -900,17 +890,19 @@ def decide_patch(
     prop, plan, existing, done, approvers = _approval_state(
         session, principal.org_id, goal, pr, patch, eff_now
     )
-    va, pb, oid = (
-        cp.ApprovalPolicy.verify_approver,
-        pr.proposed_by_user_id,
-        principal.org_id,
-    )
+    va, oid = cp.ApprovalPolicy.verify_approver, principal.org_id
     matched, self_err = [], None
     for req in plan.required_approvals:
         if _rk(req) in done:
             continue
         try:
-            va(session, principal, req, org_id=oid, proposed_by_user_id=pb)
+            va(
+                session,
+                principal,
+                req,
+                org_id=oid,
+                proposed_by_user_id=pr.proposed_by_user_id,
+            )
             matched.append(req)
         except cp.SelfApprovalForbidden as exc:
             self_err = exc
