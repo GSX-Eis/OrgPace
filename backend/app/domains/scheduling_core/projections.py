@@ -504,6 +504,7 @@ def _merge_acyclic(
     wmap: dict[str, WorkNode],
     base: Sequence[tuple[str, str, str]],
     extra: Sequence[tuple[str, str, bool]],
+    extra_kind: str = "finish_to_start",
 ) -> list[tuple[str, str, str]]:
     comb, adj = list(base), defaultdict(list)
     for s, d, _ in base:
@@ -512,10 +513,10 @@ def _merge_acyclic(
         if u not in wmap or v not in wmap or u == v:
             continue
         if not _reaches(adj, v, u):
-            comb.append((u, v, "finish_to_start"))
+            comb.append((u, v, extra_kind))
             adj[u].append(v)
         elif rev and not _reaches(adj, u, v):
-            comb.append((v, u, "finish_to_start"))
+            comb.append((v, u, extra_kind))
             adj[v].append(u)
     return comb
 
@@ -581,17 +582,25 @@ def _res_pairs(
     return pairs
 
 
+def _wa_keys(people: Sequence[PersonNode]) -> frozenset[tuple[str, date]]:
+    return frozenset(
+        (p.person_id, wa.week_start) for p in people for wa in p.weekly_availability
+    )
+
+
 def _conflicts_from_rows(
-    rows: Sequence[PersonWeekLoad], allow_elastic: bool
+    rows: Sequence[PersonWeekLoad],
+    allow_elastic: bool,
+    has_wa: frozenset[tuple[str, date]],
 ) -> tuple[ResourceConflictEdge, ...]:
     out = []
     for r in sorted(rows, key=lambda x: (x.person_id, x.week_start)):
         if len(r.work_loads) < 2:
             continue
         cap = (
-            100
-            if (r.is_insufficient_data and r.elastic_cap_percent == 0)
-            else (r.elastic_cap_percent if allow_elastic else r.regular_cap_percent)
+            (r.elastic_cap_percent if allow_elastic else r.regular_cap_percent)
+            if (r.person_id, r.week_start) in has_wa
+            else 100
         )
         wids = [wid for wid, _ in r.work_loads]
         for i, wa_id in enumerate(wids):
@@ -637,7 +646,7 @@ def _dep(graph: WorldGraph, ctx: _Ctx) -> DependencyProjection:
             key=lambda r: (r.work_id or "", r.source_id, r.target_id, r.relation_id),
         )
     )
-    confs = _conflicts_from_rows(ctx.rows, ctx.sc.allow_elastic)
+    confs = _conflicts_from_rows(ctx.rows, ctx.sc.allow_elastic, _wa_keys(ctx.people))
     ledges: list[tuple[str, str, str]] = [
         (r.source_id, r.target_id, r.kind) for r in wdeps
     ]
@@ -723,6 +732,17 @@ def _cyclic_sccs(
     return tuple(sorted(sccs))
 
 
+def _record_rcs(
+    acc: dict[tuple[str, date, str, str], ResourceConflictEdge],
+    rcs: Sequence[ResourceConflictEdge],
+) -> None:
+    for rc in rcs:
+        k_rc = (rc.person_id, rc.week_start, rc.work_a, rc.work_b)
+        prev = acc.get(k_rc)
+        if prev is None or (rc.overloaded and not prev.overloaded):
+            acc[k_rc] = rc
+
+
 def _propagate_schedule(
     ctx: _Ctx,
     m_ends: dict[str, date],
@@ -732,7 +752,7 @@ def _propagate_schedule(
     dict[str, date],
     dict[str, list[str]],
     tuple[ResourceConflictEdge, ...],
-    tuple[PersonWeekLoad, ...],
+    frozenset[tuple[str, date]],
 ]:
     wmap = {w.work_id: w for w in ctx.works}
     eff_s = {wid: w.window_start for wid, w in wmap.items()}
@@ -743,16 +763,26 @@ def _propagate_schedule(
     base_edges = [(r.source_id, r.target_id, r.kind) for r in wdeps]
     res_edges: list[tuple[str, str, bool]] = []
     seen_res: set[tuple[str, str]] = set()
+    has_wa = _wa_keys(ctx.people)
     all_rc: dict[tuple[str, date, str, str], ResourceConflictEdge] = {}
-    final_rows: tuple[PersonWeekLoad, ...] = ctx.rows
+    enc_ov: set[tuple[str, date]] = {
+        (r.person_id, r.week_start) for r in ctx.rows if r.is_overloaded
+    }
+    _record_rcs(all_rc, _conflicts_from_rows(ctx.rows, ctx.sc.allow_elastic, has_wa))
 
-    for _ in range(len(wmap) + 2):
-        topo, adj = _topo(wmap, _merge_acyclic(wmap, base_edges, res_edges))
+    for _ in range(len(wmap) * 2 + 4):
+        prev_s, prev_e = dict(eff_s), dict(eff_e)
+        topo, adj = _topo(
+            wmap, _merge_acyclic(wmap, base_edges, res_edges, "resource_week")
+        )
         for u in topo:
             for v, k in adj[u]:
-                req_s = (
-                    eff_e[u] + timedelta(days=1) if k == "finish_to_start" else eff_s[u]
-                )
+                if k == "resource_week":
+                    req_s = week_start(eff_e[u]) + timedelta(days=7)
+                elif k == "finish_to_start":
+                    req_s = eff_e[u] + timedelta(days=1)
+                else:
+                    req_s = eff_s[u]
                 if req_s > eff_s[v]:
                     eff_e[v] = req_s + timedelta(days=(eff_e[v] - eff_s[v]).days)
                     eff_s[v] = req_s
@@ -772,13 +802,9 @@ def _propagate_schedule(
         rows, _, _ = _week_load_rows(
             ctx.graph, ctx.people, eff_comms, ctx.sc, unclipped
         )
-        final_rows = rows
-        rcs = _conflicts_from_rows(rows, ctx.sc.allow_elastic)
-        for rc in rcs:
-            k_rc = (rc.person_id, rc.week_start, rc.work_a, rc.work_b)
-            prev = all_rc.get(k_rc)
-            if prev is None or (rc.overloaded and not prev.overloaded):
-                all_rc[k_rc] = rc
+        enc_ov.update((r.person_id, r.week_start) for r in rows if r.is_overloaded)
+        rcs = _conflicts_from_rows(rows, ctx.sc.allow_elastic, has_wa)
+        _record_rcs(all_rc, rcs)
         added = False
         for rc in rcs:
             if not rc.overloaded:
@@ -791,13 +817,13 @@ def _propagate_schedule(
                 seen_res.add((u, v))
                 res_edges.append((u, v, True))
                 added = True
-        if not added:
+        if not added and eff_s == prev_s and eff_e == prev_e:
             break
     return (
         eff_e,
         {k: sorted(v) for k, v in blks.items()},
         tuple(all_rc.values()),
-        final_rows,
+        frozenset(enc_ov),
     )
 
 
@@ -829,23 +855,23 @@ def diff_impact(
     scope: ProjectionScope | None = None,
 ) -> ImpactDiff:
     """Compare before/after graphs and compute cascading delays and new blockers."""
-    bc = _ctx(before_graph, scope)
-    t_wids = frozenset(w.work_id for w in bc.works)
-    t_gids = frozenset(g.goal_id for g in bc.goals)
+    seed_bc = _ctx(before_graph, scope)
+    t_wids = frozenset(w.work_id for w in seed_bc.works)
+    t_gids = frozenset(g.goal_id for g in seed_bc.goals)
+    bc = _ctx(before_graph, scope, t_wids, t_gids)
     ac = _ctx(after_graph, scope, t_wids, t_gids)
-    bs, bd = _sched(bc), _dep(before_graph, bc)
+    bs, bd = _sched(bc, t_wids), _dep(before_graph, bc)
     as_, ad = _sched(ac, t_wids), _dep(after_graph, ac)
     bwm, awm = {w.work_id: w for w in bc.works}, {w.work_id: w for w in ac.works}
     be_map = {ws.work_id: ws.milestone_end for gs in bs.goals for ws in gs.works}
     ae_map = {ws.work_id: ws.milestone_end for gs in as_.goals for ws in gs.works}
 
-    b_eff, b_blk, b_rcs, b_rows = _propagate_schedule(bc, be_map, bd.work_dependencies)
-    a_eff, a_blk, a_rcs, a_rows = _propagate_schedule(
+    b_eff, b_blk, b_rcs, ov_b = _propagate_schedule(
+        bc, be_map, bd.work_dependencies, t_wids
+    )
+    a_eff, a_blk, a_rcs, ov_a = _propagate_schedule(
         ac, ae_map, ad.work_dependencies, t_wids
     )
-
-    ov_b = {(r.person_id, r.week_start) for r in b_rows if r.is_overloaded}
-    ov_a = {(r.person_id, r.week_start) for r in a_rows if r.is_overloaded}
     new_over = tuple(sorted(ov_a - ov_b))
     b_act, a_act = (
         {p.person_id for p in bc.people if p.active},

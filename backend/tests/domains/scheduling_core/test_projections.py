@@ -313,8 +313,9 @@ def test_o3_scenario_c_rt_feedback_cascade_and_resource_conflict() -> None:
         wi["w1"].direct_delay_days == 5
         and wi["w2"].cascade_delay_days == 5
         and wi["w3"].cascade_delay_days == 5
+        and wi["wr"].cascade_delay_days == 7
     )
-    assert imp.max_cascade_delay_days == 5 and imp.goal_impacts[0].delay_days == 5
+    assert imp.max_cascade_delay_days == 7 and imp.goal_impacts[0].delay_days == 5
     assert (
         "d12" in imp.inverted_dependencies
         and ("w1", "w2", "w3") in imp.new_logic_blocking_chains
@@ -442,9 +443,12 @@ def test_o5_o6_cycle_safety_purity_and_workload_boundaries() -> None:
         "b1_existing",
         "b1_ss_cycle",
         "b2_logic_to_rc",
+        "b2_raw_conflict",
         "b3_ss_res",
         "b4_scope_exit",
+        "b4_scoped_symmetry",
         "b5_missing_avail",
+        "b5_zero_cap_wa",
         "b6_cap_level",
     ],
 )
@@ -494,12 +498,40 @@ def test_gate1_blocker_regressions(case: str) -> None:
             wi["a"].cascade_delay_days,
             wi["b"].cascade_delay_days,
             wi["c"].cascade_delay_days,
-        ) == (9, 7, 5)
+        ) == (9, 7, 7)
+        assert wi["b"].after_effective_end == D20 and wi["c"].after_effective_end >= _d(
+            27
+        )
         assert any(
             i.person_id == "p"
             and i.week_start == W3
             and i.work_ids == ("b", "c")
             and i.overloaded
+            for i in z.new_resource_conflict_chains
+        )
+        rebuilt = WorldGraph(
+            (p,),
+            (g,),
+            (_w("b", W3, D20), _w("c", _d(23), wi["c"].after_effective_end)),
+            commitments=(
+                _ce("cb", "p", "b", 60, W3, D20),
+                _ce("cc", "p", "c", 60, _d(23), wi["c"].after_effective_end),
+            ),
+        )
+        assert not any(w.is_overloaded for w in project_workload(rebuilt).person_weeks)
+    elif case == "b2_raw_conflict":
+        x = WorldGraph(
+            (p,),
+            (g,),
+            (_w("a", W1, _d(8)), _w("b", W2, D13)),
+            (RE("r12", "work_dependency", "a", "b", "finish_to_start"),),
+            (_ce("ca", "p", "a", 60, W1, _d(8)), _ce("cb", "p", "b", 60, W2, D13)),
+        )
+        y = ap(x, GP((RT("work_delay", work_id="a", delay_days=7),)))
+        assert project_dependency(y).resource_conflicts[0].overloaded
+        z = diff_impact(x, y)
+        assert ("p", W2) in z.new_overloaded_weeks and any(
+            i.week_start == W2 and i.work_ids == ("a", "b") and i.overloaded
             for i in z.new_resource_conflict_chains
         )
     elif case == "b3_ss_res":
@@ -525,6 +557,22 @@ def test_gate1_blocker_regressions(case: str) -> None:
         )
         assert [(i.work_id, i.direct_delay_days) for i in z.work_impacts] == [("a", 7)]
         assert z.max_cascade_delay_days == 7 and z.goal_impacts[0].delay_days == 7
+    elif case == "b4_scoped_symmetry":
+        sc = ProjectionScope(window_start=W1, window_end=D5)
+        x1 = WorldGraph(
+            (p,),
+            (g,),
+            (_w("a", W1, D13),),
+            commitments=(_ce("ca", "p", "a", 80, W1, D13),),
+        )
+        assert diff_impact(x1, x1, sc).new_overloaded_weeks == ()
+        x2 = WorldGraph(
+            (PersonNode("p", active=False),),
+            (g,),
+            (_w("a", W1, D13),),
+            commitments=(_ce("ca", "p", "a", 60, W2, D13),),
+        )
+        assert diff_impact(x2, x2, sc).inactive_assigned_works == ()
     elif case == "b5_missing_avail":
         x = WorldGraph(
             (_p("p"),),
@@ -544,6 +592,21 @@ def test_gate1_blocker_regressions(case: str) -> None:
             project_dependency(y).resource_conflicts[0].overloaded
             and ("p", W1) in diff_impact(x, y).new_overloaded_weeks
         )
+    elif case == "b5_zero_cap_wa":
+        q_z = PersonNode("p", weekly_availability=(WA(W1, 0),))
+        xz = WorldGraph(
+            (q_z,),
+            (g,),
+            (_w("a", W1, D5), _w("b", W1, D5)),
+            commitments=(
+                _ce("ca", "p", "a", 10, W1, D5),
+                _ce("cb", "p", "b", 10, W1, D5),
+            ),
+        )
+        row = project_workload(xz).person_weeks[0]
+        edge = project_dependency(xz).resource_conflicts[0]
+        assert row.is_insufficient_data and row.regular_cap_percent == 0
+        assert row.is_overloaded and edge.overloaded and edge.cap_percent == 0
     else:
         q = _p(
             "p",
