@@ -4,8 +4,6 @@ import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import type { WorkloadPublic } from "@/client"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import i18n from "@/i18n"
-import { Approvals } from "./Approvals"
 import { Timeline } from "./WorkloadTimeline"
 
 function makeWorkloadRow(overrides?: Partial<WorkloadPublic>): WorkloadPublic {
@@ -97,23 +95,4 @@ test("Timeline renders week buttons when weeks are present", () => {
     ),
   )
   equal(html.includes("<button"), true)
-})
-
-test("Approvals empty state renders workload and extension empty messages cleanly without duplicates", async () => {
-  const prev = i18n.language
-  try {
-    await i18n.changeLanguage("zh-CN")
-    const html = renderToStaticMarkup(
-      createElement(Approvals, {
-        orgId: "org-1",
-        pendingWorkloads: [],
-        pendingExtensions: [],
-      }),
-    )
-    equal(html.includes(i18n.t("capacity.approvals.empty")), true)
-    equal(html.includes(i18n.t("capacity.extensions.empty")), true)
-    equal(html.includes(i18n.t("reviews.list.emptyAll")), false)
-  } finally {
-    await i18n.changeLanguage(prev)
-  }
 })

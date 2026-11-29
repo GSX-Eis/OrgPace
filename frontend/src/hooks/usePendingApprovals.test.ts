@@ -268,3 +268,81 @@ test("usePendingApprovals keeps section query array references stable across fre
   })
   equal(result.status, 0, result.stderr || result.stdout)
 })
+
+test("ReviewsPage workload tab renders generic emptyAll when capacity is disabled and specific empty states when enabled", () => {
+  const frontendDir = path.resolve(import.meta.dirname, "../..")
+  const script = `
+    import { mock } from "bun:test"
+    import { equal } from "node:assert/strict"
+    import { createElement } from "react"
+    import { renderToStaticMarkup } from "react-dom/server"
+
+    const state = { capacityEnabled: false }
+    const countOccurrences = (haystack, needle) =>
+      needle ? haystack.split(needle).length - 1 : 0
+
+    mock.module("@tanstack/react-router", () => ({
+      createFileRoute: () => (opts) => ({
+        options: opts,
+        useSearch: () => ({ type: "workload" }),
+      }),
+      Link: ({ children }) => createElement("a", null, children),
+    }))
+    mock.module("@/hooks/useOrg", () => ({
+      useOrg: () => ({ org: { id: "org-1" }, employeeId: "emp-1" }),
+    }))
+    mock.module("@/hooks/usePendingApprovals", () => ({
+      PENDING_DEMAND_PAGE_SIZE: 100,
+      pendingDemandPageOptions: () => ({}),
+      useBorrowRequests: () => ({}),
+      usePendingApprovals: () => ({
+        capacity: {
+          isLoading: false,
+          isError: false,
+          isSuccess: true,
+          data: { enabled: state.capacityEnabled },
+          refetch: async () => {},
+        },
+        profileData: undefined,
+        profileQueries: [],
+        pendingWorkloads: [],
+        pendingExtensions: [],
+        demands: [],
+        borrows: [],
+        counts: { profile: 0, workload: 0, demand: 0, borrow: 0 },
+        totalCount: 0,
+        workloadQueries: state.capacityEnabled
+          ? [{ isPending: false, isError: false, isSuccess: true, refetch: async () => {} }]
+          : [],
+        demandQueries: [],
+        borrowQueries: [],
+      }),
+    }))
+
+    const i18n = (await import("./src/i18n/index.ts")).default
+    await i18n.changeLanguage("zh-CN")
+    const { Route } = await import("./src/routes/_layout/reviews.index.tsx")
+    const ReviewsPage = Route.options.component
+
+    const emptyAll = i18n.t("reviews.list.emptyAll")
+    const approvalsEmpty = i18n.t("capacity.approvals.empty")
+    const extensionsEmpty = i18n.t("capacity.extensions.empty")
+
+    state.capacityEnabled = false
+    const disabledHtml = renderToStaticMarkup(createElement(ReviewsPage))
+    equal(countOccurrences(disabledHtml, emptyAll), 1)
+    equal(countOccurrences(disabledHtml, approvalsEmpty), 0)
+    equal(countOccurrences(disabledHtml, extensionsEmpty), 0)
+
+    state.capacityEnabled = true
+    const enabledHtml = renderToStaticMarkup(createElement(ReviewsPage))
+    equal(countOccurrences(enabledHtml, emptyAll), 0)
+    equal(countOccurrences(enabledHtml, approvalsEmpty), 1)
+    equal(countOccurrences(enabledHtml, extensionsEmpty), 1)
+  `
+  const result = spawnSync(process.execPath, ["-e", script], {
+    cwd: frontendDir,
+    encoding: "utf8",
+  })
+  equal(result.status, 0, result.stderr || result.stdout)
+})
