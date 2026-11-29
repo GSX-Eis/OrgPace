@@ -1,0 +1,380 @@
+"""Spec-First Postgres tests (A1-A4) for GraphPatch DB persistence."""
+
+from __future__ import annotations
+
+from collections.abc import Generator
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+from sqlmodel import Session, select
+
+from app.authz.principal import Principal
+from app.domains.audit.models import ActorKind, AuditEvent
+from app.domains.capacity import models as cap
+from app.domains.collab import graph_store
+from app.domains.collab import models as cm
+from app.domains.collab.patch_apply import (
+    apply_patch_to_db,
+    collect_touched_employee_ids,
+    confirm_manager_forecasts,
+)
+from app.domains.collab.patch_codec import PatchInvalid
+from app.domains.org import models as om
+from app.domains.scheduling_core import patch as sp
+from app.domains.scheduling_core import types as st
+from app.models import User
+
+W1, W2, W3, W4 = (date(2026, 12, d) for d in (7, 14, 21, 28))
+NOW, u = datetime(2026, 12, 7, 9, 0, tzinfo=UTC), uuid4
+
+
+@pytest.fixture
+def tx_db(db: Session) -> Generator[Session]:
+    with db.begin_nested() as sp_tx:
+        yield db
+        sp_tx.rollback()
+
+
+class _Env:
+    def __init__(self, db: Session) -> None:
+        self.db = db
+        self.org, self.other_org = self.mk_org("P"), self.mk_org("O")
+        self.da = self.mk(om.Department, {"name": "DA"})
+        self.db_ = self.mk(om.Department, {"name": "DB"})
+        self.mgr_u, self.mgr_e, self.mgr_p = self._p("M", self.da.id, {self.da.id})
+        self.sub_u, self.sub_e, _ = self._p("S", self.da.id)
+        self.peer_u, self.peer_e, _ = self._p("P", self.db_.id)
+        self.other_emp = self.mk(om.Employee, {"display_name": "O"}, self.other_org.id)
+
+    def mk_org(self, nm: str) -> om.Organization:
+        r = om.Organization(name=nm, slug=f"pa-{u().hex[:8]}")
+        self.db.add(r)
+        self.db.flush()
+        return r
+
+    def mk(self, cls: type[Any], d: dict[str, Any], oid: UUID | None = None) -> Any:
+        r = cls(org_id=oid or self.org.id, **d)
+        self.db.add(r)
+        self.db.flush()
+        return r
+
+    def _p(self, nm: str, dp: UUID | None, mg: set[UUID] = set()) -> Any:
+        uid, mail = u(), f"{u().hex[:8]}@t.local"
+        self.db.add(User(id=uid, username=mail, email=mail, hashed_password="x"))
+        self.db.flush()
+        emp = self.mk(om.Employee, {"department_id": dp, "display_name": nm})
+        self.mk(om.OrgMembership, {"user_id": uid, "employee_id": emp.id})
+        return (
+            uid,
+            emp.id,
+            Principal(ActorKind.USER, self.org.id, uid, emp.id, False, frozenset(mg)),
+        )
+
+    def goal(self, title: str = "G", oid: UUID | None = None) -> cm.CollabGoal:
+        d = {"title": title, "target_start": W1, "target_end": W4}
+        return self.mk(
+            cm.CollabGoal,
+            d | {"status": cm.GoalStatus.ACTIVE, "owner_user_id": self.mgr_u},
+            oid,
+        )
+
+    def pr(self, gid: UUID) -> cm.CollabPatch:
+        d = {"goal_id": gid, "kind": cm.PatchKind.PROPOSE, "ops": []}
+        return self.mk(
+            cm.CollabPatch,
+            d | {"status": cm.PatchStatus.PENDING, "proposed_by_user_id": self.mgr_u},
+        )
+
+    def work(
+        self,
+        gid: UUID,
+        t: str,
+        p: UUID | None = None,
+        e: date = W2,
+        oid: UUID | None = None,
+    ) -> cm.CollabWork:
+        d = {"goal_id": gid, "parent_work_id": p, "title": t}
+        return self.mk(cm.CollabWork, d | {"window_start": W1, "window_end": e}, oid)
+
+    def cmt(
+        self,
+        gid: UUID,
+        wid: UUID,
+        eid: UUID,
+        pct: int = 20,
+        st_: cm.CommitmentStatus = cm.CommitmentStatus.ACTIVE,
+        ca: datetime | None = None,
+        oid: UUID | None = None,
+    ) -> cm.CollabCommitment:
+        d = {"goal_id": gid, "work_id": wid, "employee_id": eid}
+        d |= {"allocation_percent": pct, "start_date": W1, "end_date": W1}
+        return self.mk(cm.CollabCommitment, d | {"status": st_, "closed_at": ca}, oid)
+
+    def rel(self, gid: UUID, d: dict[str, Any]) -> cm.CollabRelation:
+        return self.mk(cm.CollabRelation, d | {"goal_id": gid})
+
+    def load(self, gid: UUID) -> st.WorldGraph:
+        fn = graph_store.load_world_graph
+        return fn(
+            self.db,
+            self.org.id,
+            goal_ids=(gid,),
+            window_start=W1,
+            window_end=W4,
+            include_pending_holds=False,
+            now=NOW,
+        )
+
+
+def _wn(wid: UUID | str, gid: UUID, t: str, p: UUID | str | None = None) -> st.WorkNode:
+    rq = (st.CapabilityRequirement("backend", "routine", True),)
+    return st.WorkNode(
+        str(wid), str(gid), t, "d", W1, W2, rq, parent_work_id=str(p) if p else None
+    )
+
+
+def _ce(
+    cid: UUID | str,
+    eid: UUID,
+    wid: UUID | str,
+    pct: int = 30,
+    s: date = W1,
+    e: date = W1,
+) -> st.CommitmentEdge:
+    return st.CommitmentEdge(str(cid), str(eid), str(wid), pct, s, e)
+
+
+def _dep(s: UUID, t: UUID, k: str = "start_to_start") -> st.RelationEdge:
+    return st.RelationEdge(str(u()), "work_dependency", str(s), str(t), k)  # type: ignore[arg-type]
+
+
+def _col(s: UUID, t: UUID, w: UUID) -> st.RelationEdge:
+    return st.RelationEdge(
+        str(u()), "person_collaboration", str(s), str(t), "mentor_review", str(w)
+    )
+
+
+def test_collect_touched_employee_ids(tx_db: Session) -> None:
+    E, GP = _Env(tx_db), sp.GraphPatch
+    g1 = E.goal("G1")
+    w_rm, w_sh, w_mg = E.work(g1.id, "Rm"), E.work(g1.id, "Sh"), E.work(g1.id, "Mg")
+    e1 = E.mk(om.Employee, {"display_name": "E1"}).id
+    e2 = E.mk(om.Employee, {"display_name": "E2"}).id
+    c_rm = E.cmt(g1.id, w_rm.id, E.sub_e)
+    E.cmt(g1.id, w_sh.id, e1)
+    rd: dict[str, Any] = {"work_id": w_mg.id, "source_employee_id": E.peer_e}
+    rd |= {"relation_kind": cm.RelationKind.PERSON_COLLABORATION}
+    rd |= {
+        "target_employee_id": e2,
+        "collaboration_kind": cm.CollaborationKind.CO_CREATE,
+    }
+    rel = E.rel(g1.id, rd)
+    og = E.goal("OG", E.other_org.id)
+    ow = E.work(og.id, "OW", oid=E.other_org.id)
+    E.cmt(og.id, ow.id, E.other_emp.id, 10, oid=E.other_org.id)
+    rt = sp.InjectRTFeedback("leave", person_id=str(E.sub_e), week_start=W1)
+    ops = (
+        sp.RemoveWork(str(w_rm.id)),
+        sp.ShiftWorkWindow(str(w_sh.id), 7),
+        sp.RemoveRelation(str(rel.id)),
+        sp.RemoveCommitment(str(c_rm.id)),
+        sp.UpsertCommitment(_ce(u(), E.mgr_e, u())),
+        rt,
+    )
+    assert collect_touched_employee_ids(tx_db, E.org.id, GP(ops=ops)) == {
+        E.mgr_e,
+        E.sub_e,
+        E.peer_e,
+        e1,
+        e2,
+    }
+    with pytest.raises(PatchInvalid) as exc:
+        collect_touched_employee_ids(
+            tx_db, E.org.id, GP(ops=(sp.RemoveCommitment(f"{u()}::hold::{u()}"),))
+        )
+    assert exc.value.status_code == 422
+
+
+def test_a1_all_10_primitives_and_world_graph_parity(tx_db: Session) -> None:
+    E, GP = _Env(tx_db), sp.GraphPatch
+    goal = E.goal("Full10")
+    pr = E.pr(goal.id)
+    w_rm, w_sp = E.work(goal.id, "Drop"), E.work(goal.id, "Split")
+    w_rc, w_sc = E.work(goal.id, "Orph", w_rm.id), E.work(goal.id, "SpCh", w_sp.id)
+    w_m1 = E.work(goal.id, "M1")
+    w_m2, w_sh = E.work(goal.id, "M2", w_m1.id), E.work(goal.id, "Sh")
+    c_can = E.cmt(goal.id, w_sh.id, E.sub_e, 20)
+    c_shf = E.cmt(goal.id, w_sh.id, E.peer_e, 25)
+    c_upd = E.cmt(goal.id, w_rc.id, E.sub_e, 15)
+    c_old = E.cmt(
+        goal.id,
+        w_sh.id,
+        E.mgr_e,
+        10,
+        cm.CommitmentStatus.CANCELLED,
+        NOW - timedelta(days=1),
+    )
+    rd: dict[str, Any] = {"source_work_id": w_rc.id, "target_work_id": w_sh.id}
+    rd |= {"relation_kind": cm.RelationKind.WORK_DEPENDENCY}
+    r_drop = E.rel(goal.id, rd | {"dependency_kind": cm.DependencyKind.START_TO_START})
+
+    before = E.load(goal.id)
+    wn, ws1, ws2, wmg = u(), u(), u(), u()
+    sp_op = sp.SplitWork(
+        str(w_sp.id),
+        (_wn(ws1, goal.id, "S1"), _wn(ws2, goal.id, "S2", ws1)),
+        (_dep(ws1, ws2),),
+        (_ce(u(), E.sub_e, ws1, 20),),
+    )
+    mg_op = sp.MergeWorks((str(w_m1.id), str(w_m2.id)), _wn(wmg, goal.id, "Merged"))
+    rt_op = sp.InjectRTFeedback("work_delay", work_id=str(w_sh.id), delay_days=7)
+    ops = (
+        sp.AddWork(_wn(wn, goal.id, "Add")),
+        sp.RemoveWork(str(w_rm.id)),
+        sp_op,
+        mg_op,
+        sp.ShiftWorkWindow(str(w_sh.id), 7),
+        sp.AddRelation(_dep(wn, w_sh.id, "finish_to_start")),
+        sp.AddRelation(_col(E.sub_e, E.peer_e, wn)),
+        sp.RemoveRelation(str(r_drop.id)),
+        sp.UpsertCommitment(_ce(c_upd.id, E.sub_e, w_rc.id, 35, W2, W2)),
+        sp.UpsertCommitment(_ce(u(), E.mgr_e, wn, 20, W1, W2)),
+        sp.RemoveCommitment(str(c_can.id)),
+        rt_op,
+    )
+    patch = GP(ops=ops)
+    expected = sp.apply_patch(before, patch)
+    apply_patch_to_db(tx_db, E.org.id, goal, pr, patch, NOW)
+    reloaded = E.load(goal.id)
+    kw, kr, kc = (
+        (lambda x: x.work_id),
+        (lambda x: x.relation_id),
+        (lambda x: x.commitment_id),
+    )
+    assert sorted(reloaded.works, key=kw) == sorted(expected.works, key=kw)
+    assert sorted(reloaded.relations, key=kr) == sorted(expected.relations, key=kr)
+    assert sorted(reloaded.commitments, key=kc) == sorted(expected.commitments, key=kc)
+
+    tx_db.expire_all()
+    assert tx_db.get(cm.CollabWork, w_rc.id).parent_work_id is None  # type: ignore[union-attr]
+    assert tx_db.get(cm.CollabWork, w_sc.id).parent_work_id is None  # type: ignore[union-attr]
+    c1 = tx_db.get(cm.CollabCommitment, c_can.id)
+    c2 = tx_db.get(cm.CollabCommitment, c_old.id)
+    c3 = tx_db.get(cm.CollabCommitment, c_shf.id)
+    assert c1 and c1.status == cm.CommitmentStatus.CANCELLED and c1.closed_at == NOW
+    assert c2 and c2.start_date == W1 and c3 and c3.start_date == W3
+    for kind in ("leave", "load_change", "person_offboard"):
+        rt_p = GP(
+            ops=(sp.InjectRTFeedback(kind, person_id=str(E.sub_e), week_start=W1),)
+        )  # type: ignore[arg-type]
+        with pytest.raises(PatchInvalid) as exc:
+            apply_patch_to_db(tx_db, E.org.id, goal, pr, rt_p, NOW)
+        assert exc.value.status_code == 422
+
+
+def test_a2_savepoint_rollback_leaves_zero_partial_writes(tx_db: Session) -> None:
+    E = _Env(tx_db)
+    ga, gb = E.goal("GA"), E.goal("GB")
+    wb, pr = E.work(gb.id, "WB"), E.pr(ga.id)
+    ops = (
+        sp.AddWork(_wn(u(), ga.id, "RB")),
+        sp.UpsertCommitment(_ce(u(), E.sub_e, wb.id)),
+    )
+    with pytest.raises(PatchInvalid):
+        with tx_db.begin_nested() as sp_tx:
+            try:
+                apply_patch_to_db(tx_db, E.org.id, ga, pr, sp.GraphPatch(ops=ops), NOW)
+            except Exception:
+                sp_tx.rollback()
+                raise
+    assert not tx_db.exec(
+        select(cm.CollabWork).where(cm.CollabWork.goal_id == ga.id)
+    ).all()
+    assert not tx_db.exec(
+        select(cm.CollabCommitment).where(cm.CollabCommitment.goal_id == ga.id)
+    ).all()
+
+
+@pytest.mark.parametrize(
+    "case", ["xw_up", "xc_up", "xc_rm", "xw_sh", "h_up", "h_rm", "h_w"]
+)
+def test_a3_rejects_cross_goal_and_synthetic_hold_ids(
+    tx_db: Session, case: str
+) -> None:
+    E = _Env(tx_db)
+    ga, gb = E.goal("GA"), E.goal("GB")
+    wa, wb = E.work(ga.id, "WA"), E.work(gb.id, "WB")
+    cb, pr = E.cmt(gb.id, wb.id, E.sub_e, 30), E.pr(ga.id)
+    hold = f"{cb.id}::hold::{pr.id}::2026-12-07"
+    ops: dict[str, sp.PatchOp] = {
+        "xw_up": sp.UpsertCommitment(_ce(u(), E.sub_e, wb.id)),
+        "xc_up": sp.UpsertCommitment(_ce(cb.id, E.sub_e, wa.id, 50)),
+        "xc_rm": sp.RemoveCommitment(str(cb.id)),
+        "xw_sh": sp.ShiftWorkWindow(str(wb.id), 7),
+        "h_up": sp.UpsertCommitment(_ce(hold, E.sub_e, wa.id)),
+        "h_rm": sp.RemoveCommitment(hold),
+        "h_w": sp.AddWork(_wn(f"{wa.id}::hold::x", ga.id, "BadHold")),
+    }
+    with pytest.raises(PatchInvalid) as exc:
+        apply_patch_to_db(tx_db, E.org.id, ga, pr, sp.GraphPatch(ops=(ops[case],)), NOW)
+    assert exc.value.status_code == 422
+    tx_db.expire_all()
+    wb_a, cb_a = tx_db.get(cm.CollabWork, wb.id), tx_db.get(cm.CollabCommitment, cb.id)
+    assert wb_a and wb_a.window_start == W1
+    assert (
+        cb_a
+        and cb_a.status == cm.CommitmentStatus.ACTIVE
+        and cb_a.allocation_percent == 30
+    )
+
+
+def test_a4_adr0046_confirm_manager_forecasts_four_boundaries(tx_db: Session) -> None:
+    E, FS = _Env(tx_db), cap.ForecastSource
+    goal = E.goal("FG")
+    work, pr = E.work(goal.id, "W1", e=W4), E.pr(goal.id)
+    for eid, pct in ((E.sub_e, 30), (E.mgr_e, 25), (E.peer_e, 20)):
+        fd = {"employee_id": eid, "week_start": W1, "forecast_other_percent": pct}
+        E.mk(
+            cap.CapacityWeekForecast,
+            fd | {"source": FS.AGENT_AUTO, "basis_summary": "a"},
+        )
+    cw_d = {"employee_id": E.sub_e, "week_start": W3, "other_percent": 15}
+    E.mk(cap.CapacityWeek, cw_d | {"confirmed_by_user_id": E.mgr_u})
+
+    before = E.load(goal.id)
+    ops = (
+        sp.UpsertCommitment(_ce(u(), E.sub_e, work.id, 20, W1, W3)),
+        sp.UpsertCommitment(_ce(u(), E.mgr_e, work.id, 20, W1, W1)),
+        sp.UpsertCommitment(_ce(u(), E.peer_e, work.id, 20, W1, W1)),
+    )
+    patch = sp.GraphPatch(ops=ops)
+    after = sp.apply_patch(before, patch)
+    eids = (E.sub_e, E.mgr_e, E.peer_e)
+    locked = {i: r for i in eids if (r := tx_db.get(om.Employee, i)) is not None}
+
+    confirm_manager_forecasts(
+        tx_db, E.org.id, goal, pr, before, after, patch, (E.mgr_p,), locked, "web"
+    )
+    q_cw = select(cap.CapacityWeek).where(cap.CapacityWeek.org_id == E.org.id)
+    wmap = {
+        (w.employee_id, w.week_start): w.other_percent for w in tx_db.exec(q_cw).all()
+    }
+    assert wmap == {(E.sub_e, W1): 30, (E.sub_e, W3): 15}
+    assert (
+        (E.mgr_e, W1) not in wmap
+        and (E.peer_e, W1) not in wmap
+        and (E.sub_e, W2) not in wmap
+    )
+    aq = select(AuditEvent).where(
+        AuditEvent.org_id == E.org.id,
+        AuditEvent.action == "capacity.workload_confirmed_from_forecast",
+    )
+    audits = tx_db.exec(aq).all()
+    assert len(audits) == 1 and audits[0].target_type == "employee"
+    assert audits[0].target_id == str(E.sub_e)
+    assert (
+        audits[0].details["after_percent"] == 30
+        and audits[0].details["week_start"] == W1.isoformat()
+    )
