@@ -167,6 +167,49 @@ def test_unfilled_time_inversion_preserved_and_post_validate_gate_blocks(
         CpSatGraphSolver().solve(g_ok, current_week=W1)
 
 
+def test_mixed_dependency_cannot_create_hard_violation() -> None:
+    p = PersonNode("p", weekly_availability=(_wa(W1, other=0, cap=0), _wa(W2, other=0)))
+    a = WorkNode("a", "g", "A", "D", W1, D5, allocation_percent=40)
+    b = WorkNode("b", "g", "B", "D", W2, D13, allocation_percent=75)
+    g = WorldGraph(
+        (p,),
+        (GoalNode("g", "G", W1, D13),),
+        (a, b),
+        (RelationEdge("ab", "work_dependency", "a", "b", "finish_to_start"),),
+    )
+    assert validate(g).hard_violation_count == 0
+    try:
+        result = CpSatGraphSolver().solve(g, current_week=W1, max_delay_weeks=1)
+    except SolverIncompleteError:
+        return
+    assert result.filled_work_ids == () and set(result.unfilled_work_ids) == {"a", "b"}
+    assert validate(result.graph).hard_violation_count == 0
+
+
+def test_filled_subgraph_filters_nested_commitments() -> None:
+    p = PersonNode(
+        "p",
+        weekly_availability=(_wa(W1, other=0),),
+        active_commitments=(CommitmentEdge("dup", "p", "a", 10, W1, D5),),
+    )
+    q = PersonNode(
+        "q",
+        active=False,
+        active_commitments=(CommitmentEdge("qb", "q", "b", 50, W1, D5),),
+    )
+    a = WorkNode("a", "g", "A", "D", W1, D5, allocation_percent=40)
+    b = WorkNode("b", "g", "B", "D", W1, D5, allocation_percent=75)
+    shadow = CommitmentEdge("dup", "p", "b", 10, W1, D5)
+    g = WorldGraph((p, q), (GoalNode("g", "G", W1, D5),), (a, b), commitments=(shadow,))
+    r = CpSatGraphSolver().solve(g, current_week=W1, max_delay_weeks=0)
+    assert r.filled_work_ids == ("a",) and r.unfilled_work_ids == ("b",)
+    assert any(c.work_id == "b" for c in r.graph.all_commitments())
+    sub = r.filled_subgraph()
+    assert {c.work_id for c in sub.all_commitments()} == {"a"}
+    assert all(c.commitment_id != "dup" for c in sub.all_commitments())
+    assert validate(sub).is_feasible
+
+
 def test_scenario_b_end_to_end_via_package_root() -> None:
     zs = PersonNode(
         "zs",

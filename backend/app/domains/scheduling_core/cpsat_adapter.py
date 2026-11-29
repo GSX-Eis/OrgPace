@@ -23,11 +23,23 @@ class SolveResult:
     total_delay_weeks: int
 
     def filled_subgraph(self) -> st.WorldGraph:
-        """Return a WorldGraph restricted to filled works, their edges, and commitments."""
+        """Return a WorldGraph restricted to filled works, edges, and commitments."""
         filled = set(self.filled_work_ids)
         g = self.graph
+        g_by_id = {c.commitment_id: c for c in g.commitments}
+        seen = set(g_by_id)
+        sub_people = []
+        for p in g.people:
+            kept = []
+            for c in p.active_commitments:
+                if c.commitment_id in seen:
+                    continue
+                seen.add(c.commitment_id)
+                if c.work_id in filled:
+                    kept.append(c)
+            sub_people.append(replace(p, active_commitments=tuple(kept)))
         return st.WorldGraph(
-            people=g.people,
+            people=tuple(sub_people),
             goals=g.goals,
             works=tuple(w for w in g.works if w.work_id in filled),
             relations=tuple(
@@ -40,7 +52,7 @@ class SolveResult:
                 )
                 or (r.relation_type == "person_collaboration" and r.work_id in filled)
             ),
-            commitments=tuple(c for c in g.commitments if c.work_id in filled),
+            commitments=tuple(c for c in g_by_id.values() if c.work_id in filled),
             capability_levels=g.capability_levels,
         )
 
@@ -193,7 +205,10 @@ def _touches_filled(
         return False
     if f.work_id in filled or (f.person_id, f.week_start) in filled_pw:
         return True
-    cyc = dict(f.details).get("cycle_work_ids")
+    det = dict(f.details)
+    if det.get("source_work_id") in filled or det.get("target_work_id") in filled:
+        return True
+    cyc = det.get("cycle_work_ids")
     return isinstance(cyc, str) and any(w in filled for w in cyc.split(","))
 
 
@@ -381,11 +396,27 @@ class CpSatGraphSolver:
                 max_stays += w_stay
             model.add(sum(sel[wid]) <= 1)
 
+        wmap = {w.work_id: w for w in graph.works}
         for rel in graph.relations:
             check()
-            if rel.relation_type != "work_dependency" or rel.target_id not in sel:
+            if rel.relation_type != "work_dependency":
                 continue
             src, dst = rel.source_id, rel.target_id
+            if src in sel and sel[src] and dst in wmap:
+                dst_node = wmap[dst]
+                src_node = wmap[src]
+                dst_sel: Any = sum(sel[dst]) if dst in sel and sel[dst] else 0
+                for v_src, off_src in offs[src]:
+                    dt = timedelta(weeks=off_src)
+                    inv = (
+                        src_node.window_end + dt >= dst_node.window_start
+                        if rel.kind == "finish_to_start"
+                        else src_node.window_start + dt > dst_node.window_start
+                    )
+                    if inv:
+                        model.add(v_src <= dst_sel)
+            if dst not in sel:
+                continue
             if src not in sel:
                 model.add(sum(sel[dst]) == 0)
                 continue

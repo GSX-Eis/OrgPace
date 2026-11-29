@@ -76,8 +76,8 @@ apply_patch(graph: WorldGraph, patch: GraphPatch) -> WorldGraph
 
 ### 6. `GraphSolverPort` 与 `CpSatGraphSolver` 适配
 
-- 定义通用协议 `GraphSolverPort.solve(graph, *, allow_elastic=False, max_delay_weeks=8, current_week=None, timeout_seconds=10.0) -> SolveResult`，超时或未证明最优时抛出 `SolverIncompleteError(RuntimeError)`。`SolveResult.graph` 原样保留全部输入工作（含未配齐工作的原始需求窗口）与依赖事实，同时提供纯派生方法 `SolveResult.filled_subgraph() -> WorldGraph` 返回仅含 `filled_work_ids` 及其内部边与承诺的可行子图。
-- `CpSatGraphSolver` 复用现有依赖 `ortools==9.15.6755`（不新增第三方包），以确定性参数（`num_search_workers=1`、`random_seed=0`、`linearization_level=2`）联合建模多 `Work` 时间偏移、前置依赖、多能力达标、`leave-relay` 两段接力合并、周容量与零历史保护；返回前强制对结果图执行 `validate(..., allow_elastic=allow_elastic)`，核验涉及已配齐工作、已配齐占用 `(person_id, week_start)` 或成环已配齐节点的硬违反数为 `0`（仅排除非求解职责的 `work_decomposition_limit_exceeded`，保留纯未配齐输入自带违规），命中即抛出 `SolverIncompleteError`。
+- 定义通用协议 `GraphSolverPort.solve(graph, *, allow_elastic=False, max_delay_weeks=8, current_week=None, timeout_seconds=10.0) -> SolveResult`，超时或未证明最优时抛出 `SolverIncompleteError(RuntimeError)`。`SolveResult.graph` 原样保留全部输入工作（含未配齐工作的原始需求窗口）、依赖事实与人员对象，同时提供纯派生方法 `SolveResult.filled_subgraph() -> WorldGraph`（按与 `WorldGraph.all_commitments()` 一致的全局 `commitment_id` 去重优先级同步过滤图级 `commitments` 与人员嵌套 `active_commitments`）返回仅含 `filled_work_ids` 及其内部边与承诺的可行子图。
+- `CpSatGraphSolver` 复用现有依赖 `ortools==9.15.6755`（不新增第三方包），以确定性参数（`num_search_workers=1`、`random_seed=0`、`linearization_level=2`）联合建模多 `Work` 时间偏移、前置依赖（禁止在后继未配齐时由前置单独配齐/平移新造混合边倒挂）、多能力达标、`leave-relay` 两段接力合并、周容量与零历史保护；返回前强制对结果图执行 `validate(..., allow_elastic=allow_elastic)`，双端核验涉及已配齐工作（含 `dependency_time_inversion` 的 `source_work_id` / `target_work_id`）、已配齐占用 `(person_id, week_start)` 或成环已配齐节点的硬违反数为 `0`（仅排除非求解职责的 `work_decomposition_limit_exceeded`，保留纯未配齐输入自带违规），命中即抛出 `SolverIncompleteError`。
 
 ### 7. AST 零 DB / 零 HTTP / 零权限 / 零部门依赖硬门禁
 

@@ -323,9 +323,9 @@ type _B2Row = tuple[
     "row",
     [
         ("finish_to_start", 100, W1, W2, ()),
-        ("finish_to_start", 0, W1, W1, ("pred",)),
+        ("finish_to_start", 0, W1, W1, ()),
         ("start_to_start", 100, W1, W2, ()),
-        ("start_to_start", 0, W2, W1, ("pred",)),
+        ("start_to_start", 0, W2, W1, ()),
         ("finish_to_start", 0, W1, W2, ("pred", "succ")),
     ],
 )
