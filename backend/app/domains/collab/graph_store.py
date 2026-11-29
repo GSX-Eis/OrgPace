@@ -441,6 +441,8 @@ def load_world_graph(
         valid_pids = {str(e.id) for e in emps}
         wg_q = select(CW.id, CW.goal_id).where(CW.org_id == org_id)
         work_goals = dict(session.exec(wg_q).all())
+        cg_q = select(CC.id, CC.goal_id).where(CC.org_id == org_id)
+        cmt_goals = dict(session.exec(cg_q).all())
         eff, hc = _utc(now) if now is not None else utc_now(), col(CP.hold_expires_at)
         pq = select(CP).where(CP.org_id == org_id, CP.status == cm.PatchStatus.PENDING)
         pq = pq.where(hc.is_not(None), hc > eff)
@@ -458,9 +460,17 @@ def load_world_graph(
                     e.work_id,
                     e.role_in_work,
                 )
-                ok_g = wu is not None and work_goals.get(wu) == pg
+                existing_wg = work_goals.get(wu) if wu is not None else None
+                ok_w = existing_wg == pg if existing_wg is not None else ew in new_wids
+                cu = _puuid(e.commitment_id)
+                existing_cg = cmt_goals.get(cu) if cu is not None else None
                 ok_d = e.allocation_percent > 0 and e.end_date >= e.start_date
-                if ep not in valid_pids or not (ok_g or ew in new_wids) or not ok_d:
+                if (
+                    ep not in valid_pids
+                    or not ok_w
+                    or (existing_cg is not None and existing_cg != pg)
+                    or not ok_d
+                ):
                     continue
                 if (ws_f and e.end_date < ws_f) or (we_c and e.start_date > we_c):
                     continue

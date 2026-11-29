@@ -313,12 +313,23 @@ def test_pending_hold_rejects_foreign_person_or_wrong_goal_work(tx_db: Session) 
     A, B = _Env(tx_db, "HA"), _Env(tx_db, "HB")
     ea, eb, nw_bad = A.emp("A"), B.emp("B"), u()
     (ga1, wa1), (ga2, wa2), (_, wb) = A.gw("G1"), A.gw("G2"), B.gw("GB")
+    c_g2, c_g2_x = A.cmt(ga2, wa2, ea, 20), A.cmt(ga2, wa2, ea, 10, False)
     nw_d = {"work_id": str(nw_bad), "goal_id": str(ga2)}
+    spoof_w = {"work_id": str(wa2), "goal_id": str(ga1)}
     pts = ((eb, wa1), (ea, wb), (ea, wa2), (ea, u()), (ea, nw_bad))
-    bad_ops: list[dict[str, object]] = [{"op": "add_work", "work": nw_d}]
+    bad_ops: list[dict[str, object]] = [
+        {"op": "add_work", "work": nw_d},
+        {"op": "add_work", "work": spoof_w},
+        _up(c_g2.id, ea, wa1, 50, W1),
+        _up(c_g2_x.id, ea, wa1, 30, W1),
+    ]
     bad_ops.extend(_up(u(), p, w, 25, W1) for p, w in pts)
-    A.patch(ga1, bad_ops, NOW + timedelta(hours=1))
-    assert A.load().all_commitments() == ()
+    p_bad = A.patch(ga1, bad_ops, NOW + timedelta(hours=1))
+    g_held, g_plain = A.load(), A.load(exclude_patch_id=p_bad.id)
+    assert [c.commitment_id for c in g_held.all_commitments()] == [str(c_g2.id)]
+    assert g_held.all_commitments()[0].allocation_percent == 20
+    fp = graph_store.compute_graph_fingerprint
+    assert fp(g_held) == fp(g_plain)
 
 
 def test_compatible_rubrics_and_cycle_conflict(tx_db: Session) -> None:
