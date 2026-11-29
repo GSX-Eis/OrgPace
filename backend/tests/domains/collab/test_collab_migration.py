@@ -49,7 +49,7 @@ def _org_user(db: Session) -> tuple[UUID, UUID]:
     return org.id, user.id
 
 
-def _wrk(oid: UUID, gid: UUID, t: str = "设", **kw: object) -> cm.CollabWork:
+def _work(oid: UUID, gid: UUID, t: str = "设", **kw: object) -> cm.CollabWork:
     return cm.CollabWork(
         org_id=oid, goal_id=gid, title=t, window_start=D1, window_end=D2, **kw
     )  # type: ignore[arg-type]
@@ -66,7 +66,7 @@ def _seed(db: Session) -> _SeedT:
     )
     db.add_all([Department(org_id=oid, name="研"), e1, e2, goal])
     db.flush()
-    w1, w2 = _wrk(oid, goal.id, "设"), _wrk(oid, goal.id, "联")
+    w1, w2 = _work(oid, goal.id, "设"), _work(oid, goal.id, "联")
     patch = cm.CollabPatch(
         org_id=oid, goal_id=goal.id, kind=cm.PatchKind.PROPOSE, proposed_by_user_id=uid
     )
@@ -210,7 +210,7 @@ def test_m4_m5_m6_fk_checks_uniqueness_and_de_dept(migration_engine: sa.Engine) 
         e1, e2, w1, w2, sid = a[2], a[3], a[5], a[6], UUID(str(uuid4()))
         _reject(
             db,
-            _wrk(b[0], a[4], "跨"),
+            _work(b[0], a[4], "跨"),
             _cmt(b, eid=e1),
             _cmt(b, linked_task_id=task_a.id),
             _appr(b, go, pid=a[7]),
@@ -220,7 +220,7 @@ def test_m4_m5_m6_fk_checks_uniqueness_and_de_dept(migration_engine: sa.Engine) 
             _rel(a, wd, sw=w1, tw=w2, dk=fts, se=e1),
             _rel(a, pc, wk=w1, se=e1, te=e1, ck=cc),
             _rel(a, pc, wk=w1, se=e1, te=e2, ck=cc, sw=w1),
-            _wrk(a[0], a[4], "自", id=sid, parent_work_id=sid),
+            _work(a[0], a[4], "自", id=sid, parent_work_id=sid),
         )
         db.add_all(
             [

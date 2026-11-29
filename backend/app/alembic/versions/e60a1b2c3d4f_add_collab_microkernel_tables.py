@@ -130,9 +130,8 @@ def _col(name: str, spec: str) -> sa.Column[object]:
         return sa.Column(
             name, _JB, server_default=sa.text("'[]'::jsonb"), nullable=False
         )
-    return sa.Column(
-        name, _en(kind[2:]) if kind.startswith("e:") else _T[kind], nullable=nullable
-    )  # type: ignore[arg-type]
+    typ = _en(kind[2:]) if kind.startswith("e:") else _T[kind]
+    return sa.Column(name, typ, nullable=nullable)  # type: ignore[arg-type]
 
 
 def upgrade() -> None:
