@@ -200,6 +200,7 @@ class _Ctx(NamedTuple):
     by_pw: dict[tuple[str, date], PersonWeekLoad]
     hroom: dict[tuple[str, date], int]
     occ_ins: frozenset[tuple[str, date]]
+    full_ext: bool = False
 
 
 def _in_w(s: date, e: date, sc: ProjectionScope) -> bool:
@@ -220,6 +221,7 @@ def _week_load_rows(
     sc: ProjectionScope,
     unclipped_wids: frozenset[str] = frozenset(),
     extra_pw: frozenset[tuple[str, date]] = frozenset(),
+    include_clipped_ext: bool = False,
 ) -> tuple[
     tuple[PersonWeekLoad, ...],
     dict[tuple[str, date], PersonWeekLoad],
@@ -233,14 +235,20 @@ def _week_load_rows(
     ext_pw: dict[tuple[str, date], int] = defaultdict(int)
     in_cids = {c.commitment_id for c in comms}
     for c in comms:
+        full_wks = iter_weeks(c.start_date, c.end_date)
         wks = (
-            iter_weeks(c.start_date, c.end_date)
+            full_wks
             if c.work_id in unclipped_wids
             else _clip(c.start_date, c.end_date, sc)
         )
         pct = max(0, c.allocation_percent)
         for w in wks:
             in_pw[(c.person_id, w)][c.work_id] += pct
+        if include_clipped_ext and c.work_id not in unclipped_wids:
+            wks_set = set(wks)
+            for w in full_wks:
+                if w not in wks_set:
+                    ext_pw[(c.person_id, w)] += pct
     for c in all_c:
         if c.commitment_id not in in_cids:
             pct = max(0, c.allocation_percent)
@@ -311,6 +319,7 @@ def _ctx(
     scope: ProjectionScope | None,
     track_wids: frozenset[str] = frozenset(),
     track_gids: frozenset[str] = frozenset(),
+    include_clipped_ext: bool = False,
 ) -> _Ctx:
     sc = scope or ProjectionScope()
     gf, pf = sc.goal_ids, sc.person_ids
@@ -351,8 +360,22 @@ def _ctx(
             c_l, key=lambda c: (c.work_id, c.person_id, c.start_date, c.commitment_id)
         )
     )
-    rows, by_pw, hroom, occ_ins = _week_load_rows(graph, people, comms, sc, track_wids)
-    return _Ctx(graph, sc, goals, works, people, comms, rows, by_pw, hroom, occ_ins)
+    rows, by_pw, hroom, occ_ins = _week_load_rows(
+        graph, people, comms, sc, track_wids, include_clipped_ext=include_clipped_ext
+    )
+    return _Ctx(
+        graph,
+        sc,
+        goals,
+        works,
+        people,
+        comms,
+        rows,
+        by_pw,
+        hroom,
+        occ_ins,
+        include_clipped_ext,
+    )
 
 
 def _sched(ctx: _Ctx, unclipped: frozenset[str] = frozenset()) -> ScheduleProjection:
@@ -802,7 +825,12 @@ def _propagate_schedule(
             for c in ctx.comms
         )
         rows, _, _, step_ins = _week_load_rows(
-            ctx.graph, ctx.people, eff_comms, ctx.sc, unclipped
+            ctx.graph,
+            ctx.people,
+            eff_comms,
+            ctx.sc,
+            unclipped,
+            include_clipped_ext=ctx.full_ext,
         )
         obs_pw.update((r.person_id, r.week_start) for r in rows)
         enc_ov.update((r.person_id, r.week_start) for r in rows if r.is_overloaded)
@@ -866,7 +894,13 @@ def _aug_obs(
     if not (extra := common - obs):
         return ov, ins
     rows, _, _, e_ins = _week_load_rows(
-        ctx.graph, ctx.people, ctx.comms, ctx.sc, unclipped, extra
+        ctx.graph,
+        ctx.people,
+        ctx.comms,
+        ctx.sc,
+        unclipped,
+        extra,
+        include_clipped_ext=ctx.full_ext,
     )
     return (
         ov | {(r.person_id, r.week_start) for r in rows if r.is_overloaded},
@@ -883,8 +917,8 @@ def diff_impact(
     seed_bc = _ctx(before_graph, scope)
     t_wids = frozenset(w.work_id for w in seed_bc.works)
     t_gids = frozenset(g.goal_id for g in seed_bc.goals)
-    bc = _ctx(before_graph, scope, t_wids, t_gids)
-    ac = _ctx(after_graph, scope, t_wids, t_gids)
+    bc = _ctx(before_graph, scope, t_wids, t_gids, include_clipped_ext=True)
+    ac = _ctx(after_graph, scope, t_wids, t_gids, include_clipped_ext=True)
     bs, bd = _sched(bc, t_wids), _dep(before_graph, bc)
     as_, ad = _sched(ac, t_wids), _dep(after_graph, ac)
     bwm, awm = {w.work_id: w for w in bc.works}, {w.work_id: w for w in ac.works}

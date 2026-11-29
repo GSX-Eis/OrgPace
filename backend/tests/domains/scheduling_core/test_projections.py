@@ -7,6 +7,7 @@ import pytest
 
 from app.domains.scheduling_core.patch import (
     AddRelation,
+    AddWork,
     GraphPatch,
     InjectRTFeedback,
     SplitWork,
@@ -866,3 +867,32 @@ def test_long_dependency_chain_cyclic_scc_no_recursion_error() -> None:
     imp = diff_impact(g, a)
     assert len(imp.new_dependency_cycles) == 1
     assert len(imp.new_dependency_cycles[0]) == n
+
+
+@pytest.mark.parametrize("delay", [False, True])
+def test_common_observed_week_counts_new_cross_window_work(delay: bool) -> None:
+    p = PersonNode(
+        "p",
+        weekly_availability=tuple(_wa(w, 100, 0) for w in (W1, W2, W3)),
+        active_commitments=(_ce("ext", "p", "outside", 40, W2, D13),),
+    )
+    g = WorldGraph(
+        (p,),
+        (GoalNode("g1", "G", W1, D20),),
+        (_w("w", W1, D13, alloc=20),),
+        commitments=(_ce("c", "p", "w", 20, W2, D13),),
+    )
+    a = ap(
+        g,
+        GP(
+            (
+                AddWork(_w("new", W1, D13, alloc=40)),
+                UpsertCommitment(_ce("newc", "p", "new", 40, W1, D13)),
+            )
+        ),
+    )
+    if delay:
+        a = ap(a, GP((RT("work_delay", work_id="w", delay_days=7),)))
+    s = ProjectionScope(goal_ids=frozenset({"g1"}), window_start=W1, window_end=D5)
+    assert diff_impact(g, a).new_overloaded_weeks == (("p", W2),)
+    assert diff_impact(g, a, s).new_overloaded_weeks == (("p", W2),)
