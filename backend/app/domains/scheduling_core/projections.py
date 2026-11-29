@@ -17,6 +17,7 @@ from .types import (
     iter_weeks,
     week_start,
 )
+from .validator import _tarjan_cycles
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,6 +219,7 @@ def _week_load_rows(
     comms: tuple[CommitmentEdge, ...],
     sc: ProjectionScope,
     unclipped_wids: frozenset[str] = frozenset(),
+    extra_pw: frozenset[tuple[str, date]] = frozenset(),
 ) -> tuple[
     tuple[PersonWeekLoad, ...],
     dict[tuple[str, date], PersonWeekLoad],
@@ -253,6 +255,7 @@ def _week_load_rows(
             w for w in amap if (sws is None or w >= sws) and (swe is None or w <= swe)
         }
         cands.update(w for pid, w in in_pw if pid == p.person_id)
+        cands.update(w for pid, w in extra_pw if pid == p.person_id)
         cands.update(
             w
             for pid, w in ext_pw
@@ -294,7 +297,11 @@ def _week_load_rows(
         (r.person_id, r.week_start)
         for r in rows
         if r.is_insufficient_data
-        and (bool(r.work_loads) or (r.person_id, r.week_start) in ext_pw)
+        and (
+            bool(r.work_loads)
+            or (r.person_id, r.week_start) in ext_pw
+            or r.total_load_percent > 0
+        )
     )
     return tuple(rows), by_pw, hroom, occ_ins
 
@@ -715,42 +722,12 @@ def _is_inv(r: RelationEdge, works: dict[str, WorkNode]) -> bool:
 def _cyclic_sccs(
     wmap: dict[str, WorkNode], wdeps: tuple[RelationEdge, ...]
 ) -> tuple[tuple[str, ...], ...]:
-    adj: dict[str, list[str]] = defaultdict(list)
-    self_loops = set()
+    adj_s: dict[str, set[str]] = defaultdict(set)
     for r in wdeps:
         if r.source_id in wmap and r.target_id in wmap:
-            if r.source_id == r.target_id:
-                self_loops.add(r.source_id)
-            else:
-                adj[r.source_id].append(r.target_id)
-    idx, low, stk, on_s, sccs, cnt = {}, {}, [], set(), [], [0]
-
-    def _strong(v: str) -> None:
-        idx[v] = low[v] = cnt[0]
-        cnt[0] += 1
-        stk.append(v)
-        on_s.add(v)
-        for nxt in sorted(adj.get(v, ())):
-            if nxt not in idx:
-                _strong(nxt)
-                low[v] = min(low[v], low[nxt])
-            elif nxt in on_s:
-                low[v] = min(low[v], idx[nxt])
-        if low[v] == idx[v]:
-            comp = []
-            while True:
-                u = stk.pop()
-                on_s.remove(u)
-                comp.append(u)
-                if u == v:
-                    break
-            if len(comp) > 1 or v in self_loops:
-                sccs.append(tuple(sorted(comp)))
-
-    for wid in sorted(wmap):
-        if wid not in idx:
-            _strong(wid)
-    return tuple(sorted(sccs))
+            adj_s[r.source_id].add(r.target_id)
+    adj = {k: sorted(v) for k, v in adj_s.items()}
+    return tuple(_tarjan_cycles(sorted(wmap), adj))
 
 
 def _record_rcs(
@@ -775,6 +752,7 @@ def _propagate_schedule(
     tuple[ResourceConflictEdge, ...],
     frozenset[tuple[str, date]],
     frozenset[tuple[str, date]],
+    frozenset[tuple[str, date]],
 ]:
     wmap = {w.work_id: w for w in ctx.works}
     eff_s = {wid: w.window_start for wid, w in wmap.items()}
@@ -787,6 +765,7 @@ def _propagate_schedule(
     seen_res: set[tuple[str, str]] = set()
     has_wa = _wa_keys(ctx.people)
     all_rc: dict[tuple[str, date, str, str], ResourceConflictEdge] = {}
+    obs_pw: set[tuple[str, date]] = {(r.person_id, r.week_start) for r in ctx.rows}
     enc_ov: set[tuple[str, date]] = {
         (r.person_id, r.week_start) for r in ctx.rows if r.is_overloaded
     }
@@ -825,6 +804,7 @@ def _propagate_schedule(
         rows, _, _, step_ins = _week_load_rows(
             ctx.graph, ctx.people, eff_comms, ctx.sc, unclipped
         )
+        obs_pw.update((r.person_id, r.week_start) for r in rows)
         enc_ov.update((r.person_id, r.week_start) for r in rows if r.is_overloaded)
         enc_ins.update(step_ins)
         rcs = _conflicts_from_rows(rows, ctx.sc.allow_elastic, has_wa)
@@ -849,6 +829,7 @@ def _propagate_schedule(
         tuple(all_rc.values()),
         frozenset(enc_ov),
         frozenset(enc_ins),
+        frozenset(obs_pw),
     )
 
 
@@ -874,6 +855,25 @@ def _chains(edges: list[tuple[str, str]]) -> tuple[tuple[str, ...], ...]:
     return tuple(sorted(set(out)))
 
 
+def _aug_obs(
+    ctx: _Ctx,
+    obs: frozenset[tuple[str, date]],
+    ov: frozenset[tuple[str, date]],
+    ins: frozenset[tuple[str, date]],
+    common: frozenset[tuple[str, date]],
+    unclipped: frozenset[str],
+) -> tuple[frozenset[tuple[str, date]], frozenset[tuple[str, date]]]:
+    if not (extra := common - obs):
+        return ov, ins
+    rows, _, _, e_ins = _week_load_rows(
+        ctx.graph, ctx.people, ctx.comms, ctx.sc, unclipped, extra
+    )
+    return (
+        ov | {(r.person_id, r.week_start) for r in rows if r.is_overloaded},
+        ins | e_ins,
+    )
+
+
 def diff_impact(
     before_graph: WorldGraph,
     after_graph: WorldGraph,
@@ -891,12 +891,15 @@ def diff_impact(
     be_map = {ws.work_id: ws.milestone_end for gs in bs.goals for ws in gs.works}
     ae_map = {ws.work_id: ws.milestone_end for gs in as_.goals for ws in gs.works}
 
-    b_eff, b_blk, b_rcs, ov_b, ins_b = _propagate_schedule(
+    b_eff, b_blk, b_rcs, ov_b, ins_b, obs_b = _propagate_schedule(
         bc, be_map, bd.work_dependencies, t_wids
     )
-    a_eff, a_blk, a_rcs, ov_a, ins_a = _propagate_schedule(
+    a_eff, a_blk, a_rcs, ov_a, ins_a, obs_a = _propagate_schedule(
         ac, ae_map, ad.work_dependencies, t_wids
     )
+    common_pw = obs_b | obs_a
+    ov_b, ins_b = _aug_obs(bc, obs_b, ov_b, ins_b, common_pw, t_wids)
+    ov_a, ins_a = _aug_obs(ac, obs_a, ov_a, ins_a, common_pw, t_wids)
     new_over = tuple(sorted(ov_a - ov_b))
     new_ins = tuple(sorted(ins_a - ins_b))
     b_act, a_act = (

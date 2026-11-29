@@ -14,6 +14,22 @@ _BAD = _BAD_ID | {"organization_meta"}
 
 _CORE = "app.domains.scheduling_core"
 _BAD_FN = frozenset({"getattr", "hasattr", "setattr"})
+_BAD_STDLIB = frozenset(
+    {
+        "sqlite3",
+        "urllib",
+        "http",
+        "socket",
+        "subprocess",
+        "pathlib",
+        "os",
+        "io",
+        "shutil",
+        "tempfile",
+        "importlib",
+    }
+)
+_BAD_REFLECT = frozenset({"__import__", "import_module"})
 
 
 def _check_mod(mod: str, rp: str) -> str | None:
@@ -25,6 +41,8 @@ def _check_mod(mod: str, rp: str) -> str | None:
     if top == "ortools":
         msg = f"{rp}: ortools only in cpsat_adapter.py"
         return None if rp == "cpsat_adapter.py" else msg
+    if top in _BAD_STDLIB:
+        return f"{rp}: forbidden stdlib IO/reflection import '{mod}'"
     msg = f"{rp}: non-stdlib import '{mod}'"
     return None if top in sys.stdlib_module_names else msg
 
@@ -53,9 +71,9 @@ def check_scheduling_core_purity(package_dir: Path) -> list[str]:
                 elif n.module:
                     mods = [n.module]
             out.extend(err for m in mods if (err := _check_mod(m, rp)))
-            if isinstance(n, ast.Attribute) and n.attr in _BAD:
+            if isinstance(n, ast.Attribute) and n.attr in _BAD | _BAD_REFLECT:
                 out.append(f"{rp}: forbidden attr '.{n.attr}'")
-            elif isinstance(n, ast.Name) and n.id in _BAD_ID:
+            elif isinstance(n, ast.Name) and n.id in _BAD_ID | _BAD_REFLECT:
                 out.append(f"{rp}: forbidden id '{n.id}'")
             elif isinstance(n, ast.arg) and n.arg in _BAD_ID:
                 out.append(f"{rp}: forbidden arg '{n.arg}'")
@@ -105,6 +123,10 @@ _MUTATIONS = [
     ("k.py", "def f(p):\n    return getattr(p, 'department', None)\n", "getattr"),
     ("l.py", "match x:\n  case C(organization_meta=m): pass\n", "organization_meta"),
     ("m.py", "match x:\n  case {'department_id': d}: pass\n", "'department_id'"),
+    ("n.py", "import sqlite3\n", "sqlite3"),
+    ("o.py", "from urllib.request import urlopen\n", "urllib.request"),
+    ("p.py", "from importlib import import_module\n", "importlib"),
+    ("q.py", "def f():\n    return __import__('os')\n", "__import__"),
 ]
 
 
