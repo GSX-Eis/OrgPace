@@ -1,7 +1,10 @@
 import asyncio
 import json
 import logging
+from base64 import b64decode
+from collections.abc import AsyncIterator
 from contextlib import suppress
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
@@ -9,18 +12,24 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 import sentry_sdk
+from pydantic import SecretStr
 from sqlmodel import Session, col, select
 
 from app.core.db import engine
 from app.core.observability import before_breadcrumb
-from app.core.secrets import encrypt_secret
-from app.domains.bot import core
-from app.domains.bot.models import BotSession
+from app.core.secrets import decrypt_secret, encrypt_secret
+from app.domains.bot import attachments, core, store
+from app.domains.bot.models import BotAttachment, BotSession
 from app.domains.change_request.models import ProfileChangeRequest
-from app.domains.im import binding, gateway
+from app.domains.im import actions, binding, gateway
 from app.domains.im.adapters import slack
-from app.domains.im.adapters.base import ImError
-from app.domains.im.models import ImAction, ImSetting
+from app.domains.im.adapters.base import Event, ImError
+from app.domains.im.models import ImAction, ImBinding, ImNotification, ImSetting
+from app.domains.im.schemas import ImSettingUpdate
+from app.domains.im.settings import update_setting
+from app.domains.inbox.models import InboxItem, InboxKind
+from app.domains.inbox.service import add_item
+from app.domains.org.models import Employee, EmploymentStatus, Organization
 from tests.api.routes.test_employee_requests import payload
 from tests.domains.test_bot_core import enable as enable_model
 from tests.domains.test_im_gateway import principal
@@ -30,7 +39,10 @@ CREDS = {"app_token": "xapp-1-synth-app", "bot_token": "xoxb-synth-bot"}
 ID = "T_SYNTH:B_SYNTH"
 AUTH, BOT, OPEN = "auth.test", "bots.info", "apps.connections.open"
 LONG_ERR = "内容较长，请在网页查看完整内容并操作。"
-NO_FILE = "该入口暂不支持文件，请在网页上传"
+FILE_ERR = "无法读取文件，请稍后重试"
+PERM_ERR = "无法读取文件，请让管理员在 Slack 应用中开通文件权限"
+SIZE_ERR = "文件超出限制：图片不超过 5 MB，文件不超过 10 MB"
+PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
 
 
 def _err(code: str) -> bytes:
@@ -215,7 +227,7 @@ def test_dm_channel_isolation_callbacks_and_disconnect(
                 "e-file", "EvFile", None, subtype="file_share", files=[{"id": "1"}]
             )
             await pump(f_share)
-            assert req[-1][1]["text"] == NO_FILE
+            assert req[-1][1]["text"] == FILE_ERR
             assert any(a.get("envelope_id") == "e-bt" for a in s["acks"])
             code = binding.create_code(db, p).code
             bind_f = _ev("e-b1", "EvB1", f"绑定 {code}", auths=[{"team_id": "T_SYNTH"}])
@@ -243,6 +255,22 @@ def test_dm_channel_isolation_callbacks_and_disconnect(
                 assert ch in ci
                 r_obj = db.get(ProfileChangeRequest, req_id, populate_existing=True)
                 assert r_obj and r_obj.status == st_s
+            forged = Event(
+                p.org_id,
+                "slack",
+                "fg1",
+                "U100",
+                "D100",
+                True,
+                callback_id="c",
+                token="bad",
+                message_id=row.message_id,
+            )
+            for bad in (
+                forged,
+                replace(forged, org_id=uuid4(), event_id="fg2", token=row.token),
+            ):
+                await g.handle(bad, ID, enc, ad)
             upd = [b for m, b in req if m == "chat.update"]
             assert upd[-1]["ts"] == row.message_id
             assert r_obj.client_name == "内置助手（Slack）"
@@ -429,3 +457,431 @@ def test_gateway_poll_drains_on_overload_and_keeps_cancel(
         await ad2.close()
 
     asyncio.run(run())
+
+
+def _setup_slack(
+    db: Session, demo: tuple, *, auto: bool = True, bind_user: bool = False
+) -> tuple[Any, ImSetting]:
+    p = principal(db, demo[1]["E02"].org_id, demo[1]["E02"].id)
+    st = ImSetting(
+        org_id=p.org_id,
+        platform="slack",
+        enabled=True,
+        email_auto_bind=auto,
+        bot_identity=ID,
+        credentials=encrypt_secret(json.dumps(CREDS)),
+        updated_by_user_id=p.user_id,
+    )
+    db.add(st)
+    db.commit()
+    if bind_user:
+        code = binding.create_code(db, p).code
+        assert binding.bind(db, p.org_id, "slack", "U100", "D100", ID, code)
+    return p, st
+
+
+async def _pump1(
+    ad: slack.Slack, g: gateway.Gateway, s: dict, cred: str, f: dict
+) -> None:
+    s["push"](f)
+    await g.handle(await ad.poll().__anext__(), ID, cred, ad)
+
+
+async def _run_frame(p: Any, s: dict, cred: str, f: dict) -> None:
+    ad, g = slack.Slack(p.org_id, CREDS), gateway.Gateway(engine)
+    try:
+        assert await ad.test_connection() == ID
+        await _pump1(ad, g, s, cred, f)
+    finally:
+        await ad.close()
+
+
+def test_slack_enterprise_email_edge_cases(
+    slack_server: dict, monkeypatch: Any, caplog: Any
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    s, resp = slack_server, slack_server["responses"]
+
+    async def run() -> None:
+        ad = slack.Slack(uuid4(), CREDS)
+        try:
+            assert await ad.enterprise_email("") is None
+            for email in ("", "no-at"):
+                s["user_email"] = email
+                assert await ad.enterprise_email("U100") is None
+            for flag in ("deleted", "is_bot"):
+                s["users"]["U100"] = {
+                    "id": "U100",
+                    flag: True,
+                    "profile": {"email": "a@b.com"},
+                }
+                assert await ad.enterprise_email("U100") is None
+            s["users"].clear()
+            for raw in (_err("missing_scope"), b"{bad-json"):
+                resp["users.info"] = (200, raw)
+                assert await ad.enterprise_email("U100") is None
+            resp.clear()
+            monkeypatch.setattr(
+                ad.client, "request", lambda *_a, **_k: asyncio.sleep(0)
+            )
+            assert await ad.enterprise_email("U100") is None
+        finally:
+            await ad.close()
+
+    asyncio.run(run())
+    assert all(v not in caplog.text for v in (*CREDS.values(),))
+
+
+@pytest.mark.parametrize(
+    "case", "match disabled missing_scope mismatch duplicate departed foreign".split()
+)
+def test_slack_email_binding(
+    demo: tuple, db: Session, slack_server: dict, caplog: Any, case: str
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    p, st = _setup_slack(db, demo, auto=(case != "disabled"))
+    emp = db.get(Employee, p.employee_id)
+    assert emp is not None
+    emp.work_email = "Work@Example.com"
+    s, req = slack_server, slack_server["requests"]
+    s["user_email"] = "unknown@x.com" if case == "mismatch" else "work@example.COM"
+    if case == "missing_scope":
+        s["responses"]["users.info"] = (200, _err("missing_scope"))
+    elif case == "departed":
+        emp.employment_status = EmploymentStatus.INACTIVE
+    elif case == "duplicate":
+        other = db.get(Employee, demo[1]["E01"].id)
+        assert other is not None
+        other.work_email = "work@example.com"
+        db.add(other)
+    elif case == "foreign":
+        s["user_email"] = "foreign-only@example.com"
+        for_org = db.exec(
+            select(Organization).where(Organization.id != p.org_id)
+        ).first()
+        other = db.exec(select(Employee).where(Employee.org_id == for_org.id)).first()
+        assert other is not None
+        other.work_email = s["user_email"]
+        db.add(other)
+    db.add(emp)
+    db.commit()
+
+    async def run() -> None:
+        ad, g = slack.Slack(p.org_id, CREDS), gateway.Gateway(engine)
+        try:
+            assert await ad.test_connection() == ID
+            await _pump1(ad, g, s, st.credentials, _ev("e-em", "EvEm", "hello"))
+            rows = db.exec(select(ImBinding).where(ImBinding.org_id == p.org_id)).all()
+            assert bool(rows) == (case == "match")
+            ok_msg = "已自动绑定你的企业账号（可在网页「设置 → 连接与集成」解绑），请直接发消息即可。"
+            assert req[-1][1]["text"] == (ok_msg if case == "match" else binding.GUIDE)
+            if case == "match":
+                assert (
+                    rows[0].bound_via == "email"
+                    and rows[0].employee_id == p.employee_id
+                )
+                cnt = len(req)
+                await _pump1(
+                    ad, g, s, st.credentials, _ev("e-em2", "EvEm2", "绑定 000000")
+                )
+                assert not any(m == "users.info" for m, _ in req[cnt:])
+            if case == "disabled":
+                assert not any(m == "users.info" for m, _ in req)
+        finally:
+            await ad.close()
+
+    asyncio.run(run())
+    assert all(v not in caplog.text for v in CREDS.values())
+
+
+@pytest.mark.parametrize(
+    "case", "png_dm txt_caption url_private same_host_redir cdn_redir".split()
+)
+def test_slack_attachments_and_redirects(
+    demo: tuple,
+    db: Session,
+    pi_service: Any,
+    slack_server: dict,
+    monkeypatch: Any,
+    caplog: Any,
+    case: str,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    p, st = _setup_slack(db, demo, bind_user=True)
+    enable_model(db, p.org_id)
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(core, "model_config", lambda _: pi_service.config)
+    monkeypatch.setattr(core.pi_client, "run", lambda **kw: calls.append(kw) or "收到")
+    s, is_img = slack_server, case in ("png_dm", "same_host_redir", "cdn_redir")
+    raw = PNG_BYTES if is_img else b"hello slack attachment"
+    fname = "shot.png" if is_img else "notes.txt"
+    url_key = "url_private" if case == "url_private" else "url_private_download"
+    path = f"/files-pri/T1-F1/{fname}"
+    if case in ("same_host_redir", "cdn_redir"):
+        host = "files.slack.com" if case == "same_host_redir" else "cdn.slack-edge.com"
+        dpath = "/cdn/shot.png" if case == "same_host_redir" else "/t1/shot.png"
+        loc = dpath if case == "same_host_redir" else f"https://{host}{dpath}"
+        s["files"][("files.slack.com", path)] = (302, {"Location": loc}, b"")
+        s["files"][(host, dpath)] = (200, {}, raw)
+    else:
+        ct = "image/png" if is_img else "text/plain"
+        s["files"][("files.slack.com", path)] = (200, {"Content-Type": ct}, raw)
+
+    txt, sub = ("请看附件", None) if case == "txt_caption" else (None, "file_share")
+    fobj = {
+        "id": "F1",
+        "name": fname,
+        url_key: f"https://files.slack.com{path}",
+        "size": len(raw),
+    }
+    asyncio.run(
+        _run_frame(
+            p, s, st.credentials, _ev("e-att", "EvAtt", txt, subtype=sub, files=[fobj])
+        )
+    )
+    saved = db.exec(select(BotAttachment).where(BotAttachment.org_id == p.org_id)).one()
+    assert b64decode(decrypt_secret(saved.ciphertext)) == raw
+    assert saved.kind == ("image" if is_img else "file") and len(calls) == 1
+    if case in ("same_host_redir", "cdn_redir"):
+        reqs = s["file_requests"]
+        assert len(reqs) == 2 and "authorization" in reqs[0][2]
+        assert ("authorization" in reqs[1][2]) == (case == "same_host_redir")
+    if case == "png_dm":
+        sess = actions.conversation(
+            db, p, Event(p.org_id, "slack", "lk", external_chat_id="D100"), ID
+        )
+        with pytest.raises(attachments.AttachmentError):
+            attachments.prepare(
+                db, p, "bot", store.create_session(db, p).id, [saved.id], "x"
+            )
+        with pytest.raises(store.BotSessionNotFound):
+            attachments.prepare(
+                db, replace(p, org_id=uuid4()), "bot", sess.id, [saved.id], "x"
+            )
+    assert all(
+        x not in caplog.text
+        for x in (*CREDS.values(), "files.slack.com", "slack-edge.com")
+    )
+
+
+def test_slack_attachment_ssrf_and_adapter_errors(
+    slack_server: dict, caplog: Any
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    s, base = slack_server, "https://files.slack.com/files-pri/T1-F1/doc.txt"
+    urls = (
+        "http://169.254.169.254/latest/meta-data https://169.254.169.254/a.txt "
+        "https://evil.example.com/a.txt https://files.slack.com.evil.com/a.txt "
+        "https://user:pass@files.slack.com/a.txt https://files.slack.com:8443/a.txt "
+        "https://localhost/a.txt https://cdn.slack-edge.com/a.txt"
+    ).split()
+
+    class _BigStream(httpx.AsyncByteStream):
+        reads, closed = 0, False
+
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            self.reads += 1
+            yield b"x" * (5 * 1024 * 1024)
+            self.reads += 1
+            yield b"x" * (64 * 1024)
+            pytest.fail("Stream read beyond image limit")
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    stream_res = _BigStream()
+
+    async def run() -> None:
+        ad = slack.Slack(uuid4(), CREDS)
+
+        async def err_for(
+            eid: str, files: list[dict] | None = None, **kw: Any
+        ) -> str | None:
+            name, url, sz = kw.pop("name", "d.txt"), kw.pop("u", base), kw.pop("sz", 0)
+            fs = (
+                [
+                    {
+                        "name": name,
+                        "url_private_download": url,
+                        **({"size": sz} if sz else {}),
+                    }
+                ]
+                if files is None
+                else files
+            )
+            s["push"](_ev(eid, f"E{eid}", None, subtype="file_share", files=fs, **kw))
+            return (await ad.poll().__anext__()).attachment_error
+
+        try:
+            assert await ad.test_connection() == ID
+            for i, bad_url in enumerate(urls):
+                assert await err_for(f"u{i}", u=bad_url) == FILE_ERR
+            assert await err_for("eg", ch="C9", ct="channel") == "请私聊我"
+            assert await err_for("ee", files=[]) == FILE_ERR
+            assert await err_for("eb", name="evil.exe") == "不支持的附件类型"
+            assert await err_for("em", name="i.png", sz=5 * 1024 * 1024 + 1) == SIZE_ERR
+            assert s["file_requests"] == []
+            loc, cth, clh = "Location", "Content-Type", "Content-Length"
+            bad_cl = str(5 * 1024 * 1024 + 1)
+            for eid, name, st_c, hdrs, body, exp in [
+                (
+                    "re",
+                    "d.txt",
+                    302,
+                    {loc: "https://evil.example.com/x"},
+                    b"",
+                    FILE_ERR,
+                ),
+                ("rh", "d.txt", 302, {loc: "http://127.0.0.1:8000/x"}, b"", FILE_ERR),
+                ("rl", "d.txt", 302, {loc: base}, b"", FILE_ERR),
+                ("ph", "d.txt", 200, {cth: "text/html"}, b"<html>", PERM_ERR),
+                ("bm", "f.png", 200, {}, b"not-png", "不支持的附件类型"),
+                ("cl", "i.png", 200, {clh: bad_cl}, b"", SIZE_ERR),
+            ]:
+                s["file_status"], s["file_headers"], s["file_body"] = st_c, hdrs, body
+                assert await err_for(eid, name=name) == exp
+            assert sum(1 for _, p, _ in s["file_requests"] if "doc.txt" in p) >= 4
+            s["file_status"], s["file_headers"], s["file_stream"] = 200, {}, stream_res
+            assert await err_for("st", name="i.png") == SIZE_ERR
+            assert stream_res.reads == 2 and stream_res.closed
+        finally:
+            await ad.close()
+
+    asyncio.run(run())
+    assert all(
+        x not in caplog.text
+        for x in (*CREDS.values(), "files.slack.com", "evil.example.com", *urls)
+    )
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [("perm_403", PERM_ERR), ("quota", "附件总量已达上限"), ("group", "请私聊我")],
+)
+def test_slack_attachment_gateway_rejections(
+    demo: tuple,
+    db: Session,
+    slack_server: dict,
+    monkeypatch: Any,
+    case: str,
+    expected: str,
+) -> None:
+    p, st = _setup_slack(db, demo, bind_user=True)
+    s, req = slack_server, slack_server["requests"]
+    fobj = {
+        "id": "F1",
+        "name": "doc.txt",
+        "url_private_download": "https://files.slack.com/files-pri/T1-F1/doc.txt",
+    }
+    if case == "perm_403":
+        s["file_status"] = 403
+    elif case == "quota":
+        s["file_body"] = b"ok"
+        monkeypatch.setattr(attachments, "USER_LIMIT", 0)
+    ch, ct = ("C9", "channel") if case == "group" else ("D100", "im")
+    f = _ev("e-r", "EvR", None, ch=ch, ct=ct, subtype="file_share", files=[fobj])
+    asyncio.run(_run_frame(p, s, st.credentials, f))
+    assert expected in req[-1][1]["text"]
+    assert not db.exec(
+        select(BotAttachment).where(BotAttachment.org_id == p.org_id)
+    ).all()
+    if case == "group":
+        assert s["file_requests"] == []
+
+
+@pytest.mark.parametrize(
+    ("code", "retryable"), [("invalid_response", False), ("timeout", True)]
+)
+def test_slack_gateway_fault_isolation_and_reconnect(
+    demo: tuple,
+    db: Session,
+    slack_server: dict,
+    monkeypatch: Any,
+    caplog: Any,
+    code: str,
+    retryable: bool,
+) -> None:
+    p, st = _setup_slack(db, demo, bind_user=True)
+    g, s, req = gateway.Gateway(engine), slack_server, slack_server["requests"]
+    b_done, org_key = asyncio.Event(), (p.org_id, "slack")
+    g.restart_delays[org_key] = 4
+    monkeypatch.setattr(
+        g,
+        "dispatch",
+        lambda ev, *_a: "fail-a" if ev.external_user_id == "U_A" else "ok-b",
+    )
+
+    async def run() -> None:
+        ad = slack.Slack(p.org_id, CREDS)
+        orig_send = ad.send_text
+
+        async def guarded_send(ch: str, body: str) -> None:
+            if ch == "D_A" and body == "fail-a":
+                raise ImError(code, retryable=retryable)
+            await orig_send(ch, body)
+            if ch == "D_B" and body == "ok-b":
+                b_done.set()
+
+        monkeypatch.setattr(ad, "send_text", guarded_send)
+        assert await ad.test_connection() == ID
+        s["push"](_ev("ea", "EvA", "hi-a", user="U_A", ch="D_A"))
+        s["push"](_ev("eb", "EvB", "hi-b", user="U_B", ch="D_B"))
+        on_r = lambda: g.restart_delays.pop(org_key, None)  # noqa: E731
+        task = asyncio.create_task(g.poll(ad, ID, st.credentials, on_ready=on_r))
+        try:
+            await asyncio.wait_for(b_done.wait(), 2)
+            assert org_key not in g.restart_delays and f"code={code}" in caplog.text
+            assert any(
+                m == "chat.postMessage" and b.get("channel") == "D_B" for m, b in req
+            )
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await ad.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.usefixtures("slack_server")
+def test_slack_cred_change_cancels_pending(demo: tuple, db: Session) -> None:
+    p, _ = _setup_slack(db, demo, bind_user=True)
+    add_item(
+        db,
+        InboxItem(
+            org_id=p.org_id,
+            recipient_employee_id=p.employee_id,
+            kind=InboxKind.QUESTION,
+            message="合成",
+        ),
+    )
+    db.commit()
+    g = gateway.Gateway(engine)
+
+    async def run() -> None:
+        await g.refresh()
+        old_task = g.tasks[p.org_id, "slack"][1]
+        try:
+            await asyncio.sleep(0.05)
+            creds = {
+                "app_token": SecretStr("xapp-1-new"),
+                "bot_token": SecretStr("xoxb-new"),
+            }
+            body = ImSettingUpdate(
+                enabled=False, email_auto_bind=False, credentials=creds
+            )
+            update_setting(db, p, "slack", body)
+            await g.refresh()
+            assert old_task.done() and (p.org_id, "slack") not in g.tasks
+        finally:
+            for _, t in g.tasks.values():
+                t.cancel()
+            await asyncio.gather(
+                *(t for _, t in g.tasks.values()), return_exceptions=True
+            )
+
+    asyncio.run(run())
+    note = db.exec(
+        select(ImNotification).where(ImNotification.org_id == p.org_id)
+    ).one()
+    assert note.status == "failed" and note.last_error_code == "cancelled"

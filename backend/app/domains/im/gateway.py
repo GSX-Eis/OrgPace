@@ -262,7 +262,7 @@ class Gateway:
         if event.callback_id:
             await adapter.answer_callback(event.callback_id)
         if (
-            isinstance(adapter, (Feishu, Wecom))
+            isinstance(adapter, (Feishu, Wecom, Slack))
             and event.private
             and (event.text is not None or event.attachment is not None)
             and not (event.text or "").strip().startswith("绑定")
