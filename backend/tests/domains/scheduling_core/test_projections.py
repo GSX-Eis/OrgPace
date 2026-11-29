@@ -7,6 +7,7 @@ import pytest
 
 from app.domains.scheduling_core.patch import (
     AddRelation,
+    AddWork,
     GraphPatch,
     InjectRTFeedback,
     SplitWork,
@@ -615,7 +616,6 @@ def test_gate1_blocker_regressions(case: str) -> None:
             (_wa(W1, 100, 0),),
         )
         w_s = _w("a", W1, D5, (REQ("dev", "senior"),), alloc=50)
-        w_j = _w("b", W1, D5, (REQ("ops", "senior"), REQ("ops", "junior")), alloc=40)
         b_dev = next(
             b
             for b in project_workload(
@@ -647,7 +647,6 @@ def test_gate1_blocker_regressions(case: str) -> None:
             and b_ops.is_bottleneck
             and b_ops.shortage_percent_weeks == 20
         )
-        assert w_j.work_id == "b"
 
 
 def test_gate2_cb1_cb2_cb3_cb5_regressions() -> None:
@@ -759,3 +758,253 @@ def test_gate2_cb1_cb2_cb3_cb5_regressions() -> None:
         ("p", W2),
         ("p2", W3),
     )
+
+
+@pytest.mark.parametrize(
+    "pct,other,over", [(20, None, ()), (80, 0, ()), (40, 0, (("p", W2),))]
+)
+def test_scoped_cross_window_new_blockers_are_symmetric(
+    pct: int, other: int | None, over: tuple[tuple[str, date], ...]
+) -> None:
+    p = PersonNode(
+        "p",
+        weekly_availability=(_wa(W1, 100, 0), _wa(W2, 100, other)),
+        active_commitments=(_ce("ext", "p", "outside", pct, W2, D13),),
+    )
+    g = WorldGraph(
+        (p,),
+        (GoalNode("g1", "G", W1, D13),),
+        (_w("w", W1, D5, alloc=40),),
+        commitments=(_ce("c", "p", "w", 40, W1, D5),),
+    )
+    a = ap(g, GP((RT("work_delay", work_id="w", delay_days=7),)))
+    s = ProjectionScope(goal_ids=frozenset({"g1"}), window_start=W1, window_end=D5)
+    expected = diff_impact(g, a)
+    got = diff_impact(g, a, s)
+    assert expected.new_overloaded_weeks == over
+    assert expected.new_insufficient_data_weeks == ()
+    assert got.new_overloaded_weeks == over
+    assert got.new_insufficient_data_weeks == ()
+    # C4: ordinary project_workload remains strictly scoped to W1
+    wp = project_workload(g, s)
+    assert [r.week_start for r in wp.person_weeks] == [W1]
+
+
+@pytest.mark.parametrize(
+    ("ext_pct", "other", "has_wa", "want_over", "want_ins"),
+    [
+        (20, None, True, (), ()),
+        (80, 0, True, (), ()),
+        (40, 0, True, (("p", W2),), ()),
+        (120, None, False, (), ()),
+        (80, None, False, (("p", W2),), ()),
+        (0, None, False, (), (("p", W2),)),
+    ],
+)
+def test_scoped_cross_window_ext_committed_and_missing_wa_symmetry(
+    ext_pct: int,
+    other: int | None,
+    has_wa: bool,
+    want_over: tuple[tuple[str, date], ...],
+    want_ins: tuple[tuple[str, date], ...],
+) -> None:
+    was = (
+        (
+            _wa(W1, 100, 0),
+            WA(
+                W2,
+                100,
+                70,
+                100,
+                other,
+                None,
+                "confirmed" if other is not None else "unconfirmed",
+                ext_pct,
+            ),
+        )
+        if has_wa
+        else (_wa(W1, 100, 0),)
+    )
+    active = (
+        ()
+        if has_wa or ext_pct == 0
+        else (_ce("ext", "p", "outside", ext_pct, W2, D13),)
+    )
+    p = PersonNode("p", weekly_availability=was, active_commitments=active)
+    g = WorldGraph(
+        (p,),
+        (GoalNode("g1", "G", W1, D13),),
+        (_w("w", W1, D5, alloc=40),),
+        commitments=(_ce("c", "p", "w", 40, W1, D5),),
+    )
+    a = ap(g, GP((RT("work_delay", work_id="w", delay_days=7),)))
+    s = ProjectionScope(goal_ids=frozenset({"g1"}), window_start=W1, window_end=D5)
+    expected, got = diff_impact(g, a), diff_impact(g, a, s)
+    assert expected.new_overloaded_weeks == want_over
+    assert expected.new_insufficient_data_weeks == want_ins
+    assert got.new_overloaded_weeks == want_over
+    assert got.new_insufficient_data_weeks == want_ins
+
+
+def test_long_dependency_chain_cyclic_scc_no_recursion_error() -> None:
+    n = 1200
+    works = tuple(_w(f"w{i}", W1, D5) for i in range(n))
+    rels = tuple(
+        RE(f"r{i}", "work_dependency", f"w{i}", f"w{i + 1}", "start_to_start")
+        for i in range(n - 1)
+    )
+    g = WorldGraph((), (GoalNode("g1", "G", W1, D5),), works, rels)
+    a = ap(
+        g,
+        GP(
+            (
+                AddRelation(
+                    RE("rback", "work_dependency", f"w{n - 1}", "w0", "start_to_start")
+                ),
+            )
+        ),
+    )
+    imp = diff_impact(g, a)
+    assert len(imp.new_dependency_cycles) == 1
+    assert len(imp.new_dependency_cycles[0]) == n
+
+
+@pytest.mark.parametrize("delay", [False, True])
+def test_common_observed_week_counts_new_cross_window_work(delay: bool) -> None:
+    p = PersonNode(
+        "p",
+        weekly_availability=tuple(_wa(w, 100, 0) for w in (W1, W2, W3)),
+        active_commitments=(_ce("ext", "p", "outside", 40, W2, D13),),
+    )
+    g = WorldGraph(
+        (p,),
+        (GoalNode("g1", "G", W1, D20),),
+        (_w("w", W1, D13, alloc=20),),
+        commitments=(_ce("c", "p", "w", 20, W2, D13),),
+    )
+    a = ap(
+        g,
+        GP(
+            (
+                AddWork(_w("new", W1, D13, alloc=40)),
+                UpsertCommitment(_ce("newc", "p", "new", 40, W1, D13)),
+            )
+        ),
+    )
+    if delay:
+        a = ap(a, GP((RT("work_delay", work_id="w", delay_days=7),)))
+    s = ProjectionScope(goal_ids=frozenset({"g1"}), window_start=W1, window_end=D5)
+    assert diff_impact(g, a).new_overloaded_weeks == (("p", W2),)
+    assert diff_impact(g, a, s).new_overloaded_weeks == (("p", W2),)
+
+
+def test_common_observed_week_counts_propagated_new_work() -> None:
+    p = PersonNode(
+        "p",
+        weekly_availability=tuple(_wa(w, 100, 0) for w in (W1, W2, W3)),
+        active_commitments=(_ce("ext", "p", "outside", 40, W2, D13),),
+    )
+    g = WorldGraph(
+        (p,),
+        (GoalNode("g1", "G", W1, D20),),
+        (_w("w", W1, D13, alloc=20), _w("source", W1, D5)),
+        commitments=(_ce("c", "p", "w", 20, W2, D13),),
+    )
+    a = ap(
+        g,
+        GP(
+            (
+                RT("work_delay", work_id="w", delay_days=7),
+                AddWork(_w("new", W1, D5, alloc=40)),
+                UpsertCommitment(_ce("newc", "p", "new", 40, W1, D5)),
+                AddRelation(
+                    RE("r", "work_dependency", "source", "new", "finish_to_start")
+                ),
+            )
+        ),
+    )
+    s = ProjectionScope(goal_ids=frozenset({"g1"}), window_start=W1, window_end=D5)
+    assert diff_impact(g, a).new_overloaded_weeks == (("p", W2),)
+    assert diff_impact(g, a, s).new_overloaded_weeks == (("p", W2),)
+
+
+def test_common_observed_week_step0_observed_then_step1_replaced_overload() -> None:
+    p = PersonNode(
+        "p",
+        weekly_availability=tuple(_wa(w, 100, 0) for w in (W1, W2, W3)),
+        active_commitments=(_ce("ext", "p", "outside", 40, W2, D13),),
+    )
+    g = WorldGraph(
+        (p,),
+        (GoalNode("g1", "G", W1, D20),),
+        (
+            _w("w", W1, D13, alloc=20),
+            _w("src_w", W1, D5),
+            _w("src_new", W1, D5),
+        ),
+        (RE("rw", "work_dependency", "src_w", "w", "finish_to_start"),),
+        (_ce("c", "p", "w", 20, W2, D13),),
+    )
+    # In after: Step 0 still has w at W2 (20+40=60 <= 70, so W2 enters obs_a);
+    # Step 1 shifts src_w -> w (W2->W3) and src_new -> new (W1->W2, 40+40=80 > 70).
+    a = ap(
+        g,
+        GP(
+            (
+                RT("work_delay", work_id="src_w", delay_days=7),
+                AddWork(_w("new", W1, D5, alloc=40)),
+                UpsertCommitment(_ce("newc", "p", "new", 40, W1, D5)),
+                AddRelation(
+                    RE("rnew", "work_dependency", "src_new", "new", "finish_to_start")
+                ),
+            )
+        ),
+    )
+    s = ProjectionScope(goal_ids=frozenset({"g1"}), window_start=W1, window_end=D5)
+    assert diff_impact(g, a).new_overloaded_weeks == (("p", W2),)
+    assert diff_impact(g, a, s).new_overloaded_weeks == (("p", W2),)
+
+
+def test_common_observed_week_out_of_window_child_commitment_shifts_with_work() -> None:
+    p = PersonNode(
+        "p",
+        weekly_availability=tuple(_wa(w, 100, 0) for w in (W1, W2, W3)),
+        active_commitments=(_ce("ext3", "p", "outside", 40, W3, D20),),
+    )
+    g = WorldGraph(
+        (p,),
+        (GoalNode("g1", "G", W1, D20),),
+        (
+            _w("w", W1, D13, alloc=20),
+            _w("other_w", W1, D5, alloc=40),
+            _w("source", W1, _d(8)),
+        ),
+        commitments=(
+            _ce("c", "p", "w", 20, W2, D13),
+            _ce("co", "p", "other_w", 40, W1, D5),
+        ),
+    )
+    # new spans W1..W2 while its child commitment newc is only in W2 (outside W1 scope).
+    # Step 0 on W2: c(20)+newc(40)=60 <= 70; Step 1: source pushes new/newc -> W3 (20+40+40=100>70)
+    # and other_w -> W2 (40 <= 70, no W2 ghost from unshifted newc).
+    a = ap(
+        g,
+        GP(
+            (
+                RT("work_delay", work_id="w", delay_days=7),
+                AddWork(_w("new", W1, D13, alloc=40)),
+                UpsertCommitment(_ce("newc", "p", "new", 40, W2, D13)),
+                AddRelation(
+                    RE("r1", "work_dependency", "source", "new", "finish_to_start")
+                ),
+                AddRelation(
+                    RE("r2", "work_dependency", "source", "other_w", "finish_to_start")
+                ),
+            )
+        ),
+    )
+    s = ProjectionScope(goal_ids=frozenset({"g1"}), window_start=W1, window_end=D5)
+    u, sc = diff_impact(g, a), diff_impact(g, a, s)
+    assert u.new_overloaded_weeks == (("p", W3),)
+    assert sc.new_overloaded_weeks == (("p", W3),)
+    assert [r.week_start for r in project_workload(a, s).person_weeks] == [W1]

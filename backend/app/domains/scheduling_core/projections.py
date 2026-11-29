@@ -17,6 +17,7 @@ from .types import (
     iter_weeks,
     week_start,
 )
+from .validator import _tarjan_cycles
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,6 +200,7 @@ class _Ctx(NamedTuple):
     by_pw: dict[tuple[str, date], PersonWeekLoad]
     hroom: dict[tuple[str, date], int]
     occ_ins: frozenset[tuple[str, date]]
+    full_ext: bool = False
 
 
 def _in_w(s: date, e: date, sc: ProjectionScope) -> bool:
@@ -218,6 +220,8 @@ def _week_load_rows(
     comms: tuple[CommitmentEdge, ...],
     sc: ProjectionScope,
     unclipped_wids: frozenset[str] = frozenset(),
+    extra_pw: frozenset[tuple[str, date]] = frozenset(),
+    include_clipped_ext: bool = False,
 ) -> tuple[
     tuple[PersonWeekLoad, ...],
     dict[tuple[str, date], PersonWeekLoad],
@@ -231,14 +235,20 @@ def _week_load_rows(
     ext_pw: dict[tuple[str, date], int] = defaultdict(int)
     in_cids = {c.commitment_id for c in comms}
     for c in comms:
+        full_wks = iter_weeks(c.start_date, c.end_date)
         wks = (
-            iter_weeks(c.start_date, c.end_date)
+            full_wks
             if c.work_id in unclipped_wids
             else _clip(c.start_date, c.end_date, sc)
         )
         pct = max(0, c.allocation_percent)
         for w in wks:
             in_pw[(c.person_id, w)][c.work_id] += pct
+        if include_clipped_ext and c.work_id not in unclipped_wids:
+            wks_set = set(wks)
+            for w in full_wks:
+                if w not in wks_set:
+                    ext_pw[(c.person_id, w)] += pct
     for c in all_c:
         if c.commitment_id not in in_cids:
             pct = max(0, c.allocation_percent)
@@ -253,6 +263,7 @@ def _week_load_rows(
             w for w in amap if (sws is None or w >= sws) and (swe is None or w <= swe)
         }
         cands.update(w for pid, w in in_pw if pid == p.person_id)
+        cands.update(w for pid, w in extra_pw if pid == p.person_id)
         cands.update(
             w
             for pid, w in ext_pw
@@ -294,7 +305,11 @@ def _week_load_rows(
         (r.person_id, r.week_start)
         for r in rows
         if r.is_insufficient_data
-        and (bool(r.work_loads) or (r.person_id, r.week_start) in ext_pw)
+        and (
+            bool(r.work_loads)
+            or (r.person_id, r.week_start) in ext_pw
+            or r.total_load_percent > 0
+        )
     )
     return tuple(rows), by_pw, hroom, occ_ins
 
@@ -304,6 +319,7 @@ def _ctx(
     scope: ProjectionScope | None,
     track_wids: frozenset[str] = frozenset(),
     track_gids: frozenset[str] = frozenset(),
+    include_clipped_ext: bool = False,
 ) -> _Ctx:
     sc = scope or ProjectionScope()
     gf, pf = sc.goal_ids, sc.person_ids
@@ -344,8 +360,22 @@ def _ctx(
             c_l, key=lambda c: (c.work_id, c.person_id, c.start_date, c.commitment_id)
         )
     )
-    rows, by_pw, hroom, occ_ins = _week_load_rows(graph, people, comms, sc, track_wids)
-    return _Ctx(graph, sc, goals, works, people, comms, rows, by_pw, hroom, occ_ins)
+    rows, by_pw, hroom, occ_ins = _week_load_rows(
+        graph, people, comms, sc, track_wids, include_clipped_ext=include_clipped_ext
+    )
+    return _Ctx(
+        graph,
+        sc,
+        goals,
+        works,
+        people,
+        comms,
+        rows,
+        by_pw,
+        hroom,
+        occ_ins,
+        include_clipped_ext,
+    )
 
 
 def _sched(ctx: _Ctx, unclipped: frozenset[str] = frozenset()) -> ScheduleProjection:
@@ -715,42 +745,12 @@ def _is_inv(r: RelationEdge, works: dict[str, WorkNode]) -> bool:
 def _cyclic_sccs(
     wmap: dict[str, WorkNode], wdeps: tuple[RelationEdge, ...]
 ) -> tuple[tuple[str, ...], ...]:
-    adj: dict[str, list[str]] = defaultdict(list)
-    self_loops = set()
+    adj_s: dict[str, set[str]] = defaultdict(set)
     for r in wdeps:
         if r.source_id in wmap and r.target_id in wmap:
-            if r.source_id == r.target_id:
-                self_loops.add(r.source_id)
-            else:
-                adj[r.source_id].append(r.target_id)
-    idx, low, stk, on_s, sccs, cnt = {}, {}, [], set(), [], [0]
-
-    def _strong(v: str) -> None:
-        idx[v] = low[v] = cnt[0]
-        cnt[0] += 1
-        stk.append(v)
-        on_s.add(v)
-        for nxt in sorted(adj.get(v, ())):
-            if nxt not in idx:
-                _strong(nxt)
-                low[v] = min(low[v], low[nxt])
-            elif nxt in on_s:
-                low[v] = min(low[v], idx[nxt])
-        if low[v] == idx[v]:
-            comp = []
-            while True:
-                u = stk.pop()
-                on_s.remove(u)
-                comp.append(u)
-                if u == v:
-                    break
-            if len(comp) > 1 or v in self_loops:
-                sccs.append(tuple(sorted(comp)))
-
-    for wid in sorted(wmap):
-        if wid not in idx:
-            _strong(wid)
-    return tuple(sorted(sccs))
+            adj_s[r.source_id].add(r.target_id)
+    adj = {k: sorted(v) for k, v in adj_s.items()}
+    return tuple(_tarjan_cycles(sorted(wmap), adj))
 
 
 def _record_rcs(
@@ -774,7 +774,7 @@ def _propagate_schedule(
     dict[str, list[str]],
     tuple[ResourceConflictEdge, ...],
     frozenset[tuple[str, date]],
-    frozenset[tuple[str, date]],
+    tuple[dict[str, timedelta], ...],
 ]:
     wmap = {w.work_id: w for w in ctx.works}
     eff_s = {wid: w.window_start for wid, w in wmap.items()}
@@ -787,10 +787,8 @@ def _propagate_schedule(
     seen_res: set[tuple[str, str]] = set()
     has_wa = _wa_keys(ctx.people)
     all_rc: dict[tuple[str, date, str, str], ResourceConflictEdge] = {}
-    enc_ov: set[tuple[str, date]] = {
-        (r.person_id, r.week_start) for r in ctx.rows if r.is_overloaded
-    }
-    enc_ins: set[tuple[str, date]] = set(ctx.occ_ins)
+    obs_pw: set[tuple[str, date]] = {(r.person_id, r.week_start) for r in ctx.rows}
+    step_shifts: list[dict[str, timedelta]] = [{}]
     _record_rcs(all_rc, _conflicts_from_rows(ctx.rows, ctx.sc.allow_elastic, has_wa))
 
     for _ in range(len(wmap) * 2 + 4):
@@ -810,6 +808,11 @@ def _propagate_schedule(
                     eff_e[v] = req_s + timedelta(days=(eff_e[v] - eff_s[v]).days)
                     eff_s[v] = req_s
                     blks[v].add(u)
+        shifts = {
+            wid: d for wid, w in wmap.items() if (d := eff_s[wid] - w.window_start)
+        }
+        if shifts != step_shifts[-1]:
+            step_shifts.append(shifts)
         eff_comms = tuple(
             CommitmentEdge(
                 c.commitment_id,
@@ -822,11 +825,15 @@ def _propagate_schedule(
             )
             for c in ctx.comms
         )
-        rows, _, _, step_ins = _week_load_rows(
-            ctx.graph, ctx.people, eff_comms, ctx.sc, unclipped
+        rows, _, _, _ = _week_load_rows(
+            ctx.graph,
+            ctx.people,
+            eff_comms,
+            ctx.sc,
+            unclipped,
+            include_clipped_ext=ctx.full_ext,
         )
-        enc_ov.update((r.person_id, r.week_start) for r in rows if r.is_overloaded)
-        enc_ins.update(step_ins)
+        obs_pw.update((r.person_id, r.week_start) for r in rows)
         rcs = _conflicts_from_rows(rows, ctx.sc.allow_elastic, has_wa)
         _record_rcs(all_rc, rcs)
         added = False
@@ -847,8 +854,8 @@ def _propagate_schedule(
         eff_e,
         {k: sorted(v) for k, v in blks.items()},
         tuple(all_rc.values()),
-        frozenset(enc_ov),
-        frozenset(enc_ins),
+        frozenset(obs_pw),
+        tuple(step_shifts),
     )
 
 
@@ -874,6 +881,65 @@ def _chains(edges: list[tuple[str, str]]) -> tuple[tuple[str, ...], ...]:
     return tuple(sorted(set(out)))
 
 
+def _eval_common_risks(
+    ctx: _Ctx,
+    step_shifts: tuple[dict[str, timedelta], ...],
+    common_pw: frozenset[tuple[str, date]],
+    unclipped: frozenset[str],
+) -> tuple[frozenset[tuple[str, date]], frozenset[tuple[str, date]]]:
+    if not common_pw:
+        return frozenset(), frozenset()
+    wids = {w.work_id for w in ctx.works}
+    pids = {p.person_id for p in ctx.people}
+    base_comms = tuple(
+        sorted(
+            (
+                c
+                for c in ctx.graph.all_commitments()
+                if c.work_id in wids and c.person_id in pids
+            ),
+            key=lambda c: (c.work_id, c.person_id, c.start_date, c.commitment_id),
+        )
+    )
+    ov: set[tuple[str, date]] = set()
+    ins: set[tuple[str, date]] = set()
+    for shifts in step_shifts:
+        shifted = (
+            tuple(
+                CommitmentEdge(
+                    c.commitment_id,
+                    c.person_id,
+                    c.work_id,
+                    c.allocation_percent,
+                    c.start_date + d,
+                    c.end_date + d,
+                    c.role_in_work,
+                )
+                if (d := shifts.get(c.work_id))
+                else c
+                for c in base_comms
+            )
+            if shifts
+            else base_comms
+        )
+        rows, _, _, step_ins = _week_load_rows(
+            ctx.graph,
+            ctx.people,
+            shifted,
+            ctx.sc,
+            unclipped,
+            extra_pw=common_pw,
+            include_clipped_ext=ctx.full_ext,
+        )
+        ov.update(
+            (r.person_id, r.week_start)
+            for r in rows
+            if r.is_overloaded and (r.person_id, r.week_start) in common_pw
+        )
+        ins.update(pw for pw in step_ins if pw in common_pw)
+    return frozenset(ov), frozenset(ins)
+
+
 def diff_impact(
     before_graph: WorldGraph,
     after_graph: WorldGraph,
@@ -883,20 +949,23 @@ def diff_impact(
     seed_bc = _ctx(before_graph, scope)
     t_wids = frozenset(w.work_id for w in seed_bc.works)
     t_gids = frozenset(g.goal_id for g in seed_bc.goals)
-    bc = _ctx(before_graph, scope, t_wids, t_gids)
-    ac = _ctx(after_graph, scope, t_wids, t_gids)
+    bc = _ctx(before_graph, scope, t_wids, t_gids, include_clipped_ext=True)
+    ac = _ctx(after_graph, scope, t_wids, t_gids, include_clipped_ext=True)
     bs, bd = _sched(bc, t_wids), _dep(before_graph, bc)
     as_, ad = _sched(ac, t_wids), _dep(after_graph, ac)
     bwm, awm = {w.work_id: w for w in bc.works}, {w.work_id: w for w in ac.works}
     be_map = {ws.work_id: ws.milestone_end for gs in bs.goals for ws in gs.works}
     ae_map = {ws.work_id: ws.milestone_end for gs in as_.goals for ws in gs.works}
 
-    b_eff, b_blk, b_rcs, ov_b, ins_b = _propagate_schedule(
+    b_eff, b_blk, b_rcs, obs_b, b_shifts = _propagate_schedule(
         bc, be_map, bd.work_dependencies, t_wids
     )
-    a_eff, a_blk, a_rcs, ov_a, ins_a = _propagate_schedule(
+    a_eff, a_blk, a_rcs, obs_a, a_shifts = _propagate_schedule(
         ac, ae_map, ad.work_dependencies, t_wids
     )
+    common_pw = obs_b | obs_a
+    ov_b, ins_b = _eval_common_risks(bc, b_shifts, common_pw, t_wids)
+    ov_a, ins_a = _eval_common_risks(ac, a_shifts, common_pw, t_wids)
     new_over = tuple(sorted(ov_a - ov_b))
     new_ins = tuple(sorted(ins_a - ins_b))
     b_act, a_act = (
