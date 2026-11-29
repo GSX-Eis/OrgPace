@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { MessagesSquare, Send, Zap } from "lucide-react"
+import { Hash, MessagesSquare, Send, Zap } from "lucide-react"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
@@ -66,6 +66,20 @@ function usePlatforms() {
       description: t("admin.imPage.platforms.telegram.description"),
       fields: {
         bot_token: t("admin.imPage.platforms.telegram.fields.bot_token"),
+      },
+    },
+    slack: {
+      name: t("admin.imPage.platforms.slack.name"),
+      icon: (
+        <Hash
+          aria-hidden="true"
+          className="size-8 rounded-lg bg-violet-500/10 p-2 text-violet-700 dark:text-violet-300"
+        />
+      ),
+      description: t("admin.imPage.platforms.slack.description"),
+      fields: {
+        app_token: t("admin.imPage.platforms.slack.fields.app_token"),
+        bot_token: t("admin.imPage.platforms.slack.fields.bot_token"),
       },
     },
   }
@@ -288,6 +302,11 @@ function PlatformSetting({
         {setting.platform === "wecom" && (
           <p className="text-sm text-muted-foreground">
             {t("admin.imPage.wecomNote")}
+          </p>
+        )}
+        {setting.platform === "slack" && (
+          <p className="text-sm text-muted-foreground">
+            {t("admin.imPage.slackNote")}
           </p>
         )}
         {value.enabled && (

@@ -11,7 +11,7 @@ import { useOrg } from "@/hooks/useOrg"
 import { formatDate } from "@/i18n/format"
 import { handleError } from "@/utils"
 
-type Platform = "telegram" | "feishu" | "wecom"
+type Platform = "telegram" | "feishu" | "wecom" | "slack"
 
 export function ImBindings() {
   const { t } = useTranslation()
@@ -32,6 +32,7 @@ function Bindings({ orgId }: { orgId: string }) {
     telegram: t("settings.im.platforms.telegram"),
     feishu: t("settings.im.platforms.feishu"),
     wecom: t("settings.im.platforms.wecom"),
+    slack: t("settings.im.platforms.slack"),
   }
   const client = useQueryClient()
   const [code, setCode] = useState<BindingCode>()
