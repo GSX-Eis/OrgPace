@@ -307,6 +307,12 @@ class Slack:
             _private_http.reset(private)
 
     async def _download_attachment(self, file_info: dict[str, Any]) -> Attachment:
+        url = _str(file_info.get("url_private_download")) or _str(
+            file_info.get("url_private")
+        )
+        if not url:
+            raise AttachmentError(_FILE_ERR)
+        current_host = _validate_slack_url(url, allow_cdn=False)
         filename = _file_name(file_info)
         limit = size_limit(filename)
         meta_size = file_info.get("size")
@@ -316,15 +322,9 @@ class Slack:
             and meta_size > limit
         ):
             raise AttachmentError(_SIZE_ERR)
-        url = _str(file_info.get("url_private_download")) or _str(
-            file_info.get("url_private")
-        )
-        if not url:
-            raise AttachmentError(_FILE_ERR)
         token = self.credentials.get("bot_token", "")
         if not token:
             raise AttachmentError(_FILE_PERM_ERR)
-        current_host = _validate_slack_url(url, allow_cdn=False)
         current_url, send_auth = url, True
         data = bytearray()
         private = _private_http.set(True)
