@@ -1,5 +1,6 @@
 """Immutable GraphPatch sandbox engine and RT Feedback injection."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from typing import Literal
@@ -101,6 +102,18 @@ def _ok(cond: bool, msg: str) -> None:
         raise PatchError(msg)
 
 
+def _shift(d: date, delta: timedelta) -> date:
+    try:
+        return d + delta
+    except OverflowError as exc:
+        raise PatchError(f"Date overflow: {d}") from exc
+
+
+def _sc(c: CommitmentEdge, d: timedelta) -> CommitmentEdge:
+    sd, ed = _shift(c.start_date, d), _shift(c.end_date, d)
+    return replace(c, start_date=sd, end_date=ed)
+
+
 class _State:
     def __init__(self, g: WorldGraph) -> None:
         self.people = {p.person_id: p for p in g.people}
@@ -109,6 +122,15 @@ class _State:
         self.rels = {r.relation_id: r for r in g.relations}
         self.comms = {c.commitment_id: c for c in g.commitments}
         self.levels = g.capability_levels
+
+    def _filter_active(self, keep: Callable[[CommitmentEdge], bool]) -> bool:
+        hit = False
+        for pid, p in list(self.people.items()):
+            kept = tuple(c for c in p.active_commitments if keep(c))
+            if len(kept) != len(p.active_commitments):
+                hit = True
+                self.people[pid] = replace(p, active_commitments=kept)
+        return hit
 
     def add_work(self, w: WorkNode) -> None:
         wid, pid = w.work_id, w.parent_work_id
@@ -121,20 +143,15 @@ class _State:
         for wid in wids:
             _ok(wid in self.works, f"Unknown work_id: {wid}")
             del self.works[wid]
-        self.rels = {
-            k: r
-            for k, r in self.rels.items()
-            if (
-                r.work_id not in wids
-                if r.work_id
-                else r.source_id not in wids and r.target_id not in wids
-            )
-        }
+
+        def _keep_rel(r: RelationEdge) -> bool:
+            if r.relation_type == "work_dependency":
+                return r.source_id not in wids and r.target_id not in wids
+            return r.work_id not in wids
+
+        self.rels = {k: r for k, r in self.rels.items() if _keep_rel(r)}
         self.comms = {k: c for k, c in self.comms.items() if c.work_id not in wids}
-        for pid, p in list(self.people.items()):
-            kept = tuple(c for c in p.active_commitments if c.work_id not in wids)
-            if len(kept) != len(p.active_commitments):
-                self.people[pid] = replace(p, active_commitments=kept)
+        self._filter_active(lambda c: c.work_id not in wids)
         dangling = wids - (keep or set())
         for wid, w in list(self.works.items()):
             if w.parent_work_id in dangling:
@@ -143,11 +160,10 @@ class _State:
     def add_rel(self, r: RelationEdge) -> None:
         _ok(r.relation_id not in self.rels, f"Dup rel: {r.relation_id}")
         s, t, rw = r.source_id, r.target_id, r.work_id
-        ok = (
-            (s in self.works and t in self.works and s != t)
-            if rw is None
-            else (s in self.people and t in self.people and rw in self.works)
-        )
+        if r.relation_type == "work_dependency":
+            ok = s in self.works and t in self.works and s != t and rw is None
+        else:
+            ok = s in self.people and t in self.people and rw in self.works
         _ok(ok, f"Invalid rel: {r.relation_id}")
         self.rels[r.relation_id] = r
 
@@ -155,7 +171,14 @@ class _State:
         cid = c.commitment_id
         _ok(c.person_id in self.people and c.work_id in self.works, f"Bad end: {cid}")
         _ok(c.allocation_percent > 0 and c.end_date >= c.start_date, f"Bad comm: {cid}")
+        self._filter_active(lambda ac: ac.commitment_id != cid)
         self.comms[cid] = c
+
+    def remove_comm(self, cid: str) -> None:
+        ok = (self.comms.pop(cid, None) is not None) | self._filter_active(
+            lambda c: c.commitment_id != cid
+        )
+        _ok(ok, f"Unknown commitment_id: {cid}")
 
     def replace_works(
         self,
@@ -175,24 +198,26 @@ class _State:
     def shift_work(self, wid: str, days: int, shift_comms: bool) -> None:
         if (w := self.works.get(wid)) is None:
             raise PatchError(f"Unknown work_id: {wid}")
-        d = timedelta(days=days)
-        self.works[wid] = replace(
-            w, window_start=w.window_start + d, window_end=w.window_end + d
-        )
+        try:
+            d = timedelta(days=days)
+        except OverflowError as exc:
+            raise PatchError(f"Days overflow: {days}") from exc
+        ws, we = _shift(w.window_start, d), _shift(w.window_end, d)
+        self.works[wid] = replace(w, window_start=ws, window_end=we)
         if not shift_comms:
             return
-        for cid, c in list(self.comms.items()):
-            if c.work_id == wid:
-                self.comms[cid] = replace(
-                    c, start_date=c.start_date + d, end_date=c.end_date + d
-                )
+        self.comms = {
+            k: _sc(c, d) if c.work_id == wid else c for k, c in self.comms.items()
+        }
+        for pid, p in list(self.people.items()):
+            ac = tuple(
+                _sc(c, d) if c.work_id == wid else c for c in p.active_commitments
+            )
+            if ac != p.active_commitments:
+                self.people[pid] = replace(p, active_commitments=ac)
 
     def update_week(
-        self,
-        pid: str,
-        target: date,
-        deduct: int | None = None,
-        other: int | None = None,
+        self, pid: str, target: date, ded: int | None = None, oth: int | None = None
     ) -> None:
         if (p := self.people.get(pid)) is None:
             raise PatchError(f"Unknown person_id: {pid}")
@@ -200,11 +225,11 @@ class _State:
         for wa in p.weekly_availability:
             if wa.week_start == ws:
                 hit = True
-                if deduct is not None:
-                    cap = max(0, min(100, wa.capacity_percent - deduct))
+                if ded is not None:
+                    cap = max(0, min(100, wa.capacity_percent - ded))
                     wa = replace(wa, capacity_percent=cap)
-                if other is not None:
-                    wa = replace(wa, other_percent=other, source="confirmed")
+                if oth is not None:
+                    wa = replace(wa, other_percent=oth, source="confirmed")
             out.append(wa)
         _ok(hit, f"Missing week {ws} for {pid}")
         self.people[pid] = replace(p, weekly_availability=tuple(out))
@@ -213,21 +238,18 @@ class _State:
 def apply_patch(graph: WorldGraph, patch: GraphPatch) -> WorldGraph:
     """Apply a GraphPatch atomically to an immutable WorldGraph."""
     s = _State(graph)
+    rw = s.replace_works
     for op in patch.ops:
         if isinstance(op, AddWork):
             s.add_work(op.work)
         elif isinstance(op, RemoveWork):
             s.remove_works({op.work_id})
         elif isinstance(op, SplitWork) and op.new_works:
-            s.replace_works(
-                {op.source_work_id}, op.new_works, op.new_relations, op.new_commitments
-            )
+            rw({op.source_work_id}, op.new_works, op.new_relations, op.new_commitments)
         elif isinstance(op, MergeWorks):
             sids = op.source_work_ids
             _ok(len(sids) >= 2 and len(set(sids)) == len(sids), "Invalid MergeWorks")
-            s.replace_works(
-                set(sids), (op.merged_work,), op.new_relations, op.new_commitments
-            )
+            rw(set(sids), (op.merged_work,), op.new_relations, op.new_commitments)
         elif isinstance(op, ShiftWorkWindow):
             s.shift_work(op.work_id, op.delta_days, op.shift_commitments)
         elif isinstance(op, AddRelation):
@@ -236,35 +258,23 @@ def apply_patch(graph: WorldGraph, patch: GraphPatch) -> WorldGraph:
             del s.rels[op.relation_id]
         elif isinstance(op, UpsertCommitment):
             s.upsert_comm(op.commitment)
-        elif isinstance(op, RemoveCommitment) and op.commitment_id in s.comms:
-            del s.comms[op.commitment_id]
+        elif isinstance(op, RemoveCommitment):
+            s.remove_comm(op.commitment_id)
         elif isinstance(op, InjectRTFeedback):
-            pid, ws, wid = op.person_id, op.week_start, op.work_id
+            k, pid, ws, wid = op.kind, op.person_id, op.week_start, op.work_id
             d, o, days = op.capacity_deduction_percent, op.other_percent, op.delay_days
-            if op.kind == "leave" and pid and ws and d is not None and d >= 0:
-                s.update_week(pid, ws, deduct=d)
-            elif (
-                op.kind == "load_change"
-                and pid
-                and ws
-                and o is not None
-                and 0 <= o <= 200
-            ):
-                s.update_week(pid, ws, other=o)
-            elif op.kind == "work_delay" and wid and days is not None and days >= 0:
+            if k == "leave" and pid and ws and d is not None and d >= 0:
+                s.update_week(pid, ws, ded=d)
+            elif k == "load_change" and pid and ws and o is not None and 0 <= o <= 200:
+                s.update_week(pid, ws, oth=o)
+            elif k == "work_delay" and wid and days is not None and days >= 0:
                 s.shift_work(wid, days, op.shift_commitments)
-            elif op.kind == "person_offboard" and pid and pid in s.people:
+            elif k == "person_offboard" and pid and pid in s.people:
                 s.people[pid] = replace(s.people[pid], active=False)
             else:
                 raise PatchError(f"Invalid RT feedback: {op!r}")
         else:
             raise PatchError(f"Invalid patch op: {op!r}")
-    t = tuple
-    return WorldGraph(
-        t(s.people.values()),
-        t(s.goals.values()),
-        t(s.works.values()),
-        t(s.rels.values()),
-        t(s.comms.values()),
-        s.levels,
-    )
+    p_t, g_t = tuple(s.people.values()), tuple(s.goals.values())
+    w_t, r_t = tuple(s.works.values()), tuple(s.rels.values())
+    return WorldGraph(p_t, g_t, w_t, r_t, tuple(s.comms.values()), s.levels)
