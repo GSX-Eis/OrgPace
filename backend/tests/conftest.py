@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from _pytest.mark.expression import Expression
 from dotenv import dotenv_values
 from sqlalchemy.engine import URL, make_url
 from xdist.workermanage import WorkerController
@@ -24,135 +25,64 @@ NO_DB_ENV_OVERRIDES: dict[str, str] = {
 }
 
 
-_MARKEXPR_TOKEN_RE = re.compile(
-    r"\s+|(\(|\)|,|=)|('[^']*'|\"[^\"]*\")|((?:\w|:|\+|-|\.|\[|\]|\\|/)+)"
-)
+_MarkAtom = tuple[str, tuple[tuple[str, str | int | bool | None], ...]]
 
 
-def _tokenize_markexpr(markexpr: str) -> list[tuple[str, str]] | None:
-    tokens: list[tuple[str, str]] = []
-    pos = 0
-    length = len(markexpr)
-    while pos < length:
-        match = _MARKEXPR_TOKEN_RE.match(markexpr, pos)
-        if match is None:
-            return None
-        pos = match.end()
-        punct, string_lit, ident = match.groups()
-        if punct:
-            kind = {"(": "LPAREN", ")": "RPAREN", ",": "COMMA", "=": "EQUAL"}[punct]
-            tokens.append((kind, punct))
-        elif string_lit:
-            if "\\" in string_lit:
-                return None
-            tokens.append(("STRING", string_lit))
-        elif ident:
-            if ident in {"or", "and", "not"}:
-                tokens.append((ident.upper(), ident))
-            else:
-                tokens.append(("IDENT", ident))
-    tokens.append(("EOF", ""))
-    return tokens
-
-
-def _eval_markexpr_3val(
-    tokens: list[tuple[str, str]],
+def _is_markexpr_satisfiable(
+    expr: Expression,
     *,
     unit_present: bool,
-) -> tuple[bool, bool] | None:
-    """Evaluate a pytest -m expression under 3-valued logic: (can_be_false, can_be_true)."""
-    index = 0
+    max_evals: int = 256,
+) -> bool | None:
+    evals = 0
 
-    def peek() -> tuple[str, str]:
-        return tokens[index]
-
-    def consume(expected: str | None = None) -> tuple[str, str] | None:
-        nonlocal index
-        tok = tokens[index]
-        if expected is not None and tok[0] != expected:
+    def search(assignment: dict[_MarkAtom, bool]) -> bool | None:
+        nonlocal evals
+        if evals >= max_evals:
             return None
-        index += 1
-        return tok
+        evals += 1
+        next_atom: _MarkAtom | None = None
 
-    def parse_expr() -> tuple[bool, bool] | None:
-        left = parse_and()
-        if left is None:
-            return None
-        while peek()[0] == "OR":
-            consume("OR")
-            right = parse_and()
-            if right is None:
-                return None
-            left = (left[0] and right[0], left[1] or right[1])
-        return left
+        def matcher(name: str, /, **kwargs: str | int | bool | None) -> bool:
+            nonlocal next_atom
+            if name == "unit":
+                if not unit_present:
+                    return False
+                if not kwargs:
+                    return True
+            atom: _MarkAtom = (name, tuple(sorted(kwargs.items())))
+            if atom in assignment:
+                return assignment[atom]
+            if next_atom is None:
+                next_atom = atom
+            return False
 
-    def parse_and() -> tuple[bool, bool] | None:
-        left = parse_not()
-        if left is None:
-            return None
-        while peek()[0] == "AND":
-            consume("AND")
-            right = parse_not()
-            if right is None:
+        matched = expr.evaluate(matcher)
+        if next_atom is None:
+            return matched
+        for branch in (False, True):
+            res = search({**assignment, next_atom: branch})
+            if res is None:
                 return None
-            left = (left[0] or right[0], left[1] and right[1])
-        return left
+            if res:
+                return True
+        return False
 
-    def parse_not() -> tuple[bool, bool] | None:
-        if peek()[0] == "NOT":
-            consume("NOT")
-            inner = parse_not()
-            return (inner[1], inner[0]) if inner is not None else None
-        if peek()[0] == "LPAREN":
-            consume("LPAREN")
-            inner = parse_expr()
-            if inner is None or consume("RPAREN") is None:
-                return None
-            return inner
-        ident_tok = consume("IDENT")
-        if ident_tok is None:
-            return None
-        has_kwargs = False
-        if peek()[0] == "LPAREN":
-            has_kwargs = True
-            consume("LPAREN")
-            while True:
-                if consume("IDENT") is None or consume("EQUAL") is None:
-                    return None
-                val_tok = peek()
-                if val_tok[0] not in {"STRING", "IDENT"}:
-                    return None
-                consume()
-                if peek()[0] == "COMMA":
-                    consume("COMMA")
-                    continue
-                break
-            if consume("RPAREN") is None:
-                return None
-        if ident_tok[1] == "unit":
-            if not unit_present:
-                return (True, False)
-            return (True, True) if has_kwargs else (False, True)
-        return (True, True)
-
-    result = parse_expr()
-    if result is None or peek()[0] != "EOF":
-        return None
-    return result
+    return search({})
 
 
 def _markexpr_selects_only_unit(markexpr: str) -> bool:
     if not markexpr.strip():
         return False
-    tokens = _tokenize_markexpr(markexpr)
-    if tokens is None:
-        return False
-    without_unit = _eval_markexpr_3val(tokens, unit_present=False)
-    with_unit = _eval_markexpr_3val(tokens, unit_present=True)
-    if without_unit is None or with_unit is None:
+    try:
+        expr = Expression.compile(markexpr)
+    except SyntaxError, pytest.UsageError:
         return False
     # Never match an item without @pytest.mark.unit, and stay satisfiable for unit items.
-    return not without_unit[1] and with_unit[1]
+    return (
+        _is_markexpr_satisfiable(expr, unit_present=False) is False
+        and _is_markexpr_satisfiable(expr, unit_present=True) is True
+    )
 
 
 def _no_db_mode(config: pytest.Config | None = None) -> bool:

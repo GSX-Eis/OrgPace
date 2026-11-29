@@ -705,6 +705,8 @@ def test_no_db_mode_blocks_non_unit_and_overrides_database_url(
         ("unit and (fast or not slow)", True),
         ("not (not unit)", True),
         ("unit(scope='pure')", True),
+        ("(unit or slow) and (unit or not slow)", True),
+        ("unit or (slow and not slow)", True),
         ("", False),
         ("   ", False),
         ("not unit", False),
@@ -736,7 +738,8 @@ def _no_py_db_subprocess_env(database_url: str) -> dict[str, str]:
 
 
 @pytest.mark.unit
-def test_m_unit_auto_no_db_mode_subprocess() -> None:
+@pytest.mark.parametrize("markexpr", ["unit", "(unit or slow) and (unit or not slow)"])
+def test_m_unit_auto_no_db_mode_subprocess(markexpr: str) -> None:
     backend_dir = Path(__file__).resolve().parents[1]
     env = _no_py_db_subprocess_env("postgresql://no-db:no-db@127.0.0.1:1/no_db_mode")
 
@@ -749,7 +752,7 @@ def test_m_unit_auto_no_db_mode_subprocess() -> None:
             "-k",
             "test_conftest_shared_template_toggle",
             "-m",
-            "unit",
+            markexpr,
             "--no-cov",
             "-q",
         ],
@@ -757,32 +760,35 @@ def test_m_unit_auto_no_db_mode_subprocess() -> None:
         env=env,
         capture_output=True,
         text=True,
+        timeout=15,
         check=False,
     )
     assert passed.returncode == 0, passed.stdout + passed.stderr
     assert "1 passed" in passed.stdout
 
-    empty = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            "tests/test_test_database.py",
-            "-m",
-            "unit",
-            "-k",
-            "nonexistent_nere1635_case",
-            "--no-cov",
-            "-q",
-        ],
-        cwd=backend_dir,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert empty.returncode == 4, empty.stdout + empty.stderr
-    assert "selected 0 tests" in empty.stderr + empty.stdout
+    if markexpr == "unit":
+        empty = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "tests/test_test_database.py",
+                "-m",
+                "unit",
+                "-k",
+                "nonexistent_nere1635_case",
+                "--no-cov",
+                "-q",
+            ],
+            cwd=backend_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        assert empty.returncode == 4, empty.stdout + empty.stderr
+        assert "selected 0 tests" in empty.stderr + empty.stdout
 
 
 @pytest.mark.unit
@@ -808,13 +814,10 @@ def test_non_strict_unit_markexpr_requires_database(markexpr: str) -> None:
         env=env,
         capture_output=True,
         text=True,
+        timeout=15,
         check=False,
     )
     combined = result.stdout + result.stderr
     assert result.returncode != 0, combined
     assert "forbids running non-unit tests" not in combined
-    assert (
-        "OperationalError" in combined
-        or "Connection refused" in combined
-        or "127.0.0.1" in combined
-    ), combined
+    assert "OperationalError" in combined or "Connection refused" in combined, combined
