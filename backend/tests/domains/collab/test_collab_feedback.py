@@ -37,7 +37,7 @@ from app.domains.evidence.models import (
     EvidenceKind,
     Visibility,
 )
-from app.domains.inbox.models import InboxItem
+from app.domains.inbox.models import InboxItem, InboxKind
 from app.domains.org import models as om
 from app.models import User
 
@@ -289,8 +289,9 @@ def test_f1_done_commitment_feedback_and_duplicate_conflict(env: _FeedbackEnv) -
     inbox = env.db.exec(
         select(InboxItem).where(
             InboxItem.org_id == env.org.id,
-            InboxItem.recipient_user_id == env.emp_u,
+            InboxItem.recipient_employee_id == env.emp_e,
             InboxItem.request_id == request_id,
+            InboxItem.kind == InboxKind.INITIAL_REVIEW,
         )
     ).all()
     assert len(inbox) == 1
