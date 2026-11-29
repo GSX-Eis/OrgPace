@@ -720,8 +720,7 @@ def evaluate_feasibility(
         CollabSchedulePhase(p.start_date, p.end_date, p.label)
         for p in proj.schedule_phases
     )
-    FO = FeasibilityOutput
-    return FO(
+    return FeasibilityOutput(
         proj.withheld,
         proj.conclusion,
         sp,
