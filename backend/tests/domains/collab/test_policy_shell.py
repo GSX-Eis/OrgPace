@@ -300,18 +300,18 @@ def test_p8_window_bounds_all_ops_and_fail_closed() -> None:
         assert not pl.within_goal_window and not pl.can_direct_commit
 
     # Valid-graph L0-aligned cascade & week_start regressions
-    pn = sc.PersonNode(str(e1), weekly_availability=(sc.WeeklyAvailability(D1, 100),))
+    p_n = sc.PersonNode(str(e1), weekly_availability=(sc.WeeklyAvailability(D1, 100),))
     w_in, w_out = _wn("w_in", gid), _wn("w_out", gid, DO)
     w_ci = sc.WorkNode("w_ci", gid, "ci", "D", D1, D2, parent_work_id="w_in")
     w_co = sc.WorkNode("w_co", gid, "co", "D", D1, DO, parent_work_id="w_in")
     g_dep = sc.WorldGraph(
-        (pn,),
+        (p_n,),
         (sc.GoalNode(gid, "G", WS, WE),),
         (w_in, w_out),
         (_wd("rd", "w_in", "w_out"),),
     )
-    g_co = sc.WorldGraph((pn,), (sc.GoalNode(gid, "G", WS, WE),), (w_in, w_co))
-    g_ci = sc.WorldGraph((pn,), (sc.GoalNode(gid, "G", WS, WE),), (w_in, w_ci))
+    g_co = sc.WorldGraph((p_n,), (sc.GoalNode(gid, "G", WS, WE),), (w_in, w_co))
+    g_ci = sc.WorldGraph((p_n,), (sc.GoalNode(gid, "G", WS, WE),), (w_in, w_ci))
     rm_in = gp((sc.RemoveWork("w_in"),))
     for g_bad in (g_dep, g_co):
         sc.apply_patch(g_bad, rm_in)
