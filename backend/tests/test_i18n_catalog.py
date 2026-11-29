@@ -3,6 +3,7 @@
 import ast
 import re
 import string
+import unicodedata
 from collections import deque
 from collections.abc import Iterator
 from pathlib import Path
@@ -15,6 +16,7 @@ pytestmark = pytest.mark.unit
 
 HAN_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
 UNICODE_ESCAPE_RE = re.compile(r"\\(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|N\{)")
+LATIN_ESCAPE_RE = re.compile(r"\\(?:[0-7]{1,3}|x[0-9a-fA-F]{2})")
 SCAN_CALL_RE = re.compile(r"\b(?:raise|HTTPException|tr|bilingual)\b")
 FORMATTER = string.Formatter()
 APP_DIR = Path(__file__).resolve().parents[1] / "app"
@@ -127,7 +129,15 @@ def scan_i18n_catalog(root: Path, catalog: dict[str, str] | None = None) -> list
     parse = ast.parse
 
     for rel, filename, source in _iter_python_sources(root):
-        if not ((han_search(source) or esc_search(source)) and call_search(source)):
+        if not (han_search(source) or esc_search(source)):
+            continue
+        if not (
+            call_search(source)
+            or (
+                not unicodedata.is_normalized("NFKC", source)
+                and call_search(unicodedata.normalize("NFKC", source))
+            )
+        ):
             continue
         tree = parse(source, filename=filename)
         queue: deque[ast.AST] = deque([tree])
@@ -272,8 +282,10 @@ def find_orphan_catalog_keys(
         return []
     han_search = HAN_RE.search
     esc_search = UNICODE_ESCAPE_RE.search
+    latin_esc_search = LATIN_ESCAPE_RE.search
 
     has_han_keys = False
+    has_latin_ext_only_keys = False
     non_han_non_ascii_chars: set[str] = set()
     remaining_ascii: list[tuple[str, frozenset[str]]] = []
     for key in active_catalog:
@@ -282,9 +294,15 @@ def find_orphan_catalog_keys(
         elif key.isascii():
             remaining_ascii.append((key, frozenset(key)))
         else:
+            max_ord = 0
             for ch in key:
-                if ord(ch) > 127:
+                code = ord(ch)
+                if code > max_ord:
+                    max_ord = code
+                if code > 127:
                     non_han_non_ascii_chars.add(ch)
+            if max_ord <= 0x1FF:
+                has_latin_ext_only_keys = True
 
     non_ascii_re = (
         re.compile(
@@ -298,9 +316,13 @@ def find_orphan_catalog_keys(
     deferred_ascii: list[tuple[str, str]] = []
 
     for _, filename, source in _iter_python_sources(root):
-        if (has_han_keys and (han_search(source) or esc_search(source))) or (
-            non_ascii_re is not None
-            and (non_ascii_re.search(source) or esc_search(source))
+        if (
+            (has_han_keys and (han_search(source) or esc_search(source)))
+            or (
+                non_ascii_re is not None
+                and (non_ascii_re.search(source) or esc_search(source))
+            )
+            or (has_latin_ext_only_keys and latin_esc_search(source))
         ):
             tree = parse(source, filename=filename)
             referenced.update(_collect_referenced_strings(tree))
@@ -356,7 +378,12 @@ def test_i18n_catalog_orphan_detector_rejects_unused_keys(tmp_path: Path) -> Non
                 'LABELS = {"a": "字典文案"}',
                 'ITEMS = ["列表文案", ("元组文案",)]',
                 "",
+                "class SampleBox:",
+                '    """类文档中的废话"""',
+                "    pass",
+                "",
                 "def handle(flag: bool, msg: str = '默认参数文案') -> str:",
+                '    """函数文档中的废话"""',
                 "    if flag:",
                 '        raise ValueError("异常字面量")',
                 '    HTTPException(400, detail="接口报错")',
@@ -396,12 +423,25 @@ def test_i18n_catalog_orphan_detector_rejects_unused_keys(tmp_path: Path) -> Non
         "{label}：{value}": "{label}: {value}",
         "新增转义文案": "Added escaped copy",
         "仅文档字符串中的废话": "Docstring only",
+        "类文档中的废话": "Class docstring only",
+        "函数文档中的废话": "Function docstring only",
         "彻底废弃的文案": "Completely unused",
     }
     assert find_orphan_catalog_keys(tmp_path, catalog=fake_catalog) == [
         "仅文档字符串中的废话",
+        "函数文档中的废话",
         "彻底废弃的文案",
+        "类文档中的废话",
     ]
+
+    for subdir, source, key in (
+        ("hex_only", r'MSG = "\xe9"', "é"),
+        ("oct_only", r'MSG = "\351"', "é"),
+    ):
+        case_dir = tmp_path / subdir
+        case_dir.mkdir()
+        (case_dir / "case.py").write_text(source + "\n", encoding="utf-8")
+        assert find_orphan_catalog_keys(case_dir, {key: "Latin"}) == []
 
 
 def test_orphan_key_full_constant_not_fstring_fragment(tmp_path: Path) -> None:
@@ -409,15 +449,23 @@ def test_orphan_key_full_constant_not_fstring_fragment(tmp_path: Path) -> None:
     sample.write_text(
         "from app.i18n import tr\n"
         'LABEL = "前置" + "条件"\n'
+        "def display() -> str:\n"
+        "    return tr(LABEL)\n",
+        encoding="utf-8",
+    )
+    assert find_orphan_catalog_keys(tmp_path, {"前置条件": "Precondition"}) == []
+
+    ascii_dir = tmp_path / "ascii_concat"
+    ascii_dir.mkdir()
+    (ascii_dir / "ascii_concat.py").write_text(
+        "from app.i18n import tr\n"
         'ASCII_LABEL = "{label}" + " {names}"\n'
         "def display() -> str:\n"
-        "    return tr(LABEL) + tr(ASCII_LABEL)\n",
+        "    return tr(ASCII_LABEL)\n",
         encoding="utf-8",
     )
     assert (
-        find_orphan_catalog_keys(
-            tmp_path, {"前置条件": "Precondition", "{label} {names}": "{label} {names}"}
-        )
+        find_orphan_catalog_keys(ascii_dir, {"{label} {names}": "{label} {names}"})
         == []
     )
 
@@ -462,6 +510,8 @@ def test_i18n_catalog_scanner_rejects_missing_fstring_and_mismatch(
         'raise ValueError("\\u65b0\\u589e\\u672a\\u7ffb\\u8bd1")\n',
         encoding="utf-8",
     )
+    nfkc_call = tmp_path / "nfkc_call.py"
+    nfkc_call.write_text('ｔｒ("全角标识未翻译")\n', encoding="utf-8")
     fake_catalog = {
         "已知错误": "Known error",
         "占位符不匹配 {a}": "Placeholder mismatch {b}",
@@ -472,7 +522,14 @@ def test_i18n_catalog_scanner_rejects_missing_fstring_and_mismatch(
     assert "新增未翻译详情" in joined
     assert "未翻译模板 {name}" in joined
     assert "未翻译双语" in joined
-    assert "新增未翻译" in joined
+    assert (
+        "ascii_escaped.py:1 (raise): missing EN_CATALOG translation for '新增未翻译'"
+        in errors
+    )
+    assert (
+        "nfkc_call.py:1 (tr): missing EN_CATALOG translation for '全角标识未翻译'"
+        in errors
+    )
     assert "untagged Chinese f-string" in joined
     assert "placeholder mismatch" in joined
     assert "已知错误" not in joined
