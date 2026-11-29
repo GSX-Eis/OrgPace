@@ -341,7 +341,7 @@ def test_c5_c6_cross_tenant_and_disabled_gate(
         with pytest.raises(CollabForbidden) as exc:
             call()
         assert exc.value.status_code == 403
-    sys_p = Principal(ActorKind.SYSTEM, env.oid, None, None, False, frozenset())
+    sys_p = Principal(ActorKind.SYSTEM_WORKER, env.oid, None, None, False, frozenset())
     with pytest.raises(CollabForbidden) as exc:
         queries.create_goal(sys_p, db, gi)
     assert exc.value.status_code == 403
