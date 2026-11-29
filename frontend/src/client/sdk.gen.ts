@@ -359,6 +359,12 @@ import type {
   changeRequestsReadRequestTimelineData,
   changeRequestsReadRequestTimelineErrors,
   changeRequestsReadRequestTimelineResponses,
+  collabReadScheduleOutputData,
+  collabReadScheduleOutputErrors,
+  collabReadScheduleOutputResponses,
+  collabReadWorkloadOutputData,
+  collabReadWorkloadOutputErrors,
+  collabReadWorkloadOutputResponses,
   draftingSettingsGetAutoDraftData,
   draftingSettingsGetAutoDraftErrors,
   draftingSettingsGetAutoDraftResponses,
@@ -1846,6 +1852,44 @@ export class CapacityTrackingService {
       responseType: "json",
       security: [{ scheme: "bearer", type: "http" }],
       url: "/api/v1/orgs/{org_id}/capacity/demands/{demand_id}/tracking",
+      ...options,
+    })
+  }
+}
+
+export class CollabService {
+  /**
+   * Read Schedule Output
+   */
+  public static readScheduleOutput<ThrowOnError extends boolean = true>(
+    options: Options<collabReadScheduleOutputData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      collabReadScheduleOutputResponses,
+      collabReadScheduleOutputErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/outputs/schedule",
+      ...options,
+    })
+  }
+
+  /**
+   * Read Workload Output
+   */
+  public static readWorkloadOutput<ThrowOnError extends boolean = true>(
+    options: Options<collabReadWorkloadOutputData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      collabReadWorkloadOutputResponses,
+      collabReadWorkloadOutputErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/outputs/workload",
       ...options,
     })
   }
