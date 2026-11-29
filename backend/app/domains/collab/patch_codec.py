@@ -78,7 +78,7 @@ _RT_OPT = frozenset(
 class PatchInvalid(HTTPException):
     """Raised when a GraphPatch payload fails schema, primitive, or scope validation."""
 
-    def __init__(self, detail: str = "协作补丁格式或字段无效") -> None:
+    def __init__(self, detail: str = "Invalid GraphPatch payload") -> None:
         super().__init__(status_code=422, detail=detail)
 
 
@@ -90,34 +90,34 @@ def _require_mapping(
     raw: object, req: frozenset[str], opt: frozenset[str] = frozenset()
 ) -> Mapping[str, object]:
     if not isinstance(raw, Mapping):
-        _fail("补丁节点必须为对象")
+        _fail("Patch node must be an object")
     raw_map = cast(Mapping[object, object], raw)
     if not all(isinstance(k, str) for k in raw_map):
-        _fail("补丁对象键必须为字符串")
+        _fail("Patch object keys must be strings")
     mapping = cast(Mapping[str, object], raw_map)
     keys = set(mapping)
     missing = req - keys
     extra = keys - req - opt
     if missing or extra:
-        _fail(f"补丁字段校验失败 missing={sorted(missing)} extra={sorted(extra)}")
+        _fail(f"Invalid patch fields missing={sorted(missing)} extra={sorted(extra)}")
     return mapping
 
 
 def _require_str(value: object, *, min_len: int = 1) -> str:
     if not isinstance(value, str) or len(value) < min_len:
-        _fail(f"非法字符串字段: {value!r}")
+        _fail(f"Invalid string field: {value!r}")
     return value
 
 
 def _require_int(value: object) -> int:
     if type(value) is not int:
-        _fail(f"非法整数字段: {value!r}")
+        _fail(f"Invalid integer field: {value!r}")
     return value
 
 
 def _require_bool(value: object) -> bool:
     if type(value) is not bool:
-        _fail(f"非法布尔字段: {value!r}")
+        _fail(f"Invalid boolean field: {value!r}")
     return value
 
 
@@ -128,13 +128,13 @@ def _require_date(value: object) -> date:
         try:
             return date.fromisoformat(value)
         except ValueError as exc:
-            raise PatchInvalid(f"非法日期格式: {value!r}") from exc
-    _fail(f"非法日期字段: {value!r}")
+            raise PatchInvalid(f"Invalid ISO date format: {value!r}") from exc
+    _fail(f"Invalid date field: {value!r}")
 
 
 def _require_list(value: object) -> list[object]:
     if not isinstance(value, list):
-        _fail("补丁集合字段必须为列表")
+        _fail("Patch collection field must be a list")
     return cast(list[object], value)
 
 
@@ -155,7 +155,7 @@ def _decode_work(raw: object) -> st.WorkNode:
     )
     work_kind = _require_str(m.get("work_kind", "execution"))
     if work_kind not in _WORK_KINDS:
-        _fail(f"非法 work_kind: {work_kind}")
+        _fail(f"Invalid work_kind: {work_kind}")
     parent_work_id = m.get("parent_work_id")
     allocation_percent = m.get("allocation_percent")
     return st.WorkNode(
@@ -182,7 +182,7 @@ def _decode_relation(raw: object) -> st.RelationEdge:
     rel_type = _require_str(m["relation_type"])
     kind = _require_str(m["kind"])
     if rel_type not in _REL_TYPES or kind not in _REL_KINDS:
-        _fail(f"非法关系类型: {rel_type}/{kind}")
+        _fail(f"Invalid relation type/kind: {rel_type}/{kind}")
     work_id = m.get("work_id")
     try:
         return st.RelationEdge(
@@ -224,10 +224,10 @@ def _decode_relations_and_commitments(
 
 def _decode_op(raw: object) -> sp.PatchOp:
     if not isinstance(raw, Mapping) or "op" not in raw:
-        _fail("补丁操作缺少 op 字段")
+        _fail("Patch operation missing 'op' field")
     raw_map = cast(Mapping[object, object], raw)
     if not all(isinstance(k, str) for k in raw_map):
-        _fail("补丁对象键必须为字符串")
+        _fail("Patch object keys must be strings")
     m = cast(Mapping[str, object], raw_map)
     op = _require_str(m["op"])
     if op == "add_work":
@@ -244,7 +244,7 @@ def _decode_op(raw: object) -> sp.PatchOp:
         )
         new_works = tuple(_decode_work(w) for w in _require_list(m["new_works"]))
         if not new_works:
-            _fail("split_work.new_works 不能为空")
+            _fail("split_work.new_works must not be empty")
         return sp.SplitWork(
             _require_str(m["source_work_id"]),
             new_works,
@@ -258,7 +258,7 @@ def _decode_op(raw: object) -> sp.PatchOp:
         )
         source_ids = tuple(_require_str(x) for x in _require_list(m["source_work_ids"]))
         if len(source_ids) < 2:
-            _fail("merge_works 至少需要 2 个源工作")
+            _fail("merge_works requires at least 2 source_work_ids")
         return sp.MergeWorks(
             source_ids,
             _decode_work(m["merged_work"]),
@@ -292,7 +292,7 @@ def _decode_op(raw: object) -> sp.PatchOp:
         _require_mapping(m, frozenset({"op", "kind"}), _RT_OPT)
         kind = _require_str(m["kind"])
         if kind not in _FEEDBACK_KINDS:
-            _fail(f"非法反馈类型: {kind}")
+            _fail(f"Invalid feedback kind: {kind}")
         person_id = m.get("person_id")
         work_id = m.get("work_id")
         week_start = m.get("week_start")
@@ -314,7 +314,7 @@ def _decode_op(raw: object) -> sp.PatchOp:
             delay_days=_require_int(delay_days) if delay_days is not None else None,
             shift_commitments=shift_c,
         )
-    _fail(f"未知补丁操作: {op}")
+    _fail(f"Unknown patch op: {op}")
 
 
 def _to_json(value: object) -> JsonValue:
@@ -330,16 +330,16 @@ def _to_json(value: object) -> JsonValue:
 def encode_patch(patch: sp.GraphPatch) -> list[dict[str, JsonValue]]:
     """Validate and deterministically encode a GraphPatch into JSONB ops."""
     if not isinstance(patch, sp.GraphPatch):
-        _fail("补丁对象类型无效")
+        _fail("Invalid GraphPatch object")
     if not isinstance(patch.note, str):
-        _fail(f"非法补丁备注字段: {patch.note!r}")
+        _fail(f"Invalid patch note field: {patch.note!r}")
     encoded: list[dict[str, JsonValue]] = []
     if patch.note:
         encoded.append({"op": "patch_meta", "note": patch.note})
     for op in patch.ops:
         name = _OP_NAMES.get(type(op))
         if name is None or not is_dataclass(op):
-            _fail(f"不支持的补丁操作: {type(op).__name__}")
+            _fail(f"Unsupported patch op: {type(op).__name__}")
         item = {"op": name, **cast(dict[str, JsonValue], _to_json(asdict(op)))}
         _decode_op(item)
         encoded.append(item)
@@ -364,7 +364,7 @@ def decode_patch(raw_ops: object) -> sp.GraphPatch:
 def parse_collab_uuid(raw: str) -> UUID | None:
     """Parse a collab UUID while hard-rejecting synthetic ``::hold::`` edge IDs."""
     if "::hold::" in raw:
-        _fail(f"禁止直接引用合成预占标识: {raw}")
+        _fail(f"Synthetic hold ID is forbidden here: {raw}")
     try:
         return UUID(raw)
     except ValueError:
@@ -375,7 +375,7 @@ def require_employee_uuid(raw: str) -> UUID:
     """Parse a required employee UUID, rejecting non-UUIDs and ``::hold::`` IDs."""
     parsed = parse_collab_uuid(raw)
     if parsed is None:
-        _fail(f"无效的员工 UUID: {raw!r}")
+        _fail(f"Invalid employee UUID: {raw!r}")
     return parsed
 
 
@@ -393,7 +393,7 @@ def validate_patch_scope(goal_id: UUID, patch: sp.GraphPatch) -> None:
             else ()
         )
         if any(w.goal_id != expected_goal for w in works):
-            _fail("补丁工作节点必须归属当前目标")
+            _fail("Patch work node must belong to target goal")
         if isinstance(op, sp.UpsertCommitment):
             parse_collab_uuid(op.commitment.commitment_id)
         elif isinstance(op, sp.RemoveCommitment):
