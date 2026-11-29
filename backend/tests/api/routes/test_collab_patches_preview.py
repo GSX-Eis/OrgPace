@@ -130,8 +130,8 @@ def env() -> Generator[_Env]:
         cdc = "schema_version_id key name level_rubric"
         cd = m(CD, cdc, sv.id, "backend", "B", {"levels": lv})
         db.flush()
-        for k, s in (("emp_b1", "jira"), ("emp_b2", "git")):
-            _cap(db, e.oid, e.refs[k].eid, sv.id, cd.id, s)
+        for k in ("emp_b1", "emp_b2"):
+            _cap(db, e.oid, e.refs[k].eid, sv.id, cd.id, "jira")
         cwc = "employee_id week_start other_percent confirmed_by_user_id"
         for k in ("emp_a", "emp_b1", "emp_b2"):
             for ws in (W1, W2):
@@ -275,18 +275,27 @@ def test_c3_department_scoped_and_open_mode(
     assert pv1.status_code == 200 and pv1.json()["feasibility"]["withheld"]
     assert pv1.json()["diff_impact"] is None
     _noleak(pv1.text, env, hid)
-    pv2 = _pv([_cm(b1, env.w2, 40), _cm(b2, env.w2, 20)])
-    p2j = pv2.json()
-    assert pv2.status_code == 200 and not p2j["feasibility"]["withheld"]
-    assert p2j["has_redacted_cross_department"] and p2j["diff_impact"] is not None
-    assert p2j["feasibility"]["matched_count"] is None
-    _noleak(pv2.text, env, hid)
-    _mode(db, env.oid, True, "open")
+    ev2 = db.exec(
+        select(em.Evidence).where(em.Evidence.subject_employee_id == b2)
+    ).one()
+    ev2.source = "git"
+    db.add(ev2)
+    db.commit()
     try:
+        pv2 = _pv([_cm(b1, env.w2, 40), _cm(b2, env.w2, 20)])
+        p2j = pv2.json()
+        assert pv2.status_code == 200 and not p2j["feasibility"]["withheld"]
+        assert p2j["has_redacted_cross_department"] and p2j["diff_impact"] is not None
+        assert p2j["feasibility"]["matched_count"] is None
+        _noleak(pv2.text, env, hid)
+        _mode(db, env.oid, True, "open")
         ro = _req(client, env, "emp_a", "get", f"/patches/{env.p_pend}")
         assert ro.status_code == 200 and not ro.json()["has_redacted_cross_department"]
         assert str(b1) in ro.text and str(b2) in ro.text
     finally:
+        ev2.source = "jira"
+        db.add(ev2)
+        db.commit()
         _mode(db, env.oid, True)
 
 
@@ -314,14 +323,19 @@ def test_c4_preview_zero_db_writes(env: _Env, client: TestClient, db: Session) -
 def test_c5_c6_cross_tenant_disabled_and_pending_for_me(
     env: _Env, client: TestClient, db: Session
 ) -> None:
-    hdr, pv_in = env.refs["foreign"].hdr, {"goal_id": str(env.gid), "ops": []}
+    pv_in = {"goal_id": str(env.gid), "ops": []}
     calls = (("get", "/patches", None), ("get", f"/patches/{env.p_pend}", None))
     calls += (("post", "/patches/preview", pv_in),)
-    for bo in (env.oid, u()):
+
+    def _404(bo: UUID, role: str) -> None:
+        h = env.refs[role].hdr
         for mth, pth, js in calls:
-            kw: dict[str, Any] = {"headers": hdr, **({"json": js} if js else {})}
+            kw: dict[str, Any] = {"headers": h, **({"json": js} if js else {})}
             r = getattr(client, mth)(f"/api/v1/orgs/{bo}/collab{pth}", **kw)
             assert r.status_code == 404
+
+    for bo in (env.oid, u()):
+        _404(bo, "foreign")
     fr = env.refs["foreign"]
     fp = Principal(ActorKind.USER, env.foid, fr.uid, fr.eid, True, frozenset())
     pi = queries.PatchPreviewInput(goal_id=env.gid, ops=[])
@@ -363,8 +377,6 @@ def test_c5_c6_cross_tenant_disabled_and_pending_for_me(
         queries.get_patch_detail(fp, db, u())
     _mode(db, env.oid, False)
     try:
-        for mth, pth, js in calls:
-            kw = {"json": js} if js else {}
-            assert _req(client, env, "admin", mth, pth, **kw).status_code == 404
+        _404(env.oid, "admin")
     finally:
         _mode(db, env.oid, True)
