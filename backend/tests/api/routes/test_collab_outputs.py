@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.authz.principal import Principal
 from app.core.db import engine
@@ -232,6 +232,32 @@ def collab_env() -> Generator[_Env]:
         ):
             ckw = {"goal_id": env.gid, "work_id": wid, "employee_id": emps[k].id}
             _mk(db, oid, CC, allocation_percent=pct, start_date=s, end_date=e, **ckw)
+        CR, RK = cm.CollabRelation, cm.RelationKind
+        _mk(
+            db,
+            oid,
+            CR,
+            goal_id=env.gid,
+            relation_kind=RK.WORK_DEPENDENCY,
+            source_work_id=env.w1,
+            target_work_id=env.w2,
+            dependency_kind=cm.DependencyKind.FINISH_TO_START,
+        )
+        for wid, sk, tk, ck_ in (
+            (env.w1, "a", "b1", cm.CollaborationKind.MENTOR_REVIEW),
+            (env.w2, "b1", "b2", cm.CollaborationKind.CO_CREATE),
+        ):
+            _mk(
+                db,
+                oid,
+                CR,
+                goal_id=env.gid,
+                relation_kind=RK.PERSON_COLLABORATION,
+                work_id=wid,
+                source_employee_id=emps[sk].id,
+                target_employee_id=emps[tk].id,
+                collaboration_kind=ck_,
+            )
         db.commit()
     try:
         yield env
@@ -365,6 +391,280 @@ def test_c6_c7_cross_tenant_disabled_and_window_guards(
 def test_c6_domain_layer_cross_tenant_forbidden(collab_env: _Env, db: Session) -> None:
     uf, ef = collab_env.uids[-1], collab_env.emps["f"].id
     fp = Principal(ActorKind.USER, collab_env.foid, uf, ef, True, frozenset())
-    for fn in (outputs.get_schedule_output, outputs.get_workload_output):
+    for fn in (
+        outputs.get_schedule_output,
+        outputs.get_workload_output,
+        outputs.get_dependency_output,
+    ):
         with pytest.raises(CollabForbidden):
             fn(fp, db, org_id=collab_env.oid, window_start=W2, window_end=W1)
+    bad_body = outputs.FeasibilityInput(window_start=W2, window_end=W1)
+    with pytest.raises(CollabForbidden):
+        outputs.evaluate_feasibility(fp, db, bad_body, org_id=collab_env.oid)
+
+
+def _pf(c: TestClient, env: _Env, role: str, **b: Any) -> httpx.Response:
+    return c.post(f"{env.url}/feasibility", headers=env.auth[role], json=b)
+
+
+def _fq(
+    ck: str, ws: date = W1, we: date = W1_E, el: bool = False, pct: int = 40
+) -> dict[str, Any]:
+    return {
+        "window_start": ws.isoformat(),
+        "window_end": we.isoformat(),
+        "required_capabilities": [{"key": ck, "minimum_level": "mid"}],
+        "allocation_percent": pct,
+        "allow_elastic": el,
+    }
+
+
+def test_c2_c3_feasibility_withheld_and_k_anonymity(
+    collab_env: _Env, client: TestClient
+) -> None:
+    e, c, hid = collab_env, client, ("a_sub", "b1", "b2", "c")
+    for key in ("cap_single", "cap_same_src", "cap_lvl", "cap_missing"):
+        r = _pf(c, e, "employee", **_fq(key))
+        d = r.json()
+        assert r.status_code == 200 and d["withheld"] and d["conclusion"] is None
+        assert not d["schedule_phases"] and d["matched_count"] is None
+        assert not d["visible_people"]
+        _no_leaks(r.text, e, hid)
+
+    ok = _pf(c, e, "employee", **_fq("cap_dual"))
+    od = ok.json()
+    assert (
+        ok.status_code == 200 and not od["withheld"] and od["conclusion"] == "feasible"
+    )
+    assert len(od["schedule_phases"]) == 1 and not od["visible_people"]
+    assert od["matched_count"] is None and od["has_redacted_cross_department"]
+    _no_leaks(ok.text, e, hid)
+
+    inf = _pf(c, e, "employee", **_fq("cap_dual", W2, W2_E)).json()
+    el = _pf(c, e, "employee", **_fq("cap_dual", W2, W2_E, el=True)).json()
+    fut = _pf(c, e, "employee", **_fq("cap_dual", date(2027, 3, 1), date(2027, 3, 5)))
+    assert inf["conclusion"] == "infeasible" and not inf["schedule_phases"]
+    assert el["conclusion"] == "feasible" and len(el["schedule_phases"]) == 1
+    assert (
+        not fut.json()["withheld"] and fut.json()["conclusion"] == "insufficient_data"
+    )
+
+
+def test_c4_dependency_and_feasibility_manager_scope(
+    collab_env: _Env, client: TestClient
+) -> None:
+    e, c = collab_env, client
+    fd = _pf(c, e, "manager", **_fq("cap_subdept", pct=30)).json()
+    assert not fd["withheld"] and fd["conclusion"] == "feasible"
+    assert fd["matched_count"] == 1 and not fd["has_redacted_cross_department"]
+    assert [p["employee_id"] for p in fd["visible_people"]] == [str(e.emps["a_sub"].id)]
+    rf2 = _pf(c, e, "manager", **_fq("cap_dual")).json()
+    assert rf2["has_redacted_cross_department"] and not rf2["visible_people"]
+    assert rf2["matched_count"] is None
+
+    rd = _get(c, e, "manager", "/outputs/dependency")
+    dd = rd.json()
+    assert rd.status_code == 200 and dd["has_redacted_cross_department"]
+    _no_leaks(rd.text, e, ("b1", "b2", "c"))
+    assert str(e.emps["a"].id) in dd["person_names"]
+    assert dd["logic_critical_path"] == [str(e.w1), str(e.w2)]
+    assert len(dd["work_dependencies"]) == 1
+
+
+@pytest.mark.parametrize("role", ["admin", "manager", "employee"])
+def test_c5_open_mode_dependency_and_feasibility(
+    collab_env: _Env, client: TestClient, db: Session, role: str
+) -> None:
+    e, c = collab_env, client
+    _set_mode(db, e.oid, enabled=True, vis="open")
+    try:
+        rd = _get(c, e, role, "/outputs/dependency")
+        fd = _pf(c, e, role, **_fq("cap_dual")).json()
+        assert rd.status_code == 200 and not rd.json()["has_redacted_cross_department"]
+        assert e.emps["b1"].display_name in rd.text
+        assert not fd["withheld"] and not fd["has_redacted_cross_department"]
+        assert fd["matched_count"] == 2 and len(fd["visible_people"]) == 2
+    finally:
+        _set_mode(db, e.oid, enabled=True, vis="department_scoped")
+
+
+def test_c6_c7_dependency_and_feasibility_guards(
+    collab_env: _Env, client: TestClient, db: Session
+) -> None:
+    e, c, hdr = collab_env, client, collab_env.auth["foreign"]
+    for bo in (e.oid, u()):
+        assert (
+            c.get(
+                f"/api/v1/orgs/{bo}/collab/outputs/dependency", headers=hdr
+            ).status_code
+            == 404
+        )
+        assert (
+            c.post(
+                f"/api/v1/orgs/{bo}/collab/feasibility",
+                headers=hdr,
+                json=_fq("cap_dual"),
+            ).status_code
+            == 404
+        )
+    bw = {"window_start": W2.isoformat(), "window_end": W1.isoformat()}
+    assert _get(c, e, "admin", "/outputs/dependency", **bw).status_code == 422
+    assert _pf(c, e, "admin", **_fq("cap_dual", W2, W1_E)).status_code == 422
+    assert (
+        _get(c, e, "admin", "/outputs/dependency", delay_work_id=str(e.w1)).status_code
+        == 422
+    )
+    assert (
+        _get(c, e, "admin", "/outputs/dependency", patch_id=str(u())).status_code == 404
+    )
+    assert (
+        _get(
+            c, e, "admin", "/outputs/dependency", delay_work_id=str(u()), delay_days=3
+        ).status_code
+        == 422
+    )
+    _set_mode(db, e.oid, enabled=False)
+    try:
+        assert _get(c, e, "admin", "/outputs/dependency").status_code == 404
+        assert _pf(c, e, "admin", **_fq("cap_dual")).status_code == 404
+    finally:
+        _set_mode(db, e.oid, enabled=True)
+
+
+def _freeze_rows(
+    db: Session, oid: UUID, models: tuple[type[Any], ...]
+) -> tuple[tuple[str, ...], ...]:
+    db.expire_all()
+    return tuple(
+        tuple(
+            r.model_dump_json()
+            for r in db.exec(
+                select(cls).where(col(cls.org_id) == oid).order_by(col(cls.id))
+            ).all()
+        )
+        for cls in models
+    )
+
+
+@pytest.mark.unit
+def test_snapshot_is_value_based() -> None:
+    import sqlalchemy as sa
+    from sqlmodel import Field, SQLModel, create_engine
+
+    class SnapshotProbe(SQLModel, table=True):
+        metadata = sa.MetaData()
+        id: int = Field(primary_key=True)
+        org_id: UUID
+        amount: int
+
+    eng = create_engine("sqlite://")
+    SnapshotProbe.__table__.create(eng)
+    oid = u()
+    with Session(eng) as a:
+        a.add(SnapshotProbe(id=1, org_id=oid, amount=40))
+        a.commit()
+        before = _freeze_rows(a, oid, (SnapshotProbe,))
+        with Session(eng) as b:
+            row = b.get(SnapshotProbe, 1)
+            assert row is not None
+            row.amount = 80
+            b.commit()
+        assert before != _freeze_rows(a, oid, (SnapshotProbe,))
+
+
+def test_c8_dependency_sandbox_zero_write_and_redaction(
+    collab_env: _Env, client: TestClient, db: Session
+) -> None:
+    e, c = collab_env, client
+    tbls = (cm.CollabWork, cm.CollabCommitment, cm.CollabPatch)
+    b1_id, red, w2s = str(e.emps["b1"].id), outputs.REDACTED_PERSON_ID, W2.isoformat()
+    pk: dict[str, Any] = {
+        "goal_id": e.gid,
+        "kind": cm.PatchKind.ADJUST,
+        "status": cm.PatchStatus.PENDING,
+        "hold_expires_at": NOW + timedelta(hours=24),
+        "proposed_by_user_id": e.uids[0],
+    }
+    p_ok = [{"op": "shift_work_window", "work_id": str(e.w1), "delta_days": 7}]
+    p_app = [
+        {
+            "op": "inject_rt_feedback",
+            "kind": "leave",
+            "person_id": b1_id,
+            "week_start": "2027-06-07",
+            "capacity_deduction_percent": 20,
+        }
+    ]
+    pid, p_app_err, p_dec_err = [
+        _mk(db, e.oid, cm.CollabPatch, ops=x, **pk).id
+        for x in (p_ok, p_app, [{"op": "bad_op", "person_id": b1_id}])
+    ]
+    db.commit()
+    try:
+        before, hid = _freeze_rows(db, e.oid, tbls), ("a_sub", "b1", "b2", "c")
+        for pm in (
+            {"delay_work_id": str(e.w1), "delay_days": 7},
+            {"patch_id": str(pid)},
+        ):
+            re = _get(c, e, "employee", "/outputs/dependency", **pm)
+            assert re.status_code == 200
+            _no_leaks(re.text, e, hid)
+            de = re.json()
+            di = de["diff_impact"]
+            assert (
+                de["has_redacted_cross_department"]
+                and di
+                and di["max_cascade_delay_days"] >= 7
+            )
+            assert any(
+                x["person_id"] == red
+                and x["combined_load_percent"] is None
+                and x["overloaded"]
+                for x in di["new_resource_conflict_chains"]
+            )
+            assert [red, w2s] in di["new_overloaded_weeks"]
+
+            ra = _get(c, e, "admin", "/outputs/dependency", **pm)
+            da = ra.json()
+            assert ra.status_code == 200 and not da["has_redacted_cross_department"]
+            assert any(
+                x["person_id"] == b1_id
+                and x["combined_load_percent"] == 100
+                and x["cap_percent"] == 70
+                for x in da["diff_impact"]["new_resource_conflict_chains"]
+            )
+            assert [b1_id, w2s] in da["diff_impact"]["new_overloaded_weeks"]
+            assert _freeze_rows(db, e.oid, tbls) == before
+
+        for bad_pid in (p_app_err, p_dec_err):
+            err = _get(c, e, "employee", "/outputs/dependency", patch_id=str(bad_pid))
+            assert err.status_code == 422 and "2027-06-07" not in err.text
+            _no_leaks(err.text, e, ("b1",))
+            assert _freeze_rows(db, e.oid, tbls) == before
+
+        ap = Principal(
+            ActorKind.USER, e.oid, e.uids[2], e.emps["a"].id, False, frozenset()
+        )
+        oo = outputs.get_dependency_output(
+            ap,
+            db,
+            sandbox_ops=[
+                {
+                    "op": "inject_rt_feedback",
+                    "kind": "person_offboard",
+                    "person_id": b1_id,
+                }
+            ],
+        )
+        assert (
+            oo.diff_impact
+            and (red, str(e.w1)) in oo.diff_impact.inactive_assigned_works
+        )
+        assert _freeze_rows(db, e.oid, tbls) == before
+    finally:
+        db.exec(
+            cm.CollabPatch.__table__.delete().where(
+                col(cm.CollabPatch.id).in_([pid, p_app_err, p_dec_err])
+            )  # type: ignore[attr-defined]
+        )
+        db.commit()

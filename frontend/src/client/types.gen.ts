@@ -1230,6 +1230,24 @@ export type CapabilityPublic = {
 }
 
 /**
+ * CapabilityRequirementIn
+ */
+export type CapabilityRequirementIn = {
+  /**
+   * Key
+   */
+  key: string
+  /**
+   * Minimum Level
+   */
+  minimum_level?: string
+  /**
+   * Required
+   */
+  required?: boolean
+}
+
+/**
  * CapabilityStats
  */
 export type CapabilityStats = {
@@ -2141,6 +2159,24 @@ export type ClaimPublic = {
    * Evidence
    */
   evidence?: Array<ClaimEvidencePublic>
+}
+
+/**
+ * CollabSchedulePhase
+ */
+export type CollabSchedulePhase = {
+  /**
+   * Start Date
+   */
+  start_date: string
+  /**
+   * End Date
+   */
+  end_date: string
+  /**
+   * Label
+   */
+  label?: string
 }
 
 /**
@@ -3240,6 +3276,68 @@ export type DepartmentsPublic = {
 }
 
 /**
+ * DependencyOutput
+ */
+export type DependencyOutput = {
+  visibility_mode: VisibilityMode
+  /**
+   * Has Redacted Cross Department
+   */
+  has_redacted_cross_department?: boolean
+  /**
+   * Person Names
+   */
+  person_names?: {
+    [key: string]: string
+  }
+  /**
+   * Goal Titles
+   */
+  goal_titles?: {
+    [key: string]: string
+  }
+  /**
+   * Work Titles
+   */
+  work_titles?: {
+    [key: string]: string
+  }
+  /**
+   * Work Dependencies
+   */
+  work_dependencies?: Array<RelationEdge>
+  /**
+   * Person Collaborations
+   */
+  person_collaborations?: Array<RelationEdge>
+  /**
+   * Resource Conflicts
+   */
+  resource_conflicts?: Array<ResourceConflictOut>
+  /**
+   * Logic Critical Path
+   */
+  logic_critical_path?: Array<string>
+  /**
+   * Logic Critical Path Days
+   */
+  logic_critical_path_days?: number
+  /**
+   * Resource Constrained Critical Path
+   */
+  resource_constrained_critical_path?: Array<string>
+  /**
+   * Resource Constrained Critical Path Days
+   */
+  resource_constrained_critical_path_days?: number
+  /**
+   * Has Cycle
+   */
+  has_cycle?: boolean
+  diff_impact?: ImpactDiffOut | null
+}
+
+/**
  * DetailedCapacityReference
  */
 export type DetailedCapacityReference = {
@@ -4271,6 +4369,70 @@ export type FeasibilityDepartmentItem = {
 }
 
 /**
+ * FeasibilityInput
+ */
+export type FeasibilityInput = {
+  /**
+   * Window Start
+   */
+  window_start: string
+  /**
+   * Window End
+   */
+  window_end: string
+  /**
+   * Required Capabilities
+   */
+  required_capabilities?: Array<CapabilityRequirementIn>
+  /**
+   * Headcount
+   */
+  headcount?: number
+  /**
+   * Allocation Percent
+   */
+  allocation_percent?: number
+  /**
+   * Allow Elastic
+   */
+  allow_elastic?: boolean
+  /**
+   * Label
+   */
+  label?: string
+}
+
+/**
+ * FeasibilityOutput
+ */
+export type FeasibilityOutput = {
+  /**
+   * Withheld
+   */
+  withheld: boolean
+  /**
+   * Conclusion
+   */
+  conclusion: string | null
+  /**
+   * Schedule Phases
+   */
+  schedule_phases?: Array<CollabSchedulePhase>
+  /**
+   * Visible People
+   */
+  visible_people?: Array<VisiblePersonDetail>
+  /**
+   * Matched Count
+   */
+  matched_count?: number | null
+  /**
+   * Has Redacted Cross Department
+   */
+  has_redacted_cross_department?: boolean
+}
+
+/**
  * FeedbackAssignment
  */
 export type FeedbackAssignment = {
@@ -4731,6 +4893,28 @@ export type GeneratedBy = {
 }
 
 /**
+ * GoalImpact
+ */
+export type GoalImpact = {
+  /**
+   * Goal Id
+   */
+  goal_id: string
+  /**
+   * Before Delivery Date
+   */
+  before_delivery_date: string
+  /**
+   * After Effective Delivery Date
+   */
+  after_effective_delivery_date: string
+  /**
+   * Delay Days
+   */
+  delay_days: number
+}
+
+/**
  * GoalSchedule
  */
 export type GoalSchedule = {
@@ -5039,6 +5223,52 @@ export type Impact = {
    * Text
    */
   text: string
+}
+
+/**
+ * ImpactDiffOut
+ */
+export type ImpactDiffOut = {
+  /**
+   * Work Impacts
+   */
+  work_impacts: Array<WorkImpact>
+  /**
+   * Goal Impacts
+   */
+  goal_impacts: Array<GoalImpact>
+  /**
+   * Max Cascade Delay Days
+   */
+  max_cascade_delay_days: number
+  /**
+   * New Logic Blocking Chains
+   */
+  new_logic_blocking_chains: Array<Array<string>>
+  /**
+   * New Resource Conflict Chains
+   */
+  new_resource_conflict_chains: Array<ResourceConflictChainOut>
+  /**
+   * New Overloaded Weeks
+   */
+  new_overloaded_weeks: Array<[string, string]>
+  /**
+   * Inactive Assigned Works
+   */
+  inactive_assigned_works: Array<[string, string]>
+  /**
+   * Inverted Dependencies
+   */
+  inverted_dependencies: Array<string>
+  /**
+   * New Dependency Cycles
+   */
+  new_dependency_cycles?: Array<Array<string>>
+  /**
+   * New Insufficient Data Weeks
+   */
+  new_insufficient_data_weeks?: Array<[string, string]>
 }
 
 /**
@@ -7833,6 +8063,42 @@ export type QuestionsList = {
 }
 
 /**
+ * RelationEdge
+ */
+export type RelationEdge = {
+  /**
+   * Relation Id
+   */
+  relation_id: string
+  /**
+   * Relation Type
+   */
+  relation_type: "work_dependency" | "person_collaboration"
+  /**
+   * Source Id
+   */
+  source_id: string
+  /**
+   * Target Id
+   */
+  target_id: string
+  /**
+   * Kind
+   */
+  kind:
+    | "finish_to_start"
+    | "start_to_start"
+    | "co_create"
+    | "mentor_review"
+    | "handoff"
+    | "parallel"
+  /**
+   * Work Id
+   */
+  work_id?: string | null
+}
+
+/**
  * RequestAction
  */
 export type RequestAction = {
@@ -7969,6 +8235,70 @@ export type ResolveAppealInput = {
    * Status
    */
   status: "upheld" | "reopened"
+}
+
+/**
+ * ResourceConflictChainOut
+ */
+export type ResourceConflictChainOut = {
+  /**
+   * Person Id
+   */
+  person_id: string
+  /**
+   * Week Start
+   */
+  week_start: string
+  /**
+   * Work Ids
+   */
+  work_ids: Array<string>
+  /**
+   * Combined Load Percent
+   */
+  combined_load_percent: number | null
+  /**
+   * Cap Percent
+   */
+  cap_percent: number | null
+  /**
+   * Overloaded
+   */
+  overloaded: boolean
+}
+
+/**
+ * ResourceConflictOut
+ */
+export type ResourceConflictOut = {
+  /**
+   * Work A
+   */
+  work_a: string
+  /**
+   * Work B
+   */
+  work_b: string
+  /**
+   * Person Id
+   */
+  person_id: string
+  /**
+   * Week Start
+   */
+  week_start: string
+  /**
+   * Combined Load Percent
+   */
+  combined_load_percent: number | null
+  /**
+   * Cap Percent
+   */
+  cap_percent: number | null
+  /**
+   * Overloaded
+   */
+  overloaded: boolean
 }
 
 /**
@@ -9675,6 +10005,32 @@ export type Visibility = "standard" | "restricted"
 export type VisibilityMode = "open" | "department_scoped"
 
 /**
+ * VisiblePersonDetail
+ */
+export type VisiblePersonDetail = {
+  /**
+   * Employee Id
+   */
+  employee_id: string
+  /**
+   * Employee Department Id
+   */
+  employee_department_id?: string | null
+  /**
+   * Display Name
+   */
+  display_name: string
+  /**
+   * Matched Capabilities
+   */
+  matched_capabilities?: Array<string>
+  /**
+   * Weekly Loads
+   */
+  weekly_loads?: Array<[string, number]>
+}
+
+/**
  * WeekLoad
  */
 export type WeekLoad = {
@@ -9748,6 +10104,36 @@ export type WorkEventPublic = {
    * Occurred At
    */
   occurred_at: string
+}
+
+/**
+ * WorkImpact
+ */
+export type WorkImpact = {
+  /**
+   * Work Id
+   */
+  work_id: string
+  /**
+   * Goal Id
+   */
+  goal_id: string
+  /**
+   * Direct Delay Days
+   */
+  direct_delay_days: number
+  /**
+   * Cascade Delay Days
+   */
+  cascade_delay_days: number
+  /**
+   * After Effective End
+   */
+  after_effective_end: string
+  /**
+   * Blocked By Work Ids
+   */
+  blocked_by_work_ids: Array<string>
 }
 
 /**
@@ -12909,6 +13295,103 @@ export type collabReadWorkloadOutputResponses = {
 
 export type collabReadWorkloadOutputResponse =
   collabReadWorkloadOutputResponses[keyof collabReadWorkloadOutputResponses]
+
+export type collabReadDependencyOutputData = {
+  body?: never
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: {
+    /**
+     * Patch Id
+     */
+    patch_id?: string | null
+    /**
+     * Delay Work Id
+     */
+    delay_work_id?: string | null
+    /**
+     * Delay Days
+     */
+    delay_days?: number | null
+    /**
+     * Goal Ids
+     */
+    goal_ids?: Array<string> | null
+    /**
+     * Person Ids
+     */
+    person_ids?: Array<string> | null
+    /**
+     * Window Start
+     */
+    window_start?: string | null
+    /**
+     * Window End
+     */
+    window_end?: string | null
+    /**
+     * Allow Elastic
+     */
+    allow_elastic?: boolean
+  }
+  url: "/api/v1/orgs/{org_id}/collab/outputs/dependency"
+}
+
+export type collabReadDependencyOutputErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabReadDependencyOutputError =
+  collabReadDependencyOutputErrors[keyof collabReadDependencyOutputErrors]
+
+export type collabReadDependencyOutputResponses = {
+  /**
+   * Successful Response
+   */
+  200: DependencyOutput
+}
+
+export type collabReadDependencyOutputResponse =
+  collabReadDependencyOutputResponses[keyof collabReadDependencyOutputResponses]
+
+export type collabEvaluateCollabFeasibilityData = {
+  body: FeasibilityInput
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/feasibility"
+}
+
+export type collabEvaluateCollabFeasibilityErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabEvaluateCollabFeasibilityError =
+  collabEvaluateCollabFeasibilityErrors[keyof collabEvaluateCollabFeasibilityErrors]
+
+export type collabEvaluateCollabFeasibilityResponses = {
+  /**
+   * Successful Response
+   */
+  200: FeasibilityOutput
+}
+
+export type collabEvaluateCollabFeasibilityResponse =
+  collabEvaluateCollabFeasibilityResponses[keyof collabEvaluateCollabFeasibilityResponses]
 
 export type planningAssessFeasibilityData = {
   body: CrossDeptFeasibilityInput

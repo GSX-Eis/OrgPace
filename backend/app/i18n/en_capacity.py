@@ -422,4 +422,5 @@ EN: dict[str, str] = {
     "干完即清零，适合客服、仓储、短期波次": "Resets to 0% immediately after completion; ideal for support, warehousing, or short bursts",
     "约 2 周衰减至 25%，适合常规周期性业务": "Decays to ~25% over 2 weeks; ideal for regular recurring work",
     "延续性强，适合研发、设计、咨询": "High continuity; ideal for R&D, design, and consulting",
+    "沙盒变更无法应用，请核对后重试": "Sandbox patch cannot be applied; check and try again",
 }
