@@ -129,6 +129,23 @@ export function summarizePendingApprovals(params: {
   }
 }
 
+export type SectionQueryState = {
+  isPending: boolean
+  isError: boolean
+  isSuccess: boolean
+  refetch: () => Promise<unknown>
+}
+
+const EMPTY_QUERIES: readonly SectionQueryState[] = []
+
+function useSectionQueryState(query: SectionQueryState): SectionQueryState {
+  const { isPending, isError, isSuccess, refetch } = query
+  return useMemo(
+    () => ({ isPending, isError, isSuccess, refetch }),
+    [isPending, isError, isSuccess, refetch],
+  )
+}
+
 export function usePendingApprovals() {
   const { org, roles, canReview, employeeId } = useOrg()
   const orgId = org?.id ?? ""
@@ -162,6 +179,13 @@ export function usePendingApprovals() {
   const selection = useBorrowRequests(orgId, false, gates.selection)
   const consent = useBorrowRequests(orgId, true, gates.consent)
 
+  const profileState = useSectionQueryState(profile)
+  const workloadsState = useSectionQueryState(workloads)
+  const extensionsState = useSectionQueryState(extensions)
+  const incomingState = useSectionQueryState(incoming)
+  const selectionState = useSectionQueryState(selection)
+  const consentState = useSectionQueryState(consent)
+
   const summary = useMemo(
     () =>
       summarizePendingApprovals({
@@ -190,27 +214,24 @@ export function usePendingApprovals() {
     ],
   )
   const profileQueries = useMemo(
-    () => (gates.reviews ? [profile] : []),
-    [gates.reviews, profile],
+    () => (gates.reviews ? [profileState] : EMPTY_QUERIES),
+    [gates.reviews, profileState],
   )
   const workloadQueries = useMemo(
-    () => (gates.workloads ? [workloads, extensions] : []),
-    [gates.workloads, workloads, extensions],
+    () => (gates.workloads ? [workloadsState, extensionsState] : EMPTY_QUERIES),
+    [gates.workloads, workloadsState, extensionsState],
   )
   const demandQueries = useMemo(
-    () => (gates.incoming ? [incoming] : []),
-    [gates.incoming, incoming],
+    () => (gates.incoming ? [incomingState] : EMPTY_QUERIES),
+    [gates.incoming, incomingState],
   )
-  const borrowQueries = useMemo(
-    () =>
-      enabled
-        ? [
-            ...(gates.selection ? [selection] : []),
-            ...(gates.consent ? [consent] : []),
-          ]
-        : [],
-    [enabled, gates.selection, gates.consent, selection, consent],
-  )
+  const borrowQueries = useMemo(() => {
+    if (!enabled || (!gates.selection && !gates.consent)) return EMPTY_QUERIES
+    return [
+      ...(gates.selection ? [selectionState] : []),
+      ...(gates.consent ? [consentState] : []),
+    ]
+  }, [enabled, gates.selection, gates.consent, selectionState, consentState])
   return {
     capacity,
     profileData: gates.reviews ? profile.data : undefined,

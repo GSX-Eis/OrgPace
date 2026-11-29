@@ -117,11 +117,12 @@ export function Timeline({
 }) {
   const { t } = useTranslation()
   const weeks = row.weeks
-  const first = weeks[0].week_start
-  const firstMs = useMemo(() => Date.parse(first), [first])
+  const first = weeks[0]?.week_start ?? ""
+  const firstMs = useMemo(() => (first ? Date.parse(first) : 0), [first])
+  const segments = useTaskSegments(row)
+  if (!first) return null
   const end = addWeeks(first, weeks.length)
   const dayIndex = (date: string) => (Date.parse(date) - firstMs) / DAY_MS
-  const segments = useTaskSegments(row)
   const sep = t("capacity.common.listSeparator")
 
   return (
@@ -366,7 +367,9 @@ export function Timeline({
                       row,
                       range: segment,
                       title,
-                      week: weeks[Math.floor(startDay / 7)].week_start,
+                      week: weeks[
+                        Math.min(weeks.length - 1, Math.floor(startDay / 7))
+                      ].week_start,
                     },
                     event.currentTarget,
                   )
