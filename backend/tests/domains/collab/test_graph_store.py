@@ -166,7 +166,10 @@ def test_g1_g2_g3_g6_availability_caps_and_fingerprint(tx_db: Session) -> None:
     has_c = any(getattr(n, "attr", None) == "content" for n in ast.walk(ast.parse(src)))
     assert not has_c and "ProfileChangeRequest" not in src and "ChangeItem" not in src
 
-    fp, rv = graph_store.compute_graph_fingerprint, lambda xs: tuple(reversed(xs))
+    fp, rv = (
+        graph_store.compute_graph_fingerprint,
+        lambda xs: tuple(reversed(tuple(xs))),
+    )
     fp0 = fp(g)
     rp = rv(replace(x, weekly_availability=rv(x.weekly_availability)) for x in g.people)
     rg, rw, rr, rc = rv(g.goals), rv(g.works), rv(g.relations), rv(g.commitments)
