@@ -210,8 +210,12 @@ org_id 来自已启用的企业连接，不能信任消息自带的租户标识�
 
 `gateway.py` 负责连接、去重、私聊、绑定与派发，`binding.py` 计算本人 Principal，
 `actions.py` 复用现有员工对话 / 确认服务。适配器不解释业务指令、不批准请求、不直接写证据。
-当前企业邮箱自动绑定仅对 Feishu / Wecom 的 `enterprise_email` 生效；新平台默认走绑定码，
-不能因为有同名方法就宣称支持邮箱绑定。
+当前企业邮箱自动绑定对 Feishu / Wecom / Slack 的 `enterprise_email` 生效（Slack 通过
+`users.info` 读取非机器人、非停用账号的 `profile.email`，缺少 `users:read.email` 或无唯一匹配时安全降级回绑定码）；
+新平台默认走绑定码，不能因为有同名方法就宣称支持邮箱绑定。
+既有参考实现可对照 `backend/app/domains/im/adapters/feishu.py` 与
+`backend/app/domains/im/adapters/slack.py`（Slack Socket Mode 出站长连接、首帧 `hello` 校验与
+`envelope_id` 即时 ACK、Block Kit 卡片与超限降级、`conversations.info` 私聊核验及私有附件防 SSRF 与跨主机跳转剥头下载）。
 
 ### 文件清单
 
@@ -249,7 +253,7 @@ org_id 来自已启用的企业连接，不能信任消息自带的租户标识�
 
 ```bash
 uv run pytest tests/test_extension_points.py tests/domains/test_im_gateway.py \
-  tests/domains/test_im_wecom.py tests/domains/test_im_conversation.py \
+  tests/domains/test_im_slack.py tests/domains/test_im_wecom.py tests/domains/test_im_conversation.py \
   tests/domains/test_im_notifications.py tests/api/routes/test_im_settings.py \
   tests/domains/test_bot_runtime.py tests/api/routes/test_bot_sessions.py \
   tests/admin_assistant/test_registry.py -x -q

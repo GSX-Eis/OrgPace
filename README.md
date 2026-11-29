@@ -94,7 +94,7 @@ flowchart LR
 1. **Sync Work Facts:** Connect Jira Cloud/Data Center or upload CSV/XLSX work records so capability drafts reflect real contributions—never stale HR tags.
 2. **Confirm Capability Profiles:** Employees review and edit drafted skills; managers (or higher-level org leads when delegated) approve changes before publication.
 3. **Privacy-Safe Feasibility Check:** Requesters state goals, required skills, and target timelines to see which teams can support a demand or multi-role project and how soon they can start—with zero individual exposure.
-4. **Manager Scheduling &amp; Human Confirmation:** Receiving managers adjust assignments against weekly elastic capacity and forward headroom forecasts, then confirm commitments explicitly in the web workbench or Feishu.
+4. **Manager Scheduling &amp; Human Confirmation:** Receiving managers adjust assignments against weekly elastic capacity and forward headroom forecasts, then confirm commitments explicitly in the web workbench or connected IM channels.
 5. **Post-Delivery Experience Feedback:** Once a milestone ships, factual delivery feedback flows back into the contributor's review queue to strengthen future staffing and scheduling decisions.
 
 ## Integrations &amp; Supported Models
@@ -105,8 +105,8 @@ flowchart LR
 | Category | Supported Options | Status &amp; Notes |
 | :--- | :--- | :--- |
 | **Data Sources** | **Jira Cloud** (API Token), **Jira Data Center** (PAT / Basic Auth), **CSV / XLSX** work logs &amp; roster imports | ✅ **Available Now** — Scheduled sync or manual import; unknown fields stay unknown |
-| **Collaboration Channels** | **Web Workbench** (`EN / 简体中文`), **Feishu** (outbound persistent connection + interactive confirmation cards), **WeCom** (outbound persistent connection + DM assistant &amp; prompts) | ✅ **Available Now** — No public inbound webhook URL required; IM apps tested against mock servers in CI (configure your tenant app credentials for production) |
-| **Upcoming Channels** | **Slack**, **Microsoft Teams** | 🚧 **Coming Next** |
+| **Collaboration Channels** | **Web Workbench** (`EN / 简体中文`), **Feishu** (outbound persistent connection + interactive confirmation cards), **WeCom** (outbound persistent connection + DM assistant &amp; prompts), **Slack** (Socket Mode + Block Kit confirmation cards &amp; DM attachments), **Telegram** (bot token + DM assistant) | ✅ **Available Now** — No public inbound webhook URL required; IM apps tested against mock servers in CI (configure your tenant app credentials for production) |
+| **Upcoming Channels** | **Microsoft Teams** | 🚧 **Coming Next** |
 | **AI Model Providers (Cloud API)** | **OpenAI**, **Anthropic Claude** (API key), **DeepSeek**, **Qwen / Alibaba Bailian** (CN / SG / US endpoints), **Moonshot / Kimi** (International, China, Kimi Coding), **OpenRouter** | ✅ **Available Now** — Configured per organization in the web UI; encrypted at rest |
 | **Local / Custom / Subscription Models** | **Ollama** (self-hosted/local), **OpenAI-compatible APIs** (custom `http`/`https` endpoints), **ChatGPT Subscription** (OAuth login) | ✅ **Available Now** — Optional; disabled by default until enabled by an org admin |
 
@@ -120,13 +120,13 @@ We strictly separate capabilities running today from upcoming product features:
 | **Live Workload &amp; Forecasting** | ✅ **Available Now** | Weekly availability, elastic workload buffers to prevent overload, and forward headroom forecasts |
 | **Privacy-Safe Cross-Team Scheduling** | ✅ **Available Now** | Feasibility &amp; earliest-start checks without exposing personal calendars; visual card scheduling &amp; explicit human confirmation |
 | **Multi-Role Projects &amp; Growth Loop** | ✅ **Available Now** | Phased multi-role dependency tracking and post-delivery experience feedback back into capability profiles |
-| **Bilingual UI &amp; Everyday Channels** | ✅ **Available Now** | One-click EN / 简体中文 switching, built-in assistant, and Feishu / WeCom channel integrations |
+| **Bilingual UI &amp; Everyday Channels** | ✅ **Available Now** | One-click EN / 简体中文 switching, built-in assistant, and Feishu / WeCom / Slack / Telegram channel integrations |
 | **Automated Project Scheduling** | 🚧 **Coming Next** | Convert goals, phased dependencies, and live team workload into conflict-free schedules ready for manager confirmation |
 | **Goal-First Cross-Team Staffing** | 🚧 **Coming Next** | Discover contributors across permitted scopes directly from business goals with automatic approval routing |
 | **Smart Breakdown &amp; Senior-Junior Pairing** | 🚧 **Coming Next** | Strength-based task breakdown and recommended pairing (light expert review + junior primary execution) when seniors are full |
 | **Unified Schedule, Bottleneck &amp; Risk Views** | 🚧 **Coming Next** | Cross-project collaboration timeline, people/department bottleneck insights, and combined dependency/handoff/conflict risk views |
 | **Live Impact &amp; Lightweight Re-Planning** | 🚧 **Coming Next** | Rapid impact assessment and minimal-disruption schedule adjustments when leave, upstream delays, or scope changes hit |
-| **Broader Ecosystem &amp; Production Guides** | 🚧 **Coming Next** | Slack &amp; Microsoft Teams integrations, streamlined production HTTPS walkthroughs, and binary redistribution compliance checks |
+| **Broader Ecosystem &amp; Production Guides** | 🚧 **Coming Next** | Microsoft Teams integration, streamlined production HTTPS walkthroughs, and binary redistribution compliance checks |
 
 ## Quick Start
 
