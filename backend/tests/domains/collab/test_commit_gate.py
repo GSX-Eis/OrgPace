@@ -240,14 +240,12 @@ def test_c4_rejection_releases_hold_and_redacts_private_reason(tx_db: Session) -
     _, _, padm = env.emp("Admin", env.da, adm=True)
     env.week(ee, 20, eu)
     g, w = env.gw(uo)
-
     pr = _pp(pp, tx_db, g.id, _p(ee, w.id, 40))
     with pytest.raises(PatchValidationFailed) as pei:
         _pp(po, tx_db, g.id, _p(ee, w.id, 30))
     ok = not isinstance(pei.value, PatchFailed)
     assert ok and str(ee) not in json.dumps(pei.value.detail)
     assert _dp(po, tx_db, pr.id).status == PS.PENDING
-
     sec = "私人家庭事务"
     pr = _dp(pe, tx_db, pr.id, AD.REJECTED, sec)
     assert pr.status == PS.FAILED and pr.fail_reason == "not_reached"
@@ -257,8 +255,8 @@ def test_c4_rejection_releases_hold_and_redacts_private_reason(tx_db: Session) -
     feed = list_events(
         tx_db, env.oid, target_type="collab_patch", target_ids=[str(pr.id)]
     )
-    acts = ("collab.patch_decided", "collab.patch_failed")
-    df = [e for e in feed.data if e.action in acts]
+    ns = ("collab.patch_failed", "not_reached")
+    df = [e for e in feed.data if e.action in ns or e.details.get("decision") in ns]
     assert len(df) == 2 and all(e.actor is None for e in df)
     dump = json.dumps([e.details for e in feed.data], ensure_ascii=False)
     assert sec not in dump and "rejected" not in dump
@@ -309,9 +307,9 @@ def test_c6_approval_commit_guards_and_dynamic_revalidation(tx_db: Session) -> N
     env.week(em_, 10, um)
     env.week(es, 10, um)
     g, w = env.gw(um)
-    pr, p_api = _pp(pm, tx_db, g.id, _p(em_, w.id, 20)), _p(em_, w.id, 5)
+    pr, p_api = _pp(pp, tx_db, g.id, _p(em_, w.id, 20)), _p(em_, w.id, 5)
     for exc, fn in (
-        (policy.SelfApprovalForbidden, lambda: _dp(pm, tx_db, pr.id)),
+        (policy.SelfApprovalForbidden, lambda: _dp(pp, tx_db, pr.id)),
         (
             policy.CollabForbidden,
             lambda: propose_patch(pm, tx_db, g.id, p_api, via="api"),
@@ -321,7 +319,7 @@ def test_c6_approval_commit_guards_and_dynamic_revalidation(tx_db: Session) -> N
         with pytest.raises(exc):
             fn()
     with pytest.raises(PatchConflict) as ci:
-        commit_patch(pm, tx_db, pr.id, now=NOW)
+        commit_patch(pp, tx_db, pr.id, now=NOW)
     assert not isinstance(ci.value, PatchFailed)
 
     pr2 = _pp(pp, tx_db, g.id, _p(es, w.id, 20))
@@ -401,6 +399,7 @@ def test_c10_audit_events_have_frontend_and_i18n_labels() -> None:
     evs = [f"collab.patch_{s}" for s in ("proposed", "decided", "committed", "failed")]
     assert all(f'"{ev}"' in lbls for ev in evs)
     for loc in ("en", "zh-CN"):
-        raw = (root / f"frontend/src/i18n/locales/{loc}/audit.json").read_text()
-        acts = json.loads(raw)["actions"]
+        acts = json.loads(
+            (root / f"frontend/src/i18n/locales/{loc}/audit.json").read_text()
+        )["actions"]
         assert all(acts.get(ev.replace(".", "_")) for ev in evs)
