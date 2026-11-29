@@ -12,41 +12,48 @@ from alembic.script import ScriptDirectory
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, select
 
+from app.authz.principal import Principal
+from app.domains.audit.models import ActorKind
 from app.domains.capacity.models import ApprovalMode as AM
 from app.domains.capacity.models import CapacitySetting
 from app.domains.capacity.models import VisibilityMode as VM
 from app.domains.collab import models as cm
+from app.domains.org.departments import delete_department
 from app.domains.org.models import Department, Employee, Organization, OrgMembership
+from app.domains.org.schemas import DepartmentArgs
 from app.domains.work.models import Task
 from app.models import User
 from tests.utils.migrations import insert_historical_rows, migrate
 
-PREV, D1, D2 = "e59a1b2c3d4f", date(2026, 12, 1), date(2026, 12, 10)
-TABLES = tuple(
-    (
-        "collab_goal collab_work collab_relation "
-        "collab_patch collab_commitment collab_patch_approval"
-    ).split()
+PREV, CURR = "e59a1b2c3d4f", "e60a1b2c3d4f"
+D1, D2 = date(2026, 12, 1), date(2026, 12, 10)
+TABLES = (
+    "collab_goal",
+    "collab_work",
+    "collab_relation",
+    "collab_patch",
+    "collab_commitment",
+    "collab_patch_approval",
 )
-_RK = dict(
-    p.split(":")
-    for p in (
-        "sw:source_work_id tw:target_work_id dk:dependency_kind "
-        "wk:work_id se:source_employee_id te:target_employee_id ck:collaboration_kind"
-    ).split()
-)
-_SeedT = tuple[UUID, UUID, UUID, UUID, UUID, UUID, UUID, UUID]
+_RK = {
+    "sw": "source_work_id",
+    "tw": "target_work_id",
+    "dk": "dependency_kind",
+    "wk": "work_id",
+    "se": "source_employee_id",
+    "te": "target_employee_id",
+    "ck": "collaboration_kind",
+}
+_SeedT = tuple[UUID, UUID, UUID, UUID, UUID, UUID, UUID, UUID, UUID | None]
 
 
 def _org_user(db: Session) -> tuple[UUID, UUID]:
-    org, user = (
-        Organization(name=f"O-{uuid4()}", slug=f"o-{uuid4()}"),
-        User(username=f"{uuid4()}@x.com", hashed_password="x"),
-    )
-    insert_historical_rows(db, org, user)
-    db.add(OrgMembership(org_id=org.id, user_id=user.id))
+    o = Organization(name=f"O-{uuid4()}", slug=f"o-{uuid4()}")
+    u = User(username=f"{uuid4()}@x.com", hashed_password="x")
+    insert_historical_rows(db, o, u)
+    db.add(OrgMembership(org_id=o.id, user_id=u.id))
     db.flush()
-    return org.id, user.id
+    return o.id, u.id
 
 
 def _work(oid: UUID, gid: UUID, t: str = "设", **kw: object) -> cm.CollabWork:
@@ -55,37 +62,47 @@ def _work(oid: UUID, gid: UUID, t: str = "设", **kw: object) -> cm.CollabWork:
     )  # type: ignore[arg-type]
 
 
-def _seed(db: Session) -> _SeedT:
+def _seed(db: Session, *, with_dept: bool = False) -> _SeedT:
     oid, uid = _org_user(db)
+    d = Department(org_id=oid, name="临") if with_dept else None
+    if d:
+        db.add(d)
+        db.flush()
     e1, e2 = (
         Employee(org_id=oid, display_name="张"),
         Employee(org_id=oid, display_name="李"),
     )
-    goal = cm.CollabGoal(
-        org_id=oid, title="标", target_start=D1, target_end=D2, owner_user_id=uid
+    g = cm.CollabGoal(
+        org_id=oid,
+        title="标",
+        target_start=D1,
+        target_end=D2,
+        owner_user_id=uid,
+        context_department_id=d.id if d else None,
     )
-    db.add_all([Department(org_id=oid, name="研"), e1, e2, goal])
+    db.add_all([e1, e2, g])
     db.flush()
-    w1, w2 = _work(oid, goal.id, "设"), _work(oid, goal.id, "联")
-    patch = cm.CollabPatch(
-        org_id=oid, goal_id=goal.id, kind=cm.PatchKind.PROPOSE, proposed_by_user_id=uid
+    w1, w2 = _work(oid, g.id, "设"), _work(oid, g.id, "联")
+    p = cm.CollabPatch(
+        org_id=oid, goal_id=g.id, kind=cm.PatchKind.PROPOSE, proposed_by_user_id=uid
     )
-    db.add_all([w1, w2, patch])
+    db.add_all([w1, w2, p])
     db.flush()
-    return oid, uid, e1.id, e2.id, goal.id, w1.id, w2.id, patch.id
+    return oid, uid, e1.id, e2.id, g.id, w1.id, w2.id, p.id, (d.id if d else None)
 
 
-def _rel(s: _SeedT, kind: str | cm.RelationKind, **kw: object) -> cm.CollabRelation:
-    mapped = {_RK.get(k, k): v for k, v in kw.items()}
-    return cm.CollabRelation(org_id=s[0], goal_id=s[4], relation_kind=kind, **mapped)  # type: ignore[arg-type]
+def _rel(s: _SeedT, k: str | cm.RelationKind, **kw: object) -> cm.CollabRelation:
+    m = {_RK.get(x, x): v for x, v in kw.items()}
+    return cm.CollabRelation(org_id=s[0], goal_id=s[4], relation_kind=k, **m)  # type: ignore[arg-type]
 
 
 def _cmt(s: _SeedT, **kw: object) -> cm.CollabCommitment:
+    eid = kw.pop("eid", s[2])
     return cm.CollabCommitment(
         org_id=s[0],
         goal_id=s[4],
         work_id=s[5],
-        employee_id=kw.pop("eid", s[2]),
+        employee_id=eid,
         allocation_percent=50,
         start_date=D1,
         end_date=D2,
@@ -113,43 +130,38 @@ def _reject(db: Session, *rows: SQLModel) -> None:
             db.flush()
 
 
-def _cols(eng: sa.Engine, tbl: str) -> set[str]:
-    return {c["name"] for c in sa.inspect(eng).get_columns(tbl)}
-
-
 @pytest.mark.parametrize("with_legacy", [False, True])
 def test_m1_m2_roundtrip_defaults_and_single_head(
     migration_engine: sa.Engine, with_legacy: bool
 ) -> None:
     migrate(migration_engine, "downgrade", PREV)
-    oid: UUID | None = None
+    cs_id: UUID | None = None
     if with_legacy:
         with Session(migration_engine) as db:
             oid, uid = _org_user(db)
-            cs = CapacitySetting(org_id=oid, enabled=True, updated_by_user_id=uid)
-            insert_historical_rows(db, cs)
+            r = CapacitySetting(org_id=oid, enabled=True, updated_by_user_id=uid)
+            insert_historical_rows(db, r)
             db.commit()
-    mode_cols = {"visibility_mode", "approval_mode"}
+            cs_id = r.id
+    mc = {"visibility_mode", "approval_mode"}
     for i in range(2):
         migrate(migration_engine, "upgrade", "head")
-        assert set(TABLES) <= set(sa.inspect(migration_engine).get_table_names())
-        assert mode_cols <= _cols(migration_engine, "capacity_setting")
-        if with_legacy and i == 0:
+        insp = sa.inspect(migration_engine)
+        assert set(TABLES) <= set(insp.get_table_names())
+        assert mc <= {c["name"] for c in insp.get_columns("capacity_setting")}
+        if cs_id and i == 0:
             with Session(migration_engine) as db:
-                r = db.exec(
-                    select(CapacitySetting).where(CapacitySetting.org_id == oid)
-                ).one()
-                assert (r.visibility_mode, r.approval_mode) == (
-                    VM.DEPARTMENT_SCOPED,
-                    AM.MANAGER_ROUTED,
-                )
-                for col in mode_cols:
-                    q = f"UPDATE capacity_setting SET {col} = 'x' WHERE org_id = :o"
+                r = db.get_one(CapacitySetting, cs_id)
+                assert r.visibility_mode == VM.DEPARTMENT_SCOPED
+                assert r.approval_mode == AM.MANAGER_ROUTED
+                for c in mc:
+                    q = sa.text(f"UPDATE capacity_setting SET {c} = 'x' WHERE id = :id")
                     with pytest.raises(IntegrityError), db.begin_nested():
-                        db.execute(sa.text(q), {"o": oid})
+                        db.execute(q, {"id": cs_id})
         migrate(migration_engine, "downgrade", PREV)
-        assert not (set(TABLES) & set(sa.inspect(migration_engine).get_table_names()))
-        assert not (mode_cols & _cols(migration_engine, "capacity_setting"))
+        insp = sa.inspect(migration_engine)
+        assert not (set(TABLES) & set(insp.get_table_names()))
+        assert not (mc & {c["name"] for c in insp.get_columns("capacity_setting")})
     migrate(migration_engine, "upgrade", "head")
 
 
@@ -159,14 +171,14 @@ def test_m1_m2_roundtrip_defaults_and_single_head(
 def test_m3_downgrade_protects_collab_data_and_non_default_settings(
     migration_engine: sa.Engine, blocker: str
 ) -> None:
-    is_set = blocker in {"visibility_open", "approval_direct_consent"}
     vis = VM.OPEN if "open" in blocker else VM.DEPARTMENT_SCOPED
     app = AM.DIRECT_CONSENT if "direct" in blocker else AM.MANAGER_ROUTED
+    cs_id: UUID | None = None
     with Session(migration_engine) as db:
-        if is_set:
+        if blocker in {"visibility_open", "approval_direct_consent"}:
             oid, uid = _org_user(db)
             db.add(
-                CapacitySetting(
+                cs := CapacitySetting(
                     org_id=oid,
                     enabled=True,
                     updated_by_user_id=uid,
@@ -174,11 +186,14 @@ def test_m3_downgrade_protects_collab_data_and_non_default_settings(
                     approval_mode=app,
                 )
             )
+            db.flush()
+            cs_id = cs.id
         else:
             s = _seed(db)
-            wd, fts = cm.RelationKind.WORK_DEPENDENCY, cm.DependencyKind.FINISH_TO_START
             if blocker == "collab_relation":
-                db.add(_rel(s, wd, sw=s[5], tw=s[6], dk=fts))
+                db.add(
+                    _rel(s, "work_dependency", sw=s[5], tw=s[6], dk="finish_to_start")
+                )
             elif blocker == "collab_commitment":
                 db.add(_cmt(s, status=cm.CommitmentStatus.ACTIVE, source_patch_id=s[7]))
             elif blocker == "collab_patch_approval":
@@ -187,10 +202,8 @@ def test_m3_downgrade_protects_collab_data_and_non_default_settings(
     with pytest.raises(RuntimeError, match="无法降级"):
         migrate(migration_engine, "downgrade", PREV)
     with Session(migration_engine) as db:
-        if is_set:
-            sv = db.exec(
-                select(CapacitySetting).where(CapacitySetting.org_id == oid)
-            ).one()
+        if cs_id:
+            sv = db.get_one(CapacitySetting, cs_id)
             assert (sv.visibility_mode, sv.approval_mode) == (vis, app)
         else:
             cls = getattr(cm, "".join(w.title() for w in blocker.split("_")))
@@ -199,7 +212,7 @@ def test_m3_downgrade_protects_collab_data_and_non_default_settings(
 
 def test_m4_m5_m6_fk_checks_uniqueness_and_de_dept(migration_engine: sa.Engine) -> None:
     with Session(migration_engine) as db:
-        a, b = _seed(db), _seed(db)
+        a, b = _seed(db), _seed(db, with_dept=True)
         task_a = Task(org_id=a[0], source="jira", external_key="KEY-1", title="T")
         db.add(task_a)
         db.commit()
@@ -216,6 +229,8 @@ def test_m4_m5_m6_fk_checks_uniqueness_and_de_dept(migration_engine: sa.Engine) 
             _appr(b, go, pid=a[7]),
             _rel(b, wd, sw=w1, tw=b[5], dk=fts),
             _rel(a, "resource_conflict", sw=w1, tw=w2, dk=fts),
+            _rel(a, wd, sw=w1, tw=w2),
+            _rel(a, pc, wk=w1, se=e1, te=e2),
             _rel(a, wd, sw=w1, tw=w1, dk=fts),
             _rel(a, wd, sw=w1, tw=w2, dk=fts, se=e1),
             _rel(a, pc, wk=w1, se=e1, te=e1, ck=cc),
@@ -232,11 +247,18 @@ def test_m4_m5_m6_fk_checks_uniqueness_and_de_dept(migration_engine: sa.Engine) 
         )
         db.commit()
         _reject(db, _appr(a, go), _appr(a, sc, e1))
+        assert b[8] is not None
+        p = Principal(ActorKind.USER, b[0], b[1], None, True, frozenset())
+        delete_department(db, p, DepartmentArgs(department_id=b[8]))
+        db.expire_all()
+        kept = db.get_one(cm.CollabGoal, b[4])
+        assert (kept.org_id, kept.context_department_id) == (b[0], None)
+        assert db.get(Department, b[8]) is None
+        insp = sa.inspect(migration_engine)
         for t in TABLES:
             tm = SQLModel.metadata.tables[t]
-            assert "target_department_id" not in (
-                _cols(migration_engine, t) | set(tm.c.keys())
-            )
+            cols = {c["name"] for c in insp.get_columns(t)} | set(tm.c)
+            assert "target_department_id" not in cols
             assert all(
                 fk.parent.nullable
                 for fk in tm.foreign_keys
@@ -244,7 +266,7 @@ def test_m4_m5_m6_fk_checks_uniqueness_and_de_dept(migration_engine: sa.Engine) 
             )
 
 
-def _fk_violations(md: sa.MetaData) -> list[str]:
+def _fk_v(md: sa.MetaData) -> list[str]:
     return [
         t.name
         for t in md.tables.values()
@@ -259,19 +281,20 @@ def test_m7_collab_architecture_single_head_and_l0_isolation() -> None:
     bdir = Path(__file__).resolve().parents[3]
     cfg = Config(str(bdir / "alembic.ini"))
     cfg.set_main_option("script_location", str(bdir / "app/alembic"))
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["e60a1b2c3d4f"]
-    tree = ast.parse((bdir / "app/domains/collab/models.py").read_text())
-    for n in ast.walk(tree):
+    sd = ScriptDirectory.from_config(cfg)
+    heads = sd.get_heads()
+    revs = {r.revision for r in sd.walk_revisions("base", heads[0])}
+    rev = sd.get_revision(CURR)
+    assert len(heads) == 1
+    assert {CURR, PREV} <= revs
+    assert rev is not None and rev.down_revision == PREV
+    for n in ast.walk(ast.parse((bdir / "app/domains/collab/models.py").read_text())):
         if isinstance(n, ast.Import):
             assert not any(a.name.startswith("app.domains.capacity") for a in n.names)
         elif isinstance(n, ast.ImportFrom) and n.module:
             assert not n.module.startswith("app.domains.capacity")
-    assert _fk_violations(SQLModel.metadata) == []
-    probe = sa.MetaData()
-    sa.Table("collab_goal", probe, sa.Column("id", sa.Integer, primary_key=True))
-    sa.Table(
-        "profile_probe",
-        probe,
-        sa.Column("goal_id", sa.Integer, sa.ForeignKey("collab_goal.id")),
-    )
-    assert _fk_violations(probe) == ["profile_probe"]
+    assert _fk_v(SQLModel.metadata) == []
+    p, tbl, col = sa.MetaData(), sa.Table, sa.Column
+    tbl("collab_goal", p, col("id", sa.Integer, primary_key=True))
+    tbl("profile_probe", p, col("goal_id", sa.Integer, sa.ForeignKey("collab_goal.id")))
+    assert _fk_v(p) == ["profile_probe"]

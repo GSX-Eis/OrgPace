@@ -2,30 +2,22 @@ from datetime import date, datetime
 from enum import StrEnum
 from uuid import UUID
 
+import sqlalchemy as sa
 from pydantic import JsonValue
-from sqlalchemy import (
-    CheckConstraint,
-    Column,
-    DateTime,
-    ForeignKeyConstraint,
-    Index,
-    UniqueConstraint,
-    text,
-)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field
 
 from app.domains.base import TenantRecord, enum_type, tenant_fk
 
 
-def member_fk(column: str) -> ForeignKeyConstraint:
-    return ForeignKeyConstraint(
+def member_fk(column: str) -> sa.ForeignKeyConstraint:
+    return sa.ForeignKeyConstraint(
         ["org_id", column], ["org_membership.org_id", "org_membership.user_id"]
     )
 
 
-def _jlist() -> Column[list[dict[str, JsonValue]]]:
-    return Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+def _jlist() -> sa.Column[list[dict[str, JsonValue]]]:
+    return sa.Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
 
 
 class GoalStatus(StrEnum):
@@ -86,22 +78,24 @@ class ApprovalDecision(StrEnum):
     APPROVED, REJECTED = "approved", "rejected"
 
 
-_tfk, _mfk, _ix, _uq = tenant_fk, member_fk, Index, UniqueConstraint
+_tfk, _mfk, _ix, _uq = tenant_fk, member_fk, sa.Index, sa.UniqueConstraint
 
 
-def _ck(expr: str, name: str) -> CheckConstraint:
-    return CheckConstraint(expr, name=name)
+def _ck(expr: str, name: str) -> sa.CheckConstraint:
+    return sa.CheckConstraint(expr, name=name)
 
 
 _REL_CK = (
     "(relation_kind = 'work_dependency' AND source_work_id IS NOT NULL "
     "AND target_work_id IS NOT NULL AND source_work_id <> target_work_id "
+    "AND dependency_kind IS NOT NULL "
     "AND dependency_kind IN ('finish_to_start', 'start_to_start') "
     "AND work_id IS NULL AND source_employee_id IS NULL "
     "AND target_employee_id IS NULL AND collaboration_kind IS NULL) OR "
     "(relation_kind = 'person_collaboration' AND work_id IS NOT NULL "
     "AND source_employee_id IS NOT NULL AND target_employee_id IS NOT NULL "
     "AND source_employee_id <> target_employee_id "
+    "AND collaboration_kind IS NOT NULL "
     "AND collaboration_kind IN ('co_create', 'mentor_review', 'handoff', 'parallel') "
     "AND source_work_id IS NULL AND target_work_id IS NULL AND dependency_kind IS NULL)"
 )
@@ -124,7 +118,7 @@ def _ef[E: StrEnum](enum_cls: type[E], default: object = _UNSET) -> E:
 
 
 def _dtf() -> datetime | None:
-    return Field(default=None, sa_type=DateTime(timezone=True))  # type: ignore[no-any-return]
+    return Field(default=None, sa_type=sa.DateTime(timezone=True))  # type: ignore[no-any-return]
 
 
 class CollabGoal(TenantRecord, table=True):
@@ -132,7 +126,12 @@ class CollabGoal(TenantRecord, table=True):
     __table_args__ = (
         _uq("org_id", "id"),
         _mfk("owner_user_id"),
-        _tfk("context_department_id", "department"),
+        sa.ForeignKeyConstraint(
+            ["org_id", "context_department_id"],
+            ["department.org_id", "department.id"],
+            name="fk_collab_goal_context_department",
+            ondelete="SET NULL (context_department_id)",
+        ),
         _ck("target_end >= target_start", "ck_collab_goal_dates"),
         _ck("revision >= 1", "ck_collab_goal_revision"),
         _ix("ix_collab_goal_org_status", "org_id", "status"),
