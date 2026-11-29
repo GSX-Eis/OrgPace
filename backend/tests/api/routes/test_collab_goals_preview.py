@@ -43,9 +43,9 @@ class _Exp:
     owners: set[str]
     vis: set[str]
     red_w: set[UUID]
-    hid_k: tuple[str, ...]
-    hid_tok: tuple[str, ...]
-    has_red: bool
+    hid_k: tuple[str, ...] = ()
+    hid_tok: tuple[str, ...] = ()
+    has_red: bool = False
 
 
 class _Env:
@@ -117,8 +117,8 @@ def env() -> Generator[_Env]:
         db.add(CS(org_id=e.oid, enabled=True, updated_by_user_id=u0))
         db.add(CS(org_id=e.foid, enabled=True, updated_by_user_id=uf))
 
-        def m(cls: type[Any], cols: tuple[str, ...], *vals: Any) -> None:
-            db.add(cls(org_id=e.oid, **dict(zip(cols, vals, strict=True))))
+        def m(cls: type[Any], cols: str, *vals: Any) -> None:
+            db.add(cls(org_id=e.oid, **dict(zip(cols.split(), vals, strict=True))))
 
         CG, CW, CR, CC = (
             cm.CollabGoal,
@@ -126,7 +126,7 @@ def env() -> Generator[_Env]:
             cm.CollabRelation,
             cm.CollabCommitment,
         )
-        g_c = ("id", "title", "target_start", "target_end", "status", "owner_user_id")
+        g_c = "id title target_start target_end status owner_user_id"
         for gid, ttl, rk in (
             (e.gid, "跨部门联调", "owner"),
             (e.gsub, "子部门目标", "emp_asub"),
@@ -134,14 +134,7 @@ def env() -> Generator[_Env]:
         ):
             m(CG, g_c, gid, ttl, W1, W2_E, cm.GoalStatus.ACTIVE, e.refs[rk].uid)
         db.flush()
-        w_c = (
-            "id",
-            "goal_id",
-            "title",
-            "window_start",
-            "window_end",
-            "allocation_percent",
-        )
+        w_c = "id goal_id title window_start window_end allocation_percent"
         for wid, ttl, s, ed, pct in (
             (e.w1, "底座", W1, W1_E, 30),
             (e.w2, "联调", W2, W2_E, 40),
@@ -150,27 +143,14 @@ def env() -> Generator[_Env]:
         db.flush()
         m(
             CR,
-            (
-                "goal_id",
-                "relation_kind",
-                "source_work_id",
-                "target_work_id",
-                "dependency_kind",
-            ),
+            "goal_id relation_kind source_work_id target_work_id dependency_kind",
             e.gid,
             cm.RelationKind.WORK_DEPENDENCY,
             e.w1,
             e.w2,
             cm.DependencyKind.FINISH_TO_START,
         )
-        r_c = (
-            "goal_id",
-            "relation_kind",
-            "work_id",
-            "source_employee_id",
-            "target_employee_id",
-            "collaboration_kind",
-        )
+        r_c = "goal_id relation_kind work_id source_employee_id target_employee_id collaboration_kind"
         for wid, sk, tk, ck in (
             (e.w1, "emp_a", "emp_asub", cm.CollaborationKind.CO_CREATE),
             (e.w1, "emp_a", "emp_b1", cm.CollaborationKind.HANDOFF),
@@ -188,17 +168,7 @@ def env() -> Generator[_Env]:
                 ck,
             )
         CS_ST, CT = cm.CommitmentStatus, cm.CommitmentTrackingState
-        c_c = (
-            "goal_id",
-            "work_id",
-            "employee_id",
-            "role_in_work",
-            "allocation_percent",
-            "start_date",
-            "end_date",
-            "status",
-            "tracking_state",
-        )
+        c_c = "goal_id work_id employee_id role_in_work allocation_percent start_date end_date status tracking_state"
         for wid, rk, pct, s, ed, rw, st, ts in (
             (e.w1, "emp_a", 30, W1, W1_E, "execution", CS_ST.ACTIVE, CT.NO_TASKS),
             (e.w1, "emp_asub", 25, W1, W1_E, "lead", CS_ST.ACTIVE, CT.ON_TRACK),
@@ -281,11 +251,11 @@ def test_c2_create_goal_without_department(
                 client, env, "emp_a", "/goals", {**body, "context_department_id": did}
             )
             assert res.status_code == 201
-            created = res.json()
-            gid = UUID(created["id"])
+            c = res.json()
+            gid = UUID(c["id"])
             created_ids.append(gid)
-            assert created["context_department_id"] == did and created["is_owner"]
-            assert created["revision"] == 1 and created["status"] == "draft"
+            assert c["context_department_id"] == did and c["is_owner"]
+            assert c["revision"] == 1 and c["status"] == "draft"
             q = select(AuditEvent).where(
                 AuditEvent.org_id == env.oid,
                 AuditEvent.action == "collab.goal_created",
@@ -297,16 +267,16 @@ def test_c2_create_goal_without_department(
             x["id"] for x in listed.json()
         }
     finally:
-        for gid in created_ids:
+        if created_ids:
+            ae, cg = AuditEvent.__table__, cm.CollabGoal.__table__  # type: ignore[attr-defined]
             db.exec(
-                AuditEvent.__table__.delete().where(
-                    AuditEvent.org_id == env.oid, AuditEvent.target_id == str(gid)
+                ae.delete().where(
+                    AuditEvent.org_id == env.oid,
+                    col(AuditEvent.target_id).in_([str(x) for x in created_ids]),
                 )
-            )  # type: ignore[attr-defined]
-            db.exec(
-                cm.CollabGoal.__table__.delete().where(col(cm.CollabGoal.id) == gid)
-            )  # type: ignore[attr-defined]
-        db.commit()
+            )
+            db.exec(cg.delete().where(col(cm.CollabGoal.id).in_(created_ids)))
+            db.commit()
     for bad, code in (
         ({**body, "target_start": W2.isoformat(), "target_end": W1.isoformat()}, 422),
         ({**body, "title": "   "}, 422),
@@ -322,6 +292,7 @@ def test_c3_department_scoped_matrix_and_open_mode(
         {"owner", "emp_asub", "emp_b1"},
         {"emp_a", "emp_asub", "emp_b1", "emp_b2"},
     )
+    open_exp = _Exp(all_ow, all_v, set())
     hid_all = ("overdue", "tasks_done", "reviewer", "cancelled")
     cases = (
         (
@@ -357,7 +328,7 @@ def test_c3_department_scoped_matrix_and_open_mode(
                 True,
             ),
         ),
-        ("admin", _Exp(all_ow, all_v, set(), (), (), False)),
+        ("admin", open_exp),
     )
     for role, exp in cases:
         rl, rd = (
@@ -393,13 +364,7 @@ def test_c3_department_scoped_matrix_and_open_mode(
         for x in queries.list_goals(gp_p, db, is_authorized_global_planner=True)
     ]
     gp_d = queries.get_goal_detail(gp_p, db, env.gid, is_authorized_global_planner=True)
-    _chk(
-        env,
-        gp_l,
-        gp_d.model_dump(mode="json"),
-        gp_d.model_dump_json(),
-        _Exp(all_ow, all_v, set(), (), (), False),
-    )
+    _chk(env, gp_l, gp_d.model_dump(mode="json"), gp_d.model_dump_json(), open_exp)
 
     _set_mode(db, env.oid, enabled=True, vis="open")
     try:
@@ -409,13 +374,7 @@ def test_c3_department_scoped_matrix_and_open_mode(
                 _get(client, env, role, f"/goals/{env.gid}"),
             )
             assert rl.status_code == 200 and rd.status_code == 200
-            _chk(
-                env,
-                rl.json(),
-                rd.json(),
-                rd.text,
-                _Exp(all_ow, all_v, set(), (), (), False),
-            )
+            _chk(env, rl.json(), rd.json(), rd.text, open_exp)
         b1_c = next(
             c
             for c in _get(client, env, "emp_a", f"/goals/{env.gid}").json()[
