@@ -468,9 +468,14 @@ def test_slack_notifications_deliver_and_skip_admin_todos(
     from app.core.secrets import encrypt_secret
     from app.domains.im.adapters.slack import Slack
     from app.domains.im.models import ImSetting
+    from app.domains.org.models import RoleGrant
 
     p = principal(db, demo[1]["E02"].org_id, demo[1]["E02"].id)
     oid, eid, uid = p.org_id, p.employee_id, p.user_id
+    mem = db.exec(select(OrgMembership).where(OrgMembership.employee_id == eid)).one()
+    db.add(RoleGrant(org_id=oid, membership_id=mem.id, role="org_admin"))
+    db.commit()
+    assert principal(db, oid, eid).is_org_admin
     creds = {"app_token": "xapp-1-synthetic-app", "bot_token": "xoxb-synthetic-bot"}
     enc = encrypt_secret(json.dumps(creds))
     s = ImSetting(org_id=oid, platform="slack", enabled=True, bot_identity="T:B")
@@ -495,6 +500,15 @@ def test_slack_notifications_deliver_and_skip_admin_todos(
     db.commit()
     rows = db.exec(select(ImNotification).where(ImNotification.org_id == oid)).all()
     assert len(rows) == 1 and rows[0].platform == "slack"
+    pre = ImNotification(
+        org_id=oid, inbox_item_id=t_it.id, employee_id=eid, platform="slack"
+    )
+    db.add(pre)
+    db.commit()
+    with notifications.claim(engine, oid, pre.id) as claimed:
+        assert claimed is None
+    db.refresh(pre)
+    assert pre.status == "failed" and pre.last_error_code == "binding_inactive"
 
     async def run() -> None:
         ad = Slack(oid, creds)

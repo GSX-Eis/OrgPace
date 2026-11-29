@@ -90,6 +90,9 @@ class Slack:
         self.socket: ClientConnection | None = None
         self.reader: asyncio.Task[None] | None = None
         self.events: asyncio.Queue[Event | ImError] = asyncio.Queue(maxsize=128)
+        self._space = asyncio.Event()
+        self._put_timeout = 1.0
+        self._err: ImError | None = None
         self._closed = False
 
     async def close(self) -> None:
@@ -161,9 +164,11 @@ class Slack:
                 raise
             if isinstance(err, TimeoutError):
                 raise ImError("timeout", retryable=True) from None
-            ws_err = isinstance(err, WebSocketException | OSError)
-            code = "network" if ws_err else "invalid_response"
-            raise ImError(code, retryable=True) from None
+            if isinstance(err, WebSocketException | OSError):
+                raise ImError("network", retryable=True) from None
+            if isinstance(err, ValueError | TypeError):
+                raise ImError("invalid_response", retryable=True) from None
+            raise
 
     async def test_connection(self) -> str:
         auth = await self._api("auth.test")
@@ -196,9 +201,9 @@ class Slack:
             return _str((pl.get("team") or {}).get("id")) == self.team_id
         if pl.get("team_id") != self.team_id:
             return False
-        auths = pl.get("authorizations")
-        if isinstance(auths, list) and auths:
-            return any(
+        if "authorizations" in pl:
+            auths = pl["authorizations"]
+            return isinstance(auths, list) and any(
                 isinstance(a, dict) and a.get("team_id") == self.team_id for a in auths
             )
         return True
@@ -257,6 +262,13 @@ class Slack:
             message_id=ts,
         )
 
+    async def _wait_space(self) -> None:
+        while self.events.full():
+            self._space.clear()
+            if not self.events.full():
+                return
+            await asyncio.wait_for(self._space.wait(), self._put_timeout)
+
     async def _read(self) -> None:
         assert self.socket is not None
         try:
@@ -267,22 +279,31 @@ class Slack:
                     continue
                 if not isinstance(frame, dict):
                     continue
-                if env_id := _str(frame.get("envelope_id")):
+                env_id = _str(frame.get("envelope_id"))
+                ev = None
+                try:
+                    ev = self._parse(frame, env_id)
+                except ValueError, KeyError, TypeError, AttributeError:
+                    pass
+                if ev is not None and self.events.full():
+                    try:
+                        await self._wait_space()
+                    except TimeoutError:
+                        raise asyncio.QueueFull
+                if env_id:
                     await self.socket.send(json.dumps({"envelope_id": env_id}))
                 if frame.get("type") == "disconnect":
                     break
-                try:
-                    if ev := self._parse(frame, env_id):
-                        self.events.put_nowait(ev)
-                except ValueError, KeyError, TypeError, AttributeError:
-                    continue
+                if ev is not None:
+                    self.events.put_nowait(ev)
         except WebSocketException, OSError, asyncio.QueueFull:
             pass
         finally:
             if not self._closed:
-                if self.events.full():
-                    self.events.get_nowait()
-                self.events.put_nowait(ImError("network", retryable=True))
+                err = ImError("network", retryable=True)
+                self._err = err
+                if not self.events.full():
+                    self.events.put_nowait(err)
 
     async def poll(self) -> AsyncIterator[Event]:
         if self.socket is None:
@@ -295,10 +316,13 @@ class Slack:
             self.socket, self.reader = ws, asyncio.create_task(self._read())
         deadline = asyncio.get_running_loop().time() + 20
         while (rem := deadline - asyncio.get_running_loop().time()) > 0:
+            if self.events.empty() and self._err is not None:
+                raise self._err
             try:
                 item = await asyncio.wait_for(self.events.get(), rem)
             except TimeoutError:
                 return
+            self._space.set()
             if isinstance(item, ImError):
                 raise item
             if item.callback_id is not None:

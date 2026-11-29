@@ -1,6 +1,8 @@
 import asyncio
 import json
 import logging
+from contextlib import suppress
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -180,19 +182,26 @@ def test_dm_channel_isolation_callbacks_and_disconnect(
         try:
             assert await ad.test_connection() == ID
 
-            async def pump(frame: dict, *, first: bool = False) -> None:
-                if not first:
-                    s["ack_event"].clear()
+            async def pump(frame: dict, *, expect_private: bool | None = None) -> None:
                 s["push"](frame)
-                if not first and frame.get("envelope_id"):
-                    await asyncio.to_thread(s["ack_event"].wait, 2)
+                eid = frame.get("envelope_id")
                 async for ev in ad.poll():
                     assert ev.org_id == p.org_id
+                    for _ in range(200):
+                        if not eid or any(
+                            a.get("envelope_id") == eid for a in s["acks"]
+                        ):
+                            break
+                        await asyncio.sleep(0.005)
+                    assert not eid or any(
+                        a.get("envelope_id") == eid for a in s["acks"]
+                    )
+                    if expect_private is not None:
+                        assert ev.private is expect_private
                     await g.handle(ev, ID, enc, ad)
 
-            await pump(_ev("e-ch", "EvCh", "群", ch="C999", ct="channel"), first=True)
+            await pump(_ev("e-ch", "EvCh", "群", ch="C999", ct="channel"))
             assert req[-1][1]["text"] == "请私聊我"
-            assert any(a.get("envelope_id") == "e-ch" for a in s["acks"])
             for f in (
                 _ev("e-bot", "EvBot", bot_id="B9"),
                 _ev("e-edit", "EvEdit", subtype="message_changed"),
@@ -228,11 +237,13 @@ def test_dm_channel_isolation_callbacks_and_disconnect(
                 ("D100", True, "e-ok", "2.2", "pending_review"),
             ):
                 s["channels"][ch] = ok_im
-                await pump(_act(eid, ch, row.message_id, row.token, ats))
+                act_f = _act(eid, ch, row.message_id, row.token, ats)
+                await pump(act_f, expect_private=ok_im)
+                ci = [b.get("channel") for m, b in req if m == "conversations.info"]
+                assert ch in ci
                 r_obj = db.get(ProfileChangeRequest, req_id, populate_existing=True)
                 assert r_obj and r_obj.status == st_s
             upd = [b for m, b in req if m == "chat.update"]
-            assert any(a.get("envelope_id") == "e-ok" for a in s["acks"])
             assert upd[-1]["ts"] == row.message_id
             assert r_obj.client_name == "内置助手（Slack）"
 
@@ -258,3 +269,100 @@ def test_dm_channel_isolation_callbacks_and_disconnect(
             assert ad.reader is None and ad.socket is None
 
     asyncio.run(run())
+
+
+def test_handshake_cancel_and_backpressure(
+    slack_server: dict, monkeypatch: Any
+) -> None:
+    s = slack_server
+
+    async def run() -> None:
+        ad = slack.Slack(uuid4(), CREDS)
+        ad.events, ad._put_timeout = asyncio.Queue(maxsize=2), 0.02
+        assert await ad.test_connection() == ID
+        ws, _ = await ad._open_ws()
+        ad.socket, ad.reader = ws, asyncio.create_task(ad._read())
+        s["push"](_ev("e0", "Ev0", bot_id="B9"))
+        for i in (1, 2, 3):
+            s["push"](_ev(f"e{i}", f"Ev{i}", f"m{i}"))
+        await asyncio.wait_for(ad.reader, 1)
+        assert [a["envelope_id"] for a in s["acks"]] == ["e0", "e1", "e2"]
+        got = [e.event_id for _ in (1, 2) async for e in ad.poll()]
+        assert got == ["Ev1", "Ev2"]
+        with pytest.raises(ImError, match="network"):
+            async for _ in ad.poll():
+                pass
+        await ad.close()
+        sockets, entered = [], asyncio.Event()
+
+        async def recv() -> str:
+            entered.set()
+            return await asyncio.get_running_loop().create_future()
+
+        async def fake_connect(_u: str, **_k: object) -> Any:
+            async def close() -> None:
+                sockets[-1].closed = True
+
+            sockets.append(SimpleNamespace(closed=False, recv=recv, close=close))
+            return sockets[-1]
+
+        ad2 = slack.Slack(uuid4(), CREDS)
+        ad2.app_id = "A_SYNTH"
+        url_ok = {"ok": True, "url": s["wss_url"]}
+        monkeypatch.setattr(ad2, "_api", lambda *_a, **_k: asyncio.sleep(0, url_ok))
+        monkeypatch.setattr(slack, "connect", fake_connect)
+        task = asyncio.create_task(ad2._open_ws())
+        await entered.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert task.cancelled() and sockets[-1].closed
+        for call in (ad2._open_ws(), ad2.poll().__anext__()):
+            with pytest.raises(TimeoutError):
+                async with asyncio.timeout(0.05):
+                    await call
+            assert sockets[-1].closed
+        await ad2.close()
+
+    asyncio.run(run())
+
+
+def test_gateway_backoff_resets_only_after_ready(
+    demo: tuple, db: Session, monkeypatch: Any
+) -> None:
+    from app.domains.im.adapters.base import Event
+
+    p = principal(db, demo[1]["E02"].org_id, demo[1]["E02"].id)
+    enc, delays = encrypt_secret(json.dumps(CREDS)), []
+
+    async def fake_sleep(sec: float) -> None:
+        delays.append(sec)
+        if len(delays) >= 4:
+            raise asyncio.CancelledError()
+
+    async def noop(*_a: Any) -> Any:
+        return ID
+
+    g = gateway.Gateway(engine)
+    monkeypatch.setattr(g, "connection_state", lambda *_a: True)
+    monkeypatch.setattr(g, "handle", noop)
+    monkeypatch.setattr(gateway.asyncio, "sleep", fake_sleep)
+    for target, expected in ((None, [1, 2, 4, 8]), (3, [1, 2, 1])):
+        calls = 0
+
+        async def fake_poll(t: int | None = target) -> Any:
+            nonlocal calls
+            calls += 1
+            if t and calls == t:
+                yield Event(p.org_id, "slack", "ev-rdy", "U1", "D1", True, "hi")
+            done = bool(t and calls > t)
+            raise ImError("credentials" if done else "network", retryable=not done)
+
+        delays.clear()
+        fake = SimpleNamespace(
+            app_id="A_SYNTH", test_connection=noop, poll=fake_poll, close=noop
+        )
+        monkeypatch.setitem(gateway.ADAPTERS, "slack", lambda *_a, f=fake: f)
+        with suppress(asyncio.CancelledError):
+            asyncio.run(g.connect(p.org_id, "slack", enc))
+        assert delays == expected

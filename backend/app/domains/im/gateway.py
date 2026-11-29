@@ -513,9 +513,10 @@ class Gateway:
                     ):
                         return
                     self.adapters[org_id, platform] = credentials, adapter
-                    delay = 1
 
                     def reset_restart_delay() -> None:
+                        nonlocal delay
+                        delay = 1
                         self.restart_delays.pop((org_id, platform), None)
 
                     await self.poll(
