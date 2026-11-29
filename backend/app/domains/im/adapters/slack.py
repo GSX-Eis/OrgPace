@@ -75,8 +75,32 @@ for _n in ("httpx", "httpcore.http11", "httpcore.http2", "httpcore.connection"):
 logging.getLogger("httpcore.proxy").addFilter(_PrivateRequest())
 
 
+_SLACK_ESCAPE_TRANS = str.maketrans({"&": "&amp;", "<": "&lt;", ">": "&gt;"})
+_SLACK_UNESCAPE_RE = re.compile(r"&(amp|lt|gt);")
+_SLACK_UNESCAPE_MAP = {"amp": "&", "lt": "<", "gt": ">"}
+
+
+def _escape_slack_text(text: str) -> str:
+    return text.translate(_SLACK_ESCAPE_TRANS)
+
+
+def _unescape_slack_text(text: str) -> str:
+    return _SLACK_UNESCAPE_RE.sub(lambda m: _SLACK_UNESCAPE_MAP[m.group(1)], text)
+
+
 def _pt(text: str) -> dict[str, str]:
     return {"type": "plain_text", "text": text}
+
+
+def _msg_payload(channel: str, text: str, **extra: Any) -> dict[str, Any]:
+    return {
+        "channel": channel,
+        "text": _escape_slack_text(text),
+        "mrkdwn": False,
+        "unfurl_links": False,
+        "unfurl_media": False,
+        **extra,
+    }
 
 
 def _blocks(
@@ -442,6 +466,8 @@ class Slack:
                 or (not has_file and not isinstance(txt, str))
             ):
                 return None
+            if isinstance(txt, str):
+                txt = _unescape_slack_text(txt)
             im = ev.get("channel_type") == "im"
             base = Event(self.org_id, "slack", eid, uid, ch, im, txt)
             if not has_file:
@@ -497,7 +523,6 @@ class Slack:
 
     async def _read(self) -> None:
         assert self.socket is not None
-        graceful = False
         try:
             async for raw in self.socket:
                 try:
@@ -516,12 +541,10 @@ class Slack:
                     try:
                         await self._wait_space()
                     except TimeoutError:
-                        graceful = True
-                        raise asyncio.QueueFull
+                        break
                 if env_id:
                     await self.socket.send(json.dumps({"envelope_id": env_id}))
                 if frame.get("type") == "disconnect":
-                    graceful = True
                     break
                 if ev is not None:
                     self.events.put_nowait(ev)
@@ -530,7 +553,8 @@ class Slack:
         finally:
             ws, self.socket = self.socket, None
             if not self._closed:
-                err = ImError("network", retryable=True, drain=graceful)
+                # Drain already-ACKed queued events before reconnecting on any non-close disconnect.
+                err = ImError("network", retryable=True, drain=True)
                 self._err = err
                 if not self.events.full():
                     self.events.put_nowait(err)
@@ -577,7 +601,7 @@ class Slack:
 
     async def send_text(self, external_chat_id: str, text: str) -> None:
         for i in range(0, len(text), 3000):
-            body = {"channel": external_chat_id, "text": text[i : i + 3000]}
+            body = _msg_payload(external_chat_id, text[i : i + 3000])
             await self._api("chat.postMessage", json=body)
 
     async def render(
@@ -590,9 +614,9 @@ class Slack:
     ) -> str:
         fb, ch = tr("内容较长，请在网页查看完整内容并操作。"), external_chat_id
         body, bs, ls = (fb, [], None) if len(text) > 3000 else (text, buttons, links)
-        pl = {"channel": ch, "text": body, "blocks": _blocks(body, bs, ls)}
+        pl = _msg_payload(ch, body, blocks=_blocks(body, bs, ls))
         if len(json.dumps(pl, ensure_ascii=False).encode()) > 10 * 1024:
-            pl = {"channel": ch, "text": fb, "blocks": _blocks(fb, [], None)}
+            pl = _msg_payload(ch, fb, blocks=_blocks(fb, [], None))
         ts = _str((await self._api("chat.postMessage", json=pl)).get("ts"))
         if not ts:
             raise ImError("invalid_response")
@@ -603,6 +627,7 @@ class Slack:
 
     async def clear_buttons(self, external_chat_id: str, message_id: str) -> None:
         n = tr("已处理，请查看后续消息。")
-        blks = _blocks(n, [], None)
-        pl = {"channel": external_chat_id, "ts": message_id, "text": n, "blocks": blks}
+        pl = _msg_payload(
+            external_chat_id, n, ts=message_id, blocks=_blocks(n, [], None)
+        )
         await self._api("chat.update", json=pl)

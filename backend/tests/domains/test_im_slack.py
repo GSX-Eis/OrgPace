@@ -14,6 +14,7 @@ import pytest
 import sentry_sdk
 from pydantic import SecretStr
 from sqlmodel import Session, col, delete, select
+from websockets.exceptions import WebSocketException
 
 from app.core.db import engine
 from app.core.observability import before_breadcrumb
@@ -1004,3 +1005,175 @@ def test_slack_cred_change_and_disable(demo: tuple, db: Session, mode: str) -> N
         select(ImNotification).where(ImNotification.org_id == p.org_id)
     ).one()
     assert note.status == "failed" and note.last_error_code == "cancelled"
+
+
+class _FakeDisconnectWS:
+    def __init__(self, frames: list[str], mode: str) -> None:
+        self._frames, self._mode = frames, mode
+        self.acks: list[str] = []
+        self.closed = False
+
+    async def recv(self) -> str:
+        return json.dumps({"type": "hello", "connection_info": {"app_id": "A_SYNTH"}})
+
+    async def send(self, raw: str) -> None:
+        self.acks.append(json.loads(raw)["envelope_id"])
+
+    async def close(self) -> None:
+        self.closed = True
+
+    def __aiter__(self) -> AsyncIterator[str]:
+        return self._iter()
+
+    async def _iter(self) -> AsyncIterator[str]:
+        for raw in self._frames:
+            yield raw
+        if self._mode == "ws_error":
+            raise WebSocketException("ws drop")
+
+
+@pytest.mark.parametrize("disconnect_mode", ["eof", "ws_error"])
+def test_gateway_poll_drains_on_ws_disconnect_and_keeps_cancel(
+    slack_server: dict, monkeypatch: Any, disconnect_mode: str
+) -> None:
+    req = slack_server["requests"]
+    frames = [
+        json.dumps(_ev("e1", "Ev1", "msg1")),
+        json.dumps(_ev("e2", "Ev2", "msg2")),
+    ]
+
+    async def run() -> None:
+        ws1 = _FakeDisconnectWS(frames, disconnect_mode)
+        monkeypatch.setattr(slack, "connect", lambda *_a, **_k: asyncio.sleep(0, ws1))
+        ad = slack.Slack(uuid4(), CREDS)
+        ad.app_id, ad.team_id = "A_SYNTH", "T_SYNTH"
+        g, started, completed = gateway.Gateway(engine), [], []
+
+        async def handle_http(ev: Event, *_a: object) -> None:
+            started.append(ev.event_id)
+            await asyncio.sleep(0.02)
+            await ad.send_text(ev.external_chat_id, f"reply:{ev.event_id}")
+            completed.append(ev.event_id)
+
+        monkeypatch.setattr(g, "handle", handle_http)
+        with pytest.raises(ImError) as err:
+            await g.poll(ad, ID, "enc")
+        assert ws1.acks == ["e1", "e2"]
+        assert (started, completed) == (["Ev1", "Ev2"], ["Ev1", "Ev2"])
+        assert [b["text"] for m, b in req if m == "chat.postMessage"] == [
+            "reply:Ev1",
+            "reply:Ev2",
+        ]
+        assert (err.value.code, err.value.retryable, err.value.drain) == (
+            "network",
+            True,
+            True,
+        )
+        assert ws1.closed and ad.socket is None
+        await ad.close()
+
+        ws2 = _FakeDisconnectWS(frames, disconnect_mode)
+        monkeypatch.setattr(slack, "connect", lambda *_a, **_k: asyncio.sleep(0, ws2))
+        ad2 = slack.Slack(uuid4(), CREDS)
+        ad2.app_id, ad2.team_id = "A_SYNTH", "T_SYNTH"
+        entered, child_cancelled = asyncio.Event(), False
+
+        async def handle_hang(*_a: object) -> None:
+            nonlocal child_cancelled
+            entered.set()
+            try:
+                await asyncio.get_running_loop().create_future()
+            except asyncio.CancelledError:
+                child_cancelled = True
+                raise
+
+        monkeypatch.setattr(g, "handle", handle_hang)
+        task = asyncio.create_task(g.poll(ad2, ID, "enc"))
+        await asyncio.wait_for(entered.wait(), 1)
+        await asyncio.sleep(0.02)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert child_cancelled and task.cancelled()
+        await ad2.close()
+        assert (
+            ad2.reader is None
+            and ad2.socket is None
+            and ws2.closed
+            and ad2.client.is_closed
+            and ad2.file_client.is_closed
+        )
+
+    asyncio.run(run())
+
+
+def test_slack_plain_text_roundtrip_and_escaping(slack_server: dict) -> None:
+    s, req = slack_server, slack_server["requests"]
+    msg = "R&D <https://x.example|看这里> *粗体*"
+    escaped = "R&amp;D &lt;https://x.example|看这里&gt; *粗体*"
+    plain_flags = {"mrkdwn": False, "unfurl_links": False, "unfurl_media": False}
+
+    async def run() -> None:
+        ad = slack.Slack(uuid4(), CREDS)
+        try:
+            assert await ad.test_connection() == ID
+            await ad.send_text("D123", msg)
+            assert req[-1][0] == "chat.postMessage"
+            assert req[-1][1] == {"channel": "D123", "text": escaped, **plain_flags}
+
+            await ad.send_text("D123", "a" * 2999 + "&" + "b" * 10)
+            assert req[-2][1]["text"].endswith("&amp;")
+            assert req[-1][1]["text"] == "b" * 10
+            assert all(req[i][1]["mrkdwn"] is False for i in (-2, -1))
+
+            await ad.render(
+                "D123",
+                msg,
+                [("确认 & 继续", "t1")],
+                links=[("网", "https://ex.invalid")],
+            )
+            pl = req[-1][1]
+            assert req[-1][0] == "chat.postMessage"
+            assert pl["text"] == escaped
+            assert all(pl[k] is False for k in plain_flags)
+            assert pl["blocks"][0]["text"] == {"type": "plain_text", "text": msg}
+
+            await ad.render(
+                "D123",
+                "x" * 2900,
+                [("c", "t")],
+                links=[("w", "https://ex.invalid/" + "a" * 8000)],
+            )
+            assert req[-1][1]["text"] == LONG_ERR
+            assert all(req[-1][1][k] is False for k in plain_flags)
+
+            await ad.clear_buttons("D123", "1700000000.000001")
+            upd = req[-1][1]
+            assert req[-1][0] == "chat.update"
+            assert upd["text"] == "已处理，请查看后续消息。"
+            assert all(upd[k] is False for k in plain_flags)
+
+            s["push"](
+                _ev("e-in", "EvIn", "R&amp;D &lt;tag&gt; &amp;lt;literal&amp;gt;")
+            )
+            ev = await asyncio.wait_for(ad.poll().__anext__(), 1)
+            assert ev.text == "R&D <tag> &lt;literal&gt;"
+
+            pending = ad._parse(
+                _ev(
+                    "e-fc",
+                    "EvFc",
+                    "R&amp;D &lt;tag&gt;",
+                    subtype="file_share",
+                    files=[{"url_private_download": "https://files.slack.com/a.txt"}],
+                ),
+                "e-fc",
+            )
+            assert isinstance(pending, slack._PendingFile)
+            assert pending.event.text == "R&D <tag>"
+        finally:
+            await ad.close()
+
+    asyncio.run(run())
+    for sample in (msg, "R&D <tag> &lt;literal&gt;", "&amp;&lt;&gt;", "plain"):
+        assert slack._unescape_slack_text(slack._escape_slack_text(sample)) == sample
