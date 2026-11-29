@@ -809,8 +809,14 @@ def test_capacity_routes_split_and_private_playwright_router_gating(
         for route in mod.router.routes
         if isinstance(route, APIRoute)
     ]
-    assert len(split_routes) == 48
-    assert len(capacity.router.routes) == 48
+    split_route_names = [route.name for route in split_routes]
+    mounted_route_names = [
+        route.name for route in capacity.router.routes if isinstance(route, APIRoute)
+    ]
+    assert len(split_route_names) == 48
+    assert len(set(split_route_names)) == 48
+    assert set(split_route_names) == set(capacity._LEGACY_ROUTE_ORDER)
+    assert mounted_route_names == list(capacity._LEGACY_ROUTE_ORDER)
     assert not hasattr(capacity, "playwright_router")
     assert all(route.tags == ["capacity"] for route in split_routes)
     assert all("legacy-accepted-demands" not in route.path for route in split_routes)
