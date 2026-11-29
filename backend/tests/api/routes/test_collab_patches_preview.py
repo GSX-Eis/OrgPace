@@ -335,11 +335,11 @@ def test_c5_c6_cross_tenant_disabled_and_pending_for_me(
     fr = env.refs["foreign"]
     fp = Principal(ActorKind.USER, env.foid, fr.uid, fr.eid, True, frozenset())
     pi = queries.PatchPreviewInput(goal_id=env.gid, ops=[])
-    pfn: tuple[tuple[Any, tuple[Any, ...]], ...] = (
+    pfn: list[tuple[Any, tuple[Any, ...]]] = [
         (queries.list_patches, ()),
         (queries.get_patch_detail, (env.p_pend,)),
         (queries.preview_goal_patch, (pi,)),
-    )
+    ]
     for fn, args in pfn:
         with pytest.raises(CollabForbidden) as exc:
             fn(fp, db, *args, org_id=env.oid)
@@ -349,17 +349,17 @@ def test_c5_c6_cross_tenant_disabled_and_pending_for_me(
         r = _req(client, env, role, "get", "/patches", params=ps)
         return {x["id"] for x in r.json()}
 
-    assert _pids("emp_a", pending_for_me=True) == set()
+    assert not _pids("emp_a", pending_for_me=True)
     assert str(env.p_pend) not in _pids("admin", pending_for_me=True)
-    assert _pids("admin", pending_for_me=True, status="committed") == set()
+    assert not _pids("admin", pending_for_me=True, status="committed")
     sw = Principal.system_worker(env.oid)
-    assert queries.list_patches(sw, db, pending_for_me=True) == []
+    assert not queries.list_patches(sw, db, pending_for_me=True)
     for role in ("owner", "mgr_b", "emp_b1", "emp_b2"):
         ids = _pids(role, pending_for_me=True)
         assert {str(env.p_pend)} <= ids and not ({str(env.p_exp), str(env.p_rej)} & ids)
     ak: dict[str, Any] = {"org_id": env.oid, "patch_id": env.p_pend}
     ak |= {"approver_user_id": env.refs["owner"].uid}
-    ak |= {"approval_role": cm.ApprovalRole.GOAL_OWNER}
+    ak["approval_role"] = cm.ApprovalRole.GOAL_OWNER
     ap = cm.CollabPatchApproval(**ak, decision=cm.ApprovalDecision.APPROVED)
     db.add(ap)
     db.commit()

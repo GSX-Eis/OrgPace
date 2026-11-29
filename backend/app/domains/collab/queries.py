@@ -1,10 +1,10 @@
-"""Read-only Goal/Work/Patch queries, manual Goal creation, and redacted preview."""
+"""Read-only Goal/Work queries and manual Goal creation with VisibilityPolicy redaction."""
 
 from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from typing import Any, cast
 from uuid import UUID
 
@@ -166,28 +166,15 @@ class PatchPreviewOut(_Out):
     has_redacted_cross_department: bool = False
 
 
-def _utc(dt: datetime) -> datetime:
-    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
-
-
-def _uid(raw: object) -> UUID | None:
-    try:
-        return UUID(raw) if isinstance(raw, str) else None
-    except ValueError:
-        return None
-
-
-def _setup(
-    p: Principal, db: Session, oid: UUID | None
-) -> tuple[cp.VisibilityMode, cp.ApprovalMode]:
+def _setup(p: Principal, db: Session, oid: UUID | None) -> cp.VisibilityMode:
     if oid is not None and oid != p.org_id:
         raise cp.CollabForbidden("跨租户访问被拒绝")
     require_enabled(p, db)
     q = select(CapacitySetting).where(CapacitySetting.org_id == p.org_id)
     row = db.exec(q).one_or_none()
     if row is None:
-        return cp.VisibilityMode.DEPARTMENT_SCOPED, cp.ApprovalMode.MANAGER_ROUTED
-    return cp.VisibilityMode(row.visibility_mode), cp.ApprovalMode(row.approval_mode)
+        return cp.VisibilityMode.DEPARTMENT_SCOPED
+    return cp.VisibilityMode(row.visibility_mode)
 
 
 def _people(
@@ -254,7 +241,7 @@ def list_goals(
     org_id: UUID | None = None,
 ) -> list[GoalSummary]:
     """List collaboration goals for the caller's org with VisibilityPolicy redaction."""
-    vis, _ = _setup(principal, session, org_id)
+    vis = _setup(principal, session, org_id)
     _, u_map = _people(session, principal.org_id)
     CG, gp = cm.CollabGoal, is_authorized_global_planner
     q = select(CG).where(CG.org_id == principal.org_id)
@@ -273,7 +260,7 @@ def get_goal_detail(
     org_id: UUID | None = None,
 ) -> GoalDetail:
     """Fetch a collaboration goal with redacted works, relations, and commitments."""
-    vis, _ = _setup(principal, session, org_id)
+    vis = _setup(principal, session, org_id)
     gp, oid = is_authorized_global_planner, principal.org_id
     CG, CW, CR, CC = (
         cm.CollabGoal,
@@ -341,7 +328,7 @@ def create_goal(
     org_id: UUID | None = None,
 ) -> GoalSummary:
     """Create a manual CollabGoal (context_department_id may be None) and audit it."""
-    vis, _ = _setup(principal, session, org_id)
+    vis = _setup(principal, session, org_id)
     if principal.actor_type != ActorKind.USER or principal.user_id is None:
         raise cp.CollabForbidden("系统账号不可创建协作目标")
     if not (title := body.title.strip()):
@@ -389,7 +376,8 @@ def _redact_ops(
     red, sc_s, sr_s = False, set[str](), set[tuple[str, str, str, str]]()
 
     def _ok(v: object) -> bool:
-        return (eid := _uid(v)) is not None and _can(p, vis, emps.get(eid), gp)
+        eid = commit_gate._opt_uuid(v) if isinstance(v, str) else None
+        return eid is not None and _can(p, vis, emps.get(eid), gp)
 
     def _mc(raw: object, sw: set[str]) -> tuple[Any, bool]:
         nonlocal red
@@ -483,7 +471,10 @@ def _pending_for(
 ) -> bool:
     if patch.status != cm.PatchStatus.PENDING or patch.proposed_by_user_id == p.user_id:
         return False
-    if patch.hold_expires_at is not None and _utc(patch.hold_expires_at) <= now:
+    if (
+        patch.hold_expires_at is not None
+        and commit_gate._utc(patch.hold_expires_at) <= now
+    ):
         return False
     if any(a.decision == cm.ApprovalDecision.REJECTED for a in apps):
         return False
@@ -543,23 +534,17 @@ def _serialize_patch(
             rad = VP.redact_rejection_for_viewer(p, **rk)
         r_rej = r_rej or rad.is_redacted
         v_rej = v_rej or (not rad.is_redacted and rad.decision == "rejected")
-        ak: dict[str, Any] = {
-            "approval_role": a.approval_role,
-            "decision": rad.decision,
-        }
-        ak |= {"reason": rad.reason, "is_redacted": rad.is_redacted}
+        ak: dict[str, Any] = {"approval_role": a.approval_role}
+        ak |= {"decision": rad.decision, "reason": rad.reason}
+        ak["is_redacted"] = rad.is_redacted
         if sid is not None and not sok and auid is None:
             if (ak_k := (a.approval_role, rad.decision, rad.is_redacted)) in seen_ra:
                 continue
             seen_ra.add(ak_k)
         else:
-            ak |= {
-                "id": a.id,
-                "subject_employee_id": sid if sok else None,
-                "via": a.via,
-            }
+            ak |= {"id": a.id, "via": a.via, "approver_user_id": auid}
+            ak["subject_employee_id"] = sid if sok else None
             ak["subject_employee_name"] = semp.display_name if sok and semp else None
-            ak["approver_user_id"] = auid
         out.append(PatchApprovalOut(**ak))
     keep = not (r_rej and not v_rej and patch.fail_reason not in (None, "expired"))
     fr = patch.fail_reason if keep else "not_reached"
@@ -582,7 +567,7 @@ def _query_patches(
     org_id: UUID | None = None,
     now: datetime | None = None,
 ) -> list[PatchOut]:
-    vis, app_mode = _setup(p, db, org_id)
+    vis = _setup(p, db, org_id)
     if pending_for_me and (p.actor_type != ActorKind.USER or p.user_id is None):
         return []
     if st is not None and pending_for_me and st != cm.PatchStatus.PENDING:
@@ -603,16 +588,15 @@ def _query_patches(
     for a in db.exec(aq.order_by(col(CPA.created_at), col(CPA.id))).all():
         amap[a.patch_id].append(a)
     emps, u_map = _people(db, oid)
-    eff_now = _utc(now) if now is not None else utc_now()
+    eff_now = commit_gate._utc(now) if now is not None else utc_now()
+    am = commit_gate._load_modes(db, oid)[1] if pending_for_me else None
     pc: dict[UUID, Principal] = {}
     out: list[PatchOut] = []
     for r in rows:
         if (goal := goals.get(r.goal_id)) is None:
             continue
         pa = amap.get(r.id, ())
-        if pending_for_me and not _pending_for(
-            p, db, r, goal, pa, app_mode, pc, u_map, eff_now
-        ):
+        if am and not _pending_for(p, db, r, goal, pa, am, pc, u_map, eff_now):
             continue
         out.append(_serialize_patch(r, goal.title, pa, p, vis, emps, u_map, gp))
     return out

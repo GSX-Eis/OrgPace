@@ -1,4 +1,4 @@
-"""Read-only Goal/Work/Patch query, manual Goal creation, and sandbox preview routes."""
+"""Read-only Goal/Work query and manual Goal creation routes."""
 
 from __future__ import annotations
 
