@@ -63,18 +63,28 @@ class _Env:
         dw = {"goal_id": g, "title": f"W-{t}", "window_start": s, "window_end": e}
         return g, self.mk(cm.CollabWork, dw).id
 
-    def cmt(self, g: UUID, w: UUID, e: UUID, p: int, a: bool = True) -> Any:
+    def cmt(
+        self,
+        g: UUID,
+        w: UUID,
+        e: UUID,
+        p: int,
+        a: bool = True,
+        s: date = W1,
+        ed: date = W1,
+    ) -> Any:
         st = cm.CommitmentStatus.ACTIVE if a else cm.CommitmentStatus.CANCELLED
         d = {"goal_id": g, "work_id": w, "employee_id": e, "status": st}
-        d |= {"allocation_percent": p, "start_date": W1, "end_date": W1}
+        d |= {"allocation_percent": p, "start_date": s, "end_date": ed}
         return self.mk(cm.CollabCommitment, d)
 
     def pv(
         self, eid: UUID, sv: UUID, cd: UUID, r: int, lv: str, st: str, ev: list[UUID]
     ) -> None:
         cl: dict[str, Any] = {"id": str(u()), "capability_definition_id": str(cd)}
-        cl |= {"level": lv, "assessment_status": st}
-        cl["evidence"] = [{"id": str(e)} for e in ev]
+        cl |= {"level": lv, "assessment_status": st, "statement": "SECRET"}
+        cl |= {"explanation": "SECRET"}
+        cl["evidence"] = [{"id": str(e), "title": "SECRET"} for e in ev]
         d = {"subject_employee_id": eid, "revision": r, "schema_version_id": sv}
         d |= {"snapshot": {"claims": [cl]}, "published_at": NOW}
         self.mk(ProfileVersion, d | {"published_by": {"actor_type": "user"}})
@@ -165,16 +175,29 @@ def test_g1_g2_g3_g6_availability_caps_and_fingerprint(tx_db: Session) -> None:
     assert (c.key, c.level, c.status) == ("backend_api", "routine", "confirmed")
     assert c.evidence_count == 1 and c.latest_evidence_at == t1
     src = Path(graph_store.__file__).read_text(encoding="utf-8")
-    has_c = any(getattr(n, "attr", None) == "content" for n in ast.walk(ast.parse(src)))
-    assert not has_c and "ProfileChangeRequest" not in src and "ChangeItem" not in src
+    fns = [n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef)]
+    fn_lc = next(n for n in fns if n.name == "_load_caps")
+    bad_f = {"content", "statement", "explanation", "title"}
+    for n in ast.walk(fn_lc):
+        if isinstance(n, ast.Attribute):
+            assert n.attr not in bad_f
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str):
+            assert not any(b in n.value for b in bad_f)
+        elif isinstance(n, ast.Call):
+            if getattr(n.func, "id", "") in ("select", "sa_select"):
+                assert [getattr(a, "id", None) for a in n.args] not in (["PV"], ["E"])
+    assert "ProfileChangeRequest" not in src and "ChangeItem" not in src
 
-    fp, rv = (
-        graph_store.compute_graph_fingerprint,
-        lambda xs: tuple(reversed(tuple(xs))),
-    )
+    fp = graph_store.compute_graph_fingerprint
     fp0 = fp(g)
-    rp = rv(replace(x, weekly_availability=rv(x.weekly_availability)) for x in g.people)
-    rg, rw, rr, rc = rv(g.goals), rv(g.works), rv(g.relations), rv(g.commitments)
+    wa_r = lambda x: tuple(reversed(x.weekly_availability))  # noqa: E731
+    rp = tuple(replace(x, weekly_availability=wa_r(x)) for x in reversed(g.people))
+    rg, rw, rr, rc = (
+        g.goals[::-1],
+        g.works[::-1],
+        g.relations[::-1],
+        g.commitments[::-1],
+    )
     assert fp(WorldGraph(rp, rg, rw, rr, rc, lvls)) == fp0
     seen = {fp0}
     for obj, attr, val in (
@@ -203,17 +226,16 @@ def test_g4_g5_g7_holds_history_and_tenant_isolation(tx_db: Session) -> None:
     dw2 = {"goal_id": ga1, "title": "W2", "window_start": W2, "window_end": W3}
     w2 = A.mk(cm.CollabWork, dw2).id
     wb_d = {"action": "d", "occurred_at": NOW, "source": "jira"}
-    rows = (
-        (A, ea, ta, "e1"),
-        (A, eb, ta, "e2"),
-        (A, ea, None, "e3"),
-        (A, ed, None, "e4"),
-        (B, eb1, tb, "b1"),
-        (B, eb2, tb, "b2"),
-    )
-    for env, eid, tid, ref in rows:
-        d = wb_d | {"actor_employee_id": eid, "task_id": tid, "source_ref": ref}
-        env.mk(WorkEvent, d)
+    for i, (eid, tid) in enumerate(((ea, ta), (eb, ta), (ea, None), (ed, None))):
+        A.mk(
+            WorkEvent,
+            wb_d | {"actor_employee_id": eid, "task_id": tid, "source_ref": f"e{i}"},
+        )
+    for i, eid in enumerate((eb1, eb2)):
+        B.mk(
+            WorkEvent,
+            wb_d | {"actor_employee_id": eid, "task_id": tb, "source_ref": f"b{i}"},
+        )
     c1 = A.cmt(ga1, w1, eb, 20)
     c2 = A.cmt(ga1, w2, ec, 20)
     A.cmt(ga1, w1, ed, 20, False)
@@ -227,12 +249,9 @@ def test_g4_g5_g7_holds_history_and_tenant_isolation(tx_db: Session) -> None:
 
     ch, cs, ce, sw = u(), u(), u(), u()
     sub = _up(cs, eb, sw, 15, W2)["commitment"]
-    spl = {
-        "op": "split_work",
-        "source_work_id": str(w1),
-        "new_works": [{"work_id": str(sw), "goal_id": str(ga1)}],
-        "new_commitments": [sub],
-    }
+    nws = [{"work_id": str(sw), "goal_id": str(ga1)}]
+    spl = {"op": "split_work", "source_work_id": str(w1), "new_works": nws}
+    spl["new_commitments"] = [sub]
     ops = [_up(c1.id, eb, w1, 20, W1), _up(ch, eb, w1, 30, W1), spl]
     p_ok = A.patch(ga1, ops, NOW + timedelta(hours=24))
     A.patch(ga1, [_up(ce, eb, w1, 40, W1)], NOW - timedelta(seconds=1))
@@ -247,10 +266,8 @@ def test_g4_g5_g7_holds_history_and_tenant_isolation(tx_db: Session) -> None:
     assert [c.commitment_id for c in pa.active_commitments] == [str(ca2.id)]
     for px, ex in ((pa, {eb}), (pc, {eb}), (pb, {ea, ec}), (pd, set())):
         assert px.collaboration_history == frozenset(str(x) for x in ex)
-    exp_pb, exp_c = (
-        {str(c1.id), str(ch), str(cs)},
-        {str(c1.id), str(c2.id), str(ca2.id)},
-    )
+    exp_pb = {str(c1.id), str(ch), str(cs)}
+    exp_c = {str(c1.id), str(c2.id), str(ca2.id)}
     assert {c.commitment_id for c in pb.active_commitments} == exp_pb
     for kw in ({"exclude_patch_id": p_ok.id}, {"include_pending_holds": False}):
         assert {c.commitment_id for c in A.load(**kw).all_commitments()} == exp_c
@@ -262,12 +279,7 @@ def test_week_window_keeps_existing_week_load(tx_db: Session) -> None:
     for w in (W1, W2):
         cw_d = {"employee_id": eid, "week_start": w, "other_percent": 0}
         env.mk(cap.CapacityWeek, cw_d | {"confirmed_by_user_id": env.uid})
-    c = env.cmt(gid, wid, eid, 40)
-    sp = {"goal_id": gid, "work_id": wid, "employee_id": eid, "allocation_percent": 20}
-    c_sp = env.mk(
-        cm.CollabCommitment,
-        sp | {"status": cm.CommitmentStatus.ACTIVE, "start_date": W1, "end_date": W2},
-    )
+    c, c_sp = env.cmt(gid, wid, eid, 40), env.cmt(gid, wid, eid, 20, True, W1, W2)
     env.patch(gid, [_up(u(), eid, wid, 10, W1, W2)], NOW + timedelta(hours=1))
     friday = W1 + timedelta(days=4)
     g_fri = env.load(friday, friday)
@@ -286,29 +298,46 @@ def test_adjustment_hold_reserves_increment_and_migration(tx_db: Session) -> Non
     p = env.patch(gid, [_up(c.id, ea, wid, 50, W1)], NOW + timedelta(hours=1))
     held, plain = env.load(W1, W2), env.load(W1, W2, exclude_patch_id=p.id)
 
-    def _sum(g: WorldGraph, pid: UUID) -> int:
+    def _s(g: WorldGraph, pid: UUID) -> int:
         return sum(x.allocation_percent for x in g.all_commitments(str(pid)))
 
-    assert _sum(held, ea) == 50 and _sum(plain, ea) == 20
-    assert graph_store.compute_graph_fingerprint(
-        held
-    ) != graph_store.compute_graph_fingerprint(plain)
+    assert _s(held, ea) == 50 and _s(plain, ea) == 20
+    fp = graph_store.compute_graph_fingerprint
+    assert fp(held) != fp(plain)
     env.patch(gid, [_up(c.id, eb, wid, 35, W2)], NOW + timedelta(hours=1))
     moved = env.load(W1, W2, exclude_patch_id=p.id)
-    assert _sum(moved, ea) == 20 and _sum(moved, eb) == 35
+    assert _s(moved, ea) == 20 and _s(moved, eb) == 35
 
 
 def test_pending_hold_rejects_foreign_person_or_wrong_goal_work(tx_db: Session) -> None:
     A, B = _Env(tx_db, "HA"), _Env(tx_db, "HB")
     ea, eb, nw_bad = A.emp("A"), B.emp("B"), u()
     (ga1, wa1), (ga2, wa2), (_, wb) = A.gw("G1"), A.gw("G2"), B.gw("GB")
-    bad_ops = [
-        _up(u(), eb, wa1, 25, W1),
-        _up(u(), ea, wb, 25, W1),
-        _up(u(), ea, wa2, 25, W1),
-        _up(u(), ea, u(), 25, W1),
-        {"op": "add_work", "work": {"work_id": str(nw_bad), "goal_id": str(ga2)}},
-        _up(u(), ea, nw_bad, 25, W1),
-    ]
+    nw_d = {"work_id": str(nw_bad), "goal_id": str(ga2)}
+    pts = ((eb, wa1), (ea, wb), (ea, wa2), (ea, u()), (ea, nw_bad))
+    bad_ops: list[dict[str, object]] = [{"op": "add_work", "work": nw_d}]
+    bad_ops.extend(_up(u(), p, w, 25, W1) for p, w in pts)
     A.patch(ga1, bad_ops, NOW + timedelta(hours=1))
     assert A.load().all_commitments() == ()
+
+
+def test_compatible_rubrics_and_cycle_conflict(tx_db: Session) -> None:
+    env = _Env(tx_db, "rubric-order")
+    sv_d = {"version": 1, "status": capm.SchemaStatus.ACTIVE}
+    sv = env.mk(capm.CapabilitySchemaVersion, sv_d)
+    for pos, keys in enumerate((("low", "high"), ("low", "mid", "high"))):
+        cd = {"schema_version_id": sv.id, "key": f"c{pos}", "name": f"c{pos}"}
+        rb = {"levels": [{"key": k} for k in keys]}
+        env.mk(capm.CapabilityDefinition, cd | {"position": pos, "level_rubric": rb})
+    be = env.emp("Bad")
+    pv_d = {"subject_employee_id": be, "revision": 1, "schema_version_id": sv.id}
+    pv_d |= {"snapshot": {"claims": "bad"}, "published_at": NOW}
+    env.mk(ProfileVersion, pv_d | {"published_by": {"actor_type": "user"}})
+    g = env.load()
+    assert g.capability_rank("low") < g.capability_rank("mid")
+    assert g.capability_rank("mid") < g.capability_rank("high")
+    cyc = {"schema_version_id": sv.id, "key": "cyc", "name": "C", "position": 2}
+    cyc_rb = {"levels": [{"key": "high"}, {"key": "low"}]}
+    env.mk(capm.CapabilityDefinition, cyc | {"level_rubric": cyc_rb})
+    with pytest.raises(ValueError, match="Incompatible capability level rubrics"):
+        env.load()

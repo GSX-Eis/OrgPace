@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
@@ -12,6 +13,8 @@ from typing import Any, Literal, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import case, func, literal
+from sqlalchemy import select as sa_select
 from sqlmodel import Session, col, select
 
 from app.domains.base import utc_now
@@ -118,6 +121,46 @@ def _patch_holds(
     return list(out.values()), new_wids
 
 
+def _merge_cap_levels(
+    defs: Sequence[capm.CapabilityDefinition], sid: UUID | None
+) -> tuple[str, ...]:
+    order: dict[str, int] = {}
+    adj: dict[str, set[str]] = defaultdict(set)
+    indeg: dict[str, int] = {}
+    for d in defs:
+        rl = (d.level_rubric or {}).get("levels")
+        if (sid is None or d.schema_version_id == sid) and isinstance(rl, list):
+            ks = [
+                k
+                for x in rl
+                if isinstance(x, dict) and isinstance(k := x.get("key"), str)
+            ]
+            for k in ks:
+                order.setdefault(k, len(order))
+                indeg.setdefault(k, 0)
+            for uk, vk in zip(ks, ks[1:], strict=False):
+                if uk != vk and vk not in adj[uk]:
+                    adj[uk].add(vk)
+                    indeg[vk] += 1
+    if not order:
+        return _DEF_LVLS
+    heap = [(order[k], k) for k, deg in indeg.items() if deg == 0]
+    heapq.heapify(heap)
+    res: list[str] = []
+    while heap:
+        _, cur = heapq.heappop(heap)
+        res.append(cur)
+        for nxt in adj[cur]:
+            indeg[nxt] -= 1
+            if indeg[nxt] == 0:
+                heapq.heappush(heap, (order[nxt], nxt))
+    if len(res) < len(order):
+        raise ValueError(
+            f"Incompatible capability level rubrics: {sorted(set(order) - set(res))}"
+        )
+    return tuple(res)
+
+
 def _load_caps(
     db: Session, oid: UUID, eids: list[UUID]
 ) -> tuple[tuple[str, ...], dict[UUID, tuple[sc.CapabilityRecord, ...]]]:
@@ -129,43 +172,50 @@ def _load_caps(
     defs = db.exec(
         select(CD).where(CD.org_id == oid).order_by(col(CD.position), col(CD.id))
     ).all()
-    kmap, lvls = {d.id: d.key for d in defs}, []
-    for d in defs:
-        rl = (d.level_rubric or {}).get("levels")
-        if (sid is None or d.schema_version_id == sid) and isinstance(rl, list):
-            for it in rl:
-                if isinstance(it, dict) and isinstance(k := it.get("key"), str):
-                    if k not in lvls:
-                        lvls.append(k)
-    cap_lvls = tuple(lvls) if lvls else _DEF_LVLS
+    kmap, cap_lvls = {d.id: d.key for d in defs}, _merge_cap_levels(defs, sid)
     if not eids:
         return cap_lvls, {}
 
-    q_pv = select(PV).where(PV.org_id == oid, col(PV.subject_employee_id).in_(eids))
-    q_pv = q_pv.distinct(col(PV.subject_employee_id))
-    q_pv = q_pv.order_by(col(PV.subject_employee_id), col(PV.revision).desc())
+    c_col = col(PV.snapshot).op("->")("claims")
+    lpv = (
+        select(col(PV.subject_employee_id).label("eid"), c_col.label("claims"))
+        .where(PV.org_id == oid, col(PV.subject_employee_id).in_(eids))
+        .distinct(col(PV.subject_employee_id))
+        .order_by(col(PV.subject_employee_id), col(PV.revision).desc())
+        .cte("lpv")
+    )
+    is_arr = func.jsonb_typeof(lpv.c.claims) == "array"
+    safe_c = case((is_arr, lpv.c.claims), else_=func.jsonb_build_array())
+    cl = func.jsonb_array_elements(safe_c).table_valued("value").alias("cl")
+    cv = cl.c.value
+    oj, pq = cv.op("->>"), func.jsonb_path_query_array
+    q_cl = (
+        sa_select(
+            lpv.c.eid,
+            oj("id"),
+            oj("capability_definition_id"),
+            oj("level"),
+            oj("assessment_status"),
+            pq(cv, literal("$.evidence[*].id")),
+            pq(cv, literal("$.evidence[*].evidence_id")),
+        )
+        .select_from(lpv)
+        .join(cl, literal(True))
+        .where(func.jsonb_typeof(cv) == "object")
+    )
     claims: list[tuple[UUID, UUID | None, str, str, _CapSt, set[UUID]]] = []
     miss, ev_all = [], set()
-    for ver in db.exec(q_pv).all():
-        rc = ver.snapshot.get("claims")
-        for c in rc if isinstance(rc, list) else ():
-            if not isinstance(c, dict):
-                continue
-            did = _puuid(c.get("capability_definition_id"))
-            if did is None or (ck := kmap.get(did)) is None:
-                continue
-            cid, rev = _puuid(c.get("id")), c.get("evidence")
-            ev_s: set[UUID] = set()
-            for x in rev if isinstance(rev, list) else ():
-                if isinstance(x, dict):
-                    if i := _puuid(x.get("evidence_id") or x.get("id")):
-                        ev_s.add(i)
-            if not ev_s and cid is not None:
-                miss.append(cid)
-            ev_all.update(ev_s)
-            st = _CAP_ST.get(c.get("assessment_status"), "unverified")
-            lvl = str(c["level"]) if c.get("level") is not None else ""
-            claims.append((ver.subject_employee_id, cid, ck, lvl, st, ev_s))
+    for emp_id, cid_s, did_s, lvl_s, st_s, ev1, ev2 in db.execute(q_cl).all():
+        did = _puuid(did_s)
+        if did is None or (ck := kmap.get(did)) is None:
+            continue
+        cid = _puuid(cid_s)
+        ev_s = {i for r in (*(ev1 or ()), *(ev2 or ())) if (i := _puuid(r)) is not None}
+        if not ev_s and cid is not None:
+            miss.append(cid)
+        ev_all.update(ev_s)
+        st = _CAP_ST.get(st_s, "unverified")
+        claims.append((emp_id, cid, ck, lvl_s if lvl_s is not None else "", st, ev_s))
 
     if miss:
         by_c: dict[UUID, set[UUID]] = defaultdict(set)
@@ -180,9 +230,9 @@ def _load_caps(
     ev_meta: dict[UUID, tuple[UUID, datetime | None]] = {}
     if ev_all:
         # Select only non-content columns to enforce zero-text read boundary.
-        q_ev = select(E.id, E.subject_employee_id, E.occurred_at)
-        q_ev = q_ev.where(E.org_id == oid, col(E.id).in_(ev_all))
-        q_ev = q_ev.where(
+        q_ev = select(E.id, E.subject_employee_id, E.occurred_at).where(
+            E.org_id == oid,
+            col(E.id).in_(ev_all),
             E.status == em.EvidenceStatus.ACTIVE,
             E.source != em.ASSIGNMENT_FEEDBACK_SOURCE,
         )
@@ -389,10 +439,8 @@ def load_world_graph(
 
     if include_pending_holds:
         valid_pids = {str(e.id) for e in emps}
-        wg_rows = session.exec(
-            select(CW.id, CW.goal_id).where(CW.org_id == org_id)
-        ).all()
-        work_goals = dict(wg_rows)
+        wg_q = select(CW.id, CW.goal_id).where(CW.org_id == org_id)
+        work_goals = dict(session.exec(wg_q).all())
         eff, hc = _utc(now) if now is not None else utc_now(), col(CP.hold_expires_at)
         pq = select(CP).where(CP.org_id == org_id, CP.status == cm.PatchStatus.PENDING)
         pq = pq.where(hc.is_not(None), hc > eff)
@@ -401,51 +449,37 @@ def load_world_graph(
         for patch in session.exec(pq.order_by(col(CP.created_at), col(CP.id))).all():
             if not (patch.hold_expires_at and _utc(patch.hold_expires_at) > eff):
                 continue
-            edges, new_wids = _patch_holds(patch.ops, str(patch.goal_id))
+            pg, pid = patch.goal_id, patch.id
+            edges, new_wids = _patch_holds(patch.ops, str(pg))
             for e in edges:
-                wid_u = _puuid(e.work_id)
-                ok_w = (
-                    wid_u is not None and work_goals.get(wid_u) == patch.goal_id
-                ) or (e.work_id in new_wids)
-                if (
-                    e.person_id not in valid_pids
-                    or not ok_w
-                    or e.allocation_percent <= 0
-                    or e.end_date < e.start_date
-                ):
+                wu, ep, ew, rw = (
+                    _puuid(e.work_id),
+                    e.person_id,
+                    e.work_id,
+                    e.role_in_work,
+                )
+                ok_g = wu is not None and work_goals.get(wu) == pg
+                ok_d = e.allocation_percent > 0 and e.end_date >= e.start_date
+                if ep not in valid_pids or not (ok_g or ew in new_wids) or not ok_d:
                     continue
                 if (ws_f and e.end_date < ws_f) or (we_c and e.start_date > we_c):
                     continue
-                if (cf := formal_by_id.get(e.commitment_id)) is None:
-                    cid = (
-                        e.commitment_id
-                        if e.commitment_id not in seen_c
-                        else f"{e.commitment_id}::hold::{patch.id}"
-                    )
+                ecid = e.commitment_id
+                if (cf := formal_by_id.get(ecid)) is None:
+                    hid0 = f"{ecid}::hold::{pid}"
                     _rec(
-                        replace(e, commitment_id=cid) if cid != e.commitment_id else e,
-                        patch.goal_id,
+                        e if ecid not in seen_c else replace(e, commitment_id=hid0), pg
                     )
                     continue
-                fw = formal_weeks[e.commitment_id]
+                fw = formal_weeks[ecid]
                 for ws in sc.iter_weeks(e.start_date, e.end_date):
-                    f_pw = (
-                        cf.allocation_percent
-                        if (e.person_id == cf.person_id and ws in fw)
-                        else 0
-                    )
+                    ok_pw = ep == cf.person_id and ws in fw
+                    f_pw = cf.allocation_percent if ok_pw else 0
                     if (delta := e.allocation_percent - f_pw) > 0:
-                        hid = f"{e.commitment_id}::hold::{patch.id}::{ws.isoformat()}"
-                        h_e = sc.CommitmentEdge(
-                            hid,
-                            e.person_id,
-                            e.work_id,
-                            delta,
-                            ws,
-                            ws + timedelta(days=6),
-                            e.role_in_work,
-                        )
-                        _rec(h_e, patch.goal_id)
+                        hid = f"{ecid}::hold::{pid}::{ws.isoformat()}"
+                        wed = ws + timedelta(days=6)
+                        ce = sc.CommitmentEdge(hid, ep, ew, delta, ws, wed, rw)
+                        _rec(ce, pg)
 
     gw = {w for g in g_rows for w in sc.iter_weeks(g.target_start, g.target_end)}
     gw |= {w for wk in w_rows for w in sc.iter_weeks(wk.window_start, wk.window_end)}
