@@ -252,7 +252,7 @@ def slack_server(monkeypatch: pytest.MonkeyPatch) -> Generator[dict[str, Any]]:
                 request.method,
                 target,
                 headers=hdrs,
-                content=request.stream,
+                stream=request.stream,
                 extensions=request.extensions,
             )
             return await self._inner.handle_async_request(proxied)
