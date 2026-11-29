@@ -239,18 +239,20 @@ def apply_patch_to_db(
         session.add(row)
         session.flush()
 
-    def _shift_dates(s: date, e: date, delta: timedelta, msg: str) -> tuple[date, date]:
+    def _shift_dates(s: date, e: date, days: int, msg: str) -> tuple[date, date]:
         try:
+            delta = timedelta(days=days)
             return s + delta, e + delta
         except OverflowError as exc:
             raise PatchInvalid(msg) from exc
 
     def _shift(raw_wid: str, days: int, shift_c: bool) -> None:
         wid = _work_id(raw_wid)
+        if days == 0:
+            return
         work = _by_id(session, CW, oid, wid)
-        delta = timedelta(days=days)
         ws, we = _shift_dates(
-            work.window_start, work.window_end, delta, "工作时间窗偏移日期溢出"
+            work.window_start, work.window_end, days, "工作时间窗偏移日期溢出"
         )
         work.window_start, work.window_end = ws, we
         session.add(work)
@@ -260,7 +262,7 @@ def apply_patch_to_db(
             )
             for cmt in _grows(session, CC, oid, gid, cond):
                 cs, ce = _shift_dates(
-                    cmt.start_date, cmt.end_date, delta, "承诺时间窗偏移日期溢出"
+                    cmt.start_date, cmt.end_date, days, "承诺时间窗偏移日期溢出"
                 )
                 cmt.start_date, cmt.end_date, cmt.source_patch_id = cs, ce, pid
                 session.add(cmt)
@@ -339,8 +341,12 @@ def confirm_manager_forecasts(
     locked_employees: Mapping[UUID, Employee],
     via: str,
 ) -> None:
-    """Confirm forecast-backed weeks into capacity_week for managed subordinates."""
-    _ = patch
+    """Confirm forecast-backed weeks into capacity_week for managed subordinates.
+
+    Must run after apply_patch_to_db flushes inside the same transaction so
+    only persisted ACTIVE commitments stamped with patch_row.id trigger confirmation.
+    """
+    _ = (live_before, patch)
     _ok(goal.org_id == org_id and patch_row.org_id == org_id, "租户归属不匹配")
     _ok(patch_row.goal_id == goal.id, "补丁与目标归属不匹配")
     mgrs = [
@@ -350,13 +356,18 @@ def confirm_manager_forecasts(
     ]
     if not mgrs:
         return
-    bmap = {c.commitment_id: c for c in live_before.all_commitments()}
+    CC = cm.CollabCommitment
+    rows = session.exec(
+        select(col(CC.employee_id), col(CC.start_date), col(CC.end_date)).where(
+            CC.org_id == org_id,
+            CC.goal_id == goal.id,
+            CC.source_patch_id == patch_row.id,
+            CC.status == cm.CommitmentStatus.ACTIVE,
+        )
+    ).all()
     touched: dict[UUID, set[date]] = {}
-    for c in live_after.all_commitments():
-        if "::hold::" in c.commitment_id or bmap.get(c.commitment_id) == c:
-            continue
-        eid = require_employee_uuid(c.person_id)
-        touched.setdefault(eid, set()).update(st.iter_weeks(c.start_date, c.end_date))
+    for emp_id, start_date, end_date in rows:
+        touched.setdefault(emp_id, set()).update(st.iter_weeks(start_date, end_date))
 
     for emp_id, weeks in sorted(touched.items()):
         # Confirm only for employees actually locked in this transaction.
@@ -394,13 +405,12 @@ def confirm_manager_forecasts(
                 "forecast_source": wa.source,
                 "via": via,
             }
-            act = "capacity.workload_confirmed_from_forecast"
             record_audit(
                 session,
                 org_id=org_id,
                 actor_type=mgr.actor_type,
                 actor_id=str(mgr.user_id),
-                action=act,
+                action="capacity.workload_confirmed_from_forecast",
                 target_type="employee",
                 target_id=str(emp_id),
                 details=d,

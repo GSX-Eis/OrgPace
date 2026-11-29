@@ -17,7 +17,7 @@ from app.domains.capacity import models as cap
 from app.domains.collab import graph_store
 from app.domains.collab import models as cm
 from app.domains.collab import patch_apply as pa
-from app.domains.collab.patch_codec import PatchInvalid
+from app.domains.collab.patch_codec import PatchInvalid, encode_patch
 from app.domains.org import models as om
 from app.domains.scheduling_core import patch as sp
 from app.domains.scheduling_core import types as st
@@ -352,6 +352,7 @@ def test_a4_adr0046_confirm_manager_forecasts_four_boundaries(tx_db: Session) ->
     )
     patch = sp.GraphPatch(ops=ops)
     after = sp.apply_patch(before, patch)
+    E.apply(goal, pr, ops)
     E.confirm(goal, pr, before, after, patch, (E.sub_e, E.mgr_e, E.peer_e))
     wmap = E.weeks()
     assert wmap == {(E.sub_e, W1): 30, (E.sub_e, W3): 15}
@@ -373,5 +374,69 @@ def test_forecast_not_confirmed_for_cancelled_op(tx_db: Session) -> None:
     p = sp.GraphPatch((sp.UpsertCommitment(c), sp.RemoveCommitment(c.commitment_id)))
     after = sp.apply_patch(before, p)
     assert after == before
+    E.apply(g, pr, p.ops)
     E.confirm(g, pr, before, after, p, (E.sub_e,))
     assert not E.weeks() and not E.audits()
+
+
+def test_forecast_not_confirmed_for_other_pending_hold(tx_db: Session) -> None:
+    e = _Env(tx_db)
+    g = e.goal()
+    w, pr, pending = e.work(g.id, "W"), e.pr(g.id), e.pr(g.id)
+    rd: dict[str, Any] = {
+        "work_id": w.id,
+        "source_employee_id": e.sub_e,
+        "target_employee_id": e.peer_e,
+        "relation_kind": cm.RelationKind.PERSON_COLLABORATION,
+        "collaboration_kind": cm.CollaborationKind.CO_CREATE,
+    }
+    e.rel(g.id, rd)
+    e.mk(
+        cap.CapacityWeekForecast,
+        {
+            "employee_id": e.sub_e,
+            "week_start": W2,
+            "forecast_other_percent": 30,
+            "source": cap.ForecastSource.AGENT_AUTO,
+            "basis_summary": "a",
+        },
+    )
+    c = _ce(u(), e.sub_e, w.id, 20)
+    pending.ops = encode_patch(sp.GraphPatch((sp.UpsertCommitment(c),)))
+    pending.hold_expires_at = NOW + timedelta(hours=72)
+    tx_db.add(pending)
+    tx_db.flush()
+    before = e.load(g.id)
+    assert before.commitment(c.commitment_id) == c
+    p = sp.GraphPatch((sp.ShiftWorkWindow(str(w.id), 7),))
+    after = sp.apply_patch(before, p)
+    assert pa.collect_touched_employee_ids(tx_db, e.org.id, p) == {e.sub_e, e.peer_e}
+    e.apply(g, pr, p.ops)
+    e.confirm(g, pr, before, after, p, (e.sub_e, e.peer_e))
+    assert not e.weeks() and not e.audits()
+
+
+@pytest.mark.parametrize("days", [1_000_000_000, -1_000_000_000])
+def test_shift_delta_overflow(tx_db: Session, days: int) -> None:
+    e = _Env(tx_db)
+    g = e.goal()
+    w = e.work(g.id, "W")
+    ops = (sp.ShiftWorkWindow(str(w.id), days),)
+    with pytest.raises(PatchInvalid) as exc:
+        e.apply(g, e.pr(g.id), ops)
+    assert exc.value.status_code == 422
+    tx_db.refresh(w)
+    assert (w.window_start, w.window_end) == (W1, W2)
+
+
+def test_zero_day_shift_keeps_source_patch(tx_db: Session) -> None:
+    e = _Env(tx_db)
+    g = e.goal()
+    w, pr_old, pr_new = e.work(g.id, "W"), e.pr(g.id), e.pr(g.id)
+    c = e.cmt(g.id, w.id, e.sub_e, 20)
+    c.source_patch_id = pr_old.id
+    tx_db.add(c)
+    tx_db.flush()
+    e.apply(g, pr_new, (sp.ShiftWorkWindow(str(w.id), 0),))
+    tx_db.refresh(c)
+    assert c.source_patch_id == pr_old.id
