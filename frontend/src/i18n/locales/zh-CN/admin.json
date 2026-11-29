@@ -407,6 +407,14 @@
         "fields": {
           "bot_token": "应用令牌"
         }
+      },
+      "slack": {
+        "name": "Slack",
+        "description": "通过出站长连接在 Slack 私聊中使用内置助手更新画像。",
+        "fields": {
+          "app_token": "应用级令牌",
+          "bot_token": "机器人令牌"
+        }
       }
     },
     "heading": "IM 入口",
@@ -422,6 +430,7 @@
     "autoBindLabel": "允许按企业邮箱自动绑定",
     "autoBindHelp": "打开后，聊天账号的企业邮箱与唯一在职员工一致时自动绑定，无需输入绑定码。",
     "wecomNote": "请使用企业微信的长连接模式，无需公网回调地址。同一应用只允许一个服务实例。无法读取企业邮箱时，请使用网页个人设置中的绑定码；新建应用通常无法读取邮箱。已启用时，连接测试读取最近心跳，不会另建连接。",
+    "slackNote": "请在 Slack 应用后台开启 Socket Mode、App Home Messages Tab、Event Subscriptions（订阅 message.im）与 Interactivity；为应用级令牌授予 connections:write 权限，为机器人授予必需权限 im:history、im:read、chat:write、users:read（用于核验机器人身份）与 files:read；users:read.email 为企业邮箱自动绑定可选权限（未授时自动降级回绑定码），最后分别填入 xapp- 与 xoxb- 令牌。",
     "dataTransferTitle": "数据外发提示",
     "dataTransferBody": "IM 里的消息会存在该平台的服务器上",
     "telegramLocationNote": "服务器位于境外，境内网络可能无法直连。",

@@ -442,6 +442,27 @@ def test_secret_and_title_canaries(
     assert response.status_code == 200 and title in response.text
 
 
+def test_im_readonly_supports_slack(
+    db: Session, demo: tuple, slack_server: dict
+) -> None:
+    from app.domains.im.schemas import ImSettingUpdate
+
+    p = principal(db, demo)
+    rows = call(db, p, "get_im_settings")["data"]
+    assert any(row["platform"] == "slack" for row in rows)
+    assert call(db, p, "test_im_connection", {"platform": "slack"})["data"] == {
+        "ok": False,
+        "message": "请先保存应用凭据",
+    }
+    assert not slack_server["requests"]
+    creds = {"app_token": "xapp-1-synthetic-app", "bot_token": "xoxb-synthetic-bot"}
+    r.im.save_setting(db, p, "slack", ImSettingUpdate(credentials=creds))
+    res = call(db, p, "test_im_connection", {"platform": "slack"})["data"]
+    assert res == {"ok": True, "message": "连接成功"}
+    reqs = [m for m, _ in slack_server["requests"]]
+    assert reqs == ["auth.test", "bots.info", "apps.connections.open"]
+
+
 def test_existing_appeal(db: Session, demo: tuple, client: TestClient) -> None:
     from app.domains.change_request.models import ItemDecision
     from app.domains.review import service

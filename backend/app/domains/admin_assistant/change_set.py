@@ -216,7 +216,9 @@ def _entry(
     if set(entry.secret_fields) & args.keys():
         raise ChangeSetError("请用安全输入框填写密钥", 422)
     if name == "update_im_setting" and args.get("platform", "feishu") != "feishu":
-        raise ChangeSetError("助手只支持飞书，企业微信和 Telegram 请到网页上修改", 422)
+        raise ChangeSetError(
+            "助手只支持飞书，企业微信、Telegram 和 Slack 请到网页上修改", 422
+        )
     # Validate ordinary fields now; secret values are validated again at application.
     try:
         return entry, entry.input_model.model_validate(

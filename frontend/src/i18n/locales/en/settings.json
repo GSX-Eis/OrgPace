@@ -95,7 +95,8 @@
     "platforms": {
       "telegram": "Telegram",
       "feishu": "Feishu",
-      "wecom": "WeCom"
+      "wecom": "WeCom",
+      "slack": "Slack"
     },
     "noEmployee": "Your account has no employee identity and cannot bind IM accounts.",
     "title": "Bind Chat Account",

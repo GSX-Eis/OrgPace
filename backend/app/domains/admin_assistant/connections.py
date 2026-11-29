@@ -23,7 +23,8 @@ if TYPE_CHECKING:
 class FeishuArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
     platform: Literal["feishu"] = Field(
-        default="feishu", description="仅支持飞书；企业微信和 Telegram 请到网页上修改"
+        default="feishu",
+        description="仅支持飞书；企业微信、Telegram 和 Slack 请到网页上修改",
     )
     enabled: bool = False
     email_auto_bind: bool = True
@@ -117,7 +118,7 @@ def register_connections(functions: dict[str, AdminFunction]) -> None:
             if a.enabled and not im.public_setting(d, p.org_id, "feishu").enabled
             else "normal"
         ),
-        description="修改飞书入口；企业微信和 Telegram 请到网页上改；凭据只用安全输入框填写",
+        description="修改飞书入口；企业微信、Telegram 和 Slack 请到网页上改；凭据只用安全输入框填写",
         input_model=FeishuArgs,
         handler=save_im,
         page="/admin/data-ai?tab=im",

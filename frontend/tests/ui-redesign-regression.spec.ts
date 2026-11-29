@@ -431,14 +431,18 @@ for (const viewport of [desktop, mobile]) {
       ["/admin/rules?tab=reminders", "定期提醒", ["AI"]],
       ["/admin/rules?tab=capacity", "负荷与需求规则", ["AI"]],
       ["/settings?section=account", "账号与安全", ["AI"]],
-      ["/settings?section=integrations", "连接与集成", ["Jira", "Telegram"]],
+      [
+        "/settings?section=integrations",
+        "连接与集成",
+        ["Jira", "Telegram", "Slack"],
+      ],
       ["/settings?section=preferences", "偏好与代理", ["AI"]],
       [
         "/admin/data-ai?tab=sources",
         "数据来源",
         ["AI", "Atlassian", "Cloud", "Data Center"],
       ],
-      ["/admin/data-ai?tab=im", "IM 入口", ["AI", "Telegram"]],
+      ["/admin/data-ai?tab=im", "IM 入口", ["AI", "Telegram", "Slack"]],
       [
         "/admin/data-ai?tab=model",
         "模型",

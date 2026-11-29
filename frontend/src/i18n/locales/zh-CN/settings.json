@@ -95,7 +95,8 @@
     "platforms": {
       "telegram": "Telegram",
       "feishu": "飞书",
-      "wecom": "企业微信"
+      "wecom": "企业微信",
+      "slack": "Slack"
     },
     "noEmployee": "当前账号没有员工身份，不能绑定。",
     "title": "绑定聊天账号",

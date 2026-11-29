@@ -20,7 +20,7 @@ from app.domains.im.schemas import Platform
 class ImSetting(SQLModel, table=True):
     __tablename__ = "im_setting"
     __table_args__ = (
-        CheckConstraint("platform IN ('feishu', 'wecom', 'telegram')"),
+        CheckConstraint("platform IN ('feishu', 'wecom', 'telegram', 'slack')"),
         ForeignKeyConstraint(
             ["org_id", "updated_by_user_id"],
             ["org_membership.org_id", "org_membership.user_id"],
@@ -47,7 +47,7 @@ class ImBinding(TenantRecord, table=True):
         tenant_fk("employee_id", "employee"),
         UniqueConstraint("org_id", "platform", "external_user_id"),
         UniqueConstraint("org_id", "platform", "employee_id"),
-        CheckConstraint("platform IN ('telegram', 'feishu', 'wecom')"),
+        CheckConstraint("platform IN ('telegram', 'feishu', 'wecom', 'slack')"),
         CheckConstraint("bound_via IN ('code', 'email')"),
     )
     employee_id: UUID
@@ -87,7 +87,7 @@ class ImNotification(TenantRecord, table=True):
         tenant_fk("inbox_item_id", "inbox_item"),
         tenant_fk("employee_id", "employee"),
         UniqueConstraint("org_id", "inbox_item_id", "platform"),
-        CheckConstraint("platform IN ('telegram', 'feishu', 'wecom')"),
+        CheckConstraint("platform IN ('telegram', 'feishu', 'wecom', 'slack')"),
         CheckConstraint("status IN ('pending', 'sent', 'failed')"),
         CheckConstraint("attempts BETWEEN 0 AND 3"),
         Index("ix_im_notification_pending", "org_id", "status", "created_at"),
@@ -108,7 +108,7 @@ class ImAction(SQLModel, table=True):
     __table_args__ = (
         tenant_fk("employee_id", "employee"),
         tenant_fk("session_id", "bot_session"),
-        CheckConstraint("platform IN ('telegram', 'feishu', 'wecom')"),
+        CheckConstraint("platform IN ('telegram', 'feishu', 'wecom', 'slack')"),
     )
     token: str = Field(primary_key=True, max_length=22)
     org_id: UUID = Field(foreign_key="organization.id", index=True)

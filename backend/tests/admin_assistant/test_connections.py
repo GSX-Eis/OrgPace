@@ -139,7 +139,7 @@ def test_missing_im_credentials_roll_back_whole_set(db: Session, demo: tuple) ->
     assert c.get(db, p, row.id).status == "draft"
 
 
-@pytest.mark.parametrize("platform", ["wecom", "telegram"])
+@pytest.mark.parametrize("platform", ["wecom", "telegram", "slack"])
 def test_only_feishu_is_available(db: Session, demo: tuple, platform: str) -> None:
     with pytest.raises(c.ChangeSetError, match="请到网页上修改"):
         proposal(

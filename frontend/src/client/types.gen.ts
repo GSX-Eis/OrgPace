@@ -831,7 +831,7 @@ export type BindingPublic = {
   /**
    * Platform
    */
-  platform: "feishu" | "wecom" | "telegram"
+  platform: "feishu" | "wecom" | "telegram" | "slack"
   /**
    * External User Id
    */
@@ -4877,7 +4877,7 @@ export type ImSettingPublic = {
   /**
    * Platform
    */
-  platform: "feishu" | "wecom" | "telegram"
+  platform: "feishu" | "wecom" | "telegram" | "slack"
   /**
    * Enabled
    */
@@ -13448,7 +13448,7 @@ export type imBindingsDeleteImBindingData = {
     /**
      * Platform
      */
-    platform: "feishu" | "wecom" | "telegram"
+    platform: "feishu" | "wecom" | "telegram" | "slack"
     /**
      * Org Id
      */
@@ -13484,7 +13484,7 @@ export type imBindingsUpdateImBindingNotifyData = {
     /**
      * Platform
      */
-    platform: "feishu" | "wecom" | "telegram"
+    platform: "feishu" | "wecom" | "telegram" | "slack"
     /**
      * Org Id
      */
@@ -13554,7 +13554,7 @@ export type imSettingsPutImSettingData = {
     /**
      * Platform
      */
-    platform: "feishu" | "wecom" | "telegram"
+    platform: "feishu" | "wecom" | "telegram" | "slack"
     /**
      * Org Id
      */
@@ -13590,7 +13590,7 @@ export type imSettingsTestImConnectionData = {
     /**
      * Platform
      */
-    platform: "feishu" | "wecom" | "telegram"
+    platform: "feishu" | "wecom" | "telegram" | "slack"
     /**
      * Org Id
      */

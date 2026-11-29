@@ -28,7 +28,7 @@ from app.models import User
 from app.seed.loader import load_demo
 from tests.utils.demo import DemoSeed
 from tests.utils.drafting import mock_drafting  # noqa: F401
-from tests.utils.im import telegram_server  # noqa: F401
+from tests.utils.im import slack_server, telegram_server  # noqa: F401
 from tests.utils.migrations import (
     MIGRATION_TEMPLATE,
     isolated_database,

@@ -220,7 +220,7 @@ def callback(db: Session, p: Principal, event: Event, identity: str) -> Reply | 
             p,
             session.id,
             TypeAdapter(s.Action).validate_python(row.action),
-            client_name=f"内置助手（{ {'telegram': 'Telegram', 'feishu': '飞书', 'wecom': '企业微信'}[event.platform] }）",
+            client_name=f"内置助手（{ {'telegram': 'Telegram', 'feishu': '飞书', 'wecom': '企业微信', 'slack': 'Slack'}[event.platform] }）",
             commit=False,
         )
     # Commit consumption with the core's business writes, never before them.

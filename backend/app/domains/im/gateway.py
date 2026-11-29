@@ -24,6 +24,7 @@ from app.domains.bot.attachments import AttachmentError
 from app.domains.im import actions, binding
 from app.domains.im.adapters.base import Adapter, Event, ImError
 from app.domains.im.adapters.feishu import Feishu
+from app.domains.im.adapters.slack import Slack
 from app.domains.im.adapters.telegram import Telegram
 from app.domains.im.adapters.wecom import Wecom
 from app.domains.im.models import ImEvent, ImSetting
@@ -36,6 +37,7 @@ ADAPTERS: dict[Platform, type[Adapter]] = {
     "telegram": Telegram,
     "wecom": Wecom,
     "feishu": Feishu,
+    "slack": Slack,
 }
 logger = logging.getLogger(__name__)
 
@@ -441,15 +443,22 @@ class Gateway:
             if on_ready is not None and isinstance(adapter, Feishu)
             else None
         )
+        drain_error: ImError | None = None
         try:
             async with asyncio.TaskGroup() as group:
                 while True:
-                    async for event in adapter.poll():
-                        mark_ready()
-                        user = event.external_user_id
-                        task = group.create_task(handle(event, pending.get(user)))
-                        pending[user] = task
-                        task.add_done_callback(partial(finished, user))
+                    try:
+                        async for event in adapter.poll():
+                            mark_ready()
+                            user = event.external_user_id
+                            task = group.create_task(handle(event, pending.get(user)))
+                            pending[user] = task
+                            task.add_done_callback(partial(finished, user))
+                    except ImError as error:
+                        if not error.drain:
+                            raise
+                        drain_error = error
+                        break
                     mark_ready()
                     if isinstance(
                         adapter, Wecom
@@ -470,10 +479,12 @@ class Gateway:
         finally:
             if ready_handle is not None:
                 ready_handle.cancel()
+        if drain_error is not None:
+            raise drain_error
 
     async def connect(self, org_id: UUID, platform: Platform, credentials: str) -> None:
         delay = 1
-        identity = None
+        held: set[tuple[Platform, str]] = set()
         adapter = None
         try:
             while True:
@@ -484,16 +495,21 @@ class Gateway:
                     )
                     if isinstance(adapter, Wecom):
                         identity = adapter.credentials["bot_id"]
-                        if self.identities.get((platform, identity), org_id) != org_id:
+                        key = (platform, identity)
+                        if self.identities.get(key, org_id) != org_id:
                             raise ImError("bot_already_used")
-                        self.identities[platform, identity] = org_id
+                        self.identities[key] = org_id
+                        held.add(key)
                     identity = await adapter.test_connection()
                     authenticated = True
-                    key = platform, identity
-                    owner = self.identities.get(key)
-                    if owner is not None and owner != org_id:
+                    keys = [(platform, identity)]
+                    if isinstance(adapter, Slack) and adapter.app_id:
+                        keys.append(("slack", f"app:{adapter.app_id}"))
+                    if any(self.identities.get(k, org_id) != org_id for k in keys):
                         raise ImError("bot_already_used")
-                    self.identities[key] = org_id
+                    for k in keys:
+                        self.identities[k] = org_id
+                        held.add(k)
                     if not await delivery._run(
                         partial(
                             self.connection_state,
@@ -506,9 +522,10 @@ class Gateway:
                     ):
                         return
                     self.adapters[org_id, platform] = credentials, adapter
-                    delay = 1
 
                     def reset_restart_delay() -> None:
+                        nonlocal delay
+                        delay = 1
                         self.restart_delays.pop((org_id, platform), None)
 
                     await self.poll(
@@ -567,8 +584,9 @@ class Gateway:
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 60)
         finally:
-            if identity and self.identities.get((platform, identity)) == org_id:
-                del self.identities[platform, identity]
+            for k in held:
+                if self.identities.get(k) == org_id:
+                    del self.identities[k]
 
     async def _restart(
         self, org_id: UUID, platform: Platform, credentials: str, delay: int
