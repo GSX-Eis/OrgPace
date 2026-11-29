@@ -65,3 +65,5 @@
 - [ADR-0054：排程评测与 SolverPort](0054-solver-port.md)（B2 已按 D-033 放行。CP-SAT 用单个需求的授权快照生成候选，承诺仍须人工确认）
 - [ADR-0055：全站中英文双语界面与语言偏好记忆](0055-bilingual-ui.md)
 - [ADR-0056：Slack Socket Mode 协同入口](0056-slack-entrance.md)
+- [ADR-0057：去部门化纯内存调度微内核](0057-scheduling-microkernel.md)
+- [ADR-0058：外围双策略切面、员工隐私不变量与旧表五阶段退役](0058-policy-shell-and-retirement.md)
