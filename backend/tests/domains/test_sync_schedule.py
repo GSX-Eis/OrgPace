@@ -344,6 +344,13 @@ def test_dispatch_rolls_back_queue_and_due_time(
         "AND args->>'org_id' = :org"
     )
     try:
+        assert (
+            app.periodic_registry.periodic_tasks[
+                ("sources.dispatch_scheduled", "")
+            ].cron
+            == "0 * * * *"
+        )
+        assert schedule.DISPATCH_FAILURE_BACKOFF > timedelta(hours=1)
         schedule.dispatch_due_syncs(db, now)
         db.expire_all()
         expected_backoff = now + schedule.DISPATCH_FAILURE_BACKOFF
@@ -360,13 +367,21 @@ def test_dispatch_rolls_back_queue_and_due_time(
         assert "synthetic queue failure" not in caplog.text
         assert "synthetic-invalid-config" not in caplog.text
 
-        # Within the backoff window, repeated cron ticks must not re-run or re-error.
-        schedule.dispatch_due_syncs(db, now)
-        schedule.dispatch_due_syncs(db, expected_backoff - timedelta(seconds=1))
-        db.expire_all()
-        assert connection_for(db, bad_org).next_sync_at == expected_backoff
-        assert not db.exec(select(SyncRun).where(SyncRun.org_id == bad_org)).all()
-        assert len([r for r in caplog.records if str(bad_org) in r.getMessage()]) == 1
+        # Within the backoff window, repeated hourly cron ticks must not re-run or re-error.
+        for offset in (
+            timedelta(0),
+            timedelta(hours=1),
+            timedelta(hours=5),
+            schedule.DISPATCH_FAILURE_BACKOFF - timedelta(seconds=1),
+        ):
+            schedule.dispatch_due_syncs(db, now + offset)
+            db.expire_all()
+            assert connection_for(db, bad_org).next_sync_at == expected_backoff
+            assert not db.exec(select(SyncRun).where(SyncRun.org_id == bad_org)).all()
+            assert not db.execute(query, {"org": str(bad_org)}).all()
+            assert (
+                len([r for r in caplog.records if str(bad_org) in r.getMessage()]) == 1
+            )
 
         # Once the transient failure clears and the backoff window elapses, dispatch recovers.
         if failure == "config":
@@ -381,7 +396,9 @@ def test_dispatch_rolls_back_queue_and_due_time(
         db.expire_all()
         recovered_run = db.exec(select(SyncRun).where(SyncRun.org_id == bad_org)).one()
         assert recovered_run.trigger == "schedule"
-        assert connection_for(db, bad_org).next_sync_at > expected_backoff
+        assert connection_for(db, bad_org).next_sync_at == schedule.add_period(
+            expected_backoff, "monthly"
+        )
         recovered_job = db.execute(query, {"org": str(bad_org)}).scalar_one()
         assert recovered_job["run_id"] == str(recovered_run.id)
     finally:

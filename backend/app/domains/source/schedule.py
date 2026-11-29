@@ -13,7 +13,8 @@ from app.domains.source.sync import _enqueue, active_sync
 from app.domains.work.ingest import IngestCounts
 
 logger = logging.getLogger(__name__)
-DISPATCH_FAILURE_BACKOFF = timedelta(minutes=15)
+# Must exceed the hourly cron interval ("0 * * * *") so failed connections skip ticks.
+DISPATCH_FAILURE_BACKOFF = timedelta(hours=6)
 
 
 def add_period(anchor: datetime, schedule: str) -> datetime:
