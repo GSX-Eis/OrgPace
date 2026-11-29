@@ -99,15 +99,7 @@ def _tarjan_cycles(
 
 
 def _satisfies_cap(g: WorldGraph, p: PersonNode, req: CapabilityRequirement) -> bool:
-    req_rank = g.capability_rank(req.minimum_level)
-    for c in p.capabilities:
-        if c.key != req.key or c.status == "unverified":
-            continue
-        if req_rank >= 0 and g.capability_rank(c.level) >= req_rank:
-            return True
-        if req_rank < 0 and c.level == req.minimum_level:
-            return True
-    return False
+    return g.person_satisfies_requirement(p, req)
 
 
 def _kv(**kw: DetailValue) -> _Details:
@@ -253,6 +245,37 @@ def _check_capacity(
             )
             cd, m = "insufficient_data", f"Insufficient '{pid}' {ws}"
             hard.append(_VF(cd, _HD, m, pid, None, None, ws, _kv(reason=why)))
+            known_load = assigned[(pid, ws)] + (
+                wa.external_committed_percent if wa is not None else 0
+            )
+            cap = (
+                (
+                    wa.effective_elastic_cap()
+                    if allow_elastic
+                    else wa.effective_regular_cap()
+                )
+                if wa is not None
+                else 100
+            )
+            if known_load > cap:
+                d = _kv(
+                    total_load=known_load,
+                    cap=cap,
+                    excess_percent=known_load - cap,
+                    lower_bound=True,
+                )
+                hard.append(
+                    _VF(
+                        "over_capacity",
+                        _HI,
+                        f"Over '{pid}' {ws}",
+                        pid,
+                        None,
+                        None,
+                        ws,
+                        d,
+                    )
+                )
             continue
         if used_fc:
             d = _kv(source=wa.source, forecast_other_percent=other_val)

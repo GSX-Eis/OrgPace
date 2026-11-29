@@ -2,8 +2,9 @@
 
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Literal
+from typing import Final, Literal
 
+DEFAULT_WORK_ALLOCATION_PERCENT: Final[int] = 70
 _WORK_DEP = frozenset({"finish_to_start", "start_to_start"})
 _COLLAB = frozenset({"co_create", "mentor_review", "handoff", "parallel"})
 _AvailSrc = Literal["confirmed", "manager_override", "agent_auto", "unconfirmed"]
@@ -186,3 +187,24 @@ class WorldGraph:
     def capability_rank(self, level: str) -> int:
         lvls = self.capability_levels
         return lvls.index(level) if level in lvls else -1
+
+    def requirement_min_rank(self, minimum_level: str) -> int | None:
+        """Return minimum rank for ``minimum_level`` (``""`` -> 0), or ``None`` if unregistered."""
+        if minimum_level == "":
+            return 0
+        rank = self.capability_rank(minimum_level)
+        return rank if rank >= 0 else None
+
+    def person_satisfies_requirement(
+        self, person: PersonNode, req: CapabilityRequirement
+    ) -> bool:
+        """Return True when ``person`` holds a verified/tentative capability meeting ``req``."""
+        min_rank = self.requirement_min_rank(req.minimum_level)
+        if min_rank is None:
+            return False
+        return any(
+            c.key == req.key
+            and c.status != "unverified"
+            and self.capability_rank(c.level) >= min_rank
+            for c in person.capabilities
+        )

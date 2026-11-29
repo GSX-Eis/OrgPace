@@ -46,6 +46,7 @@ from .projections import (
     project_workload,
 )
 from .types import (
+    DEFAULT_WORK_ALLOCATION_PERCENT,
     CapabilityRecord,
     CapabilityRequirement,
     CommitmentEdge,
@@ -75,6 +76,7 @@ __all__ = [
     "CapabilityRequirement",
     "CommitmentEdge",
     "CpSatGraphSolver",
+    "DEFAULT_WORK_ALLOCATION_PERCENT",
     "DependencyProjection",
     "DetailValue",
     "FindingSeverity",

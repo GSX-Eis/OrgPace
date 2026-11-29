@@ -6,6 +6,7 @@ import pytest
 
 import app.domains.scheduling_core as sc
 from app.domains.scheduling_core import (
+    DEFAULT_WORK_ALLOCATION_PERCENT,
     CapabilityRecord,
     CapabilityRequirement,
     CommitmentEdge,
@@ -62,6 +63,7 @@ def _wa(
 
 def test_public_api_exports_and_purity_gate() -> None:
     expected = {
+        "DEFAULT_WORK_ALLOCATION_PERCENT",
         "WorldGraph",
         "PersonNode",
         "GoalNode",
@@ -178,12 +180,72 @@ def test_mixed_dependency_cannot_create_hard_violation() -> None:
         (RelationEdge("ab", "work_dependency", "a", "b", "finish_to_start"),),
     )
     assert validate(g).hard_violation_count == 0
-    try:
-        result = CpSatGraphSolver().solve(g, current_week=W1, max_delay_weeks=1)
-    except SolverIncompleteError:
-        return
+    result = CpSatGraphSolver().solve(g, current_week=W1, max_delay_weeks=1)
     assert result.filled_work_ids == () and set(result.unfilled_work_ids) == {"a", "b"}
     assert validate(result.graph).hard_violation_count == 0
+
+
+def test_cb1_capability_cross_module_consistency() -> None:
+    assert DEFAULT_WORK_ALLOCATION_PERCENT == 70
+    p_sr = PersonNode(
+        "p_sr",
+        (CapabilityRecord("sql", "senior", "confirmed", 5),),
+        (_wa(W1, other=0),),
+    )
+    w_any = WorkNode(
+        "w_any",
+        "g1",
+        "SQL",
+        "D",
+        W1,
+        D5,
+        (CapabilityRequirement("sql", "", True),),
+        allocation_percent=50,
+    )
+    g_any = WorldGraph((p_sr,), (GoalNode("g1", "G", W1, D5),), (w_any,))
+    res_any = CpSatGraphSolver().solve(g_any, current_week=W1, max_delay_weeks=0)
+    assert res_any.filled_work_ids == ("w_any",)
+    assert validate(res_any.graph).soft_risks == ()
+    bn_any = next(
+        b
+        for b in project_workload(res_any.graph).capability_bottlenecks
+        if b.capability_key == "sql"
+    )
+    assert bn_any.shortage_percent_weeks == 0 and not bn_any.is_bottleneck
+
+    w_l5 = WorkNode(
+        "w_l5",
+        "g1",
+        "SQL5",
+        "D",
+        W1,
+        D5,
+        (CapabilityRequirement("sql", "L5", True),),
+        allocation_percent=50,
+    )
+    g_l5 = WorldGraph(
+        (p_sr,),
+        (GoalNode("g1", "G", W1, D5),),
+        (w_l5,),
+        commitments=(CommitmentEdge("c", "p_sr", "w_l5", 50, W1, D5),),
+    )
+    assert (
+        CpSatGraphSolver()
+        .solve(
+            WorldGraph((p_sr,), (GoalNode("g1", "G", W1, D5),), (w_l5,)),
+            current_week=W1,
+            max_delay_weeks=0,
+        )
+        .filled_work_ids
+        == ()
+    )
+    assert [f.code for f in validate(g_l5).soft_risks] == ["unverified_capability_solo"]
+    bn_l5 = next(
+        b
+        for b in project_workload(g_l5).capability_bottlenecks
+        if b.capability_key == "sql"
+    )
+    assert bn_l5.shortage_percent_weeks == 50 and bn_l5.is_bottleneck
 
 
 def test_filled_subgraph_filters_nested_commitments() -> None:

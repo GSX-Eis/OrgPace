@@ -423,3 +423,52 @@ def test_staggered_multi_segment_max_stays_and_hc2_backfill() -> None:
         if c.work_id == "w" and c.start_date == wks[1]
     ]
     assert "r" in new_w1 and "p" not in new_w1
+
+
+def test_gate2_cb3_cb6_default_alloc_preload_clamp_and_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # CB3: allocation_percent=None uses DEFAULT_WORK_ALLOCATION_PERCENT (70)
+    p_ok = _mkp("p", _wa(W1, 0, reg=70), caps=CAP)
+    w_none = WN("w_none", "g1", "w_none", "d", W1, E1, REQ, allocation_percent=None)
+    res_none = _solve(_wg((p_ok,), (w_none,)), delay=0, cur=W1)
+    assert res_none.filled_work_ids == ("w_none",)
+    assert (
+        res_none.graph.commitments[0].allocation_percent
+        == st.DEFAULT_WORK_ALLOCATION_PERCENT
+    )
+
+    # CB6a: negative allocation_percent on unfilled work must not poison pre_load
+    p_a = _mkp("p_a", _wa(W1, 30, reg=70))
+    p_b = _mkp("p_b", _wa(W1, 10, reg=70))
+    g_neg = _wg(
+        (p_a, p_b),
+        (_wn("w_bad", pct=50), _wn("w_good", pct=50)),
+        comms=(CE("c_neg", "p_a", "w_bad", -50, W1, E1),),
+    )
+    res_neg = _solve(g_neg, delay=0, cur=W1)
+    assert res_neg.filled_work_ids == ("w_good",)
+    assert [c.person_id for c in res_neg.filled_subgraph().all_commitments()] == ["p_b"]
+
+    # CB6b: negative max_delay_weeks rejected
+    with pytest.raises(ValueError, match="max_delay_weeks"):
+        _solve(_wg((p_b,), (_wn("w_good", pct=50),)), delay=-1, cur=W1)
+
+    # CB6c: deadline exhaustion during post-solve validate raises SolverIncompleteError
+    state = {"expired": False}
+    real_validate = ca.validate
+    monkeypatch.setattr(ca, "perf_counter", lambda: 2.0 if state["expired"] else 0.0)
+
+    def _late_validate(*args: object, **kwargs: object) -> object:
+        rep = real_validate(*args, **kwargs)  # type: ignore[arg-type]
+        state["expired"] = True
+        return rep
+
+    monkeypatch.setattr(ca, "validate", _late_validate)
+    with pytest.raises(ca.SolverIncompleteError, match="time budget exhausted"):
+        ca.CpSatGraphSolver().solve(
+            _wg((p_b,), (_wn("w_good", pct=50),)),
+            max_delay_weeks=0,
+            current_week=W1,
+            timeout_seconds=1.0,
+        )

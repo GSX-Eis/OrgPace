@@ -74,25 +74,12 @@ def _check_deadline(deadline: float) -> None:
         raise SolverIncompleteError("CP-SAT time budget exhausted")
 
 
-def _meets_level(g: st.WorldGraph, caps: list[st.CapabilityRecord], lvl: str) -> bool:
-    if not caps:
-        return False
-    if not lvl:
-        return any(g.capability_rank(c.level) >= 0 for c in caps)
-    mr = g.capability_rank(lvl)
-    return mr >= 0 and any(g.capability_rank(c.level) >= mr for c in caps)
-
-
 def _match_caps(g: st.WorldGraph, p: st.PersonNode, w: st.WorkNode) -> int | None:
     if not p.active:
         return None
-    by_key: dict[str, list[st.CapabilityRecord]] = defaultdict(list)
-    for c in p.capabilities:
-        if c.status != "unverified":
-            by_key[c.key].append(c)
     opt = 0
     for r in w.required_capabilities:
-        ok = _meets_level(g, by_key.get(r.key, []), r.minimum_level)
+        ok = g.person_satisfies_requirement(p, r)
         if r.required and not ok:
             return None
         if not r.required and ok:
@@ -254,6 +241,8 @@ class CpSatGraphSolver:
         current_week: date | None = None,
         timeout_seconds: float = 10.0,
     ) -> SolveResult:
+        if max_delay_weeks < 0:
+            raise ValueError("max_delay_weeks must be non-negative")
         from ortools.sat.python import cp_model
 
         deadline = perf_counter() + timeout_seconds
@@ -270,7 +259,7 @@ class CpSatGraphSolver:
         for c in existing:
             by_wid[c.work_id].append(c)
             for ws in st.iter_weeks(c.start_date, c.end_date):
-                pre_load[(c.person_id, ws)] += c.allocation_percent
+                pre_load[(c.person_id, ws)] += max(0, c.allocation_percent)
 
         blocked_wids = _blocked_by_cycles(graph)
         model = cp_model.CpModel()
@@ -362,7 +351,11 @@ class CpSatGraphSolver:
         for w in graph.works:
             check()
             wid = w.work_id
-            alloc = 100 if w.allocation_percent is None else w.allocation_percent
+            alloc = (
+                w.allocation_percent
+                if w.allocation_percent is not None
+                else st.DEFAULT_WORK_ALLOCATION_PERCENT
+            )
             bad = wid in blocked_wids or w.window_end < w.window_start
             if bad or w.headcount <= 0 or alloc <= 0:
                 continue
@@ -522,6 +515,7 @@ class CpSatGraphSolver:
             raise SolverIncompleteError(
                 f"Solver output failed post-solve validate: {codes}"
             )
+        check()
         return SolveResult(
             out, tuple(filled_ids), tuple(unfilled_ids), sum(delays_by_wid.values())
         )

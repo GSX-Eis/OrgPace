@@ -7,6 +7,7 @@ from datetime import date, timedelta
 from typing import NamedTuple
 
 from .types import (
+    DEFAULT_WORK_ALLOCATION_PERCENT,
     CommitmentEdge,
     GoalNode,
     PersonNode,
@@ -184,6 +185,7 @@ class ImpactDiff:
     inactive_assigned_works: tuple[tuple[str, str], ...]
     inverted_dependencies: tuple[str, ...]
     new_dependency_cycles: tuple[tuple[str, ...], ...] = ()
+    new_insufficient_data_weeks: tuple[tuple[str, date], ...] = ()
 
 
 class _Ctx(NamedTuple):
@@ -196,6 +198,7 @@ class _Ctx(NamedTuple):
     rows: tuple[PersonWeekLoad, ...]
     by_pw: dict[tuple[str, date], PersonWeekLoad]
     hroom: dict[tuple[str, date], int]
+    occ_ins: frozenset[tuple[str, date]]
 
 
 def _in_w(s: date, e: date, sc: ProjectionScope) -> bool:
@@ -219,6 +222,7 @@ def _week_load_rows(
     tuple[PersonWeekLoad, ...],
     dict[tuple[str, date], PersonWeekLoad],
     dict[tuple[str, date], int],
+    frozenset[tuple[str, date]],
 ]:
     all_c = graph.all_commitments()
     in_pw: dict[tuple[str, date], dict[str, int]] = defaultdict(
@@ -232,21 +236,30 @@ def _week_load_rows(
             if c.work_id in unclipped_wids
             else _clip(c.start_date, c.end_date, sc)
         )
+        pct = max(0, c.allocation_percent)
         for w in wks:
-            in_pw[(c.person_id, w)][c.work_id] += c.allocation_percent
+            in_pw[(c.person_id, w)][c.work_id] += pct
     for c in all_c:
         if c.commitment_id not in in_cids:
-            for w in _clip(c.start_date, c.end_date, sc):
-                ext_pw[(c.person_id, w)] += c.allocation_percent
+            pct = max(0, c.allocation_percent)
+            for w in iter_weeks(c.start_date, c.end_date):
+                ext_pw[(c.person_id, w)] += pct
     sws = week_start(sc.window_start) if sc.window_start else None
     swe = week_start(sc.window_end) if sc.window_end else None
     rows, by_pw, hroom = [], {}, {}
     for p in people:
-        amap = {wa.week_start: wa for wa in p.weekly_availability}
+        amap = {wa.week_start: wa for wa in reversed(p.weekly_availability)}
         cands = {
             w for w in amap if (sws is None or w >= sws) and (swe is None or w <= swe)
         }
         cands.update(w for pid, w in in_pw if pid == p.person_id)
+        cands.update(
+            w
+            for pid, w in ext_pw
+            if pid == p.person_id
+            and (sws is None or w >= sws)
+            and (swe is None or w <= swe)
+        )
         if sc.window_start and sc.window_end:
             cands.update(iter_weeks(sc.window_start, sc.window_end))
         for w in sorted(cands):
@@ -277,7 +290,13 @@ def _week_load_rows(
                 hroom[(p.person_id, w)] = max(0, rc - other - ext_a)
             rows.append(row)
             by_pw[(p.person_id, w)] = row
-    return tuple(rows), by_pw, hroom
+    occ_ins = frozenset(
+        (r.person_id, r.week_start)
+        for r in rows
+        if r.is_insufficient_data
+        and (bool(r.work_loads) or (r.person_id, r.week_start) in ext_pw)
+    )
+    return tuple(rows), by_pw, hroom, occ_ins
 
 
 def _ctx(
@@ -325,8 +344,8 @@ def _ctx(
             c_l, key=lambda c: (c.work_id, c.person_id, c.start_date, c.commitment_id)
         )
     )
-    rows, by_pw, hroom = _week_load_rows(graph, people, comms, sc, track_wids)
-    return _Ctx(graph, sc, goals, works, people, comms, rows, by_pw, hroom)
+    rows, by_pw, hroom, occ_ins = _week_load_rows(graph, people, comms, sc, track_wids)
+    return _Ctx(graph, sc, goals, works, people, comms, rows, by_pw, hroom, occ_ins)
 
 
 def _sched(ctx: _Ctx, unclipped: frozenset[str] = frozenset()) -> ScheduleProjection:
@@ -370,8 +389,8 @@ def _sched(ctx: _Ctx, unclipped: frozenset[str] = frozenset()) -> ScheduleProjec
 
 
 def _req_rank(graph: WorldGraph, level: str) -> int:
-    rk = graph.capability_rank(level)
-    return rk if rk >= 0 else len(graph.capability_levels)
+    min_rank = graph.requirement_min_rank(level)
+    return min_rank if min_rank is not None else len(graph.capability_levels)
 
 
 def _work(ctx: _Ctx) -> WorkloadProjection:
@@ -410,17 +429,19 @@ def _work(ctx: _Ctx) -> WorkloadProjection:
         if not req_max:
             continue
         wc = cbw.get(w.work_id, [])
+        effective_alloc = (
+            w.allocation_percent
+            if w.allocation_percent is not None
+            else DEFAULT_WORK_ALLOCATION_PERCENT
+        )
+        nominal_demand = max(0, w.headcount) * max(0, effective_alloc)
         for ws in ww:
-            if w.allocation_percent is not None:
-                wd = w.headcount * w.allocation_percent
-            elif wc:
-                wd = sum(
-                    c.allocation_percent
-                    for c in wc
-                    if ws in _clip(c.start_date, c.end_date, ctx.sc)
-                )
-            else:
-                wd = w.headcount * 70
+            actual_week_committed = sum(
+                max(0, c.allocation_percent)
+                for c in wc
+                if ws in _clip(c.start_date, c.end_date, ctx.sc)
+            )
+            wd = max(nominal_demand, actual_week_committed)
             if wd > 0:
                 for ck, rk in req_max.items():
                     dem_rw[ck][ws][rk] += wd
@@ -753,6 +774,7 @@ def _propagate_schedule(
     dict[str, list[str]],
     tuple[ResourceConflictEdge, ...],
     frozenset[tuple[str, date]],
+    frozenset[tuple[str, date]],
 ]:
     wmap = {w.work_id: w for w in ctx.works}
     eff_s = {wid: w.window_start for wid, w in wmap.items()}
@@ -768,6 +790,7 @@ def _propagate_schedule(
     enc_ov: set[tuple[str, date]] = {
         (r.person_id, r.week_start) for r in ctx.rows if r.is_overloaded
     }
+    enc_ins: set[tuple[str, date]] = set(ctx.occ_ins)
     _record_rcs(all_rc, _conflicts_from_rows(ctx.rows, ctx.sc.allow_elastic, has_wa))
 
     for _ in range(len(wmap) * 2 + 4):
@@ -799,10 +822,11 @@ def _propagate_schedule(
             )
             for c in ctx.comms
         )
-        rows, _, _ = _week_load_rows(
+        rows, _, _, step_ins = _week_load_rows(
             ctx.graph, ctx.people, eff_comms, ctx.sc, unclipped
         )
         enc_ov.update((r.person_id, r.week_start) for r in rows if r.is_overloaded)
+        enc_ins.update(step_ins)
         rcs = _conflicts_from_rows(rows, ctx.sc.allow_elastic, has_wa)
         _record_rcs(all_rc, rcs)
         added = False
@@ -824,6 +848,7 @@ def _propagate_schedule(
         {k: sorted(v) for k, v in blks.items()},
         tuple(all_rc.values()),
         frozenset(enc_ov),
+        frozenset(enc_ins),
     )
 
 
@@ -866,13 +891,14 @@ def diff_impact(
     be_map = {ws.work_id: ws.milestone_end for gs in bs.goals for ws in gs.works}
     ae_map = {ws.work_id: ws.milestone_end for gs in as_.goals for ws in gs.works}
 
-    b_eff, b_blk, b_rcs, ov_b = _propagate_schedule(
+    b_eff, b_blk, b_rcs, ov_b, ins_b = _propagate_schedule(
         bc, be_map, bd.work_dependencies, t_wids
     )
-    a_eff, a_blk, a_rcs, ov_a = _propagate_schedule(
+    a_eff, a_blk, a_rcs, ov_a, ins_a = _propagate_schedule(
         ac, ae_map, ad.work_dependencies, t_wids
     )
     new_over = tuple(sorted(ov_a - ov_b))
+    new_ins = tuple(sorted(ins_a - ins_b))
     b_act, a_act = (
         {p.person_id for p in bc.people if p.active},
         {p.person_id for p in ac.people if p.active},
@@ -974,4 +1000,5 @@ def diff_impact(
         new_inact,
         new_inv,
         new_cyc,
+        new_ins,
     )

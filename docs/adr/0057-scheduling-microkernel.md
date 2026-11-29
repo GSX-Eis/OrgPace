@@ -28,7 +28,7 @@
 | --- | --- |
 | `PersonNode` | `person_id`、多维 `capabilities`（`CapabilityRecord`: `key`, `level`, `status: Literal["confirmed", "tentative", "unverified"]`, `evidence_count`, `latest_evidence_at`）、`weekly_availability`（`WeeklyAvailability`）、`active_commitments`（既有承诺，与图上承诺按 `commitment_id` 去重防双计）、`collaboration_history: frozenset[str]`（仅记录曾共同合作的 `person_id` 集合，严禁打分或排名）、`active: bool`、`organization_meta`（纯透传不可变元数据，**内核算子严禁读取或用于过滤**） |
 | `GoalNode` | `goal_id`、`title`、`target_start`、`target_end`、`priority` |
-| `WorkNode` | `work_id`、`goal_id`、`title`、`deliverable`、`required_capabilities`（`CapabilityRequirement`: `key`, `minimum_level`, `required`）、`window_start`、`window_end`、`work_kind`（`execution` / `co_design` / `review_mentoring` / `verification`）、`parent_work_id: str \| None`、`headcount`、`allocation_percent` |
+| `WorkNode` | `work_id`、`goal_id`、`title`、`deliverable`、`required_capabilities`（`CapabilityRequirement`: `key`, `minimum_level`, `required`）、`window_start`、`window_end`、`work_kind`（`execution` / `co_design` / `review_mentoring` / `verification`）、`parent_work_id: str \| None`、`headcount`、`allocation_percent`（`None` 时全内核统一按 `DEFAULT_WORK_ALLOCATION_PERCENT = 70` 估算需求与求解） |
 | `RelationEdge` & `CommitmentEdge` | `RelationEdge` 显式存储两类边：**`work_dependency`**（`finish_to_start` / `start_to_start`）与 **`person_collaboration`**（关联 `work_id`，含 `co_create` / `mentor_review` / `handoff` / `parallel`）；`CommitmentEdge` 表达 `person_id -> work_id` 的投入承诺（`allocation_percent`、`start_date`、`end_date`、`role_in_work`）。**第三类依赖 `resource_conflict` 绝不落静态边**，由纯函数按 `(person_id, week_start)` 实时派生 |
 
 `WeeklyAvailability` 完整继承 [ADR-0046](0046-agent-planning-capacity.md)（NERE-1316）确立的 70%/30% 配额弹性模型与零历史诚实原则：
@@ -72,7 +72,7 @@ apply_patch(graph: WorldGraph, patch: GraphPatch) -> WorldGraph
 - `project_schedule(graph, scope) -> ScheduleProjection`：输出 `Goal -> Work -> Person(role_in_work, segments)` 集成排期、甘特分段、里程碑及各 `Goal` 的 `projected_delivery_date`；
 - `project_workload(graph, scope) -> WorkloadProjection`：输出每人每周负载（常规/弹性分栏、`is_overloaded`、`is_insufficient_data`、`used_forecast` 及空闲窗口）、按能力维度的全局产能瓶颈汇总，以及跨界闲置已验证能力人员识别；
 - `project_dependency(graph, scope) -> DependencyProjection`：合并 `work_dependencies`、`person_collaborations` 与实时派生的 `resource_conflicts`，计算逻辑关键路径（`logic_critical_path`，CPM）与资源受限关键路径（`resource_constrained_critical_path`）；遇到环路时安全置 `has_cycle=True` 返回空路径而非死循环；
-- `diff_impact(before_graph, after_graph, scope) -> ImpactDiff`：精确对比注入 `RT Feedback` 或任意 `GraphPatch` 前后的直接与级联延期天数、新增逻辑阻塞链、新增同人 `resource_conflict` 阻塞链及新增校验阻断项。
+- `diff_impact(before_graph, after_graph, scope) -> ImpactDiff`：精确对比注入 `RT Feedback` 或任意 `GraphPatch` 前后的直接与级联延期天数、新增逻辑阻塞链、新增同人 `resource_conflict` 阻塞链及新增校验阻断项（含 `new_overloaded_weeks`、`new_insufficient_data_weeks`、`inactive_assigned_works`、`inverted_dependencies`、`new_dependency_cycles`）。
 
 ### 6. `GraphSolverPort` 与 `CpSatGraphSolver` 适配
 

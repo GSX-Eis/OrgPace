@@ -346,3 +346,50 @@ def test_verdict_priority_and_20_random_invariants() -> None:
 
     pkg = Path(__file__).resolve().parents[3] / "app" / "domains" / "scheduling_core"
     assert check_scheduling_core_purity(pkg) == []
+
+
+@pytest.mark.parametrize(
+    ("min_level", "person_level", "person_status", "want_risk"),
+    [
+        ("", "senior", "confirmed", []),
+        ("", "junior", "tentative", []),
+        ("", "senior", "unverified", ["unverified_capability_solo"]),
+        ("", "L5", "confirmed", ["unverified_capability_solo"]),
+        ("L5", "senior", "confirmed", ["unverified_capability_solo"]),
+        ("L5", "L5", "confirmed", ["unverified_capability_solo"]),
+    ],
+)
+def test_cb1_capability_empty_and_unregistered_min_level(
+    min_level: str,
+    person_level: str,
+    person_status: str,
+    want_risk: list[str],
+) -> None:
+    p = _p("p", (CR("sql", person_level, person_status, 2),))  # type: ignore[arg-type]
+    w = _w("w", reqs=(REQ("sql", min_level),))
+    rep = validate(_g((p,), (w,), cs=(_c("c", "p", "w", 30),)))
+    assert rep.verdict == "feasible"
+    assert _codes(rep, soft=True) == want_risk
+
+
+@pytest.mark.parametrize("records", [(_wa(W1, 0, None, src="unconfirmed"),), ()])
+@pytest.mark.parametrize("allow_elastic", [False, True])
+def test_cb4_known_lower_bound_overload_overrides_insufficient_data(
+    records: tuple[WeeklyAvailability, ...], allow_elastic: bool
+) -> None:
+    p = PersonNode("p", weekly_availability=records)
+    g = _g(
+        (p,), (_w("a"), _w("b")), cs=(_c("ca", "p", "a", 60), _c("cb", "p", "b", 60))
+    )
+    rep = validate(g, allow_elastic=allow_elastic)
+    assert rep.verdict == "infeasible"
+    assert {"over_capacity", "insufficient_data"} <= set(_codes(rep))
+    assert "elastic_quota_used" not in _codes(rep, soft=True)
+    ov = next(f for f in rep.hard_findings if f.code == "over_capacity")
+    exp_cap = 0 if records else 100
+    assert dict(ov.details) == {
+        "total_load": 120,
+        "cap": exp_cap,
+        "excess_percent": 120 - exp_cap,
+        "lower_bound": True,
+    }

@@ -21,6 +21,7 @@ from app.domains.scheduling_core.projections import (
     project_workload,
 )
 from app.domains.scheduling_core.types import (
+    DEFAULT_WORK_ALLOCATION_PERCENT,
     CapabilityRecord,
     CapabilityRequirement,
     CommitmentEdge,
@@ -647,3 +648,114 @@ def test_gate1_blocker_regressions(case: str) -> None:
             and b_ops.shortage_percent_weeks == 20
         )
         assert w_j.work_id == "b"
+
+
+def test_gate2_cb1_cb2_cb3_cb5_regressions() -> None:
+    g_node = GoalNode("g1", "G", W1, D13)
+    # CB1: empty minimum_level accepts any registered level; unregistered "L5" is bottleneck
+    p_sr = _p("p", (CR("sql", "senior", "confirmed", 2),), (_wa(W1, 100, 0),))
+    bn_any = project_workload(
+        WorldGraph((p_sr,), (g_node,), (_w("w", W1, D5, (REQ("sql", ""),), alloc=50),))
+    ).capability_bottlenecks[0]
+    assert bn_any.shortage_percent_weeks == 0 and not bn_any.is_bottleneck
+    bn_l5 = project_workload(
+        WorldGraph(
+            (p_sr,), (g_node,), (_w("w", W1, D5, (REQ("sql", "L5"),), alloc=50),)
+        )
+    ).capability_bottlenecks[0]
+    assert bn_l5.shortage_percent_weeks == 50 and bn_l5.is_bottleneck
+
+    # CB2a: scoped diff_impact keeps out-of-window commitments when tracked work shifts out
+    p1 = _p("p1", (), (_wa(W1, 100, 10), _wa(W2, 100, 10)))
+    g_cb2 = WorldGraph(
+        (p1,),
+        (g_node, GoalNode("g2", "G2", W1, D13)),
+        (
+            _w("w1", W1, D5, alloc=40),
+            WN("w2", "g2", "W2", "D", W2, D13, allocation_percent=40),
+        ),
+        commitments=(
+            _ce("c1", "p1", "w1", 40, W1, D5),
+            _ce("c2", "p1", "w2", 40, W2, D13),
+        ),
+    )
+    g_cb2_after = ap(g_cb2, GP((RT("work_delay", work_id="w1", delay_days=7),)))
+    imp_cb2 = diff_impact(
+        g_cb2,
+        g_cb2_after,
+        ProjectionScope(goal_ids=frozenset({"g1"}), window_start=W1, window_end=D5),
+    )
+    assert ("p1", W2) in imp_cb2.new_overloaded_weeks
+
+    # CB2b: pure external nested commitment without WorkNode / WeeklyAvailability
+    g_ext = WorldGraph(
+        (
+            PersonNode(
+                "p", active_commitments=(_ce("ext", "p", "outside", 60, W1, D5),)
+            ),
+        ),
+        (g_node,),
+    )
+    wp_ext = project_workload(g_ext)
+    assert wp_ext.total_platform_load_percent_weeks == 60
+    assert len(wp_ext.person_weeks) == 1
+    assert wp_ext.person_weeks[0].total_load_percent == 60
+    assert wp_ext.person_weeks[0].is_insufficient_data
+
+    # CB2c: duplicate week_start WeeklyAvailability uses first record (consistent with types/validator)
+    p_dup = _p("p", (), (_wa(W1, 100, 0), _wa(W1, 0, 0)))
+    wp_dup = project_workload(
+        WorldGraph(
+            (p_dup,),
+            (g_node,),
+            (_w("w", W1, D5),),
+            commitments=(_ce("c", "p", "w", 50, W1, D5),),
+        )
+    )
+    assert wp_dup.person_weeks[0].regular_cap_percent == 70
+    assert not wp_dup.person_weeks[0].is_overloaded
+
+    # CB3: allocation_percent=None defaults to 70 and partial W1 commitment does not drop W2 demand
+    p_cap = _p(
+        "p", (CR("be", "senior", "confirmed", 2),), (_wa(W1, 100, 0), _wa(W2, 100, 30))
+    )
+    g_cb3 = WorldGraph(
+        (p_cap,),
+        (g_node,),
+        (_w("w", W1, D13, (REQ("be", "mid"),), alloc=None),),
+        commitments=(_ce("c1", "p", "w", 40, W1, D5),),
+    )
+    bn_cb3 = project_workload(g_cb3).capability_bottlenecks[0]
+    assert DEFAULT_WORK_ALLOCATION_PERCENT == 70
+    assert bn_cb3.demand_percent_weeks == 140
+    assert bn_cb3.available_regular_percent_weeks == 110
+    assert bn_cb3.shortage_percent_weeks == 30 and bn_cb3.is_bottleneck
+
+    # CB5: delayed work landing in unconfirmed week populates new_insufficient_data_weeks
+    p_ins = _p("p", (), (_wa(W1, 100, 0), _wa(W2, 100, None, None, "unconfirmed")))
+    g_cb5 = WorldGraph(
+        (p_ins,),
+        (g_node,),
+        (_w("a", W1, D5, alloc=40),),
+        commitments=(_ce("ca", "p", "a", 40, W1, D5),),
+    )
+    g_cb5_after = ap(g_cb5, GP((RT("work_delay", work_id="a", delay_days=7),)))
+    assert diff_impact(g_cb5, g_cb5_after).new_insufficient_data_weeks == (("p", W2),)
+    assert diff_impact(g_cb5_after, g_cb5_after).new_insufficient_data_weeks == ()
+    assert diff_impact(
+        g_cb5, g_cb5_after, ProjectionScope(window_start=W1, window_end=D5)
+    ).new_insufficient_data_weeks == (("p", W2),)
+    # CB5 cascade: a -> FS -> b pushes b into p2's unconfirmed W3 during propagation
+    p2_ins = _p("p2", (), (_wa(W2, 100, 0), _wa(W3, 100, None, None, "unconfirmed")))
+    g_cas = WorldGraph(
+        (p_ins, p2_ins),
+        (g_node,),
+        (_w("a", W1, D5, alloc=40), _w("b", W2, D13, alloc=40)),
+        (RE("dep", "work_dependency", "a", "b", "finish_to_start"),),
+        (_ce("ca", "p", "a", 40, W1, D5), _ce("cb", "p2", "b", 40, W2, D13)),
+    )
+    g_cas_after = ap(g_cas, GP((RT("work_delay", work_id="a", delay_days=7),)))
+    assert diff_impact(g_cas, g_cas_after).new_insufficient_data_weeks == (
+        ("p", W2),
+        ("p2", W3),
+    )
