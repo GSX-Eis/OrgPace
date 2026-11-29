@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -61,8 +61,8 @@ def _emp(db: Session, oid: UUID, did: UUID, nm: str, rg: Any = None) -> _Ref:
     if rg:
         rk: dict[str, Any] = {"membership_id": mem.id, "role": rg[0]}
         db.add(om.RoleGrant(org_id=oid, **rk, department_id=rg[1]))
-    hdr = {"Authorization": f"Bearer {create_access_token(uid)}"}
-    return _Ref(uid, eid, nm, hdr)
+    tok = create_access_token(uid, expires_delta=timedelta(minutes=30))
+    return _Ref(uid, eid, nm, {"Authorization": f"Bearer {tok}"})
 
 
 def _cm(eid: UUID, wid: UUID, pct: int) -> dict[str, Any]:
