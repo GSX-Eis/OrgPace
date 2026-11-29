@@ -9,25 +9,29 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
+from app.authz.deps import get_org_principal
 from app.authz.principal import Principal
 from app.domains import scheduling_core as sc
 from app.domains.audit.models import ActorKind
 from app.domains.audit.service import record_audit
 from app.domains.base import utc_now
 from app.domains.capacity import models as capm
-from app.domains.collab import graph_store
+from app.domains.collab import graph_store, patch_apply
 from app.domains.collab import models as cm
 from app.domains.collab import policy as cp
 from app.domains.collab.patch_codec import PatchInvalid as PatchInvalid
 from app.domains.collab.patch_codec import (
+    decode_patch,
     encode_patch,
     parse_collab_uuid,
     validate_patch_scope,
 )
 from app.domains.evidence import models as em
 from app.domains.org import models as om
+from app.models import User
 
 HOLD_DURATION = timedelta(hours=72)
 _PRIV_KEYS = frozenset(
@@ -359,13 +363,7 @@ def preview_patch(
     validate_patch_scope(goal_id, patch)
     eff_now = _utc(now) if now is not None else utc_now()
     vis_mode, app_mode = _load_modes(session, principal.org_id)
-    before = graph_store.load_world_graph(
-        session,
-        principal.org_id,
-        goal_ids=(goal_id,),
-        include_pending_holds=True,
-        now=eff_now,
-    )
+    before = _load_live(session, principal.org_id, goal_id, eff_now)
     _validate_patch_object_ownership(session, principal.org_id, goal_id, patch, before)
     try:
         after = sc.apply_patch(before, patch)
@@ -506,3 +504,437 @@ def expire_patches(
     if rows:
         session.flush()
     return len(rows)
+
+
+def _lock_emps(db: Session, oid: UUID, eids: set[UUID]) -> dict[UUID, om.Employee]:
+    out: dict[UUID, om.Employee] = {}
+    for eid in sorted(eids):
+        q = select(om.Employee).where(om.Employee.org_id == oid, om.Employee.id == eid)
+        r = db.exec(
+            q.with_for_update().execution_options(populate_existing=True)
+        ).one_or_none()
+        if r is not None:
+            out[eid] = r
+    return out
+
+
+def _audit(
+    p: Principal, db: Session, act: str, pid: UUID, d: dict[str, JsonValue]
+) -> None:
+    aid = str(p.user_id) if p.user_id is not None else None
+    record_audit(
+        db,
+        org_id=p.org_id,
+        actor_type=p.actor_type,
+        actor_id=aid,
+        action=act,
+        target_type="collab_patch",
+        target_id=str(pid),
+        details=d,
+    )
+
+
+def _fail_patch(
+    p: Principal, db: Session, gid: UUID, pr: cm.CollabPatch, reason: str, via: str
+) -> None:
+    pr.status, pr.fail_reason = cm.PatchStatus.FAILED, reason
+    db.add(pr)
+    _audit(
+        p,
+        db,
+        "collab.patch_failed",
+        pr.id,
+        {"goal_id": str(gid), "fail_reason": reason, "via": via},
+    )
+    db.flush()
+
+
+def _user_p(db: Session, oid: UUID, uid: UUID) -> Principal:
+    user = db.exec(select(User).where(User.id == uid, User.is_active)).one_or_none()
+    if user is None:
+        raise PatchConflict("Actor user account is inactive")
+    try:
+        return get_org_principal(oid, user, db)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        raise PatchConflict("Actor user is not a member of this org") from exc
+
+
+def _resolve_plan(
+    db: Session,
+    oid: UUID,
+    goal: cm.CollabGoal,
+    prop: Principal,
+    g: sc.WorldGraph,
+    patch: sc.GraphPatch,
+) -> cp.ApprovalPlan:
+    _, am = _load_modes(db, oid)
+    return cp.ApprovalPolicy.resolve_required_approvals(
+        db,
+        org_id=oid,
+        mode=am,
+        proposer=prop,
+        goal_owner_user_id=goal.owner_user_id,
+        goal_window=(goal.target_start, goal.target_end),
+        graph=g,
+        patch=patch,
+    )
+
+
+def _load_live(
+    db: Session, oid: UUID, gid: UUID, now: datetime, excl: UUID | None = None
+) -> sc.WorldGraph:
+    return graph_store.load_world_graph(
+        db,
+        oid,
+        goal_ids=(gid,),
+        include_pending_holds=True,
+        exclude_patch_id=excl,
+        now=now,
+    )
+
+
+def _lock_one[T](db: Session, model: type[T], oid: UUID, rid: UUID) -> T:
+    m = cast(Any, model)
+    q = select(m).where(m.org_id == oid, m.id == rid)
+    return cast(
+        T, db.exec(q.with_for_update().execution_options(populate_existing=True)).one()
+    )
+
+
+def _lock_ctx(
+    p: Principal, db: Session, pid: UUID, via: str, now: datetime
+) -> tuple[cm.CollabGoal, cm.CollabPatch, sc.GraphPatch, dict[UUID, om.Employee]]:
+    CG, CP = cm.CollabGoal, cm.CollabPatch
+    meta = db.exec(
+        select(CP.id, CP.goal_id).where(CP.org_id == p.org_id, CP.id == pid)
+    ).one_or_none()
+    if meta is None:
+        raise CollabNotFound()
+    goal = _lock_one(db, CG, p.org_id, meta[1])
+    pr = _lock_one(db, CP, p.org_id, pid)
+    patch = decode_patch(pr.ops)
+    validate_patch_scope(goal.id, patch)
+    emps = _lock_emps(
+        db, p.org_id, patch_apply.collect_touched_employee_ids(db, p.org_id, patch)
+    )
+    if pr.status != cm.PatchStatus.PENDING:
+        raise PatchConflict("Collaboration patch has already been processed")
+    if pr.hold_expires_at is not None and _utc(pr.hold_expires_at) <= now:
+        _fail_patch(p, db, goal.id, pr, "expired", via)
+        raise PatchConflict("Collaboration patch hold has expired")
+    return goal, pr, patch, emps
+
+
+def _commit_actors(
+    db: Session,
+    oid: UUID,
+    pr: cm.CollabPatch,
+    actor: Principal,
+    proposer: Principal | None = None,
+) -> list[Principal]:
+    CA = cm.CollabPatchApproval
+    prop = proposer or (
+        actor
+        if actor.user_id == pr.proposed_by_user_id
+        else _user_p(db, oid, pr.proposed_by_user_id)
+    )
+    actors, seen = [prop], {prop.user_id}
+    if actor.user_id is not None and actor.user_id not in seen:
+        actors.append(actor)
+        seen.add(actor.user_id)
+    q = select(CA.approver_user_id).where(
+        CA.org_id == oid,
+        CA.patch_id == pr.id,
+        CA.decision == cm.ApprovalDecision.APPROVED,
+    )
+    for uid in db.exec(q).all():
+        if uid not in seen:
+            actors.append(_user_p(db, oid, uid))
+            seen.add(uid)
+    return actors
+
+
+def _commit_locked(
+    p: Principal,
+    db: Session,
+    goal: cm.CollabGoal,
+    pr: cm.CollabPatch,
+    patch: sc.GraphPatch,
+    emps: dict[UUID, om.Employee],
+    actors: Sequence[Principal],
+    *,
+    allow_elastic: bool,
+    via: str,
+    now: datetime,
+) -> cm.CollabPatch:
+    live_b = _load_live(db, p.org_id, goal.id, now, pr.id)
+    codes: tuple[str, ...] = ()
+    msg = ""
+    try:
+        with db.begin_nested() as sp:
+            _validate_patch_object_ownership(db, p.org_id, goal.id, patch, live_b)
+            patch_apply.apply_patch_to_db(db, p.org_id, goal, pr, patch, now)
+            live_a = sc.apply_patch(live_b, patch)
+            report = sc.validate(live_a, allow_elastic=allow_elastic)
+            if not report.is_feasible:
+                codes = tuple(dict.fromkeys(f.code for f in report.hard_findings))
+                msg = report.hard_findings[0].message
+                sp.rollback()
+            else:
+                patch_apply.confirm_manager_forecasts(
+                    db, p.org_id, goal, pr, live_b, live_a, patch, actors, emps, via
+                )
+                goal.revision += 1
+                pr.status, pr.fail_reason, pr.committed_at = (
+                    cm.PatchStatus.COMMITTED,
+                    None,
+                    now,
+                )
+                db.add_all([goal, pr])
+                _audit(
+                    p,
+                    db,
+                    "collab.patch_committed",
+                    pr.id,
+                    {
+                        "goal_id": str(goal.id),
+                        "goal_revision": goal.revision,
+                        "via": via,
+                    },
+                )
+                db.flush()
+                return pr
+    except PatchInvalid as exc:
+        codes, msg = ("patch_invalid",), str(exc.detail)
+    except sc.PatchError as exc:
+        codes, msg = ("patch_error",), str(exc)
+    except IntegrityError as exc:
+        codes, msg = ("integrity_error",), str(exc)
+    _fail_patch(
+        p, db, goal.id, pr, ",".join(codes) if codes else "validation_failed", via
+    )
+    raise PatchValidationFailed(
+        msg or "Collaboration patch validation failed", codes=codes
+    )
+
+
+def propose_patch(
+    principal: Principal,
+    session: Session,
+    goal_id: UUID,
+    patch: sc.GraphPatch,
+    *,
+    allow_elastic: bool = False,
+    kind: cm.PatchKind | str = cm.PatchKind.PROPOSE,
+    via: str = "web",
+    now: datetime | None = None,
+) -> cm.CollabPatch:
+    """Propose a GraphPatch with deterministic locks, 72h hold, or direct commit."""
+    if principal.actor_type != ActorKind.USER or principal.user_id is None:
+        raise cp.CollabForbidden("System accounts cannot propose collaboration patches")
+    if not patch.ops:
+        raise PatchInvalid("Patch ops must not be empty")
+    ops = encode_patch(patch)
+    validate_patch_scope(goal_id, patch)
+    try:
+        pk = cm.PatchKind(kind)
+    except ValueError as exc:
+        raise PatchInvalid("Invalid collaboration patch kind") from exc
+    eff_now, CG = _utc(now) if now is not None else utc_now(), cm.CollabGoal
+    goal = session.exec(
+        select(CG)
+        .where(CG.org_id == principal.org_id, CG.id == goal_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).one_or_none()
+    if goal is None:
+        raise CollabNotFound()
+    eids = patch_apply.collect_touched_employee_ids(session, principal.org_id, patch)
+    emps = _lock_emps(session, principal.org_id, eids)
+    expire_patches(session, org_id=principal.org_id, now=eff_now)
+    before = _load_live(session, principal.org_id, goal_id, eff_now)
+    _validate_patch_object_ownership(session, principal.org_id, goal_id, patch, before)
+    try:
+        after = sc.apply_patch(before, patch)
+        plan = _resolve_plan(session, principal.org_id, goal, principal, before, patch)
+    except (sc.PatchError, ValueError) as exc:
+        raise PatchValidationFailed(str(exc), codes=("patch_apply_failed",)) from exc
+    report = sc.validate(after, allow_elastic=allow_elastic)
+    if not report.is_feasible:
+        raise PatchValidationFailed(
+            report.hard_findings[0].message,
+            codes=tuple(dict.fromkeys(f.code for f in report.hard_findings)),
+        )
+    pr = cm.CollabPatch(
+        org_id=principal.org_id,
+        goal_id=goal.id,
+        kind=pk,
+        status=cm.PatchStatus.PENDING,
+        ops=ops,
+        proposed_by_user_id=principal.user_id,
+        hold_expires_at=eff_now + HOLD_DURATION,
+        base_revision=goal.revision,
+    )
+    session.add(pr)
+    session.flush()
+    _audit(
+        principal,
+        session,
+        "collab.patch_proposed",
+        pr.id,
+        {"goal_id": str(goal.id), "via": via},
+    )
+    if plan.can_direct_commit:
+        return _commit_locked(
+            principal,
+            session,
+            goal,
+            pr,
+            patch,
+            emps,
+            (principal,),
+            allow_elastic=allow_elastic,
+            via=via,
+            now=eff_now,
+        )
+    return pr
+
+
+def decide_patch(
+    principal: Principal,
+    session: Session,
+    patch_id: UUID,
+    *,
+    decision: cm.ApprovalDecision | str,
+    reason: str | None = None,
+    allow_elastic: bool = False,
+    via: str = "web",
+    now: datetime | None = None,
+) -> cm.CollabPatch:
+    """Record an approval or rejection under deterministic locks; reject releases holds."""
+    if principal.actor_type != ActorKind.USER or principal.user_id is None:
+        raise cp.CollabForbidden("系统账号不可执行人工审批")
+    try:
+        dec = cm.ApprovalDecision(decision)
+    except ValueError as exc:
+        raise PatchInvalid("Invalid approval decision") from exc
+    eff_now, CA = _utc(now) if now is not None else utc_now(), cm.CollabPatchApproval
+    goal, pr, patch, emps = _lock_ctx(principal, session, patch_id, via, eff_now)
+    if principal.user_id == pr.proposed_by_user_id:
+        raise cp.SelfApprovalForbidden()
+    proposer = _user_p(session, principal.org_id, pr.proposed_by_user_id)
+    before = _load_live(session, principal.org_id, goal.id, eff_now, pr.id)
+    plan = _resolve_plan(session, principal.org_id, goal, proposer, before, patch)
+    existing = list(
+        session.exec(
+            select(CA).where(CA.org_id == principal.org_id, CA.patch_id == pr.id)
+        ).all()
+    )
+    done = {
+        (a.approval_role.value, a.subject_employee_id)
+        for a in existing
+        if a.decision == cm.ApprovalDecision.APPROVED
+    }
+    matched, self_err = [], None
+    for req in plan.required_approvals:
+        if (req.approval_role.value, req.subject_employee_id) in done:
+            continue
+        try:
+            cp.ApprovalPolicy.verify_approver(
+                session,
+                principal,
+                req,
+                org_id=principal.org_id,
+                proposed_by_user_id=pr.proposed_by_user_id,
+            )
+            matched.append(req)
+        except cp.SelfApprovalForbidden as exc:
+            self_err = exc
+        except cp.CollabForbidden:
+            continue
+    if not matched:
+        if self_err is not None:
+            raise self_err
+        if any(a.approver_user_id == principal.user_id for a in existing):
+            raise PatchConflict("Approver has already decided this patch")
+        raise cp.CollabForbidden("无权执行此协作操作")
+
+    to_record = (
+        sorted(matched, key=lambda r: r.approval_role != cp.ApprovalRole.SELF_CONSENT)[
+            :1
+        ]
+        if dec == cm.ApprovalDecision.REJECTED
+        else matched
+    )
+    for req in to_record:
+        session.add(
+            CA(
+                org_id=principal.org_id,
+                patch_id=pr.id,
+                approver_user_id=principal.user_id,
+                subject_employee_id=req.subject_employee_id,
+                approval_role=cm.ApprovalRole(req.approval_role.value),
+                decision=dec,
+                reason=reason,
+                via=via,
+            )
+        )
+        done.add((req.approval_role.value, req.subject_employee_id))
+    session.flush()
+    _audit(
+        principal,
+        session,
+        "collab.patch_decided",
+        pr.id,
+        {"goal_id": str(goal.id), "decision": dec.value, "via": via},
+    )
+    if dec == cm.ApprovalDecision.REJECTED:
+        _fail_patch(principal, session, goal.id, pr, "rejected", via)
+        return pr
+    if not all(
+        (r.approval_role.value, r.subject_employee_id) in done
+        for r in plan.required_approvals
+    ):
+        return pr
+    actors = _commit_actors(session, principal.org_id, pr, principal, proposer)
+    return _commit_locked(
+        principal,
+        session,
+        goal,
+        pr,
+        patch,
+        emps,
+        actors,
+        allow_elastic=allow_elastic,
+        via=via,
+        now=eff_now,
+    )
+
+
+def commit_patch(
+    principal: Principal,
+    session: Session,
+    patch_id: UUID,
+    *,
+    allow_elastic: bool = False,
+    via: str = "web",
+    now: datetime | None = None,
+) -> cm.CollabPatch:
+    """Lock, reload WorldGraph, validate, confirm forecasts, and commit atomically."""
+    eff_now = _utc(now) if now is not None else utc_now()
+    goal, pr, patch, emps = _lock_ctx(principal, session, patch_id, via, eff_now)
+    actors = _commit_actors(session, principal.org_id, pr, principal)
+    return _commit_locked(
+        principal,
+        session,
+        goal,
+        pr,
+        patch,
+        emps,
+        actors,
+        allow_elastic=allow_elastic,
+        via=via,
+        now=eff_now,
+    )
