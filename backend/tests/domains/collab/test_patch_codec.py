@@ -107,6 +107,22 @@ def test_k1_all_10_primitives_lossless_deterministic_roundtrip() -> None:
     assert encode_patch(decoded) == encoded_1
 
 
+@pytest.mark.parametrize(
+    ("ops", "note"),
+    [
+        ((sp.RemoveWork("old"),), ""),
+        ((sp.RemoveWork("old"),), "schedule adjustment"),
+        ((), "planning note"),
+        ((), ""),
+    ],
+)
+def test_k1_preserves_patch_note(ops: tuple[sp.PatchOp, ...], note: str) -> None:
+    patch = sp.GraphPatch(ops=ops, note=note)
+    raw = json.loads(json.dumps(encode_patch(patch)))
+    assert decode_patch(raw) == patch
+    assert encode_patch(decode_patch(raw)) == raw
+
+
 def _valid_add_work_raw() -> dict[str, Any]:
     return {
         "op": "add_work",
@@ -114,6 +130,7 @@ def _valid_add_work_raw() -> dict[str, Any]:
             "work_id": "w1",
             "goal_id": "g1",
             "title": "Build",
+            "deliverable": "",
             "window_start": "2026-12-07",
             "window_end": "2026-12-14",
         },
@@ -221,6 +238,11 @@ def _valid_add_work_raw() -> dict[str, Any]:
             }
         ],
         [{"op": "inject_rt_feedback", "kind": "unknown_feedback"}],
+        [{1: "bad", "foo": "extra", "op": "remove_work", "work_id": "w1"}],
+        [{"op": "add_work", "work": {**_valid_add_work_raw()["work"], 1: "bad"}}],
+        [{"op": "remove_work", "work_id": "w1"}, {"op": "patch_meta", "note": "late"}],
+        [{"op": "patch_meta", "note": "dup"}, {"op": "patch_meta", "note": "dup2"}],
+        [{"op": "patch_meta", "note": 123}],
     ],
 )
 def test_k2_invalid_raw_ops_raise_422(raw_ops: Any) -> None:
@@ -229,10 +251,19 @@ def test_k2_invalid_raw_ops_raise_422(raw_ops: Any) -> None:
     assert exc_info.value.status_code == 422
 
 
+def test_k2_requires_work_deliverable() -> None:
+    raw = _valid_add_work_raw()
+    raw["work"].pop("deliverable", None)
+    with pytest.raises(PatchInvalid) as exc_info:
+        decode_patch([raw])
+    assert exc_info.value.status_code == 422
+
+
 def test_k2_invalid_encode_patch_inputs_raise_422() -> None:
     gid = str(uuid4())
     for bad in (
         "not-a-patch",
+        sp.GraphPatch(ops=(), note=123),  # type: ignore[arg-type]
         sp.GraphPatch(ops=(object(),)),  # type: ignore[arg-type]
         sp.GraphPatch(ops=(sp.ShiftWorkWindow("w1", delta_days=True),)),  # type: ignore[arg-type]
         sp.GraphPatch(

@@ -39,10 +39,11 @@ _OP_NAMES: dict[type[Any], str] = {
     sp.RemoveCommitment: "remove_commitment",
     sp.InjectRTFeedback: "inject_rt_feedback",
 }
-_WORK_REQ = frozenset({"work_id", "goal_id", "title", "window_start", "window_end"})
+_WORK_REQ = frozenset(
+    {"work_id", "goal_id", "title", "deliverable", "window_start", "window_end"}
+)
 _WORK_OPT = frozenset(
     {
-        "deliverable",
         "required_capabilities",
         "work_kind",
         "parent_work_id",
@@ -90,7 +91,10 @@ def _require_mapping(
 ) -> Mapping[str, object]:
     if not isinstance(raw, Mapping):
         _fail("补丁节点必须为对象")
-    mapping = cast(Mapping[str, object], raw)
+    raw_map = cast(Mapping[object, object], raw)
+    if not all(isinstance(k, str) for k in raw_map):
+        _fail("补丁对象键必须为字符串")
+    mapping = cast(Mapping[str, object], raw_map)
     keys = set(mapping)
     missing = req - keys
     extra = keys - req - opt
@@ -158,7 +162,7 @@ def _decode_work(raw: object) -> st.WorkNode:
         work_id=_require_str(m["work_id"]),
         goal_id=_require_str(m["goal_id"]),
         title=_require_str(m["title"], min_len=0),
-        deliverable=_require_str(m.get("deliverable", ""), min_len=0),
+        deliverable=_require_str(m["deliverable"], min_len=0),
         window_start=_require_date(m["window_start"]),
         window_end=_require_date(m["window_end"]),
         required_capabilities=reqs,
@@ -221,7 +225,10 @@ def _decode_relations_and_commitments(
 def _decode_op(raw: object) -> sp.PatchOp:
     if not isinstance(raw, Mapping) or "op" not in raw:
         _fail("补丁操作缺少 op 字段")
-    m = cast(Mapping[str, object], raw)
+    raw_map = cast(Mapping[object, object], raw)
+    if not all(isinstance(k, str) for k in raw_map):
+        _fail("补丁对象键必须为字符串")
+    m = cast(Mapping[str, object], raw_map)
     op = _require_str(m["op"])
     if op == "add_work":
         _require_mapping(m, frozenset({"op", "work"}))
@@ -324,7 +331,11 @@ def encode_patch(patch: sp.GraphPatch) -> list[dict[str, JsonValue]]:
     """Validate and deterministically encode a GraphPatch into JSONB ops."""
     if not isinstance(patch, sp.GraphPatch):
         _fail("补丁对象类型无效")
+    if not isinstance(patch.note, str):
+        _fail(f"非法补丁备注字段: {patch.note!r}")
     encoded: list[dict[str, JsonValue]] = []
+    if patch.note:
+        encoded.append({"op": "patch_meta", "note": patch.note})
     for op in patch.ops:
         name = _OP_NAMES.get(type(op))
         if name is None or not is_dataclass(op):
@@ -337,7 +348,17 @@ def encode_patch(patch: sp.GraphPatch) -> list[dict[str, JsonValue]]:
 
 def decode_patch(raw_ops: object) -> sp.GraphPatch:
     """Validate JSONB ops and decode deterministically into a GraphPatch."""
-    return sp.GraphPatch(ops=tuple(_decode_op(item) for item in _require_list(raw_ops)))
+    items = _require_list(raw_ops)
+    note = ""
+    start = 0
+    if items and isinstance(items[0], Mapping) and items[0].get("op") == "patch_meta":
+        meta = _require_mapping(items[0], frozenset({"op", "note"}))
+        note = _require_str(meta["note"], min_len=0)
+        start = 1
+    return sp.GraphPatch(
+        ops=tuple(_decode_op(item) for item in items[start:]),
+        note=note,
+    )
 
 
 def parse_collab_uuid(raw: str) -> UUID | None:
