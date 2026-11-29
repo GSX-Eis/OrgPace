@@ -42,7 +42,7 @@
 ## 3. Block Kit 交互卡与 3 秒内 ACK 约束
 
 - **3 秒内即时 ACK**：Slack Socket Mode 要求收到投递信封后 3 秒内确认。适配器在读帧协程收到任何含 `envelope_id` 的帧时，**立即**经 WebSocket 回发 `{"envelope_id": envelope_id}`，绝不等待 Pi 模型回合或数据库事务；因此 `Adapter.answer_callback` 保持幂等 no-op。
-- **卡片结构与纯文本防注入**：`render` 使用 Block Kit `section`（正文固定 `type: "plain_text"`，禁用 `mrkdwn` 以防止链接/格式注入）+ `actions` 按钮块（最多 3 个动作按钮，`value` 仅携带 22 字节随机短 token `token_urlsafe(16)`，不含业务 JSON、请求 ID 或邮箱）+ 可选 `url` 链接按钮块；`chat.postMessage` 的顶层通知/无障碍兜底 `text` 与 `send_text` 单独发送的文本（按 3000 字符分段）同样严格保持纯文本语义，不解析为 `mrkdwn` 块或交互组件。
+- **卡片结构与纯文本防注入**：`render` 使用 Block Kit `section`（正文固定 `type: "plain_text"`，禁用 `mrkdwn` 以防止链接/格式注入）+ `actions` 按钮块（最多 3 个动作按钮，`value` 仅携带 22 字节随机短 token `token_urlsafe(16)`，不含业务 JSON、请求 ID 或邮箱）+ 可选 `url` 链接按钮块；`chat.postMessage`/`chat.update` 的顶层通知/无障碍兜底 `text` 与 `send_text` 单独发送的文本（按 3000 字符分段）同样严格保持纯文本语义，显式设置 `mrkdwn=false`、`unfurl_links=false`、`unfurl_media=false` 并对顶层 `text` 转义 `&`/`<`/`>`，入站文本单遍反转义 `&amp;`/`&lt;`/`&gt;`，不解析为 `mrkdwn` 块或交互组件。
 - **保守预算与降级**：沿用平台保守预算——正文长度 > 3000 字符或序列化 JSON > 10 KiB 时，降级发送「内容较长，请在网页查看完整内容并操作。」，且**不展示任何动作或确认按钮**，避免用户对截断预览做不可逆确认。
 - **按钮清理**：交互动作处理完成后，`clear_buttons` 调用 `chat.update` 将原消息块替换为仅含 `plain_text`「已处理，请查看后续消息。」的无按钮卡片。
 
