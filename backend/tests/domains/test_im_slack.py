@@ -26,7 +26,7 @@ from app.domains.im.adapters import slack
 from app.domains.im.adapters.base import Event, ImError
 from app.domains.im.models import ImAction, ImBinding, ImNotification, ImSetting
 from app.domains.im.schemas import ImSettingUpdate
-from app.domains.im.settings import update_setting
+from app.domains.im.settings import save_setting
 from app.domains.inbox.models import InboxItem, InboxKind
 from app.domains.inbox.service import add_item
 from app.domains.org.models import Employee, EmploymentStatus, Organization
@@ -870,7 +870,7 @@ def test_slack_cred_change_cancels_pending(demo: tuple, db: Session) -> None:
             body = ImSettingUpdate(
                 enabled=False, email_auto_bind=False, credentials=creds
             )
-            update_setting(db, p, "slack", body)
+            save_setting(db, p, "slack", body)
             await g.refresh()
             assert old_task.done() and (p.org_id, "slack") not in g.tasks
         finally:
