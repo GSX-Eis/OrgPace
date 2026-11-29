@@ -13,7 +13,7 @@ import httpx
 import pytest
 import sentry_sdk
 from pydantic import SecretStr
-from sqlmodel import Session, col, select
+from sqlmodel import Session, col, delete, select
 
 from app.core.db import engine
 from app.core.observability import before_breadcrumb
@@ -25,7 +25,13 @@ from app.domains.chat_runtime import attachments
 from app.domains.im import actions, binding, gateway
 from app.domains.im.adapters import slack
 from app.domains.im.adapters.base import Event, ImError
-from app.domains.im.models import ImAction, ImBinding, ImNotification, ImSetting
+from app.domains.im.models import (
+    ImAction,
+    ImBindCode,
+    ImBinding,
+    ImNotification,
+    ImSetting,
+)
 from app.domains.im.schemas import ImSettingUpdate
 from app.domains.im.settings import save_setting
 from app.domains.inbox.models import InboxItem, InboxKind
@@ -191,7 +197,7 @@ def test_dm_channel_isolation_callbacks_and_disconnect(
     s, req = slack_server, slack_server["requests"]
 
     async def run() -> None:
-        ad, g = slack.Slack(p.org_id, CREDS), gateway.Gateway(engine)
+        ad, g, for_oid = slack.Slack(p.org_id, CREDS), gateway.Gateway(engine), None
         try:
             assert await ad.test_connection() == ID
 
@@ -256,28 +262,22 @@ def test_dm_channel_isolation_callbacks_and_disconnect(
             for_org = db.exec(
                 select(Organization).where(Organization.id != p.org_id)
             ).first()
+            for_oid = for_org.id
             for_emp = db.exec(
-                select(Employee).where(Employee.org_id == for_org.id)
+                select(Employee).where(Employee.org_id == for_oid)
             ).first()
             p_for = _setup_slack(
                 db,
                 demo,
-                org=for_org.id,
+                org=for_oid,
                 emp=for_emp.id,
                 bot="T_FOR:B_FOR",
                 uid="U_FOR",
                 ch="D_FOR",
             )[0]
             p_oth = principal(db, p.org_id, demo[1]["E01"].id)
-            assert binding.bind(
-                db,
-                p.org_id,
-                "slack",
-                "U_OTH",
-                "D_OTH",
-                ID,
-                binding.create_code(db, p_oth).code,
-            )
+            c_oth = binding.create_code(db, p_oth).code
+            assert binding.bind(db, p.org_id, "slack", "U_OTH", "D_OTH", ID, c_oth)
             for oid, bid, uid, ch, tok, eid in (
                 (p_for.org_id, "T_FOR:B_FOR", "U_FOR", "D_FOR", row.token, "fg-org"),
                 (p.org_id, ID, "U_OTH", "D_OTH", row.token, "fg-usr"),
@@ -329,6 +329,10 @@ def test_dm_channel_isolation_callbacks_and_disconnect(
             await g.connect(p.org_id, "slack", enc)
             assert ("slack", ID) not in g.identities
         finally:
+            if for_oid is not None:
+                for m in (ImBindCode, ImBinding, ImSetting):
+                    db.execute(delete(m).where(col(m.org_id) == for_oid))
+                db.commit()
             await ad.close()
             await ad.close()
             assert ad.reader is None and ad.socket is None
