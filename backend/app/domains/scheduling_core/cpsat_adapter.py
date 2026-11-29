@@ -111,16 +111,15 @@ def _headroom(
     return ((wa.effective_elastic_cap() if el else reg) - fixed, reg - fixed)
 
 
-def _existing_cov(
+def _existing_segs(
     g: st.WorldGraph,
     w: st.WorkNode,
     comms: list[st.CommitmentEdge],
     alloc: int,
     pre: dict[tuple[str, date], int],
     el: bool,
-) -> list[set[str]] | None:
-    periods = _periods(w.window_start, w.window_end)
-    cov = [set[str]() for _ in periods]
+) -> tuple[tuple[date, date, frozenset[str]], ...] | None:
+    by_p: dict[str, list[tuple[date, date]]] = defaultdict(list)
     for c in comms:
         p = g.person(c.person_id)
         if p is None or _match_caps(g, p, w) is None or c.allocation_percent < alloc:
@@ -130,12 +129,38 @@ def _existing_cov(
         for wk in st.iter_weeks(c.start_date, c.end_date):
             if (hr := _headroom(g, c.person_id, wk, pre, el)) is None or hr[0] < 0:
                 return None
-        for idx, (first, last) in enumerate(periods):
-            if c.start_date <= last and c.end_date >= first:
-                if c.start_date > first or c.end_date < last:
-                    return None
-                cov[idx].add(c.person_id)
-    return None if any(len(pids) > w.headcount for pids in cov) else cov
+        by_p[c.person_id].append((c.start_date, c.end_date))
+    merged: dict[str, list[tuple[date, date]]] = {}
+    for pid, spans in by_p.items():
+        acc: list[tuple[date, date]] = []
+        for s, e in sorted(spans):
+            if acc and s <= acc[-1][1] + timedelta(days=1):
+                acc[-1] = (acc[-1][0], max(acc[-1][1], e))
+            else:
+                acc.append((s, e))
+        merged[pid] = acc
+    slots: list[tuple[date, date, frozenset[str]]] = []
+    for wk in st.iter_weeks(w.window_start, w.window_end):
+        ss, se = max(w.window_start, wk), min(w.window_end, wk + timedelta(days=6))
+        pids: set[str] = set()
+        for pid, spans in merged.items():
+            for ms, me in spans:
+                if ms <= se and me >= ss:
+                    if ms > ss or me < se:
+                        return None
+                    pids.add(pid)
+        if len(pids) > w.headcount:
+            return None
+        fs = frozenset(pids)
+        if slots and slots[-1][2] == fs:
+            slots[-1] = (slots[-1][0], se, fs)
+        else:
+            slots.append((ss, se, fs))
+    out: list[tuple[date, date, frozenset[str]]] = []
+    for rs, re_, fs in slots:
+        parts = _periods(rs, re_) if len(fs) < w.headcount else ((rs, re_),)
+        out.extend((ps, pe, fs) for ps, pe in parts)
+    return tuple(out)
 
 
 def _merge_commitments(
@@ -213,11 +238,15 @@ class CpSatGraphSolver:
         def _off_vars(
             w: st.WorkNode,
             off: int,
-            pre_cov: list[set[str]] | None,
+            segs: tuple[tuple[date, date, frozenset[str]], ...],
             elig: list[tuple[st.PersonNode, int]],
             alloc: int,
             avail_w: int,
         ) -> int:
+            if cur_ws and any(
+                len(p) < w.headcount and st.week_start(f) < cur_ws for f, _, p in segs
+            ):
+                return 0
             delta = timedelta(weeks=off)
             ws_d, we_d = w.window_start + delta, w.window_end + delta
             picked = model.new_bool_var(f"{w.work_id}:{off}")
@@ -227,15 +256,11 @@ class CpSatGraphSolver:
             ends[w.work_id].append(we_d.toordinal() * picked)
             delays.append(off * picked)
             prev_p: dict[str, Any] = {}
-            prev_pre: set[str] = set()
+            prev_pre: frozenset[str] = frozenset()
             off_pref = 0
-            for idx, (first, last) in enumerate(_periods(ws_d, we_d)):
+            for idx, (first, last, pre_pids) in enumerate(segs):
                 check()
-                pre_pids = pre_cov[idx] if pre_cov is not None else set()
                 rem_hc = w.headcount - len(pre_pids)
-                if rem_hc > 0 and cur_ws and st.week_start(first) < cur_ws:
-                    model.add(picked == 0)
-                    break
                 weeks = st.iter_weeks(first, last)
                 p_vars: dict[str, Any] = {}
                 p_pref = 0
@@ -264,7 +289,7 @@ class CpSatGraphSolver:
                     if pid in prev_pre:
                         stays.append(take)
                     elif (prev := prev_p.get(pid)) is not None:
-                        stay = model.new_bool_var(f"stay:{w.work_id}:{off}:{pid}")
+                        stay = model.new_bool_var(f"stay:{w.work_id}:{off}:{idx}:{pid}")
                         model.add(stay <= prev)
                         model.add(stay <= take)
                         stays.append(stay)
@@ -293,30 +318,33 @@ class CpSatGraphSolver:
             if bad or w.headcount <= 0 or alloc <= 0:
                 continue
             w_comms = by_wid.get(wid, [])
+            base: tuple[tuple[date, date, frozenset[str]], ...]
             if w_comms:
-                pre_cov = _existing_cov(
-                    graph, w, w_comms, alloc, pre_load, allow_elastic
-                )
-                if pre_cov is None:
+                segs = _existing_segs(graph, w, w_comms, alloc, pre_load, allow_elastic)
+                if segs is None:
                     continue
+                base = segs
             else:
-                pre_cov = None
+                base = tuple(
+                    (s, e, frozenset[str]())
+                    for s, e in _periods(w.window_start, w.window_end)
+                )
             avail_w = 1 + sum(not r.required for r in w.required_capabilities)
             elig = [
                 (p, m)
                 for p in graph.people
                 if (m := _match_caps(graph, p, w)) is not None
             ]
-            prior_stays, w_pref = len(stays), 0
+            w_pref = w_stay = 0
             for off in (0,) if w_comms else range(max_delay_weeks + 1):
                 check()
-                ws_shifted = w.window_start + timedelta(weeks=off)
-                if not w_comms and cur_ws and st.week_start(ws_shifted) < cur_ws:
-                    continue
-                w_pref = max(w_pref, _off_vars(w, off, pre_cov, elig, alloc, avail_w))
-            max_pref += w_pref
-            if len(stays) > prior_stays:
-                max_stays += w.headcount
+                dt = timedelta(weeks=off)
+                cur_s = tuple((s + dt, e + dt, fs) for s, e, fs in base)
+                w_pref = max(w_pref, _off_vars(w, off, cur_s, elig, alloc, avail_w))
+                w_stay = max(w_stay, max(0, len(cur_s) - 1) * w.headcount)
+            if sel[wid]:
+                max_pref += w_pref
+                max_stays += w_stay
             model.add(sum(sel[wid]) <= 1)
 
         for rel in graph.relations:

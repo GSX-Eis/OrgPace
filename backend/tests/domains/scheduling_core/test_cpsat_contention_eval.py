@@ -357,3 +357,69 @@ def test_elastic_baseline_tiebreak_prefers_continuity() -> None:
     assert r.filled_work_ids == ("w",) and who(r) == [("a", W1, E2)]
     g2 = _wg((_mkp("a", _wa(W1, 95), _wa(W2, 95)), b, c), w)
     assert who(_solve(g2, elastic=True, delay=0)) == [("b", W1, E1), ("c", W2, E2)]
+
+
+@pytest.mark.parametrize("n", [4, 1])
+def test_multi_adjacent_existing_edges_and_gap_backfill(n: int) -> None:
+    wks = tuple(W1 + timedelta(weeks=i) for i in range(4))
+    we = wks[-1] + timedelta(days=6)
+    p = _mkp("p", *(_wa(x, 0, reg=100) for x in wks))
+    cs = tuple(
+        CE(str(i), "p", "w", 30, x, x + timedelta(days=6)) for i, x in enumerate(wks)
+    )
+    r = _solve(
+        WG(
+            (p,),
+            (GN("g", "G", W1, we),),
+            (_wn("w", W1, we, pct=30),),
+            commitments=cs[:n],
+        ),
+        delay=0,
+    )
+    all_c = r.graph.all_commitments()
+    assert r.filled_work_ids == ("w",) and set(cs[:n]) <= set(all_c)
+    assert all(
+        sum(c.allocation_percent for c in all_c if c.start_date <= x <= c.end_date)
+        == 30
+        for x in wks
+    )
+
+
+def test_staggered_multi_segment_max_stays_and_hc2_backfill() -> None:
+    wks = tuple(W1 + timedelta(weeks=i) for i in range(4))
+    we = wks[-1] + timedelta(days=6)
+    # K=4 staggered segments for p (W1, W3 fixed) + W2/W4 elastic-only for p vs regular for r
+    p = _mkp(
+        "p",
+        _wa(wks[0], 0, reg=100),
+        _wa(wks[1], 80, reg=70),
+        _wa(wks[2], 0, reg=100),
+        _wa(wks[3], 80, reg=70),
+    )
+    q = _mkp("q", *(_wa(x, 0, reg=100) for x in wks))
+    r = _mkp("r", _wa(wks[1], 0, reg=70), _wa(wks[3], 0, reg=70))
+    comms = (
+        CE("p0", "p", "w", 30, wks[0], wks[0] + timedelta(days=6)),
+        CE("p2", "p", "w", 30, wks[2], wks[2] + timedelta(days=6)),
+        CE("q0", "q", "w", 30, wks[0], wks[1] + timedelta(days=6)),
+    )
+    res = _solve(
+        WG(
+            (p, q, r),
+            (GN("g", "G", W1, we),),
+            (_wn("w", W1, we, hc=2, pct=30),),
+            commitments=comms,
+        ),
+        elastic=True,
+        delay=0,
+    )
+    assert res.filled_work_ids == ("w",) and set(comms) <= set(
+        res.graph.all_commitments()
+    )
+    # elastic_w must outweigh multi-segment stay gains: r (regular headroom) takes W2, not p
+    new_w1 = [
+        c.person_id
+        for c in res.graph.commitments
+        if c.work_id == "w" and c.start_date == wks[1]
+    ]
+    assert "r" in new_w1 and "p" not in new_w1
