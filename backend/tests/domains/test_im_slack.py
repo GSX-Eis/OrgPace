@@ -245,33 +245,81 @@ def test_dm_channel_isolation_callbacks_and_disconnect(
             assert row and row.action["action"] == "confirm_submit"
             assert db.get(BotSession, row.session_id).channel == "slack"
             req_id = UUID(str(row.action["request_id"]))
-            for ch, ok_im, eid, ats, st_s in (
-                ("C_FAKE", False, "e-bad", "1.1", "draft"),
-                ("D100", True, "e-ok", "2.2", "pending_review"),
-            ):
-                s["channels"][ch] = ok_im
-                act_f = _act(eid, ch, row.message_id, row.token, ats)
-                await pump(act_f, expect_private=ok_im)
-                ci = [b.get("channel") for m, b in req if m == "conversations.info"]
-                assert ch in ci
-                r_obj = db.get(ProfileChangeRequest, req_id, populate_existing=True)
-                assert r_obj and r_obj.status == st_s
-            forged = Event(
+            s["channels"]["C_FAKE"] = False
+            await pump(
+                _act("e-bad", "C_FAKE", row.message_id, row.token, "1.1"),
+                expect_private=False,
+            )
+            assert (
+                r_obj := db.get(ProfileChangeRequest, req_id, populate_existing=True)
+            ) and r_obj.status == "draft"
+            for_org = db.exec(
+                select(Organization).where(Organization.id != p.org_id)
+            ).first()
+            for_emp = db.exec(
+                select(Employee).where(Employee.org_id == for_org.id)
+            ).first()
+            p_for = principal(db, for_org.id, for_emp.id)
+            p_other = principal(db, p.org_id, demo[1]["E01"].id)
+            db.add(
+                ImSetting(
+                    org_id=for_org.id,
+                    platform="slack",
+                    enabled=True,
+                    bot_identity="T_FOR:B_FOR",
+                    credentials=enc,
+                    updated_by_user_id=p_for.user_id,
+                )
+            )
+            db.commit()
+            assert binding.bind(
+                db,
+                for_org.id,
+                "slack",
+                "U_FOR",
+                "D_FOR",
+                "T_FOR:B_FOR",
+                binding.create_code(db, p_for).code,
+            )
+            assert binding.bind(
+                db,
                 p.org_id,
                 "slack",
-                "fg1",
-                "U100",
-                "D100",
-                True,
-                callback_id="c",
-                token="bad",
-                message_id=row.message_id,
+                "U_OTHER",
+                "D_OTHER",
+                ID,
+                binding.create_code(db, p_other).code,
             )
-            for bad in (
-                forged,
-                replace(forged, org_id=uuid4(), event_id="fg2", token=row.token),
+            for oid, bid, uid, ch, tok, eid in (
+                (for_org.id, "T_FOR:B_FOR", "U_FOR", "D_FOR", row.token, "fg-org"),
+                (p.org_id, ID, "U_OTHER", "D_OTHER", row.token, "fg-usr"),
+                (p.org_id, ID, "U100", "D100", "bad-tok", "fg-tok"),
             ):
-                await g.handle(bad, ID, enc, ad)
+                bad_ev = Event(
+                    oid,
+                    "slack",
+                    eid,
+                    uid,
+                    ch,
+                    True,
+                    callback_id=eid,
+                    token=tok,
+                    message_id=row.message_id,
+                )
+                assert g.dispatch(bad_ev, bid, enc) == "按钮无效或已过期，请重新查看。"
+            db.refresh(row)
+            r_obj = db.get(ProfileChangeRequest, req_id, populate_existing=True)
+            assert row.consumed_at is None and r_obj and r_obj.status == "draft"
+            s["channels"]["D100"] = True
+            await pump(
+                _act("e-ok", "D100", row.message_id, row.token, "2.2"),
+                expect_private=True,
+            )
+            assert "D100" in [
+                b.get("channel") for m, b in req if m == "conversations.info"
+            ]
+            r_obj = db.get(ProfileChangeRequest, req_id, populate_existing=True)
+            assert r_obj and r_obj.status == "pending_review"
             upd = [b for m, b in req if m == "chat.update"]
             assert upd[-1]["ts"] == row.message_id
             assert r_obj.client_name == "内置助手（Slack）"
@@ -376,6 +424,7 @@ def test_gateway_backoff_resets_only_after_ready(
     monkeypatch.setattr(g, "connection_state", lambda *_a: True)
     monkeypatch.setattr(g, "handle", noop)
     monkeypatch.setattr(gateway.asyncio, "sleep", fake_sleep)
+    key = (p.org_id, "slack")
     for target, expected in ((None, [1, 2, 4, 8]), (3, [1, 2, 1])):
         calls = 0
 
@@ -384,17 +433,19 @@ def test_gateway_backoff_resets_only_after_ready(
             calls += 1
             if t and calls == t:
                 yield Event(p.org_id, "slack", "ev-rdy", "U1", "D1", True, "hi")
+                assert key not in g.restart_delays
             done = bool(t and calls > t)
             raise ImError("credentials" if done else "network", retryable=not done)
 
         delays.clear()
+        g.restart_delays[key] = 8
         fake = SimpleNamespace(
             app_id="A_SYNTH", test_connection=noop, poll=fake_poll, close=noop
         )
         monkeypatch.setitem(gateway.ADAPTERS, "slack", lambda *_a, f=fake: f)
         with suppress(asyncio.CancelledError):
             asyncio.run(g.connect(p.org_id, "slack", enc))
-        assert delays == expected
+        assert delays == expected and ((key not in g.restart_delays) == bool(target))
 
 
 def test_gateway_poll_drains_on_overload_and_keeps_cancel(
@@ -796,6 +847,41 @@ def test_slack_attachment_gateway_rejections(
         assert s["file_requests"] == []
 
 
+@pytest.mark.parametrize("empty", [False, True])
+def test_slack_file_selection(slack_server: dict, empty: bool) -> None:
+    async def run() -> None:
+        ad = slack.Slack(uuid4(), CREDS)
+        try:
+            assert await ad.test_connection() == ID
+            s = slack_server
+            s["file_body"] = b"notes"
+            good = {
+                "name": "notes.txt",
+                "url_private_download": "https://files.slack.com/notes.txt",
+            }
+            files = [] if empty else [{"name": "missing.txt"}, good]
+            s["push"](
+                _ev(
+                    "e-select",
+                    "EvSelect",
+                    None,
+                    subtype=None if empty else "file_share",
+                    files=files,
+                )
+            )
+            async with asyncio.timeout(1):
+                ev = await ad.poll().__anext__()
+            if empty:
+                assert ev.attachment_error == FILE_ERR
+            else:
+                assert ev.attachment and ev.attachment.filename == "notes.txt"
+                assert ev.attachment.content == b"notes" and ev.attachment_error is None
+        finally:
+            await ad.close()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     ("code", "retryable"), [("invalid_response", False), ("timeout", True)]
 )
@@ -810,8 +896,7 @@ def test_slack_gateway_fault_isolation_and_reconnect(
 ) -> None:
     p, st = _setup_slack(db, demo, bind_user=True)
     g, s, req = gateway.Gateway(engine), slack_server, slack_server["requests"]
-    b_done, org_key = asyncio.Event(), (p.org_id, "slack")
-    g.restart_delays[org_key] = 4
+    b_done = asyncio.Event()
     monkeypatch.setattr(
         g,
         "dispatch",
@@ -833,14 +918,13 @@ def test_slack_gateway_fault_isolation_and_reconnect(
         assert await ad.test_connection() == ID
         s["push"](_ev("ea", "EvA", "hi-a", user="U_A", ch="D_A"))
         s["push"](_ev("eb", "EvB", "hi-b", user="U_B", ch="D_B"))
-        on_r = lambda: g.restart_delays.pop(org_key, None)  # noqa: E731
-        task = asyncio.create_task(g.poll(ad, ID, st.credentials, on_ready=on_r))
+        task = asyncio.create_task(g.poll(ad, ID, st.credentials))
         try:
             async with asyncio.timeout(2):
                 await b_done.wait()
                 while f"code={code}" not in caplog.text:
                     await asyncio.sleep(0.005)
-            assert not task.done() and org_key not in g.restart_delays
+            assert not task.done()
             assert any(
                 m == "chat.postMessage" and b.get("channel") == "D_B" for m, b in req
             )
@@ -854,7 +938,8 @@ def test_slack_gateway_fault_isolation_and_reconnect(
 
 
 @pytest.mark.usefixtures("slack_server")
-def test_slack_cred_change_cancels_pending(demo: tuple, db: Session) -> None:
+@pytest.mark.parametrize("mode", ["rotate_creds", "disable"])
+def test_slack_cred_change_and_disable(demo: tuple, db: Session, mode: str) -> None:
     p, _ = _setup_slack(db, demo, bind_user=True)
     add_item(
         db,
@@ -866,23 +951,43 @@ def test_slack_cred_change_cancels_pending(demo: tuple, db: Session) -> None:
         ),
     )
     db.commit()
-    g = gateway.Gateway(engine)
+    g, key = gateway.Gateway(engine), (p.org_id, "slack")
 
     async def run() -> None:
-        await g.refresh()
-        old_task = g.tasks[p.org_id, "slack"][1]
         try:
-            await asyncio.sleep(0.05)
-            creds = {
-                "app_token": SecretStr("xapp-1-new"),
-                "bot_token": SecretStr("xoxb-new"),
-            }
-            body = ImSettingUpdate(
-                enabled=False, email_auto_bind=False, credentials=creds
-            )
+            await g.refresh()
+            old_task = g.tasks[key][1]
+            async with asyncio.timeout(2):
+                while key not in g.adapters or g.adapters[key][1].socket is None:
+                    await asyncio.sleep(0.005)
+            if mode == "rotate_creds":
+                creds = {
+                    "app_token": SecretStr("xapp-1-new"),
+                    "bot_token": SecretStr("xoxb-new"),
+                }
+                body = ImSettingUpdate(
+                    enabled=True,
+                    email_auto_bind=True,
+                    data_transfer_acknowledged=True,
+                    credentials=creds,
+                )
+            else:
+                body = ImSettingUpdate(
+                    enabled=False, email_auto_bind=False, credentials={}
+                )
             save_setting(db, p, "slack", body)
             await g.refresh()
-            assert old_task.done() and (p.org_id, "slack") not in g.tasks
+            assert old_task.done()
+            if mode == "rotate_creds":
+                assert key in g.tasks and g.tasks[key][1] is not old_task
+                async with asyncio.timeout(2):
+                    while (
+                        key not in g.adapters
+                        or g.adapters[key][1].credentials["bot_token"] != "xoxb-new"
+                    ):
+                        await asyncio.sleep(0.005)
+            else:
+                assert key not in g.tasks and key not in g.adapters
         finally:
             for _, t in g.tasks.values():
                 t.cancel()

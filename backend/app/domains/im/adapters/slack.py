@@ -98,6 +98,12 @@ def _str(val: object) -> str | None:
     return val if isinstance(val, str) and val else None
 
 
+def _file_url(file_info: dict[str, Any]) -> str | None:
+    return _str(file_info.get("url_private_download")) or _str(
+        file_info.get("url_private")
+    )
+
+
 @dataclass(frozen=True)
 class _PendingFile:
     event: Event
@@ -307,9 +313,7 @@ class Slack:
             _private_http.reset(private)
 
     async def _download_attachment(self, file_info: dict[str, Any]) -> Attachment:
-        url = _str(file_info.get("url_private_download")) or _str(
-            file_info.get("url_private")
-        )
+        url = _file_url(file_info)
         if not url:
             raise AttachmentError(_FILE_ERR)
         current_host = _validate_slack_url(url, allow_cdn=False)
@@ -421,14 +425,15 @@ class Slack:
             if ev.get("bot_id") or (self.bot_user_id and uid == self.bot_user_id):
                 return None
             raw_files = ev.get("files")
+            raw_txt = ev.get("text")
             has_file = sub == "file_share" or (
-                isinstance(raw_files, list) and len(raw_files) > 0
+                isinstance(raw_files, list)
+                and (len(raw_files) > 0 or not _str(raw_txt))
             )
             if sub and sub != "file_share":
                 return None
             rid = pl.get("event_id") or ev.get("client_msg_id") or ev.get("ts")
             eid = _str(rid) or env_id
-            raw_txt = ev.get("text")
             txt = _str(raw_txt) if has_file else raw_txt
             if (
                 not uid
@@ -444,7 +449,14 @@ class Slack:
             if not im:
                 return replace(base, attachment_error="请私聊我")
             file_item = (
-                next((f for f in raw_files if isinstance(f, dict)), None)
+                next(
+                    (
+                        f
+                        for f in raw_files
+                        if isinstance(f, dict) and _file_url(f) is not None
+                    ),
+                    None,
+                )
                 if isinstance(raw_files, list)
                 else None
             )
