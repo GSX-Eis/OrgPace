@@ -21,7 +21,7 @@ EVAL_CASES = load_cases()
 W1 = date(2026, 11, 16)
 W2, D2 = W1 + timedelta(weeks=1), W1 + timedelta(days=2)
 E1, E2 = W1 + timedelta(days=6), W1 + timedelta(days=13)
-WA, WN, PN = st.WeeklyAvailability, st.WorkNode, st.PersonNode
+WA, WN, PNode = st.WeeklyAvailability, st.WorkNode, st.PersonNode
 CR, CQ = st.CapabilityRecord, st.CapabilityRequirement
 CE, RE, GN, WG = st.CommitmentEdge, st.RelationEdge, st.GoalNode, st.WorldGraph
 CAP, REQ = (CR("dev", "senior", "confirmed"),), (CQ("dev", "senior", True),)
@@ -45,13 +45,13 @@ def _wn(
     return WN(wid, "g1", wid, "d", ws, we, reqs, headcount=hc, allocation_percent=pct)
 
 
-def _pn(
+def _mkp(
     pid: str,
     *was: st.WeeklyAvailability,
     caps: tuple[st.CapabilityRecord, ...] = (),
     active: bool = True,
 ) -> st.PersonNode:
-    return PN(pid, caps, was, active=active)
+    return PNode(pid, caps, was, active=active)
 
 
 def _wg(
@@ -122,7 +122,7 @@ def _roles_to_world_graph(roles: list[Role]) -> tuple[st.WorldGraph, date, bool]
                 avs[pid][wd] = WA(*args, w["status"], pp)
     was = {p: tuple(avs[p][k] for k in sorted(avs[p])) for p in act}
     people = tuple(
-        PN(p, tuple(caps[p].values()), was[p], active=act[p]) for p in sorted(act)
+        PNode(p, tuple(caps[p].values()), was[p], active=act[p]) for p in sorted(act)
     )
     g = WG(people, tuple(goals.values()), tuple(works), tuple(rels), (), lvls)
     return g, cur, el
@@ -201,7 +201,7 @@ def test_leave_relay_and_adjacent_commitment_merge() -> None:
     edges = [c for c in res.graph.commitments if c.work_id == "1.1"]
     assert "1.1" in res.filled_work_ids and len(edges) == 2
     assert {c.person_id for c in edges} == {"01", "02"}
-    p1 = _pn("p1", _wa(W1, 10), _wa(W2, 10), caps=CAP)
+    p1 = _mkp("p1", _wa(W1, 10), _wa(W2, 10), caps=CAP)
     solo = _solve(_wg((p1,), (_wn("w1", W1, E2, REQ),)), cur=W1)
     assert solo.filled_work_ids == ("w1",)
     assert solo.graph.commitments == (
@@ -227,16 +227,16 @@ def test_timeout_and_non_optimal_raise_solver_incomplete(
     monkeypatch.setattr(ca, "perf_counter", lambda: clock[0])
     monkeypatch.setattr(ca, fn, lambda *a: (orig(*a), clock.__setitem__(0, 10.0))[0])
     with pytest.raises(ca.SolverIncompleteError, match="time budget exhausted"):
-        _solve(_wg((_pn("p", _wa(W1, 0, reg=100)),), (_wn("w", pct=30),)), delay=0)
+        _solve(_wg((_mkp("p", _wa(W1, 0, reg=100)),), (_wn("w", pct=30),)), delay=0)
 
 
 def test_inactive_unconfirmed_missing_and_elastic_boundaries() -> None:
     people = (
-        _pn("inactive", _wa(W1, 0), caps=CAP, active=False),
-        _pn("unconfirmed", _wa(W1, None), caps=CAP),
-        _pn("missing", caps=CAP),
-        _pn("ext_blocked", _wa(W1, 0, ext=60), caps=CAP),
-        _pn("tight", _wa(W1, 30), caps=CAP),
+        _mkp("inactive", _wa(W1, 0), caps=CAP, active=False),
+        _mkp("unconfirmed", _wa(W1, None), caps=CAP),
+        _mkp("missing", caps=CAP),
+        _mkp("ext_blocked", _wa(W1, 0, ext=60), caps=CAP),
+        _mkp("tight", _wa(W1, 30), caps=CAP),
     )
     g = _wg(people, (_wn("w_need", reqs=REQ),))
     reg = _solve(g, elastic=False, cur=W1)
@@ -251,7 +251,7 @@ def test_inactive_unconfirmed_missing_and_elastic_boundaries() -> None:
 
 
 def test_dependency_cycles_and_start_to_start_constraints() -> None:
-    people = (_pn("p1", _wa(W1, 0, reg=100), _wa(W2, 0, reg=100), caps=CAP),)
+    people = (_mkp("p1", _wa(W1, 0, reg=100), _wa(W2, 0, reg=100), caps=CAP),)
     rels = (
         RE("r1", "work_dependency", "cyc_a", "cyc_b", "start_to_start"),
         RE("r2", "work_dependency", "cyc_b", "cyc_a", "start_to_start"),
@@ -274,7 +274,7 @@ def test_dependency_cycles_and_start_to_start_constraints() -> None:
     assert res.filled_work_ids == ("indep",) and set(res.unfilled_work_ids) == want_u
     _assert_zero_hard_violations(res, allow_elastic=False)
     g_ss = _wg(
-        (_pn("p1", _wa(W1, 100, reg=100), _wa(W2, 0, reg=100), caps=CAP),),
+        (_mkp("p1", _wa(W1, 100, reg=100), _wa(W2, 0, reg=100), caps=CAP),),
         (_wn("pred", pct=40), _wn("succ", pct=40)),
         (RE("ss", "work_dependency", "pred", "succ", "start_to_start"),),
     )
@@ -306,8 +306,8 @@ type _B1Row = tuple[
 )
 def test_existing_commitments_partial_and_rt_feedback(row: _B1Row) -> None:
     we, ce, ca_, wa_, hc, pcap, pw2, qw2, pact, want_f, want_p = row
-    p = _pn("p", _wa(W1, 0, reg=100, cap=pcap), _wa(W2, pw2, reg=100), active=pact)
-    q = _pn("q", _wa(W1, 0, reg=100), _wa(W2, qw2, reg=100))
+    p = _mkp("p", _wa(W1, 0, reg=100, cap=pcap), _wa(W2, pw2, reg=100), active=pact)
+    q = _mkp("q", _wa(W1, 0, reg=100), _wa(W2, qw2, reg=100))
     c = CE("c", "p", "w", ca_, W1, ce)
     r = _solve(_wg((p, q), (_wn("w", W1, we, hc=hc, pct=wa_),), comms=(c,)), delay=0)
     got_p = {e.person_id for e in r.graph.all_commitments()}
@@ -331,7 +331,7 @@ type _B2Row = tuple[
 )
 def test_fixed_successor_respects_dependency_and_ordering(row: _B2Row) -> None:
     kind, p_oth, p_ws, s_ws, want_f = row
-    p = _pn("p", _wa(W1, p_oth, reg=100), _wa(W2, 0, reg=100))
+    p = _mkp("p", _wa(W1, p_oth, reg=100), _wa(W2, 0, reg=100))
     pct_p = 50 if p_oth == 0 else 100
     aw = _wn("pred", p_ws, p_ws + timedelta(days=6), pct=pct_p)
     bw = _wn("succ", s_ws, s_ws + timedelta(days=6), pct=50)
@@ -342,14 +342,18 @@ def test_fixed_successor_respects_dependency_and_ordering(row: _B2Row) -> None:
 
 
 def test_elastic_baseline_tiebreak_prefers_continuity() -> None:
-    b, c, w = _pn("b", _wa(W1, 70)), _pn("c", _wa(W2, 70)), (_wn("w", W1, E2, pct=10),)
+    b, c, w = (
+        _mkp("b", _wa(W1, 70)),
+        _mkp("c", _wa(W2, 70)),
+        (_wn("w", W1, E2, pct=10),),
+    )
 
     def who(res: ca.SolveResult) -> list[tuple[str, date, date]]:
         return [(e.person_id, e.start_date, e.end_date) for e in res.graph.commitments]
 
     r = _solve(
-        _wg((_pn("a", _wa(W1, 80), _wa(W2, 80)), b, c), w), elastic=True, delay=0
+        _wg((_mkp("a", _wa(W1, 80), _wa(W2, 80)), b, c), w), elastic=True, delay=0
     )
     assert r.filled_work_ids == ("w",) and who(r) == [("a", W1, E2)]
-    g2 = _wg((_pn("a", _wa(W1, 95), _wa(W2, 95)), b, c), w)
+    g2 = _wg((_mkp("a", _wa(W1, 95), _wa(W2, 95)), b, c), w)
     assert who(_solve(g2, elastic=True, delay=0)) == [("b", W1, E1), ("c", W2, E2)]
