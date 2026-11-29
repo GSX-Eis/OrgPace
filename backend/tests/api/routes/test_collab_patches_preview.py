@@ -1,0 +1,371 @@
+"""Spec-First API & domain tests (C1, C3-C6) for Patch queries & preview."""
+
+from __future__ import annotations
+
+from collections.abc import Generator
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+from uuid import UUID, uuid4
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from sqlmodel import Session, col, select
+
+from app.authz.principal import Principal
+from app.core.db import engine
+from app.core.security import create_access_token
+from app.domains.audit.models import ActorKind, AuditEvent
+from app.domains.capability import models as capm
+from app.domains.capacity import models as cap
+from app.domains.collab import commit_gate, queries
+from app.domains.collab import models as cm
+from app.domains.collab.policy import CollabForbidden
+from app.domains.evidence import models as em
+from app.domains.org import models as om
+from app.domains.profile.models import ProfileVersion
+from app.models import User
+from tests.utils.org import cleanup_new_users, delete_test_organization
+
+W1, W1_E = date(2026, 12, 7), date(2026, 12, 11)
+W2, W2_E = date(2026, 12, 14), date(2026, 12, 18)
+NOW, u = datetime(2026, 12, 7, 9, 0, tzinfo=UTC), uuid4
+CS = cap.CapacitySetting
+AR, AD, CPA = cm.ApprovalRole, cm.ApprovalDecision, cm.CollabPatchApproval
+
+
+class _Env:
+    def __init__(self) -> None:
+        self.oid, self.foid, self.da, self.db_ = u(), u(), u(), u()
+        self.url = f"/api/v1/orgs/{self.oid}/collab"
+        self.refs: dict[str, tuple[UUID, UUID, str, dict[str, str]]] = {}
+        self.gid, self.w1, self.w2 = u(), u(), u()
+        self.p_rej, self.p_mrej, self.p_pend, self.p_exp = u(), u(), u(), u()
+
+
+def _emp(
+    db: Session, oid: UUID, did: UUID, nm: str, rg: Any = None
+) -> tuple[UUID, UUID, str, dict[str, str]]:
+    uid, eid, ml = u(), u(), f"p-{u().hex[:8]}@t.local"
+    db.add(User(id=uid, username=ml, email=ml, hashed_password="x"))
+    db.add(om.Employee(org_id=oid, id=eid, department_id=did, display_name=nm))
+    db.flush()
+    mem = om.OrgMembership(org_id=oid, user_id=uid, employee_id=eid)
+    db.add(mem)
+    db.flush()
+    if rg:
+        rgk = {"membership_id": mem.id, "role": rg[0], "department_id": rg[1]}
+        db.add(om.RoleGrant(org_id=oid, **rgk))
+    tok = create_access_token(uid, expires_delta=timedelta(minutes=30))
+    return uid, eid, nm, {"Authorization": f"Bearer {tok}"}
+
+
+def _cm(eid: UUID, wid: UUID, pct: int) -> dict[str, Any]:
+    c: dict[str, Any] = {"commitment_id": str(u()), "person_id": str(eid)}
+    c |= {"work_id": str(wid), "allocation_percent": pct}
+    c |= {"start_date": W2.isoformat(), "end_date": W2_E.isoformat()}
+    return {"op": "upsert_commitment", "commitment": c}
+
+
+def _cap(db: Session, oid: UUID, eid: UUID, s: str, pv: Any = None) -> None:
+    rf, ES = f"{eid.hex[:6]}-{s}", em.EvidenceStatus
+    ek: dict[str, Any] = {"org_id": oid, "subject_employee_id": eid, "source": s}
+    ek |= {"source_ref": rf, "title": rf, "content": {"k": "v"}, "content_hash": rf}
+    ek |= {"kind": em.EvidenceKind.SELF_REPORT, "visibility": em.Visibility.RESTRICTED}
+    ev = em.Evidence(**ek, provenance={}, status=ES.ACTIVE, occurred_at=NOW)
+    db.add(ev)
+    if pv is None:
+        return
+    db.flush()
+    cl: list[Any] = [{"id": str(u()), "capability_definition_id": str(pv[1])}]
+    cl[0] |= {"level": "routine", "assessment_status": "confirmed"}
+    cl[0]["evidence"] = [{"id": str(ev.id)}]
+    pk: dict[str, Any] = {"org_id": oid, "subject_employee_id": eid, "revision": 1}
+    pk |= {"schema_version_id": pv[0], "snapshot": {"claims": cl}, "published_at": NOW}
+    db.add(ProfileVersion(**pk, published_by={"actor_type": "user"}))
+
+
+@pytest.fixture(scope="module")
+def env() -> Generator[_Env]:
+    e = _Env()
+    with Session(engine) as db:
+        ex_uids = set(db.exec(select(User.id)).all())
+        for oid, sl, nm in ((e.oid, "cp", "CollabPatch"), (e.foid, "pf", "Foreign")):
+            db.add(om.Organization(id=oid, slug=f"{sl}-{oid.hex[:6]}", name=nm))
+        db.flush()
+        D = om.Department
+        for did, nm in ((e.da, "A"), (e.db_, "B")):
+            db.add(D(org_id=e.oid, id=did, name=nm))
+        db.add(df := D(org_id=e.foid, name="ForeignDept"))
+        db.flush()
+        A, M = om.Role.ORG_ADMIN, om.Role.DEPT_MANAGER
+        for k, oid, did, nm, rg in (
+            ("admin", e.oid, e.da, "管理员甲", (A, None)),
+            ("owner", e.oid, e.da, "目标负责人乙", (M, e.da)),
+            ("mgr_b", e.oid, e.db_, "目标经理丙", (M, e.db_)),
+            ("emp_a", e.oid, e.da, "同部员工丁", None),
+            ("emp_b1", e.oid, e.db_, "跨部员工己", None),
+            ("emp_b2", e.oid, e.db_, "跨部员工庚", None),
+            ("foreign", e.foid, df.id, "外租户辛", (A, None)),
+        ):
+            e.refs[k] = _emp(db, oid, did, nm, rg)
+        u0, uf = e.refs["admin"][0], e.refs["foreign"][0]
+        for oid, uid in ((e.oid, u0), (e.foid, uf)):
+            db.add(CS(org_id=oid, enabled=True, updated_by_user_id=uid))
+
+        def m(cls: type[Any], cols: str, *vals: Any) -> Any:
+            row = cls(org_id=e.oid, **dict(zip(cols.split(), vals, strict=True)))
+            db.add(row)
+            return row
+
+        CSV, CD = capm.CapabilitySchemaVersion, capm.CapabilityDefinition
+        sv = m(CSV, "version status", 1, capm.SchemaStatus.ACTIVE)
+        ow_u, ea_u = e.refs["owner"][0], e.refs["emp_a"][0]
+        gc = "id title target_start target_end status owner_user_id"
+        m(cm.CollabGoal, gc, e.gid, "联调", W1, W2_E, cm.GoalStatus.ACTIVE, ow_u)
+        db.flush()
+        lv = [{"key": k, "label": k, "description": k} for k in ("junior", "routine")]
+        cdc = "schema_version_id key name level_rubric"
+        cd = m(CD, cdc, sv.id, "backend", "B", {"levels": lv})
+        wc = "id goal_id title window_start window_end allocation_percent"
+        m(cm.CollabWork, wc, e.w1, e.gid, "底座", W1, W1_E, 30)
+        m(cm.CollabWork, wc, e.w2, e.gid, "联调", W2, W2_E, 40)
+        db.flush()
+        cwc = "employee_id week_start other_percent confirmed_by_user_id"
+        for k in ("emp_a", "emp_b1", "emp_b2"):
+            if k != "emp_a":
+                _cap(db, e.oid, e.refs[k][1], "jira", (sv.id, cd.id))
+            for ws in (W1, W2):
+                m(cap.CapacityWeek, cwc, e.refs[k][1], ws, 20, u0)
+        rk, dk = cm.RelationKind.WORK_DEPENDENCY, cm.DependencyKind.FINISH_TO_START
+        rc = "goal_id relation_kind source_work_id target_work_id dependency_kind"
+        m(cm.CollabRelation, rc, e.gid, rk, e.w1, e.w2, dk)
+        cc = "goal_id work_id employee_id allocation_percent start_date end_date"
+        crows = ((e.w1, "emp_a", 30, W1, W1_E), (e.w2, "emp_b1", 40, W2, W2_E))
+        for wid, k, pct, s, ed in crows + ((e.w2, "emp_b2", 35, W2, W2_E),):
+            m(cm.CollabCommitment, cc, e.gid, wid, e.refs[k][1], pct, s, ed)
+        b1, b2 = e.refs["emp_b1"][1], e.refs["emp_b2"][1]
+        rl = {"relation_id": str(u()), "kind": "co_create", "work_id": str(e.w2)}
+        rl |= {"relation_type": "person_collaboration", "source_id": str(b1)}
+        fb = {"op": "inject_rt_feedback", "kind": "leave", "person_id": str(b1)}
+        fb |= {"week_start": W2.isoformat(), "capacity_deduction_percent": 30}
+        meta = {"op": "patch_meta", "note": "内部沟通:跨组排期调整"}
+        po: list[Any] = [meta, _cm(b1, e.w2, 15), _cm(b2, e.w2, 20), fb]
+        po += [{"op": "add_relation", "relation": rl | {"target_id": str(b2)}}]
+        po.append(fb | {"person_id": str(b2)})
+        PK, PS = cm.PatchKind, cm.PatchStatus
+        tf, to = datetime(2099, 1, 1, tzinfo=UTC), datetime(2020, 1, 1, tzinfo=UTC)
+        p1, p2 = "id goal_id kind status fail_reason", "ops proposed_by_user_id"
+        c10, c20 = [_cm(b1, e.w2, 10)], [_cm(b1, e.w2, 20)]
+        for row in (
+            (e.p_rej, e.gid, PK.PROPOSE, PS.FAILED, "rejected", c20, ow_u, None),
+            (e.p_mrej, e.gid, PK.PROPOSE, PS.FAILED, "rejected", c10, ea_u, None),
+            (e.p_pend, e.gid, PK.ADJUST, PS.PENDING, None, po, ea_u, tf),
+            (e.p_exp, e.gid, PK.ADJUST, PS.PENDING, None, c10, ow_u, to),
+        ):
+            m(cm.CollabPatch, f"{p1} {p2} hold_expires_at", *row)
+        db.flush()
+        ac = "patch_id approver_user_id subject_employee_id approval_role decision reason"
+        b1u, mbu = e.refs["emp_b1"][0], e.refs["mgr_b"][0]
+        m(CPA, ac, e.p_rej, b1u, b1, AR.SELF_CONSENT, AD.REJECTED, "个人家庭原因")
+        m(CPA, ac, e.p_mrej, mbu, b1, AR.MANAGER_OF_PERSON, AD.REJECTED, "排期冲突")
+        db.commit()
+    try:
+        yield e
+    finally:
+        with Session(engine) as db:
+            delete_test_organization(db, e.oid, e.foid)
+            cleanup_new_users(db, ex_uids)
+            db.commit()
+
+
+def _mode(db: Session, oid: UUID, en: bool, *md: str) -> None:
+    r = db.exec(select(CS).where(CS.org_id == oid)).one()
+    r.enabled = en
+    r.visibility_mode = cap.VisibilityMode(md[0] if md else "department_scoped")
+    r.approval_mode = cap.ApprovalMode(md[1] if len(md) > 1 else "manager_routed")
+    db.add(r)
+    db.commit()
+
+
+def _noleak(text: str, env: _Env, keys: tuple[str, ...]) -> None:
+    for k in keys:
+        assert str(env.refs[k][1]) not in text and env.refs[k][2] not in text
+
+
+def _freeze(db: Session, oid: UUID) -> tuple[tuple[str, ...], ...]:
+    db.expire_all()
+    ms: tuple[Any, ...] = (cm.CollabGoal, cm.CollabWork, cm.CollabRelation)
+    ms += (cm.CollabCommitment, cm.CollabPatch, cm.CollabPatchApproval, AuditEvent)
+    qs = (select(m).where(col(m.org_id) == oid).order_by(col(m.id)) for m in ms)
+    return tuple(tuple(r.model_dump_json() for r in db.exec(q).all()) for q in qs)
+
+
+def _req(c: TestClient, env: _Env, r: str, m: str, p: str, **kw: Any) -> httpx.Response:
+    return getattr(c, m)(f"{env.url}{p}", headers=env.refs[r][3], **kw)
+
+
+@pytest.mark.parametrize(
+    "role,sees", [("emp_b1", 1), ("owner", 0), ("mgr_b", 0), ("admin", 0)]
+)
+def test_c1_self_consent(env: _Env, client: TestClient, role: str, sees: int) -> None:
+    rl = _req(client, env, role, "get", "/patches", params={"goal_id": str(env.gid)})
+    rd = _req(client, env, role, "get", f"/patches/{env.p_rej}")
+    assert rl.status_code == 200 and rd.status_code == 200
+    pl = next(x for x in rl.json() if x["id"] == str(env.p_rej))
+    exp = ("rejected", "个人家庭原因", False) if sees else ("not_reached", None, True)
+    for body, raw in ((pl, rl.text), (rd.json(), rd.text)):
+        app = body["approvals"][0]
+        assert (app["decision"], app["reason"], app["is_redacted"]) == exp
+        if not sees:
+            assert body["fail_reason"] == "not_reached"
+            assert "个人家庭原因" not in raw and "rejected" not in str(body)
+    assert sees or "rejected" not in rd.text
+    mr = _req(client, env, role, "get", f"/patches/{env.p_mrej}")
+    mj = mr.json()
+    assert mr.status_code == 200 and mj["fail_reason"] == "rejected"
+    a0 = mj["approvals"][0]
+    assert a0["decision"] == "rejected" and not a0["is_redacted"]
+
+
+def test_c3_dept_scoped_open_mode(env: _Env, client: TestClient, db: Session) -> None:
+    hid, gp, pid = ("emp_b1", "emp_b2"), {"goal_id": str(env.gid)}, str(env.p_pend)
+    b1, b2 = env.refs["emp_b1"][1], env.refs["emp_b2"][1]
+    for role in ("emp_a", "mgr_b"):
+        rl = _req(client, env, role, "get", "/patches", params=gp)
+        rd = _req(client, env, role, "get", f"/patches/{pid}")
+        assert rl.status_code == 200 and rd.status_code == 200
+        lp = next(x for x in rl.json() if x["id"] == pid)
+        for b, raw in ((lp, rl.text), (rd.json(), rd.text)):
+            ops = b["ops"]
+            if role == "emp_a":
+                assert b["has_redacted_cross_department"]
+                _noleak(raw, env, hid)
+                up = [o for o in ops if o["op"] == "upsert_commitment"]
+                fb = [o for o in ops if o["op"] == "inject_rt_feedback"]
+                assert len(up) == len(fb) == 1 and fb[0]["person_id"] == "redacted"
+                c0 = up[0]["commitment"]
+                assert c0["person_id"] == "redacted" and "allocation_percent" not in c0
+                assert "capacity_deduction_percent" not in str(ops)
+                assert any(o.get("note", "").startswith("内部沟通:") for o in ops)
+            else:
+                assert b["proposed_by_user_id"] is None and "内部沟通" not in raw
+                assert {"op": "patch_meta", "note_redacted": True} in ops
+                assert str(b1) in raw and str(b2) in raw
+
+    def _pv(ops: list[Any]) -> httpx.Response:
+        js = gp | {"ops": ops}
+        return _req(client, env, "emp_a", "post", "/patches/preview", json=js)
+
+    pv1 = _pv([_cm(b1, env.w2, 40)])
+    assert pv1.status_code == 200 and (p1 := pv1.json())["feasibility"]["withheld"]
+    assert p1["diff_impact"] is None
+    _noleak(pv1.text, env, hid)
+    _cap(db, env.oid, b2, "git")
+    db.commit()
+    pv2 = _pv([_cm(b1, env.w2, 95), _cm(b2, env.w2, 95)])
+    assert pv2.status_code == 200 and not (p2j := pv2.json())["feasibility"]["withheld"]
+    assert p2j["diff_impact"] and p2j["has_redacted_cross_department"]
+    assert p2j["feasibility"]["matched_count"] is None
+    fs = p2j["hard_findings"] + p2j["soft_risks"]
+    rf = [f for f in fs if f["person_id"] is None and f["message"] == f["code"]]
+    assert rf and all(f["week_start"] is None and f["details"] == {} for f in rf)
+    fk = {(f["code"], f["severity"], f["work_id"], f["goal_id"]) for f in rf}
+    assert len(fk) == len(rf)
+    _noleak(pv2.text, env, hid)
+    _mode(db, env.oid, True, "open")
+    try:
+        for role in ("emp_a", "mgr_b"):
+            r = _req(client, env, role, "get", f"/patches/{pid}")
+            rj = r.json()
+            assert r.status_code == 200 and not rj["has_redacted_cross_department"]
+            assert len([o for o in rj["ops"] if o["op"] == "inject_rt_feedback"]) == 2
+            assert any(o.get("note", "").startswith("内部沟通:") for o in rj["ops"])
+        assert str(b1) in r.text and str(b2) in r.text
+    finally:
+        _mode(db, env.oid, True)
+
+
+def test_c4_preview_zero_db_writes(env: _Env, client: TestClient, db: Session) -> None:
+    before, g = _freeze(db, env.oid), str(env.gid)
+    ops = [{"op": "shift_work_window", "work_id": str(env.w1), "delta_days": 7}]
+    js: dict[str, Any] = {"goal_id": g, "ops": ops, "note": "沙盒顺延"}
+    ok = _req(client, env, "admin", "post", "/patches/preview", json=js)
+    b = ok.json()
+    assert ok.status_code == 200 and b["diff_impact"]["max_cascade_delay_days"] >= 7
+    assert b["graph_fingerprint"] and _freeze(db, env.oid) == before
+    assert any(ap["approval_role"] == "goal_owner" for ap in b["expected_approvals"])
+    rm = [{"op": "remove_commitment", "commitment_id": f"{u()}::hold::x"}]
+    miss = [{"op": "shift_work_window", "work_id": str(u()), "delta_days": 3}]
+    bad = ((g, [{"op": "unknown"}], 422), (g, rm, 422), (g, miss, 422))
+    for gid, bops, code in bad + ((str(u()), ops, 404),):
+        jb = {"goal_id": gid, "ops": bops}
+        res = _req(client, env, "admin", "post", "/patches/preview", json=jb)
+        assert res.status_code == code and _freeze(db, env.oid) == before
+        if bops == miss:
+            d = res.json()["detail"]
+            assert d["message"] == "沙盒变更无法应用，请核对后重试" and d["codes"]
+
+
+def test_c5_c6_pending_isolation(env: _Env, client: TestClient, db: Session) -> None:
+    pv0, pp = {"goal_id": str(env.gid), "ops": []}, f"/patches/{env.p_pend}"
+    calls: tuple[Any, ...] = (("get", "/patches", {}), ("get", pp, {}))
+    calls += (("post", "/patches/preview", {"json": pv0}),)
+
+    def _404(bo: UUID, role: str) -> None:
+        h, base = env.refs[role][3], f"/api/v1/orgs/{bo}/collab"
+        for mth, pth, kw in calls:
+            r = getattr(client, mth)(f"{base}{pth}", headers=h, **kw)
+            assert r.status_code == 404
+
+    for bo in (env.oid, u()):
+        _404(bo, "foreign")
+    fr = env.refs["foreign"]
+    fp = Principal(ActorKind.USER, env.foid, fr[0], fr[1], True, frozenset())
+    Q, pi = queries, queries.PatchPreviewInput(**pv0)
+    ql, qg = Q.list_patches, Q.get_patch_detail
+    try:
+        for fn, args in ((ql, ()), (qg, (env.p_pend,)), (Q.preview_goal_patch, (pi,))):
+            with pytest.raises(CollabForbidden) as exc:
+                fn(fp, db, *args, org_id=env.oid)
+            assert exc.value.status_code == 403
+
+        def _pf(r: str, **ps: Any) -> set[str]:
+            pm = {"pending_for_me": True} | ps
+            res = _req(client, env, r, "get", "/patches", params=pm)
+            return {x["id"] for x in res.json()}
+
+        pid, bad = str(env.p_pend), {str(env.p_exp), str(env.p_rej)}
+        assert not _pf("emp_a") and pid not in _pf("admin")
+        assert not _pf("admin", status="committed")
+        assert not ql(Principal.system_worker(env.oid), db, pending_for_me=True)
+        for role in ("owner", "mgr_b", "emp_b1", "emp_b2"):
+            assert pid in (ids := _pf(role)) and not (bad & ids)
+
+        def _ca(r: str, ar: Any, o_s: str, i_s: str, sub: bool = False) -> None:
+            ak: dict[str, Any] = {"org_id": env.oid, "patch_id": env.p_pend}
+            ak |= {"approval_role": ar, "approver_user_id": env.refs[r][0]}
+            se = env.refs[r][1] if sub else None
+            db.add(ap := CPA(**ak, subject_employee_id=se, decision=AD.APPROVED))
+            db.commit()
+            try:
+                assert not any(pid in _pf(x) for x in o_s.split())
+                assert all(pid in _pf(x) for x in i_s.split())
+            finally:
+                db.delete(ap)
+                db.commit()
+
+        _ca("owner", AR.GOAL_OWNER, "owner", "emp_b2")
+        _mode(db, env.oid, True, "department_scoped", "direct_consent")
+        assert not any(pid in _pf(r) for r in ("mgr_b", "admin", "emp_a"))
+        assert all(pid in _pf(r) for r in ("owner", "emp_b1", "emp_b2"))
+        _ca("emp_b1", AR.SELF_CONSENT, "emp_b1", "emp_b2 owner", True)
+        r404 = _req(client, env, "admin", "get", f"/patches/{u()}")
+        assert r404.status_code == 404
+        with pytest.raises(commit_gate.CollabNotFound):
+            qg(fp, db, u())
+        _mode(db, env.oid, False)
+        _404(env.oid, "admin")
+    finally:
+        db.rollback()
+        _mode(db, env.oid, True)
