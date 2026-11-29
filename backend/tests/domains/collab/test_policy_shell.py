@@ -21,23 +21,24 @@ D1, D2, DO = date(2026, 12, 7), date(2026, 12, 18), date(2027, 1, 10)
 u = uuid4
 
 
+P, U, CPI, FP = Principal, UUID, cp.CandidatePersonInput, cp.FeasibilityProjection
+SP, RA, APL = cp.SchedulePhase, cp.RequiredApproval, cp.ApprovalPlan
+RG, RL, OM, Emp = om.RoleGrant, om.ReportingLine, om.OrgMembership, om.Employee
+
+
 class _Dummy:
     """Guardrail session for pure no-DB unit tests."""
 
 
-def _p(o: UUID, eid: UUID | None = None, **kw: object) -> Principal:
+def _p(o: U, eid: U | None = None, **kw: object) -> P:
     uid, adm, d = kw.get("uid") or u(), bool(kw.get("adm")), kw.get("d", frozenset())
-    return Principal(ActorKind.USER, o, uid, eid, adm, d)  # type: ignore[arg-type]
+    return P(ActorKind.USER, o, uid, eid, adm, d)  # type: ignore[arg-type]
 
 
 def _c(
-    o: UUID,
-    d: UUID | None,
-    nm: str,
-    src: tuple[str, ...] | None = None,
-    eid: UUID | None = None,
-) -> cp.CandidatePersonInput:
-    return cp.CandidatePersonInput(
+    o: U, d: U | None, nm: str, src: tuple[str, ...] | None = None, eid: U | None = None
+) -> CPI:
+    return CPI(
         employee_id=eid or u(),
         employee_org_id=o,
         employee_department_id=d,
@@ -49,47 +50,46 @@ def _c(
 
 
 def _g(
-    eids: tuple[UUID, ...],
-    comms: tuple[sc.CommitmentEdge, ...] = (),
-    works: tuple[sc.WorkNode, ...] | None = None,
+    es: tuple[U, ...],
+    cs: tuple[sc.CommitmentEdge, ...] = (),
+    rs: tuple[sc.RelationEdge, ...] = (),
+    ws: tuple[sc.WorkNode, ...] | None = None,
 ) -> sc.WorldGraph:
-    gid, wid = str(u()), str(u())
-    ws = works or (sc.WorkNode(wid, gid, "W", "D", D1, D2),)
-    ps = tuple(sc.PersonNode(str(e)) for e in eids)
-    return sc.WorldGraph(ps, (sc.GoalNode(gid, "G", WS, WE),), ws, commitments=comms)
+    gid = str(u())
+    wn = ws or (sc.WorkNode(str(u()), gid, "W", "D", D1, D2),)
+    ps = tuple(sc.PersonNode(str(e)) for e in es)
+    return sc.WorldGraph(ps, (sc.GoalNode(gid, "G", WS, WE),), wn, rs, cs)
 
 
-def _cp(eid: UUID, wid: str, s: date = D1, e: date = D2) -> sc.GraphPatch:
-    return sc.GraphPatch(
-        (sc.UpsertCommitment(sc.CommitmentEdge(str(u()), str(eid), wid, 30, s, e)),)
-    )
+def _cp(eid: U, wid: str, s: date = D1, e: date = D2) -> sc.GraphPatch:
+    ce = sc.CommitmentEdge(str(u()), str(eid), wid, 30, s, e)
+    return sc.GraphPatch((sc.UpsertCommitment(ce),))
 
 
 def _pj(
-    v: Principal, o: UUID, m: VM | str, cs: list[cp.CandidatePersonInput], **kw: object
-) -> cp.FeasibilityProjection:
+    v: P, o: U, m: VM | str, cs: list[CPI], ph: tuple[SP, ...] = (), gp: bool = False
+) -> FP:
     return VP.project_feasibility_for_viewer(
         v,
         org_id=o,
         mode=m,
         conclusion="can_do",
+        schedule_phases=ph,
         candidates=cs,
-        schedule_phases=kw.get("ph", ()),
-        is_authorized_global_planner=bool(kw.get("gp")),
-        independent_source_count=kw.get("src"),  # type: ignore[arg-type]
+        is_authorized_global_planner=gp,
     )
 
 
 def _pl(
     db: Session,
-    o: UUID,
+    o: U,
     m: AM | str,
-    pr: Principal,
-    ow: UUID,
+    pr: P,
+    ow: U,
     g: sc.WorldGraph,
     p: sc.GraphPatch,
-    em: dict[UUID, UUID] | None = None,
-) -> cp.ApprovalPlan:
+    em: dict[U, U] | None = None,
+) -> APL:
     return AP.resolve_required_approvals(
         db,
         org_id=o,
@@ -103,12 +103,13 @@ def _pl(
     )
 
 
-def _vf(db: Session, a: Principal, r: cp.RequiredApproval, o: UUID, pu: UUID) -> None:
+def _vf(db: Session, a: P, r: RA, o: U, pu: U) -> None:
     AP.verify_approver(db, a, r, org_id=o, proposed_by_user_id=pu)
 
 
-def _rd(v: Principal, eid: UUID, rs: str, m: VM) -> cp.RedactedApprovalDecision:
-    return VP.redact_rejection_for_viewer(
+def _rd(v: P, eid: U, m: VM, rs: str = "隐私理由") -> cp.RedactedApprovalDecision:
+    fn = VP.redact_rejection_for_viewer
+    return fn(
         v,
         subject_employee_id=eid,
         approval_role="self_consent",
@@ -118,9 +119,10 @@ def _rd(v: Principal, eid: UUID, rs: str, m: VM) -> cp.RedactedApprovalDecision:
     )
 
 
-def _cv(p: Principal, m: VM, eo: UUID, eid: UUID, d: UUID) -> bool:
-    return VP.can_view_person_detail(
-        p, mode=m, employee_org_id=eo, employee_id=eid, employee_department_id=d
+def _cv(p: P, o: U, eid: U, d: U) -> bool:
+    fn = VP.can_view_person_detail
+    return fn(
+        p, mode=VM.OPEN, employee_org_id=o, employee_id=eid, employee_department_id=d
     )
 
 
@@ -129,30 +131,29 @@ def test_p1_p2_p3_p4_visibility_and_small_sample_withheld() -> None:
     oa, ob, da, db_ = u(), u(), u(), u()
     ca = _c(oa, da, "部门A", ("sa",))
     cb1, cb2 = _c(oa, db_, "张敏", ("sb1",)), _c(oa, db_, "李雷", ("sb2",))
-    ph = [cp.SchedulePhase(start_date=D1, end_date=D2, label="Phase 1")]
+    ph = (cp.SchedulePhase(start_date=D1, end_date=D2, label="Phase 1"),)
     init, mgr_a = _p(oa, u()), _p(oa, u(), d=frozenset({da}))
     adm, gp, b_adm = _p(oa, adm=True), _p(oa, u()), _p(ob, adm=True)
 
-    p1 = _pj(init, oa, VM.DEPARTMENT_SCOPED, [cb1, cb2], ph=ph)
+    p1 = _pj(init, oa, VM.DEPARTMENT_SCOPED, [cb1, cb2], ph)
     raw = p1.model_dump_json()
     assert not p1.withheld and p1.conclusion == "can_do"
-    assert (p1.schedule_phases, p1.visible_people, p1.matched_count) == (
-        tuple(ph),
-        (),
-        None,
-    )
+    assert (p1.schedule_phases, p1.visible_people, p1.matched_count) == (ph, (), None)
     leaks = ("张敏", "李雷", str(cb1.employee_id), str(cb2.employee_id), "40")
-    assert all(s not in raw for s in leaks)
+    assert all(x not in raw for x in leaks)
 
-    s1 = [_c(oa, db_, "甲", ("x",)), _c(oa, db_, "乙", ("x",))]
-    for cs, src in (([cb1], None), (s1, None), ([cb1, cb2], 1)):
-        p2 = _pj(init, oa, "department_scoped", cs, ph=ph, src=src)
-        assert (p2.withheld, p2.conclusion, p2.schedule_phases, p2.matched_count) == (
-            True,
-            None,
-            (),
-            None,
-        )
+    dup = u()
+    for cs in (
+        [cb1],
+        [_c(oa, db_, "无1"), _c(oa, db_, "无2")],
+        [_c(oa, db_, "空1", ()), _c(oa, db_, "空2", ("", " "))],
+        [_c(oa, db_, "同1", ("s1",), dup), _c(oa, db_, "同2", ("s2",), dup)],
+        [_c(oa, db_, "单源", ("s1",)), _c(oa, db_, "缺源")],
+        [_c(oa, db_, "甲", ("x",)), _c(oa, db_, "乙", ("x",))],
+    ):
+        p2 = _pj(init, oa, "department_scoped", cs, ph)
+        assert p2.withheld and p2.conclusion is None
+        assert not p2.schedule_phases and p2.matched_count is None
 
     p3m = _pj(mgr_a, oa, VM.DEPARTMENT_SCOPED, [ca, cb1, cb2])
     assert [p.employee_id for p in p3m.visible_people] == [ca.employee_id]
@@ -166,8 +167,7 @@ def test_p1_p2_p3_p4_visibility_and_small_sample_withheld() -> None:
         )
 
     cb = _c(ob, u(), "跨租户李工")
-    assert _cv(init, VM.OPEN, oa, ca.employee_id, da)
-    assert not _cv(b_adm, VM.OPEN, oa, ca.employee_id, da)
+    assert _cv(init, oa, ca.employee_id, da) and not _cv(b_adm, oa, ca.employee_id, da)
     assert [p.employee_id for p in _pj(init, oa, "open", [ca, cb]).visible_people] == [
         ca.employee_id
     ]
@@ -179,15 +179,15 @@ def test_p1_p2_p3_p4_visibility_and_small_sample_withheld() -> None:
 @pytest.mark.parametrize("mode", [VM.OPEN, VM.DEPARTMENT_SCOPED])
 def test_p5_employee_rejection_reason_privacy_redline(mode: VM) -> None:
     oa, de, ee, rs = u(), u(), u(), "个人健康原因不便出差"
-    own = _rd(_p(oa, ee), ee, rs, mode)
+    own = _rd(_p(oa, ee), ee, mode, rs)
     assert own.decision == "rejected" and own.reason == rs and not own.is_redacted
     for oth in (
         _p(oa, u()),
         _p(oa, u(), d=frozenset({de})),
         _p(oa, adm=True),
-        Principal.system_worker(oa),
+        P.system_worker(oa),
     ):
-        red = _rd(oth, ee, rs, mode)
+        red = _rd(oth, ee, mode, rs)
         assert red.decision == "not_reached" and red.reason is None and red.is_redacted
 
 
@@ -219,102 +219,192 @@ def test_p6_p9_direct_consent_anti_self_approval_and_cross_tenant() -> None:
             _vf(sess, bad, req, oa, up)
 
 
+def _wn(wid: str, gid: str, e: date = D2) -> sc.WorkNode:
+    return sc.WorkNode(wid, gid, wid, "D", D1, e)
+
+
+def _ce(cid: str, eid: str | U, wid: str, e: date = D2) -> sc.CommitmentEdge:
+    return sc.CommitmentEdge(cid, str(eid), wid, 20, D1, e)
+
+
+def _wd(r: str, s: str, t: str) -> sc.RelationEdge:
+    return sc.RelationEdge(r, "work_dependency", s, t, "finish_to_start")
+
+
+def _pc(r: str, s: str | U, t: str | U, w: str) -> sc.RelationEdge:
+    return sc.RelationEdge(r, "person_collaboration", str(s), str(t), "co_create", w)
+
+
 @pytest.mark.unit
 def test_p10_extract_touched_employee_ids_all_ops() -> None:
-    eids = tuple(u() for _ in range(5))
-    gid, wids = str(u()), tuple(str(u()) for _ in range(4))
-    ws = tuple(sc.WorkNode(w, gid, w, "D", D1, D2) for w in wids)
-    ce = sc.CommitmentEdge
-    cs = tuple(ce(f"c{i}", str(eids[i]), wids[i], 20, D1, D2) for i in range(3))
-    wn = sc.WorkNode(str(u()), gid, "N", "D", D1, D2)
-    c4 = ce("c4", str(eids[3]), wn.work_id, 25, D1, D2)
-    rt = sc.InjectRTFeedback("leave", str(eids[4]), None, D1, 20)
+    es, gid, wids = (
+        tuple(u() for _ in range(9)),
+        str(u()),
+        tuple(str(u()) for _ in range(6)),
+    )
+    gp = sc.GraphPatch
+    ws = tuple(_wn(wid, gid) for wid in wids)
+    cs = tuple(_ce(f"c{i}", es[i], wids[i]) for i in range(3))
+    rs = (
+        _wd("r0", wids[0], wids[1]),
+        _pc("r1", es[5], es[6], wids[3]),
+        _pc("r2", es[7], es[8], wids[4]),
+    )
+    wa, wb = _wn(str(u()), gid), _wn(str(u()), gid)
+    r_wd, r_pc = _wd("r_awd", wids[2], wa.work_id), _pc("r_apc", es[3], es[4], wids[2])
+    c4, rt = (
+        _ce("c4", es[3], wa.work_id),
+        sc.InjectRTFeedback("leave", str(es[4]), None, D1, 20),
+    )
+    g0, ext = _g(es, cs, rs, ws), AP.extract_touched_employee_ids
+    assert ext(g0, gp((sc.AddRelation(r_wd), sc.RemoveRelation("r0")))) == frozenset()
+    assert ext(g0, gp((sc.AddRelation(r_pc),))) == frozenset({es[3], es[4]})
     ops = (
-        sc.RemoveWork(wids[0]),
+        sc.RemoveWork(wids[4]),
         sc.RemoveCommitment("c1"),
+        sc.RemoveRelation("r1"),
         sc.ShiftWorkWindow(wids[2], 3),
-        sc.SplitWork(wids[1], (wn,), new_commitments=(c4,)),
+        sc.SplitWork(wids[1], (wa,), (r_pc,), (c4,)),
+        sc.MergeWorks((wids[0], wids[5]), wb, (r_wd,), ()),
         rt,
     )
-    got = AP.extract_touched_employee_ids(_g(eids, cs, ws), sc.GraphPatch(ops))
-    assert got == frozenset(eids)
+    assert ext(g0, gp(ops)) == frozenset(es)
+
+
+@pytest.mark.unit
+def test_p8_window_bounds_all_ops_and_fail_closed() -> None:
+    oa, e1, u1, ow, gid = u(), u(), u(), u(), str(u())
+    pr, ds, gp = _p(oa, u()), _Dummy(), sc.GraphPatch
+    g = _g(
+        (e1,),
+        (_ce("ci", e1, "wi"), _ce("co", e1, "wo", DO)),
+        ws=(_wn("wi", gid), _wn("wo", gid, DO)),
+    )
+    for op in (
+        sc.RemoveCommitment("co"),
+        sc.RemoveWork("wo"),
+        sc.UpsertCommitment(_ce("co", e1, "wi")),
+        sc.UpsertCommitment(_ce("cl", e1, "wo")),
+        sc.ShiftWorkWindow("wi", 20),
+        sc.ShiftWorkWindow("wo", -15),
+        sc.InjectRTFeedback("work_delay", None, "wi", delay_days=20),
+        sc.InjectRTFeedback("leave", str(e1), None, DO, 20),
+        sc.RemoveCommitment("missing"),
+        sc.RemoveWork("missing"),
+        sc.RemoveRelation("missing"),
+        sc.UpsertCommitment(_ce("cm", e1, "missing")),
+    ):
+        pl = _pl(ds, oa, AM.DIRECT_CONSENT, pr, ow, g, gp((op,)), {e1: u1})  # type: ignore[arg-type]
+        assert not pl.within_goal_window and not pl.can_direct_commit
 
 
 def _seed(
-    db: Session, org: UUID, nm: str, dept: UUID, mgr_d: UUID | None = None
-) -> tuple[UUID, UUID, Principal]:
+    db: Session, org: U, nm: str, dept: U, role: om.Role | None = None
+) -> tuple[U, U, P]:
     em = f"{nm}-{u().hex[:8]}@org.test"
-    usr = User(username=em, email=em, hashed_password="x")
-    emp = om.Employee(org_id=org, department_id=dept, display_name=nm, work_email=em)
+    usr, emp = (
+        User(username=em, email=em, hashed_password="x"),
+        Emp(org_id=org, department_id=dept, display_name=nm, work_email=em),
+    )
     db.add_all([usr, emp])
     db.flush()
-    mem = om.OrgMembership(org_id=org, user_id=usr.id, employee_id=emp.id)
+    mem = OM(org_id=org, user_id=usr.id, employee_id=emp.id)
     db.add(mem)
     db.flush()
-    if mgr_d is not None:
+    if role is not None:
         db.add(
-            om.RoleGrant(
+            RG(
                 org_id=org,
                 membership_id=mem.id,
-                role=om.Role.DEPT_MANAGER,
-                department_id=mgr_d,
+                role=role,
+                department_id=dept if role == om.Role.DEPT_MANAGER else None,
             )
         )
-        db.flush()
-    ds = frozenset({mgr_d}) if mgr_d else frozenset()
-    return usr.id, emp.id, Principal(ActorKind.USER, org, usr.id, emp.id, False, ds)
+    db.flush()
+    ds = frozenset({dept}) if role == om.Role.DEPT_MANAGER else frozenset()
+    return (
+        usr.id,
+        emp.id,
+        P(ActorKind.USER, org, usr.id, emp.id, role == om.Role.ORG_ADMIN, ds),
+    )
 
 
 def test_p7_p8_manager_routed_with_real_org_hierarchy(db: Session) -> None:
     oid, pid = u(), u()
-    org = om.Organization(id=oid, slug=f"collab-{u().hex[:6]}", name="Collab Org")
-    db.add(org)
+    db.add_all(
+        [
+            om.Organization(id=oid, slug=f"collab-{u().hex[:6]}", name="Collab"),
+            om.Department(id=pid, org_id=oid, name="中心"),
+        ]
+    )
     db.flush()
-    db.add(om.Department(id=pid, org_id=oid, name="中心"))
-    db.flush()
-    da, db_ = [
-        om.Department(org_id=oid, name=n, parent_department_id=pid) for n in ("A", "B")
+    da, db_, dc = [
+        om.Department(org_id=oid, name=n, parent_department_id=pid)
+        for n in ("A", "B", "C")
     ]
-    db.add_all([da, db_])
+    db.add_all([da, db_, dc])
     db.flush()
-
-    ud, ed, pd = _seed(db, oid, "Dir", pid, pid)
-    um, em, pm = _seed(db, oid, "MgrA", da.id, da.id)
-    _, es, _ = _seed(db, oid, "SubA", da.id)
-    umb, _, pmb = _seed(db, oid, "MgrB", db_.id, db_.id)
+    ud, ed, pd = _seed(db, oid, "Dir", pid, om.Role.DEPT_MANAGER)
+    um, em, pm = _seed(db, oid, "MgrA", da.id, om.Role.DEPT_MANAGER)
+    udel, edel, pdel = _seed(db, oid, "DelA", da.id)
+    _, es, pe = _seed(db, oid, "SubA", da.id)
+    umb, _, pmb = _seed(db, oid, "MgrB", db_.id, om.Role.DEPT_MANAGER)
     _, et, _ = _seed(db, oid, "TargetB", db_.id)
-    db.add(om.ReportingLine(org_id=oid, employee_id=em, manager_employee_id=ed))
+    _, ec, _ = _seed(db, oid, "SubC", dc.id)
+    uadm, _, padm = _seed(db, oid, "OrgAdm", dc.id, om.Role.ORG_ADMIN)
+    db.add_all(
+        [
+            RL(org_id=oid, employee_id=em, manager_employee_id=ed),
+            RL(org_id=oid, employee_id=es, manager_employee_id=edel),
+        ]
+    )
     db.commit()
-
-    g = _g((em, es, et))
+    g, both = _g((em, es, et, ec)), {AR.MANAGER_OF_PERSON, AR.SELF_CONSENT}
     wid = g.works[0].work_id
 
-    ps = _pl(db, org.id, AM.MANAGER_ROUTED, pm, um, g, _cp(em, wid))
-    assert not ps.can_direct_commit
-    rm = next(
-        r for r in ps.required_approvals if r.approval_role == AR.MANAGER_OF_PERSON
-    )
-    assert ud in (rm.eligible_user_ids | rm.delegated_user_ids)
-    with pytest.raises(cp.SelfApprovalForbidden):
-        _vf(db, pm, rm, org.id, um)
-    _vf(db, pd, rm, org.id, um)
+    def mr(p: APL, eid: U | None = None) -> RA:
+        return next(
+            r
+            for r in p.required_approvals
+            if r.approval_role == AR.MANAGER_OF_PERSON
+            and (eid is None or r.subject_employee_id == eid)
+        )
 
-    pi = _pl(db, org.id, AM.MANAGER_ROUTED, pm, um, g, _cp(es, wid))
-    assert pi.can_direct_commit and pi.required_approvals == ()
-    po = _pl(db, org.id, AM.MANAGER_ROUTED, pm, um, g, _cp(es, wid, D1, DO))
+    def chk_req(p: APL, eid: U | None = None) -> None:
+        assert (
+            not p.can_direct_commit
+            and {
+                r.approval_role
+                for r in p.required_approvals
+                if eid is None or r.subject_employee_id == eid
+            }
+            == both
+        )
+
+    ps = _pl(db, oid, AM.MANAGER_ROUTED, pm, um, g, _cp(em, wid))
+    assert not ps.can_direct_commit and ud in (
+        mr(ps).eligible_user_ids | mr(ps).delegated_user_ids
+    )
+    with pytest.raises(cp.SelfApprovalForbidden):
+        _vf(db, pm, mr(ps), oid, um)
+    _vf(db, pd, mr(ps), oid, um)
+    assert _pl(db, oid, AM.MANAGER_ROUTED, pm, um, g, _cp(es, wid)).can_direct_commit
+    po = _pl(db, oid, AM.MANAGER_ROUTED, pm, um, g, _cp(es, wid, D1, DO))
     assert (
         not po.can_direct_commit and not po.within_goal_window and po.required_approvals
     )
-
-    px = _pl(db, org.id, AM.MANAGER_ROUTED, pm, um, g, _cp(et, wid))
-    assert not px.can_direct_commit
-    t_reqs = [r for r in px.required_approvals if r.subject_employee_id == et]
-    assert {r.approval_role for r in t_reqs} == {AR.MANAGER_OF_PERSON, AR.SELF_CONSENT}
-    rt = next(r for r in t_reqs if r.approval_role == AR.MANAGER_OF_PERSON)
+    chk_req(_pl(db, oid, AM.MANAGER_ROUTED, pdel, udel, g, _cp(es, wid)))
+    p_oth = _pl(db, oid, AM.MANAGER_ROUTED, pe, um, g, _cp(es, wid))
+    assert pe.user_id is not None
+    _vf(db, pdel, mr(p_oth), oid, pe.user_id)
+    chk_req(_pl(db, oid, AM.MANAGER_ROUTED, padm, uadm, g, _cp(ec, wid)))
+    px = _pl(db, oid, AM.MANAGER_ROUTED, pm, um, g, _cp(et, wid))
+    rt = mr(px, et)
+    chk_req(px, et)
     assert umb in rt.eligible_user_ids
-    _vf(db, pmb, rt, org.id, um)
+    _vf(db, pmb, rt, oid, um)
     with pytest.raises(cp.CollabForbidden):
-        _vf(db, pm, rt, org.id, um)
+        _vf(db, pm, rt, oid, um)
 
 
 @pytest.mark.unit
@@ -323,15 +413,15 @@ def test_property_20_randomized_policy_invariants() -> None:
     ds: Session = sess  # type: ignore[assignment]
     for _ in range(20):
         oa, ob, d1, d2 = u(), u(), u(), u()
-        eids = [u() for _ in range(4)]
-        uids = {e: u() for e in eids}
+        es = [u() for _ in range(4)]
+        uids = {e: u() for e in es}
         vis = rng.choice((VM.OPEN, VM.DEPARTMENT_SCOPED))
         role = rng.choice(("admin", "global_planner", "mgr_d1", "emp", "cross_tenant"))
         vo = ob if role == "cross_tenant" else oa
         depts = frozenset({d1}) if role == "mgr_d1" else frozenset()
-        vw = _p(vo, eids[0], uid=uids[eids[0]], adm=(role == "admin"), d=depts)
+        vw = _p(vo, es[0], uid=uids[es[0]], adm=(role == "admin"), d=depts)
         cs = [
-            _c(oa, d1 if i < 2 else d2, f"员工-{i}", (f"s-{i}",), eids[i])
+            _c(oa, d1 if i < 2 else d2, f"员工-{i}", (f"s-{i}",), es[i])
             for i in range(rng.randint(1, 4))
         ]
         if role == "cross_tenant":
@@ -344,11 +434,11 @@ def test_property_20_randomized_policy_invariants() -> None:
                 c.display_name not in raw for c in cs if c.employee_id not in vids
             )
             assert not pj.has_redacted_cross_department or pj.matched_count is None
-        red = _rd(vw, eids[1], "隐私理由", vis)
+        red = _rd(vw, es[1], vis)
         assert red.reason is None and red.decision == "not_reached"
-        tgt, g = eids[0], _g((eids[0],))
+        tgt, g = es[0], _g((es[0],))
         pr, pt = _p(oa, tgt, uid=uids[tgt]), _cp(tgt, g.works[0].work_id)
-        pl = _pl(ds, oa, AM.DIRECT_CONSENT, pr, uids[eids[1]], g, pt, uids)
+        pl = _pl(ds, oa, AM.DIRECT_CONSENT, pr, uids[es[1]], g, pt, uids)
         assert not pl.can_direct_commit
         for req in pl.required_approvals:
             with pytest.raises((cp.SelfApprovalForbidden, cp.CollabForbidden)):

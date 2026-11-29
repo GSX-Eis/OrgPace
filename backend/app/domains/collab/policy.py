@@ -102,16 +102,16 @@ class ApprovalPlan:
     within_goal_window: bool
 
 
-def _src_keys(hidden: Sequence[CandidatePersonInput]) -> set[str]:
-    return {
-        s
-        for c in hidden
-        for s in (
-            (f"p:{c.employee_id}",)
-            if c.independent_sources is None
-            else c.independent_sources
+def _has_independent_sources(hidden: Sequence[CandidatePersonInput]) -> bool:
+    by_emp: dict[UUID, set[str]] = {}
+    for c in hidden:
+        srcs = by_emp.setdefault(c.employee_id, set())
+        srcs.update(
+            clean for s in (c.independent_sources or ()) if (clean := s.strip())
         )
-    }
+    sourced = {eid for eid, srcs in by_emp.items() if srcs}
+    all_srcs = {s for srcs in by_emp.values() for s in srcs}
+    return len(by_emp) >= 2 and len(sourced) >= 2 and len(all_srcs) >= 2
 
 
 def _to_uuid(raw: str) -> UUID:
@@ -126,71 +126,143 @@ def _analyze_patch(
 ) -> tuple[frozenset[UUID], bool]:
     works = {w.work_id: w for w in graph.works}
     comms = {c.commitment_id: c for c in graph.all_commitments()}
+    rels = {r.relation_id: r for r in graph.relations}
     touched, within = set[UUID](), True
 
     def chk(s: date, e: date) -> None:
         nonlocal within
         within = within and (win is None or (win[0] <= s and e <= win[1]))
 
-    def drop(wid: str) -> None:
-        for cid in [k for k, c in comms.items() if c.work_id == wid]:
-            touched.add(_to_uuid(comms.pop(cid).person_id))
-        works.pop(wid, None)
+    def chk_w(wid: str | None) -> None:
+        nonlocal within
+        if wid is None or (w := works.get(wid)) is None:
+            within = False
+        else:
+            chk(w.window_start, w.window_end)
 
-    def add_w(w: sc.WorkNode) -> None:
-        works[w.work_id] = w
-        chk(w.window_start, w.window_end)
+    def chk_c(c: sc.CommitmentEdge) -> None:
+        chk(c.start_date, c.end_date)
+        chk_w(c.work_id)
+
+    def touch_r(r: sc.RelationEdge, cw: bool = True) -> None:
+        if r.relation_type == "person_collaboration":
+            touched.update((_to_uuid(r.source_id), _to_uuid(r.target_id)))
+            if cw:
+                chk_w(r.work_id)
+        elif cw:
+            chk_w(r.source_id)
+            chk_w(r.target_id)
+
+    def drop_w(wids: set[str]) -> None:
+        for wid in wids:
+            chk_w(wid)
+            works.pop(wid, None)
+        for cid in [k for k, c in comms.items() if c.work_id in wids]:
+            c = comms.pop(cid)
+            touched.add(_to_uuid(c.person_id))
+            chk(c.start_date, c.end_date)
+        for rid, r in list(rels.items()):
+            wd = r.relation_type == "work_dependency"
+            refs = (r.source_id, r.target_id) if wd else (r.work_id,)
+            if any(x in wids for x in refs):
+                touch_r(rels.pop(rid), cw=False)
 
     def add_c(c: sc.CommitmentEdge) -> None:
-        if c.commitment_id in comms:
-            touched.add(_to_uuid(comms[c.commitment_id].person_id))
+        if (old := comms.get(c.commitment_id)) is not None:
+            touched.add(_to_uuid(old.person_id))
+            chk_c(old)
         touched.add(_to_uuid(c.person_id))
         comms[c.commitment_id] = c
-        chk(c.start_date, c.end_date)
+        chk_c(c)
+
+    def repl(
+        sids: set[str], nw: tuple[sc.WorkNode, ...], op: sc.SplitWork | sc.MergeWorks
+    ) -> None:
+        drop_w(sids)
+        for w in nw:
+            works[w.work_id] = w
+            chk(w.window_start, w.window_end)
+        for r in op.new_relations:
+            rels[r.relation_id] = r
+            touch_r(r)
+        for c in op.new_commitments:
+            add_c(c)
 
     def shift(wid: str, days: int, shift_c: bool) -> None:
+        if (w := works.get(wid)) is None:
+            chk_w(wid)
+            return
         d = timedelta(days=days)
-        if (w := works.get(wid)) is not None:
-            ws, we = w.window_start + d, w.window_end + d
-            works[wid] = replace(w, window_start=ws, window_end=we)
-            chk(ws, we)
-        for cid, c in list(comms.items()) if shift_c else ():
+        ws, we = w.window_start + d, w.window_end + d
+        chk(w.window_start, w.window_end)
+        chk(ws, we)
+        works[wid] = replace(w, window_start=ws, window_end=we)
+        for cid, c in list(comms.items()):
             if c.work_id == wid:
-                sd, ed = c.start_date + d, c.end_date + d
-                comms[cid] = replace(c, start_date=sd, end_date=ed)
-                if days != 0:
-                    touched.add(_to_uuid(c.person_id))
-                chk(sd, ed)
+                chk(c.start_date, c.end_date)
+                if shift_c:
+                    sd, ed = c.start_date + d, c.end_date + d
+                    comms[cid] = replace(c, start_date=sd, end_date=ed)
+                    chk(sd, ed)
+                    if days != 0:
+                        touched.add(_to_uuid(c.person_id))
+        for r in rels.values() if days != 0 else ():
+            if r.relation_type == "person_collaboration" and r.work_id == wid:
+                touch_r(r, cw=False)
 
     for op in patch.ops:
         if isinstance(op, sc.AddWork):
-            add_w(op.work)
+            works[op.work.work_id] = op.work
+            chk(op.work.window_start, op.work.window_end)
         elif isinstance(op, sc.RemoveWork):
-            drop(op.work_id)
-        elif isinstance(op, sc.SplitWork):
-            drop(op.source_work_id)
-            for w in op.new_works:
-                add_w(w)
-            for c in op.new_commitments:
-                add_c(c)
-        elif isinstance(op, sc.MergeWorks):
-            for sid in op.source_work_ids:
-                drop(sid)
-            add_w(op.merged_work)
-            for c in op.new_commitments:
-                add_c(c)
+            drop_w({op.work_id})
+        elif isinstance(op, sc.SplitWork) and op.new_works:
+            repl({op.source_work_id}, op.new_works, op)
+        elif isinstance(op, sc.MergeWorks) and len(op.source_work_ids) >= 2:
+            repl(set(op.source_work_ids), (op.merged_work,), op)
         elif isinstance(op, sc.ShiftWorkWindow):
             shift(op.work_id, op.delta_days, op.shift_commitments)
+        elif isinstance(op, sc.AddRelation):
+            rels[op.relation.relation_id] = op.relation
+            touch_r(op.relation)
+        elif isinstance(op, sc.RemoveRelation) and op.relation_id in rels:
+            touch_r(rels.pop(op.relation_id))
         elif isinstance(op, sc.UpsertCommitment):
             add_c(op.commitment)
         elif isinstance(op, sc.RemoveCommitment) and op.commitment_id in comms:
-            touched.add(_to_uuid(comms.pop(op.commitment_id).person_id))
+            old = comms.pop(op.commitment_id)
+            touched.add(_to_uuid(old.person_id))
+            chk_c(old)
         elif isinstance(op, sc.InjectRTFeedback):
             if op.person_id is not None:
                 touched.add(_to_uuid(op.person_id))
             if op.kind == "work_delay" and op.work_id is not None:
                 shift(op.work_id, op.delay_days or 0, op.shift_commitments)
+            elif op.kind in ("leave", "load_change") and op.week_start is not None:
+                chk(op.week_start, op.week_start + timedelta(days=6))
+            elif op.kind == "person_offboard" and op.person_id is not None:
+                for c in comms.values():
+                    if c.person_id == op.person_id:
+                        chk_c(c)
+            else:
+                within = False
+        else:
+            within = False
     return frozenset(touched), within
+
+
+def _load_emp_depts(
+    session: Session, org_id: UUID, emp_ids: Sequence[UUID]
+) -> dict[UUID, UUID | None]:
+    if not emp_ids:
+        return {}
+    E = Employee
+    q = select(E.id, E.department_id).where(
+        E.org_id == org_id,
+        col(E.id).in_(emp_ids),
+        E.employment_status == EmploymentStatus.ACTIVE,
+    )
+    return dict(session.exec(q).all())
 
 
 def _load_emp_users(
@@ -198,21 +270,24 @@ def _load_emp_users(
 ) -> dict[UUID, UUID]:
     if not emp_ids:
         return {}
-    ej = (col(Employee.id) == OrgMembership.employee_id) & (
-        col(Employee.org_id) == OrgMembership.org_id
-    )
-    rows = session.exec(
-        select(OrgMembership.employee_id, OrgMembership.user_id)
-        .join(User, col(User.id) == OrgMembership.user_id)
-        .join(Employee, ej)
+    E, OM = Employee, OrgMembership
+    q = (
+        select(OM.employee_id, OM.user_id)
+        .join(User, col(User.id) == OM.user_id)
+        .join(E, (col(E.id) == OM.employee_id) & (col(E.org_id) == OM.org_id))
         .where(
-            OrgMembership.org_id == org_id,
-            col(OrgMembership.employee_id).in_(emp_ids),
+            OM.org_id == org_id,
+            col(OM.employee_id).in_(emp_ids),
             User.is_active,
-            Employee.employment_status == EmploymentStatus.ACTIVE,
+            E.employment_status == EmploymentStatus.ACTIVE,
         )
-    ).all()
-    return {eid: uid for eid, uid in rows if eid is not None}
+    )
+    return {eid: uid for eid, uid in session.exec(q).all() if eid is not None}
+
+
+def _need(ok: bool, detail: str) -> None:
+    if not ok:
+        raise CollabForbidden(detail)
 
 
 class VisibilityPolicy:
@@ -228,16 +303,15 @@ class VisibilityPolicy:
         employee_department_id: UUID | None,
         is_authorized_global_planner: bool = False,
     ) -> bool:
-        vis = VisibilityMode(mode)
+        vis, gp = VisibilityMode(mode), is_authorized_global_planner
         if employee_org_id != principal.org_id:
             return False
         if (
             vis == VisibilityMode.OPEN
             or principal.is_org_admin
-            or is_authorized_global_planner
+            or gp
+            or principal.employee_id == employee_id
         ):
-            return True
-        if principal.employee_id is not None and principal.employee_id == employee_id:
             return True
         d = employee_department_id
         return d is not None and d in principal.managed_department_ids
@@ -252,52 +326,44 @@ class VisibilityPolicy:
         schedule_phases: Sequence[SchedulePhase] = (),
         candidates: Sequence[CandidatePersonInput] = (),
         is_authorized_global_planner: bool = False,
-        independent_source_count: int | None = None,
     ) -> FeasibilityProjection:
-        vis = VisibilityMode(mode)
-        if org_id != viewer.org_id:
-            raise CollabForbidden("跨租户访问被拒绝")
+        vis, gp = VisibilityMode(mode), is_authorized_global_planner
+        _need(org_id == viewer.org_id, "跨租户访问被拒绝")
         same_org = [c for c in candidates if c.employee_org_id == viewer.org_id]
         vis_list: list[VisiblePersonDetail] = []
         hidden: list[CandidatePersonInput] = []
-        gp = is_authorized_global_planner
         for c in same_org:
-            ok = VisibilityPolicy.can_view_person_detail(
-                viewer,
-                mode=vis,
-                employee_org_id=c.employee_org_id,
-                employee_id=c.employee_id,
-                employee_department_id=c.employee_department_id,
-                is_authorized_global_planner=gp,
+            priv = vis == VisibilityMode.OPEN or viewer.is_org_admin or gp
+            ok = (
+                priv
+                or viewer.employee_id == c.employee_id
+                or (
+                    c.employee_department_id is not None
+                    and c.employee_department_id in viewer.managed_department_ids
+                )
             )
-            vis_list.append(
-                VisiblePersonDetail(**c.model_dump())
-            ) if ok else hidden.append(c)
-
-        phases = tuple(
-            SchedulePhase(start_date=p.start_date, end_date=p.end_date, label=p.label)
-            for p in schedule_phases
-        )
+            (
+                vis_list.append(VisiblePersonDetail(**c.model_dump()))
+                if ok
+                else hidden.append(c)
+            )
+        phases = tuple(SchedulePhase(**p.model_dump()) for p in schedule_phases)
         scoped = vis == VisibilityMode.DEPARTMENT_SCOPED
-        has_red = scoped and bool(hidden)
-        if has_red:
-            n_src = (
-                len(_src_keys(hidden))
-                if independent_source_count is None
-                else independent_source_count
-            )
-            withheld, matched = len(hidden) < 2 or n_src < 2, None
+        res = hidden and scoped
+        if res:
+            withheld, matched = not _has_independent_sources(hidden), None
         else:
             priv = viewer.is_org_admin or gp or bool(viewer.managed_department_ids)
             withheld = scoped and not same_org and not priv
             matched = None if withheld else len(vis_list)
-        return FeasibilityProjection(
+        FP = FeasibilityProjection
+        return FP(
             withheld=withheld,
             conclusion=None if withheld else conclusion,
             schedule_phases=() if withheld else phases,
             visible_people=tuple(vis_list),
             matched_count=matched,
-            has_redacted_cross_department=has_red,
+            has_redacted_cross_department=bool(res),
         )
 
     @staticmethod
@@ -313,19 +379,16 @@ class VisibilityPolicy:
     ) -> RedactedApprovalDecision:
         if mode is not None:
             VisibilityMode(mode)
-        if org_id is not None and org_id != viewer.org_id:
-            raise CollabForbidden("跨租户访问被拒绝")
+        if org_id is not None:
+            _need(org_id == viewer.org_id, "跨租户访问被拒绝")
+        RAD = RedactedApprovalDecision
         if (
             decision == "rejected"
             and approval_role == ApprovalRole.SELF_CONSENT
             and viewer.employee_id != subject_employee_id
         ):
-            return RedactedApprovalDecision(
-                decision="not_reached", reason=None, is_redacted=True
-            )
-        return RedactedApprovalDecision(
-            decision=decision, reason=reason, is_redacted=False
-        )
+            return RAD(decision="not_reached", is_redacted=True)
+        return RAD(decision=decision, reason=reason)
 
 
 class ApprovalPolicy:
@@ -350,52 +413,57 @@ class ApprovalPolicy:
         patch: sc.GraphPatch,
         employee_user_map: Mapping[UUID, UUID] | None = None,
     ) -> ApprovalPlan:
-        if proposer.org_id != org_id:
-            raise CollabForbidden("跨租户操作被拒绝")
-        app_mode = ApprovalMode(mode)
-        touched_set, within = _analyze_patch(graph, patch, goal_window)
+        _need(proposer.org_id == org_id, "跨租户操作被拒绝")
+        app_mode, (touched_set, within) = (
+            ApprovalMode(mode),
+            _analyze_patch(graph, patch, goal_window),
+        )
         touched = sorted(touched_set)
         emap = (
             dict(employee_user_map)
             if employee_user_map is not None
             else _load_emp_users(session, org_id, touched)
         )
-        go, sc_r, mp = (
-            ApprovalRole.GOAL_OWNER,
-            ApprovalRole.SELF_CONSENT,
-            ApprovalRole.MANAGER_OF_PERSON,
-        )
+        Req, Role = RequiredApproval, ApprovalRole
 
-        def self_req(eid: UUID) -> RequiredApproval:
+        def s_req(eid: UUID) -> RequiredApproval:
             uid = emap.get(eid)
-            return RequiredApproval(sc_r, eid, frozenset({uid}) if uid else frozenset())
+            return Req(Role.SELF_CONSENT, eid, frozenset({uid}) if uid else frozenset())
 
         reqs: list[RequiredApproval] = []
         needs_owner = proposer.user_id != goal_owner_user_id
         if needs_owner:
-            reqs.append(RequiredApproval(go, None, frozenset({goal_owner_user_id})))
+            reqs.append(Req(Role.GOAL_OWNER, None, frozenset({goal_owner_user_id})))
         touches_self = proposer.employee_id in touched_set
 
         if app_mode == ApprovalMode.DIRECT_CONSENT:
-            reqs.extend(self_req(eid) for eid in touched)
+            reqs.extend(s_req(eid) for eid in touched)
             can_direct = not reqs and within and not touches_self
         else:
-            rev = (
-                routing.reviewable_employees(session, proposer, touched)
-                if touched
-                else {}
+            depts, mdepts = (
+                _load_emp_depts(session, org_id, touched),
+                proposer.managed_department_ids,
             )
-            all_mgr = all(rev.get(eid) is not None for eid in touched)
+
+            def mgr(eid: UUID) -> bool:
+                return (d := depts.get(eid)) is not None and d in mdepts
+
+            all_mgr = all(mgr(eid) for eid in touched)
             can_direct = not needs_owner and within and not touches_self and all_mgr
             if not can_direct:
                 for eid in touched:
-                    if eid == proposer.employee_id or rev.get(eid) is None:
+                    if eid == proposer.employee_id or not mgr(eid):
                         pri, dlg = routing.review_participants(session, org_id, eid)
                         reqs.append(
-                            RequiredApproval(mp, eid, frozenset(pri), frozenset(dlg))
+                            Req(
+                                Role.MANAGER_OF_PERSON,
+                                eid,
+                                frozenset(pri),
+                                frozenset(dlg),
+                            )
                         )
                     if eid != proposer.employee_id:
-                        reqs.append(self_req(eid))
+                        reqs.append(s_req(eid))
 
         return ApprovalPlan(app_mode, tuple(reqs), can_direct, touched_set, within)
 
@@ -408,32 +476,35 @@ class ApprovalPolicy:
         org_id: UUID,
         proposed_by_user_id: UUID,
     ) -> None:
-        if actor.org_id != org_id:
-            raise CollabForbidden("跨租户审批被拒绝")
-        if actor.user_id is None:
-            raise CollabForbidden("系统账号不可执行人工审批")
+        _need(actor.org_id == org_id, "跨租户审批被拒绝")
+        _need(actor.user_id is not None, "系统账号不可执行人工审批")
         if actor.user_id == proposed_by_user_id:
             raise SelfApprovalForbidden()
-        role, subj = requirement.approval_role, requirement.subject_employee_id
+        role, subj, elig = (
+            requirement.approval_role,
+            requirement.subject_employee_id,
+            requirement.eligible_user_ids,
+        )
         if (
             role == ApprovalRole.MANAGER_OF_PERSON
-            and subj is not None
+            and subj
             and actor.employee_id == subj
         ):
             raise SelfApprovalForbidden()
         if role == ApprovalRole.GOAL_OWNER:
-            if actor.user_id not in requirement.eligible_user_ids:
-                raise CollabForbidden("仅目标负责人可执行此审批")
+            _need(actor.user_id in elig, "仅目标负责人可执行此审批")
         elif role == ApprovalRole.SELF_CONSENT:
-            elig = requirement.eligible_user_ids
-            if (
-                subj is None
-                or actor.employee_id != subj
-                or (elig and actor.user_id not in elig)
-            ):
-                raise CollabForbidden("仅被协作员工本人可执行同意或拒绝")
+            _need(
+                subj is not None
+                and actor.employee_id == subj
+                and (not elig or actor.user_id in elig),
+                "仅被协作员工本人可执行同意或拒绝",
+            )
         elif role == ApprovalRole.MANAGER_OF_PERSON:
-            if subj is None or routing.can_review(session, actor, subj) is None:
-                raise CollabForbidden("仅管辖经理或授权代理可执行此审批")
+            _need(
+                subj is not None
+                and routing.can_review(session, actor, subj) is not None,
+                "仅管辖经理或授权代理可执行此审批",
+            )
         else:
             raise CollabForbidden("未知审批角色")
