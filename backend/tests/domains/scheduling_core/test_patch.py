@@ -102,7 +102,7 @@ def test_weekly_availability_semantics(
     "mode", ["dual", "person_only", "graph_only", "reassign", "shift_on", "shift_off"]
 )
 def test_dual_source_commitments_unified(mode: str) -> None:  # B1
-    c, g0 = _ce("c"), (GN("g1", "G", W1, D13),)
+    c, g0 = _ce("c", "p"), (GN("g1", "G", W1, D13),)
     ps = (PNode("p", active_commitments=(c,)), PNode("q"))
     g = sc.WorldGraph(ps, g0, (_wn("w1"),), commitments=(c,))
     only = replace(g, commitments=())
@@ -145,6 +145,8 @@ def test_patch_rollback_overflow_and_all_ops() -> None:
     g_sp = ap(g, GP((sp_op, sc.ShiftWorkWindow("w1b", 2))))
     assert g_sp.work("w1") is None and g_sp.work("w1b").window_start == _d(7)  # type: ignore[union-attr]
     m_g = _ap1(g_sp, sc.MergeWorks(("w1a", "w1b"), _wn("w1m", W1, _d(8))))
+    assert m_g.work("w1m") is not None
+    assert m_g.work("w1a") is None and m_g.work("w1b") is None
     assert m_g.relation("rs") is None
 
     r3 = RE("r3", PC, "p1", "p2", "co_create", "w2")
@@ -180,3 +182,52 @@ def test_patch_immutability_property_20_cases() -> None:
             cids = [c.commitment_id for c in ap(base, GP(tuple(ops))).all_commitments()]
             assert len(cids) == len(set(cids))
         assert base == snap
+
+
+@pytest.mark.parametrize(
+    "case", ["del_auth", "del_shadow", "split", "merge", "shift_shadow", "xperson"]
+)
+def test_canonical_conflict_commitments_b1(case: str) -> None:
+    c_auth = _ce("c", "p", "w1")
+    c_shad = replace(c_auth, work_id="w2")
+    works = (_wn("w1"), _wn("w2"), _wn("w3"))
+    g0 = (GN("g1", "G", W1, D13),)
+    g = sc.WorldGraph(
+        (PNode("p", active_commitments=(c_shad,)), PNode("q")),
+        g0,
+        works,
+        commitments=(c_auth,),
+    )
+    if case == "del_auth":
+        assert _ap1(g, sc.RemoveWork("w1")).all_commitments() == ()
+    elif case == "del_shadow":
+        out = _ap1(g, sc.RemoveWork("w2"))
+        p = out.person("p")
+        assert out.all_commitments() == (c_auth,) and p and p.active_commitments == ()
+    elif case == "split":
+        out = _ap1(g, sc.SplitWork("w1", (_wn("w1a"),)))
+        assert out.all_commitments() == ()
+    elif case == "merge":
+        out = _ap1(g, sc.MergeWorks(("w1", "w3"), _wn("wm")))
+        assert out.all_commitments() == ()
+    elif case == "shift_shadow":
+        c_max = replace(c_auth, start_date=date.max, end_date=date.max)
+        s_max = replace(c_shad, start_date=date.max, end_date=date.max)
+        gm = replace(
+            g, people=(PNode("p", active_commitments=(s_max,)),), commitments=(c_max,)
+        )
+        out = _ap1(gm, sc.ShiftWorkWindow("w2", 5))
+        assert out.commitment("c") == c_max
+    else:
+        gx = sc.WorldGraph(
+            (
+                PNode("p", active_commitments=(c_auth,)),
+                PNode("q", active_commitments=(c_shad,)),
+            ),
+            g0,
+            works,
+        )
+        assert _ap1(gx, sc.RemoveWork("w1")).all_commitments() == ()
+        kept = _ap1(gx, sc.RemoveWork("w2"))
+        q = kept.person("q")
+        assert kept.all_commitments() == (c_auth,) and q and q.active_commitments == ()

@@ -123,6 +123,13 @@ class _State:
         self.comms = {c.commitment_id: c for c in g.commitments}
         self.levels = g.capability_levels
 
+    def _canonical_commitments(self) -> dict[str, CommitmentEdge]:
+        canon = dict(self.comms)
+        for p in self.people.values():
+            for c in p.active_commitments:
+                canon.setdefault(c.commitment_id, c)
+        return canon
+
     def _filter_active(self, keep: Callable[[CommitmentEdge], bool]) -> bool:
         hit = False
         for pid, p in list(self.people.items()):
@@ -149,9 +156,13 @@ class _State:
                 return r.source_id not in wids and r.target_id not in wids
             return r.work_id not in wids
 
+        canon = self._canonical_commitments()
+        drop_cids = {cid for cid, c in canon.items() if c.work_id in wids}
         self.rels = {k: r for k, r in self.rels.items() if _keep_rel(r)}
-        self.comms = {k: c for k, c in self.comms.items() if c.work_id not in wids}
-        self._filter_active(lambda c: c.work_id not in wids)
+        self.comms = {k: c for k, c in self.comms.items() if k not in drop_cids}
+        self._filter_active(
+            lambda c: c.commitment_id not in drop_cids and c.work_id not in wids
+        )
         dangling = wids - (keep or set())
         for wid, w in list(self.works.items()):
             if w.parent_work_id in dangling:
@@ -206,13 +217,21 @@ class _State:
         self.works[wid] = replace(w, window_start=ws, window_end=we)
         if not shift_comms:
             return
+        canon = self._canonical_commitments()
+        shift_cids = {cid for cid, c in canon.items() if c.work_id == wid}
         self.comms = {
-            k: _sc(c, d) if c.work_id == wid else c for k, c in self.comms.items()
+            k: _sc(c, d) if k in shift_cids else c for k, c in self.comms.items()
         }
         for pid, p in list(self.people.items()):
-            ac = tuple(
-                _sc(c, d) if c.work_id == wid else c for c in p.active_commitments
-            )
+            kept: list[CommitmentEdge] = []
+            for c in p.active_commitments:
+                cid = c.commitment_id
+                if cid in shift_cids:
+                    if cid not in self.comms and canon.get(cid) is c:
+                        kept.append(_sc(c, d))
+                else:
+                    kept.append(c)
+            ac = tuple(kept)
             if ac != p.active_commitments:
                 self.people[pid] = replace(p, active_commitments=ac)
 
