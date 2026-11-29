@@ -359,9 +359,18 @@ import type {
   changeRequestsReadRequestTimelineData,
   changeRequestsReadRequestTimelineErrors,
   changeRequestsReadRequestTimelineResponses,
+  collabCreateCollabGoalData,
+  collabCreateCollabGoalErrors,
+  collabCreateCollabGoalResponses,
   collabEvaluateCollabFeasibilityData,
   collabEvaluateCollabFeasibilityErrors,
   collabEvaluateCollabFeasibilityResponses,
+  collabGetCollabGoalDetailData,
+  collabGetCollabGoalDetailErrors,
+  collabGetCollabGoalDetailResponses,
+  collabListCollabGoalsData,
+  collabListCollabGoalsErrors,
+  collabListCollabGoalsResponses,
   collabReadDependencyOutputData,
   collabReadDependencyOutputErrors,
   collabReadDependencyOutputResponses,
@@ -1937,6 +1946,64 @@ export class CollabService {
         "Content-Type": "application/json",
         ...options.headers,
       },
+    })
+  }
+
+  /**
+   * List Collab Goals
+   */
+  public static listCollabGoals<ThrowOnError extends boolean = true>(
+    options: Options<collabListCollabGoalsData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      collabListCollabGoalsResponses,
+      collabListCollabGoalsErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/goals",
+      ...options,
+    })
+  }
+
+  /**
+   * Create Collab Goal
+   */
+  public static createCollabGoal<ThrowOnError extends boolean = true>(
+    options: Options<collabCreateCollabGoalData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabCreateCollabGoalResponses,
+      collabCreateCollabGoalErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/goals",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
+    })
+  }
+
+  /**
+   * Get Collab Goal Detail
+   */
+  public static getCollabGoalDetail<ThrowOnError extends boolean = true>(
+    options: Options<collabGetCollabGoalDetailData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      collabGetCollabGoalDetailResponses,
+      collabGetCollabGoalDetailErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}",
+      ...options,
     })
   }
 }
