@@ -1,0 +1,242 @@
+"""Spec-First tests (G1-G7) for read-only GraphStore and deterministic fingerprint."""
+
+from __future__ import annotations
+
+import ast
+from collections.abc import Generator
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+from sqlmodel import Session
+
+from app.domains.capability import models as capm
+from app.domains.capacity import models as cap
+from app.domains.change_request import models as crm
+from app.domains.collab import graph_store
+from app.domains.collab import models as cm
+from app.domains.evidence import models as em
+from app.domains.org import models as om
+from app.domains.profile.models import ProfileVersion
+from app.domains.scheduling_core.types import WorldGraph
+from app.domains.work.models import Task, WorkEvent
+from app.models import User
+
+W1, W2, W3, W4 = (date(2026, 12, d) for d in (7, 14, 21, 28))
+NOW, u = datetime(2026, 12, 7, 9, 0, tzinfo=UTC), uuid4
+
+
+@pytest.fixture
+def tx_db(db: Session) -> Generator[Session]:
+    with db.begin_nested() as sp:
+        yield db
+        sp.rollback()
+
+
+class _Env:
+    def __init__(self, db: Session, nm: str) -> None:
+        self.db, self.oid, self.uid = db, u(), u()
+        ml = f"{self.uid.hex[:8]}@t.local"
+        db.add(om.Organization(id=self.oid, slug=f"gs-{self.oid.hex[:6]}", name=nm))
+        db.add(User(id=self.uid, username=ml, email=ml, hashed_password="x"))
+        self.did = self.mk(om.Department, {"name": f"D-{nm}"}).id
+        self.mk(om.OrgMembership, {"user_id": self.uid})
+
+    def mk(self, cls: type[Any], d: dict[str, Any]) -> Any:
+        row = cls(org_id=self.oid, **d)
+        self.db.add(row)
+        self.db.flush()
+        return row
+
+    def emp(self, nm: str, act: bool = True, dept: bool = True) -> UUID:
+        st = om.EmploymentStatus.ACTIVE if act else om.EmploymentStatus.INACTIVE
+        d = {"department_id": self.did if dept else None, "display_name": nm}
+        return self.mk(om.Employee, d | {"employment_status": st}).id
+
+    def gw(self, t: str, s: date = W1, e: date = W3) -> tuple[UUID, UUID]:
+        dg = {"title": t, "target_start": s, "target_end": e, "owner_user_id": self.uid}
+        g = self.mk(cm.CollabGoal, dg).id
+        dw = {"goal_id": g, "title": f"W-{t}", "window_start": s, "window_end": e}
+        return g, self.mk(cm.CollabWork, dw).id
+
+    def cmt(self, g: UUID, w: UUID, e: UUID, p: int, a: bool = True) -> Any:
+        st = cm.CommitmentStatus.ACTIVE if a else cm.CommitmentStatus.CANCELLED
+        d = {"goal_id": g, "work_id": w, "employee_id": e, "status": st}
+        d |= {"allocation_percent": p, "start_date": W1, "end_date": W1}
+        return self.mk(cm.CollabCommitment, d)
+
+    def pv(
+        self, eid: UUID, sv: UUID, cd: UUID, r: int, lv: str, st: str, ev: list[UUID]
+    ) -> None:
+        cl: dict[str, Any] = {"id": str(u()), "capability_definition_id": str(cd)}
+        cl |= {"level": lv, "assessment_status": st}
+        cl["evidence"] = [{"id": str(e)} for e in ev]
+        d = {"subject_employee_id": eid, "revision": r, "schema_version_id": sv}
+        d |= {"snapshot": {"claims": [cl]}, "published_at": NOW}
+        self.mk(ProfileVersion, d | {"published_by": {"actor_type": "user"}})
+
+    def patch(self, g: UUID, ops: list[dict[str, object]], exp: datetime) -> Any:
+        d = {"goal_id": g, "proposed_by_user_id": self.uid, "ops": ops}
+        d |= {"kind": cm.PatchKind.PROPOSE, "status": cm.PatchStatus.PENDING}
+        return self.mk(cm.CollabPatch, d | {"hold_expires_at": exp})
+
+    def load(self, s: date = W1, e: date = W3, **kw: Any) -> WorldGraph:
+        fn = graph_store.load_world_graph
+        return fn(self.db, self.oid, window_start=s, window_end=e, now=NOW, **kw)
+
+
+def _up(c: object, p: UUID, w: object, pct: int, s: date) -> dict[str, object]:
+    d: dict[str, object] = {"commitment_id": str(c), "person_id": str(p)}
+    d |= {"work_id": str(w), "allocation_percent": pct}
+    d |= {"start_date": s.isoformat(), "end_date": s.isoformat()}
+    return {"op": "upsert_commitment", "commitment": d}
+
+
+def test_g1_g2_g3_g6_availability_caps_and_fingerprint(tx_db: Session) -> None:
+    E, FS, CU = _Env(tx_db, "G1236"), cap.ForecastSource, cap.CapacityUnavailability
+    CF, EV = cap.CapacityWeekForecast, em.Evidence
+    eid, off_id = E.emp("Alice"), E.emp("Off", act=False, dept=False)
+    ds = {"default_allocation_cap_percent": 75, "updated_by_user_id": E.uid}
+    E.mk(cap.CapacitySetting, ds)
+    cw_d = {"employee_id": eid, "week_start": W1, "other_percent": 30}
+    cw = E.mk(cap.CapacityWeek, cw_d | {"confirmed_by_user_id": E.uid})
+    fcs, uns = [], []
+    MO, AA = FS.MANAGER_OVERRIDE, FS.AGENT_AUTO
+    for w, p_, sr in ((W1, 50, MO), (W2, 40, AA), (W4, 55, MO)):
+        df = {"employee_id": eid, "week_start": w, "forecast_other_percent": p_}
+        fcs.append(E.mk(CF, df | {"source": sr, "basis_summary": "f"}))
+    for d1, d2 in ((0, 1), (7, 13), (19, 20)):
+        du = {"employee_id": eid, "start_date": W1 + timedelta(days=d1)}
+        du |= {"end_date": W1 + timedelta(days=d2), "created_by_user_id": E.uid}
+        uns.append(E.mk(CU, du))
+
+    lvls = ("needs_support", "routine", "independent_complex")
+    sv_d = {"version": 1, "status": capm.SchemaStatus.ACTIVE}
+    sv = E.mk(capm.CapabilitySchemaVersion, sv_d)
+    rb = {"levels": [{"key": k, "label": k, "description": k} for k in lvls]}
+    cd_d = {"schema_version_id": sv.id, "key": "backend_api", "name": "B"}
+    cd = E.mk(capm.CapabilityDefinition, cd_d | {"level_rubric": rb})
+    dt = lambda dy: datetime(2026, 11, dy, 10, 0, tzinfo=UTC)  # noqa: E731
+    t1, t2, ES, AF = dt(20), dt(25), em.EvidenceStatus, em.ASSIGNMENT_FEEDBACK_SOURCE
+    be: dict[str, Any] = {"subject_employee_id": eid, "content": {"s": 1}}
+    be |= {"kind": em.EvidenceKind.SELF_REPORT, "provenance": {}}
+    be |= {"visibility": em.Visibility.RESTRICTED}
+    evs = []
+    for s_, r_, dt_, st_ in (
+        ("chat", "c1", t1, ES.ACTIVE),
+        (AF, "f1", t2, ES.ACTIVE),
+        ("jira", "j1", t2, ES.RETRACTED),
+    ):
+        de = be | {"source": s_, "source_ref": r_, "title": r_, "occurred_at": dt_}
+        evs.append(E.mk(EV, de | {"status": st_, "content_hash": r_}).id)
+    E.pv(eid, sv.id, cd.id, 1, "needs_support", "tentative", [])
+    E.pv(eid, sv.id, cd.id, 2, "routine", "confirmed", evs)
+    rk = {"subject_employee_id": eid, "origin": crm.RequestOrigin.MANUAL}
+    rk |= {"status": crm.RequestStatus.DRAFT, "author": {"actor_type": "user"}}
+    rq = E.mk(crm.ProfileChangeRequest, rk)
+    ik = {"request_id": rq.id, "position": 0, "op": crm.ChangeOp.UPDATE}
+    ik |= {"capability_definition_id": cd.id, "after": {"level": "independent_complex"}}
+    E.mk(crm.ChangeItem, ik)
+    (gid, wid) = E.gw("G")
+    cmt = E.cmt(gid, wid, eid, 15)
+    patch = E.patch(gid, [_up(u(), eid, wid, 20, W2)], NOW + timedelta(hours=12))
+
+    g = E.load(W1, W4)
+    p, po = g.person(str(eid)), g.person(str(off_id))
+    assert p and p.active and p.organization_meta == (("department_id", str(E.did)),)
+    assert po and not po.active and po.organization_meta == ()
+    a1, a2, a3, a4 = (g.availability_for_week(str(eid), w) for w in (W1, W2, W3, W4))
+    assert a1 and (a1.effective_other(), a1.capacity_percent) == ((30, False), 60)
+    assert (a1.regular_cap_percent, a1.elastic_cap_percent) == (75, 100)
+    assert a1.effective_regular_cap() == 60
+    assert a2 and (a2.effective_other(), a2.source) == ((40, True), "agent_auto")
+    assert a4 and (a4.effective_other(), a4.source) == ((55, True), "manager_override")
+    assert a3 and (a3.source, a3.effective_other()) == ("unconfirmed", (None, False))
+    assert a3.other_percent is None and a3.forecast_other_percent is None
+    assert a2.capacity_percent == 0 and a3.capacity_percent == 100
+    assert g.capability_levels == lvls and len(p.capabilities) == 1
+    c = p.capabilities[0]
+    assert (c.key, c.level, c.status) == ("backend_api", "routine", "confirmed")
+    assert c.evidence_count == 1 and c.latest_evidence_at == t1
+    src = Path(graph_store.__file__).read_text(encoding="utf-8")
+    has_c = any(getattr(n, "attr", None) == "content" for n in ast.walk(ast.parse(src)))
+    assert not has_c and "ProfileChangeRequest" not in src and "ChangeItem" not in src
+
+    fp, rv = graph_store.compute_graph_fingerprint, lambda xs: tuple(reversed(xs))
+    fp0 = fp(g)
+    rp = rv(replace(x, weekly_availability=rv(x.weekly_availability)) for x in g.people)
+    rg, rw, rr, rc = rv(g.goals), rv(g.works), rv(g.relations), rv(g.commitments)
+    assert fp(WorldGraph(rp, rg, rw, rr, rc, lvls)) == fp0
+    seen = {fp0}
+    for obj, attr, val in (
+        (cw, "other_percent", 35),
+        (fcs[1], "forecast_other_percent", 45),
+        (uns[0], "end_date", W1 + timedelta(days=2)),
+        (cmt, "allocation_percent", 25),
+        (patch, "hold_expires_at", NOW - timedelta(seconds=1)),
+    ):
+        setattr(obj, attr, val)
+        tx_db.flush()
+        nxt = fp(E.load(W1, W4))
+        assert nxt not in seen
+        seen.add(nxt)
+    E.pv(eid, sv.id, cd.id, 3, "independent_complex", "confirmed", evs)
+    assert fp(E.load(W1, W4)) not in seen
+
+
+def test_g4_g5_g7_holds_history_and_tenant_isolation(tx_db: Session) -> None:
+    A, B = _Env(tx_db, "A"), _Env(tx_db, "B")
+    ea, eb, ec, ed = (A.emp(n) for n in ("A", "B", "C", "D"))
+    eb1, eb2 = B.emp("B1"), B.emp("B2")
+    ta = A.mk(Task, {"source": "jira", "external_key": "OP-1", "title": "T1"}).id
+    tb = B.mk(Task, {"source": "jira", "external_key": "B-1", "title": "TB"}).id
+    (ga1, w1), (ga2, wa2), (gb, wb) = A.gw("G1"), A.gw("G2", W1, W2), B.gw("GB", W1, W2)
+    dw2 = {"goal_id": ga1, "title": "W2", "window_start": W2, "window_end": W3}
+    w2 = A.mk(cm.CollabWork, dw2).id
+    wb_d = {"action": "d", "occurred_at": NOW, "source": "jira"}
+    rows = (
+        (A, ea, ta, "e1"),
+        (A, eb, ta, "e2"),
+        (A, ea, None, "e3"),
+        (A, ed, None, "e4"),
+        (B, eb1, tb, "b1"),
+        (B, eb2, tb, "b2"),
+    )
+    for env, eid, tid, ref in rows:
+        d = wb_d | {"actor_employee_id": eid, "task_id": tid, "source_ref": ref}
+        env.mk(WorkEvent, d)
+    c1 = A.cmt(ga1, w1, eb, 20)
+    A.cmt(ga1, w2, ec, 20)
+    A.cmt(ga1, w1, ed, 20, False)
+    ca2, _ = A.cmt(ga2, wa2, ea, 30), B.cmt(gb, wb, eb1, 40)
+    rk_w, dk = cm.RelationKind.WORK_DEPENDENCY, cm.DependencyKind.START_TO_START
+    r1 = {"goal_id": ga1, "relation_kind": rk_w, "dependency_kind": dk}
+    A.mk(cm.CollabRelation, r1 | {"source_work_id": w1, "target_work_id": w2})
+    rk_p, ck = cm.RelationKind.PERSON_COLLABORATION, cm.CollaborationKind.CO_CREATE
+    r2 = {"goal_id": gb, "work_id": wb, "relation_kind": rk_p, "collaboration_kind": ck}
+    B.mk(cm.CollabRelation, r2 | {"source_employee_id": eb1, "target_employee_id": eb2})
+
+    ch, cs, ce = u(), u(), u()
+    sub = _up(cs, eb, u(), 15, W2)["commitment"]
+    spl = {"op": "split_work", "source_work_id": str(w1), "new_commitments": [sub]}
+    ops = [_up(c1.id, eb, w1, 20, W1), _up(ch, eb, w1, 30, W1), spl]
+    p_ok = A.patch(ga1, ops, NOW + timedelta(hours=24))
+    A.patch(ga1, [_up(ce, eb, w1, 40, W1)], NOW - timedelta(seconds=1))
+
+    g1 = A.load(goal_ids=[ga1])
+    assert {p.person_id for p in g1.people} == {str(ea), str(eb), str(ec), str(ed)}
+    assert {g.goal_id for g in g1.goals} == {str(ga1)}
+    assert {w.work_id for w in g1.works} == {str(w1), str(w2)}
+    pa, pb, pc, pd = (g1.person(str(x)) for x in (ea, eb, ec, ed))
+    assert pa and pb and pc and pd
+    assert pa.weekly_availability[0].regular_cap_percent == 70
+    assert [c.commitment_id for c in pa.active_commitments] == [str(ca2.id)]
+    for px, ex in ((pa, {eb}), (pc, {eb}), (pb, {ea, ec}), (pd, set())):
+        assert px.collaboration_history == frozenset(str(x) for x in ex)
+    exp_pb, exp_c = {str(c1.id), str(ch), str(cs)}, {str(c1.id), str(ca2.id)}
+    assert {c.commitment_id for c in pb.active_commitments} == exp_pb
+    for kw in ({"exclude_patch_id": p_ok.id}, {"include_pending_holds": False}):
+        assert {c.commitment_id for c in A.load(**kw).all_commitments()} == exp_c
