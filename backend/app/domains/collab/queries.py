@@ -557,7 +557,6 @@ def _serialize_patch(
             if (ak_k := (a.approval_role, rad.decision, rad.is_redacted)) in seen_ra:
                 continue
             seen_ra.add(ak_k)
-            ak["is_redacted"] = True
         else:
             ak |= {
                 "id": a.id,

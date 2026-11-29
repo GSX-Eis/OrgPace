@@ -243,7 +243,8 @@ def test_c1_self_consent_rejection_redacted(
         assert (app["decision"], app["reason"], app["is_redacted"]) == exp
         if not sees:
             assert body["fail_reason"] == "not_reached"
-            assert "个人家庭原因" not in raw and "rejected" not in raw
+            assert "个人家庭原因" not in raw and "rejected" not in str(body)
+    assert sees or "rejected" not in rd.text
     mr = _req(client, env, role, "get", f"/patches/{env.p_mrej}")
     ap0 = mr.json()["approvals"][0]
     assert mr.status_code == 200 and mr.json()["fail_reason"] == "rejected"
