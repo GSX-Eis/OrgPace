@@ -3,9 +3,9 @@
 import ast
 import re
 import string
-from functools import lru_cache
+from collections import deque
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -14,8 +14,29 @@ from app.i18n import EN_CATALOG
 pytestmark = pytest.mark.unit
 
 HAN_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
+UNICODE_ESCAPE_RE = re.compile(r"\\(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|N\{)")
+SCAN_CALL_RE = re.compile(r"\b(?:raise|HTTPException|tr|bilingual)\b")
 FORMATTER = string.Formatter()
 APP_DIR = Path(__file__).resolve().parents[1] / "app"
+
+_SKIP_AST_TYPES = frozenset(
+    {
+        ast.Name,
+        ast.alias,
+        ast.Import,
+        ast.ImportFrom,
+        ast.Global,
+        ast.Nonlocal,
+        ast.Pass,
+        ast.Break,
+        ast.Continue,
+        *ast.expr_context.__subclasses__(),
+        *ast.operator.__subclasses__(),
+        *ast.cmpop.__subclasses__(),
+        *ast.boolop.__subclasses__(),
+        *ast.unaryop.__subclasses__(),
+    }
+)
 
 
 def _placeholders(template: str) -> set[str]:
@@ -83,39 +104,38 @@ def _check_expr(
         _check_expr(child, rel_path, context, catalog, errors, seen)
 
 
-def _read_python_asts(root: Path) -> tuple[tuple[str, ast.Module], ...]:
-    parsed: list[tuple[str, ast.Module]] = []
+def _iter_python_sources(root: Path) -> Iterator[tuple[str, str, str]]:
     for file_path in sorted(root.rglob("*.py")):
         rel = file_path.relative_to(root).as_posix()
         if rel.startswith("i18n/") or rel.startswith("alembic/"):
             continue
-        tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
-        parsed.append((rel, tree))
-    return tuple(parsed)
-
-
-@lru_cache(maxsize=1)
-def _cached_app_asts() -> tuple[tuple[str, ast.Module], ...]:
-    return _read_python_asts(APP_DIR)
-
-
-def _iter_python_asts(root: Path) -> tuple[tuple[str, ast.Module], ...]:
-    # Share parsed APP_DIR ASTs across i18n tests while keeping tmp_path uncached.
-    if root == APP_DIR:
-        return _cached_app_asts()
-    return _read_python_asts(root)
+        yield rel, str(file_path), file_path.read_text(encoding="utf-8")
 
 
 def scan_i18n_catalog(root: Path, catalog: dict[str, str] | None = None) -> list[str]:
     active_catalog = EN_CATALOG if catalog is None else catalog
     errors: list[str] = []
     seen: set[tuple[str, int, str, str]] = set()
+    ast_cls = ast.AST
+    raise_cls = ast.Raise
+    call_cls = ast.Call
+    const_cls = ast.Constant
+    skip_types = _SKIP_AST_TYPES
+    han_search = HAN_RE.search
+    esc_search = UNICODE_ESCAPE_RE.search
+    call_search = SCAN_CALL_RE.search
+    parse = ast.parse
 
-    for rel, tree in _iter_python_asts(root):
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Raise) and node.exc is not None:
-                _check_expr(node.exc, rel, "raise", active_catalog, errors, seen)
-            elif isinstance(node, ast.Call):
+    for rel, filename, source in _iter_python_sources(root):
+        if not ((han_search(source) or esc_search(source)) and call_search(source)):
+            continue
+        tree = parse(source, filename=filename)
+        queue: deque[ast.AST] = deque([tree])
+        popleft = queue.popleft
+        append = queue.append
+        while queue:
+            node = popleft()
+            if isinstance(node, call_cls):
                 name = _call_name(node)
                 if name == "HTTPException":
                     detail_expr = next(
@@ -142,6 +162,19 @@ def scan_i18n_catalog(root: Path, catalog: dict[str, str] | None = None) -> list
                     )
                     if text_expr is not None:
                         _check_expr(text_expr, rel, name, active_catalog, errors, seen)
+            elif isinstance(node, raise_cls) and node.exc is not None:
+                _check_expr(node.exc, rel, "raise", active_catalog, errors, seen)
+            for val in node.__dict__.values():
+                if type(val) is list:
+                    for item in val:
+                        if isinstance(item, ast_cls):
+                            it = type(item)
+                            if it is not const_cls and it not in skip_types:
+                                append(item)
+                elif isinstance(val, ast_cls):
+                    vt = type(val)
+                    if vt is not const_cls and vt not in skip_types:
+                        append(val)
     return errors
 
 
@@ -158,6 +191,7 @@ def _eval_static_str(node: ast.AST) -> str | None:
 
 def _collect_referenced_strings(tree: ast.AST) -> set[str]:
     referenced: set[str] = set()
+    add_ref = referenced.add
     ast_cls = ast.AST
     constant_cls = ast.Constant
     joined_cls = ast.JoinedStr
@@ -165,6 +199,8 @@ def _collect_referenced_strings(tree: ast.AST) -> set[str]:
     binop_cls = ast.BinOp
     add_cls = ast.Add
     expr_cls = ast.Expr
+    attr_cls = ast.Attribute
+    skip_types = _SKIP_AST_TYPES
     doc_types = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
     stack: list[ast.AST] = [tree]
     pop = stack.pop
@@ -172,46 +208,59 @@ def _collect_referenced_strings(tree: ast.AST) -> set[str]:
 
     while stack:
         node = pop()
-        node_type = type(node)
-        if node_type is constant_cls:
-            assert isinstance(node, ast.Constant)
+        if isinstance(node, constant_cls):
             if type(node.value) is str:
-                referenced.add(node.value)
+                add_ref(node.value)
             continue
-        if node_type is joined_cls:
-            assert isinstance(node, ast.JoinedStr)
+        if type(node) in skip_types:
+            continue
+        if isinstance(node, attr_cls):
+            if type(node.value) not in skip_types:
+                append(node.value)
+            continue
+        if isinstance(node, joined_cls):
             for part in node.values:
-                if type(part) is formatted_cls:
-                    assert isinstance(part, ast.FormattedValue)
-                    append(part.value)
-                    if part.format_spec is not None:
+                if isinstance(part, formatted_cls):
+                    if isinstance(part.value, constant_cls):
+                        if type(part.value.value) is str:
+                            add_ref(part.value.value)
+                    elif type(part.value) not in skip_types:
+                        append(part.value)
+                    if (
+                        part.format_spec is not None
+                        and type(part.format_spec) not in skip_types
+                    ):
                         append(part.format_spec)
             continue
-        if node_type is binop_cls:
-            assert isinstance(node, ast.BinOp)
-            if type(node.op) is add_cls:
-                combined = _eval_static_str(node)
-                if combined is not None:
-                    referenced.add(combined)
-                    continue
+        if isinstance(node, binop_cls) and type(node.op) is add_cls:
+            combined = _eval_static_str(node)
+            if combined is not None:
+                add_ref(combined)
+                continue
         skip_doc: ast.AST | None = None
         if isinstance(node, doc_types) and node.body:
             first = node.body[0]
             if (
-                type(first) is expr_cls
-                and type(first.value) is constant_cls
+                isinstance(first, expr_cls)
+                and isinstance(first.value, constant_cls)
                 and type(first.value.value) is str
             ):
                 skip_doc = first
-        for field in node._fields:
-            val: Any = getattr(node, field, None)
-            if isinstance(val, ast_cls):
-                if val is not skip_doc:
-                    append(val)
-            elif type(val) is list:
+        for val in node.__dict__.values():
+            if type(val) is list:
                 for item in val:
                     if isinstance(item, ast_cls) and item is not skip_doc:
-                        append(item)
+                        if isinstance(item, constant_cls):
+                            if type(item.value) is str:
+                                add_ref(item.value)
+                        elif type(item) not in skip_types:
+                            append(item)
+            elif isinstance(val, ast_cls) and val is not skip_doc:
+                if isinstance(val, constant_cls):
+                    if type(val.value) is str:
+                        add_ref(val.value)
+                elif type(val) not in skip_types:
+                    append(val)
     return referenced
 
 
@@ -219,9 +268,70 @@ def find_orphan_catalog_keys(
     root: Path, catalog: dict[str, str] | None = None
 ) -> list[str]:
     active_catalog = EN_CATALOG if catalog is None else catalog
+    if not active_catalog:
+        return []
+    han_search = HAN_RE.search
+    esc_search = UNICODE_ESCAPE_RE.search
+
+    has_han_keys = False
+    non_han_non_ascii_chars: set[str] = set()
+    remaining_ascii: list[tuple[str, frozenset[str]]] = []
+    for key in active_catalog:
+        if han_search(key):
+            has_han_keys = True
+        elif key.isascii():
+            remaining_ascii.append((key, frozenset(key)))
+        else:
+            for ch in key:
+                if ord(ch) > 127:
+                    non_han_non_ascii_chars.add(ch)
+
+    non_ascii_re = (
+        re.compile(
+            "[" + "".join(re.escape(c) for c in sorted(non_han_non_ascii_chars)) + "]"
+        )
+        if non_han_non_ascii_chars
+        else None
+    )
+    parse = ast.parse
     referenced: set[str] = set()
-    for _, tree in _iter_python_asts(root):
-        referenced.update(_collect_referenced_strings(tree))
+    deferred_ascii: list[tuple[str, str]] = []
+
+    for _, filename, source in _iter_python_sources(root):
+        if (has_han_keys and (han_search(source) or esc_search(source))) or (
+            non_ascii_re is not None
+            and (non_ascii_re.search(source) or esc_search(source))
+        ):
+            tree = parse(source, filename=filename)
+            referenced.update(_collect_referenced_strings(tree))
+            if remaining_ascii:
+                remaining_ascii = [
+                    item for item in remaining_ascii if item[0] not in referenced
+                ]
+        elif remaining_ascii:
+            deferred_ascii.append((filename, source))
+
+    if remaining_ascii and deferred_ascii:
+        for filename, source in deferred_ascii:
+            if not remaining_ascii:
+                break
+            should_parse = "\\" in source
+            if not should_parse:
+                has_quote = "'" in source or '"' in source
+                for key, key_chars in remaining_ascii:
+                    if key in source or (
+                        has_quote and all(ch in source for ch in key_chars)
+                    ):
+                        should_parse = True
+                        break
+            if not should_parse:
+                continue
+            tree = parse(source, filename=filename)
+            referenced.update(_collect_referenced_strings(tree))
+            remaining_ascii = [
+                item for item in remaining_ascii if item[0] not in referenced
+            ]
+
     return sorted(key for key in active_catalog if key not in referenced)
 
 
@@ -256,6 +366,22 @@ def test_i18n_catalog_orphan_detector_rejects_unused_keys(tmp_path: Path) -> Non
         ),
         encoding="utf-8",
     )
+    ascii_sample = tmp_path / "ascii_only.py"
+    ascii_sample.write_text(
+        "from app.i18n import tr\n"
+        'ASCII_MSG = tr("{label} {names}", label="x", names="y")\n',
+        encoding="utf-8",
+    )
+    punct_sample = tmp_path / "punct_only.py"
+    punct_sample.write_text(
+        'PUNCT_MSG = "{label}：{value}"\n',
+        encoding="utf-8",
+    )
+    escaped_sample = tmp_path / "escaped_only.py"
+    escaped_sample.write_text(
+        'ESCAPED_MSG = "\\u65b0\\u589e\\u8f6c\\u4e49\\u6587\\u6848"\n',
+        encoding="utf-8",
+    )
     fake_catalog = {
         "模块常量文案": "Const copy",
         "字典文案": "Dict copy",
@@ -266,6 +392,9 @@ def test_i18n_catalog_orphan_detector_rejects_unused_keys(tmp_path: Path) -> Non
         "接口报错": "API error",
         "双语文案": "Bilingual copy",
         "翻译文案": "Translated copy",
+        "{label} {names}": "{label} {names}",
+        "{label}：{value}": "{label}: {value}",
+        "新增转义文案": "Added escaped copy",
         "仅文档字符串中的废话": "Docstring only",
         "彻底废弃的文案": "Completely unused",
     }
@@ -280,11 +409,17 @@ def test_orphan_key_full_constant_not_fstring_fragment(tmp_path: Path) -> None:
     sample.write_text(
         "from app.i18n import tr\n"
         'LABEL = "前置" + "条件"\n'
+        'ASCII_LABEL = "{label}" + " {names}"\n'
         "def display() -> str:\n"
-        "    return tr(LABEL)\n",
+        "    return tr(LABEL) + tr(ASCII_LABEL)\n",
         encoding="utf-8",
     )
-    assert find_orphan_catalog_keys(tmp_path, {"前置条件": "Precondition"}) == []
+    assert (
+        find_orphan_catalog_keys(
+            tmp_path, {"前置条件": "Precondition", "{label} {names}": "{label} {names}"}
+        )
+        == []
+    )
 
     sample.write_text(
         "from app.i18n import tr\n"
@@ -322,6 +457,11 @@ def test_i18n_catalog_scanner_rejects_missing_fstring_and_mismatch(
         ),
         encoding="utf-8",
     )
+    ascii_escaped = tmp_path / "ascii_escaped.py"
+    ascii_escaped.write_text(
+        'raise ValueError("\\u65b0\\u589e\\u672a\\u7ffb\\u8bd1")\n',
+        encoding="utf-8",
+    )
     fake_catalog = {
         "已知错误": "Known error",
         "占位符不匹配 {a}": "Placeholder mismatch {b}",
@@ -332,6 +472,7 @@ def test_i18n_catalog_scanner_rejects_missing_fstring_and_mismatch(
     assert "新增未翻译详情" in joined
     assert "未翻译模板 {name}" in joined
     assert "未翻译双语" in joined
+    assert "新增未翻译" in joined
     assert "untagged Chinese f-string" in joined
     assert "placeholder mismatch" in joined
     assert "已知错误" not in joined
