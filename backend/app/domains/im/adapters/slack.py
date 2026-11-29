@@ -356,8 +356,8 @@ class Slack:
                     )
                     if ctype in ("text/html", "application/xhtml+xml"):
                         raise AttachmentError(_FILE_PERM_ERR)
-                    clen = response.headers.get("content-length")
-                    if clen is not None and int(clen) > limit:
+                    content_length = response.headers.get("content-length")
+                    if content_length is not None and int(content_length) > limit:
                         raise AttachmentError(_SIZE_ERR)
                     async for chunk in response.aiter_bytes(64 * 1024):
                         if len(data) + len(chunk) > limit:
