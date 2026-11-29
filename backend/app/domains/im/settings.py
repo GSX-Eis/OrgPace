@@ -13,6 +13,7 @@ from app.domains.audit.service import record_audit
 from app.domains.base import utc_now
 from app.domains.im.adapters.base import ImError
 from app.domains.im.adapters.feishu import Feishu
+from app.domains.im.adapters.slack import Slack
 from app.domains.im.adapters.telegram import Telegram
 from app.domains.im.adapters.wecom import Wecom
 from app.domains.im.models import ImSetting
@@ -31,6 +32,7 @@ REQUIRED: dict[Platform, set[str]] = {
     "feishu": {"app_id", "app_secret"},
     "wecom": {"bot_id", "secret"},
     "telegram": {"bot_token"},
+    "slack": {"app_token", "bot_token"},
 }
 
 
@@ -101,6 +103,11 @@ def save_setting(
             )
         if platform == "telegram" and not re.fullmatch(
             r"[0-9]+:[A-Za-z0-9_-]+", credentials["bot_token"]
+        ):
+            raise InvalidImSetting(tr("应用令牌格式不正确"))
+        if platform == "slack" and (
+            not re.fullmatch(r"xapp-[A-Za-z0-9_-]+", credentials["app_token"])
+            or not re.fullmatch(r"xoxb-[A-Za-z0-9_-]+", credentials["bot_token"])
         ):
             raise InvalidImSetting(tr("应用令牌格式不正确"))
         if updates and credentials != previous:
@@ -197,6 +204,8 @@ async def test_credentials(
             if platform == "wecom"
             else Feishu
             if platform == "feishu"
+            else Slack
+            if platform == "slack"
             else Telegram
         )(org_id, credentials)
         async with asyncio.timeout(10):
@@ -226,5 +235,5 @@ async def test_credentials(
 def list_settings(db: Session, org_id: UUID) -> list[ImSettingPublic]:
     return [
         public_setting(db, org_id, platform)
-        for platform in ("feishu", "wecom", "telegram")
+        for platform in ("feishu", "wecom", "telegram", "slack")
     ]

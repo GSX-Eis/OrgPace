@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-Platform = Literal["feishu", "wecom", "telegram"]
+Platform = Literal["feishu", "wecom", "telegram", "slack"]
 
 
 class ImSettingUpdate(BaseModel):

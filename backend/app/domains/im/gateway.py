@@ -24,6 +24,7 @@ from app.domains.bot.attachments import AttachmentError
 from app.domains.im import actions, binding
 from app.domains.im.adapters.base import Adapter, Event, ImError
 from app.domains.im.adapters.feishu import Feishu
+from app.domains.im.adapters.slack import Slack
 from app.domains.im.adapters.telegram import Telegram
 from app.domains.im.adapters.wecom import Wecom
 from app.domains.im.models import ImEvent, ImSetting
@@ -36,6 +37,7 @@ ADAPTERS: dict[Platform, type[Adapter]] = {
     "telegram": Telegram,
     "wecom": Wecom,
     "feishu": Feishu,
+    "slack": Slack,
 }
 logger = logging.getLogger(__name__)
 
@@ -473,7 +475,7 @@ class Gateway:
 
     async def connect(self, org_id: UUID, platform: Platform, credentials: str) -> None:
         delay = 1
-        identity = None
+        held: set[tuple[Platform, str]] = set()
         adapter = None
         try:
             while True:
@@ -484,16 +486,21 @@ class Gateway:
                     )
                     if isinstance(adapter, Wecom):
                         identity = adapter.credentials["bot_id"]
-                        if self.identities.get((platform, identity), org_id) != org_id:
+                        key = (platform, identity)
+                        if self.identities.get(key, org_id) != org_id:
                             raise ImError("bot_already_used")
-                        self.identities[platform, identity] = org_id
+                        self.identities[key] = org_id
+                        held.add(key)
                     identity = await adapter.test_connection()
                     authenticated = True
-                    key = platform, identity
-                    owner = self.identities.get(key)
-                    if owner is not None and owner != org_id:
+                    keys = [(platform, identity)]
+                    if isinstance(adapter, Slack) and adapter.app_id:
+                        keys.append(("slack", f"app:{adapter.app_id}"))
+                    if any(self.identities.get(k, org_id) != org_id for k in keys):
                         raise ImError("bot_already_used")
-                    self.identities[key] = org_id
+                    for k in keys:
+                        self.identities[k] = org_id
+                        held.add(k)
                     if not await delivery._run(
                         partial(
                             self.connection_state,
@@ -567,8 +574,9 @@ class Gateway:
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 60)
         finally:
-            if identity and self.identities.get((platform, identity)) == org_id:
-                del self.identities[platform, identity]
+            for k in held:
+                if self.identities.get(k) == org_id:
+                    del self.identities[k]
 
     async def _restart(
         self, org_id: UUID, platform: Platform, credentials: str, delay: int

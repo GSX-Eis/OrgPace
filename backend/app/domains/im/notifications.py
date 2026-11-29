@@ -104,7 +104,7 @@ def organizations(engine: Engine) -> list[UUID]:
 def pending_ids(engine: Engine, org_id: UUID) -> list[UUID]:
     with Session(engine) as db:
         ids: list[UUID] = []
-        for platform in ("telegram", "feishu", "wecom"):
+        for platform in ("telegram", "feishu", "wecom", "slack"):
             ids.extend(
                 db.exec(
                     select(ImNotification.id)

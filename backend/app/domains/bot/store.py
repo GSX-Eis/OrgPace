@@ -105,7 +105,7 @@ def list_sessions(db: Session, principal: Principal) -> SessionList:
 def create_session(
     db: Session,
     principal: Principal,
-    channel: Literal["web", "telegram", "feishu", "wecom"] = "web",
+    channel: Literal["web", "telegram", "feishu", "wecom", "slack"] = "web",
     external_chat_id: str | None = None,
     bot_identity: str | None = None,
 ) -> BotSession:
