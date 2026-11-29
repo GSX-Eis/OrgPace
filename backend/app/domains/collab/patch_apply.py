@@ -36,7 +36,9 @@ def _ok(cond: bool, msg: str) -> None:
 
 def _or_in(ca: Any, va: set[UUID], cb: Any, vb: set[UUID]) -> Any:
     a, b = col(ca).in_(va) if va else None, col(cb).in_(vb) if vb else None
-    return (a | b) if (a is not None and b is not None) else (a or b)
+    if a is not None and b is not None:
+        return a | b
+    return a if a is not None else b
 
 
 def _by_id(db: Session, m: Any, oid: UUID, rid: UUID) -> Any:
@@ -95,16 +97,15 @@ def collect_touched_employee_ids(
 
     CC, CR = cm.CollabCommitment, cm.CollabRelation
     if wids or cids:
-        q_cc = select(CC.employee_id).where(
-            CC.org_id == org_id, _or_in(CC.work_id, wids, CC.id, cids)
+        cond = _or_in(CC.work_id, wids, CC.id, cids)
+        eids.update(
+            session.exec(select(CC.employee_id).where(CC.org_id == org_id, cond)).all()
         )
-        eids.update(session.exec(q_cc).all())
     if wids or rids:
+        cond = _or_in(CR.work_id, wids, CR.id, rids)
         rk = cm.RelationKind.PERSON_COLLABORATION
         q_cr = select(CR.source_employee_id, CR.target_employee_id).where(
-            CR.org_id == org_id,
-            CR.relation_kind == rk,
-            _or_in(CR.work_id, wids, CR.id, rids),
+            CR.org_id == org_id, CR.relation_kind == rk, cond
         )
         for se, te in session.exec(q_cr).all():
             eids.update(eid for eid in (se, te) if eid is not None)
@@ -238,30 +239,30 @@ def apply_patch_to_db(
         session.add(row)
         session.flush()
 
+    def _shift_dates(s: date, e: date, delta: timedelta, msg: str) -> tuple[date, date]:
+        try:
+            return s + delta, e + delta
+        except OverflowError as exc:
+            raise PatchInvalid(msg) from exc
+
     def _shift(raw_wid: str, days: int, shift_c: bool) -> None:
         wid = _work_id(raw_wid)
         work = _by_id(session, CW, oid, wid)
-        try:
-            delta = timedelta(days=days)
-            work.window_start, work.window_end = (
-                work.window_start + delta,
-                work.window_end + delta,
-            )
-        except OverflowError as exc:
-            raise PatchInvalid("工作时间窗偏移日期溢出") from exc
+        delta = timedelta(days=days)
+        ws, we = _shift_dates(
+            work.window_start, work.window_end, delta, "工作时间窗偏移日期溢出"
+        )
+        work.window_start, work.window_end = ws, we
         session.add(work)
         if shift_c:
-            cond = col(CC.work_id) == wid
-            cond &= col(CC.status) == cm.CommitmentStatus.ACTIVE
+            cond = (col(CC.work_id) == wid) & (
+                col(CC.status) == cm.CommitmentStatus.ACTIVE
+            )
             for cmt in _grows(session, CC, oid, gid, cond):
-                try:
-                    cmt.start_date, cmt.end_date = (
-                        cmt.start_date + delta,
-                        cmt.end_date + delta,
-                    )
-                except OverflowError as exc:
-                    raise PatchInvalid("承诺时间窗偏移日期溢出") from exc
-                cmt.source_patch_id = pid
+                cs, ce = _shift_dates(
+                    cmt.start_date, cmt.end_date, delta, "承诺时间窗偏移日期溢出"
+                )
+                cmt.start_date, cmt.end_date, cmt.source_patch_id = cs, ce, pid
                 session.add(cmt)
         session.flush()
 
@@ -299,10 +300,12 @@ def apply_patch_to_db(
             _add_rel(op.relation)
         elif isinstance(op, sp.RemoveRelation):
             rid = _lookup(op.relation_id)
-            if rid and (rel := _by_id(session, CR, oid, rid)) is not None:
-                _ok(rel.goal_id == gid, "禁止跨目标删除既有关系")
-                session.delete(rel)
-                session.flush()
+            rel = _by_id(session, CR, oid, rid) if rid is not None else None
+            if rel is None:
+                raise PatchInvalid(f"未知关系边: {op.relation_id}")
+            _ok(rel.goal_id == gid, "禁止跨目标删除既有关系")
+            session.delete(rel)
+            session.flush()
         elif isinstance(op, sp.UpsertCommitment):
             _upsert_cmt(op.commitment)
         elif isinstance(op, sp.RemoveCommitment):
@@ -337,6 +340,7 @@ def confirm_manager_forecasts(
     via: str,
 ) -> None:
     """Confirm forecast-backed weeks into capacity_week for managed subordinates."""
+    _ = patch
     _ok(goal.org_id == org_id and patch_row.org_id == org_id, "租户归属不匹配")
     _ok(patch_row.goal_id == goal.id, "补丁与目标归属不匹配")
     mgrs = [
@@ -348,26 +352,16 @@ def confirm_manager_forecasts(
         return
     bmap = {c.commitment_id: c for c in live_before.all_commitments()}
     touched: dict[UUID, set[date]] = {}
-
-    def _add_c(c: st.CommitmentEdge) -> None:
+    for c in live_after.all_commitments():
+        if "::hold::" in c.commitment_id or bmap.get(c.commitment_id) == c:
+            continue
         eid = require_employee_uuid(c.person_id)
         touched.setdefault(eid, set()).update(st.iter_weeks(c.start_date, c.end_date))
 
-    for c in live_after.all_commitments():
-        if bmap.get(c.commitment_id) != c:
-            _add_c(c)
-    for op in patch.ops:
-        comms = (
-            (op.commitment,)
-            if isinstance(op, sp.UpsertCommitment)
-            else getattr(op, "new_commitments", ())
-        )
-        for c in comms:
-            _add_c(c)
-
     for emp_id, weeks in sorted(touched.items()):
-        emp = locked_employees.get(emp_id) or _by_id(session, Employee, org_id, emp_id)
-        if emp is None or emp.department_id is None:
+        # Confirm only for employees actually locked in this transaction.
+        emp = locked_employees.get(emp_id)
+        if emp is None or emp.org_id != org_id or emp.department_id is None:
             continue
         if emp.employment_status != EmploymentStatus.ACTIVE:
             continue
@@ -384,24 +378,29 @@ def confirm_manager_forecasts(
             continue
         for ws in sorted(weeks):
             wa = live_after.availability_for_week(str(emp_id), ws)
-            if wa is None or wa.other_percent is not None:
-                continue
-            if wa.forecast_other_percent is None:
+            if (
+                wa is None
+                or wa.other_percent is not None
+                or wa.forecast_other_percent is None
+            ):
                 continue
             before_pct = set_week(mgr, session, emp_id, wa.forecast_other_percent, ws)
-            d: dict[str, JsonValue] = {"goal_id": str(goal.id)}
-            d |= {"patch_id": str(patch_row.id), "week_start": ws.isoformat()}
-            d |= {"before_percent": before_pct, "via": via}
-            d |= {
+            d: dict[str, JsonValue] = {
+                "goal_id": str(goal.id),
+                "patch_id": str(patch_row.id),
+                "week_start": ws.isoformat(),
+                "before_percent": before_pct,
                 "after_percent": wa.forecast_other_percent,
                 "forecast_source": wa.source,
+                "via": via,
             }
+            act = "capacity.workload_confirmed_from_forecast"
             record_audit(
                 session,
                 org_id=org_id,
                 actor_type=mgr.actor_type,
                 actor_id=str(mgr.user_id),
-                action="capacity.workload_confirmed_from_forecast",
+                action=act,
                 target_type="employee",
                 target_id=str(emp_id),
                 details=d,
