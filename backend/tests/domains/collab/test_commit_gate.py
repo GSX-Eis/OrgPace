@@ -309,14 +309,12 @@ def test_c6_approval_commit_guards_and_dynamic_revalidation(tx_db: Session) -> N
     env.week(em_, 10, um)
     env.week(es, 10, um)
     g, w = env.gw(um)
-    pr = _pp(pm, tx_db, g.id, _p(em_, w.id, 20))
+    pr, p_api = _pp(pm, tx_db, g.id, _p(em_, w.id, 20)), _p(em_, w.id, 5)
     for exc, fn in (
         (policy.SelfApprovalForbidden, lambda: _dp(pm, tx_db, pr.id)),
         (
             policy.CollabForbidden,
-            lambda: propose_patch(
-                pm, tx_db, g.id, _p(em_, w.id, 5), via="api", now=NOW
-            ),
+            lambda: propose_patch(pm, tx_db, g.id, p_api, via="api"),
         ),
         (policy.CollabForbidden, lambda: commit_patch(pother, tx_db, pr.id, now=NOW)),
     ):
@@ -347,16 +345,12 @@ def test_c7_adr0046_confirms_only_managed_subordinate_forecast(tx_db: Session) -
     assert _pp(pm, tx_db, g.id, _p(es, w.id, 20)).status == PS.COMMITTED
     ops = (_p(em_, w.id, 10).ops[0], _p(ep, w.id, 10).ops[0])
     pr_mix = _pp(pm, tx_db, g.id, GP(ops=ops))
-    assert (
-        pr_mix.status == PS.PENDING
-        and _dp(padm, tx_db, pr_mix.id).status == PS.COMMITTED
-    )
-    assert [
-        (r.employee_id, r.other_percent) for r in _q(tx_db, CWk, org_id=env.oid)
-    ] == [(es, 20)]
-    aud = _q(
-        tx_db, AE, org_id=env.oid, action="capacity.workload_confirmed_from_forecast"
-    )
+    assert pr_mix.status == PS.PENDING
+    assert _dp(padm, tx_db, pr_mix.id).status == PS.COMMITTED
+    cws = _q(tx_db, CWk, org_id=env.oid)
+    assert [(r.employee_id, r.other_percent) for r in cws] == [(es, 20)]
+    act = "capacity.workload_confirmed_from_forecast"
+    aud = _q(tx_db, AE, org_id=env.oid, action=act)
     assert len(aud) == 1 and aud[0].target_id == str(es)
 
 
