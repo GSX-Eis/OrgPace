@@ -242,8 +242,8 @@ def _load_avail(
         e = min(u.end_date, we_end) if we_end else u.end_date
         ew[u.employee_id].update(sc.iter_weeks(s, e))
 
-    anc, mw = _anchor(db, oid, now), calendar.MAX_WORKLOAD_WEEKS
-    st_w = ws_f or anc
+    anchor_w, mw = _anchor(db, oid, now), calendar.MAX_WORKLOAD_WEEKS
+    st_w = ws_f or anchor_w
     if ws_c is not None:
         base_w = set(sc.iter_weeks(st_w, ws_c)) if st_w <= ws_c else set()
     else:
@@ -258,12 +258,12 @@ def _load_avail(
             for d in range(5):
                 dy = ws + timedelta(days=d)
                 days += all(not u.start_date <= dy <= u.end_date for u in ur)
-            ot, fe = conf.get((eid, ws)), fc_map.get((eid, ws))
+            other, fe = conf.get((eid, ws)), fc_map.get((eid, ws))
             src: _AvailSrc = (
-                "confirmed" if ot is not None else fe[1] if fe else "unconfirmed"
+                "confirmed" if other is not None else fe[1] if fe else "unconfirmed"
             )
             cp, fv = max(0, min(100, 100 * days // 5)), fe[0] if fe else None
-            items.append(sc.WeeklyAvailability(ws, cp, reg, 100, ot, fv, src))
+            items.append(sc.WeeklyAvailability(ws, cp, reg, 100, other, fv, src))
         out[eid] = tuple(items)
     return out
 
