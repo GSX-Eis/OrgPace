@@ -71,12 +71,12 @@ class GoalCommitmentOut(_Out):
     work_id: UUID
     employee_id: UUID | None = None
     employee_name: str | None = None
-    role_in_work: str
+    role_in_work: str | None = None
     allocation_percent: int | None = None
     start_date: date | None = None
     end_date: date | None = None
-    status: cm.CommitmentStatus
-    tracking_state: cm.CommitmentTrackingState
+    status: cm.CommitmentStatus | None = None
+    tracking_state: cm.CommitmentTrackingState | None = None
     linked_task_id: UUID | None = None
     person_redacted: bool = False
 
@@ -249,11 +249,9 @@ def get_goal_detail(
             cmts_out.append(GoalCommitmentOut.model_validate(c).model_copy(update=upd))
             continue
         red = True
-        if (ck := (c.work_id, c.role_in_work, c.status)) not in seen_c:
-            seen_c.add(ck)
-            cd: dict[str, Any] = {"work_id": c.work_id, "role_in_work": c.role_in_work}
-            cd |= {"status": c.status, "tracking_state": c.tracking_state}
-            cmts_out.append(GoalCommitmentOut(**cd, person_redacted=True))
+        if c.work_id not in seen_c:
+            seen_c.add(c.work_id)
+            cmts_out.append(GoalCommitmentOut(work_id=c.work_id, person_redacted=True))
 
     gd: dict[str, Any] = {**summary.model_dump(), "visibility_mode": vis}
     gd |= {"has_redacted_cross_department": red}

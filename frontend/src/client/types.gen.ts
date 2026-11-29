@@ -4945,7 +4945,7 @@ export type GoalCommitmentOut = {
   /**
    * Role In Work
    */
-  role_in_work: string
+  role_in_work?: string | null
   /**
    * Allocation Percent
    */
@@ -4958,8 +4958,8 @@ export type GoalCommitmentOut = {
    * End Date
    */
   end_date?: string | null
-  status: CommitmentStatus
-  tracking_state: CommitmentTrackingState
+  status?: CommitmentStatus | null
+  tracking_state?: CommitmentTrackingState | null
   /**
    * Linked Task Id
    */

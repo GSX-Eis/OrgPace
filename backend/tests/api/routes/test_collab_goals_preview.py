@@ -38,13 +38,24 @@ class _Ref:
     hdr: dict[str, str]
 
 
+@dataclass(frozen=True, slots=True)
+class _Exp:
+    owners: set[str]
+    vis: set[str]
+    red_w: set[UUID]
+    hid_k: tuple[str, ...]
+    hid_tok: tuple[str, ...]
+    has_red: bool
+
+
 class _Env:
     def __init__(self) -> None:
         self.oid, self.foid = u(), u()
         self.da, self.da_s, self.db_ = u(), u(), u()
         self.url = f"/api/v1/orgs/{self.oid}/collab"
         self.refs: dict[str, _Ref] = {}
-        self.gid, self.w1, self.w2 = u(), u(), u()
+        self.gid, self.gsub, self.gb = u(), u(), u()
+        self.w1, self.w2 = u(), u()
 
 
 def _emp(
@@ -106,8 +117,8 @@ def env() -> Generator[_Env]:
         db.add(CS(org_id=e.oid, enabled=True, updated_by_user_id=u0))
         db.add(CS(org_id=e.foid, enabled=True, updated_by_user_id=uf))
 
-        def m(cls: type[Any], kw: dict[str, Any]) -> None:
-            db.add(cls(org_id=e.oid, **kw))
+        def m(cls: type[Any], cols: tuple[str, ...], *vals: Any) -> None:
+            db.add(cls(org_id=e.oid, **dict(zip(cols, vals, strict=True))))
 
         CG, CW, CR, CC = (
             cm.CollabGoal,
@@ -115,76 +126,86 @@ def env() -> Generator[_Env]:
             cm.CollabRelation,
             cm.CollabCommitment,
         )
-        m(
-            CG,
-            {
-                "id": e.gid,
-                "title": "跨部门联调",
-                "target_start": W1,
-                "target_end": W2_E,
-                "status": cm.GoalStatus.ACTIVE,
-                "owner_user_id": e.refs["owner"].uid,
-            },
-        )
+        g_c = ("id", "title", "target_start", "target_end", "status", "owner_user_id")
+        for gid, ttl, rk in (
+            (e.gid, "跨部门联调", "owner"),
+            (e.gsub, "子部门目标", "emp_asub"),
+            (e.gb, "跨部目标", "emp_b1"),
+        ):
+            m(CG, g_c, gid, ttl, W1, W2_E, cm.GoalStatus.ACTIVE, e.refs[rk].uid)
         db.flush()
+        w_c = (
+            "id",
+            "goal_id",
+            "title",
+            "window_start",
+            "window_end",
+            "allocation_percent",
+        )
         for wid, ttl, s, ed, pct in (
             (e.w1, "底座", W1, W1_E, 30),
             (e.w2, "联调", W2, W2_E, 40),
         ):
-            m(
-                CW,
-                {
-                    "id": wid,
-                    "goal_id": e.gid,
-                    "title": ttl,
-                    "window_start": s,
-                    "window_end": ed,
-                    "allocation_percent": pct,
-                },
-            )
+            m(CW, w_c, wid, e.gid, ttl, s, ed, pct)
         db.flush()
         m(
             CR,
-            {
-                "goal_id": e.gid,
-                "relation_kind": cm.RelationKind.WORK_DEPENDENCY,
-                "source_work_id": e.w1,
-                "target_work_id": e.w2,
-                "dependency_kind": cm.DependencyKind.FINISH_TO_START,
-            },
+            (
+                "goal_id",
+                "relation_kind",
+                "source_work_id",
+                "target_work_id",
+                "dependency_kind",
+            ),
+            e.gid,
+            cm.RelationKind.WORK_DEPENDENCY,
+            e.w1,
+            e.w2,
+            cm.DependencyKind.FINISH_TO_START,
+        )
+        r_c = (
+            "goal_id",
+            "relation_kind",
+            "work_id",
+            "source_employee_id",
+            "target_employee_id",
+            "collaboration_kind",
         )
         for wid, sk, tk, ck in (
+            (e.w1, "emp_a", "emp_asub", cm.CollaborationKind.CO_CREATE),
             (e.w1, "emp_a", "emp_b1", cm.CollaborationKind.HANDOFF),
             (e.w1, "emp_a", "emp_b2", cm.CollaborationKind.HANDOFF),
             (e.w2, "emp_b1", "emp_b2", cm.CollaborationKind.CO_CREATE),
         ):
             m(
                 CR,
-                {
-                    "goal_id": e.gid,
-                    "relation_kind": cm.RelationKind.PERSON_COLLABORATION,
-                    "work_id": wid,
-                    "source_employee_id": e.refs[sk].eid,
-                    "target_employee_id": e.refs[tk].eid,
-                    "collaboration_kind": ck,
-                },
+                r_c,
+                e.gid,
+                cm.RelationKind.PERSON_COLLABORATION,
+                wid,
+                e.refs[sk].eid,
+                e.refs[tk].eid,
+                ck,
             )
-        for wid, rk, pct, s, ed in (
-            (e.w1, "emp_a", 30, W1, W1_E),
-            (e.w2, "emp_b1", 40, W2, W2_E),
-            (e.w2, "emp_b2", 35, W2, W2_E),
+        CS_ST, CT = cm.CommitmentStatus, cm.CommitmentTrackingState
+        c_c = (
+            "goal_id",
+            "work_id",
+            "employee_id",
+            "role_in_work",
+            "allocation_percent",
+            "start_date",
+            "end_date",
+            "status",
+            "tracking_state",
+        )
+        for wid, rk, pct, s, ed, rw, st, ts in (
+            (e.w1, "emp_a", 30, W1, W1_E, "execution", CS_ST.ACTIVE, CT.NO_TASKS),
+            (e.w1, "emp_asub", 25, W1, W1_E, "lead", CS_ST.ACTIVE, CT.ON_TRACK),
+            (e.w2, "emp_b1", 40, W2, W2_E, "lead", CS_ST.DONE, CT.OVERDUE),
+            (e.w2, "emp_b2", 35, W2, W2_E, "reviewer", CS_ST.CANCELLED, CT.TASKS_DONE),
         ):
-            m(
-                CC,
-                {
-                    "goal_id": e.gid,
-                    "work_id": wid,
-                    "employee_id": e.refs[rk].eid,
-                    "allocation_percent": pct,
-                    "start_date": s,
-                    "end_date": ed,
-                },
-            )
+            m(CC, c_c, e.gid, wid, e.refs[rk].eid, rw, pct, s, ed, st, ts)
         db.commit()
     try:
         yield e
@@ -216,6 +237,34 @@ def _post(c: TestClient, env: _Env, role: str, path: str, json: Any) -> httpx.Re
     return c.post(f"{env.url}{path}", headers=env.refs[role].hdr, json=json)
 
 
+def _chk(
+    env: _Env, rows: list[dict[str, Any]], det: dict[str, Any], raw: str, exp: _Exp
+) -> None:
+    by_gid = {UUID(x["id"]): x for x in rows}
+    for gid, rk in ((env.gid, "owner"), (env.gsub, "emp_asub"), (env.gb, "emp_b1")):
+        g = by_gid[gid]
+        if rk in exp.owners:
+            assert g["owner_user_id"] == str(env.refs[rk].uid)
+            assert g["owner_name"] == env.refs[rk].name
+        else:
+            assert g["owner_user_id"] is None and g["owner_name"] is None
+    assert (det["owner_user_id"] is None) == ("owner" not in exp.owners)
+    assert det["has_redacted_cross_department"] is exp.has_red
+    for k in exp.hid_k:
+        assert str(env.refs[k].eid) not in raw and env.refs[k].name not in raw
+    for tok in exp.hid_tok:
+        assert tok not in raw
+    vis_c = [c for c in det["commitments"] if not c["person_redacted"]]
+    red_c = [c for c in det["commitments"] if c["person_redacted"]]
+    assert {c["employee_id"] for c in vis_c} == {str(env.refs[k].eid) for k in exp.vis}
+    assert {c["work_id"] for c in red_c} == {str(w) for w in exp.red_w}
+    red_keys = (
+        "id employee_id employee_name role_in_work status tracking_state "
+        "allocation_percent start_date end_date"
+    ).split()
+    assert all(c[f] is None for c in red_c for f in red_keys)
+
+
 def test_c2_create_goal_without_department(
     env: _Env, client: TestClient, db: Session
 ) -> None:
@@ -235,9 +284,8 @@ def test_c2_create_goal_without_department(
             created = res.json()
             gid = UUID(created["id"])
             created_ids.append(gid)
-            assert created["context_department_id"] == did
+            assert created["context_department_id"] == did and created["is_owner"]
             assert created["revision"] == 1 and created["status"] == "draft"
-            assert created["is_owner"]
             q = select(AuditEvent).where(
                 AuditEvent.org_id == env.oid,
                 AuditEvent.action == "collab.goal_created",
@@ -267,39 +315,119 @@ def test_c2_create_goal_without_department(
         assert _post(client, env, "emp_a", "/goals", bad).status_code == code
 
 
-def test_c3_department_scoped_redaction_and_open_mode(
+def test_c3_department_scoped_matrix_and_open_mode(
     env: _Env, client: TestClient, db: Session
 ) -> None:
-    rb = _get(client, env, "emp_b1", "/goals")
-    assert rb.status_code == 200
-    g_b = next(x for x in rb.json() if x["id"] == str(env.gid))
-    assert g_b["owner_user_id"] is None and g_b["owner_name"] is None
-    assert (
-        env.refs["owner"].name not in rb.text
-        and str(env.refs["owner"].uid) not in rb.text
+    all_ow, all_v = (
+        {"owner", "emp_asub", "emp_b1"},
+        {"emp_a", "emp_asub", "emp_b1", "emp_b2"},
+    )
+    hid_all = ("overdue", "tasks_done", "reviewer", "cancelled")
+    cases = (
+        (
+            "emp_a",
+            _Exp(
+                set(),
+                {"emp_a"},
+                {env.w1, env.w2},
+                ("emp_asub", "emp_b1", "emp_b2"),
+                ("on_track", "lead", *hid_all),
+                True,
+            ),
+        ),
+        (
+            "emp_asub",
+            _Exp(
+                {"emp_asub"},
+                {"emp_asub"},
+                {env.w1, env.w2},
+                ("emp_a", "emp_b1", "emp_b2"),
+                hid_all,
+                True,
+            ),
+        ),
+        (
+            "owner",
+            _Exp(
+                {"owner", "emp_asub"},
+                {"emp_a", "emp_asub"},
+                {env.w2},
+                ("emp_b1", "emp_b2"),
+                hid_all,
+                True,
+            ),
+        ),
+        ("admin", _Exp(all_ow, all_v, set(), (), (), False)),
+    )
+    for role, exp in cases:
+        rl, rd = (
+            _get(client, env, role, "/goals"),
+            _get(client, env, role, f"/goals/{env.gid}"),
+        )
+        assert rl.status_code == 200 and rd.status_code == 200
+        _chk(env, rl.json(), rd.json(), rd.text, exp)
+
+    ow_det = _get(client, env, "owner", f"/goals/{env.gid}").json()
+    sub_c = next(
+        c
+        for c in ow_det["commitments"]
+        if c["employee_id"] == str(env.refs["emp_asub"].eid)
+    )
+    assert (sub_c["role_in_work"], sub_c["tracking_state"]) == ("lead", "on_track")
+    assert any(
+        not r["person_redacted"]
+        and r["target_employee_id"] == str(env.refs["emp_asub"].eid)
+        for r in ow_det["relations"]
     )
 
-    rg = _get(client, env, "emp_a", f"/goals/{env.gid}")
-    assert rg.status_code == 200 and rg.json()["has_redacted_cross_department"]
-    for k in ("emp_asub", "emp_b1", "emp_b2"):
-        assert str(env.refs[k].eid) not in rg.text and env.refs[k].name not in rg.text
-    cmts, rels = rg.json()["commitments"], rg.json()["relations"]
-    assert len([c for c in cmts if c["employee_id"] == str(env.refs["emp_a"].eid)]) == 1
-    red_c = [c for c in cmts if c["person_redacted"]]
-    assert len(red_c) == 1 and red_c[0]["employee_id"] is None
-    assert red_c[0]["allocation_percent"] is None
-    w1_collab = [
-        r
-        for r in rels
-        if r["relation_kind"] == "person_collaboration" and r["work_id"] == str(env.w1)
+    gp_p = Principal(
+        ActorKind.USER,
+        env.oid,
+        env.refs["emp_b1"].uid,
+        env.refs["emp_b1"].eid,
+        False,
+        frozenset(),
+    )
+    gp_l = [
+        x.model_dump(mode="json")
+        for x in queries.list_goals(gp_p, db, is_authorized_global_planner=True)
     ]
-    assert len(w1_collab) == 1 and w1_collab[0]["person_redacted"]
+    gp_d = queries.get_goal_detail(gp_p, db, env.gid, is_authorized_global_planner=True)
+    _chk(
+        env,
+        gp_l,
+        gp_d.model_dump(mode="json"),
+        gp_d.model_dump_json(),
+        _Exp(all_ow, all_v, set(), (), (), False),
+    )
 
     _set_mode(db, env.oid, enabled=True, vis="open")
     try:
-        ro = _get(client, env, "emp_a", f"/goals/{env.gid}")
-        assert ro.status_code == 200 and not ro.json()["has_redacted_cross_department"]
-        assert env.refs["emp_b1"].name in ro.text and env.refs["emp_b2"].name in ro.text
+        for role in ("emp_b1", "emp_a"):
+            rl, rd = (
+                _get(client, env, role, "/goals"),
+                _get(client, env, role, f"/goals/{env.gid}"),
+            )
+            assert rl.status_code == 200 and rd.status_code == 200
+            _chk(
+                env,
+                rl.json(),
+                rd.json(),
+                rd.text,
+                _Exp(all_ow, all_v, set(), (), (), False),
+            )
+        b1_c = next(
+            c
+            for c in _get(client, env, "emp_a", f"/goals/{env.gid}").json()[
+                "commitments"
+            ]
+            if c["employee_id"] == str(env.refs["emp_b1"].eid)
+        )
+        assert (b1_c["status"], b1_c["tracking_state"], b1_c["role_in_work"]) == (
+            "done",
+            "overdue",
+            "lead",
+        )
     finally:
         _set_mode(db, env.oid, enabled=True, vis="department_scoped")
 
