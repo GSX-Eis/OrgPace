@@ -7,15 +7,7 @@ from functools import partial
 from time import perf_counter
 from typing import Any, Protocol
 
-from .types import (
-    CapabilityRecord,
-    CommitmentEdge,
-    PersonNode,
-    WorkNode,
-    WorldGraph,
-    iter_weeks,
-    week_start,
-)
+from . import types as st
 
 
 class SolverIncompleteError(RuntimeError):
@@ -24,7 +16,7 @@ class SolverIncompleteError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class SolveResult:
-    graph: WorldGraph
+    graph: st.WorldGraph
     filled_work_ids: tuple[str, ...]
     unfilled_work_ids: tuple[str, ...]
     total_delay_weeks: int
@@ -33,7 +25,7 @@ class SolveResult:
 class GraphSolverPort(Protocol):
     def solve(
         self,
-        graph: WorldGraph,
+        graph: st.WorldGraph,
         *,
         allow_elastic: bool = False,
         max_delay_weeks: int = 8,
@@ -47,33 +39,33 @@ def _check_deadline(deadline: float) -> None:
         raise SolverIncompleteError("CP-SAT time budget exhausted")
 
 
-def _meets_level(g: WorldGraph, caps: list[CapabilityRecord], min_lvl: str) -> bool:
+def _meets_level(g: st.WorldGraph, caps: list[st.CapabilityRecord], lvl: str) -> bool:
     if not caps:
         return False
-    if not min_lvl:
+    if not lvl:
         return any(g.capability_rank(c.level) >= 0 for c in caps)
-    mr = g.capability_rank(min_lvl)
+    mr = g.capability_rank(lvl)
     return mr >= 0 and any(g.capability_rank(c.level) >= mr for c in caps)
 
 
-def _match_capabilities(g: WorldGraph, p: PersonNode, w: WorkNode) -> int | None:
+def _match_caps(g: st.WorldGraph, p: st.PersonNode, w: st.WorkNode) -> int | None:
     if not p.active:
         return None
-    by_key: dict[str, list[CapabilityRecord]] = defaultdict(list)
-    for cap in p.capabilities:
-        if cap.status != "unverified":
-            by_key[cap.key].append(cap)
+    by_key: dict[str, list[st.CapabilityRecord]] = defaultdict(list)
+    for c in p.capabilities:
+        if c.status != "unverified":
+            by_key[c.key].append(c)
     opt = 0
-    for req in w.required_capabilities:
-        ok = _meets_level(g, by_key.get(req.key, []), req.minimum_level)
-        if req.required and not ok:
+    for r in w.required_capabilities:
+        ok = _meets_level(g, by_key.get(r.key, []), r.minimum_level)
+        if r.required and not ok:
             return None
-        if not req.required and ok:
+        if not r.required and ok:
             opt += 1
     return opt
 
 
-def _blocked_by_cycles(graph: WorldGraph) -> set[str]:
+def _blocked_by_cycles(graph: st.WorldGraph) -> set[str]:
     wids = {w.work_id for w in graph.works}
     adj: dict[str, list[str]] = defaultdict(list)
     indeg: dict[str, int] = dict.fromkeys(wids, 0)
@@ -81,10 +73,9 @@ def _blocked_by_cycles(graph: WorldGraph) -> set[str]:
     for r in graph.relations:
         if r.relation_type != "work_dependency":
             continue
-        if r.source_id not in wids:
-            if r.target_id in wids:
-                blocked.add(r.target_id)
-        elif r.target_id in wids:
+        if r.source_id not in wids and r.target_id in wids:
+            blocked.add(r.target_id)
+        elif r.source_id in wids and r.target_id in wids:
             adj[r.source_id].append(r.target_id)
             indeg[r.target_id] += 1
     q = [w for w, d in indeg.items() if d == 0 and w not in blocked]
@@ -100,7 +91,7 @@ def _blocked_by_cycles(graph: WorldGraph) -> set[str]:
 
 
 def _periods(start: date, end: date) -> tuple[tuple[date, date], ...]:
-    ws_s, ws_e = week_start(start), week_start(end)
+    ws_s, ws_e = st.week_start(start), st.week_start(end)
     span = (ws_e - ws_s).days // 7 + 1
     if span >= 2:
         mid = ws_s + timedelta(weeks=span // 2)
@@ -108,15 +99,53 @@ def _periods(start: date, end: date) -> tuple[tuple[date, date], ...]:
     return ((start, end),)
 
 
+def _headroom(
+    g: st.WorldGraph, pid: str, wk: date, pre: dict[tuple[str, date], int], el: bool
+) -> tuple[int, int] | None:
+    wa = g.availability_for_week(pid, wk)
+    other = None if wa is None else wa.effective_other()[0]
+    if wa is None or other is None:
+        return None
+    fixed = other + wa.external_committed_percent + pre[(pid, wk)]
+    reg = wa.effective_regular_cap()
+    return ((wa.effective_elastic_cap() if el else reg) - fixed, reg - fixed)
+
+
+def _existing_cov(
+    g: st.WorldGraph,
+    w: st.WorkNode,
+    comms: list[st.CommitmentEdge],
+    alloc: int,
+    pre: dict[tuple[str, date], int],
+    el: bool,
+) -> list[set[str]] | None:
+    periods = _periods(w.window_start, w.window_end)
+    cov = [set[str]() for _ in periods]
+    for c in comms:
+        p = g.person(c.person_id)
+        if p is None or _match_caps(g, p, w) is None or c.allocation_percent < alloc:
+            return None
+        if not (w.window_start <= c.start_date <= c.end_date <= w.window_end):
+            return None
+        for wk in st.iter_weeks(c.start_date, c.end_date):
+            if (hr := _headroom(g, c.person_id, wk, pre, el)) is None or hr[0] < 0:
+                return None
+        for idx, (first, last) in enumerate(periods):
+            if c.start_date <= last and c.end_date >= first:
+                if c.start_date > first or c.end_date < last:
+                    return None
+                cov[idx].add(c.person_id)
+    return None if any(len(pids) > w.headcount for pids in cov) else cov
+
+
 def _merge_commitments(
     rows: list[tuple[str, str, int, date, date, str]], existing_ids: set[str]
-) -> list[CommitmentEdge]:
+) -> list[st.CommitmentEdge]:
     merged: list[tuple[str, str, int, date, date, str]] = []
     prev_idx: dict[tuple[str, str], int] = {}
     for row in sorted(rows, key=lambda r: (r[0], r[3], r[1])):
         wid, pid, alloc, start, end, role = row
-        key = (wid, pid)
-        idx = prev_idx.get(key)
+        idx = prev_idx.get((wid, pid))
         if (
             idx is not None
             and merged[idx][2] == alloc
@@ -125,9 +154,9 @@ def _merge_commitments(
         ):
             merged[idx] = (*merged[idx][:4], end, role)
         else:
-            prev_idx[key] = len(merged)
+            prev_idx[(wid, pid)] = len(merged)
             merged.append(row)
-    out: list[CommitmentEdge] = []
+    out: list[st.CommitmentEdge] = []
     for wid, pid, alloc, start, end, role in merged:
         base = f"sol:{wid}:{pid}:{start.isoformat()}:{end.isoformat()}"
         cid, seq = base, 1
@@ -135,7 +164,7 @@ def _merge_commitments(
             seq += 1
             cid = f"{base}:{seq}"
         existing_ids.add(cid)
-        out.append(CommitmentEdge(cid, pid, wid, alloc, start, end, role))
+        out.append(st.CommitmentEdge(cid, pid, wid, alloc, start, end, role))
     return out
 
 
@@ -144,7 +173,7 @@ class CpSatGraphSolver:
 
     def solve(
         self,
-        graph: WorldGraph,
+        graph: st.WorldGraph,
         *,
         allow_elastic: bool = False,
         max_delay_weeks: int = 8,
@@ -159,143 +188,147 @@ class CpSatGraphSolver:
         if not graph.works:
             return SolveResult(graph, (), (), 0)
 
-        cur_ws = week_start(current_week) if current_week is not None else None
+        cur_ws = st.week_start(current_week) if current_week is not None else None
         existing = graph.all_commitments()
         existing_ids = {c.commitment_id for c in existing}
         pre_load: dict[tuple[str, date], int] = defaultdict(int)
-        pre_wids = {c.work_id for c in existing}
+        by_wid: dict[str, list[st.CommitmentEdge]] = defaultdict(list)
         for c in existing:
-            for ws in iter_weeks(c.start_date, c.end_date):
+            by_wid[c.work_id].append(c)
+            for ws in st.iter_weeks(c.start_date, c.end_date):
                 pre_load[(c.person_id, ws)] += c.allocation_percent
 
         blocked_wids = _blocked_by_cycles(graph)
         model = cp_model.CpModel()
-        selected: dict[str, list[Any]] = defaultdict(list)
-        offsets: dict[str, list[tuple[Any, int]]] = defaultdict(list)
-        cand_rows: dict[
-            str, list[tuple[Any, tuple[str, str, int, date, date, str]]]
-        ] = defaultdict(list)
+        sel: dict[str, list[Any]] = defaultdict(list)
+        offs: dict[str, list[tuple[Any, int]]] = defaultdict(list)
+        crows: dict[str, list[tuple[Any, Any]]] = defaultdict(list)
         starts: dict[str, list[Any]] = defaultdict(list)
         ends: dict[str, list[Any]] = defaultdict(list)
         loads: dict[tuple[str, date], list[Any]] = defaultdict(list)
-        limits: dict[tuple[str, date], int] = {}
-        reg_limits: dict[tuple[str, date], int] = {}
-        delays: list[Any] = []
-        stays: list[Any] = []
-        prefs: list[Any] = []
+        limits, rlim = dict[tuple[str, date], int](), dict[tuple[str, date], int]()
+        delays, stays, prefs = list[Any](), list[Any](), list[Any]()
         max_stays = max_pref = 0
+
+        def _off_vars(
+            w: st.WorkNode,
+            off: int,
+            pre_cov: list[set[str]] | None,
+            elig: list[tuple[st.PersonNode, int]],
+            alloc: int,
+            avail_w: int,
+        ) -> int:
+            delta = timedelta(weeks=off)
+            ws_d, we_d = w.window_start + delta, w.window_end + delta
+            picked = model.new_bool_var(f"{w.work_id}:{off}")
+            sel[w.work_id].append(picked)
+            offs[w.work_id].append((picked, off))
+            starts[w.work_id].append(ws_d.toordinal() * picked)
+            ends[w.work_id].append(we_d.toordinal() * picked)
+            delays.append(off * picked)
+            prev_p: dict[str, Any] = {}
+            prev_pre: set[str] = set()
+            off_pref = 0
+            for idx, (first, last) in enumerate(_periods(ws_d, we_d)):
+                check()
+                pre_pids = pre_cov[idx] if pre_cov is not None else set()
+                rem_hc = w.headcount - len(pre_pids)
+                if rem_hc > 0 and cur_ws and st.week_start(first) < cur_ws:
+                    model.add(picked == 0)
+                    break
+                weeks = st.iter_weeks(first, last)
+                p_vars: dict[str, Any] = {}
+                p_pref = 0
+                for person, opt in elig if rem_hc > 0 else ():
+                    check()
+                    pid = person.person_id
+                    if pid in pre_pids:
+                        continue
+                    w_rows: list[tuple[date, int, int]] = []
+                    min_free: int | None = None
+                    for wk in weeks:
+                        hr = _headroom(graph, pid, wk, pre_load, allow_elastic)
+                        if hr is None or hr[0] < alloc:
+                            min_free = None
+                            break
+                        min_free = hr[0] if min_free is None else min(min_free, hr[0])
+                        w_rows.append((wk, hr[0], hr[1]))
+                    if min_free is None:
+                        continue
+                    take = model.new_bool_var(f"{w.work_id}:{off}:{first}:{pid}")
+                    p_vars[pid] = take
+                    score = (min_free - alloc) * avail_w + opt
+                    if score:
+                        prefs.append(score * take)
+                        p_pref = max(p_pref, score)
+                    if pid in prev_pre:
+                        stays.append(take)
+                    elif (prev := prev_p.get(pid)) is not None:
+                        stay = model.new_bool_var(f"stay:{w.work_id}:{off}:{pid}")
+                        model.add(stay <= prev)
+                        model.add(stay <= take)
+                        stays.append(stay)
+                    crows[w.work_id].append(
+                        (take, (w.work_id, pid, alloc, first, last, w.work_kind))
+                    )
+                    for wk, avail, reg_av in w_rows:
+                        k = (pid, wk)
+                        limits[k] = min(limits.get(k, avail), avail)
+                        rlim[k] = min(rlim.get(k, reg_av), reg_av)
+                        loads[k].append(alloc * take)
+                for pid in pre_pids:
+                    if (prev := prev_p.get(pid)) is not None:
+                        stays.append(prev)
+                check()
+                model.add(sum(p_vars.values()) == rem_hc * picked)
+                prev_p, prev_pre = p_vars, pre_pids
+                off_pref += rem_hc * p_pref
+            return off_pref
 
         for w in graph.works:
             check()
             wid = w.work_id
-            if wid in blocked_wids:
-                continue
-            if wid in pre_wids:
-                selected[wid].append(model.new_constant(1))
-                starts[wid].append(w.window_start.toordinal())
-                ends[wid].append(w.window_end.toordinal())
-                continue
             alloc = 100 if w.allocation_percent is None else w.allocation_percent
-            if w.window_end < w.window_start or w.headcount <= 0 or alloc <= 0:
+            bad = wid in blocked_wids or w.window_end < w.window_start
+            if bad or w.headcount <= 0 or alloc <= 0:
                 continue
+            w_comms = by_wid.get(wid, [])
+            if w_comms:
+                pre_cov = _existing_cov(
+                    graph, w, w_comms, alloc, pre_load, allow_elastic
+                )
+                if pre_cov is None:
+                    continue
+            else:
+                pre_cov = None
             avail_w = 1 + sum(not r.required for r in w.required_capabilities)
-            eligible = [
+            elig = [
                 (p, m)
                 for p in graph.people
-                if (m := _match_capabilities(graph, p, w)) is not None
+                if (m := _match_caps(graph, p, w)) is not None
             ]
-            prior_stays, work_max_pref = len(stays), 0
-
-            for off in range(max_delay_weeks + 1):
+            prior_stays, w_pref = len(stays), 0
+            for off in (0,) if w_comms else range(max_delay_weeks + 1):
                 check()
-                delta = timedelta(weeks=off)
-                ws_d, we_d = w.window_start + delta, w.window_end + delta
-                if cur_ws is not None and week_start(ws_d) < cur_ws:
+                ws_shifted = w.window_start + timedelta(weeks=off)
+                if not w_comms and cur_ws and st.week_start(ws_shifted) < cur_ws:
                     continue
-                picked = model.new_bool_var(f"{wid}:{off}")
-                selected[wid].append(picked)
-                offsets[wid].append((picked, off))
-                starts[wid].append(ws_d.toordinal() * picked)
-                ends[wid].append(we_d.toordinal() * picked)
-                delays.append(off * picked)
-                prev_people: dict[str, Any] = {}
-                off_max_pref = 0
-                for first, last in _periods(ws_d, we_d):
-                    check()
-                    weeks = iter_weeks(first, last)
-                    p_vars: dict[str, Any] = {}
-                    p_max_pref = 0
-                    for person, opt in eligible:
-                        check()
-                        pid = person.person_id
-                        w_rows: list[tuple[date, int, int]] = []
-                        min_free: int | None = None
-                        for wk in weeks:
-                            wa = graph.availability_for_week(pid, wk)
-                            other = None if wa is None else wa.effective_other()[0]
-                            if wa is None or other is None:
-                                min_free = None
-                                break
-                            fixed = (
-                                other
-                                + wa.external_committed_percent
-                                + pre_load[(pid, wk)]
-                            )
-                            reg_cap = wa.effective_regular_cap()
-                            cap = (
-                                wa.effective_elastic_cap() if allow_elastic else reg_cap
-                            )
-                            avail = cap - fixed
-                            if avail < alloc:
-                                min_free = None
-                                break
-                            min_free = (
-                                avail if min_free is None else min(min_free, avail)
-                            )
-                            w_rows.append((wk, avail, reg_cap - fixed))
-                        if min_free is None:
-                            continue
-                        take = model.new_bool_var(f"{wid}:{off}:{first}:{pid}")
-                        p_vars[pid] = take
-                        score = (min_free - alloc) * avail_w + opt
-                        if score:
-                            prefs.append(score * take)
-                            p_max_pref = max(p_max_pref, score)
-                        if (prev := prev_people.get(pid)) is not None:
-                            stay = model.new_bool_var(f"stay:{wid}:{off}:{pid}")
-                            model.add(stay <= prev)
-                            model.add(stay <= take)
-                            stays.append(stay)
-                        cand_rows[wid].append(
-                            (take, (wid, pid, alloc, first, last, w.work_kind))
-                        )
-                        for wk, avail, reg_avail in w_rows:
-                            k = (pid, wk)
-                            limits[k] = min(limits.get(k, avail), avail)
-                            reg_limits[k] = min(reg_limits.get(k, reg_avail), reg_avail)
-                            loads[k].append(alloc * take)
-                    check()
-                    model.add(sum(p_vars.values()) == w.headcount * picked)
-                    prev_people = p_vars
-                    off_max_pref += w.headcount * p_max_pref
-                work_max_pref = max(work_max_pref, off_max_pref)
-            max_pref += work_max_pref
+                w_pref = max(w_pref, _off_vars(w, off, pre_cov, elig, alloc, avail_w))
+            max_pref += w_pref
             if len(stays) > prior_stays:
                 max_stays += w.headcount
-            model.add(sum(selected[wid]) <= 1)
+            model.add(sum(sel[wid]) <= 1)
 
         for rel in graph.relations:
             check()
-            if rel.relation_type != "work_dependency":
+            if rel.relation_type != "work_dependency" or rel.target_id not in sel:
                 continue
             src, dst = rel.source_id, rel.target_id
-            if dst not in selected or dst in pre_wids:
+            if src not in sel:
+                model.add(sum(sel[dst]) == 0)
                 continue
-            if src not in selected:
-                model.add(sum(selected[dst]) == 0)
-                continue
-            model.add(sum(selected[src]) >= sum(selected[dst]))
-            for picked in selected[dst]:
+            model.add(sum(sel[src]) >= sum(sel[dst]))
+            for picked in sel[dst]:
                 if rel.kind == "finish_to_start":
                     model.add(sum(starts[dst]) > sum(ends[src])).only_enforce_if(picked)
                 elif rel.kind == "start_to_start":
@@ -303,34 +336,31 @@ class CpSatGraphSolver:
                         picked
                     )
 
-        elastic_overs: list[Any] = []
-        max_elastic = 0
+        overs: list[Any] = []
+        max_el = 0
         for k, terms in loads.items():
             check()
             model.add(sum(terms) <= limits[k])
-            if allow_elastic and limits[k] > reg_limits[k]:
-                max_over = limits[k] - reg_limits[k]
-                over = model.new_int_var(0, max_over, f"elastic:{k[0]}:{k[1]}")
-                if reg_limits[k] >= 0:
-                    model.add(over >= sum(terms) - reg_limits[k])
+            if allow_elastic and limits[k] > rlim[k]:
+                if rlim[k] >= 0:
+                    max_over = limits[k] - rlim[k]
+                    over = model.new_int_var(0, max_over, f"elastic:{k[0]}:{k[1]}")
+                    model.add(over >= sum(terms) - rlim[k])
+                    overs.append(over)
+                    max_el += max_over
                 else:
-                    active = model.new_bool_var(f"elastic_active:{k[0]}:{k[1]}")
-                    model.add(sum(terms) == 0).only_enforce_if(active.Not())
-                    model.add(over >= sum(terms) - reg_limits[k]).only_enforce_if(
-                        active
-                    )
-                elastic_overs.append(over)
-                max_elastic += max_over
+                    overs.append(sum(terms))
+                    max_el += limits[k]
 
         check()
         stay_w = max_pref + 1
         elastic_w = (max_stays + 1) * stay_w
-        delay_w = (max_elastic + 1) * elastic_w
+        delay_w = (max_el + 1) * elastic_w
         fill_w = (max_delay_weeks * len(graph.works) + 1) * delay_w
         model.maximize(
-            fill_w * sum(v for g in selected.values() for v in g)
+            fill_w * sum(v for g in sel.values() for v in g)
             - delay_w * sum(delays)
-            - elastic_w * sum(elastic_overs)
+            - elastic_w * sum(overs)
             + stay_w * sum(stays)
             + sum(prefs)
         )
@@ -352,37 +382,37 @@ class CpSatGraphSolver:
 
         delays_by_wid: dict[str, int] = {}
         new_rows: list[tuple[str, str, int, date, date, str]] = []
-        filled_ids: list[str] = []
-        unfilled_ids: list[str] = []
+        filled_ids, unfilled_ids = list[str](), list[str]()
         for w in graph.works:
+            check()
             wid = w.work_id
-            if wid in pre_wids and wid not in blocked_wids:
-                filled_ids.append(wid)
-                continue
             picked_off = next(
-                (o for v, o in offsets.get(wid, ()) if solver.boolean_value(v)), None
+                (o for v, o in offs.get(wid, ()) if solver.boolean_value(v)), None
             )
             if picked_off is None:
                 unfilled_ids.append(wid)
                 continue
             filled_ids.append(wid)
             delays_by_wid[wid] = picked_off
-            new_rows.extend(r for t, r in cand_rows[wid] if solver.boolean_value(t))
+            new_rows.extend(r for t, r in crows[wid] if solver.boolean_value(t))
 
         new_comms = _merge_commitments(new_rows, existing_ids)
-        works = tuple(
-            replace(
-                w,
-                window_start=w.window_start + timedelta(weeks=delays_by_wid[w.work_id]),
-                window_end=w.window_end + timedelta(weeks=delays_by_wid[w.work_id]),
+        check()
+
+        def _shift(w: st.WorkNode) -> st.WorkNode:
+            if (d := delays_by_wid.get(w.work_id, 0)) <= 0:
+                return w
+            dt = timedelta(weeks=d)
+            return replace(
+                w, window_start=w.window_start + dt, window_end=w.window_end + dt
             )
-            if delays_by_wid.get(w.work_id, 0) > 0
-            else w
-            for w in graph.works
-        )
+
         out = replace(
-            graph, works=works, commitments=graph.commitments + tuple(new_comms)
+            graph,
+            works=tuple(_shift(w) for w in graph.works),
+            commitments=graph.commitments + tuple(new_comms),
         )
+        check()
         return SolveResult(
             out, tuple(filled_ids), tuple(unfilled_ids), sum(delays_by_wid.values())
         )

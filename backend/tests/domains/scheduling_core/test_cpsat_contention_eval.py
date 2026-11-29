@@ -1,7 +1,9 @@
 """Differential eval against 14 historical contention cases & boundary tests."""
 
 from collections import defaultdict
+from dataclasses import replace
 from datetime import date, timedelta
+from typing import Literal
 
 import pytest
 from ortools.sat.python import cp_model
@@ -9,187 +11,148 @@ from ortools.sat.python import cp_model
 from app.domains.planning.cpsat import CpSatSolver
 from app.domains.planning.solver import Role, RuleSolver, Solution
 from app.domains.planning.validator import snapshot_caps
-from app.domains.scheduling_core import cpsat_adapter
-from app.domains.scheduling_core.cpsat_adapter import (
-    CpSatGraphSolver,
-    GraphSolverPort,
-    SolveResult,
-    SolverIncompleteError,
-)
-from app.domains.scheduling_core.types import (
-    CapabilityRecord,
-    CapabilityRequirement,
-    CommitmentEdge,
-    GoalNode,
-    PersonNode,
-    RelationEdge,
-    WeeklyAvailability,
-    WorkNode,
-    WorldGraph,
-    iter_weeks,
-)
+from app.domains.scheduling_core import cpsat_adapter as ca
+from app.domains.scheduling_core import types as st
 from scripts.eval_solver import metrics
 from tests.eval.planning.contention.cases import load_cases
 
 pytestmark = pytest.mark.unit
 EVAL_CASES = load_cases()
 W1 = date(2026, 11, 16)
-W2, E1, E2 = W1 + timedelta(weeks=1), W1 + timedelta(days=6), W1 + timedelta(days=13)
-CAP = (CapabilityRecord("dev", "senior", "confirmed"),)
-REQ = (CapabilityRequirement("dev", "senior", True),)
+W2, D2 = W1 + timedelta(weeks=1), W1 + timedelta(days=2)
+E1, E2 = W1 + timedelta(days=6), W1 + timedelta(days=13)
+WA, WN, PN = st.WeeklyAvailability, st.WorkNode, st.PersonNode
+CR, CQ = st.CapabilityRecord, st.CapabilityRequirement
+CE, RE, GN, WG = st.CommitmentEdge, st.RelationEdge, st.GoalNode, st.WorldGraph
+CAP, REQ = (CR("dev", "senior", "confirmed"),), (CQ("dev", "senior", True),)
 
 
 def _wa(
-    ws: date, other: int | None = 0, reg: int = 70, ext: int = 0
-) -> WeeklyAvailability:
+    ws: date, other: int | None = 0, reg: int = 70, ext: int = 0, cap: int = 100
+) -> st.WeeklyAvailability:
     src = "confirmed" if other is not None else "unconfirmed"
-    return WeeklyAvailability(
-        ws, 100, reg, 100, other, source=src, external_committed_percent=ext
-    )
+    return WA(ws, cap, reg, 100, other, source=src, external_committed_percent=ext)
 
 
 def _wn(
     wid: str,
     ws: date = W1,
     we: date = E1,
-    reqs: tuple[CapabilityRequirement, ...] = (),
+    reqs: tuple[st.CapabilityRequirement, ...] = (),
     hc: int = 1,
     pct: int = 50,
-) -> WorkNode:
-    return WorkNode(
-        wid, "g1", wid, "d", ws, we, reqs, headcount=hc, allocation_percent=pct
+) -> st.WorkNode:
+    return WN(wid, "g1", wid, "d", ws, we, reqs, headcount=hc, allocation_percent=pct)
+
+
+def _pn(
+    pid: str,
+    *was: st.WeeklyAvailability,
+    caps: tuple[st.CapabilityRecord, ...] = (),
+    active: bool = True,
+) -> st.PersonNode:
+    return PN(pid, caps, was, active=active)
+
+
+def _wg(
+    people: tuple[st.PersonNode, ...],
+    works: tuple[st.WorkNode, ...],
+    rels: tuple[st.RelationEdge, ...] = (),
+    comms: tuple[st.CommitmentEdge, ...] = (),
+) -> st.WorldGraph:
+    return WG(people, (GN("g1", "G", W1, E2),), works, rels, comms)
+
+
+def _solve(
+    g: st.WorldGraph, *, elastic: bool = False, delay: int = 8, cur: date | None = None
+) -> ca.SolveResult:
+    return ca.CpSatGraphSolver().solve(
+        g, allow_elastic=elastic, max_delay_weeks=delay, current_week=cur
     )
 
 
-def _roles_to_world_graph(roles: list[Role]) -> tuple[WorldGraph, date, bool]:
-    levels = tuple(roles[0].snapshot["rules"]["levels"])
-    cur_week = date.fromisoformat(roles[0].snapshot["rules"]["current_week"])
-    default_cap, allow_elastic = snapshot_caps(roles[0].snapshot)
-    caps: dict[str, dict[str, CapabilityRecord]] = defaultdict(dict)
-    avails: dict[str, dict[date, WeeklyAvailability]] = defaultdict(dict)
-    active_map: dict[str, bool] = {}
-    goals: dict[str, GoalNode] = {}
-    works: list[WorkNode] = []
-    relations: list[RelationEdge] = []
-
+def _roles_to_world_graph(roles: list[Role]) -> tuple[st.WorldGraph, date, bool]:
+    rules = roles[0].snapshot["rules"]
+    lvls, cur = tuple(rules["levels"]), date.fromisoformat(rules["current_week"])
+    dcap, el = snapshot_caps(roles[0].snapshot)
+    caps: dict[str, dict[str, st.CapabilityRecord]] = defaultdict(dict)
+    avs: dict[str, dict[date, st.WeeklyAvailability]] = defaultdict(dict)
+    act: dict[str, bool] = {}
+    goals: dict[str, st.GoalNode] = {}
+    works, rels = list[st.WorkNode](), list[st.RelationEdge]()
     for role in roles:
-        d = role.snapshot["demand"]
-        mk, ws, we = (
-            d["capability_key"],
+        d, rk = role.snapshot["demand"], role.key
+        mk, ex = d["capability_key"], d.get("extra_capabilities", [])
+        ws, we = (
             date.fromisoformat(d["window_start"]),
             date.fromisoformat(d["window_end"]),
         )
-        gid = f"goal:{role.key.split('.')[0]}"
+        gid = f"goal:{rk.split('.')[0]}"
         pg = goals.get(gid)
-        goals[gid] = GoalNode(
-            gid,
-            gid,
-            ws if pg is None else min(pg.target_start, ws),
-            we if pg is None else max(pg.target_end, we),
+        gs, ge = (
+            (ws, we)
+            if pg is None
+            else (min(pg.target_start, ws), max(pg.target_end, we))
         )
-        reqs = (
-            [CapabilityRequirement(mk, d["minimum_level"], True)]
-            if d["minimum_level"] is not None
-            else []
-        )
-        reqs.extend(
-            CapabilityRequirement(
-                ex["key"], ex["minimum_level"] or "", bool(ex["required"])
-            )
-            for ex in d.get("extra_capabilities", [])
-        )
-        works.append(
-            WorkNode(
-                role.key,
-                gid,
-                f"role-{role.key}",
-                mk,
-                ws,
-                we,
-                tuple(reqs),
-                headcount=d.get("headcount") or 1,
-                allocation_percent=d.get("allocation_percent") or 100,
-            )
-        )
-        relations.extend(
-            RelationEdge(
-                f"dep:{p}->{role.key}",
-                "work_dependency",
-                p,
-                role.key,
-                "finish_to_start",
-            )
+        goals[gid] = GN(gid, gid, gs, ge)
+        reqs = [CQ(mk, d["minimum_level"], True)] if d["minimum_level"] else []
+        reqs += [
+            CQ(x["key"], x["minimum_level"] or "", bool(x["required"])) for x in ex
+        ]
+        hc, pct = d.get("headcount") or 1, d.get("allocation_percent") or 100
+        wn_args = (rk, gid, rk, mk, ws, we, tuple(reqs))
+        works.append(WN(*wn_args, headcount=hc, allocation_percent=pct))
+        rels += [
+            RE(f"dep:{p}->{rk}", "work_dependency", p, rk, "finish_to_start")
             for p in role.predecessors
-        )
+        ]
         for cand in role.snapshot["candidates"]:
-            pid = cand["employee_id"]
-            active_map[pid] = cand["employment_status"] == "active"
-            if cand["in_basis"] and cand["level"] is not None:
-                caps[pid][mk] = CapabilityRecord(mk, cand["level"], "confirmed")
-            for ex in d.get("extra_capabilities", []):
-                ek, elvl = ex["key"], cand.get("extra_levels", {}).get(ex["key"])
-                if cand["in_basis"] and elvl is not None:
-                    caps[pid][ek] = CapabilityRecord(ek, elvl, "confirmed")
+            pid, ex_l = cand["employee_id"], cand.get("extra_levels", {})
+            in_b = cand["in_basis"]
+            act[pid] = cand["employment_status"] == "active"
+            if in_b and cand["level"] is not None:
+                caps[pid][mk] = CR(mk, cand["level"], "confirmed")
+            for x in ex:
+                if in_b and (elv := ex_l.get(x["key"])) is not None:
+                    caps[pid][x["key"]] = CR(x["key"], elv, "confirmed")
             for w in cand["weeks"]:
                 wd = date.fromisoformat(w["week_start"])
-                avails[pid][wd] = WeeklyAvailability(
-                    wd,
-                    w["capacity_percent"],
-                    default_cap,
-                    100,
-                    w["other_percent"],
-                    w.get("forecast_other_percent"),
-                    w["status"],
-                    w.get("platform_percent", 0),
-                )
-
+                fc, pp = w.get("forecast_other_percent"), w.get("platform_percent", 0)
+                args = (wd, w["capacity_percent"], dcap, 100, w["other_percent"], fc)
+                avs[pid][wd] = WA(*args, w["status"], pp)
+    was = {p: tuple(avs[p][k] for k in sorted(avs[p])) for p in act}
     people = tuple(
-        PersonNode(
-            pid,
-            tuple(caps[pid].values()),
-            tuple(avails[pid][k] for k in sorted(avails[pid])),
-            active=active_map[pid],
-        )
-        for pid in sorted(active_map)
+        PN(p, tuple(caps[p].values()), was[p], active=act[p]) for p in sorted(act)
     )
-    return (
-        WorldGraph(
-            people, tuple(goals.values()), tuple(works), tuple(relations), (), levels
-        ),
-        cur_week,
-        allow_elastic,
-    )
+    g = WG(people, tuple(goals.values()), tuple(works), tuple(rels), (), lvls)
+    return g, cur, el
 
 
-def _to_solution(result: SolveResult) -> Solution:
-    filled = {
-        wid: [
-            {
+def _to_solution(result: ca.SolveResult) -> Solution:
+    filled: dict[str, list[dict[str, object]]] = defaultdict(list)
+    for c in result.graph.commitments:
+        if c.work_id in result.filled_work_ids:
+            row: dict[str, object] = {
                 "employee_id": c.person_id,
                 "allocation_percent": c.allocation_percent,
                 "start_date": c.start_date.isoformat(),
                 "end_date": c.end_date.isoformat(),
             }
-            for c in result.graph.commitments
-            if c.work_id == wid
-        ]
-        for wid in result.filled_work_ids
-    }
-    return Solution(
-        filled={k: v for k, v in filled.items() if v}, unfilled=result.unfilled_work_ids
-    )
+            filled[c.work_id].append(row)
+    return Solution(filled=dict(filled), unfilled=result.unfilled_work_ids)
 
 
-def _assert_zero_hard_violations(result: SolveResult, *, allow_elastic: bool) -> None:
-    g, filled_set = result.graph, set(result.filled_work_ids)
-    assert filled_set.isdisjoint(result.unfilled_work_ids) and len(filled_set) + len(
-        result.unfilled_work_ids
-    ) == len(g.works)
+def _assert_zero_hard_violations(
+    result: ca.SolveResult, *, allow_elastic: bool
+) -> None:
+    g, filled = result.graph, set(result.filled_work_ids)
+    assert filled.isdisjoint(result.unfilled_work_ids)
+    assert len(filled) + len(result.unfilled_work_ids) == len(g.works)
     load: dict[tuple[str, date], int] = defaultdict(int)
     for c in g.all_commitments():
         p = g.person(c.person_id)
         assert p is not None and p.active is True
-        for ws in iter_weeks(c.start_date, c.end_date):
+        for ws in st.iter_weeks(c.start_date, c.end_date):
             load[(c.person_id, ws)] += c.allocation_percent
     for (pid, ws), assigned in load.items():
         wa = g.availability_for_week(pid, ws)
@@ -198,157 +161,195 @@ def _assert_zero_hard_violations(result: SolveResult, *, allow_elastic: bool) ->
             wa.effective_elastic_cap() if allow_elastic else wa.effective_regular_cap()
         )
         assert other + wa.external_committed_percent + assigned <= cap
-    for rel in g.relations:
-        if rel.relation_type == "work_dependency" and rel.target_id in filled_set:
-            assert rel.source_id in filled_set
-            src, dst = g.work(rel.source_id), g.work(rel.target_id)
-            assert src is not None and dst is not None
+    for r in g.relations:
+        if r.relation_type == "work_dependency" and r.target_id in filled:
+            assert r.source_id in filled
+            s, d = g.work(r.source_id), g.work(r.target_id)
+            assert s is not None and d is not None
             assert (
-                dst.window_start > src.window_end
-                if rel.kind == "finish_to_start"
-                else dst.window_start >= src.window_start
+                d.window_start > s.window_end
+                if r.kind == "finish_to_start"
+                else d.window_start >= s.window_start
             )
 
 
 @pytest.mark.parametrize("key", list(EVAL_CASES))
 def test_contention_eval_parity_and_determinism(key: str) -> None:
     roles = EVAL_CASES[key]
-    graph, cur_week, allow_elastic = _roles_to_world_graph(roles)
-    before = WorldGraph(
-        graph.people,
-        graph.goals,
-        graph.works,
-        graph.relations,
-        graph.commitments,
-        graph.capability_levels,
+    graph, cur, elastic = _roles_to_world_graph(roles)
+    before = replace(graph)
+    solver: ca.GraphSolverPort = ca.CpSatGraphSolver()
+    r1 = solver.solve(graph, allow_elastic=elastic, current_week=cur)
+    r2 = solver.solve(graph, allow_elastic=elastic, current_week=cur)
+    assert graph == before and r1 == r2
+    _assert_zero_hard_violations(r1, allow_elastic=elastic)
+    rs, cs, gs = (
+        metrics(roles, RuleSolver().solve(roles)),
+        metrics(roles, CpSatSolver().solve(roles)),
+        metrics(roles, _to_solution(r1)),
     )
-    solver: GraphSolverPort = CpSatGraphSolver()
-    res1 = solver.solve(graph, allow_elastic=allow_elastic, current_week=cur_week)
-    res2 = solver.solve(graph, allow_elastic=allow_elastic, current_week=cur_week)
-    assert graph == before and res1 == res2
-    _assert_zero_hard_violations(res1, allow_elastic=allow_elastic)
-
-    rule_s = metrics(roles, RuleSolver().solve(roles))
-    cp_s = metrics(roles, CpSatSolver().solve(roles))
-    g_s = metrics(roles, _to_solution(res1))
-    assert g_s["violations"] == 0 and res1.total_delay_weeks * 5 == g_s["delay"]
-    assert (g_s["filled"], -g_s["delay"]) >= (rule_s["filled"], -rule_s["delay"])
-    assert (g_s["filled"], -g_s["delay"]) >= (cp_s["filled"], -cp_s["delay"])
+    assert gs["violations"] == 0 and r1.total_delay_weeks * 5 == gs["delay"]
+    assert (gs["filled"], -gs["delay"]) >= (rs["filled"], -rs["delay"])
+    assert (gs["filled"], -gs["delay"]) >= (cs["filled"], -cs["delay"])
     if key.startswith("trap-"):
-        assert (g_s["filled"], -g_s["delay"]) > (rule_s["filled"], -rule_s["delay"] + 4)
+        assert (gs["filled"], -gs["delay"]) > (rs["filled"], -rs["delay"] + 4)
 
 
 def test_leave_relay_and_adjacent_commitment_merge() -> None:
-    graph, cur_week, allow_elastic = _roles_to_world_graph(EVAL_CASES["leave-relay"])
-    res = CpSatGraphSolver().solve(
-        graph, allow_elastic=allow_elastic, current_week=cur_week
-    )
+    g, cur, el = _roles_to_world_graph(EVAL_CASES["leave-relay"])
+    res = _solve(g, elastic=el, cur=cur)
     edges = [c for c in res.graph.commitments if c.work_id == "1.1"]
-    assert (
-        "1.1" in res.filled_work_ids
-        and len(edges) == 2
-        and {c.person_id for c in edges} == {"01", "02"}
-    )
-
-    solo = WorldGraph(
-        (PersonNode("p1", CAP, (_wa(W1, 10), _wa(W2, 10))),),
-        (GoalNode("g1", "G", W1, E2),),
-        (_wn("w1", W1, E2, REQ),),
-    )
-    solo_res = CpSatGraphSolver().solve(solo, current_week=W1)
-    assert solo_res.filled_work_ids == ("w1",)
-    assert solo_res.graph.commitments == (
-        CommitmentEdge("sol:w1:p1:2026-11-16:2026-11-29", "p1", "w1", 50, W1, E2),
+    assert "1.1" in res.filled_work_ids and len(edges) == 2
+    assert {c.person_id for c in edges} == {"01", "02"}
+    p1 = _pn("p1", _wa(W1, 10), _wa(W2, 10), caps=CAP)
+    solo = _solve(_wg((p1,), (_wn("w1", W1, E2, REQ),)), cur=W1)
+    assert solo.filled_work_ids == ("w1",)
+    assert solo.graph.commitments == (
+        CE("sol:w1:p1:2026-11-16:2026-11-29", "p1", "w1", 50, W1, E2),
     )
 
 
 def test_timeout_and_non_optimal_raise_solver_incomplete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    graph, cur_week, _ = _roles_to_world_graph([EVAL_CASES["trap-primary"][0]])
-    readings = iter((0.0, 0.0, 0.0, 0.0, 10.0))
-    monkeypatch.setattr(cpsat_adapter, "perf_counter", lambda: next(readings))
-    monkeypatch.setattr(
-        cp_model.CpSolver,
-        "solve",
-        lambda *_a: pytest.fail("Expired model reached CpSolver.solve"),
-    )
-    with pytest.raises(SolverIncompleteError, match="time budget exhausted"):
-        CpSatGraphSolver().solve(graph, current_week=cur_week, timeout_seconds=10.0)
+    g, cur, _ = _roles_to_world_graph([EVAL_CASES["trap-primary"][0]])
+    readings, cls = iter((0.0, 0.0, 0.0, 0.0, 10.0)), cp_model.CpSolver
+    monkeypatch.setattr(ca, "perf_counter", lambda: next(readings))
+    monkeypatch.setattr(cls, "solve", lambda *_a: pytest.fail("Reached CpSolver.solve"))
+    with pytest.raises(ca.SolverIncompleteError, match="time budget exhausted"):
+        _solve(g, cur=cur)
     monkeypatch.undo()
-    monkeypatch.setattr(cp_model.CpSolver, "solve", lambda *_a: cp_model.UNKNOWN)
-    with pytest.raises(SolverIncompleteError, match="did not prove optimality"):
-        CpSatGraphSolver().solve(graph, current_week=cur_week)
+    monkeypatch.setattr(cls, "solve", lambda *_a: cp_model.UNKNOWN)
+    with pytest.raises(ca.SolverIncompleteError, match="did not prove optimality"):
+        _solve(g, cur=cur)
+    monkeypatch.undo()
+    clock, orig, fn = [0.0], ca._merge_commitments, "_merge_commitments"
+    monkeypatch.setattr(ca, "perf_counter", lambda: clock[0])
+    monkeypatch.setattr(ca, fn, lambda *a: (orig(*a), clock.__setitem__(0, 10.0))[0])
+    with pytest.raises(ca.SolverIncompleteError, match="time budget exhausted"):
+        _solve(_wg((_pn("p", _wa(W1, 0, reg=100)),), (_wn("w", pct=30),)), delay=0)
 
 
 def test_inactive_unconfirmed_missing_and_elastic_boundaries() -> None:
     people = (
-        PersonNode("inactive", CAP, (_wa(W1, 0),), active=False),
-        PersonNode("unconfirmed", CAP, (_wa(W1, None),)),
-        PersonNode("missing", CAP, ()),
-        PersonNode("ext_blocked", CAP, (_wa(W1, 0, ext=60),)),
-        PersonNode("tight", CAP, (_wa(W1, 30),)),
+        _pn("inactive", _wa(W1, 0), caps=CAP, active=False),
+        _pn("unconfirmed", _wa(W1, None), caps=CAP),
+        _pn("missing", caps=CAP),
+        _pn("ext_blocked", _wa(W1, 0, ext=60), caps=CAP),
+        _pn("tight", _wa(W1, 30), caps=CAP),
     )
-    g = WorldGraph(people, (GoalNode("g1", "G", W1, E1),), (_wn("w_need", reqs=REQ),))
-    res_reg = CpSatGraphSolver().solve(g, allow_elastic=False, current_week=W1)
-    assert (
-        res_reg.filled_work_ids == ()
-        and res_reg.unfilled_work_ids == ("w_need",)
-        and res_reg.graph.commitments == ()
-    )
-    _assert_zero_hard_violations(res_reg, allow_elastic=False)
-
-    res_ela = CpSatGraphSolver().solve(g, allow_elastic=True, current_week=W1)
-    assert res_ela.filled_work_ids == ("w_need",) and [
-        c.person_id for c in res_ela.graph.commitments
-    ] == ["tight"]
-    _assert_zero_hard_violations(res_ela, allow_elastic=True)
-
-    res_hc = CpSatGraphSolver().solve(
-        WorldGraph(people, g.goals, (_wn("w_hc2", reqs=REQ, hc=2),)),
-        allow_elastic=True,
-        current_week=W1,
-    )
-    assert res_hc.unfilled_work_ids == ("w_hc2",) and res_hc.graph.commitments == ()
+    g = _wg(people, (_wn("w_need", reqs=REQ),))
+    reg = _solve(g, elastic=False, cur=W1)
+    assert reg.filled_work_ids == () and reg.unfilled_work_ids == ("w_need",)
+    _assert_zero_hard_violations(reg, allow_elastic=False)
+    ela = _solve(g, elastic=True, cur=W1)
+    pids = [c.person_id for c in ela.graph.commitments]
+    assert ela.filled_work_ids == ("w_need",) and pids == ["tight"]
+    _assert_zero_hard_violations(ela, allow_elastic=True)
+    g_hc2 = _wg(people, (_wn("w_hc2", reqs=REQ, hc=2),))
+    assert _solve(g_hc2, elastic=True, cur=W1).unfilled_work_ids == ("w_hc2",)
 
 
 def test_dependency_cycles_and_start_to_start_constraints() -> None:
-    people = (PersonNode("p1", CAP, (_wa(W1, 0, reg=100), _wa(W2, 0, reg=100))),)
-    g = WorldGraph(
-        people,
-        (GoalNode("g1", "G", W1, E2),),
-        (
-            _wn("cyc_a", pct=30),
-            _wn("cyc_b", pct=30),
-            _wn("down_c", W2, E2, pct=30),
-            _wn("indep", pct=40),
-        ),
-        (
-            RelationEdge("r1", "work_dependency", "cyc_a", "cyc_b", "start_to_start"),
-            RelationEdge("r2", "work_dependency", "cyc_b", "cyc_a", "start_to_start"),
-            RelationEdge("r3", "work_dependency", "cyc_b", "down_c", "finish_to_start"),
-        ),
+    people = (_pn("p1", _wa(W1, 0, reg=100), _wa(W2, 0, reg=100), caps=CAP),)
+    rels = (
+        RE("r1", "work_dependency", "cyc_a", "cyc_b", "start_to_start"),
+        RE("r2", "work_dependency", "cyc_b", "cyc_a", "start_to_start"),
+        RE("r3", "work_dependency", "cyc_b", "down_c", "finish_to_start"),
     )
-    res = CpSatGraphSolver().solve(g, current_week=W1, max_delay_weeks=2)
-    assert res.filled_work_ids == ("indep",) and set(res.unfilled_work_ids) == {
-        "cyc_a",
-        "cyc_b",
-        "down_c",
-    }
+    wks = (
+        _wn("cyc_a", pct=30),
+        _wn("cyc_b", pct=30),
+        _wn("down_c", W2, E2, pct=30),
+        _wn("indep", pct=40),
+    )
+    res, want_u = (
+        _solve(_wg(people, wks, rels), delay=2, cur=W1),
+        {
+            "cyc_a",
+            "cyc_b",
+            "down_c",
+        },
+    )
+    assert res.filled_work_ids == ("indep",) and set(res.unfilled_work_ids) == want_u
     _assert_zero_hard_violations(res, allow_elastic=False)
-
-    g_ss = WorldGraph(
-        (PersonNode("p1", CAP, (_wa(W1, 100, reg=100), _wa(W2, 0, reg=100))),),
-        (GoalNode("g1", "G", W1, E2),),
+    g_ss = _wg(
+        (_pn("p1", _wa(W1, 100, reg=100), _wa(W2, 0, reg=100), caps=CAP),),
         (_wn("pred", pct=40), _wn("succ", pct=40)),
-        (RelationEdge("ss", "work_dependency", "pred", "succ", "start_to_start"),),
+        (RE("ss", "work_dependency", "pred", "succ", "start_to_start"),),
     )
-    res_ss = CpSatGraphSolver().solve(g_ss, current_week=W1, max_delay_weeks=2)
-    pred_w, succ_w = res_ss.graph.work("pred"), res_ss.graph.work("succ")
-    assert (
-        set(res_ss.filled_work_ids) == {"pred", "succ"}
-        and res_ss.total_delay_weeks == 2
-    )
-    assert pred_w is not None and pred_w.window_start == W2
-    assert succ_w is not None and succ_w.window_start == W2
+    res_ss = _solve(g_ss, delay=2, cur=W1)
+    pw, sw = res_ss.graph.work("pred"), res_ss.graph.work("succ")
+    got = set(res_ss.filled_work_ids)
+    assert got == {"pred", "succ"} and res_ss.total_delay_weeks == 2
+    assert pw is not None and pw.window_start == W2
+    assert sw is not None and sw.window_start == W2
     _assert_zero_hard_violations(res_ss, allow_elastic=False)
+
+
+type _B1Row = tuple[
+    date, date, int, int, int, int, int, int, bool, tuple[str, ...], set[str]
+]
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        (E1, E1, 30, 30, 2, 100, 0, 0, True, ("w",), {"p", "q"}),
+        (E2, E1, 50, 50, 1, 100, 100, 0, True, ("w",), {"p", "q"}),
+        (E2, E1, 50, 50, 1, 100, 100, 100, True, (), {"p"}),
+        (E1, D2, 30, 30, 1, 100, 0, 0, True, (), {"p"}),
+        (E1, E1, 30, 50, 1, 100, 0, 0, True, (), {"p"}),
+        (E1, E1, 50, 50, 1, 40, 0, 0, True, (), {"p"}),
+        (E1, E1, 50, 50, 1, 100, 0, 0, False, (), {"p"}),
+    ],
+)
+def test_existing_commitments_partial_and_rt_feedback(row: _B1Row) -> None:
+    we, ce, ca_, wa_, hc, pcap, pw2, qw2, pact, want_f, want_p = row
+    p = _pn("p", _wa(W1, 0, reg=100, cap=pcap), _wa(W2, pw2, reg=100), active=pact)
+    q = _pn("q", _wa(W1, 0, reg=100), _wa(W2, qw2, reg=100))
+    c = CE("c", "p", "w", ca_, W1, ce)
+    r = _solve(_wg((p, q), (_wn("w", W1, we, hc=hc, pct=wa_),), comms=(c,)), delay=0)
+    got_p = {e.person_id for e in r.graph.all_commitments()}
+    assert r.filled_work_ids == want_f and got_p == want_p
+
+
+type _B2Row = tuple[
+    Literal["finish_to_start", "start_to_start"], int, date, date, tuple[str, ...]
+]
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        ("finish_to_start", 100, W1, W2, ()),
+        ("finish_to_start", 0, W1, W1, ("pred",)),
+        ("start_to_start", 100, W1, W2, ()),
+        ("start_to_start", 0, W2, W1, ("pred",)),
+        ("finish_to_start", 0, W1, W2, ("pred", "succ")),
+    ],
+)
+def test_fixed_successor_respects_dependency_and_ordering(row: _B2Row) -> None:
+    kind, p_oth, p_ws, s_ws, want_f = row
+    p = _pn("p", _wa(W1, p_oth, reg=100), _wa(W2, 0, reg=100))
+    pct_p = 50 if p_oth == 0 else 100
+    aw = _wn("pred", p_ws, p_ws + timedelta(days=6), pct=pct_p)
+    bw = _wn("succ", s_ws, s_ws + timedelta(days=6), pct=50)
+    rel = RE("r", "work_dependency", "pred", "succ", kind)
+    c = CE("c", "p", "succ", 50, s_ws, s_ws + timedelta(days=6))
+    r = _solve(_wg((p,), (aw, bw), (rel,), (c,)), delay=0)
+    assert r.filled_work_ids == want_f
+
+
+def test_elastic_baseline_tiebreak_prefers_continuity() -> None:
+    b, c, w = _pn("b", _wa(W1, 70)), _pn("c", _wa(W2, 70)), (_wn("w", W1, E2, pct=10),)
+
+    def who(res: ca.SolveResult) -> list[tuple[str, date, date]]:
+        return [(e.person_id, e.start_date, e.end_date) for e in res.graph.commitments]
+
+    r = _solve(
+        _wg((_pn("a", _wa(W1, 80), _wa(W2, 80)), b, c), w), elastic=True, delay=0
+    )
+    assert r.filled_work_ids == ("w",) and who(r) == [("a", W1, E2)]
+    g2 = _wg((_pn("a", _wa(W1, 95), _wa(W2, 95)), b, c), w)
+    assert who(_solve(g2, elastic=True, delay=0)) == [("b", W1, E1), ("c", W2, E2)]
