@@ -525,4 +525,9 @@ EN: dict[str, str] = {
     "仅被协作员工本人可执行同意或拒绝": "Only the collaborating employee can accept or decline",
     "仅管辖经理或授权代理可执行此审批": "Only a managing manager or authorized delegate can perform this approval",
     "未知审批角色": "Unknown approval role",
+    # Collaboration Feedback
+    "未找到这条协作承诺": "Collaboration commitment not found",
+    "系统账号不可提交工作反馈": "System accounts cannot submit work feedback",
+    "不能给自己提交工作反馈": "Cannot submit work feedback for yourself",
+    "协作承诺完成后才能写反馈": "Feedback can only be written after the collaboration commitment is completed",
 }
