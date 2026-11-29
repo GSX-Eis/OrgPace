@@ -275,7 +275,7 @@ def test_c4_rejection_releases_hold_and_redacts_private_reason(tx_db: Session) -
         assert (rv := red(viewer, **kw)).decision == "not_reached" and rv.reason is None
     pr2 = _pp(po, tx_db, g.id, _p(ee, w.id, 30))
     assert _dp(pe, tx_db, pr2.id, AD.REJECTED, "x").fail_reason == "not_reached"
-    pr3 = _dp(po, tx_db, _pp(po, tx_db, g.id, _p(ee, w.id, 30)).id, AD.REJECTED, "m")
+    pr3 = _dp(po, tx_db, _pp(pp, tx_db, g.id, _p(ee, w.id, 30)).id, AD.REJECTED, "m")
     assert pr3.status == PS.FAILED and pr3.fail_reason == "rejected"
 
 
