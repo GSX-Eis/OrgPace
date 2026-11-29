@@ -217,7 +217,7 @@ class _State:
                 self.people[pid] = replace(p, active_commitments=ac)
 
     def update_week(
-        self, pid: str, target: date, ded: int | None = None, oth: int | None = None
+        self, pid: str, target: date, cut: int | None = None, load: int | None = None
     ) -> None:
         if (p := self.people.get(pid)) is None:
             raise PatchError(f"Unknown person_id: {pid}")
@@ -225,11 +225,11 @@ class _State:
         for wa in p.weekly_availability:
             if wa.week_start == ws:
                 hit = True
-                if ded is not None:
-                    cap = max(0, min(100, wa.capacity_percent - ded))
+                if cut is not None:
+                    cap = max(0, min(100, wa.capacity_percent - cut))
                     wa = replace(wa, capacity_percent=cap)
-                if oth is not None:
-                    wa = replace(wa, other_percent=oth, source="confirmed")
+                if load is not None:
+                    wa = replace(wa, other_percent=load, source="confirmed")
             out.append(wa)
         _ok(hit, f"Missing week {ws} for {pid}")
         self.people[pid] = replace(p, weekly_availability=tuple(out))
@@ -264,9 +264,9 @@ def apply_patch(graph: WorldGraph, patch: GraphPatch) -> WorldGraph:
             k, pid, ws, wid = op.kind, op.person_id, op.week_start, op.work_id
             d, o, days = op.capacity_deduction_percent, op.other_percent, op.delay_days
             if k == "leave" and pid and ws and d is not None and d >= 0:
-                s.update_week(pid, ws, ded=d)
+                s.update_week(pid, ws, cut=d)
             elif k == "load_change" and pid and ws and o is not None and 0 <= o <= 200:
-                s.update_week(pid, ws, oth=o)
+                s.update_week(pid, ws, load=o)
             elif k == "work_delay" and wid and days is not None and days >= 0:
                 s.shift_work(wid, days, op.shift_commitments)
             elif k == "person_offboard" and pid and pid in s.people:
