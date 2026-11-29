@@ -42,6 +42,7 @@ class _Env:
         ml = f"{self.uid.hex[:8]}@t.local"
         db.add(om.Organization(id=self.oid, slug=f"gs-{self.oid.hex[:6]}", name=nm))
         db.add(User(id=self.uid, username=ml, email=ml, hashed_password="x"))
+        db.flush()
         self.did = self.mk(om.Department, {"name": f"D-{nm}"}).id
         self.mk(om.OrgMembership, {"user_id": self.uid})
 
@@ -137,7 +138,7 @@ def test_g1_g2_g3_g6_availability_caps_and_fingerprint(tx_db: Session) -> None:
     rk = {"subject_employee_id": eid, "origin": crm.RequestOrigin.MANUAL}
     rk |= {"status": crm.RequestStatus.DRAFT, "author": {"actor_type": "user"}}
     rq = E.mk(crm.ProfileChangeRequest, rk)
-    ik = {"request_id": rq.id, "position": 0, "op": crm.ChangeOp.UPDATE}
+    ik = {"request_id": rq.id, "position": 0, "op": crm.ChangeOp.ADD}
     ik |= {"capability_definition_id": cd.id, "after": {"level": "independent_complex"}}
     E.mk(crm.ChangeItem, ik)
     (gid, wid) = E.gw("G")
