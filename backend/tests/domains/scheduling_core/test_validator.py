@@ -255,11 +255,11 @@ def test_v10_v11_scenario_b_and_cross_work_mentor_boundaries() -> None:
     assert _codes(validate(g_before)) == ["over_capacity"]
     w_ex, w_mn = (
         _w("w_exec", reqs=req),
-        WN("w_ment", "g1", "M", "R", W1, D5, (), "review_mentoring", "w_exec"),
+        WN("w_mentor", "g1", "M", "R", W1, D5, (), "review_mentoring", "w_exec"),
     )
     rels = (RE("rm", PC, "z", "li", "mentor_review", "w_exec"),)
     comms = (
-        CE("cz1", "z", "w_ment", 15, W1, D5, "mentor_review"),
+        CE("cz1", "z", "w_mentor", 15, W1, D5, "mentor_review"),
         _c("cl1", "li", "w_exec", 60),
     )
     r_after = validate(
