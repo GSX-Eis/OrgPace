@@ -17,7 +17,6 @@ from app.domains.capacity.models import CapacitySetting
 from app.domains.capacity.settings import require_enabled
 from app.domains.collab import graph_store
 from app.domains.collab import policy as cp
-from app.domains.evidence import models as em
 from app.domains.org import models as om
 
 REDACTED_PERSON_ID = "redacted"
@@ -38,7 +37,8 @@ class ScheduleOutput:
 @dataclass(frozen=True, slots=True)
 class CapabilityBottleneckOut:
     capability_key: str
-    demand_percent_weeks: int
+    nominal_demand_percent_weeks: int
+    demand_percent_weeks: int | None = None
     available_regular_percent_weeks: int | None = None
     shortage_percent_weeks: int | None = None
     is_bottleneck: bool | None = None
@@ -75,12 +75,10 @@ def _opt_uuid(raw: str) -> UUID | None:
 
 
 def _setup(
-    p: Principal, db: Session, org_id: UUID | None, with_src: bool
-) -> tuple[cp.VisibilityMode, dict[UUID, om.Employee], dict[UUID, set[str]]]:
-    if org_id is not None and org_id != p.org_id:
-        raise cp.CollabForbidden("跨租户访问被拒绝")
+    p: Principal, db: Session
+) -> tuple[cp.VisibilityMode, dict[UUID, om.Employee]]:
     require_enabled(p, db)
-    CS, E, EV = CapacitySetting, om.Employee, em.Evidence
+    CS, E = CapacitySetting, om.Employee
     row = db.exec(select(CS).where(CS.org_id == p.org_id)).one_or_none()
     vis = (
         cp.VisibilityMode(row.visibility_mode)
@@ -88,17 +86,7 @@ def _setup(
         else cp.VisibilityMode.DEPARTMENT_SCOPED
     )
     emps = {e.id: e for e in db.exec(select(E).where(E.org_id == p.org_id)).all()}
-    srcs: dict[UUID, set[str]] = defaultdict(set)
-    if with_src and emps:
-        q = select(EV.subject_employee_id, EV.source).where(
-            EV.org_id == p.org_id,
-            EV.status == em.EvidenceStatus.ACTIVE,
-            EV.source != em.ASSIGNMENT_FEEDBACK_SOURCE,
-        )
-        for eid, src in db.exec(q.distinct()).all():
-            if clean := src.strip():
-                srcs[eid].add(clean)
-    return vis, emps, srcs
+    return vis, emps
 
 
 def _can_view(
@@ -144,15 +132,25 @@ def _prepare(
 ) -> tuple[
     cp.VisibilityMode,
     dict[UUID, om.Employee],
-    dict[UUID, set[str]],
+    dict[tuple[UUID, str], set[str]],
     sc.WorldGraph,
     sc.ProjectionScope,
 ]:
+    # Enforce tenant guard before parameter validation (C6 contract).
+    if org_id is not None and org_id != p.org_id:
+        raise cp.CollabForbidden("跨租户访问被拒绝")
     if ws is not None and we is not None and we < ws:
         raise HTTPException(status_code=422, detail="结束日期不能早于开始日期")
-    vis, emps, srcs = _setup(p, db, org_id, with_src)
+    vis, emps = _setup(p, db)
+    cap_srcs: dict[tuple[UUID, str], set[str]] = {}
     gt = tuple(gids) if gids is not None else None
-    g = graph_store.load_world_graph(db, p.org_id, goal_ids=gt, now=now)
+    g = graph_store.load_world_graph(
+        db,
+        p.org_id,
+        goal_ids=gt,
+        now=now,
+        cap_sources_out=cap_srcs if with_src else None,
+    )
     # Filter person_ids upfront so callers cannot probe invisible employees via totals.
     gf = frozenset(str(x) for x in gids) if gids is not None else None
     pf = (
@@ -160,13 +158,15 @@ def _prepare(
         if pids is not None
         else None
     )
-    return vis, emps, srcs, g, sc.ProjectionScope(gf, pf, ws, we, el)
+    return vis, emps, cap_srcs, g, sc.ProjectionScope(gf, pf, ws, we, el)
 
 
-def _k_ok(hidden: Sequence[UUID], srcs: Mapping[UUID, set[str]]) -> bool:
+def _k_ok(
+    hidden: Sequence[UUID], ck: str, srcs: Mapping[tuple[UUID, str], set[str]]
+) -> bool:
     d = set(hidden)
-    sourced = {e for e in d if srcs.get(e)}
-    all_s = {s for e in d for s in srcs.get(e, ())}
+    sourced = {e for e in d if srcs.get((e, ck))}
+    all_s = {s for e in d for s in srcs.get((e, ck), ())}
     return len(d) >= 2 and len(sourced) >= 2 and len(all_s) >= 2
 
 
@@ -232,7 +232,7 @@ def get_workload_output(
     """Return VisibilityPolicy-redacted Workload projection and k-anonymous summaries."""
     gp = is_authorized_global_planner
     args = (goal_ids, person_ids, window_start, window_end, allow_elastic, gp, org_id)
-    vis, emps, srcs, g, scope = _prepare(
+    vis, emps, cap_srcs, g, scope = _prepare(
         principal, session, *args, with_src=True, now=now
     )
     proj = sc.project_workload(g, scope)
@@ -244,38 +244,33 @@ def get_workload_output(
         elif scope.person_ids is None or p.person_id in scope.person_ids:
             redacted = True
 
-    holders: dict[str, list[UUID]] = defaultdict(list)
-    for p in g.people:
-        ok_p = scope.person_ids is None or p.person_id in scope.person_ids
-        if p.active and ok_p and (pid := _opt_uuid(p.person_id)):
-            for c in p.capabilities:
-                if c.status != "unverified":
-                    holders[c.key].append(pid)
-
     scoped, bns = vis == cp.VisibilityMode.DEPARTMENT_SCOPED, []
-    for bn in proj.capability_bottlenecks:
-        hd = [e for e in holders.get(bn.capability_key, ()) if str(e) not in vis_pids]
-        wh = scoped and bool(hd) and not _k_ok(hd, srcs)
-        redacted = redacted or (scoped and bool(hd))
-        vals = (
-            (None, None, None)
+    for b in proj.capability_bottlenecks:
+        ck = b.capability_key
+        hd_dem = [s for s in b.demand_contributor_person_ids if s not in vis_pids]
+        hd_elig = [s for s in b.supply_eligible_person_ids if s not in vis_pids]
+        hd_sup = [
+            e
+            for s in b.supply_contributor_person_ids
+            if s not in vis_pids and (e := _opt_uuid(s)) is not None
+        ]
+        # Commitments come from a single collab table without independent evidence.
+        wh_dem = scoped and bool(hd_dem)
+        wh_sup = scoped and bool(hd_elig) and not _k_ok(hd_sup, ck, cap_srcs)
+        wh = wh_dem or wh_sup
+        redacted = redacted or (scoped and (bool(hd_dem) or bool(hd_elig)))
+        v: tuple[int | None, int | None, int | None, bool | None, bool] = (
+            (None, None, None, None, wh)
             if wh
             else (
-                bn.available_regular_percent_weeks,
-                bn.shortage_percent_weeks,
-                bn.is_bottleneck,
-            )
-        )
-        bns.append(
-            CapabilityBottleneckOut(
-                bn.capability_key,
-                bn.demand_percent_weeks,
-                vals[0],
-                vals[1],
-                vals[2],
+                b.demand_percent_weeks,
+                b.available_regular_percent_weeks,
+                b.shortage_percent_weeks,
+                b.is_bottleneck,
                 wh,
             )
         )
+        bns.append(CapabilityBottleneckOut(ck, b.nominal_demand_percent_weeks, *v))
 
     idle_by_cap: dict[str, list[tuple[UUID, int]]] = defaultdict(list)
     vis_idle = []
@@ -292,7 +287,7 @@ def get_workload_output(
     idle_sums = []
     for ck, items in sorted(idle_by_cap.items()):
         hd = [p for p, _ in items if str(p) not in vis_pids]
-        wh = scoped and bool(hd) and not _k_ok(hd, srcs)
+        wh = scoped and bool(hd) and not _k_ok(hd, ck, cap_srcs)
         idle_sums.append(
             IdleCapabilitySummaryOut(
                 ck, wh, None if wh else True, None if wh else sum(f for _, f in items)
@@ -302,15 +297,5 @@ def get_workload_output(
     tp = None if redacted else proj.total_platform_load_percent_weeks
     pws = tuple(r for r in proj.person_weeks if r.person_id in vis_pids)
     psums = tuple(s for s in proj.person_summaries if s.person_id in vis_pids)
-    return WorkloadOutput(
-        vis,
-        redacted,
-        tc,
-        tp,
-        names,
-        pws,
-        psums,
-        tuple(bns),
-        tuple(idle_sums),
-        tuple(vis_idle),
-    )
+    WO, bt, it, vt = WorkloadOutput, tuple(bns), tuple(idle_sums), tuple(vis_idle)
+    return WO(vis, redacted, tc, tp, names, pws, psums, bt, it, vt)

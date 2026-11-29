@@ -45,7 +45,7 @@ class _Env:
         self.url = f"/api/v1/orgs/{self.oid}/collab"
         self.auth: dict[str, dict[str, str]] = {}
         self.emps: dict[str, _EmpRef] = {}
-        self.gid, self.w1, self.w2 = u(), u(), u()
+        self.gid, self.w1, self.w2, self.w3, self.w4 = u(), u(), u(), u(), u()
         self.uids: list[UUID] = []
 
 
@@ -77,49 +77,51 @@ def _emp(
 
 
 def _cap(
-    db: Session, oid: UUID, sv: UUID, cds: list[UUID], eid: UUID, srcs: tuple[str, ...]
+    db: Session,
+    oid: UUID,
+    sv: UUID,
+    cds: dict[str, UUID],
+    eid: UUID,
+    specs: tuple[tuple[str, str, tuple[str, ...]], ...],
 ) -> None:
-    evs = []
-    for s in srcs:
-        ref = f"{eid.hex[:6]}-{s}"
-        ev = em.Evidence(
-            org_id=oid,
-            subject_employee_id=eid,
-            source=s,
-            source_ref=ref,
-            title=ref,
-            content={"k": "v"},
-            content_hash=ref,
-            kind=em.EvidenceKind.SELF_REPORT,
-            provenance={},
-            visibility=em.Visibility.RESTRICTED,
-            status=em.EvidenceStatus.ACTIVE,
-            occurred_at=NOW - timedelta(days=2),
-        )
-        db.add(ev)
-        db.flush()
-        evs.append({"id": str(ev.id)})
+    evs: dict[str, str] = {}
+    for _, _, srcs in specs:
+        for s in srcs:
+            if s not in evs:
+                r = f"{eid.hex[:6]}-{s}"
+                kw: dict[str, Any] = {
+                    "subject_employee_id": eid,
+                    "source": s,
+                    "source_ref": r,
+                    "title": r,
+                    "content": {"k": "v"},
+                    "content_hash": r,
+                    "kind": em.EvidenceKind.SELF_REPORT,
+                    "provenance": {},
+                    "visibility": em.Visibility.RESTRICTED,
+                    "status": em.EvidenceStatus.ACTIVE,
+                    "occurred_at": NOW - timedelta(days=2),
+                }
+                evs[s] = str(_mk(db, oid, em.Evidence, **kw).id)
     cls = [
         {
             "id": str(u()),
-            "capability_definition_id": str(c),
-            "level": "senior",
+            "capability_definition_id": str(cds[ck]),
+            "level": lvl,
             "assessment_status": "confirmed",
-            "evidence": evs,
+            "evidence": [{"id": evs[s]} for s in srcs],
         }
-        for c in cds
+        for ck, lvl, srcs in specs
     ]
-    pv = ProfileVersion(
-        org_id=oid,
-        subject_employee_id=eid,
-        revision=1,
-        schema_version_id=sv,
-        snapshot={"claims": cls},
-        published_at=NOW - timedelta(days=1),
-        published_by={"actor_type": "user"},
-    )
-    db.add(pv)
-    db.flush()
+    pvk: dict[str, Any] = {
+        "subject_employee_id": eid,
+        "revision": 1,
+        "schema_version_id": sv,
+        "snapshot": {"claims": cls},
+        "published_at": NOW - timedelta(days=1),
+        "published_by": {"actor_type": "user"},
+    }
+    _mk(db, oid, ProfileVersion, **pvk)
 
 
 @pytest.fixture(scope="module")
@@ -168,74 +170,68 @@ def collab_env() -> Generator[_Env]:
         ks = ("junior", "mid", "senior")
         rb = {"levels": [{"key": k, "label": k, "description": k} for k in ks]}
         cdk: dict[str, Any] = {"schema_version_id": sv.id, "level_rubric": rb}
-        c_keys = ("cap_dual", "cap_single", "cap_same_src", "cap_subdept")
+        c_keys = ("cap_dual", "cap_pass", "cap_single", "cap_same_src", "cap_lvl")
+        all_keys = (*c_keys, "cap_noise", "cap_subdept")
         cds = {
             k: _mk(db, oid, CD, key=k, name=k, position=i, **cdk).id
-            for i, k in enumerate(c_keys)
+            for i, k in enumerate(all_keys)
         }
-        for ek, ck, srcs in (
-            ("a_sub", ["cap_subdept"], ("jira",)),
-            ("b1", ["cap_dual", "cap_same_src"], ("jira",)),
-            ("b2", ["cap_dual"], ("github",)),
-            ("c", ["cap_single", "cap_same_src"], ("jira",)),
+        b1_s = ("cap_dual", "cap_pass", "cap_same_src", "cap_lvl")
+        b1_sp = (
+            *((k, "senior", ("jira",)) for k in b1_s),
+            ("cap_noise", "senior", ("github",)),
+        )
+        b2_sp = (
+            ("cap_dual", "senior", ("github",)),
+            ("cap_pass", "senior", ("github",)),
+            ("cap_lvl", "junior", ("github",)),
+        )
+        c_sp = (
+            ("cap_single", "senior", ("jira",)),
+            ("cap_same_src", "senior", ("jira",)),
+        )
+        for ek, sp in (
+            ("a_sub", (("cap_subdept", "senior", ("jira",)),)),
+            ("b1", b1_sp),
+            ("b2", b2_sp),
+            ("c", c_sp),
         ):
-            _cap(db, oid, sv.id, [cds[x] for x in ck], emps[ek].id, srcs)
+            _cap(db, oid, sv.id, cds, emps[ek].id, sp)
         cwk: dict[str, Any] = {"other_percent": 20, "confirmed_by_user_id": u0}
         for k in ("a", "a_sub", "b1", "b2", "c"):
             for ws in (W1, W2):
                 db.add(CW(org_id=oid, employee_id=emps[k].id, week_start=ws, **cwk))
 
         CG, CWk, CC = cm.CollabGoal, cm.CollabWork, cm.CollabCommitment
-        db.add(
-            CG(
-                id=env.gid,
-                org_id=env.oid,
-                title="跨部门重构目标",
-                target_start=W1,
-                target_end=W2_E,
-                status=cm.GoalStatus.ACTIVE,
-                owner_user_id=env.uids[1],
-            )
-        )
-        db.flush()
+        gk: dict[str, Any] = {
+            "id": env.gid,
+            "title": "跨部门重构目标",
+            "target_start": W1,
+            "target_end": W2_E,
+            "status": cm.GoalStatus.ACTIVE,
+            "owner_user_id": env.uids[1],
+        }
+        _mk(db, oid, CG, **gk)
         for wid, title, ckey, ws, we, pct in (
             (env.w1, "核心接口设计", "cap_single", W1, W1_E, 40),
             (env.w2, "集成验证交付", "cap_dual", W2, W2_E, 50),
+            (env.w3, "高可信基线", "cap_pass", W1, W1_E, 40),
+            (env.w4, "等级门槛验证", "cap_lvl", W1, W1_E, 40),
         ):
-            reqs: list[dict[str, Any]] = [
-                {"key": ckey, "minimum_level": "mid", "required": True}
-            ]
-            db.add(
-                CWk(
-                    id=wid,
-                    org_id=env.oid,
-                    goal_id=env.gid,
-                    title=title,
-                    required_capabilities=reqs,
-                    window_start=ws,
-                    window_end=we,
-                    allocation_percent=pct,
-                )
-            )
-        db.flush()
+            r_ls = [{"key": ckey, "minimum_level": "mid", "required": True}]
+            wk = {"goal_id": env.gid, "required_capabilities": r_ls, "title": title}
+            wt = {"window_start": ws, "window_end": we, "allocation_percent": pct}
+            _mk(db, oid, CWk, id=wid, **wk, **wt)
         for k, wid, pct, s, e in (
             ("a", env.w1, 30, W1, W1_E),
             ("a_sub", env.w1, 20, W1, W1_E),
             ("b1", env.w1, 40, W1, W1_E),
             ("b1", env.w2, 40, W2, W2_E),
             ("b2", env.w2, 40, W2, W2_E),
+            ("a", env.w3, 20, W1, W1_E),
         ):
-            db.add(
-                CC(
-                    org_id=env.oid,
-                    goal_id=env.gid,
-                    work_id=wid,
-                    employee_id=env.emps[k].id,
-                    allocation_percent=pct,
-                    start_date=s,
-                    end_date=e,
-                )
-            )
+            ckw = {"goal_id": env.gid, "work_id": wid, "employee_id": emps[k].id}
+            _mk(db, oid, CC, allocation_percent=pct, start_date=s, end_date=e, **ckw)
         db.commit()
     try:
         yield env
@@ -277,39 +273,37 @@ def test_c1_department_scoped_outputs_redact_cross_dept(
     assert rs.status_code == 200 and rs.json()["has_redacted_cross_department"]
     assert rs.json()["total_person_weeks"] is None
     _no_leaks(rs.text, collab_env, hidden)
-    w1p = rs.json()["goals"][0]["works"][0]["people"]
-    assert any(
-        x["person_id"] == str(collab_env.emps["a"].id) and x["segments"] for x in w1p
-    )
-    assert any(
-        x["person_id"] == outputs.REDACTED_PERSON_ID and x["segments"] == []
-        for x in w1p
-    )
+    aid, red = str(collab_env.emps["a"].id), outputs.REDACTED_PERSON_ID
+    by_w = {x["work_id"]: x["people"] for x in rs.json()["goals"][0]["works"]}
+    w1p, w2p = by_w[str(collab_env.w1)], by_w[str(collab_env.w2)]
+    assert any(x["person_id"] == aid and x["segments"] for x in w1p)
+    assert any(x["person_id"] == red and x["segments"] == [] for x in w1p)
+    assert len(w2p) == 1 and w2p[0]["person_id"] == red and w2p[0]["segments"] == []
 
     rw = _get(client, collab_env, "employee", "/outputs/workload", **win)
     assert rw.status_code == 200
     _no_leaks(rw.text, collab_env, hidden)
     dw = rw.json()
-    assert {r["person_id"] for r in dw["person_summaries"]} == {
-        str(collab_env.emps["a"].id)
-    }
+    assert {r["person_id"] for r in dw["person_summaries"]} == {aid}
     bns = {b["capability_key"]: b for b in dw["capability_bottlenecks"]}
-    assert (
-        bns["cap_single"]["withheld"]
-        and bns["cap_single"]["available_regular_percent_weeks"] is None
+    null_f = (
+        "demand_percent_weeks",
+        "available_regular_percent_weeks",
+        "shortage_percent_weeks",
+        "is_bottleneck",
     )
-    assert not bns["cap_dual"]["withheld"]
+    for k, nom in (("cap_single", 40), ("cap_dual", 50), ("cap_lvl", 40)):
+        assert bns[k]["withheld"] and bns[k]["nominal_demand_percent_weeks"] == nom
+        assert all(bns[k][f] is None for f in null_f)
+    bp = bns["cap_pass"]
+    assert not bp["withheld"] and bp["demand_percent_weeks"] == 40
+    assert bp["available_regular_percent_weeks"] is not None
     idles = {i["capability_key"]: i for i in dw["idle_capabilities"]}
     assert idles["cap_single"]["withheld"] and idles["cap_same_src"]["withheld"]
     assert not idles["cap_dual"]["withheld"]
 
-    probe = _get(
-        client,
-        collab_env,
-        "employee",
-        "/outputs/workload",
-        person_ids=[str(collab_env.emps["b1"].id)],
-    )
+    p1 = {"person_ids": [str(collab_env.emps["b1"].id)]}
+    probe = _get(client, collab_env, "employee", "/outputs/workload", **p1)
     assert probe.status_code == 200 and probe.json()["person_weeks"] == []
     _no_leaks(probe.text, collab_env, hidden)
 
@@ -324,6 +318,12 @@ def test_c4_manager_sees_descendant_dept_only(
     _no_leaks(rs.text, collab_env, ("b1", "b2", "c"))
     _no_leaks(rw.text, collab_env, ("b1", "b2", "c"))
     want = {str(collab_env.emps["a"].id), str(collab_env.emps["a_sub"].id)}
+    ds = rs.json()
+    assert want <= set(ds["person_names"])
+    by_w = {x["work_id"]: x["people"] for x in ds["goals"][0]["works"]}
+    w1p = by_w[str(collab_env.w1)]
+    w1_vis = {x["person_id"]: x["segments"] for x in w1p if x["person_id"] in want}
+    assert set(w1_vis) == want and all(w1_vis.values())
     assert want <= set(rw.json()["person_names"])
     assert want <= {r["person_id"] for r in rw.json()["person_summaries"]}
 
@@ -338,10 +338,8 @@ def test_c5_open_mode_shows_same_org_members(
         rw = _get(client, collab_env, role, "/outputs/workload", allow_elastic=True)
         assert rs.status_code == 200 and not rs.json()["has_redacted_cross_department"]
         assert rw.status_code == 200 and not rw.json()["has_redacted_cross_department"]
-        assert (
-            collab_env.emps["b1"].display_name in rs.text
-            and collab_env.emps["b2"].display_name in rw.text
-        )
+        emps = collab_env.emps
+        assert emps["b1"].display_name in rs.text and emps["b2"].display_name in rw.text
         assert rw.json()["person_weeks"][0]["elastic_cap_percent"] == 100
     finally:
         _set_mode(db, collab_env.oid, enabled=True, vis="department_scoped")
@@ -351,25 +349,12 @@ def test_c5_open_mode_shows_same_org_members(
 def test_c6_c7_cross_tenant_disabled_and_window_guards(
     collab_env: _Env, client: TestClient, db: Session, suffix: str
 ) -> None:
+    hdr = collab_env.auth["foreign"]
     for bad_org in (collab_env.oid, u()):
-        assert (
-            client.get(
-                f"/api/v1/orgs/{bad_org}/collab{suffix}",
-                headers=collab_env.auth["foreign"],
-            ).status_code
-            == 404
-        )
-    assert (
-        _get(
-            client,
-            collab_env,
-            "admin",
-            suffix,
-            window_start=W2.isoformat(),
-            window_end=W1.isoformat(),
-        ).status_code
-        == 422
-    )
+        r = client.get(f"/api/v1/orgs/{bad_org}/collab{suffix}", headers=hdr)
+        assert r.status_code == 404
+    bad_w = {"window_start": W2.isoformat(), "window_end": W1.isoformat()}
+    assert _get(client, collab_env, "admin", suffix, **bad_w).status_code == 422
     _set_mode(db, collab_env.oid, enabled=False)
     try:
         assert _get(client, collab_env, "admin", suffix).status_code == 404
@@ -378,14 +363,8 @@ def test_c6_c7_cross_tenant_disabled_and_window_guards(
 
 
 def test_c6_domain_layer_cross_tenant_forbidden(collab_env: _Env, db: Session) -> None:
-    fp = Principal(
-        ActorKind.USER,
-        collab_env.foid,
-        collab_env.uids[-1],
-        collab_env.emps["f"].id,
-        True,
-        frozenset(),
-    )
+    uf, ef = collab_env.uids[-1], collab_env.emps["f"].id
+    fp = Principal(ActorKind.USER, collab_env.foid, uf, ef, True, frozenset())
     for fn in (outputs.get_schedule_output, outputs.get_workload_output):
         with pytest.raises(CollabForbidden):
-            fn(fp, db, org_id=collab_env.oid)
+            fn(fp, db, org_id=collab_env.oid, window_start=W2, window_end=W1)

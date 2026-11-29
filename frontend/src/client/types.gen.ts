@@ -1085,9 +1085,13 @@ export type CapabilityBottleneckOut = {
    */
   capability_key: string
   /**
+   * Nominal Demand Percent Weeks
+   */
+  nominal_demand_percent_weeks: number
+  /**
    * Demand Percent Weeks
    */
-  demand_percent_weeks: number
+  demand_percent_weeks?: number | null
   /**
    * Available Regular Percent Weeks
    */

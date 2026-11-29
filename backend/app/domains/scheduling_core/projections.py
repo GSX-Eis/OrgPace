@@ -103,6 +103,10 @@ class CapabilityBottleneck:
     available_regular_percent_weeks: int
     shortage_percent_weeks: int
     is_bottleneck: bool
+    nominal_demand_percent_weeks: int = 0
+    demand_contributor_person_ids: tuple[str, ...] = ()
+    supply_eligible_person_ids: tuple[str, ...] = ()
+    supply_contributor_person_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -415,6 +419,8 @@ def _work(ctx: _Ctx) -> WorkloadProjection:
     dem_rw: dict[str, dict[date, dict[int, int]]] = defaultdict(
         lambda: defaultdict(lambda: defaultdict(int))
     )
+    nom_d: dict[str, int] = defaultdict(int)
+    dem_p: dict[str, set[str]] = defaultdict(set)
     cbw: dict[str, list[CommitmentEdge]] = defaultdict(list)
     for c in ctx.comms:
         cbw[c.work_id].append(c)
@@ -435,16 +441,21 @@ def _work(ctx: _Ctx) -> WorkloadProjection:
             else DEFAULT_WORK_ALLOCATION_PERCENT
         )
         nominal_demand = max(0, w.headcount) * max(0, effective_alloc)
+        for ck in req_max:
+            nom_d[ck] += len(ww) * nominal_demand
         for ws in ww:
-            actual_week_committed = sum(
-                max(0, c.allocation_percent)
+            wcs = [
+                c
                 for c in wc
-                if ws in _clip(c.start_date, c.end_date, ctx.sc)
-            )
+                if c.allocation_percent > 0
+                and ws in _clip(c.start_date, c.end_date, ctx.sc)
+            ]
+            actual_week_committed = sum(c.allocation_percent for c in wcs)
             wd = max(nominal_demand, actual_week_committed)
             if wd > 0:
                 for ck, rk in req_max.items():
                     dem_rw[ck][ws][rk] += wd
+                    dem_p[ck].update(c.person_id for c in wcs)
 
     bns = []
     for ck in sorted(dem_rw):
@@ -462,8 +473,12 @@ def _work(ctx: _Ctx) -> WorkloadProjection:
             and any(c.key == ck and c.status != "unverified" for c in p.capabilities)
         )
         tot_dem = matched = shortage = extra_av = 0
+        sup_elig: set[str] = set()
+        sup_used: set[str] = set()
         for ws, rank_map in dem_rw[ck].items():
             rem = {pid: ctx.hroom.get((pid, ws), 0) for _, pid in vp}
+            min_rk, max_rk = min(rank_map), max(rank_map)
+            sup_elig.update(pid for p_rk, pid in vp if p_rk >= min_rk)
             for rk in sorted(rank_map, reverse=True):
                 need = rank_map[rk]
                 tot_dem += need
@@ -473,12 +488,23 @@ def _work(ctx: _Ctx) -> WorkloadProjection:
                         need -= take
                         rem[pid] -= take
                         matched += take
+                        sup_used.add(pid)
                 shortage += need
-            max_rk = max(rank_map)
-            extra_av += sum(rem[pid] for p_rk, pid in vp if p_rk >= max_rk)
+            for p_rk, pid in vp:
+                if p_rk >= max_rk and rem[pid] > 0:
+                    extra_av += rem[pid]
+                    sup_used.add(pid)
         bns.append(
             CapabilityBottleneck(
-                ck, tot_dem, matched + extra_av, shortage, shortage > 0
+                ck,
+                tot_dem,
+                matched + extra_av,
+                shortage,
+                shortage > 0,
+                nom_d[ck],
+                tuple(sorted(dem_p[ck])),
+                tuple(sorted(sup_elig)),
+                tuple(sorted(sup_used)),
             )
         )
     return WorkloadProjection(
