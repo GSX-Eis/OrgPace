@@ -331,12 +331,9 @@ def _seed(
 
 def test_p7_p8_manager_routed_with_real_org_hierarchy(db: Session) -> None:
     oid, pid = u(), u()
-    db.add_all(
-        [
-            om.Organization(id=oid, slug=f"collab-{u().hex[:6]}", name="Collab"),
-            om.Department(id=pid, org_id=oid, name="中心"),
-        ]
-    )
+    db.add(om.Organization(id=oid, slug=f"collab-{u().hex[:6]}", name="Collab"))
+    db.flush()
+    db.add(om.Department(id=pid, org_id=oid, name="中心"))
     db.flush()
     da, db_, dc = [
         om.Department(org_id=oid, name=n, parent_department_id=pid)
