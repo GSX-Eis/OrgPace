@@ -70,7 +70,7 @@ test("employees generate a code, see bindings and unbind from personal settings"
   await expect(bindings.getByRole("status")).toHaveText("保存失败，请重试")
   await expect(notification).toBeChecked()
   await expect(page.getByRole("region", { name: "我的令牌" })).toHaveCount(0)
-  await expectChineseCopy(page, ["Telegram"], ["demo-jira-02"])
+  await expectChineseCopy(page, ["Telegram", "Slack"], ["demo-jira-02"])
   await page.screenshot({
     path: "test-results/im-bindings.png",
     fullPage: true,
@@ -103,6 +103,26 @@ test("employees generate a code, see bindings and unbind from personal settings"
   await expect(
     page.getByText("已失效，请确认入口已开启后重新绑定"),
   ).toBeVisible({ timeout: 15000 })
+
+  rows = [{ ...rows[0], platform: "slack", external_user_id: "U_SYNTHETIC" }]
+  await expect(page.getByText("Slack · U_SYNTHETIC")).toBeVisible({
+    timeout: 15000,
+  })
+  await page.route("**/me/im-bindings/slack", async (route) => {
+    if (route.request().method() === "PATCH") {
+      rows[0].notify = route.request().postDataJSON().notify
+      return route.fulfill({ status: 204 })
+    }
+    const response = await route.fetch()
+    expect(response.status()).toBe(204)
+    rows = []
+    return route.fulfill({ response })
+  })
+  const slackNotify = page.getByRole("checkbox", { name: "Slack 推送通知" })
+  await slackNotify.click()
+  await expect(slackNotify).not.toBeChecked()
+  await page.getByRole("button", { name: "解绑 Slack" }).click()
+  await expect(page.getByText("暂未绑定聊天账号")).toBeVisible()
 })
 
 test("accounts without an employee identity cannot generate a binding code", async ({

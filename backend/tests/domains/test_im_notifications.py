@@ -460,3 +460,51 @@ def test_notification_rejects_cross_tenant_reference(db: Session, bound: tuple) 
     with pytest.raises(IntegrityError):
         db.commit()
     db.rollback()
+
+
+def test_slack_notifications_deliver_and_skip_admin_todos(
+    demo: tuple, db: Session, slack_server: dict
+) -> None:
+    from app.core.secrets import encrypt_secret
+    from app.domains.im.adapters.slack import Slack
+    from app.domains.im.models import ImSetting
+
+    p = principal(db, demo[1]["E02"].org_id, demo[1]["E02"].id)
+    oid, eid, uid = p.org_id, p.employee_id, p.user_id
+    creds = {"app_token": "xapp-1-synthetic-app", "bot_token": "xoxb-synthetic-bot"}
+    enc = encrypt_secret(json.dumps(creds))
+    s = ImSetting(org_id=oid, platform="slack", enabled=True, bot_identity="T:B")
+    s.credentials, s.updated_by_user_id = enc, uid
+    db.add(s)
+    db.commit()
+    code = binding.create_code(db, p).code
+    assert binding.bind(db, oid, "slack", "U1", "D1", "T:B", code)
+    q_it = InboxItem(
+        org_id=oid, recipient_employee_id=eid, kind=InboxKind.QUESTION, message="Q"
+    )
+    t_it = InboxItem(
+        org_id=oid,
+        recipient_user_id=uid,
+        kind=InboxKind.ADMIN_TODOS,
+        admin_todo_date=utc_now().date(),
+        admin_todo_count=2,
+        message="A",
+    )
+    add_item(db, q_it)
+    add_item(db, t_it)
+    db.commit()
+    rows = db.exec(select(ImNotification).where(ImNotification.org_id == oid)).all()
+    assert len(rows) == 1 and rows[0].platform == "slack"
+
+    async def run() -> None:
+        ad = Slack(oid, creds)
+        try:
+            await notifications.send_pending(engine, {(oid, "slack"): (enc, ad)})
+        finally:
+            await ad.close()
+
+    asyncio.run(run())
+    db.refresh(rows[0])
+    posts = [b for m, b in slack_server["requests"] if m == "chat.postMessage"]
+    assert rows[0].status == "sent" and len(posts) == 1 and posts[0]["channel"] == "D1"
+    assert notifications.REMINDERS[InboxKind.QUESTION] in posts[0]["text"]
