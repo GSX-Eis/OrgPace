@@ -13,7 +13,7 @@ from typing import Any, Literal, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import case, func, literal
+from sqlalchemy import case, func, literal_column, true
 from sqlalchemy import select as sa_select
 from sqlmodel import Session, col, select
 
@@ -188,7 +188,7 @@ def _load_caps(
     safe_c = case((is_arr, lpv.c.claims), else_=func.jsonb_build_array())
     cl = func.jsonb_array_elements(safe_c).table_valued("value").alias("cl")
     cv = cl.c.value
-    oj, pq = cv.op("->>"), func.jsonb_path_query_array
+    oj, pq, lc = cv.op("->>"), func.jsonb_path_query_array, literal_column
     q_cl = (
         sa_select(
             lpv.c.eid,
@@ -196,11 +196,11 @@ def _load_caps(
             oj("capability_definition_id"),
             oj("level"),
             oj("assessment_status"),
-            pq(cv, literal("$.evidence[*].id")),
-            pq(cv, literal("$.evidence[*].evidence_id")),
+            pq(cv, lc("'$.evidence[*].id'::jsonpath")),
+            pq(cv, lc("'$.evidence[*].evidence_id'::jsonpath")),
         )
         .select_from(lpv)
-        .join(cl, literal(True))
+        .join(cl, true())
         .where(func.jsonb_typeof(cv) == "object")
     )
     claims: list[tuple[UUID, UUID | None, str, str, _CapSt, set[UUID]]] = []
