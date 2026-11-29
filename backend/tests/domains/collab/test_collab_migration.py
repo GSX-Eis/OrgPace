@@ -258,13 +258,16 @@ def test_m4_m5_m6_fk_checks_uniqueness_and_de_dept(migration_engine: sa.Engine) 
         insp = sa.inspect(migration_engine)
         for t in TABLES:
             tm = SQLModel.metadata.tables[t]
-            cols = {c["name"] for c in insp.get_columns(t)} | set(tm.c)
-            assert "target_department_id" not in cols
+            assert _no_target_dept(tm, {c["name"] for c in insp.get_columns(t)})
             assert all(
                 fk.parent.nullable
                 for fk in tm.foreign_keys
                 if fk.column.table.name == "department" and fk.column.name == "id"
             )
+
+
+def _no_target_dept(tm: sa.FromClause, db_cols: set[str]) -> bool:
+    return "target_department_id" not in (db_cols | set(tm.c.keys()))
 
 
 def _fk_v(md: sa.MetaData) -> list[str]:
@@ -296,6 +299,12 @@ def test_m7_collab_architecture_single_head_and_l0_isolation() -> None:
             assert not n.module.startswith("app.domains.capacity")
     assert _fk_v(SQLModel.metadata) == []
     p, tbl, col = sa.MetaData(), sa.Table, sa.Column
-    tbl("collab_goal", p, col("id", sa.Integer, primary_key=True))
+    g_p = tbl(
+        "collab_goal",
+        p,
+        col("id", sa.Integer, primary_key=True),
+        col("target_department_id", sa.Integer),
+    )
+    assert not _no_target_dept(g_p, {"id"})
     tbl("profile_probe", p, col("goal_id", sa.Integer, sa.ForeignKey("collab_goal.id")))
     assert _fk_v(p) == ["profile_probe"]
