@@ -21,11 +21,15 @@ from app.authz.deps import get_org_principal
 from app.core.secrets import decrypt_secret
 from app.domains.admin_assistant import core as admin_core
 from app.domains.admin_assistant import store as admin_store
-from app.domains.admin_assistant.models import AdminAssistantAttachment
+from app.domains.admin_assistant.models import (
+    AdminAssistantAttachment,
+    AdminAssistantSession,
+)
 from app.domains.admin_assistant.schemas import AdminTurnInput
 from app.domains.base import utc_now
 from app.domains.bot import core, store
-from app.domains.bot.models import BotAttachment, BotSetting
+from app.domains.bot.models import BotAttachment, BotSession, BotSetting
+from app.domains.chat_runtime import admission
 from app.domains.chat_runtime import attachments as a
 from app.domains.model import pi_client
 from app.domains.model import service as model_service
@@ -691,3 +695,124 @@ def test_images_follow_capability_and_only_pi_state_is_saved(
     assert "private synthetic" not in transcript + caplog.text
     turn([])
     assert len(calls) == 2 and len(lookups) == 1
+
+
+def test_cross_kind_session_isolation(
+    minimal_demo: tuple, db: Session, client: TestClient
+) -> None:
+    _, people, auth = minimal_demo
+    org_id = people["E02"].org_id
+    emp_user = db.exec(
+        select(User).where(User.email == "employee.platform@demo.example.com")
+    ).one()
+    membership = db.exec(
+        select(OrgMembership).where(
+            OrgMembership.org_id == org_id, OrgMembership.user_id == emp_user.id
+        )
+    ).one()
+    admin_user = db.exec(
+        select(User).where(User.email == "admin@demo.example.com")
+    ).one()
+    db.add(
+        RoleGrant(
+            org_id=org_id,
+            membership_id=membership.id,
+            role=Role.ORG_ADMIN,
+            granted_by_user_id=admin_user.id,
+        )
+    )
+    db.commit()
+
+    dual = get_org_principal(org_id, emp_user, db)
+    assert dual.employee_id is not None and dual.is_org_admin
+
+    bot_session = store.create_session(db, dual)
+    admin_session = admin_store.create_session(db, dual)
+    bot_att = a.upload(db, dual, "bot", bot_session.id, file("bot.txt", b"bot only"))
+    admin_att = a.upload(
+        db, dual, "admin", admin_session.id, file("admin.txt", b"admin only")
+    )
+
+    for wrong_kind, foreign_session_id, foreign_att_id, own_session_id in (
+        ("admin", bot_session.id, bot_att.id, admin_session.id),
+        ("bot", admin_session.id, admin_att.id, bot_session.id),
+    ):
+        for call in (
+            lambda wk=wrong_kind, fs=foreign_session_id, fa=foreign_att_id: (
+                a.get_session_attachment(db, dual, wk, fs, fa)
+            ),
+            lambda wk=wrong_kind, fs=foreign_session_id, fa=foreign_att_id: (
+                a.read_attachment(db, dual, wk, fs, fa)
+            ),
+            lambda wk=wrong_kind, fs=foreign_session_id: a.manifest(db, dual, wk, fs),
+            lambda wk=wrong_kind, fs=foreign_session_id, fa=foreign_att_id: a.download(
+                db, dual, wk, fs, fa
+            ),
+            lambda wk=wrong_kind, fs=foreign_session_id, fa=foreign_att_id: a.prepare(
+                db, dual, wk, fs, [fa], "probe"
+            ),
+        ):
+            with pytest.raises(store.BotSessionNotFound):
+                call()
+        with pytest.raises(a.AttachmentError):
+            a.get_session_attachment(
+                db, dual, wrong_kind, own_session_id, foreign_att_id
+            )
+
+    with pytest.raises(store.BotSessionNotFound):
+        with admission.begin_turn(
+            db,
+            dual,
+            AdminAssistantSession(
+                id=bot_session.id, org_id=org_id, user_id=dual.user_id
+            ),
+            {"text": "cross-kind", "page": "/admin"},
+        ):
+            raise AssertionError("begin_turn must reject bot session ID for admin")
+    with pytest.raises(store.BotSessionNotFound):
+        with admission.begin_turn(
+            db,
+            dual,
+            BotSession(
+                id=admin_session.id, org_id=org_id, employee_id=dual.employee_id
+            ),
+            {"text": "cross-kind"},
+        ):
+            raise AssertionError("begin_turn must reject admin session ID for bot")
+
+    db.refresh(bot_session)
+    db.refresh(admin_session)
+    assert bot_session.turn_count == 0 and bot_session.lease_until is None
+    assert admin_session.turn_count == 0 and admin_session.lease_until is None
+    assert store.messages_for(db, bot_session) == []
+    assert store.messages_for(db, admin_session) == []
+
+    query = {"org_id": str(org_id)}
+    headers = auth["employee"]
+    for url in (
+        f"/api/v1/admin-assistant/sessions/{bot_session.id}/attachments/{bot_att.id}",
+        f"/api/v1/bot/sessions/{admin_session.id}/attachments/{admin_att.id}",
+    ):
+        assert client.get(url, params=query, headers=headers).status_code == 404
+    for url, body in (
+        (
+            f"/api/v1/admin-assistant/sessions/{bot_session.id}/turns",
+            {"text": "probe", "page": "/admin", "attachment_ids": [str(bot_att.id)]},
+        ),
+        (
+            f"/api/v1/admin-assistant/sessions/{admin_session.id}/turns",
+            {"text": "probe", "page": "/admin", "attachment_ids": [str(bot_att.id)]},
+        ),
+        (
+            f"/api/v1/bot/sessions/{admin_session.id}/turns",
+            {"text": "probe", "attachment_ids": [str(admin_att.id)]},
+        ),
+        (
+            f"/api/v1/bot/sessions/{bot_session.id}/turns",
+            {"text": "probe", "attachment_ids": [str(admin_att.id)]},
+        ),
+    ):
+        assert (
+            client.post(url, params=query, headers=headers, json=body).status_code
+            == 404
+        )

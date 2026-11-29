@@ -18,6 +18,7 @@ from app.domains.drafting.department_defaults import fill_department_defaults
 from app.domains.drafting.incremental import run_incremental
 from app.domains.drafting.reminders import dispatch_due_reminders
 from app.domains.drafting.service import run_drafting
+from app.domains.im import notifications as _im_notifications  # noqa: F401
 from app.domains.im.admin_todos import dispatch_admin_todos
 from app.domains.im.binding import cleanup_events
 from app.domains.org.models import Organization
