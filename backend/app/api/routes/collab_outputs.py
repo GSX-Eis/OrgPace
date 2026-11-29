@@ -1,4 +1,4 @@
-"""Read-only Schedule and Workload output API routes."""
+"""Read-only Schedule, Workload, Dependency, and Feasibility output API routes."""
 
 from __future__ import annotations
 
@@ -66,3 +66,35 @@ def read_workload_output(
         window_end=q.window_end,
         allow_elastic=q.allow_elastic,
     )
+
+
+@router.get("/outputs/dependency")
+def read_dependency_output(
+    principal: OrgPrincipalDep,
+    session: SessionDep,
+    q: _ScopeDep,
+    patch_id: UUID | None = None,
+    delay_work_id: UUID | None = None,
+    delay_days: int | None = Query(default=None, ge=0),
+) -> outputs.DependencyOutput:
+    return outputs.get_dependency_output(
+        principal,
+        session,
+        goal_ids=q.goal_ids,
+        person_ids=q.person_ids,
+        window_start=q.window_start,
+        window_end=q.window_end,
+        allow_elastic=q.allow_elastic,
+        sandbox_patch_id=patch_id,
+        delay_work_id=delay_work_id,
+        delay_days=delay_days,
+    )
+
+
+@router.post("/feasibility")
+def evaluate_collab_feasibility(
+    principal: OrgPrincipalDep,
+    session: SessionDep,
+    body: outputs.FeasibilityInput,
+) -> outputs.FeasibilityOutput:
+    return outputs.evaluate_feasibility(principal, session, body)

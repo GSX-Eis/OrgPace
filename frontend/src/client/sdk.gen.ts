@@ -359,6 +359,12 @@ import type {
   changeRequestsReadRequestTimelineData,
   changeRequestsReadRequestTimelineErrors,
   changeRequestsReadRequestTimelineResponses,
+  collabEvaluateCollabFeasibilityData,
+  collabEvaluateCollabFeasibilityErrors,
+  collabEvaluateCollabFeasibilityResponses,
+  collabReadDependencyOutputData,
+  collabReadDependencyOutputErrors,
+  collabReadDependencyOutputResponses,
   collabReadScheduleOutputData,
   collabReadScheduleOutputErrors,
   collabReadScheduleOutputResponses,
@@ -1891,6 +1897,46 @@ export class CollabService {
       security: [{ scheme: "bearer", type: "http" }],
       url: "/api/v1/orgs/{org_id}/collab/outputs/workload",
       ...options,
+    })
+  }
+
+  /**
+   * Read Dependency Output
+   */
+  public static readDependencyOutput<ThrowOnError extends boolean = true>(
+    options: Options<collabReadDependencyOutputData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      collabReadDependencyOutputResponses,
+      collabReadDependencyOutputErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/outputs/dependency",
+      ...options,
+    })
+  }
+
+  /**
+   * Evaluate Collab Feasibility
+   */
+  public static evaluateCollabFeasibility<ThrowOnError extends boolean = true>(
+    options: Options<collabEvaluateCollabFeasibilityData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabEvaluateCollabFeasibilityResponses,
+      collabEvaluateCollabFeasibilityErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/feasibility",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
     })
   }
 }
