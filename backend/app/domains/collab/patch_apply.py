@@ -121,8 +121,11 @@ def apply_patch_to_db(
     now: datetime,
 ) -> None:
     """Persist all 10 GraphPatch primitives atomically inside caller tx."""
-    _ok(goal.org_id == org_id and patch_row.org_id == org_id, "租户归属不匹配")
-    _ok(patch_row.goal_id == goal.id, "补丁与目标归属不匹配")
+    _ok(
+        goal.org_id == org_id and patch_row.org_id == org_id,
+        "Tenant mismatch for goal or patch",
+    )
+    _ok(patch_row.goal_id == goal.id, "Patch does not belong to goal")
     validate_patch_scope(goal.id, patch)
     eff_now = _utc(now)
     oid, gid, pid = org_id, goal.id, patch_row.id
@@ -143,25 +146,29 @@ def apply_patch_to_db(
         q = select(CW.id, CW.goal_id).where(CW.org_id == oid, col(CW.id).in_(wids))
         found = dict(session.exec(q).all())
         for wid in wids:
-            _ok(wid in found, f"未知工作节点: {wid}")
-            _ok(found[wid] == gid, "禁止跨目标修改或删除既有工作")
+            _ok(wid in found, f"Unknown work node: {wid}")
+            _ok(found[wid] == gid, "Cross-goal work modification is forbidden")
 
     def _work_id(raw: str) -> UUID:
         if (wid := _lookup(raw)) is None:
-            raise PatchInvalid(f"未知工作节点: {raw}")
+            raise PatchInvalid(f"Unknown work node: {raw}")
         _req_works({wid})
         return wid
 
     def _add_work(w: st.WorkNode) -> None:
-        _ok(w.goal_id == str(gid) and w.window_end >= w.window_start, "目标或窗无效")
-        _ok(w.headcount >= 1, "工作人数必须 >= 1")
         _ok(
-            w.allocation_percent is None or 1 <= w.allocation_percent <= 100, "比例无效"
+            w.goal_id == str(gid) and w.window_end >= w.window_start,
+            "Invalid work goal or date window",
+        )
+        _ok(w.headcount >= 1, "Work headcount must be >= 1")
+        _ok(
+            w.allocation_percent is None or 1 <= w.allocation_percent <= 100,
+            "Work allocation_percent must be between 1 and 100",
         )
         wid = _resolve(w.work_id)
-        _ok(_by_id(session, CW, oid, wid) is None, f"工作节点已存在: {wid}")
+        _ok(_by_id(session, CW, oid, wid) is None, f"Work node already exists: {wid}")
         parent_id = _work_id(w.parent_work_id) if w.parent_work_id else None
-        _ok(parent_id != wid, "工作父节点不能指向自身")
+        _ok(parent_id != wid, "Work node cannot be its own parent")
         reqs: list[dict[str, JsonValue]] = [
             {"key": r.key, "minimum_level": r.minimum_level, "required": r.required}
             for r in w.required_capabilities
@@ -198,21 +205,24 @@ def apply_patch_to_db(
 
     def _add_rel(r: st.RelationEdge) -> None:
         rid = _resolve(r.relation_id)
-        _ok(_by_id(session, CR, oid, rid) is None, f"关系边已存在: {rid}")
+        _ok(
+            _by_id(session, CR, oid, rid) is None,
+            f"Relation edge already exists: {rid}",
+        )
         rk = cm.RelationKind(r.relation_type)
         d: dict[str, Any] = {"id": rid, "org_id": oid, "goal_id": gid}
         d["relation_kind"] = rk
         if rk == cm.RelationKind.WORK_DEPENDENCY:
             swid, twid = _work_id(r.source_id), _work_id(r.target_id)
-            _ok(swid != twid, "工作依赖关系不能自环")
+            _ok(swid != twid, "Work dependency relation cannot self-loop")
             d |= {"source_work_id": swid, "target_work_id": twid}
             d["dependency_kind"] = cm.DependencyKind(r.kind)
         else:
-            _ok(r.work_id is not None, "人员协作关系必须关联工作节点")
+            _ok(r.work_id is not None, "Person collaboration relation requires work_id")
             assert r.work_id is not None
             se = require_employee_uuid(r.source_id)
             te = require_employee_uuid(r.target_id)
-            _ok(se != te, "人员协作关系不能指向同一员工")
+            _ok(se != te, "Person collaboration relation cannot target same employee")
             d |= {"work_id": _work_id(r.work_id), "source_employee_id": se}
             d |= {"target_employee_id": te}
             d["collaboration_kind"] = cm.CollaborationKind(r.kind)
@@ -222,9 +232,15 @@ def apply_patch_to_db(
     def _upsert_cmt(c: st.CommitmentEdge) -> None:
         cid = _resolve(c.commitment_id)
         wid, eid = _work_id(c.work_id), require_employee_uuid(c.person_id)
-        _ok(1 <= c.allocation_percent <= 100 and c.end_date >= c.start_date, "承诺无效")
+        _ok(
+            1 <= c.allocation_percent <= 100 and c.end_date >= c.start_date,
+            "Invalid commitment allocation or date range",
+        )
         row = _by_id(session, CC, oid, cid)
-        _ok(row is None or row.goal_id == gid, "禁止跨目标改写已有承诺")
+        _ok(
+            row is None or row.goal_id == gid,
+            "Cross-goal commitment update is forbidden",
+        )
         a: dict[str, Any] = {"work_id": wid, "employee_id": eid}
         a |= {
             "role_in_work": c.role_in_work,
@@ -252,7 +268,7 @@ def apply_patch_to_db(
             return
         work = _by_id(session, CW, oid, wid)
         ws, we = _shift_dates(
-            work.window_start, work.window_end, days, "工作时间窗偏移日期溢出"
+            work.window_start, work.window_end, days, "Work window shift date overflow"
         )
         work.window_start, work.window_end = ws, we
         session.add(work)
@@ -262,7 +278,7 @@ def apply_patch_to_db(
             )
             for cmt in _grows(session, CC, oid, gid, cond):
                 cs, ce = _shift_dates(
-                    cmt.start_date, cmt.end_date, days, "承诺时间窗偏移日期溢出"
+                    cmt.start_date, cmt.end_date, days, "Commitment shift date overflow"
                 )
                 cmt.start_date, cmt.end_date, cmt.source_patch_id = cs, ce, pid
                 session.add(cmt)
@@ -288,12 +304,15 @@ def apply_patch_to_db(
         elif isinstance(op, sp.RemoveWork):
             _del_works({_work_id(op.work_id)})
         elif isinstance(op, sp.SplitWork):
-            _ok(bool(op.new_works), "SplitWork 的 new_works 不能为空")
+            _ok(bool(op.new_works), "SplitWork.new_works must not be empty")
             sid = _work_id(op.source_work_id)
             _replace({sid}, op.new_works, op.new_relations, op.new_commitments)
         elif isinstance(op, sp.MergeWorks):
             sids = op.source_work_ids
-            _ok(len(sids) >= 2 and len(set(sids)) == len(sids), "MergeWorks 源工作无效")
+            _ok(
+                len(sids) >= 2 and len(set(sids)) == len(sids),
+                "MergeWorks requires distinct source_work_ids (>= 2)",
+            )
             ws = {_work_id(r) for r in sids}
             _replace(ws, (op.merged_work,), op.new_relations, op.new_commitments)
         elif isinstance(op, sp.ShiftWorkWindow):
@@ -304,8 +323,8 @@ def apply_patch_to_db(
             rid = _lookup(op.relation_id)
             rel = _by_id(session, CR, oid, rid) if rid is not None else None
             if rel is None:
-                raise PatchInvalid(f"未知关系边: {op.relation_id}")
-            _ok(rel.goal_id == gid, "禁止跨目标删除既有关系")
+                raise PatchInvalid(f"Unknown relation edge: {op.relation_id}")
+            _ok(rel.goal_id == gid, "Cross-goal relation removal is forbidden")
             session.delete(rel)
             session.flush()
         elif isinstance(op, sp.UpsertCommitment):
@@ -314,19 +333,22 @@ def apply_patch_to_db(
             cid = _lookup(op.commitment_id)
             cmt = _by_id(session, CC, oid, cid) if cid is not None else None
             if cmt is None:
-                raise PatchInvalid(f"未知承诺节点: {op.commitment_id}")
-            _ok(cmt.goal_id == gid, "禁止跨目标取消既有承诺")
+                raise PatchInvalid(f"Unknown commitment edge: {op.commitment_id}")
+            _ok(cmt.goal_id == gid, "Cross-goal commitment removal is forbidden")
             cmt.status, cmt.closed_at = cm.CommitmentStatus.CANCELLED, eff_now
             cmt.source_patch_id = pid
             session.add(cmt)
             session.flush()
         elif isinstance(op, sp.InjectRTFeedback):
             ok_rt = op.kind == "work_delay" and op.work_id and op.delay_days is not None
-            _ok(bool(ok_rt) and (op.delay_days or 0) >= 0, f"不支持持久化: {op!r}")
+            _ok(
+                bool(ok_rt) and (op.delay_days or 0) >= 0,
+                f"Unsupported feedback operation: {op!r}",
+            )
             assert op.work_id is not None and op.delay_days is not None
             _shift(op.work_id, op.delay_days, op.shift_commitments)
         else:
-            raise PatchInvalid(f"不支持持久化的补丁操作: {op!r}")
+            raise PatchInvalid(f"Unsupported patch operation: {op!r}")
 
 
 def confirm_manager_forecasts(
@@ -347,8 +369,11 @@ def confirm_manager_forecasts(
     only persisted ACTIVE commitments stamped with patch_row.id trigger confirmation.
     """
     _ = (live_before, patch)
-    _ok(goal.org_id == org_id and patch_row.org_id == org_id, "租户归属不匹配")
-    _ok(patch_row.goal_id == goal.id, "补丁与目标归属不匹配")
+    _ok(
+        goal.org_id == org_id and patch_row.org_id == org_id,
+        "Tenant mismatch for goal or patch",
+    )
+    _ok(patch_row.goal_id == goal.id, "Patch does not belong to goal")
     mgrs = [
         a
         for a in actors
