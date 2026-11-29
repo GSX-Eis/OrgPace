@@ -306,7 +306,8 @@ def _find_mentor(
                 or not _satisfies_cap(g, mentor, req)
             ):
                 continue
-            for mw in sorted(rel_wids):
+            mentor_wids = rel_wids if rw == wid else {wid, rw}
+            for mw in sorted(mentor_wids):
                 for mc in comms_pw.get((oid, mw), ()):
                     if any(
                         max(pc.start_date, mc.start_date)

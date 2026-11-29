@@ -123,9 +123,23 @@ def test_v4_v5_insufficient_data_forecast_and_dedup() -> None:
     r5 = validate(_g((p5,), (w1,), cs=(c1,)))
     assert r5.verdict == "feasible" and _codes(r5, soft=True) == ["forecast_basis_used"]
 
-    c_dup = _c("c_shared", "p1", "w1", 30)
-    p_dup = _p("p1", was=(_wa(W1, 100, 20, ext=15),), ac=(c_dup,))
-    assert validate(_g((p_dup,), (w1,), cs=(c_dup,))).verdict == "feasible"
+    # Dedup shared + PersonNode-only active_commitments + external + multi-week (B1)
+    shared = _c("shared", "p", "a", 25, W1, W2)
+    existing = _c("existing", "p", "b", 20, W2, W2)
+    p_b1 = _p(
+        "p",
+        was=(_wa(W1, other=20, ext=10), _wa(W2, other=20, ext=10)),
+        ac=(shared, existing),
+    )
+    g_b1 = _g((p_b1,), (_w("a", W1, W2), _w("b", W2, W2)), cs=(shared,))
+    r_b1 = validate(g_b1)
+    assert r_b1.verdict == "infeasible" and _codes(r_b1) == ["over_capacity"]
+    assert r_b1.hard_findings[0].week_start == W2
+    assert dict(r_b1.hard_findings[0].details) == {
+        "total_load": 75,
+        "cap": 70,
+        "excess_percent": 5,
+    }
 
 
 @pytest.mark.parametrize(
@@ -242,6 +256,23 @@ def test_v10_v11_scenario_b_and_cross_work_mentor_boundaries() -> None:
         (_c("c1", "li", "wc1", 30), _c("c2", "z", "wc2", 15)),
     )
     assert _codes(validate(g_no_sib), soft=True) == ["unverified_capability_solo"]
+    # B2: jr on parent, edge on child_a, mentor on child_b -> solo; mentor on child_a -> with_mentor
+    for m_wid, exp in (
+        ("child_b", "unverified_capability_solo"),
+        ("child_a", "unverified_capability_with_mentor"),
+    ):
+        g_b2 = _g(
+            (z, li),
+            (
+                _w("parent", reqs=req),
+                _w("child_a", par="parent"),
+                _w("child_b", par="parent"),
+            ),
+            (RE("r_b2", PC, "z", "li", "mentor_review", "child_a"),),
+            (_c("j_b2", "li", "parent", 20), _c("m_b2", "z", m_wid, 20)),
+        )
+        r_b2 = validate(g_b2)
+        assert r_b2.verdict == "feasible" and _codes(r_b2, soft=True) == [exp]
     jr = _p("jr", (CR("backend", "junior", "confirmed", 2),))
     assert _codes(
         validate(_g((jr,), (_w("wl", reqs=req),), cs=(_c("c", "jr", "wl", 20),))),
