@@ -774,8 +774,7 @@ def _propagate_schedule(
     dict[str, list[str]],
     tuple[ResourceConflictEdge, ...],
     frozenset[tuple[str, date]],
-    frozenset[tuple[str, date]],
-    frozenset[tuple[str, date]],
+    tuple[dict[str, timedelta], ...],
 ]:
     wmap = {w.work_id: w for w in ctx.works}
     eff_s = {wid: w.window_start for wid, w in wmap.items()}
@@ -789,10 +788,7 @@ def _propagate_schedule(
     has_wa = _wa_keys(ctx.people)
     all_rc: dict[tuple[str, date, str, str], ResourceConflictEdge] = {}
     obs_pw: set[tuple[str, date]] = {(r.person_id, r.week_start) for r in ctx.rows}
-    enc_ov: set[tuple[str, date]] = {
-        (r.person_id, r.week_start) for r in ctx.rows if r.is_overloaded
-    }
-    enc_ins: set[tuple[str, date]] = set(ctx.occ_ins)
+    step_shifts: list[dict[str, timedelta]] = [{}]
     _record_rcs(all_rc, _conflicts_from_rows(ctx.rows, ctx.sc.allow_elastic, has_wa))
 
     for _ in range(len(wmap) * 2 + 4):
@@ -812,6 +808,11 @@ def _propagate_schedule(
                     eff_e[v] = req_s + timedelta(days=(eff_e[v] - eff_s[v]).days)
                     eff_s[v] = req_s
                     blks[v].add(u)
+        shifts = {
+            wid: d for wid, w in wmap.items() if (d := eff_s[wid] - w.window_start)
+        }
+        if shifts != step_shifts[-1]:
+            step_shifts.append(shifts)
         eff_comms = tuple(
             CommitmentEdge(
                 c.commitment_id,
@@ -824,7 +825,7 @@ def _propagate_schedule(
             )
             for c in ctx.comms
         )
-        rows, _, _, step_ins = _week_load_rows(
+        rows, _, _, _ = _week_load_rows(
             ctx.graph,
             ctx.people,
             eff_comms,
@@ -833,8 +834,6 @@ def _propagate_schedule(
             include_clipped_ext=ctx.full_ext,
         )
         obs_pw.update((r.person_id, r.week_start) for r in rows)
-        enc_ov.update((r.person_id, r.week_start) for r in rows if r.is_overloaded)
-        enc_ins.update(step_ins)
         rcs = _conflicts_from_rows(rows, ctx.sc.allow_elastic, has_wa)
         _record_rcs(all_rc, rcs)
         added = False
@@ -855,9 +854,8 @@ def _propagate_schedule(
         eff_e,
         {k: sorted(v) for k, v in blks.items()},
         tuple(all_rc.values()),
-        frozenset(enc_ov),
-        frozenset(enc_ins),
         frozenset(obs_pw),
+        tuple(step_shifts),
     )
 
 
@@ -883,29 +881,63 @@ def _chains(edges: list[tuple[str, str]]) -> tuple[tuple[str, ...], ...]:
     return tuple(sorted(set(out)))
 
 
-def _aug_obs(
+def _eval_common_risks(
     ctx: _Ctx,
-    obs: frozenset[tuple[str, date]],
-    ov: frozenset[tuple[str, date]],
-    ins: frozenset[tuple[str, date]],
-    common: frozenset[tuple[str, date]],
+    step_shifts: tuple[dict[str, timedelta], ...],
+    common_pw: frozenset[tuple[str, date]],
     unclipped: frozenset[str],
 ) -> tuple[frozenset[tuple[str, date]], frozenset[tuple[str, date]]]:
-    if not (extra := common - obs):
-        return ov, ins
-    rows, _, _, e_ins = _week_load_rows(
-        ctx.graph,
-        ctx.people,
-        ctx.comms,
-        ctx.sc,
-        unclipped,
-        extra,
-        include_clipped_ext=ctx.full_ext,
+    if not common_pw:
+        return frozenset(), frozenset()
+    wids = {w.work_id for w in ctx.works}
+    pids = {p.person_id for p in ctx.people}
+    base_comms = tuple(
+        sorted(
+            (
+                c
+                for c in ctx.graph.all_commitments()
+                if c.work_id in wids and c.person_id in pids
+            ),
+            key=lambda c: (c.work_id, c.person_id, c.start_date, c.commitment_id),
+        )
     )
-    return (
-        ov | {(r.person_id, r.week_start) for r in rows if r.is_overloaded},
-        ins | e_ins,
-    )
+    ov: set[tuple[str, date]] = set()
+    ins: set[tuple[str, date]] = set()
+    for shifts in step_shifts:
+        shifted = (
+            tuple(
+                CommitmentEdge(
+                    c.commitment_id,
+                    c.person_id,
+                    c.work_id,
+                    c.allocation_percent,
+                    c.start_date + d,
+                    c.end_date + d,
+                    c.role_in_work,
+                )
+                if (d := shifts.get(c.work_id))
+                else c
+                for c in base_comms
+            )
+            if shifts
+            else base_comms
+        )
+        rows, _, _, step_ins = _week_load_rows(
+            ctx.graph,
+            ctx.people,
+            shifted,
+            ctx.sc,
+            unclipped,
+            extra_pw=common_pw,
+            include_clipped_ext=ctx.full_ext,
+        )
+        ov.update(
+            (r.person_id, r.week_start)
+            for r in rows
+            if r.is_overloaded and (r.person_id, r.week_start) in common_pw
+        )
+        ins.update(pw for pw in step_ins if pw in common_pw)
+    return frozenset(ov), frozenset(ins)
 
 
 def diff_impact(
@@ -925,15 +957,15 @@ def diff_impact(
     be_map = {ws.work_id: ws.milestone_end for gs in bs.goals for ws in gs.works}
     ae_map = {ws.work_id: ws.milestone_end for gs in as_.goals for ws in gs.works}
 
-    b_eff, b_blk, b_rcs, ov_b, ins_b, obs_b = _propagate_schedule(
+    b_eff, b_blk, b_rcs, obs_b, b_shifts = _propagate_schedule(
         bc, be_map, bd.work_dependencies, t_wids
     )
-    a_eff, a_blk, a_rcs, ov_a, ins_a, obs_a = _propagate_schedule(
+    a_eff, a_blk, a_rcs, obs_a, a_shifts = _propagate_schedule(
         ac, ae_map, ad.work_dependencies, t_wids
     )
     common_pw = obs_b | obs_a
-    ov_b, ins_b = _aug_obs(bc, obs_b, ov_b, ins_b, common_pw, t_wids)
-    ov_a, ins_a = _aug_obs(ac, obs_a, ov_a, ins_a, common_pw, t_wids)
+    ov_b, ins_b = _eval_common_risks(bc, b_shifts, common_pw, t_wids)
+    ov_a, ins_a = _eval_common_risks(ac, a_shifts, common_pw, t_wids)
     new_over = tuple(sorted(ov_a - ov_b))
     new_ins = tuple(sorted(ins_a - ins_b))
     b_act, a_act = (
