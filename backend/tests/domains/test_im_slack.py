@@ -836,8 +836,11 @@ def test_slack_gateway_fault_isolation_and_reconnect(
         on_r = lambda: g.restart_delays.pop(org_key, None)  # noqa: E731
         task = asyncio.create_task(g.poll(ad, ID, st.credentials, on_ready=on_r))
         try:
-            await asyncio.wait_for(b_done.wait(), 2)
-            assert org_key not in g.restart_delays and f"code={code}" in caplog.text
+            async with asyncio.timeout(2):
+                await b_done.wait()
+                while f"code={code}" not in caplog.text:
+                    await asyncio.sleep(0.005)
+            assert not task.done() and org_key not in g.restart_delays
             assert any(
                 m == "chat.postMessage" and b.get("channel") == "D_B" for m, b in req
             )
