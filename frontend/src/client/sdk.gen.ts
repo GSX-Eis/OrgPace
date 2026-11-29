@@ -368,9 +368,18 @@ import type {
   collabGetCollabGoalDetailData,
   collabGetCollabGoalDetailErrors,
   collabGetCollabGoalDetailResponses,
+  collabGetCollabPatchDetailData,
+  collabGetCollabPatchDetailErrors,
+  collabGetCollabPatchDetailResponses,
   collabListCollabGoalsData,
   collabListCollabGoalsErrors,
   collabListCollabGoalsResponses,
+  collabListCollabPatchesData,
+  collabListCollabPatchesErrors,
+  collabListCollabPatchesResponses,
+  collabPreviewCollabPatchData,
+  collabPreviewCollabPatchErrors,
+  collabPreviewCollabPatchResponses,
   collabReadDependencyOutputData,
   collabReadDependencyOutputErrors,
   collabReadDependencyOutputResponses,
@@ -2004,6 +2013,64 @@ export class CollabService {
       security: [{ scheme: "bearer", type: "http" }],
       url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}",
       ...options,
+    })
+  }
+
+  /**
+   * List Collab Patches
+   */
+  public static listCollabPatches<ThrowOnError extends boolean = true>(
+    options: Options<collabListCollabPatchesData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      collabListCollabPatchesResponses,
+      collabListCollabPatchesErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/patches",
+      ...options,
+    })
+  }
+
+  /**
+   * Get Collab Patch Detail
+   */
+  public static getCollabPatchDetail<ThrowOnError extends boolean = true>(
+    options: Options<collabGetCollabPatchDetailData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      collabGetCollabPatchDetailResponses,
+      collabGetCollabPatchDetailErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/patches/{patch_id}",
+      ...options,
+    })
+  }
+
+  /**
+   * Preview Collab Patch
+   */
+  public static previewCollabPatch<ThrowOnError extends boolean = true>(
+    options: Options<collabPreviewCollabPatchData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabPreviewCollabPatchResponses,
+      collabPreviewCollabPatchErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/patches/preview",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
     })
   }
 }

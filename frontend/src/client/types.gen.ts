@@ -491,6 +491,11 @@ export type ApplyImport = {
 }
 
 /**
+ * ApprovalRole
+ */
+export type ApprovalRole = "goal_owner" | "self_consent" | "manager_of_person"
+
+/**
  * AssessmentStatus
  */
 export type AssessmentStatus =
@@ -6907,6 +6912,188 @@ export type PasswordOutput = {
 }
 
 /**
+ * PatchApprovalOut
+ */
+export type PatchApprovalOut = {
+  /**
+   * Id
+   */
+  id?: string | null
+  approval_role: ApprovalRole
+  /**
+   * Subject Employee Id
+   */
+  subject_employee_id?: string | null
+  /**
+   * Subject Employee Name
+   */
+  subject_employee_name?: string | null
+  /**
+   * Approver User Id
+   */
+  approver_user_id?: string | null
+  /**
+   * Decision
+   */
+  decision: string
+  /**
+   * Reason
+   */
+  reason?: string | null
+  /**
+   * Is Redacted
+   */
+  is_redacted?: boolean
+  /**
+   * Via
+   */
+  via?: string | null
+  /**
+   * Created At
+   */
+  created_at?: string | null
+}
+
+/**
+ * PatchKind
+ */
+export type PatchKind = "propose" | "adjust" | "feedback_response" | "cancel"
+
+/**
+ * PatchOut
+ */
+export type PatchOut = {
+  /**
+   * Id
+   */
+  id: string
+  /**
+   * Goal Id
+   */
+  goal_id: string
+  /**
+   * Goal Title
+   */
+  goal_title?: string
+  kind: PatchKind
+  status: PatchStatus
+  /**
+   * Fail Reason
+   */
+  fail_reason?: string | null
+  /**
+   * Ops
+   */
+  ops?: Array<{
+    [key: string]: JsonValue
+  }>
+  /**
+   * Proposed By User Id
+   */
+  proposed_by_user_id?: string | null
+  /**
+   * Proposed By Name
+   */
+  proposed_by_name?: string | null
+  /**
+   * Hold Expires At
+   */
+  hold_expires_at?: string | null
+  /**
+   * Committed At
+   */
+  committed_at?: string | null
+  /**
+   * Base Revision
+   */
+  base_revision: number
+  /**
+   * Created At
+   */
+  created_at: string
+  /**
+   * Approvals
+   */
+  approvals?: Array<PatchApprovalOut>
+  visibility_mode?: VisibilityMode
+  /**
+   * Has Redacted Cross Department
+   */
+  has_redacted_cross_department?: boolean
+}
+
+/**
+ * PatchPreviewInput
+ */
+export type PatchPreviewInput = {
+  /**
+   * Goal Id
+   */
+  goal_id: string
+  /**
+   * Ops
+   */
+  ops: Array<JsonValue>
+  /**
+   * Note
+   */
+  note?: string
+  /**
+   * Allow Elastic
+   */
+  allow_elastic?: boolean
+}
+
+/**
+ * PatchPreviewOut
+ */
+export type PatchPreviewOut = {
+  /**
+   * Goal Id
+   */
+  goal_id: string
+  /**
+   * Verdict
+   */
+  verdict: string
+  /**
+   * Is Feasible
+   */
+  is_feasible: boolean
+  /**
+   * Hard Findings
+   */
+  hard_findings?: Array<PreviewFinding>
+  /**
+   * Soft Risks
+   */
+  soft_risks?: Array<PreviewFinding>
+  feasibility: FeasibilityOutput
+  /**
+   * Expected Approvals
+   */
+  expected_approvals?: Array<PreviewApproval>
+  /**
+   * Can Direct Commit
+   */
+  can_direct_commit: boolean
+  /**
+   * Graph Fingerprint
+   */
+  graph_fingerprint: string
+  diff_impact?: ImpactDiffOut | null
+  /**
+   * Has Redacted Cross Department
+   */
+  has_redacted_cross_department?: boolean
+}
+
+/**
+ * PatchStatus
+ */
+export type PatchStatus = "pending" | "committed" | "failed" | "withdrawn"
+
+/**
  * PendingProfileChange
  */
 export type PendingProfileChange = {
@@ -7278,6 +7465,21 @@ export type PolicyView = {
 }
 
 /**
+ * PreviewApproval
+ */
+export type PreviewApproval = {
+  approval_role: ApprovalRole
+  /**
+   * Subject Employee Id
+   */
+  subject_employee_id?: string | null
+  /**
+   * Eligible User Ids
+   */
+  eligible_user_ids?: Array<string>
+}
+
+/**
  * PreviewCard
  */
 export type PreviewCard = {
@@ -7321,6 +7523,46 @@ export type PreviewCard = {
    * Actions
    */
   actions: Array<RequestAction>
+}
+
+/**
+ * PreviewFinding
+ */
+export type PreviewFinding = {
+  /**
+   * Code
+   */
+  code: string
+  /**
+   * Severity
+   */
+  severity: string
+  /**
+   * Message
+   */
+  message: string
+  /**
+   * Person Id
+   */
+  person_id?: string | null
+  /**
+   * Work Id
+   */
+  work_id?: string | null
+  /**
+   * Goal Id
+   */
+  goal_id?: string | null
+  /**
+   * Week Start
+   */
+  week_start?: string | null
+  /**
+   * Details
+   */
+  details?: {
+    [key: string]: JsonValue
+  }
 }
 
 /**
@@ -13861,6 +14103,121 @@ export type collabGetCollabGoalDetailResponses = {
 
 export type collabGetCollabGoalDetailResponse =
   collabGetCollabGoalDetailResponses[keyof collabGetCollabGoalDetailResponses]
+
+export type collabListCollabPatchesData = {
+  body?: never
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: {
+    /**
+     * Goal Id
+     */
+    goal_id?: string | null
+    /**
+     * Status
+     */
+    status?: PatchStatus | null
+    /**
+     * Pending For Me
+     */
+    pending_for_me?: boolean
+  }
+  url: "/api/v1/orgs/{org_id}/collab/patches"
+}
+
+export type collabListCollabPatchesErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabListCollabPatchesError =
+  collabListCollabPatchesErrors[keyof collabListCollabPatchesErrors]
+
+export type collabListCollabPatchesResponses = {
+  /**
+   * Response Collab-List Collab Patches
+   *
+   * Successful Response
+   */
+  200: Array<PatchOut>
+}
+
+export type collabListCollabPatchesResponse =
+  collabListCollabPatchesResponses[keyof collabListCollabPatchesResponses]
+
+export type collabGetCollabPatchDetailData = {
+  body?: never
+  path: {
+    /**
+     * Patch Id
+     */
+    patch_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/patches/{patch_id}"
+}
+
+export type collabGetCollabPatchDetailErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabGetCollabPatchDetailError =
+  collabGetCollabPatchDetailErrors[keyof collabGetCollabPatchDetailErrors]
+
+export type collabGetCollabPatchDetailResponses = {
+  /**
+   * Successful Response
+   */
+  200: PatchOut
+}
+
+export type collabGetCollabPatchDetailResponse =
+  collabGetCollabPatchDetailResponses[keyof collabGetCollabPatchDetailResponses]
+
+export type collabPreviewCollabPatchData = {
+  body: PatchPreviewInput
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/patches/preview"
+}
+
+export type collabPreviewCollabPatchErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabPreviewCollabPatchError =
+  collabPreviewCollabPatchErrors[keyof collabPreviewCollabPatchErrors]
+
+export type collabPreviewCollabPatchResponses = {
+  /**
+   * Successful Response
+   */
+  200: PatchPreviewOut
+}
+
+export type collabPreviewCollabPatchResponse =
+  collabPreviewCollabPatchResponses[keyof collabPreviewCollabPatchResponses]
 
 export type planningAssessFeasibilityData = {
   body: CrossDeptFeasibilityInput
