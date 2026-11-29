@@ -89,6 +89,7 @@ def _pl(
     g: sc.WorldGraph,
     p: sc.GraphPatch,
     em: dict[U, U] | None = None,
+    win: tuple[date, date] = (WS, WE),
 ) -> APL:
     return AP.resolve_required_approvals(
         db,
@@ -96,7 +97,7 @@ def _pl(
         mode=m,
         proposer=pr,
         goal_owner_user_id=ow,
-        goal_window=(WS, WE),
+        goal_window=win,
         graph=g,
         patch=p,
         employee_user_map=em,
@@ -280,7 +281,7 @@ def test_p8_window_bounds_all_ops_and_fail_closed() -> None:
         (_ce("ci", e1, "wi"), _ce("co", e1, "wo", DO)),
         ws=(_wn("wi", gid), _wn("wo", gid, DO)),
     )
-    for op in (
+    bads = (
         sc.RemoveCommitment("co"),
         sc.RemoveWork("wo"),
         sc.UpsertCommitment(_ce("co", e1, "wi")),
@@ -293,9 +294,65 @@ def test_p8_window_bounds_all_ops_and_fail_closed() -> None:
         sc.RemoveWork("missing"),
         sc.RemoveRelation("missing"),
         sc.UpsertCommitment(_ce("cm", e1, "missing")),
-    ):
+    )
+    for op in bads:
         pl = _pl(ds, oa, AM.DIRECT_CONSENT, pr, ow, g, gp((op,)), {e1: u1})  # type: ignore[arg-type]
         assert not pl.within_goal_window and not pl.can_direct_commit
+
+    # Valid-graph L0-aligned cascade & week_start regressions
+    pn = sc.PersonNode(str(e1), weekly_availability=(sc.WeeklyAvailability(D1, 100),))
+    w_in, w_out = _wn("w_in", gid), _wn("w_out", gid, DO)
+    w_ci = sc.WorkNode("w_ci", gid, "ci", "D", D1, D2, parent_work_id="w_in")
+    w_co = sc.WorkNode("w_co", gid, "co", "D", D1, DO, parent_work_id="w_in")
+    g_dep = sc.WorldGraph(
+        (pn,),
+        (sc.GoalNode(gid, "G", WS, WE),),
+        (w_in, w_out),
+        (_wd("rd", "w_in", "w_out"),),
+    )
+    g_co = sc.WorldGraph((pn,), (sc.GoalNode(gid, "G", WS, WE),), (w_in, w_co))
+    g_ci = sc.WorldGraph((pn,), (sc.GoalNode(gid, "G", WS, WE),), (w_in, w_ci))
+    rm_in = gp((sc.RemoveWork("w_in"),))
+    for g_bad in (g_dep, g_co):
+        sc.apply_patch(g_bad, rm_in)
+        pl = _pl(ds, oa, AM.DIRECT_CONSENT, pr, ow, g_bad, rm_in, {e1: u1})  # type: ignore[arg-type]
+        assert not pl.within_goal_window and not pl.can_direct_commit
+    sc.apply_patch(g_ci, rm_in)
+    assert _pl(
+        ds, oa, AM.DIRECT_CONSENT, pr, ow, g_ci, rm_in, {e1: u1}
+    ).within_goal_window  # type: ignore[arg-type]
+
+    mid = date(2026, 12, 9)  # Wed -> normalized week [Dec 7, Dec 13]
+    pt_lv = gp((sc.InjectRTFeedback("leave", str(e1), None, mid, 20),))
+    pt_lc = gp(
+        (sc.InjectRTFeedback("load_change", str(e1), None, mid, other_percent=20),)
+    )
+    sc.apply_patch(g_ci, pt_lv)
+    sc.apply_patch(g_ci, pt_lc)
+    pl_out = _pl(
+        ds,
+        oa,
+        AM.DIRECT_CONSENT,
+        pr,
+        ow,
+        g_ci,
+        pt_lv,
+        {e1: u1},
+        win=(mid, date(2026, 12, 20)),
+    )  # type: ignore[arg-type]
+    assert not pl_out.within_goal_window and not pl_out.can_direct_commit
+    pl_wk = _pl(
+        ds,
+        oa,
+        AM.DIRECT_CONSENT,
+        pr,
+        ow,
+        g_ci,
+        pt_lc,
+        {e1: u1},
+        win=(D1, date(2026, 12, 13)),
+    )  # type: ignore[arg-type]
+    assert pl_wk.within_goal_window
 
 
 def _seed(

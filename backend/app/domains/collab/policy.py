@@ -153,7 +153,7 @@ def _analyze_patch(
             chk_w(r.source_id)
             chk_w(r.target_id)
 
-    def drop_w(wids: set[str]) -> None:
+    def drop_w(wids: set[str], keep: set[str] | None = None) -> None:
         for wid in wids:
             chk_w(wid)
             works.pop(wid, None)
@@ -165,7 +165,17 @@ def _analyze_patch(
             wd = r.relation_type == "work_dependency"
             refs = (r.source_id, r.target_id) if wd else (r.work_id,)
             if any(x in wids for x in refs):
-                touch_r(rels.pop(rid), cw=False)
+                removed = rels.pop(rid)
+                touch_r(removed, cw=False)
+                if wd:
+                    for peer in (removed.source_id, removed.target_id):
+                        if peer not in wids:
+                            chk_w(peer)
+        dangling = wids - (keep or set())
+        for wid, w in list(works.items()):
+            if w.parent_work_id in dangling:
+                chk(w.window_start, w.window_end)
+                works[wid] = replace(w, parent_work_id=None)
 
     def add_c(c: sc.CommitmentEdge) -> None:
         if (old := comms.get(c.commitment_id)) is not None:
@@ -178,7 +188,7 @@ def _analyze_patch(
     def repl(
         sids: set[str], nw: tuple[sc.WorkNode, ...], op: sc.SplitWork | sc.MergeWorks
     ) -> None:
-        drop_w(sids)
+        drop_w(sids, {w.work_id for w in nw})
         for w in nw:
             works[w.work_id] = w
             chk(w.window_start, w.window_end)
@@ -239,7 +249,8 @@ def _analyze_patch(
             if op.kind == "work_delay" and op.work_id is not None:
                 shift(op.work_id, op.delay_days or 0, op.shift_commitments)
             elif op.kind in ("leave", "load_change") and op.week_start is not None:
-                chk(op.week_start, op.week_start + timedelta(days=6))
+                ws = sc.week_start(op.week_start)
+                chk(ws, ws + timedelta(days=6))
             elif op.kind == "person_offboard" and op.person_id is not None:
                 for c in comms.values():
                     if c.person_id == op.person_id:
