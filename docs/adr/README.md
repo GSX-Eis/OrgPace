@@ -64,3 +64,4 @@
 - [ADR-0053：分配完成后的工作反馈](0053-assignment-feedback-evidence.md)
 - [ADR-0054：排程评测与 SolverPort](0054-solver-port.md)（B2 已按 D-033 放行。CP-SAT 用单个需求的授权快照生成候选，承诺仍须人工确认）
 - [ADR-0055：全站中英文双语界面与语言偏好记忆](0055-bilingual-ui.md)
+- [ADR-0056：Slack Socket Mode 协同入口](0056-slack-entrance.md)
