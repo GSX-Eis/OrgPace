@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
@@ -360,6 +361,78 @@ def _weekly_loads(
     return tuple(loads)
 
 
+def _overlay_pending_holds(
+    db: Session, oid: UUID, gid: UUID, after_formal: sc.WorldGraph, now: datetime
+) -> sc.WorldGraph:
+    """Overlay active pending holds onto post-patch formal graph (pure read-only)."""
+    CP, CW, CC = cm.CollabPatch, cm.CollabWork, cm.CollabCommitment
+    CE, pu, ph = sc.CommitmentEdge, graph_store._puuid, graph_store._patch_holds
+    eff, hc = _utc(now), col(CP.hold_expires_at)
+    pq = select(CP).where(CP.org_id == oid, CP.status == cm.PatchStatus.PENDING)
+    pq = pq.where(hc.is_not(None), hc > eff).order_by(col(CP.created_at), col(CP.id))
+    rows = db.exec(pq).all()
+    pending = [r for r in rows if r.hold_expires_at and _utc(r.hold_expires_at) > eff]
+    if not pending:
+        return after_formal
+    fby = {c.commitment_id: c for c in after_formal.all_commitments()}
+    fws = {k: set(sc.iter_weeks(c.start_date, c.end_date)) for k, c in fby.items()}
+    seen_c, vpids = set(fby), {p.person_id for p in after_formal.people}
+    wq = select(CW.id, CW.goal_id).where(CW.org_id == oid, CW.goal_id != gid)
+    wg = dict(db.exec(wq).all())
+    wg.update({wu: gid for wk in after_formal.works if (wu := pu(wk.work_id))})
+    cg = dict(db.exec(select(CC.id, CC.goal_id).where(CC.org_id == oid)).all())
+    add_p: dict[str, list[sc.CommitmentEdge]] = {}
+    add_g: list[sc.CommitmentEdge] = []
+
+    def _rec(edge: sc.CommitmentEdge, pg: UUID) -> None:
+        if edge.commitment_id not in seen_c:
+            seen_c.add(edge.commitment_id)
+            add_p.setdefault(edge.person_id, []).append(edge)
+            if pg == gid:
+                add_g.append(edge)
+
+    for row in pending:
+        pg, pid = row.goal_id, row.id
+        edges, nw = ph(row.ops, str(pg))
+        for e in edges:
+            wu, cu = pu(e.work_id), pu(e.commitment_id)
+            ewg, ecg = wg.get(wu) if wu else None, cg.get(cu) if cu else None
+            ok_w = ewg == pg if ewg is not None else e.work_id in nw
+            bad = e.allocation_percent <= 0 or e.end_date < e.start_date
+            if e.person_id not in vpids or not ok_w or (ecg and ecg != pg) or bad:
+                continue
+            ecid = e.commitment_id
+            if (cf := fby.get(ecid)) is None:
+                hid0 = f"{ecid}::hold::{pid}"
+                _rec(e if ecid not in seen_c else replace(e, commitment_id=hid0), pg)
+                continue
+            fw = fws[ecid]
+            for ws in sc.iter_weeks(e.start_date, e.end_date):
+                fp = (
+                    cf.allocation_percent
+                    if e.person_id == cf.person_id and ws in fw
+                    else 0
+                )
+                if (delta := e.allocation_percent - fp) > 0:
+                    ea = (
+                        f"{ecid}::hold::{pid}::{ws.isoformat()}",
+                        e.person_id,
+                        e.work_id,
+                    )
+                    _rec(CE(*ea, delta, ws, ws + timedelta(days=6), e.role_in_work), pg)
+    if not add_p and not add_g:
+        return after_formal
+    np = tuple(
+        replace(p, active_commitments=(*p.active_commitments, *add_p[p.person_id]))
+        if p.person_id in add_p
+        else p
+        for p in after_formal.people
+    )
+    return replace(
+        after_formal, people=np, commitments=(*after_formal.commitments, *add_g)
+    )
+
+
 def preview_patch(
     principal: Principal,
     session: Session,
@@ -381,16 +454,18 @@ def preview_patch(
     validate_patch_scope(goal_id, patch)
     eff_now = _utc(now) if now is not None else utc_now()
     vis_mode, _ = _load_modes(session, principal.org_id)
-    before = _load_graph(session, principal.org_id, goal_id, eff_now, holds=True)
-    _validate_patch_object_ownership(session, principal.org_id, goal_id, patch, before)
     formal = _load_graph(session, principal.org_id, goal_id, eff_now, holds=False)
+    _validate_patch_object_ownership(session, principal.org_id, goal_id, patch, formal)
     try:
-        after = sc.apply_patch(before, patch)
+        after_formal = sc.apply_patch(formal, patch)
         plan = _resolve_plan(session, principal.org_id, goal, principal, formal, patch)
     except (sc.PatchError, ValueError) as exc:
         raise PatchValidationFailed(
             "Patch could not be applied to current graph", codes=("patch_apply_failed",)
         ) from exc
+    after = _overlay_pending_holds(
+        session, principal.org_id, goal_id, after_formal, eff_now
+    )
 
     report = sc.validate(after, allow_elastic=allow_elastic)
     subj_set = set(plan.touched_employee_ids) | {
@@ -478,7 +553,7 @@ def preview_patch(
         feasibility=feas,
         expected_approvals=exp,
         can_direct_commit=plan.can_direct_commit,
-        graph_fingerprint=graph_store.compute_graph_fingerprint(before),
+        graph_fingerprint=graph_store.compute_graph_fingerprint(formal),
     )
 
 
@@ -529,12 +604,11 @@ def _lock_emps(db: Session, oid: UUID, eids: set[UUID]) -> dict[UUID, om.Employe
 def _audit(
     p: Principal, db: Session, act: str, pid: UUID, d: dict[str, JsonValue]
 ) -> None:
-    aid = str(p.user_id) if p.user_id is not None else None
     record_audit(
         db,
         org_id=p.org_id,
         actor_type=p.actor_type,
-        actor_id=aid,
+        actor_id=str(p.user_id) if p.user_id is not None else None,
         action=act,
         target_type="collab_patch",
         target_id=str(pid),
@@ -703,6 +777,13 @@ _PATCH_ERRS: tuple[tuple[type[Exception], tuple[str, ...], str], ...] = (
 )
 
 
+def _match_patch_err(exc: Exception) -> tuple[tuple[str, ...], str]:
+    matched = next(((c, m) for t, c, m in _PATCH_ERRS if isinstance(exc, t)), None)
+    if matched is None:
+        raise exc
+    return matched
+
+
 def _try_apply(
     db: Session,
     oid: UUID,
@@ -724,10 +805,7 @@ def _try_apply(
         codes = tuple(dict.fromkeys(f.code for f in report.hard_findings))
         return False, None, codes, f"Patch validation failed: {', '.join(codes)}"
     except Exception as exc:
-        matched = next(((c, m) for t, c, m in _PATCH_ERRS if isinstance(exc, t)), None)
-        if matched is None:
-            raise
-        return False, None, *matched
+        return False, None, *_match_patch_err(exc)
 
 
 def _commit_locked(
@@ -758,18 +836,25 @@ def _commit_locked(
                 PS = cm.PatchStatus
                 pr.status, pr.fail_reason, pr.committed_at = PS.COMMITTED, None, now
                 db.add_all([goal, pr])
-                det: dict[str, JsonValue] = {
-                    "goal_id": str(goal.id),
-                    "goal_revision": goal.revision,
-                    "via": via,
-                }
-                _audit(p, db, "collab.patch_committed", pr.id, det)
+                det: dict[str, JsonValue] = {"goal_id": str(goal.id), "via": via}
+                _audit(
+                    p,
+                    db,
+                    "collab.patch_committed",
+                    pr.id,
+                    {**det, "goal_revision": goal.revision},
+                )
                 db.flush()
                 committed = True
                 return pr
+        except Exception as exc:
+            codes, msg = _match_patch_err(exc)
         finally:
-            if not committed and sp.is_active:
-                sp.rollback()
+            if not committed:
+                if sp.is_active:
+                    sp.rollback()
+                db.expire(goal)
+                db.expire(pr)
     reason = ",".join(codes) if codes else "validation_failed"
     _fail_patch(p, db, goal.id, pr, reason, via)
     raise PatchFailed(
@@ -789,9 +874,7 @@ def propose_patch(
     now: datetime | None = None,
 ) -> cm.CollabPatch:
     """Propose a GraphPatch with deterministic locks, 72h hold, or direct commit."""
-    uid = _require_web_user(
-        principal, via, "System accounts cannot propose collaboration patches"
-    )
+    uid = _require_web_user(principal, via, "System accounts cannot propose patches")
     if not patch.ops:
         raise PatchInvalid("Patch ops must not be empty")
     ops = encode_patch(patch)
@@ -818,18 +901,18 @@ def propose_patch(
         ) from exc
     ok, msg = False, ""
     codes: tuple[str, ...] = ()
+    base_kw: dict[str, Any] = {
+        "org_id": oid,
+        "goal_id": goal.id,
+        "kind": pk,
+        "ops": ops,
+        "proposed_by_user_id": uid,
+        "base_revision": goal.revision,
+    }
     with session.begin_nested() as trial_sp:
         try:
             trial_pr = cm.CollabPatch(
-                org_id=oid,
-                goal_id=goal.id,
-                kind=pk,
-                status=cm.PatchStatus.FAILED,
-                fail_reason="dry_run",
-                ops=ops,
-                proposed_by_user_id=uid,
-                hold_expires_at=None,
-                base_revision=goal.revision,
+                **base_kw, status=cm.PatchStatus.FAILED, fail_reason="dry_run"
             )
             session.add(trial_pr)
             session.flush()
@@ -843,25 +926,14 @@ def propose_patch(
         raise PatchValidationFailed(
             msg or "Collaboration patch validation failed", codes=codes
         )
+    exp_at = eff_now + HOLD_DURATION
     pr = cm.CollabPatch(
-        org_id=oid,
-        goal_id=goal.id,
-        kind=pk,
-        status=cm.PatchStatus.PENDING,
-        ops=ops,
-        proposed_by_user_id=uid,
-        hold_expires_at=eff_now + HOLD_DURATION,
-        base_revision=goal.revision,
+        **base_kw, status=cm.PatchStatus.PENDING, hold_expires_at=exp_at
     )
     session.add(pr)
     session.flush()
-    _audit(
-        principal,
-        session,
-        "collab.patch_proposed",
-        pr.id,
-        {"goal_id": str(goal.id), "via": via},
-    )
+    det: dict[str, JsonValue] = {"goal_id": str(goal.id), "via": via}
+    _audit(principal, session, "collab.patch_proposed", pr.id, det)
     if plan.can_direct_commit:
         args = (principal, session, goal, pr, patch, emps)
         return _commit_locked(*args, (principal,), allow_elastic, via, eff_now)
@@ -889,9 +961,7 @@ def decide_patch(
 ) -> cm.CollabPatch:
     """Record an approval or rejection under deterministic locks; reject releases holds."""
     AD, CA = cm.ApprovalDecision, cm.CollabPatchApproval
-    uid = _require_web_user(
-        principal, via, "System accounts cannot perform manual approvals"
-    )
+    uid = _require_web_user(principal, via, "System accounts cannot approve patches")
     try:
         dec = AD(decision)
     except ValueError as exc:
@@ -903,19 +973,17 @@ def decide_patch(
     prop, plan, existing, done, approvers = _approval_state(
         session, principal.org_id, goal, pr, patch, eff_now
     )
-    va, oid = cp.ApprovalPolicy.verify_approver, principal.org_id
+    va, oid, pb = (
+        cp.ApprovalPolicy.verify_approver,
+        principal.org_id,
+        pr.proposed_by_user_id,
+    )
     matched, self_err = [], None
     for req in plan.required_approvals:
         if _rk(req) in done:
             continue
         try:
-            va(
-                session,
-                principal,
-                req,
-                org_id=oid,
-                proposed_by_user_id=pr.proposed_by_user_id,
-            )
+            va(session, principal, req, org_id=oid, proposed_by_user_id=pb)
             matched.append(req)
         except cp.SelfApprovalForbidden as exc:
             self_err = exc
@@ -955,22 +1023,16 @@ def decide_patch(
     self_decl = dec == AD.REJECTED and any(r.approval_role == SC_R for r in to_rec)
     actor = Principal.system_worker(oid) if self_decl else principal
     out_dec = "not_reached" if self_decl else dec.value
-    _audit(
-        actor,
-        session,
-        "collab.patch_decided",
-        pr.id,
-        {"goal_id": str(goal.id), "decision": out_dec, "via": via},
-    )
+    det: dict[str, JsonValue] = {"goal_id": str(goal.id), "via": via}
+    _audit(actor, session, "collab.patch_decided", pr.id, {**det, "decision": out_dec})
     if dec == AD.REJECTED:
         _fail_patch(actor, session, goal.id, pr, out_dec, via)
         return pr
     if not _all_done(plan, done):
         return pr
     actors = [prop, *(ap for k, ap in approvers.items() if k != prop.user_id)]
-    return _commit_locked(
-        principal, session, goal, pr, patch, emps, actors, allow_elastic, via, eff_now
-    )
+    args = (principal, session, goal, pr, patch, emps)
+    return _commit_locked(*args, actors, allow_elastic, via, eff_now)
 
 
 def commit_patch(
@@ -983,9 +1045,7 @@ def commit_patch(
     now: datetime | None = None,
 ) -> cm.CollabPatch:
     """Verify caller authority and all approvals, then commit atomically."""
-    uid = _require_web_user(
-        principal, via, "System accounts cannot commit collaboration patches"
-    )
+    uid = _require_web_user(principal, via, "System accounts cannot commit patches")
     eff_now = _utc(now) if now is not None else utc_now()
     goal, pr, patch, emps = _lock_ctx(principal, session, patch_id, via, eff_now)
     prop, plan, _, done, approvers = _approval_state(
@@ -998,6 +1058,5 @@ def commit_patch(
     if not plan.can_direct_commit and not _all_done(plan, done):
         raise PatchConflict("Required collaboration patch approvals are incomplete")
     actors = [prop, *(ap for k, ap in approvers.items() if k != prop.user_id)]
-    return _commit_locked(
-        principal, session, goal, pr, patch, emps, actors, allow_elastic, via, eff_now
-    )
+    args = (principal, session, goal, pr, patch, emps)
+    return _commit_locked(*args, actors, allow_elastic, via, eff_now)

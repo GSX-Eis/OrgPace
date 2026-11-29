@@ -12,6 +12,7 @@ from typing import Any, Self, cast
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.authz.principal import Principal
@@ -19,16 +20,13 @@ from app.domains import scheduling_core as sc
 from app.domains.audit.models import ActorKind, AuditEvent
 from app.domains.audit.service import list_events
 from app.domains.capacity import models as cap
+from app.domains.collab import commit_gate as cg
 from app.domains.collab import models as cm
-from app.domains.collab import policy
+from app.domains.collab import patch_apply, policy
 from app.domains.collab.commit_gate import (
-    CollabNotFound,
     PatchConflict,
     PatchFailed,
     PatchValidationFailed,
-    commit_patch,
-    decide_patch,
-    propose_patch,
 )
 from app.domains.evidence import models as em
 from app.domains.org import models as om
@@ -113,18 +111,18 @@ def _p(eid: UUID, wid: UUID | str, pct: int) -> GP:
 
 
 def _pp(p: Principal, s: Session, gid: UUID, pt: GP, now: datetime = NOW) -> CP:
-    return propose_patch(p, s, gid, pt, now=now)
+    return cg.propose_patch(p, s, gid, pt, now=now)
 
 
 def _dp(
-    p: Principal,
+    p: Any,
     s: Session,
     pid: UUID,
     d: Any = AD.APPROVED,
     r: str | None = None,
-    **kw: Any,
+    now: Any = NOW,
 ) -> CP:
-    return decide_patch(p, s, pid, decision=d, reason=r, now=kw.get("now", NOW))
+    return cg.decide_patch(p, s, pid, decision=d, reason=r, now=now)
 
 
 def _race(fn1: Any, fn2: Any) -> list[str]:
@@ -249,9 +247,7 @@ def test_c4_rejection_releases_hold_and_redacts_private_reason(tx_db: Session) -
     sec = "私人家庭事务"
     pr = _dp(pe, tx_db, pr.id, AD.REJECTED, sec)
     assert pr.status == PS.FAILED and pr.fail_reason == "not_reached"
-    assert not _q(tx_db, CC, org_id=env.oid) and not _q(
-        tx_db, em.Evidence, org_id=env.oid
-    )
+    assert not (_q(tx_db, CC, org_id=env.oid) or _q(tx_db, em.Evidence, org_id=env.oid))
     feed = list_events(
         tx_db, env.oid, target_type="collab_patch", target_ids=[str(pr.id)]
     )
@@ -264,11 +260,10 @@ def test_c4_rejection_releases_hold_and_redacts_private_reason(tx_db: Session) -
     ap = _q(tx_db, CA, patch_id=pr.id, decision=AD.REJECTED)[0]
     kw: dict[str, Any] = {
         "subject_employee_id": ee,
-        "approval_role": ap.approval_role.value,
-        "decision": ap.decision.value,
-        "reason": ap.reason,
         "org_id": env.oid,
+        "reason": ap.reason,
     }
+    kw |= {"approval_role": ap.approval_role.value, "decision": ap.decision.value}
     red = policy.VisibilityPolicy.redact_rejection_for_viewer
     assert red(pe, **kw).decision == "rejected" and red(pe, **kw).reason == sec
     for viewer in (pp, po, pmgr, padm):
@@ -311,14 +306,17 @@ def test_c6_approval_commit_guards_and_dynamic_revalidation(tx_db: Session) -> N
         (policy.SelfApprovalForbidden, lambda: _dp(pp, tx_db, pr.id)),
         (
             policy.CollabForbidden,
-            lambda: propose_patch(pm, tx_db, g.id, p_api, via="api"),
+            lambda: cg.propose_patch(pm, tx_db, g.id, p_api, via="api"),
         ),
-        (policy.CollabForbidden, lambda: commit_patch(pother, tx_db, pr.id, now=NOW)),
+        (
+            policy.CollabForbidden,
+            lambda: cg.commit_patch(pother, tx_db, pr.id, now=NOW),
+        ),
     ):
         with pytest.raises(exc):
             fn()
     with pytest.raises(PatchConflict) as ci:
-        commit_patch(pp, tx_db, pr.id, now=NOW)
+        cg.commit_patch(pp, tx_db, pr.id, now=NOW)
     assert not isinstance(ci.value, PatchFailed)
     pr2 = _pp(pp, tx_db, g2.id, _p(es, w2.id, 20))
     _dp(pm_old, tx_db, pr2.id)
@@ -352,26 +350,6 @@ def test_c7_adr0046_confirms_only_managed_subordinate_forecast(tx_db: Session) -
     assert len(aud) == 1 and aud[0].target_id == str(es)
 
 
-def test_c9_shift_work_preserves_other_pending_hold_capacity(tx_db: Session) -> None:
-    env = _Env(tx_db, "C9")
-    um, _, pm = env.emp("Mgr", env.da, mgr=True)
-    _, _, po = env.emp("Owner", env.da)
-    eu, ee, _ = env.emp("Emp", env.da)
-    w2d = W1 + timedelta(days=7)
-    (env.week(ee, 10, eu), env.week(ee, 10, eu, w2d))
-    g, w = env.gw(um)
-    g.target_end = w2d + timedelta(days=6)
-    _pp(po, tx_db, g.id, _p(ee, w.id, 40))
-    w2_id, sh = u(), SW(str(w.id), 7)
-    wn = WN(str(w2_id), str(g.id), "W2", "D", W1, W1_END)
-    with pytest.raises(PatchValidationFailed) as ei:
-        _pp(pm, tx_db, g.id, GP(ops=(sh, sc.AddWork(wn), _p(ee, w2_id, 60).ops[0])))
-    assert "over_capacity" in ei.value.codes
-    e2 = CE(str(u()), str(ee), str(w.id), 60, w2d, w2d + timedelta(days=6))
-    ok = GP(ops=(sh, sc.UpsertCommitment(e2)))
-    assert _pp(pm, tx_db, g.id, ok).status == PS.COMMITTED
-
-
 def test_c9_recompute_pending_delta_after_formal_reduction(db: Session) -> None:
     bind = db.get_bind()
     with _Env(db, "C9Delta") as env:
@@ -386,13 +364,18 @@ def test_c9_recompute_pending_delta_after_formal_reduction(db: Session) -> None:
         assert _pp(pm, db, g.id, GP(ops=(op(40),))).status == PS.COMMITTED
         pend = _pp(po, db, g.id, GP(ops=(op(50),)))
         assert pend.status == PS.PENDING
+        before_n = len(_q(db, CP, org_id=env.oid))
         for ops in (
             (op(30), _p(ee, w.id, 10).ops[0]),
             (sc.RemoveCommitment(cid), _p(ee, w.id, 40).ops[0]),
         ):
+            prev = cg.preview_patch(pm, db, g.id, GP(ops=ops), now=NOW)
+            assert not prev.is_feasible
+            assert any(f.code == "over_capacity" for f in prev.hard_findings)
             with pytest.raises(PatchValidationFailed) as ei:
                 _pp(pm, db, g.id, GP(ops=ops))
             assert "over_capacity" in ei.value.codes
+        assert len(_q(db, CP, org_id=env.oid)) == before_n
         assert [r.allocation_percent for r in _q(db, CC, org_id=env.oid)] == [40]
         assert pend.status == PS.PENDING
 
@@ -411,6 +394,61 @@ def test_c9_recompute_pending_delta_after_formal_reduction(db: Session) -> None:
             assert (p2 := s2.get(CP, pend_id)) and p2.status == PS.PENDING
 
 
+def test_c9_preview_agrees_with_propose_on_shift(tx_db: Session) -> None:
+    env = _Env(tx_db, "C9Preview")
+    um, _, pm = env.emp("Mgr", env.da, mgr=True)
+    _, _, po = env.emp("Requester", env.da)
+    eu, ee, _ = env.emp("Employee", env.da)
+    w2 = W1 + timedelta(days=7)
+    (env.week(ee, 10, eu), env.week(ee, 10, eu, w2))
+    g, w = env.gw(um)
+    g.target_end = w2 + timedelta(days=6)
+    _pp(po, tx_db, g.id, _p(ee, w.id, 40))
+    new = WN(str(u()), str(g.id), "N", "D", W1, W1_END)
+    bad = GP(ops=(SW(str(w.id), 7), sc.AddWork(new), _p(ee, new.work_id, 60).ops[0]))
+    edge = CE(str(u()), str(ee), str(w.id), 60, w2, w2 + timedelta(days=6))
+    good = GP(ops=(SW(str(w.id), 7), sc.UpsertCommitment(edge)))
+    prev = cg.preview_patch(pm, tx_db, g.id, bad, now=NOW)
+    assert not prev.is_feasible and any(
+        f.code == "over_capacity" for f in prev.hard_findings
+    )
+    assert cg.preview_patch(pm, tx_db, g.id, good, now=NOW).is_feasible
+    with pytest.raises(PatchValidationFailed) as ei:
+        _pp(pm, tx_db, g.id, bad)
+    assert "over_capacity" in ei.value.codes
+    assert _pp(pm, tx_db, g.id, good).status == PS.COMMITTED
+
+
+def test_c3_final_savepoint_failure_persists_failed_and_rolls_back(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bind = db.get_bind()
+    with _Env(db, "C3SP") as env:
+        um, _, pm = env.emp("Mgr", env.da, mgr=True)
+        _, es, _ = env.emp("Sub", env.da)
+        env.fc(es, 20)
+        g, w = env.gw(um)
+        gid, wid = g.id, w.id
+
+        def _boom(*_: Any) -> None:
+            raise IntegrityError("stmt", {}, Exception("forced"))
+
+        monkeypatch.setattr(patch_apply, "confirm_manager_forecasts", _boom)
+        db.commit()
+        with pytest.raises(PatchFailed) as ei:
+            _pp(pm, db, gid, _p(es, wid, 20))
+        assert "integrity_error" in ei.value.codes
+        db.commit()
+        with Session(bind) as s2:
+            pr = _q(s2, CP, org_id=env.oid)[0]
+            assert pr.status == PS.FAILED and pr.committed_at is None
+            assert pr.fail_reason == "integrity_error"
+            evs = _q(s2, AE, org_id=env.oid, action="collab.patch_failed")
+            assert any(a.target_id == str(pr.id) for a in evs)
+            assert not _q(s2, CC, org_id=env.oid) and not _q(s2, CWk, org_id=env.oid)
+            assert (g2 := s2.get(CG, gid)) and g2.revision == 1
+
+
 def test_c8_cross_tenant_returns_404_with_zero_mutation(tx_db: Session) -> None:
     ea, eb = _Env(tx_db, "C8A", "direct_consent"), _Env(tx_db, "C8B")
     ua, emp_a, pa = ea.emp("Alice", ea.da)
@@ -418,13 +456,12 @@ def test_c8_cross_tenant_returns_404_with_zero_mutation(tx_db: Session) -> None:
     ea.week(emp_a, 10, ua)
     ga, wa = ea.gw(ua)
     pr = _pp(pa, tx_db, ga.id, _p(emp_a, wa.id, 20))
-    calls = (
+    for fn in (
         lambda: _pp(pb, tx_db, ga.id, _p(emp_a, wa.id, 10)),
         lambda: _dp(pb, tx_db, pr.id),
-        lambda: commit_patch(pb, tx_db, pr.id, now=NOW),
-    )
-    for fn in calls:
-        with pytest.raises(CollabNotFound) as ei:
+        lambda: cg.commit_patch(pb, tx_db, pr.id, now=NOW),
+    ):
+        with pytest.raises(cg.CollabNotFound) as ei:
             fn()
         assert ei.value.status_code == 404
     tx_db.refresh(ga)
@@ -438,7 +475,5 @@ def test_c10_audit_events_have_frontend_and_i18n_labels() -> None:
     evs = [f"collab.patch_{s}" for s in ("proposed", "decided", "committed", "failed")]
     assert all(f'"{ev}"' in lbls for ev in evs)
     for loc in ("en", "zh-CN"):
-        acts = json.loads(
-            (root / f"frontend/src/i18n/locales/{loc}/audit.json").read_text()
-        )["actions"]
-        assert all(acts.get(ev.replace(".", "_")) for ev in evs)
+        raw = (root / f"frontend/src/i18n/locales/{loc}/audit.json").read_text()
+        assert all(json.loads(raw)["actions"].get(ev.replace(".", "_")) for ev in evs)
