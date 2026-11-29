@@ -89,10 +89,12 @@ class _Env:
         return fn(self.db, self.oid, window_start=s, window_end=e, now=NOW, **kw)
 
 
-def _up(c: object, p: UUID, w: object, pct: int, s: date) -> dict[str, object]:
+def _up(
+    c: object, p: UUID, w: object, pct: int, s: date, e: date | None = None
+) -> dict[str, object]:
     d: dict[str, object] = {"commitment_id": str(c), "person_id": str(p)}
     d |= {"work_id": str(w), "allocation_percent": pct}
-    d |= {"start_date": s.isoformat(), "end_date": s.isoformat()}
+    d |= {"start_date": s.isoformat(), "end_date": (e or s).isoformat()}
     return {"op": "upsert_commitment", "commitment": d}
 
 
@@ -223,9 +225,14 @@ def test_g4_g5_g7_holds_history_and_tenant_isolation(tx_db: Session) -> None:
     r2 = {"goal_id": gb, "work_id": wb, "relation_kind": rk_p, "collaboration_kind": ck}
     B.mk(cm.CollabRelation, r2 | {"source_employee_id": eb1, "target_employee_id": eb2})
 
-    ch, cs, ce = u(), u(), u()
-    sub = _up(cs, eb, u(), 15, W2)["commitment"]
-    spl = {"op": "split_work", "source_work_id": str(w1), "new_commitments": [sub]}
+    ch, cs, ce, sw = u(), u(), u(), u()
+    sub = _up(cs, eb, sw, 15, W2)["commitment"]
+    spl = {
+        "op": "split_work",
+        "source_work_id": str(w1),
+        "new_works": [{"work_id": str(sw), "goal_id": str(ga1)}],
+        "new_commitments": [sub],
+    }
     ops = [_up(c1.id, eb, w1, 20, W1), _up(ch, eb, w1, 30, W1), spl]
     p_ok = A.patch(ga1, ops, NOW + timedelta(hours=24))
     A.patch(ga1, [_up(ce, eb, w1, 40, W1)], NOW - timedelta(seconds=1))
@@ -247,3 +254,61 @@ def test_g4_g5_g7_holds_history_and_tenant_isolation(tx_db: Session) -> None:
     assert {c.commitment_id for c in pb.active_commitments} == exp_pb
     for kw in ({"exclude_patch_id": p_ok.id}, {"include_pending_holds": False}):
         assert {c.commitment_id for c in A.load(**kw).all_commitments()} == exp_c
+
+
+def test_week_window_keeps_existing_week_load(tx_db: Session) -> None:
+    env = _Env(tx_db, "week-window")
+    eid, (gid, wid) = env.emp("A"), env.gw("G", W1, W2)
+    for w in (W1, W2):
+        cw_d = {"employee_id": eid, "week_start": w, "other_percent": 0}
+        env.mk(cap.CapacityWeek, cw_d | {"confirmed_by_user_id": env.uid})
+    c = env.cmt(gid, wid, eid, 40)
+    sp = {"goal_id": gid, "work_id": wid, "employee_id": eid, "allocation_percent": 20}
+    c_sp = env.mk(
+        cm.CollabCommitment,
+        sp | {"status": cm.CommitmentStatus.ACTIVE, "start_date": W1, "end_date": W2},
+    )
+    env.patch(gid, [_up(u(), eid, wid, 10, W1, W2)], NOW + timedelta(hours=1))
+    friday = W1 + timedelta(days=4)
+    g_fri = env.load(friday, friday)
+    assert sum(x.allocation_percent for x in g_fri.all_commitments(str(eid))) == 70
+    assert g_fri.commitment(str(c.id)) and g_fri.commitment(str(c_sp.id))
+    g_w2 = env.load(W2, W2)
+    assert g_w2.availability_for_week(str(eid), W1) is not None
+    assert g_w2.availability_for_week(str(eid), W2) is not None
+
+
+def test_adjustment_hold_reserves_increment_and_migration(tx_db: Session) -> None:
+    env = _Env(tx_db, "adjustment")
+    ea, eb = env.emp("A"), env.emp("B")
+    gid, wid = env.gw("G", W1, W2)
+    c = env.cmt(gid, wid, ea, 20)
+    p = env.patch(gid, [_up(c.id, ea, wid, 50, W1)], NOW + timedelta(hours=1))
+    held, plain = env.load(W1, W2), env.load(W1, W2, exclude_patch_id=p.id)
+
+    def _sum(g: WorldGraph, pid: UUID) -> int:
+        return sum(x.allocation_percent for x in g.all_commitments(str(pid)))
+
+    assert _sum(held, ea) == 50 and _sum(plain, ea) == 20
+    assert graph_store.compute_graph_fingerprint(
+        held
+    ) != graph_store.compute_graph_fingerprint(plain)
+    env.patch(gid, [_up(c.id, eb, wid, 35, W2)], NOW + timedelta(hours=1))
+    moved = env.load(W1, W2, exclude_patch_id=p.id)
+    assert _sum(moved, ea) == 20 and _sum(moved, eb) == 35
+
+
+def test_pending_hold_rejects_foreign_person_or_wrong_goal_work(tx_db: Session) -> None:
+    A, B = _Env(tx_db, "HA"), _Env(tx_db, "HB")
+    ea, eb, nw_bad = A.emp("A"), B.emp("B"), u()
+    (ga1, wa1), (ga2, wa2), (_, wb) = A.gw("G1"), A.gw("G2"), B.gw("GB")
+    bad_ops = [
+        _up(u(), eb, wa1, 25, W1),
+        _up(u(), ea, wb, 25, W1),
+        _up(u(), ea, wa2, 25, W1),
+        _up(u(), ea, u(), 25, W1),
+        {"op": "add_work", "work": {"work_id": str(nw_bad), "goal_id": str(ga2)}},
+        _up(u(), ea, nw_bad, 25, W1),
+    ]
+    A.patch(ga1, bad_ops, NOW + timedelta(hours=1))
+    assert A.load().all_commitments() == ()

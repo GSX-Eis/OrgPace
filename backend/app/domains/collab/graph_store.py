@@ -6,7 +6,7 @@ import hashlib
 import json
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, cast
 from uuid import UUID
@@ -80,15 +80,34 @@ def _pcomm(raw: object) -> sc.CommitmentEdge | None:
     return None
 
 
-def _patch_holds(ops: Sequence[Mapping[str, object]]) -> list[sc.CommitmentEdge]:
+def _patch_holds(
+    ops: Sequence[Mapping[str, object]], patch_gid: str
+) -> tuple[list[sc.CommitmentEdge], set[str]]:
     out: dict[str, sc.CommitmentEdge] = {}
+    new_wids: set[str] = set()
+
+    def _add_nw(raw: object) -> None:
+        if isinstance(raw, Mapping):
+            wid, gid = raw.get("work_id") or raw.get("id"), raw.get("goal_id")
+            if isinstance(wid, str) and wid and (gid is None or gid == patch_gid):
+                new_wids.add(wid)
+
     for op in ops:
         k = str(op.get("op") or op.get("kind") or op.get("type") or "").lower()
-        if k in {"upsert_commitment", "upsertcommitment"}:
+        if k in {"add_work", "addwork"}:
+            sub = op.get("work")
+            _add_nw(sub if isinstance(sub, Mapping) else op)
+        elif k in {"upsert_commitment", "upsertcommitment"}:
             sub = op.get("commitment")
             if e := _pcomm(sub if isinstance(sub, Mapping) else op):
                 out[e.commitment_id] = e
         elif k in {"split_work", "splitwork", "merge_works", "mergeworks"}:
+            if k in {"split_work", "splitwork"}:
+                nw = op.get("new_works") or op.get("works")
+                for w in nw if isinstance(nw, list) else ():
+                    _add_nw(w)
+            else:
+                _add_nw(op.get("merged_work") or op.get("work"))
             raw = op.get("new_commitments") or op.get("commitments")
             for item in raw if isinstance(raw, list) else ():
                 if e := _pcomm(item):
@@ -96,7 +115,7 @@ def _patch_holds(ops: Sequence[Mapping[str, object]]) -> list[sc.CommitmentEdge]
         elif k in {"remove_commitment", "removecommitment"}:
             if isinstance(cid := op.get("commitment_id"), str):
                 out.pop(cid, None)
-    return list(out.values())
+    return list(out.values()), new_wids
 
 
 def _load_caps(
@@ -218,28 +237,30 @@ def _load_avail(
     CF, CU = cap.CapacityWeekForecast, cap.CapacityUnavailability
     st = db.exec(select(CS).where(CS.org_id == oid)).one_or_none()
     reg = st.default_allocation_cap_percent if st is not None else 70
-    we_end = ws_c + timedelta(days=6) if ws_c else None
+    av_f = min(ws_f, min(gw)) if ws_f and gw else ws_f
+    av_c = max(ws_c, max(gw)) if ws_c and gw else ws_c
+    av_end = av_c + timedelta(days=6) if av_c else None
 
     def _r(m: Any, cs: Any, ce: Any, end: date | None) -> list[Any]:
         q = select(m).where(m.org_id == oid, col(m.employee_id).in_(eids))
-        return list(db.exec(_win(q, cs, ce, ws_f, end)).all())
+        return list(db.exec(_win(q, cs, ce, av_f, end)).all())
 
     conf: dict[tuple[UUID, date], int] = {}
     ew: dict[UUID, set[date]] = defaultdict(set)
-    for r in _r(CW, CW.week_start, CW.week_start, ws_c):
+    for r in _r(CW, CW.week_start, CW.week_start, av_c):
         conf[(r.employee_id, r.week_start)] = r.other_percent
         ew[r.employee_id].add(r.week_start)
     fc_map: dict[tuple[UUID, date], tuple[int, _AvailSrc]] = {}
-    for fc in _r(CF, CF.week_start, CF.week_start, ws_c):
+    for fc in _r(CF, CF.week_start, CF.week_start, av_c):
         m = fc.source == cap.ForecastSource.MANAGER_OVERRIDE
         fs: _AvailSrc = "manager_override" if m else "agent_auto"
         fc_map[(fc.employee_id, fc.week_start)] = (fc.forecast_other_percent, fs)
         ew[fc.employee_id].add(fc.week_start)
     unav: dict[UUID, list[cap.CapacityUnavailability]] = defaultdict(list)
-    for u in _r(CU, CU.start_date, CU.end_date, we_end):
+    for u in _r(CU, CU.start_date, CU.end_date, av_end):
         unav[u.employee_id].append(u)
-        s = max(u.start_date, ws_f) if ws_f else u.start_date
-        e = min(u.end_date, we_end) if we_end else u.end_date
+        s = max(u.start_date, av_f) if av_f else u.start_date
+        e = min(u.end_date, av_end) if av_end else u.end_date
         ew[u.employee_id].update(sc.iter_weeks(s, e))
 
     anchor_w, mw = _anchor(db, oid, now), calendar.MAX_WORKLOAD_WEEKS
@@ -248,12 +269,11 @@ def _load_avail(
         base_w = set(sc.iter_weeks(st_w, ws_c)) if st_w <= ws_c else set()
     else:
         base_w = {st_w + timedelta(weeks=i) for i in range(mw)}
-    sgw = {w for w in gw if (not ws_f or w >= ws_f) and (not ws_c or w <= ws_c)}
 
     out: dict[UUID, tuple[sc.WeeklyAvailability, ...]] = {}
     for eid in eids:
         ur, items = unav[eid], []
-        for ws in sorted(base_w | sgw | ew[eid]):
+        for ws in sorted(base_w | gw | ew[eid]):
             days = 0
             for d in range(5):
                 dy = ws + timedelta(days=d)
@@ -340,9 +360,15 @@ def load_world_graph(
         r_rows = list(session.exec(rq.order_by(col(CR.id))).all())
     wids = {w.id for w in w_rows}
 
+    ws_f = calendar.week_start(window_start) if window_start else None
+    ws_c = calendar.week_start(window_end) if window_end else None
+    we_c = ws_c + timedelta(days=6) if ws_c else None
+
     seen_c: dict[str, sc.CommitmentEdge] = {}
     p_cmts: dict[str, list[sc.CommitmentEdge]] = defaultdict(list)
     g_cmts: dict[str, sc.CommitmentEdge] = {}
+    formal_by_id: dict[str, sc.CommitmentEdge] = {}
+    formal_weeks: dict[str, set[date]] = {}
 
     def _rec(edge: sc.CommitmentEdge, gid: UUID) -> None:
         if edge.commitment_id not in seen_c:
@@ -352,29 +378,78 @@ def load_world_graph(
                 g_cmts[edge.commitment_id] = edge
 
     cq = select(CC).where(CC.org_id == org_id, CC.status == cm.CommitmentStatus.ACTIVE)
-    cq = _win(cq, CC.start_date, CC.end_date, window_start, window_end)
-    for c in session.exec(cq.order_by(col(CC.id))).all():
+    for c in session.exec(
+        _win(cq, CC.start_date, CC.end_date, ws_f, we_c).order_by(col(CC.id))
+    ).all():
         a = (str(c.id), str(c.employee_id), str(c.work_id), c.allocation_percent)
-        _rec(sc.CommitmentEdge(*a, c.start_date, c.end_date, c.role_in_work), c.goal_id)
+        ce = sc.CommitmentEdge(*a, c.start_date, c.end_date, c.role_in_work)
+        _rec(ce, c.goal_id)
+        formal_by_id[ce.commitment_id] = ce
+        formal_weeks[ce.commitment_id] = set(sc.iter_weeks(ce.start_date, ce.end_date))
 
     if include_pending_holds:
+        valid_pids = {str(e.id) for e in emps}
+        wg_rows = session.exec(
+            select(CW.id, CW.goal_id).where(CW.org_id == org_id)
+        ).all()
+        work_goals = dict(wg_rows)
         eff, hc = _utc(now) if now is not None else utc_now(), col(CP.hold_expires_at)
         pq = select(CP).where(CP.org_id == org_id, CP.status == cm.PatchStatus.PENDING)
         pq = pq.where(hc.is_not(None), hc > eff)
         if exclude_patch_id is not None:
             pq = pq.where(CP.id != exclude_patch_id)
         for patch in session.exec(pq.order_by(col(CP.created_at), col(CP.id))).all():
-            if patch.hold_expires_at and _utc(patch.hold_expires_at) > eff:
-                for e in _patch_holds(patch.ops):
-                    ok_s = not window_start or e.end_date >= window_start
-                    if ok_s and (not window_end or e.start_date <= window_end):
-                        _rec(e, patch.goal_id)
+            if not (patch.hold_expires_at and _utc(patch.hold_expires_at) > eff):
+                continue
+            edges, new_wids = _patch_holds(patch.ops, str(patch.goal_id))
+            for e in edges:
+                wid_u = _puuid(e.work_id)
+                ok_w = (
+                    wid_u is not None and work_goals.get(wid_u) == patch.goal_id
+                ) or (e.work_id in new_wids)
+                if (
+                    e.person_id not in valid_pids
+                    or not ok_w
+                    or e.allocation_percent <= 0
+                    or e.end_date < e.start_date
+                ):
+                    continue
+                if (ws_f and e.end_date < ws_f) or (we_c and e.start_date > we_c):
+                    continue
+                if (cf := formal_by_id.get(e.commitment_id)) is None:
+                    cid = (
+                        e.commitment_id
+                        if e.commitment_id not in seen_c
+                        else f"{e.commitment_id}::hold::{patch.id}"
+                    )
+                    _rec(
+                        replace(e, commitment_id=cid) if cid != e.commitment_id else e,
+                        patch.goal_id,
+                    )
+                    continue
+                fw = formal_weeks[e.commitment_id]
+                for ws in sc.iter_weeks(e.start_date, e.end_date):
+                    f_pw = (
+                        cf.allocation_percent
+                        if (e.person_id == cf.person_id and ws in fw)
+                        else 0
+                    )
+                    if (delta := e.allocation_percent - f_pw) > 0:
+                        hid = f"{e.commitment_id}::hold::{patch.id}::{ws.isoformat()}"
+                        h_e = sc.CommitmentEdge(
+                            hid,
+                            e.person_id,
+                            e.work_id,
+                            delta,
+                            ws,
+                            ws + timedelta(days=6),
+                            e.role_in_work,
+                        )
+                        _rec(h_e, patch.goal_id)
 
     gw = {w for g in g_rows for w in sc.iter_weeks(g.target_start, g.target_end)}
     gw |= {w for wk in w_rows for w in sc.iter_weeks(wk.window_start, wk.window_end)}
     gw |= {w for e in seen_c.values() for w in sc.iter_weeks(e.start_date, e.end_date)}
-    ws_f = calendar.week_start(window_start) if window_start else None
-    ws_c = calendar.week_start(window_end) if window_end else None
     avail = _load_avail(session, org_id, eids, ws_f, ws_c, gw, now)
 
     people = []
