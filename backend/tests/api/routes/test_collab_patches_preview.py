@@ -150,7 +150,7 @@ def env() -> Generator[_Env]:
         fb = {"op": "inject_rt_feedback", "kind": "leave", "person_id": str(b1)}
         fb |= {"week_start": W2.isoformat(), "capacity_deduction_percent": 30}
         meta = {"op": "patch_meta", "note": "内部沟通:跨组排期调整"}
-        po: list[Any] = [_cm(b1, e.w2, 15), _cm(b2, e.w2, 20), meta, fb]
+        po: list[Any] = [meta, _cm(b1, e.w2, 15), _cm(b2, e.w2, 20), fb]
         po += [{"op": "add_relation", "relation": rl | {"target_id": str(b2)}}]
         po.append(fb | {"person_id": str(b2)})
         PK, PS = cm.PatchKind, cm.PatchStatus
@@ -322,48 +322,50 @@ def test_c5_c6_pending_isolation(env: _Env, client: TestClient, db: Session) -> 
         _404(bo, "foreign")
     fr = env.refs["foreign"]
     fp = Principal(ActorKind.USER, env.foid, fr[0], fr[1], True, frozenset())
-    pi = queries.PatchPreviewInput(**pv0)
-    ql, qg = queries.list_patches, queries.get_patch_detail
-    qp = queries.preview_goal_patch
-    for fn, args in ((ql, ()), (qg, (env.p_pend,)), (qp, (pi,))):
-        with pytest.raises(CollabForbidden) as exc:
-            fn(fp, db, *args, org_id=env.oid)
-        assert exc.value.status_code == 403
-
-    def _pf(r: str, **ps: Any) -> set[str]:
-        pm = {"pending_for_me": True} | ps
-        res = _req(client, env, r, "get", "/patches", params=pm)
-        return {x["id"] for x in res.json()}
-
-    pid, bad = str(env.p_pend), {str(env.p_exp), str(env.p_rej)}
-    assert not _pf("emp_a") and pid not in _pf("admin")
-    assert not _pf("admin", status="committed")
-    assert not ql(Principal.system_worker(env.oid), db, pending_for_me=True)
-    for role in ("owner", "mgr_b", "emp_b1", "emp_b2"):
-        assert pid in (ids := _pf(role)) and not (bad & ids)
-
-    def _ca(r: str, ar: Any, o_s: str, i_s: str, sub: Any = None) -> None:
-        ak: dict[str, Any] = {"org_id": env.oid, "patch_id": env.p_pend}
-        ak |= {"approval_role": ar, "approver_user_id": env.refs[r][0]}
-        db.add(ap := CPA(**ak, subject_employee_id=sub, decision=AD.APPROVED))
-        db.commit()
-        try:
-            assert not any(pid in _pf(x) for x in o_s.split())
-            assert all(pid in _pf(x) for x in i_s.split())
-        finally:
-            db.delete(ap)
-            db.commit()
-
-    _ca("owner", AR.GOAL_OWNER, "owner", "emp_b2")
+    Q, pi = queries, queries.PatchPreviewInput(**pv0)
+    ql, qg = Q.list_patches, Q.get_patch_detail
     try:
+        for fn, args in ((ql, ()), (qg, (env.p_pend,)), (Q.preview_goal_patch, (pi,))):
+            with pytest.raises(CollabForbidden) as exc:
+                fn(fp, db, *args, org_id=env.oid)
+            assert exc.value.status_code == 403
+
+        def _pf(r: str, **ps: Any) -> set[str]:
+            pm = {"pending_for_me": True} | ps
+            res = _req(client, env, r, "get", "/patches", params=pm)
+            return {x["id"] for x in res.json()}
+
+        pid, bad = str(env.p_pend), {str(env.p_exp), str(env.p_rej)}
+        assert not _pf("emp_a") and pid not in _pf("admin")
+        assert not _pf("admin", status="committed")
+        assert not ql(Principal.system_worker(env.oid), db, pending_for_me=True)
+        for role in ("owner", "mgr_b", "emp_b1", "emp_b2"):
+            assert pid in (ids := _pf(role)) and not (bad & ids)
+
+        def _ca(r: str, ar: Any, o_s: str, i_s: str, sub: bool = False) -> None:
+            ak: dict[str, Any] = {"org_id": env.oid, "patch_id": env.p_pend}
+            ak |= {"approval_role": ar, "approver_user_id": env.refs[r][0]}
+            se = env.refs[r][1] if sub else None
+            db.add(ap := CPA(**ak, subject_employee_id=se, decision=AD.APPROVED))
+            db.commit()
+            try:
+                assert not any(pid in _pf(x) for x in o_s.split())
+                assert all(pid in _pf(x) for x in i_s.split())
+            finally:
+                db.delete(ap)
+                db.commit()
+
+        _ca("owner", AR.GOAL_OWNER, "owner", "emp_b2")
         _mode(db, env.oid, True, "department_scoped", "direct_consent")
         assert not any(pid in _pf(r) for r in ("mgr_b", "admin", "emp_a"))
         assert all(pid in _pf(r) for r in ("owner", "emp_b1", "emp_b2"))
-        _ca("emp_b1", AR.SELF_CONSENT, "emp_b1", "emp_b2 owner", env.refs["emp_b1"][1])
-        assert _req(client, env, "admin", "get", f"/patches/{u()}").status_code == 404
+        _ca("emp_b1", AR.SELF_CONSENT, "emp_b1", "emp_b2 owner", True)
+        r404 = _req(client, env, "admin", "get", f"/patches/{u()}")
+        assert r404.status_code == 404
         with pytest.raises(commit_gate.CollabNotFound):
             qg(fp, db, u())
         _mode(db, env.oid, False)
         _404(env.oid, "admin")
     finally:
+        db.rollback()
         _mode(db, env.oid, True)
