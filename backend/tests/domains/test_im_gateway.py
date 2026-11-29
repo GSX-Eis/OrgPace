@@ -1334,3 +1334,71 @@ def test_refresh_resets_backoff_after_connect_enters_poll_and_logs_cancelled(
     asyncio.run(run())
     assert "synthetic connect secret" not in caplog.text
     assert "synthetic poll secret" not in caplog.text
+
+
+def test_feishu_idle_resets_backoff(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from queue import Empty
+    from types import SimpleNamespace
+
+    g = gateway.Gateway(engine)
+    org_id = uuid4()
+    key = (org_id, "feishu")
+    credentials = encrypt_secret("{}")
+    g.restart_delays[key] = 4
+    monkeypatch.setattr(g, "wanted", lambda: {key: credentials})
+    monkeypatch.setattr(g, "connection_state", lambda *_args: True)
+    delays: list[float] = []
+    orig_sleep = asyncio.sleep
+
+    async def backoff(seconds: float) -> None:
+        if seconds < 1:
+            await orig_sleep(0)
+            return
+        delays.append(seconds)
+
+    async def run() -> None:
+        idle = asyncio.Event()
+        crash = False
+
+        def empty_queue() -> tuple[str, object]:
+            idle.set()
+            if crash:
+                raise RuntimeError("synthetic-feishu-crash")
+            raise Empty
+
+        class Idle(gateway.Feishu):
+            def __init__(self, *_args: object) -> None:
+                self.process = SimpleNamespace(is_alive=lambda: True)
+                self.events = SimpleNamespace(get_nowait=empty_queue)
+
+            async def test_connection(self) -> str:
+                return "synthetic"
+
+            async def close(self) -> None:
+                return None
+
+        monkeypatch.setitem(gateway.ADAPTERS, "feishu", Idle)
+        monkeypatch.setattr(gateway.asyncio, "sleep", backoff)
+        await g.refresh()
+        task = g.tasks[key][1]
+        try:
+            await asyncio.wait_for(idle.wait(), 1)
+            assert not task.done() and key not in g.restart_delays
+            crash = True
+            await asyncio.wait_for(
+                asyncio.gather(task, return_exceptions=True), timeout=1
+            )
+            await g.refresh()
+            assert g.restart_delays[key] == 2
+            assert "retry_in=1 error=RuntimeError" in caplog.text
+        finally:
+            for _, running in g.tasks.values():
+                running.cancel()
+            await asyncio.gather(
+                *(running for _, running in g.tasks.values()), return_exceptions=True
+            )
+
+    asyncio.run(run())
+    assert "synthetic-feishu-crash" not in caplog.text

@@ -429,20 +429,27 @@ class Gateway:
             if pending.get(user) is task:
                 del pending[user]
 
+        def mark_ready() -> None:
+            nonlocal on_ready
+            if on_ready is not None:
+                on_ready()
+                on_ready = None
+
+        ready_handle = (
+            asyncio.get_running_loop().call_soon(mark_ready)
+            if on_ready is not None
+            else None
+        )
         try:
             async with asyncio.TaskGroup() as group:
                 while True:
                     async for event in adapter.poll():
-                        if on_ready is not None:
-                            on_ready()
-                            on_ready = None
+                        mark_ready()
                         user = event.external_user_id
                         task = group.create_task(handle(event, pending.get(user)))
                         pending[user] = task
                         task.add_done_callback(partial(finished, user))
-                    if on_ready is not None:
-                        on_ready()
-                        on_ready = None
+                    mark_ready()
                     if isinstance(
                         adapter, Wecom
                     ) and utc_now() - heartbeat_written_at >= timedelta(minutes=1):
@@ -459,6 +466,9 @@ class Gateway:
         except ExceptionGroup as errors:
             # TaskGroup joins all children before preserving the existing reconnect path.
             raise errors.exceptions[0] from None
+        finally:
+            if ready_handle is not None:
+                ready_handle.cancel()
 
     async def connect(self, org_id: UUID, platform: Platform, credentials: str) -> None:
         delay = 1
