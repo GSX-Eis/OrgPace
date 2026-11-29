@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
-from typing import cast
+from typing import Any, cast
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -21,9 +21,13 @@ from app.domains.collab import graph_store
 from app.domains.collab import models as cm
 from app.domains.collab import policy as cp
 from app.domains.collab.patch_codec import PatchInvalid as PatchInvalid
-from app.domains.collab.patch_codec import encode_patch, validate_patch_scope
+from app.domains.collab.patch_codec import (
+    encode_patch,
+    parse_collab_uuid,
+    validate_patch_scope,
+)
 from app.domains.evidence import models as em
-from app.domains.org.models import Employee
+from app.domains.org import models as om
 
 HOLD_DURATION = timedelta(hours=72)
 _PRIV_KEYS = frozenset(
@@ -108,41 +112,132 @@ def _load_modes(db: Session, oid: UUID) -> tuple[cp.VisibilityMode, cp.ApprovalM
     return cp.VisibilityMode(row.visibility_mode), cp.ApprovalMode(row.approval_mode)
 
 
-def _can_view(
-    p: Principal,
-    mode: cp.VisibilityMode,
-    eid: UUID,
-    emps: Mapping[UUID, Employee],
-    gp: bool,
+def _validate_patch_object_ownership(
+    db: Session, oid: UUID, gid: UUID, patch: sc.GraphPatch, before: sc.WorldGraph
+) -> None:
+    """Block patching or referencing persisted/held objects belonging to other goals."""
+    wids, cids, raw_cids, rids = set[UUID](), set[UUID](), set[str](), set[UUID]()
+
+    def _add(raw: str | None, out: set[UUID]) -> None:
+        if raw and (u := parse_collab_uuid(raw)) is not None:
+            out.add(u)
+
+    def _rel(r: sc.RelationEdge) -> None:
+        _add(r.relation_id, rids)
+        refs = (
+            (r.source_id, r.target_id)
+            if r.relation_type == "work_dependency"
+            else (r.work_id,)
+        )
+        for ref in refs:
+            _add(ref, wids)
+
+    def _comm(c: sc.CommitmentEdge) -> None:
+        raw_cids.add(c.commitment_id)
+        _add(c.commitment_id, cids)
+        _add(c.work_id, wids)
+
+    for op in patch.ops:
+        ws = (
+            (op.work,)
+            if isinstance(op, sc.AddWork)
+            else op.new_works
+            if isinstance(op, sc.SplitWork)
+            else (op.merged_work,)
+            if isinstance(op, sc.MergeWorks)
+            else ()
+        )
+        for w in ws:
+            _add(w.work_id, wids)
+            _add(w.parent_work_id, wids)
+        for r in (
+            (op.relation,)
+            if isinstance(op, sc.AddRelation)
+            else getattr(op, "new_relations", ())
+        ):
+            _rel(r)
+        for c in (
+            (op.commitment,)
+            if isinstance(op, sc.UpsertCommitment)
+            else getattr(op, "new_commitments", ())
+        ):
+            _comm(c)
+        if isinstance(op, (sc.RemoveWork, sc.ShiftWorkWindow, sc.InjectRTFeedback)):
+            _add(op.work_id, wids)
+        elif isinstance(op, sc.SplitWork):
+            _add(op.source_work_id, wids)
+        elif isinstance(op, sc.MergeWorks):
+            wids.update(u for s in op.source_work_ids if (u := parse_collab_uuid(s)))
+        elif isinstance(op, sc.RemoveRelation):
+            _add(op.relation_id, rids)
+        elif isinstance(op, sc.RemoveCommitment):
+            raw_cids.add(op.commitment_id)
+            _add(op.commitment_id, cids)
+
+    holds = {c.commitment_id for c in before.all_commitments()}
+    if raw_cids & (holds - {c.commitment_id for c in before.commitments}):
+        raise PatchInvalid("Cannot modify commitment belonging to another goal")
+    tbls = (
+        (cm.CollabWork, wids, "work"),
+        (cm.CollabCommitment, cids, "commitment"),
+        (cm.CollabRelation, rids, "relation"),
+    )
+    for cls, ids, lbl in tbls:
+        if not ids:
+            continue
+        m = cast(Any, cls)
+        q = select(m.goal_id).where(m.org_id == oid, col(m.id).in_(sorted(ids)))
+        if any(rgid != gid for rgid in db.exec(q).all()):
+            raise PatchInvalid(f"Cannot reference or modify {lbl} from another goal")
+
+
+def _can_view_emp(
+    p: Principal, mode: cp.VisibilityMode, emp: om.Employee | None, gp: bool
 ) -> bool:
-    if (emp := emps.get(eid)) is None:
+    if emp is None:
         return False
     return cp.VisibilityPolicy.can_view_person_detail(
         p,
         mode=mode,
         employee_org_id=emp.org_id,
-        employee_id=eid,
+        employee_id=emp.id,
         employee_department_id=emp.department_id,
         is_authorized_global_planner=gp,
     )
+
+
+def _can_view_user(
+    p: Principal,
+    mode: cp.VisibilityMode,
+    uid: UUID,
+    u_emps: Mapping[UUID, om.Employee | None],
+    gp: bool,
+) -> bool:
+    if p.user_id == uid:
+        return True
+    if uid not in u_emps:
+        return False
+    if mode == cp.VisibilityMode.OPEN or p.is_org_admin or gp:
+        return True
+    return _can_view_emp(p, mode, u_emps[uid], gp)
 
 
 def _redact(
     findings: Sequence[sc.ValidationFinding],
     p: Principal,
     mode: cp.VisibilityMode,
-    emps: Mapping[UUID, Employee],
+    emps: Mapping[UUID, om.Employee],
     gp: bool,
 ) -> tuple[PreviewFinding, ...]:
     out: list[PreviewFinding] = []
     for f in findings:
-        pid = _opt_uuid(f.person_id)
-        d = {k: cast(JsonValue, v) for k, v in f.details}
-        vis = pid is None or _can_view(p, mode, pid, emps, gp)
+        pid, d = _opt_uuid(f.person_id), {k: cast(JsonValue, v) for k, v in f.details}
+        vis = pid is None or _can_view_emp(p, mode, emps.get(pid), gp)
         if vis and isinstance(mraw := d.get("mentor_person_id"), str):
             mid = _opt_uuid(mraw)
-            if mid is None or not _can_view(p, mode, mid, emps, gp):
+            if mid is None or not _can_view_emp(p, mode, emps.get(mid), gp):
                 d.pop("mentor_person_id", None)
+        det = d if vis else {k: v for k, v in d.items() if k not in _PRIV_KEYS}
         out.append(
             PreviewFinding(
                 code=f.code,
@@ -152,46 +247,59 @@ def _redact(
                 work_id=f.work_id,
                 goal_id=f.goal_id,
                 week_start=f.week_start,
-                details=d
-                if vis
-                else {k: v for k, v in d.items() if k not in _PRIV_KEYS},
+                details=det,
             )
         )
     return tuple(out)
 
 
-def _load_emps_and_sources(
-    db: Session,
-    oid: UUID,
-    touched: Sequence[UUID],
-    findings: Sequence[sc.ValidationFinding],
-) -> tuple[dict[UUID, Employee], dict[UUID, set[str]]]:
-    extra = {u for f in findings if (u := _opt_uuid(f.person_id))}
-    for f in findings:
-        for k, v in f.details:
-            if k == "mentor_person_id" and isinstance(v, str) and (u := _opt_uuid(v)):
-                extra.add(u)
-    all_eids = sorted(set(touched) | extra)
-    emps = (
-        {
-            e.id: e
-            for e in db.exec(
-                select(Employee).where(
-                    Employee.org_id == oid, col(Employee.id).in_(all_eids)
-                )
-            ).all()
-        }
-        if all_eids
-        else {}
-    )
-    srcs: dict[UUID, set[str]] = {eid: set() for eid in touched}
-    if touched:
-        EV = em.Evidence
+def _satisfies_cap(
+    g: sc.WorldGraph, p: sc.PersonNode, req: sc.CapabilityRequirement
+) -> bool:
+    rk = g.capability_rank(req.minimum_level)
+    for c in p.capabilities:
+        if c.key == req.key and c.status != "unverified":
+            ok_rank = rk >= 0 and g.capability_rank(c.level) >= rk
+            if ok_rank or (rk < 0 and c.level == req.minimum_level):
+                return True
+    return False
+
+
+def _matched_caps(
+    after: sc.WorldGraph, pnode: sc.PersonNode | None, eid: str
+) -> tuple[str, ...]:
+    if pnode is None:
+        return ()
+    wmap = {w.work_id: w for w in after.works}
+    wids = {
+        c.work_id
+        for c in after.all_commitments(eid)
+        if c.end_date >= c.start_date and c.allocation_percent > 0 and c.work_id in wmap
+    }
+    keys = {
+        req.key
+        for wid in wids
+        for req in wmap[wid].required_capabilities
+        if _satisfies_cap(after, pnode, req)
+    }
+    return tuple(sorted(keys))
+
+
+def _load_ctx(
+    db: Session, oid: UUID, eids: list[UUID], uids: set[UUID]
+) -> tuple[
+    dict[UUID, om.Employee], dict[UUID, set[str]], dict[UUID, om.Employee | None]
+]:
+    E, EV, OM = om.Employee, em.Evidence, om.OrgMembership
+    q_e = select(E).where(E.org_id == oid, col(E.id).in_(eids))
+    emps = {e.id: e for e in db.exec(q_e).all()} if eids else {}
+    srcs: dict[UUID, set[str]] = {eid: set() for eid in eids}
+    if eids:
         q_ev = (
             select(EV.subject_employee_id, EV.source)
             .where(
                 EV.org_id == oid,
-                col(EV.subject_employee_id).in_(touched),
+                col(EV.subject_employee_id).in_(eids),
                 EV.status == em.EvidenceStatus.ACTIVE,
                 EV.source != em.ASSIGNMENT_FEEDBACK_SOURCE,
             )
@@ -199,17 +307,25 @@ def _load_emps_and_sources(
         )
         for eid, src in db.exec(q_ev).all():
             srcs[eid].add(src)
-    return emps, srcs
+    u_emps: dict[UUID, om.Employee | None] = {}
+    if uids:
+        j = (col(E.id) == OM.employee_id) & (col(E.org_id) == OM.org_id)
+        q_u = (
+            select(OM.user_id, E)
+            .outerjoin(E, j)
+            .where(OM.org_id == oid, col(OM.user_id).in_(sorted(uids)))
+        )
+        u_emps = dict(db.exec(q_u).all())
+    return emps, srcs, u_emps
 
 
 def _weekly_loads(
-    person_node: sc.PersonNode | None, after: sc.WorldGraph, eid: str
+    pnode: sc.PersonNode | None, after: sc.WorldGraph, eid: str
 ) -> tuple[tuple[date, int], ...]:
-    if person_node is None:
+    if pnode is None:
         return ()
-    cmts = after.all_commitments(eid)
-    loads: list[tuple[date, int]] = []
-    for wa in person_node.weekly_availability:
+    cmts, loads = after.all_commitments(eid), []
+    for wa in pnode.weekly_availability:
         if (other := wa.effective_other()[0]) is None:
             continue
         we = wa.week_start + timedelta(days=6)
@@ -233,7 +349,7 @@ def preview_patch(
     now: datetime | None = None,
 ) -> PatchPreview:
     """Pure read-only simulation of a GraphPatch with VisibilityPolicy redaction."""
-    CG = cm.CollabGoal
+    CG, VP, AP = cm.CollabGoal, cp.VisibilityPolicy, cp.ApprovalPolicy
     goal = session.exec(
         select(CG).where(CG.org_id == principal.org_id, CG.id == goal_id)
     ).one_or_none()
@@ -250,9 +366,10 @@ def preview_patch(
         include_pending_holds=True,
         now=eff_now,
     )
+    _validate_patch_object_ownership(session, principal.org_id, goal_id, patch, before)
     try:
         after = sc.apply_patch(before, patch)
-        plan = cp.ApprovalPolicy.resolve_required_approvals(
+        plan = AP.resolve_required_approvals(
             session,
             org_id=principal.org_id,
             mode=app_mode,
@@ -266,26 +383,35 @@ def preview_patch(
         raise PatchValidationFailed(str(exc), codes=("patch_apply_failed",)) from exc
 
     report = sc.validate(after, allow_elastic=allow_elastic)
-    touched = sorted(plan.touched_employee_ids)
-    emps, srcs = _load_emps_and_sources(
-        session, principal.org_id, touched, (*report.hard_findings, *report.soft_risks)
-    )
+    subj_set = set(plan.touched_employee_ids) | {
+        r.subject_employee_id
+        for r in plan.required_approvals
+        if r.subject_employee_id is not None
+    }
+    for f in (*report.hard_findings, *report.soft_risks):
+        if pid := _opt_uuid(f.person_id):
+            subj_set.add(pid)
+        for k, v in f.details:
+            if k == "mentor_person_id" and isinstance(v, str) and (mid := _opt_uuid(v)):
+                subj_set.add(mid)
+    subj_eids = sorted(subj_set)
+    uids = {uid for r in plan.required_approvals for uid in r.eligible_user_ids}
+    emps, srcs, u_emps = _load_ctx(session, principal.org_id, subj_eids, uids)
+
     cands = [
         cp.CandidatePersonInput(
             employee_id=eid,
             employee_org_id=principal.org_id,
-            employee_department_id=emps[eid].department_id,
-            display_name=emps[eid].display_name,
-            matched_capabilities=tuple(
-                c.key for c in person_node.capabilities if c.status != "unverified"
-            )
-            if (person_node := after.person(str(eid)))
-            else (),
-            weekly_loads=_weekly_loads(person_node, after, str(eid)),
+            employee_department_id=emp.department_id,
+            display_name=emp.display_name,
+            matched_capabilities=_matched_caps(
+                after, (pnode := after.person(str(eid))), str(eid)
+            ),
+            weekly_loads=_weekly_loads(pnode, after, str(eid)),
             independent_sources=tuple(sorted(srcs[eid])),
         )
-        for eid in touched
-        if eid in emps
+        for eid in subj_eids
+        if (emp := emps.get(eid)) is not None
     ]
     phases = tuple(
         cp.SchedulePhase(
@@ -294,7 +420,7 @@ def preview_patch(
         for w in after.works
     )
     gp = is_authorized_global_planner
-    feas = cp.VisibilityPolicy.project_feasibility_for_viewer(
+    feas = VP.project_feasibility_for_viewer(
         principal,
         org_id=principal.org_id,
         mode=vis_mode,
@@ -313,18 +439,25 @@ def preview_patch(
         if feas.withheld
         else _redact(report.soft_risks, principal, vis_mode, emps, gp)
     )
-    exp = tuple(
-        PreviewApproval(
-            approval_role=cm.ApprovalRole(r.approval_role.value),
-            subject_employee_id=r.subject_employee_id if ok else None,
-            eligible_user_ids=tuple(sorted(r.eligible_user_ids)) if ok else (),
+    exp = (
+        ()
+        if feas.withheld
+        else tuple(
+            PreviewApproval(
+                approval_role=cm.ApprovalRole(r.approval_role.value),
+                subject_employee_id=r.subject_employee_id,
+                eligible_user_ids=tuple(
+                    sorted(
+                        u
+                        for u in r.eligible_user_ids
+                        if _can_view_user(principal, vis_mode, u, u_emps, gp)
+                    )
+                ),
+            )
+            for r in plan.required_approvals
+            if r.subject_employee_id is None
+            or _can_view_emp(principal, vis_mode, emps.get(r.subject_employee_id), gp)
         )
-        for r in plan.required_approvals
-        if (
-            ok := r.subject_employee_id is None
-            or _can_view(principal, vis_mode, r.subject_employee_id, emps, gp)
-        )
-        is not None
     )
     return PatchPreview(
         goal_id=goal_id,

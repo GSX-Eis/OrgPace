@@ -36,18 +36,39 @@ def tx_db(db: Session) -> Generator[Session]:
 
 
 class _Env:
-    def __init__(self, db: Session, name: str) -> None:
+    def __init__(self, db: Session, nm: str) -> None:
         self.db, self.oid = db, u()
-        db.add(om.Organization(id=self.oid, slug=f"cg-{self.oid.hex[:6]}", name=name))
+        db.add(om.Organization(id=self.oid, slug=f"cg-{self.oid.hex[:6]}", name=nm))
         db.flush()
-        self.da = self.mk(om.Department, {"name": f"{name}-A"}).id
-        self.db_ = self.mk(om.Department, {"name": f"{name}-B"}).id
-        sv_d = {"version": 1, "status": capm.SchemaStatus.ACTIVE}
-        self.sv = self.mk(capm.CapabilitySchemaVersion, sv_d)
-        lvls = [{"key": k, "label": k, "description": k} for k in ("junior", "routine")]
-        cd_d = {"schema_version_id": self.sv.id, "key": "backend", "name": "B"}
+        self.da = self.mk(om.Department, {"name": f"{nm}-A"}).id
+        self.db_ = self.mk(om.Department, {"name": f"{nm}-B"}).id
+        self.sv = self.mk(
+            capm.CapabilitySchemaVersion,
+            {"version": 1, "status": capm.SchemaStatus.ACTIVE},
+        )
+        rb = {
+            "levels": [
+                {"key": k, "label": k, "description": k} for k in ("junior", "routine")
+            ]
+        }
         self.cd = self.mk(
-            capm.CapabilityDefinition, cd_d | {"level_rubric": {"levels": lvls}}
+            capm.CapabilityDefinition,
+            {
+                "schema_version_id": self.sv.id,
+                "key": "backend",
+                "name": "B",
+                "level_rubric": rb,
+            },
+        )
+        self.cd_o = self.mk(
+            capm.CapabilityDefinition,
+            {
+                "schema_version_id": self.sv.id,
+                "key": "design",
+                "name": "D",
+                "position": 1,
+                "level_rubric": rb,
+            },
         )
 
     def mk[T](self, cls: type[T], d: dict[str, Any]) -> T:
@@ -64,147 +85,162 @@ class _Env:
         adm: bool = False,
         mgr: frozenset[UUID] = frozenset(),
     ) -> tuple[UUID, UUID, Principal]:
-        uid, eid = u(), u()
-        ml = f"{uid.hex[:8]}@t.local"
+        uid, eid, ml = u(), u(), f"{u().hex[:8]}@t.local"
         self.db.add(User(id=uid, username=ml, email=ml, hashed_password="x"))
         self.db.flush()
         self.mk(om.Employee, {"id": eid, "department_id": did, "display_name": nm})
         m = self.mk(om.OrgMembership, {"user_id": uid, "employee_id": eid})
         if adm:
             self.mk(om.RoleGrant, {"membership_id": m.id, "role": om.Role.ORG_ADMIN})
-        p = Principal(
-            actor_type=ActorKind.USER,
-            org_id=self.oid,
-            user_id=uid,
-            employee_id=eid,
-            is_org_admin=adm,
-            managed_department_ids=mgr,
-        )
-        return uid, eid, p
+        return uid, eid, Principal(ActorKind.USER, self.oid, uid, eid, adm, mgr)
 
     def week(self, eid: UUID, pct: int, uid: UUID) -> None:
-        d = {
-            "employee_id": eid,
-            "week_start": W1,
-            "other_percent": pct,
-            "confirmed_by_user_id": uid,
-        }
-        self.mk(cap.CapacityWeek, d)
+        self.mk(
+            cap.CapacityWeek,
+            {
+                "employee_id": eid,
+                "week_start": W1,
+                "other_percent": pct,
+                "confirmed_by_user_id": uid,
+            },
+        )
 
-    def cap(self, eid: UUID, lvl: str, st: str, srcs: tuple[str, ...]) -> None:
+    def cap(
+        self,
+        eid: UUID,
+        lvl: str,
+        st: str,
+        srcs: tuple[str, ...],
+        *,
+        extra: bool = False,
+    ) -> None:
         ev_ids: list[UUID] = []
         for s in srcs:
-            ref = f"{eid.hex[:6]}-{s}"
-            ev: dict[str, Any] = {
-                "subject_employee_id": eid,
-                "source": s,
-                "source_ref": ref,
-                "title": ref,
-                "content": {"k": "v"},
-                "content_hash": ref,
-                "kind": em.EvidenceKind.SELF_REPORT,
-                "provenance": {},
-                "visibility": em.Visibility.RESTRICTED,
-                "status": em.EvidenceStatus.ACTIVE,
-                "occurred_at": NOW - timedelta(days=2),
+            r = f"{eid.hex[:6]}-{s}"
+            ev_ids.append(
+                self.mk(
+                    em.Evidence,
+                    {
+                        "subject_employee_id": eid,
+                        "source": s,
+                        "source_ref": r,
+                        "title": r,
+                        "content": {"k": "v"},
+                        "content_hash": r,
+                        "kind": em.EvidenceKind.SELF_REPORT,
+                        "provenance": {},
+                        "visibility": em.Visibility.RESTRICTED,
+                        "status": em.EvidenceStatus.ACTIVE,
+                        "occurred_at": NOW - timedelta(days=2),
+                    },
+                ).id
+            )
+        refs = [{"id": str(i)} for i in ev_ids]
+        pairs = [(self.cd.id, lvl, st)] + (
+            [(self.cd_o.id, "routine", "confirmed")] if extra else []
+        )
+        cls = [
+            {
+                "id": str(u()),
+                "capability_definition_id": str(cid),
+                "level": lv,
+                "assessment_status": status,
+                "evidence": refs,
             }
-            ev_ids.append(self.mk(em.Evidence, ev).id)
-        cl = {
-            "id": str(u()),
-            "capability_definition_id": str(self.cd.id),
-            "level": lvl,
-            "assessment_status": st,
-            "evidence": [{"id": str(i)} for i in ev_ids],
-        }
-        pv: dict[str, Any] = {
-            "subject_employee_id": eid,
-            "revision": 1,
-            "schema_version_id": self.sv.id,
-            "snapshot": {"claims": [cl]},
-            "published_at": NOW - timedelta(days=1),
-            "published_by": {"actor_type": "user"},
-        }
-        self.mk(ProfileVersion, pv)
+            for cid, lv, status in pairs
+        ]
+        self.mk(
+            ProfileVersion,
+            {
+                "subject_employee_id": eid,
+                "revision": 1,
+                "schema_version_id": self.sv.id,
+                "snapshot": {"claims": cls},
+                "published_at": NOW - timedelta(days=1),
+                "published_by": {"actor_type": "user"},
+            },
+        )
 
     def gw(
         self, uid: UUID, *, cap_req: bool = True
     ) -> tuple[cm.CollabGoal, cm.CollabWork]:
-        gd = {
-            "title": "G",
-            "target_start": W1,
-            "target_end": W1_END,
-            "owner_user_id": uid,
-        }
-        g = self.mk(cm.CollabGoal, gd)
-        reqs = (
+        g = self.mk(
+            cm.CollabGoal,
+            {
+                "title": "G",
+                "target_start": W1,
+                "target_end": W1_END,
+                "owner_user_id": uid,
+            },
+        )
+        rq = (
             [{"key": "backend", "minimum_level": "routine", "required": True}]
             if cap_req
             else []
         )
-        wd = {
-            "goal_id": g.id,
-            "title": "W",
-            "window_start": W1,
-            "window_end": W1_END,
-            "required_capabilities": reqs,
-        }
-        return g, self.mk(cm.CollabWork, wd)
+        return g, self.mk(
+            cm.CollabWork,
+            {
+                "goal_id": g.id,
+                "title": "W",
+                "window_start": W1,
+                "window_end": W1_END,
+                "required_capabilities": rq,
+            },
+        )
 
 
 def _cm(eid: UUID, wid: UUID, pct: int, cid: str | None = None) -> sc.CommitmentEdge:
     return sc.CommitmentEdge(cid or str(u()), str(eid), str(wid), pct, W1, W1_END)
 
 
+def _rel(e1: UUID, e2: UUID, wid: UUID) -> sc.RelationEdge:
+    return sc.RelationEdge(
+        str(u()), "person_collaboration", str(e1), str(e2), "mentor_review", str(wid)
+    )
+
+
 def test_p1_department_scoped_redaction_and_zero_db_write(tx_db: Session) -> None:
-    E = _Env(tx_db, "P1")
+    E, prev = _Env(tx_db, "P1"), commit_gate.preview_patch
     ua, ea, pa = E.emp("Visible Alice", E.da)
     ub, eb, _ = E.emp("Secret Bob", E.db_)
     uc, ec, _ = E.emp("Secret Carol", E.db_)
     _, _, p_adm = E.emp("Admin", E.da, adm=True)
     _, _, p_mgr = E.emp("MgrB", E.db_, mgr=frozenset({E.db_}))
-
     E.week(ea, 10, ua)
     E.week(eb, 50, ub)
     E.week(ec, 20, uc)
     E.cap(eb, "junior", "unverified", ("jira", "chat"))
-    E.cap(ec, "routine", "confirmed", ("jira", "git"))
+    E.cap(ec, "routine", "confirmed", ("jira", "git"), extra=True)
     E.cap(ea, "junior", "unverified", ())
 
     g, w = E.gw(ua)
-    rel = sc.RelationEdge(
-        str(u()), "person_collaboration", str(eb), str(ec), "mentor_review", str(w.id)
+    c_b, c_c = (
+        sc.UpsertCommitment(_cm(eb, w.id, 30)),
+        sc.UpsertCommitment(_cm(ec, w.id, 20)),
     )
-    p_two = sc.GraphPatch(
-        ops=(
-            sc.UpsertCommitment(_cm(eb, w.id, 30)),
-            sc.UpsertCommitment(_cm(ec, w.id, 20)),
-            sc.AddRelation(rel),
-        )
-    )
-
-    pv = commit_gate.preview_patch(pa, tx_db, g.id, p_two, now=NOW)
+    p_two = sc.GraphPatch(ops=(c_b, c_c, sc.AddRelation(_rel(eb, ec, w.id))))
+    pv = prev(pa, tx_db, g.id, p_two, now=NOW)
     assert not pv.feasibility.withheld and pv.feasibility.has_redacted_cross_department
     assert pv.feasibility.matched_count is None and pv.feasibility.visible_people == ()
-    assert pv.verdict == "infeasible" and not pv.is_feasible
-
-    over = [f for f in pv.hard_findings if f.code == "over_capacity"]
     assert (
-        len(over) == 1
-        and over[0].person_id is None
-        and over[0].message == "over_capacity"
-        and over[0].details == {}
+        pv.verdict == "infeasible"
+        and not pv.is_feasible
+        and pv.expected_approvals == ()
     )
-
+    ov = [f for f in pv.hard_findings if f.code == "over_capacity"]
+    assert (
+        len(ov) == 1
+        and ov[0].person_id is None
+        and ov[0].message == "over_capacity"
+        and ov[0].details == {}
+    )
     mr = [f for f in pv.soft_risks if f.code == "unverified_capability_with_mentor"]
     assert (
         len(mr) == 1
         and mr[0].person_id is None
         and mr[0].message == "unverified_capability_with_mentor"
-    )
-    assert "mentor_person_id" not in mr[0].details
-    assert all(
-        a.subject_employee_id is None and a.eligible_user_ids == ()
-        for a in pv.expected_approvals
+        and "mentor_person_id" not in mr[0].details
     )
 
     dumped = json.dumps(pv.model_dump(mode="json"), ensure_ascii=False)
@@ -222,79 +258,148 @@ def test_p1_department_scoped_redaction_and_zero_db_write(tx_db: Session) -> Non
     )
     assert tx_db.exec(select(AuditEvent).where(AuditEvent.org_id == E.oid)).all() == []
 
-    wh = commit_gate.preview_patch(
+    g_b, w_b = E.gw(ub)
+    wh = prev(
         pa,
         tx_db,
-        g.id,
-        sc.GraphPatch(ops=(sc.UpsertCommitment(_cm(eb, w.id, 30)),)),
+        g_b.id,
+        sc.GraphPatch(ops=(sc.UpsertCommitment(_cm(eb, w_b.id, 30)),)),
         now=NOW,
     )
     assert wh.feasibility.withheld and wh.verdict == "withheld" and not wh.is_feasible
-    assert wh.hard_findings == () and wh.soft_risks == ()
-
-    rel_ac = sc.RelationEdge(
-        str(u()), "person_collaboration", str(ea), str(ec), "mentor_review", str(w.id)
+    assert (
+        wh.hard_findings == () and wh.soft_risks == () and wh.expected_approvals == ()
     )
+
+    p_2b = sc.GraphPatch(
+        ops=(
+            sc.UpsertCommitment(_cm(eb, w_b.id, 30)),
+            sc.UpsertCommitment(_cm(ec, w_b.id, 20)),
+        )
+    )
+    pv_b = prev(pa, tx_db, g_b.id, p_2b, now=NOW)
+    assert [a.approval_role for a in pv_b.expected_approvals] == [
+        cm.ApprovalRole.GOAL_OWNER
+    ] and pv_b.expected_approvals[0].eligible_user_ids == ()
+
     p_mix = sc.GraphPatch(
         ops=(
             sc.UpsertCommitment(_cm(ea, w.id, 20)),
             sc.UpsertCommitment(_cm(eb, w.id, 10)),
-            sc.UpsertCommitment(_cm(ec, w.id, 20)),
-            sc.AddRelation(rel_ac),
+            c_c,
+            sc.AddRelation(_rel(ea, ec, w.id)),
         )
     )
-    mix = commit_gate.preview_patch(pa, tx_db, g.id, p_mix, now=NOW)
+    mix = prev(pa, tx_db, g.id, p_mix, now=NOW)
     ar = next(
         f for f in mix.soft_risks if f.code == "unverified_capability_with_mentor"
     )
-    assert ar.person_id == ea and "mentor_person_id" not in ar.details
+    assert (
+        ar.person_id == ea
+        and "mentor_person_id" not in ar.details
+        and all(a.subject_employee_id == ea for a in mix.expected_approvals)
+    )
 
     for priv, gp in ((p_adm, False), (p_mgr, False), (pa, True)):
-        full = commit_gate.preview_patch(
-            priv, tx_db, g.id, p_two, is_authorized_global_planner=gp, now=NOW
+        full = prev(priv, tx_db, g.id, p_two, is_authorized_global_planner=gp, now=NOW)
+        by_id = {p.employee_id: p for p in full.feasibility.visible_people}
+        assert (
+            set(by_id) == {eb, ec}
+            and by_id[ec].matched_capabilities == ("backend",)
+            and by_id[eb].matched_capabilities == ()
         )
-        assert {p.employee_id for p in full.feasibility.visible_people} == {eb, ec}
-        full_over = next(f for f in full.hard_findings if f.code == "over_capacity")
-        assert full_over.person_id == eb and full_over.details["total_load"] == 80
-        fm = next(
+        f_ov = next(f for f in full.hard_findings if f.code == "over_capacity")
+        assert f_ov.person_id == eb and f_ov.details["total_load"] == 80
+        f_mn = next(
             f for f in full.soft_risks if f.code == "unverified_capability_with_mentor"
         )
-        assert fm.details["mentor_person_id"] == str(ec)
+        assert f_mn.details["mentor_person_id"] == str(ec)
 
 
-def test_p2_cross_tenant_and_validation_guards(tx_db: Session) -> None:
-    EA, EB = _Env(tx_db, "OrgA"), _Env(tx_db, "OrgB")
+def test_preview_matches_required_level(tx_db: Session) -> None:
+    env = _Env(tx_db, "Match")
+    uid, eid, principal = env.emp("Owner", env.da)
+    env.week(eid, 10, uid)
+    env.cap(eid, "junior", "confirmed", ("jira", "git"))
+    goal, work = env.gw(uid)
+    patch = sc.GraphPatch(ops=(sc.UpsertCommitment(_cm(eid, work.id, 20)),))
+    preview = commit_gate.preview_patch(principal, tx_db, goal.id, patch, now=NOW)
+    assert preview.feasibility.visible_people[0].matched_capabilities == ()
+    assert any(f.code == "unverified_capability_solo" for f in preview.soft_risks)
+
+
+def test_p2_cross_tenant_scope_and_validation_guards(tx_db: Session) -> None:
+    EA, EB, prev = _Env(tx_db, "OrgA"), _Env(tx_db, "OrgB"), commit_gate.preview_patch
     ua, ea, pa = EA.emp("AliceA", EA.da)
     _, _, pb_adm = EB.emp("AdminB", EB.db_, adm=True)
     EA.week(ea, 10, ua)
     ga, wa = EA.gw(ua, cap_req=False)
+    g2, w2 = EA.gw(ua, cap_req=False)
+    c2 = EA.mk(
+        cm.CollabCommitment,
+        {
+            "goal_id": g2.id,
+            "work_id": w2.id,
+            "employee_id": ea,
+            "allocation_percent": 40,
+            "start_date": W1,
+            "end_date": W1_END,
+        },
+    )
+    hops = encode_patch(sc.GraphPatch(ops=(sc.UpsertCommitment(_cm(ea, w2.id, 10)),)))
+    EA.mk(
+        cm.CollabPatch,
+        {
+            "goal_id": g2.id,
+            "kind": cm.PatchKind.PROPOSE,
+            "status": cm.PatchStatus.PENDING,
+            "ops": hops,
+            "proposed_by_user_id": ua,
+            "hold_expires_at": NOW + timedelta(hours=1),
+        },
+    )
 
     valid = sc.GraphPatch(ops=(sc.UpsertCommitment(_cm(ea, wa.id, 20)),))
     with pytest.raises(commit_gate.CollabNotFound) as e404:
-        commit_gate.preview_patch(pb_adm, tx_db, ga.id, valid, now=NOW)
+        prev(pb_adm, tx_db, ga.id, valid, now=NOW)
     assert e404.value.status_code == 404
 
+    res_load = prev(pa, tx_db, ga.id, valid, now=NOW)
+    assert not res_load.is_feasible and any(
+        f.code == "over_capacity" for f in res_load.hard_findings
+    )
+
     h_cid = f"{u()}::hold::{u()}::{W1.isoformat()}"
-    with pytest.raises(PatchInvalid) as e422:
-        commit_gate.preview_patch(
-            pa,
-            tx_db,
-            ga.id,
-            sc.GraphPatch(ops=(sc.UpsertCommitment(_cm(ea, wa.id, 10, h_cid)),)),
-            now=NOW,
-        )
-    assert e422.value.status_code == 422
+    for bad_op in (
+        sc.UpsertCommitment(_cm(ea, wa.id, 10, h_cid)),
+        sc.RemoveCommitment(str(c2.id)),
+        sc.UpsertCommitment(_cm(ea, w2.id, 10, str(c2.id))),
+        sc.RemoveWork(str(w2.id)),
+        sc.ShiftWorkWindow(str(w2.id), 7),
+        sc.AddWork(sc.WorkNode(str(w2.id), str(ga.id), "Dup", "D", W1, W1_END)),
+        sc.AddRelation(
+            sc.RelationEdge(
+                str(u()), "work_dependency", str(wa.id), str(w2.id), "finish_to_start"
+            )
+        ),
+    ):
+        with pytest.raises(PatchInvalid) as e422:
+            prev(pa, tx_db, ga.id, sc.GraphPatch(ops=(bad_op,)), now=NOW)
+        assert e422.value.status_code == 422
 
     with pytest.raises(commit_gate.PatchValidationFailed) as e409:
-        commit_gate.preview_patch(
+        prev(
             pa,
             tx_db,
             ga.id,
             sc.GraphPatch(ops=(sc.UpsertCommitment(_cm(ea, u(), 10)),)),
             now=NOW,
         )
-    assert isinstance(e409.value, commit_gate.PatchConflict)
-    assert e409.value.status_code == 409 and e409.value.codes == ("patch_apply_failed",)
+    assert (
+        isinstance(e409.value, commit_gate.PatchConflict)
+        and e409.value.status_code == 409
+        and e409.value.codes == ("patch_apply_failed",)
+    )
 
 
 def test_p3_expire_patches_releases_holds_and_records_audit(tx_db: Session) -> None:
@@ -319,15 +424,17 @@ def test_p3_expire_patches_releases_holds_and_records_audit(tx_db: Session) -> N
         ops = encode_patch(
             sc.GraphPatch(ops=(sc.UpsertCommitment(_cm(eid, w.id, pct)),))
         )
-        d = {
-            "goal_id": g.id,
-            "kind": cm.PatchKind.PROPOSE,
-            "status": st,
-            "ops": ops,
-            "proposed_by_user_id": uid,
-            "hold_expires_at": exp,
-        }
-        return env.mk(cm.CollabPatch, d)
+        return env.mk(
+            cm.CollabPatch,
+            {
+                "goal_id": g.id,
+                "kind": cm.PatchKind.PROPOSE,
+                "status": st,
+                "ops": ops,
+                "proposed_by_user_id": uid,
+                "hold_expires_at": exp,
+            },
+        )
 
     P, F, C = cm.PatchStatus.PENDING, cm.PatchStatus.FAILED, cm.PatchStatus.COMMITTED
     p1 = mk_p(EA, ga, wa, ea, ua, 40, P, NOW - timedelta(minutes=1))
@@ -336,17 +443,16 @@ def test_p3_expire_patches_releases_holds_and_records_audit(tx_db: Session) -> N
     p4 = mk_p(EA, ga, wa, ea, ua, 10, C, NOW - timedelta(hours=1))
     p5 = mk_p(EB, gb, wb, eb, ub, 25, P, NOW - timedelta(minutes=5))
 
-    t_before = NOW - timedelta(minutes=2)
-    g0 = graph_store.load_world_graph(
+    t_b, lwg = NOW - timedelta(minutes=2), graph_store.load_world_graph
+    g0 = lwg(
         tx_db,
         EA.oid,
         window_start=W1,
         window_end=W1,
         include_pending_holds=True,
-        now=t_before,
+        now=t_b,
     )
     assert sum(c.allocation_percent for c in g0.all_commitments(str(ea))) == 65
-
     assert commit_gate.expire_patches(tx_db, org_id=EA.oid, now=NOW) == 2
     for p in (p1, p2, p3, p4, p5):
         tx_db.refresh(p)
@@ -373,16 +479,15 @@ def test_p3_expire_patches_releases_holds_and_records_audit(tx_db: Session) -> N
         for a in aud
     )
 
-    g1 = graph_store.load_world_graph(
+    g1 = lwg(
         tx_db,
         EA.oid,
         window_start=W1,
         window_end=W1,
         include_pending_holds=True,
-        now=t_before,
+        now=t_b,
     )
     assert sum(c.allocation_percent for c in g1.all_commitments(str(ea))) == 10
-
     assert commit_gate.expire_patches(tx_db, now=NOW) == 1
     tx_db.refresh(p5)
     assert (
