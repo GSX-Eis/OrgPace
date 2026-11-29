@@ -43,7 +43,9 @@ class _Env:
         self.org, self.other_org = self.mk_org("P"), self.mk_org("O")
         self.da = self.mk(om.Department, {"name": "DA"})
         self.db_ = self.mk(om.Department, {"name": "DB"})
-        self.mgr_u, self.mgr_e, self.mgr_p = self._p("M", self.da.id, {self.da.id})
+        self.mgr_u, self.mgr_e, self.mgr_p = self._p(
+            "M", self.da.id, frozenset({self.da.id})
+        )
         self.sub_u, self.sub_e, _ = self._p("S", self.da.id)
         self.peer_u, self.peer_e, _ = self._p("P", self.db_.id)
         self.other_emp = self.mk(om.Employee, {"display_name": "O"}, self.other_org.id)
@@ -60,7 +62,7 @@ class _Env:
         self.db.flush()
         return r
 
-    def _p(self, nm: str, dp: UUID | None, mg: set[UUID] = set()) -> Any:
+    def _p(self, nm: str, dp: UUID | None, mg: frozenset[UUID] = frozenset()) -> Any:
         uid, mail = u(), f"{u().hex[:8]}@t.local"
         self.db.add(User(id=uid, username=mail, email=mail, hashed_password="x"))
         self.db.flush()
@@ -69,7 +71,7 @@ class _Env:
         return (
             uid,
             emp.id,
-            Principal(ActorKind.USER, self.org.id, uid, emp.id, False, frozenset(mg)),
+            Principal(ActorKind.USER, self.org.id, uid, emp.id, False, mg),
         )
 
     def goal(self, title: str = "G", oid: UUID | None = None) -> cm.CollabGoal:
