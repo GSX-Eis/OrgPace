@@ -435,9 +435,10 @@ class Gateway:
                 on_ready()
                 on_ready = None
 
+        # Feishu.poll() loops internally while idle instead of returning per poll cycle.
         ready_handle = (
             asyncio.get_running_loop().call_soon(mark_ready)
-            if on_ready is not None
+            if on_ready is not None and isinstance(adapter, Feishu)
             else None
         )
         try:

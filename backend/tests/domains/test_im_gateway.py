@@ -1158,9 +1158,14 @@ def test_delivery_failure_keeps_polling(
 @pytest.mark.parametrize(
     "failure", ["runtime", "key", "value", "credentials", "invalid_json"]
 )
+@pytest.mark.parametrize("async_startup", [False, True])
 def test_refresh_restarts_crashed_task_with_backoff(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, failure: str
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: str,
+    async_startup: bool,
 ) -> None:
+    original_sleep = asyncio.sleep
     g = gateway.Gateway(engine)
     org_id = uuid4()
     key = (org_id, "telegram")
@@ -1192,8 +1197,12 @@ def test_refresh_restarts_crashed_task_with_backoff(
 
             async def poll(self) -> AsyncIterator[Event]:
                 if failure in ("runtime", "key", "value") and self.number < 2:
+                    if async_startup:
+                        await original_sleep(0)
                     raise errors[failure]
                 if failure == "credentials" and self.number == 0:
+                    if async_startup:
+                        await original_sleep(0)
                     raise errors[failure]
                 yield event(org_id, "next message")
                 await asyncio.Event().wait()
