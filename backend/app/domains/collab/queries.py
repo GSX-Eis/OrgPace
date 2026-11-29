@@ -141,12 +141,12 @@ def _vis_u(
     p: Principal,
     m: cp.VisibilityMode,
     uid: UUID,
-    ue: Mapping[UUID, om.Employee | None],
+    u_map: Mapping[UUID, om.Employee | None],
     gp: bool,
 ) -> tuple[UUID | None, str | None, bool]:
-    emp = ue.get(uid)
+    emp = u_map.get(uid)
     priv = m == cp.VisibilityMode.OPEN or p.is_org_admin or gp
-    if p.user_id == uid or (uid in ue and (priv or _can(p, m, emp, gp))):
+    if p.user_id == uid or (uid in u_map and (priv or _can(p, m, emp, gp))):
         return uid, emp.display_name if emp else None, False
     return None, None, True
 
@@ -155,10 +155,10 @@ def _gsum(
     g: cm.CollabGoal,
     p: Principal,
     m: cp.VisibilityMode,
-    ue: Mapping[UUID, om.Employee | None],
+    u_map: Mapping[UUID, om.Employee | None],
     gp: bool,
 ) -> tuple[GoalSummary, bool]:
-    uid, uname, red = _vis_u(p, m, g.owner_user_id, ue, gp)
+    uid, uname, red = _vis_u(p, m, g.owner_user_id, u_map, gp)
     u: dict[str, Any] = {
         "owner_user_id": uid,
         "owner_name": uname,
@@ -182,13 +182,13 @@ def list_goals(
 ) -> list[GoalSummary]:
     """List collaboration goals for the caller's org with VisibilityPolicy redaction."""
     vis = _setup(principal, session, org_id)
-    _, ue = _people(session, principal.org_id)
+    _, u_map = _people(session, principal.org_id)
     CG, gp = cm.CollabGoal, is_authorized_global_planner
     q = select(CG).where(CG.org_id == principal.org_id)
     if status is not None:
         q = q.where(CG.status == status)
     rows = session.exec(q.order_by(col(CG.created_at).desc(), col(CG.id))).all()
-    return [_gsum(g, principal, vis, ue, gp)[0] for g in rows]
+    return [_gsum(g, principal, vis, u_map, gp)[0] for g in rows]
 
 
 def get_goal_detail(
@@ -211,11 +211,11 @@ def get_goal_detail(
     gq = select(CG).where(CG.org_id == oid, CG.id == goal_id)
     if (goal := session.exec(gq).one_or_none()) is None:
         raise commit_gate.CollabNotFound()
-    emps, ue = _people(session, oid)
+    emps, u_map = _people(session, oid)
     works = _grows(session, CW, oid, goal_id, col(CW.window_start), col(CW.id))
     rels = _grows(session, CR, oid, goal_id, col(CR.id))
     cmts = _grows(session, CC, oid, goal_id, col(CC.start_date), col(CC.id))
-    summary, red = _gsum(goal, principal, vis, ue, gp)
+    summary, red = _gsum(goal, principal, vis, u_map, gp)
 
     rels_out, seen_r = [], set()
     for r in rels:
@@ -304,5 +304,5 @@ def create_goal(
         target_id=str(goal.id),
         details=det,
     )
-    _, ue = _people(session, oid)
-    return _gsum(goal, principal, vis, ue, False)[0]
+    _, u_map = _people(session, oid)
+    return _gsum(goal, principal, vis, u_map, False)[0]
