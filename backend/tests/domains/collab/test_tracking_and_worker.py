@@ -18,6 +18,7 @@ from app.domains.org.models import (
     EmploymentStatus,
     ExternalIdentity,
     Organization,
+    OrgMembership,
 )
 from app.domains.work.models import Task
 from app.models import User
@@ -53,6 +54,7 @@ def _seed_org(
     db.add(User(id=uid, username=mail, email=mail, hashed_password="x"))
     db.flush()
     _mk(db, Employee, oid, id=eid, display_name="Emp")
+    _mk(db, OrgMembership, oid, user_id=uid, employee_id=eid)
     goal = _mk(
         db,
         cm.CollabGoal,
