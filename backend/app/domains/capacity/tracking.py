@@ -12,9 +12,13 @@ from app.authz.policies import employee_scope_clause
 from app.authz.principal import Principal
 from app.domains.audit.models import ActorKind
 from app.domains.base import utc_now
-from app.domains.capacity.assignment import assignment_lender
-from app.domains.capacity.demand import (
+from app.domains.capacity.common import (
+    CapacityConflict,
+    CapacityForbidden,
+    CapacityNotFound,
+    assignment_lender,
     demand_row,
+    require_enabled,
     responder_user_ids,
     responders_by_department,
 )
@@ -28,21 +32,16 @@ from app.domains.capacity.models import (
     CapacityUnavailability,
     TrackingState,
 )
+from app.domains.capacity.project import unavailability_impact
 from app.domains.capacity.schemas import CapacityInput
-from app.domains.capacity.settings import (
-    CapacityConflict,
-    CapacityForbidden,
-    CapacityNotFound,
-    require_enabled,
-)
-from app.domains.inbox.models import InboxItem, InboxKind
+from app.domains.inbox.models import InboxItem, InboxKind, InboxTargetType
 from app.domains.inbox.service import add_item
 from app.domains.org.models import (
     Employee,
     EmploymentStatus,
     ExternalIdentity,
-    Organization,
 )
+from app.domains.org.service import lock_org
 from app.domains.org.timezone import read_timezone
 from app.domains.work.models import Task
 from app.i18n import tr, use_locale
@@ -116,11 +115,7 @@ def feedback_targets(
     assignment_id: UUID | None = None,
 ) -> list[FeedbackTarget]:
     if assignment_id is not None:
-        session.exec(
-            select(Organization)
-            .where(Organization.id == principal.org_id)
-            .with_for_update(read=True)
-        ).one()
+        lock_org(session, principal.org_id, read=True)
     require_enabled(principal, session)
     query = (
         select(CapacityAssignment, CapacityDemand, Employee.display_name)
@@ -663,6 +658,12 @@ def notify_managers(
                 org_id=demand.org_id,
                 recipient_user_id=user_id,
                 kind=InboxKind.CAPACITY,
+                target_type=(
+                    InboxTargetType.CAPACITY_BORROWS
+                    if url == BORROW_TRACKING_URL
+                    else InboxTargetType.CAPACITY_PLANS
+                ),
+                target_id=None if url == BORROW_TRACKING_URL else demand.id,
                 message=msg_zh,
                 message_en=msg_en,
             ),
@@ -675,8 +676,6 @@ def notify_managers(
 def notify_unavailability(
     session: Session, absence: CapacityUnavailability
 ) -> set[UUID]:
-    from app.domains.capacity.project import unavailability_impact
-
     notified: set[UUID] = set()
     for row, demand in session.exec(
         select(CapacityAssignment, CapacityDemand)

@@ -50,7 +50,8 @@ from app.domains.model.client import (
     ModelUnavailable,
 )
 from app.domains.model.service import model_config, read_setting, validate_capabilities
-from app.domains.org.models import Employee, EmploymentStatus, Organization
+from app.domains.org.models import Employee, EmploymentStatus
+from app.domains.org.service import lock_org
 from app.domains.profile.models import (
     AssessmentStatus,
     EvidenceRelation,
@@ -64,7 +65,7 @@ from app.domains.review.policy import (
     publish_no_approval,
     read_policy,
 )
-from app.i18n import bilingual
+from app.i18n import bilingual, tr
 from app.worker.health import write_heartbeat
 
 
@@ -213,9 +214,7 @@ def write_initial_request(
 
     if employee.org_id != org_id:
         raise InvalidDraft("员工不属于当前企业")
-    session.exec(
-        select(Organization).where(Organization.id == org_id).with_for_update()
-    ).one()
+    lock_org(session, org_id)
     active = get_schema(session, org_id)
     active_capabilities = list_capabilities(session, org_id, active.id)
     active_ids = {c.id for c in active_capabilities}
@@ -525,11 +524,7 @@ def run_drafting(principal: Principal, employee_ids: list[str] | None) -> None:
                     session, org_id, employee, items, capabilities, groups
                 )
                 generated_by["schema_version_id"] = str(schema.id)
-                session.exec(
-                    select(Organization)
-                    .where(Organization.id == org_id)
-                    .with_for_update(read=True)
-                ).one()
+                lock_org(session, org_id, read=True)
                 if not read_settings(session, org_id).enabled:
                     return
                 session.refresh(employee)
@@ -569,7 +564,7 @@ def run_drafting(principal: Principal, employee_ids: list[str] | None) -> None:
                     message = (
                         str(error)
                         if "ChatGPT 登录" in str(error)
-                        else f"连不上模型服务：{error}"
+                        else tr("连不上模型服务：{error}", error=error)
                     )
                 progress_row(
                     session, org_id, employee_id, InferenceStatus.FAILED, message
@@ -608,7 +603,11 @@ def pause_drafting(
                 org_id,
                 employee_id,
                 InferenceStatus.PENDING,
-                f"模型用量已到上限（{error.reason}），预计 {retry_at.isoformat()} 自动继续",
+                tr(
+                    "模型用量已到上限（{reason}），预计 {retry_at} 自动继续",
+                    reason=error.reason,
+                    retry_at=retry_at.isoformat(),
+                ),
             )
         session.flush()
         # The running Worker's async connector cannot use this sync transaction.
@@ -638,6 +637,13 @@ def drafting_jobs(
         )
         .scalar_one()
     )
+
+
+from app.domains.chat_runtime.admission import (  # noqa: E402
+    register_drafting_jobs_checker as _register_drafting_jobs_checker,
+)
+
+_register_drafting_jobs_checker(drafting_jobs)
 
 
 def drafting_employee_ids(
@@ -688,9 +694,7 @@ def queue_drafting(
 ) -> int:
     from app.worker.tasks import draft_initial
 
-    session.exec(
-        select(Organization).where(Organization.id == org_id).with_for_update()
-    ).one()
+    lock_org(session, org_id)
     require_auto_drafting(session, org_id)
     setting = read_setting(session, org_id)
     if setting is None or not setting.enabled:

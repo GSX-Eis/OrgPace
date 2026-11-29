@@ -4,7 +4,9 @@ on:
   push:
     branches:
       - master
+      - dev
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 permissions:
   contents: read
 
@@ -14,6 +16,7 @@ concurrency:
 
 jobs:
   backend-shard:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     strategy:
       fail-fast: false
       matrix:
@@ -44,6 +47,10 @@ jobs:
         run: uv sync --all-packages --frozen --compile-bytecode
       - name: Migrate DB
         run: uv run bash scripts/prestart.sh
+        working-directory: backend
+      - name: Verify Alembic migrations match models
+        if: matrix.shard == 1
+        run: uv run alembic check
         working-directory: backend
       - name: Collect expected pytest node IDs for baseline gate
         env:
@@ -98,7 +105,7 @@ jobs:
 
   test-backend:
     needs: [backend-shard]
-    if: ${{ always() }}
+    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

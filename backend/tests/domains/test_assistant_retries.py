@@ -84,7 +84,7 @@ def test_deadline_keeps_attachment_available_next_turn(
     assert row.lease_until is None
 
 
-@pytest.mark.parametrize("kind", ["bot", "admin"])
+@pytest.mark.parametrize("kind", [pytest.param("bot", marks=pytest.mark.slow), "admin"])
 def test_read_attachment_scope_expiry_and_notices(
     demo: tuple, db: Session, kind: attachments.SessionKind
 ) -> None:
@@ -121,9 +121,9 @@ def test_read_attachment_scope_expiry_and_notices(
     ):
         assert "error" in json.dumps(read(principal, session, text.id))
         db.rollback()
-    employee = principal_for(db, p.org_id)
-    employee_session = store.create_session(db, employee)
     if kind == "admin":
+        employee = principal_for(db, p.org_id)
+        employee_session = store.create_session(db, employee)
         assert "error" in tools.call(
             db,
             employee,
@@ -163,7 +163,7 @@ def test_cooldown_is_beijing_time(
 ) -> None:
     now = datetime(2026, 11, 13, 15, 59, tzinfo=UTC)
     retry = now + timedelta(minutes=2, seconds=1)
-    from app.domains.bot import presentation
+    from app.domains.chat_runtime import presentation
 
     monkeypatch.setattr(presentation, "utc_now", lambda: now)
     p = (admin if channel == "admin" else principal_for)(db, demo[1]["E02"].org_id)

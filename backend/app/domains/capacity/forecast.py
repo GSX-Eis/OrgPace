@@ -5,17 +5,33 @@ from uuid import UUID
 
 from pydantic import JsonValue
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlmodel import Session, col, delete, func, or_, select
+from sqlmodel import Session, col, delete, or_, select
 
-from app.authz.policies import can_view_employee, employee_scope_clause
+from app.authz.policies import (
+    can_manage_department,
+    can_view_employee,
+    can_view_org_aggregates,
+    employee_scope_clause,
+    manages_department,
+)
 from app.authz.principal import Principal
 from app.domains.base import utc_now
 from app.domains.capacity import calendar
-from app.domains.capacity.forecast_policy import (
+from app.domains.capacity.common import (
     DEFAULT_RETENTION_RATE,
+    CapacityForbidden,
+    CapacityNotFound,
+    audit,
     build_policy_label,
     build_scope_label,
+    require_enabled,
     retention_from_decay,
+)
+from app.domains.capacity.common import (
+    employee as load_employee,
+)
+from app.domains.capacity.common import (
+    open_jira_task_counts as open_jira_task_counts,
 )
 from app.domains.capacity.models import (
     CapacityForecastEvent,
@@ -33,21 +49,13 @@ from app.domains.capacity.schemas import (
     Via,
     WorkloadList,
 )
-from app.domains.capacity.settings import (
-    CapacityForbidden,
-    CapacityNotFound,
-    audit,
-    require_enabled,
-)
+from app.domains.capacity.workload_views import views
 from app.domains.org.models import (
     Department,
     Employee,
     EmploymentStatus,
-    ExternalIdentity,
 )
 from app.domains.org.service import department_ancestry
-from app.domains.source.models import SourceConnection
-from app.domains.work.models import Task
 from app.i18n import tr
 
 FORECAST_HORIZON_WEEKS = calendar.MAX_WORKLOAD_WEEKS
@@ -56,50 +64,6 @@ _INSERT_CHUNK_SIZE = 500
 
 def _round_5(value: float) -> int:
     return min(200, max(0, int((value + 2.5) // 5) * 5))
-
-
-def open_jira_task_counts(
-    session: Session, org_id: UUID, employee_ids: list[UUID]
-) -> dict[UUID, int]:
-    """Return open Jira task counts per employee (absent if Jira is not linked)."""
-    if not employee_ids:
-        return {}
-    # shortcut: Unsynced or stale unresolved tasks still count; revisit when Jira sync freshness is exposed.
-    jira_connected = session.exec(
-        select(
-            select(SourceConnection.id)
-            .where(SourceConnection.org_id == org_id, SourceConnection.kind == "jira")
-            .exists()
-        )
-    ).one()
-    if not jira_connected:
-        return {}
-    rows = session.exec(
-        select(ExternalIdentity.employee_id, func.count(func.distinct(Task.id)))
-        .outerjoin(
-            Task,
-            (col(Task.org_id) == ExternalIdentity.org_id)
-            & (col(Task.source) == ExternalIdentity.source)
-            & col(Task.attributes)["resolved"].astext.is_(None)
-            & col(Task.attributes).contains(
-                func.jsonb_build_object(
-                    "people",
-                    func.jsonb_build_array(
-                        func.jsonb_build_object(
-                            "id", ExternalIdentity.external_id, "role", "assignee"
-                        )
-                    ),
-                )
-            ),
-        )
-        .where(
-            ExternalIdentity.org_id == org_id,
-            ExternalIdentity.source == "jira",
-            col(ExternalIdentity.employee_id).in_(employee_ids),
-        )
-        .group_by(col(ExternalIdentity.employee_id))
-    ).all()
-    return {eid: count for eid, count in rows if eid is not None}
 
 
 def _forecast_row_values(rec: CapacityWeekForecast) -> dict[str, object]:
@@ -491,14 +455,6 @@ def refresh_org_forecasts(
 def _managed_subject(
     principal: Principal, session: Session, employee_id: UUID
 ) -> Employee:
-    from app.domains.capacity.workload import employee as load_employee
-
-    if principal.is_org_admin and not principal.managed_department_ids:
-        # Check cross-tenant visibility first so foreign tenants still get 404.
-        subject = load_employee(principal, session, employee_id, lock=True)
-        if not can_view_employee(principal, subject):
-            raise CapacityNotFound()
-        raise CapacityForbidden()
     subject = load_employee(principal, session, employee_id, lock=True)
     if not can_view_employee(principal, subject):
         raise CapacityNotFound()
@@ -506,7 +462,7 @@ def _managed_subject(
         principal.user_id is None
         or principal.is_org_admin
         or subject.id == principal.employee_id
-        or subject.department_id not in principal.managed_department_ids
+        or not manages_department(principal, subject.department_id)
     ):
         raise CapacityForbidden()
     return subject
@@ -520,8 +476,6 @@ def override_forecasts(
     via: Via = "web",
     client_name: str | None = None,
 ) -> WorkloadList:
-    from app.domains.capacity.workload import views
-
     require_enabled(principal, session)
     subject = _managed_subject(principal, session, body.employee_id)
     assert principal.user_id is not None
@@ -595,8 +549,6 @@ def reset_forecasts(
     via: Via = "web",
     client_name: str | None = None,
 ) -> WorkloadList:
-    from app.domains.capacity.workload import views
-
     require_enabled(principal, session)
     subject = _managed_subject(principal, session, query.employee_id)
     weeks_count = (query.end_week - query.start_week).days // 7 + 1
@@ -645,7 +597,7 @@ def refresh_forecasts_for_actor(
     department_id: UUID | None = None,
 ) -> ForecastRefreshResult:
     require_enabled(principal, session)
-    if not principal.is_org_admin and not principal.managed_department_ids:
+    if not can_view_org_aggregates(principal):
         raise CapacityForbidden()
     if department_id is not None:
         dept = session.exec(
@@ -654,10 +606,7 @@ def refresh_forecasts_for_actor(
                 Department.id == department_id,
             )
         ).one_or_none()
-        if dept is None or (
-            not principal.is_org_admin
-            and department_id not in principal.managed_department_ids
-        ):
+        if dept is None or not can_manage_department(principal, department_id):
             raise CapacityNotFound("未找到该部门")
     emp_query = select(Employee.id).where(
         employee_scope_clause(principal),

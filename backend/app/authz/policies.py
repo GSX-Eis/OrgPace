@@ -1,3 +1,6 @@
+from uuid import UUID
+
+from fastapi import HTTPException
 from sqlalchemy import and_, or_, true
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col
@@ -6,6 +9,11 @@ from app.authz.principal import Principal
 from app.domains.audit.models import ActorKind
 from app.domains.evidence.models import Visibility
 from app.domains.org.models import Employee, EmploymentStatus
+
+
+class OrgAdminRequired(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(403, "需要企业管理员权限")
 
 
 def can_view_employee(p: Principal, employee: Employee) -> bool:
@@ -54,3 +62,18 @@ def can_view_evidence_content(
             )
         )
     )
+
+
+def manages_department(p: Principal, department_id: UUID | None) -> bool:
+    """Return whether principal holds a direct/descendant manager grant for department_id."""
+    return department_id is not None and department_id in p.managed_department_ids
+
+
+def can_manage_department(p: Principal, department_id: UUID | None) -> bool:
+    """Return whether principal may manage department_id (None represents org-wide scope)."""
+    return p.is_org_admin or manages_department(p, department_id)
+
+
+def can_view_org_aggregates(p: Principal) -> bool:
+    """Return whether principal holds org-admin or department-manager scope."""
+    return p.is_org_admin or bool(p.managed_department_ids)

@@ -17,11 +17,13 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from sqlmodel import Session, select
 
 from app.core.db import engine
+from app.core.observability import before_breadcrumb
 from app.core.secrets import decrypt_secret, encrypt_secret
-from app.domains.bot import attachments, core, store
+from app.domains.bot import core, store
 from app.domains.bot import schemas as s
 from app.domains.bot.models import BotAttachment
 from app.domains.change_request.models import ProfileChangeRequest, ReviewDecision
+from app.domains.chat_runtime import attachments
 from app.domains.im import actions, binding, gateway
 from app.domains.im.adapters import feishu
 from app.domains.im.adapters.base import Event
@@ -719,7 +721,9 @@ def test_connection(
     url = base + "/im-settings/feishu"
     client.put(url, headers=auth["admin"], json={"credentials": CREDS})
     caplog.set_level(logging.DEBUG)
-    with sentry_sdk.init(dsn="", default_integrations=True):
+    with sentry_sdk.init(
+        dsn="", default_integrations=True, before_breadcrumb=before_breadcrumb
+    ):
 
         def unexpected_release() -> None:
             pytest.fail("Feishu must not auto-detect Sentry release")
@@ -750,6 +754,7 @@ def test_connection(
                 )
 
 
+@pytest.mark.slow
 def test_sdk_callbacks_and_process_cleanup(
     service: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1,8 +1,9 @@
 name: Test Pi research sample
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [master]
+    branches: [master, dev]
 permissions:
   contents: read
 concurrency:
@@ -10,6 +11,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   test-pi:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -20,7 +22,7 @@ jobs:
         working-directory: pi
       - run: npm test && npm run demo
         working-directory: pi
-      - run: docker compose -p nere85 -f pi/compose.yml build
-      - run: docker compose -p nere85 -f pi/compose.yml run --rm sample
+      - run: docker compose -p orgpace-pi-ci -f pi/compose.yml build
+      - run: docker compose -p orgpace-pi-ci -f pi/compose.yml run --rm sample
       - if: always()
-        run: docker compose -p nere85 -f pi/compose.yml down -v --rmi local --remove-orphans
+        run: docker compose -p orgpace-pi-ci -f pi/compose.yml down -v --rmi local --remove-orphans

@@ -83,7 +83,7 @@ class ForecastSource(StrEnum):
     MANAGER_OVERRIDE = "manager_override"
 
 
-class ForecastPreset(StrEnum):
+class ForecastPreset(StrEnum):  # deprecated: retained until drop migration
     PULSE = "pulse"
     PROJECT = "project"
     CYCLICAL = "cyclical"
@@ -142,6 +142,13 @@ class CapacityUnavailability(TenantRecord, table=True):
         UniqueConstraint("org_id", "id"),
         tenant_fk("employee_id", "employee"),
         member_fk("created_by_user_id"),
+        Index(
+            "ix_capacity_unavailability_org_emp_dates",
+            "org_id",
+            "employee_id",
+            "start_date",
+            "end_date",
+        ),
         CheckConstraint("end_date >= start_date", name="unavailability_dates"),
     )
     employee_id: UUID
@@ -224,6 +231,13 @@ class CapacityDemand(TenantRecord, table=True):
             name="fk_demand_project",
         ),
         Index("ix_capacity_demand_project", "org_id", "project_id"),
+        Index(
+            "ix_capacity_demand_org_target_status",
+            "org_id",
+            "target_department_id",
+            "status",
+        ),
+        Index("ix_capacity_demand_org_requester", "org_id", "requester_user_id"),
         CheckConstraint(
             "project_id IS NULL OR (role_name IS NOT NULL AND length(role_name) BETWEEN 1 AND 50)",
             name="demand_project_role",
@@ -293,6 +307,12 @@ class CapacityDemandEvent(TenantRecord, table=True):
         UniqueConstraint("org_id", "id"),
         tenant_fk("demand_id", "capacity_demand"),
         member_fk("actor_user_id"),
+        Index(
+            "ix_capacity_demand_event_org_demand_created",
+            "org_id",
+            "demand_id",
+            "created_at",
+        ),
         CheckConstraint(REASON_CODE_CHECK, name="demand_event_reason_code"),
         CheckConstraint("length(text) <= 2000", name="demand_event_text"),
         CheckConstraint(
@@ -345,6 +365,13 @@ class CapacityAssignment(TenantRecord, table=True):
             unique=True,
             postgresql_where=text("proposal_line_id IS NOT NULL"),
         ),
+        Index(
+            "ix_capacity_assignment_org_emp_status",
+            "org_id",
+            "employee_id",
+            "status",
+        ),
+        Index("ix_capacity_assignment_org_demand", "org_id", "demand_id"),
     )
     demand_id: UUID
     employee_id: UUID
@@ -449,6 +476,8 @@ class CapacityProposalLine(TenantRecord, table=True):
         tenant_fk("proposal_id", "capacity_proposal"),
         tenant_fk("employee_id", "employee"),
         tenant_fk("lender_department_id", "department"),
+        Index("ix_capacity_proposal_line_org_proposal", "org_id", "proposal_id"),
+        Index("ix_capacity_proposal_line_org_employee", "org_id", "employee_id"),
         CheckConstraint(
             "employee_id IS NOT NULL OR lender_department_id IS NOT NULL",
             name="proposal_line_subject",
@@ -481,6 +510,7 @@ class CapacityApproval(TenantRecord, table=True):
             ],
         ),
         member_fk("user_id"),
+        Index("ix_capacity_approval_org_proposal", "org_id", "proposal_id"),
         UniqueConstraint(
             "proposal_id",
             "party",
@@ -522,9 +552,21 @@ class CapacityInboxLink(TenantRecord, table=True):
             ["inbox_item.org_id", "inbox_item.id"],
             ondelete="CASCADE",
         ),
-        tenant_fk("workload_request_id", "capacity_workload_request"),
-        tenant_fk("extension_request_id", "capacity_extension_request"),
+        ForeignKeyConstraint(
+            ["org_id", "workload_request_id"],
+            ["capacity_workload_request.org_id", "capacity_workload_request.id"],
+            name="fk_capacity_inbox_link_workload_request",
+            ondelete="SET NULL (workload_request_id)",
+        ),
+        ForeignKeyConstraint(
+            ["org_id", "extension_request_id"],
+            ["capacity_extension_request.org_id", "capacity_extension_request.id"],
+            name="fk_capacity_inbox_link_extension_request",
+            ondelete="SET NULL (extension_request_id)",
+        ),
     )
+    # Covered by the (org_id, id) and (org_id, inbox_item_id) leading unique indexes.
+    org_id: UUID = Field(foreign_key="organization.id", index=False)
     inbox_item_id: UUID
     workload_request_id: UUID | None = None
     extension_request_id: UUID | None = None
@@ -645,6 +687,8 @@ class CapacityForecastPolicy(TenantRecord, table=True):
     )
     department_id: UUID | None = None
     job_family: str | None = Field(default=None, max_length=50)
+    # deprecated: retained until drop migration (preset, baseline_percent, near_weeks,
+    # bidirectional_regression, use_jira_signal, use_assignment_signal)
     preset: ForecastPreset | None = Field(
         default=None, sa_type=enum_type(ForecastPreset)
     )

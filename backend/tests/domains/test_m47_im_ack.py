@@ -10,7 +10,8 @@ from sqlmodel import Session
 
 from app.core.db import engine
 from app.domains.base import utc_now
-from app.domains.bot import admission, core
+from app.domains.bot import core
+from app.domains.chat_runtime import admission
 from app.domains.im import actions, binding, gateway
 from app.domains.im.adapters.base import Adapter, Attachment, Event, ImError
 from app.domains.im.gateway import Gateway
@@ -111,16 +112,11 @@ def test_reminder_once_and_never_after_completion(
     async def run() -> None:
         started, ticking, elapsed, reminded = (asyncio.Event() for _ in range(4))
         loop = asyncio.get_running_loop()
-        cancelled = []
 
         async def sleep(seconds: float) -> None:
             assert seconds == 30
             ticking.set()
-            try:
-                await elapsed.wait()
-            except asyncio.CancelledError:
-                cancelled.append(True)
-                raise
+            await elapsed.wait()
 
         async def send(_chat: str, text: str) -> None:
             sent.append(text)
@@ -142,6 +138,7 @@ def test_reminder_once_and_never_after_completion(
         adapter.send_text = AsyncMock(side_effect=send)
         monkeypatch.setattr(gateway.asyncio, "sleep", sleep)
         monkeypatch.setattr(pi_client, "run_turn", model)
+        baseline = asyncio.all_tasks()
         task = asyncio.create_task(
             Gateway(engine).handle(event, "synthetic-bot", "synthetic", adapter)
         )
@@ -155,19 +152,23 @@ def test_reminder_once_and_never_after_completion(
                 await original_sleep(0)
                 assert sent == [ACK, WAIT]
             release.set()
+            prefix = [ACK, WAIT] if slow else [ACK]
             if outcome == "unexpected":
                 with pytest.raises(RuntimeError, match="synthetic failure"):
                     await task
+                assert sent == prefix
             else:
                 await task
-                assert sent[-1] not in (ACK, WAIT)
+                assert sent[:-1] == prefix and sent[-1] not in (ACK, WAIT)
             completed = sent.copy()
             elapsed.set()
-            await original_sleep(0)
-            await original_sleep(0)
+            stray = asyncio.all_tasks() - baseline - {task}
+            if stray:
+                await asyncio.wait_for(
+                    asyncio.gather(*stray, return_exceptions=True), 5
+                )
             assert sent == completed
             assert sent.count(WAIT) == int(slow)
-            assert cancelled == ([] if slow else [True])
         finally:
             release.set()
             if not task.done():

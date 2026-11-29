@@ -21,6 +21,19 @@ from app.domains.capacity.assignment_schemas import (
     MyAssignment,
     MyAssignmentList,
 )
+from app.domains.capacity.common import (
+    CapacityConflict,
+    CapacityNotFound,
+    audit,
+    employee,
+    extension_reviewers,
+    notify_employee,
+    require_enabled,
+    user_names,
+)
+from app.domains.capacity.common import (
+    assignment_lender as assignment_lender,
+)
 from app.domains.capacity.demand import (
     demand_row,
     get_demand_basis,
@@ -39,14 +52,7 @@ from app.domains.capacity.models import (
     DemandStatus,
 )
 from app.domains.capacity.schemas import Via
-from app.domains.capacity.settings import (
-    CapacityConflict,
-    CapacityNotFound,
-    audit,
-    require_enabled,
-)
-from app.domains.capacity.workload import employee, notify_employee
-from app.domains.inbox.models import InboxItem, InboxKind
+from app.domains.inbox.models import InboxItem, InboxKind, InboxTargetType
 from app.domains.inbox.service import add_item
 from app.domains.org.models import Department, Employee, EmploymentStatus
 from app.domains.org.service import managed_scope
@@ -129,19 +135,6 @@ def check_capacity(
     unconfirmed, over = calendar.shortfalls(weeks, allocation_percent)
     if unconfirmed or over:
         raise AssignmentCapacityConflict(weeks, allocation_percent)
-
-
-def assignment_lender(session: Session, row: CapacityAssignment) -> UUID | None:
-    return (
-        session.exec(
-            select(CapacityProposalLine.lender_department_id).where(
-                CapacityProposalLine.org_id == row.org_id,
-                CapacityProposalLine.id == row.proposal_line_id,
-            )
-        ).first()
-        if row.proposal_line_id
-        else None
-    )
 
 
 def assignment_rows(
@@ -305,6 +298,8 @@ def change_due_date(
                     org_id=principal.org_id,
                     recipient_user_id=user_id,
                     kind=InboxKind.CAPACITY,
+                    target_type=InboxTargetType.CAPACITY_OUTGOING,
+                    target_id=demand.id,
                     message=msg_zh,
                     message_en=msg_en,
                 ),
@@ -586,8 +581,6 @@ def update_assignment(
 
 
 def list_my_assignments(principal: Principal, session: Session) -> MyAssignmentList:
-    from app.domains.capacity.extension import extension_reviewers, user_names
-
     require_enabled(principal, session)
     subject = employee(principal, session, principal.employee_id)
     rows = session.exec(

@@ -1,4 +1,3 @@
-from calendar import monthrange
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
@@ -8,9 +7,11 @@ from sqlmodel import Session, col, select
 
 from app.authz.principal import Principal
 from app.domains.audit.service import record_audit
+from app.domains.base import months_before as months_before
 from app.domains.base import utc_now
 from app.domains.drafting.models import UpdateSetting
 from app.domains.org.models import Organization
+from app.domains.org.service import lock_org
 from app.domains.source.schedule import add_period
 
 
@@ -23,14 +24,6 @@ class UpdateSettingsInput(BaseModel):
 class UpdateSettingsPublic(UpdateSettingsInput):
     next_reminder_at: datetime | None
     updated_at: datetime | None
-
-
-def months_before(now: datetime, months: int) -> datetime:
-    year, month = divmod(now.year * 12 + now.month - 1 - months, 12)
-    month += 1
-    return now.replace(
-        year=year, month=month, day=min(now.day, monthrange(year, month)[1])
-    )
 
 
 def read_update_settings(session: Session, org_id: UUID) -> UpdateSettingsPublic:
@@ -53,11 +46,7 @@ def save_update_settings(
     *,
     commit: bool = True,
 ) -> UpdateSettingsPublic:
-    session.exec(
-        select(Organization)
-        .where(Organization.id == principal.org_id)
-        .with_for_update()
-    ).one()
+    lock_org(session, principal.org_id)
     old = read_update_settings(session, principal.org_id)
     if body.model_dump() != old.model_dump(
         include=set(UpdateSettingsInput.model_fields)

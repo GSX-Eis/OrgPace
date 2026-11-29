@@ -14,10 +14,10 @@ from pydantic import ValidationError
 from sqlalchemy import Engine
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
-from sqlmodel import Session, col, select, update
+from sqlmodel import Session, col, select
 
 from app.authz.principal import Principal
-from app.core.secrets import SecretUnavailable, decrypt_secret
+from app.core.secrets import SecretUnavailable, decrypt_secret, secret_fingerprint
 from app.domains.base import utc_now
 from app.domains.bot import delivery
 from app.domains.bot.attachments import AttachmentError
@@ -44,13 +44,19 @@ class Gateway:
     def __init__(self, engine: Engine) -> None:
         self.engine = engine
         self.tasks: dict[tuple[UUID, Platform], tuple[str, asyncio.Task[None]]] = {}
+        self.restart_delays: dict[tuple[UUID, Platform], int] = {}
         self.identities: dict[tuple[Platform, str], UUID] = {}
         self.adapters: dict[tuple[UUID, Platform], tuple[str, Adapter]] = {}
 
     def enabled(self, org_id: UUID, platform: Platform, credentials: str) -> bool:
+        expected = secret_fingerprint(credentials)
+        if expected is None:
+            return False
         with Session(self.engine) as db:
             row = db.get(ImSetting, (org_id, platform))
-            return bool(row and row.enabled and row.credentials == credentials)
+            return bool(
+                row and row.enabled and secret_fingerprint(row.credentials) == expected
+            )
 
     def dispatch(
         self,
@@ -151,11 +157,9 @@ class Gateway:
                     error.status_code,
                 )
                 with use_locale(locale):
-                    return (
-                        tr("操作未完成，请重新查看后再试。")
-                        if event.callback_id
-                        else binding.GUIDE
-                    )
+                    if error.status_code == 429:
+                        return tr("当前请求较多，请稍后再试")
+                    return tr("操作未完成，请重新查看后再试。")
             except ValidationError:
                 db.rollback()
                 with use_locale(locale):
@@ -212,21 +216,30 @@ class Gateway:
         checked_at: datetime | None,
         identity: str | None = None,
     ) -> bool:
+        expected = secret_fingerprint(credentials)
+        if expected is None:
+            return False
         with Session(self.engine) as db:
-            statement = update(ImSetting).where(
-                col(ImSetting.org_id) == org_id,
-                col(ImSetting.platform) == platform,
-                col(ImSetting.credentials) == credentials,
-            )
-            if identity is not None:
-                statement = statement.where(col(ImSetting.enabled).is_(True)).values(
-                    bot_identity=identity
+            row = db.exec(
+                select(ImSetting)
+                .where(
+                    col(ImSetting.org_id) == org_id,
+                    col(ImSetting.platform) == platform,
                 )
+                .with_for_update()
+            ).one_or_none()
+            if row is None or secret_fingerprint(row.credentials) != expected:
+                db.rollback()
+                return False
+            if identity is not None:
+                if not row.enabled:
+                    db.rollback()
+                    return False
+                row.bot_identity = identity
             if platform == "wecom":
-                statement = statement.values(connection_checked_at=checked_at)
-            changed = db.exec(statement.returning(col(ImSetting.org_id))).first()
+                row.connection_checked_at = checked_at
             db.commit()
-            return changed is not None
+            return True
 
     def wanted(self) -> dict[tuple[UUID, Platform], str]:
         with Session(self.engine) as db:
@@ -306,6 +319,7 @@ class Gateway:
                 acknowledge(current_locale.get()), loop
             ).result()
 
+        reply: str | actions.Reply | None = None
         try:
             # Model turns are synchronous; keep polling tasks and setting refresh responsive.
             work = asyncio.create_task(
@@ -323,7 +337,10 @@ class Gateway:
                         await asyncio.shield(work)
                     except asyncio.CancelledError:
                         continue
-                work.result()
+                    except HTTPException:
+                        break
+                with suppress(HTTPException):
+                    work.result()
                 raise
             if not reply or not await delivery._run(
                 partial(self.enabled, event.org_id, event.platform, credentials)
@@ -348,6 +365,21 @@ class Gateway:
                             if error.code != "recipient_unavailable":
                                 raise
                     await actions.deliver(db, p, event, identity, reply, adapter)
+        except HTTPException as error:
+            # The failed delivery's Session has already exited and rolled back.
+            logger.warning(
+                "IM message failed: org=%s platform=%s status=%s",
+                event.org_id,
+                event.platform,
+                error.status_code,
+            )
+            if isinstance(reply, actions.Reply) and await delivery._run(
+                partial(self.enabled, event.org_id, event.platform, credentials)
+            ):
+                with use_locale(reply.locale):
+                    await adapter.send_text(
+                        event.external_chat_id, tr("操作未完成，请重新查看后再试。")
+                    )
         finally:
             finished = True
             if reminder:
@@ -369,6 +401,13 @@ class Gateway:
                 except ImError as error:
                     if error.code != "recipient_unavailable":
                         raise
+                except HTTPException as error:
+                    logger.warning(
+                        "IM message failed: org=%s platform=%s status=%s",
+                        event.org_id,
+                        event.platform,
+                        error.status_code,
+                    )
 
         def finished(user: str, task: asyncio.Task[None]) -> None:
             if pending.get(user) is task:
@@ -405,6 +444,7 @@ class Gateway:
         adapter = None
         try:
             while True:
+                authenticated = False
                 try:
                     adapter = ADAPTERS[platform](
                         org_id, json.loads(decrypt_secret(credentials))
@@ -415,6 +455,7 @@ class Gateway:
                             raise ImError("bot_already_used")
                         self.identities[platform, identity] = org_id
                     identity = await adapter.test_connection()
+                    authenticated = True
                     key = platform, identity
                     owner = self.identities.get(key)
                     if owner is not None and owner != org_id:
@@ -441,6 +482,11 @@ class Gateway:
                     KeyError,
                     SQLAlchemyError,
                 ) as error:
+                    if authenticated and isinstance(
+                        error, (SecretUnavailable, ValueError, KeyError)
+                    ):
+                        # Runtime failures are supervised, not invalid credentials.
+                        raise
                     code = (
                         error.code
                         if isinstance(error, ImError)
@@ -482,13 +528,40 @@ class Gateway:
             if identity and self.identities.get((platform, identity)) == org_id:
                 del self.identities[platform, identity]
 
+    async def _restart(
+        self, org_id: UUID, platform: Platform, credentials: str, delay: int
+    ) -> None:
+        await asyncio.sleep(delay)
+        await self.connect(org_id, platform, credentials)
+
     async def refresh(self) -> None:
         wanted = await delivery._run(self.wanted)
         for key, (credentials, task) in list(self.tasks.items()):
-            if wanted.get(key) != credentials:
+            wanted_cred = wanted.get(key)
+            if wanted_cred is None or secret_fingerprint(
+                wanted_cred
+            ) != secret_fingerprint(credentials):
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
                 del self.tasks[key]
+                self.restart_delays.pop(key, None)
+            elif task.done() and (task.cancelled() or task.exception() is not None):
+                # A normal return means the configuration is no longer usable.
+                delay = self.restart_delays.get(key, 1)
+                self.restart_delays[key] = min(delay * 2, 60)
+                org_id, platform = key
+                logger.warning(
+                    "IM connection crashed: org=%s platform=%s retry_in=%s",
+                    org_id,
+                    platform,
+                    delay,
+                )
+                self.tasks[key] = (
+                    wanted_cred,
+                    asyncio.create_task(
+                        self._restart(org_id, platform, wanted_cred, delay)
+                    ),
+                )
         for (org_id, platform), credentials in wanted.items():
             # Failed credentials stay stopped until settings actually change.
             if (org_id, platform) not in self.tasks:

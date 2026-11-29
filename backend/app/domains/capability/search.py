@@ -1,16 +1,21 @@
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from typing import Literal
+from typing import Literal, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import Uuid, any_, literal
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy import Uuid, any_, case, column, func, literal, true, tuple_
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.orm import QueryableAttribute, load_only
 from sqlmodel import Session, col, select
 
+from app.authz.policies import (
+    can_manage_department,
+    can_view_org_aggregates,
+)
 from app.authz.principal import Principal
 from app.domains.audit.models import ActorKind
 from app.domains.capability.models import CapabilityDefinition, DepartmentCapability
@@ -102,10 +107,8 @@ class PeopleSearchInvalid(HTTPException):
 def find_people(
     session: Session, principal: Principal, args: PeopleSearchInput
 ) -> PeopleSearchResult:
-    if (
-        principal.actor_type != ActorKind.SYSTEM_WORKER
-        and not principal.is_org_admin
-        and not principal.managed_department_ids
+    if principal.actor_type != ActorKind.SYSTEM_WORKER and not can_view_org_aggregates(
+        principal
     ):
         raise CapabilityStatsForbidden()
     for start, end in (
@@ -132,8 +135,7 @@ def find_people(
     if (
         args.department_id
         and principal.actor_type != ActorKind.SYSTEM_WORKER
-        and not principal.is_org_admin
-        and args.department_id not in principal.managed_department_ids
+        and not can_manage_department(principal, args.department_id)
     ):
         raise CapabilityStatsForbidden()
     department_ids = (
@@ -264,7 +266,7 @@ def find_people(
 def export_published_claims(
     session: Session, principal: Principal
 ) -> list[ExportedClaimRow]:
-    if not principal.is_org_admin and not principal.managed_department_ids:
+    if not can_view_org_aggregates(principal):
         raise CapabilityStatsForbidden()
     org_id = principal.org_id
     schema = get_schema(session, org_id)
@@ -273,8 +275,7 @@ def export_published_claims(
     claims = [
         (employee, claim)
         for employee, version in latest_profiles(session, principal)
-        if principal.is_org_admin
-        or employee.department_id in principal.managed_department_ids
+        if can_manage_department(principal, employee.department_id)
         for claim in snapshot_claims(version)
         if claim.assessment_status != AssessmentStatus.UNKNOWN
     ]
@@ -384,7 +385,8 @@ def _published_claim_details(
             )
             .where(
                 ReviewAppeal.org_id == principal.org_id,
-                col(ReviewAppeal.employee_id).in_(employee_ids),
+                col(ReviewAppeal.employee_id)
+                == any_(literal(list(employee_ids), ARRAY(Uuid))),
                 ReviewAppeal.status == AppealStatus.OPEN,
             )
         ).all()
@@ -408,20 +410,69 @@ def _published_claim_details(
             )
         ).all()
     }
+    pairs = list({(employee.id, claim.id) for employee, claim, _ in candidates})
+    targets = (
+        func.unnest(
+            literal([employee_id for employee_id, _ in pairs], ARRAY(Uuid)),
+            literal([id_ for _, id_ in pairs], ARRAY(Uuid)),
+        )
+        .table_valued(column("employee_id", Uuid), column("claim_id", Uuid))
+        .render_derived()
+    )
+    raw_claims = col(ProfileVersion.snapshot)["claims"]
+    claims = func.jsonb_array_elements(
+        case(
+            (func.jsonb_typeof(raw_claims) == "array", raw_claims),
+            else_=literal([], JSONB),
+        )
+    ).table_valued(column("value", JSONB))
+    claim_id = claims.c.value["id"].astext.cast(Uuid)
+    first = {
+        (employee_id, id_): version_id
+        for employee_id, id_, version_id in session.exec(
+            select(ProfileVersion.subject_employee_id, claim_id, ProfileVersion.id)
+            .select_from(ProfileVersion)
+            .join(claims, true())
+            .where(
+                ProfileVersion.org_id == principal.org_id,
+                col(ProfileVersion.subject_employee_id)
+                == any_(literal(list(employee_ids), ARRAY(Uuid))),
+                tuple_(col(ProfileVersion.subject_employee_id), claim_id).in_(
+                    select(targets.c.employee_id, targets.c.claim_id)
+                ),
+            )
+            .distinct(col(ProfileVersion.subject_employee_id), claim_id)
+            .order_by(
+                col(ProfileVersion.subject_employee_id),
+                claim_id,
+                col(ProfileVersion.revision),
+            )
+        ).all()
+    }
     versions = list(
         session.exec(
             select(ProfileVersion)
             .where(
                 ProfileVersion.org_id == principal.org_id,
-                col(ProfileVersion.subject_employee_id).in_(employee_ids),
+                col(ProfileVersion.id)
+                == any_(literal(list(set(first.values())), ARRAY(Uuid))),
             )
-            .order_by(col(ProfileVersion.revision))
+            .options(
+                load_only(
+                    *cast(
+                        tuple[QueryableAttribute[object], ...],
+                        (
+                            col(ProfileVersion.id),
+                            col(ProfileVersion.revision),
+                            col(ProfileVersion.schema_version_id),
+                            col(ProfileVersion.published_by),
+                            col(ProfileVersion.published_at),
+                        ),
+                    )
+                )
+            )
         ).all()
     )
-    first: dict[tuple[UUID, UUID], UUID] = {}
-    for version in versions:
-        for claim in snapshot_claims(version):
-            first.setdefault((version.subject_employee_id, claim.id), version.id)
     publishers = {
         v.id: summary
         for v, summary in zip(
