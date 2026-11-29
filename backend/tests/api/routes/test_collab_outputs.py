@@ -531,42 +531,77 @@ def test_c6_c7_dependency_and_feasibility_guards(
         _set_mode(db, e.oid, enabled=True)
 
 
+def _freeze_rows(
+    db: Session, oid: UUID, models: tuple[type[Any], ...]
+) -> tuple[tuple[str, ...], ...]:
+    db.expire_all()
+    return tuple(
+        tuple(
+            r.model_dump_json()
+            for r in db.exec(
+                select(cls).where(col(cls.org_id) == oid).order_by(col(cls.id))
+            ).all()
+        )
+        for cls in models
+    )
+
+
+@pytest.mark.unit
+def test_snapshot_is_value_based() -> None:
+    import sqlalchemy as sa
+    from sqlmodel import Field, SQLModel, create_engine
+
+    class SnapshotProbe(SQLModel, table=True):
+        metadata = sa.MetaData()
+        id: int = Field(primary_key=True)
+        org_id: UUID
+        amount: int
+
+    eng = create_engine("sqlite://")
+    SnapshotProbe.__table__.create(eng)
+    oid = u()
+    with Session(eng) as a:
+        a.add(SnapshotProbe(id=1, org_id=oid, amount=40))
+        a.commit()
+        before = _freeze_rows(a, oid, (SnapshotProbe,))
+        with Session(eng) as b:
+            row = b.get(SnapshotProbe, 1)
+            assert row is not None
+            row.amount = 80
+            b.commit()
+        assert before != _freeze_rows(a, oid, (SnapshotProbe,))
+
+
 def test_c8_dependency_sandbox_zero_write_and_redaction(
     collab_env: _Env, client: TestClient, db: Session
 ) -> None:
     e, c = collab_env, client
-
-    def _snap() -> tuple[Any, ...]:
-        db.expire_all()
-        return tuple(
-            list(
-                db.exec(
-                    select(cls).where(col(cls.org_id) == e.oid).order_by(col(cls.id))
-                ).all()
-            )
-            for cls in (cm.CollabWork, cm.CollabCommitment, cm.CollabPatch)
-        )
-
-    op = {
-        "op": "shift_work_window",
-        "work_id": str(e.w1),
-        "delta_days": 7,
-        "shift_commitments": True,
+    tbls = (cm.CollabWork, cm.CollabCommitment, cm.CollabPatch)
+    b1_id, red, w2s = str(e.emps["b1"].id), outputs.REDACTED_PERSON_ID, W2.isoformat()
+    pk: dict[str, Any] = {
+        "goal_id": e.gid,
+        "kind": cm.PatchKind.ADJUST,
+        "status": cm.PatchStatus.PENDING,
+        "hold_expires_at": NOW + timedelta(hours=24),
+        "proposed_by_user_id": e.uids[0],
     }
-    pid = _mk(
-        db,
-        e.oid,
-        cm.CollabPatch,
-        goal_id=e.gid,
-        kind=cm.PatchKind.ADJUST,
-        status=cm.PatchStatus.PENDING,
-        hold_expires_at=NOW + timedelta(hours=24),
-        proposed_by_user_id=e.uids[0],
-        ops=[op],
-    ).id
+    p_ok = [{"op": "shift_work_window", "work_id": str(e.w1), "delta_days": 7}]
+    p_app = [
+        {
+            "op": "inject_rt_feedback",
+            "kind": "leave",
+            "person_id": b1_id,
+            "week_start": "2027-06-07",
+            "capacity_deduction_percent": 20,
+        }
+    ]
+    pid, p_app_err, p_dec_err = [
+        _mk(db, e.oid, cm.CollabPatch, ops=x, **pk).id
+        for x in (p_ok, p_app, [{"op": "bad_op", "person_id": b1_id}])
+    ]
     db.commit()
     try:
-        before, hid = _snap(), ("a_sub", "b1", "b2", "c")
+        before, hid = _freeze_rows(db, e.oid, tbls), ("a_sub", "b1", "b2", "c")
         for pm in (
             {"delay_work_id": str(e.w1), "delay_days": 7},
             {"patch_id": str(pid)},
@@ -582,29 +617,30 @@ def test_c8_dependency_sandbox_zero_write_and_redaction(
                 and di["max_cascade_delay_days"] >= 7
             )
             assert any(
-                x["person_id"] == outputs.REDACTED_PERSON_ID
+                x["person_id"] == red
                 and x["combined_load_percent"] is None
                 and x["overloaded"]
                 for x in di["new_resource_conflict_chains"]
             )
-            assert [outputs.REDACTED_PERSON_ID, W2.isoformat()] in di[
-                "new_overloaded_weeks"
-            ]
+            assert [red, w2s] in di["new_overloaded_weeks"]
 
             ra = _get(c, e, "admin", "/outputs/dependency", **pm)
-            assert (
-                ra.status_code == 200 and not ra.json()["has_redacted_cross_department"]
-            )
-            b1_id = str(e.emps["b1"].id)
+            da = ra.json()
+            assert ra.status_code == 200 and not da["has_redacted_cross_department"]
             assert any(
                 x["person_id"] == b1_id
                 and x["combined_load_percent"] == 100
                 and x["cap_percent"] == 70
-                for x in ra.json()["diff_impact"]["new_resource_conflict_chains"]
+                for x in da["diff_impact"]["new_resource_conflict_chains"]
             )
-            assert [b1_id, W2.isoformat()] in ra.json()["diff_impact"][
-                "new_overloaded_weeks"
-            ]
+            assert [b1_id, w2s] in da["diff_impact"]["new_overloaded_weeks"]
+            assert _freeze_rows(db, e.oid, tbls) == before
+
+        for bad_pid in (p_app_err, p_dec_err):
+            err = _get(c, e, "employee", "/outputs/dependency", patch_id=str(bad_pid))
+            assert err.status_code == 422 and "2027-06-07" not in err.text
+            _no_leaks(err.text, e, ("b1",))
+            assert _freeze_rows(db, e.oid, tbls) == before
 
         ap = Principal(
             ActorKind.USER, e.oid, e.uids[2], e.emps["a"].id, False, frozenset()
@@ -616,16 +652,19 @@ def test_c8_dependency_sandbox_zero_write_and_redaction(
                 {
                     "op": "inject_rt_feedback",
                     "kind": "person_offboard",
-                    "person_id": str(e.emps["b1"].id),
+                    "person_id": b1_id,
                 }
             ],
         )
         assert (
             oo.diff_impact
-            and (outputs.REDACTED_PERSON_ID, str(e.w1))
-            in oo.diff_impact.inactive_assigned_works
+            and (red, str(e.w1)) in oo.diff_impact.inactive_assigned_works
         )
-        assert _snap() == before
+        assert _freeze_rows(db, e.oid, tbls) == before
     finally:
-        db.exec(cm.CollabPatch.__table__.delete().where(cm.CollabPatch.id == pid))  # type: ignore[attr-defined]
+        db.exec(
+            cm.CollabPatch.__table__.delete().where(
+                col(cm.CollabPatch.id).in_([pid, p_app_err, p_dec_err])
+            )  # type: ignore[attr-defined]
+        )
         db.commit()

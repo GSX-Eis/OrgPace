@@ -437,6 +437,17 @@ def _redact_pairs[T](
     return tuple(out), red
 
 
+def _decode_sandbox(raw_ops: object) -> sc.GraphPatch:
+    try:
+        return (
+            raw_ops
+            if isinstance(raw_ops, sc.GraphPatch)
+            else patch_codec.decode_patch(raw_ops)
+        )
+    except patch_codec.PatchInvalid as exc:
+        raise HTTPException(422, detail="沙盒变更无法应用，请核对后重试") from exc
+
+
 def _resolve_sandbox_patch(
     db: Session,
     org_id: UUID,
@@ -461,16 +472,16 @@ def _resolve_sandbox_patch(
             "delay_days": delay_days,
             "shift_commitments": True,
         }
-        return patch_codec.decode_patch([op])
+        return _decode_sandbox([op])
     if patch_id is not None:
         q = select(cm.CollabPatch).where(
             cm.CollabPatch.org_id == org_id, cm.CollabPatch.id == patch_id
         )
         if (row := db.exec(q).one_or_none()) is None:
             raise CollabNotFound()
-        return patch_codec.decode_patch(row.ops)
+        return _decode_sandbox(row.ops)
     if ops is not None:
-        return ops if isinstance(ops, sc.GraphPatch) else patch_codec.decode_patch(ops)
+        return _decode_sandbox(ops)
     return None
 
 
@@ -548,7 +559,7 @@ def get_dependency_output(
         try:
             after_g = sc.apply_patch(g, patch)
         except (sc.PatchError, ValueError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(422, detail="沙盒变更无法应用，请核对后重试") from exc
 
     proj = sc.project_dependency(after_g, scope)
     names: dict[str, str] = {}
