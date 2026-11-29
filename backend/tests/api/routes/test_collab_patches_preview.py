@@ -197,11 +197,19 @@ def env() -> Generator[_Env]:
             db.commit()
 
 
-def _mode(db: Session, oid: UUID, en: bool, vis: str = "department_scoped") -> None:
+def _mode(
+    db: Session, oid: UUID, en: bool, vis: str = "department_scoped", **kw: Any
+) -> None:
     q = select(cap.CapacitySetting).where(cap.CapacitySetting.org_id == oid)
     row = db.exec(q).one()
     row.enabled, row.visibility_mode = en, cap.VisibilityMode(vis)
     db.add(row)
+    if (eid := kw.get("eid")) is not None:
+        ev = db.exec(
+            select(em.Evidence).where(col(em.Evidence.subject_employee_id) == eid)
+        ).one()
+        ev.source = kw["src"]
+        db.add(ev)
     db.commit()
 
 
@@ -275,28 +283,21 @@ def test_c3_department_scoped_and_open_mode(
     assert pv1.status_code == 200 and pv1.json()["feasibility"]["withheld"]
     assert pv1.json()["diff_impact"] is None
     _noleak(pv1.text, env, hid)
-    ev2 = db.exec(
-        select(em.Evidence).where(em.Evidence.subject_employee_id == b2)
-    ).one()
-    ev2.source = "git"
-    db.add(ev2)
-    db.commit()
     try:
+        _mode(db, env.oid, True, "department_scoped", eid=b2, src="git")
         pv2 = _pv([_cm(b1, env.w2, 40), _cm(b2, env.w2, 20)])
         p2j = pv2.json()
         assert pv2.status_code == 200 and not p2j["feasibility"]["withheld"]
-        assert p2j["has_redacted_cross_department"] and p2j["diff_impact"] is not None
+        assert p2j["has_redacted_cross_department"] and p2j["diff_impact"]
         assert p2j["feasibility"]["matched_count"] is None
         _noleak(pv2.text, env, hid)
         _mode(db, env.oid, True, "open")
         ro = _req(client, env, "emp_a", "get", f"/patches/{env.p_pend}")
-        assert ro.status_code == 200 and not ro.json()["has_redacted_cross_department"]
+        rj = ro.json()
+        assert ro.status_code == 200 and not rj["has_redacted_cross_department"]
         assert str(b1) in ro.text and str(b2) in ro.text
     finally:
-        ev2.source = "jira"
-        db.add(ev2)
-        db.commit()
-        _mode(db, env.oid, True)
+        _mode(db, env.oid, True, "department_scoped", eid=b2, src="jira")
 
 
 def test_c4_preview_zero_db_writes(env: _Env, client: TestClient, db: Session) -> None:
@@ -339,13 +340,14 @@ def test_c5_c6_cross_tenant_disabled_and_pending_for_me(
     fr = env.refs["foreign"]
     fp = Principal(ActorKind.USER, env.foid, fr.uid, fr.eid, True, frozenset())
     pi = queries.PatchPreviewInput(goal_id=env.gid, ops=[])
-    for fn in (
-        lambda: queries.list_patches(fp, db, org_id=env.oid),
-        lambda: queries.get_patch_detail(fp, db, env.p_pend, org_id=env.oid),
-        lambda: queries.preview_goal_patch(fp, db, pi, org_id=env.oid),
-    ):
+    pfn: tuple[tuple[Any, tuple[Any, ...]], ...] = (
+        (queries.list_patches, ()),
+        (queries.get_patch_detail, (env.p_pend,)),
+        (queries.preview_goal_patch, (pi,)),
+    )
+    for fn, args in pfn:
         with pytest.raises(CollabForbidden) as exc:
-            fn()
+            fn(fp, db, *args, org_id=env.oid)
         assert exc.value.status_code == 403
 
     def _pids(role: str, **ps: Any) -> set[str]:

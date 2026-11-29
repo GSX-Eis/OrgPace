@@ -491,13 +491,9 @@ def _pending_for(
     prop = pc.get(uid) or pc.setdefault(uid, _proposer(db, oid, uid, u_map))
     try:
         dec = patch_codec.decode_patch(patch.ops)
-        gk: dict[str, Any] = {
-            "goal_ids": (patch.goal_id,),
-            "include_pending_holds": True,
-        }
-        g = graph_store.load_world_graph(
-            db, oid, **gk, exclude_patch_id=patch.id, now=now
-        )
+        gk: dict[str, Any] = {"goal_ids": (patch.goal_id,), "now": now}
+        gk |= {"include_pending_holds": True, "exclude_patch_id": patch.id}
+        g = graph_store.load_world_graph(db, oid, **gk)
         ak: dict[str, Any] = {"org_id": oid, "mode": mode, "proposer": prop}
         ak |= {"goal_owner_user_id": goal.owner_user_id, "patch": dec, "graph": g}
         ak["goal_window"] = (goal.target_start, goal.target_end)
@@ -509,9 +505,8 @@ def _pending_for(
         if (req.approval_role.value, req.subject_employee_id) in done:
             continue
         try:
-            cp.ApprovalPolicy.verify_approver(
-                db, p, req, org_id=oid, proposed_by_user_id=uid
-            )
+            vk = {"org_id": oid, "proposed_by_user_id": uid}
+            cp.ApprovalPolicy.verify_approver(db, p, req, **vk)
             return True
         except cp.CollabForbidden:
             continue
@@ -650,9 +645,8 @@ def get_patch_detail(
 ) -> PatchOut:
     """Fetch a single collaboration patch with redacted approvals and ops."""
     gp = is_authorized_global_planner
-    if not (
-        rows := _query_patches(principal, session, pid=patch_id, gp=gp, org_id=org_id)
-    ):
+    rows = _query_patches(principal, session, pid=patch_id, gp=gp, org_id=org_id)
+    if not rows:
         raise commit_gate.CollabNotFound()
     return rows[0]
 
@@ -683,8 +677,6 @@ def preview_goal_patch(
         kw |= {"goal_ids": (body.goal_id,), "sandbox_ops": dec, "org_id": org_id}
         dep = outputs.get_dependency_output(principal, session, **kw)
         di, dep_red = dep.diff_impact, dep.has_redacted_cross_department
-    return PatchPreviewOut(
-        **pv.model_dump(),
-        diff_impact=di,
-        has_redacted_cross_department=pf.has_redacted_cross_department or dep_red,
-    )
+    data = pv.model_dump() | {"diff_impact": di}
+    data["has_redacted_cross_department"] = pf.has_redacted_cross_department or dep_red
+    return PatchPreviewOut(**data)
