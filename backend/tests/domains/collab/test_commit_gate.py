@@ -140,7 +140,7 @@ def test_c1_concurrent_double_spend_allows_only_one_commit(db: Session) -> None:
         eu, ee, _ = env.emp("Emp", env.da)
         env.week(ee, 20, eu)
         (g1, w1), (g2, w2) = env.gw(um), env.gw(um)
-        bar = Barrier(2)
+        (g1_id, w1_id), (g2_id, w2_id), bar = (g1.id, w1.id), (g2.id, w2.id), Barrier(2)
         db.commit()
 
         def w(gid: UUID, wid: UUID) -> str:
@@ -154,7 +154,7 @@ def test_c1_concurrent_double_spend_allows_only_one_commit(db: Session) -> None:
                     s.rollback()
                     return "failed"
 
-        res = _race(lambda: w(g1.id, w1.id), lambda: w(g2.id, w2.id))
+        res = _race(lambda: w(g1_id, w1_id), lambda: w(g2_id, w2_id))
         assert res == ["committed", "failed"]
         db.expire_all()
         cmts = _q(db, CC, org_id=env.oid)
@@ -173,7 +173,7 @@ def test_c2_reverse_employee_order_locking_no_deadlock(db: Session) -> None:
         env.week(ea, 10, ua)
         env.week(eb, 10, ub)
         (g1, w1), (g2, w2) = env.gw(um), env.gw(um)
-        bar = Barrier(2)
+        (g1_id, w1_id), (g2_id, w2_id), bar = (g1.id, w1.id), (g2.id, w2.id), Barrier(2)
         db.commit()
 
         def w(gid: UUID, wid: UUID, e1: UUID, e2: UUID) -> str:
@@ -184,7 +184,7 @@ def test_c2_reverse_employee_order_locking_no_deadlock(db: Session) -> None:
                 s.commit()
                 return str(st)
 
-        res = _race(lambda: w(g1.id, w1.id, ea, eb), lambda: w(g2.id, w2.id, eb, ea))
+        res = _race(lambda: w(g1_id, w1_id, ea, eb), lambda: w(g2_id, w2_id, eb, ea))
         assert res == ["committed", "committed"]
         db.expire_all()
         assert len(_q(db, CC, org_id=env.oid)) == 4
