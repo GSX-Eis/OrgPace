@@ -1,27 +1,127 @@
 """Zero-dependency pure in-memory scheduling microkernel."""
 
-from .patch import AddRelation as AddRelation
-from .patch import AddWork as AddWork
-from .patch import GraphPatch as GraphPatch
-from .patch import InjectRTFeedback as InjectRTFeedback
-from .patch import MergeWorks as MergeWorks
-from .patch import PatchError as PatchError
-from .patch import PatchOp as PatchOp
-from .patch import RemoveCommitment as RemoveCommitment
-from .patch import RemoveRelation as RemoveRelation
-from .patch import RemoveWork as RemoveWork
-from .patch import ShiftWorkWindow as ShiftWorkWindow
-from .patch import SplitWork as SplitWork
-from .patch import UpsertCommitment as UpsertCommitment
-from .patch import apply_patch as apply_patch
-from .types import CapabilityRecord as CapabilityRecord
-from .types import CapabilityRequirement as CapabilityRequirement
-from .types import CommitmentEdge as CommitmentEdge
-from .types import GoalNode as GoalNode
-from .types import PersonNode as PersonNode
-from .types import RelationEdge as RelationEdge
-from .types import WeeklyAvailability as WeeklyAvailability
-from .types import WorkNode as WorkNode
-from .types import WorldGraph as WorldGraph
-from .types import iter_weeks as iter_weeks
-from .types import week_start as week_start
+from .cpsat_adapter import (
+    CpSatGraphSolver,
+    GraphSolverPort,
+    SolveResult,
+    SolverIncompleteError,
+)
+from .patch import (
+    AddRelation,
+    AddWork,
+    GraphPatch,
+    InjectRTFeedback,
+    MergeWorks,
+    PatchError,
+    PatchOp,
+    RemoveCommitment,
+    RemoveRelation,
+    RemoveWork,
+    ShiftWorkWindow,
+    SplitWork,
+    UpsertCommitment,
+    apply_patch,
+)
+from .projections import (
+    CapabilityBottleneck,
+    DependencyProjection,
+    GoalImpact,
+    GoalSchedule,
+    IdleCapabilityPerson,
+    ImpactDiff,
+    PersonWeekLoad,
+    PersonWorkloadSummary,
+    ProjectionScope,
+    ResourceConflictChain,
+    ResourceConflictEdge,
+    ScheduleProjection,
+    ScheduleSegment,
+    WorkImpact,
+    WorkloadProjection,
+    WorkPersonSchedule,
+    WorkSchedule,
+    diff_impact,
+    project_dependency,
+    project_schedule,
+    project_workload,
+)
+from .types import (
+    CapabilityRecord,
+    CapabilityRequirement,
+    CommitmentEdge,
+    GoalNode,
+    PersonNode,
+    RelationEdge,
+    WeeklyAvailability,
+    WorkNode,
+    WorldGraph,
+    iter_weeks,
+    week_start,
+)
+from .validator import (
+    DetailValue,
+    FindingSeverity,
+    ValidationFinding,
+    ValidationReport,
+    Verdict,
+    validate,
+)
+
+__all__ = [
+    "AddRelation",
+    "AddWork",
+    "CapabilityBottleneck",
+    "CapabilityRecord",
+    "CapabilityRequirement",
+    "CommitmentEdge",
+    "CpSatGraphSolver",
+    "DependencyProjection",
+    "DetailValue",
+    "FindingSeverity",
+    "GoalImpact",
+    "GoalNode",
+    "GoalSchedule",
+    "GraphPatch",
+    "GraphSolverPort",
+    "IdleCapabilityPerson",
+    "ImpactDiff",
+    "InjectRTFeedback",
+    "MergeWorks",
+    "PatchError",
+    "PatchOp",
+    "PersonNode",
+    "PersonWeekLoad",
+    "PersonWorkloadSummary",
+    "ProjectionScope",
+    "RelationEdge",
+    "RemoveCommitment",
+    "RemoveRelation",
+    "RemoveWork",
+    "ResourceConflictChain",
+    "ResourceConflictEdge",
+    "ScheduleProjection",
+    "ScheduleSegment",
+    "ShiftWorkWindow",
+    "SolveResult",
+    "SolverIncompleteError",
+    "SplitWork",
+    "UpsertCommitment",
+    "ValidationFinding",
+    "ValidationReport",
+    "Verdict",
+    "WeeklyAvailability",
+    "WorkImpact",
+    "WorkNode",
+    "WorkPersonSchedule",
+    "WorkSchedule",
+    "WorkloadProjection",
+    "WorldGraph",
+    "apply_patch",
+    "diff_impact",
+    "iter_weeks",
+    "project_dependency",
+    "project_schedule",
+    "project_workload",
+    "validate",
+    "week_start",
+]
