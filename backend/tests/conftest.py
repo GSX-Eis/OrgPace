@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from _pytest.mark.expression import Expression
 from dotenv import dotenv_values
 from sqlalchemy.engine import URL, make_url
 from xdist.workermanage import WorkerController
@@ -24,8 +25,73 @@ NO_DB_ENV_OVERRIDES: dict[str, str] = {
 }
 
 
-def _no_db_mode() -> bool:
-    return os.environ.get("PYTEST_NO_DB", "").strip().lower() in {"1", "true", "yes"}
+_MarkAtom = tuple[str, tuple[tuple[str, str | int | bool | None], ...]]
+
+
+def _is_markexpr_satisfiable(
+    expr: Expression,
+    *,
+    unit_present: bool,
+    max_evals: int = 256,
+) -> bool | None:
+    evals = 0
+
+    def search(assignment: dict[_MarkAtom, bool]) -> bool | None:
+        nonlocal evals
+        if evals >= max_evals:
+            return None
+        evals += 1
+        next_atom: _MarkAtom | None = None
+
+        def matcher(name: str, /, **kwargs: str | int | bool | None) -> bool:
+            nonlocal next_atom
+            if name == "unit":
+                if not unit_present:
+                    return False
+                if not kwargs:
+                    return True
+            atom: _MarkAtom = (name, tuple(sorted(kwargs.items())))
+            if atom in assignment:
+                return assignment[atom]
+            if next_atom is None:
+                next_atom = atom
+            return False
+
+        matched = expr.evaluate(matcher)
+        if next_atom is None:
+            return matched
+        for branch in (False, True):
+            res = search({**assignment, next_atom: branch})
+            if res is None:
+                return None
+            if res:
+                return True
+        return False
+
+    return search({})
+
+
+def _markexpr_selects_only_unit(markexpr: str) -> bool:
+    if not markexpr.strip():
+        return False
+    try:
+        expr = Expression.compile(markexpr)
+    except SyntaxError, pytest.UsageError:
+        return False
+    # Never match an item without @pytest.mark.unit, and stay satisfiable for unit items.
+    return (
+        _is_markexpr_satisfiable(expr, unit_present=False) is False
+        and _is_markexpr_satisfiable(expr, unit_present=True) is True
+    )
+
+
+def _no_db_mode(config: pytest.Config | None = None) -> bool:
+    if os.environ.get("PYTEST_NO_DB", "").strip().lower() in {"1", "true", "yes"}:
+        return True
+    if config is None:
+        return False
+    markexpr = getattr(getattr(config, "option", None), "markexpr", "")
+    return isinstance(markexpr, str) and _markexpr_selects_only_unit(markexpr)
 
 
 def _enforce_no_db_env() -> None:
@@ -34,21 +100,21 @@ def _enforce_no_db_env() -> None:
 
 
 @pytest.hookimpl(tryfirst=True)
-def pytest_configure(config: pytest.Config) -> None:  # noqa: ARG001
-    if _no_db_mode():
+def pytest_configure(config: pytest.Config) -> None:
+    if _no_db_mode(config):
         _enforce_no_db_env()
 
 
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(
-    config: pytest.Config,  # noqa: ARG001
+    config: pytest.Config,
     items: list[pytest.Item],
 ) -> None:
-    if not _no_db_mode():
+    if not _no_db_mode(config):
         return
     if not items:
         raise pytest.UsageError(
-            "PYTEST_NO_DB=1 selected 0 tests; run with @pytest.mark.unit tests (e.g. -m unit)."
+            "No-DB mode (PYTEST_NO_DB=1 or -m unit) selected 0 tests; run with @pytest.mark.unit tests (e.g. -m unit)."
         )
     non_unit = [
         item.nodeid for item in items if item.get_closest_marker("unit") is None
@@ -56,7 +122,7 @@ def pytest_collection_modifyitems(
     if non_unit:
         sample = ", ".join(non_unit[:5])
         raise pytest.UsageError(
-            f"PYTEST_NO_DB=1 forbids running non-unit tests without an isolated database ({len(non_unit)} selected, e.g. {sample})."
+            f"No-DB mode (PYTEST_NO_DB=1 or -m unit) forbids running non-unit tests without an isolated database ({len(non_unit)} selected, e.g. {sample})."
         )
 
 
@@ -102,7 +168,7 @@ def _create_template(stack: ExitStack, url: URL) -> str:
 
 @pytest.hookimpl(optionalhook=True)
 def pytest_configure_node(node: WorkerController) -> None:
-    if _no_db_mode():
+    if _no_db_mode(node.config):
         return
     config = node.config
     template = config.stash.get(SHARED_TEMPLATE, None)
@@ -116,7 +182,7 @@ def pytest_configure_node(node: WorkerController) -> None:
 
 @pytest.hookimpl(trylast=True)
 def pytest_sessionstart(session: pytest.Session) -> None:
-    if _no_db_mode():
+    if _no_db_mode(session.config):
         _enforce_no_db_env()
         return
     # pytest-cov starts worker coverage in sessionstart, before application imports.

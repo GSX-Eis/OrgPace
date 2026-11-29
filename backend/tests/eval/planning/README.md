@@ -27,7 +27,7 @@
 ```bash
 uv run pytest tests/eval/planning/test_planning_eval.py -q
 uv run python scripts/eval_planning.py --case direct-01
-uv run python scripts/eval_planning.py --report ../docs/m7-planning-baseline.md
+uv run python scripts/eval_planning.py --report ../test-results/planning-baseline.md
 ```
 
 报告只在全部案例通过后写入。每个案例比较 Planning 调用前后的全部 `capacity_*`、审计和通知行，并检查借调方案不含其他部门的个人标识或姓名。

@@ -66,6 +66,50 @@ def test_case_coverage() -> None:
     assert min(counts.values()) >= 2
 
 
+@pytest.mark.unit
+def test_eval_planning_creates_missing_report_parent_dir(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    import scripts.eval_planning as eval_planning
+
+    report_path = tmp_path / "missing-parent" / "test-results" / "planning-baseline.md"
+
+    def fake_run(
+        cmd: list[str],
+        *,
+        env: dict[str, str] | None = None,
+        **_kwargs: object,
+    ) -> SimpleNamespace:
+        if cmd[:3] == [cmd[0], "-m", "pytest"]:
+            assert env is not None
+            Path(env["PLANNING_EVAL_RESULT"]).write_text(
+                json.dumps(
+                    {
+                        "category": "direct",
+                        "options": 1,
+                        "newcomer": False,
+                        "verdicts": ["feasible"],
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            return SimpleNamespace(returncode=0, stdout="")
+        return SimpleNamespace(returncode=0, stdout="synthetic-master\n")
+
+    monkeypatch.setattr(eval_planning.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["scripts/eval_planning.py", "--report", str(report_path)],
+    )
+    assert eval_planning.main() == 0
+    assert report_path.is_file()
+    assert "# M7 Planning 规则引擎评测基线" in report_path.read_text(encoding="utf-8")
+
+
 def test_setup_failure_cleans_organization(db: Session, client: TestClient) -> None:
     before = set(db.exec(select(Organization.id)).all())
     with pytest.raises(FileNotFoundError):

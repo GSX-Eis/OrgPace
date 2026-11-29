@@ -129,9 +129,9 @@ Dependabot 给 `/pi` 单独配置 npm，忽略 `*`（含传递依赖），没有
 npm ci --prefix pi --ignore-scripts --no-audit --no-fund
 npm test --prefix pi
 npm run demo --prefix pi
-COMPOSE_PROJECT_NAME=nere85 docker compose -f pi/compose.yml build
-COMPOSE_PROJECT_NAME=nere85 docker compose -f pi/compose.yml run --rm sample
-COMPOSE_PROJECT_NAME=nere85 docker compose -f pi/compose.yml down -v --rmi local --remove-orphans
+COMPOSE_PROJECT_NAME=orgpace-pi docker compose -f pi/compose.yml build
+COMPOSE_PROJECT_NAME=orgpace-pi docker compose -f pi/compose.yml run --rm sample
+COMPOSE_PROJECT_NAME=orgpace-pi docker compose -f pi/compose.yml down -v --rmi local --remove-orphans
 ```
 
 样例用注入的 `streamFn` 生成 Pi 的标准消息流，真正运行 agent-core 校验和执行，不依赖第三方「假模型」服务或录制真实员工数据。Python `demo.py` 充当后端，在固定 Node 子进程里并发三轮，调用 `submit_draft` 和两个 `get_my_profile`。NDJSON 样例使用管道以省去 HTTP 服务、认证与凭据端点；生产 HTTP 路由、数据库 Principal、调度/限频和授权流程是 S7/S7b/S14 的交付，样例不宣称已验证它们。

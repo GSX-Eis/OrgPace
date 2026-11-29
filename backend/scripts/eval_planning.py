@@ -86,6 +86,7 @@ def main() -> int:
             "这是规则引擎的基线。M8 Agent 在同一套案例上提出的方案经 Validator 后，结论不能更差，新人方案不能少。",
             "",
         ]
+        args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text("\n".join(lines))
     return 0
 

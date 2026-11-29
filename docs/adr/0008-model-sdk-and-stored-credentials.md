@@ -4,6 +4,8 @@
 
 原决策：NERE-55，D5 11-03 修订；以下保留用于追溯。
 
+> 补充说明：后续已演进支持独立 `ENCRYPTION_KEYS`（`MultiFernet` 密钥轮换），详见 [`docs/deploy.md`](../deploy.md)。
+
 模型调用统一经过 `app.domains.model.client.chat_json`，使用 LiteLLM SDK
 1.106.6；不启用代理、回调和消息日志。SDK 延迟导入，远程价格表和 Anthropic
 配置读取在导入前关闭。Ruff TID251 限制其他业务模块直接导入 SDK。升级必须
