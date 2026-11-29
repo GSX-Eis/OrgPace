@@ -149,7 +149,7 @@ def env() -> Generator[_Env]:
         rl |= {"relation_type": "person_collaboration", "source_id": str(b1)}
         fb = {"op": "inject_rt_feedback", "kind": "leave", "person_id": str(b1)}
         fb |= {"week_start": W2.isoformat(), "capacity_deduction_percent": 30}
-        meta = {"op": "patch_meta", "note": f"内部沟通:{e.refs['emp_b1'][2]}"}
+        meta = {"op": "patch_meta", "note": "内部沟通:跨组排期调整"}
         po: list[Any] = [_cm(b1, e.w2, 15), _cm(b2, e.w2, 20), meta, fb]
         po += [{"op": "add_relation", "relation": rl | {"target_id": str(b2)}}]
         po.append(fb | {"person_id": str(b2)})
