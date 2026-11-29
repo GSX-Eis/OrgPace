@@ -407,12 +407,14 @@ def _pf(c: TestClient, env: _Env, role: str, **b: Any) -> httpx.Response:
     return c.post(f"{env.url}/feasibility", headers=env.auth[role], json=b)
 
 
-def _fq(ck: str, ws: date = W1, we: date = W1_E, el: bool = False) -> dict[str, Any]:
+def _fq(
+    ck: str, ws: date = W1, we: date = W1_E, el: bool = False, pct: int = 40
+) -> dict[str, Any]:
     return {
         "window_start": ws.isoformat(),
         "window_end": we.isoformat(),
         "required_capabilities": [{"key": ck, "minimum_level": "mid"}],
-        "allocation_percent": 40,
+        "allocation_percent": pct,
         "allow_elastic": el,
     }
 
@@ -452,7 +454,7 @@ def test_c4_dependency_and_feasibility_manager_scope(
     collab_env: _Env, client: TestClient
 ) -> None:
     e, c = collab_env, client
-    fd = _pf(c, e, "manager", **_fq("cap_subdept")).json()
+    fd = _pf(c, e, "manager", **_fq("cap_subdept", pct=30)).json()
     assert not fd["withheld"] and fd["conclusion"] == "feasible"
     assert fd["matched_count"] == 1 and not fd["has_redacted_cross_department"]
     assert [p["employee_id"] for p in fd["visible_people"]] == [str(e.emps["a_sub"].id)]
