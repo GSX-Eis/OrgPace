@@ -300,13 +300,12 @@ def test_c5_expired_hold_decide_marks_failed_and_releases_capacity(db: Session) 
 def test_c6_approval_commit_guards_and_dynamic_revalidation(tx_db: Session) -> None:
     env = _Env(tx_db, "C6")
     um, em_, pm = env.emp("Mgr", env.da, mgr=True)
-    _, es, _ = env.emp("Sub", env.da)
+    _, es, ps = env.emp("Sub", env.da)
     _, _, pm_old = env.emp("OldMgr", env.da, mgr=True)
     _, _, pp = env.emp("Proposer", env.db_)
-    _, _, pother = env.emp("Other", env.db_)
-    env.week(em_, 10, um)
-    env.week(es, 10, um)
-    g, w = env.gw(um)
+    uother, _, pother = env.emp("Other", env.db_)
+    (env.week(em_, 10, um), env.week(es, 10, um))
+    (g, w), (g2, w2) = env.gw(um), env.gw(uother)
     pr, p_api = _pp(pp, tx_db, g.id, _p(em_, w.id, 20)), _p(em_, w.id, 5)
     for exc, fn in (
         (policy.SelfApprovalForbidden, lambda: _dp(pp, tx_db, pr.id)),
@@ -321,13 +320,13 @@ def test_c6_approval_commit_guards_and_dynamic_revalidation(tx_db: Session) -> N
     with pytest.raises(PatchConflict) as ci:
         commit_patch(pp, tx_db, pr.id, now=NOW)
     assert not isinstance(ci.value, PatchFailed)
-
-    pr2 = _pp(pp, tx_db, g.id, _p(es, w.id, 20))
+    pr2 = _pp(pp, tx_db, g2.id, _p(es, w2.id, 20))
     _dp(pm_old, tx_db, pr2.id)
+    _dp(ps, tx_db, pr2.id)
     mid = _q(tx_db, om.OrgMembership, user_id=pm_old.user_id)[0].id
-    for rg in _q(tx_db, om.RoleGrant, membership_id=mid):
-        tx_db.delete(rg)
+    [tx_db.delete(rg) for rg in _q(tx_db, om.RoleGrant, membership_id=mid)]
     tx_db.flush()
+    assert _dp(pother, tx_db, pr2.id).status == PS.PENDING
     assert _dp(pm, tx_db, pr2.id).status == PS.COMMITTED
 
 
@@ -335,7 +334,7 @@ def test_c7_adr0046_confirms_only_managed_subordinate_forecast(tx_db: Session) -
     env = _Env(tx_db, "C7")
     um, em_, pm = env.emp("Mgr", env.da, mgr=True)
     _, es, _ = env.emp("Sub", env.da)
-    _, ep, _ = env.emp("Peer", env.db_)
+    _, ep, pp_ep = env.emp("Peer", env.db_)
     _, _, padm = env.emp("Admin", env.db_, adm=True)
     for eid, pct in ((es, 20), (em_, 10), (ep, 15)):
         env.fc(eid, pct)
@@ -343,7 +342,10 @@ def test_c7_adr0046_confirms_only_managed_subordinate_forecast(tx_db: Session) -
     assert _pp(pm, tx_db, g.id, _p(es, w.id, 20)).status == PS.COMMITTED
     ops = (_p(em_, w.id, 10).ops[0], _p(ep, w.id, 10).ops[0])
     pr_mix = _pp(pm, tx_db, g.id, GP(ops=ops))
-    assert pr_mix.status == PS.PENDING
+    assert (
+        pr_mix.status == PS.PENDING
+        and _dp(pp_ep, tx_db, pr_mix.id).status == PS.PENDING
+    )
     assert _dp(padm, tx_db, pr_mix.id).status == PS.COMMITTED
     cws = _q(tx_db, CWk, org_id=env.oid)
     assert [(r.employee_id, r.other_percent) for r in cws] == [(es, 20)]
@@ -358,9 +360,9 @@ def test_c9_shift_work_preserves_other_pending_hold_capacity(tx_db: Session) -> 
     _, _, po = env.emp("Owner", env.da)
     eu, ee, _ = env.emp("Emp", env.da)
     w2d = W1 + timedelta(days=7)
-    env.week(ee, 10, eu)
-    env.week(ee, 10, eu, w2d)
+    (env.week(ee, 10, eu), env.week(ee, 10, eu, w2d))
     g, w = env.gw(um)
+    g.target_end = w2d + timedelta(days=6)
     _pp(po, tx_db, g.id, _p(ee, w.id, 40))
     w2_id, sh = u(), SW(str(w.id), 7)
     wn = WN(str(w2_id), str(g.id), "W2", "D", W1, W1_END)
