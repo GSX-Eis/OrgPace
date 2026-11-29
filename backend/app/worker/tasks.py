@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Callable
 from uuid import UUID
 
 from procrastinate.exceptions import JobRetry
@@ -14,6 +15,8 @@ from app.domains.capacity.forecast import refresh_org_forecasts
 from app.domains.capacity.proposal import expire
 from app.domains.capacity.tracking import recompute
 from app.domains.chat_runtime.store import cleanup_messages
+from app.domains.collab.commit_gate import expire_patches
+from app.domains.collab.tracking import refresh_tracking_for_org
 from app.domains.drafting.department_defaults import fill_department_defaults
 from app.domains.drafting.incremental import run_incremental
 from app.domains.drafting.reminders import dispatch_due_reminders
@@ -200,3 +203,46 @@ def dispatch_admin_digest(timestamp: int) -> None:
 
     with Session(engine) as session:
         dispatch_admin_todos(session, datetime.fromtimestamp(timestamp, UTC))
+
+
+def _run_collab_per_org(
+    fn: Callable[[Session, UUID], object], *, level: int, label: str
+) -> None:
+    with Session(engine) as session:
+        org_ids = session.exec(
+            select(Organization.id).order_by(col(Organization.id))
+        ).all()
+    for org_id in org_ids:
+        with Session(engine) as session:
+            try:
+                fn(session, org_id)
+                session.commit()
+            except Exception as exc:
+                session.rollback()
+                logger.log(
+                    level,
+                    "%s failed for org %s (%s)",
+                    label,
+                    org_id,
+                    type(exc).__name__,
+                )
+
+
+@app.periodic(cron="*/5 * * * *")
+@app.task(name="collab.expire_patches", queueing_lock="collab_expire_patches")
+def expire_collab_patches(timestamp: int) -> None:  # noqa: ARG001
+    _run_collab_per_org(
+        lambda session, org_id: expire_patches(session, org_id=org_id),
+        level=logging.ERROR,
+        label="Collab patch expiration",
+    )
+
+
+@app.periodic(cron="0 0 * * *")
+@app.task(name="collab.refresh_tracking", queueing_lock="collab_refresh_tracking")
+def refresh_collab_tracking(timestamp: int) -> None:  # noqa: ARG001
+    _run_collab_per_org(
+        lambda session, org_id: refresh_tracking_for_org(session, org_id),
+        level=logging.WARNING,
+        label="Daily collab tracking refresh",
+    )

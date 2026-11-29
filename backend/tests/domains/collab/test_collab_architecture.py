@@ -18,6 +18,12 @@ L0 = frozenset(
     "profile evidence capability org account audit base scheduling_core".split()
 )
 ALLOW = frozenset({"models", "calendar", "workload_weeks", "settings", "forecast"})
+WORKER_COLLAB_ALLOW = frozenset(
+    {
+        "app.domains.collab.commit_gate.expire_patches",
+        "app.domains.collab.tracking.refresh_tracking_for_org",
+    }
+)
 
 
 def _mods(path: Path, rel: str) -> list[str]:
@@ -56,6 +62,14 @@ def scan_import_violations(app_dir: Path) -> list[str]:
                     and m.split(".")[3] not in ALLOW
                 ):
                     errs.append(f"{ra}: collab->capacity '{m}'")
+    wdir = app_dir / "worker"
+    for path in sorted(wdir.rglob("*.py")) if wdir.exists() else ():
+        ra = path.relative_to(app_dir).as_posix()
+        for m in _mods(path, ra):
+            if (
+                m == "app.domains.collab" or m.startswith("app.domains.collab.")
+            ) and not (ra == "worker/tasks.py" and m in WORKER_COLLAB_ALLOW):
+                errs.append(f"{ra}: worker->collab '{m}'")
     return sorted(set(errs))
 
 
@@ -92,12 +106,27 @@ def test_import_and_fk_mutation_counterexamples(tmp_path: Path) -> None:
         ("domains/base.py", "from app.domains.collab import models\n"),
         ("domains/collab/b.py", "from app.domains import capacity\n"),
         ("domains/collab/b.py", "from app.domains.planning import snapshot\n"),
+        (
+            "worker/tasks.py",
+            "from app.domains.collab.commit_gate import preview_patch\n",
+        ),
+        ("worker/tasks.py", "from app.domains.collab import models\n"),
+        ("worker/tasks.py", "from app.domains.collab import tracking\n"),
+        (
+            "worker/other.py",
+            "from app.domains.collab.tracking import refresh_tracking_for_org\n",
+        ),
     ):
         assert chk(rel, src), rel
     for m in ("demand", "project", "proposal", "assignment", "extension"):
         assert chk("domains/collab/b.py", f"from app.domains.capacity.{m} import x\n")
     ok = "\n".join(f"from app.domains.capacity import {m}" for m in ALLOW)
     assert chk("domains/collab/ok.py", ok) == []
+    ok_worker = (
+        "from app.domains.collab.commit_gate import expire_patches\n"
+        "from app.domains.collab.tracking import refresh_tracking_for_org\n"
+    )
+    assert chk("worker/tasks.py", ok_worker) == []
     md = MetaData()
     Table("collab_goal", md, Column("id", Integer, primary_key=True))
     Table("profile_probe", md, Column("goal_id", Integer, ForeignKey("collab_goal.id")))
