@@ -366,14 +366,21 @@ def create_goal(
     return _gsum(goal, principal, vis, u_map, False)[0]
 
 
+_SAFE_OPS = frozenset(
+    "add_work remove_work shift_work_window remove_relation remove_commitment".split()
+)
+
+
 def _redact_ops(
     raw_ops: Sequence[Mapping[str, JsonValue]],
     p: Principal,
     vis: cp.VisibilityMode,
     emps: Mapping[UUID, om.Employee],
     gp: bool,
+    prop_uid: UUID | None = None,
 ) -> tuple[tuple[dict[str, JsonValue], ...], bool]:
-    red, sc_s, sr_s = False, set[str](), set[tuple[str, str, str, str]]()
+    priv = vis == cp.VisibilityMode.OPEN or p.is_org_admin or gp
+    red, sc_s, sr_s, sf_s = False, set[str](), set[Any](), set[tuple[str, str]]()
 
     def _ok(v: object) -> bool:
         eid = commit_gate._opt_uuid(v) if isinstance(v, str) else None
@@ -389,20 +396,16 @@ def _redact_ops(
         sw.add(wk)
         return {"work_id": wid, "person_id": _RED, "person_redacted": True}, True
 
-    def _mr(raw: object, sr: set[tuple[str, str, str, str]]) -> tuple[Any, bool]:
+    def _mr(raw: object, sr: set[Any]) -> tuple[Any, bool]:
         nonlocal red
-        is_pc = (
-            isinstance(raw, Mapping)
-            and raw.get("relation_type") == "person_collaboration"
-        )
-        if not isinstance(raw, Mapping) or not is_pc:
+        rt = raw.get("relation_type") if isinstance(raw, Mapping) else None
+        if not isinstance(raw, Mapping) or rt != "person_collaboration":
             return raw, True
         sok, tok = _ok(raw.get("source_id")), _ok(raw.get("target_id"))
         if sok and tok:
             return dict(raw), True
-        red = True
         s = raw.get("source_id") if sok else _RED
-        t = raw.get("target_id") if tok else _RED
+        red, t = True, raw.get("target_id") if tok else _RED
         rk = (str(raw.get("work_id") or ""), str(s), str(t), str(raw.get("kind") or ""))
         if rk in sr:
             return None, False
@@ -411,33 +414,37 @@ def _redact_ops(
         return {**base, "source_id": s, "target_id": t, "person_redacted": True}, True
 
     out: list[dict[str, JsonValue]] = []
+    smap: dict[Any, tuple[str, Any, set[Any]]] = {
+        "upsert_commitment": ("commitment", _mc, sc_s),
+        "add_relation": ("relation", _mr, sr_s),
+    }
     for item in raw_ops:
         op, k = dict(item), item.get("op")
-        if k == "upsert_commitment":
-            v, kp = _mc(op.get("commitment"), sc_s)
+        if k in smap:
+            fk, fn, ss = smap[k]
+            v, kp = fn(op.get(fk), ss)
             if not kp:
                 continue
-            op["commitment"] = cast(JsonValue, v)
-        elif k == "add_relation":
-            v, kp = _mr(op.get("relation"), sr_s)
-            if not kp:
-                continue
-            op["relation"] = cast(JsonValue, v)
+            op[fk] = cast(JsonValue, v)
         elif k in {"split_work", "merge_works"}:
             for fk, fn in (("new_commitments", _mc), ("new_relations", _mr)):
                 if isinstance(arr := op.get(fk), list):
                     sn: set[Any] = set()
-                    op[fk] = cast(
-                        JsonValue, [v for x in arr for v, kp in [fn(x, sn)] if kp]
-                    )
-        elif k == "inject_rt_feedback" and (pid := op.get("person_id")) is not None:
-            if not _ok(pid):
-                red = True
-                f_op: dict[str, JsonValue] = {"op": k, "kind": op.get("kind")}
-                f_op |= {"person_id": _RED, "person_redacted": True}
-                if (wid := item.get("work_id")) is not None:
-                    f_op["work_id"] = wid
-                op = f_op
+                    kept = [v for x in arr for v, kp in [fn(x, sn)] if kp]
+                    op[fk] = cast(JsonValue, kept)
+        elif k == "inject_rt_feedback":
+            if (pid := op.get("person_id")) is not None and not _ok(pid):
+                red, wid = True, item.get("work_id")
+                if (fkk := (str(op.get("kind") or ""), str(wid or ""))) in sf_s:
+                    continue
+                sf_s.add(fkk)
+                wk = {} if wid is None else {"work_id": wid}
+                op = {"op": k, "kind": op.get("kind"), "person_id": _RED, **wk}
+                op["person_redacted"] = True
+        elif k == "patch_meta" and not priv and p.user_id != prop_uid:
+            red, op = True, {"op": "patch_meta", "note_redacted": True}
+        elif not priv and k != "patch_meta" and k not in _SAFE_OPS:
+            red, op = True, {"op": str(k), "redacted": True}
         out.append(op)
     return tuple(out), red
 
@@ -452,7 +459,7 @@ def _proposer(
         return Principal(U, oid, uid, emp.id if emp else None, False, frozenset())
     gs = db.exec(select(RG).where(RG.org_id == oid, RG.membership_id == mem.id)).all()
     mids = frozenset(
-        g.department_id for g in gs if g.role == "dept_manager" and g.department_id
+        d for g in gs if g.role == "dept_manager" and (d := g.department_id)
     )
     adm = any(g.role == om.Role.ORG_ADMIN for g in gs)
     return Principal(U, oid, uid, mem.employee_id, adm, managed_scope(db, oid, mids))
@@ -469,14 +476,11 @@ def _pending_for(
     u_map: Mapping[UUID, om.Employee | None],
     now: datetime,
 ) -> bool:
-    if patch.status != cm.PatchStatus.PENDING or patch.proposed_by_user_id == p.user_id:
+    if patch.status != "pending" or patch.proposed_by_user_id == p.user_id:
         return False
-    if (
-        patch.hold_expires_at is not None
-        and commit_gate._utc(patch.hold_expires_at) <= now
-    ):
+    if patch.hold_expires_at and commit_gate._utc(patch.hold_expires_at) <= now:
         return False
-    if any(a.decision == cm.ApprovalDecision.REJECTED for a in apps):
+    if any(a.decision == "rejected" for a in apps):
         return False
     oid, uid = p.org_id, patch.proposed_by_user_id
     prop = pc.get(uid) or pc.setdefault(uid, _proposer(db, oid, uid, u_map))
@@ -486,21 +490,20 @@ def _pending_for(
         gk |= {"include_pending_holds": True, "exclude_patch_id": patch.id}
         g = graph_store.load_world_graph(db, oid, **gk)
         ak: dict[str, Any] = {"org_id": oid, "mode": mode, "proposer": prop}
-        ak |= {"goal_owner_user_id": goal.owner_user_id, "patch": dec, "graph": g}
-        ak["goal_window"] = (goal.target_start, goal.target_end)
-        plan = cp.ApprovalPolicy.resolve_required_approvals(db, **ak)
+        ak |= {"patch": dec, "graph": g, "goal_owner_user_id": goal.owner_user_id}
+        gw = (goal.target_start, goal.target_end)
+        plan = cp.ApprovalPolicy.resolve_required_approvals(db, **ak, goal_window=gw)
     except patch_codec.PatchInvalid, sc.PatchError, ValueError, cp.CollabForbidden:
         return False
     done = {(a.approval_role.value, a.subject_employee_id) for a in apps}
     for req in plan.required_approvals:
-        if (req.approval_role.value, req.subject_employee_id) in done:
-            continue
-        try:
-            vk = {"org_id": oid, "proposed_by_user_id": uid}
-            cp.ApprovalPolicy.verify_approver(db, p, req, **vk)
-            return True
-        except cp.CollabForbidden:
-            continue
+        if (req.approval_role.value, req.subject_employee_id) not in done:
+            try:
+                vk = {"org_id": oid, "proposed_by_user_id": uid}
+                cp.ApprovalPolicy.verify_approver(db, p, req, **vk)
+                return True
+            except cp.CollabForbidden:
+                continue
     return False
 
 
@@ -514,14 +517,14 @@ def _serialize_patch(
     u_map: Mapping[UUID, om.Employee | None],
     gp: bool,
 ) -> PatchOut:
-    p_uid, p_name, p_red = _vis_u(p, vis, patch.proposed_by_user_id, u_map, gp)
-    ops_out, ops_red = _redact_ops(patch.ops, p, vis, emps, gp)
+    pu = patch.proposed_by_user_id
+    p_uid, p_name, p_red = _vis_u(p, vis, pu, u_map, gp)
+    ops_out, ops_red = _redact_ops(patch.ops, p, vis, emps, gp, pu)
     red, out, r_rej, v_rej = p_red or ops_red, [], False, False
     seen_ra: set[tuple[cm.ApprovalRole, str, bool]] = set()
     VP, SC = cp.VisibilityPolicy, cm.ApprovalRole.SELF_CONSENT
     for a in apps:
-        sid = a.subject_employee_id
-        semp = emps.get(sid) if sid is not None else None
+        semp = emps.get(sid) if (sid := a.subject_employee_id) is not None else None
         sok = sid is None or _can(p, vis, semp, gp)
         auid, _, ured = _vis_u(p, vis, a.approver_user_id, u_map, gp)
         red = red or (not sok) or ured
@@ -534,9 +537,8 @@ def _serialize_patch(
             rad = VP.redact_rejection_for_viewer(p, **rk)
         r_rej = r_rej or rad.is_redacted
         v_rej = v_rej or (not rad.is_redacted and rad.decision == "rejected")
-        ak: dict[str, Any] = {"approval_role": a.approval_role}
-        ak |= {"decision": rad.decision, "reason": rad.reason}
-        ak["is_redacted"] = rad.is_redacted
+        ak: dict[str, Any] = {"approval_role": a.approval_role, "reason": rad.reason}
+        ak |= {"decision": rad.decision, "is_redacted": rad.is_redacted}
         if sid is not None and not sok and auid is None:
             if (ak_k := (a.approval_role, rad.decision, rad.is_redacted)) in seen_ra:
                 continue
@@ -567,15 +569,13 @@ def _query_patches(
     org_id: UUID | None = None,
     now: datetime | None = None,
 ) -> list[PatchOut]:
-    vis = _setup(p, db, org_id)
-    if pending_for_me and (p.actor_type != ActorKind.USER or p.user_id is None):
-        return []
-    if st is not None and pending_for_me and st != cm.PatchStatus.PENDING:
+    vis, PS = _setup(p, db, org_id), cm.PatchStatus
+    bad_p = p.actor_type != ActorKind.USER or p.user_id is None
+    if pending_for_me and (bad_p or st not in (None, PS.PENDING)):
         return []
     CP, CPA, CG, oid = cm.CollabPatch, cm.CollabPatchApproval, cm.CollabGoal, p.org_id
-    q = select(CP).where(CP.org_id == oid)
-    eff_st = cm.PatchStatus.PENDING if pending_for_me else st
-    for fld, val in ((CP.id, pid), (CP.goal_id, gid), (CP.status, eff_st)):
+    q, est = select(CP).where(CP.org_id == oid), PS.PENDING if pending_for_me else st
+    for fld, val in ((CP.id, pid), (CP.goal_id, gid), (CP.status, est)):
         if val is not None:
             q = q.where(fld == val)
     if not (rows := db.exec(q.order_by(col(CP.created_at).desc(), col(CP.id))).all()):
@@ -590,15 +590,12 @@ def _query_patches(
     emps, u_map = _people(db, oid)
     eff_now = commit_gate._utc(now) if now is not None else utc_now()
     am = commit_gate._load_modes(db, oid)[1] if pending_for_me else None
-    pc: dict[UUID, Principal] = {}
-    out: list[PatchOut] = []
+    pc, out = dict[UUID, Principal](), list[PatchOut]()
     for r in rows:
-        if (goal := goals.get(r.goal_id)) is None:
-            continue
-        pa = amap.get(r.id, ())
-        if am and not _pending_for(p, db, r, goal, pa, am, pc, u_map, eff_now):
-            continue
-        out.append(_serialize_patch(r, goal.title, pa, p, vis, emps, u_map, gp))
+        if (goal := goals.get(r.goal_id)) is not None:
+            pa = amap.get(r.id, ())
+            if not am or _pending_for(p, db, r, goal, pa, am, pc, u_map, eff_now):
+                out.append(_serialize_patch(r, goal.title, pa, p, vis, emps, u_map, gp))
     return out
 
 
@@ -614,9 +611,9 @@ def list_patches(
     now: datetime | None = None,
 ) -> list[PatchOut]:
     """List collaboration patches with rejection redaction and pending_for_me filter."""
-    kw: dict[str, Any] = {"gid": goal_id, "st": status, "now": now}
-    kw |= {"pending_for_me": pending_for_me, "org_id": org_id}
-    return _query_patches(principal, session, gp=is_authorized_global_planner, **kw)
+    kw: dict[str, Any] = {"gid": goal_id, "st": status, "now": now, "org_id": org_id}
+    kw |= {"pending_for_me": pending_for_me, "gp": is_authorized_global_planner}
+    return _query_patches(principal, session, **kw)
 
 
 def get_patch_detail(
@@ -635,6 +632,22 @@ def get_patch_detail(
     return rows[0]
 
 
+def _agg_findings(
+    fs: Sequence[commit_gate.PreviewFinding], priv: bool
+) -> tuple[commit_gate.PreviewFinding, ...]:
+    if priv:
+        return tuple(fs)
+    out, seen = list[commit_gate.PreviewFinding](), set[tuple[Any, ...]]()
+    for f in fs:
+        if f.person_id is None and f.message == f.code:
+            if (k := (f.code, f.severity, f.work_id, f.goal_id)) in seen:
+                continue
+            seen.add(k)
+            f = f.model_copy(update={"week_start": None, "details": {}})
+        out.append(f)
+    return tuple(out)
+
+
 def preview_goal_patch(
     principal: Principal,
     session: Session,
@@ -645,22 +658,25 @@ def preview_goal_patch(
     now: datetime | None = None,
 ) -> PatchPreviewOut:
     """Pure read-only sandbox preview combining CommitGate validation and diff_impact."""
-    _setup(principal, session, org_id)
+    vis, gp = _setup(principal, session, org_id), is_authorized_global_planner
     dec = patch_codec.decode_patch(body.ops)
     if body.note and not dec.note:
         dec = sc.GraphPatch(ops=dec.ops, note=body.note)
     kw: dict[str, Any] = {"allow_elastic": body.allow_elastic, "now": now}
-    kw["is_authorized_global_planner"] = is_authorized_global_planner
+    kw["is_authorized_global_planner"] = gp
     try:
         pv = commit_gate.preview_patch(principal, session, body.goal_id, dec, **kw)
     except commit_gate.PatchValidationFailed as exc:
-        msg = "沙盒变更无法应用，请核对后重试"
-        raise commit_gate.PatchValidationFailed(msg, codes=exc.codes) from exc
+        det = {"message": "沙盒变更无法应用，请核对后重试", "codes": list(exc.codes)}
+        raise HTTPException(status_code=422, detail=det) from exc
     pf, di, dep_red = pv.feasibility, None, False
     if not pf.withheld:
         kw |= {"goal_ids": (body.goal_id,), "sandbox_ops": dec, "org_id": org_id}
         dep = outputs.get_dependency_output(principal, session, **kw)
         di, dep_red = dep.diff_impact, dep.has_redacted_cross_department
+    priv = vis == cp.VisibilityMode.OPEN or principal.is_org_admin or gp
     data = pv.model_dump() | {"diff_impact": di}
+    data["hard_findings"] = _agg_findings(pv.hard_findings, priv)
+    data["soft_risks"] = _agg_findings(pv.soft_risks, priv)
     data["has_redacted_cross_department"] = pf.has_redacted_cross_department or dep_red
     return PatchPreviewOut(**data)

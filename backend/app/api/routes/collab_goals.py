@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter
@@ -45,13 +46,8 @@ def list_collab_patches(
     status: cm.PatchStatus | None = None,
     pending_for_me: bool = False,
 ) -> list[queries.PatchOut]:
-    return queries.list_patches(
-        principal,
-        session,
-        goal_id=goal_id,
-        status=status,
-        pending_for_me=pending_for_me,
-    )
+    kw: dict[str, Any] = {"goal_id": goal_id, "status": status}
+    return queries.list_patches(principal, session, pending_for_me=pending_for_me, **kw)
 
 
 @router.get("/patches/{patch_id}")
