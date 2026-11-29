@@ -333,19 +333,17 @@ def test_c6_approval_commit_guards_and_dynamic_revalidation(tx_db: Session) -> N
 def test_c7_adr0046_confirms_only_managed_subordinate_forecast(tx_db: Session) -> None:
     env = _Env(tx_db, "C7")
     um, em_, pm = env.emp("Mgr", env.da, mgr=True)
-    _, es, _ = env.emp("Sub", env.da)
+    _, es, ps = env.emp("Sub", env.da)
     _, ep, pp_ep = env.emp("Peer", env.db_)
     _, _, padm = env.emp("Admin", env.db_, adm=True)
     for eid, pct in ((es, 20), (em_, 10), (ep, 15)):
         env.fc(eid, pct)
     g, w = env.gw(um)
-    assert _pp(pm, tx_db, g.id, _p(es, w.id, 20)).status == PS.COMMITTED
-    ops = (_p(em_, w.id, 10).ops[0], _p(ep, w.id, 10).ops[0])
+    ops = (_p(es, w.id, 20).ops[0], _p(em_, w.id, 10).ops[0], _p(ep, w.id, 10).ops[0])
     pr_mix = _pp(pm, tx_db, g.id, GP(ops=ops))
-    assert (
-        pr_mix.status == PS.PENDING
-        and _dp(pp_ep, tx_db, pr_mix.id).status == PS.PENDING
-    )
+    assert pr_mix.status == PS.PENDING
+    assert _dp(ps, tx_db, pr_mix.id).status == PS.PENDING
+    assert _dp(pp_ep, tx_db, pr_mix.id).status == PS.PENDING
     assert _dp(padm, tx_db, pr_mix.id).status == PS.COMMITTED
     cws = _q(tx_db, CWk, org_id=env.oid)
     assert [(r.employee_id, r.other_percent) for r in cws] == [(es, 20)]
@@ -372,6 +370,45 @@ def test_c9_shift_work_preserves_other_pending_hold_capacity(tx_db: Session) -> 
     e2 = CE(str(u()), str(ee), str(w.id), 60, w2d, w2d + timedelta(days=6))
     ok = GP(ops=(sh, sc.UpsertCommitment(e2)))
     assert _pp(pm, tx_db, g.id, ok).status == PS.COMMITTED
+
+
+def test_c9_recompute_pending_delta_after_formal_reduction(db: Session) -> None:
+    bind = db.get_bind()
+    with _Env(db, "C9Delta") as env:
+        um, _, pm = env.emp("Manager", env.da, mgr=True)
+        _, _, po = env.emp("Requester", env.da)
+        eu, ee, pe = env.emp("Employee", env.da)
+        wb, (g, w), cid = env.week(ee, 20, eu), env.gw(um), str(u())
+
+        def op(pct: int) -> sc.UpsertCommitment:
+            return sc.UpsertCommitment(CE(cid, str(ee), str(w.id), pct, W1, W1_END))
+
+        assert _pp(pm, db, g.id, GP(ops=(op(40),))).status == PS.COMMITTED
+        pend = _pp(po, db, g.id, GP(ops=(op(50),)))
+        assert pend.status == PS.PENDING
+        for ops in (
+            (op(30), _p(ee, w.id, 10).ops[0]),
+            (sc.RemoveCommitment(cid), _p(ee, w.id, 40).ops[0]),
+        ):
+            with pytest.raises(PatchValidationFailed) as ei:
+                _pp(pm, db, g.id, GP(ops=ops))
+            assert "over_capacity" in ei.value.codes
+        assert [r.allocation_percent for r in _q(db, CC, org_id=env.oid)] == [40]
+        assert pend.status == PS.PENDING
+
+        wb.other_percent = 10
+        db.flush()
+        p_drop = _pp(po, db, g.id, GP(ops=(op(10), _p(ee, w.id, 5).ops[0])))
+        wb.other_percent, p_drop_id, pend_id = 25, p_drop.id, pend.id
+        db.commit()
+        assert _dp(pe, db, p_drop_id).status == PS.PENDING
+        with pytest.raises(PatchFailed) as fei:
+            _dp(pm, db, p_drop_id)
+        assert "over_capacity" in fei.value.codes
+        db.commit()
+        with _assert_persisted_fail(bind, env.oid, p_drop_id, "over_capacity") as s2:
+            assert [r.allocation_percent for r in _q(s2, CC, org_id=env.oid)] == [40]
+            assert (p2 := s2.get(CP, pend_id)) and p2.status == PS.PENDING
 
 
 def test_c8_cross_tenant_returns_404_with_zero_mutation(tx_db: Session) -> None:

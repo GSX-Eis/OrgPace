@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
@@ -382,10 +381,11 @@ def preview_patch(
     validate_patch_scope(goal_id, patch)
     eff_now = _utc(now) if now is not None else utc_now()
     vis_mode, _ = _load_modes(session, principal.org_id)
-    before, fcids = _load_live(session, principal.org_id, goal_id, eff_now)
+    before = _load_graph(session, principal.org_id, goal_id, eff_now, holds=True)
     _validate_patch_object_ownership(session, principal.org_id, goal_id, patch, before)
+    formal = _load_graph(session, principal.org_id, goal_id, eff_now, holds=False)
     try:
-        formal, after = _apply_preserving_holds(before, patch, fcids)
+        after = sc.apply_patch(before, patch)
         plan = _resolve_plan(session, principal.org_id, goal, principal, formal, patch)
     except (sc.PatchError, ValueError) as exc:
         raise PatchValidationFailed(
@@ -584,21 +584,23 @@ def _resolve_plan(
     )
 
 
-def _load_live(
-    db: Session, oid: UUID, gid: UUID, now: datetime, excl: UUID | None = None
-) -> tuple[sc.WorldGraph, set[str]]:
-    CC = cm.CollabCommitment
-    q = select(CC.id).where(CC.org_id == oid, CC.status == cm.CommitmentStatus.ACTIVE)
-    fcids = {str(cid) for cid in db.exec(q).all()}
-    g = graph_store.load_world_graph(
+def _load_graph(
+    db: Session,
+    oid: UUID,
+    gid: UUID,
+    now: datetime,
+    *,
+    holds: bool,
+    excl: UUID | None = None,
+) -> sc.WorldGraph:
+    return graph_store.load_world_graph(
         db,
         oid,
         goal_ids=(gid,),
-        include_pending_holds=True,
+        include_pending_holds=holds,
         exclude_patch_id=excl,
         now=now,
     )
-    return g, fcids
 
 
 def _lock_opt[T](db: Session, model: type[T], oid: UUID, rid: UUID) -> T | None:
@@ -617,38 +619,6 @@ def _require_web_user(p: Principal, via: str, msg: str) -> UUID:
     return p.user_id
 
 
-def _apply_preserving_holds(
-    g: sc.WorldGraph, patch: sc.GraphPatch, formal_cids: set[str] | None = None
-) -> tuple[sc.WorldGraph, sc.WorldGraph]:
-    """Apply GraphPatch to formal edges only, keeping pending hold edges untouched."""
-
-    def is_h(c: sc.CommitmentEdge) -> bool:
-        return "::hold::" in c.commitment_id or (
-            formal_cids is not None and c.commitment_id not in formal_cids
-        )
-
-    hp: dict[str, tuple[sc.CommitmentEdge, ...]] = {}
-    fp = []
-    for p in g.people:
-        if h := tuple(c for c in p.active_commitments if is_h(c)):
-            hp[p.person_id] = h
-        f = tuple(c for c in p.active_commitments if not is_h(c))
-        fp.append(replace(p, active_commitments=f))
-    hg = tuple(c for c in g.commitments if is_h(c))
-    fg = tuple(c for c in g.commitments if not is_h(c))
-    formal = replace(g, people=tuple(fp), commitments=fg)
-    applied = sc.apply_patch(formal, patch)
-    if not hp and not hg:
-        return formal, applied
-    mp = tuple(
-        replace(p, active_commitments=(*p.active_commitments, *hp[p.person_id]))
-        if p.person_id in hp
-        else p
-        for p in applied.people
-    )
-    return formal, replace(applied, people=mp, commitments=(*applied.commitments, *hg))
-
-
 def _approval_state(
     db: Session,
     oid: UUID,
@@ -664,8 +634,7 @@ def _approval_state(
     dict[UUID, Principal],
 ]:
     proposer, CA = _user_p(db, oid, pr.proposed_by_user_id), cm.CollabPatchApproval
-    live, fcids = _load_live(db, oid, goal.id, now, pr.id)
-    formal, _ = _apply_preserving_holds(live, sc.GraphPatch(ops=()), fcids)
+    formal = _load_graph(db, oid, goal.id, now, holds=False)
     plan = _resolve_plan(db, oid, goal, proposer, formal, patch)
     existing = list(
         db.exec(select(CA).where(CA.org_id == oid, CA.patch_id == pr.id)).all()
@@ -725,12 +694,40 @@ def _lock_ctx(
 _PATCH_ERRS: tuple[tuple[type[Exception], tuple[str, ...], str], ...] = (
     (PatchInvalid, ("patch_invalid",), "Patch payload or scope is invalid"),
     (sc.PatchError, ("patch_error",), "Patch could not be applied to current graph"),
+    (ValueError, ("patch_error",), "Patch could not be applied to current graph"),
     (
         IntegrityError,
         ("integrity_error",),
         "Patch persistence conflicted with current state",
     ),
 )
+
+
+def _try_apply(
+    db: Session,
+    oid: UUID,
+    goal: cm.CollabGoal,
+    pr: cm.CollabPatch,
+    patch: sc.GraphPatch,
+    live_b: sc.WorldGraph,
+    allow_elastic: bool,
+    now: datetime,
+) -> tuple[bool, sc.WorldGraph | None, tuple[str, ...], str]:
+    """Apply patch in active savepoint and validate via authoritative GraphStore."""
+    try:
+        _validate_patch_object_ownership(db, oid, goal.id, patch, live_b)
+        patch_apply.apply_patch_to_db(db, oid, goal, pr, patch, now)
+        live_a = _load_graph(db, oid, goal.id, now, holds=True, excl=pr.id)
+        report = sc.validate(live_a, allow_elastic=allow_elastic)
+        if report.is_feasible:
+            return True, live_a, (), ""
+        codes = tuple(dict.fromkeys(f.code for f in report.hard_findings))
+        return False, None, codes, f"Patch validation failed: {', '.join(codes)}"
+    except Exception as exc:
+        matched = next(((c, m) for t, c, m in _PATCH_ERRS if isinstance(exc, t)), None)
+        if matched is None:
+            raise
+        return False, None, *matched
 
 
 def _commit_locked(
@@ -745,40 +742,34 @@ def _commit_locked(
     via: str,
     now: datetime,
 ) -> cm.CollabPatch:
-    live_b, fcids = _load_live(db, p.org_id, goal.id, now, pr.id)
+    live_b = _load_graph(db, p.org_id, goal.id, now, holds=True, excl=pr.id)
+    committed, msg = False, ""
     codes: tuple[str, ...] = ()
-    msg = ""
-    try:
-        with db.begin_nested() as sp:
-            _validate_patch_object_ownership(db, p.org_id, goal.id, patch, live_b)
-            patch_apply.apply_patch_to_db(db, p.org_id, goal, pr, patch, now)
-            _, live_a = _apply_preserving_holds(live_b, patch, fcids)
-            report = sc.validate(live_a, allow_elastic=allow_elastic)
-            if report.is_feasible:
+    with db.begin_nested() as sp:
+        try:
+            ok, live_a, codes, msg = _try_apply(
+                db, p.org_id, goal, pr, patch, live_b, allow_elastic, now
+            )
+            if ok:
+                assert live_a is not None
                 cmf = patch_apply.confirm_manager_forecasts
                 cmf(db, p.org_id, goal, pr, live_b, live_a, patch, actors, emps, via)
                 goal.revision += 1
                 PS = cm.PatchStatus
                 pr.status, pr.fail_reason, pr.committed_at = PS.COMMITTED, None, now
                 db.add_all([goal, pr])
-                det: dict[str, JsonValue] = {"goal_id": str(goal.id), "via": via}
-                _audit(
-                    p,
-                    db,
-                    "collab.patch_committed",
-                    pr.id,
-                    {**det, "goal_revision": goal.revision},
-                )
+                det: dict[str, JsonValue] = {
+                    "goal_id": str(goal.id),
+                    "goal_revision": goal.revision,
+                    "via": via,
+                }
+                _audit(p, db, "collab.patch_committed", pr.id, det)
                 db.flush()
+                committed = True
                 return pr
-            codes = tuple(dict.fromkeys(f.code for f in report.hard_findings))
-            msg = f"Patch validation failed: {', '.join(codes)}"
-            sp.rollback()
-    except Exception as exc:
-        matched = next(((c, m) for t, c, m in _PATCH_ERRS if isinstance(exc, t)), None)
-        if matched is None:
-            raise
-        codes, msg = matched
+        finally:
+            if not committed and sp.is_active:
+                sp.rollback()
     reason = ",".join(codes) if codes else "validation_failed"
     _fail_patch(p, db, goal.id, pr, reason, via)
     raise PatchFailed(
@@ -815,23 +806,45 @@ def propose_patch(
     eids = patch_apply.collect_touched_employee_ids(session, principal.org_id, patch)
     emps = _lock_emps(session, principal.org_id, eids)
     expire_patches(session, org_id=principal.org_id, now=eff_now)
-    before, fcids = _load_live(session, principal.org_id, goal_id, eff_now)
-    _validate_patch_object_ownership(session, principal.org_id, goal_id, patch, before)
+    oid = principal.org_id
+    before = _load_graph(session, oid, goal_id, eff_now, holds=True)
+    _validate_patch_object_ownership(session, oid, goal_id, patch, before)
+    formal = _load_graph(session, oid, goal_id, eff_now, holds=False)
     try:
-        formal, after = _apply_preserving_holds(before, patch, fcids)
-        plan = _resolve_plan(session, principal.org_id, goal, principal, formal, patch)
+        plan = _resolve_plan(session, oid, goal, principal, formal, patch)
     except (sc.PatchError, ValueError) as exc:
         raise PatchValidationFailed(
             "Patch could not be applied to current graph", codes=("patch_apply_failed",)
         ) from exc
-    report = sc.validate(after, allow_elastic=allow_elastic)
-    if not report.is_feasible:
-        codes = tuple(dict.fromkeys(f.code for f in report.hard_findings))
+    ok, msg = False, ""
+    codes: tuple[str, ...] = ()
+    with session.begin_nested() as trial_sp:
+        try:
+            trial_pr = cm.CollabPatch(
+                org_id=oid,
+                goal_id=goal.id,
+                kind=pk,
+                status=cm.PatchStatus.FAILED,
+                fail_reason="dry_run",
+                ops=ops,
+                proposed_by_user_id=uid,
+                hold_expires_at=None,
+                base_revision=goal.revision,
+            )
+            session.add(trial_pr)
+            session.flush()
+            ok, _, codes, msg = _try_apply(
+                session, oid, goal, trial_pr, patch, before, allow_elastic, eff_now
+            )
+        finally:
+            if trial_sp.is_active:
+                trial_sp.rollback()
+    if not ok:
         raise PatchValidationFailed(
-            f"Patch validation failed: {', '.join(codes)}", codes=codes
+            msg or "Collaboration patch validation failed", codes=codes
         )
     pr = cm.CollabPatch(
-        org_id=principal.org_id,
+        org_id=oid,
         goal_id=goal.id,
         kind=pk,
         status=cm.PatchStatus.PENDING,
