@@ -69,6 +69,15 @@ def test_demo_password(
         {
             "url": "https://open.feishu.cn/open-apis/contact/v3/users/SECRET_TOKEN?user_id_type=open_id"
         },
+        {
+            "url": "https://files.slack.com/files-pri/T1/SECRET_TOKEN.txt",
+            "http.query": "sig=SECRET_TOKEN",
+        },
+        {
+            "url": "https://slack.com/api/users.info",
+            "http.query": "user=SECRET_TOKEN&other=keep",
+        },
+        {"msg": "GET https://cdn.slack-edge.com/o/SECRET_TOKEN xapp-1-SECRET_TOKEN"},
     ],
 )
 def test_sentry_payloads_redact_credentials(hook: str, payload: dict) -> None:
@@ -253,3 +262,48 @@ def test_private_im_requests_in_event_and_transaction(
             if platform == "feishu"
             else "gettoken" in serialized and "user/get" in serialized
         )
+
+
+def test_slack_private_requests(sentry_envelopes: list[Envelope]) -> None:
+    from app.domains.im.adapters.slack import Slack
+
+    uid, app_t, bot_t = "SYNTH_USER", "xapp-1-SYNTH-APP", "xoxb-SYNTH-BOT"
+    dl_s, cdn_s, fn = "SYNTH_DL_SIG", "SYNTH_CDN_SIG", "SYNTH_DOC.txt"
+
+    def respond(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("users.info"):
+            assert req.headers["authorization"] == f"Bearer {bot_t}"
+            em = {"user": {"profile": {"email": "u@example.com"}}}
+            return httpx.Response(200, json={"ok": True, **em})
+        if req.url.host == "files.slack.com":
+            assert req.headers["authorization"] == f"Bearer {bot_t}"
+            loc = f"https://cdn.slack-edge.com/b/{fn}?sig={cdn_s}"
+            return httpx.Response(302, headers={"location": loc})
+        assert "authorization" not in {k.lower() for k in req.headers}
+        return httpx.Response(200, content=b"synthetic slack bytes")
+
+    async def run() -> None:
+        ad = Slack(uuid4(), {"app_token": app_t, "bot_token": bot_t})
+        tr = httpx.MockTransport(respond)
+        await asyncio.gather(ad.client.aclose(), ad.file_client.aclose())
+        ad.client = httpx.AsyncClient(base_url="https://slack.com/api/", transport=tr)
+        ad.file_client = httpx.AsyncClient(transport=tr)
+        try:
+            assert await ad.enterprise_email(uid) == "u@example.com"
+            u = f"https://files.slack.com/files-pri/T1/{fn}?t={dl_s}"
+            att = await ad._download_attachment({"name": fn, "url_private_download": u})
+            assert att.content == b"synthetic slack bytes"
+        finally:
+            await ad.close()
+        sentry_sdk.capture_message("synthetic slack IM event")
+
+    with sentry_sdk.start_transaction(name="synthetic-slack-im"):
+        asyncio.run(run())
+    ev = [x for e in sentry_envelopes if (x := e.get_event())]
+    tx = [x for e in sentry_envelopes if (x := e.get_transaction_event())]
+    assert len(ev) == len(tx) == 1
+    for p in (ev[0], tx[0]):
+        s = json.dumps(p)
+        assert all(x not in s for x in (uid, app_t, bot_t, dl_s, cdn_s, fn))
+        assert "users.info" in s and "files.slack.com" in s
+        assert "cdn.slack-edge.com" in s and "[Filtered]" in s
