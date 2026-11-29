@@ -327,20 +327,26 @@ class Gateway:
                     self.dispatch, event, identity, credentials, on_started
                 )
             )
+            done = asyncio.Event()
+            work.add_done_callback(lambda _: done.set())
             try:
-                reply = await asyncio.shield(work)
+                await done.wait()
+                reply = work.result()
             except asyncio.CancelledError:
                 finished = True
                 # Dispatch can be waiting for acknowledge on this loop; join without cancelling it.
                 while not work.done():
-                    try:
-                        await asyncio.shield(work)
-                    except asyncio.CancelledError:
-                        continue
-                    except HTTPException:
-                        break
-                with suppress(HTTPException):
-                    work.result()
+                    with suppress(asyncio.CancelledError):
+                        await done.wait()
+                if not work.cancelled():
+                    exc = work.exception()
+                    if exc is not None:
+                        logger.warning(
+                            "IM cancelled dispatch failed: org=%s platform=%s error=%s",
+                            event.org_id,
+                            event.platform,
+                            type(exc).__name__,
+                        )
                 raise
             if not reply or not await delivery._run(
                 partial(self.enabled, event.org_id, event.platform, credentials)
@@ -387,7 +393,13 @@ class Gateway:
                 with suppress(asyncio.CancelledError):
                     await reminder
 
-    async def poll(self, adapter: Adapter, identity: str, credentials: str) -> None:
+    async def poll(
+        self,
+        adapter: Adapter,
+        identity: str,
+        credentials: str,
+        on_ready: Callable[[], None] | None = None,
+    ) -> None:
         slots = asyncio.Semaphore(4)
         pending: dict[str, asyncio.Task[None]] = {}
         heartbeat_written_at = utc_now()
@@ -399,8 +411,12 @@ class Gateway:
                 try:
                     await self.handle(event, identity, credentials, adapter)
                 except ImError as error:
-                    if error.code != "recipient_unavailable":
-                        raise
+                    logger.warning(
+                        "IM message failed: org=%s platform=%s code=%s",
+                        event.org_id,
+                        event.platform,
+                        error.code,
+                    )
                 except HTTPException as error:
                     logger.warning(
                         "IM message failed: org=%s platform=%s status=%s",
@@ -413,14 +429,28 @@ class Gateway:
             if pending.get(user) is task:
                 del pending[user]
 
+        def mark_ready() -> None:
+            nonlocal on_ready
+            if on_ready is not None:
+                on_ready()
+                on_ready = None
+
+        # Feishu.poll() loops internally while idle instead of returning per poll cycle.
+        ready_handle = (
+            asyncio.get_running_loop().call_soon(mark_ready)
+            if on_ready is not None and isinstance(adapter, Feishu)
+            else None
+        )
         try:
             async with asyncio.TaskGroup() as group:
                 while True:
                     async for event in adapter.poll():
+                        mark_ready()
                         user = event.external_user_id
                         task = group.create_task(handle(event, pending.get(user)))
                         pending[user] = task
                         task.add_done_callback(partial(finished, user))
+                    mark_ready()
                     if isinstance(
                         adapter, Wecom
                     ) and utc_now() - heartbeat_written_at >= timedelta(minutes=1):
@@ -437,6 +467,9 @@ class Gateway:
         except ExceptionGroup as errors:
             # TaskGroup joins all children before preserving the existing reconnect path.
             raise errors.exceptions[0] from None
+        finally:
+            if ready_handle is not None:
+                ready_handle.cancel()
 
     async def connect(self, org_id: UUID, platform: Platform, credentials: str) -> None:
         delay = 1
@@ -474,7 +507,16 @@ class Gateway:
                         return
                     self.adapters[org_id, platform] = credentials, adapter
                     delay = 1
-                    await self.poll(adapter, identity, credentials)
+
+                    def reset_restart_delay() -> None:
+                        self.restart_delays.pop((org_id, platform), None)
+
+                    await self.poll(
+                        adapter,
+                        identity,
+                        credentials,
+                        on_ready=reset_restart_delay,
+                    )
                 except (
                     ImError,
                     SecretUnavailable,
@@ -550,11 +592,14 @@ class Gateway:
                 delay = self.restart_delays.get(key, 1)
                 self.restart_delays[key] = min(delay * 2, 60)
                 org_id, platform = key
+                exc = None if task.cancelled() else task.exception()
+                error_name = "CancelledError" if exc is None else type(exc).__name__
                 logger.warning(
-                    "IM connection crashed: org=%s platform=%s retry_in=%s",
+                    "IM connection crashed: org=%s platform=%s retry_in=%s error=%s",
                     org_id,
                     platform,
                     delay,
+                    error_name,
                 )
                 self.tasks[key] = (
                     wanted_cred,
