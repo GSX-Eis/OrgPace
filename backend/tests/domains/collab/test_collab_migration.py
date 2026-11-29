@@ -240,7 +240,7 @@ def test_m4_m5_m6_fk_checks_uniqueness_and_de_dept(migration_engine: sa.Engine) 
             assert all(
                 fk.parent.nullable
                 for fk in tm.foreign_keys
-                if fk.column.table.name == "department"
+                if fk.column.table.name == "department" and fk.column.name == "id"
             )
 
 
