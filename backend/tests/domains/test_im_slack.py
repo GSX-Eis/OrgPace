@@ -18,9 +18,10 @@ from sqlmodel import Session, col, select
 from app.core.db import engine
 from app.core.observability import before_breadcrumb
 from app.core.secrets import decrypt_secret, encrypt_secret
-from app.domains.bot import attachments, core, store
+from app.domains.bot import core, store
 from app.domains.bot.models import BotAttachment, BotSession
 from app.domains.change_request.models import ProfileChangeRequest
+from app.domains.chat_runtime import attachments
 from app.domains.im import actions, binding, gateway
 from app.domains.im.adapters import slack
 from app.domains.im.adapters.base import Event, ImError
