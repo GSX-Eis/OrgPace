@@ -30,6 +30,7 @@ from app.domains.scheduling_core.types import (
     WeeklyAvailability,
     WorkNode,
     WorldGraph,
+    iter_weeks,
 )
 
 pytestmark = pytest.mark.unit
@@ -78,24 +79,66 @@ def _ce(
     return CE(cid, pid, wid, pct, s, e, role)
 
 
-def _assert_conserved(g: WorldGraph, scope: ProjectionScope | None = None) -> None:
+def _oracle_conserved(g: WorldGraph, scope: ProjectionScope | None = None) -> None:
+    """Independent WorldGraph oracle verifying 3-view conservation without _ctx."""
+    sc = scope or ProjectionScope()
     sp, wp, dp = (
-        project_schedule(g, scope),
-        project_workload(g, scope),
-        project_dependency(g, scope),
+        project_schedule(g, sc),
+        project_workload(g, sc),
+        project_dependency(g, sc),
     )
-    assert sp.total_allocated_percent_weeks == wp.total_committed_work_percent_weeks
-    pw_s = sum(
-        len(seg.weeks)
-        for gs in sp.goals
-        for ws in gs.works
-        for p in ws.people
-        for seg in p.segments
+
+    def _ok(s: date, e: date) -> bool:
+        return (sc.window_start is None or e >= sc.window_start) and (
+            sc.window_end is None or s <= sc.window_end
+        )
+
+    w_ok = {
+        w.work_id
+        for w in g.works
+        if (sc.goal_ids is None or w.goal_id in sc.goal_ids)
+        and _ok(w.window_start, w.window_end)
+    }
+    p_ok = {
+        p.person_id
+        for p in g.people
+        if sc.person_ids is None or p.person_id in sc.person_ids
+    }
+    exp_pw: dict[tuple[str, date], int] = {}
+    exp_alloc = 0
+    for c in g.all_commitments():
+        if c.work_id in w_ok and c.person_id in p_ok and _ok(c.start_date, c.end_date):
+            cs = max(c.start_date, sc.window_start) if sc.window_start else c.start_date
+            ce = min(c.end_date, sc.window_end) if sc.window_end else c.end_date
+            for ws in iter_weeks(cs, ce):
+                exp_pw[(c.person_id, ws)] = (
+                    exp_pw.get((c.person_id, ws), 0) + c.allocation_percent
+                )
+                exp_alloc += c.allocation_percent
+    assert (
+        sp.total_allocated_percent_weeks
+        == exp_alloc
+        == wp.total_committed_work_percent_weeks
     )
-    assert sp.total_person_weeks == pw_s
     for r in wp.person_weeks:
-        assert r.committed_work_percent == sum(v for _, v in r.work_loads)
-    assert all(rc.combined_load_percent >= 0 for rc in dp.resource_conflicts)
+        assert r.committed_work_percent == exp_pw.get((r.person_id, r.week_start), 0)
+    exp_deps = {
+        r.relation_id
+        for r in g.relations
+        if r.relation_type == "work_dependency"
+        and r.source_id in w_ok
+        and r.target_id in w_ok
+    }
+    exp_cols = {
+        r.relation_id
+        for r in g.relations
+        if r.relation_type == "person_collaboration"
+        and r.work_id in w_ok
+        and r.source_id in p_ok
+        and r.target_id in p_ok
+    }
+    assert {r.relation_id for r in dp.work_dependencies} == exp_deps
+    assert {r.relation_id for r in dp.person_collaborations} == exp_cols
 
 
 def test_o1_scenario_a_two_composite_teams_conserved() -> None:
@@ -119,35 +162,70 @@ def test_o1_scenario_a_two_composite_teams_conserved() -> None:
         RE("ra_d", "work_dependency", "wa1", "wa2", "finish_to_start"),
         RE("ra_c", "person_collaboration", "p1", "p2", "handoff", "wa2"),
     )
-    ca = (_ce("ca1", "p1", "wa1", 40, W1, D5), _ce("ca2", "p2", "wa2", 40, W2, D13))
-    plan_a = ap(base, GP((SW("w0", (wa1, wa2), ra, ca),)))
+    plan_a = ap(
+        base,
+        GP(
+            (
+                SW(
+                    "w0",
+                    (wa1, wa2),
+                    ra,
+                    (
+                        _ce("ca1", "p1", "wa1", 40, W1, D5),
+                        _ce("ca2", "p2", "wa2", 40, W2, D13),
+                    ),
+                ),
+            )
+        ),
+    )
 
-    wb1 = _w("wb1", W1, D5, (REQ("be", "mid"), REQ("fe", "mid")), "co_design", 30)
-    wb2 = _w("wb2", W1, D13, (REQ("fe", "mid"),), alloc=25)
+    wb1, wb2 = (
+        _w("wb1", W1, D5, (REQ("be", "mid"), REQ("fe", "mid")), "co_design", 30),
+        _w("wb2", W1, D13, (REQ("fe", "mid"),), alloc=25),
+    )
     rb = (RE("rb_c", "person_collaboration", "p3", "p2", "co_create", "wb1"),)
-    cb = (_ce("cb1", "p3", "wb1", 30, W1, D5), _ce("cb2", "p2", "wb2", 25, W1, D13))
-    plan_b = ap(base, GP((SW("w0", (wb1, wb2), rb, cb),)))
+    plan_b = ap(
+        base,
+        GP(
+            (
+                SW(
+                    "w0",
+                    (wb1, wb2),
+                    rb,
+                    (
+                        _ce("cb1", "p3", "wb1", 30, W1, D5),
+                        _ce("cb2", "p2", "wb2", 25, W1, D13),
+                    ),
+                ),
+            )
+        ),
+    )
 
-    _assert_conserved(plan_a)
-    _assert_conserved(plan_b)
-    _assert_conserved(
+    _oracle_conserved(plan_a)
+    _oracle_conserved(plan_b)
+    _oracle_conserved(
         plan_b,
         ProjectionScope(person_ids=frozenset({"p3"}), window_start=W1, window_end=D5),
     )
-    # Scope window past goal.target_end still preserves Goal if Work overlaps window
+    wp_a, wp_b = project_workload(plan_a), project_workload(plan_b)
+    dp_a, dp_b = project_dependency(plan_a), project_dependency(plan_b)
+    assert (
+        wp_a.total_committed_work_percent_weeks == 80
+        and wp_a.total_platform_load_percent_weeks == 140
+    )
+    assert (
+        wp_b.total_committed_work_percent_weeks == 80
+        and wp_b.total_platform_load_percent_weeks == 140
+    )
+    assert {r.relation_id for r in dp_a.work_dependencies} == {
+        "ra_d"
+    } and dp_a.resource_conflicts == ()
+    assert dp_b.work_dependencies == () and dp_b.resource_conflicts == ()
     late = ap(plan_a, GP((RT("work_delay", work_id="wa2", delay_days=7),)))
-    _assert_conserved(
+    _oracle_conserved(
         late,
         ProjectionScope(goal_ids=frozenset({"g1"}), window_start=W3, window_end=D20),
     )
-    assert project_schedule(plan_a).total_allocated_percent_weeks == 80
-    assert project_schedule(plan_b).total_allocated_percent_weeks == 80
-    assert {
-        r.relation_id for r in project_dependency(plan_a).person_collaborations
-    } == {"ra_c"}
-    assert {
-        r.relation_id for r in project_dependency(plan_b).person_collaborations
-    } == {"rb_c"}
 
 
 def test_o2_scenario_b_mentoring_split_syncs_all_three_views() -> None:
@@ -189,7 +267,7 @@ def test_o2_scenario_b_mentoring_split_syncs_all_three_views() -> None:
         _ce("ce", "ls", "we", 60, W1, D5, "execution"),
     )
     after = ap(before, GP((SW("w_big", (wr, we), rm, cm),)))
-    _assert_conserved(after)
+    _oracle_conserved(after)
     sp_a, wp_a, dp_a = (
         project_schedule(after),
         project_workload(after),
@@ -227,8 +305,9 @@ def test_o3_scenario_c_rt_feedback_cascade_and_resource_conflict() -> None:
     )
     base = WorldGraph((p1, p2), (GoalNode("g1", "Launch", W1, _d(16)),), ws, rels, cs)
 
-    delayed = ap(base, GP((RT("work_delay", work_id="w1", delay_days=5),)))
-    imp = diff_impact(base, delayed)
+    imp = diff_impact(
+        base, ap(base, GP((RT("work_delay", work_id="w1", delay_days=5),)))
+    )
     wi = {x.work_id: x for x in imp.work_impacts}
     assert (
         wi["w1"].direct_delay_days == 5
@@ -323,14 +402,13 @@ def test_o5_o6_cycle_safety_purity_and_workload_boundaries() -> None:
     )
     assert wp.idle_capabilities[0].free_windows == ((W1, 10),)
 
-    # 2-node cycle + allow_elastic toggles resource_conflict overloaded flag
     c2_g = WorldGraph(
         (p1,),
         (GoalNode("g1", "G", W1, D5),),
         (_w("a", W1, D5), _w("b", W1, D5)),
         (
-            RE("r_12", "work_dependency", "a", "b", "finish_to_start"),
-            RE("r_21", "work_dependency", "b", "a", "finish_to_start"),
+            RE("r12", "work_dependency", "a", "b", "finish_to_start"),
+            RE("r21", "work_dependency", "b", "a", "finish_to_start"),
         ),
         (_ce("ca", "p1", "a", 40, W1, D5), _ce("cb", "p1", "b", 10, W1, D5)),
     )
@@ -356,3 +434,153 @@ def test_o5_o6_cycle_safety_purity_and_workload_boundaries() -> None:
         )
         != cyc_g
     )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "b1_existing",
+        "b1_ss_cycle",
+        "b2_logic_to_rc",
+        "b3_ss_res",
+        "b4_scope_exit",
+        "b5_missing_avail",
+        "b6_cap_level",
+    ],
+)
+def test_gate1_blocker_regressions(case: str) -> None:
+    p = _p("p", (), tuple(_wa(d, 100, 0) for d in (W1, W2, W3, _d(23))))
+    g = GoalNode("g1", "G", W1, _d(27))
+    if case == "b1_existing":
+        x = WorldGraph(
+            (p,),
+            (g,),
+            (_w("a", W1, D5), _w("b", _d(3), _d(7))),
+            (RE("r12", "work_dependency", "a", "b", "finish_to_start"),),
+        )
+        assert diff_impact(x, x).new_logic_blocking_chains == ()
+    elif case == "b1_ss_cycle":
+        x = WorldGraph(
+            (p,),
+            (g,),
+            (_w("a", W1, D5), _w("b", W1, D5)),
+            (RE("r12", "work_dependency", "a", "b", "start_to_start"),),
+        )
+        y = ap(
+            x,
+            GP(
+                (AddRelation(RE("r21", "work_dependency", "b", "a", "start_to_start")),)
+            ),
+        )
+        imp = diff_impact(x, y)
+        assert imp.new_dependency_cycles == (
+            ("a", "b"),
+        ) and imp.new_logic_blocking_chains == (("a", "b"),)
+        assert (
+            diff_impact(y, y).new_dependency_cycles == ()
+            and diff_impact(y, y).new_logic_blocking_chains == ()
+        )
+    elif case == "b2_logic_to_rc":
+        x = WorldGraph(
+            (p,),
+            (g,),
+            (_w("a", W1, D5), _w("b", W2, D13), _w("c", W3, D20)),
+            (RE("r12", "work_dependency", "a", "b", "finish_to_start"),),
+            (_ce("cb", "p", "b", 60, W2, D13), _ce("cc", "p", "c", 60, W3, D20)),
+        )
+        z = diff_impact(x, ap(x, GP((RT("work_delay", work_id="a", delay_days=9),))))
+        wi = {i.work_id: i for i in z.work_impacts}
+        assert (
+            wi["a"].cascade_delay_days,
+            wi["b"].cascade_delay_days,
+            wi["c"].cascade_delay_days,
+        ) == (9, 7, 5)
+        assert any(
+            i.person_id == "p"
+            and i.week_start == W3
+            and i.work_ids == ("b", "c")
+            and i.overloaded
+            for i in z.new_resource_conflict_chains
+        )
+    elif case == "b3_ss_res":
+        x = WorldGraph(
+            (p,),
+            (g,),
+            (_w("a", W1, D5), _w("b", W1, D5)),
+            (RE("r21", "work_dependency", "b", "a", "start_to_start"),),
+            (_ce("ca", "p", "a", 40, W1, D5), _ce("cb", "p", "b", 40, W1, D5)),
+        )
+        z = project_dependency(x)
+        assert z.resource_conflicts[0].overloaded and z.logic_critical_path_days == 5
+        assert (
+            z.resource_constrained_critical_path == ("b", "a")
+            and z.resource_constrained_critical_path_days == 10
+        )
+    elif case == "b4_scope_exit":
+        x = WorldGraph((), (replace(g, target_end=D20),), (_w("a", W1, D5),))
+        z = diff_impact(
+            x,
+            ap(x, GP((RT("work_delay", work_id="a", delay_days=7),))),
+            ProjectionScope(window_start=W1, window_end=D5),
+        )
+        assert [(i.work_id, i.direct_delay_days) for i in z.work_impacts] == [("a", 7)]
+        assert z.max_cascade_delay_days == 7 and z.goal_impacts[0].delay_days == 7
+    elif case == "b5_missing_avail":
+        x = WorldGraph(
+            (_p("p"),),
+            (g,),
+            (_w("a", W1, D5), _w("b", W1, D5)),
+            commitments=(_ce("ca", "p", "a", 60, W1, D5),),
+        )
+        y = ap(x, GP((UpsertCommitment(_ce("cb", "p", "b", 60, W1, D5)),)))
+        row = project_workload(y).person_weeks[0]
+        assert (
+            row.total_load_percent == 120
+            and row.is_insufficient_data
+            and row.free_regular_percent == 0
+            and row.is_overloaded
+        )
+        assert (
+            project_dependency(y).resource_conflicts[0].overloaded
+            and ("p", W1) in diff_impact(x, y).new_overloaded_weeks
+        )
+    else:
+        q = _p(
+            "p",
+            (CR("dev", "junior", "confirmed", 1), CR("ops", "senior", "confirmed", 1)),
+            (_wa(W1, 100, 0),),
+        )
+        w_s = _w("a", W1, D5, (REQ("dev", "senior"),), alloc=50)
+        w_j = _w("b", W1, D5, (REQ("ops", "senior"), REQ("ops", "junior")), alloc=40)
+        b_dev = next(
+            b
+            for b in project_workload(
+                WorldGraph((q,), (g,), (w_s,))
+            ).capability_bottlenecks
+            if b.capability_key == "dev"
+        )
+        assert (
+            b_dev.demand_percent_weeks == 50
+            and b_dev.available_regular_percent_weeks == 0
+            and b_dev.is_bottleneck
+            and b_dev.shortage_percent_weeks == 50
+        )
+        # Same-week multi-level demand on one capability must not double-count headroom
+        w_m1, w_m2 = (
+            _w("m1", W1, D5, (REQ("ops", "senior"),), alloc=50),
+            _w("m2", W1, D5, (REQ("ops", "junior"),), alloc=40),
+        )
+        b_ops = next(
+            b
+            for b in project_workload(
+                WorldGraph((q,), (g,), (w_m1, w_m2))
+            ).capability_bottlenecks
+            if b.capability_key == "ops"
+        )
+        assert (
+            b_ops.demand_percent_weeks == 90
+            and b_ops.available_regular_percent_weeks == 70
+            and b_ops.is_bottleneck
+            and b_ops.shortage_percent_weeks == 20
+        )
+        assert w_j.work_id == "b"

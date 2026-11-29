@@ -183,9 +183,11 @@ class ImpactDiff:
     new_overloaded_weeks: tuple[tuple[str, date], ...]
     inactive_assigned_works: tuple[tuple[str, str], ...]
     inverted_dependencies: tuple[str, ...]
+    new_dependency_cycles: tuple[tuple[str, ...], ...] = ()
 
 
 class _Ctx(NamedTuple):
+    graph: WorldGraph
     sc: ProjectionScope
     goals: tuple[GoalNode, ...]
     works: tuple[WorkNode, ...]
@@ -207,50 +209,34 @@ def _clip(s: date, e: date, sc: ProjectionScope) -> tuple[date, ...]:
     return iter_weeks(cs, ce)
 
 
-def _ctx(graph: WorldGraph, scope: ProjectionScope | None) -> _Ctx:
-    sc = scope or ProjectionScope()
-    gf, pf, pw_f = sc.goal_ids, sc.person_ids, PersonWeekLoad
-    g_cand = [g for g in graph.goals if gf is None or g.goal_id in gf]
-    gids_c = {g.goal_id for g in g_cand}
-    ws = [
-        w
-        for w in graph.works
-        if w.goal_id in gids_c and _in_w(w.window_start, w.window_end, sc)
-    ]
-    works = tuple(sorted(ws, key=lambda w: (w.goal_id, w.window_start, w.work_id)))
-    wids = {w.work_id for w in works}
-    active_gids = {w.goal_id for w in works}
-    gs = [
-        g
-        for g in g_cand
-        if _in_w(g.target_start, g.target_end, sc) or g.goal_id in active_gids
-    ]
-    goals = tuple(sorted(gs, key=lambda g: (-g.priority, g.goal_id)))
-    ps = [p for p in graph.people if pf is None or p.person_id in pf]
-    people = tuple(sorted(ps, key=lambda p: p.person_id))
-    pids, all_c = {p.person_id for p in people}, graph.all_commitments()
-    cs = [
-        c
-        for c in all_c
-        if c.work_id in wids
-        and c.person_id in pids
-        and _in_w(c.start_date, c.end_date, sc)
-    ]
-    comms = tuple(
-        sorted(
-            cs, key=lambda c: (c.work_id, c.person_id, c.start_date, c.commitment_id)
-        )
-    )
+def _week_load_rows(
+    graph: WorldGraph,
+    people: tuple[PersonNode, ...],
+    comms: tuple[CommitmentEdge, ...],
+    sc: ProjectionScope,
+    unclipped_wids: frozenset[str] = frozenset(),
+) -> tuple[
+    tuple[PersonWeekLoad, ...],
+    dict[tuple[str, date], PersonWeekLoad],
+    dict[tuple[str, date], int],
+]:
+    all_c = graph.all_commitments()
     in_pw: dict[tuple[str, date], dict[str, int]] = defaultdict(
         lambda: defaultdict(int)
     )
     ext_pw: dict[tuple[str, date], int] = defaultdict(int)
     in_cids = {c.commitment_id for c in comms}
+    for c in comms:
+        wks = (
+            iter_weeks(c.start_date, c.end_date)
+            if c.work_id in unclipped_wids
+            else _clip(c.start_date, c.end_date, sc)
+        )
+        for w in wks:
+            in_pw[(c.person_id, w)][c.work_id] += c.allocation_percent
     for c in all_c:
-        for w in _clip(c.start_date, c.end_date, sc):
-            if c.commitment_id in in_cids:
-                in_pw[(c.person_id, w)][c.work_id] += c.allocation_percent
-            else:
+        if c.commitment_id not in in_cids:
+            for w in _clip(c.start_date, c.end_date, sc):
                 ext_pw[(c.person_id, w)] += c.allocation_percent
     sws = week_start(sc.window_start) if sc.window_start else None
     swe = week_start(sc.window_end) if sc.window_end else None
@@ -282,16 +268,68 @@ def _ctx(graph: WorldGraph, scope: ProjectionScope | None) -> _Ctx:
                 else (0, 0)
             )
             fr, ins = max(0, rc - tot) if other is not None else 0, other is None
-            ufc, ov = fc if not ins else False, (tot > cap) if wa else False
-            row = pw_f(p.person_id, w, ru, eu, tot, rc, ec, fr, ov, ins, ufc, cw, wl)
+            ufc = fc if not ins else False
+            ov = (tot > cap) if wa else (tot > 100)
+            row = PersonWeekLoad(
+                p.person_id, w, ru, eu, tot, rc, ec, fr, ov, ins, ufc, cw, wl
+            )
             if wa and not ins and other is not None:
                 hroom[(p.person_id, w)] = max(0, rc - other - ext_a)
             rows.append(row)
             by_pw[(p.person_id, w)] = row
-    return _Ctx(sc, goals, works, people, comms, tuple(rows), by_pw, hroom)
+    return tuple(rows), by_pw, hroom
 
 
-def _sched(ctx: _Ctx) -> ScheduleProjection:
+def _ctx(
+    graph: WorldGraph,
+    scope: ProjectionScope | None,
+    track_wids: frozenset[str] = frozenset(),
+    track_gids: frozenset[str] = frozenset(),
+) -> _Ctx:
+    sc = scope or ProjectionScope()
+    gf, pf = sc.goal_ids, sc.person_ids
+    g_cand = [g for g in graph.goals if gf is None or g.goal_id in gf]
+    gids_c = {g.goal_id for g in g_cand}
+    w_l = [
+        w
+        for w in graph.works
+        if w.goal_id in gids_c
+        and (_in_w(w.window_start, w.window_end, sc) or w.work_id in track_wids)
+    ]
+    works = tuple(sorted(w_l, key=lambda w: (w.goal_id, w.window_start, w.work_id)))
+    wids, act_gids = {w.work_id for w in works}, {w.goal_id for w in works}
+    g_l = [
+        g
+        for g in g_cand
+        if _in_w(g.target_start, g.target_end, sc)
+        or g.goal_id in act_gids
+        or g.goal_id in track_gids
+    ]
+    goals = tuple(sorted(g_l, key=lambda g: (-g.priority, g.goal_id)))
+    people = tuple(
+        sorted(
+            (p for p in graph.people if pf is None or p.person_id in pf),
+            key=lambda p: p.person_id,
+        )
+    )
+    pids = {p.person_id for p in people}
+    c_l = [
+        c
+        for c in graph.all_commitments()
+        if c.work_id in wids
+        and c.person_id in pids
+        and (_in_w(c.start_date, c.end_date, sc) or c.work_id in track_wids)
+    ]
+    comms = tuple(
+        sorted(
+            c_l, key=lambda c: (c.work_id, c.person_id, c.start_date, c.commitment_id)
+        )
+    )
+    rows, by_pw, hroom = _week_load_rows(graph, people, comms, sc, track_wids)
+    return _Ctx(graph, sc, goals, works, people, comms, rows, by_pw, hroom)
+
+
+def _sched(ctx: _Ctx, unclipped: frozenset[str] = frozenset()) -> ScheduleProjection:
     cbw: dict[str, list[CommitmentEdge]] = defaultdict(list)
     for c in ctx.comms:
         cbw[c.work_id].append(c)
@@ -301,11 +339,16 @@ def _sched(ctx: _Ctx) -> ScheduleProjection:
         wc = cbw.get(w.work_id, [])
         grp: dict[tuple[str, str], list[ScheduleSegment]] = defaultdict(list)
         for c in wc:
-            wks = _clip(c.start_date, c.end_date, ctx.sc)
-            seg = ScheduleSegment(
-                c.commitment_id, c.start_date, c.end_date, c.allocation_percent, wks
+            wks = (
+                iter_weeks(c.start_date, c.end_date)
+                if c.work_id in unclipped
+                else _clip(c.start_date, c.end_date, ctx.sc)
             )
-            grp[(c.person_id, c.role_in_work)].append(seg)
+            grp[(c.person_id, c.role_in_work)].append(
+                ScheduleSegment(
+                    c.commitment_id, c.start_date, c.end_date, c.allocation_percent, wks
+                )
+            )
             tpw, tap = tpw + len(wks), tap + len(wks) * c.allocation_percent
         wps = tuple(
             WorkPersonSchedule(pid, role, tuple(s))
@@ -318,10 +361,17 @@ def _sched(ctx: _Ctx) -> ScheduleProjection:
     gs = []
     for g in ctx.goals:
         gw = tuple(wbg.get(g.goal_id, ()))
-        ms = min((x.milestone_start for x in gw), default=g.target_start)
-        me = max((x.milestone_end for x in gw), default=g.target_end)
+        ms, me = (
+            min((x.milestone_start for x in gw), default=g.target_start),
+            max((x.milestone_end for x in gw), default=g.target_end),
+        )
         gs.append(GoalSchedule(g.goal_id, g.target_start, g.target_end, ms, me, me, gw))
     return ScheduleProjection(tuple(gs), tpw, tap)
+
+
+def _req_rank(graph: WorldGraph, level: str) -> int:
+    rk = graph.capability_rank(level)
+    return rk if rk >= 0 else len(graph.capability_levels)
 
 
 def _work(ctx: _Ctx) -> WorkloadProjection:
@@ -342,41 +392,82 @@ def _work(ctx: _Ctx) -> WorkloadProjection:
             idles.append(
                 IdleCapabilityPerson(p.person_id, vk, fws, sum(f[1] for f in fws))
             )
-    dem_cap: dict[str, int] = defaultdict(int)
-    dem_wks: dict[str, set[date]] = defaultdict(set)
+
+    dem_rw: dict[str, dict[date, dict[int, int]]] = defaultdict(
+        lambda: defaultdict(lambda: defaultdict(int))
+    )
     cbw: dict[str, list[CommitmentEdge]] = defaultdict(list)
     for c in ctx.comms:
         cbw[c.work_id].append(c)
     for w in ctx.works:
         if not (ww := _clip(w.window_start, w.window_end, ctx.sc)):
             continue
-        if w.allocation_percent is not None:
-            wd = w.headcount * w.allocation_percent * len(ww)
-        elif wc := cbw.get(w.work_id):
-            wd = sum(
-                c.allocation_percent * len(_clip(c.start_date, c.end_date, ctx.sc))
-                for c in wc
-            )
-        else:
-            wd = w.headcount * 70 * len(ww)
+        req_max: dict[str, int] = {}
         for req in w.required_capabilities:
             if req.required:
-                dem_cap[req.key] += wd
-                dem_wks[req.key].update(ww)
+                rk = _req_rank(ctx.graph, req.minimum_level)
+                req_max[req.key] = max(req_max.get(req.key, -1), rk)
+        if not req_max:
+            continue
+        wc = cbw.get(w.work_id, [])
+        for ws in ww:
+            if w.allocation_percent is not None:
+                wd = w.headcount * w.allocation_percent
+            elif wc:
+                wd = sum(
+                    c.allocation_percent
+                    for c in wc
+                    if ws in _clip(c.start_date, c.end_date, ctx.sc)
+                )
+            else:
+                wd = w.headcount * 70
+            if wd > 0:
+                for ck, rk in req_max.items():
+                    dem_rw[ck][ws][rk] += wd
+
     bns = []
-    for ck in sorted(dem_cap):
-        vp = [
-            p
+    for ck in sorted(dem_rw):
+        vp = sorted(
+            (
+                max(
+                    ctx.graph.capability_rank(c.level)
+                    for c in p.capabilities
+                    if c.key == ck and c.status != "unverified"
+                ),
+                p.person_id,
+            )
             for p in ctx.people
             if p.active
             and any(c.key == ck and c.status != "unverified" for c in p.capabilities)
-        ]
-        sup = sum(ctx.hroom.get((p.person_id, ws), 0) for p in vp for ws in dem_wks[ck])
-        dem = dem_cap[ck]
-        bns.append(CapabilityBottleneck(ck, dem, sup, sh := max(0, dem - sup), sh > 0))
-    tc = sum(r.committed_work_percent for r in ctx.rows)
-    tp = sum(r.total_load_percent for r in ctx.rows)
-    return WorkloadProjection(ctx.rows, tuple(sums), tuple(bns), tuple(idles), tc, tp)
+        )
+        tot_dem = matched = shortage = extra_av = 0
+        for ws, rank_map in dem_rw[ck].items():
+            rem = {pid: ctx.hroom.get((pid, ws), 0) for _, pid in vp}
+            for rk in sorted(rank_map, reverse=True):
+                need = rank_map[rk]
+                tot_dem += need
+                for p_rk, pid in vp:
+                    if p_rk >= rk and rem[pid] > 0 and need > 0:
+                        take = min(need, rem[pid])
+                        need -= take
+                        rem[pid] -= take
+                        matched += take
+                shortage += need
+            max_rk = max(rank_map)
+            extra_av += sum(rem[pid] for p_rk, pid in vp if p_rk >= max_rk)
+        bns.append(
+            CapabilityBottleneck(
+                ck, tot_dem, matched + extra_av, shortage, shortage > 0
+            )
+        )
+    return WorkloadProjection(
+        ctx.rows,
+        tuple(sums),
+        tuple(bns),
+        tuple(idles),
+        sum(r.committed_work_percent for r in ctx.rows),
+        sum(r.total_load_percent for r in ctx.rows),
+    )
 
 
 def _topo(
@@ -412,15 +503,20 @@ def _reaches(adj: dict[str, list[str]], src: str, dst: str) -> bool:
 def _merge_acyclic(
     wmap: dict[str, WorkNode],
     base: Sequence[tuple[str, str, str]],
-    extra: list[tuple[str, str]],
+    extra: Sequence[tuple[str, str, bool]],
 ) -> list[tuple[str, str, str]]:
     comb, adj = list(base), defaultdict(list)
     for s, d, _ in base:
         adj[s].append(d)
-    for u, v in extra:
-        if u in wmap and v in wmap and u != v and not _reaches(adj, v, u):
+    for u, v, rev in extra:
+        if u not in wmap or v not in wmap or u == v:
+            continue
+        if not _reaches(adj, v, u):
             comb.append((u, v, "finish_to_start"))
             adj[u].append(v)
+        elif rev and not _reaches(adj, u, v):
+            comb.append((v, u, "finish_to_start"))
+            adj[v].append(u)
     return comb
 
 
@@ -460,19 +556,18 @@ def _res_pairs(
     wmap: dict[str, WorkNode],
     comms: tuple[CommitmentEdge, ...],
     rcs: tuple[ResourceConflictEdge, ...],
-) -> list[tuple[str, str]]:
+) -> list[tuple[str, str, bool]]:
     ov_p = {(rc.work_a, rc.work_b) for rc in rcs if rc.overloaded}
     by_pw: dict[str, dict[str, tuple[date, date]]] = defaultdict(dict)
     for c in comms:
         if c.work_id in wmap:
             cur = by_pw[c.person_id].get(c.work_id)
-            sp_c = (
+            by_pw[c.person_id][c.work_id] = (
                 (c.start_date, c.end_date)
                 if cur is None
                 else (min(cur[0], c.start_date), max(cur[1], c.end_date))
             )
-            by_pw[c.person_id][c.work_id] = sp_c
-    pairs: list[tuple[str, str]] = []
+    pairs: list[tuple[str, str, bool]] = []
     for pid in sorted(by_pw):
         sp = by_pw[pid]
         ord_w = sorted(
@@ -480,56 +575,69 @@ def _res_pairs(
         )
         for i, u in enumerate(ord_w):
             for v in ord_w[i + 1 :]:
-                if sp[u][1] < sp[v][0] or ((u, v) if u < v else (v, u)) in ov_p:
-                    pairs.append((u, v))
+                is_ov = ((u, v) if u < v else (v, u)) in ov_p
+                if is_ov or sp[u][1] < sp[v][0]:
+                    pairs.append((u, v, is_ov))
     return pairs
+
+
+def _conflicts_from_rows(
+    rows: Sequence[PersonWeekLoad], allow_elastic: bool
+) -> tuple[ResourceConflictEdge, ...]:
+    out = []
+    for r in sorted(rows, key=lambda x: (x.person_id, x.week_start)):
+        if len(r.work_loads) < 2:
+            continue
+        cap = (
+            100
+            if (r.is_insufficient_data and r.elastic_cap_percent == 0)
+            else (r.elastic_cap_percent if allow_elastic else r.regular_cap_percent)
+        )
+        wids = [wid for wid, _ in r.work_loads]
+        for i, wa_id in enumerate(wids):
+            for wb_id in wids[i + 1 :]:
+                out.append(
+                    ResourceConflictEdge(
+                        wa_id,
+                        wb_id,
+                        r.person_id,
+                        r.week_start,
+                        r.total_load_percent,
+                        cap,
+                        r.is_overloaded,
+                    )
+                )
+    return tuple(out)
 
 
 def _dep(graph: WorldGraph, ctx: _Ctx) -> DependencyProjection:
     wmap, pids = {w.work_id: w for w in ctx.works}, {p.person_id for p in ctx.people}
-    wd_l = [
-        r
-        for r in graph.relations
-        if r.relation_type == "work_dependency"
-        and r.source_id in wmap
-        and r.target_id in wmap
-    ]
-    wdeps = tuple(sorted(wd_l, key=lambda r: (r.source_id, r.target_id, r.relation_id)))
-    pc_l = [
-        r
-        for r in graph.relations
-        if r.relation_type == "person_collaboration"
-        and r.work_id in wmap
-        and r.source_id in pids
-        and r.target_id in pids
-    ]
+    wdeps = tuple(
+        sorted(
+            (
+                r
+                for r in graph.relations
+                if r.relation_type == "work_dependency"
+                and r.source_id in wmap
+                and r.target_id in wmap
+            ),
+            key=lambda r: (r.source_id, r.target_id, r.relation_id),
+        )
+    )
     pcoll = tuple(
         sorted(
-            pc_l,
+            (
+                r
+                for r in graph.relations
+                if r.relation_type == "person_collaboration"
+                and r.work_id in wmap
+                and r.source_id in pids
+                and r.target_id in pids
+            ),
             key=lambda r: (r.work_id or "", r.source_id, r.target_id, r.relation_id),
         )
     )
-    confs_l, rc_f = [], ResourceConflictEdge
-    for (pid, ws), r in sorted(ctx.by_pw.items()):
-        if len(r.work_loads) >= 2:
-            cap = (
-                r.elastic_cap_percent if ctx.sc.allow_elastic else r.regular_cap_percent
-            )
-            wids = [wid for wid, _ in r.work_loads]
-            for i, wa_id in enumerate(wids):
-                for wb_id in wids[i + 1 :]:
-                    confs_l.append(
-                        rc_f(
-                            wa_id,
-                            wb_id,
-                            pid,
-                            ws,
-                            r.total_load_percent,
-                            cap,
-                            r.is_overloaded,
-                        )
-                    )
-    confs = tuple(confs_l)
+    confs = _conflicts_from_rows(ctx.rows, ctx.sc.allow_elastic)
     ledges: list[tuple[str, str, str]] = [
         (r.source_id, r.target_id, r.kind) for r in wdeps
     ]
@@ -574,50 +682,133 @@ def _is_inv(r: RelationEdge, works: dict[str, WorkNode]) -> bool:
     )
 
 
-def _eff_dates(
-    wmap: dict[str, WorkNode],
+def _cyclic_sccs(
+    wmap: dict[str, WorkNode], wdeps: tuple[RelationEdge, ...]
+) -> tuple[tuple[str, ...], ...]:
+    adj: dict[str, list[str]] = defaultdict(list)
+    self_loops = set()
+    for r in wdeps:
+        if r.source_id in wmap and r.target_id in wmap:
+            if r.source_id == r.target_id:
+                self_loops.add(r.source_id)
+            else:
+                adj[r.source_id].append(r.target_id)
+    idx, low, stk, on_s, sccs, cnt = {}, {}, [], set(), [], [0]
+
+    def _strong(v: str) -> None:
+        idx[v] = low[v] = cnt[0]
+        cnt[0] += 1
+        stk.append(v)
+        on_s.add(v)
+        for nxt in sorted(adj.get(v, ())):
+            if nxt not in idx:
+                _strong(nxt)
+                low[v] = min(low[v], low[nxt])
+            elif nxt in on_s:
+                low[v] = min(low[v], idx[nxt])
+        if low[v] == idx[v]:
+            comp = []
+            while True:
+                u = stk.pop()
+                on_s.remove(u)
+                comp.append(u)
+                if u == v:
+                    break
+            if len(comp) > 1 or v in self_loops:
+                sccs.append(tuple(sorted(comp)))
+
+    for wid in sorted(wmap):
+        if wid not in idx:
+            _strong(wid)
+    return tuple(sorted(sccs))
+
+
+def _propagate_schedule(
+    ctx: _Ctx,
     m_ends: dict[str, date],
     wdeps: tuple[RelationEdge, ...],
-    rcs: tuple[ResourceConflictEdge, ...],
-) -> tuple[dict[str, date], dict[str, list[str]]]:
+    unclipped: frozenset[str] = frozenset(),
+) -> tuple[
+    dict[str, date],
+    dict[str, list[str]],
+    tuple[ResourceConflictEdge, ...],
+    tuple[PersonWeekLoad, ...],
+]:
+    wmap = {w.work_id: w for w in ctx.works}
     eff_s = {wid: w.window_start for wid, w in wmap.items()}
     eff_e = {
         wid: max(w.window_end, m_ends.get(wid, w.window_end)) for wid, w in wmap.items()
     }
-    blks: dict[str, list[str]] = defaultdict(list)
-    ov_p = [
-        (rc.work_a, rc.work_b)
-        if (wmap[rc.work_a].window_start, rc.work_a)
-        <= (wmap[rc.work_b].window_start, rc.work_b)
-        else (rc.work_b, rc.work_a)
-        for rc in rcs
-        if rc.overloaded
-    ]
-    topo, adj = _topo(
-        wmap,
-        _merge_acyclic(wmap, [(r.source_id, r.target_id, r.kind) for r in wdeps], ov_p),
+    blks: dict[str, set[str]] = defaultdict(set)
+    base_edges = [(r.source_id, r.target_id, r.kind) for r in wdeps]
+    res_edges: list[tuple[str, str, bool]] = []
+    seen_res: set[tuple[str, str]] = set()
+    all_rc: dict[tuple[str, date, str, str], ResourceConflictEdge] = {}
+    final_rows: tuple[PersonWeekLoad, ...] = ctx.rows
+
+    for _ in range(len(wmap) + 2):
+        topo, adj = _topo(wmap, _merge_acyclic(wmap, base_edges, res_edges))
+        for u in topo:
+            for v, k in adj[u]:
+                req_s = (
+                    eff_e[u] + timedelta(days=1) if k == "finish_to_start" else eff_s[u]
+                )
+                if req_s > eff_s[v]:
+                    eff_e[v] = req_s + timedelta(days=(eff_e[v] - eff_s[v]).days)
+                    eff_s[v] = req_s
+                    blks[v].add(u)
+        eff_comms = tuple(
+            CommitmentEdge(
+                c.commitment_id,
+                c.person_id,
+                c.work_id,
+                c.allocation_percent,
+                c.start_date + (eff_s[c.work_id] - wmap[c.work_id].window_start),
+                c.end_date + (eff_s[c.work_id] - wmap[c.work_id].window_start),
+                c.role_in_work,
+            )
+            for c in ctx.comms
+        )
+        rows, _, _ = _week_load_rows(
+            ctx.graph, ctx.people, eff_comms, ctx.sc, unclipped
+        )
+        final_rows = rows
+        rcs = _conflicts_from_rows(rows, ctx.sc.allow_elastic)
+        for rc in rcs:
+            k_rc = (rc.person_id, rc.week_start, rc.work_a, rc.work_b)
+            prev = all_rc.get(k_rc)
+            if prev is None or (rc.overloaded and not prev.overloaded):
+                all_rc[k_rc] = rc
+        added = False
+        for rc in rcs:
+            if not rc.overloaded:
+                continue
+            wa, wb = wmap[rc.work_a], wmap[rc.work_b]
+            ka = (eff_s[rc.work_a], wa.window_start, rc.work_a)
+            kb = (eff_s[rc.work_b], wb.window_start, rc.work_b)
+            u, v = (rc.work_a, rc.work_b) if ka <= kb else (rc.work_b, rc.work_a)
+            if (u, v) not in seen_res and (v, u) not in seen_res:
+                seen_res.add((u, v))
+                res_edges.append((u, v, True))
+                added = True
+        if not added:
+            break
+    return (
+        eff_e,
+        {k: sorted(v) for k, v in blks.items()},
+        tuple(all_rc.values()),
+        final_rows,
     )
-    for u in topo:
-        for v, k in adj[u]:
-            req_s = eff_e[u] + timedelta(days=1) if k == "finish_to_start" else eff_s[u]
-            if req_s > eff_s[v]:
-                eff_e[v] = req_s + timedelta(days=(eff_e[v] - eff_s[v]).days)
-                eff_s[v] = req_s
-                blks[v].append(u)
-    return eff_e, blks
 
 
-def _chains(
-    delayed: set[str], edges: list[tuple[str, str]]
-) -> tuple[tuple[str, ...], ...]:
+def _chains(edges: list[tuple[str, str]]) -> tuple[tuple[str, ...], ...]:
     adj: dict[str, list[str]] = defaultdict(list)
     indeg: dict[str, int] = defaultdict(int)
     nodes: set[str] = set()
     for u, v in sorted(set(edges)):
-        if u in delayed or v in delayed:
-            adj[u].append(v)
-            indeg[v] += 1
-            nodes.update((u, v))
+        adj[u].append(v)
+        indeg[v] += 1
+        nodes.update((u, v))
     out: list[tuple[str, ...]] = []
 
     def _dfs(cur: str, path: list[str]) -> None:
@@ -638,49 +829,59 @@ def diff_impact(
     scope: ProjectionScope | None = None,
 ) -> ImpactDiff:
     """Compare before/after graphs and compute cascading delays and new blockers."""
-    bc, ac = _ctx(before_graph, scope), _ctx(after_graph, scope)
-    bs, bw, bd = _sched(bc), _work(bc), _dep(before_graph, bc)
-    as_, aw, ad = _sched(ac), _work(ac), _dep(after_graph, ac)
+    bc = _ctx(before_graph, scope)
+    t_wids = frozenset(w.work_id for w in bc.works)
+    t_gids = frozenset(g.goal_id for g in bc.goals)
+    ac = _ctx(after_graph, scope, t_wids, t_gids)
+    bs, bd = _sched(bc), _dep(before_graph, bc)
+    as_, ad = _sched(ac, t_wids), _dep(after_graph, ac)
     bwm, awm = {w.work_id: w for w in bc.works}, {w.work_id: w for w in ac.works}
     be_map = {ws.work_id: ws.milestone_end for gs in bs.goals for ws in gs.works}
     ae_map = {ws.work_id: ws.milestone_end for gs in as_.goals for ws in gs.works}
 
-    ov_b = {(r.person_id, r.week_start) for r in bw.person_weeks if r.is_overloaded}
-    ov_a = {(r.person_id, r.week_start) for r in aw.person_weeks if r.is_overloaded}
+    b_eff, b_blk, b_rcs, b_rows = _propagate_schedule(bc, be_map, bd.work_dependencies)
+    a_eff, a_blk, a_rcs, a_rows = _propagate_schedule(
+        ac, ae_map, ad.work_dependencies, t_wids
+    )
+
+    ov_b = {(r.person_id, r.week_start) for r in b_rows if r.is_overloaded}
+    ov_a = {(r.person_id, r.week_start) for r in a_rows if r.is_overloaded}
+    new_over = tuple(sorted(ov_a - ov_b))
     b_act, a_act = (
         {p.person_id for p in bc.people if p.active},
         {p.person_id for p in ac.people if p.active},
     )
     in_b = {(c.person_id, c.work_id) for c in bc.comms if c.person_id not in b_act}
     in_a = {(c.person_id, c.work_id) for c in ac.comms if c.person_id not in a_act}
+    new_inact = tuple(sorted(in_a - in_b))
     inv_b = {r.relation_id for r in bd.work_dependencies if _is_inv(r, bwm)}
     inv_a = {r.relation_id for r in ad.work_dependencies if _is_inv(r, awm)}
-    new_over, new_inact, new_inv = (
-        tuple(sorted(ov_a - ov_b)),
-        tuple(sorted(in_a - in_b)),
-        tuple(sorted(inv_a - inv_b)),
+    new_inv = tuple(sorted(inv_a - inv_b))
+    new_cyc = tuple(
+        sorted(
+            set(_cyclic_sccs(awm, ad.work_dependencies))
+            - set(_cyclic_sccs(bwm, bd.work_dependencies))
+        )
     )
 
     b_rc = {
         (rc.person_id, rc.week_start, rc.work_a, rc.work_b): rc.overloaded
-        for rc in bd.resource_conflicts
+        for rc in b_rcs
     }
     new_rc_pw: dict[tuple[str, date], list[ResourceConflictEdge]] = defaultdict(list)
-    for rc in ad.resource_conflicts:
+    for rc in a_rcs:
         prev = b_rc.get((rc.person_id, rc.week_start, rc.work_a, rc.work_b))
         if prev is None or (rc.overloaded and not prev):
             new_rc_pw[(rc.person_id, rc.week_start)].append(rc)
 
-    b_eff, _ = _eff_dates(bwm, be_map, bd.work_dependencies, bd.resource_conflicts)
-    a_eff, a_blk = _eff_dates(awm, ae_map, ad.work_dependencies, ad.resource_conflicts)
-    w_impacts, affected = [], set()
+    w_impacts, new_aff = [], set()
     for wid, wn in sorted(awm.items()):
         be, bef = be_map.get(wid), b_eff.get(wid)
         ae, aef = ae_map.get(wid, wn.window_end), a_eff.get(wid, wn.window_end)
         direct = max(0, (ae - be).days) if be is not None else 0
         cascade = max(direct, (aef - bef).days) if bef is not None else 0
-        if cascade > 0 or a_blk.get(wid):
-            affected.add(wid)
+        if cascade > 0:
+            new_aff.add(wid)
         w_impacts.append(
             WorkImpact(
                 wid,
@@ -693,50 +894,58 @@ def diff_impact(
         )
 
     bg_map = {g.goal_id: g for g in bs.goals}
-    b_eff_goal: dict[str, list[date]] = defaultdict(list)
+    b_eff_g: dict[str, list[date]] = defaultdict(list)
     for wid, wn in bwm.items():
-        b_eff_goal[wn.goal_id].append(b_eff.get(wid, wn.window_end))
-    eff_goal: dict[str, list[date]] = defaultdict(list)
+        b_eff_g[wn.goal_id].append(b_eff.get(wid, wn.window_end))
+    eff_g: dict[str, list[date]] = defaultdict(list)
     for wi in w_impacts:
-        eff_goal[wi.goal_id].append(wi.after_effective_end)
+        eff_g[wi.goal_id].append(wi.after_effective_end)
     g_impacts = []
     for ag in as_.goals:
         bg = bg_map.get(ag.goal_id)
         bd_d = (
-            max([bg.projected_delivery_date, *b_eff_goal.get(ag.goal_id, ())])
+            max([bg.projected_delivery_date, *b_eff_g.get(ag.goal_id, ())])
             if bg is not None
             else ag.target_end
         )
-        aed = max([ag.projected_delivery_date, *eff_goal.get(ag.goal_id, ())])
+        aed = max([ag.projected_delivery_date, *eff_g.get(ag.goal_id, ())])
         g_impacts.append(GoalImpact(ag.goal_id, bd_d, aed, max(0, (aed - bd_d).days)))
 
+    b_blk_e = {(u, v) for v, us in b_blk.items() for u in us} | {
+        (r.source_id, r.target_id)
+        for r in bd.work_dependencies
+        if r.relation_id in inv_b
+    }
     inv_set = set(new_inv)
     l_edges = [
         (r.source_id, r.target_id)
         for r in ad.work_dependencies
-        if r.relation_id in inv_set or r.source_id in a_blk.get(r.target_id, ())
+        if r.relation_id in inv_set
+        or (
+            r.source_id in a_blk.get(r.target_id, ())
+            and (r.target_id in new_aff or (r.source_id, r.target_id) not in b_blk_e)
+        )
     ]
-    rc_chains = []
-    for (pid, ws), rcs in sorted(new_rc_pw.items()):
-        wids = tuple(sorted({rc.work_a for rc in rcs} | {rc.work_b for rc in rcs}))
-        cm, capm = (
+    l_chains = tuple(sorted(set(_chains(l_edges)) | set(new_cyc)))
+    rc_chains = [
+        ResourceConflictChain(
+            pid,
+            ws,
+            tuple(sorted({rc.work_a for rc in rcs} | {rc.work_b for rc in rcs})),
             max(rc.combined_load_percent for rc in rcs),
             min(rc.cap_percent for rc in rcs),
+            any(rc.overloaded for rc in rcs),
         )
-        rc_chains.append(
-            ResourceConflictChain(
-                pid, ws, wids, cm, capm, any(rc.overloaded for rc in rcs)
-            )
-        )
-    max_d = max((wi.cascade_delay_days for wi in w_impacts), default=0)
-    l_ch = _chains(affected, l_edges)
+        for (pid, ws), rcs in sorted(new_rc_pw.items())
+    ]
     return ImpactDiff(
         tuple(w_impacts),
         tuple(g_impacts),
-        max_d,
-        l_ch,
+        max((wi.cascade_delay_days for wi in w_impacts), default=0),
+        l_chains,
         tuple(rc_chains),
         new_over,
         new_inact,
         new_inv,
+        new_cyc,
     )
