@@ -294,9 +294,9 @@ def test_f1_done_commitment_feedback_and_duplicate_conflict(env: _FeedbackEnv) -
         )
     ).all()
     assert len(inbox) == 1
-    assert cf.has_commitment_feedback(
-        env.db, env.org.id, [commitment.id, uuid4()]
-    ) == {commitment.id}
+    assert cf.has_commitment_feedback(env.db, env.org.id, [commitment.id, uuid4()]) == {
+        commitment.id
+    }
 
     before = env.counts()
     with pytest.raises(FeedbackConflict) as exc_info:
@@ -352,12 +352,12 @@ def test_f3_employee_rejection_never_pollutes_evidence_or_profile(
             cf.submit_commitment_feedback(env.mgr_p, env.db, invalid_id, BODY)
         assert exc_info.value.status_code == 404
 
-    assert cf.has_commitment_feedback(env.db, env.org.id, [patch.id, approval.id]) == set()
+    assert (
+        cf.has_commitment_feedback(env.db, env.org.id, [patch.id, approval.id]) == set()
+    )
     assert env.counts() == before
 
-    evidences = env.db.exec(
-        select(Evidence).where(Evidence.org_id == env.org.id)
-    ).all()
+    evidences = env.db.exec(select(Evidence).where(Evidence.org_id == env.org.id)).all()
     requests = env.db.exec(
         select(ProfileChangeRequest).where(ProfileChangeRequest.org_id == env.org.id)
     ).all()
