@@ -208,11 +208,44 @@ const look = (t: unknown, id: unknown, m?: Record<string, string>) =>
 const L = (k: string, p?: Record<string, unknown>) =>
   tr(`collab.labels.${k}`, p)
 
+const arr = (v: unknown) => (Array.isArray(v) ? v : [])
+
 export const hasRedactedOp = (raw: Record<string, unknown>): boolean =>
   raw.redacted === true ||
   raw.note_redacted === true ||
-  asObj(raw.commitment).person_redacted === true ||
-  asObj(raw.relation).person_redacted === true
+  raw.person_redacted === true ||
+  [
+    raw.commitment,
+    raw.relation,
+    ...arr(raw.new_commitments),
+    ...arr(raw.new_relations),
+  ].some((x) => asObj(x).person_redacted === true)
+
+export function patchSummaryLines(
+  ops?: Record<string, unknown>[],
+  ctx?: PatchOpSummaryContext,
+): string[] {
+  const sub = (xs: unknown, op: string, fk: string) =>
+    arr(xs).map((v) => patchOpSummary({ op, [fk]: v }, ctx))
+  return (ops ?? []).flatMap((op) => {
+    const head = patchOpSummary(op, ctx)
+    if (
+      op.redacted === true ||
+      (op.op !== "split_work" && op.op !== "merge_works")
+    )
+      return [head]
+    const nw =
+      op.op === "split_work"
+        ? arr(op.new_works).filter((w) => asS(asObj(w).title))
+        : []
+    return [
+      head,
+      ...sub(nw, "add_work", "work"),
+      ...sub(op.new_relations, "add_relation", "relation"),
+      ...sub(op.new_commitments, "upsert_commitment", "commitment"),
+    ]
+  })
+}
 
 export function patchWorkTitles(
   ops?: Record<string, unknown>[],
@@ -221,17 +254,16 @@ export function patchWorkTitles(
   const out = { ...base }
   for (const op of ops ?? []) {
     if (op.redacted === true) continue
-    const xs =
-      op.op === "split_work" && Array.isArray(op.new_works)
-        ? op.new_works
-        : [
-            op.op === "add_work"
-              ? op.work
-              : op.op === "merge_works"
-                ? op.merged_work
-                : 0,
-          ]
-    for (const x of xs.map(asObj))
+    const w =
+      op.op === "add_work"
+        ? op.work
+        : op.op === "merge_works"
+          ? op.merged_work
+          : 0
+    for (const x of (op.op === "split_work" && Array.isArray(op.new_works)
+      ? op.new_works
+      : [w]
+    ).map(asObj))
       if (asS(x.work_id) && asS(x.title)) out[asS(x.work_id)] = asS(x.title)
   }
   return out
@@ -267,10 +299,8 @@ export function patchOpSummary(
     return L(wt ? "opSplitWorkNamed" : "opSplitWork", { title: wt, count })
   }
   if (op === "merge_works") {
-    const sw = Array.isArray(raw.source_work_ids) ? raw.source_work_ids : []
-    const rt = Array.isArray(raw.source_work_titles)
-      ? raw.source_work_titles.map(asS)
-      : []
+    const sw = arr(raw.source_work_ids)
+    const rt = arr(raw.source_work_titles).map(asS)
     const src = (rt.some(Boolean) ? rt : sw.map((id) => look(0, id, wts)))
       .filter(Boolean)
       .join(" + ")
@@ -289,12 +319,12 @@ export function patchOpSummary(
     if (r.relation_type === "person_collaboration") {
       const kind = collabLabel((r.kind as CollaborationKind) ?? "parallel")
       const redP = tr("collab.redactedPerson")
-      const pf = (k: string) =>
-        r.person_redacted === true &&
-        !r[`${k}_person_name`] &&
-        asS(r[`${k}_id`]) === "redacted"
+      const pf = (k: string) => {
+        const [n, i] = [r[`${k}_person_name`], r[`${k}_id`]]
+        return r.person_redacted === true && !n && asS(i) === "redacted"
           ? redP
-          : look(r[`${k}_person_name`], r[`${k}_id`], pns)
+          : look(n, i, pns)
+      }
       const [s, t_] = [pf("source"), pf("target")]
       if (!s && !t_) return L("opAddCollab", { kind })
       const w = look(r.work_title, r.work_id, wts)
@@ -313,23 +343,24 @@ export function patchOpSummary(
   if (op === "upsert_commitment") {
     const c = asObj(raw.commitment)
     const work = look(c.work_title, c.work_id, wts)
-    const redC = L("opUpsertCommitmentRedacted")
-    if (c.person_redacted === true) return work ? `${redC} · ${work}` : redC
+    if (c.person_redacted === true)
+      return [L("opUpsertCommitmentRedacted"), work].filter(Boolean).join(" · ")
     const person = look(c.person_name, c.person_id, pns)
     const [start, end] = [asS(c.start_date), asS(c.end_date)]
     const role = asS(c.role_in_work) ? roleInWorkLabel(asS(c.role_in_work)) : ""
     const pct =
-      c.allocation_percent != null ? Number(c.allocation_percent) : null
+      c.allocation_percent == null ? null : Number(c.allocation_percent)
     if (!person && !work && !(start && end) && !role)
       return tr("collab.labels.opUpsertCommitment", { percent: pct ?? 0 })
-    const alloc = pct != null ? L("opAllocationPart", { percent: pct }) : ""
+    const alloc = (p: number) => L("opAllocationPart", { percent: p })
     const win = start && end ? L("opWindowPart", { start, end }) : ""
+    const details = [role, pct == null ? "" : alloc(pct), win]
+      .filter(Boolean)
+      .join(" · ")
     return L("opUpsertCommitmentFull", {
       person: person || tr("collab.unknownProposer"),
       work: work || tr("collab.s.untitled"),
-      details:
-        [role, alloc, win].filter(Boolean).join(" · ") ||
-        L("opAllocationPart", { percent: pct ?? 0 }),
+      details: details || alloc(0),
     })
   }
   if (op === "remove_commitment") return tr("collab.labels.opRemoveCommitment")

@@ -24,7 +24,7 @@ import {
   collabLabel,
   type PatchOpSummaryContext,
   patchFailReasonText,
-  patchOpSummary,
+  patchSummaryLines,
   patchWorkTitles,
   rejectionReasonEntry,
   roleInWorkLabel,
@@ -286,8 +286,8 @@ export function CollabApprovalPanel({
         )}
         {!!p.ops?.length && (
           <ul className={`list-disc space-y-0.5 pl-4 ${muted}`}>
-            {p.ops.map((op, i) => (
-              <li key={i}>{patchOpSummary(op, opCtx)}</li>
+            {patchSummaryLines(p.ops, opCtx).map((l, i) => (
+              <li key={i}>{l}</li>
             ))}
           </ul>
         )}

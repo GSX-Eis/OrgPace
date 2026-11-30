@@ -41,7 +41,7 @@ import {
   type CollabLabelKey,
   collabLabel,
   hasRedactedOp,
-  patchOpSummary,
+  patchSummaryLines,
   patchWorkTitles,
   roleInWorkLabel,
 } from "./plainLabels"
@@ -355,13 +355,14 @@ function DraftCardBanner(p: {
       </SectionCard>
     )
   if (dq.isError || !card) {
+    const err = dq.error
     const miss =
-      dq.error instanceof AxiosError &&
-      [403, 404].includes(dq.error.response?.status ?? 0)
+      err instanceof AxiosError &&
+      [403, 404].includes(err.response?.status ?? 0)
     return (
       <SectionCard className="space-y-2 border-destructive/40">
         <p role="alert" className="text-sm text-destructive">
-          {miss ? t("collab.draftNotFound") : collabErrorMessage(dq.error, t)}
+          {miss ? t("collab.draftNotFound") : collabErrorMessage(err, t)}
         </p>
         <Button size="sm" variant="ghost" onClick={() => void p.onDone()}>
           {t("common.actions.cancel")}
@@ -390,14 +391,10 @@ function DraftCardBanner(p: {
       : "collab.draftPreviewFeasible"
     return [t(k), "text-xs text-emerald-700 dark:text-emerald-300"]
   })()
-  const workTitles = patchWorkTitles(
-    ops,
-    Object.fromEntries(p.works.map((w) => [w.id, w.title])),
-  )
-  const lines =
-    ops.length > 0
-      ? ops.map((op) => patchOpSummary(op, { workTitles }))
-      : (card.summary_lines ?? [])
+  const wt = Object.fromEntries(p.works.map((w) => [w.id, w.title]))
+  const lines = ops.length
+    ? patchSummaryLines(ops, { workTitles: patchWorkTitles(ops, wt) })
+    : (card.summary_lines ?? [])
   const subErr = collabErrorMessage(sub.error, t)
   return (
     <SectionCard
@@ -474,13 +471,8 @@ export function CollabWorkbench({
   const [workOpen, setWorkOpen] = useState(false)
   const [inviteOpen, setInviteOpen] = useState(false)
   const [workKind, setWorkKind] = useState<WorkKind>("execution")
-  const [inv, setInv] = useState({
-    w: "",
-    p: "",
-    r: "execution" as InviteRole,
-    el: false,
-  })
-
+  const [inv, setInv] = useState({ w: "", p: "", r: "execution" as InviteRole })
+  const [el, setEl] = useState(false)
   const path = { org_id: orgId }
   const goalsQuery = useQuery({
     queryKey: collabKeys.goals(orgId),
@@ -547,21 +539,20 @@ export function CollabWorkbench({
     },
   })
   const inviteCollaborator = useMutation({
-    mutationFn: (fd: FormData) =>
-      CollabService.proposeCollabPatch({
-        path,
-        body: buildInviteInput(
-          currentGoalId!,
-          effWorkId,
-          effPersonId,
-          inv.r,
-          fd,
-          inv.el,
-        ),
-      }),
+    mutationFn: (fd: FormData) => {
+      const body = buildInviteInput(
+        currentGoalId!,
+        effWorkId,
+        effPersonId,
+        inv.r,
+        fd,
+        el,
+      )
+      return CollabService.proposeCollabPatch({ path, body })
+    },
     onSuccess: async () => {
       setInviteOpen(false)
-      setInv((s) => ({ ...s, el: false }))
+      setEl(false)
       toast.success(t("collab.inviteSubmitted"))
       await refresh()
     },
@@ -642,6 +633,9 @@ export function CollabWorkbench({
     )
 
   const [ws, we] = [selWork?.window_start, selWork?.window_end]
+  const emptyP = employeesQ.isPending
+    ? "collab.invitePeopleLoading"
+    : "collab.inviteNoPeople"
   const sel = (k: "w" | "p" | "r", lk: string) => {
     const opts: [string, string][] =
       k === "w"
@@ -659,15 +653,7 @@ export function CollabWorkbench({
           onChange={(e) => setInv((s) => ({ ...s, [k]: e.target.value }))}
           className="block h-8 w-full rounded-md border bg-background px-2 text-xs"
         >
-          {!opts.length && k === "p" && (
-            <option value="">
-              {t(
-                employeesQ.isPending
-                  ? "collab.invitePeopleLoading"
-                  : "collab.inviteNoPeople",
-              )}
-            </option>
-          )}
+          {!opts.length && k === "p" && <option value="">{t(emptyP)}</option>}
           {opts.map(([ov, ol]) => (
             <option key={ov} value={ov}>
               {ol}
@@ -676,6 +662,16 @@ export function CollabWorkbench({
         </select>
       </label>
     )
+  }
+  const invFields: [string, string, ComponentProps<typeof Input>][] = [
+    ["collab.workStart", "start_date", dayIn(0, ws)],
+    ["collab.workEnd", "end_date", dayIn(7, we)],
+    ["collab.workAllocation", "allocation_percent", numIn(50, 1, 100)],
+  ]
+  const doneDraft = async (goal?: string, patch?: string) => {
+    if (patch) await refresh()
+    const keep = { goal: currentGoalId, tab: activeTab, patch: selectedPatchId }
+    onSearchChange(patch ? { goal, tab: "approvals", patch } : keep)
   }
 
   return wrap(
@@ -708,18 +704,7 @@ export function CollabWorkbench({
           orgId={orgId}
           draftCardId={draftCardId}
           works={works}
-          onDone={async (goal, patch) => {
-            if (patch) await refresh()
-            onSearchChange(
-              patch
-                ? { goal, tab: "approvals", patch }
-                : {
-                    goal: currentGoalId,
-                    tab: activeTab,
-                    patch: selectedPatchId,
-                  },
-            )
-          }}
+          onDone={doneDraft}
         />
       )}
       <div className="grid gap-4 lg:grid-cols-[280px_1fr]">
@@ -884,37 +869,27 @@ export function CollabWorkbench({
           title={t("collab.inviteBtn")}
           open={inviteOpen}
           onOpenChange={(n) => {
-            if (!n) setInv((s) => ({ ...s, el: false }))
+            if (!n) setEl(false)
             setInviteOpen(n)
           }}
           mutation={inviteCollaborator}
           submit={t("collab.inviteSubmit")}
           dateKeys={["start_date", "end_date"]}
           validate={() =>
-            !effWorkId || !effPersonId
-              ? t("collab.inviteSelectionRequired")
-              : null
+            effWorkId && effPersonId
+              ? null
+              : t("collab.inviteSelectionRequired")
           }
         >
           {sel("w", "collab.inviteWork")}
           {sel("p", "collab.invitePerson")}
           {sel("r", "collab.inviteRole")}
-          <div key={effWorkId}>
-            {grid([
-              ["collab.workStart", "start_date", dayIn(0, ws)],
-              ["collab.workEnd", "end_date", dayIn(7, we)],
-              [
-                "collab.workAllocation",
-                "allocation_percent",
-                numIn(50, 1, 100),
-              ],
-            ])}
-          </div>
+          <div key={effWorkId}>{grid(invFields)}</div>
           <label className="flex items-center gap-2 text-xs font-medium">
             <input
               type="checkbox"
-              checked={inv.el}
-              onChange={(e) => setInv((s) => ({ ...s, el: e.target.checked }))}
+              checked={el}
+              onChange={(e) => setEl(e.target.checked)}
             />
             {t("collab.inviteElasticLabel")}
           </label>
