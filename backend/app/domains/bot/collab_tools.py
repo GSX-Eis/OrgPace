@@ -14,6 +14,7 @@ from sqlmodel import Session, col, select
 
 from app.authz.principal import Principal
 from app.domains import scheduling_core as sc
+from app.domains.base import utc_now
 from app.domains.bot import schemas as s
 from app.domains.capacity import calendar
 from app.domains.capacity.models import CapacitySetting
@@ -741,6 +742,8 @@ def _submit_patch_for_confirmation(
         if (
             pt.goal_id != b.goal_id
             or pt.status != cm.PatchStatus.PENDING
+            or pt.hold_expires_at is None
+            or commit_gate._utc(pt.hold_expires_at) <= utc_now()
             or db_ops is None
             or patch_codec.decode_patch(db_ops).ops != dec.ops
         ):

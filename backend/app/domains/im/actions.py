@@ -150,26 +150,6 @@ def _card_matches(card: s.Message, act: dict[str, JsonValue]) -> bool:
     )
 
 
-def _is_complete_scope(sc: object) -> bool:
-    if not isinstance(sc, dict):
-        return False
-    if not isinstance(sc.get("managed_department_ids"), list):
-        return False
-    if "read_employee_ids" in sc:
-        if (
-            not isinstance(sc.get("read_employee_ids"), list)
-            or sc.get("read_scope_format") != store.READ_SCOPE_FORMAT
-        ):
-            return False
-    elif not isinstance(sc.get("visible_employee_ids"), list):
-        return False
-    if "collab_read_employee_ids" in sc and not isinstance(
-        sc.get("collab_visibility_mode"), str
-    ):
-        return False
-    return True
-
-
 def _scope_changed_for_action(
     db: Session,
     p: Principal,
@@ -182,7 +162,7 @@ def _scope_changed_for_action(
     saved = store.load_state(db, session, scoped=True)
     if isinstance(saved, dict):
         if "scope" in saved:
-            if not _is_complete_scope(saved["scope"]) or store.scope_shrank(
+            if not store.is_complete_scope(saved["scope"]) or store.scope_shrank(
                 saved["scope"], current
             ):
                 return True
@@ -209,9 +189,9 @@ def _scope_changed_for_action(
             for c in s.TurnResponse.model_validate(fmsg.payload).messages
         ):
             return True
-        sc = msg.payload.get("scope")
-        if sc is not None:
-            return not _is_complete_scope(sc) or store.scope_shrank(sc, current)
+        if "scope" in msg.payload:
+            sc = msg.payload["scope"]
+            return not store.is_complete_scope(sc) or store.scope_shrank(sc, current)
         return False
     return False
 

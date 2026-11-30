@@ -7,7 +7,7 @@ import json
 import re
 from collections.abc import Generator
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID, uuid4
 
@@ -23,12 +23,13 @@ from app.authz.principal import Principal
 from app.core.config import settings
 from app.core.db import engine
 from app.domains import scheduling_core as sc
+from app.domains.base import utc_now
 from app.domains.bot import collab_tools, core, delivery, prompts, schemas, store, tools
 from app.domains.capability import models as capm
 from app.domains.capacity import assistant as capacity_assistant
 from app.domains.capacity import models as cap
+from app.domains.collab import commit_gate, patch_codec
 from app.domains.collab import models as cm
-from app.domains.collab import patch_codec
 from app.domains.evidence import models as em
 from app.domains.im import actions, rendering
 from app.domains.im.adapters.base import Event
@@ -733,7 +734,7 @@ def test_c2_c3_submit_patch_confirmation_and_im_delivery(
         db,
         env.oid,
         cm.CollabPatch,
-        "id goal_id kind status ops proposed_by_user_id",
+        "id goal_id kind status ops proposed_by_user_id hold_expires_at",
         (
             real_pid,
             env.gid,
@@ -741,6 +742,7 @@ def test_c2_c3_submit_patch_confirmation_and_im_delivery(
             cm.PatchStatus.PENDING,
             patch_codec.encode_patch(patch_codec.decode_patch(ok_ops)),
             env.users["owner"][0],
+            utc_now() + commit_gate.HOLD_DURATION,
         ),
     )
     db.commit()
@@ -769,6 +771,19 @@ def test_c2_c3_submit_patch_confirmation_and_im_delivery(
             )
             and _freeze(db, env.oid) == sp_snap
         )
+        pt_row = db.get(cm.CollabPatch, real_pid)
+        assert pt_row is not None
+        for exp in (utc_now() - timedelta(minutes=1), None):
+            pt_row.hold_expires_at = exp
+            db.add(pt_row)
+            db.commit()
+            n_exp = len(cards)
+            assert (
+                "error"
+                in sp(own, so, ops=ok_ops, allow_elastic=True, patch_id=str(real_pid))
+                and len(cards) == n_exp
+                and _freeze(db, env.oid) == sp_snap
+            )
     finally:
         db.exec(delete(cm.CollabPatch).where(col(cm.CollabPatch.id) == real_pid))
         db.commit()
@@ -921,8 +936,8 @@ def test_c4_forged_im_callbacks_and_scope_shrink_blocked(
             label="前往网页协作工作台确认", href=f"/collab?goal={env.gid}"
         ),
     )
-    leave_cid, inc_cid = u(), u()
-    leave_card, inc_card = [
+    leave_cid, ia_cid, ic_cid, in_cid = u(), u(), u(), u()
+    leave_card, ia_card, ic_card, in_card = [
         CC(
             card_id=cid,
             kind="leave",
@@ -931,12 +946,36 @@ def test_c4_forged_im_callbacks_and_scope_shrink_blocked(
             arguments={"dates": [wk.isoformat()]},
             actions=[CA(action="confirm_capacity", card_id=cid)],
         )
-        for cid, wk in ((leave_cid, W2), (inc_cid, W1))
+        for cid, wk in ((leave_cid, W2), (ia_cid, W1), (ic_cid, W1), (in_cid, W1))
     ]
     sc = store.session_scope(db, owner)
     sc["collab_read_employee_ids"] = [str(env.users["emp_b1"][1])]
     core._save(db, sess, [card, leave_card], principal=owner, scope=sc)
-    core._save(db, sess, [inc_card], principal=owner, scope={"is_org_admin": False})
+    core._save(
+        db,
+        sess,
+        [ia_card],
+        principal=owner,
+        scope={k: v for k, v in sc.items() if k != "is_org_admin"},
+    )
+    core._save(
+        db,
+        sess,
+        [ic_card],
+        principal=owner,
+        scope={k: v for k, v in sc.items() if k != "capacity_enabled"},
+    )
+    store.append_message(
+        db,
+        sess,
+        "assistant",
+        {
+            **schemas.TurnResponse(messages=[in_card], steps=[]).model_dump(
+                mode="json"
+            ),
+            "scope": None,
+        },
+    )
     db.commit()
     rows = [
         ImAction(
@@ -955,12 +994,14 @@ def test_c4_forged_im_callbacks_and_scope_shrink_blocked(
             ("f", "m1", "confirm_collab_patch", card.card_id),
             ("c", "m1", "confirm_capacity", card.card_id),
             ("l", "m2", "confirm_capacity", leave_cid),
-            ("i", "m3", "confirm_capacity", inc_cid),
+            ("ia", "m3", "confirm_capacity", ia_cid),
+            ("ic", "m4", "confirm_capacity", ic_cid),
+            ("in", "m5", "confirm_capacity", in_cid),
         )
     ]
     db.add_all(rows)
     db.commit()
-    forged, forged_cap, leave_row, inc_row = rows
+    forged, forged_cap, leave_row, ia_row, ic_row, in_row = rows
     snap = _freeze(db, env.oid)
 
     def cb(p: Any, r: ImAction, mid: str, kw: str) -> None:
@@ -1005,7 +1046,8 @@ def test_c4_forged_im_callbacks_and_scope_shrink_blocked(
             and "网页" in failed.result
             and _freeze(db, env.oid) == snap
         )
-        cb(owner, inc_row, "m3", "权限")
+        for inc_row, mid in ((ia_row, "m3"), (ic_row, "m4"), (in_row, "m5")):
+            cb(owner, inc_row, mid, "权限")
         cb(replace(owner, managed_department_ids=frozenset()), leave_row, "m2", "权限")
         _mode(db, env.oid, True, "department_scoped")
         cb(owner, leave_row, "m2", "权限")
