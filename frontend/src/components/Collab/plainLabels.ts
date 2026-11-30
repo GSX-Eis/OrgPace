@@ -5,13 +5,16 @@ import type {
   CommitmentTrackingState,
   DependencyKind,
   GoalRelationOut,
+  GoalSchedule,
   GoalStatus,
   PatchApprovalOut,
   PatchKind,
   PatchStatus,
+  PersonWeekLoad,
   WorkKind,
   WorkStatus,
 } from "@/client"
+import { DAY_MS, parseIsoDateUtc } from "@/components/Capacity/dateUtils"
 import i18n from "@/i18n"
 
 export function visibleRejectionReason(
@@ -104,6 +107,102 @@ const RT_KEYS: Record<string, string> = {
 }
 
 /** Map a backend proposal operation object into non-technical plain language. */
+export function safePersonName(
+  personId: string | null | undefined,
+  names: Record<string, string> | undefined,
+  redactedText = tr("collab.redactedPerson"),
+): string {
+  return !personId || personId === "redacted" || !names?.[personId]
+    ? redactedText
+    : names[personId]
+}
+
+export function safeTitle(
+  id: string | null | undefined,
+  titles: Record<string, string> | undefined,
+  fallback: string,
+): string {
+  return (id && titles?.[id]) || fallback
+}
+
+const ROLE_KEYS: Record<string, string> = {
+  execution: "collab.s.roleSolo",
+  solo: "collab.s.roleSolo",
+  independent: "collab.s.roleSolo",
+  co_design: "collab.s.roleCoCreate",
+  co_create: "collab.s.roleCoCreate",
+  review_mentoring: "collab.s.roleMentor",
+  mentor_review: "collab.s.roleMentor",
+  mentor: "collab.s.roleMentor",
+  verification: "collab.labels.verification",
+}
+
+export const roleInWorkLabel = (role: string): string =>
+  tr(ROLE_KEYS[role] ?? "collab.s.roleSolo")
+
+export function scheduleSpan(goal?: GoalSchedule) {
+  const works = goal?.works ?? []
+  const ms = [
+    ...(goal
+      ? [
+          goal.target_start,
+          goal.target_end,
+          goal.milestone_start,
+          goal.milestone_end,
+        ]
+      : []),
+    ...works.flatMap((w) => [
+      w.milestone_start,
+      w.milestone_end,
+      ...w.people.flatMap((p) =>
+        p.segments.flatMap((s) => [s.start_date, s.end_date]),
+      ),
+    ]),
+  ]
+    .map((x) => parseIsoDateUtc(x)?.getTime())
+    .filter((n): n is number => typeof n === "number")
+  const minMs = ms.length ? Math.min(...ms) : Date.now()
+  const maxMs = ms.length ? Math.max(...ms) + DAY_MS : minMs + DAY_MS
+  return { minMs, spanMs: Math.max(DAY_MS, maxMs - minMs) }
+}
+
+export function weekQuotaMetrics(w: PersonWeekLoad) {
+  const elCap = Math.max(0, w.elastic_cap_percent - w.regular_cap_percent)
+  const elUsed =
+    w.elastic_used_percent > 0
+      ? w.elastic_used_percent
+      : Math.max(0, w.total_load_percent - w.regular_cap_percent)
+  const pct = (used: number, cap: number) =>
+    cap ? Math.min(100, (used / cap) * 100) : 0
+  return {
+    elCap,
+    elUsed,
+    regPct: pct(w.regular_used_percent, w.regular_cap_percent),
+    elPct: pct(elUsed, elCap),
+  }
+}
+
+export function spanOffsets(
+  start: string,
+  end: string,
+  spanStartMs: number,
+  spanTotalMs: number,
+): { leftPct: number; widthPct: number } {
+  const s = Date.parse(start)
+  const e = Date.parse(end) + 86_400_000
+  if (!Number.isFinite(s) || !Number.isFinite(e) || spanTotalMs <= 0)
+    return { leftPct: 0, widthPct: 100 }
+  const left = Math.max(
+    0,
+    Math.min(100, ((s - spanStartMs) / spanTotalMs) * 100),
+  )
+  const right = Math.max(
+    left,
+    Math.min(100, ((e - spanStartMs) / spanTotalMs) * 100),
+  )
+  return { leftPct: left, widthPct: Math.max(4, right - left) }
+}
+
 export function patchOpSummary(raw: Record<string, unknown>): string {
   if (raw.redacted === true) return tr("collab.labels.opRedacted")
   const op = String(raw.op ?? "")

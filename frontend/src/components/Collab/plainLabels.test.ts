@@ -12,6 +12,10 @@ import {
   patchOpSummary,
   rejectionReasonEntry,
   relationLabel,
+  roleInWorkLabel,
+  safePersonName,
+  safeTitle,
+  spanOffsets,
   visibleRejectionReason,
 } from "./plainLabels"
 
@@ -167,6 +171,47 @@ describe("plainLabels and bilingual collab dictionary", () => {
       assert.equal(FORBIDDEN_TERMS.test(text), false)
     }
     assert.deepEqual(checkI18n().errors, [])
+  })
+
+  test("safePersonName, roleInWorkBadgeLabel, and spanOffsets enforce redaction and bilingual roles", async () => {
+    for (const loc of ["zh-CN", "en"] as const) {
+      await setLocale(loc, { invalidate: false })
+      const names = { "u-1": "Alice" }
+      assert.equal(safePersonName("u-1", names), "Alice")
+      assert.equal(
+        safePersonName("redacted", names),
+        loc === "zh-CN"
+          ? "跨部门成员（已脱敏）"
+          : "Cross-department member (redacted)",
+      )
+      assert.equal(
+        safePersonName("u-hidden", names),
+        loc === "zh-CN"
+          ? "跨部门成员（已脱敏）"
+          : "Cross-department member (redacted)",
+      )
+      assert.equal(
+        roleInWorkLabel("execution"),
+        loc === "zh-CN" ? "独立负责" : "Independent Lead",
+      )
+      assert.equal(
+        roleInWorkLabel("co_create"),
+        loc === "zh-CN" ? "联合共创" : "Co-creation",
+      )
+      assert.equal(
+        roleInWorkLabel("mentor_review"),
+        loc === "zh-CN" ? "指导 Review" : "Mentor Review",
+      )
+    }
+    assert.equal(safeTitle("w-1", { "w-1": "API" }, "Fallback"), "API")
+    assert.equal(safeTitle("w-x", { "w-1": "API" }, "Fallback"), "Fallback")
+    const span = spanOffsets(
+      "2026-12-01",
+      "2026-12-02",
+      Date.parse("2026-12-01"),
+      4 * 86_400_000,
+    )
+    assert.deepEqual(span, { leftPct: 0, widthPct: 50 })
   })
 
   test("privacy notice, redacted labels, and reason attribution match contract", async () => {

@@ -1,0 +1,354 @@
+import { useQuery } from "@tanstack/react-query"
+import { useState } from "react"
+import { useTranslation } from "react-i18next"
+import { CollabService, type GoalDetail } from "@/client"
+import { SectionCard } from "@/components/Common/WorkbenchPrimitives"
+import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+import { collabLabel, safePersonName, safeTitle } from "./plainLabels"
+
+const M = "text-xs text-muted-foreground"
+const row =
+  "flex flex-wrap items-center justify-between gap-2 rounded-md border border-surface-border p-2.5 text-xs"
+const colList = (
+  title: string,
+  empty: string,
+  items: {
+    k: string
+    main: string
+    sub?: string
+    badge: string
+    dest?: boolean
+  }[],
+) => (
+  <div className="space-y-2">
+    <h3 className="text-sm font-semibold">{title}</h3>
+    {!items.length ? (
+      <p className={M}>{empty}</p>
+    ) : (
+      <ul className="space-y-1.5">
+        {items.map((x) => (
+          <li key={x.k} className={row}>
+            <div>
+              <div className="font-medium">{x.main}</div>
+              {x.sub && <div className="text-muted-foreground">{x.sub}</div>}
+            </div>
+            <Badge variant={x.dest ? "destructive" : "outline"}>
+              {x.badge}
+            </Badge>
+          </li>
+        ))}
+      </ul>
+    )}
+  </div>
+)
+
+export function DependencyTab({
+  orgId,
+  goalId,
+  goalDetail,
+}: {
+  orgId: string
+  goalId: string
+  goalDetail?: GoalDetail
+}) {
+  const { t } = useTranslation()
+  const [selectedWorkId, setSelectedWorkId] = useState("")
+  const [delayDays, setDelayDays] = useState("3")
+  const [activeSim, setActiveSim] = useState<{
+    workId: string
+    days: number
+  } | null>(null)
+  const baseQ = useQuery({
+    queryKey: ["collab", orgId, "goal", goalId, "dependency"] as const,
+    queryFn: async () =>
+      (
+        await CollabService.readDependencyOutput({
+          path: { org_id: orgId },
+          query: { goal_ids: [goalId] },
+        })
+      ).data,
+  })
+  const simQ = useQuery({
+    queryKey: [
+      "collab",
+      orgId,
+      "goal",
+      goalId,
+      "dependency-sim",
+      activeSim?.workId ?? "",
+      activeSim?.days ?? 0,
+    ] as const,
+    queryFn: async () =>
+      (
+        await CollabService.readDependencyOutput({
+          path: { org_id: orgId },
+          query: {
+            goal_ids: [goalId],
+            delay_work_id: activeSim!.workId,
+            delay_days: activeSim!.days,
+          },
+        })
+      ).data,
+    enabled: !!activeSim,
+  })
+  if (baseQ.isPending) return <ProfileLoading />
+  if (baseQ.isError) return <ProfileError retry={() => baseQ.refetch()} />
+
+  const d = baseQ.data
+  const red = t("collab.redactedPerson")
+  const untitled = t("collab.s.untitled")
+  const workEntries = (goalDetail?.works ?? []).map(
+    (w) => [w.id, w.title] as const,
+  )
+  const workTitles = { ...Object.fromEntries(workEntries), ...d.work_titles }
+  const wt = (id?: string | null) => safeTitle(id, workTitles, untitled)
+  const pn = (id?: string | null, names = d.person_names) =>
+    safePersonName(id, names, red)
+  const simWorks = workEntries.length
+    ? workEntries
+    : Object.entries(d.work_titles ?? {})
+  const effectiveWorkId = simWorks.some(([id]) => id === selectedWorkId)
+    ? selectedWorkId
+    : (simWorks[0]?.[0] ?? "")
+  const chain = (ids: readonly string[]) => ids.map((id) => wt(id)).join(" → ")
+  const diff = simQ.data?.diff_impact
+  const simNames = simQ.data?.person_names ?? d.person_names
+  const risks = diff
+    ? [
+        ...diff.new_resource_conflict_chains.map((c) =>
+          t("collab.d.rConflict", {
+            person: pn(c.person_id, simNames),
+            week: c.week_start,
+            works: c.work_ids.map(wt).join(" × "),
+          }),
+        ),
+        ...diff.new_overloaded_weeks.map(([pid, wk]) =>
+          t("collab.d.rOver", { person: pn(pid, simNames), week: wk }),
+        ),
+        ...(diff.new_dependency_cycles ?? []).map((ch) =>
+          t("collab.d.rCycle", { chain: chain(ch) }),
+        ),
+        ...diff.new_logic_blocking_chains.map((ch) =>
+          t("collab.d.rLogic", { chain: chain(ch) }),
+        ),
+        ...(diff.new_insufficient_data_weeks ?? []).map(([pid, wk]) =>
+          t("collab.d.rInsuff", { person: pn(pid, simNames), week: wk }),
+        ),
+      ]
+    : []
+  const paths = [
+    [
+      "collab.d.logicPath",
+      d.logic_critical_path ?? [],
+      d.logic_critical_path_days ?? 0,
+      "secondary",
+    ],
+    [
+      "collab.d.resPath",
+      d.resource_constrained_critical_path ?? [],
+      d.resource_constrained_critical_path_days ?? 0,
+      "outline",
+    ],
+  ] as const
+
+  return (
+    <SectionCard className="space-y-4">
+      <p className={M}>{t("collab.dependencyHint")}</p>
+      {d.has_redacted_cross_department && (
+        <p className="rounded bg-muted/60 px-2.5 py-1.5 text-xs text-muted-foreground">
+          {t("collab.redactedNotice")}
+        </p>
+      )}
+      {d.has_cycle && (
+        <p
+          role="alert"
+          className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+        >
+          {t("collab.d.cycle")}
+        </p>
+      )}
+      <div className="grid gap-2 md:grid-cols-2">
+        {paths.map(([tk, path, days, v]) => (
+          <div
+            key={tk}
+            className="space-y-1.5 rounded-md border border-surface-border p-3 text-xs"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">{t(tk)}</span>
+              <Badge variant={v}>{t("collab.d.days", { days })}</Badge>
+            </div>
+            <p className="text-muted-foreground">
+              {path.length ? chain(path) : t("collab.d.noPath")}
+            </p>
+          </div>
+        ))}
+      </div>
+      <div className="grid gap-3 lg:grid-cols-3">
+        {colList(
+          t("collab.d.workDeps"),
+          t("collab.emptyRelations"),
+          (d.work_dependencies ?? []).map((e) => ({
+            k: e.relation_id,
+            main: `${wt(e.source_id)} → ${wt(e.target_id)}`,
+            badge: collabLabel(e.kind),
+          })),
+        )}
+        {colList(
+          t("collab.d.personCollab"),
+          t("collab.emptyRelations"),
+          (d.person_collaborations ?? []).map((e) => ({
+            k: e.relation_id,
+            main: `${pn(e.source_id)} → ${pn(e.target_id)}`,
+            sub: e.work_id ? wt(e.work_id) : undefined,
+            badge: collabLabel(e.kind),
+          })),
+        )}
+        {colList(
+          t("collab.d.conflicts"),
+          t("collab.d.noConflicts"),
+          (d.resource_conflicts ?? []).map((rc, i) => ({
+            k: `${rc.work_a}-${rc.work_b}-${rc.week_start}-${i}`,
+            main: `${wt(rc.work_a)} × ${wt(rc.work_b)}`,
+            sub: `${pn(rc.person_id)} · ${rc.week_start}`,
+            badge:
+              rc.combined_load_percent != null && rc.cap_percent != null
+                ? t("collab.d.load", {
+                    used: rc.combined_load_percent,
+                    cap: rc.cap_percent,
+                  })
+                : t("collab.d.redactedLoad"),
+            dest: rc.overloaded,
+          })),
+        )}
+      </div>
+      <section className="space-y-3 rounded-md border border-surface-border bg-muted/20 p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold">{t("collab.d.simTitle")}</h3>
+          <Badge variant="secondary">{t("collab.d.simRO")}</Badge>
+        </div>
+        {!simWorks.length ? (
+          <p className={M}>{t("collab.d.simEmpty")}</p>
+        ) : (
+          <form
+            className="flex flex-wrap items-end gap-2"
+            onSubmit={(e) => {
+              e.preventDefault()
+              const days = Math.max(0, Math.floor(Number(delayDays) || 0))
+              if (effectiveWorkId)
+                setActiveSim({ workId: effectiveWorkId, days })
+            }}
+          >
+            <div className="min-w-48 space-y-1 text-xs">
+              <span className="block">{t("collab.d.simWork")}</span>
+              <Select value={effectiveWorkId} onValueChange={setSelectedWorkId}>
+                <SelectTrigger aria-label={t("collab.d.simWork")} size="sm">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {simWorks.map(([id, title]) => (
+                    <SelectItem key={id} value={id}>
+                      {title}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="w-28 space-y-1 text-xs">
+              <label htmlFor="collab-sim-days" className="block">
+                {t("collab.d.simDays")}
+              </label>
+              <Input
+                id="collab-sim-days"
+                type="number"
+                min={0}
+                max={180}
+                value={delayDays}
+                onChange={(e) => setDelayDays(e.target.value)}
+              />
+            </div>
+            <Button type="submit" size="sm">
+              {t("collab.d.simBtn")}
+            </Button>
+            {activeSim && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setActiveSim(null)}
+              >
+                {t("collab.d.simClear")}
+              </Button>
+            )}
+          </form>
+        )}
+        {simQ.isPending && activeSim && <ProfileLoading />}
+        {simQ.isError && <ProfileError retry={() => simQ.refetch()} />}
+        {diff && (
+          <div className="space-y-2 rounded-md border border-surface-border bg-background p-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge
+                variant={
+                  diff.max_cascade_delay_days > 0 ? "destructive" : "secondary"
+                }
+              >
+                {t("collab.d.simMax", { days: diff.max_cascade_delay_days })}
+              </Badge>
+              {diff.goal_impacts.map((gi) => (
+                <span key={gi.goal_id} className="text-muted-foreground">
+                  {t("collab.d.simGoal", {
+                    before: gi.before_delivery_date,
+                    after: gi.after_effective_delivery_date,
+                    days: gi.delay_days,
+                  })}
+                </span>
+              ))}
+            </div>
+            <ul className="space-y-1">
+              {diff.work_impacts.map((wi) => (
+                <li
+                  key={wi.work_id}
+                  className="rounded border border-surface-border px-2.5 py-1.5"
+                >
+                  <div>
+                    {t("collab.d.simRow", {
+                      title: wt(wi.work_id),
+                      direct: wi.direct_delay_days,
+                      cascade: wi.cascade_delay_days,
+                      end: wi.after_effective_end,
+                    })}
+                  </div>
+                  {wi.blocked_by_work_ids.length > 0 && (
+                    <div className="text-muted-foreground">
+                      {t("collab.d.simBlocked", {
+                        works: wi.blocked_by_work_ids.map(wt).join("、"),
+                      })}
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+            {!risks.length ? (
+              <p className="text-muted-foreground">{t("collab.d.simOk")}</p>
+            ) : (
+              <ul className="space-y-1 text-destructive">
+                {risks.map((msg, i) => (
+                  <li key={i}>{msg}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </section>
+    </SectionCard>
+  )
+}

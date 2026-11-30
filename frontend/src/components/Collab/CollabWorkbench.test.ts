@@ -176,4 +176,36 @@ equal(txt(find(tree, (e) => e.props?.role === "alert")).includes(i18n.t("collab.
     })
     equal(res.status, 0, res.stderr || res.stdout)
   })
+
+  test("Schedule, Workload, and Dependency tabs render redacted and diff_impact contracts safely", () => {
+    const frontendDir = path.resolve(import.meta.dirname, "../../..")
+    const script = `import { mock } from "bun:test"; import { equal } from "node:assert/strict";
+const realReact = await import("react"); const realRq = await import("@tanstack/react-query");
+let states = [], si = 0;
+mock.module("react", () => ({ ...realReact, useState: (init) => { const i = si++; if (!(i in states)) states[i] = typeof init === "function" ? init() : init; return [states[i], (v) => { states[i] = typeof v === "function" ? v(states[i]) : v }]; }, useId: () => "id" }));
+const store = { schedule: null, workload: null, dep: null, sim: null };
+mock.module("@tanstack/react-query", () => ({ ...realRq, useQuery: (o) => { const k = o.queryKey; if (k[4] === "schedule") return { isPending: false, isError: false, data: store.schedule }; if (k[4] === "workload") return { isPending: false, isError: false, data: store.workload }; if (k[4] === "dependency") return { isPending: false, isError: false, data: store.dep }; if (k[4] === "dependency-sim") return { isPending: false, isError: false, data: o.enabled ? store.sim : undefined }; return { isPending: false, isError: false, data: [{ key: "py", name: "Python" }] }; } }));
+const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
+mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
+const { ScheduleTab } = await import("./src/components/Collab/ScheduleTab.tsx");
+const { WorkloadTab } = await import("./src/components/Collab/WorkloadTab.tsx");
+const { DependencyTab } = await import("./src/components/Collab/DependencyTab.tsx");
+const txt = (n) => (n == null || typeof n === "boolean" ? "" : typeof n === "string" || typeof n === "number" ? String(n) : Array.isArray(n) ? n.map(txt).join(" ") : txt(n.props?.children));
+store.schedule = { visibility_mode: "department_scoped", has_redacted_cross_department: true, person_names: { "p-vis": "Alice" }, work_titles: { w1: "Core API" }, goals: [{ goal_id: "g1", target_start: "2026-12-01", target_end: "2026-12-14", milestone_start: "2026-12-01", milestone_end: "2026-12-10", projected_delivery_date: "2026-12-10", works: [{ work_id: "w1", goal_id: "g1", milestone_start: "2026-12-01", milestone_end: "2026-12-10", people: [{ person_id: "p-vis", role_in_work: "execution", segments: [{ commitment_id: "c1", start_date: "2026-12-01", end_date: "2026-12-05", allocation_percent: 50, weeks: ["2026-11-30"] }] }, { person_id: "redacted", role_in_work: "mentor_review", segments: [] }] }] }] };
+const st = txt(ScheduleTab({ orgId: "o1", goalId: "g1" }));
+equal(["2026-12-10", "Core API", "Alice", "独立负责", "指导 Review", "跨部门成员（已脱敏）"].every((x) => st.includes(x)) && !st.includes("p-vis") && !st.includes("w1"), true);
+store.workload = { visibility_mode: "department_scoped", has_redacted_cross_department: true, person_names: { "p-vis": "Alice" }, person_summaries: [{ person_id: "p-vis", active: true, free_windows: [["2026-12-07", 20]], weeks: [{ person_id: "p-vis", week_start: "2026-11-30", regular_used_percent: 70, elastic_used_percent: 15, total_load_percent: 85, regular_cap_percent: 70, elastic_cap_percent: 100, free_regular_percent: 0, is_overloaded: true, is_insufficient_data: true, used_forecast: true, committed_work_percent: 50, work_loads: [["w1", 50]] }] }], capability_bottlenecks: [{ capability_key: "py", nominal_demand_percent_weeks: 100, withheld: true }], idle_capabilities: [{ capability_key: "py", withheld: true }], visible_idle_people: [{ person_id: "p-vis", capability_keys: ["py"], free_windows: [["2026-12-07", 20]], total_free_regular_percent_weeks: 20 }] };
+si = 0; const wt = txt(WorkloadTab({ orgId: "o1", goalId: "g1" }));
+equal(["常规 70% / 70%", "弹性 15% / 30%", "超载", "待确认", "预测基线", "已按范围隐藏", "Python", "Alice"].every((x) => wt.includes(x)), true);
+store.dep = { visibility_mode: "department_scoped", has_redacted_cross_department: true, person_names: {}, work_titles: { w1: "Core API", w2: "Web UI" }, work_dependencies: [{ relation_id: "r1", relation_type: "work_dependency", source_id: "w1", target_id: "w2", kind: "finish_to_start" }], person_collaborations: [{ relation_id: "r2", relation_type: "person_collaboration", source_id: "redacted", target_id: "redacted", kind: "co_create", work_id: "w1" }], resource_conflicts: [{ work_a: "w1", work_b: "w2", person_id: "redacted", week_start: "2026-11-30", combined_load_percent: null, cap_percent: null, overloaded: true }], logic_critical_path: ["w1", "w2"], logic_critical_path_days: 10, resource_constrained_critical_path: ["w1", "w2"], resource_constrained_critical_path_days: 12 };
+store.sim = { ...store.dep, diff_impact: { work_impacts: [{ work_id: "w2", goal_id: "g1", direct_delay_days: 0, cascade_delay_days: 4, after_effective_end: "2026-12-18", blocked_by_work_ids: ["w1"] }], goal_impacts: [{ goal_id: "g1", before_delivery_date: "2026-12-14", after_effective_delivery_date: "2026-12-18", delay_days: 4 }], max_cascade_delay_days: 4, new_logic_blocking_chains: [["w1", "w2"]], new_resource_conflict_chains: [{ person_id: "redacted", week_start: "2026-12-07", work_ids: ["w1", "w2"], combined_load_percent: null, cap_percent: null, overloaded: true }], new_overloaded_weeks: [["redacted", "2026-12-07"]], inactive_assigned_works: [], inverted_dependencies: [], new_dependency_cycles: [], new_insufficient_data_weeks: [] } };
+si = 0; states = ["w1", "4", { workId: "w1", days: 4 }];
+const dt = txt(DependencyTab({ orgId: "o1", goalId: "g1" }));
+equal(["Core API → Web UI", "跨部门负荷已脱敏", "最大级联延期：4 天", "级联 +4 天", "跨部门成员（已脱敏）"].every((x) => dt.includes(x)), true);`
+    const res = spawnSync(process.execPath, ["-e", script], {
+      cwd: frontendDir,
+      encoding: "utf8",
+    })
+    equal(res.status, 0, res.stderr || res.stdout)
+  })
 })
