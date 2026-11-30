@@ -440,7 +440,7 @@ def test_b1_authz_precedes_expiry_mutation_and_system_audit(
     assert r1.status_code == 201 and (pid := r1.json()["id"])
     pr = db.get(CP, UUID(pid))
     assert pr is not None
-    pr.hold_expires_at = NOW - timedelta(hours=1)
+    pr.hold_expires_at = datetime(2020, 1, 1, tzinfo=UTC)
     db.add(pr)
     db.commit()
 
