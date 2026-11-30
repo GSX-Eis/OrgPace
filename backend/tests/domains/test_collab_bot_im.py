@@ -481,8 +481,39 @@ def test_c2_c3_propose_graph_patch_plain_summary_and_readonly(
         "先后顺序",
     )
     assert all(w in joined for w in kw1)
+    assert all(
+        s not in joined
+        for s in (
+            W1.isoformat(),
+            W1_E.isoformat(),
+            W2.isoformat(),
+            W2_E.isoformat(),
+            "20%",
+        )
+    )
     _hide(env, res)
     assert _INTERNAL_TERM_RE.search(json.dumps(res, ensure_ascii=False)) is None
+    wh_op = [
+        {
+            "op": "upsert_commitment",
+            "commitment": {
+                "commitment_id": str(u()),
+                "person_id": b1_id,
+                "work_id": w2,
+                "allocation_percent": 35,
+                "start_date": W2.isoformat(),
+                "end_date": W2_E.isoformat(),
+            },
+        }
+    ]
+    wh_res = _cc(db, ea, sa, "propose_graph_patch", {"goal_id": gid, "ops": wh_op})
+    assert wh_res["verdict"] == "withheld" and wh_res["feasibility"]["withheld"] is True
+    assert wh_res["plain_summary"] == [
+        "部分跨部门明细按隐私策略已扣留，暂不展示个人级调整摘要。"
+    ]
+    _hide(env, wh_res)
+    assert "35%" not in json.dumps(wh_res, ensure_ascii=False)
+    assert W2.isoformat() not in json.dumps(wh_res["plain_summary"], ensure_ascii=False)
     rem = SP.GraphPatch(
         ops=(
             SP.RemoveWork(w1),
@@ -494,15 +525,26 @@ def test_c2_c3_propose_graph_patch_plain_summary_and_readonly(
     )
     enc = cast(list[JsonValue], patch_codec.encode_patch(rem))
     vis_ds = collab_tools.cp.VisibilityMode.DEPARTMENT_SCOPED
-    a10 = "\n".join(collab_tools._plain_op_summary(enc, ea, vis_ds, {}, {w1: "接口"}))
+    a10 = "\n".join(
+        collab_tools._plain_op_summary(
+            [*enc, {"op": "custom_x", "redacted": True}, *wh_op],
+            ea,
+            vis_ds,
+            {},
+            {w1: "接口", w2: "联调"},
+        )
+    )
     kw2 = (
         "移除工作项：接口",
         "合并为协作工作：合并",
         "解除协作",
         "取消一项",
         "负荷调整",
+        "跨部门协作调整（已脱敏）",
+        "跨部门协作成员（已脱敏） 参与「联调」（已脱敏）",
     )
     assert all(w in a10 for w in kw2)
+    assert "35%" not in a10 and W2.isoformat() not in a10
     assert _INTERNAL_TERM_RE.search(a10) is None
     for bad in ([{"op": "bad"}], [{"op": "remove_work", "work_id": str(u())}]):
         pargs: dict[str, JsonValue] = {"goal_id": gid, "ops": bad}
@@ -661,7 +703,52 @@ def test_submit_metadata_only_is_not_a_plan(db: Session, env: _Env) -> None:
         _mode(db, env.oid, True, "department_scoped")
 
 
-def test_c2_c3_submit_patch_confirmation_and_im_delivery(
+def _cmt_op(pid: str, wid: str, pct: int) -> dict[str, JsonValue]:
+    return {
+        "op": "upsert_commitment",
+        "commitment": {
+            "commitment_id": str(u()),
+            "person_id": pid,
+            "work_id": wid,
+            "allocation_percent": pct,
+            "start_date": W2.isoformat(),
+            "end_date": W2_E.isoformat(),
+        },
+    }
+
+
+def _sp(
+    db: Session,
+    p: Principal,
+    se: Any,
+    cards: list[schemas.Message],
+    gid: str,
+    **a: Any,
+) -> dict[str, Any]:
+    arg = {
+        "function": "submit_patch_for_confirmation",
+        "arguments": {"goal_id": gid, **a},
+    }
+    res = tools.call(db, p, se, cards, "coordination", arg)
+    assert isinstance(res, dict)
+    return res
+
+
+def _rel_op(src: str, dst: str, wid: str) -> dict[str, JsonValue]:
+    return {
+        "op": "add_relation",
+        "relation": {
+            "relation_id": str(u()),
+            "relation_type": "person_collaboration",
+            "kind": "mentor_review",
+            "source_id": src,
+            "target_id": dst,
+            "work_id": wid,
+        },
+    }
+
+
+def test_c2_submit_patch_draft_link_note_and_im_delivery(
     db: Session, env: _Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "FRONTEND_HOST", "https://orgpace.invalid")
@@ -672,29 +759,9 @@ def test_c2_c3_submit_patch_confirmation_and_im_delivery(
         list[schemas.Message](),
     )
     so, gid, w2 = _s(db, own), str(env.gid), str(env.w2)
-    b1, b2, ea_id = (str(env.users[k][1]) for k in ("emp_b1", "emp_b2", "emp_a"))
+    b1, ea_id = str(env.users["emp_b1"][1]), str(env.users["emp_a"][1])
 
-    def sp(p: Principal, se: Any, **a: Any) -> dict[str, Any]:
-        arg = {
-            "function": "submit_patch_for_confirmation",
-            "arguments": {"goal_id": gid, **a},
-        }
-        res = tools.call(db, p, se, cards, "coordination", arg)
-        assert isinstance(res, dict)
-        return res
-
-    def cmt(pid: str, pct: int) -> dict[str, JsonValue]:
-        d = {
-            "commitment_id": str(u()),
-            "person_id": pid,
-            "work_id": w2,
-            "allocation_percent": pct,
-            "start_date": W2.isoformat(),
-            "end_date": W2_E.isoformat(),
-        }
-        return {"op": "upsert_commitment", "commitment": d}
-
-    blk = sp(own, so, ops=[cmt(b1, 75)], allow_elastic=False)
+    blk = _sp(db, own, so, cards, gid, ops=[_cmt_op(b1, w2, 75)], allow_elastic=False)
     assert (
         "error" in blk
         and blk.get("hard_findings")
@@ -702,29 +769,46 @@ def test_c2_c3_submit_patch_confirmation_and_im_delivery(
         and _freeze(db, env.oid) == snap
     )
 
-    rel: dict[str, JsonValue] = {
-        "op": "add_relation",
-        "relation": {
-            "relation_id": str(u()),
-            "relation_type": "person_collaboration",
-            "kind": "mentor_review",
-            "source_id": b1,
-            "target_id": ea_id,
-            "work_id": w2,
-        },
-    }
-    ok_ops: list[JsonValue] = [cmt(b1, 60), rel]
-    g_only = sp(own, so, ops=ok_ops, note="请优先联调", allow_elastic=True)
+    ok_ops: list[JsonValue] = [_cmt_op(b1, w2, 60), _rel_op(b1, ea_id, w2)]
+    g_only = _sp(
+        db,
+        own,
+        so,
+        cards,
+        gid,
+        ops=ok_ops,
+        note="请参考 WorldGraph / GraphPatch 优先联调",
+        allow_elastic=True,
+    )
+    draft_card = cards[-1]
+    assert isinstance(draft_card, schemas.CapacityCard)
     assert (
         g_only["status"] == "pending"
-        and g_only["detail_link"]["href"] == f"/collab?goal={gid}"
+        and g_only["detail_link"]["href"]
+        == f"/collab?goal={gid}&draft={g_only['card_id']}"
+        and str(draft_card.card_id) == g_only["card_id"]
+        and draft_card.actions == []
+        and draft_card.arguments["goal_id"] == gid
+        and draft_card.arguments["allow_elastic"] is True
+        and draft_card.arguments["note"] == "请参考 协作排期 / 协作方案 优先联调"
+        and _INTERNAL_TERM_RE.search(draft_card.model_dump_json()) is None
         and _freeze(db, env.oid) == snap
     )
 
     for bad_pid in (str(u()), str(env.p_rej)):
         n0 = len(cards)
         assert (
-            "error" in sp(own, so, ops=ok_ops, allow_elastic=True, patch_id=bad_pid)
+            "error"
+            in _sp(
+                db,
+                own,
+                so,
+                cards,
+                gid,
+                ops=ok_ops,
+                allow_elastic=True,
+                patch_id=bad_pid,
+            )
             and len(cards) == n0
         )
     assert _freeze(db, env.oid) == snap
@@ -748,9 +832,12 @@ def test_c2_c3_submit_patch_confirmation_and_im_delivery(
     db.commit()
     try:
         sp_snap = _freeze(db, env.oid)
-        sub = sp(
+        sub = _sp(
+            db,
             own,
             so,
+            cards,
+            gid,
             ops=ok_ops,
             note="请优先联调",
             allow_elastic=True,
@@ -763,9 +850,12 @@ def test_c2_c3_submit_patch_confirmation_and_im_delivery(
         )
         assert (
             "error"
-            in sp(
+            in _sp(
+                db,
                 own,
                 so,
+                cards,
+                gid,
                 ops=[{"op": "shift_work_window", "work_id": w2, "delta_days": 0}],
                 patch_id=str(real_pid),
             )
@@ -780,7 +870,16 @@ def test_c2_c3_submit_patch_confirmation_and_im_delivery(
             n_exp, exp_snap = len(cards), _freeze(db, env.oid)
             assert (
                 "error"
-                in sp(own, so, ops=ok_ops, allow_elastic=True, patch_id=str(real_pid))
+                in _sp(
+                    db,
+                    own,
+                    so,
+                    cards,
+                    gid,
+                    ops=ok_ops,
+                    allow_elastic=True,
+                    patch_id=str(real_pid),
+                )
                 and len(cards) == n_exp
                 and _freeze(db, env.oid) == exp_snap
             )
@@ -809,44 +908,6 @@ def test_c2_c3_submit_patch_confirmation_and_im_delivery(
         _INTERNAL_TERM_RE.search(txt) is None
         and _INTERNAL_TERM_RE.search(card.model_dump_json()) is None
     )
-
-    _mode(db, env.oid, True, "department_scoped")
-    ea = _p(db, env, "emp_a")
-    sa, wh_outs = _s(db, ea), list[dict[str, Any]]()
-    for pct in (20, 95):
-        n0 = len(cards)
-        wh = sp(ea, sa, ops=[cmt(b1, pct)])
-        assert (
-            "error" in wh
-            and wh.get("withheld") is True
-            and wh.get("hard_findings") == []
-            and len(cards) == n0
-        )
-        _hide(env, wh)
-        wh_outs.append(wh)
-    assert wh_outs[0] == wh_outs[1]
-
-    ds_sub = sp(ea, sa, ops=[*ok_ops, cmt(b2, 20)], allow_elastic=True)
-    ds_card = cards[-1]
-    assert ds_sub["status"] == "pending" and isinstance(ds_card, schemas.CapacityCard)
-    ds_txt, ds_off = rendering.render(ds_card)
-    assert (
-        ds_off == []
-        and "跨部门协作成员（已脱敏）" in ds_txt
-        and _INTERNAL_TERM_RE.search(ds_txt) is None
-    )
-    assert any(
-        isinstance(op.get("commitment"), dict)
-        and op["commitment"].get("person_id") == "redacted"
-        and op["commitment"].get("person_redacted") is True
-        for op in cast(list[dict[str, Any]], ds_card.arguments["ops"])
-    )
-    assert (
-        _INTERNAL_TERM_RE.search(ds_card.model_dump_json()) is None
-        and _freeze(db, env.oid) == snap
-    )
-    _hide(env, ds_card.model_dump(mode="json"))
-    _hide(env, ds_txt)
 
     async def send_both() -> tuple[dict[str, Any], dict[str, Any]]:
         caps: dict[str, list[dict[str, Any]]] = {"feishu": [], "slack": []}
@@ -912,6 +973,129 @@ def test_c2_c3_submit_patch_confirmation_and_im_delivery(
         and _INTERNAL_TERM_RE.search(json.dumps(sb, ensure_ascii=False)) is None
     )
     assert not db.exec(select(ImAction).where(ImAction.org_id == env.oid)).all()
+
+
+def test_submit_draft_preserves_sanitized_meta_note(db: Session, env: _Env) -> None:
+    _mode(db, env.oid, True, "open")
+    p = _p(db, env, "owner")
+    gid, wid = str(env.gid), str(env.w2)
+    b1, ea = (str(env.users[k][1]) for k in ("emp_b1", "emp_a"))
+    ops: list[JsonValue] = [
+        {"op": "patch_meta", "note": "请优先安排 GraphPatch 复核"},
+        _cmt_op(b1, wid, 60),
+        _rel_op(b1, ea, wid),
+    ]
+    cards: list[schemas.Message] = []
+    res = _sp(db, p, _s(db, p), cards, gid, ops=ops, allow_elastic=True)
+    assert res["status"] == "pending"
+    card = cards[-1]
+    assert isinstance(card, schemas.CapacityCard)
+    assert card.arguments["note"] == "请优先安排 协作方案 复核"
+    assert all(
+        op.get("op") != "patch_meta"
+        for op in cast(list[dict[str, Any]], card.arguments["ops"])
+    )
+    assert any(
+        f.label == "补充说明" and f.value == card.arguments["note"] for f in card.fields
+    )
+    assert _INTERNAL_TERM_RE.search(card.model_dump_json()) is None
+
+
+def test_c3_submit_patch_department_scoped_and_redacted_card(
+    db: Session, env: _Env
+) -> None:
+    _mode(db, env.oid, True, "department_scoped")
+    ea, snap, cards = (
+        _p(db, env, "emp_a"),
+        _freeze(db, env.oid),
+        list[schemas.Message](),
+    )
+    sa, gid, w2 = _s(db, ea), str(env.gid), str(env.w2)
+    b1, b2, ea_id = (str(env.users[k][1]) for k in ("emp_b1", "emp_b2", "emp_a"))
+
+    wh_outs: list[dict[str, Any]] = []
+    for pct in (20, 95):
+        n0 = len(cards)
+        wh = _sp(db, ea, sa, cards, gid, ops=[_cmt_op(b1, w2, pct)])
+        assert (
+            "error" in wh
+            and wh.get("withheld") is True
+            and wh.get("hard_findings") == []
+            and len(cards) == n0
+        )
+        _hide(env, wh)
+        wh_outs.append(wh)
+    assert wh_outs[0] == wh_outs[1]
+
+    ds_sub = _sp(
+        db,
+        ea,
+        sa,
+        cards,
+        gid,
+        ops=[_cmt_op(b1, w2, 60), _rel_op(b1, ea_id, w2), _cmt_op(b2, w2, 20)],
+        note="RelationEdge / CommitmentEdge 提示",
+        allow_elastic=True,
+    )
+    ds_card = cards[-1]
+    assert isinstance(ds_card, schemas.CapacityCard)
+    assert (
+        ds_sub["status"] == "pending"
+        and ds_sub["detail_link"]["href"]
+        == f"/collab?goal={gid}&draft={ds_sub['card_id']}"
+        and ds_card.arguments["allow_elastic"] is True
+        and ds_card.arguments["note"] == "协作关联 / 协作安排 提示"
+    )
+    ds_txt, ds_off = rendering.render(ds_card)
+    assert (
+        ds_off == []
+        and "跨部门协作成员（已脱敏）" in ds_txt
+        and _INTERNAL_TERM_RE.search(ds_txt) is None
+    )
+    for secret in (W2.isoformat(), W2_E.isoformat(), "60%", "20%"):
+        assert secret not in ds_txt
+        assert secret not in json.dumps(ds_sub["summary"], ensure_ascii=False)
+    assert any(
+        isinstance(op.get("commitment"), dict)
+        and op["commitment"].get("person_id") == "redacted"
+        and op["commitment"].get("person_redacted") is True
+        and "start_date" not in op["commitment"]
+        and "allocation_percent" not in op["commitment"]
+        for op in cast(list[dict[str, Any]], ds_card.arguments["ops"])
+    )
+    assert (
+        _INTERNAL_TERM_RE.search(ds_card.model_dump_json()) is None
+        and _freeze(db, env.oid) == snap
+    )
+    _hide(env, ds_card.model_dump(mode="json"))
+    _hide(env, ds_txt)
+
+
+@pytest.mark.parametrize(
+    ("kind", "extra"),
+    [
+        ("leave", {"week_start": W2.isoformat(), "capacity_deduction_percent": 20}),
+        ("load_change", {"week_start": W2.isoformat(), "other_percent": 30}),
+        ("person_offboard", {}),
+    ],
+)
+def test_c2_submit_patch_rejects_non_committable_sandbox_feedback(
+    db: Session, env: _Env, kind: str, extra: dict[str, JsonValue]
+) -> None:
+    _mode(db, env.oid, True, "open")
+    p, snap, cards = _p(db, env, "owner"), _freeze(db, env.oid), list[schemas.Message]()
+    ops: list[JsonValue] = [
+        {
+            "op": "inject_rt_feedback",
+            "kind": kind,
+            "person_id": str(env.users["emp_b1"][1]),
+            **extra,
+        }
+    ]
+    res = _sp(db, p, _s(db, p), cards, str(env.gid), ops=ops)
+    assert "error" in res
+    assert f"rt_feedback_{kind}" in (res.get("non_committable_codes") or [])
+    assert cards == [] and _freeze(db, env.oid) == snap
 
 
 @pytest.mark.parametrize("platform", ["feishu", "slack"])
