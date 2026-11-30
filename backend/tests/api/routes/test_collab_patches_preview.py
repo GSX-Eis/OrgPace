@@ -797,17 +797,16 @@ def test_cb6_non_committable_preview_api(
     assert ok_data["non_committable_codes"] == []
 
 
-def _mk_p(db: Session, e: _Env, ops: list[Any]) -> cm.CollabPatch:
+def _mk_p(db: Session, e: _Env, ops: list[Any]) -> UUID:
     exp = datetime.now(UTC) + timedelta(hours=24)
     kw: dict[str, Any] = {"ops": ops, "base_revision": 1, "hold_expires_at": exp}
     kw |= {"org_id": e.oid, "goal_id": e.gid, "proposed_by_user_id": e.refs["admin"][0]}
-    db.add(
-        p := cm.CollabPatch(
-            kind=cm.PatchKind.PROPOSE, status=cm.PatchStatus.PENDING, **kw
-        )
-    )
+    p = cm.CollabPatch(kind=cm.PatchKind.PROPOSE, status=cm.PatchStatus.PENDING, **kw)
+    db.add(p)
+    db.flush()
+    pid = p.id
     db.commit()
-    return p
+    return pid
 
 
 def _del_p(db: Session, pid: UUID) -> None:
@@ -823,48 +822,33 @@ def test_cb5_preview_pending_hold_consistency_and_exclude_patch_id(
         _cm(env.refs["emp_a"][1], env.w2, 40),
         _cm(env.refs["emp_a"][1], env.w2, 40),
     )
-    hp, hp2 = _mk_p(db, env, [op1]), _mk_p(db, env, [op2])
+    p1, p2 = _mk_p(db, env, [op1]), _mk_p(db, env, [op2])
+
+    def pv(**ex: Any) -> dict[str, Any]:
+        js = {"goal_id": str(env.gid), "ops": [op2], **ex}
+        r = _req(client, env, "admin", "post", "/patches/preview", json=js)
+        assert r.status_code == 200
+        return dict(r.json())
+
     try:
-        dep = _req(
-            client, env, "admin", "get", f"/outputs/dependency?patch_id={hp2.id}"
-        )
-        _del_p(db, hp2.id)
+        dep = _req(client, env, "admin", "get", f"/outputs/dependency?patch_id={p2}")
+        _del_p(db, p2)
         ddi = dep.json()["diff_impact"]
         assert dep.status_code == 200 and [aid, w2s] in ddi["new_overloaded_weeks"]
-        r_no = _req(
-            client,
-            env,
-            "admin",
-            "post",
-            "/patches/preview",
-            json={"goal_id": str(env.gid), "ops": [op2]},
-        )
-        di0 = r_no.json()["diff_impact"]
-        assert r_no.status_code == 200 and [aid, w2s] in di0["new_overloaded_weeks"]
+        di0 = pv()["diff_impact"]
+        assert [aid, w2s] in di0["new_overloaded_weeks"]
         assert any(
             x["person_id"] == aid and x["combined_load_percent"] == 100
             for x in di0["new_resource_conflict_chains"]
         )
-        r_ex = _req(
-            client,
-            env,
-            "admin",
-            "post",
-            "/patches/preview",
-            json={
-                "goal_id": str(env.gid),
-                "ops": [op2],
-                "exclude_patch_id": str(hp.id),
-            },
-        )
-        di1 = r_ex.json()["diff_impact"]
-        assert r_ex.status_code == 200 and [aid, w2s] not in di1["new_overloaded_weeks"]
+        di1 = pv(exclude_patch_id=str(p1))["diff_impact"]
+        assert [aid, w2s] not in di1["new_overloaded_weeks"]
         assert not any(
             x["person_id"] == aid for x in di1["new_resource_conflict_chains"]
         )
     finally:
-        _del_p(db, hp2.id)
-        _del_p(db, hp.id)
+        _del_p(db, p2)
+        _del_p(db, p1)
 
 
 def test_cb4_patch_ops_projection_enriches_visible_and_redacts_cross_dept(
@@ -876,9 +860,9 @@ def test_cb4_patch_ops_projection_enriches_visible_and_redacts_cross_dept(
     rd["kind"] = "finish_to_start"
     sw = {"op": "shift_work_window", "work_id": str(env.w1), "delta_days": 3}
     ops = [_cm(aid, env.w2, 30), _cm(bid, env.w2, 30), sw]
-    p = _mk_p(db, env, [*ops, {"op": "add_relation", "relation": rd}])
+    pid = _mk_p(db, env, [*ops, {"op": "add_relation", "relation": rd}])
     try:
-        r = _req(client, env, "emp_a", "get", f"/patches/{p.id}")
+        r = _req(client, env, "emp_a", "get", f"/patches/{pid}")
         assert r.status_code == 200
         _noleak(r.text, env, ("emp_b1",))
         rops = r.json()["ops"]
@@ -893,7 +877,7 @@ def test_cb4_patch_ops_projection_enriches_visible_and_redacts_cross_dept(
         rel = next(o["relation"] for o in rops if o["op"] == "add_relation")
         assert rel["source_work_title"] == "W1" and rel["target_work_title"] == "W2"
     finally:
-        _del_p(db, p.id)
+        _del_p(db, pid)
 
 
 def test_cb1_draft_cards_read_isolation_and_zero_writes(
