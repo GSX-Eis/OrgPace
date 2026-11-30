@@ -583,6 +583,10 @@ def test_c3_c4_c5_goal_commitment_feedback_flags(
             assert after[str(c_done_sub)]["can_submit_feedback"] is False
             assert after[str(c_done_sub)]["has_feedback"] is True
         adm_after = _by_cid("admin")
+        assert adm_after[str(c_act)]["can_submit_feedback"] is False
+        assert adm_after[str(c_act)]["has_feedback"] is False
+        assert adm_after[str(c_done_res)]["can_submit_feedback"] is False
+        assert adm_after[str(c_done_res)]["has_feedback"] is False
         assert adm_after[str(c_done_b1)]["can_submit_feedback"] is False
         assert adm_after[str(c_done_b1)]["has_feedback"] is True
         assert adm_after[str(c_done_ow)]["can_submit_feedback"] is True

@@ -20,11 +20,10 @@ from app.domains.audit.service import record_audit
 from app.domains.base import utc_now
 from app.domains.capacity.models import CapacitySetting
 from app.domains.capacity.settings import require_enabled
-from app.domains.collab import commit_gate, feedback, graph_store, outputs, patch_codec
+from app.domains.collab import commit_gate, feedback, outputs, patch_codec
 from app.domains.collab import models as cm
 from app.domains.collab import policy as cp
 from app.domains.org import models as om
-from app.domains.org.service import managed_scope
 
 _RED = outputs.REDACTED_PERSON_ID
 
@@ -490,31 +489,12 @@ def _redact_ops(
     return tuple(out), red
 
 
-def _proposer(
-    db: Session, oid: UUID, uid: UUID, u_map: Mapping[UUID, om.Employee | None]
-) -> Principal:
-    OM, RG, U = om.OrgMembership, om.RoleGrant, ActorKind.USER
-    mem = db.exec(select(OM).where(OM.org_id == oid, OM.user_id == uid)).one_or_none()
-    if mem is None:
-        emp = u_map.get(uid)
-        return Principal(U, oid, uid, emp.id if emp else None, False, frozenset())
-    gs = db.exec(select(RG).where(RG.org_id == oid, RG.membership_id == mem.id)).all()
-    mids = frozenset(
-        d for g in gs if g.role == "dept_manager" and (d := g.department_id)
-    )
-    adm = any(g.role == om.Role.ORG_ADMIN for g in gs)
-    return Principal(U, oid, uid, mem.employee_id, adm, managed_scope(db, oid, mids))
-
-
 def _pending_roles_for(
     p: Principal,
     db: Session,
     patch: cm.CollabPatch,
     goal: cm.CollabGoal,
     apps: Sequence[cm.CollabPatchApproval],
-    mode: cp.ApprovalMode,
-    pc: dict[UUID, Principal],
-    u_map: Mapping[UUID, om.Employee | None],
     now: datetime,
 ) -> tuple[cm.ApprovalRole, ...]:
     if (
@@ -529,26 +509,28 @@ def _pending_roles_for(
     if any(a.decision == cm.ApprovalDecision.REJECTED for a in apps):
         return ()
     oid, uid = p.org_id, patch.proposed_by_user_id
-    prop = pc.get(uid) or pc.setdefault(uid, _proposer(db, oid, uid, u_map))
     try:
         dec = patch_codec.decode_patch(patch.ops)
-        gk: dict[str, Any] = {"goal_ids": (patch.goal_id,), "now": now}
-        gk |= {"include_pending_holds": True, "exclude_patch_id": patch.id}
-        g = graph_store.load_world_graph(db, oid, **gk)
-        ak: dict[str, Any] = {"org_id": oid, "mode": mode, "proposer": prop}
-        ak |= {"patch": dec, "graph": g, "goal_owner_user_id": goal.owner_user_id}
-        gw = (goal.target_start, goal.target_end)
-        plan = cp.ApprovalPolicy.resolve_required_approvals(db, **ak, goal_window=gw)
-    except patch_codec.PatchInvalid, sc.PatchError, ValueError, cp.CollabForbidden:
+        patch_codec.validate_patch_scope(goal.id, dec)
+        _, plan, _, done, _ = commit_gate._approval_state(
+            db, oid, goal, patch, dec, now
+        )
+    except (
+        patch_codec.PatchInvalid,
+        sc.PatchError,
+        ValueError,
+        cp.CollabForbidden,
+        commit_gate.PatchConflict,
+    ):
         return ()
-    done = {(a.approval_role.value, a.subject_employee_id) for a in apps}
     roles: set[cm.ApprovalRole] = set()
     for req in plan.required_approvals:
-        if (req.approval_role.value, req.subject_employee_id) in done:
+        if commit_gate._rk(req) in done:
             continue
         try:
-            vk = {"org_id": oid, "proposed_by_user_id": uid}
-            cp.ApprovalPolicy.verify_approver(db, p, req, **vk)
+            cp.ApprovalPolicy.verify_approver(
+                db, p, req, org_id=oid, proposed_by_user_id=uid
+            )
         except cp.CollabForbidden:
             continue
         roles.add(cm.ApprovalRole(req.approval_role.value))
@@ -639,17 +621,11 @@ def _query_patches(
         amap[a.patch_id].append(a)
     emps, u_map = _people(db, oid)
     eff_now = commit_gate._utc(now) if now is not None else utc_now()
-    has_pending = any(r.status == PS.PENDING for r in rows)
-    am = commit_gate._load_modes(db, oid)[1] if (not bad_p and has_pending) else None
-    pc, out = dict[UUID, Principal](), list[PatchOut]()
+    out = list[PatchOut]()
     for r in rows:
         if (goal := goals.get(r.goal_id)) is not None:
             pa = amap.get(r.id, ())
-            roles = (
-                _pending_roles_for(p, db, r, goal, pa, am, pc, u_map, eff_now)
-                if am is not None
-                else ()
-            )
+            roles = _pending_roles_for(p, db, r, goal, pa, eff_now)
             if pending_for_me and not roles:
                 continue
             out.append(
