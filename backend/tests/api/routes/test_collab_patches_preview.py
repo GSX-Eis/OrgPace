@@ -818,7 +818,7 @@ def test_cb5_preview_pending_hold_consistency_and_exclude_patch_id(
 ) -> None:
     ae, w2s = env.refs["emp_a"][1], W2.isoformat()
     aid, op = str(ae), _cm(ae, env.w2, 40)
-    p1, p2 = _mk_p(db, env, [op]), _mk_p(db, env, [op])
+    p1, p2 = _mk_p(db, env, [_cm(ae, env.w2, 40)]), _mk_p(db, env, [op])
 
     def pv(**ex: Any) -> dict[str, Any]:
         js = {"goal_id": str(env.gid), "ops": [op], **ex}
