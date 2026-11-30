@@ -618,6 +618,18 @@ def get_dependency_output(
     )
 
 
+def _has_ev(
+    p: sc.PersonNode, reqs: Sequence[sc.CapabilityRequirement], mv: int
+) -> bool:
+    if mv <= 0:
+        return True
+    caps = [
+        c for c in p.capabilities if c.status != "unverified" and c.evidence_count >= mv
+    ]
+    chk = [r for r in reqs if r.required] or list(reqs)
+    return all(any(c.key == r.key for c in caps) for r in chk) if chk else bool(caps)
+
+
 def evaluate_feasibility(
     principal: Principal,
     session: Session,
@@ -626,6 +638,7 @@ def evaluate_feasibility(
     is_authorized_global_planner: bool = False,
     org_id: UUID | None = None,
     now: datetime | None = None,
+    min_evidence_count: int = 0,
 ) -> FeasibilityOutput:
     """Evaluate read-only cross-department feasibility with VisibilityPolicy redaction."""
     gp = is_authorized_global_planner
@@ -651,6 +664,7 @@ def evaluate_feasibility(
         for p in g.people
         if p.active
         and all(g.person_satisfies_requirement(p, r) for r in req_only)
+        and _has_ev(p, reqs, min_evidence_count)
         and (eid := _opt_uuid(p.person_id)) is not None
         and (emp := emps.get(eid)) is not None
     ]

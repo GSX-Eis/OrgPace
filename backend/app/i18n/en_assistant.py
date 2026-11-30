@@ -530,4 +530,7 @@ EN: dict[str, str] = {
     "起草任务正在排队，请稍后再试": "Drafting task is queued. Please try again later.",
     "本会话已有一轮对话": "This conversation already has an active turn.",
     "本企业对话繁忙，请稍后再试": "Organization conversations are busy. Please try again later.",
+    # Collab read-only graph query & analysis primitives
+    "未达成": "Not reached",
+    "仅 dependency 视图支持影响推演": "Only the dependency view supports impact simulation",
 }

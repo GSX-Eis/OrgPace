@@ -98,6 +98,7 @@ def turn(
     scope = store.session_scope(db, p)
     visible_scope = dict(scope)
     employee_ids: set[str] = set()
+    collab_employee_ids: set[str] = set()
     session_state: dict[str, JsonValue] | None = None
 
     def report_reads(ids: set[str]) -> None:
@@ -105,6 +106,12 @@ def turn(
         read_ids: list[JsonValue] = []
         read_ids.extend(sorted(employee_ids))
         scope["read_employee_ids"] = read_ids
+
+    def report_collab_reads(ids: set[str]) -> None:
+        collab_employee_ids.update(ids)
+        collab_ids: list[JsonValue] = []
+        collab_ids.extend(sorted(collab_employee_ids))
+        scope["collab_read_employee_ids"] = collab_ids
 
     def call(name: str, args: dict[str, JsonValue]) -> JsonValue:
         nonlocal project_draft_attempted, project_draft_error
@@ -120,11 +127,17 @@ def turn(
             stream.check()
             stream.on_tool(title, "start", True)
         reported = False
+        collab_reported = False
 
         def on_read(ids: set[str]) -> None:
             nonlocal reported
             reported = True
             report_reads(ids)
+
+        def on_collab_read(ids: set[str]) -> None:
+            nonlocal collab_reported
+            collab_reported = True
+            report_collab_reads(ids)
 
         try:
             result = tools.call(
@@ -135,6 +148,7 @@ def turn(
                 name,
                 args,
                 on_read=on_read,
+                on_collab_read=on_collab_read,
                 drafted_ids=drafted_ids,
                 decided_review_ids=decided_review_ids,
                 turn_text=text,
@@ -146,7 +160,7 @@ def turn(
                 stream.on_tool(title, "end", False)
             raise
         finally:
-            if not reported:
+            if not reported and not collab_reported:
                 # Unknown tools retain both admission and post-call visibility.
                 for current_scope in (visible_scope, store.session_scope(db, p)):
                     ids = current_scope["visible_employee_ids"]
@@ -169,10 +183,16 @@ def turn(
     def before_admit() -> None:
         nonlocal session_state
         scope.pop("visible_employee_ids")
+        scope.pop("collab_visible_employee_ids", None)
         scope["read_scope_format"] = store.READ_SCOPE_FORMAT
         report_reads(set())
         session_state = store.state_for_turn(
-            db, p, session, scope=visible_scope, on_read=report_reads
+            db,
+            p,
+            session,
+            scope=visible_scope,
+            on_read=report_reads,
+            on_collab_read=report_collab_reads,
         )
 
     def on_admitted() -> s.TurnResponse | None:

@@ -14,7 +14,6 @@ from app.authz.principal import Principal
 from app.domains.bot.models import BotMessage, BotSession
 from app.domains.bot.settings import read_settings as read_settings
 from app.domains.capability.models import CapabilityDefinition
-from app.domains.capacity.settings import read_settings as read_capacity_settings
 from app.domains.change_request.models import (
     ChangeItem,
     ProfileChangeRequest,
@@ -52,6 +51,8 @@ from app.domains.chat_runtime.store import (
 from app.domains.chat_runtime.store import (
     setup_in_progress as setup_in_progress,
 )
+from app.domains.collab.policy import VisibilityPolicy
+from app.domains.collab.settings import read_collab_settings
 from app.domains.org.models import Employee, EmploymentStatus
 from app.domains.org.service import visible_employee
 from app.domains.profile.models import ProfileVersion
@@ -388,10 +389,17 @@ def _refresh_request_cards(
 def session_scope(db: Session, principal: Principal) -> dict[str, JsonValue]:
     departments: list[JsonValue] = []
     departments.extend(sorted(str(id) for id in principal.managed_department_ids))
+    collab = read_collab_settings(principal, db)
+    org_employees = db.exec(
+        select(Employee)
+        .where(Employee.org_id == principal.org_id)
+        .order_by(col(Employee.id))
+    ).all()
     return {
         "is_org_admin": principal.is_org_admin,
         "managed_department_ids": departments,
-        "capacity_enabled": read_capacity_settings(principal, db).enabled,
+        "capacity_enabled": collab.enabled,
+        "collab_visibility_mode": collab.visibility_mode.value,
         # Role grants alone cannot detect a team member's transfer or departure.
         "visible_employee_ids": [
             str(id)
@@ -400,6 +408,17 @@ def session_scope(db: Session, principal: Principal) -> dict[str, JsonValue]:
                 .where(employee_scope_clause(principal))
                 .order_by(col(Employee.id))
             ).all()
+        ],
+        "collab_visible_employee_ids": [
+            str(emp.id)
+            for emp in org_employees
+            if VisibilityPolicy.can_view_person_detail(
+                principal,
+                mode=collab.visibility_mode,
+                employee_org_id=emp.org_id,
+                employee_id=emp.id,
+                employee_department_id=emp.department_id,
+            )
         ],
     }
 
@@ -424,6 +443,18 @@ def scope_shrank(
         "read_employee_ids", previous.get("visible_employee_ids")
     )
     new_employees = current["visible_employee_ids"]
+    old_collab = previous.get("collab_read_employee_ids")
+    new_collab = current.get("collab_visible_employee_ids")
+    collab_shrank = isinstance(old_collab, list) and (
+        (
+            previous.get("collab_visibility_mode") == "open"
+            and current.get("collab_visibility_mode") != "open"
+        )
+        or (
+            isinstance(new_collab, list)
+            and not {str(id) for id in old_collab}.issubset(new_collab)
+        )
+    )
     return bool(
         (previous.get("is_org_admin") and not current["is_org_admin"])
         or (previous.get("capacity_enabled") and not current["capacity_enabled"])
@@ -437,6 +468,7 @@ def scope_shrank(
             and isinstance(new_employees, list)
             and not {str(id) for id in old_employees}.issubset(new_employees)
         )
+        or collab_shrank
         or (not isinstance(old_employees, list) and legacy_sensitive)
     )
 
@@ -479,6 +511,7 @@ def state_for_turn(
     *,
     scope: dict[str, JsonValue] | None = None,
     on_read: Callable[[set[str]], None] | None = None,
+    on_collab_read: Callable[[set[str]], None] | None = None,
 ) -> dict[str, JsonValue] | None:
     saved = load_state(db, session, scoped=True)
     if saved is None:
@@ -515,6 +548,10 @@ def state_for_turn(
             ids = current["visible_employee_ids"]
         if isinstance(ids, list):
             on_read({str(id) for id in ids})
+    if on_collab_read and isinstance(previous, dict):
+        collab_ids = previous.get("collab_read_employee_ids")
+        if isinstance(collab_ids, list):
+            on_collab_read({str(id) for id in collab_ids})
     return state if isinstance(state, dict) else None
 
 
