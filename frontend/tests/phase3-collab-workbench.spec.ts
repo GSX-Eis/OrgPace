@@ -481,7 +481,7 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     const card = page.locator("[data-patch-id]", { hasText: summaryText })
     await expect(card).toBeVisible()
     await card.getByRole("button", { name: "同意" }).click()
-    await expect(card).toContainText("本人确认：已同意")
+    await expect(card).toContainText("本人确认（研发乙）：已同意")
   }
 
   await signIn(tokens.get("B2")!)
@@ -506,7 +506,7 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   await expect(elasticCard).toContainText("使用 30% 弹性配额")
   await expect(elasticCard).toContainText("本方案将动用 30% 弹性配额")
   await elasticCard.getByRole("button", { name: "同意" }).click()
-  await expect(elasticCard).toContainText("本人确认：已同意")
+  await expect(elasticCard).toContainText("本人确认（研发丙）：已同意")
 
   // Goal owner (A1) sees "未达成" without private rejection reason, and confirms the 3 pending invites to active.
   await signIn(tokens.get("A1")!)
