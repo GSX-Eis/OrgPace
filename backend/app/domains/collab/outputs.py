@@ -479,6 +479,8 @@ def _resolve_sandbox_patch(
         )
         if (row := db.exec(q).one_or_none()) is None:
             raise CollabNotFound()
+        if row.status != cm.PatchStatus.PENDING:
+            raise HTTPException(status_code=422, detail="仅待确认提议支持沙盒推演")
         return _decode_sandbox(row.ops)
     if ops is not None:
         return _decode_sandbox(ops)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Generator
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -14,8 +15,10 @@ from sqlmodel import Session, col, select
 
 from app.authz.principal import Principal
 from app.core.db import engine
+from app.core.secrets import encrypt_secret
 from app.core.security import create_access_token
 from app.domains.audit.models import ActorKind, AuditEvent
+from app.domains.bot.models import BotMessage, BotSession
 from app.domains.capability import models as capm
 from app.domains.capacity import models as cap
 from app.domains.collab import commit_gate, queries
@@ -792,3 +795,147 @@ def test_cb6_non_committable_preview_api(
     ok_data = ok.json()
     assert ok_data["committable"] is True
     assert ok_data["non_committable_codes"] == []
+
+
+def _mk_p(db: Session, e: _Env, ops: list[Any]) -> UUID:
+    exp = datetime.now(UTC) + timedelta(hours=24)
+    kw: dict[str, Any] = {"ops": ops, "base_revision": 1, "hold_expires_at": exp}
+    kw |= {"org_id": e.oid, "goal_id": e.gid, "proposed_by_user_id": e.refs["admin"][0]}
+    p = cm.CollabPatch(kind=cm.PatchKind.PROPOSE, status=cm.PatchStatus.PENDING, **kw)
+    db.add(p)
+    db.flush()
+    db.commit()
+    return p.id
+
+
+def _del_p(db: Session, pid: UUID) -> None:
+    db.exec(cm.CollabPatch.__table__.delete().where(cm.CollabPatch.id == pid))  # type: ignore[attr-defined]
+    db.commit()
+
+
+def test_cb5_preview_pending_hold_consistency_and_exclude_patch_id(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    ae, w2s = env.refs["emp_a"][1], W2.isoformat()
+    aid, op = str(ae), _cm(ae, env.w2, 40)
+    p1, p2 = _mk_p(db, env, [_cm(ae, env.w2, 40)]), _mk_p(db, env, [op])
+
+    def pv(**ex: Any) -> dict[str, Any]:
+        js = {"goal_id": str(env.gid), "ops": [op], **ex}
+        r = _req(client, env, "admin", "post", "/patches/preview", json=js)
+        assert r.status_code == 200
+        return dict(r.json())
+
+    try:
+        dep = _req(client, env, "admin", "get", f"/outputs/dependency?patch_id={p2}")
+        _del_p(db, p2)
+        ddi, di0 = dep.json()["diff_impact"], pv()["diff_impact"]
+        assert dep.status_code == 200 and [aid, w2s] in di0["new_overloaded_weeks"]
+        k = "new_resource_conflict_chains"
+        assert di0["new_overloaded_weeks"] == ddi["new_overloaded_weeks"]
+        assert di0[k] == ddi[k]
+        di1 = pv(exclude_patch_id=str(p1))["diff_impact"]
+        assert [aid, w2s] not in di1["new_overloaded_weeks"]
+    finally:
+        _del_p(db, p2)
+        _del_p(db, p1)
+
+
+def test_cb4_patch_ops_projection_enriches_visible_and_redacts_cross_dept(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    aid, bid = env.refs["emp_a"][1], env.refs["emp_b1"][1]
+    rd: dict[str, Any] = {"relation_id": str(u()), "kind": "finish_to_start"}
+    rd |= {"relation_type": "work_dependency", "source_id": str(env.w1)}
+    rd["target_id"] = str(env.w2)
+    sw = {"op": "shift_work_window", "work_id": str(env.w1), "delta_days": 3}
+    ops = [_cm(aid, env.w2, 30), _cm(bid, env.w2, 30), sw]
+    pid = _mk_p(db, env, [*ops, {"op": "add_relation", "relation": rd}])
+    try:
+        r = _req(client, env, "emp_a", "get", f"/patches/{pid}")
+        assert r.status_code == 200
+        _noleak(r.text, env, ("emp_b1",))
+        rops = r.json()["ops"]
+        cs = [o["commitment"] for o in rops if o["op"] == "upsert_commitment"]
+        uv = next(c for c in cs if c.get("person_id") == str(aid))
+        ur = next(c for c in cs if c.get("person_redacted"))
+        assert uv["person_name"] == env.refs["emp_a"][2] and uv["work_title"] == "联调"
+        assert ur["person_id"] == "redacted" and ur["work_title"] == "联调"
+        assert not ({"person_name", "allocation_percent", "start_date"} & set(ur))
+        wo = next(o for o in rops if o["op"] == "shift_work_window")
+        assert wo["work_title"] == "底座"
+        rel = next(o["relation"] for o in rops if o["op"] == "add_relation")
+        assert rel["source_work_title"] == "底座" and rel["target_work_title"] == "联调"
+    finally:
+        _del_p(db, pid)
+
+
+def test_cb1_draft_cards_read_isolation_and_zero_writes(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    aid, cid, cid_sh, cid_ex = env.refs["emp_a"][1], u(), u(), u()
+    exp_at = datetime.now(UTC) - timedelta(hours=3)
+    bs = BotSession(org_id=env.oid, employee_id=aid)
+    bs_exp = BotSession(org_id=env.oid, employee_id=aid, last_activity_at=exp_at)
+    db.add_all([bs, bs_exp])
+    db.flush()
+    args: dict[str, Any] = {"goal_id": str(env.gid), "ops": [_cm(aid, env.w2, 30)]}
+    args |= {"note": "草案", "allow_elastic": True}
+    flds = [{"label": "协作目标", "value": "G"}, {"label": "建议调整", "value": "A30%"}]
+
+    cb: dict[str, Any] = {"type": "capacity_card", "kind": "collab_patch"}
+    cb |= {"title": "确认", "fields": flds, "arguments": args}
+
+    def mk_m(sid: UUID, k: UUID, sc_d: dict[str, Any] | None = None) -> BotMessage:
+        pl: dict[str, Any] = {"messages": [cb | {"card_id": str(k)}]}
+        if sc_d:
+            pl["scope"] = sc_d
+        mk: dict[str, Any] = {"org_id": env.oid, "session_id": sid, "role": "assistant"}
+        return BotMessage(ciphertext=encrypt_secret(json.dumps(pl)), **mk)
+
+    sh_sc: dict[str, Any] = {"is_org_admin": True, "managed_department_ids": []}
+    bms = [mk_m(bs.id, cid), mk_m(bs.id, cid_sh, sh_sc), mk_m(bs_exp.id, cid_ex)]
+    db.add_all(bms)
+    db.flush()
+    bm_ids, bs_ids = [m.id for m in bms], [bs.id, bs_exp.id]
+    db.commit()
+    before = _freeze(db, env.oid)
+
+    def gc(role: str, x: object = cid) -> httpx.Response:
+        return _req(client, env, role, "get", f"/draft-cards/{x}")
+
+    try:
+        d = (ok := gc("emp_a")).json()
+        assert ok.status_code == 200 and d["card_id"] == str(cid)
+        assert d["goal_title"] == "联调" and d["note"] == "草案" and d["allow_elastic"]
+        assert d["summary_lines"] == ["协作目标：G", "建议调整：A30%"]
+        c0 = d["ops"][0]["commitment"]
+        assert c0["person_name"] == env.refs["emp_a"][2] and c0["work_title"] == "联调"
+        pv_js = {k: d[k] for k in ("goal_id", "ops", "note", "allow_elastic")}
+        pj = _req(client, env, "emp_a", "post", "/patches/preview", json=pv_js).json()
+        assert pj["committable"]
+        assert (di_ := pj["diff_impact"]) is None or not di_["new_overloaded_weeks"]
+        assert all(gc(r).status_code == 404 for r in ("emp_b1", "admin", "foreign"))
+        assert all(gc("emp_a", x).status_code == 404 for x in (u(), cid_sh, cid_ex))
+        assert _freeze(db, env.oid) == before
+    finally:
+        for t_, vs in ((BotMessage, bm_ids), (BotSession, bs_ids)):
+            db.exec(t_.__table__.delete().where(t_.id.in_(vs)))  # type: ignore[attr-defined]
+        db.commit()
+
+
+@pytest.mark.parametrize("kind", ["split_work", "merge_works"])
+def test_cb4_visible_work_restructure_roundtrip(kind: str) -> None:
+    p = Principal(ActorKind.USER, u(), u(), u(), False, frozenset())
+    w: dict[str, Any] = {"work_id": "new", "goal_id": "g", "title": "New work"}
+    w |= {"deliverable": "D", "window_start": "2026-12-07", "window_end": "2026-12-13"}
+    op: dict[str, Any] = {"op": kind, "source_work_id": "w1", "new_works": [w]}
+    if kind != "split_work":
+        op = {"op": kind, "source_work_ids": ["w1", "w2"], "merged_work": w}
+    vm, wt = queries.cp.VisibilityMode.DEPARTMENT_SCOPED, {"w1": "A", "w2": "B"}
+    out, red = queries._redact_ops([op], p, vm, {}, False, p.user_id, wt)
+    dec = queries.patch_codec.decode_patch
+    assert not red and dec(list(out)) == dec([op])
+    sw = kind == "split_work"
+    ek, ev = ("work_title", "A") if sw else ("source_work_titles", ["A", "B"])
+    assert out[0][ek] == ev

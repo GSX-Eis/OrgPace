@@ -13,6 +13,7 @@ from app.domains.collab.patch_codec import (
     PatchInvalid,
     decode_patch,
     encode_patch,
+    extract_allow_elastic,
     non_committable_op_codes,
     parse_collab_uuid,
     require_employee_uuid,
@@ -435,3 +436,36 @@ def test_k3_scope_and_hold_id_guards() -> None:
         with pytest.raises(PatchInvalid) as exc_info:
             validate_patch_scope(g1, bad)
         assert exc_info.value.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "note,el", [("", False), ("", True), ("p", False), ("p", True)]
+)
+def test_cb7_allow_elastic_patch_meta_roundtrip(note: str, el: bool) -> None:
+    patch = sp.GraphPatch(ops=(sp.RemoveWork("w-old"),), note=note)
+    enc = encode_patch(patch, allow_elastic=el)
+    assert extract_allow_elastic(enc) is el and decode_patch(enc) == patch
+    if not note and not el:
+        assert enc == [{"op": "remove_work", "work_id": "w-old"}]
+
+
+def test_cb7_and_cb4_codec_validation_edges() -> None:
+    assert not extract_allow_elastic("bad")
+    assert not extract_allow_elastic([{"op": "patch_meta", "allow_elastic": "yes"}])
+    for bad in (
+        [{"op": "patch_meta"}],
+        [{"op": "patch_meta", "allow_elastic": "true"}],
+        [{"op": "remove_work", "work_id": "w1", "extra": 1}],
+    ):
+        with pytest.raises(PatchInvalid):
+            decode_patch(bad)
+    eid, wid, cid = str(uuid4()), str(uuid4()), str(uuid4())
+    up = sp.UpsertCommitment(_comm(cid, eid, wid))
+    op0 = encode_patch(sp.GraphPatch(ops=(up,)))[0]
+    cm = op0["commitment"]
+    assert isinstance(cm, dict)
+    cm |= {"person_name": "A", "work_title": "W"}
+    sw = {"op": "shift_work_window", "work_id": wid, "delta_days": 7, "work_title": "W"}
+    dec = decode_patch([op0, sw])
+    enc_s = str(encode_patch(dec))
+    assert "person_name" not in enc_s and "work_title" not in enc_s and dec.ops[0] == up

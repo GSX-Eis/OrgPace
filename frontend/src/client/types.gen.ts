@@ -2252,6 +2252,18 @@ export type CommitmentArrangement = {
 export type CommitmentStatus = "active" | "done" | "cancelled"
 
 /**
+ * CommitmentTaskLinkInput
+ *
+ * Input payload for linking or unlinking a Task on a commitment.
+ */
+export type CommitmentTaskLinkInput = {
+  /**
+   * Task Id
+   */
+  task_id?: string | null
+}
+
+/**
  * CommitmentTrackingState
  */
 export type CommitmentTrackingState =
@@ -3674,6 +3686,46 @@ export type DraftBody = {
 }
 
 /**
+ * DraftCardOut
+ */
+export type DraftCardOut = {
+  /**
+   * Card Id
+   */
+  card_id: string
+  /**
+   * Goal Id
+   */
+  goal_id: string
+  /**
+   * Goal Title
+   */
+  goal_title: string
+  /**
+   * Title
+   */
+  title: string
+  /**
+   * Ops
+   */
+  ops?: Array<{
+    [key: string]: JsonValue
+  }>
+  /**
+   * Note
+   */
+  note?: string
+  /**
+   * Allow Elastic
+   */
+  allow_elastic?: boolean
+  /**
+   * Summary Lines
+   */
+  summary_lines?: Array<string>
+}
+
+/**
  * DraftInput
  */
 export type DraftInput = {
@@ -5008,6 +5060,10 @@ export type GoalCommitmentOut = {
    * Person Redacted
    */
   person_redacted?: boolean
+  /**
+   * Can Complete
+   */
+  can_complete?: boolean
   /**
    * Can Submit Feedback
    */
@@ -7048,6 +7104,10 @@ export type PatchOut = {
     [key: string]: JsonValue
   }>
   /**
+   * Allow Elastic
+   */
+  allow_elastic?: boolean
+  /**
    * Proposed By User Id
    */
   proposed_by_user_id?: string | null
@@ -7106,6 +7166,10 @@ export type PatchPreviewInput = {
    * Allow Elastic
    */
   allow_elastic?: boolean
+  /**
+   * Exclude Patch Id
+   */
+  exclude_patch_id?: string | null
 }
 
 /**
@@ -14348,6 +14412,42 @@ export type collabPreviewCollabPatchResponses = {
 export type collabPreviewCollabPatchResponse =
   collabPreviewCollabPatchResponses[keyof collabPreviewCollabPatchResponses]
 
+export type collabGetCollabDraftCardData = {
+  body?: never
+  path: {
+    /**
+     * Card Id
+     */
+    card_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/draft-cards/{card_id}"
+}
+
+export type collabGetCollabDraftCardErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabGetCollabDraftCardError =
+  collabGetCollabDraftCardErrors[keyof collabGetCollabDraftCardErrors]
+
+export type collabGetCollabDraftCardResponses = {
+  /**
+   * Successful Response
+   */
+  200: DraftCardOut
+}
+
+export type collabGetCollabDraftCardResponse =
+  collabGetCollabDraftCardResponses[keyof collabGetCollabDraftCardResponses]
+
 export type collabDecideCollabPatchData = {
   body: PatchDecideInput
   path: {
@@ -14419,6 +14519,78 @@ export type collabWithdrawCollabPatchResponses = {
 
 export type collabWithdrawCollabPatchResponse =
   collabWithdrawCollabPatchResponses[keyof collabWithdrawCollabPatchResponses]
+
+export type collabCompleteCollabCommitmentData = {
+  body?: never
+  path: {
+    /**
+     * Commitment Id
+     */
+    commitment_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/commitments/{commitment_id}/complete"
+}
+
+export type collabCompleteCollabCommitmentErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabCompleteCollabCommitmentError =
+  collabCompleteCollabCommitmentErrors[keyof collabCompleteCollabCommitmentErrors]
+
+export type collabCompleteCollabCommitmentResponses = {
+  /**
+   * Successful Response
+   */
+  200: GoalCommitmentOut
+}
+
+export type collabCompleteCollabCommitmentResponse =
+  collabCompleteCollabCommitmentResponses[keyof collabCompleteCollabCommitmentResponses]
+
+export type collabLinkCollabCommitmentTaskData = {
+  body: CommitmentTaskLinkInput
+  path: {
+    /**
+     * Commitment Id
+     */
+    commitment_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/commitments/{commitment_id}/task"
+}
+
+export type collabLinkCollabCommitmentTaskErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabLinkCollabCommitmentTaskError =
+  collabLinkCollabCommitmentTaskErrors[keyof collabLinkCollabCommitmentTaskErrors]
+
+export type collabLinkCollabCommitmentTaskResponses = {
+  /**
+   * Successful Response
+   */
+  200: GoalCommitmentOut
+}
+
+export type collabLinkCollabCommitmentTaskResponse =
+  collabLinkCollabCommitmentTaskResponses[keyof collabLinkCollabCommitmentTaskResponses]
 
 export type collabCreateCommitmentFeedbackData = {
   body: FeedbackInput

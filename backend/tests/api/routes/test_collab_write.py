@@ -21,9 +21,11 @@ from app.domains.capability import models as capm
 from app.domains.capacity import models as cap
 from app.domains.change_request.models import ProfileChangeRequest
 from app.domains.collab import models as cm
+from app.domains.collab.tracking import refresh_tracking_for_org
 from app.domains.evidence import models as em
 from app.domains.org import models as om
 from app.domains.profile.models import ProfileVersion
+from app.domains.work.models import Task
 from app.main import app
 from app.models import User
 from tests.utils.org import cleanup_new_users, delete_test_organization
@@ -466,3 +468,127 @@ def test_c6_withdraw_and_expired_authz_order(
         and evs[0].actor_id is None
     )
     assert psc("foreign", "/patches", {"goal_id": str(env.gm), "ops": []}) == 404
+
+
+def test_cb7_allow_elastic_persists_and_blocks_escalation(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    b3, g = env.eid["emp_b3"], str(env.gm)
+
+    wk = _q(db, CWk, org_id=env.oid, employee_id=b3, week_start=W2)[0]
+    cmts = _q(db, CC, org_id=env.oid, employee_id=b3)
+    used = wk.other_percent + sum(
+        c.allocation_percent for c in cmts if c.end_date >= W2
+    )
+    el_pct, rg_pct, orig_other = 80 - used, 70 - used, wk.other_percent
+
+    def h(r: str, m: str, pt: str, js: Any = None) -> httpx.Response:
+        return _call(client, env, r, m, pt, js)
+
+    def prop(el: bool, pct: int = el_pct, **kw: Any) -> httpx.Response:
+        js = {"goal_id": g, "ops": [_op(b3, env.w2, pct)], "allow_elastic": el, **kw}
+        return h("owner", "post", "/patches", js)
+
+    def dec(r: str, pid: str, **kw: Any) -> httpx.Response:
+        return h(r, "post", f"/patches/{pid}/decide", {"decision": "approved", **kw})
+
+    def clean(pid: str) -> None:
+        db.exec(CC.__table__.delete().where(CC.source_patch_id == UUID(pid)))  # type: ignore[attr-defined]
+        db.commit()
+
+    try:
+        _mode(db, env.oid, "manager_routed")
+        pid = (rp := prop(True, note="弹性")).json()["id"]
+        assert rp.status_code == 201 and rp.json()["allow_elastic"]
+        rv = h("mgr_b", "get", f"/patches/{pid}").json()
+        meta = {"op": "patch_meta", "note_redacted": True, "allow_elastic": True}
+        assert rv["allow_elastic"] and meta in rv["ops"]
+        assert dec("emp_b3", pid).status_code == 200
+        rj = (rf := dec("mgr_b", pid)).json()
+        assert (
+            rf.status_code == 200
+            and rj["status"] == "committed"
+            and rj["allow_elastic"]
+        )
+        clean(pid)
+
+        _mode(db, env.oid, "direct_consent")
+        dc_id = (rdc := prop(True)).json()["id"]
+        assert rdc.status_code == 201
+        assert (rr := dec("emp_b3", dc_id)).status_code == 200
+        assert rr.json()["status"] == "committed"
+        clean(dc_id)
+
+        ne_id = (rne := prop(False, pct=rg_pct)).json()["id"]
+        assert rne.status_code == 201 and not rne.json()["allow_elastic"]
+        wk.other_percent = orig_other + 10
+        db.add(wk)
+        db.commit()
+        assert dec("emp_b3", ne_id, allow_elastic=True).status_code == 409
+        db.expire_all()
+        assert db.get(CP, UUID(ne_id)).status == cm.PatchStatus.FAILED  # type: ignore[union-attr]
+    finally:
+        wk.other_percent = orig_other
+        db.add(wk)
+        db.commit()
+        _mode(db, env.oid, "manager_routed")
+
+
+def test_cb8_complete_commitment_and_task_link_lifecycle(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    ck: dict[str, Any] = {"org_id": env.oid, "goal_id": env.gm, "work_id": env.w1}
+    ck |= {"start_date": W1, "end_date": W1_E}
+    cmt = CC(employee_id=env.eid["emp_b2"], allocation_percent=20, **ck)
+    own = CC(employee_id=env.eid["mgr_b"], allocation_percent=10, **ck)
+    st0: dict[str, Any] = {"status_category": "indeterminate"}
+    k1, k2 = f"OP-{u().hex[:6]}", f"FR-{u().hex[:6]}"
+    t1 = Task(org_id=env.oid, source="jira", external_key=k1, title=k1, attributes=st0)
+    t2 = Task(org_id=env.foid, source="jira", external_key=k2, title=k2, attributes=st0)
+    db.add_all([cmt, own, t1, t2])
+    db.commit()
+
+    p0, cs_id = f"/commitments/{cmt.id}", str(cmt.id)
+
+    def h(r: str, m: str, pt: str, js: Any = None) -> httpx.Response:
+        return _call(client, env, r, m, pt, js)
+
+    def au_n(act: str) -> int:
+        return len(_q(db, AuditEvent, org_id=env.oid, action=act, target_id=cs_id))
+
+    try:
+        tp, cp_ = f"{p0}/task", f"{p0}/complete"
+        bad_t = (("emp_b2", t1.id, 403), ("owner", t1.id, 403), ("mgr_b", t2.id, 404))
+        for r, tid, code in bad_t:
+            assert h(r, "put", tp, {"task_id": str(tid)}).status_code == code
+        rl = h("mgr_b", "put", tp, {"task_id": str(t1.id)})
+        assert rl.status_code == 200 and rl.json()["linked_task_id"] == str(t1.id)
+        assert au_n("collab.commitment_task_linked") == 1
+
+        t1.attributes = {"status_category": "done"}
+        db.add(t1)
+        db.commit()
+        assert refresh_tracking_for_org(db, env.oid, now=NOW) >= 1
+        db.commit()
+        db.expire_all()
+        ct = db.get(CC, cmt.id)
+        assert ct and ct.tracking_state == cm.CommitmentTrackingState.TASKS_DONE
+        assert ct.status == cm.CommitmentStatus.ACTIVE
+
+        for r, cid in (("emp_b2", cmt.id), ("owner", cmt.id), ("mgr_b", own.id)):
+            assert h(r, "post", f"/commitments/{cid}/complete").status_code == 403
+        gd = h("mgr_b", "get", f"/goals/{env.gm}").json()["commitments"]
+        row = next(x for x in gd if x.get("id") == cs_id)
+        assert row["can_complete"] and not row["can_submit_feedback"]
+
+        cj = h("mgr_b", "post", cp_).json()
+        assert cj["status"] == "done" and not cj["can_complete"]
+        assert cj["can_submit_feedback"] and au_n("collab.commitment_completed") == 1
+        assert h("mgr_b", "post", cp_).status_code == 409
+        assert h("mgr_b", "put", tp, {"task_id": None}).status_code == 409
+        fb = {"text": FB, "capability_keys": ["backend"]}
+        assert h("mgr_b", "post", f"{p0}/feedback", fb).status_code == 201
+    finally:
+        db.exec(CC.__table__.delete().where(CC.id.in_([cmt.id, own.id])))  # type: ignore[attr-defined]
+        db.exec(Task.__table__.delete().where(Task.id.in_([t1.id, t2.id])))  # type: ignore[attr-defined]
+        db.commit()
