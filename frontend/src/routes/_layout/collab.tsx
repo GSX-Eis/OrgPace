@@ -32,6 +32,9 @@ export const Route = createFileRoute("/_layout/collab")({
     ...(typeof search.patch === "string" && search.patch
       ? { patch: search.patch }
       : {}),
+    ...(typeof search.draft === "string" && search.draft
+      ? { draft: search.draft }
+      : {}),
   }),
   head: () => ({ meta: [{ title: i18n.t("collab.pageTitle") }] }),
 })
@@ -41,7 +44,7 @@ function CollabPage() {
   const { org } = useOrg()
   const settings = useCapacitySettings(org?.id)
   const disabled = useCapacityDisabled(org?.id)
-  const { goal, tab, patch } = Route.useSearch()
+  const { goal, tab, patch, draft } = Route.useSearch()
   const navigate = Route.useNavigate()
 
   if (!org) return <OrgState />
@@ -57,6 +60,7 @@ function CollabPage() {
       selectedGoalId={goal}
       activeTab={tab}
       selectedPatchId={patch}
+      draftCardId={draft}
       onSearchChange={(next) => {
         void navigate({ search: next })
       }}

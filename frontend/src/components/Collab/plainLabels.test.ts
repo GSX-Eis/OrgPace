@@ -346,4 +346,51 @@ describe("plainLabels and bilingual collab dictionary", () => {
       assert.equal(RAW_KEY_RE.test(sample), expected, sample)
     }
   })
+
+  test("CB4: patchOpSummary shows commitment facts and redaction", async () => {
+    const ctx = {
+      workTitles: { w1: "API", w2: "QA" },
+      personNames: { p1: "Bob", p2: "Alice" },
+    }
+    const c = { person_id: "p1", allocation_percent: 40 }
+    const d = { start_date: "2026-12-01", end_date: "2026-12-05" }
+    const u = (o: Record<string, unknown>) =>
+      patchOpSummary({ op: "upsert_commitment", commitment: o }, ctx)
+    const p = (op: Record<string, unknown>) => patchOpSummary(op, ctx)
+    for (const loc of ["zh-CN", "en"] as const) {
+      await setLocale(loc, { invalidate: false })
+      const a = u({ ...c, ...d, person_name: "Bob", work_id: "w1" })
+      const b = u({ ...c, ...d, work_id: "w2", role_in_work: "co_design" })
+      const r = u({ ...c, ...d, work_id: "w1", person_redacted: true })
+      assert.notEqual(a, b)
+      for (const s of [a, b])
+        for (const k of ["Bob", "40%", "2026-12-01"])
+          assert.equal(s.includes(k), true)
+      assert.equal(a.includes("API") && b.includes("QA"), true)
+      assert.equal(r.includes("API") && !r.includes("40%"), true)
+      const rm = p({ op: "remove_work", work_id: "w1" })
+      const sh = p({ op: "shift_work_window", work_id: "w2", delta_days: 3 })
+      const sp = p({ op: "split_work", source_work_id: "w1" })
+      const mg = p({ op: "merge_works", source_work_ids: ["w1", "w2"] })
+      const wd = p({
+        op: "add_relation",
+        relation: {
+          relation_type: "work_dependency",
+          source_id: "w1",
+          target_id: "w2",
+        },
+      })
+      const pc = p({
+        op: "add_relation",
+        relation: {
+          relation_type: "person_collaboration",
+          source_id: "p2",
+          person_redacted: true,
+        },
+      })
+      assert.equal(rm.includes("API") && sh.includes("QA"), true)
+      assert.equal(sp.includes("API") && mg.includes("API + QA"), true)
+      assert.equal(wd.includes("API → QA") && pc.includes("Alice"), true)
+    }
+  })
 })

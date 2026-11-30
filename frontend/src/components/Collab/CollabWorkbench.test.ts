@@ -27,8 +27,19 @@ afterEach(() => setLocale("zh-CN", { invalidate: false }))
 describe("CollabWorkbench", () => {
   test("URL params, payloads, and randomUUID fallback", () => {
     const v = Route.options.validateSearch as (x: unknown) => unknown
-    const s = { goal: "g", tab: "workload", patch: "p" }
-    deepEqual([v(s), v({ goal: "g", tab: "x", patch: "" })], [s, { goal: "g" }])
+    const s = { goal: "g", tab: "workload", patch: "p", draft: "d1" }
+    deepEqual(
+      [v(s), v({ goal: "g", tab: "x", patch: "", draft: "" })],
+      [s, { goal: "g" }],
+    )
+    const q = "start_date=2026-12-01&allocation_percent=80"
+    const inv = W.buildInviteInput("g", "w1", "e1", "co_design", fd(q), true)
+    const c = (inv.ops[0] as { commitment: Record<string, unknown> }).commitment
+    deepEqual(
+      [inv.allow_elastic, c.person_id, c.work_id, c.role_in_work],
+      [true, "e1", "w1", "co_design"],
+    )
+    equal(c.allocation_percent, 80)
     const gs = [{ id: "1" }, { id: "2" }]
     const [rt, rg] = [W.resolveTab, W.resolveGoalId]
     equal(rt("dependency", "p"), "dependency")
@@ -388,6 +399,37 @@ equal(panelTxt(emptyWb, "dependency").includes(i18n.t("collab.selectGoalPrompt")
 equal(find(find(emptyWb, (e) => e.type === TabsContent && e.props?.value === "schedule"), (e) => e.type === ScheduleTab), null);
 equal(find(find(emptyWb, (e) => e.type === TabsContent && e.props?.value === "workload"), (e) => e.type === WorkloadTab), null);
 equal(find(find(emptyWb, (e) => e.type === TabsContent && e.props?.value === "dependency"), (e) => e.type === DependencyTab), null);`
+    const res = spawnSync(process.execPath, ["-e", script], {
+      cwd: frontendDir,
+      encoding: "utf8",
+    })
+    equal(res.status, 0, res.stderr || res.stdout)
+  })
+
+  test("CB1/CB4/CB7/CB8: draft submit, elastic pass-through, focused card, and completion", () => {
+    const frontendDir = path.resolve(import.meta.dirname, "../../..")
+    const script = `import { mock } from "bun:test"; import { deepEqual, equal } from "node:assert/strict"; import { AxiosError, AxiosHeaders } from "axios";
+const [R, RQ] = await Promise.all([import("react"), import("@tanstack/react-query")]);
+let states = [], si = 0, ref = 0; const dec = [], cmp = [], prop = [], nav = [], emp = [];
+mock.module("react", () => ({ ...R, useState: (i) => { const x = si++; if (!(x in states)) states[x] = typeof i === "function" ? i() : i; return [states[x], (v) => { states[x] = typeof v === "function" ? v(states[x]) : v }]; }, useEffect: () => {}, useId: () => "id" }));
+const st = { draft: { card_id: "c1", goal_id: "g1", goal_title: "Q4", title: "Draft", ops: [{ op: "upsert_commitment", commitment: { commitment_id: "cm9", person_id: "p1", work_id: "w1", allocation_percent: 80, start_date: "2026-12-01", end_date: "2026-12-05", role_in_work: "execution" } }], note: "Hi", allow_elastic: true, summary_lines: ["邀请 Bob 参与接口设计"] }, draftErr: null, patches: [], focused: null, preview: { goal_id: "g1", verdict: "feasible", is_feasible: true, committable: true, can_direct_commit: false, graph_fingerprint: "fp", feasibility: { withheld: false, conclusion: null }, hard_findings: [], soft_risks: [] } };
+mock.module("@tanstack/react-query", () => ({ ...RQ, useQueryClient: () => ({ invalidateQueries: async () => {} }), useQuery: (o) => { const k = o.queryKey; if (k[2] === "draft-card") return st.draftErr ? { isPending: false, isError: true, error: st.draftErr } : { isPending: false, isError: false, data: st.draft }; if (k[2] === "draft-preview") return { isPending: false, isError: false, data: st.preview }; if (k[2] === "goals") return { isPending: false, isError: false, data: [{ id: "g1", title: "Q4", status: "active", target_start: "2026-12-01", target_end: "2026-12-14" }] }; if (k[2] === "goal") return { isPending: false, isError: false, data: { id: "g1", title: "Q4", status: "active", target_start: "2026-12-01", target_end: "2026-12-14", works: [{ id: "w1", title: "API", window_start: "2026-12-01", window_end: "2026-12-05", work_kind: "execution", status: "open" }, { id: "w2", title: "UI", window_start: "2026-12-06", window_end: "2026-12-10", work_kind: "co_design", status: "open" }], commitments: [] } }; if (k[2] === "patches") return { isPending: false, isError: false, isSuccess: true, data: st.patches }; if (k[2] === "patch") return { isPending: false, isError: false, isSuccess: true, data: st.focused }; if (k[2] === "visible-employees") { if (o.enabled) o.queryFn(); return { isPending: false, isError: false, data: [{ id: "p1", display_name: "Bob" }] }; } return { isPending: false, isError: false, data: [] }; }, useMutation: (o) => ({ isPending: false, isSuccess: false, error: null, reset: () => {}, mutate: async (v) => { const r = await o.mutationFn(v); await o.onSuccess?.(r, v); } }) }));
+const C = await import("./src/client/index.ts"); C.CollabService.decideCollabPatch = async (o) => { dec.push(o); return { data: {} }; }; C.CollabService.completeCollabCommitment = async (o) => { cmp.push(o); return { data: {} }; }; C.CollabService.proposeCollabPatch = async (o) => { prop.push(o); return { data: { id: "np9" } }; }; C.EmployeesService.readEmployees = async (o) => { emp.push(o); return { data: { data: [{ id: "p1", display_name: "Bob" }] } }; };
+mock.module("@/hooks/useAuth", () => ({ default: () => ({ user: { id: "u1" } }) })); mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ roles: ["dept_manager"] }) })); const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN"); mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
+const [{ CollabWorkbench }, { CollabApprovalPanel }, { Button }] = await Promise.all([import("./src/components/Collab/CollabWorkbench.tsx"), import("./src/components/Collab/CollabApprovalPanel.tsx"), import("./src/components/ui/button.tsx")]);
+const exp = (n) => (typeof n?.type === "function" && ["FeedbackCard", "SectionCard", "DraftCardBanner"].includes(n.type.name) ? n.type(n.props) : null); const walk = (n, fn) => { if (!n || typeof n !== "object") return; if (Array.isArray(n)) return n.forEach((c) => walk(c, fn)); fn(n); const x = exp(n); if (x) return walk(x, fn); walk(n.props?.children, fn); }; const all = (n, p) => { const h = []; walk(n, (e) => { if (p(e)) h.push(e); }); return h; };
+const txt = (n) => (n == null || typeof n === "boolean" ? "" : typeof n === "string" || typeof n === "number" ? String(n) : Array.isArray(n) ? n.map(txt).join(" ") : (exp(n) ? txt(exp(n)) : txt(n.props?.children)));
+states = []; si = 0; const wb = CollabWorkbench({ orgId: "o1", selectedGoalId: "g1", draftCardId: "c1", onSearchChange: (n) => nav.push(n) });
+equal(["Draft", "使用 30% 弹性配额", "邀请 Bob 参与接口设计", i18n.t("collab.draftPreviewFeasible")].every((s) => txt(wb).includes(s)) && prop.length === 0, true);
+await all(wb, (e) => e.type === Button && txt(e).trim() === i18n.t("collab.draftSubmitBtn"))[0].props.onClick(); equal(prop.length === 1 && prop[0].body.allow_elastic === true, true); deepEqual(nav, [{ goal: "g1", tab: "approvals", patch: "np9" }]);
+all(wb, (e) => e.type === Button && txt(e).trim() === i18n.t("collab.inviteBtn"))[0].props.onClick(); si = 0; CollabWorkbench({ orgId: "o1", selectedGoalId: "g1", onSearchChange: () => {} }); equal(emp.length === 1 && emp[0].query.employment_status === "active", true);
+st.draftErr = new AxiosError("404", undefined, undefined, undefined, { status: 404, statusText: "", headers: new AxiosHeaders(), config: { headers: new AxiosHeaders() }, data: {} }); states = []; si = 0; equal(txt(CollabWorkbench({ orgId: "o1", selectedGoalId: "g1", draftCardId: "x", onSearchChange: () => {} })).includes(i18n.t("collab.draftNotFound")), true);
+const bp = { goal_id: "g1", kind: "propose", status: "pending", base_revision: 1, created_at: "2026-12-01T00:00:00Z", proposed_by_user_id: "u2", my_pending_roles: ["manager_of_person"] }; st.patches = [{ ...bp, id: "p-el", allow_elastic: true, ops: [{ op: "upsert_commitment", commitment: { person_id: "p1", person_name: "Bob", work_id: "w1", allocation_percent: 40, start_date: "2026-12-01", end_date: "2026-12-05", role_in_work: "execution" } }, { op: "upsert_commitment", commitment: { person_id: "p1", person_name: "Bob", work_id: "w2", allocation_percent: 40, start_date: "2026-12-08", end_date: "2026-12-12", role_in_work: "co_design" } }] }, { ...bp, id: "p-reg", allow_elastic: false, ops: [{ op: "upsert_commitment", commitment: { person_id: "redacted", work_id: "w1", person_redacted: true } }] }]; st.focused = { ...bp, id: "pf", goal_id: "g2", allow_elastic: false, ops: [] }; states = []; si = 0;
+const pnl = CollabApprovalPanel({ orgId: "o1", goalId: "g1", highlightPatchId: "pf", goalDetail: { works: [{ id: "w1", title: "API" }, { id: "w2", title: "UI" }], commitments: [{ id: "cm", work_id: "w1", employee_name: "Sub", status: "active", can_complete: true, can_submit_feedback: false, has_feedback: false }, { id: "cs", work_id: "w2", employee_name: "Self", status: "active", can_complete: false, can_submit_feedback: false, has_feedback: false }] }, formatError: () => null, onRefresh: async () => { ref++; } });
+equal(["邀请 Bob 参与「API」（独立负责 · 投入 40% · 2026-12-01 至 2026-12-05）", "邀请 Bob 参与「UI」（联合共创 · 投入 40% · 2026-12-08 至 2026-12-12）", "跨部门成员已脱敏", i18n.t("collab.elasticBadge"), i18n.t("collab.elasticNotice")].every((s) => txt(pnl).includes(s)), true);
+const ap = all(pnl, (e) => e.type === Button && txt(e).trim() === i18n.t("collab.approveBtn")); const cb = all(pnl, (e) => e.type === Button && txt(e).trim() === i18n.t("collab.markCompleteBtn"));
+deepEqual([ap.length, cb.length], [3, 1]); await ap[1].props.onClick(); await ap[2].props.onClick(); await cb[0].props.onClick();
+deepEqual([dec.map((c) => [c.path.patch_id, c.body.allow_elastic]), cmp.map((c) => c.path.commitment_id), ref], [[["p-el", true], ["p-reg", false]], ["cm"], 3]);`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,
       encoding: "utf8",

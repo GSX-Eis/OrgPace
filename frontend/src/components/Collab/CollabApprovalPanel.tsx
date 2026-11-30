@@ -22,9 +22,11 @@ import { cn } from "@/lib/utils"
 import {
   approvalDecisionLabel,
   collabLabel,
+  type PatchOpSummaryContext,
   patchFailReasonText,
   patchOpSummary,
   rejectionReasonEntry,
+  roleInWorkLabel,
 } from "./plainLabels"
 
 const S = CollabService
@@ -72,7 +74,12 @@ export const selectFeedbackCommitments = (cs?: readonly GoalCommitmentOut[]) =>
     (c): c is GoalCommitmentOut & { id: string } =>
       typeof c.id === "string" &&
       !c.person_redacted &&
-      Boolean(c.can_submit_feedback || c.has_feedback),
+      Boolean(
+        c.status === "active" ||
+          c.can_complete ||
+          c.can_submit_feedback ||
+          c.has_feedback,
+      ),
   )
 
 export const extractWorkCapabilityKeys = (
@@ -164,10 +171,15 @@ export function CollabApprovalPanel({
       id: string
       d: "approved" | "rejected"
       r?: string | null
+      allowElastic?: boolean
     }) =>
       S.decideCollabPatch({
         path: { ...path, patch_id: v.id },
-        body: { decision: v.d, reason: v.r ?? null },
+        body: {
+          decision: v.d,
+          reason: v.r ?? null,
+          allow_elastic: Boolean(v.allowElastic),
+        },
       }),
     onSuccess: async () => {
       setRejId(null)
@@ -198,6 +210,14 @@ export function CollabApprovalPanel({
   const isAdmin = roles.includes("org_admin")
   const doneCmts = selectFeedbackCommitments(goalDetail?.commitments)
   const mutErr = formatError(decide.error ?? withdraw.error)
+  const workTitles = Object.fromEntries(
+    (goalDetail?.works ?? []).map((w) => [w.id, w.title] as const),
+  )
+  const baseNames = Object.fromEntries(
+    (goalDetail?.commitments ?? [])
+      .filter((c) => c.employee_id && c.employee_name && !c.person_redacted)
+      .map((c) => [c.employee_id!, c.employee_name!] as const),
+  )
 
   const renderCard = (p: PatchOut, actionable: boolean) => {
     const hi = highlightPatchId === p.id
@@ -210,9 +230,10 @@ export function CollabApprovalPanel({
     const reasons = (p.approvals ?? [])
       .map((a) => rejectionReasonEntry(a, user?.id))
       .filter((x): x is NonNullable<typeof x> => !!x)
+    const opCtx: PatchOpSummaryContext = { workTitles, personNames: baseNames }
     const act = (d: "approved" | "rejected", r?: string | null) => {
       withdraw.reset()
-      decide.mutate({ id: p.id, d, r })
+      decide.mutate({ id: p.id, d, r, allowElastic: Boolean(p.allow_elastic) })
     }
     const openRej = () => {
       decide.reset()
@@ -242,6 +263,9 @@ export function CollabApprovalPanel({
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-sm">{collabLabel(p.kind)}</span>
             <Badge variant="outline">{collabLabel(p.status)}</Badge>
+            {p.allow_elastic && (
+              <Badge variant="secondary">{t("collab.elasticBadge")}</Badge>
+            )}
             {fail && <Badge variant="secondary">{fail}</Badge>}
             {p.goal_title && <span className={muted}>{p.goal_title}</span>}
           </div>
@@ -249,10 +273,13 @@ export function CollabApprovalPanel({
             {t("collab.proposedBy", { name: proposer })}
           </span>
         </div>
+        {p.allow_elastic && (
+          <p className={muted}>{t("collab.elasticNotice")}</p>
+        )}
         {!!p.ops?.length && (
           <ul className={`list-disc space-y-0.5 pl-4 ${muted}`}>
             {p.ops.map((op, i) => (
-              <li key={i}>{patchOpSummary(op)}</li>
+              <li key={i}>{patchOpSummary(op, opCtx)}</li>
             ))}
           </ul>
         )}
@@ -340,7 +367,13 @@ export function CollabApprovalPanel({
     ["proposed", "collab.proposedSection", proposed, "collab.emptyProposed"],
   ]
   if (focusQ.data && !inGoal)
-    secs.unshift(["focused", "collab.focusedSection", [focusQ.data]])
+    secs.unshift([
+      "focused",
+      "collab.focusedSection",
+      [focusQ.data],
+      undefined,
+      true,
+    ])
   if (other.length) secs.push(["other", "collab.otherSection", other])
 
   return (
@@ -421,10 +454,33 @@ function FeedbackCard({
       await onSubmitted()
     },
   })
+  const complete = useMutation({
+    mutationFn: () =>
+      S.completeCollabCommitment({
+        path: { org_id: orgId, commitment_id: c.id },
+      }),
+    onSuccess: async () => {
+      toast.success(t("collab.completedToast"))
+      await onSubmitted()
+    },
+  })
   const done = Boolean(c.has_feedback || submit.isSuccess)
   const canOpen = !done && Boolean(c.can_submit_feedback)
+  const canComplete = !done && Boolean(c.can_complete)
   const name = c.employee_name || t("collab.redactedPerson")
-  const errMsg = formErr ?? formatError(dict.error ?? submit.error)
+  const errMsg =
+    formErr ?? formatError(dict.error ?? submit.error ?? complete.error)
+  const alloc =
+    c.allocation_percent != null && c.start_date && c.end_date
+      ? t("collab.allocationSummary", {
+          percent: c.allocation_percent,
+          start: c.start_date,
+          end: c.end_date,
+        })
+      : ""
+  const meta = [c.role_in_work ? roleInWorkLabel(c.role_in_work) : "", alloc]
+    .filter(Boolean)
+    .join(" · ")
   const toggle = (next: boolean) => {
     setFormErr(null)
     if (next) submit.reset()
@@ -443,14 +499,36 @@ function FeedbackCard({
     submit.mutate({ text, capability_keys: keys })
   }
   return (
-    <li className={card}>
+    <li className={card} data-commitment-id={c.id}>
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-        <span className="font-medium">{wt ? `${name} · ${wt}` : name}</span>
-        {canOpen &&
-          !open &&
-          b(t("collab.feedbackBtn"), () => toggle(true), "outline")}
-        {done && <span className={muted}>{t("collab.feedbackSubmitted")}</span>}
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-medium">{wt ? `${name} · ${wt}` : name}</span>
+          {c.status === "active" && (
+            <Badge variant="outline">{collabLabel(c.status)}</Badge>
+          )}
+          {meta && <span className={muted}>{meta}</span>}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {canComplete &&
+            b(
+              t("collab.markCompleteBtn"),
+              () => complete.mutate(),
+              "outline",
+              complete.isPending,
+            )}
+          {canOpen &&
+            !open &&
+            b(t("collab.feedbackBtn"), () => toggle(true), "outline")}
+          {done && (
+            <span className={muted}>{t("collab.feedbackSubmitted")}</span>
+          )}
+        </div>
       </div>
+      {!open && errMsg && (
+        <p role="alert" className={errCls}>
+          {errMsg}
+        </p>
+      )}
       {canOpen && open && (
         <form
           aria-label={t("collab.feedbackFormAria")}
