@@ -777,12 +777,12 @@ def test_c2_c3_submit_patch_confirmation_and_im_delivery(
             pt_row.hold_expires_at = exp
             db.add(pt_row)
             db.commit()
-            n_exp = len(cards)
+            n_exp, exp_snap = len(cards), _freeze(db, env.oid)
             assert (
                 "error"
                 in sp(own, so, ops=ok_ops, allow_elastic=True, patch_id=str(real_pid))
                 and len(cards) == n_exp
-                and _freeze(db, env.oid) == sp_snap
+                and _freeze(db, env.oid) == exp_snap
             )
     finally:
         db.exec(delete(cm.CollabPatch).where(col(cm.CollabPatch.id) == real_pid))
