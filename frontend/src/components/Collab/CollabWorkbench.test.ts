@@ -304,13 +304,43 @@ deepEqual(states[2], { workId: "w1", days: 4 });
 si = 0; depTree = DependencyTab({ orgId: "o1", goalId: "g1", goalDetail: detail });
 await dqCalls.at(-1)();
 const simStr = txt(depTree);
-equal(["最大级联延期：4 天", "2026-12-14 → 2026-12-18（延期 4 天）", "级联 +4 天", "受阻于：Core API", "新增资源冲突（跨部门成员（已脱敏） · 2026-12-07）：Core API × Web UI", "新增超载风险：跨部门成员（已脱敏） · 2026-12-07", "新增依赖循环：Core API → Web UI", "新增逻辑阻塞链：Core API → Web UI", "待确认数据周次：跨部门成员（已脱敏） · 2026-12-14"].every((x) => simStr.includes(x)), true);
+equal(["最大级联延期：4 天", "2026-12-14 → 2026-12-18（延期 4 天）", "Web UI：总顺延 4 天", "受阻于：Core API", "新增资源冲突（跨部门成员（已脱敏） · 2026-12-07）：Core API × Web UI", "新增超载风险：跨部门成员（已脱敏） · 2026-12-07", "新增依赖循环：Core API → Web UI", "新增逻辑阻塞链：Core API → Web UI", "待确认数据周次：跨部门成员（已脱敏） · 2026-12-14"].every((x) => simStr.includes(x)), true);
 equal(["p-vis", "w1", "w2", "redacted", "null%", "NaN"].some((x) => simStr.includes(x)), false);
 find(depTree, (e) => e.type === Button && txt(e).trim() === i18n.t("collab.d.simClear")).props.onClick();
 equal(states[2], null);
-states = ["w1", "0", null]; si = 0;
+si = 0;
+const clearedStr = txt(DependencyTab({ orgId: "o1", goalId: "g1", goalDetail: detail }));
+equal(clearedStr.includes("最大级联延期") || clearedStr.includes("总顺延"), false);
+
+st.dep = redDep;
+st.sim = { ...simDiff, diff_impact: { ...simDiff.diff_impact, max_cascade_delay_days: 7, work_impacts: [{ work_id: "w1", goal_id: "g1", direct_delay_days: 4, cascade_delay_days: 4, after_effective_end: "2026-12-18", blocked_by_work_ids: [] }, { work_id: "w2", goal_id: "g1", direct_delay_days: 0, cascade_delay_days: 7, after_effective_end: "2026-12-21", blocked_by_work_ids: ["w1"] }] } };
+await i18n.changeLanguage("zh-CN");
+states = ["w1", "4", { workId: "w1", days: 4 }]; si = 0;
+const impactText = txt(DependencyTab({ orgId: "o1", goalId: "g1", goalDetail: detail }));
+equal(impactText.includes("Web UI：总顺延 7 天"), true);
+equal(impactText.includes("Core API：总顺延 4 天（其中直接延期 4 天）"), true);
+equal(impactText.indexOf("Web UI：总顺延") < impactText.indexOf("Core API：总顺延"), true);
+await i18n.changeLanguage("en");
+si = 0;
+const impactEn = txt(DependencyTab({ orgId: "o1", goalId: "g1", goalDetail: detail }));
+equal(impactEn.includes("Web UI: total delay +7d") && impactEn.includes("Core API: total delay +4d (incl. +4d direct)"), true);
+equal(impactEn.indexOf("Web UI: total delay") < impactEn.indexOf("Core API: total delay"), true);
+
+await i18n.changeLanguage("zh-CN");
+st.dep = redDep;
+states = ["w1", "", null]; si = 0;
+const emptyInputTree = DependencyTab({ orgId: "o1", goalId: "g1", goalDetail: detail });
+equal(find(emptyInputTree, (e) => e.props?.type === "number").props.required, true);
+find(emptyInputTree, (e) => e.type === "form").props.onSubmit({ preventDefault: () => {} });
+equal(states[2], null);
+for (const bad of ["0", "-2", "181", "1.5"]) {
+  states = ["w1", bad, null]; si = 0;
+  find(DependencyTab({ orgId: "o1", goalId: "g1", goalDetail: detail }), (e) => e.type === "form").props.onSubmit({ preventDefault: () => {} });
+  equal(states[2], null);
+}
+states = ["w1", "180", null]; si = 0;
 find(DependencyTab({ orgId: "o1", goalId: "g1", goalDetail: detail }), (e) => e.type === "form").props.onSubmit({ preventDefault: () => {} });
-deepEqual(states[2], { workId: "w1", days: 1 });
+deepEqual(states[2], { workId: "w1", days: 180 });
 deepEqual(getDepParams, [{ goal_ids: ["g1"] }, { goal_ids: ["g1"], delay_work_id: "w1", delay_days: 4 }]);
 
 st.dep = { visibility_mode: "open", has_redacted_cross_department: false, has_cycle: false, person_names: { "p-vis": "Alice", "p-bob": "Bob" }, work_titles: { w1: "Core API", w2: "Web UI" }, work_dependencies: [], person_collaborations: [], resource_conflicts: [{ work_a: "w1", work_b: "w2", person_id: "p-bob", week_start: "2026-11-30", combined_load_percent: 120, cap_percent: 100, overloaded: true }], logic_critical_path: ["w1", "w2"], logic_critical_path_days: 10, resource_constrained_critical_path: ["w1", "w2"], resource_constrained_critical_path_days: 12 };
@@ -323,10 +353,10 @@ for (const [loc, loadTxt] of [["zh-CN", "120% / 上限 100%"], ["en", "120% / ca
 }
 for (const loc of ["zh-CN", "en"]) {
   await i18n.changeLanguage(loc);
-  st.dep = { visibility_mode: "open", has_redacted_cross_department: false, has_cycle: false, work_titles: {}, work_dependencies: [], person_collaborations: [], resource_conflicts: [], logic_critical_path: [], logic_critical_path_days: 0, resource_constrained_critical_path: [], resource_constrained_critical_path_days: 0 };
+  st.dep = { visibility_mode: "open", has_redacted_cross_department: false, has_cycle: true, work_titles: {}, work_dependencies: [], person_collaborations: [], resource_conflicts: [], logic_critical_path: [], logic_critical_path_days: 0, resource_constrained_critical_path: [], resource_constrained_critical_path_days: 0 };
   states = ["", "3", null]; si = 0;
   const emptyDep = txt(DependencyTab({ orgId: "o1", goalId: "g1" }));
-  equal([i18n.t("collab.d.noPath"), i18n.t("collab.emptyRelations"), i18n.t("collab.d.noConflicts"), i18n.t("collab.d.simEmpty")].every((x) => emptyDep.includes(x)), true);
+  equal([i18n.t("collab.d.cycle"), i18n.t("collab.d.noPath"), i18n.t("collab.emptyRelations"), i18n.t("collab.d.noConflicts"), i18n.t("collab.d.simEmpty")].every((x) => emptyDep.includes(x)), true);
   equal(emptyDep.includes("collab."), false);
 }
 

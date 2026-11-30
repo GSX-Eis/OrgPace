@@ -133,9 +133,8 @@ export function DependencyTab({
   const sortedImpacts = diff
     ? [...diff.work_impacts].sort(
         (a, b) =>
-          b.cascade_delay_days +
-          b.direct_delay_days -
-          (a.cascade_delay_days + a.direct_delay_days),
+          b.cascade_delay_days - a.cascade_delay_days ||
+          b.direct_delay_days - a.direct_delay_days,
       )
     : []
   const risks = diff
@@ -266,10 +265,10 @@ export function DependencyTab({
             className="flex flex-wrap items-end gap-2"
             onSubmit={(e) => {
               e.preventDefault()
-              const days = Math.min(
-                180,
-                Math.max(1, Math.floor(Number(delayDays) || 1)),
-              )
+              const trimmed = delayDays.trim()
+              if (!/^\d+$/.test(trimmed)) return
+              const days = Number(trimmed)
+              if (!Number.isInteger(days) || days < 1 || days > 180) return
               if (effectiveWorkId)
                 setActiveSim({ workId: effectiveWorkId, days })
             }}
@@ -298,6 +297,8 @@ export function DependencyTab({
                 type="number"
                 min={1}
                 max={180}
+                step={1}
+                required
                 value={delayDays}
                 onChange={(e) => setDelayDays(e.target.value)}
               />
@@ -349,12 +350,17 @@ export function DependencyTab({
                   className="rounded border border-surface-border px-2.5 py-1.5"
                 >
                   <div>
-                    {t("collab.d.simRow", {
-                      title: wt(wi.work_id),
-                      direct: wi.direct_delay_days,
-                      cascade: wi.cascade_delay_days,
-                      end: wi.after_effective_end,
-                    })}
+                    {t(
+                      wi.direct_delay_days > 0
+                        ? "collab.d.simRowDirect"
+                        : "collab.d.simRow",
+                      {
+                        title: wt(wi.work_id),
+                        direct: wi.direct_delay_days,
+                        cascade: wi.cascade_delay_days,
+                        end: wi.after_effective_end,
+                      },
+                    )}
                   </div>
                   {wi.blocked_by_work_ids.length > 0 && (
                     <div className="text-muted-foreground">
