@@ -420,20 +420,16 @@ def _overlay_pending_holds(
         return graph
     CE, pu, ph = sc.CommitmentEdge, graph_store._puuid, graph_store._patch_holds
     all_c = graph.all_commitments()
-    gid_f = {c.commitment_id: c for c in graph.commitments}
-    other_f: dict[str, sc.CommitmentEdge] = {}
+    fby = {c.commitment_id: c for c in all_c if pu(c.commitment_id) is not None}
+    fws = {k: set(sc.iter_weeks(c.start_date, c.end_date)) for k, c in fby.items()}
     formal_by_goal: dict[UUID, list[sc.CommitmentEdge]] = {gid: list(graph.commitments)}
     for c in all_c:
-        if (cu := pu(c.commitment_id)) is not None and (
-            c_gid := cg.get(cu)
-        ) is not None:
-            if c_gid != gid:
-                other_f[c.commitment_id] = c
-                formal_by_goal.setdefault(c_gid, []).append(c)
-    gid_ws = {k: set(sc.iter_weeks(c.start_date, c.end_date)) for k, c in gid_f.items()}
-    other_ws = {
-        k: set(sc.iter_weeks(c.start_date, c.end_date)) for k, c in other_f.items()
-    }
+        if (
+            (cu := pu(c.commitment_id)) is not None
+            and (c_gid := cg.get(cu)) is not None
+            and c_gid != gid
+        ):
+            formal_by_goal.setdefault(c_gid, []).append(c)
     seen_c, vpids = (
         {c.commitment_id for c in all_c},
         {p.person_id for p in graph.people},
@@ -452,7 +448,6 @@ def _overlay_pending_holds(
 
     for row in pending:
         pg, pid = row.goal_id, row.id
-        fby, fws = (gid_f, gid_ws) if pg == gid else (other_f, other_ws)
         edges, nw = ph(row.ops, str(pg), formal_by_goal.get(pg, ()))
         for e in edges:
             wu, cu = pu(e.work_id), pu(e.commitment_id)
