@@ -17,6 +17,7 @@ from app.authz.principal import Principal
 from app.core.db import engine
 from app.core.security import create_access_token
 from app.domains.audit.models import ActorKind, AuditEvent
+from app.domains.capability import models as capm
 from app.domains.capacity import models as cap
 from app.domains.collab import commit_gate, queries
 from app.domains.collab import models as cm
@@ -438,3 +439,190 @@ def test_c5_c6_cross_tenant_and_disabled_gate(
             assert getattr(client, mth)(f"{env.url}{pth}", **kw).status_code == 404
     finally:
         _set_mode(db, env.oid, enabled=True)
+
+
+def test_c3_c4_c5_goal_commitment_feedback_flags(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    fgid, fwid = u(), u()
+    c_act, c_done_sub, c_done_b1, c_done_res, c_done_ow = u(), u(), u(), u(), u()
+    res_eid = u()
+    fb_body = {
+        "text": "按时高质量完成跨部门协作交付并补充完整边界测试验证。",
+        "capability_keys": ["backend"],
+    }
+    try:
+        sv = capm.CapabilitySchemaVersion(
+            org_id=env.oid, version=1, status=capm.SchemaStatus.ACTIVE
+        )
+        db.add(sv)
+        db.flush()
+        rubric = {"levels": [{"key": "routine", "label": "R", "description": "R"}]}
+        db.add(
+            capm.CapabilityDefinition(
+                org_id=env.oid,
+                schema_version_id=sv.id,
+                key="backend",
+                position=0,
+                name="后端开发",
+                level_rubric=rubric,
+            )
+        )
+        db.add(
+            om.Employee(
+                org_id=env.oid,
+                id=res_eid,
+                department_id=env.da_s,
+                display_name="已离职员工",
+                employment_status=om.EmploymentStatus.INACTIVE,
+            )
+        )
+        db.add(
+            cm.CollabGoal(
+                id=fgid,
+                org_id=env.oid,
+                title="反馈资格目标",
+                target_start=W1,
+                target_end=W2_E,
+                status=cm.GoalStatus.ACTIVE,
+                owner_user_id=env.refs["owner"].uid,
+            )
+        )
+        db.flush()
+        db.add(
+            cm.CollabWork(
+                id=fwid,
+                org_id=env.oid,
+                goal_id=fgid,
+                title="反馈工作包",
+                window_start=W1,
+                window_end=W2_E,
+                allocation_percent=30,
+            )
+        )
+        db.flush()
+        CS_ST, CT = cm.CommitmentStatus, cm.CommitmentTrackingState
+        for cid, eid, st in (
+            (c_act, env.refs["emp_a"].eid, CS_ST.ACTIVE),
+            (c_done_sub, env.refs["emp_asub"].eid, CS_ST.DONE),
+            (c_done_b1, env.refs["emp_b1"].eid, CS_ST.DONE),
+            (c_done_res, res_eid, CS_ST.DONE),
+            (c_done_ow, env.refs["owner"].eid, CS_ST.DONE),
+        ):
+            db.add(
+                cm.CollabCommitment(
+                    id=cid,
+                    org_id=env.oid,
+                    goal_id=fgid,
+                    work_id=fwid,
+                    employee_id=eid,
+                    role_in_work="execution",
+                    allocation_percent=20,
+                    start_date=W1,
+                    end_date=W2_E,
+                    status=st,
+                    tracking_state=CT.TASKS_DONE if st == CS_ST.DONE else CT.ON_TRACK,
+                )
+            )
+        db.commit()
+
+        # Submit admin feedback on cross-dept emp_b1 to verify C3 open-mode non-leakage
+        r_fb_b1 = _post(
+            client, env, "admin", f"/commitments/{c_done_b1}/feedback", fb_body
+        )
+        assert r_fb_b1.status_code == 201
+
+        def _by_cid(role: str) -> dict[str, dict[str, Any]]:
+            res = _get(client, env, role, f"/goals/{fgid}")
+            assert res.status_code == 200
+            return {
+                str(c["id"]): c
+                for c in res.json()["commitments"]
+                if not c["person_redacted"]
+            }
+
+        # C5: department_scoped redacts cross-dept commitments with False flags
+        _set_mode(db, env.oid, enabled=True, vis="department_scoped")
+        red_emp_a = [
+            c
+            for c in _get(client, env, "emp_a", f"/goals/{fgid}").json()["commitments"]
+            if c["person_redacted"]
+        ]
+        assert len(red_emp_a) == 1
+        assert red_emp_a[0]["can_submit_feedback"] is False
+        assert red_emp_a[0]["has_feedback"] is False
+
+        # C3: open mode must NOT grant feedback capability or leak has_feedback to non-managers / self
+        _set_mode(db, env.oid, enabled=True, vis="open")
+        ow_open = _by_cid("owner")
+        assert ow_open[str(c_done_b1)]["can_submit_feedback"] is False
+        assert ow_open[str(c_done_b1)]["has_feedback"] is False
+        assert ow_open[str(c_done_ow)]["can_submit_feedback"] is False
+        assert ow_open[str(c_done_ow)]["has_feedback"] is False
+
+        for non_mgr in ("emp_a", "emp_b1"):
+            m_open = _by_cid(non_mgr)
+            for cid in (c_act, c_done_sub, c_done_b1, c_done_res, c_done_ow):
+                assert m_open[str(cid)]["can_submit_feedback"] is False
+                assert m_open[str(cid)]["has_feedback"] is False
+
+        # C4: managing manager (owner for da/da_s) & org_admin state matrix + flip on submit
+        assert ow_open[str(c_act)]["can_submit_feedback"] is False
+        assert ow_open[str(c_act)]["has_feedback"] is False
+        assert ow_open[str(c_done_res)]["can_submit_feedback"] is False
+        assert ow_open[str(c_done_res)]["has_feedback"] is False
+        assert ow_open[str(c_done_sub)]["can_submit_feedback"] is True
+        assert ow_open[str(c_done_sub)]["has_feedback"] is False
+
+        r_fb_sub = _post(
+            client, env, "owner", f"/commitments/{c_done_sub}/feedback", fb_body
+        )
+        assert r_fb_sub.status_code == 201
+        for mgr_role in ("owner", "admin"):
+            after = _by_cid(mgr_role)
+            assert after[str(c_done_sub)]["can_submit_feedback"] is False
+            assert after[str(c_done_sub)]["has_feedback"] is True
+        adm_after = _by_cid("admin")
+        assert adm_after[str(c_done_b1)]["can_submit_feedback"] is False
+        assert adm_after[str(c_done_b1)]["has_feedback"] is True
+        assert adm_after[str(c_done_ow)]["can_submit_feedback"] is True
+        assert adm_after[str(c_done_ow)]["has_feedback"] is False
+
+        # Terminated employee with prior feedback keeps has_feedback=True, can_submit_feedback=False
+        res_emp = db.exec(
+            select(om.Employee).where(
+                om.Employee.org_id == env.oid, om.Employee.id == res_eid
+            )
+        ).one()
+        res_emp.employment_status = om.EmploymentStatus.ACTIVE
+        db.add(res_emp)
+        db.commit()
+        assert (
+            _post(
+                client, env, "owner", f"/commitments/{c_done_res}/feedback", fb_body
+            ).status_code
+            == 201
+        )
+        res_emp.employment_status = om.EmploymentStatus.INACTIVE
+        db.add(res_emp)
+        db.commit()
+        res_after = _by_cid("owner")[str(c_done_res)]
+        assert res_after["can_submit_feedback"] is False
+        assert res_after["has_feedback"] is True
+
+        # SYSTEM_WORKER sees False on all commitments
+        sys_det = queries.get_goal_detail(Principal.system_worker(env.oid), db, fgid)
+        assert all(
+            not c.can_submit_feedback and not c.has_feedback
+            for c in sys_det.commitments
+        )
+    finally:
+        db.rollback()
+        cc_t = cm.CollabCommitment.__table__  # type: ignore[attr-defined]
+        cw_t = cm.CollabWork.__table__  # type: ignore[attr-defined]
+        cg_t = cm.CollabGoal.__table__  # type: ignore[attr-defined]
+        db.exec(cc_t.delete().where(cm.CollabCommitment.goal_id == fgid))
+        db.exec(cw_t.delete().where(cm.CollabWork.goal_id == fgid))
+        db.exec(cg_t.delete().where(cm.CollabGoal.id == fgid))
+        db.commit()
+        _set_mode(db, env.oid, enabled=True, vis="department_scoped")

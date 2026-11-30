@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool
 from sqlmodel import Session, col, select
 
+from app.authz.policies import manages_department
 from app.authz.principal import Principal
 from app.domains import scheduling_core as sc
 from app.domains.audit.models import ActorKind
@@ -19,7 +20,7 @@ from app.domains.audit.service import record_audit
 from app.domains.base import utc_now
 from app.domains.capacity.models import CapacitySetting
 from app.domains.capacity.settings import require_enabled
-from app.domains.collab import commit_gate, graph_store, outputs, patch_codec
+from app.domains.collab import commit_gate, feedback, graph_store, outputs, patch_codec
 from app.domains.collab import models as cm
 from app.domains.collab import policy as cp
 from app.domains.org import models as om
@@ -93,6 +94,8 @@ class GoalCommitmentOut(_Out):
     tracking_state: cm.CommitmentTrackingState | None = None
     linked_task_id: UUID | None = None
     person_redacted: bool = False
+    can_submit_feedback: bool = False
+    has_feedback: bool = False
 
 
 class GoalSummary(_Out):
@@ -148,6 +151,7 @@ class PatchOut(_Out):
     base_revision: int
     created_at: datetime
     approvals: tuple[PatchApprovalOut, ...] = ()
+    my_pending_roles: tuple[cm.ApprovalRole, ...] = ()
     visibility_mode: cp.VisibilityMode = cp.VisibilityMode.DEPARTMENT_SCOPED
     has_redacted_cross_department: bool = False
 
@@ -227,6 +231,15 @@ def _gsum(
     return GoalSummary.model_validate(g).model_copy(update=u), red
 
 
+def _is_feedback_mgr(p: Principal, emp: om.Employee) -> bool:
+    return (
+        p.actor_type == ActorKind.USER
+        and p.user_id is not None
+        and p.employee_id != emp.id
+        and (p.is_org_admin or manages_department(p, emp.department_id))
+    )
+
+
 def _grows(db: Session, m: type[Any], oid: UUID, gid: UUID, *ord_: Any) -> list[Any]:
     q = select(m).where(m.org_id == oid, m.goal_id == gid).order_by(*ord_)
     return list(db.exec(q).all())
@@ -301,11 +314,39 @@ def get_goal_detail(
             d |= {"collaboration_kind": r.collaboration_kind, "person_redacted": True}
             rels_out.append(GoalRelationOut(**d))
 
-    cmts_out, seen_c = [], set()
+    vis_map: dict[UUID, tuple[om.Employee, bool]] = {}
     for c in cmts:
         emp = emps.get(c.employee_id)
         if _can(principal, vis, emp, gp) and emp is not None:
-            upd = {"employee_name": emp.display_name}
+            vis_map[c.id] = (emp, _is_feedback_mgr(principal, emp))
+    elig = [
+        c.id
+        for c in cmts
+        if (entry := vis_map.get(c.id)) is not None
+        and entry[1]
+        and c.status == cm.CommitmentStatus.DONE
+    ]
+    recorded_fb = (
+        feedback.has_commitment_feedback(session, oid, elig) if elig else set()
+    )
+
+    cmts_out, seen_c = [], set()
+    for c in cmts:
+        if (entry := vis_map.get(c.id)) is not None:
+            emp, is_mgr = entry
+            is_done = c.status == cm.CommitmentStatus.DONE
+            has_fb = (c.id in recorded_fb) if (is_mgr and is_done) else False
+            can_fb = (
+                is_mgr
+                and is_done
+                and emp.employment_status == om.EmploymentStatus.ACTIVE
+                and not has_fb
+            )
+            upd: dict[str, Any] = {
+                "employee_name": emp.display_name,
+                "can_submit_feedback": can_fb,
+                "has_feedback": has_fb,
+            }
             cmts_out.append(GoalCommitmentOut.model_validate(c).model_copy(update=upd))
             continue
         red = True
@@ -465,7 +506,7 @@ def _proposer(
     return Principal(U, oid, uid, mem.employee_id, adm, managed_scope(db, oid, mids))
 
 
-def _pending_for(
+def _pending_roles_for(
     p: Principal,
     db: Session,
     patch: cm.CollabPatch,
@@ -475,13 +516,18 @@ def _pending_for(
     pc: dict[UUID, Principal],
     u_map: Mapping[UUID, om.Employee | None],
     now: datetime,
-) -> bool:
-    if patch.status != "pending" or patch.proposed_by_user_id == p.user_id:
-        return False
+) -> tuple[cm.ApprovalRole, ...]:
+    if (
+        patch.status != cm.PatchStatus.PENDING
+        or p.actor_type != ActorKind.USER
+        or p.user_id is None
+        or patch.proposed_by_user_id == p.user_id
+    ):
+        return ()
     if patch.hold_expires_at and commit_gate._utc(patch.hold_expires_at) <= now:
-        return False
-    if any(a.decision == "rejected" for a in apps):
-        return False
+        return ()
+    if any(a.decision == cm.ApprovalDecision.REJECTED for a in apps):
+        return ()
     oid, uid = p.org_id, patch.proposed_by_user_id
     prop = pc.get(uid) or pc.setdefault(uid, _proposer(db, oid, uid, u_map))
     try:
@@ -494,17 +540,20 @@ def _pending_for(
         gw = (goal.target_start, goal.target_end)
         plan = cp.ApprovalPolicy.resolve_required_approvals(db, **ak, goal_window=gw)
     except patch_codec.PatchInvalid, sc.PatchError, ValueError, cp.CollabForbidden:
-        return False
+        return ()
     done = {(a.approval_role.value, a.subject_employee_id) for a in apps}
+    roles: set[cm.ApprovalRole] = set()
     for req in plan.required_approvals:
-        if (req.approval_role.value, req.subject_employee_id) not in done:
-            try:
-                vk = {"org_id": oid, "proposed_by_user_id": uid}
-                cp.ApprovalPolicy.verify_approver(db, p, req, **vk)
-                return True
-            except cp.CollabForbidden:
-                continue
-    return False
+        if (req.approval_role.value, req.subject_employee_id) in done:
+            continue
+        try:
+            vk = {"org_id": oid, "proposed_by_user_id": uid}
+            cp.ApprovalPolicy.verify_approver(db, p, req, **vk)
+        except cp.CollabForbidden:
+            continue
+        roles.add(cm.ApprovalRole(req.approval_role.value))
+    sc_role = cm.ApprovalRole.SELF_CONSENT
+    return tuple(sorted(roles, key=lambda r: (r != sc_role, r.value)))
 
 
 def _serialize_patch(
@@ -516,6 +565,7 @@ def _serialize_patch(
     emps: Mapping[UUID, om.Employee],
     u_map: Mapping[UUID, om.Employee | None],
     gp: bool,
+    my_pending_roles: tuple[cm.ApprovalRole, ...] = (),
 ) -> PatchOut:
     pu = patch.proposed_by_user_id
     p_uid, p_name, p_red = _vis_u(p, vis, pu, u_map, gp)
@@ -552,8 +602,8 @@ def _serialize_patch(
     fr = patch.fail_reason if keep else "not_reached"
     upd: dict[str, Any] = {"goal_title": g_title, "fail_reason": fr, "ops": ops_out}
     upd |= {"proposed_by_user_id": p_uid, "proposed_by_name": p_name}
-    upd |= {"approvals": tuple(out), "visibility_mode": vis}
-    upd["has_redacted_cross_department"] = red
+    upd |= {"approvals": tuple(out), "my_pending_roles": my_pending_roles}
+    upd |= {"visibility_mode": vis, "has_redacted_cross_department": red}
     return PatchOut.model_validate(patch).model_copy(update=upd)
 
 
@@ -589,13 +639,22 @@ def _query_patches(
         amap[a.patch_id].append(a)
     emps, u_map = _people(db, oid)
     eff_now = commit_gate._utc(now) if now is not None else utc_now()
-    am = commit_gate._load_modes(db, oid)[1] if pending_for_me else None
+    has_pending = any(r.status == PS.PENDING for r in rows)
+    am = commit_gate._load_modes(db, oid)[1] if (not bad_p and has_pending) else None
     pc, out = dict[UUID, Principal](), list[PatchOut]()
     for r in rows:
         if (goal := goals.get(r.goal_id)) is not None:
             pa = amap.get(r.id, ())
-            if not am or _pending_for(p, db, r, goal, pa, am, pc, u_map, eff_now):
-                out.append(_serialize_patch(r, goal.title, pa, p, vis, emps, u_map, gp))
+            roles = (
+                _pending_roles_for(p, db, r, goal, pa, am, pc, u_map, eff_now)
+                if am is not None
+                else ()
+            )
+            if pending_for_me and not roles:
+                continue
+            out.append(
+                _serialize_patch(r, goal.title, pa, p, vis, emps, u_map, gp, roles)
+            )
     return out
 
 
