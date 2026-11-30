@@ -45,6 +45,10 @@
   "workNote": "Note",
   "workSubmit": "Submit Work",
   "workSubmitted": "Work submitted",
+  "errDateOrder": "End date cannot be earlier than start date. Please check and try again.",
+  "errInvalid": "The submitted details or date window are invalid. Please check and try again.",
+  "errOverload": "Insufficient member capacity in this window. Please adjust the dates or allocation.",
+  "errExpired": "This collaboration proposal has expired. Please submit again.",
   "settings": {
     "sectionTitle": "Collaboration Visibility & Approval Policy",
     "visibilityLabel": "Cross-department visibility",

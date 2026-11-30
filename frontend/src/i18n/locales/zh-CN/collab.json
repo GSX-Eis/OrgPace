@@ -45,6 +45,10 @@
   "workNote": "补充说明",
   "workSubmit": "提交工作项",
   "workSubmitted": "已提交工作项",
+  "errDateOrder": "结束日期不能早于开始日期，请检查后重试。",
+  "errInvalid": "填写内容或时间范围无效，请检查后重试。",
+  "errOverload": "当前时间窗内成员可用负荷不足，请调整日期或投入比例后重试。",
+  "errExpired": "该协作提议已过期，请重新提交。",
   "settings": {
     "sectionTitle": "协作可见范围与确认策略",
     "visibilityLabel": "跨部门可见范围",
