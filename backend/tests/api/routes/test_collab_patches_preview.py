@@ -818,19 +818,52 @@ def _del_p(db: Session, pid: UUID) -> None:
 def test_cb5_preview_pending_hold_consistency_and_exclude_patch_id(
     env: _Env, client: TestClient, db: Session
 ) -> None:
-    op = _cm(env.refs["emp_a"][1], env.w2, 40)
-    hp = _mk_p(db, env, [op])
+    aid, w2s = str(env.refs["emp_a"][1]), W2.isoformat()
+    op1, op2 = (
+        _cm(env.refs["emp_a"][1], env.w2, 40),
+        _cm(env.refs["emp_a"][1], env.w2, 40),
+    )
+    hp, hp2 = _mk_p(db, env, [op1]), _mk_p(db, env, [op2])
     try:
-        for ex in ({"exclude_patch_id": str(hp.id)}, {}):
-            js = {"goal_id": str(env.gid), "ops": [op], **ex}
-            r = _req(client, env, "admin", "post", "/patches/preview", json=js)
-            d = r.json()
-            di = d["diff_impact"]
-            assert r.status_code == 200 and d["is_feasible"]
-            assert d["feasibility"]["conclusion"] == "feasible" and di
-            assert not di["new_overloaded_weeks"]
-            assert not di["new_resource_conflict_chains"]
+        dep = _req(
+            client, env, "admin", "get", f"/outputs/dependency?patch_id={hp2.id}"
+        )
+        _del_p(db, hp2.id)
+        ddi = dep.json()["diff_impact"]
+        assert dep.status_code == 200 and [aid, w2s] in ddi["new_overloaded_weeks"]
+        r_no = _req(
+            client,
+            env,
+            "admin",
+            "post",
+            "/patches/preview",
+            json={"goal_id": str(env.gid), "ops": [op2]},
+        )
+        di0 = r_no.json()["diff_impact"]
+        assert r_no.status_code == 200 and [aid, w2s] in di0["new_overloaded_weeks"]
+        assert any(
+            x["person_id"] == aid and x["combined_load_percent"] == 100
+            for x in di0["new_resource_conflict_chains"]
+        )
+        r_ex = _req(
+            client,
+            env,
+            "admin",
+            "post",
+            "/patches/preview",
+            json={
+                "goal_id": str(env.gid),
+                "ops": [op2],
+                "exclude_patch_id": str(hp.id),
+            },
+        )
+        di1 = r_ex.json()["diff_impact"]
+        assert r_ex.status_code == 200 and [aid, w2s] not in di1["new_overloaded_weeks"]
+        assert not any(
+            x["person_id"] == aid for x in di1["new_resource_conflict_chains"]
+        )
     finally:
+        _del_p(db, hp2.id)
         _del_p(db, hp.id)
 
 
@@ -893,7 +926,9 @@ def test_cb1_draft_cards_read_isolation_and_zero_writes(
         assert c0["person_name"] == env.refs["emp_a"][2] and c0["work_title"] == "W2"
         pv_js = {k: d[k] for k in ("goal_id", "ops", "note", "allow_elastic")}
         pv = _req(client, env, "emp_a", "post", "/patches/preview", json=pv_js)
-        assert pv.status_code == 200 and pv.json()["is_feasible"]
+        pj = pv.json()
+        assert pv.status_code == 200 and pj["committable"]
+        assert not pj["diff_impact"]["new_overloaded_weeks"]
         assert _freeze(db, env.oid) == before
         for role in ("emp_b1", "admin", "foreign"):
             assert gc(role).status_code == 404

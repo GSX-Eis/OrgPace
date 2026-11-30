@@ -475,7 +475,7 @@ def test_cb7_allow_elastic_persists_and_blocks_escalation(
 ) -> None:
     b3, g = env.eid["emp_b3"], str(env.gm)
 
-    def prop(el: bool, pct: int = 70, **kw: Any) -> httpx.Response:
+    def prop(el: bool, pct: int = 20, **kw: Any) -> httpx.Response:
         js = {"goal_id": g, "ops": [_op(b3, env.w2, pct)], "allow_elastic": el, **kw}
         return _call(client, env, "owner", "post", "/patches", js)
 
@@ -508,7 +508,7 @@ def test_cb7_allow_elastic_persists_and_blocks_escalation(
         assert dec("emp_b3", dc_id).json()["status"] == "committed"
         clean(dc_id)
 
-        rne = prop(False, pct=50)
+        rne = prop(False, pct=10)
         ne_id = rne.json()["id"]
         assert rne.status_code == 201 and not rne.json()["allow_elastic"]
         wk = _q(db, CWk, org_id=env.oid, employee_id=b3, week_start=W2)[0]
