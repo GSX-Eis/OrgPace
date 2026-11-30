@@ -169,7 +169,7 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   }
 
   const tokens = new Map<string, string>()
-  for (const account of [empA, empB1, mgrB]) {
+  for (const account of [empA, empB1, empB2, mgrB]) {
     const reset = await post(
       `${base}/accounts/${account.account!.user_id}/reset-password`,
       {},
@@ -200,30 +200,38 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
       { token, orgId: admin.org_id },
     )
   }
-  const mkCommit = (
-    workId: string,
-    start: string,
-    end: string,
-    percent: number,
-    role: string,
-  ) => ({
-    op: "upsert_commitment",
-    commitment: {
-      commitment_id: crypto.randomUUID(),
-      person_id: empB1.id,
-      work_id: workId,
-      allocation_percent: percent,
-      start_date: start,
-      end_date: end,
-      role_in_work: role,
-    },
-  })
-  const propose = (note: string, ops: object[]) =>
+  const proposeFor = (gid: string, note: string, ops: object[]) =>
     post(
       `${base}/collab/patches`,
-      { goal_id: goalId, kind: "propose", note, ops },
+      { goal_id: gid, kind: "propose", note, ops },
       tokens.get("A1"),
     )
+  const submitUiInvite = async (opts: {
+    work: string
+    person: string
+    role: string
+    start: string
+    end: string
+    allocation: string
+    elastic?: boolean
+    note: string
+  }) => {
+    await page.getByRole("button", { name: "邀请协作成员" }).click()
+    const drawer = page.getByRole("dialog", { name: "邀请协作成员" })
+    await drawer.getByLabel("选择工作项").selectOption({ label: opts.work })
+    await expect(drawer.getByLabel("协作成员")).toBeEnabled()
+    await drawer.getByLabel("协作成员").selectOption({ label: opts.person })
+    await drawer.getByLabel("协作角色").selectOption({ label: opts.role })
+    await drawer.getByLabel("开始日期").fill(opts.start)
+    await drawer.getByLabel("结束日期").fill(opts.end)
+    await drawer.getByLabel("投入比例（%）").fill(opts.allocation)
+    if (opts.elastic) {
+      await drawer.getByLabel("使用 30% 弹性配额").check()
+    }
+    await drawer.getByLabel("补充说明").fill(opts.note)
+    await drawer.getByRole("button", { name: "发送协作邀请" }).click()
+    await expect(drawer).toHaveCount(0)
+  }
 
   // 1. Admin enables collaboration in /admin/rules and switches visibility/approval modes.
   await signIn(admin.access_token)
@@ -278,6 +286,19 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
 
   await signIn(tokens.get("A1")!)
   await page.goto("/collab")
+  // Workload global view is directly accessible before any goal exists.
+  await page.getByRole("tab", { name: "负荷" }).click()
+  await expect(page.getByText("能力维度产能瓶颈")).toBeVisible()
+  await expect(
+    page.getByText("统计口径：企业全局（跨全部协作目标）").first(),
+  ).toBeVisible()
+  await expect(page.getByRole("button", { name: "企业全局" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  )
+  await expect(page.getByRole("button", { name: "当前目标" })).toBeDisabled()
+  await page.getByRole("tab", { name: "排期" }).click()
+
   await page.getByRole("button", { name: "新建目标" }).click()
   const goalDrawer = page.getByRole("dialog", { name: "新建目标" })
   await goalDrawer.getByLabel("目标名称").fill("跨部门联合发布")
@@ -314,7 +335,7 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   const work1Id = (await detailRes.json()).works[0].id as string
 
   const work2Id = crypto.randomUUID()
-  await propose("补充联调工作与依赖", [
+  await proposeFor(goalId, "补充联调工作与依赖", [
     {
       op: "add_work",
       work: {
@@ -326,7 +347,7 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
         window_end: w2End,
         work_kind: "execution",
         headcount: 1,
-        allocation_percent: 30,
+        allocation_percent: 80,
         required_capabilities: [
           { key: "delivery", minimum_level: "routine", required: true },
         ],
@@ -344,17 +365,71 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     },
   ])
 
-  const commitPatch = await propose("邀请研发乙协同并建立结对关系", [
-    mkCommit(work1Id, w1Start, w1End, 30, "co_design"),
-    mkCommit(work2Id, w2Start, w2End, 30, "execution"),
+  // Second Goal competing for the same "delivery" capability across w2Start..w2End (CB6).
+  await page.getByRole("button", { name: "新建目标" }).click()
+  const goal2Drawer = page.getByRole("dialog", { name: "新建目标" })
+  await goal2Drawer.getByLabel("目标名称").fill("全球合规冲刺")
+  await goal2Drawer.getByLabel("目标说明").fill("跨目标产能竞争验证")
+  await goal2Drawer.getByLabel("开始日期").fill(w2Start)
+  await goal2Drawer.getByLabel("结束日期").fill(w2End)
+  await goal2Drawer.getByRole("button", { name: "创建目标" }).click()
+  await expect(goal2Drawer).toHaveCount(0)
+  const goal2Id = new URL(page.url()).searchParams.get("goal")!
+  expect(goal2Id && goal2Id !== goalId).toBeTruthy()
+  await proposeFor(goal2Id, "新增合规基线梳理工作", [
+    {
+      op: "add_work",
+      work: {
+        work_id: crypto.randomUUID(),
+        goal_id: goal2Id,
+        title: "合规基线梳理",
+        deliverable: "合规清单",
+        window_start: w2Start,
+        window_end: w2End,
+        work_kind: "execution",
+        headcount: 1,
+        allocation_percent: 80,
+        required_capabilities: [
+          { key: "delivery", minimum_level: "routine", required: true },
+        ],
+      },
+    },
   ])
 
-  const rejectPatch = await propose("备选评审邀请", [
-    mkCommit(work2Id, w2Start, w2End, 10, "review_mentoring"),
-  ])
+  // Manager B submits regular UI collaboration invitations (+ rejection candidate).
+  await signIn(tokens.get("MB")!)
+  await page.goto(`/collab?goal=${goalId}`)
+  await submitUiInvite({
+    work: "接口方案设计",
+    person: "研发乙",
+    role: "联合共创",
+    start: w1Start,
+    end: w1End,
+    allocation: "30",
+    note: "邀请研发乙协同方案设计",
+  })
+  await submitUiInvite({
+    work: "联调集成测试",
+    person: "研发乙",
+    role: "独立负责",
+    start: w2Start,
+    end: w2End,
+    allocation: "30",
+    note: "邀请研发乙负责联调测试",
+  })
+  await submitUiInvite({
+    work: "接口方案设计",
+    person: "研发丙",
+    role: "指导 Review",
+    start: w1Start,
+    end: w1End,
+    allocation: "10",
+    note: "备选评审邀请",
+  })
 
   // Verify 3 tabs render and read-only RT delay simulation does not mutate backend schedule.
-  await page.reload()
+  await signIn(tokens.get("A1")!)
+  await page.goto(`/collab?goal=${goalId}`)
   await expect(page.getByText("联调集成测试")).toBeVisible()
   await page.getByRole("tab", { name: "负荷" }).click()
   await expect(page.getByText("能力维度产能瓶颈")).toBeVisible()
@@ -384,15 +459,27 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   await expect(page.getByText(`${w1Start} 至 ${w1End}`)).toBeVisible()
   await expect(page.getByText(`${w2Start} 至 ${w2End}`)).toBeVisible()
 
-  // 3. Approval & private-reason rejection flow.
+  // 3. Approval fact verification (CB4), elastic quota (CB7), & private-reason rejection flow.
+  const b1Summary1 = `邀请 研发乙 参与「接口方案设计」（联合共创 · 投入 30% · ${w1Start} 至 ${w1End}）`
+  const b1Summary2 = `邀请 研发乙 参与「联调集成测试」（独立负责 · 投入 30% · ${w2Start} 至 ${w2End}）`
+  const b2RejectSummary = `邀请 研发丙 参与「接口方案设计」（指导 Review · 投入 10% · ${w1Start} 至 ${w1End}）`
+  const b2ElasticSummary = `邀请 研发丙 参与「接口方案设计」（独立负责 · 投入 80% · ${w1Start} 至 ${w1End}）`
+
   await signIn(tokens.get("B1")!)
   await page.goto(`/collab?goal=${goalId}&tab=approvals`)
-  const approveCard = page.locator(`[data-patch-id="${commitPatch.id}"]`)
-  await expect(approveCard).toBeVisible()
-  await approveCard.getByRole("button", { name: "同意" }).click()
-  await expect(approveCard).toContainText("已生效")
+  for (const summaryText of [b1Summary1, b1Summary2]) {
+    const card = page.locator("[data-patch-id]", { hasText: summaryText })
+    await expect(card).toBeVisible()
+    await card.getByRole("button", { name: "同意" }).click()
+    await expect(card).toContainText("本人确认（研发乙）：已同意")
+  }
 
-  const rejectCard = page.locator(`[data-patch-id="${rejectPatch.id}"]`)
+  await signIn(tokens.get("B2")!)
+  await page.goto(`/collab?goal=${goalId}&tab=approvals`)
+  const rejectCard = page.locator("[data-patch-id]", {
+    hasText: b2RejectSummary,
+  })
+  await expect(rejectCard).toBeVisible()
   await rejectCard.getByRole("button", { name: "拒绝" }).click()
   await expect(
     rejectCard.getByText("拒绝理由仅本人可见，不会写入画像或用于考核"),
@@ -402,14 +489,25 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   await rejectCard.getByRole("button", { name: "确认拒绝" }).click()
   await expect(rejectCard).toContainText(`我的拒绝理由：${privateReason}`)
 
-  // Proposer (A1) sees "未达成" and never sees B1's private rejection reason.
+  // Goal owner (A1) in department_scoped mode sees redacted cross-department proposals, "未达成" without private reason, and approves regular invites.
   await signIn(tokens.get("A1")!)
   await page.goto(`/collab?goal=${goalId}&tab=approvals`)
-  const a1RejectCard = page.locator(`[data-patch-id="${rejectPatch.id}"]`)
-  await expect(a1RejectCard).toContainText("未达成")
+  const a1RejectCard = page
+    .locator("[data-patch-id]", { hasText: "未达成" })
+    .filter({ hasText: "接口方案设计" })
+  await expect(a1RejectCard).toContainText("未生效")
   await expect(page.locator("body")).not.toContainText(privateReason)
+  const pendingCards = page
+    .locator("section", { hasText: "待我确认的协作提议" })
+    .locator("[data-patch-id]")
+  await expect(pendingCards).toHaveCount(2)
+  for (let i = 0; i < 2; i++) {
+    await pendingCards.first().getByRole("button", { name: "同意" }).click()
+    await expect(pendingCards).toHaveCount(1 - i)
+  }
+  await expect(page.getByText("暂无待你确认的协作提议。")).toBeVisible()
 
-  // Add person_collaboration relation (empA -> empB1) so Dependency tab tests redacted vs open pairings.
+  // Add person_collaboration relation (empA -> empB1) before elastic 80% commitment so non-elastic validation stays within regular cap.
   const relPatch = await post(
     `${base}/collab/patches`,
     {
@@ -443,6 +541,45 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     tokens.get("B1"),
   )
 
+  // CB7: Manager B submits 80% elastic invitation via UI, B2 and A1 approve with elastic pass-through.
+  await signIn(tokens.get("MB")!)
+  await page.goto(`/collab?goal=${goalId}`)
+  await submitUiInvite({
+    work: "接口方案设计",
+    person: "研发丙",
+    role: "独立负责",
+    start: w1Start,
+    end: w1End,
+    allocation: "80",
+    elastic: true,
+    note: "弹性配额攻坚邀请",
+  })
+
+  await signIn(tokens.get("B2")!)
+  await page.goto(`/collab?goal=${goalId}&tab=approvals`)
+  const elasticCard = page.locator("[data-patch-id]", {
+    hasText: b2ElasticSummary,
+  })
+  await expect(elasticCard).toBeVisible()
+  await expect(elasticCard).toContainText("使用 30% 弹性配额")
+  await expect(elasticCard).toContainText("本方案将动用 30% 弹性配额")
+  await elasticCard.getByRole("button", { name: "同意" }).click()
+  await expect(elasticCard).toContainText("本人确认（研发丙）：已同意")
+
+  await signIn(tokens.get("A1")!)
+  await page.goto(`/collab?goal=${goalId}&tab=approvals`)
+  await expect(pendingCards).toHaveCount(1)
+  await expect(
+    pendingCards.filter({ hasText: "使用 30% 弹性配额" }),
+  ).toHaveCount(1)
+  await pendingCards.first().getByRole("button", { name: "同意" }).click()
+  await expect(page.getByText("暂无待你确认的协作提议。")).toBeVisible()
+  await expect(
+    page
+      .locator("section", { hasText: "本目标其他协作记录" })
+      .locator("[data-patch-id]", { hasText: "已生效" }),
+  ).toHaveCount(4)
+
   // 4. Dual visibility modes (department_scoped redacted vs open visible) across all 3 views.
   const assertNoDeptBLeak = async () => {
     const body = page.locator("body")
@@ -464,6 +601,14 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   await expect(page.getByText("已按范围隐藏").first()).toBeVisible()
   await expect(page.getByText("交付能力：已按范围隐藏")).toBeVisible()
   await assertNoDeptBLeak()
+  // C3: Switching to enterprise-wide global view in department_scoped mode still leaks zero cross-department names/IDs.
+  await page.getByRole("button", { name: "企业全局" }).click()
+  await expect(page.getByRole("button", { name: "企业全局" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  )
+  await expect(page.getByText("交付能力：已按范围隐藏")).toBeVisible()
+  await assertNoDeptBLeak()
 
   await page.getByRole("tab", { name: "依赖与影响" }).click()
   await expect(
@@ -473,7 +618,7 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   await expect(page.getByText("跨部门负荷已脱敏")).toBeVisible()
   await assertNoDeptBLeak()
 
-  // Switch org visibility_mode to "open" and verify cross-department details become visible.
+  // Switch org visibility_mode to "open" and verify cross-department details & CB6 global bottleneck become visible.
   const openRes = await request.put(`${base}/collab/settings`, {
     headers: adminHeaders,
     data: { visibility_mode: "open", approval_mode: "direct_consent" },
@@ -488,9 +633,22 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   await expect(page.getByText("总计：跨部门详情已脱敏")).toHaveCount(0)
 
   await page.getByRole("tab", { name: "负荷" }).click()
+  await expect(page.getByText("当前目标投入：")).toBeVisible()
+  await expect(
+    page.getByText("统计口径：企业全局（跨全部协作目标）").first(),
+  ).toBeVisible()
+  await expect(
+    page.getByText(
+      "需求 320 百分点·周 · 可用 280 百分点·周 · 缺口 40 百分点·周",
+    ),
+  ).toBeVisible()
+  await expect(page.getByText("存在缺口").first()).toBeVisible()
+  await page.getByRole("button", { name: "企业全局" }).click()
+  await expect(page.getByText("全局协作投入：")).toBeVisible()
   await expect(page.getByText("研发乙").first()).toBeVisible()
   await expect(page.getByText("研发丙").first()).toBeVisible()
   await expect(page.getByText("已按范围隐藏")).toHaveCount(0)
+  await page.getByRole("button", { name: "当前目标" }).click()
 
   await page.getByRole("tab", { name: "依赖与影响" }).click()
   await expect(page.getByText("产品甲 → 研发乙")).toBeVisible()
@@ -507,9 +665,13 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     "接口契约文档",
     "联调集成测试",
     "联调验收报告",
+    "全球合规冲刺",
+    "合规基线梳理",
     "手工创建",
     "补充联调工作与依赖",
-    "邀请研发乙协同并建立结对关系",
+    "邀请研发乙协同方案设计",
+    "邀请研发乙负责联调测试",
+    "弹性配额攻坚邀请",
     "建立产品甲与研发乙结对关系",
     "备选评审邀请",
     "产品甲",
@@ -566,7 +728,26 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   ])
   await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN")
 
-  // 6. Legacy /capacity zero-regression check.
+  // 6. Reporting manager marks commitment completed and immediately submits completion feedback (CB8).
+  await signIn(tokens.get("MB")!)
+  await page.goto(`/collab?goal=${goalId}&tab=approvals`)
+  const cmtCard = page.locator("[data-commitment-id]", {
+    hasText: "研发乙 · 联调集成测试",
+  })
+  await expect(cmtCard).toBeVisible()
+  await cmtCard.getByRole("button", { name: "标记完工" }).click()
+  await expect(cmtCard.getByRole("button", { name: "标记完工" })).toHaveCount(0)
+  const fbBtn = cmtCard.getByRole("button", { name: "填写完工反馈" })
+  await expect(fbBtn).toBeVisible()
+  await fbBtn.click()
+  await cmtCard
+    .locator("textarea")
+    .fill("交付联调按期高质量完成，跨部门协作沟通顺畅，产研对齐及时。")
+  await expect(cmtCard.getByLabel("交付能力")).toBeChecked()
+  await cmtCard.getByRole("button", { name: "提交反馈" }).click()
+  await expect(cmtCard).toContainText("已提交完工反馈")
+
+  // 7. Legacy /capacity zero-regression check.
   await page.goto("/capacity")
   await expect(
     page.getByRole("heading", { name: "我的负荷", exact: true }),
