@@ -198,7 +198,9 @@ describe("plainLabels and bilingual collab dictionary", () => {
         locale === "zh-CN" ? "未生效" : "Not Applied",
       )
     }
-    const cases: Array<[string, boolean, string | null | undefined, string | null]> = [
+    const cases: Array<
+      [string, boolean, string | null | undefined, string | null]
+    > = [
       ["not_reached", true, "secret", null],
       ["rejected", true, "secret", null],
       ["not_reached", false, "secret", null],

@@ -87,33 +87,25 @@ describe("CollabWorkbench", () => {
   })
 
   test("approval partitioning and done-commitment feedback filtering", () => {
-    const base = {
+    const b = {
       goal_id: "g1",
       kind: "propose" as const,
       status: "pending" as const,
       base_revision: 1,
       created_at: "2026-12-01T00:00:00Z",
     }
-    const patches = [
-      { ...base, id: "p1", proposed_by_user_id: "u2" },
-      { ...base, id: "p2", proposed_by_user_id: "u1" },
-      {
-        ...base,
-        id: "p3",
-        proposed_by_user_id: "u3",
-        status: "failed" as const,
-      },
+    const ps = [
+      { ...b, id: "p1", proposed_by_user_id: "u2" },
+      { ...b, id: "p2", proposed_by_user_id: "u1" },
+      { ...b, id: "p3", proposed_by_user_id: "u3", status: "failed" as const },
     ]
-    const parts = A.partitionPatches([patches[0]], patches, "u1")
+    const parts = A.partitionPatches([ps[0]], ps, "u1")
     deepEqual(
-      [
-        parts.pending.map((p) => p.id),
-        parts.proposed.map((p) => p.id),
-        parts.other.map((p) => p.id),
-      ],
+      [parts.pending, parts.proposed, parts.other].map((xs) =>
+        xs.map((p) => p.id),
+      ),
       [["p1"], ["p2"], ["p3"]],
     )
-
     const cmts = [
       { id: "c1", work_id: "w1", employee_id: "e2", status: "done" as const },
       { id: "c2", work_id: "w1", employee_id: "e1", status: "done" as const },

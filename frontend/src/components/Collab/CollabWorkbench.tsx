@@ -4,6 +4,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query"
+import { AxiosError } from "axios"
 import { Plus } from "lucide-react"
 import { type ComponentProps, type ReactNode, useId, useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -33,17 +34,15 @@ import {
 } from "@/components/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { CollabApprovalPanel } from "./CollabApprovalPanel"
-import {
-  type CollabLabelKey,
-  collabErrorMessage,
-  collabKeys,
-  collabLabel,
-  relationLabel,
-} from "./plainLabels"
+import { type CollabLabelKey, collabLabel, relationLabel } from "./plainLabels"
 
-export { collabErrorMessage, collabKeys }
 export type CollabTab = "schedule" | "workload" | "dependency" | "approvals"
 export type CollabSearch = { goal?: string; tab?: CollabTab; patch?: string }
+export const collabKeys = {
+  all: (orgId: string) => ["collab", orgId] as const,
+  goals: (orgId: string) => ["collab", orgId, "goals"] as const,
+  goal: (orgId: string, id: string) => ["collab", orgId, "goal", id] as const,
+}
 
 const TABS: [CollabTab, string][] = [
   ["schedule", "collab.tabSchedule"],
@@ -57,6 +56,14 @@ const WORK_KINDS: WorkKind[] = [
   "review_mentoring",
   "verification",
 ]
+const ERR: Record<string, string> = {
+  patch_invalid: "collab.errInvalid",
+  patch_error: "collab.errInvalid",
+  patch_apply_failed: "collab.errInvalid",
+  expired: "collab.errExpired",
+  over_regular_cap: "collab.errOverload",
+  overload: "collab.errOverload",
+}
 const muted = "text-xs text-muted-foreground"
 const rowCls =
   "flex flex-wrap items-center justify-between gap-2 rounded-md border border-surface-border p-2.5 text-sm"
@@ -133,6 +140,24 @@ export const buildAddWorkInput = (
     },
   ],
 })
+
+export function collabErrorMessage(
+  err: unknown,
+  t: (k: string) => string,
+): string | null {
+  if (!err) return null
+  if (!(err instanceof AxiosError)) return t("common.errors.fallback")
+  if (!err.response) return t("common.errors.network")
+  const hit = ((err.response.data?.detail?.codes ?? []) as string[]).find(
+    (c) => ERR[c],
+  )
+  if (hit) return t(ERR[hit])
+  const st = err.response.status
+  if (st === 422) return t("common.errors.validation")
+  return [400, 403, 404, 409].includes(st)
+    ? t(`common.errors.http${st}`)
+    : t("common.errors.fallback")
+}
 
 export function submitCollabForm(
   fd: FormData,
@@ -496,6 +521,7 @@ export function CollabWorkbench({
                 goalId={currentGoalId}
                 goalDetail={d}
                 highlightPatchId={selectedPatchId}
+                formatError={(e) => collabErrorMessage(e, t)}
                 onLocateGoal={
                   !selectedGoalId
                     ? (gid) =>
@@ -506,11 +532,9 @@ export function CollabWorkbench({
                         })
                     : undefined
                 }
-                onRefresh={async () => {
-                  await client.invalidateQueries({
-                    queryKey: collabKeys.all(orgId),
-                  })
-                }}
+                onRefresh={() =>
+                  client.invalidateQueries({ queryKey: collabKeys.all(orgId) })
+                }
               />
             </TabsContent>
           </Tabs>
