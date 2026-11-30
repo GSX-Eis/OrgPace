@@ -423,6 +423,31 @@ def session_scope(db: Session, principal: Principal) -> dict[str, JsonValue]:
     }
 
 
+def is_complete_scope(previous: JsonValue | None) -> bool:
+    if not isinstance(previous, dict):
+        return False
+    if not (
+        isinstance(previous.get("is_org_admin"), bool)
+        and isinstance(previous.get("capacity_enabled"), bool)
+        and isinstance(previous.get("managed_department_ids"), list)
+    ):
+        return False
+    if "read_employee_ids" in previous:
+        if (
+            not isinstance(previous.get("read_employee_ids"), list)
+            or previous.get("read_scope_format") != READ_SCOPE_FORMAT
+        ):
+            return False
+    elif not isinstance(previous.get("visible_employee_ids"), list):
+        return False
+    if "collab_read_employee_ids" in previous and not (
+        isinstance(previous.get("collab_read_employee_ids"), list)
+        and isinstance(previous.get("collab_visibility_mode"), str)
+    ):
+        return False
+    return True
+
+
 def scope_shrank(
     previous: JsonValue | None,
     current: dict[str, JsonValue],

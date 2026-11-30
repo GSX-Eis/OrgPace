@@ -137,6 +137,7 @@ class CoordinationInput(BaseModel):
         "analyze_output",
         "propose_graph_patch",
         "solve_schedule",
+        "submit_patch_for_confirmation",
     ]
     arguments: dict[str, JsonValue]
 
@@ -446,7 +447,7 @@ def definitions(
             else [
                 ToolDefinition(
                     name="coordination",
-                    description="按当前用户权限只读查询协作人员空闲、图结构与排期影响分析。\n"
+                    description="按当前用户权限查询协作人员空闲、图结构、排期影响分析、沙盒推演与生成网页确认卡。\n"
                     + json.dumps(
                         {
                             k: v
@@ -1129,6 +1130,7 @@ def _call(
                             p,
                             coord_request.function,
                             coord_request.arguments,
+                            cards=cards,
                             on_read=on_collab_read
                             if on_collab_read is not None
                             else on_read,
