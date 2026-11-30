@@ -320,24 +320,26 @@ function SettingsForm({ orgId }: { orgId: string }) {
               </div>
             ))}
             <SetupError error={collabSettings.error || saveCollab.error} />
-            <div className="flex flex-wrap gap-2">
-              <Button size="sm" type="submit" disabled={!collabChanges}>
-                {saveCollab.isPending
-                  ? t("capacity.common.saving")
-                  : t("collab.settings.saveBtn")}
-              </Button>
-              {collabSettings.isError && (
-                <Button
-                  size="sm"
-                  type="button"
-                  variant="outline"
-                  onClick={() => collabSettings.refetch()}
-                >
-                  {t("common.actions.retry")}
-                </Button>
-              )}
-            </div>
+            <Button
+              size="sm"
+              type="submit"
+              disabled={!collabChanges || saveCollab.isPending}
+            >
+              {saveCollab.isPending
+                ? t("capacity.common.saving")
+                : t("collab.settings.saveBtn")}
+            </Button>
           </fieldset>
+          {collabSettings.isError && (
+            <Button
+              size="sm"
+              type="button"
+              variant="outline"
+              onClick={() => collabSettings.refetch()}
+            >
+              {t("common.actions.retry")}
+            </Button>
+          )}
           {saveCollab.isSuccess && !collabChanges && (
             <p role="status">{t("collab.settings.savedStatus")}</p>
           )}
