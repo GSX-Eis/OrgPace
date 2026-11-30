@@ -362,6 +362,12 @@ import type {
   collabCreateCollabGoalData,
   collabCreateCollabGoalErrors,
   collabCreateCollabGoalResponses,
+  collabCreateCommitmentFeedbackData,
+  collabCreateCommitmentFeedbackErrors,
+  collabCreateCommitmentFeedbackResponses,
+  collabDecideCollabPatchData,
+  collabDecideCollabPatchErrors,
+  collabDecideCollabPatchResponses,
   collabEvaluateCollabFeasibilityData,
   collabEvaluateCollabFeasibilityErrors,
   collabEvaluateCollabFeasibilityResponses,
@@ -371,6 +377,9 @@ import type {
   collabGetCollabPatchDetailData,
   collabGetCollabPatchDetailErrors,
   collabGetCollabPatchDetailResponses,
+  collabGetCollabSettingsData,
+  collabGetCollabSettingsErrors,
+  collabGetCollabSettingsResponses,
   collabListCollabGoalsData,
   collabListCollabGoalsErrors,
   collabListCollabGoalsResponses,
@@ -380,6 +389,12 @@ import type {
   collabPreviewCollabPatchData,
   collabPreviewCollabPatchErrors,
   collabPreviewCollabPatchResponses,
+  collabProposeCollabPatchData,
+  collabProposeCollabPatchErrors,
+  collabProposeCollabPatchResponses,
+  collabPutCollabSettingsData,
+  collabPutCollabSettingsErrors,
+  collabPutCollabSettingsResponses,
   collabReadDependencyOutputData,
   collabReadDependencyOutputErrors,
   collabReadDependencyOutputResponses,
@@ -389,6 +404,9 @@ import type {
   collabReadWorkloadOutputData,
   collabReadWorkloadOutputErrors,
   collabReadWorkloadOutputResponses,
+  collabWithdrawCollabPatchData,
+  collabWithdrawCollabPatchErrors,
+  collabWithdrawCollabPatchResponses,
   draftingSettingsGetAutoDraftData,
   draftingSettingsGetAutoDraftErrors,
   draftingSettingsGetAutoDraftResponses,
@@ -2035,6 +2053,28 @@ export class CollabService {
   }
 
   /**
+   * Propose Collab Patch
+   */
+  public static proposeCollabPatch<ThrowOnError extends boolean = true>(
+    options: Options<collabProposeCollabPatchData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabProposeCollabPatchResponses,
+      collabProposeCollabPatchErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/patches",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
+    })
+  }
+
+  /**
    * Get Collab Patch Detail
    */
   public static getCollabPatchDetail<ThrowOnError extends boolean = true>(
@@ -2066,6 +2106,108 @@ export class CollabService {
       responseType: "json",
       security: [{ scheme: "bearer", type: "http" }],
       url: "/api/v1/orgs/{org_id}/collab/patches/preview",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
+    })
+  }
+
+  /**
+   * Decide Collab Patch
+   */
+  public static decideCollabPatch<ThrowOnError extends boolean = true>(
+    options: Options<collabDecideCollabPatchData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabDecideCollabPatchResponses,
+      collabDecideCollabPatchErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/patches/{patch_id}/decide",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
+    })
+  }
+
+  /**
+   * Withdraw Collab Patch
+   */
+  public static withdrawCollabPatch<ThrowOnError extends boolean = true>(
+    options: Options<collabWithdrawCollabPatchData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabWithdrawCollabPatchResponses,
+      collabWithdrawCollabPatchErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/patches/{patch_id}/withdraw",
+      ...options,
+    })
+  }
+
+  /**
+   * Create Commitment Feedback
+   */
+  public static createCommitmentFeedback<ThrowOnError extends boolean = true>(
+    options: Options<collabCreateCommitmentFeedbackData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabCreateCommitmentFeedbackResponses,
+      collabCreateCommitmentFeedbackErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/commitments/{commitment_id}/feedback",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
+    })
+  }
+
+  /**
+   * Get Collab Settings
+   */
+  public static getCollabSettings<ThrowOnError extends boolean = true>(
+    options: Options<collabGetCollabSettingsData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      collabGetCollabSettingsResponses,
+      collabGetCollabSettingsErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/settings",
+      ...options,
+    })
+  }
+
+  /**
+   * Put Collab Settings
+   */
+  public static putCollabSettings<ThrowOnError extends boolean = true>(
+    options: Options<collabPutCollabSettingsData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).put<
+      collabPutCollabSettingsResponses,
+      collabPutCollabSettingsErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/settings",
       ...options,
       headers: {
         "Content-Type": "application/json",

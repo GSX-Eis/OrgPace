@@ -1064,3 +1064,34 @@ def commit_patch(
     actors = [prop, *(ap for k, ap in approvers.items() if k != prop.user_id)]
     args = (principal, session, goal, pr, patch, emps)
     return _commit_locked(*args, actors, allow_elastic, via, eff_now)
+
+
+def withdraw_patch(
+    principal: Principal,
+    session: Session,
+    patch_id: UUID,
+    *,
+    via: str = "web",
+    now: datetime | None = None,
+) -> cm.CollabPatch:
+    """Withdraw a pending collaboration patch and release its 72h capacity hold."""
+    uid = _require_web_user(principal, via, "System accounts cannot withdraw patches")
+    eff_now = _utc(now) if now is not None else utc_now()
+    goal, pr, _, _ = _lock_ctx(principal, session, patch_id, via, eff_now)
+    if uid != pr.proposed_by_user_id and not principal.is_org_admin:
+        raise cp.CollabForbidden(
+            "Only the proposer or an org admin can withdraw this patch"
+        )
+    pr.status = cm.PatchStatus.WITHDRAWN
+    pr.fail_reason = None
+    pr.hold_expires_at = None
+    session.add(pr)
+    _audit(
+        principal,
+        session,
+        "collab.patch_withdrawn",
+        pr.id,
+        {"goal_id": str(goal.id), "via": via},
+    )
+    session.flush()
+    return pr

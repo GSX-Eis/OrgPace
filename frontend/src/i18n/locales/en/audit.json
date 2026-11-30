@@ -32,6 +32,8 @@
     "collab_patch_decided": "Review collaboration patch",
     "collab_patch_committed": "Commit collaboration patch",
     "collab_patch_failed": "Collaboration patch failed",
+    "collab_patch_withdrawn": "Withdraw collaboration patch",
+    "collab_settings_updated": "Update collaboration settings",
     "department_renamed": "Rename department",
     "department_moved": "Move department",
     "department_deleted": "Delete empty department",
