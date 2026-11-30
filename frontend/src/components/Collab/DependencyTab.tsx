@@ -112,7 +112,7 @@ export function DependencyTab({
   )
   const workTitles = { ...Object.fromEntries(workEntries), ...d.work_titles }
   const wt = (id?: string | null) => safeTitle(id, workTitles, untitled)
-  const pn = (id?: string | null, names = d.person_names) =>
+  const personName = (id?: string | null, names = d.person_names) =>
     safePersonName(id, names, red)
   const simWorks = workEntries.length
     ? workEntries
@@ -127,13 +127,13 @@ export function DependencyTab({
     ? [
         ...diff.new_resource_conflict_chains.map((c) =>
           t("collab.d.rConflict", {
-            person: pn(c.person_id, simNames),
+            person: personName(c.person_id, simNames),
             week: c.week_start,
             works: c.work_ids.map(wt).join(" × "),
           }),
         ),
         ...diff.new_overloaded_weeks.map(([pid, wk]) =>
-          t("collab.d.rOver", { person: pn(pid, simNames), week: wk }),
+          t("collab.d.rOver", { person: personName(pid, simNames), week: wk }),
         ),
         ...(diff.new_dependency_cycles ?? []).map((ch) =>
           t("collab.d.rCycle", { chain: chain(ch) }),
@@ -142,7 +142,10 @@ export function DependencyTab({
           t("collab.d.rLogic", { chain: chain(ch) }),
         ),
         ...(diff.new_insufficient_data_weeks ?? []).map(([pid, wk]) =>
-          t("collab.d.rInsuff", { person: pn(pid, simNames), week: wk }),
+          t("collab.d.rInsuff", {
+            person: personName(pid, simNames),
+            week: wk,
+          }),
         ),
       ]
     : []
@@ -208,7 +211,7 @@ export function DependencyTab({
           t("collab.emptyRelations"),
           (d.person_collaborations ?? []).map((e) => ({
             k: e.relation_id,
-            main: `${pn(e.source_id)} → ${pn(e.target_id)}`,
+            main: `${personName(e.source_id)} → ${personName(e.target_id)}`,
             sub: e.work_id ? wt(e.work_id) : undefined,
             badge: collabLabel(e.kind),
           })),
@@ -219,7 +222,7 @@ export function DependencyTab({
           (d.resource_conflicts ?? []).map((rc, i) => ({
             k: `${rc.work_a}-${rc.work_b}-${rc.week_start}-${i}`,
             main: `${wt(rc.work_a)} × ${wt(rc.work_b)}`,
-            sub: `${pn(rc.person_id)} · ${rc.week_start}`,
+            sub: `${personName(rc.person_id)} · ${rc.week_start}`,
             badge:
               rc.combined_load_percent != null && rc.cap_percent != null
                 ? t("collab.d.load", {
