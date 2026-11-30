@@ -12,7 +12,13 @@ from pydantic import BaseModel, Field, JsonValue, StrictBool, ValidationError
 from sqlmodel import Session, col, func, select
 
 from app.authz.principal import Principal
-from app.domains.bot import attachments, project_drafts, reviews, team_workload
+from app.domains.bot import (
+    attachments,
+    collab_tools,
+    project_drafts,
+    reviews,
+    team_workload,
+)
 from app.domains.bot import schemas as s
 from app.domains.bot.levels import name_levels
 from app.domains.bot.models import BotSession
@@ -126,6 +132,12 @@ class CoordinationInput(BaseModel):
         "get_forecast_config",
         "prepare_forecast_policy",
         "prepare_forecast_event",
+        "inspect_people",
+        "inspect_graph",
+        "analyze_output",
+        "propose_graph_patch",
+        "solve_schedule",
+        "submit_patch_for_confirmation",
     ]
     arguments: dict[str, JsonValue]
 
@@ -177,6 +189,7 @@ BOT_COORDINATION_FUNCTIONS = {
         "description": "注入、修改或删除阶段性业务波动事件（周一开始 1–26 周，支持 multiplier 系数或 delta 百分点）。只生成确认卡，点击确认后才落库并重算 26 周预测基线。",
         "parameters": capacity.PrepareForecastEventInput.model_json_schema(),
     },
+    **collab_tools.COLLAB_COORDINATION_FUNCTIONS,
     **{
         name: {
             "description": tool.description,
@@ -354,7 +367,7 @@ def definitions(
     coordination_enabled = bool(
         db is not None
         and p
-        and channel in ("web", "feishu")
+        and channel in ("web", "feishu", "slack")
         and read_capacity_settings(p, db).enabled
     )
     can_manage_forecast = bool(p and (p.is_org_admin or p.managed_department_ids))
@@ -398,7 +411,7 @@ def definitions(
                     or tool.name not in {"get_demand", "get_demand_basis"}
                 )
             ]
-            if db is not None and p and channel in ("web", "feishu")
+            if db is not None and p and channel in ("web", "feishu", "slack")
             else []
         )
         + team
@@ -993,7 +1006,7 @@ def _call(
     refreshed_forecast: list[bool] | None = None,
 ) -> JsonValue:
     if name in {"coordination", "prepare_plan_proposal"}:
-        if session.channel not in ("web", "feishu"):
+        if session.channel not in ("web", "feishu", "slack"):
             return {"error": "不允许调用此工具"}
         if not read_capacity_settings(p, db).enabled:
             return {
@@ -1077,6 +1090,17 @@ def _call(
                     if on_read:
                         on_read(set())
                     return result_data
+                if coord_request.function in collab_tools.COLLAB_COORDINATION_FUNCTIONS:
+                    return redact(
+                        collab_tools.call_collab_function(
+                            db,
+                            p,
+                            cards,
+                            coord_request.function,
+                            coord_request.arguments,
+                            on_read=on_read,
+                        )
+                    )
                 coord_tool = COORDINATION[coord_request.function]
                 input_body = coord_tool.input_model.model_validate(
                     coord_request.arguments
@@ -1238,7 +1262,7 @@ def _call(
             return {"error": "规划与负荷功能未开启"}
         return {"error": "请通过 coordination 调用此工具"}
     if name in capacity.TITLES or name in capacity.WRITES:
-        if session.channel not in ("web", "feishu"):
+        if session.channel not in ("web", "feishu", "slack"):
             return {"error": "不允许调用此工具"}
         return redact(capacity.call(db, p, cards, name, arguments))
     if name == "suggest_capability":

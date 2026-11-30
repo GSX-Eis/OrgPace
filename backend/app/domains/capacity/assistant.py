@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from fastapi import HTTPException
 from pydantic import BaseModel, JsonValue, ValidationError
@@ -767,7 +767,13 @@ def act(
                 tr("答复包含方案参数，请重新生成确认卡"),
             )
             return card
-        executor = _CARD_EXECUTORS[card.kind]
+        executor = _CARD_EXECUTORS.get(cast(CardKind, card.kind))
+        if executor is None:
+            card.status, card.result = (
+                "failed",
+                tr("协作确认与审批仅限网页端操作，请前往网页处理。"),
+            )
+            return card
         try:
             parsed = executor.parse(card.arguments, plan_reply)
         except ValidationError, KeyError, ValueError, TypeError:
