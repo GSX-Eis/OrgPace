@@ -740,8 +740,8 @@ def _approval_state(
     return proposer, plan, existing, done, approvers
 
 
-def _lock_ctx(
-    p: Principal, db: Session, pid: UUID, via: str, now: datetime
+def _lock_pending_patch(
+    p: Principal, db: Session, pid: UUID
 ) -> tuple[cm.CollabGoal, cm.CollabPatch, sc.GraphPatch, dict[UUID, om.Employee]]:
     CG, CP = cm.CollabGoal, cm.CollabPatch
     meta = db.exec(
@@ -759,14 +759,24 @@ def _lock_ctx(
     )
     if pr.status != cm.PatchStatus.PENDING:
         raise PatchConflict("Collaboration patch has already been processed")
+    return goal, pr, patch, emps
+
+
+def _fail_if_expired(
+    p: Principal,
+    db: Session,
+    gid: UUID,
+    pr: cm.CollabPatch,
+    via: str,
+    now: datetime,
+) -> None:
     if pr.hold_expires_at is not None and _utc(pr.hold_expires_at) <= now:
-        _fail_patch(p, db, goal.id, pr, "expired", via)
+        _fail_patch(Principal.system_worker(p.org_id), db, gid, pr, "expired", via)
         raise PatchFailed(
             "Collaboration patch hold has expired",
             codes=("expired",),
             fail_reason="expired",
         )
-    return goal, pr, patch, emps
 
 
 _PATCH_ERRS: tuple[tuple[type[Exception], tuple[str, ...], str], ...] = (
@@ -971,7 +981,7 @@ def decide_patch(
     except ValueError as exc:
         raise PatchInvalid("Invalid approval decision") from exc
     eff_now = _utc(now) if now is not None else utc_now()
-    goal, pr, patch, emps = _lock_ctx(principal, session, patch_id, via, eff_now)
+    goal, pr, patch, emps = _lock_pending_patch(principal, session, patch_id)
     if uid == pr.proposed_by_user_id:
         raise cp.SelfApprovalForbidden()
     prop, plan, existing, done, approvers = _approval_state(
@@ -1003,6 +1013,7 @@ def decide_patch(
         ):
             raise PatchConflict("Approver has already decided this patch")
         raise cp.CollabForbidden("Forbidden collaboration action")
+    _fail_if_expired(principal, session, goal.id, pr, via, eff_now)
     SC_R = cp.ApprovalRole.SELF_CONSENT
     to_rec = (
         sorted(matched, key=lambda r: r.approval_role != SC_R)[:1]
@@ -1051,7 +1062,7 @@ def commit_patch(
     """Verify caller authority and all approvals, then commit atomically."""
     uid = _require_web_user(principal, via, "System accounts cannot commit patches")
     eff_now = _utc(now) if now is not None else utc_now()
-    goal, pr, patch, emps = _lock_ctx(principal, session, patch_id, via, eff_now)
+    goal, pr, patch, emps = _lock_pending_patch(principal, session, patch_id)
     prop, plan, _, done, approvers = _approval_state(
         session, principal.org_id, goal, pr, patch, eff_now
     )
@@ -1061,6 +1072,39 @@ def commit_patch(
         raise cp.CollabForbidden("Not authorized to commit this collaboration patch")
     if not plan.can_direct_commit and not _all_done(plan, done):
         raise PatchConflict("Required collaboration patch approvals are incomplete")
+    _fail_if_expired(principal, session, goal.id, pr, via, eff_now)
     actors = [prop, *(ap for k, ap in approvers.items() if k != prop.user_id)]
     args = (principal, session, goal, pr, patch, emps)
     return _commit_locked(*args, actors, allow_elastic, via, eff_now)
+
+
+def withdraw_patch(
+    principal: Principal,
+    session: Session,
+    patch_id: UUID,
+    *,
+    via: str = "web",
+    now: datetime | None = None,
+) -> cm.CollabPatch:
+    """Withdraw a pending collaboration patch and release its 72h capacity hold."""
+    uid = _require_web_user(principal, via, "System accounts cannot withdraw patches")
+    eff_now = _utc(now) if now is not None else utc_now()
+    goal, pr, _, _ = _lock_pending_patch(principal, session, patch_id)
+    if uid != pr.proposed_by_user_id and not principal.is_org_admin:
+        raise cp.CollabForbidden(
+            "Only the proposer or an org admin can withdraw this patch"
+        )
+    _fail_if_expired(principal, session, goal.id, pr, via, eff_now)
+    pr.status = cm.PatchStatus.WITHDRAWN
+    pr.fail_reason = None
+    pr.hold_expires_at = None
+    session.add(pr)
+    _audit(
+        principal,
+        session,
+        "collab.patch_withdrawn",
+        pr.id,
+        {"goal_id": str(goal.id), "via": via},
+    )
+    session.flush()
+    return pr

@@ -491,6 +491,16 @@ export type ApplyImport = {
 }
 
 /**
+ * ApprovalDecision
+ */
+export type ApprovalDecision = "approved" | "rejected"
+
+/**
+ * ApprovalMode
+ */
+export type ApprovalMode = "direct_consent" | "manager_routed"
+
+/**
  * ApprovalRole
  */
 export type ApprovalRole = "goal_owner" | "self_consent" | "manager_of_person"
@@ -2182,6 +2192,30 @@ export type CollabSchedulePhase = {
    * Label
    */
   label?: string
+}
+
+/**
+ * CollabSettingsInput
+ *
+ * Payload for updating org collaboration visibility and approval policies.
+ */
+export type CollabSettingsInput = {
+  visibility_mode: VisibilityMode
+  approval_mode: ApprovalMode
+}
+
+/**
+ * CollabSettingsOut
+ *
+ * Serialized org collaboration policy configuration and module enabled flag.
+ */
+export type CollabSettingsOut = {
+  /**
+   * Enabled
+   */
+  enabled?: boolean
+  visibility_mode?: VisibilityMode
+  approval_mode?: ApprovalMode
 }
 
 /**
@@ -6955,6 +6989,23 @@ export type PatchApprovalOut = {
 }
 
 /**
+ * PatchDecideInput
+ *
+ * Input payload for approving or rejecting a pending GraphPatch.
+ */
+export type PatchDecideInput = {
+  decision: ApprovalDecision
+  /**
+   * Reason
+   */
+  reason?: string | null
+  /**
+   * Allow Elastic
+   */
+  allow_elastic?: boolean
+}
+
+/**
  * PatchKind
  */
 export type PatchKind = "propose" | "adjust" | "feedback_response" | "cancel"
@@ -7086,6 +7137,31 @@ export type PatchPreviewOut = {
    * Has Redacted Cross Department
    */
   has_redacted_cross_department?: boolean
+}
+
+/**
+ * PatchProposeInput
+ *
+ * Input payload for proposing or direct-committing a GraphPatch.
+ */
+export type PatchProposeInput = {
+  /**
+   * Goal Id
+   */
+  goal_id: string
+  /**
+   * Ops
+   */
+  ops: Array<JsonValue>
+  /**
+   * Note
+   */
+  note?: string
+  kind?: PatchKind
+  /**
+   * Allow Elastic
+   */
+  allow_elastic?: boolean
 }
 
 /**
@@ -14151,6 +14227,38 @@ export type collabListCollabPatchesResponses = {
 export type collabListCollabPatchesResponse =
   collabListCollabPatchesResponses[keyof collabListCollabPatchesResponses]
 
+export type collabProposeCollabPatchData = {
+  body: PatchProposeInput
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/patches"
+}
+
+export type collabProposeCollabPatchErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabProposeCollabPatchError =
+  collabProposeCollabPatchErrors[keyof collabProposeCollabPatchErrors]
+
+export type collabProposeCollabPatchResponses = {
+  /**
+   * Successful Response
+   */
+  201: PatchOut
+}
+
+export type collabProposeCollabPatchResponse =
+  collabProposeCollabPatchResponses[keyof collabProposeCollabPatchResponses]
+
 export type collabGetCollabPatchDetailData = {
   body?: never
   path: {
@@ -14218,6 +14326,180 @@ export type collabPreviewCollabPatchResponses = {
 
 export type collabPreviewCollabPatchResponse =
   collabPreviewCollabPatchResponses[keyof collabPreviewCollabPatchResponses]
+
+export type collabDecideCollabPatchData = {
+  body: PatchDecideInput
+  path: {
+    /**
+     * Patch Id
+     */
+    patch_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/patches/{patch_id}/decide"
+}
+
+export type collabDecideCollabPatchErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabDecideCollabPatchError =
+  collabDecideCollabPatchErrors[keyof collabDecideCollabPatchErrors]
+
+export type collabDecideCollabPatchResponses = {
+  /**
+   * Successful Response
+   */
+  200: PatchOut
+}
+
+export type collabDecideCollabPatchResponse =
+  collabDecideCollabPatchResponses[keyof collabDecideCollabPatchResponses]
+
+export type collabWithdrawCollabPatchData = {
+  body?: never
+  path: {
+    /**
+     * Patch Id
+     */
+    patch_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/patches/{patch_id}/withdraw"
+}
+
+export type collabWithdrawCollabPatchErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabWithdrawCollabPatchError =
+  collabWithdrawCollabPatchErrors[keyof collabWithdrawCollabPatchErrors]
+
+export type collabWithdrawCollabPatchResponses = {
+  /**
+   * Successful Response
+   */
+  200: PatchOut
+}
+
+export type collabWithdrawCollabPatchResponse =
+  collabWithdrawCollabPatchResponses[keyof collabWithdrawCollabPatchResponses]
+
+export type collabCreateCommitmentFeedbackData = {
+  body: FeedbackInput
+  path: {
+    /**
+     * Commitment Id
+     */
+    commitment_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/commitments/{commitment_id}/feedback"
+}
+
+export type collabCreateCommitmentFeedbackErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabCreateCommitmentFeedbackError =
+  collabCreateCommitmentFeedbackErrors[keyof collabCreateCommitmentFeedbackErrors]
+
+export type collabCreateCommitmentFeedbackResponses = {
+  /**
+   * Response Collab-Create Commitment Feedback
+   *
+   * Successful Response
+   */
+  201: string
+}
+
+export type collabCreateCommitmentFeedbackResponse =
+  collabCreateCommitmentFeedbackResponses[keyof collabCreateCommitmentFeedbackResponses]
+
+export type collabGetCollabSettingsData = {
+  body?: never
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/settings"
+}
+
+export type collabGetCollabSettingsErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabGetCollabSettingsError =
+  collabGetCollabSettingsErrors[keyof collabGetCollabSettingsErrors]
+
+export type collabGetCollabSettingsResponses = {
+  /**
+   * Successful Response
+   */
+  200: CollabSettingsOut
+}
+
+export type collabGetCollabSettingsResponse =
+  collabGetCollabSettingsResponses[keyof collabGetCollabSettingsResponses]
+
+export type collabPutCollabSettingsData = {
+  body: CollabSettingsInput
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/settings"
+}
+
+export type collabPutCollabSettingsErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabPutCollabSettingsError =
+  collabPutCollabSettingsErrors[keyof collabPutCollabSettingsErrors]
+
+export type collabPutCollabSettingsResponses = {
+  /**
+   * Successful Response
+   */
+  200: CollabSettingsOut
+}
+
+export type collabPutCollabSettingsResponse =
+  collabPutCollabSettingsResponses[keyof collabPutCollabSettingsResponses]
 
 export type planningAssessFeasibilityData = {
   body: CrossDeptFeasibilityInput
