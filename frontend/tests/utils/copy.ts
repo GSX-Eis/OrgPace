@@ -1,5 +1,8 @@
 import { expect, type Locator, type Page } from "@playwright/test"
 
+export const RAW_KEY_RE =
+  /\b(?:account|admin|adminAssistant|audit|bot|capacity|collab|common|inbox|people|profile|reviews|settings|setup|sources)\.[a-z][a-zA-Z0-9_.-]*\b/
+
 const allowedWords = [
   "Excel",
   "CSV",
