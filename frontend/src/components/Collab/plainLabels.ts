@@ -1,3 +1,4 @@
+import { AxiosError } from "axios"
 import type {
   ApprovalRole,
   CollaborationKind,
@@ -6,12 +7,67 @@ import type {
   DependencyKind,
   GoalRelationOut,
   GoalStatus,
+  PatchApprovalOut,
   PatchKind,
   PatchStatus,
   WorkKind,
   WorkStatus,
 } from "@/client"
 import i18n from "@/i18n"
+
+export const collabKeys = {
+  all: (orgId: string) => ["collab", orgId] as const,
+  goals: (orgId: string) => ["collab", orgId, "goals"] as const,
+  goal: (orgId: string, id: string) => ["collab", orgId, "goal", id] as const,
+  patches: (orgId: string, goalId?: string, pendingForMe = false) =>
+    ["collab", orgId, "patches", goalId ?? "all", pendingForMe] as const,
+  patch: (orgId: string, id: string) => ["collab", orgId, "patch", id] as const,
+}
+
+const ERR: Record<string, string> = {
+  patch_invalid: "collab.errInvalid",
+  patch_error: "collab.errInvalid",
+  patch_apply_failed: "collab.errInvalid",
+  expired: "collab.errExpired",
+  over_regular_cap: "collab.errOverload",
+  overload: "collab.errOverload",
+}
+
+export function collabErrorMessage(
+  err: unknown,
+  t: (k: string) => string,
+): string | null {
+  if (!err) return null
+  if (!(err instanceof AxiosError)) return t("common.errors.fallback")
+  if (!err.response) return t("common.errors.network")
+  const hit = ((err.response.data?.detail?.codes ?? []) as string[]).find(
+    (c) => ERR[c],
+  )
+  if (hit) return t(ERR[hit])
+  const st = err.response.status
+  if (st === 422) return t("common.errors.validation")
+  return [400, 403, 404, 409].includes(st)
+    ? t(`common.errors.http${st}`)
+    : t("common.errors.fallback")
+}
+
+export function visibleRejectionReason(
+  approval: Pick<PatchApprovalOut, "decision" | "is_redacted" | "reason">,
+): string | null {
+  if (approval.is_redacted || approval.decision === "not_reached") return null
+  const reason = approval.reason?.trim()
+  return reason || null
+}
+
+export function patchFailReasonText(
+  failReason: string | null | undefined,
+  t: (k: string) => string,
+): string | null {
+  if (!failReason) return null
+  if (failReason === "not_reached") return collabLabel("not_reached")
+  if (failReason === "expired") return t("collab.failExpired")
+  return collabLabel("failed")
+}
 
 export type CollabLabelKey =
   | PatchKind

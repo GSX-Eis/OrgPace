@@ -8,8 +8,10 @@ import {
   approvalDecisionLabel,
   type CollabLabelKey,
   collabLabel,
+  patchFailReasonText,
   patchOpSummary,
   relationLabel,
+  visibleRejectionReason,
 } from "./plainLabels"
 
 const FORBIDDEN_TERMS =
@@ -164,5 +166,77 @@ describe("plainLabels and bilingual collab dictionary", () => {
       assert.equal(FORBIDDEN_TERMS.test(text), false)
     }
     assert.deepEqual(checkI18n().errors, [])
+  })
+
+  test("reject privacy notice and redacted rejection labels match exact bilingual contract", async () => {
+    const { default: i18n } = await import("@/i18n")
+    const dir = path.resolve(import.meta.dirname, "../../i18n/locales")
+    const expectedNotice = {
+      "zh-CN": "拒绝理由仅本人可见，不会写入画像或用于考核",
+      en: "Your reason is visible only to you and will never be added to your profile or used for evaluation.",
+    } as const
+    for (const locale of ["zh-CN", "en"] as const) {
+      await setLocale(locale, { invalidate: false })
+      const dict = JSON.parse(
+        fs.readFileSync(path.join(dir, locale, "collab.json"), "utf-8"),
+      ) as Record<string, unknown>
+      assert.equal(dict.rejectPrivacyNotice, expectedNotice[locale])
+      assert.equal(i18n.t("collab.rejectPrivacyNotice"), expectedNotice[locale])
+      const notReached = locale === "zh-CN" ? "未达成" : "Not reached"
+      assert.equal(approvalDecisionLabel("not_reached", false), notReached)
+      assert.equal(approvalDecisionLabel("rejected", true), notReached)
+      assert.equal(
+        patchFailReasonText("not_reached", (k) => i18n.t(k)),
+        notReached,
+      )
+      assert.equal(
+        patchFailReasonText("expired", (k) => i18n.t(k)),
+        locale === "zh-CN" ? "已过期" : "Expired",
+      )
+      assert.equal(
+        patchFailReasonText("over_regular_cap", (k) => i18n.t(k)),
+        locale === "zh-CN" ? "未生效" : "Not Applied",
+      )
+    }
+    assert.equal(
+      visibleRejectionReason({
+        decision: "not_reached",
+        is_redacted: true,
+        reason: "secret",
+      }),
+      null,
+    )
+    assert.equal(
+      visibleRejectionReason({
+        decision: "rejected",
+        is_redacted: true,
+        reason: "secret",
+      }),
+      null,
+    )
+    assert.equal(
+      visibleRejectionReason({
+        decision: "not_reached",
+        is_redacted: false,
+        reason: "secret",
+      }),
+      null,
+    )
+    assert.equal(
+      visibleRejectionReason({
+        decision: "rejected",
+        is_redacted: false,
+        reason: "  Busy  ",
+      }),
+      "Busy",
+    )
+    assert.equal(
+      visibleRejectionReason({
+        decision: "rejected",
+        is_redacted: false,
+        reason: "   ",
+      }),
+      null,
+    )
   })
 })
