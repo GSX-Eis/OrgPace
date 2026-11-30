@@ -36,6 +36,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { CollabApprovalPanel } from "./CollabApprovalPanel"
 import { type CollabLabelKey, collabLabel, relationLabel } from "./plainLabels"
 import { ScheduleTab } from "./ScheduleTab"
+import { WorkloadTab } from "./WorkloadTab"
 
 export type CollabTab = "schedule" | "workload" | "dependency" | "approvals"
 export type CollabSearch = { goal?: string; tab?: CollabTab; patch?: string }
@@ -342,29 +343,11 @@ export function CollabWorkbench({
     ...(CollabLabelKey | null | undefined)[],
   ]
   const panels: [
-    Exclude<CollabTab, "schedule" | "approvals">,
+    Exclude<CollabTab, "schedule" | "workload" | "approvals">,
     string,
     string,
     Row[],
   ][] = [
-    [
-      "workload",
-      "collab.workloadHint",
-      "collab.emptyCommitments",
-      (d?.commitments ?? []).map((c, i) => [
-        c.id ?? `${c.work_id}-${i}`,
-        c.person_redacted || !c.employee_name ? red : c.employee_name,
-        !c.person_redacted && c.allocation_percent != null
-          ? t("collab.allocationSummary", {
-              percent: c.allocation_percent,
-              start: c.start_date ?? "",
-              end: c.end_date ?? "",
-            })
-          : null,
-        c.status,
-        c.tracking_state,
-      ]),
-    ],
     [
       "dependency",
       "collab.dependencyHint",
@@ -417,6 +400,17 @@ export function CollabWorkbench({
       )}
     </>
   ) : null
+
+  const outWrap = (node: ReactNode) =>
+    currentGoalId ? (
+      node
+    ) : (
+      <SectionCard>
+        <p className="text-sm text-muted-foreground">
+          {t("collab.selectGoalPrompt")}
+        </p>
+      </SectionCard>
+    )
 
   return wrap(
     <>
@@ -484,19 +478,22 @@ export function CollabWorkbench({
               ))}
             </TabsList>
             <TabsContent value="schedule">
-              {currentGoalId ? (
+              {outWrap(
                 <ScheduleTab
-                  key={currentGoalId}
+                  key={currentGoalId ?? "none"}
                   orgId={orgId}
-                  goalId={currentGoalId}
+                  goalId={currentGoalId!}
                   goalDetail={d}
-                />
-              ) : (
-                <SectionCard>
-                  <p className="text-sm text-muted-foreground">
-                    {t("collab.selectGoalPrompt")}
-                  </p>
-                </SectionCard>
+                />,
+              )}
+            </TabsContent>
+            <TabsContent value="workload">
+              {outWrap(
+                <WorkloadTab
+                  key={currentGoalId ?? "none"}
+                  orgId={orgId}
+                  goalId={currentGoalId!}
+                />,
               )}
             </TabsContent>
             {panels.map(([k, hk, ek, items]) => (
