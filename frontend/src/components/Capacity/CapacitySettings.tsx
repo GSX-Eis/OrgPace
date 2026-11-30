@@ -2,12 +2,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
-  type ApprovalMode,
   CapacityService,
   type CapacitySettingsInput,
   CollabService,
   type CollabSettingsInput,
-  type VisibilityMode,
 } from "@/client"
 import { RulesLayout } from "@/components/Admin/RulesLayout"
 import { HelpTip, SectionCard } from "@/components/Common/WorkbenchPrimitives"
@@ -70,13 +68,27 @@ function SettingsForm({ orgId }: { orgId: string }) {
   if (settings.isPending) return <ProfileLoading />
   if (settings.isError) return <ProfileError retry={() => settings.refetch()} />
   const savedCap = settings.data.default_allocation_cap_percent ?? 70
-  const savedVisibility: VisibilityMode =
-    collabSettings.data?.visibility_mode ?? "department_scoped"
-  const savedApproval: ApprovalMode =
-    collabSettings.data?.approval_mode ?? "manager_routed"
+  const savedVisibility = collabSettings.data?.visibility_mode
+  const savedApproval = collabSettings.data?.approval_mode
+  const summaryFallback = collabSettings.isError
+    ? t("collab.settings.summaryError")
+    : t("common.status.loading")
+  const modeText = (
+    val: string | undefined,
+    a: [string, string],
+    b: [string, string],
+  ) => (val ? (val === a[0] ? t(a[1]) : t(b[1])) : summaryFallback)
+  const visOptions: [[string, string], [string, string]] = [
+    ["open", "collab.settings.visibilityOpen"],
+    ["department_scoped", "collab.settings.visibilityDepartmentScoped"],
+  ]
+  const appOptions: [[string, string], [string, string]] = [
+    ["direct_consent", "collab.settings.approvalDirectConsent"],
+    ["manager_routed", "collab.settings.approvalManagerRouted"],
+  ]
   const currentCollab: CollabSettingsInput = collabChanges ?? {
-    visibility_mode: savedVisibility,
-    approval_mode: savedApproval,
+    visibility_mode: savedVisibility ?? "department_scoped",
+    approval_mode: savedApproval ?? "manager_routed",
   }
   const current: CapacitySettingsInput = changes ?? {
     ...settings.data,
@@ -111,15 +123,11 @@ function SettingsForm({ orgId }: { orgId: string }) {
         ],
         [
           t("collab.settings.summaryVisibility"),
-          savedVisibility === "open"
-            ? t("collab.settings.visibilityOpen")
-            : t("collab.settings.visibilityDepartmentScoped"),
+          modeText(savedVisibility, ...visOptions),
         ],
         [
           t("collab.settings.summaryApproval"),
-          savedApproval === "direct_consent"
-            ? t("collab.settings.approvalDirectConsent")
-            : t("collab.settings.approvalManagerRouted"),
+          modeText(savedApproval, ...appOptions),
         ],
       ]}
       history={
@@ -264,13 +272,7 @@ function SettingsForm({ orgId }: { orgId: string }) {
                 id: "collab-visibility-mode",
                 label: t("collab.settings.visibilityLabel"),
                 value: currentCollab.visibility_mode,
-                options: [
-                  ["open", t("collab.settings.visibilityOpen")],
-                  [
-                    "department_scoped",
-                    t("collab.settings.visibilityDepartmentScoped"),
-                  ],
-                ] as const,
+                options: visOptions,
                 onChange: (v: string) =>
                   setCollabChanges({
                     ...currentCollab,
@@ -282,16 +284,7 @@ function SettingsForm({ orgId }: { orgId: string }) {
                 id: "collab-approval-mode",
                 label: t("collab.settings.approvalLabel"),
                 value: currentCollab.approval_mode,
-                options: [
-                  [
-                    "direct_consent",
-                    t("collab.settings.approvalDirectConsent"),
-                  ],
-                  [
-                    "manager_routed",
-                    t("collab.settings.approvalManagerRouted"),
-                  ],
-                ] as const,
+                options: appOptions,
                 onChange: (v: string) =>
                   setCollabChanges({
                     ...currentCollab,
@@ -304,7 +297,10 @@ function SettingsForm({ orgId }: { orgId: string }) {
             ].map((field) => (
               <div key={field.id} className="space-y-2">
                 <Label htmlFor={field.id}>{field.label}</Label>
-                <Select value={field.value} onValueChange={field.onChange}>
+                <Select
+                  value={collabSettings.data ? field.value : ""}
+                  onValueChange={field.onChange}
+                >
                   <SelectTrigger
                     id={field.id}
                     size="sm"
@@ -313,9 +309,9 @@ function SettingsForm({ orgId }: { orgId: string }) {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {field.options.map(([val, text]) => (
+                    {field.options.map(([val, key]) => (
                       <SelectItem key={val} value={val}>
-                        {text}
+                        {t(key)}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -323,11 +319,23 @@ function SettingsForm({ orgId }: { orgId: string }) {
               </div>
             ))}
             <SetupError error={collabSettings.error || saveCollab.error} />
-            <Button size="sm" type="submit" disabled={!collabChanges}>
-              {saveCollab.isPending
-                ? t("capacity.common.saving")
-                : t("collab.settings.saveBtn")}
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" type="submit" disabled={!collabChanges}>
+                {saveCollab.isPending
+                  ? t("capacity.common.saving")
+                  : t("collab.settings.saveBtn")}
+              </Button>
+              {collabSettings.isError && (
+                <Button
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                  onClick={() => collabSettings.refetch()}
+                >
+                  {t("common.actions.retry")}
+                </Button>
+              )}
+            </div>
           </fieldset>
           {saveCollab.isSuccess && !collabChanges && (
             <p role="status">{t("collab.settings.savedStatus")}</p>

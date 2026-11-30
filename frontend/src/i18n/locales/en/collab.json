@@ -7,15 +7,16 @@
   "settings": {
     "sectionTitle": "Collaboration Visibility & Approval Policy",
     "visibilityLabel": "Cross-department visibility",
-    "visibilityOpen": "Open (everyone can view cross-department schedules and skills)",
-    "visibilityDepartmentScoped": "Department scoped (limited to own department and direct collaborators)",
+    "visibilityOpen": "Open (everyone can view cross-department schedules and skill details)",
+    "visibilityDepartmentScoped": "Department scoped (details limited to self, managed departments, and authorized planners; cross-department summaries redacted)",
     "approvalLabel": "Confirmation mode",
-    "approvalDirectConsent": "Direct consent (effective upon employee confirmation)",
-    "approvalManagerRouted": "Manager and self co-approval (requires manager and employee confirmation)",
+    "approvalDirectConsent": "Direct consent (confirmed by involved members; goal owner also confirms when proposed by others)",
+    "approvalManagerRouted": "Manager and self co-approval (routed by management scope and goal role to managers and members)",
     "saveBtn": "Save collab policy",
     "savedStatus": "Collaboration policy saved.",
     "summaryVisibility": "Visibility",
-    "summaryApproval": "Confirmation"
+    "summaryApproval": "Confirmation",
+    "summaryError": "Failed to load"
   },
   "labels": {
     "propose": "Collaboration Invitation",

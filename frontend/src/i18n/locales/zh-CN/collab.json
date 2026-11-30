@@ -7,15 +7,16 @@
   "settings": {
     "sectionTitle": "协作可见范围与确认策略",
     "visibilityLabel": "跨部门可见范围",
-    "visibilityOpen": "开放透明（全员可看跨部门排期与能力）",
-    "visibilityDepartmentScoped": "部门隔离（仅看本部门及直接协作相关人员）",
+    "visibilityOpen": "开放透明（全员可看跨部门排期与能力明细）",
+    "visibilityDepartmentScoped": "部门隔离（仅对本人、管辖部门及授权全局规划可见明细，跨部门显示脱敏结论）",
     "approvalLabel": "协作确认方式",
-    "approvalDirectConsent": "员工本人直签（本人确认即生效）",
-    "approvalManagerRouted": "经理与本人共审（需管辖经理与本人确认）",
+    "approvalDirectConsent": "员工本人直签（由涉事成员本人确认；非目标负责人另需目标负责人确认）",
+    "approvalManagerRouted": "经理与本人共审（按管辖与目标角色路由至管辖经理与本人确认）",
     "saveBtn": "保存协作策略",
     "savedStatus": "协作策略已保存。",
     "summaryVisibility": "可见范围",
-    "summaryApproval": "确认方式"
+    "summaryApproval": "确认方式",
+    "summaryError": "读取失败"
   },
   "labels": {
     "propose": "协作邀请",
