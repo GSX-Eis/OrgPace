@@ -199,11 +199,17 @@ def _analyze_patch(
             add_c(c)
 
     def shift(wid: str, days: int, shift_c: bool) -> None:
+        try:
+            d = timedelta(days=days)
+        except OverflowError as exc:
+            raise ValueError(f"Shift days overflow: {days}") from exc
         if (w := works.get(wid)) is None:
             chk_w(wid)
             return
-        d = timedelta(days=days)
-        ws, we = w.window_start + d, w.window_end + d
+        try:
+            ws, we = w.window_start + d, w.window_end + d
+        except OverflowError as exc:
+            raise ValueError(f"Work window shift overflow: {days}") from exc
         chk(w.window_start, w.window_end)
         chk(ws, we)
         works[wid] = replace(w, window_start=ws, window_end=we)
@@ -211,7 +217,10 @@ def _analyze_patch(
             if c.work_id == wid:
                 chk(c.start_date, c.end_date)
                 if shift_c:
-                    sd, ed = c.start_date + d, c.end_date + d
+                    try:
+                        sd, ed = c.start_date + d, c.end_date + d
+                    except OverflowError as exc:
+                        raise ValueError(f"Commitment shift overflow: {days}") from exc
                     comms[cid] = replace(c, start_date=sd, end_date=ed)
                     chk(sd, ed)
                     if days != 0:
@@ -249,8 +258,11 @@ def _analyze_patch(
             if op.kind == "work_delay" and op.work_id is not None:
                 shift(op.work_id, op.delay_days or 0, op.shift_commitments)
             elif op.kind in ("leave", "load_change") and op.week_start is not None:
-                ws = sc.week_start(op.week_start)
-                chk(ws, ws + timedelta(days=6))
+                try:
+                    ws = sc.week_start(op.week_start)
+                    chk(ws, ws + timedelta(days=6))
+                except OverflowError as exc:
+                    raise ValueError("Feedback week_start date overflow") from exc
             elif op.kind == "person_offboard" and op.person_id is not None:
                 for c in comms.values():
                     if c.person_id == op.person_id:
@@ -441,6 +453,10 @@ class ApprovalPolicy:
             uid = emap.get(eid)
             return Req(Role.SELF_CONSENT, eid, frozenset({uid}) if uid else frozenset())
 
+        def m_req(eid: UUID) -> RequiredApproval:
+            pri, dlg = routing.review_participants(session, org_id, eid)
+            return Req(Role.MANAGER_OF_PERSON, eid, frozenset(pri), frozenset(dlg))
+
         reqs: list[RequiredApproval] = []
         needs_owner = proposer.user_id != goal_owner_user_id
         if needs_owner:
@@ -448,8 +464,11 @@ class ApprovalPolicy:
         touches_self = proposer.employee_id in touched_set
 
         if app_mode == ApprovalMode.DIRECT_CONSENT:
-            reqs.extend(s_req(eid) for eid in touched)
-            can_direct = not reqs and within and not touches_self
+            reqs.extend(s_req(eid) for eid in touched if eid != proposer.employee_id)
+            if touches_self and not needs_owner:
+                assert proposer.employee_id is not None
+                reqs.append(m_req(proposer.employee_id))
+            can_direct = not reqs and not touches_self and (within or not touched_set)
         else:
             depts, mdepts = (
                 _load_emp_depts(session, org_id, touched),
@@ -460,19 +479,15 @@ class ApprovalPolicy:
                 return (d := depts.get(eid)) is not None and d in mdepts
 
             all_mgr = all(mgr(eid) for eid in touched)
-            can_direct = not needs_owner and within and not touches_self and all_mgr
+            can_direct = (
+                not needs_owner
+                and not touches_self
+                and (not touched_set or (within and all_mgr))
+            )
             if not can_direct:
                 for eid in touched:
                     if eid == proposer.employee_id or not mgr(eid):
-                        pri, dlg = routing.review_participants(session, org_id, eid)
-                        reqs.append(
-                            Req(
-                                Role.MANAGER_OF_PERSON,
-                                eid,
-                                frozenset(pri),
-                                frozenset(dlg),
-                            )
-                        )
+                        reqs.append(m_req(eid))
                     if eid != proposer.employee_id:
                         reqs.append(s_req(eid))
 

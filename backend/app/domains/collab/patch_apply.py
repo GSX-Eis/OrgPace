@@ -16,6 +16,7 @@ from app.domains.capacity.workload_weeks import set_week
 from app.domains.collab import models as cm
 from app.domains.collab.patch_codec import (
     PatchInvalid,
+    non_committable_op_codes,
     parse_collab_uuid,
     require_employee_uuid,
     validate_patch_scope,
@@ -127,6 +128,8 @@ def apply_patch_to_db(
     )
     _ok(patch_row.goal_id == goal.id, "Patch does not belong to goal")
     validate_patch_scope(goal.id, patch)
+    if non_committable := non_committable_op_codes(patch):
+        _ok(False, f"Unsupported feedback operation: {', '.join(non_committable)}")
     eff_now = _utc(now)
     oid, gid, pid = org_id, goal.id, patch_row.id
     CW, CR, CC = cm.CollabWork, cm.CollabRelation, cm.CollabCommitment

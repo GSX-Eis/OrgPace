@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from operator import attrgetter
 from typing import Any
@@ -407,7 +408,8 @@ def test_forecast_not_confirmed_for_other_pending_hold(tx_db: Session) -> None:
     tx_db.add(pending)
     tx_db.flush()
     before = e.load(g.id)
-    assert before.commitment(c.commitment_id) == c
+    expected_hold = replace(c, commitment_id=f"{c.commitment_id}::hold::{pending.id}")
+    assert before.commitment(expected_hold.commitment_id) == expected_hold
     p = sp.GraphPatch((sp.ShiftWorkWindow(str(w.id), 7),))
     after = sp.apply_patch(before, p)
     assert pa.collect_touched_employee_ids(tx_db, e.org.id, p) == {e.sub_e, e.peer_e}
