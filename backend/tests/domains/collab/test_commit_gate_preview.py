@@ -573,6 +573,21 @@ def test_cb6_preview_committable_contract_and_headcount_zero(tx_db: Session) -> 
         assert pv.non_committable_codes == (f"rt_feedback_{op.kind}",)
 
 
+@pytest.mark.parametrize("pct", [0, 101])
+def test_cb6_preview_rejects_out_of_range_work_allocation(
+    tx_db: Session, pct: int
+) -> None:
+    env, prev = _Env(tx_db, f"CB6Alloc{pct}"), commit_gate.preview_patch
+    ua, _, pa = env.emp("Owner", env.da, mgr=frozenset({env.da}))
+    g, _ = env.gw(ua, cap_req=False)
+    bad_w = sc.WorkNode(
+        str(u()), str(g.id), "Z", "D", W1, W1_END, allocation_percent=pct
+    )
+    with pytest.raises(PatchInvalid) as e422:
+        prev(pa, tx_db, g.id, sc.GraphPatch(ops=(sc.AddWork(bad_w),)), now=NOW)
+    assert e422.value.status_code == 422
+
+
 def test_cb7_preview_fingerprint_tracks_active_and_expired_holds(
     tx_db: Session,
 ) -> None:
