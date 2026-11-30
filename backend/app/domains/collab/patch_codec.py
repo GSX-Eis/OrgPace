@@ -27,6 +27,7 @@ _REL_KINDS = frozenset(
     }
 )
 _FEEDBACK_KINDS = frozenset({"leave", "load_change", "work_delay", "person_offboard"})
+_PERSISTABLE_FEEDBACK_KINDS = frozenset({"work_delay"})
 _OP_NAMES: dict[type[Any], str] = {
     sp.AddWork: "add_work",
     sp.RemoveWork: "remove_work",
@@ -158,6 +159,9 @@ def _decode_work(raw: object) -> st.WorkNode:
         _fail(f"Invalid work_kind: {work_kind}")
     parent_work_id = m.get("parent_work_id")
     allocation_percent = m.get("allocation_percent")
+    headcount = _require_int(m.get("headcount", 1))
+    if headcount < 1:
+        _fail(f"Work headcount must be >= 1: {headcount}")
     return st.WorkNode(
         work_id=_require_str(m["work_id"]),
         goal_id=_require_str(m["goal_id"]),
@@ -170,7 +174,7 @@ def _decode_work(raw: object) -> st.WorkNode:
         parent_work_id=_require_str(parent_work_id)
         if parent_work_id is not None
         else None,
-        headcount=_require_int(m.get("headcount", 1)),
+        headcount=headcount,
         allocation_percent=_require_int(allocation_percent)
         if allocation_percent is not None
         else None,
@@ -400,3 +404,17 @@ def validate_patch_scope(goal_id: UUID, patch: sp.GraphPatch) -> None:
             parse_collab_uuid(op.commitment_id)
         for c in getattr(op, "new_commitments", ()):
             parse_collab_uuid(c.commitment_id)
+
+
+def non_committable_op_codes(patch: sp.GraphPatch) -> tuple[str, ...]:
+    """Return deduplicated codes for sandbox-only ops unsupported by DB persistence."""
+    codes: list[str] = []
+    for op in patch.ops:
+        if (
+            isinstance(op, sp.InjectRTFeedback)
+            and op.kind not in _PERSISTABLE_FEEDBACK_KINDS
+        ):
+            code = f"rt_feedback_{op.kind}"
+            if code not in codes:
+                codes.append(code)
+    return tuple(codes)

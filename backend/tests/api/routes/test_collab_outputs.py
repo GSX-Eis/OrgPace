@@ -595,17 +595,16 @@ def test_c8_dependency_sandbox_zero_write_and_redaction(
             "capacity_deduction_percent": 20,
         }
     ]
-    pid, p_app_err, p_dec_err = [
+    p_app_err, p_dec_err = [
         _mk(db, e.oid, cm.CollabPatch, ops=x, **pk).id
-        for x in (p_ok, p_app, [{"op": "bad_op", "person_id": b1_id}])
+        for x in (p_app, [{"op": "bad_op", "person_id": b1_id}])
     ]
+    pid: UUID | None = None
     db.commit()
     try:
-        before, hid = _freeze_rows(db, e.oid, tbls), ("a_sub", "b1", "b2", "c")
-        for pm in (
-            {"delay_work_id": str(e.w1), "delay_days": 7},
-            {"patch_id": str(pid)},
-        ):
+        hid = ("a_sub", "b1", "b2", "c")
+
+        def _chk(pm: dict[str, str], frozen: Any) -> None:
             re = _get(c, e, "employee", "/outputs/dependency", **pm)
             assert re.status_code == 200
             _no_leaks(re.text, e, hid)
@@ -634,7 +633,16 @@ def test_c8_dependency_sandbox_zero_write_and_redaction(
                 for x in da["diff_impact"]["new_resource_conflict_chains"]
             )
             assert [b1_id, w2s] in da["diff_impact"]["new_overloaded_weeks"]
-            assert _freeze_rows(db, e.oid, tbls) == before
+            assert _freeze_rows(db, e.oid, tbls) == frozen
+
+        _chk(
+            {"delay_work_id": str(e.w1), "delay_days": "7"},
+            _freeze_rows(db, e.oid, tbls),
+        )
+        pid = _mk(db, e.oid, cm.CollabPatch, ops=p_ok, **pk).id
+        db.commit()
+        before = _freeze_rows(db, e.oid, tbls)
+        _chk({"patch_id": str(pid)}, before)
 
         for bad_pid in (p_app_err, p_dec_err):
             err = _get(c, e, "employee", "/outputs/dependency", patch_id=str(bad_pid))
@@ -662,9 +670,10 @@ def test_c8_dependency_sandbox_zero_write_and_redaction(
         )
         assert _freeze_rows(db, e.oid, tbls) == before
     finally:
+        cleanup_ids = [i for i in (pid, p_app_err, p_dec_err) if i is not None]
         db.exec(
             cm.CollabPatch.__table__.delete().where(
-                col(cm.CollabPatch.id).in_([pid, p_app_err, p_dec_err])
+                col(cm.CollabPatch.id).in_(cleanup_ids)
             )  # type: ignore[attr-defined]
         )
         db.commit()

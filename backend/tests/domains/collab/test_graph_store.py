@@ -266,7 +266,7 @@ def test_g4_g5_g7_holds_history_and_tenant_isolation(tx_db: Session) -> None:
     assert [c.commitment_id for c in pa.active_commitments] == [str(ca2.id)]
     for px, ex in ((pa, {eb}), (pc, {eb}), (pb, {ea, ec}), (pd, set())):
         assert px.collaboration_history == frozenset(str(x) for x in ex)
-    exp_pb = {str(c1.id), str(ch), str(cs)}
+    exp_pb = {str(c1.id), str(cs)}
     exp_c = {str(c1.id), str(c2.id), str(ca2.id)}
     assert {c.commitment_id for c in pb.active_commitments} == exp_pb
     for kw in ({"exclude_patch_id": p_ok.id}, {"include_pending_holds": False}):
@@ -352,3 +352,164 @@ def test_compatible_rubrics_and_cycle_conflict(tx_db: Session) -> None:
     env.mk(capm.CapabilityDefinition, cyc | {"level_rubric": cyc_rb})
     with pytest.raises(ValueError, match="Incompatible capability level rubrics"):
         env.load()
+
+
+def test_cb3_pending_holds_shift_work_delay_and_cascading_removals(
+    tx_db: Session,
+) -> None:
+    env = _Env(tx_db, "CB3")
+    ea, eb = env.emp("Alice"), env.emp("Bob")
+    gid, w1 = env.gw("G", W1, W4)
+    w2 = env.mk(
+        cm.CollabWork,
+        {"goal_id": gid, "title": "W2", "window_start": W1, "window_end": W4},
+    ).id
+    c_f = env.cmt(gid, w1, ea, 20, s=W1, ed=W1)
+    c_mw = env.cmt(gid, w2, eb, 25, s=W1, ed=W2 + timedelta(days=6))
+
+    # Pure ShiftWorkWindow & work_delay on formal commitments add conservative holds on new weeks only
+    p_sh = env.patch(
+        gid,
+        [{"op": "shift_work_window", "work_id": str(w1), "delta_days": 7}],
+        NOW + timedelta(hours=12),
+    )
+    p_dl = env.patch(
+        gid,
+        [
+            {
+                "op": "inject_rt_feedback",
+                "kind": "work_delay",
+                "work_id": str(w2),
+                "delay_days": 7,
+            }
+        ],
+        NOW + timedelta(hours=12),
+    )
+    # shift_commitments=False produces no hold
+    env.patch(
+        gid,
+        [
+            {
+                "op": "shift_work_window",
+                "work_id": str(w1),
+                "delta_days": 14,
+                "shift_commitments": False,
+            }
+        ],
+        NOW + timedelta(hours=12),
+    )
+
+    g = env.load(W1, W4)
+    pa, pb = g.person(str(ea)), g.person(str(eb))
+    assert pa and pb
+    assert {
+        (c.commitment_id, c.start_date, c.allocation_percent)
+        for c in pa.active_commitments
+    } == {
+        (str(c_f.id), W1, 20),
+        (f"{c_f.id}::hold::{p_sh.id}::{W2.isoformat()}", W2, 20),
+    }
+    assert {
+        (c.commitment_id, c.start_date, c.allocation_percent)
+        for c in pb.active_commitments
+    } == {
+        (str(c_mw.id), W1, 25),
+        (f"{c_mw.id}::hold::{p_dl.id}::{W3.isoformat()}", W3, 25),
+    }
+    # Window-filtered load starting at W2 still surfaces the shifted hold landing in W2
+    g_w2 = env.load(W2, W3)
+    pa_w2 = g_w2.person(str(ea))
+    assert pa_w2 and any(
+        c.commitment_id == f"{c_f.id}::hold::{p_sh.id}::{W2.isoformat()}"
+        for c in pa_w2.active_commitments
+    )
+
+    # Intra-patch Upsert+Shift uses shifted week only; Upsert+RemoveWork / MergeWorks / RemoveCommitment leave zero ghosts
+    nw_id, m_id = u(), u()
+    p_combo = env.patch(
+        gid,
+        [
+            {
+                "op": "add_work",
+                "work": {
+                    "work_id": str(nw_id),
+                    "goal_id": str(gid),
+                    "title": "NW",
+                    "deliverable": "D",
+                    "window_start": W1.isoformat(),
+                    "window_end": W3.isoformat(),
+                },
+            },
+            _up("tmp-shift", ea, nw_id, 15, W1),
+            {"op": "shift_work_window", "work_id": str(nw_id), "delta_days": 14},
+            _up("tmp-rmw", eb, w1, 30, W1),
+            {"op": "remove_work", "work_id": str(w1)},
+            _up("tmp-rmc", eb, w2, 30, W1),
+            {"op": "remove_commitment", "commitment_id": "tmp-rmc"},
+            {
+                "op": "merge_works",
+                "source_work_ids": [str(w2), str(nw_id)],
+                "merged_work": {
+                    "work_id": str(m_id),
+                    "goal_id": str(gid),
+                    "title": "M",
+                    "deliverable": "D",
+                    "window_start": W1.isoformat(),
+                    "window_end": W4.isoformat(),
+                },
+                "new_commitments": [_up("tmp-keep", ea, m_id, 10, W4)["commitment"]],
+            },
+        ],
+        NOW + timedelta(hours=12),
+    )
+    g_combo = env.load(W1, W4, exclude_patch_id=None)
+    # p_combo dropped nw_id via merge_works -> tmp-shift is gone, only tmp-keep remains from p_combo
+    combo_ids = {
+        c.commitment_id
+        for c in g_combo.all_commitments()
+        if str(p_combo.id) in c.commitment_id
+    }
+    assert combo_ids == {f"tmp-keep::hold::{p_combo.id}"}
+
+    # Upsert then ShiftWorkWindow without subsequent removal holds shifted week only
+    p_up_sh = env.patch(
+        gid,
+        [
+            _up("tmp-moved", ea, w2, 12, W1),
+            {"op": "shift_work_window", "work_id": str(w2), "delta_days": 14},
+        ],
+        NOW + timedelta(hours=12),
+    )
+    g_up_sh = env.load(W1, W4, exclude_patch_id=p_combo.id)
+    moved = [
+        c
+        for c in g_up_sh.all_commitments(str(ea))
+        if c.commitment_id == f"tmp-moved::hold::{p_up_sh.id}"
+    ]
+    assert len(moved) == 1 and moved[0].start_date == W3 and moved[0].end_date == W3
+
+
+def test_cb4_cross_goal_temp_commitment_id_namespace_isolation(
+    tx_db: Session,
+) -> None:
+    env = _Env(tx_db, "CB4")
+    ea = env.emp("Alice")
+    (ga1, w1), (ga2, w2) = env.gw("G1", W1, W3), env.gw("G2", W1, W3)
+    p1 = env.patch(ga1, [_up("tmp-c1", ea, w1, 30, W1)], NOW + timedelta(hours=12))
+    p2 = env.patch(ga2, [_up("tmp-c1", ea, w2, 25, W1)], NOW + timedelta(hours=12))
+    p3 = env.patch(ga1, [_up("tmp-c1", ea, w1, 10, W1)], NOW + timedelta(hours=12))
+
+    g_g1 = env.load(W1, W3, goal_ids=[ga1])
+    pa = g_g1.person(str(ea))
+    assert pa is not None
+    assert {c.commitment_id for c in pa.active_commitments} == {
+        f"tmp-c1::hold::{p1.id}",
+        f"tmp-c1::hold::{p2.id}",
+        f"tmp-c1::hold::{p3.id}",
+    }
+    assert "tmp-c1" not in {c.commitment_id for c in g_g1.all_commitments()}
+    assert {c.commitment_id for c in g_g1.commitments} == {
+        f"tmp-c1::hold::{p1.id}",
+        f"tmp-c1::hold::{p3.id}",
+    }
+    assert sum(c.allocation_percent for c in pa.active_commitments) == 65

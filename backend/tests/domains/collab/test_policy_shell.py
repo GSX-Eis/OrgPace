@@ -203,9 +203,10 @@ def test_p6_p9_direct_consent_anti_self_approval_and_cross_tenant() -> None:
 
     sp = _pl(sess, oa, AM.DIRECT_CONSENT, pe, uo, g, pt, {ee: uid_e})
     assert not sp.can_direct_commit
-    req_e = next(r for r in sp.required_approvals if r.approval_role == AR.SELF_CONSENT)
+    assert [r.approval_role for r in sp.required_approvals] == [AR.GOAL_OWNER]
     with pytest.raises(cp.SelfApprovalForbidden):
-        _vf(sess, pe, req_e, oa, uid_e)
+        _vf(sess, pe, sp.required_approvals[0], oa, uid_e)
+    _vf(sess, po, sp.required_approvals[0], oa, uid_e)
 
     op = _pl(sess, oa, "direct_consent", pp, uo, g, pt, {ee: uid_e})
     r_o = next(r for r in op.required_approvals if r.approval_role == AR.GOAL_OWNER)
@@ -497,3 +498,104 @@ def test_property_20_randomized_policy_invariants() -> None:
         for req in pl.required_approvals:
             with pytest.raises((cp.SelfApprovalForbidden, cp.CollabForbidden)):
                 _vf(ds, pr, req, oa, uids[tgt])
+
+
+@pytest.mark.unit
+def test_cb2_cb5_n1_direct_consent_zero_person_and_date_overflow() -> None:
+    oa, e1, e2, u1, u2, uo = u(), u(), u(), u(), u(), u()
+    p1, po, ds = _p(oa, e1, uid=u1), _p(oa, u(), uid=uo), _Dummy()
+    sess: Session = ds  # type: ignore[assignment]
+    g = _g((e1, e2))
+    wid = g.works[0].work_id
+
+    # CB2: direct_consent touching self + peer produces GOAL_OWNER + SELF_CONSENT(peer) only
+    both = sc.GraphPatch(
+        ops=(
+            sc.UpsertCommitment(_ce("c1", e1, wid)),
+            sc.UpsertCommitment(_ce("c2", e2, wid)),
+        )
+    )
+    pl = _pl(sess, oa, AM.DIRECT_CONSENT, p1, uo, g, both, {e1: u1, e2: u2})
+    assert not pl.can_direct_commit
+    assert {
+        (r.approval_role, r.subject_employee_id) for r in pl.required_approvals
+    } == {
+        (AR.GOAL_OWNER, None),
+        (AR.SELF_CONSENT, e2),
+    }
+
+    # CB5: zero-person out-of-window patch allows owner direct commit; non-owner needs GOAL_OWNER
+    out_w = sc.WorkNode(str(u()), g.goals[0].goal_id, "Out", "D", D1, DO)
+    out_patch = sc.GraphPatch(ops=(sc.AddWork(out_w),))
+    for mode in (AM.DIRECT_CONSENT, AM.MANAGER_ROUTED):
+        own_pl = _pl(sess, oa, mode, po, uo, g, out_patch, {})
+        assert (
+            own_pl.can_direct_commit
+            and not own_pl.within_goal_window
+            and not own_pl.required_approvals
+        )
+        other_pl = _pl(sess, oa, mode, p1, uo, g, out_patch, {})
+        assert (
+            not other_pl.can_direct_commit
+            and not other_pl.within_goal_window
+            and [r.approval_role for r in other_pl.required_approvals]
+            == [AR.GOAL_OWNER]
+        )
+
+    # N1: oversized delta_days / delay_days / extreme week_start raises ValueError
+    for bad_op in (
+        sc.ShiftWorkWindow(wid, 10**9),
+        sc.ShiftWorkWindow(wid, 4_000_000),
+        sc.InjectRTFeedback("work_delay", work_id=wid, delay_days=10**9),
+        sc.InjectRTFeedback("leave", person_id=str(e1), week_start=date(9999, 12, 31)),
+    ):
+        with pytest.raises(ValueError):
+            _pl(sess, oa, AM.DIRECT_CONSENT, po, uo, g, sc.GraphPatch((bad_op,)), {})
+
+
+def test_cb2_direct_consent_owner_self_patch_routes_to_manager(db: Session) -> None:
+    oid, da = u(), u()
+    db.add(om.Organization(id=oid, slug=f"cb2-{u().hex[:6]}", name="CB2"))
+    db.flush()
+    db.add(om.Department(id=da, org_id=oid, name="DeptA"))
+    db.flush()
+    umgr, emgr, pmgr = _seed(db, oid, "Mgr", da, om.Role.DEPT_MANAGER)
+    u_own, ee, pe = _seed(db, oid, "OwnerEmp", da)
+    u2, e2, p2 = _seed(db, oid, "Peer", da)
+    db.add(RL(org_id=oid, employee_id=ee, manager_employee_id=emgr))
+    db.commit()
+
+    g = _g((ee, e2))
+    wid = g.works[0].work_id
+    self_only = _cp(ee, wid)
+    pl_self = _pl(db, oid, AM.DIRECT_CONSENT, pe, u_own, g, self_only)
+    assert not pl_self.can_direct_commit
+    assert [
+        (r.approval_role, r.subject_employee_id) for r in pl_self.required_approvals
+    ] == [(AR.MANAGER_OF_PERSON, ee)]
+    req_m = pl_self.required_approvals[0]
+    assert umgr in req_m.eligible_user_ids
+    with pytest.raises(cp.SelfApprovalForbidden):
+        _vf(db, pe, req_m, oid, u_own)
+    _vf(db, pmgr, req_m, oid, u_own)
+
+    both = sc.GraphPatch(
+        ops=(
+            sc.UpsertCommitment(_ce("c1", ee, wid)),
+            sc.UpsertCommitment(_ce("c2", e2, wid)),
+        )
+    )
+    pl_both = _pl(db, oid, AM.DIRECT_CONSENT, pe, u_own, g, both)
+    assert not pl_both.can_direct_commit
+    assert {
+        (r.approval_role, r.subject_employee_id) for r in pl_both.required_approvals
+    } == {(AR.MANAGER_OF_PERSON, ee), (AR.SELF_CONSENT, e2)}
+    _vf(
+        db,
+        p2,
+        next(
+            r for r in pl_both.required_approvals if r.approval_role == AR.SELF_CONSENT
+        ),
+        oid,
+        u_own,
+    )

@@ -13,6 +13,7 @@ from app.domains.collab.patch_codec import (
     PatchInvalid,
     decode_patch,
     encode_patch,
+    non_committable_op_codes,
     parse_collab_uuid,
     require_employee_uuid,
     validate_patch_scope,
@@ -165,6 +166,32 @@ def _valid_add_work_raw() -> dict[str, Any]:
         [
             {
                 "op": "add_work",
+                "work": {**_valid_add_work_raw()["work"], "headcount": 0},
+            }
+        ],
+        [
+            {
+                "op": "add_work",
+                "work": {**_valid_add_work_raw()["work"], "headcount": -1},
+            }
+        ],
+        [
+            {
+                "op": "split_work",
+                "source_work_id": "w0",
+                "new_works": [{**_valid_add_work_raw()["work"], "headcount": 0}],
+            }
+        ],
+        [
+            {
+                "op": "merge_works",
+                "source_work_ids": ["w0", "w1"],
+                "merged_work": {**_valid_add_work_raw()["work"], "headcount": 0},
+            }
+        ],
+        [
+            {
+                "op": "add_work",
                 "work": {
                     **_valid_add_work_raw()["work"],
                     "window_start": datetime(2026, 12, 7, 9, 0),
@@ -273,10 +300,46 @@ def test_k2_invalid_encode_patch_inputs_raise_422() -> None:
         ),
         sp.GraphPatch(ops=(sp.SplitWork("w1", ()),)),
         sp.GraphPatch(ops=(sp.MergeWorks(("w1",), _work("wm", gid)),)),
+        sp.GraphPatch(ops=(sp.AddWork(_work("w1", gid, headcount=0)),)),
+        sp.GraphPatch(ops=(sp.AddWork(_work("w1", gid, headcount=-1)),)),
     ):
         with pytest.raises(PatchInvalid) as exc_info:
             encode_patch(bad)  # type: ignore[arg-type]
         assert exc_info.value.status_code == 422
+
+
+def test_k4_non_committable_op_codes() -> None:
+    gid = str(uuid4())
+    e1, e2 = str(uuid4()), str(uuid4())
+    committable = sp.GraphPatch(
+        ops=(
+            sp.AddWork(_work("w1", gid)),
+            sp.ShiftWorkWindow("w1", 7),
+            sp.InjectRTFeedback("work_delay", work_id="w1", delay_days=7),
+        )
+    )
+    assert non_committable_op_codes(committable) == ()
+
+    sandbox_only = sp.GraphPatch(
+        ops=(
+            sp.InjectRTFeedback(
+                "leave", person_id=e1, week_start=W1, capacity_deduction_percent=20
+            ),
+            sp.InjectRTFeedback(
+                "load_change", person_id=e2, week_start=W2, other_percent=40
+            ),
+            sp.InjectRTFeedback(
+                "leave", person_id=e2, week_start=W2, capacity_deduction_percent=10
+            ),
+            sp.InjectRTFeedback("person_offboard", person_id=e2),
+            sp.InjectRTFeedback("work_delay", work_id="w1", delay_days=3),
+        )
+    )
+    assert non_committable_op_codes(sandbox_only) == (
+        "rt_feedback_leave",
+        "rt_feedback_load_change",
+        "rt_feedback_person_offboard",
+    )
 
 
 def test_k3_scope_and_hold_id_guards() -> None:
