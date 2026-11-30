@@ -601,8 +601,8 @@ def test_cb1_scoped_validation_isolates_unrelated_and_breaks_deadlock(
 def test_cb2_direct_consent_self_proposal_and_no_zombie_hold(tx_db: Session) -> None:
     env = _Env(tx_db, "CB2", "direct_consent")
     uo, _, po = env.emp("Owner", env.da)
-    ue, ee, pe = env.emp("Emp", env.da)
-    env.week(ee, 10, ue)
+    eu, ee, pe = env.emp("Emp", env.da)
+    env.week(ee, 10, eu)
     g, w = env.gw(uo)
     pr = _pp(pe, tx_db, g.id, _p(ee, w.id, 20))
     assert pr.status == PS.PENDING
