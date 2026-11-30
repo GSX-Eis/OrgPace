@@ -153,14 +153,15 @@ def _card_matches(card: s.Message, act: dict[str, JsonValue]) -> bool:
 def _is_complete_scope(sc: object) -> bool:
     if not isinstance(sc, dict):
         return False
-    if not isinstance(sc.get("managed_department_ids"), list) or not isinstance(
-        sc.get("visible_employee_ids"), list
-    ):
+    if not isinstance(sc.get("managed_department_ids"), list):
         return False
-    if (
-        "read_employee_ids" in sc
-        and sc.get("read_scope_format") != store.READ_SCOPE_FORMAT
-    ):
+    if "read_employee_ids" in sc:
+        if (
+            not isinstance(sc.get("read_employee_ids"), list)
+            or sc.get("read_scope_format") != store.READ_SCOPE_FORMAT
+        ):
+            return False
+    elif not isinstance(sc.get("visible_employee_ids"), list):
         return False
     if "collab_read_employee_ids" in sc and not isinstance(
         sc.get("collab_visibility_mode"), str
