@@ -369,3 +369,376 @@ def test_c5_c6_pending_isolation(env: _Env, client: TestClient, db: Session) -> 
     finally:
         db.rollback()
         _mode(db, env.oid, True)
+
+
+@pytest.mark.parametrize(
+    "app_mode,exp_roles",
+    [
+        (
+            "direct_consent",
+            {
+                "emp_b1": ["self_consent"],
+                "emp_b2": ["self_consent"],
+                "owner": ["goal_owner"],
+                "mgr_b": [],
+                "emp_a": [],
+                "admin": [],
+            },
+        ),
+        (
+            "manager_routed",
+            {
+                "emp_b1": ["self_consent"],
+                "emp_b2": ["self_consent"],
+                "owner": ["goal_owner"],
+                "mgr_b": ["manager_of_person"],
+                "emp_a": [],
+                "admin": [],
+            },
+        ),
+    ],
+)
+def test_c1_c5_my_pending_roles_across_queries(
+    env: _Env,
+    client: TestClient,
+    db: Session,
+    app_mode: str,
+    exp_roles: dict[str, list[str]],
+) -> None:
+    _mode(db, env.oid, True, "department_scoped", app_mode)
+    pid, bad_ids = str(env.p_pend), (str(env.p_exp), str(env.p_rej))
+    created_apps: list[cm.CollabPatchApproval] = []
+    try:
+        for role, expected in exp_roles.items():
+            pf = _req(
+                client, env, role, "get", "/patches", params={"pending_for_me": True}
+            )
+            lp = _req(
+                client, env, role, "get", "/patches", params={"goal_id": str(env.gid)}
+            )
+            dt = _req(client, env, role, "get", f"/patches/{pid}")
+            assert pf.status_code == lp.status_code == dt.status_code == 200
+            pf_by = {x["id"]: x for x in pf.json()}
+            lp_by = {x["id"]: x for x in lp.json()}
+            assert lp_by[pid]["my_pending_roles"] == expected
+            assert dt.json()["my_pending_roles"] == expected
+            if expected:
+                assert pf_by[pid]["my_pending_roles"] == expected
+            else:
+                assert pid not in pf_by
+            for bid in bad_ids:
+                assert bid not in pf_by
+                assert lp_by[bid]["my_pending_roles"] == []
+                assert (
+                    _req(client, env, role, "get", f"/patches/{bid}").json()[
+                        "my_pending_roles"
+                    ]
+                    == []
+                )
+
+        ap = CPA(
+            org_id=env.oid,
+            patch_id=env.p_pend,
+            approval_role=AR.SELF_CONSENT,
+            approver_user_id=env.refs["emp_b1"][0],
+            subject_employee_id=env.refs["emp_b1"][1],
+            decision=AD.APPROVED,
+        )
+        db.add(ap)
+        db.commit()
+        created_apps.append(ap)
+        assert (
+            _req(client, env, "emp_b1", "get", f"/patches/{pid}").json()[
+                "my_pending_roles"
+            ]
+            == []
+        )
+        assert _req(client, env, "emp_b2", "get", f"/patches/{pid}").json()[
+            "my_pending_roles"
+        ] == ["self_consent"]
+        assert _req(client, env, "owner", "get", f"/patches/{pid}").json()[
+            "my_pending_roles"
+        ] == ["goal_owner"]
+    finally:
+        for ap in created_apps:
+            db.delete(ap)
+        db.commit()
+        _mode(db, env.oid, True)
+
+
+def test_c2_c5_my_pending_roles_priority_and_isolation(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    ow_u, ow_e = env.refs["owner"][0], env.refs["owner"][1]
+    mb_e = env.refs["mgr_b"][1]
+    ea_u, ea_e = env.refs["emp_a"][0], env.refs["emp_a"][1]
+    b1_u, b1_e = env.refs["emp_b1"][0], env.refs["emp_b1"][1]
+    tf = datetime(2099, 1, 1, tzinfo=UTC)
+    created_pids: list[UUID] = []
+
+    def _mk_patch(prop_u: UUID, ops: list[Any]) -> UUID:
+        pid = u()
+        db.add(
+            cm.CollabPatch(
+                id=pid,
+                org_id=env.oid,
+                goal_id=env.gid,
+                kind=cm.PatchKind.ADJUST,
+                status=cm.PatchStatus.PENDING,
+                ops=ops,
+                proposed_by_user_id=prop_u,
+                hold_expires_at=tf,
+            )
+        )
+        db.commit()
+        created_pids.append(pid)
+        return pid
+
+    try:
+        # C2a: self_consent + goal_owner under direct_consent
+        _mode(db, env.oid, True, "department_scoped", "direct_consent")
+        p_sg = _mk_patch(ea_u, [_cm(ow_e, env.w1, 15)])
+        for path_res in (
+            next(
+                x
+                for x in _req(
+                    client,
+                    env,
+                    "owner",
+                    "get",
+                    "/patches",
+                    params={"pending_for_me": True},
+                ).json()
+                if x["id"] == str(p_sg)
+            ),
+            next(
+                x
+                for x in _req(
+                    client,
+                    env,
+                    "owner",
+                    "get",
+                    "/patches",
+                    params={"goal_id": str(env.gid)},
+                ).json()
+                if x["id"] == str(p_sg)
+            ),
+            _req(client, env, "owner", "get", f"/patches/{p_sg}").json(),
+        ):
+            assert path_res["my_pending_roles"] == ["self_consent", "goal_owner"]
+
+        # C2b: self_consent + manager_of_person under manager_routed (plus C5 cross-dept emp_a -> [])
+        _mode(db, env.oid, True, "department_scoped", "manager_routed")
+        p_sm = _mk_patch(ow_u, [_cm(mb_e, env.w2, 15), _cm(b1_e, env.w2, 15)])
+        assert _req(client, env, "mgr_b", "get", f"/patches/{p_sm}").json()[
+            "my_pending_roles"
+        ] == [
+            "self_consent",
+            "manager_of_person",
+        ]
+        assert (
+            _req(client, env, "emp_a", "get", f"/patches/{p_sm}").json()[
+                "my_pending_roles"
+            ]
+            == []
+        )
+        assert _req(client, env, "emp_b1", "get", f"/patches/{p_sm}").json()[
+            "my_pending_roles"
+        ] == ["self_consent"]
+
+        # C2c: goal_owner + manager_of_person (sorted by role.value without self_consent)
+        p_gm = _mk_patch(b1_u, [_cm(ea_e, env.w1, 15)])
+        assert _req(client, env, "owner", "get", f"/patches/{p_gm}").json()[
+            "my_pending_roles"
+        ] == [
+            "goal_owner",
+            "manager_of_person",
+        ]
+
+        # Write route PatchOut response clears my_pending_roles on rejection
+        rej = _req(
+            client,
+            env,
+            "mgr_b",
+            "post",
+            f"/patches/{p_sm}/decide",
+            json={"decision": "rejected", "reason": "隐私拒绝测试"},
+        )
+        assert rej.status_code == 200
+        assert rej.json()["status"] == "failed"
+        assert rej.json()["my_pending_roles"] == []
+    finally:
+        if created_pids:
+            cpa_t = cm.CollabPatchApproval.__table__  # type: ignore[attr-defined]
+            cp_t = cm.CollabPatch.__table__  # type: ignore[attr-defined]
+            ae_t = AuditEvent.__table__  # type: ignore[attr-defined]
+            db.exec(
+                cpa_t.delete().where(
+                    col(cm.CollabPatchApproval.patch_id).in_(created_pids)
+                )
+            )
+            db.exec(
+                ae_t.delete().where(
+                    AuditEvent.org_id == env.oid,
+                    col(AuditEvent.target_id).in_([str(x) for x in created_pids]),
+                )
+            )
+            db.exec(cp_t.delete().where(col(cm.CollabPatch.id).in_(created_pids)))
+            db.commit()
+        _mode(db, env.oid, True)
+
+
+def test_b1_my_pending_roles_matches_write_gate(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    ow_u = env.refs["owner"][0]
+    ea_u = env.refs["emp_a"][0]
+    b1_e = env.refs["emp_b1"][1]
+    b2_u = env.refs["emp_b2"][0]
+    tf = datetime(2099, 1, 1, tzinfo=UTC)
+    created_pids: list[UUID] = []
+    temp_rg_id: UUID | None = None
+
+    def _mk_patch(prop_u: UUID, ops: list[Any]) -> UUID:
+        pid = u()
+        db.add(
+            cm.CollabPatch(
+                id=pid,
+                org_id=env.oid,
+                goal_id=env.gid,
+                kind=cm.PatchKind.ADJUST,
+                status=cm.PatchStatus.PENDING,
+                ops=ops,
+                proposed_by_user_id=prop_u,
+                hold_expires_at=tf,
+            )
+        )
+        db.commit()
+        created_pids.append(pid)
+        return pid
+
+    def _assert_roles(role: str, pid: UUID, exp: list[str]) -> None:
+        pf = {
+            x["id"]: x["my_pending_roles"]
+            for x in _req(
+                client, env, role, "get", "/patches", params={"pending_for_me": True}
+            ).json()
+        }
+        lp = {
+            x["id"]: x["my_pending_roles"]
+            for x in _req(
+                client, env, role, "get", "/patches", params={"goal_id": str(env.gid)}
+            ).json()
+        }
+        dt = _req(client, env, role, "get", f"/patches/{pid}").json()[
+            "my_pending_roles"
+        ]
+        assert lp[str(pid)] == exp and dt == exp
+        assert (pf.get(str(pid)) == exp) if exp else (str(pid) not in pf)
+
+    try:
+        # 1. Formal graph (holds=False) vs pending hold: pending hold on w1 must not add emp_b1 to p_shift
+        _mode(db, env.oid, True, "department_scoped", "direct_consent")
+        _mk_patch(ow_u, [_cm(b1_e, env.w1, 15)])
+        shift_op = {
+            "op": "shift_work_window",
+            "work_id": str(env.w1),
+            "delta_days": 7,
+            "shift_commitments": True,
+        }
+        p_shift = _mk_patch(ow_u, [shift_op])
+        _assert_roles("emp_a", p_shift, ["self_consent"])
+        _assert_roles("emp_b1", p_shift, [])
+        assert (
+            _req(
+                client,
+                env,
+                "emp_b1",
+                "post",
+                f"/patches/{p_shift}/decide",
+                json={"decision": "approved"},
+            ).status_code
+            == 403
+        )
+        assert (
+            _req(
+                client,
+                env,
+                "emp_a",
+                "post",
+                f"/patches/{p_shift}/decide",
+                json={"decision": "rejected", "reason": "正式图一致"},
+            ).status_code
+            == 200
+        )
+
+        # 2. Revoked approver's prior APPROVED row must not suppress active manager's pending role
+        _mode(db, env.oid, True, "department_scoped", "manager_routed")
+        p_mgr = _mk_patch(ea_u, [_cm(b1_e, env.w2, 15)])
+        b2_mem = db.exec(
+            select(om.OrgMembership).where(
+                om.OrgMembership.org_id == env.oid,
+                om.OrgMembership.user_id == b2_u,
+            )
+        ).one()
+        temp_rg = om.RoleGrant(
+            org_id=env.oid,
+            membership_id=b2_mem.id,
+            role=om.Role.DEPT_MANAGER,
+            department_id=env.db_,
+        )
+        db.add(temp_rg)
+        db.commit()
+        temp_rg_id = temp_rg.id
+
+        assert (
+            _req(
+                client,
+                env,
+                "emp_b2",
+                "post",
+                f"/patches/{p_mgr}/decide",
+                json={"decision": "approved"},
+            ).status_code
+            == 200
+        )
+        db.delete(temp_rg)
+        db.commit()
+        temp_rg_id = None
+
+        _assert_roles("emp_b2", p_mgr, [])
+        _assert_roles("mgr_b", p_mgr, ["manager_of_person"])
+
+        mgr_ok = _req(
+            client,
+            env,
+            "mgr_b",
+            "post",
+            f"/patches/{p_mgr}/decide",
+            json={"decision": "approved"},
+        )
+        assert mgr_ok.status_code == 200
+        assert mgr_ok.json()["my_pending_roles"] == []
+    finally:
+        if temp_rg_id is not None:
+            rg_t = om.RoleGrant.__table__  # type: ignore[attr-defined]
+            db.exec(rg_t.delete().where(om.RoleGrant.id == temp_rg_id))
+            db.commit()
+        if created_pids:
+            cpa_t = cm.CollabPatchApproval.__table__  # type: ignore[attr-defined]
+            cp_t = cm.CollabPatch.__table__  # type: ignore[attr-defined]
+            ae_t = AuditEvent.__table__  # type: ignore[attr-defined]
+            db.exec(
+                cpa_t.delete().where(
+                    col(cm.CollabPatchApproval.patch_id).in_(created_pids)
+                )
+            )
+            db.exec(
+                ae_t.delete().where(
+                    AuditEvent.org_id == env.oid,
+                    col(AuditEvent.target_id).in_([str(x) for x in created_pids]),
+                )
+            )
+            db.exec(cp_t.delete().where(col(cm.CollabPatch.id).in_(created_pids)))
+            db.commit()
+        _mode(db, env.oid, True)
