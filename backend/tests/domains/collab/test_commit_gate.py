@@ -472,11 +472,12 @@ def test_c3_final_savepoint_failure_persists_failed_and_rolls_back(
 
 def test_c8_cross_tenant_returns_404_with_zero_mutation(tx_db: Session) -> None:
     ea, eb = _Env(tx_db, "C8A", "direct_consent"), _Env(tx_db, "C8B")
-    ua, emp_a, pa = ea.emp("Alice", ea.da)
+    ua, emp_a, _ = ea.emp("Alice", ea.da)
+    _, _, po = ea.emp("Proposer", ea.da)
     _, _, pb = eb.emp("AdminB", eb.db_, adm=True)
     ea.week(emp_a, 10, ua)
     ga, wa = ea.gw(ua)
-    pr = _pp(pa, tx_db, ga.id, _p(emp_a, wa.id, 20))
+    pr = _pp(po, tx_db, ga.id, _p(emp_a, wa.id, 20))
     for fn in (
         lambda: _pp(pb, tx_db, ga.id, _p(emp_a, wa.id, 10)),
         lambda: _dp(pb, tx_db, pr.id),
