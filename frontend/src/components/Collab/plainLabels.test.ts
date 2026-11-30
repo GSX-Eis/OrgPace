@@ -231,24 +231,44 @@ describe("plainLabels and bilingual collab dictionary", () => {
       4 * 86_400_000,
     )
     assert.deepEqual(span, { leftPct: 0, widthPct: 50 })
-    assert.deepEqual(
-      weekQuotaMetrics({
-        person_id: "u-1",
-        week_start: "2026-11-30",
-        regular_used_percent: 70,
-        elastic_used_percent: 0,
-        total_load_percent: 85,
-        regular_cap_percent: 70,
-        elastic_cap_percent: 100,
-        free_regular_percent: 0,
-        is_overloaded: true,
-        is_insufficient_data: false,
-        used_forecast: false,
-        committed_work_percent: 50,
-        work_loads: [],
-      }),
-      { elCap: 30, elUsed: 15, regPct: 100, elPct: 50 },
+  })
+
+  test("gantt offsets stay inside the displayed calendar", () => {
+    const start = Date.parse("2026-12-01")
+    const total = 100 * 86_400_000
+    const last = spanOffsets("2027-03-10", "2027-03-10", start, total)
+    assert.ok(last.widthPct > 0)
+    assert.ok(last.leftPct + last.widthPct <= 100)
+    assert.equal(
+      spanOffsets("2027-03-11", "2027-03-12", start, total).widthPct,
+      0,
     )
+  })
+
+  test("zero elastic use stays zero when regular capacity is exceeded", () => {
+    const base = {
+      person_id: "p",
+      week_start: "2026-11-30",
+      regular_used_percent: 70,
+      total_load_percent: 110,
+      regular_cap_percent: 70,
+      elastic_cap_percent: 100,
+      free_regular_percent: 0,
+      is_overloaded: true,
+      is_insufficient_data: false,
+      used_forecast: false,
+      committed_work_percent: 110,
+      work_loads: [],
+    }
+    for (const used of [0, 30]) {
+      const m = weekQuotaMetrics({ ...base, elastic_used_percent: used })
+      assert.deepEqual(m, {
+        elCap: 30,
+        elUsed: used,
+        regPct: 100,
+        elPct: (used / 30) * 100,
+      })
+    }
   })
 
   test("privacy notice, redacted labels, and reason attribution match contract", async () => {

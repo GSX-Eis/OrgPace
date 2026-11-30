@@ -168,10 +168,7 @@ export function scheduleSpan(goal?: GoalSchedule) {
 
 export function weekQuotaMetrics(w: PersonWeekLoad) {
   const elCap = Math.max(0, w.elastic_cap_percent - w.regular_cap_percent)
-  const elUsed =
-    w.elastic_used_percent > 0
-      ? w.elastic_used_percent
-      : Math.max(0, w.total_load_percent - w.regular_cap_percent)
+  const elUsed = Math.max(0, w.elastic_used_percent)
   const pct = (used: number, cap: number) =>
     cap ? Math.min(100, (used / cap) * 100) : 0
   return {
@@ -189,18 +186,15 @@ export function spanOffsets(
   spanTotalMs: number,
 ): { leftPct: number; widthPct: number } {
   const s = Date.parse(start)
-  const e = Date.parse(end) + 86_400_000
-  if (!Number.isFinite(s) || !Number.isFinite(e) || spanTotalMs <= 0)
-    return { leftPct: 0, widthPct: 100 }
-  const left = Math.max(
-    0,
-    Math.min(100, ((s - spanStartMs) / spanTotalMs) * 100),
-  )
-  const right = Math.max(
-    left,
-    Math.min(100, ((e - spanStartMs) / spanTotalMs) * 100),
-  )
-  return { leftPct: left, widthPct: Math.max(4, right - left) }
+  const e = Date.parse(end) + DAY_MS
+  if (!Number.isFinite(s) || !Number.isFinite(e) || spanTotalMs <= 0 || e <= s)
+    return { leftPct: 0, widthPct: 0 }
+  const rawLeft = ((s - spanStartMs) / spanTotalMs) * 100
+  const rawRight = ((e - spanStartMs) / spanTotalMs) * 100
+  if (rawRight <= 0 || rawLeft >= 100) return { leftPct: 0, widthPct: 0 }
+  const leftPct = Math.max(0, rawLeft)
+  const rightPct = Math.min(100, rawRight)
+  return { leftPct, widthPct: Math.max(0, rightPct - leftPct) }
 }
 
 export function patchOpSummary(raw: Record<string, unknown>): string {

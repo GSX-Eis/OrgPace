@@ -23,9 +23,9 @@ import {
 } from "./plainLabels"
 
 const M = "text-xs text-muted-foreground"
-const track = "relative h-5 w-full rounded bg-muted/40"
+const track = "relative h-5 w-full overflow-hidden rounded bg-muted/40"
 const bar =
-  "absolute inset-y-0 flex items-center truncate rounded border px-1.5 text-[11px] tabular-nums"
+  "absolute inset-y-0 min-w-1 flex items-center truncate rounded border px-1.5 text-[11px] tabular-nums"
 const box = "space-y-2 rounded-md border border-surface-border p-3 text-sm"
 
 export function ScheduleTab({
@@ -73,18 +73,24 @@ export function ScheduleTab({
     cls: string,
     text: string,
     key?: string,
-  ) => (
-    <div key={key} className={track}>
-      <div className={cn(bar, cls)} style={{ left: `${l}%`, width: `${w}%` }}>
-        {text}
+  ) =>
+    w > 0 ? (
+      <div key={key} className={track}>
+        <div
+          title={text}
+          className={cn(bar, cls)}
+          style={{ left: `${l}%`, width: `${w}%` }}
+        >
+          {text}
+        </div>
       </div>
-    </div>
-  )
+    ) : null
   const totals =
     d.total_person_weeks != null && d.total_allocated_percent_weeks != null
       ? t("collab.s.totals", {
           weeks: d.total_person_weeks,
-          percent: d.total_allocated_percent_weeks,
+          fteWeeks: Number((d.total_allocated_percent_weeks / 100).toFixed(2)),
+          percentWeeks: d.total_allocated_percent_weeks,
         })
       : t("collab.s.redactedTotals")
 
@@ -147,14 +153,19 @@ export function ScheduleTab({
                       {formatIsoDateRange(w.milestone_start, w.milestone_end)}
                     </span>
                   </div>
-                  <div className="relative h-2 w-full rounded-full bg-muted">
-                    <div
-                      className={cn(
-                        "absolute inset-y-0 rounded-full",
-                        baseline,
-                      )}
-                      style={{ left: `${b.leftPct}%`, width: `${b.widthPct}%` }}
-                    />
+                  <div className="relative h-2 w-full overflow-hidden rounded-full bg-muted">
+                    {b.widthPct > 0 && (
+                      <div
+                        className={cn(
+                          "absolute inset-y-0 min-w-1 rounded-full",
+                          baseline,
+                        )}
+                        style={{
+                          left: `${b.leftPct}%`,
+                          width: `${b.widthPct}%`,
+                        }}
+                      />
+                    )}
                   </div>
                   {!w.people.length ? (
                     <p className={M}>{t("collab.s.noPeople")}</p>
