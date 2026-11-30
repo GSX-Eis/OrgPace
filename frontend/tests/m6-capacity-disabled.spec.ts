@@ -214,10 +214,10 @@ for (const trigger of ["focus", "operation", "query"] as const) {
     })
     if (trigger === "focus") {
       await page.goto("/collab?goal=g1&tab=approvals&patch=p1")
-      await expect(collabLink).toHaveCount(0)
-      await expect(page.getByRole("status")).toHaveText(
+      await expect(page.getByRole("main").getByRole("status")).toHaveText(
         "规划与协作功能未开启，如需使用请联系企业管理员。",
       )
+      await expect(collabLink).toHaveCount(0)
     }
     await setEnabled(true)
     await page.evaluate(() =>
