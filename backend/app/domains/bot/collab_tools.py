@@ -813,7 +813,10 @@ def _submit_patch_for_confirmation(
             "error": tr("当前协作方案存在阻塞问题，暂无法生成确认卡，请先调整后重试。"),
             "hard_findings": [f.model_dump(mode="json") for f in preview.hard_findings],
         }
-    clean_note = _sanitize_note(b.note)
+    clean_note = _sanitize_note(dec.note) or _sanitize_note(b.note)
+    card_ops: list[JsonValue] = [
+        op for op in redacted_ops if op.get("op") != "patch_meta"
+    ]
     fields = [s.CardField(label=tr("协作目标"), value=goal.title)]
     if plain:
         fields.append(s.CardField(label=tr("建议调整"), value=tr("；").join(plain)))
@@ -839,7 +842,7 @@ def _submit_patch_for_confirmation(
         fields=fields,
         arguments={
             "goal_id": str(b.goal_id),
-            "ops": list(redacted_ops),
+            "ops": card_ops,
             "note": clean_note,
             "allow_elastic": b.allow_elastic,
         },

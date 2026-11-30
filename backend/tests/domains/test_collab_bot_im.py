@@ -863,25 +863,26 @@ def test_c2_submit_patch_draft_link_note_and_im_delivery(
         )
         pt_row = db.get(cm.CollabPatch, real_pid)
         assert pt_row is not None
-        pt_row.hold_expires_at = utc_now() - timedelta(minutes=1)
-        db.add(pt_row)
-        db.commit()
-        n_exp, exp_snap = len(cards), _freeze(db, env.oid)
-        assert (
-            "error"
-            in _sp(
-                db,
-                own,
-                so,
-                cards,
-                gid,
-                ops=ok_ops,
-                allow_elastic=True,
-                patch_id=str(real_pid),
+        for exp in (utc_now() - timedelta(minutes=1), None):
+            pt_row.hold_expires_at = exp
+            db.add(pt_row)
+            db.commit()
+            n_exp, exp_snap = len(cards), _freeze(db, env.oid)
+            assert (
+                "error"
+                in _sp(
+                    db,
+                    own,
+                    so,
+                    cards,
+                    gid,
+                    ops=ok_ops,
+                    allow_elastic=True,
+                    patch_id=str(real_pid),
+                )
+                and len(cards) == n_exp
+                and _freeze(db, env.oid) == exp_snap
             )
-            and len(cards) == n_exp
-            and _freeze(db, env.oid) == exp_snap
-        )
     finally:
         db.exec(delete(cm.CollabPatch).where(col(cm.CollabPatch.id) == real_pid))
         db.commit()
@@ -972,6 +973,32 @@ def test_c2_submit_patch_draft_link_note_and_im_delivery(
         and _INTERNAL_TERM_RE.search(json.dumps(sb, ensure_ascii=False)) is None
     )
     assert not db.exec(select(ImAction).where(ImAction.org_id == env.oid)).all()
+
+
+def test_submit_draft_preserves_sanitized_meta_note(db: Session, env: _Env) -> None:
+    _mode(db, env.oid, True, "open")
+    p = _p(db, env, "owner")
+    gid, wid = str(env.gid), str(env.w2)
+    b1, ea = (str(env.users[k][1]) for k in ("emp_b1", "emp_a"))
+    ops: list[JsonValue] = [
+        {"op": "patch_meta", "note": "请优先安排 GraphPatch 复核"},
+        _cmt_op(b1, wid, 60),
+        _rel_op(b1, ea, wid),
+    ]
+    cards: list[schemas.Message] = []
+    res = _sp(db, p, _s(db, p), cards, gid, ops=ops, allow_elastic=True)
+    assert res["status"] == "pending"
+    card = cards[-1]
+    assert isinstance(card, schemas.CapacityCard)
+    assert card.arguments["note"] == "请优先安排 协作方案 复核"
+    assert all(
+        op.get("op") != "patch_meta"
+        for op in cast(list[dict[str, Any]], card.arguments["ops"])
+    )
+    assert any(
+        f.label == "补充说明" and f.value == card.arguments["note"] for f in card.fields
+    )
+    assert _INTERNAL_TERM_RE.search(card.model_dump_json()) is None
 
 
 def test_c3_submit_patch_department_scoped_and_redacted_card(
