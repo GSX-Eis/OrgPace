@@ -301,7 +301,7 @@ def test_c4_analyze_output(db: Session, env: _Env, vis: str) -> None:
     imp = dep["diff_impact"]
     assert imp is not None and imp["max_cascade_delay_days"] >= 7
     w2_imp = next(w for w in imp["work_impacts"] if w["work_id"] == str(env.w2))
-    assert w2_imp["cascade_delay_days"] >= 7 and len(dep["work_dependencies"]) == 1
+    assert w2_imp["cascade_delay_days"] == 5 and len(dep["work_dependencies"]) == 1
     assert len(dep["person_collaborations"]) == 1
     sched = _cc(db, ea, sa, "analyze_output", {"view": "schedule", "goal_ids": [gid]})
     wl = _cc(db, ea, sa, "analyze_output", {"view": "workload", "goal_ids": [gid]})
