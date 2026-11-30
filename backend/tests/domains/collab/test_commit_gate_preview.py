@@ -692,7 +692,8 @@ def test_cb5_same_pending_hold_consistent(tx_db: Session, exclude: bool) -> None
     kw: dict[str, Any] = {"goal_id": g.id, "kind": cm.PatchKind.PROPOSE}
     kw |= {"status": cm.PatchStatus.PENDING, "ops": encode_patch(patch)}
     kw |= {"proposed_by_user_id": uid, "hold_expires_at": NOW + timedelta(hours=1)}
-    ex = env.mk(cm.CollabPatch, kw).id if exclude else None
+    row = env.mk(cm.CollabPatch, kw)
+    ex = row.id if exclude else None
     fn = commit_gate.preview_patch_with_impact
     pv, diff = fn(p, tx_db, g.id, patch, now=NOW, exclude_patch_id=ex)
     assert pv.is_feasible and not pv.hard_findings and diff is not None

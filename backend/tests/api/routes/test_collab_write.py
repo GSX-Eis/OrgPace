@@ -514,7 +514,9 @@ def test_cb7_allow_elastic_persists_and_blocks_escalation(
 
         _mode(db, env.oid, "direct_consent")
         dc_id = (rdc := prop(True)).json()["id"]
-        assert rdc.status_code == 201 and dec("emp_b3", dc_id).status_code == 200
+        assert rdc.status_code == 201
+        assert (rr := dec("emp_b3", dc_id)).status_code == 200
+        assert rr.json()["status"] == "committed"
         clean(dc_id)
 
         ne_id = (rne := prop(False, pct=rg_pct)).json()["id"]
