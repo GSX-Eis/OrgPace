@@ -419,6 +419,27 @@ def test_c9_preview_agrees_with_propose_on_shift(tx_db: Session) -> None:
     assert _pp(pm, tx_db, g.id, good).status == PS.COMMITTED
 
 
+def test_c9_dual_draft_same_temp_id_accumulates_independently(tx_db: Session) -> None:
+    env = _Env(tx_db, "C9Tmp")
+    um, _, pm = env.emp("Mgr", env.da, mgr=True)
+    _, _, po = env.emp("Requester", env.da)
+    eu, ee, _ = env.emp("Employee", env.da)
+    env.week(ee, 10, eu)
+    g, w = env.gw(um)
+    tmp = GP(
+        ops=(sc.UpsertCommitment(CE("tmp-c1", str(ee), str(w.id), 40, W1, W1_END)),)
+    )
+    assert _pp(po, tx_db, g.id, tmp).status == PS.PENDING
+    prev = cg.preview_patch(pm, tx_db, g.id, tmp, now=NOW)
+    assert not prev.is_feasible and any(
+        f.code == "over_capacity" for f in prev.hard_findings
+    )
+    assert len(_q(tx_db, CP, org_id=env.oid)) == 1
+    with pytest.raises(PatchValidationFailed) as ei:
+        _pp(pm, tx_db, g.id, tmp)
+    assert "over_capacity" in ei.value.codes
+
+
 def test_c3_final_savepoint_failure_persists_failed_and_rolls_back(
     db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -374,9 +374,13 @@ def _overlay_pending_holds(
     pending = [r for r in rows if r.hold_expires_at and _utc(r.hold_expires_at) > eff]
     if not pending:
         return after_formal
-    fby = {c.commitment_id: c for c in after_formal.all_commitments()}
+    all_c = after_formal.all_commitments()
+    fby = {c.commitment_id: c for c in all_c if pu(c.commitment_id) is not None}
     fws = {k: set(sc.iter_weeks(c.start_date, c.end_date)) for k, c in fby.items()}
-    seen_c, vpids = set(fby), {p.person_id for p in after_formal.people}
+    seen_c, vpids = (
+        {c.commitment_id for c in all_c},
+        {p.person_id for p in after_formal.people},
+    )
     wq = select(CW.id, CW.goal_id).where(CW.org_id == oid, CW.goal_id != gid)
     wg = dict(db.exec(wq).all())
     wg.update({wu: gid for wk in after_formal.works if (wu := pu(wk.work_id))})
