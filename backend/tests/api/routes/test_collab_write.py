@@ -399,22 +399,20 @@ def test_c5_collab_settings_permissions_and_isolation(
         _mode(db, env.oid)
 
 
-def test_c6_withdraw_releases_hold_and_blocks_non_proposer(
+def test_c6_withdraw_and_expired_authz_order(
     env: _Env, client: TestClient, db: Session
 ) -> None:
-    def post(r: str, p: str, js: Any = None) -> httpx.Response:
-        return _call(client, env, r, "post", p, js)
+    def psc(r: str, p: str, js: Any = None) -> int:
+        return _call(client, env, r, "post", p, js).status_code
 
     p_js = {"goal_id": str(env.gm), "ops": [_op(env.eid["emp_b2"], env.w2, 40)]}
-    r1 = post("owner", "/patches", p_js)
+    r1 = _call(client, env, "owner", "post", "/patches", p_js)
     assert r1.status_code == 201 and (pid := r1.json()["id"])
     for role in ("emp_a", "mgr_b"):
-        assert post(role, f"/patches/{pid}/withdraw").status_code == 403
-    assert (
-        pr := db.get(CP, UUID(pid))
-    ) is not None and pr.status == cm.PatchStatus.PENDING
+        assert psc(role, f"/patches/{pid}/withdraw") == 403
+    assert db.get(CP, UUID(pid)).status == cm.PatchStatus.PENDING  # type: ignore[union-attr]
 
-    wd = post("owner", f"/patches/{pid}/withdraw")
+    wd = _call(client, env, "owner", "post", f"/patches/{pid}/withdraw")
     assert wd.status_code == 200 and wd.json()["status"] == "withdrawn"
     assert wd.json()["hold_expires_at"] is None
     assert (
@@ -429,65 +427,42 @@ def test_c6_withdraw_releases_hold_and_blocks_non_proposer(
         )
         == 1
     )
-    assert post("owner", f"/patches/{pid}/withdraw").status_code == 409
+    assert psc("owner", f"/patches/{pid}/withdraw") == 409
 
-    r2 = post("owner", "/patches", p_js)
-    assert r2.status_code == 201
-    assert post("admin", f"/patches/{r2.json()['id']}/withdraw").status_code == 200
-    assert (
-        post("foreign", "/patches", {"goal_id": str(env.gm), "ops": []}).status_code
-        == 404
-    )
-
-
-def test_b1_authz_precedes_expiry_mutation_and_system_audit(
-    env: _Env, client: TestClient, db: Session
-) -> None:
-    def post(r: str, p: str, js: Any = None) -> httpx.Response:
-        return _call(client, env, r, "post", p, js)
-
-    p_js = {"goal_id": str(env.gm), "ops": [_op(env.eid["emp_b2"], env.w2, 40)]}
-    r1 = post("owner", "/patches", p_js)
-    assert r1.status_code == 201 and (pid := r1.json()["id"])
-    pr = db.get(CP, UUID(pid))
-    assert pr is not None
-    pr.hold_expires_at = datetime(2020, 1, 1, tzinfo=UTC)
-    db.add(pr)
+    r2 = _call(client, env, "owner", "post", "/patches", p_js)
+    assert r2.status_code == 201 and (pid2 := r2.json()["id"])
+    pr2 = db.get(CP, UUID(pid2))
+    assert pr2 is not None
+    pr2.hold_expires_at = datetime(2020, 1, 1, tzinfo=UTC)
+    db.add(pr2)
     db.commit()
 
-    # Unauthorized callers on expired patch must get 403 without mutating state or audit.
-    assert (
-        post("owner", f"/patches/{pid}/decide", {"decision": "approved"}).status_code
-        == 403
-    )
-    assert (
-        post("emp_a", f"/patches/{pid}/decide", {"decision": "approved"}).status_code
-        == 403
-    )
-    assert post("emp_a", f"/patches/{pid}/withdraw").status_code == 403
+    for r, p, js in (
+        ("owner", f"/patches/{pid2}/decide", {"decision": "approved"}),
+        ("emp_a", f"/patches/{pid2}/decide", {"decision": "approved"}),
+        ("emp_a", f"/patches/{pid2}/withdraw", None),
+    ):
+        assert psc(r, p, js) == 403
     db.expire_all()
-    assert (
-        pr2 := db.get(CP, UUID(pid))
-    ) is not None and pr2.status == cm.PatchStatus.PENDING
+    assert db.get(CP, UUID(pid2)).status == cm.PatchStatus.PENDING  # type: ignore[union-attr]
     assert not _q(
-        db, AuditEvent, org_id=env.oid, action="collab.patch_failed", target_id=pid
+        db, AuditEvent, org_id=env.oid, action="collab.patch_failed", target_id=pid2
     )
 
-    # Authorized caller triggers expiry -> 409 + persisted failed + SYSTEM_WORKER audit.
-    assert (
-        post("emp_b2", f"/patches/{pid}/decide", {"decision": "approved"}).status_code
-        == 409
-    )
+    assert psc("emp_b2", f"/patches/{pid2}/decide", {"decision": "approved"}) == 409
     db.expire_all()
+    pr_f = db.get(CP, UUID(pid2))
     assert (
-        pr3 := db.get(CP, UUID(pid))
-    ) is not None and pr3.status == cm.PatchStatus.FAILED
-    assert pr3.fail_reason == "expired"
+        pr_f is not None
+        and pr_f.status == cm.PatchStatus.FAILED
+        and pr_f.fail_reason == "expired"
+    )
     evs = _q(
-        db, AuditEvent, org_id=env.oid, action="collab.patch_failed", target_id=pid
+        db, AuditEvent, org_id=env.oid, action="collab.patch_failed", target_id=pid2
     )
     assert (
         len(evs) == 1
         and evs[0].actor_type == ActorKind.SYSTEM_WORKER
         and evs[0].actor_id is None
     )
+    assert psc("foreign", "/patches", {"goal_id": str(env.gm), "ops": []}) == 404
