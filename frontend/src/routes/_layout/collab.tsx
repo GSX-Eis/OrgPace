@@ -4,10 +4,7 @@ import {
   useCapacityDisabled,
   useCapacitySettings,
 } from "@/components/Capacity/shared"
-import {
-  SectionCard,
-  WorkspacePage,
-} from "@/components/Common/WorkbenchPrimitives"
+import { CollabWorkbench } from "@/components/Collab/CollabWorkbench"
 import { OrgState } from "@/components/Profile/OrgState"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import { useOrg } from "@/hooks/useOrg"
@@ -45,6 +42,7 @@ function CollabPage() {
   const settings = useCapacitySettings(org?.id)
   const disabled = useCapacityDisabled(org?.id)
   const { goal, tab, patch } = Route.useSearch()
+  const navigate = Route.useNavigate()
 
   if (!org) return <OrgState />
   if (disabled || settings.data?.enabled === false)
@@ -53,16 +51,15 @@ function CollabPage() {
   if (settings.isError) return <ProfileError retry={() => settings.refetch()} />
 
   return (
-    <WorkspacePage aria-label={t("collab.workbenchAria")}>
-      <SectionCard
-        className="space-y-2"
-        data-collab-goal={goal ?? ""}
-        data-collab-tab={tab ?? ""}
-        data-collab-patch={patch ?? ""}
-      >
-        <h1 className="text-base font-semibold">{t("collab.shellTitle")}</h1>
-        <p className="text-sm text-muted-foreground">{t("collab.shellDesc")}</p>
-      </SectionCard>
-    </WorkspacePage>
+    <CollabWorkbench
+      key={org.id}
+      orgId={org.id}
+      selectedGoalId={goal}
+      activeTab={tab}
+      selectedPatchId={patch}
+      onSearchChange={(next) => {
+        void navigate({ search: next })
+      }}
+    />
   )
 }
