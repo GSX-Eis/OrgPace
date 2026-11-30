@@ -9,8 +9,10 @@ import {
   approvalDecisionLabel,
   type CollabLabelKey,
   collabLabel,
+  hasRedactedOp,
   patchFailReasonText,
   patchOpSummary,
+  patchWorkTitles,
   rejectionReasonEntry,
   relationLabel,
   roleInWorkLabel,
@@ -345,5 +347,58 @@ describe("plainLabels and bilingual collab dictionary", () => {
     for (const [sample, expected] of cases) {
       assert.equal(RAW_KEY_RE.test(sample), expected, sample)
     }
+  })
+
+  test("CB4: patchOpSummary shows commitment facts and redaction", async () => {
+    type R = Record<string, unknown>
+    const names = { p1: "Bob", p2: "Alice" }
+    const ctx = { workTitles: { w1: "API", w2: "QA" }, personNames: names }
+    const say = (op: R) => patchOpSummary(op, ctx)
+    const h = (s: string, k: string) => assert.equal(s.includes(k), true)
+    const c = { person_id: "p1", allocation_percent: 40 }
+    const u = (work_id: string, start_date: string, end_date: string, o?: R) =>
+      say({
+        op: "upsert_commitment",
+        commitment: { ...c, work_id, start_date, end_date, ...o },
+      })
+    for (const loc of ["zh-CN", "en"] as const) {
+      await setLocale(loc, { invalidate: false })
+      const a = u("w1", "2026-12-01", "2026-12-05", { person_name: "Bob" })
+      const b = u("w2", "2026-12-08", "2026-12-12", {
+        role_in_work: "co_design",
+      })
+      const r = u("w1", "2026-12-01", "2026-12-05", { person_redacted: true })
+      assert.notEqual(a, b)
+      for (const k of ["Bob", "40%", "API", "2026-12-01"]) h(a, k)
+      for (const k of ["Bob", "40%", "QA", "2026-12-08", "2026-12-12"]) h(b, k)
+      h(r, "API")
+      assert.equal(r.includes("40%"), false)
+      h(say({ op: "remove_work", work_id: "w1" }), "API")
+      h(say({ op: "shift_work_window", work_id: "w2", delta_days: 3 }), "QA")
+      h(say({ op: "split_work", source_work_id: "w1" }), "API")
+      h(say({ op: "merge_works", source_work_ids: ["w1", "w2"] }), "API + QA")
+      const wd = {
+        relation_type: "work_dependency",
+        source_id: "w1",
+        target_id: "w2",
+      }
+      const pc = {
+        relation_type: "person_collaboration",
+        source_id: "p2",
+        target_id: "redacted",
+        person_redacted: true,
+      }
+      h(say({ op: "add_relation", relation: wd }), "API → QA")
+      h(say({ op: "add_relation", relation: pc }), "Alice")
+    }
+    const wt = patchWorkTitles([
+      { op: "add_work", work: { work_id: "1", title: "A" } },
+      { op: "split_work", new_works: [{ work_id: "2", title: "B" }] },
+      { op: "merge_works", merged_work: { work_id: "3", title: "C" } },
+      { op: "add_work", redacted: true, work: { work_id: "4", title: "X" } },
+    ])
+    assert.deepEqual(wt, { 1: "A", 2: "B", 3: "C" })
+    const hr = hasRedactedOp({ new_commitments: [{ person_redacted: true }] })
+    assert.equal(hr, true)
   })
 })
