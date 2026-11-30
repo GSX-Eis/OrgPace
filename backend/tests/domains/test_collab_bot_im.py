@@ -566,6 +566,21 @@ def test_c4_solve_schedule_visibility_redaction_and_open_handoff(
             assert a0[k] is None
         _hide(env, dual)
         assert _freeze(db, env.oid) == snap2
+        for w_rq, wh in (
+            ([{**rq[0], "key": "ops", "required": False}], True),
+            ([{**rq[0], "required": False}], False),
+            ([], False),
+        ):
+            db.exec(delete(CW).where(col(CW.goal_id) == sgid))
+            _ins(db, env.oid, CW, wc, (u(), sgid, "可选", W2, W2_E, w_rq, 2, 30))
+            db.commit()
+            ro = _cc(db, ea, sa, "solve_schedule", {"goal_id": gid})
+            if wh:
+                chk_wh(ro)
+            else:
+                assert ro["status"] == "solved" and not ro["withheld"]
+                assert ro["has_redacted_cross_department"]
+        snap2 = _freeze(db, env.oid)
         _mode(db, env.oid, True, "open")
         own, reads = _p(db, env, "owner"), set[str]()
         so = _s(db, own)

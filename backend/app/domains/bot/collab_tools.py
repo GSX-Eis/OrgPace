@@ -468,13 +468,11 @@ def _relevant_cap_keys(
 ) -> set[str]:
     if pnode is None:
         return set()
-    verified = {c.key for c in pnode.capabilities if c.status != "unverified"}
     if work is None or not work.required_capabilities:
-        return verified
+        return {c.key for c in pnode.capabilities if c.status != "unverified"}
     req_only = [r for r in work.required_capabilities if r.required]
     target = req_only if req_only else work.required_capabilities
-    matched = {r.key for r in target if g.person_satisfies_requirement(pnode, r)}
-    return matched if req_only else (matched or verified)
+    return {r.key for r in target if g.person_satisfies_requirement(pnode, r)}
 
 
 def _solve_resp(gid: UUID, status: str, msg: str, **kw: Any) -> dict[str, JsonValue]:
