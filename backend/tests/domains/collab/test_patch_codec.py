@@ -308,6 +308,43 @@ def test_k2_invalid_encode_patch_inputs_raise_422() -> None:
         assert exc_info.value.status_code == 422
 
 
+@pytest.mark.parametrize("pct", [None, 1, 100])
+def test_k2_work_allocation_percent_valid_roundtrip(pct: int | None) -> None:
+    gid = str(uuid4())
+    patch = sp.GraphPatch(ops=(sp.AddWork(_work("w1", gid, allocation_percent=pct)),))
+    raw = json.loads(json.dumps(encode_patch(patch)))
+    assert decode_patch(raw) == patch
+
+
+@pytest.mark.parametrize("op_kind", ["add_work", "split_work", "merge_works"])
+@pytest.mark.parametrize("pct", [-1, 0, 101])
+def test_k2_work_allocation_percent_out_of_range_raises_422(
+    op_kind: str, pct: int
+) -> None:
+    gid = str(uuid4())
+    work = _work("w1", gid, allocation_percent=pct)
+    raw_work = {**_valid_add_work_raw()["work"], "allocation_percent": pct}
+    if op_kind == "add_work":
+        patch_op: sp.PatchOp = sp.AddWork(work)
+        raw_op: dict[str, Any] = {"op": "add_work", "work": raw_work}
+    elif op_kind == "split_work":
+        patch_op = sp.SplitWork("w0", (work,))
+        raw_op = {"op": "split_work", "source_work_id": "w0", "new_works": [raw_work]}
+    else:
+        patch_op = sp.MergeWorks(("w0", "w1"), work)
+        raw_op = {
+            "op": "merge_works",
+            "source_work_ids": ["w0", "w1"],
+            "merged_work": raw_work,
+        }
+    with pytest.raises(PatchInvalid) as enc_exc:
+        encode_patch(sp.GraphPatch(ops=(patch_op,)))
+    assert enc_exc.value.status_code == 422
+    with pytest.raises(PatchInvalid) as dec_exc:
+        decode_patch([raw_op])
+    assert dec_exc.value.status_code == 422
+
+
 def test_k4_non_committable_op_codes() -> None:
     gid = str(uuid4())
     e1, e2 = str(uuid4()), str(uuid4())

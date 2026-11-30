@@ -158,7 +158,10 @@ def _decode_work(raw: object) -> st.WorkNode:
     if work_kind not in _WORK_KINDS:
         _fail(f"Invalid work_kind: {work_kind}")
     parent_work_id = m.get("parent_work_id")
-    allocation_percent = m.get("allocation_percent")
+    raw_alloc = m.get("allocation_percent")
+    alloc = _require_int(raw_alloc) if raw_alloc is not None else None
+    if alloc is not None and not (1 <= alloc <= 100):
+        _fail(f"Work allocation_percent must be between 1 and 100: {alloc}")
     headcount = _require_int(m.get("headcount", 1))
     if headcount < 1:
         _fail(f"Work headcount must be >= 1: {headcount}")
@@ -175,9 +178,7 @@ def _decode_work(raw: object) -> st.WorkNode:
         if parent_work_id is not None
         else None,
         headcount=headcount,
-        allocation_percent=_require_int(allocation_percent)
-        if allocation_percent is not None
-        else None,
+        allocation_percent=alloc,
     )
 
 
