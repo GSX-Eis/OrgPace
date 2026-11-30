@@ -28,21 +28,26 @@ import {
   visibleRejectionReason,
 } from "./plainLabels"
 
+const muted = "text-xs text-muted-foreground"
+const cardCls =
+  "space-y-2 rounded-lg border border-surface-border bg-background p-3"
 const alertCls =
   "rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
+const areaCls = "block min-h-16 w-full rounded-md border bg-background p-2 text-sm"
 
 export function partitionPatches(
-  pendingPatches: readonly PatchOut[],
-  allPatches: readonly PatchOut[],
+  pending: readonly PatchOut[],
+  all: readonly PatchOut[],
   userId?: string | null,
-): { pending: PatchOut[]; proposed: PatchOut[]; other: PatchOut[] } {
-  const pendingIds = new Set(pendingPatches.map((p) => p.id))
-  const proposed = allPatches.filter((p) => p.proposed_by_user_id === userId)
-  const proposedIds = new Set(proposed.map((p) => p.id))
-  const other = allPatches.filter(
-    (p) => !pendingIds.has(p.id) && !proposedIds.has(p.id),
-  )
-  return { pending: [...pendingPatches], proposed, other }
+) {
+  const pids = new Set(pending.map((p) => p.id))
+  const proposed = all.filter((p) => p.proposed_by_user_id === userId)
+  const mids = new Set(proposed.map((p) => p.id))
+  return {
+    pending: [...pending],
+    proposed,
+    other: all.filter((p) => !pids.has(p.id) && !mids.has(p.id)),
+  }
 }
 
 export function filterFeedbackCommitments(
@@ -64,13 +69,11 @@ export function extractWorkCapabilityKeys(
   works: readonly GoalWorkOut[] | undefined,
   workId: string,
 ): string[] {
-  const work = works?.find((w) => w.id === workId)
-  if (!work?.required_capabilities?.length) return []
-  const keys: string[] = []
-  for (const item of work.required_capabilities) {
-    if (typeof item?.key === "string" && item.key) keys.push(item.key)
-  }
-  return keys
+  const caps = works?.find((w) => w.id === workId)?.required_capabilities
+  if (!caps?.length) return []
+  return caps
+    .map((x) => (typeof x?.key === "string" ? x.key : ""))
+    .filter(Boolean)
 }
 
 export function CollabApprovalPanel({
@@ -94,66 +97,61 @@ export function CollabApprovalPanel({
   const client = useQueryClient()
   const [rejectingId, setRejectingId] = useState<string | null>(null)
   const [rejectReason, setRejectReason] = useState("")
+  const path = { org_id: orgId }
 
-  const pendingQuery = useQuery({
+  const pendingQ = useQuery({
     queryKey: collabKeys.patches(orgId, goalId, true),
     queryFn: async () =>
       (
         await CollabService.listCollabPatches({
-          path: { org_id: orgId },
+          path,
           query: { goal_id: goalId ?? null, pending_for_me: true },
         })
       ).data,
   })
-  const allQuery = useQuery({
+  const allQ = useQuery({
     queryKey: collabKeys.patches(orgId, goalId, false),
     queryFn: async () =>
       (
         await CollabService.listCollabPatches({
-          path: { org_id: orgId },
+          path,
           query: { goal_id: goalId ?? null },
         })
       ).data,
   })
 
-  const pendingPatches = pendingQuery.data ?? []
-  const allPatches = allQuery.data ?? []
+  const pendingPatches = pendingQ.data ?? []
+  const allPatches = allQ.data ?? []
   const { pending, proposed, other } = partitionPatches(
     pendingPatches,
     allPatches,
     user?.id,
   )
-  const patchInCurrentGoal =
+  const inGoal =
     !!highlightPatchId &&
-    (pending.some((p) => p.id === highlightPatchId) ||
-      allPatches.some((p) => p.id === highlightPatchId))
-  const focusQuery = useQuery({
+    [...pending, ...allPatches].some((p) => p.id === highlightPatchId)
+  const focusQ = useQuery({
     queryKey: collabKeys.patch(orgId, highlightPatchId ?? ""),
     queryFn: async () =>
       (
         await CollabService.getCollabPatchDetail({
-          path: { org_id: orgId, patch_id: highlightPatchId! },
+          path: { ...path, patch_id: highlightPatchId! },
         })
       ).data,
     enabled:
-      !!highlightPatchId &&
-      pendingQuery.isSuccess &&
-      allQuery.isSuccess &&
-      !patchInCurrentGoal,
+      !!highlightPatchId && pendingQ.isSuccess && allQ.isSuccess && !inGoal,
     retry: false,
   })
 
   useEffect(() => {
-    const targetGoalId = focusQuery.data?.goal_id
-    if (targetGoalId && targetGoalId !== goalId && onLocateGoal) {
-      onLocateGoal(targetGoalId)
-    }
-  }, [focusQuery.data?.goal_id, goalId, onLocateGoal])
+    const gid = focusQ.data?.goal_id
+    if (gid && gid !== goalId && onLocateGoal) onLocateGoal(gid)
+  }, [focusQ.data?.goal_id, goalId, onLocateGoal])
 
-  const refresh = async () => {
-    if (onRefresh) await onRefresh()
-    else await client.invalidateQueries({ queryKey: collabKeys.all(orgId) })
-  }
+  const refresh = () =>
+    onRefresh
+      ? onRefresh()
+      : client.invalidateQueries({ queryKey: collabKeys.all(orgId) })
 
   const decide = useMutation({
     mutationFn: (v: {
@@ -162,7 +160,7 @@ export function CollabApprovalPanel({
       reason?: string | null
     }) =>
       CollabService.decideCollabPatch({
-        path: { org_id: orgId, patch_id: v.patchId },
+        path: { ...path, patch_id: v.patchId },
         body: { decision: v.decision, reason: v.reason ?? null },
       }),
     onSuccess: async () => {
@@ -175,33 +173,21 @@ export function CollabApprovalPanel({
   const withdraw = useMutation({
     mutationFn: (patchId: string) =>
       CollabService.withdrawCollabPatch({
-        path: { org_id: orgId, patch_id: patchId },
+        path: { ...path, patch_id: patchId },
       }),
     onSuccess: async () => {
       toast.success(t("collab.withdrawnToast"))
       await refresh()
     },
   })
-  const submitDecision = (v: {
-    patchId: string
-    decision: "approved" | "rejected"
-    reason?: string | null
-  }) => {
-    withdraw.reset()
-    decide.mutate(v)
-  }
-  const submitWithdraw = (patchId: string) => {
-    decide.reset()
-    withdraw.mutate(patchId)
-  }
 
-  if (pendingQuery.isPending || allQuery.isPending) return <ProfileLoading />
-  if (pendingQuery.isError || allQuery.isError) {
+  if (pendingQ.isPending || allQ.isPending) return <ProfileLoading />
+  if (pendingQ.isError || allQ.isError) {
     return (
       <ProfileError
         retry={() => {
-          void pendingQuery.refetch()
-          void allQuery.refetch()
+          void pendingQ.refetch()
+          void allQ.refetch()
         }}
       />
     )
@@ -209,7 +195,7 @@ export function CollabApprovalPanel({
 
   const isAdmin = roles.includes("org_admin")
   const manages = isAdmin || roles.includes("dept_manager")
-  const doneCommitments = filterFeedbackCommitments(
+  const doneCmts = filterFeedbackCommitments(
     goalDetail?.commitments,
     manages,
     employeeId,
@@ -217,55 +203,45 @@ export function CollabApprovalPanel({
   const mutErr = collabErrorMessage(decide.error ?? withdraw.error, t)
 
   const renderCard = (patch: PatchOut, actionable: boolean) => {
-    const isHighlighted = highlightPatchId === patch.id
+    const hi = highlightPatchId === patch.id
     const canWithdraw =
       patch.status === "pending" &&
       (patch.proposed_by_user_id === user?.id || isAdmin)
-    const isRejecting = rejectingId === patch.id
+    const isRej = rejectingId === patch.id
     const failText = patchFailReasonText(patch.fail_reason, t)
     const reasons = (patch.approvals ?? [])
-      .map((a) => visibleRejectionReason(a))
+      .map(visibleRejectionReason)
       .filter((r): r is string => r !== null)
-
+    const act = (d: "approved" | "rejected", reason?: string | null) => {
+      withdraw.reset()
+      decide.mutate({ patchId: patch.id, decision: d, reason })
+    }
     return (
       <li
         key={patch.id}
-        ref={
-          isHighlighted
-            ? (el) => {
-                el?.scrollIntoView?.({ block: "nearest" })
-              }
-            : undefined
-        }
+        ref={hi ? (el) => el?.scrollIntoView?.({ block: "nearest" }) : undefined}
         data-patch-id={patch.id}
-        data-highlighted={isHighlighted ? "true" : undefined}
-        aria-current={isHighlighted ? "true" : undefined}
-        className={cn(
-          "space-y-2 rounded-lg border border-surface-border bg-background p-3",
-          isHighlighted && "ring-2 ring-primary",
-        )}
+        data-highlighted={hi ? "true" : undefined}
+        aria-current={hi ? "true" : undefined}
+        className={cn(cardCls, hi && "ring-2 ring-primary")}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-medium text-sm">
-              {collabLabel(patch.kind)}
-            </span>
+            <span className="font-medium text-sm">{collabLabel(patch.kind)}</span>
             <Badge variant="outline">{collabLabel(patch.status)}</Badge>
             {failText && <Badge variant="secondary">{failText}</Badge>}
             {patch.goal_title && (
-              <span className="text-xs text-muted-foreground">
-                {patch.goal_title}
-              </span>
+              <span className={muted}>{patch.goal_title}</span>
             )}
           </div>
-          <span className="text-xs text-muted-foreground">
+          <span className={muted}>
             {t("collab.proposedBy", {
               name: patch.proposed_by_name || t("collab.unknownProposer"),
             })}
           </span>
         </div>
         {!!patch.ops?.length && (
-          <ul className="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
+          <ul className={`list-disc space-y-0.5 pl-4 ${muted}`}>
             {patch.ops.map((op, i) => (
               <li key={i}>{patchOpSummary(op)}</li>
             ))}
@@ -274,17 +250,15 @@ export function CollabApprovalPanel({
         {!!patch.approvals?.length && (
           <div className="flex flex-wrap gap-1.5">
             {patch.approvals.map((a, i) => {
-              const redacted = Boolean(
-                a.is_redacted || a.decision === "not_reached",
-              )
-              const roleBase = collabLabel(a.approval_role)
+              const red = Boolean(a.is_redacted || a.decision === "not_reached")
+              const rb = collabLabel(a.approval_role)
               const role =
-                !redacted && a.subject_employee_name
+                !red && a.subject_employee_name
                   ? t("collab.approvalRoleFor", {
-                      role: roleBase,
+                      role: rb,
                       name: a.subject_employee_name,
                     })
-                  : roleBase
+                  : rb
               return (
                 <Badge key={a.id ?? i} variant="secondary">
                   {t("collab.approvalLine", {
@@ -297,7 +271,7 @@ export function CollabApprovalPanel({
           </div>
         )}
         {reasons.map((reason, idx) => (
-          <p key={idx} className="text-xs text-muted-foreground">
+          <p key={idx} className={muted}>
             {t("collab.rejectionReason", { reason })}
           </p>
         ))}
@@ -308,12 +282,7 @@ export function CollabApprovalPanel({
                 <Button
                   size="sm"
                   disabled={decide.isPending}
-                  onClick={() =>
-                    submitDecision({
-                      patchId: patch.id,
-                      decision: "approved",
-                    })
-                  }
+                  onClick={() => act("approved")}
                 >
                   {t("collab.approveBtn")}
                 </Button>
@@ -324,7 +293,7 @@ export function CollabApprovalPanel({
                   onClick={() => {
                     decide.reset()
                     withdraw.reset()
-                    setRejectingId(isRejecting ? null : patch.id)
+                    setRejectingId(isRej ? null : patch.id)
                     setRejectReason("")
                   }}
                 >
@@ -337,23 +306,22 @@ export function CollabApprovalPanel({
                 size="sm"
                 variant="ghost"
                 disabled={withdraw.isPending}
-                onClick={() => submitWithdraw(patch.id)}
+                onClick={() => {
+                  decide.reset()
+                  withdraw.mutate(patch.id)
+                }}
               >
                 {t("collab.withdrawBtn")}
               </Button>
             )}
           </div>
         )}
-        {isRejecting && (
+        {isRej && (
           <form
             className="space-y-2 rounded-md border border-surface-border bg-muted/30 p-3"
             onSubmit={(e) => {
               e.preventDefault()
-              submitDecision({
-                patchId: patch.id,
-                decision: "rejected",
-                reason: rejectReason.trim() || null,
-              })
+              act("rejected", rejectReason.trim() || null)
             }}
           >
             <p
@@ -368,7 +336,7 @@ export function CollabApprovalPanel({
                 value={rejectReason}
                 onChange={(e) => setRejectReason(e.target.value)}
                 maxLength={500}
-                className="block min-h-16 w-full rounded-md border bg-background p-2 text-sm"
+                className={areaCls}
               />
             </label>
             <div className="flex gap-2">
@@ -395,19 +363,13 @@ export function CollabApprovalPanel({
     )
   }
 
-  const sections: Array<{
-    key: string
-    title: string
-    items: PatchOut[]
-    empty: string
-    actionable: boolean
-  }> = [
-    ...(focusQuery.data && !patchInCurrentGoal
+  const sections = [
+    ...(focusQ.data && !inGoal
       ? [
           {
             key: "focused",
             title: t("collab.focusedSection"),
-            items: [focusQuery.data],
+            items: [focusQ.data],
             empty: "",
             actionable: false,
           },
@@ -459,13 +421,11 @@ export function CollabApprovalPanel({
           )}
         </SectionCard>
       ))}
-      {doneCommitments.length > 0 && (
+      {doneCmts.length > 0 && (
         <SectionCard className="space-y-3">
-          <h3 className="text-sm font-semibold">
-            {t("collab.feedbackSection")}
-          </h3>
+          <h3 className="text-sm font-semibold">{t("collab.feedbackSection")}</h3>
           <ul className="space-y-2">
-            {doneCommitments.map((c) => (
+            {doneCmts.map((c) => (
               <CommitmentFeedbackCard
                 key={c.id}
                 orgId={orgId}
@@ -525,7 +485,7 @@ function CommitmentFeedbackCard({
   })
   const errMsg = formErr ?? collabErrorMessage(dict.error ?? submit.error, t)
   return (
-    <li className="space-y-2 rounded-lg border border-surface-border bg-background p-3">
+    <li className={cardCls}>
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
         <div className="space-y-0.5">
           <p className="font-medium">
@@ -533,7 +493,7 @@ function CommitmentFeedbackCard({
             {workTitle ? ` · ${workTitle}` : ""}
           </p>
           {commitment.start_date && commitment.end_date && (
-            <p className="text-xs text-muted-foreground">
+            <p className={muted}>
               {t("collab.allocationSummary", {
                 percent: commitment.allocation_percent ?? 0,
                 start: commitment.start_date,
@@ -556,9 +516,7 @@ function CommitmentFeedbackCard({
           </Button>
         )}
         {submit.isSuccess && (
-          <span className="text-xs text-muted-foreground">
-            {t("collab.feedbackSubmitted")}
-          </span>
+          <span className={muted}>{t("collab.feedbackSubmitted")}</span>
         )}
       </div>
       {open && (
@@ -571,12 +529,10 @@ function CommitmentFeedbackCard({
             const text = String(fd.get("feedback") ?? "").trim()
             const capabilityKeys = fd.getAll("capability").map(String)
             if (text.length < 20 || text.length > 500) {
-              setFormErr(t("collab.errFeedbackLength"))
-              return
+              return setFormErr(t("collab.errFeedbackLength"))
             }
             if (capabilityKeys.length === 0) {
-              setFormErr(t("collab.errFeedbackCapabilities"))
-              return
+              return setFormErr(t("collab.errFeedbackCapabilities"))
             }
             setFormErr(null)
             submit.mutate({ text, capability_keys: capabilityKeys })
@@ -589,13 +545,11 @@ function CommitmentFeedbackCard({
               required
               minLength={20}
               maxLength={500}
-              className="block min-h-20 w-full rounded-md border bg-background p-2 text-sm"
+              className={areaCls}
             />
           </label>
           <fieldset className="grid gap-1.5 sm:grid-cols-2">
-            <legend className="text-xs text-muted-foreground">
-              {t("collab.feedbackCapabilities")}
-            </legend>
+            <legend className={muted}>{t("collab.feedbackCapabilities")}</legend>
             {dict.data?.map(({ key, name }) => (
               <label key={key} className="flex items-center gap-1.5 text-xs">
                 <input

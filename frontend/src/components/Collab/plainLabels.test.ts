@@ -198,45 +198,18 @@ describe("plainLabels and bilingual collab dictionary", () => {
         locale === "zh-CN" ? "未生效" : "Not Applied",
       )
     }
-    assert.equal(
-      visibleRejectionReason({
-        decision: "not_reached",
-        is_redacted: true,
-        reason: "secret",
-      }),
-      null,
-    )
-    assert.equal(
-      visibleRejectionReason({
-        decision: "rejected",
-        is_redacted: true,
-        reason: "secret",
-      }),
-      null,
-    )
-    assert.equal(
-      visibleRejectionReason({
-        decision: "not_reached",
-        is_redacted: false,
-        reason: "secret",
-      }),
-      null,
-    )
-    assert.equal(
-      visibleRejectionReason({
-        decision: "rejected",
-        is_redacted: false,
-        reason: "  Busy  ",
-      }),
-      "Busy",
-    )
-    assert.equal(
-      visibleRejectionReason({
-        decision: "rejected",
-        is_redacted: false,
-        reason: "   ",
-      }),
-      null,
-    )
+    const cases: Array<[string, boolean, string | null | undefined, string | null]> = [
+      ["not_reached", true, "secret", null],
+      ["rejected", true, "secret", null],
+      ["not_reached", false, "secret", null],
+      ["rejected", false, "  Busy  ", "Busy"],
+      ["rejected", false, "   ", null],
+    ]
+    for (const [decision, is_redacted, reason, expected] of cases) {
+      assert.equal(
+        visibleRejectionReason({ decision, is_redacted, reason }),
+        expected,
+      )
+    }
   })
 })
