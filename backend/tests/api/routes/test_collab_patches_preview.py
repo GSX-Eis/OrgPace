@@ -865,13 +865,13 @@ def test_cb4_patch_ops_projection_enriches_visible_and_redacts_cross_dept(
         cs = [o["commitment"] for o in rops if o["op"] == "upsert_commitment"]
         uv = next(c for c in cs if c.get("person_id") == str(aid))
         ur = next(c for c in cs if c.get("person_redacted"))
-        assert uv["person_name"] == env.refs["emp_a"][2] and uv["work_title"] == "W2"
-        assert ur["person_id"] == "redacted" and ur["work_title"] == "W2"
+        assert uv["person_name"] == env.refs["emp_a"][2] and uv["work_title"] == "联调"
+        assert ur["person_id"] == "redacted" and ur["work_title"] == "联调"
         assert not ({"person_name", "allocation_percent", "start_date"} & set(ur))
         w_op = next(o for o in rops if o["op"] == "shift_work_window")
-        assert w_op["work_title"] == "W1"
+        assert w_op["work_title"] == "底座"
         rel = next(o["relation"] for o in rops if o["op"] == "add_relation")
-        assert rel["source_work_title"] == "W1" and rel["target_work_title"] == "W2"
+        assert rel["source_work_title"] == "底座" and rel["target_work_title"] == "联调"
     finally:
         _del_p(db, pid)
 
@@ -900,10 +900,10 @@ def test_cb1_draft_cards_read_isolation_and_zero_writes(
         ok = gc("emp_a")
         d = ok.json()
         assert ok.status_code == 200 and d["card_id"] == str(cid)
-        assert d["goal_title"] == "G" and d["note"] == "草案" and d["allow_elastic"]
+        assert d["goal_title"] == "联调" and d["note"] == "草案" and d["allow_elastic"]
         assert d["summary_lines"] == ["协作目标：G", "建议调整：A30%"]
         c0 = d["ops"][0]["commitment"]
-        assert c0["person_name"] == env.refs["emp_a"][2] and c0["work_title"] == "W2"
+        assert c0["person_name"] == env.refs["emp_a"][2] and c0["work_title"] == "联调"
         pv_js = {k: d[k] for k in ("goal_id", "ops", "note", "allow_elastic")}
         pv = _req(client, env, "emp_a", "post", "/patches/preview", json=pv_js)
         pj = pv.json()
