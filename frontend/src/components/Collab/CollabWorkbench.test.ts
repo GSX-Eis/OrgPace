@@ -176,4 +176,36 @@ equal(txt(find(tree, (e) => e.props?.role === "alert")).includes(i18n.t("collab.
     })
     equal(res.status, 0, res.stderr || res.stdout)
   })
+
+  test("ScheduleTab renders bilingual roles, department_scoped redaction, and preserves workbench tabs", () => {
+    const frontendDir = path.resolve(import.meta.dirname, "../../..")
+    const script = `import { mock } from "bun:test"; import { equal } from "node:assert/strict";
+const [realReact, realRq] = await Promise.all([import("react"), import("@tanstack/react-query")]);
+let states = [], si = 0;
+mock.module("react", () => ({ ...realReact, useState: (init) => { const i = si++; if (!(i in states)) states[i] = typeof init === "function" ? init() : init; return [states[i], (v) => { states[i] = typeof v === "function" ? v(states[i]) : v }]; }, useId: () => "id" }));
+const sched = { visibility_mode: "department_scoped", has_redacted_cross_department: true, total_person_weeks: null, total_allocated_percent_weeks: null, person_names: { "p-vis": "Alice", "p-co": "Bob" }, work_titles: { w1: "Core API" }, goals: [{ goal_id: "g1", target_start: "2026-12-01", target_end: "2026-12-14", milestone_start: "2026-12-01", milestone_end: "2026-12-10", projected_delivery_date: "2026-12-10", works: [{ work_id: "w1", goal_id: "g1", milestone_start: "2026-12-01", milestone_end: "2026-12-10", people: [{ person_id: "p-vis", role_in_work: "execution", segments: [{ commitment_id: "c1", start_date: "2026-12-01", end_date: "2026-12-05", allocation_percent: 50, weeks: ["2026-11-30"] }] }, { person_id: "p-co", role_in_work: "co_design", segments: [{ commitment_id: "c2", start_date: "2026-12-02", end_date: "2026-12-06", allocation_percent: 30, weeks: ["2026-11-30"] }] }, { person_id: "redacted", role_in_work: "mentor_review", segments: [] }] }] }] };
+const goals = [{ id: "g1", title: "Q4 Goal", status: "active", target_start: "2026-12-01", target_end: "2026-12-14" }];
+const detail = { id: "g1", title: "Q4 Goal", status: "active", target_start: "2026-12-01", target_end: "2026-12-14", works: [{ id: "w1", title: "Core API", work_kind: "execution", window_start: "2026-12-01", window_end: "2026-12-10", status: "open" }], commitments: [{ id: "cm1", work_id: "w1", person_redacted: true }], relations: [{ id: "r1", relation_kind: "work_dependency", dependency_kind: "finish_to_start" }] };
+mock.module("@tanstack/react-query", () => ({ ...realRq, useQueryClient: () => ({ invalidateQueries: async () => {} }), useQuery: (o) => { const k = o.queryKey; if (k[4] === "schedule") return { isPending: false, isError: false, data: sched }; if (k[2] === "goals") return { isPending: false, isError: false, data: goals }; if (k[2] === "goal") return { isPending: false, isError: false, data: detail }; return { isPending: false, isError: false, data: [] }; }, useMutation: () => ({ isPending: false, error: null, reset: () => {}, mutate: () => {} }) }));
+const i18n = (await import("./src/i18n/index.ts")).default;
+mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
+const { ScheduleTab } = await import("./src/components/Collab/ScheduleTab.tsx");
+const { CollabWorkbench } = await import("./src/components/Collab/CollabWorkbench.tsx");
+const txt = (n) => (n == null || typeof n === "boolean" ? "" : typeof n === "string" || typeof n === "number" ? String(n) : Array.isArray(n) ? n.map(txt).join(" ") : (typeof n.type === "function" && ["ScheduleTab", "SectionCard"].includes(n.type.name) ? txt(n.type(n.props)) : txt(n.props?.children)));
+await i18n.changeLanguage("zh-CN");
+const zh = txt(ScheduleTab({ orgId: "o1", goalId: "g1" }));
+equal(["2026-12-10", "Core API", "Alice", "Bob", "独立负责", "联合共创", "指导 Review", "总计：跨部门详情已脱敏", "跨部门成员（已脱敏）"].every((x) => zh.includes(x)), true);
+equal(["p-vis", "p-co", "w1", "redacted", "null", "NaN"].some((x) => zh.includes(x)), false);
+await i18n.changeLanguage("en");
+const en = txt(ScheduleTab({ orgId: "o1", goalId: "g1" }));
+equal(["Independent Lead", "Co-creation", "Mentor Review", "Totals: cross-department details redacted", "Cross-department member (redacted)"].every((x) => en.includes(x)), true);
+equal(["execution", "co_design", "mentor_review"].some((x) => en.includes(x)), false);
+si = 0; const wb = txt(CollabWorkbench({ orgId: "o1", activeTab: "workload", onSearchChange: () => {} }));
+equal([i18n.t("collab.workloadHint"), i18n.t("collab.dependencyHint"), "Core API"].every((x) => wb.includes(x)), true);`
+    const res = spawnSync(process.execPath, ["-e", script], {
+      cwd: frontendDir,
+      encoding: "utf8",
+    })
+    equal(res.status, 0, res.stderr || res.stdout)
+  })
 })

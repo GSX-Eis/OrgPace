@@ -35,6 +35,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { CollabApprovalPanel } from "./CollabApprovalPanel"
 import { type CollabLabelKey, collabLabel, relationLabel } from "./plainLabels"
+import { ScheduleTab } from "./ScheduleTab"
 
 export type CollabTab = "schedule" | "workload" | "dependency" | "approvals"
 export type CollabSearch = { goal?: string; tab?: CollabTab; patch?: string }
@@ -340,18 +341,12 @@ export function CollabWorkbench({
     string | null,
     ...(CollabLabelKey | null | undefined)[],
   ]
-  const panels: [Exclude<CollabTab, "approvals">, string, string, Row[]][] = [
-    [
-      "schedule",
-      "collab.scheduleHint",
-      "collab.emptyWorks",
-      (d?.works ?? []).map((w) => [
-        w.id,
-        w.title,
-        `${collabLabel(w.work_kind)} · ${w.window_start} – ${w.window_end}`,
-        w.status,
-      ]),
-    ],
+  const panels: [
+    Exclude<CollabTab, "schedule" | "approvals">,
+    string,
+    string,
+    Row[],
+  ][] = [
     [
       "workload",
       "collab.workloadHint",
@@ -488,6 +483,22 @@ export function CollabWorkbench({
                 </TabsTrigger>
               ))}
             </TabsList>
+            <TabsContent value="schedule">
+              {currentGoalId ? (
+                <ScheduleTab
+                  key={currentGoalId}
+                  orgId={orgId}
+                  goalId={currentGoalId}
+                  goalDetail={d}
+                />
+              ) : (
+                <SectionCard>
+                  <p className="text-sm text-muted-foreground">
+                    {t("collab.selectGoalPrompt")}
+                  </p>
+                </SectionCard>
+              )}
+            </TabsContent>
             {panels.map(([k, hk, ek, items]) => (
               <TabsContent key={k} value={k}>
                 <SectionCard className="space-y-3">
