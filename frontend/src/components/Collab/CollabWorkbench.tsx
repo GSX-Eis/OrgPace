@@ -34,7 +34,8 @@ import {
 } from "@/components/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { CollabApprovalPanel } from "./CollabApprovalPanel"
-import { type CollabLabelKey, collabLabel, relationLabel } from "./plainLabels"
+import { DependencyTab } from "./DependencyTab"
+import { type CollabLabelKey, collabLabel } from "./plainLabels"
 import { ScheduleTab } from "./ScheduleTab"
 import { WorkloadTab } from "./WorkloadTab"
 
@@ -67,8 +68,6 @@ const ERR: Record<string, string> = {
   overload: "collab.errOverload",
 }
 const muted = "text-xs text-muted-foreground"
-const rowCls =
-  "flex flex-wrap items-center justify-between gap-2 rounded-md border border-surface-border p-2.5 text-sm"
 const dayIn = (d: number) => ({
   type: "date" as const,
   required: true,
@@ -335,32 +334,6 @@ export function CollabWorkbench({
   if (goalsQuery.isError)
     return wrap(<ProfileError retry={() => goalsQuery.refetch()} />)
 
-  const red = t("collab.redactedPerson")
-  type Row = [
-    string | number,
-    string,
-    string | null,
-    ...(CollabLabelKey | null | undefined)[],
-  ]
-  const panels: [
-    Exclude<CollabTab, "schedule" | "workload" | "approvals">,
-    string,
-    string,
-    Row[],
-  ][] = [
-    [
-      "dependency",
-      "collab.dependencyHint",
-      "collab.emptyRelations",
-      (d?.relations ?? []).map((r, i) => [
-        r.id ?? i,
-        relationLabel(r),
-        r.source_employee_name || r.target_employee_name
-          ? `${r.source_employee_name ?? red} → ${r.target_employee_name ?? red}`
-          : null,
-      ]),
-    ],
-  ]
   const detailBody = !currentGoalId ? (
     <p className="text-sm text-muted-foreground">
       {t("collab.selectGoalPrompt")}
@@ -496,33 +469,16 @@ export function CollabWorkbench({
                 />,
               )}
             </TabsContent>
-            {panels.map(([k, hk, ek, items]) => (
-              <TabsContent key={k} value={k}>
-                <SectionCard className="space-y-3">
-                  <p className={muted}>{t(hk)}</p>
-                  {items.length ? (
-                    <ul className="space-y-2">
-                      {items.map(([id, title, sub, b1, b2]) => (
-                        <li key={id} className={rowCls}>
-                          <div>
-                            <p className="font-medium">{title}</p>
-                            {sub && <p className={muted}>{sub}</p>}
-                          </div>
-                          {(b1 || b2) && (
-                            <div className="flex gap-1.5">
-                              {badge(b1)}
-                              {badge(b2, true)}
-                            </div>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="text-sm text-muted-foreground">{t(ek)}</p>
-                  )}
-                </SectionCard>
-              </TabsContent>
-            ))}
+            <TabsContent value="dependency">
+              {outWrap(
+                <DependencyTab
+                  key={currentGoalId ?? "none"}
+                  orgId={orgId}
+                  goalId={currentGoalId!}
+                  goalDetail={d}
+                />,
+              )}
+            </TabsContent>
             <TabsContent value="approvals">
               <CollabApprovalPanel
                 orgId={orgId}
