@@ -165,6 +165,8 @@ class PatchPreviewOut(_Out):
     expected_approvals: tuple[commit_gate.PreviewApproval, ...] = ()
     can_direct_commit: bool
     graph_fingerprint: str
+    committable: bool = True
+    non_committable_codes: tuple[str, ...] = ()
     diff_impact: outputs.ImpactDiffOut | None = None
     has_redacted_cross_department: bool = False
 

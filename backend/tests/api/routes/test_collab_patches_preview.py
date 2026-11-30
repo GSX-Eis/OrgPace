@@ -742,3 +742,53 @@ def test_b1_my_pending_roles_matches_write_gate(
             db.exec(cp_t.delete().where(col(cm.CollabPatch.id).in_(created_pids)))
             db.commit()
         _mode(db, env.oid, True)
+
+
+@pytest.mark.parametrize(
+    "kind,extra",
+    [
+        ("leave", {"week_start": W2.isoformat(), "capacity_deduction_percent": 20}),
+        ("load_change", {"week_start": W2.isoformat(), "other_percent": 30}),
+        ("person_offboard", {}),
+    ],
+)
+def test_cb6_non_committable_preview_api(
+    env: _Env, client: TestClient, kind: str, extra: dict[str, Any]
+) -> None:
+    op = {
+        "op": "inject_rt_feedback",
+        "kind": kind,
+        "person_id": str(env.refs["emp_a"][1]),
+        **extra,
+    }
+    res = _req(
+        client,
+        env,
+        "admin",
+        "post",
+        "/patches/preview",
+        json={"goal_id": str(env.gid), "ops": [op]},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["committable"] is False
+    assert data["can_direct_commit"] is False
+    assert data["non_committable_codes"] == [f"rt_feedback_{kind}"]
+
+    ok = _req(
+        client,
+        env,
+        "admin",
+        "post",
+        "/patches/preview",
+        json={
+            "goal_id": str(env.gid),
+            "ops": [
+                {"op": "shift_work_window", "work_id": str(env.w1), "delta_days": 7}
+            ],
+        },
+    )
+    assert ok.status_code == 200
+    ok_data = ok.json()
+    assert ok_data["committable"] is True
+    assert ok_data["non_committable_codes"] == []

@@ -7144,6 +7144,14 @@ export type PatchPreviewOut = {
    * Graph Fingerprint
    */
   graph_fingerprint: string
+  /**
+   * Committable
+   */
+  committable?: boolean
+  /**
+   * Non Committable Codes
+   */
+  non_committable_codes?: Array<string>
   diff_impact?: ImpactDiffOut | null
   /**
    * Has Redacted Cross Department

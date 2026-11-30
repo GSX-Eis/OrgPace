@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
@@ -27,6 +27,7 @@ from app.domains.collab.patch_codec import PatchInvalid as PatchInvalid
 from app.domains.collab.patch_codec import (
     decode_patch,
     encode_patch,
+    non_committable_op_codes,
     parse_collab_uuid,
     validate_patch_scope,
 )
@@ -114,6 +115,8 @@ class PatchPreview(_Frozen):
     expected_approvals: tuple[PreviewApproval, ...] = ()
     can_direct_commit: bool
     graph_fingerprint: str
+    committable: bool = True
+    non_committable_codes: tuple[str, ...] = ()
 
 
 def _utc(dt: datetime) -> datetime:
@@ -136,10 +139,10 @@ def _load_modes(db: Session, oid: UUID) -> tuple[cp.VisibilityMode, cp.ApprovalM
 
 
 def _validate_patch_object_ownership(
-    db: Session, oid: UUID, gid: UUID, patch: sc.GraphPatch, before: sc.WorldGraph
+    db: Session, oid: UUID, gid: UUID, patch: sc.GraphPatch
 ) -> None:
-    """Block patching or referencing persisted/held objects belonging to other goals."""
-    wids, cids, raw_cids, rids = set[UUID](), set[UUID](), set[str](), set[UUID]()
+    """Block patching or referencing persisted objects belonging to other goals."""
+    wids, cids, rids = set[UUID](), set[UUID](), set[UUID]()
 
     def _add(raw: str | None, out: set[UUID]) -> None:
         if raw and (u := parse_collab_uuid(raw)) is not None:
@@ -156,7 +159,6 @@ def _validate_patch_object_ownership(
             _add(ref, wids)
 
     def _comm(c: sc.CommitmentEdge) -> None:
-        raw_cids.add(c.commitment_id)
         _add(c.commitment_id, cids)
         _add(c.work_id, wids)
 
@@ -194,12 +196,8 @@ def _validate_patch_object_ownership(
         elif isinstance(op, sc.RemoveRelation):
             _add(op.relation_id, rids)
         elif isinstance(op, sc.RemoveCommitment):
-            raw_cids.add(op.commitment_id)
             _add(op.commitment_id, cids)
 
-    holds = {c.commitment_id for c in before.all_commitments()}
-    if raw_cids & (holds - {c.commitment_id for c in before.commitments}):
-        raise PatchInvalid("Cannot modify commitment belonging to another goal")
     tbls = (
         (cm.CollabWork, wids, "work"),
         (cm.CollabCommitment, cids, "commitment"),
@@ -253,9 +251,15 @@ def _redact(
     gp: bool,
 ) -> tuple[PreviewFinding, ...]:
     out: list[PreviewFinding] = []
+    seen_hidden: set[tuple[str, str, str | None, str | None, date | None]] = set()
     for f in findings:
         pid, d = _opt_uuid(f.person_id), {k: cast(JsonValue, v) for k, v in f.details}
         vis = pid is None or _can_view_emp(p, mode, emps.get(pid), gp)
+        if not vis:
+            dedup_key = (f.code, f.severity, f.work_id, f.goal_id, f.week_start)
+            if dedup_key in seen_hidden:
+                continue
+            seen_hidden.add(dedup_key)
         if vis and isinstance(mraw := d.get("mentor_person_id"), str):
             mid = _opt_uuid(mraw)
             if mid is None or not _can_view_emp(p, mode, emps.get(mid), gp):
@@ -361,30 +365,98 @@ def _weekly_loads(
     return tuple(loads)
 
 
-def _overlay_pending_holds(
-    db: Session, oid: UUID, gid: UUID, after_formal: sc.WorldGraph, now: datetime
+def _relevant_person_ids(
+    *graphs: sc.WorldGraph, touched_eids: Collection[UUID] = ()
+) -> set[str]:
+    pids: set[str] = {str(eid) for eid in touched_eids}
+    for g in graphs:
+        pids.update(c.person_id for c in g.commitments)
+        for r in g.relations:
+            if r.relation_type == "person_collaboration":
+                pids.add(r.source_id)
+                pids.add(r.target_id)
+    return pids
+
+
+def _scope_validation_graph(
+    graph: sc.WorldGraph, relevant_person_ids: set[str]
 ) -> sc.WorldGraph:
-    """Overlay active pending holds onto post-patch formal graph (pure read-only)."""
+    """Scope WorldGraph.people to relevant_person_ids while keeping full commitments."""
+    return replace(
+        graph,
+        people=tuple(p for p in graph.people if p.person_id in relevant_person_ids),
+    )
+
+
+def _load_pending_snapshot(
+    db: Session, oid: UUID, gid: UUID, eff: datetime
+) -> tuple[list[cm.CollabPatch], dict[UUID, UUID], dict[UUID, UUID]]:
     CP, CW, CC = cm.CollabPatch, cm.CollabWork, cm.CollabCommitment
-    CE, pu, ph = sc.CommitmentEdge, graph_store._puuid, graph_store._patch_holds
-    eff, hc = _utc(now), col(CP.hold_expires_at)
+    hc = col(CP.hold_expires_at)
     pq = select(CP).where(CP.org_id == oid, CP.status == cm.PatchStatus.PENDING)
     pq = pq.where(hc.is_not(None), hc > eff).order_by(col(CP.created_at), col(CP.id))
-    rows = db.exec(pq).all()
-    pending = [r for r in rows if r.hold_expires_at and _utc(r.hold_expires_at) > eff]
+    pending = [
+        r
+        for r in db.exec(pq).all()
+        if r.hold_expires_at and _utc(r.hold_expires_at) > eff
+    ]
     if not pending:
-        return after_formal
-    all_c = after_formal.all_commitments()
-    fby = {c.commitment_id: c for c in all_c if pu(c.commitment_id) is not None}
+        return [], {}, {}
+    wq = select(CW.id, CW.goal_id).where(CW.org_id == oid, CW.goal_id != gid)
+    wg_other = dict(db.exec(wq).all())
+    cg = dict(db.exec(select(CC.id, CC.goal_id).where(CC.org_id == oid)).all())
+    return pending, wg_other, cg
+
+
+def _overlay_pending_holds(
+    gid: UUID,
+    graph: sc.WorldGraph,
+    pending: Sequence[cm.CollabPatch],
+    wg_other: Mapping[UUID, UUID],
+    cg: Mapping[UUID, UUID],
+) -> sc.WorldGraph:
+    """Overlay active pending holds onto a formal or post-patch WorldGraph."""
+    if not pending:
+        return graph
+    CE, pu, ph = sc.CommitmentEdge, graph_store._puuid, graph_store._patch_holds
+    all_c = graph.all_commitments()
+    fby: dict[str, sc.CommitmentEdge] = {}
+    formal_by_goal: dict[UUID, list[sc.CommitmentEdge]] = {gid: []}
+    for c in graph.commitments:
+        scid = (
+            c.commitment_id
+            if pu(c.commitment_id) is not None
+            else str(
+                uuid5(NAMESPACE_URL, f"orgpace-preview-sim:{gid}:c:{c.commitment_id}")
+            )
+        )
+        swid = (
+            c.work_id
+            if pu(c.work_id) is not None
+            else str(uuid5(NAMESPACE_URL, f"orgpace-preview-sim:{gid}:w:{c.work_id}"))
+        )
+        sc_edge = (
+            c
+            if scid == c.commitment_id and swid == c.work_id
+            else replace(c, commitment_id=scid, work_id=swid)
+        )
+        formal_by_goal[gid].append(sc_edge)
+        fby[sc_edge.commitment_id] = sc_edge
+    for c in all_c:
+        if (
+            (cu := pu(c.commitment_id)) is not None
+            and (c_gid := cg.get(cu)) is not None
+            and c_gid != gid
+        ):
+            formal_by_goal.setdefault(c_gid, []).append(c)
+            fby[c.commitment_id] = c
     fws = {k: set(sc.iter_weeks(c.start_date, c.end_date)) for k, c in fby.items()}
     seen_c, vpids = (
-        {c.commitment_id for c in all_c},
-        {p.person_id for p in after_formal.people},
+        {c.commitment_id for c in all_c} | set(fby),
+        {p.person_id for p in graph.people},
     )
-    wq = select(CW.id, CW.goal_id).where(CW.org_id == oid, CW.goal_id != gid)
-    wg = dict(db.exec(wq).all())
-    wg.update({wu: gid for wk in after_formal.works if (wu := pu(wk.work_id))})
-    cg = dict(db.exec(select(CC.id, CC.goal_id).where(CC.org_id == oid)).all())
+    wg = dict(wg_other)
+    wg.update({wu: gid for wk in graph.works if (wu := pu(wk.work_id))})
     add_p: dict[str, list[sc.CommitmentEdge]] = {}
     add_g: list[sc.CommitmentEdge] = []
 
@@ -397,7 +469,7 @@ def _overlay_pending_holds(
 
     for row in pending:
         pg, pid = row.goal_id, row.id
-        edges, nw = ph(row.ops, str(pg))
+        edges, nw = ph(row.ops, str(pg), formal_by_goal.get(pg, ()))
         for e in edges:
             wu, cu = pu(e.work_id), pu(e.commitment_id)
             ewg, ecg = wg.get(wu) if wu else None, cg.get(cu) if cu else None
@@ -408,7 +480,7 @@ def _overlay_pending_holds(
             ecid = e.commitment_id
             if (cf := fby.get(ecid)) is None:
                 hid0 = f"{ecid}::hold::{pid}"
-                _rec(e if ecid not in seen_c else replace(e, commitment_id=hid0), pg)
+                _rec(replace(e, commitment_id=hid0), pg)
                 continue
             fw = fws[ecid]
             for ws in sc.iter_weeks(e.start_date, e.end_date):
@@ -425,16 +497,14 @@ def _overlay_pending_holds(
                     )
                     _rec(CE(*ea, delta, ws, ws + timedelta(days=6), e.role_in_work), pg)
     if not add_p and not add_g:
-        return after_formal
+        return graph
     np = tuple(
         replace(p, active_commitments=(*p.active_commitments, *add_p[p.person_id]))
         if p.person_id in add_p
         else p
-        for p in after_formal.people
+        for p in graph.people
     )
-    return replace(
-        after_formal, people=np, commitments=(*after_formal.commitments, *add_g)
-    )
+    return replace(graph, people=np, commitments=(*graph.commitments, *add_g))
 
 
 def preview_patch(
@@ -459,7 +529,11 @@ def preview_patch(
     eff_now = _utc(now) if now is not None else utc_now()
     vis_mode, _ = _load_modes(session, principal.org_id)
     formal = _load_graph(session, principal.org_id, goal_id, eff_now, holds=False)
-    _validate_patch_object_ownership(session, principal.org_id, goal_id, patch, formal)
+    pending, wg_other, cg = _load_pending_snapshot(
+        session, principal.org_id, goal_id, eff_now
+    )
+    baseline_with_holds = _overlay_pending_holds(goal_id, formal, pending, wg_other, cg)
+    _validate_patch_object_ownership(session, principal.org_id, goal_id, patch)
     try:
         after_formal = sc.apply_patch(formal, patch)
         plan = _resolve_plan(session, principal.org_id, goal, principal, formal, patch)
@@ -467,11 +541,15 @@ def preview_patch(
         raise PatchValidationFailed(
             "Patch could not be applied to current graph", codes=("patch_apply_failed",)
         ) from exc
-    after = _overlay_pending_holds(
-        session, principal.org_id, goal_id, after_formal, eff_now
+    after = _overlay_pending_holds(goal_id, after_formal, pending, wg_other, cg)
+    rel_pids = _relevant_person_ids(
+        formal, after, touched_eids=plan.touched_employee_ids
     )
-
-    report = sc.validate(after, allow_elastic=allow_elastic)
+    report = sc.validate(
+        _scope_validation_graph(after, rel_pids), allow_elastic=allow_elastic
+    )
+    non_comm = non_committable_op_codes(patch)
+    committable = not non_comm
     subj_set = set(plan.touched_employee_ids) | {
         r.subject_employee_id
         for r in plan.required_approvals
@@ -556,8 +634,10 @@ def preview_patch(
         soft_risks=soft,
         feasibility=feas,
         expected_approvals=exp,
-        can_direct_commit=plan.can_direct_commit,
-        graph_fingerprint=graph_store.compute_graph_fingerprint(formal),
+        can_direct_commit=committable and plan.can_direct_commit,
+        graph_fingerprint=graph_store.compute_graph_fingerprint(baseline_with_holds),
+        committable=committable,
+        non_committable_codes=non_comm,
     )
 
 
@@ -810,10 +890,14 @@ def _try_apply(
 ) -> tuple[bool, sc.WorldGraph | None, tuple[str, ...], str]:
     """Apply patch in active savepoint and validate via authoritative GraphStore."""
     try:
-        _validate_patch_object_ownership(db, oid, goal.id, patch, live_b)
+        _validate_patch_object_ownership(db, oid, goal.id, patch)
         patch_apply.apply_patch_to_db(db, oid, goal, pr, patch, now)
         live_a = _load_graph(db, oid, goal.id, now, holds=True, excl=pr.id)
-        report = sc.validate(live_a, allow_elastic=allow_elastic)
+        touched = cp.ApprovalPolicy.extract_touched_employee_ids(live_b, patch)
+        scoped_a = _scope_validation_graph(
+            live_a, _relevant_person_ids(live_b, live_a, touched_eids=touched)
+        )
+        report = sc.validate(scoped_a, allow_elastic=allow_elastic)
         if report.is_feasible:
             return True, live_a, (), ""
         codes = tuple(dict.fromkeys(f.code for f in report.hard_findings))
@@ -905,7 +989,7 @@ def propose_patch(
     expire_patches(session, org_id=principal.org_id, now=eff_now)
     oid = principal.org_id
     before = _load_graph(session, oid, goal_id, eff_now, holds=True)
-    _validate_patch_object_ownership(session, oid, goal_id, patch, before)
+    _validate_patch_object_ownership(session, oid, goal_id, patch)
     formal = _load_graph(session, oid, goal_id, eff_now, holds=False)
     try:
         plan = _resolve_plan(session, oid, goal, principal, formal, patch)
@@ -940,6 +1024,14 @@ def propose_patch(
         raise PatchValidationFailed(
             msg or "Collaboration patch validation failed", codes=codes
         )
+    if not plan.can_direct_commit and (
+        not plan.required_approvals
+        or any(
+            not ((r.eligible_user_ids | r.delegated_user_ids) - {uid})
+            for r in plan.required_approvals
+        )
+    ):
+        raise PatchConflict("Collaboration patch has no eligible non-proposer approver")
     exp_at = eff_now + HOLD_DURATION
     pr = cm.CollabPatch(
         **base_kw, status=cm.PatchStatus.PENDING, hold_expires_at=exp_at
@@ -959,7 +1051,9 @@ def _rk(r: cp.RequiredApproval) -> tuple[str, UUID | None]:
 
 
 def _all_done(plan: cp.ApprovalPlan, done: set[tuple[str, UUID | None]]) -> bool:
-    return all(_rk(r) in done for r in plan.required_approvals)
+    return bool(plan.required_approvals) and all(
+        _rk(r) in done for r in plan.required_approvals
+    )
 
 
 def decide_patch(
