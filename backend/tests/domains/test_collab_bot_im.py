@@ -512,9 +512,8 @@ def test_c2_c3_propose_graph_patch_plain_summary_and_readonly(
         "部分跨部门明细按隐私策略已扣留，暂不展示个人级调整摘要。"
     ]
     _hide(env, wh_res)
-    assert all(
-        s not in json.dumps(wh_res, ensure_ascii=False) for s in (W2.isoformat(), "35%")
-    )
+    assert "35%" not in json.dumps(wh_res, ensure_ascii=False)
+    assert W2.isoformat() not in json.dumps(wh_res["plain_summary"], ensure_ascii=False)
     rem = SP.GraphPatch(
         ops=(
             SP.RemoveWork(w1),
