@@ -5007,6 +5007,14 @@ export type GoalCommitmentOut = {
    * Person Redacted
    */
   person_redacted?: boolean
+  /**
+   * Can Submit Feedback
+   */
+  can_submit_feedback?: boolean
+  /**
+   * Has Feedback
+   */
+  has_feedback?: boolean
 }
 
 /**
@@ -7066,6 +7074,10 @@ export type PatchOut = {
    * Approvals
    */
   approvals?: Array<PatchApprovalOut>
+  /**
+   * My Pending Roles
+   */
+  my_pending_roles?: Array<ApprovalRole>
   visibility_mode?: VisibilityMode
   /**
    * Has Redacted Cross Department
