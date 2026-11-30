@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict
 from datetime import date
 from typing import Any, Literal, cast
 from uuid import UUID
@@ -48,15 +49,12 @@ _STATIC_OP = {
 }
 
 
-class _Base(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-
 class InspectPeopleInput(outputs.FeasibilityInput):
     min_evidence_count: int = Field(default=0, strict=True, ge=0, le=1000)
 
 
-class InspectGraphInput(_Base):
+class InspectGraphInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     goal_id: UUID | None = None
     patch_id: UUID | None = None
     status: cm.GoalStatus | None = None
@@ -64,7 +62,8 @@ class InspectGraphInput(_Base):
     pending_for_me: StrictBool = False
 
 
-class AnalyzeOutputInput(_Base):
+class AnalyzeOutputInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     view: Literal["schedule", "workload", "dependency"]
     goal_ids: list[UUID] | None = None
     person_ids: list[UUID] | None = None
@@ -77,14 +76,16 @@ class AnalyzeOutputInput(_Base):
     delay_days: int | None = Field(default=None, strict=True, ge=0)
 
 
-class ProposeGraphPatchInput(_Base):
+class ProposeGraphPatchInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     goal_id: UUID
     ops: list[JsonValue] = Field(min_length=1)
     note: str = Field(default="", max_length=1000)
     allow_elastic: StrictBool = False
 
 
-class SolveScheduleInput(_Base):
+class SolveScheduleInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     goal_id: UUID
     allow_elastic: StrictBool = False
     max_delay_weeks: int = Field(default=8, strict=True, ge=0, le=26)
@@ -312,60 +313,9 @@ def _plabel(
     raw: object, p: Principal, vis: cp.VisibilityMode, emps: Mapping[UUID, om.Employee]
 ) -> str:
     emp = emps.get(pid) if (pid := _uid(raw)) is not None else None
-    return (
-        emp.display_name
-        if _can_view(p, vis, emp) and emp is not None
-        else tr("跨部门协作成员（已脱敏）")
-    )
-
-
-def _plain_rel(
-    rel: Mapping[str, Any],
-    p: Principal,
-    vis: cp.VisibilityMode,
-    emps: Mapping[UUID, om.Employee],
-) -> str:
-    kind = tr(_REL_K.get(str(rel.get("kind", "")), "协作关联"))
-    if rel.get("relation_type") == "person_collaboration":
-        s_l = _plabel(rel.get("source_id"), p, vis, emps)
-        d_l = _plabel(rel.get("target_id"), p, vis, emps)
-        return tr("{kind}：{src} 与 {dst}", kind=kind, src=s_l, dst=d_l)
-    return tr("调整工作先后顺序（{kind}）", kind=kind)
-
-
-def _plain_cmt(
-    c: Mapping[str, Any],
-    p: Principal,
-    vis: cp.VisibilityMode,
-    emps: Mapping[UUID, om.Employee],
-    wt: Mapping[str, str],
-) -> str:
-    who = _plabel(c.get("person_id"), p, vis, emps)
-    wk = wt.get(str(c.get("work_id", "")), tr("协作工作"))
-    return tr(
-        "协作邀请：{who} 参与「{work}」（{start} 至 {end}，投入 {pct}%）",
-        who=who,
-        work=wk,
-        start=str(c.get("start_date", "")),
-        end=str(c.get("end_date", "")),
-        pct=c.get("allocation_percent", 0),
-    )
-
-
-def _plain_nested(
-    raw: Mapping[str, Any],
-    out: list[str],
-    p: Principal,
-    vis: cp.VisibilityMode,
-    emps: Mapping[UUID, om.Employee],
-    wt: Mapping[str, str],
-) -> None:
-    if isinstance(rels := raw.get("new_relations"), list):
-        out.extend(_plain_rel(r, p, vis, emps) for r in rels if isinstance(r, Mapping))
-    if isinstance(cmts := raw.get("new_commitments"), list):
-        out.extend(
-            _plain_cmt(c, p, vis, emps, wt) for c in cmts if isinstance(c, Mapping)
-        )
+    if _can_view(p, vis, emp) and emp is not None:
+        return emp.display_name
+    return tr("跨部门协作成员（已脱敏）")
 
 
 def _plain_op_summary(
@@ -375,8 +325,40 @@ def _plain_op_summary(
     emps: Mapping[UUID, om.Employee],
     wt: Mapping[str, str],
 ) -> list[str]:
-    out: list[str] = []
-    wt_map, wdef = dict(wt), tr("工作项")
+    out, wt_map, wdef = list[str](), dict(wt), tr("工作项")
+
+    def add_rel(r: Mapping[str, Any]) -> None:
+        kind = tr(_REL_K.get(str(r.get("kind", "")), "协作关联"))
+        if r.get("relation_type") == "person_collaboration":
+            s_l = _plabel(r.get("source_id"), p, vis, emps)
+            d_l = _plabel(r.get("target_id"), p, vis, emps)
+            out.append(tr("{kind}：{src} 与 {dst}", kind=kind, src=s_l, dst=d_l))
+        else:
+            out.append(tr("调整工作先后顺序（{kind}）", kind=kind))
+
+    def add_cmt(c: Mapping[str, Any]) -> None:
+        who = _plabel(c.get("person_id"), p, vis, emps)
+        wk = wt_map.get(str(c.get("work_id", "")), tr("协作工作"))
+        sd, ed = str(c.get("start_date", "")), str(c.get("end_date", ""))
+        out.append(
+            tr(
+                "协作邀请：{who} 参与「{work}」（{start} 至 {end}，投入 {pct}%）",
+                who=who,
+                work=wk,
+                start=sd,
+                end=ed,
+                pct=c.get("allocation_percent", 0),
+            )
+        )
+
+    def add_nested(raw: Mapping[str, Any]) -> None:
+        for r in raw.get("new_relations") or ():
+            if isinstance(r, Mapping):
+                add_rel(r)
+        for c in raw.get("new_commitments") or ():
+            if isinstance(c, Mapping):
+                add_cmt(c)
+
     for raw in raw_ops:
         if not isinstance(raw, Mapping):
             continue
@@ -390,40 +372,40 @@ def _plain_op_summary(
                 wt_map[str(wid)] = title
             out.append(tr("新增{kind}：{title}", kind=k, title=title))
         elif op == "remove_work":
-            out.append(
-                tr(
-                    "移除工作项：{title}",
-                    title=wt_map.get(str(raw.get("work_id", "")), wdef),
-                )
-            )
+            t = wt_map.get(str(raw.get("work_id", "")), wdef)
+            out.append(tr("移除工作项：{title}", title=t))
         elif op == "split_work":
-            nw = raw.get("new_works")
-            t = wt_map.get(str(raw.get("source_work_id", "")), wdef)
+            nw, t = (
+                raw.get("new_works"),
+                wt_map.get(str(raw.get("source_work_id", "")), wdef),
+            )
             cnt = len(nw) if isinstance(nw, list) else 0
             out.append(tr("将「{title}」拆分为 {count} 项协作工作", title=t, count=cnt))
-            if isinstance(nw, list):
-                for item in nw:
-                    if isinstance(item, Mapping) and (wid := item.get("work_id")):
-                        wt_map[str(wid)] = str(item.get("title", ""))
-            _plain_nested(raw, out, p, vis, emps, wt_map)
+            for item in nw if isinstance(nw, list) else ():
+                if isinstance(item, Mapping) and (wid := item.get("work_id")):
+                    wt_map[str(wid)] = str(item.get("title", ""))
+            add_nested(raw)
         elif op == "merge_works" and isinstance(mw := raw.get("merged_work"), Mapping):
             title = str(mw.get("title", ""))
             if wid := mw.get("work_id"):
                 wt_map[str(wid)] = title
             out.append(tr("合并为协作工作：{title}", title=title))
-            _plain_nested(raw, out, p, vis, emps, wt_map)
+            add_nested(raw)
         elif op == "shift_work_window":
-            t, d = (
-                wt_map.get(str(raw.get("work_id", "")), wdef),
-                raw.get("delta_days", 0),
+            t = wt_map.get(str(raw.get("work_id", "")), wdef)
+            out.append(
+                tr(
+                    "调整「{title}」时间窗（{days} 天）",
+                    title=t,
+                    days=raw.get("delta_days", 0),
+                )
             )
-            out.append(tr("调整「{title}」时间窗（{days} 天）", title=t, days=d))
         elif op == "add_relation" and isinstance(rel := raw.get("relation"), Mapping):
-            out.append(_plain_rel(rel, p, vis, emps))
+            add_rel(rel)
         elif op == "upsert_commitment" and isinstance(
             c := raw.get("commitment"), Mapping
         ):
-            out.append(_plain_cmt(c, p, vis, emps, wt_map))
+            add_cmt(c)
         elif op == "inject_rt_feedback":
             out.append(tr(_FB_K.get(str(raw.get("kind", "")), "实时变动")))
     return out
@@ -481,14 +463,46 @@ def _propose_graph_patch(
     return data
 
 
+def _relevant_cap_keys(
+    g: sc.WorldGraph, pnode: sc.PersonNode | None, work: sc.WorkNode | None
+) -> set[str]:
+    if pnode is None:
+        return set()
+    verified = {c.key for c in pnode.capabilities if c.status != "unverified"}
+    if work is None or not work.required_capabilities:
+        return verified
+    req_only = [r for r in work.required_capabilities if r.required]
+    target = req_only if req_only else work.required_capabilities
+    matched = {r.key for r in target if g.person_satisfies_requirement(pnode, r)}
+    return matched if req_only else (matched or verified)
+
+
+def _solve_resp(gid: UUID, status: str, msg: str, **kw: Any) -> dict[str, JsonValue]:
+    base: dict[str, JsonValue] = {
+        "goal_id": str(gid),
+        "status": status,
+        "withheld": False,
+        "has_redacted_cross_department": False,
+        "filled_work_ids": [],
+        "unfilled_work_ids": [],
+        "total_delay_weeks": None,
+        "schedule_phases": [],
+        "work_shifts": [],
+        "assignments": [],
+        "suggested_ops": [],
+        "message": tr(msg),
+    }
+    return base | kw
+
+
 def _solve_schedule(
     db: Session, p: Principal, b: SolveScheduleInput, on_read: Any
 ) -> JsonValue:
     vis, emps = _vis_and_emps(db, p)
-    gq = select(cm.CollabGoal).where(
-        cm.CollabGoal.org_id == p.org_id, cm.CollabGoal.id == b.goal_id
-    )
-    if not db.exec(gq).one_or_none():
+    CG, CP, VP = cm.CollabGoal, cp.CandidatePersonInput, cp.VisibilityPolicy
+    if not db.exec(
+        select(CG).where(CG.org_id == p.org_id, CG.id == b.goal_id)
+    ).one_or_none():
         raise commit_gate.CollabNotFound()
     cap_srcs: dict[tuple[UUID, str], set[str]] = {}
     g = graph_store.load_world_graph(
@@ -509,32 +523,36 @@ def _solve_schedule(
     except sc.SolverIncompleteError:
         if on_read is not None:
             on_read(set())
-        return {
-            "goal_id": str(b.goal_id),
-            "status": "incomplete",
-            "withheld": False,
-            "has_redacted_cross_department": False,
-            "filled_work_ids": [],
-            "unfilled_work_ids": [w.work_id for w in g.works],
-            "suggested_ops": [],
-            "message": tr("联合求解超时或未找到满足全部约束的排期方案，未做任何写入。"),
-        }
+        return _solve_resp(
+            b.goal_id,
+            "incomplete",
+            "联合求解超时或未找到满足全部约束的排期方案，未做任何写入。",
+            unfilled_work_ids=[w.work_id for w in g.works],
+        )
     before = {c.commitment_id for c in g.all_commitments()}
     new_c = [c for c in res.graph.commitments if c.commitment_id not in before]
+    wmap = {w.work_id: w for w in g.works}
+    awmap = {w.work_id: w for w in res.graph.works}
+    filled_set = set(res.filled_work_ids)
+    # Project every participant supporting filled works (existing + new) using matched-capability sources only.
+    rel_keys: dict[UUID, set[str]] = {}
+    for c in res.filled_subgraph().commitments:
+        if (eid := _uid(c.person_id)) is not None and eid in emps:
+            rel_keys.setdefault(eid, set()).update(
+                _relevant_cap_keys(g, g.person(c.person_id), wmap.get(c.work_id))
+            )
     cands = [
-        cp.CandidatePersonInput(
+        CP(
             employee_id=eid,
             employee_org_id=p.org_id,
-            employee_department_id=emp.department_id,
-            display_name=emp.display_name,
+            employee_department_id=emps[eid].department_id,
+            display_name=emps[eid].display_name,
             independent_sources=tuple(
-                sorted({sk for (e, _), ss in cap_srcs.items() if e == eid for sk in ss})
+                sorted({s for ck in ks for s in cap_srcs.get((eid, ck), ())})
             ),
         )
-        for c in new_c
-        if (eid := _uid(c.person_id)) is not None and (emp := emps.get(eid)) is not None
+        for eid, ks in rel_keys.items()
     ]
-    filled_set = set(res.filled_work_ids)
     phs = tuple(
         cp.SchedulePhase(
             start_date=w.window_start, end_date=w.window_end, label=w.title
@@ -542,7 +560,7 @@ def _solve_schedule(
         for w in res.graph.works
         if w.work_id in filled_set
     )
-    proj = cp.VisibilityPolicy.project_feasibility_for_viewer(
+    proj = VP.project_feasibility_for_viewer(
         p,
         org_id=p.org_id,
         mode=vis,
@@ -552,23 +570,26 @@ def _solve_schedule(
     )
     if on_read is not None:
         on_read({str(vp.employee_id) for vp in proj.visible_people})
-    wmap, awmap = (
-        {w.work_id: w for w in g.works},
-        {w.work_id: w for w in res.graph.works},
-    )
-    shifts: list[JsonValue] = []
-    s_ops: list[dict[str, JsonValue]] = []
+    if proj.withheld:
+        return _solve_resp(
+            b.goal_id,
+            "withheld",
+            "部分跨部门明细按隐私策略已扣留，暂不展示具体求解方案。",
+            withheld=True,
+            has_redacted_cross_department=proj.has_redacted_cross_department,
+        )
+    shifts, s_ops = list[JsonValue](), list[dict[str, JsonValue]]()
     for wid, bw in wmap.items():
         if (aw := awmap.get(wid)) is not None and aw.window_start != bw.window_start:
             d = (aw.window_start - bw.window_start).days
-            sd, ed = aw.window_start.isoformat(), aw.window_end.isoformat()
+            ns, ne = aw.window_start.isoformat(), aw.window_end.isoformat()
             shifts.append(
                 {
                     "work_id": wid,
                     "title": bw.title,
                     "delta_days": d,
-                    "new_window_start": sd,
-                    "new_window_end": ed,
+                    "new_window_start": ns,
+                    "new_window_end": ne,
                 }
             )
             s_ops.append(
@@ -581,11 +602,18 @@ def _solve_schedule(
             )
     assigns: list[JsonValue] = []
     c_ops: list[dict[str, JsonValue]] = []
-    for c in new_c if not proj.withheld else ():
+    seen_red: set[tuple[str, str]] = set()
+    for c in new_c:
         emp = emps.get(eid) if (eid := _uid(c.person_id)) is not None else None
-        ok = _can_view(p, vis, emp) and emp is not None
-        sd, ed = c.start_date.isoformat(), c.end_date.isoformat()
         wt = wmap[c.work_id].title if c.work_id in wmap else ""
+        ok = _can_view(p, vis, emp) and emp is not None
+        if not ok and (c.work_id, c.role_in_work) in seen_red:
+            continue
+        if not ok:
+            # Deduplicate redacted role placeholders and clear timing/percent to prevent headcount/identity leaks.
+            seen_red.add((c.work_id, c.role_in_work))
+        sd = c.start_date.isoformat() if ok else None
+        ed = c.end_date.isoformat() if ok else None
         assigns.append(
             {
                 "work_id": c.work_id,
@@ -600,21 +628,13 @@ def _solve_schedule(
             }
         )
         if ok:
-            cmt_payload: dict[str, JsonValue] = {
-                "commitment_id": c.commitment_id,
-                "person_id": c.person_id,
-                "work_id": c.work_id,
-                "allocation_percent": c.allocation_percent,
-                "start_date": sd,
-                "end_date": ed,
-                "role_in_work": c.role_in_work,
-            }
-            c_ops.append({"op": "upsert_commitment", "commitment": cmt_payload})
-    st = (
-        "withheld"
-        if proj.withheld
-        else ("solved" if not res.unfilled_work_ids else "partial")
-    )
+            cmt = asdict(c) | {"start_date": sd, "end_date": ed}
+            c_ops.append(
+                {
+                    "op": "upsert_commitment",
+                    "commitment": cast(dict[str, JsonValue], cmt),
+                }
+            )
     sp_out: list[JsonValue] = [
         {
             "start_date": sp.start_date.isoformat(),
@@ -623,25 +643,21 @@ def _solve_schedule(
         }
         for sp in proj.schedule_phases
     ]
-    s_out = (
-        [*s_ops, *c_ops]
-        if not proj.withheld and not proj.has_redacted_cross_department
-        else []
+    red = proj.has_redacted_cross_department
+    s_out: JsonValue = [] if red else [*s_ops, *c_ops]
+    return _solve_resp(
+        b.goal_id,
+        "solved" if not res.unfilled_work_ids else "partial",
+        "已生成排期建议，仅作推演展示，尚未做任何正式安排。",
+        has_redacted_cross_department=proj.has_redacted_cross_department,
+        filled_work_ids=list(res.filled_work_ids),
+        unfilled_work_ids=list(res.unfilled_work_ids),
+        total_delay_weeks=res.total_delay_weeks,
+        schedule_phases=sp_out,
+        work_shifts=shifts,
+        assignments=assigns,
+        suggested_ops=s_out,
     )
-    return {
-        "goal_id": str(b.goal_id),
-        "status": st,
-        "withheld": proj.withheld,
-        "has_redacted_cross_department": proj.has_redacted_cross_department,
-        "filled_work_ids": list(res.filled_work_ids),
-        "unfilled_work_ids": list(res.unfilled_work_ids),
-        "total_delay_weeks": res.total_delay_weeks,
-        "schedule_phases": sp_out,
-        "work_shifts": [] if proj.withheld else shifts,
-        "assignments": assigns,
-        "suggested_ops": cast(JsonValue, s_out),
-        "message": tr("已生成排期建议，仅作推演展示，尚未做任何正式安排。"),
-    }
 
 
 _HANDLERS: dict[type[BaseModel], Callable[..., JsonValue]] = {

@@ -23,6 +23,7 @@ from app.domains.bot import collab_tools, delivery, prompts, schemas, store, too
 from app.domains.capability import models as capm
 from app.domains.capacity import models as cap
 from app.domains.collab import models as cm
+from app.domains.collab import patch_codec
 from app.domains.evidence import models as em
 from app.domains.org import models as om
 from app.domains.profile.models import ProfileVersion
@@ -95,6 +96,7 @@ def env(db: Session) -> Generator[_Env]:
         lv = [{"key": k, "label": k, "description": k} for k in ("junior", "routine")]
         dc = "schema_version_id key name level_rubric"
         cd = put(CD, dc, (sv.id, "backend", "后端", {"levels": lv}))
+        cd_fe = put(CD, dc, (sv.id, "frontend", "前端", {"levels": lv}))
         rq = [{"key": "backend", "minimum_level": "routine", "required": True}]
         RK, DK, CK = cm.RelationKind, cm.DependencyKind, cm.CollaborationKind
         G, W, R = cm.CollabGoal, cm.CollabWork, cm.CollabRelation
@@ -134,17 +136,23 @@ def env(db: Session) -> Generator[_Env]:
                 rf = f"{eid.hex[:6]}-{src}-{u().hex[:4]}"
                 ev = put(em.Evidence, ec, (eid, src, rf, rf, rf, *evs))
                 refs.append({"id": str(ev.id)})
-            cl: dict[str, Any] = {
-                "id": str(u()),
-                "capability_definition_id": str(cd.id),
-            }
-            cl |= {
-                "level": "routine",
-                "assessment_status": "confirmed",
-                "evidence": refs,
-            }
-            pv_row = (eid, 1, sv.id, {"claims": [cl]}, NOW, {"actor_type": "user"})
-            put(ProfileVersion, pvc, pv_row)
+            fe_rf = f"{eid.hex[:6]}-fe-{u().hex[:4]}"
+            fe_ev = put(em.Evidence, ec, (eid, "jira", fe_rf, fe_rf, fe_rf, *evs))
+            cls = [
+                {
+                    "id": str(u()),
+                    "capability_definition_id": str(c.id),
+                    "level": "routine",
+                    "assessment_status": "confirmed",
+                    "evidence": r,
+                }
+                for c, r in ((cd, refs), (cd_fe, [{"id": str(fe_ev.id)}]))
+            ]
+            put(
+                ProfileVersion,
+                pvc,
+                (eid, 1, sv.id, {"claims": cls}, NOW, {"actor_type": "user"}),
+            )
         sdb.commit()
     try:
         yield e
@@ -412,143 +420,74 @@ def test_c2_c3_propose_graph_patch_plain_summary_and_readonly(
     snap, ea = _freeze(db, env.oid), _p(db, env, "emp_a")
     sa, gid, w1, w2 = _s(db, ea), str(env.gid), str(env.w1), str(env.w2)
     b1_id, b2_id, ea_id = (str(env.users[k][1]) for k in ("emp_b1", "emp_b2", "emp_a"))
-    w1s, w1e, w2s, w2e = (
-        W1.isoformat(),
-        W1_E.isoformat(),
-        W2.isoformat(),
-        W2_E.isoformat(),
-    )
     nw1, nw2, aw = str(u()), str(u()), str(u())
+    WN, RE, CE, SP = sc.WorkNode, sc.RelationEdge, sc.CommitmentEdge, sc.patch
 
-    def wk(
-        wid: str, title: str, kind: str, sd: str, ed: str, **ex: Any
-    ) -> dict[str, Any]:
-        return {
-            "work_id": wid,
-            "goal_id": gid,
-            "title": title,
-            "deliverable": title,
-            "window_start": sd,
-            "window_end": ed,
-            "work_kind": kind,
-            **ex,
-        }
+    def wn(wid: str, t: str, k: Any = "execution", p: int | None = None) -> sc.WorkNode:
+        return WN(wid, gid, t, t, W1, W1_E, work_kind=k, allocation_percent=p)
 
-    def cm_d(pid: str, wid: str, sd: str, ed: str, **ex: Any) -> dict[str, Any]:
-        return {
-            "commitment_id": str(u()),
-            "person_id": pid,
-            "work_id": wid,
-            "allocation_percent": 20,
-            "start_date": sd,
-            "end_date": ed,
-            **ex,
-        }
-
-    ops: list[JsonValue] = [
-        {
-            "op": "split_work",
-            "source_work_id": w1,
-            "new_works": [
-                wk(
-                    nw1, "带教评审", "review_mentoring", w1s, w1e, allocation_percent=20
-                ),
-                wk(nw2, "核心实现", "execution", w1s, w1e, allocation_percent=30),
-            ],
-            "new_relations": [
-                {
-                    "relation_id": str(u()),
-                    "relation_type": "person_collaboration",
-                    "source_id": b1_id,
-                    "target_id": ea_id,
-                    "kind": "mentor_review",
-                    "work_id": nw1,
-                }
-            ],
-            "new_commitments": [cm_d(b1_id, nw1, w1s, w1e, role_in_work="mentor")],
-        },
-        {"op": "add_work", "work": wk(aw, "验收确认", "verification", w2s, w2e)},
-        {
-            "op": "add_relation",
-            "relation": {
-                "relation_id": str(u()),
-                "relation_type": "work_dependency",
-                "source_id": nw2,
-                "target_id": aw,
-                "kind": "finish_to_start",
-            },
-        },
-        {"op": "upsert_commitment", "commitment": cm_d(b2_id, aw, w2s, w2e)},
-        {
-            "op": "shift_work_window",
-            "work_id": w2,
-            "delta_days": 7,
-            "shift_commitments": False,
-        },
-        {
-            "op": "inject_rt_feedback",
-            "kind": "work_delay",
-            "work_id": w2,
-            "delay_days": 3,
-        },
-    ]
+    re_m = RE(str(u()), "person_collaboration", b1_id, ea_id, "mentor_review", nw1)
+    aw_n = replace(wn(aw, "验收", "verification"), window_start=W2, window_end=W2_E)
+    split_op = SP.SplitWork(
+        w1,
+        (wn(nw1, "带教", "review_mentoring", 20), wn(nw2, "实现", "execution", 30)),
+        (re_m,),
+        (CE(str(u()), b1_id, nw1, 20, W1, W1_E, "mentor"),),
+    )
+    patch = SP.GraphPatch(
+        ops=(
+            split_op,
+            SP.AddWork(aw_n),
+            SP.AddRelation(RE(str(u()), "work_dependency", nw2, aw, "finish_to_start")),
+            SP.UpsertCommitment(CE(str(u()), b2_id, aw, 20, W2, W2_E)),
+            SP.ShiftWorkWindow(w2, 7, False),
+            SP.InjectRTFeedback("work_delay", work_id=w2, delay_days=3),
+        )
+    )
+    ops = cast(list[JsonValue], patch_codec.encode_patch(patch))
     res = _cc(db, ea, sa, "propose_graph_patch", {"goal_id": gid, "ops": ops})
     joined = "\n".join(str(x) for x in cast(list[Any], res["plain_summary"]))
-    assert all(
-        w in joined
-        for w in (
-            "拆分为 2 项协作工作",
-            "老带新结对建议",
-            "跨部门协作成员（已脱敏）",
-            "协作邀请",
-            "延期影响提示",
-            "调整工作先后顺序",
-        )
+    kw1 = (
+        "拆分为 2 项",
+        "老带新结对建议",
+        "跨部门协作成员（已脱敏）",
+        "协作邀请",
+        "延期影响提示",
+        "先后顺序",
     )
+    assert all(w in joined for w in kw1)
     _hide(env, res)
     assert _INTERNAL_TERM_RE.search(json.dumps(res, ensure_ascii=False)) is None
-    all10 = "\n".join(
-        collab_tools._plain_op_summary(
-            [
-                {"op": "remove_work", "work_id": w1},
-                {
-                    "op": "merge_works",
-                    "source_work_ids": [w1, w2],
-                    "merged_work": {"work_id": str(u()), "title": "合并联调"},
-                },
-                {"op": "remove_relation", "relation_id": str(u())},
-                {"op": "remove_commitment", "commitment_id": str(u())},
-                {"op": "inject_rt_feedback", "kind": "load_change"},
-            ],
-            ea,
-            collab_tools.cp.VisibilityMode.DEPARTMENT_SCOPED,
-            {},
-            {w1: "接口"},
+    rem = SP.GraphPatch(
+        ops=(
+            SP.RemoveWork(w1),
+            SP.MergeWorks((w1, w2), wn(str(u()), "合并")),
+            SP.RemoveRelation(str(u())),
+            SP.RemoveCommitment(str(u())),
+            SP.InjectRTFeedback("load_change"),
         )
     )
-    assert all(
-        w in all10
-        for w in (
-            "移除工作项：接口",
-            "合并为协作工作：合并联调",
-            "解除协作",
-            "取消一项",
-            "负荷调整",
-        )
+    enc = cast(list[JsonValue], patch_codec.encode_patch(rem))
+    vis_ds = collab_tools.cp.VisibilityMode.DEPARTMENT_SCOPED
+    a10 = "\n".join(collab_tools._plain_op_summary(enc, ea, vis_ds, {}, {w1: "接口"}))
+    kw2 = (
+        "移除工作项：接口",
+        "合并为协作工作：合并",
+        "解除协作",
+        "取消一项",
+        "负荷调整",
     )
-    assert _INTERNAL_TERM_RE.search(all10) is None
-    for bad_ops in ([{"op": "bad"}], [{"op": "remove_work", "work_id": str(u())}]):
-        err = _cc(db, ea, sa, "propose_graph_patch", {"goal_id": gid, "ops": bad_ops})
+    assert all(w in a10 for w in kw2)
+    assert _INTERNAL_TERM_RE.search(a10) is None
+    for bad in ([{"op": "bad"}], [{"op": "remove_work", "work_id": str(u())}]):
+        pargs: dict[str, JsonValue] = {"goal_id": gid, "ops": bad}
+        err = _cc(db, ea, sa, "propose_graph_patch", pargs)
         assert "error" in err and _INTERNAL_TERM_RE.search(json.dumps(err)) is None
         with pytest.raises(HTTPException) as exc:
-            collab_tools.call_collab_function(
-                db, ea, "propose_graph_patch", {"goal_id": gid, "ops": bad_ops}
-            )
+            collab_tools.call_collab_function(db, ea, "propose_graph_patch", pargs)
         assert exc.value.status_code == 422
-    assert "error" in _cc(
-        db, ea, sa, "propose_graph_patch", {"goal_id": gid, "ops": []}
-    )
-    assert _freeze(db, env.oid) == snap
+    empty = _cc(db, ea, sa, "propose_graph_patch", {"goal_id": gid, "ops": []})
+    assert "error" in empty and _freeze(db, env.oid) == snap
 
 
 def test_c4_solve_schedule_visibility_redaction_and_open_handoff(
@@ -556,78 +495,97 @@ def test_c4_solve_schedule_visibility_redaction_and_open_handoff(
 ) -> None:
     from sqlalchemy import delete
 
-    sgid, sw1, sw2, own_uid = u(), u(), u(), env.users["owner"][0]
-    rq: list[dict[str, JsonValue]] = [
-        {"key": "backend", "minimum_level": "routine", "required": True}
-    ]
+    CG, CW, CC = cm.CollabGoal, cm.CollabWork, cm.CollabCommitment
+    sgid, fgid, sw1, sw2, ow1, ow2 = u(), u(), u(), u(), u(), u()
+    rq = [{"key": "backend", "minimum_level": "routine", "required": True}]
+    fe_rq = [{"key": "frontend", "minimum_level": "routine", "required": True}]
+    gc = "id title target_start target_end status owner_user_id"
     wc = "id goal_id title window_start window_end required_capabilities headcount allocation_percent"
+    own_uid = env.users["owner"][0]
     _ins(
         db,
         env.oid,
-        cm.CollabGoal,
-        "id title target_start target_end status owner_user_id",
+        CG,
+        gc,
         (sgid, "联合求解", W2, W2_E, cm.GoalStatus.ACTIVE, own_uid),
+        (fgid, "无关来源", W2, W2_E, cm.GoalStatus.ACTIVE, own_uid),
     )
-    _ins(db, env.oid, cm.CollabWork, wc, (sw1, sgid, "核心A", W2, W2_E, rq, 1, 30))
+    _ins(
+        db,
+        env.oid,
+        CW,
+        wc,
+        (sw1, sgid, "核心A", W2, W2_E, rq, 1, 30),
+        (ow1, fgid, "前端A", W2, W2_E, fe_rq, 1, 20),
+        (ow2, fgid, "前端B", W2, W2_E, fe_rq, 1, 20),
+    )
     db.commit()
     try:
         snap, gid = _freeze(db, env.oid), str(sgid)
         _mode(db, env.oid, True, "department_scoped")
         ea = _p(db, env, "emp_a")
         sa = _s(db, ea)
-        scoped = _cc(db, ea, sa, "solve_schedule", {"goal_id": gid})
-        assert scoped["status"] == "withheld" and scoped["withheld"] is True
-        assert scoped["has_redacted_cross_department"] is True
-        assert scoped["suggested_ops"] == [] and scoped["assignments"] == []
-        _hide(env, scoped)
-        assert _INTERNAL_TERM_RE.search(json.dumps(scoped, ensure_ascii=False)) is None
-        _ins(db, env.oid, cm.CollabWork, wc, (sw2, sgid, "核心B", W2, W2_E, rq, 1, 30))
+
+        def chk_wh(r: dict[str, Any]) -> None:
+            assert (
+                r["status"] == "withheld"
+                and r["withheld"] is True
+                and r["has_redacted_cross_department"] is True
+            )
+            assert r["total_delay_weeks"] is None and "扣留" in r["message"]
+            for k in "filled_work_ids unfilled_work_ids schedule_phases work_shifts assignments suggested_ops".split():
+                assert r[k] == []
+            _hide(env, r)
+
+        sc_wh = _cc(db, ea, sa, "solve_schedule", {"goal_id": gid})
+        chk_wh(sc_wh)
+        assert not _INTERNAL_TERM_RE.search(json.dumps(sc_wh, ensure_ascii=False))
+        assert _freeze(db, env.oid) == snap
+        chk_wh(_cc(db, ea, sa, "solve_schedule", {"goal_id": str(fgid)}))
+        _ins(
+            db,
+            env.oid,
+            CC,
+            "goal_id work_id employee_id allocation_percent start_date end_date",
+            (sgid, sw1, env.users["emp_b1"][1], 30, W2, W2_E),
+        )
+        db.commit()
+        chk_wh(_cc(db, ea, sa, "solve_schedule", {"goal_id": gid}))
+        db.exec(delete(CC).where(col(CC.goal_id) == sgid))
+        db.exec(delete(CW).where(col(CW.id) == sw1))
+        _ins(db, env.oid, CW, wc, (sw2, sgid, "核心双人", W2, W2_E, rq, 2, 30))
         db.commit()
         snap2 = _freeze(db, env.oid)
         dual = _cc(db, ea, sa, "solve_schedule", {"goal_id": gid})
-        assert (
-            dual["status"] == "solved"
-            and dual["withheld"] is False
-            and dual["has_redacted_cross_department"] is True
-        )
-        assert dual["suggested_ops"] == [] and all(
-            a["person_redacted"] is True for a in dual["assignments"]
-        )
+        assert dual["status"] == "solved" and not dual["withheld"]
+        assert dual["has_redacted_cross_department"] and not dual["suggested_ops"]
+        a0 = dual["assignments"][0]
+        assert len(dual["assignments"]) == 1 and a0["person_redacted"] is True
+        assert a0["person_id"] == "redacted"
+        for k in ("person_name", "allocation_percent", "start_date", "end_date"):
+            assert a0[k] is None
         _hide(env, dual)
         assert _freeze(db, env.oid) == snap2
         _mode(db, env.oid, True, "open")
         own, reads = _p(db, env, "owner"), set[str]()
         so = _s(db, own)
+        s_arg: dict[str, Any] = {
+            "function": "solve_schedule",
+            "arguments": {"goal_id": gid},
+        }
         opened = tools.call(
-            db,
-            own,
-            so,
-            [],
-            "coordination",
-            {"function": "solve_schedule", "arguments": {"goal_id": gid}},
-            on_collab_read=reads.update,
+            db, own, so, [], "coordination", s_arg, on_collab_read=reads.update
         )
         assert isinstance(opened, dict) and opened["status"] == "solved"
-        assert (
-            opened["withheld"] is False and len(opened["suggested_ops"]) >= 2 and reads
-        )
-        pv = _cc(
-            db,
-            own,
-            so,
-            "propose_graph_patch",
-            {"goal_id": gid, "ops": opened["suggested_ops"]},
-        )
-        assert (
-            "error" not in pv
-            and pv["plain_summary"]
-            and _freeze(db, env.oid) == snap2
-            and snap != snap2
-        )
+        assert not opened["withheld"] and len(opened["suggested_ops"]) >= 2 and reads
+        p_arg = {"goal_id": gid, "ops": opened["suggested_ops"]}
+        pv = _cc(db, own, so, "propose_graph_patch", p_arg)
+        assert "error" not in pv and pv["plain_summary"]
+        assert _freeze(db, env.oid) == snap2
     finally:
         _mode(db, env.oid, True, "department_scoped")
-        db.exec(delete(cm.CollabWork).where(col(cm.CollabWork.goal_id) == sgid))
-        db.exec(delete(cm.CollabGoal).where(col(cm.CollabGoal.id) == sgid))
+        for m, c in ((CC, CC.goal_id), (CW, CW.goal_id), (CG, CG.id)):
+            db.exec(delete(m).where(col(c).in_((sgid, fgid))))
         db.commit()
 
 

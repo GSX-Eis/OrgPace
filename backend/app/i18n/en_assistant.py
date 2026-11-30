@@ -564,5 +564,6 @@ EN: dict[str, str] = {
     "实时变动": "Real-time update",
     "协作方案格式有误，请核对后重试": "Collaboration plan format is invalid. Please check and retry.",
     "联合求解超时或未找到满足全部约束的排期方案，未做任何写入。": "Joint scheduling timed out or found no valid schedule under all constraints; no changes were saved.",
+    "部分跨部门明细按隐私策略已扣留，暂不展示具体求解方案。": "Some cross-department details are withheld under privacy policy; specific schedule proposals are hidden.",
     "已生成排期建议，仅作推演展示，尚未做任何正式安排。": "Schedule suggestion generated for preview only; no formal commitments were made.",
 }
