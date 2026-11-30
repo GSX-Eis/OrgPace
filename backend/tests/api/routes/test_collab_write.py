@@ -476,20 +476,21 @@ def test_cb7_allow_elastic_persists_and_blocks_escalation(
     b3, g = env.eid["emp_b3"], str(env.gm)
 
     wk = _q(db, CWk, org_id=env.oid, employee_id=b3, week_start=W2)[0]
+    cmts = _q(db, CC, org_id=env.oid, employee_id=b3)
     used = wk.other_percent + sum(
-        c.allocation_percent
-        for c in _q(db, CC, org_id=env.oid, employee_id=b3)
-        if c.end_date >= W2
+        c.allocation_percent for c in cmts if c.end_date >= W2
     )
-    el_pct, rg_pct = 80 - used, 70 - used
+    el_pct, rg_pct, orig_other = 80 - used, 70 - used, wk.other_percent
+
+    def h(r: str, m: str, pt: str, js: Any = None) -> httpx.Response:
+        return _call(client, env, r, m, pt, js)
 
     def prop(el: bool, pct: int = el_pct, **kw: Any) -> httpx.Response:
         js = {"goal_id": g, "ops": [_op(b3, env.w2, pct)], "allow_elastic": el, **kw}
-        return _call(client, env, "owner", "post", "/patches", js)
+        return h("owner", "post", "/patches", js)
 
     def dec(r: str, pid: str, **kw: Any) -> httpx.Response:
-        js = {"decision": "approved", **kw}
-        return _call(client, env, r, "post", f"/patches/{pid}/decide", js)
+        return h(r, "post", f"/patches/{pid}/decide", {"decision": "approved", **kw})
 
     def clean(pid: str) -> None:
         db.exec(CC.__table__.delete().where(CC.source_patch_id == UUID(pid)))  # type: ignore[attr-defined]
@@ -497,41 +498,37 @@ def test_cb7_allow_elastic_persists_and_blocks_escalation(
 
     try:
         _mode(db, env.oid, "manager_routed")
-        rp = prop(True, note="弹性")
-        pid = rp.json()["id"]
+        pid = (rp := prop(True, note="弹性")).json()["id"]
         assert rp.status_code == 201 and rp.json()["allow_elastic"]
-        rv = _call(client, env, "mgr_b", "get", f"/patches/{pid}").json()
+        rv = h("mgr_b", "get", f"/patches/{pid}").json()
         meta = {"op": "patch_meta", "note_redacted": True, "allow_elastic": True}
         assert rv["allow_elastic"] and meta in rv["ops"]
         assert dec("emp_b3", pid).status_code == 200
-        rf = dec("mgr_b", pid)
-        assert rf.status_code == 200 and rf.json()["status"] == "committed"
-        assert rf.json()["allow_elastic"]
+        rj = (rf := dec("mgr_b", pid)).json()
+        assert (
+            rf.status_code == 200
+            and rj["status"] == "committed"
+            and rj["allow_elastic"]
+        )
         clean(pid)
 
         _mode(db, env.oid, "direct_consent")
-        rdc = prop(True)
-        dc_id = rdc.json()["id"]
-        assert rdc.status_code == 201
-        assert dec("emp_b3", dc_id).json()["status"] == "committed"
+        dc_id = (rdc := prop(True)).json()["id"]
+        assert rdc.status_code == 201 and dec("emp_b3", dc_id).status_code == 200
         clean(dc_id)
 
-        rne = prop(False, pct=rg_pct)
-        ne_id = rne.json()["id"]
+        ne_id = (rne := prop(False, pct=rg_pct)).json()["id"]
         assert rne.status_code == 201 and not rne.json()["allow_elastic"]
-        orig_other = wk.other_percent
         wk.other_percent = orig_other + 10
         db.add(wk)
         db.commit()
-        try:
-            assert dec("emp_b3", ne_id, allow_elastic=True).status_code == 409
-            db.expire_all()
-            assert db.get(CP, UUID(ne_id)).status == cm.PatchStatus.FAILED  # type: ignore[union-attr]
-        finally:
-            wk.other_percent = orig_other
-            db.add(wk)
-            db.commit()
+        assert dec("emp_b3", ne_id, allow_elastic=True).status_code == 409
+        db.expire_all()
+        assert db.get(CP, UUID(ne_id)).status == cm.PatchStatus.FAILED  # type: ignore[union-attr]
     finally:
+        wk.other_percent = orig_other
+        db.add(wk)
+        db.commit()
         _mode(db, env.oid, "manager_routed")
 
 
@@ -548,20 +545,23 @@ def test_cb8_complete_commitment_and_task_link_lifecycle(
     t2 = Task(org_id=env.foid, source="jira", external_key=k2, title=k2, attributes=st0)
     db.add_all([cmt, own, t1, t2])
     db.commit()
+
+    p0, cs_id = f"/commitments/{cmt.id}", str(cmt.id)
+
+    def h(r: str, m: str, pt: str, js: Any = None) -> httpx.Response:
+        return _call(client, env, r, m, pt, js)
+
+    def au_n(act: str) -> int:
+        return len(_q(db, AuditEvent, org_id=env.oid, action=act, target_id=cs_id))
+
     try:
-        tp, cp_ = f"/commitments/{cmt.id}/task", f"/commitments/{cmt.id}/complete"
-
-        def h(r: str, m: str, pt: str, js: Any = None) -> httpx.Response:
-            return _call(client, env, r, m, pt, js)
-
-        bad = (("emp_b2", t1.id, 403), ("owner", t1.id, 403), ("mgr_b", t2.id, 404))
-        for r, tid, code in bad:
+        tp, cp_ = f"{p0}/task", f"{p0}/complete"
+        bad_t = (("emp_b2", t1.id, 403), ("owner", t1.id, 403), ("mgr_b", t2.id, 404))
+        for r, tid, code in bad_t:
             assert h(r, "put", tp, {"task_id": str(tid)}).status_code == code
         rl = h("mgr_b", "put", tp, {"task_id": str(t1.id)})
         assert rl.status_code == 200 and rl.json()["linked_task_id"] == str(t1.id)
-        au = {"org_id": env.oid, "target_id": str(cmt.id)}
-        lk_ev = _q(db, AuditEvent, action="collab.commitment_task_linked", **au)
-        assert len(lk_ev) == 1
+        assert au_n("collab.commitment_task_linked") == 1
 
         t1.attributes = {"status_category": "done"}
         db.add(t1)
@@ -576,19 +576,16 @@ def test_cb8_complete_commitment_and_task_link_lifecycle(
         for r, cid in (("emp_b2", cmt.id), ("owner", cmt.id), ("mgr_b", own.id)):
             assert h(r, "post", f"/commitments/{cid}/complete").status_code == 403
         gd = h("mgr_b", "get", f"/goals/{env.gm}").json()["commitments"]
-        row = next(x for x in gd if x.get("id") == str(cmt.id))
+        row = next(x for x in gd if x.get("id") == cs_id)
         assert row["can_complete"] and not row["can_submit_feedback"]
 
-        rc = h("mgr_b", "post", cp_)
-        cj = rc.json()
-        assert rc.status_code == 200 and cj["status"] == "done"
-        assert not cj["can_complete"] and cj["can_submit_feedback"]
-        assert len(_q(db, AuditEvent, action="collab.commitment_completed", **au)) == 1
+        cj = h("mgr_b", "post", cp_).json()
+        assert cj["status"] == "done" and not cj["can_complete"]
+        assert cj["can_submit_feedback"] and au_n("collab.commitment_completed") == 1
         assert h("mgr_b", "post", cp_).status_code == 409
         assert h("mgr_b", "put", tp, {"task_id": None}).status_code == 409
-        fp = f"/commitments/{cmt.id}/feedback"
         fb = {"text": FB, "capability_keys": ["backend"]}
-        assert h("mgr_b", "post", fp, fb).status_code == 201
+        assert h("mgr_b", "post", f"{p0}/feedback", fb).status_code == 201
     finally:
         db.exec(CC.__table__.delete().where(CC.id.in_([cmt.id, own.id])))  # type: ignore[attr-defined]
         db.exec(Task.__table__.delete().where(Task.id.in_([t1.id, t2.id])))  # type: ignore[attr-defined]

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from datetime import date, datetime
@@ -15,12 +14,10 @@ from sqlmodel import Session, col, select
 
 from app.authz.policies import manages_department
 from app.authz.principal import Principal
-from app.core.secrets import SecretUnavailable, decrypt_secret
 from app.domains import scheduling_core as sc
 from app.domains.audit.models import ActorKind
 from app.domains.audit.service import record_audit
 from app.domains.base import utc_now
-from app.domains.bot.models import BotMessage, BotSession
 from app.domains.capacity.models import CapacitySetting
 from app.domains.capacity.settings import require_enabled
 from app.domains.collab import commit_gate, feedback, outputs, patch_codec
@@ -262,22 +259,15 @@ def commitment_out(
     p: Principal, db: Session, c: cm.CollabCommitment, emp: om.Employee
 ) -> GoalCommitmentOut:
     """Serialize a CollabCommitment with manager action flags for the caller."""
-    im, done = _is_feedback_mgr(p, emp), c.status == cm.CommitmentStatus.DONE
-    hfb = (
-        bool(feedback.has_commitment_feedback(db, p.org_id, [c.id]))
-        if im and done
-        else False
+    im, st, act = _is_feedback_mgr(p, emp), c.status, om.EmploymentStatus.ACTIVE
+    done = st == cm.CommitmentStatus.DONE
+    hfb = im and done and bool(feedback.has_commitment_feedback(db, p.org_id, [c.id]))
+    cfb = im and done and emp.employment_status == act and not hfb
+    upd: dict[str, Any] = {"employee_name": emp.display_name, "has_feedback": hfb}
+    upd |= {"can_complete": im and st == cm.CommitmentStatus.ACTIVE}
+    return GoalCommitmentOut.model_validate(c).model_copy(
+        update=upd | {"can_submit_feedback": cfb}
     )
-    cfb = (
-        im and done and emp.employment_status == om.EmploymentStatus.ACTIVE and not hfb
-    )
-    upd: dict[str, Any] = {
-        "employee_name": emp.display_name,
-        "can_complete": im and c.status == cm.CommitmentStatus.ACTIVE,
-        "can_submit_feedback": cfb,
-        "has_feedback": hfb,
-    }
-    return GoalCommitmentOut.model_validate(c).model_copy(update=upd)
 
 
 def _grows(db: Session, m: type[Any], oid: UUID, gid: UUID, *ord_: Any) -> list[Any]:
@@ -515,25 +505,18 @@ def _redact_ops(
         if se and te:
             d = dict(raw)
         else:
-            s = raw.get("source_id") if se else _RED
-            t = raw.get("target_id") if te else _RED
-            red = True
-            rk = (
-                str(raw.get("work_id") or ""),
-                str(s),
-                str(t),
-                str(raw.get("kind") or ""),
-            )
+            red, g = True, raw.get
+            s, t = (g("source_id") if se else _RED), (g("target_id") if te else _RED)
+            rk = (str(g("work_id") or ""), str(s), str(t), str(g("kind") or ""))
             if rk in sr:
                 return None, False
             sr.add(rk)
             d = {str(k): v for k, v in raw.items() if k != "relation_id"}
             d |= {"source_id": s, "target_id": t, "person_redacted": True}
         _wt(d, d.get("work_id"))
-        if se:
-            d["source_person_name"] = se.display_name
-        if te:
-            d["target_person_name"] = te.display_name
+        for e, fn_ in ((se, "source_person_name"), (te, "target_person_name")):
+            if e:
+                d[fn_] = e.display_name
         return d, True
 
     out: list[dict[str, JsonValue]] = []
@@ -549,7 +532,7 @@ def _redact_ops(
             if not kp:
                 continue
             op[fk] = cast(JsonValue, v)
-        elif k in {"split_work", "merge_works"} and priv:
+        elif k in {"split_work", "merge_works"}:
             if k == "split_work":
                 _wt(op, op.get("source_work_id"))
             elif isinstance(sw := op.get("source_work_ids"), list) and wt:
@@ -563,24 +546,24 @@ def _redact_ops(
         elif k in {"remove_work", "shift_work_window"}:
             _wt(op, op.get("work_id"))
         elif k == "inject_rt_feedback":
-            pid, wid = op.get("person_id"), op.get("work_id")
-            emp = _ve(pid) if pid is not None else None
-            if pid is not None and emp is None:
-                red = True
-                if (fkk := (str(op.get("kind") or ""), str(wid or ""))) in sf_s:
-                    continue
-                sf_s.add(fkk)
-                wk = {} if wid is None else {"work_id": wid}
-                op = {"op": k, "kind": op.get("kind"), "person_id": _RED, **wk}
-                op["person_redacted"] = True
-            elif emp:
-                op["person_name"] = emp.display_name
+            wid = op.get("work_id")
+            if (pid := op.get("person_id")) is not None:
+                if (emp := _ve(pid)) is None:
+                    red = True
+                    if (fkk := (str(op.get("kind") or ""), str(wid or ""))) in sf_s:
+                        continue
+                    sf_s.add(fkk)
+                    wk = {} if wid is None else {"work_id": wid}
+                    op = {"op": k, "kind": op.get("kind"), "person_id": _RED, **wk}
+                    op["person_redacted"] = True
+                else:
+                    op["person_name"] = emp.display_name
             _wt(op, wid)
         elif k == "patch_meta" and not priv and p.user_id != prop_uid:
             el = item.get("allow_elastic")
             em: dict[str, JsonValue] = {"allow_elastic": el} if type(el) is bool else {}
             red = red or ("note" in item)
-            nr = {"note_redacted": True} if "note" in item else {}
+            nr: dict[str, JsonValue] = {"note_redacted": True} if "note" in item else {}
             op = {"op": "patch_meta", **nr, **em}
         elif not priv and k != "patch_meta" and k not in _SAFE_OPS:
             red, op = True, {"op": str(k), "redacted": True}
@@ -805,16 +788,12 @@ def preview_goal_patch(
     dec = patch_codec.decode_patch(body.ops)
     if body.note and not dec.note:
         dec = sc.GraphPatch(ops=dec.ops, note=body.note)
+    kw_p: dict[str, Any] = {"allow_elastic": body.allow_elastic, "now": now}
+    kw_p |= {"is_authorized_global_planner": gp}
+    kw_p["exclude_patch_id"] = body.exclude_patch_id
     try:
         pv, raw_diff = commit_gate.preview_patch_with_impact(
-            principal,
-            session,
-            body.goal_id,
-            dec,
-            allow_elastic=body.allow_elastic,
-            is_authorized_global_planner=gp,
-            exclude_patch_id=body.exclude_patch_id,
-            now=now,
+            principal, session, body.goal_id, dec, **kw_p
         )
     except commit_gate.PatchValidationFailed as exc:
         det = {"message": "沙盒变更无法应用，请核对后重试", "codes": list(exc.codes)}
@@ -831,82 +810,54 @@ def preview_goal_patch(
     return PatchPreviewOut(**data)
 
 
-def _find_card(rows: Sequence[BotMessage], cid: str) -> Mapping[str, Any] | None:
-    for row in rows:
-        try:
-            pl = json.loads(decrypt_secret(row.ciphertext))
-        except SecretUnavailable, ValueError:
-            continue
-        raw = pl.get("messages") if isinstance(pl, Mapping) else None
-        for m in reversed(raw if isinstance(raw, list) else [pl]):
-            if (
-                isinstance(m, Mapping)
-                and m.get("type") == "capacity_card"
-                and m.get("kind") == "collab_patch"
-                and m.get("card_id") == cid
-            ):
-                return m
-    return None
+def require_draft_card_access(
+    p: Principal, db: Session, *, org_id: UUID | None = None
+) -> cp.VisibilityMode:
+    """Validate draft-card caller eligibility (read-only)."""
+    vis = _setup(p, db, org_id)
+    if p.actor_type != ActorKind.USER or p.employee_id is None:
+        raise commit_gate.CollabNotFound("未找到该协作草稿卡")
+    return vis
 
 
 def get_draft_card(
-    principal: Principal, session: Session, card_id: UUID, *, org_id: UUID | None = None
+    p: Principal,
+    db: Session,
+    cid: UUID,
+    card: Mapping[str, Any],
+    vis: cp.VisibilityMode,
 ) -> DraftCardOut:
-    """Read-only lookup of caller's latest Bot collab_patch draft card (zero writes)."""
-    vis, p = _setup(principal, session, org_id), principal
+    """Project an authorized Bot collab_patch draft card with redaction (zero writes)."""
+    oid, G, args = p.org_id, cm.CollabGoal, card.get("arguments")
     miss = commit_gate.CollabNotFound("未找到该协作草稿卡")
-    if p.actor_type != ActorKind.USER or p.employee_id is None:
-        raise miss
-    BM, BS, G, oid = BotMessage, BotSession, cm.CollabGoal, p.org_id
-    j = (col(BS.org_id) == BM.org_id) & (col(BS.id) == BM.session_id)
-    q = select(BM).join(BS, j).where(BS.org_id == oid, BS.employee_id == p.employee_id)
-    q = q.where(BM.org_id == oid, BM.role == "assistant")
-    rows = session.exec(q.order_by(col(BM.created_at).desc(), col(BM.id).desc())).all()
-    if (card := _find_card(rows, str(card_id))) is None:
-        raise miss
-    args = card.get("arguments")
     if not isinstance(args, Mapping):
         raise miss
-    ag = args.get("goal_id")
-    gid = commit_gate._opt_uuid(str(ag) if ag is not None else None)
+    gid = commit_gate._opt_uuid(str(ag) if (ag := args.get("goal_id")) else None)
     gq = select(G).where(G.org_id == oid, G.id == gid)
-    goal = session.exec(gq).one_or_none() if gid else None
-    if goal is None:
+    if (goal := db.exec(gq).one_or_none() if gid else None) is None:
         raise miss
-    rv = args.get("ops")
-    xs = rv if isinstance(rv, list) else ()
-    raw_ops = [dict(x) for x in xs if isinstance(x, Mapping)]
-    emps, _ = _people(session, oid)
-    wts = _work_titles(session, oid, (goal.id,))
-    ops_out, _ = _redact_ops(raw_ops, p, vis, emps, False, p.user_id, wts)
+    xs = rv if isinstance(rv := args.get("ops"), list) else ()
+    raw = [dict(x) for x in xs if isinstance(x, Mapping)]
+    emps, wts = _people(db, oid)[0], _work_titles(db, oid, (goal.id,))
+    ops_out, _ = _redact_ops(raw, p, vis, emps, False, p.user_id, wts)
     rn, rel, rl = args.get("note"), args.get("allow_elastic"), args.get("summary_lines")
     try:
-        dec_note = patch_codec.decode_patch(raw_ops).note if raw_ops else ""
+        dec_note = patch_codec.decode_patch(raw).note if raw else ""
     except patch_codec.PatchInvalid:
         dec_note = ""
+    ls: list[str] = []
     if isinstance(rl, list):
         ls = [s.strip() for s in rl if isinstance(s, str) and s.strip()]
     else:
-        fs = card.get("fields")
-        ls = [
-            f"{lb}：{v.strip()}"
-            for f in (fs if isinstance(fs, list) else ())
-            if isinstance(f, Mapping)
-            and isinstance(lb := f.get("label"), str)
-            and isinstance(v := f.get("value"), str)
-            and v.strip()
-        ]
+        for f in fs if isinstance(fs := card.get("fields"), list) else ():
+            if isinstance(f, Mapping) and isinstance(lb := f.get("label"), str):
+                if isinstance(v := f.get("value"), str) and v.strip():
+                    ls.append(f"{lb}：{v.strip()}")
         if not ls and isinstance(c := card.get("content"), str) and c.strip():
             ls.append(c.strip())
     tr = card.get("title")
-    allow_el = rel if type(rel) is bool else patch_codec.extract_allow_elastic(raw_ops)
-    return DraftCardOut(
-        card_id=card_id,
-        goal_id=goal.id,
-        goal_title=goal.title,
-        title=tr if isinstance(tr, str) and tr else goal.title,
-        ops=ops_out,
-        note=rn if isinstance(rn, str) else dec_note,
-        allow_elastic=allow_el,
-        summary_lines=tuple(ls),
-    )
+    el = rel if type(rel) is bool else patch_codec.extract_allow_elastic(raw)
+    kw: dict[str, Any] = {"card_id": cid, "goal_id": goal.id, "goal_title": goal.title}
+    kw |= {"title": tr if isinstance(tr, str) and tr else goal.title, "ops": ops_out}
+    kw |= {"summary_lines": tuple(ls), "allow_elastic": el}
+    return DraftCardOut(note=rn if isinstance(rn, str) else dec_note, **kw)

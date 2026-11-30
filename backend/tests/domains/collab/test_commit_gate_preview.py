@@ -680,3 +680,20 @@ def test_cb7_single_preview_snapshot_consistency(
     assert pv_mid.graph_fingerprint == fp_clean and pv_mid.is_feasible
     pv_after = prev(pa, tx_db, g.id, probe, now=NOW)
     assert pv_after.graph_fingerprint != fp_clean and not pv_after.is_feasible
+
+
+@pytest.mark.parametrize("exclude", [False, True])
+def test_cb5_same_pending_hold_consistent(tx_db: Session, exclude: bool) -> None:
+    env = _Env(tx_db, "CB5SameHold")
+    uid, eid, p = env.emp("Reviewer", env.da, adm=True)
+    env.week(eid, 0, uid)
+    g, w = env.gw(uid, cap_req=False)
+    patch = sc.GraphPatch(ops=(sc.UpsertCommitment(_cm(eid, w.id, 40)),))
+    kw: dict[str, Any] = {"goal_id": g.id, "kind": cm.PatchKind.PROPOSE}
+    kw |= {"status": cm.PatchStatus.PENDING, "ops": encode_patch(patch)}
+    kw |= {"proposed_by_user_id": uid, "hold_expires_at": NOW + timedelta(hours=1)}
+    ex = env.mk(cm.CollabPatch, kw).id if exclude else None
+    fn = commit_gate.preview_patch_with_impact
+    pv, diff = fn(p, tx_db, g.id, patch, now=NOW, exclude_patch_id=ex)
+    assert pv.is_feasible and not pv.hard_findings and diff is not None
+    assert diff.new_overloaded_weeks == ()

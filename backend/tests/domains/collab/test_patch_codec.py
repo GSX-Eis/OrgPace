@@ -439,7 +439,7 @@ def test_k3_scope_and_hold_id_guards() -> None:
 
 
 @pytest.mark.parametrize(
-    ("note", "el"), [("", False), ("", True), ("p", False), ("p", True)]
+    "note,el", [("", False), ("", True), ("p", False), ("p", True)]
 )
 def test_cb7_allow_elastic_patch_meta_roundtrip(note: str, el: bool) -> None:
     patch = sp.GraphPatch(ops=(sp.RemoveWork("w-old"),), note=note)
@@ -460,11 +460,12 @@ def test_cb7_and_cb4_codec_validation_edges() -> None:
         with pytest.raises(PatchInvalid):
             decode_patch(bad)
     eid, wid, cid = str(uuid4()), str(uuid4()), str(uuid4())
-    d0 = {"start_date": W1.isoformat(), "end_date": W2.isoformat()}
-    cm = {"commitment_id": cid, "person_id": eid, "work_id": wid, **d0}
-    cm |= {"allocation_percent": 40, "person_name": "A", "work_title": "W"}
+    up = sp.UpsertCommitment(_comm(cid, eid, wid))
+    op0 = encode_patch(sp.GraphPatch(ops=(up,)))[0]
+    cm = op0["commitment"]
+    assert isinstance(cm, dict)
+    cm |= {"person_name": "A", "work_title": "W"}
     sw = {"op": "shift_work_window", "work_id": wid, "delta_days": 7, "work_title": "W"}
-    dec = decode_patch([{"op": "upsert_commitment", "commitment": cm}, sw])
+    dec = decode_patch([op0, sw])
     enc_s = str(encode_patch(dec))
-    assert "person_name" not in enc_s and "work_title" not in enc_s
-    assert dec.ops[0] == sp.UpsertCommitment(_comm(cid, eid, wid))
+    assert "person_name" not in enc_s and "work_title" not in enc_s and dec.ops[0] == up

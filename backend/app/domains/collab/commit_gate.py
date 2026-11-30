@@ -528,17 +528,10 @@ def preview_patch(
     now: datetime | None = None,
 ) -> PatchPreview:
     """Pure read-only simulation of a GraphPatch with VisibilityPolicy redaction."""
-    return preview_patch_with_impact(
-        principal,
-        session,
-        goal_id,
-        patch,
-        allow_elastic=allow_elastic,
-        is_authorized_global_planner=is_authorized_global_planner,
-        exclude_patch_id=exclude_patch_id,
-        now=now,
-        include_diff=False,
-    )[0]
+    kw: dict[str, Any] = {"allow_elastic": allow_elastic, "now": now}
+    kw |= {"exclude_patch_id": exclude_patch_id, "include_diff": False}
+    kw["is_authorized_global_planner"] = is_authorized_global_planner
+    return preview_patch_with_impact(principal, session, goal_id, patch, **kw)[0]
 
 
 def preview_patch_with_impact(

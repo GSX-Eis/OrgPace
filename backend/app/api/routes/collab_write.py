@@ -57,10 +57,7 @@ class PatchDecideInput(BaseModel):
 
 
 class CommitmentTaskLinkInput(BaseModel):
-    """Input payload for linking or unlinking a Task on a commitment."""
-
     model_config = ConfigDict(extra="forbid")
-
     task_id: UUID | None = None
 
 
@@ -135,15 +132,11 @@ def withdraw_collab_patch(
 
 @router.post("/commitments/{commitment_id}/complete")
 def complete_collab_commitment(
-    principal: OrgPrincipalDep,
-    session: SessionDep,
-    commitment_id: UUID,
+    principal: OrgPrincipalDep, session: SessionDep, commitment_id: UUID
 ) -> queries.GoalCommitmentOut:
     collab_settings.require_enabled(principal, session)
-    commitment, employee = feedback.complete_commitment(
-        principal, session, commitment_id
-    )
-    out = queries.commitment_out(principal, session, commitment, employee)
+    c, emp = feedback.complete_commitment(principal, session, commitment_id)
+    out = queries.commitment_out(principal, session, c, emp)
     session.commit()
     return out
 
@@ -156,10 +149,10 @@ def link_collab_commitment_task(
     body: CommitmentTaskLinkInput,
 ) -> queries.GoalCommitmentOut:
     collab_settings.require_enabled(principal, session)
-    commitment, employee = feedback.link_commitment_task(
+    c, emp = feedback.link_commitment_task(
         principal, session, commitment_id, body.task_id
     )
-    out = queries.commitment_out(principal, session, commitment, employee)
+    out = queries.commitment_out(principal, session, c, emp)
     session.commit()
     return out
 

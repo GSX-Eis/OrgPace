@@ -402,9 +402,8 @@ def extract_allow_elastic(raw_ops: object) -> bool:
         and not isinstance(raw_ops, (str, bytes))
         and raw_ops
     ):
-        first = raw_ops[0]
-        if isinstance(first, Mapping) and first.get("op") == "patch_meta":
-            return first.get("allow_elastic") is True
+        if isinstance(m := raw_ops[0], Mapping) and m.get("op") == "patch_meta":
+            return m.get("allow_elastic") is True
     return False
 
 
