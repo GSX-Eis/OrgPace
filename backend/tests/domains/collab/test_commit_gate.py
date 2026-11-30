@@ -515,7 +515,7 @@ def test_cb1_scoped_validation_isolates_unrelated_and_breaks_deadlock(
     w_ov = env.week(e_ov, 10, u_ov)
     env.week(e_off, 10, u_off)
 
-    (g1, work1), (g2, work2) = env.gw(um), env.gw(uo)
+    (g1, work1), (g2, work2), (g3, work3) = env.gw(um), env.gw(uo), env.gw(uo)
     c_ov = env.mk(
         CC,
         goal_id=g2.id,
@@ -527,8 +527,8 @@ def test_cb1_scoped_validation_isolates_unrelated_and_breaks_deadlock(
     )
     env.mk(
         CC,
-        goal_id=g2.id,
-        work_id=work2.id,
+        goal_id=g3.id,
+        work_id=work3.id,
         employee_id=e_off,
         allocation_percent=20,
         start_date=W1,
@@ -536,8 +536,8 @@ def test_cb1_scoped_validation_isolates_unrelated_and_breaks_deadlock(
     )
     env.mk(
         CC,
-        goal_id=g2.id,
-        work_id=work2.id,
+        goal_id=g3.id,
+        work_id=work3.id,
         employee_id=e_nofc,
         allocation_percent=20,
         start_date=W1,
