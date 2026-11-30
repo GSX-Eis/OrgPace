@@ -6,7 +6,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
@@ -420,9 +420,28 @@ def _overlay_pending_holds(
         return graph
     CE, pu, ph = sc.CommitmentEdge, graph_store._puuid, graph_store._patch_holds
     all_c = graph.all_commitments()
-    fby = {c.commitment_id: c for c in all_c if pu(c.commitment_id) is not None}
-    fws = {k: set(sc.iter_weeks(c.start_date, c.end_date)) for k, c in fby.items()}
-    formal_by_goal: dict[UUID, list[sc.CommitmentEdge]] = {gid: list(graph.commitments)}
+    fby: dict[str, sc.CommitmentEdge] = {}
+    formal_by_goal: dict[UUID, list[sc.CommitmentEdge]] = {gid: []}
+    for c in graph.commitments:
+        scid = (
+            c.commitment_id
+            if pu(c.commitment_id) is not None
+            else str(
+                uuid5(NAMESPACE_URL, f"orgpace-preview-sim:{gid}:c:{c.commitment_id}")
+            )
+        )
+        swid = (
+            c.work_id
+            if pu(c.work_id) is not None
+            else str(uuid5(NAMESPACE_URL, f"orgpace-preview-sim:{gid}:w:{c.work_id}"))
+        )
+        sc_edge = (
+            c
+            if scid == c.commitment_id and swid == c.work_id
+            else replace(c, commitment_id=scid, work_id=swid)
+        )
+        formal_by_goal[gid].append(sc_edge)
+        fby[sc_edge.commitment_id] = sc_edge
     for c in all_c:
         if (
             (cu := pu(c.commitment_id)) is not None
@@ -430,8 +449,10 @@ def _overlay_pending_holds(
             and c_gid != gid
         ):
             formal_by_goal.setdefault(c_gid, []).append(c)
+            fby[c.commitment_id] = c
+    fws = {k: set(sc.iter_weeks(c.start_date, c.end_date)) for k, c in fby.items()}
     seen_c, vpids = (
-        {c.commitment_id for c in all_c},
+        {c.commitment_id for c in all_c} | set(fby),
         {p.person_id for p in graph.people},
     )
     wg = dict(wg_other)

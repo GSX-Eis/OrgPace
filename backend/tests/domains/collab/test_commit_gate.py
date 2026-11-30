@@ -720,11 +720,21 @@ def test_cb5_all_done_rejects_empty_approvals_vacuous_truth(
     assert pr.status == PS.PENDING
 
 
-@pytest.mark.parametrize("kind", ["shift", "work_delay"])
+@pytest.mark.parametrize(
+    "kind,cid,delta,ok",
+    [
+        ("shift", None, 7, False),
+        ("work_delay", None, 7, False),
+        ("shift", "tmp-c1", 1, True),
+        ("work_delay", "tmp-c1", 1, True),
+        ("shift", "tmp-c1", 3, False),
+        ("shift", "tmp-c1", 7, False),
+    ],
+)
 def test_cb3_same_goal_new_commitment_with_pending_shift(
-    tx_db: Session, kind: str
+    tx_db: Session, kind: str, cid: str | None, delta: int, ok: bool
 ) -> None:
-    env = _Env(tx_db, f"CB3Same-{kind}")
+    env = _Env(tx_db, f"CB3Same-{kind}-{cid}-{delta}")
     um, _, pm = env.emp("Mgr", env.da, mgr=True)
     _, _, req = env.emp("Req", env.da)
     eu, ee, _ = env.emp("Emp", env.da)
@@ -735,15 +745,60 @@ def test_cb3_same_goal_new_commitment_with_pending_shift(
     tx_db.add(g)
     tx_db.flush()
     op: sc.PatchOp = (
-        SW(str(work.id), 7, True)
+        SW(str(work.id), delta, True)
         if kind == "shift"
-        else sc.InjectRTFeedback("work_delay", work_id=str(work.id), delay_days=7)
+        else sc.InjectRTFeedback("work_delay", work_id=str(work.id), delay_days=delta)
     )
     assert _pp(req, tx_db, g.id, GP(ops=(op,))).status == PS.PENDING
-    patch = _p(ee, work.id, 40)
+    edge = CE(cid or str(u()), str(ee), str(work.id), 40, W1, W1 + timedelta(days=4))
+    patch = GP(ops=(sc.UpsertCommitment(edge),))
     pv = cg.preview_patch(pm, tx_db, g.id, patch, now=NOW)
-    assert not pv.is_feasible
-    assert any(f.code == "over_capacity" for f in pv.hard_findings)
+    assert pv.is_feasible is ok
+    if ok:
+        assert not any(f.code == "over_capacity" for f in pv.hard_findings)
+        assert _pp(pm, tx_db, g.id, patch).status == PS.COMMITTED
+    else:
+        ov = [f for f in pv.hard_findings if f.code == "over_capacity"]
+        assert ov and all(f.week_start == w2 for f in ov)
+        with pytest.raises(PatchValidationFailed) as exc:
+            _pp(pm, tx_db, g.id, patch)
+        assert "over_capacity" in exc.value.codes
+
+
+def test_cb3_same_goal_compound_shift_and_same_temp_id(tx_db: Session) -> None:
+    env = _Env(tx_db, "CB3Compound")
+    um, _, pm = env.emp("Mgr", env.da, mgr=True)
+    _, _, req = env.emp("Req", env.da)
+    eu, ee, _ = env.emp("Emp", env.da)
+    env.week(ee, 10, eu)
+    g, work = env.gw(um)
+    g.target_end = W1_END + timedelta(days=7)
+    tx_db.add(g)
+    tx_db.flush()
+    pend = GP(
+        ops=(
+            sc.UpsertCommitment(
+                CE("tmp-c1", str(ee), str(work.id), 40, W1, W1 + timedelta(days=4))
+            ),
+            SW(str(work.id), 1, True),
+        )
+    )
+    assert _pp(req, tx_db, g.id, pend).status == PS.PENDING
+
+    def _mk(pct: int) -> GP:
+        return GP(
+            ops=(
+                sc.UpsertCommitment(
+                    CE("tmp-c1", str(ee), str(work.id), pct, W1, W1 + timedelta(days=4))
+                ),
+            )
+        )
+
+    pv_bad = cg.preview_patch(pm, tx_db, g.id, _mk(30), now=NOW)
+    assert not pv_bad.is_feasible
+    assert any(f.code == "over_capacity" for f in pv_bad.hard_findings)
     with pytest.raises(PatchValidationFailed) as exc:
-        _pp(pm, tx_db, g.id, patch)
+        _pp(pm, tx_db, g.id, _mk(30))
     assert "over_capacity" in exc.value.codes
+    pv_ok = cg.preview_patch(pm, tx_db, g.id, _mk(20), now=NOW)
+    assert pv_ok.is_feasible and _pp(pm, tx_db, g.id, _mk(20)).status == PS.COMMITTED
