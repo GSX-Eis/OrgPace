@@ -53,6 +53,7 @@ function SettingsForm({ orgId }: { orgId: string }) {
     onSuccess: ({ data }) => {
       client.setQueryData(capacityKeys.settings(orgId), data)
       client.removeQueries({ queryKey: capacityKeys.all(orgId) })
+      client.invalidateQueries({ queryKey: ["collab", orgId] })
       setChanges(null)
       setCapInput(null)
     },
@@ -251,7 +252,11 @@ function SettingsForm({ orgId }: { orgId: string }) {
             {t("collab.settings.sectionTitle")}
           </h3>
           <fieldset
-            disabled={collabSettings.isPending || saveCollab.isPending}
+            disabled={
+              collabSettings.isPending ||
+              collabSettings.isError ||
+              saveCollab.isPending
+            }
             className="min-w-0 space-y-3"
           >
             {[
@@ -317,7 +322,7 @@ function SettingsForm({ orgId }: { orgId: string }) {
                 </Select>
               </div>
             ))}
-            <SetupError error={saveCollab.error} />
+            <SetupError error={collabSettings.error || saveCollab.error} />
             <Button size="sm" type="submit" disabled={!collabChanges}>
               {saveCollab.isPending
                 ? t("capacity.common.saving")
