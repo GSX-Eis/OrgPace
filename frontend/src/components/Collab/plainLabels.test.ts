@@ -351,8 +351,8 @@ describe("plainLabels and bilingual collab dictionary", () => {
 
   test("CB4: patchOpSummary shows commitment facts and redaction", async () => {
     type R = Record<string, unknown>
-    const pn = { p1: "Bob", p2: "Alice" }
-    const ctx = { workTitles: { w1: "API", w2: "QA" }, personNames: pn }
+    const names = { p1: "Bob", p2: "Alice" }
+    const ctx = { workTitles: { w1: "API", w2: "QA" }, personNames: names }
     const say = (op: R) => patchOpSummary(op, ctx)
     const h = (s: string, k: string) => assert.equal(s.includes(k), true)
     const c = { person_id: "p1", allocation_percent: 40 }
