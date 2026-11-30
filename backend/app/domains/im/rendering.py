@@ -172,17 +172,6 @@ def plan_url(message: s.PlanCard | s.RulePlanFallback) -> str:
 
 
 def plan_links(message: s.Message) -> list[tuple[str, str]]:
-    if isinstance(message, s.CapacityCard) and message.kind == "collab_patch":
-        if message.detail_link is not None and message.detail_link.href.startswith(
-            "/collab"
-        ):
-            return [
-                (
-                    message.detail_link.label,
-                    f"{settings.FRONTEND_HOST.rstrip('/')}{message.detail_link.href}",
-                )
-            ]
-        return []
     plan = message.plan if isinstance(message, s.CapacityCard) else message
     if not isinstance(plan, s.PlanCard):
         return []
@@ -232,11 +221,6 @@ def render(message: s.Message) -> tuple[str, list[dict[str, JsonValue]]]:
             )
             for field in message.fields
         )
-        default_result = (
-            tr("请前往网页协作工作台核对并确认。")
-            if message.kind == "collab_patch"
-            else tr("请核对后点击确认，或取消。")
-        )
         text = "\n".join(
             filter(
                 None,
@@ -245,7 +229,7 @@ def render(message: s.Message) -> tuple[str, list[dict[str, JsonValue]]]:
                     questions,
                     fields,
                     message.content,
-                    message.result or default_result,
+                    message.result or tr("请核对后点击确认，或取消。"),
                 ],
             )
         )
@@ -257,12 +241,7 @@ def render(message: s.Message) -> tuple[str, list[dict[str, JsonValue]]]:
                 label=message.detail_link.label,
                 url=f"{settings.FRONTEND_HOST.rstrip('/')}{message.detail_link.href}",
             )
-        offered = (
-            []
-            if message.kind == "collab_patch"
-            else [a.model_dump(mode="json") for a in message.actions]
-        )
-        return text, offered
+        return text, [a.model_dump(mode="json") for a in message.actions]
     if isinstance(message, s.PlanCard):
         fields = "\n".join(
             tr("{label}：{value}", label=field.label, value=field.value)

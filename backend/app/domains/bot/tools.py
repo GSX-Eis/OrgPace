@@ -135,9 +135,6 @@ class CoordinationInput(BaseModel):
         "inspect_people",
         "inspect_graph",
         "analyze_output",
-        "propose_graph_patch",
-        "solve_schedule",
-        "submit_patch_for_confirmation",
     ]
     arguments: dict[str, JsonValue]
 
@@ -1095,7 +1092,6 @@ def _call(
                         collab_tools.call_collab_function(
                             db,
                             p,
-                            cards,
                             coord_request.function,
                             coord_request.arguments,
                             on_read=on_read,

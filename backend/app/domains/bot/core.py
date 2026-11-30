@@ -3,7 +3,6 @@ from collections.abc import Callable
 from dataclasses import replace
 from uuid import UUID
 
-from fastapi import HTTPException
 from pydantic import JsonValue
 from sqlmodel import Session
 
@@ -309,16 +308,6 @@ def act(
     if isinstance(action, s.ProjectDraftAction):
         messages = [project_drafts.confirm(db, p, session, cards, action)]
     elif isinstance(action, s.CapacityAction):
-        target_card = next(
-            (
-                c
-                for c in cards
-                if isinstance(c, s.CapacityCard) and c.card_id == action.card_id
-            ),
-            None,
-        )
-        if target_card is not None and target_card.kind == "collab_patch":
-            raise HTTPException(403, "协作确认与审批仅限网页端操作，请前往网页处理。")
         messages = [
             capacity.act(
                 db, p, session, cards, action, on_plan_reply=tools.confirm_plan_reply

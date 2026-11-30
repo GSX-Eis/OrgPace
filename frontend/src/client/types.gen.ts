@@ -1419,7 +1419,6 @@ export type CapacityCard = {
     | "team_workload"
     | "forecast_policy"
     | "forecast_event"
-    | "collab_patch"
   /**
    * Title
    */

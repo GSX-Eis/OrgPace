@@ -288,7 +288,6 @@ class CapacityCard(BaseModel):
         "team_workload",
         "forecast_policy",
         "forecast_event",
-        "collab_patch",
     ]
     title: str
     content: str
