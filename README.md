@@ -6,21 +6,20 @@
   </picture>
 </p>
 
-<h1 align="center">OrgPace</h1>
+<h1 align="center">Stop scheduling projects from guesswork spreadsheets.</h1>
 
 <p align="center">
-  <strong>Turn real team capabilities and live workload into conflict-free project schedules — unblock cross-team bottlenecks and ship faster.</strong><br />
-  A self-hosted project scheduling and cross-team delivery engine grounded in real capability profiles and live team capacity.
+  <em>OrgPace is an open-source, self-hosted capability &amp; scheduling engine — turning real work into live team profiles, elastic capacity, and conflict-free cross-team delivery.</em>
 </p>
 
 <p align="center">
+  <a href="#90s-demo">90s Demo</a> ·
+  <a href="#highlights">Highlights</a> ·
   <a href="#product-tour">Product Tour</a> ·
-  <a href="#how-it-works">How It Works</a> ·
-  <a href="#integrations--supported-models">Integrations</a> ·
-  <a href="#roadmap">Roadmap</a> ·
+  <a href="#integrations">Integrations</a> ·
   <a href="#quick-start">Quick Start</a> ·
-  <a href="docs/README_EN.md">Docs</a> ·
-  <a href="#community--contributing">Community</a> ·
+  <a href="#docs">Docs</a> ·
+  <a href="#community">Community</a> ·
   <a href="README_CN.md">简体中文</a>
 </p>
 
@@ -34,106 +33,86 @@
   <img src="https://img.shields.io/badge/Bilingual-EN%20%2F%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-0EA5E9.svg" alt="Bilingual EN and ZH" />
 </p>
 
-<p align="center">
-  <a href="docs/assets/readme/05-capacity-workload-en.png">
-    <img src="docs/assets/readme/05-capacity-workload-en.png" alt="OrgPace Team Workload &amp; Forecasting (English Desktop)" width="100%" />
-  </a>
-  <br />
-  <sub><strong>Live Team Workload &amp; Forward Headroom</strong> — Track weekly allocations, elastic capacity buffers, and forward availability baselines (1440×900 synthetic showcase: <code>Acme Engineering</code>).</sub>
-</p>
+<a id="90s-demo"></a>
 
-## Why This Exists
+https://github.com/user-attachments/assets/c7d4a1d5-883c-410e-8ed3-0ec6eef90d0c
 
-Projects rarely stall because people aren't working hard—they stall when cross-team requests bounce around with no clear availability, key experts silently carry hidden overload, and schedules are built on guesswork in static spreadsheets. OrgPace grounds scheduling in **real capability profiles and live elastic workload** to surface and clear bottlenecks across people and departments, keep plans realistic, and move delivery forward faster.
+<p align="center"><em>Where did the project stall? Do we have real capacity? What if plans shift? — Let OrgPace schedule it.</em></p>
 
-| Area | Traditional Approach | OrgPace |
-| :--- | :--- | :--- |
-| **Capability Foundation** | Rely on memory, self-claimed tags, or outdated HR sheets | Capability profiles drafted from Jira or CSV work records, reviewed by employees, and approved by managers |
-| **Workload &amp; Headroom** | Guess availability in Excel with 100% static assumptions | Visual weekly workload with built-in elastic capacity headroom and forward availability forecasting |
-| **Cross-Team Bottlenecks** | Chase people across chats or expose everyone's private calendar | Check cross-team schedule feasibility and earliest start dates without exposing personal details; managers assign privately |
-| **Executable Commitments** | Verbal promises or unverified AI suggestions | Rule-checked scheduling cards with explicit human confirmation before any commitment goes live |
+<a id="highlights"></a>
+
+## Highlights
+
+1. **Zero-form capability profiles, built from real work**
+   Who truly excels at what shouldn't depend on hallway rumors or outdated HR spreadsheets. OrgPace connects directly to Jira, Excel, and CSV work logs to distill real deliveries into clear, traceable capability profiles — reviewed by employees, confirmed by managers, and continuously sharpened as projects ship.
+
+2. **Ask who knows it and who's free — get an answer in seconds**
+   Need someone strong to ship a new API over the next two weeks without pulling from overloaded folks? Skip the ten-tab hunt and endless group chats. Ask in plain English or Chinese inside the built-in assistant, Feishu, WeCom, or Slack, and get evidence-backed, week-level candidate recommendations in seconds.
+
+3. **Human-first elastic capacity at a glance**
+   Static plans packed to 100% shatter the moment priorities shift. OrgPace gives you an intuitive 8-week elastic workload view and forward headroom forecast that keeps regular commitments and buffer space visible — protecting senior experts from silent overload while showing leaders real windows for new work.
+
+4. **Privacy-safe cross-team scheduling, confirmed with one click**
+   The hardest part of cross-team staffing isn't scarcity — it's blind back-and-forth. Requesters share a goal and target window to see whether another team can take it on and how soon it can start, without exposing private individual calendars. Resource managers compare generated options — direct assignment, pairing a junior, or phased delivery — refine them, and confirm in the web workbench with one click.
+
+5. **Auto-scheduling, expert-junior pairing, and lightweight re-planning**
+   Enter project goals and phase dependencies to generate conflict-free multi-phase schedules automatically. When senior specialists hit full load, OrgPace splits work into light expert oversight paired with hands-on junior execution — clearing bottlenecks while building verifiable experience records. When leave or upstream delays strike, spot choke points globally in seconds and re-plan with minimal disruption.
+
+<a id="product-tour"></a>
 
 ## Product Tour
 
-1440×900 English desktop screenshots captured using synthetic demo data (`Acme Engineering`):
+<p align="center">
+  <a href="docs/assets/readme/05-capacity-workload-en.png">
+    <img src="docs/assets/readme/05-capacity-workload-en.png" alt="OrgPace Live Elastic Workload &amp; Forward Headroom (English)" width="100%" />
+  </a>
+  <br />
+  <sub><strong>Live Elastic Workload &amp; Forward Headroom</strong> — Spot weekly allocations, protective capacity buffers, and open delivery windows across your team at a glance.</sub>
+</p>
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <a href="docs/assets/readme/08-cross-team-project-en.png"><img src="docs/assets/readme/08-cross-team-project-en.png" alt="Cross-Team Multi-Role Project Schedule (English)" /></a><br />
-      <sub><strong>Cross-Team Multi-Role Scheduling</strong> — Coordinate phased multi-department projects, dependency handoffs, earliest start dates, and schedule impact alerts.</sub>
+      <a href="docs/assets/readme/07-assistant-en.png"><img src="docs/assets/readme/07-assistant-en.png" alt="Bilingual Work Assistant (English)" /></a><br />
+      <sub><strong>Bilingual Work Assistant</strong> — Ask who has the skills and bandwidth in natural language, backed by real work history and live capacity.</sub>
     </td>
     <td width="50%" align="center">
-      <a href="docs/assets/readme/03-my-profile-en.png"><img src="docs/assets/readme/03-my-profile-en.png" alt="My Profile (English)" /></a><br />
-      <sub><strong>Capability Foundation</strong> — View confirmed and pending capabilities backed by traceable work facts; unknown skills stay unmarked.</sub>
+      <a href="docs/assets/readme/08-cross-team-project-en.png"><img src="docs/assets/readme/08-cross-team-project-en.png" alt="Cross-Team Multi-Role Project Schedule (English)" /></a><br />
+      <sub><strong>Cross-Team Multi-Role Scheduling</strong> — Coordinate phased department handoffs, dependencies, earliest start dates, and delay impact in one view.</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <a href="docs/assets/readme/04-reviews-en.png"><img src="docs/assets/readme/04-reviews-en.png" alt="Unified Reviews Queue (English)" /></a><br />
-      <sub><strong>Unified Reviews Queue</strong> — Approve capability updates, workload adjustments, and cross-team requests in one queue with org-level delegation.</sub>
+      <a href="docs/assets/readme/03-my-profile-en.png"><img src="docs/assets/readme/03-my-profile-en.png" alt="Capability Profile (English)" /></a><br />
+      <sub><strong>Traceable Capability Profiles</strong> — Surface verified strengths grounded in real deliveries, updated continuously without manual form-filling.</sub>
     </td>
     <td width="50%" align="center">
-      <a href="docs/assets/readme/07-assistant-en.png"><img src="docs/assets/readme/07-assistant-en.png" alt="Bilingual Built-in Assistant (English)" /></a><br />
-      <sub><strong>Work Assistant</strong> — Query team readiness, draft updates, or prepare schedules in English or Chinese within your permission scope.</sub>
+      <a href="docs/assets/readme/04-reviews-en.png"><img src="docs/assets/readme/04-reviews-en.png" alt="Unified Reviews Center (English)" /></a><br />
+      <sub><strong>Unified Reviews Center</strong> — Confirm capability updates, workload adjustments, and cross-team commitments in one structured queue.</sub>
     </td>
   </tr>
 </table>
 
-## How It Works
-
-```mermaid
-flowchart LR
-    S1["1. Sync Work Facts<br/>(Jira / CSV)"] --> S2["2. Confirm Capability<br/>Profiles"]
-    S2 --> S3["3. Privacy-Safe<br/>Feasibility Check"]
-    S3 --> S4["4. Manager Scheduling<br/>&amp; Human Confirmation"]
-    S4 --> S5["5. Post-Delivery<br/>Experience Feedback"]
-    S5 -.-> S2
-```
-
-1. **Sync Work Facts:** Connect Jira Cloud/Data Center or upload CSV/XLSX work records so capability drafts reflect real contributions—never stale HR tags.
-2. **Confirm Capability Profiles:** Employees review and edit drafted skills; managers (or higher-level org leads when delegated) approve changes before publication.
-3. **Privacy-Safe Feasibility Check:** Requesters state goals, required skills, and target timelines to see which teams can support a demand or multi-role project and how soon they can start—with zero individual exposure.
-4. **Manager Scheduling &amp; Human Confirmation:** Receiving managers adjust assignments against weekly elastic capacity and forward headroom forecasts, then confirm commitments explicitly in the web workbench.
-5. **Post-Delivery Experience Feedback:** Once a milestone ships, factual delivery feedback flows back into the contributor's review queue to strengthen future staffing and scheduling decisions.
+<a id="integrations"></a>
 
 ## Integrations &amp; Supported Models
 
 > [!NOTE]
-> **No API key is required to explore local demo data.** All core web workflows—capability profiles, reviews, workload planning, cross-team feasibility checks, and project scheduling—work out of the box without any LLM configured. You only need to enter model credentials in **Admin → Models** when enabling AI profile drafting or assistant conversations.
+> **No API key is required to explore core features.** Capability profiles, approvals, elastic workload planning, cross-team feasibility checks, and project scheduling all work out of the box with zero LLM credentials. **All IM channels connect outbound without requiring a public inbound webhook URL.**
 
 | Category | Supported Options | Status &amp; Notes |
 | :--- | :--- | :--- |
-| **Data Sources** | **Jira Cloud** (API Token), **Jira Data Center** (PAT / Basic Auth), **CSV / XLSX** work logs &amp; roster imports | ✅ **Available Now** — Scheduled sync or manual import; unknown fields stay unknown |
-| **Collaboration Channels** | **Web Workbench** (`EN / 简体中文`), **Feishu** (outbound persistent connection + interactive confirmation cards), **WeCom** (outbound persistent connection + DM assistant &amp; prompts), **Slack** (Socket Mode + Block Kit profile confirmation cards &amp; DM attachments) | ✅ **Available Now** — No public inbound webhook URL required; IM apps tested against mock servers in CI (configure your tenant app credentials for production) |
+| **Data Sources** | **Jira Cloud** (API Token), **Jira Data Center** (PAT / Basic Auth), **CSV / XLSX** work logs &amp; roster imports | ✅ **Available Now** — Scheduled incremental sync or one-click import |
+| **Collaboration Channels** | **Web Workbench** (`EN / 简体中文`), **Feishu** (outbound persistent connection + interactive cards), **WeCom** (outbound persistent connection + DM assistant &amp; prompts), **Slack** (Socket Mode + Block Kit confirmation cards &amp; DM attachments) | ✅ **Available Now** — Outbound connections; no public inbound webhook required |
 | **Upcoming Channels** | **Microsoft Teams** | 🚧 **Coming Next** |
-| **AI Model Providers (Cloud API)** | **OpenAI**, **Anthropic Claude** (API key), **DeepSeek**, **Qwen / Alibaba Bailian** (CN / SG / US endpoints), **Moonshot / Kimi** (International, China, Kimi Coding), **OpenRouter** | ✅ **Available Now** — Configured per organization in the web UI; encrypted at rest |
-| **Local / Custom / Subscription Models** | **Ollama** (self-hosted/local), **OpenAI-compatible APIs** (custom `http`/`https` endpoints), **ChatGPT Subscription** (OAuth login) | ✅ **Available Now** — Optional; disabled by default until enabled by an org admin |
+| **AI Model Providers (Cloud API)** | **OpenAI**, **Anthropic Claude** (API key), **DeepSeek**, **Qwen / Alibaba Bailian** (CN / SG / US endpoints), **Moonshot / Kimi** (International, China, Kimi Coding), **OpenRouter** | ✅ **Available Now** — Configured per organization in **Admin → Models**; encrypted at rest |
+| **Local / Custom / Subscription Models** | **Ollama** (self-hosted/local), **OpenAI-compatible APIs** (custom `http`/`https` endpoints), **ChatGPT Subscription** (OAuth login) | ✅ **Available Now** — Optional; enable whenever your team needs AI drafting or assistant chat |
 
-## Roadmap
-
-We strictly separate capabilities running today from upcoming product features:
-
-| Capability Area | Status | What It Delivers |
-| :--- | :---: | :--- |
-| **Trusted Capability Profiles** | ✅ **Available Now** | Jira/CSV work sync, employee self-review, org-delegated manager approval; traceable work facts only |
-| **Live Workload &amp; Forecasting** | ✅ **Available Now** | Weekly availability, elastic workload buffers to prevent overload, and forward headroom forecasts |
-| **Privacy-Safe Cross-Team Scheduling** | ✅ **Available Now** | Feasibility &amp; earliest-start checks without exposing personal calendars; visual card scheduling &amp; explicit human confirmation |
-| **Multi-Role Projects &amp; Growth Loop** | ✅ **Available Now** | Phased multi-role dependency tracking and post-delivery experience feedback back into capability profiles |
-| **Bilingual UI &amp; Everyday Channels** | ✅ **Available Now** | One-click EN / 简体中文 switching, built-in assistant, and Feishu / WeCom / Slack channel integrations |
-| **Automated Project Scheduling** | 🚧 **Coming Next** | Convert goals, phased dependencies, and live team workload into conflict-free schedules ready for manager confirmation |
-| **Goal-First Cross-Team Staffing** | 🚧 **Coming Next** | Discover contributors across permitted scopes directly from business goals with automatic approval routing |
-| **Smart Breakdown &amp; Senior-Junior Pairing** | 🚧 **Coming Next** | Strength-based task breakdown and recommended pairing (light expert review + junior primary execution) when seniors are full |
-| **Unified Schedule, Bottleneck &amp; Risk Views** | 🚧 **Coming Next** | Cross-project collaboration timeline, people/department bottleneck insights, and combined dependency/handoff/conflict risk views |
-| **Live Impact &amp; Lightweight Re-Planning** | 🚧 **Coming Next** | Rapid impact assessment and minimal-disruption schedule adjustments when leave, upstream delays, or scope changes hit |
-| **Broader Ecosystem &amp; Production Guides** | 🚧 **Coming Next** | Microsoft Teams integration, streamlined production HTTPS walkthroughs, and binary redistribution compliance checks |
+<a id="quick-start"></a>
 
 ## Quick Start
 
-> [!CAUTION]
-> **Local Evaluation Only:** The default `.env.example` runs in development mode with placeholder secrets (`changethis`) and synthetic demo accounts. Before deploying to a production or internet-facing server, use `./install.sh` and follow the [Production Deployment Guide](docs/deploy.md) (`ZH`) or [English Docs Index](docs/README_EN.md).
-
-**Prerequisites:** Docker and Docker Compose (`>= 2.24.4`). Recommend at least **20 GiB** of free disk space (avoid building with `< 15 GiB` free). The first `docker compose up -d --wait` build typically takes **3–8 minutes** while base images, backend dependencies, and frontend assets compile; subsequent restarts take seconds.
+Spin up OrgPace locally in minutes with Docker and Docker Compose (`>= 2.24.4`). Recommend at least **20 GiB** of free disk space (avoid building with `< 15 GiB` free). The first build typically takes **3–8 minutes**; subsequent restarts take seconds.
 
 ```bash
 git clone https://github.com/GSX-Eis/OrgPace.git
@@ -142,34 +121,32 @@ cp .env.example .env
 docker compose up -d --wait
 ```
 
-Once all services report healthy, open **<http://localhost:8000>** in your browser (use the `中文 / EN` toggle in the top-right corner at any time). Run `docker compose down` to stop while keeping data, or `docker compose down -v` to wipe the local demo database.
+> **Note:** `.env.example` starts OrgPace for local evaluation with ready-to-use demo data. When deploying to a production or internet-facing server, initialize secrets with `./install.sh` and follow the [Production Deployment Guide](docs/deploy.md) (`ZH`).
+
+Open **<http://localhost:8000>** in your browser (switch between `中文 / EN` anytime from the top-right corner). Run `docker compose down` to stop while keeping data, or `docker compose down -v` to reset the local demo database.
 
 <details>
-<summary>Synthetic Demo Accounts (automatically loaded with <code>.env.example</code>)</summary>
+<summary>Demo Accounts (automatically seeded with <code>.env.example</code>)</summary>
 
-> **Note on demo data:** Copying `.env.example` automatically seeds the starter synthetic Chinese engineering organization (`examples/demo-org/`, 4 departments, 12 synthetic employees, 12 capabilities) for testing the core capability profile and scheduling flow locally. This starter dataset differs from the English showcase dataset (`Acme Engineering`) used in the screenshots above.
-
-All organizations, employees, and Jira issues in `examples/demo-org/` are 100% synthetic:
+All organizations, members, and work records in `examples/demo-org/` are 100% synthetic:
 
 | Role | Email | Password |
 | :--- | :--- | :--- |
 | **Org Admin** | `admin@demo.example.com` | `demo-password-2026` |
-| **Department Manager (`E01`)** | `manager.platform@demo.example.com` | `demo-password-2026` |
-| **Employee (`E02`)** | `employee.platform@demo.example.com` | `demo-password-2026` |
+| **Department Manager** | `manager.platform@demo.example.com` | `demo-password-2026` |
+| **Employee** | `employee.platform@demo.example.com` | `demo-password-2026` |
 | **Platform Superuser** | `admin@example.com` | `changethis` |
 
 </details>
 
-## What This Is NOT
-
-- **Not Employee Surveillance:** We do not track keystrokes, screen time, hours worked, or commit counts. Missing evidence never implies lack of skill, and employees manage their own unavailability windows.
-- **No Autonomous AI Commitments:** Neither schedules nor capability profiles go live automatically. Every proposed plan or profile update goes through deterministic rule checks and explicit human confirmation.
-- **Not a Financial or Inventory ERP:** There are no accounting ledgers, payroll, or supply-chain modules here—OrgPace focuses strictly on turning real capability and workload visibility into reliable cross-team delivery.
+<a id="docs"></a>
 
 ## Documentation &amp; License
 
 - **Documentation:** [English Docs Index](docs/README_EN.md) · [中文文档索引 (`ZH`)](docs/README.md) · [Development Guide (`EN / ZH`)](docs/development.md) · [Production Deployment (`ZH`)](docs/deploy.md) · [Docker Compose Guide (`ZH`)](docs/deployment-docker-compose.md) · [Admin Guide (`ZH`)](docs/admin-guide.md) · [Manager Guide (`ZH`)](docs/manager-guide.md) · [Employee Guide (`ZH`)](docs/employee-guide.md) · [Extending Guide (`ZH`)](docs/extending.md)
 - **License:** Licensed under the [Apache License 2.0](LICENSE) (see [NOTICE](NOTICE)), retaining upstream [MIT attribution](licenses/full-stack-fastapi-template-MIT.txt). Third-party dependency verification details are documented in [docs/licenses.md](docs/licenses.md) (`ZH`).
+
+<a id="community"></a>
 
 ## Community &amp; Contributing
 
