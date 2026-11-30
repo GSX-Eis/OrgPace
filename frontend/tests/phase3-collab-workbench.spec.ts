@@ -508,20 +508,31 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   await elasticCard.getByRole("button", { name: "同意" }).click()
   await expect(elasticCard).toContainText("本人确认（研发丙）：已同意")
 
-  // Goal owner (A1) sees "未达成" without private rejection reason, and confirms the 3 pending invites to active.
+  // Goal owner (A1) in department_scoped mode sees redacted cross-department proposals, "未达成" without private reason, and approves all 3 pending invites.
   await signIn(tokens.get("A1")!)
   await page.goto(`/collab?goal=${goalId}&tab=approvals`)
-  const a1RejectCard = page.locator("[data-patch-id]", {
-    hasText: b2RejectSummary,
-  })
-  await expect(a1RejectCard).toContainText("未达成")
+  const a1RejectCard = page
+    .locator("[data-patch-id]", { hasText: "未达成" })
+    .filter({ hasText: "接口方案设计" })
+  await expect(a1RejectCard).toContainText("未生效")
   await expect(page.locator("body")).not.toContainText(privateReason)
-  for (const summaryText of [b1Summary1, b1Summary2, b2ElasticSummary]) {
-    const card = page.locator("[data-patch-id]", { hasText: summaryText })
-    await expect(card).toBeVisible()
-    await card.getByRole("button", { name: "同意" }).click()
-    await expect(card).toContainText("已生效")
+  const pendingCards = page
+    .locator("section", { hasText: "待我确认的协作提议" })
+    .locator("[data-patch-id]")
+  await expect(pendingCards).toHaveCount(3)
+  await expect(
+    pendingCards.filter({ hasText: "使用 30% 弹性配额" }),
+  ).toHaveCount(1)
+  for (let i = 0; i < 3; i++) {
+    await pendingCards.first().getByRole("button", { name: "同意" }).click()
+    await expect(pendingCards).toHaveCount(2 - i)
   }
+  await expect(page.getByText("暂无待你确认的协作提议。")).toBeVisible()
+  await expect(
+    page
+      .locator("section", { hasText: "本目标其他协作记录" })
+      .locator("[data-patch-id]", { hasText: "已生效" }),
+  ).toHaveCount(3)
 
   // Add person_collaboration relation (empA -> empB1) so Dependency tab tests redacted vs open pairings.
   const relPatch = await post(
