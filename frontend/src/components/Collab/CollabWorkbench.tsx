@@ -400,12 +400,12 @@ function DraftCardBanner(p: {
     pv &&
       (pv.committable === false || !pv.is_feasible || pv.hard_findings?.length),
   )
-  const wth = Boolean(
+  const held = Boolean(
     pv && (pv.verdict === "withheld" || pv.feasibility.withheld),
   )
   const errCls = "text-xs text-destructive"
   const pvErr = pq.isError || bad
-  const pvKey = wth
+  const pvKey = held
     ? "collab.draftPreviewWithheld"
     : bad
       ? "collab.draftPreviewBlocked"
@@ -419,7 +419,7 @@ function DraftCardBanner(p: {
       : pv && t(pvKey)
   const pvCls = pvErr
     ? errCls
-    : wth || pq.isPending
+    : held || pq.isPending
       ? muted
       : "text-xs text-emerald-700 dark:text-emerald-300"
   const workTitles = Object.fromEntries(p.works.map((w) => [w.id, w.title]))
