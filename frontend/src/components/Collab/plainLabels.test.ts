@@ -4,6 +4,7 @@ import path from "node:path"
 import { afterEach, describe, test } from "node:test"
 import { setLocale } from "@/i18n"
 import { checkI18n } from "../../../scripts/check-i18n"
+import { RAW_KEY_RE } from "../../../tests/utils/copy"
 import {
   approvalDecisionLabel,
   type CollabLabelKey,
@@ -326,6 +327,23 @@ describe("plainLabels and bilingual collab dictionary", () => {
         ),
         exp,
       )
+    }
+  })
+
+  test("raw key detection covers all resource namespaces", () => {
+    const zhDir = path.resolve(import.meta.dirname, "../../i18n/locales/zh-CN")
+    const namespaces = fs
+      .readdirSync(zhDir)
+      .filter((f) => f.endsWith(".json"))
+      .map((f) => f.slice(0, -5))
+    const cases: [string, boolean][] = [
+      ["settings.password.title", true],
+      ["collab.d.simTitle", true],
+      ["capacity.Include 30%", false],
+      ...namespaces.map((ns): [string, boolean] => [`${ns}.sampleKey`, true]),
+    ]
+    for (const [sample, expected] of cases) {
+      assert.equal(RAW_KEY_RE.test(sample), expected, sample)
     }
   })
 })

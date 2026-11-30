@@ -1,10 +1,9 @@
 import { expect, type Page, test } from "@playwright/test"
 import type { EmployeeAccount } from "../src/client"
-import { expectChineseCopy, expectEnglishCopy } from "./utils/copy"
+import { expectChineseCopy, expectEnglishCopy, RAW_KEY_RE } from "./utils/copy"
 
 test.use({ storageState: { cookies: [], origins: [] } })
 
-const RAW_KEY_RE = /\b(?:collab|common|capacity|admin)\.[a-z][a-zA-Z0-9_.-]*\b/
 const GRAPH_TERM_RE = /\b(WorldGraph|GraphPatch|RelationEdge|CommitmentEdge)\b/i
 
 const mondayUtc = (d = new Date()) => {
@@ -47,7 +46,7 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
       data,
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     })
-    expect(res.ok(), await res.text()).toBeTruthy()
+    expect(res.ok(), `POST ${url} -> HTTP ${res.status()}`).toBeTruthy()
     return res.json()
   }
 
@@ -81,7 +80,10 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
       },
     },
   })
-  expect(roster.ok(), await roster.text()).toBeTruthy()
+  expect(
+    roster.ok(),
+    `POST roster/imports -> HTTP ${roster.status()}`,
+  ).toBeTruthy()
   const preview = await roster.json()
   await post(
     `${base}/roster/imports/${preview.id}/apply`,
@@ -269,7 +271,10 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
       end_week: addDays(mon0, 14),
     },
   })
-  expect(weeksRes.ok(), await weeksRes.text()).toBeTruthy()
+  expect(
+    weeksRes.ok(),
+    `PUT capacity/weeks -> HTTP ${weeksRes.status()}`,
+  ).toBeTruthy()
 
   await signIn(tokens.get("A1")!)
   await page.goto("/collab")
@@ -367,6 +372,11 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     page.getByText(/接口方案设计：总顺延 3 天（其中直接延期 3 天）/),
   ).toBeVisible()
   await expect(page.getByText("目标交付日变化：")).toBeVisible()
+  await expect(
+    page.getByText("新增逻辑阻塞链：接口方案设计 → 联调集成测试", {
+      exact: true,
+    }),
+  ).toBeVisible()
 
   await page.reload()
   await expect(page.getByText("最大级联延期：3 天")).toHaveCount(0)
@@ -468,7 +478,10 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     headers: adminHeaders,
     data: { visibility_mode: "open", approval_mode: "direct_consent" },
   })
-  expect(openRes.ok(), await openRes.text()).toBeTruthy()
+  expect(
+    openRes.ok(),
+    `PUT collab/settings -> HTTP ${openRes.status()}`,
+  ).toBeTruthy()
 
   await page.goto(`/collab?goal=${goalId}&tab=schedule`)
   await expect(page.getByText("研发乙").first()).toBeVisible()
@@ -508,8 +521,14 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     "产",
     "研",
   ]
-  for (const tabName of ["排期", "负荷", "依赖与影响", "待确认"]) {
+  for (const [tabName, marker] of [
+    ["排期", "预计交付日："],
+    ["负荷", "能力维度产能瓶颈"],
+    ["依赖与影响", "延期影响推演"],
+    ["待确认", "我发起的协作提议"],
+  ] as const) {
     await page.getByRole("tab", { name: tabName }).click()
+    await expect(page.getByText(marker).first()).toBeVisible()
     await assertCleanCopy(page, "zh-CN", englishAllow)
   }
 
