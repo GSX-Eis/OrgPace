@@ -495,3 +495,131 @@ def test_p3_expire_patches_releases_holds_and_records_audit(tx_db: Session) -> N
         and p5.fail_reason == "expired"
         and commit_gate.expire_patches(tx_db, now=NOW) == 0
     )
+
+
+def test_cb1_unrelated_dept_forecast_does_not_withhold_preview(tx_db: Session) -> None:
+    env, prev = _Env(tx_db, "CB1Prev"), commit_gate.preview_patch
+    ua, ea, pa = env.emp("Alice", env.da, mgr=frozenset({env.da}))
+    ub, eb, _ = env.emp("BobB", env.db_)
+    env.week(ea, 10, ua)
+    env.mk(
+        cap.CapacityWeekForecast,
+        {
+            "employee_id": eb,
+            "week_start": W1,
+            "forecast_other_percent": 20,
+            "source": cap.ForecastSource.AGENT_AUTO,
+            "basis_summary": "a",
+        },
+    )
+    g1, w1 = env.gw(ua, cap_req=False)
+    g2, w2 = env.gw(ub, cap_req=False)
+    env.mk(
+        cm.CollabCommitment,
+        {
+            "goal_id": g2.id,
+            "work_id": w2.id,
+            "employee_id": eb,
+            "allocation_percent": 20,
+            "start_date": W1,
+            "end_date": W1_END,
+        },
+    )
+    pv = prev(
+        pa,
+        tx_db,
+        g1.id,
+        sc.GraphPatch(ops=(sc.UpsertCommitment(_cm(ea, w1.id, 20)),)),
+        now=NOW,
+    )
+    assert pv.is_feasible and pv.verdict == "feasible"
+    assert (
+        not pv.feasibility.withheld and not pv.feasibility.has_redacted_cross_department
+    )
+    assert all(f.person_id != eb for f in (*pv.hard_findings, *pv.soft_risks))
+
+
+def test_cb6_preview_committable_contract_and_headcount_zero(tx_db: Session) -> None:
+    env, prev = _Env(tx_db, "CB6"), commit_gate.preview_patch
+    ua, ea, pa = env.emp("Owner", env.da, mgr=frozenset({env.da}))
+    env.week(ea, 10, ua)
+    g, w = env.gw(ua, cap_req=False)
+    bad_w = sc.WorkNode(str(u()), str(g.id), "Z", "D", W1, W1_END, headcount=0)
+    with pytest.raises(PatchInvalid) as e422:
+        prev(pa, tx_db, g.id, sc.GraphPatch(ops=(sc.AddWork(bad_w),)), now=NOW)
+    assert e422.value.status_code == 422
+
+    ok_pv = prev(
+        pa,
+        tx_db,
+        g.id,
+        sc.GraphPatch(ops=(sc.UpsertCommitment(_cm(ea, w.id, 20)),)),
+        now=NOW,
+    )
+    assert ok_pv.committable and ok_pv.non_committable_codes == ()
+
+    fb_ops = (
+        sc.InjectRTFeedback(
+            "leave", person_id=str(ea), week_start=W1, capacity_deduction_percent=20
+        ),
+        sc.InjectRTFeedback(
+            "load_change", person_id=str(ea), week_start=W1, other_percent=30
+        ),
+        sc.InjectRTFeedback("person_offboard", person_id=str(ea)),
+    )
+    for op in fb_ops:
+        pv = prev(pa, tx_db, g.id, sc.GraphPatch(ops=(op,)), now=NOW)
+        assert not pv.committable and not pv.can_direct_commit
+        assert pv.non_committable_codes == (f"rt_feedback_{op.kind}",)
+
+
+def test_cb7_preview_fingerprint_tracks_active_and_expired_holds(
+    tx_db: Session,
+) -> None:
+    env, prev = _Env(tx_db, "CB7"), commit_gate.preview_patch
+    ua, ea, pa = env.emp("Alice", env.da, mgr=frozenset({env.da}))
+    env.week(ea, 10, ua)
+    g, w = env.gw(ua, cap_req=False)
+    probe = sc.GraphPatch(ops=(sc.UpsertCommitment(_cm(ea, w.id, 10)),))
+    fp0 = prev(pa, tx_db, g.id, probe, now=NOW).graph_fingerprint
+    hold_ops = encode_patch(
+        sc.GraphPatch(ops=(sc.UpsertCommitment(_cm(ea, w.id, 20)),))
+    )
+    env.mk(
+        cm.CollabPatch,
+        {
+            "goal_id": g.id,
+            "kind": cm.PatchKind.PROPOSE,
+            "status": cm.PatchStatus.PENDING,
+            "ops": hold_ops,
+            "proposed_by_user_id": ua,
+            "hold_expires_at": NOW + timedelta(minutes=10),
+        },
+    )
+    fp1 = prev(pa, tx_db, g.id, probe, now=NOW).graph_fingerprint
+    fp2 = prev(
+        pa, tx_db, g.id, probe, now=NOW + timedelta(minutes=15)
+    ).graph_fingerprint
+    assert fp1 != fp0 and fp2 != fp1 and fp2 == fp0
+
+
+def test_redact_dedups_hidden_cross_department_findings(tx_db: Session) -> None:
+    env, prev = _Env(tx_db, "RedactDedup"), commit_gate.preview_patch
+    ua, _, pa = env.emp("Alice", env.da, mgr=frozenset({env.da}))
+    ub, eb, _ = env.emp("BobB", env.db_)
+    uc, ec, _ = env.emp("CarolB", env.db_)
+    env.week(eb, 50, ub)
+    env.week(ec, 50, uc)
+    env.cap(eb, "routine", "confirmed", ("jira", "git"))
+    env.cap(ec, "routine", "confirmed", ("git", "docs"))
+    g, w = env.gw(ua, cap_req=False)
+    patch = sc.GraphPatch(
+        ops=(
+            sc.UpsertCommitment(_cm(eb, w.id, 30)),
+            sc.UpsertCommitment(_cm(ec, w.id, 30)),
+        )
+    )
+    pv = prev(pa, tx_db, g.id, patch, now=NOW)
+    assert not pv.feasibility.withheld
+    ov = [f for f in pv.hard_findings if f.code == "over_capacity"]
+    assert len(ov) == 1 and ov[0].person_id is None and ov[0].week_start == W1
