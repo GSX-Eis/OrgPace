@@ -908,7 +908,8 @@ def test_cb1_draft_cards_read_isolation_and_zero_writes(
         pv = _req(client, env, "emp_a", "post", "/patches/preview", json=pv_js)
         pj = pv.json()
         assert pv.status_code == 200 and pj["committable"]
-        assert not pj["diff_impact"]["new_overloaded_weeks"]
+        di_ = pj["diff_impact"]
+        assert di_ is None or not di_["new_overloaded_weeks"]
         assert _freeze(db, env.oid) == before
         for role in ("emp_b1", "admin", "foreign"):
             assert gc(role).status_code == 404

@@ -475,7 +475,15 @@ def test_cb7_allow_elastic_persists_and_blocks_escalation(
 ) -> None:
     b3, g = env.eid["emp_b3"], str(env.gm)
 
-    def prop(el: bool, pct: int = 20, **kw: Any) -> httpx.Response:
+    wk = _q(db, CWk, org_id=env.oid, employee_id=b3, week_start=W2)[0]
+    used = wk.other_percent + sum(
+        c.allocation_percent
+        for c in _q(db, CC, org_id=env.oid, employee_id=b3)
+        if c.end_date >= W2
+    )
+    el_pct, rg_pct = 80 - used, 70 - used
+
+    def prop(el: bool, pct: int = el_pct, **kw: Any) -> httpx.Response:
         js = {"goal_id": g, "ops": [_op(b3, env.w2, pct)], "allow_elastic": el, **kw}
         return _call(client, env, "owner", "post", "/patches", js)
 
@@ -508,11 +516,11 @@ def test_cb7_allow_elastic_persists_and_blocks_escalation(
         assert dec("emp_b3", dc_id).json()["status"] == "committed"
         clean(dc_id)
 
-        rne = prop(False, pct=10)
+        rne = prop(False, pct=rg_pct)
         ne_id = rne.json()["id"]
         assert rne.status_code == 201 and not rne.json()["allow_elastic"]
-        wk = _q(db, CWk, org_id=env.oid, employee_id=b3, week_start=W2)[0]
-        wk.other_percent = 30
+        orig_other = wk.other_percent
+        wk.other_percent = orig_other + 10
         db.add(wk)
         db.commit()
         try:
@@ -520,7 +528,7 @@ def test_cb7_allow_elastic_persists_and_blocks_escalation(
             db.expire_all()
             assert db.get(CP, UUID(ne_id)).status == cm.PatchStatus.FAILED  # type: ignore[union-attr]
         finally:
-            wk.other_percent = 20
+            wk.other_percent = orig_other
             db.add(wk)
             db.commit()
     finally:
