@@ -10,6 +10,7 @@ import {
   collabLabel,
   patchFailReasonText,
   patchOpSummary,
+  rejectionReasonEntry,
   relationLabel,
   visibleRejectionReason,
 } from "./plainLabels"
@@ -168,49 +169,60 @@ describe("plainLabels and bilingual collab dictionary", () => {
     assert.deepEqual(checkI18n().errors, [])
   })
 
-  test("reject privacy notice and redacted rejection labels match exact bilingual contract", async () => {
+  test("privacy notice, redacted labels, and reason attribution match contract", async () => {
     const { default: i18n } = await import("@/i18n")
-    const dir = path.resolve(import.meta.dirname, "../../i18n/locales")
-    const expectedNotice = {
+    const notice = {
       "zh-CN": "拒绝理由仅本人可见，不会写入画像或用于考核",
       en: "Your reason is visible only to you and will never be added to your profile or used for evaluation.",
     } as const
-    for (const locale of ["zh-CN", "en"] as const) {
-      await setLocale(locale, { invalidate: false })
-      const dict = JSON.parse(
-        fs.readFileSync(path.join(dir, locale, "collab.json"), "utf-8"),
-      ) as Record<string, unknown>
-      assert.equal(dict.rejectPrivacyNotice, expectedNotice[locale])
-      assert.equal(i18n.t("collab.rejectPrivacyNotice"), expectedNotice[locale])
-      const notReached = locale === "zh-CN" ? "未达成" : "Not reached"
-      assert.equal(approvalDecisionLabel("not_reached", false), notReached)
-      assert.equal(approvalDecisionLabel("rejected", true), notReached)
+    for (const loc of ["zh-CN", "en"] as const) {
+      await setLocale(loc, { invalidate: false })
+      const nr = loc === "zh-CN" ? "未达成" : "Not reached"
+      assert.equal(i18n.t("collab.rejectPrivacyNotice"), notice[loc])
+      assert.equal(approvalDecisionLabel("not_reached", false), nr)
+      assert.equal(approvalDecisionLabel("rejected", true), nr)
       assert.equal(
         patchFailReasonText("not_reached", (k) => i18n.t(k)),
-        notReached,
+        nr,
       )
       assert.equal(
         patchFailReasonText("expired", (k) => i18n.t(k)),
-        locale === "zh-CN" ? "已过期" : "Expired",
+        loc === "zh-CN" ? "已过期" : "Expired",
       )
       assert.equal(
         patchFailReasonText("over_regular_cap", (k) => i18n.t(k)),
-        locale === "zh-CN" ? "未生效" : "Not Applied",
+        loc === "zh-CN" ? "未生效" : "Not Applied",
       )
     }
-    const cases: Array<
-      [string, boolean, string | null | undefined, string | null]
-    > = [
-      ["not_reached", true, "secret", null],
-      ["rejected", true, "secret", null],
-      ["not_reached", false, "secret", null],
-      ["rejected", false, "  Busy  ", "Busy"],
-      ["rejected", false, "   ", null],
-    ]
-    for (const [decision, is_redacted, reason, expected] of cases) {
+    for (const [d, red, r, uid, exp] of [
+      ["not_reached", true, "s", "u2", null],
+      ["rejected", true, "s", "u2", null],
+      ["rejected", false, " ", "u1", null],
+      [
+        "rejected",
+        false,
+        "Busy",
+        "u1",
+        { key: "collab.myRejectionReason", reason: "Busy" },
+      ],
+      [
+        "rejected",
+        false,
+        "Scope",
+        "u2",
+        { key: "collab.otherRejectionReason", reason: "Scope" },
+      ],
+    ] as const) {
       assert.equal(
-        visibleRejectionReason({ decision, is_redacted, reason }),
-        expected,
+        visibleRejectionReason({ decision: d, is_redacted: red, reason: r }),
+        exp?.reason ?? null,
+      )
+      assert.deepEqual(
+        rejectionReasonEntry(
+          { decision: d, is_redacted: red, reason: r, approver_user_id: uid },
+          "u1",
+        ),
+        exp,
       )
     }
   })

@@ -17,8 +17,25 @@ import i18n from "@/i18n"
 export function visibleRejectionReason(
   a: Pick<PatchApprovalOut, "decision" | "is_redacted" | "reason">,
 ): string | null {
-  if (a.is_redacted || a.decision === "not_reached") return null
-  return a.reason?.trim() || null
+  return a.is_redacted || a.decision === "not_reached"
+    ? null
+    : a.reason?.trim() || null
+}
+
+export function rejectionReasonEntry(
+  a: Pick<
+    PatchApprovalOut,
+    "decision" | "is_redacted" | "reason" | "approver_user_id"
+  >,
+  uid?: string | null,
+) {
+  const reason = visibleRejectionReason(a)
+  if (!reason) return null
+  const mine = Boolean(uid && a.approver_user_id === uid)
+  return {
+    key: mine ? "collab.myRejectionReason" : "collab.otherRejectionReason",
+    reason,
+  } as const
 }
 
 export function patchFailReasonText(
