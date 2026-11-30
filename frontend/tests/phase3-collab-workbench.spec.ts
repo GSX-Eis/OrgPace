@@ -396,7 +396,7 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     },
   ])
 
-  // Manager B submits UI collaboration invitations (regular + rejection candidate + 80% elastic).
+  // Manager B submits regular UI collaboration invitations (+ rejection candidate).
   await signIn(tokens.get("MB")!)
   await page.goto(`/collab?goal=${goalId}`)
   await submitUiInvite({
@@ -425,16 +425,6 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     end: w1End,
     allocation: "10",
     note: "备选评审邀请",
-  })
-  await submitUiInvite({
-    work: "接口方案设计",
-    person: "研发丙",
-    role: "独立负责",
-    start: w1Start,
-    end: w1End,
-    allocation: "80",
-    elastic: true,
-    note: "弹性配额攻坚邀请",
   })
 
   // Verify 3 tabs render and read-only RT delay simulation does not mutate backend schedule.
@@ -499,16 +489,7 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   await rejectCard.getByRole("button", { name: "确认拒绝" }).click()
   await expect(rejectCard).toContainText(`我的拒绝理由：${privateReason}`)
 
-  const elasticCard = page.locator("[data-patch-id]", {
-    hasText: b2ElasticSummary,
-  })
-  await expect(elasticCard).toBeVisible()
-  await expect(elasticCard).toContainText("使用 30% 弹性配额")
-  await expect(elasticCard).toContainText("本方案将动用 30% 弹性配额")
-  await elasticCard.getByRole("button", { name: "同意" }).click()
-  await expect(elasticCard).toContainText("本人确认（研发丙）：已同意")
-
-  // Goal owner (A1) in department_scoped mode sees redacted cross-department proposals, "未达成" without private reason, and approves all 3 pending invites.
+  // Goal owner (A1) in department_scoped mode sees redacted cross-department proposals, "未达成" without private reason, and approves regular invites.
   await signIn(tokens.get("A1")!)
   await page.goto(`/collab?goal=${goalId}&tab=approvals`)
   const a1RejectCard = page
@@ -519,14 +500,45 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   const pendingCards = page
     .locator("section", { hasText: "待我确认的协作提议" })
     .locator("[data-patch-id]")
-  await expect(pendingCards).toHaveCount(3)
+  await expect(pendingCards).toHaveCount(2)
+  for (let i = 0; i < 2; i++) {
+    await pendingCards.first().getByRole("button", { name: "同意" }).click()
+    await expect(pendingCards).toHaveCount(1 - i)
+  }
+  await expect(page.getByText("暂无待你确认的协作提议。")).toBeVisible()
+
+  // CB7: Manager B submits 80% elastic invitation via UI, B2 and A1 approve with elastic pass-through.
+  await signIn(tokens.get("MB")!)
+  await page.goto(`/collab?goal=${goalId}`)
+  await submitUiInvite({
+    work: "接口方案设计",
+    person: "研发丙",
+    role: "独立负责",
+    start: w1Start,
+    end: w1End,
+    allocation: "80",
+    elastic: true,
+    note: "弹性配额攻坚邀请",
+  })
+
+  await signIn(tokens.get("B2")!)
+  await page.goto(`/collab?goal=${goalId}&tab=approvals`)
+  const elasticCard = page.locator("[data-patch-id]", {
+    hasText: b2ElasticSummary,
+  })
+  await expect(elasticCard).toBeVisible()
+  await expect(elasticCard).toContainText("使用 30% 弹性配额")
+  await expect(elasticCard).toContainText("本方案将动用 30% 弹性配额")
+  await elasticCard.getByRole("button", { name: "同意" }).click()
+  await expect(elasticCard).toContainText("本人确认（研发丙）：已同意")
+
+  await signIn(tokens.get("A1")!)
+  await page.goto(`/collab?goal=${goalId}&tab=approvals`)
+  await expect(pendingCards).toHaveCount(1)
   await expect(
     pendingCards.filter({ hasText: "使用 30% 弹性配额" }),
   ).toHaveCount(1)
-  for (let i = 0; i < 3; i++) {
-    await pendingCards.first().getByRole("button", { name: "同意" }).click()
-    await expect(pendingCards).toHaveCount(2 - i)
-  }
+  await pendingCards.first().getByRole("button", { name: "同意" }).click()
   await expect(page.getByText("暂无待你确认的协作提议。")).toBeVisible()
   await expect(
     page
