@@ -198,7 +198,7 @@ mock.module("react", () => ({ ...realReact, useState: (init) => { const i = si++
 const st = { sched: null, workload: null, globalWorkload: null, dep: null, sim: null, goals: [{ id: "g1", title: "Q4 Goal", status: "active", target_start: "2026-12-01", target_end: "2026-12-14" }] };
 const detail = { id: "g1", title: "Q4 Goal", status: "active", target_start: "2026-12-01", target_end: "2026-12-14", works: [{ id: "w1", title: "Core API", work_kind: "execution", window_start: "2026-12-01", window_end: "2026-12-10", status: "open" }], commitments: [{ id: "cm1", work_id: "w1", person_redacted: true }], relations: [{ id: "r1", relation_kind: "work_dependency", dependency_kind: "finish_to_start" }] };
 const wqCalls = [], gqCalls = [], dqCalls = [];
-mock.module("@tanstack/react-query", () => ({ ...realRq, useQueryClient: () => ({ invalidateQueries: async () => {} }), useQuery: (o) => { const k = o.queryKey; if (k[4] === "schedule") return { isPending: false, isError: false, data: st.sched }; if (k[2] === "workload" && k[3] === "global") { gqCalls.push(o.queryFn); return { isPending: false, isError: false, data: st.globalWorkload ?? st.workload, elastic: k[4] }; } if (k[4] === "workload") { if (o.enabled !== false) wqCalls.push(o.queryFn); return { isPending: false, isError: false, data: st.workload, elastic: k[5] }; } if (k[4] === "dependency") { dqCalls.push(o.queryFn); return { isPending: false, isError: false, data: st.dep }; } if (k[4] === "dependency-sim") { if (o.enabled) dqCalls.push(o.queryFn); return { isPending: false, isError: false, data: o.enabled ? st.sim : undefined }; } if (k[2] === "goals") return { isPending: false, isError: false, data: st.goals }; if (k[2] === "goal") return { isPending: false, isError: false, data: detail }; if (k[0] === "assignment-feedback-capabilities") return { isPending: false, isError: false, data: [{ key: "py", name: "Python" }, { key: "go", name: "Go" }] }; return { isPending: false, isError: false, data: [] }; }, useMutation: () => ({ isPending: false, error: null, reset: () => {}, mutate: () => {} }) }));
+mock.module("@tanstack/react-query", () => ({ ...realRq, useQueryClient: () => ({ invalidateQueries: async () => {} }), useQuery: (o) => { const k = o.queryKey; if (k[4] === "schedule") return { isPending: false, isError: false, data: st.sched }; if (k[2] === "workload" && k[3] === "global") { gqCalls.push(o.queryFn); return { isPending: false, isError: false, data: st.globalWorkload ?? st.workload, elastic: k[4], ...st.globalQueryState }; } if (k[4] === "workload") { if (o.enabled !== false) wqCalls.push(o.queryFn); return { isPending: false, isError: false, data: st.workload, elastic: k[5], ...st.goalQueryState }; } if (k[4] === "dependency") { dqCalls.push(o.queryFn); return { isPending: false, isError: false, data: st.dep }; } if (k[4] === "dependency-sim") { if (o.enabled) dqCalls.push(o.queryFn); return { isPending: false, isError: false, data: o.enabled ? st.sim : undefined }; } if (k[2] === "goals") return { isPending: false, isError: false, data: st.goals }; if (k[2] === "goal") return { isPending: false, isError: false, data: detail }; if (k[0] === "assignment-feedback-capabilities") return { isPending: false, isError: false, data: [{ key: "py", name: "Python" }, { key: "go", name: "Go" }] }; return { isPending: false, isError: false, data: [] }; }, useMutation: () => ({ isPending: false, error: null, reset: () => {}, mutate: () => {} }) }));
 const clientMod = await import("./src/client/index.ts");
 const getWorkloadParams = [], getDepParams = [];
 clientMod.CollabService.readWorkloadOutput = async (opts) => { getWorkloadParams.push(opts.query); return { data: st.workload }; };
@@ -294,6 +294,32 @@ await gqCalls.at(-1)();
 equal(wqCalls.length, 0);
 deepEqual(getWorkloadParams, [{ allow_elastic: false }]);
 equal(txt(cb6GlobalTree).includes("全局协作投入：80 百分点·周"), true);
+const success = { isPending: false, isError: false };
+const failed = { isPending: false, isError: true, data: undefined };
+const pending = { isPending: true, isError: false, data: undefined };
+let goalRefetch = 0, globalRefetch = 0;
+for (const [goalState, globalState] of [[failed, success], [success, failed], [pending, success]]) {
+  st.goalQueryState = { ...goalState, refetch: async () => { goalRefetch++; } };
+  st.globalQueryState = { ...globalState, refetch: async () => { globalRefetch++; } };
+  states = [false, "goal"]; si = 0;
+  const tree = WorkloadTab({ orgId: "o1", goalId: "g1" });
+  const btn = find(tree, (e) => e.type === Button &&
+    txt(e).trim() === i18n.t("collab.w.scopeGlobal"));
+  equal(Boolean(btn), true);
+  const errEl = find(tree, (e) => typeof e.type === "function" && e.type.name === "ProfileError");
+  if (errEl) errEl.props.retry();
+  if (globalState === success) {
+    equal(txt(tree).includes("需求 80 百分点·周 · 可用 70 百分点·周 · 缺口 10 百分点·周"), true);
+    btn.props.onClick(); si = 0;
+    equal(txt(WorkloadTab({ orgId: "o1", goalId: "g1" }))
+      .includes("全局协作投入：80 百分点·周"), true);
+  } else {
+    equal(txt(tree).includes("当前目标投入：40 百分点·周"), true);
+  }
+}
+deepEqual([goalRefetch, globalRefetch], [1, 1]);
+delete st.goalQueryState;
+delete st.globalQueryState;
 st.globalWorkload = null;
 
 await i18n.changeLanguage("en");

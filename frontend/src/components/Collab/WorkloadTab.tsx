@@ -71,17 +71,6 @@ export function WorkloadTab({
     retry: false,
   })
   const activeQ = effectiveScope === "goal" ? goalQ : globalQ
-  if (activeQ.isPending || globalQ.isPending) return <ProfileLoading />
-  if (activeQ.isError || globalQ.isError)
-    return (
-      <ProfileError
-        retry={() => {
-          if (globalQ.isError) void globalQ.refetch()
-          if (effectiveScope === "goal" && goalQ.isError) void goalQ.refetch()
-        }}
-      />
-    )
-
   const d = activeQ.data
   const g = globalQ.data
   const red = t("collab.redactedPerson")
@@ -96,63 +85,21 @@ export function WorkloadTab({
       (s, w) => s + w.committed_work_percent * 10 + w.total_load_percent,
       0,
     )
-  const people = [...(d.person_summaries ?? [])]
+  const people = [...(d?.person_summaries ?? [])]
     .filter((p) => p.weeks.length > 0)
     .sort((a, b) => score(b.weeks) - score(a.weeks))
   const hasRedacted = Boolean(
-    d.has_redacted_cross_department || g.has_redacted_cross_department,
+    d?.has_redacted_cross_department || g?.has_redacted_cross_department,
   )
   const scopeLabel = t(
     effectiveScope === "goal" ? "collab.w.scopeGoal" : "collab.w.scopeGlobal",
   )
-
-  return (
-    <SectionCard className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className={M}>{t("collab.workloadHint")}</p>
-        <div className="flex flex-wrap items-center gap-3">
-          <fieldset
-            aria-label={t("collab.w.scopeAria")}
-            className="inline-flex items-center gap-1 border-0 p-0 m-0"
-          >
-            <Button
-              type="button"
-              size="sm"
-              variant={effectiveScope === "global" ? "default" : "outline"}
-              aria-pressed={effectiveScope === "global"}
-              onClick={() => setScope("global")}
-            >
-              {t("collab.w.scopeGlobal")}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={effectiveScope === "goal" ? "default" : "outline"}
-              aria-pressed={effectiveScope === "goal"}
-              disabled={!goalId}
-              onClick={() => setScope("goal")}
-            >
-              {t("collab.w.scopeGoal")}
-            </Button>
-          </fieldset>
-          <label
-            htmlFor={elasticId}
-            className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium"
-          >
-            <Checkbox
-              id={elasticId}
-              checked={allowElastic}
-              onCheckedChange={(v) => setAllowElastic(v === true)}
-            />
-            {t("collab.w.elastic")}
-          </label>
-        </div>
-      </div>
-      {hasRedacted && (
-        <p className={cn("rounded bg-muted/60 px-2.5 py-1.5", M)}>
-          {t("collab.redactedNotice")}
-        </p>
-      )}
+  const summarySection = activeQ.isPending ? (
+    <ProfileLoading />
+  ) : activeQ.isError || !d ? (
+    <ProfileError retry={() => void activeQ.refetch()} />
+  ) : (
+    <>
       <div className="flex flex-wrap gap-2 text-xs">
         {d.total_committed_work_percent_weeks != null &&
         d.total_platform_load_percent_weeks != null ? (
@@ -265,125 +212,194 @@ export function WorkloadTab({
           </div>
         )}
       </section>
-      <section className="space-y-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <h3 className="text-sm font-semibold">{t("collab.w.bottlenecks")}</h3>
-          <Badge variant="outline">{t("collab.w.globalScopeTag")}</Badge>
-        </div>
-        {!g.capability_bottlenecks?.length ? (
-          <p className={M}>{t("collab.w.noBottlenecks")}</p>
-        ) : (
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {g.capability_bottlenecks.map((b) => {
-              const isWithheld = Boolean(
-                b.withheld ||
-                  b.demand_percent_weeks == null ||
-                  b.available_regular_percent_weeks == null ||
-                  b.shortage_percent_weeks == null,
-              )
-              return (
-                <div
-                  key={b.capability_key}
+    </>
+  )
+
+  const globalSections =
+    effectiveScope === "global" &&
+    (globalQ.isPending || globalQ.isError || !g) ? null : globalQ.isPending ? (
+      <ProfileLoading />
+    ) : globalQ.isError || !g ? (
+      <ProfileError retry={() => void globalQ.refetch()} />
+    ) : (
+      <>
+        <section className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-semibold">
+              {t("collab.w.bottlenecks")}
+            </h3>
+            <Badge variant="outline">{t("collab.w.globalScopeTag")}</Badge>
+          </div>
+          {!g.capability_bottlenecks?.length ? (
+            <p className={M}>{t("collab.w.noBottlenecks")}</p>
+          ) : (
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {g.capability_bottlenecks.map((b) => {
+                const isWithheld = Boolean(
+                  b.withheld ||
+                    b.demand_percent_weeks == null ||
+                    b.available_regular_percent_weeks == null ||
+                    b.shortage_percent_weeks == null,
+                )
+                return (
+                  <div
+                    key={b.capability_key}
+                    className={cn(
+                      "space-y-1.5",
+                      C,
+                      !isWithheld &&
+                        b.is_bottleneck &&
+                        "border-destructive/50 bg-destructive/5",
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium">
+                        {cap(b.capability_key)}
+                      </span>
+                      <Badge
+                        variant={
+                          isWithheld
+                            ? "outline"
+                            : b.is_bottleneck
+                              ? "destructive"
+                              : "secondary"
+                        }
+                      >
+                        {t(
+                          isWithheld
+                            ? "collab.w.withheld"
+                            : b.is_bottleneck
+                              ? "collab.w.shortage"
+                              : "collab.w.ok",
+                        )}
+                      </Badge>
+                    </div>
+                    <p className="text-muted-foreground">
+                      {isWithheld
+                        ? t("collab.w.withheldHint", {
+                            demand: b.nominal_demand_percent_weeks,
+                          })
+                        : t("collab.w.bnStats", {
+                            demand: b.demand_percent_weeks ?? 0,
+                            avail: b.available_regular_percent_weeks ?? 0,
+                            shortage: b.shortage_percent_weeks ?? 0,
+                          })}
+                    </p>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </section>
+        <section className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-semibold">{t("collab.w.idle")}</h3>
+            <Badge variant="outline">{t("collab.w.globalScopeTag")}</Badge>
+          </div>
+          {!!g.idle_capabilities?.length && (
+            <div className="flex flex-wrap gap-1.5">
+              {g.idle_capabilities.map((ic) => (
+                <Badge key={ic.capability_key} variant="outline">
+                  {ic.withheld || ic.total_free_regular_percent_weeks == null
+                    ? t("collab.w.idleWithheld", {
+                        cap: cap(ic.capability_key),
+                      })
+                    : t("collab.w.idleFree", {
+                        cap: cap(ic.capability_key),
+                        free: ic.total_free_regular_percent_weeks,
+                      })}
+                </Badge>
+              ))}
+            </div>
+          )}
+          {!g.visible_idle_people?.length ? (
+            <p className={M}>{t("collab.w.noIdle")}</p>
+          ) : (
+            <ul className="space-y-1.5">
+              {g.visible_idle_people.map((ip) => (
+                <li
+                  key={ip.person_id}
                   className={cn(
-                    "space-y-1.5",
+                    "flex flex-wrap items-center justify-between gap-2",
                     C,
-                    !isWithheld &&
-                      b.is_bottleneck &&
-                      "border-destructive/50 bg-destructive/5",
                   )}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium">{cap(b.capability_key)}</span>
-                    <Badge
-                      variant={
-                        isWithheld
-                          ? "outline"
-                          : b.is_bottleneck
-                            ? "destructive"
-                            : "secondary"
-                      }
-                    >
-                      {t(
-                        isWithheld
-                          ? "collab.w.withheld"
-                          : b.is_bottleneck
-                            ? "collab.w.shortage"
-                            : "collab.w.ok",
-                      )}
-                    </Badge>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-sm font-medium">
+                      {safePersonName(ip.person_id, g.person_names, red)}
+                    </span>
+                    {ip.capability_keys.map((ck) => (
+                      <Badge key={ck} variant="secondary">
+                        {cap(ck)}
+                      </Badge>
+                    ))}
                   </div>
-                  <p className="text-muted-foreground">
-                    {isWithheld
-                      ? t("collab.w.withheldHint", {
-                          demand: b.nominal_demand_percent_weeks,
-                        })
-                      : t("collab.w.bnStats", {
-                          demand: b.demand_percent_weeks ?? 0,
-                          avail: b.available_regular_percent_weeks ?? 0,
-                          shortage: b.shortage_percent_weeks ?? 0,
-                        })}
-                  </p>
-                </div>
-              )
-            })}
-          </div>
-        )}
-      </section>
-      <section className="space-y-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <h3 className="text-sm font-semibold">{t("collab.w.idle")}</h3>
-          <Badge variant="outline">{t("collab.w.globalScopeTag")}</Badge>
-        </div>
-        {!!g.idle_capabilities?.length && (
-          <div className="flex flex-wrap gap-1.5">
-            {g.idle_capabilities.map((ic) => (
-              <Badge key={ic.capability_key} variant="outline">
-                {ic.withheld || ic.total_free_regular_percent_weeks == null
-                  ? t("collab.w.idleWithheld", { cap: cap(ic.capability_key) })
-                  : t("collab.w.idleFree", {
-                      cap: cap(ic.capability_key),
-                      free: ic.total_free_regular_percent_weeks,
+                  <span className="text-muted-foreground tabular-nums">
+                    {t("collab.w.idleTotal", {
+                      free: ip.total_free_regular_percent_weeks,
                     })}
-              </Badge>
-            ))}
-          </div>
-        )}
-        {!g.visible_idle_people?.length ? (
-          <p className={M}>{t("collab.w.noIdle")}</p>
-        ) : (
-          <ul className="space-y-1.5">
-            {g.visible_idle_people.map((ip) => (
-              <li
-                key={ip.person_id}
-                className={cn(
-                  "flex flex-wrap items-center justify-between gap-2",
-                  C,
-                )}
-              >
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-sm font-medium">
-                    {safePersonName(ip.person_id, g.person_names, red)}
+                    {ip.free_windows.length > 0 &&
+                      ` (${ip.free_windows
+                        .map(([wk, pct]) => `${wk}: ${pct}%`)
+                        .join(" · ")})`}
                   </span>
-                  {ip.capability_keys.map((ck) => (
-                    <Badge key={ck} variant="secondary">
-                      {cap(ck)}
-                    </Badge>
-                  ))}
-                </div>
-                <span className="text-muted-foreground tabular-nums">
-                  {t("collab.w.idleTotal", {
-                    free: ip.total_free_regular_percent_weeks,
-                  })}
-                  {ip.free_windows.length > 0 &&
-                    ` (${ip.free_windows
-                      .map(([wk, pct]) => `${wk}: ${pct}%`)
-                      .join(" · ")})`}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </>
+    )
+
+  return (
+    <SectionCard className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className={M}>{t("collab.workloadHint")}</p>
+        <div className="flex flex-wrap items-center gap-3">
+          <fieldset
+            aria-label={t("collab.w.scopeAria")}
+            className="inline-flex items-center gap-1 border-0 p-0 m-0"
+          >
+            <Button
+              type="button"
+              size="sm"
+              variant={effectiveScope === "global" ? "default" : "outline"}
+              aria-pressed={effectiveScope === "global"}
+              onClick={() => setScope("global")}
+            >
+              {t("collab.w.scopeGlobal")}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={effectiveScope === "goal" ? "default" : "outline"}
+              aria-pressed={effectiveScope === "goal"}
+              disabled={!goalId}
+              onClick={() => setScope("goal")}
+            >
+              {t("collab.w.scopeGoal")}
+            </Button>
+          </fieldset>
+          <label
+            htmlFor={elasticId}
+            className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium"
+          >
+            <Checkbox
+              id={elasticId}
+              checked={allowElastic}
+              onCheckedChange={(v) => setAllowElastic(v === true)}
+            />
+            {t("collab.w.elastic")}
+          </label>
+        </div>
+      </div>
+      {hasRedacted && (
+        <p className={cn("rounded bg-muted/60 px-2.5 py-1.5", M)}>
+          {t("collab.redactedNotice")}
+        </p>
+      )}
+      {summarySection}
+      {globalSections}
     </SectionCard>
   )
 }
