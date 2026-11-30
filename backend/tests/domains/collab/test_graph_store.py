@@ -266,7 +266,7 @@ def test_g4_g5_g7_holds_history_and_tenant_isolation(tx_db: Session) -> None:
     assert [c.commitment_id for c in pa.active_commitments] == [str(ca2.id)]
     for px, ex in ((pa, {eb}), (pc, {eb}), (pb, {ea, ec}), (pd, set())):
         assert px.collaboration_history == frozenset(str(x) for x in ex)
-    exp_pb = {str(c1.id), str(cs)}
+    exp_pb = {str(c1.id), f"{cs}::hold::{p_ok.id}"}
     exp_c = {str(c1.id), str(c2.id), str(ca2.id)}
     assert {c.commitment_id for c in pb.active_commitments} == exp_pb
     for kw in ({"exclude_patch_id": p_ok.id}, {"include_pending_holds": False}):
@@ -513,3 +513,17 @@ def test_cb4_cross_goal_temp_commitment_id_namespace_isolation(
         f"tmp-c1::hold::{p3.id}",
     }
     assert sum(c.allocation_percent for c in pa.active_commitments) == 65
+
+
+def test_cb4_uuid_draft_hold_has_patch_namespace(tx_db: Session) -> None:
+    env = _Env(tx_db, "CB4-uuid")
+    ea = env.emp("Alice")
+    gid, wid = env.gw("G")
+    cid = u()
+    p = env.patch(gid, [_up(cid, ea, wid, 20, W1)], NOW + timedelta(hours=12))
+    for kwargs in ({}, {"goal_ids": [gid]}):
+        person = env.load(**kwargs).person(str(ea))
+        assert person is not None
+        assert {c.commitment_id for c in person.active_commitments} == {
+            f"{cid}::hold::{p.id}"
+        }

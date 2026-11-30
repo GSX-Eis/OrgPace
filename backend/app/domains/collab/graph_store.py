@@ -570,10 +570,7 @@ def load_world_graph(
                 ecid = e.commitment_id
                 if (cf := formal_by_id.get(ecid)) is None:
                     hid0 = f"{ecid}::hold::{pid}"
-                    use_hold = (
-                        cu is None or ecid in seen_c or (bool(gids) and pg not in gids)
-                    )
-                    _rec(replace(e, commitment_id=hid0) if use_hold else e, pg)
+                    _rec(replace(e, commitment_id=hid0), pg)
                     continue
                 fw = formal_weeks[ecid]
                 for ws in sc.iter_weeks(e.start_date, e.end_date):
