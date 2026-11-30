@@ -119,6 +119,11 @@
     "roleMentor": "Mentor Review"
   },
   "w": {
+    "scopeAria": "Workload view scope",
+    "scopeGlobal": "Enterprise-wide",
+    "scopeGoal": "Current goal",
+    "globalCommitted": "Global commitment: {{percent}} %-weeks",
+    "globalScopeTag": "Scope: Enterprise-wide (across all goals)",
     "elastic": "Include 30% elastic quota",
     "committed": "Goal commitment: {{percent}} %-weeks",
     "platform": "Platform load: {{percent}} %-weeks",
@@ -132,7 +137,7 @@
     "unconf": "Unconfirmed",
     "forecast": "Forecast baseline",
     "bottlenecks": "Capability Bottleneck Summary",
-    "noBottlenecks": "No required capability bottleneck data for this goal.",
+    "noBottlenecks": "No enterprise-wide required capability bottleneck data.",
     "withheld": "Withheld",
     "withheldHint": "Details withheld by visibility or anonymity policy (nominal demand {{demand}} %-weeks).",
     "shortage": "Bottleneck",

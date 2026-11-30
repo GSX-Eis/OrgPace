@@ -88,11 +88,19 @@ const ERR: Record<string, string> = {
   overload: "collab.errOverload",
 }
 const muted = "text-xs text-muted-foreground"
+export const localIsoDate = (daysOffset = 0, now = new Date()): string => {
+  const dt = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + daysOffset,
+  )
+  const pad = (n: number) => String(n).padStart(2, "0")
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`
+}
 const dayIn = (d: number, v?: string) => ({
   type: "date" as const,
   required: true,
-  defaultValue:
-    v ?? new Date(Date.now() + d * 86_400_000).toISOString().slice(0, 10),
+  defaultValue: v ?? localIsoDate(d),
 })
 const numIn = (defaultValue: number, min?: number, max?: number) => ({
   type: "number" as const,
@@ -769,13 +777,11 @@ export function CollabWorkbench({
               )}
             </TabsContent>
             <TabsContent value="workload">
-              {outWrap(
-                <WorkloadTab
-                  key={currentGoalId ?? "none"}
-                  orgId={orgId}
-                  goalId={currentGoalId!}
-                />,
-              )}
+              <WorkloadTab
+                key={currentGoalId ?? "none"}
+                orgId={orgId}
+                goalId={currentGoalId}
+              />
             </TabsContent>
             <TabsContent value="dependency">
               {outWrap(

@@ -46,6 +46,8 @@ describe("CollabWorkbench", () => {
     equal(rt(), "schedule")
     deepEqual([rg(gs, "2"), rg(gs, "x"), rg([], "1")], ["2", "1", undefined])
     deepEqual(W.collabKeys.goals("o"), ["collab", "o", "goals"])
+    equal(W.localIsoDate(0, new Date(2026, 11, 1, 0, 30, 0)), "2026-12-01")
+    equal(W.localIsoDate(1, new Date(2026, 11, 31, 23, 59, 0)), "2027-01-01")
     const g = W.buildGoalInput(fd("title= Q1 &target_start=2026-12-01"))
     deepEqual([g.title, g.context_department_id, g.priority], ["Q1", null, 0])
     const p = W.buildAddWorkInput("g", fd(`title=A&${wf}`), "co_design", "w")
@@ -193,10 +195,10 @@ equal(txt(find(tree, (e) => e.props?.role === "alert")).includes(i18n.t("collab.
 const [realReact, realRq] = await Promise.all([import("react"), import("@tanstack/react-query")]);
 let states = [], si = 0;
 mock.module("react", () => ({ ...realReact, useState: (init) => { const i = si++; if (!(i in states)) states[i] = typeof init === "function" ? init() : init; return [states[i], (v) => { states[i] = typeof v === "function" ? v(states[i]) : v }]; }, useId: () => "id" }));
-const st = { sched: null, workload: null, dep: null, sim: null, goals: [{ id: "g1", title: "Q4 Goal", status: "active", target_start: "2026-12-01", target_end: "2026-12-14" }] };
+const st = { sched: null, workload: null, globalWorkload: null, dep: null, sim: null, goals: [{ id: "g1", title: "Q4 Goal", status: "active", target_start: "2026-12-01", target_end: "2026-12-14" }] };
 const detail = { id: "g1", title: "Q4 Goal", status: "active", target_start: "2026-12-01", target_end: "2026-12-14", works: [{ id: "w1", title: "Core API", work_kind: "execution", window_start: "2026-12-01", window_end: "2026-12-10", status: "open" }], commitments: [{ id: "cm1", work_id: "w1", person_redacted: true }], relations: [{ id: "r1", relation_kind: "work_dependency", dependency_kind: "finish_to_start" }] };
-const wqCalls = [], dqCalls = [];
-mock.module("@tanstack/react-query", () => ({ ...realRq, useQueryClient: () => ({ invalidateQueries: async () => {} }), useQuery: (o) => { const k = o.queryKey; if (k[4] === "schedule") return { isPending: false, isError: false, data: st.sched }; if (k[4] === "workload") { wqCalls.push(o.queryFn); return { isPending: false, isError: false, data: st.workload, elastic: k[5] }; } if (k[4] === "dependency") { dqCalls.push(o.queryFn); return { isPending: false, isError: false, data: st.dep }; } if (k[4] === "dependency-sim") { if (o.enabled) dqCalls.push(o.queryFn); return { isPending: false, isError: false, data: o.enabled ? st.sim : undefined }; } if (k[2] === "goals") return { isPending: false, isError: false, data: st.goals }; if (k[2] === "goal") return { isPending: false, isError: false, data: detail }; if (k[0] === "assignment-feedback-capabilities") return { isPending: false, isError: false, data: [{ key: "py", name: "Python" }, { key: "go", name: "Go" }] }; return { isPending: false, isError: false, data: [] }; }, useMutation: () => ({ isPending: false, error: null, reset: () => {}, mutate: () => {} }) }));
+const wqCalls = [], gqCalls = [], dqCalls = [];
+mock.module("@tanstack/react-query", () => ({ ...realRq, useQueryClient: () => ({ invalidateQueries: async () => {} }), useQuery: (o) => { const k = o.queryKey; if (k[4] === "schedule") return { isPending: false, isError: false, data: st.sched }; if (k[2] === "workload" && k[3] === "global") { gqCalls.push(o.queryFn); return { isPending: false, isError: false, data: st.globalWorkload ?? st.workload, elastic: k[4] }; } if (k[4] === "workload") { if (o.enabled !== false) wqCalls.push(o.queryFn); return { isPending: false, isError: false, data: st.workload, elastic: k[5] }; } if (k[4] === "dependency") { dqCalls.push(o.queryFn); return { isPending: false, isError: false, data: st.dep }; } if (k[4] === "dependency-sim") { if (o.enabled) dqCalls.push(o.queryFn); return { isPending: false, isError: false, data: o.enabled ? st.sim : undefined }; } if (k[2] === "goals") return { isPending: false, isError: false, data: st.goals }; if (k[2] === "goal") return { isPending: false, isError: false, data: detail }; if (k[0] === "assignment-feedback-capabilities") return { isPending: false, isError: false, data: [{ key: "py", name: "Python" }, { key: "go", name: "Go" }] }; return { isPending: false, isError: false, data: [] }; }, useMutation: () => ({ isPending: false, error: null, reset: () => {}, mutate: () => {} }) }));
 const clientMod = await import("./src/client/index.ts");
 const getWorkloadParams = [], getDepParams = [];
 clientMod.CollabService.readWorkloadOutput = async (opts) => { getWorkloadParams.push(opts.query); return { data: st.workload }; };
@@ -248,12 +250,13 @@ const redWork = { visibility_mode: "department_scoped", has_redacted_cross_depar
 const openWork = { visibility_mode: "open", has_redacted_cross_department: false, total_committed_work_percent_weeks: 120, total_platform_load_percent_weeks: 200, person_names: { "p-vis": "Alice", "p-idle": "Bob" }, person_summaries: [{ person_id: "p-vis", active: true, free_windows: [["2026-12-07", 20]], weeks: [{ person_id: "p-vis", week_start: "2026-11-30", regular_used_percent: 50, elastic_used_percent: 0, total_load_percent: 50, regular_cap_percent: 70, elastic_cap_percent: 100, free_regular_percent: 20, is_overloaded: false, is_insufficient_data: false, used_forecast: false, committed_work_percent: 50, work_loads: [] }] }], capability_bottlenecks: [{ capability_key: "py", nominal_demand_percent_weeks: 100, demand_percent_weeks: 100, available_regular_percent_weeks: 70, shortage_percent_weeks: 30, is_bottleneck: true, withheld: false }, { capability_key: "go", nominal_demand_percent_weeks: 40, demand_percent_weeks: 40, available_regular_percent_weeks: 70, shortage_percent_weeks: 0, is_bottleneck: false, withheld: false }], idle_capabilities: [{ capability_key: "go", withheld: false, has_idle_capacity: true, total_free_regular_percent_weeks: 50 }], visible_idle_people: [{ person_id: "p-idle", capability_keys: ["go"], free_windows: [["2026-12-07", 50]], total_free_regular_percent_weeks: 50 }] };
 
 await i18n.changeLanguage("zh-CN");
-st.workload = redWork; states = []; si = 0; wqCalls.length = 0;
+st.workload = redWork; st.globalWorkload = null; states = []; si = 0; wqCalls.length = 0; gqCalls.length = 0;
 const redWTree = WorkloadTab({ orgId: "o1", goalId: "g1" });
 await wqCalls.at(-1)();
+await gqCalls.at(-1)();
 const redWStr = txt(redWTree);
 const redWRaw = JSON.stringify(redWTree);
-equal(["常规 70% / 70%", "弹性 15% / 30%", "弹性 0% / 30%", "总计 85%", "超载", "待确认", "预测基线", "部分跨部门汇总已按策略隐藏", "已按范围隐藏", "详情已按可见范围/匿名策略隐藏", "名义需求 100 百分点·周", "Python：已按范围隐藏", "Alice", "跨部门成员（已脱敏）", "暂无可见的闲置已验证能力人员。"].every((x) => redWStr.includes(x)), true);
+equal(["常规 70% / 70%", "弹性 15% / 30%", "弹性 0% / 30%", "总计 85%", "超载", "待确认", "预测基线", "部分跨部门汇总已按策略隐藏", "已按范围隐藏", "详情已按可见范围/匿名策略隐藏", "名义需求 100 百分点·周", "Python：已按范围隐藏", "Alice", "跨部门成员（已脱敏）", "暂无可见的闲置已验证能力人员。", i18n.t("collab.w.globalScopeTag")].every((x) => redWStr.includes(x)), true);
 equal(["供给不足", "缺口 0 百分点·周", "p-vis", "p-unmapped", "w1", "null", "NaN"].some((x) => redWStr.includes(x)) || ["HiddenPerson", "NaN"].some((x) => redWRaw.includes(x)), false);
 find(redWTree, (e) => e.type === Checkbox).props.onCheckedChange(true);
 equal(states[0], true);
@@ -261,8 +264,9 @@ await i18n.changeLanguage("en");
 si = 0;
 const redWEn = txt(WorkloadTab({ orgId: "o1", goalId: "g1" }));
 await wqCalls.at(-1)();
-deepEqual(getWorkloadParams.map((p) => p.allow_elastic), [false, true]);
-equal(["Regular 70% / 70%", "Elastic 15% / 30%", "Overloaded", "Unconfirmed", "Forecast baseline", "Withheld", "Details withheld by visibility or anonymity policy", "nominal demand 100 %-weeks", "Python: withheld"].every((x) => redWEn.includes(x)) && !redWEn.includes("Shortage 0 %-weeks") && !redWEn.includes("supply is below"), true);
+await gqCalls.at(-1)();
+deepEqual(getWorkloadParams.map((p) => [p.goal_ids ?? null, p.allow_elastic]), [[["g1"], false], [null, false], [["g1"], true], [null, true]]);
+equal(["Regular 70% / 70%", "Elastic 15% / 30%", "Overloaded", "Unconfirmed", "Forecast baseline", "Withheld", "Details withheld by visibility or anonymity policy", "nominal demand 100 %-weeks", "Python: withheld", i18n.t("collab.w.globalScopeTag")].every((x) => redWEn.includes(x)) && !redWEn.includes("Shortage 0 %-weeks") && !redWEn.includes("supply is below"), true);
 
 st.workload = openWork; states = []; si = 0;
 const openWEn = txt(WorkloadTab({ orgId: "o1", goalId: "g1" }));
@@ -270,6 +274,27 @@ equal(["Goal commitment: 120 %-weeks", "Platform load: 200 %-weeks", "Bottleneck
 await i18n.changeLanguage("zh-CN");
 const openWZh = txt(WorkloadTab({ orgId: "o1", goalId: "g1" }));
 equal(["当前目标投入：120 百分点·周", "平台总负荷：200 百分点·周", "存在缺口", "产能充足", "需求 100 百分点·周 · 可用 70 百分点·周 · 缺口 30 百分点·周", "Go：可用 50 百分点·周", "Bob"].every((x) => openWZh.includes(x)), true);
+
+// CB6 C1: goal-scoped shows 40% demand / 0% shortage, while global bottleneck query omits goal_ids and exposes 80% vs 70% = 10% shortage.
+getWorkloadParams.length = 0; wqCalls.length = 0; gqCalls.length = 0;
+st.workload = { ...openWork, total_committed_work_percent_weeks: 40, total_platform_load_percent_weeks: 80, capability_bottlenecks: [{ capability_key: "py", nominal_demand_percent_weeks: 40, demand_percent_weeks: 40, available_regular_percent_weeks: 70, shortage_percent_weeks: 0, is_bottleneck: false, withheld: false }] };
+st.globalWorkload = { ...openWork, total_committed_work_percent_weeks: 80, total_platform_load_percent_weeks: 80, capability_bottlenecks: [{ capability_key: "py", nominal_demand_percent_weeks: 80, demand_percent_weeks: 80, available_regular_percent_weeks: 70, shortage_percent_weeks: 10, is_bottleneck: true, withheld: false }] };
+states = [false, "goal"]; si = 0;
+const cb6GoalTree = WorkloadTab({ orgId: "o1", goalId: "g1" });
+await wqCalls.at(-1)();
+await gqCalls.at(-1)();
+const cb6GoalTxt = txt(cb6GoalTree);
+equal(["当前目标投入：40 百分点·周", "存在缺口", "需求 80 百分点·周 · 可用 70 百分点·周 · 缺口 10 百分点·周"].every((x) => cb6GoalTxt.includes(x)) && !cb6GoalTxt.includes("缺口 0 百分点·周"), true);
+deepEqual(getWorkloadParams, [{ goal_ids: ["g1"], allow_elastic: false }, { allow_elastic: false }]);
+find(cb6GoalTree, (e) => e.type === Button && txt(e).trim() === i18n.t("collab.w.scopeGlobal")).props.onClick();
+equal(states[1], "global");
+si = 0; wqCalls.length = 0; gqCalls.length = 0; getWorkloadParams.length = 0;
+const cb6GlobalTree = WorkloadTab({ orgId: "o1", goalId: "g1" });
+await gqCalls.at(-1)();
+equal(wqCalls.length, 0);
+deepEqual(getWorkloadParams, [{ allow_elastic: false }]);
+equal(txt(cb6GlobalTree).includes("全局协作投入：80 百分点·周"), true);
+st.globalWorkload = null;
 
 await i18n.changeLanguage("en");
 states = []; si = 0;
@@ -390,13 +415,15 @@ for (const active of ["schedule", "workload", "dependency", "approvals"]) {
   equal(Boolean(find(find(wb, (e) => e.type === TabsContent && e.props?.value === "approvals"), (e) => e.type === CollabApprovalPanel)), true);
 }
 deepEqual(calls, [{ goal: "g1", tab: "schedule", patch: undefined }, { goal: "g1", tab: "workload", patch: undefined }, { goal: "g1", tab: "dependency", patch: undefined }, { goal: "g1", tab: "approvals", patch: "p1" }]);
-st.goals = []; si = 0;
+st.goals = []; si = 0; states = [];
 const emptyWb = CollabWorkbench({ orgId: "o1", onSearchChange: () => {} });
 equal(panelTxt(emptyWb, "schedule").includes(i18n.t("collab.selectGoalPrompt")), true);
-equal(panelTxt(emptyWb, "workload").includes(i18n.t("collab.selectGoalPrompt")), true);
+equal(panelTxt(emptyWb, "workload").includes(i18n.t("collab.selectGoalPrompt")), false);
+equal(panelTxt(emptyWb, "workload").includes(i18n.t("collab.w.globalScopeTag")), true);
 equal(panelTxt(emptyWb, "dependency").includes(i18n.t("collab.selectGoalPrompt")), true);
 equal(find(find(emptyWb, (e) => e.type === TabsContent && e.props?.value === "schedule"), (e) => e.type === ScheduleTab), null);
-equal(find(find(emptyWb, (e) => e.type === TabsContent && e.props?.value === "workload"), (e) => e.type === WorkloadTab), null);
+const emptyWComp = find(find(emptyWb, (e) => e.type === TabsContent && e.props?.value === "workload"), (e) => e.type === WorkloadTab);
+equal(Boolean(emptyWComp) && emptyWComp.props.goalId === undefined, true);
 equal(find(find(emptyWb, (e) => e.type === TabsContent && e.props?.value === "dependency"), (e) => e.type === DependencyTab), null);`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,

@@ -119,6 +119,11 @@
     "roleMentor": "指导 Review"
   },
   "w": {
+    "scopeAria": "负荷统计范围",
+    "scopeGlobal": "企业全局",
+    "scopeGoal": "当前目标",
+    "globalCommitted": "全局协作投入：{{percent}} 百分点·周",
+    "globalScopeTag": "统计口径：企业全局（跨全部协作目标）",
     "elastic": "计入 30% 弹性配额",
     "committed": "当前目标投入：{{percent}} 百分点·周",
     "platform": "平台总负荷：{{percent}} 百分点·周",
@@ -132,7 +137,7 @@
     "unconf": "待确认",
     "forecast": "预测基线",
     "bottlenecks": "能力维度产能瓶颈",
-    "noBottlenecks": "当前目标暂无必选能力瓶颈数据。",
+    "noBottlenecks": "企业全局暂无必选能力瓶颈数据。",
     "withheld": "已按范围隐藏",
     "withheldHint": "详情已按可见范围/匿名策略隐藏（名义需求 {{demand}} 百分点·周）。",
     "shortage": "存在缺口",
