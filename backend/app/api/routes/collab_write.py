@@ -57,6 +57,8 @@ class PatchDecideInput(BaseModel):
 
 
 class CommitmentTaskLinkInput(BaseModel):
+    """Input payload for linking or unlinking a Task on a commitment."""
+
     model_config = ConfigDict(extra="forbid")
     task_id: UUID | None = None
 
