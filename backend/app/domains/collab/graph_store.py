@@ -84,9 +84,14 @@ def _pcomm(raw: object) -> sc.CommitmentEdge | None:
 
 
 def _patch_holds(
-    ops: Sequence[Mapping[str, object]], patch_gid: str
+    ops: Sequence[Mapping[str, object]],
+    patch_gid: str,
+    formal_commitments: Sequence[sc.CommitmentEdge] = (),
 ) -> tuple[list[sc.CommitmentEdge], set[str]]:
-    out: dict[str, sc.CommitmentEdge] = {}
+    state: dict[str, sc.CommitmentEdge] = {
+        c.commitment_id: c for c in formal_commitments
+    }
+    emitted: set[str] = set()
     new_wids: set[str] = set()
 
     def _add_nw(raw: object) -> None:
@@ -95,30 +100,90 @@ def _patch_holds(
             if isinstance(wid, str) and wid and (gid is None or gid == patch_gid):
                 new_wids.add(wid)
 
+    def _drop_works(wids: set[str]) -> None:
+        if not wids:
+            return
+        new_wids.difference_update(wids)
+        for cid in [k for k, c in state.items() if c.work_id in wids]:
+            state.pop(cid, None)
+            emitted.discard(cid)
+
+    def _shift_work(wid: object, days: object, shift_raw: object) -> None:
+        shift_c = shift_raw if type(shift_raw) is bool else True
+        if not isinstance(wid, str) or not wid or type(days) is not int or not shift_c:
+            return
+        if days == 0:
+            return
+        try:
+            delta = timedelta(days=days)
+        except OverflowError:
+            return
+        for cid, c in list(state.items()):
+            if c.work_id != wid:
+                continue
+            try:
+                sd, ed = c.start_date + delta, c.end_date + delta
+            except OverflowError:
+                continue
+            state[cid] = replace(c, start_date=sd, end_date=ed)
+            emitted.add(cid)
+
+    def _add_nc(raw: object) -> None:
+        for item in raw if isinstance(raw, list) else ():
+            if e := _pcomm(item):
+                state[e.commitment_id] = e
+                emitted.add(e.commitment_id)
+
     for op in ops:
         k = str(op.get("op") or op.get("kind") or op.get("type") or "").lower()
         if k in {"add_work", "addwork"}:
             sub = op.get("work")
             _add_nw(sub if isinstance(sub, Mapping) else op)
+        elif k in {"remove_work", "removework"}:
+            if isinstance(wid := op.get("work_id"), str) and wid:
+                _drop_works({wid})
         elif k in {"upsert_commitment", "upsertcommitment"}:
             sub = op.get("commitment")
             if e := _pcomm(sub if isinstance(sub, Mapping) else op):
-                out[e.commitment_id] = e
-        elif k in {"split_work", "splitwork", "merge_works", "mergeworks"}:
-            if k in {"split_work", "splitwork"}:
-                nw = op.get("new_works") or op.get("works")
-                for w in nw if isinstance(nw, list) else ():
+                state[e.commitment_id] = e
+                emitted.add(e.commitment_id)
+        elif k in {"split_work", "splitwork"}:
+            nw = op.get("new_works") or op.get("works")
+            if isinstance(nw, list) and nw:
+                if isinstance(swid := op.get("source_work_id"), str) and swid:
+                    _drop_works({swid})
+                for w in nw:
                     _add_nw(w)
-            else:
+                _add_nc(op.get("new_commitments") or op.get("commitments"))
+        elif k in {"merge_works", "mergeworks"}:
+            swids_raw = op.get("source_work_ids")
+            if isinstance(swids_raw, list) and len(swids_raw) >= 2:
+                _drop_works({w for w in swids_raw if isinstance(w, str) and w})
                 _add_nw(op.get("merged_work") or op.get("work"))
-            raw = op.get("new_commitments") or op.get("commitments")
-            for item in raw if isinstance(raw, list) else ():
-                if e := _pcomm(item):
-                    out[e.commitment_id] = e
+                _add_nc(op.get("new_commitments") or op.get("commitments"))
+        elif k in {"shift_work_window", "shiftworkwindow"}:
+            _shift_work(
+                op.get("work_id"),
+                op.get("delta_days"),
+                op.get("shift_commitments", True),
+            )
+        elif k in {"inject_rt_feedback", "injectrtfeedback"}:
+            if str(op.get("kind") or "").lower() == "work_delay":
+                days = op.get("delay_days")
+                if type(days) is int and days >= 0:
+                    _shift_work(
+                        op.get("work_id"),
+                        days,
+                        op.get("shift_commitments", True),
+                    )
         elif k in {"remove_commitment", "removecommitment"}:
             if isinstance(cid := op.get("commitment_id"), str):
-                out.pop(cid, None)
-    return list(out.values()), new_wids
+                state.pop(cid, None)
+                emitted.discard(cid)
+    return [state[cid] for cid in state if cid in emitted], new_wids
+
+
+pending_hold_edges = _patch_holds
 
 
 def _merge_cap_levels(
@@ -426,6 +491,7 @@ def load_world_graph(
     g_cmts: dict[str, sc.CommitmentEdge] = {}
     formal_by_id: dict[str, sc.CommitmentEdge] = {}
     formal_weeks: dict[str, set[date]] = {}
+    formal_by_goal: dict[UUID, list[sc.CommitmentEdge]] = defaultdict(list)
 
     def _rec(edge: sc.CommitmentEdge, gid: UUID) -> None:
         if edge.commitment_id not in seen_c:
@@ -443,6 +509,7 @@ def load_world_graph(
         _rec(ce, c.goal_id)
         formal_by_id[ce.commitment_id] = ce
         formal_weeks[ce.commitment_id] = set(sc.iter_weeks(ce.start_date, ce.end_date))
+        formal_by_goal[c.goal_id].append(ce)
 
     if include_pending_holds:
         valid_pids = {str(e.id) for e in emps}
@@ -455,11 +522,30 @@ def load_world_graph(
         pq = pq.where(hc.is_not(None), hc > eff)
         if exclude_patch_id is not None:
             pq = pq.where(CP.id != exclude_patch_id)
-        for patch in session.exec(pq.order_by(col(CP.created_at), col(CP.id))).all():
-            if not (patch.hold_expires_at and _utc(patch.hold_expires_at) > eff):
-                continue
+        pending = [
+            patch
+            for patch in session.exec(pq.order_by(col(CP.created_at), col(CP.id))).all()
+            if patch.hold_expires_at and _utc(patch.hold_expires_at) > eff
+        ]
+        if pending and (ws_f is not None or we_c is not None):
+            for c in session.exec(cq.order_by(col(CC.id))).all():
+                cid_s = str(c.id)
+                if cid_s not in formal_by_id:
+                    a = (
+                        cid_s,
+                        str(c.employee_id),
+                        str(c.work_id),
+                        c.allocation_percent,
+                    )
+                    ce = sc.CommitmentEdge(*a, c.start_date, c.end_date, c.role_in_work)
+                    formal_by_id[cid_s] = ce
+                    formal_weeks[cid_s] = set(sc.iter_weeks(ce.start_date, ce.end_date))
+                    formal_by_goal[c.goal_id].append(ce)
+        for patch in pending:
             pg, pid = patch.goal_id, patch.id
-            edges, new_wids = _patch_holds(patch.ops, str(pg))
+            edges, new_wids = _patch_holds(
+                patch.ops, str(pg), formal_by_goal.get(pg, ())
+            )
             for e in edges:
                 wu, ep, ew, rw = (
                     _puuid(e.work_id),
@@ -484,9 +570,7 @@ def load_world_graph(
                 ecid = e.commitment_id
                 if (cf := formal_by_id.get(ecid)) is None:
                     hid0 = f"{ecid}::hold::{pid}"
-                    _rec(
-                        e if ecid not in seen_c else replace(e, commitment_id=hid0), pg
-                    )
+                    _rec(replace(e, commitment_id=hid0), pg)
                     continue
                 fw = formal_weeks[ecid]
                 for ws in sc.iter_weeks(e.start_date, e.end_date):
