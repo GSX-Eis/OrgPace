@@ -507,6 +507,40 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   }
   await expect(page.getByText("暂无待你确认的协作提议。")).toBeVisible()
 
+  // Add person_collaboration relation (empA -> empB1) before elastic 80% commitment so non-elastic validation stays within regular cap.
+  const relPatch = await post(
+    `${base}/collab/patches`,
+    {
+      goal_id: goalId,
+      kind: "propose",
+      note: "建立产品甲与研发乙结对关系",
+      ops: [
+        {
+          op: "add_relation",
+          relation: {
+            relation_id: crypto.randomUUID(),
+            relation_type: "person_collaboration",
+            source_id: empA.id,
+            target_id: empB1.id,
+            kind: "co_create",
+            work_id: work1Id,
+          },
+        },
+      ],
+    },
+    admin.access_token,
+  )
+  await post(
+    `${base}/collab/patches/${relPatch.id}/decide`,
+    { decision: "approved" },
+    tokens.get("A1"),
+  )
+  await post(
+    `${base}/collab/patches/${relPatch.id}/decide`,
+    { decision: "approved" },
+    tokens.get("B1"),
+  )
+
   // CB7: Manager B submits 80% elastic invitation via UI, B2 and A1 approve with elastic pass-through.
   await signIn(tokens.get("MB")!)
   await page.goto(`/collab?goal=${goalId}`)
@@ -544,41 +578,7 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     page
       .locator("section", { hasText: "本目标其他协作记录" })
       .locator("[data-patch-id]", { hasText: "已生效" }),
-  ).toHaveCount(3)
-
-  // Add person_collaboration relation (empA -> empB1) so Dependency tab tests redacted vs open pairings.
-  const relPatch = await post(
-    `${base}/collab/patches`,
-    {
-      goal_id: goalId,
-      kind: "propose",
-      note: "建立产品甲与研发乙结对关系",
-      ops: [
-        {
-          op: "add_relation",
-          relation: {
-            relation_id: crypto.randomUUID(),
-            relation_type: "person_collaboration",
-            source_id: empA.id,
-            target_id: empB1.id,
-            kind: "co_create",
-            work_id: work1Id,
-          },
-        },
-      ],
-    },
-    admin.access_token,
-  )
-  await post(
-    `${base}/collab/patches/${relPatch.id}/decide`,
-    { decision: "approved" },
-    tokens.get("A1"),
-  )
-  await post(
-    `${base}/collab/patches/${relPatch.id}/decide`,
-    { decision: "approved" },
-    tokens.get("B1"),
-  )
+  ).toHaveCount(4)
 
   // 4. Dual visibility modes (department_scoped redacted vs open visible) across all 3 views.
   const assertNoDeptBLeak = async () => {
