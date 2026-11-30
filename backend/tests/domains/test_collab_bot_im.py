@@ -60,7 +60,8 @@ def _mk[T](db: Session, oid: UUID, cls: type[T], **kw: Any) -> T:
 
 
 @pytest.fixture(scope="module")
-def env() -> Generator[_Env]:
+def env(db: Session) -> Generator[_Env]:
+    session = db
     e = _Env()
     with Session(engine) as db:
         ex_uids = set(db.exec(select(User.id)).all())
@@ -257,6 +258,7 @@ def env() -> Generator[_Env]:
     try:
         yield e
     finally:
+        session.rollback()
         with Session(engine) as db:
             delete_test_organization(db, e.oid, e.foid)
             cleanup_new_users(db, ex_uids)
@@ -644,7 +646,10 @@ def test_c5_department_scoped_privacy_redaction_and_rejection_isolation(
         goal_id=str(env.gid),
         timeout_seconds=0.15,
     )
-    assert isinstance(inc, dict) and inc["status"] in ("solved", "incomplete")
+    assert (
+        inc["status"] in ("withheld", "incomplete")
+        and inc.get("suggested_ops", []) == []
+    )
     fg = _prin(db, env, "foreign")
     assert "error" in run(
         fg, store.create_session(db, fg, "web"), "inspect_graph", goal_id=str(env.gid)
