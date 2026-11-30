@@ -135,6 +135,8 @@ class CoordinationInput(BaseModel):
         "inspect_people",
         "inspect_graph",
         "analyze_output",
+        "propose_graph_patch",
+        "solve_schedule",
     ]
     arguments: dict[str, JsonValue]
 
