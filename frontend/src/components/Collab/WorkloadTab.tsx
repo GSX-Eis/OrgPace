@@ -295,7 +295,6 @@ export function WorkloadTab({
                   })}
                   {ip.free_windows.length > 0 &&
                     ` (${ip.free_windows
-                      .slice(0, 3)
                       .map(([wk, pct]) => `${wk}: ${pct}%`)
                       .join(" · ")})`}
                 </span>

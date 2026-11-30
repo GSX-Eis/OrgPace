@@ -96,8 +96,8 @@
   },
   "w": {
     "elastic": "计入 30% 弹性配额",
-    "committed": "当前目标投入：{{percent}}%",
-    "platform": "平台总负荷：{{percent}}%",
+    "committed": "当前目标投入：{{percent}} 百分点·周",
+    "platform": "平台总负荷：{{percent}} 百分点·周",
     "redactedSum": "部分跨部门汇总已按策略隐藏",
     "people": "成员周负荷（70% 常规 / 30% 弹性）",
     "noPeople": "暂无可见成员周负荷数据。",
@@ -110,15 +110,15 @@
     "bottlenecks": "能力维度产能瓶颈",
     "noBottlenecks": "当前目标暂无必选能力瓶颈数据。",
     "withheld": "已按范围隐藏",
-    "withheldHint": "跨部门供给不足匿名门槛，明细已隐藏（参考需求 {{demand}}%）。",
+    "withheldHint": "详情已按可见范围/匿名策略隐藏（名义需求 {{demand}} 百分点·周）。",
     "shortage": "存在缺口",
     "ok": "产能充足",
-    "bnStats": "需求 {{demand}}% · 可用 {{avail}}% · 缺口 {{shortage}}%",
+    "bnStats": "需求 {{demand}} 百分点·周 · 可用 {{avail}} 百分点·周 · 缺口 {{shortage}} 百分点·周",
     "idle": "跨界闲置已验证能力人员",
     "noIdle": "暂无可见的闲置已验证能力人员。",
-    "idleFree": "{{cap}}：可用 {{free}}%",
+    "idleFree": "{{cap}}：可用 {{free}} 百分点·周",
     "idleWithheld": "{{cap}}：已按范围隐藏",
-    "idleTotal": "合计可用 {{free}}%"
+    "idleTotal": "合计可用 {{free}} 百分点·周"
   },
   "settings": {
     "sectionTitle": "协作可见范围与确认策略",

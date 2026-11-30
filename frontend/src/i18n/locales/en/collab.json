@@ -96,8 +96,8 @@
   },
   "w": {
     "elastic": "Include 30% elastic quota",
-    "committed": "Goal commitment: {{percent}}%",
-    "platform": "Platform load: {{percent}}%",
+    "committed": "Goal commitment: {{percent}} %-weeks",
+    "platform": "Platform load: {{percent}} %-weeks",
     "redactedSum": "Cross-department totals withheld by policy",
     "people": "Member Weekly Load (70% Regular / 30% Elastic)",
     "noPeople": "No visible member weekly load data.",
@@ -110,15 +110,15 @@
     "bottlenecks": "Capability Bottleneck Summary",
     "noBottlenecks": "No required capability bottleneck data for this goal.",
     "withheld": "Withheld",
-    "withheldHint": "Cross-department supply is below anonymity threshold; details withheld (nominal demand {{demand}}%).",
+    "withheldHint": "Details withheld by visibility or anonymity policy (nominal demand {{demand}} %-weeks).",
     "shortage": "Bottleneck",
     "ok": "Sufficient",
-    "bnStats": "Demand {{demand}}% · Available {{avail}}% · Shortage {{shortage}}%",
+    "bnStats": "Demand {{demand}} %-weeks · Available {{avail}} %-weeks · Shortage {{shortage}} %-weeks",
     "idle": "Cross-Domain Idle Verified Capability People",
     "noIdle": "No visible people with idle verified capabilities.",
-    "idleFree": "{{cap}}: {{free}}% free",
+    "idleFree": "{{cap}}: {{free}} %-weeks free",
     "idleWithheld": "{{cap}}: withheld",
-    "idleTotal": "{{free}}% total free"
+    "idleTotal": "{{free}} %-weeks total free"
   },
   "settings": {
     "sectionTitle": "Collaboration Visibility & Approval Policy",
