@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
 from datetime import date
 from typing import Any, Literal, cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, TypeAdapter
@@ -55,6 +56,23 @@ _STATIC_OP = {
     "remove_relation": "解除协作或先后顺序关联",
     "remove_commitment": "取消一项协作参与安排",
 }
+_TERM_REPLACEMENTS = {
+    "worldgraph": "协作排期",
+    "graphpatch": "协作方案",
+    "relationedge": "协作关联",
+    "commitmentedge": "协作安排",
+}
+_INTERNAL_TERM_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(WorldGraph|GraphPatch|RelationEdge|CommitmentEdge)(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_note(note: str) -> str:
+    return _INTERNAL_TERM_RE.sub(
+        lambda m: tr(_TERM_REPLACEMENTS[m.group(1).lower()]),
+        note,
+    ).strip()
 
 
 class InspectPeopleInput(outputs.FeasibilityInput):
@@ -359,8 +377,19 @@ def _plain_op_summary(
             out.append(tr("调整工作先后顺序（{kind}）", kind=kind))
 
     def add_cmt(c: Mapping[str, Any]) -> None:
-        who = _plabel(c.get("person_id"), p, vis, emps)
+        pid = _uid(c.get("person_id"))
+        emp = emps.get(pid) if pid is not None else None
         wk = wt_map.get(str(c.get("work_id", "")), tr("协作工作"))
+        if bool(c.get("person_redacted")) or not _can_view(p, vis, emp):
+            out.append(
+                tr(
+                    "协作邀请：{who} 参与「{work}」（已脱敏）",
+                    who=tr("跨部门协作成员（已脱敏）"),
+                    work=wk,
+                )
+            )
+            return
+        who = emp.display_name if emp is not None else tr("跨部门协作成员（已脱敏）")
         sd, ed = str(c.get("start_date", "")), str(c.get("end_date", ""))
         out.append(
             tr(
@@ -383,6 +412,9 @@ def _plain_op_summary(
 
     for raw in raw_ops:
         if not isinstance(raw, Mapping):
+            continue
+        if raw.get("redacted") is True:
+            out.append(tr("跨部门协作调整（已脱敏）"))
             continue
         op = raw.get("op")
         if isinstance(op, str) and op in _STATIC_OP:
@@ -477,8 +509,7 @@ def _preview_payload(
     queries.PatchPreviewOut,
     list[str],
     queries.GoalDetail,
-    cp.VisibilityMode,
-    dict[UUID, om.Employee],
+    tuple[dict[str, JsonValue], ...],
 ]:
     vis, emps = _vis_and_emps(db, p)
     try:
@@ -503,14 +534,24 @@ def _preview_payload(
                 if (s := _uid_str(c.person_id))
             )
         on_read(eids)
+    raw_maps = [
+        cast(Mapping[str, JsonValue], item) for item in ops if isinstance(item, Mapping)
+    ]
+    redacted_ops, _ = queries._redact_ops(raw_maps, p, vis, emps, False, p.user_id)
+    is_withheld = preview.verdict == "withheld" or preview.feasibility.withheld
     wt = {str(w.id): w.title for w in goal.works}
-    return preview, _plain_op_summary(ops, p, vis, emps, wt), goal, vis, emps
+    plain = (
+        [tr("部分跨部门明细按隐私策略已扣留，暂不展示个人级调整摘要。")]
+        if is_withheld
+        else _plain_op_summary(redacted_ops, p, vis, emps, wt)
+    )
+    return preview, plain, goal, redacted_ops
 
 
 def _propose_graph_patch(
     db: Session, p: Principal, b: ProposeGraphPatchInput, on_read: Any
 ) -> JsonValue:
-    preview, plain, _, _, _ = _preview_payload(
+    preview, plain, _, _ = _preview_payload(
         db, p, b.goal_id, b.ops, b.note, b.allow_elastic, on_read
     )
     data = cast(dict[str, JsonValue], preview.model_dump(mode="json"))
@@ -721,7 +762,7 @@ def _submit_patch_for_confirmation(
     *,
     cards: list[s.Message] | None = None,
 ) -> JsonValue:
-    preview, plain, goal, vis, emps = _preview_payload(
+    preview, plain, goal, redacted_ops = _preview_payload(
         db, p, b.goal_id, b.ops, b.note, b.allow_elastic, on_read
     )
     dec = patch_codec.decode_patch(b.ops)
@@ -748,6 +789,13 @@ def _submit_patch_for_confirmation(
             or patch_codec.decode_patch(db_ops).ops != dec.ops
         ):
             return {"error": tr("指定的协作提议不存在或已不可用，请核对后重试。")}
+    if not preview.committable:
+        return {
+            "error": tr(
+                "当前方案包含仅用于沙盒推演的实时变动模拟（如请假、调负荷或离职），无法提交为正式协作安排；请改用可落库的协作调整后重试。"
+            ),
+            "non_committable_codes": list(preview.non_committable_codes),
+        }
     if preview.verdict == "withheld" or preview.feasibility.withheld:
         return {
             "error": tr(
@@ -765,17 +813,12 @@ def _submit_patch_for_confirmation(
             "error": tr("当前协作方案存在阻塞问题，暂无法生成确认卡，请先调整后重试。"),
             "hard_findings": [f.model_dump(mode="json") for f in preview.hard_findings],
         }
-    raw_maps = [
-        cast(Mapping[str, JsonValue], item)
-        for item in b.ops
-        if isinstance(item, Mapping)
-    ]
-    redacted_ops, _ = queries._redact_ops(raw_maps, p, vis, emps, False, p.user_id)
+    clean_note = _sanitize_note(b.note)
     fields = [s.CardField(label=tr("协作目标"), value=goal.title)]
     if plain:
         fields.append(s.CardField(label=tr("建议调整"), value=tr("；").join(plain)))
-    if b.note.strip():
-        fields.append(s.CardField(label=tr("补充说明"), value=b.note.strip()))
+    if clean_note:
+        fields.append(s.CardField(label=tr("补充说明"), value=clean_note))
     if preview.soft_risks:
         risks = list(
             dict.fromkeys(
@@ -784,15 +827,22 @@ def _submit_patch_for_confirmation(
             )
         )
         fields.append(s.CardField(label=tr("风险提示"), value=tr("；").join(risks)))
-    href = f"/collab?goal={b.goal_id}" + (
-        f"&patch={b.patch_id}" if b.patch_id is not None else ""
+    card_id = uuid4()
+    href = f"/collab?goal={b.goal_id}&" + (
+        f"patch={b.patch_id}" if b.patch_id is not None else f"draft={card_id}"
     )
     card = s.CapacityCard(
+        card_id=card_id,
         kind="collab_patch",
         title=tr("协作方案确认：{title}", title=goal.title),
         content=tr("请前往网页协作工作台核对并确认，AI 不会替你做出任何承诺。"),
         fields=fields,
-        arguments={"goal_id": str(b.goal_id), "ops": list(redacted_ops)},
+        arguments={
+            "goal_id": str(b.goal_id),
+            "ops": list(redacted_ops),
+            "note": clean_note,
+            "allow_elastic": b.allow_elastic,
+        },
         status="pending",
         actions=[],
         detail_link=s.CardLink(label=tr("前往网页协作工作台确认"), href=href),
