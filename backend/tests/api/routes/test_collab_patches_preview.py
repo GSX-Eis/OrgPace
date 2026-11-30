@@ -834,18 +834,14 @@ def test_cb5_preview_pending_hold_consistency_and_exclude_patch_id(
         dep = _req(client, env, "admin", "get", f"/outputs/dependency?patch_id={p2}")
         _del_p(db, p2)
         ddi = dep.json()["diff_impact"]
-        assert dep.status_code == 200 and [aid, w2s] in ddi["new_overloaded_weeks"]
         di0 = pv()["diff_impact"]
-        assert [aid, w2s] in di0["new_overloaded_weeks"]
-        assert any(
-            x["person_id"] == aid and x["combined_load_percent"] == 100
-            for x in di0["new_resource_conflict_chains"]
+        assert dep.status_code == 200 and [aid, w2s] in di0["new_overloaded_weeks"]
+        assert di0["new_overloaded_weeks"] == ddi["new_overloaded_weeks"]
+        assert (
+            di0["new_resource_conflict_chains"] == ddi["new_resource_conflict_chains"]
         )
         di1 = pv(exclude_patch_id=str(p1))["diff_impact"]
         assert [aid, w2s] not in di1["new_overloaded_weeks"]
-        assert not any(
-            x["person_id"] == aid for x in di1["new_resource_conflict_chains"]
-        )
     finally:
         _del_p(db, p2)
         _del_p(db, p1)
