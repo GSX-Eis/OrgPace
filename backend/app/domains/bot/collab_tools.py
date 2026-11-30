@@ -1,4 +1,4 @@
-"""Five read-only scheduling-graph query, analysis, sandbox, and joint-solve tools."""
+"""Six orthogonal scheduling-graph primitive tools for the Bot assistant."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from sqlmodel import Session, col, select
 
 from app.authz.principal import Principal
 from app.domains import scheduling_core as sc
+from app.domains.bot import schemas as s
 from app.domains.capacity import calendar
 from app.domains.capacity.models import CapacitySetting
 from app.domains.capacity.settings import require_enabled
@@ -42,6 +43,12 @@ _FB_K = {
     "load_change": "负荷调整",
     "work_delay": "延期影响提示",
     "person_offboard": "人员离职调整",
+}
+_SOFT_K = {
+    "unverified_capability_with_mentor": "老带新结对建议：已安排资深协作者带教",
+    "unverified_capability_solo": "能力提示：存在待核实或未达到建议等级的能力要求",
+    "elastic_quota_used": "负荷调整：需动用弹性空间",
+    "forecast_basis_used": "负荷参考：部分周次基于系统预测基线估算",
 }
 _STATIC_OP = {
     "remove_relation": "解除协作或先后顺序关联",
@@ -92,6 +99,15 @@ class SolveScheduleInput(BaseModel):
     timeout_seconds: float = Field(default=5.0, gt=0.1, le=15.0)
 
 
+class SubmitPatchForConfirmationInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    goal_id: UUID
+    ops: list[JsonValue] = Field(min_length=1)
+    note: str = Field(default="", max_length=1000)
+    allow_elastic: StrictBool = False
+    patch_id: UUID | None = None
+
+
 _SPECS: tuple[tuple[str, str, type[BaseModel]], ...] = (
     (
         "inspect_people",
@@ -117,6 +133,11 @@ _SPECS: tuple[tuple[str, str, type[BaseModel]], ...] = (
         "solve_schedule",
         "对指定目标的多项工作联合求解脱敏排期建议方案，仅推演不落库，超时或无解如实回报。",
         SolveScheduleInput,
+    ),
+    (
+        "submit_patch_for_confirmation",
+        "二次校验协作调整并生成大白话网页确认卡，绝不替员工或经理写入承诺或审批决定。",
+        SubmitPatchForConfirmationInput,
     ),
 )
 COLLAB_INPUT_MODELS = {k: m for k, _, m in _SPECS}
@@ -411,6 +432,38 @@ def _plain_op_summary(
     return out
 
 
+def _visible_op_eids(
+    raw_ops: Sequence[JsonValue],
+    p: Principal,
+    vis: cp.VisibilityMode,
+    emps: Mapping[UUID, om.Employee],
+) -> set[str]:
+    raw_ids: list[object] = []
+
+    def add_rel(r: object) -> None:
+        if isinstance(r, Mapping) and r.get("relation_type") == "person_collaboration":
+            raw_ids.extend((r.get("source_id"), r.get("target_id")))
+
+    for op in raw_ops:
+        if not isinstance(op, Mapping):
+            continue
+        cm_r = op.get("commitment")
+        raw_ids.append(cm_r.get("person_id") if isinstance(cm_r, Mapping) else None)
+        raw_ids.append(op.get("person_id"))
+        add_rel(op.get("relation"))
+        if isinstance(nc := op.get("new_commitments"), list):
+            for x in nc:
+                raw_ids.append(x.get("person_id") if isinstance(x, Mapping) else None)
+        if isinstance(nr := op.get("new_relations"), list):
+            for x in nr:
+                add_rel(x)
+    return {
+        str(uid)
+        for val in raw_ids
+        if (uid := _uid(val)) is not None and _can_view(p, vis, emps.get(uid))
+    }
+
+
 def _preview_payload(
     db: Session,
     p: Principal,
@@ -441,6 +494,7 @@ def _preview_payload(
     if on_read is not None:
         eids = {str(vp.employee_id) for vp in preview.feasibility.visible_people}
         eids |= _graph_eids(db, p.org_id, (goal,))
+        eids |= _visible_op_eids(ops, p, vis, emps)
         if preview.diff_impact is not None:
             eids.update(
                 s
@@ -658,12 +712,82 @@ def _solve_schedule(
     )
 
 
+def _submit_patch_for_confirmation(
+    db: Session,
+    p: Principal,
+    b: SubmitPatchForConfirmationInput,
+    on_read: Callable[[set[str]], None] | None,
+    *,
+    cards: list[s.Message] | None = None,
+) -> JsonValue:
+    preview, plain, goal, vis, emps = _preview_payload(
+        db, p, b.goal_id, b.ops, b.note, b.allow_elastic, on_read
+    )
+    if preview.hard_findings or preview.verdict == "infeasible":
+        return {
+            "error": tr("当前协作方案存在阻塞问题，暂无法生成确认卡，请先调整后重试。"),
+            "hard_findings": [f.model_dump(mode="json") for f in preview.hard_findings],
+        }
+    raw_maps = [
+        cast(Mapping[str, JsonValue], item)
+        for item in b.ops
+        if isinstance(item, Mapping)
+    ]
+    redacted_ops, _ = queries._redact_ops(raw_maps, p, vis, emps, False, p.user_id)
+    fields = [s.CardField(label=tr("协作目标"), value=goal.title)]
+    if plain:
+        fields.append(s.CardField(label=tr("建议调整"), value=tr("；").join(plain)))
+    if b.note.strip():
+        fields.append(s.CardField(label=tr("补充说明"), value=b.note.strip()))
+    if preview.soft_risks:
+        risks = list(
+            dict.fromkeys(
+                tr(_SOFT_K.get(r.code, "请留意协作负荷与能力提示"))
+                for r in preview.soft_risks
+            )
+        )
+        fields.append(s.CardField(label=tr("风险提示"), value=tr("；").join(risks)))
+    if preview.verdict == "withheld" or preview.feasibility.withheld:
+        fields.append(
+            s.CardField(
+                label=tr("说明"),
+                value=tr(
+                    "部分跨部门明细已按隐私策略脱敏，请在网页端查看完整确认状态。"
+                ),
+            )
+        )
+    href = f"/collab?goal={b.goal_id}" + (
+        f"&patch={b.patch_id}" if b.patch_id is not None else ""
+    )
+    card = s.CapacityCard(
+        kind="collab_patch",
+        title=tr("协作方案确认：{title}", title=goal.title),
+        content=tr("请前往网页协作工作台核对并确认，AI 不会替你做出任何承诺。"),
+        fields=fields,
+        arguments={"goal_id": str(b.goal_id), "ops": list(redacted_ops)},
+        status="pending",
+        actions=[],
+        detail_link=s.CardLink(label=tr("前往网页协作工作台确认"), href=href),
+    )
+    if cards is not None:
+        cards.append(card)
+    dl = card.detail_link.model_dump(mode="json") if card.detail_link else None
+    return {
+        "card_id": str(card.card_id),
+        "status": "pending",
+        "detail_link": dl,
+        "summary": cast(JsonValue, plain),
+        "message": tr("已生成协作确认卡，请前往网页协作工作台核对并确认。"),
+    }
+
+
 _HANDLERS: dict[type[BaseModel], Callable[..., JsonValue]] = {
     InspectPeopleInput: _inspect_people,
     InspectGraphInput: _inspect_graph,
     AnalyzeOutputInput: _analyze_output,
     ProposeGraphPatchInput: _propose_graph_patch,
     SolveScheduleInput: _solve_schedule,
+    SubmitPatchForConfirmationInput: _submit_patch_for_confirmation,
 }
 
 
@@ -673,8 +797,12 @@ def call_collab_function(
     function: str,
     arguments: dict[str, JsonValue],
     *,
+    cards: list[s.Message] | None = None,
     on_read: Callable[[set[str]], None] | None = None,
 ) -> JsonValue:
-    """Dispatch one of the 5 read-only collab query/sandbox/solve tools."""
+    """Dispatch one of the 6 collab query/sandbox/solve/confirmation tools."""
     body = COLLAB_INPUT_MODELS[function].model_validate(arguments)
-    return _HANDLERS[type(body)](db, p, body, on_read)
+    handler = _HANDLERS[type(body)]
+    if isinstance(body, SubmitPatchForConfirmationInput):
+        return handler(db, p, body, on_read, cards=cards)
+    return handler(db, p, body, on_read)
