@@ -623,3 +623,45 @@ def test_redact_dedups_hidden_cross_department_findings(tx_db: Session) -> None:
     assert not pv.feasibility.withheld
     ov = [f for f in pv.hard_findings if f.code == "over_capacity"]
     assert len(ov) == 1 and ov[0].person_id is None and ov[0].week_start == W1
+
+
+def test_cb7_single_preview_snapshot_consistency(
+    tx_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, prev = _Env(tx_db, "CB7Snap"), commit_gate.preview_patch
+    ua, ea, pa = env.emp("Alice", env.da, mgr=frozenset({env.da}))
+    env.week(ea, 10, ua)
+    g, w = env.gw(ua, cap_req=False)
+    probe = sc.GraphPatch(ops=(sc.UpsertCommitment(_cm(ea, w.id, 20)),))
+    fp_clean = prev(pa, tx_db, g.id, probe, now=NOW).graph_fingerprint
+
+    orig_apply = sc.apply_patch
+    inserted = False
+
+    def _apply_and_mutate(graph: sc.WorldGraph, patch: sc.GraphPatch) -> sc.WorldGraph:
+        nonlocal inserted
+        res = orig_apply(graph, patch)
+        if not inserted:
+            inserted = True
+            hold_ops = encode_patch(
+                sc.GraphPatch(ops=(sc.UpsertCommitment(_cm(ea, w.id, 55)),))
+            )
+            env.mk(
+                cm.CollabPatch,
+                {
+                    "goal_id": g.id,
+                    "kind": cm.PatchKind.PROPOSE,
+                    "status": cm.PatchStatus.PENDING,
+                    "ops": hold_ops,
+                    "proposed_by_user_id": ua,
+                    "hold_expires_at": NOW + timedelta(hours=1),
+                },
+            )
+        return res
+
+    monkeypatch.setattr(sc, "apply_patch", _apply_and_mutate)
+    pv_mid = prev(pa, tx_db, g.id, probe, now=NOW)
+    assert inserted
+    assert pv_mid.graph_fingerprint == fp_clean and pv_mid.is_feasible
+    pv_after = prev(pa, tx_db, g.id, probe, now=NOW)
+    assert pv_after.graph_fingerprint != fp_clean and not pv_after.is_feasible

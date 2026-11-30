@@ -718,3 +718,32 @@ def test_cb5_all_done_rejects_empty_approvals_vacuous_truth(
         cg.commit_patch(pm, tx_db, pr.id, now=NOW)
     tx_db.refresh(pr)
     assert pr.status == PS.PENDING
+
+
+@pytest.mark.parametrize("kind", ["shift", "work_delay"])
+def test_cb3_same_goal_new_commitment_with_pending_shift(
+    tx_db: Session, kind: str
+) -> None:
+    env = _Env(tx_db, f"CB3Same-{kind}")
+    um, _, pm = env.emp("Mgr", env.da, mgr=True)
+    _, _, req = env.emp("Req", env.da)
+    eu, ee, _ = env.emp("Emp", env.da)
+    w2 = W1 + timedelta(days=7)
+    (env.week(ee, 10, eu), env.week(ee, 40, eu, w2))
+    g, work = env.gw(um)
+    g.target_end = W1_END + timedelta(days=7)
+    tx_db.add(g)
+    tx_db.flush()
+    op: sc.PatchOp = (
+        SW(str(work.id), 7, True)
+        if kind == "shift"
+        else sc.InjectRTFeedback("work_delay", work_id=str(work.id), delay_days=7)
+    )
+    assert _pp(req, tx_db, g.id, GP(ops=(op,))).status == PS.PENDING
+    patch = _p(ee, work.id, 40)
+    pv = cg.preview_patch(pm, tx_db, g.id, patch, now=NOW)
+    assert not pv.is_feasible
+    assert any(f.code == "over_capacity" for f in pv.hard_findings)
+    with pytest.raises(PatchValidationFailed) as exc:
+        _pp(pm, tx_db, g.id, patch)
+    assert "over_capacity" in exc.value.codes
