@@ -40,6 +40,7 @@ function SettingsForm({ orgId }: { orgId: string }) {
     queryKey: collabSettingsKey,
     queryFn: async () =>
       (await CollabService.getCollabSettings({ path: { org_id: orgId } })).data,
+    retry: false,
   })
   const [changes, setChanges] = useState<CapacitySettingsInput | null>(null)
   const [capInput, setCapInput] = useState<string | null>(null)
