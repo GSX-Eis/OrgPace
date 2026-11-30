@@ -16,7 +16,7 @@ from sqlmodel import Session, select
 
 from app.core.db import engine
 from app.core.security import create_access_token
-from app.domains.audit.models import AuditEvent
+from app.domains.audit.models import ActorKind, AuditEvent
 from app.domains.capability import models as capm
 from app.domains.capacity import models as cap
 from app.domains.change_request.models import ProfileChangeRequest
@@ -426,4 +426,57 @@ def test_c6_withdraw_releases_hold_and_blocks_non_proposer(
     assert (
         post("foreign", "/patches", {"goal_id": str(env.gm), "ops": []}).status_code
         == 404
+    )
+
+
+def test_b1_authz_precedes_expiry_mutation_and_system_audit(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    def post(r: str, p: str, js: Any = None) -> httpx.Response:
+        return _call(client, env, r, "post", p, js)
+
+    p_js = {"goal_id": str(env.gm), "ops": [_op(env.eid["emp_b2"], env.w2, 40)]}
+    r1 = post("owner", "/patches", p_js)
+    assert r1.status_code == 201 and (pid := r1.json()["id"])
+    pr = db.get(CP, UUID(pid))
+    assert pr is not None
+    pr.hold_expires_at = NOW - timedelta(hours=1)
+    db.add(pr)
+    db.commit()
+
+    # Unauthorized callers on expired patch must get 403 without mutating state or audit.
+    assert (
+        post("owner", f"/patches/{pid}/decide", {"decision": "approved"}).status_code
+        == 403
+    )
+    assert (
+        post("emp_a", f"/patches/{pid}/decide", {"decision": "approved"}).status_code
+        == 403
+    )
+    assert post("emp_a", f"/patches/{pid}/withdraw").status_code == 403
+    db.expire_all()
+    assert (
+        pr2 := db.get(CP, UUID(pid))
+    ) is not None and pr2.status == cm.PatchStatus.PENDING
+    assert not _q(
+        db, AuditEvent, org_id=env.oid, action="collab.patch_failed", target_id=pid
+    )
+
+    # Authorized caller triggers expiry -> 409 + persisted failed + SYSTEM_WORKER audit.
+    assert (
+        post("emp_b2", f"/patches/{pid}/decide", {"decision": "approved"}).status_code
+        == 409
+    )
+    db.expire_all()
+    assert (
+        pr3 := db.get(CP, UUID(pid))
+    ) is not None and pr3.status == cm.PatchStatus.FAILED
+    assert pr3.fail_reason == "expired"
+    evs = _q(
+        db, AuditEvent, org_id=env.oid, action="collab.patch_failed", target_id=pid
+    )
+    assert (
+        len(evs) == 1
+        and evs[0].actor_type == ActorKind.SYSTEM_WORKER
+        and evs[0].actor_id is None
     )
