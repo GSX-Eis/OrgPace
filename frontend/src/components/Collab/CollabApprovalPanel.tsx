@@ -25,6 +25,7 @@ import {
   type PatchOpSummaryContext,
   patchFailReasonText,
   patchOpSummary,
+  patchWorkTitles,
   rejectionReasonEntry,
   roleInWorkLabel,
 } from "./plainLabels"
@@ -155,12 +156,16 @@ export function CollabApprovalPanel({
     const gid = focusQ.data?.goal_id
     if (gid && gid !== goalId && onLocateGoal) onLocateGoal(gid)
   }, [focusQ.data?.goal_id, goalId, onLocateGoal])
+  const focus = focusQ.data
   useEffect(() => {
-    if (rejId && !pending.some((p) => p.id === rejId && canActOn(p))) {
+    const ok =
+      pending.some((p) => p.id === rejId && canActOn(p)) ||
+      (focus?.id === rejId && canActOn(focus))
+    if (rejId && !ok) {
       setRejId(null)
       setReason("")
     }
-  }, [pending, rejId])
+  }, [pending, focus, rejId])
 
   const onError = async (e: unknown) => {
     const st = e instanceof AxiosError ? e.response?.status : 0
@@ -230,7 +235,10 @@ export function CollabApprovalPanel({
     const reasons = (p.approvals ?? [])
       .map((a) => rejectionReasonEntry(a, user?.id))
       .filter((x): x is NonNullable<typeof x> => !!x)
-    const opCtx: PatchOpSummaryContext = { workTitles, personNames: baseNames }
+    const opCtx: PatchOpSummaryContext = {
+      workTitles: patchWorkTitles(p.ops, workTitles),
+      personNames: baseNames,
+    }
     const act = (d: "approved" | "rejected", r?: string | null) => {
       withdraw.reset()
       decide.mutate({ id: p.id, d, r, allowElastic: Boolean(p.allow_elastic) })

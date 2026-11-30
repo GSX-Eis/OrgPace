@@ -59,7 +59,7 @@
   "draftPreviewLoading": "正在校验方案可行性与影响…",
   "draftPreviewFeasible": "沙盒校验通过，可提交确认。",
   "draftPreviewSoftRisk": "沙盒校验通过（附负荷或能力提示），可按需提交确认。",
-  "draftPreviewWithheld": "部分跨部门明细按隐私策略已扣留，请核对后决定是否提交。",
+  "draftPreviewWithheld": "受跨部门可见性边界限制，暂无法完成全局预检，当前不可直接提交。",
   "draftPreviewBlocked": "当前草稿存在不可直接提交的问题，请调整后再试。",
   "draftSubmitBtn": "提交协作提议",
   "draftSubmitted": "已提交协作提议",

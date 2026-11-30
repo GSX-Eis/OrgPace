@@ -26,7 +26,6 @@ import {
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import {
   Select,
@@ -41,7 +40,9 @@ import { DependencyTab } from "./DependencyTab"
 import {
   type CollabLabelKey,
   collabLabel,
+  hasRedactedOp,
   patchOpSummary,
+  patchWorkTitles,
   roleInWorkLabel,
 } from "./plainLabels"
 import { ScheduleTab } from "./ScheduleTab"
@@ -306,33 +307,6 @@ function FormDrawer(p: {
   )
 }
 
-function SelectField(p: {
-  label: string
-  value: string
-  onChange: (v: string) => void
-  options: [string, string][]
-  disabled?: boolean
-  placeholder?: string
-}) {
-  return (
-    <div className="space-y-1 text-xs">
-      <span className="block">{p.label}</span>
-      <Select value={p.value} onValueChange={p.onChange} disabled={p.disabled}>
-        <SelectTrigger aria-label={p.label} size="sm">
-          <SelectValue placeholder={p.placeholder} />
-        </SelectTrigger>
-        <SelectContent>
-          {p.options.map(([v, label]) => (
-            <SelectItem key={v} value={v}>
-              {label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
-  )
-}
-
 function DraftCardBanner(p: {
   orgId: string
   draftCardId: string
@@ -350,20 +324,20 @@ function DraftCardBanner(p: {
   })
   const dq = useQuery({
     queryKey: ["collab", p.orgId, "draft-card", p.draftCardId] as const,
-    queryFn: async () =>
-      (
-        await S.getCollabDraftCard({
-          path: { ...path, card_id: p.draftCardId },
-        })
-      ).data,
+    queryFn: () =>
+      S.getCollabDraftCard({ path: { ...path, card_id: p.draftCardId } }).then(
+        (r) => r.data,
+      ),
     retry: false,
   })
   const card = dq.data
+  const ops = card?.ops ?? []
+  const redacted = ops.some(hasRedactedOp)
   const pq = useQuery({
     queryKey: ["collab", p.orgId, "draft-preview", p.draftCardId] as const,
-    queryFn: async () =>
-      (await S.previewCollabPatch({ path, body: body(card!) })).data,
-    enabled: Boolean(card),
+    queryFn: () =>
+      S.previewCollabPatch({ path, body: body(card!) }).then((r) => r.data),
+    enabled: Boolean(card && !redacted),
     retry: false,
   })
   const sub = useMutation({
@@ -396,54 +370,48 @@ function DraftCardBanner(p: {
     )
   }
   const pv = pq.data
+  const pvPend = !redacted && pq.isPending
   const bad = Boolean(
-    pv &&
-      (pv.committable === false || !pv.is_feasible || pv.hard_findings?.length),
+    pv && (!pv.committable || !pv.is_feasible || pv.hard_findings?.length),
   )
-  const held = Boolean(
-    pv && (pv.verdict === "withheld" || pv.feasibility.withheld),
-  )
+  const held =
+    redacted ||
+    Boolean(pv && (pv.verdict === "withheld" || pv.feasibility.withheld))
+  const pvErr = redacted || pq.isError || bad
   const errCls = "text-xs text-destructive"
-  const pvErr = pq.isError || bad
-  const pvKey = held
-    ? "collab.draftPreviewWithheld"
-    : bad
-      ? "collab.draftPreviewBlocked"
-      : pv?.soft_risks?.length
-        ? "collab.draftPreviewSoftRisk"
-        : "collab.draftPreviewFeasible"
-  const pvMsg = pq.isPending
-    ? t("collab.draftPreviewLoading")
-    : pq.isError
-      ? collabErrorMessage(pq.error, t)
-      : pv && t(pvKey)
-  const pvCls = pvErr
-    ? errCls
-    : held || pq.isPending
-      ? muted
-      : "text-xs text-emerald-700 dark:text-emerald-300"
-  const workTitles = Object.fromEntries(p.works.map((w) => [w.id, w.title]))
-  const lines = card.summary_lines?.length
-    ? card.summary_lines
-    : (card.ops ?? []).map((op) => patchOpSummary(op, { workTitles }))
+  const [pvMsg, pvCls] = (() => {
+    if (pvPend) return [t("collab.draftPreviewLoading"), muted]
+    if (held) return [t("collab.draftPreviewWithheld"), muted]
+    if (pq.isError) return [collabErrorMessage(pq.error, t), errCls]
+    if (!pv) return [null, muted]
+    if (bad) return [t("collab.draftPreviewBlocked"), errCls]
+    const k = pv.soft_risks?.length
+      ? "collab.draftPreviewSoftRisk"
+      : "collab.draftPreviewFeasible"
+    return [t(k), "text-xs text-emerald-700 dark:text-emerald-300"]
+  })()
+  const workTitles = patchWorkTitles(
+    ops,
+    Object.fromEntries(p.works.map((w) => [w.id, w.title])),
+  )
+  const lines =
+    ops.length > 0
+      ? ops.map((op) => patchOpSummary(op, { workTitles }))
+      : (card.summary_lines ?? [])
   const subErr = collabErrorMessage(sub.error, t)
-  const busy = sub.isPending
-  const submitDraft = () => sub.mutate(card)
   return (
     <SectionCard
       aria-label={t("collab.draftRegionAria")}
       data-draft-card-id={card.card_id}
       className="space-y-2 border-primary/40 bg-primary/5"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-sm font-semibold">{card.title}</h2>
-          <Badge variant="outline">{t("collab.draftBadge")}</Badge>
-          {card.allow_elastic && (
-            <Badge variant="secondary">{t("collab.elasticBadge")}</Badge>
-          )}
-        </div>
-        <span className={muted}>{card.goal_title}</span>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-sm font-semibold">{card.title}</h2>
+        <Badge variant="outline">{t("collab.draftBadge")}</Badge>
+        {card.allow_elastic && (
+          <Badge variant="secondary">{t("collab.elasticBadge")}</Badge>
+        )}
+        <span className={`ml-auto ${muted}`}>{card.goal_title}</span>
       </div>
       {lines.length > 0 ? (
         <ul className={`list-disc space-y-0.5 pl-4 ${muted}`}>
@@ -455,27 +423,27 @@ function DraftCardBanner(p: {
         card.note && <p className={muted}>{card.note}</p>
       )}
       {pvMsg && (
-        <p role={pvErr ? "alert" : "status"} className={pvCls}>
+        <p role={pvErr && !held ? "alert" : "status"} className={pvCls}>
           {pvMsg}
         </p>
       )}
       {subErr && (
-        <p role="alert" className={errCls}>
+        <p role="alert" className="text-xs text-destructive">
           {subErr}
         </p>
       )}
       <div className="flex flex-wrap gap-2">
         <Button
           size="sm"
-          disabled={busy || pq.isPending || pvErr}
-          onClick={submitDraft}
+          disabled={sub.isPending || pvPend || pvErr}
+          onClick={() => sub.mutate(card)}
         >
           {t("collab.draftSubmitBtn")}
         </Button>
         <Button
           size="sm"
           variant="ghost"
-          disabled={busy}
+          disabled={sub.isPending}
           onClick={() => void p.onDone()}
         >
           {t("common.actions.cancel")}
@@ -502,17 +470,16 @@ export function CollabWorkbench({
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
-  const elasticId = useId()
   const [goalOpen, setGoalOpen] = useState(false)
   const [workOpen, setWorkOpen] = useState(false)
   const [inviteOpen, setInviteOpen] = useState(false)
   const [workKind, setWorkKind] = useState<WorkKind>("execution")
-  const [inv, setInv] = useState<{
-    w: string
-    p: string
-    r: InviteRole
-    el: boolean
-  }>({ w: "", p: "", r: "execution", el: false })
+  const [inv, setInv] = useState({
+    w: "",
+    p: "",
+    r: "execution" as InviteRole,
+    el: false,
+  })
 
   const path = { org_id: orgId }
   const goalsQuery = useQuery({
@@ -533,26 +500,30 @@ export function CollabWorkbench({
   })
   const employeesQ = useQuery({
     queryKey: ["collab", orgId, "visible-employees"] as const,
-    queryFn: async () =>
-      (
-        await EmployeesService.readEmployees({
+    queryFn: async () => {
+      const all: { id: string; display_name: string }[] = []
+      for (let skip = 0; ; skip += 100) {
+        const { data: res } = await EmployeesService.readEmployees({
           path,
-          query: { employment_status: "active", limit: 100 },
+          query: { employment_status: "active", skip, limit: 100 },
         })
-      ).data.data,
+        all.push(...res.data)
+        if (!res.data.length || all.length >= res.count) return all
+      }
+    },
     enabled: Boolean(currentGoalId && inviteOpen),
   })
   const tab = resolveTab(activeTab, selectedPatchId)
   const d = detailQuery.data
   const works = d?.works ?? []
-  const effWorkId = works.some((w) => w.id === inv.w)
-    ? inv.w
-    : (works[0]?.id ?? "")
-  const selWork = works.find((w) => w.id === effWorkId)
   const emps = employeesQ.data ?? []
-  const effPersonId = emps.some((e) => e.id === inv.p)
-    ? inv.p
-    : (emps[0]?.id ?? "")
+  const pick = (xs: readonly { id: string }[], id: string) =>
+    xs.some((x) => x.id === id) ? id : (xs[0]?.id ?? "")
+  const effWorkId = pick(works, inv.w)
+  const selWork = works.find((w) => w.id === effWorkId)
+  const effPersonId = pick(emps, inv.p)
+  const refresh = () =>
+    client.invalidateQueries({ queryKey: collabKeys.all(orgId) })
   const createGoal = useMutation({
     mutationFn: (fd: FormData) =>
       CollabService.createCollabGoal({ path, body: buildGoalInput(fd) }),
@@ -572,7 +543,7 @@ export function CollabWorkbench({
     onSuccess: async () => {
       setWorkOpen(false)
       toast.success(t("collab.workSubmitted"))
-      await client.invalidateQueries({ queryKey: collabKeys.all(orgId) })
+      await refresh()
     },
   })
   const inviteCollaborator = useMutation({
@@ -592,7 +563,7 @@ export function CollabWorkbench({
       setInviteOpen(false)
       setInv((s) => ({ ...s, el: false }))
       toast.success(t("collab.inviteSubmitted"))
-      await client.invalidateQueries({ queryKey: collabKeys.all(orgId) })
+      await refresh()
     },
   })
   const grid = (specs: [string, string, ComponentProps<typeof Input>][]) => (
@@ -670,6 +641,43 @@ export function CollabWorkbench({
       </SectionCard>
     )
 
+  const [ws, we] = [selWork?.window_start, selWork?.window_end]
+  const sel = (k: "w" | "p" | "r", lk: string) => {
+    const opts: [string, string][] =
+      k === "w"
+        ? works.map((w) => [w.id, w.title])
+        : k === "p"
+          ? emps.map((e) => [e.id, e.display_name])
+          : INVITE_ROLES.map((r) => [r, roleInWorkLabel(r)])
+    return (
+      <label className="block space-y-1 text-xs">
+        <span className="block">{t(lk)}</span>
+        <select
+          aria-label={t(lk)}
+          value={k === "w" ? effWorkId : k === "p" ? effPersonId : inv.r}
+          disabled={k === "p" && (employeesQ.isPending || !emps.length)}
+          onChange={(e) => setInv((s) => ({ ...s, [k]: e.target.value }))}
+          className="block h-8 w-full rounded-md border bg-background px-2 text-xs"
+        >
+          {!opts.length && k === "p" && (
+            <option value="">
+              {t(
+                employeesQ.isPending
+                  ? "collab.invitePeopleLoading"
+                  : "collab.inviteNoPeople",
+              )}
+            </option>
+          )}
+          {opts.map(([ov, ol]) => (
+            <option key={ov} value={ov}>
+              {ol}
+            </option>
+          ))}
+        </select>
+      </label>
+    )
+  }
+
   return wrap(
     <>
       <TopbarActions>
@@ -700,14 +708,11 @@ export function CollabWorkbench({
           orgId={orgId}
           draftCardId={draftCardId}
           works={works}
-          onDone={async (gid, pid) => {
-            if (pid)
-              await client.invalidateQueries({
-                queryKey: collabKeys.all(orgId),
-              })
+          onDone={async (goal, patch) => {
+            if (patch) await refresh()
             onSearchChange(
-              pid
-                ? { goal: gid, tab: "approvals", patch: pid }
+              patch
+                ? { goal, tab: "approvals", patch }
                 : {
                     goal: currentGoalId,
                     tab: activeTab,
@@ -814,9 +819,7 @@ export function CollabWorkbench({
                         })
                     : undefined
                 }
-                onRefresh={() =>
-                  client.invalidateQueries({ queryKey: collabKeys.all(orgId) })
-                }
+                onRefresh={refresh}
               />
             </TabsContent>
           </Tabs>
@@ -893,38 +896,13 @@ export function CollabWorkbench({
               : null
           }
         >
-          <SelectField
-            label={t("collab.inviteWork")}
-            value={effWorkId}
-            onChange={(w) => setInv((s) => ({ ...s, w }))}
-            options={works.map((w) => [w.id, w.title])}
-          />
-          <SelectField
-            label={t("collab.invitePerson")}
-            value={effPersonId}
-            onChange={(p) => setInv((s) => ({ ...s, p }))}
-            options={emps.map((e) => [e.id, e.display_name])}
-            disabled={employeesQ.isPending || !emps.length}
-            placeholder={t(
-              employeesQ.isPending
-                ? "collab.invitePeopleLoading"
-                : "collab.inviteNoPeople",
-            )}
-          />
-          <SelectField
-            label={t("collab.inviteRole")}
-            value={inv.r}
-            onChange={(r) => setInv((s) => ({ ...s, r: r as InviteRole }))}
-            options={INVITE_ROLES.map((r) => [r, roleInWorkLabel(r)])}
-          />
+          {sel("w", "collab.inviteWork")}
+          {sel("p", "collab.invitePerson")}
+          {sel("r", "collab.inviteRole")}
           <div key={effWorkId}>
             {grid([
-              [
-                "collab.workStart",
-                "start_date",
-                dayIn(0, selWork?.window_start),
-              ],
-              ["collab.workEnd", "end_date", dayIn(7, selWork?.window_end)],
+              ["collab.workStart", "start_date", dayIn(0, ws)],
+              ["collab.workEnd", "end_date", dayIn(7, we)],
               [
                 "collab.workAllocation",
                 "allocation_percent",
@@ -932,14 +910,11 @@ export function CollabWorkbench({
               ],
             ])}
           </div>
-          <label
-            htmlFor={elasticId}
-            className="flex items-center gap-2 text-xs font-medium"
-          >
-            <Checkbox
-              id={elasticId}
+          <label className="flex items-center gap-2 text-xs font-medium">
+            <input
+              type="checkbox"
               checked={inv.el}
-              onCheckedChange={(v) => setInv((s) => ({ ...s, el: v === true }))}
+              onChange={(e) => setInv((s) => ({ ...s, el: e.target.checked }))}
             />
             {t("collab.inviteElasticLabel")}
           </label>

@@ -9,8 +9,10 @@ import {
   approvalDecisionLabel,
   type CollabLabelKey,
   collabLabel,
+  hasRedactedOp,
   patchFailReasonText,
   patchOpSummary,
+  patchWorkTitles,
   rejectionReasonEntry,
   relationLabel,
   roleInWorkLabel,
@@ -352,45 +354,58 @@ describe("plainLabels and bilingual collab dictionary", () => {
       workTitles: { w1: "API", w2: "QA" },
       personNames: { p1: "Bob", p2: "Alice" },
     }
-    const c = { person_id: "p1", allocation_percent: 40 }
-    const d = { start_date: "2026-12-01", end_date: "2026-12-05" }
-    const u = (o: Record<string, unknown>) =>
-      patchOpSummary({ op: "upsert_commitment", commitment: o }, ctx)
-    const p = (op: Record<string, unknown>) => patchOpSummary(op, ctx)
+    const c = {
+      person_id: "p1",
+      allocation_percent: 40,
+      start_date: "2026-12-01",
+      end_date: "2026-12-05",
+    }
+    const say = (op: Record<string, unknown>) => patchOpSummary(op, ctx)
+    const ok = (op: Record<string, unknown>, k: string) =>
+      assert.equal(say(op).includes(k), true)
+    const uc = (o: Record<string, unknown>) =>
+      say({ op: "upsert_commitment", commitment: { ...c, ...o } })
+    const rel = (t: string, s: string, u: string, k: string, x?: boolean) =>
+      ok(
+        {
+          op: "add_relation",
+          relation: {
+            relation_type: t,
+            source_id: s,
+            target_id: u,
+            person_redacted: x,
+          },
+        },
+        k,
+      )
     for (const loc of ["zh-CN", "en"] as const) {
       await setLocale(loc, { invalidate: false })
-      const a = u({ ...c, ...d, person_name: "Bob", work_id: "w1" })
-      const b = u({ ...c, ...d, work_id: "w2", role_in_work: "co_design" })
-      const r = u({ ...c, ...d, work_id: "w1", person_redacted: true })
+      const [a, b, r] = [
+        uc({ person_name: "Bob", work_id: "w1" }),
+        uc({ work_id: "w2", role_in_work: "co_design" }),
+        uc({ work_id: "w1", person_redacted: true }),
+      ]
       assert.notEqual(a, b)
-      for (const s of [a, b])
-        for (const k of ["Bob", "40%", "2026-12-01"])
-          assert.equal(s.includes(k), true)
+      for (const k of ["Bob", "40%", "2026-12-01"])
+        assert.equal(a.includes(k) && b.includes(k), true)
       assert.equal(a.includes("API") && b.includes("QA"), true)
       assert.equal(r.includes("API") && !r.includes("40%"), true)
-      const rm = p({ op: "remove_work", work_id: "w1" })
-      const sh = p({ op: "shift_work_window", work_id: "w2", delta_days: 3 })
-      const sp = p({ op: "split_work", source_work_id: "w1" })
-      const mg = p({ op: "merge_works", source_work_ids: ["w1", "w2"] })
-      const wd = p({
-        op: "add_relation",
-        relation: {
-          relation_type: "work_dependency",
-          source_id: "w1",
-          target_id: "w2",
-        },
-      })
-      const pc = p({
-        op: "add_relation",
-        relation: {
-          relation_type: "person_collaboration",
-          source_id: "p2",
-          person_redacted: true,
-        },
-      })
-      assert.equal(rm.includes("API") && sh.includes("QA"), true)
-      assert.equal(sp.includes("API") && mg.includes("API + QA"), true)
-      assert.equal(wd.includes("API → QA") && pc.includes("Alice"), true)
+      ok({ op: "remove_work", work_id: "w1" }, "API")
+      ok({ op: "shift_work_window", work_id: "w2", delta_days: 3 }, "QA")
+      ok({ op: "split_work", source_work_id: "w1" }, "API")
+      ok({ op: "merge_works", source_work_ids: ["w1", "w2"] }, "API + QA")
+      rel("work_dependency", "w1", "w2", "API → QA")
+      rel("person_collaboration", "p2", "redacted", "Alice", true)
     }
+    assert.deepEqual(
+      patchWorkTitles([
+        { op: "add_work", work: { work_id: "1", title: "A" } },
+        { op: "split_work", new_works: [{ work_id: "2", title: "B" }] },
+        { op: "merge_works", merged_work: { work_id: "3", title: "C" } },
+        { op: "add_work", redacted: true, work: { work_id: "4", title: "X" } },
+      ]),
+      { 1: "A", 2: "B", 3: "C" },
+    )
+    assert.equal(hasRedactedOp({ redacted: true }), true)
   })
 })

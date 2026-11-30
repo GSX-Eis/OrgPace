@@ -59,7 +59,7 @@
   "draftPreviewLoading": "Checking proposal feasibility and impact...",
   "draftPreviewFeasible": "Preview check passed and is ready to submit.",
   "draftPreviewSoftRisk": "Preview passed with workload or capability notices; ready to submit.",
-  "draftPreviewWithheld": "Some cross-department details are withheld by policy; please review before submitting.",
+  "draftPreviewWithheld": "Cross-department visibility limits full preview; submission is currently unavailable.",
   "draftPreviewBlocked": "This draft currently has blocking issues and cannot be submitted as-is.",
   "draftSubmitBtn": "Submit Collaboration Proposal",
   "draftSubmitted": "Collaboration proposal submitted",
