@@ -150,35 +150,69 @@ def _card_matches(card: s.Message, act: dict[str, JsonValue]) -> bool:
     )
 
 
+def _is_complete_scope(sc: object) -> bool:
+    if not isinstance(sc, dict):
+        return False
+    if not isinstance(sc.get("managed_department_ids"), list) or not isinstance(
+        sc.get("visible_employee_ids"), list
+    ):
+        return False
+    if (
+        "read_employee_ids" in sc
+        and sc.get("read_scope_format") != store.READ_SCOPE_FORMAT
+    ):
+        return False
+    if "collab_read_employee_ids" in sc and not isinstance(
+        sc.get("collab_visibility_mode"), str
+    ):
+        return False
+    return True
+
+
 def _scope_changed_for_action(
     db: Session,
     p: Principal,
     session: BotSession,
     action: dict[str, JsonValue],
-    messages: list[MessagePublic],
+    raw_messages: list[MessagePublic],
+    filtered_messages: list[MessagePublic],
 ) -> bool:
     current = store.session_scope(db, p)
     saved = store.load_state(db, session, scoped=True)
-    if (
-        isinstance(saved, dict)
-        and "scope" in saved
-        and store.scope_shrank(saved["scope"], current)
-    ):
-        return True
-    latest: JsonValue | None = None
-    for msg in reversed(messages):
-        if (
-            msg.role == "assistant"
-            and isinstance(msg.payload, dict)
-            and (sc := msg.payload.get("scope")) is not None
-        ):
-            latest = latest if latest is not None else sc
-            if any(
-                _card_matches(c, action)
-                for c in s.TurnResponse.model_validate(msg.payload).messages
+    if isinstance(saved, dict):
+        if "scope" in saved:
+            if not _is_complete_scope(saved["scope"]) or store.scope_shrank(
+                saved["scope"], current
             ):
-                return store.scope_shrank(sc, current)
-    return latest is not None and store.scope_shrank(latest, current)
+                return True
+        elif store.scope_shrank(
+            None,
+            current,
+            legacy_sensitive=store._legacy_sensitive(raw_messages, saved),
+        ):
+            return True
+    filtered_by_id = {m.id: m for m in filtered_messages}
+    for msg in reversed(raw_messages):
+        if msg.role != "assistant" or not isinstance(msg.payload, dict):
+            continue
+        if not any(
+            _card_matches(c, action)
+            for c in s.TurnResponse.model_validate(msg.payload).messages
+        ):
+            continue
+        fmsg = filtered_by_id.get(msg.id)
+        if fmsg is None or not isinstance(fmsg.payload, dict):
+            return True
+        if not any(
+            _card_matches(c, action)
+            for c in s.TurnResponse.model_validate(fmsg.payload).messages
+        ):
+            return True
+        sc = msg.payload.get("scope")
+        if sc is not None:
+            return not _is_complete_scope(sc) or store.scope_shrank(sc, current)
+        return False
+    return False
 
 
 def callback(db: Session, p: Principal, event: Event, identity: str) -> Reply | str:
@@ -244,15 +278,18 @@ def callback(db: Session, p: Principal, event: Event, identity: str) -> Reply | 
         return tr("当前请求较多，请稍后再试")
     if session.last_activity_at <= utc_now() - timedelta(hours=2):
         return tr("会话已过期，请重新开始对话。")
-    session_messages = store.messages_for(db, session)
-    if _scope_changed_for_action(db, p, session, row.action, session_messages):
+    raw_messages = store.messages_for(db, session)
+    filtered_messages = store.list_messages(db, p, session.id)
+    if _scope_changed_for_action(
+        db, p, session, row.action, raw_messages, filtered_messages
+    ):
         return tr("你的权限已变化，这条之前的回复已隐藏，请重新提问")
     raw_action = row.action.get("action")
     if not isinstance(raw_action, str) or "collab" in raw_action:
         return tr("协作确认与审批仅限网页端操作，请前往网页处理。")
     cards = [
         c
-        for m in session_messages
+        for m in filtered_messages
         if m.role == "assistant" and isinstance(m.payload, dict)
         for c in s.TurnResponse.model_validate(m.payload).messages
     ]

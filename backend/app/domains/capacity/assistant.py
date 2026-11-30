@@ -732,7 +732,17 @@ def act(
         ),
         None,
     )
-    if card is None or card.status != "pending" or action not in card.actions:
+    if card is None:
+        raise CapacityConflict()
+    if card.kind == "collab_patch":
+        card = card.model_copy(deep=True)
+        card.actions = []
+        card.status, card.result = (
+            "failed",
+            tr("协作确认与审批仅限网页端操作，请前往网页处理。"),
+        )
+        return card
+    if card.status != "pending" or action not in card.actions:
         raise CapacityConflict()
     if card.kind == "demand_reply":
         latest = next(
@@ -749,12 +759,6 @@ def act(
             raise CapacityConflict()
     card = card.model_copy(deep=True)
     card.actions = []
-    if card.kind == "collab_patch":
-        card.status, card.result = (
-            "failed",
-            tr("协作确认与审批仅限网页端操作，请前往网页处理。"),
-        )
-        return card
     if action.action == "cancel_capacity":
         card.status, card.result = "cancelled", tr("已取消，未提交")
         return card
@@ -773,6 +777,7 @@ def act(
                 tr("答复包含方案参数，请重新生成确认卡"),
             )
             return card
+        assert card.kind != "collab_patch"
         executor = _CARD_EXECUTORS.get(card.kind)
         if executor is None:
             card.status, card.result = (

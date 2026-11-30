@@ -198,7 +198,14 @@ def _freeze(db: Session, oid: UUID) -> tuple[str, ...]:
     rows: list[str] = []
     for m in cast(
         tuple[Any, ...],
-        (cm.CollabWork, cm.CollabCommitment, cm.CollabPatch, cm.CollabPatchApproval),
+        (
+            cm.CollabGoal,
+            cm.CollabWork,
+            cm.CollabRelation,
+            cm.CollabCommitment,
+            cm.CollabPatch,
+            cm.CollabPatchApproval,
+        ),
     ):
         q = select(m).where(col(m.org_id) == oid).order_by(col(m.id))
         rows.extend(x.model_dump_json() for x in db.exec(q).all())
@@ -641,126 +648,195 @@ def test_c5_solve_schedule_incomplete_error_deterministic(
     assert _freeze(db, env.oid) == snap
 
 
+def test_submit_metadata_only_is_not_a_plan(db: Session, env: _Env) -> None:
+    _mode(db, env.oid, True, "open")
+    snap, p = _freeze(db, env.oid), _p(db, env, "owner")
+    try:
+        ops: list[JsonValue] = [{"op": "patch_meta", "note": "Review next week"}]
+        arg: dict[str, JsonValue] = {"goal_id": str(env.gid), "ops": ops}
+        assert "error" in _cc(db, p, _s(db, p), "submit_patch_for_confirmation", arg)
+        assert _freeze(db, env.oid) == snap
+    finally:
+        _mode(db, env.oid, True, "department_scoped")
+
+
 def test_c2_c3_submit_patch_confirmation_and_im_delivery(
     db: Session, env: _Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "FRONTEND_HOST", "https://orgpace.invalid")
-    _set = _mode
-    _set(db, env.oid, True, "open")
-    own, snap = _p(db, env, "owner"), _freeze(db, env.oid)
-    cards: list[schemas.Message] = []
-    so = _s(db, own)
+    _mode(db, env.oid, True, "open")
+    own, snap, cards = (
+        _p(db, env, "owner"),
+        _freeze(db, env.oid),
+        list[schemas.Message](),
+    )
+    so, gid, w2 = _s(db, own), str(env.gid), str(env.w2)
+    b1, b2, ea_id = (str(env.users[k][1]) for k in ("emp_b1", "emp_b2", "emp_a"))
 
-    def run(p: Principal, se: Any, fn: str, **a: Any) -> dict[str, Any]:
-        res = tools.call(
-            db, p, se, cards, "coordination", {"function": fn, "arguments": a}
-        )
+    def sp(p: Principal, se: Any, **a: Any) -> dict[str, Any]:
+        arg = {
+            "function": "submit_patch_for_confirmation",
+            "arguments": {"goal_id": gid, **a},
+        }
+        res = tools.call(db, p, se, cards, "coordination", arg)
         assert isinstance(res, dict)
         return res
 
-    # Blocking ops must be rejected with hard_findings and emit no card.
-    blk_ops = [
-        {
-            "op": "upsert_commitment",
-            "commitment": {
-                "commitment_id": str(u()),
-                "person_id": str(env.users["emp_b1"][1]),
-                "work_id": str(env.w2),
-                "allocation_percent": 75,
-                "start_date": W2.isoformat(),
-                "end_date": W2_E.isoformat(),
-            },
+    def cmt(pid: str, pct: int) -> dict[str, JsonValue]:
+        d = {
+            "commitment_id": str(u()),
+            "person_id": pid,
+            "work_id": w2,
+            "allocation_percent": pct,
+            "start_date": W2.isoformat(),
+            "end_date": W2_E.isoformat(),
         }
-    ]
-    blk = run(
-        own,
-        so,
-        "submit_patch_for_confirmation",
-        goal_id=str(env.gid),
-        ops=blk_ops,
-        allow_elastic=False,
+        return {"op": "upsert_commitment", "commitment": d}
+
+    blk = sp(own, so, ops=[cmt(b1, 75)], allow_elastic=False)
+    assert (
+        "error" in blk
+        and blk.get("hard_findings")
+        and not cards
+        and _freeze(db, env.oid) == snap
     )
-    assert "error" in blk and blk.get("hard_findings") and not cards
+
+    rel: dict[str, JsonValue] = {
+        "op": "add_relation",
+        "relation": {
+            "relation_id": str(u()),
+            "relation_type": "person_collaboration",
+            "kind": "mentor_review",
+            "source_id": b1,
+            "target_id": ea_id,
+            "work_id": w2,
+        },
+    }
+    ok_ops: list[JsonValue] = [cmt(b1, 60), rel]
+    g_only = sp(own, so, ops=ok_ops, note="请优先联调", allow_elastic=True)
+    assert (
+        g_only["status"] == "pending"
+        and g_only["detail_link"]["href"] == f"/collab?goal={gid}"
+        and _freeze(db, env.oid) == snap
+    )
+
+    for bad_pid in (str(u()), str(env.p_rej)):
+        n0 = len(cards)
+        assert (
+            "error" in sp(own, so, ops=ok_ops, allow_elastic=True, patch_id=bad_pid)
+            and len(cards) == n0
+        )
     assert _freeze(db, env.oid) == snap
 
-    # Valid elastic ops generate plain-language card with soft_risks and zero DB writes.
-    pid = u()
-    ok_ops: list[JsonValue] = [
-        {
-            "op": "upsert_commitment",
-            "commitment": {
-                "commitment_id": str(u()),
-                "person_id": str(env.users["emp_b1"][1]),
-                "work_id": str(env.w2),
-                "allocation_percent": 60,
-                "start_date": W2.isoformat(),
-                "end_date": W2_E.isoformat(),
-            },
-        },
-        {
-            "op": "add_relation",
-            "relation": {
-                "relation_id": str(u()),
-                "relation_type": "person_collaboration",
-                "kind": "mentor_review",
-                "source_id": str(env.users["emp_b1"][1]),
-                "target_id": str(env.users["emp_a"][1]),
-                "work_id": str(env.w2),
-            },
-        },
-    ]
-    sub = run(
-        own,
-        so,
-        "submit_patch_for_confirmation",
-        goal_id=str(env.gid),
-        ops=ok_ops,
-        note="请优先联调",
-        allow_elastic=True,
-        patch_id=str(pid),
+    real_pid = u()
+    _ins(
+        db,
+        env.oid,
+        cm.CollabPatch,
+        "id goal_id kind status ops proposed_by_user_id",
+        (
+            real_pid,
+            env.gid,
+            cm.PatchKind.PROPOSE,
+            cm.PatchStatus.PENDING,
+            patch_codec.encode_patch(patch_codec.decode_patch(ok_ops)),
+            env.users["owner"][0],
+        ),
     )
-    assert sub["status"] == "pending"
-    assert sub["detail_link"]["href"] == f"/collab?goal={env.gid}&patch={pid}"
-    assert _freeze(db, env.oid) == snap
+    db.commit()
+    try:
+        sp_snap = _freeze(db, env.oid)
+        sub = sp(
+            own,
+            so,
+            ops=ok_ops,
+            note="请优先联调",
+            allow_elastic=True,
+            patch_id=str(real_pid),
+        )
+        assert (
+            sub["status"] == "pending"
+            and sub["detail_link"]["href"] == f"/collab?goal={gid}&patch={real_pid}"
+            and _freeze(db, env.oid) == sp_snap
+        )
+        assert (
+            "error"
+            in sp(
+                own,
+                so,
+                ops=[{"op": "shift_work_window", "work_id": w2, "delta_days": 0}],
+                patch_id=str(real_pid),
+            )
+            and _freeze(db, env.oid) == sp_snap
+        )
+    finally:
+        db.exec(delete(cm.CollabPatch).where(col(cm.CollabPatch.id) == real_pid))
+        db.commit()
+
     card = cards[-1]
-    assert isinstance(card, schemas.CapacityCard)
-    assert card.kind == "collab_patch" and card.actions == []
-    txt, offered = rendering.render(card)
-    links = rendering.plan_links(card)
-    expected_url = f"https://orgpace.invalid/collab?goal={env.gid}&patch={pid}"
-    assert offered == [] and links == [("前往网页协作工作台确认", expected_url)]
-    assert "老带新结对建议" in txt and "负荷调整" in txt
-    assert _INTERNAL_TERM_RE.search(txt) is None
-    assert _INTERNAL_TERM_RE.search(card.model_dump_json()) is None
-
-    # Department-scoped mode redacts invisible cross-dept person IDs/names in card & summary.
-    _set(db, env.oid, True, "department_scoped")
-    ea = _p(db, env, "emp_a")
-    sa = _s(db, ea)
-    ds_sub = run(
-        ea,
-        sa,
-        "submit_patch_for_confirmation",
-        goal_id=str(env.gid),
-        ops=[
-            {
-                "op": "shift_work_window",
-                "work_id": str(env.w2),
-                "delta_days": 0,
-            }
-        ],
+    assert (
+        isinstance(card, schemas.CapacityCard)
+        and card.kind == "collab_patch"
+        and card.actions == []
     )
-    assert ds_sub["status"] == "pending"
+    txt, offered = rendering.render(card)
+    links, expected_url = (
+        rendering.plan_links(card),
+        f"https://orgpace.invalid/collab?goal={gid}&patch={real_pid}",
+    )
+    assert (
+        offered == []
+        and links == [("前往网页协作工作台确认", expected_url)]
+        and "老带新结对建议" in txt
+        and "负荷调整" in txt
+    )
+    assert (
+        _INTERNAL_TERM_RE.search(txt) is None
+        and _INTERNAL_TERM_RE.search(card.model_dump_json()) is None
+    )
+
+    _mode(db, env.oid, True, "department_scoped")
+    ea = _p(db, env, "emp_a")
+    sa, wh_outs = _s(db, ea), list[dict[str, Any]]()
+    for pct in (20, 95):
+        n0 = len(cards)
+        wh = sp(ea, sa, ops=[cmt(b1, pct)])
+        assert (
+            "error" in wh
+            and wh.get("withheld") is True
+            and wh.get("hard_findings") == []
+            and len(cards) == n0
+        )
+        _hide(env, wh)
+        wh_outs.append(wh)
+    assert wh_outs[0] == wh_outs[1]
+
+    ds_sub = sp(ea, sa, ops=[*ok_ops, cmt(b2, 20)], allow_elastic=True)
     ds_card = cards[-1]
-    assert isinstance(ds_card, schemas.CapacityCard)
-    ds_txt, ds_offered = rendering.render(ds_card)
-    assert ds_offered == [] and _INTERNAL_TERM_RE.search(ds_txt) is None
+    assert ds_sub["status"] == "pending" and isinstance(ds_card, schemas.CapacityCard)
+    ds_txt, ds_off = rendering.render(ds_card)
+    assert (
+        ds_off == []
+        and "跨部门协作成员（已脱敏）" in ds_txt
+        and _INTERNAL_TERM_RE.search(ds_txt) is None
+    )
+    assert any(
+        isinstance(op.get("commitment"), dict)
+        and op["commitment"].get("person_id") == "redacted"
+        and op["commitment"].get("person_redacted") is True
+        for op in cast(list[dict[str, Any]], ds_card.arguments["ops"])
+    )
+    assert (
+        _INTERNAL_TERM_RE.search(ds_card.model_dump_json()) is None
+        and _freeze(db, env.oid) == snap
+    )
     _hide(env, ds_card.model_dump(mode="json"))
+    _hide(env, ds_txt)
 
     async def send_both() -> tuple[dict[str, Any], dict[str, Any]]:
         caps: dict[str, list[dict[str, Any]]] = {"feishu": [], "slack": []}
 
-        def tr_fn(pf: str) -> httpx.MockTransport:
+        def tr(pf: str) -> httpx.MockTransport:
             def _h(req: httpx.Request) -> httpx.Response:
                 if pf == "feishu" and "/auth/" in req.url.path:
                     return httpx.Response(
@@ -768,12 +844,12 @@ def test_c2_c3_submit_patch_confirmation_and_im_delivery(
                         json={"code": 0, "tenant_access_token": "t", "expire": 7200},
                     )
                 caps[pf].append(json.loads(req.content))
-                return httpx.Response(
-                    200,
-                    json={"code": 0, "data": {"message_id": "fm"}}
+                ok = (
+                    {"code": 0, "data": {"message_id": "fm"}}
                     if pf == "feishu"
-                    else {"ok": True, "ts": "1.1"},
+                    else {"ok": True, "ts": "1.1"}
                 )
+                return httpx.Response(200, json=ok)
 
             return httpx.MockTransport(_h)
 
@@ -782,22 +858,28 @@ def test_c2_c3_submit_patch_confirmation_and_im_delivery(
         await fa.client.aclose()
         await sa_.client.aclose()
         fa.client = httpx.AsyncClient(
-            base_url="https://open.feishu.cn/open-apis/", transport=tr_fn("feishu")
+            base_url="https://open.feishu.cn/open-apis/", transport=tr("feishu")
         )
         sa_.client = httpx.AsyncClient(
-            base_url="https://slack.com/api/", transport=tr_fn("slack")
+            base_url="https://slack.com/api/", transport=tr("slack")
         )
         try:
             for pf, cid, ad in (
                 (cast(Any, "feishu"), "fc", fa),
                 (cast(Any, "slack"), "sc", sa_),
             ):
-                ev = Event(env.oid, pf, f"e-{pf}", external_chat_id=cid)
                 rp = actions.Reply(
                     store.create_session(db, own, pf).id,
                     schemas.TurnResponse(messages=[card]),
                 )
-                await actions.deliver(db, own, ev, f"{pf}-id", rp, ad)
+                await actions.deliver(
+                    db,
+                    own,
+                    Event(env.oid, pf, f"e-{pf}", external_chat_id=cid),
+                    f"{pf}-id",
+                    rp,
+                    ad,
+                )
         finally:
             await fa.close()
             await sa_.close()
@@ -806,12 +888,14 @@ def test_c2_c3_submit_patch_confirmation_and_im_delivery(
     fb, sb = asyncio.run(send_both())
     fb_elems = json.loads(fb["content"])["elements"]
     assert len(fb_elems) == 2 and fb_elems[1]["actions"][0]["url"] == expected_url
-    assert _INTERNAL_TERM_RE.search(fb["content"]) is None
     assert (
         sb["blocks"][1]["elements"][0]["action_id"] == "im_link_0"
         and sb["blocks"][1]["elements"][0]["url"] == expected_url
     )
-    assert _INTERNAL_TERM_RE.search(json.dumps(sb, ensure_ascii=False)) is None
+    assert (
+        _INTERNAL_TERM_RE.search(fb["content"]) is None
+        and _INTERNAL_TERM_RE.search(json.dumps(sb, ensure_ascii=False)) is None
+    )
     assert not db.exec(select(ImAction).where(ImAction.org_id == env.oid)).all()
 
 
@@ -820,11 +904,14 @@ def test_c4_forged_im_callbacks_and_scope_shrink_blocked(
     db: Session, env: _Env, platform: str
 ) -> None:
     _mode(db, env.oid, True, "open")
-    owner = _p(db, env, "owner")
+    owner, pf = _p(db, env, "owner"), cast(Any, platform)
     assert owner.employee_id is not None
-    pf: Any = platform
-    sess = store.create_session(db, owner, pf, "chat-1", "bot-1")
-    card = schemas.CapacityCard(
+    sess, CC, CA = (
+        store.create_session(db, owner, pf, "chat-1", "bot-1"),
+        schemas.CapacityCard,
+        schemas.CapacityAction,
+    )
+    card = CC(
         kind="collab_patch",
         title="协作方案确认",
         content="请网页确认",
@@ -834,13 +921,25 @@ def test_c4_forged_im_callbacks_and_scope_shrink_blocked(
             label="前往网页协作工作台确认", href=f"/collab?goal={env.gid}"
         ),
     )
-    scope = store.session_scope(db, owner)
-    scope["collab_read_employee_ids"] = [str(env.users["emp_b1"][1])]
-    core._save(db, sess, [card], principal=owner, scope=scope)
+    leave_cid, inc_cid = u(), u()
+    leave_card, inc_card = [
+        CC(
+            card_id=cid,
+            kind="leave",
+            title="请假",
+            content="确认",
+            arguments={"dates": [wk.isoformat()]},
+            actions=[CA(action="confirm_capacity", card_id=cid)],
+        )
+        for cid, wk in ((leave_cid, W2), (inc_cid, W1))
+    ]
+    sc = store.session_scope(db, owner)
+    sc["collab_read_employee_ids"] = [str(env.users["emp_b1"][1])]
+    core._save(db, sess, [card, leave_card], principal=owner, scope=sc)
+    core._save(db, sess, [inc_card], principal=owner, scope={"is_org_admin": False})
     db.commit()
-
-    def mk_act(px: str, mid: str, act: dict[str, JsonValue]) -> ImAction:
-        return ImAction(
+    rows = [
+        ImAction(
             token=f"{px}-{u().hex[:12]}",
             org_id=env.oid,
             platform=pf,
@@ -849,23 +948,23 @@ def test_c4_forged_im_callbacks_and_scope_shrink_blocked(
             session_id=sess.id,
             external_chat_id="chat-1",
             message_id=mid,
-            action=act,
+            action={"action": a, "card_id": str(cid)},
             expires_at=datetime(2099, 1, 1, tzinfo=UTC),
         )
-
-    forged, forged_cap, leave_row = (
-        mk_act(
-            "f", "m1", {"action": "confirm_collab_patch", "card_id": str(card.card_id)}
-        ),
-        mk_act("c", "m1", {"action": "confirm_capacity", "card_id": str(card.card_id)}),
-        mk_act("l", "m2", {"action": "confirm_capacity", "card_id": str(u())}),
-    )
-    db.add_all([forged, forged_cap, leave_row])
+        for px, mid, a, cid in (
+            ("f", "m1", "confirm_collab_patch", card.card_id),
+            ("c", "m1", "confirm_capacity", card.card_id),
+            ("l", "m2", "confirm_capacity", leave_cid),
+            ("i", "m3", "confirm_capacity", inc_cid),
+        )
+    ]
+    db.add_all(rows)
     db.commit()
+    forged, forged_cap, leave_row, inc_row = rows
     snap = _freeze(db, env.oid)
 
-    def cb_ev(tok: str, mid: str) -> Event:
-        return Event(
+    def cb(p: Any, r: ImAction, mid: str, kw: str) -> None:
+        ev = Event(
             env.oid,
             pf,
             f"ev-{u().hex[:6]}",
@@ -873,64 +972,43 @@ def test_c4_forged_im_callbacks_and_scope_shrink_blocked(
             "chat-1",
             True,
             callback_id="cb",
-            token=tok,
+            token=r.token,
             message_id=mid,
+        )
+        res = actions.callback(db, p, ev, "bot-1")
+        db.refresh(r)
+        assert (
+            isinstance(res, str)
+            and kw in res
+            and r.consumed_at is None
+            and _freeze(db, env.oid) == snap
         )
 
     try:
         for row in (forged, forged_cap):
-            res = actions.callback(db, owner, cb_ev(row.token, "m1"), "bot-1")
-            db.refresh(row)
-            assert isinstance(res, str) and "网页" in res and row.consumed_at is None
+            cb(owner, row, "m1", "网页")
         for act_name in ("confirm_capacity", "cancel_capacity"):
             with pytest.raises(HTTPException) as exc:
                 core.act(
                     db,
                     owner,
                     sess.id,
-                    schemas.CapacityAction(
-                        action=cast(Any, act_name), card_id=card.card_id
-                    ),
+                    CA(action=cast(Any, act_name), card_id=card.card_id),
                 )
             assert exc.value.status_code == 403 and _freeze(db, env.oid) == snap
-        fake_card = card.model_copy(
-            update={
-                "actions": [
-                    schemas.CapacityAction(
-                        action="confirm_capacity", card_id=card.card_id
-                    )
-                ]
-            }
-        )
         failed = capacity_assistant.act(
-            db,
-            owner,
-            sess,
-            [fake_card],
-            schemas.CapacityAction(action="confirm_capacity", card_id=card.card_id),
+            db, owner, sess, [card], CA(action="confirm_capacity", card_id=card.card_id)
         )
-        assert failed.status == "failed" and failed.result and "网页" in failed.result
-        replay = actions.callback(
-            db,
-            replace(owner, managed_department_ids=frozenset()),
-            cb_ev(leave_row.token, "m2"),
-            "bot-1",
-        )
-        db.refresh(leave_row)
         assert (
-            isinstance(replay, str)
-            and "权限" in replay
-            and leave_row.consumed_at is None
+            failed.status == "failed"
+            and failed.result
+            and "网页" in failed.result
+            and _freeze(db, env.oid) == snap
         )
+        cb(owner, inc_row, "m3", "权限")
+        cb(replace(owner, managed_department_ids=frozenset()), leave_row, "m2", "权限")
         _mode(db, env.oid, True, "department_scoped")
-        vis_replay = actions.callback(db, owner, cb_ev(leave_row.token, "m2"), "bot-1")
-        db.refresh(leave_row)
-        assert (
-            isinstance(vis_replay, str)
-            and "权限" in vis_replay
-            and leave_row.consumed_at is None
-        )
-        assert _freeze(db, env.oid) == snap
+        cb(owner, leave_row, "m2", "权限")
     finally:
         _mode(db, env.oid, True, "department_scoped")
         db.exec(delete(ImAction).where(col(ImAction.org_id) == env.oid))

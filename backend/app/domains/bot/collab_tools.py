@@ -723,7 +723,41 @@ def _submit_patch_for_confirmation(
     preview, plain, goal, vis, emps = _preview_payload(
         db, p, b.goal_id, b.ops, b.note, b.allow_elastic, on_read
     )
-    if preview.hard_findings or preview.verdict == "infeasible":
+    dec = patch_codec.decode_patch(b.ops)
+    if not dec.ops:
+        return {
+            "error": tr(
+                "协作方案未包含任何实际调整，请至少添加一项调整后再生成确认卡。"
+            )
+        }
+    if b.patch_id is not None:
+        pt = queries.get_patch_detail(p, db, b.patch_id)
+        db_ops = db.exec(
+            select(cm.CollabPatch.ops).where(
+                cm.CollabPatch.org_id == p.org_id,
+                cm.CollabPatch.id == b.patch_id,
+            )
+        ).one_or_none()
+        if (
+            pt.goal_id != b.goal_id
+            or pt.status != cm.PatchStatus.PENDING
+            or db_ops is None
+            or patch_codec.decode_patch(db_ops).ops != dec.ops
+        ):
+            return {"error": tr("指定的协作提议不存在或已不可用，请核对后重试。")}
+    if preview.verdict == "withheld" or preview.feasibility.withheld:
+        return {
+            "error": tr(
+                "部分跨部门明细按隐私策略已扣留，暂无法确认方案是否满足全部约束，请前往网页协作工作台查看或调整后重试。"
+            ),
+            "hard_findings": [],
+            "withheld": True,
+        }
+    if (
+        not preview.is_feasible
+        or preview.hard_findings
+        or preview.verdict != "feasible"
+    ):
         return {
             "error": tr("当前协作方案存在阻塞问题，暂无法生成确认卡，请先调整后重试。"),
             "hard_findings": [f.model_dump(mode="json") for f in preview.hard_findings],
@@ -747,15 +781,6 @@ def _submit_patch_for_confirmation(
             )
         )
         fields.append(s.CardField(label=tr("风险提示"), value=tr("；").join(risks)))
-    if preview.verdict == "withheld" or preview.feasibility.withheld:
-        fields.append(
-            s.CardField(
-                label=tr("说明"),
-                value=tr(
-                    "部分跨部门明细已按隐私策略脱敏，请在网页端查看完整确认状态。"
-                ),
-            )
-        )
     href = f"/collab?goal={b.goal_id}" + (
         f"&patch={b.patch_id}" if b.patch_id is not None else ""
     )
