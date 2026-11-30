@@ -20,6 +20,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   SquareCheck,
+  Target,
   UserRound,
   Users,
 } from "lucide-react"
@@ -134,6 +135,15 @@ export function useWorkspaceNavigation() {
                   icon: SquareCheck,
                   to: "/reviews",
                   badge: pending,
+                },
+              ]
+            : []),
+          ...(canPlan
+            ? [
+                {
+                  title: t("common.nav.items.goalsAndCollab"),
+                  icon: Target,
+                  to: "/collab",
                 },
               ]
             : []),
@@ -295,6 +305,7 @@ export function useWorkspaceNavigation() {
     path === "/" ||
     isAssistant ||
     path === "/inbox" ||
+    path === "/collab" ||
     /^\/reviews(?:\/|$)/.test(path)
   ) {
     space = "collab"
@@ -341,11 +352,13 @@ export function useWorkspaceNavigation() {
       ? t("common.nav.titles.employeeDetail")
       : path === "/capacity"
         ? t("common.nav.titles.capacityAndWorkload")
-        : path === "/find-people"
-          ? t("common.nav.titles.findPeople")
-          : path === "/oauth/consent"
-            ? t("common.nav.titles.oauthConsent")
-            : undefined)
+        : path === "/collab"
+          ? t("common.nav.titles.goalsAndCollab")
+          : path === "/find-people"
+            ? t("common.nav.titles.findPeople")
+            : path === "/oauth/consent"
+              ? t("common.nav.titles.oauthConsent")
+              : undefined)
 
   return {
     space,

@@ -1,7 +1,14 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
-import { CapacityService, type CapacitySettingsInput } from "@/client"
+import {
+  type ApprovalMode,
+  CapacityService,
+  type CapacitySettingsInput,
+  CollabService,
+  type CollabSettingsInput,
+  type VisibilityMode,
+} from "@/client"
 import { RulesLayout } from "@/components/Admin/RulesLayout"
 import { HelpTip, SectionCard } from "@/components/Common/WorkbenchPrimitives"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
@@ -30,8 +37,16 @@ function SettingsForm({ orgId }: { orgId: string }) {
   const { t } = useTranslation()
   const client = useQueryClient()
   const settings = useCapacitySettings(orgId)
+  const collabSettingsKey = ["collab", orgId, "settings"] as const
+  const collabSettings = useQuery({
+    queryKey: collabSettingsKey,
+    queryFn: async () =>
+      (await CollabService.getCollabSettings({ path: { org_id: orgId } })).data,
+  })
   const [changes, setChanges] = useState<CapacitySettingsInput | null>(null)
   const [capInput, setCapInput] = useState<string | null>(null)
+  const [collabChanges, setCollabChanges] =
+    useState<CollabSettingsInput | null>(null)
   const save = useMutation({
     mutationFn: (body: CapacitySettingsInput) =>
       CapacityService.putCapacitySettings({ path: { org_id: orgId }, body }),
@@ -42,9 +57,26 @@ function SettingsForm({ orgId }: { orgId: string }) {
       setCapInput(null)
     },
   })
+  const saveCollab = useMutation({
+    mutationFn: (body: CollabSettingsInput) =>
+      CollabService.putCollabSettings({ path: { org_id: orgId }, body }),
+    onSuccess: ({ data }) => {
+      client.setQueryData(collabSettingsKey, data)
+      client.invalidateQueries({ queryKey: ["collab", orgId] })
+      setCollabChanges(null)
+    },
+  })
   if (settings.isPending) return <ProfileLoading />
   if (settings.isError) return <ProfileError retry={() => settings.refetch()} />
   const savedCap = settings.data.default_allocation_cap_percent ?? 70
+  const savedVisibility: VisibilityMode =
+    collabSettings.data?.visibility_mode ?? "department_scoped"
+  const savedApproval: ApprovalMode =
+    collabSettings.data?.approval_mode ?? "manager_routed"
+  const currentCollab: CollabSettingsInput = collabChanges ?? {
+    visibility_mode: savedVisibility,
+    approval_mode: savedApproval,
+  }
   const current: CapacitySettingsInput = changes ?? {
     ...settings.data,
     default_allocation_cap_percent: savedCap,
@@ -75,6 +107,18 @@ function SettingsForm({ orgId }: { orgId: string }) {
         [
           t("capacity.settings.quotaLabel"),
           `${formatCapacityPercent(savedCap)} / ${formatCapacityPercent(100 - savedCap)}`,
+        ],
+        [
+          t("collab.settings.summaryVisibility"),
+          savedVisibility === "open"
+            ? t("collab.settings.visibilityOpen")
+            : t("collab.settings.visibilityDepartmentScoped"),
+        ],
+        [
+          t("collab.settings.summaryApproval"),
+          savedApproval === "direct_consent"
+            ? t("collab.settings.approvalDirectConsent")
+            : t("collab.settings.approvalManagerRouted"),
         ],
       ]}
       history={
@@ -193,6 +237,95 @@ function SettingsForm({ orgId }: { orgId: string }) {
           </fieldset>
           {save.isSuccess && !changes && (
             <p role="status">{t("capacity.settings.savedStatus")}</p>
+          )}
+        </form>
+        <form
+          aria-label={t("collab.settings.sectionTitle")}
+          className="space-y-3 border-surface-border border-t pt-3"
+          onSubmit={(event) => {
+            event.preventDefault()
+            saveCollab.mutate(currentCollab)
+          }}
+        >
+          <h3 className="text-sm font-semibold">
+            {t("collab.settings.sectionTitle")}
+          </h3>
+          <fieldset
+            disabled={collabSettings.isPending || saveCollab.isPending}
+            className="min-w-0 space-y-3"
+          >
+            {[
+              {
+                id: "collab-visibility-mode",
+                label: t("collab.settings.visibilityLabel"),
+                value: currentCollab.visibility_mode,
+                options: [
+                  ["open", t("collab.settings.visibilityOpen")],
+                  [
+                    "department_scoped",
+                    t("collab.settings.visibilityDepartmentScoped"),
+                  ],
+                ] as const,
+                onChange: (v: string) =>
+                  setCollabChanges({
+                    ...currentCollab,
+                    visibility_mode:
+                      v === "open" ? "open" : "department_scoped",
+                  }),
+              },
+              {
+                id: "collab-approval-mode",
+                label: t("collab.settings.approvalLabel"),
+                value: currentCollab.approval_mode,
+                options: [
+                  [
+                    "direct_consent",
+                    t("collab.settings.approvalDirectConsent"),
+                  ],
+                  [
+                    "manager_routed",
+                    t("collab.settings.approvalManagerRouted"),
+                  ],
+                ] as const,
+                onChange: (v: string) =>
+                  setCollabChanges({
+                    ...currentCollab,
+                    approval_mode:
+                      v === "direct_consent"
+                        ? "direct_consent"
+                        : "manager_routed",
+                  }),
+              },
+            ].map((field) => (
+              <div key={field.id} className="space-y-2">
+                <Label htmlFor={field.id}>{field.label}</Label>
+                <Select value={field.value} onValueChange={field.onChange}>
+                  <SelectTrigger
+                    id={field.id}
+                    size="sm"
+                    className="w-full sm:max-w-md"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {field.options.map(([val, text]) => (
+                      <SelectItem key={val} value={val}>
+                        {text}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ))}
+            <SetupError error={saveCollab.error} />
+            <Button size="sm" type="submit" disabled={!collabChanges}>
+              {saveCollab.isPending
+                ? t("capacity.common.saving")
+                : t("collab.settings.saveBtn")}
+            </Button>
+          </fieldset>
+          {saveCollab.isSuccess && !collabChanges && (
+            <p role="status">{t("collab.settings.savedStatus")}</p>
           )}
         </form>
       </SectionCard>
