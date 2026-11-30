@@ -6,12 +6,48 @@ import type {
   DependencyKind,
   GoalRelationOut,
   GoalStatus,
+  PatchApprovalOut,
   PatchKind,
   PatchStatus,
   WorkKind,
   WorkStatus,
 } from "@/client"
 import i18n from "@/i18n"
+
+export function visibleRejectionReason(
+  a: Pick<PatchApprovalOut, "decision" | "is_redacted" | "reason">,
+): string | null {
+  return a.is_redacted || a.decision === "not_reached"
+    ? null
+    : a.reason?.trim() || null
+}
+
+export function rejectionReasonEntry(
+  a: Pick<
+    PatchApprovalOut,
+    "decision" | "is_redacted" | "reason" | "approver_user_id"
+  >,
+  uid?: string | null,
+) {
+  const reason = visibleRejectionReason(a)
+  if (!reason) return null
+  const mine = Boolean(uid && a.approver_user_id === uid)
+  return {
+    key: mine ? "collab.myRejectionReason" : "collab.otherRejectionReason",
+    reason,
+  } as const
+}
+
+export function patchFailReasonText(
+  failReason: string | null | undefined,
+  t: (k: string) => string,
+): string | null {
+  if (!failReason) return null
+  if (failReason === "not_reached") return collabLabel("not_reached")
+  return failReason === "expired"
+    ? t("collab.failExpired")
+    : collabLabel("failed")
+}
 
 export type CollabLabelKey =
   | PatchKind

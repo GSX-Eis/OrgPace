@@ -1,8 +1,11 @@
 import { deepEqual, equal } from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import path from "node:path"
 import { afterEach, describe, test } from "node:test"
 import { AxiosError, AxiosHeaders } from "axios"
 import i18n, { setLocale } from "@/i18n"
 import { Route } from "@/routes/_layout/collab"
+import * as A from "./CollabApprovalPanel"
 import * as W from "./CollabWorkbench"
 
 const wf = "window_start=2026-12-01&window_end=2026-12-08"
@@ -83,5 +86,94 @@ describe("CollabWorkbench", () => {
       run(`${wf}&note=retry`)
       deepEqual([shown, sent, W.collabErrorMessage(null, t)], [null, 2, null])
     }
+  })
+
+  test("approval partitioning and authoritative feedback/pending helpers", () => {
+    const b = {
+      goal_id: "g1",
+      kind: "propose" as const,
+      status: "pending" as const,
+      base_revision: 1,
+      created_at: "2026-12-01T00:00:00Z",
+    }
+    const ps = [
+      { ...b, id: "p1", proposed_by_user_id: "u2" },
+      { ...b, id: "p2", proposed_by_user_id: "u1" },
+      { ...b, id: "p3", proposed_by_user_id: "u3", status: "failed" as const },
+    ]
+    const parts = A.partitionPatches([ps[0]], ps, "u1")
+    deepEqual(
+      [parts.pending, parts.proposed, parts.other].map((xs) =>
+        xs.map((p) => p.id),
+      ),
+      [["p1"], ["p2"], ["p3"]],
+    )
+    const mc = (id: string, can: boolean, has: boolean, red = false) => ({
+      id,
+      work_id: "w1",
+      can_submit_feedback: can,
+      has_feedback: has,
+      person_redacted: red,
+    })
+    deepEqual(
+      A.selectFeedbackCommitments([
+        mc("c1", true, false),
+        mc("c2", false, true),
+        mc("c3", false, false),
+        mc("c4", true, false, true),
+      ]).map((c) => c.id),
+      ["c1", "c2"],
+    )
+    const ws = [
+      {
+        id: "w1",
+        title: "W",
+        window_start: "2026-12-01",
+        window_end: "2026-12-05",
+        work_kind: "execution" as const,
+        status: "done" as const,
+        required_capabilities: [{ key: "python" }, { key: "sql" }],
+      },
+    ]
+    deepEqual(A.extractWorkCapabilityKeys(ws, "w1"), ["python", "sql"])
+  })
+
+  test("panel contract: role-gated privacy notice, reason attribution, and 409 refresh cleanup", () => {
+    const frontendDir = path.resolve(import.meta.dirname, "../../..")
+    const script = `import { mock } from "bun:test"; import { equal } from "node:assert/strict"; import { AxiosError, AxiosHeaders } from "axios";
+const [realReact, realRq] = await Promise.all([import("react"), import("@tanstack/react-query")]);
+let states = [], effects = [], si = 0, ei = 0; const st = { pending: [], all: [], mutErr: null, decideFail: false };
+mock.module("react", () => ({ ...realReact, useState: (init) => { const i = si++; if (!(i in states)) states[i] = typeof init === "function" ? init() : init; return [states[i], (v) => { states[i] = typeof v === "function" ? v(states[i]) : v }]; }, useEffect: (fn, deps) => { effects.push({ i: ei++, fn, deps }); }, useId: () => "id" }));
+mock.module("@tanstack/react-query", () => ({ ...realRq, useQuery: (o) => ({ isPending: false, isError: false, isSuccess: true, data: o.queryKey[2] === "patches" ? (o.queryKey[4] ? st.pending : st.all) : undefined, refetch: async () => {} }), useMutation: (o) => ({ isPending: false, isSuccess: false, error: st.mutErr, reset: () => { st.mutErr = null; }, mutate: async () => { try { if (st.decideFail) throw new AxiosError("e", undefined, undefined, undefined, { status: 409, statusText: "", headers: new AxiosHeaders(), config: { headers: new AxiosHeaders() }, data: { detail: { codes: ["expired"] } } }); await o.onSuccess?.(); } catch (e) { st.mutErr = e; await o.onError?.(e); } } }) }));
+mock.module("@/hooks/useAuth", () => ({ default: () => ({ user: { id: "u1" } }) })); mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ roles: ["dept_manager"] }) }));
+const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
+mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
+const { CollabApprovalPanel } = await import("./src/components/Collab/CollabApprovalPanel.tsx");
+const { collabErrorMessage } = await import("./src/components/Collab/CollabWorkbench.tsx");
+const exp = (n) => (typeof n?.type === "function" && (n.type.name === "FeedbackCard" || n.type.name === "SectionCard") ? n.type(n.props) : null);
+const walk = (n, fn) => { if (!n || typeof n !== "object") return; if (Array.isArray(n)) return n.forEach((c) => walk(c, fn)); const x = exp(n); if (x) return walk(x, fn); fn(n); walk(n.props?.children, fn); };
+const txt = (n) => (n == null || typeof n === "boolean" ? "" : typeof n === "string" || typeof n === "number" ? String(n) : Array.isArray(n) ? n.map(txt).join(" ") : (exp(n) ? txt(exp(n)) : txt(n.props?.children)));
+const find = (n, p) => { let h = null; walk(n, (e) => { if (!h && p(e)) h = e; }); return h; };
+const bp = { id: "p1", goal_id: "g1", kind: "propose", status: "pending", base_revision: 1, created_at: "2026-12-01T00:00:00Z", proposed_by_user_id: "u2" };
+const render = (gd) => { si = 0; ei = 0; effects = []; const el = CollabApprovalPanel({ orgId: "o1", goalId: "g1", goalDetail: gd, formatError: (e) => collabErrorMessage(e, (k) => i18n.t(k)), onRefresh: async () => { st.pending = []; st.all = [{ ...bp, status: "failed", fail_reason: "expired" }]; } }); effects.forEach((e) => e.fn()); return el; };
+const mp = { ...bp, id: "p2", my_pending_roles: ["manager_of_person"], approvals: [{ approval_role: "manager_of_person", decision: "rejected", reason: "MyMgr", approver_user_id: "u1", is_redacted: false }, { approval_role: "goal_owner", decision: "rejected", reason: "OwnerNote", approver_user_id: "u9", is_redacted: false }, { approval_role: "self_consent", decision: "not_reached", reason: null, is_redacted: true }] };
+st.pending = [mp]; st.all = [mp];
+let tree = render({ commitments: [{ id: "c1", work_id: "w1", employee_name: "Bob", can_submit_feedback: true, has_feedback: false }, { id: "c2", work_id: "w1", employee_name: "Sue", can_submit_feedback: false, has_feedback: true }, { id: "c3", work_id: "w1", employee_name: "OtherDept", can_submit_feedback: false, has_feedback: false }] });
+const t0 = txt(tree);
+equal(["我的拒绝理由：MyMgr", "拒绝说明：OwnerNote", "未达成", "填写完工反馈", "已提交完工反馈"].every((s) => t0.includes(s)) && !t0.includes("OtherDept"), true);
+find(tree, (e) => txt(e).trim() === i18n.t("collab.rejectBtn") && e.props?.onClick).props.onClick(); tree = render();
+const mf = find(tree, (e) => e.type === "form");
+equal(Boolean(mf) && !txt(mf).includes(i18n.t("collab.rejectPrivacyNotice")) && txt(mf).includes(i18n.t("collab.rejectManagerNotice")), true);
+states = []; st.mutErr = null; st.pending = [{ ...bp, my_pending_roles: ["self_consent"] }]; st.all = st.pending; st.decideFail = true;
+tree = render(); find(tree, (e) => txt(e).trim() === i18n.t("collab.rejectBtn") && e.props?.onClick).props.onClick(); tree = render();
+const sf = find(tree, (e) => e.type === "form"); equal(txt(sf).includes(i18n.t("collab.rejectPrivacyNotice")), true);
+await sf.props.onSubmit({ preventDefault: () => {} }); tree = render(); tree = render();
+equal(txt(tree).includes(i18n.t("collab.emptyPending")) && find(tree, (e) => e.type === "form") === null && find(tree, (e) => txt(e).trim() === i18n.t("collab.approveBtn") && e.props?.onClick) === null, true);
+equal(txt(find(tree, (e) => e.props?.role === "alert")).includes(i18n.t("collab.errExpired")) && states[0] === null && states[1] === "", true);`
+    const res = spawnSync(process.execPath, ["-e", script], {
+      cwd: frontendDir,
+      encoding: "utf8",
+    })
+    equal(res.status, 0, res.stderr || res.stdout)
   })
 })

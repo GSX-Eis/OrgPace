@@ -33,6 +33,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { CollabApprovalPanel } from "./CollabApprovalPanel"
 import { type CollabLabelKey, collabLabel, relationLabel } from "./plainLabels"
 
 export type CollabTab = "schedule" | "workload" | "dependency" | "approvals"
@@ -515,17 +516,26 @@ export function CollabWorkbench({
               </TabsContent>
             ))}
             <TabsContent value="approvals">
-              <SectionCard
-                className="space-y-2"
-                data-selected-patch={selectedPatchId ?? ""}
-              >
-                <p className={muted}>{t("collab.approvalsHint")}</p>
-                {selectedPatchId && (
-                  <p className={muted}>
-                    {t("collab.selectedPatchHint", { id: selectedPatchId })}
-                  </p>
-                )}
-              </SectionCard>
+              <CollabApprovalPanel
+                orgId={orgId}
+                goalId={currentGoalId}
+                goalDetail={d}
+                highlightPatchId={selectedPatchId}
+                formatError={(e) => collabErrorMessage(e, t)}
+                onLocateGoal={
+                  !selectedGoalId
+                    ? (gid) =>
+                        onSearchChange({
+                          goal: gid,
+                          tab: "approvals",
+                          patch: selectedPatchId,
+                        })
+                    : undefined
+                }
+                onRefresh={() =>
+                  client.invalidateQueries({ queryKey: collabKeys.all(orgId) })
+                }
+              />
             </TabsContent>
           </Tabs>
         </div>
