@@ -1,8 +1,9 @@
-"""Spec-First tests (C1-C5 & Policy Shell) for 3 read-only collab primitives."""
+"""Spec-First tests (C1-C5 & Policy Shell) for 5 read-only collab primitives."""
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Generator
 from dataclasses import replace
 from datetime import UTC, date, datetime
@@ -10,13 +11,15 @@ from typing import Any, cast
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import HTTPException
 from pydantic import JsonValue
 from sqlmodel import Session, col, select
 
 from app.authz.deps import get_org_principal
 from app.authz.principal import Principal
 from app.core.db import engine
-from app.domains.bot import delivery, prompts, schemas, store, tools
+from app.domains import scheduling_core as sc
+from app.domains.bot import collab_tools, delivery, prompts, schemas, store, tools
 from app.domains.capability import models as capm
 from app.domains.capacity import models as cap
 from app.domains.collab import models as cm
@@ -217,20 +220,34 @@ def test_c1_role_channel(db: Session, env: _Env, role: str, ch: str) -> None:
     assert len(defs) == len(names)
     cd = next(t for t in defs if t.name == "coordination")
     fns = set(cast(Any, cd.parameters)["properties"]["function"]["enum"])
-    c3 = {"inspect_people", "inspect_graph", "analyze_output"}
+    c5 = {
+        "inspect_people",
+        "inspect_graph",
+        "analyze_output",
+        "propose_graph_patch",
+        "solve_schedule",
+    }
     if ch == "slack":
-        assert len(defs) < 29 and fns == c3
+        assert len(defs) <= 29 and fns == c5
         assert not ({"prepare_plan_proposal", "prepare_leave", "get_demand"} & names)
     else:
         assert (len(defs) == 29) if role == "admin" else (len(defs) <= 29)
-        assert c3 <= fns and ("prepare_plan_proposal" in names) is (role != "emp_a")
-    w_fns = {"propose_graph_patch", "solve_schedule", "submit_patch_for_confirmation"}
-    assert not (w_fns & fns)
+        assert c5 <= fns and ("prepare_plan_proposal" in names) is (role != "emp_a")
+    assert "submit_patch_for_confirmation" not in fns
     sess, ws, we, gid = _s(db, p, ch), W2.isoformat(), W2_E.isoformat(), str(env.gid)
     calls = (
         ("inspect_people", {"window_start": ws, "window_end": we}),
         ("inspect_graph", {"goal_id": gid}),
         ("analyze_output", {"view": "schedule", "goal_ids": [gid]}),
+        (
+            "propose_graph_patch",
+            {
+                "goal_id": gid,
+                "ops": [
+                    {"op": "shift_work_window", "work_id": str(env.w2), "delta_days": 0}
+                ],
+            },
+        ),
     )
     for fn, kw in calls:
         assert "error" not in _cc(db, p, sess, fn, kw)
@@ -239,14 +256,25 @@ def test_c1_role_channel(db: Session, env: _Env, role: str, ch: str) -> None:
         assert _cc(db, p, sess, "get_named_workload", {"name": "x", "weeks": 1}) == blk
         assert tools.call(db, p, sess, [], "prepare_leave", {"dates": [ws]}) == blk
     pr = prompts.system_prompt(db, p, ch)
-    assert all(w in pr for w in ("协作邀请", "老带新结对建议", "延期影响提示"))
-    assert "propose_graph_patch" not in pr
+    assert all(
+        w in pr
+        for w in (
+            "协作邀请",
+            "老带新结对建议",
+            "延期影响提示",
+            "propose_graph_patch",
+            "solve_schedule",
+        )
+    )
+    assert "submit_patch_for_confirmation" not in pr
     _mode(db, env.oid, False)
     try:
         off_names = {t.name for t in tools.definitions(p, db=db, channel=ch)}
         assert "coordination" not in off_names
-        assert "inspect_people" not in prompts.system_prompt(db, p, ch)
+        off_pr = prompts.system_prompt(db, p, ch)
+        assert "inspect_people" not in off_pr and "propose_graph_patch" not in off_pr
         assert _cc(db, p, sess, "inspect_graph", {}) == blk
+        assert _cc(db, p, sess, "solve_schedule", {"goal_id": gid}) == blk
     finally:
         _mode(db, env.oid, True)
 
@@ -372,3 +400,252 @@ def test_collab_policy_shell_multiturn_and_shrink(db: Session, env: _Env) -> Non
     store.save_scoped_state(db, mgr_b, s_mgr, {"mgr": 1}, scope=mk_sc(mgr_b, mr))
     mgr_a = replace(mgr_b, managed_department_ids=frozenset({env.da}))
     assert sh(db, mgr_a, s_mgr) is None
+
+
+_INTERNAL_TERM_RE = re.compile(r"WorldGraph|GraphPatch|RelationEdge|CommitmentEdge")
+
+
+def test_c2_c3_propose_graph_patch_plain_summary_and_readonly(
+    db: Session, env: _Env
+) -> None:
+    _mode(db, env.oid, True, "department_scoped")
+    snap, ea = _freeze(db, env.oid), _p(db, env, "emp_a")
+    sa, gid, w1, w2 = _s(db, ea), str(env.gid), str(env.w1), str(env.w2)
+    b1_id, b2_id, ea_id = (str(env.users[k][1]) for k in ("emp_b1", "emp_b2", "emp_a"))
+    w1s, w1e, w2s, w2e = (
+        W1.isoformat(),
+        W1_E.isoformat(),
+        W2.isoformat(),
+        W2_E.isoformat(),
+    )
+    nw1, nw2, aw = str(u()), str(u()), str(u())
+
+    def wk(
+        wid: str, title: str, kind: str, sd: str, ed: str, **ex: Any
+    ) -> dict[str, Any]:
+        return {
+            "work_id": wid,
+            "goal_id": gid,
+            "title": title,
+            "deliverable": title,
+            "window_start": sd,
+            "window_end": ed,
+            "work_kind": kind,
+            **ex,
+        }
+
+    def cm_d(pid: str, wid: str, sd: str, ed: str, **ex: Any) -> dict[str, Any]:
+        return {
+            "commitment_id": str(u()),
+            "person_id": pid,
+            "work_id": wid,
+            "allocation_percent": 20,
+            "start_date": sd,
+            "end_date": ed,
+            **ex,
+        }
+
+    ops: list[JsonValue] = [
+        {
+            "op": "split_work",
+            "source_work_id": w1,
+            "new_works": [
+                wk(
+                    nw1, "带教评审", "review_mentoring", w1s, w1e, allocation_percent=20
+                ),
+                wk(nw2, "核心实现", "execution", w1s, w1e, allocation_percent=30),
+            ],
+            "new_relations": [
+                {
+                    "relation_id": str(u()),
+                    "relation_type": "person_collaboration",
+                    "source_id": b1_id,
+                    "target_id": ea_id,
+                    "kind": "mentor_review",
+                    "work_id": nw1,
+                }
+            ],
+            "new_commitments": [cm_d(b1_id, nw1, w1s, w1e, role_in_work="mentor")],
+        },
+        {"op": "add_work", "work": wk(aw, "验收确认", "verification", w2s, w2e)},
+        {
+            "op": "add_relation",
+            "relation": {
+                "relation_id": str(u()),
+                "relation_type": "work_dependency",
+                "source_id": nw2,
+                "target_id": aw,
+                "kind": "finish_to_start",
+            },
+        },
+        {"op": "upsert_commitment", "commitment": cm_d(b2_id, aw, w2s, w2e)},
+        {
+            "op": "shift_work_window",
+            "work_id": w2,
+            "delta_days": 7,
+            "shift_commitments": False,
+        },
+        {
+            "op": "inject_rt_feedback",
+            "kind": "work_delay",
+            "work_id": w2,
+            "delay_days": 3,
+        },
+    ]
+    res = _cc(db, ea, sa, "propose_graph_patch", {"goal_id": gid, "ops": ops})
+    joined = "\n".join(str(x) for x in cast(list[Any], res["plain_summary"]))
+    assert all(
+        w in joined
+        for w in (
+            "拆分为 2 项协作工作",
+            "老带新结对建议",
+            "跨部门协作成员（已脱敏）",
+            "协作邀请",
+            "延期影响提示",
+            "调整工作先后顺序",
+        )
+    )
+    _hide(env, res)
+    assert _INTERNAL_TERM_RE.search(json.dumps(res, ensure_ascii=False)) is None
+    all10 = "\n".join(
+        collab_tools._plain_op_summary(
+            [
+                {"op": "remove_work", "work_id": w1},
+                {
+                    "op": "merge_works",
+                    "source_work_ids": [w1, w2],
+                    "merged_work": {"work_id": str(u()), "title": "合并联调"},
+                },
+                {"op": "remove_relation", "relation_id": str(u())},
+                {"op": "remove_commitment", "commitment_id": str(u())},
+                {"op": "inject_rt_feedback", "kind": "load_change"},
+            ],
+            ea,
+            collab_tools.cp.VisibilityMode.DEPARTMENT_SCOPED,
+            {},
+            {w1: "接口"},
+        )
+    )
+    assert all(
+        w in all10
+        for w in (
+            "移除工作项：接口",
+            "合并为协作工作：合并联调",
+            "解除协作",
+            "取消一项",
+            "负荷调整",
+        )
+    )
+    assert _INTERNAL_TERM_RE.search(all10) is None
+    for bad_ops in ([{"op": "bad"}], [{"op": "remove_work", "work_id": str(u())}]):
+        err = _cc(db, ea, sa, "propose_graph_patch", {"goal_id": gid, "ops": bad_ops})
+        assert "error" in err and _INTERNAL_TERM_RE.search(json.dumps(err)) is None
+        with pytest.raises(HTTPException) as exc:
+            collab_tools.call_collab_function(
+                db, ea, "propose_graph_patch", {"goal_id": gid, "ops": bad_ops}
+            )
+        assert exc.value.status_code == 422
+    assert "error" in _cc(
+        db, ea, sa, "propose_graph_patch", {"goal_id": gid, "ops": []}
+    )
+    assert _freeze(db, env.oid) == snap
+
+
+def test_c4_solve_schedule_visibility_redaction_and_open_handoff(
+    db: Session, env: _Env
+) -> None:
+    from sqlalchemy import delete
+
+    sgid, sw1, sw2, own_uid = u(), u(), u(), env.users["owner"][0]
+    rq: list[dict[str, JsonValue]] = [
+        {"key": "backend", "minimum_level": "routine", "required": True}
+    ]
+    wc = "id goal_id title window_start window_end required_capabilities headcount allocation_percent"
+    _ins(
+        db,
+        env.oid,
+        cm.CollabGoal,
+        "id title target_start target_end status owner_user_id",
+        (sgid, "联合求解", W2, W2_E, cm.GoalStatus.ACTIVE, own_uid),
+    )
+    _ins(db, env.oid, cm.CollabWork, wc, (sw1, sgid, "核心A", W2, W2_E, rq, 1, 30))
+    db.commit()
+    try:
+        snap, gid = _freeze(db, env.oid), str(sgid)
+        _mode(db, env.oid, True, "department_scoped")
+        ea = _p(db, env, "emp_a")
+        sa = _s(db, ea)
+        scoped = _cc(db, ea, sa, "solve_schedule", {"goal_id": gid})
+        assert scoped["status"] == "withheld" and scoped["withheld"] is True
+        assert scoped["has_redacted_cross_department"] is True
+        assert scoped["suggested_ops"] == [] and scoped["assignments"] == []
+        _hide(env, scoped)
+        assert _INTERNAL_TERM_RE.search(json.dumps(scoped, ensure_ascii=False)) is None
+        _ins(db, env.oid, cm.CollabWork, wc, (sw2, sgid, "核心B", W2, W2_E, rq, 1, 30))
+        db.commit()
+        snap2 = _freeze(db, env.oid)
+        dual = _cc(db, ea, sa, "solve_schedule", {"goal_id": gid})
+        assert (
+            dual["status"] == "solved"
+            and dual["withheld"] is False
+            and dual["has_redacted_cross_department"] is True
+        )
+        assert dual["suggested_ops"] == [] and all(
+            a["person_redacted"] is True for a in dual["assignments"]
+        )
+        _hide(env, dual)
+        assert _freeze(db, env.oid) == snap2
+        _mode(db, env.oid, True, "open")
+        own, reads = _p(db, env, "owner"), set[str]()
+        so = _s(db, own)
+        opened = tools.call(
+            db,
+            own,
+            so,
+            [],
+            "coordination",
+            {"function": "solve_schedule", "arguments": {"goal_id": gid}},
+            on_collab_read=reads.update,
+        )
+        assert isinstance(opened, dict) and opened["status"] == "solved"
+        assert (
+            opened["withheld"] is False and len(opened["suggested_ops"]) >= 2 and reads
+        )
+        pv = _cc(
+            db,
+            own,
+            so,
+            "propose_graph_patch",
+            {"goal_id": gid, "ops": opened["suggested_ops"]},
+        )
+        assert (
+            "error" not in pv
+            and pv["plain_summary"]
+            and _freeze(db, env.oid) == snap2
+            and snap != snap2
+        )
+    finally:
+        _mode(db, env.oid, True, "department_scoped")
+        db.exec(delete(cm.CollabWork).where(col(cm.CollabWork.goal_id) == sgid))
+        db.exec(delete(cm.CollabGoal).where(col(cm.CollabGoal.id) == sgid))
+        db.commit()
+
+
+def test_c5_solve_schedule_incomplete_error_deterministic(
+    db: Session, env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mode(db, env.oid, True, "department_scoped")
+    snap, own = _freeze(db, env.oid), _p(db, env, "owner")
+    so, gid = _s(db, own), str(env.gid)
+
+    def _boom(*_a: Any, **_kw: Any) -> Any:
+        raise sc.SolverIncompleteError("deterministic timeout")
+
+    monkeypatch.setattr(sc.CpSatGraphSolver, "solve", _boom)
+    res = _cc(db, own, so, "solve_schedule", {"goal_id": gid})
+    assert "error" not in res and res["status"] == "incomplete"
+    assert res["suggested_ops"] == [] and res["filled_work_ids"] == []
+    assert set(res["unfilled_work_ids"]) == {str(env.w1), str(env.w2)}
+    assert "未做任何写入" in res["message"]
+    assert _INTERNAL_TERM_RE.search(json.dumps(res, ensure_ascii=False)) is None
+    assert _freeze(db, env.oid) == snap
