@@ -44,8 +44,8 @@ class _Env:
         self.h: dict[str, dict[str, str]] = {}
         self.eid: dict[str, UUID] = {}
         self.uid: dict[str, UUID] = {}
-        self.gm, self.gr = u(), u()
-        self.w1, self.w2, self.wr = u(), u(), u()
+        self.gm, self.gr, self.gr2 = u(), u(), u()
+        self.w1, self.w2, self.wr, self.wr2 = u(), u(), u(), u()
         self.ca, self.cd = u(), u()
 
 
@@ -137,11 +137,22 @@ def env() -> Generator[_Env]:
         gc = "id title target_start target_end status owner_user_id"
         m(cm.CollabGoal, gc, e.gm, "G1", W1, W2_E, cm.GoalStatus.ACTIVE, e.uid["owner"])
         m(cm.CollabGoal, gc, e.gr, "G2", W1, W2_E, cm.GoalStatus.ACTIVE, e.uid["mgr_b"])
+        m(
+            cm.CollabGoal,
+            gc,
+            e.gr2,
+            "G3",
+            W1,
+            W2_E,
+            cm.GoalStatus.ACTIVE,
+            e.uid["mgr_b"],
+        )
         db.flush()
         wc = "id goal_id title window_start window_end allocation_percent"
         m(cm.CollabWork, wc, e.w1, e.gm, "W1", W1, W1_E, 30)
         m(cm.CollabWork, wc, e.w2, e.gm, "W2", W2, W2_E, 40)
         m(cm.CollabWork, wc, e.wr, e.gr, "WR", W2, W2_E, 40)
+        m(cm.CollabWork, wc, e.wr2, e.gr2, "WR2", W2, W2_E, 40)
         db.flush()
         cwc = "employee_id week_start other_percent confirmed_by_user_id"
         for k in ("emp_b1", "emp_b2", "emp_b3"):
@@ -263,7 +274,7 @@ def test_c3_concurrent_quota_race_and_commit_failure(
             return _call(c, env, "mgr_b", "post", "/patches", p).status_code
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        f1 = pool.submit(_race, env.gm, env.w2)
+        f1 = pool.submit(_race, env.gr2, env.wr2)
         f2 = pool.submit(_race, env.gr, env.wr)
         assert sorted((f1.result(timeout=15), f2.result(timeout=15))) == [201, 409]
     db.expire_all()
