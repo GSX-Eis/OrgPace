@@ -582,8 +582,6 @@ def test_cb8_complete_commitment_and_task_link_lifecycle(
         fb = {"text": FB, "capability_keys": ["backend"]}
         assert h("mgr_b", "post", fp, fb).status_code == 201
     finally:
-        ev_t, cc_t, tk_t = em.Evidence.__table__, CC.__table__, Task.__table__  # type: ignore[attr-defined]
-        db.exec(ev_t.delete().where(em.Evidence.source_ref == str(cmt.id)))
-        db.exec(cc_t.delete().where(CC.id.in_([cmt.id, own.id])))
-        db.exec(tk_t.delete().where(Task.id.in_([t1.id, t2.id])))
+        db.exec(CC.__table__.delete().where(CC.id.in_([cmt.id, own.id])))  # type: ignore[attr-defined]
+        db.exec(Task.__table__.delete().where(Task.id.in_([t1.id, t2.id])))  # type: ignore[attr-defined]
         db.commit()
