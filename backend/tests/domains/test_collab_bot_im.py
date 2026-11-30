@@ -1,4 +1,4 @@
-"""Spec-First tests (C1-C5) for 3 read-only collab graph query & analysis primitives."""
+"""Spec-First tests (C1-C5 & Policy Shell) for 3 read-only collab primitives."""
 
 from __future__ import annotations
 
@@ -10,12 +10,13 @@ from typing import Any, cast
 from uuid import UUID, uuid4
 
 import pytest
+from pydantic import JsonValue
 from sqlmodel import Session, col, select
 
 from app.authz.deps import get_org_principal
 from app.authz.principal import Principal
 from app.core.db import engine
-from app.domains.bot import prompts, store, tools
+from app.domains.bot import delivery, prompts, schemas, store, tools
 from app.domains.capability import models as capm
 from app.domains.capacity import models as cap
 from app.domains.collab import models as cm
@@ -27,8 +28,7 @@ from tests.utils.org import cleanup_new_users, delete_test_organization
 
 W1, W1_E = date(2026, 12, 7), date(2026, 12, 11)
 W2, W2_E = date(2026, 12, 14), date(2026, 12, 18)
-NOW = datetime(2026, 12, 7, 9, 0, tzinfo=UTC)
-u = uuid4
+NOW, u = datetime(2026, 12, 7, 9, 0, tzinfo=UTC), uuid4
 
 
 class _Env:
@@ -38,471 +38,337 @@ class _Env:
         self.users: dict[str, tuple[UUID, UUID, str]] = {}
 
 
-def _mk[T](db: Session, oid: UUID, cls: type[T], **kw: Any) -> T:
-    row = cast(Any, cls)(org_id=oid, **kw)
-    db.add(row)
+def _ins(db: Session, oid: UUID, cls: Any, cols: str, *rows: Any) -> Any:
+    cs = cols.split()
+    objs = [cls(org_id=oid, **dict(zip(cs, r, strict=True))) for r in rows]
+    db.add_all(objs)
     db.flush()
-    return cast(T, row)
+    return objs[0] if len(objs) == 1 else objs
 
 
 @pytest.fixture(scope="module")
 def env(db: Session) -> Generator[_Env]:
-    session = db
-    e = _Env()
+    session, e = db, _Env()
+    g, w1, w2, pr, org = e.gid, e.w1, e.w2, e.p_rej, e.oid
     with Session(engine) as sdb:
         ex_uids = set(sdb.exec(select(User.id)).all())
-        sdb.add_all(
-            [
-                om.Organization(
-                    id=e.oid, slug=f"cbi-{e.oid.hex[:6]}", name="CollabBotIM"
-                ),
-                om.Organization(
-                    id=e.foid, slug=f"cbif-{e.foid.hex[:6]}", name="ForeignCBI"
-                ),
-            ]
-        )
+
+        def put(c: Any, cols: str, *rows: Any, oid: UUID = org) -> Any:
+            return _ins(sdb, oid, c, cols, *rows)
+
+        o1 = om.Organization(id=org, slug=f"cbi-{org.hex[:8]}", name="C")
+        o2 = om.Organization(id=e.foid, slug=f"cbi-{e.foid.hex[:8]}", name="F")
+        sdb.add_all([o1, o2])
         sdb.flush()
-        _mk(sdb, e.oid, om.Department, id=e.da, name="DeptA")
-        _mk(sdb, e.oid, om.Department, id=e.db_, name="DeptB")
-        df = _mk(sdb, e.foid, om.Department, name="ForeignDept")
+        df = u()
+        put(om.Department, "id name", (e.da, "A"), (e.db_, "B"))
+        put(om.Department, "id name", (df, "F"), oid=e.foid)
         A, M = om.Role.ORG_ADMIN, om.Role.DEPT_MANAGER
-        specs = [
-            ("admin", e.oid, e.da, "合成管理员", (A, None)),
-            ("owner", e.oid, e.da, "合成负责人", (M, e.da)),
-            ("emp_a", e.oid, e.da, "合成甲员工", None),
-            ("emp_b1", e.oid, e.db_, "合成乙一", None),
-            ("emp_b2", e.oid, e.db_, "合成乙二", None),
-            ("foreign", e.foid, df.id, "合成外租户", (A, None)),
-        ]
+        specs: tuple[tuple[str, UUID, UUID, str, Any], ...] = (
+            ("admin", org, e.da, "合成管理员", (A, None)),
+            ("owner", org, e.da, "合成负责人", (M, e.da)),
+            ("emp_a", org, e.da, "合成甲员工", None),
+            ("emp_b1", org, e.db_, "合成乙一", None),
+            ("emp_b2", org, e.db_, "合成乙二", None),
+            ("foreign", e.foid, df, "合成外租户", (A, None)),
+        )
         for k, oid, did, nm, rg in specs:
             uid, eid, ml = u(), u(), f"cbi-{u().hex[:8]}@t.local"
             sdb.add(User(id=uid, username=ml, email=ml, hashed_password="x"))
             sdb.flush()
-            _mk(sdb, oid, om.Employee, id=eid, department_id=did, display_name=nm)
-            mem = _mk(sdb, oid, om.OrgMembership, user_id=uid, employee_id=eid)
+            put(om.Employee, "id department_id display_name", (eid, did, nm), oid=oid)
+            mem = put(om.OrgMembership, "user_id employee_id", (uid, eid), oid=oid)
             if rg:
-                _mk(
-                    sdb,
-                    oid,
-                    om.RoleGrant,
-                    membership_id=mem.id,
-                    role=rg[0],
-                    department_id=rg[1],
-                )
+                rgc = "membership_id role department_id"
+                put(om.RoleGrant, rgc, (mem.id, *rg), oid=oid)
             e.users[k] = (uid, eid, nm)
-        u0, uf = e.users["admin"][0], e.users["foreign"][0]
-        _mk(sdb, e.oid, cap.CapacitySetting, enabled=True, updated_by_user_id=u0)
-        _mk(sdb, e.foid, cap.CapacitySetting, enabled=True, updated_by_user_id=uf)
-        sv = _mk(
-            sdb,
-            e.oid,
-            capm.CapabilitySchemaVersion,
-            version=1,
-            status=capm.SchemaStatus.ACTIVE,
-        )
+        um = {k: v[0] for k, v in e.users.items()}
+        em_ = {k: v[1] for k, v in e.users.items()}
+        put(cap.CapacitySetting, "enabled updated_by_user_id", (True, um["admin"]))
+        fcs = (True, um["foreign"])
+        put(cap.CapacitySetting, "enabled updated_by_user_id", fcs, oid=e.foid)
+        SV, CD = capm.CapabilitySchemaVersion, capm.CapabilityDefinition
+        sv = put(SV, "version status", (1, capm.SchemaStatus.ACTIVE))
         lv = [{"key": k, "label": k, "description": k} for k in ("junior", "routine")]
-        cd = _mk(
-            sdb,
-            e.oid,
-            capm.CapabilityDefinition,
-            schema_version_id=sv.id,
-            key="backend",
-            name="后端研发",
-            level_rubric={"levels": lv},
-        )
-        _mk(
-            sdb,
-            e.oid,
-            cm.CollabGoal,
-            id=e.gid,
-            title="协作联调",
-            target_start=W1,
-            target_end=W2_E,
-            status=cm.GoalStatus.ACTIVE,
-            owner_user_id=e.users["owner"][0],
-        )
+        dc = "schema_version_id key name level_rubric"
+        cd = put(CD, dc, (sv.id, "backend", "后端", {"levels": lv}))
         rq = [{"key": "backend", "minimum_level": "routine", "required": True}]
-        _mk(
-            sdb,
-            e.oid,
-            cm.CollabWork,
-            id=e.w1,
-            goal_id=e.gid,
-            title="接口设计",
-            window_start=W1,
-            window_end=W1_E,
-            required_capabilities=rq,
-            allocation_percent=30,
-        )
-        _mk(
-            sdb,
-            e.oid,
-            cm.CollabWork,
-            id=e.w2,
-            goal_id=e.gid,
-            title="联调验证",
-            window_start=W2,
-            window_end=W2_E,
-            required_capabilities=rq,
-            allocation_percent=40,
-        )
-        _mk(
-            sdb,
-            e.oid,
-            cm.CollabRelation,
-            goal_id=e.gid,
-            relation_kind=cm.RelationKind.WORK_DEPENDENCY,
-            source_work_id=e.w1,
-            target_work_id=e.w2,
-            dependency_kind=cm.DependencyKind.FINISH_TO_START,
-        )
+        RK, DK, CK = cm.RelationKind, cm.DependencyKind, cm.CollaborationKind
+        G, W, R = cm.CollabGoal, cm.CollabWork, cm.CollabRelation
+        C, P, PA = cm.CollabCommitment, cm.CollabPatch, cm.CollabPatchApproval
+        b1, ea_, b2 = em_["emp_b1"], em_["emp_a"], em_["emp_b2"]
+        adm, own, w2i, w2e = um["admin"], um["owner"], W2.isoformat(), W2_E.isoformat()
+        oc: dict[str, Any] = {"commitment_id": str(u()), "person_id": str(b1)}
+        oc |= {"work_id": str(w2), "allocation_percent": 20}
+        oc |= {"start_date": w2i, "end_date": w2e}
+        gc = "id title target_start target_end status owner_user_id"
+        put(G, gc, (g, "协作", W1, W2_E, cm.GoalStatus.ACTIVE, own))
+        wc = "id goal_id title window_start window_end required_capabilities allocation_percent"
+        put(W, wc, (w1, g, "接口", W1, W1_E, rq, 30), (w2, g, "联调", W2, W2_E, rq, 40))
+        rc = "goal_id relation_kind source_work_id target_work_id dependency_kind"
+        put(R, rc, (g, RK.WORK_DEPENDENCY, w1, w2, DK.FINISH_TO_START))
+        pcc = "goal_id relation_kind work_id source_employee_id target_employee_id collaboration_kind"
+        put(R, pcc, (g, RK.PERSON_COLLABORATION, w1, b1, ea_, CK.HANDOFF))
+        cc = "goal_id work_id employee_id allocation_percent start_date end_date"
+        put(C, cc, (g, w1, b1, 40, W1, W1_E), (g, w2, ea_, 30, W2, W2_E))
+        cwc = "employee_id week_start other_percent confirmed_by_user_id"
+        cws = [(i, w, 20, adm) for i in (ea_, b1, b2) for w in (W1, W2)]
+        put(cap.CapacityWeek, cwc, *cws)
+        pk, ps = cm.PatchKind.PROPOSE, cm.PatchStatus.FAILED
+        ops = [{"op": "upsert_commitment", "commitment": oc}]
+        pc = "id goal_id kind status fail_reason ops proposed_by_user_id"
+        put(P, pc, (pr, g, pk, ps, "rejected", ops, own))
+        pac = "patch_id approver_user_id subject_employee_id approval_role decision reason"
+        ar, ad = cm.ApprovalRole.SELF_CONSENT, cm.ApprovalDecision.REJECTED
+        put(PA, pac, (pr, um["emp_b1"], b1, ar, ad, "个人家庭原因"))
+        et = (em.EvidenceKind.SELF_REPORT, em.Visibility.RESTRICTED)
+        evs: tuple[Any, ...] = ({"k": "v"}, *et, {}, em.EvidenceStatus.ACTIVE, NOW)
+        ec = "subject_employee_id source source_ref title content_hash content kind visibility provenance status occurred_at"
+        pvc = "subject_employee_id revision schema_version_id snapshot published_at published_by"
         for k, srcs in (("emp_b1", ("jira", "jira")), ("emp_b2", ("manual",))):
-            eid, refs = e.users[k][1], []
+            eid, refs = em_[k], []
             for src in srcs:
                 rf = f"{eid.hex[:6]}-{src}-{u().hex[:4]}"
-                ev = _mk(
-                    sdb,
-                    e.oid,
-                    em.Evidence,
-                    subject_employee_id=eid,
-                    source=src,
-                    source_ref=rf,
-                    title=rf,
-                    content={"k": "v"},
-                    content_hash=rf,
-                    kind=em.EvidenceKind.SELF_REPORT,
-                    visibility=em.Visibility.RESTRICTED,
-                    provenance={},
-                    status=em.EvidenceStatus.ACTIVE,
-                    occurred_at=NOW,
-                )
+                ev = put(em.Evidence, ec, (eid, src, rf, rf, rf, *evs))
                 refs.append({"id": str(ev.id)})
-            cl = {
+            cl: dict[str, Any] = {
                 "id": str(u()),
                 "capability_definition_id": str(cd.id),
+            }
+            cl |= {
                 "level": "routine",
                 "assessment_status": "confirmed",
                 "evidence": refs,
             }
-            _mk(
-                sdb,
-                e.oid,
-                ProfileVersion,
-                subject_employee_id=eid,
-                revision=1,
-                schema_version_id=sv.id,
-                snapshot={"claims": [cl]},
-                published_at=NOW,
-                published_by={"actor_type": "user"},
-            )
-        for k in ("emp_a", "emp_b1", "emp_b2"):
-            for ws in (W1, W2):
-                _mk(
-                    sdb,
-                    e.oid,
-                    cap.CapacityWeek,
-                    employee_id=e.users[k][1],
-                    week_start=ws,
-                    other_percent=20,
-                    confirmed_by_user_id=u0,
-                )
-        op = {
-            "op": "upsert_commitment",
-            "commitment": {
-                "commitment_id": str(u()),
-                "person_id": str(e.users["emp_b1"][1]),
-                "work_id": str(e.w2),
-                "allocation_percent": 20,
-                "start_date": W2.isoformat(),
-                "end_date": W2_E.isoformat(),
-            },
-        }
-        _mk(
-            sdb,
-            e.oid,
-            cm.CollabPatch,
-            id=e.p_rej,
-            goal_id=e.gid,
-            kind=cm.PatchKind.PROPOSE,
-            status=cm.PatchStatus.FAILED,
-            fail_reason="rejected",
-            ops=[op],
-            proposed_by_user_id=e.users["owner"][0],
-        )
-        _mk(
-            sdb,
-            e.oid,
-            cm.CollabPatchApproval,
-            patch_id=e.p_rej,
-            approver_user_id=e.users["emp_b1"][0],
-            subject_employee_id=e.users["emp_b1"][1],
-            approval_role=cm.ApprovalRole.SELF_CONSENT,
-            decision=cm.ApprovalDecision.REJECTED,
-            reason="个人家庭原因",
-        )
+            pv_row = (eid, 1, sv.id, {"claims": [cl]}, NOW, {"actor_type": "user"})
+            put(ProfileVersion, pvc, pv_row)
         sdb.commit()
     try:
         yield e
     finally:
         session.rollback()
         with Session(engine) as cdb:
-            delete_test_organization(cdb, e.oid, e.foid)
+            delete_test_organization(cdb, org, e.foid)
             cleanup_new_users(cdb, ex_uids)
             cdb.commit()
 
 
-def _prin(db: Session, env: _Env, key: str) -> Principal:
-    return get_org_principal(
-        env.foid if key == "foreign" else env.oid,
-        db.get_one(User, env.users[key][0]),
-        db,
-    )
+def _p(db: Session, env: _Env, key: str) -> Principal:
+    oid = env.foid if key == "foreign" else env.oid
+    p = get_org_principal(oid, db.get_one(User, env.users[key][0]), db)
+    da = frozenset({env.da})
+    return replace(p, managed_department_ids=da) if key == "admin" else p
 
 
-def _set_mode(
-    db: Session, oid: UUID, *, enabled: bool = True, vis: str = "department_scoped"
-) -> None:
-    row = db.exec(
-        select(cap.CapacitySetting).where(cap.CapacitySetting.org_id == oid)
-    ).one()
-    row.enabled, row.visibility_mode = enabled, cap.VisibilityMode(vis)
-    db.add(row)
+def _s(db: Session, p: Principal, ch: Any = "web") -> Any:
+    return store.create_session(db, p, ch)
+
+
+def _mode(db: Session, oid: UUID, en: bool, vis: str = "department_scoped") -> None:
+    cs = cap.CapacitySetting
+    r = db.exec(select(cs).where(cs.org_id == oid)).one()
+    r.enabled, r.visibility_mode = en, cap.VisibilityMode(vis)
+    db.add(r)
     db.commit()
 
 
-def _freeze(db: Session, oid: UUID) -> tuple[tuple[str, ...], ...]:
+def _freeze(db: Session, oid: UUID) -> tuple[str, ...]:
     db.expire_all()
-    ms: tuple[Any, ...] = (
-        cm.CollabWork,
-        cm.CollabCommitment,
-        cm.CollabPatch,
-        cm.CollabPatchApproval,
-    )
-    return tuple(
-        tuple(
-            r.model_dump_json()
-            for r in db.exec(
-                select(m).where(col(m.org_id) == oid).order_by(col(m.id))
-            ).all()
-        )
-        for m in ms
-    )
+    rows: list[str] = []
+    for m in cast(
+        tuple[Any, ...],
+        (cm.CollabWork, cm.CollabCommitment, cm.CollabPatch, cm.CollabPatchApproval),
+    ):
+        q = select(m).where(col(m.org_id) == oid).order_by(col(m.id))
+        rows.extend(x.model_dump_json() for x in db.exec(q).all())
+    return tuple(rows)
 
 
-def _call_coord(
-    db: Session, p: Principal, sess: Any, fn: str, **a: Any
-) -> dict[str, Any]:
-    res = tools.call(db, p, sess, [], "coordination", {"function": fn, "arguments": a})
+def _cc(db: Session, p: Principal, s: Any, fn: str, a: Any) -> dict[str, Any]:
+    res = tools.call(db, p, s, [], "coordination", {"function": fn, "arguments": a})
     assert isinstance(res, dict)
     return res
 
 
-def _assert_no_hidden(env: _Env, payload: Any) -> None:
+def _hide(env: _Env, payload: Any) -> None:
     raw = json.dumps(payload, ensure_ascii=False)
-    assert all(
-        str(env.users[k][1]) not in raw and env.users[k][2] not in raw
-        for k in ("emp_b1", "emp_b2")
-    )
+    for k in ("emp_b1", "emp_b2"):
+        assert str(env.users[k][1]) not in raw and env.users[k][2] not in raw
 
 
-@pytest.mark.parametrize("channel", ["web", "feishu", "slack"])
-def test_c1_tool_definitions_adr0044_and_channels(
-    db: Session, env: _Env, channel: str
-) -> None:
-    _set_mode(db, env.oid, enabled=True, vis="open")
-    mx = replace(_prin(db, env, "owner"), is_org_admin=True)
-    defs = tools.definitions(mx, db=db, channel=channel)
-    assert len(defs) == len({t.name for t in defs}) == 29
-    coord_params = cast(
-        Any, next(t for t in defs if t.name == "coordination").parameters
+def _msg0(db: Session, p: Principal, sid: UUID) -> str:
+    msg = store.list_messages(db, p, sid)[0].payload
+    return cast(str, cast(dict[str, Any], msg)["messages"][0]["text"])
+
+
+def _prot(db: Session, p: Principal, sc: dict[str, JsonValue], txt: str) -> str:
+    r = schemas.TurnResponse(messages=[schemas.TextMessage(text=txt)])
+    r._principal, r._scope = p, sc
+    return cast(schemas.TextMessage, delivery.protect(db, r).messages[0]).text
+
+
+@pytest.mark.parametrize("role", ["admin", "owner", "emp_a"])
+@pytest.mark.parametrize("ch", ["web", "feishu", "slack"])
+def test_c1_role_channel(db: Session, env: _Env, role: str, ch: str) -> None:
+    _mode(db, env.oid, True, "open")
+    p = _p(db, env, role)
+    defs = tools.definitions(p, db=db, channel=ch)
+    names = {t.name for t in defs}
+    assert len(defs) == len(names)
+    cd = next(t for t in defs if t.name == "coordination")
+    fns = set(cast(Any, cd.parameters)["properties"]["function"]["enum"])
+    c3 = {"inspect_people", "inspect_graph", "analyze_output"}
+    if ch == "slack":
+        assert len(defs) < 29 and fns == c3
+        assert not ({"prepare_plan_proposal", "prepare_leave", "get_demand"} & names)
+    else:
+        assert (len(defs) == 29) if role == "admin" else (len(defs) <= 29)
+        assert c3 <= fns and ("prepare_plan_proposal" in names) is (role != "emp_a")
+    w_fns = {"propose_graph_patch", "solve_schedule", "submit_patch_for_confirmation"}
+    assert not (w_fns & fns)
+    sess, ws, we, gid = _s(db, p, ch), W2.isoformat(), W2_E.isoformat(), str(env.gid)
+    calls = (
+        ("inspect_people", {"window_start": ws, "window_end": we}),
+        ("inspect_graph", {"goal_id": gid}),
+        ("analyze_output", {"view": "schedule", "goal_ids": [gid]}),
     )
-    fn_enum = set(coord_params["properties"]["function"]["enum"])
-    assert {"inspect_people", "inspect_graph", "analyze_output"} <= fn_enum
-    assert not (
-        {"propose_graph_patch", "solve_schedule", "submit_patch_for_confirmation"}
-        & fn_enum
-    )
-    prompt = prompts.system_prompt(db, mx, channel)
-    assert all(
-        w in prompt for w in ("协作邀请", "老带新结对建议", "延期影响提示", "负荷调整")
-    )
-    assert not any(
-        t in prompt
-        for t in (
-            "propose_graph_patch",
-            "solve_schedule",
-            "submit_patch_for_confirmation",
-        )
-    )
-    _set_mode(db, env.oid, enabled=False)
+    for fn, kw in calls:
+        assert "error" not in _cc(db, p, sess, fn, kw)
+    blk = {"error": "不允许调用此工具"}
+    if ch == "slack":
+        assert _cc(db, p, sess, "get_named_workload", {"name": "x", "weeks": 1}) == blk
+        assert tools.call(db, p, sess, [], "prepare_leave", {"dates": [ws]}) == blk
+    pr = prompts.system_prompt(db, p, ch)
+    assert all(w in pr for w in ("协作邀请", "老带新结对建议", "延期影响提示"))
+    assert "propose_graph_patch" not in pr
+    _mode(db, env.oid, False)
     try:
-        assert "coordination" not in {
-            t.name for t in tools.definitions(mx, db=db, channel=channel)
-        }
-        assert "inspect_people" not in prompts.system_prompt(db, mx, channel)
-        sess = store.create_session(db, mx, cast(Any, channel))
-        assert _call_coord(db, mx, sess, "inspect_graph") == {
-            "error": "不允许调用此工具"
-        }
+        off_names = {t.name for t in tools.definitions(p, db=db, channel=ch)}
+        assert "coordination" not in off_names
+        assert "inspect_people" not in prompts.system_prompt(db, p, ch)
+        assert _cc(db, p, sess, "inspect_graph", {}) == blk
     finally:
-        _set_mode(db, env.oid, enabled=True)
+        _mode(db, env.oid, True)
 
 
-def test_c2_inspect_people_evidence_threshold_and_privacy(
-    db: Session, env: _Env
-) -> None:
-    _set_mode(db, env.oid, enabled=True, vis="department_scoped")
-    emp_a = _prin(db, env, "emp_a")
-    sa = store.create_session(db, emp_a, "web")
-    reqs = [{"key": "backend", "minimum_level": "routine", "required": True}]
-
-    ip0 = _call_coord(
-        db,
-        emp_a,
-        sa,
-        "inspect_people",
-        window_start=W2.isoformat(),
-        window_end=W2_E.isoformat(),
-        required_capabilities=reqs,
-        min_evidence_count=0,
-    )
-    assert ip0["withheld"] is False and ip0["matched_count"] is None
-    _assert_no_hidden(env, ip0)
-
-    ip1 = _call_coord(
-        db,
-        emp_a,
-        sa,
-        "inspect_people",
-        window_start=W2.isoformat(),
-        window_end=W2_E.isoformat(),
-        required_capabilities=reqs,
-        min_evidence_count=1,
-    )
-    assert (
-        ip1["withheld"] is False
-        and ip1["matched_count"] is None
-        and ip1["visible_people"] == []
-    )
-    _assert_no_hidden(env, ip1)
-
-    ip2 = _call_coord(
-        db,
-        emp_a,
-        sa,
-        "inspect_people",
-        window_start=W2.isoformat(),
-        window_end=W2_E.isoformat(),
-        required_capabilities=reqs,
-        min_evidence_count=2,
-    )
-    assert (
-        ip2["withheld"] is True
-        and ip2["conclusion"] is None
-        and ip2["matched_count"] is None
-    )
-    _assert_no_hidden(env, ip2)
-
-    bad = _call_coord(
-        db,
-        emp_a,
-        sa,
-        "inspect_people",
-        window_start=W2_E.isoformat(),
-        window_end=W2.isoformat(),
-    )
-    assert "error" in bad
+def test_c2_inspect_people_threshold_and_privacy(db: Session, env: _Env) -> None:
+    _mode(db, env.oid, True, "department_scoped")
+    ea, ws, we = _p(db, env, "emp_a"), W2.isoformat(), W2_E.isoformat()
+    sa = _s(db, ea)
+    req = [{"key": "backend", "minimum_level": "routine", "required": True}]
+    base: dict[str, Any] = {"window_start": ws, "window_end": we}
+    base["required_capabilities"] = req
+    for mev, wh, evp in ((0, False, False), (1, False, True), (2, True, False)):
+        ip = _cc(db, ea, sa, "inspect_people", {**base, "min_evidence_count": mev})
+        assert ip["withheld"] is wh and ip["matched_count"] is None
+        assert (not wh) or (ip["conclusion"] is None)
+        assert (not evp) or (ip["visible_people"] == [])
+        _hide(env, ip)
+    bad = {"window_start": we, "window_end": ws}
+    assert "error" in _cc(db, ea, sa, "inspect_people", bad)
 
 
-def test_c3_inspect_graph_rejection_isolation_and_read_only(
-    db: Session, env: _Env
-) -> None:
-    _set_mode(db, env.oid, enabled=True, vis="department_scoped")
-    snap = _freeze(db, env.oid)
-    sa = store.create_session(db, _prin(db, env, "emp_a"), "web")
-    sb1 = store.create_session(db, _prin(db, env, "emp_b1"), "web")
-
-    for vk, sv, raw_ok in (
-        ("emp_a", sa, False),
-        ("owner", sa, False),
-        ("emp_b1", sb1, True),
-    ):
-        ig = _call_coord(
-            db, _prin(db, env, vk), sv, "inspect_graph", patch_id=str(env.p_rej)
-        )
+def test_c3_inspect_graph_rejection_and_readonly(db: Session, env: _Env) -> None:
+    _mode(db, env.oid, True, "department_scoped")
+    snap, gid, pid = _freeze(db, env.oid), str(env.gid), str(env.p_rej)
+    sa, sb1 = _s(db, _p(db, env, "emp_a")), _s(db, _p(db, env, "emp_b1"))
+    cases = (("emp_a", sa, False), ("owner", sa, False), ("emp_b1", sb1, True))
+    for vk, sv, ok in cases:
+        ig = _cc(db, _p(db, env, vk), sv, "inspect_graph", {"patch_id": pid})
         raw = json.dumps(ig, ensure_ascii=False)
-        if raw_ok:
+        if ok:
             assert "个人家庭原因" in raw and '"rejected"' in raw
         else:
-            assert (
-                "个人家庭原因" not in raw
-                and '"rejected"' not in raw
-                and "未达成" in raw
-                and ig["patch"]["approvals"][0]["reason"] is None
-            )
-            if vk == "emp_a":
-                _assert_no_hidden(env, ig)
-
-    goal_res = _call_coord(
-        db, _prin(db, env, "emp_a"), sa, "inspect_graph", goal_id=str(env.gid)
-    )
-    assert goal_res["goal"]["id"] == str(env.gid) and "patches" in goal_res
-    _assert_no_hidden(env, goal_res)
-    assert "error" in _call_coord(
-        db,
-        _prin(db, env, "emp_a"),
-        sa,
-        "inspect_graph",
-        goal_id=str(u()),
-        patch_id=str(env.p_rej),
-    )
+            assert "个人家庭原因" not in raw and '"rejected"' not in raw
+            assert "未达成" in raw and ig["patch"]["approvals"][0]["reason"] is None
+            _hide(env, ig) if vk == "emp_a" else None
+    gr = _cc(db, _p(db, env, "emp_a"), sa, "inspect_graph", {"goal_id": gid})
+    assert gr["goal"]["id"] == gid and len(gr["goal"]["commitments"]) == 2
+    _hide(env, gr)
+    bad = {"goal_id": str(u()), "patch_id": pid}
+    assert "error" in _cc(db, _p(db, env, "emp_a"), sa, "inspect_graph", bad)
     assert _freeze(db, env.oid) == snap
 
 
-def test_c4_analyze_output_views_and_sandbox_guard(db: Session, env: _Env) -> None:
-    _set_mode(db, env.oid, enabled=True, vis="department_scoped")
-    emp_a = _prin(db, env, "emp_a")
-    sa = store.create_session(db, emp_a, "web")
-    snap = _freeze(db, env.oid)
-
-    dep = _call_coord(
-        db,
-        emp_a,
-        sa,
-        "analyze_output",
-        view="dependency",
-        goal_ids=[str(env.gid)],
-        delay_work_id=str(env.w1),
-        delay_days=7,
-    )
-    assert dep["diff_impact"] is not None
-    _assert_no_hidden(env, dep)
-
-    for view in ("schedule", "workload"):
-        out = _call_coord(
-            db, emp_a, sa, "analyze_output", view=view, goal_ids=[str(env.gid)]
-        )
-        assert isinstance(out, dict)
-        _assert_no_hidden(env, out)
-        bad = _call_coord(
-            db,
-            emp_a,
-            sa,
-            "analyze_output",
-            view=view,
-            goal_ids=[str(env.gid)],
-            delay_work_id=str(env.w1),
-            delay_days=7,
-        )
-        assert bad == {"error": "仅 dependency 视图支持影响推演"}
+@pytest.mark.parametrize("vis", ["department_scoped", "open"])
+def test_c4_analyze_output(db: Session, env: _Env, vis: str) -> None:
+    _mode(db, env.oid, True, vis)
+    ea, snap = _p(db, env, "emp_a"), _freeze(db, env.oid)
+    gid, w1, sa = str(env.gid), str(env.w1), _s(db, ea)
+    b1_id, b1_name = str(env.users["emp_b1"][1]), env.users["emp_b1"][2]
+    da = {"view": "dependency", "goal_ids": [gid], "delay_work_id": w1, "delay_days": 7}
+    dep = _cc(db, ea, sa, "analyze_output", da)
+    imp = dep["diff_impact"]
+    assert imp is not None and imp["max_cascade_delay_days"] >= 7
+    w2_imp = next(w for w in imp["work_impacts"] if w["work_id"] == str(env.w2))
+    assert w2_imp["delay_days"] >= 7 and len(dep["work_dependencies"]) == 1
+    assert len(dep["person_collaborations"]) == 1
+    sched = _cc(db, ea, sa, "analyze_output", {"view": "schedule", "goal_ids": [gid]})
+    wl = _cc(db, ea, sa, "analyze_output", {"view": "workload", "goal_ids": [gid]})
+    assert len(sched["goals"]) == 1 and len(sched["goals"][0]["works"]) == 2
+    assert len(wl["person_summaries"]) >= 1
+    for out in (dep, sched, wl):
+        assert out["has_redacted_cross_department"] is (vis == "department_scoped")
+        _hide(env, out) if vis == "department_scoped" else cast(Any, None)
+        assert vis != "open" or out["person_names"].get(b1_id) == b1_name
+    if vis == "open":
+        assert sched["total_allocated_percent_weeks"] > 0
+        assert wl["total_committed_work_percent_weeks"] > 0
+    for v in ("schedule", "workload"):
+        va = {"view": v, "goal_ids": [gid], "delay_work_id": w1, "delay_days": 7}
+        err = {"error": "仅 dependency 视图支持影响推演"}
+        assert _cc(db, ea, sa, "analyze_output", va) == err
     assert _freeze(db, env.oid) == snap
 
 
 def test_c5_cross_tenant_blocked_and_zero_db_writes(db: Session, env: _Env) -> None:
-    _set_mode(db, env.oid, enabled=True, vis="department_scoped")
-    snap = _freeze(db, env.oid)
-    fg = _prin(db, env, "foreign")
-    fs = store.create_session(db, fg, "web")
-    res = _call_coord(db, fg, fs, "inspect_graph", goal_id=str(env.gid))
-    assert "error" in res and str(env.gid) not in json.dumps(res)
+    _mode(db, env.oid, True, "department_scoped")
+    snap, fg, gid = _freeze(db, env.oid), _p(db, env, "foreign"), str(env.gid)
+    res = _cc(db, fg, _s(db, fg), "inspect_graph", {"goal_id": gid})
+    assert "error" in res and gid not in json.dumps(res)
     assert _freeze(db, env.oid) == snap
+
+
+def test_collab_policy_shell_multiturn_and_shrink(db: Session, env: _Env) -> None:
+    drop = {"visible_employee_ids", "collab_visible_employee_ids"}
+
+    def mk_sc(p: Principal, rids: set[str], **ex: JsonValue) -> dict[str, JsonValue]:
+        base: dict[str, Any] = store.session_scope(db, p)
+        cr: list[JsonValue] = [*sorted(rids)]
+        kept_sc = {k: cast(JsonValue, v) for k, v in base.items() if k not in drop}
+        return {**kept_sc, "collab_read_employee_ids": cr, **ex}
+
+    _mode(db, env.oid, True, "open")
+    ea, gid = _p(db, env, "emp_a"), str(env.gid)
+    sh, tc = store.state_for_turn, tools.call
+    sess, reads = _s(db, ea), set[str]()
+    ia: dict[str, JsonValue] = {"goal_id": gid, "include_patches": True}
+    arg: dict[str, JsonValue] = {"function": "inspect_graph", "arguments": ia}
+    res = tc(db, ea, sess, [], "coordination", arg, on_collab_read=reads.update)
+    assert "error" not in cast(dict[str, Any], res)
+    assert {str(env.users[k][1]) for k in ("owner", "emp_a", "emp_b1")} <= reads
+    saved = mk_sc(ea, reads, read_scope_format=store.READ_SCOPE_FORMAT)
+    saved["read_employee_ids"] = []
+    store.save_scoped_state(db, ea, sess, {"turn": 1}, scope=saved)
+    m_row: dict[str, JsonValue] = {"steps": [], "scope": saved}
+    m_row["messages"] = [{"type": "text", "text": "协作"}]
+    store.append_message(db, sess, "assistant", m_row)
+    kept: set[str] = set()
+    assert sh(db, ea, sess, on_collab_read=kept.update) == {"turn": 1} and kept == reads
+    assert _msg0(db, ea, sess.id) == "协作" and _prot(db, ea, saved, "开放") == "开放"
+    leg = _s(db, ea)
+    leg_sc = {k: v for k, v in saved.items() if k != "collab_read_employee_ids"}
+    store.save_scoped_state(db, ea, leg, {"legacy": 1}, scope=leg_sc)
+    _mode(db, env.oid, True, "department_scoped")
+    assert sh(db, ea, leg) == {"legacy": 1} and sh(db, ea, sess) is None
+    assert _msg0(db, ea, sess.id) == store.HIDDEN_REPLY
+    assert _prot(db, ea, saved, "乙一详情") == delivery.SCOPE_CHANGED
+    depts = frozenset({env.da, env.db_})
+    mgr_b = replace(_p(db, env, "owner"), managed_department_ids=depts)
+    s_mgr, mr = _s(db, mgr_b), set[str]()
+    ia2: dict[str, JsonValue] = {"goal_id": gid}
+    ma: dict[str, JsonValue] = {"function": "inspect_graph", "arguments": ia2}
+    tc(db, mgr_b, s_mgr, [], "coordination", ma, on_collab_read=mr.update)
+    store.save_scoped_state(db, mgr_b, s_mgr, {"mgr": 1}, scope=mk_sc(mgr_b, mr))
+    mgr_a = replace(mgr_b, managed_department_ids=frozenset({env.da}))
+    assert sh(db, mgr_a, s_mgr) is None
