@@ -12,7 +12,13 @@ import {
   patchOpSummary,
   rejectionReasonEntry,
   relationLabel,
+  roleInWorkLabel,
+  safePersonName,
+  safeTitle,
+  scheduleSpan,
+  spanOffsets,
   visibleRejectionReason,
+  weekQuotaMetrics,
 } from "./plainLabels"
 
 const FORBIDDEN_TERMS =
@@ -167,6 +173,102 @@ describe("plainLabels and bilingual collab dictionary", () => {
       assert.equal(FORBIDDEN_TERMS.test(text), false)
     }
     assert.deepEqual(checkI18n().errors, [])
+  })
+
+  test("safePersonName, roleInWorkLabel, scheduleSpan, spanOffsets, and weekQuotaMetrics enforce redaction, roles, and quota math", async () => {
+    for (const loc of ["zh-CN", "en"] as const) {
+      await setLocale(loc, { invalidate: false })
+      const names = { "u-1": "Alice" }
+      assert.equal(safePersonName("u-1", names), "Alice")
+      assert.equal(
+        safePersonName("redacted", names),
+        loc === "zh-CN"
+          ? "跨部门成员（已脱敏）"
+          : "Cross-department member (redacted)",
+      )
+      assert.equal(
+        safePersonName("u-hidden", names),
+        loc === "zh-CN"
+          ? "跨部门成员（已脱敏）"
+          : "Cross-department member (redacted)",
+      )
+      assert.equal(
+        roleInWorkLabel("execution"),
+        loc === "zh-CN" ? "独立负责" : "Independent Lead",
+      )
+      assert.equal(
+        roleInWorkLabel("co_design"),
+        loc === "zh-CN" ? "联合共创" : "Co-creation",
+      )
+      assert.equal(
+        roleInWorkLabel("co_create"),
+        loc === "zh-CN" ? "联合共创" : "Co-creation",
+      )
+      assert.equal(
+        roleInWorkLabel("mentor_review"),
+        loc === "zh-CN" ? "指导 Review" : "Mentor Review",
+      )
+    }
+    assert.equal(safeTitle("w-1", { "w-1": "API" }, "Fallback"), "API")
+    assert.equal(safeTitle("w-x", { "w-1": "API" }, "Fallback"), "Fallback")
+    const gs = scheduleSpan({
+      goal_id: "g1",
+      target_start: "2026-12-01",
+      target_end: "2026-12-10",
+      milestone_start: "2026-12-01",
+      milestone_end: "2026-12-12",
+      projected_delivery_date: "2026-12-12",
+      works: [],
+    })
+    assert.deepEqual(gs, {
+      minMs: Date.parse("2026-12-01"),
+      spanMs: 12 * 86_400_000,
+    })
+    const span = spanOffsets(
+      "2026-12-01",
+      "2026-12-02",
+      Date.parse("2026-12-01"),
+      4 * 86_400_000,
+    )
+    assert.deepEqual(span, { leftPct: 0, widthPct: 50 })
+  })
+
+  test("gantt offsets stay inside the displayed calendar", () => {
+    const start = Date.parse("2026-12-01")
+    const total = 100 * 86_400_000
+    const last = spanOffsets("2027-03-10", "2027-03-10", start, total)
+    assert.ok(last.widthPct > 0)
+    assert.ok(last.leftPct + last.widthPct <= 100)
+    assert.equal(
+      spanOffsets("2027-03-11", "2027-03-12", start, total).widthPct,
+      0,
+    )
+  })
+
+  test("zero elastic use stays zero when regular capacity is exceeded", () => {
+    const base = {
+      person_id: "p",
+      week_start: "2026-11-30",
+      regular_used_percent: 70,
+      total_load_percent: 110,
+      regular_cap_percent: 70,
+      elastic_cap_percent: 100,
+      free_regular_percent: 0,
+      is_overloaded: true,
+      is_insufficient_data: false,
+      used_forecast: false,
+      committed_work_percent: 110,
+      work_loads: [],
+    }
+    for (const used of [0, 30]) {
+      const m = weekQuotaMetrics({ ...base, elastic_used_percent: used })
+      assert.deepEqual(m, {
+        elCap: 30,
+        elUsed: used,
+        regPct: 100,
+        elPct: (used / 30) * 100,
+      })
+    }
   })
 
   test("privacy notice, redacted labels, and reason attribution match contract", async () => {
