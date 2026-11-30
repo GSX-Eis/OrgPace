@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Generator
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -14,8 +15,10 @@ from sqlmodel import Session, col, select
 
 from app.authz.principal import Principal
 from app.core.db import engine
+from app.core.secrets import encrypt_secret
 from app.core.security import create_access_token
 from app.domains.audit.models import ActorKind, AuditEvent
+from app.domains.bot.models import BotMessage, BotSession
 from app.domains.capability import models as capm
 from app.domains.capacity import models as cap
 from app.domains.collab import commit_gate, queries
@@ -792,3 +795,110 @@ def test_cb6_non_committable_preview_api(
     ok_data = ok.json()
     assert ok_data["committable"] is True
     assert ok_data["non_committable_codes"] == []
+
+
+def _mk_p(db: Session, e: _Env, ops: list[Any]) -> cm.CollabPatch:
+    exp = datetime.now(UTC) + timedelta(hours=24)
+    kw: dict[str, Any] = {"ops": ops, "base_revision": 1, "hold_expires_at": exp}
+    kw |= {"org_id": e.oid, "goal_id": e.gid, "proposed_by_user_id": e.refs["admin"][0]}
+    db.add(
+        p := cm.CollabPatch(
+            kind=cm.PatchKind.PROPOSE, status=cm.PatchStatus.PENDING, **kw
+        )
+    )
+    db.commit()
+    return p
+
+
+def _del_p(db: Session, pid: UUID) -> None:
+    db.exec(cm.CollabPatch.__table__.delete().where(cm.CollabPatch.id == pid))  # type: ignore[attr-defined]
+    db.commit()
+
+
+def test_cb5_preview_pending_hold_consistency_and_exclude_patch_id(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    op = _cm(env.refs["emp_a"][1], env.w2, 40)
+    hp = _mk_p(db, env, [op])
+    try:
+        for ex in ({"exclude_patch_id": str(hp.id)}, {}):
+            js = {"goal_id": str(env.gid), "ops": [op], **ex}
+            r = _req(client, env, "admin", "post", "/patches/preview", json=js)
+            d = r.json()
+            di = d["diff_impact"]
+            assert r.status_code == 200 and d["is_feasible"]
+            assert d["feasibility"]["conclusion"] == "feasible" and di
+            assert not di["new_overloaded_weeks"]
+            assert not di["new_resource_conflict_chains"]
+    finally:
+        _del_p(db, hp.id)
+
+
+def test_cb4_patch_ops_projection_enriches_visible_and_redacts_cross_dept(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    aid, bid = env.refs["emp_a"][1], env.refs["emp_b1"][1]
+    rd: dict[str, Any] = {"relation_id": str(u()), "relation_type": "work_dependency"}
+    rd |= {"source_id": str(env.w1), "target_id": str(env.w2)}
+    rd["kind"] = "finish_to_start"
+    sw = {"op": "shift_work_window", "work_id": str(env.w1), "delta_days": 3}
+    ops = [_cm(aid, env.w2, 30), _cm(bid, env.w2, 30), sw]
+    p = _mk_p(db, env, [*ops, {"op": "add_relation", "relation": rd}])
+    try:
+        r = _req(client, env, "emp_a", "get", f"/patches/{p.id}")
+        assert r.status_code == 200
+        _noleak(r.text, env, ("emp_b1",))
+        rops = r.json()["ops"]
+        cs = [o["commitment"] for o in rops if o["op"] == "upsert_commitment"]
+        uv = next(c for c in cs if c.get("person_id") == str(aid))
+        ur = next(c for c in cs if c.get("person_redacted"))
+        assert uv["person_name"] == env.refs["emp_a"][2] and uv["work_title"] == "W2"
+        assert ur["person_id"] == "redacted" and ur["work_title"] == "W2"
+        assert not ({"person_name", "allocation_percent", "start_date"} & set(ur))
+        w_op = next(o for o in rops if o["op"] == "shift_work_window")
+        assert w_op["work_title"] == "W1"
+        rel = next(o["relation"] for o in rops if o["op"] == "add_relation")
+        assert rel["source_work_title"] == "W1" and rel["target_work_title"] == "W2"
+    finally:
+        _del_p(db, p.id)
+
+
+def test_cb1_draft_cards_read_isolation_and_zero_writes(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    aid, cid = env.refs["emp_a"][1], u()
+    db.add(bs := BotSession(org_id=env.oid, employee_id=aid, channel="web"))
+    db.flush()
+    args: dict[str, Any] = {"goal_id": str(env.gid), "ops": [_cm(aid, env.w2, 30)]}
+    args |= {"note": "草案", "allow_elastic": True}
+    flds = [{"label": "协作目标", "value": "G"}, {"label": "建议调整", "value": "A30%"}]
+    card = {"type": "capacity_card", "card_id": str(cid), "kind": "collab_patch"}
+    card |= {"title": "确认", "fields": flds, "arguments": args}
+    ct = encrypt_secret(json.dumps({"messages": [card]}))
+    bm = BotMessage(org_id=env.oid, session_id=bs.id, role="assistant", ciphertext=ct)
+    db.add(bm)
+    db.commit()
+    before = _freeze(db, env.oid)
+    try:
+
+        def gc(role: str, x: object = cid) -> httpx.Response:
+            return _req(client, env, role, "get", f"/draft-cards/{x}")
+
+        ok = gc("emp_a")
+        d = ok.json()
+        assert ok.status_code == 200 and d["card_id"] == str(cid)
+        assert d["goal_title"] == "G" and d["note"] == "草案" and d["allow_elastic"]
+        assert d["summary_lines"] == ["协作目标：G", "建议调整：A30%"]
+        c0 = d["ops"][0]["commitment"]
+        assert c0["person_name"] == env.refs["emp_a"][2] and c0["work_title"] == "W2"
+        pv_js = {k: d[k] for k in ("goal_id", "ops", "note", "allow_elastic")}
+        pv = _req(client, env, "emp_a", "post", "/patches/preview", json=pv_js)
+        assert pv.status_code == 200 and pv.json()["is_feasible"]
+        assert _freeze(db, env.oid) == before
+        for role in ("emp_b1", "admin", "foreign"):
+            assert gc(role).status_code == 404
+        assert gc("emp_a", u()).status_code == 404
+    finally:
+        db.exec(BotMessage.__table__.delete().where(BotMessage.id == bm.id))  # type: ignore[attr-defined]
+        db.exec(BotSession.__table__.delete().where(BotSession.id == bs.id))  # type: ignore[attr-defined]
+        db.commit()

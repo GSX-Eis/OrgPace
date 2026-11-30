@@ -650,6 +650,24 @@ def test_c8_dependency_sandbox_zero_write_and_redaction(
             _no_leaks(err.text, e, ("b1",))
             assert _freeze_rows(db, e.oid, tbls) == before
 
+        bs = (cm.PatchStatus.COMMITTED, cm.PatchStatus.FAILED, cm.PatchStatus.WITHDRAWN)
+        bp: dict[str, Any] = {
+            "ops": p_ok,
+            "goal_id": e.gid,
+            "kind": cm.PatchKind.ADJUST,
+        }
+        bp |= {"hold_expires_at": None, "proposed_by_user_id": e.uids[0]}
+        np_ids = [_mk(db, e.oid, cm.CollabPatch, status=st, **bp).id for st in bs]
+        db.commit()
+        try:
+            for npid in np_ids:
+                rr = _get(c, e, "admin", "/outputs/dependency", patch_id=str(npid))
+                assert rr.status_code == 422
+        finally:
+            tb = cm.CollabPatch.__table__  # type: ignore[attr-defined]
+            db.exec(tb.delete().where(col(cm.CollabPatch.id).in_(np_ids)))
+            db.commit()
+
         ap = Principal(
             ActorKind.USER, e.oid, e.uids[2], e.emps["a"].id, False, frozenset()
         )

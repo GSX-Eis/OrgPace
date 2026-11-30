@@ -423,6 +423,13 @@ EN: dict[str, str] = {
     "约 2 周衰减至 25%，适合常规周期性业务": "Decays to ~25% over 2 weeks; ideal for regular recurring work",
     "延续性强，适合研发、设计、咨询": "High continuity; ideal for R&D, design, and consulting",
     "沙盒变更无法应用，请核对后重试": "Sandbox patch cannot be applied; check and try again",
+    "仅待确认提议支持沙盒推演": "Sandbox simulation is only available for pending proposals",
     "系统账号不可创建协作目标": "System accounts cannot create collaboration goals",
     "协作目标标题不能为空": "Collaboration goal title cannot be empty",
+    "系统账号不可操作协作承诺": "System accounts cannot update collaboration commitments",
+    "不能给自己标记完工": "You cannot mark your own commitment as complete",
+    "仅活跃协作承诺可标记完工": "Only active collaboration commitments can be marked complete",
+    "仅活跃协作承诺可关联任务": "Only active collaboration commitments can be linked to a task",
+    "未找到目标任务": "Target task not found",
+    "未找到该协作草稿卡": "Collaboration draft card not found",
 }

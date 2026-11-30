@@ -359,6 +359,9 @@ import type {
   changeRequestsReadRequestTimelineData,
   changeRequestsReadRequestTimelineErrors,
   changeRequestsReadRequestTimelineResponses,
+  collabCompleteCollabCommitmentData,
+  collabCompleteCollabCommitmentErrors,
+  collabCompleteCollabCommitmentResponses,
   collabCreateCollabGoalData,
   collabCreateCollabGoalErrors,
   collabCreateCollabGoalResponses,
@@ -371,6 +374,9 @@ import type {
   collabEvaluateCollabFeasibilityData,
   collabEvaluateCollabFeasibilityErrors,
   collabEvaluateCollabFeasibilityResponses,
+  collabGetCollabDraftCardData,
+  collabGetCollabDraftCardErrors,
+  collabGetCollabDraftCardResponses,
   collabGetCollabGoalDetailData,
   collabGetCollabGoalDetailErrors,
   collabGetCollabGoalDetailResponses,
@@ -380,6 +386,9 @@ import type {
   collabGetCollabSettingsData,
   collabGetCollabSettingsErrors,
   collabGetCollabSettingsResponses,
+  collabLinkCollabCommitmentTaskData,
+  collabLinkCollabCommitmentTaskErrors,
+  collabLinkCollabCommitmentTaskResponses,
   collabListCollabGoalsData,
   collabListCollabGoalsErrors,
   collabListCollabGoalsResponses,
@@ -2115,6 +2124,24 @@ export class CollabService {
   }
 
   /**
+   * Get Collab Draft Card
+   */
+  public static getCollabDraftCard<ThrowOnError extends boolean = true>(
+    options: Options<collabGetCollabDraftCardData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      collabGetCollabDraftCardResponses,
+      collabGetCollabDraftCardErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/draft-cards/{card_id}",
+      ...options,
+    })
+  }
+
+  /**
    * Decide Collab Patch
    */
   public static decideCollabPatch<ThrowOnError extends boolean = true>(
@@ -2151,6 +2178,46 @@ export class CollabService {
       security: [{ scheme: "bearer", type: "http" }],
       url: "/api/v1/orgs/{org_id}/collab/patches/{patch_id}/withdraw",
       ...options,
+    })
+  }
+
+  /**
+   * Complete Collab Commitment
+   */
+  public static completeCollabCommitment<ThrowOnError extends boolean = true>(
+    options: Options<collabCompleteCollabCommitmentData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabCompleteCollabCommitmentResponses,
+      collabCompleteCollabCommitmentErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/commitments/{commitment_id}/complete",
+      ...options,
+    })
+  }
+
+  /**
+   * Link Collab Commitment Task
+   */
+  public static linkCollabCommitmentTask<ThrowOnError extends boolean = true>(
+    options: Options<collabLinkCollabCommitmentTaskData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).put<
+      collabLinkCollabCommitmentTaskResponses,
+      collabLinkCollabCommitmentTaskErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/commitments/{commitment_id}/task",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
     })
   }
 

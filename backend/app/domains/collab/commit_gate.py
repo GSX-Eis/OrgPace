@@ -27,6 +27,7 @@ from app.domains.collab.patch_codec import PatchInvalid as PatchInvalid
 from app.domains.collab.patch_codec import (
     decode_patch,
     encode_patch,
+    extract_allow_elastic,
     non_committable_op_codes,
     parse_collab_uuid,
     validate_patch_scope,
@@ -389,12 +390,20 @@ def _scope_validation_graph(
 
 
 def _load_pending_snapshot(
-    db: Session, oid: UUID, gid: UUID, eff: datetime
+    db: Session,
+    oid: UUID,
+    gid: UUID,
+    eff: datetime,
+    *,
+    exclude_patch_id: UUID | None = None,
 ) -> tuple[list[cm.CollabPatch], dict[UUID, UUID], dict[UUID, UUID]]:
     CP, CW, CC = cm.CollabPatch, cm.CollabWork, cm.CollabCommitment
     hc = col(CP.hold_expires_at)
     pq = select(CP).where(CP.org_id == oid, CP.status == cm.PatchStatus.PENDING)
-    pq = pq.where(hc.is_not(None), hc > eff).order_by(col(CP.created_at), col(CP.id))
+    pq = pq.where(hc.is_not(None), hc > eff)
+    if exclude_patch_id is not None:
+        pq = pq.where(CP.id != exclude_patch_id)
+    pq = pq.order_by(col(CP.created_at), col(CP.id))
     pending = [
         r
         for r in db.exec(pq).all()
@@ -515,9 +524,36 @@ def preview_patch(
     *,
     allow_elastic: bool = False,
     is_authorized_global_planner: bool = False,
+    exclude_patch_id: UUID | None = None,
     now: datetime | None = None,
 ) -> PatchPreview:
     """Pure read-only simulation of a GraphPatch with VisibilityPolicy redaction."""
+    return preview_patch_with_impact(
+        principal,
+        session,
+        goal_id,
+        patch,
+        allow_elastic=allow_elastic,
+        is_authorized_global_planner=is_authorized_global_planner,
+        exclude_patch_id=exclude_patch_id,
+        now=now,
+        include_diff=False,
+    )[0]
+
+
+def preview_patch_with_impact(
+    principal: Principal,
+    session: Session,
+    goal_id: UUID,
+    patch: sc.GraphPatch,
+    *,
+    allow_elastic: bool = False,
+    is_authorized_global_planner: bool = False,
+    exclude_patch_id: UUID | None = None,
+    now: datetime | None = None,
+    include_diff: bool = True,
+) -> tuple[PatchPreview, sc.ImpactDiff | None]:
+    """Simulate a GraphPatch and optionally compute diff_impact from the same graphs."""
     CG, VP = cm.CollabGoal, cp.VisibilityPolicy
     goal = session.exec(
         select(CG).where(CG.org_id == principal.org_id, CG.id == goal_id)
@@ -530,7 +566,7 @@ def preview_patch(
     vis_mode, _ = _load_modes(session, principal.org_id)
     formal = _load_graph(session, principal.org_id, goal_id, eff_now, holds=False)
     pending, wg_other, cg = _load_pending_snapshot(
-        session, principal.org_id, goal_id, eff_now
+        session, principal.org_id, goal_id, eff_now, exclude_patch_id=exclude_patch_id
     )
     baseline_with_holds = _overlay_pending_holds(goal_id, formal, pending, wg_other, cg)
     _validate_patch_object_ownership(session, principal.org_id, goal_id, patch)
@@ -626,7 +662,7 @@ def preview_patch(
             or _can_view_emp(principal, vis_mode, emps.get(r.subject_employee_id), gp)
         )
     )
-    return PatchPreview(
+    pv = PatchPreview(
         goal_id=goal_id,
         verdict=feas.conclusion or "withheld",
         is_feasible=report.is_feasible and not feas.withheld,
@@ -639,6 +675,13 @@ def preview_patch(
         committable=committable,
         non_committable_codes=non_comm,
     )
+    raw_diff: sc.ImpactDiff | None = None
+    if include_diff and not feas.withheld:
+        scope = sc.ProjectionScope(
+            goal_ids=frozenset({str(goal_id)}), allow_elastic=allow_elastic
+        )
+        raw_diff = sc.diff_impact(baseline_with_holds, after, scope)
+    return pv, raw_diff
 
 
 def expire_patches(
@@ -975,7 +1018,7 @@ def propose_patch(
     uid = _require_web_user(principal, via, "System accounts cannot propose patches")
     if not patch.ops:
         raise PatchInvalid("Patch ops must not be empty")
-    ops = encode_patch(patch)
+    ops = encode_patch(patch, allow_elastic=allow_elastic)
     validate_patch_scope(goal_id, patch)
     try:
         pk = cm.PatchKind(kind)
@@ -1063,7 +1106,7 @@ def decide_patch(
     *,
     decision: cm.ApprovalDecision | str,
     reason: str | None = None,
-    allow_elastic: bool = False,
+    allow_elastic: bool = False,  # noqa: ARG001
     via: str = "web",
     now: datetime | None = None,
 ) -> cm.CollabPatch:
@@ -1139,9 +1182,10 @@ def decide_patch(
         return pr
     if not _all_done(plan, done):
         return pr
+    effective_elastic = extract_allow_elastic(pr.ops)
     actors = [prop, *(ap for k, ap in approvers.items() if k != prop.user_id)]
     args = (principal, session, goal, pr, patch, emps)
-    return _commit_locked(*args, actors, allow_elastic, via, eff_now)
+    return _commit_locked(*args, actors, effective_elastic, via, eff_now)
 
 
 def commit_patch(
@@ -1149,7 +1193,7 @@ def commit_patch(
     session: Session,
     patch_id: UUID,
     *,
-    allow_elastic: bool = False,
+    allow_elastic: bool = False,  # noqa: ARG001
     via: str = "web",
     now: datetime | None = None,
 ) -> cm.CollabPatch:
@@ -1167,9 +1211,10 @@ def commit_patch(
     if not plan.can_direct_commit and not _all_done(plan, done):
         raise PatchConflict("Required collaboration patch approvals are incomplete")
     _fail_if_expired(principal, session, goal.id, pr, via, eff_now)
+    effective_elastic = extract_allow_elastic(pr.ops)
     actors = [prop, *(ap for k, ap in approvers.items() if k != prop.user_id)]
     args = (principal, session, goal, pr, patch, emps)
-    return _commit_locked(*args, actors, allow_elastic, via, eff_now)
+    return _commit_locked(*args, actors, effective_elastic, via, eff_now)
 
 
 def withdraw_patch(

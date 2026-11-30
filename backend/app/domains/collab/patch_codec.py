@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, is_dataclass
 from datetime import date, datetime
 from typing import Any, NoReturn, cast
@@ -53,6 +53,16 @@ _WORK_OPT = frozenset(
     }
 )
 _REL_REQ = frozenset({"relation_id", "relation_type", "source_id", "target_id", "kind"})
+_REL_OPT = frozenset(
+    {
+        "work_id",
+        "work_title",
+        "source_work_title",
+        "target_work_title",
+        "source_person_name",
+        "target_person_name",
+    }
+)
 _COMM_REQ = frozenset(
     {
         "commitment_id",
@@ -63,6 +73,7 @@ _COMM_REQ = frozenset(
         "end_date",
     }
 )
+_COMM_OPT = frozenset({"role_in_work", "person_name", "work_title"})
 _RT_OPT = frozenset(
     {
         "person_id",
@@ -72,6 +83,8 @@ _RT_OPT = frozenset(
         "other_percent",
         "delay_days",
         "shift_commitments",
+        "work_title",
+        "person_name",
     }
 )
 
@@ -183,7 +196,7 @@ def _decode_work(raw: object) -> st.WorkNode:
 
 
 def _decode_relation(raw: object) -> st.RelationEdge:
-    m = _require_mapping(raw, _REL_REQ, frozenset({"work_id"}))
+    m = _require_mapping(raw, _REL_REQ, _REL_OPT)
     rel_type = _require_str(m["relation_type"])
     kind = _require_str(m["kind"])
     if rel_type not in _REL_TYPES or kind not in _REL_KINDS:
@@ -203,7 +216,7 @@ def _decode_relation(raw: object) -> st.RelationEdge:
 
 
 def _decode_commitment(raw: object) -> st.CommitmentEdge:
-    m = _require_mapping(raw, _COMM_REQ, frozenset({"role_in_work"}))
+    m = _require_mapping(raw, _COMM_REQ, _COMM_OPT)
     return st.CommitmentEdge(
         commitment_id=_require_str(m["commitment_id"]),
         person_id=_require_str(m["person_id"]),
@@ -239,13 +252,13 @@ def _decode_op(raw: object) -> sp.PatchOp:
         _require_mapping(m, frozenset({"op", "work"}))
         return sp.AddWork(_decode_work(m["work"]))
     if op == "remove_work":
-        _require_mapping(m, frozenset({"op", "work_id"}))
+        _require_mapping(m, frozenset({"op", "work_id"}), frozenset({"work_title"}))
         return sp.RemoveWork(_require_str(m["work_id"]))
     if op == "split_work":
         _require_mapping(
             m,
             frozenset({"op", "source_work_id", "new_works"}),
-            frozenset({"new_relations", "new_commitments"}),
+            frozenset({"new_relations", "new_commitments", "work_title"}),
         )
         new_works = tuple(_decode_work(w) for w in _require_list(m["new_works"]))
         if not new_works:
@@ -259,7 +272,7 @@ def _decode_op(raw: object) -> sp.PatchOp:
         _require_mapping(
             m,
             frozenset({"op", "source_work_ids", "merged_work"}),
-            frozenset({"new_relations", "new_commitments"}),
+            frozenset({"new_relations", "new_commitments", "source_work_titles"}),
         )
         source_ids = tuple(_require_str(x) for x in _require_list(m["source_work_ids"]))
         if len(source_ids) < 2:
@@ -273,7 +286,7 @@ def _decode_op(raw: object) -> sp.PatchOp:
         _require_mapping(
             m,
             frozenset({"op", "work_id", "delta_days"}),
-            frozenset({"shift_commitments"}),
+            frozenset({"shift_commitments", "work_title"}),
         )
         shift_c = (
             _require_bool(m["shift_commitments"]) if "shift_commitments" in m else True
@@ -332,15 +345,24 @@ def _to_json(value: object) -> JsonValue:
     return cast(JsonValue, value)
 
 
-def encode_patch(patch: sp.GraphPatch) -> list[dict[str, JsonValue]]:
+def encode_patch(
+    patch: sp.GraphPatch, *, allow_elastic: bool = False
+) -> list[dict[str, JsonValue]]:
     """Validate and deterministically encode a GraphPatch into JSONB ops."""
     if not isinstance(patch, sp.GraphPatch):
         _fail("Invalid GraphPatch object")
     if not isinstance(patch.note, str):
         _fail(f"Invalid patch note field: {patch.note!r}")
+    if type(allow_elastic) is not bool:
+        _fail(f"Invalid allow_elastic flag: {allow_elastic!r}")
     encoded: list[dict[str, JsonValue]] = []
-    if patch.note:
-        encoded.append({"op": "patch_meta", "note": patch.note})
+    if patch.note or allow_elastic:
+        meta: dict[str, JsonValue] = {"op": "patch_meta"}
+        if patch.note:
+            meta["note"] = patch.note
+        if allow_elastic:
+            meta["allow_elastic"] = True
+        encoded.append(meta)
     for op in patch.ops:
         name = _OP_NAMES.get(type(op))
         if name is None or not is_dataclass(op):
@@ -357,13 +379,33 @@ def decode_patch(raw_ops: object) -> sp.GraphPatch:
     note = ""
     start = 0
     if items and isinstance(items[0], Mapping) and items[0].get("op") == "patch_meta":
-        meta = _require_mapping(items[0], frozenset({"op", "note"}))
-        note = _require_str(meta["note"], min_len=0)
+        meta = _require_mapping(
+            items[0], frozenset({"op"}), frozenset({"note", "allow_elastic"})
+        )
+        if "note" not in meta and "allow_elastic" not in meta:
+            _fail("patch_meta requires note or allow_elastic")
+        if "note" in meta:
+            note = _require_str(meta["note"], min_len=0)
+        if "allow_elastic" in meta:
+            _require_bool(meta["allow_elastic"])
         start = 1
     return sp.GraphPatch(
         ops=tuple(_decode_op(item) for item in items[start:]),
         note=note,
     )
+
+
+def extract_allow_elastic(raw_ops: object) -> bool:
+    """Read persisted allow_elastic flag from raw JSONB ops."""
+    if (
+        isinstance(raw_ops, Sequence)
+        and not isinstance(raw_ops, (str, bytes))
+        and raw_ops
+    ):
+        first = raw_ops[0]
+        if isinstance(first, Mapping) and first.get("op") == "patch_meta":
+            return first.get("allow_elastic") is True
+    return False
 
 
 def parse_collab_uuid(raw: str) -> UUID | None:

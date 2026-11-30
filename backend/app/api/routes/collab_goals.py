@@ -62,3 +62,10 @@ def preview_collab_patch(
     principal: OrgPrincipalDep, session: SessionDep, body: queries.PatchPreviewInput
 ) -> queries.PatchPreviewOut:
     return queries.preview_goal_patch(principal, session, body)
+
+
+@router.get("/draft-cards/{card_id}")
+def get_collab_draft_card(
+    principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
+) -> queries.DraftCardOut:
+    return queries.get_draft_card(principal, session, card_id)
