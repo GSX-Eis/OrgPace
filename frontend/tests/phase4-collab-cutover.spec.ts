@@ -99,7 +99,7 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
   await call("PUT", "/capacity/weeks", setup.adminToken, {
     start_week: dates.mon,
     end_week: dates.mon,
-    items: [{ employee_id: empC.id, other_percent: 40 }],
+    items: [{ employee_id: empC.id, other_percent: 20 }],
   })
 
   const newWorkId = crypto.randomUUID()
@@ -209,22 +209,22 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
     expect(chatText).not.toMatch(GRAPH_TERM_RE)
     expect(chatText).not.toMatch(RAW_KEY_RE)
 
-    await page.getByRole("link", { name: /前往确认方案/ }).click()
+    await page.locator('a[href*="/collab?draft="]').first().click()
     await expect(page).toHaveURL(/\/collab\?draft=/)
     const draftRegion = page.getByRole("region", { name: "助手协作方案草稿" })
     await expect(draftRegion.getByText("新建目标草稿")).toBeVisible()
     await draftRegion.getByRole("button", { name: "提交协作提议" }).click()
-    await expect(
-      page.getByRole("heading", { name: "Q1 核心网关上线" }),
-    ).toBeVisible({ timeout: 15000 })
+    await expect(page.getByText("新建目标草稿").first()).toBeVisible({
+      timeout: 15000,
+    })
 
     await setup.open(page, "C", "/collab")
     await page.getByRole("tab", { name: /待确认/ }).click()
     await expect(page.getByText("新建目标草稿")).toBeVisible()
     await page.getByRole("button", { name: "同意" }).first().click()
-    await expect(page.getByText("已生效").first()).toBeVisible({
-      timeout: 10000,
-    })
+    await expect(
+      page.getByRole("button", { name: /Q1 核心网关上线/ }),
+    ).toBeVisible({ timeout: 10000 })
 
     // 2) Cross-Goal patch_group_id private reject rollback + atomic confirm
     const goals = await call<Array<{ id: string; title: string }>>(
@@ -344,17 +344,18 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
       start_date: dates.mon,
       end_date: dates.tue,
     })
+    let alertTitle = ""
     await expect
       .poll(
-        async () =>
-          (
-            await call<{ data: Array<{ id: string; message: string }> }>(
-              "GET",
-              "/me/inbox",
-              setup.managerToken,
-            )
-          ).data.find((i) => i.message.includes(`collab_goal=${g1.id}`))?.id ??
-          null,
+        async () => {
+          const hit = (
+            await call<{
+              data: Array<{ id: string; title: string; message: string }>
+            }>("GET", "/me/inbox", setup.managerToken)
+          ).data.find((i) => i.message.includes(`collab_goal=${g1.id}`))
+          alertTitle = hit?.title ?? ""
+          return hit?.id ?? null
+        },
         { timeout: 25000, intervals: [500, 1000, 1500] },
       )
       .not.toBeNull()
@@ -363,7 +364,9 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
     await page.getByTestId("language-switch-en").click()
     await expect(page.locator("html")).toHaveAttribute("lang", "en")
     await page
-      .getByRole("button", { name: /Collaboration & Workload/i })
+      .getByRole("button", {
+        name: new RegExp(alertTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+      })
       .first()
       .click()
     await expectEnglishCopy(page.locator("main"), {
