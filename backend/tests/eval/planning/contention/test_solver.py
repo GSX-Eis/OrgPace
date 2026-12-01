@@ -22,9 +22,6 @@ from app.domains.planning.solver import Role, RuleSolver, Solution, full_plan
 from app.models import User
 from scripts.eval_solver import metrics
 from scripts.export_planning_case import anonymize, export_saved
-from tests.api.routes.conftest import (  # Phase 5 Batch 5a retirement boundary
-    _legacy_write_phase5a_override as _legacy_write_phase5a_override,
-)
 from tests.eval.planning.contention.cases import HERE, load_cases
 from tests.eval.planning.test_planning_eval import HERE as PLANNING
 from tests.eval.planning.test_planning_eval import _cleanup, _setup

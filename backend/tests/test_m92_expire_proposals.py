@@ -18,9 +18,6 @@ from app.domains.capacity.models import (
 from app.domains.inbox.models import InboxItem, InboxKind
 from app.domains.org.models import Organization, OrgMembership
 from app.worker import tasks
-from tests.api.routes.conftest import (  # Phase 5 Batch 5a retirement boundary
-    _legacy_write_phase5a_override as _legacy_write_phase5a_override,
-)
 from tests.api.routes.test_m9_proposal import case as case
 from tests.api.routes.test_m9_proposal import hold_demand, proposal_row, propose
 from tests.api.routes.test_m9_proposal import planning_setup as planning_setup

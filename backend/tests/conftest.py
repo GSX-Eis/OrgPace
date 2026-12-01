@@ -11,6 +11,10 @@ from dotenv import dotenv_values
 from sqlalchemy.engine import URL, make_url
 from xdist.workermanage import WorkerController
 
+from tests.api.routes.conftest import (  # Phase 5 Batch 5a retirement boundary
+    _legacy_write_phase5a_override as _legacy_write_phase5a_override,
+)
+
 DATABASES = pytest.StashKey[ExitStack]()
 SHARED_TEMPLATE = pytest.StashKey[str]()
 NO_DB_DATABASE_URL = "postgresql://no-db:no-db@127.0.0.1:1/no_db_mode"
