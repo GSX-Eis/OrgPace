@@ -16,6 +16,7 @@ from pydantic import (
 )
 
 from app.api.deps import SessionDep
+from app.api.routes.collab_goals import resolve_collab_draft_card
 from app.authz.deps import OrgPrincipalDep
 from app.domains import scheduling_core as sc
 from app.domains.change_request.assignment_feedback import FeedbackInput
@@ -95,6 +96,31 @@ def propose_collab_patch(
             dec,
             allow_elastic=body.allow_elastic,
             kind=body.kind,
+        )
+
+    return _run_patch_mutation(principal, session, _act)
+
+
+@router.post("/draft-cards/{card_id}/submit", status_code=201)
+def submit_collab_draft_card(
+    principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
+) -> queries.PatchOut:
+    _, card, draft_pl = resolve_collab_draft_card(principal, session, card_id)
+    gid, ops, note, allow_elastic = queries.resolve_draft_card_payload(
+        principal, session, card, draft_pl
+    )
+
+    def _act() -> cm.CollabPatch:
+        dec = patch_codec.decode_patch(ops)
+        if note and not dec.note:
+            dec = sc.GraphPatch(ops=dec.ops, note=note)
+        return commit_gate.propose_patch(
+            principal,
+            session,
+            gid,
+            dec,
+            allow_elastic=allow_elastic,
+            kind=cm.PatchKind.PROPOSE,
         )
 
     return _run_patch_mutation(principal, session, _act)

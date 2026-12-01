@@ -13,11 +13,13 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session, col, select
 
+from app.authz.deps import get_org_principal
 from app.authz.principal import Principal
 from app.core.db import engine
-from app.core.secrets import encrypt_secret
+from app.core.secrets import decrypt_secret, encrypt_secret
 from app.core.security import create_access_token
 from app.domains.audit.models import ActorKind, AuditEvent
+from app.domains.bot import collab_tools, core, store
 from app.domains.bot.models import BotMessage, BotSession
 from app.domains.capability import models as capm
 from app.domains.capacity import models as cap
@@ -939,3 +941,200 @@ def test_cb4_visible_work_restructure_roundtrip(kind: str) -> None:
     sw = kind == "split_work"
     ek, ev = ("work_title", "A") if sw else ("source_work_titles", ["A", "B"])
     assert out[0][ek] == ev
+
+
+def test_r2_b3_person_collaboration_whitelist_strips_spoofed_names(
+    env: _Env, db: Session
+) -> None:
+    ea_u, ea_e, nm = env.refs["emp_a"][:3]
+    b1_e, b2_e = env.refs["emp_b1"][1], env.refs["emp_b2"][1]
+    ea_p, emps = (
+        get_org_principal(env.oid, db.get_one(User, ea_u), db),
+        queries._people(db, env.oid)[0],
+    )
+
+    def _r(rt: str, s: UUID, t: UUID, k: str) -> dict[str, Any]:
+        d = {"relation_id": str(u()), "relation_type": rt, "source_id": str(s)}
+        d |= {"target_id": str(t), "kind": k, "work_id": str(env.w2)}
+        d |= {"source_person_name": "伪S", "target_person_name": "伪T", "extra": "X"}
+        return {"op": "add_relation", "relation": d}
+
+    ro, red = queries._redact_ops(
+        [
+            _r("person_collaboration", b1_e, ea_e, "co_create"),
+            _r("person_collaboration", ea_e, b2_e, "co_create"),
+            _r("person_collaboration", ea_e, ea_e, "co_create"),
+            _r("work_dependency", env.w1, env.w2, "finish_to_start"),
+        ],
+        ea_p,
+        queries.cp.VisibilityMode.DEPARTMENT_SCOPED,
+        emps,
+        False,
+        ea_u,
+        {str(env.w2): "联调"},
+    )
+    r0, r1, r2, r3 = (x["relation"] for x in ro)
+    assert red and r0["source_id"] == "redacted" and r0["target_person_name"] == nm
+    assert r0["person_redacted"] is True
+    assert not ({"relation_id", "extra", "source_person_name"} & set(r0))
+    assert r1["source_person_name"] == nm and r1["target_id"] == "redacted"
+    assert "target_person_name" not in r1 and "source_person_name" not in r3
+    assert r2.get("relation_id") and r2["source_person_name"] == nm
+    assert "person_redacted" not in r2
+
+
+def test_r2_b2_preview_exclude_patch_id_semantic_guards(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    ae, w2s, ow = env.refs["emp_a"][1], W2.isoformat(), env.refs["owner"][0]
+    aid, op, g2, po = str(ae), _cm(ae, env.w2, 40), u(), u()
+    gk: dict[str, Any] = {
+        "id": g2,
+        "org_id": env.oid,
+        "title": "他",
+        "target_start": W1,
+    }
+    db.add(
+        cm.CollabGoal(
+            **gk, target_end=W2_E, status=cm.GoalStatus.ACTIVE, owner_user_id=ow
+        )
+    )
+    db.flush()
+    p_h, p_d = _mk_p(db, env, [op]), _mk_p(db, env, [_cm(ae, env.w2, 25)])
+    pk: dict[str, Any] = {
+        "id": po,
+        "org_id": env.oid,
+        "goal_id": g2,
+        "base_revision": 1,
+    }
+    hl = datetime.now(UTC) + timedelta(hours=24)
+    db.add(
+        cm.CollabPatch(
+            **pk,
+            kind=cm.PatchKind.PROPOSE,
+            status=cm.PatchStatus.PENDING,
+            ops=[_cm(ae, u(), 40)],
+            proposed_by_user_id=env.refs["admin"][0],
+            hold_expires_at=hl,
+        )
+    )
+    db.commit()
+
+    def pv(ex: UUID | None = None) -> httpx.Response:
+        b = {"goal_id": str(env.gid), "ops": [op]} | (
+            {"exclude_patch_id": str(ex)} if ex else {}
+        )
+        return _req(client, env, "admin", "post", "/patches/preview", json=b)
+
+    try:
+        for bad in (u(), env.p_rej, env.p_exp, po, p_d):
+            r = pv(bad)
+            assert (
+                r.status_code == 422
+                and "invalid_exclude_patch_id" in r.json()["detail"]["codes"]
+            )
+        assert [aid, w2s] in pv().json()["diff_impact"]["new_overloaded_weeks"]
+        assert [aid, w2s] not in pv(p_h).json()["diff_impact"]["new_overloaded_weeks"]
+    finally:
+        for pid in (p_h, p_d, po):
+            _del_p(db, pid)
+        db.exec(cm.CollabGoal.__table__.delete().where(cm.CollabGoal.id == g2))  # type: ignore[attr-defined]
+        db.commit()
+
+
+def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    _mode(db, env.oid, True, "department_scoped", "direct_consent")
+    ea_u, ea_e, nm = env.refs["emp_a"][:3]
+    b1_e, b2_e = env.refs["emp_b1"][1], env.refs["emp_b2"][1]
+    ea_p = get_org_principal(env.oid, db.get_one(User, ea_u), db)
+    _cap(db, env.oid, b2_e, "manual")
+    db.commit()
+    w1d = {"start_date": W1.isoformat(), "end_date": W1_E.isoformat()}
+    rl: dict[str, Any] = {
+        "relation_id": str(u()),
+        "relation_type": "person_collaboration",
+    }
+    rl |= {"kind": "co_create", "source_id": str(b1_e), "target_id": str(ea_e)}
+    rl |= {"work_id": str(env.w1), "extra": "LEAK", "source_person_name": "伪乙"}
+    rl["target_person_name"] = "伪甲"
+    ops: list[Any] = [
+        {
+            "op": "upsert_commitment",
+            "commitment": _cm(e, env.w1, 20)["commitment"] | w1d,
+        }
+        for e in (b1_e, b2_e)
+    ] + [{"op": "add_relation", "relation": rl}]
+    bs, cards = store.create_session(db, ea_p, "web"), list[Any]()
+    fn_a = {"goal_id": str(env.gid), "ops": ops, "note": "草稿", "allow_elastic": False}
+    cf = collab_tools.call_collab_function
+    cid = UUID(
+        str(cf(db, ea_p, "submit_patch_for_confirmation", fn_a, cards=cards)["card_id"])
+    )  # type: ignore[index]
+    core._save(db, bs, cards, None, ea_p)
+    db.commit()
+
+    def c(r: str, m: str, s: str = "") -> httpx.Response:
+        return _req(client, env, r, m, f"/draft-cards/{cid}{s}")
+
+    pid: UUID | None = None
+    try:
+        mr = client.get(
+            f"/api/v1/bot/sessions/{bs.id}/messages",
+            params={"org_id": str(env.oid)},
+            headers=env.refs["emp_a"][3],
+        )
+        dc, pv = c("emp_a", "get"), c("emp_a", "post", "/preview")
+        dcj, pvj = dc.json(), pv.json()
+        assert mr.status_code == 200 and "collab_draft_payloads" not in mr.text
+        assert (
+            dc.status_code == 200
+            and dcj["submittable"]
+            and dcj["note"] == "协作方案 草稿"
+        )
+        ro = dcj["ops"][2]["relation"]
+        assert ro["source_id"] == "redacted" and ro["target_person_name"] == nm
+        assert not ({"source_person_name", "extra"} & set(ro))
+        assert pv.status_code == 200 and pvj["verdict"] == "feasible"
+        assert pvj["is_feasible"] and pvj["has_redacted_cross_department"]
+        for r in (mr, dc, pv):
+            assert "伪乙" not in r.text and "伪甲" not in r.text
+            _noleak(r.text, env, ("emp_b1", "emp_b2"))
+        for role in ("emp_b1", "admin", "foreign"):
+            assert c(role, "post", "/preview").status_code in {403, 404}
+            assert c(role, "post", "/submit").status_code in {403, 404}
+        sub = c("emp_a", "post", "/submit")
+        sj = sub.json()
+        pid = UUID(sj["id"])
+        assert sub.status_code == 201 and sj["status"] == "pending"
+        assert sj["has_redacted_cross_department"]
+        _noleak(sub.text, env, ("emp_b1", "emp_b2"))
+        _mode(db, env.oid, False)
+        assert c("emp_a", "post", "/preview").status_code == 403
+        _mode(db, env.oid, True, "department_scoped", "direct_consent")
+        bm = db.exec(select(BotMessage).where(BotMessage.session_id == bs.id)).one()
+        pl = json.loads(decrypt_secret(bm.ciphertext))
+        pl["scope"]["is_org_admin"] = True
+        bm.ciphertext = encrypt_secret(json.dumps(pl))
+        db.add(bm)
+        db.commit()
+        assert c("emp_a", "post", "/preview").status_code == 404
+        assert c("emp_a", "post", "/submit").status_code == 404
+    finally:
+        if pid is not None:
+            db.exec(
+                AuditEvent.__table__.delete().where(AuditEvent.target_id == str(pid))
+            )  # type: ignore[attr-defined]
+            _del_p(db, pid)
+        ev_c = (em.Evidence.subject_employee_id == b2_e) & (
+            em.Evidence.source == "manual"
+        )
+        for tb, cond in (
+            (em.Evidence, ev_c),
+            (BotMessage, BotMessage.session_id == bs.id),
+            (BotSession, BotSession.id == bs.id),
+        ):
+            db.exec(tb.__table__.delete().where(cond))  # type: ignore[attr-defined]
+        db.commit()
+        _mode(db, env.oid, True)

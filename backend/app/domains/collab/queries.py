@@ -24,6 +24,7 @@ from app.domains.collab import commit_gate, feedback, outputs, patch_codec
 from app.domains.collab import models as cm
 from app.domains.collab import policy as cp
 from app.domains.org import models as om
+from app.i18n import tr
 
 _RED = outputs.REDACTED_PERSON_ID
 
@@ -183,6 +184,7 @@ class DraftCardOut(_Out):
     note: str = ""
     allow_elastic: bool = False
     summary_lines: tuple[str, ...] = ()
+    submittable: bool = True
 
 
 def _setup(p: Principal, db: Session, oid: UUID | None) -> cp.VisibilityMode:
@@ -451,6 +453,33 @@ def _work_titles(db: Session, oid: UUID, gids: Collection[UUID]) -> dict[str, st
     return {str(wid): title for wid, title in db.exec(q).all()}
 
 
+_COMM_FIELDS = frozenset(
+    {
+        "commitment_id",
+        "person_id",
+        "work_id",
+        "allocation_percent",
+        "start_date",
+        "end_date",
+        "role_in_work",
+        "work_title",
+    }
+)
+_WORK_DEP_FIELDS = frozenset(
+    {
+        "relation_id",
+        "relation_type",
+        "source_id",
+        "target_id",
+        "kind",
+        "work_id",
+        "work_title",
+        "source_work_title",
+        "target_work_title",
+    }
+)
+
+
 def _redact_ops(
     raw_ops: Sequence[Mapping[str, JsonValue]],
     p: Principal,
@@ -478,7 +507,8 @@ def _redact_ops(
         if not isinstance(raw, Mapping):
             return raw, True
         if (e := _ve(raw.get("person_id"))) is not None:
-            d = dict(raw) | {"person_name": e.display_name}
+            d = {str(k): v for k, v in raw.items() if k in _COMM_FIELDS}
+            d["person_name"] = e.display_name
             _wt(d, d.get("work_id"))
             return d, True
         red, wid = True, raw.get("work_id")
@@ -495,7 +525,7 @@ def _redact_ops(
             return raw, True
         rt = raw.get("relation_type")
         if rt == "work_dependency":
-            d = dict(raw)
+            d = {str(k): v for k, v in raw.items() if k in _WORK_DEP_FIELDS}
             _wt(d, d.get("source_id"), "source_work_title")
             _wt(d, d.get("target_id"), "target_work_title")
             return d, True
@@ -503,7 +533,7 @@ def _redact_ops(
             return raw, True
         se, te = _ve(raw.get("source_id")), _ve(raw.get("target_id"))
         if se and te:
-            d = dict(raw)
+            s, t = raw.get("source_id"), raw.get("target_id")
         else:
             red, g = True, raw.get
             s, t = (g("source_id") if se else _RED), (g("target_id") if te else _RED)
@@ -511,8 +541,12 @@ def _redact_ops(
             if rk in sr:
                 return None, False
             sr.add(rk)
-            d = {str(k): v for k, v in raw.items() if k != "relation_id"}
-            d |= {"source_id": s, "target_id": t, "person_redacted": True}
+        d = {str(k): raw[k] for k in ("relation_type", "work_id", "kind") if k in raw}
+        if se and te and "relation_id" in raw:
+            d["relation_id"] = raw["relation_id"]
+        d["source_id"], d["target_id"] = s, t
+        if not (se and te):
+            d["person_redacted"] = True
         _wt(d, d.get("work_id"))
         for e, fn_ in ((se, "source_person_name"), (te, "target_person_name")):
             if e:
@@ -558,6 +592,8 @@ def _redact_ops(
                     op["person_redacted"] = True
                 else:
                     op["person_name"] = emp.display_name
+            else:
+                op.pop("person_name", None)
             _wt(op, wid)
         elif k == "patch_meta" and not priv and p.user_id != prop_uid:
             el = item.get("allow_elastic")
@@ -774,6 +810,41 @@ def _agg_findings(
     return tuple(out)
 
 
+def _validate_exclude_patch(
+    db: Session,
+    oid: UUID,
+    gid: UUID,
+    excl: UUID,
+    dec: sc.GraphPatch,
+    eff_now: datetime,
+) -> None:
+    ep = db.exec(
+        select(cm.CollabPatch).where(
+            cm.CollabPatch.org_id == oid, cm.CollabPatch.id == excl
+        )
+    ).one_or_none()
+    ok = False
+    if (
+        ep is not None
+        and ep.goal_id == gid
+        and ep.status == cm.PatchStatus.PENDING
+        and ep.hold_expires_at is not None
+        and commit_gate._utc(ep.hold_expires_at) > eff_now
+    ):
+        try:
+            ok = patch_codec.decode_patch(ep.ops).ops == dec.ops
+        except patch_codec.PatchInvalid:
+            ok = False
+    if not ok:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": tr("指定的待排除协作提议不存在或与当前预览不一致"),
+                "codes": ["invalid_exclude_patch_id"],
+            },
+        )
+
+
 def preview_goal_patch(
     principal: Principal,
     session: Session,
@@ -788,7 +859,12 @@ def preview_goal_patch(
     dec = patch_codec.decode_patch(body.ops)
     if body.note and not dec.note:
         dec = sc.GraphPatch(ops=dec.ops, note=body.note)
-    kw_p: dict[str, Any] = {"allow_elastic": body.allow_elastic, "now": now}
+    eff_now = commit_gate._utc(now) if now is not None else utc_now()
+    if body.exclude_patch_id is not None:
+        _validate_exclude_patch(
+            session, principal.org_id, body.goal_id, body.exclude_patch_id, dec, eff_now
+        )
+    kw_p: dict[str, Any] = {"allow_elastic": body.allow_elastic, "now": eff_now}
     kw_p |= {"is_authorized_global_planner": gp}
     kw_p["exclude_patch_id"] = body.exclude_patch_id
     try:
@@ -820,12 +896,45 @@ def require_draft_card_access(
     return vis
 
 
+def resolve_draft_card_payload(
+    p: Principal,
+    db: Session,
+    card: Mapping[str, Any],
+    draft_payload: Mapping[str, Any] | None = None,
+) -> tuple[UUID, list[JsonValue], str, bool]:
+    """Extract canonical draft payload from server storage (or unredacted fallback)."""
+    src = draft_payload if draft_payload is not None else card.get("arguments")
+    miss = commit_gate.CollabNotFound("未找到该协作草稿卡")
+    if not isinstance(src, Mapping):
+        raise miss
+    gid = commit_gate._opt_uuid(str(ag) if (ag := src.get("goal_id")) else None)
+    if gid is None:
+        raise miss
+    gq = select(cm.CollabGoal).where(
+        cm.CollabGoal.org_id == p.org_id, cm.CollabGoal.id == gid
+    )
+    if db.exec(gq).one_or_none() is None:
+        raise miss
+    raw_ops = src.get("ops")
+    ops = list(raw_ops) if isinstance(raw_ops, list) else []
+    dec = patch_codec.decode_patch(ops)
+    if not dec.ops:
+        raise patch_codec.PatchInvalid("Patch ops must not be empty")
+    patch_codec.validate_patch_scope(gid, dec)
+    note = rn if isinstance(rn := src.get("note"), str) else dec.note
+    rel = src.get("allow_elastic")
+    allow_elastic = rel if type(rel) is bool else patch_codec.extract_allow_elastic(ops)
+    return gid, ops, note, allow_elastic
+
+
 def get_draft_card(
     p: Principal,
     db: Session,
     cid: UUID,
     card: Mapping[str, Any],
     vis: cp.VisibilityMode,
+    *,
+    draft_payload: Mapping[str, Any] | None = None,
 ) -> DraftCardOut:
     """Project an authorized Bot collab_patch draft card with redaction (zero writes)."""
     oid, G, args = p.org_id, cm.CollabGoal, card.get("arguments")
@@ -845,6 +954,11 @@ def get_draft_card(
         dec_note = patch_codec.decode_patch(raw).note if raw else ""
     except patch_codec.PatchInvalid:
         dec_note = ""
+    try:
+        resolve_draft_card_payload(p, db, card, draft_payload)
+        submittable = True
+    except patch_codec.PatchInvalid, commit_gate.CollabNotFound:
+        submittable = False
     ls: list[str] = []
     if isinstance(rl, list):
         ls = [s.strip() for s in rl if isinstance(s, str) and s.strip()]
@@ -859,5 +973,5 @@ def get_draft_card(
     el = rel if type(rel) is bool else patch_codec.extract_allow_elastic(raw)
     kw: dict[str, Any] = {"card_id": cid, "goal_id": goal.id, "goal_title": goal.title}
     kw |= {"title": tr if isinstance(tr, str) and tr else goal.title, "ops": ops_out}
-    kw |= {"summary_lines": tuple(ls), "allow_elastic": el}
+    kw |= {"summary_lines": tuple(ls), "allow_elastic": el, "submittable": submittable}
     return DraftCardOut(note=rn if isinstance(rn, str) else dec_note, **kw)

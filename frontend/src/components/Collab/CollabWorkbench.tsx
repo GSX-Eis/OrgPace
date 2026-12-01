@@ -40,7 +40,6 @@ import { DependencyTab } from "./DependencyTab"
 import {
   type CollabLabelKey,
   collabLabel,
-  hasRedactedOp,
   patchSummaryLines,
   patchWorkTitles,
   roleInWorkLabel,
@@ -324,12 +323,6 @@ function DraftCardBanner(p: {
   const { t } = useTranslation()
   const S = CollabService
   const path = { org_id: p.orgId }
-  const body = (c: DraftCardOut) => ({
-    goal_id: c.goal_id,
-    ops: c.ops ?? [],
-    note: c.note ?? "",
-    allow_elastic: Boolean(c.allow_elastic),
-  })
   const dq = useQuery({
     queryKey: ["collab", p.orgId, "draft-card", p.draftCardId] as const,
     queryFn: () =>
@@ -340,17 +333,19 @@ function DraftCardBanner(p: {
   })
   const card = dq.data
   const ops = card?.ops ?? []
-  const redacted = ops.some(hasRedactedOp)
+  const submittable = card?.submittable !== false
   const pq = useQuery({
     queryKey: ["collab", p.orgId, "draft-preview", p.draftCardId] as const,
     queryFn: () =>
-      S.previewCollabPatch({ path, body: body(card!) }).then((r) => r.data),
-    enabled: Boolean(card && !redacted),
+      S.previewCollabDraftCard({
+        path: { ...path, card_id: p.draftCardId },
+      }).then((r) => r.data),
+    enabled: Boolean(card && submittable),
     retry: false,
   })
   const sub = useMutation({
     mutationFn: (c: DraftCardOut) =>
-      S.proposeCollabPatch({ path, body: { ...body(c), kind: "propose" } }),
+      S.submitCollabDraftCard({ path: { ...path, card_id: c.card_id } }),
     onSuccess: async ({ data }, c) => {
       toast.success(t("collab.draftSubmitted"))
       await p.onDone(c.goal_id, data.id)
@@ -379,14 +374,15 @@ function DraftCardBanner(p: {
     )
   }
   const pv = pq.data
-  const pvPend = !redacted && pq.isPending
+  const unsubmittable = Boolean(card && !submittable)
+  const pvPend = submittable && pq.isPending
   const bad = Boolean(
     pv && (!pv.committable || !pv.is_feasible || pv.hard_findings?.length),
   )
   const held =
-    redacted ||
+    unsubmittable ||
     Boolean(pv && (pv.verdict === "withheld" || pv.feasibility.withheld))
-  const pvErr = redacted || pq.isError || bad
+  const pvErr = unsubmittable || pq.isError || bad || held
   const errCls = "text-xs text-destructive"
   const [pvMsg, pvCls] = (() => {
     if (pvPend) return [t("collab.draftPreviewLoading"), muted]

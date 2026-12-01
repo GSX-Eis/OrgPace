@@ -1,3 +1,5 @@
+import { createServer } from "node:http"
+import { networkInterfaces } from "node:os"
 import { expect, type Page, test } from "@playwright/test"
 import type { EmployeeAccount } from "../src/client"
 import { expectChineseCopy, expectEnglishCopy, RAW_KEY_RE } from "./utils/copy"
@@ -36,6 +38,7 @@ async function assertCleanCopy(
 test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", async ({
   page,
   request,
+  baseURL,
 }) => {
   test.setTimeout(180_000)
   page.setDefaultTimeout(10_000)
@@ -746,6 +749,181 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   await expect(cmtCard.getByLabel("交付能力")).toBeChecked()
   await cmtCard.getByRole("button", { name: "提交反馈" }).click()
   await expect(cmtCard).toContainText("已提交完工反馈")
+
+  // 6b. R2-B1: Bot draft deep-link in department_scoped mode previews & submits cleanly with zero leak.
+  const reqText = async (
+    m: "get" | "put" | "post",
+    u: string,
+    tok: string,
+    data?: unknown,
+  ) => {
+    const r = await request[m](u, {
+      headers: { Authorization: `Bearer ${tok}` },
+      data,
+    })
+    expect(r.ok(), u).toBeTruthy()
+    return r.text()
+  }
+  const [b2Tok, mbTok, a1Tok] = [
+    tokens.get("B2")!,
+    tokens.get("MB")!,
+    tokens.get("A1")!,
+  ]
+  const s0 = await post(
+    `${base}/me/requests`,
+    {
+      items: [
+        {
+          op: "update",
+          capability_key: "delivery",
+          statement: "自述",
+          level: "routine",
+        },
+      ],
+    },
+    b2Tok,
+  )
+  const pv0 = JSON.parse(
+    await reqText("get", `${base}/me/requests/${s0.id}/preview`, b2Tok),
+  )
+  const sb0 = await post(
+    `${base}/me/requests/${s0.id}/submit`,
+    {
+      revision: s0.revision,
+      base_revision: s0.base_revision,
+      policy_version: pv0.policy_version,
+    },
+    b2Tok,
+  )
+  const rv0 = JSON.parse(
+    await reqText("get", `${base}/reviews/${sb0.id}`, mbTok),
+  )
+  await post(
+    `${base}/reviews/${sb0.id}/decisions`,
+    {
+      revision: rv0.revision,
+      decisions: [{ item_id: rv0.items[0].after.id, decision: "approved" }],
+    },
+    mbTok,
+  )
+  await reqText("put", `${base}/collab/settings`, admin.access_token, {
+    visibility_mode: "department_scoped",
+    approval_mode: "direct_consent",
+  })
+  const g2WorkId = JSON.parse(
+    await reqText("get", `${base}/collab/goals/${goal2Id}`, a1Tok),
+  ).works[0].id as string
+  const noLeak = (s: string) => {
+    for (const k of [
+      empB1.id,
+      empB2.id,
+      "研发乙",
+      "研发丙",
+      "collab_draft_payloads",
+    ])
+      expect(s).not.toContain(k)
+  }
+  const llm = createServer(async (req, res) => {
+    let raw = ""
+    for await (const c of req) raw += c
+    const done = JSON.parse(raw).messages.at(-1).role === "tool"
+    const ops = [empB1.id, empB2.id].map((pid) => ({
+      op: "upsert_commitment",
+      commitment: {
+        commitment_id: crypto.randomUUID(),
+        person_id: pid,
+        work_id: g2WorkId,
+        allocation_percent: 20,
+        start_date: w2Start,
+        end_date: w2End,
+        role_in_work: "execution",
+      },
+    }))
+    const args = JSON.stringify({
+      function: "submit_patch_for_confirmation",
+      arguments: { goal_id: goal2Id, note: "跨部门草稿", ops },
+    })
+    const delta = done
+      ? { role: "assistant", content: "ok" }
+      : {
+          role: "assistant",
+          tool_calls: [
+            {
+              index: 0,
+              id: "c1",
+              type: "function",
+              function: { name: "coordination", arguments: args },
+            },
+          ],
+        }
+    res.writeHead(200, { "Content-Type": "text/event-stream" })
+    res.end(
+      `data: ${JSON.stringify({ id: "cd", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: done ? "stop" : "tool_calls" }] })}\n\ndata: [DONE]\n\n`,
+    )
+  })
+  await new Promise<void>((r) => llm.listen(0, "0.0.0.0", r))
+  try {
+    const addr = llm.address()
+    if (!addr || typeof addr === "string") throw new Error("Missing LLM addr")
+    const host =
+      process.env.MODEL_TEST_HOST ??
+      (baseURL?.includes("backend:")
+        ? Object.values(networkInterfaces())
+            .flat()
+            .find((n) => n?.family === "IPv4" && !n.internal)?.address
+        : "localhost")
+    await reqText("put", `${base}/model-setting`, admin.access_token, {
+      enabled: true,
+      kind: "openai_compatible",
+      provider: "openai-compatible",
+      model: "synthetic",
+      base_url: `http://${host}:${addr.port}/v1`,
+      api_key: "synthetic-key",
+    })
+    const botUrl = (p: string) =>
+      `/api/v1/bot/sessions${p}?org_id=${admin.org_id}`
+    const bs = await post(botUrl(""), {}, a1Tok)
+    noLeak(
+      await reqText("post", botUrl(`/${bs.session_id}/turns`), a1Tok, {
+        text: "草稿",
+      }),
+    )
+    const mt = await reqText("get", botUrl(`/${bs.session_id}/messages`), a1Tok)
+    noLeak(mt)
+    const cid = mt.match(/draft=([0-9a-f-]{36})/i)![1]
+    noLeak(await reqText("get", `${base}/collab/draft-cards/${cid}`, a1Tok))
+    await signIn(a1Tok)
+    const waitPost = (part: string, act: () => Promise<unknown>) =>
+      Promise.all([
+        page.waitForResponse(
+          (r) => r.url().includes(part) && r.request().method() === "POST",
+        ),
+        act(),
+      ])
+    const [pvR] = await waitPost(`/collab/draft-cards/${cid}/preview`, () =>
+      page.goto(`/collab?goal=${goal2Id}&draft=${cid}`),
+    )
+    expect(pvR.status()).toBe(200)
+    noLeak(await pvR.text())
+    const box = page.locator(`[data-draft-card-id="${cid}"]`)
+    await expect(box).toContainText("跨部门成员已脱敏")
+    await expect(box).toContainText("沙盒校验通过，可提交确认。")
+    await assertNoDeptBLeak()
+    const btn = box.getByRole("button", { name: "提交协作提议" })
+    await expect(btn).toBeEnabled()
+    const [subR] = await waitPost(`/collab/draft-cards/${cid}/submit`, () =>
+      btn.click(),
+    )
+    const sj = await subR.json()
+    expect([subR.status(), sj.status]).toEqual([201, "pending"])
+    await expect(page).toHaveURL(new RegExp(`tab=approvals.*patch=${sj.id}`))
+    await expect(page.locator(`[data-patch-id="${sj.id}"]`)).toContainText(
+      "等待确认",
+    )
+    await assertNoDeptBLeak()
+  } finally {
+    await new Promise<void>((r) => llm.close(() => r()))
+  }
 
   // 7. Legacy /capacity zero-regression check.
   await page.goto("/capacity")

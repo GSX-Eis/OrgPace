@@ -3723,6 +3723,10 @@ export type DraftCardOut = {
    * Summary Lines
    */
   summary_lines?: Array<string>
+  /**
+   * Submittable
+   */
+  submittable?: boolean
 }
 
 /**
@@ -14447,6 +14451,78 @@ export type collabGetCollabDraftCardResponses = {
 
 export type collabGetCollabDraftCardResponse =
   collabGetCollabDraftCardResponses[keyof collabGetCollabDraftCardResponses]
+
+export type collabPreviewCollabDraftCardData = {
+  body?: never
+  path: {
+    /**
+     * Card Id
+     */
+    card_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/draft-cards/{card_id}/preview"
+}
+
+export type collabPreviewCollabDraftCardErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabPreviewCollabDraftCardError =
+  collabPreviewCollabDraftCardErrors[keyof collabPreviewCollabDraftCardErrors]
+
+export type collabPreviewCollabDraftCardResponses = {
+  /**
+   * Successful Response
+   */
+  200: PatchPreviewOut
+}
+
+export type collabPreviewCollabDraftCardResponse =
+  collabPreviewCollabDraftCardResponses[keyof collabPreviewCollabDraftCardResponses]
+
+export type collabSubmitCollabDraftCardData = {
+  body?: never
+  path: {
+    /**
+     * Card Id
+     */
+    card_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/draft-cards/{card_id}/submit"
+}
+
+export type collabSubmitCollabDraftCardErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabSubmitCollabDraftCardError =
+  collabSubmitCollabDraftCardErrors[keyof collabSubmitCollabDraftCardErrors]
+
+export type collabSubmitCollabDraftCardResponses = {
+  /**
+   * Successful Response
+   */
+  201: PatchOut
+}
+
+export type collabSubmitCollabDraftCardResponse =
+  collabSubmitCollabDraftCardResponses[keyof collabSubmitCollabDraftCardResponses]
 
 export type collabDecideCollabPatchData = {
   body: PatchDecideInput

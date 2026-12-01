@@ -1,8 +1,8 @@
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import JsonValue
@@ -148,6 +148,80 @@ def get_session(
 _register_session_getter("bot", get_session)
 
 
+def _session_legacy_sensitive(
+    db: Session,
+    session: BotSession,
+    messages: list[MessagePublic],
+    current: dict[str, JsonValue],
+) -> bool:
+    if any(
+        message.role == "assistant"
+        and isinstance(message.payload, dict)
+        and _needs_legacy_scope(message.payload.get("scope"), current)
+        for message in messages
+    ):
+        return _legacy_sensitive(messages, None) or _legacy_sensitive(
+            [], load_state(db, session)
+        )
+    return False
+
+
+def _extract_collab_card(pl: object, cid: str) -> Mapping[str, Any] | None:
+    if not isinstance(pl, Mapping):
+        return None
+    raw, key = pl.get("messages"), ("capacity_card", "collab_patch", cid)
+    for m in reversed(raw if isinstance(raw, list) else [pl]):
+        if (
+            isinstance(m, Mapping)
+            and (m.get("type"), m.get("kind"), m.get("card_id")) == key
+        ):
+            return m
+    return None
+
+
+def resolve_collab_draft_card(
+    db: Session, principal: Principal, card_id: UUID
+) -> tuple[Mapping[str, Any], Mapping[str, Any] | None] | None:
+    if principal.employee_id is None:
+        return None
+    od = (col(BotSession.last_activity_at).desc(), col(BotSession.id).desc())
+    q = (
+        select(BotSession.id)
+        .where(
+            BotSession.org_id == principal.org_id,
+            BotSession.employee_id == principal.employee_id,
+        )
+        .order_by(*od)
+    )
+    current = session_scope(db, principal)
+    cid = str(card_id)
+    best: tuple[datetime, UUID, Mapping[str, Any], Mapping[str, Any] | None] | None = (
+        None
+    )
+    for sid in db.exec(q).all():
+        try:
+            session = get_session(db, principal, sid)
+            messages = messages_for(db, session)
+        except SessionNotFound, ValueError:
+            continue
+        legacy_sensitive = _session_legacy_sensitive(db, session, messages, current)
+        for m in reversed(messages):
+            if m.role != "assistant" or not isinstance(m.payload, dict):
+                continue
+            if scope_shrank(
+                m.payload.get("scope"), current, legacy_sensitive=legacy_sensitive
+            ):
+                continue
+            if (card := _extract_collab_card(m.payload, cid)) is not None:
+                raw_pl = m.payload.get("collab_draft_payloads")
+                d_pl = raw_pl.get(cid) if isinstance(raw_pl, Mapping) else None
+                draft_pl = d_pl if isinstance(d_pl, Mapping) else None
+                if best is None or (m.created_at, m.id) > best[:2]:
+                    best = (m.created_at, m.id, card, draft_pl)
+                break
+    return None if best is None else (best[2], best[3])
+
+
 def list_messages(
     db: Session, principal: Principal, session_id: UUID
 ) -> list[MessagePublic]:
@@ -156,16 +230,7 @@ def list_messages(
     current = session_scope(db, principal)
     # Evaluate the session-wide fallback before hiding any messages, but only
     # when a legacy scope can actually depend on it.
-    legacy_sensitive = False
-    if any(
-        message.role == "assistant"
-        and isinstance(message.payload, dict)
-        and _needs_legacy_scope(message.payload.get("scope"), current)
-        for message in messages
-    ):
-        legacy_sensitive = _legacy_sensitive(messages, None) or _legacy_sensitive(
-            [], load_state(db, session)
-        )
+    legacy_sensitive = _session_legacy_sensitive(db, session, messages, current)
     confirmed_card_ids: set[str] = set()
     for message in messages:
         if message.role != "assistant" or not isinstance(message.payload, dict):
@@ -175,6 +240,7 @@ def list_messages(
             message.payload = {"messages": [{"type": "text", "text": tr(HIDDEN_REPLY)}]}
         else:
             message.payload.pop("scope", None)
+            message.payload.pop("collab_draft_payloads", None)
             confirmed_id = message.payload.pop("confirmed_card_id", None)
             if isinstance(confirmed_id, str):
                 confirmed_card_ids.add(confirmed_id)

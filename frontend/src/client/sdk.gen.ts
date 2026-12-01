@@ -395,6 +395,9 @@ import type {
   collabListCollabPatchesData,
   collabListCollabPatchesErrors,
   collabListCollabPatchesResponses,
+  collabPreviewCollabDraftCardData,
+  collabPreviewCollabDraftCardErrors,
+  collabPreviewCollabDraftCardResponses,
   collabPreviewCollabPatchData,
   collabPreviewCollabPatchErrors,
   collabPreviewCollabPatchResponses,
@@ -413,6 +416,9 @@ import type {
   collabReadWorkloadOutputData,
   collabReadWorkloadOutputErrors,
   collabReadWorkloadOutputResponses,
+  collabSubmitCollabDraftCardData,
+  collabSubmitCollabDraftCardErrors,
+  collabSubmitCollabDraftCardResponses,
   collabWithdrawCollabPatchData,
   collabWithdrawCollabPatchErrors,
   collabWithdrawCollabPatchResponses,
@@ -2137,6 +2143,42 @@ export class CollabService {
       responseType: "json",
       security: [{ scheme: "bearer", type: "http" }],
       url: "/api/v1/orgs/{org_id}/collab/draft-cards/{card_id}",
+      ...options,
+    })
+  }
+
+  /**
+   * Preview Collab Draft Card
+   */
+  public static previewCollabDraftCard<ThrowOnError extends boolean = true>(
+    options: Options<collabPreviewCollabDraftCardData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabPreviewCollabDraftCardResponses,
+      collabPreviewCollabDraftCardErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/draft-cards/{card_id}/preview",
+      ...options,
+    })
+  }
+
+  /**
+   * Submit Collab Draft Card
+   */
+  public static submitCollabDraftCard<ThrowOnError extends boolean = true>(
+    options: Options<collabSubmitCollabDraftCardData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabSubmitCollabDraftCardResponses,
+      collabSubmitCollabDraftCardErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/draft-cards/{card_id}/submit",
       ...options,
     })
   }

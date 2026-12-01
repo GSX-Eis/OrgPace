@@ -1239,3 +1239,29 @@ def test_c4_forged_im_callbacks_and_scope_shrink_blocked(
         _mode(db, env.oid, True, "department_scoped")
         db.exec(delete(ImAction).where(col(ImAction.org_id) == env.oid))
         db.commit()
+
+
+def test_r2_b1_b3_bot_draft_payload_isolated(db: Session, env: _Env) -> None:
+    _mode(db, env.oid, True, "department_scoped")
+    ea = _p(db, env, "emp_a")
+    sa, gid, w2 = _s(db, ea), str(env.gid), str(env.w2)
+    b1, b2, ea_id = (str(env.users[k][1]) for k in ("emp_b1", "emp_b2", "emp_a"))
+    rel = _rel_op(b1, ea_id, w2)
+    cast(dict[str, Any], rel["relation"])["source_person_name"] = "伪造他部"
+    cards: list[schemas.Message] = []
+    res = _sp(
+        db, ea, sa, cards, gid, ops=[_cmt_op(b1, w2, 20), _cmt_op(b2, w2, 20), rel]
+    )
+    c = cards[-1]
+    assert isinstance(c, schemas.CapacityCard) and c._collab_draft_payload is not None
+    assert "伪造他部" not in c.model_dump_json()
+    _hide(env, json.loads(c.model_dump_json()))
+    assert (
+        "collab_draft_payloads"
+        not in core._save(db, sa, cards, None, ea).model_dump_json()
+    )
+    pl = store.list_messages(db, ea, sa.id)[0].payload
+    assert isinstance(pl, dict) and "collab_draft_payloads" not in pl
+    _hide(env, pl)
+    got = store.resolve_collab_draft_card(db, ea, UUID(str(res["card_id"])))
+    assert got is not None and got[1] is not None and got[1]["goal_id"] == gid
