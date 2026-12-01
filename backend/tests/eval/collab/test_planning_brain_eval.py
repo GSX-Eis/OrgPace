@@ -48,16 +48,17 @@ def _mk_pool(
         return bi._ins(db, oid, c, cols, *r)
 
     ins(om.Department, "id name", (dept, "Eng"))
-    sv = ins(
-        capm.CapabilitySchemaVersion, "version status", (1, capm.SchemaStatus.ACTIVE)
-    )
+    SV, CD = capm.CapabilitySchemaVersion, capm.CapabilityDefinition
+    sv = ins(SV, "version status", (1, capm.SchemaStatus.ACTIVE))
     lv = [
         {"key": k, "label": k, "description": k}
         for k in ("needs_support", "routine", "mastery")
     ]
     cdc, rb = "schema_version_id key name category level_rubric", {"levels": lv}
-    be = ins(capm.CapabilityDefinition, cdc, (sv.id, "backend", "后端", "eng", rb))
-    fe = ins(capm.CapabilityDefinition, cdc, (sv.id, "frontend", "前端", "eng", rb))
+    be, fe = (
+        ins(CD, cdc, (sv.id, "backend", "后端", "eng", rb)),
+        ins(CD, cdc, (sv.id, "frontend", "前端", "eng", rb)),
+    )
     cm_, ppl, adm = {"backend": be.id, "frontend": fe.id}, {}, None
     ec = "subject_employee_id source source_ref title content_hash content kind visibility provenance status occurred_at"
     pc = "subject_employee_id revision schema_version_id snapshot published_at published_by"
@@ -106,9 +107,10 @@ def _mk_pool(
         )
         ppl[k] = (uid, eid)
     assert adm is not None
+    cs_c = "enabled visibility_mode approval_mode updated_by_user_id"
     ins(
         cap.CapacitySetting,
-        "enabled visibility_mode approval_mode updated_by_user_id",
+        cs_c,
         (True, cap.VisibilityMode.OPEN, cap.ApprovalMode.DIRECT_CONSENT, adm),
     )
     return {"oid": oid, "own": ppl["own"][0], "ppl": ppl}
@@ -118,52 +120,51 @@ def _mk_pool(
 def eval_env() -> Generator[dict[str, dict[str, Any]]]:
     with Session(engine) as sdb:
         ex_u = set(sdb.exec(select(User.id)).all())
-        sp_a = (
-            ("own", 10, []),
-            (
-                "poly",
-                10,
-                [
-                    ("backend", "mastery", "confirmed"),
-                    ("frontend", "routine", "confirmed"),
-                ],
-            ),
-        )
+        M, R, C, T, NS = "mastery", "routine", "confirmed", "tentative", "needs_support"
+        sp_a = (("own", 10, []), ("poly", 10, [("backend", M, C), ("frontend", R, C)]))
         sp_b = (
             ("own", 10, []),
-            ("be", 50, [("backend", "mastery", "confirmed")]),
-            ("fe", 10, [("frontend", "routine", "confirmed")]),
-            ("jr", 10, [("backend", "needs_support", "tentative")]),
+            ("be", 50, [("backend", M, C)]),
+            ("fe", 10, [("frontend", R, C)]),
+            ("jr", 10, [("backend", NS, T)]),
         )
         sp_r = (
             ("own", 10, []),
-            ("exp", 10, [("backend", "mastery", "confirmed")]),
-            ("jr", 10, [("backend", "needs_support", "tentative")]),
+            ("exp", 10, [("backend", M, C)]),
+            ("jr", 10, [("backend", NS, T)]),
         )
         pa, pb, rg = (
             _mk_pool(sdb, "eva", sp_a),
             _mk_pool(sdb, "evb", sp_b),
             _mk_pool(sdb, "evr", sp_r),
         )
-        ghi, glo, wlo, clo = u(), u(), u(), u()
+        ghi, glo, wlo, clo, oid, act = (
+            u(),
+            u(),
+            u(),
+            u(),
+            rg["oid"],
+            cm.GoalStatus.ACTIVE,
+        )
+        gc = "id title priority target_start target_end status owner_user_id"
         bi._ins(
             sdb,
-            rg["oid"],
+            oid,
             cm.CollabGoal,
-            "id title priority target_start target_end status owner_user_id",
-            (ghi, "急A", 80, W1, W2_E, cm.GoalStatus.ACTIVE, rg["own"]),
-            (glo, "低B", 20, W1, W2_E, cm.GoalStatus.ACTIVE, rg["own"]),
+            gc,
+            (ghi, "急A", 80, W1, W2_E, act, rg["own"]),
+            (glo, "低B", 20, W1, W2_E, act, rg["own"]),
         )
         bi._ins(
             sdb,
-            rg["oid"],
+            oid,
             cm.CollabWork,
             "id goal_id title window_start window_end required_capabilities allocation_percent",
             (wlo, glo, "维护", W2, W2_E, _RQ, 40),
         )
         bi._ins(
             sdb,
-            rg["oid"],
+            oid,
             cm.CollabCommitment,
             "id goal_id work_id employee_id allocation_percent start_date end_date",
             (clo, glo, wlo, rg["ppl"]["exp"][1], 40, W2, W2_E),
@@ -257,6 +258,12 @@ def _plan_ops(
     ]
 
 
+def _formal_cmts(db: Session, oid: UUID) -> dict[str, sc.CommitmentEdge]:
+    db.expire_all()
+    graph = graph_store.load_world_graph(db, oid, include_pending_holds=False)
+    return {c.commitment_id: c for c in graph.all_commitments()}
+
+
 def _commit_card(
     db: Session, cl: TestClient, oid: UUID, own_uid: UUID, cid: Any, apps: list[UUID]
 ) -> dict[str, Any]:
@@ -264,14 +271,24 @@ def _commit_card(
     assert cl.post(_u(oid, f"/draft-cards/{cid}/preview"), headers=h).status_code == 200
     sub = cl.post(_u(oid, f"/draft-cards/{cid}/submit"), headers=h)
     assert sub.status_code == 201, sub.text
-    out = sub.json()
-    for p_row in out["patches"] if "patches" in out else [out]:
-        for uid in apps:
-            cl.post(
-                _u(oid, f"/patches/{p_row['id']}/decide"),
-                headers=_hdr(uid),
-                json={"decision": "approved"},
-            )
+    out, formal0 = sub.json(), _formal_cmts(db, oid)
+    steps = [
+        (p_row["id"], uid)
+        for p_row in (out["patches"] if "patches" in out else [out])
+        for uid in apps
+    ]
+    for idx, (pid, uid) in enumerate(steps):
+        dec = cl.post(
+            _u(oid, f"/patches/{pid}/decide"),
+            headers=_hdr(uid),
+            json={"decision": "approved"},
+        )
+        assert dec.status_code == 200, dec.text
+        if idx < len(steps) - 1:
+            assert dec.json()["status"] == "pending"
+            assert _formal_cmts(db, oid) == formal0
+        else:
+            assert dec.json()["status"] == "committed"
     db.expire_all()
     assert sc.validate(graph_store.load_world_graph(db, oid)).is_feasible
     return out
@@ -307,11 +324,12 @@ def _drive(
             return on_tool("coordination", {"function": fn, "arguments": arg})
 
         def ip(ck: str) -> dict[str, Any]:
-            reqs = [{"key": ck, "minimum_level": "routine", "required": True}]
             r = cc(
                 "inspect_people",
                 {
-                    "required_capabilities": reqs,
+                    "required_capabilities": [
+                        {"key": ck, "minimum_level": "routine", "required": True}
+                    ],
                     "window_start": _W2S,
                     "window_end": _W2E,
                 },
@@ -374,9 +392,8 @@ def test_person_swap_falsification_changes_topology(
         len(g_a.relations),
         len(g_b.relations),
     ) == (0, 2)
-    assert {w.work_kind for w in g_a.works} == {"execution"} and {
-        w.work_kind for w in g_b.works
-    } == {"execution", "review_mentoring"}
+    assert {w.work_kind for w in g_a.works} == {"execution"}
+    assert {w.work_kind for w in g_b.works} == {"execution", "review_mentoring"}
     assert {r.kind for r in g_b.relations} == {"mentor_review", "start_to_start"}
     assert [f.code for f in sc.validate(g_b).soft_risks] == [
         "unverified_capability_with_mentor"
@@ -388,72 +405,58 @@ def test_overload_mentor_and_low_priority_displacement(
 ) -> None:
     """Verify bottleneck mentor-mentee restructuring & cross-goal patch_group displacement."""
     r = eval_env["r"]
-    oid, own_uid = r["oid"], r["own"]
-    owner = get_org_principal(oid, db.get_one(User, own_uid), db)
-    exp_uid, exp_eid = r["ppl"]["exp"]
+    oid, own_uid, (exp_uid, exp_eid) = r["oid"], r["own"], r["ppl"]["exp"]
     jr_eid, ghi, glo, clo = (
         r["ppl"]["jr"][1],
         str(r["ghi"]),
         str(r["glo"]),
         str(r["clo"]),
     )
+    prp = lambda arg: cast(dict[str, Any], _ct(db, owner, "propose_graph_patch", arg))  # noqa: E731
+    owner = get_org_principal(oid, db.get_one(User, own_uid), db)
 
     naive = [
         _w("w_hi", ghi, "execution", ["backend"], 40),
         bi._cmt_op(str(exp_eid), "w_hi", 40),
     ]
-    npv = cast(
-        dict[str, Any],
-        _ct(db, owner, "propose_graph_patch", {"goal_id": ghi, "ops": naive}),
-    )
+    npv = prp({"goal_id": ghi, "ops": naive})
     assert not npv["is_feasible"]
-    bn = cast(dict[str, Any], npv["bottlenecks"])
-    assert (
-        bn["overloaded_people"][0]["person_id"],
-        bn["overloaded_people"][0]["regular_excess_percent"],
-    ) == (str(exp_eid), 20)
+    bn = npv["bottlenecks"]
+    ov0 = bn["overloaded_people"][0]
+    assert (ov0["person_id"], ov0["regular_excess_percent"]) == (str(exp_eid), 20)
     assert [m["person_id"] for m in bn["mentee_candidates"]] == [str(jr_eid)]
     assert [
         (d["commitment_id"], d["goal_id"]) for d in bn["displaceable_commitments"]
     ] == [(clo, glo)]
 
     with db.begin_nested() as sp:
+        rel_m = _r(
+            "person_collaboration", "mentor_review", str(exp_eid), str(jr_eid), "w_j"
+        )
         m_ops = [
             _w("w_m", ghi, "review_mentoring", ["backend"], 15),
             _w("w_j", ghi, "execution", ["backend"], 30, "w_m"),
-            _r(
-                "person_collaboration",
-                "mentor_review",
-                str(exp_eid),
-                str(jr_eid),
-                "w_j",
-            ),
+            rel_m,
             bi._cmt_op(str(exp_eid), "w_m", 15),
             bi._cmt_op(str(jr_eid), "w_j", 30),
         ]
-        mpv = cast(
-            dict[str, Any],
-            _ct(db, owner, "propose_graph_patch", {"goal_id": ghi, "ops": m_ops}),
-        )
+        mpv = prp({"goal_id": ghi, "ops": m_ops})
         assert (
             mpv["is_feasible"]
             and mpv["verdict"] == "feasible"
             and not mpv["hard_findings"]
         )
-        assert [sr["code"] for sr in cast(list[dict[str, Any]], mpv["soft_risks"])] == [
+        assert [sr["code"] for sr in mpv["soft_risks"]] == [
             "unverified_capability_with_mentor"
         ]
         sp.rollback()
 
+    rm = {"op": "remove_commitment", "commitment_id": clo}
     grp = [
-        {
-            "goal_id": glo,
-            "ops": [{"op": "remove_commitment", "commitment_id": clo}],
-            "note": "释放",
-        },
+        {"goal_id": glo, "ops": [rm], "note": "释放"},
         {"goal_id": ghi, "ops": naive, "note": "保障"},
     ]
-    gpv = cast(dict[str, Any], _ct(db, owner, "propose_graph_patch", {"members": grp}))
+    gpv = prp({"members": grp})
     assert gpv["is_feasible"] and gpv["verdict"] == "feasible"
     cards: list[bs.Message] = []
     sub = _ct(
@@ -479,8 +482,12 @@ def test_overload_mentor_and_low_priority_displacement(
         and c_old.status == cm.CommitmentStatus.CANCELLED
         and c_old.closed_at is not None
     )
-    fg = graph_store.load_world_graph(db, oid)
+    fg = graph_store.load_world_graph(db, oid, include_pending_holds=False)
+    formal = {c.commitment_id: c for c in fg.all_commitments()}
+    assert str(r["clo"]) not in formal
     hi_w = {w.work_id for w in fg.works if w.goal_id == ghi}
-    assert any(
-        c.work_id in hi_w and c.person_id == str(exp_eid) for c in fg.all_commitments()
-    )
+    assert [
+        (c.person_id, c.allocation_percent)
+        for c in formal.values()
+        if c.work_id in hi_w
+    ] == [(str(exp_eid), 40)]
