@@ -726,6 +726,42 @@ def _pending_roles_for(
     return tuple(sorted(roles, key=lambda r: (r != sc_role, r.value)))
 
 
+def _project_approval_decision(
+    a: cm.CollabPatchApproval,
+    p: Principal,
+    vis: cp.VisibilityMode,
+    *,
+    is_group: bool,
+) -> cp.RedactedApprovalDecision:
+    VP, SC = cp.VisibilityPolicy, cm.ApprovalRole.SELF_CONSENT
+    sid = a.subject_employee_id
+    if is_group and a.decision == cm.ApprovalDecision.REJECTED:
+        is_rej = p.user_id == a.approver_user_id or (
+            a.approval_role == SC and sid is not None and p.employee_id == sid
+        )
+        return (
+            cp.RedactedApprovalDecision(decision=a.decision.value, reason=a.reason)
+            if is_rej
+            else cp.RedactedApprovalDecision(decision="not_reached", is_redacted=True)
+        )
+    if a.approval_role == SC and sid is None and a.decision == "rejected":
+        return cp.RedactedApprovalDecision(decision="not_reached", is_redacted=True)
+    return VP.redact_rejection_for_viewer(
+        p,
+        subject_employee_id=sid or UUID(int=0),
+        approval_role=a.approval_role.value,
+        decision=a.decision.value,
+        reason=a.reason,
+        org_id=p.org_id,
+        mode=vis,
+    )
+
+
+def _neutral_fail_reason(patch: cm.CollabPatch, r_rej: bool, v_rej: bool) -> str | None:
+    keep = not (r_rej and not v_rej and patch.fail_reason not in (None, "expired"))
+    return patch.fail_reason if keep else "not_reached"
+
+
 def _serialize_patch(
     patch: cm.CollabPatch,
     g_title: str,
@@ -745,19 +781,13 @@ def _serialize_patch(
     ops_out, ops_red = _redact_ops(patch.ops, p, vis, emps, gp, pu, work_titles)
     red, out, r_rej, v_rej = p_red or ops_red, [], False, False
     seen_ra: set[tuple[cm.ApprovalRole, str, bool]] = set()
-    VP, SC = cp.VisibilityPolicy, cm.ApprovalRole.SELF_CONSENT
+    is_group = patch.patch_group_id is not None
     for a in apps:
         semp = emps.get(sid) if (sid := a.subject_employee_id) is not None else None
         sok = sid is None or _can(p, vis, semp, gp)
         auid, _, ured = _vis_u(p, vis, a.approver_user_id, u_map, gp)
         red = red or (not sok) or ured
-        if a.approval_role == SC and sid is None and a.decision == "rejected":
-            rad = cp.RedactedApprovalDecision(decision="not_reached", is_redacted=True)
-        else:
-            rk: dict[str, Any] = {"subject_employee_id": sid or UUID(int=0)}
-            rk |= {"approval_role": a.approval_role.value, "decision": a.decision.value}
-            rk |= {"reason": a.reason, "org_id": p.org_id, "mode": vis}
-            rad = VP.redact_rejection_for_viewer(p, **rk)
+        rad = _project_approval_decision(a, p, vis, is_group=is_group)
         r_rej = r_rej or rad.is_redacted
         v_rej = v_rej or (not rad.is_redacted and rad.decision == "rejected")
         ak: dict[str, Any] = {"approval_role": a.approval_role, "reason": rad.reason}
@@ -771,8 +801,7 @@ def _serialize_patch(
             ak["subject_employee_id"] = sid if sok else None
             ak["subject_employee_name"] = semp.display_name if sok and semp else None
         out.append(PatchApprovalOut(**ak))
-    keep = not (r_rej and not v_rej and patch.fail_reason not in (None, "expired"))
-    fr = patch.fail_reason if keep else "not_reached"
+    fr = _neutral_fail_reason(patch, r_rej, v_rej)
     upd: dict[str, Any] = {
         "goal_title": g_title,
         "new_goal": new_goal,
@@ -828,7 +857,7 @@ def _query_patches(
         if grp_ids
         else []
     )
-    pids = [r.id for r in rows]
+    pids = sorted({*(r.id for r in rows), *(mr.id for mr in grp_rows)})
     gids = sorted({r.goal_id for r in (*rows, *grp_rows) if r.goal_id})
     gq = select(CG).where(CG.org_id == oid, col(CG.id).in_(gids))
     goals = {g.id: g for g in db.exec(gq).all()} if gids else {}
@@ -851,17 +880,30 @@ def _query_patches(
         )
         return ((goals.get(row.goal_id) if row.goal_id is not None else None) or ng), ng
 
+    grp_red = {}
+    for gid in grp_ids:
+        rads = [
+            _project_approval_decision(a, p, vis, is_group=True)
+            for mr in grp_rows
+            if mr.patch_group_id == gid
+            for a in amap.get(mr.id, ())
+        ]
+        grp_red[gid] = (
+            any(x.is_redacted for x in rads),
+            any(not x.is_redacted and x.decision == "rejected" for x in rads),
+        )
     grp_sums: dict[UUID, list[PatchGroupMemberSummary]] = defaultdict(list)
     for mr in grp_rows:
         mh, _ = _holder(mr)
-        if mh is not None and mr.patch_group_id is not None:
-            grp_sums[mr.patch_group_id].append(
+        if mh is not None and (gid := mr.patch_group_id) is not None:
+            r_rej_g, v_rej_g = grp_red[gid]
+            grp_sums[gid].append(
                 PatchGroupMemberSummary(
                     patch_id=mr.id,
                     goal_id=mr.goal_id,
                     goal_title=mh.title,
                     status=mr.status,
-                    fail_reason=mr.fail_reason,
+                    fail_reason=_neutral_fail_reason(mr, r_rej_g, v_rej_g),
                 )
             )
     for r in rows:

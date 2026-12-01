@@ -1046,6 +1046,40 @@ def test_b2_3_rejection_cascades_and_redacts_private_reason(tx_db: Session) -> N
         "近期身体不适" not in json.dumps(ev.details)
         for ev in _q(tx_db, AE, org_id=env.oid)
     )
+    # B4: MANAGER_OF_PERSON rejection in a group must also hide reason & stay neutral
+    em2 = _Env(tx_db, "B23M", "manager_routed")
+    uo2, _, po2 = em2.emp("Own2", em2.da, mgr=True)
+    _, _, adm2 = em2.emp("Adm2", em2.da, adm=True)
+    _, _, pmb2 = em2.emp("MgrB2", em2.db_, mgr=True)
+    ub2, eb2, _ = em2.emp("EmpB2", em2.db_)
+    cs2 = _q(tx_db, cap.CapacitySetting, org_id=em2.oid)[0]
+    cs2.enabled = True
+    tx_db.add(cs2)
+    em2.week(eb2, 10, ub2)
+    (g2a, w2a), (g2b, w2b) = em2.gw(uo2), em2.gw(uo2)
+    mprs = cg.propose_patch_group(
+        po2,
+        tx_db,
+        [
+            cg.PatchGroupMemberSpec(goal_id=g2a.id, patch=_p(eb2, w2a.id, 10)),
+            cg.PatchGroupMemberSpec(goal_id=g2b.id, patch=_p(eb2, w2b.id, 10)),
+        ],
+        now=NOW,
+    )
+    _dp(pmb2, tx_db, mprs[1].id, d=AD.REJECTED, r="保密事由")
+    assert all(tx_db.get_one(CP, r.id).fail_reason == "not_reached" for r in mprs)
+    assert (
+        queries.get_patch_detail(pmb2, tx_db, mprs[1].id).approvals[0].reason
+        == "保密事由"
+    )
+    for v2 in (po2, adm2):
+        p_o = queries.get_patch_detail(v2, tx_db, mprs[1].id)
+        assert (
+            p_o.approvals[0].decision == "not_reached"
+            and p_o.approvals[0].reason is None
+            and p_o.approvals[0].is_redacted
+        )
+        assert all(m.fail_reason == "not_reached" for m in p_o.group_members)
 
 
 def test_b2_4_final_failure_rolls_back_group_and_new_goal(db: Session) -> None:
@@ -1053,8 +1087,9 @@ def test_b2_4_final_failure_rolls_back_group_and_new_goal(db: Session) -> None:
     with _Env(db, "B24", "direct_consent") as env:
         uo, _, po = env.emp("Own", env.da)
         ub, eb, pb = env.emp("EmpB", env.db_)
-        wb = env.week(eb, 20, ub)
+        env.week(eb, 20, ub)
         ga, wa = env.gw(uo)
+        go, wo = env.gw(uo)
         g0 = len(_q(db, CG, org_id=env.oid))
         prs = cg.propose_patch_group(
             po,
@@ -1066,8 +1101,16 @@ def test_b2_4_final_failure_rolls_back_group_and_new_goal(db: Session) -> None:
             now=NOW,
         )
         _dp(pb, db, prs[0].id)
-        wb.other_percent = 50
-        db.add(wb)
+        ext_c = env.mk(
+            CC,
+            id=u(),
+            goal_id=go.id,
+            work_id=wo.id,
+            employee_id=eb,
+            allocation_percent=30,
+            start_date=W1,
+            end_date=W1_END,
+        )
         db.commit()
         with pytest.raises(PatchFailed) as ei:
             _dp(pb, db, prs[1].id)
@@ -1076,9 +1119,9 @@ def test_b2_4_final_failure_rolls_back_group_and_new_goal(db: Session) -> None:
         with _assert_persisted_fail(bind, env.oid, prs[0].id, "over_capacity") as s2:
             r1 = s2.get_one(CP, prs[1].id)
             assert r1.status == PS.FAILED and r1.fail_reason == "over_capacity"
-            assert len(_q(s2, CG, org_id=env.oid)) == g0 and not _q(
-                s2, CC, org_id=env.oid
-            )
+            assert len(_q(s2, CG, org_id=env.oid)) == g0 and [
+                c.id for c in _q(s2, CC, org_id=env.oid)
+            ] == [ext_c.id]
 
 
 def test_b2_5_and_b2_7_guards_and_validation(tx_db: Session) -> None:
@@ -1192,3 +1235,130 @@ def test_b2_concurrent_reverse_order_decide_no_deadlock(db: Session) -> None:
         assert (
             sts == [PS.COMMITTED, PS.COMMITTED] and len(_q(db, CC, org_id=env.oid)) == 2
         )
+
+
+@pytest.mark.parametrize("pct", [30, 40])
+def test_b2_member_local_ids(tx_db: Session, pct: int) -> None:
+    env = _Env(tx_db, f"B2Loc{pct}", "direct_consent")
+    uid, _, owner = env.emp("Owner", env.da)
+    u_emp, ee, _ = env.emp("Emp", env.da)
+    env.week(ee, 0, u_emp)
+    specs = []
+    for _ in range(2):
+        g, _ = env.gw(uid)
+        ops = (
+            sc.AddWork(WN("draft-work", str(g.id), "W", "D", W1, W1_END)),
+            sc.UpsertCommitment(CE("tmp-c1", str(ee), "draft-work", pct, W1, W1_END)),
+        )
+        specs.append(cg.PatchGroupMemberSpec(goal_id=g.id, patch=GP(ops)))
+    pv, _ = cg.preview_patch_group_with_impact(
+        owner, tx_db, specs, is_authorized_global_planner=True, now=NOW
+    )
+    assert pv.is_feasible == (2 * pct <= 70)
+    if pct == 40:
+        with pytest.raises(PatchValidationFailed):
+            cg.propose_patch_group(owner, tx_db, specs, now=NOW)
+    else:
+        assert len(cg.propose_patch_group(owner, tx_db, specs, now=NOW)) == 2
+
+
+def test_b2_stale_member_conflict(tx_db: Session) -> None:
+    env = _Env(tx_db, "B2Rev", "direct_consent")
+    uid, _, po = env.emp("Owner", env.da)
+    u_emp, ee, pe = env.emp("Emp", env.da)
+    env.week(ee, 0, u_emp)
+    (ga, wa), (gb, wb) = env.gw(uid), env.gw(uid)
+    c = env.mk(
+        CC,
+        id=u(),
+        goal_id=ga.id,
+        work_id=wa.id,
+        employee_id=ee,
+        allocation_percent=40,
+        start_date=W1,
+        end_date=W1_END,
+    )
+
+    def change(n: int) -> GP:
+        return GP(
+            (sc.UpsertCommitment(CE(str(c.id), str(ee), str(wa.id), n, W1, W1_END)),)
+        )
+
+    prs = cg.propose_patch_group(
+        po,
+        tx_db,
+        [
+            cg.PatchGroupMemberSpec(goal_id=ga.id, patch=change(30)),
+            cg.PatchGroupMemberSpec(goal_id=gb.id, patch=_p(ee, wb.id, 10)),
+        ],
+        now=NOW,
+    )
+    _dp(pe, tx_db, prs[1].id)
+    other = _pp(po, tx_db, ga.id, change(20))
+    assert _dp(pe, tx_db, other.id).status == PS.COMMITTED
+    with pytest.raises(PatchFailed) as ei:
+        _dp(pe, tx_db, prs[0].id)
+    assert ei.value.status_code == 409 and ei.value.fail_reason == "revision_conflict"
+    assert all(
+        (r := tx_db.get_one(CP, x.id)).status == PS.FAILED
+        and r.fail_reason == "revision_conflict"
+        for x in prs
+    )
+    tx_db.refresh(c)
+    assert c.allocation_percent == 20
+
+
+@pytest.mark.parametrize("op", ["decide", "withdraw"])
+def test_b2_concurrent_expire_and_decide_withdraw(db: Session, op: str) -> None:
+    bind = db.get_bind()
+    with _Env(db, f"B2Exp{op[:3]}", "direct_consent") as env:
+        uo, _, po = env.emp("Own", env.da)
+        ua, ea, pa = env.emp("EmpA", env.da)
+        env.week(ea, 10, ua)
+        (ga, wa), (gb, wb) = env.gw(uo), env.gw(uo)
+        prs = cg.propose_patch_group(
+            po,
+            db,
+            [
+                cg.PatchGroupMemberSpec(goal_id=ga.id, patch=_p(ea, wa.id, 20)),
+                cg.PatchGroupMemberSpec(goal_id=gb.id, patch=_p(ea, wb.id, 20)),
+            ],
+            now=NOW,
+        )
+        p0_id, p1_id, bar, exp_t = (
+            prs[0].id,
+            prs[1].id,
+            Barrier(2),
+            NOW + cg.HOLD_DURATION + timedelta(seconds=1),
+        )
+        db.commit()
+
+        def r_exp() -> str:
+            with Session(bind) as s:
+                bar.wait(timeout=10)
+                n = cg.expire_patches(s, org_id=env.oid, now=exp_t)
+                s.commit()
+                return f"exp:{n}"
+
+        def r_op() -> str:
+            with Session(bind) as s:
+                bar.wait(timeout=10)
+                try:
+                    _dp(
+                        pa, s, p0_id, now=exp_t
+                    ) if op == "decide" else cg.withdraw_patch(po, s, p0_id, now=exp_t)
+                except PatchFailed:
+                    s.commit()
+                    return "expired"
+                except PatchConflict:
+                    s.rollback()
+                    return "conflict"
+                return "unexpected"
+
+        assert _race(r_exp, r_op) in (["conflict", "exp:2"], ["exp:0", "expired"])
+        db.expire_all()
+        assert all(
+            (r := db.get_one(CP, i)).status == PS.FAILED and r.fail_reason == "expired"
+            for i in (p0_id, p1_id)
+        )
+        assert not _q(db, CC, org_id=env.oid)
