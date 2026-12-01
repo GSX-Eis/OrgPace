@@ -275,6 +275,7 @@ _PHASE5A_LEGACY_MCP_TOOLS_TEST_FILES: frozenset[str] = frozenset(
         "test_m8_coordination_entries.py",
         "test_m9_borrow.py",
         "test_m9_proposal_entries.py",
+        "test_m10_reject_reasons.py",
     }
 )
 
