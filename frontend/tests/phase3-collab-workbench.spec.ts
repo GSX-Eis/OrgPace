@@ -751,164 +751,139 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   await expect(cmtCard).toContainText("已提交完工反馈")
 
   // 6b. R2-B1: Bot draft deep-link in department_scoped mode previews & submits cleanly with zero leak.
-  const reqText = async (
+  const [mbTok, a1Tok] = [tokens.get("MB")!, tokens.get("A1")!]
+  const tx = async (
     m: "get" | "put" | "post",
     u: string,
-    tok: string,
-    data?: unknown,
+    k: string,
+    d?: object,
   ) => {
     const r = await request[m](u, {
-      headers: { Authorization: `Bearer ${tok}` },
-      data,
+      headers: { Authorization: `Bearer ${k}` },
+      data: d,
     })
     expect(r.ok(), u).toBeTruthy()
     return r.text()
   }
-  const [mbTok, a1Tok] = [tokens.get("MB")!, tokens.get("A1")!]
-  for (const bTok of [tokens.get("B1")!, tokens.get("B2")!]) {
-    const s0 = await post(
-      `${base}/me/requests`,
-      {
-        items: [
-          {
-            op: "modify",
-            capability_key: "delivery",
-            statement: "自述",
-            owner_statement: "独立自述证据",
-            level: "routine",
-          },
-        ],
-      },
-      bTok,
+  const item = {
+    op: "modify",
+    capability_key: "delivery",
+    statement: "自述",
+    owner_statement: "独立证据",
+    level: "routine",
+  }
+  for (const k of [tokens.get("B1")!, tokens.get("B2")!]) {
+    const s = await post(`${base}/me/requests`, { items: [item] }, k)
+    const p = JSON.parse(
+      await tx("get", `${base}/me/requests/${s.id}/preview`, k),
     )
-    const pv0 = JSON.parse(
-      await reqText("get", `${base}/me/requests/${s0.id}/preview`, bTok),
-    )
-    const sb0 = await post(
-      `${base}/me/requests/${s0.id}/submit`,
-      {
-        revision: s0.revision,
-        base_revision: s0.base_revision,
-        policy_version: pv0.policy_version,
-      },
-      bTok,
-    )
-    const rv0 = JSON.parse(
-      await reqText("get", `${base}/reviews/${sb0.id}`, mbTok),
-    )
+    const b = {
+      revision: s.revision,
+      base_revision: s.base_revision,
+      policy_version: p.policy_version,
+    }
+    const sb = await post(`${base}/me/requests/${s.id}/submit`, b, k)
+    const rv = JSON.parse(await tx("get", `${base}/reviews/${sb.id}`, mbTok))
+    const dc = [{ item_id: rv.items[0].after.id, decision: "approved" }]
     await post(
-      `${base}/reviews/${sb0.id}/decisions`,
-      {
-        revision: rv0.revision,
-        decisions: [{ item_id: rv0.items[0].after.id, decision: "approved" }],
-        comment: "独立复核",
-      },
+      `${base}/reviews/${sb.id}/decisions`,
+      { revision: rv.revision, decisions: dc, comment: "复核" },
       mbTok,
     )
   }
-  await reqText("put", `${base}/collab/settings`, admin.access_token, {
+  await tx("put", `${base}/collab/settings`, admin.access_token, {
     visibility_mode: "department_scoped",
     approval_mode: "direct_consent",
   })
-  const g2WorkId = JSON.parse(
-    await reqText("get", `${base}/collab/goals/${goal2Id}`, a1Tok),
+  const wid = JSON.parse(
+    await tx("get", `${base}/collab/goals/${goal2Id}`, a1Tok),
   ).works[0].id as string
+  const sec = [empB1.id, empB2.id, "研发乙", "研发丙", "collab_draft_payloads"]
   const noLeak = (s: string) => {
-    for (const k of [
-      empB1.id,
-      empB2.id,
-      "研发乙",
-      "研发丙",
-      "collab_draft_payloads",
-    ])
-      expect(s).not.toContain(k)
+    for (const k of sec) expect(s).not.toContain(k)
   }
-  let lastTool = ""
+  const ops = [empB1.id, empB2.id].map((p) => ({
+    op: "upsert_commitment",
+    commitment: {
+      commitment_id: crypto.randomUUID(),
+      person_id: p,
+      work_id: wid,
+      allocation_percent: 20,
+      start_date: addDays(mon0, 7),
+      end_date: w2End,
+      role_in_work: "execution",
+    },
+  }))
+  const fnArgs = JSON.stringify({
+    function: "submit_patch_for_confirmation",
+    arguments: {
+      goal_id: goal2Id,
+      note: "跨部门草稿",
+      allow_elastic: true,
+      ops,
+    },
+  })
   const llm = createServer(async (req, res) => {
     let raw = ""
     for await (const c of req) raw += c
-    const last = JSON.parse(raw).messages.at(-1)
-    const done = last.role === "tool"
-    if (done) lastTool = String(last.content)
-    const ops = [empB1.id, empB2.id].map((pid) => ({
-      op: "upsert_commitment",
-      commitment: {
-        commitment_id: crypto.randomUUID(),
-        person_id: pid,
-        work_id: g2WorkId,
-        allocation_percent: 20,
-        start_date: addDays(mon0, 7),
-        end_date: w2End,
-        role_in_work: "execution",
+    const done = JSON.parse(raw).messages.at(-1).role === "tool"
+    const tc = [
+      {
+        index: 0,
+        id: "c1",
+        type: "function",
+        function: { name: "coordination", arguments: fnArgs },
       },
-    }))
-    const args = JSON.stringify({
-      function: "submit_patch_for_confirmation",
-      arguments: {
-        goal_id: goal2Id,
-        note: "跨部门草稿",
-        allow_elastic: true,
-        ops,
-      },
-    })
+    ]
     const delta = done
       ? { role: "assistant", content: "ok" }
-      : {
-          role: "assistant",
-          tool_calls: [
-            {
-              index: 0,
-              id: "c1",
-              type: "function",
-              function: { name: "coordination", arguments: args },
-            },
-          ],
-        }
+      : { role: "assistant", tool_calls: tc }
+    const ch = {
+      id: "cd",
+      object: "chat.completion.chunk",
+      choices: [
+        { index: 0, delta, finish_reason: done ? "stop" : "tool_calls" },
+      ],
+    }
     res.writeHead(200, { "Content-Type": "text/event-stream" })
-    res.end(
-      `data: ${JSON.stringify({ id: "cd", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: done ? "stop" : "tool_calls" }] })}\n\ndata: [DONE]\n\n`,
-    )
+    res.end(`data: ${JSON.stringify(ch)}\n\ndata: [DONE]\n\n`)
   })
   await new Promise<void>((r) => llm.listen(0, "0.0.0.0", r))
   try {
     const addr = llm.address()
     if (!addr || typeof addr === "string") throw new Error("Missing LLM addr")
+    const ip = Object.values(networkInterfaces())
+      .flat()
+      .find((n) => n?.family === "IPv4" && !n.internal)?.address
     const host =
       process.env.MODEL_TEST_HOST ??
-      (baseURL?.includes("backend:")
-        ? Object.values(networkInterfaces())
-            .flat()
-            .find((n) => n?.family === "IPv4" && !n.internal)?.address
-        : "localhost")
-    await reqText("put", `${base}/model-setting`, admin.access_token, {
+      (baseURL?.includes("backend:") ? ip : "localhost")
+    await tx("put", `${base}/model-setting`, admin.access_token, {
       enabled: true,
       kind: "openai_compatible",
       provider: "openai-compatible",
       model: "synthetic",
       base_url: `http://${host}:${addr.port}/v1`,
-      api_key: "synthetic-key",
+      api_key: "k",
     })
-    const botUrl = (p: string) =>
-      `/api/v1/bot/sessions${p}?org_id=${admin.org_id}`
-    const bs = await post(botUrl(""), {}, a1Tok)
-    const tUrl = botUrl(`/${bs.session_id}/turns`)
-    const trText = await reqText("post", tUrl, a1Tok, { text: "草稿" })
-    noLeak(trText)
-    const mt = await reqText("get", botUrl(`/${bs.session_id}/messages`), a1Tok)
+    const bu = (p: string) => `/api/v1/bot/sessions${p}?org_id=${admin.org_id}`
+    const bs = await post(bu(""), {}, a1Tok)
+    noLeak(
+      await tx("post", bu(`/${bs.session_id}/turns`), a1Tok, { text: "草稿" }),
+    )
+    const mt = await tx("get", bu(`/${bs.session_id}/messages`), a1Tok)
     noLeak(mt)
-    const cidM = mt.match(/draft=([0-9a-f-]{36})/i)
-    expect(cidM, `tr=${trText}\ntool=${lastTool}\nmt=${mt}`).not.toBeNull()
-    const cid = cidM![1]
-    noLeak(await reqText("get", `${base}/collab/draft-cards/${cid}`, a1Tok))
+    const cid = mt.match(/draft=([0-9a-f-]{36})/i)![1]
+    noLeak(await tx("get", `${base}/collab/draft-cards/${cid}`, a1Tok))
     await signIn(a1Tok)
-    const waitPost = (part: string, act: () => Promise<unknown>) =>
+    const wp = (part: string, act: () => Promise<unknown>) =>
       Promise.all([
         page.waitForResponse(
           (r) => r.url().includes(part) && r.request().method() === "POST",
         ),
         act(),
       ])
-    const [pvR] = await waitPost(`/collab/draft-cards/${cid}/preview`, () =>
+    const [pvR] = await wp(`/collab/draft-cards/${cid}/preview`, () =>
       page.goto(`/collab?goal=${goal2Id}&draft=${cid}`),
     )
     expect(pvR.status()).toBe(200)
@@ -919,10 +894,12 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     await assertNoDeptBLeak()
     const btn = box.getByRole("button", { name: "提交协作提议" })
     await expect(btn).toBeEnabled()
-    const [subR] = await waitPost(`/collab/draft-cards/${cid}/submit`, () =>
+    const [subR] = await wp(`/collab/draft-cards/${cid}/submit`, () =>
       btn.click(),
     )
-    const sj = await subR.json()
+    const subRaw = await subR.text()
+    noLeak(subRaw)
+    const sj = JSON.parse(subRaw)
     expect([subR.status(), sj.status]).toEqual([201, "pending"])
     await expect(page).toHaveURL(new RegExp(`tab=approvals.*patch=${sj.id}`))
     await expect(page.locator(`[data-patch-id="${sj.id}"]`)).toContainText(

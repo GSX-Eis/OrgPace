@@ -11,6 +11,7 @@ from sqlmodel import Session, col, select
 
 from app.authz.policies import employee_scope_clause
 from app.authz.principal import Principal
+from app.core.secrets import SecretUnavailable
 from app.domains.bot.models import BotMessage, BotSession
 from app.domains.bot.settings import read_settings as read_settings
 from app.domains.capability.models import CapabilityDefinition
@@ -202,9 +203,9 @@ def resolve_collab_draft_card(
         try:
             session = get_session(db, principal, sid)
             messages = messages_for(db, session)
-        except SessionNotFound, ValueError:
+            legacy_sensitive = _session_legacy_sensitive(db, session, messages, current)
+        except SessionNotFound, SecretUnavailable, ValueError:
             continue
-        legacy_sensitive = _session_legacy_sensitive(db, session, messages, current)
         for m in reversed(messages):
             if m.role != "assistant" or not isinstance(m.payload, dict):
                 continue

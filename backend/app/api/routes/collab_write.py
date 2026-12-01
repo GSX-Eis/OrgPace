@@ -23,6 +23,7 @@ from app.domains.change_request.assignment_feedback import FeedbackInput
 from app.domains.collab import commit_gate, feedback, patch_codec, queries
 from app.domains.collab import models as cm
 from app.domains.collab import settings as collab_settings
+from app.i18n import tr
 
 router = APIRouter(prefix="/orgs/{org_id}/collab", tags=["collab"])
 
@@ -114,6 +115,31 @@ def submit_collab_draft_card(
         dec = patch_codec.decode_patch(ops)
         if note and not dec.note:
             dec = sc.GraphPatch(ops=dec.ops, note=note)
+        pv = queries.preview_goal_patch(
+            principal,
+            session,
+            queries.PatchPreviewInput(
+                goal_id=gid, ops=ops, note=note, allow_elastic=allow_elastic
+            ),
+        )
+        if pv.verdict == "withheld" or pv.feasibility.withheld:
+            raise commit_gate.PatchValidationFailed(
+                tr(
+                    "部分跨部门明细按隐私策略已扣留，暂无法确认方案是否满足全部约束，"
+                    "请前往网页协作工作台查看或调整后重试。"
+                ),
+                codes=("draft_preview_withheld",),
+            )
+        if (
+            not pv.committable
+            or not pv.is_feasible
+            or pv.hard_findings
+            or pv.verdict != "feasible"
+        ):
+            raise commit_gate.PatchValidationFailed(
+                tr("当前协作方案存在阻塞问题，暂无法生成确认卡，请先调整后重试。"),
+                codes=tuple(pv.non_committable_codes) or ("draft_preview_blocked",),
+            )
         return commit_gate.propose_patch(
             principal,
             session,
