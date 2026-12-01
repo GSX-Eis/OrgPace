@@ -591,4 +591,5 @@ EN: dict[str, str] = {
     "已生成协作确认卡，请前往网页协作工作台核对并确认。": "Collaboration confirmation card generated. Please review and confirm in the web Collaboration Workbench.",
     "协作确认与审批仅限网页端操作，请前往网页处理。": "Collaboration confirmation and approvals are only supported on the web. Please handle them there.",
     "请前往网页协作工作台核对并确认。": "Please review and confirm in the web Collaboration Workbench.",
+    "该旧版部门需求协调工具已停用，请改用新版微内核协作图原语（inspect_people、inspect_graph、analyze_output、propose_graph_patch、solve_schedule、submit_patch_for_confirmation）。": "This legacy department demand coordination tool has been retired. Please use the microkernel collaboration graph primitives instead (inspect_people, inspect_graph, analyze_output, propose_graph_patch, solve_schedule, submit_patch_for_confirmation).",
 }

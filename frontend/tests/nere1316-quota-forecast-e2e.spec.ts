@@ -328,14 +328,23 @@ test("NERE-1316：配额设置 → 预测基线排期表 → 弹性求解 → �
   await expect(directCard).toContainText("已占用弹性配额 10%")
   await captureDesktop(page, testInfo, "03-manager-plans-elastic")
 
-  // 4. 跨部门需求方在内置助手查询 6–8 周后远期时段，收到真实 backend 计算的 FeasibilityCard
+  // 4. 跨部门需求方调用已停用的旧版评估工具时，验证 D1-2 停用契约：拦截返回迁移提示且不渲染旧卡
   const farStart = later(42)
   const farEnd = later(55)
+  let sawRetiredHint = false
   const server = createServer(async (req, res) => {
     let raw = ""
     for await (const chunk of req) raw += chunk
     const body = JSON.parse(raw)
-    const done = body.messages.at(-1).role === "tool"
+    const lastMessage = body.messages.at(-1)
+    const done = lastMessage?.role === "tool"
+    if (done) {
+      const toolContent =
+        typeof lastMessage.content === "string"
+          ? lastMessage.content
+          : JSON.stringify(lastMessage.content ?? "")
+      sawRetiredHint = toolContent.includes("inspect_people")
+    }
     res.writeHead(200, { "Content-Type": "text/event-stream" })
     res.end(
       `data: ${JSON.stringify({
@@ -348,7 +357,7 @@ test("NERE-1316：配额设置 → 预测基线排期表 → 弹性求解 → �
               ? {
                   role: "assistant",
                   content:
-                    "已完成 6 至 8 周后远期时段评估：研发部基于预测基线可承接该需求，当前常规配额余量不足，需动用弹性空间并由目标部门经理最终确认。",
+                    "旧版跨部门可行性评估工具已停用，请前往新版协作工作台使用项目图谱原语完成部门评估与协同调度。",
                 }
               : {
                   role: "assistant",
@@ -416,29 +425,18 @@ test("NERE-1316：配额设置 → 预测基线排期表 → 弹性求解 → �
     await panel.getByRole("button", { name: "发送", exact: true }).click()
 
     const log = page.getByRole("log")
-    const card = log.getByRole("region", { name: "合成交付跨部门可行性" })
-    await expect(card).toContainText(
-      `评估时间窗 ${farStart} 至 ${farEnd} · 常规配额 70% / 弹性空间 30%`,
-    )
-    const deptItem = card.getByRole("listitem").filter({ hasText: "研发部" })
-    await expect(deptItem).toContainText("3%")
-    await expect(deptItem).toContainText(
-      "常规配额（上限 70%）：已用 3% · 余量 67%",
-    )
-    await expect(deptItem).toContainText("弹性空间（30%）：已用 0% · 余量 30%")
-    await expect(deptItem).toContainText("有空承接")
-    await expect(deptItem).toContainText("预测基线")
-    await expect(deptItem).toContainText("需动用弹性空间")
-    await expect(deptItem).toContainText(`最早可能开始：${farStart}`)
-    await expect(card).toContainText(
-      "提示：预测基线由系统基于历史排期与在途工作自动估算；动用弹性空间需目标部门经理最终确认。",
-    )
+    await expect(log).toContainText("旧版跨部门可行性评估工具已停用")
+    await expect(log).toContainText("新版协作工作台")
+    expect(sawRetiredHint).toBe(true)
+    await expect(
+      log.getByRole("region", { name: "合成交付跨部门可行性" }),
+    ).toHaveCount(0)
     for (const code of ["M", "B1", "B2"]) {
       await expect(log).not.toContainText(person(code).display_name)
       await expect(log).not.toContainText(person(code).id)
     }
     await expectChineseCopy(page)
-    await card.scrollIntoViewIfNeeded()
+    await panel.scrollIntoViewIfNeeded()
     await captureDesktop(page, testInfo, "04-requester-assistant-feasibility")
   } finally {
     server.closeAllConnections()

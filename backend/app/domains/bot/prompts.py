@@ -20,6 +20,9 @@ from app.domains.drafting.settings import read_auto_draft
 from app.domains.review.routing import direct_reports
 from app.i18n import reply_language_instruction
 
+# Phase 5 Batch 5a retirement boundary — hard-coded False in production (no env/config override).
+_PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT: bool = False
+
 
 def request_states(db: Session, principal: Principal, session: BotSession) -> str:
     states: dict[str, dict[str, object]] = {}
@@ -84,11 +87,60 @@ def request_states(db: Session, principal: Principal, session: BotSession) -> st
     return json.dumps(list(states.values()), ensure_ascii=False)
 
 
-def system_prompt(
-    db: Session, principal: Principal, channel: str, session: BotSession | None = None
-) -> str:
-    auto = read_auto_draft(db, principal)
-    capacity_prompt = (
+def _forecast_prompt(principal: Principal) -> str:
+    if not (principal.is_org_admin or principal.managed_department_ids):
+        return ""
+    return (
+        "管理员或部门经理配置部门或岗位的负荷预测策略、注入阶段性业务波动事件时，"
+        "先调用 coordination 的 get_forecast_config 查看系统默认周延续系数、推荐参考值（0 脉冲波次型、"
+        "0.5 常规均衡型、0.8 项目延续型）、现有策略、近期与未来事件、可选部门和岗位序列。"
+        "理解业务意图后生成结构化参数：配置或删除预测策略用 coordination 的 prepare_forecast_policy，"
+        "注入、修改或删除阶段性业务波动事件用 coordination 的 prepare_forecast_event（起止周须为周一，最多 26 周）。"
+        "两者都只出确认卡，必须请用户点击确认后才落库并由确定性引擎重算 26 周预测基线，不覆盖已确认排期与经理单周修正；"
+        "严禁绕过确认直接落库或逐人推算负荷。"
+        "部门经理只能配置自己管辖部门的策略和事件，不能修改企业默认策略、全企业事件或管辖范围外部门；"
+        "确认卡和回复中严禁包含员工姓名、员工编号或个人负荷明细。"
+    )
+
+
+def _collab_capacity_prompt(principal: Principal) -> str:
+    return (
+        "协同规划与负荷功能只使用当前可用的协作图原语与个人/团队负荷工具。"
+        "开展跨部门协同规划时，严格按以下 4 步规划循环推进：\n"
+        "1. 先查人：先用 get_capability_dictionary 确认能力编码，再用 coordination 的 inspect_people "
+        "读取候选人的跨界复合能力、实证记录与真实空闲窗口（遵守零历史诚实原则，未知空闲不臆测可用，未知不等于不会）；"
+        "查询已有目标、工作项与排期影响可配合使用 inspect_graph 和 analyze_output。\n"
+        "2. 因人设事动态拆活：结合候选人实际能力结构与空闲窗，通过 coordination 的 propose_graph_patch "
+        "或 solve_schedule 动态拆分工作项（execution、co_design、review_mentoring、verification）与协作关联，"
+        "不套用固定部门模板；若用户提出全新业务目标且尚无 goal_id，直接在草稿中携带 new_goal 草稿一站式起草。\n"
+        "3. 遇专家超载做瓶颈重构：当推演命中超载或常规上限缺口时，结合 propose_graph_patch 返回的瓶颈诊断（bottlenecks），"
+        "主动对比 3 类备选重构策略：① 资深低比例 mentor_review + 新人 execution 老带新结对建议；"
+        "② 跨目标低优任务延后或移交置换（通过 patch_group 联动提议组协同调整）；"
+        "③ 动用弹性空间或缩减范围。始终遵守最小扰动与负荷不是绩效的准则。\n"
+        "4. 输出大白话网页确认卡：方案经沙盒推演可行后，调用 coordination 的 submit_patch_for_confirmation "
+        "生成大白话网页确认卡；向用户反馈时必须使用协作邀请、老带新结对建议、延期影响提示、负荷调整、未达成等自然业务语言，"
+        "严禁向终端用户输出 WorldGraph、GraphPatch、RelationEdge、CommitmentEdge 等图论或内部术语；"
+        "AI 绝不替员工或经理做出承诺、写入审批或声称已替人确认，所有确认与方案接受仅限网页 /collab 完成；"
+        "求解超时或无解时如实说明未达成；员工拒绝理由仅本人可见，对外仅说明未达成；"
+        "部门隔离模式下严禁暴露他部门人名、员工 ID、工号、匹配人数、精确人数或个人负荷明细。"
+        "只有工具明确返回权限错误时才能说没有权限，并照工具原话说明；其他错误按工具原话说明要改什么，不猜测权限。"
+        "员工申请调整负荷前先调用 get_my_workload 查看各周 week_start（周一日期），再用 prepare_workload_request 出卡；"
+        "请假用 coordination 的 prepare_leave（不收集请假说明，通知仅含日期，确认后直接生效并通知部门经理）；"
+        "都须点击卡片确认。"
+        "管辖经理按姓名问下属周负荷时，用 coordination 的 get_named_workload（可加部门，不要要求需求编号；"
+        "同名时请用户补充部门，再用 list_capacity_departments 找到对应部门；"
+        "只报告本轮工具返回的姓名、部门、每周其他工作占比、平台分配和确认状态，查不到就原样转述提示）。"
+        "管辖经理修改下属平台外工作占比时，先用 list_team_members 和 coordination 的 get_named_workload 确认员工与周次，"
+        "再用 coordination 的 prepare_team_workload 出确认卡（只能改管辖范围内他人的平台外工作占比，"
+        "不能改自己或管辖范围外员工，不能改平台内已分配占比）；经理点击确认后才生效并通知员工。"
+        "经理审批负荷调整，请到网页「协同」的「待审批」处理。"
+        + _forecast_prompt(principal)
+        + f"当前日期（北京时间）：{utc_now().astimezone(ZoneInfo('Asia/Shanghai')).date()}。"
+    )
+
+
+def _legacy_capacity_prompt(db: Session, principal: Principal) -> str:
+    return (
         "规划与负荷功能只使用当前可用的容量工具。"
         "用户问一项工作有没有资源、能不能做时，默认跨全企业评估。先用 get_capability_dictionary "
         "确认能力，把工作拆成所需角色，用 coordination 的 assess_cross_department_feasibility 按角色和时间窗查可行性。"
@@ -148,19 +200,7 @@ def system_prompt(
         "read_coordination_context、get_approval_status、get_demand 不含正式分配名单，"
         "用服务端状态区分已生效和待确认排期。经理问他人分配或本轮没读到正式记录时说："
         "未核实，请在网页的需求详情页查看「部门内分配」。"
-        + (
-            "管理员或部门经理配置部门或岗位的负荷预测策略、注入阶段性业务波动事件时，"
-            "先调用 coordination 的 get_forecast_config 查看系统默认周延续系数、推荐参考值（0 脉冲波次型、"
-            "0.5 常规均衡型、0.8 项目延续型）、现有策略、近期与未来事件、可选部门和岗位序列。"
-            "理解业务意图后生成结构化参数：配置或删除预测策略用 coordination 的 prepare_forecast_policy，"
-            "注入、修改或删除阶段性业务波动事件用 coordination 的 prepare_forecast_event（起止周须为周一，最多 26 周）。"
-            "两者都只出确认卡，必须请用户点击确认后才落库并由确定性引擎重算 26 周预测基线，不覆盖已确认排期与经理单周修正；"
-            "严禁绕过确认直接落库或逐人推算负荷。"
-            "部门经理只能配置自己管辖部门的策略和事件，不能修改企业默认策略、全企业事件或管辖范围外部门；"
-            "确认卡和回复中严禁包含员工姓名、员工编号或个人负荷明细。"
-            if principal.is_org_admin or principal.managed_department_ids
-            else ""
-        )
+        + _forecast_prompt(principal)
         + "使用协作查询、推演、求解与确认卡工具（coordination 的 inspect_people、inspect_graph、analyze_output、"
         "propose_graph_patch、solve_schedule、submit_patch_for_confirmation）时，"
         "必须向用户使用协作邀请、老带新结对建议、延期影响提示、负荷调整、未达成等自然业务语言，"
@@ -178,6 +218,19 @@ def system_prompt(
                 for d in requester_departments(db, principal)
             ],
             ensure_ascii=False,
+        )
+    )
+
+
+def system_prompt(
+    db: Session, principal: Principal, channel: str, session: BotSession | None = None
+) -> str:
+    auto = read_auto_draft(db, principal)
+    capacity_prompt = (
+        (
+            _legacy_capacity_prompt(db, principal)
+            if _PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT
+            else _collab_capacity_prompt(principal)
         )
         if read_capacity_settings(principal, db).enabled
         else "规划与负荷功能未开启。用户问到需求、容量、负荷、分配或延期时，只回答："

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import re
 from collections.abc import Generator
@@ -258,8 +259,39 @@ def test_c1_role_channel(db: Session, env: _Env, role: str, ch: str) -> None:
         assert len(defs) <= 29 and fns == c6
         assert not ({"prepare_plan_proposal", "prepare_leave", "get_demand"} & names)
     else:
-        assert (len(defs) == 29) if role == "admin" else (len(defs) <= 29)
-        assert c6 <= fns and ("prepare_plan_proposal" in names) is (role != "emp_a")
+        assert len(defs) <= 29
+        assert {
+            "get_my_workload",
+            "prepare_workload_request",
+            "list_capacity_departments",
+        } <= names
+        assert not (
+            {
+                "prepare_plan_proposal",
+                "prepare_demand",
+                "prepare_demand_reply",
+                "prepare_demand_response",
+                "prepare_extension_request",
+                "capacity_reference",
+                "list_demands",
+                "get_demand",
+                "get_demand_basis",
+                "list_my_assignments",
+                "list_projects",
+                "get_project",
+            }
+            & names
+        )
+        retained_fns = {"get_named_workload", "prepare_leave", "prepare_team_workload"}
+        forecast_fns = {
+            "get_forecast_config",
+            "prepare_forecast_policy",
+            "prepare_forecast_event",
+        }
+        expected_fns = c6 | retained_fns | (forecast_fns if role != "emp_a" else set())
+        assert fns == expected_fns
+        assert "simulate_plan" not in cd.description
+        assert "prepare_project_draft" not in cd.description
     sess, ws, we, gid = _s(db, p, ch), W2.isoformat(), W2_E.isoformat(), str(env.gid)
     calls = (
         ("inspect_people", {"window_start": ws, "window_end": we}),
@@ -1262,3 +1294,199 @@ def test_r2_b1_b3_bot_draft_payload_isolated(db: Session, env: _Env) -> None:
     _hide(env, pl)
     got = store.resolve_collab_draft_card(db, ea, UUID(str(res["card_id"])))
     assert got is not None and got[1] is not None and got[1]["goal_id"] == gid
+
+
+def test_d1_2_retired_legacy_tools_explicitly_rejected(db: Session, env: _Env) -> None:
+    from app.i18n import use_locale
+
+    assert tools._PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT is False
+    _mode(db, env.oid, True, "open")
+    snap = _freeze(db, env.oid)
+    legacy_top_level = (
+        "prepare_plan_proposal",
+        "prepare_demand",
+        "prepare_demand_reply",
+        "prepare_demand_response",
+        "prepare_extension_request",
+        "capacity_reference",
+        "list_demands",
+        "get_demand",
+        "get_demand_basis",
+        "list_my_assignments",
+        "prepare_project_draft",
+        "list_projects",
+        "get_project",
+    )
+    legacy_coord_fns = (
+        "assess_cross_department_feasibility",
+        "read_coordination_context",
+        "inspect_capacity",
+        "search_qualified_candidates",
+        "simulate_plan",
+        "compare_plan_options",
+        "get_approval_status",
+        "prepare_project_draft",
+        "list_projects",
+        "get_project",
+    )
+    for role in ("admin", "owner", "emp_a"):
+        p = _p(db, env, role)
+        for ch in ("web", "feishu", "slack"):
+            sess = _s(db, p, ch)
+            for tool_name in legacy_top_level:
+                cards: list[schemas.Message] = []
+                res = tools.call(db, p, sess, cards, tool_name, {})
+                assert isinstance(res, dict) and "error" in res
+                assert "inspect_people" in str(res["error"])
+                assert "submit_patch_for_confirmation" in str(res["error"])
+                assert not cards
+            for fn_name in legacy_coord_fns:
+                cards = []
+                res = tools.call(
+                    db, p, sess, cards, "coordination", {"function": fn_name}
+                )
+                assert isinstance(res, dict) and "error" in res
+                assert "inspect_people" in str(res["error"])
+                assert "submit_patch_for_confirmation" in str(res["error"])
+                assert not cards
+    with use_locale("en"):
+        p = _p(db, env, "owner")
+        sess = _s(db, p, "web")
+        en_err = tools.call(
+            db, p, sess, [], "coordination", {"function": "simulate_plan"}
+        )
+        assert isinstance(en_err, dict) and "retired" in str(en_err["error"])
+        assert "inspect_people" in str(en_err["error"])
+    assert _freeze(db, env.oid) == snap
+
+
+def test_d1b_4_no_production_env_backdoor_and_4step_prompt_contract(
+    db: Session, env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert tools._PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT is False
+    assert prompts._PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT is False
+    for mod in (tools, prompts):
+        src = inspect.getsource(mod)
+        assert "os.environ" not in src and "os.getenv" not in src
+    monkeypatch.setenv("PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT", "1")
+    _mode(db, env.oid, True, "open")
+    p = _p(db, env, "owner")
+    names = {t.name for t in tools.definitions(p, db=db, channel="web")}
+    assert "prepare_plan_proposal" not in names
+    assert "prepare_demand" not in names
+
+    pr = prompts.system_prompt(db, p, "web")
+    for expected in (
+        "inspect_people",
+        "new_goal",
+        "propose_graph_patch",
+        "bottlenecks",
+        "mentor_review",
+        "patch_group",
+        "submit_patch_for_confirmation",
+        "/collab",
+        "get_my_workload",
+        "prepare_workload_request",
+        "prepare_leave",
+        "get_named_workload",
+        "prepare_team_workload",
+        "get_forecast_config",
+        "prepare_forecast_policy",
+        "prepare_forecast_event",
+    ):
+        assert expected in pr
+    for legacy in (
+        "assess_cross_department_feasibility",
+        "simulate_plan",
+        "prepare_plan_proposal",
+        "prepare_demand",
+        "prepare_project_draft",
+        "list_demands",
+        "read_coordination_context",
+        "prepare_extension_request",
+    ):
+        assert legacy not in pr
+
+    _mode(db, env.oid, False)
+    try:
+        off = prompts.system_prompt(db, p, "web")
+        assert "规划与负荷功能未开启" in off
+        assert "inspect_people" not in off
+    finally:
+        _mode(db, env.oid, True)
+
+
+def test_b2_retired_project_draft_does_not_swallow_planning_reply(
+    db: Session, env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from threading import Event as ThreadEvent
+    from types import SimpleNamespace
+
+    from app.domains.model import pi_client
+
+    assert tools._PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT is False
+    _mode(db, env.oid, True, "open")
+    owner = _p(db, env, "owner")
+    sess = _s(db, owner, "web")
+    ws, we = W2.isoformat(), W2_E.isoformat()
+    streamed: list[str] = []
+    tool_results: list[tuple[str, Any]] = []
+
+    monkeypatch.setattr(
+        core,
+        "read_setting",
+        lambda _db, _oid: SimpleNamespace(enabled=True, model="synthetic"),
+    )
+    monkeypatch.setattr(
+        core,
+        "model_config",
+        lambda _setting: pi_client.PiModelConfig(
+            provider="openai-compatible",
+            api="openai-completions",
+            id="synthetic",
+            baseUrl="http://127.0.0.1/v1",
+        ),
+    )
+
+    def fake_run_turn(*_args: Any, **kwargs: Any) -> pi_client.TurnResult:
+        on_tool = kwargs["on_tool_call"]
+        retired_res = on_tool(
+            "coordination", {"function": "prepare_project_draft", "arguments": {}}
+        )
+        tool_results.append(("prepare_project_draft", retired_res))
+        ip_res = on_tool(
+            "coordination",
+            {
+                "function": "inspect_people",
+                "arguments": {"window_start": ws, "window_end": we},
+            },
+        )
+        tool_results.append(("inspect_people", ip_res))
+        turn_stream = kwargs.get("stream")
+        if turn_stream is not None:
+            turn_stream.on_text("已读取协作规划事实")
+        return pi_client.TurnResult(
+            text="已读取协作规划事实",
+            stop_reason="stop",
+            model_calls=2,
+            tool_calls=2,
+            session_state={"version": 1, "messages": []},
+        )
+
+    monkeypatch.setattr(core.pi_client, "run_turn", fake_run_turn)
+    stream = pi_client.TurnStream(
+        run_id="b2-regression",
+        on_text=streamed.append,
+        on_tool=lambda *_a: None,
+        cancelled=ThreadEvent(),
+    )
+    resp = core.turn(db, owner, sess.id, "帮我规划一个协作项目", stream=stream)
+
+    assert "error" in tool_results[0][1]
+    assert "inspect_people" in str(tool_results[0][1]["error"])
+    assert "error" not in tool_results[1][1]
+    assert streamed == ["已读取协作规划事实"]
+    assert not any(isinstance(m, schemas.ProjectDraftCard) for m in resp.messages)
+    texts = [m.text for m in resp.messages if isinstance(m, schemas.TextMessage)]
+    assert texts == ["已读取协作规划事实"]
+    assert "已停用" not in "\n".join(texts)

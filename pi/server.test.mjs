@@ -968,3 +968,138 @@ test('logs include sanitized upstream_status and error_type without multiplying 
   assert.equal(entry.code, 'upstream_unavailable');
   assert.doesNotMatch(JSON.stringify(logs), /sensitive-upstream-secret|synthetic-api-key|synthetic-private-evidence/);
 });
+
+test('retired coordination gives model the migration hint', async t => {
+  const seen = [];
+  let step = 0;
+  const { start } = await setup(t, { streamFn: fake(ctx => {
+    step++;
+    if (step === 1) return [call('coordination', { function: 'simulate_plan', arguments: {} }, 'c-sim')];
+    if (step === 2) return [call('coordination', { function: 'inspect_people', arguments: {} }, 'c-ip')];
+    return [];
+  }, ctx => seen.push(ctx)) });
+  const data = chatV2();
+  data.tools = [{ name: 'coordination', description: 'collaboration',
+    parameters: { type: 'object', properties: {
+      function: { type: 'string', enum: ['inspect_people'] },
+      arguments: { type: 'object' } }, required: ['function', 'arguments'] } }];
+  const run = await start(data);
+  const c1 = await run.next();
+  assert.equal(c1.name, 'coordination');
+  await run.result(c1.call_id, { error: 'Retired. Use inspect_people.' });
+  const c2 = await run.next();
+  assert.equal(c2.name, 'coordination');
+  assert.equal(c2.arguments.function, 'inspect_people');
+  await run.result(c2.call_id, { people: [] });
+  const done = await run.next();
+  assert.equal(done.type, 'done');
+  const results = seen.at(-1).messages.filter(m => m.role === 'toolResult');
+  assert.ok(results.some(m => m.content[0].text.includes('inspect_people')));
+  const persisted = done.session_state.messages.filter(m => m.role === 'toolResult');
+  assert.ok(persisted.some(m => m.content[0].text.includes('inspect_people')));
+});
+
+test('retired unregistered top-level tools return fixed bilingual migration hint without Python execution', async t => {
+  const seen = [];
+  let calls = 0;
+  const { start } = await setup(t, { streamFn: fake(ctx => {
+    calls++;
+    if (calls === 1) return [
+      call('prepare_plan_proposal', { secret: 'sensitive-arg' }, 'r1'),
+      call('prepare_demand', { secret: 'sensitive-arg' }, 'r2'),
+      call('prepare_project_draft', { secret: 'sensitive-arg' }, 'r3'),
+      call('coordination', { function: 'inspect_people', arguments: 'bad-type' }, 'bad-valid'),
+    ];
+    return [];
+  }, ctx => seen.push(ctx)) });
+  const data = chatV2();
+  data.tools = [{ name: 'coordination', description: 'collaboration',
+    parameters: { type: 'object', properties: {
+      function: { type: 'string', enum: ['inspect_people'] },
+      arguments: { type: 'object' } }, required: ['function', 'arguments'] } }];
+  const run = await start(data);
+  const badValid = await run.next();
+  assert.equal(badValid.call_id, 'bad-valid');
+  await run.result(badValid.call_id, { error: 'raw-bad-type-arg' });
+  const done = await run.next();
+  assert.equal(done.type, 'done');
+  const results = seen.at(-1).messages.filter(m => m.role === 'toolResult');
+  assert.equal(results.length, 4);
+  for (const id of ['r1', 'r2', 'r3']) {
+    const tr = results.find(m => m.toolCallId === id);
+    assert.ok(tr && tr.content[0].text.includes('inspect_people'));
+    assert.ok(tr.content[0].text.includes('submit_patch_for_confirmation'));
+    assert.ok(!tr.content[0].text.includes('sensitive-arg'));
+  }
+  const seenCalls = seen.at(-1).messages.flatMap(m => m.role === 'assistant' ? m.content : []).filter(b => b.type === 'toolCall');
+  for (const name of ['prepare_plan_proposal', 'prepare_demand', 'prepare_project_draft']) {
+    const tc = seenCalls.find(b => b.name === name);
+    assert.deepEqual(tc.arguments, {});
+  }
+  assert.ok(!JSON.stringify(seen.at(-1).messages).includes('sensitive-arg'));
+  assert.ok(!JSON.stringify(done.session_state).includes('sensitive-arg'));
+  assert.ok(!done.session_state.messages.some(m => m.role === 'toolResult' && ['r1', 'r2', 'r3'].includes(m.toolCallId)));
+  const badTr = results.find(m => m.toolCallId === 'bad-valid');
+  assert.equal(badTr.isError, true);
+  assert.equal(badTr.content[0].text, '平台工具调用失败，请检查参数后重试。');
+
+  // Historical retired tools (even with isError: false) are stripped from both model context and persisted state.
+  const { contextMessages } = await import('./context.mjs');
+  const legacyHist = [
+    { role: 'user', content: 'old', timestamp: 0 },
+    { role: 'assistant', api: 'openai-completions', provider: 'test', model: 'test', timestamp: 0, stopReason: 'toolUse',
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      content: [call('prepare_demand', { secret: 'legacy-secret' }, 'old-ret')] },
+    { role: 'toolResult', toolCallId: 'old-ret', toolName: 'prepare_demand',
+      content: [{ type: 'text', text: '{"demand_id":"legacy-secret"}' }], isError: false, timestamp: 0 },
+    { role: 'user', content: 'now', timestamp: 0 },
+  ];
+  const ctxModel = { api: 'openai-completions', provider: 'test', id: 'test', contextWindow: 100000 };
+  const ctxTools = [{ name: 'coordination' }];
+  for (const persist of [false, true]) {
+    const out = contextMessages(legacyHist, ctxModel, ctxTools, 1, 'sys', persist);
+    assert.ok(!JSON.stringify(out).includes('legacy-secret'));
+    assert.ok(!JSON.stringify(out).includes('prepare_demand'));
+  }
+
+  // When coordination is not offered (capacity disabled), retired top-level tools are not kept.
+  const seenDisabled = [];
+  const off = await setup(t, { streamFn: fake(ctx =>
+    ctx.messages.some(m => m.role === 'assistant') ? [] : [call('prepare_plan_proposal', {}, 'off1')],
+    ctx => seenDisabled.push(ctx)) });
+  const offData = chatV2();
+  offData.tools = [];
+  const offRun = await off.start(offData);
+  assert.equal((await offRun.next()).code, 'limit_exceeded');
+  assert.equal(seenDisabled.at(-1).messages.filter(m => m.role === 'toolResult').length, 0);
+});
+
+test('retired result does not replace earlier round result', async t => {
+  const seen = [];
+  const { start } = await setup(t, { streamFn: fake(ctx => {
+    const cur = ctx.messages.slice(ctx.messages.findLastIndex(m => m.role === 'user'));
+    if (cur.some(m => m.role === 'toolResult')) return [];
+    const text = typeof cur[0].content === 'string' ? cur[0].content : cur[0].content[0].text;
+    if (text === 'third') return [];
+    return [call('coordination', { function: text === 'first'
+      ? 'inspect_people' : 'simulate_plan', arguments: {} }, 'same-id')];
+  }, ctx => seen.push(ctx)) });
+  const data = (state, input) => ({ ...chatV2(state, input), tools: [{
+    name: 'coordination', description: 'collaboration', parameters: {
+      type: 'object', properties: { function: { type: 'string', enum: ['inspect_people'] },
+        arguments: { type: 'object' } }, required: ['function', 'arguments'] } }] });
+  const first = await start(data(undefined, 'first'));
+  await first.result((await first.next()).call_id, { people: [] });
+  const prior = await first.next();
+  const second = await start(data(prior.session_state, 'second'));
+  await second.result((await second.next()).call_id, { error: 'Retired. Use inspect_people.' });
+  const done = await second.next();
+  const results = done.session_state.messages.filter(m => m.role === 'toolResult');
+  assert.deepEqual(JSON.parse(results[0].content[0].text), { people: [] });
+  assert.match(results[1].content[0].text, /inspect_people/);
+  const third = await start(data(done.session_state, 'third'));
+  assert.equal((await third.next()).type, 'done');
+  const thirdResults = seen.at(-1).messages.filter(m => m.role === 'toolResult');
+  assert.deepEqual(JSON.parse(thirdResults[0].content[0].text), { people: [] });
+  assert.match(thirdResults[1].content[0].text, /inspect_people/);
+});

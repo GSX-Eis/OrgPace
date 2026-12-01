@@ -229,3 +229,50 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
     # xdist may terminate workers after workerfinished, before config cleanup runs.
     if databases := session.config.stash.get(DATABASES, None):
         databases.close()
+
+
+# Phase 5 Batch 5a retirement boundary — remove together with legacy capacity/planning modules
+_PHASE5A_LEGACY_BOT_TOOLS_TEST_FILES: frozenset[str] = frozenset(
+    {
+        "test_e52_cross_dept_backend.py",
+        "test_m6_capacity_assistant.py",
+        "test_m6_capacity_assistant_reply.py",
+        "test_m6_capacity_disabled_assistant.py",
+        "test_m62_no_bands_for_a.py",
+        "test_m62_small_sample.py",
+        "test_m7_reply_load_words.py",
+        "test_m8_coordination_cards.py",
+        "test_m8_coordination_entries.py",
+        "test_m8_employee_session_visibility.py",
+        "test_m8_in_turn_visibility.py",
+        "test_m8_session_scope.py",
+        "test_m8_tool_errors.py",
+        "test_m82_assistant_copy.py",
+        "test_m82_plan_proposal_limits.py",
+        "test_m9_borrow.py",
+        "test_m9_coordination_read_privacy.py",
+        "test_m9_proposal_entries.py",
+        "test_m9_session_reads.py",
+        "test_m9_validator_fallback.py",
+        "test_m10_project_draft.py",
+        "test_m10_reject_reasons.py",
+        "test_m11_backend_extensions.py",
+        "test_nere750_coordination_contract.py",
+        "test_nere750_coordination_failures.py",
+        "test_coordination_eval.py",
+    }
+)
+
+
+@pytest.fixture(autouse=True)
+def _phase5a_legacy_bot_tools_compat(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Phase 5 Batch 5a retirement boundary — remove together with legacy capacity/planning modules."""
+    if Path(request.path).name not in _PHASE5A_LEGACY_BOT_TOOLS_TEST_FILES:
+        return
+    from app.domains.bot import prompts as bot_prompts
+    from app.domains.bot import tools as bot_tools
+
+    monkeypatch.setattr(bot_tools, "_PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT", True)
+    monkeypatch.setattr(bot_prompts, "_PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT", True)
