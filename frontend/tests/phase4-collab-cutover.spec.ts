@@ -461,7 +461,7 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
     )
     await expect(btn("一键发起最小扰动重排")).toBeVisible()
     await ask("__ERR__")
-    await expect(page.locator('[role="alert"]').first()).toBeVisible(t20)
+    await see("模型服务暂时不可用", t20)
 
     await page.evaluate(
       ([t, i]) =>
