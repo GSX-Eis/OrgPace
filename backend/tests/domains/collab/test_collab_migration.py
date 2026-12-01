@@ -310,6 +310,18 @@ def test_m7_collab_architecture_single_head_and_l0_isolation() -> None:
     assert fk_v(p) == ["profile_probe"]
 
 
+def _b1_cp(s: _SeedT, g: UUID | None, ng: object, **kw: object) -> cm.CollabPatch:
+    PK = cm.PatchKind.PROPOSE
+    return cm.CollabPatch(  # type: ignore[arg-type]
+        org_id=s[0],
+        goal_id=g,
+        new_goal_payload=ng,
+        kind=PK,
+        proposed_by_user_id=s[1],
+        **kw,
+    )
+
+
 def test_b1_1_new_goal_and_group_migration_roundtrip_and_constraints(
     migration_engine: sa.Engine,
 ) -> None:
@@ -324,44 +336,35 @@ def test_b1_1_new_goal_and_group_migration_roundtrip_and_constraints(
         s = _seed(db)
         db.commit()
     migrate(migration_engine, "downgrade", CURR)
+    new_c = {"new_goal_payload", "patch_group_id"}
     assert not (
-        {"new_goal_payload", "patch_group_id"}
+        new_c
         & {c["name"] for c in sa.inspect(migration_engine).get_columns("collab_patch")}
     )
     migrate(migration_engine, "upgrade", "head")
     insp = sa.inspect(migration_engine)
     cols = {c["name"]: c for c in insp.get_columns("collab_patch")}
-    assert cols["goal_id"]["nullable"] and {
-        "new_goal_payload",
-        "patch_group_id",
-    } <= set(cols)
-    assert any(
-        ix["name"] == "ix_collab_patch_org_group"
-        and ix["column_names"] == ["org_id", "patch_group_id"]
-        for ix in insp.get_indexes("collab_patch")
-    )
+    assert cols["goal_id"]["nullable"]
+    assert new_c <= set(cols)
+    ixs = [(ix["name"], ix["column_names"]) for ix in insp.get_indexes("collab_patch")]
+    assert ("ix_collab_patch_org_group", ["org_id", "patch_group_id"]) in ixs
     with migration_engine.connect() as conn:
-        mc = MigrationContext.configure(
-            conn, opts={"include_object": _inc, "compare_type": True}
+        op_d = {"include_object": _inc, "compare_type": True}
+        assert (
+            compare_metadata(
+                MigrationContext.configure(conn, opts=op_d), SQLModel.metadata
+            )
+            == []
         )
-        assert compare_metadata(mc, SQLModel.metadata) == []
     with Session(migration_engine) as db:
-        oid, uid, other = s[0], s[1], _seed(db)
-        _cp = lambda g, ng, **kw: cm.CollabPatch(  # noqa: E731
-            org_id=oid,
-            goal_id=g,
-            new_goal_payload=ng,
-            kind=cm.PatchKind.PROPOSE,
-            proposed_by_user_id=uid,
-            **kw,
-        )
+        other, st = _seed(db), cm.PatchStatus.COMMITTED
         _reject(
             db,
-            _cp(None, None),
-            _cp(None, {"title": "X"}, status=cm.PatchStatus.COMMITTED),
-            _cp(other[4], None),
+            _b1_cp(s, None, None),
+            _b1_cp(s, None, {"title": "X"}, status=st),
+            _b1_cp(s, other[4], None),
         )
-        ng_p = _cp(None, {"title": "Draft"})
+        ng_p = _b1_cp(s, None, {"title": "Draft"})
         db.add(ng_p)
         db.commit()
         assert ng_p.goal_id is None
@@ -373,14 +376,10 @@ def test_b1_1_downgrade_e60_protects_new_fields(
 ) -> None:
     with Session(migration_engine) as db:
         s = _seed(db)
-        row = cm.CollabPatch(
-            org_id=s[0],
-            goal_id=None if kind == "goal_id_null" else s[4],
-            new_goal_payload={"title": "D"} if kind != "patch_group_id" else None,
-            patch_group_id=uuid4() if kind == "patch_group_id" else None,
-            kind=cm.PatchKind.PROPOSE,
-            proposed_by_user_id=s[1],
-        )
+        ng_v = {"title": "D"} if kind != "patch_group_id" else None
+        pg_v = uuid4() if kind == "patch_group_id" else None
+        gv = None if kind == "goal_id_null" else s[4]
+        row = _b1_cp(s, gv, ng_v, patch_group_id=pg_v)
         db.add(row)
         db.commit()
         pid = row.id

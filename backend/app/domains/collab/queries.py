@@ -8,16 +8,9 @@ from datetime import date, datetime
 from typing import Any, cast
 from uuid import UUID
 
+import pydantic
 from fastapi import HTTPException
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    JsonValue,
-    StrictBool,
-    ValidationError,
-    model_validator,
-)
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool
 from sqlmodel import Session, col, select
 
 from app.authz.policies import manages_department
@@ -61,7 +54,7 @@ class PatchPreviewInput(BaseModel):
     allow_elastic: StrictBool = False
     exclude_patch_id: UUID | None = None
 
-    @model_validator(mode="after")
+    @pydantic.model_validator(mode="after")
     def _check_goal_target(self) -> PatchPreviewInput:
         if (self.goal_id is None) == (self.new_goal is None):
             raise ValueError(tr("必须且只能提供已有目标或新建目标草稿"))
@@ -775,19 +768,14 @@ def _query_patches(
             else None
         )
         goal = goals.get(r.goal_id) if r.goal_id is not None else None
-        if goal is None and ng is None:
+        if (holder := goal or ng) is None:
             continue
-        gt = (
-            goal.title
-            if goal is not None
-            else cast(commit_gate.NewGoalDraftInput, ng).title
-        )
         pa = amap.get(r.id, ())
         roles = _pending_roles_for(p, db, r, goal, pa, eff_now)
         if not (pending_for_me and not roles):
             out.append(
                 _serialize_patch(
-                    r, gt, pa, p, vis, emps, u_map, gp, roles, work_titles, ng
+                    r, holder.title, pa, p, vis, emps, u_map, gp, roles, work_titles, ng
                 )
             )
     return out
@@ -865,19 +853,20 @@ def _validate_exclude_patch(
         and commit_gate._utc(ep.hold_expires_at) > eff_now
     ):
         try:
-            ep_dec = patch_codec.decode_patch(ep.ops)
+            ep_dec, cg = patch_codec.decode_patch(ep.ops), commit_gate
             if gid is not None:
                 ok = ep_dec.ops == dec.ops
             elif new_goal is not None and ep.new_goal_payload is not None:
-                ep_ng = commit_gate.NewGoalDraftInput.model_validate(
-                    ep.new_goal_payload
+                eg = cg._draft_goal_uuid(oid, new_goal)
+                ok = (
+                    cg.NewGoalDraftInput.model_validate(ep.new_goal_payload) == new_goal
                 )
-                eff_gid = commit_gate._draft_goal_uuid(oid, new_goal)
-                ok = ep_ng == new_goal and (
-                    commit_gate._rebind_patch_goal(ep_dec, eff_gid).ops
-                    == commit_gate._rebind_patch_goal(dec, eff_gid).ops
+                ok = (
+                    ok
+                    and cg._rebind_patch_goal(ep_dec, eg).ops
+                    == cg._rebind_patch_goal(dec, eg).ops
                 )
-        except patch_codec.PatchInvalid, ValidationError:
+        except patch_codec.PatchInvalid, pydantic.ValidationError:
             ok = False
     if not ok:
         raise HTTPException(
@@ -904,25 +893,17 @@ def preview_goal_patch(
     if body.note and not dec.note:
         dec = sc.GraphPatch(ops=dec.ops, note=body.note)
     eff_now = commit_gate._utc(now) if now is not None else utc_now()
-    if body.exclude_patch_id is not None:
+    oid, ex_id = principal.org_id, body.exclude_patch_id
+    if ex_id is not None:
         _validate_exclude_patch(
-            session,
-            principal.org_id,
-            body.goal_id,
-            body.new_goal,
-            body.exclude_patch_id,
-            dec,
-            eff_now,
+            session, oid, body.goal_id, body.new_goal, ex_id, dec, eff_now
         )
     kw_p: dict[str, Any] = {
         "new_goal": body.new_goal,
         "allow_elastic": body.allow_elastic,
         "now": eff_now,
     }
-    kw_p |= {
-        "is_authorized_global_planner": gp,
-        "exclude_patch_id": body.exclude_patch_id,
-    }
+    kw_p |= {"is_authorized_global_planner": gp, "exclude_patch_id": ex_id}
     try:
         pv, raw_diff = commit_gate.preview_patch_with_impact(
             principal, session, body.goal_id, dec, **kw_p
@@ -958,25 +939,21 @@ def _parse_draft_target(
     miss = commit_gate.CollabNotFound("未找到该协作草稿卡")
     ag, raw_ng = src.get("goal_id"), src.get("new_goal")
     if (ag is None) == (raw_ng is None):
-        raise miss
+        raise patch_codec.PatchInvalid(tr("必须且只能提供已有目标或新建目标草稿"))
     if ag is not None:
-        gid = commit_gate._opt_uuid(str(ag))
-        gq = select(cm.CollabGoal).where(
-            cm.CollabGoal.org_id == p.org_id, cm.CollabGoal.id == gid
-        )
+        gid, CG = commit_gate._opt_uuid(str(ag)), cm.CollabGoal
+        gq = select(CG).where(CG.org_id == p.org_id, CG.id == gid)
         if gid is None or (goal := db.exec(gq).one_or_none()) is None:
             raise miss
         return goal, None
     try:
         ng = commit_gate.NewGoalDraftInput.model_validate(raw_ng)
-    except ValidationError as exc:
+    except pydantic.ValidationError as exc:
         raise patch_codec.PatchInvalid("Invalid new_goal draft payload") from exc
-    if (did := ng.context_department_id) is not None:
-        dq = select(om.Department.id).where(
-            om.Department.org_id == p.org_id, om.Department.id == did
-        )
-        if db.exec(dq).one_or_none() is None:
-            raise miss
+    if (did := ng.context_department_id) and not commit_gate._has_dept(
+        db, p.org_id, did
+    ):
+        raise miss
     return None, ng
 
 
@@ -1050,22 +1027,18 @@ def get_draft_card(
                     ls.append(f"{lb}：{v.strip()}")
         if not ls and isinstance(c := card.get("content"), str) and c.strip():
             ls.append(c.strip())
-    card_title = card.get("title")
+    ct = card.get("title")
     el = rel if type(rel) is bool else patch_codec.extract_allow_elastic(raw)
-    gid_o = goal.id if goal is not None else None
-    kw: dict[str, Any] = {
-        "card_id": cid,
-        "goal_id": gid_o,
-        "goal_title": g_title,
-        "new_goal": ng,
-    }
-    kw |= {
-        "title": card_title if isinstance(card_title, str) and card_title else g_title
-    }
-    kw |= {
-        "ops": ops_out,
-        "summary_lines": tuple(ls),
-        "allow_elastic": el,
-        "submittable": submittable,
-    }
-    return DraftCardOut(note=rn if isinstance(rn, str) else dec_note, **kw)
+    t_out = ct if isinstance(ct, str) and ct else g_title
+    return DraftCardOut(
+        card_id=cid,
+        goal_id=goal.id if goal else None,
+        goal_title=g_title,
+        new_goal=ng,
+        title=t_out,
+        ops=ops_out,
+        note=rn if isinstance(rn, str) else dec_note,
+        summary_lines=tuple(ls),
+        allow_elastic=el,
+        submittable=submittable,
+    )

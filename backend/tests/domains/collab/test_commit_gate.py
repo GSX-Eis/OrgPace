@@ -829,11 +829,8 @@ def test_b1_new_goal_commit_gate_lifecycle_and_rollback(tx_db: Session) -> None:
     g0 = cnt()
     pv1 = cg.preview_patch(pa, tx_db, None, _gp(ee_a, 30), new_goal=ng, now=NOW)
     pv2 = cg.preview_patch(pa, tx_db, None, _gp(ee_a, 30), new_goal=ng, now=NOW)
-    assert pv1.is_feasible and (pv1.goal_id, pv1.graph_fingerprint) == (
-        pv2.goal_id,
-        pv2.graph_fingerprint,
-    )
-    assert cnt() == g0
+    assert pv1.is_feasible and cnt() == g0
+    assert (pv1.goal_id, pv1.graph_fingerprint) == (pv2.goal_id, pv2.graph_fingerprint)
 
     pw = cg.propose_patch(pa, tx_db, None, _gp(ee_b, 30), new_goal=ng, now=NOW)
     assert pw.status == PS.PENDING and pw.goal_id is None
@@ -869,18 +866,52 @@ def test_b1_new_goal_commit_gate_lifecycle_and_rollback(tx_db: Session) -> None:
     cm_p = _dp(pe_b, tx_db, pa2.id, AD.APPROVED, now=NOW)
     assert cm_p.status == PS.COMMITTED and cm_p.goal_id is not None
     cr = tx_db.get_one(CG, cm_p.goal_id)
-    assert (cr.status, cr.origin, cr.owner_user_id) == (
-        cm.GoalStatus.ACTIVE,
-        "assistant",
-        pa.user_id,
-    )
-    wks, cts = (
-        tx_db.exec(select(CW).where(CW.goal_id == cr.id)).all(),
-        tx_db.exec(select(CC).where(CC.goal_id == cr.id)).all(),
-    )
+    assert cr.status == cm.GoalStatus.ACTIVE and cr.origin == "assistant"
+    assert cr.owner_user_id == pa.user_id
+    wks = tx_db.exec(select(CW).where(CW.goal_id == cr.id)).all()
+    cts = tx_db.exec(select(CC).where(CC.goal_id == cr.id)).all()
     assert len(wks) == 1 and len(cts) == 1 and cts[0].work_id == wks[0].id
-    assert all(
-        o.work.goal_id == str(cr.id)
-        for o in cg.decode_patch(cm_p.ops).ops
-        if isinstance(o, sc.AddWork)
-    )
+    aw = [o for o in cg.decode_patch(cm_p.ops).ops if isinstance(o, sc.AddWork)]
+    assert aw and all(o.work.goal_id == str(cr.id) for o in aw)
+    dc = cg.propose_patch(pa, tx_db, None, _gp(ee_a, 30), new_goal=ng, now=NOW)
+    assert dc.status == PS.COMMITTED and dc.goal_id
+    assert tx_db.get_one(CG, dc.goal_id).status == cm.GoalStatus.ACTIVE
+
+
+@pytest.mark.parametrize("same", [False, True])
+def test_b1_draft_hold_kept_with_uuid_work(tx_db: Session, same: bool) -> None:
+    env = _Env(tx_db, "DraftHold")
+    _, _, p = env.emp("AdminA", env.da, adm=True, mgr=True)
+    env.emp("MgrB", env.db_, mgr=True)
+    uid, eid, _ = env.emp("EmpB", env.db_)
+    env.week(eid, 20, uid)
+    ng = cg.NewGoalDraftInput(title="A", target_start=W1, target_end=W1_END)
+    wid = str(u())
+
+    def _pl(w: str, pct: int) -> GP:
+        ce = CE(str(u()), str(eid), w, pct, W1, W1_END)
+        ops = (sc.AddWork(WN(w, "d", "W", "D", W1, W1_END)), sc.UpsertCommitment(ce))
+        return GP(ops=ops)
+
+    r = cg.propose_patch(p, tx_db, None, _pl(wid, 40), new_goal=ng, now=NOW)
+    assert r.status == PS.PENDING and r.goal_id is None
+    other, nw = ng.model_copy(update={"title": "B"}), _pl(wid if same else str(u()), 30)
+    assert not cg.preview_patch(p, tx_db, None, nw, new_goal=other, now=NOW).is_feasible
+    with pytest.raises(PatchValidationFailed):
+        cg.propose_patch(p, tx_db, None, nw, new_goal=other, now=NOW)
+
+
+@pytest.mark.parametrize("both", [False, True])
+def test_b1_draft_card_target_xor(tx_db: Session, both: bool) -> None:
+    from app.domains.collab import queries
+
+    p = Principal(ActorKind.USER, u(), u(), u(), False, frozenset())
+    ng = {
+        "title": "A",
+        "target_start": W1.isoformat(),
+        "target_end": W1_END.isoformat(),
+    }
+    args: dict[str, Any] = {"goal_id": str(u()), "new_goal": ng} if both else {}
+    with pytest.raises(cg.PatchInvalid) as ex:
+        queries.resolve_draft_card_payload(p, tx_db, {"arguments": args})
+    assert ex.value.status_code == 422

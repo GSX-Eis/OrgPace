@@ -458,6 +458,7 @@ def load_world_graph(
     now: datetime | None = None,
     cap_sources_out: dict[tuple[UUID, str], set[str]] | None = None,
     extra_goal_windows: Sequence[tuple[date, date]] = (),
+    exclude_draft_work_ids: Collection[UUID] = (),
 ) -> sc.WorldGraph:
     """Assemble an immutable WorldGraph from tenant-scoped read-only queries."""
     CG, CW, CR = cm.CollabGoal, cm.CollabWork, cm.CollabRelation
@@ -517,9 +518,9 @@ def load_world_graph(
         formal_by_goal[c.goal_id].append(ce)
 
     if include_pending_holds:
-        valid_pids = {str(e.id) for e in emps}
+        valid_pids, excl_dw = {str(e.id) for e in emps}, set(exclude_draft_work_ids)
         wg_q = select(CW.id, CW.goal_id).where(CW.org_id == org_id)
-        work_goals = dict(session.exec(wg_q).all())
+        work_goals = {k: v for k, v in session.exec(wg_q).all() if k not in excl_dw}
         cg_q = select(CC.id, CC.goal_id).where(CC.org_id == org_id)
         cmt_goals = dict(session.exec(cg_q).all())
         eff, hc = _utc(now) if now is not None else utc_now(), col(CP.hold_expires_at)

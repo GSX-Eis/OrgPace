@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from hashlib import sha256
 from uuid import UUID
 
+import pydantic
+import sqlalchemy as sa
 from fastapi import APIRouter
 from pydantic import (
     BaseModel,
@@ -12,12 +15,10 @@ from pydantic import (
     Field,
     JsonValue,
     StrictBool,
-    field_validator,
-    model_validator,
 )
 
 from app.api.deps import SessionDep
-from app.api.routes.collab_goals import resolve_and_preview_draft_card
+from app.api.routes.collab_goals import resolve_collab_draft_card
 from app.authz.deps import OrgPrincipalDep
 from app.domains import scheduling_core as sc
 from app.domains.change_request.assignment_feedback import FeedbackInput
@@ -41,7 +42,7 @@ class PatchProposeInput(BaseModel):
     kind: cm.PatchKind = cm.PatchKind.PROPOSE
     allow_elastic: StrictBool = False
 
-    @model_validator(mode="after")
+    @pydantic.model_validator(mode="after")
     def _check_goal_target(self) -> PatchProposeInput:
         if (self.goal_id is None) == (self.new_goal is None):
             raise ValueError(tr("必须且只能提供已有目标或新建目标草稿"))
@@ -57,7 +58,7 @@ class PatchDecideInput(BaseModel):
     reason: str | None = Field(default=None, max_length=500)
     allow_elastic: StrictBool = False
 
-    @field_validator("reason", mode="before")
+    @pydantic.field_validator("reason", mode="before")
     @classmethod
     def _clean_reason(cls, value: object) -> object:
         if isinstance(value, str):
@@ -116,9 +117,28 @@ def submit_collab_draft_card(
     principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
 ) -> queries.PatchOut:
     def _act() -> cm.CollabPatch:
-        gid, ng, ops, note, allow_elastic, pv = resolve_and_preview_draft_card(
-            principal, session, card_id
+        _, card, draft_pl = resolve_collab_draft_card(principal, session, card_id)
+        gid, ng, ops, note, allow_elastic = queries.resolve_draft_card_payload(
+            principal, session, card, draft_pl
         )
+        fixed_pid: UUID | None = None
+        if ng is not None:
+            oid, cg = principal.org_id, commit_gate
+            lk = int.from_bytes(
+                sha256(f"dc:{oid}:{card_id}".encode()).digest()[:8], "big", signed=True
+            )
+            session.execute(sa.text("SELECT pg_advisory_xact_lock(:k)"), {"k": lk})
+            fixed_pid = cg._draft_card_patch_uuid(oid, card_id)
+            if (
+                ex := cg._lock_opt(session, cm.CollabPatch, oid, fixed_pid)
+            ) is not None:
+                if ex.status in (cm.PatchStatus.PENDING, cm.PatchStatus.COMMITTED):
+                    return ex
+                raise cg.PatchConflict("Draft card patch has already been finalized")
+        pv_in = queries.PatchPreviewInput(
+            goal_id=gid, new_goal=ng, ops=ops, note=note, allow_elastic=allow_elastic
+        )
+        pv = queries.preview_goal_patch(principal, session, pv_in)
         if pv.verdict == "withheld" or pv.feasibility.withheld:
             detail_msg = tr(
                 "部分跨部门明细按隐私策略已扣留，暂无法确认方案是否满足全部约束，请前往网页协作工作台查看或调整后重试。"
@@ -147,6 +167,7 @@ def submit_collab_draft_card(
             new_goal=ng,
             allow_elastic=allow_elastic,
             kind=cm.PatchKind.PROPOSE,
+            patch_id=fixed_pid,
         )
 
     return _run_patch_mutation(principal, session, _act)
