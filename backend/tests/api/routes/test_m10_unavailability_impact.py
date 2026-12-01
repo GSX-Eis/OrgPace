@@ -24,6 +24,9 @@ from tests.api.routes.test_m6_capacity_assignment import case as case
 from tests.api.routes.test_m7_commitment_load_words import seed_dictionary
 from tests.domains.test_im_gateway import principal
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 
 @pytest.mark.parametrize("buffer_days", [0, 2])
 def test_unavailability_notifies_managers_without_changing_commitments(
