@@ -61,29 +61,29 @@ class BottleneckDiagnosis:
     displaceable_commitments: tuple[DisplaceableCommitment, ...] = ()
 
 
-def _cap_record_satisfies(
-    graph: WorldGraph,
-    cap: CapabilityRecord,
-    req: CapabilityRequirement,
+def _cap_satisfies(
+    graph: WorldGraph, cap: CapabilityRecord, req: CapabilityRequirement
 ) -> bool:
     if cap.key != req.key or cap.status == "unverified" or cap.level == "needs_support":
         return False
     if cap.evidence_count <= 0:
         return False
     min_rank = graph.requirement_min_rank(req.minimum_level)
-    if min_rank is None:
-        return False
-    return graph.capability_rank(cap.level) >= min_rank
+    return min_rank is not None and graph.capability_rank(cap.level) >= min_rank
 
 
-def _best_cap_record(
-    graph: WorldGraph, person: PersonNode, key: str
+def _needs_mentoring(
+    graph: WorldGraph, person: PersonNode, reqs: list[CapabilityRequirement]
 ) -> CapabilityRecord | None:
-    matches = [c for c in person.capabilities if c.key == key]
-    if not matches:
+    """Return best deficient ``CapabilityRecord`` if ``person`` fails any ``req``."""
+    key = reqs[0].key
+    matching = [c for c in person.capabilities if c.key == key]
+    if not matching:
+        return None
+    if all(any(_cap_satisfies(graph, c, req) for c in matching) for req in reqs):
         return None
     return max(
-        matches,
+        matching,
         key=lambda c: (
             c.status != "unverified",
             c.level != "needs_support",
@@ -92,22 +92,6 @@ def _best_cap_record(
             c.level,
         ),
     )
-
-
-def _needs_mentoring_for_reqs(
-    graph: WorldGraph,
-    person: PersonNode,
-    reqs: list[CapabilityRequirement],
-) -> tuple[bool, CapabilityRecord | None]:
-    """Return ``(is_deficient, best_record)`` across ``reqs`` for one capability key."""
-    key = reqs[0].key
-    matching = [c for c in person.capabilities if c.key == key]
-    if not matching:
-        return False, None
-    for req in reqs:
-        if not any(_cap_record_satisfies(graph, c, req) for c in matching):
-            return True, _best_cap_record(graph, person, key)
-    return False, None
 
 
 def diagnose_bottlenecks(
@@ -136,7 +120,7 @@ def diagnose_bottlenecks(
         p = pmap.get(c.person_id)
         if p is None or not p.active or c.end_date < c.start_date:
             continue
-        pct = c.allocation_percent if c.allocation_percent > 0 else 0
+        pct = max(0, c.allocation_percent)
         for ws in iter_weeks(c.start_date, c.end_date):
             assigned[(c.person_id, ws)] += pct
             if pct > 0 and c.work_id in target_wids:
@@ -146,29 +130,24 @@ def diagnose_bottlenecks(
         pid: {wa.week_start: wa for wa in reversed(p.weekly_availability)}
         for pid, p in pmap.items()
     }
-
     overloaded: list[OverloadedPersonWeek] = []
     overloaded_pw: set[tuple[str, date]] = set()
     overloaded_weeks_by_p: dict[str, set[date]] = defaultdict(set)
-    bn_reqs_by_week_key: dict[tuple[date, str], list[CapabilityRequirement]] = (
-        defaultdict(list)
+    bn_reqs: dict[str, dict[date, list[CapabilityRequirement]]] = defaultdict(
+        lambda: defaultdict(list)
     )
 
     for (pid, ws), wids in sorted(target_pw_works.items()):
         wa = avail[pid].get(ws)
         other_val, _ = wa.effective_other() if wa is not None else (None, False)
-        if wa is None or other_val is None:
-            total_load = assigned[(pid, ws)] + (
-                wa.external_committed_percent if wa is not None else 0
-            )
-            reg_cap = wa.effective_regular_cap() if wa is not None else 100
-            el_cap = wa.effective_elastic_cap() if wa is not None else 100
-        else:
-            total_load = assigned[(pid, ws)] + other_val + wa.external_committed_percent
-            reg_cap = wa.effective_regular_cap()
-            el_cap = wa.effective_elastic_cap()
-
+        ext = wa.external_committed_percent if wa is not None else 0
+        total_load = (
+            assigned[(pid, ws)] + ext + (other_val if other_val is not None else 0)
+        )
+        reg_cap = wa.effective_regular_cap() if wa is not None else 100
+        el_cap = wa.effective_elastic_cap() if wa is not None else 100
         hard_cap = el_cap if allow_elastic else reg_cap
+
         if total_load > hard_cap:
             reason: BottleneckReason = "over_capacity"
             hard_excess = total_load - hard_cap
@@ -178,38 +157,29 @@ def diagnose_bottlenecks(
         else:
             continue
 
-        reg_excess = max(0, total_load - reg_cap)
         overloaded.append(
             OverloadedPersonWeek(
-                person_id=pid,
-                week_start=ws,
-                total_load=total_load,
-                regular_cap=reg_cap,
-                elastic_cap=el_cap,
-                regular_excess_percent=reg_excess,
-                hard_excess_percent=hard_excess,
-                reason=reason,
-                work_ids=tuple(sorted(wids)),
+                pid,
+                ws,
+                total_load,
+                reg_cap,
+                el_cap,
+                max(0, total_load - reg_cap),
+                hard_excess,
+                reason,
+                tuple(sorted(wids)),
             )
         )
         overloaded_pw.add((pid, ws))
         overloaded_weeks_by_p[pid].add(ws)
         for wid in wids:
-            work = wmap.get(wid)
-            if work is None:
-                continue
-            for req in work.required_capabilities:
-                if req.required:
-                    bn_reqs_by_week_key[(ws, req.key)].append(req)
+            if (wk := wmap.get(wid)) is not None:
+                for req in wk.required_capabilities:
+                    if req.required:
+                        bn_reqs[req.key][ws].append(req)
 
     if not overloaded:
         return BottleneckDiagnosis(target_goal_id=target_goal_id)
-
-    bn_reqs_by_key: dict[str, dict[date, list[CapabilityRequirement]]] = defaultdict(
-        dict
-    )
-    for (ws, key), reqs in bn_reqs_by_week_key.items():
-        bn_reqs_by_key[key][ws] = reqs
 
     goal_other_caps = {
         req.key
@@ -217,25 +187,13 @@ def diagnose_bottlenecks(
         for req in wmap[wid].required_capabilities
         if req.required
     }
-
-    def _free_percent(pid: str, ws: date) -> int:
-        if (pid, ws) in overloaded_pw:
-            return 0
-        wa = avail[pid].get(ws)
-        if wa is None:
-            return 0
-        other_val, _ = wa.effective_other()
-        if other_val is None:
-            return 0
-        load = assigned.get((pid, ws), 0) + other_val + wa.external_committed_percent
-        return max(0, wa.effective_regular_cap() - load)
-
     active_people = sorted(
         (p for p in pmap.values() if p.active), key=lambda p: p.person_id
     )
     mentees: list[MenteeCandidate] = []
-    for req_key in sorted(bn_reqs_by_key):
-        week_reqs = bn_reqs_by_key[req_key]
+
+    for req_key in sorted(bn_reqs):
+        week_reqs = bn_reqs[req_key]
         adj_keys = (
             set(adjacent_capabilities.get(req_key, ()))
             if adjacent_capabilities
@@ -250,46 +208,54 @@ def diagnose_bottlenecks(
                 for c in p.capabilities
                 if c.status != "unverified" and c.level != "needs_support"
             }
-            has_same_record = any(c.key == req_key for c in p.capabilities)
-            same_windows: list[tuple[date, int]] = []
-            adj_windows: list[tuple[date, int]] = []
+            has_same = any(c.key == req_key for c in p.capabilities)
+            same_w: list[tuple[date, int]] = []
+            adj_w: list[tuple[date, int]] = []
             best_rec: CapabilityRecord | None = None
 
             for ws in sorted(week_reqs):
-                free_pct = _free_percent(p.person_id, ws)
+                if (p.person_id, ws) in overloaded_pw:
+                    continue
+                wa = avail[p.person_id].get(ws)
+                other_val, _ = wa.effective_other() if wa is not None else (None, False)
+                if wa is None or other_val is None:
+                    continue
+                free_pct = wa.effective_regular_cap() - (
+                    assigned.get((p.person_id, ws), 0)
+                    + other_val
+                    + wa.external_committed_percent
+                )
                 if free_pct <= 0:
                     continue
-                reqs = week_reqs[ws]
-                if has_same_record:
-                    deficient, rec = _needs_mentoring_for_reqs(graph, p, reqs)
-                    if deficient:
-                        same_windows.append((ws, free_pct))
+                if has_same:
+                    if (rec := _needs_mentoring(graph, p, week_reqs[ws])) is not None:
+                        same_w.append((ws, free_pct))
                         best_rec = rec
                 elif verified_caps & adj_keys:
-                    adj_windows.append((ws, free_pct))
+                    adj_w.append((ws, free_pct))
 
-            if same_windows and best_rec is not None:
+            if same_w and best_rec is not None:
                 mentees.append(
                     MenteeCandidate(
-                        person_id=p.person_id,
-                        required_capability=req_key,
-                        match_kind="same_capability",
-                        current_level=best_rec.level,
-                        capability_status=best_rec.status,
-                        evidence_count=best_rec.evidence_count,
-                        available_weeks=tuple(same_windows),
+                        p.person_id,
+                        req_key,
+                        "same_capability",
+                        best_rec.level,
+                        best_rec.status,
+                        best_rec.evidence_count,
+                        tuple(same_w),
                     )
                 )
-            elif adj_windows:
+            elif adj_w:
                 mentees.append(
                     MenteeCandidate(
-                        person_id=p.person_id,
-                        required_capability=req_key,
-                        match_kind="adjacent_capability",
-                        current_level=None,
-                        capability_status=None,
-                        evidence_count=0,
-                        available_weeks=tuple(adj_windows),
+                        p.person_id,
+                        req_key,
+                        "adjacent_capability",
+                        None,
+                        None,
+                        0,
+                        tuple(adj_w),
                     )
                 )
 
@@ -315,19 +281,18 @@ def diagnose_bottlenecks(
         overlap = tuple(
             ws for ws in iter_weeks(c.start_date, c.end_date) if ws in ov_weeks
         )
-        if not overlap:
-            continue
-        displaceable.append(
-            DisplaceableCommitment(
-                person_id=c.person_id,
-                commitment_id=c.commitment_id,
-                goal_id=other_goal.goal_id,
-                goal_priority=other_goal.priority,
-                work_id=c.work_id,
-                allocation_percent=c.allocation_percent,
-                overlap_weeks=overlap,
+        if overlap:
+            displaceable.append(
+                DisplaceableCommitment(
+                    c.person_id,
+                    c.commitment_id,
+                    other_goal.goal_id,
+                    other_goal.priority,
+                    c.work_id,
+                    c.allocation_percent,
+                    overlap,
+                )
             )
-        )
 
     displaceable.sort(
         key=lambda d: (
@@ -338,7 +303,6 @@ def diagnose_bottlenecks(
             d.commitment_id,
         )
     )
-
     return BottleneckDiagnosis(
         target_goal_id=target_goal_id,
         overloaded_people=tuple(overloaded),
