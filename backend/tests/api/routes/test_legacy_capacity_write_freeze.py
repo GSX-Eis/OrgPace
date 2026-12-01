@@ -10,9 +10,15 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session, func, select
 
 from app.api.legacy_freeze import require_legacy_capacity_writes_unfrozen
+from app.authz.principal import Principal
 from app.core.db import engine
 from app.core.security import create_access_token, get_password_hash
-from app.domains.audit.models import AuditEvent
+from app.domains.audit.models import ActorKind, AuditEvent
+from app.domains.capability.models import (
+    CapabilityDefinition,
+    CapabilitySchemaVersion,
+    SchemaStatus,
+)
 from app.domains.capacity.calendar import this_week
 from app.domains.capacity.models import (
     CapacityAssignment,
@@ -27,7 +33,9 @@ from app.domains.org.models import (
     Organization,
     OrgMembership,
     Role,
+    RoleGrant,
 )
+from app.domains.planning import service as planning_service
 from app.domains.planning.models import PlanningCase, PlanningOption
 from app.main import app
 from app.models import User
@@ -86,6 +94,12 @@ def freeze_env() -> Generator[dict[str, Any]]:
             hashed_password=get_password_hash("Unused123!"),
             is_active=True,
         )
+        mgr_b_user = User(
+            username=f"freeze-mgrb-{uuid4().hex[:8]}",
+            email=f"freeze-mgrb-{uuid4().hex[:8]}@example.com",
+            hashed_password=get_password_hash("Unused123!"),
+            is_active=True,
+        )
         pwd_change_user = User(
             username=f"freeze-pwd-{uuid4().hex[:8]}",
             email=f"freeze-pwd-{uuid4().hex[:8]}@example.com",
@@ -99,7 +113,7 @@ def freeze_env() -> Generator[dict[str, Any]]:
             hashed_password=get_password_hash("Unused123!"),
             is_active=True,
         )
-        db.add_all([admin_user, pwd_change_user, foreign_user])
+        db.add_all([admin_user, mgr_b_user, pwd_change_user, foreign_user])
         db.flush()
 
         emp_a = Employee(org_id=org.id, department_id=dept_a.id, display_name="User A")
@@ -115,6 +129,9 @@ def freeze_env() -> Generator[dict[str, Any]]:
         mem_a = OrgMembership(
             org_id=org.id, user_id=admin_user.id, employee_id=emp_a.id
         )
+        mem_b = OrgMembership(
+            org_id=org.id, user_id=mgr_b_user.id, employee_id=emp_b.id
+        )
         mem_pwd = OrgMembership(
             org_id=org.id, user_id=pwd_change_user.id, employee_id=emp_b.id
         )
@@ -123,12 +140,18 @@ def freeze_env() -> Generator[dict[str, Any]]:
             user_id=foreign_user.id,
             employee_id=foreign_emp.id,
         )
-        db.add_all([mem_a, mem_pwd, mem_foreign])
+        db.add_all([mem_a, mem_b, mem_pwd, mem_foreign])
         db.flush()
 
-        from app.domains.org.models import RoleGrant
-
         db.add(RoleGrant(org_id=org.id, membership_id=mem_a.id, role=Role.ORG_ADMIN))
+        db.add(
+            RoleGrant(
+                org_id=org.id,
+                membership_id=mem_b.id,
+                role=Role.DEPT_MANAGER,
+                department_id=dept_b.id,
+            )
+        )
         db.add(
             CapacitySetting(
                 org_id=org.id,
@@ -136,13 +159,37 @@ def freeze_env() -> Generator[dict[str, Any]]:
                 updated_by_user_id=admin_user.id,
             )
         )
+
+        schema_ver = CapabilitySchemaVersion(
+            org_id=org.id, version=1, status=SchemaStatus.ACTIVE
+        )
+        db.add(schema_ver)
+        db.flush()
+        db.add(
+            CapabilityDefinition(
+                org_id=org.id,
+                schema_version_id=schema_ver.id,
+                key="backend",
+                name="Backend",
+                level_rubric={
+                    "levels": [
+                        {
+                            "key": "routine",
+                            "label": "Routine",
+                            "description": "Routine delivery",
+                        }
+                    ]
+                },
+            )
+        )
+
         week = this_week(db, org.id)
         project = CapacityProject(
             org_id=org.id,
             title="Archived Legacy Project",
             description="Read-only historical project",
             requesting_department_id=dept_a.id,
-            created_by_user_id=admin_user.id,
+            requester_user_id=admin_user.id,
         )
         db.add(project)
         db.flush()
@@ -150,13 +197,15 @@ def freeze_env() -> Generator[dict[str, Any]]:
         demand = CapacityDemand(
             org_id=org.id,
             project_id=project.id,
+            role_name="Backend",
             requesting_department_id=dept_a.id,
+            requester_user_id=admin_user.id,
             target_department_id=dept_b.id,
             capability_key="backend",
+            capability_name="Backend",
             window_start=week,
             window_end=week + timedelta(days=4),
             description="Archived historical demand",
-            created_by_user_id=admin_user.id,
         )
         db.add(demand)
         db.flush()
@@ -168,21 +217,23 @@ def freeze_env() -> Generator[dict[str, Any]]:
             start_date=week,
             due_date=week + timedelta(days=4),
             allocation_percent=40,
-            assigned_by_user_id=admin_user.id,
+            assigned_by_user_id=mgr_b_user.id,
         )
         db.add(assignment)
         db.flush()
 
-        planning_case = PlanningCase(
-            org_id=org.id,
-            demand_id=demand.id,
-            created_by_user_id=admin_user.id,
-            snapshot_payload={"demand": {}, "candidates": []},
+        mgr_b_principal = Principal(
+            ActorKind.USER,
+            org.id,
+            mgr_b_user.id,
+            emp_b.id,
+            False,
+            frozenset({dept_b.id}),
         )
-        db.add(planning_case)
+        planning_case = planning_service.create_case(mgr_b_principal, db, demand.id)
         db.commit()
 
-        user_ids = [admin_user.id, pwd_change_user.id, foreign_user.id]
+        user_ids = [admin_user.id, mgr_b_user.id, pwd_change_user.id, foreign_user.id]
         env: dict[str, Any] = {
             "org_id": org.id,
             "base_url": f"/api/v1/orgs/{org.id}",
@@ -195,6 +246,9 @@ def freeze_env() -> Generator[dict[str, Any]]:
             "case_id": planning_case.id,
             "admin_headers": {
                 "Authorization": f"Bearer {create_access_token(admin_user.id, expires_delta=timedelta(minutes=15))}"
+            },
+            "mgr_b_headers": {
+                "Authorization": f"Bearer {create_access_token(mgr_b_user.id, expires_delta=timedelta(minutes=15))}"
             },
             "pwd_change_headers": {
                 "Authorization": f"Bearer {create_access_token(pwd_change_user.id, expires_delta=timedelta(minutes=15))}"
@@ -327,40 +381,41 @@ def test_legacy_readonly_gets_and_feasibility_remain_available(
     """D2-2: Historical GET endpoints and read-only POST /planning/feasibility stay 200 OK."""
     assert require_legacy_capacity_writes_unfrozen not in app.dependency_overrides
     base = freeze_env["base_url"]
-    headers = freeze_env["admin_headers"]
+    admin_headers = freeze_env["admin_headers"]
+    mgr_b_headers = freeze_env["mgr_b_headers"]
     project_id = freeze_env["project_id"]
     demand_id = freeze_env["demand_id"]
     assignment_id = freeze_env["assignment_id"]
     case_id = freeze_env["case_id"]
     week = freeze_env["week"]
 
-    get_paths = (
-        "/capacity/departments",
-        "/capacity/reference",
-        "/capacity/projects",
-        f"/capacity/projects/{project_id}",
-        "/capacity/demands",
-        f"/capacity/demands/{demand_id}",
-        f"/capacity/demands/{demand_id}/history",
-        f"/capacity/demands/{demand_id}/basis",
-        "/capacity/borrow-requests",
-        f"/capacity/demands/{demand_id}/assignments",
-        "/capacity/assignments/me",
-        "/capacity/extension-requests",
-        "/capacity/assignments/active-borrows",
-        "/capacity/assignments/feedback",
-        f"/capacity/assignments/{assignment_id}/tracking",
-        f"/capacity/assignments/{assignment_id}/tasks/search?q=task",
-        f"/capacity/demands/{demand_id}/tracking",
-        f"/planning/cases/{case_id}",
+    get_cases = (
+        ("/capacity/departments", admin_headers),
+        ("/capacity/reference", admin_headers),
+        ("/capacity/projects", admin_headers),
+        (f"/capacity/projects/{project_id}", admin_headers),
+        ("/capacity/demands", admin_headers),
+        (f"/capacity/demands/{demand_id}", admin_headers),
+        (f"/capacity/demands/{demand_id}/history", admin_headers),
+        (f"/capacity/demands/{demand_id}/basis", mgr_b_headers),
+        ("/capacity/borrow-requests", admin_headers),
+        (f"/capacity/demands/{demand_id}/assignments", mgr_b_headers),
+        ("/capacity/assignments/me", mgr_b_headers),
+        ("/capacity/extension-requests", mgr_b_headers),
+        ("/capacity/assignments/active-borrows", mgr_b_headers),
+        ("/capacity/assignments/feedback", mgr_b_headers),
+        (f"/capacity/assignments/{assignment_id}/tracking", mgr_b_headers),
+        (f"/capacity/assignments/{assignment_id}/tasks/search?q=task", mgr_b_headers),
+        (f"/capacity/demands/{demand_id}/tracking", admin_headers),
+        (f"/planning/cases/{case_id}", mgr_b_headers),
     )
-    for suffix in get_paths:
-        res = client.get(f"{base}{suffix}", headers=headers)
+    for suffix, hdrs in get_cases:
+        res = client.get(f"{base}{suffix}", headers=hdrs)
         assert res.status_code == 200, f"GET {suffix} failed: {res.text}"
 
     feasibility = client.post(
         f"{base}/planning/feasibility",
-        headers=headers,
+        headers=admin_headers,
         json={
             "capability_key": "backend",
             "window_start": week.isoformat(),
