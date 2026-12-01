@@ -7,6 +7,7 @@ from sqlmodel import Session, col, or_, select
 from app.authz.principal import Principal
 from app.domains.base import utc_now
 from app.domains.capacity import calendar
+from app.domains.capacity import workload_weeks as ww
 from app.domains.capacity.common import (
     EXTENSION_REVIEW_NOTICE as EXTENSION_REVIEW_NOTICE,
 )
@@ -40,13 +41,12 @@ from app.domains.capacity.workload_views import (
     workload_reviewer_names,
     workload_reviewers,
 )
-from app.domains.capacity.workload_weeks import set_week, snapshot_employee_weeks
+from app.domains.capacity.workload_weeks import set_week
 from app.domains.inbox.models import InboxItem, InboxKind, InboxTargetType
 from app.domains.inbox.service import add_item
 from app.domains.org.models import Employee, EmploymentStatus
 from app.domains.review.routing import can_review, reviewable_employees, reviewers_for
 from app.i18n import bilingual, tr, use_locale
-from app.worker.enqueue import defer_rt_feedback
 
 
 class WorkloadWeekExpired(HTTPException):
@@ -236,11 +236,10 @@ def decide_workload_request(
             CapacityWeek.week_start == start,
         )
     ).one_or_none()
-    before_weeks: dict[str, dict[str, int | str | None]] = {}
+    oid, eid = principal.org_id, row.employee_id
+    bw: dict[str, dict[str, int | str | None]] = {}
     if body.approve:
-        before_weeks = snapshot_employee_weeks(
-            session, principal.org_id, row.employee_id, start, end
-        )
+        bw = ww.snapshot_employee_weeks(session, oid, eid, start, end)
         for offset in range((end - start).days // 7 + 1):
             set_week(
                 principal,
@@ -249,7 +248,7 @@ def decide_workload_request(
                 row.requested_percent,
                 start + timedelta(weeks=offset),
             )
-        refresh_org_forecasts(session, principal.org_id, employee_ids=[row.employee_id])
+        refresh_org_forecasts(session, oid, employee_ids=[eid])
     row.status = (
         CapacityRequestStatus.APPROVED
         if body.approve
@@ -341,16 +340,6 @@ def decide_workload_request(
         add_item(session, notice)
         record_capacity_inbox_link(session, notice, workload_request_id=row.id)
     if body.approve:
-        defer_rt_feedback(
-            session,
-            principal.org_id,
-            trigger_kind="load_change",
-            employee_id=row.employee_id,
-            payload={
-                "before_weeks": before_weeks,
-                "start_week": start.isoformat(),
-                "end_week": end.isoformat(),
-                "request_id": str(row.id),
-            },
-        )
+        ex = {"request_id": str(row.id)}
+        ww.defer_cap(session, oid, eid, (start, end), bw, "load_change", ex)
     return WorkloadRequestPublic.model_validate(row)

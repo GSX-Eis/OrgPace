@@ -381,13 +381,8 @@ def apply_import(
     )
     session.flush()
     for emp_id in sorted(deactivated, key=str):
-        defer_rt_feedback(
-            session,
-            principal.org_id,
-            trigger_kind="person_offboard",
-            employee_id=emp_id,
-            payload={"employee_id": str(emp_id)},
-        )
+        pl = {"employee_id": str(emp_id), "require_inactive": True}
+        defer_rt_feedback(session, principal.org_id, "person_offboard", emp_id, pl)
     if commit:
         session.commit()
     return RosterImportResult(

@@ -209,15 +209,16 @@ def refresh_tracking_for_org(
     if updated:
         session.flush()
     for row, state in rt_alerts:
-        delay_days = max(1, (current_date - row.end_date).days)
         is_ov = state == CommitmentTrackingState.OVERDUE
-        kind = "tracking_overdue" if is_ov else "tracking_handed_over"
-        pl = {
+        k = "tracking_overdue" if is_ov else "tracking_handed_over"
+        pl: dict[str, object] = {
             "commitment_id": str(row.id),
             "work_id": str(row.work_id),
-            "delay_days": delay_days,
         }
-        defer_rt_feedback(
-            session, org_id, trigger_kind=kind, employee_id=row.employee_id, payload=pl
-        )
+        if is_ov or current_date > row.end_date:
+            pl["delay_days"] = max(1, (current_date - row.end_date).days)
+        tid = row.linked_task_id
+        if not is_ov and tid is not None and (to_e := task_owners.get(tid)) is not None:
+            pl["new_employee_id"] = str(to_e)
+        defer_rt_feedback(session, org_id, k, row.employee_id, pl)
     return updated

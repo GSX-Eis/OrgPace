@@ -259,18 +259,13 @@ def evaluate_collab_rt_feedback(
 ) -> None:
     try:
         oid, eid = UUID(org_id), UUID(employee_id) if employee_id else None
-    except ValueError as exc:
-        logger.warning("Invalid UUID for RT feedback (%s)", type(exc).__name__)
+    except ValueError:
+        logger.warning("Invalid UUID for RT feedback")
         return
     with Session(engine) as session:
         try:
-            evaluate_rt_feedback_for_org(
-                session,
-                oid,
-                trigger_kind=trigger_kind,
-                employee_id=eid,
-                payload=payload,
-            )
+            kw: dict[str, Any] = {"employee_id": eid, "payload": payload}
+            evaluate_rt_feedback_for_org(session, oid, trigger_kind=trigger_kind, **kw)
             session.commit()
         except Exception as exc:
             session.rollback()
