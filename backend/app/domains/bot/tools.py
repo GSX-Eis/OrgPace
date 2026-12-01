@@ -72,6 +72,47 @@ COORDINATION = {t.name: t for t in (*COORDINATION_TOOLS, BOT_FEASIBILITY_TOOL)}
 PROJECT_READS = {
     name: capacity.READS[name] for name in ("list_projects", "get_project")
 }
+
+# Phase 5 Batch 5a retirement boundary — hard-coded False in production (no env/config override).
+_PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT: bool = False
+
+_RETAINED_CAPACITY_TOP_LEVEL_TOOLS = frozenset(
+    {
+        "get_my_workload",
+        "prepare_workload_request",
+        "list_capacity_departments",
+    }
+)
+_LEGACY_COORDINATION_FUNCTIONS = frozenset(
+    {
+        *COORDINATION,
+        "prepare_project_draft",
+        *PROJECT_READS,
+    }
+)
+_LEGACY_TOP_LEVEL_TOOL_NAMES = frozenset(
+    {
+        "prepare_plan_proposal",
+        "prepare_demand",
+        "prepare_demand_reply",
+        "prepare_demand_response",
+        "prepare_extension_request",
+        "capacity_reference",
+        "list_demands",
+        "get_demand",
+        "get_demand_basis",
+        "list_my_assignments",
+        *PROJECT_READS,
+    }
+)
+
+
+def _legacy_tool_retired_error() -> str:
+    return tr(
+        "该旧版部门需求协调工具已停用，请改用新版微内核协作图原语（inspect_people、inspect_graph、analyze_output、propose_graph_patch、solve_schedule、submit_patch_for_confirmation）。"
+    )
+
+
 TITLES = {t.name: t.description for t in TOOLS.values()} | {
     "read_attachment": "读取会话附件",
     "suggest_capability": "建议新增能力",
@@ -349,7 +390,7 @@ def _coordination_schema(
     can_manage_forecast: bool, *, slack_only: bool = False
 ) -> dict[str, JsonValue]:
     schema = cast("dict[str, JsonValue]", CoordinationInput.model_json_schema())
-    if can_manage_forecast and not slack_only:
+    if _PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT and can_manage_forecast and not slack_only:
         return schema
     props = schema.get("properties")
     if isinstance(props, dict) and isinstance(fn := props.get("function"), dict):
@@ -358,7 +399,20 @@ def _coordination_schema(
             fn["enum"] = [
                 n
                 for n in ev
-                if (n in ok if slack_only else n not in FORECAST_COORDINATION_FUNCTIONS)
+                if (
+                    n in ok
+                    if slack_only
+                    else (
+                        (
+                            _PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT
+                            or n not in _LEGACY_COORDINATION_FUNCTIONS
+                        )
+                        and (
+                            can_manage_forecast
+                            or n not in FORECAST_COORDINATION_FUNCTIONS
+                        )
+                    )
+                )
             ]
     return schema
 
@@ -376,7 +430,11 @@ def definitions(
     bot_coord_functions = {
         k: v
         for k, v in BOT_COORDINATION_FUNCTIONS.items()
-        if can_manage_forecast or k not in FORECAST_COORDINATION_FUNCTIONS
+        if (
+            _PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT
+            or k not in _LEGACY_COORDINATION_FUNCTIONS
+        )
+        and (can_manage_forecast or k not in FORECAST_COORDINATION_FUNCTIONS)
     }
     team = (
         [
@@ -407,10 +465,16 @@ def definitions(
             [
                 tool
                 for tool in capacity.definitions(db, p)
-                if tool.name not in PROJECT_READS
-                and (
-                    not coordination_enabled
-                    or tool.name not in {"get_demand", "get_demand_basis"}
+                if (
+                    tool.name in _RETAINED_CAPACITY_TOP_LEVEL_TOOLS
+                    if not _PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT
+                    else (
+                        tool.name not in PROJECT_READS
+                        and (
+                            not coordination_enabled
+                            or tool.name not in {"get_demand", "get_demand_basis"}
+                        )
+                    )
                 )
             ]
             if db is not None and p and cap_ch
@@ -422,22 +486,31 @@ def definitions(
                 ToolDefinition(
                     name="coordination",
                     description=(
-                        "按当前用户权限调查、模拟和比较部门方案；方案不是承诺。"
-                        "simulate_plan 首次模拟只传 demand_id，生成快照和候选方案；"
-                        "已有首次模拟后，传 demand_id 和 assignees 校验自定方案。"
-                        "项目草稿、项目查询、姓名查负荷及预测配置与事件管理的 function 及 arguments JSON Schema：\n"
-                        + json.dumps(bot_coord_functions, ensure_ascii=False)
-                        + "\n"
-                        "各 function 的说明及 arguments JSON Schema 如下（required 为必填字段）：\n"
-                        + json.dumps(
-                            {
-                                tool.name: {
-                                    "description": tool.description,
-                                    "parameters": tool.input_model.model_json_schema(),
-                                }
-                                for tool in COORDINATION.values()
-                            },
-                            ensure_ascii=False,
+                        (
+                            "按当前用户权限调查、模拟和比较部门方案；方案不是承诺。"
+                            "simulate_plan 首次模拟只传 demand_id，生成快照和候选方案；"
+                            "已有首次模拟后，传 demand_id 和 assignees 校验自定方案。"
+                            "项目草稿、项目查询、姓名查负荷及预测配置与事件管理的 function 及 arguments JSON Schema：\n"
+                            + json.dumps(bot_coord_functions, ensure_ascii=False)
+                            + "\n"
+                            "各 function 的说明及 arguments JSON Schema 如下（required 为必填字段）：\n"
+                            + json.dumps(
+                                {
+                                    tool.name: {
+                                        "description": tool.description,
+                                        "parameters": tool.input_model.model_json_schema(),
+                                    }
+                                    for tool in COORDINATION.values()
+                                },
+                                ensure_ascii=False,
+                            )
+                        )
+                        if _PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT
+                        else (
+                            "按当前用户权限查询协作人员空闲、图结构、排期影响分析、沙盒推演与生成网页确认卡，"
+                            "以及查询姓名负荷、请假、下属负荷与预测配置或事件管理；方案不是承诺，确认仅限网页 /collab。"
+                            "各 function 的说明及 arguments JSON Schema 如下（required 为必填字段）：\n"
+                            + json.dumps(bot_coord_functions, ensure_ascii=False)
                         )
                     ),
                     parameters=_coordination_schema(can_manage_forecast),
@@ -477,7 +550,8 @@ def definitions(
                     parameters=PreparePlanProposalInput.model_json_schema(),
                 )
             ]
-            if coordination_enabled
+            if _PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT
+            and coordination_enabled
             and p
             and (p.is_org_admin or p.managed_department_ids)
             else []
@@ -1028,6 +1102,15 @@ def _call(
     turn_text: str | None = None,
     refreshed_forecast: list[bool] | None = None,
 ) -> JsonValue:
+    if (
+        not _PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT
+        and name in _LEGACY_TOP_LEVEL_TOOL_NAMES
+    ):
+        if session.channel not in ("web", "feishu", "slack") or not (
+            read_capacity_settings(p, db).enabled
+        ):
+            return {"error": "不允许调用此工具"}
+        return {"error": _legacy_tool_retired_error()}
     if name in {"coordination", "prepare_plan_proposal"}:
         allowed_channels = (
             ("web", "feishu", "slack") if name == "coordination" else ("web", "feishu")
@@ -1044,6 +1127,15 @@ def _call(
             }
         try:
             if name == "coordination":
+                fn_name = (
+                    arguments.get("function") if isinstance(arguments, dict) else None
+                )
+                if (
+                    not _PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT
+                    and isinstance(fn_name, str)
+                    and fn_name in _LEGACY_COORDINATION_FUNCTIONS
+                ):
+                    return {"error": _legacy_tool_retired_error()}
                 coord_request = CoordinationInput.model_validate(arguments)
                 if (
                     session.channel == "slack"

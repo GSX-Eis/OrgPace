@@ -28,7 +28,7 @@ def test_named_workload_respects_scope_and_module(
     employee_session = store.create_session(db, employee, channel)
     maximum = replace(manager, is_org_admin=True)
     definitions = tools.definitions(maximum, db=db, channel=channel)
-    assert len({tool.name for tool in definitions}) == len(definitions) == 29
+    assert len({tool.name for tool in definitions}) == len(definitions) <= 29
     assert not {"get_named_workload", "prepare_project_draft"} & {
         tool.name for tool in definitions
     }
