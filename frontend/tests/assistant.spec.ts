@@ -438,8 +438,12 @@ for (const admin of [false, true]) {
       { type: "text", text: "合成输出片段" },
     ])
     await logInUser(page, email, password)
-    await expect(page).toHaveURL("/collab")
-    await page.getByRole("link", { name: "AI 助手", exact: true }).click()
+    if (admin) {
+      await expect(page).toHaveURL("/collab")
+      await page.getByRole("link", { name: "AI 助手", exact: true }).click()
+      await expect(page).toHaveURL("/assistant")
+      await page.getByRole("link", { name: "企业管理", exact: true }).click()
+    }
     await expect(page).toHaveURL(admin ? "/assistant?mode=admin" : "/assistant")
     const log = page.getByRole("log", {
       name: admin ? "管理助手对话" : "工作助手对话",

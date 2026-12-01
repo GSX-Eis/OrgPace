@@ -106,10 +106,12 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
     return (await r.json()) as T
   }
   const [adm, mgr, d] = [setup.adminToken, setup.managerToken, mondays()]
-  const empC = (setup.accounts as EmployeeAccount[]).find(
-    (a) => a.employee_code === "C",
-  )
-  if (!empC) throw new Error("Missing C")
+  const accts = setup.accounts as EmployeeAccount[]
+  const [empB, empC] = [
+    accts.find((a) => a.employee_code === "B"),
+    accts.find((a) => a.employee_code === "C"),
+  ]
+  if (!empB?.account || !empC?.department) throw new Error("Missing B/C")
   const wOps = (
     gid: string,
     title: string,
@@ -144,6 +146,12 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
     visibility_mode: "open",
     approval_mode: "direct_consent",
   })
+  const grant = {
+    user_id: empB.account.user_id,
+    role: "dept_manager",
+    department_id: empC.department.id,
+  }
+  await reqJ("POST", "/role-grants", adm, grant)
   await reqJ("PUT", "/capacity/weeks", setup.targetManagerToken, {
     start_week: d.mon,
     end_week: d.mon,
