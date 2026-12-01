@@ -433,4 +433,12 @@ EN: dict[str, str] = {
     "未找到目标任务": "Target task not found",
     "未找到该协作草稿卡": "Collaboration draft card not found",
     "指定的待排除协作提议不存在或与当前预览不一致": "The specified collaboration proposal to exclude does not exist or does not match the current preview",
+    "协作目标「{goal}」受人员可用性或排期变化影响，预计顺延 {days} 天，请前往网页助手重排。": 'Collaboration goal "{goal}" is impacted by collaborator availability or schedule changes (projected delay: {days} day(s)). Open the web assistant to replan.',
+    "协作目标「{goal}」受协作资源变化影响，当前排期存在超载或冲突风险，请前往网页助手重排。": 'Collaboration goal "{goal}" is impacted by collaboration resource changes, with overload or schedule conflict risks. Open the web assistant to replan.',
+    "协作目标「{goal}」受协作资源变化影响，请前往网页助手重排。": 'Collaboration goal "{goal}" is impacted by collaboration resource changes. Open the web assistant to replan.',
+    "协作目标「{goal}」因 {names} 离职，相关工作需要重新安排，请前往网页助手重排。": 'Collaboration goal "{goal}" is impacted because {names} left the organization; related work needs replanning. Open the web assistant to replan.',
+    "协作目标「{goal}」因 {names} 关联任务已逾期，预计顺延 {days} 天，请前往网页助手重排。": 'Collaboration goal "{goal}" has overdue linked tasks for {names} (projected delay: {days} day(s)). Open the web assistant to replan.',
+    "协作目标「{goal}」因 {names} 关联任务已转交，相关排期可能需要调整，请前往网页助手重排。": 'Collaboration goal "{goal}" has handed-over linked tasks for {names}; schedules may need adjustment. Open the web assistant to replan.',
+    "协作目标「{goal}」因 {names} 可用性或负荷变化，预计顺延 {days} 天，请前往网页助手重排。": 'Collaboration goal "{goal}" is impacted by availability or workload changes for {names} (projected delay: {days} day(s)). Open the web assistant to replan.',
+    "协作目标「{goal}」因 {names} 可用性或负荷变化出现超载或冲突风险，请前往网页助手重排。": 'Collaboration goal "{goal}" has schedule conflicts or overload due to availability or workload changes for {names}. Open the web assistant to replan.',
 }

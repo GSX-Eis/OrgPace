@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -34,6 +35,44 @@ from app.domains.inbox.models import InboxItem, InboxKind, InboxTargetType
 from app.domains.inbox.service import add_item
 from app.domains.org.models import Employee
 from app.i18n import bilingual
+from app.worker.enqueue import defer_rt_feedback
+
+
+def snapshot_employee_weeks(
+    s: Session, oid: UUID, eid: UUID, start: date, end: date
+) -> dict[str, dict[str, int | str | None]]:
+    """Snapshot per-week capacity and load baseline before a capacity write."""
+    sw, ew = calendar.week_start(start), calendar.week_start(end)
+    if sw > ew:
+        return {}
+    n = (ew - sw).days // 7 + 1
+    out: dict[str, dict[str, int | str | None]] = {}
+    for w in calendar.loads(s, oid, [eid], sw, n)[eid]:
+        src = "confirmed" if w.other_percent is not None else w.forecast_source
+        c, o, f = w.capacity_percent, w.other_percent, w.forecast_other_percent
+        out[w.week_start.isoformat()] = {
+            "capacity_percent": c,
+            "other_percent": o,
+            "forecast_other_percent": f,
+            "source": src or "unconfirmed",
+        }
+    return out
+
+
+def _defer_cap(
+    s: Session,
+    o: UUID,
+    e: UUID,
+    r: tuple[date, date],
+    b: dict[str, Any],
+    k: str = "leave",
+) -> None:
+    pl = {
+        "before_weeks": b,
+        "start_date": r[0].isoformat(),
+        "end_date": r[1].isoformat(),
+    }
+    defer_rt_feedback(s, o, trigger_kind=k, employee_id=e, payload=pl)
 
 
 def _group_dates(days: list[date]) -> list[tuple[date, date]]:
@@ -288,17 +327,25 @@ def set_weeks(
             raise CapacityForbidden()
         subjects.append(subject)
         by_id[subject.id] = subject
+    oid, sw, ew = principal.org_id, body.start_week, body.end_week
+    before_snaps = {
+        i.employee_id: snapshot_employee_weeks(session, oid, i.employee_id, sw, ew)
+        for i in body.items
+    }
+    rt_kinds: dict[UUID, str] = {}
     for item in body.items:
         subject = by_id[item.employee_id]
         for offset in range((body.end_week - body.start_week).days // 7 + 1):
             week = body.start_week + timedelta(weeks=offset)
-            before = set_week(
-                principal,
-                session,
-                item.employee_id,
-                item.other_percent,
-                week,
-            )
+            set_week(principal, session, item.employee_id, item.other_percent, week)
+            b_row = before_snaps[item.employee_id][week.isoformat()]
+            before = b_row["other_percent"]
+            prev = before if before is not None else b_row["forecast_other_percent"]
+            has_l = bool(item.on_leave or item.leave_dates is not None)
+            if prev is None or (isinstance(prev, int) and item.other_percent > prev):
+                rt_kinds[item.employee_id] = "load_change"
+            elif has_l or item.capacity_percent is not None:
+                rt_kinds.setdefault(item.employee_id, "leave")
             audit(
                 principal,
                 session,
@@ -338,6 +385,9 @@ def set_weeks(
         )
     session.flush()
     refresh_org_forecasts(session, principal.org_id, employee_ids=list(by_id))
+    rng, oid = (body.start_week, body.end_week), principal.org_id
+    for eid, kind in rt_kinds.items():
+        _defer_cap(session, oid, eid, rng, before_snaps[eid], kind)
     data = views(principal, session, subjects)
     return WorkloadList(data=data, count=len(data))
 
@@ -418,6 +468,9 @@ def register_unavailability(
         and subject.department_id not in principal.managed_department_ids
     ):
         raise CapacityForbidden()
+    before_weeks = snapshot_employee_weeks(
+        session, principal.org_id, body.employee_id, body.start_date, body.end_date
+    )
     payload = body.model_dump()
     row = CapacityUnavailability(
         org_id=principal.org_id,
@@ -471,6 +524,8 @@ def register_unavailability(
                     message_en=msg_en,
                 ),
             )
+    rng = (row.start_date, row.end_date)
+    _defer_cap(session, principal.org_id, body.employee_id, rng, before_weeks)
     return unavailability_public(principal, session, row, subject)
 
 
@@ -498,6 +553,9 @@ def delete_unavailability(
         and subject.department_id not in principal.managed_department_ids
     ):
         raise CapacityForbidden()
+    before_weeks = snapshot_employee_weeks(
+        session, principal.org_id, row.employee_id, row.start_date, row.end_date
+    )
     session.delete(row)
     session.flush()
     audit(
@@ -527,4 +585,6 @@ def delete_unavailability(
             msg_zh,
             message_en=msg_en,
         )
+    rng = (row.start_date, row.end_date)
+    _defer_cap(session, principal.org_id, row.employee_id, rng, before_weeks)
     return unavailability_public(principal, session, row, subject)

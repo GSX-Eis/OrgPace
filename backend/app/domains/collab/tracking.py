@@ -23,6 +23,7 @@ from app.domains.org.models import (
     Organization,
 )
 from app.domains.work.models import Task
+from app.worker.enqueue import defer_rt_feedback
 
 _CSV_DONE_STATUSES = frozenset(
     {"done", "completed", "closed", "完成", "已完成", "已关闭"}
@@ -177,6 +178,7 @@ def refresh_tracking_for_org(
     task_owners = _load_task_owner_employees(session, org_id, tasks_by_id)
 
     updated = 0
+    rt_alerts: list[tuple[CollabCommitment, CommitmentTrackingState]] = []
     for row in commitments:
         task = (
             tasks_by_id.get(row.linked_task_id)
@@ -199,6 +201,23 @@ def refresh_tracking_for_org(
             row.tracking_changed_at = eff_now
             session.add(row)
             updated += 1
+            if new_state in (
+                CommitmentTrackingState.OVERDUE,
+                CommitmentTrackingState.HANDED_OVER,
+            ):
+                rt_alerts.append((row, new_state))
     if updated:
         session.flush()
+    for row, state in rt_alerts:
+        delay_days = max(1, (current_date - row.end_date).days)
+        is_ov = state == CommitmentTrackingState.OVERDUE
+        kind = "tracking_overdue" if is_ov else "tracking_handed_over"
+        pl = {
+            "commitment_id": str(row.id),
+            "work_id": str(row.work_id),
+            "delay_days": delay_days,
+        }
+        defer_rt_feedback(
+            session, org_id, trigger_kind=kind, employee_id=row.employee_id, payload=pl
+        )
     return updated

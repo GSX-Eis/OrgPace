@@ -40,12 +40,13 @@ from app.domains.capacity.workload_views import (
     workload_reviewer_names,
     workload_reviewers,
 )
-from app.domains.capacity.workload_weeks import set_week
+from app.domains.capacity.workload_weeks import set_week, snapshot_employee_weeks
 from app.domains.inbox.models import InboxItem, InboxKind, InboxTargetType
 from app.domains.inbox.service import add_item
 from app.domains.org.models import Employee, EmploymentStatus
 from app.domains.review.routing import can_review, reviewable_employees, reviewers_for
 from app.i18n import bilingual, tr, use_locale
+from app.worker.enqueue import defer_rt_feedback
 
 
 class WorkloadWeekExpired(HTTPException):
@@ -235,7 +236,11 @@ def decide_workload_request(
             CapacityWeek.week_start == start,
         )
     ).one_or_none()
+    before_weeks: dict[str, dict[str, int | str | None]] = {}
     if body.approve:
+        before_weeks = snapshot_employee_weeks(
+            session, principal.org_id, row.employee_id, start, end
+        )
         for offset in range((end - start).days // 7 + 1):
             set_week(
                 principal,
@@ -335,4 +340,17 @@ def decide_workload_request(
         )
         add_item(session, notice)
         record_capacity_inbox_link(session, notice, workload_request_id=row.id)
+    if body.approve:
+        defer_rt_feedback(
+            session,
+            principal.org_id,
+            trigger_kind="load_change",
+            employee_id=row.employee_id,
+            payload={
+                "before_weeks": before_weeks,
+                "start_week": start.isoformat(),
+                "end_week": end.isoformat(),
+                "request_id": str(row.id),
+            },
+        )
     return WorkloadRequestPublic.model_validate(row)
