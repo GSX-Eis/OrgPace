@@ -29,6 +29,14 @@ EXCEPTIONS = {
     "app.domains.change_request.schemas",
     "app.domains.source.models",
 }
+COLLAB_CAPACITY_ALLOWED = tuple(
+    f"app.domains.capacity.{m}"
+    for m in ("models", "calendar", "workload_weeks", "settings", "forecast")
+)
+
+
+def _is_collab_allowed(m: str) -> bool:
+    return any(m == a or m.startswith(f"{a}.") for a in COLLAB_CAPACITY_ALLOWED)
 
 
 def imports(path: Path, relative: str) -> list[str]:
@@ -52,6 +60,7 @@ def violations(root: Path) -> list[str]:
         relative = path.relative_to(root).as_posix()
         inside = relative.startswith("domains/capacity/")
         planning = relative.startswith("domains/planning/")
+        collab = relative.startswith("domains/collab/")
         entrypoint = relative in ENTRYPOINTS or relative.startswith(
             ("domains/bot/", "domains/im/")
         )
@@ -59,6 +68,7 @@ def violations(root: Path) -> list[str]:
             if (
                 not inside
                 and not entrypoint
+                and not (collab and _is_collab_allowed(module))
                 and not (
                     relative == "domains/admin_assistant/registry.py"
                     and module
@@ -150,7 +160,7 @@ def violations(root: Path) -> list[str]:
                 or module.startswith("app.domains.change_request")
             ):
                 errors.append(f"{relative}: {module}")
-            if inside and module.startswith("app.domains.planning"):
+            if (collab or inside) and module.startswith("app.domains.planning"):
                 errors.append(f"{relative}: {module}")
             if (
                 inside
@@ -234,6 +244,13 @@ def test_capacity_import_boundaries() -> None:
         ("worker/tasks.py", "from app.domains.capacity import tracking"),
         ("worker/other.py", f"from {TRACKING_MODULE} import recompute"),
         ("domains/source/sync.py", f"from {TRACKING_MODULE} import recompute"),
+        ("domains/collab/bad.py", "from app.domains import capacity"),
+        ("domains/collab/bad.py", "from app.domains.capacity import demand"),
+        ("domains/collab/bad.py", "from app.domains.capacity.proposal import accept"),
+        ("domains/collab/bad.py", "from app.domains.capacity.assignment import create"),
+        ("domains/collab/bad.py", "from app.domains.capacity.project import get"),
+        ("domains/collab/bad.py", "from app.domains.capacity.extension import request"),
+        ("domains/collab/bad.py", "from app.domains.planning import snapshot"),
     ],
 )
 def test_import_counterexamples(tmp_path: Path, relative: str, source: str) -> None:
@@ -241,6 +258,16 @@ def test_import_counterexamples(tmp_path: Path, relative: str, source: str) -> N
     path.parent.mkdir(parents=True)
     path.write_text(source)
     assert violations(tmp_path)
+
+
+def test_collab_capacity_whitelist(tmp_path: Path) -> None:
+    path = tmp_path / "domains/collab/good.py"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        "from app.domains.capacity.models import CapacitySetting\n"
+        "from app.domains.capacity import calendar, workload_weeks, settings, forecast\n"
+    )
+    assert violations(tmp_path) == []
 
 
 def test_admin_assistant_capacity_read_entrypoint(tmp_path: Path) -> None:
@@ -809,8 +836,14 @@ def test_capacity_routes_split_and_private_playwright_router_gating(
         for route in mod.router.routes
         if isinstance(route, APIRoute)
     ]
-    assert len(split_routes) == 48
-    assert len(capacity.router.routes) == 48
+    split_route_names = [route.name for route in split_routes]
+    mounted_route_names = [
+        route.name for route in capacity.router.routes if isinstance(route, APIRoute)
+    ]
+    assert len(split_route_names) == 48
+    assert len(set(split_route_names)) == 48
+    assert set(split_route_names) == set(capacity._LEGACY_ROUTE_ORDER)
+    assert mounted_route_names == list(capacity._LEGACY_ROUTE_ORDER)
     assert not hasattr(capacity, "playwright_router")
     assert all(route.tags == ["capacity"] for route in split_routes)
     assert all("legacy-accepted-demands" not in route.path for route in split_routes)

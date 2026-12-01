@@ -202,6 +202,10 @@ export function invalidateWorkloadMutation(
     capacityKeys.carryOverPreview(orgId),
     capacityKeys.planningAll(orgId),
     capacityKeys.demandBasisRoot(orgId),
+    capacityKeys.projects(orgId),
+    capacityKeys.projectRoot(orgId),
+    capacityKeys.trackingRoot(orgId),
+    capacityKeys.trackingRiskRoot(orgId),
   ]
   if (options?.unavailability) keys.push(capacityKeys.unavailabilityRoot(orgId))
   if (options?.forecastConfig) {

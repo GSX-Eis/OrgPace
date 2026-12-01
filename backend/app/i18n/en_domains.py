@@ -514,4 +514,20 @@ EN: dict[str, str] = {
     "补充证据不能改变陈述或等级": "Attaching evidence cannot change the statement or level",
     "初稿没有使用词典能力和支持证据的判断": "Initial draft has no claims using dictionary capabilities and supporting evidence",
     "平台工具调用失败": "Platform tool call failed",
+    # Collaboration Policy Shell
+    "无权执行此协作操作": "You do not have permission to perform this collaboration action",
+    "任何人都不能批准自己的请求": "No one can approve their own request",
+    "跨租户访问被拒绝": "Cross-tenant access denied",
+    "跨租户操作被拒绝": "Cross-tenant operation denied",
+    "跨租户审批被拒绝": "Cross-tenant approval denied",
+    "系统账号不可执行人工审批": "System accounts cannot perform manual approvals",
+    "仅目标负责人可执行此审批": "Only the goal owner can perform this approval",
+    "仅被协作员工本人可执行同意或拒绝": "Only the collaborating employee can accept or decline",
+    "仅管辖经理或授权代理可执行此审批": "Only a managing manager or authorized delegate can perform this approval",
+    "未知审批角色": "Unknown approval role",
+    # Collaboration Feedback
+    "未找到这条协作承诺": "Collaboration commitment not found",
+    "系统账号不可提交工作反馈": "System accounts cannot submit work feedback",
+    "不能给自己提交工作反馈": "Cannot submit work feedback for yourself",
+    "协作承诺完成后才能写反馈": "Feedback can only be written after the collaboration commitment is completed",
 }

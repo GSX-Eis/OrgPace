@@ -95,6 +95,16 @@ class ForecastModifierKind(StrEnum):
     DELTA = "delta"
 
 
+class VisibilityMode(StrEnum):
+    OPEN = "open"
+    DEPARTMENT_SCOPED = "department_scoped"
+
+
+class ApprovalMode(StrEnum):
+    DIRECT_CONSENT = "direct_consent"
+    MANAGER_ROUTED = "manager_routed"
+
+
 class CapacitySetting(TenantRecord, table=True):
     __tablename__ = "capacity_setting"
     __table_args__ = (
@@ -105,12 +115,30 @@ class CapacitySetting(TenantRecord, table=True):
             "default_allocation_cap_percent BETWEEN 50 AND 100",
             name="capacity_setting_default_cap",
         ),
+        CheckConstraint(
+            "visibility_mode IN ('open', 'department_scoped')",
+            name="capacity_setting_visibility_mode",
+        ),
+        CheckConstraint(
+            "approval_mode IN ('direct_consent', 'manager_routed')",
+            name="capacity_setting_approval_mode",
+        ),
     )
     enabled: bool = False
     requester_policy: RequesterPolicy = Field(
         default=RequesterPolicy.EVERYONE, sa_type=enum_type(RequesterPolicy)
     )
     default_allocation_cap_percent: int = 70
+    visibility_mode: VisibilityMode = Field(
+        default=VisibilityMode.DEPARTMENT_SCOPED,
+        sa_type=enum_type(VisibilityMode),
+        sa_column_kwargs={"server_default": "department_scoped"},
+    )
+    approval_mode: ApprovalMode = Field(
+        default=ApprovalMode.MANAGER_ROUTED,
+        sa_type=enum_type(ApprovalMode),
+        sa_column_kwargs={"server_default": "manager_routed"},
+    )
     updated_by_user_id: UUID
     updated_at: datetime = Field(
         default_factory=utc_now, sa_type=DateTime(timezone=True)

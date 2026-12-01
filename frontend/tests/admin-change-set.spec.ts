@@ -431,7 +431,7 @@ test("Feishu draft keeps credentials private and requires a second confirmation"
   expect((await read()).enabled).toBe(true)
   await page.getByRole("button", { name: "配置 飞书", exact: true }).click()
   await expect(form.getByLabel("应用密钥", { exact: true })).toHaveValue("")
-  await expectChineseCopy(page, ["IM", "Telegram"])
+  await expectChineseCopy(page, ["IM", "Telegram", "Slack"])
 })
 
 test("saving credentials and retesting clear the previous apply error", async ({

@@ -1,0 +1,1264 @@
+"""Spec-First tests (C1-C5 & Policy Shell) for 6 collab primitives and Web/IM guards."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from collections.abc import Generator
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+from typing import Any, cast
+from uuid import UUID, uuid4
+
+import httpx
+import pytest
+from fastapi import HTTPException
+from pydantic import JsonValue
+from sqlalchemy import delete
+from sqlmodel import Session, col, select
+
+from app.authz.deps import get_org_principal
+from app.authz.principal import Principal
+from app.core.config import settings
+from app.core.db import engine
+from app.domains import scheduling_core as sc
+from app.domains.base import utc_now
+from app.domains.bot import collab_tools, core, delivery, prompts, schemas, store, tools
+from app.domains.capability import models as capm
+from app.domains.capacity import assistant as capacity_assistant
+from app.domains.capacity import models as cap
+from app.domains.collab import commit_gate, patch_codec
+from app.domains.collab import models as cm
+from app.domains.evidence import models as em
+from app.domains.im import actions, rendering
+from app.domains.im.adapters.base import Event
+from app.domains.im.adapters.feishu import Feishu
+from app.domains.im.adapters.slack import Slack
+from app.domains.im.models import ImAction
+from app.domains.org import models as om
+from app.domains.profile.models import ProfileVersion
+from app.models import User
+from tests.utils.org import cleanup_new_users, delete_test_organization
+
+W1, W1_E = date(2026, 12, 7), date(2026, 12, 11)
+W2, W2_E = date(2026, 12, 14), date(2026, 12, 18)
+NOW, u = datetime(2026, 12, 7, 9, 0, tzinfo=UTC), uuid4
+
+
+class _Env:
+    def __init__(self) -> None:
+        self.oid, self.foid, self.da, self.db_ = u(), u(), u(), u()
+        self.gid, self.w1, self.w2, self.p_rej = u(), u(), u(), u()
+        self.users: dict[str, tuple[UUID, UUID, str]] = {}
+
+
+def _ins(db: Session, oid: UUID, cls: Any, cols: str, *rows: Any) -> Any:
+    cs = cols.split()
+    objs = [cls(org_id=oid, **dict(zip(cs, r, strict=True))) for r in rows]
+    db.add_all(objs)
+    db.flush()
+    return objs[0] if len(objs) == 1 else objs
+
+
+@pytest.fixture(scope="module")
+def env(db: Session) -> Generator[_Env]:
+    session, e = db, _Env()
+    g, w1, w2, pr, org = e.gid, e.w1, e.w2, e.p_rej, e.oid
+    with Session(engine) as sdb:
+        ex_uids = set(sdb.exec(select(User.id)).all())
+
+        def put(c: Any, cols: str, *rows: Any, oid: UUID = org) -> Any:
+            return _ins(sdb, oid, c, cols, *rows)
+
+        o1 = om.Organization(id=org, slug=f"cbi-{org.hex[:8]}", name="C")
+        o2 = om.Organization(id=e.foid, slug=f"cbi-{e.foid.hex[:8]}", name="F")
+        sdb.add_all([o1, o2])
+        sdb.flush()
+        df = u()
+        put(om.Department, "id name", (e.da, "A"), (e.db_, "B"))
+        put(om.Department, "id name", (df, "F"), oid=e.foid)
+        A, M = om.Role.ORG_ADMIN, om.Role.DEPT_MANAGER
+        specs: tuple[tuple[str, UUID, UUID, str, Any], ...] = (
+            ("admin", org, e.da, "合成管理员", (A, None)),
+            ("owner", org, e.da, "合成负责人", (M, e.da)),
+            ("emp_a", org, e.da, "合成甲员工", None),
+            ("emp_b1", org, e.db_, "合成乙一", None),
+            ("emp_b2", org, e.db_, "合成乙二", None),
+            ("foreign", e.foid, df, "合成外租户", (A, None)),
+        )
+        for k, oid, did, nm, rg in specs:
+            uid, eid, ml = u(), u(), f"cbi-{u().hex[:8]}@t.local"
+            sdb.add(User(id=uid, username=ml, email=ml, hashed_password="x"))
+            sdb.flush()
+            put(om.Employee, "id department_id display_name", (eid, did, nm), oid=oid)
+            mem = put(om.OrgMembership, "user_id employee_id", (uid, eid), oid=oid)
+            if rg:
+                rgc = "membership_id role department_id"
+                put(om.RoleGrant, rgc, (mem.id, *rg), oid=oid)
+            e.users[k] = (uid, eid, nm)
+        um = {k: v[0] for k, v in e.users.items()}
+        em_ = {k: v[1] for k, v in e.users.items()}
+        put(cap.CapacitySetting, "enabled updated_by_user_id", (True, um["admin"]))
+        fcs = (True, um["foreign"])
+        put(cap.CapacitySetting, "enabled updated_by_user_id", fcs, oid=e.foid)
+        SV, CD = capm.CapabilitySchemaVersion, capm.CapabilityDefinition
+        sv = put(SV, "version status", (1, capm.SchemaStatus.ACTIVE))
+        lv = [{"key": k, "label": k, "description": k} for k in ("junior", "routine")]
+        dc = "schema_version_id key name level_rubric"
+        cd = put(CD, dc, (sv.id, "backend", "后端", {"levels": lv}))
+        cd_fe = put(CD, dc, (sv.id, "frontend", "前端", {"levels": lv}))
+        rq = [{"key": "backend", "minimum_level": "routine", "required": True}]
+        RK, DK, CK = cm.RelationKind, cm.DependencyKind, cm.CollaborationKind
+        G, W, R = cm.CollabGoal, cm.CollabWork, cm.CollabRelation
+        C, P, PA = cm.CollabCommitment, cm.CollabPatch, cm.CollabPatchApproval
+        b1, ea_, b2 = em_["emp_b1"], em_["emp_a"], em_["emp_b2"]
+        adm, own, w2i, w2e = um["admin"], um["owner"], W2.isoformat(), W2_E.isoformat()
+        oc: dict[str, Any] = {"commitment_id": str(u()), "person_id": str(b1)}
+        oc |= {"work_id": str(w2), "allocation_percent": 20}
+        oc |= {"start_date": w2i, "end_date": w2e}
+        gc = "id title target_start target_end status owner_user_id"
+        put(G, gc, (g, "协作", W1, W2_E, cm.GoalStatus.ACTIVE, own))
+        wc = "id goal_id title window_start window_end required_capabilities allocation_percent"
+        put(W, wc, (w1, g, "接口", W1, W1_E, rq, 30), (w2, g, "联调", W2, W2_E, rq, 40))
+        rc = "goal_id relation_kind source_work_id target_work_id dependency_kind"
+        put(R, rc, (g, RK.WORK_DEPENDENCY, w1, w2, DK.FINISH_TO_START))
+        pcc = "goal_id relation_kind work_id source_employee_id target_employee_id collaboration_kind"
+        put(R, pcc, (g, RK.PERSON_COLLABORATION, w1, b1, ea_, CK.HANDOFF))
+        cc = "goal_id work_id employee_id allocation_percent start_date end_date"
+        put(C, cc, (g, w1, b1, 40, W1, W1_E), (g, w2, ea_, 30, W2, W2_E))
+        cwc = "employee_id week_start other_percent confirmed_by_user_id"
+        cws = [(i, w, 20, adm) for i in (ea_, b1, b2) for w in (W1, W2)]
+        put(cap.CapacityWeek, cwc, *cws)
+        pk, ps = cm.PatchKind.PROPOSE, cm.PatchStatus.FAILED
+        ops = [{"op": "upsert_commitment", "commitment": oc}]
+        pc = "id goal_id kind status fail_reason ops proposed_by_user_id"
+        put(P, pc, (pr, g, pk, ps, "rejected", ops, own))
+        pac = "patch_id approver_user_id subject_employee_id approval_role decision reason"
+        ar, ad = cm.ApprovalRole.SELF_CONSENT, cm.ApprovalDecision.REJECTED
+        put(PA, pac, (pr, um["emp_b1"], b1, ar, ad, "个人家庭原因"))
+        et = (em.EvidenceKind.SELF_REPORT, em.Visibility.RESTRICTED)
+        evs: tuple[Any, ...] = ({"k": "v"}, *et, {}, em.EvidenceStatus.ACTIVE, NOW)
+        ec = "subject_employee_id source source_ref title content_hash content kind visibility provenance status occurred_at"
+        pvc = "subject_employee_id revision schema_version_id snapshot published_at published_by"
+        for k, srcs in (("emp_b1", ("jira", "jira")), ("emp_b2", ("manual",))):
+            eid, refs = em_[k], []
+            for src in srcs:
+                rf = f"{eid.hex[:6]}-{src}-{u().hex[:4]}"
+                ev = put(em.Evidence, ec, (eid, src, rf, rf, rf, *evs))
+                refs.append({"id": str(ev.id)})
+            fe_rf = f"{eid.hex[:6]}-fe-{u().hex[:4]}"
+            fe_ev = put(em.Evidence, ec, (eid, "jira", fe_rf, fe_rf, fe_rf, *evs))
+            cls = [
+                {
+                    "id": str(u()),
+                    "capability_definition_id": str(c.id),
+                    "level": "routine",
+                    "assessment_status": "confirmed",
+                    "evidence": r,
+                }
+                for c, r in ((cd, refs), (cd_fe, [{"id": str(fe_ev.id)}]))
+            ]
+            put(
+                ProfileVersion,
+                pvc,
+                (eid, 1, sv.id, {"claims": cls}, NOW, {"actor_type": "user"}),
+            )
+        sdb.commit()
+    try:
+        yield e
+    finally:
+        session.rollback()
+        with Session(engine) as cdb:
+            delete_test_organization(cdb, org, e.foid)
+            cleanup_new_users(cdb, ex_uids)
+            cdb.commit()
+
+
+def _p(db: Session, env: _Env, key: str) -> Principal:
+    oid = env.foid if key == "foreign" else env.oid
+    p = get_org_principal(oid, db.get_one(User, env.users[key][0]), db)
+    da = frozenset({env.da})
+    return replace(p, managed_department_ids=da) if key == "admin" else p
+
+
+def _s(db: Session, p: Principal, ch: Any = "web") -> Any:
+    return store.create_session(db, p, ch)
+
+
+def _mode(db: Session, oid: UUID, en: bool, vis: str = "department_scoped") -> None:
+    cs = cap.CapacitySetting
+    r = db.exec(select(cs).where(cs.org_id == oid)).one()
+    r.enabled, r.visibility_mode = en, cap.VisibilityMode(vis)
+    db.add(r)
+    db.commit()
+
+
+def _freeze(db: Session, oid: UUID) -> tuple[str, ...]:
+    db.expire_all()
+    rows: list[str] = []
+    for m in cast(
+        tuple[Any, ...],
+        (
+            cm.CollabGoal,
+            cm.CollabWork,
+            cm.CollabRelation,
+            cm.CollabCommitment,
+            cm.CollabPatch,
+            cm.CollabPatchApproval,
+        ),
+    ):
+        q = select(m).where(col(m.org_id) == oid).order_by(col(m.id))
+        rows.extend(x.model_dump_json() for x in db.exec(q).all())
+    return tuple(rows)
+
+
+def _cc(db: Session, p: Principal, s: Any, fn: str, a: Any) -> dict[str, Any]:
+    res = tools.call(db, p, s, [], "coordination", {"function": fn, "arguments": a})
+    assert isinstance(res, dict)
+    return res
+
+
+def _hide(env: _Env, payload: Any) -> None:
+    raw = json.dumps(payload, ensure_ascii=False)
+    for k in ("emp_b1", "emp_b2"):
+        assert str(env.users[k][1]) not in raw and env.users[k][2] not in raw
+
+
+def _msg0(db: Session, p: Principal, sid: UUID) -> str:
+    msg = store.list_messages(db, p, sid)[0].payload
+    return cast(str, cast(dict[str, Any], msg)["messages"][0]["text"])
+
+
+def _prot(db: Session, p: Principal, sc: dict[str, JsonValue], txt: str) -> str:
+    r = schemas.TurnResponse(messages=[schemas.TextMessage(text=txt)])
+    r._principal, r._scope = p, sc
+    return cast(schemas.TextMessage, delivery.protect(db, r).messages[0]).text
+
+
+@pytest.mark.parametrize("role", ["admin", "owner", "emp_a"])
+@pytest.mark.parametrize("ch", ["web", "feishu", "slack"])
+def test_c1_role_channel(db: Session, env: _Env, role: str, ch: str) -> None:
+    _mode(db, env.oid, True, "open")
+    p = _p(db, env, role)
+    defs = tools.definitions(p, db=db, channel=ch)
+    names = {t.name for t in defs}
+    assert len(defs) == len(names)
+    cd = next(t for t in defs if t.name == "coordination")
+    fns = set(cast(Any, cd.parameters)["properties"]["function"]["enum"])
+    c6 = {
+        "inspect_people",
+        "inspect_graph",
+        "analyze_output",
+        "propose_graph_patch",
+        "solve_schedule",
+        "submit_patch_for_confirmation",
+    }
+    if ch == "slack":
+        assert len(defs) <= 29 and fns == c6
+        assert not ({"prepare_plan_proposal", "prepare_leave", "get_demand"} & names)
+    else:
+        assert (len(defs) == 29) if role == "admin" else (len(defs) <= 29)
+        assert c6 <= fns and ("prepare_plan_proposal" in names) is (role != "emp_a")
+    sess, ws, we, gid = _s(db, p, ch), W2.isoformat(), W2_E.isoformat(), str(env.gid)
+    calls = (
+        ("inspect_people", {"window_start": ws, "window_end": we}),
+        ("inspect_graph", {"goal_id": gid}),
+        ("analyze_output", {"view": "schedule", "goal_ids": [gid]}),
+        (
+            "propose_graph_patch",
+            {
+                "goal_id": gid,
+                "ops": [
+                    {"op": "shift_work_window", "work_id": str(env.w2), "delta_days": 0}
+                ],
+            },
+        ),
+    )
+    for fn, kw in calls:
+        assert "error" not in _cc(db, p, sess, fn, kw)
+    blk = {"error": "不允许调用此工具"}
+    if ch == "slack":
+        assert _cc(db, p, sess, "get_named_workload", {"name": "x", "weeks": 1}) == blk
+        assert tools.call(db, p, sess, [], "prepare_leave", {"dates": [ws]}) == blk
+    pr = prompts.system_prompt(db, p, ch)
+    assert all(
+        w in pr
+        for w in (
+            "协作邀请",
+            "老带新结对建议",
+            "延期影响提示",
+            "propose_graph_patch",
+            "solve_schedule",
+            "submit_patch_for_confirmation",
+        )
+    )
+    _mode(db, env.oid, False)
+    try:
+        off_names = {t.name for t in tools.definitions(p, db=db, channel=ch)}
+        assert "coordination" not in off_names
+        off_pr = prompts.system_prompt(db, p, ch)
+        assert all(
+            w not in off_pr
+            for w in (
+                "inspect_people",
+                "propose_graph_patch",
+                "submit_patch_for_confirmation",
+            )
+        )
+        assert _cc(db, p, sess, "inspect_graph", {}) == blk
+        assert _cc(db, p, sess, "solve_schedule", {"goal_id": gid}) == blk
+    finally:
+        _mode(db, env.oid, True)
+
+
+def test_c2_inspect_people_threshold_and_privacy(db: Session, env: _Env) -> None:
+    _mode(db, env.oid, True, "department_scoped")
+    ea, ws, we = _p(db, env, "emp_a"), W2.isoformat(), W2_E.isoformat()
+    sa = _s(db, ea)
+    req = [{"key": "backend", "minimum_level": "routine", "required": True}]
+    base: dict[str, Any] = {"window_start": ws, "window_end": we}
+    base["required_capabilities"] = req
+    for mev, wh, evp in ((0, False, False), (1, False, True), (2, True, False)):
+        ip = _cc(db, ea, sa, "inspect_people", {**base, "min_evidence_count": mev})
+        assert ip["withheld"] is wh and ip["matched_count"] is None
+        assert (not wh) or (ip["conclusion"] is None)
+        assert (not evp) or (ip["visible_people"] == [])
+        _hide(env, ip)
+    bad = {"window_start": we, "window_end": ws}
+    assert "error" in _cc(db, ea, sa, "inspect_people", bad)
+
+
+def test_c3_inspect_graph_rejection_and_readonly(db: Session, env: _Env) -> None:
+    _mode(db, env.oid, True, "department_scoped")
+    snap, gid, pid = _freeze(db, env.oid), str(env.gid), str(env.p_rej)
+    sa, sb1 = _s(db, _p(db, env, "emp_a")), _s(db, _p(db, env, "emp_b1"))
+    cases = (("emp_a", sa, False), ("owner", sa, False), ("emp_b1", sb1, True))
+    for vk, sv, ok in cases:
+        ig = _cc(db, _p(db, env, vk), sv, "inspect_graph", {"patch_id": pid})
+        raw = json.dumps(ig, ensure_ascii=False)
+        if ok:
+            assert "个人家庭原因" in raw and '"rejected"' in raw
+        else:
+            assert "个人家庭原因" not in raw and '"rejected"' not in raw
+            assert "未达成" in raw and ig["patch"]["approvals"][0]["reason"] is None
+            _hide(env, ig) if vk == "emp_a" else None
+    gr = _cc(db, _p(db, env, "emp_a"), sa, "inspect_graph", {"goal_id": gid})
+    assert gr["goal"]["id"] == gid and len(gr["goal"]["commitments"]) == 2
+    _hide(env, gr)
+    bad = {"goal_id": str(u()), "patch_id": pid}
+    assert "error" in _cc(db, _p(db, env, "emp_a"), sa, "inspect_graph", bad)
+    assert _freeze(db, env.oid) == snap
+
+
+@pytest.mark.parametrize("vis", ["department_scoped", "open"])
+def test_c4_analyze_output(db: Session, env: _Env, vis: str) -> None:
+    _mode(db, env.oid, True, vis)
+    ea, snap = _p(db, env, "emp_a"), _freeze(db, env.oid)
+    gid, w1, sa = str(env.gid), str(env.w1), _s(db, ea)
+    b1_id, b1_name = str(env.users["emp_b1"][1]), env.users["emp_b1"][2]
+    da = {"view": "dependency", "goal_ids": [gid], "delay_work_id": w1, "delay_days": 7}
+    dep = _cc(db, ea, sa, "analyze_output", da)
+    imp = dep["diff_impact"]
+    assert imp is not None and imp["max_cascade_delay_days"] >= 7
+    w2_imp = next(w for w in imp["work_impacts"] if w["work_id"] == str(env.w2))
+    assert w2_imp["cascade_delay_days"] == 5 and len(dep["work_dependencies"]) == 1
+    assert len(dep["person_collaborations"]) == 1
+    sched = _cc(db, ea, sa, "analyze_output", {"view": "schedule", "goal_ids": [gid]})
+    wl = _cc(db, ea, sa, "analyze_output", {"view": "workload", "goal_ids": [gid]})
+    assert len(sched["goals"]) == 1 and len(sched["goals"][0]["works"]) == 2
+    assert len(wl["person_summaries"]) >= 1
+    for out in (dep, sched, wl):
+        assert out["has_redacted_cross_department"] is (vis == "department_scoped")
+        _hide(env, out) if vis == "department_scoped" else cast(Any, None)
+        assert vis != "open" or out["person_names"].get(b1_id) == b1_name
+    if vis == "open":
+        assert sched["total_allocated_percent_weeks"] > 0
+        assert wl["total_committed_work_percent_weeks"] > 0
+    for v in ("schedule", "workload"):
+        va = {"view": v, "goal_ids": [gid], "delay_work_id": w1, "delay_days": 7}
+        err = {"error": "仅 dependency 视图支持影响推演"}
+        assert _cc(db, ea, sa, "analyze_output", va) == err
+    assert _freeze(db, env.oid) == snap
+
+
+def test_c5_cross_tenant_blocked_and_zero_db_writes(db: Session, env: _Env) -> None:
+    _mode(db, env.oid, True, "department_scoped")
+    snap, fg, gid = _freeze(db, env.oid), _p(db, env, "foreign"), str(env.gid)
+    res = _cc(db, fg, _s(db, fg), "inspect_graph", {"goal_id": gid})
+    assert "error" in res and gid not in json.dumps(res)
+    assert _freeze(db, env.oid) == snap
+
+
+def test_collab_policy_shell_multiturn_and_shrink(db: Session, env: _Env) -> None:
+    drop = {"visible_employee_ids", "collab_visible_employee_ids"}
+
+    def mk_sc(p: Principal, rids: set[str], **ex: JsonValue) -> dict[str, JsonValue]:
+        base: dict[str, Any] = store.session_scope(db, p)
+        cr: list[JsonValue] = [*sorted(rids)]
+        kept_sc = {k: cast(JsonValue, v) for k, v in base.items() if k not in drop}
+        return {**kept_sc, "collab_read_employee_ids": cr, **ex}
+
+    _mode(db, env.oid, True, "open")
+    ea, gid = _p(db, env, "emp_a"), str(env.gid)
+    sh, tc = store.state_for_turn, tools.call
+    sess, reads = _s(db, ea), set[str]()
+    ia: dict[str, JsonValue] = {"goal_id": gid, "include_patches": True}
+    arg: dict[str, JsonValue] = {"function": "inspect_graph", "arguments": ia}
+    res = tc(db, ea, sess, [], "coordination", arg, on_collab_read=reads.update)
+    assert "error" not in cast(dict[str, Any], res)
+    assert {str(env.users[k][1]) for k in ("owner", "emp_a", "emp_b1")} <= reads
+    saved = mk_sc(ea, reads, read_scope_format=store.READ_SCOPE_FORMAT)
+    saved["read_employee_ids"] = []
+    store.save_scoped_state(db, ea, sess, {"turn": 1}, scope=saved)
+    m_row: dict[str, JsonValue] = {"steps": [], "scope": saved}
+    m_row["messages"] = [{"type": "text", "text": "协作"}]
+    store.append_message(db, sess, "assistant", m_row)
+    kept: set[str] = set()
+    assert sh(db, ea, sess, on_collab_read=kept.update) == {"turn": 1} and kept == reads
+    assert _msg0(db, ea, sess.id) == "协作" and _prot(db, ea, saved, "开放") == "开放"
+    leg = _s(db, ea)
+    leg_sc = {k: v for k, v in saved.items() if k != "collab_read_employee_ids"}
+    store.save_scoped_state(db, ea, leg, {"legacy": 1}, scope=leg_sc)
+    _mode(db, env.oid, True, "department_scoped")
+    assert sh(db, ea, leg) == {"legacy": 1} and sh(db, ea, sess) is None
+    assert _msg0(db, ea, sess.id) == store.HIDDEN_REPLY
+    assert _prot(db, ea, saved, "乙一详情") == delivery.SCOPE_CHANGED
+    depts = frozenset({env.da, env.db_})
+    mgr_b = replace(_p(db, env, "owner"), managed_department_ids=depts)
+    s_mgr, mr = _s(db, mgr_b), set[str]()
+    ia2: dict[str, JsonValue] = {"goal_id": gid}
+    ma: dict[str, JsonValue] = {"function": "inspect_graph", "arguments": ia2}
+    tc(db, mgr_b, s_mgr, [], "coordination", ma, on_collab_read=mr.update)
+    store.save_scoped_state(db, mgr_b, s_mgr, {"mgr": 1}, scope=mk_sc(mgr_b, mr))
+    mgr_a = replace(mgr_b, managed_department_ids=frozenset({env.da}))
+    assert sh(db, mgr_a, s_mgr) is None
+
+
+_INTERNAL_TERM_RE = re.compile(r"WorldGraph|GraphPatch|RelationEdge|CommitmentEdge")
+
+
+def test_c2_c3_propose_graph_patch_plain_summary_and_readonly(
+    db: Session, env: _Env
+) -> None:
+    _mode(db, env.oid, True, "department_scoped")
+    snap, ea = _freeze(db, env.oid), _p(db, env, "emp_a")
+    sa, gid, w1, w2 = _s(db, ea), str(env.gid), str(env.w1), str(env.w2)
+    b1_id, b2_id, ea_id = (str(env.users[k][1]) for k in ("emp_b1", "emp_b2", "emp_a"))
+    nw1, nw2, aw = str(u()), str(u()), str(u())
+    WN, RE, CE, SP = sc.WorkNode, sc.RelationEdge, sc.CommitmentEdge, sc.patch
+
+    def wn(wid: str, t: str, k: Any = "execution", p: int | None = None) -> sc.WorkNode:
+        return WN(wid, gid, t, t, W1, W1_E, work_kind=k, allocation_percent=p)
+
+    re_m = RE(str(u()), "person_collaboration", b1_id, ea_id, "mentor_review", nw1)
+    aw_n = replace(wn(aw, "验收", "verification"), window_start=W2, window_end=W2_E)
+    split_op = SP.SplitWork(
+        w1,
+        (wn(nw1, "带教", "review_mentoring", 20), wn(nw2, "实现", "execution", 30)),
+        (re_m,),
+        (CE(str(u()), b1_id, nw1, 20, W1, W1_E, "mentor"),),
+    )
+    patch = SP.GraphPatch(
+        ops=(
+            split_op,
+            SP.AddWork(aw_n),
+            SP.AddRelation(RE(str(u()), "work_dependency", nw2, aw, "finish_to_start")),
+            SP.UpsertCommitment(CE(str(u()), b2_id, aw, 20, W2, W2_E)),
+            SP.ShiftWorkWindow(w2, 7, False),
+            SP.InjectRTFeedback("work_delay", work_id=w2, delay_days=3),
+        )
+    )
+    ops = cast(list[JsonValue], patch_codec.encode_patch(patch))
+    res = _cc(db, ea, sa, "propose_graph_patch", {"goal_id": gid, "ops": ops})
+    joined = "\n".join(str(x) for x in cast(list[Any], res["plain_summary"]))
+    kw1 = (
+        "拆分为 2 项",
+        "老带新结对建议",
+        "跨部门协作成员（已脱敏）",
+        "协作邀请",
+        "延期影响提示",
+        "先后顺序",
+    )
+    assert all(w in joined for w in kw1)
+    assert all(
+        s not in joined
+        for s in (
+            W1.isoformat(),
+            W1_E.isoformat(),
+            W2.isoformat(),
+            W2_E.isoformat(),
+            "20%",
+        )
+    )
+    _hide(env, res)
+    assert _INTERNAL_TERM_RE.search(json.dumps(res, ensure_ascii=False)) is None
+    wh_op = [
+        {
+            "op": "upsert_commitment",
+            "commitment": {
+                "commitment_id": str(u()),
+                "person_id": b1_id,
+                "work_id": w2,
+                "allocation_percent": 35,
+                "start_date": W2.isoformat(),
+                "end_date": W2_E.isoformat(),
+            },
+        }
+    ]
+    wh_res = _cc(db, ea, sa, "propose_graph_patch", {"goal_id": gid, "ops": wh_op})
+    assert wh_res["verdict"] == "withheld" and wh_res["feasibility"]["withheld"] is True
+    assert wh_res["plain_summary"] == [
+        "部分跨部门明细按隐私策略已扣留，暂不展示个人级调整摘要。"
+    ]
+    _hide(env, wh_res)
+    assert "35%" not in json.dumps(wh_res, ensure_ascii=False)
+    assert W2.isoformat() not in json.dumps(wh_res["plain_summary"], ensure_ascii=False)
+    rem = SP.GraphPatch(
+        ops=(
+            SP.RemoveWork(w1),
+            SP.MergeWorks((w1, w2), wn(str(u()), "合并")),
+            SP.RemoveRelation(str(u())),
+            SP.RemoveCommitment(str(u())),
+            SP.InjectRTFeedback("load_change"),
+        )
+    )
+    enc = cast(list[JsonValue], patch_codec.encode_patch(rem))
+    vis_ds = collab_tools.cp.VisibilityMode.DEPARTMENT_SCOPED
+    a10 = "\n".join(
+        collab_tools._plain_op_summary(
+            [*enc, {"op": "custom_x", "redacted": True}, *wh_op],
+            ea,
+            vis_ds,
+            {},
+            {w1: "接口", w2: "联调"},
+        )
+    )
+    kw2 = (
+        "移除工作项：接口",
+        "合并为协作工作：合并",
+        "解除协作",
+        "取消一项",
+        "负荷调整",
+        "跨部门协作调整（已脱敏）",
+        "跨部门协作成员（已脱敏） 参与「联调」（已脱敏）",
+    )
+    assert all(w in a10 for w in kw2)
+    assert "35%" not in a10 and W2.isoformat() not in a10
+    assert _INTERNAL_TERM_RE.search(a10) is None
+    for bad in ([{"op": "bad"}], [{"op": "remove_work", "work_id": str(u())}]):
+        pargs: dict[str, JsonValue] = {"goal_id": gid, "ops": bad}
+        err = _cc(db, ea, sa, "propose_graph_patch", pargs)
+        assert "error" in err and _INTERNAL_TERM_RE.search(json.dumps(err)) is None
+        with pytest.raises(HTTPException) as exc:
+            collab_tools.call_collab_function(db, ea, "propose_graph_patch", pargs)
+        assert exc.value.status_code == 422
+    empty = _cc(db, ea, sa, "propose_graph_patch", {"goal_id": gid, "ops": []})
+    assert "error" in empty and _freeze(db, env.oid) == snap
+
+
+def test_c4_solve_schedule_visibility_redaction_and_open_handoff(
+    db: Session, env: _Env
+) -> None:
+    from sqlalchemy import delete
+
+    CG, CW, CC = cm.CollabGoal, cm.CollabWork, cm.CollabCommitment
+    sgid, fgid, sw1, sw2, ow1, ow2 = u(), u(), u(), u(), u(), u()
+    rq = [{"key": "backend", "minimum_level": "routine", "required": True}]
+    fe_rq = [{"key": "frontend", "minimum_level": "routine", "required": True}]
+    gc = "id title target_start target_end status owner_user_id"
+    wc = "id goal_id title window_start window_end required_capabilities headcount allocation_percent"
+    own_uid = env.users["owner"][0]
+    _ins(
+        db,
+        env.oid,
+        CG,
+        gc,
+        (sgid, "联合求解", W2, W2_E, cm.GoalStatus.ACTIVE, own_uid),
+        (fgid, "无关来源", W2, W2_E, cm.GoalStatus.ACTIVE, own_uid),
+    )
+    _ins(
+        db,
+        env.oid,
+        CW,
+        wc,
+        (sw1, sgid, "核心A", W2, W2_E, rq, 1, 30),
+        (ow1, fgid, "前端A", W2, W2_E, fe_rq, 1, 20),
+        (ow2, fgid, "前端B", W2, W2_E, fe_rq, 1, 20),
+    )
+    db.commit()
+    try:
+        snap, gid = _freeze(db, env.oid), str(sgid)
+        _mode(db, env.oid, True, "department_scoped")
+        ea = _p(db, env, "emp_a")
+        sa = _s(db, ea)
+
+        def chk_wh(r: dict[str, Any]) -> None:
+            assert (
+                r["status"] == "withheld"
+                and r["withheld"] is True
+                and r["has_redacted_cross_department"] is True
+            )
+            assert r["total_delay_weeks"] is None and "扣留" in r["message"]
+            for k in "filled_work_ids unfilled_work_ids schedule_phases work_shifts assignments suggested_ops".split():
+                assert r[k] == []
+            _hide(env, r)
+
+        sc_wh = _cc(db, ea, sa, "solve_schedule", {"goal_id": gid})
+        chk_wh(sc_wh)
+        assert not _INTERNAL_TERM_RE.search(json.dumps(sc_wh, ensure_ascii=False))
+        assert _freeze(db, env.oid) == snap
+        chk_wh(_cc(db, ea, sa, "solve_schedule", {"goal_id": str(fgid)}))
+        _ins(
+            db,
+            env.oid,
+            CC,
+            "goal_id work_id employee_id allocation_percent start_date end_date",
+            (sgid, sw1, env.users["emp_b1"][1], 30, W2, W2_E),
+        )
+        db.commit()
+        chk_wh(_cc(db, ea, sa, "solve_schedule", {"goal_id": gid}))
+        db.exec(delete(CC).where(col(CC.goal_id) == sgid))
+        db.exec(delete(CW).where(col(CW.id) == sw1))
+        _ins(db, env.oid, CW, wc, (sw2, sgid, "核心双人", W2, W2_E, rq, 2, 30))
+        db.commit()
+        snap2 = _freeze(db, env.oid)
+        dual = _cc(db, ea, sa, "solve_schedule", {"goal_id": gid})
+        assert dual["status"] == "solved" and not dual["withheld"]
+        assert dual["has_redacted_cross_department"] and not dual["suggested_ops"]
+        a0 = dual["assignments"][0]
+        assert len(dual["assignments"]) == 1 and a0["person_redacted"] is True
+        assert a0["person_id"] == "redacted"
+        for k in ("person_name", "allocation_percent", "start_date", "end_date"):
+            assert a0[k] is None
+        _hide(env, dual)
+        assert _freeze(db, env.oid) == snap2
+        for w_rq, wh in (
+            ([{**rq[0], "key": "ops", "required": False}], True),
+            ([{**rq[0], "required": False}], False),
+            ([], False),
+        ):
+            db.exec(delete(CW).where(col(CW.goal_id) == sgid))
+            _ins(db, env.oid, CW, wc, (u(), sgid, "可选", W2, W2_E, w_rq, 2, 30))
+            db.commit()
+            ro = _cc(db, ea, sa, "solve_schedule", {"goal_id": gid})
+            if wh:
+                chk_wh(ro)
+            else:
+                assert ro["status"] == "solved" and not ro["withheld"]
+                assert ro["has_redacted_cross_department"]
+        snap2 = _freeze(db, env.oid)
+        _mode(db, env.oid, True, "open")
+        own, reads = _p(db, env, "owner"), set[str]()
+        so = _s(db, own)
+        s_arg: dict[str, Any] = {
+            "function": "solve_schedule",
+            "arguments": {"goal_id": gid},
+        }
+        opened = tools.call(
+            db, own, so, [], "coordination", s_arg, on_collab_read=reads.update
+        )
+        assert isinstance(opened, dict) and opened["status"] == "solved"
+        assert not opened["withheld"] and len(opened["suggested_ops"]) >= 2 and reads
+        p_arg = {"goal_id": gid, "ops": opened["suggested_ops"]}
+        pv = _cc(db, own, so, "propose_graph_patch", p_arg)
+        assert "error" not in pv and pv["plain_summary"]
+        assert _freeze(db, env.oid) == snap2
+    finally:
+        _mode(db, env.oid, True, "department_scoped")
+        for m, c in ((CC, CC.goal_id), (CW, CW.goal_id), (CG, CG.id)):
+            db.exec(delete(m).where(col(c).in_((sgid, fgid))))
+        db.commit()
+
+
+def test_c5_solve_schedule_incomplete_error_deterministic(
+    db: Session, env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mode(db, env.oid, True, "department_scoped")
+    snap, own = _freeze(db, env.oid), _p(db, env, "owner")
+    so, gid = _s(db, own), str(env.gid)
+
+    def _boom(*_a: Any, **_kw: Any) -> Any:
+        raise sc.SolverIncompleteError("deterministic timeout")
+
+    monkeypatch.setattr(sc.CpSatGraphSolver, "solve", _boom)
+    res = _cc(db, own, so, "solve_schedule", {"goal_id": gid})
+    assert "error" not in res and res["status"] == "incomplete"
+    assert res["suggested_ops"] == [] and res["filled_work_ids"] == []
+    assert set(res["unfilled_work_ids"]) == {str(env.w1), str(env.w2)}
+    assert "未做任何写入" in res["message"]
+    assert _INTERNAL_TERM_RE.search(json.dumps(res, ensure_ascii=False)) is None
+    assert _freeze(db, env.oid) == snap
+
+
+def test_submit_metadata_only_is_not_a_plan(db: Session, env: _Env) -> None:
+    _mode(db, env.oid, True, "open")
+    snap, p = _freeze(db, env.oid), _p(db, env, "owner")
+    try:
+        ops: list[JsonValue] = [{"op": "patch_meta", "note": "Review next week"}]
+        arg: dict[str, JsonValue] = {"goal_id": str(env.gid), "ops": ops}
+        assert "error" in _cc(db, p, _s(db, p), "submit_patch_for_confirmation", arg)
+        assert _freeze(db, env.oid) == snap
+    finally:
+        _mode(db, env.oid, True, "department_scoped")
+
+
+def _cmt_op(pid: str, wid: str, pct: int) -> dict[str, JsonValue]:
+    return {
+        "op": "upsert_commitment",
+        "commitment": {
+            "commitment_id": str(u()),
+            "person_id": pid,
+            "work_id": wid,
+            "allocation_percent": pct,
+            "start_date": W2.isoformat(),
+            "end_date": W2_E.isoformat(),
+        },
+    }
+
+
+def _sp(
+    db: Session,
+    p: Principal,
+    se: Any,
+    cards: list[schemas.Message],
+    gid: str,
+    **a: Any,
+) -> dict[str, Any]:
+    arg = {
+        "function": "submit_patch_for_confirmation",
+        "arguments": {"goal_id": gid, **a},
+    }
+    res = tools.call(db, p, se, cards, "coordination", arg)
+    assert isinstance(res, dict)
+    return res
+
+
+def _rel_op(src: str, dst: str, wid: str) -> dict[str, JsonValue]:
+    return {
+        "op": "add_relation",
+        "relation": {
+            "relation_id": str(u()),
+            "relation_type": "person_collaboration",
+            "kind": "mentor_review",
+            "source_id": src,
+            "target_id": dst,
+            "work_id": wid,
+        },
+    }
+
+
+def test_c2_submit_patch_draft_link_note_and_im_delivery(
+    db: Session, env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "FRONTEND_HOST", "https://orgpace.invalid")
+    _mode(db, env.oid, True, "open")
+    own, snap, cards = (
+        _p(db, env, "owner"),
+        _freeze(db, env.oid),
+        list[schemas.Message](),
+    )
+    so, gid, w2 = _s(db, own), str(env.gid), str(env.w2)
+    b1, ea_id = str(env.users["emp_b1"][1]), str(env.users["emp_a"][1])
+
+    blk = _sp(db, own, so, cards, gid, ops=[_cmt_op(b1, w2, 75)], allow_elastic=False)
+    assert (
+        "error" in blk
+        and blk.get("hard_findings")
+        and not cards
+        and _freeze(db, env.oid) == snap
+    )
+
+    ok_ops: list[JsonValue] = [_cmt_op(b1, w2, 60), _rel_op(b1, ea_id, w2)]
+    g_only = _sp(
+        db,
+        own,
+        so,
+        cards,
+        gid,
+        ops=ok_ops,
+        note="请参考 WorldGraph / GraphPatch 优先联调",
+        allow_elastic=True,
+    )
+    draft_card = cards[-1]
+    assert isinstance(draft_card, schemas.CapacityCard)
+    assert (
+        g_only["status"] == "pending"
+        and g_only["detail_link"]["href"]
+        == f"/collab?goal={gid}&draft={g_only['card_id']}"
+        and str(draft_card.card_id) == g_only["card_id"]
+        and draft_card.actions == []
+        and draft_card.arguments["goal_id"] == gid
+        and draft_card.arguments["allow_elastic"] is True
+        and draft_card.arguments["note"] == "请参考 协作排期 / 协作方案 优先联调"
+        and _INTERNAL_TERM_RE.search(draft_card.model_dump_json()) is None
+        and _freeze(db, env.oid) == snap
+    )
+
+    for bad_pid in (str(u()), str(env.p_rej)):
+        n0 = len(cards)
+        assert (
+            "error"
+            in _sp(
+                db,
+                own,
+                so,
+                cards,
+                gid,
+                ops=ok_ops,
+                allow_elastic=True,
+                patch_id=bad_pid,
+            )
+            and len(cards) == n0
+        )
+    assert _freeze(db, env.oid) == snap
+
+    real_pid = u()
+    _ins(
+        db,
+        env.oid,
+        cm.CollabPatch,
+        "id goal_id kind status ops proposed_by_user_id hold_expires_at",
+        (
+            real_pid,
+            env.gid,
+            cm.PatchKind.PROPOSE,
+            cm.PatchStatus.PENDING,
+            patch_codec.encode_patch(patch_codec.decode_patch(ok_ops)),
+            env.users["owner"][0],
+            utc_now() + commit_gate.HOLD_DURATION,
+        ),
+    )
+    db.commit()
+    try:
+        sp_snap = _freeze(db, env.oid)
+        sub = _sp(
+            db,
+            own,
+            so,
+            cards,
+            gid,
+            ops=ok_ops,
+            note="请优先联调",
+            allow_elastic=True,
+            patch_id=str(real_pid),
+        )
+        assert (
+            sub["status"] == "pending"
+            and sub["detail_link"]["href"] == f"/collab?goal={gid}&patch={real_pid}"
+            and _freeze(db, env.oid) == sp_snap
+        )
+        assert (
+            "error"
+            in _sp(
+                db,
+                own,
+                so,
+                cards,
+                gid,
+                ops=[{"op": "shift_work_window", "work_id": w2, "delta_days": 0}],
+                patch_id=str(real_pid),
+            )
+            and _freeze(db, env.oid) == sp_snap
+        )
+        pt_row = db.get(cm.CollabPatch, real_pid)
+        assert pt_row is not None
+        for exp in (utc_now() - timedelta(minutes=1), None):
+            pt_row.hold_expires_at = exp
+            db.add(pt_row)
+            db.commit()
+            n_exp, exp_snap = len(cards), _freeze(db, env.oid)
+            assert (
+                "error"
+                in _sp(
+                    db,
+                    own,
+                    so,
+                    cards,
+                    gid,
+                    ops=ok_ops,
+                    allow_elastic=True,
+                    patch_id=str(real_pid),
+                )
+                and len(cards) == n_exp
+                and _freeze(db, env.oid) == exp_snap
+            )
+    finally:
+        db.exec(delete(cm.CollabPatch).where(col(cm.CollabPatch.id) == real_pid))
+        db.commit()
+
+    card = cards[-1]
+    assert (
+        isinstance(card, schemas.CapacityCard)
+        and card.kind == "collab_patch"
+        and card.actions == []
+    )
+    txt, offered = rendering.render(card)
+    links, expected_url = (
+        rendering.plan_links(card),
+        f"https://orgpace.invalid/collab?goal={gid}&patch={real_pid}",
+    )
+    assert (
+        offered == []
+        and links == [("前往网页协作工作台确认", expected_url)]
+        and "老带新结对建议" in txt
+        and "负荷调整" in txt
+    )
+    assert (
+        _INTERNAL_TERM_RE.search(txt) is None
+        and _INTERNAL_TERM_RE.search(card.model_dump_json()) is None
+    )
+
+    async def send_both() -> tuple[dict[str, Any], dict[str, Any]]:
+        caps: dict[str, list[dict[str, Any]]] = {"feishu": [], "slack": []}
+
+        def tr(pf: str) -> httpx.MockTransport:
+            def _h(req: httpx.Request) -> httpx.Response:
+                if pf == "feishu" and "/auth/" in req.url.path:
+                    return httpx.Response(
+                        200,
+                        json={"code": 0, "tenant_access_token": "t", "expire": 7200},
+                    )
+                caps[pf].append(json.loads(req.content))
+                ok = (
+                    {"code": 0, "data": {"message_id": "fm"}}
+                    if pf == "feishu"
+                    else {"ok": True, "ts": "1.1"}
+                )
+                return httpx.Response(200, json=ok)
+
+            return httpx.MockTransport(_h)
+
+        fa = Feishu(env.oid, {"app_id": "a", "app_secret": "s"})
+        sa_ = Slack(env.oid, {"app_token": "xapp-1", "bot_token": "xoxb-1"})
+        await fa.client.aclose()
+        await sa_.client.aclose()
+        fa.client = httpx.AsyncClient(
+            base_url="https://open.feishu.cn/open-apis/", transport=tr("feishu")
+        )
+        sa_.client = httpx.AsyncClient(
+            base_url="https://slack.com/api/", transport=tr("slack")
+        )
+        try:
+            for pf, cid, ad in (
+                (cast(Any, "feishu"), "fc", fa),
+                (cast(Any, "slack"), "sc", sa_),
+            ):
+                rp = actions.Reply(
+                    store.create_session(db, own, pf).id,
+                    schemas.TurnResponse(messages=[card]),
+                )
+                await actions.deliver(
+                    db,
+                    own,
+                    Event(env.oid, pf, f"e-{pf}", external_chat_id=cid),
+                    f"{pf}-id",
+                    rp,
+                    ad,
+                )
+        finally:
+            await fa.close()
+            await sa_.close()
+        return caps["feishu"][0], caps["slack"][0]
+
+    fb, sb = asyncio.run(send_both())
+    fb_elems = json.loads(fb["content"])["elements"]
+    assert len(fb_elems) == 2 and fb_elems[1]["actions"][0]["url"] == expected_url
+    assert (
+        sb["blocks"][1]["elements"][0]["action_id"] == "im_link_0"
+        and sb["blocks"][1]["elements"][0]["url"] == expected_url
+    )
+    assert (
+        _INTERNAL_TERM_RE.search(fb["content"]) is None
+        and _INTERNAL_TERM_RE.search(json.dumps(sb, ensure_ascii=False)) is None
+    )
+    assert not db.exec(select(ImAction).where(ImAction.org_id == env.oid)).all()
+
+
+def test_submit_draft_preserves_sanitized_meta_note(db: Session, env: _Env) -> None:
+    _mode(db, env.oid, True, "open")
+    p = _p(db, env, "owner")
+    gid, wid = str(env.gid), str(env.w2)
+    b1, ea = (str(env.users[k][1]) for k in ("emp_b1", "emp_a"))
+    ops: list[JsonValue] = [
+        {"op": "patch_meta", "note": "请优先安排 GraphPatch 复核"},
+        _cmt_op(b1, wid, 60),
+        _rel_op(b1, ea, wid),
+    ]
+    cards: list[schemas.Message] = []
+    res = _sp(db, p, _s(db, p), cards, gid, ops=ops, allow_elastic=True)
+    assert res["status"] == "pending"
+    card = cards[-1]
+    assert isinstance(card, schemas.CapacityCard)
+    assert card.arguments["note"] == "请优先安排 协作方案 复核"
+    assert all(
+        op.get("op") != "patch_meta"
+        for op in cast(list[dict[str, Any]], card.arguments["ops"])
+    )
+    assert any(
+        f.label == "补充说明" and f.value == card.arguments["note"] for f in card.fields
+    )
+    assert _INTERNAL_TERM_RE.search(card.model_dump_json()) is None
+
+
+def test_c3_submit_patch_department_scoped_and_redacted_card(
+    db: Session, env: _Env
+) -> None:
+    _mode(db, env.oid, True, "department_scoped")
+    ea, snap, cards = (
+        _p(db, env, "emp_a"),
+        _freeze(db, env.oid),
+        list[schemas.Message](),
+    )
+    sa, gid, w2 = _s(db, ea), str(env.gid), str(env.w2)
+    b1, b2, ea_id = (str(env.users[k][1]) for k in ("emp_b1", "emp_b2", "emp_a"))
+
+    wh_outs: list[dict[str, Any]] = []
+    for pct in (20, 95):
+        n0 = len(cards)
+        wh = _sp(db, ea, sa, cards, gid, ops=[_cmt_op(b1, w2, pct)])
+        assert (
+            "error" in wh
+            and wh.get("withheld") is True
+            and wh.get("hard_findings") == []
+            and len(cards) == n0
+        )
+        _hide(env, wh)
+        wh_outs.append(wh)
+    assert wh_outs[0] == wh_outs[1]
+
+    ds_sub = _sp(
+        db,
+        ea,
+        sa,
+        cards,
+        gid,
+        ops=[_cmt_op(b1, w2, 60), _rel_op(b1, ea_id, w2), _cmt_op(b2, w2, 20)],
+        note="RelationEdge / CommitmentEdge 提示",
+        allow_elastic=True,
+    )
+    ds_card = cards[-1]
+    assert isinstance(ds_card, schemas.CapacityCard)
+    assert (
+        ds_sub["status"] == "pending"
+        and ds_sub["detail_link"]["href"]
+        == f"/collab?goal={gid}&draft={ds_sub['card_id']}"
+        and ds_card.arguments["allow_elastic"] is True
+        and ds_card.arguments["note"] == "协作关联 / 协作安排 提示"
+    )
+    ds_txt, ds_off = rendering.render(ds_card)
+    assert (
+        ds_off == []
+        and "跨部门协作成员（已脱敏）" in ds_txt
+        and _INTERNAL_TERM_RE.search(ds_txt) is None
+    )
+    for secret in (W2.isoformat(), W2_E.isoformat(), "60%", "20%"):
+        assert secret not in ds_txt
+        assert secret not in json.dumps(ds_sub["summary"], ensure_ascii=False)
+    assert any(
+        isinstance(op.get("commitment"), dict)
+        and op["commitment"].get("person_id") == "redacted"
+        and op["commitment"].get("person_redacted") is True
+        and "start_date" not in op["commitment"]
+        and "allocation_percent" not in op["commitment"]
+        for op in cast(list[dict[str, Any]], ds_card.arguments["ops"])
+    )
+    assert (
+        _INTERNAL_TERM_RE.search(ds_card.model_dump_json()) is None
+        and _freeze(db, env.oid) == snap
+    )
+    _hide(env, ds_card.model_dump(mode="json"))
+    _hide(env, ds_txt)
+
+
+@pytest.mark.parametrize(
+    ("kind", "extra"),
+    [
+        ("leave", {"week_start": W2.isoformat(), "capacity_deduction_percent": 20}),
+        ("load_change", {"week_start": W2.isoformat(), "other_percent": 30}),
+        ("person_offboard", {}),
+    ],
+)
+def test_c2_submit_patch_rejects_non_committable_sandbox_feedback(
+    db: Session, env: _Env, kind: str, extra: dict[str, JsonValue]
+) -> None:
+    _mode(db, env.oid, True, "open")
+    p, snap, cards = _p(db, env, "owner"), _freeze(db, env.oid), list[schemas.Message]()
+    ops: list[JsonValue] = [
+        {
+            "op": "inject_rt_feedback",
+            "kind": kind,
+            "person_id": str(env.users["emp_b1"][1]),
+            **extra,
+        }
+    ]
+    res = _sp(db, p, _s(db, p), cards, str(env.gid), ops=ops)
+    assert "error" in res
+    assert f"rt_feedback_{kind}" in (res.get("non_committable_codes") or [])
+    assert cards == [] and _freeze(db, env.oid) == snap
+
+
+@pytest.mark.parametrize("platform", ["feishu", "slack"])
+def test_c4_forged_im_callbacks_and_scope_shrink_blocked(
+    db: Session, env: _Env, platform: str
+) -> None:
+    _mode(db, env.oid, True, "open")
+    owner, pf = _p(db, env, "owner"), cast(Any, platform)
+    assert owner.employee_id is not None
+    sess, CC, CA = (
+        store.create_session(db, owner, pf, "chat-1", "bot-1"),
+        schemas.CapacityCard,
+        schemas.CapacityAction,
+    )
+    card = CC(
+        kind="collab_patch",
+        title="协作方案确认",
+        content="请网页确认",
+        arguments={"goal_id": str(env.gid)},
+        actions=[],
+        detail_link=schemas.CardLink(
+            label="前往网页协作工作台确认", href=f"/collab?goal={env.gid}"
+        ),
+    )
+    leave_cid, ia_cid, ic_cid, in_cid = u(), u(), u(), u()
+    leave_card, ia_card, ic_card, in_card = [
+        CC(
+            card_id=cid,
+            kind="leave",
+            title="请假",
+            content="确认",
+            arguments={"dates": [wk.isoformat()]},
+            actions=[CA(action="confirm_capacity", card_id=cid)],
+        )
+        for cid, wk in ((leave_cid, W2), (ia_cid, W1), (ic_cid, W1), (in_cid, W1))
+    ]
+    sc = store.session_scope(db, owner)
+    sc["collab_read_employee_ids"] = [str(env.users["emp_b1"][1])]
+    core._save(db, sess, [card, leave_card], principal=owner, scope=sc)
+    core._save(
+        db,
+        sess,
+        [ia_card],
+        principal=owner,
+        scope={k: v for k, v in sc.items() if k != "is_org_admin"},
+    )
+    core._save(
+        db,
+        sess,
+        [ic_card],
+        principal=owner,
+        scope={k: v for k, v in sc.items() if k != "capacity_enabled"},
+    )
+    store.append_message(
+        db,
+        sess,
+        "assistant",
+        {
+            **schemas.TurnResponse(messages=[in_card], steps=[]).model_dump(
+                mode="json"
+            ),
+            "scope": None,
+        },
+    )
+    db.commit()
+    rows = [
+        ImAction(
+            token=f"{px}-{u().hex[:12]}",
+            org_id=env.oid,
+            platform=pf,
+            bot_identity="bot-1",
+            employee_id=owner.employee_id or env.users["owner"][1],
+            session_id=sess.id,
+            external_chat_id="chat-1",
+            message_id=mid,
+            action={"action": a, "card_id": str(cid)},
+            expires_at=datetime(2099, 1, 1, tzinfo=UTC),
+        )
+        for px, mid, a, cid in (
+            ("f", "m1", "confirm_collab_patch", card.card_id),
+            ("c", "m1", "confirm_capacity", card.card_id),
+            ("l", "m2", "confirm_capacity", leave_cid),
+            ("ia", "m3", "confirm_capacity", ia_cid),
+            ("ic", "m4", "confirm_capacity", ic_cid),
+            ("in", "m5", "confirm_capacity", in_cid),
+        )
+    ]
+    db.add_all(rows)
+    db.commit()
+    forged, forged_cap, leave_row, ia_row, ic_row, in_row = rows
+    snap = _freeze(db, env.oid)
+
+    def cb(p: Any, r: ImAction, mid: str, kw: str) -> None:
+        ev = Event(
+            env.oid,
+            pf,
+            f"ev-{u().hex[:6]}",
+            "u1",
+            "chat-1",
+            True,
+            callback_id="cb",
+            token=r.token,
+            message_id=mid,
+        )
+        res = actions.callback(db, p, ev, "bot-1")
+        db.refresh(r)
+        assert (
+            isinstance(res, str)
+            and kw in res
+            and r.consumed_at is None
+            and _freeze(db, env.oid) == snap
+        )
+
+    try:
+        for row in (forged, forged_cap):
+            cb(owner, row, "m1", "网页")
+        for act_name in ("confirm_capacity", "cancel_capacity"):
+            with pytest.raises(HTTPException) as exc:
+                core.act(
+                    db,
+                    owner,
+                    sess.id,
+                    CA(action=cast(Any, act_name), card_id=card.card_id),
+                )
+            assert exc.value.status_code == 403 and _freeze(db, env.oid) == snap
+        failed = capacity_assistant.act(
+            db, owner, sess, [card], CA(action="confirm_capacity", card_id=card.card_id)
+        )
+        assert (
+            failed.status == "failed"
+            and failed.result
+            and "网页" in failed.result
+            and _freeze(db, env.oid) == snap
+        )
+        for inc_row, mid in ((ia_row, "m3"), (ic_row, "m4"), (in_row, "m5")):
+            cb(owner, inc_row, mid, "权限")
+        cb(replace(owner, managed_department_ids=frozenset()), leave_row, "m2", "权限")
+        _mode(db, env.oid, True, "department_scoped")
+        cb(owner, leave_row, "m2", "权限")
+    finally:
+        _mode(db, env.oid, True, "department_scoped")
+        db.exec(delete(ImAction).where(col(ImAction.org_id) == env.oid))
+        db.commit()
+
+
+def test_r2_b1_b3_bot_draft_payload_isolated(db: Session, env: _Env) -> None:
+    _mode(db, env.oid, True, "department_scoped")
+    ea = _p(db, env, "emp_a")
+    sa, gid, w2 = _s(db, ea), str(env.gid), str(env.w2)
+    b1, b2, ea_id = (str(env.users[k][1]) for k in ("emp_b1", "emp_b2", "emp_a"))
+    rel = _rel_op(b1, ea_id, w2)
+    cast(dict[str, Any], rel["relation"])["source_person_name"] = "伪造他部"
+    cards: list[schemas.Message] = []
+    ops = [_cmt_op(b1, w2, 20), _cmt_op(b2, w2, 20), rel]
+    res = _sp(db, ea, sa, cards, gid, ops=ops)
+    c = cards[-1]
+    assert isinstance(c, schemas.CapacityCard) and c._collab_draft_payload is not None
+    assert "伪造他部" not in c.model_dump_json()
+    _hide(env, json.loads(c.model_dump_json()))
+    saved = core._save(db, sa, cards, None, ea).model_dump_json()
+    assert "collab_draft_payloads" not in saved
+    pl = store.list_messages(db, ea, sa.id)[0].payload
+    assert isinstance(pl, dict) and "collab_draft_payloads" not in pl
+    _hide(env, pl)
+    got = store.resolve_collab_draft_card(db, ea, UUID(str(res["card_id"])))
+    assert got is not None and got[1] is not None and got[1]["goal_id"] == gid

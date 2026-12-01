@@ -286,6 +286,34 @@ def test_scheduled_sync_queues_incremental_for_manual_records(
     assert job.lock == f"initial-profiles:{org}"
 
 
+_VALID_JIRA_CONFIG: dict[str, Any] = {
+    "deployment": "cloud",
+    "base_url": "https://jira.example.com",
+    "auth_type": "api_token",
+    "username": "synthetic@example.com",
+    "project_keys": ["PLAT"],
+    "start_date": "2000-01-01",
+}
+
+
+def _two_tenant_connections(
+    orgs: list[Any], users: list[Any], next_sync_at: datetime
+) -> tuple[SourceConnection, SourceConnection]:
+    connections = [
+        SourceConnection(
+            org_id=org.id,
+            kind="jira",
+            updated_by_user_id=user.id,
+            config=dict(_VALID_JIRA_CONFIG),
+            sync_schedule="monthly",
+            next_sync_at=next_sync_at,
+        )
+        for org, user in zip(orgs, [users[0], users[3]], strict=True)
+    ]
+    bad, good = sorted(connections, key=lambda c: c.id)
+    return bad, good
+
+
 @pytest.mark.parametrize("failure", ["config", "enqueue"])
 def test_dispatch_rolls_back_queue_and_due_time(
     request: pytest.FixtureRequest,
@@ -297,29 +325,10 @@ def test_dispatch_rolls_back_queue_and_due_time(
     orgs, _, _, users = request.getfixturevalue("tenant_data")
     old = datetime(2020, 1, 15, tzinfo=UTC)
     now = datetime(2030, 4, 20, tzinfo=UTC)
-    connections = [
-        SourceConnection(
-            org_id=org.id,
-            kind="jira",
-            updated_by_user_id=user.id,
-            config={
-                "deployment": "cloud",
-                "base_url": "https://jira.example.com",
-                "auth_type": "api_token",
-                "username": "synthetic@example.com",
-                "project_keys": ["PLAT"],
-                "start_date": "2000-01-01",
-            },
-            sync_schedule="monthly",
-            next_sync_at=old,
-        )
-        for org, user in zip(orgs, [users[0], users[3]], strict=True)
-    ]
-    # Match the dispatcher's stable connection ordering.
-    bad, good = sorted(connections, key=lambda c: c.id)
+    bad, good = _two_tenant_connections(orgs, users, old)
     if failure == "config":
         bad.config = {"deployment": "synthetic-invalid-config"}
-    db.add_all(connections)
+    db.add_all([bad, good])
     db.commit()
     bad_org, good_org = bad.org_id, good.org_id
     original = schedule._enqueue
@@ -335,9 +344,17 @@ def test_dispatch_rolls_back_queue_and_due_time(
         "AND args->>'org_id' = :org"
     )
     try:
+        assert (
+            app.periodic_registry.periodic_tasks[
+                ("sources.dispatch_scheduled", "")
+            ].cron
+            == "0 * * * *"
+        )
+        assert schedule.DISPATCH_FAILURE_BACKOFF > timedelta(hours=1)
         schedule.dispatch_due_syncs(db, now)
         db.expire_all()
-        assert connection_for(db, bad_org).next_sync_at == old
+        expected_backoff = now + schedule.DISPATCH_FAILURE_BACKOFF
+        assert connection_for(db, bad_org).next_sync_at == expected_backoff
         assert not db.exec(select(SyncRun).where(SyncRun.org_id == bad_org)).all()
         assert not db.execute(query, {"org": str(bad_org)}).all()
         assert connection_for(db, good_org).next_sync_at > now
@@ -345,9 +362,87 @@ def test_dispatch_rolls_back_queue_and_due_time(
         assert run.trigger == "schedule" and run.input == {"project_keys": ["PLAT"]}
         job = db.execute(query, {"org": str(good_org)}).scalar_one()
         assert job["run_id"] == str(run.id)
-        assert str(bad_org) in caplog.text
+        error_logs = [r for r in caplog.records if str(bad_org) in r.getMessage()]
+        assert len(error_logs) == 1
         assert "synthetic queue failure" not in caplog.text
         assert "synthetic-invalid-config" not in caplog.text
+
+        # Within the backoff window, repeated hourly cron ticks must not re-run or re-error.
+        for offset in (
+            timedelta(0),
+            timedelta(hours=1),
+            timedelta(hours=5),
+            schedule.DISPATCH_FAILURE_BACKOFF - timedelta(seconds=1),
+        ):
+            schedule.dispatch_due_syncs(db, now + offset)
+            db.expire_all()
+            assert connection_for(db, bad_org).next_sync_at == expected_backoff
+            assert not db.exec(select(SyncRun).where(SyncRun.org_id == bad_org)).all()
+            assert not db.execute(query, {"org": str(bad_org)}).all()
+            assert (
+                len([r for r in caplog.records if str(bad_org) in r.getMessage()]) == 1
+            )
+
+        # Once the transient failure clears and the backoff window elapses, dispatch recovers.
+        if failure == "config":
+            repaired = connection_for(db, bad_org)
+            repaired.config = dict(_VALID_JIRA_CONFIG)
+            db.add(repaired)
+            db.commit()
+        else:
+            monkeypatch.setattr(schedule, "_enqueue", original)
+
+        schedule.dispatch_due_syncs(db, expected_backoff)
+        db.expire_all()
+        recovered_run = db.exec(select(SyncRun).where(SyncRun.org_id == bad_org)).one()
+        assert recovered_run.trigger == "schedule"
+        assert connection_for(db, bad_org).next_sync_at == schedule.add_period(
+            expected_backoff, "monthly"
+        )
+        recovered_job = db.execute(query, {"org": str(bad_org)}).scalar_one()
+        assert recovered_job["run_id"] == str(recovered_run.id)
+    finally:
+        db.rollback()
+        db.execute(
+            text(
+                "DELETE FROM procrastinate_jobs WHERE args->>'org_id' IN (:bad, :good)"
+            ),
+            {"bad": str(bad_org), "good": str(good_org)},
+        )
+        db.commit()
+
+
+def test_dispatch_backoff_failure_isolated_across_tenants(
+    request: pytest.FixtureRequest,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    orgs, _, _, users = request.getfixturevalue("tenant_data")
+    old = datetime(2020, 1, 15, tzinfo=UTC)
+    now = datetime(2030, 4, 20, tzinfo=UTC)
+    bad, good = _two_tenant_connections(orgs, users, old)
+    bad.config = {"deployment": "synthetic-invalid-config"}
+    db.add_all([bad, good])
+    db.commit()
+    bad_org, good_org = bad.org_id, good.org_id
+    original_refresh = db.refresh
+
+    def fail_bad_refresh(instance: object, *args: object, **kwargs: object) -> None:
+        if isinstance(instance, SourceConnection) and instance.org_id == bad_org:
+            raise RuntimeError("synthetic backoff refresh failure")
+        original_refresh(instance, *args, **kwargs)
+
+    monkeypatch.setattr(db, "refresh", fail_bad_refresh)
+    try:
+        schedule.dispatch_due_syncs(db, now)
+        db.expire_all()
+        assert connection_for(db, bad_org).next_sync_at == old
+        assert connection_for(db, good_org).next_sync_at > now
+        assert (
+            len(db.exec(select(SyncRun).where(SyncRun.org_id == good_org)).all()) == 1
+        )
+        assert "synthetic backoff refresh failure" not in caplog.text
     finally:
         db.rollback()
         db.execute(

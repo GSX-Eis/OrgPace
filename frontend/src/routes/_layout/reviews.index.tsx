@@ -220,7 +220,8 @@ function ReviewsPage() {
                     }
                   />
                 ) : section.type === "profile" ||
-                  section.type === "workload" ||
+                  (section.type === "workload" &&
+                    capacity.data?.enabled === true) ||
                   section.count ? (
                   section.content
                 ) : (

@@ -1,5 +1,6 @@
 import json
 import logging
+from typing import Any
 
 import httpx
 import pytest
@@ -23,6 +24,10 @@ CREDS = {
         "contact_secret": "synthetic-contact-secret",
     },
     "telegram": {"bot_token": "12345:synthetic-token"},
+    "slack": {
+        "app_token": "xapp-1-synthetic-app",
+        "bot_token": "xoxb-synthetic-bot",
+    },
 }
 
 
@@ -33,7 +38,7 @@ def test_settings(
     url = base + "/im-settings"
     caplog.set_level(logging.DEBUG)
     defaults = client.get(url, headers=auth["admin"]).json()
-    assert len(defaults) == 3 and all(not row["enabled"] for row in defaults)
+    assert len(defaults) == 4 and all(not row["enabled"] for row in defaults)
     for platform, credentials in CREDS.items():
         body = {
             "enabled": True,
@@ -105,7 +110,7 @@ def test_settings(
     }
 
 
-@pytest.mark.parametrize("platform", ["telegram", "wecom"])
+@pytest.mark.parametrize("platform", ["telegram", "wecom", "slack"])
 def test_permissions(shared_demo: tuple, client: TestClient, platform: str) -> None:
     base, _, auth = shared_demo
     for role, status in [("manager", 403), ("employee", 403), ("foreign", 404)]:
@@ -140,6 +145,21 @@ def test_validation(shared_demo: tuple, client: TestClient) -> None:
         )
         assert response.status_code == 422
         assert "private-value" not in response.text
+    for body in [
+        {"enabled": True, "data_transfer_acknowledged": True},
+        {"credentials": {"app_token": "xapp-1-private-value"}},
+        {"credentials": {"app_token": "xoxb-123", "bot_token": "xoxb-private-value"}},
+        {"credentials": {"app_token": "xapp-123\n", "bot_token": "xoxb-private-value"}},
+        {"credentials": {"app_token": "xapp-1 2", "bot_token": "xoxb-private-value"}},
+        {"credentials": {"app_token": "xapp-private-value", "bot_token": "xapp-123"}},
+        {
+            "enabled": True,
+            "credentials": CREDS["slack"],
+            "data_transfer_acknowledged": False,
+        },
+    ]:
+        resp = client.put(base + "/im-settings/slack", headers=auth["admin"], json=body)
+        assert resp.status_code == 422 and "private-value" not in resp.text
 
 
 def test_connection(
@@ -221,13 +241,70 @@ def test_connection(
         "synthetic-token" not in caplog.text
         and "private-upstream-body" not in caplog.text
     )
-    for platform in ("feishu", "wecom"):
+    for platform in ("feishu", "wecom", "slack"):
         assert not client.post(
             base + f"/im-settings/{platform}/test", headers=auth["admin"]
         ).json()["ok"]
 
 
+def test_slack_connection_route(
+    demo: tuple, client: TestClient, slack_server: dict, caplog: Any
+) -> None:
+    base, _, auth = demo
+    url = base + "/im-settings/slack"
+    caplog.set_level(logging.DEBUG)
+    r = client.put(url, headers=auth["admin"], json={"credentials": CREDS["slack"]})
+    assert r.status_code == 200
+    res = client.post(url + "/test", headers=auth["admin"]).json()
+    assert res == {"ok": True, "message": "连接成功"}
+    slack_server["responses"]["auth.test"] = (401, b"private-upstream-body")
+    failed = client.post(url + "/test", headers=auth["admin"]).json()
+    assert failed == {"ok": False, "message": "应用凭据无效或没有权限"}
+    assert "private-upstream-body" not in json.dumps(failed) + caplog.text
+    assert all(s not in caplog.text for s in CREDS["slack"].values())
+
+
 def test_migration(migration_engine: Engine) -> None:
+    from uuid import uuid4
+
+    from app.domains.base import utc_now
+
+    oid, uid, eid, iid, sid = uuid4(), uuid4(), uuid4(), uuid4(), uuid4()
+    ps = {"o": oid, "u": uid, "e": eid, "i": iid, "s": sid, "t": utc_now()}
+    sqls = [
+        '"user" (id,username,email,hashed_password,is_active,is_superuser,'
+        "must_change_password) VALUES (:u,'m','m@s.ex','x',true,false,false)",
+        "organization (id,slug,name,created_at) VALUES (:o,'ms','M',:t)",
+        "employee (id,org_id,display_name,created_at,updated_at,employment_status) "
+        "VALUES (:e,:o,'E',:t,:t,'active')",
+        "org_membership (id,org_id,user_id,employee_id,created_at) "
+        "VALUES (:u,:o,:u,:e,:t)",
+        "inbox_item (id,org_id,recipient_employee_id,kind,message,created_at) "
+        "VALUES (:i,:o,:e,'question','m',:t)",
+        "bot_session (id,org_id,employee_id,channel,started_at,last_activity_at,"
+        "turn_count,request_ids) VALUES (:s,:o,:e,'slack',:t,:t,0,'{}')",
+        "im_setting (org_id,platform,enabled,email_auto_bind,updated_by_user_id,"
+        "updated_at) VALUES (:o,'slack',true,true,:u,:t)",
+        "im_binding (id,org_id,employee_id,platform,external_user_id,"
+        "external_chat_id,bot_identity,bound_via,notify,created_at) "
+        "VALUES (:e,:o,:e,'slack','U1','D1','T:B','code',true,:t)",
+        "im_notification (id,org_id,inbox_item_id,employee_id,platform,status,"
+        "attempts,created_at) VALUES (:e,:o,:i,:e,'slack','pending',0,:t)",
+        "im_event (org_id,platform,event_id,received_at) VALUES (:o,'slack','Ev1',:t)",
+        "im_action (token,org_id,platform,bot_identity,employee_id,session_id,"
+        "external_chat_id,message_id,action,expires_at) "
+        "VALUES ('t1',:o,'slack','T:B',:e,:s,'D1','1.1','{}'::jsonb,:t)",
+    ]
+    with migration_engine.begin() as conn:
+        for q in sqls:
+            conn.execute(text(f"INSERT INTO {q}"), ps)
+    migrate(migration_engine, "downgrade", "e58a1b2c3d4f")
+    with migration_engine.connect() as conn:
+        for sql in (
+            "SELECT count(*) FROM im_setting WHERE platform = 'slack'",
+            "SELECT count(*) FROM bot_session WHERE channel = 'slack'",
+        ):
+            assert conn.execute(text(sql)).scalar_one() == 0
     migrate(migration_engine, "downgrade", "a98e001bc001")
     with migration_engine.connect() as connection:
         assert "im_setting" not in inspect(connection).get_table_names()
@@ -248,7 +325,7 @@ def test_migration(migration_engine: Engine) -> None:
         )
 
 
-@pytest.mark.parametrize("platform", ["feishu", "wecom", "telegram"])
+@pytest.mark.parametrize("platform", ["feishu", "wecom", "telegram", "slack"])
 def test_omitted_auto_bind_preserves_setting(
     demo: tuple, client: TestClient, platform: str
 ) -> None:

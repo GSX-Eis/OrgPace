@@ -692,3 +692,122 @@ def test_no_db_mode_blocks_non_unit_and_overrides_database_url(
         if os.environ.get(k) != env_before.get(k)
     )
     assert not changed_keys, f"Process env mutated keys: {changed_keys}"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("markexpr", "expected"),
+    [
+        ("unit", True),
+        (" unit ", True),
+        ("(unit)", True),
+        ("unit and not slow", True),
+        ("unit and (fast or not slow)", True),
+        ("not (not unit)", True),
+        ("unit(scope='pure')", True),
+        ("(unit or slow) and (unit or not slow)", True),
+        ("unit or (slow and not slow)", True),
+        ("", False),
+        ("   ", False),
+        ("not unit", False),
+        ("unit or integration", False),
+        ("unit or slow", False),
+        ("unit or not unit", False),
+        ("unit and not unit", False),
+        ("slow", False),
+        ("not slow", False),
+        ("unit_extra", False),
+        ("not (unit or slow)", False),
+        ("unit and", False),
+    ],
+)
+def test_markexpr_selects_only_unit(markexpr: str, expected: bool) -> None:
+    import tests.conftest as root_conftest
+
+    assert root_conftest._markexpr_selects_only_unit(markexpr) is expected
+
+
+def _no_py_db_subprocess_env(database_url: str) -> dict[str, str]:
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in {"PYTEST_NO_DB", "PYTEST_SHARED_TEMPLATE", "PYTEST_DB_PREFIX"}
+    }
+    env["DATABASE_URL"] = database_url
+    return env
+
+
+def _run_pytest_no_db_subprocess(
+    *pytest_args: str,
+    database_url: str = "postgresql://no-db:no-db@127.0.0.1:1/no_db_mode",
+) -> subprocess.CompletedProcess[str]:
+    """Run pytest on test_test_database.py in an isolated no-DB subprocess."""
+    backend_dir = Path(__file__).resolve().parents[1]
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "tests/test_test_database.py",
+            *pytest_args,
+            "--no-cov",
+            "-q",
+        ],
+        cwd=backend_dir,
+        env=_no_py_db_subprocess_env(database_url),
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("markexpr", ["unit", "(unit or slow) and (unit or not slow)"])
+def test_m_unit_auto_no_db_mode_subprocess(markexpr: str) -> None:
+    passed = _run_pytest_no_db_subprocess(
+        "-k", "test_conftest_shared_template_toggle", "-m", markexpr
+    )
+    assert passed.returncode == 0, passed.stdout + passed.stderr
+    assert "1 passed" in passed.stdout
+
+
+@pytest.mark.unit
+def test_m_unit_auto_no_db_mode_rejects_empty_selection_subprocess() -> None:
+    empty = _run_pytest_no_db_subprocess(
+        "-m", "unit", "-k", "nonexistent_nere1635_case"
+    )
+    assert empty.returncode == 4, empty.stdout + empty.stderr
+    assert "selected 0 tests" in empty.stderr + empty.stdout
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("markexpr", ["not unit", "unit or slow"])
+def test_non_strict_unit_markexpr_requires_database(markexpr: str) -> None:
+    backend_dir = Path(__file__).resolve().parents[1]
+    env = _no_py_db_subprocess_env("postgresql://postgres:real@127.0.0.1:1/unreachable")
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "tests/test_test_database.py",
+            "-k",
+            "test_conftest_shared_template_toggle",
+            "-m",
+            markexpr,
+            "--no-cov",
+            "-q",
+        ],
+        cwd=backend_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    combined = result.stdout + result.stderr
+    assert result.returncode != 0, combined
+    assert "forbids running non-unit tests" not in combined
+    assert "OperationalError" in combined or "Connection refused" in combined, combined

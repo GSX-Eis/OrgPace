@@ -223,3 +223,51 @@ test("taskSegmentsFor updates borrow/hold copy when locale changes across identi
     queryClient.clear()
   }
 })
+
+test("invalidateWorkloadMutation for decideWorkloadRequest refreshes projects, tracking, and inbox while preserving static metadata and cross-org caches", async () => {
+  const { queryClient } = createLocaleQueryClient(() => {})
+  try {
+    const invalidatedKeys = [
+      capacityKeys.workloadTeam("org-1"),
+      capacityKeys.workloadMe("org-1"),
+      capacityKeys.workloadRequests("org-1"),
+      capacityKeys.carryOverPreview("org-1", "all"),
+      capacityKeys.planning("org-1", "dem-1", ""),
+      capacityKeys.demandBasis("org-1", "dem-1"),
+      capacityKeys.projects("org-1"),
+      capacityKeys.project("org-1", "proj-1"),
+      capacityKeys.tracking("org-1", "assign-1"),
+      capacityKeys.trackingRisk("org-1", "dem-1"),
+      ["inbox", "org-1"] as const,
+    ]
+    const preservedKeys = [
+      capacityKeys.departments("org-1"),
+      capacityKeys.demandOptions("org-1"),
+      capacityKeys.extensions("org-1"),
+      capacityKeys.projects("org-2"),
+      capacityKeys.trackingRisk("org-2", "dem-1"),
+    ]
+    for (const key of [...invalidatedKeys, ...preservedKeys]) {
+      queryClient.setQueryData(key, { ok: true })
+    }
+
+    await invalidateWorkloadMutation(queryClient, "org-1", { inbox: true })
+
+    for (const key of invalidatedKeys) {
+      equal(
+        queryClient.getQueryState(key)?.isInvalidated,
+        true,
+        `expected ${JSON.stringify(key)} to be invalidated`,
+      )
+    }
+    for (const key of preservedKeys) {
+      equal(
+        queryClient.getQueryState(key)?.isInvalidated,
+        false,
+        `expected ${JSON.stringify(key)} not to be invalidated`,
+      )
+    }
+  } finally {
+    queryClient.clear()
+  }
+})

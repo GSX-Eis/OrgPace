@@ -288,6 +288,7 @@ class CapacityCard(BaseModel):
         "team_workload",
         "forecast_policy",
         "forecast_event",
+        "collab_patch",
     ]
     title: str
     content: str
@@ -301,6 +302,7 @@ class CapacityCard(BaseModel):
     detail_link: CardLink | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    _collab_draft_payload: dict[str, JsonValue] | None = PrivateAttr(default=None)
 
 
 class ReviewAfter(Projection):

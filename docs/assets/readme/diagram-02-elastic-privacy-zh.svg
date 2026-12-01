@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 260" width="100%" role="img" aria-label="8 周弹性负载与跨部门隐私排期示意图">
+  <style>
+    :root { --bg:#F8FAFC;--card:#FFF;--border:#E2E8F0;--pill:#F1F5F9;--text:#0F172A;--muted:#475569;--wall:#94A3B8;--sky:#0284C7;--sky-bg:#E0F2FE;--sky-tx:#0369A1;--em:#059669;--em-bg:#D1FAE5;--em-tx:#047857;--am:#F59E0B;--am-bg:#FEF3C7;--am-tx:#B45309;--ind:#4F46E5; }
+    @media (prefers-color-scheme: dark) { :root { --bg:#0D1117;--card:#161B22;--border:#30363D;--pill:#21262D;--text:#F0F6FC;--muted:#9CA3AF;--wall:#6E7681;--sky:#0284C7;--sky-bg:#0C2D48;--sky-tx:#7DD3FC;--em:#10B981;--em-bg:#064E3B;--em-tx:#6EE7B7;--am:#FBBF24;--am-bg:#451A03;--am-tx:#FCD34D;--ind:#4F46E5; } }
+    text { font-family: system-ui,-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Segoe UI",sans-serif; }
+    .bg { fill:var(--bg);stroke:var(--border);stroke-width:1; }
+    .card { fill:var(--card);stroke:var(--border);stroke-width:1.2; }
+    .pill { fill:var(--pill); }
+    .eyebrow { fill:var(--muted);font-size:11px;font-weight:600;letter-spacing:.06em; }
+    .title { fill:var(--text);font-size:14px;font-weight:700; }
+    .body { fill:var(--muted);font-size:11px;font-weight:500; }
+    .strong { fill:var(--text);font-size:11px;font-weight:600; }
+    .badge { font-size:10.5px;font-weight:700; }
+    .bar { font-size:10.5px;font-weight:700;fill:#FFF; }
+    .wall { stroke:var(--wall);stroke-width:1.5;stroke-dasharray:5 4; }
+  </style>
+  <rect class="bg" x="1" y="1" width="878" height="258" rx="16" />
+  <text class="eyebrow" x="26" y="29">8 周弹性负载 · 跨部门隐私排期与一键拍板</text>
+  <rect class="card" x="24" y="44" width="388" height="192" rx="14" />
+  <text class="title" x="42" y="69">8 周团队弹性负载</text>
+  <rect x="284" y="53" width="112" height="22" rx="6" fill="var(--em-bg)" />
+  <text class="badge" x="340" y="68" text-anchor="middle" fill="var(--em-tx)">保护骨干不过载</text>
+  <text class="strong" x="42" y="88">第 1–2 周</text>
+  <rect class="pill" x="42" y="93" width="354" height="20" rx="6" />
+  <rect x="42" y="93" width="210" height="20" rx="6" fill="var(--sky)" />
+  <rect x="256" y="93" width="84" height="20" rx="6" fill="var(--em-bg)" stroke="var(--em)" stroke-width="1" />
+  <text class="bar" x="147" y="107" text-anchor="middle">常规投入</text><text class="badge" x="298" y="107" text-anchor="middle" fill="var(--em-tx)">缓冲空间</text><text class="body" x="368" y="107" text-anchor="middle">余量</text>
+  <text class="strong" x="42" y="128">第 3–4 周</text>
+  <rect class="pill" x="42" y="133" width="354" height="20" rx="6" />
+  <rect x="42" y="133" width="176" height="20" rx="6" fill="var(--sky)" />
+  <rect x="222" y="133" width="86" height="20" rx="6" fill="var(--em-bg)" stroke="var(--em)" stroke-width="1" />
+  <text class="bar" x="130" y="147" text-anchor="middle">常规投入</text><text class="badge" x="265" y="147" text-anchor="middle" fill="var(--em-tx)">缓冲空间</text><text class="body" x="352" y="147" text-anchor="middle">可承接余量</text>
+  <text class="strong" x="42" y="168">第 5–8 周</text>
+  <rect class="pill" x="42" y="173" width="354" height="20" rx="6" />
+  <rect x="42" y="173" width="142" height="20" rx="6" fill="var(--ind)" />
+  <rect x="188" y="173" width="84" height="20" rx="6" fill="var(--em-bg)" stroke="var(--em)" stroke-width="1" />
+  <text class="bar" x="113" y="187" text-anchor="middle">已排投入</text><text class="badge" x="230" y="187" text-anchor="middle" fill="var(--em-tx)">缓冲空间</text><text class="body" x="334" y="187" text-anchor="middle">远期可排窗口</text>
+  <text class="body" x="42" y="218">常规投入与弹性缓冲摆在明面上，新需求窗口一眼看清</text>
+  <line class="wall" x1="440" y1="50" x2="440" y2="230" />
+  <rect x="419" y="126" width="42" height="24" rx="12" fill="var(--am-bg)" stroke="var(--am)" stroke-width="1" />
+  <text class="badge" x="440" y="142" text-anchor="middle" fill="var(--am-tx)">🔒</text>
+  <rect class="card" x="468" y="44" width="388" height="192" rx="14" />
+  <text class="title" x="486" y="69">跨部门隐私排期</text>
+  <rect x="716" y="53" width="124" height="22" rx="6" fill="var(--am-bg)" />
+  <text class="badge" x="778" y="68" text-anchor="middle" fill="var(--am-tx)">不露个人日程</text>
+  <rect class="pill" x="486" y="84" width="354" height="58" rx="10" />
+  <text class="strong" x="500" y="103">需求方仅见承接结论</text>
+  <rect x="500" y="112" width="88" height="22" rx="6" fill="var(--em-bg)" /><text class="badge" x="544" y="127" text-anchor="middle" fill="var(--em-tx)">✓ 可承接</text>
+  <rect x="596" y="112" width="126" height="22" rx="6" fill="var(--sky-bg)" /><text class="badge" x="659" y="127" text-anchor="middle" fill="var(--sky-tx)">最早启动：第 3 周</text>
+  <rect x="730" y="112" width="98" height="22" rx="6" fill="var(--am-bg)" /><text class="badge" x="779" y="127" text-anchor="middle" fill="var(--am-tx)">🔒 日程脱敏</text>
+  <rect class="pill" x="486" y="152" width="354" height="72" rx="10" />
+  <text class="strong" x="500" y="171">资源方在网页工作台微调并拍板</text>
+  <rect class="card" x="500" y="182" width="72" height="28" rx="7" /><text class="body" x="536" y="200" text-anchor="middle">直接安排</text>
+  <rect class="card" x="578" y="182" width="76" height="28" rx="7" /><text class="body" x="616" y="200" text-anchor="middle">专家带新人</text>
+  <rect class="card" x="660" y="182" width="64" height="28" rx="7" /><text class="body" x="692" y="200" text-anchor="middle">分阶段</text>
+  <rect x="730" y="182" width="98" height="28" rx="7" fill="var(--sky)" /><text class="bar" x="779" y="200" text-anchor="middle">一键确认生效</text>
+</svg>

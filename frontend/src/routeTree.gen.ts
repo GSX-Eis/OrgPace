@@ -16,6 +16,7 @@ import { Route as SetupRouteImport } from './routes/setup'
 import { Route as LayoutIndexRouteImport } from './routes/_layout/index'
 import { Route as LayoutAssistantRouteImport } from './routes/_layout/assistant'
 import { Route as LayoutCapacityRouteImport } from './routes/_layout/capacity'
+import { Route as LayoutCollabRouteImport } from './routes/_layout/collab'
 import { Route as LayoutFindPeopleRouteImport } from './routes/_layout/find-people'
 import { Route as LayoutInboxRouteImport } from './routes/_layout/inbox'
 import { Route as LayoutOrgChartRouteImport } from './routes/_layout/org-chart'
@@ -81,6 +82,11 @@ const LayoutAssistantRoute = LayoutAssistantRouteImport.update({
 const LayoutCapacityRoute = LayoutCapacityRouteImport.update({
   id: '/capacity',
   path: '/capacity',
+  getParentRoute: () => LayoutRoute,
+} as any)
+const LayoutCollabRoute = LayoutCollabRouteImport.update({
+  id: '/collab',
+  path: '/collab',
   getParentRoute: () => LayoutRoute,
 } as any)
 const LayoutFindPeopleRoute = LayoutFindPeopleRouteImport.update({
@@ -254,6 +260,7 @@ export interface FileRoutesByFullPath {
   '/setup': typeof SetupRoute
   '/assistant': typeof LayoutAssistantRoute
   '/capacity': typeof LayoutCapacityRoute
+  '/collab': typeof LayoutCollabRoute
   '/find-people': typeof LayoutFindPeopleRoute
   '/inbox': typeof LayoutInboxRoute
   '/org-chart': typeof LayoutOrgChartRoute
@@ -293,6 +300,7 @@ export interface FileRoutesByTo {
   '/setup': typeof SetupRoute
   '/assistant': typeof LayoutAssistantRoute
   '/capacity': typeof LayoutCapacityRoute
+  '/collab': typeof LayoutCollabRoute
   '/find-people': typeof LayoutFindPeopleRoute
   '/inbox': typeof LayoutInboxRoute
   '/org-chart': typeof LayoutOrgChartRoute
@@ -335,6 +343,7 @@ export interface FileRoutesById {
   '/setup': typeof SetupRoute
   '/_layout/assistant': typeof LayoutAssistantRoute
   '/_layout/capacity': typeof LayoutCapacityRoute
+  '/_layout/collab': typeof LayoutCollabRoute
   '/_layout/find-people': typeof LayoutFindPeopleRoute
   '/_layout/inbox': typeof LayoutInboxRoute
   '/_layout/org-chart': typeof LayoutOrgChartRoute
@@ -378,6 +387,7 @@ export interface FileRouteTypes {
     | '/setup'
     | '/assistant'
     | '/capacity'
+    | '/collab'
     | '/find-people'
     | '/inbox'
     | '/org-chart'
@@ -417,6 +427,7 @@ export interface FileRouteTypes {
     | '/setup'
     | '/assistant'
     | '/capacity'
+    | '/collab'
     | '/find-people'
     | '/inbox'
     | '/org-chart'
@@ -458,6 +469,7 @@ export interface FileRouteTypes {
     | '/setup'
     | '/_layout/assistant'
     | '/_layout/capacity'
+    | '/_layout/collab'
     | '/_layout/find-people'
     | '/_layout/inbox'
     | '/_layout/org-chart'
@@ -549,6 +561,13 @@ declare module '@tanstack/react-router' {
       path: '/capacity'
       fullPath: '/capacity'
       preLoaderRoute: typeof LayoutCapacityRouteImport
+      parentRoute: typeof LayoutRoute
+    }
+    '/_layout/collab': {
+      id: '/_layout/collab'
+      path: '/collab'
+      fullPath: '/collab'
+      preLoaderRoute: typeof LayoutCollabRouteImport
       parentRoute: typeof LayoutRoute
     }
     '/_layout/find-people': {
@@ -792,6 +811,7 @@ const LayoutAdminPeopleRouteWithChildren =
 interface LayoutRouteChildren {
   LayoutAssistantRoute: typeof LayoutAssistantRoute
   LayoutCapacityRoute: typeof LayoutCapacityRoute
+  LayoutCollabRoute: typeof LayoutCollabRoute
   LayoutFindPeopleRoute: typeof LayoutFindPeopleRoute
   LayoutInboxRoute: typeof LayoutInboxRoute
   LayoutOrgChartRoute: typeof LayoutOrgChartRoute
@@ -829,6 +849,7 @@ interface LayoutRouteChildren {
 const LayoutRouteChildren: LayoutRouteChildren = {
   LayoutAssistantRoute: LayoutAssistantRoute,
   LayoutCapacityRoute: LayoutCapacityRoute,
+  LayoutCollabRoute: LayoutCollabRoute,
   LayoutFindPeopleRoute: LayoutFindPeopleRoute,
   LayoutInboxRoute: LayoutInboxRoute,
   LayoutOrgChartRoute: LayoutOrgChartRoute,

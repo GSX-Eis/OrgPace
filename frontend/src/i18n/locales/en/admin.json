@@ -407,6 +407,14 @@
         "fields": {
           "bot_token": "Bot Token"
         }
+      },
+      "slack": {
+        "name": "Slack",
+        "description": "Connect the built-in assistant via Socket Mode for employees in Slack direct messages.",
+        "fields": {
+          "app_token": "App-Level Token",
+          "bot_token": "Bot User OAuth Token"
+        }
       }
     },
     "heading": "IM Channels",
@@ -422,6 +430,7 @@
     "autoBindLabel": "Allow auto-binding by work email",
     "autoBindHelp": "When enabled, a chat account whose work email uniquely matches an active employee binds automatically without a bind code.",
     "wecomNote": "Use WeCom persistent connection mode (no public callback URL needed). Only one service instance is allowed per app. If work email cannot be read, use a bind code from web Settings; newly created apps usually cannot read emails. When enabled, testing reads the latest heartbeat without opening another connection.",
+    "slackNote": "Enable Socket Mode, App Home Messages Tab, Event Subscriptions (message.im), and Interactivity in your Slack app settings; add App-Level scope connections:write and required Bot scopes (im:history, im:read, chat:write, users:read for bot identity verification, files:read); users:read.email is optional for work-email auto-binding (falls back to bind codes if omitted), then enter your xapp- and xoxb- tokens.",
     "dataTransferTitle": "Data Transfer Notice",
     "dataTransferBody": "Messages sent via IM are stored on the platform provider's servers.",
     "telegramLocationNote": "Servers are located outside mainland China and may not be directly reachable from domestic networks.",

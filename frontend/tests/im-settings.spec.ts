@@ -20,7 +20,7 @@ test("IM settings require disclosure acknowledgement and never echo credentials"
   await page.getByRole("link", { name: "设置", exact: true }).click()
   await page.getByRole("link", { name: "IM 入口", exact: true }).click()
   await expect(page.getByRole("heading", { name: "IM 入口" })).toBeVisible()
-  await expectChineseCopy(page, ["Telegram"])
+  await expectChineseCopy(page, ["Telegram", "Slack"])
   await expect(page.locator('input[type="password"]')).toHaveCount(0)
   const token = await page.evaluate(() => localStorage.getItem("access_token"))
   const headers = { Authorization: `Bearer ${token}` }
@@ -46,6 +46,14 @@ test("IM settings require disclosure acknowledgement and never echo credentials"
       name: "Telegram",
       platform: "telegram",
       fields: { 应用令牌: "12345:synthetic-token" },
+    },
+    {
+      name: "Slack",
+      platform: "slack",
+      fields: {
+        应用级令牌: "xapp-1-synthetic-slack-app",
+        机器人令牌: "xoxb-synthetic-slack-bot",
+      },
     },
   ]
   try {
@@ -99,7 +107,7 @@ test("IM settings require disclosure acknowledgement and never echo credentials"
       await expect(card).toContainText("已启用")
       await expect(card).toContainText("凭据已设置")
     }
-    await expectChineseCopy(page, ["Telegram"])
+    await expectChineseCopy(page, ["Telegram", "Slack"])
     await page.screenshot({
       path: "test-results/im-settings.png",
       fullPage: true,
@@ -137,6 +145,15 @@ test("IM settings require disclosure acknowledgement and never echo credentials"
     const feishu = page.getByRole("form", { name: "飞书", exact: true })
     await feishu.getByRole("button", { name: "测试已保存的连接" }).click()
     await expect(feishu.getByRole("status")).toContainText("连接成功")
+    await page.getByRole("button", { name: "关闭", exact: true }).click()
+    await page.route("**/im-settings/slack/test", (route) =>
+      route.fulfill({ json: { ok: true, message: "连接成功" } }),
+    )
+    await page.getByRole("button", { name: "配置 Slack", exact: true }).click()
+    const slack = page.getByRole("form", { name: "Slack", exact: true })
+    await expect(slack).toContainText("connections:write")
+    await slack.getByRole("button", { name: "测试已保存的连接" }).click()
+    await expect(slack.getByRole("status")).toContainText("连接成功")
     await page.getByRole("button", { name: "关闭", exact: true }).click()
     for (const row of rows) {
       await page

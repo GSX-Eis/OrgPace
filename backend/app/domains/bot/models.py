@@ -41,7 +41,7 @@ class BotSession(SQLModel, table=True):
         tenant_fk("employee_id", "employee"),
         tenant_fk("pending_question_id", "pending_question"),
         CheckConstraint(
-            "channel IN ('web', 'telegram', 'feishu', 'wecom')",
+            "channel IN ('web', 'telegram', 'feishu', 'wecom', 'slack')",
             name="ck_bot_session_channel",
         ),
         CheckConstraint("turn_count >= 0"),
@@ -51,7 +51,7 @@ class BotSession(SQLModel, table=True):
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     org_id: UUID = Field(foreign_key="organization.id", index=True)
     employee_id: UUID
-    channel: Literal["web", "telegram", "feishu", "wecom"] = Field(
+    channel: Literal["web", "telegram", "feishu", "wecom", "slack"] = Field(
         default="web", sa_type=String
     )
     external_chat_id: str | None = None

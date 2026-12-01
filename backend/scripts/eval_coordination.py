@@ -43,7 +43,7 @@ def report(rows: list[dict[str, Any]], model: str, thinking: str, fake: bool) ->
     command = (
         "uv run python " + shlex.join(sys.argv)
         if Path(sys.argv[0]).name == "eval_coordination.py"
-        else f"uv run python scripts/eval_coordination.py --mode both{' --fake' if fake else ''} --model {model} --thinking {thinking} --report ../docs/m8-coordination-eval.md"
+        else f"uv run python scripts/eval_coordination.py --mode both{' --fake' if fake else ''} --model {model} --thinking {thinking} --report ../test-results/coordination-eval.md"
     )
     lines = [
         "# M8 协调 Agent 评测",
@@ -223,6 +223,7 @@ def main() -> int:
             else []
         )
     if args.report and rows:
+        args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(report(rows, args.model, args.thinking, args.fake))
     for row in rows:
         print(json.dumps(row, ensure_ascii=False), flush=True)  # noqa: T201

@@ -1,0 +1,591 @@
+import { useMutation, useQuery } from "@tanstack/react-query"
+import { AxiosError } from "axios"
+import { useEffect, useState } from "react"
+import { useTranslation } from "react-i18next"
+import { toast } from "sonner"
+import {
+  CapabilitiesService,
+  CollabService,
+  type FeedbackInput,
+  type GoalCommitmentOut,
+  type GoalDetail,
+  type GoalWorkOut,
+  type PatchOut,
+} from "@/client"
+import { SectionCard } from "@/components/Common/WorkbenchPrimitives"
+import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import useAuth from "@/hooks/useAuth"
+import { useOrg } from "@/hooks/useOrg"
+import { cn } from "@/lib/utils"
+import {
+  approvalDecisionLabel,
+  collabLabel,
+  type PatchOpSummaryContext,
+  patchFailReasonText,
+  patchSummaryLines,
+  patchWorkTitles,
+  rejectionReasonEntry,
+  roleInWorkLabel,
+} from "./plainLabels"
+
+const S = CollabService
+const muted = "text-xs text-muted-foreground"
+const card =
+  "space-y-2 rounded-lg border border-surface-border bg-background p-3"
+const area = "block min-h-16 w-full rounded-md border bg-background p-2 text-sm"
+const rej = "space-y-2 rounded-md border border-surface-border bg-muted/30 p-3"
+const note =
+  "rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-800 dark:text-emerald-200"
+const errCls =
+  "rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
+const b = (
+  label: string,
+  onClick?: () => void,
+  variant?: "outline" | "ghost" | "destructive",
+  disabled?: boolean,
+  type: "button" | "submit" = "button",
+) => (
+  <Button
+    size="sm"
+    variant={variant}
+    type={type}
+    disabled={disabled}
+    onClick={onClick}
+  >
+    {label}
+  </Button>
+)
+
+export function partitionPatches(
+  ps: readonly PatchOut[],
+  all: readonly PatchOut[],
+  uid?: string | null,
+) {
+  const pids = new Set(ps.map((p) => p.id))
+  const proposed = all.filter((p) => p.proposed_by_user_id === uid)
+  const mids = new Set(proposed.map((p) => p.id))
+  const other = all.filter((p) => !pids.has(p.id) && !mids.has(p.id))
+  return { pending: [...ps], proposed, other }
+}
+
+export const selectFeedbackCommitments = (cs?: readonly GoalCommitmentOut[]) =>
+  (cs ?? []).filter(
+    (c): c is GoalCommitmentOut & { id: string } =>
+      typeof c.id === "string" &&
+      !c.person_redacted &&
+      Boolean(
+        c.status === "active" ||
+          c.can_complete ||
+          c.can_submit_feedback ||
+          c.has_feedback,
+      ),
+  )
+
+export const extractWorkCapabilityKeys = (
+  ws: readonly GoalWorkOut[] | undefined,
+  wid: string,
+) =>
+  ws
+    ?.find((w) => w.id === wid)
+    ?.required_capabilities?.map((x) =>
+      typeof x?.key === "string" ? x.key : "",
+    )
+    .filter(Boolean) ?? []
+
+const canActOn = (p: Pick<PatchOut, "status" | "my_pending_roles">) =>
+  p.status === "pending" && (p.my_pending_roles?.length ?? 0) > 0
+
+export function CollabApprovalPanel({
+  orgId,
+  goalId,
+  goalDetail,
+  highlightPatchId,
+  formatError,
+  onLocateGoal,
+  onRefresh,
+}: {
+  orgId: string
+  goalId?: string
+  goalDetail?: GoalDetail
+  highlightPatchId?: string
+  formatError: (err: unknown) => string | null
+  onLocateGoal?: (goalId: string) => void
+  onRefresh: () => Promise<void>
+}) {
+  const { t } = useTranslation()
+  const { user } = useAuth()
+  const { roles } = useOrg()
+  const [rejId, setRejId] = useState<string | null>(null)
+  const [reason, setReason] = useState("")
+  const path = { org_id: orgId }
+  const q = (m: boolean) => ({
+    queryKey: ["collab", orgId, "patches", goalId ?? "all", m] as const,
+    queryFn: async () => {
+      const query = {
+        goal_id: goalId ?? null,
+        ...(m ? { pending_for_me: true } : {}),
+      }
+      return (await S.listCollabPatches({ path, query })).data
+    },
+  })
+  const pendingQ = useQuery(q(true))
+  const allQ = useQuery(q(false))
+  const { pending, proposed, other } = partitionPatches(
+    pendingQ.data ?? [],
+    allQ.data ?? [],
+    user?.id,
+  )
+  const inGoal =
+    !!highlightPatchId &&
+    [...pending, ...(allQ.data ?? [])].some((p) => p.id === highlightPatchId)
+  const focusQ = useQuery({
+    queryKey: ["collab", orgId, "patch", highlightPatchId ?? ""] as const,
+    queryFn: async () =>
+      (
+        await S.getCollabPatchDetail({
+          path: { ...path, patch_id: highlightPatchId! },
+        })
+      ).data,
+    enabled:
+      !!highlightPatchId && pendingQ.isSuccess && allQ.isSuccess && !inGoal,
+    retry: false,
+  })
+  useEffect(() => {
+    const gid = focusQ.data?.goal_id
+    if (gid && gid !== goalId && onLocateGoal) onLocateGoal(gid)
+  }, [focusQ.data?.goal_id, goalId, onLocateGoal])
+  const focus = focusQ.data
+  useEffect(() => {
+    const ok =
+      pending.some((p) => p.id === rejId && canActOn(p)) ||
+      (focus?.id === rejId && canActOn(focus))
+    if (rejId && !ok) {
+      setRejId(null)
+      setReason("")
+    }
+  }, [pending, focus, rejId])
+
+  const onError = async (e: unknown) => {
+    const st = e instanceof AxiosError ? e.response?.status : 0
+    if (st === 409 || st === 404) await onRefresh()
+  }
+  const decide = useMutation({
+    mutationFn: (v: {
+      id: string
+      d: "approved" | "rejected"
+      r?: string | null
+      allowElastic?: boolean
+    }) =>
+      S.decideCollabPatch({
+        path: { ...path, patch_id: v.id },
+        body: {
+          decision: v.d,
+          reason: v.r ?? null,
+          allow_elastic: Boolean(v.allowElastic),
+        },
+      }),
+    onSuccess: async () => {
+      setRejId(null)
+      setReason("")
+      toast.success(t("collab.decidedToast"))
+      await onRefresh()
+    },
+    onError,
+  })
+  const withdraw = useMutation({
+    mutationFn: (id: string) =>
+      S.withdrawCollabPatch({ path: { ...path, patch_id: id } }),
+    onSuccess: async () => {
+      toast.success(t("collab.withdrawnToast"))
+      await onRefresh()
+    },
+    onError,
+  })
+
+  if (pendingQ.isPending || allQ.isPending) return <ProfileLoading />
+  if (pendingQ.isError || allQ.isError)
+    return (
+      <ProfileError
+        retry={() => [pendingQ, allQ].forEach((x) => void x.refetch())}
+      />
+    )
+
+  const isAdmin = roles.includes("org_admin")
+  const doneCmts = selectFeedbackCommitments(goalDetail?.commitments)
+  const mutErr = formatError(decide.error ?? withdraw.error)
+  const workTitles = Object.fromEntries(
+    (goalDetail?.works ?? []).map((w) => [w.id, w.title] as const),
+  )
+  const baseNames = Object.fromEntries(
+    (goalDetail?.commitments ?? [])
+      .filter((c) => c.employee_id && c.employee_name && !c.person_redacted)
+      .map((c) => [c.employee_id!, c.employee_name!] as const),
+  )
+
+  const renderCard = (p: PatchOut, actionable: boolean) => {
+    const hi = highlightPatchId === p.id
+    const canAct = actionable && canActOn(p)
+    const canW =
+      p.status === "pending" && (p.proposed_by_user_id === user?.id || isAdmin)
+    const isRej = canAct && rejId === p.id
+    const isSelf = (p.my_pending_roles ?? []).includes("self_consent")
+    const fail = patchFailReasonText(p.fail_reason, t)
+    const reasons = (p.approvals ?? [])
+      .map((a) => rejectionReasonEntry(a, user?.id))
+      .filter((x): x is NonNullable<typeof x> => !!x)
+    const opCtx: PatchOpSummaryContext = {
+      workTitles: patchWorkTitles(p.ops, workTitles),
+      personNames: baseNames,
+    }
+    const act = (d: "approved" | "rejected", r?: string | null) => {
+      withdraw.reset()
+      decide.mutate({ id: p.id, d, r, allowElastic: Boolean(p.allow_elastic) })
+    }
+    const openRej = () => {
+      decide.reset()
+      withdraw.reset()
+      setRejId(isRej ? null : p.id)
+      setReason("")
+    }
+    const wd = () => {
+      decide.reset()
+      withdraw.mutate(p.id)
+    }
+    const proposer = p.proposed_by_name || t("collab.unknownProposer")
+    const refCb = hi
+      ? (el: HTMLLIElement | null) => el?.scrollIntoView?.({ block: "nearest" })
+      : undefined
+    const decP = decide.isPending
+    return (
+      <li
+        key={p.id}
+        ref={refCb}
+        data-patch-id={p.id}
+        data-highlighted={hi ? "true" : undefined}
+        aria-current={hi ? "true" : undefined}
+        className={cn(card, hi && "ring-2 ring-primary")}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium text-sm">{collabLabel(p.kind)}</span>
+            <Badge variant="outline">{collabLabel(p.status)}</Badge>
+            {p.allow_elastic && (
+              <Badge variant="secondary">{t("collab.elasticBadge")}</Badge>
+            )}
+            {fail && <Badge variant="secondary">{fail}</Badge>}
+            {p.goal_title && <span className={muted}>{p.goal_title}</span>}
+          </div>
+          <span className={muted}>
+            {t("collab.proposedBy", { name: proposer })}
+          </span>
+        </div>
+        {p.allow_elastic && (
+          <p className={muted}>{t("collab.elasticNotice")}</p>
+        )}
+        {!!p.ops?.length && (
+          <ul className={`list-disc space-y-0.5 pl-4 ${muted}`}>
+            {patchSummaryLines(p.ops, opCtx).map((l, i) => (
+              <li key={i}>{l}</li>
+            ))}
+          </ul>
+        )}
+        {!!p.approvals?.length && (
+          <div className="flex flex-wrap gap-1.5">
+            {p.approvals.map((a, i) => {
+              const rb = collabLabel(a.approval_role)
+              const red = a.is_redacted || a.decision === "not_reached"
+              const sub = a.subject_employee_name
+              const role =
+                !red && sub
+                  ? t("collab.approvalRoleFor", { role: rb, name: sub })
+                  : rb
+              const status = approvalDecisionLabel(a.decision, a.is_redacted)
+              return (
+                <Badge key={a.id ?? i} variant="secondary">
+                  {t("collab.approvalLine", { role, status })}
+                </Badge>
+              )
+            })}
+          </div>
+        )}
+        {reasons.map((e, i) => (
+          <p key={i} className={muted}>
+            {t(e.key, { reason: e.reason })}
+          </p>
+        ))}
+        {(canAct || canW) && (
+          <div className="flex flex-wrap gap-2">
+            {canAct &&
+              b(t("collab.approveBtn"), () => act("approved"), undefined, decP)}
+            {canAct && b(t("collab.rejectBtn"), openRej, "outline", decP)}
+            {canW &&
+              b(t("collab.withdrawBtn"), wd, "ghost", withdraw.isPending)}
+          </div>
+        )}
+        {isRej && (
+          <form
+            className={rej}
+            onSubmit={(e) => {
+              e.preventDefault()
+              act("rejected", reason.trim() || null)
+            }}
+          >
+            <p role="note" className={isSelf ? note : muted}>
+              {t(
+                isSelf
+                  ? "collab.rejectPrivacyNotice"
+                  : "collab.rejectManagerNotice",
+              )}
+            </p>
+            <label className="block space-y-1 text-xs">
+              <span>
+                {t(
+                  isSelf
+                    ? "collab.rejectReasonLabel"
+                    : "collab.rejectManagerReasonLabel",
+                )}
+              </span>
+              <textarea
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                maxLength={500}
+                className={area}
+              />
+            </label>
+            <div className="flex gap-2">
+              {b(
+                t("collab.confirmRejectBtn"),
+                undefined,
+                "destructive",
+                decP,
+                "submit",
+              )}
+              {b(t("common.actions.cancel"), () => setRejId(null), "ghost")}
+            </div>
+          </form>
+        )}
+      </li>
+    )
+  }
+
+  const secs: [string, string, PatchOut[], string?, boolean?][] = [
+    ["pending", "collab.pendingSection", pending, "collab.emptyPending", true],
+    ["proposed", "collab.proposedSection", proposed, "collab.emptyProposed"],
+  ]
+  if (focusQ.data && !inGoal)
+    secs.unshift([
+      "focused",
+      "collab.focusedSection",
+      [focusQ.data],
+      undefined,
+      true,
+    ])
+  if (other.length) secs.push(["other", "collab.otherSection", other])
+
+  return (
+    <div className="space-y-4">
+      {mutErr && (
+        <p role="alert" className={errCls}>
+          {mutErr}
+        </p>
+      )}
+      {secs.map(([k, tk, xs, ek, act]) => (
+        <SectionCard key={k} className="space-y-3">
+          <h3 className="text-sm font-semibold">{t(tk)}</h3>
+          {xs.length ? (
+            <ul className="space-y-2">{xs.map((p) => renderCard(p, !!act))}</ul>
+          ) : (
+            <p className="text-sm text-muted-foreground">{ek ? t(ek) : ""}</p>
+          )}
+        </SectionCard>
+      ))}
+      {doneCmts.length > 0 && (
+        <SectionCard className="space-y-3">
+          <h3 className="text-sm font-semibold">
+            {t("collab.feedbackSection")}
+          </h3>
+          <ul className="space-y-2">
+            {doneCmts.map((c) => (
+              <FeedbackCard
+                key={c.id}
+                orgId={orgId}
+                c={c}
+                works={goalDetail?.works}
+                formatError={formatError}
+                onSubmitted={onRefresh}
+              />
+            ))}
+          </ul>
+        </SectionCard>
+      )}
+    </div>
+  )
+}
+
+function FeedbackCard({
+  orgId,
+  c,
+  works,
+  formatError,
+  onSubmitted,
+}: {
+  orgId: string
+  c: GoalCommitmentOut & { id: string }
+  works?: readonly GoalWorkOut[]
+  formatError: (err: unknown) => string | null
+  onSubmitted: () => Promise<void>
+}) {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+  const [formErr, setFormErr] = useState<string | null>(null)
+  const wt = works?.find((w) => w.id === c.work_id)?.title
+  const defs = extractWorkCapabilityKeys(works, c.work_id)
+  const dict = useQuery({
+    queryKey: ["assignment-feedback-capabilities", orgId],
+    queryFn: async () =>
+      (await CapabilitiesService.readCapabilities({ path: { org_id: orgId } }))
+        .data.data,
+    enabled: open && Boolean(c.can_submit_feedback),
+  })
+  const submit = useMutation({
+    mutationFn: (body: FeedbackInput) =>
+      S.createCommitmentFeedback({
+        path: { org_id: orgId, commitment_id: c.id },
+        body,
+      }),
+    onSuccess: async () => {
+      setOpen(false)
+      setFormErr(null)
+      toast.success(t("collab.feedbackSubmitted"))
+      await onSubmitted()
+    },
+  })
+  const complete = useMutation({
+    mutationFn: () =>
+      S.completeCollabCommitment({
+        path: { org_id: orgId, commitment_id: c.id },
+      }),
+    onSuccess: async () => {
+      toast.success(t("collab.completedToast"))
+      await onSubmitted()
+    },
+  })
+  const done = Boolean(c.has_feedback || submit.isSuccess)
+  const canOpen = !done && Boolean(c.can_submit_feedback)
+  const canComplete = !done && Boolean(c.can_complete)
+  const name = c.employee_name || t("collab.redactedPerson")
+  const errMsg =
+    formErr ?? formatError(dict.error ?? submit.error ?? complete.error)
+  const alloc =
+    c.allocation_percent != null && c.start_date && c.end_date
+      ? t("collab.allocationSummary", {
+          percent: c.allocation_percent,
+          start: c.start_date,
+          end: c.end_date,
+        })
+      : ""
+  const meta = [c.role_in_work ? roleInWorkLabel(c.role_in_work) : "", alloc]
+    .filter(Boolean)
+    .join(" · ")
+  const toggle = (next: boolean) => {
+    setFormErr(null)
+    if (next) submit.reset()
+    setOpen(next)
+  }
+  const onFbSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    const fd = new FormData(e.currentTarget)
+    const text = String(fd.get("feedback") ?? "").trim()
+    const keys = fd.getAll("capability").map(String)
+    if (text.length < 20 || text.length > 500)
+      return setFormErr(t("collab.errFeedbackLength"))
+    if (keys.length === 0)
+      return setFormErr(t("collab.errFeedbackCapabilities"))
+    setFormErr(null)
+    submit.mutate({ text, capability_keys: keys })
+  }
+  return (
+    <li className={card} data-commitment-id={c.id}>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-medium">{wt ? `${name} · ${wt}` : name}</span>
+          {c.status === "active" && (
+            <Badge variant="outline">{collabLabel(c.status)}</Badge>
+          )}
+          {meta && <span className={muted}>{meta}</span>}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {canComplete &&
+            b(
+              t("collab.markCompleteBtn"),
+              () => complete.mutate(),
+              "outline",
+              complete.isPending,
+            )}
+          {canOpen &&
+            !open &&
+            b(t("collab.feedbackBtn"), () => toggle(true), "outline")}
+          {done && (
+            <span className={muted}>{t("collab.feedbackSubmitted")}</span>
+          )}
+        </div>
+      </div>
+      {!open && errMsg && (
+        <p role="alert" className={errCls}>
+          {errMsg}
+        </p>
+      )}
+      {canOpen && open && (
+        <form
+          aria-label={t("collab.feedbackFormAria")}
+          className="space-y-2"
+          onSubmit={onFbSubmit}
+        >
+          <label className="block space-y-1 text-xs">
+            <span>{t("collab.feedbackLabel")}</span>
+            <textarea
+              name="feedback"
+              required
+              minLength={20}
+              maxLength={500}
+              className={area}
+            />
+          </label>
+          <fieldset className="grid gap-1.5 sm:grid-cols-2">
+            <legend className={muted}>
+              {t("collab.feedbackCapabilities")}
+            </legend>
+            {dict.data?.map(({ key, name: cn2 }) => (
+              <label key={key} className="flex items-center gap-1.5 text-xs">
+                <input
+                  type="checkbox"
+                  name="capability"
+                  value={key}
+                  defaultChecked={defs.includes(key)}
+                />
+                {cn2}
+              </label>
+            ))}
+          </fieldset>
+          {errMsg && (
+            <p role="alert" className={errCls}>
+              {errMsg}
+            </p>
+          )}
+          <div className="flex gap-2">
+            {b(
+              t("collab.feedbackSubmitBtn"),
+              undefined,
+              undefined,
+              !dict.isSuccess || submit.isPending,
+              "submit",
+            )}
+            {b(t("common.actions.cancel"), () => toggle(false), "ghost")}
+          </div>
+        </form>
+      )}
+    </li>
+  )
+}

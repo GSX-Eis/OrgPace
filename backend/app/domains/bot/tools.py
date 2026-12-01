@@ -12,7 +12,13 @@ from pydantic import BaseModel, Field, JsonValue, StrictBool, ValidationError
 from sqlmodel import Session, col, func, select
 
 from app.authz.principal import Principal
-from app.domains.bot import attachments, project_drafts, reviews, team_workload
+from app.domains.bot import (
+    attachments,
+    collab_tools,
+    project_drafts,
+    reviews,
+    team_workload,
+)
 from app.domains.bot import schemas as s
 from app.domains.bot.levels import name_levels
 from app.domains.bot.models import BotSession
@@ -126,6 +132,12 @@ class CoordinationInput(BaseModel):
         "get_forecast_config",
         "prepare_forecast_policy",
         "prepare_forecast_event",
+        "inspect_people",
+        "inspect_graph",
+        "analyze_output",
+        "propose_graph_patch",
+        "solve_schedule",
+        "submit_patch_for_confirmation",
     ]
     arguments: dict[str, JsonValue]
 
@@ -177,6 +189,7 @@ BOT_COORDINATION_FUNCTIONS = {
         "description": "注入、修改或删除阶段性业务波动事件（周一开始 1–26 周，支持 multiplier 系数或 delta 百分点）。只生成确认卡，点击确认后才落库并重算 26 周预测基线。",
         "parameters": capacity.PrepareForecastEventInput.model_json_schema(),
     },
+    **collab_tools.COLLAB_COORDINATION_FUNCTIONS,
     **{
         name: {
             "description": tool.description,
@@ -332,18 +345,20 @@ def team_call(
     }
 
 
-def _coordination_schema(can_manage_forecast: bool) -> dict[str, JsonValue]:
+def _coordination_schema(
+    can_manage_forecast: bool, *, slack_only: bool = False
+) -> dict[str, JsonValue]:
     schema = cast("dict[str, JsonValue]", CoordinationInput.model_json_schema())
-    if can_manage_forecast:
+    if can_manage_forecast and not slack_only:
         return schema
     props = schema.get("properties")
     if isinstance(props, dict) and isinstance(fn := props.get("function"), dict):
-        enum_values = fn.get("enum")
-        if isinstance(enum_values, list):
+        if isinstance(ev := fn.get("enum"), list):
+            ok = collab_tools.COLLAB_COORDINATION_FUNCTIONS
             fn["enum"] = [
-                name
-                for name in enum_values
-                if name not in FORECAST_COORDINATION_FUNCTIONS
+                n
+                for n in ev
+                if (n in ok if slack_only else n not in FORECAST_COORDINATION_FUNCTIONS)
             ]
     return schema
 
@@ -351,11 +366,11 @@ def _coordination_schema(can_manage_forecast: bool) -> dict[str, JsonValue]:
 def definitions(
     p: Principal | None = None, *, db: Session | None = None, channel: str = "web"
 ) -> list[ToolDefinition]:
-    coordination_enabled = bool(
-        db is not None
-        and p
-        and channel in ("web", "feishu")
-        and read_capacity_settings(p, db).enabled
+    cap_ch = channel in ("web", "feishu")
+    on = bool(db is not None and p and read_capacity_settings(p, db).enabled)
+    coordination_enabled, slack_collab_enabled = (
+        cap_ch and on,
+        channel == "slack" and on,
     )
     can_manage_forecast = bool(p and (p.is_org_admin or p.managed_department_ids))
     bot_coord_functions = {
@@ -398,7 +413,7 @@ def definitions(
                     or tool.name not in {"get_demand", "get_demand_basis"}
                 )
             ]
-            if db is not None and p and channel in ("web", "feishu")
+            if db is not None and p and cap_ch
             else []
         )
         + team
@@ -429,6 +444,24 @@ def definitions(
                 )
             ]
             if coordination_enabled
+            else [
+                ToolDefinition(
+                    name="coordination",
+                    description="按当前用户权限查询协作人员空闲、图结构、排期影响分析、沙盒推演与生成网页确认卡。\n"
+                    + json.dumps(
+                        {
+                            k: v
+                            for k, v in bot_coord_functions.items()
+                            if k in collab_tools.COLLAB_COORDINATION_FUNCTIONS
+                        },
+                        ensure_ascii=False,
+                    ),
+                    parameters=_coordination_schema(
+                        can_manage_forecast, slack_only=True
+                    ),
+                )
+            ]
+            if slack_collab_enabled
             else []
         )
         + (
@@ -915,6 +948,7 @@ def call(
     arguments: dict[str, JsonValue],
     *,
     on_read: Callable[[set[str]], None] | None = None,
+    on_collab_read: Callable[[set[str]], None] | None = None,
     drafted_ids: list[UUID] | None = None,
     decided_review_ids: list[UUID] | None = None,
     turn_text: str | None = None,
@@ -929,6 +963,7 @@ def call(
         name,
         arguments,
         on_read=on_read,
+        on_collab_read=on_collab_read,
         drafted_ids=drafted_ids,
         decided_review_ids=decided_review_ids,
         turn_text=turn_text,
@@ -987,24 +1022,35 @@ def _call(
     arguments: dict[str, JsonValue],
     *,
     on_read: Callable[[set[str]], None] | None = None,
+    on_collab_read: Callable[[set[str]], None] | None = None,
     drafted_ids: list[UUID] | None = None,
     decided_review_ids: list[UUID] | None = None,
     turn_text: str | None = None,
     refreshed_forecast: list[bool] | None = None,
 ) -> JsonValue:
     if name in {"coordination", "prepare_plan_proposal"}:
-        if session.channel not in ("web", "feishu"):
+        allowed_channels = (
+            ("web", "feishu", "slack") if name == "coordination" else ("web", "feishu")
+        )
+        if session.channel not in allowed_channels:
             return {"error": "不允许调用此工具"}
         if not read_capacity_settings(p, db).enabled:
             return {
                 "error": team_workload.DISABLED
                 if name == "coordination"
+                and session.channel in ("web", "feishu")
                 and arguments.get("function") == "get_named_workload"
                 else "不允许调用此工具"
             }
         try:
             if name == "coordination":
                 coord_request = CoordinationInput.model_validate(arguments)
+                if (
+                    session.channel == "slack"
+                    and coord_request.function
+                    not in collab_tools.COLLAB_COORDINATION_FUNCTIONS
+                ):
+                    return {"error": "不允许调用此工具"}
                 if coord_request.function == "get_named_workload":
                     query = team_workload.NamedWorkloadQuery.model_validate(
                         coord_request.arguments
@@ -1077,6 +1123,19 @@ def _call(
                     if on_read:
                         on_read(set())
                     return result_data
+                if coord_request.function in collab_tools.COLLAB_COORDINATION_FUNCTIONS:
+                    return redact(
+                        collab_tools.call_collab_function(
+                            db,
+                            p,
+                            coord_request.function,
+                            coord_request.arguments,
+                            cards=cards,
+                            on_read=on_collab_read
+                            if on_collab_read is not None
+                            else on_read,
+                        )
+                    )
                 coord_tool = COORDINATION[coord_request.function]
                 input_body = coord_tool.input_model.model_validate(
                     coord_request.arguments

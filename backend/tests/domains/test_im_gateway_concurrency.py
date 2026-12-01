@@ -13,6 +13,7 @@ from sqlmodel import Session, create_engine
 
 from app.domains.bot import schemas as s
 from app.domains.im import actions, gateway
+from app.domains.im.adapters.base import ImError
 from app.worker import monitor
 from app.worker.models import WorkerHeartbeat
 from tests.domains.test_im_conversation import setup
@@ -502,3 +503,71 @@ def test_handle_wait_rechecks_configuration_and_joins_cancelled_dispatch(
             await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("exc_factory", "expected_name"),
+    [
+        (lambda: RuntimeError("synthetic-secret-boom"), "RuntimeError"),
+        (lambda: ImError("invalid_response"), "ImError"),
+    ],
+)
+def test_cancelled_handle_preserves_cancelled_error_when_dispatch_raises(
+    demo: tuple,
+    db: Session,
+    small_pool: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    exc_factory: Callable[[], Exception],
+    expected_name: str,
+) -> None:
+    from app.domains.im.models import ImSetting
+
+    p, setting = setup(db, demo)
+    credentials = setting.credentials
+    incoming = event(p.org_id, "合成消息")
+    g = gateway.Gateway(small_pool)
+    entered, release, completed = ThreadEvent(), ThreadEvent(), ThreadEvent()
+
+    def dispatch(
+        _event: object,
+        _identity: str,
+        _credentials: str,
+        _on_started: Callable[[], None],
+    ) -> str:
+        with Session(small_pool) as session:
+            assert session.get(ImSetting, (p.org_id, "telegram"))
+            entered.set()
+            assert release.wait(2)
+        completed.set()
+        raise exc_factory()
+
+    monkeypatch.setattr(g, "dispatch", dispatch)
+
+    async def run() -> None:
+        sent: list[str] = []
+
+        class Adapter:
+            async def send_text(self, _chat: str, body: str) -> None:
+                sent.append(body)
+
+        task = asyncio.create_task(g.handle(incoming, "12345", credentials, Adapter()))
+        try:
+            async with asyncio.timeout(2):
+                while not entered.is_set():
+                    await asyncio.sleep(0.001)
+            task.cancel()
+            await asyncio.sleep(0.02)
+            assert not task.done()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 2)
+            assert completed.is_set() and sent == []
+        finally:
+            release.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+    assert f"error={expected_name}" in caplog.text
+    assert "synthetic-secret-boom" not in caplog.text

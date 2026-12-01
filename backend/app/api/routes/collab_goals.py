@@ -1,0 +1,119 @@
+"""Read-only Goal/Work query and manual Goal creation routes."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException
+
+from app.api.deps import SessionDep
+from app.authz.deps import OrgPrincipalDep
+from app.core.secrets import SecretUnavailable
+from app.domains.bot import store as bot_store
+from app.domains.collab import commit_gate, queries
+from app.domains.collab import models as cm
+from app.domains.collab import policy as cp
+
+router = APIRouter(prefix="/orgs/{org_id}/collab", tags=["collab"])
+
+
+@router.get("/goals")
+def list_collab_goals(
+    principal: OrgPrincipalDep, session: SessionDep, status: cm.GoalStatus | None = None
+) -> list[queries.GoalSummary]:
+    return queries.list_goals(principal, session, status=status)
+
+
+@router.post("/goals", status_code=201)
+def create_collab_goal(
+    principal: OrgPrincipalDep, session: SessionDep, body: queries.GoalCreateInput
+) -> queries.GoalSummary:
+    res = queries.create_goal(principal, session, body)
+    session.commit()
+    return res
+
+
+@router.get("/goals/{goal_id}")
+def get_collab_goal_detail(
+    principal: OrgPrincipalDep, session: SessionDep, goal_id: UUID
+) -> queries.GoalDetail:
+    return queries.get_goal_detail(principal, session, goal_id)
+
+
+@router.get("/patches")
+def list_collab_patches(
+    principal: OrgPrincipalDep,
+    session: SessionDep,
+    goal_id: UUID | None = None,
+    status: cm.PatchStatus | None = None,
+    pending_for_me: bool = False,
+) -> list[queries.PatchOut]:
+    kw: dict[str, Any] = {"goal_id": goal_id, "status": status}
+    return queries.list_patches(principal, session, pending_for_me=pending_for_me, **kw)
+
+
+@router.get("/patches/{patch_id}")
+def get_collab_patch_detail(
+    principal: OrgPrincipalDep, session: SessionDep, patch_id: UUID
+) -> queries.PatchOut:
+    return queries.get_patch_detail(principal, session, patch_id)
+
+
+@router.post("/patches/preview")
+def preview_collab_patch(
+    principal: OrgPrincipalDep, session: SessionDep, body: queries.PatchPreviewInput
+) -> queries.PatchPreviewOut:
+    return queries.preview_goal_patch(principal, session, body)
+
+
+def resolve_collab_draft_card(
+    principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
+) -> tuple[cp.VisibilityMode, Mapping[str, Any], Mapping[str, Any] | None]:
+    vis = queries.require_draft_card_access(principal, session)
+    try:
+        found = bot_store.resolve_collab_draft_card(session, principal, card_id)
+    except (SecretUnavailable, ValueError) as exc:
+        raise commit_gate.CollabNotFound("未找到该协作草稿卡") from exc
+    except HTTPException as exc:
+        if exc.status_code in {403, 404}:
+            raise commit_gate.CollabNotFound("未找到该协作草稿卡") from exc
+        raise
+    if found is None:
+        raise commit_gate.CollabNotFound("未找到该协作草稿卡")
+    return vis, found[0], found[1]
+
+
+@router.get("/draft-cards/{card_id}")
+def get_collab_draft_card(
+    principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
+) -> queries.DraftCardOut:
+    vis, card, draft_pl = resolve_collab_draft_card(principal, session, card_id)
+    return queries.get_draft_card(
+        principal, session, card_id, card, vis, draft_payload=draft_pl
+    )
+
+
+def resolve_and_preview_draft_card(
+    principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
+) -> tuple[UUID, list[Any], str, bool, queries.PatchPreviewOut]:
+    _, card, draft_pl = resolve_collab_draft_card(principal, session, card_id)
+    gid, ops, note, allow_elastic = queries.resolve_draft_card_payload(
+        principal, session, card, draft_pl
+    )
+    pv = queries.preview_goal_patch(
+        principal,
+        session,
+        queries.PatchPreviewInput(
+            goal_id=gid, ops=ops, note=note, allow_elastic=allow_elastic
+        ),
+    )
+    return gid, ops, note, allow_elastic, pv
+
+
+@router.post("/draft-cards/{card_id}/preview")
+def preview_collab_draft_card(
+    principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
+) -> queries.PatchPreviewOut:
+    return resolve_and_preview_draft_card(principal, session, card_id)[-1]

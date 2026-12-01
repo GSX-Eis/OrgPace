@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 260" width="100%" role="img" aria-label="知程真实工作沉淀能力档案与秒级查人闭环示意图">
+  <style>
+    :root { --bg:#F8FAFC;--card:#FFF;--border:#E2E8F0;--pill:#F1F5F9;--text:#0F172A;--muted:#475569;--arrow:#94A3B8;--sky-bg:#E0F2FE;--sky-tx:#0369A1;--ind-bg:#EEF2FF;--ind-tx:#4338CA;--em-bg:#D1FAE5;--em-tx:#047857;--am-bg:#FEF3C7;--am-tx:#B45309; }
+    @media (prefers-color-scheme: dark) { :root { --bg:#0D1117;--card:#161B22;--border:#30363D;--pill:#21262D;--text:#F0F6FC;--muted:#9CA3AF;--arrow:#6E7681;--sky-bg:#0C2D48;--sky-tx:#7DD3FC;--ind-bg:#1E1B4B;--ind-tx:#A5B4FC;--em-bg:#064E3B;--em-tx:#6EE7B7;--am-bg:#451A03;--am-tx:#FCD34D; } }
+    text { font-family: system-ui,-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Segoe UI",sans-serif; }
+    .bg { fill:var(--bg);stroke:var(--border);stroke-width:1; }
+    .card { fill:var(--card);stroke:var(--border);stroke-width:1.2; }
+    .pill { fill:var(--pill); }
+    .eyebrow { fill:var(--muted);font-size:11px;font-weight:600;letter-spacing:.06em; }
+    .title { fill:var(--text);font-size:14px;font-weight:700; }
+    .body { fill:var(--muted);font-size:11.5px;font-weight:500; }
+    .strong { fill:var(--text);font-size:11.5px;font-weight:600; }
+    .badge { font-size:10.5px;font-weight:700; }
+    .line { stroke:var(--arrow);stroke-width:1.8;fill:none;stroke-linecap:round; }
+  </style>
+  <defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--arrow)" /></marker></defs>
+  <rect class="bg" x="1" y="1" width="878" height="258" rx="16" />
+  <text class="eyebrow" x="26" y="29">真实工作沉淀能力 · 对话秒查谁会谁有空</text>
+  <rect class="card" x="24" y="44" width="180" height="192" rx="14" />
+  <rect x="38" y="58" width="28" height="20" rx="6" fill="var(--sky-bg)" />
+  <text class="badge" x="52" y="72" text-anchor="middle" fill="var(--sky-tx)">01</text>
+  <text class="title" x="38" y="98">接入工作记录</text>
+  <rect class="pill" x="38" y="114" width="152" height="28" rx="8" /><text class="strong" x="50" y="132">Jira Cloud / DC</text>
+  <rect class="pill" x="38" y="150" width="152" height="28" rx="8" /><text class="strong" x="50" y="168">Excel (.xlsx)</text>
+  <rect class="pill" x="38" y="186" width="152" height="28" rx="8" /><text class="strong" x="50" y="204">CSV 工作记录</text>
+  <path class="line" d="M210 140 L236 140" marker-end="url(#ah)" />
+  <rect class="card" x="242" y="44" width="180" height="192" rx="14" />
+  <rect x="256" y="58" width="28" height="20" rx="6" fill="var(--ind-bg)" />
+  <text class="badge" x="270" y="72" text-anchor="middle" fill="var(--ind-tx)">02</text>
+  <text class="title" x="256" y="98">自动整理草稿</text>
+  <rect class="pill" x="256" y="114" width="152" height="28" rx="8" /><text class="strong" x="268" y="132">提炼真实擅长项</text>
+  <rect class="pill" x="256" y="150" width="152" height="28" rx="8" /><text class="strong" x="268" y="168">关联交付事实证据</text>
+  <rect x="256" y="186" width="152" height="28" rx="8" fill="var(--ind-bg)" />
+  <text class="badge" x="332" y="204" text-anchor="middle" fill="var(--ind-tx)">告别手工填表</text>
+  <path class="line" d="M428 140 L454 140" marker-end="url(#ah)" />
+  <rect class="card" x="460" y="44" width="180" height="192" rx="14" />
+  <rect x="474" y="58" width="28" height="20" rx="6" fill="var(--em-bg)" />
+  <text class="badge" x="488" y="72" text-anchor="middle" fill="var(--em-tx)">03</text>
+  <text class="title" x="474" y="98">员工过目 · 经理确认</text>
+  <rect class="pill" x="474" y="114" width="152" height="28" rx="8" /><text class="strong" x="486" y="132">员工补充微调</text>
+  <rect class="pill" x="474" y="150" width="152" height="28" rx="8" /><text class="strong" x="486" y="168">经理确认生效</text>
+  <rect x="474" y="186" width="152" height="28" rx="8" fill="var(--em-bg)" />
+  <text class="badge" x="550" y="204" text-anchor="middle" fill="var(--em-tx)">✓ 可追溯活档案</text>
+  <path class="line" d="M646 140 L672 140" marker-end="url(#ah)" />
+  <rect class="card" x="678" y="44" width="178" height="192" rx="14" />
+  <rect x="692" y="58" width="28" height="20" rx="6" fill="var(--am-bg)" />
+  <text class="badge" x="706" y="72" text-anchor="middle" fill="var(--am-tx)">04</text>
+  <text class="title" x="692" y="98">对话秒查候选人</text>
+  <rect class="pill" x="692" y="114" width="150" height="36" rx="8" />
+  <text class="strong" x="702" y="129">“下两周谁能扛接口</text>
+  <text class="strong" x="702" y="143">且手上又有空？”</text>
+  <rect x="692" y="158" width="150" height="28" rx="8" fill="var(--sky-bg)" />
+  <text class="badge" x="767" y="176" text-anchor="middle" fill="var(--sky-tx)">精确到周 · 有事实依据</text>
+  <text class="body" x="767" y="208" text-anchor="middle">Web AI 助手 · Slack · 飞书</text>
+</svg>

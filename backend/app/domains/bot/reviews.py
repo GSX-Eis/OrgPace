@@ -36,6 +36,7 @@ CHANNEL_CLIENTS = {
     "feishu": "飞书",
     "telegram": "Telegram",
     "wecom": "企业微信",
+    "slack": "Slack",
 }
 BATCH_PATTERNS = (
     "批量",

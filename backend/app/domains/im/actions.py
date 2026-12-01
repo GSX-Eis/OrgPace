@@ -4,9 +4,10 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
+from typing import cast
 from uuid import UUID
 
-from pydantic import TypeAdapter
+from pydantic import JsonValue, TypeAdapter, ValidationError
 from sqlmodel import Session, col, select
 
 from app.authz.principal import Principal
@@ -15,6 +16,7 @@ from app.domains.bot import attachments, core, delivery, store
 from app.domains.bot import schemas as s
 from app.domains.bot.models import BotMessage, BotSession
 from app.domains.bot.settings import read_settings
+from app.domains.chat_runtime.schemas import MessagePublic
 from app.domains.im import rendering
 from app.domains.im.adapters.base import Adapter, Event, ImError
 from app.domains.im.models import ImAction
@@ -131,6 +133,69 @@ def _sibling_group(action_name: object) -> frozenset[str] | None:
     return next((g for g in _SIBLING_ACTION_GROUPS if action_name in g), None)
 
 
+def _card_matches(card: s.Message, act: dict[str, JsonValue]) -> bool:
+    cid, rid, qid = act.get("card_id"), act.get("request_id"), act.get("question_id")
+    if cid is not None and isinstance(
+        card, (s.CapacityCard, s.ReviewCard, s.ProfileEditCard, s.ProjectDraftCard)
+    ):
+        return str(card.card_id) == str(cid)
+    if rid is not None and isinstance(card, (s.PreviewCard, s.StatusCard)):
+        return str(
+            card.request_id if isinstance(card, s.PreviewCard) else card.id
+        ) == str(rid)
+    return (
+        qid is not None
+        and isinstance(card, s.QuestionCard)
+        and str(card.id) == str(qid)
+    )
+
+
+def _scope_changed_for_action(
+    db: Session,
+    p: Principal,
+    session: BotSession,
+    action: dict[str, JsonValue],
+    raw_messages: list[MessagePublic],
+    filtered_messages: list[MessagePublic],
+) -> bool:
+    current = store.session_scope(db, p)
+    saved = store.load_state(db, session, scoped=True)
+    if isinstance(saved, dict):
+        if "scope" in saved:
+            if not store.is_complete_scope(saved["scope"]) or store.scope_shrank(
+                saved["scope"], current
+            ):
+                return True
+        elif store.scope_shrank(
+            None,
+            current,
+            legacy_sensitive=store._legacy_sensitive(raw_messages, saved),
+        ):
+            return True
+    filtered_by_id = {m.id: m for m in filtered_messages}
+    for msg in reversed(raw_messages):
+        if msg.role != "assistant" or not isinstance(msg.payload, dict):
+            continue
+        if not any(
+            _card_matches(c, action)
+            for c in s.TurnResponse.model_validate(msg.payload).messages
+        ):
+            continue
+        fmsg = filtered_by_id.get(msg.id)
+        if fmsg is None or not isinstance(fmsg.payload, dict):
+            return True
+        if not any(
+            _card_matches(c, action)
+            for c in s.TurnResponse.model_validate(fmsg.payload).messages
+        ):
+            return True
+        if "scope" in msg.payload:
+            sc = msg.payload["scope"]
+            return not store.is_complete_scope(sc) or store.scope_shrank(sc, current)
+        return False
+    return False
+
+
 def callback(db: Session, p: Principal, event: Event, identity: str) -> Reply | str:
     if event.message_id:
         card_rows = list(
@@ -194,14 +259,23 @@ def callback(db: Session, p: Principal, event: Event, identity: str) -> Reply | 
         return tr("当前请求较多，请稍后再试")
     if session.last_activity_at <= utc_now() - timedelta(hours=2):
         return tr("会话已过期，请重新开始对话。")
-    if row.action["action"] == "answer_question":
+    raw_messages = store.messages_for(db, session)
+    filtered_messages = store.list_messages(db, p, session.id)
+    if _scope_changed_for_action(
+        db, p, session, row.action, raw_messages, filtered_messages
+    ):
+        return tr("你的权限已变化，这条之前的回复已隐藏，请重新提问")
+    raw_action = row.action.get("action")
+    if not isinstance(raw_action, str) or "collab" in raw_action:
+        return tr("协作确认与审批仅限网页端操作，请前往网页处理。")
+    cards = [
+        c
+        for m in filtered_messages
+        if m.role == "assistant" and isinstance(m.payload, dict)
+        for c in s.TurnResponse.model_validate(m.payload).messages
+    ]
+    if raw_action == "answer_question":
         question_id = UUID(str(row.action["question_id"]))
-        cards = [
-            card
-            for m in store.list_messages(db, p, session.id)
-            if m.role == "assistant" and isinstance(m.payload, dict)
-            for card in s.TurnResponse.model_validate(m.payload).messages
-        ]
         if not any(
             isinstance(c, s.QuestionCard)
             and c.id == question_id
@@ -215,12 +289,28 @@ def callback(db: Session, p: Principal, event: Event, identity: str) -> Reply | 
         db.add(session)
         response = s.TurnResponse(messages=[s.TextMessage(text=tr("请发送你的回答"))])
     else:
+        try:
+            validated_action = cast(
+                s.Action, TypeAdapter(s.Action).validate_python(row.action)
+            )
+        except ValidationError:
+            return tr("协作确认与审批仅限网页端操作，请前往网页处理。")
+        if isinstance(validated_action, s.ProjectDraftAction) or (
+            isinstance(validated_action, s.CapacityAction)
+            and any(
+                isinstance(c, s.CapacityCard)
+                and c.card_id == validated_action.card_id
+                and c.kind == "collab_patch"
+                for c in cards
+            )
+        ):
+            return tr("协作确认与审批仅限网页端操作，请前往网页处理。")
         response = core.act(
             db,
             p,
             session.id,
-            TypeAdapter(s.Action).validate_python(row.action),
-            client_name=f"内置助手（{ {'telegram': 'Telegram', 'feishu': '飞书', 'wecom': '企业微信'}[event.platform] }）",
+            validated_action,
+            client_name=f"内置助手（{ {'telegram': 'Telegram', 'feishu': '飞书', 'wecom': '企业微信', 'slack': 'Slack'}[event.platform] }）",
             commit=False,
         )
     # Commit consumption with the core's business writes, never before them.
@@ -316,7 +406,11 @@ def _message(
                 )
                 for action in offered
             ]
-            links = rendering.plan_links(message) if event.platform == "feishu" else []
+            links = (
+                rendering.plan_links(message)
+                if event.platform in ("feishu", "slack")
+                else []
+            )
             yield body, rows, links
         for row in rows:
             db.add(row)

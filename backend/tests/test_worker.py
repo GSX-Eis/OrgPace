@@ -1,5 +1,9 @@
 import asyncio
+import importlib
+import sys
+import types
 
+import procrastinate
 import pytest
 from sqlalchemy import Engine, inspect, text
 from sqlmodel import Session
@@ -78,6 +82,39 @@ def test_department_defaults_are_hourly_and_locked() -> None:
     ]
     assert periodic.cron == "0 * * * *"
     assert periodic.task.queueing_lock == "department_defaults"
+
+
+def test_worker_tasks_explicitly_registers_im_notification_hook(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.domains.inbox import service as inbox_service
+
+    # app.domains.__init__ aliases app.domains.im to models, so look up the real package in sys.modules.
+    im_pkg = sys.modules["app.domains.im"]
+    worker_pkg = sys.modules["app.worker"]
+    saved_worker_app = sys.modules["app.worker.app"]
+    fresh_app_mod = types.ModuleType("app.worker.app")
+    fresh_app_mod.app = procrastinate.App(  # type: ignore[attr-defined]
+        connector=saved_worker_app.app.connector
+    )
+
+    monkeypatch.setattr(inbox_service, "_item_added_hook", None)
+    monkeypatch.delattr(worker_pkg, "tasks", raising=False)
+    monkeypatch.delattr(im_pkg, "notifications", raising=False)
+    monkeypatch.delitem(sys.modules, "app.worker.tasks", raising=False)
+    monkeypatch.delitem(sys.modules, "app.domains.im.notifications", raising=False)
+    monkeypatch.setitem(sys.modules, "app.worker.app", fresh_app_mod)
+    for mod_name, attr in (
+        ("app.domains.im.admin_todos", "dispatch_admin_todos"),
+        ("app.domains.im.binding", "cleanup_events"),
+    ):
+        stub = types.ModuleType(mod_name)
+        setattr(stub, attr, lambda *_a, **_kw: None)
+        monkeypatch.setitem(sys.modules, mod_name, stub)
+
+    importlib.import_module("app.worker.tasks")
+    fresh_notifications = sys.modules["app.domains.im.notifications"]
+    assert inbox_service._item_added_hook is fresh_notifications.enqueue
 
 
 def test_ping_job_succeeds(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:

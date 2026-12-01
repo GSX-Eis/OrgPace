@@ -1,8 +1,8 @@
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import JsonValue
@@ -11,10 +11,10 @@ from sqlmodel import Session, col, select
 
 from app.authz.policies import employee_scope_clause
 from app.authz.principal import Principal
+from app.core.secrets import SecretUnavailable
 from app.domains.bot.models import BotMessage, BotSession
 from app.domains.bot.settings import read_settings as read_settings
 from app.domains.capability.models import CapabilityDefinition
-from app.domains.capacity.settings import read_settings as read_capacity_settings
 from app.domains.change_request.models import (
     ChangeItem,
     ProfileChangeRequest,
@@ -52,6 +52,8 @@ from app.domains.chat_runtime.store import (
 from app.domains.chat_runtime.store import (
     setup_in_progress as setup_in_progress,
 )
+from app.domains.collab.policy import VisibilityPolicy
+from app.domains.collab.settings import read_collab_settings
 from app.domains.org.models import Employee, EmploymentStatus
 from app.domains.org.service import visible_employee
 from app.domains.profile.models import ProfileVersion
@@ -105,7 +107,7 @@ def list_sessions(db: Session, principal: Principal) -> SessionList:
 def create_session(
     db: Session,
     principal: Principal,
-    channel: Literal["web", "telegram", "feishu", "wecom"] = "web",
+    channel: Literal["web", "telegram", "feishu", "wecom", "slack"] = "web",
     external_chat_id: str | None = None,
     bot_identity: str | None = None,
 ) -> BotSession:
@@ -147,6 +149,80 @@ def get_session(
 _register_session_getter("bot", get_session)
 
 
+def _session_legacy_sensitive(
+    db: Session,
+    session: BotSession,
+    messages: list[MessagePublic],
+    current: dict[str, JsonValue],
+) -> bool:
+    if any(
+        message.role == "assistant"
+        and isinstance(message.payload, dict)
+        and _needs_legacy_scope(message.payload.get("scope"), current)
+        for message in messages
+    ):
+        return _legacy_sensitive(messages, None) or _legacy_sensitive(
+            [], load_state(db, session)
+        )
+    return False
+
+
+def _extract_collab_card(pl: object, cid: str) -> Mapping[str, Any] | None:
+    if not isinstance(pl, Mapping):
+        return None
+    raw, key = pl.get("messages"), ("capacity_card", "collab_patch", cid)
+    for m in reversed(raw if isinstance(raw, list) else [pl]):
+        if (
+            isinstance(m, Mapping)
+            and (m.get("type"), m.get("kind"), m.get("card_id")) == key
+        ):
+            return m
+    return None
+
+
+def resolve_collab_draft_card(
+    db: Session, principal: Principal, card_id: UUID
+) -> tuple[Mapping[str, Any], Mapping[str, Any] | None] | None:
+    if principal.employee_id is None:
+        return None
+    od = (col(BotSession.last_activity_at).desc(), col(BotSession.id).desc())
+    q = (
+        select(BotSession.id)
+        .where(
+            BotSession.org_id == principal.org_id,
+            BotSession.employee_id == principal.employee_id,
+        )
+        .order_by(*od)
+    )
+    current = session_scope(db, principal)
+    cid = str(card_id)
+    best: tuple[datetime, UUID, Mapping[str, Any], Mapping[str, Any] | None] | None = (
+        None
+    )
+    for sid in db.exec(q).all():
+        try:
+            session = get_session(db, principal, sid)
+            messages = messages_for(db, session)
+            legacy_sensitive = _session_legacy_sensitive(db, session, messages, current)
+        except SessionNotFound, SecretUnavailable, ValueError:
+            continue
+        for m in reversed(messages):
+            if m.role != "assistant" or not isinstance(m.payload, dict):
+                continue
+            if scope_shrank(
+                m.payload.get("scope"), current, legacy_sensitive=legacy_sensitive
+            ):
+                continue
+            if (card := _extract_collab_card(m.payload, cid)) is not None:
+                raw_pl = m.payload.get("collab_draft_payloads")
+                d_pl = raw_pl.get(cid) if isinstance(raw_pl, Mapping) else None
+                draft_pl = d_pl if isinstance(d_pl, Mapping) else None
+                if best is None or (m.created_at, m.id) > best[:2]:
+                    best = (m.created_at, m.id, card, draft_pl)
+                break
+    return None if best is None else (best[2], best[3])
+
+
 def list_messages(
     db: Session, principal: Principal, session_id: UUID
 ) -> list[MessagePublic]:
@@ -155,16 +231,7 @@ def list_messages(
     current = session_scope(db, principal)
     # Evaluate the session-wide fallback before hiding any messages, but only
     # when a legacy scope can actually depend on it.
-    legacy_sensitive = False
-    if any(
-        message.role == "assistant"
-        and isinstance(message.payload, dict)
-        and _needs_legacy_scope(message.payload.get("scope"), current)
-        for message in messages
-    ):
-        legacy_sensitive = _legacy_sensitive(messages, None) or _legacy_sensitive(
-            [], load_state(db, session)
-        )
+    legacy_sensitive = _session_legacy_sensitive(db, session, messages, current)
     confirmed_card_ids: set[str] = set()
     for message in messages:
         if message.role != "assistant" or not isinstance(message.payload, dict):
@@ -174,6 +241,7 @@ def list_messages(
             message.payload = {"messages": [{"type": "text", "text": tr(HIDDEN_REPLY)}]}
         else:
             message.payload.pop("scope", None)
+            message.payload.pop("collab_draft_payloads", None)
             confirmed_id = message.payload.pop("confirmed_card_id", None)
             if isinstance(confirmed_id, str):
                 confirmed_card_ids.add(confirmed_id)
@@ -388,10 +456,17 @@ def _refresh_request_cards(
 def session_scope(db: Session, principal: Principal) -> dict[str, JsonValue]:
     departments: list[JsonValue] = []
     departments.extend(sorted(str(id) for id in principal.managed_department_ids))
+    collab = read_collab_settings(principal, db)
+    org_employees = db.exec(
+        select(Employee)
+        .where(Employee.org_id == principal.org_id)
+        .order_by(col(Employee.id))
+    ).all()
     return {
         "is_org_admin": principal.is_org_admin,
         "managed_department_ids": departments,
-        "capacity_enabled": read_capacity_settings(principal, db).enabled,
+        "capacity_enabled": collab.enabled,
+        "collab_visibility_mode": collab.visibility_mode.value,
         # Role grants alone cannot detect a team member's transfer or departure.
         "visible_employee_ids": [
             str(id)
@@ -401,7 +476,43 @@ def session_scope(db: Session, principal: Principal) -> dict[str, JsonValue]:
                 .order_by(col(Employee.id))
             ).all()
         ],
+        "collab_visible_employee_ids": [
+            str(emp.id)
+            for emp in org_employees
+            if VisibilityPolicy.can_view_person_detail(
+                principal,
+                mode=collab.visibility_mode,
+                employee_org_id=emp.org_id,
+                employee_id=emp.id,
+                employee_department_id=emp.department_id,
+            )
+        ],
     }
+
+
+def is_complete_scope(previous: JsonValue | None) -> bool:
+    if not isinstance(previous, dict):
+        return False
+    if not (
+        isinstance(previous.get("is_org_admin"), bool)
+        and isinstance(previous.get("capacity_enabled"), bool)
+        and isinstance(previous.get("managed_department_ids"), list)
+    ):
+        return False
+    if "read_employee_ids" in previous:
+        if (
+            not isinstance(previous.get("read_employee_ids"), list)
+            or previous.get("read_scope_format") != READ_SCOPE_FORMAT
+        ):
+            return False
+    elif not isinstance(previous.get("visible_employee_ids"), list):
+        return False
+    if "collab_read_employee_ids" in previous and not (
+        isinstance(previous.get("collab_read_employee_ids"), list)
+        and isinstance(previous.get("collab_visibility_mode"), str)
+    ):
+        return False
+    return True
 
 
 def scope_shrank(
@@ -424,6 +535,18 @@ def scope_shrank(
         "read_employee_ids", previous.get("visible_employee_ids")
     )
     new_employees = current["visible_employee_ids"]
+    old_collab = previous.get("collab_read_employee_ids")
+    new_collab = current.get("collab_visible_employee_ids")
+    collab_shrank = isinstance(old_collab, list) and (
+        (
+            previous.get("collab_visibility_mode") == "open"
+            and current.get("collab_visibility_mode") != "open"
+        )
+        or (
+            isinstance(new_collab, list)
+            and not {str(id) for id in old_collab}.issubset(new_collab)
+        )
+    )
     return bool(
         (previous.get("is_org_admin") and not current["is_org_admin"])
         or (previous.get("capacity_enabled") and not current["capacity_enabled"])
@@ -437,6 +560,7 @@ def scope_shrank(
             and isinstance(new_employees, list)
             and not {str(id) for id in old_employees}.issubset(new_employees)
         )
+        or collab_shrank
         or (not isinstance(old_employees, list) and legacy_sensitive)
     )
 
@@ -479,6 +603,7 @@ def state_for_turn(
     *,
     scope: dict[str, JsonValue] | None = None,
     on_read: Callable[[set[str]], None] | None = None,
+    on_collab_read: Callable[[set[str]], None] | None = None,
 ) -> dict[str, JsonValue] | None:
     saved = load_state(db, session, scoped=True)
     if saved is None:
@@ -515,6 +640,10 @@ def state_for_turn(
             ids = current["visible_employee_ids"]
         if isinstance(ids, list):
             on_read({str(id) for id in ids})
+    if on_collab_read and isinstance(previous, dict):
+        collab_ids = previous.get("collab_read_employee_ids")
+        if isinstance(collab_ids, list):
+            on_collab_read({str(id) for id in collab_ids})
     return state if isinstance(state, dict) else None
 
 

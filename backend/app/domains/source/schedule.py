@@ -2,7 +2,7 @@
 
 import logging
 from calendar import monthrange
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlmodel import Session, col, select
 
@@ -13,6 +13,8 @@ from app.domains.source.sync import _enqueue, active_sync
 from app.domains.work.ingest import IngestCounts
 
 logger = logging.getLogger(__name__)
+# Must exceed the hourly cron interval ("0 * * * *") so failed connections skip ticks.
+DISPATCH_FAILURE_BACKOFF = timedelta(hours=6)
 
 
 def add_period(anchor: datetime, schedule: str) -> datetime:
@@ -85,4 +87,19 @@ def dispatch_due_syncs(session: Session, now: datetime) -> None:
                 org_id,
                 type(exc).__name__,
             )
+            try:
+                with session.begin_nested():
+                    session.refresh(connection)
+                    if (
+                        connection.next_sync_at is not None
+                        and connection.next_sync_at <= now
+                    ):
+                        connection.next_sync_at = now + DISPATCH_FAILURE_BACKOFF
+                        session.add(connection)
+            except Exception as backoff_exc:
+                logger.error(
+                    "Scheduled sync backoff failed for org %s (%s)",
+                    org_id,
+                    type(backoff_exc).__name__,
+                )
     session.commit()

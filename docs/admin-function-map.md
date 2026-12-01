@@ -61,10 +61,10 @@
 | 模型 | 发起、查看、完成、取消 ChatGPT 授权，断开连接 | 数据与 AI / 模型 | NOT_FOR_ASSISTANT：在模型页面操作 |
 | 内置机器人 | 读取提问指南、聊天保留期 | 数据与 AI / 内置机器人 | `get_bot_settings` |
 | 内置机器人 | 保存指南和保留天数 | 数据与 AI / 内置机器人 | `update_bot_settings` |
-| IM 入口 | 读取消息平台设置 | 数据与 AI / IM 入口 | `get_im_settings` |
+| IM 入口 | 读取消息平台设置（含飞书、企业微信、Telegram、Slack，不含凭据） | 数据与 AI / IM 入口 | `get_im_settings` |
 | IM 入口 | 保存飞书开关、邮箱绑定和凭据 | 数据与 AI / IM 入口 | `update_im_setting` |
-| IM 入口 | 测试已保存的连接、查看长连接心跳 | 数据与 AI / IM 入口 | `test_im_connection` |
-| IM 入口 | 企业微信、Telegram 设置 | 数据与 AI / IM 入口 | `update_im_setting` 仅支持飞书，其余平台按登记项说明给网页链接；当前只支持飞书联调 |
+| IM 入口 | 测试已保存的连接（支持飞书、Telegram、Slack 及企业微信心跳） | 数据与 AI / IM 入口 | `test_im_connection` |
+| IM 入口 | 企业微信、Telegram、Slack 设置 | 数据与 AI / IM 入口 | `update_im_setting` 仅支持飞书；企业微信、Telegram、Slack 仅限网页端修改，助手提供网页链接并支持只读查询与连接测试 |
 | 需求与容量 | 查看本企业的多角色项目列表 | 规划（`/capacity`） | `list_projects` |
 | 需求与容量 | 查看项目详情、各角色承接状态与排程延期影响 | 项目详情（`/capacity?tab=projects&project={id}`） | `get_project` |
 | 需求与容量 | 查看部门需求列表和状态，支持收发方向及状态筛选 | 规划（`/capacity`） | `list_demands` |

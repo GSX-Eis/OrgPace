@@ -20,6 +20,7 @@ LAYER_BY_DOMAIN: dict[str, int] = {
     "evidence": 0,
     "profile": 0,
     "capability": 0,
+    "scheduling_core": 0,
     # L1: shared infrastructure
     "model": 1,
     "access_token": 1,
@@ -32,6 +33,7 @@ LAYER_BY_DOMAIN: dict[str, int] = {
     "work": 2,
     "capacity": 2,
     "planning": 2,
+    "collab": 2,
     "inbox": 2,
     "employee_tools": 2,
     "manager_tools": 2,
@@ -236,6 +238,8 @@ def test_domain_4layer_architecture_and_scc_convergence() -> None:
     assert max((len(scc) for scc in result.sccs), default=0) <= 5
     assert all("access_token" not in scc for scc in multi_sccs)
     assert all("chat_runtime" not in scc for scc in multi_sccs)
+    assert result.edges.get("scheduling_core", set()) == set()
+    assert all("scheduling_core" not in scc for scc in multi_sccs)
     assert "admin_assistant" not in result.edges.get("bot", set())
     assert "bot" not in result.edges.get("admin_assistant", set())
     # admin_assistant/ must not import any domains/bot/ module (even models/schemas).

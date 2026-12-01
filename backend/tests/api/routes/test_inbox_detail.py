@@ -1559,6 +1559,7 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
         migrate(migration_engine, action, revision)
         cols = {c["name"] for c in inspect(migration_engine).get_columns("inbox_item")}
         assert ({"target_type", "target_id"} <= cols) == (action == "upgrade")
+    migrate(migration_engine, "upgrade", "head")
     backend_dir = Path(__file__).resolve().parents[3]
     config = Config(str(backend_dir / "alembic.ini"))
     config.set_main_option("script_location", str(backend_dir / "app/alembic"))
