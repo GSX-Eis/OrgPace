@@ -454,8 +454,8 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
       g1Done.commitments.length,
     )
 
-    await lang("zh-CN")
     await page.goto(`/assistant?collab_goal=${g1Id}&rt_event=${tok}`)
+    await lang("zh-CN")
     await expectChineseCopy(
       page.getByRole("region", { name: "协作排期预警上下文" }),
     )
