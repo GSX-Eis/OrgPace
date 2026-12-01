@@ -752,3 +752,219 @@ def test_b1_new_goal_api_preview_draft_card_and_atomic_commit(
             if vs:
                 db.exec(cls.__table__.delete().where(cls.id.in_(vs)))  # type: ignore[attr-defined]
         db.commit()
+
+
+def test_b2_patch_group_routes_and_privacy(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    req = lambda r, m, p, js=None: _call(client, env, r, m, p, js)  # noqa: E731
+    b1, b2 = env.eid["emp_b1"], env.eid["emp_b2"]
+    wng = str(u())
+    ng = {
+        "title": "B2联创目标",
+        "target_start": W2.isoformat(),
+        "target_end": W2_E.isoformat(),
+    }
+    w_op = {
+        "op": "add_work",
+        "work": {
+            "work_id": wng,
+            "goal_id": "d",
+            "title": "联合拆分",
+            "deliverable": "D",
+            "window_start": W2.isoformat(),
+            "window_end": W2_E.isoformat(),
+        },
+    }
+    pids, gids, cids = list[UUID](), list[UUID](), list[UUID]()
+    _mode(db, env.oid, "direct_consent")
+    try:
+        fg = cm.CollabGoal(
+            org_id=env.foid,
+            id=u(),
+            title="ForeignG",
+            target_start=W2,
+            target_end=W2_E,
+            owner_user_id=env.uid["foreign"],
+        )
+        cb1 = CC(
+            id=u(),
+            org_id=env.oid,
+            goal_id=env.gr,
+            work_id=env.wr,
+            employee_id=b1,
+            allocation_percent=50,
+            start_date=W2,
+            end_date=W2_E,
+        )
+        db.add_all([fg, cb1])
+        db.commit()
+        gids.append(fg.id)
+        cids.append(cb1.id)
+
+        m_b1_on_g1 = {"goal_id": str(env.gm), "ops": [_op(b1, env.w2, 40)]}
+        assert (
+            req("owner", "post", "/patches/preview", m_b1_on_g1).json()["is_feasible"]
+            is False
+        )
+        red_b1 = {
+            "op": "upsert_commitment",
+            "commitment": {
+                "commitment_id": str(cb1.id),
+                "person_id": str(b1),
+                "work_id": str(env.wr),
+                "allocation_percent": 10,
+                "start_date": W2.isoformat(),
+                "end_date": W2_E.isoformat(),
+            },
+        }
+        assert (
+            req(
+                "admin", "post", "/patch-groups/preview", {"members": [m_b1_on_g1]}
+            ).status_code
+            == 422
+        )
+        assert (
+            req(
+                "admin",
+                "post",
+                "/patch-groups/preview",
+                {"members": [m_b1_on_g1, m_b1_on_g1]},
+            ).status_code
+            == 422
+        )
+        assert (
+            req(
+                "owner",
+                "post",
+                "/patch-groups/preview",
+                {
+                    "members": [
+                        m_b1_on_g1,
+                        {"goal_id": str(fg.id), "ops": [_op(b2, env.w2, 10)]},
+                    ]
+                },
+            ).status_code
+            == 404
+        )
+        grp_pv = {"members": [{"goal_id": str(env.gr), "ops": [red_b1]}, m_b1_on_g1]}
+        gpv_o = req("owner", "post", "/patch-groups/preview", grp_pv)
+        assert gpv_o.status_code == 200 and gpv_o.json()["verdict"] == "withheld"
+        assert gpv_o.json()["has_redacted_cross_department"] is True
+        gpv_m = req("mgr_b", "post", "/patch-groups/preview", grp_pv)
+        assert gpv_m.status_code == 200 and gpv_m.json()["is_feasible"] is True
+        db.delete(cb1)
+        db.commit()
+        cids.clear()
+
+        m_ng = {"new_goal": ng, "ops": [w_op, _op(b1, UUID(wng), 30)]}
+        res = req(
+            "owner",
+            "post",
+            "/patch-groups",
+            {"members": [{"goal_id": str(env.gm), "ops": [_op(b2, env.w2, 30)]}, m_ng]},
+        )
+        assert res.status_code == 201
+        grp1 = res.json()
+        pgid1 = grp1["patch_group_id"]
+        pids.extend(UUID(p["id"]) for p in grp1["patches"])
+        assert grp1["status"] == "pending" and len(grp1["patches"]) == 2
+        assert len(grp1["patches"][0]["group_members"]) == 2
+        assert (
+            req("owner", "get", f"/patches?patch_group_id={pgid1}").status_code == 200
+        )
+        assert len(req("owner", "get", f"/patches?patch_group_id={pgid1}").json()) == 2
+        assert (
+            req(
+                "owner",
+                "post",
+                f"/patches/{grp1['patches'][0]['id']}/decide",
+                {"decision": "approved"},
+            ).status_code
+            == 403
+        )
+        assert (
+            req(
+                "emp_b2",
+                "post",
+                f"/patches/{grp1['patches'][0]['id']}/decide",
+                {"decision": "approved"},
+            ).json()["status"]
+            == "pending"
+        )
+        fin = req(
+            "emp_b1",
+            "post",
+            f"/patches/{grp1['patches'][1]['id']}/decide",
+            {"decision": "approved"},
+        ).json()
+        assert fin["status"] == "committed" and fin["goal_id"] is not None
+        gids.append(UUID(fin["goal_id"]))
+        assert (
+            req("owner", "get", f"/patch-groups/{pgid1}").json()["status"]
+            == "committed"
+        )
+
+        r2 = req(
+            "admin",
+            "post",
+            "/patch-groups",
+            {
+                "members": [
+                    {"goal_id": str(env.gm), "ops": [_op(b2, env.w2, 10)]},
+                    {"goal_id": str(env.gr), "ops": [_op(b1, env.wr, 10)]},
+                ]
+            },
+        )
+        assert r2.status_code == 201
+        grp2 = r2.json()
+        pgid2 = grp2["patch_group_id"]
+        pids.extend(UUID(p["id"]) for p in grp2["patches"])
+        rj = req(
+            "emp_b2",
+            "post",
+            f"/patches/{grp2['patches'][0]['id']}/decide",
+            {"decision": "rejected", "reason": "身体原因暂不方便"},
+        )
+        assert (
+            rj.json()["status"] == "failed"
+            and rj.json()["fail_reason"] == "not_reached"
+        )
+        assert (
+            req("emp_b2", "get", f"/patches/{grp2['patches'][0]['id']}").json()[
+                "approvals"
+            ][0]["reason"]
+            == "身体原因暂不方便"
+        )
+        for role in ("admin", "owner", "mgr_b", "emp_b1"):
+            d = req(role, "get", f"/patch-groups/{pgid2}").json()
+            assert (
+                d["status"] == "failed"
+                and "身体原因暂不方便"
+                not in req(role, "get", f"/patch-groups/{pgid2}").text
+            )
+            assert all(
+                m["fail_reason"] == "not_reached"
+                for pt in d["patches"]
+                for m in pt["group_members"]
+            )
+    finally:
+        if pids:
+            db.exec(CC.__table__.delete().where(CC.source_patch_id.in_(pids)))  # type: ignore[attr-defined]
+        if cids:
+            db.exec(CC.__table__.delete().where(CC.id.in_(cids)))  # type: ignore[attr-defined]
+        for gid in gids:
+            if gid not in (env.gm, env.gr, env.gr2):
+                for m in (CC, cm.CollabRelation, cm.CollabWork):
+                    db.exec(m.__table__.delete().where(m.goal_id == gid))  # type: ignore[attr-defined]
+        if pids:
+            db.exec(
+                cm.CollabPatchApproval.__table__.delete().where(
+                    cm.CollabPatchApproval.patch_id.in_(pids)
+                )
+            )  # type: ignore[attr-defined]
+            db.exec(CP.__table__.delete().where(CP.id.in_(pids)))  # type: ignore[attr-defined]
+        for gid in gids:
+            if gid not in (env.gm, env.gr, env.gr2):
+                db.exec(cm.CollabGoal.__table__.delete().where(cm.CollabGoal.id == gid))  # type: ignore[attr-defined]
+        db.commit()

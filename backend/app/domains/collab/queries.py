@@ -61,6 +61,27 @@ class PatchPreviewInput(BaseModel):
         return self
 
 
+class PatchGroupMemberInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    goal_id: UUID | None = None
+    new_goal: commit_gate.NewGoalDraftInput | None = None
+    ops: list[JsonValue]
+    note: str = Field(default="", max_length=1000)
+    kind: cm.PatchKind = cm.PatchKind.PROPOSE
+
+    @pydantic.model_validator(mode="after")
+    def _check_goal_target(self) -> PatchGroupMemberInput:
+        if (self.goal_id is None) == (self.new_goal is None):
+            raise ValueError(tr("必须且只能提供已有目标或新建目标草稿"))
+        return self
+
+
+class PatchGroupInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    members: list[PatchGroupMemberInput] = Field(min_length=2, max_length=10)
+    allow_elastic: StrictBool = False
+
+
 class GoalWorkOut(_Out):
     id: UUID
     parent_work_id: UUID | None = None
@@ -146,12 +167,21 @@ class PatchApprovalOut(_Out):
     created_at: datetime | None = None
 
 
+class PatchGroupMemberSummary(_Out):
+    patch_id: UUID
+    goal_id: UUID | None = None
+    goal_title: str = ""
+    status: cm.PatchStatus
+    fail_reason: str | None = None
+
+
 class PatchOut(_Out):
     id: UUID
     goal_id: UUID | None = None
     goal_title: str = ""
     new_goal: commit_gate.NewGoalDraftInput | None = None
     patch_group_id: UUID | None = None
+    group_members: tuple[PatchGroupMemberSummary, ...] = ()
     kind: cm.PatchKind
     status: cm.PatchStatus
     fail_reason: str | None = None
@@ -184,6 +214,34 @@ class PatchPreviewOut(_Out):
     non_committable_codes: tuple[str, ...] = ()
     diff_impact: outputs.ImpactDiffOut | None = None
     has_redacted_cross_department: bool = False
+
+
+class PatchGroupMemberPreviewOut(_Out):
+    goal_id: UUID
+    new_goal: commit_gate.NewGoalDraftInput | None = None
+    expected_approvals: tuple[commit_gate.PreviewApproval, ...] = ()
+    can_direct_commit: bool
+
+
+class PatchGroupPreviewOut(_Out):
+    verdict: str
+    is_feasible: bool
+    hard_findings: tuple[commit_gate.PreviewFinding, ...] = ()
+    soft_risks: tuple[commit_gate.PreviewFinding, ...] = ()
+    feasibility: outputs.FeasibilityOutput
+    can_direct_commit: bool
+    graph_fingerprint: str
+    committable: bool = True
+    non_committable_codes: tuple[str, ...] = ()
+    diff_impact: outputs.ImpactDiffOut | None = None
+    has_redacted_cross_department: bool = False
+    members: tuple[PatchGroupMemberPreviewOut, ...] = ()
+
+
+class PatchGroupOut(_Out):
+    patch_group_id: UUID
+    status: cm.PatchStatus
+    patches: tuple[PatchOut, ...]
 
 
 class DraftCardOut(_Out):
@@ -668,6 +726,42 @@ def _pending_roles_for(
     return tuple(sorted(roles, key=lambda r: (r != sc_role, r.value)))
 
 
+def _project_approval_decision(
+    a: cm.CollabPatchApproval,
+    p: Principal,
+    vis: cp.VisibilityMode,
+    *,
+    is_group: bool,
+) -> cp.RedactedApprovalDecision:
+    VP, SC = cp.VisibilityPolicy, cm.ApprovalRole.SELF_CONSENT
+    sid = a.subject_employee_id
+    if is_group and a.decision == cm.ApprovalDecision.REJECTED:
+        is_rej = p.user_id == a.approver_user_id or (
+            a.approval_role == SC and sid is not None and p.employee_id == sid
+        )
+        return (
+            cp.RedactedApprovalDecision(decision=a.decision.value, reason=a.reason)
+            if is_rej
+            else cp.RedactedApprovalDecision(decision="not_reached", is_redacted=True)
+        )
+    if a.approval_role == SC and sid is None and a.decision == "rejected":
+        return cp.RedactedApprovalDecision(decision="not_reached", is_redacted=True)
+    return VP.redact_rejection_for_viewer(
+        p,
+        subject_employee_id=sid or UUID(int=0),
+        approval_role=a.approval_role.value,
+        decision=a.decision.value,
+        reason=a.reason,
+        org_id=p.org_id,
+        mode=vis,
+    )
+
+
+def _neutral_fail_reason(patch: cm.CollabPatch, r_rej: bool, v_rej: bool) -> str | None:
+    keep = not (r_rej and not v_rej and patch.fail_reason not in (None, "expired"))
+    return patch.fail_reason if keep else "not_reached"
+
+
 def _serialize_patch(
     patch: cm.CollabPatch,
     g_title: str,
@@ -680,25 +774,20 @@ def _serialize_patch(
     my_pending_roles: tuple[cm.ApprovalRole, ...] = (),
     work_titles: Mapping[str, str] | None = None,
     new_goal: commit_gate.NewGoalDraftInput | None = None,
+    group_members: tuple[PatchGroupMemberSummary, ...] = (),
 ) -> PatchOut:
     pu = patch.proposed_by_user_id
     p_uid, p_name, p_red = _vis_u(p, vis, pu, u_map, gp)
     ops_out, ops_red = _redact_ops(patch.ops, p, vis, emps, gp, pu, work_titles)
     red, out, r_rej, v_rej = p_red or ops_red, [], False, False
     seen_ra: set[tuple[cm.ApprovalRole, str, bool]] = set()
-    VP, SC = cp.VisibilityPolicy, cm.ApprovalRole.SELF_CONSENT
+    is_group = patch.patch_group_id is not None
     for a in apps:
         semp = emps.get(sid) if (sid := a.subject_employee_id) is not None else None
         sok = sid is None or _can(p, vis, semp, gp)
         auid, _, ured = _vis_u(p, vis, a.approver_user_id, u_map, gp)
         red = red or (not sok) or ured
-        if a.approval_role == SC and sid is None and a.decision == "rejected":
-            rad = cp.RedactedApprovalDecision(decision="not_reached", is_redacted=True)
-        else:
-            rk: dict[str, Any] = {"subject_employee_id": sid or UUID(int=0)}
-            rk |= {"approval_role": a.approval_role.value, "decision": a.decision.value}
-            rk |= {"reason": a.reason, "org_id": p.org_id, "mode": vis}
-            rad = VP.redact_rejection_for_viewer(p, **rk)
+        rad = _project_approval_decision(a, p, vis, is_group=is_group)
         r_rej = r_rej or rad.is_redacted
         v_rej = v_rej or (not rad.is_redacted and rad.decision == "rejected")
         ak: dict[str, Any] = {"approval_role": a.approval_role, "reason": rad.reason}
@@ -712,8 +801,7 @@ def _serialize_patch(
             ak["subject_employee_id"] = sid if sok else None
             ak["subject_employee_name"] = semp.display_name if sok and semp else None
         out.append(PatchApprovalOut(**ak))
-    keep = not (r_rej and not v_rej and patch.fail_reason not in (None, "expired"))
-    fr = patch.fail_reason if keep else "not_reached"
+    fr = _neutral_fail_reason(patch, r_rej, v_rej)
     upd: dict[str, Any] = {
         "goal_title": g_title,
         "new_goal": new_goal,
@@ -723,6 +811,7 @@ def _serialize_patch(
     }
     upd |= {"proposed_by_user_id": p_uid, "proposed_by_name": p_name}
     upd |= {"approvals": tuple(out), "my_pending_roles": my_pending_roles}
+    upd |= {"group_members": group_members}
     upd |= {"visibility_mode": vis, "has_redacted_cross_department": red}
     return PatchOut.model_validate(patch).model_copy(update=upd)
 
@@ -733,6 +822,7 @@ def _query_patches(
     *,
     gid: UUID | None = None,
     pid: UUID | None = None,
+    group_id: UUID | None = None,
     st: cm.PatchStatus | None = None,
     pending_for_me: bool = False,
     gp: bool = False,
@@ -745,12 +835,30 @@ def _query_patches(
         return []
     CP, CPA, CG, oid = cm.CollabPatch, cm.CollabPatchApproval, cm.CollabGoal, p.org_id
     q, est = select(CP).where(CP.org_id == oid), PS.PENDING if pending_for_me else st
-    for fld, val in ((CP.id, pid), (CP.goal_id, gid), (CP.status, est)):
+    for fld, val in (
+        (CP.id, pid),
+        (CP.goal_id, gid),
+        (CP.patch_group_id, group_id),
+        (CP.status, est),
+    ):
         if val is not None:
             q = q.where(fld == val)
     if not (rows := db.exec(q.order_by(col(CP.created_at).desc(), col(CP.id))).all()):
         return []
-    pids, gids = [r.id for r in rows], sorted({r.goal_id for r in rows if r.goal_id})
+    grp_ids = sorted({r.patch_group_id for r in rows if r.patch_group_id is not None})
+    grp_rows = (
+        list(
+            db.exec(
+                select(CP)
+                .where(CP.org_id == oid, col(CP.patch_group_id).in_(grp_ids))
+                .order_by(col(CP.created_at), col(CP.id))
+            ).all()
+        )
+        if grp_ids
+        else []
+    )
+    pids = sorted({*(r.id for r in rows), *(mr.id for mr in grp_rows)})
+    gids = sorted({r.goal_id for r in (*rows, *grp_rows) if r.goal_id})
     gq = select(CG).where(CG.org_id == oid, col(CG.id).in_(gids))
     goals = {g.id: g for g in db.exec(gq).all()} if gids else {}
     amap: dict[UUID, list[cm.CollabPatchApproval]] = defaultdict(list)
@@ -761,21 +869,70 @@ def _query_patches(
     work_titles = _work_titles(db, oid, gids)
     eff_now = commit_gate._utc(now) if now is not None else utc_now()
     out, NG = list[PatchOut](), commit_gate.NewGoalDraftInput
-    for r in rows:
+
+    def _holder(
+        row: cm.CollabPatch,
+    ) -> tuple[Any, commit_gate.NewGoalDraftInput | None]:
         ng = (
-            NG.model_validate(r.new_goal_payload)
-            if not r.goal_id and r.new_goal_payload
+            NG.model_validate(row.new_goal_payload)
+            if not row.goal_id and row.new_goal_payload
             else None
         )
-        goal = goals.get(r.goal_id) if r.goal_id is not None else None
-        if (holder := goal or ng) is None:
+        return ((goals.get(row.goal_id) if row.goal_id is not None else None) or ng), ng
+
+    grp_red = {}
+    for gid in grp_ids:
+        rads = [
+            _project_approval_decision(a, p, vis, is_group=True)
+            for mr in grp_rows
+            if mr.patch_group_id == gid
+            for a in amap.get(mr.id, ())
+        ]
+        grp_red[gid] = (
+            any(x.is_redacted for x in rads),
+            any(not x.is_redacted and x.decision == "rejected" for x in rads),
+        )
+    grp_sums: dict[UUID, list[PatchGroupMemberSummary]] = defaultdict(list)
+    for mr in grp_rows:
+        mh, _ = _holder(mr)
+        if mh is not None and (gid := mr.patch_group_id) is not None:
+            r_rej_g, v_rej_g = grp_red[gid]
+            grp_sums[gid].append(
+                PatchGroupMemberSummary(
+                    patch_id=mr.id,
+                    goal_id=mr.goal_id,
+                    goal_title=mh.title,
+                    status=mr.status,
+                    fail_reason=_neutral_fail_reason(mr, r_rej_g, v_rej_g),
+                )
+            )
+    for r in rows:
+        holder, ng = _holder(r)
+        if holder is None:
             continue
+        goal = goals.get(r.goal_id) if r.goal_id is not None else None
         pa = amap.get(r.id, ())
         roles = _pending_roles_for(p, db, r, goal, pa, eff_now)
         if not (pending_for_me and not roles):
+            gms = (
+                tuple(grp_sums.get(r.patch_group_id, ()))
+                if r.patch_group_id is not None
+                else ()
+            )
             out.append(
                 _serialize_patch(
-                    r, holder.title, pa, p, vis, emps, u_map, gp, roles, work_titles, ng
+                    r,
+                    holder.title,
+                    pa,
+                    p,
+                    vis,
+                    emps,
+                    u_map,
+                    gp,
+                    roles,
+                    work_titles,
+                    ng,
+                    gms,
                 )
             )
     return out
@@ -786,6 +943,7 @@ def list_patches(
     session: Session,
     *,
     goal_id: UUID | None = None,
+    patch_group_id: UUID | None = None,
     status: cm.PatchStatus | None = None,
     pending_for_me: bool = False,
     is_authorized_global_planner: bool = False,
@@ -793,7 +951,13 @@ def list_patches(
     now: datetime | None = None,
 ) -> list[PatchOut]:
     """List collaboration patches with rejection redaction and pending_for_me filter."""
-    kw: dict[str, Any] = {"gid": goal_id, "st": status, "now": now, "org_id": org_id}
+    kw: dict[str, Any] = {
+        "gid": goal_id,
+        "group_id": patch_group_id,
+        "st": status,
+        "now": now,
+        "org_id": org_id,
+    }
     kw |= {"pending_for_me": pending_for_me, "gp": is_authorized_global_planner}
     return _query_patches(principal, session, **kw)
 
@@ -812,6 +976,33 @@ def get_patch_detail(
     if not rows:
         raise commit_gate.CollabNotFound()
     return rows[0]
+
+
+def get_patch_group_detail(
+    principal: Principal,
+    session: Session,
+    patch_group_id: UUID,
+    *,
+    is_authorized_global_planner: bool = False,
+    org_id: UUID | None = None,
+) -> PatchGroupOut:
+    """Fetch all member patches belonging to a linked patch group."""
+    rows = _query_patches(
+        principal,
+        session,
+        group_id=patch_group_id,
+        gp=is_authorized_global_planner,
+        org_id=org_id,
+    )
+    if not rows:
+        raise commit_gate.CollabNotFound(tr("未找到该协作联动提议组"))
+    ordered = tuple(sorted(rows, key=lambda r: (r.created_at, r.id)))
+    st = (
+        cm.PatchStatus.PENDING
+        if any(r.status == cm.PatchStatus.PENDING for r in ordered)
+        else ordered[0].status
+    )
+    return PatchGroupOut(patch_group_id=patch_group_id, status=st, patches=ordered)
 
 
 def _agg_findings(
@@ -921,6 +1112,54 @@ def preview_goal_patch(
     data["soft_risks"] = _agg_findings(pv.soft_risks, priv)
     data["has_redacted_cross_department"] = pf.has_redacted_cross_department or dep_red
     return PatchPreviewOut(**data)
+
+
+def decode_group_member_spec(
+    m: PatchGroupMemberInput,
+) -> commit_gate.PatchGroupMemberSpec:
+    dec = patch_codec.decode_patch(m.ops)
+    if m.note and not dec.note:
+        dec = sc.GraphPatch(ops=dec.ops, note=m.note)
+    return commit_gate.PatchGroupMemberSpec(
+        patch=dec, goal_id=m.goal_id, new_goal=m.new_goal, kind=m.kind
+    )
+
+
+def preview_goal_patch_group(
+    principal: Principal,
+    session: Session,
+    body: PatchGroupInput,
+    *,
+    is_authorized_global_planner: bool = False,
+    org_id: UUID | None = None,
+    now: datetime | None = None,
+) -> PatchGroupPreviewOut:
+    """Pure read-only sandbox preview for a linked multi-goal patch group."""
+    vis, gp = _setup(principal, session, org_id), is_authorized_global_planner
+    specs = [decode_group_member_spec(m) for m in body.members]
+    eff_now = commit_gate._utc(now) if now is not None else utc_now()
+    try:
+        pv, raw_diff = commit_gate.preview_patch_group_with_impact(
+            principal,
+            session,
+            specs,
+            allow_elastic=body.allow_elastic,
+            is_authorized_global_planner=gp,
+            now=eff_now,
+        )
+    except commit_gate.PatchValidationFailed as exc:
+        det = {"message": "沙盒变更无法应用，请核对后重试", "codes": list(exc.codes)}
+        raise HTTPException(status_code=422, detail=det) from exc
+    pf, di, dep_red = pv.feasibility, None, False
+    if raw_diff is not None:
+        emps, _ = _people(session, principal.org_id)
+        di, dep_red = outputs._redact_diff(raw_diff, principal, vis, emps, gp, {})
+    priv = vis == cp.VisibilityMode.OPEN or principal.is_org_admin or gp
+    data = pv.model_dump() | {"diff_impact": di}
+    data["hard_findings"] = _agg_findings(pv.hard_findings, priv)
+    data["soft_risks"] = _agg_findings(pv.soft_risks, priv)
+    data["has_redacted_cross_department"] = pf.has_redacted_cross_department or dep_red
+    return PatchGroupPreviewOut(**data)
 
 
 def require_draft_card_access(

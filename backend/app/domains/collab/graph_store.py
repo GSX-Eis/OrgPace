@@ -455,6 +455,7 @@ def load_world_graph(
     window_end: date | None = None,
     include_pending_holds: bool = True,
     exclude_patch_id: UUID | None = None,
+    exclude_patch_ids: Collection[UUID] = (),
     now: datetime | None = None,
     cap_sources_out: dict[tuple[UUID, str], set[str]] | None = None,
     extra_goal_windows: Sequence[tuple[date, date]] = (),
@@ -529,8 +530,11 @@ def load_world_graph(
         eff, hc = _utc(now) if now is not None else utc_now(), col(CP.hold_expires_at)
         pq = select(CP).where(CP.org_id == org_id, CP.status == cm.PatchStatus.PENDING)
         pq = pq.where(hc.is_not(None), hc > eff)
-        if exclude_patch_id is not None:
-            pq = pq.where(CP.id != exclude_patch_id)
+        excl = set(exclude_patch_ids) | (
+            {exclude_patch_id} if exclude_patch_id else set()
+        )
+        if excl:
+            pq = pq.where(col(CP.id).notin_(sorted(excl)))
         pending = [
             patch
             for patch in session.exec(pq.order_by(col(CP.created_at), col(CP.id))).all()
