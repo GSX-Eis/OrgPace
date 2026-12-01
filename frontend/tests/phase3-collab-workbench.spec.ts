@@ -926,7 +926,7 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     expect([subR.status(), sj.status]).toEqual([201, "pending"])
     await expect(page).toHaveURL(new RegExp(`tab=approvals.*patch=${sj.id}`))
     await expect(page.locator(`[data-patch-id="${sj.id}"]`)).toContainText(
-      "等待确认",
+      "待确认",
     )
     await assertNoDeptBLeak()
   } finally {
