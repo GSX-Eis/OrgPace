@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 260" width="100%" role="img" aria-label="自动排期、专家带新人与突发轻重排示意图">
+  <style>
+    :root { --bg:#F8FAFC;--card:#FFF;--border:#E2E8F0;--pill:#F1F5F9;--text:#0F172A;--muted:#475569;--arrow:#94A3B8;--sky:#0284C7;--sky-bg:#E0F2FE;--sky-tx:#0369A1;--ind:#4F46E5;--em:#059669;--em-bg:#D1FAE5;--em-tx:#047857;--am-bg:#FEF3C7;--am-tx:#B45309; }
+    @media (prefers-color-scheme: dark) { :root { --bg:#0D1117;--card:#161B22;--border:#30363D;--pill:#21262D;--text:#F0F6FC;--muted:#9CA3AF;--arrow:#6E7681;--sky:#0284C7;--sky-bg:#0C2D48;--sky-tx:#7DD3FC;--ind:#4F46E5;--em:#059669;--em-bg:#064E3B;--em-tx:#6EE7B7;--am-bg:#451A03;--am-tx:#FCD34D; } }
+    text { font-family: system-ui,-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Segoe UI",sans-serif; }
+    .bg { fill:var(--bg);stroke:var(--border);stroke-width:1; }
+    .card { fill:var(--card);stroke:var(--border);stroke-width:1.2; }
+    .pill { fill:var(--pill); }
+    .eyebrow { fill:var(--muted);font-size:11px;font-weight:600;letter-spacing:.06em; }
+    .title { fill:var(--text);font-size:13.5px;font-weight:700; }
+    .body { fill:var(--muted);font-size:11px;font-weight:500; }
+    .badge { font-size:10.5px;font-weight:700; }
+    .bar { font-size:10.5px;font-weight:700;fill:#FFF; }
+    .line { stroke:var(--arrow);stroke-width:1.6;fill:none;stroke-linecap:round; }
+  </style>
+  <rect class="bg" x="1" y="1" width="878" height="258" rx="16" />
+  <text class="eyebrow" x="26" y="29">多阶段自动排期 · 专家带新人 · 突发秒级轻重排</text>
+  <rect class="card" x="24" y="44" width="276" height="192" rx="14" />
+  <text class="title" x="40" y="70">1. 多阶段自动甘特排期</text>
+  <text class="body" x="40" y="92">W1</text><text class="body" x="115" y="92">W3</text><text class="body" x="190" y="92">W5</text><text class="body" x="274" y="92" text-anchor="middle">交付</text>
+  <line class="line" x1="278" y1="98" x2="278" y2="196" stroke-dasharray="4 3" />
+  <rect x="40" y="102" width="96" height="24" rx="6" fill="var(--sky)" /><text class="bar" x="88" y="118" text-anchor="middle">阶段 1 · 接口</text>
+  <path class="line" d="M136 114 L146 114 L146 144 L152 144" />
+  <rect x="152" y="132" width="88" height="24" rx="6" fill="var(--ind)" /><text class="bar" x="196" y="148" text-anchor="middle">阶段 2 · 联调</text>
+  <path class="line" d="M240 144 L250 144 L250 162" />
+  <rect x="210" y="162" width="60" height="24" rx="6" fill="var(--em)" /><text class="bar" x="240" y="178" text-anchor="middle">上线</text>
+  <text class="body" x="40" y="218">按目标与前置依赖自动生成无冲突排期</text>
+  <rect class="card" x="316" y="44" width="268" height="192" rx="14" />
+  <text class="title" x="332" y="70">2. 智能拆解：专家带新人</text>
+  <rect x="332" y="86" width="236" height="26" rx="7" fill="var(--am-bg)" /><text class="badge" x="450" y="103" text-anchor="middle" fill="var(--am-tx)">卡点：核心专家已满载</text>
+  <path class="line" d="M450 112 L450 126" />
+  <rect x="332" y="128" width="236" height="28" rx="7" fill="var(--sky-bg)" /><text class="badge" x="450" y="146" text-anchor="middle" fill="var(--sky-tx)">专家轻度把关 · 评审关键决策</text>
+  <rect x="332" y="164" width="236" height="28" rx="7" fill="var(--em-bg)" /><text class="badge" x="450" y="182" text-anchor="middle" fill="var(--em-tx)">新人主力执行 · 实战沉淀能力</text>
+  <text class="body" x="332" y="218">破除单点瓶颈，同步培养梯队能力</text>
+  <rect class="card" x="600" y="44" width="256" height="192" rx="14" />
+  <text class="title" x="616" y="70">3. 突发秒级轻重排</text>
+  <rect x="616" y="86" width="224" height="26" rx="7" fill="var(--am-bg)" /><text class="badge" x="728" y="103" text-anchor="middle" fill="var(--am-tx)">⚡ 临时请假 / 上游延期</text>
+  <rect class="pill" x="616" y="122" width="224" height="34" rx="8" />
+  <rect x="626" y="129" width="76" height="20" rx="5" fill="var(--sky)" /><text class="bar" x="664" y="143" text-anchor="middle">原定不动</text>
+  <path class="line" d="M706 139 L720 139" />
+  <rect x="724" y="129" width="96" height="20" rx="5" fill="var(--ind)" /><text class="bar" x="772" y="143" text-anchor="middle">局部微调</text>
+  <text class="body" x="616" y="174">秒级全局透视卡点，仅微调受影响</text>
+  <text class="body" x="616" y="189">环节，最小扰动守住原定交付窗口</text>
+  <rect x="616" y="200" width="224" height="24" rx="7" fill="var(--em-bg)" /><text class="badge" x="728" y="216" text-anchor="middle" fill="var(--em-tx)">✓ 最小扰动重排 · 守住交付日</text>
+</svg>
