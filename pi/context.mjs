@@ -3,6 +3,37 @@ const string = value => typeof value === 'string';
 const size = value => Buffer.byteLength(JSON.stringify(value));
 const MAX_STATE = 512 * 1024;
 
+export const RETIRED_COORDINATION_FUNCTIONS = new Set([
+  'assess_cross_department_feasibility',
+  'read_coordination_context',
+  'inspect_capacity',
+  'search_qualified_candidates',
+  'simulate_plan',
+  'compare_plan_options',
+  'get_approval_status',
+  'prepare_project_draft',
+  'list_projects',
+  'get_project',
+]);
+export const RETIRED_TOP_LEVEL_TOOLS = new Set([
+  'prepare_plan_proposal',
+  'prepare_demand',
+  'prepare_demand_reply',
+  'prepare_demand_response',
+  'prepare_extension_request',
+  'capacity_reference',
+  'list_demands',
+  'get_demand',
+  'get_demand_basis',
+  'list_my_assignments',
+  'prepare_project_draft',
+  'list_projects',
+  'get_project',
+]);
+export const RETIRED_TOOL_HINT =
+  '该旧版部门需求协调工具已停用，请改用新版微内核协作图原语（inspect_people、inspect_graph、analyze_output、propose_graph_patch、solve_schedule、submit_patch_for_confirmation）。' +
+  ' / This legacy department demand coordination tool is retired. Use the microkernel collaboration graph primitives instead: inspect_people, inspect_graph, analyze_output, propose_graph_patch, solve_schedule, submit_patch_for_confirmation.';
+
 function block(value, role) {
   if (!object(value) || ['textSignature', 'thinkingSignature', 'thoughtSignature']
       .some(key => value[key] !== undefined && !string(value[key]))) return false;
@@ -43,6 +74,7 @@ export function validState(state) {
 // Token counts are estimates: one UTF-8 byte per token also covers Chinese text conservatively.
 export function contextMessages(messages, model, tools, currentStart, systemPrompt, persist = false, images = []) {
   const names = new Set(tools.map(t => t.name));
+  const allowRetiredTopLevel = name => names.has('coordination') && RETIRED_TOP_LEVEL_TOOLS.has(name);
   const calls = new Map();
   let round = -1;
   const rounds = [];
@@ -64,7 +96,7 @@ export function contextMessages(messages, model, tools, currentStart, systemProm
       m = { ...m, content: m.content.flatMap(b => {
         if (b.type === 'thinking' && !same) return [];
         if (b.type === 'toolCall') {
-          if (!names.has(b.name)) return [];
+          if (!names.has(b.name) && !allowRetiredTopLevel(b.name)) return [];
           calls.set(b.id, b.name);
         }
         if (same) return [b];
@@ -75,7 +107,12 @@ export function contextMessages(messages, model, tools, currentStart, systemProm
     }
     if (m.role === 'toolResult') {
       if (calls.get(m.toolCallId) !== m.toolName) continue;
-      if (m.isError) m = { ...m, content: [{ type: 'text', text: '平台工具调用失败，请检查参数后重试。' }], details: {} };
+      if (m.isError) {
+        const text = allowRetiredTopLevel(m.toolName)
+          ? RETIRED_TOOL_HINT
+          : '平台工具调用失败，请检查参数后重试。';
+        m = { ...m, content: [{ type: 'text', text }], details: {} };
+      }
       if (round < currentStart) {
         let left = 8000;
         m = { ...m, content: m.content.map(b => {

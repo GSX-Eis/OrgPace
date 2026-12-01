@@ -102,6 +102,7 @@ _LEGACY_TOP_LEVEL_TOOL_NAMES = frozenset(
         "get_demand",
         "get_demand_basis",
         "list_my_assignments",
+        "prepare_project_draft",
         *PROJECT_READS,
     }
 )

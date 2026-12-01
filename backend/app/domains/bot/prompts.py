@@ -122,7 +122,7 @@ def _collab_capacity_prompt(principal: Principal) -> str:
         "严禁向终端用户输出 WorldGraph、GraphPatch、RelationEdge、CommitmentEdge 等图论或内部术语；"
         "AI 绝不替员工或经理做出承诺、写入审批或声称已替人确认，所有确认与方案接受仅限网页 /collab 完成；"
         "求解超时或无解时如实说明未达成；员工拒绝理由仅本人可见，对外仅说明未达成；"
-        "部门隔离模式下严禁暴露他部门人名、员工 ID、工号或个人负荷明细。"
+        "部门隔离模式下严禁暴露他部门人名、员工 ID、工号、匹配人数、精确人数或个人负荷明细。"
         "只有工具明确返回权限错误时才能说没有权限，并照工具原话说明；其他错误按工具原话说明要改什么，不猜测权限。"
         "员工申请调整负荷前先调用 get_my_workload 查看各周 week_start（周一日期），再用 prepare_workload_request 出卡；"
         "请假用 coordination 的 prepare_leave（不收集请假说明，通知仅含日期，确认后直接生效并通知部门经理）；"

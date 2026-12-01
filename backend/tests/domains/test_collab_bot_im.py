@@ -1313,6 +1313,7 @@ def test_d1_2_retired_legacy_tools_explicitly_rejected(db: Session, env: _Env) -
         "get_demand",
         "get_demand_basis",
         "list_my_assignments",
+        "prepare_project_draft",
         "list_projects",
         "get_project",
     )
@@ -1413,3 +1414,79 @@ def test_d1b_4_no_production_env_backdoor_and_4step_prompt_contract(
         assert "inspect_people" not in off
     finally:
         _mode(db, env.oid, True)
+
+
+def test_b2_retired_project_draft_does_not_swallow_planning_reply(
+    db: Session, env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from threading import Event as ThreadEvent
+    from types import SimpleNamespace
+
+    from app.domains.model import pi_client
+
+    assert tools._PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT is False
+    _mode(db, env.oid, True, "open")
+    owner = _p(db, env, "owner")
+    sess = _s(db, owner, "web")
+    ws, we = W2.isoformat(), W2_E.isoformat()
+    streamed: list[str] = []
+    tool_results: list[tuple[str, Any]] = []
+
+    monkeypatch.setattr(
+        core,
+        "read_setting",
+        lambda _db, _oid: SimpleNamespace(enabled=True, model="synthetic"),
+    )
+    monkeypatch.setattr(
+        core,
+        "model_config",
+        lambda _setting: pi_client.PiModelConfig(
+            provider="openai-compatible",
+            api="openai-completions",
+            id="synthetic",
+            baseUrl="http://127.0.0.1/v1",
+        ),
+    )
+
+    def fake_run_turn(*_args: Any, **kwargs: Any) -> pi_client.TurnResult:
+        on_tool = kwargs["on_tool_call"]
+        retired_res = on_tool(
+            "coordination", {"function": "prepare_project_draft", "arguments": {}}
+        )
+        tool_results.append(("prepare_project_draft", retired_res))
+        ip_res = on_tool(
+            "coordination",
+            {
+                "function": "inspect_people",
+                "arguments": {"window_start": ws, "window_end": we},
+            },
+        )
+        tool_results.append(("inspect_people", ip_res))
+        turn_stream = kwargs.get("stream")
+        if turn_stream is not None:
+            turn_stream.on_text("已读取协作规划事实")
+        return pi_client.TurnResult(
+            text="已读取协作规划事实",
+            stop_reason="stop",
+            model_calls=2,
+            tool_calls=2,
+            session_state={"version": 1, "messages": []},
+        )
+
+    monkeypatch.setattr(core.pi_client, "run_turn", fake_run_turn)
+    stream = pi_client.TurnStream(
+        run_id="b2-regression",
+        on_text=streamed.append,
+        on_tool=lambda *_a: None,
+        cancelled=ThreadEvent(),
+    )
+    resp = core.turn(db, owner, sess.id, "帮我规划一个协作项目", stream=stream)
+
+    assert "error" in tool_results[0][1]
+    assert "inspect_people" in str(tool_results[0][1]["error"])
+    assert "error" not in tool_results[1][1]
+    assert streamed == ["已读取协作规划事实"]
+    assert not any(isinstance(m, schemas.ProjectDraftCard) for m in resp.messages)
+    texts = [m.text for m in resp.messages if isinstance(m, schemas.TextMessage)]
+    assert texts == ["已读取协作规划事实"]
+    assert "已停用" not in "\n".join(texts)

@@ -968,3 +968,81 @@ test('logs include sanitized upstream_status and error_type without multiplying 
   assert.equal(entry.code, 'upstream_unavailable');
   assert.doesNotMatch(JSON.stringify(logs), /sensitive-upstream-secret|synthetic-api-key|synthetic-private-evidence/);
 });
+
+test('retired coordination gives model the migration hint', async t => {
+  const seen = [];
+  let step = 0;
+  const { start } = await setup(t, { streamFn: fake(ctx => {
+    step++;
+    if (step === 1) return [call('coordination', { function: 'simulate_plan', arguments: {} }, 'c-sim')];
+    if (step === 2) return [call('coordination', { function: 'inspect_people', arguments: {} }, 'c-ip')];
+    return [];
+  }, ctx => seen.push(ctx)) });
+  const data = chatV2();
+  data.tools = [{ name: 'coordination', description: 'collaboration',
+    parameters: { type: 'object', properties: {
+      function: { type: 'string', enum: ['inspect_people'] },
+      arguments: { type: 'object' } }, required: ['function', 'arguments'] } }];
+  const run = await start(data);
+  const c1 = await run.next();
+  assert.equal(c1.name, 'coordination');
+  await run.result(c1.call_id, { error: 'Retired. Use inspect_people.' });
+  const c2 = await run.next();
+  assert.equal(c2.name, 'coordination');
+  assert.equal(c2.arguments.function, 'inspect_people');
+  await run.result(c2.call_id, { people: [] });
+  const done = await run.next();
+  assert.equal(done.type, 'done');
+  const results = seen.at(-1).messages.filter(m => m.role === 'toolResult');
+  assert.ok(results.some(m => m.content[0].text.includes('inspect_people')));
+  const persisted = done.session_state.messages.filter(m => m.role === 'toolResult');
+  assert.ok(persisted.some(m => m.content[0].text.includes('inspect_people')));
+});
+
+test('retired unregistered top-level tools return fixed bilingual migration hint without Python execution', async t => {
+  const seen = [];
+  let calls = 0;
+  const { start } = await setup(t, { streamFn: fake(ctx => {
+    calls++;
+    if (calls === 1) return [
+      call('prepare_plan_proposal', { secret: 'sensitive-arg' }, 'r1'),
+      call('prepare_demand', { secret: 'sensitive-arg' }, 'r2'),
+      call('prepare_project_draft', { secret: 'sensitive-arg' }, 'r3'),
+      call('coordination', { function: 'inspect_people', arguments: 'bad-type' }, 'bad-valid'),
+    ];
+    return [];
+  }, ctx => seen.push(ctx)) });
+  const data = chatV2();
+  data.tools = [{ name: 'coordination', description: 'collaboration',
+    parameters: { type: 'object', properties: {
+      function: { type: 'string', enum: ['inspect_people'] },
+      arguments: { type: 'object' } }, required: ['function', 'arguments'] } }];
+  const run = await start(data);
+  const badValid = await run.next();
+  assert.equal(badValid.call_id, 'bad-valid');
+  await run.result(badValid.call_id, { error: 'raw-bad-type-arg' });
+  const done = await run.next();
+  assert.equal(done.type, 'done');
+  const results = seen.at(-1).messages.filter(m => m.role === 'toolResult');
+  assert.equal(results.length, 4);
+  for (const id of ['r1', 'r2', 'r3']) {
+    const tr = results.find(m => m.toolCallId === id);
+    assert.ok(tr && tr.content[0].text.includes('inspect_people'));
+    assert.ok(tr.content[0].text.includes('submit_patch_for_confirmation'));
+    assert.ok(!tr.content[0].text.includes('sensitive-arg'));
+  }
+  const badTr = results.find(m => m.toolCallId === 'bad-valid');
+  assert.equal(badTr.isError, true);
+  assert.equal(badTr.content[0].text, '平台工具调用失败，请检查参数后重试。');
+
+  // When coordination is not offered (capacity disabled), retired top-level tools are not kept.
+  const seenDisabled = [];
+  const off = await setup(t, { streamFn: fake(ctx =>
+    ctx.messages.some(m => m.role === 'assistant') ? [] : [call('prepare_plan_proposal', {}, 'off1')],
+    ctx => seenDisabled.push(ctx)) });
+  const offData = chatV2();
+  offData.tools = [];
+  const offRun = await off.start(offData);
+  assert.equal((await offRun.next()).code, 'limit_exceeded');
+  assert.equal(seenDisabled.at(-1).messages.filter(m => m.role === 'toolResult').length, 0);
+});
