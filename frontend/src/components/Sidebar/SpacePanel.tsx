@@ -367,11 +367,13 @@ export function useWorkspaceNavigation() {
     groups: groups[space],
     active,
     destinations: {
-      collab: {
-        to: assistant,
-        search: assistantSearch,
-        badge: unread + pending,
-      },
+      collab: canPlan
+        ? { to: "/collab", badge: unread + pending }
+        : {
+            to: assistant,
+            search: assistantSearch,
+            badge: unread + pending,
+          },
       org: ownProfile
         ? { to: ownProfile }
         : managesEmployees

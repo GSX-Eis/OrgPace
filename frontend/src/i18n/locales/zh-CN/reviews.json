@@ -11,6 +11,7 @@
       "borrow": "借调确认"
     },
     "emptyAll": "暂无待审批事项",
+    "legacyArchiveNotice": "旧版协作需求与借调审批入口已归档为只读，新的跨部门协同确认请前往「目标与协作」工作台处理；个人周负荷修正审批仍可在此正常处理。",
     "borrowBadge": "借调确认",
     "borrowMine": "待本人确认",
     "borrowSelect": "待确认人选",

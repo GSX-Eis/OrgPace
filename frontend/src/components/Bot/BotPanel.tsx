@@ -13,6 +13,10 @@ import {
   type TurnResponse,
   type UserMessage,
 } from "@/client"
+import {
+  type RtTriggerState,
+  shouldRunRtTrigger,
+} from "@/components/Bot/assistantSearch"
 import { invalidateCapacityAll } from "@/components/Capacity/queries"
 import {
   getAssistantTurn,
@@ -48,6 +52,9 @@ export function BotConversation({
   mode,
   prompt,
   triggerTurn,
+  triggerScope,
+  onTriggerConsumed,
+  onBusyChange,
 }: {
   orgId: string
   employeeId: string
@@ -56,7 +63,10 @@ export function BotConversation({
   restart?: number
   mode?: AssistantMode
   prompt?: string
-  triggerTurn?: { text: string; nonce: number }
+  triggerTurn?: RtTriggerState
+  triggerScope?: string
+  onTriggerConsumed?: (nonce: number) => void
+  onBusyChange?: (busy: boolean) => void
 }) {
   const { t } = useTranslation()
   const { managedDepartmentIds } = useOrg()
@@ -356,21 +366,35 @@ export function BotConversation({
   }
   const lastTriggerNonce = useRef(0)
   useEffect(() => {
+    onBusyChange?.(busy)
+    return () => onBusyChange?.(false)
+  }, [busy, onBusyChange])
+  useEffect(() => {
     if (
-      !triggerTurn ||
-      triggerTurn.nonce <= lastTriggerNonce.current ||
-      !sessionId ||
-      busy
+      !shouldRunRtTrigger(triggerTurn, {
+        scope: triggerScope,
+        lastNonce: lastTriggerNonce.current,
+        sessionId,
+        busy,
+      })
     )
       return
     lastTriggerNonce.current = triggerTurn.nonce
+    onTriggerConsumed?.(triggerTurn.nonce)
     setText("")
-    void sendTurn.mutateAsync({
+    sendTurn.mutate({
       text: triggerTurn.text,
       attachments: [],
       attachment_ids: [],
     })
-  }, [triggerTurn, sessionId, busy, sendTurn.mutateAsync])
+  }, [
+    triggerTurn,
+    triggerScope,
+    sessionId,
+    busy,
+    onTriggerConsumed,
+    sendTurn.mutate,
+  ])
   const cards = messages.flatMap(({ payload }) =>
     "messages" in payload ? payload.messages : [],
   )

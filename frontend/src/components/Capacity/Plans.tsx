@@ -58,7 +58,7 @@ export async function loadPlanningCase({
   queryClient?: QueryClient
   queryKey?: QueryKey
   api: PlanningCaseApi
-}): Promise<CasePublic> {
+}): Promise<CasePublic | null> {
   if (hash) {
     const caseId = new URLSearchParams(hash).get("case")
     if (!caseId) throw new Error(i18n.t("capacity.plans.invalidPlanLink"))
@@ -69,18 +69,18 @@ export async function loadPlanningCase({
     return data
   }
   const localeReadOnly =
-    readOnly ||
-    (queryClient !== undefined &&
-      queryKey !== undefined &&
-      isLocaleReadOnlyPlanningQuery(queryClient, queryKey))
+    queryClient !== undefined &&
+    queryKey !== undefined &&
+    isLocaleReadOnlyPlanningQuery(queryClient, queryKey)
   const caseId = storage.getItem(storageKey)
   if (caseId) {
     try {
       const data = await api.getCase(caseId)
-      return !localeReadOnly && change && data.stale
+      return !readOnly && !localeReadOnly && change && data.stale
         ? await api.createCase(false)
         : data
     } catch (error) {
+      if (readOnly) return null
       if (
         localeReadOnly ||
         !(error instanceof AxiosError) ||
@@ -89,6 +89,7 @@ export async function loadPlanningCase({
         throw error
     }
   }
+  if (readOnly) return null
   if (localeReadOnly) {
     throw new Error(i18n.t("capacity.plans.invalidPlanLink"))
   }
@@ -99,11 +100,13 @@ export function Plans({
   orgId,
   demandId,
   change = false,
+  readOnly = false,
   onReply,
 }: {
   orgId: string
   demandId: string
   change?: boolean
+  readOnly?: boolean
   onReply?: (reply: SelectedPlanReply) => void
 }) {
   const { t } = useTranslation()
@@ -115,6 +118,7 @@ export function Plans({
   const [allowElastic, setAllowElastic] = useState(false)
   const [activeOptionId, setActiveOptionId] = useState<string | null>(null)
   const create = async (elastic = false) => {
+    if (readOnly) throw new Error(i18n.t("capacity.archive.frozenWriteHint"))
     const { data } = await PlanningService.createCase({
       path: { org_id: orgId, demand_id: demandId },
       body: { allow_elastic: elastic },
@@ -130,6 +134,7 @@ export function Plans({
         hash,
         change,
         storageKey,
+        readOnly,
         queryClient,
         queryKey,
         api: {
@@ -198,7 +203,7 @@ export function Plans({
       <h3 className="text-lg font-semibold">{t("capacity.plans.title")}</h3>
       {current.isPending && <ProfileLoading />}
       {error && <p role="alert">{errorText(error)}</p>}
-      {error && (!plan || current.error) && (
+      {error && !readOnly && (!plan || current.error) && (
         <Button
           variant="outline"
           onClick={() => simulation.mutate(allowElastic)}
@@ -207,9 +212,16 @@ export function Plans({
           {t("capacity.plans.resimulate")}
         </Button>
       )}
+      {readOnly && !plan && !error && !current.isPending && (
+        <p className="text-sm text-muted-foreground">
+          {t("capacity.plans.readOnlyEmpty")}
+        </p>
+      )}
       {plan && !current.error && (
         <>
-          {plan.stale && <p role="alert">{t("capacity.plans.staleAlert")}</p>}
+          {!readOnly && plan.stale && (
+            <p role="alert">{t("capacity.plans.staleAlert")}</p>
+          )}
           {selectedOptionId && !hasMatchedOption && (
             <p role="status">{t("capacity.plans.missingHashOption")}</p>
           )}
@@ -223,23 +235,27 @@ export function Plans({
                     cap: formatCapacityPercent(regularCapPercent),
                   })}
             </span>
-            <label className="inline-flex cursor-pointer items-center gap-2 font-medium">
-              <input
-                type="checkbox"
-                checked={allowElastic}
-                onChange={(event) => setAllowElastic(event.target.checked)}
-                disabled={simulation.isPending || current.isFetching}
-              />
-              <span>{t("capacity.plans.allowElastic")}</span>
-            </label>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => simulation.mutate(allowElastic)}
-              disabled={simulation.isPending || current.isFetching}
-            >
-              {t("capacity.plans.resimulate")}
-            </Button>
+            {!readOnly && (
+              <>
+                <label className="inline-flex cursor-pointer items-center gap-2 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={allowElastic}
+                    onChange={(event) => setAllowElastic(event.target.checked)}
+                    disabled={simulation.isPending || current.isFetching}
+                  />
+                  <span>{t("capacity.plans.allowElastic")}</span>
+                </label>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => simulation.mutate(allowElastic)}
+                  disabled={simulation.isPending || current.isFetching}
+                >
+                  {t("capacity.plans.resimulate")}
+                </Button>
+              </>
+            )}
           </div>
           {!visibleOptions.length ? (
             <p className="rounded-md border border-dashed border-surface-border p-4 text-sm text-muted-foreground">
@@ -303,11 +319,16 @@ export function Plans({
                   plan={plan}
                   orgId={orgId}
                   selected={activeOption.id === selectedOptionId}
-                  onRevised={async (createdOptionId) => {
-                    if (createdOptionId) setActiveOptionId(createdOptionId)
-                    await current.refetch()
-                  }}
-                  onReply={onReply}
+                  onRevised={
+                    readOnly
+                      ? undefined
+                      : async (createdOptionId) => {
+                          if (createdOptionId)
+                            setActiveOptionId(createdOptionId)
+                          await current.refetch()
+                        }
+                  }
+                  onReply={readOnly ? undefined : onReply}
                 />
               )}
             </>

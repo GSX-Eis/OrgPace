@@ -27,7 +27,7 @@
   "archive": {
     "bannerAria": "旧版部门需求只读归档提示",
     "title": "旧版部门需求协同已归档为只读",
-    "description": "历史需求、项目、借调与排期记录仍可只读查看；新的协作需求、动态拆活与跨目标排期请前往「目标与协作」工作台发起和确认。",
+    "description": "历史需求、项目与排期方案仍可只读查看；新的协作需求、动态拆活与跨目标排期请前往「目标与协作」工作台发起和确认。",
     "goToCollab": "前往协作工作台",
     "frozenWriteHint": "旧版写入入口已归档冻结，请前往「目标与协作」工作台操作。"
   },
@@ -382,6 +382,7 @@
   },
   "approvals": {
     "empty": "暂无待审批的负荷调整",
+    "extensionArchiveNotice": "旧版延期与需求变更审批已归档冻结，请前往「目标与协作」工作台调整排期；上方个人周负荷调整审批仍正常生效。",
     "sectionAria": "待处理的调整申请",
     "typeBadge": "负荷调整",
     "employeeFallback": "员工",
@@ -554,6 +555,7 @@
     "legacyOutgoingNotice": "目标部门已口头答复。请等待目标部门经理排期。",
     "legacyIncomingNotice": "此需求为旧版口头协商答复，可直接生成内部排期方案并确认生效。",
     "closePlans": "关闭方案",
+    "viewHistoryPlans": "查看历史方案（只读）",
     "proposeChange": "发起变更",
     "managePlans": "生成/调整内部方案",
     "plansAria": "协调方案",
@@ -918,6 +920,7 @@
     "modeRegular": "当前模式：遵循企业常规配额上限（{{cap}}）",
     "allowElastic": "允许动用弹性空间",
     "empty": "当前暂无可用的内部方案，请调整条件后点击「重新模拟」。",
+    "readOnlyEmpty": "当前需求暂无已归档的历史方案。",
     "optionsTabAria": "可选方案",
     "finishPrefix": "交付 {{date}}"
   }

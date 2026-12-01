@@ -40,7 +40,7 @@ export function OptionCard({
   plan: CasePublic
   orgId: string
   selected?: boolean
-  onRevised: (createdOptionId?: string) => Promise<unknown>
+  onRevised?: (createdOptionId?: string) => Promise<unknown>
   onReply?: (reply: SelectedPlanReply) => void
 }) {
   const { t } = useTranslation()
@@ -471,7 +471,7 @@ export function OptionCard({
             onCancel={() => setEditorOpen(false)}
             onSaved={async (createdOptionId) => {
               setEditorOpen(false)
-              await onRevised(createdOptionId)
+              await onRevised?.(createdOptionId)
             }}
           />
         </DialogContent>

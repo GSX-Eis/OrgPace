@@ -1,7 +1,11 @@
-import { createFileRoute, useLocation } from "@tanstack/react-router"
-import { useMemo, useState } from "react"
+import { createFileRoute, Link, useLocation } from "@tanstack/react-router"
+import { useCallback, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { AdminAssistantPanel } from "@/components/AdminAssistant/AdminAssistantPanel"
+import {
+  type RtTriggerState,
+  readRtEvent,
+} from "@/components/Bot/assistantSearch"
 import { BotConversation } from "@/components/Bot/BotPanel"
 import { FeishuProjectDraft } from "@/components/Bot/ProjectDraftMessage"
 import { useBotConversations } from "@/components/Bot/SessionHistory"
@@ -18,6 +22,7 @@ import i18n from "@/i18n"
 
 const assistantSearch = (
   search: Record<string, unknown>,
+  searchStr?: string,
 ): {
   mode?: AssistantMode
   prompt?: string
@@ -41,15 +46,12 @@ const assistantSearch = (
     typeof search.collab_goal === "string" && search.collab_goal
       ? search.collab_goal
       : undefined,
-  rt_event:
-    typeof search.rt_event === "string" && search.rt_event
-      ? search.rt_event
-      : undefined,
+  rt_event: readRtEvent(search.rt_event, searchStr),
 })
 
 export const Route = createFileRoute("/_layout/assistant")({
   component: AssistantPage,
-  validateSearch: assistantSearch,
+  validateSearch: (search) => assistantSearch(search),
   head: () => ({ meta: [{ title: i18n.t("bot.pageTitle") }] }),
 })
 
@@ -66,10 +68,8 @@ function AssistantPage() {
     org: linkedOrg,
     find,
     collab_goal,
-    rt_event: parsedRtEvent,
-  } = assistantSearch(location.search)
-  const rt_event =
-    new URLSearchParams(location.searchStr).get("rt_event") || parsedRtEvent
+    rt_event,
+  } = assistantSearch(location.search, location.searchStr)
   const rtPrompt = collab_goal
     ? t("bot.rtFeedbackBanner.prompt", {
         goalId: collab_goal,
@@ -83,8 +83,24 @@ function AssistantPage() {
     () => ({ text: effectivePrompt ?? "" }),
     [effectivePrompt],
   )
-  const [rtTrigger, setRtTrigger] = useState<{ text: string; nonce: number }>()
   const personal = mode === "personal"
+  const canBotReschedule = personal && Boolean(employeeId)
+  const rtScope =
+    collab_goal && storageKey && org?.id
+      ? `${org.id}|${storageKey}|${collab_goal}|${rt_event ?? ""}`
+      : undefined
+  const nextTriggerNonce = useRef(0)
+  const [rtTrigger, setRtTrigger] = useState<RtTriggerState>()
+  const [botBusy, setBotBusy] = useState(false)
+  const [prevScope, setPrevScope] = useState(rtScope)
+  if (prevScope !== rtScope) {
+    setPrevScope(rtScope)
+    setRtTrigger(undefined)
+    setBotBusy(false)
+  }
+  const handleTriggerConsumed = useCallback((nonce: number) => {
+    setRtTrigger((current) => (current?.nonce === nonce ? undefined : current))
+  }, [])
   const isOrgAdmin = roles.includes("org_admin")
   const canFindPeople = isOrgAdmin || roles.includes("dept_manager")
   const historyOrgId = canFindPeople && !draft ? org?.id : undefined
@@ -143,20 +159,34 @@ function AssistantPage() {
           <div className="min-w-0 space-y-0.5">
             <h2 className="font-semibold">{t("bot.rtFeedbackBanner.title")}</h2>
             <p className="text-xs text-muted-foreground">
-              {t("bot.rtFeedbackBanner.desc")}
+              {canBotReschedule
+                ? t("bot.rtFeedbackBanner.desc")
+                : t("bot.rtFeedbackBanner.adminNoEmployeeDesc")}
             </p>
           </div>
-          <Button
-            size="sm"
-            onClick={() =>
-              setRtTrigger((prev) => ({
-                text: rtPrompt,
-                nonce: (prev?.nonce ?? 0) + 1,
-              }))
-            }
-          >
-            {t("bot.rtFeedbackBanner.startBtn")}
-          </Button>
+          {canBotReschedule ? (
+            <Button
+              size="sm"
+              disabled={botBusy || !rtScope}
+              onClick={() => {
+                if (!rtScope || botBusy) return
+                nextTriggerNonce.current += 1
+                setRtTrigger({
+                  text: rtPrompt,
+                  nonce: nextTriggerNonce.current,
+                  scope: rtScope,
+                })
+              }}
+            >
+              {t("bot.rtFeedbackBanner.startBtn")}
+            </Button>
+          ) : (
+            <Button size="sm" variant="outline" asChild>
+              <Link to="/collab" search={{ goal: collab_goal }}>
+                {t("bot.rtFeedbackBanner.goToCollabBtn")}
+              </Link>
+            </Button>
+          )}
         </section>
       )}
       {!storageKey ? (
@@ -176,6 +206,9 @@ function AssistantPage() {
           mode={searchMode}
           prompt={effectivePrompt}
           triggerTurn={rtTrigger}
+          triggerScope={rtScope}
+          onTriggerConsumed={handleTriggerConsumed}
+          onBusyChange={setBotBusy}
         />
       ) : (
         <AdminAssistantPanel
@@ -186,7 +219,6 @@ function AssistantPage() {
           navigationKey={location.state.__TSR_key}
           restart={location.state.assistantRestart}
           prefill={prefill}
-          triggerTurn={rtTrigger}
         />
       )}
     </section>

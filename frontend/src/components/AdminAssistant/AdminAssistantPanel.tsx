@@ -332,7 +332,6 @@ export function AdminAssistantPanel({
   navigationKey,
   restart,
   prefill,
-  triggerTurn,
 }: {
   orgId: string
   storageKey: string
@@ -340,7 +339,6 @@ export function AdminAssistantPanel({
   navigationKey?: string
   restart?: number
   prefill?: { text: string }
-  triggerTurn?: { text: string; nonce: number }
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
@@ -544,22 +542,6 @@ export function AdminAssistantPanel({
     preserveText.current = false
     creatingSession.current = null
   }, [selectedSession, storageKey, prefill, preserveText])
-  const lastTriggerNonce = useRef(0)
-  useEffect(() => {
-    if (
-      !triggerTurn ||
-      triggerTurn.nonce <= lastTriggerNonce.current ||
-      busy ||
-      !available
-    )
-      return
-    lastTriggerNonce.current = triggerTurn.nonce
-    setText("")
-    void send.mutateAsync({
-      text: triggerTurn.text,
-      page: "/admin/assistant",
-    })
-  }, [triggerTurn, busy, available, send.mutateAsync])
   const content = (
     <>
       <div

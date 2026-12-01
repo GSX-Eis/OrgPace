@@ -1,5 +1,4 @@
 import { useMutation, useQuery } from "@tanstack/react-query"
-import { Link } from "@tanstack/react-router"
 import { AxiosError } from "axios"
 import { useId, useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -53,11 +52,9 @@ export function assignmentStatusLabel(
 export function DemandAssignments({
   orgId,
   demand,
-  canProposeChange,
 }: {
   orgId: string
   demand: DemandPublic
-  canProposeChange: boolean
 }) {
   const { t } = useTranslation()
   const id = useId()
@@ -286,7 +283,6 @@ export function DemandAssignments({
                 feedback={feedback.data?.find((item) => item.id === row.id)}
                 committedEndDate={demand.committed_end_date ?? null}
                 committedStartDate={demand.committed_start_date ?? null}
-                canProposeChange={canProposeChange}
                 canEdit={managedDepartmentIds.includes(
                   demand.target_department_id,
                 )}
@@ -307,7 +303,6 @@ function AssignmentRow({
   committedEndDate,
   committedStartDate,
   canEdit,
-  canProposeChange,
 }: {
   orgId: string
   row: DemandAssignment | DepartedDemandAssignment
@@ -315,7 +310,6 @@ function AssignmentRow({
   committedEndDate: string | null
   committedStartDate: string | null
   canEdit: boolean
-  canProposeChange: boolean
 }) {
   const { t } = useTranslation()
   const committed = "proposal_line_id" in row && !!row.proposal_line_id
@@ -376,20 +370,6 @@ function AssignmentRow({
                 onClick={() => update.mutate({ status: "cancelled" })}
               >
                 {t("capacity.assignments.cancelAssignBtn")}
-              </Button>
-            )}
-            {committed && canProposeChange && (
-              <Button asChild variant="outline">
-                <Link
-                  to="/capacity"
-                  search={{ tab: "incoming", demand: row.demand_id, plans: 1 }}
-                  resetScroll={false}
-                  onClick={() =>
-                    document.getElementById("capacity-plans")?.scrollIntoView()
-                  }
-                >
-                  {t("capacity.assignments.proposeStartChangeBtn")}
-                </Link>
               </Button>
             )}
           </div>

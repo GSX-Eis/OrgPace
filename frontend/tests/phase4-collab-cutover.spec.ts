@@ -1,415 +1,466 @@
 import { createServer } from "node:http"
 import { networkInterfaces } from "node:os"
-import { expect, test } from "@playwright/test"
+import { expect, type Page, test } from "@playwright/test"
 import type { EmployeeAccount } from "../src/client"
 import { expectChineseCopy, expectEnglishCopy, RAW_KEY_RE } from "./utils/copy"
 import { setupProjectManagers } from "./utils/projects"
 
 test.use({ storageState: { cookies: [], origins: [] } })
-
-const GRAPH_TERM_RE = /\b(WorldGraph|GraphPatch|RelationEdge|CommitmentEdge)\b/i
-const ZERO_UUID = "00000000-0000-0000-0000-000000000000"
-
-function nextMondayDates() {
+const GRAPH_RE = /\b(WorldGraph|GraphPatch|RelationEdge|CommitmentEdge)\b/i
+const Z = "00000000-0000-0000-0000-000000000000"
+type GD = {
+  works: { id: string; title: string }[]
+  commitments: Record<string, unknown>[]
+}
+function mondays() {
   const d = new Date()
   d.setUTCHours(0, 0, 0, 0)
   d.setUTCDate(d.getUTCDate() + ((8 - d.getUTCDay()) % 7 || 7))
-  const iso = (off: number) =>
-    new Date(d.getTime() + off * 86400e3).toISOString().slice(0, 10)
-  return { mon: iso(0), tue: iso(1), fri: iso(4), w2Fri: iso(11) }
+  const f = (n: number) =>
+    new Date(d.getTime() + n * 864e5).toISOString().slice(0, 10)
+  return { mon: f(0), tue: f(1), fri: f(4), w2: f(11) }
+}
+const sse = (d: object, f: string) =>
+  `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: d, finish_reason: f }] })}\n\ndata: [DONE]\n\n`
+const say = (c: string) => sse({ role: "assistant", content: c }, "stop")
+const subTc = (id: string, a: object, name = "submit_patch_for_confirmation") =>
+  sse(
+    {
+      role: "assistant",
+      tool_calls: [
+        {
+          index: 0,
+          id,
+          type: "function",
+          function: { name, arguments: JSON.stringify(a) },
+        },
+      ],
+    },
+    "tool_calls",
+  )
+
+async function mockHist(
+  page: Page,
+  orgId: string,
+  d: { mon: string; w2: string },
+) {
+  const [hId, cId] = [crypto.randomUUID(), crypto.randomUUID()]
+  const b = `**/api/v1/orgs/${orgId}/capacity`
+  let posted = false
+  const dem = {
+    id: hId,
+    title: "历史",
+    capability_name: "架构",
+    window_start: d.mon,
+    window_end: d.w2,
+    status: "submitted",
+    basis_url: "b",
+  }
+  const opt = {
+    id: Z,
+    kind: "direct",
+    kind_label: "直接安排",
+    verdict: "feasible",
+    verdict_label: "可行",
+    params: {},
+    findings: [],
+    summary: {},
+  }
+  const pCase = {
+    id: cId,
+    demand_id: hId,
+    stale: true,
+    people: [],
+    data: {},
+    options: [opt],
+  }
+  await page.route(`${b}/demands/${hId}`, (r) => r.fulfill({ json: dem }))
+  await page.route(`${b}/demands/${hId}/basis`, (r) =>
+    r.fulfill({ json: { basis_url: "b", items: [] } }),
+  )
+  await page.route(`${b}/planning/cases/${cId}`, (r) =>
+    r.fulfill({ json: pCase }),
+  )
+  await page.route(`${b}/demands/${hId}/planning/cases`, (r) => {
+    posted = true
+    return r.abort()
+  })
+  return {
+    url: `/capacity?tab=incoming&demand=${hId}&plans=1#case=${cId}`,
+    wasPosted: () => posted,
+  }
 }
 
-const mkWorkOps = (
-  goalId: string,
-  personId: string,
-  title: string,
-  dates: { mon: string; fri: string },
-  pct: number,
-  workId = crypto.randomUUID(),
-) => [
-  {
-    op: "add_work",
-    work: {
-      work_id: workId,
-      goal_id: goalId,
-      title,
-      deliverable: "OK",
-      window_start: dates.mon,
-      window_end: dates.fri,
-      work_kind: "execution",
-      headcount: 1,
-      allocation_percent: pct,
-    },
-  },
-  {
-    op: "upsert_commitment",
-    commitment: {
-      commitment_id: crypto.randomUUID(),
-      person_id: personId,
-      work_id: workId,
-      allocation_percent: pct,
-      start_date: dates.mon,
-      end_date: dates.fri,
-      role_in_work: "execution",
-    },
-  },
-]
-
-const sseTool = (id: string, fn: string, args: Record<string, unknown>) =>
-  `data: ${JSON.stringify({ id: "cm", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: null, tool_calls: [{ index: 0, id, type: "function", function: { name: "coordination", arguments: JSON.stringify({ function: fn, arguments: args }) } }] }, finish_reason: "tool_calls" }] })}\n\ndata: [DONE]\n\n`
-const sseText = (text: string) =>
-  `data: ${JSON.stringify({ id: "cm", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`
-
-test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_group, legacy archive, and RT reschedule", async ({
-  page,
-  request,
-  baseURL,
-}) => {
+test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
+  const errs: string[] = []
+  page.on("pageerror", (e) => errs.push(e.message))
   const setup = await setupProjectManagers(request)
-  const call = async <T>(
-    method: "GET" | "POST" | "PUT" | "PATCH",
-    path: string,
-    token: string,
-    data?: unknown,
-  ): Promise<T> => {
-    const url = path.startsWith("/api") ? path : `${setup.base}${path}`
-    const res = await page.request.fetch(url, {
-      method,
-      headers: { Authorization: `Bearer ${token}` },
-      data,
-    })
-    expect(res.ok(), `${method} ${url} -> ${res.status()}`).toBeTruthy()
-    return (await res.json()) as T
+  const orgId = setup.base.split("/").pop() ?? ""
+  const reqJ = async <T>(m: string, p: string, t: string, data?: unknown) => {
+    const r = await page.request.fetch(
+      p.startsWith("/api") ? p : `${setup.base}${p}`,
+      { method: m, headers: { Authorization: `Bearer ${t}` }, data },
+    )
+    expect(r.ok(), `${m} ${p}->${r.status()}`).toBeTruthy()
+    return (await r.json()) as T
   }
-  const accts = setup.accounts as EmployeeAccount[]
-  const empB = accts.find((a) => a.employee_code === "B")
-  const empC = accts.find((a) => a.employee_code === "C")
-  if (!empB?.account || !empC?.department) throw new Error("Missing B/C")
-  const dates = nextMondayDates()
-  await call("PUT", "/collab/settings", setup.adminToken, {
+  const [adm, mgr, d] = [setup.adminToken, setup.managerToken, mondays()]
+  const empC = (setup.accounts as EmployeeAccount[]).find(
+    (a) => a.employee_code === "C",
+  )
+  if (!empC) throw new Error("Missing C")
+  const wOps = (
+    gid: string,
+    title: string,
+    pct: number,
+    wid = crypto.randomUUID(),
+  ) => [
+    {
+      op: "add_work",
+      work: {
+        work_id: wid,
+        goal_id: gid,
+        title,
+        deliverable: "OK",
+        window_start: d.mon,
+        window_end: d.fri,
+      },
+    },
+    {
+      op: "upsert_commitment",
+      commitment: {
+        commitment_id: crypto.randomUUID(),
+        person_id: empC.id,
+        work_id: wid,
+        allocation_percent: pct,
+        start_date: d.mon,
+        end_date: d.fri,
+      },
+    },
+  ]
+  const win = { target_start: d.mon, target_end: d.w2 }
+  await reqJ("PUT", "/collab/settings", adm, {
     visibility_mode: "open",
     approval_mode: "direct_consent",
   })
-  await call("POST", "/role-grants", setup.adminToken, {
-    user_id: empB.account.user_id,
-    role: "dept_manager",
-    department_id: empC.department.id,
-  })
-  await call("PUT", "/capacity/weeks", setup.targetManagerToken, {
-    start_week: dates.mon,
-    end_week: dates.mon,
+  await reqJ("PUT", "/capacity/weeks", setup.targetManagerToken, {
+    start_week: d.mon,
+    end_week: d.mon,
     items: [{ employee_id: empC.id, other_percent: 20 }],
   })
+  const g2 = await reqJ<{ id: string }>("POST", "/collab/goals", mgr, {
+    title: "低优存量",
+    description: "B",
+    ...win,
+    priority: 20,
+  })
+  const seed = await reqJ<{ id: string }>("POST", "/collab/patches", mgr, {
+    goal_id: g2.id,
+    kind: "propose",
+    note: "S",
+    ops: wOps(g2.id, "旧模块", 15),
+  })
+  await setup.open(page, "C", `/collab?goal=${g2.id}`)
+  const cTok = await page.evaluate(
+    () => localStorage.getItem("access_token") ?? "",
+  )
+  await reqJ("POST", `/collab/patches/${seed.id}/decide`, cTok, {
+    decision: "approved",
+  })
+  const cLowId = String(
+    (await reqJ<GD>("GET", `/collab/goals/${g2.id}`, mgr)).commitments[0]?.id ??
+      "",
+  )
 
   const newWorkId = crypto.randomUUID()
-  let activeGoalId = ""
-  let shiftWorkId = ""
-  const seenTools: Array<{ fn: string; args: Record<string, unknown> }> = []
+  let [g1Id, shiftWorkId] = ["", ""]
+  const seen: { fn: string; args: Record<string, unknown> }[] = []
+  let rtTool = null as { rt_feedback_context?: Record<string, unknown> } | null
   const llm = createServer(async (req, res) => {
     let raw = ""
-    for await (const chunk of req) raw += chunk
-    const msgs = JSON.parse(raw).messages as Array<{
+    for await (const c of req) raw += c
+    const msgs = JSON.parse(raw).messages as {
       role: string
-      content?: string | Array<{ text?: string }>
-    }>
-    const lastIdx = msgs.map((m) => m.role).lastIndexOf("user")
-    const lastUser = lastIdx >= 0 ? msgs[lastIdx]?.content : ""
-    const userText = Array.isArray(lastUser)
-      ? lastUser.map((p) => p.text ?? "").join(" ")
-      : String(lastUser ?? "")
-    const toolCount = msgs
-      .slice(lastIdx + 1)
-      .filter((m) => m.role === "tool").length
+      content?: string | { text?: string }[]
+    }[]
+    const li = msgs.map((m) => m.role).lastIndexOf("user")
+    const uc = msgs[li]?.content
+    const txt = Array.isArray(uc)
+      ? uc.map((p) => p.text ?? "").join(" ")
+      : String(uc ?? "")
+    const tools = msgs.slice(li + 1).filter((m) => m.role === "tool")
+    if (txt.includes("__ERR__")) {
+      res.writeHead(500)
+      return void res.end("fail")
+    }
     res.writeHead(200, { "Content-Type": "text/event-stream" })
-    if (!activeGoalId) {
-      res.end(
-        toolCount > 0
-          ? sseText("已生成「Q1 核心网关上线」新目标与工作拆分草案。")
-          : sseTool("tc_ng", "submit_patch_for_confirmation", {
-              new_goal: {
-                title: "Q1 核心网关上线",
-                description: "对话一步拆活",
-                target_start: dates.mon,
-                target_end: dates.w2Fri,
-                priority: 80,
-              },
-              note: "新建目标草案",
-              ops: mkWorkOps(
-                ZERO_UUID,
-                empC.id,
-                "网关改造",
-                dates,
-                25,
-                newWorkId,
-              ),
-            }),
+    if (txt.includes("跨目标")) {
+      const m = [
+        {
+          goal_id: g2.id,
+          note: "释放",
+          ops: [{ op: "remove_commitment", commitment_id: cLowId }],
+        },
+        { goal_id: g1Id, note: "补位", ops: wOps(g1Id, "联调补位", 15) },
+      ]
+      return void res.end(
+        tools.length
+          ? say("跨目标已起草。")
+          : subTc("cg", { note: "跨目标置换", members: m }),
       )
-      return
     }
-    const rtTok = userText.match(/alert ref ([^\s)]+)|预警编号 ([^\s）]+)/)
-    const tok = rtTok?.[1] ?? rtTok?.[2]
-    if (toolCount === 0) {
-      const args = {
-        goal_id: activeGoalId,
-        include_patches: true,
-        ...(tok ? { rt_event: tok } : {}),
+    const gm = txt.match(
+      /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i,
+    )
+    const rm = txt.match(/alert ref ([^\s)]+)|预警编号 ([^\s）]+)/)
+    if (gm && rm) {
+      const [gid, tok] = [gm[0], rm[1] ?? rm[2]]
+      if (!tools.length) {
+        const a = { goal_id: gid, include_patches: true, rt_event: tok }
+        seen.push({ fn: "inspect_graph", args: a })
+        return void res.end(subTc("ig", a, "inspect_graph"))
       }
-      seenTools.push({ fn: "inspect_graph", args })
-      res.end(sseTool("tc_ig", "inspect_graph", args))
-    } else if (toolCount === 1) {
-      const args = {
-        goal_id: activeGoalId,
-        note: "Shift work window by 7 days",
-        ops: [
-          {
-            op: "shift_work_window",
-            work_id: shiftWorkId,
-            delta_days: 7,
-            shift_commitments: true,
-          },
-        ],
+      if (tools.length === 1) {
+        rtTool = JSON.parse(String(tools[0]?.content ?? "{}"))
+        const op = {
+          op: "shift_work_window",
+          work_id: shiftWorkId,
+          delta_days: 7,
+          shift_commitments: true,
+        }
+        return void res.end(
+          subTc("rt", { goal_id: gid, note: "Shift", ops: [op] }),
+        )
       }
-      seenTools.push({ fn: "submit_patch_for_confirmation", args })
-      res.end(sseTool("tc_rt", "submit_patch_for_confirmation", args))
-    } else {
-      res.end(sseText("Drafted a minimal-disruption reschedule card."))
+      return void res.end(say("Drafted reschedule card."))
     }
+    res.end(
+      tools.length
+        ? say("已生成草案。")
+        : subTc("ng", {
+            new_goal: {
+              title: "Q1 核心网关",
+              description: "拆",
+              ...win,
+              priority: 80,
+            },
+            note: "新目标",
+            ops: wOps(Z, "网关改造", 25, newWorkId),
+          }),
+    )
   })
   await new Promise<void>((r) => llm.listen(0, "0.0.0.0", r))
   try {
     const addr = llm.address()
-    if (!addr || typeof addr === "string") throw new Error("Missing LLM port")
+    if (!addr || typeof addr === "string") throw new Error("No LLM")
     const ip = Object.values(networkInterfaces())
       .flat()
       .find((n) => n?.family === "IPv4" && !n.internal)?.address
-    const host =
+    const h =
       process.env.MODEL_TEST_HOST ??
       (!baseURL || /localhost|127\.0\.0\.1/.test(baseURL)
         ? "localhost"
         : (ip ?? "playwright"))
-    await call("PUT", "/model-setting", setup.adminToken, {
+    await reqJ("PUT", "/model-setting", adm, {
       enabled: true,
       kind: "openai_compatible",
       provider: "openai-compatible",
       model: "synthetic",
-      base_url: `http://${host}:${addr.port}/v1`,
+      base_url: `http://${h}:${addr.port}/v1`,
       api_key: "k",
     })
 
-    // 1) SpacePanel cutover + new_goal one-shot draft card + confirmation
-    await setup.open(page, "A", "/assistant")
-    const spaceNav = page.getByRole("navigation", { name: "空间导航" })
-    const collabLink = spaceNav.getByRole("link", { name: "目标与协作" })
-    const aiLink = spaceNav.getByRole("link", { name: "AI 助手" })
-    await expect(collabLink).toBeVisible()
-    await expect(aiLink).toBeVisible()
-    const cBox = await collabLink.boundingBox()
-    const aBox = await aiLink.boundingBox()
-    expect(cBox && aBox && cBox.y < aBox.y).toBeTruthy()
-    const input = page.locator("textarea").first()
-    await input.fill("帮我新建目标 Q1 核心网关上线 并拆出 网关改造")
-    await input.press("Enter")
-    await expect(page.getByText("新建目标与工作拆分")).toBeVisible({
-      timeout: 20000,
-    })
-    await expectChineseCopy(page.locator("main"), [], ["Q1"])
-    const chatText = (await page.locator("main").textContent()) ?? ""
-    expect(chatText).not.toMatch(GRAPH_TERM_RE)
-    expect(chatText).not.toMatch(RAW_KEY_RE)
-
-    await page.locator('a[href*="/collab?draft="]').first().click()
-    await expect(page).toHaveURL(/\/collab\?draft=/)
-    const draftRegion = page.getByRole("region", { name: "助手协作方案草稿" })
-    await expect(draftRegion.getByText("新建目标草稿")).toBeVisible()
-    await draftRegion.getByRole("button", { name: "提交协作提议" }).click()
-    await expect(page.getByText("新建目标草稿").first()).toBeVisible({
-      timeout: 15000,
-    })
-
-    await setup.open(page, "C", "/collab")
-    await page.getByRole("tab", { name: /待确认/ }).click()
-    await expect(page.getByText("新建目标草稿")).toBeVisible()
-    await page.getByRole("button", { name: "同意" }).first().click()
-    await expect(
-      page.getByRole("button", { name: /Q1 核心网关上线/ }),
-    ).toBeVisible({ timeout: 10000 })
-
-    // 2) Cross-Goal patch_group_id private reject rollback + atomic confirm
-    const goals = await call<Array<{ id: string; title: string }>>(
-      "GET",
-      "/collab/goals",
-      setup.managerToken,
-    )
-    const g1 = goals.find((g) => g.title === "Q1 核心网关上线")
-    if (!g1) throw new Error("Missing goal g1")
-    activeGoalId = g1.id
-    const g1Detail = await call<{ works: Array<{ id: string }> }>(
-      "GET",
-      `/collab/goals/${g1.id}`,
-      setup.managerToken,
-    )
-    shiftWorkId = g1Detail.works[0]?.id ?? newWorkId
-    const g2 = await call<{ id: string }>(
-      "POST",
-      "/collab/goals",
-      setup.managerToken,
-      {
-        title: "跨目标联调备援",
-        description: "验证跨目标原子置换",
-        target_start: dates.mon,
-        target_end: dates.w2Fri,
-        priority: 60,
-      },
-    )
-    const postGroup = (tag: string) =>
-      call<{ patch_group_id: string; patches: Array<{ id: string }> }>(
-        "POST",
-        "/collab/patch-groups",
-        setup.managerToken,
-        {
-          members: [
-            {
-              goal_id: g1.id,
-              note: `G1-${tag}`,
-              ops: mkWorkOps(g1.id, empC.id, `G1-${tag}`, dates, 10),
-            },
-            {
-              goal_id: g2.id,
-              note: `G2-${tag}`,
-              ops: mkWorkOps(g2.id, empC.id, `G2-${tag}`, dates, 10),
-            },
-          ],
-          allow_elastic: false,
-        },
-      )
-    const grpRej = await postGroup("回滚")
-    const openApprovals = async (code: string, gid: string) => {
-      await setup.open(page, code, `/collab?goal=${gid}`)
+    const t20 = { timeout: 20000 }
+    const main = page.locator("main")
+    const btn = (n: string | RegExp) =>
+      page.getByRole("button", { name: n }).first()
+    const lnk = (n: string | RegExp) =>
+      page.getByRole("link", { name: n }).first()
+    const see = (t: string | RegExp, o?: { timeout: number }) =>
+      expect(page.getByText(t).first()).toBeVisible(o)
+    const noB = async (...ns: string[]) => {
+      for (const n of ns) await expect(btn(n)).toHaveCount(0)
+    }
+    const getG = (id: string) => reqJ<GD>("GET", `/collab/goals/${id}`, mgr)
+    const goals = () =>
+      reqJ<{ id: string; title: string }[]>("GET", "/collab/goals", mgr)
+    const lang = (l: "en" | "zh-CN") =>
+      page.getByTestId(`language-switch-${l}`).click()
+    const ask = async (q: string) => {
+      await page.getByPlaceholder("输入你的问题或调整请求...").fill(q)
+      await btn("发送").click()
+    }
+    const approve = async (c: string, u: string) => {
+      await setup.open(page, c, u)
       await page.getByRole("tab", { name: /待确认/ }).click()
+      await btn("同意").click()
+      await see("已更新确认结果")
     }
-    await openApprovals("C", g1.id)
-    await expect(page.getByText("联动提议组 · 2 项").first()).toBeVisible()
-    await page.getByRole("button", { name: "拒绝" }).first().click()
-    const privateReason = "个人私有原因：优先线上故障"
-    await page.getByLabel("拒绝理由（选填）").fill(privateReason)
-    await page.getByRole("button", { name: "确认拒绝" }).click()
-    await expect(page.getByText("未生效").first()).toBeVisible({
-      timeout: 10000,
-    })
-    const grpStatus = async (id: string) =>
-      (
-        await call<{ patches: Array<{ status: string }> }>(
-          "GET",
-          `/collab/patch-groups/${id}`,
-          setup.managerToken,
-        )
-      ).patches
-    expect(
-      (await grpStatus(grpRej.patch_group_id)).every(
-        (p) => p.status === "failed",
-      ),
-    ).toBeTruthy()
-    await openApprovals("A", g2.id)
-    await expect(page.getByText("未生效").first()).toBeVisible()
-    expect((await page.locator("main").textContent()) ?? "").not.toContain(
-      privateReason,
-    )
-    const grpOk = await postGroup("生效")
+    const sendDraft = async (q: string, m: string | RegExp, isNew = false) => {
+      await ask(q)
+      await see(m, t20)
+      if (isNew)
+        expect(
+          (await goals()).some((g) => g.title === "Q1 核心网关"),
+        ).toBeFalsy()
+      await page.locator('a[href*="/collab?draft="]').last().click()
+      await expect(page).toHaveURL(/\/collab\?draft=/)
+      if (isNew) {
+        await lang("en")
+        await expectEnglishCopy(main, {
+          allow: ["Q1 核心网关", "网关改造", "合成测试员工", "新目标"],
+        })
+        await lang("zh-CN")
+      } else await see("联动提议组 · 2 项")
+      await btn("提交协作提议").click()
+      await see("已提交协作提议")
+    }
 
-    // 3) Personal workload writable (/capacity?tab=mine) & legacy read-only archive (zh-CN + en)
+    await setup.open(page, "A", "/")
+    await expect(page).toHaveURL(/\/collab/)
+    const nav = await page.locator("aside a").allTextContents()
+    expect(nav.findIndex((t) => t.includes("目标与协作"))).toBeLessThan(
+      nav.findIndex((t) => t.includes("AI 助手")),
+    )
+    await page.goto("/inbox")
+    await lnk("目标与协作").click()
+    await expect(page).toHaveURL(/\/collab/)
+    await lnk("AI 助手").click()
+    await expect(page).toHaveURL(/\/assistant/)
+    await sendDraft("规划 Q1 核心网关", "新建目标与工作拆分", true)
+    await approve("C", "/collab")
+    const g1 = (await goals()).find((g) => g.title === "Q1 核心网关")
+    if (!g1) throw new Error("Missing g1")
+    g1Id = g1.id
+    const g1i = await getG(g1Id)
+    shiftWorkId = g1i.works[0]?.id ?? newWorkId
+    expect(g1i.works.some((w) => w.title === "网关改造")).toBeTruthy()
+    const hasC25 = (c: Record<string, unknown>) =>
+      c.employee_id === empC.id &&
+      c.allocation_percent === 25 &&
+      c.status === "active"
+    expect(g1i.commitments.some(hasC25)).toBeTruthy()
+
+    await setup.open(page, "A", "/assistant")
+    await sendDraft("跨目标置换", /跨目标联动置换/)
+    await setup.open(page, "C", `/collab?goal=${g1Id}`)
+    await page.getByRole("tab", { name: /待确认/ }).click()
+    await btn("拒绝").click()
+    const priv = "私有原因：优先故障"
+    await page.getByLabel("拒绝理由（选填）").fill(priv)
+    await btn("确认拒绝").click()
+    await see("未生效", t20)
+    expect(
+      (await getG(g1Id)).works.some((w) => w.title === "联调补位"),
+    ).toBeFalsy()
+    const hasLow = async () =>
+      (await getG(g2.id)).commitments.some(
+        (c) => c.id === cLowId && c.status === "active",
+      )
+    expect(await hasLow()).toBeTruthy()
+    await setup.open(page, "A", `/collab?goal=${g2.id}`)
+    await page.getByRole("tab", { name: /待确认/ }).click()
+    await see("未生效")
+    await expect(main).not.toContainText(priv)
+
+    await setup.open(page, "A", "/assistant")
+    await sendDraft("再次跨目标", /跨目标联动置换/)
+    await approve("C", `/collab?goal=${g1Id}`)
+    await approve("C", `/collab?goal=${g2.id}`)
+    const g1Done = await getG(g1Id)
+    expect(g1Done.works.some((w) => w.title === "联调补位")).toBeTruthy()
+    expect(await hasLow()).toBeFalsy()
+
     await setup.open(page, "C", "/capacity?tab=mine")
-    await expect(page.getByRole("button", { name: "请假" })).toBeEnabled()
-    await expect(page.getByRole("button", { name: "申请调整" })).toBeEnabled()
-    const cToken = await page.evaluate(
-      () => localStorage.getItem("access_token") ?? "",
-    )
-    for (const p of grpOk.patches) {
-      await call("POST", `/collab/patches/${p.id}/decide`, cToken, {
-        decision: "approved",
-      })
-    }
-    expect(
-      (await grpStatus(grpOk.patch_group_id)).every(
-        (p) => p.status === "committed",
-      ),
-    ).toBeTruthy()
-
+    await expect(btn("请假")).toBeEnabled()
+    await expect(btn("申请调整")).toBeEnabled()
     await setup.open(page, "A", "/capacity?tab=outgoing")
-    await expect(page.getByText("旧版部门需求协同已归档为只读")).toBeVisible()
-    await expect(
-      page.getByRole("link", { name: "前往协作工作台" }),
-    ).toHaveAttribute("href", /\/collab/)
-    await expect(page.getByRole("button", { name: "新建需求" })).toHaveCount(0)
-    await page.getByTestId("language-switch-en").click()
-    await expect(page.locator("html")).toHaveAttribute("lang", "en")
-    await expect(
-      page.getByText("Legacy department demands are archived (read-only)"),
-    ).toBeVisible()
-    await expect(page.getByRole("button", { name: "New Demand" })).toHaveCount(
-      0,
-    )
+    await expectChineseCopy(main)
+    await noB("新建需求")
+    await lang("en")
+    await expectEnglishCopy(main)
+    await noB("New Demand")
     await page.goto("/capacity?tab=projects")
-    await expect(page.getByRole("button", { name: "New Project" })).toHaveCount(
-      0,
-    )
+    await noB("New Project")
+    await lang("zh-CN")
 
-    // 4) RT Feedback leave alert -> English inbox -> /assistant?collab_goal=...&rt_event=...
-    await call("PATCH", "/api/v1/users/me/preferences", setup.managerToken, {
+    const hist = await mockHist(page, orgId, d)
+    await page.goto(hist.url)
+    await see("可行")
+    expect(hist.wasPosted()).toBeFalsy()
+    await noB("重新模拟", "按此方案答复")
+    const ban = /旧版协作需求与借调审批入口已归档为只读/
+    await page.goto("/reviews?type=demand")
+    await see(ban)
+    await page.goto("/reviews?type=borrow")
+    await see(ban)
+    await page.goto("/reviews?type=workload")
+    await expect(page.getByText(ban)).toHaveCount(0)
+
+    await reqJ("PATCH", "/api/v1/users/me/preferences", mgr, {
       preferred_locale: "en",
     })
-    await call("POST", "/capacity/unavailability", cToken, {
+    await reqJ("POST", "/capacity/unavailability", cTok, {
       employee_id: empC.id,
-      start_date: dates.mon,
-      end_date: dates.tue,
+      start_date: d.mon,
+      end_date: d.tue,
     })
-    await expect
-      .poll(
-        async () =>
-          (
-            await call<{ data: Array<{ id: string; message: string }> }>(
-              "GET",
-              "/me/inbox",
-              setup.managerToken,
-            )
-          ).data.find((i) => i.message.includes(`collab_goal=${g1.id}`))?.id ??
+    type Ib = { data: { id: string; message: string }[] }
+    const poll = () =>
+      reqJ<Ib>("GET", "/me/inbox", mgr).then(
+        (r) =>
+          r.data.find((i) => i.message.includes(`collab_goal=${g1Id}`))?.id ??
           null,
-        { timeout: 25000, intervals: [500, 1000, 1500] },
       )
-      .not.toBeNull()
-
+    await expect.poll(poll, { timeout: 25000 }).not.toBeNull()
     await page.goto("/inbox")
-    await page.getByTestId("language-switch-en").click()
-    await expect(page.locator("html")).toHaveAttribute("lang", "en")
-    await page
-      .getByRole("button", { name: /Collaboration goal.*Q1 核心网关上线/i })
-      .first()
-      .click()
-    const detailPane = page.locator('[aria-label="Message details"]')
-    await expectEnglishCopy(detailPane, {
-      allow: [empC.display_name, g1.title],
-    })
-    const inboxText = (await detailPane.textContent()) ?? ""
-    expect(inboxText).not.toContain("/assistant?collab_goal=")
-    expect(inboxText).not.toMatch(RAW_KEY_RE)
-
-    await page.getByRole("link", { name: "Reschedule in Assistant" }).click()
+    await lang("en")
+    await btn(/Collaboration goal.*Q1 核心网关/i).click()
+    const pane = page.locator('[aria-label="Message details"]')
+    await expectEnglishCopy(pane, { allow: [empC.display_name, "Q1 核心网关"] })
+    await expect(pane).not.toContainText("/assistant?collab_goal=")
+    await lnk("Reschedule in Assistant").click()
     await expect(page).toHaveURL(/\/assistant\?collab_goal=.*rt_event=/)
-    const banner = page.getByRole("region", {
-      name: "Collaboration alert context",
+    const tok = new URL(page.url()).searchParams.get("rt_event") ?? ""
+    expect(tok).toMatch(/^[0-9a-f]{16}$/i)
+    await btn("Start Minimal Reschedule").click()
+    await see("Drafted reschedule card", t20)
+    expect(seen[0]?.args).toEqual({
+      goal_id: g1Id,
+      include_patches: true,
+      rt_event: tok,
     })
-    await banner
-      .getByRole("button", { name: "Start Minimal Reschedule" })
-      .click()
-    await expect(
-      page.getByText("Drafted a minimal-disruption reschedule card"),
-    ).toBeVisible({ timeout: 20000 })
-    expect(
-      seenTools.find((c) => c.fn === "inspect_graph")?.args.rt_event,
-    ).toBeTruthy()
-    await expect(
-      page.locator('a[href*="/collab?draft="]').first(),
-    ).toBeVisible()
+    expect(rtTool?.rt_feedback_context).toMatchObject({
+      goal_id: g1Id,
+      rt_event: tok,
+      read_only: true,
+    })
+    expect((await getG(g1Id)).commitments).toHaveLength(
+      g1Done.commitments.length,
+    )
+
+    await lang("zh-CN")
+    await page.goto(`/assistant?collab_goal=${g1Id}&rt_event=${tok}`)
+    await expectChineseCopy(
+      page.getByRole("region", { name: "协作排期预警上下文" }),
+    )
+    await expect(btn("一键发起最小扰动重排")).toBeVisible()
+    await ask("__ERR__")
+    await expect(page.locator('[role="alert"]').first()).toBeVisible(t20)
+
+    await page.evaluate(
+      ([t, i]) =>
+        Object.assign(localStorage, { access_token: t, current_org_id: i }),
+      [adm, orgId],
+    )
+    await page.goto(`/assistant?collab_goal=${g1Id}&rt_event=${tok}`)
+    await see(/当前管理员账号未绑定员工档案/)
+    await expect(lnk("前往目标与协作")).toHaveAttribute("href", /\/collab/)
+    await noB("一键发起最小扰动重排")
+    await expect(page.locator("body")).not.toContainText(GRAPH_RE)
+    await expect(page.locator("body")).not.toContainText(RAW_KEY_RE)
+    expect(errs).toEqual([])
   } finally {
     await new Promise<void>((r) => llm.close(() => r()))
   }
