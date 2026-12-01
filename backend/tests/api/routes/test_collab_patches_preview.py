@@ -836,7 +836,16 @@ def test_cb5_preview_pending_hold_consistency_and_exclude_patch_id(
         k = "new_resource_conflict_chains"
         assert di0["new_overloaded_weeks"] == ddi["new_overloaded_weeks"]
         assert di0[k] == ddi[k]
-        di1 = pv(exclude_patch_id=str(p1))["diff_impact"]
+        bad_ex = {"goal_id": str(env.gid), "ops": [op], "exclude_patch_id": str(p1)}
+        assert (
+            _req(
+                client, env, "admin", "post", "/patches/preview", json=bad_ex
+            ).status_code
+            == 422
+        )
+        _del_p(db, p1)
+        p2 = _mk_p(db, env, [op])
+        di1 = pv(exclude_patch_id=str(p2))["diff_impact"]
         assert [aid, w2s] not in di1["new_overloaded_weeks"]
     finally:
         _del_p(db, p2)
