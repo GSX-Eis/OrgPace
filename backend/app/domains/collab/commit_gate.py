@@ -12,6 +12,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 import pydantic
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from sqlalchemy import tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
@@ -1122,37 +1123,41 @@ def expire_patches(
             select(CP.id, CP.goal_id).where(CP.org_id == o, CP.patch_group_id == gid)
         ).all():
             cands[m_pid] = (o, gid, m_gid)
-    if cand_gids := sorted({g for _, _, g in cands.values() if g is not None}):
+    if cand_gpairs := sorted({(o, g) for o, _, g in cands.values() if g is not None}):
         session.exec(
             select(CG.id)
-            .where(col(CG.id).in_(cand_gids))
+            .where(tuple_(col(CG.org_id), col(CG.id)).in_(cand_gpairs))
             .order_by(col(CG.id))
             .with_for_update()
         ).all()
+    cand_ppairs = sorted((o, pid) for pid, (o, _, _) in cands.items())
     locked = list(
         session.exec(
             select(CP)
-            .where(col(CP.id).in_(sorted(cands)))
+            .where(tuple_(col(CP.org_id), col(CP.id)).in_(cand_ppairs))
             .order_by(col(CP.id))
             .with_for_update()
             .execution_options(populate_existing=True)
         ).all()
     )
-    eids: set[UUID] = set()
+    epairs: set[tuple[UUID, UUID]] = set()
     for r in locked:
         if r.status == cm.PatchStatus.PENDING:
             try:
-                eids.update(
-                    patch_apply.collect_touched_employee_ids(
+                epairs.update(
+                    (r.org_id, eid)
+                    for eid in patch_apply.collect_touched_employee_ids(
                         session, r.org_id, decode_patch(r.ops)
                     )
                 )
             except PatchInvalid:
                 pass
-    if eids:
+    if epairs:
         session.exec(
             select(om.Employee.id)
-            .where(col(om.Employee.id).in_(sorted(eids)))
+            .where(
+                tuple_(col(om.Employee.org_id), col(om.Employee.id)).in_(sorted(epairs))
+            )
             .order_by(col(om.Employee.id))
             .with_for_update()
         ).all()

@@ -1187,6 +1187,24 @@ def test_b2_6_withdraw_and_expire_close_entire_group(tx_db: Session) -> None:
         and r.fail_reason == "expired"
         for x in pe
     )
+    env2 = _Env(tx_db, "B26Multi", "direct_consent")
+    uo2, _, po2 = env2.emp("Own2", env2.da)
+    ua2, ea2, _ = env2.emp("Emp2", env2.da)
+    env2.week(ea2, 10, ua2)
+    (o2g1, o2w1), (o2g2, o2w2) = env2.gw(uo2), env2.gw(uo2)
+    p2 = cg.propose_patch_group(
+        po2,
+        tx_db,
+        [
+            cg.PatchGroupMemberSpec(goal_id=o2g1.id, patch=_p(ea2, o2w1.id, 20)),
+            cg.PatchGroupMemberSpec(goal_id=o2g2.id, patch=_p(ea2, o2w2.id, 20)),
+        ],
+        now=NOW,
+    )
+    assert (
+        cg.expire_patches(tx_db, now=NOW + cg.HOLD_DURATION + timedelta(seconds=1)) >= 2
+    )
+    assert all(tx_db.get_one(CP, x.id).status == PS.FAILED for x in p2)
     assert (
         cg.propose_patch(
             po,
