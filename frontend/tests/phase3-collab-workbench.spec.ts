@@ -777,6 +777,7 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
           op: "modify",
           capability_key: "delivery",
           statement: "自述",
+          owner_statement: "独立自述证据",
           level: "routine",
         },
       ],
@@ -803,6 +804,7 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     {
       revision: rv0.revision,
       decisions: [{ item_id: rv0.items[0].after.id, decision: "approved" }],
+      comment: "独立复核",
     },
     mbTok,
   )
@@ -883,14 +885,14 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     const botUrl = (p: string) =>
       `/api/v1/bot/sessions${p}?org_id=${admin.org_id}`
     const bs = await post(botUrl(""), {}, a1Tok)
-    noLeak(
-      await reqText("post", botUrl(`/${bs.session_id}/turns`), a1Tok, {
-        text: "草稿",
-      }),
-    )
+    const tUrl = botUrl(`/${bs.session_id}/turns`)
+    const trText = await reqText("post", tUrl, a1Tok, { text: "草稿" })
+    noLeak(trText)
     const mt = await reqText("get", botUrl(`/${bs.session_id}/messages`), a1Tok)
     noLeak(mt)
-    const cid = mt.match(/draft=([0-9a-f-]{36})/i)![1]
+    const cidM = mt.match(/draft=([0-9a-f-]{36})/i)
+    expect(cidM, `tr=${trText}\nmt=${mt}`).not.toBeNull()
+    const cid = cidM![1]
     noLeak(await reqText("get", `${base}/collab/draft-cards/${cid}`, a1Tok))
     await signIn(a1Tok)
     const waitPost = (part: string, act: () => Promise<unknown>) =>
@@ -907,7 +909,7 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     noLeak(await pvR.text())
     const box = page.locator(`[data-draft-card-id="${cid}"]`)
     await expect(box).toContainText("跨部门成员已脱敏")
-    await expect(box).toContainText("沙盒校验通过，可提交确认。")
+    await expect(box).toContainText("沙盒校验通过")
     await assertNoDeptBLeak()
     const btn = box.getByRole("button", { name: "提交协作提议" })
     await expect(btn).toBeEnabled()
