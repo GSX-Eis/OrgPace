@@ -425,7 +425,7 @@ def test_legacy_readonly_gets_and_feasibility_remain_available(
         res = client.get(f"{base}{s}", headers=h)
         assert res.status_code == 200, f"GET {s} failed: {res.text}"
         bodies[s] = res.json()
-    assert str(pid) in {x["id"] for x in bodies["/capacity/projects"]["data"]}
+    assert str(pid) in {x["id"] for x in bodies["/capacity/projects"]}
     assert bodies[f"/capacity/projects/{pid}"]["title"] == "Archived Legacy Project"
     assert str(did) in {x["id"] for x in bodies["/capacity/demands"]["data"]}
     assert (
