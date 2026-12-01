@@ -740,14 +740,15 @@ def test_b1_new_goal_api_preview_draft_card_and_atomic_commit(
         if gids:
             for m in (cm.CollabCommitment, cm.CollabRelation, cm.CollabWork):
                 db.exec(m.__table__.delete().where(m.goal_id.in_(gids)))  # type: ignore[attr-defined]
-            db.exec(cm.CollabGoal.__table__.delete().where(cm.CollabGoal.id.in_(gids)))  # type: ignore[attr-defined]
         cpa = cm.CollabPatchApproval
         db.exec(cpa.__table__.delete().where(cpa.patch_id.in_(pids)))  # type: ignore[attr-defined]
         for cls, vs in (
             (CP, pids),
+            (cm.CollabGoal, gids),
             (CWk, [wk_ea.id]),
             (BotMessage, [bm.id]),
             (BotSession, [bs.id]),
         ):
-            db.exec(cls.__table__.delete().where(cls.id.in_(vs)))  # type: ignore[attr-defined]
+            if vs:
+                db.exec(cls.__table__.delete().where(cls.id.in_(vs)))  # type: ignore[attr-defined]
         db.commit()
