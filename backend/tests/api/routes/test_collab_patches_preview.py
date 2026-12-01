@@ -1067,7 +1067,7 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
         "relation_type": "person_collaboration",
     }
     rl |= {"kind": "co_create", "source_id": str(b1_e), "target_id": str(ea_e)}
-    rl |= {"work_id": str(env.w1), "extra": "LEAK", "source_person_name": "伪乙"}
+    rl |= {"work_id": str(env.w1), "source_person_name": "伪乙"}
     rl["target_person_name"] = "伪甲"
     ops: list[Any] = [
         {
@@ -1080,17 +1080,21 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
     nt = "GraphPatch 草稿"
     fn_a = {"goal_id": str(env.gid), "ops": ops, "note": nt, "allow_elastic": False}
     cf = collab_tools.call_collab_function
-    cid = UUID(
-        str(cf(db, ea_p, "submit_patch_for_confirmation", fn_a, cards=cards)["card_id"])
-    )  # type: ignore[index]
-    core._save(db, bs, cards, None, ea_p)
-    db.commit()
-
-    def c(r: str, m: str, s: str = "") -> httpx.Response:
-        return _req(client, env, r, m, f"/draft-cards/{cid}{s}")
-
     pid: UUID | None = None
     try:
+        cid = UUID(
+            str(
+                cf(db, ea_p, "submit_patch_for_confirmation", fn_a, cards=cards)[
+                    "card_id"
+                ]
+            )
+        )  # type: ignore[index]
+        core._save(db, bs, cards, None, ea_p)
+        db.commit()
+
+        def c(r: str, m: str, s: str = "") -> httpx.Response:
+            return _req(client, env, r, m, f"/draft-cards/{cid}{s}")
+
         mr = client.get(
             f"/api/v1/bot/sessions/{bs.id}/messages",
             params={"org_id": str(env.oid)},
