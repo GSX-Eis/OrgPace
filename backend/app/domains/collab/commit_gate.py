@@ -1086,8 +1086,15 @@ def _try_apply(
     try:
         _validate_patch_object_ownership(db, oid, goal.id, patch)
         patch_apply.apply_patch_to_db(db, oid, goal, pr, patch, now)
-        _, raw_nw = graph_store._patch_holds(pr.ops, str(goal.id), ())
-        dw = {u for s in raw_nw if (u := graph_store._puuid(s)) is not None}
+        nw_s: list[str] = []
+        for op in patch.ops:
+            if isinstance(op, sc.AddWork):
+                nw_s.append(op.work.work_id)
+            elif isinstance(op, sc.SplitWork):
+                nw_s.extend(w.work_id for w in op.new_works)
+            elif isinstance(op, sc.MergeWorks):
+                nw_s.append(op.merged_work.work_id)
+        dw = {u for s in nw_s if (u := graph_store._puuid(s)) is not None}
         live_a = _load_graph(db, oid, goal.id, now, holds=True, excl=pr.id, dw=dw)
         touched = cp.ApprovalPolicy.extract_touched_employee_ids(live_b, patch)
         scoped_a = _scope_validation_graph(
