@@ -725,7 +725,7 @@ def test_b1_new_goal_api_preview_draft_card_and_atomic_commit(
         assert (gd["status"], gd["origin"]) == ("active", "assistant")
         assert [len(gd[k]) for k in ("works", "commitments", "relations")] == [1, 1, 1]
 
-        pl_f = {"new_goal": ng, "ops": [w_op, _cop("emp_b1", 60)]}
+        pl_f = {"new_goal": ng, "ops": [w_op, _cop("emp_b1", 25)]}
         pf = _rec(p("admin", "/patches", pl_f))
         assert ap("mgr_b", pf["id"]).json()["status"] == "pending"
         cnt0 = cnt(cm.CollabGoal, cm.CollabWork, cm.CollabCommitment)
