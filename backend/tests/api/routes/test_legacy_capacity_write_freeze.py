@@ -133,7 +133,7 @@ def freeze_env() -> Generator[dict[str, Any]]:
             org_id=org.id, user_id=mgr_b_user.id, employee_id=emp_b.id
         )
         mem_pwd = OrgMembership(
-            org_id=org.id, user_id=pwd_change_user.id, employee_id=emp_b.id
+            org_id=org.id, user_id=pwd_change_user.id, employee_id=None
         )
         mem_foreign = OrgMembership(
             org_id=foreign_org.id,
