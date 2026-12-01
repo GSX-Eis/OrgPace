@@ -4,25 +4,42 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import date
-from typing import Any, Literal, cast
+from typing import Any, Literal, Self, cast
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, TypeAdapter
-from sqlmodel import Session, col, select
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StrictBool,
+    TypeAdapter,
+    model_validator,
+)
+from sqlmodel import Session, col, or_, select
 
 from app.authz.principal import Principal
 from app.domains import scheduling_core as sc
 from app.domains.base import utc_now
 from app.domains.bot import schemas as s
+from app.domains.capability import service as cap_service
 from app.domains.capacity import calendar
 from app.domains.capacity.models import CapacitySetting
 from app.domains.capacity.settings import require_enabled
-from app.domains.collab import commit_gate, graph_store, outputs, patch_codec, queries
+from app.domains.collab import (
+    commit_gate,
+    graph_store,
+    outputs,
+    patch_codec,
+    queries,
+    rt_feedback,
+)
 from app.domains.collab import models as cm
 from app.domains.collab import policy as cp
+from app.domains.inbox.models import InboxItem, InboxKind
 from app.domains.org import models as om
 from app.i18n import tr
 
@@ -86,6 +103,7 @@ class InspectGraphInput(BaseModel):
     status: cm.GoalStatus | None = None
     include_patches: StrictBool = True
     pending_for_me: StrictBool = False
+    rt_event: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class AnalyzeOutputInput(BaseModel):
@@ -102,12 +120,46 @@ class AnalyzeOutputInput(BaseModel):
     delay_days: int | None = Field(default=None, strict=True, ge=0)
 
 
-class ProposeGraphPatchInput(BaseModel):
+class PatchGroupMemberToolInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    goal_id: UUID
+    goal_id: UUID | None = None
+    new_goal: commit_gate.NewGoalDraftInput | None = None
     ops: list[JsonValue] = Field(min_length=1)
     note: str = Field(default="", max_length=1000)
+
+    @model_validator(mode="after")
+    def _check_target(self) -> PatchGroupMemberToolInput:
+        if (self.goal_id is None) == (self.new_goal is None):
+            raise ValueError(tr("必须且只能提供已有目标或新建目标草稿"))
+        return self
+
+
+class _PatchToolInputBase(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    goal_id: UUID | None = None
+    new_goal: commit_gate.NewGoalDraftInput | None = None
+    ops: list[JsonValue] | None = None
+    members: list[PatchGroupMemberToolInput] | None = Field(
+        default=None, min_length=2, max_length=10
+    )
+    note: str = Field(default="", max_length=1000)
     allow_elastic: StrictBool = False
+
+    @model_validator(mode="after")
+    def _check_mode(self) -> Self:
+        if sum(x is not None for x in (self.goal_id, self.new_goal, self.members)) != 1:
+            raise ValueError(
+                tr("必须且只能提供已有目标、新建目标草稿或联动提议成员列表")
+            )
+        if self.members is not None and self.ops is not None:
+            raise ValueError(tr("联动提议模式请在各成员内提供 ops"))
+        if self.members is None and not self.ops:
+            raise ValueError(tr("协作方案未包含任何实际调整"))
+        return self
+
+
+class ProposeGraphPatchInput(_PatchToolInputBase):
+    model_config = ConfigDict(extra="forbid", title="CollabPlanProposalInput")
 
 
 class SolveScheduleInput(BaseModel):
@@ -118,13 +170,14 @@ class SolveScheduleInput(BaseModel):
     timeout_seconds: float = Field(default=5.0, gt=0.1, le=15.0)
 
 
-class SubmitPatchForConfirmationInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    goal_id: UUID
-    ops: list[JsonValue] = Field(min_length=1)
-    note: str = Field(default="", max_length=1000)
-    allow_elastic: StrictBool = False
+class SubmitPatchForConfirmationInput(_PatchToolInputBase):
     patch_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def _check_patch_id_scope(self) -> SubmitPatchForConfirmationInput:
+        if self.patch_id is not None and self.goal_id is None:
+            raise ValueError(tr("仅已有协作目标支持指定 patch_id"))
+        return self
 
 
 _SPECS: tuple[tuple[str, str, type[BaseModel]], ...] = (
@@ -135,7 +188,7 @@ _SPECS: tuple[tuple[str, str, type[BaseModel]], ...] = (
     ),
     (
         "inspect_graph",
-        "只读查询协作目标、工作项、协作关联、承诺与待确认提议摘要，员工拒绝理由对非本人脱敏为未达成。",
+        "只读查询协作目标、工作项、协作关联、承诺与待确认提议摘要（可带 goal_id 与 rt_event 读取授权后的预警只读上下文），员工拒绝理由对非本人脱敏为未达成。",
         InspectGraphInput,
     ),
     (
@@ -145,7 +198,7 @@ _SPECS: tuple[tuple[str, str, type[BaseModel]], ...] = (
     ),
     (
         "propose_graph_patch",
-        "沙盒推演动态拆活、老带新结对建议与确定性约束校验，纯只读不落库。",
+        "沙盒推演既有目标、新建目标草稿（new_goal）或跨目标联动置换（members）的动态拆活、老带新结对建议与瓶颈诊断，纯只读不落库。",
         ProposeGraphPatchInput,
     ),
     (
@@ -155,7 +208,7 @@ _SPECS: tuple[tuple[str, str, type[BaseModel]], ...] = (
     ),
     (
         "submit_patch_for_confirmation",
-        "二次校验协作调整并生成大白话网页确认卡，绝不替员工或经理写入承诺或审批决定。",
+        "二次校验单目标、新建目标草稿（new_goal）或跨目标联动置换（members）方案并生成大白话网页确认卡，绝不替员工或经理写入承诺或审批决定。",
         SubmitPatchForConfirmationInput,
     ),
 )
@@ -206,6 +259,27 @@ def _can_view(p: Principal, vis: cp.VisibilityMode, emp: om.Employee | None) -> 
     )
 
 
+def _op_raw_pids(ops: Sequence[Any]) -> list[object]:
+    raw: list[object] = []
+
+    def rel(r: object) -> None:
+        if isinstance(r, Mapping) and r.get("relation_type") == "person_collaboration":
+            raw.extend((r.get("source_id"), r.get("target_id")))
+
+    for op in ops:
+        if not isinstance(op, Mapping):
+            continue
+        cm_r = op.get("commitment")
+        raw.append(cm_r.get("person_id") if isinstance(cm_r, Mapping) else None)
+        raw.append(op.get("person_id"))
+        rel(op.get("relation"))
+        for x in op.get("new_commitments") or ():
+            raw.append(x.get("person_id") if isinstance(x, Mapping) else None)
+        for x in op.get("new_relations") or ():
+            rel(x)
+    return raw
+
+
 def _graph_eids(
     db: Session, org_id: UUID, gs: Sequence[Any] = (), ps: Sequence[Any] = ()
 ) -> set[str]:
@@ -213,11 +287,6 @@ def _graph_eids(
     uids = {g.owner_user_id for g in gs if g.owner_user_id} | {
         pt.proposed_by_user_id for pt in ps if pt.proposed_by_user_id
     }
-
-    def rel(r: object) -> None:
-        if isinstance(r, Mapping) and r.get("relation_type") == "person_collaboration":
-            raw.extend((r.get("source_id"), r.get("target_id")))
-
     for g in gs:
         if isinstance(g, queries.GoalDetail):
             raw.extend(c.employee_id for c in g.commitments)
@@ -226,15 +295,7 @@ def _graph_eids(
     for pt in ps:
         raw.extend(a.subject_employee_id for a in pt.approvals)
         uids.update(a.approver_user_id for a in pt.approvals if a.approver_user_id)
-        for op in pt.ops:
-            cm_r = op.get("commitment")
-            raw.append(cm_r.get("person_id") if isinstance(cm_r, Mapping) else None)
-            raw.append(op.get("person_id"))
-            rel(op.get("relation"))
-            for x in op.get("new_commitments") or ():
-                raw.append(x.get("person_id") if isinstance(x, Mapping) else None)
-            for x in op.get("new_relations") or ():
-                rel(x)
+        raw.extend(_op_raw_pids(pt.ops))
     if uids:
         q = select(om.OrgMembership.employee_id).where(
             om.OrgMembership.org_id == org_id, col(om.OrgMembership.user_id).in_(uids)
@@ -286,9 +347,53 @@ def _patch_dict(patch: queries.PatchOut) -> dict[str, JsonValue]:
     return data
 
 
+_RT_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _resolve_rt_feedback_context(
+    db: Session, p: Principal, goal_id: UUID | None, raw_token: str
+) -> dict[str, JsonValue]:
+    tok, II = raw_token.strip(), InboxItem
+    clauses = []
+    if p.user_id is not None:
+        clauses.append(II.recipient_user_id == p.user_id)
+    if p.employee_id is not None:
+        clauses.append(II.recipient_employee_id == p.employee_id)
+    if goal_id is None or not clauses or not _RT_TOKEN_RE.fullmatch(tok):
+        raise commit_gate.CollabNotFound()
+    q = select(II).where(
+        II.org_id == p.org_id,
+        II.kind == InboxKind.CAPACITY,
+        II.target_type == rt_feedback.RT_FEEDBACK_TARGET_TYPE,
+        II.target_id == goal_id,
+        or_(*clauses),
+    )
+    rows = db.exec(q.order_by(col(II.created_at).desc(), col(II.id).desc())).all()
+    for it in rows:
+        g = rt_feedback.authorize_rt_feedback_item(db, it, p)
+        if it.message.rpartition("rt_event=")[2].strip() == tok and g is not None:
+            m0 = it.message.splitlines()[0] if it.message else ""
+            me = it.message_en.splitlines()[0] if it.message_en else None
+            return {
+                "rt_event": tok,
+                "goal_id": str(g.id),
+                "goal_title": g.title,
+                "alert_message": _sanitize_note(m0),
+                "alert_message_en": _sanitize_note(me) if me else None,
+                "created_at": it.created_at.isoformat(),
+                "read_only": True,
+            }
+    raise commit_gate.CollabNotFound()
+
+
 def _inspect_graph(
     db: Session, p: Principal, b: InspectGraphInput, on_r: Any
 ) -> JsonValue:
+    rt_ctx: dict[str, JsonValue] | None = None
+    if b.rt_event is not None:
+        if b.patch_id is not None or b.goal_id is None:
+            raise commit_gate.CollabNotFound()
+        rt_ctx = _resolve_rt_feedback_context(db, p, b.goal_id, b.rt_event)
     if b.patch_id is not None:
         pt = queries.get_patch_detail(p, db, b.patch_id)
         if b.goal_id is not None and pt.goal_id != b.goal_id:
@@ -307,10 +412,13 @@ def _inspect_graph(
         det = queries.get_goal_detail(p, db, b.goal_id)
         if on_r is not None:
             on_r(_graph_eids(db, p.org_id, (det,), ps))
-        return {
+        res: dict[str, JsonValue] = {
             "goal": cast(JsonValue, det.model_dump(mode="json")),
             "patches": patches,
         }
+        if rt_ctx is not None:
+            res["rt_feedback_context"] = rt_ctx
+        return res
     goals = queries.list_goals(p, db, status=b.status)
     if on_r is not None:
         on_r(_graph_eids(db, p.org_id, goals, ps))
@@ -465,96 +573,247 @@ def _plain_op_summary(
     return out
 
 
-def _visible_op_eids(
-    raw_ops: Sequence[JsonValue],
-    p: Principal,
-    vis: cp.VisibilityMode,
-    emps: Mapping[UUID, om.Employee],
-) -> set[str]:
-    raw_ids: list[object] = []
+_OVERLOAD_CODES = frozenset({"over_capacity", "over_regular_cap", "elastic_quota_used"})
+_PatchSpec = tuple[UUID | None, commit_gate.NewGoalDraftInput | None, list[JsonValue]]
 
-    def add_rel(r: object) -> None:
-        if isinstance(r, Mapping) and r.get("relation_type") == "person_collaboration":
-            raw_ids.extend((r.get("source_id"), r.get("target_id")))
 
-    for op in raw_ops:
-        if not isinstance(op, Mapping):
-            continue
-        cm_r = op.get("commitment")
-        raw_ids.append(cm_r.get("person_id") if isinstance(cm_r, Mapping) else None)
-        raw_ids.append(op.get("person_id"))
-        add_rel(op.get("relation"))
-        if isinstance(nc := op.get("new_commitments"), list):
-            for x in nc:
-                raw_ids.append(x.get("person_id") if isinstance(x, Mapping) else None)
-        if isinstance(nr := op.get("new_relations"), list):
-            for x in nr:
-                add_rel(x)
+def _adjacent_capabilities(db: Session, org_id: UUID) -> dict[str, set[str]]:
+    try:
+        schema = cap_service.get_schema(db, org_id)
+    except cap_service.SchemaNotFound:
+        return {}
+    by_cat: dict[str, list[str]] = {}
+    for c in cap_service.list_capabilities(db, org_id, schema.id):
+        if c.category:
+            by_cat.setdefault(c.category, []).append(c.key)
+    return {k: set(ks) - {k} for ks in by_cat.values() if len(ks) > 1 for k in ks}
+
+
+def _bn_person(emp: om.Employee | None, pid: str) -> dict[str, JsonValue]:
     return {
-        str(uid)
-        for val in raw_ids
-        if (uid := _uid(val)) is not None and _can_view(p, vis, emps.get(uid))
+        "person_id": pid if emp else outputs.REDACTED_PERSON_ID,
+        "person_name": emp.display_name if emp else None,
+        "person_redacted": emp is None,
     }
 
 
-def _preview_payload(
+def _diagnose_and_redact_bottlenecks(
     db: Session,
     p: Principal,
-    gid: UUID,
-    ops: list[JsonValue],
-    note: str,
-    el: bool,
-    on_read: Callable[[set[str]], None] | None,
-) -> tuple[
-    queries.PatchPreviewOut,
-    list[str],
-    queries.GoalDetail,
-    tuple[dict[str, JsonValue], ...],
-]:
-    vis, emps = _vis_and_emps(db, p)
-    try:
-        preview = queries.preview_goal_patch(
-            p,
-            db,
-            queries.PatchPreviewInput(
-                goal_id=gid, ops=ops, note=note, allow_elastic=el
-            ),
+    vis: cp.VisibilityMode,
+    emps: Mapping[UUID, om.Employee],
+    *,
+    is_withheld: bool,
+    allow_elastic: bool,
+    members: Sequence[_PatchSpec],
+) -> tuple[dict[str, JsonValue], set[str]]:
+    """Run L0 diagnose_bottlenecks on sandbox graph and strictly redact."""
+    ov_out, mc_out, dc_out = list[JsonValue](), list[JsonValue](), list[JsonValue]()
+    if is_withheld:
+        msg = tr("部分跨部门明细按隐私策略已扣留，暂不展示具体瓶颈人员明细。")
+        return {
+            "withheld": True,
+            "has_redacted_cross_department": True,
+            "has_redacted_mentee_candidates": False,
+            "has_redacted_displaceable_commitments": False,
+            "overloaded_people": ov_out,
+            "mentee_candidates": mc_out,
+            "displaceable_commitments": dc_out,
+            "message": msg,
+        }, set()
+
+    is_grp, ngs, patches = len(members) > 1, [], []
+    for i, (gid, ng, ops) in enumerate(members):
+        salt = f"grp:{i}" if is_grp else None
+        eg = gid or commit_gate._draft_goal_uuid(p.org_id, cast(Any, ng), salt=salt)
+        if gid is None and ng is not None:
+            ngs.append((eg, ng))
+        dec = patch_codec.decode_patch(ops)
+        dec = commit_gate._rebind_patch_goal(dec, eg) if gid is None else dec
+        patches.append((eg, commit_gate._scope_temp_ids(i, dec) if is_grp else dec))
+
+    ew = [(n.target_start, n.target_end) for _, n in ngs]
+    g = graph_store.load_world_graph(
+        db, p.org_id, include_pending_holds=True, extra_goal_windows=ew
+    )
+    if ngs:
+        nodes = tuple(
+            sc.GoalNode(str(eg), n.title, n.target_start, n.target_end, n.priority)
+            for eg, n in ngs
         )
+        g = replace(g, goals=(*g.goals, *nodes))
+    for _, dec in patches:
+        g = sc.apply_patch(g, dec)
+
+    adj, vis_eids = _adjacent_capabilities(db, p.org_id), set[str]()
+    seen_ov, seen_mc, seen_dc = set[Any](), set[Any](), set[Any]()
+    red = red_mc = red_dc = False
+    ov_n = dict.fromkeys(
+        "total_load regular_cap elastic_cap regular_excess_percent hard_excess_percent".split()
+    )
+    dc_n = dict.fromkeys("commitment_id work_id allocation_percent".split()) | {
+        "overlap_weeks": []
+    }
+
+    def _emp(raw_pid: str) -> om.Employee | None:
+        emp = emps.get(pid) if (pid := _uid(raw_pid)) is not None else None
+        return emp if _can_view(p, vis, emp) else None
+
+    for eg, _ in patches:
+        diag = sc.diagnose_bottlenecks(
+            g, str(eg), allow_elastic=allow_elastic, adjacent_capabilities=adj
+        )
+        raw = cast(dict[str, list[dict[str, Any]]], _dump(diag, sc.BottleneckDiagnosis))
+        for it in raw["overloaded_people"]:
+            it.pop("lower_bound", None)
+            emp = _emp(pid := str(it["person_id"]))
+            red = red or emp is None
+            k = (pid, it["week_start"]) if emp else (it["week_start"], it["reason"])
+            if k in seen_ov:
+                continue
+            seen_ov.add(k)
+            if emp:
+                vis_eids.add(str(emp.id))
+            else:
+                it |= ov_n
+            ov_out.append(it | _bn_person(emp, pid))
+        for it in raw["mentee_candidates"]:
+            if (emp := _emp(pid := str(it["person_id"]))) is None:
+                red = red_mc = True
+                continue
+            mk = (pid, it["required_capability"], it["match_kind"])
+            if mk in seen_mc:
+                continue
+            seen_mc.add(mk)
+            vis_eids.add(str(emp.id))
+            aw = [
+                {"week_start": w, "free_percent": f} for w, f in it["available_weeks"]
+            ]
+            mc_out.append(it | _bn_person(emp, pid) | {"available_weeks": aw})
+        for it in raw["displaceable_commitments"]:
+            if "::hold::" in str(it["commitment_id"]):
+                continue
+            emp = _emp(pid := str(it["person_id"]))
+            red, red_dc = red or emp is None, red_dc or emp is None
+            dk = it["commitment_id"] if emp else (it["goal_id"], it["goal_priority"])
+            if dk in seen_dc:
+                continue
+            seen_dc.add(dk)
+            if emp:
+                vis_eids.add(str(emp.id))
+            else:
+                it |= dc_n
+            dc_out.append(it | _bn_person(emp, pid))
+
+    return {
+        "withheld": False,
+        "has_redacted_cross_department": red,
+        "has_redacted_mentee_candidates": red_mc,
+        "has_redacted_displaceable_commitments": red_dc,
+        "overloaded_people": ov_out,
+        "mentee_candidates": mc_out,
+        "displaceable_commitments": dc_out,
+    }, vis_eids
+
+
+def _run_preview(
+    db: Session,
+    p: Principal,
+    vis: cp.VisibilityMode,
+    emps: Mapping[UUID, om.Employee],
+    b: _PatchToolInputBase,
+) -> tuple[
+    queries.PatchPreviewOut | queries.PatchGroupPreviewOut,
+    list[str],
+    list[str],
+    list[tuple[dict[str, JsonValue], ...]],
+    set[str],
+    list[_PatchSpec],
+]:
+    if b.members is not None:
+        spec_list: list[_PatchSpec] = [
+            (m.goal_id, m.new_goal, m.ops) for m in b.members
+        ]
+        pv_in: Any = queries.PatchGroupInput(
+            members=[
+                queries.PatchGroupMemberInput(**m.model_dump()) for m in b.members
+            ],
+            allow_elastic=b.allow_elastic,
+        )
+        pv_fn: Any = queries.preview_goal_patch_group
+    else:
+        ops = b.ops or []
+        spec_list = [(b.goal_id, b.new_goal, ops)]
+        pv_in = queries.PatchPreviewInput(
+            **b.model_dump(exclude={"members", "ops", "patch_id"}), ops=ops
+        )
+        pv_fn = queries.preview_goal_patch
+    try:
+        pv: queries.PatchPreviewOut | queries.PatchGroupPreviewOut = pv_fn(p, db, pv_in)
     except patch_codec.PatchInvalid:
         raise HTTPException(422, tr("协作方案格式有误，请核对后重试")) from None
-    goal = queries.get_goal_detail(p, db, gid)
-    if on_read is not None:
-        eids = {str(vp.employee_id) for vp in preview.feasibility.visible_people}
-        eids |= _graph_eids(db, p.org_id, (goal,))
-        eids |= _visible_op_eids(ops, p, vis, emps)
-        if preview.diff_impact is not None:
-            eids.update(
-                s
-                for c in preview.diff_impact.new_resource_conflict_chains
-                if (s := _uid_str(c.person_id))
-            )
-        on_read(eids)
-    raw_maps = [
-        cast(Mapping[str, JsonValue], item) for item in ops if isinstance(item, Mapping)
-    ]
-    redacted_ops, _ = queries._redact_ops(raw_maps, p, vis, emps, False, p.user_id)
-    is_withheld = preview.verdict == "withheld" or preview.feasibility.withheld
-    wt = {str(w.id): w.title for w in goal.works}
-    plain = (
-        [tr("部分跨部门明细按隐私策略已扣留，暂不展示个人级调整摘要。")]
-        if is_withheld
-        else _plain_op_summary(redacted_ops, p, vis, emps, wt)
+
+    goals = [queries.get_goal_detail(p, db, g) if g else None for g, _, _ in spec_list]
+    eids = {str(vp.employee_id) for vp in pv.feasibility.visible_people}
+    ex_goals = [g for g in goals if g is not None]
+    if ex_goals:
+        eids |= _graph_eids(db, p.org_id, ex_goals)
+    for _, _, m_ops in spec_list:
+        for v in _op_raw_pids(m_ops):
+            if (uid := _uid(v)) is not None and _can_view(p, vis, emps.get(uid)):
+                eids.add(str(uid))
+    if di := pv.diff_impact:
+        eids.update(
+            s for c in di.new_resource_conflict_chains if (s := _uid_str(c.person_id))
+        )
+
+    wt = {str(w.id): w.title for g in ex_goals for w in g.works}
+    is_wh = pv.verdict == "withheld" or pv.feasibility.withheld
+    g_titles, r_ms, plain = (
+        list[str](),
+        list[tuple[dict[str, JsonValue], ...]](),
+        list[str](),
     )
-    return preview, plain, goal, redacted_ops
+    is_grp = len(spec_list) > 1
+    for (_, ng, m_ops), g in zip(spec_list, goals, strict=True):
+        gt = _sanitize_note(g.title if g else (ng.title if ng else ""))
+        g_titles.append(gt)
+        rm = [
+            cast(Mapping[str, JsonValue], it) for it in m_ops if isinstance(it, Mapping)
+        ]
+        ro, _ = queries._redact_ops(rm, p, vis, emps, False, p.user_id, wt)
+        r_ms.append(ro)
+        if not is_wh:
+            for ln in _plain_op_summary(ro, p, vis, emps, wt):
+                plain.append(_sanitize_note(f"{gt}：{ln}" if is_grp else ln))
+    if is_wh:
+        plain = [tr("部分跨部门明细按隐私策略已扣留，暂不展示个人级调整摘要。")]
+    return pv, plain, g_titles, r_ms, eids, spec_list
 
 
 def _propose_graph_patch(
     db: Session, p: Principal, b: ProposeGraphPatchInput, on_read: Any
 ) -> JsonValue:
-    preview, plain, _, _ = _preview_payload(
-        db, p, b.goal_id, b.ops, b.note, b.allow_elastic, on_read
-    )
-    data = cast(dict[str, JsonValue], preview.model_dump(mode="json"))
+    vis, emps = _vis_and_emps(db, p)
+    pv, plain, _, _, eids, spec_list = _run_preview(db, p, vis, emps, b)
+    data = cast(dict[str, JsonValue], pv.model_dump(mode="json"))
+    is_wh = pv.verdict == "withheld" or pv.feasibility.withheld
+    if is_wh or any(
+        f.code in _OVERLOAD_CODES for f in (*pv.hard_findings, *pv.soft_risks)
+    ):
+        bn_out, bn_eids = _diagnose_and_redact_bottlenecks(
+            db,
+            p,
+            vis,
+            emps,
+            is_withheld=is_wh,
+            allow_elastic=b.allow_elastic,
+            members=spec_list,
+        )
+        eids |= bn_eids
+        data["bottlenecks"] = cast(JsonValue, bn_out)
+    if on_read is not None:
+        on_read(eids)
     data["plain_summary"] = cast(JsonValue, plain)
     return data
 
@@ -754,6 +1013,18 @@ def _solve_schedule(
     )
 
 
+def _target_ref(
+    gid: UUID | None, ng: commit_gate.NewGoalDraftInput | None
+) -> dict[str, JsonValue]:
+    if gid is not None:
+        return {"goal_id": str(gid)}
+    assert ng is not None
+    d = ng.model_dump(mode="json") | {"title": _sanitize_note(ng.title)}
+    if ng.description:
+        d["description"] = _sanitize_note(ng.description)
+    return {"new_goal": cast(dict[str, JsonValue], d)}
+
+
 def _submit_patch_for_confirmation(
     db: Session,
     p: Principal,
@@ -762,31 +1033,34 @@ def _submit_patch_for_confirmation(
     *,
     cards: list[s.Message] | None = None,
 ) -> JsonValue:
-    preview, plain, goal, redacted_ops = _preview_payload(
-        db, p, b.goal_id, b.ops, b.note, b.allow_elastic, on_read
+    vis, emps = _vis_and_emps(db, p)
+    preview, plain, goal_titles, red_members, eids, spec_list = _run_preview(
+        db, p, vis, emps, b
     )
-    dec = patch_codec.decode_patch(b.ops)
-    if not dec.ops:
+    if on_read is not None:
+        on_read(eids)
+    m_decs = [patch_codec.decode_patch(ops) for _, _, ops in spec_list]
+    if any(not d.ops for d in m_decs):
         return {
             "error": tr(
                 "协作方案未包含任何实际调整，请至少添加一项调整后再生成确认卡。"
             )
         }
     if b.patch_id is not None:
-        pt = queries.get_patch_detail(p, db, b.patch_id)
+        pt, CP = queries.get_patch_detail(p, db, b.patch_id), cm.CollabPatch
         db_ops = db.exec(
-            select(cm.CollabPatch.ops).where(
-                cm.CollabPatch.org_id == p.org_id,
-                cm.CollabPatch.id == b.patch_id,
-            )
+            select(CP.ops).where(CP.org_id == p.org_id, CP.id == b.patch_id)
         ).one_or_none()
+        bad_hold = (
+            pt.hold_expires_at is None
+            or commit_gate._utc(pt.hold_expires_at) <= utc_now()
+        )
         if (
             pt.goal_id != b.goal_id
             or pt.status != cm.PatchStatus.PENDING
-            or pt.hold_expires_at is None
-            or commit_gate._utc(pt.hold_expires_at) <= utc_now()
+            or bad_hold
             or db_ops is None
-            or patch_codec.decode_patch(db_ops).ops != dec.ops
+            or patch_codec.decode_patch(db_ops).ops != m_decs[0].ops
         ):
             return {"error": tr("指定的协作提议不存在或已不可用，请核对后重试。")}
     if not preview.committable:
@@ -813,11 +1087,37 @@ def _submit_patch_for_confirmation(
             "error": tr("当前协作方案存在阻塞问题，暂无法生成确认卡，请先调整后重试。"),
             "hard_findings": [f.model_dump(mode="json") for f in preview.hard_findings],
         }
-    clean_note = _sanitize_note(dec.note) or _sanitize_note(b.note)
-    card_ops: list[JsonValue] = [
-        op for op in redacted_ops if op.get("op") != "patch_meta"
-    ]
-    fields = [s.CardField(label=tr("协作目标"), value=goal.title)]
+
+    card_id, is_grp = uuid4(), b.members is not None
+    raw_n = [m.note for m in b.members] if b.members is not None else [b.note]
+    c_ms, d_ms = list[dict[str, JsonValue]](), list[dict[str, JsonValue]]()
+    for (gid, ng, _), dec, r_ops, rn in zip(
+        spec_list, m_decs, red_members, raw_n, strict=True
+    ):
+        mn, t = _sanitize_note(dec.note) or _sanitize_note(rn), _target_ref(gid, ng)
+        co: list[JsonValue] = [op for op in r_ops if op.get("op") != "patch_meta"]
+        enc = patch_codec.encode_patch(
+            sc.GraphPatch(ops=dec.ops, note=mn), allow_elastic=b.allow_elastic
+        )
+        c_ms.append({**t, "ops": co, "note": mn})
+        d_ms.append({**t, "ops": cast(list[JsonValue], enc), "note": mn})
+
+    clean_note = _sanitize_note(b.note) if is_grp else str(c_ms[0]["note"])
+    title_str = _sanitize_note(tr("、").join(goal_titles)) if is_grp else goal_titles[0]
+    tgt = f"patch={b.patch_id}" if b.patch_id else f"draft={card_id}"
+    href = (
+        f"/collab?goal={b.goal_id}&{tgt}" if b.goal_id else f"/collab?draft={card_id}"
+    )
+    el = b.allow_elastic
+    base: dict[str, JsonValue] = {"note": clean_note, "allow_elastic": el}
+    m_c, m_d = cast(list[JsonValue], c_ms), cast(list[JsonValue], d_ms)
+    card_args = {"members": m_c, **base} if is_grp else {**c_ms[0], "allow_elastic": el}
+    dp_s: dict[str, JsonValue] = (
+        {**d_ms[0], "allow_elastic": el} if b.patch_id is None else {}
+    )
+    draft_payload: dict[str, JsonValue] = {"members": m_d, **base} if is_grp else dp_s
+
+    fields = [s.CardField(label=tr("协作目标"), value=title_str)]
     if plain:
         fields.append(s.CardField(label=tr("建议调整"), value=tr("；").join(plain)))
     if clean_note:
@@ -830,40 +1130,19 @@ def _submit_patch_for_confirmation(
             )
         )
         fields.append(s.CardField(label=tr("风险提示"), value=tr("；").join(risks)))
-    card_id = uuid4()
-    href = f"/collab?goal={b.goal_id}&" + (
-        f"patch={b.patch_id}" if b.patch_id is not None else f"draft={card_id}"
-    )
     card = s.CapacityCard(
         card_id=card_id,
         kind="collab_patch",
-        title=tr("协作方案确认：{title}", title=goal.title),
+        title=tr("协作方案确认：{title}", title=title_str),
         content=tr("请前往网页协作工作台核对并确认，AI 不会替你做出任何承诺。"),
         fields=fields,
-        arguments={
-            "goal_id": str(b.goal_id),
-            "ops": card_ops,
-            "note": clean_note,
-            "allow_elastic": b.allow_elastic,
-        },
+        arguments=card_args,
         status="pending",
         actions=[],
         detail_link=s.CardLink(label=tr("前往网页协作工作台确认"), href=href),
     )
-    if b.patch_id is None:
-        canonical_ops = cast(
-            list[JsonValue],
-            patch_codec.encode_patch(
-                sc.GraphPatch(ops=dec.ops, note=clean_note),
-                allow_elastic=b.allow_elastic,
-            ),
-        )
-        card._collab_draft_payload = {
-            "goal_id": str(b.goal_id),
-            "ops": canonical_ops,
-            "note": clean_note,
-            "allow_elastic": b.allow_elastic,
-        }
+    if draft_payload:
+        card._collab_draft_payload = draft_payload
     if cards is not None:
         cards.append(card)
     dl = card.detail_link.model_dump(mode="json") if card.detail_link else None
