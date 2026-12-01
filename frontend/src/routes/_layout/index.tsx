@@ -1,10 +1,10 @@
 import { createFileRoute, Navigate, useLocation } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
+import { useCapacitySettings } from "@/components/Capacity/shared"
 import { OrgState } from "@/components/Profile/OrgState"
 import { SetupError } from "@/components/Setup/SetupError"
 import { useAdminConversations } from "@/components/Sidebar/AdminConversations"
 import { useOrg } from "@/hooks/useOrg"
-import { usePendingApprovals } from "@/hooks/usePendingApprovals"
 import { useSetup } from "@/hooks/useSetup"
 
 export const Route = createFileRoute("/_layout/")({ component: Home })
@@ -14,7 +14,7 @@ function Home() {
   const pathname = useLocation({ select: (location) => location.pathname })
   const { org, roles, employeeId } = useOrg()
   const setup = useSetup()
-  const { capacity } = usePendingApprovals()
+  const capacity = useCapacitySettings(org?.id)
   const history = useAdminConversations(
     roles.includes("org_admin") ? org?.id : undefined,
   )
