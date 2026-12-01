@@ -6,7 +6,7 @@ import threading
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
@@ -16,8 +16,14 @@ from sqlmodel import Session, select
 
 from app.core.secrets import encrypt_secret
 from app.domains.audit.models import ActorKind
+from app.domains.capacity import (
+    calendar,
+    schemas,
+    workload_carry_over,
+    workload_requests,
+    workload_weeks,
+)
 from app.domains.capacity import models as cap
-from app.domains.capacity import schemas, workload_requests, workload_weeks
 from app.domains.collab import models as cm
 from app.domains.collab import rt_feedback as rf
 from app.domains.collab.tracking import refresh_tracking_for_org
@@ -356,4 +362,190 @@ def test_queue_config_failure_does_not_block_workload(
         ).one()
         assert cw.other_percent == 50
         assert "RuntimeError" in caplog.text
+        sp.rollback()
+
+
+def _drain_results(db: Session, oid: UUID) -> list[int]:
+    q = rf.text(
+        "SELECT id, args FROM procrastinate_jobs WHERE status='todo' ORDER BY id"
+    )
+    u = rf.text("UPDATE procrastinate_jobs SET status='succeeded' WHERE id=:id")
+    out: list[int] = []
+    for jid, args in db.execute(q).all():
+        d = json.loads(args) if isinstance(args, str) else args
+        if d.get("org_id") == str(oid):
+            eid = UUID(d["employee_id"]) if d.get("employee_id") else None
+            kw = {"trigger_kind": d["trigger_kind"], "payload": d.get("payload")}
+            out.append(rf.evaluate_rt_feedback_for_org(db, oid, employee_id=eid, **kw))
+            db.execute(u, {"id": jid})
+    return out
+
+
+@pytest.mark.parametrize(
+    (
+        "commit_pct",
+        "target_fc",
+        "stale_pct",
+        "alloc_pct",
+        "expect_commit",
+        "expect_revert",
+    ),
+    [
+        (
+            40,
+            10,
+            None,
+            40,
+            2,
+            0,
+        ),  # CB2-1: 10->40 + 40% = 80% > 70% alerts; revert 40->10 silent
+        (40, 10, None, 20, 0, 0),  # CB2-2: 10->40 + 20% = 60% <= 70% zero alerts
+        (
+            10,
+            None,
+            40,
+            40,
+            0,
+            2,
+        ),  # CB2 revert upward: stale 40->10 silent; revert 10->40 alerts
+    ],
+)
+def test_carry_over_and_revert_rt_feedback(
+    db: Session,
+    commit_pct: int,
+    target_fc: int | None,
+    stale_pct: int | None,
+    alloc_pct: int,
+    expect_commit: int,
+    expect_revert: int,
+) -> None:
+    with db.begin_nested() as sp:
+        s = _seed(db, vis="open")
+        for existing_cw in db.exec(
+            select(cap.CapacityWeek).where(
+                cap.CapacityWeek.org_id == s.oid,
+                cap.CapacityWeek.employee_id == s.eid,
+            )
+        ).all():
+            db.delete(existing_cw)
+        db.flush()
+        w0 = calendar.this_week(db, s.oid)
+        w1 = w0 + timedelta(weeks=1)
+        w1_e = w1 + timedelta(days=6)
+        s.g.target_start, s.g.target_end = w1, w1_e
+        s.w.window_start, s.w.window_end = w1, w1_e
+        s.c.start_date, s.c.end_date, s.c.allocation_percent = w1, w1_e, alloc_pct
+        for row in (s.g, s.w, s.c):
+            _add(db, row)
+        _cw(db, s.oid, s.eid, w0, commit_pct, s.mu)
+        if target_fc is not None:
+            fc = cap.CapacityWeekForecast(
+                org_id=s.oid,
+                employee_id=s.eid,
+                week_start=w1,
+                forecast_other_percent=target_fc,
+                source=cap.ForecastSource.AGENT_AUTO,
+                basis_summary="synthetic baseline",
+            )
+            _add(db, fc)
+        if stale_pct is not None:
+            stale = cap.CapacityWeek(
+                org_id=s.oid,
+                employee_id=s.eid,
+                week_start=w1,
+                other_percent=stale_pct,
+                confirmed_by_user_id=s.mu,
+                confirmed_at=datetime.now(UTC)
+                - timedelta(days=calendar.FRESH_DAYS + 5),
+            )
+            _add(db, stale)
+        it = cs.CarryOverCommitItem(
+            employee_id=s.eid,
+            week_start=w1,
+            baseline_week_start=w0,
+            other_percent=commit_pct,
+        )
+        batch = workload_carry_over.commit_carry_over(
+            s.mp, db, cs.CarryOverCommitInput(items=[it])
+        )
+        res_commit = _drain_results(db, s.oid)
+        assert res_commit == ([] if stale_pct is not None else [expect_commit])
+        alerts_after_commit = _alerts(db, s.oid)
+        assert len(alerts_after_commit) == expect_commit
+        if expect_commit:
+            assert {i.recipient_user_id for i in alerts_after_commit} == {s.ou, s.mu}
+            assert all(
+                "Alpha Goal" in i.message and "SecretBobB" not in i.message
+                for i in alerts_after_commit
+            )
+
+        workload_carry_over.revert_carry_over(s.mp, db, batch_id=batch.id)
+        res_revert = _drain_results(db, s.oid)
+        assert res_revert == [expect_revert]
+        assert len(_alerts(db, s.oid)) == expect_commit + expect_revert
+        sp.rollback()
+
+
+def test_late_rt_event_uses_live_world_graph(db: Session) -> None:
+    # CB3-1: 10% -> 40% (E1) then reverted 40% -> 10% (E2) before worker consumes E1
+    with db.begin_nested() as sp:
+        s = _seed(db, vis="open")
+        s.c.allocation_percent = 40
+        _add(db, s.c)
+        ww.set_weeks(s.mp, db, _wi(s.eid, 40))
+        ww.set_weeks(s.mp, db, _wi(s.eid, 10))
+        assert _drain_results(db, s.oid) == [0]
+        stale_aw_payload = {
+            "before_weeks": {
+                W1.isoformat(): {"other_percent": 10, "source": "confirmed"}
+            },
+            "after_weeks": {
+                W1.isoformat(): {"other_percent": 40, "source": "confirmed"}
+            },
+        }
+        assert (
+            rf.evaluate_rt_feedback_for_org(
+                db,
+                s.oid,
+                trigger_kind="load_change",
+                employee_id=s.eid,
+                payload=stale_aw_payload,
+            )
+            == 0
+        )
+        assert _alerts(db, s.oid) == []
+        sp.rollback()
+
+    # CB3-2: leave registered (E1) then deleted before worker consumes E1
+    with db.begin_nested() as sp:
+        s = _seed(db, vis="open")
+        leave = ww.register_unavailability(
+            s.ep,
+            db,
+            cs.UnavailabilityInput(employee_id=s.eid, start_date=W1, end_date=D10),
+        )
+        ww.delete_unavailability(s.mp, db, leave.id)
+        results = _drain_results(db, s.oid)
+        assert results == [0, 0] and _alerts(db, s.oid) == []
+        sp.rollback()
+
+    # CB3-3: normal single raise (10% -> 40%) and consecutive raises (10% -> 40% -> 50%)
+    with db.begin_nested() as sp:
+        s = _seed(db, vis="open")
+        s.c.allocation_percent = 40
+        _add(db, s.c)
+        ww.set_weeks(s.mp, db, _wi(s.eid, 40))
+        assert _drain_results(db, s.oid) == [2]
+        assert len(_alerts(db, s.oid)) == 2
+        sp.rollback()
+
+    with db.begin_nested() as sp:
+        s = _seed(db, vis="open")
+        s.c.allocation_percent = 40
+        _add(db, s.c)
+        ww.set_weeks(s.mp, db, _wi(s.eid, 40))
+        ww.set_weeks(s.mp, db, _wi(s.eid, 50))
+        results = _drain_results(db, s.oid)
+        assert results == [2, 0]
+        assert {i.recipient_user_id for i in _alerts(db, s.oid)} == {s.ou, s.mu}
         sp.rollback()
