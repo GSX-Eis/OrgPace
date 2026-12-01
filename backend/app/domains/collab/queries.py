@@ -244,6 +244,14 @@ class PatchGroupOut(_Out):
     patches: tuple[PatchOut, ...]
 
 
+class DraftCardMemberOut(_Out):
+    goal_id: UUID | None = None
+    goal_title: str
+    new_goal: commit_gate.NewGoalDraftInput | None = None
+    ops: tuple[dict[str, JsonValue], ...] = ()
+    note: str = ""
+
+
 class DraftCardOut(_Out):
     card_id: UUID
     goal_id: UUID | None = None
@@ -255,6 +263,8 @@ class DraftCardOut(_Out):
     allow_elastic: bool = False
     summary_lines: tuple[str, ...] = ()
     submittable: bool = True
+    is_group: bool = False
+    members: tuple[DraftCardMemberOut, ...] = ()
 
 
 def _setup(p: Principal, db: Session, oid: UUID | None) -> cp.VisibilityMode:
@@ -1196,6 +1206,19 @@ def _parse_draft_target(
     return None, ng
 
 
+def _decode_draft_ops(
+    goal: cm.CollabGoal | None, src: Mapping[str, Any]
+) -> tuple[list[JsonValue], str]:
+    raw_ops = src.get("ops")
+    ops = list(raw_ops) if isinstance(raw_ops, list) else []
+    dec = patch_codec.decode_patch(ops)
+    if not dec.ops:
+        raise patch_codec.PatchInvalid("Patch ops must not be empty")
+    patch_codec.validate_patch_scope(goal.id if goal is not None else None, dec)
+    note = rn if isinstance(rn := src.get("note"), str) else dec.note
+    return ops, note
+
+
 def resolve_draft_card_payload(
     p: Principal,
     db: Session,
@@ -1205,21 +1228,81 @@ def resolve_draft_card_payload(
     UUID | None, commit_gate.NewGoalDraftInput | None, list[JsonValue], str, bool
 ]:
     """Extract canonical draft payload from server storage (or unredacted fallback)."""
+    single, group = resolve_draft_card_request(p, db, card, draft_payload)
+    if group is not None or single is None:
+        raise patch_codec.PatchInvalid(
+            tr("必须且只能提供已有目标、新建目标草稿或联动提议成员列表")
+        )
+    return single
+
+
+def resolve_draft_card_request(
+    p: Principal,
+    db: Session,
+    card: Mapping[str, Any],
+    draft_payload: Mapping[str, Any] | None = None,
+) -> tuple[
+    tuple[UUID | None, commit_gate.NewGoalDraftInput | None, list[JsonValue], str, bool]
+    | None,
+    PatchGroupInput | None,
+]:
+    """Resolve either a single-goal draft card or a linked patch_group draft card."""
     src = draft_payload if draft_payload is not None else card.get("arguments")
-    miss = commit_gate.CollabNotFound("未找到该协作草稿卡")
     if not isinstance(src, Mapping):
-        raise miss
-    goal, ng = _parse_draft_target(p, db, src)
-    raw_ops = src.get("ops")
-    ops = list(raw_ops) if isinstance(raw_ops, list) else []
-    dec = patch_codec.decode_patch(ops)
-    if not dec.ops:
-        raise patch_codec.PatchInvalid("Patch ops must not be empty")
-    patch_codec.validate_patch_scope(goal.id if goal is not None else None, dec)
-    note = rn if isinstance(rn := src.get("note"), str) else dec.note
-    rel = src.get("allow_elastic")
-    allow_elastic = rel if type(rel) is bool else patch_codec.extract_allow_elastic(ops)
-    return goal.id if goal is not None else None, ng, ops, note, allow_elastic
+        raise commit_gate.CollabNotFound("未找到该协作草稿卡")
+    raw_ms, rel = src.get("members"), src.get("allow_elastic")
+    if raw_ms is None:
+        goal, ng = _parse_draft_target(p, db, src)
+        ops, note = _decode_draft_ops(goal, src)
+        el = rel if type(rel) is bool else patch_codec.extract_allow_elastic(ops)
+        return (goal.id if goal is not None else None, ng, ops, note, el), None
+    if src.get("goal_id") is not None or src.get("new_goal") is not None:
+        raise patch_codec.PatchInvalid(
+            tr("必须且只能提供已有目标、新建目标草稿或联动提议成员列表")
+        )
+    if not isinstance(raw_ms, list) or not (2 <= len(raw_ms) <= 10):
+        raise patch_codec.PatchInvalid(tr("联动提议组至少需要 2 个成员补丁"))
+    seen_gids, members = set[UUID](), list[PatchGroupMemberInput]()
+    for rm in raw_ms:
+        if not isinstance(rm, Mapping):
+            raise patch_codec.PatchInvalid("Invalid patch group member payload")
+        mg, mng = _parse_draft_target(p, db, rm)
+        if mg is not None:
+            if mg.id in seen_gids:
+                raise patch_codec.PatchInvalid(
+                    tr("联动提议组内不能重复包含同一协作目标")
+                )
+            seen_gids.add(mg.id)
+        m_ops, m_note = _decode_draft_ops(mg, rm)
+        gid = mg.id if mg is not None else None
+        members.append(
+            PatchGroupMemberInput(goal_id=gid, new_goal=mng, ops=m_ops, note=m_note)
+        )
+    any_el = any(patch_codec.extract_allow_elastic(m.ops) for m in members)
+    return None, PatchGroupInput(
+        members=members, allow_elastic=rel if type(rel) is bool else any_el
+    )
+
+
+def _card_summary_lines(card: Mapping[str, Any], args: Mapping[str, Any]) -> list[str]:
+    rl = args.get("summary_lines")
+    if isinstance(rl, list):
+        return [s.strip() for s in rl if isinstance(s, str) and s.strip()]
+    ls: list[str] = []
+    for f in fs if isinstance(fs := card.get("fields"), list) else ():
+        if isinstance(f, Mapping) and isinstance(lb := f.get("label"), str):
+            if isinstance(v := f.get("value"), str) and v.strip():
+                ls.append(f"{lb}：{v.strip()}")
+    if not ls and isinstance(c := card.get("content"), str) and c.strip():
+        ls.append(c.strip())
+    return ls
+
+
+def _decode_note(raw: Sequence[Mapping[str, Any]]) -> str:
+    try:
+        return patch_codec.decode_patch(raw).note if raw else ""
+    except patch_codec.PatchInvalid:
+        return ""
 
 
 def get_draft_card(
@@ -1237,47 +1320,79 @@ def get_draft_card(
     if not isinstance(args, Mapping):
         raise miss
     try:
-        goal, ng = _parse_draft_target(p, db, args)
-    except patch_codec.PatchInvalid as exc:
-        raise miss from exc
-    g_title = goal.title if goal is not None else (ng.title if ng is not None else "")
-    xs = rv if isinstance(rv := args.get("ops"), list) else ()
-    raw = [dict(x) for x in xs if isinstance(x, Mapping)]
-    wts = _work_titles(db, oid, (goal.id,)) if goal is not None else {}
-    emps = _people(db, oid)[0]
-    ops_out, _ = _redact_ops(raw, p, vis, emps, False, p.user_id, wts)
-    rn, rel, rl = args.get("note"), args.get("allow_elastic"), args.get("summary_lines")
-    try:
-        dec_note = patch_codec.decode_patch(raw).note if raw else ""
-    except patch_codec.PatchInvalid:
-        dec_note = ""
-    try:
-        resolve_draft_card_payload(p, db, card, draft_payload)
+        resolve_draft_card_request(p, db, card, draft_payload)
         submittable = True
     except patch_codec.PatchInvalid, commit_gate.CollabNotFound:
         submittable = False
-    ls: list[str] = []
-    if isinstance(rl, list):
-        ls = [s.strip() for s in rl if isinstance(s, str) and s.strip()]
-    else:
-        for f in fs if isinstance(fs := card.get("fields"), list) else ():
-            if isinstance(f, Mapping) and isinstance(lb := f.get("label"), str):
-                if isinstance(v := f.get("value"), str) and v.strip():
-                    ls.append(f"{lb}：{v.strip()}")
-        if not ls and isinstance(c := card.get("content"), str) and c.strip():
-            ls.append(c.strip())
-    ct = card.get("title")
-    el = rel if type(rel) is bool else patch_codec.extract_allow_elastic(raw)
-    t_out = ct if isinstance(ct, str) and ct else g_title
+
+    is_grp = (raw_ms := args.get("members")) is not None
+    if is_grp and (
+        args.get("goal_id")
+        or args.get("new_goal")
+        or not isinstance(raw_ms, list)
+        or not (2 <= len(raw_ms) <= 10)
+    ):
+        raise miss
+    entries = raw_ms if is_grp and isinstance(raw_ms, list) else (args,)
+    parsed: list[
+        tuple[
+            Mapping[str, Any],
+            cm.CollabGoal | None,
+            commit_gate.NewGoalDraftInput | None,
+        ]
+    ] = []
+    for rm in entries:
+        if not isinstance(rm, Mapping):
+            raise miss
+        try:
+            parsed.append((rm, *_parse_draft_target(p, db, rm)))
+        except patch_codec.PatchInvalid as exc:
+            raise miss from exc
+
+    gids = tuple(mg.id for _, mg, _ in parsed if mg is not None)
+    wts, emps = _work_titles(db, oid, gids) if gids else {}, _people(db, oid)[0]
+    m_outs, any_el = list[DraftCardMemberOut](), False
+    for rm, mg, mng in parsed:
+        mxs = rv if isinstance(rv := rm.get("ops"), list) else ()
+        mraw = [dict(x) for x in mxs if isinstance(x, Mapping)]
+        m_ops, _ = _redact_ops(mraw, p, vis, emps, False, p.user_id, wts)
+        any_el = any_el or patch_codec.extract_allow_elastic(mraw)
+        mt = mg.title if mg is not None else (mng.title if mng is not None else "")
+        mrn = rm.get("note")
+        m_outs.append(
+            DraftCardMemberOut(
+                goal_id=mg.id if mg else None,
+                goal_title=mt,
+                new_goal=mng,
+                ops=m_ops,
+                note=mrn if isinstance(mrn, str) else _decode_note(mraw),
+            )
+        )
+
+    ls, rn, rel, ct = (
+        _card_summary_lines(card, args),
+        args.get("note"),
+        args.get("allow_elastic"),
+        card.get("title"),
+    )
+    el = rel if type(rel) is bool else any_el
+    m0 = m_outs[0]
+    g_title = (
+        tr("、").join(m.goal_title for m in m_outs if m.goal_title)
+        if is_grp
+        else m0.goal_title
+    )
     return DraftCardOut(
         card_id=cid,
-        goal_id=goal.id if goal else None,
+        goal_id=None if is_grp else m0.goal_id,
         goal_title=g_title,
-        new_goal=ng,
-        title=t_out,
-        ops=ops_out,
-        note=rn if isinstance(rn, str) else dec_note,
+        new_goal=None if is_grp else m0.new_goal,
+        title=ct if isinstance(ct, str) and ct else g_title,
+        ops=() if is_grp else m0.ops,
+        note=(rn if isinstance(rn, str) else "") if is_grp else m0.note,
         summary_lines=tuple(ls),
         allow_elastic=el,
         submittable=submittable,
+        is_group=is_grp,
+        members=tuple(m_outs) if is_grp else (),
     )

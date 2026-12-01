@@ -141,5 +141,19 @@ def resolve_and_preview_draft_card(
 @router.post("/draft-cards/{card_id}/preview")
 def preview_collab_draft_card(
     principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
-) -> queries.PatchPreviewOut:
-    return resolve_and_preview_draft_card(principal, session, card_id)[-1]
+) -> queries.PatchPreviewOut | queries.PatchGroupPreviewOut:
+    _, card, draft_pl = resolve_collab_draft_card(principal, session, card_id)
+    single, group_in = queries.resolve_draft_card_request(
+        principal, session, card, draft_pl
+    )
+    if group_in is not None:
+        return queries.preview_goal_patch_group(principal, session, group_in)
+    assert single is not None
+    gid, ng, ops, note, allow_elastic = single
+    return queries.preview_goal_patch(
+        principal,
+        session,
+        queries.PatchPreviewInput(
+            goal_id=gid, new_goal=ng, ops=ops, note=note, allow_elastic=allow_elastic
+        ),
+    )
