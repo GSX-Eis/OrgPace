@@ -825,10 +825,13 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     ])
       expect(s).not.toContain(k)
   }
+  let lastTool = ""
   const llm = createServer(async (req, res) => {
     let raw = ""
     for await (const c of req) raw += c
-    const done = JSON.parse(raw).messages.at(-1).role === "tool"
+    const last = JSON.parse(raw).messages.at(-1)
+    const done = last.role === "tool"
+    if (done) lastTool = String(last.content)
     const ops = [empB1.id, empB2.id].map((pid) => ({
       op: "upsert_commitment",
       commitment: {
@@ -836,7 +839,7 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
         person_id: pid,
         work_id: g2WorkId,
         allocation_percent: 20,
-        start_date: w2Start,
+        start_date: addDays(mon0, 7),
         end_date: w2End,
         role_in_work: "execution",
       },
@@ -891,7 +894,7 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     const mt = await reqText("get", botUrl(`/${bs.session_id}/messages`), a1Tok)
     noLeak(mt)
     const cidM = mt.match(/draft=([0-9a-f-]{36})/i)
-    expect(cidM, `tr=${trText}\nmt=${mt}`).not.toBeNull()
+    expect(cidM, `tr=${trText}\ntool=${lastTool}\nmt=${mt}`).not.toBeNull()
     const cid = cidM![1]
     noLeak(await reqText("get", `${base}/collab/draft-cards/${cid}`, a1Tok))
     await signIn(a1Tok)
