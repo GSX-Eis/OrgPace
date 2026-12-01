@@ -1,7 +1,7 @@
 from typing import Any
 from uuid import UUID
 
-from fastapi import HTTPException
+from fastapi import HTTPException, status
 from sqlmodel import Session
 
 from app.authz.principal import Principal
@@ -16,6 +16,8 @@ from app.domains.capacity.demand_schemas import ProjectInput
 from app.i18n import tr, use_locale
 
 LINK_PURPOSE = "feishu-project-draft"
+# Phase 5 Batch 5a retirement boundary — hard-coded False in production (no env/config override).
+_PHASE5A_LEGACY_PROJECT_DRAFT_TEST_COMPAT: bool = False
 
 
 class DraftNeedsCorrection(HTTPException):
@@ -148,6 +150,20 @@ def _matches_saved_fields(db: Session, p: Principal, card: s.ProjectDraftCard) -
     return False
 
 
+def require_unfrozen() -> None:
+    if not _PHASE5A_LEGACY_PROJECT_DRAFT_TEST_COMPAT:
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail={
+                "code": "legacy_capacity_write_frozen",
+                "message": tr(
+                    "旧版部门需求协同写入已归档冻结，请前往「协作工作台」发起和确认协作安排。"
+                ),
+                "migrate_to": "/collab",
+            },
+        )
+
+
 def confirm(
     db: Session,
     p: Principal,
@@ -155,6 +171,7 @@ def confirm(
     cards: list[s.Message],
     action: s.ProjectDraftAction,
 ) -> s.ProjectDraftCard:
+    require_unfrozen()
     card = latest(cards, action.card_id)
     if action not in card.actions or card.project_id is not None:
         raise DraftUnavailable()

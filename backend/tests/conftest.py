@@ -268,15 +268,40 @@ _PHASE5A_LEGACY_BOT_TOOLS_TEST_FILES: frozenset[str] = frozenset(
 )
 
 
+_PHASE5A_LEGACY_MCP_TOOLS_TEST_FILES: frozenset[str] = frozenset(
+    {
+        "test_m6_capacity_mcp.py",
+        "test_m7_reply_load_words.py",
+        "test_m8_coordination_entries.py",
+        "test_m9_borrow.py",
+        "test_m9_proposal_entries.py",
+        "test_m10_reject_reasons.py",
+    }
+)
+
+
 @pytest.fixture(autouse=True)
 def _phase5a_legacy_bot_tools_compat(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Phase 5 Batch 5a retirement boundary — remove together with legacy capacity/planning modules."""
-    if Path(request.path).name not in _PHASE5A_LEGACY_BOT_TOOLS_TEST_FILES:
-        return
-    from app.domains.bot import prompts as bot_prompts
-    from app.domains.bot import tools as bot_tools
+    name = Path(request.path).name
+    if name in _PHASE5A_LEGACY_BOT_TOOLS_TEST_FILES:
+        from app.domains.bot import project_drafts as bot_project_drafts
+        from app.domains.bot import prompts as bot_prompts
+        from app.domains.bot import tools as bot_tools
+        from app.domains.capacity import assistant as capacity_assistant
 
-    monkeypatch.setattr(bot_tools, "_PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT", True)
-    monkeypatch.setattr(bot_prompts, "_PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT", True)
+        monkeypatch.setattr(bot_tools, "_PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT", True)
+        monkeypatch.setattr(bot_prompts, "_PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT", True)
+        monkeypatch.setattr(
+            capacity_assistant, "_PHASE5A_LEGACY_CARD_TEST_COMPAT", True
+        )
+        if name == "test_m10_project_draft.py":
+            monkeypatch.setattr(
+                bot_project_drafts, "_PHASE5A_LEGACY_PROJECT_DRAFT_TEST_COMPAT", True
+            )
+    if name in _PHASE5A_LEGACY_MCP_TOOLS_TEST_FILES:
+        from app.mcp import server as mcp_server
+
+        monkeypatch.setattr(mcp_server, "_PHASE5A_LEGACY_MCP_TOOLS_TEST_COMPAT", True)
