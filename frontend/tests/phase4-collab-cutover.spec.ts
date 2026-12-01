@@ -1,7 +1,9 @@
 import { createServer } from "node:http"
 import { networkInterfaces } from "node:os"
 import { expect, type Page, test } from "@playwright/test"
+import { defaultParseSearch } from "@tanstack/react-router"
 import type { EmployeeAccount } from "../src/client"
+import { readRtEvent } from "../src/components/Bot/assistantSearch"
 import { expectChineseCopy, expectEnglishCopy, RAW_KEY_RE } from "./utils/copy"
 import { setupProjectManagers } from "./utils/projects"
 
@@ -9,9 +11,35 @@ test.use({ storageState: { cookies: [], origins: [] } })
 const GRAPH_RE = /\b(WorldGraph|GraphPatch|RelationEdge|CommitmentEdge)\b/i
 const Z = "00000000-0000-0000-0000-000000000000"
 type GD = {
-  works: { id: string; title: string }[]
+  works: {
+    id: string
+    title: string
+    window_start: string
+    window_end: string
+  }[]
   commitments: Record<string, unknown>[]
 }
+const snapshot = (g: GD) => ({
+  works: g.works
+    .map((w) => ({
+      id: w.id,
+      title: w.title,
+      window_start: w.window_start,
+      window_end: w.window_end,
+    }))
+    .sort((a, b) => a.id.localeCompare(b.id)),
+  commitments: g.commitments
+    .map((c) => ({
+      id: c.id,
+      work_id: c.work_id,
+      employee_id: c.employee_id,
+      start_date: c.start_date,
+      end_date: c.end_date,
+      allocation_percent: c.allocation_percent,
+      status: c.status,
+    }))
+    .sort((a, b) => String(a.id).localeCompare(String(b.id))),
+})
 function mondays() {
   const d = new Date()
   d.setUTCHours(0, 0, 0, 0)
@@ -93,7 +121,7 @@ async function mockHist(
 }
 
 test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
-  test.setTimeout(120000)
+  test.setTimeout(150000)
   await page.setViewportSize({ width: 1440, height: 900 })
   const errs: string[] = []
   page.on("pageerror", (e) => errs.push(e.message))
@@ -187,6 +215,20 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
   let [g1Id, shiftWorkId] = ["", ""]
   const seen: { fn: string; args: Record<string, unknown> }[] = []
   let rtTool = null as { rt_feedback_context?: Record<string, unknown> } | null
+  let [holdRt, releaseRt, notifyStarted] = [
+    null as Promise<void> | null,
+    () => {},
+    () => {},
+  ]
+  const armHold = () => {
+    holdRt = new Promise<void>((r) => {
+      releaseRt = r
+    })
+    return new Promise<void>((r) => {
+      notifyStarted = r
+    })
+  }
+  let [failNextRt, rtTurns] = [false, 0]
   const llm = createServer(async (req, res) => {
     let raw = ""
     for await (const c of req) raw += c
@@ -200,9 +242,21 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
       ? uc.map((p) => p.text ?? "").join(" ")
       : String(uc ?? "")
     const tools = msgs.slice(li + 1).filter((m) => m.role === "tool")
-    if (txt.includes("__ERR__")) {
+    const gm = txt.match(
+      /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i,
+    )
+    const rm = txt.match(/alert ref ([^\s)]+)|预警编号 ([^\s）]+)/)
+    if (gm && rm && !tools.length) rtTurns += 1
+    if (txt.includes("__ERR__") || (failNextRt && !tools.length)) {
+      failNextRt = false
       res.writeHead(500)
       return void res.end("fail")
+    }
+    if (holdRt && gm && rm && !tools.length) {
+      const wait = holdRt
+      holdRt = null
+      notifyStarted()
+      await wait
     }
     res.writeHead(200, { "Content-Type": "text/event-stream" })
     if (txt.includes("跨目标")) {
@@ -220,10 +274,6 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
           : subTc("cg", { note: "跨目标置换", members: m }),
       )
     }
-    const gm = txt.match(
-      /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i,
-    )
-    const rm = txt.match(/alert ref ([^\s)]+)|预警编号 ([^\s）]+)/)
     if (gm && rm) {
       const [gid, tok] = [gm[0], rm[1] ?? rm[2]]
       if (!tools.length) {
@@ -319,13 +369,14 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
         ).toBeFalsy()
       await drafts.last().click()
       await expect(page).toHaveURL(/\/collab\?draft=/)
-      if (n === 1) {
+      const fix =
+        "Q1 核心网关|网关改造|低优存量|旧模块|联调补位|合成测试员工|合成需求经理|新目标|拆|协作方案确认|释放|补位|跨目标置换"
+      if (n !== 1) await see("联动提议组 · 2 项")
+      if (n !== 2) {
         await lang("en")
-        const fix =
-          "Q1 核心网关|网关改造|低优存量|旧模块|合成测试员工|合成需求经理|新目标|拆|协作方案确认"
         await expectEnglishCopy(main, { allow: fix.split("|") })
         await lang("zh-CN")
-      } else await see("联动提议组 · 2 项")
+      }
       await btn("提交协作提议").click()
       await see("已提交协作提议")
     }
@@ -380,6 +431,10 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
     await setup.open(page, "A", "/assistant")
     await sendDraft("再次跨目标", /跨目标联动置换/, 3)
     await approve("C", `/collab?goal=${g1Id}`)
+    expect(
+      (await getG(g1Id)).works.some((w) => w.title === "联调补位"),
+    ).toBeFalsy()
+    expect(await hasLow()).toBeTruthy()
     await approve("C", `/collab?goal=${g2.id}`)
     const g1Done = await getG(g1Id)
     expect(g1Done.works.some((w) => w.title === "联调补位")).toBeTruthy()
@@ -423,10 +478,20 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
     const poll = () =>
       reqJ<Ib>("GET", "/me/inbox", mgr).then(
         (r) =>
-          r.data.find((i) => i.message.includes(`collab_goal=${g1Id}`))?.id ??
-          null,
+          r.data.find((i) => i.message.includes(`collab_goal=${g1Id}`)) ?? null,
       )
-    await expect.poll(poll, { timeout: 25000 }).not.toBeNull()
+    let expectedTok = ""
+    await expect
+      .poll(
+        async () => {
+          const hit = await poll()
+          expectedTok = hit?.message.match(/rt_event=([^\s]+)/)?.[1] ?? ""
+          return expectedTok
+        },
+        { timeout: 25000 },
+      )
+      .not.toBe("")
+    expect(expectedTok).toMatch(/^[0-9a-f]{16}$/i)
     await page.goto("/inbox")
     await lang("en")
     await btn(/Collaboration goal.*Q1 核心网关/i).click()
@@ -436,31 +501,54 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
     await expect(pane).not.toContainText("/assistant?collab_goal=")
     await lnk("Reschedule in Assistant").click()
     await expect(page).toHaveURL(/\/assistant\?collab_goal=.*rt_event=/)
-    const tok = new URL(page.url()).searchParams.get("rt_event") ?? ""
-    expect(tok).toMatch(/^[0-9a-f]{16}$/i)
+    const u = new URL(page.url())
+    const pRt = (defaultParseSearch(u.search) as Record<string, unknown>)
+      .rt_event
+    const tok = readRtEvent(pRt, u.search) ?? ""
+    expect(tok).toBe(expectedTok)
+    await expectEnglishCopy(
+      page.getByRole("region", { name: "Collaboration alert context" }),
+    )
+    const beforeRt = snapshot(await getG(g1Id))
+    const beforeTurns = rtTurns
+    const waitStarted = armHold()
     await btn("Start Minimal Reschedule").click()
+    await waitStarted
+    await expect(btn("Start Minimal Reschedule")).toBeDisabled()
+    await lnk("AI Assistant").click()
+    await expect(page).not.toHaveURL(/collab_goal=/)
+    await page.goBack()
+    await expect(page).toHaveURL(/\/assistant\?collab_goal=.*rt_event=/)
+    await expect(btn("Start Minimal Reschedule")).toBeDisabled()
+    releaseRt()
     await see("Drafted reschedule card", t20)
+    await expect(btn("Start Minimal Reschedule")).toBeEnabled(t20)
+    expect(rtTurns).toBe(beforeTurns + 1)
+    await expectEnglishCopy(
+      page.getByRole("region", {
+        name: "Collaboration Plan Confirmation: Q1 核心网关",
+      }),
+      { allow: [empC.display_name, "Q1 核心网关", "网关改造", "联调补位"] },
+    )
     expect(seen[0]?.args).toEqual({
       goal_id: g1Id,
       include_patches: true,
-      rt_event: tok,
+      rt_event: expectedTok,
     })
     expect(rtTool?.rt_feedback_context).toMatchObject({
       goal_id: g1Id,
-      rt_event: tok,
+      rt_event: expectedTok,
       read_only: true,
     })
-    expect((await getG(g1Id)).commitments).toHaveLength(
-      g1Done.commitments.length,
-    )
+    expect(snapshot(await getG(g1Id))).toEqual(beforeRt)
 
-    await page.goto(`/assistant?collab_goal=${g1Id}&rt_event=${tok}`)
     await lang("zh-CN")
     await expectChineseCopy(
       page.getByRole("region", { name: "协作排期预警上下文" }),
     )
-    await expect(btn("一键发起最小扰动重排")).toBeVisible()
-    await ask("__ERR__")
+    await expect(btn("一键发起最小扰动重排")).toBeEnabled(t20)
+    failNextRt = true
+    await btn("一键发起最小扰动重排").click()
     await see("模型服务暂时不可用", t20)
 
     await page.evaluate(
@@ -472,6 +560,7 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
     await see(/当前管理员账号未绑定员工档案/)
     await expect(lnk("前往目标与协作")).toHaveAttribute("href", /\/collab/)
     await noB("一键发起最小扰动重排")
+    await expect(page.getByLabel("发给管理助手的消息")).toHaveValue("")
     await expect(page.locator("body")).not.toContainText(GRAPH_RE)
     await expect(page.locator("body")).not.toContainText(RAW_KEY_RE)
     expect(errs).toEqual([])

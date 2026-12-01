@@ -55,6 +55,7 @@ export function BotConversation({
   triggerScope,
   onTriggerConsumed,
   onBusyChange,
+  onSessionChange,
 }: {
   orgId: string
   employeeId: string
@@ -67,6 +68,7 @@ export function BotConversation({
   triggerScope?: string
   onTriggerConsumed?: (nonce: number) => void
   onBusyChange?: (busy: boolean) => void
+  onSessionChange?: (sessionId: string) => void
 }) {
   const { t } = useTranslation()
   const { managedDepartmentIds } = useOrg()
@@ -370,6 +372,12 @@ export function BotConversation({
     return () => onBusyChange?.(false)
   }, [busy, onBusyChange])
   useEffect(() => {
+    onSessionChange?.(sessionId)
+    return () => onSessionChange?.("")
+  }, [sessionId, onSessionChange])
+  useEffect(() => {
+    if (!triggerTurn) return
+    const { nonce, text: triggerText } = triggerTurn
     if (
       !shouldRunRtTrigger(triggerTurn, {
         scope: triggerScope,
@@ -377,13 +385,15 @@ export function BotConversation({
         sessionId,
         busy,
       })
-    )
+    ) {
+      onTriggerConsumed?.(nonce)
       return
-    lastTriggerNonce.current = triggerTurn.nonce
-    onTriggerConsumed?.(triggerTurn.nonce)
+    }
+    lastTriggerNonce.current = nonce
+    onTriggerConsumed?.(nonce)
     setText("")
     sendTurn.mutate({
-      text: triggerTurn.text,
+      text: triggerText,
       attachments: [],
       attachment_ids: [],
     })

@@ -3,6 +3,7 @@ import { useCallback, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { AdminAssistantPanel } from "@/components/AdminAssistant/AdminAssistantPanel"
 import {
+  acceptRtTrigger,
   type RtTriggerState,
   readRtEvent,
 } from "@/components/Bot/assistantSearch"
@@ -78,13 +79,13 @@ function AssistantPage() {
           : "",
       })
     : undefined
-  const effectivePrompt = prompt ?? rtPrompt
+  const personal = mode === "personal"
+  const canBotReschedule = personal && Boolean(employeeId)
+  const effectivePrompt = prompt ?? (canBotReschedule ? rtPrompt : undefined)
   const prefill = useMemo(
     () => ({ text: effectivePrompt ?? "" }),
     [effectivePrompt],
   )
-  const personal = mode === "personal"
-  const canBotReschedule = personal && Boolean(employeeId)
   const rtScope =
     collab_goal && storageKey && org?.id
       ? `${org.id}|${storageKey}|${collab_goal}|${rt_event ?? ""}`
@@ -92,11 +93,11 @@ function AssistantPage() {
   const nextTriggerNonce = useRef(0)
   const [rtTrigger, setRtTrigger] = useState<RtTriggerState>()
   const [botBusy, setBotBusy] = useState(false)
+  const [botSessionId, setBotSessionId] = useState("")
   const [prevScope, setPrevScope] = useState(rtScope)
   if (prevScope !== rtScope) {
     setPrevScope(rtScope)
     setRtTrigger(undefined)
-    setBotBusy(false)
   }
   const handleTriggerConsumed = useCallback((nonce: number) => {
     setRtTrigger((current) => (current?.nonce === nonce ? undefined : current))
@@ -167,15 +168,20 @@ function AssistantPage() {
           {canBotReschedule ? (
             <Button
               size="sm"
-              disabled={botBusy || !rtScope}
+              disabled={botBusy || !rtScope || !botSessionId}
               onClick={() => {
-                if (!rtScope || botBusy) return
-                nextTriggerNonce.current += 1
-                setRtTrigger({
-                  text: rtPrompt,
-                  nonce: nextTriggerNonce.current,
-                  scope: rtScope,
-                })
+                if (!rtScope) return
+                const accepted = acceptRtTrigger(
+                  {
+                    text: rtPrompt,
+                    nonce: nextTriggerNonce.current + 1,
+                    scope: rtScope,
+                  },
+                  { busy: botBusy, sessionId: botSessionId },
+                )
+                if (!accepted) return
+                nextTriggerNonce.current = accepted.nonce
+                setRtTrigger(accepted)
               }}
             >
               {t("bot.rtFeedbackBanner.startBtn")}
@@ -209,6 +215,7 @@ function AssistantPage() {
           triggerScope={rtScope}
           onTriggerConsumed={handleTriggerConsumed}
           onBusyChange={setBotBusy}
+          onSessionChange={setBotSessionId}
         />
       ) : (
         <AdminAssistantPanel

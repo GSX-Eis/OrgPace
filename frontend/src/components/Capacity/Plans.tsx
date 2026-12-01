@@ -80,13 +80,10 @@ export async function loadPlanningCase({
         ? await api.createCase(false)
         : data
     } catch (error) {
-      if (readOnly) return null
-      if (
-        localeReadOnly ||
-        !(error instanceof AxiosError) ||
-        error.response?.status !== 404
-      )
-        throw error
+      const notFound =
+        error instanceof AxiosError && error.response?.status === 404
+      if (readOnly && notFound) return null
+      if (readOnly || localeReadOnly || !notFound) throw error
     }
   }
   if (readOnly) return null

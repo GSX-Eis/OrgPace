@@ -4,7 +4,11 @@ import {
   defaultParseSearch,
   defaultStringifySearch,
 } from "@tanstack/react-router"
-import { readRtEvent, shouldRunRtTrigger } from "./assistantSearch"
+import {
+  acceptRtTrigger,
+  readRtEvent,
+  shouldRunRtTrigger,
+} from "./assistantSearch"
 
 test("RT tokens survive router links and direct IM links", () => {
   for (const tok of [
@@ -37,4 +41,39 @@ test("RT trigger lifecycle rejects stale scope, empty session, duplicate nonce, 
     { scope: sA, lastNonce: 1, sessionId: "s1", busy: true },
   ])
     equal(run(c), false)
+})
+
+test("a busy click is discarded rather than queued", () => {
+  const click = { text: "B", nonce: 1, scope: "o|bot|B|x" }
+  const accepted = acceptRtTrigger(click, { busy: true, sessionId: "s1" })
+  equal(accepted, undefined)
+  equal(
+    shouldRunRtTrigger(accepted, {
+      scope: click.scope,
+      lastNonce: 0,
+      sessionId: "s1",
+      busy: false,
+    }),
+    false,
+  )
+  equal(acceptRtTrigger(click, { busy: false, sessionId: "" }), undefined)
+  const ready = acceptRtTrigger(click, { busy: false, sessionId: "s1" })
+  equal(
+    shouldRunRtTrigger(ready, {
+      scope: click.scope,
+      lastNonce: 0,
+      sessionId: "s2",
+      busy: false,
+    }),
+    false,
+  )
+  equal(
+    shouldRunRtTrigger(ready, {
+      scope: click.scope,
+      lastNonce: 0,
+      sessionId: "s1",
+      busy: false,
+    }),
+    true,
+  )
 })
