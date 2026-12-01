@@ -1133,16 +1133,13 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
         assert c("emp_a", "post", "/preview").status_code == 404
         assert c("emp_a", "post", "/submit").status_code == 404
     finally:
+        db.rollback()
         if pid is not None:
             db.exec(
                 AuditEvent.__table__.delete().where(AuditEvent.target_id == str(pid))
             )  # type: ignore[attr-defined]
             _del_p(db, pid)
-        ev_c = (em.Evidence.subject_employee_id == b2_e) & (
-            em.Evidence.source == "manual"
-        )
         for tb, cond in (
-            (em.Evidence, ev_c),
             (BotMessage, BotMessage.session_id == bs.id),
             (BotSession, BotSession.id == bs.id),
         ):
