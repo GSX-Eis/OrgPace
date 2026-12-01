@@ -459,6 +459,7 @@ def load_world_graph(
     cap_sources_out: dict[tuple[UUID, str], set[str]] | None = None,
     extra_goal_windows: Sequence[tuple[date, date]] = (),
     exclude_draft_work_ids: Collection[UUID] = (),
+    exclude_draft_commitment_ids: Collection[UUID] = (),
 ) -> sc.WorldGraph:
     """Assemble an immutable WorldGraph from tenant-scoped read-only queries."""
     CG, CW, CR = cm.CollabGoal, cm.CollabWork, cm.CollabRelation
@@ -495,8 +496,8 @@ def load_world_graph(
     seen_c: dict[str, sc.CommitmentEdge] = {}
     p_cmts: dict[str, list[sc.CommitmentEdge]] = defaultdict(list)
     g_cmts: dict[str, sc.CommitmentEdge] = {}
-    formal_by_id: dict[str, sc.CommitmentEdge] = {}
-    formal_weeks: dict[str, set[date]] = {}
+    formal_by_id: dict[tuple[UUID, str], sc.CommitmentEdge] = {}
+    formal_weeks: dict[tuple[UUID, str], set[date]] = {}
     formal_by_goal: dict[UUID, list[sc.CommitmentEdge]] = defaultdict(list)
 
     def _rec(edge: sc.CommitmentEdge, gid: UUID | None) -> None:
@@ -513,16 +514,18 @@ def load_world_graph(
         a = (str(c.id), str(c.employee_id), str(c.work_id), c.allocation_percent)
         ce = sc.CommitmentEdge(*a, c.start_date, c.end_date, c.role_in_work)
         _rec(ce, c.goal_id)
-        formal_by_id[ce.commitment_id] = ce
-        formal_weeks[ce.commitment_id] = set(sc.iter_weeks(ce.start_date, ce.end_date))
+        fk = (c.goal_id, ce.commitment_id)
+        formal_by_id[fk] = ce
+        formal_weeks[fk] = set(sc.iter_weeks(ce.start_date, ce.end_date))
         formal_by_goal[c.goal_id].append(ce)
 
     if include_pending_holds:
         valid_pids, excl_dw = {str(e.id) for e in emps}, set(exclude_draft_work_ids)
+        excl_dc = set(exclude_draft_commitment_ids)
         wg_q = select(CW.id, CW.goal_id).where(CW.org_id == org_id)
         work_goals = {k: v for k, v in session.exec(wg_q).all() if k not in excl_dw}
         cg_q = select(CC.id, CC.goal_id).where(CC.org_id == org_id)
-        cmt_goals = dict(session.exec(cg_q).all())
+        cmt_goals = {k: v for k, v in session.exec(cg_q).all() if k not in excl_dc}
         eff, hc = _utc(now) if now is not None else utc_now(), col(CP.hold_expires_at)
         pq = select(CP).where(CP.org_id == org_id, CP.status == cm.PatchStatus.PENDING)
         pq = pq.where(hc.is_not(None), hc > eff)
@@ -536,7 +539,8 @@ def load_world_graph(
         if pending and (ws_f is not None or we_c is not None):
             for c in session.exec(cq.order_by(col(CC.id))).all():
                 cid_s = str(c.id)
-                if cid_s not in formal_by_id:
+                fk = (c.goal_id, cid_s)
+                if fk not in formal_by_id:
                     a = (
                         cid_s,
                         str(c.employee_id),
@@ -544,8 +548,8 @@ def load_world_graph(
                         c.allocation_percent,
                     )
                     ce = sc.CommitmentEdge(*a, c.start_date, c.end_date, c.role_in_work)
-                    formal_by_id[cid_s] = ce
-                    formal_weeks[cid_s] = set(sc.iter_weeks(ce.start_date, ce.end_date))
+                    formal_by_id[fk] = ce
+                    formal_weeks[fk] = set(sc.iter_weeks(ce.start_date, ce.end_date))
                     formal_by_goal[c.goal_id].append(ce)
         for patch in pending:
             pg, pid = patch.goal_id, patch.id
@@ -580,11 +584,11 @@ def load_world_graph(
                 if (ws_f and e.end_date < ws_f) or (we_c and e.start_date > we_c):
                     continue
                 ecid = e.commitment_id
-                if (cf := formal_by_id.get(ecid)) is None:
+                if pg is None or (cf := formal_by_id.get((pg, ecid))) is None:
                     hid0 = f"{ecid}::hold::{pid}"
                     _rec(replace(e, commitment_id=hid0), pg)
                     continue
-                fw = formal_weeks[ecid]
+                fw = formal_weeks[(pg, ecid)]
                 for ws in sc.iter_weeks(e.start_date, e.end_date):
                     ok_pw = ep == cf.person_id and ws in fw
                     f_pw = cf.allocation_percent if ok_pw else 0

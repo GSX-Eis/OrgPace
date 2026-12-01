@@ -878,27 +878,31 @@ def test_b1_new_goal_commit_gate_lifecycle_and_rollback(tx_db: Session) -> None:
     assert tx_db.get_one(CG, dc.goal_id).status == cm.GoalStatus.ACTIVE
 
 
-@pytest.mark.parametrize("same", [False, True])
-def test_b1_draft_hold_kept_with_uuid_work(tx_db: Session, same: bool) -> None:
+@pytest.mark.parametrize("same_work", [False, True])
+@pytest.mark.parametrize("same_cmt", [False, True])
+def test_b1_draft_hold_identity(
+    tx_db: Session, same_work: bool, same_cmt: bool
+) -> None:
     env = _Env(tx_db, "DraftHold")
     _, _, p = env.emp("AdminA", env.da, adm=True, mgr=True)
     env.emp("MgrB", env.db_, mgr=True)
     uid, eid, _ = env.emp("EmpB", env.db_)
     env.week(eid, 20, uid)
     ng = cg.NewGoalDraftInput(title="A", target_start=W1, target_end=W1_END)
-    wid = str(u())
+    wid, cid = str(u()), str(u())
 
-    def _pl(w: str, pct: int) -> GP:
-        ce = CE(str(u()), str(eid), w, pct, W1, W1_END)
+    def _pl(w: str, c: str, pct: int) -> GP:
+        ce = CE(c, str(eid), w, pct, W1, W1_END)
         ops = (sc.AddWork(WN(w, "d", "W", "D", W1, W1_END)), sc.UpsertCommitment(ce))
         return GP(ops=ops)
 
-    r = cg.propose_patch(p, tx_db, None, _pl(wid, 40), new_goal=ng, now=NOW)
+    r = cg.propose_patch(p, tx_db, None, _pl(wid, cid, 40), new_goal=ng, now=NOW)
     assert r.status == PS.PENDING and r.goal_id is None
-    other, nw = ng.model_copy(update={"title": "B"}), _pl(wid if same else str(u()), 30)
-    assert not cg.preview_patch(p, tx_db, None, nw, new_goal=other, now=NOW).is_feasible
+    ng2 = ng.model_copy(update={"title": "B"})
+    nw = _pl(wid if same_work else str(u()), cid if same_cmt else str(u()), 30)
+    assert not cg.preview_patch(p, tx_db, None, nw, new_goal=ng2, now=NOW).is_feasible
     with pytest.raises(PatchValidationFailed):
-        cg.propose_patch(p, tx_db, None, nw, new_goal=other, now=NOW)
+        cg.propose_patch(p, tx_db, None, nw, new_goal=ng2, now=NOW)
 
 
 @pytest.mark.parametrize("both", [False, True])

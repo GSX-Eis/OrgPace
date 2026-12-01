@@ -456,7 +456,7 @@ def _overlay_pending_holds(
         return graph
     CE, pu, ph = sc.CommitmentEdge, graph_store._puuid, graph_store._patch_holds
     all_c = graph.all_commitments()
-    fby: dict[str, sc.CommitmentEdge] = {}
+    fby: dict[tuple[UUID, str], sc.CommitmentEdge] = {}
     formal_by_goal: dict[UUID, list[sc.CommitmentEdge]] = {gid: []}
     for c in graph.commitments:
         scid = (
@@ -477,7 +477,7 @@ def _overlay_pending_holds(
             else replace(c, commitment_id=scid, work_id=swid)
         )
         formal_by_goal[gid].append(sc_edge)
-        fby[sc_edge.commitment_id] = sc_edge
+        fby[(gid, sc_edge.commitment_id)] = sc_edge
     for c in all_c:
         if (
             (cu := pu(c.commitment_id)) is not None
@@ -485,10 +485,10 @@ def _overlay_pending_holds(
             and c_gid != gid
         ):
             formal_by_goal.setdefault(c_gid, []).append(c)
-            fby[c.commitment_id] = c
+            fby[(c_gid, c.commitment_id)] = c
     fws = {k: set(sc.iter_weeks(c.start_date, c.end_date)) for k, c in fby.items()}
     seen_c, vpids = (
-        {c.commitment_id for c in all_c} | set(fby),
+        {c.commitment_id for c in all_c} | {k[1] for k in fby},
         {p.person_id for p in graph.people},
     )
     wg = dict(wg_other)
@@ -521,11 +521,11 @@ def _overlay_pending_holds(
             if e.person_id not in vpids or not ok_w or (ecg and ecg != pg) or bad:
                 continue
             ecid = e.commitment_id
-            if (cf := fby.get(ecid)) is None:
+            if pg is None or (cf := fby.get((pg, ecid))) is None:
                 hid0 = f"{ecid}::hold::{pid}"
                 _rec(replace(e, commitment_id=hid0), pg)
                 continue
-            fw = fws[ecid]
+            fw = fws[(pg, ecid)]
             for ws in sc.iter_weeks(e.start_date, e.end_date):
                 fp = (
                     cf.allocation_percent
@@ -911,6 +911,7 @@ def _load_graph(
     excl: UUID | None = None,
     ng: NewGoalDraftInput | None = None,
     dw: Collection[UUID] = (),
+    dc: Collection[UUID] = (),
 ) -> sc.WorldGraph:
     gw = ((ng.target_start, ng.target_end),) if ng is not None else ()
     base = graph_store.load_world_graph(
@@ -922,6 +923,7 @@ def _load_graph(
         now=now,
         extra_goal_windows=gw,
         exclude_draft_work_ids=dw,
+        exclude_draft_commitment_ids=dc,
     )
     if ng is None:
         return base
@@ -1086,16 +1088,25 @@ def _try_apply(
     try:
         _validate_patch_object_ownership(db, oid, goal.id, patch)
         patch_apply.apply_patch_to_db(db, oid, goal, pr, patch, now)
-        nw_s: list[str] = []
+        bc = {c.commitment_id for c in live_b.commitments}
+        nw_s, nc_s = list[str](), list[str]()
         for op in patch.ops:
             if isinstance(op, sc.AddWork):
                 nw_s.append(op.work.work_id)
+            elif isinstance(op, sc.UpsertCommitment):
+                nc_s.append(op.commitment.commitment_id)
             elif isinstance(op, sc.SplitWork):
                 nw_s.extend(w.work_id for w in op.new_works)
+                nc_s.extend(c.commitment_id for c in op.new_commitments)
             elif isinstance(op, sc.MergeWorks):
                 nw_s.append(op.merged_work.work_id)
-        dw = {u for s in nw_s if (u := graph_store._puuid(s)) is not None}
-        live_a = _load_graph(db, oid, goal.id, now, holds=True, excl=pr.id, dw=dw)
+                nc_s.extend(c.commitment_id for c in op.new_commitments)
+        pu = graph_store._puuid
+        dw = {u for s in nw_s if (u := pu(s)) is not None}
+        dc = {u for s in nc_s if s not in bc and (u := pu(s)) is not None}
+        live_a = _load_graph(
+            db, oid, goal.id, now, holds=True, excl=pr.id, dw=dw, dc=dc
+        )
         touched = cp.ApprovalPolicy.extract_touched_employee_ids(live_b, patch)
         scoped_a = _scope_validation_graph(
             live_a, _relevant_person_ids(live_b, live_a, touched_eids=touched)
