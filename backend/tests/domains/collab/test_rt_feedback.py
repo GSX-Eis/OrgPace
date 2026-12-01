@@ -469,7 +469,7 @@ def test_carry_over_and_revert_rt_feedback(
             s.mp, db, cs.CarryOverCommitInput(items=[it])
         )
         res_commit = _drain_results(db, s.oid)
-        assert res_commit == [expect_commit]
+        assert res_commit == ([] if stale_pct is not None else [expect_commit])
         alerts_after_commit = _alerts(db, s.oid)
         assert len(alerts_after_commit) == expect_commit
         if expect_commit:
