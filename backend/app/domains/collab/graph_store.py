@@ -85,7 +85,7 @@ def _pcomm(raw: object) -> sc.CommitmentEdge | None:
 
 def _patch_holds(
     ops: Sequence[Mapping[str, object]],
-    patch_gid: str,
+    patch_gid: str | None,
     formal_commitments: Sequence[sc.CommitmentEdge] = (),
 ) -> tuple[list[sc.CommitmentEdge], set[str]]:
     state: dict[str, sc.CommitmentEdge] = {
@@ -97,7 +97,11 @@ def _patch_holds(
     def _add_nw(raw: object) -> None:
         if isinstance(raw, Mapping):
             wid, gid = raw.get("work_id") or raw.get("id"), raw.get("goal_id")
-            if isinstance(wid, str) and wid and (gid is None or gid == patch_gid):
+            if (
+                isinstance(wid, str)
+                and wid
+                and (patch_gid is None or gid is None or gid == patch_gid)
+            ):
                 new_wids.add(wid)
 
     def _drop_works(wids: set[str]) -> None:
@@ -453,6 +457,7 @@ def load_world_graph(
     exclude_patch_id: UUID | None = None,
     now: datetime | None = None,
     cap_sources_out: dict[tuple[UUID, str], set[str]] | None = None,
+    extra_goal_windows: Sequence[tuple[date, date]] = (),
 ) -> sc.WorldGraph:
     """Assemble an immutable WorldGraph from tenant-scoped read-only queries."""
     CG, CW, CR = cm.CollabGoal, cm.CollabWork, cm.CollabRelation
@@ -493,11 +498,11 @@ def load_world_graph(
     formal_weeks: dict[str, set[date]] = {}
     formal_by_goal: dict[UUID, list[sc.CommitmentEdge]] = defaultdict(list)
 
-    def _rec(edge: sc.CommitmentEdge, gid: UUID) -> None:
+    def _rec(edge: sc.CommitmentEdge, gid: UUID | None) -> None:
         if edge.commitment_id not in seen_c:
             seen_c[edge.commitment_id] = edge
             p_cmts[edge.person_id].append(edge)
-            if gid in gids:
+            if gid is not None and gid in gids:
                 g_cmts[edge.commitment_id] = edge
 
     cq = select(CC).where(CC.org_id == org_id, CC.status == cm.CommitmentStatus.ACTIVE)
@@ -544,7 +549,9 @@ def load_world_graph(
         for patch in pending:
             pg, pid = patch.goal_id, patch.id
             edges, new_wids = _patch_holds(
-                patch.ops, str(pg), formal_by_goal.get(pg, ())
+                patch.ops,
+                str(pg) if pg is not None else None,
+                formal_by_goal.get(pg, ()) if pg is not None else (),
             )
             for e in edges:
                 wu, ep, ew, rw = (
@@ -554,7 +561,11 @@ def load_world_graph(
                     e.role_in_work,
                 )
                 existing_wg = work_goals.get(wu) if wu is not None else None
-                ok_w = existing_wg == pg if existing_wg is not None else ew in new_wids
+                ok_w = (
+                    (pg is not None and existing_wg == pg)
+                    if existing_wg is not None
+                    else ew in new_wids
+                )
                 cu = _puuid(e.commitment_id)
                 existing_cg = cmt_goals.get(cu) if cu is not None else None
                 ok_d = e.allocation_percent > 0 and e.end_date >= e.start_date
@@ -583,6 +594,7 @@ def load_world_graph(
                         _rec(ce, pg)
 
     gw = {w for g in g_rows for w in sc.iter_weeks(g.target_start, g.target_end)}
+    gw |= {w for ws_d, we_d in extra_goal_windows for w in sc.iter_weeks(ws_d, we_d)}
     gw |= {w for wk in w_rows for w in sc.iter_weeks(wk.window_start, wk.window_end)}
     gw |= {w for e in seen_c.values() for w in sc.iter_weeks(e.start_date, e.end_date)}
     avail = _load_avail(session, org_id, eids, ws_f, ws_c, gw, now)

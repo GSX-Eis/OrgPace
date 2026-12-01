@@ -425,9 +425,10 @@ def require_employee_uuid(raw: str) -> UUID:
     return parsed
 
 
-def validate_patch_scope(goal_id: UUID, patch: sp.GraphPatch) -> None:
+def validate_patch_scope(goal_id: UUID | None, patch: sp.GraphPatch) -> None:
     """Enforce single-goal ownership and reject synthetic ``::hold::`` IDs across patch ops."""
-    expected_goal = str(goal_id)
+    expected = str(goal_id) if goal_id is not None else None
+    seen: set[str] = set()
     for op in patch.ops:
         works = (
             (op.work,)
@@ -438,8 +439,10 @@ def validate_patch_scope(goal_id: UUID, patch: sp.GraphPatch) -> None:
             if isinstance(op, sp.MergeWorks)
             else ()
         )
-        if any(w.goal_id != expected_goal for w in works):
-            _fail("Patch work node must belong to target goal")
+        for w in works:
+            seen.add(w.goal_id)
+            if (expected is not None and w.goal_id != expected) or len(seen) > 1:
+                _fail("Patch work node must belong to target goal")
         if isinstance(op, sp.UpsertCommitment):
             parse_collab_uuid(op.commitment.commitment_id)
         elif isinstance(op, sp.RemoveCommitment):

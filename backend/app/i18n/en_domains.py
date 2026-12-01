@@ -530,4 +530,5 @@ EN: dict[str, str] = {
     "系统账号不可提交工作反馈": "System accounts cannot submit work feedback",
     "不能给自己提交工作反馈": "Cannot submit work feedback for yourself",
     "协作承诺完成后才能写反馈": "Feedback can only be written after the collaboration commitment is completed",
+    "必须且只能提供已有目标或新建目标草稿": "Exactly one of an existing goal or a new goal draft must be provided",
 }

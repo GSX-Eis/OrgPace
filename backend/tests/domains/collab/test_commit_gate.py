@@ -802,3 +802,85 @@ def test_cb3_same_goal_compound_shift_and_same_temp_id(tx_db: Session) -> None:
     assert "over_capacity" in exc.value.codes
     pv_ok = cg.preview_patch(pm, tx_db, g.id, _mk(20), now=NOW)
     assert pv_ok.is_feasible and _pp(pm, tx_db, g.id, _mk(20)).status == PS.COMMITTED
+
+
+def test_b1_new_goal_commit_gate_lifecycle_and_rollback(tx_db: Session) -> None:
+    env = _Env(tx_db, "B1NewGoal")
+    _, _, pa = env.emp("MgrA", env.da, mgr=True)
+    _, _, pmb = env.emp("MgrB", env.db_, mgr=True)
+    eu_a, ee_a, _ = env.emp("EmpA", env.da)
+    eu_b, ee_b, pe_b = env.emp("EmpB", env.db_)
+    (env.week(ee_a, 20, eu_a), env.week(ee_b, 20, eu_b))
+    ng = cg.NewGoalDraftInput(
+        title="新建协同目标", target_start=W1, target_end=W1_END, priority=5
+    )
+    _gp = lambda eid, pct: GP(  # noqa: E731
+        ops=(
+            sc.AddWork(WN("tw", "d", "拆", "交", W1, W1_END)),
+            sc.UpsertCommitment(CE("tc", str(eid), "tw", pct, W1, W1_END)),
+        ),
+        note="草案",
+    )
+    for gv, nv in ((u(), ng), (None, None)):
+        for fn in (cg.preview_patch, cg.propose_patch):
+            with pytest.raises(cg.PatchInvalid):
+                fn(pa, tx_db, gv, _gp(ee_a, 30), new_goal=nv, now=NOW)
+    cnt = lambda: len(tx_db.exec(select(CG).where(CG.org_id == env.oid)).all())  # noqa: E731
+    g0 = cnt()
+    pv1 = cg.preview_patch(pa, tx_db, None, _gp(ee_a, 30), new_goal=ng, now=NOW)
+    pv2 = cg.preview_patch(pa, tx_db, None, _gp(ee_a, 30), new_goal=ng, now=NOW)
+    assert pv1.is_feasible and (pv1.goal_id, pv1.graph_fingerprint) == (
+        pv2.goal_id,
+        pv2.graph_fingerprint,
+    )
+    assert cnt() == g0
+
+    pw = cg.propose_patch(pa, tx_db, None, _gp(ee_b, 30), new_goal=ng, now=NOW)
+    assert pw.status == PS.PENDING and pw.goal_id is None
+    cg.withdraw_patch(pa, tx_db, pw.id, now=NOW)
+    pe = cg.propose_patch(pa, tx_db, None, _gp(ee_b, 30), new_goal=ng, now=NOW)
+    assert cg.expire_patches(tx_db, org_id=env.oid, now=NOW + timedelta(hours=73)) >= 1
+    assert (tx_db.get_one(CP, pw.id).status, tx_db.get_one(CP, pe.id).status) == (
+        PS.WITHDRAWN,
+        PS.FAILED,
+    )
+    assert cnt() == g0
+
+    pf = cg.propose_patch(pa, tx_db, None, _gp(ee_b, 50), new_goal=ng, now=NOW)
+    with pytest.raises(PatchValidationFailed):
+        cg.propose_patch(pa, tx_db, None, _gp(ee_b, 40), new_goal=ng, now=NOW)
+    with pytest.raises(policy.SelfApprovalForbidden):
+        _dp(pa, tx_db, pf.id, AD.APPROVED, now=NOW)
+    _dp(pmb, tx_db, pf.id, AD.APPROVED, now=NOW)
+    wk_b = tx_db.exec(
+        select(CWk).where(CWk.org_id == env.oid, CWk.employee_id == ee_b)
+    ).one()
+    wk_b.other_percent = 60
+    tx_db.flush()
+    with pytest.raises(PatchFailed):
+        _dp(pe_b, tx_db, pf.id, AD.APPROVED, now=NOW)
+    tx_db.refresh(pf)
+    assert pf.status == PS.FAILED and pf.goal_id is None and cnt() == g0
+
+    wk_b.other_percent = 20
+    tx_db.flush()
+    pa2 = cg.propose_patch(pa, tx_db, None, _gp(ee_b, 30), new_goal=ng, now=NOW)
+    _dp(pmb, tx_db, pa2.id, AD.APPROVED, now=NOW)
+    cm_p = _dp(pe_b, tx_db, pa2.id, AD.APPROVED, now=NOW)
+    assert cm_p.status == PS.COMMITTED and cm_p.goal_id is not None
+    cr = tx_db.get_one(CG, cm_p.goal_id)
+    assert (cr.status, cr.origin, cr.owner_user_id) == (
+        cm.GoalStatus.ACTIVE,
+        "assistant",
+        pa.user_id,
+    )
+    wks, cts = (
+        tx_db.exec(select(CW).where(CW.goal_id == cr.id)).all(),
+        tx_db.exec(select(CC).where(CC.goal_id == cr.id)).all(),
+    )
+    assert len(wks) == 1 and len(cts) == 1 and cts[0].work_id == wks[0].id
+    assert all(
+        o.work.goal_id == str(cr.id)
+        for o in cg.decode_patch(cm_p.ops).ops
+        if isinstance(o, sc.AddWork)
+    )
