@@ -106,7 +106,6 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
   let activeGoalId = ""
   let shiftWorkId = ""
   const seenTools: Array<{ fn: string; args: Record<string, unknown> }> = []
-  const seenUsers: string[] = []
   const llm = createServer(async (req, res) => {
     let raw = ""
     for await (const chunk of req) raw += chunk
@@ -114,12 +113,14 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
       role: string
       content?: string | Array<{ text?: string }>
     }>
-    const lastUser = msgs.filter((m) => m.role === "user").pop()?.content
+    const lastIdx = msgs.map((m) => m.role).lastIndexOf("user")
+    const lastUser = lastIdx >= 0 ? msgs[lastIdx]?.content : ""
     const userText = Array.isArray(lastUser)
       ? lastUser.map((p) => p.text ?? "").join(" ")
       : String(lastUser ?? "")
-    seenUsers.push(userText)
-    const toolCount = msgs.filter((m) => m.role === "tool").length
+    const toolCount = msgs
+      .slice(lastIdx + 1)
+      .filter((m) => m.role === "tool").length
     res.writeHead(200, { "Content-Type": "text/event-stream" })
     if (!activeGoalId) {
       res.end(
@@ -261,27 +262,33 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
         priority: 60,
       },
     )
-    const mkMembers = (tag: string) => [
-      {
-        goal_id: g1.id,
-        note: `G1-${tag}`,
-        ops: mkWorkOps(g1.id, empC.id, `G1-${tag}`, dates, 10),
-      },
-      {
-        goal_id: g2.id,
-        note: `G2-${tag}`,
-        ops: mkWorkOps(g2.id, empC.id, `G2-${tag}`, dates, 10),
-      },
-    ]
-
-    const grpRej = await call<{ patch_group_id: string }>(
-      "POST",
-      "/collab/patch-groups",
-      setup.managerToken,
-      { members: mkMembers("回滚"), allow_elastic: false },
-    )
-    await setup.open(page, "C", `/collab?goal=${g1.id}`)
-    await page.getByRole("tab", { name: /待确认/ }).click()
+    const postGroup = (tag: string) =>
+      call<{ patch_group_id: string; patches: Array<{ id: string }> }>(
+        "POST",
+        "/collab/patch-groups",
+        setup.managerToken,
+        {
+          members: [
+            {
+              goal_id: g1.id,
+              note: `G1-${tag}`,
+              ops: mkWorkOps(g1.id, empC.id, `G1-${tag}`, dates, 10),
+            },
+            {
+              goal_id: g2.id,
+              note: `G2-${tag}`,
+              ops: mkWorkOps(g2.id, empC.id, `G2-${tag}`, dates, 10),
+            },
+          ],
+          allow_elastic: false,
+        },
+      )
+    const grpRej = await postGroup("回滚")
+    const openApprovals = async (code: string, gid: string) => {
+      await setup.open(page, code, `/collab?goal=${gid}`)
+      await page.getByRole("tab", { name: /待确认/ }).click()
+    }
+    await openApprovals("C", g1.id)
     await expect(page.getByText("联动提议组 · 2 项").first()).toBeVisible()
     await page.getByRole("button", { name: "拒绝" }).first().click()
     const privateReason = "个人私有原因：优先线上故障"
@@ -303,20 +310,12 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
         (p) => p.status === "failed",
       ),
     ).toBeTruthy()
-    await setup.open(page, "A", `/collab?goal=${g2.id}`)
-    await page.getByRole("tab", { name: /待确认/ }).click()
+    await openApprovals("A", g2.id)
     await expect(page.getByText("未生效").first()).toBeVisible()
     expect((await page.locator("main").textContent()) ?? "").not.toContain(
       privateReason,
     )
-
-    const grpOk = await call<{
-      patch_group_id: string
-      patches: Array<{ id: string }>
-    }>("POST", "/collab/patch-groups", setup.managerToken, {
-      members: mkMembers("生效"),
-      allow_elastic: false,
-    })
+    const grpOk = await postGroup("生效")
 
     // 3) Personal workload writable (/capacity?tab=mine) & legacy read-only archive (zh-CN + en)
     await setup.open(page, "C", "/capacity?tab=mine")
@@ -407,7 +406,6 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
     ).toBeVisible({ timeout: 20000 })
     expect(
       seenTools.find((c) => c.fn === "inspect_graph")?.args.rt_event,
-      `Missing rt_event; userTexts=${JSON.stringify(seenUsers)}`,
     ).toBeTruthy()
     await expect(
       page.locator('a[href*="/collab?draft="]').first(),
