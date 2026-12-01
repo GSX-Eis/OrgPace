@@ -1060,20 +1060,21 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
     ops = [{"op": "upsert_commitment", "commitment": x} for x in cmw]
     ops.append({"op": "add_relation", "relation": rl})
     bs, cards, pid = store.create_session(db, ea_p, "web"), list[Any](), None
+    bs_wh = store.create_session(db, ea_p, "web")
     fn_a: dict[str, Any] = {"goal_id": str(env.gid), "ops": ops, "allow_elastic": True}
     fn_a["note"] = "GraphPatch 草稿"
 
-    def mk(kw: dict[str, Any]) -> UUID:
+    def mk(kw: dict[str, Any], target: BotSession = bs) -> UUID:
         res = collab_tools.call_collab_function(
             db, ea_p, "submit_patch_for_confirmation", kw, cards=cards
         )
         assert isinstance(res, dict) and "card_id" in res, res
-        core._save(db, bs, cards, None, ea_p)
+        core._save(db, target, cards, None, ea_p)
         cards.clear()
         return UUID(str(res["card_id"]))
 
     try:
-        c_wh = mk(fn_a | {"ops": ops[:1], "note": "单人"})
+        c_wh = mk(fn_a | {"ops": ops[:1], "note": "单人"}, bs_wh)
         _mode(db, env.oid, True, "department_scoped", "direct_consent")
         cid = mk(fn_a)
         db.commit()
@@ -1127,7 +1128,11 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
                 AuditEvent.__table__.delete().where(AuditEvent.target_id == str(pid))
             )  # type: ignore[attr-defined]
             _del_p(db, pid)
-        for cond in (BotMessage.session_id == bs.id, BotSession.id == bs.id):
+        sids = [bs.id, bs_wh.id]
+        for cond in (
+            col(BotMessage.session_id).in_(sids),
+            col(BotSession.id).in_(sids),
+        ):
             tb = BotMessage if cond.left.table.name == "bot_message" else BotSession  # type: ignore[union-attr]
             db.exec(tb.__table__.delete().where(cond))  # type: ignore[attr-defined]
         db.commit()
