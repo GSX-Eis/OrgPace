@@ -242,6 +242,7 @@ def freeze_env() -> Generator[dict[str, Any]]:
             "dept_a_id": dept_a.id,
             "dept_b_id": dept_b.id,
             "emp_a_id": emp_a.id,
+            "emp_b_id": emp_b.id,
             "week": week,
             "project_id": project.id,
             "demand_id": demand.id,
@@ -451,9 +452,9 @@ def test_preserved_workload_forecast_and_collab_writes_unfrozen(
 
     unavail_res = client.post(
         f"{base}/capacity/unavailability",
-        headers=headers,
+        headers=freeze_env["mgr_b_headers"],
         json={
-            "employee_id": str(freeze_env["emp_a_id"]),
+            "employee_id": str(freeze_env["emp_b_id"]),
             "start_date": week.isoformat(),
             "end_date": (week + timedelta(days=1)).isoformat(),
         },
