@@ -198,6 +198,7 @@ def test_feasibility_window_limits_in_api_and_assistant(
         assert target["suggested_end_date"] == window_end.isoformat()
 
 
+@pytest.mark.legacy_write_phase5a
 def test_nullable_demand_size_single_and_project(
     case: tuple, client: TestClient
 ) -> None:
@@ -1209,6 +1210,7 @@ def test_cross_dept_feasibility_and_capacity_reference_redaction(
     } <= set(mgr_ref.json())
 
 
+@pytest.mark.legacy_write_phase5a
 def test_nullable_demand_flexible_planning_and_in_window_direct_commit(
     case: tuple, client: TestClient, db: Session
 ) -> None:
@@ -1365,6 +1367,7 @@ def test_nullable_demand_flexible_planning_and_in_window_direct_commit(
     assert len(mgr_prop["participants"]) == 2
 
 
+@pytest.mark.legacy_write_phase5a
 def test_bot_confirm_plan_reply_in_window_direct_commit(
     case: tuple, client: TestClient, db: Session
 ) -> None:
@@ -1582,6 +1585,7 @@ def confirm_bot_card(
     return result
 
 
+@pytest.mark.legacy_write_phase5a
 def test_out_of_window_keeps_pending_hold(
     case: tuple, client: TestClient, db: Session
 ) -> None:
@@ -1623,6 +1627,7 @@ def test_out_of_window_keeps_pending_hold(
     assert bad_reject.status_code == 422
 
 
+@pytest.mark.legacy_write_phase5a
 def test_legacy_verbal_replied_demand_compatibility(
     case: tuple, client: TestClient, db: Session
 ) -> None:
@@ -1817,6 +1822,7 @@ def test_legacy_accepted_fixture_requires_test_mode_and_tenant_admin(
     assert rows(db, CapacityProposal, demand) == []
 
 
+@pytest.mark.legacy_write_phase5a
 def test_requester_project_roles_and_demand_list_show_public_schedules(
     case: tuple, client: TestClient, db: Session
 ) -> None:
@@ -1953,6 +1959,7 @@ def test_requester_project_roles_and_demand_list_show_public_schedules(
     assert listed[planned_id]["proposal_schedule"] is None
 
 
+@pytest.mark.legacy_write_phase5a
 def test_actionable_demands_include_only_eligible_verbal_replies(
     case: tuple, client: TestClient, db: Session
 ) -> None:

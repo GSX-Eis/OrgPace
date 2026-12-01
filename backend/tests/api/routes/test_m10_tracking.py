@@ -40,6 +40,9 @@ from tests.api.routes.test_m6_capacity_assignment import case as case
 from tests.api.routes.test_sources import BODY
 from tests.domains.test_im_gateway import principal
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 
 class Tracked(NamedTuple):
     org: UUID

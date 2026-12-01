@@ -13,6 +13,9 @@ from app.domains.planning import simulator
 from tests.api.routes.test_m7_planning_readonly import business_rows_without_forecast
 from tests.api.routes.test_m7_planning_validator import planning_setup as planning_setup
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 START = date(2026, 11, 16)
 
 

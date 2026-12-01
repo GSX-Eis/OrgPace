@@ -269,6 +269,7 @@ def capacity_demo(demo: tuple, db: Session) -> Generator[tuple]:
     db.commit()
 
 
+@pytest.mark.legacy_write_phase5a
 def test_capacity_workload_and_extension_inbox_details(
     capacity_demo: tuple, db: Session, client: TestClient
 ) -> None:
@@ -751,6 +752,7 @@ def test_d060_inbox_detail_revoked_permissions_and_isolation(
         db.commit()
 
 
+@pytest.mark.legacy_write_phase5a
 def test_d086_extension_callback_and_inbox_detail_scope(
     db: Session, client: TestClient
 ) -> None:
@@ -1268,6 +1270,7 @@ def test_d086_extension_callback_and_inbox_detail_scope(
         db.commit()
 
 
+@pytest.mark.legacy_write_phase5a
 def test_d086_historical_handler_respects_current_department_visibility(
     db: Session, client: TestClient
 ) -> None:
@@ -1771,6 +1774,7 @@ def test_resolve_target_structured_and_legacy(
         assert resolved_id == UUID("00000000-0000-0000-0000-0000000000aa")
 
 
+@pytest.mark.legacy_write_phase5a
 def test_structured_inbox_targets_bilingual_and_legacy_fallback(
     capacity_demo: tuple, db: Session, client: TestClient
 ) -> None:

@@ -26,6 +26,9 @@ from tests.api.routes.test_m9_change import submit_change
 from tests.api.routes.test_m9_proposal import propose, respond, rows
 from tests.eval.planning.test_planning_eval import HERE, _cleanup, _setup
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 
 @pytest.fixture
 def replay(db: Session, request: pytest.FixtureRequest) -> Generator[tuple]:

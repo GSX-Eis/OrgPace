@@ -17,6 +17,9 @@ from app.domains.org.models import ReportingLine
 from tests.api.routes.test_m6_capacity_extension import decide, request
 from tests.api.routes.test_m62_extension_guidance import case as case
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 
 @pytest.mark.parametrize("role", ["cm", "bm"])
 def test_commitment_guidance_matches_reviewer(case: tuple, role: str) -> None:

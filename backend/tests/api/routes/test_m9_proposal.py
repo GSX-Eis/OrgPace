@@ -42,6 +42,9 @@ from tests.fixtures import _demo
 from tests.utils.demo import DemoSeed
 from tests.utils.org import cleanup_new_users
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 
 @pytest.fixture
 def case(planning_setup: tuple, db: Session) -> Generator[tuple]:

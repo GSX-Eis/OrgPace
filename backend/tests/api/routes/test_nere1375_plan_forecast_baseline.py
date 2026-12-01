@@ -47,6 +47,9 @@ from app.models import User
 from tests.api.routes.test_m7_planning_validator import _publish_initial_profile
 from tests.utils.org import cleanup_new_users, delete_test_organization
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 
 @pytest.fixture
 def forecast_org(db: Session) -> Generator[tuple[Any, ...]]:

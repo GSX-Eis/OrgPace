@@ -13,6 +13,9 @@ from tests.api.routes.test_m9_proposal import case as case
 from tests.api.routes.test_m9_proposal import hold_demand, propose, respond, rows
 from tests.api.routes.test_m9_proposal import planning_setup as planning_setup
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 
 def test_history_keeps_superseded_decisions_and_respects_scope(
     case: tuple, client: TestClient, db: Session

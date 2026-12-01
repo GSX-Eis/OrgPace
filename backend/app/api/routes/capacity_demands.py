@@ -4,6 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, Query
 
 from app.api.deps import SessionDep
+from app.api.legacy_freeze import LegacyCapacityWritesUnfrozenDep
 from app.authz.deps import OrgPrincipalDep
 from app.domains.capacity import demand, project, proposal
 from app.domains.capacity.demand_schemas import (
@@ -49,7 +50,10 @@ def capacity_reference(
 
 @router.post("/capacity/projects")
 def submit_project(
-    principal: OrgPrincipalDep, session: SessionDep, body: ProjectInput
+    principal: OrgPrincipalDep,
+    _frozen: LegacyCapacityWritesUnfrozenDep,
+    session: SessionDep,
+    body: ProjectInput,
 ) -> ProjectSummary:
     result = project.submit_project(principal, session, body)
     session.commit()
@@ -72,7 +76,10 @@ def get_project(
 
 @router.post("/capacity/demands")
 def submit_demand(
-    principal: OrgPrincipalDep, session: SessionDep, body: DemandInput
+    principal: OrgPrincipalDep,
+    _frozen: LegacyCapacityWritesUnfrozenDep,
+    session: SessionDep,
+    body: DemandInput,
 ) -> DemandPublic:
     result = demand.submit_demand(principal, session, **body.model_dump())
     session.commit()
@@ -112,6 +119,7 @@ def get_demand_basis(
 @router.post("/capacity/demands/{demand_id}/reply")
 def reply_demand(
     principal: OrgPrincipalDep,
+    _frozen: LegacyCapacityWritesUnfrozenDep,
     session: SessionDep,
     demand_id: UUID,
     body: PlanReplyInput,
@@ -136,6 +144,7 @@ def reply_demand(
 @router.post("/capacity/demands/{demand_id}/change")
 def propose_change(
     principal: OrgPrincipalDep,
+    _frozen: LegacyCapacityWritesUnfrozenDep,
     session: SessionDep,
     demand_id: UUID,
     body: ChangeProposalInput,
@@ -149,7 +158,11 @@ def propose_change(
 
 @router.post("/capacity/demands/{demand_id}/respond")
 def respond_demand(
-    principal: OrgPrincipalDep, session: SessionDep, demand_id: UUID, body: RespondInput
+    principal: OrgPrincipalDep,
+    _frozen: LegacyCapacityWritesUnfrozenDep,
+    session: SessionDep,
+    demand_id: UUID,
+    body: RespondInput,
 ) -> DemandPublic:
     try:
         result = demand.respond_demand(
@@ -172,6 +185,7 @@ def list_borrow_requests(
 @router.post("/capacity/borrow-requests/{line_id}/decision", status_code=204)
 def decide_borrow_request(
     principal: OrgPrincipalDep,
+    _frozen: LegacyCapacityWritesUnfrozenDep,
     session: SessionDep,
     line_id: UUID,
     body: BorrowDecisionInput,
@@ -187,6 +201,7 @@ def decide_borrow_request(
 @router.post("/capacity/proposals/{proposal_id}/withdraw")
 def withdraw_proposal(
     principal: OrgPrincipalDep,
+    _frozen: LegacyCapacityWritesUnfrozenDep,
     session: SessionDep,
     proposal_id: UUID,
     body: ProposalWithdrawInput,

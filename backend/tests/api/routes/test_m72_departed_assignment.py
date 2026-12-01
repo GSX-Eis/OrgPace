@@ -1,3 +1,4 @@
+import pytest
 from sqlmodel import Session, select
 
 from app.domains.audit.models import AuditEvent
@@ -6,6 +7,9 @@ from app.domains.inbox.models import InboxItem
 from app.domains.org.models import Department, Employee, OrgMembership, RoleGrant
 from tests.api.routes.test_m6_capacity_assignment import case as case
 from tests.api.routes.test_m6_capacity_assignment import day
+
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
 
 
 def test_departed_create_is_actionable_only_for_target_manager(

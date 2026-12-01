@@ -16,6 +16,9 @@ from tests.api.routes.test_m7_planning_simulator import data, option, person
 from tests.api.routes.test_m7_planning_validator import params
 from tests.api.routes.test_m7_planning_validator import planning_setup as planning_setup
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 REQUIRED = {
     "key": "device-debug",
     "name": "设备调试",

@@ -40,7 +40,11 @@ from tests.domains.test_im_gateway import principal
 from tests.utils.bot import final_response
 from tests.utils.pi import PiHarness
 
-pytestmark = pytest.mark.usefixtures("reset_login_attempts")
+# Phase 5 Batch 5a retirement boundary
+pytestmark = [
+    pytest.mark.legacy_write_phase5a,
+    pytest.mark.usefixtures("reset_login_attempts"),
+]
 
 
 @pytest.fixture

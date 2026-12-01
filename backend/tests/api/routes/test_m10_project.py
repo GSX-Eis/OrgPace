@@ -22,6 +22,9 @@ from app.domains.inbox.models import InboxItem, InboxKind
 from app.domains.org.models import Department, Employee, OrgMembership, RoleGrant
 from app.models import User
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 
 @pytest.fixture
 def project_data(

@@ -2,6 +2,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session, select
 
@@ -25,6 +26,9 @@ from tests.api.routes.test_m7_planning_validator import (
 from tests.api.routes.test_m7_planning_validator import (
     planning_setup as planning_setup,
 )
+
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
 
 START = date(2026, 11, 16)
 END = date(2026, 11, 29)

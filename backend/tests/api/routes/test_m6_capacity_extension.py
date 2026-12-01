@@ -38,6 +38,9 @@ from app.domains.org.models import (
 from app.models import User
 from tests.utils.org import delete_test_organization
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 
 @pytest.fixture
 def case(db: Session, client: TestClient) -> Generator[tuple]:

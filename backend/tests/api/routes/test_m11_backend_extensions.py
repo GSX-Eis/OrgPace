@@ -57,6 +57,9 @@ from tests.api.routes.test_mcp import initialize, token_for
 from tests.domains.test_bot_core import enable as enable_bot
 from tests.utils.pi import PiHarness
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 
 def test_admin_find_people_reads_only_published_matches(
     people: tuple, db: Session, client: TestClient
