@@ -41,7 +41,7 @@ async function mockHist(
   d: { mon: string; w2: string },
 ) {
   const [hId, cId] = [crypto.randomUUID(), crypto.randomUUID()]
-  const b = `**/api/v1/orgs/${orgId}/capacity`
+  const b = `**/api/v1/orgs/${orgId}`
   let posted = false
   const dem = {
     id: hId,
@@ -70,17 +70,19 @@ async function mockHist(
     data: {},
     options: [opt],
   }
-  await page.route(`${b}/demands/${hId}`, (r) => r.fulfill({ json: dem }))
-  await page.route(`${b}/demands/${hId}/basis`, (r) =>
+  await page.route(`${b}/capacity/demands/${hId}`, (r) =>
+    r.fulfill({ json: dem }),
+  )
+  await page.route(`${b}/capacity/demands/${hId}/basis`, (r) =>
     r.fulfill({ json: { data: [], count: 0 } }),
   )
-  await page.route(`${b}/demands/${hId}/history`, (r) =>
-    r.fulfill({ json: { proposals: [] } }),
+  await page.route(`${b}/capacity/demands/${hId}/history`, (r) =>
+    r.fulfill({ json: { proposals: [], events: [], snapshots: [] } }),
   )
   await page.route(`${b}/planning/cases/${cId}`, (r) =>
     r.fulfill({ json: pCase }),
   )
-  await page.route(`${b}/demands/${hId}/planning/cases`, (r) => {
+  await page.route(`${b}/planning/demands/${hId}/cases`, (r) => {
     posted = true
     return r.abort()
   })
