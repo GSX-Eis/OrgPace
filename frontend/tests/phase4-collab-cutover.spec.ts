@@ -303,19 +303,18 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
       await btn("同意").click()
       await see("已更新确认结果")
     }
-    const sendDraft = async (q: string, m: string | RegExp, isNew = false) => {
+    const sendDraft = async (q: string, m: string | RegExp, n = 1) => {
       const drafts = page.locator('a[href*="/collab?draft="]')
-      const nDrafts = await drafts.count()
       await ask(q)
-      await expect(drafts).toHaveCount(nDrafts + 1, t20)
+      await expect(drafts).toHaveCount(n, t20)
       await see(m)
-      if (isNew)
+      if (n === 1)
         expect(
           (await goals()).some((g) => g.title === "Q1 核心网关"),
         ).toBeFalsy()
       await drafts.last().click()
       await expect(page).toHaveURL(/\/collab\?draft=/)
-      if (isNew) {
+      if (n === 1) {
         await lang("en")
         const fix =
           "Q1 核心网关|网关改造|低优存量|旧模块|合成测试员工|合成需求经理|新目标|拆|协作方案确认"
@@ -337,7 +336,7 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
     await expect(page).toHaveURL(/\/collab/)
     await lnk("AI 助手").click()
     await expect(page).toHaveURL(/\/assistant/)
-    await sendDraft("规划 Q1 核心网关", "新建目标与工作拆分", true)
+    await sendDraft("规划 Q1 核心网关", "新建目标与工作拆分", 1)
     await approve("C", "/collab")
     const g1 = (await goals()).find((g) => g.title === "Q1 核心网关")
     if (!g1) throw new Error("Missing g1")
@@ -352,7 +351,7 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
     expect(g1i.commitments.some(hasC25)).toBeTruthy()
 
     await setup.open(page, "A", "/assistant")
-    await sendDraft("跨目标置换", /跨目标联动置换/)
+    await sendDraft("跨目标置换", /跨目标联动置换/, 2)
     await setup.open(page, "C", `/collab?goal=${g1Id}`)
     await page.getByRole("tab", { name: /待确认/ }).click()
     await btn("拒绝").click()
@@ -374,7 +373,7 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
     await expect(main).not.toContainText(priv)
 
     await setup.open(page, "A", "/assistant")
-    await sendDraft("再次跨目标", /跨目标联动置换/)
+    await sendDraft("再次跨目标", /跨目标联动置换/, 3)
     await approve("C", `/collab?goal=${g1Id}`)
     await approve("C", `/collab?goal=${g2.id}`)
     const g1Done = await getG(g1Id)
