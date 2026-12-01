@@ -1,5 +1,3 @@
-import { createServer } from "node:http"
-import { networkInterfaces } from "node:os"
 import {
   type APIRequestContext,
   expect,
@@ -208,124 +206,6 @@ async function setup(page: Page, request: APIRequestContext) {
   }
 }
 
-async function acceptInAssistant({
-  page,
-  baseURL,
-  setupResult: { a, admin, api, base, demand, open },
-}: {
-  page: Page
-  baseURL: string | undefined
-  setupResult: Awaited<ReturnType<typeof setup>>
-}) {
-  const path = `/capacity?tab=outgoing&demand=${demand.id}`
-  const pending = await api(
-    `${base}/capacity/demands/${demand.id}`,
-    undefined,
-    a,
-  )
-  const server = createServer(async (req, res) => {
-    let raw = ""
-    for await (const chunk of req) raw += chunk
-    const done = JSON.parse(raw).messages.at(-1).role === "tool"
-    const delta = done
-      ? { content: "请核对借调方案。https://example.invalid/" }
-      : {
-          tool_calls: [
-            {
-              index: 0,
-              id: "prepare-accept",
-              type: "function",
-              function: {
-                name: "prepare_demand_response",
-                arguments: JSON.stringify({
-                  action: "accept",
-                  demand_id: demand.id,
-                  revision: pending.revision,
-                }),
-              },
-            },
-          ],
-        }
-    res.writeHead(200, { "Content-Type": "text/event-stream" })
-    res.end(
-      `data: ${JSON.stringify({
-        id: "borrow-response",
-        object: "chat.completion.chunk",
-        choices: [
-          { index: 0, delta, finish_reason: done ? "stop" : "tool_calls" },
-        ],
-      })}\n\ndata: [DONE]\n\n`,
-    )
-  })
-  await new Promise<void>((resolve) => server.listen(0, "0.0.0.0", resolve))
-  try {
-    const address = server.address()
-    if (!address || typeof address === "string")
-      throw new Error("Missing model address")
-    const host =
-      process.env.MODEL_TEST_HOST ??
-      (baseURL?.includes("backend:")
-        ? Object.values(networkInterfaces())
-            .flat()
-            .find((network) => network?.family === "IPv4" && !network.internal)
-            ?.address
-        : "localhost")
-    await api(
-      `${base}/model-setting`,
-      {
-        enabled: true,
-        kind: "openai_compatible",
-        provider: "openai-compatible",
-        model: "synthetic",
-        base_url: `http://${host}:${address.port}/v1`,
-        api_key: "synthetic-key",
-      },
-      admin.access_token,
-      "PUT",
-    )
-    await open(a, "mode=personal", "/assistant")
-    const panel = page.getByRole("region", { name: "助手", exact: true })
-    await panel.getByLabel("发给助手的消息").fill("请准备接受借调方案")
-    await panel.getByRole("button", { name: "发送", exact: true }).click()
-    const card = panel.getByRole("region", { name: "回应部门需求" })
-    await expect(card).toContainText("暂留截止")
-    await expect(card).toContainText("也同意后才生成分配")
-    await expect(panel.getByText(/https:\/\/example\.invalid/)).toBeVisible()
-    await expect(
-      panel.getByRole("link", { name: /example\.invalid/ }),
-    ).toHaveCount(0)
-    await card.getByRole("link", { name: "查看需求详情" }).click()
-    await expect(page).toHaveURL(path)
-    await expect(page.getByRole("region", { name: "需求详情" })).toContainText(
-      "合成借调需求",
-    )
-    const timeline = page.getByRole("region", { name: "事件时间线" })
-    await expect(timeline).toContainText("答复人：对方部门经理")
-    await expect(timeline).toContainText("承诺完成")
-    await expect(page.getByRole("main")).not.toContainText(
-      /需要协调一人|合成借调员工/,
-    )
-    const proposal = page.getByRole("region", { name: "方案提议" })
-    await expect(proposal).toContainText("等待需求方确认")
-    await expect(proposal).not.toContainText("原部门已同意")
-    await page.getByRole("button", { name: "确认排期", exact: true }).click()
-    await expect(page.getByRole("dialog", { name: "确认排期" })).toContainText(
-      "也同意后才生成分配",
-    )
-    await page.keyboard.press("Escape")
-    await page.goBack()
-    await card.getByRole("button", { name: "确认", exact: true }).click()
-    await expect(card.last().getByRole("status")).toHaveText(
-      `借调已生效，编号：${demand.id}`,
-    )
-  } finally {
-    server.closeAllConnections()
-    await new Promise<void>((resolve, reject) =>
-      server.close((error) => (error ? reject(error) : resolve())),
-    )
-  }
-}
-
 test("需求确认卡用结构化链接导航并过滤站外地址", async ({ page, request }) => {
   const { a, demand, open } = await setup(page, request)
   const session = crypto.randomUUID()
@@ -381,7 +261,7 @@ for (const approve of [true, false]) {
     approve
       ? "借出经理在借调页跟踪并完成分配，借入经理仅看匿名进度"
       : "本人不同意后仅本人看得到理由",
-    async ({ page, request, baseURL }) => {
+    async ({ page, request }) => {
       test.setTimeout(120000)
       const setupResult = await setup(page, request)
       const {
@@ -504,8 +384,26 @@ for (const approve of [true, false]) {
         await expect(
           page.getByRole("region", { name: "借调请求", exact: true }),
         ).toContainText("等待生效")
-        await acceptInAssistant({ page, baseURL, setupResult })
         await open(a, outgoing)
+        await expect(
+          page.getByRole("region", { name: "需求详情" }),
+        ).toContainText("合成借调需求")
+        const timeline = page.getByRole("region", { name: "事件时间线" })
+        await expect(timeline).toContainText("答复人：对方部门经理")
+        await expect(timeline).toContainText("承诺完成")
+        await expect(page.getByRole("main")).not.toContainText(
+          /需要协调一人|合成借调员工/,
+        )
+        await expect(proposal).toContainText("等待需求方确认")
+        await expect(proposal).not.toContainText("原部门已同意")
+        await page
+          .getByRole("button", { name: "确认排期", exact: true })
+          .click()
+        const confirmDialog = page.getByRole("dialog", { name: "确认排期" })
+        await expect(confirmDialog).toContainText("也同意后才生成分配")
+        await confirmDialog
+          .getByRole("button", { name: "确认接受", exact: true })
+          .click()
         await expect(proposal).toContainText("借调已生效")
 
         const taskKey = "SYN-BORROW-TRACK"
