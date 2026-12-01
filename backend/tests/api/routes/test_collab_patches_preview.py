@@ -1056,24 +1056,22 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
     _cap(db, env.oid, b2_e, "manual")
     db.commit()
     w1d = {"start_date": W1.isoformat(), "end_date": W1_E.isoformat()}
-    rl: dict[str, Any] = {
-        "relation_id": str(u()),
-        "relation_type": "person_collaboration",
-    }
-    rl |= {"kind": "co_create", "source_id": str(b1_e), "target_id": str(ea_e)}
-    rl |= {"work_id": str(env.w1), "source_person_name": "伪乙"}
-    rl["target_person_name"] = "伪甲"
+    rl: dict[str, Any] = {"relation_id": str(u()), "kind": "co_create"}
+    rl |= {"relation_type": "person_collaboration", "source_id": str(b1_e)}
+    rl |= {"target_id": str(ea_e), "work_id": str(env.w1)}
+    rl |= {"source_person_name": "伪乙", "target_person_name": "伪甲"}
     cmw = [_cm(e, env.w1, 20)["commitment"] | w1d for e in (b1_e, b2_e)]
-    ops = [{"op": "upsert_commitment", "commitment": x} for x in cmw]
-    ops.append({"op": "add_relation", "relation": rl})
+    ops = [{"op": "upsert_commitment", "commitment": x} for x in cmw] + [
+        {"op": "add_relation", "relation": rl}
+    ]
     bs, bs_wh = (
         store.create_session(db, ea_p, "web"),
         store.create_session(db, ea_p, "web"),
     )
-    cards: list[Any] = []
-    pid: UUID | None = None
-    fn_a: dict[str, Any] = {"goal_id": str(env.gid), "ops": ops, "allow_elastic": True}
-    fn_a["note"] = "GraphPatch 草稿"
+    cards, pid = list[Any](), None
+    fn_a = dict(
+        goal_id=str(env.gid), ops=ops, allow_elastic=True, note="GraphPatch 草稿"
+    )
 
     def mk(kw: dict[str, Any], target: BotSession = bs) -> UUID:
         res = collab_tools.call_collab_function(
@@ -1086,49 +1084,34 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
 
     try:
         wc = _cm(b1_e, ww, 20)["commitment"] | w1d
-        c_wh = mk(
-            fn_a
-            | {
-                "goal_id": str(gw),
-                "ops": [{"op": "upsert_commitment", "commitment": wc}],
-            },
-            bs_wh,
-        )
+        wh_a = fn_a | {
+            "goal_id": str(gw),
+            "ops": [{"op": "upsert_commitment", "commitment": wc}],
+        }
+        c_wh = mk(wh_a, bs_wh)
         _mode(db, env.oid, True, "department_scoped", "direct_consent")
         db.commit()
         wh_sub = _req(client, env, "emp_a", "post", f"/draft-cards/{c_wh}/submit")
-        assert (
-            wh_sub.status_code == 409
-            and "draft_preview_withheld" in wh_sub.json()["detail"]["codes"]
-        )
+        assert wh_sub.status_code == 409
+        assert "draft_preview_withheld" in wh_sub.json()["detail"]["codes"]
         cid = mk(fn_a)
         db.commit()
 
         def c(r: str, m: str, s: str = "") -> httpx.Response:
             return _req(client, env, r, m, f"/draft-cards/{cid}{s}")
 
-        mr = client.get(
-            f"/api/v1/bot/sessions/{bs.id}/messages",
-            params={"org_id": str(env.oid)},
-            headers=env.refs["emp_a"][3],
-        )
+        mr_u, q = f"/api/v1/bot/sessions/{bs.id}/messages", {"org_id": str(env.oid)}
+        mr = client.get(mr_u, params=q, headers=env.refs["emp_a"][3])
         dc, pv = c("emp_a", "get"), c("emp_a", "post", "/preview")
         dcj, pvj = dc.json(), pv.json()
         assert mr.status_code == 200 and "collab_draft_payloads" not in mr.text
-        assert (dc.status_code, dcj["submittable"], dcj["note"]) == (
-            200,
-            True,
-            "协作方案 草稿",
-        )
+        assert dc.status_code == 200 and dcj["submittable"]
+        assert dcj["note"] == "协作方案 草稿"
         ro = dcj["ops"][-1]["relation"]
         assert ro["source_id"] == "redacted" and ro["target_person_name"] == nm
         assert not ({"source_person_name", "extra"} & set(ro))
-        assert (
-            pv.status_code,
-            pvj["verdict"],
-            pvj["is_feasible"],
-            pvj["has_redacted_cross_department"],
-        ) == (200, "feasible", True, True)
+        assert pv.status_code == 200 and pvj["verdict"] == "feasible"
+        assert pvj["is_feasible"] and pvj["has_redacted_cross_department"]
         for r in (mr, dc, pv):
             assert "伪乙" not in r.text and "伪甲" not in r.text
             _noleak(r.text, env, ("emp_b1", "emp_b2"))
@@ -1138,18 +1121,14 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
         sub = c("emp_a", "post", "/submit")
         sj = sub.json()
         pid = UUID(sj["id"])
-        assert (sub.status_code, sj["status"], sj["has_redacted_cross_department"]) == (
-            201,
-            "pending",
-            True,
-        )
+        assert sub.status_code == 201 and sj["status"] == "pending"
+        assert sj["has_redacted_cross_department"]
         _noleak(sub.text, env, ("emp_b1", "emp_b2"))
         _mode(db, env.oid, False)
         assert c("emp_a", "post", "/preview").status_code == 404
         _mode(db, env.oid, True, "department_scoped", "direct_consent")
-        for bm in db.exec(
-            select(BotMessage).where(BotMessage.session_id == bs.id)
-        ).all():
+        qbm = select(BotMessage).where(BotMessage.session_id == bs.id)
+        for bm in db.exec(qbm).all():
             pl = json.loads(decrypt_secret(bm.ciphertext))
             pl["scope"]["is_org_admin"] = True
             bm.ciphertext = encrypt_secret(json.dumps(pl))
