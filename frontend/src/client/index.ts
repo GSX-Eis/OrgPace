@@ -1327,6 +1327,7 @@ export type {
   MyAssignment,
   MyAssignmentList,
   MyWorkload,
+  NewGoalDraftInput,
   oauthConsentData,
   oauthConsentError,
   oauthConsentErrors,

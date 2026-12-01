@@ -592,3 +592,163 @@ def test_cb8_complete_commitment_and_task_link_lifecycle(
         db.exec(CC.__table__.delete().where(CC.id.in_([cmt.id, own.id])))  # type: ignore[attr-defined]
         db.exec(Task.__table__.delete().where(Task.id.in_([t1.id, t2.id])))  # type: ignore[attr-defined]
         db.commit()
+
+
+def test_b1_new_goal_api_preview_draft_card_and_atomic_commit(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    import json
+
+    from app.core.secrets import encrypt_secret
+    from app.domains.bot.models import BotMessage, BotSession
+
+    sw, ew = W2.isoformat(), W2_E.isoformat()
+    ng = {"title": "新目标", "target_start": sw, "target_end": ew, "priority": 10}
+    wk = {"work_id": "tw", "goal_id": "d", "title": "联调", "deliverable": "D"}
+    w_op = {"op": "add_work", "work": wk | {"window_start": sw, "window_end": ew}}
+
+    def _cop(k: str, pct: int) -> dict[str, Any]:
+        c = _op(env.eid[k], env.w2, pct)["commitment"] | {"work_id": "tw"}
+        return {"op": "upsert_commitment", "commitment": c}
+
+    c_op = _cop("emp_b1", 20)
+    rl_s = {"source_id": str(env.eid["emp_a"]), "target_id": str(env.eid["emp_b1"])}
+    rl = rl_s | {"relation_id": "tr", "relation_type": "person_collaboration"}
+    r_op = {
+        "op": "add_relation",
+        "relation": rl | {"work_id": "tw", "kind": "co_create"},
+    }
+
+    def p(r: str, pt: str, js: Any = None, m: str = "post") -> Any:
+        return _call(client, env, r, m, pt, js)
+
+    def ap(r: str, pid: Any) -> Any:
+        return p(r, f"/patches/{pid}/decide", {"decision": "approved"})
+
+    def cnt(*ms: type[Any]) -> tuple[int, ...]:
+        return tuple(len(_q(db, m, org_id=env.oid)) for m in ms)
+
+    bads = (
+        {"goal_id": str(env.gm), "new_goal": ng, "ops": [w_op]},
+        {"ops": [w_op]},
+        {"new_goal": ng | {"target_end": W1.isoformat()}, "ops": [w_op]},
+        {"new_goal": ng | {"priority": 1001}, "ops": [w_op]},
+    )
+    assert all(
+        p("admin", pt, b).status_code == 422
+        for pt in ("/patches/preview", "/patches")
+        for b in bads
+    )
+
+    (g0,), (p0,) = cnt(cm.CollabGoal), cnt(CP)
+    pw = p("emp_a", "/patches/preview", {"new_goal": ng, "ops": [w_op, c_op]})
+    pk = p("admin", "/patches/preview", {"new_goal": ng, "ops": [w_op, c_op, r_op]})
+    assert pw.json()["verdict"] == "withheld"
+    assert pk.json()["is_feasible"] and cnt(cm.CollabGoal) == (g0,)
+
+    cid, cid2, bs = u(), u(), BotSession(org_id=env.oid, employee_id=env.eid["admin"])
+    db.add(bs)
+    db.flush()
+    a1 = {"new_goal": ng, "ops": [w_op, c_op], "note": "草", "allow_elastic": False}
+    a2 = {"new_goal": ng, "ops": [w_op], "note": "直", "allow_elastic": False}
+    ct = {"type": "capacity_card", "kind": "collab_patch", "title": "确"}
+    ms = [ct | {"card_id": str(i), "arguments": a} for i, a in ((cid, a1), (cid2, a2))]
+    pl = {"messages": ms, "collab_draft_payloads": {str(cid): a1, str(cid2): a2}}
+    cph = encrypt_secret(json.dumps(pl))
+    bm = BotMessage(org_id=env.oid, session_id=bs.id, role="assistant", ciphertext=cph)
+    ea_kw: dict[str, Any] = {
+        "org_id": env.oid,
+        "confirmed_by_user_id": env.uid["owner"],
+    }
+    wk_ea = CWk(employee_id=env.eid["emp_a"], week_start=W2, other_percent=10, **ea_kw)
+    db.add_all([bm, wk_ea])
+    db.commit()
+
+    def _set_b1(pct: int) -> None:
+        e_b1 = env.eid["emp_b1"]
+        q = select(CWk).where(
+            CWk.org_id == env.oid, CWk.employee_id == e_b1, CWk.week_start == W2
+        )
+        row = db.exec(q).one()
+        row.other_percent = pct
+        db.add(row)
+        db.commit()
+
+    gids, pids = list[UUID](), list[UUID]()
+
+    def _rec(res: Any) -> dict[str, Any]:
+        d = cast(dict[str, Any], res.json())
+        pids.append(UUID(d["id"]))
+        if d.get("goal_id"):
+            gids.append(UUID(d["goal_id"]))
+        return d
+
+    try:
+        dc = p("admin", f"/draft-cards/{cid}", m="get")
+        dpv = p("admin", f"/draft-cards/{cid}/preview")
+        assert dc.json()["goal_id"] is None and dc.json()["submittable"]
+        assert dpv.json()["is_feasible"] and cnt(cm.CollabGoal) == (g0,)
+
+        def sb(c: UUID) -> Any:
+            return p("admin", f"/draft-cards/{c}/submit")
+
+        s1r, s1d = sb(cid), sb(cid)
+        s1 = _rec(s1r)
+        assert s1r.status_code == 201 and s1["status"] == "pending"
+        assert s1d.json()["id"] == s1["id"] and cnt(CP, cm.CollabGoal) == (p0 + 1, g0)
+        assert ap("admin", s1["id"]).status_code == 403
+        rb = {"decision": "rejected", "reason": "满"}
+        rj = p("emp_b1", f"/patches/{s1['id']}/decide", rb)
+        assert rj.json()["status"] == "failed"
+        assert "满" not in p("admin", f"/patches/{s1['id']}", m="get").text
+        assert sb(cid).status_code == 409 and cnt(cm.CollabGoal) == (g0,)
+
+        s2r, s2d = sb(cid2), sb(cid2)
+        s2 = _rec(s2r)
+        assert s2r.status_code == 201 and s2["status"] == "committed"
+        assert s2d.json()["id"] == s2["id"] and s2d.json()["goal_id"] == s2["goal_id"]
+        assert cnt(cm.CollabGoal) == (g0 + 1,)
+
+        pl_d = {"new_goal": ng, "ops": [w_op, _cop("emp_a", 20)]}
+        pd = _rec(p("owner", "/patches", pl_d))
+        assert pd["status"] == "committed"
+        gd_d = p("owner", f"/goals/{pd['goal_id']}", m="get").json()
+        assert gd_d["status"] == "active"
+        assert [len(gd_d[k]) for k in ("works", "commitments")] == [1, 1]
+
+        p2 = _rec(p("admin", "/patches", {"new_goal": ng, "ops": [w_op, c_op, r_op]}))
+        for act in ("owner", "emp_a", "mgr_b"):
+            assert ap(act, p2["id"]).json()["status"] == "pending"
+        fin = _rec(ap("emp_b1", p2["id"]))
+        assert fin["status"] == "committed"
+        gd = p("admin", f"/goals/{fin['goal_id']}", m="get").json()
+        assert (gd["status"], gd["origin"]) == ("active", "assistant")
+        assert [len(gd[k]) for k in ("works", "commitments", "relations")] == [1, 1, 1]
+
+        pl_f = {"new_goal": ng, "ops": [w_op, _cop("emp_b1", 25)]}
+        pf = _rec(p("admin", "/patches", pl_f))
+        assert ap("mgr_b", pf["id"]).json()["status"] == "pending"
+        cnt0 = cnt(cm.CollabGoal, cm.CollabWork, cm.CollabCommitment)
+        _set_b1(50)
+        assert ap("emp_b1", pf["id"]).status_code == 409
+        db.expire_all()
+        pfg = p("admin", f"/patches/{pf['id']}", m="get").json()
+        assert pfg["status"] == "failed" and pfg["goal_id"] is None
+        assert cnt(cm.CollabGoal, cm.CollabWork, cm.CollabCommitment) == cnt0
+    finally:
+        _set_b1(20)
+        if gids:
+            for m in (cm.CollabCommitment, cm.CollabRelation, cm.CollabWork):
+                db.exec(m.__table__.delete().where(m.goal_id.in_(gids)))  # type: ignore[attr-defined]
+        cpa = cm.CollabPatchApproval
+        db.exec(cpa.__table__.delete().where(cpa.patch_id.in_(pids)))  # type: ignore[attr-defined]
+        for cls, vs in (
+            (CP, pids),
+            (cm.CollabGoal, gids),
+            (CWk, [wk_ea.id]),
+            (BotMessage, [bm.id]),
+            (BotSession, [bs.id]),
+        ):
+            if vs:
+                db.exec(cls.__table__.delete().where(cls.id.in_(vs)))  # type: ignore[attr-defined]
+        db.commit()

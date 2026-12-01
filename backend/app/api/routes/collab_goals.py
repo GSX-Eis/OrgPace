@@ -97,19 +97,26 @@ def get_collab_draft_card(
 
 def resolve_and_preview_draft_card(
     principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
-) -> tuple[UUID, list[Any], str, bool, queries.PatchPreviewOut]:
+) -> tuple[
+    UUID | None,
+    commit_gate.NewGoalDraftInput | None,
+    list[Any],
+    str,
+    bool,
+    queries.PatchPreviewOut,
+]:
     _, card, draft_pl = resolve_collab_draft_card(principal, session, card_id)
-    gid, ops, note, allow_elastic = queries.resolve_draft_card_payload(
+    gid, ng, ops, note, allow_elastic = queries.resolve_draft_card_payload(
         principal, session, card, draft_pl
     )
     pv = queries.preview_goal_patch(
         principal,
         session,
         queries.PatchPreviewInput(
-            goal_id=gid, ops=ops, note=note, allow_elastic=allow_elastic
+            goal_id=gid, new_goal=ng, ops=ops, note=note, allow_elastic=allow_elastic
         ),
     )
-    return gid, ops, note, allow_elastic, pv
+    return gid, ng, ops, note, allow_elastic, pv
 
 
 @router.post("/draft-cards/{card_id}/preview")
