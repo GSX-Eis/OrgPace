@@ -196,11 +196,13 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
 
     // 1) SpacePanel cutover + new_goal one-shot draft card + confirmation
     await setup.open(page, "A", "/assistant")
-    const cBox = await page.locator('a[href^="/collab"]').first().boundingBox()
-    const aBox = await page
-      .locator('a[href^="/assistant"]')
-      .first()
-      .boundingBox()
+    const spaceNav = page.getByRole("navigation", { name: "空间导航" })
+    const collabLink = spaceNav.getByRole("link", { name: "目标与协作" })
+    const aiLink = spaceNav.getByRole("link", { name: "AI 助手" })
+    await expect(collabLink).toBeVisible()
+    await expect(aiLink).toBeVisible()
+    const cBox = await collabLink.boundingBox()
+    const aBox = await aiLink.boundingBox()
     expect(cBox && aBox && cBox.y < aBox.y).toBeTruthy()
     const input = page.locator("textarea").first()
     await input.fill("帮我新建目标 Q1 核心网关上线 并拆出 网关改造")
