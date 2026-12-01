@@ -844,7 +844,12 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     }))
     const args = JSON.stringify({
       function: "submit_patch_for_confirmation",
-      arguments: { goal_id: goal2Id, note: "跨部门草稿", ops },
+      arguments: {
+        goal_id: goal2Id,
+        note: "跨部门草稿",
+        allow_elastic: true,
+        ops,
+      },
     })
     const delta = done
       ? { role: "assistant", content: "ok" }
