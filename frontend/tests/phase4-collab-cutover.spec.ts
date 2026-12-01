@@ -72,7 +72,10 @@ async function mockHist(
   }
   await page.route(`${b}/demands/${hId}`, (r) => r.fulfill({ json: dem }))
   await page.route(`${b}/demands/${hId}/basis`, (r) =>
-    r.fulfill({ json: { basis_url: "b", items: [] } }),
+    r.fulfill({ json: { data: [], count: 0 } }),
+  )
+  await page.route(`${b}/demands/${hId}/history`, (r) =>
+    r.fulfill({ json: { proposals: [] } }),
   )
   await page.route(`${b}/planning/cases/${cId}`, (r) =>
     r.fulfill({ json: pCase }),
