@@ -907,7 +907,7 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     await new Promise<void>((r) => llm.close(() => r()))
   }
 
-  // 7. Legacy /capacity zero-regression check.
+  // 7. Legacy /capacity read-only archive banner & personal workload zero-regression check.
   await page.goto("/capacity")
   await expect(
     page.getByRole("heading", { name: "我的负荷", exact: true }),
@@ -917,5 +917,9 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   await expect(
     page.getByRole("heading", { name: "协作需求", exact: true }),
   ).toBeVisible()
-  await expect(page.getByRole("button", { name: "新建需求" })).toBeVisible()
+  await expect(
+    page.getByRole("region", { name: "旧版部门需求只读归档提示" }),
+  ).toBeVisible()
+  await expect(page.getByRole("link", { name: "前往协作工作台" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "新建需求" })).toHaveCount(0)
 })

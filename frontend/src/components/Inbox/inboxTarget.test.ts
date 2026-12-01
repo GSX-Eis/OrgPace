@@ -141,7 +141,38 @@ test("resolveInboxTarget falls back safely when target_type is absent", () => {
   equal(resolveInboxTarget({ kind: "profile_edited" }), null)
 })
 
-test("messageText strips trailing capacity URLs without altering non-capacity items", () => {
+test("resolveInboxTarget routes RT feedback links to assistant and falls back when redacted", () => {
+  deepEqual(
+    resolveInboxTarget({
+      kind: "capacity",
+      target_type: "capacity",
+      target_id: SAMPLE_ID,
+      message: `协作目标存在变动影响，请前往助手重排。\n/assistant?collab_goal=${SAMPLE_ID}&rt_event=abc123def456`,
+    }),
+    {
+      to: "/assistant",
+      search: { collab_goal: SAMPLE_ID, rt_event: "abc123def456" },
+      labelKey: "inbox.capacityLinks.rescheduleInAssistant",
+    },
+  )
+  deepEqual(
+    resolveInboxTarget({
+      kind: "capacity",
+      target_type: "capacity",
+      target_id: null,
+      message: "受协作可见性限制，详情已脱敏。",
+    }),
+    STATIC_CAP_FALLBACK,
+  )
+})
+
+const STATIC_CAP_FALLBACK = {
+  to: "/capacity" as const,
+  search: {},
+  labelKey: "inbox.capacityLinks.viewDetails" as const,
+}
+
+test("messageText strips trailing capacity and RT feedback URLs without altering non-capacity items", () => {
   equal(
     messageText({
       kind: "capacity",
@@ -155,6 +186,13 @@ test("messageText strips trailing capacity URLs without altering non-capacity it
       message: "Tracking update.\n/capacity?tab=borrows",
     }),
     "Tracking update.",
+  )
+  equal(
+    messageText({
+      kind: "capacity",
+      message: `Goal alert.\n/assistant?collab_goal=${SAMPLE_ID}&rt_event=evt99`,
+    }),
+    "Goal alert.",
   )
   equal(
     messageText({

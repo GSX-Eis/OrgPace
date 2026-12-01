@@ -326,8 +326,7 @@ export function CollabApprovalPanel({
               <div className="flex flex-wrap gap-1.5">
                 {p.group_members.map((m) => (
                   <Badge key={m.patch_id} variant="secondary">
-                    {m.goal_title || t("collab.newGoalDraftBadge")} ·{" "}
-                    {collabLabel(m.status)}
+                    {`${m.goal_title || t("collab.newGoalDraftBadge")} · ${collabLabel(m.status)}`}
                   </Badge>
                 ))}
               </div>
