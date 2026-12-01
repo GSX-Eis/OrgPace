@@ -1,5 +1,6 @@
 """Unit, Spec-First counterexample, and invariant tests for diagnose_bottlenecks."""
 
+import copy
 import random
 from datetime import date, timedelta
 
@@ -36,6 +37,7 @@ CR, REQ, CE, WN, GN = (
     WorkNode,
     GoalNode,
 )
+OPW, MC, DC = OverloadedPersonWeek, MenteeCandidate, DisplaceableCommitment
 
 
 def _wa(
@@ -45,10 +47,8 @@ def _wa(
     fc: int | None = None,
     src: str = "confirmed",
     ext: int = 0,
-    reg: int = 70,
-    el: int = 100,
 ) -> WeeklyAvailability:
-    return WeeklyAvailability(ws, cap, reg, el, other, fc, src, ext)  # type: ignore[arg-type]
+    return WeeklyAvailability(ws, cap, 70, 100, other, fc, src, ext)  # type: ignore[arg-type]
 
 
 def _p(
@@ -93,10 +93,8 @@ def test_a1_missing_goal_or_no_overload_returns_empty() -> None:
         (_w("w1"),),
         commitments=(_c("c1", "p1", "w1", 40),),
     )
-    assert diagnose_bottlenecks(g, "nonexistent") == BottleneckDiagnosis(
-        target_goal_id="nonexistent"
-    )
-    assert diagnose_bottlenecks(g, "g1") == BottleneckDiagnosis(target_goal_id="g1")
+    assert diagnose_bottlenecks(g, "nonexistent") == BottleneckDiagnosis("nonexistent")
+    assert diagnose_bottlenecks(g, "g1") == BottleneckDiagnosis("g1")
 
     g_other = WorldGraph(
         (_p("p1", was=(_wa(W1, other=20),)), _p("p2", was=(_wa(W1, other=40),))),
@@ -104,22 +102,11 @@ def test_a1_missing_goal_or_no_overload_returns_empty() -> None:
         (_w("w1", "g1"), _w("w2", "g2")),
         commitments=(_c("c1", "p1", "w1", 40), _c("c2", "p2", "w2", 50)),
     )
-    assert diagnose_bottlenecks(g_other, "g1") == BottleneckDiagnosis(
-        target_goal_id="g1"
-    )
+    assert diagnose_bottlenecks(g_other, "g1") == BottleneckDiagnosis("g1")
 
 
 @pytest.mark.parametrize(
-    (
-        "allow_elastic",
-        "other",
-        "allocs",
-        "expected_reason",
-        "expected_load",
-        "expected_reg_ex",
-        "expected_hard_ex",
-        "expected_wids",
-    ),
+    ("elastic", "other", "allocs", "reason", "load", "reg_ex", "hard_ex", "wids"),
     [
         (False, 30, (("w1", 50),), "over_capacity", 80, 10, 10, ("w1",)),
         (True, 35, (("w1", 50),), "over_regular_cap", 85, 15, 0, ("w1",)),
@@ -136,35 +123,74 @@ def test_a1_missing_goal_or_no_overload_returns_empty() -> None:
     ],
 )
 def test_a2_a3_regular_vs_elastic_overload(
-    allow_elastic: bool,
+    elastic: bool,
     other: int,
     allocs: tuple[tuple[str, int], ...],
-    expected_reason: BottleneckReason,
-    expected_load: int,
-    expected_reg_ex: int,
-    expected_hard_ex: int,
-    expected_wids: tuple[str, ...],
+    reason: BottleneckReason,
+    load: int,
+    reg_ex: int,
+    hard_ex: int,
+    wids: tuple[str, ...],
 ) -> None:
-    p = _p("p1", was=(_wa(W1, cap=100, other=other, reg=70, el=100),))
+    p = _p("p1", was=(_wa(W1, cap=100, other=other),))
     works = tuple(_w(wid, "g1") for wid, _ in allocs)
     comms = tuple(_c(f"c_{wid}", "p1", wid, pct) for wid, pct in allocs)
-    diag = diagnose_bottlenecks(
-        WorldGraph((p,), (GN("g1", "T", W1, D5, 5),), works, commitments=comms),
-        "g1",
-        allow_elastic=allow_elastic,
-    )
+    g = WorldGraph((p,), (GN("g1", "T", W1, D5, 5),), works, commitments=comms)
+    diag = diagnose_bottlenecks(g, "g1", allow_elastic=elastic)
     assert diag.overloaded_people == (
-        OverloadedPersonWeek(
-            "p1",
-            W1,
-            expected_load,
-            70,
-            100,
-            expected_reg_ex,
-            expected_hard_ex,
-            expected_reason,
-            expected_wids,
+        OPW("p1", W1, load, 70, 100, reg_ex, hard_ex, reason, wids, False),
+    )
+
+
+@pytest.mark.parametrize(
+    "elastic,pct,expected", [(False, 80, 10), (True, 110, 10), (True, 80, None)]
+)
+def test_unknown_other_is_not_exact(
+    elastic: bool, pct: int, expected: int | None
+) -> None:
+    graph = WorldGraph(
+        (_p("bn", was=(_wa(other=None, fc=None, src="unconfirmed"),)),),
+        (GN("g1", "T", W1, D5, 5),),
+        (_w("w1"),),
+        commitments=(_c("c1", "bn", "w1", pct),),
+    )
+    rows = diagnose_bottlenecks(graph, "g1", allow_elastic=elastic).overloaded_people
+    if expected is None:
+        assert rows == ()
+    else:
+        assert len(rows) == 1
+        assert rows[0].reason == "over_capacity" and rows[0].lower_bound is True
+        assert rows[0].hard_excess_percent == expected
+
+
+@pytest.mark.parametrize(
+    "other_work,mapping,expected",
+    [(False, None, ()), (False, {"be": ("qa",)}, ("jr",)), (True, None, ("jr",))],
+)
+def test_adjacency_requires_other_work_or_mapping(
+    other_work: bool,
+    mapping: dict[str, tuple[str, ...]] | None,
+    expected: tuple[str, ...],
+) -> None:
+    be, qa = REQ("be", "senior"), REQ("qa", "senior")
+    works = (
+        (_w("w1", reqs=(be,)), _w("w2", reqs=(qa,)))
+        if other_work
+        else (_w("w1", reqs=(be, qa)),)
+    )
+    graph = WorldGraph(
+        (
+            _p("bn", was=(_wa(other=0),)),
+            _p("jr", (CR("qa", "senior", "confirmed", 2),), (_wa(other=0),)),
         ),
+        (GN("g1", "T", W1, D5, 5),),
+        works,
+        commitments=(_c("c1", "bn", "w1", 80),),
+    )
+    d = diagnose_bottlenecks(graph, "g1", adjacent_capabilities=mapping)
+    assert (
+        tuple(m.person_id for m in d.mentee_candidates if m.required_capability == "be")
+        == expected
     )
 
 
@@ -174,48 +200,35 @@ def test_a4_a5_mentee_candidates_honesty_filters_and_adjacent() -> None:
         (CR("be", "expert", "confirmed", 5),),
         (_wa(W1, other=30), _wa(W2, other=30)),
     )
-    zero_hist = _p(
+    zero = _p(
         "zero",
         (CR("be", "junior", "unverified", 0),),
-        (
-            _wa(W1, other=None, fc=None, src="unconfirmed"),
-            _wa(W2, other=20, fc=None, src="unconfirmed"),
-        ),
+        (_wa(W1, other=None, src="unconfirmed"), _wa(W2, other=20, src="unconfirmed")),
     )
-    inactive_p = _p(
+    off = _p(
         "off", (CR("be", "junior", "unverified", 0),), (_wa(W1, other=0),), active=False
     )
-    qualified = _p(
+    qual = _p(
         "qual",
         (CR("be", "senior", "confirmed", 2), CR("go", "senior", "confirmed", 3)),
         (_wa(W1, other=10),),
     )
-    needs_sup = _p(
+    ns = _p(
         "ns",
         (CR("be", "needs_support", "confirmed", 1),),
         (_wa(W1, other=20), _wa(W2, other=None, fc=30, src="agent_auto")),
         dept="dept-b",
     )
-    no_ev = _p("noev", (CR("be", "senior", "confirmed", 0),), (_wa(W1, other=50),))
-    adj_map = _p("adj_m", (CR("go", "senior", "confirmed", 3),), (_wa(W1, other=25),))
-    adj_goal = _p("adj_g", (CR("qa", "mid", "confirmed", 2),), (_wa(W2, other=15),))
-    qa_owner = _p(
+    noev = _p("noev", (CR("be", "senior", "confirmed", 0),), (_wa(W1, other=50),))
+    adj_m = _p("adj_m", (CR("go", "senior", "confirmed", 3),), (_wa(W1, other=25),))
+    adj_g = _p("adj_g", (CR("qa", "mid", "confirmed", 2),), (_wa(W2, other=15),))
+    qa_o = _p(
         "qa_o",
         (CR("qa", "senior", "confirmed", 4),),
         (_wa(W1, other=10), _wa(W2, other=10)),
     )
     g = WorldGraph(
-        (
-            bn,
-            zero_hist,
-            inactive_p,
-            qualified,
-            needs_sup,
-            no_ev,
-            adj_map,
-            adj_goal,
-            qa_owner,
-        ),
+        (bn, zero, off, qual, ns, noev, adj_m, adj_g, qa_o),
         (GN("g1", "T", W1, D13, 5),),
         (
             _w("w1", "g1", W1, D13, (REQ("be", "senior"),)),
@@ -228,10 +241,8 @@ def test_a4_a5_mentee_candidates_honesty_filters_and_adjacent() -> None:
     )
     diag = diagnose_bottlenecks(g, "g1", adjacent_capabilities={"be": ("go",)})
     assert diag.mentee_candidates == (
-        MenteeCandidate(
-            "noev", "be", "same_capability", "senior", "confirmed", 0, ((W1, 20),)
-        ),
-        MenteeCandidate(
+        MC("noev", "be", "same_capability", "senior", "confirmed", 0, ((W1, 20),)),
+        MC(
             "ns",
             "be",
             "same_capability",
@@ -240,35 +251,21 @@ def test_a4_a5_mentee_candidates_honesty_filters_and_adjacent() -> None:
             1,
             ((W1, 50), (W2, 40)),
         ),
-        MenteeCandidate(
-            "adj_g", "be", "adjacent_capability", None, None, 0, ((W2, 55),)
-        ),
-        MenteeCandidate(
-            "adj_m", "be", "adjacent_capability", None, None, 0, ((W1, 45),)
-        ),
-        MenteeCandidate(
-            "qa_o",
-            "be",
-            "adjacent_capability",
-            None,
-            None,
-            0,
-            ((W1, 30), (W2, 30)),
-        ),
+        MC("adj_g", "be", "adjacent_capability", None, None, 0, ((W2, 55),)),
+        MC("adj_m", "be", "adjacent_capability", None, None, 0, ((W1, 45),)),
+        MC("qa_o", "be", "adjacent_capability", None, None, 0, ((W1, 30), (W2, 30))),
     )
 
 
 def test_a6_displaceable_commitments_priority_and_dedup() -> None:
-    c_tgt, c_hi, c_eq = (
+    ct, ch, ce = (
         _c("ct", "bn", "wt", 40, W1, D5),
         _c("ch", "bn", "wh", 15, W1, D13),
         _c("ce", "bn", "we", 15, W1, D13),
     )
-    c_lo, c_lo2 = _c("cl", "bn", "wl", 20, W1, D13), _c("cl2", "bn", "wl", 10, W3, D20)
+    cl, cl2 = _c("cl", "bn", "wl", 20, W1, D13), _c("cl2", "bn", "wl", 10, W3, D20)
     bn = _p(
-        "bn",
-        was=(_wa(W1, other=0), _wa(W2, other=0), _wa(W3, other=0)),
-        ac=(c_lo, c_eq),
+        "bn", was=(_wa(W1, other=0), _wa(W2, other=0), _wa(W3, other=0)), ac=(cl, ce)
     )
     g = WorldGraph(
         (bn,),
@@ -284,13 +281,11 @@ def test_a6_displaceable_commitments_priority_and_dedup() -> None:
             _w("we", "ge", W1, D13),
             _w("wl", "gl", W1, D20),
         ),
-        commitments=(c_tgt, c_hi, c_eq, c_lo, c_lo2),
+        commitments=(ct, ch, ce, cl, cl2),
     )
     diag = diagnose_bottlenecks(g, "gt")
     assert [o.week_start for o in diag.overloaded_people] == [W1]
-    assert diag.displaceable_commitments == (
-        DisplaceableCommitment("bn", "cl", "gl", 2, "wl", 20, (W1,)),
-    )
+    assert diag.displaceable_commitments == (DC("bn", "cl", "gl", 2, "wl", 20, (W1,)),)
 
 
 def test_a7_a8_determinism_immutability_and_purity_gate() -> None:
@@ -313,14 +308,17 @@ def test_a7_a8_determinism_immutability_and_purity_gate() -> None:
             "p3", (CR("fe", "senior", "confirmed", 3),), (_wa(W1, other=20),), dept="dz"
         ),
     ]
-    goals = [GN("g1", "T", W1, D13, 5), GN("g0", "L", W1, D13, 1)]
-    works = [_w("w1", "g1", W1, D13, (REQ("be", "senior"),)), _w("w0", "g0", W1, D13)]
-    comms = [_c("c1", "p1", "w1", 40, W1, D13), _c("c2", "p1", "w0", 25, W1, D5)]
-    base = diagnose_bottlenecks(
-        WorldGraph(tuple(people), tuple(goals), tuple(works), commitments=tuple(comms)),
-        "g1",
-        adjacent_capabilities={"be": ("fe",)},
+    goals, works = (
+        [GN("g1", "T", W1, D13, 5), GN("g0", "L", W1, D13, 1)],
+        [_w("w1", "g1", W1, D13, (REQ("be", "senior"),)), _w("w0", "g0", W1, D13)],
     )
+    comms = [_c("c1", "p1", "w1", 40, W1, D13), _c("c2", "p1", "w0", 25, W1, D5)]
+    base_g = WorldGraph(
+        tuple(people), tuple(goals), tuple(works), commitments=tuple(comms)
+    )
+    snap = copy.deepcopy(base_g)
+    baseline = diagnose_bottlenecks(base_g, "g1", adjacent_capabilities={"be": ("fe",)})
+    assert base_g == snap
     for _ in range(5):
         ps, gs, ws, cs = list(people), list(goals), list(works), list(comms)
         for lst in (ps, gs, ws, cs):
@@ -331,7 +329,7 @@ def test_a7_a8_determinism_immutability_and_purity_gate() -> None:
                 "g1",
                 adjacent_capabilities={"be": ("fe",)},
             )
-            == base
+            == baseline
         )
 
 
@@ -362,7 +360,7 @@ def test_invariant_cross_check_with_validate_and_properties() -> None:
                     ),
                 ),
                 tuple(
-                    _wa(ws, other=None, fc=None, src="unconfirmed")
+                    _wa(ws, other=None, src="unconfirmed")
                     if rng.random() < 0.15
                     else _wa(ws, other=rng.choice((0, 10, 20, 30)))
                     for ws in weeks
@@ -412,14 +410,14 @@ def test_invariant_cross_check_with_validate_and_properties() -> None:
             for o in diag.overloaded_people
             if o.reason == "over_capacity"
         } == (val_over & target_pw)
-        assert (
-            {
-                (o.person_id, o.week_start)
-                for o in diag.overloaded_people
-                if o.reason == "over_regular_cap"
-            }
-            - val_ins
-        ) == (val_el & target_pw)
+        assert {
+            (o.person_id, o.week_start)
+            for o in diag.overloaded_people
+            if o.reason == "over_regular_cap"
+        } == (val_el & target_pw)
+        assert {
+            (o.person_id, o.week_start) for o in diag.overloaded_people if o.lower_bound
+        } == (val_over & val_ins & target_pw)
         ov_pw = {(o.person_id, o.week_start) for o in diag.overloaded_people}
         pmap = {p.person_id: p for p in g.people}
         for m in diag.mentee_candidates:
