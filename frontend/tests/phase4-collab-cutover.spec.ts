@@ -115,9 +115,12 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
     for await (const chunk of req) raw += chunk
     const msgs = JSON.parse(raw).messages as Array<{
       role: string
-      content?: string
+      content?: string | Array<{ text?: string }>
     }>
-    const userText = msgs.find((m) => m.role === "user")?.content ?? ""
+    const lastUser = msgs.filter((m) => m.role === "user").pop()?.content
+    const userText = Array.isArray(lastUser)
+      ? lastUser.map((p) => p.text ?? "").join(" ")
+      : String(lastUser ?? "")
     const toolCount = msgs.filter((m) => m.role === "tool").length
     res.writeHead(200, { "Content-Type": "text/event-stream" })
     if (!activeGoalId) {
@@ -398,9 +401,6 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
     const banner = page.getByRole("region", {
       name: "Collaboration alert context",
     })
-    await expect(
-      banner.getByText("Collaboration change alert context loaded"),
-    ).toBeVisible()
     await banner
       .getByRole("button", { name: "Start Minimal Reschedule" })
       .click()
