@@ -204,10 +204,23 @@ class CollabPatch(TenantRecord, table=True):
         _tfk("goal_id", "collab_goal"),
         _mfk("proposed_by_user_id"),
         _ck("base_revision >= 1", "ck_collab_patch_base_revision"),
+        _ck(
+            "goal_id IS NOT NULL OR new_goal_payload IS NOT NULL",
+            "ck_collab_patch_goal_or_new_goal",
+        ),
+        _ck(
+            "status <> 'committed' OR goal_id IS NOT NULL",
+            "ck_collab_patch_committed_goal",
+        ),
         _ix("ix_collab_patch_org_status_hold", "org_id", "status", "hold_expires_at"),
         _ix("ix_collab_patch_org_goal", "org_id", "goal_id"),
+        _ix("ix_collab_patch_org_group", "org_id", "patch_group_id"),
     )
-    goal_id: UUID
+    goal_id: UUID | None = None
+    new_goal_payload: dict[str, JsonValue] | None = Field(
+        default=None, sa_column=sa.Column(JSONB(none_as_null=True), nullable=True)
+    )
+    patch_group_id: UUID | None = None
     kind: PatchKind = _ef(PatchKind)
     status: PatchStatus = _ef(PatchStatus, PatchStatus.PENDING)
     fail_reason: str | None = None
