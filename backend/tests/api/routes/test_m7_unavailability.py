@@ -269,12 +269,19 @@ def test_unavailability_overload_audit_and_inactive(
 
 
 def test_requester_cannot_read_unavailability(
-    mcp_capacity: tuple, db: Session, client: TestClient
+    mcp_capacity: tuple,
+    db: Session,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import json
 
+    from app.mcp import server as mcp_server
     from tests.api.routes.test_m6_capacity_mcp import listing, use
     from tests.api.routes.test_m6_capacity_workload import headers
+
+    # Phase 5 Batch 5a retirement boundary: this test seeds a demand via legacy MCP submit_demand.
+    monkeypatch.setattr(mcp_server, "_PHASE5A_LEGACY_MCP_TOOLS_TEST_COMPAT", True)
 
     people, body, auth = mcp_capacity
     person = people["E04"]

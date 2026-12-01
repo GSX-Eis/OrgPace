@@ -48,6 +48,17 @@ from app.mcp.oauth import resource_url
 logger = logging.getLogger(__name__)
 
 TOOLS = {tool.name: tool for tool in (*EMPLOYEE_TOOLS, *MANAGER_TOOLS)}
+_FROZEN_LEGACY_MCP_TOOLS: frozenset[str] = frozenset(
+    {
+        "submit_demand",
+        "reply_demand",
+        "respond_demand",
+        "request_extension",
+        "simulate_plan",
+    }
+)
+# Phase 5 Batch 5a retirement boundary — hard-coded False in production (no env/config override).
+_PHASE5A_LEGACY_MCP_TOOLS_TEST_COMPAT: bool = False
 
 
 def available_tools(principal: Principal, session: Session) -> dict[str, EmployeeTool]:
@@ -59,19 +70,34 @@ def available_tools(principal: Principal, session: Session) -> dict[str, Employe
             or principal.is_org_admin
             or bool(principal.managed_department_ids)
         )
+        frozen = (
+            frozenset()
+            if _PHASE5A_LEGACY_MCP_TOOLS_TEST_COMPAT
+            else _FROZEN_LEGACY_MCP_TOOLS
+        )
         tools.update(
             (tool.name, tool)
             for tool in CAPACITY_TOOLS
-            if can_request
-            or tool.name
-            not in ("list_capacity_departments", "capacity_reference", "submit_demand")
+            if tool.name not in frozen
+            and (
+                can_request
+                or tool.name
+                not in (
+                    "list_capacity_departments",
+                    "capacity_reference",
+                    "submit_demand",
+                )
+            )
         )
         tools.update(
             (tool.name, tool)
             for tool in COORDINATION_TOOLS
-            if tool.name not in {"simulate_plan", "compare_plan_options"}
-            or principal.is_org_admin
-            or principal.managed_department_ids
+            if tool.name not in frozen
+            and (
+                tool.name not in {"simulate_plan", "compare_plan_options"}
+                or principal.is_org_admin
+                or principal.managed_department_ids
+            )
         )
     return tools
 
@@ -138,7 +164,12 @@ def invoke(
         tool = None
         try:
             tools = available_tools(principal, session)
-            tool = tools.get(params.name)
+            tool = (
+                None
+                if not _PHASE5A_LEGACY_MCP_TOOLS_TEST_COMPAT
+                and params.name in _FROZEN_LEGACY_MCP_TOOLS
+                else tools.get(params.name)
+            )
             record_audit(
                 session,
                 org_id=principal.org_id,

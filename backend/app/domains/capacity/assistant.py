@@ -186,6 +186,11 @@ FORECAST_PREPARE_NAMES = frozenset(
     {"prepare_forecast_policy", "prepare_forecast_event"}
 )
 FORECAST_CARD_KINDS = frozenset({"forecast_policy", "forecast_event"})
+_FROZEN_LEGACY_CARD_KINDS = frozenset(
+    {"demand", "demand_response", "demand_reply", "extension_request"}
+)
+# Phase 5 Batch 5a retirement boundary — hard-coded False in production (no env/config override).
+_PHASE5A_LEGACY_CARD_TEST_COMPAT: bool = False
 TITLES = {name: t.description for name, t in READS.items()} | {
     name: title for name, (_, _, title) in PREPARES.items()
 }
@@ -761,6 +766,13 @@ def act(
     card.actions = []
     if action.action == "cancel_capacity":
         card.status, card.result = "cancelled", tr("已取消，未提交")
+        return card
+    if not _PHASE5A_LEGACY_CARD_TEST_COMPAT and card.kind in _FROZEN_LEGACY_CARD_KINDS:
+        card.status = "failed"
+        card.result = tr(
+            "旧版部门需求协同写入已归档冻结，请前往「协作工作台」发起和确认协作安排。"
+        )
+        card.detail_link = s.CardLink(label=tr("前往协作工作台"), href="/collab")
         return card
     try:
         require_enabled(p, db)
