@@ -1078,7 +1078,7 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
     ] + [{"op": "add_relation", "relation": rl}]
     bs, cards = store.create_session(db, ea_p, "web"), list[Any]()
     nt = "GraphPatch 草稿"
-    fn_a = {"goal_id": str(env.gid), "ops": ops, "note": nt, "allow_elastic": False}
+    fn_a = {"goal_id": str(env.gid), "ops": ops, "note": nt, "allow_elastic": True}
     cf = collab_tools.call_collab_function
     pid: UUID | None = None
     try:
