@@ -1009,7 +1009,7 @@ def test_r2_b2_preview_exclude_patch_id_semantic_guards(
         )
     )
     db.flush()
-    p_h, p_d = _mk_p(db, env, [op]), _mk_p(db, env, [_cm(ae, env.w2, 25)])
+    p_h, p_d = _mk_p(db, env, [op]), _mk_p(db, env, [_cm(ae, env.w2, 5)])
     pk: dict[str, Any] = {
         "id": po,
         "org_id": env.oid,
