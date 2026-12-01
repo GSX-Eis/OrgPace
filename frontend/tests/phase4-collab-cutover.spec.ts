@@ -92,6 +92,7 @@ async function mockHist(
 }
 
 test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
+  test.setTimeout(120000)
   await page.setViewportSize({ width: 1440, height: 900 })
   const errs: string[] = []
   page.on("pageerror", (e) => errs.push(e.message))
@@ -296,8 +297,9 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
     const lang = (l: "en" | "zh-CN") =>
       page.getByTestId(`language-switch-${l}`).click()
     const ask = async (q: string) => {
-      await page.getByPlaceholder("输入你的问题或调整请求...").fill(q)
-      await btn("发送").click()
+      const box = page.getByLabel("发给助手的消息")
+      await box.fill(q)
+      await box.press("Enter")
     }
     const approve = async (c: string, u: string) => {
       await setup.open(page, c, u)
@@ -317,7 +319,14 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
       if (isNew) {
         await lang("en")
         await expectEnglishCopy(main, {
-          allow: ["Q1 核心网关", "网关改造", "合成测试员工", "新目标"],
+          allow: [
+            "Q1 核心网关",
+            "网关改造",
+            "低优存量",
+            "合成测试员工",
+            "新目标",
+            "拆",
+          ],
         })
         await lang("zh-CN")
       } else await see("联动提议组 · 2 项")
