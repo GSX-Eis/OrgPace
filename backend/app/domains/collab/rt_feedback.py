@@ -98,10 +98,7 @@ def _before_after(
         if p is None or not p.active:
             return None
         if isinstance(bw := pm.get("before_weeks"), Mapping) and bw:
-            aw = pm.get("after_weeks")
-            ok_aw = isinstance(aw, Mapping) and bool(aw)
-            af = _restore_weeks(cur, p, aw, rc) if ok_aw else cur  # type: ignore[arg-type]
-            return _restore_weeks(cur, p, bw, rc), af
+            return _restore_weeks(cur, p, bw, rc), cur
         if (ws := _dt(pm.get("week_start"))) is None:
             return None
         cut, oth = _oi(pm, "capacity_deduction_percent"), _oi(pm, "other_percent")

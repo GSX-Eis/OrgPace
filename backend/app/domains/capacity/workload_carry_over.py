@@ -34,8 +34,10 @@ from app.domains.capacity.schemas import (
     Via,
 )
 from app.domains.capacity.settings import require_enabled
+from app.domains.capacity.workload_weeks import snapshot_employee_weeks
 from app.domains.org.models import Department, Employee, EmploymentStatus
 from app.i18n import bilingual, tr
+from app.worker.enqueue import defer_rt_feedback
 
 
 def _manageable_employees(
@@ -354,6 +356,16 @@ def commit_carry_over(
     )
     session.add(batch)
     session.flush()
+    before_by_emp = {
+        item.employee_id: snapshot_employee_weeks(
+            session,
+            principal.org_id,
+            item.employee_id,
+            item.week_start,
+            item.week_start,
+        )
+        for item in body.items
+    }
     now = utc_now()
     saved_items: list[CapacityCarryOverItem] = []
     for item in body.items:
@@ -433,6 +445,23 @@ def commit_carry_over(
     refresh_org_forecasts(
         session, principal.org_id, employee_ids=[e.id for e in subjects]
     )
+    session.flush()
+    for item in body.items:
+        bw = before_by_emp[item.employee_id]
+        snap = bw.get(item.week_start.isoformat(), {})
+        prev = (
+            snap["other_percent"]
+            if snap.get("other_percent") is not None
+            else snap.get("forecast_other_percent")
+        )
+        if item.other_percent > (prev if isinstance(prev, int) else 0):
+            defer_rt_feedback(
+                session,
+                principal.org_id,
+                "load_change",
+                item.employee_id,
+                {"before_weeks": bw, "source": "carry_over"},
+            )
     creator_name = user_names(session, principal.org_id, {principal.user_id}).get(
         principal.user_id, tr("部门经理")
     )
@@ -491,6 +520,19 @@ def revert_carry_over(
             or subject.department_id not in principal.managed_department_ids
         ):
             raise CapacityForbidden()
+    before_by_emp: dict[UUID, dict[str, dict[str, int | str | None]]] = defaultdict(
+        dict
+    )
+    for item in items:
+        before_by_emp[item.employee_id].update(
+            snapshot_employee_weeks(
+                session,
+                principal.org_id,
+                item.employee_id,
+                item.week_start,
+                item.week_start,
+            )
+        )
     for item in items:
         current = session.exec(
             select(CapacityWeek).where(
@@ -536,6 +578,15 @@ def revert_carry_over(
         principal.org_id,
         employee_ids=list({item.employee_id for item in items}),
     )
+    session.flush()
+    for emp_id, bw in before_by_emp.items():
+        defer_rt_feedback(
+            session,
+            principal.org_id,
+            "load_change",
+            emp_id,
+            {"before_weeks": bw, "source": "carry_over_revert"},
+        )
     audit(
         principal,
         session,
