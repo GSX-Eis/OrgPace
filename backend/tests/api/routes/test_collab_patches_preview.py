@@ -13,11 +13,13 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session, col, select
 
+from app.authz.deps import get_org_principal
 from app.authz.principal import Principal
 from app.core.db import engine
-from app.core.secrets import encrypt_secret
+from app.core.secrets import SecretUnavailable, decrypt_secret, encrypt_secret
 from app.core.security import create_access_token
 from app.domains.audit.models import ActorKind, AuditEvent
+from app.domains.bot import collab_tools, core, store
 from app.domains.bot.models import BotMessage, BotSession
 from app.domains.capability import models as capm
 from app.domains.capacity import models as cap
@@ -834,7 +836,16 @@ def test_cb5_preview_pending_hold_consistency_and_exclude_patch_id(
         k = "new_resource_conflict_chains"
         assert di0["new_overloaded_weeks"] == ddi["new_overloaded_weeks"]
         assert di0[k] == ddi[k]
-        di1 = pv(exclude_patch_id=str(p1))["diff_impact"]
+        bad_ex = {"goal_id": str(env.gid), "ops": [op], "exclude_patch_id": str(p1)}
+        assert (
+            _req(
+                client, env, "admin", "post", "/patches/preview", json=bad_ex
+            ).status_code
+            == 422
+        )
+        _del_p(db, p1)
+        p2 = _mk_p(db, env, [op])
+        di1 = pv(exclude_patch_id=str(p2))["diff_impact"]
         assert [aid, w2s] not in di1["new_overloaded_weeks"]
     finally:
         _del_p(db, p2)
@@ -871,7 +882,7 @@ def test_cb4_patch_ops_projection_enriches_visible_and_redacts_cross_dept(
 
 
 def test_cb1_draft_cards_read_isolation_and_zero_writes(
-    env: _Env, client: TestClient, db: Session
+    env: _Env, client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     aid, cid, cid_sh, cid_ex = env.refs["emp_a"][1], u(), u(), u()
     exp_at = datetime.now(UTC) - timedelta(hours=3)
@@ -917,6 +928,16 @@ def test_cb1_draft_cards_read_isolation_and_zero_writes(
         assert (di_ := pj["diff_impact"]) is None or not di_["new_overloaded_weeks"]
         assert all(gc(r).status_code == 404 for r in ("emp_b1", "admin", "foreign"))
         assert all(gc("emp_a", x).status_code == 404 for x in (u(), cid_sh, cid_ex))
+        real_read = store.messages_for
+
+        def _read_fail(s: Session, row: Any, **kw: Any) -> Any:
+            if row.id == bs_exp.id:
+                raise SecretUnavailable()
+            return real_read(s, row, **kw)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(store, "messages_for", _read_fail)
+            assert gc("emp_a").status_code == 200
         assert _freeze(db, env.oid) == before
     finally:
         for t_, vs in ((BotMessage, bm_ids), (BotSession, bs_ids)):
@@ -939,3 +960,195 @@ def test_cb4_visible_work_restructure_roundtrip(kind: str) -> None:
     sw = kind == "split_work"
     ek, ev = ("work_title", "A") if sw else ("source_work_titles", ["A", "B"])
     assert out[0][ek] == ev
+
+
+def test_r2_b3_person_collaboration_whitelist_strips_spoofed_names(
+    env: _Env, db: Session
+) -> None:
+    ea_u, ea_e, nm = env.refs["emp_a"][:3]
+    b1_e, b2_e = env.refs["emp_b1"][1], env.refs["emp_b2"][1]
+    ea_p = get_org_principal(env.oid, db.get_one(User, ea_u), db)
+    emps, vm = (
+        queries._people(db, env.oid)[0],
+        queries.cp.VisibilityMode.DEPARTMENT_SCOPED,
+    )
+
+    def _r(rt: str, s: UUID, t: UUID, k: str) -> dict[str, Any]:
+        d = {"relation_id": str(u()), "relation_type": rt, "source_id": str(s)}
+        d |= {"target_id": str(t), "kind": k, "work_id": str(env.w2)}
+        d |= {"source_person_name": "伪S", "target_person_name": "伪T", "extra": "X"}
+        return {"op": "add_relation", "relation": d}
+
+    raw = [
+        _r("person_collaboration", b1_e, ea_e, "co_create"),
+        _r("person_collaboration", ea_e, b2_e, "co_create"),
+        _r("person_collaboration", ea_e, ea_e, "co_create"),
+        _r("work_dependency", env.w1, env.w2, "finish_to_start"),
+    ]
+    ro, red = queries._redact_ops(
+        raw, ea_p, vm, emps, False, ea_u, {str(env.w2): "联调"}
+    )
+    r0, r1, r2, r3 = (x["relation"] for x in ro)
+    assert red and r0["source_id"] == "redacted" and r0["target_person_name"] == nm
+    assert r0["person_redacted"] is True
+    assert not ({"relation_id", "extra", "source_person_name"} & set(r0))
+    assert r1["source_person_name"] == nm and r1["target_id"] == "redacted"
+    assert "target_person_name" not in r1 and "source_person_name" not in r3
+    assert r2.get("relation_id") and r2["source_person_name"] == nm
+    assert "person_redacted" not in r2
+
+
+def test_r2_b2_preview_exclude_patch_id_semantic_guards(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    ae, w2s, ow = env.refs["emp_a"][1], W2.isoformat(), env.refs["owner"][0]
+    aid, op, g2, po = str(ae), _cm(ae, env.w2, 40), u(), u()
+    gk = {"id": g2, "org_id": env.oid, "title": "他", "target_start": W1}
+    gk |= {"target_end": W2_E, "status": cm.GoalStatus.ACTIVE, "owner_user_id": ow}
+    db.add(cm.CollabGoal(**gk))
+    db.flush()
+    p_h, p_d = _mk_p(db, env, [op]), _mk_p(db, env, [_cm(ae, env.w2, 20)])
+    pk = {"id": po, "org_id": env.oid, "goal_id": g2, "base_revision": 1}
+    pk |= {"kind": cm.PatchKind.PROPOSE, "status": cm.PatchStatus.PENDING, "ops": [op]}
+    hl = datetime.now(UTC) + timedelta(hours=24)
+    db.add(
+        cm.CollabPatch(
+            **pk, proposed_by_user_id=env.refs["admin"][0], hold_expires_at=hl
+        )
+    )
+    db.commit()
+
+    def pv(ex: UUID | None = None) -> httpx.Response:
+        b = {"goal_id": str(env.gid), "ops": [op]}
+        if ex:
+            b["exclude_patch_id"] = str(ex)
+        return _req(client, env, "admin", "post", "/patches/preview", json=b)
+
+    try:
+        for bad in (u(), env.p_rej, env.p_exp, po, p_d):
+            r = pv(bad)
+            assert r.status_code == 422
+            assert "invalid_exclude_patch_id" in r.json()["detail"]["codes"]
+        _del_p(db, po)
+        assert [aid, w2s] not in pv().json()["diff_impact"]["new_overloaded_weeks"]
+        assert [aid, w2s] in pv(p_h).json()["diff_impact"]["new_overloaded_weeks"]
+    finally:
+        for pid in (p_h, p_d, po):
+            _del_p(db, pid)
+        db.exec(cm.CollabGoal.__table__.delete().where(cm.CollabGoal.id == g2))  # type: ignore[attr-defined]
+        db.commit()
+
+
+def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    _mode(db, env.oid, True, "open", "direct_consent")
+    ea_u, ea_e, nm = env.refs["emp_a"][:3]
+    b1_e, b2_e = env.refs["emp_b1"][1], env.refs["emp_b2"][1]
+    ea_p = get_org_principal(env.oid, db.get_one(User, ea_u), db)
+    gw, ww = u(), u()
+    gk = {"id": gw, "org_id": env.oid, "title": "W", "target_start": W1}
+    gk |= {"target_end": W1_E, "status": cm.GoalStatus.ACTIVE, "owner_user_id": ea_u}
+    db.add(cm.CollabGoal(**gk))
+    db.flush()
+    wk = {"id": ww, "org_id": env.oid, "goal_id": gw, "title": "W", "deliverable": "D"}
+    db.add(cm.CollabWork(**wk, window_start=W1, window_end=W1_E, allocation_percent=20))
+    _cap(db, env.oid, b2_e, "manual")
+    db.commit()
+    w1d = {"start_date": W1.isoformat(), "end_date": W1_E.isoformat()}
+    rl: dict[str, Any] = {"relation_id": str(u()), "kind": "co_create"}
+    rl |= {"relation_type": "person_collaboration", "source_id": str(b1_e)}
+    rl |= {"target_id": str(ea_e), "work_id": str(env.w1)}
+    rl |= {"source_person_name": "伪乙", "target_person_name": "伪甲"}
+    cmw = [_cm(e, env.w1, 20)["commitment"] | w1d for e in (b1_e, b2_e)]
+    ops = [{"op": "upsert_commitment", "commitment": x} for x in cmw] + [
+        {"op": "add_relation", "relation": rl}
+    ]
+    bs = store.create_session(db, ea_p, "web")
+    bs_wh = store.create_session(db, ea_p, "web")
+    cards, pid = list[Any](), None
+    fn_a: dict[str, Any] = {"goal_id": str(env.gid), "ops": ops, "allow_elastic": True}
+    fn_a["note"] = "GraphPatch 草稿"
+
+    def mk(kw: dict[str, Any], target: BotSession = bs) -> UUID:
+        res = collab_tools.call_collab_function(
+            db, ea_p, "submit_patch_for_confirmation", kw, cards=cards
+        )
+        assert isinstance(res, dict) and "card_id" in res, res
+        core._save(db, target, cards, None, ea_p)
+        cards.clear()
+        return UUID(str(res["card_id"]))
+
+    try:
+        wc = _cm(b1_e, ww, 20)["commitment"] | w1d
+        wh_a = fn_a | {
+            "goal_id": str(gw),
+            "ops": [{"op": "upsert_commitment", "commitment": wc}],
+        }
+        c_wh = mk(wh_a, bs_wh)
+        _mode(db, env.oid, True, "department_scoped", "direct_consent")
+        db.commit()
+        wh_sub = _req(client, env, "emp_a", "post", f"/draft-cards/{c_wh}/submit")
+        assert wh_sub.status_code == 409
+        assert "draft_preview_withheld" in wh_sub.json()["detail"]["codes"]
+        cid = mk(fn_a)
+        db.commit()
+
+        def c(r: str, m: str, s: str = "") -> httpx.Response:
+            return _req(client, env, r, m, f"/draft-cards/{cid}{s}")
+
+        mr_u, q = f"/api/v1/bot/sessions/{bs.id}/messages", {"org_id": str(env.oid)}
+        mr = client.get(mr_u, params=q, headers=env.refs["emp_a"][3])
+        dc, pv = c("emp_a", "get"), c("emp_a", "post", "/preview")
+        dcj, pvj = dc.json(), pv.json()
+        assert mr.status_code == 200 and "collab_draft_payloads" not in mr.text
+        assert dc.status_code == 200 and dcj["submittable"]
+        assert dcj["note"] == "协作方案 草稿"
+        ro = dcj["ops"][-1]["relation"]
+        assert ro["source_id"] == "redacted" and ro["target_person_name"] == nm
+        assert not ({"source_person_name", "extra"} & set(ro))
+        assert pv.status_code == 200 and pvj["verdict"] == "feasible"
+        assert pvj["is_feasible"] and pvj["has_redacted_cross_department"]
+        for r in (mr, dc, pv):
+            assert "伪乙" not in r.text and "伪甲" not in r.text
+            _noleak(r.text, env, ("emp_b1", "emp_b2"))
+        for role in ("emp_b1", "admin", "foreign"):
+            assert {
+                c(role, "post", s).status_code for s in ("/preview", "/submit")
+            } <= {403, 404}
+        sub = c("emp_a", "post", "/submit")
+        sj = sub.json()
+        pid = UUID(sj["id"])
+        assert sub.status_code == 201 and sj["status"] == "pending"
+        assert sj["has_redacted_cross_department"]
+        _noleak(sub.text, env, ("emp_b1", "emp_b2"))
+        _mode(db, env.oid, False)
+        assert c("emp_a", "post", "/preview").status_code == 404
+        _mode(db, env.oid, True, "department_scoped", "direct_consent")
+        qbm = select(BotMessage).where(BotMessage.session_id == bs.id)
+        for bm in db.exec(qbm).all():
+            pl = json.loads(decrypt_secret(bm.ciphertext))
+            pl["scope"]["is_org_admin"] = True
+            bm.ciphertext = encrypt_secret(json.dumps(pl))
+            db.add(bm)
+        db.commit()
+        assert (
+            c("emp_a", "post", "/preview").status_code == 404
+            and c("emp_a", "post", "/submit").status_code == 404
+        )
+    finally:
+        db.rollback()
+        if pid is not None:
+            ae_t = AuditEvent.__table__  # type: ignore[attr-defined]
+            db.exec(ae_t.delete().where(AuditEvent.target_id == str(pid)))
+            _del_p(db, pid)
+        sids = [bs.id, bs_wh.id]
+        for tb, cond in (
+            (BotMessage, col(BotMessage.session_id).in_(sids)),
+            (BotSession, col(BotSession.id).in_(sids)),
+            (cm.CollabWork, cm.CollabWork.id == ww),
+            (cm.CollabGoal, cm.CollabGoal.id == gw),
+        ):
+            db.exec(tb.__table__.delete().where(cond))  # type: ignore[attr-defined]
+        db.commit()
+        _mode(db, env.oid, True)

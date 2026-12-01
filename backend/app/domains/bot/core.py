@@ -53,6 +53,15 @@ def _save(
 ) -> s.TurnResponse:
     response = s.TurnResponse(messages=messages, steps=steps or [])
     payload = response.model_dump(mode="json")
+    draft_payloads: dict[str, JsonValue] = {
+        str(m.card_id): m._collab_draft_payload
+        for m in messages
+        if isinstance(m, s.CapacityCard)
+        and m.kind == "collab_patch"
+        and m._collab_draft_payload is not None
+    }
+    if draft_payloads:
+        payload["collab_draft_payloads"] = draft_payloads
     if scope is None and principal is not None:
         scope = store.session_scope(db, principal)
     if scope is not None:

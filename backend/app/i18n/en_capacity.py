@@ -432,4 +432,5 @@ EN: dict[str, str] = {
     "仅活跃协作承诺可关联任务": "Only active collaboration commitments can be linked to a task",
     "未找到目标任务": "Target task not found",
     "未找到该协作草稿卡": "Collaboration draft card not found",
+    "指定的待排除协作提议不存在或与当前预览不一致": "The specified collaboration proposal to exclude does not exist or does not match the current preview",
 }

@@ -850,6 +850,20 @@ def _submit_patch_for_confirmation(
         actions=[],
         detail_link=s.CardLink(label=tr("前往网页协作工作台确认"), href=href),
     )
+    if b.patch_id is None:
+        canonical_ops = cast(
+            list[JsonValue],
+            patch_codec.encode_patch(
+                sc.GraphPatch(ops=dec.ops, note=clean_note),
+                allow_elastic=b.allow_elastic,
+            ),
+        )
+        card._collab_draft_payload = {
+            "goal_id": str(b.goal_id),
+            "ops": canonical_ops,
+            "note": clean_note,
+            "allow_elastic": b.allow_elastic,
+        }
     if cards is not None:
         cards.append(card)
     dl = card.detail_link.model_dump(mode="json") if card.detail_link else None
