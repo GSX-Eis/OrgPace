@@ -383,6 +383,9 @@ import type {
   collabGetCollabPatchDetailData,
   collabGetCollabPatchDetailErrors,
   collabGetCollabPatchDetailResponses,
+  collabGetCollabPatchGroupDetailData,
+  collabGetCollabPatchGroupDetailErrors,
+  collabGetCollabPatchGroupDetailResponses,
   collabGetCollabSettingsData,
   collabGetCollabSettingsErrors,
   collabGetCollabSettingsResponses,
@@ -400,9 +403,15 @@ import type {
   collabPreviewCollabDraftCardResponses,
   collabPreviewCollabPatchData,
   collabPreviewCollabPatchErrors,
+  collabPreviewCollabPatchGroupData,
+  collabPreviewCollabPatchGroupErrors,
+  collabPreviewCollabPatchGroupResponses,
   collabPreviewCollabPatchResponses,
   collabProposeCollabPatchData,
   collabProposeCollabPatchErrors,
+  collabProposeCollabPatchGroupData,
+  collabProposeCollabPatchGroupErrors,
+  collabProposeCollabPatchGroupResponses,
   collabProposeCollabPatchResponses,
   collabPutCollabSettingsData,
   collabPutCollabSettingsErrors,
@@ -2090,6 +2099,24 @@ export class CollabService {
   }
 
   /**
+   * Get Collab Patch Group Detail
+   */
+  public static getCollabPatchGroupDetail<ThrowOnError extends boolean = true>(
+    options: Options<collabGetCollabPatchGroupDetailData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      collabGetCollabPatchGroupDetailResponses,
+      collabGetCollabPatchGroupDetailErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/patch-groups/{patch_group_id}",
+      ...options,
+    })
+  }
+
+  /**
    * Get Collab Patch Detail
    */
   public static getCollabPatchDetail<ThrowOnError extends boolean = true>(
@@ -2121,6 +2148,28 @@ export class CollabService {
       responseType: "json",
       security: [{ scheme: "bearer", type: "http" }],
       url: "/api/v1/orgs/{org_id}/collab/patches/preview",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
+    })
+  }
+
+  /**
+   * Preview Collab Patch Group
+   */
+  public static previewCollabPatchGroup<ThrowOnError extends boolean = true>(
+    options: Options<collabPreviewCollabPatchGroupData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabPreviewCollabPatchGroupResponses,
+      collabPreviewCollabPatchGroupErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/patch-groups/preview",
       ...options,
       headers: {
         "Content-Type": "application/json",
@@ -2162,6 +2211,28 @@ export class CollabService {
       security: [{ scheme: "bearer", type: "http" }],
       url: "/api/v1/orgs/{org_id}/collab/draft-cards/{card_id}/preview",
       ...options,
+    })
+  }
+
+  /**
+   * Propose Collab Patch Group
+   */
+  public static proposeCollabPatchGroup<ThrowOnError extends boolean = true>(
+    options: Options<collabProposeCollabPatchGroupData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabProposeCollabPatchGroupResponses,
+      collabProposeCollabPatchGroupErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/patch-groups",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
     })
   }
 

@@ -7108,6 +7108,145 @@ export type PatchDecideInput = {
 }
 
 /**
+ * PatchGroupInput
+ */
+export type PatchGroupInput = {
+  /**
+   * Members
+   */
+  members: Array<PatchGroupMemberInput>
+  /**
+   * Allow Elastic
+   */
+  allow_elastic?: boolean
+}
+
+/**
+ * PatchGroupMemberInput
+ */
+export type PatchGroupMemberInput = {
+  /**
+   * Goal Id
+   */
+  goal_id?: string | null
+  new_goal?: NewGoalDraftInput | null
+  /**
+   * Ops
+   */
+  ops: Array<JsonValue>
+  /**
+   * Note
+   */
+  note?: string
+  kind?: PatchKind
+}
+
+/**
+ * PatchGroupMemberPreviewOut
+ */
+export type PatchGroupMemberPreviewOut = {
+  /**
+   * Goal Id
+   */
+  goal_id: string
+  new_goal?: NewGoalDraftInput | null
+  /**
+   * Expected Approvals
+   */
+  expected_approvals?: Array<PreviewApproval>
+  /**
+   * Can Direct Commit
+   */
+  can_direct_commit: boolean
+}
+
+/**
+ * PatchGroupMemberSummary
+ */
+export type PatchGroupMemberSummary = {
+  /**
+   * Patch Id
+   */
+  patch_id: string
+  /**
+   * Goal Id
+   */
+  goal_id?: string | null
+  /**
+   * Goal Title
+   */
+  goal_title?: string
+  status: PatchStatus
+  /**
+   * Fail Reason
+   */
+  fail_reason?: string | null
+}
+
+/**
+ * PatchGroupOut
+ */
+export type PatchGroupOut = {
+  /**
+   * Patch Group Id
+   */
+  patch_group_id: string
+  status: PatchStatus
+  /**
+   * Patches
+   */
+  patches: Array<PatchOut>
+}
+
+/**
+ * PatchGroupPreviewOut
+ */
+export type PatchGroupPreviewOut = {
+  /**
+   * Verdict
+   */
+  verdict: string
+  /**
+   * Is Feasible
+   */
+  is_feasible: boolean
+  /**
+   * Hard Findings
+   */
+  hard_findings?: Array<PreviewFinding>
+  /**
+   * Soft Risks
+   */
+  soft_risks?: Array<PreviewFinding>
+  feasibility: FeasibilityOutput
+  /**
+   * Can Direct Commit
+   */
+  can_direct_commit: boolean
+  /**
+   * Graph Fingerprint
+   */
+  graph_fingerprint: string
+  /**
+   * Committable
+   */
+  committable?: boolean
+  /**
+   * Non Committable Codes
+   */
+  non_committable_codes?: Array<string>
+  diff_impact?: ImpactDiffOut | null
+  /**
+   * Has Redacted Cross Department
+   */
+  has_redacted_cross_department?: boolean
+  /**
+   * Members
+   */
+  members?: Array<PatchGroupMemberPreviewOut>
+}
+
+/**
  * PatchKind
  */
 export type PatchKind = "propose" | "adjust" | "feedback_response" | "cancel"
@@ -7133,6 +7272,10 @@ export type PatchOut = {
    * Patch Group Id
    */
   patch_group_id?: string | null
+  /**
+   * Group Members
+   */
+  group_members?: Array<PatchGroupMemberSummary>
   kind: PatchKind
   status: PatchStatus
   /**
@@ -14324,6 +14467,10 @@ export type collabListCollabPatchesData = {
      */
     goal_id?: string | null
     /**
+     * Patch Group Id
+     */
+    patch_group_id?: string | null
+    /**
      * Status
      */
     status?: PatchStatus | null
@@ -14388,6 +14535,42 @@ export type collabProposeCollabPatchResponses = {
 
 export type collabProposeCollabPatchResponse =
   collabProposeCollabPatchResponses[keyof collabProposeCollabPatchResponses]
+
+export type collabGetCollabPatchGroupDetailData = {
+  body?: never
+  path: {
+    /**
+     * Patch Group Id
+     */
+    patch_group_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/patch-groups/{patch_group_id}"
+}
+
+export type collabGetCollabPatchGroupDetailErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabGetCollabPatchGroupDetailError =
+  collabGetCollabPatchGroupDetailErrors[keyof collabGetCollabPatchGroupDetailErrors]
+
+export type collabGetCollabPatchGroupDetailResponses = {
+  /**
+   * Successful Response
+   */
+  200: PatchGroupOut
+}
+
+export type collabGetCollabPatchGroupDetailResponse =
+  collabGetCollabPatchGroupDetailResponses[keyof collabGetCollabPatchGroupDetailResponses]
 
 export type collabGetCollabPatchDetailData = {
   body?: never
@@ -14456,6 +14639,38 @@ export type collabPreviewCollabPatchResponses = {
 
 export type collabPreviewCollabPatchResponse =
   collabPreviewCollabPatchResponses[keyof collabPreviewCollabPatchResponses]
+
+export type collabPreviewCollabPatchGroupData = {
+  body: PatchGroupInput
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/patch-groups/preview"
+}
+
+export type collabPreviewCollabPatchGroupErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabPreviewCollabPatchGroupError =
+  collabPreviewCollabPatchGroupErrors[keyof collabPreviewCollabPatchGroupErrors]
+
+export type collabPreviewCollabPatchGroupResponses = {
+  /**
+   * Successful Response
+   */
+  200: PatchGroupPreviewOut
+}
+
+export type collabPreviewCollabPatchGroupResponse =
+  collabPreviewCollabPatchGroupResponses[keyof collabPreviewCollabPatchGroupResponses]
 
 export type collabGetCollabDraftCardData = {
   body?: never
@@ -14528,6 +14743,38 @@ export type collabPreviewCollabDraftCardResponses = {
 
 export type collabPreviewCollabDraftCardResponse =
   collabPreviewCollabDraftCardResponses[keyof collabPreviewCollabDraftCardResponses]
+
+export type collabProposeCollabPatchGroupData = {
+  body: PatchGroupInput
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/patch-groups"
+}
+
+export type collabProposeCollabPatchGroupErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabProposeCollabPatchGroupError =
+  collabProposeCollabPatchGroupErrors[keyof collabProposeCollabPatchGroupErrors]
+
+export type collabProposeCollabPatchGroupResponses = {
+  /**
+   * Successful Response
+   */
+  201: PatchGroupOut
+}
+
+export type collabProposeCollabPatchGroupResponse =
+  collabProposeCollabPatchGroupResponses[keyof collabProposeCollabPatchGroupResponses]
 
 export type collabSubmitCollabDraftCardData = {
   body?: never

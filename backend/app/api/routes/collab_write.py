@@ -112,6 +112,25 @@ def propose_collab_patch(
     return _run_patch_mutation(principal, session, _act)
 
 
+@router.post("/patch-groups", status_code=201)
+def propose_collab_patch_group(
+    principal: OrgPrincipalDep, session: SessionDep, body: queries.PatchGroupInput
+) -> queries.PatchGroupOut:
+    collab_settings.require_enabled(principal, session)
+    specs = [queries.decode_group_member_spec(m) for m in body.members]
+    try:
+        prs = commit_gate.propose_patch_group(
+            principal, session, specs, allow_elastic=body.allow_elastic
+        )
+    except commit_gate.PatchFailed:
+        session.commit()
+        raise
+    assert prs and prs[0].patch_group_id is not None
+    out = queries.get_patch_group_detail(principal, session, prs[0].patch_group_id)
+    session.commit()
+    return out
+
+
 @router.post("/draft-cards/{card_id}/submit", status_code=201)
 def submit_collab_draft_card(
     principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
