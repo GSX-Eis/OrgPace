@@ -330,14 +330,17 @@ test("business action returns to its topbar slot after a working assistant conve
   request,
 }) => {
   const { open } = await setupProjectManagers(request)
-  await open(page, "A", "/capacity?tab=outgoing")
+  await open(page, "A", "/collab")
   const slot = page.locator("header #workspace-topbar-actions")
-  const action = page.getByRole("button", { name: "新建需求", exact: true })
+  const action = page.getByRole("button", { name: "新建目标", exact: true })
   await expect(
-    slot.getByRole("button", { name: "新建需求", exact: true }),
+    slot.getByRole("button", { name: "新建目标", exact: true }),
   ).toBeEnabled()
   await expect(action).toHaveCount(1)
-  await page.getByRole("link", { name: "去 AI 助手", exact: true }).click()
+  await page
+    .getByRole("navigation", { name: "空间导航" })
+    .getByRole("link", { name: "AI 助手" })
+    .click()
   await expect(page).toHaveURL(/\/assistant(?:\?|$)/)
   await expect(slot).toHaveCount(0)
   await expect(action).toHaveCount(0)
@@ -361,14 +364,14 @@ test("business action returns to its topbar slot after a working assistant conve
   await page.setViewportSize(desktop)
 
   await page.goBack()
-  await expect(page).toHaveURL("/capacity?tab=outgoing")
+  await expect(page).toHaveURL("/collab")
   await expect(action).toHaveCount(1)
   const restoredAction = slot.getByRole("button", {
-    name: "新建需求",
+    name: "新建目标",
     exact: true,
   })
   await restoredAction.click()
-  await expect(page.getByRole("dialog", { name: "新建协作需求" })).toBeVisible()
+  await expect(page.getByRole("dialog", { name: "新建目标" })).toBeVisible()
 })
 
 for (const viewport of [desktop, mobile]) {
@@ -494,7 +497,7 @@ for (const viewport of [desktop, mobile]) {
     await visit("/capacity?tab=borrows", "借调请求")
     await visit("/capacity?tab=outgoing", "协作需求")
     await expect(
-      page.getByRole("button", { name: "新建项目", exact: true }),
+      page.getByRole("link", { name: "前往协作工作台", exact: true }),
     ).toBeInViewport({ ratio: 1 })
     await visit("/capacity?tab=projects", "项目需求")
   })

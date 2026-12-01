@@ -132,9 +132,25 @@ export function CollabApprovalPanel({
   })
   const pendingQ = useQuery(q(true))
   const allQ = useQuery(q(false))
+  const newGoalQ = useQuery({
+    queryKey: ["collab", orgId, "new-goal-patches", goalId ?? "all"] as const,
+    queryFn: async () =>
+      (
+        await S.listCollabPatches({ path, query: { goal_id: null } })
+      ).data.filter((p) => !p.goal_id),
+    enabled: Boolean(goalId),
+  })
+  const mergeUniq = (base: readonly PatchOut[], extra: readonly PatchOut[]) => {
+    const seen = new Set(base.map((p) => p.id))
+    return [...base, ...extra.filter((p) => !seen.has(p.id))]
+  }
+  const extraDrafts = newGoalQ.data ?? []
   const { pending, proposed, other } = partitionPatches(
-    pendingQ.data ?? [],
-    allQ.data ?? [],
+    mergeUniq(
+      pendingQ.data ?? [],
+      extraDrafts.filter((p) => canActOn(p)),
+    ),
+    mergeUniq(allQ.data ?? [], extraDrafts),
     user?.id,
   )
   const inGoal =
@@ -271,16 +287,52 @@ export function CollabApprovalPanel({
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-sm">{collabLabel(p.kind)}</span>
             <Badge variant="outline">{collabLabel(p.status)}</Badge>
+            {p.new_goal && (
+              <Badge variant="secondary">{t("collab.newGoalDraftBadge")}</Badge>
+            )}
+            {p.patch_group_id && (
+              <Badge variant="outline">
+                {t("collab.groupBadge", {
+                  count: p.group_members?.length || 1,
+                })}
+              </Badge>
+            )}
             {p.allow_elastic && (
               <Badge variant="secondary">{t("collab.elasticBadge")}</Badge>
             )}
             {fail && <Badge variant="secondary">{fail}</Badge>}
-            {p.goal_title && <span className={muted}>{p.goal_title}</span>}
+            {(p.goal_title || p.new_goal?.title) && (
+              <span className={muted}>{p.goal_title || p.new_goal?.title}</span>
+            )}
           </div>
           <span className={muted}>
             {t("collab.proposedBy", { name: proposer })}
           </span>
         </div>
+        {p.new_goal && (
+          <p className={muted}>
+            {t("collab.goalWindow", {
+              start: p.new_goal.target_start,
+              end: p.new_goal.target_end,
+            })}
+          </p>
+        )}
+        {p.patch_group_id && (
+          <div className="space-y-1 rounded-md bg-muted/40 p-2 text-xs">
+            <p className="text-muted-foreground">
+              {t("collab.groupAtomicNotice")}
+            </p>
+            {!!p.group_members?.length && (
+              <div className="flex flex-wrap gap-1.5">
+                {p.group_members.map((m) => (
+                  <Badge key={m.patch_id} variant="secondary">
+                    {`${m.goal_title || t("collab.newGoalDraftBadge")} · ${collabLabel(m.status)}`}
+                  </Badge>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {p.allow_elastic && (
           <p className={muted}>{t("collab.elasticNotice")}</p>
         )}

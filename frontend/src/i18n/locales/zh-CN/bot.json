@@ -154,5 +154,20 @@
     "needsElastic": "需动用弹性空间",
     "earliestStart": "最早可能开始：{{start}}",
     "footerNotice": "提示：预测基线由系统基于历史排期与在途工作自动估算；动用弹性空间需目标部门经理最终确认。"
+  },
+  "rtFeedbackBanner": {
+    "aria": "协作排期预警上下文",
+    "title": "已加载协作变动预警上下文",
+    "desc": "助手将只读查看受影响目标及最新变动影响，协助起草最小扰动重排确认卡；在你于网页确认前不会修改任何已生效承诺。",
+    "startBtn": "一键发起最小扰动重排",
+    "adminNoEmployeeDesc": "当前管理员账号未绑定员工档案，暂不支持直接通过助手生成协作重排确认卡；请前往「目标与协作」工作台手动调整，或由已绑定员工档案的协作者发起重排。",
+    "goToCollabBtn": "前往目标与协作",
+    "prompt": "请查看协作目标 {{goalId}}{{rtEventSuffix}}的最新变动影响上下文，并帮我生成最小扰动的重排方案确认卡。",
+    "eventRef": "（预警编号 {{event}}）"
+  },
+  "collabCard": {
+    "newGoalBadge": "新建目标与工作拆分",
+    "patchGroupBadge": "跨目标联动置换 · {{count}} 项",
+    "groupAtomicSummary": "确认后将跨目标同步生效；任一成员未通过或被拒绝将整组回滚。"
   }
 }

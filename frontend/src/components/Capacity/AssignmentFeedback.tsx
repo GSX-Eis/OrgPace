@@ -107,7 +107,12 @@ export function AssignmentFeedback({
       </fieldset>
     </form>
   ) : (
-    <Button variant="outline" onClick={() => setOpen(true)}>
+    <Button
+      variant="outline"
+      disabled
+      title={t("capacity.archive.frozenWriteHint")}
+      onClick={() => setOpen(true)}
+    >
       {t("capacity.assignments.feedback.writeBtn")}
     </Button>
   )

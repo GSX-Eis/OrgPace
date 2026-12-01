@@ -279,7 +279,8 @@ function ActiveBorrowAssignmentCard({
       <AssignmentTracking orgId={orgId} assignmentId={assignment.id} />
       <Button
         variant="outline"
-        disabled={complete.isPending || complete.isSuccess}
+        disabled
+        title={t("capacity.archive.frozenWriteHint")}
         onClick={() => complete.mutate()}
       >
         {t("capacity.borrows.markDone")}
@@ -322,7 +323,11 @@ export function BorrowRequestCard({
   const range = formatIsoDateRange(request.start_date, request.end_date)
   const percent = formatCapacityPercent(request.allocation_percent)
   const decision = (selectable || consent) && (
-    <fieldset className="space-y-3" disabled={mutation.isPending}>
+    <fieldset
+      className="space-y-3"
+      disabled
+      title={t("capacity.archive.frozenWriteHint")}
+    >
       {selectable && (
         <label className="block space-y-2 text-sm">
           <span>{t("capacity.borrows.selectEmployee")}</span>

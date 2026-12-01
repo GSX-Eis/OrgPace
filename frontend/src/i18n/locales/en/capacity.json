@@ -24,6 +24,13 @@
     "backToMine": "Back to My Workload",
     "viewOutgoing": "View Outgoing Demands"
   },
+  "archive": {
+    "bannerAria": "Legacy demand read-only archive notice",
+    "title": "Legacy department demands are archived (read-only)",
+    "description": "Historical demands, projects, and plan options remain visible in read-only mode. Please use Goals & Collab to initiate and confirm new collaboration.",
+    "goToCollab": "Go to Collaboration Workbench",
+    "frozenWriteHint": "Legacy write actions are archived and frozen. Please use Goals & Collab instead."
+  },
   "createDrawer": {
     "projectTitle": "New Project Demand",
     "demandTitle": "New Collaboration Demand",
@@ -375,6 +382,7 @@
   },
   "approvals": {
     "empty": "No pending workload adjustment approvals",
+    "extensionArchiveNotice": "Legacy extension and demand approvals are archived and frozen. Please use Goals & Collab to adjust schedules; personal workload approvals above remain active.",
     "sectionAria": "Pending workload adjustment requests",
     "typeBadge": "Workload Adjustment",
     "employeeFallback": "Employee",
@@ -547,6 +555,7 @@
     "legacyOutgoingNotice": "The target department replied verbally. Please wait for the target manager to schedule.",
     "legacyIncomingNotice": "This demand used a legacy verbal reply. You can generate and confirm an internal plan directly.",
     "closePlans": "Close Plans",
+    "viewHistoryPlans": "View Historical Plans (Read-Only)",
     "proposeChange": "Propose Change",
     "managePlans": "Generate / Adjust Plans",
     "plansAria": "Coordination plans",
@@ -911,6 +920,7 @@
     "modeRegular": "Mode: Following organization regular quota cap ({{cap}})",
     "allowElastic": "Allow elastic buffer",
     "empty": "No internal plans available right now. Adjust settings and click \"Re-simulate\".",
+    "readOnlyEmpty": "No archived historical plan snapshots exist for this demand.",
     "optionsTabAria": "Plan options",
     "finishPrefix": "Finish {{date}}"
   }

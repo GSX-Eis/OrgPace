@@ -1,23 +1,10 @@
-import { useMutation } from "@tanstack/react-query"
 import { ChevronRight } from "lucide-react"
 import { useTranslation } from "react-i18next"
-import {
-  CapacityService,
-  type ExtensionPublic,
-  type MyAssignment,
-} from "@/client"
+import type { ExtensionPublic, MyAssignment } from "@/client"
 import { SectionCard } from "@/components/Common/WorkbenchPrimitives"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import {
-  CapacityError,
-  DateField,
-  NoteField,
-  useCapacityRefresh,
-  useExtensions,
-  useMyAssignments,
-} from "./AssignmentFields"
+import { useExtensions, useMyAssignments } from "./AssignmentFields"
 import { AssignmentTracking } from "./AssignmentTracking"
 import { BorrowRequests } from "./BorrowRequests"
 import { assignmentStatusLabel } from "./DemandAssignments"
@@ -119,26 +106,9 @@ function MyAssignmentRow({
   requests: ExtensionPublic[]
 }) {
   const { t } = useTranslation()
-  const refresh = useCapacityRefresh(orgId)
-  const submit = useMutation({
-    mutationFn: (data: FormData) =>
-      CapacityService.requestExtension({
-        path: { org_id: orgId, assignment_id: row.id },
-        body: {
-          requested_due_date: String(data.get("requested_due_date")),
-          reason: String(data.get("reason")).trim(),
-        },
-      }),
-    onSuccess: refresh,
-  })
   const pending = requests.some((request) => request.status === "pending")
   const sep = t("capacity.common.listSeparator")
-  const waitingNames = (
-    submit.data?.data.reviewer_names ?? row.reviewer_names
-  ).join(sep)
-  const nextDueDate = new Date(Date.parse(row.due_date) + 86_400_000)
-    .toISOString()
-    .slice(0, 10)
+  const waitingNames = row.reviewer_names.join(sep)
   return (
     <article className="space-y-2 px-4 py-2.5 text-sm">
       <div className="flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1">
@@ -182,48 +152,6 @@ function MyAssignmentRow({
             : t("capacity.assignments.my.pendingNoReviewer")}
         </p>
       )}
-      {!pending && row.status === "active" && (
-        <details className="group">
-          <summary className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-primary">
-            <ChevronRight
-              className="size-3 group-open:rotate-90"
-              aria-hidden="true"
-            />
-            {t("capacity.assignments.my.requestExtension")}
-          </summary>
-          <form
-            className="mt-2 space-y-2 rounded-md border bg-surface-muted p-3"
-            aria-label={t("capacity.assignments.my.requestExtension")}
-            onSubmit={(event) => {
-              event.preventDefault()
-              submit.mutate(new FormData(event.currentTarget))
-            }}
-          >
-            <p className="text-sm text-muted-foreground">
-              {row.reviewer_names.length
-                ? t("capacity.assignments.my.willSubmitTo", {
-                    names: row.reviewer_names.join(sep),
-                  })
-                : t("capacity.assignments.my.pendingNoReviewer")}
-            </p>
-            <fieldset disabled={submit.isPending} className="space-y-3">
-              <DateField
-                label={t("capacity.assignments.my.requestedDueDate")}
-                name="requested_due_date"
-                min={nextDueDate}
-              />
-              <NoteField
-                label={t("capacity.assignments.my.extensionReason")}
-                name="reason"
-              />
-              <Button type="submit">
-                {t("capacity.assignments.my.submitExtensionBtn")}
-              </Button>
-            </fieldset>
-          </form>
-        </details>
-      )}
-      <CapacityError error={submit.error} />
       {!!requests.length && (
         <section
           aria-label={t("capacity.assignments.my.extensionHistory")}

@@ -19,9 +19,13 @@ export function isCapacityAccessDenied(error: unknown) {
   )
 }
 
+export const shouldRetryCapacitySettings = (count: number, error: unknown) =>
+  !isCapacityAccessDenied(error) && count < 3
+
 export function useCapacitySettings(orgId?: string) {
   return useQuery({
     queryKey: capacityKeys.settings(orgId),
+    retry: shouldRetryCapacitySettings,
     queryFn: async () =>
       (await CapacityService.getCapacitySettings({ path: { org_id: orgId! } }))
         .data,

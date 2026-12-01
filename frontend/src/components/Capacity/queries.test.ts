@@ -1,6 +1,7 @@
 import { deepEqual, equal } from "node:assert/strict"
 import { test } from "node:test"
 import { QueryObserver } from "@tanstack/react-query"
+import { AxiosError, AxiosHeaders } from "axios"
 import type { WorkloadPublic } from "@/client"
 import i18n from "@/i18n"
 import {
@@ -13,6 +14,7 @@ import {
   invalidateDemandMutation,
   invalidateWorkloadMutation,
 } from "./queries"
+import { shouldRetryCapacitySettings } from "./shared"
 import { taskSegmentsFor } from "./WorkloadGanttShared"
 
 test("capacityKeys keeps localeQuerySync-compatible prefix structure", () => {
@@ -270,4 +272,20 @@ test("invalidateWorkloadMutation for decideWorkloadRequest refreshes projects, t
   } finally {
     queryClient.clear()
   }
+})
+
+test("shouldRetryCapacitySettings fails fast on 403/404 and retries transient errors", () => {
+  const err = (status: number) =>
+    new AxiosError("err", undefined, undefined, undefined, {
+      status,
+      statusText: "",
+      headers: {},
+      config: { headers: new AxiosHeaders() },
+      data: {},
+    })
+  equal(shouldRetryCapacitySettings(0, err(403)), false)
+  equal(shouldRetryCapacitySettings(0, err(404)), false)
+  equal(shouldRetryCapacitySettings(0, err(500)), true)
+  equal(shouldRetryCapacitySettings(2, new Error("network")), true)
+  equal(shouldRetryCapacitySettings(3, new Error("network")), false)
 })

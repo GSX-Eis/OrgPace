@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { Link } from "@tanstack/react-router"
 import { ChevronDown } from "lucide-react"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -40,6 +41,17 @@ export function Approvals({
           <WorkloadDecision key={request.id} orgId={orgId} request={request} />
         ))}
       </section>
+      {pendingExtensions.length > 0 && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 border-surface-border bg-amber-500/10 p-3 text-xs"
+        >
+          <span>{t("capacity.approvals.extensionArchiveNotice")}</span>
+          <Button size="sm" variant="outline" asChild>
+            <Link to="/collab">{t("capacity.archive.goToCollab")}</Link>
+          </Button>
+        </div>
+      )}
       <ExtensionReviews orgId={orgId} requests={pendingExtensions} />
     </div>
   )

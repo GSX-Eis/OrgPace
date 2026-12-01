@@ -3,6 +3,8 @@ import type { InboxPublic, InboxTargetType } from "@/client"
 const demandLink =
   /\n\/capacity\?tab=(incoming|outgoing)&demand=([0-9a-f-]{36})(&plans=1)?$/
 const borrowLink = /\n\/capacity\?tab=borrows$/
+const rtFeedbackLink =
+  /\n\/assistant\?collab_goal=([0-9a-f-]{36})&rt_event=([A-Za-z0-9_-]{1,64})$/
 
 export type InboxTargetLink =
   | {
@@ -26,8 +28,10 @@ export type InboxTargetLink =
     }
   | {
       to: "/assistant"
-      search: { mode: "admin" }
-      labelKey: "inbox.capacityLinks.openAdminAssistant"
+      search: { mode?: "admin"; collab_goal?: string; rt_event?: string }
+      labelKey:
+        | "inbox.capacityLinks.openAdminAssistant"
+        | "inbox.capacityLinks.rescheduleInAssistant"
     }
 
 const STATIC_TARGETS: Partial<Record<InboxTargetType, InboxTargetLink>> = {
@@ -72,7 +76,10 @@ export function messageText(
   item: Pick<InboxPublic, "kind" | "message">,
 ): string {
   return item.kind === "capacity"
-    ? item.message.replace(demandLink, "").replace(borrowLink, "")
+    ? item.message
+        .replace(demandLink, "")
+        .replace(borrowLink, "")
+        .replace(rtFeedbackLink, "")
     : item.message
 }
 
@@ -84,8 +91,16 @@ export function resolveInboxTarget(
     | "target_id"
     | "workload_request_id"
     | "extension_request_id"
-  >,
+  > & { message?: string },
 ): InboxTargetLink | null {
+  const rt =
+    item.kind === "capacity" ? item.message?.match(rtFeedbackLink) : null
+  if (rt)
+    return {
+      to: "/assistant",
+      search: { collab_goal: rt[1], rt_event: rt[2] },
+      labelKey: "inbox.capacityLinks.rescheduleInAssistant",
+    }
   const id = item.target_id ?? undefined
   if (item.target_type === "capacity_plans")
     return {

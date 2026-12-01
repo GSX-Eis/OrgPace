@@ -24,7 +24,13 @@ export function useAssistantWorkspace() {
   const legacyAdmin = pathname === "/admin/assistant"
   const canResume =
     !isAssistant ||
-    !(search.session || search.prompt || search.find || state.assistantRestart)
+    !(
+      search.session ||
+      search.prompt ||
+      search.find ||
+      search.collab_goal ||
+      state.assistantRestart
+    )
   const requested = legacyAdmin
     ? "admin"
     : ((isAssistant ? search.mode : undefined) ??
@@ -32,7 +38,7 @@ export function useAssistantWorkspace() {
         ? lastWorkspace?.mode
         : undefined))
   const mode =
-    isAssistant && search.draft
+    isAssistant && (search.draft || (search.collab_goal && !!employeeId))
       ? "personal"
       : requested === "admin" || (isAdmin && !employeeId)
         ? "admin"

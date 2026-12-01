@@ -349,7 +349,14 @@ function DraftCardBanner(p: {
     onSuccess: async ({ data }, c) => {
       toast.success(t("collab.draftSubmitted"))
       const patch = "patches" in data ? data.patches[0] : data
-      await p.onDone(c.goal_id ?? patch?.goal_id ?? undefined, patch?.id)
+      const nextGoal =
+        c.goal_id ??
+        patch?.goal_id ??
+        ("patches" in data
+          ? data.patches.find((x) => x.goal_id)?.goal_id
+          : undefined) ??
+        undefined
+      await p.onDone(nextGoal, patch?.id)
     },
   })
   if (dq.isPending)
@@ -397,9 +404,13 @@ function DraftCardBanner(p: {
     return [t(k), "text-xs text-emerald-700 dark:text-emerald-300"]
   })()
   const wt = Object.fromEntries(p.works.map((w) => [w.id, w.title]))
+  const members = card.is_group ? (card.members ?? []) : []
+  const hasMemberOps = members.some((m) => Boolean(m.ops?.length))
   const lines = ops.length
     ? patchSummaryLines(ops, { workTitles: patchWorkTitles(ops, wt) })
-    : (card.summary_lines ?? [])
+    : hasMemberOps
+      ? []
+      : (card.summary_lines ?? [])
   const subErr = collabErrorMessage(sub.error, t)
   return (
     <SectionCard
@@ -410,11 +421,72 @@ function DraftCardBanner(p: {
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-sm font-semibold">{card.title}</h2>
         <Badge variant="outline">{t("collab.draftBadge")}</Badge>
+        {card.new_goal && (
+          <Badge variant="secondary">{t("collab.newGoalDraftBadge")}</Badge>
+        )}
+        {card.is_group && (
+          <Badge variant="secondary">
+            {t("collab.groupBadge", { count: members.length })}
+          </Badge>
+        )}
         {card.allow_elastic && (
           <Badge variant="secondary">{t("collab.elasticBadge")}</Badge>
         )}
         <span className={`ml-auto ${muted}`}>{card.goal_title}</span>
       </div>
+      {!card.is_group && card.new_goal && (
+        <p className={muted}>
+          {t("collab.goalWindow", {
+            start: card.new_goal.target_start,
+            end: card.new_goal.target_end,
+          })}
+          {card.new_goal.description ? ` · ${card.new_goal.description}` : ""}
+        </p>
+      )}
+      {card.is_group && (
+        <div className="space-y-2">
+          <p className={muted}>{t("collab.groupAtomicNotice")}</p>
+          {members.map((m, idx) => {
+            const mLines = m.ops?.length
+              ? patchSummaryLines(m.ops, {
+                  workTitles: patchWorkTitles(m.ops, wt),
+                })
+              : m.note
+                ? [m.note]
+                : []
+            return (
+              <div
+                key={m.goal_id ?? `new-${idx}`}
+                className="space-y-1 rounded-md border border-surface-border bg-background/80 p-2"
+              >
+                <div className="flex flex-wrap items-center gap-2 text-xs font-medium">
+                  <span>{m.goal_title}</span>
+                  {m.new_goal && (
+                    <Badge variant="secondary">
+                      {t("collab.newGoalDraftBadge")}
+                    </Badge>
+                  )}
+                  {m.new_goal && (
+                    <span className={muted}>
+                      {t("collab.goalWindow", {
+                        start: m.new_goal.target_start,
+                        end: m.new_goal.target_end,
+                      })}
+                    </span>
+                  )}
+                </div>
+                {mLines.length > 0 && (
+                  <ul className={`list-disc space-y-0.5 pl-4 ${muted}`}>
+                    {mLines.map((l, i) => (
+                      <li key={i}>{l}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
       {lines.length > 0 ? (
         <ul className={`list-disc space-y-0.5 pl-4 ${muted}`}>
           {lines.map((l, i) => (
@@ -422,7 +494,7 @@ function DraftCardBanner(p: {
           ))}
         </ul>
       ) : (
-        card.note && <p className={muted}>{card.note}</p>
+        !card.is_group && card.note && <p className={muted}>{card.note}</p>
       )}
       {pvMsg && (
         <p role={pvErr && !held ? "alert" : "status"} className={pvCls}>

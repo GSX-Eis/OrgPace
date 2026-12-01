@@ -211,6 +211,8 @@ function ReviewsPage() {
                 className="min-w-0"
               >
                 <h2 className="sr-only">{filters[section.type]}</h2>
+                {(section.type === "demand" || section.type === "borrow") &&
+                  capacity.data?.enabled === true && <ReviewArchiveBanner />}
                 {loading ? (
                   <ProfileLoading />
                 ) : failed ? (
@@ -237,6 +239,21 @@ function ReviewsPage() {
           })}
       </div>
     </WorkspacePage>
+  )
+}
+
+function ReviewArchiveBanner() {
+  const { t } = useTranslation()
+  return (
+    <div
+      role="status"
+      className="flex flex-wrap items-center justify-between gap-2 border-surface-border border-b bg-amber-500/10 p-3 text-xs"
+    >
+      <span>{t("reviews.list.legacyArchiveNotice")}</span>
+      <Button size="sm" variant="outline" asChild>
+        <Link to="/collab">{t("capacity.archive.goToCollab")}</Link>
+      </Button>
+    </div>
   )
 }
 

@@ -18,7 +18,8 @@
     "openBorrows": "Open borrow requests",
     "viewReviews": "View pending reviews",
     "viewDetails": "View details",
-    "openAdminAssistant": "Open Admin Assistant"
+    "openAdminAssistant": "Open Admin Assistant",
+    "rescheduleInAssistant": "Reschedule in Assistant"
   },
   "question": {
     "answered": "Answered and saved as restricted self-report evidence",

@@ -11,6 +11,7 @@
       "borrow": "Borrow Confirmations"
     },
     "emptyAll": "No pending reviews",
+    "legacyArchiveNotice": "Legacy collaboration demand and borrow approvals are archived (read-only). Please handle new collaboration confirmations in Goals & Collab; personal workload adjustment reviews remain active here.",
     "borrowBadge": "Borrow confirmation",
     "borrowMine": "Awaiting your confirmation",
     "borrowSelect": "Awaiting candidate selection",

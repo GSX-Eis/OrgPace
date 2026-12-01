@@ -1,4 +1,4 @@
-import { deepEqual, equal } from "node:assert/strict"
+import { deepEqual, equal, rejects } from "node:assert/strict"
 import { test } from "node:test"
 import { QueryObserver } from "@tanstack/react-query"
 import type { CasePublic } from "../client"
@@ -446,4 +446,27 @@ test("explicit elastic recalculation creates a new snapshot and subsequent local
 
   unsubscribe()
   queryClient.clear()
+})
+
+test("read-only planning keeps network failures visible", async () => {
+  const error = new Error("network unavailable")
+  await rejects(
+    loadPlanningCase({
+      demandId: "d",
+      hash: "",
+      change: false,
+      readOnly: true,
+      storageKey: "k",
+      storage: { getItem: () => "c", setItem: () => {} },
+      api: {
+        getCase: async () => {
+          throw error
+        },
+        createCase: async () => {
+          throw new Error("unexpected create")
+        },
+      },
+    }),
+    error,
+  )
 })

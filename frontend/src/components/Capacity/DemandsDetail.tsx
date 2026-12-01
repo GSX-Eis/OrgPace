@@ -12,7 +12,6 @@ import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { DemandAssignments } from "./DemandAssignments"
-import { DemandsAction } from "./DemandDetailAction"
 import { DemandsBasis } from "./DemandDetailBasis"
 import { DecisionHistory } from "./DemandDetailHistory"
 import { ProposalPanel } from "./DemandDetailProposal"
@@ -29,7 +28,7 @@ import {
   detailColumns,
   shortRequestNumber,
 } from "./PlanningWorkbench"
-import { Plans, type SelectedPlanReply } from "./Plans"
+import { Plans } from "./Plans"
 import { capacityKeys, useCapacityDepartments } from "./queries"
 import {
   formatDateOptional,
@@ -56,7 +55,6 @@ export function DemandsDetail({
   const { t } = useTranslation()
   const navigate = useNavigate()
   const [now, setNow] = useState(Date.now)
-  const [selected, setSelected] = useState<SelectedPlanReply | null>(null)
   const query = useQuery({
     queryKey: capacityKeys.demand(orgId, demandId),
     retry: (count, error) => !isCapacityAccessDenied(error) && count < 3,
@@ -116,12 +114,6 @@ export function DemandsDetail({
     })
     if (open) document.getElementById("capacity-plans")?.scrollIntoView()
   }
-  const change =
-    side === "incoming" &&
-    query.data?.status === "accepted" &&
-    query.data.proposal?.status !== "pending" &&
-    (query.data.proposal?.kind === "change" ||
-      query.data.proposal?.status === "committed")
   return (
     <div className="space-y-5">
       <Button variant="outline" onClick={back}>
@@ -188,25 +180,18 @@ export function DemandsDetail({
                 {t("capacity.demandDetail.legacyOutgoingNotice")}
               </p>
             )}
-            {side === "incoming" &&
-              query.data.basis_url &&
-              (query.data.can_reply || change || plansOpen) && (
-                <SectionCard className="space-y-3">
-                  {legacy && query.data.can_reply && (
-                    <p>{t("capacity.demandDetail.legacyIncomingNotice")}</p>
-                  )}
-                  <Button
-                    variant="outline"
-                    onClick={() => void openPlans(!plansOpen)}
-                  >
-                    {plansOpen
-                      ? t("capacity.demandDetail.closePlans")
-                      : change
-                        ? t("capacity.demandDetail.proposeChange")
-                        : t("capacity.demandDetail.managePlans")}
-                  </Button>
-                </SectionCard>
-              )}
+            {side === "incoming" && query.data.basis_url && (
+              <SectionCard className="space-y-3">
+                <Button
+                  variant="outline"
+                  onClick={() => void openPlans(!plansOpen)}
+                >
+                  {plansOpen
+                    ? t("capacity.demandDetail.closePlans")
+                    : t("capacity.demandDetail.viewHistoryPlans")}
+                </Button>
+              </SectionCard>
+            )}
             {side === "incoming" && query.data.basis_url && (
               <DemandsBasis orgId={orgId} demand={query.data} />
             )}
@@ -216,33 +201,13 @@ export function DemandsDetail({
                 aria-label={t("capacity.demandDetail.plansAria")}
                 className="scroll-mt-20 space-y-3"
               >
-                <Plans
-                  change={change}
-                  orgId={orgId}
-                  demandId={demandId}
-                  onReply={
-                    query.data.can_reply || change
-                      ? (reply) => {
-                          setSelected(reply)
-                          requestAnimationFrame(() =>
-                            document
-                              .getElementById("demand-reply")
-                              ?.scrollIntoView({ behavior: "smooth" }),
-                          )
-                        }
-                      : undefined
-                  }
-                />
+                <Plans orgId={orgId} demandId={demandId} readOnly />
               </SectionCard>
             )}
             {side === "incoming" &&
               query.data.basis_url &&
               query.data.status === "accepted" && (
-                <DemandAssignments
-                  orgId={orgId}
-                  demand={query.data}
-                  canProposeChange={change}
-                />
+                <DemandAssignments orgId={orgId} demand={query.data} />
               )}
             <SectionCard
               aria-label={t("capacity.demandDetail.timelineAria")}
@@ -465,29 +430,7 @@ export function DemandsDetail({
                 now={now}
                 setNow={setNow}
                 replan={() => {
-                  setSelected(null)
                   void openPlans(true)
-                }}
-              />
-            )}
-            {(side === "outgoing" || query.data.basis_url) && (
-              <DemandsAction
-                key={`${query.data.revision}:${selected?.option_id ?? ""}`}
-                orgId={orgId}
-                demand={query.data}
-                side={side}
-                selected={selected}
-                change={change}
-                clearSelection={() => setSelected(null)}
-                onConfirmed={async (result) => {
-                  setSelected(null)
-                  if (result.status !== "accepted") return
-                  await openPlans(false)
-                  requestAnimationFrame(() =>
-                    document
-                      .getElementById("demand-assignments")
-                      ?.scrollIntoView(),
-                  )
                 }}
               />
             )}

@@ -324,14 +324,16 @@ export function ProposalPanel({
             ? !requesterApproved && (
                 <>
                   <Button
-                    disabled={mutation.isPending}
+                    disabled
+                    title={t("capacity.archive.frozenWriteHint")}
                     onClick={() => setAction("accept")}
                   >
                     {acceptLabel}
                   </Button>
                   <Button
                     variant="outline"
-                    disabled={mutation.isPending}
+                    disabled
+                    title={t("capacity.archive.frozenWriteHint")}
                     onClick={() => {
                       setReason("")
                       setReasonCode("")
@@ -345,7 +347,8 @@ export function ProposalPanel({
             : demand.basis_url && (
                 <Button
                   variant="outline"
-                  disabled={mutation.isPending}
+                  disabled
+                  title={t("capacity.archive.frozenWriteHint")}
                   onClick={() => setAction("withdraw")}
                 >
                   {t("capacity.demandDetail.withdrawProposalBtn")}
@@ -357,7 +360,12 @@ export function ProposalPanel({
         demand.basis_url &&
         !pending &&
         proposal.status !== "committed" && (
-          <Button variant="outline" onClick={replan}>
+          <Button
+            variant="outline"
+            disabled
+            title={t("capacity.archive.frozenWriteHint")}
+            onClick={replan}
+          >
             {t("capacity.demandDetail.replanBtn")}
           </Button>
         )}

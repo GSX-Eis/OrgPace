@@ -13,6 +13,10 @@ import {
   type TurnResponse,
   type UserMessage,
 } from "@/client"
+import {
+  type RtTriggerState,
+  shouldRunRtTrigger,
+} from "@/components/Bot/assistantSearch"
 import { invalidateCapacityAll } from "@/components/Capacity/queries"
 import {
   getAssistantTurn,
@@ -47,6 +51,11 @@ export function BotConversation({
   restart,
   mode,
   prompt,
+  triggerTurn,
+  triggerScope,
+  onTriggerConsumed,
+  onBusyChange,
+  onSessionChange,
 }: {
   orgId: string
   employeeId: string
@@ -55,6 +64,11 @@ export function BotConversation({
   restart?: number
   mode?: AssistantMode
   prompt?: string
+  triggerTurn?: RtTriggerState
+  triggerScope?: string
+  onTriggerConsumed?: (nonce: number) => void
+  onBusyChange?: (busy: boolean) => void
+  onSessionChange?: (sessionId: string) => void
 }) {
   const { t } = useTranslation()
   const { managedDepartmentIds } = useOrg()
@@ -352,6 +366,45 @@ export function BotConversation({
     })
     return !!result
   }
+  const lastTriggerNonce = useRef(0)
+  useEffect(() => {
+    onBusyChange?.(busy)
+    return () => onBusyChange?.(false)
+  }, [busy, onBusyChange])
+  useEffect(() => {
+    onSessionChange?.(sessionId)
+    return () => onSessionChange?.("")
+  }, [sessionId, onSessionChange])
+  useEffect(() => {
+    if (!triggerTurn) return
+    const { nonce, text: triggerText } = triggerTurn
+    if (
+      !shouldRunRtTrigger(triggerTurn, {
+        scope: triggerScope,
+        lastNonce: lastTriggerNonce.current,
+        sessionId,
+        busy,
+      })
+    ) {
+      onTriggerConsumed?.(nonce)
+      return
+    }
+    lastTriggerNonce.current = nonce
+    onTriggerConsumed?.(nonce)
+    setText("")
+    sendTurn.mutate({
+      text: triggerText,
+      attachments: [],
+      attachment_ids: [],
+    })
+  }, [
+    triggerTurn,
+    triggerScope,
+    sessionId,
+    busy,
+    onTriggerConsumed,
+    sendTurn.mutate,
+  ])
   const cards = messages.flatMap(({ payload }) =>
     "messages" in payload ? payload.messages : [],
   )
