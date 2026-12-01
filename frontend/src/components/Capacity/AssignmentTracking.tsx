@@ -98,7 +98,8 @@ export function AssignmentTracking({
               <Button
                 variant="ghost"
                 size="sm"
-                disabled={change.isPending}
+                disabled
+                title={t("capacity.archive.frozenWriteHint")}
                 onClick={() => change.mutate({ taskId: task.id, link: false })}
               >
                 {t("capacity.assignments.tracking.unlinkBtn")}
@@ -127,7 +128,8 @@ export function AssignmentTracking({
           <Button
             type="submit"
             variant="outline"
-            disabled={!query.trim() || search.isPending}
+            disabled
+            title={t("capacity.archive.frozenWriteHint")}
           >
             {t("capacity.assignments.tracking.searchBtn")}
           </Button>
@@ -147,7 +149,8 @@ export function AssignmentTracking({
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={change.isPending}
+                  disabled
+                  title={t("capacity.archive.frozenWriteHint")}
                   onClick={() => change.mutate({ taskId: task.id, link: true })}
                 >
                   {t("capacity.assignments.tracking.linkBtn")}

@@ -143,9 +143,8 @@ export function DemandAssignments({
             }}
           >
             <fieldset
-              disabled={
-                create.isPending || !basis.isSuccess || !query.isSuccess
-              }
+              disabled
+              title={t("capacity.archive.frozenWriteHint")}
               className="grid gap-3 sm:grid-cols-3"
             >
               <label className="space-y-2 text-sm">
@@ -362,7 +361,8 @@ function AssignmentRow({
             {"status" in row && (
               <Button
                 variant="outline"
-                disabled={update.isPending}
+                disabled
+                title={t("capacity.archive.frozenWriteHint")}
                 onClick={() => update.mutate({ status: "done" })}
               >
                 {t("capacity.assignments.markDoneBtn")}
@@ -371,7 +371,8 @@ function AssignmentRow({
             {(!committed || row.employee_departed) && (
               <Button
                 variant="outline"
-                disabled={update.isPending}
+                disabled
+                title={t("capacity.archive.frozenWriteHint")}
                 onClick={() => update.mutate({ status: "cancelled" })}
               >
                 {t("capacity.assignments.cancelAssignBtn")}
@@ -405,7 +406,11 @@ function AssignmentRow({
                 })
               }}
             >
-              <fieldset disabled={update.isPending} className="space-y-3">
+              <fieldset
+                disabled
+                title={t("capacity.archive.frozenWriteHint")}
+                className="space-y-3"
+              >
                 <DateField
                   label={t("capacity.assignments.newStartDate")}
                   name="start_date"
@@ -431,7 +436,11 @@ function AssignmentRow({
                 })
               }}
             >
-              <fieldset disabled={update.isPending} className="space-y-3">
+              <fieldset
+                disabled
+                title={t("capacity.archive.frozenWriteHint")}
+                className="space-y-3"
+              >
                 <DateField
                   label={t("capacity.assignments.newDueDate")}
                   min={committed ? row.due_date : (row.start_date ?? undefined)}

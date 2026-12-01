@@ -154,5 +154,18 @@
     "needsElastic": "Requires elastic capacity",
     "earliestStart": "Earliest possible start: {{start}}",
     "footerNotice": "Note: Forecast baselines are automatically estimated from historical schedules and in-flight work; using elastic capacity requires final confirmation from the target department manager."
+  },
+  "rtFeedbackBanner": {
+    "aria": "Collaboration alert context",
+    "title": "Collaboration change alert context loaded",
+    "desc": "The assistant will inspect the affected goal and impact context in read-only mode to draft a minimal-disruption rescheduling card. No active commitments change until you confirm on the web.",
+    "startBtn": "Start Minimal Reschedule",
+    "prompt": "Please inspect the latest impact context for collaboration goal {{goalId}}{{rtEventSuffix}} and draft a minimal-disruption rescheduling confirmation card.",
+    "eventRef": " (alert ref {{event}}) "
+  },
+  "collabCard": {
+    "newGoalBadge": "New Goal & Work Breakdown",
+    "patchGroupBadge": "Cross-Goal Linked Adjustment ({{count}})",
+    "groupAtomicSummary": "Changes take effect across linked goals together once confirmed; any rejection or conflict rolls back the entire group."
   }
 }

@@ -108,6 +108,15 @@ export function useWorkspaceNavigation() {
     collab: [
       {
         items: [
+          ...(canPlan
+            ? [
+                {
+                  title: t("common.nav.items.goalsAndCollab"),
+                  icon: Target,
+                  to: "/collab",
+                },
+              ]
+            : []),
           ...(isAdmin || employeeId
             ? [
                 {
@@ -135,15 +144,6 @@ export function useWorkspaceNavigation() {
                   icon: SquareCheck,
                   to: "/reviews",
                   badge: pending,
-                },
-              ]
-            : []),
-          ...(canPlan
-            ? [
-                {
-                  title: t("common.nav.items.goalsAndCollab"),
-                  icon: Target,
-                  to: "/collab",
                 },
               ]
             : []),

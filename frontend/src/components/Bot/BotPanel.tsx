@@ -47,6 +47,7 @@ export function BotConversation({
   restart,
   mode,
   prompt,
+  triggerTurn,
 }: {
   orgId: string
   employeeId: string
@@ -55,6 +56,7 @@ export function BotConversation({
   restart?: number
   mode?: AssistantMode
   prompt?: string
+  triggerTurn?: { text: string; nonce: number }
 }) {
   const { t } = useTranslation()
   const { managedDepartmentIds } = useOrg()
@@ -352,6 +354,23 @@ export function BotConversation({
     })
     return !!result
   }
+  const lastTriggerNonce = useRef(0)
+  useEffect(() => {
+    if (
+      !triggerTurn ||
+      triggerTurn.nonce <= lastTriggerNonce.current ||
+      !sessionId ||
+      busy
+    )
+      return
+    lastTriggerNonce.current = triggerTurn.nonce
+    setText("")
+    void sendTurn.mutateAsync({
+      text: triggerTurn.text,
+      attachments: [],
+      attachment_ids: [],
+    })
+  }, [triggerTurn, sessionId, busy, sendTurn.mutateAsync])
   const cards = messages.flatMap(({ payload }) =>
     "messages" in payload ? payload.messages : [],
   )

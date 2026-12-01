@@ -1,5 +1,5 @@
 import { createFileRoute, useLocation } from "@tanstack/react-router"
-import { useMemo } from "react"
+import { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { AdminAssistantPanel } from "@/components/AdminAssistant/AdminAssistantPanel"
 import { BotConversation } from "@/components/Bot/BotPanel"
@@ -8,6 +8,7 @@ import { useBotConversations } from "@/components/Bot/SessionHistory"
 import { OrgState } from "@/components/Profile/OrgState"
 import { PeopleSearchFallback } from "@/components/Profile/PeopleSearchFallback"
 import { useAdminConversations } from "@/components/Sidebar/AdminConversations"
+import { Button } from "@/components/ui/button"
 import {
   type AssistantMode,
   useAssistantWorkspace,
@@ -24,6 +25,8 @@ const assistantSearch = (
   draft?: string
   org?: string
   find?: boolean
+  collab_goal?: string
+  rt_event?: string
 } => ({
   mode:
     search.mode === "admin" || search.mode === "personal"
@@ -34,6 +37,14 @@ const assistantSearch = (
   draft: typeof search.draft === "string" ? search.draft : undefined,
   org: typeof search.org === "string" ? search.org : undefined,
   find: search.find === true ? true : undefined,
+  collab_goal:
+    typeof search.collab_goal === "string" && search.collab_goal
+      ? search.collab_goal
+      : undefined,
+  rt_event:
+    typeof search.rt_event === "string" && search.rt_event
+      ? search.rt_event
+      : undefined,
 })
 
 export const Route = createFileRoute("/_layout/assistant")({
@@ -54,8 +65,23 @@ function AssistantPage() {
     draft,
     org: linkedOrg,
     find,
+    collab_goal,
+    rt_event,
   } = assistantSearch(location.search)
-  const prefill = useMemo(() => ({ text: prompt ?? "" }), [prompt])
+  const rtPrompt = collab_goal
+    ? t("bot.rtFeedbackBanner.prompt", {
+        goalId: collab_goal,
+        rtEventSuffix: rt_event
+          ? t("bot.rtFeedbackBanner.eventRef", { event: rt_event })
+          : "",
+      })
+    : undefined
+  const effectivePrompt = prompt ?? rtPrompt
+  const prefill = useMemo(
+    () => ({ text: effectivePrompt ?? "" }),
+    [effectivePrompt],
+  )
+  const [rtTrigger, setRtTrigger] = useState<{ text: string; nonce: number }>()
   const personal = mode === "personal"
   const isOrgAdmin = roles.includes("org_admin")
   const canFindPeople = isOrgAdmin || roles.includes("dept_manager")
@@ -107,6 +133,30 @@ function AssistantPage() {
             </p>
           </div>
         ) : null)}
+      {collab_goal && storageKey && rtPrompt && (
+        <section
+          aria-label={t("bot.rtFeedbackBanner.aria")}
+          className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b bg-amber-500/10 px-4 py-3 text-sm md:px-6"
+        >
+          <div className="min-w-0 space-y-0.5">
+            <h2 className="font-semibold">{t("bot.rtFeedbackBanner.title")}</h2>
+            <p className="text-xs text-muted-foreground">
+              {t("bot.rtFeedbackBanner.desc")}
+            </p>
+          </div>
+          <Button
+            size="sm"
+            onClick={() =>
+              setRtTrigger((prev) => ({
+                text: rtPrompt,
+                nonce: (prev?.nonce ?? 0) + 1,
+              }))
+            }
+          >
+            {t("bot.rtFeedbackBanner.startBtn")}
+          </Button>
+        </section>
+      )}
       {!storageKey ? (
         <p role="alert" className="p-4">
           {personal
@@ -122,7 +172,8 @@ function AssistantPage() {
           selectedSession={session}
           restart={location.state.assistantRestart}
           mode={searchMode}
-          prompt={prompt}
+          prompt={effectivePrompt}
+          triggerTurn={rtTrigger}
         />
       ) : (
         <AdminAssistantPanel
@@ -133,6 +184,7 @@ function AssistantPage() {
           navigationKey={location.state.__TSR_key}
           restart={location.state.assistantRestart}
           prefill={prefill}
+          triggerTurn={rtTrigger}
         />
       )}
     </section>

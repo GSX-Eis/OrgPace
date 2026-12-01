@@ -24,6 +24,13 @@
     "backToMine": "返回我的负荷",
     "viewOutgoing": "查看已发出的需求"
   },
+  "archive": {
+    "bannerAria": "旧版部门需求只读归档提示",
+    "title": "旧版部门需求协同已归档为只读",
+    "description": "历史需求、项目、借调与排期记录仍可只读查看；新的协作需求、动态拆活与跨目标排期请前往「目标与协作」工作台发起和确认。",
+    "goToCollab": "前往协作工作台",
+    "frozenWriteHint": "旧版写入入口已归档冻结，请前往「目标与协作」工作台操作。"
+  },
   "createDrawer": {
     "projectTitle": "新建项目需求",
     "demandTitle": "新建协作需求",

@@ -16,6 +16,7 @@ import type {
 import { levelLabel } from "@/components/Profile/fields"
 import { RequestReviewers } from "@/components/Profile/RequestReviewers"
 import { StatusBadge } from "@/components/Profile/StatusBadge"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { safeNext } from "@/utils"
 import { FeasibilityCard } from "./FeasibilityCard"
@@ -115,12 +116,58 @@ export function BotMessage({
       : t("bot.ungraded"))
   if (message.type === "capacity_card") {
     const link = message.detail_link
+    const isCollab = message.kind === "collab_patch"
+    const args =
+      isCollab && message.arguments && typeof message.arguments === "object"
+        ? (message.arguments as Record<string, unknown>)
+        : undefined
+    const newGoal =
+      args?.new_goal && typeof args.new_goal === "object"
+        ? (args.new_goal as Record<string, unknown>)
+        : undefined
+    const groupMembers = Array.isArray(args?.members) ? args.members : undefined
+    const targetUrl =
+      isCollab && link && safeNext(link.href) === link.href
+        ? new URL(link.href, "https://platform.invalid")
+        : null
     return (
       <section
         className="space-y-4 rounded-xl border bg-background p-4"
         aria-label={message.title}
       >
-        <h3 className="font-semibold">{message.title}</h3>
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="font-semibold">{message.title}</h3>
+          {newGoal && (
+            <Badge variant="secondary">
+              {t("bot.collabCard.newGoalBadge")}
+            </Badge>
+          )}
+          {groupMembers && (
+            <Badge variant="secondary">
+              {t("bot.collabCard.patchGroupBadge", {
+                count: groupMembers.length,
+              })}
+            </Badge>
+          )}
+          {args?.allow_elastic === true && (
+            <Badge variant="outline">{t("collab.elasticBadge")}</Badge>
+          )}
+        </div>
+        {newGoal &&
+          typeof newGoal.target_start === "string" &&
+          typeof newGoal.target_end === "string" && (
+            <p className="text-xs text-muted-foreground">
+              {t("collab.goalWindow", {
+                start: newGoal.target_start,
+                end: newGoal.target_end,
+              })}
+            </p>
+          )}
+        {groupMembers && (
+          <p className="text-xs text-muted-foreground">
+            {t("bot.collabCard.groupAtomicSummary")}
+          </p>
+        )}
         {!!message.questions?.length && (
           <div className="rounded-md bg-amber-50 p-3 text-amber-950">
             <p className="font-medium">{t("bot.confirmOperation")}</p>
@@ -156,15 +203,26 @@ export function BotMessage({
             {message.content}
           </p>
         )}
-        {link && safeNext(link.href) === link.href && (
-          <Link
-            to={link.href}
-            href={link.href}
-            className="inline-block underline"
-          >
-            {link.label}
-          </Link>
-        )}
+        {link &&
+          safeNext(link.href) === link.href &&
+          (targetUrl ? (
+            <Button size="sm" asChild>
+              <Link
+                to={targetUrl.pathname as "/collab"}
+                search={Object.fromEntries(targetUrl.searchParams)}
+              >
+                {link.label}
+              </Link>
+            </Button>
+          ) : (
+            <Link
+              to={link.href}
+              href={link.href}
+              className="inline-block underline"
+            >
+              {link.label}
+            </Link>
+          ))}
         {message.result && <p role="status">{message.result}</p>}
         {message.plan && <PlanDetails plan={message.plan} />}
         {message.status === "pending" && (

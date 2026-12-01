@@ -1,6 +1,5 @@
-import { useIsMutating } from "@tanstack/react-query"
 import { createFileRoute, Link, redirect } from "@tanstack/react-router"
-import { FolderOpen, FolderPlus, Plus } from "lucide-react"
+import { FolderOpen } from "lucide-react"
 import { type ReactNode, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { tabSearch } from "@/components/Admin/AdminTabs"
@@ -9,22 +8,18 @@ import {
   IncomingDemands,
   OutgoingDemands,
 } from "@/components/Capacity/Demands"
-import { DemandsCreate } from "@/components/Capacity/DemandsCreate"
 import { MyWorkload } from "@/components/Capacity/MyWorkload"
 import {
   type PlanningView,
   PlanningViewToggle,
 } from "@/components/Capacity/PlanningWorkbench"
-import { ProjectCreate } from "@/components/Capacity/ProjectCreate"
 import { ProjectList, Projects } from "@/components/Capacity/ProjectDetail"
-import { capacityKeys } from "@/components/Capacity/queries"
 import {
   useCapacityDisabled,
   useCapacitySettings,
 } from "@/components/Capacity/shared"
 import { TeamWorkload } from "@/components/Capacity/TeamWorkload"
 import { TopbarActions } from "@/components/Common/TopbarSlot"
-import { SideDrawer } from "@/components/Common/WorkbenchPrimitives"
 import { OrgState } from "@/components/Profile/OrgState"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import { Button } from "@/components/ui/button"
@@ -98,27 +93,18 @@ function CapacityWorkspace({
   const { tab, demand, plans, project } = Route.useSearch()
   const [display, setDisplay] = useState<PlanningView>("board")
   const workbench = tab === "outgoing" || tab === "projects"
-  const requestActions = (
-    <>
-      {!workbench && (
-        <Button asChild size="icon-sm" variant="ghost">
-          <Link
-            to="/capacity"
-            search={{ tab: "outgoing" }}
-            aria-label={t("capacity.nav.demandsAndProjects")}
-          >
-            <FolderOpen aria-hidden="true" />
-          </Link>
-        </Button>
-      )}
-      {canRequest && tab !== "incoming" && (
-        <>
-          <CreateDrawer orgId={orgId} kind="outgoing" />
-          <CreateDrawer orgId={orgId} kind="projects" />
-        </>
-      )}
-    </>
-  )
+  const isArchiveView = workbench || tab === "incoming" || tab === "borrows"
+  const requestActions = !workbench ? (
+    <Button asChild size="icon-sm" variant="ghost">
+      <Link
+        to="/capacity"
+        search={{ tab: "outgoing" }}
+        aria-label={t("capacity.nav.demandsAndProjects")}
+      >
+        <FolderOpen aria-hidden="true" />
+      </Link>
+    </Button>
+  ) : null
   let title = t("capacity.titles.plan")
   let isTeamView = false
   let view: ReactNode
@@ -195,6 +181,22 @@ function CapacityWorkspace({
     <div data-workspace-page={isTeamView ? "" : undefined} className="min-w-0">
       <h1 className="sr-only">{title}</h1>
       {actions}
+      {isArchiveView && (
+        <section
+          aria-label={t("capacity.archive.bannerAria")}
+          className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm"
+        >
+          <div className="min-w-0 space-y-0.5">
+            <h2 className="font-semibold">{t("capacity.archive.title")}</h2>
+            <p className="text-xs text-muted-foreground">
+              {t("capacity.archive.description")}
+            </p>
+          </div>
+          <Button size="sm" asChild>
+            <Link to="/collab">{t("capacity.archive.goToCollab")}</Link>
+          </Button>
+        </section>
+      )}
       {workbench && !demand && !project && (
         <nav
           aria-label={t("capacity.nav.workbenchAria")}
@@ -224,59 +226,5 @@ function CapacityWorkspace({
       )}
       {view}
     </div>
-  )
-}
-
-function CreateDrawer({
-  orgId,
-  kind,
-}: {
-  orgId: string
-  kind: "outgoing" | "projects"
-}) {
-  const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
-  const navigate = Route.useNavigate()
-  const saving =
-    useIsMutating({ mutationKey: capacityKeys.createMutation(orgId, kind) }) > 0
-  const isProject = kind === "projects"
-  const Form = isProject ? ProjectCreate : DemandsCreate
-  const Icon = isProject ? FolderPlus : Plus
-  return (
-    <SideDrawer
-      title={
-        isProject
-          ? t("capacity.createDrawer.projectTitle")
-          : t("capacity.createDrawer.demandTitle")
-      }
-      open={open}
-      onOpenChange={(open) => {
-        if (!saving) setOpen(open)
-      }}
-      className="sm:max-w-lg"
-      trigger={
-        <Button size="sm" variant={isProject ? "outline" : "default"}>
-          <Icon aria-hidden="true" />
-          <span className="sr-only lg:not-sr-only">
-            {isProject
-              ? t("capacity.createDrawer.projectTrigger")
-              : t("capacity.createDrawer.demandTrigger")}
-          </span>
-        </Button>
-      }
-    >
-      <Form
-        orgId={orgId}
-        back={() => setOpen(false)}
-        created={(id) => {
-          setOpen(false)
-          void navigate({
-            search: isProject
-              ? { tab: kind, project: id }
-              : { tab: kind, demand: id },
-          })
-        }}
-      />
-    </SideDrawer>
   )
 }

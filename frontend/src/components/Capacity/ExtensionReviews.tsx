@@ -113,7 +113,11 @@ function ExtensionDecision({
           })}
         </p>
         <p className="whitespace-pre-wrap break-words">{request.reason}</p>
-        <fieldset disabled={decide.isPending} className="space-y-3">
+        <fieldset
+          disabled
+          title={t("capacity.archive.frozenWriteHint")}
+          className="space-y-3"
+        >
           <label className="block space-y-2 text-sm">
             <span>{t("capacity.extensions.actionLabel")}</span>
             <select
