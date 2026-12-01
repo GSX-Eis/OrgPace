@@ -709,7 +709,7 @@ def test_cb1_legacy_capacity_cards_frozen_web_and_im_while_retained_work(
             mgr_p,
             channel=platform,
             external_chat_id=f"chat-{platform}",
-            identity="bot-1",
+            bot_identity="bot-1",
         )
         im_card = legacy_card("extension_request")
         store.append_message(
