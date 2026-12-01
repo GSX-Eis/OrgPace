@@ -66,8 +66,10 @@ function AssistantPage() {
     org: linkedOrg,
     find,
     collab_goal,
-    rt_event,
+    rt_event: parsedRtEvent,
   } = assistantSearch(location.search)
+  const rt_event =
+    new URLSearchParams(location.searchStr).get("rt_event") || parsedRtEvent
   const rtPrompt = collab_goal
     ? t("bot.rtFeedbackBanner.prompt", {
         goalId: collab_goal,

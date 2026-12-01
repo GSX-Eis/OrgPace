@@ -1,6 +1,6 @@
 import { createServer } from "node:http"
 import { networkInterfaces } from "node:os"
-import { expect, type Page, test } from "@playwright/test"
+import { expect, test } from "@playwright/test"
 import type { EmployeeAccount } from "../src/client"
 import { expectChineseCopy, expectEnglishCopy, RAW_KEY_RE } from "./utils/copy"
 import { setupProjectManagers } from "./utils/projects"
@@ -60,15 +60,20 @@ const sseTool = (id: string, fn: string, args: Record<string, unknown>) =>
 const sseText = (text: string) =>
   `data: ${JSON.stringify({ id: "cm", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`
 
-const apiCaller =
-  (page: Page, base: string) =>
-  async <T>(
+test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_group, legacy archive, and RT reschedule", async ({
+  page,
+  request,
+  baseURL,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const setup = await setupProjectManagers(request)
+  const call = async <T>(
     method: "GET" | "POST" | "PUT" | "PATCH",
     path: string,
     token: string,
     data?: unknown,
   ): Promise<T> => {
-    const url = path.startsWith("/api") ? path : `${base}${path}`
+    const url = path.startsWith("/api") ? path : `${setup.base}${path}`
     const res = await page.request.fetch(url, {
       method,
       headers: { Authorization: `Bearer ${token}` },
@@ -77,15 +82,6 @@ const apiCaller =
     expect(res.ok(), `${method} ${url} -> ${res.status()}`).toBeTruthy()
     return (await res.json()) as T
   }
-
-test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_group, legacy archive, and RT reschedule", async ({
-  page,
-  request,
-  baseURL,
-}) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
-  const setup = await setupProjectManagers(request)
-  const call = apiCaller(page, setup.base)
   const accts = setup.accounts as EmployeeAccount[]
   const empB = accts.find((a) => a.employee_code === "B")
   const empC = accts.find((a) => a.employee_code === "C")
@@ -110,6 +106,7 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
   let activeGoalId = ""
   let shiftWorkId = ""
   const seenTools: Array<{ fn: string; args: Record<string, unknown> }> = []
+  const seenUsers: string[] = []
   const llm = createServer(async (req, res) => {
     let raw = ""
     for await (const chunk of req) raw += chunk
@@ -121,6 +118,7 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
     const userText = Array.isArray(lastUser)
       ? lastUser.map((p) => p.text ?? "").join(" ")
       : String(lastUser ?? "")
+    seenUsers.push(userText)
     const toolCount = msgs.filter((m) => m.role === "tool").length
     res.writeHead(200, { "Content-Type": "text/event-stream" })
     if (!activeGoalId) {
@@ -409,6 +407,7 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
     ).toBeVisible({ timeout: 20000 })
     expect(
       seenTools.find((c) => c.fn === "inspect_graph")?.args.rt_event,
+      `Missing rt_event; userTexts=${JSON.stringify(seenUsers)}`,
     ).toBeTruthy()
     await expect(
       page.locator('a[href*="/collab?draft="]').first(),
