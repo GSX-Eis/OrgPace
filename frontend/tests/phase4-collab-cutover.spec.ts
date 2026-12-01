@@ -108,6 +108,7 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
 
   const newWorkId = crypto.randomUUID()
   let activeGoalId = ""
+  let shiftWorkId = ""
   const seenTools: Array<{ fn: string; args: Record<string, unknown> }> = []
   const llm = createServer(async (req, res) => {
     let raw = ""
@@ -161,7 +162,7 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
         ops: [
           {
             op: "shift_work_window",
-            work_id: newWorkId,
+            work_id: shiftWorkId,
             delta_days: 7,
             shift_commitments: true,
           },
@@ -241,6 +242,12 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
     const g1 = goals.find((g) => g.title === "Q1 核心网关上线")
     if (!g1) throw new Error("Missing goal g1")
     activeGoalId = g1.id
+    const g1Detail = await call<{ works: Array<{ id: string }> }>(
+      "GET",
+      `/collab/goals/${g1.id}`,
+      setup.managerToken,
+    )
+    shiftWorkId = g1Detail.works[0]?.id ?? newWorkId
     const g2 = await call<{ id: string }>(
       "POST",
       "/collab/goals",
@@ -356,18 +363,17 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
       start_date: dates.mon,
       end_date: dates.tue,
     })
-    let alertSnippet = ""
     await expect
       .poll(
-        async () => {
-          const hit = (
-            await call<{
-              data: Array<{ id: string; message: string }>
-            }>("GET", "/me/inbox", setup.managerToken)
-          ).data.find((i) => i.message.includes(`collab_goal=${g1.id}`))
-          alertSnippet = hit?.message.split("\n")[0]?.slice(0, 20) ?? ""
-          return hit?.id ?? null
-        },
+        async () =>
+          (
+            await call<{ data: Array<{ id: string; message: string }> }>(
+              "GET",
+              "/me/inbox",
+              setup.managerToken,
+            )
+          ).data.find((i) => i.message.includes(`collab_goal=${g1.id}`))?.id ??
+          null,
         { timeout: 25000, intervals: [500, 1000, 1500] },
       )
       .not.toBeNull()
@@ -376,9 +382,7 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
     await page.getByTestId("language-switch-en").click()
     await expect(page.locator("html")).toHaveAttribute("lang", "en")
     await page
-      .getByRole("button", {
-        name: new RegExp(alertSnippet.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
-      })
+      .getByRole("button", { name: /Collaboration goal.*Q1 核心网关上线/i })
       .first()
       .click()
     const detailPane = page.locator('[aria-label="Message details"]')
