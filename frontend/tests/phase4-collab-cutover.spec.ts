@@ -417,7 +417,7 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
     await reqJ("POST", "/capacity/unavailability", cTok, {
       employee_id: empC.id,
       start_date: d.mon,
-      end_date: d.tue,
+      end_date: d.fri,
     })
     type Ib = { data: { id: string; message: string }[] }
     const poll = () =>
