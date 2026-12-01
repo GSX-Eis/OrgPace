@@ -1031,9 +1031,36 @@ test('retired unregistered top-level tools return fixed bilingual migration hint
     assert.ok(tr.content[0].text.includes('submit_patch_for_confirmation'));
     assert.ok(!tr.content[0].text.includes('sensitive-arg'));
   }
+  const seenCalls = seen.at(-1).messages.flatMap(m => m.role === 'assistant' ? m.content : []).filter(b => b.type === 'toolCall');
+  for (const name of ['prepare_plan_proposal', 'prepare_demand', 'prepare_project_draft']) {
+    const tc = seenCalls.find(b => b.name === name);
+    assert.deepEqual(tc.arguments, {});
+  }
+  assert.ok(!JSON.stringify(seen.at(-1).messages).includes('sensitive-arg'));
+  assert.ok(!JSON.stringify(done.session_state).includes('sensitive-arg'));
+  assert.ok(!done.session_state.messages.some(m => m.role === 'toolResult' && ['r1', 'r2', 'r3'].includes(m.toolCallId)));
   const badTr = results.find(m => m.toolCallId === 'bad-valid');
   assert.equal(badTr.isError, true);
   assert.equal(badTr.content[0].text, '平台工具调用失败，请检查参数后重试。');
+
+  // Historical retired tools (even with isError: false) are stripped from both model context and persisted state.
+  const { contextMessages } = await import('./context.mjs');
+  const legacyHist = [
+    { role: 'user', content: 'old', timestamp: 0 },
+    { role: 'assistant', api: 'openai-completions', provider: 'test', model: 'test', timestamp: 0, stopReason: 'toolUse',
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      content: [call('prepare_demand', { secret: 'legacy-secret' }, 'old-ret')] },
+    { role: 'toolResult', toolCallId: 'old-ret', toolName: 'prepare_demand',
+      content: [{ type: 'text', text: '{"demand_id":"legacy-secret"}' }], isError: false, timestamp: 0 },
+    { role: 'user', content: 'now', timestamp: 0 },
+  ];
+  const ctxModel = { api: 'openai-completions', provider: 'test', id: 'test', contextWindow: 100000 };
+  const ctxTools = [{ name: 'coordination' }];
+  for (const persist of [false, true]) {
+    const out = contextMessages(legacyHist, ctxModel, ctxTools, 1, 'sys', persist);
+    assert.ok(!JSON.stringify(out).includes('legacy-secret'));
+    assert.ok(!JSON.stringify(out).includes('prepare_demand'));
+  }
 
   // When coordination is not offered (capacity disabled), retired top-level tools are not kept.
   const seenDisabled = [];
@@ -1045,4 +1072,34 @@ test('retired unregistered top-level tools return fixed bilingual migration hint
   const offRun = await off.start(offData);
   assert.equal((await offRun.next()).code, 'limit_exceeded');
   assert.equal(seenDisabled.at(-1).messages.filter(m => m.role === 'toolResult').length, 0);
+});
+
+test('retired result does not replace earlier round result', async t => {
+  const seen = [];
+  const { start } = await setup(t, { streamFn: fake(ctx => {
+    const cur = ctx.messages.slice(ctx.messages.findLastIndex(m => m.role === 'user'));
+    if (cur.some(m => m.role === 'toolResult')) return [];
+    const text = typeof cur[0].content === 'string' ? cur[0].content : cur[0].content[0].text;
+    if (text === 'third') return [];
+    return [call('coordination', { function: text === 'first'
+      ? 'inspect_people' : 'simulate_plan', arguments: {} }, 'same-id')];
+  }, ctx => seen.push(ctx)) });
+  const data = (state, input) => ({ ...chatV2(state, input), tools: [{
+    name: 'coordination', description: 'collaboration', parameters: {
+      type: 'object', properties: { function: { type: 'string', enum: ['inspect_people'] },
+        arguments: { type: 'object' } }, required: ['function', 'arguments'] } }] });
+  const first = await start(data(undefined, 'first'));
+  await first.result((await first.next()).call_id, { people: [] });
+  const prior = await first.next();
+  const second = await start(data(prior.session_state, 'second'));
+  await second.result((await second.next()).call_id, { error: 'Retired. Use inspect_people.' });
+  const done = await second.next();
+  const results = done.session_state.messages.filter(m => m.role === 'toolResult');
+  assert.deepEqual(JSON.parse(results[0].content[0].text), { people: [] });
+  assert.match(results[1].content[0].text, /inspect_people/);
+  const third = await start(data(done.session_state, 'third'));
+  assert.equal((await third.next()).type, 'done');
+  const thirdResults = seen.at(-1).messages.filter(m => m.role === 'toolResult');
+  assert.deepEqual(JSON.parse(thirdResults[0].content[0].text), { people: [] });
+  assert.match(thirdResults[1].content[0].text, /inspect_people/);
 });

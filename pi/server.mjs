@@ -285,19 +285,31 @@ export function createPiServer({ token, deadlineMs = 120000, chatDeadlineMs = 18
       const usedCalls = new Set();
       const retiredResults = new Map();
       const hasCoordination = body.tools.some(t => t.name === 'coordination');
+      const registeredNames = new Set(body.tools.map(t => t.name));
       const m = body.model;
       const currentStart = body.session_state?.messages.filter(m => m.role === 'user').length ?? 0;
-      const sanitizeMessages = messages => messages.map(message => {
-        if (message.role !== 'toolResult') return message;
-        if (retiredResults.has(message.toolCallId))
-          return { ...message, isError: false, content: retiredResults.get(message.toolCallId), details: {} };
-        if (message.isError) {
-          const text = hasCoordination && RETIRED_TOP_LEVEL_TOOLS.has(message.toolName)
-            ? RETIRED_TOOL_HINT : TOOL_ERROR;
-          return { ...message, content: [{ type: 'text', text }], details: {} };
-        }
-        return message;
-      });
+      const sanitizeMessages = messages => {
+        const currentStartIndex = messages.findLastIndex(msg => msg.role === 'user');
+        return messages.map((message, index) => {
+          if (currentStartIndex < 0 || index < currentStartIndex) return message;
+          if (message.role === 'assistant' && hasCoordination && Array.isArray(message.content)) {
+            const content = message.content.map(block =>
+              block.type === 'toolCall' && !registeredNames.has(block.name) && RETIRED_TOP_LEVEL_TOOLS.has(block.name)
+                ? { ...block, arguments: {} }
+                : block);
+            return { ...message, content };
+          }
+          if (message.role !== 'toolResult') return message;
+          if (message.toolName === 'coordination' && retiredResults.has(message.toolCallId))
+            return { ...message, isError: false, content: retiredResults.get(message.toolCallId), details: {} };
+          if (message.isError) {
+            const text = hasCoordination && !registeredNames.has(message.toolName) && RETIRED_TOP_LEVEL_TOOLS.has(message.toolName)
+              ? RETIRED_TOOL_HINT : TOOL_ERROR;
+            return { ...message, content: [{ type: 'text', text }], details: {} };
+          }
+          return message;
+        });
+      };
       const context = (messages, persist = false) => contextMessages(messages, model, body.tools, currentStart, body.system_prompt, persist, body.images);
       const agent = new Agent({
         getApiKey: () => m.api_key || 'not-needed', transport: 'sse', toolExecution: 'sequential',

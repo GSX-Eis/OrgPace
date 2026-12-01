@@ -74,14 +74,15 @@ export function validState(state) {
 // Token counts are estimates: one UTF-8 byte per token also covers Chinese text conservatively.
 export function contextMessages(messages, model, tools, currentStart, systemPrompt, persist = false, images = []) {
   const names = new Set(tools.map(t => t.name));
-  const allowRetiredTopLevel = name => names.has('coordination') && RETIRED_TOP_LEVEL_TOOLS.has(name);
   const calls = new Map();
+  const retiredCalls = new Set();
   let round = -1;
   const rounds = [];
   for (const message of messages) {
     if (message.role === 'system') continue;
-    if (message.role === 'user') { round++; rounds.push([]); calls.clear(); }
+    if (message.role === 'user') { round++; rounds.push([]); calls.clear(); retiredCalls.clear(); }
     if (!rounds.length) continue;
+    const keepRetiredTopLevel = !persist && round === currentStart && names.has('coordination');
     let m = message;
     if (Array.isArray(m.content) && (persist || round < currentStart)) {
       let imageIndex = 0;
@@ -96,22 +97,25 @@ export function contextMessages(messages, model, tools, currentStart, systemProm
       m = { ...m, content: m.content.flatMap(b => {
         if (b.type === 'thinking' && !same) return [];
         if (b.type === 'toolCall') {
-          if (!names.has(b.name) && !allowRetiredTopLevel(b.name)) return [];
+          if (!names.has(b.name)) {
+            if (!keepRetiredTopLevel || !RETIRED_TOP_LEVEL_TOOLS.has(b.name)) return [];
+            retiredCalls.add(b.id);
+          }
           calls.set(b.id, b.name);
         }
-        if (same) return [b];
-        const { textSignature, thoughtSignature, ...portable } = b;
+        const clean = b.type === 'toolCall' && retiredCalls.has(b.id) ? { ...b, arguments: {} } : b;
+        if (same) return [clean];
+        const { textSignature, thoughtSignature, ...portable } = clean;
         return [portable];
       }) };
       if (!m.content.length) continue;
     }
     if (m.role === 'toolResult') {
       if (calls.get(m.toolCallId) !== m.toolName) continue;
-      if (m.isError) {
-        const text = allowRetiredTopLevel(m.toolName)
-          ? RETIRED_TOOL_HINT
-          : '平台工具调用失败，请检查参数后重试。';
-        m = { ...m, content: [{ type: 'text', text }], details: {} };
+      if (retiredCalls.has(m.toolCallId)) {
+        m = { ...m, isError: true, content: [{ type: 'text', text: RETIRED_TOOL_HINT }], details: {} };
+      } else if (m.isError) {
+        m = { ...m, content: [{ type: 'text', text: '平台工具调用失败，请检查参数后重试。' }], details: {} };
       }
       if (round < currentStart) {
         let left = 8000;
