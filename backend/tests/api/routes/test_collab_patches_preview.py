@@ -1082,13 +1082,9 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
     cf = collab_tools.call_collab_function
     pid: UUID | None = None
     try:
-        cid = UUID(
-            str(
-                cf(db, ea_p, "submit_patch_for_confirmation", fn_a, cards=cards)[
-                    "card_id"
-                ]
-            )
-        )  # type: ignore[index]
+        res = cf(db, ea_p, "submit_patch_for_confirmation", fn_a, cards=cards)
+        assert isinstance(res, dict) and "card_id" in res, res
+        cid = UUID(str(res["card_id"]))
         core._save(db, bs, cards, None, ea_p)
         db.commit()
 
