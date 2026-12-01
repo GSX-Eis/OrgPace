@@ -1064,10 +1064,8 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
     ops = [{"op": "upsert_commitment", "commitment": x} for x in cmw] + [
         {"op": "add_relation", "relation": rl}
     ]
-    bs, bs_wh = (
-        store.create_session(db, ea_p, "web"),
-        store.create_session(db, ea_p, "web"),
-    )
+    bs = store.create_session(db, ea_p, "web")
+    bs_wh = store.create_session(db, ea_p, "web")
     cards, pid = list[Any](), None
     fn_a: dict[str, Any] = {"goal_id": str(env.gid), "ops": ops, "allow_elastic": True}
     fn_a["note"] = "GraphPatch 草稿"
@@ -1115,8 +1113,9 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
             assert "伪乙" not in r.text and "伪甲" not in r.text
             _noleak(r.text, env, ("emp_b1", "emp_b2"))
         for role in ("emp_b1", "admin", "foreign"):
-            assert c(role, "post", "/preview").status_code in {403, 404}
-            assert c(role, "post", "/submit").status_code in {403, 404}
+            assert {
+                c(role, "post", s).status_code for s in ("/preview", "/submit")
+            } <= {403, 404}
         sub = c("emp_a", "post", "/submit")
         sj = sub.json()
         pid = UUID(sj["id"])
