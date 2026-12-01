@@ -1,5 +1,6 @@
 import logging
 from collections.abc import Callable
+from typing import Any
 from uuid import UUID
 
 from procrastinate.exceptions import JobRetry
@@ -16,6 +17,7 @@ from app.domains.capacity.proposal import expire
 from app.domains.capacity.tracking import recompute
 from app.domains.chat_runtime.store import cleanup_messages
 from app.domains.collab.commit_gate import expire_patches
+from app.domains.collab.rt_feedback import evaluate_rt_feedback_for_org
 from app.domains.collab.tracking import refresh_tracking_for_org
 from app.domains.drafting.department_defaults import fill_department_defaults
 from app.domains.drafting.incremental import run_incremental
@@ -246,3 +248,25 @@ def refresh_collab_tracking(timestamp: int) -> None:  # noqa: ARG001
         level=logging.WARNING,
         label="Daily collab tracking refresh",
     )
+
+
+@app.task(name="collab.evaluate_rt_feedback")
+def evaluate_collab_rt_feedback(
+    org_id: str,
+    trigger_kind: str,
+    employee_id: str | None = None,
+    payload: dict[str, Any] | None = None,
+) -> None:
+    try:
+        oid, eid = UUID(org_id), UUID(employee_id) if employee_id else None
+    except ValueError:
+        logger.warning("Invalid UUID for RT feedback")
+        return
+    with Session(engine) as session:
+        try:
+            kw: dict[str, Any] = {"employee_id": eid, "payload": payload}
+            evaluate_rt_feedback_for_org(session, oid, trigger_kind=trigger_kind, **kw)
+            session.commit()
+        except Exception as exc:
+            session.rollback()
+            logger.warning("RT feedback failed org=%s (%s)", org_id, type(exc).__name__)

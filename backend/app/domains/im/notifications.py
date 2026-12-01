@@ -120,6 +120,21 @@ def pending_ids(engine: Engine, org_id: UUID) -> list[UUID]:
         return ids
 
 
+def collab_rt_feedback_notice(
+    db: Session, item: InboxItem, principal: Principal
+) -> str | None:
+    from app.domains.collab.rt_feedback import authorize_rt_feedback_item
+
+    body, _, url = item.message.rpartition("\n")
+    ok = authorize_rt_feedback_item(db, item, principal) is not None
+    if not ok or not url.startswith("/assistant?collab_goal="):
+        return None
+    if current_locale.get() == "en" and item.message_en:
+        b2, _, u2 = item.message_en.rpartition("\n")
+        url, body = u2 if u2.startswith("/assistant?collab_goal=") else url, b2 or body
+    return f"{body}\n{settings.FRONTEND_HOST.rstrip('/')}{url}"
+
+
 def tracking_notice(
     db: Session,
     item: InboxItem,
@@ -240,15 +255,18 @@ def claim(
                     if recipient and recipient.preferred_locale == "en":
                         recipient_locale = "en"
                 with use_locale(recipient_locale):
-                    custom_text = tracking_notice(
+                    custom_text = collab_rt_feedback_notice(
+                        db, item, principal
+                    ) or tracking_notice(
                         db,
                         item,
                         principal,
                         borrow_assignment_id=row.borrow_assignment_id,
                     )
+                trk = item.message.endswith(f"\n{BORROW_TRACKING_URL}")
                 if (
                     item.kind == InboxKind.CAPACITY
-                    and item.message.endswith(f"\n{BORROW_TRACKING_URL}")
+                    and (item.target_type == "collab_rt_feedback" or trk)
                     and custom_text is None
                 ):
                     valid = False

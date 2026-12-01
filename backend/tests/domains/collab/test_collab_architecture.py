@@ -21,6 +21,7 @@ ALLOW = frozenset({"models", "calendar", "workload_weeks", "settings", "forecast
 WORKER_COLLAB_ALLOW = frozenset(
     {
         "app.domains.collab.commit_gate.expire_patches",
+        "app.domains.collab.rt_feedback.evaluate_rt_feedback_for_org",
         "app.domains.collab.tracking.refresh_tracking_for_org",
     }
 )

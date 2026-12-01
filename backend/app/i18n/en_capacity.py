@@ -433,4 +433,11 @@ EN: dict[str, str] = {
     "未找到目标任务": "Target task not found",
     "未找到该协作草稿卡": "Collaboration draft card not found",
     "指定的待排除协作提议不存在或与当前预览不一致": "The specified collaboration proposal to exclude does not exist or does not match the current preview",
+    "协作目标「{goal}」受人员可用性或排期变化影响，预计顺延 {days} 天，请前往网页助手重排。": 'Collaboration goal "{goal}" is impacted by collaborator availability or schedule changes (projected delay: {days} day(s)). Open the web assistant to replan.',
+    "协作目标「{goal}」受协作资源变化影响，当前排期存在超载或冲突风险，请前往网页助手重排。": 'Collaboration goal "{goal}" is impacted by collaboration resource changes, with overload or schedule conflict risks. Open the web assistant to replan.',
+    "协作目标「{goal}」受协作成员停用影响，相关排期需要重新安排，请前往网页助手重排。": 'Collaboration goal "{goal}" is impacted because an assigned collaborator became inactive; related work needs replanning. Open the web assistant to replan.',
+    "协作目标「{goal}」存在关联任务逾期，预计顺延 {days} 天，请前往网页助手重排。": 'Collaboration goal "{goal}" has overdue linked tasks (projected delay: {days} day(s)). Open the web assistant to replan.',
+    "协作目标「{goal}」存在关联任务逾期，当前存在排期风险，请前往网页助手重排。": 'Collaboration goal "{goal}" has overdue linked tasks creating schedule risk. Open the web assistant to replan.',
+    "协作目标「{goal}」存在关联任务转交且当前存在排期或负荷风险，请前往网页助手重排。": 'Collaboration goal "{goal}" has handed-over linked tasks with overload or schedule risk. Open the web assistant to replan.',
+    "一条协作排期预警受当前可见范围或权限限制，暂不展示详情": "A collaboration schedule alert cannot display details due to your current visibility scope or permissions.",
 }

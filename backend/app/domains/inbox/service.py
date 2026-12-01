@@ -1,5 +1,5 @@
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Protocol
 from uuid import UUID
 
@@ -96,13 +96,21 @@ class ItemAddedHook(Protocol):
 REDACTED_EXTENSION_RECEIPT_MESSAGE = (
     "一条延期申请已由上级代为审批，受承接部门可见范围限制，暂不展示详情"
 )
+REDACTED_RT_FEEDBACK_MESSAGE = "一条协作排期预警受当前可见范围或权限限制，暂不展示详情"
+type RtFeedbackAuthorizer = Callable[[Principal, Session, InboxItem], bool]
 _capacity_provider: InboxCapacityProvider | None = None
+_collab_rt_auth: RtFeedbackAuthorizer | None = None
 _item_added_hook: ItemAddedHook | None = None
 
 
 def register_capacity_provider(provider: InboxCapacityProvider) -> None:
     global _capacity_provider
     _capacity_provider = provider
+
+
+def register_collab_rt_projector(authorizer: RtFeedbackAuthorizer) -> None:
+    global _collab_rt_auth
+    _collab_rt_auth = authorizer
 
 
 def on_item_added(hook: ItemAddedHook) -> None:
@@ -250,6 +258,8 @@ def _resolve_target(
 ) -> tuple[InboxTargetType | None, UUID | None]:
     if redacted:
         return InboxTargetType.CAPACITY, None
+    if item.target_type == "collab_rt_feedback":
+        return InboxTargetType.CAPACITY, item.target_id
     if item.target_type is not None:
         try:
             return InboxTargetType(item.target_type), item.target_id
@@ -292,24 +302,27 @@ def _to_inbox_public(
     extension_request_id: UUID | None = None,
     *,
     redacted: bool = False,
+    rt_redacted: bool = False,
 ) -> InboxPublic:
     displayed_message = (
         item.message_en
         if current_locale.get() == "en" and item.message_en
         else item.message
     )
+    any_red = redacted or rt_redacted
     target_type, target_id = _resolve_target(
-        item, workload_request_id, extension_request_id, redacted=redacted
+        item, workload_request_id, extension_request_id, redacted=any_red
     )
+    rt_m, ext_m = REDACTED_RT_FEEDBACK_MESSAGE, REDACTED_EXTENSION_RECEIPT_MESSAGE
+    msg = tr(rt_m if rt_redacted else ext_m) if any_red else displayed_message
     return InboxPublic.model_validate(
         item,
         update={
-            "message": displayed_message,
+            "message": msg,
             "workload_request_id": workload_request_id,
             "extension_request_id": None if redacted else extension_request_id,
             "target_type": target_type,
             "target_id": target_id,
-            **({"message": tr(REDACTED_EXTENSION_RECEIPT_MESSAGE)} if redacted else {}),
         },
     )
 
@@ -326,13 +339,17 @@ def _project_inbox_items(
         else set()
     )
     projected: list[InboxPublic] = []
+    _ca = _collab_rt_auth
     for item, wl_id, ext_id in rows:
-        redacted = (
+        ok_rt = _ca is not None and _ca(principal, session, item)
+        rt_red = item.target_type == "collab_rt_feedback" and not ok_rt
+        red = (
             ext_id not in allowed_ext_ids
             if ext_id is not None
             else _is_unlinked_delegated_extension_receipt(item)
         )
-        projected.append(_to_inbox_public(item, wl_id, ext_id, redacted=redacted))
+        it = _to_inbox_public(item, wl_id, ext_id, redacted=red, rt_redacted=rt_red)
+        projected.append(it)
     return projected
 
 

@@ -7,6 +7,7 @@ from sqlmodel import Session, col, or_, select
 from app.authz.principal import Principal
 from app.domains.base import utc_now
 from app.domains.capacity import calendar
+from app.domains.capacity import workload_weeks as ww
 from app.domains.capacity.common import (
     EXTENSION_REVIEW_NOTICE as EXTENSION_REVIEW_NOTICE,
 )
@@ -235,7 +236,10 @@ def decide_workload_request(
             CapacityWeek.week_start == start,
         )
     ).one_or_none()
+    oid, eid = principal.org_id, row.employee_id
+    bw: dict[str, dict[str, int | str | None]] = {}
     if body.approve:
+        bw = ww.snapshot_employee_weeks(session, oid, eid, start, end)
         for offset in range((end - start).days // 7 + 1):
             set_week(
                 principal,
@@ -244,7 +248,7 @@ def decide_workload_request(
                 row.requested_percent,
                 start + timedelta(weeks=offset),
             )
-        refresh_org_forecasts(session, principal.org_id, employee_ids=[row.employee_id])
+        refresh_org_forecasts(session, oid, employee_ids=[eid])
     row.status = (
         CapacityRequestStatus.APPROVED
         if body.approve
@@ -335,4 +339,7 @@ def decide_workload_request(
         )
         add_item(session, notice)
         record_capacity_inbox_link(session, notice, workload_request_id=row.id)
+    if body.approve:
+        ex = {"request_id": str(row.id)}
+        ww.defer_cap(session, oid, eid, (start, end), bw, "load_change", ex)
     return WorkloadRequestPublic.model_validate(row)
