@@ -1122,7 +1122,7 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
         assert sj["has_redacted_cross_department"]
         _noleak(sub.text, env, ("emp_b1", "emp_b2"))
         _mode(db, env.oid, False)
-        assert c("emp_a", "post", "/preview").status_code == 403
+        assert c("emp_a", "post", "/preview").status_code == 404
         _mode(db, env.oid, True, "department_scoped", "direct_consent")
         bm = db.exec(select(BotMessage).where(BotMessage.session_id == bs.id)).one()
         pl = json.loads(decrypt_secret(bm.ciphertext))
