@@ -212,7 +212,8 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
   )
 
   const newWorkId = crypto.randomUUID()
-  let [g1Id, shiftWorkId] = ["", ""]
+  let g1Id = ""
+  let shiftWorkIds: string[] = []
   const seen: { fn: string; args: Record<string, unknown> }[] = []
   let rtTool = null as { rt_feedback_context?: Record<string, unknown> } | null
   let [holdRt, releaseRt, notifyStarted] = [
@@ -283,15 +284,13 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
       }
       if (tools.length === 1) {
         rtTool = JSON.parse(String(tools[0]?.content ?? "{}"))
-        const op = {
+        const ops = shiftWorkIds.map((work_id) => ({
           op: "shift_work_window",
-          work_id: shiftWorkId,
+          work_id,
           delta_days: 7,
           shift_commitments: true,
-        }
-        return void res.end(
-          subTc("rt", { goal_id: gid, note: "Shift", ops: [op] }),
-        )
+        }))
+        return void res.end(subTc("rt", { goal_id: gid, note: "Shift", ops }))
       }
       return void res.end(say("Drafted reschedule card."))
     }
@@ -398,7 +397,7 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
     if (!g1) throw new Error("Missing g1")
     g1Id = g1.id
     const g1i = await getG(g1Id)
-    shiftWorkId = g1i.works[0]?.id ?? newWorkId
+    shiftWorkIds = g1i.works.map((w) => w.id)
     expect(g1i.works.some((w) => w.title === "网关改造")).toBeTruthy()
     const hasC25 = (c: Record<string, unknown>) =>
       c.employee_id === empC.id &&
@@ -437,6 +436,7 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
     expect(await hasLow()).toBeTruthy()
     await approve("C", `/collab?goal=${g2.id}`)
     const g1Done = await getG(g1Id)
+    shiftWorkIds = g1Done.works.map((w) => w.id)
     expect(g1Done.works.some((w) => w.title === "联调补位")).toBeTruthy()
     expect(await hasLow()).toBeFalsy()
 
