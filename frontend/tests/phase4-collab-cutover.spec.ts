@@ -86,17 +86,21 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
   await page.setViewportSize({ width: 1440, height: 900 })
   const setup = await setupProjectManagers(request)
   const call = apiCaller(page, setup.base)
-  const empC = (setup.accounts as EmployeeAccount[]).find(
-    (a) => a.employee_code === "C",
-  )
-  if (!empC) throw new Error("Missing employee C")
+  const accts = setup.accounts as EmployeeAccount[]
+  const empB = accts.find((a) => a.employee_code === "B")
+  const empC = accts.find((a) => a.employee_code === "C")
+  if (!empB?.account || !empC?.department) throw new Error("Missing B/C")
   const dates = nextMondayDates()
-
   await call("PUT", "/collab/settings", setup.adminToken, {
     visibility_mode: "open",
     approval_mode: "direct_consent",
   })
-  await call("PUT", "/capacity/weeks", setup.adminToken, {
+  await call("POST", "/role-grants", setup.adminToken, {
+    user_id: empB.account.user_id,
+    role: "dept_manager",
+    department_id: empC.department.id,
+  })
+  await call("PUT", "/capacity/weeks", setup.targetManagerToken, {
     start_week: dates.mon,
     end_week: dates.mon,
     items: [{ employee_id: empC.id, other_percent: 20 }],
@@ -276,12 +280,19 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
     await expect(page.getByText("未生效").first()).toBeVisible({
       timeout: 10000,
     })
-    const rejState = await call<{ patches: Array<{ status: string }> }>(
-      "GET",
-      `/collab/patch-groups/${grpRej.patch_group_id}`,
-      setup.managerToken,
-    )
-    expect(rejState.patches.every((p) => p.status === "failed")).toBeTruthy()
+    const grpStatus = async (id: string) =>
+      (
+        await call<{ patches: Array<{ status: string }> }>(
+          "GET",
+          `/collab/patch-groups/${id}`,
+          setup.managerToken,
+        )
+      ).patches
+    expect(
+      (await grpStatus(grpRej.patch_group_id)).every(
+        (p) => p.status === "failed",
+      ),
+    ).toBeTruthy()
     await setup.open(page, "A", `/collab?goal=${g2.id}`)
     await page.getByRole("tab", { name: /待确认/ }).click()
     await expect(page.getByText("未生效").first()).toBeVisible()
@@ -309,31 +320,30 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
         decision: "approved",
       })
     }
-    const okState = await call<{ patches: Array<{ status: string }> }>(
-      "GET",
-      `/collab/patch-groups/${grpOk.patch_group_id}`,
-      setup.managerToken,
-    )
-    expect(okState.patches.every((p) => p.status === "committed")).toBeTruthy()
+    expect(
+      (await grpStatus(grpOk.patch_group_id)).every(
+        (p) => p.status === "committed",
+      ),
+    ).toBeTruthy()
 
     await setup.open(page, "A", "/capacity?tab=outgoing")
     await expect(page.getByText("旧版部门需求协同已归档为只读")).toBeVisible()
     await expect(
       page.getByRole("link", { name: "前往协作工作台" }),
     ).toHaveAttribute("href", /\/collab/)
-    expect(await page.getByRole("button", { name: "新建需求" }).count()).toBe(0)
+    await expect(page.getByRole("button", { name: "新建需求" })).toHaveCount(0)
     await page.getByTestId("language-switch-en").click()
     await expect(page.locator("html")).toHaveAttribute("lang", "en")
     await expect(
       page.getByText("Legacy department demands are archived (read-only)"),
     ).toBeVisible()
-    expect(await page.getByRole("button", { name: "New Demand" }).count()).toBe(
+    await expect(page.getByRole("button", { name: "New Demand" })).toHaveCount(
       0,
     )
     await page.goto("/capacity?tab=projects")
-    expect(
-      await page.getByRole("button", { name: "New Project" }).count(),
-    ).toBe(0)
+    await expect(page.getByRole("button", { name: "New Project" })).toHaveCount(
+      0,
+    )
 
     // 4) RT Feedback leave alert -> English inbox -> /assistant?collab_goal=...&rt_event=...
     await call("PATCH", "/api/v1/users/me", setup.managerToken, {
