@@ -348,7 +348,8 @@ function DraftCardBanner(p: {
       S.submitCollabDraftCard({ path: { ...path, card_id: c.card_id } }),
     onSuccess: async ({ data }, c) => {
       toast.success(t("collab.draftSubmitted"))
-      await p.onDone(c.goal_id ?? data.goal_id ?? undefined, data.id)
+      const patch = "patches" in data ? data.patches[0] : data
+      await p.onDone(c.goal_id ?? patch?.goal_id ?? undefined, patch?.id)
     },
   })
   if (dq.isPending)

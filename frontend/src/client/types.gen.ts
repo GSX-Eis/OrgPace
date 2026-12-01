@@ -3686,6 +3686,31 @@ export type DraftBody = {
 }
 
 /**
+ * DraftCardMemberOut
+ */
+export type DraftCardMemberOut = {
+  /**
+   * Goal Id
+   */
+  goal_id?: string | null
+  /**
+   * Goal Title
+   */
+  goal_title: string
+  new_goal?: NewGoalDraftInput | null
+  /**
+   * Ops
+   */
+  ops?: Array<{
+    [key: string]: JsonValue
+  }>
+  /**
+   * Note
+   */
+  note?: string
+}
+
+/**
  * DraftCardOut
  */
 export type DraftCardOut = {
@@ -3728,6 +3753,14 @@ export type DraftCardOut = {
    * Submittable
    */
   submittable?: boolean
+  /**
+   * Is Group
+   */
+  is_group?: boolean
+  /**
+   * Members
+   */
+  members?: Array<DraftCardMemberOut>
 }
 
 /**
@@ -14736,9 +14769,11 @@ export type collabPreviewCollabDraftCardError =
 
 export type collabPreviewCollabDraftCardResponses = {
   /**
+   * Response Collab-Preview Collab Draft Card
+   *
    * Successful Response
    */
-  200: PatchPreviewOut
+  200: PatchPreviewOut | PatchGroupPreviewOut
 }
 
 export type collabPreviewCollabDraftCardResponse =
@@ -14804,9 +14839,11 @@ export type collabSubmitCollabDraftCardError =
 
 export type collabSubmitCollabDraftCardResponses = {
   /**
+   * Response Collab-Submit Collab Draft Card
+   *
    * Successful Response
    */
-  201: PatchOut
+  201: PatchOut | PatchGroupOut
 }
 
 export type collabSubmitCollabDraftCardResponse =

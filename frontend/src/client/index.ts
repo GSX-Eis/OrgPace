@@ -929,6 +929,7 @@ export type {
   DirectItemInput,
   DirectReport,
   DraftBody,
+  DraftCardMemberOut,
   DraftCardOut,
   DraftingNoteInput,
   DraftingNotePublic,

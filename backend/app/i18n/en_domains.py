@@ -534,4 +534,9 @@ EN: dict[str, str] = {
     "联动提议组至少需要 2 个成员补丁": "A linked patch group requires at least 2 member patches",
     "联动提议组内不能重复包含同一协作目标": "A linked patch group cannot target the same goal more than once",
     "未找到该协作联动提议组": "Collaboration patch group not found",
+    "必须且只能提供已有目标、新建目标草稿或联动提议成员列表": "Exactly one of an existing goal, a new goal draft, or linked group members must be provided",
+    "联动提议模式请在各成员内提供 ops": "Provide ops inside each member when proposing a linked patch group",
+    "仅已有协作目标支持指定 patch_id": "patch_id is only supported for an existing collaboration goal",
+    "协作方案未包含任何实际调整": "The collaboration plan contains no actual adjustments",
+    "部分跨部门明细按隐私策略已扣留，暂不展示具体瓶颈人员明细。": "Some cross-department details are withheld under privacy policy; specific bottleneck person details are hidden.",
 }
