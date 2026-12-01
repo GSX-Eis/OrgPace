@@ -304,7 +304,7 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
 
     const grpOk = await call<{
       patch_group_id: string
-      patches: Array<{ patch_id: string }>
+      patches: Array<{ id: string }>
     }>("POST", "/collab/patch-groups", setup.managerToken, {
       members: mkMembers("生效"),
       allow_elastic: false,
@@ -318,7 +318,7 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
       () => localStorage.getItem("access_token") ?? "",
     )
     for (const p of grpOk.patches) {
-      await call("POST", `/collab/patches/${p.patch_id}/decide`, cToken, {
+      await call("POST", `/collab/patches/${p.id}/decide`, cToken, {
         decision: "approved",
       })
     }
@@ -348,7 +348,7 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
     )
 
     // 4) RT Feedback leave alert -> English inbox -> /assistant?collab_goal=...&rt_event=...
-    await call("PATCH", "/api/v1/users/me", setup.managerToken, {
+    await call("PATCH", "/api/v1/users/me/preferences", setup.managerToken, {
       preferred_locale: "en",
     })
     await call("POST", "/capacity/unavailability", cToken, {
@@ -356,16 +356,16 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
       start_date: dates.mon,
       end_date: dates.tue,
     })
-    let alertTitle = ""
+    let alertSnippet = ""
     await expect
       .poll(
         async () => {
           const hit = (
             await call<{
-              data: Array<{ id: string; title: string; message: string }>
+              data: Array<{ id: string; message: string }>
             }>("GET", "/me/inbox", setup.managerToken)
           ).data.find((i) => i.message.includes(`collab_goal=${g1.id}`))
-          alertTitle = hit?.title ?? ""
+          alertSnippet = hit?.message.split("\n")[0]?.slice(0, 20) ?? ""
           return hit?.id ?? null
         },
         { timeout: 25000, intervals: [500, 1000, 1500] },
@@ -377,14 +377,15 @@ test("bilingual phase4 cutover: SpacePanel, new_goal card, cross-goal patch_grou
     await expect(page.locator("html")).toHaveAttribute("lang", "en")
     await page
       .getByRole("button", {
-        name: new RegExp(alertTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+        name: new RegExp(alertSnippet.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
       })
       .first()
       .click()
-    await expectEnglishCopy(page.locator("main"), {
+    const detailPane = page.locator('[aria-label="Message details"]')
+    await expectEnglishCopy(detailPane, {
       allow: [empC.display_name, g1.title],
     })
-    const inboxText = (await page.locator("main").textContent()) ?? ""
+    const inboxText = (await detailPane.textContent()) ?? ""
     expect(inboxText).not.toContain("/assistant?collab_goal=")
     expect(inboxText).not.toMatch(RAW_KEY_RE)
 
