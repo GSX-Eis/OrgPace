@@ -23,21 +23,17 @@ function mondays() {
 const sse = (d: object, f: string) =>
   `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: d, finish_reason: f }] })}\n\ndata: [DONE]\n\n`
 const say = (c: string) => sse({ role: "assistant", content: c }, "stop")
-const subTc = (id: string, a: object, name = "submit_patch_for_confirmation") =>
-  sse(
-    {
-      role: "assistant",
-      tool_calls: [
-        {
-          index: 0,
-          id,
-          type: "function",
-          function: { name, arguments: JSON.stringify(a) },
-        },
-      ],
-    },
+const subTc = (id: string, a: object, fn = "submit_patch_for_confirmation") => {
+  const f = {
+    name: "coordination",
+    arguments: JSON.stringify({ function: fn, arguments: a }),
+  }
+  const c = { index: 0, id, type: "function", function: f }
+  return sse(
+    { role: "assistant", content: null, tool_calls: [c] },
     "tool_calls",
   )
+}
 
 async function mockHist(
   page: Page,
@@ -318,16 +314,15 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
       await expect(page).toHaveURL(/\/collab\?draft=/)
       if (isNew) {
         await lang("en")
-        await expectEnglishCopy(main, {
-          allow: [
-            "Q1 核心网关",
-            "网关改造",
-            "低优存量",
-            "合成测试员工",
-            "新目标",
-            "拆",
-          ],
-        })
+        const allow = [
+          "Q1 核心网关",
+          "网关改造",
+          "低优存量",
+          "合成测试员工",
+          "新目标",
+          "拆",
+        ]
+        await expectEnglishCopy(main, { allow })
         await lang("zh-CN")
       } else await see("联动提议组 · 2 项")
       await btn("提交协作提议").click()
