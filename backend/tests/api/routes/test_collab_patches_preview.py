@@ -1077,7 +1077,8 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
         for e in (b1_e, b2_e)
     ] + [{"op": "add_relation", "relation": rl}]
     bs, cards = store.create_session(db, ea_p, "web"), list[Any]()
-    fn_a = {"goal_id": str(env.gid), "ops": ops, "note": "草稿", "allow_elastic": False}
+    nt = "GraphPatch 草稿"
+    fn_a = {"goal_id": str(env.gid), "ops": ops, "note": nt, "allow_elastic": False}
     cf = collab_tools.call_collab_function
     cid = UUID(
         str(cf(db, ea_p, "submit_patch_for_confirmation", fn_a, cards=cards)["card_id"])
