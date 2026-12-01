@@ -1080,28 +1080,29 @@ def test_cb1_external_mcp_freezes_legacy_writes_and_keeps_workload_and_reads(
     )
 
     for bypass in (False, True):
-        if bypass:
-            monkeypatch.setattr(
-                mcp_server,
-                "available_tools",
-                lambda _p, _s: {
-                    t.name: t for t in (*CAPACITY_TOOLS, *COORDINATION_TOOLS)
-                },
-            )
-        for tool_name, args in frozen_calls:
-            res = client.post(
-                "/mcp",
-                headers=mcp_hdrs,
-                json={
-                    "jsonrpc": "2.0",
-                    "id": 3,
-                    "method": "tools/call",
-                    "params": {"name": tool_name, "arguments": args},
-                },
-            )
-            assert res.status_code == 200 and res.json()["result"]["isError"] is True
-        if bypass:
-            monkeypatch.undo()
+        with monkeypatch.context() as mp:
+            if bypass:
+                mp.setattr(
+                    mcp_server,
+                    "available_tools",
+                    lambda _p, _s: {
+                        t.name: t for t in (*CAPACITY_TOOLS, *COORDINATION_TOOLS)
+                    },
+                )
+            for tool_name, args in frozen_calls:
+                res = client.post(
+                    "/mcp",
+                    headers=mcp_hdrs,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {"name": tool_name, "arguments": args},
+                    },
+                )
+                assert (
+                    res.status_code == 200 and res.json()["result"]["isError"] is True
+                )
 
     assert (
         count_rows(CapacityDemand),
