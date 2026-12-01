@@ -764,50 +764,48 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     expect(r.ok(), u).toBeTruthy()
     return r.text()
   }
-  const [b2Tok, mbTok, a1Tok] = [
-    tokens.get("B2")!,
-    tokens.get("MB")!,
-    tokens.get("A1")!,
-  ]
-  const s0 = await post(
-    `${base}/me/requests`,
-    {
-      items: [
-        {
-          op: "modify",
-          capability_key: "delivery",
-          statement: "自述",
-          owner_statement: "独立自述证据",
-          level: "routine",
-        },
-      ],
-    },
-    b2Tok,
-  )
-  const pv0 = JSON.parse(
-    await reqText("get", `${base}/me/requests/${s0.id}/preview`, b2Tok),
-  )
-  const sb0 = await post(
-    `${base}/me/requests/${s0.id}/submit`,
-    {
-      revision: s0.revision,
-      base_revision: s0.base_revision,
-      policy_version: pv0.policy_version,
-    },
-    b2Tok,
-  )
-  const rv0 = JSON.parse(
-    await reqText("get", `${base}/reviews/${sb0.id}`, mbTok),
-  )
-  await post(
-    `${base}/reviews/${sb0.id}/decisions`,
-    {
-      revision: rv0.revision,
-      decisions: [{ item_id: rv0.items[0].after.id, decision: "approved" }],
-      comment: "独立复核",
-    },
-    mbTok,
-  )
+  const [mbTok, a1Tok] = [tokens.get("MB")!, tokens.get("A1")!]
+  for (const bTok of [tokens.get("B1")!, tokens.get("B2")!]) {
+    const s0 = await post(
+      `${base}/me/requests`,
+      {
+        items: [
+          {
+            op: "modify",
+            capability_key: "delivery",
+            statement: "自述",
+            owner_statement: "独立自述证据",
+            level: "routine",
+          },
+        ],
+      },
+      bTok,
+    )
+    const pv0 = JSON.parse(
+      await reqText("get", `${base}/me/requests/${s0.id}/preview`, bTok),
+    )
+    const sb0 = await post(
+      `${base}/me/requests/${s0.id}/submit`,
+      {
+        revision: s0.revision,
+        base_revision: s0.base_revision,
+        policy_version: pv0.policy_version,
+      },
+      bTok,
+    )
+    const rv0 = JSON.parse(
+      await reqText("get", `${base}/reviews/${sb0.id}`, mbTok),
+    )
+    await post(
+      `${base}/reviews/${sb0.id}/decisions`,
+      {
+        revision: rv0.revision,
+        decisions: [{ item_id: rv0.items[0].after.id, decision: "approved" }],
+        comment: "独立复核",
+      },
+      mbTok,
+    )
+  }
   await reqText("put", `${base}/collab/settings`, admin.access_token, {
     visibility_mode: "department_scoped",
     approval_mode: "direct_consent",
