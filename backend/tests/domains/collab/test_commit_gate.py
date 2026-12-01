@@ -919,3 +919,276 @@ def test_b1_draft_card_target_xor(tx_db: Session, both: bool) -> None:
     with pytest.raises(cg.PatchInvalid) as ex:
         queries.resolve_draft_card_payload(p, tx_db, {"arguments": args})
     assert ex.value.status_code == 422
+
+
+def _ng_spec(title: str, eid: UUID, wid_s: str, pct: int) -> cg.PatchGroupMemberSpec:
+    ng = cg.NewGoalDraftInput(title=title, target_start=W1, target_end=W1_END)
+    pt = GP(
+        ops=(
+            sc.AddWork(WN(wid_s, "draft", title, "交付", W1, W1_END)),
+            _p(eid, wid_s, pct).ops[0],
+        )
+    )
+    return cg.PatchGroupMemberSpec(patch=pt, new_goal=ng)
+
+
+def test_b2_1_linked_replacement_joint_feasible_and_commit(tx_db: Session) -> None:
+    env = _Env(tx_db, "B21", "direct_consent")
+    uo, _, po = env.emp("OwnA", env.da)
+    uob, _, pob = env.emp("OwnB", env.db_)
+    u_emp, ee, pe = env.emp("Emp", env.db_)
+    env.week(ee, 0, u_emp)
+    (ga, wa), (gb, wb) = env.gw(uo), env.gw(uob)
+    cb = env.mk(
+        CC,
+        id=u(),
+        goal_id=gb.id,
+        work_id=wb.id,
+        employee_id=ee,
+        allocation_percent=50,
+        start_date=W1,
+        end_date=W1_END,
+    )
+    pa_op = _p(ee, wa.id, 60)
+    assert not cg.preview_patch(
+        po, tx_db, ga.id, pa_op, is_authorized_global_planner=True, now=NOW
+    ).is_feasible
+    reduce_b = GP(
+        ops=(sc.UpsertCommitment(CE(str(cb.id), str(ee), str(wb.id), 10, W1, W1_END)),)
+    )
+    specs = [
+        cg.PatchGroupMemberSpec(goal_id=gb.id, patch=reduce_b),
+        cg.PatchGroupMemberSpec(goal_id=ga.id, patch=pa_op),
+    ]
+    pv, _ = cg.preview_patch_group_with_impact(
+        po, tx_db, specs, is_authorized_global_planner=True, now=NOW
+    )
+    assert pv.is_feasible and not pv.can_direct_commit and len(pv.members) == 2
+    prs = cg.propose_patch_group(po, tx_db, specs, now=NOW)
+    assert prs[0].patch_group_id and prs[0].patch_group_id == prs[1].patch_group_id
+    assert prs[0].hold_expires_at == prs[1].hold_expires_at == NOW + cg.HOLD_DURATION
+    assert all(r.status == PS.PENDING for r in prs)
+    _dp(pob, tx_db, prs[0].id)
+    _dp(pe, tx_db, prs[1].id)
+    assert all(tx_db.get_one(CP, r.id).status == PS.PENDING for r in prs)
+    _dp(pe, tx_db, prs[0].id)
+    assert all(tx_db.get_one(CP, r.id).status == PS.COMMITTED for r in prs)
+    tx_db.refresh(cb)
+    assert cb.allocation_percent == 10
+    assert sum(c.allocation_percent for c in _q(tx_db, CC, employee_id=ee)) == 70
+
+
+def test_b2_2_direct_commit_member_waits_for_pending_sibling(tx_db: Session) -> None:
+    env = _Env(tx_db, "B22", "manager_routed")
+    uo, _, po = env.emp("OwnMgrA", env.da, mgr=True)
+    _, _, pmb = env.emp("MgrB", env.db_, mgr=True)
+    ua, ea, _ = env.emp("EmpA", env.da)
+    ub, eb, pb = env.emp("EmpB", env.db_)
+    (env.week(ea, 10, ua), env.week(eb, 10, ub))
+    (g1, w1), (g2, w2) = env.gw(uo), env.gw(uo)
+    specs = [
+        cg.PatchGroupMemberSpec(goal_id=g1.id, patch=_p(ea, w1.id, 20)),
+        cg.PatchGroupMemberSpec(goal_id=g2.id, patch=_p(eb, w2.id, 30)),
+    ]
+    pv, _ = cg.preview_patch_group_with_impact(po, tx_db, specs, now=NOW)
+    assert pv.members[0].can_direct_commit and not pv.members[1].can_direct_commit
+    assert not pv.can_direct_commit
+    prs = cg.propose_patch_group(po, tx_db, specs, now=NOW)
+    assert all(r.status == PS.PENDING and r.committed_at is None for r in prs)
+    assert not _q(tx_db, CC, org_id=env.oid)
+    _dp(pmb, tx_db, prs[1].id)
+    assert all(tx_db.get_one(CP, r.id).status == PS.PENDING for r in prs)
+    _dp(pb, tx_db, prs[1].id)
+    assert all(tx_db.get_one(CP, r.id).status == PS.COMMITTED for r in prs)
+    assert len(_q(tx_db, CC, org_id=env.oid)) == 2
+
+
+def test_b2_3_rejection_cascades_and_redacts_private_reason(tx_db: Session) -> None:
+    from app.domains.collab import queries
+
+    env = _Env(tx_db, "B23", "direct_consent")
+    uo, _, po = env.emp("Own", env.da)
+    cs = _q(tx_db, cap.CapacitySetting, org_id=env.oid)[0]
+    cs.enabled = True
+    tx_db.add(cs)
+    _, _, pm = env.emp("Mgr", env.db_, mgr=True)
+    ua, ea, pa = env.emp("EmpA", env.da)
+    ub, eb, pb = env.emp("EmpB", env.db_)
+    (env.week(ea, 10, ua), env.week(eb, 10, ub))
+    (ga, wa), (gb, wb) = env.gw(uo), env.gw(uo)
+    prs = cg.propose_patch_group(
+        po,
+        tx_db,
+        [
+            cg.PatchGroupMemberSpec(goal_id=ga.id, patch=_p(ea, wa.id, 30)),
+            cg.PatchGroupMemberSpec(goal_id=gb.id, patch=_p(eb, wb.id, 30)),
+        ],
+        now=NOW,
+    )
+    _dp(pa, tx_db, prs[0].id)
+    _dp(pb, tx_db, prs[1].id, d=AD.REJECTED, r="近期身体不适")
+    assert all(
+        (got := tx_db.get_one(CP, r.id)).status == PS.FAILED
+        and got.fail_reason == "not_reached"
+        for r in prs
+    )
+    assert not _q(tx_db, CC, org_id=env.oid)
+    assert (
+        queries.get_patch_detail(pb, tx_db, prs[1].id).approvals[0].reason
+        == "近期身体不适"
+    )
+    for viewer in (po, pm, pa):
+        for r in prs:
+            p_out = queries.get_patch_detail(viewer, tx_db, r.id)
+            assert p_out.fail_reason == "not_reached"
+            assert all(a.reason is None for a in p_out.approvals)
+    assert all(
+        "近期身体不适" not in json.dumps(ev.details)
+        for ev in _q(tx_db, AE, org_id=env.oid)
+    )
+
+
+def test_b2_4_final_failure_rolls_back_group_and_new_goal(db: Session) -> None:
+    bind = db.get_bind()
+    with _Env(db, "B24", "direct_consent") as env:
+        uo, _, po = env.emp("Own", env.da)
+        ub, eb, pb = env.emp("EmpB", env.db_)
+        wb = env.week(eb, 20, ub)
+        ga, wa = env.gw(uo)
+        g0 = len(_q(db, CG, org_id=env.oid))
+        prs = cg.propose_patch_group(
+            po,
+            db,
+            [
+                cg.PatchGroupMemberSpec(goal_id=ga.id, patch=_p(eb, wa.id, 20)),
+                _ng_spec("新目标B24", eb, "wng24", 30),
+            ],
+            now=NOW,
+        )
+        _dp(pb, db, prs[0].id)
+        wb.other_percent = 50
+        db.add(wb)
+        db.commit()
+        with pytest.raises(PatchFailed) as ei:
+            _dp(pb, db, prs[1].id)
+        assert ei.value.status_code == 409 and "over_capacity" in ei.value.codes
+        db.commit()
+        with _assert_persisted_fail(bind, env.oid, prs[0].id, "over_capacity") as s2:
+            r1 = s2.get_one(CP, prs[1].id)
+            assert r1.status == PS.FAILED and r1.fail_reason == "over_capacity"
+            assert len(_q(s2, CG, org_id=env.oid)) == g0 and not _q(
+                s2, CC, org_id=env.oid
+            )
+
+
+def test_b2_5_and_b2_7_guards_and_validation(tx_db: Session) -> None:
+    for mode, use_mgr in (("direct_consent", False), ("manager_routed", True)):
+        env = _Env(tx_db, f"B25{mode[:2]}", mode)
+        uo, _, po = env.emp("Own", env.da, mgr=use_mgr)
+        _, _, pm = env.emp("MgrB", env.db_, mgr=True)
+        ub, eb, pb = env.emp("EmpB", env.db_)
+        env.week(eb, 10, ub)
+        (g1, w1), (g2, w2) = env.gw(uo), env.gw(uo)
+        specs = [
+            cg.PatchGroupMemberSpec(goal_id=g1.id, patch=_p(eb, w1.id, 20)),
+            cg.PatchGroupMemberSpec(goal_id=g2.id, patch=_p(eb, w2.id, 20)),
+        ]
+        prs = cg.propose_patch_group(po, tx_db, specs, now=NOW)
+        with pytest.raises(policy.SelfApprovalForbidden):
+            _dp(po, tx_db, prs[0].id)
+        with pytest.raises(cg.PatchInvalid):
+            cg.propose_patch_group(po, tx_db, specs[:1], now=NOW)
+        with pytest.raises(cg.PatchInvalid):
+            cg.propose_patch_group(po, tx_db, [specs[0], specs[0]], now=NOW)
+        assert pm and pb
+    env2 = _Env(tx_db, "B27Other")
+    uo2, _, _ = env2.emp("Other", env2.da)
+    og, ow = env2.gw(uo2)
+    bad = [
+        cg.PatchGroupMemberSpec(goal_id=g1.id, patch=_p(eb, w1.id, 10)),
+        cg.PatchGroupMemberSpec(goal_id=og.id, patch=_p(eb, ow.id, 10)),
+    ]
+    for fn in (cg.preview_patch_group_with_impact, cg.propose_patch_group):
+        with pytest.raises(cg.CollabNotFound):
+            fn(po, tx_db, bad, now=NOW)
+
+
+def test_b2_6_withdraw_and_expire_close_entire_group(tx_db: Session) -> None:
+    env = _Env(tx_db, "B26", "direct_consent")
+    uo, _, po = env.emp("Own", env.da)
+    ua, ea, _ = env.emp("EmpA", env.da)
+    env.week(ea, 10, ua)
+    (g1, w1), (g2, w2) = env.gw(uo), env.gw(uo)
+    specs = [
+        cg.PatchGroupMemberSpec(goal_id=g1.id, patch=_p(ea, w1.id, 30)),
+        cg.PatchGroupMemberSpec(goal_id=g2.id, patch=_p(ea, w2.id, 20)),
+    ]
+    pw = cg.propose_patch_group(po, tx_db, specs, now=NOW)
+    cg.withdraw_patch(po, tx_db, pw[0].id, now=NOW)
+    assert all(
+        (r := tx_db.get_one(CP, x.id)).status == PS.WITHDRAWN
+        and r.hold_expires_at is None
+        for x in pw
+    )
+    pe = cg.propose_patch_group(po, tx_db, specs, now=NOW)
+    with pytest.raises(PatchValidationFailed):
+        cg.propose_patch(po, tx_db, g1.id, _p(ea, w1.id, 20), now=NOW)
+    assert (
+        cg.expire_patches(
+            tx_db, org_id=env.oid, now=NOW + cg.HOLD_DURATION + timedelta(seconds=1)
+        )
+        == 2
+    )
+    assert all(
+        (r := tx_db.get_one(CP, x.id)).status == PS.FAILED
+        and r.fail_reason == "expired"
+        for x in pe
+    )
+    assert (
+        cg.propose_patch(
+            po,
+            tx_db,
+            g1.id,
+            _p(ea, w1.id, 20),
+            now=NOW + cg.HOLD_DURATION + timedelta(seconds=2),
+        ).status
+        == PS.PENDING
+    )
+
+
+def test_b2_concurrent_reverse_order_decide_no_deadlock(db: Session) -> None:
+    bind = db.get_bind()
+    with _Env(db, "B2Race", "direct_consent") as env:
+        uo, _, po = env.emp("Own", env.da)
+        ua, ea, pa = env.emp("EmpA", env.da)
+        ub, eb, pb = env.emp("EmpB", env.db_)
+        (env.week(ea, 10, ua), env.week(eb, 10, ub))
+        (ga, wa), (gb, wb) = env.gw(uo), env.gw(uo)
+        prs = cg.propose_patch_group(
+            po,
+            db,
+            [
+                cg.PatchGroupMemberSpec(goal_id=ga.id, patch=_p(ea, wa.id, 30)),
+                cg.PatchGroupMemberSpec(goal_id=gb.id, patch=_p(eb, wb.id, 30)),
+            ],
+            now=NOW,
+        )
+        p0_id, p1_id, bar = prs[0].id, prs[1].id, Barrier(2)
+        db.commit()
+
+        def act(actor: Principal, pid: UUID) -> str:
+            with Session(bind) as s:
+                bar.wait(timeout=10)
+                st = _dp(actor, s, pid).status.value
+                s.commit()
+                return str(st)
+
+        assert _race(lambda: act(pa, p0_id), lambda: act(pb, p1_id)) == [
+            "committed",
+            "pending",
+        ]
+        db.expire_all()
+        sts = [db.get_one(CP, i).status for i in (p0_id, p1_id)]
+        assert (
+            sts == [PS.COMMITTED, PS.COMMITTED] and len(_q(db, CC, org_id=env.oid)) == 2
+        )

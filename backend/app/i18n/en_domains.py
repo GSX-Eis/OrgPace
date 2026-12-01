@@ -531,4 +531,7 @@ EN: dict[str, str] = {
     "不能给自己提交工作反馈": "Cannot submit work feedback for yourself",
     "协作承诺完成后才能写反馈": "Feedback can only be written after the collaboration commitment is completed",
     "必须且只能提供已有目标或新建目标草稿": "Exactly one of an existing goal or a new goal draft must be provided",
+    "联动提议组至少需要 2 个成员补丁": "A linked patch group requires at least 2 member patches",
+    "联动提议组内不能重复包含同一协作目标": "A linked patch group cannot target the same goal more than once",
+    "未找到该协作联动提议组": "Collaboration patch group not found",
 }
