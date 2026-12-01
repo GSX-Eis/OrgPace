@@ -327,6 +327,8 @@ def act(
             raise store.BotSessionNotFound()
         p = get_org_principal(p.org_id, user, db)
     session = store.get_session(db, p, session_id, lock=True)
+    if isinstance(action, s.ProjectDraftAction):
+        project_drafts.require_unfrozen()
     if session.lease_until and session.lease_until > utc_now():
         return s.TurnResponse(
             messages=[s.TextMessage(text=tr("当前请求较多，请稍后再试"))]

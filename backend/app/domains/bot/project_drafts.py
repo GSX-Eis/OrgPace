@@ -150,13 +150,7 @@ def _matches_saved_fields(db: Session, p: Principal, card: s.ProjectDraftCard) -
     return False
 
 
-def confirm(
-    db: Session,
-    p: Principal,
-    session: BotSession,
-    cards: list[s.Message],
-    action: s.ProjectDraftAction,
-) -> s.ProjectDraftCard:
+def require_unfrozen() -> None:
     if not _PHASE5A_LEGACY_PROJECT_DRAFT_TEST_COMPAT:
         raise HTTPException(
             status_code=status.HTTP_410_GONE,
@@ -168,6 +162,16 @@ def confirm(
                 "migrate_to": "/collab",
             },
         )
+
+
+def confirm(
+    db: Session,
+    p: Principal,
+    session: BotSession,
+    cards: list[s.Message],
+    action: s.ProjectDraftAction,
+) -> s.ProjectDraftCard:
+    require_unfrozen()
     card = latest(cards, action.card_id)
     if action not in card.actions or card.project_id is not None:
         raise DraftUnavailable()

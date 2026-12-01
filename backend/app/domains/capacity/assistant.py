@@ -749,7 +749,7 @@ def act(
         return card
     if card.status != "pending" or action not in card.actions:
         raise CapacityConflict()
-    if card.kind == "demand_reply":
+    if card.kind == "demand_reply" and _PHASE5A_LEGACY_CARD_TEST_COMPAT:
         latest = next(
             (
                 c
