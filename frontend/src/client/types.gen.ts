@@ -3696,11 +3696,12 @@ export type DraftCardOut = {
   /**
    * Goal Id
    */
-  goal_id: string
+  goal_id?: string | null
   /**
    * Goal Title
    */
   goal_title: string
+  new_goal?: NewGoalDraftInput | null
   /**
    * Title
    */
@@ -6744,6 +6745,38 @@ export type MyWorkload = {
 }
 
 /**
+ * NewGoalDraftInput
+ *
+ * Validated draft payload for creating a new CollabGoal atomically with a patch.
+ */
+export type NewGoalDraftInput = {
+  /**
+   * Title
+   */
+  title: string
+  /**
+   * Description
+   */
+  description?: string
+  /**
+   * Target Start
+   */
+  target_start: string
+  /**
+   * Target End
+   */
+  target_end: string
+  /**
+   * Priority
+   */
+  priority?: number
+  /**
+   * Context Department Id
+   */
+  context_department_id?: string | null
+}
+
+/**
  * Offboard
  */
 export type Offboard = {
@@ -7090,11 +7123,16 @@ export type PatchOut = {
   /**
    * Goal Id
    */
-  goal_id: string
+  goal_id?: string | null
   /**
    * Goal Title
    */
   goal_title?: string
+  new_goal?: NewGoalDraftInput | null
+  /**
+   * Patch Group Id
+   */
+  patch_group_id?: string | null
   kind: PatchKind
   status: PatchStatus
   /**
@@ -7157,7 +7195,8 @@ export type PatchPreviewInput = {
   /**
    * Goal Id
    */
-  goal_id: string
+  goal_id?: string | null
+  new_goal?: NewGoalDraftInput | null
   /**
    * Ops
    */
@@ -7184,6 +7223,7 @@ export type PatchPreviewOut = {
    * Goal Id
    */
   goal_id: string
+  new_goal?: NewGoalDraftInput | null
   /**
    * Verdict
    */
@@ -7237,7 +7277,8 @@ export type PatchProposeInput = {
   /**
    * Goal Id
    */
-  goal_id: string
+  goal_id?: string | null
+  new_goal?: NewGoalDraftInput | null
   /**
    * Ops
    */

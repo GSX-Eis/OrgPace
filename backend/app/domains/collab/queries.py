@@ -9,7 +9,15 @@ from typing import Any, cast
 from uuid import UUID
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StrictBool,
+    ValidationError,
+    model_validator,
+)
 from sqlmodel import Session, col, select
 
 from app.authz.policies import manages_department
@@ -46,11 +54,18 @@ class GoalCreateInput(BaseModel):
 
 class PatchPreviewInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    goal_id: UUID
+    goal_id: UUID | None = None
+    new_goal: commit_gate.NewGoalDraftInput | None = None
     ops: list[JsonValue]
     note: str = Field(default="", max_length=1000)
     allow_elastic: StrictBool = False
     exclude_patch_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def _check_goal_target(self) -> PatchPreviewInput:
+        if (self.goal_id is None) == (self.new_goal is None):
+            raise ValueError(tr("必须且只能提供已有目标或新建目标草稿"))
+        return self
 
 
 class GoalWorkOut(_Out):
@@ -140,8 +155,10 @@ class PatchApprovalOut(_Out):
 
 class PatchOut(_Out):
     id: UUID
-    goal_id: UUID
+    goal_id: UUID | None = None
     goal_title: str = ""
+    new_goal: commit_gate.NewGoalDraftInput | None = None
+    patch_group_id: UUID | None = None
     kind: cm.PatchKind
     status: cm.PatchStatus
     fail_reason: str | None = None
@@ -161,6 +178,7 @@ class PatchOut(_Out):
 
 class PatchPreviewOut(_Out):
     goal_id: UUID
+    new_goal: commit_gate.NewGoalDraftInput | None = None
     verdict: str
     is_feasible: bool
     hard_findings: tuple[commit_gate.PreviewFinding, ...] = ()
@@ -177,8 +195,9 @@ class PatchPreviewOut(_Out):
 
 class DraftCardOut(_Out):
     card_id: UUID
-    goal_id: UUID
+    goal_id: UUID | None = None
     goal_title: str
+    new_goal: commit_gate.NewGoalDraftInput | None = None
     title: str
     ops: tuple[dict[str, JsonValue], ...] = ()
     note: str = ""
@@ -611,7 +630,7 @@ def _pending_roles_for(
     p: Principal,
     db: Session,
     patch: cm.CollabPatch,
-    goal: cm.CollabGoal,
+    goal: cm.CollabGoal | None,
     apps: Sequence[cm.CollabPatchApproval],
     now: datetime,
 ) -> tuple[cm.ApprovalRole, ...]:
@@ -629,7 +648,7 @@ def _pending_roles_for(
     oid, uid = p.org_id, patch.proposed_by_user_id
     try:
         dec = patch_codec.decode_patch(patch.ops)
-        patch_codec.validate_patch_scope(goal.id, dec)
+        patch_codec.validate_patch_scope(goal.id if goal is not None else None, dec)
         _, plan, _, done, _ = commit_gate._approval_state(
             db, oid, goal, patch, dec, now
         )
@@ -667,6 +686,7 @@ def _serialize_patch(
     gp: bool,
     my_pending_roles: tuple[cm.ApprovalRole, ...] = (),
     work_titles: Mapping[str, str] | None = None,
+    new_goal: commit_gate.NewGoalDraftInput | None = None,
 ) -> PatchOut:
     pu = patch.proposed_by_user_id
     p_uid, p_name, p_red = _vis_u(p, vis, pu, u_map, gp)
@@ -703,6 +723,7 @@ def _serialize_patch(
     fr = patch.fail_reason if keep else "not_reached"
     upd: dict[str, Any] = {
         "goal_title": g_title,
+        "new_goal": new_goal,
         "fail_reason": fr,
         "ops": ops_out,
         "allow_elastic": patch_codec.extract_allow_elastic(patch.ops),
@@ -736,9 +757,9 @@ def _query_patches(
             q = q.where(fld == val)
     if not (rows := db.exec(q.order_by(col(CP.created_at).desc(), col(CP.id))).all()):
         return []
-    pids, gids = [r.id for r in rows], sorted({r.goal_id for r in rows})
+    pids, gids = [r.id for r in rows], sorted({r.goal_id for r in rows if r.goal_id})
     gq = select(CG).where(CG.org_id == oid, col(CG.id).in_(gids))
-    goals = {g.id: g for g in db.exec(gq).all()}
+    goals = {g.id: g for g in db.exec(gq).all()} if gids else {}
     amap: dict[UUID, list[cm.CollabPatchApproval]] = defaultdict(list)
     aq = select(CPA).where(CPA.org_id == oid, col(CPA.patch_id).in_(pids))
     for a in db.exec(aq.order_by(col(CPA.created_at), col(CPA.id))).all():
@@ -746,16 +767,27 @@ def _query_patches(
     emps, u_map = _people(db, oid)
     work_titles = _work_titles(db, oid, gids)
     eff_now = commit_gate._utc(now) if now is not None else utc_now()
-    out = list[PatchOut]()
+    out, NG = list[PatchOut](), commit_gate.NewGoalDraftInput
     for r in rows:
-        if (goal := goals.get(r.goal_id)) is not None:
-            pa = amap.get(r.id, ())
-            roles = _pending_roles_for(p, db, r, goal, pa, eff_now)
-            if pending_for_me and not roles:
-                continue
+        ng = (
+            NG.model_validate(r.new_goal_payload)
+            if not r.goal_id and r.new_goal_payload
+            else None
+        )
+        goal = goals.get(r.goal_id) if r.goal_id is not None else None
+        if goal is None and ng is None:
+            continue
+        gt = (
+            goal.title
+            if goal is not None
+            else cast(commit_gate.NewGoalDraftInput, ng).title
+        )
+        pa = amap.get(r.id, ())
+        roles = _pending_roles_for(p, db, r, goal, pa, eff_now)
+        if not (pending_for_me and not roles):
             out.append(
                 _serialize_patch(
-                    r, goal.title, pa, p, vis, emps, u_map, gp, roles, work_titles
+                    r, gt, pa, p, vis, emps, u_map, gp, roles, work_titles, ng
                 )
             )
     return out
@@ -813,7 +845,8 @@ def _agg_findings(
 def _validate_exclude_patch(
     db: Session,
     oid: UUID,
-    gid: UUID,
+    gid: UUID | None,
+    new_goal: commit_gate.NewGoalDraftInput | None,
     excl: UUID,
     dec: sc.GraphPatch,
     eff_now: datetime,
@@ -832,8 +865,19 @@ def _validate_exclude_patch(
         and commit_gate._utc(ep.hold_expires_at) > eff_now
     ):
         try:
-            ok = patch_codec.decode_patch(ep.ops).ops == dec.ops
-        except patch_codec.PatchInvalid:
+            ep_dec = patch_codec.decode_patch(ep.ops)
+            if gid is not None:
+                ok = ep_dec.ops == dec.ops
+            elif new_goal is not None and ep.new_goal_payload is not None:
+                ep_ng = commit_gate.NewGoalDraftInput.model_validate(
+                    ep.new_goal_payload
+                )
+                eff_gid = commit_gate._draft_goal_uuid(oid, new_goal)
+                ok = ep_ng == new_goal and (
+                    commit_gate._rebind_patch_goal(ep_dec, eff_gid).ops
+                    == commit_gate._rebind_patch_goal(dec, eff_gid).ops
+                )
+        except patch_codec.PatchInvalid, ValidationError:
             ok = False
     if not ok:
         raise HTTPException(
@@ -862,11 +906,23 @@ def preview_goal_patch(
     eff_now = commit_gate._utc(now) if now is not None else utc_now()
     if body.exclude_patch_id is not None:
         _validate_exclude_patch(
-            session, principal.org_id, body.goal_id, body.exclude_patch_id, dec, eff_now
+            session,
+            principal.org_id,
+            body.goal_id,
+            body.new_goal,
+            body.exclude_patch_id,
+            dec,
+            eff_now,
         )
-    kw_p: dict[str, Any] = {"allow_elastic": body.allow_elastic, "now": eff_now}
-    kw_p |= {"is_authorized_global_planner": gp}
-    kw_p["exclude_patch_id"] = body.exclude_patch_id
+    kw_p: dict[str, Any] = {
+        "new_goal": body.new_goal,
+        "allow_elastic": body.allow_elastic,
+        "now": eff_now,
+    }
+    kw_p |= {
+        "is_authorized_global_planner": gp,
+        "exclude_patch_id": body.exclude_patch_id,
+    }
     try:
         pv, raw_diff = commit_gate.preview_patch_with_impact(
             principal, session, body.goal_id, dec, **kw_p
@@ -879,7 +935,7 @@ def preview_goal_patch(
         emps, _ = _people(session, principal.org_id)
         di, dep_red = outputs._redact_diff(raw_diff, principal, vis, emps, gp, {})
     priv = vis == cp.VisibilityMode.OPEN or principal.is_org_admin or gp
-    data = pv.model_dump() | {"diff_impact": di}
+    data = pv.model_dump() | {"diff_impact": di, "new_goal": body.new_goal}
     data["hard_findings"] = _agg_findings(pv.hard_findings, priv)
     data["soft_risks"] = _agg_findings(pv.soft_risks, priv)
     data["has_redacted_cross_department"] = pf.has_redacted_cross_department or dep_red
@@ -896,35 +952,58 @@ def require_draft_card_access(
     return vis
 
 
+def _parse_draft_target(
+    p: Principal, db: Session, src: Mapping[str, Any]
+) -> tuple[cm.CollabGoal | None, commit_gate.NewGoalDraftInput | None]:
+    miss = commit_gate.CollabNotFound("未找到该协作草稿卡")
+    ag, raw_ng = src.get("goal_id"), src.get("new_goal")
+    if (ag is None) == (raw_ng is None):
+        raise miss
+    if ag is not None:
+        gid = commit_gate._opt_uuid(str(ag))
+        gq = select(cm.CollabGoal).where(
+            cm.CollabGoal.org_id == p.org_id, cm.CollabGoal.id == gid
+        )
+        if gid is None or (goal := db.exec(gq).one_or_none()) is None:
+            raise miss
+        return goal, None
+    try:
+        ng = commit_gate.NewGoalDraftInput.model_validate(raw_ng)
+    except ValidationError as exc:
+        raise patch_codec.PatchInvalid("Invalid new_goal draft payload") from exc
+    if (did := ng.context_department_id) is not None:
+        dq = select(om.Department.id).where(
+            om.Department.org_id == p.org_id, om.Department.id == did
+        )
+        if db.exec(dq).one_or_none() is None:
+            raise miss
+    return None, ng
+
+
 def resolve_draft_card_payload(
     p: Principal,
     db: Session,
     card: Mapping[str, Any],
     draft_payload: Mapping[str, Any] | None = None,
-) -> tuple[UUID, list[JsonValue], str, bool]:
+) -> tuple[
+    UUID | None, commit_gate.NewGoalDraftInput | None, list[JsonValue], str, bool
+]:
     """Extract canonical draft payload from server storage (or unredacted fallback)."""
     src = draft_payload if draft_payload is not None else card.get("arguments")
     miss = commit_gate.CollabNotFound("未找到该协作草稿卡")
     if not isinstance(src, Mapping):
         raise miss
-    gid = commit_gate._opt_uuid(str(ag) if (ag := src.get("goal_id")) else None)
-    if gid is None:
-        raise miss
-    gq = select(cm.CollabGoal).where(
-        cm.CollabGoal.org_id == p.org_id, cm.CollabGoal.id == gid
-    )
-    if db.exec(gq).one_or_none() is None:
-        raise miss
+    goal, ng = _parse_draft_target(p, db, src)
     raw_ops = src.get("ops")
     ops = list(raw_ops) if isinstance(raw_ops, list) else []
     dec = patch_codec.decode_patch(ops)
     if not dec.ops:
         raise patch_codec.PatchInvalid("Patch ops must not be empty")
-    patch_codec.validate_patch_scope(gid, dec)
+    patch_codec.validate_patch_scope(goal.id if goal is not None else None, dec)
     note = rn if isinstance(rn := src.get("note"), str) else dec.note
     rel = src.get("allow_elastic")
     allow_elastic = rel if type(rel) is bool else patch_codec.extract_allow_elastic(ops)
-    return gid, ops, note, allow_elastic
+    return goal.id if goal is not None else None, ng, ops, note, allow_elastic
 
 
 def get_draft_card(
@@ -937,17 +1016,19 @@ def get_draft_card(
     draft_payload: Mapping[str, Any] | None = None,
 ) -> DraftCardOut:
     """Project an authorized Bot collab_patch draft card with redaction (zero writes)."""
-    oid, G, args = p.org_id, cm.CollabGoal, card.get("arguments")
+    oid, args = p.org_id, card.get("arguments")
     miss = commit_gate.CollabNotFound("未找到该协作草稿卡")
     if not isinstance(args, Mapping):
         raise miss
-    gid = commit_gate._opt_uuid(str(ag) if (ag := args.get("goal_id")) else None)
-    gq = select(G).where(G.org_id == oid, G.id == gid)
-    if (goal := db.exec(gq).one_or_none() if gid else None) is None:
-        raise miss
+    try:
+        goal, ng = _parse_draft_target(p, db, args)
+    except patch_codec.PatchInvalid as exc:
+        raise miss from exc
+    g_title = goal.title if goal is not None else (ng.title if ng is not None else "")
     xs = rv if isinstance(rv := args.get("ops"), list) else ()
     raw = [dict(x) for x in xs if isinstance(x, Mapping)]
-    emps, wts = _people(db, oid)[0], _work_titles(db, oid, (goal.id,))
+    wts = _work_titles(db, oid, (goal.id,)) if goal is not None else {}
+    emps = _people(db, oid)[0]
     ops_out, _ = _redact_ops(raw, p, vis, emps, False, p.user_id, wts)
     rn, rel, rl = args.get("note"), args.get("allow_elastic"), args.get("summary_lines")
     try:
@@ -969,9 +1050,22 @@ def get_draft_card(
                     ls.append(f"{lb}：{v.strip()}")
         if not ls and isinstance(c := card.get("content"), str) and c.strip():
             ls.append(c.strip())
-    tr = card.get("title")
+    card_title = card.get("title")
     el = rel if type(rel) is bool else patch_codec.extract_allow_elastic(raw)
-    kw: dict[str, Any] = {"card_id": cid, "goal_id": goal.id, "goal_title": goal.title}
-    kw |= {"title": tr if isinstance(tr, str) and tr else goal.title, "ops": ops_out}
-    kw |= {"summary_lines": tuple(ls), "allow_elastic": el, "submittable": submittable}
+    gid_o = goal.id if goal is not None else None
+    kw: dict[str, Any] = {
+        "card_id": cid,
+        "goal_id": gid_o,
+        "goal_title": g_title,
+        "new_goal": ng,
+    }
+    kw |= {
+        "title": card_title if isinstance(card_title, str) and card_title else g_title
+    }
+    kw |= {
+        "ops": ops_out,
+        "summary_lines": tuple(ls),
+        "allow_elastic": el,
+        "submittable": submittable,
+    }
     return DraftCardOut(note=rn if isinstance(rn, str) else dec_note, **kw)

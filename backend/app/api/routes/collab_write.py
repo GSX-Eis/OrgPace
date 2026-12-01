@@ -13,6 +13,7 @@ from pydantic import (
     JsonValue,
     StrictBool,
     field_validator,
+    model_validator,
 )
 
 from app.api.deps import SessionDep
@@ -33,11 +34,18 @@ class PatchProposeInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    goal_id: UUID
+    goal_id: UUID | None = None
+    new_goal: commit_gate.NewGoalDraftInput | None = None
     ops: list[JsonValue]
     note: str = Field(default="", max_length=1000)
     kind: cm.PatchKind = cm.PatchKind.PROPOSE
     allow_elastic: StrictBool = False
+
+    @model_validator(mode="after")
+    def _check_goal_target(self) -> PatchProposeInput:
+        if (self.goal_id is None) == (self.new_goal is None):
+            raise ValueError(tr("必须且只能提供已有目标或新建目标草稿"))
+        return self
 
 
 class PatchDecideInput(BaseModel):
@@ -95,6 +103,7 @@ def propose_collab_patch(
             session,
             body.goal_id,
             dec,
+            new_goal=body.new_goal,
             allow_elastic=body.allow_elastic,
             kind=body.kind,
         )
@@ -107,7 +116,7 @@ def submit_collab_draft_card(
     principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
 ) -> queries.PatchOut:
     def _act() -> cm.CollabPatch:
-        gid, ops, note, allow_elastic, pv = resolve_and_preview_draft_card(
+        gid, ng, ops, note, allow_elastic, pv = resolve_and_preview_draft_card(
             principal, session, card_id
         )
         if pv.verdict == "withheld" or pv.feasibility.withheld:
@@ -135,6 +144,7 @@ def submit_collab_draft_card(
             session,
             gid,
             dec,
+            new_goal=ng,
             allow_elastic=allow_elastic,
             kind=cm.PatchKind.PROPOSE,
         )
