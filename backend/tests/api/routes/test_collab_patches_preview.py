@@ -1046,7 +1046,6 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
     ea_u, ea_e, nm = env.refs["emp_a"][:3]
     b1_e, b2_e = env.refs["emp_b1"][1], env.refs["emp_b2"][1]
     ea_p = get_org_principal(env.oid, db.get_one(User, ea_u), db)
-    _cap(db, env.oid, b2_e, "manual")
     db.commit()
     w1d = {"start_date": W1.isoformat(), "end_date": W1_E.isoformat()}
     rl: dict[str, Any] = {
@@ -1076,11 +1075,17 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
     try:
         c_wh = mk(fn_a | {"ops": ops[:1], "note": "单人"}, bs_wh)
         _mode(db, env.oid, True, "department_scoped", "direct_consent")
+        db.commit()
+        wh_sub = _req(client, env, "emp_a", "post", f"/draft-cards/{c_wh}/submit")
+        assert wh_sub.status_code == 409
+        assert "draft_preview_withheld" in wh_sub.json()["detail"]["codes"]
+        _cap(db, env.oid, b2_e, "manual")
+        db.commit()
         cid = mk(fn_a)
         db.commit()
 
-        def c(r: str, m: str, s: str = "", card: UUID = cid) -> httpx.Response:
-            return _req(client, env, r, m, f"/draft-cards/{card}{s}")
+        def c(r: str, m: str, s: str = "") -> httpx.Response:
+            return _req(client, env, r, m, f"/draft-cards/{cid}{s}")
 
         mr_u, mr_q = f"/api/v1/bot/sessions/{bs.id}/messages", {"org_id": str(env.oid)}
         mr = client.get(mr_u, params=mr_q, headers=env.refs["emp_a"][3])
@@ -1097,9 +1102,6 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
         for r in (mr, dc, pv):
             assert "伪乙" not in r.text and "伪甲" not in r.text
             _noleak(r.text, env, ("emp_b1", "emp_b2"))
-        wh_sub = c("emp_a", "post", "/submit", c_wh)
-        assert wh_sub.status_code == 409
-        assert "draft_preview_withheld" in wh_sub.json()["detail"]["codes"]
         for role in ("emp_b1", "admin", "foreign"):
             assert c(role, "post", "/preview").status_code in {403, 404}
             assert c(role, "post", "/submit").status_code in {403, 404}
