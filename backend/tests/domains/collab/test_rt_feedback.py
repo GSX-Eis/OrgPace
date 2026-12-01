@@ -332,3 +332,28 @@ def test_rt_feedback_noise_dedup_disabled_and_concurrent(db: Session) -> None:
             assert sorted(pool.map(run_one, range(2))) == [0, 2]
         q_im = select(im_m.ImNotification).where(im_m.ImNotification.org_id == cs_.oid)
         assert len(_alerts(db, cs_.oid)) == 2 and len(db.exec(q_im).all()) == 1
+
+
+def test_queue_config_failure_does_not_block_workload(
+    db: Session, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from app.worker.app import app
+
+    def fail(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("synthetic queue configure failure")
+
+    with db.begin_nested() as sp:
+        s = _seed(db, vis="open")
+        monkeypatch.setattr(app, "configure_task", fail)
+        with caplog.at_level("WARNING"):
+            workload_weeks.set_weeks(s.mp, db, _wi(s.eid, 50))
+        cw = db.exec(
+            select(cap.CapacityWeek).where(
+                cap.CapacityWeek.org_id == s.oid,
+                cap.CapacityWeek.employee_id == s.eid,
+                cap.CapacityWeek.week_start == W1,
+            )
+        ).one()
+        assert cw.other_percent == 50
+        assert "RuntimeError" in caplog.text
+        sp.rollback()

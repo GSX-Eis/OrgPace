@@ -1,6 +1,7 @@
 """Lightweight async task enqueue helpers safe for L0 and L2 callers."""
 
 import logging
+from collections.abc import Mapping
 from typing import Any
 from uuid import UUID
 
@@ -10,18 +11,29 @@ logger = logging.getLogger(__name__)
 
 
 def defer_rt_feedback(
-    s: Session, o: UUID, k: str, e: UUID | None = None, pl: Any = None
+    session: Session,
+    org_id: UUID,
+    trigger_kind: str,
+    employee_id: UUID | None = None,
+    payload: Mapping[str, Any] | None = None,
 ) -> None:
     """Best-effort enqueue of collab.evaluate_rt_feedback in caller transaction."""
-    from app.worker.app import app as wa
-
-    conn = getattr(s.connection(), "connection", None)
-    if (dc := getattr(conn, "driver_connection", None)) is None:
-        return
-    eid, pd = (str(e) if e else None), (dict(pl) if pl is not None else None)
-    t = wa.configure_task("collab.evaluate_rt_feedback", connection=dc)
     try:
-        with s.begin_nested():
-            t.defer(org_id=str(o), trigger_kind=k, employee_id=eid, payload=pd)
+        from app.worker.app import app as worker_app
+
+        raw_connection = getattr(session.connection(), "connection", None)
+        driver_connection = getattr(raw_connection, "driver_connection", None)
+        if driver_connection is None:
+            return
+        task = worker_app.configure_task(
+            "collab.evaluate_rt_feedback", connection=driver_connection
+        )
+        with session.begin_nested():
+            task.defer(
+                org_id=str(org_id),
+                trigger_kind=trigger_kind,
+                employee_id=str(employee_id) if employee_id is not None else None,
+                payload=dict(payload) if payload is not None else None,
+            )
     except Exception as exc:
-        logger.warning("Enqueue RT feedback %s failed (%s)", o, type(exc).__name__)
+        logger.warning("Enqueue RT feedback %s failed (%s)", org_id, type(exc).__name__)
