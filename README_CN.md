@@ -6,20 +6,20 @@
   </picture>
 </p>
 
-<h1 align="center">告别靠表格拍脑袋排期。</h1>
+<h1 align="center">知程（OrgPace）</h1>
 
 <p align="center">
-  知程（OrgPace）是开源、可自托管的企业能力与项目排期引擎——把真实工作沉淀为能力档案，用人性化弹性负载打通跨部门卡点，让每一个项目按期落地。
+  <strong>告别靠表格拍脑袋排期。</strong><br />
+  开源、可自托管的企业能力与项目排期引擎——把真实工作沉淀为能力档案，用弹性负载和自动排期让每个项目按期落地。
 </p>
 
 <p align="center">
-  <a href="#90秒演示">90秒演示</a> ·
-  <a href="#核心亮点">核心亮点</a> ·
-  <a href="#产品界面">产品界面</a> ·
-  <a href="#接入生态">接入生态</a> ·
-  <a href="#快速开始">快速开始</a> ·
-  <a href="#文档索引">文档索引</a> ·
-  <a href="#社区与贡献">社区与贡献</a> ·
+  <a href="#90秒演示">🎬 90秒演示</a> ·
+  <a href="#核心亮点">✨ 核心亮点</a> ·
+  <a href="#接入生态">🔌 接入生态与 AI</a> ·
+  <a href="#快速开始">🚀 快速开始</a> ·
+  <a href="#文档索引">📚 文档索引</a> ·
+  <a href="#社区与贡献">💬 社区与贡献</a> ·
   <a href="README.md">English</a>
 </p>
 
@@ -41,78 +41,50 @@ https://github.com/user-attachments/assets/a8b68a20-c98e-41fc-9d96-9b8a639211af
 
 <a id="核心亮点"></a>
 
-## 核心亮点
+## ✨ 核心亮点
 
-1. **不用填表，真实工作自动沉淀为能力档案**
-   团队里谁真正擅长什么，不该靠口头打听或过时的 HR 表格。知程直接接入你的 Jira、Excel 与 CSV 工作记录，把每一次真实交付整理成清晰可追溯的能力档案；员工过目补充、经理确认生效，随着项目推进持续生长，越用越准。
+### 1. 🧩 真实工作沉淀能力 · 💬 问一句就知道谁会谁有空
 
-2. **谁会、谁有空，问一句就知道**
-   下两周要上线新接口，团队里谁能扛、手上又不忙？不用翻十张表、也不用群里挨个问。在内置双语 AI 助手或飞书、企微、Slack 里直接用大白话提问，知程结合真实能力档案与实时负载，几秒给出有事实依据、精确到周的候选人答复。
+![真实工作沉淀能力档案与对话秒查候选人示意图](docs/assets/readme/diagram-01-capability-loop-zh.svg)
 
-3. **更人性化的弹性负载，谁忙谁闲一眼看清**
-   把团队按 100% 塞满的静态计划，往往一碰需求变更就全线崩盘。知程提供直观的 8 周团队弹性负载视图与远期余量预测，把常规投入和缓冲空间摆在明面上——既保护核心骨干不陷入隐性过载，也让管理者一眼看清真正能承接新任务的窗口。
+- 📥 **不用填表**：直连 Jira、Excel 或 CSV 工作记录，真实交付自动沉淀为能力档案，员工过目、经理确认即生效。
+- 💬 **随口一问**：在 **Web AI 助手、Slack 或飞书**用大白话提问，几秒给出有工作事实支撑、精确到周的候选人答复。
 
-4. **跨部门隐私排期，AI 给方案、负责人一键拍板**
-   跨团队要人最耗心的，不是缺人，是反复试探与信息不透明。需求方提出目标与时间窗，无需窥探对方个人日程，即可查清目标部门能否承接、最早何时启动；资源方经理在系统生成的「直接安排 / 安排新人 / 分阶段」等多套方案中对比微调，一键确认即生效落地。
+### 2. 📊 8 周弹性负载 · 🔒 跨部门隐私排期
 
-5. **自动排期、专家带新人与突发轻重排**
-   输入项目目标与阶段依赖，自动生成无冲突的多阶段排期；当核心专家满载形成瓶颈时，智能拆解为「专家轻度把关 + 新人主力执行」，既破除卡点又让新人在实战中沉淀能力证明；遇到临时请假或上游延期，秒级全局透视卡点并做最小扰动重排，稳稳守住交付日。
+![8 周团队弹性负载与跨部门隐私排期示意图](docs/assets/readme/diagram-02-elastic-privacy-zh.svg)
 
-<a id="产品界面"></a>
+- 🛡️ **保护骨干不过载**：8 周弹性负载视图与远期余量预测把常规投入与缓冲空间摆在明面上，新需求窗口一眼看清。
+- 🤝 **不窥探日程也能要人**：需求方只看能否承接与最早启动日；资源方在多套方案中对比微调，**在网页工作台一键确认**。
 
-## 产品界面
+### 3. ⚡ 自动排期 · 🎓 专家带新人 · 🔄 突发轻重排
 
-<p align="center">
-  <a href="docs/assets/readme/05-capacity-workload-zh.png">
-    <img src="docs/assets/readme/05-capacity-workload-zh.png" alt="实时团队弹性负载与远期余量预测（简体中文桌面界面）" width="100%" />
-  </a>
-  <br />
-  <sub><strong>实时弹性负载与远期余量预测</strong> — 一眼看清每周投入、弹性缓冲空间与真正可承接新任务的排期窗口。</sub>
-</p>
+![自动排期、专家带新人与突发轻重排示意图](docs/assets/readme/diagram-03-schedule-replan-zh.svg)
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <a href="docs/assets/readme/07-assistant-zh.png"><img src="docs/assets/readme/07-assistant-zh.png" alt="双语 AI 工作助手（中文界面）" /></a><br />
-      <sub><strong>双语 AI 工作助手</strong> — 用大白话直接问「谁会、谁有空」，几秒给出有工作事实支撑的候选人推荐。</sub>
-    </td>
-    <td width="50%" align="center">
-      <a href="docs/assets/readme/08-cross-team-project-zh.png"><img src="docs/assets/readme/08-cross-team-project-zh.png" alt="跨部门多角色项目排期（中文界面）" /></a><br />
-      <sub><strong>跨部门多角色项目排期</strong> — 统筹多部门分阶段角色需求、前置依赖、最早启动时间与变更影响提示。</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <a href="docs/assets/readme/03-my-profile-zh.png"><img src="docs/assets/readme/03-my-profile-zh.png" alt="能力档案（中文界面）" /></a><br />
-      <sub><strong>可追溯的能力档案</strong> — 从真实交付中持续沉淀能力证明，告别繁琐手工填表。</sub>
-    </td>
-    <td width="50%" align="center">
-      <a href="docs/assets/readme/04-reviews-zh.png"><img src="docs/assets/readme/04-reviews-zh.png" alt="待审批中心（中文界面）" /></a><br />
-      <sub><strong>待审批中心</strong> — 在同一队列对比并一键确认画像更新、负荷调整与跨部门排期方案。</sub>
-    </td>
-  </tr>
-</table>
+- 🗓️ **多阶段自动排程**：输入项目目标与前置依赖，自动生成无冲突的多阶段排期。
+- 🎓 **破除单点瓶颈**：核心专家满载时智能拆解为「专家轻度把关 + 新人主力执行」，边交付边沉淀能力。
+- 🔄 **突发秒级轻重排**：遇到临时请假或上游延期，秒级全局透视卡点并最小扰动重排，稳稳守住交付日。
 
 <a id="接入生态"></a>
 
-## 接入生态
+## 🔌 接入生态与 AI
 
 > [!NOTE]
-> **无需配置 API Key 即可体验核心功能。** 能力档案、审批确认、弹性负载视图、跨部门隐私排期与多角色项目管理均开箱即用。**所有 IM 通道均无需公网入站回调地址**，内网私有化环境即可直连。
+> **无需配置 API Key 即可体验核心功能** · **所有 IM 通道出站直连，无需公网入站回调**
 
-| 类别 | 支持范围 | 状态与说明 |
-| :--- | :--- | :--- |
-| **数据源** | **Jira Cloud**（API Token）、**Jira Data Center**（PAT / 账号密码）、**CSV / XLSX** 工作记录与花名册导入 | ✅ **现已可用** — 支持定时增量同步与一键导入 |
-| **协同入口** | **Web 工作台**（EN / 简体中文）、**飞书**（出站长连接 + 交互确认卡）、**企业微信**（出站长连接 + 私聊助手与审批提醒）、**Slack**（Socket Mode + Block Kit 画像确认卡与私聊附件） | ✅ **现已可用** — 均无需公网入站回调，填入企业应用凭据即可接入 |
-| **规划中入口** | **Microsoft Teams** | 🚧 **即将支持** |
-| **AI 模型提供方（云端 API）** | **OpenAI**、**Anthropic Claude**（API Key）、**DeepSeek**、**通义千问 · 阿里云百炼**（中国/新加坡/美国区）、**Moonshot · Kimi**（国际版、中国版、Kimi Coding）、**OpenRouter** | ✅ **现已可用** — 按企业在网页端「管理 → 模型」配置，密钥加密存储 |
-| **本地 / 兼容 / 订阅模型** | **Ollama**（本地或自建服务）、**OpenAI 兼容端点**（自定义 `http`/`https` 接口）、**ChatGPT 订阅**（OAuth 登录） | ✅ **现已可用** — 按需开启，随用随配 |
+| 类别 | 现已支持 |
+| :--- | :--- |
+| 📂 **工作数据源** | **Jira Cloud**（API Token）· **Jira Data Center**（PAT / 账号密码）· **Excel (`.xlsx`)** · **CSV** |
+| 💬 **团队协同软件** | **Web 工作台（EN / 简体中文）** · **Slack**（Socket Mode + Block Kit 画像确认卡与私聊附件）· **飞书（Feishu）**（出站长连接 + 交互确认卡）· **企业微信（WeCom）**（出站长连接 + 私聊助手与审批提醒） |
+| 🔑 **AI 订阅直连** | **ChatGPT / OpenAI Codex 订阅**（OAuth 登录即用，无需另购 API 额度） |
+| ☁️ **云端模型 API** | **OpenAI** · **Anthropic Claude**（API Key）· **DeepSeek** · **Kimi / Moonshot**（国际 / 国内 / **Kimi Coding**）· **通义千问 · 阿里云百炼**（中/新/美区）· **OpenRouter**（按企业在网页端 **设置 → 模型** 配置，密钥加密存储） |
+| 🖥️ **本地与自建模型** | **Ollama**（本地或自建服务）· **OpenAI 兼容接口**（任意 `http`/`https` 端点；启用 AI 起草或助手对话时按需配置） |
 
 <a id="快速开始"></a>
 
-## 快速开始
+## 🚀 快速开始
 
-确保本地已安装 Docker 与 Docker Compose（`>= 2.24.4`），建议预留至少 **20 GiB** 可用磁盘空间（低于 15 GiB 请勿构建）。首次启动构建通常耗时 **3–8 分钟**，后续重启可在数秒内完成。
+确保本地已安装 Docker 与 Docker Compose（`>= 2.24.4`），建议预留至少 **20 GiB** 可用磁盘空间（低于 15 GiB 请勿构建）。首次构建通常耗时 **3–8 分钟**，后续重启数秒即可完成。
 
 ```bash
 git clone https://github.com/GSX-Eis/OrgPace.git
@@ -141,14 +113,14 @@ docker compose up -d --wait
 
 <a id="文档索引"></a>
 
-## 文档索引与许可证
+## 📚 文档索引与许可证
 
 - **使用与开发文档：** [文档索引](docs/README.md) · [English Docs Index](docs/README_EN.md) · [开发指南（EN / ZH）](docs/development.md) · [生产部署指南](docs/deploy.md) · [Docker Compose 快速说明](docs/deployment-docker-compose.md) · [管理员指南](docs/admin-guide.md) · [经理指南](docs/manager-guide.md) · [员工指南](docs/employee-guide.md) · [扩展开发指南](docs/extending.md)
 - **许可证：** 本项目按 [Apache License 2.0](LICENSE) 开源（见 [NOTICE](NOTICE)），并保留上游 [MIT 许可证说明](licenses/full-stack-fastapi-template-MIT.txt)。第三方依赖核验说明见[依赖许可证核验](docs/licenses.md)。
 
 <a id="社区与贡献"></a>
 
-## 社区与贡献
+## 💬 社区与贡献
 
 - **讨论与问答：** 部署咨询、场景交流与功能探讨请前往 [GitHub Discussions](https://github.com/GSX-Eis/OrgPace/discussions)。
 - **缺陷反馈与需求建议：** 通过 [Issue 模板](https://github.com/GSX-Eis/OrgPace/issues/new/choose) 提交结构化反馈。
