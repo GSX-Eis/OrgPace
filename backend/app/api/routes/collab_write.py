@@ -16,7 +16,7 @@ from pydantic import (
 )
 
 from app.api.deps import SessionDep
-from app.api.routes.collab_goals import resolve_collab_draft_card
+from app.api.routes.collab_goals import resolve_and_preview_draft_card
 from app.authz.deps import OrgPrincipalDep
 from app.domains import scheduling_core as sc
 from app.domains.change_request.assignment_feedback import FeedbackInput
@@ -106,29 +106,16 @@ def propose_collab_patch(
 def submit_collab_draft_card(
     principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
 ) -> queries.PatchOut:
-    _, card, draft_pl = resolve_collab_draft_card(principal, session, card_id)
-    gid, ops, note, allow_elastic = queries.resolve_draft_card_payload(
-        principal, session, card, draft_pl
-    )
-
     def _act() -> cm.CollabPatch:
-        dec = patch_codec.decode_patch(ops)
-        if note and not dec.note:
-            dec = sc.GraphPatch(ops=dec.ops, note=note)
-        pv = queries.preview_goal_patch(
-            principal,
-            session,
-            queries.PatchPreviewInput(
-                goal_id=gid, ops=ops, note=note, allow_elastic=allow_elastic
-            ),
+        gid, ops, note, allow_elastic, pv = resolve_and_preview_draft_card(
+            principal, session, card_id
         )
         if pv.verdict == "withheld" or pv.feasibility.withheld:
+            detail_msg = tr(
+                "部分跨部门明细按隐私策略已扣留，暂无法确认方案是否满足全部约束，请前往网页协作工作台查看或调整后重试。"
+            )
             raise commit_gate.PatchValidationFailed(
-                tr(
-                    "部分跨部门明细按隐私策略已扣留，暂无法确认方案是否满足全部约束，"
-                    "请前往网页协作工作台查看或调整后重试。"
-                ),
-                codes=("draft_preview_withheld",),
+                detail_msg, codes=("draft_preview_withheld",)
             )
         if (
             not pv.committable
@@ -140,6 +127,9 @@ def submit_collab_draft_card(
                 tr("当前协作方案存在阻塞问题，暂无法生成确认卡，请先调整后重试。"),
                 codes=tuple(pv.non_committable_codes) or ("draft_preview_blocked",),
             )
+        dec = patch_codec.decode_patch(ops)
+        if note and not dec.note:
+            dec = sc.GraphPatch(ops=dec.ops, note=note)
         return commit_gate.propose_patch(
             principal,
             session,

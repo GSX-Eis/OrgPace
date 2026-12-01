@@ -892,14 +892,11 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     await expect(box).toContainText("跨部门成员已脱敏")
     await expect(box).toContainText("沙盒校验通过")
     await assertNoDeptBLeak()
-    const btn = box.getByRole("button", { name: "提交协作提议" })
-    await expect(btn).toBeEnabled()
     const [subR] = await wp(`/collab/draft-cards/${cid}/submit`, () =>
-      btn.click(),
+      box.getByRole("button", { name: "提交协作提议" }).click(),
     )
-    const subRaw = await subR.text()
-    noLeak(subRaw)
-    const sj = JSON.parse(subRaw)
+    const sj = await subR.json()
+    noLeak(JSON.stringify(sj))
     expect([subR.status(), sj.status]).toEqual([201, "pending"])
     await expect(page).toHaveURL(new RegExp(`tab=approvals.*patch=${sj.id}`))
     await expect(page.locator(`[data-patch-id="${sj.id}"]`)).toContainText(

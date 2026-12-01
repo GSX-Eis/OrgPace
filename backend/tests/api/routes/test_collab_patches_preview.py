@@ -1046,6 +1046,14 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
     ea_u, ea_e, nm = env.refs["emp_a"][:3]
     b1_e, b2_e = env.refs["emp_b1"][1], env.refs["emp_b2"][1]
     ea_p = get_org_principal(env.oid, db.get_one(User, ea_u), db)
+    gw, ww = u(), u()
+    gk = {"id": gw, "org_id": env.oid, "title": "W", "target_start": W1}
+    gk |= {"target_end": W1_E, "status": cm.GoalStatus.ACTIVE, "owner_user_id": ea_u}
+    db.add(cm.CollabGoal(**gk))
+    db.flush()
+    wk = {"id": ww, "org_id": env.oid, "goal_id": gw, "title": "W", "deliverable": "D"}
+    db.add(cm.CollabWork(**wk, window_start=W1, window_end=W1_E, allocation_percent=20))
+    _cap(db, env.oid, b2_e, "manual")
     db.commit()
     w1d = {"start_date": W1.isoformat(), "end_date": W1_E.isoformat()}
     rl: dict[str, Any] = {
@@ -1058,8 +1066,12 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
     cmw = [_cm(e, env.w1, 20)["commitment"] | w1d for e in (b1_e, b2_e)]
     ops = [{"op": "upsert_commitment", "commitment": x} for x in cmw]
     ops.append({"op": "add_relation", "relation": rl})
-    bs, cards, pid = store.create_session(db, ea_p, "web"), list[Any](), None
-    bs_wh = store.create_session(db, ea_p, "web")
+    bs, bs_wh = (
+        store.create_session(db, ea_p, "web"),
+        store.create_session(db, ea_p, "web"),
+    )
+    cards: list[Any] = []
+    pid: UUID | None = None
     fn_a: dict[str, Any] = {"goal_id": str(env.gid), "ops": ops, "allow_elastic": True}
     fn_a["note"] = "GraphPatch 草稿"
 
@@ -1073,32 +1085,50 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
         return UUID(str(res["card_id"]))
 
     try:
-        c_wh = mk(fn_a | {"ops": ops[:1], "note": "单人"}, bs_wh)
+        wc = _cm(b1_e, ww, 20)["commitment"] | w1d
+        c_wh = mk(
+            fn_a
+            | {
+                "goal_id": str(gw),
+                "ops": [{"op": "upsert_commitment", "commitment": wc}],
+            },
+            bs_wh,
+        )
         _mode(db, env.oid, True, "department_scoped", "direct_consent")
         db.commit()
         wh_sub = _req(client, env, "emp_a", "post", f"/draft-cards/{c_wh}/submit")
-        assert wh_sub.status_code == 409
-        assert "draft_preview_withheld" in wh_sub.json()["detail"]["codes"]
-        _cap(db, env.oid, b2_e, "manual")
-        db.commit()
+        assert (
+            wh_sub.status_code == 409
+            and "draft_preview_withheld" in wh_sub.json()["detail"]["codes"]
+        )
         cid = mk(fn_a)
         db.commit()
 
         def c(r: str, m: str, s: str = "") -> httpx.Response:
             return _req(client, env, r, m, f"/draft-cards/{cid}{s}")
 
-        mr_u, mr_q = f"/api/v1/bot/sessions/{bs.id}/messages", {"org_id": str(env.oid)}
-        mr = client.get(mr_u, params=mr_q, headers=env.refs["emp_a"][3])
+        mr = client.get(
+            f"/api/v1/bot/sessions/{bs.id}/messages",
+            params={"org_id": str(env.oid)},
+            headers=env.refs["emp_a"][3],
+        )
         dc, pv = c("emp_a", "get"), c("emp_a", "post", "/preview")
         dcj, pvj = dc.json(), pv.json()
         assert mr.status_code == 200 and "collab_draft_payloads" not in mr.text
-        assert dc.status_code == 200 and dcj["submittable"]
-        assert dcj["note"] == "协作方案 草稿"
+        assert (dc.status_code, dcj["submittable"], dcj["note"]) == (
+            200,
+            True,
+            "协作方案 草稿",
+        )
         ro = dcj["ops"][-1]["relation"]
         assert ro["source_id"] == "redacted" and ro["target_person_name"] == nm
         assert not ({"source_person_name", "extra"} & set(ro))
-        assert pv.status_code == 200 and pvj["verdict"] == "feasible"
-        assert pvj["is_feasible"] and pvj["has_redacted_cross_department"]
+        assert (
+            pv.status_code,
+            pvj["verdict"],
+            pvj["is_feasible"],
+            pvj["has_redacted_cross_department"],
+        ) == (200, "feasible", True, True)
         for r in (mr, dc, pv):
             assert "伪乙" not in r.text and "伪甲" not in r.text
             _noleak(r.text, env, ("emp_b1", "emp_b2"))
@@ -1108,34 +1138,40 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
         sub = c("emp_a", "post", "/submit")
         sj = sub.json()
         pid = UUID(sj["id"])
-        assert sub.status_code == 201 and sj["status"] == "pending"
-        assert sj["has_redacted_cross_department"]
+        assert (sub.status_code, sj["status"], sj["has_redacted_cross_department"]) == (
+            201,
+            "pending",
+            True,
+        )
         _noleak(sub.text, env, ("emp_b1", "emp_b2"))
         _mode(db, env.oid, False)
         assert c("emp_a", "post", "/preview").status_code == 404
         _mode(db, env.oid, True, "department_scoped", "direct_consent")
-        qbm = select(BotMessage).where(BotMessage.session_id == bs.id)
-        for bm in db.exec(qbm).all():
+        for bm in db.exec(
+            select(BotMessage).where(BotMessage.session_id == bs.id)
+        ).all():
             pl = json.loads(decrypt_secret(bm.ciphertext))
             pl["scope"]["is_org_admin"] = True
             bm.ciphertext = encrypt_secret(json.dumps(pl))
             db.add(bm)
         db.commit()
-        assert c("emp_a", "post", "/preview").status_code == 404
-        assert c("emp_a", "post", "/submit").status_code == 404
+        assert (
+            c("emp_a", "post", "/preview").status_code == 404
+            and c("emp_a", "post", "/submit").status_code == 404
+        )
     finally:
         db.rollback()
         if pid is not None:
-            db.exec(
-                AuditEvent.__table__.delete().where(AuditEvent.target_id == str(pid))
-            )  # type: ignore[attr-defined]
+            ae_t = AuditEvent.__table__  # type: ignore[attr-defined]
+            db.exec(ae_t.delete().where(AuditEvent.target_id == str(pid)))
             _del_p(db, pid)
         sids = [bs.id, bs_wh.id]
-        for cond in (
-            col(BotMessage.session_id).in_(sids),
-            col(BotSession.id).in_(sids),
+        for tb, cond in (
+            (BotMessage, col(BotMessage.session_id).in_(sids)),
+            (BotSession, col(BotSession.id).in_(sids)),
+            (cm.CollabWork, cm.CollabWork.id == ww),
+            (cm.CollabGoal, cm.CollabGoal.id == gw),
         ):
-            tb = BotMessage if cond.left.table.name == "bot_message" else BotSession  # type: ignore[union-attr]
             db.exec(tb.__table__.delete().where(cond))  # type: ignore[attr-defined]
         db.commit()
         _mode(db, env.oid, True)
