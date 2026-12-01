@@ -774,7 +774,7 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     {
       items: [
         {
-          op: "update",
+          op: "modify",
           capability_key: "delivery",
           statement: "自述",
           level: "routine",
