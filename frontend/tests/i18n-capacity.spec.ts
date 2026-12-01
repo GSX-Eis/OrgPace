@@ -394,6 +394,24 @@ test("capacity settings, forecast policies, team workload, my workload, borrows 
   ).toBeVisible()
   await expectEnglishCopy(page)
 
+  // Read-only Outgoing Demands & Project List views in English
+  await page.getByRole("link", { name: "View Outgoing Demands" }).click()
+  await expect(page).toHaveURL(/\/capacity\?tab=outgoing/)
+  await expect(
+    page.getByRole("region", { name: "Outgoing demands" }),
+  ).toContainText("Pending Target Dept")
+  await page.getByRole("button", { name: "List", exact: true }).click()
+  await expect(
+    page.getByRole("region", { name: "Outgoing demands" }),
+  ).toContainText("No outgoing demands yet.")
+  await expectEnglishCopy(page)
+
+  await page.goto("/capacity?tab=projects")
+  await expect(
+    page.getByRole("region", { name: "Project list" }),
+  ).toContainText("No project demands yet.")
+  await expectEnglishCopy(page)
+
   // Mobile Team Workload layout
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto("/capacity?tab=team")

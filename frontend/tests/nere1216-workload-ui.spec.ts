@@ -1,5 +1,10 @@
 import { expect, test } from "@playwright/test"
-import type { EmployeeAccount } from "../src/client"
+import type {
+  EmployeeAccount,
+  MyWorkload,
+  WorkloadList,
+  WorkloadPublic,
+} from "../src/client"
 
 test.use({
   storageState: { cookies: [], origins: [] },
@@ -161,6 +166,57 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
       })
     ).ok(),
   ).toBeTruthy()
+  const w0Fri = new Date(`${w0}T00:00:00Z`)
+  w0Fri.setUTCDate(w0Fri.getUTCDate() + 4)
+  const w0FriIso = w0Fri.toISOString().slice(0, 10)
+  const injectMixedAssignment = <T extends WorkloadPublic>(row: T): T => {
+    const weeks = row.weeks.map((week) =>
+      week.week_start === w0
+        ? { ...week, platform_percent: 20, hold_percent: 0 }
+        : week,
+    )
+    return {
+      ...row,
+      platform_percent: 20,
+      confirmed_percent:
+        row.base_percent === null || row.base_percent === undefined
+          ? row.confirmed_percent
+          : row.base_percent + 20,
+      weeks,
+      assignments: [
+        ...(row.assignments ?? []),
+        {
+          id: "legacy-w0-assignment",
+          demand_id: "legacy-w0-demand",
+          title: "合成产品交付",
+          capability_name: "产品交付",
+          requesting_department_name: "市场部",
+          kind: "committed",
+          allocation_percent: 20,
+          start_date: w0,
+          due_date: w0FriIso,
+          legacy_start: false,
+        },
+      ],
+    }
+  }
+  const teamWorkloadPattern = /\/capacity\/workloads(\?|$)/
+  const myWorkloadPattern = /\/capacity\/workloads\/me(\?|$)/
+  await page.route(teamWorkloadPattern, async (route) => {
+    const response = await route.fetch()
+    expect(response.ok()).toBeTruthy()
+    const payload: WorkloadList = await response.json()
+    payload.data = payload.data.map((row) =>
+      row.employee_id === emp1.id ? injectMixedAssignment(row) : row,
+    )
+    await route.fulfill({ response, json: payload })
+  })
+  await page.route(myWorkloadPattern, async (route) => {
+    const response = await route.fetch()
+    expect(response.ok()).toBeTruthy()
+    const payload: MyWorkload = await response.json()
+    await route.fulfill({ response, json: injectMixedAssignment(payload) })
+  })
 
   const open = async (token: string, path = "/capacity") => {
     await page.goto("/login")
@@ -182,7 +238,7 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
 
   await e1Row.getByRole("button", { name: "设置", exact: true }).click()
   const editDrawer = page.getByRole("dialog", { name: "设置周投入 · 陈一" })
-  await editDrawer.getByLabel("其他工作占比（%）").fill("40")
+  await editDrawer.getByLabel("其他工作占比（%）").fill("20")
   await editDrawer.getByLabel("可用上限（%）").fill("60")
   const leaveCheckbox = editDrawer.getByRole("checkbox", { name: "请假" })
   await expect(leaveCheckbox).toBeChecked()
@@ -212,7 +268,7 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
   await editDrawer.getByRole("button", { name: "确认设置" }).click()
   await expect(editDrawer).toBeHidden()
 
-  // 本周：其他 40% + 分配 0% = 40%，可用上限 60%，余量 20%，主视图显示「请假」标记而不展开日期
+  // 本周：其他 20% + 分配 20% = 40%，可用上限 60%，余量 20%，主视图显示「请假」标记而不展开日期
   await expect(e1Row.getByText("40% / 60%", { exact: true })).toBeVisible()
   await expect(e1Row.getByText("请假", { exact: true }).first()).toBeVisible()
   await expect(e1Row.getByRole("button", { name: /^不可用：/ })).toHaveCount(0)
@@ -225,7 +281,7 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
     .getByRole("button", { name: /40% \/ 60%.*请假，查看负荷明细/ })
     .click()
   const mgrDetails = page.getByRole("dialog", { name: "负荷明细 · 陈一" })
-  await expect(mgrDetails).toContainText("40%")
+  await expect(mgrDetails).toContainText("20%")
   await expect(
     mgrDetails.getByRole("region", { name: "本周请假日期" }),
   ).toContainText(`${w0TueIso} 至 ${w0TueIso}`)
@@ -264,13 +320,15 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
     "请假",
   ])
   await expect(myDetails.locator("dl dd")).toHaveText([
-    "40%",
-    "0%",
+    "20%",
+    "20%",
     "60%",
     "20%",
     "已请假",
   ])
-  await expect(myDetails).toContainText("该时段暂无平台内分配任务。")
+  await expect(
+    myDetails.getByRole("region", { name: "已分配任务" }),
+  ).toContainText("20%")
   await expect(
     myDetails.getByRole("region", { name: "本周请假日期" }),
   ).toContainText(`${w0TueIso} 至 ${w0TueIso}`)
@@ -291,6 +349,8 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
     animations: "disabled",
   })
   await page.setViewportSize({ width: 1440, height: 900 })
+  await page.unroute(teamWorkloadPattern)
+  await page.unroute(myWorkloadPattern)
 
   // 3. 逐周沿用（基准周选择、已确认周不覆盖、连续点 3 次填 3 周、连续回撤 2 次恢复数据与审计）
   // 设陈一 W2=75%（W1 留空，最后已确认周应为 W2），周二 W0=50%、W1=80%（最后已确认周应为 W1）
