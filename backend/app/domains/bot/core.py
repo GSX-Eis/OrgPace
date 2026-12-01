@@ -177,7 +177,11 @@ def turn(
                     if isinstance(ids, list):
                         report_reads({str(id) for id in ids})
         ok = not (isinstance(result, dict) and "error" in result)
-        if name == "coordination" and args.get("function") == "prepare_project_draft":
+        if (
+            tools._PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT
+            and name == "coordination"
+            and args.get("function") == "prepare_project_draft"
+        ):
             project_draft_attempted = True
             error = result.get("error") if isinstance(result, dict) else None
             project_draft_error = error if isinstance(error, str) else None
