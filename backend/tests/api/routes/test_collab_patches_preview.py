@@ -1009,7 +1009,7 @@ def test_r2_b2_preview_exclude_patch_id_semantic_guards(
         )
     )
     db.flush()
-    p_h, p_d = _mk_p(db, env, [op]), _mk_p(db, env, [_cm(ae, env.w2, 5)])
+    p_h, p_d = _mk_p(db, env, [op]), _mk_p(db, env, [_cm(ae, env.w2, 20)])
     pk: dict[str, Any] = {
         "id": po,
         "org_id": env.oid,
@@ -1043,8 +1043,8 @@ def test_r2_b2_preview_exclude_patch_id_semantic_guards(
                 and "invalid_exclude_patch_id" in r.json()["detail"]["codes"]
             )
         _del_p(db, po)
-        assert [aid, w2s] in pv().json()["diff_impact"]["new_overloaded_weeks"]
-        assert [aid, w2s] not in pv(p_h).json()["diff_impact"]["new_overloaded_weeks"]
+        assert [aid, w2s] not in pv().json()["diff_impact"]["new_overloaded_weeks"]
+        assert [aid, w2s] in pv(p_h).json()["diff_impact"]["new_overloaded_weeks"]
     finally:
         for pid in (p_h, p_d, po):
             _del_p(db, pid)
