@@ -1069,9 +1069,8 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
         store.create_session(db, ea_p, "web"),
     )
     cards, pid = list[Any](), None
-    fn_a = dict(
-        goal_id=str(env.gid), ops=ops, allow_elastic=True, note="GraphPatch 草稿"
-    )
+    fn_a: dict[str, Any] = {"goal_id": str(env.gid), "ops": ops, "allow_elastic": True}
+    fn_a["note"] = "GraphPatch 草稿"
 
     def mk(kw: dict[str, Any], target: BotSession = bs) -> UUID:
         res = collab_tools.call_collab_function(
