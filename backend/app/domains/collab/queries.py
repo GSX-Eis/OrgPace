@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from datetime import date, datetime
@@ -28,6 +29,69 @@ from app.domains.org import models as om
 from app.i18n import tr
 
 _RED = outputs.REDACTED_PERSON_ID
+_TERM_REPLACEMENTS = {
+    "worldgraph": "协作排期",
+    "graphpatch": "协作方案",
+    "relationedge": "协作关联",
+    "commitmentedge": "协作安排",
+}
+_INTERNAL_TERM_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(WorldGraph|GraphPatch|RelationEdge|CommitmentEdge)(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+_PUB_TXT_K = frozenset(
+    {
+        "title",
+        "deliverable",
+        "description",
+        "work_title",
+        "source_work_title",
+        "target_work_title",
+        "source_work_titles",
+        "note",
+    }
+)
+
+
+def sanitize_collab_display(text: str) -> str:
+    """Strip internal graph-theory terms from user-facing display copy."""
+    return _INTERNAL_TERM_RE.sub(
+        lambda m: tr(_TERM_REPLACEMENTS[m.group(1).lower()]),
+        text,
+    ).strip()
+
+
+def sanitize_public_value(v: JsonValue, *, key: str | None = None) -> JsonValue:
+    """Sanitize display text fields recursively without altering IDs or ops."""
+    if isinstance(v, str):
+        return sanitize_collab_display(v) if key in _PUB_TXT_K else v
+    if isinstance(v, list):
+        return [sanitize_public_value(x, key=key) for x in v]
+    if isinstance(v, Mapping):
+        return {str(k): sanitize_public_value(val, key=str(k)) for k, val in v.items()}
+    return v
+
+
+def sanitize_public_ops(
+    ops: Sequence[Mapping[str, JsonValue]],
+) -> tuple[dict[str, JsonValue], ...]:
+    """Return copies of public ops with user-visible display strings sanitized."""
+    return tuple(
+        {str(k): sanitize_public_value(val, key=str(k)) for k, val in op.items()}
+        for op in ops
+    )
+
+
+def sanitize_new_goal(
+    ng: commit_gate.NewGoalDraftInput,
+) -> commit_gate.NewGoalDraftInput:
+    """Return a copy of NewGoalDraftInput with user-visible text sanitized."""
+    return ng.model_copy(
+        update={
+            "title": sanitize_collab_display(ng.title),
+            "description": sanitize_collab_display(ng.description),
+        }
+    )
 
 
 class _Out(BaseModel):
@@ -1357,39 +1421,49 @@ def get_draft_card(
         mraw = [dict(x) for x in mxs if isinstance(x, Mapping)]
         m_ops, _ = _redact_ops(mraw, p, vis, emps, False, p.user_id, wts)
         any_el = any_el or patch_codec.extract_allow_elastic(mraw)
-        mt = mg.title if mg is not None else (mng.title if mng is not None else "")
+        mt = sanitize_collab_display(
+            mg.title if mg is not None else (mng.title if mng is not None else "")
+        )
         mrn = rm.get("note")
         m_outs.append(
             DraftCardMemberOut(
                 goal_id=mg.id if mg else None,
                 goal_title=mt,
-                new_goal=mng,
-                ops=m_ops,
-                note=mrn if isinstance(mrn, str) else _decode_note(mraw),
+                new_goal=sanitize_new_goal(mng) if mng is not None else None,
+                ops=sanitize_public_ops(m_ops),
+                note=sanitize_collab_display(
+                    mrn if isinstance(mrn, str) else _decode_note(mraw)
+                ),
             )
         )
 
     ls, rn, rel, ct = (
-        _card_summary_lines(card, args),
+        [sanitize_collab_display(s) for s in _card_summary_lines(card, args)],
         args.get("note"),
         args.get("allow_elastic"),
         card.get("title"),
     )
     el = rel if type(rel) is bool else any_el
     m0 = m_outs[0]
-    g_title = (
+    g_title = sanitize_collab_display(
         tr("、").join(m.goal_title for m in m_outs if m.goal_title)
         if is_grp
         else m0.goal_title
+    )
+    t_out = sanitize_collab_display(ct) if isinstance(ct, str) and ct else g_title
+    n_out = (
+        sanitize_collab_display(rn)
+        if (is_grp and isinstance(rn, str))
+        else ("" if is_grp else m0.note)
     )
     return DraftCardOut(
         card_id=cid,
         goal_id=None if is_grp else m0.goal_id,
         goal_title=g_title,
         new_goal=None if is_grp else m0.new_goal,
-        title=ct if isinstance(ct, str) and ct else g_title,
+        title=t_out,
         ops=() if is_grp else m0.ops,
-        note=(rn if isinstance(rn, str) else "") if is_grp else m0.note,
+        note=n_out,
         summary_lines=tuple(ls),
         allow_elastic=el,
         submittable=submittable,

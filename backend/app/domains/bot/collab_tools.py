@@ -73,23 +73,7 @@ _STATIC_OP = {
     "remove_relation": "解除协作或先后顺序关联",
     "remove_commitment": "取消一项协作参与安排",
 }
-_TERM_REPLACEMENTS = {
-    "worldgraph": "协作排期",
-    "graphpatch": "协作方案",
-    "relationedge": "协作关联",
-    "commitmentedge": "协作安排",
-}
-_INTERNAL_TERM_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(WorldGraph|GraphPatch|RelationEdge|CommitmentEdge)(?![A-Za-z0-9_])",
-    re.IGNORECASE,
-)
-
-
-def _sanitize_note(note: str) -> str:
-    return _INTERNAL_TERM_RE.sub(
-        lambda m: tr(_TERM_REPLACEMENTS[m.group(1).lower()]),
-        note,
-    ).strip()
+_sanitize_note = queries.sanitize_collab_display
 
 
 class InspectPeopleInput(outputs.FeasibilityInput):
@@ -632,24 +616,37 @@ def _diagnose_and_redact_bottlenecks(
         dec = commit_gate._rebind_patch_goal(dec, eg) if gid is None else dec
         patches.append((eg, commit_gate._scope_temp_ids(i, dec) if is_grp else dec))
 
+    eff_now = utc_now()
+    eff_gids = [eg for eg, _ in patches]
     ew = [(n.target_start, n.target_end) for _, n in ngs]
-    g = graph_store.load_world_graph(
-        db, p.org_id, include_pending_holds=True, extra_goal_windows=ew
+    formal = graph_store.load_world_graph(
+        db, p.org_id, include_pending_holds=False, now=eff_now, extra_goal_windows=ew
     )
     if ngs:
         nodes = tuple(
             sc.GoalNode(str(eg), n.title, n.target_start, n.target_end, n.priority)
             for eg, n in ngs
         )
-        g = replace(g, goals=(*g.goals, *nodes))
+        formal = replace(formal, goals=(*formal.goals, *nodes))
+    after_formal = formal
     for _, dec in patches:
-        g = sc.apply_patch(g, dec)
+        after_formal = sc.apply_patch(after_formal, dec)
+    pending, wg_other, cg = commit_gate._load_pending_snapshot(
+        db, p.org_id, eff_gids, eff_now
+    )
+    g = commit_gate._overlay_pending_holds(
+        eff_gids, after_formal, pending, wg_other, cg
+    )
 
     adj, vis_eids = _adjacent_capabilities(db, p.org_id), set[str]()
-    seen_ov, seen_mc, seen_dc = set[Any](), set[Any](), set[Any]()
+    seen_ov, seen_mc, seen_dc = (
+        dict[Any, dict[str, Any]](),
+        dict[Any, dict[str, Any]](),
+        dict[Any, dict[str, Any]](),
+    )
     red = red_mc = red_dc = False
     ov_n = dict.fromkeys(
-        "total_load regular_cap elastic_cap regular_excess_percent hard_excess_percent".split()
+        "total_load regular_cap elastic_cap regular_excess_percent hard_excess_percent lower_bound".split()
     )
     dc_n = dict.fromkeys("commitment_id work_id allocation_percent".split()) | {
         "overlap_weeks": []
@@ -665,31 +662,43 @@ def _diagnose_and_redact_bottlenecks(
         )
         raw = cast(dict[str, list[dict[str, Any]]], _dump(diag, sc.BottleneckDiagnosis))
         for it in raw["overloaded_people"]:
-            it.pop("lower_bound", None)
             emp = _emp(pid := str(it["person_id"]))
             red = red or emp is None
             k = (pid, it["week_start"]) if emp else (it["week_start"], it["reason"])
+            wids = sorted(set(it["work_ids"]))
             if k in seen_ov:
+                seen_ov[k]["work_ids"] = sorted({*seen_ov[k]["work_ids"], *wids})
                 continue
-            seen_ov.add(k)
+            it["work_ids"] = wids
             if emp:
                 vis_eids.add(str(emp.id))
             else:
                 it |= ov_n
-            ov_out.append(it | _bn_person(emp, pid))
+            row = it | _bn_person(emp, pid)
+            seen_ov[k] = row
+            ov_out.append(cast(JsonValue, row))
         for it in raw["mentee_candidates"]:
             if (emp := _emp(pid := str(it["person_id"]))) is None:
                 red = red_mc = True
                 continue
             mk = (pid, it["required_capability"], it["match_kind"])
+            aw_m = {str(w): int(f) for w, f in it["available_weeks"]}
             if mk in seen_mc:
+                prev_mc = seen_mc[mk]
+                merged_aw = {
+                    x["week_start"]: x["free_percent"]
+                    for x in prev_mc["available_weeks"]
+                } | aw_m
+                prev_mc["available_weeks"] = [
+                    {"week_start": w, "free_percent": merged_aw[w]}
+                    for w in sorted(merged_aw)
+                ]
                 continue
-            seen_mc.add(mk)
             vis_eids.add(str(emp.id))
-            aw = [
-                {"week_start": w, "free_percent": f} for w, f in it["available_weeks"]
-            ]
-            mc_out.append(it | _bn_person(emp, pid) | {"available_weeks": aw})
+            aw = [{"week_start": w, "free_percent": aw_m[w]} for w in sorted(aw_m)]
+            mc_row = it | _bn_person(emp, pid) | {"available_weeks": aw}
+            seen_mc[mk] = mc_row
+            mc_out.append(cast(JsonValue, mc_row))
         for it in raw["displaceable_commitments"]:
             if "::hold::" in str(it["commitment_id"]):
                 continue
@@ -697,13 +706,19 @@ def _diagnose_and_redact_bottlenecks(
             red, red_dc = red or emp is None, red_dc or emp is None
             dk = it["commitment_id"] if emp else (it["goal_id"], it["goal_priority"])
             if dk in seen_dc:
+                if emp:
+                    seen_dc[dk]["overlap_weeks"] = sorted(
+                        {*seen_dc[dk]["overlap_weeks"], *it["overlap_weeks"]}
+                    )
                 continue
-            seen_dc.add(dk)
             if emp:
                 vis_eids.add(str(emp.id))
+                it["overlap_weeks"] = sorted(set(it["overlap_weeks"]))
             else:
                 it |= dc_n
-            dc_out.append(it | _bn_person(emp, pid))
+            dc_row = it | _bn_person(emp, pid)
+            seen_dc[dk] = dc_row
+            dc_out.append(cast(JsonValue, dc_row))
 
     return {
         "withheld": False,
@@ -1094,13 +1109,20 @@ def _submit_patch_for_confirmation(
     for (gid, ng, _), dec, r_ops, rn in zip(
         spec_list, m_decs, red_members, raw_n, strict=True
     ):
-        mn, t = _sanitize_note(dec.note) or _sanitize_note(rn), _target_ref(gid, ng)
-        co: list[JsonValue] = [op for op in r_ops if op.get("op") != "patch_meta"]
+        mn = _sanitize_note(dec.note) or _sanitize_note(rn)
+        t_pub = _target_ref(gid, queries.sanitize_new_goal(ng) if ng else None)
+        co = list(
+            queries.sanitize_public_ops(
+                [op for op in r_ops if op.get("op") != "patch_meta"]
+            )
+        )
         enc = patch_codec.encode_patch(
             sc.GraphPatch(ops=dec.ops, note=mn), allow_elastic=b.allow_elastic
         )
-        c_ms.append({**t, "ops": co, "note": mn})
-        d_ms.append({**t, "ops": cast(list[JsonValue], enc), "note": mn})
+        c_ms.append({**t_pub, "ops": cast(list[JsonValue], co), "note": mn})
+        d_ms.append(
+            {**_target_ref(gid, ng), "ops": cast(list[JsonValue], enc), "note": mn}
+        )
 
     clean_note = _sanitize_note(b.note) if is_grp else str(c_ms[0]["note"])
     title_str = _sanitize_note(tr("、").join(goal_titles)) if is_grp else goal_titles[0]

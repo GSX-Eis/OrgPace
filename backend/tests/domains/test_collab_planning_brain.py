@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from threading import Barrier
 from typing import Any, cast
 from uuid import UUID, uuid4
 
 import pydantic
 import pytest
 from fastapi.testclient import TestClient
-from sqlmodel import Session, select
+from sqlmodel import Session, func, select
 
 from app.core.security import create_access_token
 from app.domains.collab import rt_feedback
 from app.domains.inbox.models import InboxItem, InboxKind
 from app.domains.profile.models import ProfileVersion as PV
+from app.main import app
 from tests.domains import test_collab_bot_im as bi
 from tests.domains.test_collab_bot_im import env as env  # noqa: F401
 
@@ -40,7 +43,7 @@ def _draft(
     own = bi._p(db, e, "owner")
     se, snap = bi._s(db, own), bi._freeze(db, e.oid)
     pv = _pg(db, own, se, pv_a)
-    assert pv["is_feasible"] and pv["verdict"] == "feasible"
+    assert pv["is_feasible"] and pv["verdict"] == "feasible", pv
     assert bi._freeze(db, e.oid) == snap
     cards: list[bi.schemas.Message] = []
     fn, a = bi.collab_tools.call_collab_function, {**pv_a, "note": "GraphPatch"}
@@ -53,10 +56,77 @@ def _draft(
     db.commit()
     gd = _api(cl, e, "get", f"/draft-cards/{cid}").json()
     pr = _api(cl, e, "post", f"/draft-cards/{cid}/preview").json()
-    s1, s2 = (_api(cl, e, "post", f"/draft-cards/{cid}/submit") for _ in (0, 1))
+    assert not _JG.search(bi.json.dumps(gd, ensure_ascii=False))
+    if is_grp:
+        bar = Barrier(2)
+
+        def _race() -> Any:
+            with TestClient(app) as c:
+                bar.wait(timeout=10)
+                return _api(c, e, "post", f"/draft-cards/{cid}/submit")
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1, f2 = pool.submit(_race), pool.submit(_race)
+            s1, s2 = f1.result(timeout=15), f2.result(timeout=15)
+    else:
+        s1, s2 = (_api(cl, e, "post", f"/draft-cards/{cid}/submit") for _ in (0, 1))
     assert gd["is_group"] is is_grp and pr["verdict"] == "feasible"
     assert s1.status_code == 201 and s2.status_code == 201
-    return cast(dict[str, Any], s1.json()), cast(dict[str, Any], s2.json()), cid
+    j1, j2 = cast(dict[str, Any], s1.json()), cast(dict[str, Any], s2.json())
+    if is_grp:
+        gid_s = j1["patch_group_id"]
+        assert gid_s == j2["patch_group_id"]
+        ids = {x["id"] for x in j1["patches"]}
+        assert ids == {x["id"] for x in j2["patches"]} and len(ids) == len(
+            pv_a["members"]
+        )
+        db.expire_all()
+        CP = bi.cm.CollabPatch
+        rows = db.exec(
+            select(CP).where(CP.org_id == e.oid, CP.patch_group_id == UUID(gid_s))
+        ).all()
+        assert {str(r.id) for r in rows} == ids
+    return j1, j2, cid
+
+
+def test_bottleneck_hold_recomputed(db: Session, env: bi._Env) -> None:
+    e, cm = env, bi.cm
+    bi._mode(db, e.oid, True, "open")
+    p = bi._p(db, e, "owner")
+    c = db.exec(
+        select(cm.CollabCommitment).where(
+            cm.CollabCommitment.org_id == e.oid,
+            cm.CollabCommitment.work_id == e.w2,
+            cm.CollabCommitment.employee_id == e.users["emp_a"][1],
+        )
+    ).one()
+    op = bi._cmt_op(str(c.employee_id), str(c.work_id), 60)
+    op["commitment"]["commitment_id"] = str(c.id)
+    hold = bi._ins(
+        db,
+        e.oid,
+        cm.CollabPatch,
+        "goal_id kind status ops proposed_by_user_id hold_expires_at",
+        (
+            e.gid,
+            cm.PatchKind.PROPOSE,
+            cm.PatchStatus.PENDING,
+            [op],
+            p.user_id,
+            datetime.now(UTC) + timedelta(hours=1),
+        ),
+    )
+    try:
+        bn = _pg(db, p, bi._s(db, p), {"goal_id": str(e.gid), "ops": [op]})[
+            "bottlenecks"
+        ]
+        row = next(
+            x for x in bn["overloaded_people"] if x["person_id"] == str(c.employee_id)
+        )
+        assert row["total_load"] == 80 and isinstance(row["lower_bound"], bool)
+    finally:
+        db.delete(hold[0] if isinstance(hold, list) else hold)
+        db.flush()
 
 
 @pytest.fixture(scope="module")
@@ -123,7 +193,10 @@ def test_d1_3_bottlenecks(db: Session, brain: dict[str, Any]) -> None:
     assert bn["has_redacted_displaceable_commitments"]
     bi._hide(e, bn)
     ov = {x["person_id"]: x for x in bn["overloaded_people"]}
-    assert ov[ea]["total_load"] == 150 and ov["redacted"]["total_load"] is None
+    assert ov[ea]["total_load"] == 150 and ov[ea]["lower_bound"] is False
+    assert (
+        ov["redacted"]["total_load"] is None and ov["redacted"]["lower_bound"] is None
+    )
     mc = bn["mentee_candidates"]
     assert [m["person_id"] for m in mc] == [ma] and mc[0][
         "match_kind"
@@ -144,6 +217,20 @@ def test_d1_3_bottlenecks(db: Session, brain: dict[str, Any]) -> None:
     assert mb in {m["person_id"] for m in op_bn["mentee_candidates"]}
 
 
+def test_group_bottleneck_work_union(db: Session, brain: dict[str, Any]) -> None:
+    e = brain["e"]
+    bi._mode(db, e.oid, True, "open")
+    p = bi._p(db, e, "owner")
+    low = db.get_one(bi.cm.CollabCommitment, brain["lc"][0])
+    eid, w1, w2 = str(low.employee_id), str(e.w2), str(low.work_id)
+    a = {"goal_id": str(e.gid), "ops": [bi._cmt_op(eid, w1, 10)]}
+    b = {"goal_id": str(brain["lo"]), "ops": [bi._cmt_op(eid, w2, 10)]}
+    for members in ([a, b], [b, a]):
+        bn = _pg(db, p, bi._s(db, p), {"members": members})["bottlenecks"]
+        rows = [x for x in bn["overloaded_people"] if x["person_id"] == eid]
+        assert len(rows) == 1 and set(rows[0]["work_ids"]) == {w1, w2}
+
+
 def test_d1_4_5_6(db: Session, client: TestClient, brain: dict[str, Any]) -> None:
     e: bi._Env = brain["e"]
     ma, w2 = str(brain["ma"]), str(e.w2)
@@ -160,8 +247,14 @@ def test_d1_4_5_6(db: Session, client: TestClient, brain: dict[str, Any]) -> Non
             mod.model_validate(bad)
     ng = {"title": "新目标WorldGraph", "priority": 60}
     ng |= {"target_start": w2s, "target_end": w2e, "context_department_id": str(e.da)}
-    tw = {"work_id": "tw1", "goal_id": "tg1", "title": "联调", "deliverable": "D"}
-    tw |= {"window_start": w2s, "window_end": w2e}
+    tw = {
+        "work_id": "tw1",
+        "goal_id": "tg1",
+        "title": "联调 GraphPatch",
+        "deliverable": "交付 RelationEdge",
+        "window_start": w2s,
+        "window_end": w2e,
+    }
     ops_ng = [{"op": "add_work", "work": tw}, bi._cmt_op(ma, "tw1", 20)]
     s1, s2, _ = _draft(db, client, e, {"new_goal": ng, "ops": ops_ng}, False)
     assert s1["id"] == s2["id"]
@@ -172,6 +265,19 @@ def test_d1_4_5_6(db: Session, client: TestClient, brain: dict[str, Any]) -> Non
     m2 = {"goal_id": str(brain["lo"]), "ops": rms, "note": "CommitmentEdge"}
     g1, g2, cid = _draft(db, client, e, {"members": [m1, m2]}, True)
     assert g1["patch_group_id"] == g2["patch_group_id"] and len(g1["patches"]) == 2
+    ng_m2 = {**ng, "title": "联动新目标 RelationEdge"}
+    mw = {**tw, "work_id": "mw1"}
+    m1_x = {"goal_id": str(brain["lo"]), "ops": rms, "note": "WorldGraph"}
+    m2_x = {
+        "new_goal": ng_m2,
+        "ops": [{"op": "add_work", "work": mw}, bi._cmt_op(ma, "mw1", 5)],
+        "note": "GraphPatch",
+    }
+    mx1, _, _ = _draft(db, client, e, {"members": [m1_x, m2_x]}, True)
+    assert (
+        len(mx1["patches"]) == 2
+        and mx1["patches"][0]["goal_id"] != mx1["patches"][1]["goal_id"]
+    )
     assert not _JG.search(bi.json.dumps(bi.collab_tools.COLLAB_COORDINATION_FUNCTIONS))
     prow = db.get(bi.cm.CollabPatch, UUID(g1["patches"][0]["id"]))
     assert prow is not None
@@ -179,6 +285,52 @@ def test_d1_4_5_6(db: Session, client: TestClient, brain: dict[str, Any]) -> Non
     db.add(prow)
     db.commit()
     assert _api(client, e, "post", f"/draft-cards/{cid}/submit").status_code == 409
+    # Post-preview state change invalidates submit with zero new patches written
+    own = bi._p(db, e, "owner")
+    se, cds = bi._s(db, own), list[bi.schemas.Message]()
+    st_ops = [
+        {"op": "add_work", "work": {**tw, "work_id": "sw1"}},
+        bi._cmt_op(ma, "sw1", 5),
+    ]
+    st_sub = bi.collab_tools.call_collab_function(
+        db,
+        own,
+        "submit_patch_for_confirmation",
+        {"new_goal": {**ng, "title": "待失效草稿"}, "ops": st_ops},
+        cards=cds,
+    )
+    st_cid = str(cast(dict[str, Any], st_sub)["card_id"])
+    bi.core._save(db, se, cds, None, own)
+    db.commit()
+    assert _api(client, e, "post", f"/draft-cards/{st_cid}/preview").status_code == 200
+    CP = bi.cm.CollabPatch
+    n_before = db.exec(
+        select(func.count()).select_from(CP).where(CP.org_id == e.oid)
+    ).one()
+    cw = db.exec(
+        select(bi.cap.CapacityWeek).where(
+            bi.cap.CapacityWeek.org_id == e.oid,
+            bi.cap.CapacityWeek.employee_id == brain["ma"],
+        )
+    ).one()
+    cw.other_percent = 95
+    db.add(cw)
+    db.commit()
+    try:
+        assert _api(client, e, "post", f"/draft-cards/{st_cid}/submit").status_code in {
+            409,
+            422,
+        }
+        assert (
+            db.exec(
+                select(func.count()).select_from(CP).where(CP.org_id == e.oid)
+            ).one()
+            == n_before
+        )
+    finally:
+        cw.other_percent = 10
+        db.add(cw)
+        db.commit()
 
 
 def test_d1a_7_rt_event(db: Session, brain: dict[str, Any]) -> None:
