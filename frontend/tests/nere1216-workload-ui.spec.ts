@@ -1,6 +1,5 @@
 import { expect, test } from "@playwright/test"
 import type { EmployeeAccount } from "../src/client"
-import { seedLegacyAcceptedDemand } from "./utils/legacyCapacity"
 
 test.use({
   storageState: { cookies: [], origins: [] },
@@ -33,7 +32,7 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
   const base = `/api/v1/orgs/${admin.org_id}`
   const headers = { Authorization: `Bearer ${admin.access_token}` }
 
-  // 创建部门、能力词典和员工（需求方 A，经理 M，员工 E1/E2）
+  // 创建部门、能力词典和员工（经理 M，员工 E1/E2）
   const roster = await request.post(`${base}/roster/imports`, {
     headers,
     multipart: {
@@ -41,7 +40,7 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
         name: "roster.csv",
         mimeType: "text/csv",
         buffer: Buffer.from(
-          `工号,姓名,部门,上级工号,邮箱\nA,张需求,市场部,,a-${crypto.randomUUID()}@example.com\nM,林经理,产品部,,m-${crypto.randomUUID()}@example.com\nE1,陈一,产品部,M,e1-${crypto.randomUUID()}@example.com\nE2,周二,产品部,M,e2-${crypto.randomUUID()}@example.com\n`,
+          `工号,姓名,部门,上级工号,邮箱\nM,林经理,产品部,,m-${crypto.randomUUID()}@example.com\nE1,陈一,产品部,M,e1-${crypto.randomUUID()}@example.com\nE2,周二,产品部,M,e2-${crypto.randomUUID()}@example.com\n`,
         ),
       },
     },
@@ -79,7 +78,6 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
   const accounts: EmployeeAccount[] = (
     await (await request.get(`${base}/accounts`, { headers })).json()
   ).data
-  const requester = accounts.find((row) => row.employee_code === "A")!
   const manager = accounts.find((row) => row.employee_code === "M")!
   const emp1 = accounts.find((row) => row.employee_code === "E1")!
   const emp2 = accounts.find((row) => row.employee_code === "E2")!
@@ -102,7 +100,7 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
   ).toBeTruthy()
 
   const tokens = new Map<string, string>()
-  for (const account of [requester, manager, emp1, emp2]) {
+  for (const account of [manager, emp1, emp2]) {
     const reset = await post(
       `${base}/accounts/${account.account!.user_id}/reset-password`,
       {},
@@ -123,7 +121,6 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
     tokens.set(account.employee_code!, (await changed.json()).access_token)
   }
 
-  const reqToken = tokens.get("A")!
   const mgrToken = tokens.get("M")!
   const e1Token = tokens.get("E1")!
   const mgrHeaders = { Authorization: `Bearer ${mgrToken}` }
@@ -136,7 +133,7 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
   const w1 = myData.weeks[1].week_start as string
   const w2 = myData.weeks[2].week_start as string
 
-  // 为陈一补充能力画像并确认本周基线，再创建一个已承接的部门需求任务，占本周 20%
+  // 为陈一补充能力画像并确认本周基线
   await post(
     `${base}/employees/${emp1.id}/profile/direct-edits`,
     {
@@ -164,49 +161,6 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
       })
     ).ok(),
   ).toBeTruthy()
-  const w0Fri = new Date(`${w0}T00:00:00Z`)
-  w0Fri.setUTCDate(w0Fri.getUTCDate() + 4)
-  const demand = await post(
-    `${base}/capacity/demands`,
-    {
-      requesting_department_id: requester.department!.id,
-      target_department_id: emp1.department!.id,
-      capability_key: "delivery",
-      headcount: 1,
-      allocation_percent: 20,
-      window_start: w0,
-      window_end: w0Fri.toISOString().slice(0, 10),
-      description: "合成产品需求交付",
-    },
-    reqToken,
-  )
-  await post(
-    `${base}/capacity/demands/${demand.id}/reply`,
-    {
-      revision: demand.revision,
-      outcome: "can_do",
-      start_date: w0,
-      end_date: w0Fri.toISOString().slice(0, 10),
-      text: "可以承接",
-    },
-    mgrToken,
-  )
-  await seedLegacyAcceptedDemand(
-    request,
-    admin.org_id,
-    demand.id,
-    admin.access_token,
-  )
-  await post(
-    `${base}/capacity/demands/${demand.id}/assignments`,
-    {
-      employee_id: emp1.id,
-      allocation_percent: 20,
-      start_date: w0,
-      due_date: w0Fri.toISOString().slice(0, 10),
-    },
-    mgrToken,
-  )
 
   const open = async (token: string, path = "/capacity") => {
     await page.goto("/login")
@@ -228,7 +182,7 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
 
   await e1Row.getByRole("button", { name: "设置", exact: true }).click()
   const editDrawer = page.getByRole("dialog", { name: "设置周投入 · 陈一" })
-  await editDrawer.getByLabel("其他工作占比（%）").fill("20")
+  await editDrawer.getByLabel("其他工作占比（%）").fill("40")
   await editDrawer.getByLabel("可用上限（%）").fill("60")
   const leaveCheckbox = editDrawer.getByRole("checkbox", { name: "请假" })
   await expect(leaveCheckbox).toBeChecked()
@@ -258,7 +212,7 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
   await editDrawer.getByRole("button", { name: "确认设置" }).click()
   await expect(editDrawer).toBeHidden()
 
-  // 本周：其他 20% + 分配 20% = 40%，可用上限 60%，余量 20%，主视图显示「请假」标记而不展开日期
+  // 本周：其他 40% + 分配 0% = 40%，可用上限 60%，余量 20%，主视图显示「请假」标记而不展开日期
   await expect(e1Row.getByText("40% / 60%", { exact: true })).toBeVisible()
   await expect(e1Row.getByText("请假", { exact: true }).first()).toBeVisible()
   await expect(e1Row.getByRole("button", { name: /^不可用：/ })).toHaveCount(0)
@@ -271,7 +225,7 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
     .getByRole("button", { name: /40% \/ 60%.*请假，查看负荷明细/ })
     .click()
   const mgrDetails = page.getByRole("dialog", { name: "负荷明细 · 陈一" })
-  await expect(mgrDetails).toContainText("20%")
+  await expect(mgrDetails).toContainText("40%")
   await expect(
     mgrDetails.getByRole("region", { name: "本周请假日期" }),
   ).toContainText(`${w0TueIso} 至 ${w0TueIso}`)
@@ -310,15 +264,13 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
     "请假",
   ])
   await expect(myDetails.locator("dl dd")).toHaveText([
-    "20%",
-    "20%",
+    "40%",
+    "0%",
     "60%",
     "20%",
     "已请假",
   ])
-  await expect(
-    myDetails.getByRole("region", { name: "已分配任务" }),
-  ).toContainText("20%")
+  await expect(myDetails).toContainText("该时段暂无平台内分配任务。")
   await expect(
     myDetails.getByRole("region", { name: "本周请假日期" }),
   ).toContainText(`${w0TueIso} 至 ${w0TueIso}`)

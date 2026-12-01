@@ -282,51 +282,28 @@ test("NERE-1316：配额设置 → 预测基线排期表 → 弹性求解 → �
   await expect(page.getByRole("status")).toContainText("已刷新预测基线")
   await expect(b1Row.getByText("已修正基线", { exact: true })).toHaveCount(1)
 
-  // 3. 部门经理「内部方案」页：常规 70% 上限受限 vs 勾选「允许动用弹性空间」生成标注「已占用弹性配额 10%」
-  const demand = await api(
-    `${base}/capacity/demands`,
+  // 3. 只读跨部门可行性评估（POST /planning/feasibility）：常规 70% 配额受限，需动用弹性空间方可执行
+  const feasibility = await api(
+    `${base}/planning/feasibility`,
     {
-      requesting_department_id: person("A").department!.id,
-      target_department_id: person("M").department!.id,
       capability_key: "delivery",
-      headcount: 1,
-      allocation_percent: 50,
       window_start: start,
       window_end: later(13),
-      description: "合成配额与弹性空间端到端验证需求",
+      estimated_headcount: 1,
+      estimated_allocation_percent: 50,
     },
     requesterToken,
   )
-
-  await open(managerToken, `/capacity?tab=incoming&demand=${demand.id}&plans=1`)
-  await expect(
-    page.getByText("当前模式：遵循企业常规配额上限（70%）"),
-  ).toBeVisible()
-  const elasticToggle = page.getByRole("checkbox", { name: "允许动用弹性空间" })
-  await expect(elasticToggle).not.toBeChecked()
-  const directCard = page.getByRole("article", { name: "直接安排方案" })
-  await expect(directCard).toContainText("直接安排 · 不可行")
-  await expect(directCard).toContainText("超出常规配额")
-
-  await elasticToggle.check()
-  const elasticRespPromise = page.waitForResponse(
-    (response) =>
-      response.url().includes(`/planning/demands/${demand.id}/cases`) &&
-      response.request().method() === "POST",
+  expect(feasibility.allocation_cap_percent).toBe(70)
+  const targetDeptFeasibility = feasibility.departments.find(
+    (dept: { department_id: string }) =>
+      dept.department_id === person("M").department!.id,
   )
-  await page.getByRole("button", { name: "重新模拟" }).click()
-  const elasticResp = await elasticRespPromise
-  expect(elasticResp.ok()).toBeTruthy()
-  expect(elasticResp.request().postDataJSON()).toEqual({ allow_elastic: true })
-
-  await expect(
-    page.getByText(
-      "当前模式：已允许动用弹性空间（常规配额上限 70%，最高不超过员工可用容量）",
-    ),
-  ).toBeVisible()
-  await expect(directCard).toContainText("直接安排 · 可行")
-  await expect(directCard).toContainText("已占用弹性配额 10%")
-  await captureDesktop(page, testInfo, "03-manager-plans-elastic")
+  expect(targetDeptFeasibility).toMatchObject({
+    conclusion: "can_do",
+    exceeds_regular_cap: true,
+    needs_elastic: true,
+  })
 
   // 4. 跨部门需求方调用已停用的旧版评估工具时，验证 D1-2 停用契约：拦截返回迁移提示且不渲染旧卡
   const farStart = later(42)
