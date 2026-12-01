@@ -2,9 +2,6 @@ from collections.abc import Generator
 
 import pytest
 
-from app.api.legacy_freeze import require_legacy_capacity_writes_unfrozen
-from app.main import app
-
 
 def _allow_legacy_capacity_writes_for_phase5a() -> None:
     return None
@@ -21,6 +18,10 @@ def _legacy_write_phase5a_override(
     if request.node.get_closest_marker("legacy_write_phase5a") is None:
         yield
         return
+    # Import lazily so pytest_sessionstart configures the isolated test DATABASE_URL first.
+    from app.api.legacy_freeze import require_legacy_capacity_writes_unfrozen
+    from app.main import app
+
     previous = app.dependency_overrides.get(require_legacy_capacity_writes_unfrozen)
     app.dependency_overrides[require_legacy_capacity_writes_unfrozen] = (
         _allow_legacy_capacity_writes_for_phase5a
