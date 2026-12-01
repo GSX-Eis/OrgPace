@@ -248,8 +248,7 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
     )
     const rm = txt.match(/alert ref ([^\s)]+)|预警编号 ([^\s）]+)/)
     if (gm && rm && !tools.length) rtTurns += 1
-    if (txt.includes("__ERR__") || (failNextRt && !tools.length)) {
-      failNextRt = false
+    if (txt.includes("__ERR__") || failNextRt) {
       res.writeHead(500)
       return void res.end("fail")
     }
