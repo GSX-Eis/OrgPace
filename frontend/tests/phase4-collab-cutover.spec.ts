@@ -304,13 +304,16 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
       await see("已更新确认结果")
     }
     const sendDraft = async (q: string, m: string | RegExp, isNew = false) => {
+      const drafts = page.locator('a[href*="/collab?draft="]')
+      const nDrafts = await drafts.count()
       await ask(q)
-      await see(m, t20)
+      await expect(drafts).toHaveCount(nDrafts + 1, t20)
+      await see(m)
       if (isNew)
         expect(
           (await goals()).some((g) => g.title === "Q1 核心网关"),
         ).toBeFalsy()
-      await page.locator('a[href*="/collab?draft="]').last().click()
+      await drafts.last().click()
       await expect(page).toHaveURL(/\/collab\?draft=/)
       if (isNew) {
         await lang("en")
