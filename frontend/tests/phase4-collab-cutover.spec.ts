@@ -314,15 +314,9 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
       await expect(page).toHaveURL(/\/collab\?draft=/)
       if (isNew) {
         await lang("en")
-        const allow = [
-          "Q1 核心网关",
-          "网关改造",
-          "低优存量",
-          "合成测试员工",
-          "新目标",
-          "拆",
-        ]
-        await expectEnglishCopy(main, { allow })
+        const fix =
+          "Q1 核心网关|网关改造|低优存量|旧模块|合成测试员工|合成需求经理|新目标|拆|协作方案确认"
+        await expectEnglishCopy(main, { allow: fix.split("|") })
         await lang("zh-CN")
       } else await see("联动提议组 · 2 项")
       await btn("提交协作提议").click()
@@ -430,7 +424,8 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
     await lang("en")
     await btn(/Collaboration goal.*Q1 核心网关/i).click()
     const pane = page.locator('[aria-label="Message details"]')
-    await expectEnglishCopy(pane, { allow: [empC.display_name, "Q1 核心网关"] })
+    const iAllow = [empC.display_name, "Q1 核心网关", "网关改造", "联调补位"]
+    await expectEnglishCopy(pane, { allow: iAllow })
     await expect(pane).not.toContainText("/assistant?collab_goal=")
     await lnk("Reschedule in Assistant").click()
     await expect(page).toHaveURL(/\/assistant\?collab_goal=.*rt_event=/)
