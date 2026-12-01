@@ -234,10 +234,13 @@ def freeze_env() -> Generator[dict[str, Any]]:
         db.commit()
 
         user_ids = [admin_user.id, mgr_b_user.id, pwd_change_user.id, foreign_user.id]
+        org_id = org.id
+        foreign_org_id = foreign_org.id
         env: dict[str, Any] = {
-            "org_id": org.id,
-            "base_url": f"/api/v1/orgs/{org.id}",
+            "org_id": org_id,
+            "base_url": f"/api/v1/orgs/{org_id}",
             "dept_a_id": dept_a.id,
+            "dept_b_id": dept_b.id,
             "emp_a_id": emp_a.id,
             "week": week,
             "project_id": project.id,
@@ -261,7 +264,7 @@ def freeze_env() -> Generator[dict[str, Any]]:
         yield env
     finally:
         with Session(engine) as cleanup:
-            delete_test_organization(cleanup, org.id, foreign_org.id)
+            delete_test_organization(cleanup, org_id, foreign_org_id)
             for uid in user_ids:
                 user = cleanup.get(User, uid)
                 if user is not None:
@@ -387,11 +390,15 @@ def test_legacy_readonly_gets_and_feasibility_remain_available(
     demand_id = freeze_env["demand_id"]
     assignment_id = freeze_env["assignment_id"]
     case_id = freeze_env["case_id"]
+    dept_b_id = freeze_env["dept_b_id"]
     week = freeze_env["week"]
 
     get_cases = (
         ("/capacity/departments", admin_headers),
-        ("/capacity/reference", admin_headers),
+        (
+            f"/capacity/reference?target_department_id={dept_b_id}&capability_key=backend",
+            admin_headers,
+        ),
         ("/capacity/projects", admin_headers),
         (f"/capacity/projects/{project_id}", admin_headers),
         ("/capacity/demands", admin_headers),
