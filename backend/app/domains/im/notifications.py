@@ -263,12 +263,10 @@ def claim(
                         principal,
                         borrow_assignment_id=row.borrow_assignment_id,
                     )
+                trk = item.message.endswith(f"\n{BORROW_TRACKING_URL}")
                 if (
                     item.kind == InboxKind.CAPACITY
-                    and (
-                        item.target_type == "collab_rt_feedback"
-                        or item.message.endswith(f"\n{BORROW_TRACKING_URL}")
-                    )
+                    and (item.target_type == "collab_rt_feedback" or trk)
                     and custom_text is None
                 ):
                     valid = False

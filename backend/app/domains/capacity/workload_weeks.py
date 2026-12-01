@@ -45,17 +45,17 @@ def snapshot_employee_weeks(
     sw, ew = calendar.week_start(start), calendar.week_start(end)
     if sw > ew:
         return {}
+    ls = calendar.loads(s, oid, [eid], sw, (ew - sw).days // 7 + 1)[eid]
     return {
         w.week_start.isoformat(): {
             "capacity_percent": w.capacity_percent,
             "other_percent": w.other_percent,
             "forecast_other_percent": w.forecast_other_percent,
-            "source": (
-                "confirmed" if w.other_percent is not None else w.forecast_source
-            )
-            or "unconfirmed",
+            "source": "confirmed"
+            if w.other_percent is not None
+            else (w.forecast_source or "unconfirmed"),
         }
-        for w in calendar.loads(s, oid, [eid], sw, (ew - sw).days // 7 + 1)[eid]
+        for w in ls
     }
 
 
@@ -64,7 +64,7 @@ def defer_cap(
     o: UUID,
     e: UUID,
     r: tuple[date, date],
-    b: dict[str, Any],
+    b: Any,
     k: str = "leave",
     ex: dict[str, Any] | None = None,
 ) -> None:
@@ -329,12 +329,17 @@ def set_weeks(
     rt_kinds: dict[UUID, str] = {}
     for item in body.items:
         subject = by_id[item.employee_id]
-        for offset in range((ew - sw).days // 7 + 1):
-            week = sw + timedelta(weeks=offset)
-            set_week(principal, session, item.employee_id, item.other_percent, week)
-            b_r = bs[item.employee_id][week.isoformat()]
-            before = b_r["other_percent"]
-            pv = before if before is not None else b_r["forecast_other_percent"]
+        for offset in range((body.end_week - body.start_week).days // 7 + 1):
+            week = body.start_week + timedelta(weeks=offset)
+            before = set_week(
+                principal,
+                session,
+                item.employee_id,
+                item.other_percent,
+                week,
+            )
+            fc = bs[item.employee_id][week.isoformat()]["forecast_other_percent"]
+            pv = before if before is not None else fc
             if pv is None or (isinstance(pv, int) and item.other_percent > pv):
                 rt_kinds[item.employee_id] = "load_change"
             elif item.on_leave or item.leave_dates or item.capacity_percent is not None:

@@ -201,20 +201,16 @@ def refresh_tracking_for_org(
             row.tracking_changed_at = eff_now
             session.add(row)
             updated += 1
-            if new_state in (
-                CommitmentTrackingState.OVERDUE,
-                CommitmentTrackingState.HANDED_OVER,
-            ):
+            cts = CommitmentTrackingState
+            if new_state in (cts.OVERDUE, cts.HANDED_OVER):
                 rt_alerts.append((row, new_state))
     if updated:
         session.flush()
     for row, state in rt_alerts:
         is_ov = state == CommitmentTrackingState.OVERDUE
         k = "tracking_overdue" if is_ov else "tracking_handed_over"
-        pl: dict[str, object] = {
-            "commitment_id": str(row.id),
-            "work_id": str(row.work_id),
-        }
+        pl: dict[str, object] = {"commitment_id": str(row.id)}
+        pl["work_id"] = str(row.work_id)
         if is_ov or current_date > row.end_date:
             pl["delay_days"] = max(1, (current_date - row.end_date).days)
         tid = row.linked_task_id

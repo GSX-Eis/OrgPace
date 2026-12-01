@@ -18,10 +18,13 @@ from app.domains import scheduling_core as sc
 from app.domains.capacity.models import CapacitySetting
 from app.domains.collab import graph_store
 from app.domains.collab.models import CollabCommitment, CollabGoal, GoalStatus
+from app.domains.collab.tracking import _load_task_owner_employees
 from app.domains.inbox.models import InboxItem, InboxKind
 from app.domains.inbox.service import add_item, register_collab_rt_projector
 from app.domains.org.models import Employee, EmploymentStatus, OrgMembership
+from app.domains.org.service import managed_scope
 from app.domains.review.routing import reviewers_for
+from app.domains.work.models import Task
 from app.i18n import bilingual
 from app.models import User
 
@@ -34,13 +37,9 @@ _T_OVR_D = (
     "协作目标「{goal}」存在关联任务逾期，预计顺延 {days} 天，请前往网页助手重排。"
 )
 _T_R_BY_K = {
-    "person_offboard": (
-        "协作目标「{goal}」受协作成员停用影响，相关排期需要重新安排，请前往网页助手重排。"
-    ),
+    "person_offboard": "协作目标「{goal}」受协作成员停用影响，相关排期需要重新安排，请前往网页助手重排。",
     "tracking_overdue": "协作目标「{goal}」存在关联任务逾期，当前存在排期风险，请前往网页助手重排。",
-    "tracking_handed_over": (
-        "协作目标「{goal}」存在关联任务转交且当前存在排期或负荷风险，请前往网页助手重排。"
-    ),
+    "tracking_handed_over": "协作目标「{goal}」存在关联任务转交且当前存在排期或负荷风险，请前往网页助手重排。",
 }
 
 
@@ -80,11 +79,12 @@ def _restore_weeks(
         oth, fc = _oi(snap, "other_percent"), _oi(snap, "forecast_other_percent")
         sr = str(snap.get("source") or "unconfirmed")
         src = cast(_Src, sr if sr in _SRCS else "unconfirmed")
-        wa_new = sc.WeeklyAvailability(ws, cap, rc, 100, oth, fc, src)
-        if ex is not None:
-            kw: dict[str, Any] = {"other_percent": oth, "forecast_other_percent": fc}
-            wa_new = replace(ex, capacity_percent=cap, source=src, **kw)
-        by_ws[ws] = wa_new
+        kw: dict[str, Any] = {"other_percent": oth, "forecast_other_percent": fc}
+        by_ws[ws] = (
+            replace(ex, capacity_percent=cap, source=src, **kw)
+            if ex is not None
+            else sc.WeeklyAvailability(ws, cap, rc, 100, oth, fc, src)
+        )
     wa = tuple(by_ws[w] for w in sorted(by_ws))
     return _wp(g, replace(p, weekly_availability=wa))
 
@@ -121,14 +121,17 @@ def _before_after(
         if (cid is not None and c is None) or wid is None or cur.work(str(wid)) is None:
             return None
         days = _oi(pm, "delay_days")
+        ops: list[sc.PatchOp] = []
+        if kind == "tracking_handed_over" and c is not None:
+            if (neid := _uid(pm.get("new_employee_id"))) and cur.person(str(neid)):
+                ops.append(sc.UpsertCommitment(replace(c, person_id=str(neid))))
         if days is not None and days > 0:
-            op = sc.InjectRTFeedback("work_delay", None, str(wid), delay_days=days)
-        elif kind == "tracking_handed_over":
-            neid = _uid(pm.get("new_employee_id"))
-            if c is not None and neid is not None and cur.person(str(neid)):
-                op = sc.UpsertCommitment(replace(c, person_id=str(neid)))
-            elif p is not None and not p.active:
-                return _wp(cur, replace(p, active=True)), cur
+            d_op = sc.InjectRTFeedback("work_delay", None, str(wid), delay_days=days)
+            ops.append(d_op)
+        if ops:
+            return cur, sc.apply_patch(cur, sc.GraphPatch(tuple(ops)))
+        if kind == "tracking_handed_over" and p is not None and not p.active:
+            return _wp(cur, replace(p, active=True)), cur
     return (cur, sc.apply_patch(cur, sc.GraphPatch((op,)))) if op else None
 
 
@@ -149,14 +152,13 @@ def _goal_hits(
         for ws in sc.iter_weeks(c.start_date + dt, c.end_date + dt)
     }
     hits = {p for p, ws in diff.new_overloaded_weeks if (p, ws) in gpw}
-    rc = diff.new_resource_conflict_chains
+    rc, bc = diff.new_resource_conflict_chains, diff.new_logic_blocking_chains
     hits |= {r.person_id for r in rc if r.overloaded and (wids & set(r.work_ids))}
     hits |= {p for p, w in diff.inactive_assigned_works if w in wids}
-    wi = [w for w in diff.work_impacts if w.goal_id == gids]
-    dw = {w.work_id for w in wi if w.cascade_delay_days > 0}
+    wi = diff.work_impacts
+    dw = {w.work_id for w in wi if w.goal_id == gids and w.cascade_delay_days > 0}
     gd = next((g.delay_days for g in diff.goal_impacts if g.goal_id == gids), 0)
-    blk = any(wids & set(c) for c in diff.new_logic_blocking_chains)
-    if not (gd > 0 or dw or hits or blk):
+    if not (gd > 0 or dw or hits or any(wids & set(c) for c in bc)):
         return None
     es = str(eid) if eid is not None else ""
     hits.update(c.person_id for c in gc if c.work_id in dw or c.person_id == es)
@@ -184,14 +186,24 @@ def authorize_rt_feedback_item(
         return goal
     if not principal.managed_department_ids:
         return None
-    ce = select(CC.employee_id).where(CC.org_id == oid, CC.goal_id == gid)
-    dq = select(E.department_id).where(E.org_id == oid, col(E.id).in_(ce))
-    depts = set(session.exec(dq).all())
-    return goal if (depts & principal.managed_department_ids) else None
+    q_c = select(CC.employee_id, CC.linked_task_id).where(CC.org_id == oid)
+    c_rows = session.exec(q_c.where(CC.goal_id == gid)).all()
+    eids = {ce for ce, _ in c_rows}
+    if tids := sorted({tid for _, tid in c_rows if tid is not None}):
+        tq = select(Task).where(Task.org_id == oid, col(Task.id).in_(tids))
+        ts = {t.id: t for t in session.exec(tq).all()}
+        eids.update(_load_task_owner_employees(session, oid, ts).values())
+    if not eids:
+        return None
+    dq = select(E.department_id).where(E.org_id == oid, col(E.id).in_(eids))
+    depts = {d for d in session.exec(dq).all() if d is not None}
+    sc_d = managed_scope(session, oid, principal.managed_department_ids)
+    return goal if (depts & sc_d) else None
 
 
-_auth = authorize_rt_feedback_item
-register_collab_rt_projector(lambda pr, s, it: _auth(s, it, pr) is not None)
+register_collab_rt_projector(
+    lambda pr, s, it: authorize_rt_feedback_item(s, it, pr) is not None
+)
 
 
 def evaluate_rt_feedback_for_org(
@@ -221,20 +233,16 @@ def evaluate_rt_feedback_for_org(
     gq = select(CG).where(CG.org_id == org_id, col(CG.status).not_in(done_s))
     if not (goals := {g.id: g for g in session.exec(gq).all()}):
         return 0
-    act = EmploymentStatus.ACTIVE
+    act, kc, tp = EmploymentStatus.ACTIVE, InboxKind.CAPACITY, RT_FEEDBACK_TARGET_TYPE
     uq = select(User.id).join(OM, col(OM.user_id) == User.id).outerjoin(E)
     ok_e = or_(col(OM.employee_id).is_(None), E.employment_status == act)
     users = set(session.exec(uq.where(OM.org_id == org_id, User.is_active, ok_e)).all())
-    tp, kc, created = RT_FEEDBACK_TARGET_TYPE, InboxKind.CAPACITY, 0
-    uq2 = select(II.recipient_user_id, II.target_id, II.message).where(
-        II.org_id == org_id,
-        II.kind == kc,
-        II.target_type == tp,
-        col(II.read_at).is_(None),
+    qu = select(II.recipient_user_id, II.target_id, II.message).where(
+        II.org_id == org_id, II.kind == kc, II.target_type == tp
     )
-    q_u = uq2.where(col(II.done_at).is_(None))
-    unr = {(u, g, m.rpartition("rt_event=")[2]) for u, g, m in session.exec(q_u).all()}
-    comms = pair[1].all_commitments()
+    qu = qu.where(col(II.read_at).is_(None), col(II.done_at).is_(None))
+    unr = {(u, g, m.rpartition("rt_event=")[2]) for u, g, m in session.exec(qu).all()}
+    comms, created = pair[1].all_commitments(), 0
     w_s = {w.work_id: d for w in diff.work_impacts if (d := w.cascade_delay_days) > 0}
     for gid in sorted(goals, key=str):
         goal, gids = goals[gid], str(gid)
@@ -244,7 +252,6 @@ def evaluate_rt_feedback_for_org(
             continue
         dd, imp_eids = res
         m_ids = {mu for eid in imp_eids for mu in reviewers_for(session, org_id, eid)}
-        recips = ({goal.owner_user_id} | m_ids) & users
         pay = [str(org_id), trigger_kind, str(employee_id or ""), gids, pmap]
         raw = json.dumps(pay, sort_keys=True, default=str).encode()
         tok = hashlib.sha256(raw).hexdigest()[:16]
@@ -252,10 +259,10 @@ def evaluate_rt_feedback_for_org(
         dt_t = _T_OVR_D if trigger_kind == "tracking_overdue" else _T_D
         tmpl = dt_t if dd > 0 else _T_R_BY_K.get(trigger_kind, _T_R)
         zh, en = bilingual(tmpl, goal=goal.title, days=dd)
-        msg, men = f"{zh}\n{link}", f"{en}\n{link}"
-        for uid in sorted(recips, key=str):
+        m, men = f"{zh}\n{link}", f"{en}\n{link}"
+        for uid in sorted(({goal.owner_user_id} | m_ids) & users, key=str):
             if (uid, gid, tok) not in unr:
-                it = II(org_id=org_id, recipient_user_id=uid, kind=kc, message=msg)
+                it = II(org_id=org_id, recipient_user_id=uid, kind=kc, message=m)
                 it.target_type, it.target_id, it.message_en = tp, gid, men
                 add_item(session, it)
                 unr.add((uid, gid, tok))
