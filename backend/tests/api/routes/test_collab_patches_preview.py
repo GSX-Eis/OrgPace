@@ -1104,7 +1104,7 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
             and dcj["submittable"]
             and dcj["note"] == "协作方案 草稿"
         )
-        ro = dcj["ops"][2]["relation"]
+        ro = dcj["ops"][-1]["relation"]
         assert ro["source_id"] == "redacted" and ro["target_person_name"] == nm
         assert not ({"source_person_name", "extra"} & set(ro))
         assert pv.status_code == 200 and pvj["verdict"] == "feasible"
