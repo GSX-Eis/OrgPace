@@ -6,6 +6,7 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel
 
 from app.api.deps import SessionDep
+from app.api.legacy_freeze import LegacyCapacityWritesUnfrozenDep
 from app.authz.deps import OrgPrincipalDep
 from app.domains.capacity import tracking
 from app.domains.capacity.tracking import (
@@ -61,6 +62,7 @@ def list_feedback_assignments(
 @router.post("/assignments/{assignment_id}/feedback", status_code=201)
 def create_assignment_feedback(
     principal: OrgPrincipalDep,
+    _frozen: LegacyCapacityWritesUnfrozenDep,
     session: SessionDep,
     assignment_id: UUID,
     body: FeedbackInput,
@@ -105,6 +107,7 @@ def search_assignment_tasks(
 @router.post("/assignments/{assignment_id}/tasks")
 def link_assignment_task(
     principal: OrgPrincipalDep,
+    _frozen: LegacyCapacityWritesUnfrozenDep,
     session: SessionDep,
     assignment_id: UUID,
     body: TaskLinkInput,
@@ -118,7 +121,11 @@ def link_assignment_task(
 
 @router.delete("/assignments/{assignment_id}/tasks/{task_id}")
 def unlink_assignment_task(
-    principal: OrgPrincipalDep, session: SessionDep, assignment_id: UUID, task_id: UUID
+    principal: OrgPrincipalDep,
+    _frozen: LegacyCapacityWritesUnfrozenDep,
+    session: SessionDep,
+    assignment_id: UUID,
+    task_id: UUID,
 ) -> AssignmentTracking:
     result = tracking.set_task_link(
         principal, session, assignment_id, task_id, link=False

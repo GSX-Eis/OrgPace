@@ -25,6 +25,9 @@ from app.domains.planning.snapshot import current_fingerprint
 from app.domains.planning.validator import validate
 from app.domains.profile.models import ProfileVersion
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 PERSON = str(uuid4())
 OUTSIDER = str(uuid4())
 START = date(2026, 11, 16)

@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 from datetime import timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session, select
 
@@ -13,6 +14,9 @@ from app.domains.im.rendering import render
 from app.domains.model.client import ModelUnavailable
 from tests.api.routes.test_m8_coordination_tools import assert_no_b_people
 from tests.domains.test_im_gateway import principal
+
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
 
 pytest_plugins = (
     "tests.api.routes.test_m6_capacity_assistant",

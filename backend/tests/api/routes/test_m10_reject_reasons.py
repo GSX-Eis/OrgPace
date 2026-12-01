@@ -21,6 +21,9 @@ from tests.api.routes.test_mcp import call, initialize, token_for
 from tests.domains.test_bot_core import enable
 from tests.domains.test_im_gateway import principal
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 
 def state(db: Session, demand: CapacityDemand) -> tuple:
     db.expire_all()

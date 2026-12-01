@@ -1,5 +1,6 @@
 from uuid import UUID
 
+import pytest
 from sqlmodel import Session, select
 
 from app.domains.audit.models import AuditEvent
@@ -16,6 +17,9 @@ from tests.api.routes.test_m6_capacity_assignment import case as assignment_fixt
 from tests.api.routes.test_m6_capacity_assignment import day
 from tests.api.routes.test_m6_capacity_extension import case as extension_fixture
 from tests.api.routes.test_m6_capacity_extension import decide, request
+
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
 
 assignment_case = assignment_fixture
 extension_case = extension_fixture

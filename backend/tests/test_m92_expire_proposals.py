@@ -22,6 +22,9 @@ from tests.api.routes.test_m9_proposal import case as case
 from tests.api.routes.test_m9_proposal import hold_demand, proposal_row, propose
 from tests.api.routes.test_m9_proposal import planning_setup as planning_setup
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 
 def test_expire_proposals_isolates_org_errors(
     case: tuple,

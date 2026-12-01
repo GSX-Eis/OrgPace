@@ -32,6 +32,9 @@ from tests.api.routes.test_m7_planning_readonly import (
     business_rows_without_forecast,
 )
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 
 def case_data(*, in_basis: bool = True) -> tuple[dict, dict]:
     employee_id = str(uuid4())

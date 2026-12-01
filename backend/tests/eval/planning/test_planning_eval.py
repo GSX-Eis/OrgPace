@@ -505,6 +505,7 @@ def _exercise(db: Session, client: TestClient, case: dict) -> dict:
         _cleanup(db, org_id, existing_users)
 
 
+@pytest.mark.legacy_write_phase5a  # Phase 5 Batch 5a retirement boundary
 @pytest.mark.parametrize("path", CASES, ids=[path.stem for path in CASES])
 def test_planning_eval(path: Path, db: Session, client: TestClient) -> None:
     case = yaml.safe_load(path.read_text())

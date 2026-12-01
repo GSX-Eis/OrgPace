@@ -24,6 +24,9 @@ from app.domains.capacity.models import (
 from app.domains.org.models import EmploymentStatus, ReportingLine, RoleGrant
 from tests.api.routes.test_m6_capacity_extension import case as case
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 
 @pytest.fixture
 def list_case(case: tuple, db: Session) -> Generator[tuple]:

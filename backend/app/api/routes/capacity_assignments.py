@@ -3,6 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter
 
 from app.api.deps import SessionDep
+from app.api.legacy_freeze import LegacyCapacityWritesUnfrozenDep
 from app.authz.deps import OrgPrincipalDep
 from app.domains.capacity import assignment, extension
 from app.domains.capacity.assignment_schemas import (
@@ -33,6 +34,7 @@ def list_demand_assignments(
 @router.post("/capacity/demands/{demand_id}/assignments")
 def create_assignment(
     principal: OrgPrincipalDep,
+    _frozen: LegacyCapacityWritesUnfrozenDep,
     session: SessionDep,
     demand_id: UUID,
     body: AssignmentInput,
@@ -45,6 +47,7 @@ def create_assignment(
 @router.patch("/capacity/assignments/{assignment_id}")
 def update_assignment(
     principal: OrgPrincipalDep,
+    _frozen: LegacyCapacityWritesUnfrozenDep,
     session: SessionDep,
     assignment_id: UUID,
     body: AssignmentUpdateInput,
@@ -64,6 +67,7 @@ def list_my_assignments(
 @router.post("/capacity/assignments/{assignment_id}/extension-requests")
 def request_extension(
     principal: OrgPrincipalDep,
+    _frozen: LegacyCapacityWritesUnfrozenDep,
     session: SessionDep,
     assignment_id: UUID,
     body: ExtensionInput,
@@ -87,6 +91,7 @@ def list_extension_requests(
 @router.post("/capacity/extension-requests/{request_id}/decision")
 def decide_extension_request(
     principal: OrgPrincipalDep,
+    _frozen: LegacyCapacityWritesUnfrozenDep,
     session: SessionDep,
     request_id: UUID,
     body: ExtensionDecisionInput,

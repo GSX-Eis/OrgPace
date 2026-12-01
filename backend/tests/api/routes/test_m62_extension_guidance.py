@@ -36,6 +36,9 @@ from tests.api.routes.test_m6_capacity_extension import decide, request
 from tests.api.routes.test_mcp import call, initialize, token_for
 from tests.utils.org import delete_test_organization
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 
 @pytest.fixture
 def case(db: Session, client: TestClient) -> Generator[tuple]:

@@ -164,6 +164,7 @@ def test_extended_commitment_leaves_capacity_for_overlapping_role() -> None:
         assert stats["violations"] == 0
 
 
+@pytest.mark.legacy_write_phase5a
 @pytest.mark.parametrize("name", REPLAYS)
 def test_export_saved_replay(
     name: str,

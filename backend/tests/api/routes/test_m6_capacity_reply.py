@@ -30,6 +30,9 @@ from app.domains.org.models import Department, OrgMembership, RoleGrant
 from app.domains.profile.models import ProfileVersion
 from app.models import User
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 REPLY = {
     "outcome": "can_do",
     "start_date": "2026-12-01",

@@ -31,6 +31,9 @@ from app.domains.profile.models import ProfileVersion
 from tests.api.routes.test_m6_capacity_assignment import case as case
 from tests.utils.migrations import migrate
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 FEEDBACK = "合成反馈：员工完成了接口联调和交付验收，并整理了复核记录。"
 BODY = {"text": FEEDBACK, "capability_keys": ["synthetic", "support"]}
 LIST = "/capacity/assignments/feedback"

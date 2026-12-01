@@ -19,7 +19,11 @@ from app.domains.org.models import OrgMembership, RoleGrant
 from app.models import User
 from tests.api.routes.test_mcp import call, initialize, token_for
 
-pytestmark = pytest.mark.usefixtures("enable_external_mcp")
+# Phase 5 Batch 5a retirement boundary
+pytestmark = [
+    pytest.mark.legacy_write_phase5a,
+    pytest.mark.usefixtures("enable_external_mcp"),
+]
 
 
 @pytest.fixture

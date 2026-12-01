@@ -34,6 +34,9 @@ from tests.api.routes.test_m9_proposal import (
     planning_setup as planning_setup,
 )
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 
 def race(*actions: Callable[[], Any]) -> list[Any]:
     barrier = Barrier(len(actions))

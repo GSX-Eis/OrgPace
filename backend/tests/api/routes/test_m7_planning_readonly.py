@@ -1,11 +1,15 @@
 import json
 from functools import cache
 
+import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from sqlmodel import Session
 
 from tests.api.routes.test_m7_planning_validator import planning_setup as planning_setup
+
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
 
 
 @cache

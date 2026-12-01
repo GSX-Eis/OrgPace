@@ -11,6 +11,9 @@ from app.domains.profile.models import ProfileVersion
 from tests.api.routes.test_m7_planning_simulator import data, option, person
 from tests.api.routes.test_m7_planning_validator import planning_setup as planning_setup
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 APPROVAL = "需求方同意分阶段交付"
 
 

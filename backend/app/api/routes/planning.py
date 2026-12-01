@@ -4,6 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends
 
 from app.api.deps import SessionDep
+from app.api.legacy_freeze import LegacyCapacityWritesUnfrozenDep
 from app.authz.deps import OrgPrincipalDep
 from app.domains.planning import feasibility, service
 from app.domains.planning.schemas import (
@@ -37,6 +38,7 @@ def assess_feasibility(
 @router.post("/demands/{demand_id}/cases")
 def create_case(
     principal: OrgPrincipalDep,
+    _frozen: LegacyCapacityWritesUnfrozenDep,
     session: SessionDep,
     demand_id: UUID,
     body: CreateCaseInput | None = None,
@@ -61,6 +63,7 @@ def get_case(
 @router.post("/cases/{case_id}/options")
 def create_option(
     principal: OrgPrincipalDep,
+    _frozen: LegacyCapacityWritesUnfrozenDep,
     session: SessionDep,
     body: OptionInput,
     access: Annotated[service.CaseAccess, Depends(require_case_access)],
@@ -73,6 +76,7 @@ def create_option(
 @router.post("/cases/{case_id}/options/{option_id}/revise")
 def revise_option(
     principal: OrgPrincipalDep,
+    _frozen: LegacyCapacityWritesUnfrozenDep,
     session: SessionDep,
     option_id: UUID,
     body: ReviseInput,

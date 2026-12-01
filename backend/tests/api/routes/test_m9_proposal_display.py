@@ -26,6 +26,9 @@ from tests.api.routes.test_m9_proposal import (
 )
 from tests.utils.demo import DemoSeed
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 
 @pytest.fixture(scope="module")
 def _planning_org(

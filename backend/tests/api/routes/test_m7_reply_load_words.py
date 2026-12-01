@@ -29,6 +29,9 @@ from tests.api.routes.test_mcp import call, initialize, token_for
 from tests.fixtures import _demo
 from tests.utils.demo import DemoSeed
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 MESSAGE = "回复将发送给对方部门，请勿填写负荷描述，仅说明能否承接、时间及条件"
 LOAD_TEXTS = (
     "目前超负荷",

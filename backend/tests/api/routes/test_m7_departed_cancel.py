@@ -1,6 +1,7 @@
 from datetime import date, timedelta
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete
 from sqlmodel import Session, select
@@ -22,6 +23,9 @@ from app.domains.org.models import (
 )
 from app.models import User
 from tests.utils.org import delete_test_organization
+
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
 
 
 def test_departed_assignment_read_and_cancel(db: Session, client: TestClient) -> None:

@@ -27,6 +27,9 @@ from tests.api.routes.test_mcp import call, initialize, token_for
 from tests.domains.test_bot_core import enable
 from tests.domains.test_im_gateway import principal
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 LIMITED = "该部门具备这项能力的人较少，能否承接请提交需求，由对方部门经理答复"
 COUNTS = {"count", "available", "full", "overloaded", "unconfirmed"}
 

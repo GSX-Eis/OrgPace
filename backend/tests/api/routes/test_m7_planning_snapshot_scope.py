@@ -11,6 +11,9 @@ from app.models import User
 from tests.api.routes.test_m7_planning_validator import planning_case as planning_case
 from tests.api.routes.test_m7_planning_validator import planning_setup as planning_setup
 
+# Phase 5 Batch 5a retirement boundary
+pytestmark = pytest.mark.legacy_write_phase5a
+
 
 @pytest.mark.parametrize("change", ["inactive", "outside", "sibling"])
 def test_old_case_checks_current_employee_scope(
