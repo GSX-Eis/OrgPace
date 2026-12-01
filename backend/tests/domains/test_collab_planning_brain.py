@@ -57,6 +57,8 @@ def _draft(
     gd = _api(cl, e, "get", f"/draft-cards/{cid}").json()
     pr = _api(cl, e, "post", f"/draft-cards/{cid}/preview").json()
     assert not _JG.search(bi.json.dumps(gd, ensure_ascii=False))
+    CP = bi.cm.CollabPatch
+    n0 = db.exec(select(func.count()).select_from(CP).where(CP.org_id == e.oid)).one()
     if is_grp:
         bar = Barrier(2)
 
@@ -81,11 +83,13 @@ def _draft(
             pv_a["members"]
         )
         db.expire_all()
-        CP = bi.cm.CollabPatch
         rows = db.exec(
             select(CP).where(CP.org_id == e.oid, CP.patch_group_id == UUID(gid_s))
         ).all()
-        assert {str(r.id) for r in rows} == ids
+        n1 = db.exec(
+            select(func.count()).select_from(CP).where(CP.org_id == e.oid)
+        ).one()
+        assert {str(r.id) for r in rows} == ids and n1 - n0 == len(pv_a["members"])
     return j1, j2, cid
 
 
@@ -292,17 +296,18 @@ def test_d1_4_5_6(db: Session, client: TestClient, brain: dict[str, Any]) -> Non
         {"op": "add_work", "work": {**tw, "work_id": "sw1"}},
         bi._cmt_op(ma, "sw1", 5),
     ]
+    st_args = {
+        "members": [m1_x, {"new_goal": {**ng, "title": "待失效草稿"}, "ops": st_ops}]
+    }
     st_sub = bi.collab_tools.call_collab_function(
-        db,
-        own,
-        "submit_patch_for_confirmation",
-        {"new_goal": {**ng, "title": "待失效草稿"}, "ops": st_ops},
-        cards=cds,
+        db, own, "submit_patch_for_confirmation", st_args, cards=cds
     )
     st_cid = str(cast(dict[str, Any], st_sub)["card_id"])
     bi.core._save(db, se, cds, None, own)
     db.commit()
-    assert _api(client, e, "post", f"/draft-cards/{st_cid}/preview").status_code == 200
+    pv1 = _api(client, e, "post", f"/draft-cards/{st_cid}/preview")
+    assert pv1.status_code == 200
+    assert pv1.json()["verdict"] == "feasible" and len(pv1.json()["members"]) == 2
     CP = bi.cm.CollabPatch
     n_before = db.exec(
         select(func.count()).select_from(CP).where(CP.org_id == e.oid)
@@ -317,6 +322,8 @@ def test_d1_4_5_6(db: Session, client: TestClient, brain: dict[str, Any]) -> Non
     db.add(cw)
     db.commit()
     try:
+        pv2 = _api(client, e, "post", f"/draft-cards/{st_cid}/preview")
+        assert pv2.status_code == 200 and not pv2.json()["is_feasible"]
         assert _api(client, e, "post", f"/draft-cards/{st_cid}/submit").status_code in {
             409,
             422,
