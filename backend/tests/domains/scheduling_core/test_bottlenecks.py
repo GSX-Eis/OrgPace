@@ -246,6 +246,15 @@ def test_a4_a5_mentee_candidates_honesty_filters_and_adjacent() -> None:
         MenteeCandidate(
             "adj_m", "be", "adjacent_capability", None, None, 0, ((W1, 45),)
         ),
+        MenteeCandidate(
+            "qa_o",
+            "be",
+            "adjacent_capability",
+            None,
+            None,
+            0,
+            ((W1, 30), (W2, 30)),
+        ),
     )
 
 
