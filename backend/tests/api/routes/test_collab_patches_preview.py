@@ -1022,7 +1022,7 @@ def test_r2_b2_preview_exclude_patch_id_semantic_guards(
             **pk,
             kind=cm.PatchKind.PROPOSE,
             status=cm.PatchStatus.PENDING,
-            ops=[_cm(ae, u(), 40)],
+            ops=[op],
             proposed_by_user_id=env.refs["admin"][0],
             hold_expires_at=hl,
         )
@@ -1042,6 +1042,7 @@ def test_r2_b2_preview_exclude_patch_id_semantic_guards(
                 r.status_code == 422
                 and "invalid_exclude_patch_id" in r.json()["detail"]["codes"]
             )
+        _del_p(db, po)
         assert [aid, w2s] in pv().json()["diff_impact"]["new_overloaded_weeks"]
         assert [aid, w2s] not in pv(p_h).json()["diff_impact"]["new_overloaded_weeks"]
     finally:
