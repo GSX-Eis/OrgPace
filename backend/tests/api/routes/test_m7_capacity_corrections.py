@@ -109,7 +109,25 @@ def test_assistant_preview_and_mcp_origin(
     from tests.domains.test_im_gateway import principal
 
     _, people, _ = capacity
+    mcp = initialize(client, token_for(db, people["E01"])[0], name="周修正客户端")
+    disabled_tools = client.post(
+        "/mcp",
+        headers=mcp,
+        json={"jsonrpc": "2.0", "id": 101, "method": "tools/list"},
+    )
+    assert disabled_tools.status_code == 200, disabled_tools.text
+    assert not (
+        {t["name"] for t in disabled_tools.json()["result"]["tools"]}
+        & {"list_capacity_departments", "get_my_workload", "request_workload_change"}
+    )
     enable(client, capacity)
+    dept_res = call(client, mcp, "list_capacity_departments", {})
+    assert not dept_res.get("isError"), dept_res
+    depts = dept_res["structuredContent"]
+    assert depts["count"] == len(depts["data"]) and depts["count"] >= 1
+    assert {"id", "name", "parent_department_id"} <= set(depts["data"][0])
+    wl_res = call(client, mcp, "get_my_workload", {})
+    assert not wl_res.get("isError"), wl_res
     person = people["E02"]
     p = principal(db, person.org_id, person.id)
     start = this_week(db, p.org_id).isoformat()
@@ -142,7 +160,6 @@ def test_assistant_preview_and_mcp_origin(
     assert (
         core.act(db, p, session.id, card.actions[0]).messages[0].status == "confirmed"
     )
-    mcp = initialize(client, token_for(db, people["E01"])[0], name="周修正客户端")
     mcp_res = call(client, mcp, "request_workload_change", body)
     assert not mcp_res.get("isError"), mcp_res
     result = mcp_res["structuredContent"]

@@ -868,7 +868,7 @@ def _serialize_patch(
         v_rej = v_rej or (not rad.is_redacted and rad.decision == "rejected")
         ak: dict[str, Any] = {"approval_role": a.approval_role, "reason": rad.reason}
         ak |= {"decision": rad.decision, "is_redacted": rad.is_redacted}
-        if not sok or auid is None:
+        if rad.is_redacted or not sok or auid is None:
             if (ak_k := (a.approval_role, rad.decision, rad.is_redacted)) in seen_ra:
                 continue
             seen_ra.add(ak_k)
@@ -970,21 +970,23 @@ def _query_patches(
         )
     grp_sums: dict[UUID, list[PatchGroupMemberSummary]] = defaultdict(list)
     grp_idx: dict[UUID, int] = {}
+    grp_pos: dict[UUID, int] = defaultdict(int)
     for mr in grp_rows:
         mh, _ = _holder(mr)
         if (gid := mr.patch_group_id) is not None:
-            grp_idx[mr.id] = len(grp_sums[gid])
-        if mh is not None and (gid := mr.patch_group_id) is not None:
-            r_rej_g, v_rej_g = grp_red[gid]
-            grp_sums[gid].append(
-                PatchGroupMemberSummary(
-                    patch_id=mr.id,
-                    goal_id=mr.goal_id,
-                    goal_title=mh.title,
-                    status=mr.status,
-                    fail_reason=_neutral_fail_reason(mr, r_rej_g, v_rej_g),
+            grp_idx[mr.id] = grp_pos[gid]
+            grp_pos[gid] += 1
+            if mh is not None:
+                r_rej_g, v_rej_g = grp_red[gid]
+                grp_sums[gid].append(
+                    PatchGroupMemberSummary(
+                        patch_id=mr.id,
+                        goal_id=mr.goal_id,
+                        goal_title=mh.title,
+                        status=mr.status,
+                        fail_reason=_neutral_fail_reason(mr, r_rej_g, v_rej_g),
+                    )
                 )
-            )
     for r in rows:
         holder, ng = _holder(r)
         if holder is None:

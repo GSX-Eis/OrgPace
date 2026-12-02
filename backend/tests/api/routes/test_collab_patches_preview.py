@@ -213,7 +213,10 @@ def _req(c: TestClient, env: _Env, r: str, m: str, p: str, **kw: Any) -> httpx.R
 @pytest.mark.parametrize(
     "role,sees", [("emp_b1", 1), ("owner", 0), ("mgr_b", 0), ("admin", 0)]
 )
-def test_c1_self_consent(env: _Env, client: TestClient, role: str, sees: int) -> None:
+def test_c1_self_consent(
+    env: _Env, client: TestClient, db: Session, role: str, sees: int
+) -> None:
+    a_rej_id = db.exec(select(CPA.id).where(CPA.patch_id == env.p_rej)).one()
     rl = _req(client, env, role, "get", "/patches", params={"goal_id": str(env.gid)})
     rd = _req(client, env, role, "get", f"/patches/{env.p_rej}")
     assert rl.status_code == 200 and rd.status_code == 200
@@ -222,13 +225,14 @@ def test_c1_self_consent(env: _Env, client: TestClient, role: str, sees: int) ->
     for body, raw in ((pl, rl.text), (rd.json(), rd.text)):
         app = body["approvals"][0]
         assert (app["decision"], app["reason"], app["is_redacted"]) == exp
-        if role == "owner":
+        if not sees:
             assert app["id"] is None and app["via"] is None
             assert app["approver_user_id"] is None
             assert app["subject_employee_id"] is None
             assert app["subject_employee_name"] is None
+            assert str(a_rej_id) not in raw
         else:
-            assert app["id"] is not None and app["via"] is not None
+            assert app["id"] == str(a_rej_id) and app["via"] is not None
             assert app["approver_user_id"] == str(env.refs["emp_b1"][0])
             assert app["subject_employee_id"] == str(env.refs["emp_b1"][1])
             assert app["subject_employee_name"] == env.refs["emp_b1"][2]
@@ -1164,14 +1168,12 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
         _mode(db, env.oid, True)
 
 
-@pytest.mark.parametrize(
-    "role,redacted_viewer",
-    [("owner", True), ("emp_a", True), ("mgr_b", False), ("admin", False)],
-)
+@pytest.mark.parametrize("vis", ["department_scoped", "open"])
+@pytest.mark.parametrize("role", ["owner", "emp_a", "mgr_b", "admin", "emp_b1"])
 def test_nere1911_redacted_approval_nulls_id_and_dedups(
-    env: _Env, client: TestClient, db: Session, role: str, redacted_viewer: bool
+    env: _Env, client: TestClient, db: Session, vis: str, role: str
 ) -> None:
-    """NERE-1911: redacted cross-dept approvals null id/via/ids & dedup by (role, decision, is_redacted)."""
+    """NERE-1911 / NERE-1962: redacted not_reached approvals null id/via/ids in both visibility modes."""
     b1u, b1 = env.refs["emp_b1"][:2]
     b2u, b2 = env.refs["emp_b2"][:2]
     mbu = env.refs["mgr_b"][0]
@@ -1180,6 +1182,7 @@ def test_nere1911_redacted_approval_nulls_id_and_dedups(
     grp_id = u()
     PK, PS = cm.PatchKind, cm.PatchStatus
     try:
+        _mode(db, env.oid, True, vis)
         db.add(
             cm.CollabGoal(
                 org_id=env.oid,
@@ -1251,8 +1254,21 @@ def test_nere1911_redacted_approval_nulls_id_and_dedups(
         r_dedup = _req(client, env, role, "get", f"/patches/{p_dedup}")
         r_grp = _req(client, env, role, "get", f"/patches/{p_grp}")
         assert r_dedup.status_code == 200 and r_grp.status_code == 200
-        d_apps, g_apps = r_dedup.json()["approvals"], r_grp.json()["approvals"]
-        if redacted_viewer:
+        d_json, g_json = r_dedup.json(), r_grp.json()
+        d_apps, g_apps = d_json["approvals"], g_json["approvals"]
+        if role == "emp_b1":
+            assert len(d_apps) == 2
+            own_ap = next(ap for ap in d_apps if not ap["is_redacted"])
+            red_ap = next(ap for ap in d_apps if ap["is_redacted"])
+            assert own_ap["id"] == str(a_b1.id) and own_ap["decision"] == "rejected"
+            assert own_ap["reason"] == "私人原因1"
+            assert red_ap["decision"] == "not_reached"
+            assert red_ap["id"] is None and red_ap["via"] is None
+            assert red_ap["approver_user_id"] is None
+            assert red_ap["subject_employee_id"] is None
+            assert red_ap["subject_employee_name"] is None
+            assert str(a_b2.id) not in r_dedup.text
+        else:
             assert len(d_apps) == 1
             ap = d_apps[0]
             assert ap["decision"] == "not_reached" and ap["is_redacted"] is True
@@ -1261,20 +1277,22 @@ def test_nere1911_redacted_approval_nulls_id_and_dedups(
             assert ap["subject_employee_id"] is None
             assert ap["subject_employee_name"] is None
             assert str(a_b1.id) not in r_dedup.text and str(a_b2.id) not in r_dedup.text
+            if vis == "open" or role in ("mgr_b", "admin"):
+                assert d_json["has_redacted_cross_department"] is False
 
-            assert len(g_apps) == 1
-            gp_ap = g_apps[0]
-            assert gp_ap["approval_role"] == "goal_owner"
+        assert len(g_apps) == 1
+        gp_ap = g_apps[0]
+        assert gp_ap["approval_role"] == "goal_owner"
+        if role == "mgr_b":
+            assert gp_ap["id"] == str(a_go.id) and gp_ap["decision"] == "rejected"
+            assert gp_ap["is_redacted"] is False
+        else:
             assert gp_ap["decision"] == "not_reached" and gp_ap["is_redacted"] is True
             assert gp_ap["id"] is None and gp_ap["via"] is None
             assert gp_ap["approver_user_id"] is None
+            assert gp_ap["subject_employee_id"] is None
+            assert gp_ap["subject_employee_name"] is None
             assert str(a_go.id) not in r_grp.text
-        else:
-            assert len(d_apps) == 2
-            assert {ap["id"] for ap in d_apps} == {str(a_b1.id), str(a_b2.id)}
-            assert all(ap["approver_user_id"] is not None for ap in d_apps)
-            assert {ap["subject_employee_id"] for ap in d_apps} == {str(b1), str(b2)}
-            assert len(g_apps) == 1 and g_apps[0]["id"] == str(a_go.id)
     finally:
         db.rollback()
         for tb, cond in (
@@ -1284,3 +1302,4 @@ def test_nere1911_redacted_approval_nulls_id_and_dedups(
         ):
             db.exec(tb.__table__.delete().where(cond))  # type: ignore[attr-defined]
         db.commit()
+        _mode(db, env.oid, True)

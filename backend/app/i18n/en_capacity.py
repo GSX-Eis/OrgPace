@@ -44,6 +44,7 @@ EN: dict[str, str] = {
     "团队负荷已更新（周次 {start} 至 {end}）。请前往「我的负荷」核对。": "Team workload updated (weeks {start} to {end}). Check My Workload.",
     "团队负荷已更新（沿用 {baseline} 设置至 {week} 当周）。请前往「我的负荷」核对。": "Team workload updated (carried forward {baseline} settings to week {week}). Check My Workload.",
     "已撤回沿用的周负荷设置（周次 {week}），已恢复原状态。请前往「我的负荷」核对。": "Reverted carried-forward weekly workload settings (week {week}) and restored previous state. Check My Workload.",
+    "该历史延期申请功能已归档停用，暂不展示详情": "This legacy extension request feature has been archived; details are no longer available.",
     "一条延期申请已由上级代为审批，受承接部门可见范围限制，暂不展示详情": "An extension request was reviewed on your behalf by a senior reviewer; details are hidden due to target department visibility scope.",
     "已完成": "Completed",
     "未找到该部门": "Department not found",

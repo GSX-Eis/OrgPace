@@ -1041,7 +1041,16 @@ def test_b2_3_rejection_cascades_and_redacts_private_reason(tx_db: Session) -> N
         for r in prs:
             p_out = queries.get_patch_detail(viewer, tx_db, r.id)
             assert p_out.fail_reason == "not_reached"
-            assert all(a.reason is None for a in p_out.approvals)
+            assert all(
+                a.reason is None
+                and a.id is None
+                and a.via is None
+                and a.approver_user_id is None
+                and a.subject_employee_id is None
+                and a.subject_employee_name is None
+                for a in p_out.approvals
+                if a.is_redacted
+            )
     assert all(
         "近期身体不适" not in json.dumps(ev.details)
         for ev in _q(tx_db, AE, org_id=env.oid)
@@ -1072,14 +1081,27 @@ def test_b2_3_rejection_cascades_and_redacts_private_reason(tx_db: Session) -> N
         queries.get_patch_detail(pmb2, tx_db, mprs[1].id).approvals[0].reason
         == "保密事由"
     )
-    for v2 in (po2, adm2):
-        p_o = queries.get_patch_detail(v2, tx_db, mprs[1].id)
-        assert (
-            p_o.approvals[0].decision == "not_reached"
-            and p_o.approvals[0].reason is None
-            and p_o.approvals[0].is_redacted
-        )
-        assert all(m.fail_reason == "not_reached" for m in p_o.group_members)
+    for vis_mode in (
+        cap.VisibilityMode.DEPARTMENT_SCOPED,
+        cap.VisibilityMode.OPEN,
+    ):
+        cs2.visibility_mode = vis_mode
+        tx_db.add(cs2)
+        tx_db.flush()
+        for v2 in (po2, adm2):
+            p_o = queries.get_patch_detail(v2, tx_db, mprs[1].id)
+            ap = p_o.approvals[0]
+            assert (
+                ap.decision == "not_reached"
+                and ap.reason is None
+                and ap.is_redacted
+                and ap.id is None
+                and ap.via is None
+                and ap.approver_user_id is None
+                and ap.subject_employee_id is None
+                and ap.subject_employee_name is None
+            )
+            assert all(m.fail_reason == "not_reached" for m in p_o.group_members)
 
 
 def test_b2_4_final_failure_rolls_back_group_and_new_goal(db: Session) -> None:
