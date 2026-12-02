@@ -188,11 +188,11 @@ for override in flag env; do
   fi
   assert_absent 'pytest 分流' "$scratch/run"
   rg -q '^run pytest .*--durations=20' "$PREFLIGHT_CALLS"
-  rg -q '^run pytest .*tests/domains/test_importer\.py.*tests/eval/planning/ .*tests/sample/test_unrelated_' "$PREFLIGHT_CALLS"
-  assert_absent '^run pytest .*tests/eval/planning/test_case_1\.py' "$PREFLIGHT_CALLS"
+  rg -q '^run pytest .*tests/domains/test_importer\.py.*tests/eval/sample/ .*tests/sample/test_unrelated_' "$PREFLIGHT_CALLS"
+  assert_absent '^run pytest .*tests/eval/sample/test_case_1\.py' "$PREFLIGHT_CALLS"
 done
 git restore backend/app/domains/sample/wide.py
-rm backend/tests/eval/planning/{case.yml,test_case_{1..30}.py}
+rm backend/tests/eval/sample/{case.yml,test_case_{1..30}.py}
 
 # Added migrations on both sides must stop before Alembic or pytest runs.
 git add .

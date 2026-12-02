@@ -38,6 +38,7 @@ from app.domains.chat_runtime.schemas import (
 from app.domains.profile.models import AssessmentStatus
 from app.domains.review.direct import DirectEditInput
 from app.domains.review.schemas import DecisionInput
+from app.i18n import tr
 
 
 class Projection(BaseModel):
@@ -390,7 +391,9 @@ class TurnResponse(BaseModel):
         coerced = [
             {
                 "type": "text",
-                "text": "该历史项目草稿卡片已归档停用，请前往「目标与协作」工作台继续操作。",
+                "text": tr(
+                    "该历史项目草稿卡片已归档停用，请前往「目标与协作」工作台继续操作。"
+                ),
             }
             if isinstance(m, dict) and m.get("type") == "project_draft_card"
             else m

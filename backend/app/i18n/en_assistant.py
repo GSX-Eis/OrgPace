@@ -525,5 +525,6 @@ EN: dict[str, str] = {
     "请前往网页协作工作台核对并确认。": "Please review and confirm in the web Collaboration Workbench.",
     "该旧版部门需求协调工具已停用，请改用新版微内核协作图原语（inspect_people、inspect_graph、analyze_output、propose_graph_patch、solve_schedule、submit_patch_for_confirmation）。": "This legacy department demand coordination tool has been retired. Please use the microkernel collaboration graph primitives instead (inspect_people, inspect_graph, analyze_output, propose_graph_patch, solve_schedule, submit_patch_for_confirmation).",
     "目标与协作": "Goals & Collaboration",
+    "该历史项目草稿卡片已归档停用，请前往「目标与协作」工作台继续操作。": "This legacy project draft card has been archived and retired. Please continue in Goals & Collaboration.",
     "{message}\n可以在「{label}」操作：{href}": '{message}\nManage in "{label}": {href}',
 }

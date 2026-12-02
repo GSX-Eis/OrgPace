@@ -16,7 +16,7 @@ from app.domains.base import utc_now
 from app.domains.im.adapters.base import Adapter, ImError
 from app.domains.im.models import ImBinding, ImNotification, ImSetting
 from app.domains.im.schemas import Platform
-from app.domains.inbox.models import InboxItem, InboxKind
+from app.domains.inbox.models import InboxItem, InboxKind, InboxTargetType
 from app.domains.inbox.service import on_item_added
 from app.domains.org.models import Organization, OrgMembership
 from app.i18n import Locale, current_locale, tr, use_locale
@@ -136,7 +136,16 @@ def collab_rt_feedback_notice(
 
 
 def _retired_tracking_message(item: InboxItem) -> bool:
-    return item.message.endswith("\n/capacity?tab=assignments")
+    url = item.message.rpartition("\n")[2]
+    return (
+        getattr(item, "target_type", None)
+        in (InboxTargetType.CAPACITY_BORROWS, InboxTargetType.CAPACITY_PLANS)
+        or url == "/capacity?tab=borrows"
+        or (
+            url.startswith("/capacity?tab=incoming&demand=")
+            and url.endswith("&plans=1")
+        )
+    )
 
 
 @contextmanager
