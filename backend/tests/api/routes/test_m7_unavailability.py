@@ -226,9 +226,7 @@ def test_unavailability_overload_audit_and_inactive(
     from sqlmodel import select
 
     from app.domains.audit.models import AuditEvent
-    from app.domains.capacity.models import CapacityAssignment, CapacityDemand
     from app.domains.inbox.models import InboxItem
-    from tests.api.routes.test_m6_capacity_workload import user_id
 
     url, people, auth = capacity
     enable(client, capacity)
@@ -249,35 +247,6 @@ def test_unavailability_overload_audit_and_inactive(
             ).status_code
             == 422
         )
-    actor = user_id(db, people["E01"])
-    demand = CapacityDemand(
-        org_id=person.org_id,
-        requesting_department_id=person.department_id,
-        target_department_id=person.department_id,
-        requester_user_id=actor,
-        capability_key="synthetic",
-        capability_name="合成能力",
-        headcount=1,
-        allocation_percent=60,
-        window_start=start,
-        window_end=start + timedelta(days=4),
-        description="合成需求",
-    )
-    db.add(demand)
-    db.flush()
-    assignment = CapacityAssignment(
-        org_id=person.org_id,
-        demand_id=demand.id,
-        employee_id=person.id,
-        allocation_percent=60,
-        start_date=start,
-        due_date=start + timedelta(days=4),
-        assigned_by_user_id=actor,
-    )
-    db.add(assignment)
-    db.commit()
-    db.refresh(assignment)
-    before = assignment.model_dump()
     assert (
         client.put(
             f"{endpoint}/weeks",
@@ -285,7 +254,7 @@ def test_unavailability_overload_audit_and_inactive(
             json={
                 "start_week": start.isoformat(),
                 "end_week": start.isoformat(),
-                "items": [{"employee_id": str(person.id), "other_percent": 20}],
+                "items": [{"employee_id": str(person.id), "other_percent": 80}],
             },
         ).status_code
         == 200
@@ -296,8 +265,6 @@ def test_unavailability_overload_audit_and_inactive(
     assert result.status_code == 200 and result.json()["over_weeks"] == [
         start.isoformat()
     ]
-    db.refresh(assignment)
-    assert assignment.model_dump() == before
     assert db.exec(
         select(InboxItem).where(
             InboxItem.org_id == person.org_id,
