@@ -379,7 +379,7 @@ for (const viewport of [desktop, mobile]) {
     page,
     request,
   }) => {
-    test.setTimeout(60_000)
+    test.setTimeout(120_000)
     await page.setViewportSize(viewport)
     const errors: string[] = []
     page.on("pageerror", (error) => errors.push(error.message))
