@@ -682,39 +682,99 @@ def test_d060_inbox_detail_revoked_permissions_and_isolation(
 def test_historical_extension_link_degrades_gracefully_without_retired_table_queries(
     capacity_demo: tuple, db: Session, client: TestClient
 ) -> None:
+    from datetime import date
+
     from sqlalchemy import event
+
+    from app.domains.base import utc_now
 
     url, employees, auth = capacity_demo
     e02 = employees["E02"]
+    e02_user_id = db.exec(
+        select(OrgMembership.user_id).where(
+            OrgMembership.org_id == e02.org_id, OrgMembership.employee_id == e02.id
+        )
+    ).one()
+    now = utc_now()
+    legacy_demand_id = uuid4()
+    legacy_assignment_id = uuid4()
     legacy_ext_id = uuid4()
+    legacy_link_id = uuid4()
+
+    assert e02.department_id is not None
+    db.execute(
+        text(
+            "INSERT INTO capacity_demand "
+            "(id, org_id, created_at, requesting_department_id, requester_user_id, target_department_id, "
+            "capability_key, capability_name, window_start, window_end, description, status, revision, extra_capabilities) "
+            "VALUES (:id, :org_id, :now, :dept_id, :user_id, :dept_id, 'python', 'Python', :d0, :d1, 'legacy demand', 'submitted', 1, '[]'::jsonb)"
+        ),
+        {
+            "id": legacy_demand_id,
+            "org_id": e02.org_id,
+            "now": now,
+            "dept_id": e02.department_id,
+            "user_id": e02_user_id,
+            "d0": date(2026, 1, 5),
+            "d1": date(2026, 1, 9),
+        },
+    )
+    db.execute(
+        text(
+            "INSERT INTO capacity_assignment "
+            "(id, org_id, created_at, demand_id, employee_id, allocation_percent, due_date, status, assigned_by_user_id) "
+            "VALUES (:id, :org_id, :now, :demand_id, :emp_id, 50, :due, 'active', :user_id)"
+        ),
+        {
+            "id": legacy_assignment_id,
+            "org_id": e02.org_id,
+            "now": now,
+            "demand_id": legacy_demand_id,
+            "emp_id": e02.id,
+            "due": date(2026, 1, 9),
+            "user_id": e02_user_id,
+        },
+    )
+    db.execute(
+        text(
+            "INSERT INTO capacity_extension_request "
+            "(id, org_id, created_at, assignment_id, requested_due_date, status, reason) "
+            "VALUES (:id, :org_id, :now, :assignment_id, :due, 'pending', 'legacy extension')"
+        ),
+        {
+            "id": legacy_ext_id,
+            "org_id": e02.org_id,
+            "now": now,
+            "assignment_id": legacy_assignment_id,
+            "due": date(2026, 1, 16),
+        },
+    )
+
     item = InboxItem(
         org_id=e02.org_id,
         recipient_employee_id=e02.id,
+        recipient_user_id=e02_user_id,
         kind=InboxKind.CAPACITY,
-        target_type=InboxTargetType.REVIEWS_EXTENSION,
+        target_type=InboxTargetType.CAPACITY_OUTGOING,
         target_id=legacy_ext_id,
         message="历史延期申请回执",
     )
     add_item(db, item)
     db.execute(
         text(
-            "INSERT INTO capacity_inbox_link (id, org_id, inbox_item_id, extension_request_id) "
-            "VALUES (:id, :org_id, :item_id, :ext_id)"
+            "INSERT INTO capacity_inbox_link (id, org_id, created_at, inbox_item_id, extension_request_id) "
+            "VALUES (:id, :org_id, :now, :item_id, :ext_id)"
         ),
         {
-            "id": uuid4(),
+            "id": legacy_link_id,
             "org_id": e02.org_id,
+            "now": now,
             "item_id": item.id,
             "ext_id": legacy_ext_id,
         },
     )
     db.commit()
 
-    e02_user_id = db.exec(
-        select(OrgMembership.user_id).where(
-            OrgMembership.org_id == e02.org_id, OrgMembership.employee_id == e02.id
-        )
-    ).one()
     e02_principal = get_org_principal(e02.org_id, db.get_one(User, e02_user_id), db)
     statements: list[str] = []
 
@@ -752,6 +812,28 @@ def test_historical_extension_link_degrades_gracefully_without_retired_table_que
         assert marked.json()["message"] == REDACTED_EXTENSION_RECEIPT_MESSAGE
     finally:
         event.remove(db.get_bind(), "before_cursor_execute", record_sql)
+        db.rollback()
+        db.execute(
+            text("DELETE FROM capacity_inbox_link WHERE id = :id"),
+            {"id": legacy_link_id},
+        )
+        db.execute(
+            text("DELETE FROM inbox_item WHERE id = :id"),
+            {"id": item.id},
+        )
+        db.execute(
+            text("DELETE FROM capacity_extension_request WHERE id = :id"),
+            {"id": legacy_ext_id},
+        )
+        db.execute(
+            text("DELETE FROM capacity_assignment WHERE id = :id"),
+            {"id": legacy_assignment_id},
+        )
+        db.execute(
+            text("DELETE FROM capacity_demand WHERE id = :id"),
+            {"id": legacy_demand_id},
+        )
+        db.commit()
 
     assert not any(
         "capacity_extension_request" in sql
