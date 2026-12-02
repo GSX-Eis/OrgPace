@@ -17,6 +17,21 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 
 from app.domains.base import TenantRecord, enum_type, tenant_fk, utc_now
+from app.domains.capacity.retired_planning_models import (
+    OptionKind as OptionKind,
+)
+from app.domains.capacity.retired_planning_models import (
+    PlanningCase as PlanningCase,
+)
+from app.domains.capacity.retired_planning_models import (
+    PlanningOption as PlanningOption,
+)
+from app.domains.capacity.retired_planning_models import (
+    PlanningSnapshot as PlanningSnapshot,
+)
+from app.domains.capacity.retired_planning_models import (
+    PlanVerdict as PlanVerdict,
+)
 
 
 def member_fk(column: str) -> ForeignKeyConstraint:

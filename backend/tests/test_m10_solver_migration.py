@@ -3,7 +3,7 @@ from sqlalchemy import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from app.domains.planning.models import (
+from app.domains.capacity.retired_planning_models import (
     OptionKind,
     PlanningCase,
     PlanningOption,
