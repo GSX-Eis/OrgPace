@@ -753,7 +753,6 @@ def test_historical_extension_link_degrades_gracefully_without_retired_table_que
     item = InboxItem(
         org_id=e02.org_id,
         recipient_employee_id=e02.id,
-        recipient_user_id=e02_user_id,
         kind=InboxKind.CAPACITY,
         target_type=InboxTargetType.CAPACITY_OUTGOING,
         target_id=legacy_ext_id,
