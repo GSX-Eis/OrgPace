@@ -1414,7 +1414,7 @@ def test_nere1911_draft_goal_uuid_salt_roundtrip_single_and_isomorphic_group(
     assert s_pv.goal_id == expected_single
     s_pr = cg.propose_patch(po, tx_db, None, s_pt, new_goal=ng, now=NOW)
     assert cg.decode_patch(s_pr.ops).ops[0].work.goal_id == str(expected_single)  # type: ignore[union-attr]
-    s_detail = queries.get_patch_detail(pb, tx_db, s_pr.id, now=NOW)
+    s_detail = queries.get_patch_detail(pb, tx_db, s_pr.id)
     assert s_detail.my_pending_roles == (cm.ApprovalRole.SELF_CONSENT,)
     _dp(pb, tx_db, s_pr.id)
     assert tx_db.get_one(CP, s_pr.id).status == PS.COMMITTED
@@ -1435,12 +1435,12 @@ def test_nere1911_draft_goal_uuid_salt_roundtrip_single_and_isomorphic_group(
     assert cg.decode_patch(g_prs[1].ops).ops[0].work.goal_id == str(g1_exp)  # type: ignore[union-attr]
 
     # Query pending roles, reverse-order decide, and explicit _approval_state consistency
-    assert queries.get_patch_detail(
-        pa, tx_db, g_prs[0].id, now=NOW
-    ).my_pending_roles == (cm.ApprovalRole.SELF_CONSENT,)
-    assert queries.get_patch_detail(
-        pb, tx_db, g_prs[1].id, now=NOW
-    ).my_pending_roles == (cm.ApprovalRole.SELF_CONSENT,)
+    assert queries.get_patch_detail(pa, tx_db, g_prs[0].id).my_pending_roles == (
+        cm.ApprovalRole.SELF_CONSENT,
+    )
+    assert queries.get_patch_detail(pb, tx_db, g_prs[1].id).my_pending_roles == (
+        cm.ApprovalRole.SELF_CONSENT,
+    )
     # Decide member 1 first, then member 0 to commit
     _dp(pb, tx_db, g_prs[1].id)
     assert tx_db.get_one(CP, g_prs[1].id).status == PS.PENDING
