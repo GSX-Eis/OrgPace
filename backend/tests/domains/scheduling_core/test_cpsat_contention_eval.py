@@ -204,10 +204,25 @@ def _assert_zero_hard_violations(
                 if req.required:
                     assert g.person_satisfies_requirement(p, req)
         for ws in st.iter_weeks(expected_start, expected_end):
-            covered = {
-                c.person_id for c in work_comms if c.start_date <= ws <= c.end_date
-            }
-            assert len(covered) == in_w.headcount
+            seg_start = max(expected_start, ws)
+            seg_end = min(expected_end, ws + timedelta(days=6))
+            full_week = [
+                c
+                for c in work_comms
+                if c.start_date <= seg_start and c.end_date >= seg_end
+            ]
+            overlapping = [
+                c
+                for c in work_comms
+                if c.start_date <= seg_end and c.end_date >= seg_start
+            ]
+            covered_people = {c.person_id for c in full_week}
+            assert (
+                len(full_week)
+                == len(overlapping)
+                == len(covered_people)
+                == in_w.headcount
+            )
         independent_delay_weeks += delay_weeks
     assert independent_delay_weeks == result.total_delay_weeks
     for (pid, ws), assigned in load.items():
@@ -258,9 +273,20 @@ def test_contention_eval_parity_and_determinism(key: str) -> None:
         assert (filled, -delay_score) > (rule_filled, -rule_delay + 4)
 
 
-@pytest.mark.parametrize(("start_shift", "end_shift"), [(7, 7), (0, -7)])
+@pytest.mark.parametrize(
+    ("start_shift", "end_shift", "edge_offsets"),
+    [
+        (7, 7, ((7, 20),)),
+        (0, -7, ((0, 6),)),
+        (0, 0, ((0, 0), (7, 13))),
+    ],
+    ids=["shift-7d", "shorten-7d", "mid-week-gap"],
+)
 def test_contention_eval_rejects_false_fill(
-    monkeypatch: pytest.MonkeyPatch, start_shift: int, end_shift: int
+    monkeypatch: pytest.MonkeyPatch,
+    start_shift: int,
+    end_shift: int,
+    edge_offsets: tuple[tuple[int, int], ...],
 ) -> None:
     key = "replay-multi-capability-01"
     graph, _, _ = _roles_to_world_graph(EVAL_CASES[key])
@@ -270,9 +296,19 @@ def test_contention_eval_rejects_false_fill(
         window_start=work.window_start + timedelta(days=start_shift),
         window_end=work.window_end + timedelta(days=end_shift),
     )
-    edge = CE("bad", "001", work.work_id, 50, bad.window_start, bad.window_end)
+    edges = tuple(
+        CE(
+            f"bad-{i}",
+            "001",
+            work.work_id,
+            50,
+            work.window_start + timedelta(days=s),
+            work.window_start + timedelta(days=e),
+        )
+        for i, (s, e) in enumerate(edge_offsets)
+    )
     result = ca.SolveResult(
-        replace(graph, works=(bad,), commitments=(edge,)), ("1",), (), 0
+        replace(graph, works=(bad,), commitments=edges), ("1",), (), 0
     )
     monkeypatch.setattr(ca.CpSatGraphSolver, "solve", lambda *a, **kw: result)
     with pytest.raises(AssertionError):
