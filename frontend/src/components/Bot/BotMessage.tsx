@@ -7,7 +7,6 @@ import type {
   Claim,
   PlanCard,
   ProfileEditAction,
-  ProjectDraftAction,
   QuestionAction,
   RequestAction,
   ReviewAction,
@@ -19,8 +18,6 @@ import { StatusBadge } from "@/components/Profile/StatusBadge"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { safeNext } from "@/utils"
-import { FeasibilityCard } from "./FeasibilityCard"
-import { ProjectDraftMessage } from "./ProjectDraftMessage"
 import { previewHistoryLabel, type RequestCard } from "./requestCards"
 
 export type BotAction =
@@ -29,36 +26,25 @@ export type BotAction =
   | ReviewAction
   | ProfileEditAction
   | CapacityAction
-  | ProjectDraftAction
 
 function assistantText(text: string) {
   const detailLinks =
-    /(?:\[([^\]\n]+)\]\()?((?<![\w:/=&.-])\/(employees\/|capacity\?tab=projects&project=)([\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}))(?![\w/-])\)?/g
+    /(?:\[([^\]\n]+)\]\()?((?<![\w:/=&.-])\/employees\/([\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}))(?![\w/-])\)?/g
   let cursor = 0
   const parts = Array.from(text.matchAll(detailLinks)).flatMap((match) => {
-    const [whole, label, path, prefix, id] = match
+    const [whole, label, path, id] = match
     const before = text.slice(cursor, match.index)
     cursor = match.index + (label ? whole.length : path.length)
-    const link =
-      prefix === "employees/" ? (
-        <Link
-          key={match.index}
-          to="/employees/$employeeId"
-          params={{ employeeId: id }}
-          className="underline"
-        >
-          {label ?? path}
-        </Link>
-      ) : (
-        <Link
-          key={match.index}
-          to="/capacity"
-          search={{ tab: "projects", project: id }}
-          className="underline"
-        >
-          {label ?? path}
-        </Link>
-      )
+    const link = (
+      <Link
+        key={match.index}
+        to="/employees/$employeeId"
+        params={{ employeeId: id }}
+        className="underline"
+      >
+        {label ?? path}
+      </Link>
+    )
     return [before, link]
   })
   return parts.concat(text.slice(cursor))
@@ -93,15 +79,14 @@ export function BotMessage({
     changes_requested: t("bot.statuses.changes_requested"),
     rejected: t("bot.statuses.rejected"),
   }
-  if (message.type === "feasibility_card")
-    return <FeasibilityCard card={message} />
-  if (message.type === "project_draft_card")
+  if (
+    message.type === "feasibility_card" ||
+    message.type === "project_draft_card"
+  )
     return (
-      <ProjectDraftMessage
-        card={message}
-        disabled={disabled}
-        onConfirm={onAction}
-      />
+      <section className="rounded-xl border bg-background p-4 text-sm text-muted-foreground">
+        <p>{t("bot.legacyCardRetired")}</p>
+      </section>
     )
   const displayLevel = (claim: Claim | null | undefined, key: string) =>
     claim?.level_name ??

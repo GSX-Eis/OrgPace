@@ -14,8 +14,6 @@
     "decided": "Profile review outcome"
   },
   "capacityLinks": {
-    "openPlans": "Open plans",
-    "openBorrows": "Open borrow requests",
     "viewReviews": "View pending reviews",
     "viewDetails": "View details",
     "openAdminAssistant": "Open Admin Assistant",

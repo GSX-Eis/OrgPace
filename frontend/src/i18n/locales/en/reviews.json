@@ -6,28 +6,9 @@
     "filters": {
       "all": "All",
       "profile": "Profile Changes",
-      "workload": "Workload & Extensions",
-      "demand": "Collaboration Demands",
-      "borrow": "Borrow Confirmations"
+      "workload": "Workload & Extensions"
     },
     "emptyAll": "No pending reviews",
-    "legacyArchiveNotice": "Legacy collaboration demand and borrow approvals are archived (read-only). Please handle new collaboration confirmations in Goals & Collab; personal workload adjustment reviews remain active here.",
-    "borrowBadge": "Borrow confirmation",
-    "borrowMine": "Awaiting your confirmation",
-    "borrowSelect": "Awaiting candidate selection",
-    "handleAction": "Review",
-    "demand": {
-      "paginationAria": "Collaboration demands pagination",
-      "prevPage": "Previous",
-      "nextPage": "Next",
-      "pageSummary": "Page {{page}} · {{count}} total",
-      "legacyRepliedBadge": "Legacy reply pending schedule",
-      "badge": "Collaboration demand",
-      "viewDetails": "View details",
-      "assistantPrompt": "Please simulate and help me respond to department demand {{id}} ({{capability}}, {{start}} to {{end}}).",
-      "draftWithAssistant": "Draft with Assistant",
-      "empty": "No pending demands"
-    },
     "profile": {
       "countStatus": "{{count}} pending review(s)",
       "badge": "Profile change",

@@ -232,10 +232,7 @@ export function BotConversation({
     }),
     onSuccess: (result, input, startedAt) => {
       refreshProfileQueries()
-      if (
-        input.action === "confirm_project_draft" ||
-        input.action === "confirm_capacity"
-      )
+      if (input.action === "confirm_capacity")
         void invalidateCapacityAll(client, orgId)
       if (initialization.current !== startedAt) return
       if (input.action === "confirm_review") {
@@ -435,9 +432,6 @@ export function BotConversation({
       ? [{ ...entry, payload: { ...entry.payload, messages: filtered } }]
       : []
   })
-  const latestProjectDraft = cards
-    .reverse()
-    .find((message) => message.type === "project_draft_card")
   return (
     <>
       <div
@@ -493,11 +487,7 @@ export function BotConversation({
                           ? requestHistory.get(message)
                           : undefined
                       }
-                      disabled={
-                        busy ||
-                        (message.type === "project_draft_card" &&
-                          message !== latestProjectDraft)
-                      }
+                      disabled={busy}
                       onAction={(action) => send.mutate(action)}
                     />
                   ))

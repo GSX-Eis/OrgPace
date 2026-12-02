@@ -8,7 +8,6 @@ import {
   readRtEvent,
 } from "@/components/Bot/assistantSearch"
 import { BotConversation } from "@/components/Bot/BotPanel"
-import { FeishuProjectDraft } from "@/components/Bot/ProjectDraftMessage"
 import { useBotConversations } from "@/components/Bot/SessionHistory"
 import { OrgState } from "@/components/Profile/OrgState"
 import { PeopleSearchFallback } from "@/components/Profile/PeopleSearchFallback"
@@ -28,8 +27,6 @@ const assistantSearch = (
   mode?: AssistantMode
   prompt?: string
   session?: string
-  draft?: string
-  org?: string
   find?: boolean
   collab_goal?: string
   rt_event?: string
@@ -40,8 +37,6 @@ const assistantSearch = (
       : undefined,
   prompt: typeof search.prompt === "string" ? search.prompt : undefined,
   session: typeof search.session === "string" ? search.session : undefined,
-  draft: typeof search.draft === "string" ? search.draft : undefined,
-  org: typeof search.org === "string" ? search.org : undefined,
   find: search.find === true ? true : undefined,
   collab_goal:
     typeof search.collab_goal === "string" && search.collab_goal
@@ -58,19 +53,14 @@ export const Route = createFileRoute("/_layout/assistant")({
 
 function AssistantPage() {
   const { t } = useTranslation()
-  const { memberships, roles, managedDepartmentIds } = useOrg()
+  const { roles, managedDepartmentIds } = useOrg()
   const { org, employeeId, mode, searchMode, storageKey } =
     useAssistantWorkspace()
   const location = useLocation()
-  const {
-    prompt,
-    session,
-    draft,
-    org: linkedOrg,
-    find,
-    collab_goal,
-    rt_event,
-  } = assistantSearch(location.search, location.searchStr)
+  const { prompt, session, find, collab_goal, rt_event } = assistantSearch(
+    location.search,
+    location.searchStr,
+  )
   const rtPrompt = collab_goal
     ? t("bot.rtFeedbackBanner.prompt", {
         goalId: collab_goal,
@@ -104,7 +94,7 @@ function AssistantPage() {
   }, [])
   const isOrgAdmin = roles.includes("org_admin")
   const canFindPeople = isOrgAdmin || roles.includes("dept_manager")
-  const historyOrgId = canFindPeople && !draft ? org?.id : undefined
+  const historyOrgId = canFindPeople ? org?.id : undefined
   const useAdminHistory = isOrgAdmin && (!personal || !employeeId)
   const botHistory = useBotConversations(
     useAdminHistory ? undefined : historyOrgId,
@@ -117,14 +107,6 @@ function AssistantPage() {
   const modelAvailable = (useAdminHistory ? adminHistory : botHistory).data
     ?.model_available
   if (!org) return <OrgState />
-  if (draft) {
-    const membership = memberships.find((item) => item.org.id === linkedOrg)
-    return membership?.employee_id ? (
-      <FeishuProjectDraft key={draft} orgId={membership.org.id} draft={draft} />
-    ) : (
-      <p role="alert">{t("bot.cannotOpenProjectDraft")}</p>
-    )
-  }
   return (
     <section
       aria-label={
