@@ -597,6 +597,10 @@ def _overlay_pending_holds(
     return replace(graph, people=np, commitments=(*graph.commitments, *add_g))
 
 
+def _draft_goal_salt(is_group: bool, member_index: int = 0) -> str | None:
+    return f"grp:{member_index}" if is_group else None
+
+
 def _draft_goal_uuid(oid: UUID, ng: NewGoalDraftInput, salt: str | None = None) -> UUID:
     raw = json.dumps(ng.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
     pfx = f"orgpace-new-goal:{oid}:{salt}:" if salt else f"orgpace-new-goal:{oid}:"
@@ -673,7 +677,10 @@ def _resolve_target(
     assert ng is not None
     _check_new_goal(db, p, oid, ng)
     assert p.user_id is not None
-    eg, win = _draft_goal_uuid(oid, ng), (ng.target_start, ng.target_end)
+    eg, win = (
+        _draft_goal_uuid(oid, ng, salt=_draft_goal_salt(False)),
+        (ng.target_start, ng.target_end),
+    )
     fg = _load_graph_multi(db, oid, (), now, holds=False, ngs=((eg, ng),))
     return None, eg, p.user_id, win, _rebind_patch_goal(patch, eg), fg
 
@@ -1027,7 +1034,7 @@ def _resolve_group_targets(
             )
         else:
             assert m.new_goal is not None and p.user_id is not None
-            eg = _draft_goal_uuid(oid, m.new_goal, salt=f"grp:{idx}")
+            eg = _draft_goal_uuid(oid, m.new_goal, salt=_draft_goal_salt(True, idx))
             ngs.append((eg, m.new_goal))
             res.append(
                 (
@@ -1344,6 +1351,22 @@ def _require_web_user(p: Principal, via: str, msg: str) -> UUID:
     return p.user_id
 
 
+def _group_member_index(db: Session, oid: UUID, pr: cm.CollabPatch) -> int:
+    assert pr.patch_group_id is not None
+    CP = cm.CollabPatch
+    ids = list(
+        db.exec(
+            select(CP.id)
+            .where(CP.org_id == oid, CP.patch_group_id == pr.patch_group_id)
+            .order_by(col(CP.created_at), col(CP.id))
+        ).all()
+    )
+    try:
+        return ids.index(pr.id)
+    except ValueError as exc:
+        raise CollabNotFound() from exc
+
+
 def _approval_state(
     db: Session,
     oid: UUID,
@@ -1351,6 +1374,8 @@ def _approval_state(
     pr: cm.CollabPatch,
     patch: sc.GraphPatch,
     now: datetime,
+    *,
+    group_idx: int | None = None,
 ) -> tuple[
     Principal,
     cp.ApprovalPlan,
@@ -1364,7 +1389,13 @@ def _approval_state(
         plan = _resolve_plan(db, oid, goal, proposer, formal, patch)
     else:
         ng = NewGoalDraftInput.model_validate(pr.new_goal_payload)
-        dg = _draft_goal_uuid(oid, ng)
+        is_grp = pr.patch_group_id is not None
+        g_idx = (
+            _group_member_index(db, oid, pr)
+            if is_grp and group_idx is None
+            else (group_idx or 0)
+        )
+        dg = _draft_goal_uuid(oid, ng, salt=_draft_goal_salt(is_grp, g_idx))
         formal = _load_graph_multi(db, oid, (), now, holds=False, ngs=((dg, ng),))
         ref = (pr.proposed_by_user_id, (ng.target_start, ng.target_end))
         plan = _resolve_plan(
@@ -1629,7 +1660,7 @@ def _commit_group_locked(
             _draft_goal_uuid(
                 p.org_id,
                 ng := NewGoalDraftInput.model_validate(pr.new_goal_payload),
-                salt=f"grp:{i}" if pr.patch_group_id is not None else None,
+                salt=_draft_goal_salt(pr.patch_group_id is not None, i),
             ),
             ng,
         )
@@ -1821,8 +1852,9 @@ def _propose_resolved(
             patch_group_id=gid_grp,
             status=cm.PatchStatus.PENDING,
             hold_expires_at=hold_exp,
+            created_at=eff_now + timedelta(microseconds=i),
         )
-        for bkw in base_kws
+        for i, bkw in enumerate(base_kws)
     ]
     session.add_all(prs)
     session.flush()
@@ -1961,7 +1993,7 @@ def decide_patch(
     if any(uid == r.proposed_by_user_id for r in prs):
         raise cp.SelfApprovalForbidden()
     prop, plan, existing, done, approvers = _approval_state(
-        session, principal.org_id, goal, pr, patch, eff_now
+        session, principal.org_id, goal, pr, patch, eff_now, group_idx=idx
     )
     va, oid, pb = (
         cp.ApprovalPolicy.verify_approver,
@@ -2034,7 +2066,7 @@ def decide_patch(
             continue
         m_g = gmap[m_pr.goal_id] if m_pr.goal_id is not None else None
         _, m_pl, _, m_done, m_ap = _approval_state(
-            session, oid, m_g, m_pr, m_pt, eff_now
+            session, oid, m_g, m_pr, m_pt, eff_now, group_idx=m_idx
         )
         if not (m_pl.can_direct_commit or _all_done(m_pl, m_done)):
             return pr
@@ -2075,10 +2107,10 @@ def commit_patch(
         False,
     )
     prop: Principal | None = None
-    for m_pr, m_pt in zip(prs, patches, strict=True):
+    for m_idx, (m_pr, m_pt) in enumerate(zip(prs, patches, strict=True)):
         m_g = gmap[m_pr.goal_id] if m_pr.goal_id is not None else None
         m_prop, m_pl, _, m_done, m_ap = _approval_state(
-            session, oid, m_g, m_pr, m_pt, eff_now
+            session, oid, m_g, m_pr, m_pt, eff_now, group_idx=m_idx
         )
         prop = prop or m_prop
         auth_uids.add(m_pr.proposed_by_user_id)

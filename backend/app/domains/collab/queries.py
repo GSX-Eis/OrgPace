@@ -758,6 +758,8 @@ def _pending_roles_for(
     goal: cm.CollabGoal | None,
     apps: Sequence[cm.CollabPatchApproval],
     now: datetime,
+    *,
+    group_idx: int | None = None,
 ) -> tuple[cm.ApprovalRole, ...]:
     if (
         patch.status != cm.PatchStatus.PENDING
@@ -775,7 +777,7 @@ def _pending_roles_for(
         dec = patch_codec.decode_patch(patch.ops)
         patch_codec.validate_patch_scope(goal.id if goal is not None else None, dec)
         _, plan, _, done, _ = commit_gate._approval_state(
-            db, oid, goal, patch, dec, now
+            db, oid, goal, patch, dec, now, group_idx=group_idx
         )
     except (
         patch_codec.PatchInvalid,
@@ -866,14 +868,14 @@ def _serialize_patch(
         v_rej = v_rej or (not rad.is_redacted and rad.decision == "rejected")
         ak: dict[str, Any] = {"approval_role": a.approval_role, "reason": rad.reason}
         ak |= {"decision": rad.decision, "is_redacted": rad.is_redacted}
-        if sid is not None and not sok and auid is None:
+        if not sok or auid is None:
             if (ak_k := (a.approval_role, rad.decision, rad.is_redacted)) in seen_ra:
                 continue
             seen_ra.add(ak_k)
         else:
             ak |= {"id": a.id, "via": a.via, "approver_user_id": auid}
-            ak["subject_employee_id"] = sid if sok else None
-            ak["subject_employee_name"] = semp.display_name if sok and semp else None
+            ak["subject_employee_id"] = sid
+            ak["subject_employee_name"] = semp.display_name if semp else None
         out.append(PatchApprovalOut(**ak))
     fr = _neutral_fail_reason(patch, r_rej, v_rej)
     upd: dict[str, Any] = {
@@ -967,8 +969,11 @@ def _query_patches(
             any(not x.is_redacted and x.decision == "rejected" for x in rads),
         )
     grp_sums: dict[UUID, list[PatchGroupMemberSummary]] = defaultdict(list)
+    grp_idx: dict[UUID, int] = {}
     for mr in grp_rows:
         mh, _ = _holder(mr)
+        if (gid := mr.patch_group_id) is not None:
+            grp_idx[mr.id] = len(grp_sums[gid])
         if mh is not None and (gid := mr.patch_group_id) is not None:
             r_rej_g, v_rej_g = grp_red[gid]
             grp_sums[gid].append(
@@ -986,7 +991,9 @@ def _query_patches(
             continue
         goal = goals.get(r.goal_id) if r.goal_id is not None else None
         pa = amap.get(r.id, ())
-        roles = _pending_roles_for(p, db, r, goal, pa, eff_now)
+        roles = _pending_roles_for(
+            p, db, r, goal, pa, eff_now, group_idx=grp_idx.get(r.id)
+        )
         if not (pending_for_me and not roles):
             gms = (
                 tuple(grp_sums.get(r.patch_group_id, ()))
@@ -1122,7 +1129,7 @@ def _validate_exclude_patch(
             if gid is not None:
                 ok = ep_dec.ops == dec.ops
             elif new_goal is not None and ep.new_goal_payload is not None:
-                eg = cg._draft_goal_uuid(oid, new_goal)
+                eg = cg._draft_goal_uuid(oid, new_goal, salt=cg._draft_goal_salt(False))
                 ok = (
                     cg.NewGoalDraftInput.model_validate(ep.new_goal_payload) == new_goal
                 )
