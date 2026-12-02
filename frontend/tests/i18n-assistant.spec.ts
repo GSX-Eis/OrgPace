@@ -90,6 +90,7 @@ test("work bot renders English UI, cards, and session history", async ({
         ],
       },
       {
+        // Historical retired payload kept to verify English fallback rendering.
         type: "project_draft_card",
         project: {
           title: "Mobile Checkout Redesign",
@@ -99,7 +100,7 @@ test("work bot renders English UI, cards, and session history", async ({
         },
         fields: [{ label: "Requester", value: "Product Operations" }],
         actions: [{ action: "confirm_project_draft", card_id: cardId }],
-      },
+      } as unknown as TurnResponse["messages"][number],
       {
         type: "question_card",
         id: crypto.randomUUID(),

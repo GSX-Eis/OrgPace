@@ -8,8 +8,6 @@ from app.domains.base import utc_now
 from app.domains.capacity import calendar
 from app.domains.capacity.forecast import FORECAST_HORIZON_WEEKS, refresh_org_forecasts
 from app.domains.capacity.models import (
-    CapacityAssignment,
-    CapacityDemand,
     CapacitySetting,
     CapacityWeek,
     CapacityWeekForecast,
@@ -319,37 +317,7 @@ def test_forecast_manager_apis_permissions_and_triggers(
     w0 = calendar.this_week(db, org_id)
     w5 = w0 + timedelta(weeks=5)
 
-    # Active assignment signal in [w0, w0+4w) + set_weeks triggers forecast refresh automatically.
-    mgr_uid = user_id(db, e01)
-    demand = CapacityDemand(
-        org_id=org_id,
-        requesting_department_id=e04.department_id,
-        target_department_id=e02.department_id,
-        requester_user_id=mgr_uid,
-        capability_key="synthetic",
-        capability_name="合成能力",
-        headcount=1,
-        allocation_percent=20,
-        window_start=w0,
-        window_end=w0 + timedelta(weeks=2),
-        description="合成远期预测测试需求",
-    )
-    db.add(demand)
-    db.flush()
-    db.add(
-        CapacityAssignment(
-            org_id=org_id,
-            demand_id=demand.id,
-            employee_id=e02.id,
-            allocation_percent=20,
-            start_date=w0,
-            due_date=w0 + timedelta(weeks=2),
-            assigned_by_user_id=mgr_uid,
-        )
-    )
-    db.commit()
-
-    # set_weeks triggers forecast refresh for E02 (90% at w0; assignments do not interfere, w5 decays to round_5(90*0.65^5)=10%).
+    # set_weeks triggers forecast refresh for E02 (90% at w0; w5 decays to round_5(90*0.65^5)=10%).
     res = client.put(
         f"{url}/capacity/weeks",
         headers=auth["manager"],

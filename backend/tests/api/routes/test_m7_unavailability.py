@@ -1,17 +1,73 @@
 from collections.abc import Generator
 from datetime import timedelta
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlmodel import Session, delete
+from sqlmodel import Session, delete, select
 
 from app.domains.capacity.calendar import this_week
-from app.domains.capacity.models import CapacityUnavailability
-from tests.api.routes import test_m6_capacity_mcp, test_m6_capacity_workload
+from app.domains.capacity.models import CapacitySetting, CapacityUnavailability
+from app.domains.org.models import OrgMembership
+from app.models import User
+from tests.api.routes import test_m6_capacity_workload
 from tests.api.routes.test_m6_capacity_workload import enable
 
 workload_capacity = test_m6_capacity_workload.capacity
-mcp_capacity = test_m6_capacity_mcp.capacity
+
+
+@pytest.fixture
+def mcp_capacity(
+    request: pytest.FixtureRequest,
+    workload_capacity: tuple,
+    db: Session,
+    client: TestClient,
+) -> Generator[tuple]:
+    del client
+    request.getfixturevalue("enable_external_mcp")
+    _, people, _ = workload_capacity
+    org_id = people["E01"].org_id
+    e01_member = db.exec(
+        select(OrgMembership).where(
+            OrgMembership.org_id == org_id,
+            OrgMembership.employee_id == people["E01"].id,
+        )
+    ).one()
+    db.add(
+        CapacitySetting(
+            org_id=org_id, enabled=True, updated_by_user_id=e01_member.user_id
+        )
+    )
+    if (
+        db.exec(
+            select(OrgMembership).where(
+                OrgMembership.org_id == org_id,
+                OrgMembership.employee_id == people["E04"].id,
+            )
+        ).first()
+        is None
+    ):
+        user = User(
+            username=str(uuid4()),
+            email=f"{uuid4()}@example.com",
+            hashed_password="unused",
+        )
+        db.add(user)
+        db.flush()
+        db.add(
+            OrgMembership(org_id=org_id, user_id=user.id, employee_id=people["E04"].id)
+        )
+    db.commit()
+    try:
+        yield people, {}, {}
+    finally:
+        db.rollback()
+        db.exec(
+            delete(CapacityUnavailability).where(
+                CapacityUnavailability.org_id == org_id
+            )
+        )
+        db.commit()
 
 
 @pytest.fixture
@@ -272,18 +328,13 @@ def test_requester_cannot_read_unavailability(
     mcp_capacity: tuple,
     db: Session,
     client: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import json
 
-    from app.mcp import server as mcp_server
-    from tests.api.routes.test_m6_capacity_mcp import listing, use
     from tests.api.routes.test_m6_capacity_workload import headers
+    from tests.api.routes.test_mcp import call, initialize, token_for
 
-    # Phase 5 Batch 5a retirement boundary: this test seeds a demand via legacy MCP submit_demand.
-    monkeypatch.setattr(mcp_server, "_PHASE5A_LEGACY_MCP_TOOLS_TEST_COMPAT", True)
-
-    people, body, auth = mcp_capacity
+    people, _body, _auth = mcp_capacity
     person = people["E04"]
     base = f"/api/v1/orgs/{person.org_id}/capacity"
     private = {
@@ -296,6 +347,9 @@ def test_requester_cannot_read_unavailability(
     )
     assert row.status_code == 200, row.text
     requester = headers(db, people["E02"])
+    requester_mcp = initialize(
+        client, token_for(db, people["E02"])[0], name="Capacity client"
+    )
     params = {
         "employee_id": str(person.id),
         "from": private["start_date"],
@@ -319,23 +373,23 @@ def test_requester_cannot_read_unavailability(
         ).status_code
         == 404
     )
-    created = use(client, auth["a"], "submit_demand", body)
-    for name, args in [
-        ("get_demand", {"demand_id": created["id"]}),
-        ("list_demands", {}),
-        ("get_my_workload", {}),
-        (
-            "capacity_reference",
-            {k: body[k] for k in ("target_department_id", "capability_key")},
-        ),
-    ]:
-        raw = json.dumps(use(client, auth["a"], name, args))
-        assert (
-            row.json()["id"] not in raw
-            and private["start_date"] not in raw
-            and "unavailability" not in raw
-        )
-    assert not any("unavailability" in name for name in listing(client, auth["a"]))
+    wl_res = call(client, requester_mcp, "get_my_workload", {})
+    assert not wl_res.get("isError"), wl_res
+    raw = json.dumps(wl_res["structuredContent"])
+    assert (
+        row.json()["id"] not in raw
+        and private["start_date"] not in raw
+        and "unavailability" not in raw
+    )
+    listed = client.post(
+        "/mcp",
+        headers=requester_mcp,
+        json={"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
+    )
+    assert listed.status_code == 200, listed.text
+    tool_names = [t["name"] for t in listed.json()["result"]["tools"]]
+    assert not any("unavailability" in name for name in tool_names)
+    assert "submit_demand" not in tool_names
     db.exec(
         delete(CapacityUnavailability).where(
             CapacityUnavailability.org_id == person.org_id

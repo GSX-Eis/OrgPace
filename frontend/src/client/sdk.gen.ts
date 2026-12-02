@@ -114,9 +114,6 @@ import type {
   botActData,
   botActErrors,
   botActResponses,
-  botConfirmFeishuProjectDraftData,
-  botConfirmFeishuProjectDraftErrors,
-  botConfirmFeishuProjectDraftResponses,
   botCreateSessionData,
   botCreateSessionErrors,
   botCreateSessionResponses,
@@ -129,9 +126,6 @@ import type {
   botListSessionsData,
   botListSessionsErrors,
   botListSessionsResponses,
-  botReadFeishuProjectDraftData,
-  botReadFeishuProjectDraftErrors,
-  botReadFeishuProjectDraftResponses,
   botSettingsGetBotSettingsData,
   botSettingsGetBotSettingsErrors,
   botSettingsGetBotSettingsResponses,
@@ -185,24 +179,12 @@ import type {
   capabilityTemplatesPreviewTemplateResponses,
   capabilityTemplatesReadTemplatesData,
   capabilityTemplatesReadTemplatesResponses,
-  capacityCapacityReferenceData,
-  capacityCapacityReferenceErrors,
-  capacityCapacityReferenceResponses,
   capacityCommitCapacityCarryOverData,
   capacityCommitCapacityCarryOverErrors,
   capacityCommitCapacityCarryOverResponses,
-  capacityCreateAssignmentData,
-  capacityCreateAssignmentErrors,
-  capacityCreateAssignmentResponses,
   capacityCreateCapacityForecastEventData,
   capacityCreateCapacityForecastEventErrors,
   capacityCreateCapacityForecastEventResponses,
-  capacityDecideBorrowRequestData,
-  capacityDecideBorrowRequestErrors,
-  capacityDecideBorrowRequestResponses,
-  capacityDecideExtensionRequestData,
-  capacityDecideExtensionRequestErrors,
-  capacityDecideExtensionRequestResponses,
   capacityDecideWorkloadRequestData,
   capacityDecideWorkloadRequestErrors,
   capacityDecideWorkloadRequestResponses,
@@ -218,48 +200,15 @@ import type {
   capacityGetCapacitySettingsData,
   capacityGetCapacitySettingsErrors,
   capacityGetCapacitySettingsResponses,
-  capacityGetDemandBasisData,
-  capacityGetDemandBasisErrors,
-  capacityGetDemandBasisResponses,
-  capacityGetDemandData,
-  capacityGetDemandErrors,
-  capacityGetDemandHistoryData,
-  capacityGetDemandHistoryErrors,
-  capacityGetDemandHistoryResponses,
-  capacityGetDemandResponses,
   capacityGetMyWorkloadData,
   capacityGetMyWorkloadErrors,
   capacityGetMyWorkloadResponses,
-  capacityGetProjectData,
-  capacityGetProjectErrors,
-  capacityGetProjectResponses,
-  capacityListBorrowRequestsData,
-  capacityListBorrowRequestsErrors,
-  capacityListBorrowRequestsResponses,
-  capacityListCapacityDepartmentsData,
-  capacityListCapacityDepartmentsErrors,
-  capacityListCapacityDepartmentsResponses,
   capacityListCapacityForecastEventsData,
   capacityListCapacityForecastEventsErrors,
   capacityListCapacityForecastEventsResponses,
   capacityListCapacityForecastPoliciesData,
   capacityListCapacityForecastPoliciesErrors,
   capacityListCapacityForecastPoliciesResponses,
-  capacityListDemandAssignmentsData,
-  capacityListDemandAssignmentsErrors,
-  capacityListDemandAssignmentsResponses,
-  capacityListDemandsData,
-  capacityListDemandsErrors,
-  capacityListDemandsResponses,
-  capacityListExtensionRequestsData,
-  capacityListExtensionRequestsErrors,
-  capacityListExtensionRequestsResponses,
-  capacityListMyAssignmentsData,
-  capacityListMyAssignmentsErrors,
-  capacityListMyAssignmentsResponses,
-  capacityListProjectsData,
-  capacityListProjectsErrors,
-  capacityListProjectsResponses,
   capacityListUnavailabilityData,
   capacityListUnavailabilityErrors,
   capacityListUnavailabilityResponses,
@@ -278,9 +227,6 @@ import type {
   capacityPreviewCapacityCarryOverRevertData,
   capacityPreviewCapacityCarryOverRevertErrors,
   capacityPreviewCapacityCarryOverRevertResponses,
-  capacityProposeChangeData,
-  capacityProposeChangeErrors,
-  capacityProposeChangeResponses,
   capacityPutCapacitySettingsData,
   capacityPutCapacitySettingsErrors,
   capacityPutCapacitySettingsResponses,
@@ -290,69 +236,24 @@ import type {
   capacityRegisterUnavailabilityData,
   capacityRegisterUnavailabilityErrors,
   capacityRegisterUnavailabilityResponses,
-  capacityReplyDemandData,
-  capacityReplyDemandErrors,
-  capacityReplyDemandResponses,
-  capacityRequestExtensionData,
-  capacityRequestExtensionErrors,
-  capacityRequestExtensionResponses,
   capacityRequestWorkloadChangeData,
   capacityRequestWorkloadChangeErrors,
   capacityRequestWorkloadChangeResponses,
   capacityResetCapacityForecastsData,
   capacityResetCapacityForecastsErrors,
   capacityResetCapacityForecastsResponses,
-  capacityRespondDemandData,
-  capacityRespondDemandErrors,
-  capacityRespondDemandResponses,
   capacityRevertCapacityCarryOverData,
   capacityRevertCapacityCarryOverErrors,
   capacityRevertCapacityCarryOverResponses,
   capacitySetCapacityWeeksData,
   capacitySetCapacityWeeksErrors,
   capacitySetCapacityWeeksResponses,
-  capacitySubmitDemandData,
-  capacitySubmitDemandErrors,
-  capacitySubmitDemandResponses,
-  capacitySubmitProjectData,
-  capacitySubmitProjectErrors,
-  capacitySubmitProjectResponses,
-  capacityTrackingCreateAssignmentFeedbackData,
-  capacityTrackingCreateAssignmentFeedbackErrors,
-  capacityTrackingCreateAssignmentFeedbackResponses,
-  capacityTrackingGetAssignmentTrackingData,
-  capacityTrackingGetAssignmentTrackingErrors,
-  capacityTrackingGetAssignmentTrackingResponses,
-  capacityTrackingGetDemandTrackingRiskData,
-  capacityTrackingGetDemandTrackingRiskErrors,
-  capacityTrackingGetDemandTrackingRiskResponses,
-  capacityTrackingLinkAssignmentTaskData,
-  capacityTrackingLinkAssignmentTaskErrors,
-  capacityTrackingLinkAssignmentTaskResponses,
-  capacityTrackingListActiveBorrowAssignmentsData,
-  capacityTrackingListActiveBorrowAssignmentsErrors,
-  capacityTrackingListActiveBorrowAssignmentsResponses,
-  capacityTrackingListFeedbackAssignmentsData,
-  capacityTrackingListFeedbackAssignmentsErrors,
-  capacityTrackingListFeedbackAssignmentsResponses,
-  capacityTrackingSearchAssignmentTasksData,
-  capacityTrackingSearchAssignmentTasksErrors,
-  capacityTrackingSearchAssignmentTasksResponses,
-  capacityTrackingUnlinkAssignmentTaskData,
-  capacityTrackingUnlinkAssignmentTaskErrors,
-  capacityTrackingUnlinkAssignmentTaskResponses,
-  capacityUpdateAssignmentData,
-  capacityUpdateAssignmentErrors,
-  capacityUpdateAssignmentResponses,
   capacityUpdateCapacityForecastEventData,
   capacityUpdateCapacityForecastEventErrors,
   capacityUpdateCapacityForecastEventResponses,
   capacityUpsertCapacityForecastPolicyData,
   capacityUpsertCapacityForecastPolicyErrors,
   capacityUpsertCapacityForecastPolicyResponses,
-  capacityWithdrawProposalData,
-  capacityWithdrawProposalErrors,
-  capacityWithdrawProposalResponses,
   changeRequestsReadChangeRequestsData,
   changeRequestsReadChangeRequestsErrors,
   changeRequestsReadChangeRequestsResponses,
@@ -645,21 +546,6 @@ import type {
   peopleSearchSearchPeopleData,
   peopleSearchSearchPeopleErrors,
   peopleSearchSearchPeopleResponses,
-  planningAssessFeasibilityData,
-  planningAssessFeasibilityErrors,
-  planningAssessFeasibilityResponses,
-  planningCreateCaseData,
-  planningCreateCaseErrors,
-  planningCreateCaseResponses,
-  planningCreateOptionData,
-  planningCreateOptionErrors,
-  planningCreateOptionResponses,
-  planningGetCaseData,
-  planningGetCaseErrors,
-  planningGetCaseResponses,
-  planningReviseOptionData,
-  planningReviseOptionErrors,
-  planningReviseOptionResponses,
   privateCreateSetupTokenData,
   privateCreateSetupTokenErrors,
   privateCreateSetupTokenResponses,
@@ -854,401 +740,6 @@ export class CapacityService {
       security: [{ scheme: "bearer", type: "http" }],
       url: "/api/v1/orgs/{org_id}/capacity/unavailability/{unavailability_id}",
       ...options,
-    })
-  }
-
-  /**
-   * List Demand Assignments
-   */
-  public static listDemandAssignments<ThrowOnError extends boolean = true>(
-    options: Options<capacityListDemandAssignmentsData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).get<
-      capacityListDemandAssignmentsResponses,
-      capacityListDemandAssignmentsErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/demands/{demand_id}/assignments",
-      ...options,
-    })
-  }
-
-  /**
-   * Create Assignment
-   */
-  public static createAssignment<ThrowOnError extends boolean = true>(
-    options: Options<capacityCreateAssignmentData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).post<
-      capacityCreateAssignmentResponses,
-      capacityCreateAssignmentErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/demands/{demand_id}/assignments",
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...options.headers,
-      },
-    })
-  }
-
-  /**
-   * Update Assignment
-   */
-  public static updateAssignment<ThrowOnError extends boolean = true>(
-    options: Options<capacityUpdateAssignmentData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).patch<
-      capacityUpdateAssignmentResponses,
-      capacityUpdateAssignmentErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/assignments/{assignment_id}",
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...options.headers,
-      },
-    })
-  }
-
-  /**
-   * List My Assignments
-   */
-  public static listMyAssignments<ThrowOnError extends boolean = true>(
-    options: Options<capacityListMyAssignmentsData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).get<
-      capacityListMyAssignmentsResponses,
-      capacityListMyAssignmentsErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/assignments/me",
-      ...options,
-    })
-  }
-
-  /**
-   * List Capacity Departments
-   */
-  public static listCapacityDepartments<ThrowOnError extends boolean = true>(
-    options: Options<capacityListCapacityDepartmentsData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).get<
-      capacityListCapacityDepartmentsResponses,
-      capacityListCapacityDepartmentsErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/departments",
-      ...options,
-    })
-  }
-
-  /**
-   * Capacity Reference
-   */
-  public static capacityReference<ThrowOnError extends boolean = true>(
-    options: Options<capacityCapacityReferenceData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).get<
-      capacityCapacityReferenceResponses,
-      capacityCapacityReferenceErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/reference",
-      ...options,
-    })
-  }
-
-  /**
-   * List Projects
-   */
-  public static listProjects<ThrowOnError extends boolean = true>(
-    options: Options<capacityListProjectsData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).get<
-      capacityListProjectsResponses,
-      capacityListProjectsErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/projects",
-      ...options,
-    })
-  }
-
-  /**
-   * Submit Project
-   */
-  public static submitProject<ThrowOnError extends boolean = true>(
-    options: Options<capacitySubmitProjectData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).post<
-      capacitySubmitProjectResponses,
-      capacitySubmitProjectErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/projects",
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...options.headers,
-      },
-    })
-  }
-
-  /**
-   * Get Project
-   */
-  public static getProject<ThrowOnError extends boolean = true>(
-    options: Options<capacityGetProjectData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).get<
-      capacityGetProjectResponses,
-      capacityGetProjectErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/projects/{project_id}",
-      ...options,
-    })
-  }
-
-  /**
-   * List Demands
-   */
-  public static listDemands<ThrowOnError extends boolean = true>(
-    options: Options<capacityListDemandsData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).get<
-      capacityListDemandsResponses,
-      capacityListDemandsErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/demands",
-      ...options,
-    })
-  }
-
-  /**
-   * Submit Demand
-   */
-  public static submitDemand<ThrowOnError extends boolean = true>(
-    options: Options<capacitySubmitDemandData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).post<
-      capacitySubmitDemandResponses,
-      capacitySubmitDemandErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/demands",
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...options.headers,
-      },
-    })
-  }
-
-  /**
-   * Get Demand
-   */
-  public static getDemand<ThrowOnError extends boolean = true>(
-    options: Options<capacityGetDemandData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).get<
-      capacityGetDemandResponses,
-      capacityGetDemandErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/demands/{demand_id}",
-      ...options,
-    })
-  }
-
-  /**
-   * Get Demand History
-   */
-  public static getDemandHistory<ThrowOnError extends boolean = true>(
-    options: Options<capacityGetDemandHistoryData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).get<
-      capacityGetDemandHistoryResponses,
-      capacityGetDemandHistoryErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/demands/{demand_id}/history",
-      ...options,
-    })
-  }
-
-  /**
-   * Get Demand Basis
-   */
-  public static getDemandBasis<ThrowOnError extends boolean = true>(
-    options: Options<capacityGetDemandBasisData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).get<
-      capacityGetDemandBasisResponses,
-      capacityGetDemandBasisErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/demands/{demand_id}/basis",
-      ...options,
-    })
-  }
-
-  /**
-   * Reply Demand
-   */
-  public static replyDemand<ThrowOnError extends boolean = true>(
-    options: Options<capacityReplyDemandData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).post<
-      capacityReplyDemandResponses,
-      capacityReplyDemandErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/demands/{demand_id}/reply",
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...options.headers,
-      },
-    })
-  }
-
-  /**
-   * Propose Change
-   */
-  public static proposeChange<ThrowOnError extends boolean = true>(
-    options: Options<capacityProposeChangeData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).post<
-      capacityProposeChangeResponses,
-      capacityProposeChangeErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/demands/{demand_id}/change",
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...options.headers,
-      },
-    })
-  }
-
-  /**
-   * Respond Demand
-   */
-  public static respondDemand<ThrowOnError extends boolean = true>(
-    options: Options<capacityRespondDemandData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).post<
-      capacityRespondDemandResponses,
-      capacityRespondDemandErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/demands/{demand_id}/respond",
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...options.headers,
-      },
-    })
-  }
-
-  /**
-   * List Borrow Requests
-   */
-  public static listBorrowRequests<ThrowOnError extends boolean = true>(
-    options: Options<capacityListBorrowRequestsData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).get<
-      capacityListBorrowRequestsResponses,
-      capacityListBorrowRequestsErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/borrow-requests",
-      ...options,
-    })
-  }
-
-  /**
-   * Decide Borrow Request
-   */
-  public static decideBorrowRequest<ThrowOnError extends boolean = true>(
-    options: Options<capacityDecideBorrowRequestData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).post<
-      capacityDecideBorrowRequestResponses,
-      capacityDecideBorrowRequestErrors,
-      ThrowOnError
-    >({
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/borrow-requests/{line_id}/decision",
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...options.headers,
-      },
-    })
-  }
-
-  /**
-   * Withdraw Proposal
-   */
-  public static withdrawProposal<ThrowOnError extends boolean = true>(
-    options: Options<capacityWithdrawProposalData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).post<
-      capacityWithdrawProposalResponses,
-      capacityWithdrawProposalErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/proposals/{proposal_id}/withdraw",
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...options.headers,
-      },
     })
   }
 
@@ -1691,234 +1182,6 @@ export class CapacityService {
         "Content-Type": "application/json",
         ...options.headers,
       },
-    })
-  }
-
-  /**
-   * Request Extension
-   */
-  public static requestExtension<ThrowOnError extends boolean = true>(
-    options: Options<capacityRequestExtensionData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).post<
-      capacityRequestExtensionResponses,
-      capacityRequestExtensionErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/assignments/{assignment_id}/extension-requests",
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...options.headers,
-      },
-    })
-  }
-
-  /**
-   * List Extension Requests
-   */
-  public static listExtensionRequests<ThrowOnError extends boolean = true>(
-    options: Options<capacityListExtensionRequestsData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).get<
-      capacityListExtensionRequestsResponses,
-      capacityListExtensionRequestsErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/extension-requests",
-      ...options,
-    })
-  }
-
-  /**
-   * Decide Extension Request
-   */
-  public static decideExtensionRequest<ThrowOnError extends boolean = true>(
-    options: Options<capacityDecideExtensionRequestData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).post<
-      capacityDecideExtensionRequestResponses,
-      capacityDecideExtensionRequestErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/extension-requests/{request_id}/decision",
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...options.headers,
-      },
-    })
-  }
-}
-
-export class CapacityTrackingService {
-  /**
-   * List Active Borrow Assignments
-   */
-  public static trackingListActiveBorrowAssignments<
-    ThrowOnError extends boolean = true,
-  >(
-    options: Options<
-      capacityTrackingListActiveBorrowAssignmentsData,
-      ThrowOnError
-    >,
-  ) {
-    return (options.client ?? client).get<
-      capacityTrackingListActiveBorrowAssignmentsResponses,
-      capacityTrackingListActiveBorrowAssignmentsErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/assignments/active-borrows",
-      ...options,
-    })
-  }
-
-  /**
-   * List Feedback Assignments
-   */
-  public static trackingListFeedbackAssignments<
-    ThrowOnError extends boolean = true,
-  >(
-    options: Options<capacityTrackingListFeedbackAssignmentsData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).get<
-      capacityTrackingListFeedbackAssignmentsResponses,
-      capacityTrackingListFeedbackAssignmentsErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/assignments/feedback",
-      ...options,
-    })
-  }
-
-  /**
-   * Create Assignment Feedback
-   */
-  public static trackingCreateAssignmentFeedback<
-    ThrowOnError extends boolean = true,
-  >(
-    options: Options<
-      capacityTrackingCreateAssignmentFeedbackData,
-      ThrowOnError
-    >,
-  ) {
-    return (options.client ?? client).post<
-      capacityTrackingCreateAssignmentFeedbackResponses,
-      capacityTrackingCreateAssignmentFeedbackErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/assignments/{assignment_id}/feedback",
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...options.headers,
-      },
-    })
-  }
-
-  /**
-   * Get Assignment Tracking
-   */
-  public static trackingGetAssignmentTracking<
-    ThrowOnError extends boolean = true,
-  >(options: Options<capacityTrackingGetAssignmentTrackingData, ThrowOnError>) {
-    return (options.client ?? client).get<
-      capacityTrackingGetAssignmentTrackingResponses,
-      capacityTrackingGetAssignmentTrackingErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/assignments/{assignment_id}/tracking",
-      ...options,
-    })
-  }
-
-  /**
-   * Search Assignment Tasks
-   */
-  public static trackingSearchAssignmentTasks<
-    ThrowOnError extends boolean = true,
-  >(options: Options<capacityTrackingSearchAssignmentTasksData, ThrowOnError>) {
-    return (options.client ?? client).get<
-      capacityTrackingSearchAssignmentTasksResponses,
-      capacityTrackingSearchAssignmentTasksErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/assignments/{assignment_id}/tasks/search",
-      ...options,
-    })
-  }
-
-  /**
-   * Link Assignment Task
-   */
-  public static trackingLinkAssignmentTask<ThrowOnError extends boolean = true>(
-    options: Options<capacityTrackingLinkAssignmentTaskData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).post<
-      capacityTrackingLinkAssignmentTaskResponses,
-      capacityTrackingLinkAssignmentTaskErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/assignments/{assignment_id}/tasks",
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...options.headers,
-      },
-    })
-  }
-
-  /**
-   * Unlink Assignment Task
-   */
-  public static trackingUnlinkAssignmentTask<
-    ThrowOnError extends boolean = true,
-  >(options: Options<capacityTrackingUnlinkAssignmentTaskData, ThrowOnError>) {
-    return (options.client ?? client).delete<
-      capacityTrackingUnlinkAssignmentTaskResponses,
-      capacityTrackingUnlinkAssignmentTaskErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/assignments/{assignment_id}/tasks/{task_id}",
-      ...options,
-    })
-  }
-
-  /**
-   * Get Demand Tracking Risk
-   */
-  public static trackingGetDemandTrackingRisk<
-    ThrowOnError extends boolean = true,
-  >(options: Options<capacityTrackingGetDemandTrackingRiskData, ThrowOnError>) {
-    return (options.client ?? client).get<
-      capacityTrackingGetDemandTrackingRiskResponses,
-      capacityTrackingGetDemandTrackingRiskErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/capacity/demands/{demand_id}/tracking",
-      ...options,
     })
   }
 }
@@ -2388,114 +1651,6 @@ export class CollabService {
       responseType: "json",
       security: [{ scheme: "bearer", type: "http" }],
       url: "/api/v1/orgs/{org_id}/collab/settings",
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...options.headers,
-      },
-    })
-  }
-}
-
-export class PlanningService {
-  /**
-   * Assess Feasibility
-   */
-  public static assessFeasibility<ThrowOnError extends boolean = true>(
-    options: Options<planningAssessFeasibilityData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).post<
-      planningAssessFeasibilityResponses,
-      planningAssessFeasibilityErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/planning/feasibility",
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...options.headers,
-      },
-    })
-  }
-
-  /**
-   * Create Case
-   */
-  public static createCase<ThrowOnError extends boolean = true>(
-    options: Options<planningCreateCaseData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).post<
-      planningCreateCaseResponses,
-      planningCreateCaseErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/planning/demands/{demand_id}/cases",
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...options.headers,
-      },
-    })
-  }
-
-  /**
-   * Get Case
-   */
-  public static getCase<ThrowOnError extends boolean = true>(
-    options: Options<planningGetCaseData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).get<
-      planningGetCaseResponses,
-      planningGetCaseErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/planning/cases/{case_id}",
-      ...options,
-    })
-  }
-
-  /**
-   * Create Option
-   */
-  public static createOption<ThrowOnError extends boolean = true>(
-    options: Options<planningCreateOptionData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).post<
-      planningCreateOptionResponses,
-      planningCreateOptionErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/planning/cases/{case_id}/options",
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...options.headers,
-      },
-    })
-  }
-
-  /**
-   * Revise Option
-   */
-  public static reviseOption<ThrowOnError extends boolean = true>(
-    options: Options<planningReviseOptionData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).post<
-      planningReviseOptionResponses,
-      planningReviseOptionErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/orgs/{org_id}/planning/cases/{case_id}/options/{option_id}/revise",
       ...options,
       headers: {
         "Content-Type": "application/json",
@@ -3271,42 +2426,6 @@ export class BotService {
         "Content-Type": "application/json",
         ...options.headers,
       },
-    })
-  }
-
-  /**
-   * Read Feishu Project Draft
-   */
-  public static readFeishuProjectDraft<ThrowOnError extends boolean = true>(
-    options: Options<botReadFeishuProjectDraftData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).get<
-      botReadFeishuProjectDraftResponses,
-      botReadFeishuProjectDraftErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/bot/sessions/project-drafts/feishu",
-      ...options,
-    })
-  }
-
-  /**
-   * Confirm Feishu Project Draft
-   */
-  public static confirmFeishuProjectDraft<ThrowOnError extends boolean = true>(
-    options: Options<botConfirmFeishuProjectDraftData, ThrowOnError>,
-  ) {
-    return (options.client ?? client).post<
-      botConfirmFeishuProjectDraftResponses,
-      botConfirmFeishuProjectDraftErrors,
-      ThrowOnError
-    >({
-      responseType: "json",
-      security: [{ scheme: "bearer", type: "http" }],
-      url: "/api/v1/bot/sessions/project-drafts/feishu",
-      ...options,
     })
   }
 

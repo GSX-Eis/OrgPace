@@ -33,9 +33,11 @@ from tests.api.routes.test_m8_employee_session_visibility import (
     demo as demo,  # noqa: F401
 )
 from tests.api.routes.test_m8_session_scope import _headers
+from tests.api.routes.test_m8_session_scope import (
+    coordination as coordination,  # noqa: F401
+)
 from tests.domains.test_im_gateway import principal
 
-pytest_plugins = ("tests.api.routes.test_m8_coordination_tools",)
 NOTICE = "人员范围有变化，请重新提问"
 
 

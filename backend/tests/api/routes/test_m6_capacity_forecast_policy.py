@@ -12,8 +12,6 @@ from app.domains.audit.models import AuditEvent
 from app.domains.capacity import calendar
 from app.domains.capacity.forecast import FORECAST_HORIZON_WEEKS, refresh_org_forecasts
 from app.domains.capacity.models import (
-    CapacityAssignment,
-    CapacityDemand,
     CapacityForecastEvent,
     CapacityForecastPolicy,
     CapacityWeek,
@@ -30,7 +28,6 @@ from app.domains.org.models import (
 from app.domains.source.models import SourceConnection
 from app.domains.work.models import Task
 from app.models import User
-from tests.api.routes.test_m6_capacity_demand import demand as demand
 from tests.api.routes.test_m6_capacity_workload import (
     capacity as capacity,
 )
@@ -171,32 +168,6 @@ def test_policy_inheritance_presets_and_bidirectional_regression(
                 attributes={"people": [{"id": "jira-e02-policy", "role": "assignee"}]},
             )
         )
-    demand_row = CapacityDemand(
-        org_id=org_id,
-        requesting_department_id=e04.department_id,
-        target_department_id=parent_dept_id,
-        requester_user_id=admin_uid,
-        capability_key="synthetic",
-        capability_name="合成能力",
-        headcount=1,
-        allocation_percent=20,
-        window_start=w0,
-        window_end=w0 + timedelta(weeks=2),
-        description="信号测试需求",
-    )
-    db.add(demand_row)
-    db.flush()
-    db.add(
-        CapacityAssignment(
-            org_id=org_id,
-            demand_id=demand_row.id,
-            employee_id=e02.id,
-            allocation_percent=20,
-            start_date=w0,
-            due_date=w0 + timedelta(weeks=2),
-            assigned_by_user_id=admin_uid,
-        )
-    )
     db.commit()
 
     # 1. Org default: retention_rate=0.5 (regular balanced, halves each week)
@@ -1009,7 +980,6 @@ def test_implicit_default_ignores_far_future_assignment_due_week(
     enable(client, forecast_policy_ctx)
     e01 = employees["E01"]
     e02 = employees["E02"]
-    e04 = employees["E04"]
     org_id = e02.org_id
     admin_uid = user_id(db, e01)
     w0 = calendar.this_week(db, org_id)
@@ -1024,34 +994,6 @@ def test_implicit_default_ignores_far_future_assignment_due_week(
             by_user_id=admin_uid,
         )
 
-    start_week = w0 + timedelta(weeks=6)
-    due_week = w0 + timedelta(weeks=8)
-    demand_row = CapacityDemand(
-        org_id=org_id,
-        requesting_department_id=e04.department_id,
-        target_department_id=e02.department_id,
-        requester_user_id=admin_uid,
-        capability_key="synthetic-v1-compat",
-        capability_name="合成兼容测试能力",
-        headcount=1,
-        allocation_percent=20,
-        window_start=start_week,
-        window_end=due_week,
-        description="远期在途协作兼容测试",
-    )
-    db.add(demand_row)
-    db.flush()
-    db.add(
-        CapacityAssignment(
-            org_id=org_id,
-            demand_id=demand_row.id,
-            employee_id=e02.id,
-            allocation_percent=20,
-            start_date=start_week,
-            due_date=due_week,
-            assigned_by_user_id=admin_uid,
-        )
-    )
     db.commit()
 
     refresh_org_forecasts(db, org_id)

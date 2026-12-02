@@ -125,7 +125,6 @@ def test_workers_do_not_run_periodic_tasks_after_the_hour(
     "task_name,service_name",
     [
         ("fill_defaults", "fill_department_defaults"),
-        ("refresh_tracking", "recompute"),
         ("refresh_forecasts", "refresh_org_forecasts"),
     ],
 )
