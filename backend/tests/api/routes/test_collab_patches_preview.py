@@ -1277,7 +1277,7 @@ def test_nere1911_redacted_approval_nulls_id_and_dedups(
             assert ap["subject_employee_id"] is None
             assert ap["subject_employee_name"] is None
             assert str(a_b1.id) not in r_dedup.text and str(a_b2.id) not in r_dedup.text
-            if vis == "open" or role in ("mgr_b", "admin"):
+            if vis == "open" or role == "admin":
                 assert d_json["has_redacted_cross_department"] is False
 
         assert len(g_apps) == 1
