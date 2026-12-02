@@ -52,7 +52,7 @@ def save_settings(
         row = CapacitySetting(
             org_id=principal.org_id, updated_by_user_id=principal.user_id
         )
-    row.enabled, row.requester_policy = body.enabled, body.requester_policy
+    row.enabled = body.enabled
     row.default_allocation_cap_percent = body.default_allocation_cap_percent
     row.updated_at, row.updated_by_user_id = utc_now(), principal.user_id
     session.add(row)

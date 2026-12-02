@@ -237,6 +237,11 @@ test("capacity settings, forecast policies, team workload, my workload, legacy t
 
   // Admin: capacity settings + forecast policy & fluctuation event validation
   await fixture.open(fixture.admin.access_token, "/admin/rules?tab=capacity")
+  await expect(
+    page.getByRole("button", {
+      name: /需求发起权限说明|Demand request permission guide/,
+    }),
+  ).toHaveCount(0)
   const settingsForm = page.getByRole("form", {
     name: "Capacity and demand rules",
   })

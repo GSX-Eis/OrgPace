@@ -6,7 +6,7 @@
     "filters": {
       "all": "全部",
       "profile": "画像变更",
-      "workload": "负荷与延期"
+      "workload": "负荷调整"
     },
     "emptyAll": "暂无待审批事项",
     "profile": {

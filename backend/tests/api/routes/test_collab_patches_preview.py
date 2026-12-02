@@ -1303,3 +1303,231 @@ def test_nere1911_redacted_approval_nulls_id_and_dedups(
             db.exec(tb.__table__.delete().where(cond))  # type: ignore[attr-defined]
         db.commit()
         _mode(db, env.oid, True)
+
+
+def _spy_group_idx(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[dict[UUID, int | None], dict[UUID, int | None]]:
+    seen_roles: dict[UUID, int | None] = {}
+    seen_state: dict[UUID, int | None] = {}
+    orig_roles = queries._pending_roles_for
+    orig_state = commit_gate._approval_state
+
+    def wrap_roles(*args: Any, **kwargs: Any) -> Any:
+        seen_roles[args[2].id] = kwargs.get("group_idx")
+        return orig_roles(*args, **kwargs)
+
+    def wrap_state(*args: Any, **kwargs: Any) -> Any:
+        seen_state[args[3].id] = kwargs.get("group_idx")
+        return orig_state(*args, **kwargs)
+
+    monkeypatch.setattr(queries, "_pending_roles_for", wrap_roles)
+    monkeypatch.setattr(commit_gate, "_approval_state", wrap_state)
+    return seen_roles, seen_state
+
+
+def _new_goal_draft(emp_id: UUID) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    sw, ew = W2.isoformat(), W2_E.isoformat()
+    ng = {"title": "联动新目标", "target_start": sw, "target_end": ew, "priority": 5}
+    wk = {"work_id": "tw", "goal_id": "d", "title": "联调子项", "deliverable": "D"}
+    w_op = {"op": "add_work", "work": wk | {"window_start": sw, "window_end": ew}}
+    c_op = {
+        "op": "upsert_commitment",
+        "commitment": _cm(emp_id, env_w2 := UUID(int=0), 15)["commitment"]
+        | {"work_id": "tw"},
+    }
+    del env_w2
+    return ng, [w_op, c_op]
+
+
+def test_nere1979_query_patches_group_index_ordering_and_isolation(
+    env: _Env, client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ow_u = env.refs["owner"][0]
+    b1, b2 = env.refs["emp_b1"][1], env.refs["emp_b2"][1]
+    ng, draft_ops = _new_goal_draft(b1)
+    gid_a, gid_b = u(), u()
+    a0 = u()
+    a1, a2 = sorted([u(), u()])
+    b0, b1_pid = u(), u()
+    t0 = datetime(2026, 12, 7, 10, 0, tzinfo=UTC)
+    hl = datetime(2099, 1, 1, tzinfo=UTC)
+    PK, PS = cm.PatchKind, cm.PatchStatus
+    created = [a0, a1, a2, b0, b1_pid]
+    try:
+        db.add_all(
+            [
+                cm.CollabPatch(
+                    id=a0,
+                    org_id=env.oid,
+                    goal_id=env.gid,
+                    patch_group_id=gid_a,
+                    kind=PK.PROPOSE,
+                    status=PS.PENDING,
+                    ops=[_cm(b1, env.w2, 10)],
+                    proposed_by_user_id=ow_u,
+                    created_at=t0,
+                    hold_expires_at=hl,
+                ),
+                cm.CollabPatch(
+                    id=a1,
+                    org_id=env.oid,
+                    goal_id=None,
+                    new_goal_payload=ng,
+                    patch_group_id=gid_a,
+                    kind=PK.PROPOSE,
+                    status=PS.PENDING,
+                    ops=draft_ops,
+                    proposed_by_user_id=ow_u,
+                    created_at=t0 + timedelta(minutes=1),
+                    hold_expires_at=hl,
+                ),
+                cm.CollabPatch(
+                    id=a2,
+                    org_id=env.oid,
+                    goal_id=None,
+                    new_goal_payload=ng,
+                    patch_group_id=gid_a,
+                    kind=PK.PROPOSE,
+                    status=PS.PENDING,
+                    ops=draft_ops,
+                    proposed_by_user_id=ow_u,
+                    created_at=t0 + timedelta(minutes=1),
+                    hold_expires_at=hl,
+                ),
+                cm.CollabPatch(
+                    id=b0,
+                    org_id=env.oid,
+                    goal_id=env.gid,
+                    patch_group_id=gid_b,
+                    kind=PK.PROPOSE,
+                    status=PS.PENDING,
+                    ops=[_cm(b1, env.w2, 10)],
+                    proposed_by_user_id=ow_u,
+                    created_at=t0 + timedelta(minutes=2),
+                    hold_expires_at=hl,
+                ),
+                cm.CollabPatch(
+                    id=b1_pid,
+                    org_id=env.oid,
+                    goal_id=env.gid,
+                    patch_group_id=gid_b,
+                    kind=PK.PROPOSE,
+                    status=PS.PENDING,
+                    ops=[_cm(b2, env.w2, 10)],
+                    proposed_by_user_id=ow_u,
+                    created_at=t0 + timedelta(minutes=3),
+                    hold_expires_at=hl,
+                ),
+            ]
+        )
+        db.commit()
+        seen_roles, seen_state = _spy_group_idx(monkeypatch)
+        res = _req(
+            client, env, "emp_b1", "get", "/patches", params={"status": "pending"}
+        )
+        assert res.status_code == 200
+        for pid, idx in {a0: 0, a1: 1, a2: 2, b0: 0, b1_pid: 1}.items():
+            assert seen_roles[pid] == idx
+            assert seen_state[pid] == idx
+        by_id = {item["id"]: item for item in res.json()}
+        assert [m["patch_id"] for m in by_id[str(a0)]["group_members"]] == [
+            str(a0),
+            str(a1),
+            str(a2),
+        ]
+        assert [m["patch_id"] for m in by_id[str(b0)]["group_members"]] == [
+            str(b0),
+            str(b1_pid),
+        ]
+        for pid in (a0, a1, a2, b0):
+            assert by_id[str(pid)]["my_pending_roles"] == ["self_consent"]
+        assert by_id[str(b1_pid)]["my_pending_roles"] == []
+    finally:
+        db.rollback()
+        db.exec(
+            cm.CollabPatch.__table__.delete().where(col(cm.CollabPatch.id).in_(created))  # type: ignore[attr-defined]
+        )
+        db.commit()
+
+
+def test_nere1979_query_patches_skips_missing_holder_without_shifting_group_idx(
+    env: _Env, client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ow_u = env.refs["owner"][0]
+    b1 = env.refs["emp_b1"][1]
+    ng, draft_ops = _new_goal_draft(b1)
+    gid_c = u()
+    c0, c1, c2 = u(), u(), u()
+    t0 = datetime(2026, 12, 7, 11, 0, tzinfo=UTC)
+    hl = datetime(2099, 1, 1, tzinfo=UTC)
+    PK, PS = cm.PatchKind, cm.PatchStatus
+    created = [c0, c1, c2]
+    try:
+        db.add_all(
+            [
+                cm.CollabPatch(
+                    id=c0,
+                    org_id=env.oid,
+                    goal_id=None,
+                    new_goal_payload={},
+                    patch_group_id=gid_c,
+                    kind=PK.PROPOSE,
+                    status=PS.PENDING,
+                    ops=[_cm(b1, env.w2, 10)],
+                    proposed_by_user_id=ow_u,
+                    created_at=t0,
+                    hold_expires_at=hl,
+                ),
+                cm.CollabPatch(
+                    id=c1,
+                    org_id=env.oid,
+                    goal_id=None,
+                    new_goal_payload=ng,
+                    patch_group_id=gid_c,
+                    kind=PK.PROPOSE,
+                    status=PS.PENDING,
+                    ops=draft_ops,
+                    proposed_by_user_id=ow_u,
+                    created_at=t0 + timedelta(minutes=1),
+                    hold_expires_at=hl,
+                ),
+                cm.CollabPatch(
+                    id=c2,
+                    org_id=env.oid,
+                    goal_id=env.gid,
+                    patch_group_id=gid_c,
+                    kind=PK.PROPOSE,
+                    status=PS.PENDING,
+                    ops=[_cm(b1, env.w2, 10)],
+                    proposed_by_user_id=ow_u,
+                    created_at=t0 + timedelta(minutes=2),
+                    hold_expires_at=hl,
+                ),
+            ]
+        )
+        db.commit()
+        seen_roles, seen_state = _spy_group_idx(monkeypatch)
+        res = _req(
+            client,
+            env,
+            "emp_b1",
+            "get",
+            "/patches",
+            params={"patch_group_id": str(gid_c)},
+        )
+        assert res.status_code == 200
+        rows = res.json()
+        assert [row["id"] for row in rows] == [str(c2), str(c1)]
+        for row in rows:
+            assert [m["patch_id"] for m in row["group_members"]] == [str(c1), str(c2)]
+            assert row["my_pending_roles"] == ["self_consent"]
+        assert c0 not in seen_roles and c0 not in seen_state
+        assert seen_roles[c1] == 1 and seen_state[c1] == 1
+        assert seen_roles[c2] == 2 and seen_state[c2] == 2
+    finally:
+        db.rollback()
+        db.exec(
+            cm.CollabPatch.__table__.delete().where(col(cm.CollabPatch.id).in_(created))  # type: ignore[attr-defined]
+        )
+        db.commit()

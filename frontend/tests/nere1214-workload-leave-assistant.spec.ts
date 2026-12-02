@@ -73,7 +73,7 @@ test("NERE-1214：下周负荷调整（网页与助手）、员工请假（网�
     (
       await request.put(`${base}/capacity-settings`, {
         headers,
-        data: { enabled: true, requester_policy: "everyone" },
+        data: { enabled: true },
       })
     ).ok(),
   ).toBeTruthy()
@@ -153,7 +153,7 @@ test("NERE-1214：下周负荷调整（网页与助手）、员工请假（网�
     page.getByRole("region", { name: "调整申请记录" }),
   ).toContainText("已提交，等待 合成经理林 审批")
 
-  // 经理在收件箱与「待审批 → 负荷与延期」可见，批准后下周生效
+  // 经理在收件箱与「待审批 → 负荷调整」可见，批准后下周生效
   await open(mgrToken, "/inbox")
   await expect(page.getByText(/有负荷调整申请等你审批/).first()).toBeVisible()
   await page.goto("/reviews?type=workload")

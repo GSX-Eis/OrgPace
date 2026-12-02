@@ -78,7 +78,7 @@ def enable(client: TestClient, demo: tuple) -> None:
     response = client.put(
         f"{url}/capacity-settings",
         headers=auth["admin"],
-        json={"enabled": True, "requester_policy": "everyone"},
+        json={"enabled": True},
     )
     assert response.status_code == 200, response.text
 
@@ -90,9 +90,16 @@ def test_default_disabled_and_settings_permissions(
     for role in ("admin", "manager", "employee"):
         assert client.get(f"{url}/capacity-settings", headers=auth[role]).json() == {
             "enabled": False,
-            "requester_policy": "everyone",
             "default_allocation_cap_percent": 70,
         }
+    assert (
+        client.put(
+            f"{url}/capacity-settings",
+            headers=auth["admin"],
+            json={"enabled": True, "requester_policy": "everyone"},
+        ).status_code
+        == 422
+    )
     for role in ("manager", "employee"):
         assert (
             client.put(
@@ -522,7 +529,7 @@ def test_requests_decisions_notifications_and_no_profile_change(
     week = week_body(employees["E02"].id, 0)["start_week"]
     assert [i.message for i in reviewer_items] == [
         f"{WORKLOAD_REVIEW_NOTICE}（周次 {week} 至 {week}）。"
-        "请前往「待审批 → 负荷与延期」处理。"
+        "请前往「待审批 → 负荷调整」处理。"
     ] * 2
     assert {i.message for i in employee_items} == {
         f"负荷调整申请{result}（周次 {week} 至 {week}）。"

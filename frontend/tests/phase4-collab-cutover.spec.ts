@@ -453,9 +453,10 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
       "page",
     )
     await page.goto("/reviews?type=workload")
-    await expect(
-      page.getByRole("link", { name: /^负荷与延期/ }),
-    ).toHaveAttribute("aria-current", "page")
+    await expect(page.getByRole("link", { name: /^负荷调整/ })).toHaveAttribute(
+      "aria-current",
+      "page",
+    )
 
     await reqJ("PATCH", "/api/v1/users/me/preferences", mgr, {
       preferred_locale: "en",

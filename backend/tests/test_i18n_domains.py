@@ -252,7 +252,7 @@ def test_capacity_and_planning_helpers_bilingual(
         client.put(
             f"{url}/capacity-settings",
             headers=auth["admin"],
-            json={"enabled": True, "requester_policy": "everyone"},
+            json={"enabled": True},
         ).status_code
         == 200
     )
@@ -306,7 +306,7 @@ def test_bilingual_notifications_and_im_locale(
         client.put(
             f"{url}/capacity-settings",
             headers=auth["admin"],
-            json={"enabled": True, "requester_policy": "everyone"},
+            json={"enabled": True},
         ).status_code
         == 200
     )

@@ -595,7 +595,7 @@ test("approval result notifications mark read immediately and display details di
     (
       await request.put(`${base}/capacity-settings`, {
         headers: adminHeaders,
-        data: { enabled: true, requester_policy: "everyone" },
+        data: { enabled: true },
       })
     ).ok(),
   ).toBeTruthy()

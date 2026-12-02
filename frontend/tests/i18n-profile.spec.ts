@@ -242,7 +242,7 @@ test("profile, people, org-chart, reviews, and inbox render complete English UI"
   // Enable capacity and seed workload + extension + incoming demand for reviews & inbox.
   await request.put(`${env.base}/capacity-settings`, {
     headers: adminHeaders,
-    data: { enabled: true, requester_policy: "everyone" },
+    data: { enabled: true },
   })
   const myWorkload = await (
     await request.get(`${env.base}/capacity/workloads/me`, {

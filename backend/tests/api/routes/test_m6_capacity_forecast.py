@@ -40,7 +40,6 @@ def test_default_allocation_cap_validation_audit_and_auto_refresh(
             headers=auth["admin"],
             json={
                 "enabled": True,
-                "requester_policy": "everyone",
                 "default_allocation_cap_percent": bad_cap,
             },
         )
@@ -78,7 +77,6 @@ def test_default_allocation_cap_validation_audit_and_auto_refresh(
         headers=auth["admin"],
         json={
             "enabled": True,
-            "requester_policy": "everyone",
             "default_allocation_cap_percent": 60,
         },
     )

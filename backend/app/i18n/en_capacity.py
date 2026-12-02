@@ -31,7 +31,7 @@ EN: dict[str, str] = {
     "没有可回撤的沿用记录": "No carry-forward record available to revert",
     "可回撤的沿用批次已变化，请刷新后重新核对": "The revertible carry-forward batch has changed. Refresh and check again.",
     "沿用后该周负荷已被修改，无法直接回撤": "Workload for this week was modified after carry-forward and cannot be reverted directly",
-    "有负荷调整申请等你审批（周次 {start} 至 {end}）。请前往「待审批 → 负荷与延期」处理。": "You have a workload adjustment request awaiting approval (weeks {start} to {end}). Go to Approvals -> Workload & Extensions.",
+    "有负荷调整申请等你审批（周次 {start} 至 {end}）。请前往「待审批 → 负荷调整」处理。": "You have a workload adjustment request awaiting approval (weeks {start} to {end}). Go to Approvals -> Workload.",
     "负荷调整申请已同意（周次 {start} 至 {end}）。请前往「我的负荷」查看处理结果。": "Your workload adjustment request was approved (weeks {start} to {end}). Check the result in My Workload.",
     "负荷调整申请已退回（周次 {start} 至 {end}）。请前往「我的负荷」查看处理结果。": "Your workload adjustment request was returned (weeks {start} to {end}). Check the result in My Workload.",
     "负荷调整申请已同意。请前往「我的负荷」查看处理结果。": "Your workload adjustment request was approved. Check the result in My Workload.",

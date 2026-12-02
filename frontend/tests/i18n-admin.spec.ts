@@ -546,7 +546,7 @@ test("switching language refreshes backend copy live without losing unsaved draf
   await api(
     `${base}/capacity-settings`,
     admin.access_token,
-    { enabled: true, requester_policy: "everyone" },
+    { enabled: true },
     "PUT",
   )
 

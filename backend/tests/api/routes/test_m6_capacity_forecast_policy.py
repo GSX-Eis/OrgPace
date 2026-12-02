@@ -956,7 +956,6 @@ def test_implicit_default_decoupled_from_cap_and_decays_month_1_vs_month_2(
         headers=auth["admin"],
         json={
             "enabled": True,
-            "requester_policy": "everyone",
             "default_allocation_cap_percent": 80,
         },
     )
