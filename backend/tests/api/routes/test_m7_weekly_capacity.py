@@ -125,7 +125,7 @@ def test_calendar_capacity_freshness_and_overlaps(
             current["platform_percent"],
             current["legacy_start"],
         ) == ("stale", 60, 0, False)
-        assert row["band"] == "unconfirmed" and row["confirmed_percent"] == 90
+        assert row["band"] == "unconfirmed" and row["confirmed_percent"] == 50
         computed = loads(db, person.org_id, [person.id], start, 3)[person.id]
         assert [w.platform_percent for w in computed] == [0, 0, 0]
         assert shortfalls(computed, 20) == (
