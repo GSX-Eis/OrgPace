@@ -1172,9 +1172,9 @@ def test_nere1911_redacted_approval_nulls_id_and_dedups(
     env: _Env, client: TestClient, db: Session, role: str, redacted_viewer: bool
 ) -> None:
     """NERE-1911: redacted cross-dept approvals null id/via/ids & dedup by (role, decision, is_redacted)."""
-    b1u, b1, _ = env.refs["emp_b1"]
-    b2u, b2, _ = env.refs["emp_b2"]
-    mbu, _, _ = env.refs["mgr_b"]
+    b1u, b1 = env.refs["emp_b1"][:2]
+    b2u, b2 = env.refs["emp_b2"][:2]
+    mbu = env.refs["mgr_b"][0]
     ow_u = env.refs["owner"][0]
     p_dedup, p_grp, gid_b = u(), u(), u()
     grp_id = u()
