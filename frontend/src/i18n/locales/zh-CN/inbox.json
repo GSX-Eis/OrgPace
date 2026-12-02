@@ -82,16 +82,6 @@
     "reasonLabel": "申请理由：",
     "managerReason": "经理理由："
   },
-  "extensionDetail": {
-    "reviewer": "审批人：{{name}}",
-    "time": "时间：{{time}}",
-    "capabilityLabel": "涉及能力：",
-    "changeLabel": "变更内容：",
-    "changeApproved": "原完成日期 {{before}} → 新完成日期 {{after}}",
-    "changeRequested": "原完成日期 {{before}} → 申请延至 {{after}}",
-    "reasonLabel": "申请理由：",
-    "managerReason": "经理理由："
-  },
   "approvalDetail": {
     "summaryOnly": "当前权限仅显示通知摘要",
     "reviewAction": "查看并审批",

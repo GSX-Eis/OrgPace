@@ -292,7 +292,6 @@ def test_workload_split_has_no_delayed_cycle_imports_and_keeps_facade() -> None:
         "employee": common,
         "notify_employee": common,
         "WORKLOAD_REVIEW_NOTICE": common,
-        "EXTENSION_REVIEW_NOTICE": common,
     }
     facade_dict = vars(workload)
     assert set(workload.__all__) == set(expected_sources)

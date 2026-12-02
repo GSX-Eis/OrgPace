@@ -24,7 +24,6 @@ class InboxPublic(SQLModel):
     request_id: UUID | None
     question_id: UUID | None
     workload_request_id: UUID | None = None
-    extension_request_id: UUID | None = None
     target_type: InboxTargetType | None = None
     target_id: UUID | None = None
     message: str
@@ -73,24 +72,10 @@ class InboxWorkloadRequestDetail(SQLModel):
     reviewer_name: str | None = None
 
 
-class InboxExtensionRequestDetail(SQLModel):
-    request_id: UUID
-    status: CapacityRequestResultStatus
-    capability_name: str
-    before_due_date: date | None = None
-    requested_due_date: date
-    new_due_date: date | None = None
-    reason: str
-    decision_note: str | None = None
-    decided_at: datetime | None = None
-    reviewer_name: str | None = None
-
-
 class InboxDetail(SQLModel):
     item: InboxPublic
     profile_request: InboxProfileRequestDetail | None = None
     workload_request: InboxWorkloadRequestDetail | None = None
-    extension_request: InboxExtensionRequestDetail | None = None
 
 
 class InboxList(SQLModel):

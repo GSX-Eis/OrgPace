@@ -9,9 +9,6 @@ from app.domains.base import utc_now
 from app.domains.capacity import calendar
 from app.domains.capacity import workload_weeks as ww
 from app.domains.capacity.common import (
-    EXTENSION_REVIEW_NOTICE as EXTENSION_REVIEW_NOTICE,
-)
-from app.domains.capacity.common import (
     WORKLOAD_REVIEW_NOTICE as WORKLOAD_REVIEW_NOTICE,
 )
 from app.domains.capacity.common import (

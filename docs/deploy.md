@@ -172,6 +172,44 @@ docker compose logs backup # 查看自动备份错误
 
 ## 升级与回退
 
+### Phase 5b 升级说明
+
+Phase 5b 迁移（`e62a1b2c3d4f_drop_retired_capacity_planning_tables.py`，接 `e61a1b2c3d4f`）会解除 `capacity_inbox_link.extension_request_id` 外键并删除已退役的 13 张旧部门需求与规划表（`planning_option`、`planning_snapshot`、`planning_case`、`capacity_extension_request`、`capacity_assignment_task`、`capacity_approval`、`capacity_assignment`、`capacity_proposal_line`、`capacity_proposal`、`capacity_demand_event`、`capacity_demand_dependency`、`capacity_demand`、`capacity_project`），保留全部 8+2 张个人容量/负荷与预测底座表及 6 张 `collab_*` 微内核表。
+
+1. **升级前只读备份与版本记录**：先在安装目录确认工作区干净、记录当前提交 `git rev-parse HEAD` 并保管 `.env`，然后执行只读全量备份（生成 `backups/app-*.dump` 并转存安全副本）：
+
+   ```bash
+   git rev-parse HEAD
+   ./backup.sh
+   ```
+
+2. **升级前逐表行数核验（只读 SQL）**：在 `db` 容器中执行以下查询，逐表核对 13 张退役旧表及 `capacity_inbox_link.extension_request_id` 是否全为 `0`（迁移校验覆盖已完成、已关闭、已拒绝、已过期、失败等所有终态与非终态记录，不按状态过滤）：
+
+   ```bash
+   docker compose exec -T db psql -U postgres -d app -c "
+   SELECT 'planning_option' AS table_name, count(*) AS row_count FROM planning_option
+   UNION ALL SELECT 'planning_snapshot', count(*) FROM planning_snapshot
+   UNION ALL SELECT 'planning_case', count(*) FROM planning_case
+   UNION ALL SELECT 'capacity_extension_request', count(*) FROM capacity_extension_request
+   UNION ALL SELECT 'capacity_assignment_task', count(*) FROM capacity_assignment_task
+   UNION ALL SELECT 'capacity_approval', count(*) FROM capacity_approval
+   UNION ALL SELECT 'capacity_assignment', count(*) FROM capacity_assignment
+   UNION ALL SELECT 'capacity_proposal_line', count(*) FROM capacity_proposal_line
+   UNION ALL SELECT 'capacity_proposal', count(*) FROM capacity_proposal
+   UNION ALL SELECT 'capacity_demand_event', count(*) FROM capacity_demand_event
+   UNION ALL SELECT 'capacity_demand_dependency', count(*) FROM capacity_demand_dependency
+   UNION ALL SELECT 'capacity_demand', count(*) FROM capacity_demand
+   UNION ALL SELECT 'capacity_project', count(*) FROM capacity_project
+   UNION ALL SELECT 'capacity_inbox_link.extension_request_id', count(*) FROM capacity_inbox_link WHERE extension_request_id IS NOT NULL;
+   "
+   ```
+
+3. **非空阻断处置流程（Fail-Closed）**：`e62a1b2c3d4f` 在同一事务内先对上述 13 张表与 `capacity_inbox_link` 获取 `ACCESS EXCLUSIVE` 锁；若任一计数大于 `0`，迁移将立即抛出 `RuntimeError` 列出所有非空表名及行数并完整回滚（零部分删表、零静默清空）。若既有的长期/自托管实例出现阻断：
+   - 切勿绕过校验或直接运行未备份的删表操作；查看 `docker compose logs prestart` 确认阻断表名与行数；
+   - 确认升级前 `./backup.sh` 离线备份已妥善归档并验证可恢复后，再由维护人员先将 `capacity_inbox_link.extension_request_id` 置空以解除外键关联（切勿误删 `workload_request_id` 或其他存续表行），再按外键依赖拓扑逆序对已归档确认的旧表只读导出留档并清理对应旧记录（`planning_option` → `planning_snapshot` → `planning_case` → `capacity_extension_request` → `capacity_assignment_task` → `capacity_approval` → `capacity_assignment` → `capacity_proposal_line` → `capacity_proposal` → `capacity_demand_event` → `capacity_demand_dependency` → `capacity_demand` → `capacity_project`），复跑第 2 步核验全部为 `0` 后再继续升级：保留原升级前备份，若首次使用 `./upgrade.sh origin/master`（或指定 ref）导致仓库处于 detached HEAD，重试时必须显式传入原目标 ref（例如 `./upgrade.sh origin/master`），不可执行无参数的 `./upgrade.sh`（无参数分支会执行 `git pull --ff-only`，在 detached HEAD 下无法重试）；若在普通跟踪分支且工作区干净，再执行 `./upgrade.sh`。
+
+4. **升级回退**：尽管 `e62a1b2c3d4f` 在空库下提供可逆 `downgrade` 重建空表与外键，**生产回退仍严禁仅降级数据库后继续运行旧代码**；请务必使用第 1 步生成的**升级前备份**按本节回退步骤执行（先停新版本 `docker compose stop backend worker backup` → `git checkout <升级前的提交>` → `docker compose build` → `docker compose create backend worker prestart` → `./restore.sh <升级前的备份文件>`）。
+
 升级到 M4.2 后自动起草为关闭，原来按能力、按部门的设置不保留，需要企业管理员在「数据与 AI → 模型」里打开。打开开关不会立即排队；需要首次起草时再点「开始起草」。员工本人选择不参与自动起草的设置保留。回退迁移只能重建空的分项设置，不能恢复原值；需要恢复原值时使用升级前备份。
 
 M4.2 下线管理员批量画像页面、上传模板、`profile-imports` 接口及 `import_profiles` 助手功能，改用对话附件或文字整理初始画像请求；员工本人 JSON 导入不受影响。已有待本人过目请求保留。新增 PDF 文本提取依赖精确锁定 `pypdf==6.21.4`（BSD-3-Clause，兼容 Apache-2.0）；升级需重建后端镜像。附件加密保存并按聊天保留期清理，支持图片的模型会接收本轮图片。新增员工档案字段默认关闭，启用后由管理员维护。

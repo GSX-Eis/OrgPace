@@ -750,7 +750,6 @@ test("summary-only inbox detail renders notification summary and read state when
     request_id: "00000000-0000-0000-0000-000000000123",
     question_id: null,
     workload_request_id: null,
-    extension_request_id: null,
     message: "有新的画像请求待审批",
     created_at: timestamp,
     read_at: read ? timestamp : null,
@@ -778,7 +777,6 @@ test("summary-only inbox detail renders notification summary and read state when
         item: summaryItem(),
         profile_request: null,
         workload_request: null,
-        extension_request: null,
       },
     }),
   )

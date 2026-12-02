@@ -35,7 +35,6 @@ from app.domains.inbox.schemas import (
     InboxChangeClaimSnapshot,
     InboxChangeItemDetail,
     InboxDetail,
-    InboxExtensionRequestDetail,
     InboxList,
     InboxProfileRequestDetail,
     InboxPublic,
@@ -59,27 +58,19 @@ class InboxCapacityProvider(Protocol):
         matches: ColumnElement[bool],
         skip: int,
         limit: int,
-    ) -> list[tuple[InboxItem, UUID | None, UUID | None]]: ...
+    ) -> list[tuple[InboxItem, UUID | None]]: ...
 
     def fetch_one(
         self, session: Session, scope: ColumnElement[bool], inbox_id: UUID
-    ) -> tuple[InboxItem, UUID | None, UUID | None] | None: ...
+    ) -> tuple[InboxItem, UUID | None] | None: ...
 
     def link_for(
         self, session: Session, org_id: UUID, inbox_item_id: UUID
-    ) -> tuple[UUID | None, UUID | None]: ...
+    ) -> UUID | None: ...
 
     def workload_detail(
         self, principal: Principal, session: Session, workload_request_id: UUID
     ) -> InboxWorkloadRequestDetail | None: ...
-
-    def extension_detail(
-        self, principal: Principal, session: Session, extension_request_id: UUID
-    ) -> InboxExtensionRequestDetail | None: ...
-
-    def accessible_extension_ids(
-        self, principal: Principal, session: Session, extension_request_ids: set[UUID]
-    ) -> set[UUID]: ...
 
 
 class ItemAddedHook(Protocol):
@@ -200,6 +191,22 @@ def _inbox_filter(filters: InboxReadAllInput) -> ColumnElement[bool]:
     )
 
 
+_ARCHIVED_EXTENSION_MESSAGE_PREFIXES = (
+    "有延期申请等你审批",
+    "延期申请已同意",
+    "延期申请已退回",
+    "历史延期申请",
+    "You have an extension request awaiting approval",
+    "Your extension request was approved",
+    "Your extension request was returned",
+)
+_ARCHIVED_EXTENSION_EN_PREFIXES = (
+    "You have an extension request awaiting approval",
+    "Your extension request was approved",
+    "Your extension request was returned",
+)
+
+
 def _is_unlinked_delegated_extension_receipt(item: InboxItem) -> bool:
     return (
         item.kind == InboxKind.CAPACITY
@@ -208,6 +215,18 @@ def _is_unlinked_delegated_extension_receipt(item: InboxItem) -> bool:
         and " 的延期申请（" in item.message
         and "）已由上级 " in item.message
         and item.message.endswith(" 代为审批")
+    )
+
+
+def _is_archived_extension_notice(item: InboxItem) -> bool:
+    if item.kind != InboxKind.CAPACITY or _is_unlinked_delegated_extension_receipt(
+        item
+    ):
+        return False
+    if item.message.startswith(_ARCHIVED_EXTENSION_MESSAGE_PREFIXES):
+        return True
+    return bool(
+        item.message_en and item.message_en.startswith(_ARCHIVED_EXTENSION_EN_PREFIXES)
     )
 
 
@@ -228,9 +247,7 @@ _LEGACY_CAPACITY_PREFIXES: tuple[tuple[tuple[str, ...], InboxTargetType], ...] =
     (
         (
             "有负荷调整申请等你审批",
-            "有延期申请等你审批",
             "You have a workload adjustment request awaiting approval",
-            "You have an extension request awaiting approval",
         ),
         InboxTargetType.REVIEWS_WORKLOAD,
     ),
@@ -253,7 +270,6 @@ _LEGACY_CAPACITY_PREFIXES: tuple[tuple[tuple[str, ...], InboxTargetType], ...] =
 def _resolve_target(
     item: InboxItem,
     workload_request_id: UUID | None,
-    extension_request_id: UUID | None,
     *,
     redacted: bool,
 ) -> tuple[InboxTargetType | None, UUID | None]:
@@ -266,7 +282,7 @@ def _resolve_target(
             return InboxTargetType(item.target_type), item.target_id
         except ValueError:
             pass
-    if workload_request_id is not None or extension_request_id is not None:
+    if workload_request_id is not None:
         return InboxTargetType.CAPACITY, None
     if item.kind == InboxKind.ADMIN_TODOS:
         return InboxTargetType.ASSISTANT_ADMIN, None
@@ -300,7 +316,6 @@ def _resolve_target(
 def _to_inbox_public(
     item: InboxItem,
     workload_request_id: UUID | None = None,
-    extension_request_id: UUID | None = None,
     *,
     redacted: bool = False,
     archived_extension: bool = False,
@@ -313,7 +328,7 @@ def _to_inbox_public(
     )
     any_red = redacted or archived_extension or rt_redacted
     target_type, target_id = _resolve_target(
-        item, workload_request_id, extension_request_id, redacted=any_red
+        item, workload_request_id, redacted=any_red
     )
     if rt_redacted:
         msg = tr(REDACTED_RT_FEEDBACK_MESSAGE)
@@ -328,9 +343,6 @@ def _to_inbox_public(
         update={
             "message": msg,
             "workload_request_id": workload_request_id,
-            "extension_request_id": None
-            if (redacted or archived_extension)
-            else extension_request_id,
             "target_type": target_type,
             "target_id": target_id,
         },
@@ -340,29 +352,18 @@ def _to_inbox_public(
 def _project_inbox_items(
     principal: Principal,
     session: Session,
-    rows: Sequence[tuple[InboxItem, UUID | None, UUID | None]],
+    rows: Sequence[tuple[InboxItem, UUID | None]],
 ) -> list[InboxPublic]:
-    ext_ids = {ext_id for _, _, ext_id in rows if ext_id is not None}
-    allowed_ext_ids = (
-        _capacity_provider.accessible_extension_ids(principal, session, ext_ids)
-        if (_capacity_provider is not None and ext_ids)
-        else set()
-    )
     projected: list[InboxPublic] = []
     _ca = _collab_rt_auth
-    for item, wl_id, ext_id in rows:
+    for item, wl_id in rows:
         ok_rt = _ca is not None and _ca(principal, session, item)
         rt_red = item.target_type == "collab_rt_feedback" and not ok_rt
-        archived_ext = ext_id is not None and ext_id not in allowed_ext_ids
-        red = (
-            False
-            if ext_id is not None
-            else _is_unlinked_delegated_extension_receipt(item)
-        )
+        red = _is_unlinked_delegated_extension_receipt(item)
+        archived_ext = False if red else _is_archived_extension_notice(item)
         it = _to_inbox_public(
             item,
             wl_id,
-            ext_id,
             redacted=red,
             archived_extension=archived_ext,
             rt_redacted=rt_red,
@@ -389,7 +390,7 @@ def my_inbox(
         _capacity_provider.fetch_rows(session, scope, matches, skip, limit)
         if _capacity_provider is not None
         else [
-            (row, None, None)
+            (row, None)
             for row in session.exec(
                 select(InboxItem)
                 .where(scope, matches)
@@ -453,12 +454,12 @@ def mark_read(principal: Principal, session: Session, inbox_id: UUID) -> InboxPu
         raise EmployeeRecordNotFound()
     item.read_at = item.read_at or utc_now()
     session.flush()
-    wl_id, ext_id = (
+    wl_id = (
         _capacity_provider.link_for(session, item.org_id, item.id)
         if _capacity_provider is not None
-        else (None, None)
+        else None
     )
-    return _project_inbox_items(principal, session, [(item, wl_id, ext_id)])[0]
+    return _project_inbox_items(principal, session, [(item, wl_id)])[0]
 
 
 def _reviewer_display_name(session: Session, org_id: UUID, user_id: UUID) -> str | None:
@@ -677,13 +678,13 @@ def read_inbox_detail(
         item_only = session.exec(
             select(InboxItem).where(scope, InboxItem.id == inbox_id)
         ).one_or_none()
-        found = (item_only, None, None) if item_only is not None else None
+        found = (item_only, None) if item_only is not None else None
     if found is None:
         raise EmployeeRecordNotFound()
-    item, workload_request_id, extension_request_id = found
-    projected = _project_inbox_items(
-        principal, session, [(item, workload_request_id, extension_request_id)]
-    )[0]
+    item, workload_request_id = found
+    projected = _project_inbox_items(principal, session, [(item, workload_request_id)])[
+        0
+    ]
     return InboxDetail(
         item=projected,
         profile_request=(
@@ -694,16 +695,6 @@ def read_inbox_detail(
         workload_request=(
             _capacity_provider.workload_detail(principal, session, workload_request_id)
             if (_capacity_provider is not None and workload_request_id is not None)
-            else None
-        ),
-        extension_request=(
-            _capacity_provider.extension_detail(
-                principal, session, projected.extension_request_id
-            )
-            if (
-                _capacity_provider is not None
-                and projected.extension_request_id is not None
-            )
             else None
         ),
     )
