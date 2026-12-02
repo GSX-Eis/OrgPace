@@ -154,11 +154,15 @@ def _roles_to_world_graph(
 
 
 def _assert_zero_hard_violations(
-    result: ca.SolveResult, *, allow_elastic: bool
-) -> None:
+    result: ca.SolveResult, *, allow_elastic: bool, input_graph: st.WorldGraph
+) -> int:
     g, filled = result.graph, set(result.filled_work_ids)
     assert filled.isdisjoint(result.unfilled_work_ids)
-    assert len(filled) + len(result.unfilled_work_ids) == len(g.works)
+    assert len(filled) + len(result.unfilled_work_ids) == len(input_graph.works)
+    assert {w.work_id for w in g.works} == {w.work_id for w in input_graph.works}
+    assert filled | set(result.unfilled_work_ids) == {
+        w.work_id for w in input_graph.works
+    }
     load: dict[tuple[str, date], int] = defaultdict(int)
     by_work: dict[str, list[st.CommitmentEdge]] = defaultdict(list)
     for c in g.all_commitments():
@@ -167,27 +171,45 @@ def _assert_zero_hard_violations(
         by_work[c.work_id].append(c)
         for ws in st.iter_weeks(c.start_date, c.end_date):
             load[(c.person_id, ws)] += c.allocation_percent
+    independent_delay_weeks = 0
     for wid in filled:
-        w = g.work(wid)
-        assert w is not None
+        in_w, out_w = input_graph.work(wid), g.work(wid)
+        assert in_w is not None and out_w is not None
         work_comms = by_work[wid]
+        assert work_comms
+        actual_start = min(c.start_date for c in work_comms)
+        actual_end = max(c.end_date for c in work_comms)
+        shift = actual_start - in_w.window_start
+        assert shift.days >= 0 and shift.days % 7 == 0
+        delay_weeks = shift.days // 7
+        assert 0 <= delay_weeks <= 8
+        expected_start, expected_end = (
+            in_w.window_start + shift,
+            in_w.window_end + shift,
+        )
+        assert actual_end == expected_end
+        assert out_w.window_start == expected_start
+        assert out_w.window_end == expected_end
+        expected_pct = (
+            in_w.allocation_percent
+            if in_w.allocation_percent is not None
+            else st.DEFAULT_WORK_ALLOCATION_PERCENT
+        )
         for c in work_comms:
             p = g.person(c.person_id)
             assert p is not None
-            assert c.allocation_percent == (
-                w.allocation_percent
-                if w.allocation_percent is not None
-                else st.DEFAULT_WORK_ALLOCATION_PERCENT
-            )
-            assert w.window_start <= c.start_date <= c.end_date <= w.window_end
-            for req in w.required_capabilities:
+            assert c.allocation_percent == expected_pct
+            assert expected_start <= c.start_date <= c.end_date <= expected_end
+            for req in in_w.required_capabilities:
                 if req.required:
                     assert g.person_satisfies_requirement(p, req)
-        for ws in st.iter_weeks(w.window_start, w.window_end):
+        for ws in st.iter_weeks(expected_start, expected_end):
             covered = {
                 c.person_id for c in work_comms if c.start_date <= ws <= c.end_date
             }
-            assert len(covered) == w.headcount
+            assert len(covered) == in_w.headcount
+        independent_delay_weeks += delay_weeks
+    assert independent_delay_weeks == result.total_delay_weeks
     for (pid, ws), assigned in load.items():
         wa = g.availability_for_week(pid, ws)
         assert wa is not None and (other := wa.effective_other()[0]) is not None
@@ -195,16 +217,20 @@ def _assert_zero_hard_violations(
             wa.effective_elastic_cap() if allow_elastic else wa.effective_regular_cap()
         )
         assert other + wa.external_committed_percent + assigned <= cap
-    for r in g.relations:
+    for r in input_graph.relations:
         if r.relation_type == "work_dependency" and r.target_id in filled:
             assert r.source_id in filled
             s, d = g.work(r.source_id), g.work(r.target_id)
             assert s is not None and d is not None
-            assert (
-                d.window_start > s.window_end
-                if r.kind == "finish_to_start"
-                else d.window_start >= s.window_start
-            )
+            s_comms, d_comms = by_work[r.source_id], by_work[r.target_id]
+            s_start = min(c.start_date for c in s_comms)
+            s_end = max(c.end_date for c in s_comms)
+            d_start = min(c.start_date for c in d_comms)
+            if r.kind == "finish_to_start":
+                assert d.window_start > s.window_end and d_start > s_end
+            else:
+                assert d.window_start >= s.window_start and d_start >= s_start
+    return independent_delay_weeks * 5
 
 
 def test_frozen_contention_baselines_cover_all_14_cases() -> None:
@@ -221,13 +247,36 @@ def test_contention_eval_parity_and_determinism(key: str) -> None:
     r1 = solver.solve(graph, allow_elastic=elastic, current_week=cur)
     r2 = solver.solve(graph, allow_elastic=elastic, current_week=cur)
     assert graph == before and r1 == r2
-    _assert_zero_hard_violations(r1, allow_elastic=elastic)
-    filled, delay_score = len(r1.filled_work_ids), r1.total_delay_weeks * 5
+    delay_score = _assert_zero_hard_violations(
+        r1, allow_elastic=elastic, input_graph=before
+    )
+    filled = len(r1.filled_work_ids)
     (rule_filled, rule_delay), (golden_filled, golden_delay) = GOLDEN_BASELINES[key]
     assert (filled, -delay_score) >= (rule_filled, -rule_delay)
     assert (filled, -delay_score) >= (golden_filled, -golden_delay)
     if key.startswith("trap-"):
         assert (filled, -delay_score) > (rule_filled, -rule_delay + 4)
+
+
+@pytest.mark.parametrize(("start_shift", "end_shift"), [(7, 7), (0, -7)])
+def test_contention_eval_rejects_false_fill(
+    monkeypatch: pytest.MonkeyPatch, start_shift: int, end_shift: int
+) -> None:
+    key = "replay-multi-capability-01"
+    graph, _, _ = _roles_to_world_graph(EVAL_CASES[key])
+    work = graph.works[0]
+    bad = replace(
+        work,
+        window_start=work.window_start + timedelta(days=start_shift),
+        window_end=work.window_end + timedelta(days=end_shift),
+    )
+    edge = CE("bad", "001", work.work_id, 50, bad.window_start, bad.window_end)
+    result = ca.SolveResult(
+        replace(graph, works=(bad,), commitments=(edge,)), ("1",), (), 0
+    )
+    monkeypatch.setattr(ca.CpSatGraphSolver, "solve", lambda *a, **kw: result)
+    with pytest.raises(AssertionError):
+        test_contention_eval_parity_and_determinism(key)
 
 
 def test_leave_relay_and_adjacent_commitment_merge() -> None:
@@ -276,11 +325,11 @@ def test_inactive_unconfirmed_missing_and_elastic_boundaries() -> None:
     g = _wg(people, (_wn("w_need", reqs=REQ),))
     reg = _solve(g, elastic=False, cur=W1)
     assert reg.filled_work_ids == () and reg.unfilled_work_ids == ("w_need",)
-    _assert_zero_hard_violations(reg, allow_elastic=False)
+    _assert_zero_hard_violations(reg, allow_elastic=False, input_graph=g)
     ela = _solve(g, elastic=True, cur=W1)
     pids = [c.person_id for c in ela.graph.commitments]
     assert ela.filled_work_ids == ("w_need",) and pids == ["tight"]
-    _assert_zero_hard_violations(ela, allow_elastic=True)
+    _assert_zero_hard_violations(ela, allow_elastic=True, input_graph=g)
     g_hc2 = _wg(people, (_wn("w_hc2", reqs=REQ, hc=2),))
     assert _solve(g_hc2, elastic=True, cur=W1).unfilled_work_ids == ("w_hc2",)
 
@@ -298,8 +347,9 @@ def test_dependency_cycles_and_start_to_start_constraints() -> None:
         _wn("down_c", W2, E2, pct=30),
         _wn("indep", pct=40),
     )
+    g_cyc = _wg(people, wks, rels)
     res, want_u = (
-        _solve(_wg(people, wks, rels), delay=2, cur=W1),
+        _solve(g_cyc, delay=2, cur=W1),
         {
             "cyc_a",
             "cyc_b",
@@ -307,7 +357,7 @@ def test_dependency_cycles_and_start_to_start_constraints() -> None:
         },
     )
     assert res.filled_work_ids == ("indep",) and set(res.unfilled_work_ids) == want_u
-    _assert_zero_hard_violations(res, allow_elastic=False)
+    _assert_zero_hard_violations(res, allow_elastic=False, input_graph=g_cyc)
     g_ss = _wg(
         (_mkp("p1", _wa(W1, 100, reg=100), _wa(W2, 0, reg=100), caps=CAP),),
         (_wn("pred", pct=40), _wn("succ", pct=40)),
@@ -319,7 +369,7 @@ def test_dependency_cycles_and_start_to_start_constraints() -> None:
     assert got == {"pred", "succ"} and res_ss.total_delay_weeks == 2
     assert pw is not None and pw.window_start == W2
     assert sw is not None and sw.window_start == W2
-    _assert_zero_hard_violations(res_ss, allow_elastic=False)
+    _assert_zero_hard_violations(res_ss, allow_elastic=False, input_graph=g_ss)
 
 
 type _B1Row = tuple[
