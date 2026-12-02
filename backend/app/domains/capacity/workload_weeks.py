@@ -29,7 +29,6 @@ from app.domains.capacity.schemas import (
     WorkloadWeeksInput,
 )
 from app.domains.capacity.settings import require_enabled
-from app.domains.capacity.tracking import notify_unavailability
 from app.domains.capacity.workload_views import views, workload_reviewers
 from app.domains.inbox.models import InboxItem, InboxKind, InboxTargetType
 from app.domains.inbox.service import add_item
@@ -297,7 +296,6 @@ def _sync_week_unavailability(
             msg_zh,
             message_en=msg_en,
         )
-        notify_unavailability(session, row)
 
 
 def set_weeks(
@@ -498,11 +496,8 @@ def register_unavailability(
             msg_zh,
             message_en=msg_en,
         )
-    affected_recipients = notify_unavailability(session, row)
     if subject.id == principal.employee_id:
         for user in workload_reviewers(principal, session, subject.id):
-            if user.id in affected_recipients:
-                continue
             msg_zh, msg_en = bilingual(
                 "{name} 已登记请假（{start} 至 {end}）。已直接生效，请前往「团队负荷」查看。",
                 name=subject.display_name,

@@ -1,9 +1,7 @@
-from fastapi import HTTPException
 from sqlmodel import Session
 
 from app.authz.principal import Principal
 from app.domains.bot import schemas as s
-from app.domains.capacity import demand
 from app.domains.capacity.settings import read_settings as read_capacity_settings
 from app.domains.chat_runtime.presentation import (
     DEADLINE_MESSAGE as DEADLINE_MESSAGE,
@@ -128,35 +126,17 @@ _PROFILE_KEYWORDS = (
 )
 
 
-def _capacity_links_message(
-    db: Session, principal: Principal, message: str, *, reply_only: bool
-) -> s.TextMessage:
-    links: list[s.CardLink] = []
-    if not reply_only:
-        try:
-            demand.require_requester(principal, db)
-        except HTTPException:
-            pass
-        else:
-            links.append(
-                s.CardLink(label=tr("我提的需求"), href="/capacity?tab=outgoing")
-            )
-    if principal.is_org_admin or principal.managed_department_ids:
-        links.append(s.CardLink(label=tr("待审批"), href="/reviews?type=demand"))
-    lines = [
-        message,
-        *(
-            tr(
-                "可以在「规划 → {label}」新建需求：{href}",
-                label=link.label,
-                href=link.href,
-            )
-            if link.href.startswith("/capacity")
-            else tr("可以在「协同 → 待审批」生成方案和答复：{href}", href=link.href)
-            for link in links
+def _capacity_links_message(message: str) -> s.TextMessage:
+    link = s.CardLink(label=tr("目标与协作"), href="/collab")
+    return s.TextMessage(
+        text=tr(
+            "{message}\n可以在「{label}」操作：{href}",
+            message=message,
+            label=link.label,
+            href=link.href,
         ),
-    ]
-    return s.TextMessage(text="\n".join(lines), capacity_links=links)
+        capacity_links=[link],
+    )
 
 
 def manual_failure(
@@ -171,19 +151,8 @@ def manual_failure(
         return s.TextMessage(text=message)
     lowered = query.casefold()
     capacity_enabled = read_capacity_settings(principal, db).enabled
-    reply_only = "模拟方案" in query or any(
-        k in lowered
-        for k in (
-            "simulate plan",
-            "plan simulation",
-            "simulated plan",
-            "simulation option",
-        )
-    )
-    if capacity_enabled and (
-        reply_only or any(k in lowered for k in _CAPACITY_KEYWORDS)
-    ):
-        return _capacity_links_message(db, principal, message, reply_only=reply_only)
+    if capacity_enabled and any(k in lowered for k in _CAPACITY_KEYWORDS):
+        return _capacity_links_message(message)
     if any(k in lowered for k in _REVIEW_KEYWORDS) and can_review_any(db, principal):
         return s.TextMessage(
             text=tr(

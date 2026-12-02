@@ -12,7 +12,6 @@ from pydantic import (
 )
 
 from app.authz.principal import Principal
-from app.domains.capacity.demand_schemas import ProjectInput
 from app.domains.change_request.models import ItemDecision
 from app.domains.change_request.schemas import RequestReviewer, SubmitInput, ToolInput
 from app.domains.chat_runtime.schemas import (
@@ -184,18 +183,8 @@ class CapacityAction(ToolInput):
     card_id: UUID
 
 
-class ProjectDraftAction(ToolInput):
-    action: Literal["confirm_project_draft"]
-    card_id: UUID
-
-
 Action = (
-    RequestAction
-    | QuestionAction
-    | ReviewAction
-    | ProfileEditAction
-    | CapacityAction
-    | ProjectDraftAction
+    RequestAction | QuestionAction | ReviewAction | ProfileEditAction | CapacityAction
 )
 
 
@@ -203,16 +192,6 @@ class CardField(BaseModel):
     label: str
     value: str
     unclear: bool = False
-
-
-class ProjectDraftCard(BaseModel):
-    type: Literal["project_draft_card"] = "project_draft_card"
-    card_id: UUID = Field(default_factory=uuid4)
-    project: ProjectInput
-    fields: list[CardField]
-    actions: list[ProjectDraftAction] = Field(default_factory=list)
-    project_id: UUID | None = None
-    web_link: str | None = None
 
 
 class RulePlanFallback(BaseModel):
@@ -384,7 +363,6 @@ Message = Annotated[
     | ProfileEditCard
     | CapacityCard
     | FeasibilityCard
-    | ProjectDraftCard
     | PlanCard,
     Field(discriminator="type"),
 ]
@@ -395,6 +373,30 @@ class TurnResponse(BaseModel):
     steps: list[ToolStep] = Field(default_factory=list)
     _principal: Principal | None = PrivateAttr(default=None)
     _scope: dict[str, JsonValue] | None = PrivateAttr(default=None)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_retired_messages(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        raw_messages = value.get("messages")
+        if not isinstance(raw_messages, list):
+            return value
+        if not any(
+            isinstance(m, dict) and m.get("type") == "project_draft_card"
+            for m in raw_messages
+        ):
+            return value
+        coerced = [
+            {
+                "type": "text",
+                "text": "该历史项目草稿卡片已归档停用，请前往「目标与协作」工作台继续操作。",
+            }
+            if isinstance(m, dict) and m.get("type") == "project_draft_card"
+            else m
+            for m in raw_messages
+        ]
+        return {**value, "messages": coerced}
 
 
 class SessionMessage(BaseModel):

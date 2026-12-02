@@ -197,30 +197,6 @@ def render(message: s.Message) -> tuple[str, list[dict[str, JsonValue]]]:
         return message.text, []
     if isinstance(message, s.FeasibilityCard):
         return feasibility_text(message), []
-    if isinstance(message, s.ProjectDraftCard):
-        lines = [tr("项目草稿：{title}", title=message.project.title)]
-        lines.extend(
-            tr("{label}：{value}", label=field.label, value=field.value)
-            for field in message.fields
-        )
-        # Leave room for the link within Feishu's card text budget.
-        if len("\n\n".join(lines)) > 2500:
-            lines[2:] = [
-                tr(
-                    "{label}：{value}",
-                    label=field.label,
-                    value=field.value.splitlines()[0][:90],
-                )
-                for field in message.fields[1:]
-            ]
-        if message.web_link:
-            lines.append(
-                tr(
-                    "在网页核对并确认：{url}",
-                    url=f"{settings.FRONTEND_HOST.rstrip('/')}{message.web_link}",
-                )
-            )
-        return "\n\n".join(lines), []
     if isinstance(message, s.CapacityCard):
         questions = "\n".join(message.questions)
         fields = "\n".join(

@@ -1,6 +1,5 @@
 """Capacity approval detail provider registered with the inbox domain."""
 
-from datetime import date
 from uuid import UUID
 
 from sqlalchemy import ColumnElement
@@ -9,18 +8,14 @@ from sqlmodel import Session, col, select
 from app.authz.policies import can_view_employee
 from app.authz.principal import Principal
 from app.domains.audit.models import AuditEvent
-from app.domains.capacity.assignment import assignment_lender
 from app.domains.capacity.common import (
     record_capacity_inbox_link as record_capacity_inbox_link,
 )
-from app.domains.capacity.demand import represents_department
-from app.domains.capacity.extension import extension_department_allowed, user_names
+from app.domains.capacity.common import (
+    user_names,
+)
 from app.domains.capacity.models import (
-    CapacityAssignment,
-    CapacityDemand,
-    CapacityExtensionRequest,
     CapacityInboxLink,
-    CapacityProposalLine,
     CapacityRequestStatus,
     CapacityWeek,
     CapacityWorkloadRequest,
@@ -32,8 +27,7 @@ from app.domains.inbox.schemas import (
 )
 from app.domains.inbox.service import register_capacity_provider
 from app.domains.org.models import Employee
-from app.domains.review.routing import can_review, reviewable_employees
-from app.i18n import tr
+from app.domains.review.routing import can_review
 
 
 class CapacityInboxProvider:
@@ -180,220 +174,23 @@ class CapacityInboxProvider:
             reviewer_name=reviewer_name,
         )
 
-    def _can_access_extension(
-        self,
-        principal: Principal,
-        session: Session,
-        request: CapacityExtensionRequest,
-        assignment: CapacityAssignment,
-        demand: CapacityDemand,
-        subject: Employee | None,
-        *,
-        is_borrowed: bool,
-        reviewable_map: dict[UUID, UUID | None] | None = None,
-        dept_allowed_cache: dict[UUID, bool] | None = None,
-    ) -> bool:
-        if subject is None or not can_view_employee(principal, subject):
-            return False
-        if principal.employee_id == assignment.employee_id:
-            return True
-        if is_borrowed:
-            return represents_department(principal, demand.target_department_id)
-        target_dept_id = demand.target_department_id
-        if dept_allowed_cache is not None and target_dept_id in dept_allowed_cache:
-            allowed_dept = dept_allowed_cache[target_dept_id]
-        else:
-            allowed_dept = extension_department_allowed(
-                principal, session, target_dept_id
-            )
-            if dept_allowed_cache is not None:
-                dept_allowed_cache[target_dept_id] = allowed_dept
-        if not allowed_dept:
-            return False
-        if request.decided_by_user_id == principal.user_id:
-            return True
-        if reviewable_map is not None:
-            return reviewable_map.get(assignment.employee_id) is not None
-        return can_review(session, principal, assignment.employee_id) is not None
-
     def accessible_extension_ids(
-        self, principal: Principal, session: Session, extension_request_ids: set[UUID]
+        self,
+        principal: Principal,  # noqa: ARG002
+        session: Session,  # noqa: ARG002
+        extension_request_ids: set[UUID],  # noqa: ARG002
     ) -> set[UUID]:
-        if not extension_request_ids:
-            return set()
-        rows = session.exec(
-            select(
-                CapacityExtensionRequest, CapacityAssignment, CapacityDemand, Employee
-            )
-            .join(
-                CapacityAssignment,
-                (col(CapacityAssignment.org_id) == CapacityExtensionRequest.org_id)
-                & (
-                    col(CapacityAssignment.id) == CapacityExtensionRequest.assignment_id
-                ),
-            )
-            .join(
-                CapacityDemand,
-                (col(CapacityDemand.org_id) == CapacityAssignment.org_id)
-                & (col(CapacityDemand.id) == CapacityAssignment.demand_id),
-            )
-            .outerjoin(
-                Employee,
-                (col(Employee.org_id) == CapacityAssignment.org_id)
-                & (col(Employee.id) == CapacityAssignment.employee_id),
-            )
-            .where(
-                CapacityExtensionRequest.org_id == principal.org_id,
-                col(CapacityExtensionRequest.id).in_(extension_request_ids),
-            )
-        ).all()
-        if not rows:
-            return set()
-        line_ids = {
-            assignment.proposal_line_id
-            for _, assignment, _, _ in rows
-            if assignment.proposal_line_id is not None
-        }
-        borrowed_lines = (
-            set(
-                session.exec(
-                    select(CapacityProposalLine.id).where(
-                        CapacityProposalLine.org_id == principal.org_id,
-                        col(CapacityProposalLine.id).in_(line_ids),
-                        col(CapacityProposalLine.lender_department_id).is_not(None),
-                    )
-                ).all()
-            )
-            if line_ids
-            else set()
-        )
-        candidate_employees = {
-            assignment.employee_id
-            for request, assignment, _, subject in rows
-            if subject is not None
-            and can_view_employee(principal, subject)
-            and principal.employee_id != assignment.employee_id
-            and assignment.proposal_line_id not in borrowed_lines
-            and request.decided_by_user_id != principal.user_id
-        }
-        reviewable_map = (
-            reviewable_employees(session, principal, candidate_employees)
-            if candidate_employees
-            else {}
-        )
-        dept_allowed_cache: dict[UUID, bool] = {}
-        return {
-            request.id
-            for request, assignment, demand, subject in rows
-            if self._can_access_extension(
-                principal,
-                session,
-                request,
-                assignment,
-                demand,
-                subject,
-                is_borrowed=assignment.proposal_line_id in borrowed_lines,
-                reviewable_map=reviewable_map,
-                dept_allowed_cache=dept_allowed_cache,
-            )
-        }
+        # Phase 5a (NERE-1914): capacity_extension_request retired without table drop;
+        # historical inbox items redact legacy extension links instead of querying retired tables.
+        return set()
 
     def extension_detail(
-        self, principal: Principal, session: Session, extension_request_id: UUID
+        self,
+        principal: Principal,  # noqa: ARG002
+        session: Session,  # noqa: ARG002
+        extension_request_id: UUID,  # noqa: ARG002
     ) -> InboxExtensionRequestDetail | None:
-        found = session.exec(
-            select(CapacityExtensionRequest, CapacityAssignment, CapacityDemand)
-            .join(
-                CapacityAssignment,
-                (col(CapacityAssignment.org_id) == CapacityExtensionRequest.org_id)
-                & (
-                    col(CapacityAssignment.id) == CapacityExtensionRequest.assignment_id
-                ),
-            )
-            .join(
-                CapacityDemand,
-                (col(CapacityDemand.org_id) == CapacityAssignment.org_id)
-                & (col(CapacityDemand.id) == CapacityAssignment.demand_id),
-            )
-            .where(
-                CapacityExtensionRequest.org_id == principal.org_id,
-                CapacityExtensionRequest.id == extension_request_id,
-            )
-        ).one_or_none()
-        if found is None:
-            return None
-        request, assignment, demand = found
-        subject = session.exec(
-            select(Employee).where(
-                Employee.org_id == principal.org_id,
-                Employee.id == assignment.employee_id,
-            )
-        ).one_or_none()
-        is_owner = principal.employee_id == assignment.employee_id
-        lender = assignment_lender(session, assignment)
-        if not self._can_access_extension(
-            principal,
-            session,
-            request,
-            assignment,
-            demand,
-            subject,
-            is_borrowed=lender is not None,
-        ):
-            return None
-
-        before_due_date: date | None = None
-        new_due_date: date | None = None
-        event = session.exec(
-            select(AuditEvent)
-            .where(
-                AuditEvent.org_id == principal.org_id,
-                AuditEvent.target_type == "capacity_extension_request",
-                AuditEvent.target_id == str(request.id),
-                col(AuditEvent.action).in_(
-                    ["capacity.extension_approved", "capacity.extension_returned"]
-                ),
-            )
-            .order_by(col(AuditEvent.created_at).desc(), col(AuditEvent.id))
-        ).first()
-        if event is not None and isinstance(event.details, dict):
-            raw_before = event.details.get("before_date")
-            raw_after = event.details.get("after_date")
-            if isinstance(raw_before, str):
-                before_due_date = date.fromisoformat(raw_before)
-            if (
-                isinstance(raw_after, str)
-                and request.status == CapacityRequestStatus.APPROVED
-            ):
-                new_due_date = date.fromisoformat(raw_after)
-        if before_due_date is None and request.status != CapacityRequestStatus.APPROVED:
-            before_due_date = assignment.due_date
-        if new_due_date is None and request.status == CapacityRequestStatus.APPROVED:
-            new_due_date = assignment.due_date
-
-        reviewer_name = (
-            user_names(session, principal.org_id, {request.decided_by_user_id}).get(
-                request.decided_by_user_id
-            )
-            if request.decided_by_user_id is not None
-            else None
-        )
-        return InboxExtensionRequestDetail(
-            request_id=request.id,
-            status=request.status.value,
-            capability_name=demand.capability_name,
-            before_due_date=before_due_date,
-            requested_due_date=request.requested_due_date,
-            new_due_date=new_due_date,
-            reason=(
-                tr("借调员工申请调整完成日期")
-                if (not is_owner and lender is not None)
-                else request.reason
-            ),
-            decision_note=request.decision_note,
-            decided_at=request.decided_at,
-            reviewer_name=reviewer_name,
-        )
+        return None
 
 
 register_capacity_provider(CapacityInboxProvider())
