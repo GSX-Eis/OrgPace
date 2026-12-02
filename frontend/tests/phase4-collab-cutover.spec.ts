@@ -391,8 +391,13 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
       allow: [
         empB.display_name,
         empC.display_name,
+        "合成需求经理",
+        "合成测试员工",
         "Q1 核心网关",
+        "低优存量",
+        "旧模块",
         "联调补位",
+        "释放",
         "补位",
         "跨目标置换",
       ],

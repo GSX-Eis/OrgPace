@@ -193,11 +193,13 @@ function ReadTable({ table }: { table: TableCard }) {
   const personId = columns.includes("capability_name")
     ? columns.indexOf("employee_id")
     : -1
+  const isCapacityTable = table.page === "/capacity"
   const shown = columns
     .map((column, index) => ({ column, index }))
     .filter(
       ({ column, index }) =>
         index !== personId &&
+        !(isCapacityTable && (column === "id" || column === "can_reply")) &&
         !(personId >= 0 && ["capability_key", "level"].includes(column)),
     )
 
