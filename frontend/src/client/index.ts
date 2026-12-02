@@ -1303,7 +1303,6 @@ export type {
   RelationEdge,
   RelationKind,
   RequestAction,
-  RequesterPolicy,
   RequestGeneratedBy,
   RequestOrigin,
   RequestPreview,

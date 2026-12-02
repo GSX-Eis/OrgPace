@@ -6,7 +6,7 @@
     "filters": {
       "all": "All",
       "profile": "Profile Changes",
-      "workload": "Workload & Extensions"
+      "workload": "Workload"
     },
     "emptyAll": "No pending reviews",
     "profile": {

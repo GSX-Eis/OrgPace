@@ -254,12 +254,7 @@ async function setupInboxOrg(request: APIRequestContext) {
       ],
     },
   )
-  await api(
-    `${base}/capacity-settings`,
-    root,
-    { enabled: true, requester_policy: "everyone" },
-    "PUT",
-  )
+  await api(`${base}/capacity-settings`, root, { enabled: true }, "PUT")
 
   return { admin, base, root, api, person, tokens }
 }

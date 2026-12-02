@@ -1191,7 +1191,6 @@ export type CapacitySettingsInput = {
    * Enabled
    */
   enabled?: boolean
-  requester_policy?: RequesterPolicy
   /**
    * Default Allocation Cap Percent
    */
@@ -7042,11 +7041,6 @@ export type RequestStatus =
   | "changes_requested"
   | "rejected"
   | "withdrawn"
-
-/**
- * RequesterPolicy
- */
-export type RequesterPolicy = "everyone" | "managers"
 
 /**
  * ResolveAppealInput

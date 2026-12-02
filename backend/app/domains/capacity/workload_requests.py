@@ -95,7 +95,7 @@ def request_workload_change(
         if user.id not in primary_ids:
             continue
         msg_zh, msg_en = bilingual(
-            "有负荷调整申请等你审批（周次 {start} 至 {end}）。请前往「待审批 → 负荷与延期」处理。",
+            "有负荷调整申请等你审批（周次 {start} 至 {end}）。请前往「待审批 → 负荷调整」处理。",
             start=body.start_week,
             end=body.end_week,
         )

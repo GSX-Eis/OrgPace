@@ -76,7 +76,7 @@ for (const trigger of ["focus", "operation", "query"] as const) {
     const setEnabled = async (enabled: boolean) => {
       const response = await request.put(`${base}/capacity-settings`, {
         headers,
-        data: { enabled, requester_policy: "everyone" },
+        data: { enabled },
       })
       expect(response.ok(), await response.text()).toBeTruthy()
     }

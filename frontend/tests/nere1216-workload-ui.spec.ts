@@ -99,7 +99,7 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
     (
       await request.put(`${base}/capacity-settings`, {
         headers,
-        data: { enabled: true, requester_policy: "everyone" },
+        data: { enabled: true },
       })
     ).ok(),
   ).toBeTruthy()

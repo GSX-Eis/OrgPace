@@ -60,7 +60,7 @@ test("待审批角标汇总、分类与旧筛选项平滑回落", async ({ page,
   await expect(filters.getByRole("link")).toHaveText([
     "全部2",
     "画像变更1",
-    "负荷与延期1",
+    "负荷调整1",
   ])
   await expect(page.getByText("合成画像员工", { exact: false })).toBeVisible()
   await expect(
@@ -68,10 +68,10 @@ test("待审批角标汇总、分类与旧筛选项平滑回落", async ({ page,
   ).toBeVisible()
   await expect(page.getByText("合成调整员工", { exact: false })).toBeVisible()
 
-  await filters.getByRole("link", { name: /^负荷与延期/ }).click()
+  await filters.getByRole("link", { name: /^负荷调整/ }).click()
   await expect(page).toHaveURL("/reviews?type=workload")
   await expect(
-    filters.getByRole("link", { name: /^负荷与延期/ }),
+    filters.getByRole("link", { name: /^负荷调整/ }),
   ).toHaveAttribute("aria-current", "page")
   await expect(page.getByRole("region", { name: "画像变更" })).toHaveCount(0)
 

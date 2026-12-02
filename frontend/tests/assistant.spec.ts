@@ -359,7 +359,7 @@ for (const admin of [false, true]) {
       )
       await page.route("**/orgs/*/capacity-settings", (route) =>
         route.fulfill({
-          json: { enabled: true, requester_policy: "everyone" },
+          json: { enabled: true },
         }),
       )
       await page.route("**/capacity/workloads/me", (route) =>
