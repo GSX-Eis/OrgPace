@@ -31,6 +31,7 @@ from app.domains.evidence.models import EvidenceKind, Visibility
 from app.domains.evidence.service import append_evidence
 from app.domains.inbox.models import InboxItem, InboxKind, InboxTargetType
 from app.domains.inbox.service import (
+    ARCHIVED_EXTENSION_NOTICE_MESSAGE,
     REDACTED_EXTENSION_RECEIPT_MESSAGE,
     _resolve_target,
     add_item,
@@ -46,6 +47,7 @@ from app.domains.org.models import (
 )
 from app.domains.review import service as review_service
 from app.domains.review.schemas import DecisionInput
+from app.i18n import EN_CATALOG
 from app.models import User
 from tests.api.routes.test_reviews import actor, manager
 from tests.utils.migrations import migrate
@@ -758,7 +760,14 @@ def test_historical_extension_link_degrades_gracefully_without_retired_table_que
         target_id=legacy_ext_id,
         message="历史延期申请回执",
     )
+    unlinked_receipt = InboxItem(
+        org_id=e02.org_id,
+        recipient_user_id=e02_user_id,
+        kind=InboxKind.CAPACITY,
+        message="员工 张三 的延期申请（2026-01-16）已由上级 李四 代为审批",
+    )
     add_item(db, item)
+    add_item(db, unlinked_receipt)
     db.execute(
         text(
             "INSERT INTO capacity_inbox_link (id, org_id, created_at, inbox_item_id, extension_request_id) "
@@ -793,22 +802,46 @@ def test_historical_extension_link_degrades_gracefully_without_retired_table_que
             is None
         )
 
-        listed = client.get(f"{url}/me/inbox", headers=auth["employee"])
-        assert listed.status_code == 200, listed.text
-        row = next(r for r in listed.json()["data"] if r["id"] == str(item.id))
-        assert row["extension_request_id"] is None
-        assert row["message"] == REDACTED_EXTENSION_RECEIPT_MESSAGE
+        en_archived_msg = EN_CATALOG[ARCHIVED_EXTENSION_NOTICE_MESSAGE]
+        en_redacted_msg = EN_CATALOG[REDACTED_EXTENSION_RECEIPT_MESSAGE]
+        for locale, expected_archived, expected_unlinked in (
+            (
+                "zh-CN",
+                ARCHIVED_EXTENSION_NOTICE_MESSAGE,
+                REDACTED_EXTENSION_RECEIPT_MESSAGE,
+            ),
+            ("en", en_archived_msg, en_redacted_msg),
+        ):
+            hdr = {**auth["employee"], "Accept-Language": locale}
+            listed = client.get(f"{url}/me/inbox", headers=hdr)
+            assert listed.status_code == 200, listed.text
+            row = next(r for r in listed.json()["data"] if r["id"] == str(item.id))
+            assert row["extension_request_id"] is None
+            assert row["message"] == expected_archived
+            assert "已由上级代为审批" not in row["message"]
+            assert "reviewed on your behalf" not in row["message"]
 
-        detail = client.get(f"{url}/me/inbox/{item.id}", headers=auth["employee"])
-        assert detail.status_code == 200, detail.text
-        assert detail.json()["extension_request"] is None
-        assert detail.json()["item"]["extension_request_id"] is None
-        assert detail.json()["item"]["message"] == REDACTED_EXTENSION_RECEIPT_MESSAGE
+            detail = client.get(f"{url}/me/inbox/{item.id}", headers=hdr)
+            assert detail.status_code == 200, detail.text
+            assert detail.json()["extension_request"] is None
+            assert detail.json()["item"]["extension_request_id"] is None
+            assert detail.json()["item"]["message"] == expected_archived
 
-        marked = client.post(f"{url}/me/inbox/{item.id}/read", headers=auth["employee"])
-        assert marked.status_code == 200, marked.text
-        assert marked.json()["extension_request_id"] is None
-        assert marked.json()["message"] == REDACTED_EXTENSION_RECEIPT_MESSAGE
+            marked = client.post(f"{url}/me/inbox/{item.id}/read", headers=hdr)
+            assert marked.status_code == 200, marked.text
+            assert marked.json()["extension_request_id"] is None
+            assert marked.json()["message"] == expected_archived
+
+            unlinked_row = next(
+                r for r in listed.json()["data"] if r["id"] == str(unlinked_receipt.id)
+            )
+            assert unlinked_row["extension_request_id"] is None
+            assert unlinked_row["message"] == expected_unlinked
+            unlinked_detail = client.get(
+                f"{url}/me/inbox/{unlinked_receipt.id}", headers=hdr
+            )
+            assert unlinked_detail.status_code == 200, unlinked_detail.text
+            assert unlinked_detail.json()["item"]["message"] == expected_unlinked
     finally:
         event.remove(db.get_bind(), "before_cursor_execute", record_sql)
         db.rollback()
@@ -817,8 +850,8 @@ def test_historical_extension_link_degrades_gracefully_without_retired_table_que
             {"id": legacy_link_id},
         )
         db.execute(
-            text("DELETE FROM inbox_item WHERE id = :id"),
-            {"id": item.id},
+            text("DELETE FROM inbox_item WHERE id IN (:id1, :id2)"),
+            {"id1": item.id, "id2": unlinked_receipt.id},
         )
         db.execute(
             text("DELETE FROM capacity_extension_request WHERE id = :id"),

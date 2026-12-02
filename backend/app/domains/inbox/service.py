@@ -93,6 +93,7 @@ class ItemAddedHook(Protocol):
     ) -> None: ...
 
 
+ARCHIVED_EXTENSION_NOTICE_MESSAGE = "该历史延期申请功能已归档停用，暂不展示详情"
 REDACTED_EXTENSION_RECEIPT_MESSAGE = (
     "一条延期申请已由上级代为审批，受承接部门可见范围限制，暂不展示详情"
 )
@@ -302,6 +303,7 @@ def _to_inbox_public(
     extension_request_id: UUID | None = None,
     *,
     redacted: bool = False,
+    archived_extension: bool = False,
     rt_redacted: bool = False,
 ) -> InboxPublic:
     displayed_message = (
@@ -309,18 +311,26 @@ def _to_inbox_public(
         if current_locale.get() == "en" and item.message_en
         else item.message
     )
-    any_red = redacted or rt_redacted
+    any_red = redacted or archived_extension or rt_redacted
     target_type, target_id = _resolve_target(
         item, workload_request_id, extension_request_id, redacted=any_red
     )
-    rt_m, ext_m = REDACTED_RT_FEEDBACK_MESSAGE, REDACTED_EXTENSION_RECEIPT_MESSAGE
-    msg = tr(rt_m if rt_redacted else ext_m) if any_red else displayed_message
+    if rt_redacted:
+        msg = tr(REDACTED_RT_FEEDBACK_MESSAGE)
+    elif archived_extension:
+        msg = tr(ARCHIVED_EXTENSION_NOTICE_MESSAGE)
+    elif redacted:
+        msg = tr(REDACTED_EXTENSION_RECEIPT_MESSAGE)
+    else:
+        msg = displayed_message
     return InboxPublic.model_validate(
         item,
         update={
             "message": msg,
             "workload_request_id": workload_request_id,
-            "extension_request_id": None if redacted else extension_request_id,
+            "extension_request_id": None
+            if (redacted or archived_extension)
+            else extension_request_id,
             "target_type": target_type,
             "target_id": target_id,
         },
@@ -343,12 +353,20 @@ def _project_inbox_items(
     for item, wl_id, ext_id in rows:
         ok_rt = _ca is not None and _ca(principal, session, item)
         rt_red = item.target_type == "collab_rt_feedback" and not ok_rt
+        archived_ext = ext_id is not None and ext_id not in allowed_ext_ids
         red = (
-            ext_id not in allowed_ext_ids
+            False
             if ext_id is not None
             else _is_unlinked_delegated_extension_receipt(item)
         )
-        it = _to_inbox_public(item, wl_id, ext_id, redacted=red, rt_redacted=rt_red)
+        it = _to_inbox_public(
+            item,
+            wl_id,
+            ext_id,
+            redacted=red,
+            archived_extension=archived_ext,
+            rt_redacted=rt_red,
+        )
         projected.append(it)
     return projected
 
