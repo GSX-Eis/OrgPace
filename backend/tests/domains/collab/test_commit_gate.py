@@ -1387,6 +1387,9 @@ def test_nere1911_draft_goal_uuid_salt_roundtrip_single_and_isomorphic_group(
 ) -> None:
     """NERE-1911: deterministic draft goal UUIDs across preview/propose/query/decide/commit."""
     env = _Env(tx_db, "N1911Salt", "direct_consent")
+    cs = _q(tx_db, cap.CapacitySetting, org_id=env.oid)[0]
+    cs.enabled = True
+    tx_db.add(cs)
     _, _, po = env.emp("Own", env.da)
     ua, ea, pa = env.emp("EmpA", env.da)
     ub, eb, pb = env.emp("EmpB", env.db_)
