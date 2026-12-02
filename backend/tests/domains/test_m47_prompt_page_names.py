@@ -33,6 +33,8 @@ NON_PAGE_QUOTES = {
     "2. ": "Plain text list numbering example.",
     "这一步不能跳过": "Assistant reply for a mandatory setup step.",
     "按部门分配能力": "Example of a user's instruction.",
+    # 兼容 _legacy_capacity_prompt 旧文案，NERE-1914 (S4) 随其一并移除
+    "部门内分配": "Legacy _legacy_capacity_prompt page name pending removal in NERE-1914 (S4).",
 }
 
 
