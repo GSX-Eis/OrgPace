@@ -1,23 +1,37 @@
-"""Differential eval against 14 historical contention cases & boundary tests."""
+"""Differential eval against 14 frozen historical contention golden baselines."""
 
 from collections import defaultdict
 from dataclasses import replace
 from datetime import date, timedelta
-from typing import Literal
+from typing import Any, Literal
 
 import pytest
 from ortools.sat.python import cp_model
 
-from app.domains.planning.cpsat import CpSatSolver
-from app.domains.planning.solver import Role, RuleSolver, Solution
-from app.domains.planning.validator import snapshot_caps
 from app.domains.scheduling_core import cpsat_adapter as ca
 from app.domains.scheduling_core import types as st
-from scripts.eval_solver import metrics
-from tests.eval.planning.contention.cases import load_cases
+from tests.domains.scheduling_core.contention_cases import ContentionRole, load_cases
 
 pytestmark = pytest.mark.unit
 EVAL_CASES = load_cases()
+# Frozen at origin/dev 41c4bcf5540d28c4d680032814f06ef1b171e5c2:
+# case_id -> ((rule_filled, rule_delay), (golden_filled, golden_delay))
+GOLDEN_BASELINES: dict[str, tuple[tuple[int, int], tuple[int, int]]] = {
+    "trap-primary": ((6, 25), (6, 5)),
+    "trap-extra": ((6, 25), (6, 5)),
+    "trap-headcount": ((6, 35), (6, 5)),
+    "trap-chain": ((9, 30), (9, 0)),
+    "leave-relay": ((6, 5), (6, 5)),
+    "shared-person": ((6, 5), (6, 5)),
+    "impossible-predecessor": ((3, 0), (3, 0)),
+    "partial-week": ((6, 0), (6, 0)),
+    "four-projects": ((12, 10), (12, 10)),
+    "expertise-intersection": ((7, 5), (7, 5)),
+    "full-allocation": ((4, 0), (4, 0)),
+    "long-pipeline": ((9, 40), (9, 40)),
+    "replay-multi-capability-01": ((1, 0), (1, 0)),
+    "replay-unavailability-01": ((1, 5), (1, 5)),
+}
 W1 = date(2026, 11, 16)
 W2, D2 = W1 + timedelta(weeks=1), W1 + timedelta(days=2)
 E1, E2 = W1 + timedelta(days=6), W1 + timedelta(days=13)
@@ -71,10 +85,21 @@ def _solve(
     )
 
 
-def _roles_to_world_graph(roles: list[Role]) -> tuple[st.WorldGraph, date, bool]:
+def _snapshot_caps(data: dict[str, Any]) -> tuple[int, bool]:
+    rules = data.get("rules", {})
+    default_cap = rules.get("default_allocation_cap_percent")
+    return (
+        int(default_cap) if default_cap is not None else 100,
+        bool(rules.get("allow_elastic", False)),
+    )
+
+
+def _roles_to_world_graph(
+    roles: list[ContentionRole],
+) -> tuple[st.WorldGraph, date, bool]:
     rules = roles[0].snapshot["rules"]
     lvls, cur = tuple(rules["levels"]), date.fromisoformat(rules["current_week"])
-    dcap, el = snapshot_caps(roles[0].snapshot)
+    dcap, el = _snapshot_caps(roles[0].snapshot)
     caps: dict[str, dict[str, st.CapabilityRecord]] = defaultdict(dict)
     avs: dict[str, dict[date, st.WeeklyAvailability]] = defaultdict(dict)
     act: dict[str, bool] = {}
@@ -128,20 +153,6 @@ def _roles_to_world_graph(roles: list[Role]) -> tuple[st.WorldGraph, date, bool]
     return g, cur, el
 
 
-def _to_solution(result: ca.SolveResult) -> Solution:
-    filled: dict[str, list[dict[str, object]]] = defaultdict(list)
-    for c in result.graph.commitments:
-        if c.work_id in result.filled_work_ids:
-            row: dict[str, object] = {
-                "employee_id": c.person_id,
-                "allocation_percent": c.allocation_percent,
-                "start_date": c.start_date.isoformat(),
-                "end_date": c.end_date.isoformat(),
-            }
-            filled[c.work_id].append(row)
-    return Solution(filled=dict(filled), unfilled=result.unfilled_work_ids)
-
-
 def _assert_zero_hard_violations(
     result: ca.SolveResult, *, allow_elastic: bool
 ) -> None:
@@ -149,11 +160,34 @@ def _assert_zero_hard_violations(
     assert filled.isdisjoint(result.unfilled_work_ids)
     assert len(filled) + len(result.unfilled_work_ids) == len(g.works)
     load: dict[tuple[str, date], int] = defaultdict(int)
+    by_work: dict[str, list[st.CommitmentEdge]] = defaultdict(list)
     for c in g.all_commitments():
         p = g.person(c.person_id)
         assert p is not None and p.active is True
+        by_work[c.work_id].append(c)
         for ws in st.iter_weeks(c.start_date, c.end_date):
             load[(c.person_id, ws)] += c.allocation_percent
+    for wid in filled:
+        w = g.work(wid)
+        assert w is not None
+        work_comms = by_work[wid]
+        for c in work_comms:
+            p = g.person(c.person_id)
+            assert p is not None
+            assert c.allocation_percent == (
+                w.allocation_percent
+                if w.allocation_percent is not None
+                else st.DEFAULT_WORK_ALLOCATION_PERCENT
+            )
+            assert w.window_start <= c.start_date <= c.end_date <= w.window_end
+            for req in w.required_capabilities:
+                if req.required:
+                    assert g.person_satisfies_requirement(p, req)
+        for ws in st.iter_weeks(w.window_start, w.window_end):
+            covered = {
+                c.person_id for c in work_comms if c.start_date <= ws <= c.end_date
+            }
+            assert len(covered) == w.headcount
     for (pid, ws), assigned in load.items():
         wa = g.availability_for_week(pid, ws)
         assert wa is not None and (other := wa.effective_other()[0]) is not None
@@ -173,6 +207,11 @@ def _assert_zero_hard_violations(
             )
 
 
+def test_frozen_contention_baselines_cover_all_14_cases() -> None:
+    assert len(EVAL_CASES) == 14
+    assert set(EVAL_CASES) == set(GOLDEN_BASELINES)
+
+
 @pytest.mark.parametrize("key", list(EVAL_CASES))
 def test_contention_eval_parity_and_determinism(key: str) -> None:
     roles = EVAL_CASES[key]
@@ -183,16 +222,12 @@ def test_contention_eval_parity_and_determinism(key: str) -> None:
     r2 = solver.solve(graph, allow_elastic=elastic, current_week=cur)
     assert graph == before and r1 == r2
     _assert_zero_hard_violations(r1, allow_elastic=elastic)
-    rs, cs, gs = (
-        metrics(roles, RuleSolver().solve(roles)),
-        metrics(roles, CpSatSolver().solve(roles)),
-        metrics(roles, _to_solution(r1)),
-    )
-    assert gs["violations"] == 0 and r1.total_delay_weeks * 5 == gs["delay"]
-    assert (gs["filled"], -gs["delay"]) >= (rs["filled"], -rs["delay"])
-    assert (gs["filled"], -gs["delay"]) >= (cs["filled"], -cs["delay"])
+    filled, delay_score = len(r1.filled_work_ids), r1.total_delay_weeks * 5
+    (rule_filled, rule_delay), (golden_filled, golden_delay) = GOLDEN_BASELINES[key]
+    assert (filled, -delay_score) >= (rule_filled, -rule_delay)
+    assert (filled, -delay_score) >= (golden_filled, -golden_delay)
     if key.startswith("trap-"):
-        assert (gs["filled"], -gs["delay"]) > (rs["filled"], -rs["delay"] + 4)
+        assert (filled, -delay_score) > (rule_filled, -rule_delay + 4)
 
 
 def test_leave_relay_and_adjacent_commitment_merge() -> None:
