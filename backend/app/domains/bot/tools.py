@@ -42,6 +42,7 @@ from app.domains.change_request.schemas import (
 from app.domains.drafting.settings import read_auto_draft
 from app.domains.employee_tools import EMPLOYEE_TOOLS, DraftRequestInput
 from app.domains.evidence.models import Evidence
+from app.domains.model.client import ModelUnavailable
 from app.domains.model.pi_client import ToolDefinition
 from app.domains.org.models import Department, Employee, EmploymentStatus
 from app.domains.profile.service import read_profile
@@ -861,6 +862,12 @@ def _call(
             )
         except ValidationError as exc:
             return {"error": validation_message(exc, "工具参数不正确")}
+        except HTTPException as exc:
+            if 400 <= exc.status_code < 500:
+                return {"error": exc.detail}
+            raise ModelUnavailable(code="coordination_tool") from None
+        except Exception:
+            raise ModelUnavailable(code="coordination_tool") from None
     if name in capacity.FORECAST_PREPARE_NAMES:
         if not read_capacity_settings(p, db).enabled:
             return {"error": "规划与负荷功能未开启"}
