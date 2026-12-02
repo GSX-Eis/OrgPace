@@ -94,6 +94,15 @@ export const extractWorkCapabilityKeys = (
     )
     .filter(Boolean) ?? []
 
+export const isHighlightPatchInGoal = (
+  highlightPatchId: string | undefined,
+  pending: readonly Pick<PatchOut, "id">[],
+  all: readonly Pick<PatchOut, "id">[],
+  extraDrafts: readonly Pick<PatchOut, "id">[] = [],
+) =>
+  Boolean(highlightPatchId) &&
+  [...pending, ...extraDrafts, ...all].some((p) => p.id === highlightPatchId)
+
 const canActOn = (p: Pick<PatchOut, "status" | "my_pending_roles">) =>
   p.status === "pending" && (p.my_pending_roles?.length ?? 0) > 0
 
@@ -153,9 +162,12 @@ export function CollabApprovalPanel({
     mergeUniq(allQ.data ?? [], extraDrafts),
     user?.id,
   )
-  const inGoal =
-    !!highlightPatchId &&
-    [...pending, ...(allQ.data ?? [])].some((p) => p.id === highlightPatchId)
+  const inGoal = isHighlightPatchInGoal(
+    highlightPatchId,
+    pending,
+    allQ.data ?? [],
+    extraDrafts,
+  )
   const focusQ = useQuery({
     queryKey: ["collab", orgId, "patch", highlightPatchId ?? ""] as const,
     queryFn: async () =>
@@ -165,7 +177,11 @@ export function CollabApprovalPanel({
         })
       ).data,
     enabled:
-      !!highlightPatchId && pendingQ.isSuccess && allQ.isSuccess && !inGoal,
+      !!highlightPatchId &&
+      pendingQ.isSuccess &&
+      allQ.isSuccess &&
+      (!goalId || !newGoalQ.isPending) &&
+      !inGoal,
     retry: false,
   })
   useEffect(() => {

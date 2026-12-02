@@ -222,6 +222,16 @@ def test_c1_self_consent(env: _Env, client: TestClient, role: str, sees: int) ->
     for body, raw in ((pl, rl.text), (rd.json(), rd.text)):
         app = body["approvals"][0]
         assert (app["decision"], app["reason"], app["is_redacted"]) == exp
+        if role == "owner":
+            assert app["id"] is None and app["via"] is None
+            assert app["approver_user_id"] is None
+            assert app["subject_employee_id"] is None
+            assert app["subject_employee_name"] is None
+        else:
+            assert app["id"] is not None and app["via"] is not None
+            assert app["approver_user_id"] == str(env.refs["emp_b1"][0])
+            assert app["subject_employee_id"] == str(env.refs["emp_b1"][1])
+            assert app["subject_employee_name"] == env.refs["emp_b1"][2]
         if not sees:
             assert body["fail_reason"] == "not_reached"
             assert "个人家庭原因" not in raw and "rejected" not in str(body)
@@ -1152,3 +1162,125 @@ def test_r2_b1_redacted_draft_card_controlled_preview_and_submit(
             db.exec(tb.__table__.delete().where(cond))  # type: ignore[attr-defined]
         db.commit()
         _mode(db, env.oid, True)
+
+
+@pytest.mark.parametrize(
+    "role,redacted_viewer",
+    [("owner", True), ("emp_a", True), ("mgr_b", False), ("admin", False)],
+)
+def test_nere1911_redacted_approval_nulls_id_and_dedups(
+    env: _Env, client: TestClient, db: Session, role: str, redacted_viewer: bool
+) -> None:
+    """NERE-1911: redacted cross-dept approvals null id/via/ids & dedup by (role, decision, is_redacted)."""
+    b1u, b1 = env.refs["emp_b1"][:2]
+    b2u, b2 = env.refs["emp_b2"][:2]
+    mbu = env.refs["mgr_b"][0]
+    ow_u = env.refs["owner"][0]
+    p_dedup, p_grp, gid_b = u(), u(), u()
+    grp_id = u()
+    PK, PS = cm.PatchKind, cm.PatchStatus
+    try:
+        db.add(
+            cm.CollabGoal(
+                org_id=env.oid,
+                id=gid_b,
+                title="跨部目标",
+                target_start=W1,
+                target_end=W2_E,
+                status=cm.GoalStatus.ACTIVE,
+                owner_user_id=mbu,
+            )
+        )
+        db.flush()
+        db.add_all(
+            [
+                cm.CollabPatch(
+                    org_id=env.oid,
+                    id=p_dedup,
+                    goal_id=env.gid,
+                    kind=PK.PROPOSE,
+                    status=PS.FAILED,
+                    fail_reason="rejected",
+                    ops=[_cm(b1, env.w2, 10), _cm(b2, env.w2, 10)],
+                    proposed_by_user_id=ow_u,
+                ),
+                cm.CollabPatch(
+                    org_id=env.oid,
+                    id=p_grp,
+                    goal_id=gid_b,
+                    patch_group_id=grp_id,
+                    kind=PK.PROPOSE,
+                    status=PS.FAILED,
+                    fail_reason="rejected",
+                    ops=[_cm(b1, env.w2, 10)],
+                    proposed_by_user_id=ow_u,
+                ),
+            ]
+        )
+        db.flush()
+        a_b1 = CPA(
+            org_id=env.oid,
+            patch_id=p_dedup,
+            approver_user_id=b1u,
+            subject_employee_id=b1,
+            approval_role=AR.SELF_CONSENT,
+            decision=AD.REJECTED,
+            reason="私人原因1",
+        )
+        a_b2 = CPA(
+            org_id=env.oid,
+            patch_id=p_dedup,
+            approver_user_id=b2u,
+            subject_employee_id=b2,
+            approval_role=AR.SELF_CONSENT,
+            decision=AD.REJECTED,
+            reason="私人原因2",
+        )
+        a_go = CPA(
+            org_id=env.oid,
+            patch_id=p_grp,
+            approver_user_id=mbu,
+            subject_employee_id=None,
+            approval_role=AR.GOAL_OWNER,
+            decision=AD.REJECTED,
+            reason="组拒绝理由",
+        )
+        db.add_all([a_b1, a_b2, a_go])
+        db.commit()
+
+        r_dedup = _req(client, env, role, "get", f"/patches/{p_dedup}")
+        r_grp = _req(client, env, role, "get", f"/patches/{p_grp}")
+        assert r_dedup.status_code == 200 and r_grp.status_code == 200
+        d_apps, g_apps = r_dedup.json()["approvals"], r_grp.json()["approvals"]
+        if redacted_viewer:
+            assert len(d_apps) == 1
+            ap = d_apps[0]
+            assert ap["decision"] == "not_reached" and ap["is_redacted"] is True
+            assert ap["id"] is None and ap["via"] is None
+            assert ap["approver_user_id"] is None
+            assert ap["subject_employee_id"] is None
+            assert ap["subject_employee_name"] is None
+            assert str(a_b1.id) not in r_dedup.text and str(a_b2.id) not in r_dedup.text
+
+            assert len(g_apps) == 1
+            gp_ap = g_apps[0]
+            assert gp_ap["approval_role"] == "goal_owner"
+            assert gp_ap["decision"] == "not_reached" and gp_ap["is_redacted"] is True
+            assert gp_ap["id"] is None and gp_ap["via"] is None
+            assert gp_ap["approver_user_id"] is None
+            assert str(a_go.id) not in r_grp.text
+        else:
+            assert len(d_apps) == 2
+            assert {ap["id"] for ap in d_apps} == {str(a_b1.id), str(a_b2.id)}
+            assert all(ap["approver_user_id"] is not None for ap in d_apps)
+            assert {ap["subject_employee_id"] for ap in d_apps} == {str(b1), str(b2)}
+            assert len(g_apps) == 1 and g_apps[0]["id"] == str(a_go.id)
+    finally:
+        db.rollback()
+        for tb, cond in (
+            (CPA, col(CPA.patch_id).in_([p_dedup, p_grp])),
+            (cm.CollabPatch, col(cm.CollabPatch.id).in_([p_dedup, p_grp])),
+            (cm.CollabGoal, cm.CollabGoal.id == gid_b),
+        ):
+            db.exec(tb.__table__.delete().where(cond))  # type: ignore[attr-defined]
+        db.commit()

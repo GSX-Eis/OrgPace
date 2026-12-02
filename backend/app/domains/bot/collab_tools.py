@@ -608,7 +608,7 @@ def _diagnose_and_redact_bottlenecks(
 
     is_grp, ngs, patches = len(members) > 1, [], []
     for i, (gid, ng, ops) in enumerate(members):
-        salt = f"grp:{i}" if is_grp else None
+        salt = commit_gate._draft_goal_salt(is_grp, i)
         eg = gid or commit_gate._draft_goal_uuid(p.org_id, cast(Any, ng), salt=salt)
         if gid is None and ng is not None:
             ngs.append((eg, ng))
