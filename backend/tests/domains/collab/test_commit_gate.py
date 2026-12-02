@@ -1384,6 +1384,7 @@ def test_b2_concurrent_expire_and_decide_withdraw(db: Session, op: str) -> None:
 
 def test_nere1911_draft_goal_uuid_salt_roundtrip_single_and_isomorphic_group(
     tx_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """NERE-1911: deterministic draft goal UUIDs across preview/propose/query/decide/commit."""
     env = _Env(tx_db, "N1911Salt", "direct_consent")
@@ -1410,17 +1411,35 @@ def test_nere1911_draft_goal_uuid_salt_roundtrip_single_and_isomorphic_group(
             )
         )
 
+    seen: list[tuple[UUID, ...]] = []
+    original = cg._load_graph_multi
+
+    def observe(*args: Any, **kwargs: Any) -> Any:
+        if ngs := kwargs.get("ngs"):
+            seen.append(tuple(gid for gid, _ in ngs))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(cg, "_load_graph_multi", observe)
+
     # 1. Single patch: preview -> propose -> query -> decide -> commit all use salt=None
     s_pt = mk_patch(eb, "ws-1", "cs-1")
     s_pv = cg.preview_patch(po, tx_db, None, s_pt, new_goal=ng, now=NOW)
     expected_single = cg._draft_goal_uuid(env.oid, ng, salt=None)
     assert s_pv.goal_id == expected_single
+    assert seen == [(expected_single,)]
+    seen.clear()
     s_pr = cg.propose_patch(po, tx_db, None, s_pt, new_goal=ng, now=NOW)
     assert cg.decode_patch(s_pr.ops).ops[0].work.goal_id == str(expected_single)  # type: ignore[union-attr]
+    assert seen == [(expected_single,), (expected_single,)]
+    seen.clear()
     s_detail = queries.get_patch_detail(pb, tx_db, s_pr.id)
     assert s_detail.my_pending_roles == (cm.ApprovalRole.SELF_CONSENT,)
+    assert seen == [(expected_single,)]
+    seen.clear()
     _dp(pb, tx_db, s_pr.id)
     assert tx_db.get_one(CP, s_pr.id).status == PS.COMMITTED
+    assert seen == [(expected_single,), (expected_single,)]
+    seen.clear()
 
     # 2. Group patch with 2 isomorphic NewGoalDraftInput members: distinct non-colliding salts
     specs = [
@@ -1432,22 +1451,34 @@ def test_nere1911_draft_goal_uuid_salt_roundtrip_single_and_isomorphic_group(
     g1_exp = cg._draft_goal_uuid(env.oid, ng, salt="grp:1")
     assert g0_exp != g1_exp and g0_exp != expected_single and g1_exp != expected_single
     assert [m.goal_id for m in g_pv.members] == [g0_exp, g1_exp]
+    assert seen == [(g0_exp, g1_exp)]
+    seen.clear()
 
     g_prs = cg.propose_patch_group(po, tx_db, specs, now=NOW)
     assert cg.decode_patch(g_prs[0].ops).ops[0].work.goal_id == str(g0_exp)  # type: ignore[union-attr]
     assert cg.decode_patch(g_prs[1].ops).ops[0].work.goal_id == str(g1_exp)  # type: ignore[union-attr]
+    assert seen == [(g0_exp, g1_exp), (g0_exp, g1_exp)]
+    seen.clear()
 
     # Query pending roles, reverse-order decide, and explicit _approval_state consistency
     assert queries.get_patch_detail(pa, tx_db, g_prs[0].id).my_pending_roles == (
         cm.ApprovalRole.SELF_CONSENT,
     )
+    assert seen == [(g0_exp,)]
+    seen.clear()
     assert queries.get_patch_detail(pb, tx_db, g_prs[1].id).my_pending_roles == (
         cm.ApprovalRole.SELF_CONSENT,
     )
+    assert seen == [(g1_exp,)]
+    seen.clear()
     # Decide member 1 first, then member 0 to commit
     _dp(pb, tx_db, g_prs[1].id)
     assert tx_db.get_one(CP, g_prs[1].id).status == PS.PENDING
+    assert seen == [(g1_exp,), (g0_exp,)]
+    seen.clear()
     _dp(pa, tx_db, g_prs[0].id)
+    assert seen == [(g0_exp,), (g1_exp,), (g0_exp, g1_exp)]
+    seen.clear()
     assert all(tx_db.get_one(CP, r.id).status == PS.COMMITTED for r in g_prs)
     g0_real, g1_real = (
         tx_db.get_one(CP, g_prs[0].id).goal_id,
@@ -1457,6 +1488,8 @@ def test_nere1911_draft_goal_uuid_salt_roundtrip_single_and_isomorphic_group(
 
     # 3. Also verify explicit commit_patch path on isomorphic group
     g_prs2 = cg.propose_patch_group(po, tx_db, specs, now=NOW + timedelta(seconds=5))
+    assert seen == [(g0_exp, g1_exp), (g0_exp, g1_exp)]
+    seen.clear()
     assert (
         cg._approval_state(
             tx_db, env.oid, None, g_prs2[0], cg.decode_patch(g_prs2[0].ops), NOW
@@ -1465,6 +1498,8 @@ def test_nere1911_draft_goal_uuid_salt_roundtrip_single_and_isomorphic_group(
         .subject_employee_id
         == ea
     )
+    assert seen == [(g0_exp,)]
+    seen.clear()
     assert (
         cg._approval_state(
             tx_db, env.oid, None, g_prs2[1], cg.decode_patch(g_prs2[1].ops), NOW
@@ -1473,9 +1508,15 @@ def test_nere1911_draft_goal_uuid_salt_roundtrip_single_and_isomorphic_group(
         .subject_employee_id
         == eb
     )
+    assert seen == [(g1_exp,)]
+    seen.clear()
     _dp(pb, tx_db, g_prs2[1].id)
+    assert seen == [(g1_exp,), (g0_exp,)]
+    seen.clear()
     with pytest.raises(PatchConflict):
         cg.commit_patch(po, tx_db, g_prs2[0].id, now=NOW)
+    assert seen == [(g0_exp,), (g1_exp,)]
+    seen.clear()
     tx_db.add(
         cm.CollabPatchApproval(
             org_id=env.oid,
@@ -1490,6 +1531,7 @@ def test_nere1911_draft_goal_uuid_salt_roundtrip_single_and_isomorphic_group(
     tx_db.flush()
     committed_p = cg.commit_patch(po, tx_db, g_prs2[0].id, now=NOW)
     assert committed_p.status == PS.COMMITTED
+    assert seen == [(g0_exp,), (g1_exp,), (g0_exp, g1_exp)]
     assert all(tx_db.get_one(CP, r.id).status == PS.COMMITTED for r in g_prs2)
     assert (
         tx_db.get_one(CP, g_prs2[0].id).goal_id
