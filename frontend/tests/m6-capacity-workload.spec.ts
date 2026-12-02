@@ -102,6 +102,11 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
   }
   await open(admin.access_token, "/admin/rules?tab=capacity")
   await expect(
+    page.getByRole("button", {
+      name: /需求发起权限说明|Demand request permission guide/,
+    }),
+  ).toHaveCount(0)
+  await expect(
     page.getByRole("checkbox", { name: "启用规划与负荷功能" }),
   ).not.toBeChecked()
   await page.getByRole("checkbox", { name: "启用规划与负荷功能" }).check()

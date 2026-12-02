@@ -249,8 +249,6 @@
     "impactAria": "影响范围",
     "impactDesc": "关闭后隐藏「规划」入口与相关助手能力。已有规划记录和员工画像保持原样。",
     "cardTitle": "规划与负荷设置",
-    "helpLabel": "需求发起权限说明",
-    "helpContent": "此权限适用于规划中的协作需求。选择全体员工后，部门经理和员工都可发起需求。",
     "formAria": "负荷与需求规则",
     "enableCheckbox": "启用规划与负荷功能",
     "defaultCapLabel": "员工默认建议分配上限（配额 %）",

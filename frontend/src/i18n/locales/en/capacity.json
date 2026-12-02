@@ -249,8 +249,6 @@
     "impactAria": "Scope of impact",
     "impactDesc": "Disabling hides the \"Plan\" section and related assistant tools. Existing planning records and employee profiles remain intact.",
     "cardTitle": "Planning & Workload Settings",
-    "helpLabel": "Demand request permission guide",
-    "helpContent": "Applies to collaboration demands in planning. Selecting \"All employees\" allows both department managers and regular employees to initiate demands.",
     "formAria": "Capacity and demand rules",
     "enableCheckbox": "Enable planning & workload features",
     "defaultCapLabel": "Default recommended allocation cap (quota %)",

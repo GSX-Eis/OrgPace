@@ -8,7 +8,7 @@ import {
   type CollabSettingsInput,
 } from "@/client"
 import { RulesLayout } from "@/components/Admin/RulesLayout"
-import { HelpTip, SectionCard } from "@/components/Common/WorkbenchPrimitives"
+import { SectionCard } from "@/components/Common/WorkbenchPrimitives"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import { SetupError } from "@/components/Setup/SetupError"
 import { Button } from "@/components/ui/button"
@@ -140,15 +140,9 @@ function SettingsForm({ orgId }: { orgId: string }) {
       }
     >
       <SectionCard className="space-y-3 p-3">
-        <div className="flex items-center gap-2">
-          <h2 className="text-sm font-semibold">
-            {t("capacity.settings.cardTitle")}
-          </h2>
-          <HelpTip
-            label={t("capacity.settings.helpLabel")}
-            content={t("capacity.settings.helpContent")}
-          />
-        </div>
+        <h2 className="text-sm font-semibold">
+          {t("capacity.settings.cardTitle")}
+        </h2>
         <form
           aria-label={t("capacity.settings.formAria")}
           className="space-y-3"
