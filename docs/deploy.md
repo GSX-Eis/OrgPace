@@ -174,18 +174,12 @@ docker compose logs backup # 查看自动备份错误
 
 ### Phase 5b 升级说明
 
-Phase 5b 迁移（`e62a1b2c3d4f_drop_retired_capacity_planning_tables.py`，接 `e61a1b2c3d4f`）会解除 `capacity_inbox_link.extension_request_id` 外键并删除已退役的 13 张旧部门需求与规划表（`planning_option`、`planning_snapshot`、`planning_case`、`capacity_extension_request`、`capacity_assignment_task`、`capacity_approval`、`capacity_assignment`、`capacity_proposal_line`、`capacity_proposal`、`capacity_demand_event`、`capacity_demand_dependency`、`capacity_demand`、`capacity_project`），保留全部 8+2 张个人容量/负荷与预测底座表及 6 张 `collab_*` 微内核表。
+Phase 5b 迁移（`e62a1b2c3d4f_drop_retired_capacity_planning_tables.py`，接 `e61a1b2c3d4f`）会解除 `capacity_inbox_link.extension_request_id` 外键并删除已退役的 13 张旧部门需求与规划表（`planning_option`、`planning_snapshot`、`planning_case`、`capacity_extension_request`、`capacity_assignment_task`、`capacity_approval`、`capacity_assignment`、`capacity_proposal_line`、`capacity_proposal`、`capacity_demand_event`、`capacity_demand_dependency`、`capacity_demand`、`capacity_project`），保留全部 8+2 张个人容量/负荷与预测底座表及 6 张 `collab_*` 微内核表。**本迁移为纯 Fail-Closed 锁，不设任何绕过配置或环境变量开关。**
 
-1. **升级前只读备份与版本记录**：先在安装目录确认工作区干净、记录当前提交 `git rev-parse HEAD` 并保管 `.env`，然后执行只读全量备份（生成 `backups/app-*.dump` 并转存安全副本）：
+1. **升级前预检（热查）**：先在安装目录确认 Git 工作区干净、记录当前提交 `git rev-parse HEAD` 并保管 `.env`，再在 `db` 容器执行以下只读 14 项 `count(*)` 查询判断是否为全空实例（校验覆盖已完成、已关闭、已拒绝、已过期、失败等所有终态与非终态记录，不按状态过滤）：
 
    ```bash
    git rev-parse HEAD
-   ./backup.sh
-   ```
-
-2. **升级前逐表行数核验（只读 SQL）**：在 `db` 容器中执行以下查询，逐表核对 13 张退役旧表及 `capacity_inbox_link.extension_request_id` 是否全为 `0`（迁移校验覆盖已完成、已关闭、已拒绝、已过期、失败等所有终态与非终态记录，不按状态过滤）：
-
-   ```bash
    docker compose exec -T db psql -U postgres -d app -c "
    SELECT 'planning_option' AS table_name, count(*) AS row_count FROM planning_option
    UNION ALL SELECT 'planning_snapshot', count(*) FROM planning_snapshot
@@ -204,11 +198,57 @@ Phase 5b 迁移（`e62a1b2c3d4f_drop_retired_capacity_planning_tables.py`，接 
    "
    ```
 
-3. **非空阻断处置流程（Fail-Closed）**：`e62a1b2c3d4f` 在同一事务内先对上述 13 张表与 `capacity_inbox_link` 获取 `ACCESS EXCLUSIVE` 锁；若任一计数大于 `0`，迁移将立即抛出 `RuntimeError` 列出所有非空表名及行数并完整回滚（零部分删表、零静默清空）。若既有的长期/自托管实例出现阻断：
-   - 切勿绕过校验或直接运行未备份的删表操作；查看 `docker compose logs prestart` 确认阻断表名与行数；
-   - 确认升级前 `./backup.sh` 离线备份已妥善归档并验证可恢复后，再由维护人员先将 `capacity_inbox_link.extension_request_id` 置空以解除外键关联（切勿误删 `workload_request_id` 或其他存续表行），再按外键依赖拓扑逆序对已归档确认的旧表只读导出留档并清理对应旧记录（`planning_option` → `planning_snapshot` → `planning_case` → `capacity_extension_request` → `capacity_assignment_task` → `capacity_approval` → `capacity_assignment` → `capacity_proposal_line` → `capacity_proposal` → `capacity_demand_event` → `capacity_demand_dependency` → `capacity_demand` → `capacity_project`），复跑第 2 步核验全部为 `0` 后再继续升级：保留原升级前备份，若首次使用 `./upgrade.sh origin/master`（或指定 ref）导致仓库处于 detached HEAD，重试时必须显式传入原目标 ref（例如 `./upgrade.sh origin/master`），不可执行无参数的 `./upgrade.sh`（无参数分支会执行 `git pull --ff-only`，在 detached HEAD 下无法重试）；若在普通跟踪分支且工作区干净，再执行 `./upgrade.sh`。
+   - **若全部 14 项均为 `0`**：可直接按常规流程执行 `./backup.sh`（转存安全副本）与 `./upgrade.sh <目标 ref>`（例如 `./upgrade.sh origin/master`；若在普通跟踪分支且工作区干净可直接执行 `./upgrade.sh`）。
 
-4. **升级回退**：尽管 `e62a1b2c3d4f` 在空库下提供可逆 `downgrade` 重建空表与外键，**生产回退仍严禁仅降级数据库后继续运行旧代码**；请务必使用第 1 步生成的**升级前备份**按本节回退步骤执行（先停新版本 `docker compose stop backend worker backup` → `git checkout <升级前的提交>` → `docker compose build` → `docker compose create backend worker prestart` → `./restore.sh <升级前的备份文件>`）。
+2. **非空老实例维护窗口与静止态最终归档（必须先停写再终备）**：若第 1 步任一项大于 `0`（或已因 `prestart` 阻断停机，先看 `docker compose logs prestart` 确认阻断表名与行数），当前旧版本仍保留旧部门需求与延期写入入口，严禁在热机状态下备份后直接清理：
+   - **进入维护窗口并停止所有业务写入方**：执行以下命令停止 `backend`、`worker`、`im`（保留 `db` 与 `backup` 运行），并用 `docker compose ps` 确认三者均已处于 `Exited`（停止）状态、零活跃业务写入或后台重试：
+
+     ```bash
+     docker compose stop backend worker im
+     docker compose ps
+     ```
+
+   - **静止态最终一致性全量备份与核验**：在停写后的静止状态下执行 `./backup.sh`，并通过 `pg_restore --list` 核验归档完整性，同时将最终备份文件安全转存至异地或容器卷外目录；确认该最终静止备份同时完整包含 `capacity_inbox_link.extension_request_id` 关联与全部 13 张旧表当前数据。**若备份或校验失败，立即中止并严禁执行任何清理操作**：
+
+     ```bash
+     ./backup.sh
+     docker compose exec -T db pg_restore --list < backups/<最终备份文件>.dump >/dev/null
+     ```
+
+   - **静止态复查并留存记录**：在停写静止状态下复跑第 1 步的 14 项只读 `count(*)` 查询并留存核验记录（如需只读导出旧表原始明细，亦应在此刻清理前只读导出）。
+
+3. **经归档确认后的人工清理与复核**：`e62a1b2c3d4f` 在同一事务内先对上述 13 张表与 `capacity_inbox_link` 获取 `ACCESS EXCLUSIVE` 锁；若任一计数大于 `0`，迁移将立即抛出 `RuntimeError` 列出所有非空表名及行数并完整回滚。仅在完成第 2 步停写、静止最终备份核验通过且安全转存后，在维护窗口内执行以下 `--single-transaction` SQL 块（先将 `capacity_inbox_link.extension_request_id` 置空解绑外键——**严禁删除 `capacity_inbox_link` 任何行或触碰 `workload_request_id`**，再按精确拓扑逆序逐表 `DELETE FROM` 全部 13 张旧表）：
+
+   ```bash
+   docker compose exec -T db psql -X -v ON_ERROR_STOP=1 --single-transaction -U postgres -d app <<'SQL'
+   UPDATE capacity_inbox_link SET extension_request_id = NULL WHERE extension_request_id IS NOT NULL;
+   DELETE FROM planning_option;
+   DELETE FROM planning_snapshot;
+   DELETE FROM planning_case;
+   DELETE FROM capacity_extension_request;
+   DELETE FROM capacity_assignment_task;
+   DELETE FROM capacity_approval;
+   DELETE FROM capacity_assignment;
+   DELETE FROM capacity_proposal_line;
+   DELETE FROM capacity_proposal;
+   DELETE FROM capacity_demand_event;
+   DELETE FROM capacity_demand_dependency;
+   DELETE FROM capacity_demand;
+   DELETE FROM capacity_project;
+   SQL
+   ```
+
+   - **复核清零并继续升级**：清理后复跑第 1 步的 14 项只读查询确认全部为 `0` 后再执行升级。务必继续妥善保留第 2 步转存的**清理前静止态升级前全量备份**（`./upgrade.sh` 内部还会再生成一份清理后备份，回退必须使用清理前转存的静止全量备份）。若首次使用 `./upgrade.sh origin/master`（或指定 ref）导致仓库处于 detached HEAD，重试时必须显式传入原目标 ref（例如 `./upgrade.sh origin/master`），不可执行无参数的 `./upgrade.sh`（无参数分支会执行 `git pull --ff-only`，在 detached HEAD 下无法重试）；若在普通跟踪分支且工作区干净，再执行 `./upgrade.sh`。
+
+4. **升级回退**：尽管 `e62a1b2c3d4f` 在空库下提供可逆 `downgrade` 重建空表与外键，**生产回退仍严禁仅降级数据库后继续运行旧代码**；请务必使用**清理前的静止态升级前备份**（与 `restore.sh` 一致，停服须包含 `im`）：
+
+   ```bash
+   docker compose stop backend worker im backup
+   git checkout <升级前的提交>
+   docker compose build
+   docker compose create backend worker im prestart
+   ./restore.sh <清理前的静止态升级前备份文件>
+   ```
 
 升级到 M4.2 后自动起草为关闭，原来按能力、按部门的设置不保留，需要企业管理员在「数据与 AI → 模型」里打开。打开开关不会立即排队；需要首次起草时再点「开始起草」。员工本人选择不参与自动起草的设置保留。回退迁移只能重建空的分项设置，不能恢复原值；需要恢复原值时使用升级前备份。
 
