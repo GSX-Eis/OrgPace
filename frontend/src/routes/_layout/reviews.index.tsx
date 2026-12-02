@@ -1,11 +1,7 @@
-import { useQuery } from "@tanstack/react-query"
 import { createFileRoute, Link } from "@tanstack/react-router"
-import { ChevronDown } from "lucide-react"
-import { useState } from "react"
 import { useTranslation } from "react-i18next"
-import type { DemandPublic, PendingReviews } from "@/client"
+import type { PendingReviews } from "@/client"
 import { Approvals } from "@/components/Capacity/Approvals"
-import { BorrowRequestCard } from "@/components/Capacity/BorrowRequests"
 import { WorkspacePage } from "@/components/Common/WorkbenchPrimitives"
 import { OrgState } from "@/components/Profile/OrgState"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
@@ -15,16 +11,12 @@ import {
 } from "@/components/Profile/RequestTimeline"
 import { Button } from "@/components/ui/button"
 import { useOrg } from "@/hooks/useOrg"
-import {
-  PENDING_DEMAND_PAGE_SIZE,
-  pendingDemandPageOptions,
-  usePendingApprovals,
-} from "@/hooks/usePendingApprovals"
+import { usePendingApprovals } from "@/hooks/usePendingApprovals"
 import i18n from "@/i18n"
-import { formatDate, formatDateRange } from "@/i18n/format"
+import { formatDate } from "@/i18n/format"
 import { cn } from "@/lib/utils"
 
-const filterKeys = ["all", "profile", "workload", "demand", "borrow"] as const
+const filterKeys = ["all", "profile", "workload"] as const
 
 type ApprovalType = (typeof filterKeys)[number]
 
@@ -34,10 +26,6 @@ const filterStyles = {
     "aria-[current=page]:border-primary/40 aria-[current=page]:bg-primary/10 aria-[current=page]:text-primary",
   workload:
     "aria-[current=page]:border-muted-foreground/40 aria-[current=page]:bg-muted",
-  demand:
-    "aria-[current=page]:border-amber-500/40 aria-[current=page]:bg-amber-500/10 aria-[current=page]:text-amber-800 dark:aria-[current=page]:text-amber-300",
-  borrow:
-    "aria-[current=page]:border-violet-500/40 aria-[current=page]:bg-violet-500/10 aria-[current=page]:text-violet-700 dark:aria-[current=page]:text-violet-300",
 }
 
 const rowClass =
@@ -65,11 +53,9 @@ function ReviewsPage() {
     all: t("reviews.list.filters.all"),
     profile: t("reviews.list.filters.profile"),
     workload: t("reviews.list.filters.workload"),
-    demand: t("reviews.list.filters.demand"),
-    borrow: t("reviews.list.filters.borrow"),
   }
   const { type = "all" } = Route.useSearch()
-  const { org, employeeId } = useOrg()
+  const { org } = useOrg()
   const pending = usePendingApprovals()
   if (!org) return <OrgState />
   const { capacity, profileData, profileQueries, counts, totalCount } = pending
@@ -85,65 +71,8 @@ function ReviewsPage() {
       queries: pending.workloadQueries,
       count: counts.workload,
       content: (
-        <Approvals
-          orgId={org.id}
-          pendingWorkloads={pending.pendingWorkloads}
-          pendingExtensions={pending.pendingExtensions}
-        />
+        <Approvals orgId={org.id} pendingWorkloads={pending.pendingWorkloads} />
       ),
-    },
-    {
-      type: "demand",
-      queries: pending.demandQueries,
-      count: counts.demand,
-      content: (
-        <DemandReviews
-          key={org.id}
-          orgId={org.id}
-          employeeId={employeeId}
-          firstPage={pending.demands}
-          count={counts.demand}
-        />
-      ),
-    },
-    {
-      type: "borrow",
-      queries: pending.borrowQueries,
-      count: counts.borrow,
-      content: pending.borrows.map(({ request, mine }) => (
-        <details
-          key={request.id}
-          className="group border-surface-border border-b last:border-0"
-        >
-          <summary
-            className={cn(
-              rowClass,
-              "cursor-pointer list-none hover:bg-muted/60 [&::-webkit-details-marker]:hidden",
-            )}
-          >
-            <span className={badgeClass}>{t("reviews.list.borrowBadge")}</span>
-            <span className="min-w-0 grow wrap-anywhere font-medium">
-              {request.capability_name} · {request.borrower_department} ·{" "}
-              {request.description}
-            </span>
-            <span className="text-xs text-muted-foreground">
-              {mine
-                ? t("reviews.list.borrowMine")
-                : t("reviews.list.borrowSelect")}
-            </span>
-            <span className="ml-auto inline-flex items-center gap-1 text-primary">
-              {t("reviews.list.handleAction")}{" "}
-              <ChevronDown
-                aria-hidden="true"
-                className="size-4 group-open:rotate-180"
-              />
-            </span>
-          </summary>
-          <div className="p-3">
-            <BorrowRequestCard orgId={org.id} request={request} mine={mine} />
-          </div>
-        </details>
-      )),
     },
   ] as const
   return (
@@ -211,8 +140,6 @@ function ReviewsPage() {
                 className="min-w-0"
               >
                 <h2 className="sr-only">{filters[section.type]}</h2>
-                {(section.type === "demand" || section.type === "borrow") &&
-                  capacity.data?.enabled === true && <ReviewArchiveBanner />}
                 {loading ? (
                   <ProfileLoading />
                 ) : failed ? (
@@ -239,146 +166,6 @@ function ReviewsPage() {
           })}
       </div>
     </WorkspacePage>
-  )
-}
-
-function ReviewArchiveBanner() {
-  const { t } = useTranslation()
-  return (
-    <div
-      role="status"
-      className="flex flex-wrap items-center justify-between gap-2 border-surface-border border-b bg-amber-500/10 p-3 text-xs"
-    >
-      <span>{t("reviews.list.legacyArchiveNotice")}</span>
-      <Button size="sm" variant="outline" asChild>
-        <Link to="/collab">{t("capacity.archive.goToCollab")}</Link>
-      </Button>
-    </div>
-  )
-}
-
-function DemandReviews({
-  orgId,
-  employeeId,
-  firstPage,
-  count,
-}: {
-  orgId: string
-  employeeId?: string | null
-  firstPage: DemandPublic[]
-  count: number
-}) {
-  const { t } = useTranslation()
-  const [skip, setSkip] = useState(0)
-  const laterPage = useQuery({
-    ...pendingDemandPageOptions(orgId, skip),
-    enabled: skip > 0,
-  })
-  const rows = skip
-    ? (laterPage.data?.data.filter((row) => row.can_reply === true) ?? [])
-    : firstPage
-  return (
-    <>
-      {(count > PENDING_DEMAND_PAGE_SIZE || skip > 0) && (
-        <nav
-          aria-label={t("reviews.list.demand.paginationAria")}
-          className="flex items-center justify-between gap-2 border-surface-border border-b p-2"
-        >
-          <Button
-            variant="outline"
-            disabled={skip === 0}
-            onClick={() => setSkip(skip - PENDING_DEMAND_PAGE_SIZE)}
-          >
-            {t("reviews.list.demand.prevPage")}
-          </Button>
-          <span role="status" className="text-sm">
-            {t("reviews.list.demand.pageSummary", {
-              page: skip / PENDING_DEMAND_PAGE_SIZE + 1,
-              count,
-            })}
-          </span>
-          <Button
-            variant="outline"
-            disabled={
-              skip + PENDING_DEMAND_PAGE_SIZE >= count ||
-              (skip > 0 && !laterPage.isSuccess)
-            }
-            onClick={() => setSkip(skip + PENDING_DEMAND_PAGE_SIZE)}
-          >
-            {t("reviews.list.demand.nextPage")}
-          </Button>
-        </nav>
-      )}
-      {skip > 0 && laterPage.isPending ? (
-        <ProfileLoading />
-      ) : skip > 0 && laterPage.isError ? (
-        <ProfileError retry={() => laterPage.refetch()} />
-      ) : rows.length ? (
-        rows.map((row) => (
-          <article
-            key={row.id}
-            className={cn(
-              rowClass,
-              "border-surface-border border-b last:border-0",
-            )}
-          >
-            <span className={badgeClass}>
-              {row.status === "replied"
-                ? t("reviews.list.demand.legacyRepliedBadge")
-                : t("reviews.list.demand.badge")}
-            </span>
-            <div className="min-w-0 grow basis-40 wrap-anywhere">
-              <h3 className="truncate font-medium">
-                {row.capability_name}
-                {row.project &&
-                  ` · ${row.project.title} · ${row.project.role_name}`}
-              </h3>
-              <p
-                className="truncate text-xs text-muted-foreground"
-                title={row.description}
-              >
-                {row.description}
-              </p>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {formatDateRange(row.window_start, row.window_end)}
-            </p>
-            <div className="ml-auto flex flex-wrap gap-1">
-              <Button size="sm" variant="outline" asChild>
-                <Link
-                  to="/capacity"
-                  search={{ tab: "incoming", demand: row.id }}
-                >
-                  {t("reviews.list.demand.viewDetails")}
-                </Link>
-              </Button>
-              {employeeId && (
-                <Button size="sm" variant="outline" asChild>
-                  <Link
-                    to="/assistant"
-                    search={{
-                      mode: "personal",
-                      prompt: t("reviews.list.demand.assistantPrompt", {
-                        id: row.id,
-                        capability: row.capability_name,
-                        start: row.window_start,
-                        end: row.window_end,
-                      }),
-                    }}
-                  >
-                    {t("reviews.list.demand.draftWithAssistant")}
-                  </Link>
-                </Button>
-              )}
-            </div>
-          </article>
-        ))
-      ) : (
-        <p role="status" className="p-3 text-sm text-muted-foreground">
-          {t("reviews.list.demand.empty")}
-        </p>
-      )}
-    </>
   )
 }
 

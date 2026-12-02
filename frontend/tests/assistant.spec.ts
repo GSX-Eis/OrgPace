@@ -489,12 +489,9 @@ for (const admin of [false, true]) {
 
           if (admin) {
             await page.getByRole("link", { name: "规划", exact: true }).click()
-            await page
-              .getByRole("link", { name: "需求与项目", exact: true })
-              .click()
-            await page
-              .getByRole("link", { name: "去 AI 助手", exact: true })
-              .click()
+            await expect(page).toHaveURL(/\/capacity/)
+            await page.getByRole("link", { name: /^协同/ }).click()
+            await assistant.click()
             await expect(
               page.getByRole("link", { name: "企业管理", exact: true }),
             ).toHaveAttribute("aria-current", "page")

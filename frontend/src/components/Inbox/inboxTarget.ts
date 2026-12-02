@@ -9,22 +9,18 @@ const rtFeedbackLink =
 export type InboxTargetLink =
   | {
       to: "/capacity"
-      search: {
-        tab?: "incoming" | "outgoing" | "borrows" | "team"
-        demand?: string
-        plans?: 1
-      }
-      labelKey:
-        | "inbox.capacityLinks.openPlans"
-        | "inbox.capacityLinks.openBorrows"
-        | "inbox.capacityLinks.viewDetails"
+      search: { tab?: "team" }
+      labelKey: "inbox.capacityLinks.viewDetails"
+    }
+  | {
+      to: "/collab"
+      search?: undefined
+      labelKey: "inbox.capacityLinks.viewDetails"
     }
   | {
       to: "/reviews"
-      search: { type: "borrow" | "workload" | "demand" }
-      labelKey:
-        | "inbox.capacityLinks.viewReviews"
-        | "inbox.capacityLinks.viewDetails"
+      search: { type: "workload" }
+      labelKey: "inbox.capacityLinks.viewReviews"
     }
   | {
       to: "/assistant"
@@ -34,12 +30,18 @@ export type InboxTargetLink =
         | "inbox.capacityLinks.rescheduleInAssistant"
     }
 
+const COLLAB_TARGET: InboxTargetLink = {
+  to: "/collab",
+  labelKey: "inbox.capacityLinks.viewDetails",
+}
+
 const STATIC_TARGETS: Partial<Record<InboxTargetType, InboxTargetLink>> = {
-  capacity_borrows: {
-    to: "/capacity",
-    search: { tab: "borrows" },
-    labelKey: "inbox.capacityLinks.openBorrows",
-  },
+  capacity_plans: COLLAB_TARGET,
+  capacity_incoming: COLLAB_TARGET,
+  capacity_outgoing: COLLAB_TARGET,
+  capacity_borrows: COLLAB_TARGET,
+  reviews_borrow: COLLAB_TARGET,
+  reviews_demand: COLLAB_TARGET,
   capacity_team: {
     to: "/capacity",
     search: { tab: "team" },
@@ -50,20 +52,10 @@ const STATIC_TARGETS: Partial<Record<InboxTargetType, InboxTargetLink>> = {
     search: {},
     labelKey: "inbox.capacityLinks.viewDetails",
   },
-  reviews_borrow: {
-    to: "/reviews",
-    search: { type: "borrow" },
-    labelKey: "inbox.capacityLinks.viewReviews",
-  },
   reviews_workload: {
     to: "/reviews",
     search: { type: "workload" },
     labelKey: "inbox.capacityLinks.viewReviews",
-  },
-  reviews_demand: {
-    to: "/reviews",
-    search: { type: "demand" },
-    labelKey: "inbox.capacityLinks.viewDetails",
   },
   assistant_admin: {
     to: "/assistant",
@@ -100,27 +92,6 @@ export function resolveInboxTarget(
       to: "/assistant",
       search: { collab_goal: rt[1], rt_event: rt[2] },
       labelKey: "inbox.capacityLinks.rescheduleInAssistant",
-    }
-  const id = item.target_id ?? undefined
-  if (item.target_type === "capacity_plans")
-    return {
-      to: "/capacity",
-      search: id ? { tab: "incoming", demand: id, plans: 1 } : {},
-      labelKey: "inbox.capacityLinks.openPlans",
-    }
-  if (item.target_type === "capacity_incoming")
-    return id
-      ? {
-          to: "/capacity",
-          search: { tab: "incoming", demand: id },
-          labelKey: "inbox.capacityLinks.viewDetails",
-        }
-      : STATIC_TARGETS.reviews_demand!
-  if (item.target_type === "capacity_outgoing")
-    return {
-      to: "/capacity",
-      search: id ? { tab: "outgoing", demand: id } : { tab: "outgoing" },
-      labelKey: "inbox.capacityLinks.viewDetails",
     }
   if (item.target_type && STATIC_TARGETS[item.target_type])
     return STATIC_TARGETS[item.target_type]!

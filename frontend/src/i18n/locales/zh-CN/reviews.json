@@ -6,28 +6,9 @@
     "filters": {
       "all": "全部",
       "profile": "画像变更",
-      "workload": "负荷与延期",
-      "demand": "协作需求",
-      "borrow": "借调确认"
+      "workload": "负荷与延期"
     },
     "emptyAll": "暂无待审批事项",
-    "legacyArchiveNotice": "旧版协作需求与借调审批入口已归档为只读，新的跨部门协同确认请前往「目标与协作」工作台处理；个人周负荷修正审批仍可在此正常处理。",
-    "borrowBadge": "借调确认",
-    "borrowMine": "待本人确认",
-    "borrowSelect": "待确认人选",
-    "handleAction": "处理",
-    "demand": {
-      "paginationAria": "协作需求分页",
-      "prevPage": "上一页",
-      "nextPage": "下一页",
-      "pageSummary": "第 {{page}} 页 · 共 {{count}} 条",
-      "legacyRepliedBadge": "旧答复待排期",
-      "badge": "协作需求",
-      "viewDetails": "查看详情",
-      "assistantPrompt": "请模拟并帮我答复部门需求 {{id}}（{{capability}}，{{start}} 至 {{end}}）。",
-      "draftWithAssistant": "用助手拟定方案",
-      "empty": "暂无待答复需求"
-    },
     "profile": {
       "countStatus": "{{count}} 条待审批",
       "badge": "画像变更",

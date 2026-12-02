@@ -3,7 +3,6 @@ import {
   Bell,
   BookOpen,
   Bot,
-  BriefcaseBusiness,
   ChartGantt,
   ClipboardList,
   Cpu,
@@ -215,17 +214,7 @@ export function useWorkspaceNavigation() {
           {
             items: [
               ...(employeeId ? [myLoad] : []),
-              ...(managesEmployees
-                ? [
-                    teamLoad,
-                    tabItem(
-                      "/capacity",
-                      "borrows",
-                      t("common.nav.items.borrowRequests"),
-                      BriefcaseBusiness,
-                    ),
-                  ]
-                : []),
+              ...(managesEmployees ? [teamLoad] : []),
             ],
           },
         ]
@@ -340,11 +329,7 @@ export function useWorkspaceNavigation() {
           : "section" in item.search
             ? item.search.section === search.section
             : true),
-    ) ??
-    (path !== "/capacity" ||
-    !["incoming", "outgoing", "projects"].includes(String(search.tab))
-      ? candidates[0]
-      : undefined)
+    ) ?? candidates[0]
 
   const pageTitle =
     active?.title ??
@@ -403,9 +388,7 @@ export function SpacePanel({
   const navigate = useNavigate()
   const remembered = useCurrentConversation(storageKey)
   const session =
-    pathname === "/assistant" &&
-    !search.draft &&
-    typeof search.session === "string"
+    pathname === "/assistant" && typeof search.session === "string"
       ? search.session
       : undefined
   const showHistory = space === "collab" && org && storageKey
@@ -520,9 +503,7 @@ export function SpacePanel({
             <SessionHistory
               orgId={org.id}
               currentId={
-                pathname === "/assistant" && !search.draft
-                  ? (session ?? remembered)
-                  : undefined
+                pathname === "/assistant" ? (session ?? remembered) : undefined
               }
               explicitMode={searchMode === "personal"}
               onSelect={onNavigate}

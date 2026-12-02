@@ -14,8 +14,6 @@
     "decided": "画像审批结果"
   },
   "capacityLinks": {
-    "openPlans": "打开方案页",
-    "openBorrows": "打开借调页",
     "viewReviews": "查看待审批",
     "viewDetails": "查看详情",
     "openAdminAssistant": "打开管理助手",

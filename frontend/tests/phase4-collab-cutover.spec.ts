@@ -1,6 +1,6 @@
 import { createServer } from "node:http"
 import { networkInterfaces } from "node:os"
-import { expect, type Page, test } from "@playwright/test"
+import { expect, test } from "@playwright/test"
 import { defaultParseSearch } from "@tanstack/react-router"
 import type { EmployeeAccount } from "../src/client"
 import { readRtEvent } from "../src/components/Bot/assistantSearch"
@@ -61,63 +61,6 @@ const subTc = (id: string, a: object, fn = "submit_patch_for_confirmation") => {
     { role: "assistant", content: null, tool_calls: [c] },
     "tool_calls",
   )
-}
-
-async function mockHist(
-  page: Page,
-  orgId: string,
-  d: { mon: string; w2: string },
-) {
-  const [hId, cId] = [crypto.randomUUID(), crypto.randomUUID()]
-  const b = `**/api/v1/orgs/${orgId}`
-  let posted = false
-  const dem = {
-    id: hId,
-    title: "历史",
-    capability_name: "架构",
-    window_start: d.mon,
-    window_end: d.w2,
-    status: "submitted",
-    basis_url: "b",
-  }
-  const opt = {
-    id: Z,
-    kind: "direct",
-    kind_label: "直接安排",
-    verdict: "feasible",
-    verdict_label: "可行",
-    params: {},
-    findings: [],
-    summary: {},
-  }
-  const pCase = {
-    id: cId,
-    demand_id: hId,
-    stale: true,
-    people: [],
-    data: {},
-    options: [opt],
-  }
-  await page.route(`${b}/capacity/demands/${hId}`, (r) =>
-    r.fulfill({ json: dem }),
-  )
-  await page.route(`${b}/capacity/demands/${hId}/basis`, (r) =>
-    r.fulfill({ json: { data: [], count: 0 } }),
-  )
-  await page.route(`${b}/capacity/demands/${hId}/history`, (r) =>
-    r.fulfill({ json: { proposals: [], events: [], snapshots: [] } }),
-  )
-  await page.route(`${b}/planning/cases/${cId}`, (r) =>
-    r.fulfill({ json: pCase }),
-  )
-  await page.route(`${b}/planning/demands/${hId}/cases`, (r) => {
-    posted = true
-    return r.abort()
-  })
-  return {
-    url: `/capacity?tab=incoming&demand=${hId}&plans=1#case=${cId}`,
-    wasPosted: () => posted,
-  }
 }
 
 test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
@@ -428,7 +371,48 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
 
     await setup.open(page, "A", "/assistant")
     await sendDraft("再次跨目标", /跨目标联动置换/, 3)
-    await approve("C", `/collab?goal=${g1Id}`)
+    // R3-B6: verify collaboration approval card renders cleanly in English without raw i18n keys.
+    await setup.open(page, "C", `/collab?goal=${g1Id}`)
+    await lang("en")
+    await page.getByRole("tab", { name: "Confirmations" }).click()
+    await expect(
+      page.getByRole("heading", { name: "Pending My Confirmation" }),
+    ).toBeVisible()
+    const enApprovalCard = page.locator("[data-patch-id]").first()
+    await expect(enApprovalCard).toBeVisible()
+    await expect(
+      enApprovalCard.getByRole("button", { name: "Approve", exact: true }),
+    ).toBeVisible()
+    await expect(
+      enApprovalCard.getByRole("button", { name: "Reject", exact: true }),
+    ).toBeVisible()
+    await expect(enApprovalCard).not.toContainText(RAW_KEY_RE)
+    await expectEnglishCopy(enApprovalCard, {
+      allow: [
+        empB.display_name,
+        empC.display_name,
+        "合成需求经理",
+        "合成测试员工",
+        "Q1 核心网关",
+        "低优存量",
+        "旧模块",
+        "联调补位",
+        "释放",
+        "补位",
+        "跨目标置换",
+      ],
+    })
+    const zhSaved = page.waitForResponse(
+      (r) =>
+        r.url().includes("/users/me/preferences") &&
+        r.request().method() === "PATCH" &&
+        r.ok(),
+    )
+    await lang("zh-CN")
+    await zhSaved
+    await expect(page.getByRole("tab", { name: /待确认/ })).toBeVisible()
+    await btn("同意").click()
+    await see("已更新确认结果")
     expect(
       (await getG(g1Id)).works.some((w) => w.title === "联调补位"),
     ).toBeFalsy()
@@ -443,27 +427,35 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
     await expect(btn("请假")).toBeEnabled()
     await expect(btn("申请调整")).toBeEnabled()
     await setup.open(page, "A", "/capacity?tab=outgoing")
-    await expectChineseCopy(main)
-    await noB("新建需求")
-    await lang("en")
-    await expectEnglishCopy(main)
-    await noB("New Demand")
-    await page.goto("/capacity?tab=projects")
-    await noB("New Project")
-    await lang("zh-CN")
-
-    const hist = await mockHist(page, orgId, d)
-    await page.goto(hist.url)
-    await see("可行")
-    expect(hist.wasPosted()).toBeFalsy()
-    await noB("重新模拟", "按此方案答复")
-    const ban = /旧版协作需求与借调审批入口已归档为只读/
+    await expect(page).toHaveURL(/\/collab/)
+    await expectChineseCopy(main, [
+      "Q1",
+      "API",
+      empB.display_name,
+      empC.display_name,
+    ])
+    for (const legacyUrl of [
+      "/capacity?tab=incoming",
+      "/capacity?tab=projects",
+      "/capacity?tab=borrows",
+    ]) {
+      await page.goto(legacyUrl)
+      await expect(page).toHaveURL(/\/collab/)
+    }
     await page.goto("/reviews?type=demand")
-    await see(ban)
+    await expect(page.getByRole("link", { name: /^全部/ })).toHaveAttribute(
+      "aria-current",
+      "page",
+    )
     await page.goto("/reviews?type=borrow")
-    await see(ban)
+    await expect(page.getByRole("link", { name: /^全部/ })).toHaveAttribute(
+      "aria-current",
+      "page",
+    )
     await page.goto("/reviews?type=workload")
-    await expect(page.getByText(ban)).toHaveCount(0)
+    await expect(
+      page.getByRole("link", { name: /^负荷与延期/ }),
+    ).toHaveAttribute("aria-current", "page")
 
     await reqJ("PATCH", "/api/v1/users/me/preferences", mgr, {
       preferred_locale: "en",
