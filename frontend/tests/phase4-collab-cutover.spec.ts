@@ -402,8 +402,17 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
         "跨目标置换",
       ],
     })
+    const zhSaved = page.waitForResponse(
+      (r) =>
+        r.url().includes("/users/me/preferences") &&
+        r.request().method() === "PATCH" &&
+        r.ok(),
+    )
     await lang("zh-CN")
-    await approve("C", `/collab?goal=${g1Id}`)
+    await zhSaved
+    await expect(page.getByRole("tab", { name: /待确认/ })).toBeVisible()
+    await btn("同意").click()
+    await see("已更新确认结果")
     expect(
       (await getG(g1Id)).works.some((w) => w.title === "联调补位"),
     ).toBeFalsy()
