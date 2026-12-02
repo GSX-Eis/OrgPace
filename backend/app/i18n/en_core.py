@@ -1,5 +1,4 @@
 EN: dict[str, str] = {
-    # Auth, login, session & password
     "邮箱或密码错误": "Incorrect email or password",
     "账号已停用，请联系企业管理员": "Account is disabled. Please contact your organization administrator.",
     "登录失败次数过多，请 {minutes} 分钟后再试，或联系企业管理员重置密码": "Too many failed sign-in attempts. Please try again in {minutes} minutes or contact your organization administrator to reset your password.",
@@ -8,7 +7,6 @@ EN: dict[str, str] = {
     "当前密码不正确": "Current password is incorrect",
     "新密码不能与当前密码相同": "New password cannot be the same as the current password",
     "新密码不能与登录名相同": "New password cannot be the same as your login username",
-    # Common authorization & routing errors
     "未找到该企业或你没有权限访问": "Organization not found or you do not have access",
     "需要企业管理员权限": "Organization administrator permission required",
     "请求的接口不存在": "Requested endpoint does not exist",
@@ -16,7 +14,6 @@ EN: dict[str, str] = {
     "未找到该员工或你没有权限查看": "Employee not found or you do not have permission to view them",
     "记录不存在": "Record not found",
     "账号不存在": "Account not found",
-    # OAuth & external AI tools / tokens
     "授权请求无效或已过期，请重新连接": "Authorization request is invalid or expired. Please reconnect.",
     "当前账号没有员工身份，不能授权": "Your account does not have an employee identity and cannot authorize this app.",
     "这个客户端不在企业允许列表中，请联系管理员": "This client is not in the organization's allowlist. Please contact an administrator.",
@@ -24,7 +21,6 @@ EN: dict[str, str] = {
     "企业已关闭外部 AI 工具": "External AI tools are disabled for this organization",
     "令牌不存在": "Token not found",
     "令牌无效或已失效": "Token is invalid or expired",
-    # IM notifications
     "你有新的协作或负荷事项待处理": "You have new collaboration or workload items to handle",
     "你有新的初始画像待确认": "You have a new initial profile to confirm",
     "你的画像已由经理或管理员更新": "Your profile has been updated by a manager or administrator",
@@ -38,22 +34,16 @@ EN: dict[str, str] = {
     "你有 {count} 条管理员待办，请前往网页「协同 → AI 助手（企业管理）」处理。": "You have {count} admin to-dos. Please go to Collaboration -> AI Assistant (Org Admin) on the web to handle them.",
     "{reminder}，在网页处理：{url}": "{reminder}. Handle it on the web: {url}",
     "{reminder}，在网页或私聊我查看。": "{reminder}. Check on the web or message me directly.",
-    "分配任务跟踪": "Assignment task tracking",
-    "人员不可用影响": "Member unavailability impact",
-    "{title}有更新，请前往网页查看。": "{title} has an update. Please check on the web.",
-    # Inbox service strings
     "企业管理员": "Organization Administrator",
     "按规则自动生效": "Automatically applied by policy",
     "系统同步": "System sync",
     "未发布的陈述仅本人、管辖经理和审批人可见": "Unpublished statements are only visible to the employee, their manager, and reviewers",
     "问题已回答或已关闭": "Question has already been answered or closed",
-    # Config & MCP / OAuth errors
     "CHATGPT_LOCAL_AUTH 只允许在开发模式使用": "CHATGPT_LOCAL_AUTH is only allowed in development mode",
     "客户端配置无效": "Invalid client configuration",
     "回调地址必须使用 HTTPS 或本机 HTTP": "Redirect URI must use HTTPS or localhost HTTP",
     "PKCE 参数无效": "Invalid PKCE parameters",
     "工具不存在": "Tool not found",
-    "MCP 不能提议方案或预占人员，请在网页或助手确认卡里操作": "MCP cannot propose plans or reserve assignees; use the web UI or assistant confirmation card",
     "会话已失效，请重新连接": "Session has expired. Please reconnect.",
     "请先初始化 MCP 会话": "Please initialize the MCP session first",
     "初始化参数无效，请重新连接": "Invalid initialization parameters. Please reconnect.",

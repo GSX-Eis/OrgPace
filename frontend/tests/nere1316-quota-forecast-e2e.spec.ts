@@ -25,7 +25,7 @@ async function captureDesktop(
   }
 }
 
-test("NERE-1316：配额设置 → 预测基线排期表 → 弹性求解 → 跨部门远期可行性卡片端到端回归", async ({
+test("NERE-1316：配额设置 → 预测基线排期表 → 旧规划路由下线 → 停用评估工具拦截端到端回归", async ({
   page,
   request,
   baseURL,
@@ -282,28 +282,21 @@ test("NERE-1316：配额设置 → 预测基线排期表 → 弹性求解 → �
   await expect(page.getByRole("status")).toContainText("已刷新预测基线")
   await expect(b1Row.getByText("已修正基线", { exact: true })).toHaveCount(1)
 
-  // 3. 只读跨部门可行性评估（POST /planning/feasibility）：常规 70% 配额受限，需动用弹性空间方可执行
-  const feasibility = await api(
+  // 3. Batch 5a 已物理移除旧 /planning/feasibility 路由，验证请求返回 404
+  const retiredFeasibility = await request.post(
     `${base}/planning/feasibility`,
     {
-      capability_key: "delivery",
-      window_start: start,
-      window_end: later(13),
-      estimated_headcount: 1,
-      estimated_allocation_percent: 50,
+      headers: { Authorization: `Bearer ${requesterToken}` },
+      data: {
+        capability_key: "delivery",
+        window_start: start,
+        window_end: later(13),
+        estimated_headcount: 1,
+        estimated_allocation_percent: 50,
+      },
     },
-    requesterToken,
   )
-  expect(feasibility.allocation_cap_percent).toBe(70)
-  const targetDeptFeasibility = feasibility.departments.find(
-    (dept: { department_id: string }) =>
-      dept.department_id === person("M").department!.id,
-  )
-  expect(targetDeptFeasibility).toMatchObject({
-    conclusion: "can_do",
-    exceeds_regular_cap: true,
-    needs_elastic: true,
-  })
+  expect(retiredFeasibility.status()).toBe(404)
 
   // 4. 跨部门需求方调用已停用的旧版评估工具时，验证 D1-2 停用契约：拦截返回迁移提示且不渲染旧卡
   const farStart = later(42)

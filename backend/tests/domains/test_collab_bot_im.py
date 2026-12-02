@@ -1299,7 +1299,6 @@ def test_r2_b1_b3_bot_draft_payload_isolated(db: Session, env: _Env) -> None:
 def test_d1_2_retired_legacy_tools_explicitly_rejected(db: Session, env: _Env) -> None:
     from app.i18n import use_locale
 
-    assert tools._PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT is False
     _mode(db, env.oid, True, "open")
     snap = _freeze(db, env.oid)
     legacy_top_level = (
@@ -1363,9 +1362,8 @@ def test_d1_2_retired_legacy_tools_explicitly_rejected(db: Session, env: _Env) -
 def test_d1b_4_no_production_env_backdoor_and_4step_prompt_contract(
     db: Session, env: _Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert tools._PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT is False
-    assert prompts._PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT is False
     for mod in (tools, prompts):
+        assert not hasattr(mod, "_PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT")
         src = inspect.getsource(mod)
         assert "os.environ" not in src and "os.getenv" not in src
     monkeypatch.setenv("PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT", "1")
@@ -1424,7 +1422,6 @@ def test_b2_retired_project_draft_does_not_swallow_planning_reply(
 
     from app.domains.model import pi_client
 
-    assert tools._PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT is False
     _mode(db, env.oid, True, "open")
     owner = _p(db, env, "owner")
     sess = _s(db, owner, "web")
@@ -1486,7 +1483,7 @@ def test_b2_retired_project_draft_does_not_swallow_planning_reply(
     assert "inspect_people" in str(tool_results[0][1]["error"])
     assert "error" not in tool_results[1][1]
     assert streamed == ["已读取协作规划事实"]
-    assert not any(isinstance(m, schemas.ProjectDraftCard) for m in resp.messages)
+    assert all(getattr(m, "type", None) != "project_draft_card" for m in resp.messages)
     texts = [m.text for m in resp.messages if isinstance(m, schemas.TextMessage)]
     assert texts == ["已读取协作规划事实"]
     assert "已停用" not in "\n".join(texts)

@@ -81,7 +81,7 @@ export function BotMessage({
   }
   if (
     message.type === "feasibility_card" ||
-    message.type === "project_draft_card"
+    (message as { type: string }).type === "project_draft_card"
   )
     return (
       <section className="rounded-xl border bg-background p-4 text-sm text-muted-foreground">

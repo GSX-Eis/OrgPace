@@ -3,21 +3,17 @@
 from dataclasses import replace
 
 from pydantic import BaseModel
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 from app.authz.policies import can_view_employee, manages_department
 from app.authz.principal import Principal
-from app.domains.capacity.assignment import assignment_rows
 from app.domains.capacity.common import (
     CapacityConflict,
     CapacityForbidden,
     CapacityNotFound,
     employee,
 )
-from app.domains.capacity.extension_schemas import RequestExtensionInput
 from app.domains.capacity.models import (
-    AssignmentStatus,
-    CapacityExtensionRequest,
     CapacityRequestStatus,
 )
 from app.domains.capacity.schemas import (
@@ -102,31 +98,6 @@ def check_team_workload(db: Session, p: Principal, value: BaseModel) -> str:
         percent=body.other_percent,
         start=body.start_week,
         end=body.end_week,
-    )
-
-
-def check_extension_request(db: Session, p: Principal, value: BaseModel) -> str:
-    body = RequestExtensionInput.model_validate(value)
-    row, _ = assignment_rows(p, db, body.assignment_id)
-    if p.user_id is None or row.employee_id != p.employee_id:
-        raise CapacityNotFound()
-    if row.status != AssignmentStatus.ACTIVE or body.requested_due_date <= row.due_date:
-        raise CapacityConflict()
-    pending = db.exec(
-        select(CapacityExtensionRequest.id).where(
-            CapacityExtensionRequest.org_id == p.org_id,
-            CapacityExtensionRequest.assignment_id == row.id,
-            CapacityExtensionRequest.status == CapacityRequestStatus.PENDING,
-        )
-    ).first()
-    if pending:
-        raise CapacityConflict()
-    return tr(
-        "申请延期\n分配编号：{id}\n原完成日期：{due}\n申请完成日期：{requested}\n原因：{reason}\n提交后等待经理审批",
-        id=row.id,
-        due=row.due_date,
-        requested=body.requested_due_date,
-        reason=body.reason,
     )
 
 

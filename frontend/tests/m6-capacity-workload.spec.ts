@@ -296,12 +296,16 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
     .getByRole("button", { name: /查看负荷明细/ })
     .first()
   await selfCell.click()
+  // Clear pointer hover so the cell Tooltip DismissableLayer cannot intercept Escape ahead of SideDrawer.
+  await page.mouse.move(0, 0)
   const selfDetails = page.getByRole("dialog", { name: "负荷明细 · 合成经理" })
   await expect(selfDetails).toBeVisible()
+  await expect(selfCell).toHaveAttribute("data-state", "closed")
   await expect(
     selfDetails.getByRole("button", { name: "设置周投入" }),
   ).toHaveCount(0)
   await selfDetails.press("Escape")
+  await expect(selfDetails).toBeHidden()
   await expect(selfCell).toBeFocused()
   await page.getByRole("combobox", { name: "部门筛选" }).click()
   await expect(

@@ -103,5 +103,4 @@ markers = [
     "roster_performance: roster parsing time limits, run serially without coverage in CI",
     "chatgpt_live: local opt-in ChatGPT subscription integration",
     "migration: tests using an isolated database cloned from the migration template",
-    "legacy_write_phase5a: legacy capacity/planning write route tests scheduled for Phase 5 Batch 5a retirement",
 ]

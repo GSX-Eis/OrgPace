@@ -136,7 +136,7 @@ def _sibling_group(action_name: object) -> frozenset[str] | None:
 def _card_matches(card: s.Message, act: dict[str, JsonValue]) -> bool:
     cid, rid, qid = act.get("card_id"), act.get("request_id"), act.get("question_id")
     if cid is not None and isinstance(
-        card, (s.CapacityCard, s.ReviewCard, s.ProfileEditCard, s.ProjectDraftCard)
+        card, (s.CapacityCard, s.ReviewCard, s.ProfileEditCard)
     ):
         return str(card.card_id) == str(cid)
     if rid is not None and isinstance(card, (s.PreviewCard, s.StatusCard)):
@@ -295,14 +295,11 @@ def callback(db: Session, p: Principal, event: Event, identity: str) -> Reply | 
             )
         except ValidationError:
             return tr("协作确认与审批仅限网页端操作，请前往网页处理。")
-        if isinstance(validated_action, s.ProjectDraftAction) or (
-            isinstance(validated_action, s.CapacityAction)
-            and any(
-                isinstance(c, s.CapacityCard)
-                and c.card_id == validated_action.card_id
-                and c.kind == "collab_patch"
-                for c in cards
-            )
+        if isinstance(validated_action, s.CapacityAction) and any(
+            isinstance(c, s.CapacityCard)
+            and c.card_id == validated_action.card_id
+            and c.kind == "collab_patch"
+            for c in cards
         ):
             return tr("协作确认与审批仅限网页端操作，请前往网页处理。")
         response = core.act(

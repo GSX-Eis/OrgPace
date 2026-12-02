@@ -14,10 +14,6 @@ from app.domains.audit.models import AuditEvent
 from app.domains.base import utc_now
 from app.domains.capacity.calendar import week_start
 from app.domains.capacity.models import (
-    CapacityAssignment,
-    CapacityDemand,
-    CapacityDemandEvent,
-    CapacityExtensionRequest,
     CapacitySetting,
     CapacityWeek,
     CapacityWeekForecast,
@@ -43,10 +39,6 @@ def capacity(demo: tuple, db: Session) -> Generator[tuple]:
     yield demo
     db.rollback()
     for model in (
-        CapacityExtensionRequest,
-        CapacityAssignment,
-        CapacityDemandEvent,
-        CapacityDemand,
         CapacityWorkloadRequest,
         CapacityWeekForecast,
         CapacityWeek,
@@ -330,40 +322,6 @@ def test_jira_reference_and_platform_percent(
                 attributes={"resolved": resolved, "people": people},
             )
         )
-    demand = CapacityDemand(
-        org_id=e.org_id,
-        requesting_department_id=e.department_id,
-        target_department_id=e.department_id,
-        requester_user_id=user_id(db, e),
-        capability_key="synthetic",
-        capability_name="合成能力",
-        headcount=2,
-        allocation_percent=50,
-        window_start=date.today(),
-        window_end=date.today(),
-        description="合成需求",
-    )
-    db.add(demand)
-    db.flush()
-    for status, percent in [("active", 40), ("active", 20), ("done", 60)]:
-        # Independent accepted demands may allocate the same employee concurrently.
-        other = CapacityDemand(**(demand.model_dump() | {"id": uuid4()}))
-        db.add(other)
-        db.flush()
-        db.add(
-            CapacityAssignment(
-                org_id=e.org_id,
-                demand_id=other.id,
-                employee_id=e.id,
-                allocation_percent=percent,
-                due_date=week_start(
-                    utc_now().astimezone(ZoneInfo("Asia/Shanghai")).date()
-                )
-                + timedelta(days=4),
-                assigned_by_user_id=user_id(db, employees["E01"]),
-                status=status,
-            )
-        )
     db.commit()
     # Historical linked Jira tasks alone do not mean the tenant has connected Jira.
     assert client.get(mine, headers=auth["employee"]).json()["jira_task_count"] is None
@@ -387,11 +345,11 @@ def test_jira_reference_and_platform_percent(
         row["platform_percent"],
         row["confirmed_percent"],
         row["band"],
-    ) == (2, 60, None, "unconfirmed")
+    ) == (2, 0, None, "unconfirmed")
     client.put(
         f"{url}/capacity/weeks",
         headers=auth["manager"],
-        json=week_body(e.id, 50),
+        json=week_body(e.id, 110),
     )
     row = client.get(mine, headers=auth["employee"]).json()
     assert (row["jira_task_count"], row["confirmed_percent"], row["band"]) == (
@@ -672,19 +630,8 @@ def test_delegation_expiry_and_inactive_employee(
 def test_tools_use_shared_services() -> None:
     assert [(t.name, t.writes) for t in CAPACITY_TOOLS] == [
         ("list_capacity_departments", False),
-        ("capacity_reference", False),
-        ("submit_demand", True),
-        ("list_demands", False),
-        ("get_demand", False),
-        ("list_projects", False),
-        ("get_project", False),
-        ("get_demand_basis", False),
-        ("reply_demand", True),
-        ("respond_demand", True),
         ("get_my_workload", False),
         ("request_workload_change", True),
-        ("list_my_assignments", False),
-        ("request_extension", True),
     ]
 
 

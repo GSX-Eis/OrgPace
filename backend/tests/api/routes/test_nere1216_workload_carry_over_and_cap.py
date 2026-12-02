@@ -10,10 +10,8 @@ from app.domains.audit.models import AuditEvent
 from app.domains.base import utc_now
 from app.domains.capacity.calendar import FRESH_DAYS, this_week
 from app.domains.capacity.models import (
-    CapacityAssignment,
     CapacityCarryOver,
     CapacityCarryOverItem,
-    CapacityDemand,
     CapacityUnavailability,
     CapacityWeek,
 )
@@ -281,36 +279,6 @@ def test_manager_set_capacity_cap_and_leave_flag(
     enable(client, capacity)
     e2 = people["E02"]
     w0 = this_week(db, e2.org_id)
-    actor = user_id(db, people["E01"])
-
-    # Assign 30% platform task in W0
-    demand = CapacityDemand(
-        org_id=e2.org_id,
-        requesting_department_id=e2.department_id,
-        target_department_id=e2.department_id,
-        requester_user_id=actor,
-        capability_key="synthetic",
-        capability_name="合成能力",
-        headcount=1,
-        allocation_percent=30,
-        window_start=w0,
-        window_end=w0 + timedelta(days=4),
-        description="合成需求",
-    )
-    db.add(demand)
-    db.flush()
-    db.add(
-        CapacityAssignment(
-            org_id=e2.org_id,
-            demand_id=demand.id,
-            employee_id=e2.id,
-            allocation_percent=30,
-            start_date=w0,
-            due_date=w0 + timedelta(days=4),
-            assigned_by_user_id=actor,
-        )
-    )
-    db.commit()
 
     # Manager sets other_percent=20, capacity_percent=60, on_leave=True with explicit leave_dates for W0
     resp = client.put(
@@ -337,7 +305,7 @@ def test_manager_set_capacity_cap_and_leave_flag(
     mine = client.get(f"{url}/capacity/workloads/me", headers=auth["employee"]).json()
     week0 = mine["weeks"][0]
     assert week0["other_percent"] == 20
-    assert week0["platform_percent"] == 30
+    assert week0["platform_percent"] == 0
     assert week0["capacity_percent"] == 60
     assert len(mine["unavailabilities"]) == 1
 

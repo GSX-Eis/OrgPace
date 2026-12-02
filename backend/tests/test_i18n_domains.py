@@ -1,41 +1,31 @@
 import asyncio
 import string
 from collections.abc import Generator
-from datetime import date, timedelta
+from datetime import timedelta
 from typing import Any
 from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import ValidationError
 from sqlalchemy import delete
 from sqlmodel import Session, col, select
 
 import app.main
 from app.core.db import engine
-from app.domains.base import utc_now
 from app.domains.capacity import assistant as capacity_assistant
 from app.domains.capacity import calendar, forecast, forecast_policy
-from app.domains.capacity.assignment_schemas import AssignmentUpdateInput
-from app.domains.capacity.demand_schemas import DemandInput, DemandPublic
 from app.domains.capacity.models import (
-    CapacityAssignment,
-    CapacityDemand,
-    CapacityExtensionRequest,
     CapacitySetting,
     CapacityUnavailability,
     CapacityWeek,
     CapacityWeekForecast,
     CapacityWorkloadRequest,
-    DemandStatus,
-    TrackingState,
 )
 from app.domains.capacity.schemas import (
     UnavailabilityInput,
     WorkloadDecisionInput,
 )
-from app.domains.capacity.tracking import demand_tracking_risk
 from app.domains.capacity.workload import (
     decide_workload_request,
     register_unavailability,
@@ -53,9 +43,6 @@ from app.domains.model.schemas import ConnectionTest
 from app.domains.org.models import Organization, OrgMembership, Role, RoleGrant
 from app.domains.org.roster.diff import compute_roster_diff
 from app.domains.org.roster.schemas import ParsedRoster, RosterIssue
-from app.domains.planning import validator as planning_validator
-from app.domains.planning.models import OptionKind, PlanVerdict
-from app.domains.planning.schemas import OptionPublic
 from app.i18n import EN_CATALOG, tr, use_locale
 from app.i18n.en_assistant import EN as EN_ASSISTANT
 from app.i18n.en_capacity import EN as EN_CAPACITY
@@ -73,9 +60,6 @@ def capacity_clean(demo: tuple[Any, ...], db: Session) -> Generator[tuple[Any, .
     org_id = demo[1]["E01"].org_id
     for model in (
         CapacityUnavailability,
-        CapacityExtensionRequest,
-        CapacityAssignment,
-        CapacityDemand,
         CapacityWorkloadRequest,
         CapacityWeekForecast,
         CapacityWeek,
@@ -115,8 +99,8 @@ def test_en_catalog_split_and_placeholders() -> None:
             == "2 reactivated employees still have disabled accounts; an admin must enable them and reset passwords in employee details."
         )
         assert (
-            tr("方案已过期，请对方重新安排")
-            == "Plan expired. Ask the other party to re-plan."
+            tr("结束周不能早于本周")
+            == "End week cannot be earlier than the current week"
         )
 
 
@@ -129,10 +113,6 @@ def test_openapi_preserves_chinese_literal_enums() -> None:
         "代理审批",
         "企业管理员",
     ]
-    assert (
-        schemas["DepartedDemandAssignment"]["properties"]["employee_name"]["const"]
-        == "已离职员工"
-    )
 
 
 def test_domain_errors_and_dict_code_follow_accept_language(
@@ -197,30 +177,6 @@ def test_domain_errors_and_dict_code_follow_accept_language(
         db.exec(delete(OrgMembership).where(col(OrgMembership.org_id) == empty_org.id))
         db.exec(delete(Organization).where(col(Organization.id) == empty_org.id))
         db.commit()
-
-    # Validation error via Pydantic model_validator under use_locale("en")
-    with use_locale("en"):
-        with pytest.raises(
-            ValidationError, match="A note for the requesting department is required"
-        ):
-            AssignmentUpdateInput(
-                due_date=date(2026, 6, 10),
-                new_committed_end_date=date(2026, 6, 12),
-            )
-        same_id = employees["E01"].department_id
-        assert same_id is not None
-        with pytest.raises(
-            ValidationError,
-            match="Target department cannot be the requesting department itself",
-        ):
-            DemandInput(
-                requesting_department_id=same_id,
-                target_department_id=same_id,
-                capability_key="backend_api",
-                window_start=date(2026, 6, 1),
-                window_end=date(2026, 6, 7),
-                description="Need backend support",
-            )
 
 
 def test_roster_diff_validation_error_in_en(demo: tuple[Any, ...], db: Session) -> None:
@@ -324,57 +280,6 @@ def test_capacity_and_planning_helpers_bilingual(
             )
             == "Retention 0.65 (System default): based on 4-week confirmed avg 40% decays weekly"
         )
-        pub = DemandPublic(
-            id=uuid4(),
-            capability_key="backend_api",
-            capability_name="Backend",
-            requesting_department_id=uuid4(),
-            target_department_id=uuid4(),
-            window_start=date(2026, 6, 1),
-            window_end=date(2026, 6, 7),
-            description="desc",
-            status=DemandStatus.SUBMITTED,
-            revision=1,
-            created_at=utc_now(),
-        )
-        assert pub.status_label == "Awaiting Reply"
-
-        opt = OptionPublic(
-            id=uuid4(),
-            snapshot_id=uuid4(),
-            kind=OptionKind.DELAY,
-            params={},
-            verdict=PlanVerdict.CONDITIONAL,
-            findings=[],
-            summary={},
-            created_at=utc_now(),
-        )
-        assert opt.kind_label == "Delay"
-        assert opt.verdict_label == "Conditional"
-
-        val = planning_validator.validate(
-            {
-                "demand": {
-                    "window_start": "2026-06-01",
-                    "window_end": "2026-06-07",
-                    "committed_end_date": None,
-                    "headcount": 1,
-                    "allocation_percent": 50,
-                    "minimum_level": None,
-                },
-                "candidates": [],
-                "rules": {
-                    "levels": [],
-                    "current_week": "2026-06-01",
-                    "default_allocation_cap_percent": 70,
-                    "allow_elastic": False,
-                },
-            },
-            {"assignees": []},
-        )
-        assert val.verdict == "infeasible"
-        assert val.findings[0]["message"] == "Please select at least one employee"
-        assert val.summary["approvers"] == ["Target department manager confirms reply"]
         assert (
             capacity_assistant._scope_label(  # noqa: SLF001
                 None, None, default_label=tr("企业默认")
@@ -385,47 +290,6 @@ def test_capacity_and_planning_helpers_bilingual(
     with use_locale("zh-CN"):
         assert forecast_policy.retention_mode_label(0.0) == "脉冲波次型"
 
-    # Tracking risk in en vs zh-CN
-    org_id = employees["E01"].org_id
-    admin_principal = actor(db, org_id, "admin@demo.example.com")
-    assert admin_principal.user_id is not None
-    req_dept_id = employees["E01"].department_id
-    tgt_dept_id = employees["E04"].department_id
-    assert req_dept_id is not None and tgt_dept_id is not None
-    risk_demand = CapacityDemand(
-        org_id=org_id,
-        requester_user_id=admin_principal.user_id,
-        requesting_department_id=req_dept_id,
-        target_department_id=tgt_dept_id,
-        capability_key="backend_api",
-        capability_name="Backend",
-        window_start=date(2026, 6, 1),
-        window_end=date(2026, 6, 7),
-        description="risk check",
-    )
-    db.add(risk_demand)
-    db.flush()
-    assign = CapacityAssignment(
-        org_id=org_id,
-        demand_id=risk_demand.id,
-        employee_id=employees["E04"].id,
-        assigned_by_user_id=admin_principal.user_id,
-        allocation_percent=50,
-        start_date=date(2026, 6, 1),
-        due_date=date(2026, 6, 7),
-        tracking_state=TrackingState.OVERDUE,
-    )
-    db.add(assign)
-    db.flush()
-    assert (
-        demand_tracking_risk(admin_principal, db, risk_demand.id).message
-        == "该角色有延期风险"
-    )
-    with use_locale("en"):
-        assert (
-            demand_tracking_risk(admin_principal, db, risk_demand.id).message
-            == "This role is at risk of delay"
-        )
     db.rollback()
 
 
