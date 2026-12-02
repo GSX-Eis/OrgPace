@@ -6,10 +6,7 @@ from sqlmodel import Session, select
 
 from app.core.config import settings
 from app.core.db import engine
-from app.domains.capacity.workload import (
-    EXTENSION_REVIEW_NOTICE,
-    WORKLOAD_REVIEW_NOTICE,
-)
+from app.domains.capacity.workload import WORKLOAD_REVIEW_NOTICE
 from app.domains.im import notifications
 from app.domains.im.models import ImBinding, ImNotification, ImSetting
 from app.domains.im.schemas import Platform
@@ -55,9 +52,7 @@ def test_capacity_approval_links_are_fixed_and_private(
     private_message = f"{subject.display_name} 2026-11-16 合成申请内容"
     for kind, message in [
         (InboxKind.CAPACITY, WORKLOAD_REVIEW_NOTICE),
-        (InboxKind.CAPACITY, EXTENSION_REVIEW_NOTICE),
         (InboxKind.CAPACITY, f"{WORKLOAD_REVIEW_NOTICE}（{private_message}）"),
-        (InboxKind.CAPACITY, f"{EXTENSION_REVIEW_NOTICE}（{private_message}）"),
         (InboxKind.CAPACITY, private_message),
         (InboxKind.REVIEW_REQUESTED, WORKLOAD_REVIEW_NOTICE),
     ]:
@@ -85,8 +80,6 @@ def test_capacity_approval_links_are_fixed_and_private(
     assert texts == [
         approval_text,
         approval_text,
-        approval_text,
-        approval_text,
         notifications.REMINDERS[InboxKind.CAPACITY] + "，在网页或私聊我查看。",
         notifications.REMINDERS[InboxKind.REVIEW_REQUESTED] + "，在网页或私聊我查看。",
     ]
@@ -95,5 +88,5 @@ def test_capacity_approval_links_are_fixed_and_private(
     rows = db.exec(
         select(ImNotification).where(ImNotification.org_id == p.org_id)
     ).all()
-    assert len(rows) == 6
+    assert len(rows) == 4
     assert all(row.status == "sent" and row.attempts == 1 for row in rows)

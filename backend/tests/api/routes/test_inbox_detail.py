@@ -16,7 +16,6 @@ from app.domains.base import utc_now
 from app.domains.capability.schemas import DictionaryDefinition
 from app.domains.capability.service import save_version
 from app.domains.capacity.calendar import this_week
-from app.domains.capacity.inbox_detail import CapacityInboxProvider
 from app.domains.capacity.models import (
     CapacityRequestStatus,
     CapacitySetting,
@@ -684,11 +683,7 @@ def test_d060_inbox_detail_revoked_permissions_and_isolation(
 def test_historical_extension_link_degrades_gracefully_without_retired_table_queries(
     capacity_demo: tuple, db: Session, client: TestClient
 ) -> None:
-    from datetime import date
-
     from sqlalchemy import event
-
-    from app.domains.base import utc_now
 
     url, employees, auth = capacity_demo
     e02 = employees["E02"]
@@ -697,62 +692,9 @@ def test_historical_extension_link_degrades_gracefully_without_retired_table_que
             OrgMembership.org_id == e02.org_id, OrgMembership.employee_id == e02.id
         )
     ).one()
-    now = utc_now()
-    legacy_demand_id = uuid4()
-    legacy_assignment_id = uuid4()
     legacy_ext_id = uuid4()
-    legacy_link_id = uuid4()
 
-    assert e02.department_id is not None
-    db.execute(
-        text(
-            "INSERT INTO capacity_demand "
-            "(id, org_id, created_at, requesting_department_id, requester_user_id, target_department_id, "
-            "capability_key, capability_name, window_start, window_end, description, status, revision, extra_capabilities) "
-            "VALUES (:id, :org_id, :now, :dept_id, :user_id, :dept_id, 'python', 'Python', :d0, :d1, 'legacy demand', 'submitted', 1, '[]'::jsonb)"
-        ),
-        {
-            "id": legacy_demand_id,
-            "org_id": e02.org_id,
-            "now": now,
-            "dept_id": e02.department_id,
-            "user_id": e02_user_id,
-            "d0": date(2026, 1, 5),
-            "d1": date(2026, 1, 9),
-        },
-    )
-    db.execute(
-        text(
-            "INSERT INTO capacity_assignment "
-            "(id, org_id, created_at, demand_id, employee_id, allocation_percent, due_date, status, assigned_by_user_id) "
-            "VALUES (:id, :org_id, :now, :demand_id, :emp_id, 50, :due, 'active', :user_id)"
-        ),
-        {
-            "id": legacy_assignment_id,
-            "org_id": e02.org_id,
-            "now": now,
-            "demand_id": legacy_demand_id,
-            "emp_id": e02.id,
-            "due": date(2026, 1, 9),
-            "user_id": e02_user_id,
-        },
-    )
-    db.execute(
-        text(
-            "INSERT INTO capacity_extension_request "
-            "(id, org_id, created_at, assignment_id, requested_due_date, status, reason) "
-            "VALUES (:id, :org_id, :now, :assignment_id, :due, 'pending', 'legacy extension')"
-        ),
-        {
-            "id": legacy_ext_id,
-            "org_id": e02.org_id,
-            "now": now,
-            "assignment_id": legacy_assignment_id,
-            "due": date(2026, 1, 16),
-        },
-    )
-
-    item = InboxItem(
+    archived_receipt = InboxItem(
         org_id=e02.org_id,
         recipient_employee_id=e02.id,
         kind=InboxKind.CAPACITY,
@@ -760,30 +702,33 @@ def test_historical_extension_link_degrades_gracefully_without_retired_table_que
         target_id=legacy_ext_id,
         message="历史延期申请回执",
     )
+    archived_pending = InboxItem(
+        org_id=e02.org_id,
+        recipient_employee_id=e02.id,
+        kind=InboxKind.CAPACITY,
+        target_type=InboxTargetType.REVIEWS_WORKLOAD,
+        message="有延期申请等你审批（架构评审，申请延至 2026-01-16）。请前往「待审批 → 负荷与延期」处理。",
+        message_en="You have an extension request awaiting approval (Architecture, requested until 2026-01-16). Handle it in Approvals -> Workload & Extensions.",
+    )
+    archived_approved = InboxItem(
+        org_id=e02.org_id,
+        recipient_employee_id=e02.id,
+        kind=InboxKind.CAPACITY,
+        target_type=InboxTargetType.CAPACITY,
+        message="延期申请已同意（架构评审，新完成日期 2026-01-16）。请前往「我的负荷」核对。",
+        message_en="Your extension request was approved (Architecture, new due date 2026-01-16). Check My Workload.",
+    )
     unlinked_receipt = InboxItem(
         org_id=e02.org_id,
         recipient_user_id=e02_user_id,
         kind=InboxKind.CAPACITY,
         message="员工 张三 的延期申请（2026-01-16）已由上级 李四 代为审批",
     )
-    add_item(db, item)
-    add_item(db, unlinked_receipt)
-    db.execute(
-        text(
-            "INSERT INTO capacity_inbox_link (id, org_id, created_at, inbox_item_id, extension_request_id) "
-            "VALUES (:id, :org_id, :now, :item_id, :ext_id)"
-        ),
-        {
-            "id": legacy_link_id,
-            "org_id": e02.org_id,
-            "now": now,
-            "item_id": item.id,
-            "ext_id": legacy_ext_id,
-        },
-    )
+    archived_items = [archived_receipt, archived_pending, archived_approved]
+    for notice in [*archived_items, unlinked_receipt]:
+        add_item(db, notice)
     db.commit()
 
-    e02_principal = get_org_principal(e02.org_id, db.get_one(User, e02_user_id), db)
     statements: list[str] = []
 
     def record_sql(*args: object) -> None:
@@ -791,17 +736,6 @@ def test_historical_extension_link_degrades_gracefully_without_retired_table_que
 
     event.listen(db.get_bind(), "before_cursor_execute", record_sql)
     try:
-        assert (
-            CapacityInboxProvider().accessible_extension_ids(
-                e02_principal, db, {legacy_ext_id}
-            )
-            == set()
-        )
-        assert (
-            CapacityInboxProvider().extension_detail(e02_principal, db, legacy_ext_id)
-            is None
-        )
-
         en_archived_msg = EN_CATALOG[ARCHIVED_EXTENSION_NOTICE_MESSAGE]
         en_redacted_msg = EN_CATALOG[REDACTED_EXTENSION_RECEIPT_MESSAGE]
         for locale, expected_archived, expected_unlinked in (
@@ -815,55 +749,58 @@ def test_historical_extension_link_degrades_gracefully_without_retired_table_que
             hdr = {**auth["employee"], "Accept-Language": locale}
             listed = client.get(f"{url}/me/inbox", headers=hdr)
             assert listed.status_code == 200, listed.text
-            row = next(r for r in listed.json()["data"] if r["id"] == str(item.id))
-            assert row["extension_request_id"] is None
-            assert row["message"] == expected_archived
-            assert "已由上级代为审批" not in row["message"]
-            assert "reviewed on your behalf" not in row["message"]
+            listed_rows = listed.json()["data"]
 
-            detail = client.get(f"{url}/me/inbox/{item.id}", headers=hdr)
-            assert detail.status_code == 200, detail.text
-            assert detail.json()["extension_request"] is None
-            assert detail.json()["item"]["extension_request_id"] is None
-            assert detail.json()["item"]["message"] == expected_archived
+            for item in archived_items:
+                row = next(r for r in listed_rows if r["id"] == str(item.id))
+                assert "extension_request_id" not in row
+                assert row["target_type"] == "capacity"
+                assert row["target_id"] is None
+                assert row["message"] == expected_archived
+                assert "已由上级代为审批" not in row["message"]
+                assert "reviewed on your behalf" not in row["message"]
 
-            marked = client.post(f"{url}/me/inbox/{item.id}/read", headers=hdr)
-            assert marked.status_code == 200, marked.text
-            assert marked.json()["extension_request_id"] is None
-            assert marked.json()["message"] == expected_archived
+                detail = client.get(f"{url}/me/inbox/{item.id}", headers=hdr)
+                assert detail.status_code == 200, detail.text
+                detail_json = detail.json()
+                assert "extension_request" not in detail_json
+                assert "extension_request_id" not in detail_json["item"]
+                assert detail_json["item"]["target_type"] == "capacity"
+                assert detail_json["item"]["target_id"] is None
+                assert detail_json["item"]["message"] == expected_archived
+
+                marked = client.post(f"{url}/me/inbox/{item.id}/read", headers=hdr)
+                assert marked.status_code == 200, marked.text
+                marked_json = marked.json()
+                assert "extension_request_id" not in marked_json
+                assert marked_json["target_type"] == "capacity"
+                assert marked_json["target_id"] is None
+                assert marked_json["message"] == expected_archived
 
             unlinked_row = next(
-                r for r in listed.json()["data"] if r["id"] == str(unlinked_receipt.id)
+                r for r in listed_rows if r["id"] == str(unlinked_receipt.id)
             )
-            assert unlinked_row["extension_request_id"] is None
+            assert "extension_request_id" not in unlinked_row
+            assert unlinked_row["target_type"] == "capacity"
+            assert unlinked_row["target_id"] is None
             assert unlinked_row["message"] == expected_unlinked
             unlinked_detail = client.get(
                 f"{url}/me/inbox/{unlinked_receipt.id}", headers=hdr
             )
             assert unlinked_detail.status_code == 200, unlinked_detail.text
+            assert "extension_request" not in unlinked_detail.json()
             assert unlinked_detail.json()["item"]["message"] == expected_unlinked
     finally:
         event.remove(db.get_bind(), "before_cursor_execute", record_sql)
         db.rollback()
         db.execute(
-            text("DELETE FROM capacity_inbox_link WHERE id = :id"),
-            {"id": legacy_link_id},
-        )
-        db.execute(
-            text("DELETE FROM inbox_item WHERE id IN (:id1, :id2)"),
-            {"id1": item.id, "id2": unlinked_receipt.id},
-        )
-        db.execute(
-            text("DELETE FROM capacity_extension_request WHERE id = :id"),
-            {"id": legacy_ext_id},
-        )
-        db.execute(
-            text("DELETE FROM capacity_assignment WHERE id = :id"),
-            {"id": legacy_assignment_id},
-        )
-        db.execute(
-            text("DELETE FROM capacity_demand WHERE id = :id"),
-            {"id": legacy_demand_id},
+            text("DELETE FROM inbox_item WHERE id IN (:id1, :id2, :id3, :id4)"),
+            {
+                "id1": archived_receipt.id,
+                "id2": archived_pending.id,
+                "id3": archived_approved.id,
+                "id4": unlinked_receipt.id,
+            },
         )
         db.commit()
 
@@ -911,7 +848,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
         "stored_type",
         "stored_id",
         "wl_id",
-        "ext_id",
         "redacted",
         "expected_type",
         "has_target_id",
@@ -923,7 +859,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
             InboxTargetType.REVIEWS_BORROW.value,
             UUID("00000000-0000-0000-0000-000000000011"),
             None,
-            None,
             False,
             InboxTargetType.REVIEWS_BORROW,
             True,
@@ -931,7 +866,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
         (
             InboxKind.CAPACITY,
             "New collaboration demand received\n/capacity?tab=incoming&demand=00000000-0000-0000-0000-000000000022",
-            None,
             None,
             None,
             None,
@@ -945,7 +879,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
             None,
             None,
             None,
-            None,
             False,
             InboxTargetType.CAPACITY_PLANS,
             True,
@@ -953,7 +886,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
         (
             InboxKind.CAPACITY,
             "Tracking\n/capacity?tab=borrows",
-            None,
             None,
             None,
             None,
@@ -967,7 +899,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
             None,
             None,
             None,
-            None,
             False,
             InboxTargetType.REVIEWS_WORKLOAD,
             False,
@@ -975,7 +906,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
         (
             InboxKind.CAPACITY,
             "Borrow request (Delivery, 2026-12-01 to 2026-12-10)",
-            None,
             None,
             None,
             None,
@@ -989,7 +919,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
             None,
             None,
             None,
-            None,
             False,
             InboxTargetType.REVIEWS_DEMAND,
             False,
@@ -997,7 +926,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
         (
             InboxKind.CAPACITY,
             "协作需求已收到答复",
-            None,
             None,
             None,
             None,
@@ -1011,7 +939,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
             None,
             None,
             None,
-            None,
             False,
             InboxTargetType.CAPACITY_TEAM,
             False,
@@ -1019,7 +946,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
         (
             InboxKind.ADMIN_TODOS,
             "You have 3 admin to-dos",
-            None,
             None,
             None,
             None,
@@ -1033,7 +959,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
             InboxTargetType.CAPACITY_OUTGOING.value,
             UUID("00000000-0000-0000-0000-000000000033"),
             None,
-            UUID("00000000-0000-0000-0000-000000000044"),
             True,
             InboxTargetType.CAPACITY,
             False,
@@ -1041,7 +966,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
         (
             InboxKind.PROFILE_EDITED,
             "Profile updated",
-            None,
             None,
             None,
             None,
@@ -1055,7 +979,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
             None,
             None,
             None,
-            None,
             False,
             InboxTargetType.CAPACITY,
             False,
@@ -1063,7 +986,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
         (
             InboxKind.CAPACITY,
             "Legacy valid\n/capacity?tab=incoming&demand=00000000-0000-0000-0000-0000000000aa",
-            None,
             None,
             None,
             None,
@@ -1079,7 +1001,6 @@ def test_resolve_target_structured_and_legacy(
     stored_type: str | None,
     stored_id: UUID | None,
     wl_id: UUID | None,
-    ext_id: UUID | None,
     redacted: bool,
     expected_type: InboxTargetType | None,
     has_target_id: bool,
@@ -1092,7 +1013,7 @@ def test_resolve_target_structured_and_legacy(
         target_id=stored_id,
         message=message,
     )
-    resolved_type, resolved_id = _resolve_target(item, wl_id, ext_id, redacted=redacted)
+    resolved_type, resolved_id = _resolve_target(item, wl_id, redacted=redacted)
     assert resolved_type == expected_type
     assert (resolved_id is not None) == has_target_id
     if "00000000-0000-0000-0000-0000000000aa" in message:
