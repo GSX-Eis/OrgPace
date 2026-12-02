@@ -99,8 +99,8 @@ def test_en_catalog_split_and_placeholders() -> None:
             == "2 reactivated employees still have disabled accounts; an admin must enable them and reset passwords in employee details."
         )
         assert (
-            tr("方案已过期，请对方重新安排")
-            == "Plan expired. Ask the other party to re-plan."
+            tr("结束周不能早于本周")
+            == "End week cannot be earlier than the current week"
         )
 
 
