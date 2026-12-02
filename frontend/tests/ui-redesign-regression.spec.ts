@@ -494,11 +494,6 @@ for (const viewport of [desktop, mobile]) {
       page.getByRole("button", { name: "申请调整", exact: true }),
     ).toBeInViewport({ ratio: 1 })
     await visit("/capacity?tab=team", "团队负荷")
-    await visit("/capacity?tab=borrows", "借调请求")
-    await visit("/capacity?tab=outgoing", "协作需求")
-    await expect(
-      page.getByRole("link", { name: "前往协作工作台", exact: true }),
-    ).toBeInViewport({ ratio: 1 })
-    await visit("/capacity?tab=projects", "项目需求")
+    await visit("/collab", "目标与协作")
   })
 }

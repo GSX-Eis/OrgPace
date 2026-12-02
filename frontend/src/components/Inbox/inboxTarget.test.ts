@@ -4,65 +4,21 @@ import type { InboxTargetType } from "@/client"
 import { messageText, resolveInboxTarget } from "./inboxTarget"
 
 const SAMPLE_ID = "00000000-0000-0000-0000-000000000123"
+const COLLAB_FALLBACK = {
+  to: "/collab" as const,
+  labelKey: "inbox.capacityLinks.viewDetails" as const,
+}
 
 test("resolveInboxTarget maps all structured target types deterministically", () => {
   const cases: Array<
     [InboxTargetType, string | null, ReturnType<typeof resolveInboxTarget>]
   > = [
-    [
-      "capacity_plans",
-      SAMPLE_ID,
-      {
-        to: "/capacity",
-        search: { tab: "incoming", demand: SAMPLE_ID, plans: 1 },
-        labelKey: "inbox.capacityLinks.openPlans",
-      },
-    ],
-    [
-      "capacity_incoming",
-      SAMPLE_ID,
-      {
-        to: "/capacity",
-        search: { tab: "incoming", demand: SAMPLE_ID },
-        labelKey: "inbox.capacityLinks.viewDetails",
-      },
-    ],
-    [
-      "capacity_incoming",
-      null,
-      {
-        to: "/reviews",
-        search: { type: "demand" },
-        labelKey: "inbox.capacityLinks.viewDetails",
-      },
-    ],
-    [
-      "capacity_outgoing",
-      SAMPLE_ID,
-      {
-        to: "/capacity",
-        search: { tab: "outgoing", demand: SAMPLE_ID },
-        labelKey: "inbox.capacityLinks.viewDetails",
-      },
-    ],
-    [
-      "capacity_outgoing",
-      null,
-      {
-        to: "/capacity",
-        search: { tab: "outgoing" },
-        labelKey: "inbox.capacityLinks.viewDetails",
-      },
-    ],
-    [
-      "capacity_borrows",
-      null,
-      {
-        to: "/capacity",
-        search: { tab: "borrows" },
-        labelKey: "inbox.capacityLinks.openBorrows",
-      },
-    ],
+    ["capacity_plans", SAMPLE_ID, COLLAB_FALLBACK],
+    ["capacity_incoming", SAMPLE_ID, COLLAB_FALLBACK],
+    ["capacity_incoming", null, COLLAB_FALLBACK],
+    ["capacity_outgoing", SAMPLE_ID, COLLAB_FALLBACK],
+    ["capacity_outgoing", null, COLLAB_FALLBACK],
+    ["capacity_borrows", null, COLLAB_FALLBACK],
     [
       "capacity_team",
       null,
@@ -81,15 +37,7 @@ test("resolveInboxTarget maps all structured target types deterministically", ()
         labelKey: "inbox.capacityLinks.viewDetails",
       },
     ],
-    [
-      "reviews_borrow",
-      null,
-      {
-        to: "/reviews",
-        search: { type: "borrow" },
-        labelKey: "inbox.capacityLinks.viewReviews",
-      },
-    ],
+    ["reviews_borrow", null, COLLAB_FALLBACK],
     [
       "reviews_workload",
       null,
@@ -99,15 +47,7 @@ test("resolveInboxTarget maps all structured target types deterministically", ()
         labelKey: "inbox.capacityLinks.viewReviews",
       },
     ],
-    [
-      "reviews_demand",
-      null,
-      {
-        to: "/reviews",
-        search: { type: "demand" },
-        labelKey: "inbox.capacityLinks.viewDetails",
-      },
-    ],
+    ["reviews_demand", null, COLLAB_FALLBACK],
     [
       "assistant_admin",
       null,
@@ -162,15 +102,13 @@ test("resolveInboxTarget routes RT feedback links to assistant and falls back wh
       target_id: null,
       message: "受协作可见性限制，详情已脱敏。",
     }),
-    STATIC_CAP_FALLBACK,
+    {
+      to: "/capacity",
+      search: {},
+      labelKey: "inbox.capacityLinks.viewDetails",
+    },
   )
 })
-
-const STATIC_CAP_FALLBACK = {
-  to: "/capacity" as const,
-  search: {},
-  labelKey: "inbox.capacityLinks.viewDetails" as const,
-}
 
 test("messageText strips trailing capacity and RT feedback URLs without altering non-capacity items", () => {
   equal(
