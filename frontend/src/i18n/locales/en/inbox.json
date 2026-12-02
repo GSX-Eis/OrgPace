@@ -82,16 +82,6 @@
     "reasonLabel": "Request reason: ",
     "managerReason": "Manager reason: "
   },
-  "extensionDetail": {
-    "reviewer": "Reviewer: {{name}}",
-    "time": "Time: {{time}}",
-    "capabilityLabel": "Capability: ",
-    "changeLabel": "Change: ",
-    "changeApproved": "Previous due {{before}} → New due {{after}}",
-    "changeRequested": "Previous due {{before}} → Requested {{after}}",
-    "reasonLabel": "Request reason: ",
-    "managerReason": "Manager reason: "
-  },
   "approvalDetail": {
     "summaryOnly": "Only the notification summary is visible under your current permissions",
     "reviewAction": "View & review",

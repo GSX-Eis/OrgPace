@@ -152,10 +152,7 @@ def _retired_tracking_message(item: InboxItem) -> bool:
 def claim(
     engine: Engine, org_id: UUID, notification_id: UUID
 ) -> Generator[Pending | None]:
-    from app.domains.capacity.workload import (
-        EXTENSION_REVIEW_NOTICE,
-        WORKLOAD_REVIEW_NOTICE,
-    )
+    from app.domains.capacity.workload import WORKLOAD_REVIEW_NOTICE
     from app.domains.im.binding import principal_for
 
     with Session(engine) as db:
@@ -253,8 +250,7 @@ def claim(
                     url=f"{settings.FRONTEND_HOST.rstrip('/')}/reviews?type=workload",
                 )
                 if item.kind == InboxKind.CAPACITY
-                and item.message.partition("（")[0]
-                in (WORKLOAD_REVIEW_NOTICE, EXTENSION_REVIEW_NOTICE)
+                and item.message.partition("（")[0] == WORKLOAD_REVIEW_NOTICE
                 else custom_text
                 or tr(
                     "{reminder}，在网页或私聊我查看。",

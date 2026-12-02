@@ -4503,53 +4503,6 @@ export type InboxDetail = {
   item: InboxPublic
   profile_request?: InboxProfileRequestDetail | null
   workload_request?: InboxWorkloadRequestDetail | null
-  extension_request?: InboxExtensionRequestDetail | null
-}
-
-/**
- * InboxExtensionRequestDetail
- */
-export type InboxExtensionRequestDetail = {
-  /**
-   * Request Id
-   */
-  request_id: string
-  /**
-   * Status
-   */
-  status: "pending" | "approved" | "returned"
-  /**
-   * Capability Name
-   */
-  capability_name: string
-  /**
-   * Before Due Date
-   */
-  before_due_date?: string | null
-  /**
-   * Requested Due Date
-   */
-  requested_due_date: string
-  /**
-   * New Due Date
-   */
-  new_due_date?: string | null
-  /**
-   * Reason
-   */
-  reason: string
-  /**
-   * Decision Note
-   */
-  decision_note?: string | null
-  /**
-   * Decided At
-   */
-  decided_at?: string | null
-  /**
-   * Reviewer Name
-   */
-  reviewer_name?: string | null
 }
 
 /**
@@ -4646,10 +4599,6 @@ export type InboxPublic = {
    * Workload Request Id
    */
   workload_request_id?: string | null
-  /**
-   * Extension Request Id
-   */
-  extension_request_id?: string | null
   target_type?: InboxTargetType | null
   /**
    * Target Id

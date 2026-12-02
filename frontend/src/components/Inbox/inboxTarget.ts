@@ -78,11 +78,7 @@ export function messageText(
 export function resolveInboxTarget(
   item: Pick<
     InboxPublic,
-    | "kind"
-    | "target_type"
-    | "target_id"
-    | "workload_request_id"
-    | "extension_request_id"
+    "kind" | "target_type" | "target_id" | "workload_request_id"
   > & { message?: string },
 ): InboxTargetLink | null {
   const rt =
@@ -95,11 +91,7 @@ export function resolveInboxTarget(
     }
   if (item.target_type && STATIC_TARGETS[item.target_type])
     return STATIC_TARGETS[item.target_type]!
-  if (
-    item.kind === "capacity" ||
-    item.workload_request_id ||
-    item.extension_request_id
-  )
+  if (item.kind === "capacity" || item.workload_request_id)
     return STATIC_TARGETS.capacity!
   if (item.kind === "admin_todos") return STATIC_TARGETS.assistant_admin!
   return null

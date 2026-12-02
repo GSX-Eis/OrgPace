@@ -21,10 +21,7 @@ from app.domains.capacity.models import (
     CapacityWorkloadRequest,
 )
 from app.domains.inbox.models import InboxItem
-from app.domains.inbox.schemas import (
-    InboxExtensionRequestDetail,
-    InboxWorkloadRequestDetail,
-)
+from app.domains.inbox.schemas import InboxWorkloadRequestDetail
 from app.domains.inbox.service import register_capacity_provider
 from app.domains.org.models import Employee
 from app.domains.review.routing import can_review
@@ -38,7 +35,7 @@ class CapacityInboxProvider:
         matches: ColumnElement[bool],
         skip: int,
         limit: int,
-    ) -> list[tuple[InboxItem, UUID | None, UUID | None]]:
+    ) -> list[tuple[InboxItem, UUID | None]]:
         rows = session.exec(
             select(InboxItem, CapacityInboxLink)
             .outerjoin(
@@ -52,17 +49,12 @@ class CapacityInboxProvider:
             .limit(limit)
         ).all()
         return [
-            (
-                item,
-                link.workload_request_id if link else None,
-                link.extension_request_id if link else None,
-            )
-            for item, link in rows
+            (item, link.workload_request_id if link else None) for item, link in rows
         ]
 
     def fetch_one(
         self, session: Session, scope: ColumnElement[bool], inbox_id: UUID
-    ) -> tuple[InboxItem, UUID | None, UUID | None] | None:
+    ) -> tuple[InboxItem, UUID | None] | None:
         found = session.exec(
             select(InboxItem, CapacityInboxLink)
             .outerjoin(
@@ -75,24 +67,18 @@ class CapacityInboxProvider:
         if found is None:
             return None
         item, link = found
-        return (
-            item,
-            link.workload_request_id if link else None,
-            link.extension_request_id if link else None,
-        )
+        return (item, link.workload_request_id if link else None)
 
     def link_for(
         self, session: Session, org_id: UUID, inbox_item_id: UUID
-    ) -> tuple[UUID | None, UUID | None]:
+    ) -> UUID | None:
         link = session.exec(
             select(CapacityInboxLink).where(
                 CapacityInboxLink.org_id == org_id,
                 CapacityInboxLink.inbox_item_id == inbox_item_id,
             )
         ).one_or_none()
-        if link is None:
-            return None, None
-        return link.workload_request_id, link.extension_request_id
+        return link.workload_request_id if link else None
 
     def workload_detail(
         self, principal: Principal, session: Session, workload_request_id: UUID
@@ -173,24 +159,6 @@ class CapacityInboxProvider:
             decided_at=row.decided_at,
             reviewer_name=reviewer_name,
         )
-
-    def accessible_extension_ids(
-        self,
-        principal: Principal,  # noqa: ARG002
-        session: Session,  # noqa: ARG002
-        extension_request_ids: set[UUID],  # noqa: ARG002
-    ) -> set[UUID]:
-        # Phase 5a (NERE-1914): capacity_extension_request retired without table drop;
-        # historical inbox items redact legacy extension links instead of querying retired tables.
-        return set()
-
-    def extension_detail(
-        self,
-        principal: Principal,  # noqa: ARG002
-        session: Session,  # noqa: ARG002
-        extension_request_id: UUID,  # noqa: ARG002
-    ) -> InboxExtensionRequestDetail | None:
-        return None
 
 
 register_capacity_provider(CapacityInboxProvider())

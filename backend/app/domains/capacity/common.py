@@ -32,7 +32,6 @@ from app.models import User
 DEFAULT_RETENTION_RATE = 0.65
 
 WORKLOAD_REVIEW_NOTICE = "有负荷调整申请等你审批"
-EXTENSION_REVIEW_NOTICE = "有延期申请等你审批"
 
 
 class CapacityNotFound(HTTPException):
@@ -158,16 +157,14 @@ def record_capacity_inbox_link(
     item: InboxItem,
     *,
     workload_request_id: UUID | None = None,
-    extension_request_id: UUID | None = None,
 ) -> None:
-    if workload_request_id is None and extension_request_id is None:
+    if workload_request_id is None:
         return
     session.add(
         CapacityInboxLink(
             org_id=item.org_id,
             inbox_item_id=item.id,
             workload_request_id=workload_request_id,
-            extension_request_id=extension_request_id,
         )
     )
     session.flush()
@@ -181,7 +178,6 @@ def notify_employee(
     *,
     message_en: str | None = None,
     workload_request_id: UUID | None = None,
-    extension_request_id: UUID | None = None,
     target_type: InboxTargetType | None = InboxTargetType.CAPACITY,
     target_id: UUID | None = None,
 ) -> None:
@@ -199,7 +195,6 @@ def notify_employee(
         session,
         item,
         workload_request_id=workload_request_id,
-        extension_request_id=extension_request_id,
     )
 
 

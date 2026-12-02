@@ -1015,7 +1015,6 @@ export type {
   InboxChangeClaimSnapshot,
   InboxChangeItemDetail,
   InboxDetail,
-  InboxExtensionRequestDetail,
   InboxKind,
   InboxList,
   InboxProfileRequestDetail,
