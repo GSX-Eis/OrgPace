@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import ast
+import os
+from collections.abc import Generator, Sequence
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -18,7 +21,7 @@ from sqlmodel import Session, SQLModel, select
 import app.domains  # noqa: F401
 import app.models  # noqa: F401
 from app.core.config import settings
-from app.core.db import init_db
+from app.core.db import engine, init_db
 from app.domains.capacity.models import (
     CapacityCarryOver,
     CapacityCarryOverItem,
@@ -60,7 +63,12 @@ from app.domains.org.models import (
 from app.domains.work.models import Task
 from app.models import User
 from app.seed.loader import load_demo
-from tests.utils.migrations import insert_historical_rows, migrate
+from tests.utils.migrations import (
+    insert_historical_rows,
+    isolated_database,
+    migrate,
+    run_scoped_db_name,
+)
 
 PREVIOUS = "e61a1b2c3d4f"
 REVISION = "e62a1b2c3d4f"
@@ -119,9 +127,142 @@ def _include_app_object(
     return not (isinstance(table_name, str) and table_name.startswith("procrastinate_"))
 
 
-def _assert_zero_drift(engine: Engine) -> None:
+def _capture_pg_schema(
+    target_engine: Engine, tables: tuple[str, ...]
+) -> dict[str, Any]:
+    with target_engine.connect() as conn:
+        col_rows = conn.execute(
+            text(
+                """
+                SELECT
+                    c.relname AS table_name,
+                    a.attname AS column_name,
+                    format_type(a.atttypid, a.atttypmod) AS type_sql,
+                    a.attnotnull AS not_null,
+                    pg_get_expr(d.adbin, d.adrelid) AS default_expr
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                JOIN pg_attribute a ON a.attrelid = c.oid
+                LEFT JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+                WHERE n.nspname = 'public'
+                  AND c.relname = ANY(:tables)
+                  AND a.attnum > 0
+                  AND NOT a.attisdropped
+                ORDER BY c.relname, a.attname
+                """
+            ),
+            {"tables": list(tables)},
+        ).all()
+        con_rows = conn.execute(
+            text(
+                """
+                SELECT
+                    c.relname AS table_name,
+                    con.conname AS constraint_name,
+                    con.contype::text AS constraint_type,
+                    pg_get_constraintdef(con.oid, true) AS definition
+                FROM pg_constraint con
+                JOIN pg_class c ON c.oid = con.conrelid
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = 'public'
+                  AND c.relname = ANY(:tables)
+                ORDER BY c.relname, con.contype::text, con.conname
+                """
+            ),
+            {"tables": list(tables)},
+        ).all()
+        idx_rows = conn.execute(
+            text(
+                """
+                SELECT
+                    tc.relname AS table_name,
+                    ic.relname AS index_name,
+                    pg_get_indexdef(ix.indexrelid) AS index_def,
+                    ix.indnullsnotdistinct AS nulls_not_distinct,
+                    ix.indisunique AS is_unique
+                FROM pg_index ix
+                JOIN pg_class ic ON ic.oid = ix.indexrelid
+                JOIN pg_class tc ON tc.oid = ix.indrelid
+                JOIN pg_namespace ns ON ns.oid = tc.relnamespace
+                WHERE ns.nspname = 'public'
+                  AND tc.relname = ANY(:tables)
+                ORDER BY tc.relname, ic.relname
+                """
+            ),
+            {"tables": list(tables)},
+        ).all()
+
+    columns: dict[str, dict[str, tuple[str, bool, str | None]]] = {
+        t: {} for t in tables
+    }
+    for row in col_rows:
+        columns[row.table_name][row.column_name] = (
+            row.type_sql,
+            bool(row.not_null),
+            row.default_expr,
+        )
+
+    constraints: dict[str, dict[str, tuple[str, str]]] = {t: {} for t in tables}
+    for row in con_rows:
+        constraints[row.table_name][row.constraint_name] = (
+            row.constraint_type,
+            row.definition,
+        )
+
+    indexes: dict[str, dict[str, tuple[str, bool, bool]]] = {t: {} for t in tables}
+    for row in idx_rows:
+        indexes[row.table_name][row.index_name] = (
+            row.index_def,
+            bool(row.nulls_not_distinct),
+            bool(row.is_unique),
+        )
+
+    return {"columns": columns, "constraints": constraints, "indexes": indexes}
+
+
+def _table_rows_snapshot(
+    target_engine: Engine, tables: Sequence[str]
+) -> dict[str, list[str]]:
+    with target_engine.connect() as conn:
+        return {
+            table: list(
+                conn.execute(
+                    text(f"SELECT to_jsonb(r)::text FROM {table} r ORDER BY 1")
+                )
+                .scalars()
+                .all()
+            )
+            for table in tables
+        }
+
+
+@pytest.fixture(scope="module")
+def previous_template() -> Generator[str]:
+    template = (
+        run_scoped_db_name("p5b_prev")
+        if os.environ.get("PYTEST_DB_PREFIX", "").strip()
+        else f"phase5b_prev_tpl_{uuid4().hex}"
+    )
+    with isolated_database(engine.url, template) as tpl_engine:
+        migrate(tpl_engine, "upgrade", PREVIOUS)
+        tpl_engine.dispose()
+        yield template
+
+
+@pytest.fixture
+def previous_migration_engine(previous_template: str) -> Generator[Engine]:
+    db_name = (
+        run_scoped_db_name("p5b")
+        if os.environ.get("PYTEST_DB_PREFIX", "").strip()
+        else f"phase5b_prev_{uuid4().hex}"
+    )
+    with isolated_database(engine.url, db_name, template=previous_template) as isolated:
+        yield isolated
+
+
+def _assert_zero_drift(target_engine: Engine) -> None:
     config = _alembic_config()
-    with engine.connect() as connection:
+    with target_engine.connect() as connection:
         config.attributes["connection"] = connection
         command.check(config)
         ctx = MigrationContext.configure(
@@ -514,7 +655,16 @@ def test_phase5b_migration_metadata_and_safety() -> None:
     }
 
 
-def test_ce1_phase5b_roundtrip_and_zero_drift(migration_engine: Engine) -> None:
+def test_ce1_phase5b_roundtrip_and_zero_drift(
+    migration_engine: Engine, previous_migration_engine: Engine
+) -> None:
+    schema_tables = (*RETIRED_TABLES, "capacity_inbox_link")
+    expected_e61_schema = _capture_pg_schema(previous_migration_engine, schema_tables)
+
+    # Verify independent historical e61 -> head upgrade also yields zero drift.
+    migrate(previous_migration_engine, "upgrade", "head")
+    _assert_zero_drift(previous_migration_engine)
+
     insp_head = inspect(migration_engine)
     head_tables = set(insp_head.get_table_names())
     assert not (set(RETIRED_TABLES) & head_tables)
@@ -528,50 +678,8 @@ def test_ce1_phase5b_roundtrip_and_zero_drift(migration_engine: Engine) -> None:
     _assert_zero_drift(migration_engine)
 
     migrate(migration_engine, "downgrade", PREVIOUS)
-    insp_down = inspect(migration_engine)
-    down_tables = set(insp_down.get_table_names())
-    assert set(RETIRED_TABLES) <= down_tables
-    link_cols = {c["name"]: c for c in insp_down.get_columns("capacity_inbox_link")}
-    assert (
-        "extension_request_id" in link_cols
-        and link_cols["extension_request_id"]["nullable"]
-    )
-    assert "fk_capacity_inbox_link_extension_request" in {
-        fk["name"] for fk in insp_down.get_foreign_keys("capacity_inbox_link")
-    }
-    assert "fk_demand_project" in {
-        fk["name"] for fk in insp_down.get_foreign_keys("capacity_demand")
-    }
-    assert "fk_assignment_proposal_line" in {
-        fk["name"] for fk in insp_down.get_foreign_keys("capacity_assignment")
-    }
-    assert "uq_capacity_approval_party" in {
-        uc["name"] for uc in insp_down.get_unique_constraints("capacity_approval")
-    }
-    with migration_engine.connect() as conn:
-        nulls_not_distinct = conn.scalar(
-            text(
-                "SELECT ix.indnullsnotdistinct FROM pg_index ix "
-                "JOIN pg_class c ON c.oid = ix.indexrelid "
-                "WHERE c.relname = 'uq_capacity_approval_party'"
-            )
-        )
-        assert nulls_not_distinct is True
-    assert "planning_option_kind_check" in {
-        ck["name"] for ck in insp_down.get_check_constraints("planning_option")
-    }
-    assert "assignment_tracking_state" in {
-        ck["name"] for ck in insp_down.get_check_constraints("capacity_assignment")
-    }
-    for table, expected_idx in (
-        ("capacity_assignment", "uq_capacity_assignment_active"),
-        ("capacity_assignment", "uq_capacity_assignment_proposal_line"),
-        ("capacity_extension_request", "uq_capacity_extension_pending"),
-        ("capacity_proposal", "uq_capacity_proposal_pending"),
-        ("capacity_demand", "ix_capacity_demand_org_target_status"),
-        ("planning_option", "ix_planning_option_org_snapshot"),
-    ):
-        assert expected_idx in {i["name"] for i in insp_down.get_indexes(table)}
+    actual_downgraded_schema = _capture_pg_schema(migration_engine, schema_tables)
+    assert actual_downgraded_schema == expected_e61_schema
 
     migrate(migration_engine, "upgrade", "head")
     insp_re = inspect(migration_engine)
@@ -582,15 +690,15 @@ def test_ce1_phase5b_roundtrip_and_zero_drift(migration_engine: Engine) -> None:
     _assert_zero_drift(migration_engine)
 
 
+@pytest.mark.migration
 def test_ce2_preserves_retained_capacity_and_collab_tables_across_roundtrip(
-    migration_engine: Engine,
+    previous_migration_engine: Engine,
 ) -> None:
-    migrate(migration_engine, "downgrade", PREVIOUS)
     monday = date(2026, 12, 7)
     next_monday = monday + timedelta(days=7)
     now = datetime.now(UTC)
 
-    with Session(migration_engine) as db:
+    with Session(previous_migration_engine) as db:
         org = Organization(name="保底测试企业", slug=f"keep-{uuid4().hex[:8]}")
         user = User(username=f"{uuid4().hex}@example.com", hashed_password="unused")
         insert_historical_rows(db, org, user)
@@ -756,46 +864,48 @@ def test_ce2_preserves_retained_capacity_and_collab_tables_across_roundtrip(
         )
         db.add_all([relation, commitment, approval])
         db.commit()
-        org_id, wl_id, link_id = org.id, wl_req.id, link.id
+        inbox_id, wl_id, link_id = inbox.id, wl_req.id, link.id
 
-    def assert_all_preserved() -> None:
-        with Session(migration_engine) as db:
-            for model in (
-                CapacitySetting,
-                CapacityWeek,
-                CapacityUnavailability,
-                CapacityWorkloadRequest,
-                CapacityCarryOver,
-                CapacityCarryOverItem,
-                CapacityWeekForecast,
-                CapacityForecastPolicy,
-                CapacityForecastEvent,
-                CollabGoal,
-                CollabWork,
-                CollabRelation,
-                CollabCommitment,
-                CollabPatch,
-                CollabPatchApproval,
-            ):
-                assert (
-                    db.exec(select(model).where(model.org_id == org_id)).first()
-                    is not None
-                )  # type: ignore[attr-defined]
+    non_link_tables = tuple(
+        t for t in RETAINED_CAPACITY_TABLES if t != "capacity_inbox_link"
+    )
+    tracked_tables = (*non_link_tables, *COLLAB_TABLES, "inbox_item")
+    before_rows = _table_rows_snapshot(previous_migration_engine, tracked_tables)
+    assert len(before_rows["collab_work"]) == 2
+    assert all(before_rows.values())
+    with Session(previous_migration_engine) as db:
+        pre_link = db.get_one(CapacityInboxLink, link_id)
+        assert pre_link.inbox_item_id == inbox_id
+        assert pre_link.workload_request_id == wl_id
+
+    def assert_all_preserved(*, expect_revision: str) -> None:
+        assert (
+            _table_rows_snapshot(previous_migration_engine, tracked_tables)
+            == before_rows
+        )
+        assert _table_rows_snapshot(
+            previous_migration_engine, ("alembic_version",)
+        ) == {"alembic_version": [f'{{"version_num": "{expect_revision}"}}']}
+        with Session(previous_migration_engine) as db:
             kept_link = db.get_one(CapacityInboxLink, link_id)
+            assert kept_link.inbox_item_id == inbox_id
             assert kept_link.workload_request_id == wl_id
         assert "fk_capacity_inbox_link_workload_request" in {
             fk["name"]
-            for fk in inspect(migration_engine).get_foreign_keys("capacity_inbox_link")
+            for fk in inspect(previous_migration_engine).get_foreign_keys(
+                "capacity_inbox_link"
+            )
         }
 
-    migrate(migration_engine, "upgrade", "head")
-    assert_all_preserved()
-    migrate(migration_engine, "downgrade", PREVIOUS)
-    assert_all_preserved()
-    migrate(migration_engine, "upgrade", "head")
-    assert_all_preserved()
+    migrate(previous_migration_engine, "upgrade", "head")
+    assert_all_preserved(expect_revision=REVISION)
+    migrate(previous_migration_engine, "downgrade", PREVIOUS)
+    assert_all_preserved(expect_revision=PREVIOUS)
+    migrate(previous_migration_engine, "upgrade", "head")
+    assert_all_preserved(expect_revision=REVISION)
 
 
+@pytest.mark.migration
 @pytest.mark.parametrize(
     ("target", "status_value"),
     [
@@ -825,49 +935,41 @@ def test_ce2_preserves_retained_capacity_and_collab_tables_across_roundtrip(
     ],
 )
 def test_ce3_upgrade_blocks_any_non_empty_retired_table_or_extension_link(
-    migration_engine: Engine, target: str, status_value: str
+    previous_migration_engine: Engine, target: str, status_value: str
 ) -> None:
-    migrate(migration_engine, "downgrade", PREVIOUS)
-    with migration_engine.begin() as conn:
+    with previous_migration_engine.begin() as conn:
         _seed_retired_target(conn, target, status_value)
 
+    snapshot_tables = (*RETIRED_TABLES, "capacity_inbox_link", "alembic_version")
+    schema_tables = (*RETIRED_TABLES, "capacity_inbox_link")
+    before_rows = _table_rows_snapshot(previous_migration_engine, snapshot_tables)
+    before_schema = _capture_pg_schema(previous_migration_engine, schema_tables)
+    assert before_rows["alembic_version"] == [f'{{"version_num": "{PREVIOUS}"}}']
+
     with pytest.raises(RuntimeError) as exc_info:
-        migrate(migration_engine, "upgrade", "head")
+        migrate(previous_migration_engine, "upgrade", "head")
     assert f"{target}=1" in str(exc_info.value)
 
-    insp = inspect(migration_engine)
-    assert set(RETIRED_TABLES) <= set(insp.get_table_names())
-    assert "fk_capacity_inbox_link_extension_request" in {
-        fk["name"] for fk in insp.get_foreign_keys("capacity_inbox_link")
-    }
-    table_to_check = (
-        "capacity_inbox_link"
-        if target == "capacity_inbox_link.extension_request_id"
-        else target
+    assert (
+        _table_rows_snapshot(previous_migration_engine, snapshot_tables) == before_rows
     )
-    where = (
-        " WHERE extension_request_id IS NOT NULL"
-        if target == "capacity_inbox_link.extension_request_id"
-        else ""
-    )
-    with migration_engine.connect() as conn:
-        assert conn.scalar(text(f"SELECT count(*) FROM {table_to_check}{where}")) == 1
+    assert _capture_pg_schema(previous_migration_engine, schema_tables) == before_schema
 
 
+@pytest.mark.migration
 def test_ce4_upgrade_acquires_access_exclusive_lock_before_checks_and_drops(
-    migration_engine: Engine,
+    previous_migration_engine: Engine,
 ) -> None:
-    migrate(migration_engine, "downgrade", PREVIOUS)
     statements: list[str] = []
 
     def record_sql(*args: object) -> None:
         statements.append(str(args[2]))
 
-    event.listen(migration_engine, "before_cursor_execute", record_sql)
+    event.listen(previous_migration_engine, "before_cursor_execute", record_sql)
     try:
-        migrate(migration_engine, "upgrade", "head")
+        migrate(previous_migration_engine, "upgrade", "head")
     finally:
-        event.remove(migration_engine, "before_cursor_execute", record_sql)
+        event.remove(previous_migration_engine, "before_cursor_execute", record_sql)
 
     lock_idx = next(
         idx

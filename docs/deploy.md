@@ -186,7 +186,7 @@ Phase 5b 迁移（`e62a1b2c3d4f_drop_retired_capacity_planning_tables.py`，接 
 2. **升级前逐表行数核验（只读 SQL）**：在 `db` 容器中执行以下查询，逐表核对 13 张退役旧表及 `capacity_inbox_link.extension_request_id` 是否全为 `0`（迁移校验覆盖已完成、已关闭、已拒绝、已过期、失败等所有终态与非终态记录，不按状态过滤）：
 
    ```bash
-   docker compose exec -T db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "
+   docker compose exec -T db psql -U postgres -d app -c "
    SELECT 'planning_option' AS table_name, count(*) AS row_count FROM planning_option
    UNION ALL SELECT 'planning_snapshot', count(*) FROM planning_snapshot
    UNION ALL SELECT 'planning_case', count(*) FROM planning_case
@@ -206,7 +206,7 @@ Phase 5b 迁移（`e62a1b2c3d4f_drop_retired_capacity_planning_tables.py`，接 
 
 3. **非空阻断处置流程（Fail-Closed）**：`e62a1b2c3d4f` 在同一事务内先对上述 13 张表与 `capacity_inbox_link` 获取 `ACCESS EXCLUSIVE` 锁；若任一计数大于 `0`，迁移将立即抛出 `RuntimeError` 列出所有非空表名及行数并完整回滚（零部分删表、零静默清空）。若既有的长期/自托管实例出现阻断：
    - 切勿绕过校验或直接运行未备份的删表操作；查看 `docker compose logs prestart` 确认阻断表名与行数；
-   - 确认升级前 `./backup.sh` 离线备份已妥善归档并验证可恢复后，再由维护人员按拓扑逆序对已归档确认的旧表只读导出留档并清理对应旧记录（`capacity_inbox_link.extension_request_id` 置空，切勿误删 `workload_request_id` 或其他存续表行），复跑第 2 步核验全部为 `0` 后再重新执行 `./upgrade.sh`。
+   - 确认升级前 `./backup.sh` 离线备份已妥善归档并验证可恢复后，再由维护人员先将 `capacity_inbox_link.extension_request_id` 置空以解除外键关联（切勿误删 `workload_request_id` 或其他存续表行），再按外键依赖拓扑逆序对已归档确认的旧表只读导出留档并清理对应旧记录（`planning_option` → `planning_snapshot` → `planning_case` → `capacity_extension_request` → `capacity_assignment_task` → `capacity_approval` → `capacity_assignment` → `capacity_proposal_line` → `capacity_proposal` → `capacity_demand_event` → `capacity_demand_dependency` → `capacity_demand` → `capacity_project`），复跑第 2 步核验全部为 `0` 后再继续升级：保留原升级前备份，若首次使用 `./upgrade.sh origin/master`（或指定 ref）导致仓库处于 detached HEAD，重试时必须显式传入原目标 ref（例如 `./upgrade.sh origin/master`），不可执行无参数的 `./upgrade.sh`（无参数分支会执行 `git pull --ff-only`，在 detached HEAD 下无法重试）；若在普通跟踪分支且工作区干净，再执行 `./upgrade.sh`。
 
 4. **升级回退**：尽管 `e62a1b2c3d4f` 在空库下提供可逆 `downgrade` 重建空表与外键，**生产回退仍严禁仅降级数据库后继续运行旧代码**；请务必使用第 1 步生成的**升级前备份**按本节回退步骤执行（先停新版本 `docker compose stop backend worker backup` → `git checkout <升级前的提交>` → `docker compose build` → `docker compose create backend worker prestart` → `./restore.sh <升级前的备份文件>`）。
 

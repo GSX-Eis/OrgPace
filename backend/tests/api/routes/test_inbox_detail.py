@@ -718,13 +718,26 @@ def test_historical_extension_link_degrades_gracefully_without_retired_table_que
         message="延期申请已同意（架构评审，新完成日期 2026-01-16）。请前往「我的负荷」核对。",
         message_en="Your extension request was approved (Architecture, new due date 2026-01-16). Check My Workload.",
     )
+    archived_returned = InboxItem(
+        org_id=e02.org_id,
+        recipient_employee_id=e02.id,
+        kind=InboxKind.CAPACITY,
+        target_type=InboxTargetType.CAPACITY,
+        message="延期申请已退回（架构评审，申请延至 2026-01-16）。请前往「我的负荷」查看。退回说明：需先完成里程碑",
+        message_en="Your extension request was returned (Architecture, requested until 2026-01-16). Check My Workload. Return note: finish milestone first",
+    )
     unlinked_receipt = InboxItem(
         org_id=e02.org_id,
         recipient_user_id=e02_user_id,
         kind=InboxKind.CAPACITY,
         message="员工 张三 的延期申请（2026-01-16）已由上级 李四 代为审批",
     )
-    archived_items = [archived_receipt, archived_pending, archived_approved]
+    archived_items = [
+        archived_receipt,
+        archived_pending,
+        archived_approved,
+        archived_returned,
+    ]
     for notice in [*archived_items, unlinked_receipt]:
         add_item(db, notice)
     db.commit()
@@ -788,18 +801,33 @@ def test_historical_extension_link_degrades_gracefully_without_retired_table_que
                 f"{url}/me/inbox/{unlinked_receipt.id}", headers=hdr
             )
             assert unlinked_detail.status_code == 200, unlinked_detail.text
-            assert "extension_request" not in unlinked_detail.json()
-            assert unlinked_detail.json()["item"]["message"] == expected_unlinked
+            unlinked_detail_json = unlinked_detail.json()
+            assert "extension_request" not in unlinked_detail_json
+            assert "extension_request_id" not in unlinked_detail_json["item"]
+            assert unlinked_detail_json["item"]["target_type"] == "capacity"
+            assert unlinked_detail_json["item"]["target_id"] is None
+            assert unlinked_detail_json["item"]["message"] == expected_unlinked
+
+            unlinked_marked = client.post(
+                f"{url}/me/inbox/{unlinked_receipt.id}/read", headers=hdr
+            )
+            assert unlinked_marked.status_code == 200, unlinked_marked.text
+            unlinked_marked_json = unlinked_marked.json()
+            assert "extension_request_id" not in unlinked_marked_json
+            assert unlinked_marked_json["target_type"] == "capacity"
+            assert unlinked_marked_json["target_id"] is None
+            assert unlinked_marked_json["message"] == expected_unlinked
     finally:
         event.remove(db.get_bind(), "before_cursor_execute", record_sql)
         db.rollback()
         db.execute(
-            text("DELETE FROM inbox_item WHERE id IN (:id1, :id2, :id3, :id4)"),
+            text("DELETE FROM inbox_item WHERE id IN (:id1, :id2, :id3, :id4, :id5)"),
             {
                 "id1": archived_receipt.id,
                 "id2": archived_pending.id,
                 "id3": archived_approved.id,
-                "id4": unlinked_receipt.id,
+                "id4": archived_returned.id,
+                "id5": unlinked_receipt.id,
             },
         )
         db.commit()
