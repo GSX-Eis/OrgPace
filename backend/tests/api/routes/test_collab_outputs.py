@@ -801,29 +801,51 @@ def test_nere2017_and_nere2014_cross_goal_conflict_and_idle_status(
             all(s not in rg2.text for s in secs)
             and str(g2) not in rg2.json()["goal_titles"]
         )
-        sh_op = {"op": "shift_work_window", "work_id": str(e.w3), "delta_days": 7}
+        wid_n = str(u())
+        ng = {
+            "title": "新目标",
+            "target_start": W2.isoformat(),
+            "target_end": W2_E.isoformat(),
+        }
+        w_new = {
+            "work_id": wid_n,
+            "goal_id": "tg",
+            "title": "新任务",
+            "deliverable": "D",
+            "window_start": W2.isoformat(),
+            "window_end": W2_E.isoformat(),
+            "required_capabilities": [],
+        }
+        c_new = {
+            "op": "upsert_commitment",
+            "commitment": {
+                "commitment_id": str(u()),
+                "work_id": wid_n,
+                "person_id": aid,
+                "allocation_percent": 20,
+                "start_date": W2.isoformat(),
+                "end_date": W2_E.isoformat(),
+            },
+        }
+        ng_ops = [{"op": "add_work", "work": w_new}, c_new]
         rpv = c.post(
             f"/api/v1/orgs/{e.oid}/collab/patches/preview",
             headers=e.auth["manager"],
-            json={
-                "goal_id": str(e.gid),
-                "allow_elastic": True,
-                "ops": [sh_op],
-            },
+            json={"new_goal": ng, "allow_elastic": True, "ops": ng_ops},
         )
         assert (
             rpv.status_code == 200
             and rpv.json()["has_redacted_cross_department"]
             and all(s not in rpv.text for s in secs)
+            and any(
+                outputs.REDACTED_WORK_ID in ch["work_ids"]
+                for ch in rpv.json()["diff_impact"]["new_resource_conflict_chains"]
+            )
         )
-        assert any(
-            outputs.REDACTED_WORK_ID in ch["work_ids"]
-            for ch in rpv.json()["diff_impact"]["new_resource_conflict_chains"]
-        )
-        ng = {
-            "title": "新目标",
-            "target_start": W1.isoformat(),
-            "target_end": W1_E.isoformat(),
+        ng2 = {
+            "title": "新目标2",
+            "target_start": W2.isoformat(),
+            "target_end": W2_E.isoformat(),
         }
         rgrp = c.post(
             f"/api/v1/orgs/{e.oid}/collab/patch-groups/preview",
@@ -831,8 +853,8 @@ def test_nere2017_and_nere2014_cross_goal_conflict_and_idle_status(
             json={
                 "allow_elastic": True,
                 "members": [
-                    {"goal_id": str(e.gid), "kind": "adjust", "ops": [sh_op]},
-                    {"new_goal": ng, "kind": "propose", "ops": []},
+                    {"new_goal": ng, "kind": "propose", "ops": ng_ops},
+                    {"new_goal": ng2, "kind": "propose", "ops": []},
                 ],
             },
         )
@@ -840,6 +862,10 @@ def test_nere2017_and_nere2014_cross_goal_conflict_and_idle_status(
             rgrp.status_code == 200
             and rgrp.json()["has_redacted_cross_department"]
             and all(s not in rgrp.text for s in secs)
+            and any(
+                outputs.REDACTED_WORK_ID in ch["work_ids"]
+                for ch in rgrp.json()["diff_impact"]["new_resource_conflict_chains"]
+            )
         )
         emps_m = {
             r.id: r
