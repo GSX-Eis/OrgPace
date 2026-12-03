@@ -924,8 +924,7 @@ def _propagate_schedule(
     base_edges = [(r.source_id, r.target_id, r.kind) for r in wdeps]
     res_edges: list[tuple[str, str, bool]] = []
     seen_res: set[tuple[str, str]] = set()
-    ext_blocks: list[tuple[str, str, date]] = []
-    seen_ext: set[tuple[str, str]] = set()
+    ext_blocks: dict[tuple[str, str], date] = {}
     has_wa = _wa_keys(ctx.people)
     all_rc: dict[tuple[str, date, str, str], ResourceConflictEdge] = {}
     obs_pw: set[tuple[str, date]] = {(r.person_id, r.week_start) for r in ctx.rows}
@@ -935,9 +934,9 @@ def _propagate_schedule(
         _conflicts_from_rows(ctx.rows, ctx.sc.allow_elastic, has_wa, ctx.ext_works_pw),
     )
 
-    for _ in range(max(len(wmap), len(all_wmap)) * 2 + 4):
+    for _ in range(max(len(wmap), len(all_wmap)) * 2 + len(ctx.comms) + 4):
         prev_s, prev_e = dict(eff_s), dict(eff_e)
-        for ext_w, in_w, req_s in ext_blocks:
+        for (ext_w, in_w), req_s in ext_blocks.items():
             if req_s > eff_s[in_w]:
                 eff_e[in_w] = req_s + timedelta(days=(eff_e[in_w] - eff_s[in_w]).days)
                 eff_s[in_w] = req_s
@@ -1011,10 +1010,27 @@ def _propagate_schedule(
                     and (in_w not in orig_starts or eff_s[in_w] != orig_starts[in_w])
                 )
                 if k_ext <= k_in or in_moved:
-                    req_s = week_start(ext_ends[ext_w]) + timedelta(days=7)
-                    if req_s > eff_s[in_w] and (ext_w, in_w) not in seen_ext:
-                        seen_ext.add((ext_w, in_w))
-                        ext_blocks.append((ext_w, in_w, req_s))
+                    # Compensate negative commitment-to-window offsets so the
+                    # shifted commitment itself clears the fixed external week.
+                    min_offset = min(
+                        (
+                            ec.start_date - eff_s[in_w]
+                            for ec in eff_comms
+                            if ec.work_id == in_w
+                            and ec.person_id == rc.person_id
+                            and ec.allocation_percent > 0
+                            and rc.week_start in iter_weeks(ec.start_date, ec.end_date)
+                        ),
+                        default=timedelta(0),
+                    )
+                    req_s = (
+                        week_start(ext_ends[ext_w])
+                        + timedelta(days=7)
+                        - min(timedelta(0), min_offset)
+                    )
+                    prev_req = ext_blocks.get((ext_w, in_w))
+                    if req_s > eff_s[in_w] and (prev_req is None or req_s > prev_req):
+                        ext_blocks[(ext_w, in_w)] = req_s
                         added = True
         if not added and eff_s == prev_s and eff_e == prev_e:
             break
