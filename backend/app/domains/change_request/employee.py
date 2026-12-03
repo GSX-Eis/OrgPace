@@ -180,18 +180,24 @@ def capability_dictionary(principal: Principal, session: Session) -> Capabilitie
 
 
 def _request(
-    principal: Principal, session: Session, request_id: UUID
+    principal: Principal,
+    session: Session,
+    request_id: UUID,
+    *,
+    lock: bool = True,
 ) -> ProfileChangeRequest:
-    row = session.exec(
+    stmt = (
         select(ProfileChangeRequest)
         .where(
             ProfileChangeRequest.org_id == principal.org_id,
             ProfileChangeRequest.subject_employee_id == employee_id(principal),
             ProfileChangeRequest.id == request_id,
         )
-        .with_for_update()
         .execution_options(populate_existing=True)
-    ).one_or_none()
+    )
+    if lock:
+        stmt = stmt.with_for_update()
+    row = session.exec(stmt).one_or_none()
     if row is None:
         raise EmployeeRecordNotFound()
     return row
@@ -577,8 +583,9 @@ def preview(
     *,
     for_submission: bool = False,
 ) -> RequestPreview:
-    _lock_organization(principal, session)
-    request = _request(principal, session, request_id)
+    if for_submission:
+        _lock_organization(principal, session)
+    request = _request(principal, session, request_id, lock=for_submission)
     if for_submission and request.status not in (
         RequestStatus.DRAFT,
         RequestStatus.PENDING_OWNER,

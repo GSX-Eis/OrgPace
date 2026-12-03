@@ -808,7 +808,10 @@ def test_streaming_multistep_read_tools_release_locks_and_defer_request_ids(
         fut = pool.submit(
             core.turn, turn_db, p, sess_ok.id, "多步读取", stream=mk_s("ok")
         )
-        assert entered.wait(timeout=5)
+        if not entered.wait(timeout=5):
+            release.set()
+            fut.result(timeout=2)
+            pytest.fail("multistep_run did not signal entered")
         with Session(engine) as admin_db:
             admin_db.execute(text("SET LOCAL lock_timeout = '500ms'"))
             locks = admin_db.execute(

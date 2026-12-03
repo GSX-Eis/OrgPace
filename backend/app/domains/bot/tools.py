@@ -648,6 +648,8 @@ def checked_preview_card(
     session: BotSession,
     cards: list[s.Message],
     request_id: UUID,
+    *,
+    recorded_request_ids: list[UUID] | None = None,
 ) -> dict[str, JsonValue]:
     request = next(
         r for r in employee.my_requests(p, db, "all").data if r.id == request_id
@@ -666,6 +668,7 @@ def checked_preview_card(
                 )
                 for i in request.items
             ],
+            recorded_request_ids=recorded_request_ids,
         )
         if notice:
             keys = {i.capability_key for i in remaining}
@@ -1016,7 +1019,14 @@ def _call(
         if not (
             name == "preview_request" and drafted_ids and request_id != drafted_ids[-1]
         ):
-            blocked = checked_preview_card(db, p, session, cards, request_id)
+            blocked = checked_preview_card(
+                db,
+                p,
+                session,
+                cards,
+                request_id,
+                recorded_request_ids=recorded_request_ids,
+            )
             if blocked:
                 blocked_drafts.append(blocked)
     if isinstance(result, s.Requests):
@@ -1025,7 +1035,14 @@ def _call(
             if request.status in ("draft", "pending_owner"):
                 if drafted_ids and request.id != drafted_ids[-1]:
                     continue
-                blocked = checked_preview_card(db, p, session, cards, request.id)
+                blocked = checked_preview_card(
+                    db,
+                    p,
+                    session,
+                    cards,
+                    request.id,
+                    recorded_request_ids=recorded_request_ids,
+                )
                 if blocked:
                     blocked_drafts.append(blocked)
             else:
