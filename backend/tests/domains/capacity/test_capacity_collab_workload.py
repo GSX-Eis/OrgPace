@@ -64,7 +64,7 @@ class _E:
     def p(self, nm: str, did: UUID | None, a: bool = False, m: bool = False) -> Any:
         kw = {"display_name": nm, "department_id": did}
         e = self.mk(om.Employee, **kw, employment_status=om.EmploymentStatus.ACTIVE)
-        uid = self._u(f"{e.id.hex[:8]}@t.local", e.id)
+        uid = self._u(f"{uuid4().hex}@t.local", e.id)
         md = frozenset({did}) if m and did else frozenset()
         return e, uid, Principal(ActorKind.USER, self.oid, uid, e.id, a, md)
 
