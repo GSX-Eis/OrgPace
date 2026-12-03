@@ -1156,3 +1156,112 @@ def test_nere2014_idle_capability_preserves_and_dedups_status(
     if ek:
         ic = wp.idle_capabilities[0]
         assert ic.capability_keys == ek and ic.capability_statuses == es
+
+
+def test_nere2021_out_of_window_commitment_on_same_cap_work_is_deducted() -> None:
+    wa1 = WA(W1, 100, 100, 100, 0, None, "confirmed")
+    wa2 = WA(W2, 100, 100, 100, 0, None, "confirmed")
+    p = _p("pa", (CR("py", "senior", "confirmed", 2),), (wa1, wa2))
+    w1 = _w("w_wk1", W1, D5, (REQ("py", "mid", True),), alloc=50)
+    w2 = _w("w_wk2", W2, D13, (REQ("py", "mid", True),), alloc=80)
+    c_spill = _ce("c_spill", "pa", "w_wk1", 50, W1, D13)
+    g = WorldGraph(
+        (p,), (GoalNode("g1", "G", W1, D13),), (w1, w2), commitments=(c_spill,)
+    )
+    bn_w2 = next(
+        b
+        for b in project_workload(
+            g, ProjectionScope(window_start=W2, window_end=D13)
+        ).capability_bottlenecks
+        if b.capability_key == "py"
+    )
+    bn_all = next(
+        b
+        for b in project_workload(g).capability_bottlenecks
+        if b.capability_key == "py"
+    )
+    assert (
+        bn_w2.demand_percent_weeks,
+        bn_w2.available_regular_percent_weeks,
+        bn_w2.shortage_percent_weeks,
+    ) == (80, 50, 30)
+    assert (
+        bn_all.demand_percent_weeks,
+        bn_all.available_regular_percent_weeks,
+        bn_all.shortage_percent_weeks,
+    ) == (130, 150, 30)
+    assert bn_all.is_bottleneck is True
+
+
+@pytest.mark.parametrize(
+    ("pct_a", "pct_b", "exp_days", "exp_path"),
+    [(60, 60, 10, ("w_a", "w_b")), (40, 40, 5, ("w_a",))],
+)
+def test_nere2017_single_goal_rcp_includes_only_overloaded_cross_goal_conflicts(
+    pct_a: int, pct_b: int, exp_days: int, exp_path: tuple[str, ...]
+) -> None:
+    wa1 = WA(W1, 100, 100, 100, 0, None, "confirmed")
+    wa2 = WA(W2, 100, 100, 100, 0, None, "confirmed")
+    p1 = _p("p1", (), (wa1, wa2))
+    p2 = _p("p2", (), (wa1, wa2))
+    w_a = _w("w_a", W1, D5, alloc=pct_a)
+    w_b = WN("w_b", "g2", "WB", "D", W1, D5, allocation_percent=pct_b)
+    w_iso = WN("w_iso", "g3", "WI", "D", W1, D20, allocation_percent=20)
+    cms = (
+        _ce("c1", "p1", "w_a", pct_a, W1, D5),
+        _ce("c2", "p1", "w_b", pct_b, W1, D5),
+        _ce("c3", "p2", "w_b", 30, W1, D5),
+        _ce("c4", "p2", "w_iso", 20, W2, D20),
+    )
+    g = WorldGraph(
+        (p1, p2),
+        (
+            GoalNode("g1", "G1", W1, D20),
+            GoalNode("g2", "G2", W1, D20),
+            GoalNode("g3", "G3", W1, D20),
+        ),
+        (w_a, w_b, w_iso),
+        commitments=cms,
+    )
+    dp_g1 = project_dependency(g, ProjectionScope(goal_ids=frozenset({"g1"})))
+    assert dp_g1.logic_critical_path_days == 5
+    assert dp_g1.resource_constrained_critical_path == exp_path
+    assert dp_g1.resource_constrained_critical_path_days == exp_days
+    if exp_days == 10:
+        dp_all = project_dependency(
+            WorldGraph(
+                (p1,),
+                (GoalNode("g1", "G1", W1, D5), GoalNode("g2", "G2", W1, D5)),
+                (w_a, w_b),
+                commitments=cms[:2],
+            )
+        )
+        assert (
+            dp_g1.resource_constrained_critical_path_days
+            == dp_all.resource_constrained_critical_path_days
+        )
+
+
+def test_nere2017_single_goal_diff_impact_propagates_fixed_external_conflict() -> None:
+    was = tuple(WA(w, 100, 100, 100, 0, None, "confirmed") for w in (W1, W2, W3))
+    p1 = _p("p1", (), was)
+    w1 = _w("w1", W1, D5, alloc=60)
+    w2 = WN("w2", "g2", "W2", "D", W2, D13, allocation_percent=60)
+    w3 = _w("w3", W2, D13, alloc=20)
+    g = WorldGraph(
+        (p1,),
+        (GoalNode("g1", "G1", W1, D20), GoalNode("g2", "G2", W1, D20)),
+        (w1, w2, w3),
+        (RE("r13", "work_dependency", "w1", "w3", "finish_to_start"),),
+        (_ce("c1", "p1", "w1", 60, W1, D5), _ce("c2", "p1", "w2", 60, W2, D13)),
+    )
+    after = ap(g, GP((RT("work_delay", work_id="w1", delay_days=7),)))
+    imp = diff_impact(g, after, ProjectionScope(goal_ids=frozenset({"g1"})))
+    wi_map = {wi.work_id: wi for wi in imp.work_impacts}
+    assert [gi.goal_id for gi in imp.goal_impacts] == ["g1"]
+    assert wi_map["w1"].direct_delay_days == 7
+    assert wi_map["w1"].after_effective_end == D20
+    assert wi_map["w1"].cascade_delay_days == 14
+    assert wi_map["w1"].blocked_by_work_ids == ("w2",)
+    assert wi_map["w3"].blocked_by_work_ids == ("w1",)
+    assert wi_map["w3"].after_effective_end > D20
