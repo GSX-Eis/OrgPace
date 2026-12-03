@@ -1694,9 +1694,14 @@ def test_nested_ops_schema_codec_agree_and_confirm_card(
         {
             "op": "split_work",
             "source_work_id": w1,
-            "new_works": [_wop(gid, nw1)["work"], _wop(gid, nw2)["work"]],
+            "new_works": [
+                _wop(
+                    gid, nw1, window_start=W1.isoformat(), window_end=W1_E.isoformat()
+                )["work"],
+                _wop(gid, nw2)["work"],
+            ],
             "new_relations": [_rel(None, nw1, nw2)["relation"]],
-            "new_commitments": [_cmt_op(b1_id, nw1, 20)["commitment"]],
+            "new_commitments": [_cmt_op(b1_id, nw2, 20)["commitment"]],
         }
         if kind == "split_work"
         else {
