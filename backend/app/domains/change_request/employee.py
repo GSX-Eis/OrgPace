@@ -583,8 +583,7 @@ def preview(
     *,
     for_submission: bool = False,
 ) -> RequestPreview:
-    if for_submission:
-        _lock_organization(principal, session)
+    _lock_organization(principal, session)
     request = _request(principal, session, request_id, lock=for_submission)
     if for_submission and request.status not in (
         RequestStatus.DRAFT,
