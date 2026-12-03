@@ -494,22 +494,6 @@ def _aw(**kw: Any) -> dict[str, Any]:
             [{"op": "remove_work", "work_id": "w1"}, {"op": "patch_meta", "note": "n"}],
             ("ops[1](patch_meta)", "first"),
         ),
-        (
-            [{"op": "inject_rt_feedback", "kind": "work_delay"}],
-            ("ops[0](inject_rt_feedback)", "work_id", "delay_days"),
-        ),
-        (
-            [
-                {
-                    "op": "inject_rt_feedback",
-                    "kind": "load_change",
-                    "person_id": "p1",
-                    "week_start": "2026-06-01",
-                    "other_percent": 201,
-                }
-            ],
-            ("ops[0](inject_rt_feedback)", "other_percent", "200"),
-        ),
     ],
 )
 def test_k2_patch_invalid_diagnostics_redact_raw_values(

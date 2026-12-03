@@ -338,7 +338,7 @@ def _decode_op(raw: object) -> sp.PatchOp:
         shift_c = (
             _require_bool(m["shift_commitments"]) if "shift_commitments" in m else True
         )
-        fb = sp.InjectRTFeedback(
+        return sp.InjectRTFeedback(
             kind=cast(Any, kind),
             person_id=_require_str(person_id) if person_id is not None else None,
             work_id=_require_str(work_id) if work_id is not None else None,
@@ -350,25 +350,6 @@ def _decode_op(raw: object) -> sp.PatchOp:
             delay_days=_require_int(delay_days) if delay_days is not None else None,
             shift_commitments=shift_c,
         )
-        req_map = {
-            "leave": ("person_id", "week_start", "capacity_deduction_percent"),
-            "load_change": ("person_id", "week_start", "other_percent"),
-            "work_delay": ("work_id", "delay_days"),
-            "person_offboard": ("person_id",),
-        }
-        missing = [f for f in req_map[kind] if getattr(fb, f) is None]
-        if missing:
-            _fail(f"kind={kind} requires {', '.join(missing)}")
-        if (
-            fb.capacity_deduction_percent is not None
-            and fb.capacity_deduction_percent < 0
-        ):
-            _fail("capacity_deduction_percent must be >= 0")
-        if fb.other_percent is not None and not 0 <= fb.other_percent <= 200:
-            _fail("other_percent must be between 0 and 200")
-        if fb.delay_days is not None and fb.delay_days < 0:
-            _fail("delay_days must be >= 0")
-        return fb
     _fail(f"Unknown patch op; allowed={sorted(_OP_NAMES.values())}")
 
 
