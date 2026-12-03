@@ -797,7 +797,10 @@ def _dep(graph: WorldGraph, ctx: _Ctx) -> DependencyProjection:
     lp, ld, cyc = _cpm(wmap, ledges)
     if cyc:
         return DependencyProjection(wdeps, pcoll, confs, lp, ld, (), 0, True)
-    all_wmap = {w.work_id: w for w in graph.works}
+    all_wmap = {
+        **{w.work_id: w for w in graph.external_works},
+        **{w.work_id: w for w in graph.works},
+    }
     ov_ext_wp = {
         (wid, rc.person_id)
         for rc in confs
@@ -902,8 +905,11 @@ def _propagate_schedule(
     tuple[dict[str, timedelta], ...],
 ]:
     wmap = {w.work_id: w for w in ctx.works}
-    all_wmap = {w.work_id: w for w in ctx.graph.works}
-    ext_ends = {w.work_id: w.window_end for w in ctx.graph.works}
+    all_wmap = {
+        **{w.work_id: w for w in ctx.graph.external_works},
+        **{w.work_id: w for w in ctx.graph.works},
+    }
+    ext_ends = {wid: w.window_end for wid, w in all_wmap.items()}
     for c in ctx.graph.all_commitments():
         if c.work_id in ext_ends and c.end_date > ext_ends[c.work_id]:
             ext_ends[c.work_id] = c.end_date
