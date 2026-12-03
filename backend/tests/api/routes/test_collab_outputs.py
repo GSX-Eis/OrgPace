@@ -707,40 +707,40 @@ def test_nere2017_and_nere2014_cross_goal_conflict_and_idle_status(
     b1_u = db.exec(
         select(OM.user_id).where(OM.org_id == e.oid, OM.employee_id == b1.id)
     ).one()
-    db.add(
-        CG(
-            org_id=e.oid,
-            id=g2,
-            title="机密目标",
-            target_start=W1,
-            target_end=W1_E,
-            status=cm.GoalStatus.ACTIVE,
-            owner_user_id=b1_u,
-            context_department_id=b1.department_id,
-        )
+    _mk(
+        db,
+        e.oid,
+        CG,
+        id=g2,
+        title="机密目标",
+        target_start=W1,
+        target_end=W1_E,
+        status=cm.GoalStatus.ACTIVE,
+        owner_user_id=b1_u,
+        context_department_id=b1.department_id,
     )
-    db.add(
-        CW(
-            org_id=e.oid,
-            id=w2,
-            goal_id=g2,
-            title="机密任务",
-            window_start=W1,
-            window_end=W1_E,
-            allocation_percent=40,
-        )
+    _mk(
+        db,
+        e.oid,
+        CW,
+        id=w2,
+        goal_id=g2,
+        title="机密任务",
+        window_start=W1,
+        window_end=W1_E,
+        allocation_percent=40,
     )
-    db.add(
-        CC(
-            org_id=e.oid,
-            id=c2,
-            goal_id=g2,
-            work_id=w2,
-            employee_id=e.emps["a"].id,
-            allocation_percent=40,
-            start_date=W1,
-            end_date=W1_E,
-        )
+    _mk(
+        db,
+        e.oid,
+        CC,
+        id=c2,
+        goal_id=g2,
+        work_id=w2,
+        employee_id=e.emps["a"].id,
+        allocation_percent=40,
+        start_date=W1,
+        end_date=W1_E,
     )
     sv = db.exec(
         select(capm.CapabilitySchemaVersion).where(
