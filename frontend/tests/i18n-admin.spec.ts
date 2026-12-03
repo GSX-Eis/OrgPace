@@ -393,7 +393,7 @@ test("setup, employees, rules, data-ai, sources, and audit pages render cleanly 
     page.getByRole("tablist", { name: "Account link status" }),
   ).toBeVisible()
   await expectEnglishCopy(
-    page.getByRole("dialog", { name: "Unmatched Jira Accounts" }),
+    page.getByRole("dialog", { name: "Unmatched External Accounts" }),
   )
   await expectEnglishCopy(page)
 

@@ -34,9 +34,15 @@ mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n
 mock.module("@/components/AdminAssistant/usePageDraft", () => ({ usePageDraft: () => ({ draft: null, blocked: false, error: null }) }));
 const [{ UnmatchedIdentities }, { IdentityTable }] = await Promise.all([import("./src/components/Identities/UnmatchedIdentities.tsx"), import("./src/components/Identities/IdentityTable.tsx")]);
 const find = (n, p) => { if (!n || typeof n !== "object") return null; if (Array.isArray(n)) { for (const c of n) { const h = find(c, p); if (h) return h; } return null; } return p(n) ? n : find(n.props?.children, p); };
+const txt = (n) => (n == null || typeof n === "boolean" ? "" : typeof n === "string" || typeof n === "number" ? String(n) : Array.isArray(n) ? n.map(txt).join("") : txt(n.props?.children));
 const dlg = UnmatchedIdentities({ orgId: "o1", initiallyOpen: true });
 await queries.find((q) => q.queryKey[2] === "unmatched-count").queryFn();
 equal("source" in (reqs[0]?.query ?? {}), false);
+equal(reqs[0]?.query?.status, "unlinked");
+const dlgTxt = txt(dlg);
+equal(dlgTxt.includes("1 个外部账号未匹配"), true);
+equal(dlgTxt.includes("未匹配外部账号"), true);
+equal(/jira/i.test(dlgTxt.split("部分外部账号")[0]), false);
 equal(find(dlg, (n) => n.type === IdentityTable).props.initialSource, undefined);
 states = []; si = 0; queries = []; reqs.length = 0; effects.length = 0;
 const tbl = IdentityTable({ orgId: "o1", initialSource: "jira" });
@@ -54,5 +60,20 @@ equal(queries.find((q) => q.queryKey[2] === "unlinked").queryKey[3], "");`
       encoding: "utf8",
     })
     equal(res.status, 0, res.stderr || res.stdout)
+  })
+
+  test("unmatched count and title describe all sources in both locales", async () => {
+    const { default: zh } = await import(
+      "../../i18n/locales/zh-CN/sources.json"
+    )
+    const { default: en } = await import("../../i18n/locales/en/sources.json")
+    // CSV-only: Jira=0, CSV=1, total=1.
+    for (const messages of [zh, en]) {
+      const copy = messages.identities.unmatched
+      const text = copy.triggerCount.replace("{{count}}", "1")
+      equal(text.includes("1"), true)
+      equal(/jira/i.test(text), false)
+      equal(/jira/i.test(copy.dialogTitle), false)
+    }
   })
 })
