@@ -257,7 +257,7 @@ for (const loc of ["zh-CN", "en"]) {
 }
 
 const redWork = { visibility_mode: "department_scoped", has_redacted_cross_department: true, total_committed_work_percent_weeks: null, total_platform_load_percent_weeks: null, person_names: { "p-vis": "Alice" }, person_summaries: [{ person_id: "p-vis", active: true, free_windows: [], weeks: [{ person_id: "p-vis", week_start: "2026-11-30", regular_used_percent: 70, elastic_used_percent: 15, total_load_percent: 85, regular_cap_percent: 70, elastic_cap_percent: 100, free_regular_percent: 0, is_overloaded: true, is_insufficient_data: true, used_forecast: true, committed_work_percent: 50, work_loads: [["w1", 50]] }] }, { person_id: "p-unmapped", active: true, free_windows: [], weeks: [{ person_id: "p-unmapped", week_start: "2026-11-30", regular_used_percent: 70, elastic_used_percent: 0, total_load_percent: 80, regular_cap_percent: 70, elastic_cap_percent: 100, free_regular_percent: 0, is_overloaded: true, is_insufficient_data: false, used_forecast: false, committed_work_percent: 40, work_loads: [] }] }], capability_bottlenecks: [{ capability_key: "py", nominal_demand_percent_weeks: 100, demand_percent_weeks: null, available_regular_percent_weeks: null, shortage_percent_weeks: null, is_bottleneck: null, withheld: true }], idle_capabilities: [{ capability_key: "py", withheld: true, has_idle_capacity: null, total_free_regular_percent_weeks: null }], visible_idle_people: [] };
-const openWork = { visibility_mode: "open", has_redacted_cross_department: false, total_committed_work_percent_weeks: 120, total_platform_load_percent_weeks: 200, person_names: { "p-vis": "Alice", "p-idle": "Bob" }, person_summaries: [{ person_id: "p-vis", active: true, free_windows: [["2026-12-07", 20]], weeks: [{ person_id: "p-vis", week_start: "2026-11-30", regular_used_percent: 50, elastic_used_percent: 0, total_load_percent: 50, regular_cap_percent: 70, elastic_cap_percent: 100, free_regular_percent: 20, is_overloaded: false, is_insufficient_data: false, used_forecast: false, committed_work_percent: 50, work_loads: [] }] }], capability_bottlenecks: [{ capability_key: "py", nominal_demand_percent_weeks: 100, demand_percent_weeks: 100, available_regular_percent_weeks: 70, shortage_percent_weeks: 30, is_bottleneck: true, withheld: false }, { capability_key: "go", nominal_demand_percent_weeks: 40, demand_percent_weeks: 40, available_regular_percent_weeks: 70, shortage_percent_weeks: 0, is_bottleneck: false, withheld: false }], idle_capabilities: [{ capability_key: "go", withheld: false, has_idle_capacity: true, total_free_regular_percent_weeks: 50 }], visible_idle_people: [{ person_id: "p-idle", capability_keys: ["go"], free_windows: [["2026-12-07", 50]], total_free_regular_percent_weeks: 50 }] };
+const openWork = { visibility_mode: "open", has_redacted_cross_department: false, total_committed_work_percent_weeks: 120, total_platform_load_percent_weeks: 200, person_names: { "p-vis": "Alice", "p-idle": "Bob" }, person_summaries: [{ person_id: "p-vis", active: true, free_windows: [["2026-12-07", 20]], weeks: [{ person_id: "p-vis", week_start: "2026-11-30", regular_used_percent: 50, elastic_used_percent: 0, total_load_percent: 50, regular_cap_percent: 70, elastic_cap_percent: 100, free_regular_percent: 20, is_overloaded: false, is_insufficient_data: false, used_forecast: false, committed_work_percent: 50, work_loads: [] }] }], capability_bottlenecks: [{ capability_key: "py", nominal_demand_percent_weeks: 100, demand_percent_weeks: 100, available_regular_percent_weeks: 70, shortage_percent_weeks: 30, is_bottleneck: true, withheld: false }, { capability_key: "go", nominal_demand_percent_weeks: 40, demand_percent_weeks: 40, available_regular_percent_weeks: 70, shortage_percent_weeks: 0, is_bottleneck: false, withheld: false }], idle_capabilities: [{ capability_key: "go", withheld: false, has_idle_capacity: true, total_free_regular_percent_weeks: 50 }], visible_idle_people: [{ person_id: "p-idle", capability_keys: ["go", "py"], capability_statuses: [["py", "confirmed"], ["go", "tentative"]], free_windows: [["2026-12-07", 50]], total_free_regular_percent_weeks: 50 }] };
 
 await i18n.changeLanguage("zh-CN");
 st.workload = redWork; st.globalWorkload = null; states = []; si = 0; wqCalls.length = 0; gqCalls.length = 0;
@@ -266,7 +266,7 @@ await wqCalls.at(-1)();
 await gqCalls.at(-1)();
 const redWStr = txt(redWTree);
 const redWRaw = JSON.stringify(redWTree);
-equal(["常规 70% / 70%", "弹性 15% / 30%", "弹性 0% / 30%", "总计 85%", "超载", "待确认", "预测基线", "部分跨部门汇总已按策略隐藏", "已按范围隐藏", "详情已按可见范围/匿名策略隐藏", "名义需求 100 百分点·周", "Python：已按范围隐藏", "Alice", "跨部门成员（已脱敏）", "暂无可见的闲置已验证能力人员。", i18n.t("collab.w.globalScopeTag")].every((x) => redWStr.includes(x)), true);
+equal(["常规 70% / 70%", "弹性 15% / 30%", "弹性 0% / 30%", "总计 85%", "超载", "待确认", "预测基线", "部分跨部门汇总已按策略隐藏", "已按范围隐藏", "详情已按可见范围/匿名策略隐藏", "名义需求 100 百分点·周", "Python：已按范围隐藏", "Alice", "跨部门成员（已脱敏）", i18n.t("collab.w.noIdle"), i18n.t("collab.w.globalScopeTag")].every((x) => redWStr.includes(x)), true);
 equal(["供给不足", "缺口 0 百分点·周", "p-vis", "p-unmapped", "w1", "null", "NaN"].some((x) => redWStr.includes(x)) || ["HiddenPerson", "NaN"].some((x) => redWRaw.includes(x)), false);
 find(redWTree, (e) => e.type === Checkbox).props.onCheckedChange(true);
 equal(states[0], true);
@@ -280,10 +280,10 @@ equal(["Regular 70% / 70%", "Elastic 15% / 30%", "Overloaded", "Unconfirmed", "F
 
 st.workload = openWork; states = []; si = 0;
 const openWEn = txt(WorkloadTab({ orgId: "o1", goalId: "g1" }));
-equal(["Goal commitment: 120 %-weeks", "Platform load: 200 %-weeks", "Bottleneck", "Sufficient", "Demand 100 %-weeks · Available 70 %-weeks · Shortage 30 %-weeks", "Go: 50 %-weeks free", "Bob", "2026-12-07: 50%"].every((x) => openWEn.includes(x)), true);
+equal(["Goal commitment: 120 %-weeks", "Platform load: 200 %-weeks", "Bottleneck", "Sufficient", "Demand 100 %-weeks · Available 70 %-weeks · Shortage 30 %-weeks", "Go: 50 %-weeks free", "Bob", "2026-12-07: 50%", "Python · Confirmed", "Go · Tentative"].every((x) => openWEn.includes(x)), true);
 await i18n.changeLanguage("zh-CN");
 const openWZh = txt(WorkloadTab({ orgId: "o1", goalId: "g1" }));
-equal(["当前目标投入：120 百分点·周", "平台总负荷：200 百分点·周", "存在缺口", "产能充足", "需求 100 百分点·周 · 可用 70 百分点·周 · 缺口 30 百分点·周", "Go：可用 50 百分点·周", "Bob"].every((x) => openWZh.includes(x)), true);
+equal(["当前目标投入：120 百分点·周", "平台总负荷：200 百分点·周", "存在缺口", "产能充足", "需求 100 百分点·周 · 可用 70 百分点·周 · 缺口 30 百分点·周", "Go：可用 50 百分点·周", "Bob", "Python · 已确认", "Go · 暂定"].every((x) => openWZh.includes(x)), true);
 
 // CB6 C1: goal-scoped shows 40% demand / 0% shortage, while global bottleneck query omits goal_ids and exposes 80% vs 70% = 10% shortage.
 getWorkloadParams.length = 0; wqCalls.length = 0; gqCalls.length = 0;
@@ -413,6 +413,48 @@ states = ["w1", "180", null]; si = 0;
 find(DependencyTab({ orgId: "o1", goalId: "g1", goalDetail: detail }), (e) => e.type === "form").props.onSubmit({ preventDefault: () => {} });
 deepEqual(states[2], { workId: "w1", days: 180 });
 deepEqual(getDepParams, [{ goal_ids: ["g1"] }, { goal_ids: ["g1"], delay_work_id: "w1", delay_days: 4 }]);
+
+// NERE-2017: DependencyTab scope toggle (goal <-> global) and redacted cross-goal conflict rendering
+getDepParams.length = 0; dqCalls.length = 0;
+st.dep = {
+  ...redDep,
+  resource_conflicts: [
+    { work_a: "w1", work_b: "redacted", person_id: "p-vis", week_start: "2026-11-30", combined_load_percent: 120, cap_percent: 70, overloaded: true },
+  ],
+};
+states = ["w1", "3", null, "goal"]; si = 0;
+const depGoalTree = DependencyTab({ orgId: "o1", goalId: "g1", goalDetail: detail });
+await dqCalls.at(-1)();
+const depGoalStr = txt(depGoalTree);
+equal([i18n.t("collab.d.scopeGoalTag"), i18n.t("collab.redactedWork"), i18n.t("collab.d.crossGoalTag")].every((x) => depGoalStr.includes(x)), true);
+find(depGoalTree, (e) => e.type === Button && txt(e).trim() === i18n.t("collab.d.scopeGlobal")).props.onClick();
+equal(states[3], "global");
+si = 0; dqCalls.length = 0;
+const depGlobalTree = DependencyTab({ orgId: "o1", goalId: "g1", goalDetail: detail });
+await dqCalls.at(-1)();
+equal(txt(depGlobalTree).includes(i18n.t("collab.d.scopeGlobalTag")), true);
+deepEqual(getDepParams, [{ goal_ids: ["g1"] }, {}]);
+await i18n.changeLanguage("en");
+si = 0;
+const depGlobalEn = txt(DependencyTab({ orgId: "o1", goalId: "g1", goalDetail: detail }));
+equal([i18n.t("collab.d.scopeGlobalTag"), i18n.t("collab.redactedWork"), i18n.t("collab.d.crossGoalTag")].every((x) => depGlobalEn.includes(x)), true);
+
+// NERE-2017 B2+B3: scope switch clears active simulation & crossGoalTag distinguishes internal parallel-goal vs cross-goal/redacted conflicts
+states = ["w2", "3", { workId: "w2", days: 3 }, "global"];
+si = 0;
+const b2Tree = DependencyTab({ orgId: "o1", goalId: "g1", goalDetail: detail });
+find(b2Tree, (e) => e.type === Button && txt(e).trim() === i18n.t("collab.d.scopeGoal")).props.onClick();
+deepEqual([states[0], states[2], states[3]], ["", null, "goal"]);
+si = 0; dqCalls.length = 0; getDepParams.length = 0;
+DependencyTab({ orgId: "o1", goalId: "g1", goalDetail: detail });
+for (const query of dqCalls) await query();
+deepEqual(getDepParams, [{ goal_ids: ["g1"] }]);
+
+for (const [wa, wb, wantCross] of [["w2", "w3", false], ["w2", "w4", true], ["w1", "redacted", true], ["redacted", "redacted", false]]) {
+  st.dep = { ...redDep, work_titles: { w1: "Core", w2: "G2-A", w3: "G2-B", w4: "G3-A" }, work_goal_ids: { w1: "g1", w2: "g2", w3: "g2", w4: "g3" }, resource_conflicts: [{ work_a: wa, work_b: wb, person_id: "p-vis", week_start: "2026-11-30", combined_load_percent: 120, cap_percent: 100, overloaded: true }] };
+  states = ["w1", "3", null, "global"]; si = 0;
+  equal(txt(DependencyTab({ orgId: "o1", goalId: "g1", goalDetail: detail })).includes(i18n.t("collab.d.crossGoalTag")), wantCross);
+}
 
 st.dep = { visibility_mode: "open", has_redacted_cross_department: false, has_cycle: false, person_names: { "p-vis": "Alice", "p-bob": "Bob" }, work_titles: { w1: "Core API", w2: "Web UI" }, work_dependencies: [], person_collaborations: [], resource_conflicts: [{ work_a: "w1", work_b: "w2", person_id: "p-bob", week_start: "2026-11-30", combined_load_percent: 120, cap_percent: 100, overloaded: true }], logic_critical_path: ["w1", "w2"], logic_critical_path_days: 10, resource_constrained_critical_path: ["w1", "w2"], resource_constrained_critical_path_days: 12 };
 st.sim = { ...st.dep, diff_impact: { work_impacts: [], goal_impacts: [], max_cascade_delay_days: 0, new_logic_blocking_chains: [], new_resource_conflict_chains: [], new_overloaded_weeks: [], inactive_assigned_works: [], inverted_dependencies: [], new_dependency_cycles: [], new_insufficient_data_weeks: [] } };

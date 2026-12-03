@@ -2340,6 +2340,12 @@ export type DependencyOutput = {
    */
   has_cycle?: boolean
   diff_impact?: ImpactDiffOut | null
+  /**
+   * Work Goal Ids
+   */
+  work_goal_ids?: {
+    [key: string]: string
+  }
 }
 
 /**
@@ -4309,6 +4315,10 @@ export type IdleCapabilityPerson = {
    * Total Free Regular Percent Weeks
    */
   total_free_regular_percent_weeks: number
+  /**
+   * Capability Statuses
+   */
+  capability_statuses?: Array<[string, "confirmed" | "tentative"]>
 }
 
 /**

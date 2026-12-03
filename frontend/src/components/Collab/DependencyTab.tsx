@@ -17,6 +17,8 @@ import {
 import { cn } from "@/lib/utils"
 import { collabLabel, safePersonName, safeTitle } from "./plainLabels"
 
+export type DependencyScope = "goal" | "global"
+
 const M = "text-xs text-muted-foreground"
 const row =
   "flex flex-wrap items-center justify-between gap-2 rounded-md border border-surface-border p-2.5 text-xs"
@@ -70,13 +72,20 @@ export function DependencyTab({
     workId: string
     days: number
   } | null>(null)
+  const [scope, setScope] = useState<DependencyScope>("goal")
+  const switchScope = (next: DependencyScope) => {
+    if (next === scope) return
+    setScope(next)
+    setActiveSim(null)
+    setSelectedWorkId("")
+  }
   const baseQ = useQuery({
-    queryKey: ["collab", orgId, "goal", goalId, "dependency"] as const,
+    queryKey: ["collab", orgId, "goal", goalId, "dependency", scope] as const,
     queryFn: async () =>
       (
         await CollabService.readDependencyOutput({
           path: { org_id: orgId },
-          query: { goal_ids: [goalId] },
+          query: scope === "goal" ? { goal_ids: [goalId] } : {},
         })
       ).data,
   })
@@ -89,41 +98,76 @@ export function DependencyTab({
       "dependency-sim",
       activeSim?.workId ?? "",
       activeSim?.days ?? 0,
+      scope,
     ] as const,
     queryFn: async () =>
       (
         await CollabService.readDependencyOutput({
           path: { org_id: orgId },
           query: {
-            goal_ids: [goalId],
+            ...(scope === "goal" ? { goal_ids: [goalId] } : {}),
             delay_work_id: activeSim!.workId,
             delay_days: activeSim!.days,
           },
         })
       ).data,
-    enabled: !!activeSim,
+    enabled:
+      !!activeSim &&
+      (scope !== "goal" ||
+        !goalDetail?.works?.length ||
+        goalDetail.works.some((w) => w.id === activeSim.workId)),
   })
   if (baseQ.isPending) return <ProfileLoading />
   if (baseQ.isError) return <ProfileError retry={() => baseQ.refetch()} />
 
   const d = baseQ.data
   const red = t("collab.redactedPerson")
+  const redactedWork = t("collab.redactedWork")
   const untitled = t("collab.s.untitled")
   const workEntries = (goalDetail?.works ?? []).map(
     (w) => [w.id, w.title] as const,
   )
+  const goalWorkIds = new Set(workEntries.map(([id]) => id))
+  const workGoalMap: Record<string, string> = {
+    ...d.work_goal_ids,
+    ...simQ.data?.work_goal_ids,
+    ...Object.fromEntries(workEntries.map(([id]) => [id, goalId])),
+  }
+  const isCrossGoalConflict = (wa: string, wb: string) => {
+    if (wa === "redacted" && wb === "redacted") return false
+    if (wa === "redacted" || wb === "redacted") {
+      return Boolean(workGoalMap[wa === "redacted" ? wb : wa])
+    }
+    const ga = workGoalMap[wa]
+    const gb = workGoalMap[wb]
+    if (ga && gb) return ga !== gb
+    return (
+      scope === "goal" &&
+      goalWorkIds.size > 0 &&
+      goalWorkIds.has(wa) !== goalWorkIds.has(wb)
+    )
+  }
   const workTitles = {
     ...Object.fromEntries(workEntries),
     ...d.work_titles,
     ...simQ.data?.work_titles,
   }
   const goalTitles = { ...d.goal_titles, ...simQ.data?.goal_titles }
-  const wt = (id?: string | null) => safeTitle(id, workTitles, untitled)
+  const wt = (id?: string | null) =>
+    id === "redacted" ? redactedWork : safeTitle(id, workTitles, untitled)
   const personName = (id?: string | null, names = d.person_names) =>
     safePersonName(id, names, red)
-  const simWorks = workEntries.length
-    ? workEntries
-    : Object.entries(d.work_titles ?? {})
+  const allWorkEntries = Object.entries(workTitles).filter(
+    ([id]) => id !== "redacted",
+  )
+  const simWorks =
+    scope === "global"
+      ? allWorkEntries
+      : workEntries.length
+        ? workEntries
+        : Object.entries(d.work_titles ?? {}).filter(
+            ([id]) => id !== "redacted",
+          )
   const effectiveWorkId = simWorks.some(([id]) => id === selectedWorkId)
     ? selectedWorkId
     : (simWorks[0]?.[0] ?? "")
@@ -182,7 +226,41 @@ export function DependencyTab({
 
   return (
     <SectionCard className="space-y-4">
-      <p className={M}>{t("collab.dependencyHint")}</p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="space-y-1">
+          <p className={M}>{t("collab.dependencyHint")}</p>
+          <Badge variant="outline">
+            {t(
+              scope === "goal"
+                ? "collab.d.scopeGoalTag"
+                : "collab.d.scopeGlobalTag",
+            )}
+          </Badge>
+        </div>
+        <fieldset
+          aria-label={t("collab.d.scopeAria")}
+          className="inline-flex items-center gap-1 border-0 p-0 m-0"
+        >
+          <Button
+            type="button"
+            size="sm"
+            variant={scope === "global" ? "default" : "outline"}
+            aria-pressed={scope === "global"}
+            onClick={() => switchScope("global")}
+          >
+            {t("collab.d.scopeGlobal")}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={scope === "goal" ? "default" : "outline"}
+            aria-pressed={scope === "goal"}
+            onClick={() => switchScope("goal")}
+          >
+            {t("collab.d.scopeGoal")}
+          </Button>
+        </fieldset>
+      </div>
       {d.has_redacted_cross_department && (
         <p className={cn("rounded bg-muted/60 px-2.5 py-1.5", M)}>
           {t("collab.redactedNotice")}
@@ -238,19 +316,24 @@ export function DependencyTab({
         {colList(
           t("collab.d.conflicts"),
           t("collab.d.noConflicts"),
-          (d.resource_conflicts ?? []).map((rc, i) => ({
-            k: `${rc.work_a}-${rc.work_b}-${rc.week_start}-${i}`,
-            main: `${wt(rc.work_a)} × ${wt(rc.work_b)}`,
-            sub: `${personName(rc.person_id)} · ${rc.week_start}`,
-            badge:
-              rc.combined_load_percent != null && rc.cap_percent != null
-                ? t("collab.d.load", {
-                    used: rc.combined_load_percent,
-                    cap: rc.cap_percent,
-                  })
-                : t("collab.d.redactedLoad"),
-            dest: rc.overloaded,
-          })),
+          (d.resource_conflicts ?? []).map((rc, i) => {
+            const isCrossGoal = isCrossGoalConflict(rc.work_a, rc.work_b)
+            return {
+              k: `${rc.work_a}-${rc.work_b}-${rc.week_start}-${i}`,
+              main: `${wt(rc.work_a)} × ${wt(rc.work_b)}`,
+              sub: `${personName(rc.person_id)} · ${rc.week_start}${
+                isCrossGoal ? ` · ${t("collab.d.crossGoalTag")}` : ""
+              }`,
+              badge:
+                rc.combined_load_percent != null && rc.cap_percent != null
+                  ? t("collab.d.load", {
+                      used: rc.combined_load_percent,
+                      cap: rc.cap_percent,
+                    })
+                  : t("collab.d.redactedLoad"),
+              dest: rc.overloaded,
+            }
+          }),
         )}
       </div>
       <section className="space-y-3 rounded-md border border-surface-border bg-muted/20 p-3">

@@ -1188,13 +1188,44 @@ def preview_goal_patch(
     pf, di, dep_red = pv.feasibility, None, False
     if raw_diff is not None:
         emps, _ = _people(session, principal.org_id)
-        di, dep_red = outputs._redact_diff(raw_diff, principal, vis, emps, gp, {})
+        dg = (
+            {pv.goal_id: (principal.user_id, body.new_goal.context_department_id)}
+            if body.new_goal is not None
+            else None
+        )
+        di, dep_red = outputs._redact_diff(
+            raw_diff,
+            principal,
+            vis,
+            emps,
+            gp,
+            {},
+            db=session,
+            draft_goals=dg,
+            extra_rels=_patch_rels(dec) or None,
+        )
     priv = vis == cp.VisibilityMode.OPEN or principal.is_org_admin or gp
     data = pv.model_dump() | {"diff_impact": di, "new_goal": body.new_goal}
     data["hard_findings"] = _agg_findings(pv.hard_findings, priv)
     data["soft_risks"] = _agg_findings(pv.soft_risks, priv)
     data["has_redacted_cross_department"] = pf.has_redacted_cross_department or dep_red
     return PatchPreviewOut(**data)
+
+
+def _patch_rels(patch: sc.GraphPatch) -> dict[str, tuple[str, str]]:
+    out: dict[str, tuple[str, str]] = {}
+    for op in patch.ops:
+        rs = (
+            (op.relation,)
+            if isinstance(op, sc.AddRelation)
+            else op.new_relations
+            if isinstance(op, (sc.SplitWork, sc.MergeWorks))
+            else ()
+        )
+        for r in rs:
+            if r.relation_type == "work_dependency":
+                out[r.relation_id] = (r.source_id, r.target_id)
+    return out
 
 
 def decode_group_member_spec(
@@ -1236,7 +1267,31 @@ def preview_goal_patch_group(
     pf, di, dep_red = pv.feasibility, None, False
     if raw_diff is not None:
         emps, _ = _people(session, principal.org_id)
-        di, dep_red = outputs._redact_diff(raw_diff, principal, vis, emps, gp, {})
+        dg = {
+            m.goal_id: (principal.user_id, m.new_goal.context_department_id)
+            for m in pv.members
+            if m.new_goal is not None and m.goal_id is not None
+        }
+        er = {
+            k: v
+            for idx, sp in enumerate(specs)
+            for k, v in _patch_rels(
+                commit_gate._scope_temp_ids(idx, sp.patch)
+                if len(specs) > 1
+                else sp.patch
+            ).items()
+        }
+        di, dep_red = outputs._redact_diff(
+            raw_diff,
+            principal,
+            vis,
+            emps,
+            gp,
+            {},
+            db=session,
+            draft_goals=dg or None,
+            extra_rels=er or None,
+        )
     priv = vis == cp.VisibilityMode.OPEN or principal.is_org_admin or gp
     data = pv.model_dump() | {"diff_impact": di}
     data["hard_findings"] = _agg_findings(pv.hard_findings, priv)
