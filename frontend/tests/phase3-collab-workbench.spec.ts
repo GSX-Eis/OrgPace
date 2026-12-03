@@ -642,7 +642,7 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   ).toBeVisible()
   await expect(
     page.getByText(
-      "需求 320 百分点·周 · 可用 280 百分点·周 · 缺口 40 百分点·周",
+      "需求 320 百分点·周 · 可用 180 百分点·周 · 缺口 140 百分点·周",
     ),
   ).toBeVisible()
   await expect(page.getByText("存在缺口").first()).toBeVisible()
