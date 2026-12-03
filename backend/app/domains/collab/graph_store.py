@@ -697,9 +697,31 @@ def load_world_graph(
         for g in g_rows
     )
     works = tuple(_work_node(w) for w in w_rows)
+    ext_works: tuple[sc.WorkNode, ...] = ()
+    if goal_ids and gids:
+        ext_wuids = sorted(
+            {
+                u
+                for c in seen_c.values()
+                if (u := _puuid(c.work_id)) is not None and u not in wids
+            }
+        )
+        if ext_wuids:
+            ext_rows = list(
+                session.exec(
+                    select(CW)
+                    .where(
+                        CW.org_id == org_id,
+                        col(CW.id).in_(ext_wuids),
+                        col(CW.goal_id).notin_(gids),
+                    )
+                    .order_by(col(CW.id))
+                ).all()
+            )
+            ext_works = tuple(_work_node(w) for w in ext_rows)
     rels = tuple(edge for r in r_rows if (edge := _rel_edge(r, wids)) is not None)
     cmts = tuple(sorted(g_cmts.values(), key=lambda c: c.commitment_id))
-    return sc.WorldGraph(tuple(people), goals, works, rels, cmts, cap_lvls)
+    return sc.WorldGraph(tuple(people), goals, works, rels, cmts, cap_lvls, ext_works)
 
 
 def _canon(v: object) -> Any:

@@ -1001,3 +1001,171 @@ def test_group_preview_keeps_own_inverted_draft_relation(
         and not r.json()["has_redacted_cross_department"]
         and r.json()["diff_impact"]["inverted_dependencies"] == ["m0::r1"]
     )
+
+
+def test_nere2017_single_goal_rcp_and_delay_impact_redaction(
+    collab_env: _Env, client: TestClient, db: Session
+) -> None:
+    e, c = collab_env, client
+    g_in, g_ext = u(), u()
+    w_in, w_ext, c_in, c_ext = u(), u(), u(), u()
+    b1 = db.get_one(om.Employee, e.emps["b1"].id)
+    OM, CG, CW, CC = (
+        om.OrgMembership,
+        cm.CollabGoal,
+        cm.CollabWork,
+        cm.CollabCommitment,
+    )
+    b1_u = db.exec(
+        select(OM.user_id).where(OM.org_id == e.oid, OM.employee_id == b1.id)
+    ).one()
+    _mk(
+        db,
+        e.oid,
+        CG,
+        id=g_in,
+        title="本部门目标",
+        target_start=W1,
+        target_end=W2_E,
+        status=cm.GoalStatus.ACTIVE,
+        owner_user_id=e.uids[1],
+    )
+    _mk(
+        db,
+        e.oid,
+        CG,
+        id=g_ext,
+        title="机密平行目标",
+        target_start=W1,
+        target_end=W2_E,
+        status=cm.GoalStatus.ACTIVE,
+        owner_user_id=b1_u,
+        context_department_id=b1.department_id,
+    )
+    _mk(
+        db,
+        e.oid,
+        CW,
+        id=w_in,
+        goal_id=g_in,
+        title="本部门任务",
+        window_start=W1,
+        window_end=W1_E,
+        allocation_percent=60,
+    )
+    _mk(
+        db,
+        e.oid,
+        CW,
+        id=w_ext,
+        goal_id=g_ext,
+        title="机密平行任务",
+        window_start=W1,
+        window_end=W1_E,
+        allocation_percent=60,
+    )
+    _mk(
+        db,
+        e.oid,
+        CC,
+        id=c_in,
+        goal_id=g_in,
+        work_id=w_in,
+        employee_id=e.emps["c"].id,
+        allocation_percent=60,
+        start_date=W1,
+        end_date=W1_E,
+    )
+    _mk(
+        db,
+        e.oid,
+        CC,
+        id=c_ext,
+        goal_id=g_ext,
+        work_id=w_ext,
+        employee_id=e.emps["c"].id,
+        allocation_percent=60,
+        start_date=W1,
+        end_date=W1_E,
+    )
+    db.commit()
+    try:
+        secs = ("机密平行目标", "机密平行任务", str(g_ext), str(w_ext))
+        r_mgr = _get(c, e, "manager", "/outputs/dependency", goal_ids=[str(g_in)])
+        d_mgr = r_mgr.json()
+        assert r_mgr.status_code == 200 and d_mgr["has_redacted_cross_department"]
+        assert all(s not in r_mgr.text for s in secs)
+        assert d_mgr["resource_constrained_critical_path_days"] == 10
+        assert set(d_mgr["resource_constrained_critical_path"]) == {
+            str(w_in),
+            outputs.REDACTED_WORK_ID,
+        }
+
+        _set_mode(db, e.oid, enabled=True, vis="open")
+        d_open = _get(
+            c, e, "manager", "/outputs/dependency", goal_ids=[str(g_in)]
+        ).json()
+        assert not d_open["has_redacted_cross_department"]
+        assert d_open["resource_constrained_critical_path_days"] == 10
+        assert set(d_open["resource_constrained_critical_path"]) == {
+            str(w_in),
+            str(w_ext),
+        }
+        assert d_open["work_titles"][str(w_ext)] == "机密平行任务"
+
+        _set_mode(db, e.oid, enabled=True, vis="department_scoped")
+        db.exec(
+            CW.__table__.update()  # type: ignore[attr-defined]
+            .where(col(CW.id) == w_ext)
+            .values(window_start=W2, window_end=W2_E)
+        )
+        db.exec(
+            CC.__table__.update()  # type: ignore[attr-defined]
+            .where(col(CC.id) == c_ext)
+            .values(start_date=W2, end_date=W2_E)
+        )
+        db.commit()
+
+        r_del = _get(
+            c,
+            e,
+            "manager",
+            "/outputs/dependency",
+            goal_ids=[str(g_in)],
+            delay_work_id=str(w_in),
+            delay_days=7,
+        )
+        d_del = r_del.json()
+        assert r_del.status_code == 200 and d_del["has_redacted_cross_department"]
+        assert all(s not in r_del.text for s in secs)
+        wi = d_del["diff_impact"]["work_impacts"][0]
+        assert wi["work_id"] == str(w_in)
+        assert wi["blocked_by_work_ids"] == [outputs.REDACTED_WORK_ID]
+        assert wi["after_effective_end"] > W2_E.isoformat()
+
+        d_adm = _get(
+            c,
+            e,
+            "admin",
+            "/outputs/dependency",
+            goal_ids=[str(g_in)],
+            delay_work_id=str(w_in),
+            delay_days=7,
+        ).json()
+        assert not d_adm["has_redacted_cross_department"]
+        assert d_adm["work_titles"][str(w_ext)] == "机密平行任务"
+        assert d_adm["diff_impact"]["work_impacts"][0]["blocked_by_work_ids"] == [
+            str(w_ext)
+        ]
+    finally:
+        _set_mode(db, e.oid, enabled=True, vis="department_scoped")
+        for tbl, rid in (
+            (CC, c_in),
+            (CC, c_ext),
+            (CW, w_in),
+            (CW, w_ext),
+            (CG, g_in),
+            (CG, g_ext),
+        ):
+            db.exec(tbl.__table__.delete().where(col(tbl.id) == rid))  # type: ignore[attr-defined]
+        db.commit()

@@ -641,6 +641,7 @@ def _dep_vis(
         ref_w.update(
             w for rc in proj.resource_conflicts for w in (rc.work_a, rc.work_b)
         )
+        ref_w.update(proj.resource_constrained_critical_path)
     if rd := raw_diff:
         for wi in rd.work_impacts:
             kw.setdefault(wi.work_id, (wi.goal_id, ""))
