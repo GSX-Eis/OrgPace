@@ -325,9 +325,10 @@ def views(
 ) -> list[WorkloadPublic]:
     ids = [e.id for e in employees]
     org_id = principal.org_id
+    eff_now = utc_now()
     current = calendar.this_week(session, org_id)
     start = from_week or current
-    weekly = calendar.loads(session, org_id, ids, start, weeks)
+    weekly = calendar.loads(session, org_id, ids, start, weeks, now=eff_now)
     segments = (
         workload_segments(
             session,
@@ -335,6 +336,7 @@ def views(
             {e.id: e for e in employees},
             start,
             start + timedelta(weeks=weeks),
+            now=eff_now,
         )
         if include_segments
         else {}
@@ -350,9 +352,11 @@ def views(
         ).all()
     }
     current_loads = (
-        weekly if start == current else calendar.loads(session, org_id, ids, current, 1)
+        weekly
+        if start == current
+        else calendar.loads(session, org_id, ids, current, 1, now=eff_now)
     )
-    cutoff = utc_now() - timedelta(days=calendar.FRESH_DAYS)
+    cutoff = eff_now - timedelta(days=calendar.FRESH_DAYS)
     latest = {
         record.employee_id: record
         for record in session.exec(

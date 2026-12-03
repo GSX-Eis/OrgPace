@@ -178,8 +178,10 @@ def test_spec2_holds_and_expiry(tx_db: Session, new_goal: bool) -> None:
 
     bad = [
         (30, past_e, cm.PatchStatus.PENDING),
+        (25, now, cm.PatchStatus.PENDING),
         (20, ok_e, cm.PatchStatus.FAILED),
         (15, ok_e, cm.PatchStatus.WITHDRAWN),
+        (10, ok_e, cm.PatchStatus.COMMITTED),
     ]
     for pct, exp, st in bad:
         fx.pt(goal.id, mgr_u, [_up(uuid4(), emp.id, work.id, pct, w1, w2)], exp, st)
@@ -305,3 +307,30 @@ def test_spec4_unconfirmed_and_spec5_tenant_isolation(tx_db: Session) -> None:
     assert [w.platform_percent for w in loads_a[emp_b.id]] == [0, 0]
     mr = workload_views.views(mgr_a_p, tx_db, [emp_a], w1, 2, include_segments=True)[0]
     assert "Goal B" not in mr.model_dump_json()
+
+
+@pytest.mark.parametrize("off", [0, 1])
+def test_hold_expiry_single_snapshot(
+    tx_db: Session, monkeypatch: pytest.MonkeyPatch, off: int
+) -> None:
+    fx = _E(tx_db, "ExpirySnapshot")
+    emp, _, _ = fx.p("Emp", fx.da.id)
+    _, uid, mgr = fx.p("Mgr", fx.da.id, m=True)
+    w, now = fx.w1, utc_now()
+    w2, exp = w + timedelta(weeks=1), now + timedelta(seconds=1)
+    g, work = fx.gw("Goal", "Work", uid, fx.da.id)
+    fx.cw(emp.id, w, 10, now)
+    fx.cw(emp.id, w2, 10, now)
+    fx.pt(g.id, uid, [_up(uuid4(), emp.id, work.id, 25, w, w2)], exp)
+    monkeypatch.setattr(calendar, "this_week", lambda *_: w)
+    monkeypatch.setattr(calendar, "utc_now", lambda: now if off == 0 else exp)
+    ticks = iter([exp] if off == 0 else [now])
+    monkeypatch.setattr(workload_views, "utc_now", lambda: next(ticks))
+    row = workload_views.views(
+        mgr, tx_db, [emp], w + timedelta(weeks=off), 1, include_segments=True
+    )[0]
+    held = sum(h.allocation_percent for h in row.holds)
+    assert row.weeks[0].hold_percent == held
+    assert row.platform_percent == held
+    assert row.confirmed_percent == 10 + held
+    assert held == (0 if off == 0 else 25)
