@@ -38,6 +38,7 @@ EN: dict[str, str] = {
     "查看我的 Jira 参考值和经理确认负荷": "View my Jira reference and manager-confirmed workload",
     "申请调整本人指定周范围的平台外工作占比，周一开始，最多26周，等待经理审批": "Request adjustment to my off-platform workload",
     "这次处理超过 3 分钟没完成，已经停止，没有保存任何改动。材料较多时请分批，例如名单每次 10–20 人、词典每次 20 项左右。已经上传的附件不用重新上传，直接说『用刚才的名单先建前 10 人』。": "This request timed out after 3 minutes and was stopped without saving any changes. For large materials, please split them into batches (e.g., 10–20 people or ~20 dictionary items at a time). You do not need to re-upload the attachment—just say 'Use the uploaded roster to process the first 10 people'.",
+    "本次推演步数或工具调用达到单轮上限，已停止且未保存任何改动。请缩小目标范围或拆分成小步骤后重试。": "This turn reached the single-turn reasoning step or tool call limit and stopped without saving any changes. Please narrow the scope or split into smaller steps and try again.",
     "工作助手需要先配置模型，你也可以在「我的画像」直接修改": "The Work Assistant requires a model to be configured first. You can also edit directly under My Profile.",
     "当前请求较多，请稍后再试": "Too many requests right now. Please try again later.",
     "正在起草画像，请稍后再试": "Profile drafting is in progress. Please try again later.",

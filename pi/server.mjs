@@ -314,7 +314,7 @@ export function createPiServer({ token, deadlineMs = 120000, chatDeadlineMs = 18
       const agent = new Agent({
         getApiKey: () => m.api_key || 'not-needed', transport: 'sse', toolExecution: 'sequential',
         streamFn: (model, context, options) => {
-          if (run.error || run.calls >= 8) { run.cancel('limit_exceeded'); throw new Error('limit_exceeded'); }
+          if (run.error || run.calls >= 16) { run.cancel('limit_exceeded'); throw new Error('limit_exceeded'); }
           run.calls++;
           response = {};
           run.signal = options.signal;
@@ -364,7 +364,7 @@ export function createPiServer({ token, deadlineMs = 120000, chatDeadlineMs = 18
                 cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } }),
           tools: body.tools.map(t => ({ name: t.name, label: t.name, description: t.description, parameters: t.parameters,
             execute: async (id, args, signal) => {
-              if (run.error || run.tools >= 16) { run.cancel('limit_exceeded'); throw new Error(TOOL_ERROR); }
+              if (run.error || run.tools >= 32) { run.cancel('limit_exceeded'); throw new Error(TOOL_ERROR); }
               if (!text(id) || id.length > 200 || usedCalls.has(id)) throw new Error(TOOL_ERROR);
               usedCalls.add(id);
               run.tools++;

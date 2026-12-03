@@ -22,7 +22,7 @@ from app.domains.bot import admission
 from app.domains.bot import store as messages
 from app.domains.bot.admission import BotBusy, BotRateLimited, begin_turn
 from app.domains.bot.models import BotSetting
-from app.domains.bot.presentation import DEADLINE_MESSAGE
+from app.domains.bot.presentation import DEADLINE_MESSAGE, LIMIT_EXCEEDED_MESSAGE
 from app.domains.model.client import (
     ModelRateLimited,
     ModelServiceError,
@@ -328,7 +328,7 @@ def test_failed_turn_releases_lease(
     assert len(messages.messages_for(db, row)) == 2
 
 
-@pytest.mark.parametrize("code", ["deadline", "upstream_unavailable"])
+@pytest.mark.parametrize("code", ["deadline", "limit_exceeded", "upstream_unavailable"])
 def test_model_failure_logs_only_metadata(
     demo: tuple,
     db: Session,
@@ -350,7 +350,11 @@ def test_model_failure_logs_only_metadata(
     )
     assert response.messages[0].type == "text"
     assert response.messages[0].text == (
-        DEADLINE_MESSAGE if code == "deadline" else "模型服务暂时不可用，请稍后重试"
+        DEADLINE_MESSAGE
+        if code == "deadline"
+        else LIMIT_EXCEEDED_MESSAGE
+        if code == "limit_exceeded"
+        else "模型服务暂时不可用，请稍后重试"
     )
     records = [r for r in caplog.records if r.name == core.__name__]
     assert len(records) == 1
