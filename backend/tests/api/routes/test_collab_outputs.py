@@ -807,7 +807,6 @@ def test_nere2017_and_nere2014_cross_goal_conflict_and_idle_status(
             headers=e.auth["manager"],
             json={
                 "goal_id": str(e.gid),
-                "kind": "adjust",
                 "allow_elastic": True,
                 "ops": [sh_op],
             },
