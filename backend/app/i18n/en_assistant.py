@@ -452,7 +452,6 @@ EN: dict[str, str] = {
     "{path} → 上级 {parent}": "{path} -> parent {parent}",
     "；另外 {count} 个下级部门": "; and {count} more sub-departments",
     "；所有部门都会建在第一层，没有上下级": "; all departments will be top-level without hierarchy",
-    "；第 {row} 行 {column}：{message}": "; row {row} {column}: {message}",
     "；{location}：{message}": "; {location}: {message}",
     "；{message}": "; {message}",
     "新增 {added} 项、修改 {modified} 项、删除 {removed} 项；{names}": "Added {added}, modified {modified}, removed {removed}; {names}",
