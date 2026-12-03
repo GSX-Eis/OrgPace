@@ -733,30 +733,45 @@ def test_streaming_multistep_read_tools_release_locks_and_defer_request_ids(
     else:
         cap_setting.enabled = True
         db.add(cap_setting)
-    cap_key = db.exec(
-        select(CapabilityDefinition.key)
-        .join(
-            CapabilitySchemaVersion,
-            (col(CapabilitySchemaVersion.org_id) == col(CapabilityDefinition.org_id))
-            & (
-                col(CapabilitySchemaVersion.id)
-                == col(CapabilityDefinition.schema_version_id)
-            ),
-        )
-        .where(
-            CapabilityDefinition.org_id == org_id,
-            CapabilitySchemaVersion.status == SchemaStatus.ACTIVE,
-        )
-    ).first()
-    assert cap_key is not None
     p, admin_p = (
         get_org_principal(org_id, emp_u, db),
         get_org_principal(org_id, admin_u, db),
     )
+    claimed = {i.capability.key for i in cr_employee.my_profile(p, db).items if i.claim}
+    unused_key = next(
+        k
+        for k in db.exec(
+            select(CapabilityDefinition.key)
+            .join(
+                CapabilitySchemaVersion,
+                (
+                    col(CapabilitySchemaVersion.org_id)
+                    == col(CapabilityDefinition.org_id)
+                )
+                & (
+                    col(CapabilitySchemaVersion.id)
+                    == col(CapabilityDefinition.schema_version_id)
+                ),
+            )
+            .where(
+                CapabilityDefinition.org_id == org_id,
+                CapabilitySchemaVersion.status == SchemaStatus.ACTIVE,
+            )
+        ).all()
+        if k not in claimed
+    )
     draft_req = cr_employee.save_draft(
         p,
         db,
-        [ItemInput(op=ChangeOp.ADD, capability_key=cap_key, statement="多步测试草稿")],
+        None,
+        [
+            ItemInput(
+                op=ChangeOp.ADD,
+                capability_key=unused_key,
+                statement="多步测试草稿",
+            )
+        ],
+        "web",
     )
     db.commit()
     dept = db.exec(select(Department).where(Department.org_id == org_id)).first()
