@@ -1489,7 +1489,9 @@ def test_b2_retired_project_draft_does_not_swallow_planning_reply(
     assert "已停用" not in "\n".join(texts)
 
 
-def _wop(gid: str = "g1", wid: str = "nw1", **kw: Any) -> dict[str, JsonValue]:
+def _wop(
+    gid: str = "g1", wid: str = "nw1", drop: str = "", **kw: Any
+) -> dict[str, JsonValue]:
     base: dict[str, Any] = {
         "work_id": wid,
         "goal_id": gid,
@@ -1497,8 +1499,10 @@ def _wop(gid: str = "g1", wid: str = "nw1", **kw: Any) -> dict[str, JsonValue]:
         "deliverable": "交付",
         "window_start": W2.isoformat(),
         "window_end": W2_E.isoformat(),
+        **kw,
     }
-    return {"op": "add_work", "work": base | kw}
+    base.pop(drop, None)
+    return {"op": "add_work", "work": base}
 
 
 def _rel(wid: str | None, src: str = "w1", dst: str = "w2") -> dict[str, JsonValue]:
@@ -1513,23 +1517,12 @@ def _rel(wid: str | None, src: str = "w1", dst: str = "w2") -> dict[str, JsonVal
     return {"op": "add_relation", "relation": r}
 
 
-@pytest.mark.parametrize(
-    ("bad_ops", "expected_diag", "forbidden"),
-    [
-        (
-            [
-                {
-                    "op": "add_work",
-                    "work": {
-                        k: v
-                        for k, v in cast(dict[str, Any], _wop()["work"]).items()
-                        if k != "deliverable"
-                    },
-                }
-            ],
-            ("ops[0](add_work).work.deliverable",),
-            (),
-        ),
+def test_nere1987_ops_schema_and_sanitized_diagnostics(db: Session, env: _Env) -> None:
+    _mode(db, env.oid, True, "open")
+    own = _p(db, env, "owner")
+    sa, gid = _s(db, own), str(env.gid)
+    cases: list[tuple[list[JsonValue], tuple[str, ...], tuple[str, ...]]] = [
+        ([_wop(drop="deliverable")], ("ops[0](add_work).work.deliverable",), ()),
         (
             [{"op": "remove_work", "work_id": "w1", "绝密员工张三": "secret"}],
             ("ops[0](remove_work)", "多余字段"),
@@ -1555,28 +1548,18 @@ def _rel(wid: str | None, src: str = "w1", dst: str = "w2") -> dict[str, JsonVal
             ("ops[0].op", "add_work"),
             ("秘密操作孙七",),
         ),
-    ],
-)
-def test_nere1987_ops_schema_and_sanitized_diagnostics(
-    db: Session,
-    env: _Env,
-    bad_ops: list[JsonValue],
-    expected_diag: tuple[str, ...],
-    forbidden: tuple[str, ...],
-) -> None:
-    _mode(db, env.oid, True, "open")
-    own = _p(db, env, "owner")
-    sa, gid = _s(db, own), str(env.gid)
-    err = _cc(db, own, sa, "propose_graph_patch", {"goal_id": gid, "ops": bad_ops})
-    err_text = str(err.get("error", ""))
-    assert err_text and err_text != "协作方案格式有误，请核对后重试"
-    assert all(tok in err_text for tok in expected_diag)
-    assert all(secret not in err_text for secret in forbidden)
-    with pytest.raises(HTTPException) as exc:
-        collab_tools.call_collab_function(
-            db, own, "propose_graph_patch", {"goal_id": gid, "ops": bad_ops}
-        )
-    assert exc.value.status_code == 422
+    ]
+    for bad_ops, expected_diag, forbidden in cases:
+        err = _cc(db, own, sa, "propose_graph_patch", {"goal_id": gid, "ops": bad_ops})
+        err_text = str(err.get("error", ""))
+        assert err_text and err_text != "协作方案格式有误，请核对后重试"
+        assert all(tok in err_text for tok in expected_diag)
+        assert all(secret not in err_text for secret in forbidden)
+        with pytest.raises(HTTPException) as exc:
+            collab_tools.call_collab_function(
+                db, own, "propose_graph_patch", {"goal_id": gid, "ops": bad_ops}
+            )
+        assert exc.value.status_code == 422
 
 
 def test_nere1987_combined_planning_ops_roundtrip_and_confirm_card(
