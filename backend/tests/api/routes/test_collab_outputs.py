@@ -727,8 +727,8 @@ def test_nere2017_and_nere2014_cross_goal_conflict_and_idle_status(
         goal_id=g2,
         title="机密任务",
         window_start=W1,
-        window_end=W1_E,
-        allocation_percent=40,
+        window_end=W2_E,
+        allocation_percent=30,
     )
     _mk(
         db,
@@ -738,9 +738,9 @@ def test_nere2017_and_nere2014_cross_goal_conflict_and_idle_status(
         goal_id=g2,
         work_id=w2,
         employee_id=e.emps["a"].id,
-        allocation_percent=40,
+        allocation_percent=30,
         start_date=W1,
-        end_date=W1_E,
+        end_date=W2_E,
     )
     sv = db.exec(
         select(capm.CapabilitySchemaVersion).where(
@@ -792,7 +792,7 @@ def test_nere2017_and_nere2014_cross_goal_conflict_and_idle_status(
                     == {str(e.w1), outputs.REDACTED_WORK_ID}
                     and rc["person_id"] == aid
                     and rc["overloaded"]
-                    and rc["combined_load_percent"] == 110
+                    and rc["combined_load_percent"] == 100
                     for rc in d["resource_conflicts"]
                 )
         rg2 = _get(c, e, "employee", "/outputs/dependency", goal_ids=[str(g2)])
@@ -801,22 +801,16 @@ def test_nere2017_and_nere2014_cross_goal_conflict_and_idle_status(
             all(s not in rg2.text for s in secs)
             and str(g2) not in rg2.json()["goal_titles"]
         )
-        cm_op = {
-            "op": "upsert_commitment",
-            "commitment": {
-                "commitment_id": str(u()),
-                "work_id": str(e.w1),
-                "person_id": aid,
-                "role_in_work": "execution",
-                "allocation_percent": 30,
-                "start_date": W1.isoformat(),
-                "end_date": W1_E.isoformat(),
-            },
-        }
+        sh_op = {"op": "shift_work_window", "work_id": str(e.w1), "delta_days": 7}
         rpv = c.post(
             f"/api/v1/orgs/{e.oid}/collab/patches/preview",
             headers=e.auth["manager"],
-            json={"goal_id": str(e.gid), "kind": "adjust", "ops": [cm_op]},
+            json={
+                "goal_id": str(e.gid),
+                "kind": "adjust",
+                "allow_elastic": True,
+                "ops": [sh_op],
+            },
         )
         assert (
             rpv.status_code == 200
@@ -836,10 +830,11 @@ def test_nere2017_and_nere2014_cross_goal_conflict_and_idle_status(
             f"/api/v1/orgs/{e.oid}/collab/patch-groups/preview",
             headers=e.auth["manager"],
             json={
+                "allow_elastic": True,
                 "members": [
-                    {"goal_id": str(e.gid), "kind": "adjust", "ops": [cm_op]},
+                    {"goal_id": str(e.gid), "kind": "adjust", "ops": [sh_op]},
                     {"new_goal": ng, "kind": "propose", "ops": []},
-                ]
+                ],
             },
         )
         assert (
