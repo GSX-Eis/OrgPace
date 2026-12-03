@@ -726,11 +726,11 @@ def test_impact_formats_issues_and_deduplicates_labels(
     assert "None" not in text and text.endswith(expected)
     if locale == "zh-CN":
         assert (
-            "返聘乙（B）：恢复在职；调整丙（C）：职位：专员 → 高级；部门：A → B；恢复账号提示"
+            f"返聘乙（B）：恢复在职；调整丙（C）：职位：专员 → 高级；部门：A → B{expected}"
             in text
         )
     else:
         assert (
-            "返聘乙 (B): Reactivate; 调整丙 (C): Title: 专员 -> 高级; Department: A -> B"
+            f"返聘乙 (B): Reactivate; 调整丙 (C): Title: 专员 -> 高级; Department: A -> B{expected}"
             in text
         )
