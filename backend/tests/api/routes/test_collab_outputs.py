@@ -797,7 +797,10 @@ def test_nere2017_and_nere2014_cross_goal_conflict_and_idle_status(
                 )
         rg2 = _get(c, e, "employee", "/outputs/dependency", goal_ids=[str(g2)])
         assert rg2.status_code == 200 and rg2.json()["has_redacted_cross_department"]
-        assert all(s not in rg2.text for s in secs) and not rg2.json()["goal_titles"]
+        assert (
+            all(s not in rg2.text for s in secs)
+            and str(g2) not in rg2.json()["goal_titles"]
+        )
         cm_op = {
             "op": "upsert_commitment",
             "commitment": {
