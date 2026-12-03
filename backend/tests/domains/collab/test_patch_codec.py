@@ -488,7 +488,28 @@ def _aw(**kw: Any) -> dict[str, Any]:
         ),
         ([_aw(work_kind="绝密工种张三")], ("ops[0](add_work)", "execution")),
         ([_aw(window_start="非日期李四")], ("ops[0](add_work)", "YYYY-MM-DD")),
+        ([_aw(window_start="2026-W49-4")], ("ops[0](add_work)", "YYYY-MM-DD")),
         ([{"op": "秘密操作王五", "work_id": "w1"}], ("ops[0]", "add_work")),
+        (
+            [{"op": "remove_work", "work_id": "w1"}, {"op": "patch_meta", "note": "n"}],
+            ("ops[1](patch_meta)", "first"),
+        ),
+        (
+            [{"op": "inject_rt_feedback", "kind": "work_delay"}],
+            ("ops[0](inject_rt_feedback)", "work_id", "delay_days"),
+        ),
+        (
+            [
+                {
+                    "op": "inject_rt_feedback",
+                    "kind": "load_change",
+                    "person_id": "p1",
+                    "week_start": "2026-06-01",
+                    "other_percent": 201,
+                }
+            ],
+            ("ops[0](inject_rt_feedback)", "other_percent", "200"),
+        ),
     ],
 )
 def test_k2_patch_invalid_diagnostics_redact_raw_values(

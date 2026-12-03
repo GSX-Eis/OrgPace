@@ -143,7 +143,12 @@ def _require_bool(value: object) -> bool:
 def _require_date(value: object) -> date:
     if isinstance(value, date) and not isinstance(value, datetime):
         return value
-    if isinstance(value, str) and len(value) == 10:
+    if (
+        isinstance(value, str)
+        and len(value) == 10
+        and value[4] == "-"
+        and value[7] == "-"
+    ):
         try:
             return date.fromisoformat(value)
         except ValueError as exc:
@@ -333,7 +338,7 @@ def _decode_op(raw: object) -> sp.PatchOp:
         shift_c = (
             _require_bool(m["shift_commitments"]) if "shift_commitments" in m else True
         )
-        return sp.InjectRTFeedback(
+        fb = sp.InjectRTFeedback(
             kind=cast(Any, kind),
             person_id=_require_str(person_id) if person_id is not None else None,
             work_id=_require_str(work_id) if work_id is not None else None,
@@ -345,6 +350,25 @@ def _decode_op(raw: object) -> sp.PatchOp:
             delay_days=_require_int(delay_days) if delay_days is not None else None,
             shift_commitments=shift_c,
         )
+        req_map = {
+            "leave": ("person_id", "week_start", "capacity_deduction_percent"),
+            "load_change": ("person_id", "week_start", "other_percent"),
+            "work_delay": ("work_id", "delay_days"),
+            "person_offboard": ("person_id",),
+        }
+        missing = [f for f in req_map[kind] if getattr(fb, f) is None]
+        if missing:
+            _fail(f"kind={kind} requires {', '.join(missing)}")
+        if (
+            fb.capacity_deduction_percent is not None
+            and fb.capacity_deduction_percent < 0
+        ):
+            _fail("capacity_deduction_percent must be >= 0")
+        if fb.other_percent is not None and not 0 <= fb.other_percent <= 200:
+            _fail("other_percent must be between 0 and 200")
+        if fb.delay_days is not None and fb.delay_days < 0:
+            _fail("delay_days must be >= 0")
+        return fb
     _fail(f"Unknown patch op; allowed={sorted(_OP_NAMES.values())}")
 
 
@@ -404,6 +428,10 @@ def decode_patch(raw_ops: object) -> sp.GraphPatch:
         start = 1
     decoded: list[sp.PatchOp] = []
     for idx, item in enumerate(items[start:], start=start):
+        if isinstance(item, Mapping) and item.get("op") == "patch_meta":
+            raise PatchInvalid(
+                f"ops[{idx}](patch_meta): patch_meta is only allowed once as the first item (ops[0])"
+            )
         try:
             decoded.append(_decode_op(item))
         except PatchInvalid as exc:

@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from pydantic import (
+    AfterValidator,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -95,7 +96,12 @@ class InspectGraphInput(BaseModel):
 def _parse_iso_date(value: object) -> date:
     if isinstance(value, date) and not isinstance(value, datetime):
         return value
-    if isinstance(value, str) and len(value) == 10:
+    if (
+        isinstance(value, str)
+        and len(value) == 10
+        and value[4] == "-"
+        and value[7] == "-"
+    ):
         try:
             return date.fromisoformat(value)
         except ValueError as exc:
@@ -236,18 +242,33 @@ class RemoveCommitmentOp(_Strict):
     commitment_id: _NonEmptyStr
 
 
+_FEEDBACK_REQ: dict[str, tuple[str, ...]] = {
+    "leave": ("person_id", "week_start", "capacity_deduction_percent"),
+    "load_change": ("person_id", "week_start", "other_percent"),
+    "work_delay": ("work_id", "delay_days"),
+    "person_offboard": ("person_id",),
+}
+
+
 class InjectRTFeedbackOp(_Strict):
     op: Literal["inject_rt_feedback"]
     kind: _FeedbackKindLiteral
     person_id: str | None = Field(default=None, min_length=1)
     work_id: str | None = Field(default=None, min_length=1)
     week_start: IsoDate | None = None
-    capacity_deduction_percent: int | None = Field(default=None, strict=True)
-    other_percent: int | None = Field(default=None, strict=True)
-    delay_days: int | None = Field(default=None, strict=True)
+    capacity_deduction_percent: int | None = Field(default=None, strict=True, ge=0)
+    other_percent: int | None = Field(default=None, strict=True, ge=0, le=200)
+    delay_days: int | None = Field(default=None, strict=True, ge=0)
     shift_commitments: StrictBool = True
     work_title: str | None = None
     person_name: str | None = None
+
+    @model_validator(mode="after")
+    def _check_feedback_fields(self) -> InjectRTFeedbackOp:
+        missing = [f for f in _FEEDBACK_REQ[self.kind] if getattr(self, f) is None]
+        if missing:
+            raise ValueError(f"feedback_missing:{self.kind}:{','.join(missing)}")
+        return self
 
 
 class PatchMetaOp(_Strict):
@@ -277,6 +298,21 @@ CollabPatchOp = Annotated[
     Field(discriminator="op"),
 ]
 
+
+def _check_patch_meta_first(ops: list[CollabPatchOp]) -> list[CollabPatchOp]:
+    for idx, op in enumerate(ops):
+        if isinstance(op, PatchMetaOp) and idx != 0:
+            raise ValueError(f"patch_meta_not_first:{idx}")
+    return ops
+
+
+_OpsList = Annotated[list[CollabPatchOp], AfterValidator(_check_patch_meta_first)]
+_RequiredOpsList = Annotated[
+    list[CollabPatchOp],
+    Field(min_length=1),
+    AfterValidator(_check_patch_meta_first),
+]
+
 _OP_TAGS = frozenset(patch_codec._OP_NAMES.values()) | {"patch_meta"}
 _ALLOWED_OP_LIST = ", ".join(sorted(patch_codec._OP_NAMES.values()))
 
@@ -290,7 +326,7 @@ class AnalyzeOutputInput(BaseModel):
     window_end: date | None = None
     allow_elastic: StrictBool = False
     sandbox_patch_id: UUID | None = None
-    ops: list[CollabPatchOp] | None = None
+    ops: _OpsList | None = None
     delay_work_id: UUID | None = None
     delay_days: int | None = Field(default=None, strict=True, ge=0)
 
@@ -299,7 +335,7 @@ class PatchGroupMemberToolInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     goal_id: UUID | None = None
     new_goal: commit_gate.NewGoalDraftInput | None = None
-    ops: list[CollabPatchOp] = Field(min_length=1)
+    ops: _RequiredOpsList
     note: str = Field(default="", max_length=1000)
 
     @model_validator(mode="after")
@@ -313,7 +349,7 @@ class _PatchToolInputBase(BaseModel):
     model_config = ConfigDict(extra="forbid")
     goal_id: UUID | None = None
     new_goal: commit_gate.NewGoalDraftInput | None = None
-    ops: list[CollabPatchOp] | None = None
+    ops: _OpsList | None = None
     members: list[PatchGroupMemberToolInput] | None = Field(
         default=None, min_length=2, max_length=10
     )
@@ -945,15 +981,18 @@ def _format_loc(loc: Sequence[int | str]) -> str:
 
 
 def _format_ops_validation_error(exc: ValidationError) -> str:
+    errs = exc.errors()
+    ordered = [e for e in errs if "ops" in e.get("loc", ())] + [
+        e for e in errs if "ops" not in e.get("loc", ())
+    ]
     items: list[str] = []
-    for err in exc.errors()[:5]:
+    for err in ordered[:5]:
         loc, etype, ctx = err.get("loc", ()), err.get("type", ""), err.get("ctx") or {}
         if etype == "extra_forbidden" and loc:
-            items.append(
-                f"{_format_loc(loc[:-1])}: unexpected extra field(s); use schema fields only"
-            )
+            prefix = _format_loc(loc[:-1]) if len(loc) > 1 else "input"
+            items.append(f"{prefix}: unexpected extra field(s); use schema fields only")
             continue
-        path = _format_loc(loc)
+        path = _format_loc(loc) if loc else "input"
         raw_err = str(ctx.get("error", ""))
         if etype in ("missing", "union_tag_not_found"):
             target = f"{path}.op" if etype == "union_tag_not_found" else path
@@ -962,6 +1001,10 @@ def _format_ops_validation_error(exc: ValidationError) -> str:
             items.append(f"{path}.op: unsupported op; allowed={_ALLOWED_OP_LIST}")
         elif etype == "literal_error":
             items.append(f"{path}: invalid value; allowed={ctx.get('expected', '')}")
+        elif etype == "greater_than_equal":
+            items.append(f"{path}: must be >= {ctx.get('ge', 0)}")
+        elif etype == "less_than_equal":
+            items.append(f"{path}: must be <= {ctx.get('le', 0)}")
         elif etype.startswith("date_") or (
             etype == "value_error" and "YYYY-MM-DD" in raw_err
         ):
@@ -976,6 +1019,16 @@ def _format_ops_validation_error(exc: ValidationError) -> str:
             )
         elif etype == "value_error" and "patch_meta_empty" in raw_err:
             items.append(f"{path}: patch_meta requires note or allow_elastic")
+        elif etype == "value_error" and raw_err.startswith("patch_meta_not_first:"):
+            idx = raw_err.split(":", 1)[1]
+            items.append(
+                f"{path}[{idx}](patch_meta): patch_meta is only allowed once as the first item ({path}[0])"
+            )
+        elif etype == "value_error" and raw_err.startswith("feedback_missing:"):
+            _, kind, missing = raw_err.split(":", 2)
+            items.append(
+                f"{path}: kind={kind} requires {', '.join(missing.split(','))}"
+            )
         else:
             items.append(f"{path}: invalid field type or value range")
     base = tr("协作方案格式有误，请核对后重试")
@@ -1462,8 +1515,7 @@ def call_collab_function(
     try:
         body = COLLAB_INPUT_MODELS[function].model_validate(arguments)
     except ValidationError as exc:
-        errs = exc.errors()
-        if errs and all("ops" in err.get("loc", ()) for err in errs):
+        if any("ops" in err.get("loc", ()) for err in exc.errors()):
             raise patch_codec.PatchInvalid(_format_ops_validation_error(exc)) from None
         raise
     handler = _HANDLERS[type(body)]

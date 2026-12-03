@@ -1607,3 +1607,116 @@ def test_nere1987_combined_planning_ops_roundtrip_and_confirm_card(
     assert (
         isinstance(cards[0], schemas.CapacityCard) and cards[0].kind == "collab_patch"
     )
+
+
+def test_mixed_ops_error_keeps_field_diagnostic(db: Session, env: _Env) -> None:
+    _mode(db, env.oid, True, "open")
+    p = _p(db, env, "owner")
+    err = _cc(
+        db,
+        p,
+        _s(db, p),
+        "analyze_output",
+        {"view": "dependency", "delay_days": -1, "ops": [{"op": "remove_work"}]},
+    )
+    detail = str(err["error"])
+    assert "ops[0](remove_work).work_id" in detail and "delay_days" in detail
+
+
+def test_sandbox_meta_position_diagnostic(db: Session, env: _Env) -> None:
+    _mode(db, env.oid, True, "open")
+    p, sa, gid = _p(db, env, "owner"), None, str(env.gid)
+    sa = _s(db, p)
+    for bad in (
+        [
+            {"op": "remove_work", "work_id": str(env.w1)},
+            {"op": "patch_meta", "note": "n"},
+        ],
+        [{"op": "patch_meta", "note": "a"}, {"op": "patch_meta", "note": "b"}],
+    ):
+        err = _cc(
+            db,
+            p,
+            sa,
+            "analyze_output",
+            {"view": "dependency", "goal_ids": [gid], "ops": bad},
+        )
+        detail = str(err["error"])
+        assert (
+            "ops[1]" in detail and "patch_meta" in detail and "first" in detail.lower()
+        )
+
+
+def test_feedback_missing_fields_are_diagnostic(db: Session, env: _Env) -> None:
+    _mode(db, env.oid, True, "open")
+    p = _p(db, env, "owner")
+    sa, gid = _s(db, p), str(env.gid)
+    prompt = prompts._collab_capacity_prompt(p)
+    assert "work_delay" in prompt and "正式" in prompt
+    for op, toks in (
+        ({"op": "inject_rt_feedback", "kind": "work_delay"}, ("work_id", "delay_days")),
+        (
+            {"op": "inject_rt_feedback", "kind": "leave"},
+            ("person_id", "week_start", "capacity_deduction_percent"),
+        ),
+        (
+            {
+                "op": "inject_rt_feedback",
+                "kind": "load_change",
+                "person_id": "p1",
+                "week_start": "2026-06-01",
+                "other_percent": 201,
+            },
+            ("other_percent", "200"),
+        ),
+        ({"op": "inject_rt_feedback", "kind": "person_offboard"}, ("person_id",)),
+    ):
+        err = _cc(
+            db,
+            p,
+            sa,
+            "analyze_output",
+            {"view": "dependency", "goal_ids": [gid], "ops": [op]},
+        )
+        detail = str(err["error"])
+        assert "ops[0]" in detail and all(t in detail for t in toks)
+
+
+@pytest.mark.parametrize("kind", ["split_work", "merge_works"])
+def test_nested_ops_schema_codec_agree_and_confirm_card(
+    db: Session, env: _Env, kind: str
+) -> None:
+    _mode(db, env.oid, True, "open")
+    own = _p(db, env, "owner")
+    gid, w1, w2 = str(env.gid), str(env.w1), str(env.w2)
+    b1_id, nw1, nw2 = str(env.users["emp_b1"][1]), str(u()), str(u())
+    op: dict[str, JsonValue] = (
+        {
+            "op": "split_work",
+            "source_work_id": w1,
+            "new_works": [_wop(gid, nw1)["work"], _wop(gid, nw2)["work"]],
+            "new_relations": [_rel(None, nw1, nw2)["relation"]],
+            "new_commitments": [_cmt_op(b1_id, nw1, 20)["commitment"]],
+        }
+        if kind == "split_work"
+        else {
+            "op": "merge_works",
+            "source_work_ids": [w1, w2],
+            "merged_work": _wop(gid, nw1)["work"],
+            "new_commitments": [_cmt_op(b1_id, nw1, 20)["commitment"]],
+        }
+    )
+    raw: list[JsonValue] = [op]
+    body = collab_tools.AnalyzeOutputInput.model_validate(
+        {"view": "dependency", "ops": raw}
+    )
+    assert body.ops is not None
+    assert patch_codec.decode_patch(
+        collab_tools._dump_ops(body.ops)
+    ) == patch_codec.decode_patch(raw)
+    sa = _s(db, own)
+    pv = _cc(db, own, sa, "propose_graph_patch", {"goal_id": gid, "ops": raw})
+    assert "error" not in pv and pv["is_feasible"]
+    cards: list[schemas.Message] = []
+    assert _sp(db, own, sa, cards, gid, ops=raw)["status"] == "pending"
+    assert len(cards) == 1 and isinstance(cards[0], schemas.CapacityCard)
