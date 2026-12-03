@@ -1595,11 +1595,11 @@ def test_nere1987_combined_planning_ops_roundtrip_and_confirm_card(
         )
         assert _INTERNAL_TERM_RE.search(sj) is None and all(op in sj for op in all_ops)
     assert all(op in prompts._collab_capacity_prompt(own) for op in all_ops)
-    sa, gid, w2 = _s(db, own), str(env.gid), str(env.w2)
+    sa, gid, w1, w2 = _s(db, own), str(env.gid), str(env.w1), str(env.w2)
     b1_id, new_wid = str(env.users["emp_b1"][1]), str(u())
     ops: list[JsonValue] = [
         _wop(gid, new_wid, allocation_percent=20),
-        _rel(None, w2, new_wid),
+        _rel(None, w1, new_wid),
         _cmt_op(b1_id, new_wid, 20),
         {
             "op": "shift_work_window",

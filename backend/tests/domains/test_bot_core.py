@@ -458,15 +458,6 @@ def test_model_failure_logs_only_metadata(
         else "模型服务暂时不可用，请稍后重试"
     )
     assert response.messages[0].text == expected_msg
-    if code == "limit_exceeded":
-        assert "模型服务暂时不可用" not in response.messages[0].text
-        from app.i18n import tr, use_locale
-
-        with use_locale("en"):
-            en_resp = core.turn(db, p, session.id, "synthetic-input-secret")
-            assert en_resp.messages[0].type == "text"
-            assert en_resp.messages[0].text == tr(LIMIT_EXCEEDED_MESSAGE)
-            assert "temporarily unavailable" not in en_resp.messages[0].text.lower()
     records = [r for r in caplog.records if r.name == core.__name__]
     assert len(records) == 1
     record = records[0]
@@ -478,6 +469,15 @@ def test_model_failure_logs_only_metadata(
     assert "synthetic-input-secret" not in record.getMessage()
     assert "synthetic-reply-secret" not in record.getMessage()
     assert "synthetic-api-key" not in record.getMessage()
+    if code == "limit_exceeded":
+        assert "模型服务暂时不可用" not in response.messages[0].text
+        from app.i18n import tr, use_locale
+
+        with use_locale("en"):
+            en_resp = core.turn(db, p, session.id, "synthetic-input-secret")
+            assert en_resp.messages[0].type == "text"
+            assert en_resp.messages[0].text == tr(LIMIT_EXCEEDED_MESSAGE)
+            assert "temporarily unavailable" not in en_resp.messages[0].text.lower()
 
 
 def test_no_model_and_http_scope(
