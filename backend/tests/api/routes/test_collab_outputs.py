@@ -948,3 +948,56 @@ def test_nere2017_and_nere2014_cross_goal_conflict_and_idle_status(
         for tbl, rid in ((CC, c2), (CW, w2), (CG, g2), (ProfileVersion, pv.id)):
             db.exec(tbl.__table__.delete().where(col(tbl.id) == rid))  # type: ignore[attr-defined]
         db.commit()
+
+
+def test_group_preview_keeps_own_inverted_draft_relation(
+    collab_env: _Env, client: TestClient
+) -> None:
+    e = collab_env
+    ng = {
+        "title": "Draft A",
+        "target_start": W1.isoformat(),
+        "target_end": W1_E.isoformat(),
+    }
+    ops = [
+        {
+            "op": "add_work",
+            "work": {
+                "work_id": w,
+                "goal_id": "tg",
+                "title": w,
+                "deliverable": "D",
+                "window_start": W1.isoformat(),
+                "window_end": W1_E.isoformat(),
+                "required_capabilities": [],
+            },
+        }
+        for w in ("a", "b")
+    ]
+    ops.append(
+        {
+            "op": "add_relation",
+            "relation": {
+                "relation_id": "r1",
+                "relation_type": "work_dependency",
+                "source_id": "a",
+                "target_id": "b",
+                "kind": "finish_to_start",
+            },
+        }
+    )
+    r = client.post(
+        f"/api/v1/orgs/{e.oid}/collab/patch-groups/preview",
+        headers=e.auth["manager"],
+        json={
+            "members": [
+                {"kind": "propose", "new_goal": ng, "ops": ops},
+                {"kind": "propose", "new_goal": dict(ng, title="Draft B"), "ops": []},
+            ]
+        },
+    )
+    assert (
+        r.status_code == 200
+        and not r.json()["has_redacted_cross_department"]
+        and r.json()["diff_impact"]["inverted_dependencies"] == ["m0::r1"]
+    )

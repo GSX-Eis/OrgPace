@@ -1272,7 +1272,15 @@ def preview_goal_patch_group(
             for m in pv.members
             if m.new_goal is not None and m.goal_id is not None
         }
-        er = {k: v for sp in specs for k, v in _patch_rels(sp.patch).items()}
+        er = {
+            k: v
+            for idx, sp in enumerate(specs)
+            for k, v in _patch_rels(
+                commit_gate._scope_temp_ids(idx, sp.patch)
+                if len(specs) > 1
+                else sp.patch
+            ).items()
+        }
         di, dep_red = outputs._redact_diff(
             raw_diff,
             principal,
