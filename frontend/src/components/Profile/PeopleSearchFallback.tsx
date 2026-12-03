@@ -4,6 +4,7 @@ import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   CapabilitiesService,
+  type OrganizationPublic,
   OrgsService,
   PeopleSearchService,
   type peopleSearchSearchPeopleData,
@@ -11,6 +12,7 @@ import {
 import { timezoneLabel } from "@/components/Admin/OrganizationTimezoneSettings"
 import { SetupError } from "@/components/Setup/SetupError"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import {
   Table,
@@ -27,8 +29,109 @@ import { StatusBadge } from "./StatusBadge"
 
 type Filters = peopleSearchSearchPeopleData["query"]
 
+export type EmployeeFilterField = NonNullable<
+  OrganizationPublic["employee_fields"]
+>[number]
+
+export const EMPLOYEE_FILTER_FIELDS: readonly EmployeeFilterField[] = [
+  "job_family",
+  "work_location",
+  "hire_date",
+]
+
+export const INITIAL_PEOPLE_SEARCH_FILTERS: Filters = { capability_key: "" }
+
 const statuses = ["confirmed", "tentative", "disputed"] as const
 const pageSize = 50
+
+export function visibleEmployeeFilterFields(
+  employeeFields?: ReadonlyArray<EmployeeFilterField>,
+): EmployeeFilterField[] {
+  if (!employeeFields?.length) return []
+  const enabled = new Set(employeeFields)
+  return EMPLOYEE_FILTER_FIELDS.filter((field) => enabled.has(field))
+}
+
+export function applyPeopleSearchFilterChange(
+  current: Filters,
+  key: keyof Filters,
+  value: string | boolean | Filters["statuses"] | undefined,
+): Filters {
+  if (key === "capability_key") {
+    return {
+      ...current,
+      capability_key: typeof value === "string" ? value : "",
+      minimum_level: undefined,
+      include_ungraded: undefined,
+    }
+  }
+  if (key === "minimum_level") {
+    const nextLevel = typeof value === "string" && value ? value : undefined
+    return {
+      ...current,
+      minimum_level: nextLevel,
+      include_ungraded: nextLevel ? current.include_ungraded : undefined,
+    }
+  }
+  if (key === "include_ungraded") {
+    return {
+      ...current,
+      include_ungraded:
+        current.minimum_level && value === true ? true : undefined,
+    }
+  }
+  return { ...current, [key]: value || undefined }
+}
+
+export function buildPeopleSearchQuery(
+  filters: Filters,
+  employeeFields?: ReadonlyArray<EmployeeFilterField>,
+  skip = 0,
+  limit = pageSize,
+): Filters {
+  const enabled = new Set(visibleEmployeeFilterFields(employeeFields))
+  const trim = (val?: string | null) => val?.trim() || undefined
+  return {
+    capability_key: filters.capability_key,
+    minimum_level: filters.minimum_level || undefined,
+    include_ungraded:
+      filters.minimum_level && filters.include_ungraded ? true : undefined,
+    department_id: filters.department_id || undefined,
+    statuses: filters.statuses?.length ? filters.statuses : undefined,
+    evidence_from: filters.evidence_from || undefined,
+    evidence_to: filters.evidence_to || undefined,
+    job_family: enabled.has("job_family")
+      ? trim(filters.job_family)
+      : undefined,
+    work_location: enabled.has("work_location")
+      ? trim(filters.work_location)
+      : undefined,
+    hire_date_from: enabled.has("hire_date")
+      ? filters.hire_date_from || undefined
+      : undefined,
+    hire_date_to: enabled.has("hire_date")
+      ? filters.hire_date_to || undefined
+      : undefined,
+    skip,
+    limit,
+  }
+}
+
+export function hasActivePeopleSearchFilters(filters: Filters): boolean {
+  return Boolean(
+    filters.capability_key ||
+      filters.minimum_level ||
+      filters.include_ungraded ||
+      filters.department_id ||
+      filters.statuses?.length ||
+      filters.evidence_from ||
+      filters.evidence_to ||
+      filters.job_family?.trim() ||
+      filters.work_location?.trim() ||
+      filters.hire_date_from ||
+      filters.hire_date_to,
+  )
+}
 
 export function PeopleSearchFallback({
   orgId,
@@ -36,16 +139,19 @@ export function PeopleSearchFallback({
   initiallyOpen,
   isOrgAdmin,
   managedDepartmentIds,
+  employeeFields,
 }: {
   orgId: string
   timezone: string
   initiallyOpen: boolean
   isOrgAdmin: boolean
   managedDepartmentIds: string[]
+  employeeFields?: OrganizationPublic["employee_fields"]
 }) {
   const { t } = useTranslation()
-  const [filters, setFilters] = useState<Filters>({ capability_key: "" })
+  const [filters, setFilters] = useState<Filters>(INITIAL_PEOPLE_SEARCH_FILTERS)
   const [query, setQuery] = useState<Filters>()
+  const enabledFields = visibleEmployeeFilterFields(employeeFields)
   const path = { org_id: orgId }
   const capabilities = useQuery({
     queryKey: ["capabilities", orgId],
@@ -142,7 +248,12 @@ export function PeopleSearchFallback({
         className="mt-3 flex flex-wrap items-end gap-3"
         onSubmit={(event) => {
           event.preventDefault()
-          const search = { ...filters, skip: 0, limit: pageSize }
+          const search = buildPeopleSearchQuery(
+            filters,
+            enabledFields,
+            0,
+            pageSize,
+          )
           if (hashKey([search]) === hashKey([query])) void results.refetch()
           else setQuery(search)
         }}
@@ -167,21 +278,15 @@ export function PeopleSearchFallback({
               onChange={(event) => {
                 const value = event.target.value
                 if (key === "statuses") {
-                  setFilters({
-                    ...filters,
-                    statuses: statuses.filter((status) => status === value),
-                  })
-                } else if (key === "capability_key") {
-                  setFilters({
-                    ...filters,
-                    capability_key: value,
-                    minimum_level: undefined,
-                  })
+                  setFilters(
+                    applyPeopleSearchFilterChange(
+                      filters,
+                      "statuses",
+                      statuses.filter((status) => status === value),
+                    ),
+                  )
                 } else {
-                  setFilters({
-                    ...filters,
-                    [key]: value || undefined,
-                  })
+                  setFilters(applyPeopleSearchFilterChange(filters, key, value))
                 }
               }}
             >
@@ -198,6 +303,91 @@ export function PeopleSearchFallback({
             </select>
           </div>
         ))}
+        <label
+          htmlFor="people-search-include_ungraded"
+          className="flex h-9 items-center gap-2 text-xs font-medium select-none"
+        >
+          <Checkbox
+            id="people-search-include_ungraded"
+            checked={Boolean(filters.minimum_level && filters.include_ungraded)}
+            disabled={!filters.minimum_level}
+            onCheckedChange={(checked) =>
+              setFilters((current) =>
+                applyPeopleSearchFilterChange(
+                  current,
+                  "include_ungraded",
+                  checked === true,
+                ),
+              )
+            }
+          />
+          <span>{t("people.findPeople.includeUngraded")}</span>
+        </label>
+        {(["job_family", "work_location"] as const)
+          .filter((field) => enabledFields.includes(field))
+          .map((field) => (
+            <div key={field} className="min-w-36 flex-1 space-y-1">
+              <label
+                htmlFor={`people-search-${field}`}
+                className="text-xs font-medium"
+              >
+                {t(
+                  field === "job_family"
+                    ? "people.findPeople.jobFamily"
+                    : "people.findPeople.workLocation",
+                )}
+              </label>
+              <Input
+                id={`people-search-${field}`}
+                type="text"
+                maxLength={50}
+                placeholder={t("people.findPeople.any")}
+                value={filters[field] ?? ""}
+                onChange={(event) =>
+                  setFilters((current) =>
+                    applyPeopleSearchFilterChange(
+                      current,
+                      field,
+                      event.target.value,
+                    ),
+                  )
+                }
+              />
+            </div>
+          ))}
+        {enabledFields.includes("hire_date") && (
+          <div className="flex flex-wrap gap-3">
+            {(
+              [
+                ["hire_date_from", t("people.findPeople.hireDateFrom")],
+                ["hire_date_to", t("people.findPeople.hireDateTo")],
+              ] as const
+            ).map(([key, label]) => (
+              <div key={key} className="space-y-1">
+                <label
+                  htmlFor={`people-search-${key}`}
+                  className="text-xs font-medium"
+                >
+                  {label}
+                </label>
+                <Input
+                  id={`people-search-${key}`}
+                  type="date"
+                  value={filters[key] ?? ""}
+                  onChange={(event) =>
+                    setFilters((current) =>
+                      applyPeopleSearchFilterChange(
+                        current,
+                        key,
+                        event.target.value,
+                      ),
+                    )
+                  }
+                />
+              </div>
+            ))}
+          </div>
+        )}
         <fieldset className="flex flex-wrap gap-3">
           <legend className="text-xs text-muted-foreground">
             {t("people.findPeople.orgTimezonePrefix", {
@@ -222,21 +412,37 @@ export function PeopleSearchFallback({
                 type="date"
                 value={filters[key] ?? ""}
                 onChange={(event) =>
-                  setFilters({
-                    ...filters,
-                    [key]: event.target.value || undefined,
-                  })
+                  setFilters((current) =>
+                    applyPeopleSearchFilterChange(
+                      current,
+                      key,
+                      event.target.value,
+                    ),
+                  )
                 }
               />
             </div>
           ))}
         </fieldset>
-        <Button
-          type="submit"
-          disabled={!filters.capability_key || results.isFetching}
-        >
-          {t("people.findPeople.search")}
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            type="submit"
+            disabled={!filters.capability_key || results.isFetching}
+          >
+            {t("people.findPeople.search")}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!hasActivePeopleSearchFilters(filters) && !query}
+            onClick={() => {
+              setFilters(INITIAL_PEOPLE_SEARCH_FILTERS)
+              setQuery(undefined)
+            }}
+          >
+            {t("people.findPeople.resetFilters")}
+          </Button>
+        </div>
       </form>
       {error && (
         <div className="mt-3 space-y-2">
