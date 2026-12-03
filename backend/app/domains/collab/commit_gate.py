@@ -12,7 +12,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 import pydantic
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
-from sqlalchemy import tuple_
+from sqlalchemy import func, or_, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
@@ -36,8 +36,10 @@ from app.domains.collab.patch_codec import (
     validate_patch_scope,
 )
 from app.domains.evidence import models as em
+from app.domains.inbox.models import InboxItem, InboxKind, InboxTargetType
+from app.domains.inbox.service import add_item
 from app.domains.org import models as om
-from app.i18n import tr
+from app.i18n import bilingual, tr
 from app.models import User
 
 HOLD_DURATION = timedelta(hours=72)
@@ -1208,6 +1210,11 @@ def expire_patches(
             flush=False,
         )
     if to_exp:
+        by_org: dict[UUID, list[UUID]] = {}
+        for row in to_exp:
+            by_org.setdefault(row.org_id, []).append(row.id)
+        for exp_oid, exp_pids in by_org.items():
+            _close_patch_inbox_items(session, exp_oid, exp_pids, eff_now)
         session.flush()
     return len(to_exp)
 
@@ -1253,6 +1260,72 @@ def _fail_patch(
     db.flush()
 
 
+_PATCH_INBOX_NOTICE = "你有新的协作方案待确认或审批，请前往「协作工作台」处理。"
+
+
+def _notify_patch_approvers(
+    session: Session,
+    prs: Sequence[cm.CollabPatch],
+    plans: Sequence[cp.ApprovalPlan],
+    proposer_uid: UUID,
+) -> None:
+    msg_zh, msg_en = bilingual(_PATCH_INBOX_NOTICE)
+    for pr, pl in zip(prs, plans, strict=True):
+        if pl.can_direct_commit:
+            continue
+        recipients = sorted(
+            {
+                uid
+                for req in pl.required_approvals
+                for uid in (req.eligible_user_ids | req.delegated_user_ids)
+                if uid != proposer_uid
+            },
+            key=str,
+        )
+        for recipient_uid in recipients:
+            add_item(
+                session,
+                InboxItem(
+                    org_id=pr.org_id,
+                    recipient_user_id=recipient_uid,
+                    kind=InboxKind.CAPACITY,
+                    target_type=InboxTargetType.COLLAB_PATCH,
+                    target_id=pr.id,
+                    message=msg_zh,
+                    message_en=msg_en,
+                ),
+            )
+
+
+def _close_patch_inbox_items(
+    session: Session,
+    org_id: UUID,
+    patch_ids: Sequence[UUID],
+    now: datetime,
+    *,
+    keep_user_ids: Collection[UUID] = (),
+) -> None:
+    if not patch_ids:
+        return
+    stmt = update(InboxItem).where(
+        col(InboxItem.org_id) == org_id,
+        col(InboxItem.kind) == InboxKind.CAPACITY,
+        col(InboxItem.target_type) == InboxTargetType.COLLAB_PATCH,
+        col(InboxItem.target_id).in_(patch_ids),
+        col(InboxItem.done_at).is_(None),
+    )
+    if keep_user_ids:
+        stmt = stmt.where(
+            or_(
+                col(InboxItem.recipient_user_id).is_(None),
+                col(InboxItem.recipient_user_id).not_in(keep_user_ids),
+            )
+        )
+    session.exec(
+        stmt.values(done_at=now, read_at=func.coalesce(InboxItem.read_at, now))
+    )
+
+
 def _fail_group_patches(
     p: Principal,
     db: Session,
@@ -1260,9 +1333,14 @@ def _fail_group_patches(
     gids: Sequence[UUID | None],
     reason: str,
     via: str,
+    *,
+    now: datetime | None = None,
 ) -> None:
     for pr, gid in sorted(zip(prs, gids, strict=True), key=lambda pair: pair[0].id):
         _fail_patch(p, db, gid, pr, reason, via)
+    _close_patch_inbox_items(
+        db, p.org_id, [pr.id for pr in prs], now if now is not None else utc_now()
+    )
 
 
 def _user_p(db: Session, oid: UUID, uid: UUID) -> Principal:
@@ -1504,6 +1582,7 @@ def _fail_if_expired_group(
             [r.goal_id for r in prs],
             "expired",
             via,
+            now=now,
         )
         raise PatchFailed(
             "Collaboration patch hold has expired",
@@ -1722,6 +1801,7 @@ def _commit_group_locked(
                         if pr.patch_group_id is not None:
                             det["patch_group_id"] = str(pr.patch_group_id)
                         _audit(p, db, "collab.patch_committed", pr.id, det)
+                    _close_patch_inbox_items(db, p.org_id, [r.id for r in prs], now)
                     db.flush()
                     committed = True
                     return prs[target_idx]
@@ -1880,6 +1960,8 @@ def _propose_resolved(
             via,
             eff_now,
         )
+    else:
+        _notify_patch_approvers(session, prs, plans, uid)
     return prs
 
 
@@ -2056,8 +2138,18 @@ def decide_patch(
         det["patch_group_id"] = str(pr.patch_group_id)
     _audit(actor, session, "collab.patch_decided", pr.id, {**det, "decision": out_dec})
     if dec == AD.REJECTED:
-        _fail_group_patches(actor, session, prs, [r.goal_id for r in prs], out_dec, via)
+        _fail_group_patches(
+            actor, session, prs, [r.goal_id for r in prs], out_dec, via, now=eff_now
+        )
         return pr
+    still_needed = {
+        u
+        for req in plan.required_approvals
+        if _rk(req) not in done
+        for u in (req.eligible_user_ids | req.delegated_user_ids)
+        if u != pr.proposed_by_user_id
+    }
+    _close_patch_inbox_items(session, oid, [pr.id], eff_now, keep_user_ids=still_needed)
     if not _all_done(plan, done):
         return pr
     all_app = dict(approvers)
@@ -2171,5 +2263,6 @@ def withdraw_patch(
         if r.patch_group_id is not None:
             det["patch_group_id"] = str(r.patch_group_id)
         _audit(principal, session, "collab.patch_withdrawn", r.id, det)
+    _close_patch_inbox_items(session, principal.org_id, [r.id for r in prs], eff_now)
     session.flush()
     return prs[idx]

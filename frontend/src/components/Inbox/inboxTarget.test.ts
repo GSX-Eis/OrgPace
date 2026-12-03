@@ -57,6 +57,15 @@ test("resolveInboxTarget maps all structured target types deterministically", ()
         labelKey: "inbox.capacityLinks.openAdminAssistant",
       },
     ],
+    [
+      "collab_patch",
+      SAMPLE_ID,
+      {
+        to: "/collab",
+        search: { tab: "approvals", patch: SAMPLE_ID },
+        labelKey: "inbox.capacityLinks.viewReviews",
+      },
+    ],
   ]
 
   for (const [target_type, target_id, expected] of cases) {
@@ -79,6 +88,33 @@ test("resolveInboxTarget falls back safely when target_type is absent", () => {
     labelKey: "inbox.capacityLinks.openAdminAssistant",
   })
   equal(resolveInboxTarget({ kind: "profile_edited" }), null)
+  const GOAL_ID = "00000000-0000-0000-0000-000000000456"
+  deepEqual(
+    resolveInboxTarget({
+      kind: "capacity",
+      target_type: "collab_patch",
+      target_id: SAMPLE_ID,
+      goal_id: GOAL_ID,
+    }),
+    {
+      to: "/collab",
+      search: { goal: GOAL_ID, tab: "approvals", patch: SAMPLE_ID },
+      labelKey: "inbox.capacityLinks.viewReviews",
+    },
+  )
+  deepEqual(
+    resolveInboxTarget({
+      kind: "capacity",
+      target_type: "collab_patch",
+      target_id: SAMPLE_ID,
+      goal_id: null,
+    }),
+    {
+      to: "/collab",
+      search: { tab: "approvals", patch: SAMPLE_ID },
+      labelKey: "inbox.capacityLinks.viewReviews",
+    },
+  )
 })
 
 test("resolveInboxTarget routes RT feedback links to assistant and falls back when redacted", () => {

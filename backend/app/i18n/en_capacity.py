@@ -157,4 +157,5 @@ EN: dict[str, str] = {
     "一条协作排期预警受当前可见范围或权限限制，暂不展示详情": "A collaboration schedule alert cannot display details due to your current visibility scope or permissions.",
     "旧版部门需求协同写入已归档冻结，请前往「协作工作台」发起和确认协作安排。": "Legacy department demand collaboration writes are archived and frozen. Please go to the Collaboration Workbench to initiate and confirm collaboration arrangements.",
     "前往协作工作台": "Go to Collaboration Workbench",
+    "你有新的协作方案待确认或审批，请前往「协作工作台」处理。": "You have a new collaboration proposal awaiting confirmation or approval. Please review it in Collaboration Workbench.",
 }

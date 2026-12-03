@@ -14,8 +14,10 @@ export type InboxTargetLink =
     }
   | {
       to: "/collab"
-      search?: undefined
-      labelKey: "inbox.capacityLinks.viewDetails"
+      search?: { goal?: string; tab?: "approvals"; patch?: string }
+      labelKey:
+        | "inbox.capacityLinks.viewDetails"
+        | "inbox.capacityLinks.viewReviews"
     }
   | {
       to: "/reviews"
@@ -79,7 +81,7 @@ export function resolveInboxTarget(
   item: Pick<
     InboxPublic,
     "kind" | "target_type" | "target_id" | "workload_request_id"
-  > & { message?: string },
+  > & { goal_id?: string | null; message?: string },
 ): InboxTargetLink | null {
   const rt =
     item.kind === "capacity" ? item.message?.match(rtFeedbackLink) : null
@@ -89,6 +91,17 @@ export function resolveInboxTarget(
       search: { collab_goal: rt[1], rt_event: rt[2] },
       labelKey: "inbox.capacityLinks.rescheduleInAssistant",
     }
+  if (item.target_type === "collab_patch") {
+    return {
+      to: "/collab",
+      search: {
+        ...(item.goal_id ? { goal: item.goal_id } : {}),
+        tab: "approvals",
+        ...(item.target_id ? { patch: item.target_id } : {}),
+      },
+      labelKey: "inbox.capacityLinks.viewReviews",
+    }
+  }
   if (item.target_type && STATIC_TARGETS[item.target_type])
     return STATIC_TARGETS[item.target_type]!
   if (item.kind === "capacity" || item.workload_request_id)

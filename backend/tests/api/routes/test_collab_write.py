@@ -269,16 +269,31 @@ def test_c3_concurrent_quota_race_and_commit_failure(
 ) -> None:
     b2, b3, bar = env.eid["emp_b2"], env.eid["emp_b3"], Barrier(2)
 
-    def _race(gid: UUID, wid: UUID) -> int:
+    def _race(gid: UUID, wid: UUID) -> tuple[int, str | None]:
         with TestClient(app) as c:
             bar.wait(timeout=10)
             p = {"goal_id": str(gid), "ops": [_op(b3, wid, 40)]}
-            return _call(c, env, "mgr_b", "post", "/patches", p).status_code
+            res = _call(c, env, "mgr_b", "post", "/patches", p)
+            return (
+                res.status_code,
+                res.json().get("id") if res.status_code == 201 else None,
+            )
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         f1 = pool.submit(_race, env.gr2, env.wr2)
         f2 = pool.submit(_race, env.gr, env.wr)
-        assert sorted((f1.result(timeout=15), f2.result(timeout=15))) == [201, 409]
+        results = [f1.result(timeout=15), f2.result(timeout=15)]
+    assert sorted(code for code, _ in results) == [201, 409]
+    win_id = next(pid for code, pid in results if code == 201 and pid is not None)
+    dec = _call(
+        client,
+        env,
+        "emp_b3",
+        "post",
+        f"/patches/{win_id}/decide",
+        {"decision": "approved"},
+    )
+    assert dec.status_code == 200 and dec.json()["status"] == "committed"
     db.expire_all()
     cmts = _q(db, CC, org_id=env.oid, employee_id=b3)
     assert len(cmts) == 1 and cmts[0].allocation_percent == 40
@@ -711,6 +726,8 @@ def test_b1_new_goal_api_preview_draft_card_and_atomic_commit(
 
         pl_d = {"new_goal": ng, "ops": [w_op, _cop("emp_a", 20)]}
         pd = _rec(p("owner", "/patches", pl_d))
+        assert pd["status"] == "pending"
+        pd = _rec(ap("emp_a", pd["id"]))
         assert pd["status"] == "committed"
         gd_d = p("owner", f"/goals/{pd['goal_id']}", m="get").json()
         assert gd_d["status"] == "active"

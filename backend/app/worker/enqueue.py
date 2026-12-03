@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from typing import Any
 from uuid import UUID
 
+from procrastinate import App, SyncPsycopgConnector
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
@@ -19,13 +20,11 @@ def defer_rt_feedback(
 ) -> None:
     """Best-effort enqueue of collab.evaluate_rt_feedback in caller transaction."""
     try:
-        from app.worker.app import app as worker_app
-
         raw_connection = getattr(session.connection(), "connection", None)
         driver_connection = getattr(raw_connection, "driver_connection", None)
         if driver_connection is None:
             return
-        task = worker_app.configure_task(
+        task = App(connector=SyncPsycopgConnector()).configure_task(
             "collab.evaluate_rt_feedback", connection=driver_connection
         )
         with session.begin_nested():

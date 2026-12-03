@@ -343,14 +343,14 @@ def test_rt_feedback_noise_dedup_disabled_and_concurrent(db: Session) -> None:
 def test_queue_config_failure_does_not_block_workload(
     db: Session, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from app.worker.app import app
+    import procrastinate
 
     def fail(*_args: Any, **_kwargs: Any) -> Any:
         raise RuntimeError("synthetic queue configure failure")
 
     with db.begin_nested() as sp:
         s = _seed(db, vis="open")
-        monkeypatch.setattr(app, "configure_task", fail)
+        monkeypatch.setattr(procrastinate.App, "configure_task", fail)
         with caplog.at_level("WARNING"):
             workload_weeks.set_weeks(s.mp, db, _wi(s.eid, 50))
         cw = db.exec(

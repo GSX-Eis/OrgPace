@@ -177,8 +177,18 @@ def _recipient_scope(principal: Principal) -> ColumnElement[bool]:
 def _pending_item() -> ColumnElement[bool]:
     return and_(
         col(InboxItem.done_at).is_(None),
-        col(InboxItem.kind).in_(
-            [InboxKind.INITIAL_REVIEW, InboxKind.QUESTION, InboxKind.REVIEW_REQUESTED]
+        or_(
+            col(InboxItem.kind).in_(
+                [
+                    InboxKind.INITIAL_REVIEW,
+                    InboxKind.QUESTION,
+                    InboxKind.REVIEW_REQUESTED,
+                ]
+            ),
+            and_(
+                col(InboxItem.kind) == InboxKind.CAPACITY,
+                col(InboxItem.target_type) == InboxTargetType.COLLAB_PATCH,
+            ),
         ),
     )
 
@@ -317,6 +327,7 @@ def _to_inbox_public(
     item: InboxItem,
     workload_request_id: UUID | None = None,
     *,
+    goal_id: UUID | None = None,
     redacted: bool = False,
     archived_extension: bool = False,
     rt_redacted: bool = False,
@@ -345,7 +356,35 @@ def _to_inbox_public(
             "workload_request_id": workload_request_id,
             "target_type": target_type,
             "target_id": target_id,
+            "goal_id": None if any_red else goal_id,
         },
+    )
+
+
+def _collab_patch_goals(
+    principal: Principal,
+    session: Session,
+    rows: Sequence[tuple[InboxItem, UUID | None]],
+) -> dict[UUID, UUID | None]:
+    patch_ids = sorted(
+        {
+            item.target_id
+            for item, _ in rows
+            if item.target_type == InboxTargetType.COLLAB_PATCH
+            and item.target_id is not None
+        }
+    )
+    if not patch_ids:
+        return {}
+    from app.domains.collab.models import CollabPatch
+
+    return dict(
+        session.exec(
+            select(CollabPatch.id, CollabPatch.goal_id).where(
+                CollabPatch.org_id == principal.org_id,
+                col(CollabPatch.id).in_(patch_ids),
+            )
+        ).all()
     )
 
 
@@ -356,14 +395,22 @@ def _project_inbox_items(
 ) -> list[InboxPublic]:
     projected: list[InboxPublic] = []
     _ca = _collab_rt_auth
+    patch_goals = _collab_patch_goals(principal, session, rows)
     for item, wl_id in rows:
         ok_rt = _ca is not None and _ca(principal, session, item)
         rt_red = item.target_type == "collab_rt_feedback" and not ok_rt
         red = _is_unlinked_delegated_extension_receipt(item)
         archived_ext = False if red else _is_archived_extension_notice(item)
+        goal_id = (
+            patch_goals.get(item.target_id)
+            if item.target_type == InboxTargetType.COLLAB_PATCH
+            and item.target_id is not None
+            else None
+        )
         it = _to_inbox_public(
             item,
             wl_id,
+            goal_id=goal_id,
             redacted=red,
             archived_extension=archived_ext,
             rt_redacted=rt_red,

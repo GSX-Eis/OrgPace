@@ -26,6 +26,7 @@ class InboxPublic(SQLModel):
     workload_request_id: UUID | None = None
     target_type: InboxTargetType | None = None
     target_id: UUID | None = None
+    goal_id: UUID | None = None
     message: str
     created_at: datetime
     read_at: datetime | None
