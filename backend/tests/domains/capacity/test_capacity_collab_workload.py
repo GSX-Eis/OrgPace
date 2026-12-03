@@ -190,10 +190,9 @@ def test_spec2_holds_and_expiry(tx_db: Session, new_goal: bool) -> None:
     sw = _or(tx_db, fx.oid, emp.id, w1, w3 + timedelta(days=6), now)
     for wl in ls:
         pw = sw[wl.week_start]
-        assert (
-            wl.platform_percent
-            == pw.committed_work_percent + pw.external_committed_percent
-        )
+        assert wl.platform_percent + (wl.other_percent or 0) == pw.total_load_percent
+        if not new_goal:
+            assert wl.platform_percent == pw.committed_work_percent
     segs = workload_views.workload_segments(
         tx_db, mgr_p, {emp.id: emp}, w1, w3 + timedelta(days=7), now=now
     )[emp.id]
