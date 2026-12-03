@@ -66,11 +66,15 @@ def _run_with_readonly_release(
 
     def _on_execute(state: ORMExecuteState) -> None:
         nonlocal tx_has_writes
+        for_update_arg = getattr(state.statement, "_for_update_arg", None)
         if (
             state.is_insert
             or state.is_update
             or state.is_delete
-            or getattr(state.statement, "_for_update_arg", None) is not None
+            or (
+                for_update_arg is not None
+                and not getattr(for_update_arg, "read", False)
+            )
         ):
             tx_has_writes = True
 
