@@ -73,6 +73,12 @@ export function DependencyTab({
     days: number
   } | null>(null)
   const [scope, setScope] = useState<DependencyScope>("goal")
+  const switchScope = (next: DependencyScope) => {
+    if (next === scope) return
+    setScope(next)
+    setActiveSim(null)
+    setSelectedWorkId("")
+  }
   const baseQ = useQuery({
     queryKey: ["collab", orgId, "goal", goalId, "dependency", scope] as const,
     queryFn: async () =>
@@ -105,7 +111,11 @@ export function DependencyTab({
           },
         })
       ).data,
-    enabled: !!activeSim,
+    enabled:
+      !!activeSim &&
+      (scope !== "goal" ||
+        !goalDetail?.works?.length ||
+        goalDetail.works.some((w) => w.id === activeSim.workId)),
   })
   if (baseQ.isPending) return <ProfileLoading />
   if (baseQ.isError) return <ProfileError retry={() => baseQ.refetch()} />
@@ -118,6 +128,25 @@ export function DependencyTab({
     (w) => [w.id, w.title] as const,
   )
   const goalWorkIds = new Set(workEntries.map(([id]) => id))
+  const workGoalMap: Record<string, string> = {
+    ...d.work_goal_ids,
+    ...simQ.data?.work_goal_ids,
+    ...Object.fromEntries(workEntries.map(([id]) => [id, goalId])),
+  }
+  const isCrossGoalConflict = (wa: string, wb: string) => {
+    if (wa === "redacted" && wb === "redacted") return false
+    if (wa === "redacted" || wb === "redacted") {
+      return Boolean(workGoalMap[wa === "redacted" ? wb : wa])
+    }
+    const ga = workGoalMap[wa]
+    const gb = workGoalMap[wb]
+    if (ga && gb) return ga !== gb
+    return (
+      scope === "goal" &&
+      goalWorkIds.size > 0 &&
+      goalWorkIds.has(wa) !== goalWorkIds.has(wb)
+    )
+  }
   const workTitles = {
     ...Object.fromEntries(workEntries),
     ...d.work_titles,
@@ -217,7 +246,7 @@ export function DependencyTab({
             size="sm"
             variant={scope === "global" ? "default" : "outline"}
             aria-pressed={scope === "global"}
-            onClick={() => setScope("global")}
+            onClick={() => switchScope("global")}
           >
             {t("collab.d.scopeGlobal")}
           </Button>
@@ -226,7 +255,7 @@ export function DependencyTab({
             size="sm"
             variant={scope === "goal" ? "default" : "outline"}
             aria-pressed={scope === "goal"}
-            onClick={() => setScope("goal")}
+            onClick={() => switchScope("goal")}
           >
             {t("collab.d.scopeGoal")}
           </Button>
@@ -288,11 +317,7 @@ export function DependencyTab({
           t("collab.d.conflicts"),
           t("collab.d.noConflicts"),
           (d.resource_conflicts ?? []).map((rc, i) => {
-            const isCrossGoal =
-              rc.work_a === "redacted" ||
-              rc.work_b === "redacted" ||
-              (goalWorkIds.size > 0 &&
-                (!goalWorkIds.has(rc.work_a) || !goalWorkIds.has(rc.work_b)))
+            const isCrossGoal = isCrossGoalConflict(rc.work_a, rc.work_b)
             return {
               k: `${rc.work_a}-${rc.work_b}-${rc.week_start}-${i}`,
               main: `${wt(rc.work_a)} × ${wt(rc.work_b)}`,

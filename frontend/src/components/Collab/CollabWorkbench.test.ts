@@ -439,6 +439,23 @@ si = 0;
 const depGlobalEn = txt(DependencyTab({ orgId: "o1", goalId: "g1", goalDetail: detail }));
 equal([i18n.t("collab.d.scopeGlobalTag"), i18n.t("collab.redactedWork"), i18n.t("collab.d.crossGoalTag")].every((x) => depGlobalEn.includes(x)), true);
 
+// NERE-2017 B2+B3: scope switch clears active simulation & crossGoalTag distinguishes internal parallel-goal vs cross-goal/redacted conflicts
+states = ["w2", "3", { workId: "w2", days: 3 }, "global"];
+si = 0;
+const b2Tree = DependencyTab({ orgId: "o1", goalId: "g1", goalDetail: detail });
+find(b2Tree, (e) => e.type === Button && txt(e).trim() === i18n.t("collab.d.scopeGoal")).props.onClick();
+deepEqual([states[0], states[2], states[3]], ["", null, "goal"]);
+si = 0; dqCalls.length = 0; getDepParams.length = 0;
+DependencyTab({ orgId: "o1", goalId: "g1", goalDetail: detail });
+for (const query of dqCalls) await query();
+deepEqual(getDepParams, [{ goal_ids: ["g1"] }]);
+
+for (const [wa, wb, wantCross] of [["w2", "w3", false], ["w2", "w4", true], ["w1", "redacted", true], ["redacted", "redacted", false]]) {
+  st.dep = { ...redDep, work_titles: { w1: "Core", w2: "G2-A", w3: "G2-B", w4: "G3-A" }, work_goal_ids: { w1: "g1", w2: "g2", w3: "g2", w4: "g3" }, resource_conflicts: [{ work_a: wa, work_b: wb, person_id: "p-vis", week_start: "2026-11-30", combined_load_percent: 120, cap_percent: 100, overloaded: true }] };
+  states = ["w1", "3", null, "global"]; si = 0;
+  equal(txt(DependencyTab({ orgId: "o1", goalId: "g1", goalDetail: detail })).includes(i18n.t("collab.d.crossGoalTag")), wantCross);
+}
+
 st.dep = { visibility_mode: "open", has_redacted_cross_department: false, has_cycle: false, person_names: { "p-vis": "Alice", "p-bob": "Bob" }, work_titles: { w1: "Core API", w2: "Web UI" }, work_dependencies: [], person_collaborations: [], resource_conflicts: [{ work_a: "w1", work_b: "w2", person_id: "p-bob", week_start: "2026-11-30", combined_load_percent: 120, cap_percent: 100, overloaded: true }], logic_critical_path: ["w1", "w2"], logic_critical_path_days: 10, resource_constrained_critical_path: ["w1", "w2"], resource_constrained_critical_path_days: 12 };
 st.sim = { ...st.dep, diff_impact: { work_impacts: [], goal_impacts: [], max_cascade_delay_days: 0, new_logic_blocking_chains: [], new_resource_conflict_chains: [], new_overloaded_weeks: [], inactive_assigned_works: [], inverted_dependencies: [], new_dependency_cycles: [], new_insufficient_data_weeks: [] } };
 for (const [loc, loadTxt] of [["zh-CN", "120% / 上限 100%"], ["en", "120% / cap 100%"]]) {

@@ -2340,6 +2340,12 @@ export type DependencyOutput = {
    */
   has_cycle?: boolean
   diff_impact?: ImpactDiffOut | null
+  /**
+   * Work Goal Ids
+   */
+  work_goal_ids?: {
+    [key: string]: string
+  }
 }
 
 /**

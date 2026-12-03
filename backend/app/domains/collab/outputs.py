@@ -122,6 +122,7 @@ class DependencyOutput:
     resource_constrained_critical_path_days: int = 0
     has_cycle: bool = False
     diff_impact: ImpactDiffOut | None = None
+    work_goal_ids: dict[str, str] = field(default_factory=dict)
 
 
 class CapabilityRequirementIn(BaseModel):
@@ -488,6 +489,17 @@ def _resolve_sandbox_patch(
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class _DepVis:
+    gt: dict[str, str]
+    wt: dict[str, str]
+    wg: dict[str, str]
+    vis_g: frozenset[str] | None
+    vis_w: frozenset[str] | None
+    rels: dict[str, tuple[str, str]]
+    red: bool
+
+
 def _redact_diff(
     diff: sc.ImpactDiff,
     p: Principal,
@@ -496,22 +508,44 @@ def _redact_diff(
     gp: bool,
     names: dict[str, str],
     *,
-    vis_wids: frozenset[str] | None = None,
-    vis_gids: frozenset[str] | None = None,
+    db: Session | None = None,
+    dv: _DepVis | None = None,
+    draft_goals: Mapping[UUID, tuple[UUID | None, UUID | None]] | None = None,
+    extra_rels: Mapping[str, tuple[str, str]] | None = None,
 ) -> tuple[ImpactDiffOut, bool]:
-    RCC, red, chains, seen_rc = ResourceConflictChainOut, False, [], set()
+    if dv is None and db is not None:
+        dv = _dep_vis(
+            p,
+            db,
+            vis,
+            emps,
+            gp,
+            raw_diff=diff,
+            draft_goals=draft_goals,
+            extra_rels=extra_rels,
+        )
+    vis_w, vis_g = (dv.vis_w, dv.vis_g) if dv else (None, None)
+    rel_edges = dv.rels if dv else (extra_rels or {})
+    RCC, red, chains, seen_rc = (
+        ResourceConflictChainOut,
+        dv.red if dv else False,
+        [],
+        set(),
+    )
 
     def _rw(wid: str) -> str:
         nonlocal red
-        if vis_wids is None or wid in vis_wids:
+        if vis_w is None or wid in vis_w:
             return wid
         red = True
         return REDACTED_WORK_ID
 
     def _rc(src: tuple[tuple[str, ...], ...]) -> tuple[tuple[str, ...], ...]:
-        if vis_wids is None:
-            return src
-        return tuple(dict.fromkeys(tuple(_rw(w) for w in ch) for ch in src))
+        return (
+            src
+            if vis_w is None
+            else tuple(dict.fromkeys(tuple(_rw(w) for w in c) for c in src))
+        )
 
     for c in diff.new_resource_conflict_chains:
         wids = tuple(_rw(w) for w in c.work_ids)
@@ -524,16 +558,43 @@ def _redact_diff(
             chains.append(RCC(po, c.week_start, wids, cb, cp_, c.overloaded))
     over, r_o = _redact_pairs(diff.new_overloaded_weeks, p, vis, emps, gp, names)
     inact_in = (
-        tuple((pid, _rw(wid)) for pid, wid in diff.inactive_assigned_works)
-        if vis_wids is not None
-        else diff.inactive_assigned_works
+        diff.inactive_assigned_works
+        if vis_w is None
+        else tuple((pid, _rw(wid)) for pid, wid in diff.inactive_assigned_works)
     )
     inact, r_ia = _redact_pairs(inact_in, p, vis, emps, gp, names)
     ins, r_in = _redact_pairs(diff.new_insufficient_data_weeks, p, vis, emps, gp, names)
     d = diff
-    wi = tuple(x for x in d.work_impacts if vis_wids is None or x.work_id in vis_wids)
-    gi = tuple(x for x in d.goal_impacts if vis_gids is None or x.goal_id in vis_gids)
-    red = red or len(wi) != len(d.work_impacts) or len(gi) != len(d.goal_impacts)
+    wi = tuple(
+        replace(
+            x,
+            blocked_by_work_ids=tuple(
+                dict.fromkeys(_rw(bw) for bw in x.blocked_by_work_ids)
+            ),
+        )
+        if vis_w is not None
+        else x
+        for x in d.work_impacts
+        if vis_w is None or x.work_id in vis_w
+    )
+    gi = tuple(x for x in d.goal_impacts if vis_g is None or x.goal_id in vis_g)
+    inv = (
+        d.inverted_dependencies
+        if vis_w is None
+        else tuple(
+            rid
+            for rid in d.inverted_dependencies
+            if (pr := rel_edges.get(rid)) is not None
+            and pr[0] in vis_w
+            and pr[1] in vis_w
+        )
+    )
+    red = (
+        red
+        or len(wi) != len(d.work_impacts)
+        or len(gi) != len(d.goal_impacts)
+        or len(inv) != len(d.inverted_dependencies)
+    )
     out = ImpactDiffOut(
         wi,
         gi,
@@ -542,7 +603,7 @@ def _redact_diff(
         tuple(chains),
         over,
         inact,
-        d.inverted_dependencies,
+        inv,
         _rc(d.new_dependency_cycles),
         ins,
     )
@@ -555,26 +616,56 @@ def _dep_vis(
     vis: cp.VisibilityMode,
     emps: Mapping[UUID, om.Employee],
     gp: bool,
-    goal_ids: Collection[UUID] | None,
-    g: sc.WorldGraph,
-    after_g: sc.WorldGraph,
-    proj: sc.DependencyProjection,
-    raw_diff: sc.ImpactDiff | None,
-) -> tuple[
-    dict[str, str], dict[str, str], frozenset[str] | None, frozenset[str] | None
-]:
-    kw = {w.work_id: (w.goal_id, w.title) for w in (*g.works, *after_g.works)}
-    kg = {x.goal_id: x.title for x in (*g.goals, *after_g.goals)}
-    ch_w = (
-        w
-        for ch in (raw_diff.new_resource_conflict_chains if raw_diff else ())
-        for w in ch.work_ids
-    )
-    ref_w = {
-        *kw,
-        *(w for rc in proj.resource_conflicts for w in (rc.work_a, rc.work_b)),
-        *ch_w,
+    *,
+    g: sc.WorldGraph | None = None,
+    after_g: sc.WorldGraph | None = None,
+    proj: sc.DependencyProjection | None = None,
+    raw_diff: sc.ImpactDiff | None = None,
+    draft_goals: Mapping[UUID, tuple[UUID | None, UUID | None]] | None = None,
+    extra_rels: Mapping[str, tuple[str, str]] | None = None,
+) -> _DepVis:
+    ws_all = (*(g.works if g else ()), *(after_g.works if after_g else ()))
+    gs_all = (*(g.goals if g else ()), *(after_g.goals if after_g else ()))
+    rs_all = (*(g.relations if g else ()), *(after_g.relations if after_g else ()))
+    kw = {w.work_id: (w.goal_id, w.title) for w in ws_all}
+    kg = {x.goal_id: x.title for x in gs_all}
+    rels = {
+        r.relation_id: (r.source_id, r.target_id)
+        for r in rs_all
+        if r.relation_type == "work_dependency"
     }
+    if extra_rels:
+        rels |= extra_rels
+    ref_w = {*kw}
+    if proj:
+        ref_w.update(
+            w for rc in proj.resource_conflicts for w in (rc.work_a, rc.work_b)
+        )
+    if rd := raw_diff:
+        for wi in rd.work_impacts:
+            kw.setdefault(wi.work_id, (wi.goal_id, ""))
+            ref_w.update((wi.work_id, *wi.blocked_by_work_ids))
+        for gi in rd.goal_impacts:
+            kg.setdefault(gi.goal_id, "")
+        ref_w.update(w for c in rd.new_resource_conflict_chains for w in c.work_ids)
+        ref_w.update(
+            w
+            for ch in (*rd.new_logic_blocking_chains, *rd.new_dependency_cycles)
+            for w in ch
+        )
+        ref_w.update(wid for _, wid in rd.inactive_assigned_works)
+        if x_inv := [
+            u for r in rd.inverted_dependencies if r not in rels and (u := _opt_uuid(r))
+        ]:
+            CR = cm.CollabRelation
+            for ru, sw, tw in db.exec(
+                select(CR.id, CR.source_work_id, CR.target_work_id).where(
+                    CR.org_id == p.org_id, col(CR.id).in_(x_inv)
+                )
+            ).all():
+                if sw and tw:
+                    rels[str(ru)] = (str(sw), str(tw))
+                    ref_w.update((str(sw), str(tw)))
     if xw := [u for w in ref_w if w not in kw and (u := _opt_uuid(w))]:
         CW = cm.CollabWork
         for wu, gu, ttl in db.exec(
@@ -584,7 +675,8 @@ def _dep_vis(
         ).all():
             kw[str(wu)] = (str(gu), ttl)
     all_gs = set(kg) | {gid for gid, _ in kw.values()}
-    CG, g_rows = cm.CollabGoal, {}
+    CG = cm.CollabGoal
+    g_rows: dict[UUID, tuple[UUID | None, UUID | None]] = dict(draft_goals or {})
     if all_gu := [u for gs in all_gs if (u := _opt_uuid(gs))]:
         for gu, ttl, ouid, cdid in db.exec(
             select(CG.id, CG.title, CG.owner_user_id, CG.context_department_id).where(
@@ -594,9 +686,17 @@ def _dep_vis(
             g_rows[gu] = (ouid, cdid)
             kg.setdefault(str(gu), ttl)
     if vis == cp.VisibilityMode.OPEN or p.is_org_admin or gp:
-        return kg, {wid: ttl for wid, (_, ttl) in kw.items()}, None, None
+        return _DepVis(
+            kg,
+            {w: t for w, (_, t) in kw.items()},
+            {w: gid for w, (gid, _) in kw.items()},
+            None,
+            None,
+            rels,
+            False,
+        )
     o_depts: dict[UUID, UUID | None] = {}
-    if ouids := {ouid for ouid, _ in g_rows.values()}:
+    if ouids := {ouid for ouid, _ in g_rows.values() if ouid is not None}:
         OM = om.OrgMembership
         for uid, eid in db.exec(
             select(OM.user_id, OM.employee_id).where(
@@ -604,46 +704,60 @@ def _dep_vis(
             )
         ).all():
             o_depts[uid] = emps[eid].department_id if eid and eid in emps else None
-    req_gs = frozenset(goal_ids) if goal_ids is not None else None
     v_dept = (
         emps[p.employee_id].department_id
         if p.employee_id and p.employee_id in emps
         else None
     )
-    v_cg = {
-        c_gu
-        for c in (
-            g.all_commitments(str(p.employee_id))
-            if req_gs is None and p.employee_id
-            else ()
+    if g is not None and p.employee_id:
+        v_cg = {
+            c_gu
+            for c in g.all_commitments(str(p.employee_id))
+            if (wk := kw.get(c.work_id)) and (c_gu := _opt_uuid(wk[0]))
+        }
+    elif p.employee_id and all_gu:
+        CC = cm.CollabCommitment
+        v_cg = set(
+            db.exec(
+                select(CC.goal_id).where(
+                    CC.org_id == p.org_id,
+                    CC.employee_id == p.employee_id,
+                    col(CC.goal_id).in_(all_gu),
+                    CC.status == cm.CommitmentStatus.ACTIVE,
+                )
+            ).all()
         )
-        if (wk := kw.get(c.work_id)) and (c_gu := _opt_uuid(wk[0]))
-    }
+    else:
+        v_cg = set()
     vis_g: set[str] = set()
     for gs in all_gs:
-        if (g_uuid := _opt_uuid(gs)) is None:
-            continue
-        if req_gs is not None and g_uuid in req_gs:
-            vis_g.add(gs)
-        elif (gr := g_rows.get(g_uuid)) is not None:
-            ouid, cdid = gr
-            gd = cdid if cdid is not None else o_depts.get(ouid)
+        if (g_id := _opt_uuid(gs)) is not None and (gr := g_rows.get(g_id)) is not None:
+            owner_uid, ctx_did = gr
+            gd = (
+                ctx_did
+                if ctx_did is not None
+                else (o_depts.get(owner_uid) if owner_uid else None)
+            )
             if (
-                (p.user_id is not None and ouid == p.user_id)
+                (p.user_id is not None and owner_uid == p.user_id)
                 or (gd is not None and gd in p.managed_department_ids)
                 or (
-                    req_gs is None
-                    and g_uuid in v_cg
+                    p.employee_id is not None
+                    and g_id in v_cg
                     and (gd is None or v_dept is None or gd == v_dept)
                 )
             ):
                 vis_g.add(gs)
     vis_w = frozenset(wid for wid, (gid_s, _) in kw.items() if gid_s in vis_g)
-    return (
-        {k: v for k, v in kg.items() if k in vis_g},
+    red_m = len(vis_g) != len(all_gs) or len(vis_w) != len(kw)
+    return _DepVis(
+        {k: v for k, v in kg.items() if k in vis_g and v},
         {k: t for k, (_, t) in kw.items() if k in vis_w},
+        {k: gs for k, (gs, _) in kw.items() if k in vis_w},
         frozenset(vis_g),
         vis_w,
+        rels,
+        red_m,
     )
 
 
@@ -681,12 +795,20 @@ def get_dependency_output(
 
     proj = sc.project_dependency(after_g, scope)
     raw_d = sc.diff_impact(g, after_g, scope) if patch is not None else None
-    gt, wt, vis_gids, vis_wids = _dep_vis(
-        principal, session, vis, emps, gp, goal_ids, g, after_g, proj, raw_d
+    dv = _dep_vis(
+        principal,
+        session,
+        vis,
+        emps,
+        gp,
+        g=g,
+        after_g=after_g,
+        proj=proj,
+        raw_diff=raw_d,
     )
+    gt, wt, w_gids, vis_wids, redacted = dv.gt, dv.wt, dv.wg, dv.vis_w, dv.red
 
     names: dict[str, str] = {}
-    redacted = False
 
     def _rw_id(wid: str) -> str:
         nonlocal redacted
@@ -734,16 +856,7 @@ def get_dependency_output(
 
     diff_out: ImpactDiffOut | None = None
     if raw_d is not None:
-        diff_out, rd = _redact_diff(
-            raw_d,
-            principal,
-            vis,
-            emps,
-            gp,
-            names,
-            vis_wids=vis_wids,
-            vis_gids=vis_gids,
-        )
+        diff_out, rd = _redact_diff(raw_d, principal, vis, emps, gp, names, dv=dv)
         redacted = redacted or rd
 
     return DependencyOutput(
@@ -761,6 +874,7 @@ def get_dependency_output(
         proj.resource_constrained_critical_path_days,
         proj.has_cycle,
         diff_out,
+        w_gids,
     )
 
 

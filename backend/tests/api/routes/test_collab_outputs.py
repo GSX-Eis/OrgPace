@@ -795,6 +795,100 @@ def test_nere2017_and_nere2014_cross_goal_conflict_and_idle_status(
                     and rc["combined_load_percent"] == 110
                     for rc in d["resource_conflicts"]
                 )
+        rg2 = _get(c, e, "employee", "/outputs/dependency", goal_ids=[str(g2)])
+        assert rg2.status_code == 200 and rg2.json()["has_redacted_cross_department"]
+        assert all(s not in rg2.text for s in secs) and not rg2.json()["goal_titles"]
+        cm_op = {
+            "op": "upsert_commitment",
+            "commitment": {
+                "commitment_id": str(u()),
+                "work_id": str(e.w1),
+                "person_id": aid,
+                "role_in_work": "execution",
+                "allocation_percent": 30,
+                "start_date": W1.isoformat(),
+                "end_date": W1_E.isoformat(),
+            },
+        }
+        rpv = c.post(
+            f"/api/v1/orgs/{e.oid}/collab/patches/preview",
+            headers=e.auth["manager"],
+            json={"goal_id": str(e.gid), "kind": "adjust", "ops": [cm_op]},
+        )
+        assert (
+            rpv.status_code == 200
+            and rpv.json()["has_redacted_cross_department"]
+            and all(s not in rpv.text for s in secs)
+        )
+        assert any(
+            outputs.REDACTED_WORK_ID in ch["work_ids"]
+            for ch in rpv.json()["diff_impact"]["new_resource_conflict_chains"]
+        )
+        ng = {
+            "title": "新目标",
+            "target_start": W1.isoformat(),
+            "target_end": W1_E.isoformat(),
+        }
+        rgrp = c.post(
+            f"/api/v1/orgs/{e.oid}/collab/patch-groups/preview",
+            headers=e.auth["manager"],
+            json={
+                "members": [
+                    {"goal_id": str(e.gid), "kind": "adjust", "ops": [cm_op]},
+                    {"new_goal": ng, "kind": "propose", "ops": []},
+                ]
+            },
+        )
+        assert (
+            rgrp.status_code == 200
+            and rgrp.json()["has_redacted_cross_department"]
+            and all(s not in rgrp.text for s in secs)
+        )
+        emps_m = {
+            r.id: r
+            for r in db.exec(
+                select(om.Employee).where(col(om.Employee.org_id) == e.oid)
+            ).all()
+        }
+        me = emps_m[e.emps["mgr"].id]
+        mgr_p = Principal(
+            ActorKind.USER,
+            e.oid,
+            e.uids[1],
+            me.id,
+            False,
+            frozenset({me.department_id} if me.department_id else ()),
+        )
+        sc_, cp_, rid = outputs.sc, outputs.cp, str(u())
+        raw_nest = sc_.ImpactDiff(
+            (sc_.WorkImpact(str(e.w1), str(e.gid), 1, 1, W1_E, (str(e.w1), str(w2))),),
+            (sc_.GoalImpact(str(g2), W1_E, W1_E, 0),),
+            1,
+            (),
+            (),
+            (),
+            (),
+            (rid,),
+            (),
+            (),
+        )
+        di_n, dr_n = outputs._redact_diff(
+            raw_nest,
+            mgr_p,
+            cp_.VisibilityMode.DEPARTMENT_SCOPED,
+            emps_m,
+            False,
+            {},
+            db=db,
+            extra_rels={rid: (str(e.w1), str(w2))},
+        )
+        assert (
+            dr_n
+            and di_n.work_impacts[0].blocked_by_work_ids
+            == (str(e.w1), outputs.REDACTED_WORK_ID)
+            and not di_n.goal_impacts
+            and not di_n.inverted_dependencies
+        )
         for role, vis_m in (("admin", "department_scoped"), ("employee", "open")):
             _set_mode(db, e.oid, enabled=True, vis=vis_m)
             d = _get(c, e, role, "/outputs/dependency", goal_ids=[str(e.gid)]).json()
