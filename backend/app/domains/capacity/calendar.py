@@ -1,3 +1,4 @@
+from collections import defaultdict
 from collections.abc import Mapping
 from datetime import date, datetime, timedelta
 from typing import Literal
@@ -14,6 +15,8 @@ from app.domains.capacity.models import (
     CapacityWeekForecast,
     ForecastSource,
 )
+from app.domains.collab.graph_store import PendingHoldEntry, load_pending_holds
+from app.domains.collab.models import CollabCommitment, CommitmentStatus
 from app.domains.org.timezone import read_timezone
 
 FRESH_DAYS = 28
@@ -88,8 +91,15 @@ def loads(
     employee_ids: list[UUID],
     from_week: date,
     weeks: int,
+    *,
+    now: datetime | None = None,
 ) -> dict[UUID, list[WeekLoad]]:
+    if not employee_ids:
+        return {}
+    if weeks <= 0:
+        return {employee_id: [] for employee_id in employee_ids}
     end = from_week + timedelta(weeks=weeks)
+    end_inclusive = end - timedelta(days=1)
     records = {
         (r.employee_id, r.week_start): r
         for r in session.exec(
@@ -120,12 +130,37 @@ def loads(
             )
         ).all()
     }
-    cutoff = utc_now() - timedelta(days=FRESH_DAYS)
+    commitments_by_emp: dict[UUID, list[CollabCommitment]] = defaultdict(list)
+    for commitment in session.exec(
+        select(CollabCommitment).where(
+            CollabCommitment.org_id == org_id,
+            col(CollabCommitment.employee_id).in_(employee_ids),
+            CollabCommitment.status == CommitmentStatus.ACTIVE,
+            CollabCommitment.end_date >= from_week,
+            CollabCommitment.start_date < end,
+        )
+    ).all():
+        commitments_by_emp[commitment.employee_id].append(commitment)
+    eff_now = now if now is not None else utc_now()
+    holds_by_emp: dict[UUID, list[PendingHoldEntry]] = defaultdict(list)
+    for entry in load_pending_holds(
+        session,
+        org_id,
+        valid_employee_ids=employee_ids,
+        window_start=from_week,
+        window_end=end_inclusive,
+        now=eff_now,
+    ):
+        holds_by_emp[UUID(entry.edge.person_id)].append(entry)
+    cutoff = eff_now - timedelta(days=FRESH_DAYS)
     result: dict[UUID, list[WeekLoad]] = {}
     for employee_id in employee_ids:
         result[employee_id] = []
+        emp_commitments = commitments_by_emp.get(employee_id, ())
+        emp_holds = holds_by_emp.get(employee_id, ())
         for offset in range(weeks):
             start = from_week + timedelta(weeks=offset)
+            week_end = start + timedelta(days=6)
             record = records.get((employee_id, start))
             days = sum(
                 not any(
@@ -135,6 +170,22 @@ def loads(
                 )
                 for d in range(5)
             )
+            committed = sum(
+                c.allocation_percent
+                for c in emp_commitments
+                if c.start_date <= week_end and c.end_date >= start
+            )
+            details = [
+                HoldLoad(
+                    allocation_percent=entry.edge.allocation_percent,
+                    expires_at=entry.patch.hold_expires_at,
+                )
+                for entry in emp_holds
+                if entry.patch.hold_expires_at is not None
+                and entry.edge.start_date <= week_end
+                and entry.edge.end_date >= start
+            ]
+            held = sum(h.allocation_percent for h in details)
             status: Literal["unconfirmed", "confirmed", "stale"] = (
                 "unconfirmed"
                 if record is None
@@ -168,9 +219,9 @@ def loads(
                     week_start=start,
                     capacity_percent=100 * days // 5,
                     other_percent=record.other_percent if record else None,
-                    platform_percent=0,
-                    hold_percent=0,
-                    holds=[],
+                    platform_percent=committed + held,
+                    hold_percent=held,
+                    holds=details,
                     status=status,
                     confirmed_at=record.confirmed_at if record else None,
                     legacy_start=False,
