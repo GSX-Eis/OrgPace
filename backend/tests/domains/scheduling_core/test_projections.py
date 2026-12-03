@@ -1265,3 +1265,28 @@ def test_nere2017_single_goal_diff_impact_propagates_fixed_external_conflict() -
     assert wi_map["w1"].blocked_by_work_ids == ("w2",)
     assert wi_map["w3"].blocked_by_work_ids == ("w1",)
     assert wi_map["w3"].after_effective_end > D20
+
+
+def test_nere2017_single_goal_partial_week_rcp() -> None:
+    p = _p("p", (), (WA(W1, 100, 100, 100, 0, None, "confirmed"),))
+    a = _w("a", W1, D5, alloc=60)
+    b = WN("b", "g2", "B", "D", W1, D5, allocation_percent=60)
+    g = WorldGraph(
+        (p,),
+        (GoalNode("g1", "G1", W1, D5),),
+        (a,),
+        commitments=(
+            _ce("ca", "p", "a", 60, W1, D5),
+            _ce("cb", "p", "b", 60, _d(3), D5),
+        ),
+        external_works=(b,),
+    )
+    dp = project_dependency(
+        g,
+        ProjectionScope(goal_ids=frozenset({"g1"}), window_start=W1, window_end=W1),
+    )
+    assert [(r.combined_load_percent, r.overloaded) for r in dp.resource_conflicts] == [
+        (120, True)
+    ]
+    assert dp.resource_constrained_critical_path == ("a", "b")
+    assert dp.resource_constrained_critical_path_days == 10

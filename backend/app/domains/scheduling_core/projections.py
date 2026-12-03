@@ -801,22 +801,25 @@ def _dep(graph: WorldGraph, ctx: _Ctx) -> DependencyProjection:
         **{w.work_id: w for w in graph.external_works},
         **{w.work_id: w for w in graph.works},
     }
-    ov_ext_wp = {
-        (wid, rc.person_id)
+    ov_ext_wpw = {
+        (wid, rc.person_id, rc.week_start)
         for rc in confs
         if rc.overloaded
         for wid in (rc.work_a, rc.work_b)
         if wid not in wmap and wid in all_wmap
     }
-    if ov_ext_wp:
-        rcp_wmap = {**wmap, **{wid: all_wmap[wid] for wid, _ in ov_ext_wp}}
+    if ov_ext_wpw:
+        rcp_wmap = {**wmap, **{wid: all_wmap[wid] for wid, _, _ in ov_ext_wpw}}
         ext_comms = tuple(
             sorted(
                 (
                     c
                     for c in graph.all_commitments()
-                    if (c.work_id, c.person_id) in ov_ext_wp
-                    and _in_w(c.start_date, c.end_date, ctx.sc)
+                    if c.allocation_percent > 0
+                    and any(
+                        (c.work_id, c.person_id, ws) in ov_ext_wpw
+                        for ws in iter_weeks(c.start_date, c.end_date)
+                    )
                 ),
                 key=lambda c: (c.work_id, c.person_id, c.start_date, c.commitment_id),
             )
