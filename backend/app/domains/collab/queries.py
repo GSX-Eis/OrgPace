@@ -210,6 +210,13 @@ class GoalSummary(_Out):
     created_at: datetime
 
 
+class CollaboratorCandidateOut(_Out):
+    id: UUID
+    display_name: str
+    department_id: UUID | None = None
+    department_name: str | None = None
+
+
 class GoalDetail(GoalSummary):
     visibility_mode: cp.VisibilityMode
     has_redacted_cross_department: bool = False
@@ -438,6 +445,46 @@ def list_goals(
         q = q.where(CG.status == status)
     rows = session.exec(q.order_by(col(CG.created_at).desc(), col(CG.id))).all()
     return [_gsum(g, principal, vis, u_map, gp)[0] for g in rows]
+
+
+def list_collaborator_candidates(
+    principal: Principal,
+    session: Session,
+    *,
+    is_authorized_global_planner: bool = False,
+    org_id: UUID | None = None,
+) -> list[CollaboratorCandidateOut]:
+    """List active collaborator invite candidates obeying VisibilityPolicy."""
+    vis = _setup(principal, session, org_id)
+    E, D, gp = om.Employee, om.Department, is_authorized_global_planner
+    q = (
+        select(E.id, E.display_name, E.department_id, D.name)
+        .outerjoin(
+            D, (col(D.org_id) == col(E.org_id)) & (col(D.id) == col(E.department_id))
+        )
+        .where(
+            E.org_id == principal.org_id,
+            E.employment_status == om.EmploymentStatus.ACTIVE,
+        )
+        .order_by(col(E.display_name), col(E.id))
+    )
+    return [
+        CollaboratorCandidateOut(
+            id=eid,
+            display_name=name,
+            department_id=did,
+            department_name=dname,
+        )
+        for eid, name, did, dname in session.exec(q).all()
+        if cp.VisibilityPolicy.can_view_person_detail(
+            principal,
+            mode=vis,
+            employee_org_id=principal.org_id,
+            employee_id=eid,
+            employee_department_id=did,
+            is_authorized_global_planner=gp,
+        )
+    ]
 
 
 def get_goal_detail(

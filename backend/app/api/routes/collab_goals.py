@@ -26,6 +26,13 @@ def list_collab_goals(
     return queries.list_goals(principal, session, status=status)
 
 
+@router.get("/collaborator-candidates")
+def list_collaborator_candidates(
+    principal: OrgPrincipalDep, session: SessionDep
+) -> list[queries.CollaboratorCandidateOut]:
+    return queries.list_collaborator_candidates(principal, session)
+
+
 @router.post("/goals", status_code=201)
 def create_collab_goal(
     principal: OrgPrincipalDep, session: SessionDep, body: queries.GoalCreateInput

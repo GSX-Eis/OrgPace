@@ -73,6 +73,8 @@
   "completedToast": "Marked completed. You can now submit completion feedback.",
   "errDateOrder": "End date cannot be earlier than start date. Please check and try again.",
   "errInvalid": "The submitted details or date window are invalid. Please check and try again.",
+  "errInsufficientData": "This member lacks recent workload confirmation. Unknown is not idle—please confirm weekly workload first.",
+  "errOverCapacity": "Member load exceeds regular capacity in this window. Enable the 30% elastic quota or adjust the dates or allocation and try again.",
   "errOverload": "Insufficient member capacity in this window. Please adjust the dates or allocation.",
   "errExpired": "This collaboration proposal has expired. Please submit again.",
   "focusedSection": "Focused Confirmation Proposal",
