@@ -143,7 +143,7 @@ def brain(db: Session, env: bi._Env) -> dict[str, Any]:  # noqa: F811
     db.get_one(cm.CollabGoal, env.gid).priority = 80
     sv = db.exec(select(SV).where(SV.org_id == oid)).one()
     fe = db.exec(select(CD).where(CD.org_id == oid, CD.key == "frontend")).one()
-    ma, bp, lo, lw, lc_a, lc_b = (uuid4() for _ in range(6))
+    ma, bp, lo, lw, lc_a, lc_b, u_ma = (uuid4() for _ in range(7))
     own, adm = env.users["owner"][0], env.users["admin"][0]
     ea, b1, mb = env.users["emp_a"][1], env.users["emp_b1"][1], env.users["emp_b2"][1]
     rq = [{"key": "backend", "minimum_level": "routine", "required": True}]
@@ -167,6 +167,10 @@ def brain(db: Session, env: bi._Env) -> dict[str, Any]:  # noqa: F811
     e_u = bi.om.Employee
     db_b = db.get_one(e_u, b1).department_id
     add(e_u, "id department_id display_name", (ma, env.da, "甲"), (bp, db_b, "乙"))
+    ml_ma = f"cbi-ma-{u_ma.hex[:8]}@t.local"
+    db.add(bi.User(id=u_ma, username=ml_ma, email=ml_ma, hashed_password="x"))
+    db.flush()
+    add(bi.om.OrgMembership, "user_id employee_id", (u_ma, ma))
     add(bi.em.Evidence, e_c, (bp, K, "manual", "m1", "m", {}, V, {}, "h1"))
     add(bi.cap.CapacityWeek, cw_c, (ma, w2, 10, adm), (bp, w2, 0, adm))
     pv_r = (ma, 1, sv.id, {"claims": cl}, bi.NOW, {"actor_type": "user"})
