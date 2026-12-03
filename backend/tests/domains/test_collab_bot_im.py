@@ -1525,7 +1525,7 @@ def test_nere1987_ops_schema_and_sanitized_diagnostics(db: Session, env: _Env) -
         ([_wop(drop="deliverable")], ("ops[0](add_work).work.deliverable",), ()),
         (
             [{"op": "remove_work", "work_id": "w1", "绝密员工张三": "secret"}],
-            ("ops[0](remove_work)", "多余字段"),
+            ("ops[0](remove_work)", "unexpected extra field"),
             ("绝密员工张三", "secret"),
         ),
         (

@@ -950,71 +950,42 @@ def _format_ops_validation_error(exc: ValidationError) -> str:
         loc, etype, ctx = err.get("loc", ()), err.get("type", ""), err.get("ctx") or {}
         if etype == "extra_forbidden" and loc:
             items.append(
-                tr(
-                    "{path}: 存在多余字段，请仅使用 Schema 允许的字段",
-                    path=_format_loc(loc[:-1]),
-                )
+                f"{_format_loc(loc[:-1])}: unexpected extra field(s); use schema fields only"
             )
             continue
         path = _format_loc(loc)
         raw_err = str(ctx.get("error", ""))
         if etype in ("missing", "union_tag_not_found"):
-            items.append(
-                tr(
-                    "{path}: 缺少必填字段",
-                    path=f"{path}.op" if etype == "union_tag_not_found" else path,
-                )
-            )
+            target = f"{path}.op" if etype == "union_tag_not_found" else path
+            items.append(f"{target}: missing required field")
         elif etype == "union_tag_invalid":
-            items.append(
-                tr(
-                    "{path}.op: 不支持的 op 类型，仅允许 {allowed}",
-                    path=path,
-                    allowed=_ALLOWED_OP_LIST,
-                )
-            )
+            items.append(f"{path}.op: unsupported op; allowed={_ALLOWED_OP_LIST}")
         elif etype == "literal_error":
-            items.append(
-                tr(
-                    "{path}: 枚举值无效，仅允许 {expected}",
-                    path=path,
-                    expected=str(ctx.get("expected", "")),
-                )
-            )
+            items.append(f"{path}: invalid value; allowed={ctx.get('expected', '')}")
         elif etype.startswith("date_") or (
             etype == "value_error" and "YYYY-MM-DD" in raw_err
         ):
-            items.append(tr("{path}: 日期格式无效，须为 YYYY-MM-DD", path=path))
+            items.append(f"{path}: invalid date format; expected YYYY-MM-DD")
         elif etype == "value_error" and "work_dependency_invalid" in raw_err:
             items.append(
-                tr(
-                    "{path}: work_dependency 仅允许 kind 为 finish_to_start 或 start_to_start 且 work_id 必须为 null",
-                    path=path,
-                )
+                f"{path}: work_dependency requires kind in finish_to_start/start_to_start and work_id=null"
             )
         elif etype == "value_error" and "person_collaboration_invalid" in raw_err:
             items.append(
-                tr(
-                    "{path}: person_collaboration 仅允许 kind 为 co_create/mentor_review/handoff/parallel 且 work_id 不能为空",
-                    path=path,
-                )
+                f"{path}: person_collaboration requires kind in co_create/mentor_review/handoff/parallel and non-empty work_id"
             )
         elif etype == "value_error" and "patch_meta_empty" in raw_err:
-            items.append(
-                tr("{path}: patch_meta 至少需要 note 或 allow_elastic", path=path)
-            )
+            items.append(f"{path}: patch_meta requires note or allow_elastic")
         else:
-            items.append(tr("{path}: 字段类型或数值范围无效", path=path))
-    if not items:
-        return tr("协作方案格式有误，请核对后重试")
-    return tr("协作方案格式有误：{detail}", detail=tr("；").join(items))
+            items.append(f"{path}: invalid field type or value range")
+    base = tr("协作方案格式有误，请核对后重试")
+    return f"{base}: {'; '.join(items)}" if items else base
 
 
 def _format_patch_invalid(exc: patch_codec.PatchInvalid) -> str:
     detail = exc.detail.strip() if isinstance(exc.detail, str) else ""
-    if not detail:
-        return tr("协作方案格式有误，请核对后重试")
-    return tr("协作方案格式有误：{detail}", detail=_sanitize_note(detail))
+    base = tr("协作方案格式有误，请核对后重试")
+    return f"{base}: {_sanitize_note(detail)}" if detail else base
 
 
 def _run_preview(
