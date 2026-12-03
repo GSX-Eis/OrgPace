@@ -23,11 +23,7 @@ from app.domains.chat_runtime.admission import (
     BotQuotaPaused,
     BotRateLimited,
 )
-from app.domains.chat_runtime.presentation import (
-    DEADLINE_MESSAGE,
-    LIMIT_EXCEEDED_MESSAGE,
-    retry_time,
-)
+from app.domains.chat_runtime.presentation import DEADLINE_MESSAGE, retry_time
 from app.domains.chat_runtime.store import SessionNotFound
 from app.domains.model.client import (
     ModelRateLimited,
@@ -81,8 +77,6 @@ def _error_message(error: Exception) -> str:
     if isinstance(error, ModelUnavailable):
         if error.code == "deadline":
             return tr(DEADLINE_MESSAGE)
-        if error.code == "limit_exceeded":
-            return tr(LIMIT_EXCEEDED_MESSAGE)
         if isinstance(error, ModelServiceError):
             return tr(str(error))
         return tr("模型服务暂时不可用，请稍后重试")

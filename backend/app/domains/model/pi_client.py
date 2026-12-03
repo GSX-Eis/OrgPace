@@ -124,8 +124,8 @@ class TurnResult(BaseModel):
     session_state: dict[str, JsonValue] | None = Field(default=None, repr=False)
     text: str
     stop_reason: Literal["stop", "length", "toolUse", "aborted"]
-    model_calls: int = Field(ge=0, le=16)
-    tool_calls: int = Field(ge=0, le=32)
+    model_calls: int = Field(ge=0, le=8)
+    tool_calls: int = Field(ge=0, le=16)
 
 
 def _error(event: dict[str, JsonValue]) -> None:

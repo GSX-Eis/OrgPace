@@ -202,9 +202,6 @@ def turn(
             except Exception:
                 logger.warning("Bot processing receipt failed")
         if setting is None or not setting.enabled or not setting.model:
-            if stream is not None:
-                session.turn_count += 1
-                store.append_message(db, session, "user", user_payload)
             return _save(
                 db,
                 session,

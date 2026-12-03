@@ -16,11 +16,7 @@ from app.domains.chat_runtime.admission import (
     BotQuotaPaused,
     BotRateLimited,
 )
-from app.domains.chat_runtime.presentation import (
-    DEADLINE_MESSAGE,
-    LIMIT_EXCEEDED_MESSAGE,
-    retry_time,
-)
+from app.domains.chat_runtime.presentation import DEADLINE_MESSAGE, retry_time
 from app.domains.chat_runtime.store import append_message, save_state
 from app.domains.model import pi_client
 from app.domains.model.client import ModelServiceError, ModelUnavailable
@@ -91,8 +87,6 @@ def execute_turn[T](
             active_notice = spec.notice
             if active_notice and stream:
                 stream.on_text(active_notice + "\n")
-            if not db.new and not db.dirty and not db.deleted:
-                db.rollback()
             result = pi_client.run_turn(
                 spec.config,
                 mode="chat",
@@ -108,9 +102,6 @@ def execute_turn[T](
                 stream.check()
             if result.stop_reason != "stop":
                 raise ModelUnavailable()
-            if stream:
-                session.turn_count += 1
-                append_message(db, session, "user", user_payload)
             return on_success(result, active_notice)
     except pi_client.TurnCancelled:
         return on_cancelled()
@@ -140,8 +131,6 @@ def execute_turn[T](
         message = (
             tr(DEADLINE_MESSAGE)
             if error.code == "deadline"
-            else tr(LIMIT_EXCEEDED_MESSAGE)
-            if error.code == "limit_exceeded"
             else tr(str(error))
             if isinstance(error, ModelServiceError)
             else tr(error_copy.model_unavailable)

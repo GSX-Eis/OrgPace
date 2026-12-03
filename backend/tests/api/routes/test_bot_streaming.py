@@ -311,39 +311,6 @@ def test_stream_error_finishes_with_original_fallback(
     assert history[1]["payload"] == result
 
 
-def test_stream_limit_exceeded_keeps_dedicated_bilingual_copy(
-    db: Session,
-    client: TestClient,
-    demo: tuple,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from app.domains.bot.presentation import LIMIT_EXCEEDED_MESSAGE
-    from app.domains.chat_runtime.streaming import _error_message
-    from app.i18n import tr, use_locale
-
-    url, query, auth = setup(db, client, demo)
-
-    def fail(*_args: Any, **_kwargs: Any) -> Any:
-        raise ModelUnavailable("模型调用次数达到上限", code="limit_exceeded")
-
-    monkeypatch.setattr(pi_client, "run_turn", fail)
-    response = client.post(
-        url + "/turns",
-        params=query,
-        headers=auth["employee"],
-        json={"text": "复杂规划"},
-    )
-    result = final_response(response)
-    assert result["messages"][0]["text"] == LIMIT_EXCEEDED_MESSAGE
-    assert "模型服务暂时不可用" not in result["messages"][0]["text"]
-    with use_locale("en"):
-        en_msg = _error_message(
-            ModelUnavailable("模型调用次数达到上限", code="limit_exceeded")
-        )
-        assert en_msg == tr(LIMIT_EXCEEDED_MESSAGE)
-        assert "temporarily unavailable" not in en_msg.lower()
-
-
 def test_cancel_checked_between_pi_events(fake_pi: Event) -> None:
     stream = pi_client.TurnStream(
         str(uuid4()),

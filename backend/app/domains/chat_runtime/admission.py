@@ -175,16 +175,14 @@ def begin_turn(
         if cancelled is None:
             row.turn_count += 1
             append_message(db, row, "user", user_payload)
-        starting_turn_count = row.turn_count
         db.commit()
         lease = new_lease
-        yield row
         if cancelled is not None:
-            if cancelled.is_set():
-                raise TurnCancelled()
-            if row.turn_count == starting_turn_count:
-                row.turn_count += 1
-                append_message(db, row, "user", user_payload)
+            row.turn_count += 1
+            append_message(db, row, "user", user_payload)
+        yield row
+        if cancelled is not None and cancelled.is_set():
+            raise TurnCancelled()
         db.commit()
     except ModelRateLimited as error:
         db.rollback()

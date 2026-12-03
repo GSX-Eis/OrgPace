@@ -154,14 +154,14 @@ def test_pending_reply(
 
     def model(*args: object, **kwargs: object) -> TurnResult:
         result = original_model(*args, **kwargs)
-        # Streaming turns release org locks during model execution (NERE-1994), so personnel writes proceed unblocked.
+        # Web's uncommitted user message holds an org FK lock until turn commit.
         if when == "model" and change != "unchanged":
-            personnel(change)
+            personnel(change, blocked=channel == "web")
         return result
 
     def turn(*args: object, **kwargs: object) -> s.TurnResponse:
         result = original_turn(*args, **kwargs)
-        if change != "unchanged" and when == "completed":
+        if change != "unchanged" and (when == "completed" or channel == "web"):
             personnel(change)
         return result
 
