@@ -651,3 +651,84 @@ def test_tool_error_rolls_back_only_failed_tool(
     assert session.turn_count == 4
     db.commit()
     assert db.get(type(session), session.id).turn_count == 4
+
+
+def test_stream_read_tool_ends_transaction(
+    demo: tuple, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from threading import Event
+
+    from app.domains.model.pi_client import TurnStream
+
+    p = principal_for(db, demo[1]["E02"].org_id)
+    enable(db, p.org_id)
+    row = store.create_session(db, p)
+
+    def model(*_args: object, **kwargs: object) -> TurnResult:
+        result = kwargs["on_tool_call"]("get_my_requests", {})
+        assert "error" not in result
+        assert not db.in_transaction()
+        return TurnResult(text="完成", stop_reason="stop", model_calls=2, tool_calls=1)
+
+    monkeypatch.setattr(core.pi_client, "run_turn", model)
+    stream = TurnStream("read", lambda _: None, lambda *_: None, Event())
+    assert (
+        core.turn(db, p, row.id, "查询请求", stream=stream).messages[0].text == "完成"
+    )
+
+
+@pytest.mark.parametrize("outcome", ["stop", "deadline", "cancelled"])
+def test_write_tool_retains_turn_transaction_across_later_read_tool(
+    demo: tuple,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+) -> None:
+    from threading import Event
+
+    from sqlmodel import select
+
+    from app.domains.capability.models import CapabilityProposal
+    from app.domains.model.pi_client import TurnCancelled, TurnStream
+
+    p = principal_for(db, demo[1]["E02"].org_id)
+    enable(db, p.org_id)
+    row = store.create_session(db, p)
+    stream = TurnStream("write-then-read", lambda _: None, lambda *_: None, Event())
+
+    def model(*_args: object, **kwargs: object) -> TurnResult:
+        on_tool = kwargs["on_tool_call"]
+        res = on_tool(
+            "suggest_capability",
+            {
+                "name": "系统架构治理",
+                "description": "跨团队架构评审",
+                "reason": "工作需要",
+            },
+        )
+        assert "error" not in res
+        assert db.in_transaction()
+        profile = on_tool("get_my_profile", {})
+        assert "error" not in profile
+        assert db.in_transaction()
+        if outcome == "deadline":
+            raise ModelUnavailable(code="deadline")
+        if outcome == "cancelled":
+            raise TurnCancelled()
+        return TurnResult(
+            text="已保留", stop_reason="stop", model_calls=2, tool_calls=2
+        )
+
+    monkeypatch.setattr(core.pi_client, "run_turn", model)
+    response = core.turn(db, p, row.id, "提建议再看画像", stream=stream)
+    db.rollback()
+    proposals = db.exec(
+        select(CapabilityProposal).where(CapabilityProposal.org_id == p.org_id)
+    ).all()
+    assert len(proposals) == (1 if outcome == "stop" else 0)
+    if outcome == "cancelled":
+        assert response.messages == []
+    else:
+        assert response.messages[0].text == (
+            "已保留" if outcome == "stop" else DEADLINE_MESSAGE
+        )

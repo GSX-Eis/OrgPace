@@ -528,12 +528,32 @@ def request_card(cards: list[s.Message], card: s.PreviewCard | s.StatusCard) -> 
     cards.append(card)
 
 
+def _record_request_id(
+    db: Session,
+    session: BotSession,
+    request_id: UUID,
+    recorded_request_ids: list[UUID] | None,
+) -> None:
+    if recorded_request_ids is not None:
+        if (
+            request_id not in session.request_ids
+            and request_id not in recorded_request_ids
+        ):
+            recorded_request_ids.append(request_id)
+        return
+    if request_id not in session.request_ids:
+        session.request_ids = [*session.request_ids, request_id]
+        db.add(session)
+
+
 def pending_overlap(
     db: Session,
     p: Principal,
     session: BotSession,
     cards: list[s.Message],
     items: list[ItemInput],
+    *,
+    recorded_request_ids: list[UUID] | None = None,
 ) -> tuple[list[ItemInput], dict[str, JsonValue]]:
     keys = {item.capability_key for item in items}
     blocked: set[str] = set()
@@ -587,9 +607,7 @@ def pending_overlap(
                 ],
             }
         )
-        if request.id not in session.request_ids:
-            session.request_ids = [*session.request_ids, request.id]
-            db.add(session)
+        _record_request_id(db, session, request.id, recorded_request_ids)
         request_card(
             cards, status_card(name_levels(db, p, s.Request.model_validate(request)))
         )
@@ -689,6 +707,7 @@ def call(
     on_collab_read: Callable[[set[str]], None] | None = None,
     drafted_ids: list[UUID] | None = None,
     decided_review_ids: list[UUID] | None = None,
+    recorded_request_ids: list[UUID] | None = None,
     turn_text: str | None = None,
     refreshed_forecast: list[bool] | None = None,
 ) -> JsonValue:
@@ -704,6 +723,7 @@ def call(
         on_collab_read=on_collab_read,
         drafted_ids=drafted_ids,
         decided_review_ids=decided_review_ids,
+        recorded_request_ids=recorded_request_ids,
         turn_text=turn_text,
         refreshed_forecast=refreshed_forecast,
     )
@@ -713,6 +733,9 @@ def call(
     previous_drafts = drafted_ids[:] if drafted_ids is not None else None
     previous_decisions = (
         decided_review_ids[:] if decided_review_ids is not None else None
+    )
+    previous_request_ids = (
+        recorded_request_ids[:] if recorded_request_ids is not None else None
     )
     result: JsonValue
     try:
@@ -748,6 +771,8 @@ def call(
         drafted_ids[:] = previous_drafts
     if decided_review_ids is not None and previous_decisions is not None:
         decided_review_ids[:] = previous_decisions
+    if recorded_request_ids is not None and previous_request_ids is not None:
+        recorded_request_ids[:] = previous_request_ids
     return redact(result)
 
 
@@ -763,6 +788,7 @@ def _call(
     on_collab_read: Callable[[set[str]], None] | None = None,
     drafted_ids: list[UUID] | None = None,
     decided_review_ids: list[UUID] | None = None,
+    recorded_request_ids: list[UUID] | None = None,
     turn_text: str | None = None,
     refreshed_forecast: list[bool] | None = None,
 ) -> JsonValue:
@@ -928,7 +954,14 @@ def _call(
         changed_items, skipped_keys = _filter_unchanged_items(db, p, body.items)
         if not changed_items:
             return {"error": "没有实际改动的内容，请说明需要修改的能力或新内容"}
-        remaining, notice = pending_overlap(db, p, session, cards, changed_items)
+        remaining, notice = pending_overlap(
+            db,
+            p,
+            session,
+            cards,
+            changed_items,
+            recorded_request_ids=recorded_request_ids,
+        )
         if notice and not remaining:
             if skipped_keys:
                 notice["skipped_unchanged"] = cast(JsonValue, skipped_keys)
@@ -971,9 +1004,7 @@ def _call(
     blocked_drafts: list[JsonValue] = []
     if isinstance(result, (s.Request, s.Preview)):
         request_id = result.id if isinstance(result, s.Request) else result.request_id
-        if request_id not in session.request_ids:
-            session.request_ids = [*session.request_ids, request_id]
-            db.add(session)
+        _record_request_id(db, session, request_id, recorded_request_ids)
         if name == "draft_update_request":
             if drafted_ids is not None and request_id not in drafted_ids:
                 drafted_ids.append(request_id)
@@ -990,9 +1021,7 @@ def _call(
                 blocked_drafts.append(blocked)
     if isinstance(result, s.Requests):
         for request in result.data:
-            if request.id not in session.request_ids:
-                session.request_ids = [*session.request_ids, request.id]
-                db.add(session)
+            _record_request_id(db, session, request.id, recorded_request_ids)
             if request.status in ("draft", "pending_owner"):
                 if drafted_ids and request.id != drafted_ids[-1]:
                     continue

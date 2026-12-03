@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from time import monotonic
 
 from pydantic import JsonValue
+from sqlalchemy import event
+from sqlalchemy.orm import ORMExecuteState
 from sqlmodel import Session
 
 from app.authz.principal import Principal
@@ -49,6 +51,63 @@ class PiTurnSpec:
     notice: str = ""
 
 
+def _run_with_readonly_release(
+    db: Session,
+    spec: PiTurnSpec,
+) -> pi_client.TurnResult:
+    """Release read-only transactions between model waits while preserving writes."""
+    tx_has_writes = False
+    is_real_session = isinstance(db, Session)
+
+    def _on_flush(sess: object, _flush_context: object, _instances: object) -> None:
+        nonlocal tx_has_writes
+        if sess is db and (db.new or db.dirty or db.deleted):
+            tx_has_writes = True
+
+    def _on_execute(state: ORMExecuteState) -> None:
+        nonlocal tx_has_writes
+        if (
+            state.is_insert
+            or state.is_update
+            or state.is_delete
+            or getattr(state.statement, "_for_update_arg", None) is not None
+        ):
+            tx_has_writes = True
+
+    def on_tool_call(name: str, args: dict[str, JsonValue]) -> JsonValue:
+        try:
+            return spec.on_tool_call(name, args)
+        finally:
+            if (
+                not tx_has_writes
+                and not db.new
+                and not db.dirty
+                and not db.deleted
+                and db.in_transaction()
+            ):
+                db.rollback()
+
+    if is_real_session:
+        event.listen(db, "before_flush", _on_flush)
+        event.listen(db, "do_orm_execute", _on_execute)
+    try:
+        return pi_client.run_turn(
+            spec.config,
+            mode="chat",
+            images=spec.images,
+            session_state=spec.session_state,
+            system_prompt=spec.system_prompt,
+            input=spec.input_text,
+            tools=spec.tools,
+            on_tool_call=on_tool_call,
+            stream=spec.stream,
+        )
+    finally:
+        if is_real_session:
+            event.remove(db, "before_flush", _on_flush)
+            event.remove(db, "do_orm_execute", _on_execute)
+
+
 def execute_turn[T](
     db: Session,
     principal: Principal,
@@ -91,19 +150,9 @@ def execute_turn[T](
             active_notice = spec.notice
             if active_notice and stream:
                 stream.on_text(active_notice + "\n")
-            if not db.new and not db.dirty and not db.deleted:
+            if not db.new and not db.dirty and not db.deleted and db.in_transaction():
                 db.rollback()
-            result = pi_client.run_turn(
-                spec.config,
-                mode="chat",
-                images=spec.images,
-                session_state=spec.session_state,
-                system_prompt=spec.system_prompt,
-                input=spec.input_text,
-                tools=spec.tools,
-                on_tool_call=spec.on_tool_call,
-                stream=spec.stream,
-            )
+            result = _run_with_readonly_release(db, spec)
             if stream:
                 stream.check()
             if result.stop_reason != "stop":

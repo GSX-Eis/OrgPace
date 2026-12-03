@@ -669,3 +669,195 @@ def test_streaming_turn_releases_org_locks_and_preserves_counts(
         "异常降级输入",
         "未启用模型输入",
     ]
+
+
+def test_streaming_multistep_read_tools_release_locks_and_defer_request_ids(
+    isolated_demo: tuple, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlmodel import col
+
+    from app.domains.bot import core
+    from app.domains.capability.models import (
+        CapabilityDefinition,
+        CapabilitySchemaVersion,
+        SchemaStatus,
+    )
+    from app.domains.capacity.models import CapacitySetting
+    from app.domains.change_request import employee as cr_employee
+    from app.domains.change_request.models import ChangeOp
+    from app.domains.change_request.schemas import ItemInput
+    from app.domains.model.client import ModelUnavailable
+    from app.domains.model.pi_client import TurnResult, TurnStream
+    from app.domains.org.departments import DepartmentUpdate, update_department
+    from app.domains.org.models import Department
+    from app.models import User
+
+    _, people, _ = isolated_demo
+    org_id = people["E02"].org_id
+    admin_u = db.exec(
+        select(User)
+        .join(OrgMembership, col(OrgMembership.user_id) == col(User.id))
+        .join(RoleGrant, col(RoleGrant.membership_id) == col(OrgMembership.id))
+        .where(
+            OrgMembership.org_id == org_id,
+            RoleGrant.role == Role.ORG_ADMIN,
+            col(User.is_superuser).is_(False),
+        )
+    ).one()
+    emp_u = db.exec(
+        select(User)
+        .join(OrgMembership, col(OrgMembership.user_id) == col(User.id))
+        .where(
+            OrgMembership.org_id == org_id,
+            OrgMembership.employee_id == people["E02"].id,
+        )
+    ).one()
+    db.add(
+        ModelSetting(
+            org_id=org_id,
+            updated_by_user_id=admin_u.id,
+            enabled=True,
+            kind="cloud_api",
+            provider="openai-compatible",
+            model="synthetic",
+            base_url="http://127.0.0.1/v1",
+        )
+    )
+    cap_setting = db.exec(
+        select(CapacitySetting).where(CapacitySetting.org_id == org_id)
+    ).first()
+    if cap_setting is None:
+        db.add(
+            CapacitySetting(org_id=org_id, enabled=True, updated_by_user_id=admin_u.id)
+        )
+    else:
+        cap_setting.enabled = True
+        db.add(cap_setting)
+    cap_key = db.exec(
+        select(CapabilityDefinition.key)
+        .join(
+            CapabilitySchemaVersion,
+            (col(CapabilitySchemaVersion.org_id) == col(CapabilityDefinition.org_id))
+            & (
+                col(CapabilitySchemaVersion.id)
+                == col(CapabilityDefinition.schema_version_id)
+            ),
+        )
+        .where(
+            CapabilityDefinition.org_id == org_id,
+            CapabilitySchemaVersion.status == SchemaStatus.ACTIVE,
+        )
+    ).first()
+    assert cap_key is not None
+    p, admin_p = (
+        get_org_principal(org_id, emp_u, db),
+        get_org_principal(org_id, admin_u, db),
+    )
+    draft_req = cr_employee.save_draft(
+        p,
+        db,
+        [ItemInput(op=ChangeOp.ADD, capability_key=cap_key, statement="多步测试草稿")],
+    )
+    db.commit()
+    dept = db.exec(select(Department).where(Department.org_id == org_id)).first()
+    assert dept is not None
+    sess_ok = store.create_session(db, p)
+    sess_fail = store.create_session(db, p)
+
+    def mk_s(tag: str) -> TurnStream:
+        return TurnStream(tag, lambda _t: None, lambda *_a: None, Event())
+
+    # 1. Multi-step read & coordination callbacks release tx between waits and persist request_ids on success.
+    entered, release = Event(), Event()
+
+    def multistep_run(*_a: object, **kwargs: object) -> TurnResult:
+        on_tool = kwargs["on_tool_call"]
+        req_out = on_tool("get_my_requests", {})
+        assert "error" not in req_out and not turn_db.in_transaction()
+        coord_out = on_tool(
+            "coordination",
+            {
+                "function": "inspect_people",
+                "arguments": {"window_start": "2026-12-07", "window_end": "2026-12-20"},
+            },
+        )
+        assert "error" not in coord_out and not turn_db.in_transaction()
+        entered.set()
+        assert release.wait(timeout=5)
+        return TurnResult(
+            text="多步完成", stop_reason="stop", model_calls=3, tool_calls=2
+        )
+
+    monkeypatch.setattr(core.pi_client, "run_turn", multistep_run)
+    with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as turn_db:
+        fut = pool.submit(
+            core.turn, turn_db, p, sess_ok.id, "多步读取", stream=mk_s("ok")
+        )
+        assert entered.wait(timeout=5)
+        with Session(engine) as admin_db:
+            admin_db.execute(text("SET LOCAL lock_timeout = '500ms'"))
+            locks = admin_db.execute(
+                text(
+                    "SELECT count(*) FROM pg_locks l "
+                    "JOIN pg_database d ON l.database = d.oid "
+                    "JOIN pg_class c ON l.relation = c.oid "
+                    "WHERE d.datname = current_database() "
+                    "AND c.relname = 'organization' AND l.mode = 'RowShareLock' "
+                    "AND l.pid <> pg_backend_pid()"
+                )
+            ).scalar_one()
+            assert locks == 0
+            upd = DepartmentUpdate(name="多步并发改名")
+            assert (
+                update_department(admin_db, admin_p, dept.id, upd).name
+                == "多步并发改名"
+            )
+        release.set()
+        assert fut.result(timeout=10).messages[0].text == "多步完成"
+
+    # 2. Cancelled turn after multi-step read tools writes nothing and leaves request_ids empty.
+    cs = mk_s("cancel-multi")
+
+    def cancel_run(*_a: object, **kwargs: object) -> TurnResult:
+        on_tool = kwargs["on_tool_call"]
+        assert "error" not in on_tool("get_my_requests", {})
+        assert not db.in_transaction()
+        assert "error" not in on_tool(
+            "coordination",
+            {
+                "function": "inspect_people",
+                "arguments": {"window_start": "2026-12-07", "window_end": "2026-12-20"},
+            },
+        )
+        assert not db.in_transaction()
+        cs.cancelled.set()
+        return TurnResult(text="x", stop_reason="stop", model_calls=2, tool_calls=2)
+
+    monkeypatch.setattr(core.pi_client, "run_turn", cancel_run)
+    assert core.turn(db, p, sess_fail.id, "多步取消", stream=cs).messages == []
+
+    # 3. Fallback after multi-step read tools keeps user -> assistant order and leaves request_ids empty.
+    def fallback_run(*_a: object, **kwargs: object) -> TurnResult:
+        on_tool = kwargs["on_tool_call"]
+        assert "error" not in on_tool("get_my_requests", {})
+        assert not db.in_transaction()
+        raise ModelUnavailable("unavailable")
+
+    monkeypatch.setattr(core.pi_client, "run_turn", fallback_run)
+    core.turn(db, p, sess_fail.id, "多步降级", stream=mk_s("fallback-multi"))
+
+    db.expire_all()
+    row_ok = db.get(BotSession, sess_ok.id)
+    row_fail = db.get(BotSession, sess_fail.id)
+    assert (
+        row_ok is not None
+        and row_ok.turn_count == 1
+        and draft_req.id in row_ok.request_ids
+    )
+    assert [m.role for m in store.messages_for(db, row_ok)] == ["user", "assistant"]
+    assert (
+        row_fail is not None and row_fail.turn_count == 1 and row_fail.request_ids == []
+    )
+    fail_msgs = store.messages_for(db, row_fail)
+    assert [m.role for m in fail_msgs] == ["user", "assistant"]
+    assert fail_msgs[0].payload["text"] == "多步降级"
