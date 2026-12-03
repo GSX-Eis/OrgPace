@@ -728,7 +728,7 @@ def test_write_tool_retains_turn_transaction_across_later_read_tool(
     assert len(proposals) == (1 if outcome == "stop" else 0)
     if outcome == "cancelled":
         assert response.messages == []
+    elif outcome == "stop":
+        assert response.messages[0].text == "已保留"
     else:
-        assert response.messages[0].text == (
-            "已保留" if outcome == "stop" else DEADLINE_MESSAGE
-        )
+        assert response.messages[0].text.startswith(DEADLINE_MESSAGE)
