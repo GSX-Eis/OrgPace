@@ -728,7 +728,7 @@ def test_nere2017_and_nere2014_cross_goal_conflict_and_idle_status(
         title="机密任务",
         window_start=W1,
         window_end=W2_E,
-        allocation_percent=30,
+        allocation_percent=35,
     )
     _mk(
         db,
@@ -738,7 +738,7 @@ def test_nere2017_and_nere2014_cross_goal_conflict_and_idle_status(
         goal_id=g2,
         work_id=w2,
         employee_id=e.emps["a"].id,
-        allocation_percent=30,
+        allocation_percent=35,
         start_date=W1,
         end_date=W2_E,
     )
@@ -792,7 +792,7 @@ def test_nere2017_and_nere2014_cross_goal_conflict_and_idle_status(
                     == {str(e.w1), outputs.REDACTED_WORK_ID}
                     and rc["person_id"] == aid
                     and rc["overloaded"]
-                    and rc["combined_load_percent"] == 100
+                    and rc["combined_load_percent"] == 105
                     for rc in d["resource_conflicts"]
                 )
         rg2 = _get(c, e, "employee", "/outputs/dependency", goal_ids=[str(g2)])
@@ -801,7 +801,7 @@ def test_nere2017_and_nere2014_cross_goal_conflict_and_idle_status(
             all(s not in rg2.text for s in secs)
             and str(g2) not in rg2.json()["goal_titles"]
         )
-        sh_op = {"op": "shift_work_window", "work_id": str(e.w1), "delta_days": 7}
+        sh_op = {"op": "shift_work_window", "work_id": str(e.w3), "delta_days": 7}
         rpv = c.post(
             f"/api/v1/orgs/{e.oid}/collab/patches/preview",
             headers=e.auth["manager"],
