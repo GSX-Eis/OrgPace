@@ -184,20 +184,18 @@ def _request(
     session: Session,
     request_id: UUID,
     *,
-    lock: bool = True,
+    share: bool = False,
 ) -> ProfileChangeRequest:
-    stmt = (
+    row = session.exec(
         select(ProfileChangeRequest)
         .where(
             ProfileChangeRequest.org_id == principal.org_id,
             ProfileChangeRequest.subject_employee_id == employee_id(principal),
             ProfileChangeRequest.id == request_id,
         )
+        .with_for_update(read=share)
         .execution_options(populate_existing=True)
-    )
-    if lock:
-        stmt = stmt.with_for_update()
-    row = session.exec(stmt).one_or_none()
+    ).one_or_none()
     if row is None:
         raise EmployeeRecordNotFound()
     return row
@@ -584,7 +582,7 @@ def preview(
     for_submission: bool = False,
 ) -> RequestPreview:
     _lock_organization(principal, session)
-    request = _request(principal, session, request_id, lock=for_submission)
+    request = _request(principal, session, request_id, share=not for_submission)
     if for_submission and request.status not in (
         RequestStatus.DRAFT,
         RequestStatus.PENDING_OWNER,
