@@ -1290,3 +1290,120 @@ def test_nere2017_single_goal_partial_week_rcp() -> None:
     ]
     assert dp.resource_constrained_critical_path == ("a", "b")
     assert dp.resource_constrained_critical_path_days == 10
+
+
+def test_single_goal_external_block_respects_early_commitment() -> None:
+    w4, w5 = date(2026, 11, 23), date(2026, 11, 30)
+    e5 = date(2026, 12, 4)
+    was = tuple(
+        WA(w, 100, 100, 100, 0, None, "confirmed") for w in (W1, W2, W3, w4, w5)
+    )
+    p = _p("p", (), was)
+    a = _w("a", W2, D13, alloc=60)
+    b = WN("b", "g2", "B", "D", W3, D20, allocation_percent=60)
+    g = WorldGraph(
+        (p,),
+        (GoalNode("g1", "G", W1, e5), GoalNode("g2", "G2", W3, D20)),
+        (a, b),
+        commitments=(
+            _ce("ca", "p", "a", 60, W1, D13),
+            _ce("cb", "p", "b", 60, W3, D20),
+        ),
+    )
+    scope = ProjectionScope(goal_ids=frozenset({"g1"}))
+    assert not project_dependency(g, scope).resource_conflicts
+    h = ap(g, GP((RT("work_delay", work_id="a", delay_days=7),)))
+    wi = diff_impact(g, h, scope).work_impacts[0]
+    assert (wi.after_effective_end, wi.cascade_delay_days) == (e5, 21)
+
+
+@pytest.mark.parametrize(
+    ("commit_start", "exp_end", "exp_delay"),
+    [
+        pytest.param(_d(6), date(2026, 11, 30), 17, id="nere2069-neg-3d-offset"),
+        pytest.param(W2, date(2026, 11, 27), 14, id="nere2069-zero-offset"),
+        pytest.param(_d(11), date(2026, 11, 27), 14, id="nere2069-pos-2d-offset"),
+    ],
+)
+def test_single_goal_external_block_commitment_offset_boundaries(
+    commit_start: date, exp_end: date, exp_delay: int
+) -> None:
+    w4, w5 = date(2026, 11, 23), date(2026, 11, 30)
+    e5 = date(2026, 12, 4)
+    was = tuple(
+        WA(w, 100, 100, 100, 0, None, "confirmed") for w in (W1, W2, W3, w4, w5)
+    )
+    p = _p("p", (), was)
+    a = _w("a", W2, D13, alloc=60)
+    b = WN("b", "g2", "B", "D", W3, D20, allocation_percent=60)
+    g = WorldGraph(
+        (p,),
+        (GoalNode("g1", "G", W1, e5), GoalNode("g2", "G2", W3, D20)),
+        (a, b),
+        commitments=(
+            _ce("ca", "p", "a", 60, commit_start, D13),
+            _ce("cb", "p", "b", 60, W3, D20),
+        ),
+    )
+    scope = ProjectionScope(goal_ids=frozenset({"g1"}))
+    assert not project_dependency(g, scope).resource_conflicts
+    h = ap(g, GP((RT("work_delay", work_id="a", delay_days=7),)))
+    wi = diff_impact(g, h, scope).work_impacts[0]
+    assert (wi.after_effective_end, wi.cascade_delay_days, wi.blocked_by_work_ids) == (
+        exp_end,
+        exp_delay,
+        ("b",),
+    )
+    # Re-verifying the reported cascade shift clears the external conflict completely.
+    shift_from_after = exp_delay - wi.direct_delay_days
+    h_resolved = ap(
+        h,
+        GP(
+            (
+                RT(
+                    "work_delay",
+                    work_id="a",
+                    delay_days=shift_from_after,
+                    shift_commitments=True,
+                ),
+            )
+        ),
+    )
+    assert not project_dependency(h_resolved, scope).resource_conflicts
+
+
+def test_single_goal_external_block_readvances_same_pair_for_staggered_commitments() -> (
+    None
+):
+    w4, w5 = date(2026, 11, 23), date(2026, 11, 30)
+    e5 = date(2026, 12, 4)
+    was = tuple(
+        WA(w, 100, 100, 100, 0, None, "confirmed") for w in (W1, W2, W3, w4, w5)
+    )
+    p1, p2 = _p("p1", (), was), _p("p2", (), was)
+    a = _w("a", W2, D13, alloc=60)
+    b = WN("b", "g2", "B", "D", W3, D20, allocation_percent=60)
+    g = WorldGraph(
+        (p1, p2),
+        (GoalNode("g1", "G", W1, e5), GoalNode("g2", "G2", W3, D20)),
+        (a, b),
+        commitments=(
+            _ce("ca1", "p1", "a", 60, W2, D13),
+            _ce("ca2", "p2", "a", 60, W1, D5),
+            _ce("cb1", "p1", "b", 60, W3, D20),
+            _ce("cb2", "p2", "b", 60, W3, D20),
+        ),
+    )
+    scope = ProjectionScope(goal_ids=frozenset({"g1"}))
+    assert not project_dependency(g, scope).resource_conflicts
+    h = ap(g, GP((RT("work_delay", work_id="a", delay_days=7),)))
+    wi = diff_impact(g, h, scope).work_impacts[0]
+    assert (wi.after_effective_end, wi.cascade_delay_days, wi.blocked_by_work_ids) == (
+        e5,
+        21,
+        ("b",),
+    )
+    h_resolved = ap(
+        h, GP((RT("work_delay", work_id="a", delay_days=14, shift_commitments=True),))
+    )
+    assert not project_dependency(h_resolved, scope).resource_conflicts
