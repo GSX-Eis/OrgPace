@@ -691,3 +691,143 @@ def test_c8_dependency_sandbox_zero_write_and_redaction(
             )  # type: ignore[attr-defined]
         )
         db.commit()
+
+
+def test_nere2017_and_nere2014_cross_goal_conflict_and_idle_status(
+    collab_env: _Env, client: TestClient, db: Session
+) -> None:
+    e, c, g2, w2, c2 = collab_env, client, u(), u(), u()
+    b1 = db.get_one(om.Employee, e.emps["b1"].id)
+    OM, CG, CW, CC = (
+        om.OrgMembership,
+        cm.CollabGoal,
+        cm.CollabWork,
+        cm.CollabCommitment,
+    )
+    b1_u = db.exec(
+        select(OM.user_id).where(OM.org_id == e.oid, OM.employee_id == b1.id)
+    ).one()
+    db.add(
+        CG(
+            org_id=e.oid,
+            id=g2,
+            title="机密目标",
+            target_start=W1,
+            target_end=W1_E,
+            status=cm.GoalStatus.ACTIVE,
+            owner_user_id=b1_u,
+            context_department_id=b1.department_id,
+        )
+    )
+    db.add(
+        CW(
+            org_id=e.oid,
+            id=w2,
+            goal_id=g2,
+            title="机密任务",
+            window_start=W1,
+            window_end=W1_E,
+            allocation_percent=40,
+        )
+    )
+    db.add(
+        CC(
+            org_id=e.oid,
+            id=c2,
+            goal_id=g2,
+            work_id=w2,
+            employee_id=e.emps["a"].id,
+            allocation_percent=40,
+            start_date=W1,
+            end_date=W1_E,
+        )
+    )
+    sv = db.exec(
+        select(capm.CapabilitySchemaVersion).where(
+            capm.CapabilitySchemaVersion.org_id == e.oid
+        )
+    ).one()
+    cds = {
+        d.key: d.id
+        for d in db.exec(
+            select(capm.CapabilityDefinition).where(
+                capm.CapabilityDefinition.org_id == e.oid
+            )
+        ).all()
+    }
+    cls = [
+        {
+            "id": str(u()),
+            "capability_definition_id": str(cds[k]),
+            "level": "mid",
+            "assessment_status": st,
+            "evidence": [],
+        }
+        for k, st in (("cap_pass", "tentative"), ("cap_noise", "unverified"))
+    ]
+    pv = ProfileVersion(
+        org_id=e.oid,
+        subject_employee_id=e.emps["a_sub"].id,
+        revision=2,
+        schema_version_id=sv.id,
+        snapshot={"claims": cls},
+        published_at=NOW,
+        published_by={"actor_type": "user"},
+    )
+    db.add(pv)
+    db.commit()
+    try:
+        aid, secs = str(e.emps["a"].id), ("机密目标", "机密任务", str(g2), str(w2))
+        for role in ("manager", "employee"):
+            for pm in ({"goal_ids": [str(e.gid)]}, {}):
+                r = _get(c, e, role, "/outputs/dependency", **pm)
+                d = r.json()
+                assert (
+                    r.status_code == 200
+                    and d["has_redacted_cross_department"]
+                    and all(s not in r.text for s in secs)
+                )
+                assert any(
+                    {rc["work_a"], rc["work_b"]}
+                    == {str(e.w1), outputs.REDACTED_WORK_ID}
+                    and rc["person_id"] == aid
+                    and rc["overloaded"]
+                    and rc["combined_load_percent"] == 110
+                    for rc in d["resource_conflicts"]
+                )
+        for role, vis_m in (("admin", "department_scoped"), ("employee", "open")):
+            _set_mode(db, e.oid, enabled=True, vis=vis_m)
+            d = _get(c, e, role, "/outputs/dependency", goal_ids=[str(e.gid)]).json()
+            assert (
+                not d["has_redacted_cross_department"]
+                and d["work_titles"][str(w2)] == "机密任务"
+                and d["goal_titles"][str(g2)] == "机密目标"
+            )
+            assert any(
+                {rc["work_a"], rc["work_b"]} == {str(e.w1), str(w2)}
+                and rc["overloaded"]
+                for rc in d["resource_conflicts"]
+            )
+        rw = _get(
+            c,
+            e,
+            "manager",
+            "/outputs/workload",
+            window_start=W1.isoformat(),
+            window_end=W2_E.isoformat(),
+        )
+        idle = next(
+            p
+            for p in rw.json()["visible_idle_people"]
+            if p["person_id"] == str(e.emps["a_sub"].id)
+        )
+        assert (
+            rw.status_code == 200
+            and idle["capability_keys"] == ["cap_pass"]
+            and idle["capability_statuses"] == [["cap_pass", "tentative"]]
+        )
+    finally:
+        _set_mode(db, e.oid, enabled=True, vis="department_scoped")
+        for tbl, rid in ((CC, c2), (CW, w2), (CG, g2), (ProfileVersion, pv.id)):
+            db.exec(tbl.__table__.delete().where(col(tbl.id) == rid))  # type: ignore[attr-defined]
+        db.commit()

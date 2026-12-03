@@ -1,10 +1,10 @@
 """Pure-function output projections and cascading impact diff for scheduling_core."""
 
 from collections import defaultdict, deque
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from .types import (
     DEFAULT_WORK_ALLOCATION_PERCENT,
@@ -116,6 +116,7 @@ class IdleCapabilityPerson:
     capability_keys: tuple[str, ...]
     free_windows: tuple[tuple[date, int], ...]
     total_free_regular_percent_weeks: int
+    capability_statuses: tuple[tuple[str, Literal["confirmed", "tentative"]], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,6 +205,7 @@ class _Ctx(NamedTuple):
     by_pw: dict[tuple[str, date], PersonWeekLoad]
     hroom: dict[tuple[str, date], int]
     occ_ins: frozenset[tuple[str, date]]
+    ext_works_pw: Mapping[tuple[str, date], frozenset[str]]
     full_ext: bool = False
 
 
@@ -231,12 +233,14 @@ def _week_load_rows(
     dict[tuple[str, date], PersonWeekLoad],
     dict[tuple[str, date], int],
     frozenset[tuple[str, date]],
+    dict[tuple[str, date], frozenset[str]],
 ]:
     all_c = graph.all_commitments()
     in_pw: dict[tuple[str, date], dict[str, int]] = defaultdict(
         lambda: defaultdict(int)
     )
     ext_pw: dict[tuple[str, date], int] = defaultdict(int)
+    ext_works_pw: dict[tuple[str, date], set[str]] = defaultdict(set)
     in_cids = {c.commitment_id for c in comms}
     for c in comms:
         full_wks = iter_weeks(c.start_date, c.end_date)
@@ -253,11 +257,15 @@ def _week_load_rows(
             for w in full_wks:
                 if w not in wks_set:
                     ext_pw[(c.person_id, w)] += pct
+                    if pct > 0:
+                        ext_works_pw[(c.person_id, w)].add(c.work_id)
     for c in all_c:
         if c.commitment_id not in in_cids:
             pct = max(0, c.allocation_percent)
             for w in iter_weeks(c.start_date, c.end_date):
                 ext_pw[(c.person_id, w)] += pct
+                if pct > 0:
+                    ext_works_pw[(c.person_id, w)].add(c.work_id)
     sws = week_start(sc.window_start) if sc.window_start else None
     swe = week_start(sc.window_end) if sc.window_end else None
     rows, by_pw, hroom = [], {}, {}
@@ -315,7 +323,13 @@ def _week_load_rows(
             or r.total_load_percent > 0
         )
     )
-    return tuple(rows), by_pw, hroom, occ_ins
+    return (
+        tuple(rows),
+        by_pw,
+        hroom,
+        occ_ins,
+        {k: frozenset(v) for k, v in ext_works_pw.items()},
+    )
 
 
 def _ctx(
@@ -364,7 +378,7 @@ def _ctx(
             c_l, key=lambda c: (c.work_id, c.person_id, c.start_date, c.commitment_id)
         )
     )
-    rows, by_pw, hroom, occ_ins = _week_load_rows(
+    rows, by_pw, hroom, occ_ins, ext_works_pw = _week_load_rows(
         graph, people, comms, sc, track_wids, include_clipped_ext=include_clipped_ext
     )
     return _Ctx(
@@ -378,6 +392,7 @@ def _ctx(
         by_pw,
         hroom,
         occ_ins,
+        ext_works_pw,
         include_clipped_ext,
     )
 
@@ -440,10 +455,19 @@ def _work(ctx: _Ctx) -> WorkloadProjection:
             if p.active and not r.is_insufficient_data and r.free_regular_percent > 0
         )
         sums.append(PersonWorkloadSummary(p.person_id, p.active, pr, fws))
-        vk = tuple(sorted({c.key for c in p.capabilities if c.status != "unverified"}))
-        if p.active and fws and vk:
+        cap_st: dict[str, Literal["confirmed", "tentative"]] = {}
+        for cap_rec in p.capabilities:
+            if cap_rec.status == "confirmed":
+                cap_st[cap_rec.key] = "confirmed"
+            elif cap_rec.status == "tentative" and cap_rec.key not in cap_st:
+                cap_st[cap_rec.key] = "tentative"
+        if p.active and fws and cap_st:
+            sorted_st = tuple(sorted(cap_st.items()))
+            vk = tuple(k for k, _ in sorted_st)
             idles.append(
-                IdleCapabilityPerson(p.person_id, vk, fws, sum(f[1] for f in fws))
+                IdleCapabilityPerson(
+                    p.person_id, vk, fws, sum(f[1] for f in fws), sorted_st
+                )
             )
 
     dem_rw: dict[str, dict[date, dict[int, int]]] = defaultdict(
@@ -451,18 +475,18 @@ def _work(ctx: _Ctx) -> WorkloadProjection:
     )
     nom_d: dict[str, int] = defaultdict(int)
     dem_p: dict[str, set[str]] = defaultdict(set)
+    req_wids: dict[str, set[str]] = defaultdict(set)
     cbw: dict[str, list[CommitmentEdge]] = defaultdict(list)
     for c in ctx.comms:
         cbw[c.work_id].append(c)
     for w in ctx.works:
-        if not (ww := _clip(w.window_start, w.window_end, ctx.sc)):
-            continue
         req_max: dict[str, int] = {}
         for req in w.required_capabilities:
             if req.required:
                 rk = _req_rank(ctx.graph, req.minimum_level)
                 req_max[req.key] = max(req_max.get(req.key, -1), rk)
-        if not req_max:
+                req_wids[req.key].add(w.work_id)
+        if not req_max or not (ww := _clip(w.window_start, w.window_end, ctx.sc)):
             continue
         wc = cbw.get(w.work_id, [])
         effective_alloc = (
@@ -505,8 +529,21 @@ def _work(ctx: _Ctx) -> WorkloadProjection:
         tot_dem = matched = shortage = extra_av = 0
         sup_elig: set[str] = set()
         sup_used: set[str] = set()
+        ck_wids = req_wids[ck]
         for ws, rank_map in dem_rw[ck].items():
-            rem = {pid: ctx.hroom.get((pid, ws), 0) for _, pid in vp}
+            rem: dict[str, int] = {}
+            for _, pid in vp:
+                base_hroom = ctx.hroom.get((pid, ws), 0)
+                if base_hroom <= 0:
+                    rem[pid] = 0
+                    continue
+                row = ctx.by_pw.get((pid, ws))
+                non_ck_used = (
+                    sum(pct for wid, pct in row.work_loads if wid not in ck_wids)
+                    if row is not None
+                    else 0
+                )
+                rem[pid] = max(0, base_hroom - non_ck_used)
             min_rk, max_rk = min(rank_map), max(rank_map)
             sup_elig.update(pid for p_rk, pid in vp if p_rk >= min_rk)
             for rk in sorted(rank_map, reverse=True):
@@ -669,30 +706,48 @@ def _conflicts_from_rows(
     rows: Sequence[PersonWeekLoad],
     allow_elastic: bool,
     has_wa: frozenset[tuple[str, date]],
+    ext_works_pw: Mapping[tuple[str, date], Collection[str]] | None = None,
 ) -> tuple[ResourceConflictEdge, ...]:
     out = []
     for r in sorted(rows, key=lambda x: (x.person_id, x.week_start)):
-        if len(r.work_loads) < 2:
+        in_wids = [wid for wid, _ in r.work_loads]
+        in_set = set(in_wids)
+        ext_wids = (
+            sorted(
+                wid
+                for wid in ext_works_pw.get((r.person_id, r.week_start), ())
+                if wid not in in_set
+            )
+            if ext_works_pw
+            else []
+        )
+        if not in_wids or (len(in_wids) + len(ext_wids)) < 2:
             continue
         cap = (
             (r.elastic_cap_percent if allow_elastic else r.regular_cap_percent)
             if (r.person_id, r.week_start) in has_wa
             else 100
         )
-        wids = [wid for wid, _ in r.work_loads]
-        for i, wa_id in enumerate(wids):
-            for wb_id in wids[i + 1 :]:
-                out.append(
-                    ResourceConflictEdge(
-                        wa_id,
-                        wb_id,
-                        r.person_id,
-                        r.week_start,
-                        r.total_load_percent,
-                        cap,
-                        r.is_overloaded,
-                    )
+        pairs = [
+            (in_wids[i], in_wids[j])
+            for i in range(len(in_wids))
+            for j in range(i + 1, len(in_wids))
+        ]
+        for wid in in_wids:
+            for ewid in ext_wids:
+                pairs.append((wid, ewid) if wid < ewid else (ewid, wid))
+        for wa_id, wb_id in sorted(set(pairs)):
+            out.append(
+                ResourceConflictEdge(
+                    wa_id,
+                    wb_id,
+                    r.person_id,
+                    r.week_start,
+                    r.total_load_percent,
+                    cap,
+                    r.is_overloaded,
                 )
+            )
     return tuple(out)
 
 
@@ -723,7 +778,9 @@ def _dep(graph: WorldGraph, ctx: _Ctx) -> DependencyProjection:
             key=lambda r: (r.work_id or "", r.source_id, r.target_id, r.relation_id),
         )
     )
-    confs = _conflicts_from_rows(ctx.rows, ctx.sc.allow_elastic, _wa_keys(ctx.people))
+    confs = _conflicts_from_rows(
+        ctx.rows, ctx.sc.allow_elastic, _wa_keys(ctx.people), ctx.ext_works_pw
+    )
     ledges: list[tuple[str, str, str]] = [
         (r.source_id, r.target_id, r.kind) for r in wdeps
     ]
@@ -815,7 +872,10 @@ def _propagate_schedule(
     all_rc: dict[tuple[str, date, str, str], ResourceConflictEdge] = {}
     obs_pw: set[tuple[str, date]] = {(r.person_id, r.week_start) for r in ctx.rows}
     step_shifts: list[dict[str, timedelta]] = [{}]
-    _record_rcs(all_rc, _conflicts_from_rows(ctx.rows, ctx.sc.allow_elastic, has_wa))
+    _record_rcs(
+        all_rc,
+        _conflicts_from_rows(ctx.rows, ctx.sc.allow_elastic, has_wa, ctx.ext_works_pw),
+    )
 
     for _ in range(len(wmap) * 2 + 4):
         prev_s, prev_e = dict(eff_s), dict(eff_e)
@@ -851,7 +911,7 @@ def _propagate_schedule(
             )
             for c in ctx.comms
         )
-        rows, _, _, _ = _week_load_rows(
+        rows, _, _, _, step_ext_works = _week_load_rows(
             ctx.graph,
             ctx.people,
             eff_comms,
@@ -860,11 +920,11 @@ def _propagate_schedule(
             include_clipped_ext=ctx.full_ext,
         )
         obs_pw.update((r.person_id, r.week_start) for r in rows)
-        rcs = _conflicts_from_rows(rows, ctx.sc.allow_elastic, has_wa)
+        rcs = _conflicts_from_rows(rows, ctx.sc.allow_elastic, has_wa, step_ext_works)
         _record_rcs(all_rc, rcs)
         added = False
         for rc in rcs:
-            if not rc.overloaded:
+            if not rc.overloaded or rc.work_a not in wmap or rc.work_b not in wmap:
                 continue
             wa, wb = wmap[rc.work_a], wmap[rc.work_b]
             ka = (eff_s[rc.work_a], wa.window_start, rc.work_a)
@@ -948,7 +1008,7 @@ def _eval_common_risks(
             if shifts
             else base_comms
         )
-        rows, _, _, step_ins = _week_load_rows(
+        rows, _, _, step_ins, _ = _week_load_rows(
             ctx.graph,
             ctx.people,
             shifted,

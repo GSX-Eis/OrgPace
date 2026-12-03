@@ -4309,6 +4309,10 @@ export type IdleCapabilityPerson = {
    * Total Free Regular Percent Weeks
    */
   total_free_regular_percent_weeks: number
+  /**
+   * Capability Statuses
+   */
+  capability_statuses?: Array<[string, "confirmed" | "tentative"]>
 }
 
 /**

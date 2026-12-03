@@ -10,7 +10,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.authz.principal import Principal
 from app.domains import scheduling_core as sc
@@ -23,6 +23,7 @@ from app.domains.collab.commit_gate import CollabNotFound
 from app.domains.org import models as om
 
 REDACTED_PERSON_ID = "redacted"
+REDACTED_WORK_ID = "redacted"
 
 
 @dataclass(frozen=True, slots=True)
@@ -494,41 +495,156 @@ def _redact_diff(
     emps: Mapping[UUID, om.Employee],
     gp: bool,
     names: dict[str, str],
+    *,
+    vis_wids: frozenset[str] | None = None,
+    vis_gids: frozenset[str] | None = None,
 ) -> tuple[ImpactDiffOut, bool]:
     RCC, red, chains, seen_rc = ResourceConflictChainOut, False, [], set()
+
+    def _rw(wid: str) -> str:
+        nonlocal red
+        if vis_wids is None or wid in vis_wids:
+            return wid
+        red = True
+        return REDACTED_WORK_ID
+
+    def _rc(src: tuple[tuple[str, ...], ...]) -> tuple[tuple[str, ...], ...]:
+        if vis_wids is None:
+            return src
+        return tuple(dict.fromkeys(tuple(_rw(w) for w in ch) for ch in src))
+
     for c in diff.new_resource_conflict_chains:
-        if _person_out(c.person_id, p, vis, emps, gp, names):
-            hd = (c.person_id, c.week_start, c.work_ids)
-            chains.append(
-                RCC(*hd, c.combined_load_percent, c.cap_percent, c.overloaded)
-            )
-        else:
-            red = True
-            if (k := (c.week_start, c.work_ids, c.overloaded)) not in seen_rc:
-                seen_rc.add(k)
-                hd = (REDACTED_PERSON_ID, c.week_start, c.work_ids)
-                chains.append(RCC(*hd, None, None, c.overloaded))
-    over, r_over = _redact_pairs(diff.new_overloaded_weeks, p, vis, emps, gp, names)
-    inact, r_inact = _redact_pairs(
-        diff.inactive_assigned_works, p, vis, emps, gp, names
+        wids = tuple(_rw(w) for w in c.work_ids)
+        pid = _person_out(c.person_id, p, vis, emps, gp, names)
+        red = red or pid is None
+        po = pid or REDACTED_PERSON_ID
+        if (k := (po, c.week_start, wids, c.overloaded)) not in seen_rc:
+            seen_rc.add(k)
+            cb, cp_ = (c.combined_load_percent, c.cap_percent) if pid else (None, None)
+            chains.append(RCC(po, c.week_start, wids, cb, cp_, c.overloaded))
+    over, r_o = _redact_pairs(diff.new_overloaded_weeks, p, vis, emps, gp, names)
+    inact_in = (
+        tuple((pid, _rw(wid)) for pid, wid in diff.inactive_assigned_works)
+        if vis_wids is not None
+        else diff.inactive_assigned_works
     )
-    ins, r_ins = _redact_pairs(
-        diff.new_insufficient_data_weeks, p, vis, emps, gp, names
-    )
+    inact, r_ia = _redact_pairs(inact_in, p, vis, emps, gp, names)
+    ins, r_in = _redact_pairs(diff.new_insufficient_data_weeks, p, vis, emps, gp, names)
     d = diff
+    wi = tuple(x for x in d.work_impacts if vis_wids is None or x.work_id in vis_wids)
+    gi = tuple(x for x in d.goal_impacts if vis_gids is None or x.goal_id in vis_gids)
+    red = red or len(wi) != len(d.work_impacts) or len(gi) != len(d.goal_impacts)
     out = ImpactDiffOut(
-        d.work_impacts,
-        d.goal_impacts,
+        wi,
+        gi,
         d.max_cascade_delay_days,
-        d.new_logic_blocking_chains,
+        _rc(d.new_logic_blocking_chains),
         tuple(chains),
         over,
         inact,
         d.inverted_dependencies,
-        d.new_dependency_cycles,
+        _rc(d.new_dependency_cycles),
         ins,
     )
-    return out, red or r_over or r_inact or r_ins
+    return out, red or r_o or r_ia or r_in
+
+
+def _dep_vis(
+    p: Principal,
+    db: Session,
+    vis: cp.VisibilityMode,
+    emps: Mapping[UUID, om.Employee],
+    gp: bool,
+    goal_ids: Collection[UUID] | None,
+    g: sc.WorldGraph,
+    after_g: sc.WorldGraph,
+    proj: sc.DependencyProjection,
+    raw_diff: sc.ImpactDiff | None,
+) -> tuple[
+    dict[str, str], dict[str, str], frozenset[str] | None, frozenset[str] | None
+]:
+    kw = {w.work_id: (w.goal_id, w.title) for w in (*g.works, *after_g.works)}
+    kg = {x.goal_id: x.title for x in (*g.goals, *after_g.goals)}
+    ch_w = (
+        w
+        for ch in (raw_diff.new_resource_conflict_chains if raw_diff else ())
+        for w in ch.work_ids
+    )
+    ref_w = {
+        *kw,
+        *(w for rc in proj.resource_conflicts for w in (rc.work_a, rc.work_b)),
+        *ch_w,
+    }
+    if xw := [u for w in ref_w if w not in kw and (u := _opt_uuid(w))]:
+        CW = cm.CollabWork
+        for wu, gu, ttl in db.exec(
+            select(CW.id, CW.goal_id, CW.title).where(
+                CW.org_id == p.org_id, col(CW.id).in_(xw)
+            )
+        ).all():
+            kw[str(wu)] = (str(gu), ttl)
+    all_gs = set(kg) | {gid for gid, _ in kw.values()}
+    CG, g_rows = cm.CollabGoal, {}
+    if all_gu := [u for gs in all_gs if (u := _opt_uuid(gs))]:
+        for gu, ttl, ouid, cdid in db.exec(
+            select(CG.id, CG.title, CG.owner_user_id, CG.context_department_id).where(
+                CG.org_id == p.org_id, col(CG.id).in_(all_gu)
+            )
+        ).all():
+            g_rows[gu] = (ouid, cdid)
+            kg.setdefault(str(gu), ttl)
+    if vis == cp.VisibilityMode.OPEN or p.is_org_admin or gp:
+        return kg, {wid: ttl for wid, (_, ttl) in kw.items()}, None, None
+    o_depts: dict[UUID, UUID | None] = {}
+    if ouids := {ouid for ouid, _ in g_rows.values()}:
+        OM = om.OrgMembership
+        for uid, eid in db.exec(
+            select(OM.user_id, OM.employee_id).where(
+                OM.org_id == p.org_id, col(OM.user_id).in_(ouids)
+            )
+        ).all():
+            o_depts[uid] = emps[eid].department_id if eid and eid in emps else None
+    req_gs = frozenset(goal_ids) if goal_ids is not None else None
+    v_dept = (
+        emps[p.employee_id].department_id
+        if p.employee_id and p.employee_id in emps
+        else None
+    )
+    v_cg = {
+        c_gu
+        for c in (
+            g.all_commitments(str(p.employee_id))
+            if req_gs is None and p.employee_id
+            else ()
+        )
+        if (wk := kw.get(c.work_id)) and (c_gu := _opt_uuid(wk[0]))
+    }
+    vis_g: set[str] = set()
+    for gs in all_gs:
+        if (g_uuid := _opt_uuid(gs)) is None:
+            continue
+        if req_gs is not None and g_uuid in req_gs:
+            vis_g.add(gs)
+        elif (gr := g_rows.get(g_uuid)) is not None:
+            ouid, cdid = gr
+            gd = cdid if cdid is not None else o_depts.get(ouid)
+            if (
+                (p.user_id is not None and ouid == p.user_id)
+                or (gd is not None and gd in p.managed_department_ids)
+                or (
+                    req_gs is None
+                    and g_uuid in v_cg
+                    and (gd is None or v_dept is None or gd == v_dept)
+                )
+            ):
+                vis_g.add(gs)
+    vis_w = frozenset(wid for wid, (gid_s, _) in kw.items() if gid_s in vis_g)
+    return (
+        {k: v for k, v in kg.items() if k in vis_g},
+        {k: t for k, (_, t) in kw.items() if k in vis_w},
+        frozenset(vis_g),
+        vis_w,
+    )
 
 
 def get_dependency_output(
@@ -564,56 +680,84 @@ def get_dependency_output(
             raise HTTPException(422, detail="沙盒变更无法应用，请核对后重试") from exc
 
     proj = sc.project_dependency(after_g, scope)
+    raw_d = sc.diff_impact(g, after_g, scope) if patch is not None else None
+    gt, wt, vis_gids, vis_wids = _dep_vis(
+        principal, session, vis, emps, gp, goal_ids, g, after_g, proj, raw_d
+    )
+
     names: dict[str, str] = {}
-    redacted, pcoll, seen_coll = False, [], set()
+    redacted = False
+
+    def _rw_id(wid: str) -> str:
+        nonlocal redacted
+        if vis_wids is None or wid in vis_wids:
+            return wid
+        redacted = True
+        return REDACTED_WORK_ID
+
+    wdeps = proj.work_dependencies
+    if vis_wids is not None:
+        wdeps = tuple(
+            r for r in wdeps if r.source_id in vis_wids and r.target_id in vis_wids
+        )
+        if len(wdeps) != len(proj.work_dependencies):
+            redacted = True
+
+    pcoll, seen_coll = [], set()
     for r in proj.person_collaborations:
         sv = _person_out(r.source_id, principal, vis, emps, gp, names)
         tv = _person_out(r.target_id, principal, vis, emps, gp, names)
-        if sv and tv:
+        wid_out = _rw_id(r.work_id) if r.work_id is not None else None
+        if sv and tv and wid_out == r.work_id:
             pcoll.append(r)
             continue
         redacted = True
         src, dst = sv or REDACTED_PERSON_ID, tv or REDACTED_PERSON_ID
-        if (kc := (r.work_id, src, dst, r.kind)) not in seen_coll:
+        if (kc := (wid_out, src, dst, r.kind)) not in seen_coll:
             seen_coll.add(kc)
-            pcoll.append(replace(r, source_id=src, target_id=dst))
+            pcoll.append(replace(r, source_id=src, target_id=dst, work_id=wid_out))
 
     RC, confs, seen_rc = ResourceConflictOut, [], set()
     for rc in proj.resource_conflicts:
-        if _person_out(rc.person_id, principal, vis, emps, gp, names):
-            ab = (rc.work_a, rc.work_b, rc.person_id, rc.week_start)
-            confs.append(
-                RC(*ab, rc.combined_load_percent, rc.cap_percent, rc.overloaded)
-            )
-        else:
-            redacted = True
-            if (
-                kr := (rc.work_a, rc.work_b, rc.week_start, rc.overloaded)
-            ) not in seen_rc:
-                seen_rc.add(kr)
-                ab = (rc.work_a, rc.work_b, REDACTED_PERSON_ID, rc.week_start)
-                confs.append(RC(*ab, None, None, rc.overloaded))
+        wa, wb = _rw_id(rc.work_a), _rw_id(rc.work_b)
+        pid = _person_out(rc.person_id, principal, vis, emps, gp, names)
+        redacted = redacted or pid is None
+        po = pid or REDACTED_PERSON_ID
+        if (kr := (wa, wb, po, rc.week_start, rc.overloaded)) not in seen_rc:
+            seen_rc.add(kr)
+            comb = rc.combined_load_percent if pid else None
+            cap = rc.cap_percent if pid else None
+            confs.append(RC(wa, wb, po, rc.week_start, comb, cap, rc.overloaded))
+
+    lcp = tuple(_rw_id(w) for w in proj.logic_critical_path)
+    rcp = tuple(_rw_id(w) for w in proj.resource_constrained_critical_path)
 
     diff_out: ImpactDiffOut | None = None
-    if patch is not None:
-        raw_d = sc.diff_impact(g, after_g, scope)
-        diff_out, rd = _redact_diff(raw_d, principal, vis, emps, gp, names)
+    if raw_d is not None:
+        diff_out, rd = _redact_diff(
+            raw_d,
+            principal,
+            vis,
+            emps,
+            gp,
+            names,
+            vis_wids=vis_wids,
+            vis_gids=vis_gids,
+        )
         redacted = redacted or rd
 
-    gt = {x.goal_id: x.title for x in (*g.goals, *after_g.goals)}
-    wt = {w.work_id: w.title for w in (*g.works, *after_g.works)}
     return DependencyOutput(
         vis,
         redacted,
         names,
         gt,
         wt,
-        proj.work_dependencies,
+        wdeps,
         tuple(pcoll),
         tuple(confs),
-        proj.logic_critical_path,
+        lcp,
         proj.logic_critical_path_days,
-        proj.resource_constrained_critical_path,
+        rcp,
         proj.resource_constrained_critical_path_days,
         proj.has_cycle,
         diff_out,

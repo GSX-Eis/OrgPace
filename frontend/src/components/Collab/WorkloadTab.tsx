@@ -328,11 +328,26 @@ export function WorkloadTab({
                     <span className="text-sm font-medium">
                       {safePersonName(ip.person_id, g.person_names, red)}
                     </span>
-                    {ip.capability_keys.map((ck) => (
-                      <Badge key={ck} variant="secondary">
-                        {cap(ck)}
-                      </Badge>
-                    ))}
+                    {ip.capability_statuses?.length
+                      ? ip.capability_statuses.map(([ck, status]) => (
+                          <Badge
+                            key={ck}
+                            variant={
+                              status === "confirmed" ? "secondary" : "outline"
+                            }
+                            className={cn(
+                              status === "tentative" &&
+                                "border-amber-500/50 text-amber-700 dark:text-amber-300",
+                            )}
+                          >
+                            {`${cap(ck)} · ${t(`collab.w.capStatus.${status}`)}`}
+                          </Badge>
+                        ))
+                      : ip.capability_keys.map((ck) => (
+                          <Badge key={ck} variant="secondary">
+                            {cap(ck)}
+                          </Badge>
+                        ))}
                   </div>
                   <span className="text-muted-foreground tabular-nums">
                     {t("collab.w.idleTotal", {

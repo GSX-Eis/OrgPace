@@ -1008,3 +1008,151 @@ def test_common_observed_week_out_of_window_child_commitment_shifts_with_work() 
     assert u.new_overloaded_weeks == (("p", W3),)
     assert sc.new_overloaded_weeks == (("p", W3),)
     assert [r.week_start for r in project_workload(a, s).person_weeks] == [W1]
+
+
+_N2021_CASES = [
+    ("p1,p2", ("wk:ck:150", "wo:o:70"), ("p1:wo:70",), "ck", 130, 20, True),
+    ("p1", ("w1:ck:40", "w2:o:30"), ("p1:w1:40", "p1:w2:30"), "ck", 70, 0, False),
+    (
+        "p1",
+        ("wk:ck:60", "w1:o:25", "w2::35"),
+        ("p1:w1:25", "p1:w2:35"),
+        "ck",
+        40,
+        20,
+        True,
+    ),
+    ("p1", ("wm:ck1+ck2:50", "w3:ck3:60"), ("p1:wm:50",), "ck1", 100, 0, False),
+    ("p1", ("wm:ck1+ck2:50", "w3:ck3:60"), ("p1:wm:50",), "ck2", 100, 0, False),
+    ("p1", ("wm:ck1+ck2:50", "w3:ck3:60"), ("p1:wm:50",), "ck3", 50, 10, True),
+    ("p1", ("wr:ck:60", "wo:~ck:60"), ("p1:wo:60",), "ck", 40, 20, True),
+]
+
+
+@pytest.mark.parametrize(
+    ("pids_s", "wspec", "cspec", "ck", "avail", "shortage", "bn_flag"), _N2021_CASES
+)
+def test_nere2021_bottleneck_deducts_only_non_ck_commitments(
+    pids_s: str,
+    wspec: tuple[str, ...],
+    cspec: tuple[str, ...],
+    ck: str,
+    avail: int,
+    shortage: int,
+    bn_flag: bool,
+) -> None:
+    wa = WA(W1, 100, 100, 100, 0, None, "confirmed")
+    caps = tuple(CR(k, "senior", "confirmed", 2) for k in ("ck", "ck1", "ck2", "ck3"))
+    wks = tuple(
+        _w(
+            wid,
+            W1,
+            D5,
+            tuple(
+                REQ(k.lstrip("~"), "mid", not k.startswith("~"))
+                for k in ks.split("+")
+                if k
+            ),
+            alloc=int(a),
+        )
+        for wid, ks, a in (s.split(":") for s in wspec)
+    )
+    cms = tuple(
+        _ce(f"c{i}", p, w, int(pct), W1, D5)
+        for i, (p, w, pct) in enumerate(s.split(":") for s in cspec)
+    )
+    ps = tuple(_p(pid, caps, (wa,)) for pid in pids_s.split(","))
+    g = WorldGraph(ps, (GoalNode("g1", "G", W1, D5),), wks, commitments=cms)
+    bn = next(
+        b for b in project_workload(g).capability_bottlenecks if b.capability_key == ck
+    )
+    res = (
+        bn.available_regular_percent_weeks,
+        bn.shortage_percent_weeks,
+        bn.is_bottleneck,
+    )
+    assert res == (avail, shortage, bn_flag)
+
+
+@pytest.mark.parametrize(
+    ("g2_pct", "ov", "has_p2"),
+    [(60, True, False), (30, False, False), (60, True, True)],
+)
+def test_nere2017_single_goal_detects_cross_goal_resource_conflicts(
+    g2_pct: int, ov: bool, has_p2: bool
+) -> None:
+    wa = WA(W1, 100, 100, 100, 0, None, "confirmed")
+    wks: list[WN] = [
+        _w("w1", W1, D5, alloc=60),
+        WN("w2", "g2", "W2", "D", W1, D5, allocation_percent=g2_pct),
+    ]
+    cms = [_ce("c1", "p1", "w1", 60, W1, D5), _ce("c2", "p1", "w2", g2_pct, W1, D5)]
+    if has_p2:
+        wks.append(WN("w3", "g2", "W3", "D", W1, D5, allocation_percent=50))
+        cms += [_ce("c3", "p2", "w2", 60, W1, D5), _ce("c4", "p2", "w3", 50, W1, D5)]
+    ps = (_p("p1", (), (wa,)), *([_p("p2", (), (wa,))] if has_p2 else ()))
+    gs = (GoalNode("g1", "G1", W1, D5), GoalNode("g2", "G2", W1, D5))
+    dp = project_dependency(
+        WorldGraph(ps, gs, tuple(wks), commitments=tuple(cms)),
+        ProjectionScope(goal_ids=frozenset({"g1"})),
+    )
+    assert len(dp.resource_conflicts) == 1
+    rc = dp.resource_conflicts[0]
+    assert {rc.work_a, rc.work_b} == {"w1", "w2"} and rc.person_id == "p1"
+    assert rc.combined_load_percent == 60 + g2_pct and rc.overloaded is ov
+
+    p_s = PersonNode("p1", weekly_availability=(_wa(W1, 100, 0), _wa(W2, 100, 0)))
+    w_s = (
+        _w("w1", W1, D5, alloc=40),
+        WN("w2n", "g2", "W2N", "D", W2, D13, allocation_percent=40),
+    )
+    c_s = (_ce("c1", "p1", "w1", 40, W1, D5), _ce("c2", "p1", "w2n", 40, W2, D13))
+    gw2 = WorldGraph(
+        (p_s,),
+        (GoalNode("g1", "G1", W1, D13), GoalNode("g2", "G2", W1, D13)),
+        w_s,
+        commitments=c_s,
+    )
+    imp = diff_impact(
+        gw2,
+        ap(gw2, GP((RT("work_delay", work_id="w1", delay_days=7),))),
+        ProjectionScope(goal_ids=frozenset({"g1"})),
+    )
+    assert any(
+        set(ch.work_ids) == {"w1", "w2n"} and ch.overloaded
+        for ch in imp.new_resource_conflict_chains
+    )
+
+
+@pytest.mark.parametrize(
+    ("caps", "ek", "es"),
+    [
+        (
+            (
+                CR("a", "mid", "confirmed", 2),
+                CR("b", "mid", "tentative", 1),
+                CR("c", "mid", "unverified", 0),
+            ),
+            ("a", "b"),
+            (("a", "confirmed"), ("b", "tentative")),
+        ),
+        (
+            (CR("a", "mid", "tentative", 1), CR("a", "senior", "confirmed", 3)),
+            ("a",),
+            (("a", "confirmed"),),
+        ),
+        ((CR("c", "mid", "unverified", 0),), (), ()),
+    ],
+)
+def test_nere2014_idle_capability_preserves_and_dedups_status(
+    caps: tuple[CR, ...], ek: tuple[str, ...], es: tuple[tuple[str, str], ...]
+) -> None:
+    wp = project_workload(
+        WorldGraph(
+            (_p("p_idle", caps, (_wa(W1, 100, 0),)),), (GoalNode("g1", "G", W1, D5),)
+        )
+    )
+    assert len(wp.idle_capabilities) == (1 if ek else 0)
+    if ek:
+        ic = wp.idle_capabilities[0]
+        assert ic.capability_keys == ek and ic.capability_statuses == es
