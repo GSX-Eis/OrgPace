@@ -12,7 +12,6 @@ import { toast } from "sonner"
 import {
   CollabService,
   type DraftCardOut,
-  EmployeesService,
   type GoalCreateInput,
   type PatchProposeInput,
   type WorkKind,
@@ -78,14 +77,16 @@ const WORK_KINDS: WorkKind[] = [
   "review_mentoring",
   "verification",
 ]
-const ERR: Record<string, string> = {
-  patch_invalid: "collab.errInvalid",
-  patch_error: "collab.errInvalid",
-  patch_apply_failed: "collab.errInvalid",
-  expired: "collab.errExpired",
-  over_regular_cap: "collab.errOverload",
-  overload: "collab.errOverload",
-}
+const ERR_ORDER: readonly [string, string][] = [
+  ["insufficient_data", "collab.errInsufficientData"],
+  ["over_capacity", "collab.errOverCapacity"],
+  ["over_regular_cap", "collab.errOverload"],
+  ["overload", "collab.errOverload"],
+  ["expired", "collab.errExpired"],
+  ["patch_invalid", "collab.errInvalid"],
+  ["patch_error", "collab.errInvalid"],
+  ["patch_apply_failed", "collab.errInvalid"],
+]
 const muted = "text-xs text-muted-foreground"
 export const localIsoDate = (daysOffset = 0, now = new Date()): string => {
   const dt = new Date(
@@ -203,10 +204,11 @@ export function collabErrorMessage(
   if (!err) return null
   if (!(err instanceof AxiosError)) return t("common.errors.fallback")
   if (!err.response) return t("common.errors.network")
-  const hit = ((err.response.data?.detail?.codes ?? []) as string[]).find(
-    (c) => ERR[c],
-  )
-  if (hit) return t(ERR[hit])
+  const codes = err.response.data?.detail?.codes
+  const hit = Array.isArray(codes)
+    ? ERR_ORDER.find(([code]) => codes.includes(code))?.[1]
+    : undefined
+  if (hit) return t(hit)
   const st = err.response.status
   if (st === 422) return t("common.errors.validation")
   return [400, 403, 404, 409].includes(st)
@@ -568,18 +570,9 @@ export function CollabWorkbench({
     enabled: !!currentGoalId,
   })
   const employeesQ = useQuery({
-    queryKey: ["collab", orgId, "visible-employees"] as const,
-    queryFn: async () => {
-      const all: { id: string; display_name: string }[] = []
-      for (let skip = 0; ; skip += 100) {
-        const { data: res } = await EmployeesService.readEmployees({
-          path,
-          query: { employment_status: "active", skip, limit: 100 },
-        })
-        all.push(...res.data)
-        if (!res.data.length || all.length >= res.count) return all
-      }
-    },
+    queryKey: ["collab", orgId, "collaborator-candidates"] as const,
+    queryFn: async () =>
+      (await CollabService.listCollaboratorCandidates({ path })).data,
     enabled: Boolean(currentGoalId && inviteOpen),
   })
   const tab = resolveTab(activeTab, selectedPatchId)

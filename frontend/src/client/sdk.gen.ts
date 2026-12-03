@@ -296,6 +296,9 @@ import type {
   collabListCollabGoalsData,
   collabListCollabGoalsErrors,
   collabListCollabGoalsResponses,
+  collabListCollaboratorCandidatesData,
+  collabListCollaboratorCandidatesErrors,
+  collabListCollaboratorCandidatesResponses,
   collabListCollabPatchesData,
   collabListCollabPatchesErrors,
   collabListCollabPatchesResponses,
@@ -1300,6 +1303,24 @@ export class CollabService {
         "Content-Type": "application/json",
         ...options.headers,
       },
+    })
+  }
+
+  /**
+   * List Collaborator Candidates
+   */
+  public static listCollaboratorCandidates<ThrowOnError extends boolean = true>(
+    options: Options<collabListCollaboratorCandidatesData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      collabListCollaboratorCandidatesResponses,
+      collabListCollaboratorCandidatesErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/collaborator-candidates",
+      ...options,
     })
   }
 

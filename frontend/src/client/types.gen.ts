@@ -1838,6 +1838,28 @@ export type CollaborationKind =
   | "parallel"
 
 /**
+ * CollaboratorCandidateOut
+ */
+export type CollaboratorCandidateOut = {
+  /**
+   * Id
+   */
+  id: string
+  /**
+   * Display Name
+   */
+  display_name: string
+  /**
+   * Department Id
+   */
+  department_id?: string | null
+  /**
+   * Department Name
+   */
+  department_name?: string | null
+}
+
+/**
  * CommitmentStatus
  */
 export type CommitmentStatus = "active" | "done" | "cancelled"
@@ -10891,6 +10913,40 @@ export type collabCreateCollabGoalResponses = {
 
 export type collabCreateCollabGoalResponse =
   collabCreateCollabGoalResponses[keyof collabCreateCollabGoalResponses]
+
+export type collabListCollaboratorCandidatesData = {
+  body?: never
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/collaborator-candidates"
+}
+
+export type collabListCollaboratorCandidatesErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabListCollaboratorCandidatesError =
+  collabListCollaboratorCandidatesErrors[keyof collabListCollaboratorCandidatesErrors]
+
+export type collabListCollaboratorCandidatesResponses = {
+  /**
+   * Response Collab-List Collaborator Candidates
+   *
+   * Successful Response
+   */
+  200: Array<CollaboratorCandidateOut>
+}
+
+export type collabListCollaboratorCandidatesResponse =
+  collabListCollaboratorCandidatesResponses[keyof collabListCollaboratorCandidatesResponses]
 
 export type collabGetCollabGoalDetailData = {
   body?: never

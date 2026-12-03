@@ -630,3 +630,165 @@ def test_c3_c4_c5_goal_commitment_feedback_flags(
         db.exec(cg_t.delete().where(cm.CollabGoal.id == fgid))
         db.commit()
         _set_mode(db, env.oid, enabled=True, vis="department_scoped")
+
+
+@pytest.mark.parametrize(
+    ("vis", "role", "expected_roles"),
+    [
+        ("open", "emp_a", {"admin", "owner", "emp_a", "emp_asub", "emp_b1", "emp_b2"}),
+        ("open", "owner", {"admin", "owner", "emp_a", "emp_asub", "emp_b1", "emp_b2"}),
+        ("open", "admin", {"admin", "owner", "emp_a", "emp_asub", "emp_b1", "emp_b2"}),
+        ("department_scoped", "emp_a", {"emp_a"}),
+        ("department_scoped", "emp_asub", {"emp_asub"}),
+        ("department_scoped", "emp_b1", {"emp_b1"}),
+        ("department_scoped", "owner", {"admin", "owner", "emp_a", "emp_asub"}),
+        (
+            "department_scoped",
+            "admin",
+            {"admin", "owner", "emp_a", "emp_asub", "emp_b1", "emp_b2"},
+        ),
+    ],
+)
+def test_collaborator_candidates_visibility_matrix(
+    client: TestClient,
+    db: Session,
+    env: _Env,
+    vis: str,
+    role: str,
+    expected_roles: set[str],
+) -> None:
+    try:
+        _set_mode(db, env.oid, enabled=True, vis=vis)
+        res = _get(client, env, role, "/collaborator-candidates")
+        assert res.status_code == 200
+        rows = res.json()
+        expected_ids = {str(env.refs[k].eid) for k in expected_roles}
+        assert {r["id"] for r in rows} == expected_ids
+        for r in rows:
+            assert set(r.keys()) == {
+                "id",
+                "display_name",
+                "department_id",
+                "department_name",
+            }
+    finally:
+        _set_mode(db, env.oid, enabled=True, vis="department_scoped")
+
+
+def test_collaborator_candidates_boundaries_and_e8_isolation(
+    client: TestClient, db: Session, env: _Env
+) -> None:
+    inactive_eid, nodept_eid = u(), u()
+    try:
+        db.add(
+            om.Employee(
+                org_id=env.oid,
+                id=inactive_eid,
+                department_id=env.da,
+                display_name="已离职员工",
+                employment_status=om.EmploymentStatus.INACTIVE,
+                work_email="inactive@t.local",
+                employee_code="OFF-001",
+            )
+        )
+        db.add(
+            om.Employee(
+                org_id=env.oid,
+                id=nodept_eid,
+                department_id=None,
+                display_name="无部门活跃员工",
+                employment_status=om.EmploymentStatus.ACTIVE,
+                work_email="secret-nodept@t.local",
+                employee_code="ACT-999",
+                title="Staff Engineer",
+                job_family="ENG",
+                work_location="SH",
+            )
+        )
+        db.commit()
+
+        # Open mode returns active no-dept employee with minimal fields only, excludes inactive & foreign org
+        _set_mode(db, env.oid, enabled=True, vis="open")
+        open_res = _get(client, env, "emp_a", "/collaborator-candidates")
+        assert open_res.status_code == 200
+        open_rows = open_res.json()
+        open_by_id = {r["id"]: r for r in open_rows}
+        assert str(inactive_eid) not in open_by_id
+        assert str(env.refs["foreign"].eid) not in open_by_id
+        assert open_by_id[str(nodept_eid)] == {
+            "id": str(nodept_eid),
+            "display_name": "无部门活跃员工",
+            "department_id": None,
+            "department_name": None,
+        }
+        assert open_by_id[str(env.refs["emp_asub"].eid)]["department_name"] == "AS"
+        raw_text = open_res.text
+        assert "secret-nodept@t.local" not in raw_text
+        assert "ACT-999" not in raw_text
+        assert "Staff Engineer" not in raw_text
+
+        # Even in open mode, GET /orgs/{org_id}/employees strictly keeps E8 Principal scope
+        e8_res = client.get(
+            f"/api/v1/orgs/{env.oid}/employees", headers=env.refs["emp_a"].hdr
+        )
+        assert e8_res.status_code == 200
+        assert {r["id"] for r in e8_res.json()["data"]} == {str(env.refs["emp_a"].eid)}
+
+        # Department-scoped: no-dept active employee is hidden from manager & regular employee, visible to org admin / gp
+        _set_mode(db, env.oid, enabled=True, vis="department_scoped")
+        mgr_ids = {
+            r["id"]
+            for r in _get(client, env, "owner", "/collaborator-candidates").json()
+        }
+        assert str(nodept_eid) not in mgr_ids
+        adm_ids = {
+            r["id"]
+            for r in _get(client, env, "admin", "/collaborator-candidates").json()
+        }
+        assert str(nodept_eid) in adm_ids and str(inactive_eid) not in adm_ids
+        gp_ids = {
+            str(r.id)
+            for r in queries.list_collaborator_candidates(
+                Principal(
+                    ActorKind.USER,
+                    env.oid,
+                    env.refs["emp_a"].uid,
+                    env.refs["emp_a"].eid,
+                    False,
+                    frozenset(),
+                ),
+                db,
+                is_authorized_global_planner=True,
+            )
+        }
+        assert str(nodept_eid) in gp_ids
+
+        # Cross-tenant denied at both HTTP route (404) and domain layer (403)
+        cross_res = _get(client, env, "foreign", "/collaborator-candidates")
+        assert cross_res.status_code == 404
+        with pytest.raises(CollabForbidden):
+            queries.list_collaborator_candidates(
+                Principal(
+                    ActorKind.USER,
+                    env.foid,
+                    env.refs["foreign"].uid,
+                    env.refs["foreign"].eid,
+                    True,
+                    frozenset(),
+                ),
+                db,
+                org_id=env.oid,
+            )
+
+        # Disabled collab/capacity module returns 404
+        _set_mode(db, env.oid, enabled=False, vis="open")
+        dis_res = _get(client, env, "emp_a", "/collaborator-candidates")
+        assert dis_res.status_code == 404
+    finally:
+        db.rollback()
+        emp_t = om.Employee.__table__  # type: ignore[attr-defined]
+        db.exec(
+            emp_t.delete().where(col(om.Employee.id).in_([inactive_eid, nodept_eid]))
+        )
+        db.commit()
+        _set_mode(db, env.oid, enabled=True, vis="department_scoped")
