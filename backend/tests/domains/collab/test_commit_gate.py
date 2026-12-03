@@ -29,7 +29,10 @@ from app.domains.collab.commit_gate import (
     PatchValidationFailed,
 )
 from app.domains.evidence import models as em
+from app.domains.inbox.models import InboxItem, InboxKind, InboxTargetType
+from app.domains.inbox.service import my_inbox
 from app.domains.org import models as om
+from app.i18n import use_locale
 from app.models import User
 from tests.utils.org import delete_test_organization
 
@@ -135,7 +138,7 @@ def test_c1_concurrent_double_spend_allows_only_one_commit(db: Session) -> None:
     bind = db.get_bind()
     with _Env(db, "C1") as env:
         um, _, pm = env.emp("Mgr", env.da, mgr=True)
-        eu, ee, _ = env.emp("Emp", env.da)
+        eu, ee, pe = env.emp("Emp", env.da)
         env.week(ee, 20, eu)
         (g1, w1), (g2, w2) = env.gw(um), env.gw(um)
         (g1_id, w1_id), (g2_id, w2_id), bar = (g1.id, w1.id), (g2.id, w2.id), Barrier(2)
@@ -153,8 +156,12 @@ def test_c1_concurrent_double_spend_allows_only_one_commit(db: Session) -> None:
                     return "failed"
 
         res = _race(lambda: w(g1_id, w1_id), lambda: w(g2_id, w2_id))
-        assert res == ["committed", "failed"]
+        assert res == ["failed", "pending"]
         db.expire_all()
+        pending = _q(db, CP, org_id=env.oid, status=PS.PENDING)
+        assert len(pending) == 1
+        assert _dp(pe, db, pending[0].id).status == PS.COMMITTED
+        db.commit()
         cmts = _q(db, CC, org_id=env.oid)
         wk = _q(db, CWk, org_id=env.oid, employee_id=ee)[0]
         assert len(cmts) == 1 and cmts[0].allocation_percent == 40
@@ -166,8 +173,8 @@ def test_c2_reverse_employee_order_locking_no_deadlock(db: Session) -> None:
     with _Env(db, "C2") as env:
         ea, eb = sorted([u(), u()])
         um, _, pm = env.emp("Mgr", env.da, mgr=True)
-        ua, _, _ = env.emp("EmpA", env.da, eid=ea)
-        ub, _, _ = env.emp("EmpB", env.da, eid=eb)
+        ua, _, pa = env.emp("EmpA", env.da, eid=ea)
+        ub, _, pb = env.emp("EmpB", env.da, eid=eb)
         env.week(ea, 10, ua)
         env.week(eb, 10, ub)
         (g1, w1), (g2, w2) = env.gw(um), env.gw(um)
@@ -183,8 +190,12 @@ def test_c2_reverse_employee_order_locking_no_deadlock(db: Session) -> None:
                 return str(st)
 
         res = _race(lambda: w(g1_id, w1_id, ea, eb), lambda: w(g2_id, w2_id, eb, ea))
-        assert res == ["committed", "committed"]
+        assert res == ["pending", "pending"]
         db.expire_all()
+        for pr in _q(db, CP, org_id=env.oid):
+            _dp(pa, db, pr.id)
+            _dp(pb, db, pr.id)
+        db.commit()
         assert len(_q(db, CC, org_id=env.oid)) == 4
 
 
@@ -361,7 +372,9 @@ def test_c9_recompute_pending_delta_after_formal_reduction(db: Session) -> None:
         def op(pct: int) -> sc.UpsertCommitment:
             return sc.UpsertCommitment(CE(cid, str(ee), str(w.id), pct, W1, W1_END))
 
-        assert _pp(pm, db, g.id, GP(ops=(op(40),))).status == PS.COMMITTED
+        assert (
+            _dp(pe, db, _pp(pm, db, g.id, GP(ops=(op(40),))).id).status == PS.COMMITTED
+        )
         pend = _pp(po, db, g.id, GP(ops=(op(50),)))
         assert pend.status == PS.PENDING
         before_n = len(_q(db, CP, org_id=env.oid))
@@ -398,7 +411,7 @@ def test_c9_preview_agrees_with_propose_on_shift(tx_db: Session) -> None:
     env = _Env(tx_db, "C9Preview")
     um, _, pm = env.emp("Mgr", env.da, mgr=True)
     _, _, po = env.emp("Requester", env.da)
-    eu, ee, _ = env.emp("Employee", env.da)
+    eu, ee, pe = env.emp("Employee", env.da)
     w2 = W1 + timedelta(days=7)
     (env.week(ee, 10, eu), env.week(ee, 10, eu, w2))
     g, w = env.gw(um)
@@ -416,7 +429,7 @@ def test_c9_preview_agrees_with_propose_on_shift(tx_db: Session) -> None:
     with pytest.raises(PatchValidationFailed) as ei:
         _pp(pm, tx_db, g.id, bad)
     assert "over_capacity" in ei.value.codes
-    assert _pp(pm, tx_db, g.id, good).status == PS.COMMITTED
+    assert _dp(pe, tx_db, _pp(pm, tx_db, g.id, good).id).status == PS.COMMITTED
 
 
 def test_c9_dual_draft_same_temp_id_accumulates_independently(tx_db: Session) -> None:
@@ -446,7 +459,7 @@ def test_c3_final_savepoint_failure_persists_failed_and_rolls_back(
     bind = db.get_bind()
     with _Env(db, "C3SP") as env:
         um, _, pm = env.emp("Mgr", env.da, mgr=True)
-        _, es, _ = env.emp("Sub", env.da)
+        _, es, ps = env.emp("Sub", env.da)
         env.fc(es, 20)
         g, w = env.gw(um)
         gid, wid = g.id, w.id
@@ -454,10 +467,11 @@ def test_c3_final_savepoint_failure_persists_failed_and_rolls_back(
         def _boom(*_: Any) -> None:
             raise IntegrityError("stmt", {}, Exception("forced"))
 
+        pr0 = _pp(pm, db, gid, _p(es, wid, 20))
         monkeypatch.setattr(patch_apply, "confirm_manager_forecasts", _boom)
         db.commit()
         with pytest.raises(PatchFailed) as ei:
-            _pp(pm, db, gid, _p(es, wid, 20))
+            _dp(ps, db, pr0.id)
         assert "integrity_error" in ei.value.codes
         db.commit()
         with Session(bind) as s2:
@@ -507,8 +521,8 @@ def test_cb1_scoped_validation_isolates_unrelated_and_breaks_deadlock(
     env = _Env(tx_db, "CB1")
     um, _, pm = env.emp("Mgr", env.da, mgr=True)
     uo, _, _ = env.emp("Owner", env.da)
-    u_ok, e_ok, _ = env.emp("OkEmp", env.da)
-    u_ov, e_ov, _ = env.emp("OverEmp", env.da)
+    u_ok, e_ok, p_ok = env.emp("OkEmp", env.da)
+    u_ov, e_ov, p_ov = env.emp("OverEmp", env.da)
     u_off, e_off, _ = env.emp("OffEmp", env.da)
     _, e_nofc, _ = env.emp("NoFcEmp", env.da)
     env.week(e_ok, 10, u_ok)
@@ -553,7 +567,10 @@ def test_cb1_scoped_validation_isolates_unrelated_and_breaks_deadlock(
     assert cg.preview_patch(
         pm, tx_db, g1.id, _p(e_ok, work1.id, 20), now=NOW
     ).is_feasible
-    assert _pp(pm, tx_db, g1.id, _p(e_ok, work1.id, 20)).status == PS.COMMITTED
+    assert (
+        _dp(p_ok, tx_db, _pp(pm, tx_db, g1.id, _p(e_ok, work1.id, 20)).id).status
+        == PS.COMMITTED
+    )
 
     c_ok = env.mk(
         CC,
@@ -569,7 +586,11 @@ def test_cb1_scoped_validation_isolates_unrelated_and_breaks_deadlock(
     tx_db.add(w_ok)
     tx_db.flush()
     assert (
-        _pp(pm, tx_db, g1.id, GP(ops=(sc.RemoveCommitment(str(c_ok.id)),))).status
+        _dp(
+            p_ok,
+            tx_db,
+            _pp(pm, tx_db, g1.id, GP(ops=(sc.RemoveCommitment(str(c_ok.id)),))).id,
+        ).status
         == PS.COMMITTED
     )
     _, _, po2 = env.emp("Owner2", env.da, mgr=True)
@@ -578,7 +599,11 @@ def test_cb1_scoped_validation_isolates_unrelated_and_breaks_deadlock(
     tx_db.add(g2)
     tx_db.flush()
     assert (
-        _pp(po2, tx_db, g2.id, GP(ops=(sc.RemoveCommitment(str(c_ov.id)),))).status
+        _dp(
+            p_ov,
+            tx_db,
+            _pp(po2, tx_db, g2.id, GP(ops=(sc.RemoveCommitment(str(c_ov.id)),))).id,
+        ).status
         == PS.COMMITTED
     )
 
@@ -737,7 +762,7 @@ def test_cb3_same_goal_new_commitment_with_pending_shift(
     env = _Env(tx_db, f"CB3Same-{kind}-{cid}-{delta}")
     um, _, pm = env.emp("Mgr", env.da, mgr=True)
     _, _, req = env.emp("Req", env.da)
-    eu, ee, _ = env.emp("Emp", env.da)
+    eu, ee, pe = env.emp("Emp", env.da)
     w2 = W1 + timedelta(days=7)
     (env.week(ee, 10, eu), env.week(ee, 40, eu, w2))
     g, work = env.gw(um)
@@ -756,7 +781,7 @@ def test_cb3_same_goal_new_commitment_with_pending_shift(
     assert pv.is_feasible is ok
     if ok:
         assert not any(f.code == "over_capacity" for f in pv.hard_findings)
-        assert _pp(pm, tx_db, g.id, patch).status == PS.COMMITTED
+        assert _dp(pe, tx_db, _pp(pm, tx_db, g.id, patch).id).status == PS.COMMITTED
     else:
         ov = [f for f in pv.hard_findings if f.code == "over_capacity"]
         assert ov and all(f.week_start == w2 for f in ov)
@@ -769,7 +794,7 @@ def test_cb3_same_goal_compound_shift_and_same_temp_id(tx_db: Session) -> None:
     env = _Env(tx_db, "CB3Compound")
     um, _, pm = env.emp("Mgr", env.da, mgr=True)
     _, _, req = env.emp("Req", env.da)
-    eu, ee, _ = env.emp("Emp", env.da)
+    eu, ee, pe = env.emp("Emp", env.da)
     env.week(ee, 10, eu)
     g, work = env.gw(um)
     g.target_end = W1_END + timedelta(days=7)
@@ -801,14 +826,15 @@ def test_cb3_same_goal_compound_shift_and_same_temp_id(tx_db: Session) -> None:
         _pp(pm, tx_db, g.id, _mk(30))
     assert "over_capacity" in exc.value.codes
     pv_ok = cg.preview_patch(pm, tx_db, g.id, _mk(20), now=NOW)
-    assert pv_ok.is_feasible and _pp(pm, tx_db, g.id, _mk(20)).status == PS.COMMITTED
+    assert pv_ok.is_feasible
+    assert _dp(pe, tx_db, _pp(pm, tx_db, g.id, _mk(20)).id).status == PS.COMMITTED
 
 
 def test_b1_new_goal_commit_gate_lifecycle_and_rollback(tx_db: Session) -> None:
     env = _Env(tx_db, "B1NewGoal")
     _, _, pa = env.emp("MgrA", env.da, mgr=True)
     _, _, pmb = env.emp("MgrB", env.db_, mgr=True)
-    eu_a, ee_a, _ = env.emp("EmpA", env.da)
+    eu_a, ee_a, pe_a = env.emp("EmpA", env.da)
     eu_b, ee_b, pe_b = env.emp("EmpB", env.db_)
     (env.week(ee_a, 20, eu_a), env.week(ee_b, 20, eu_b))
     ng = cg.NewGoalDraftInput(
@@ -873,9 +899,14 @@ def test_b1_new_goal_commit_gate_lifecycle_and_rollback(tx_db: Session) -> None:
     assert len(wks) == 1 and len(cts) == 1 and cts[0].work_id == wks[0].id
     aw = [o for o in cg.decode_patch(cm_p.ops).ops if isinstance(o, sc.AddWork)]
     assert aw and all(o.work.goal_id == str(cr.id) for o in aw)
-    dc = cg.propose_patch(pa, tx_db, None, _gp(ee_a, 30), new_goal=ng, now=NOW)
+    dc_pend = cg.propose_patch(pa, tx_db, None, _gp(ee_a, 30), new_goal=ng, now=NOW)
+    assert dc_pend.status == PS.PENDING and dc_pend.goal_id is None
+    dc = _dp(pe_a, tx_db, dc_pend.id, AD.APPROVED, now=NOW)
     assert dc.status == PS.COMMITTED and dc.goal_id
     assert tx_db.get_one(CG, dc.goal_id).status == cm.GoalStatus.ACTIVE
+    zp_gp = GP(ops=(sc.AddWork(WN("tw-z", "d", "零人项", "交", W1, W1_END)),))
+    zp = cg.propose_patch(pa, tx_db, None, zp_gp, new_goal=ng, now=NOW)
+    assert zp.status == PS.COMMITTED and zp.goal_id
 
 
 @pytest.mark.parametrize("same_work", [False, True])
@@ -982,12 +1013,14 @@ def test_b2_2_direct_commit_member_waits_for_pending_sibling(tx_db: Session) -> 
     env = _Env(tx_db, "B22", "manager_routed")
     uo, _, po = env.emp("OwnMgrA", env.da, mgr=True)
     _, _, pmb = env.emp("MgrB", env.db_, mgr=True)
-    ua, ea, _ = env.emp("EmpA", env.da)
     ub, eb, pb = env.emp("EmpB", env.db_)
-    (env.week(ea, 10, ua), env.week(eb, 10, ub))
-    (g1, w1), (g2, w2) = env.gw(uo), env.gw(uo)
+    env.week(eb, 10, ub)
+    (g1, _), (g2, w2) = env.gw(uo), env.gw(uo)
+    zero_person_work = GP(
+        ops=(sc.AddWork(WN(str(u()), str(g1.id), "W0", "D", W1, W1_END)),)
+    )
     specs = [
-        cg.PatchGroupMemberSpec(goal_id=g1.id, patch=_p(ea, w1.id, 20)),
+        cg.PatchGroupMemberSpec(goal_id=g1.id, patch=zero_person_work),
         cg.PatchGroupMemberSpec(goal_id=g2.id, patch=_p(eb, w2.id, 30)),
     ]
     pv, _ = cg.preview_patch_group_with_impact(po, tx_db, specs, now=NOW)
@@ -1000,7 +1033,7 @@ def test_b2_2_direct_commit_member_waits_for_pending_sibling(tx_db: Session) -> 
     assert all(tx_db.get_one(CP, r.id).status == PS.PENDING for r in prs)
     _dp(pb, tx_db, prs[1].id)
     assert all(tx_db.get_one(CP, r.id).status == PS.COMMITTED for r in prs)
-    assert len(_q(tx_db, CC, org_id=env.oid)) == 2
+    assert len(_q(tx_db, CC, org_id=env.oid)) == 1
 
 
 def test_b2_3_rejection_cascades_and_redacts_private_reason(tx_db: Session) -> None:
@@ -1559,3 +1592,123 @@ def test_nere1911_draft_goal_uuid_salt_roundtrip_single_and_isomorphic_group(
         tx_db.get_one(CP, g_prs2[0].id).goal_id
         != tx_db.get_one(CP, g_prs2[1].id).goal_id
     )
+
+
+def test_nere2015_collab_patch_inbox_lifecycle_and_privacy(tx_db: Session) -> None:
+    """NERE-2015: pending collab_patch inbox items, partial close, terminal close, and redaction."""
+    env = _Env(tx_db, "N2015", "manager_routed")
+    up, ep, pp = env.emp("Proposer", env.da)
+    uo, _, po = env.emp("Owner", env.da)
+    um, _, pm = env.emp("MgrB", env.db_, mgr=True)
+    udel, _, pdel = env.emp("MgrB2", env.db_, mgr=True)
+    ub, eb, pb = env.emp("EmpB", env.db_)
+    env.week(eb, 10, ub)
+    g, w = env.gw(uo)
+
+    def _items(pid: UUID) -> list[InboxItem]:
+        return list(
+            tx_db.exec(
+                select(InboxItem)
+                .where(
+                    InboxItem.org_id == env.oid,
+                    InboxItem.kind == InboxKind.CAPACITY,
+                    InboxItem.target_type == InboxTargetType.COLLAB_PATCH,
+                    InboxItem.target_id == pid,
+                )
+                .order_by(InboxItem.recipient_user_id)  # type: ignore[arg-type]
+            ).all()
+        )
+
+    # 1. Direct-commit zero-person patch creates zero inbox items.
+    zp = _pp(
+        po,
+        tx_db,
+        g.id,
+        GP(ops=(sc.AddWork(WN(str(u()), str(g.id), "Z", "D", W1, W1_END)),)),
+    )
+    assert zp.status == PS.COMMITTED and _items(zp.id) == []
+
+    # 2. Pending patch notifies all eligible approvers (excluding proposer), visible in pending_only.
+    pr = _pp(pp, tx_db, g.id, _p(eb, w.id, 20))
+    items = _items(pr.id)
+    assert {i.recipient_user_id for i in items} == {uo, um, udel, ub}
+    assert up not in {i.recipient_user_id for i in items}
+    assert all(i.done_at is None and i.message and i.message_en for i in items)
+    for actor in (pb, po, pm, pdel):
+        box = my_inbox(actor, tx_db, pending_only=True)
+        hit = next(x for x in box.data if x.target_id == pr.id)
+        assert hit.target_type == InboxTargetType.COLLAB_PATCH and hit.goal_id == g.id
+        assert box.pending_count >= 1
+    assert not any(
+        x.target_id == pr.id for x in my_inbox(pp, tx_db, pending_only=True).data
+    )
+    with use_locale("en"):
+        en_hit = next(
+            x
+            for x in my_inbox(pb, tx_db, pending_only=True).data
+            if x.target_id == pr.id
+        )
+        assert "Collaboration Workbench" in en_hit.message
+
+    # 3. Partial approval closes signed-off user (and co-managers for that role) immediately.
+    _dp(pb, tx_db, pr.id)
+    assert tx_db.get_one(CP, pr.id).status == PS.PENDING
+    assert [i.recipient_user_id for i in _items(pr.id) if i.done_at is not None] == [ub]
+    assert not any(
+        x.target_id == pr.id for x in my_inbox(pb, tx_db, pending_only=True).data
+    )
+    assert any(
+        x.target_id == pr.id for x in my_inbox(po, tx_db, pending_only=True).data
+    )
+
+    # Manager approval closes co-manager (pdel) too while leaving GOAL_OWNER open.
+    _dp(pm, tx_db, pr.id)
+    assert {i.recipient_user_id for i in _items(pr.id) if i.done_at is None} == {uo}
+    assert not any(
+        x.target_id == pr.id for x in my_inbox(pdel, tx_db, pending_only=True).data
+    )
+
+    # Rejection by owner closes remaining open inbox item without leaking reason.
+    secret = "绝密拒绝理由_N2015"
+    _dp(po, tx_db, pr.id, AD.REJECTED, secret)
+    assert all(i.done_at is not None for i in _items(pr.id))
+    assert all(secret not in (i.message + (i.message_en or "")) for i in _items(pr.id))
+
+    # 4. Commit, withdraw, expire_patches, and _fail_if_expired_group all close open inbox items.
+    p_com = _pp(pp, tx_db, g.id, _p(eb, w.id, 15))
+    assert len(_items(p_com.id)) == 4
+    _dp(pb, tx_db, p_com.id)
+    _dp(pm, tx_db, p_com.id)
+    _dp(po, tx_db, p_com.id)
+    assert tx_db.get_one(CP, p_com.id).status == PS.COMMITTED
+    assert all(i.done_at is not None for i in _items(p_com.id))
+
+    ng = cg.NewGoalDraftInput(title="草稿", target_start=W1, target_end=W1_END)
+    ng_pt = GP(
+        ops=(
+            sc.AddWork(WN("nw", "d", "W", "D", W1, W1_END)),
+            _p(eb, "nw", 15).ops[0],
+        )
+    )
+    p_wd = cg.propose_patch(po, tx_db, None, ng_pt, new_goal=ng, now=NOW)
+    assert len(_items(p_wd.id)) == 3
+    assert (
+        next(
+            x
+            for x in my_inbox(pb, tx_db, pending_only=True).data
+            if x.target_id == p_wd.id
+        ).goal_id
+        is None
+    )
+    cg.withdraw_patch(po, tx_db, p_wd.id, now=NOW)
+    assert all(i.done_at is not None for i in _items(p_wd.id))
+
+    p_exp = _pp(pp, tx_db, g.id, _p(eb, w.id, 15))
+    assert cg.expire_patches(tx_db, org_id=env.oid, now=NOW + cg.HOLD_DURATION) == 1
+    assert all(i.done_at is not None for i in _items(p_exp.id))
+
+    p_exp2 = _pp(pp, tx_db, g.id, _p(eb, w.id, 15))
+    with pytest.raises(PatchFailed):
+        _dp(pb, tx_db, p_exp2.id, now=NOW + cg.HOLD_DURATION)
+    assert all(i.done_at is not None for i in _items(p_exp2.id))
+    assert ep and um and udel and pdel

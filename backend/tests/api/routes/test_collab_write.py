@@ -711,6 +711,8 @@ def test_b1_new_goal_api_preview_draft_card_and_atomic_commit(
 
         pl_d = {"new_goal": ng, "ops": [w_op, _cop("emp_a", 20)]}
         pd = _rec(p("owner", "/patches", pl_d))
+        assert pd["status"] == "pending"
+        pd = _rec(ap("emp_a", pd["id"]))
         assert pd["status"] == "committed"
         gd_d = p("owner", f"/goals/{pd['goal_id']}", m="get").json()
         assert gd_d["status"] == "active"

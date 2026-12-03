@@ -1,5 +1,5 @@
 from collections.abc import Generator
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -1021,6 +1021,16 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
             InboxTargetType.CAPACITY_INCOMING,
             True,
         ),
+        (
+            InboxKind.CAPACITY,
+            "你有新的协作方案待确认或审批，请前往「协作工作台」处理。",
+            InboxTargetType.COLLAB_PATCH.value,
+            UUID("00000000-0000-0000-0000-0000000000bb"),
+            None,
+            False,
+            InboxTargetType.COLLAB_PATCH,
+            True,
+        ),
     ],
 )
 def test_resolve_target_structured_and_legacy(
@@ -1133,3 +1143,109 @@ def test_structured_inbox_targets_bilingual_and_legacy_fallback(
         for r in en_rows
     )
     assert sum(1 for r in en_rows if r["target_type"] == "reviews_workload") >= 1
+
+
+def test_collab_patch_inbox_goal_lookup_and_tenant_isolation(
+    capacity_demo: tuple, db: Session, client: TestClient
+) -> None:
+    from app.domains.collab import models as cm
+
+    url, employees, auth = capacity_demo
+    e02 = employees["E02"]
+    mgr_emp = employees["E01"]
+    mgr_uid = db.exec(
+        select(OrgMembership.user_id).where(
+            OrgMembership.org_id == e02.org_id, OrgMembership.employee_id == mgr_emp.id
+        )
+    ).one()
+    other_org = Organization(slug=f"other-ib-{uuid4().hex[:6]}", name="Other")
+    other_user = User(
+        username=f"other-{uuid4().hex[:6]}@t.local",
+        email=f"other-{uuid4().hex[:6]}@t.local",
+        hashed_password="x",
+    )
+    db.add_all([other_org, other_user])
+    db.flush()
+    db.add(OrgMembership(org_id=other_org.id, user_id=other_user.id))
+    db.flush()
+    goal = cm.CollabGoal(
+        org_id=e02.org_id,
+        title="Target Goal",
+        target_start=date(2026, 12, 7),
+        target_end=date(2026, 12, 14),
+        owner_user_id=mgr_uid,
+    )
+    other_goal = cm.CollabGoal(
+        org_id=other_org.id,
+        title="Foreign Goal",
+        target_start=date(2026, 12, 7),
+        target_end=date(2026, 12, 14),
+        owner_user_id=other_user.id,
+    )
+    db.add_all([goal, other_goal])
+    db.flush()
+    p_goal = cm.CollabPatch(
+        org_id=e02.org_id,
+        goal_id=goal.id,
+        kind=cm.PatchKind.PROPOSE,
+        status=cm.PatchStatus.PENDING,
+        proposed_by_user_id=mgr_uid,
+    )
+    p_draft = cm.CollabPatch(
+        org_id=e02.org_id,
+        goal_id=None,
+        new_goal_payload={
+            "title": "Draft",
+            "target_start": "2026-12-07",
+            "target_end": "2026-12-14",
+        },
+        kind=cm.PatchKind.PROPOSE,
+        status=cm.PatchStatus.PENDING,
+        proposed_by_user_id=mgr_uid,
+    )
+    p_foreign = cm.CollabPatch(
+        org_id=other_org.id,
+        goal_id=other_goal.id,
+        kind=cm.PatchKind.PROPOSE,
+        status=cm.PatchStatus.PENDING,
+        proposed_by_user_id=other_user.id,
+    )
+    db.add_all([p_goal, p_draft, p_foreign])
+    db.flush()
+    it_goal = InboxItem(
+        org_id=e02.org_id,
+        recipient_user_id=mgr_uid,
+        kind=InboxKind.CAPACITY,
+        target_type=InboxTargetType.COLLAB_PATCH,
+        target_id=p_goal.id,
+        message="你有新的协作方案待确认或审批，请前往「协作工作台」处理。",
+    )
+    it_draft = InboxItem(
+        org_id=e02.org_id,
+        recipient_user_id=mgr_uid,
+        kind=InboxKind.CAPACITY,
+        target_type=InboxTargetType.COLLAB_PATCH,
+        target_id=p_draft.id,
+        message="你有新的协作方案待确认或审批，请前往「协作工作台」处理。",
+    )
+    it_cross = InboxItem(
+        org_id=e02.org_id,
+        recipient_user_id=mgr_uid,
+        kind=InboxKind.CAPACITY,
+        target_type=InboxTargetType.COLLAB_PATCH,
+        target_id=p_foreign.id,
+        message="cross tenant guard",
+    )
+    for it in (it_goal, it_draft, it_cross):
+        add_item(db, it)
+    db.commit()
+
+    res = client.get(f"{url}/me/inbox?pending_only=true", headers=auth["manager"])
+    assert res.status_code == 200
+    by_id = {r["id"]: r for r in res.json()["data"]}
+    assert by_id[str(it_goal.id)]["target_type"] == "collab_patch"
+    assert by_id[str(it_goal.id)]["target_id"] == str(p_goal.id)
+    assert by_id[str(it_goal.id)]["goal_id"] == str(goal.id)
+    assert by_id[str(it_draft.id)]["target_id"] == str(p_draft.id)
+    assert by_id[str(it_draft.id)]["goal_id"] is None
+    assert by_id[str(it_cross.id)]["goal_id"] is None

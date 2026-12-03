@@ -251,6 +251,17 @@ def claim(
                 )
                 if item.kind == InboxKind.CAPACITY
                 and item.message.partition("（")[0] == WORKLOAD_REVIEW_NOTICE
+                else tr(
+                    "{reminder}，在网页处理：{url}",
+                    reminder=tr(REMINDERS[item.kind]),
+                    url=(
+                        f"{settings.FRONTEND_HOST.rstrip('/')}/collab?tab=approvals&patch={item.target_id}"
+                        if item.target_id is not None
+                        else f"{settings.FRONTEND_HOST.rstrip('/')}/collab?tab=approvals"
+                    ),
+                )
+                if item.kind == InboxKind.CAPACITY
+                and item.target_type == InboxTargetType.COLLAB_PATCH
                 else custom_text
                 or tr(
                     "{reminder}，在网页或私聊我查看。",

@@ -470,21 +470,14 @@ class ApprovalPolicy:
                 reqs.append(m_req(proposer.employee_id))
             can_direct = not reqs and not touches_self and (within or not touched_set)
         else:
-            depts, mdepts = (
-                _load_emp_depts(session, org_id, touched),
-                proposer.managed_department_ids,
-            )
+            can_direct = not needs_owner and not touched_set
+            if touched:
+                depts = _load_emp_depts(session, org_id, touched)
+                mdepts = proposer.managed_department_ids
 
-            def mgr(eid: UUID) -> bool:
-                return (d := depts.get(eid)) is not None and d in mdepts
+                def mgr(eid: UUID) -> bool:
+                    return (d := depts.get(eid)) is not None and d in mdepts
 
-            all_mgr = all(mgr(eid) for eid in touched)
-            can_direct = (
-                not needs_owner
-                and not touches_self
-                and (not touched_set or (within and all_mgr))
-            )
-            if not can_direct:
                 for eid in touched:
                     if eid == proposer.employee_id or not mgr(eid):
                         reqs.append(m_req(eid))

@@ -4604,6 +4604,10 @@ export type InboxPublic = {
    */
   target_id?: string | null
   /**
+   * Goal Id
+   */
+  goal_id?: string | null
+  /**
    * Message
    */
   message: string
@@ -4660,6 +4664,7 @@ export type InboxTargetType =
   | "reviews_workload"
   | "reviews_demand"
   | "assistant_admin"
+  | "collab_patch"
 
 /**
  * InboxWorkloadRequestDetail
