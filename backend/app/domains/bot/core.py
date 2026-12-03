@@ -98,6 +98,7 @@ def turn(
     cards: list[s.Message] = []
     drafted_ids: list[UUID] = []
     decided_review_ids: list[UUID] = []
+    recorded_request_ids: list[UUID] = []
     refreshed_forecast = [False]
     # Keep the scope that admitted inherited state, not a later persistence snapshot.
     scope = store.session_scope(db, p)
@@ -155,6 +156,7 @@ def turn(
                 on_collab_read=on_collab_read,
                 drafted_ids=drafted_ids,
                 decided_review_ids=decided_review_ids,
+                recorded_request_ids=recorded_request_ids,
                 turn_text=text,
                 refreshed_forecast=refreshed_forecast,
             )
@@ -202,6 +204,9 @@ def turn(
             except Exception:
                 logger.warning("Bot processing receipt failed")
         if setting is None or not setting.enabled or not setting.model:
+            if stream is not None:
+                session.turn_count += 1
+                store.append_message(db, session, "user", user_payload)
             return _save(
                 db,
                 session,
@@ -250,6 +255,14 @@ def turn(
         )
 
     def on_success(result: pi_client.TurnResult, active_notice: str) -> s.TurnResponse:
+        if recorded_request_ids:
+            merged = list(session.request_ids)
+            for request_id in recorded_request_ids:
+                if request_id not in merged:
+                    merged.append(request_id)
+            if merged != session.request_ids:
+                session.request_ids = merged
+                db.add(session)
         store.save_scoped_state(db, p, session, result.session_state, scope=scope)
         messages: list[s.Message] = []
         reply_text = result.text
