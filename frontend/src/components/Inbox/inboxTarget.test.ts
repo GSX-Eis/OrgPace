@@ -4,65 +4,21 @@ import type { InboxTargetType } from "@/client"
 import { messageText, resolveInboxTarget } from "./inboxTarget"
 
 const SAMPLE_ID = "00000000-0000-0000-0000-000000000123"
+const COLLAB_FALLBACK = {
+  to: "/collab" as const,
+  labelKey: "inbox.capacityLinks.viewDetails" as const,
+}
 
 test("resolveInboxTarget maps all structured target types deterministically", () => {
   const cases: Array<
     [InboxTargetType, string | null, ReturnType<typeof resolveInboxTarget>]
   > = [
-    [
-      "capacity_plans",
-      SAMPLE_ID,
-      {
-        to: "/capacity",
-        search: { tab: "incoming", demand: SAMPLE_ID, plans: 1 },
-        labelKey: "inbox.capacityLinks.openPlans",
-      },
-    ],
-    [
-      "capacity_incoming",
-      SAMPLE_ID,
-      {
-        to: "/capacity",
-        search: { tab: "incoming", demand: SAMPLE_ID },
-        labelKey: "inbox.capacityLinks.viewDetails",
-      },
-    ],
-    [
-      "capacity_incoming",
-      null,
-      {
-        to: "/reviews",
-        search: { type: "demand" },
-        labelKey: "inbox.capacityLinks.viewDetails",
-      },
-    ],
-    [
-      "capacity_outgoing",
-      SAMPLE_ID,
-      {
-        to: "/capacity",
-        search: { tab: "outgoing", demand: SAMPLE_ID },
-        labelKey: "inbox.capacityLinks.viewDetails",
-      },
-    ],
-    [
-      "capacity_outgoing",
-      null,
-      {
-        to: "/capacity",
-        search: { tab: "outgoing" },
-        labelKey: "inbox.capacityLinks.viewDetails",
-      },
-    ],
-    [
-      "capacity_borrows",
-      null,
-      {
-        to: "/capacity",
-        search: { tab: "borrows" },
-        labelKey: "inbox.capacityLinks.openBorrows",
-      },
-    ],
+    ["capacity_plans", SAMPLE_ID, COLLAB_FALLBACK],
+    ["capacity_incoming", SAMPLE_ID, COLLAB_FALLBACK],
+    ["capacity_incoming", null, COLLAB_FALLBACK],
+    ["capacity_outgoing", SAMPLE_ID, COLLAB_FALLBACK],
+    ["capacity_outgoing", null, COLLAB_FALLBACK],
+    ["capacity_borrows", null, COLLAB_FALLBACK],
     [
       "capacity_team",
       null,
@@ -81,15 +37,7 @@ test("resolveInboxTarget maps all structured target types deterministically", ()
         labelKey: "inbox.capacityLinks.viewDetails",
       },
     ],
-    [
-      "reviews_borrow",
-      null,
-      {
-        to: "/reviews",
-        search: { type: "borrow" },
-        labelKey: "inbox.capacityLinks.viewReviews",
-      },
-    ],
+    ["reviews_borrow", null, COLLAB_FALLBACK],
     [
       "reviews_workload",
       null,
@@ -99,15 +47,7 @@ test("resolveInboxTarget maps all structured target types deterministically", ()
         labelKey: "inbox.capacityLinks.viewReviews",
       },
     ],
-    [
-      "reviews_demand",
-      null,
-      {
-        to: "/reviews",
-        search: { type: "demand" },
-        labelKey: "inbox.capacityLinks.viewDetails",
-      },
-    ],
+    ["reviews_demand", null, COLLAB_FALLBACK],
     [
       "assistant_admin",
       null,
@@ -115,6 +55,15 @@ test("resolveInboxTarget maps all structured target types deterministically", ()
         to: "/assistant",
         search: { mode: "admin" },
         labelKey: "inbox.capacityLinks.openAdminAssistant",
+      },
+    ],
+    [
+      "collab_patch",
+      SAMPLE_ID,
+      {
+        to: "/collab",
+        search: { tab: "approvals", patch: SAMPLE_ID },
+        labelKey: "inbox.capacityLinks.viewReviews",
       },
     ],
   ]
@@ -139,9 +88,65 @@ test("resolveInboxTarget falls back safely when target_type is absent", () => {
     labelKey: "inbox.capacityLinks.openAdminAssistant",
   })
   equal(resolveInboxTarget({ kind: "profile_edited" }), null)
+  const GOAL_ID = "00000000-0000-0000-0000-000000000456"
+  deepEqual(
+    resolveInboxTarget({
+      kind: "capacity",
+      target_type: "collab_patch",
+      target_id: SAMPLE_ID,
+      goal_id: GOAL_ID,
+    }),
+    {
+      to: "/collab",
+      search: { goal: GOAL_ID, tab: "approvals", patch: SAMPLE_ID },
+      labelKey: "inbox.capacityLinks.viewReviews",
+    },
+  )
+  deepEqual(
+    resolveInboxTarget({
+      kind: "capacity",
+      target_type: "collab_patch",
+      target_id: SAMPLE_ID,
+      goal_id: null,
+    }),
+    {
+      to: "/collab",
+      search: { tab: "approvals", patch: SAMPLE_ID },
+      labelKey: "inbox.capacityLinks.viewReviews",
+    },
+  )
 })
 
-test("messageText strips trailing capacity URLs without altering non-capacity items", () => {
+test("resolveInboxTarget routes RT feedback links to assistant and falls back when redacted", () => {
+  deepEqual(
+    resolveInboxTarget({
+      kind: "capacity",
+      target_type: "capacity",
+      target_id: SAMPLE_ID,
+      message: `协作目标存在变动影响，请前往助手重排。\n/assistant?collab_goal=${SAMPLE_ID}&rt_event=abc123def456`,
+    }),
+    {
+      to: "/assistant",
+      search: { collab_goal: SAMPLE_ID, rt_event: "abc123def456" },
+      labelKey: "inbox.capacityLinks.rescheduleInAssistant",
+    },
+  )
+  deepEqual(
+    resolveInboxTarget({
+      kind: "capacity",
+      target_type: "capacity",
+      target_id: null,
+      message: "受协作可见性限制，详情已脱敏。",
+    }),
+    {
+      to: "/capacity",
+      search: {},
+      labelKey: "inbox.capacityLinks.viewDetails",
+    },
+  )
+})
+
+test("messageText strips trailing capacity and RT feedback URLs without altering non-capacity items", () => {
   equal(
     messageText({
       kind: "capacity",
@@ -155,6 +160,13 @@ test("messageText strips trailing capacity URLs without altering non-capacity it
       message: "Tracking update.\n/capacity?tab=borrows",
     }),
     "Tracking update.",
+  )
+  equal(
+    messageText({
+      kind: "capacity",
+      message: `Goal alert.\n/assistant?collab_goal=${SAMPLE_ID}&rt_event=evt99`,
+    }),
+    "Goal alert.",
   )
   equal(
     messageText({

@@ -154,7 +154,7 @@ def apply_patch_to_db(
 
     def _work_id(raw: str) -> UUID:
         if (wid := _lookup(raw)) is None:
-            raise PatchInvalid(f"Unknown work node: {raw}")
+            raise PatchInvalid("Unknown work node")
         _req_works({wid})
         return wid
 
@@ -326,7 +326,7 @@ def apply_patch_to_db(
             rid = _lookup(op.relation_id)
             rel = _by_id(session, CR, oid, rid) if rid is not None else None
             if rel is None:
-                raise PatchInvalid(f"Unknown relation edge: {op.relation_id}")
+                raise PatchInvalid("Unknown relation edge")
             _ok(rel.goal_id == gid, "Cross-goal relation removal is forbidden")
             session.delete(rel)
             session.flush()
@@ -336,7 +336,7 @@ def apply_patch_to_db(
             cid = _lookup(op.commitment_id)
             cmt = _by_id(session, CC, oid, cid) if cid is not None else None
             if cmt is None:
-                raise PatchInvalid(f"Unknown commitment edge: {op.commitment_id}")
+                raise PatchInvalid("Unknown commitment edge")
             _ok(cmt.goal_id == gid, "Cross-goal commitment removal is forbidden")
             cmt.status, cmt.closed_at = cm.CommitmentStatus.CANCELLED, eff_now
             cmt.source_patch_id = pid
@@ -346,12 +346,12 @@ def apply_patch_to_db(
             ok_rt = op.kind == "work_delay" and op.work_id and op.delay_days is not None
             _ok(
                 bool(ok_rt) and (op.delay_days or 0) >= 0,
-                f"Unsupported feedback operation: {op!r}",
+                f"Unsupported feedback operation: {op.kind}",
             )
             assert op.work_id is not None and op.delay_days is not None
             _shift(op.work_id, op.delay_days, op.shift_commitments)
         else:
-            raise PatchInvalid(f"Unsupported patch operation: {op!r}")
+            raise PatchInvalid("Unsupported patch operation")
 
 
 def confirm_manager_forecasts(

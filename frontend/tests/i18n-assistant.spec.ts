@@ -90,6 +90,7 @@ test("work bot renders English UI, cards, and session history", async ({
         ],
       },
       {
+        // Historical retired payload kept to verify English fallback rendering.
         type: "project_draft_card",
         project: {
           title: "Mobile Checkout Redesign",
@@ -99,7 +100,7 @@ test("work bot renders English UI, cards, and session history", async ({
         },
         fields: [{ label: "Requester", value: "Product Operations" }],
         actions: [{ action: "confirm_project_draft", card_id: cardId }],
-      },
+      } as unknown as TurnResponse["messages"][number],
       {
         type: "question_card",
         id: crypto.randomUUID(),
@@ -250,19 +251,11 @@ test("work bot renders English UI, cards, and session history", async ({
   await input.fill("Show my feasibility and profile cards")
   await page.getByRole("button", { name: "Send", exact: true }).click()
 
-  const feasibility = page.getByRole("region", {
-    name: "Frontend Engineering Cross-Department Feasibility",
-  })
-  await expect(feasibility).toBeVisible()
-  await expect(feasibility.getByText("Light load")).toBeVisible()
-  await expectEnglishCopy(feasibility)
-
-  const projectDraft = page.getByRole("region", { name: "Project Draft" })
-  await expect(projectDraft).toBeVisible()
-  await expect(
-    projectDraft.getByRole("button", { name: "Confirm & Create Project" }),
-  ).toBeVisible()
-  await expectEnglishCopy(projectDraft)
+  const retiredCards = log.getByText(
+    "This legacy collaboration feasibility or project draft card has been retired. Please continue in Goals & Collab.",
+  )
+  await expect(retiredCards).toHaveCount(2)
+  await expectEnglishCopy(log)
 
   const questionCard = page.getByRole("region", { name: "Pending Question" })
   await expect(questionCard).toBeVisible()

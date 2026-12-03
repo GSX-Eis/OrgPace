@@ -5,15 +5,13 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete
-from sqlmodel import Session, col, select
+from sqlmodel import Session, select
 
 from app.core.security import create_access_token
 from app.domains.audit.models import AuditEvent
 from app.domains.capacity import calendar
 from app.domains.capacity.forecast import FORECAST_HORIZON_WEEKS, refresh_org_forecasts
 from app.domains.capacity.models import (
-    CapacityAssignment,
-    CapacityDemand,
     CapacityForecastEvent,
     CapacityForecastPolicy,
     CapacityWeek,
@@ -30,7 +28,6 @@ from app.domains.org.models import (
 from app.domains.source.models import SourceConnection
 from app.domains.work.models import Task
 from app.models import User
-from tests.api.routes.test_m6_capacity_demand import demand as demand
 from tests.api.routes.test_m6_capacity_workload import (
     capacity as capacity,
 )
@@ -171,32 +168,6 @@ def test_policy_inheritance_presets_and_bidirectional_regression(
                 attributes={"people": [{"id": "jira-e02-policy", "role": "assignee"}]},
             )
         )
-    demand_row = CapacityDemand(
-        org_id=org_id,
-        requesting_department_id=e04.department_id,
-        target_department_id=parent_dept_id,
-        requester_user_id=admin_uid,
-        capability_key="synthetic",
-        capability_name="合成能力",
-        headcount=1,
-        allocation_percent=20,
-        window_start=w0,
-        window_end=w0 + timedelta(weeks=2),
-        description="信号测试需求",
-    )
-    db.add(demand_row)
-    db.flush()
-    db.add(
-        CapacityAssignment(
-            org_id=org_id,
-            demand_id=demand_row.id,
-            employee_id=e02.id,
-            allocation_percent=20,
-            start_date=w0,
-            due_date=w0 + timedelta(weeks=2),
-            assigned_by_user_id=admin_uid,
-        )
-    )
     db.commit()
 
     # 1. Org default: retention_rate=0.5 (regular balanced, halves each week)
@@ -879,129 +850,6 @@ def test_permissions_audit_and_validation(
     _ = e01
 
 
-def test_cross_dept_feasibility_consumes_policy_event_and_respects_withheld(
-    demand: tuple, db: Session, client: TestClient
-) -> None:
-    url, people, auth, body, _ = demand
-    org_id = people["E04"].org_id
-    w0 = calendar.this_week(db, org_id)
-    far_week = w0 + timedelta(weeks=1)
-
-    # Update E04 and E06 (both in target_department_id) to 90% confirmed load at w0.
-    for row in db.exec(
-        select(CapacityWeek).where(
-            CapacityWeek.org_id == org_id,
-            col(CapacityWeek.employee_id).in_([people["E04"].id, people["E06"].id]),
-            CapacityWeek.week_start == w0,
-        )
-    ).all():
-        row.other_percent = 90
-        db.add(row)
-    db.commit()
-    refresh_org_forecasts(db, org_id)
-    db.commit()
-
-    args = {
-        "capability_key": body["capability_key"],
-        "minimum_level": body["minimum_level"],
-        "window_start": far_week.isoformat(),
-        "window_end": far_week.isoformat(),
-        "estimated_headcount": 1,
-        "estimated_allocation_percent": 20,
-    }
-    before = client.post(
-        f"{url}/planning/feasibility", headers=auth["manager"], json=args
-    )
-    assert before.status_code == 200, before.text
-    before_target = next(
-        d
-        for d in before.json()["departments"]
-        if d["department_id"] == body["target_department_id"]
-    )
-    # Implicit default at w1: round_5(90 * 0.65) = 60%, 20% demand needs elastic (60 + 20 > 70).
-    assert before_target["department_load_percent"] == 60
-    assert before_target["needs_elastic"] is True
-    assert before_target["data_source"] == "forecast_baseline"
-
-    # Set retention_rate=0.5 + multiplier event (×0.5) on target dept -> triggers immediate recompute!
-    pol_resp = client.put(
-        f"{url}/capacity/forecast-policies",
-        headers=auth["admin"],
-        json={
-            "department_id": body["target_department_id"],
-            "retention_rate": 0.5,
-        },
-    )
-    assert pol_resp.status_code == 200, pol_resp.text
-    ev_resp = client.post(
-        f"{url}/capacity/forecast-events",
-        headers=auth["admin"],
-        json={
-            "department_id": body["target_department_id"],
-            "title": "下周无进货",
-            "start_week": far_week.isoformat(),
-            "end_week": far_week.isoformat(),
-            "modifier_kind": "multiplier",
-            "modifier_value": 0.5,
-            "reason": "仓储无进货波次",
-        },
-    )
-    assert ev_resp.status_code == 200, ev_resp.text
-
-    after = client.post(
-        f"{url}/planning/feasibility", headers=auth["manager"], json=args
-    )
-    assert after.status_code == 200, after.text
-    after_target = next(
-        d
-        for d in after.json()["departments"]
-        if d["department_id"] == body["target_department_id"]
-    )
-    # 90 * 0.5 * 0.5 = 22.5 -> _round_5 = 25%
-    assert after_target["department_load_percent"] == 25
-    assert after_target["regular_headroom_percent"] == 45
-    assert after_target["load_level"] == "low"
-    assert after_target["needs_elastic"] is False
-    assert after_target["data_source"] == "forecast_baseline"
-    assert not any(
-        p.display_name in after.text or str(p.id) in after.text for p in people.values()
-    )
-
-    # Withheld redline: remove E06 confirmed history -> only 1 independent source (E04) remains.
-    db.exec(
-        delete(CapacityWeek).where(
-            CapacityWeek.org_id == org_id,
-            CapacityWeek.employee_id == people["E06"].id,
-        )
-    )
-    db.commit()
-    refresh_org_forecasts(db, org_id)
-    db.commit()
-    withheld_resp = client.post(
-        f"{url}/planning/feasibility", headers=auth["manager"], json=args
-    )
-    assert withheld_resp.status_code == 200, withheld_resp.text
-    withheld_target = next(
-        d
-        for d in withheld_resp.json()["departments"]
-        if d["department_id"] == body["target_department_id"]
-    )
-    assert withheld_target["load_level"] == "withheld"
-    assert withheld_target["department_load_percent"] is None
-    assert withheld_target["regular_headroom_percent"] is None
-    assert withheld_target["elastic_headroom_percent"] is None
-    assert withheld_target["needs_elastic"] is False
-
-    # Cleanup policy & event created in demand fixture org
-    db.execute(
-        delete(CapacityForecastEvent).where(CapacityForecastEvent.org_id == org_id)
-    )
-    db.execute(
-        delete(CapacityForecastPolicy).where(CapacityForecastPolicy.org_id == org_id)
-    )
-    db.commit()
-
-
 def test_implicit_default_ignores_far_future_assignment_due_week(
     forecast_policy_ctx: tuple, db: Session, client: TestClient
 ) -> None:
@@ -1009,7 +857,6 @@ def test_implicit_default_ignores_far_future_assignment_due_week(
     enable(client, forecast_policy_ctx)
     e01 = employees["E01"]
     e02 = employees["E02"]
-    e04 = employees["E04"]
     org_id = e02.org_id
     admin_uid = user_id(db, e01)
     w0 = calendar.this_week(db, org_id)
@@ -1024,34 +871,6 @@ def test_implicit_default_ignores_far_future_assignment_due_week(
             by_user_id=admin_uid,
         )
 
-    start_week = w0 + timedelta(weeks=6)
-    due_week = w0 + timedelta(weeks=8)
-    demand_row = CapacityDemand(
-        org_id=org_id,
-        requesting_department_id=e04.department_id,
-        target_department_id=e02.department_id,
-        requester_user_id=admin_uid,
-        capability_key="synthetic-v1-compat",
-        capability_name="合成兼容测试能力",
-        headcount=1,
-        allocation_percent=20,
-        window_start=start_week,
-        window_end=due_week,
-        description="远期在途协作兼容测试",
-    )
-    db.add(demand_row)
-    db.flush()
-    db.add(
-        CapacityAssignment(
-            org_id=org_id,
-            demand_id=demand_row.id,
-            employee_id=e02.id,
-            allocation_percent=20,
-            start_date=start_week,
-            due_date=due_week,
-            assigned_by_user_id=admin_uid,
-        )
-    )
     db.commit()
 
     refresh_org_forecasts(db, org_id)
@@ -1137,7 +956,6 @@ def test_implicit_default_decoupled_from_cap_and_decays_month_1_vs_month_2(
         headers=auth["admin"],
         json={
             "enabled": True,
-            "requester_policy": "everyone",
             "default_allocation_cap_percent": 80,
         },
     )

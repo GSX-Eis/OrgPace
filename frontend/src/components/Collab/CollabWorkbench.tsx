@@ -12,7 +12,6 @@ import { toast } from "sonner"
 import {
   CollabService,
   type DraftCardOut,
-  EmployeesService,
   type GoalCreateInput,
   type PatchProposeInput,
   type WorkKind,
@@ -78,14 +77,16 @@ const WORK_KINDS: WorkKind[] = [
   "review_mentoring",
   "verification",
 ]
-const ERR: Record<string, string> = {
-  patch_invalid: "collab.errInvalid",
-  patch_error: "collab.errInvalid",
-  patch_apply_failed: "collab.errInvalid",
-  expired: "collab.errExpired",
-  over_regular_cap: "collab.errOverload",
-  overload: "collab.errOverload",
-}
+const ERR_ORDER: readonly [string, string][] = [
+  ["insufficient_data", "collab.errInsufficientData"],
+  ["over_capacity", "collab.errOverCapacity"],
+  ["over_regular_cap", "collab.errOverload"],
+  ["overload", "collab.errOverload"],
+  ["expired", "collab.errExpired"],
+  ["patch_invalid", "collab.errInvalid"],
+  ["patch_error", "collab.errInvalid"],
+  ["patch_apply_failed", "collab.errInvalid"],
+]
 const muted = "text-xs text-muted-foreground"
 export const localIsoDate = (daysOffset = 0, now = new Date()): string => {
   const dt = new Date(
@@ -203,10 +204,11 @@ export function collabErrorMessage(
   if (!err) return null
   if (!(err instanceof AxiosError)) return t("common.errors.fallback")
   if (!err.response) return t("common.errors.network")
-  const hit = ((err.response.data?.detail?.codes ?? []) as string[]).find(
-    (c) => ERR[c],
-  )
-  if (hit) return t(ERR[hit])
+  const codes = err.response.data?.detail?.codes
+  const hit = Array.isArray(codes)
+    ? ERR_ORDER.find(([code]) => codes.includes(code))?.[1]
+    : undefined
+  if (hit) return t(hit)
   const st = err.response.status
   if (st === 422) return t("common.errors.validation")
   return [400, 403, 404, 409].includes(st)
@@ -348,7 +350,15 @@ function DraftCardBanner(p: {
       S.submitCollabDraftCard({ path: { ...path, card_id: c.card_id } }),
     onSuccess: async ({ data }, c) => {
       toast.success(t("collab.draftSubmitted"))
-      await p.onDone(c.goal_id, data.id)
+      const patch = "patches" in data ? data.patches[0] : data
+      const nextGoal =
+        c.goal_id ??
+        patch?.goal_id ??
+        ("patches" in data
+          ? data.patches.find((x) => x.goal_id)?.goal_id
+          : undefined) ??
+        undefined
+      await p.onDone(nextGoal, patch?.id)
     },
   })
   if (dq.isPending)
@@ -396,9 +406,13 @@ function DraftCardBanner(p: {
     return [t(k), "text-xs text-emerald-700 dark:text-emerald-300"]
   })()
   const wt = Object.fromEntries(p.works.map((w) => [w.id, w.title]))
+  const members = card.is_group ? (card.members ?? []) : []
+  const hasMemberOps = members.some((m) => Boolean(m.ops?.length))
   const lines = ops.length
     ? patchSummaryLines(ops, { workTitles: patchWorkTitles(ops, wt) })
-    : (card.summary_lines ?? [])
+    : hasMemberOps
+      ? []
+      : (card.summary_lines ?? [])
   const subErr = collabErrorMessage(sub.error, t)
   return (
     <SectionCard
@@ -409,11 +423,72 @@ function DraftCardBanner(p: {
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-sm font-semibold">{card.title}</h2>
         <Badge variant="outline">{t("collab.draftBadge")}</Badge>
+        {card.new_goal && (
+          <Badge variant="secondary">{t("collab.newGoalDraftBadge")}</Badge>
+        )}
+        {card.is_group && (
+          <Badge variant="secondary">
+            {t("collab.groupBadge", { count: members.length })}
+          </Badge>
+        )}
         {card.allow_elastic && (
           <Badge variant="secondary">{t("collab.elasticBadge")}</Badge>
         )}
         <span className={`ml-auto ${muted}`}>{card.goal_title}</span>
       </div>
+      {!card.is_group && card.new_goal && (
+        <p className={muted}>
+          {t("collab.goalWindow", {
+            start: card.new_goal.target_start,
+            end: card.new_goal.target_end,
+          })}
+          {card.new_goal.description ? ` · ${card.new_goal.description}` : ""}
+        </p>
+      )}
+      {card.is_group && (
+        <div className="space-y-2">
+          <p className={muted}>{t("collab.groupAtomicNotice")}</p>
+          {members.map((m, idx) => {
+            const mLines = m.ops?.length
+              ? patchSummaryLines(m.ops, {
+                  workTitles: patchWorkTitles(m.ops, wt),
+                })
+              : m.note
+                ? [m.note]
+                : []
+            return (
+              <div
+                key={m.goal_id ?? `new-${idx}`}
+                className="space-y-1 rounded-md border border-surface-border bg-background/80 p-2"
+              >
+                <div className="flex flex-wrap items-center gap-2 text-xs font-medium">
+                  <span>{m.goal_title}</span>
+                  {m.new_goal && (
+                    <Badge variant="secondary">
+                      {t("collab.newGoalDraftBadge")}
+                    </Badge>
+                  )}
+                  {m.new_goal && (
+                    <span className={muted}>
+                      {t("collab.goalWindow", {
+                        start: m.new_goal.target_start,
+                        end: m.new_goal.target_end,
+                      })}
+                    </span>
+                  )}
+                </div>
+                {mLines.length > 0 && (
+                  <ul className={`list-disc space-y-0.5 pl-4 ${muted}`}>
+                    {mLines.map((l, i) => (
+                      <li key={i}>{l}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
       {lines.length > 0 ? (
         <ul className={`list-disc space-y-0.5 pl-4 ${muted}`}>
           {lines.map((l, i) => (
@@ -421,7 +496,7 @@ function DraftCardBanner(p: {
           ))}
         </ul>
       ) : (
-        card.note && <p className={muted}>{card.note}</p>
+        !card.is_group && card.note && <p className={muted}>{card.note}</p>
       )}
       {pvMsg && (
         <p role={pvErr && !held ? "alert" : "status"} className={pvCls}>
@@ -495,18 +570,9 @@ export function CollabWorkbench({
     enabled: !!currentGoalId,
   })
   const employeesQ = useQuery({
-    queryKey: ["collab", orgId, "visible-employees"] as const,
-    queryFn: async () => {
-      const all: { id: string; display_name: string }[] = []
-      for (let skip = 0; ; skip += 100) {
-        const { data: res } = await EmployeesService.readEmployees({
-          path,
-          query: { employment_status: "active", skip, limit: 100 },
-        })
-        all.push(...res.data)
-        if (!res.data.length || all.length >= res.count) return all
-      }
-    },
+    queryKey: ["collab", orgId, "collaborator-candidates"] as const,
+    queryFn: async () =>
+      (await CollabService.listCollaboratorCandidates({ path })).data,
     enabled: Boolean(currentGoalId && inviteOpen),
   })
   const tab = resolveTab(activeTab, selectedPatchId)

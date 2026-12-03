@@ -63,7 +63,7 @@ test("员工提交负荷申请前后看到审批人", async ({ page, request }) 
   )
   const enabled = await request.put(`${base}/capacity-settings`, {
     headers,
-    data: { enabled: true, requester_policy: "everyone" },
+    data: { enabled: true },
   })
   expect(enabled.ok(), await enabled.text()).toBeTruthy()
   const reset = await post(

@@ -327,9 +327,9 @@
     },
     "unmatched": {
       "retry": "重试未匹配账号",
-      "triggerCount": "{{count}} 个 Jira 账号未匹配",
-      "dialogTitle": "未匹配 Jira 账号",
-      "dialogDesc": "部分 Jira 账号可能隐藏了邮箱或使用昵称，请核对后再关联。"
+      "triggerCount": "{{count}} 个外部账号未匹配",
+      "dialogTitle": "未匹配外部账号",
+      "dialogDesc": "部分外部账号（如 Jira）可能隐藏了邮箱或使用昵称，请核对后再关联。"
     }
   }
 }

@@ -25,7 +25,7 @@ async function captureDesktop(
   }
 }
 
-test("NERE-1316：配额设置 → 预测基线排期表 → 弹性求解 → 跨部门远期可行性卡片端到端回归", async ({
+test("NERE-1316：配额设置 → 预测基线排期表 → 旧规划路由下线 → 停用评估工具拦截端到端回归", async ({
   page,
   request,
   baseURL,
@@ -282,60 +282,39 @@ test("NERE-1316：配额设置 → 预测基线排期表 → 弹性求解 → �
   await expect(page.getByRole("status")).toContainText("已刷新预测基线")
   await expect(b1Row.getByText("已修正基线", { exact: true })).toHaveCount(1)
 
-  // 3. 部门经理「内部方案」页：常规 70% 上限受限 vs 勾选「允许动用弹性空间」生成标注「已占用弹性配额 10%」
-  const demand = await api(
-    `${base}/capacity/demands`,
+  // 3. Batch 5a 已物理移除旧 /planning/feasibility 路由，验证请求返回 404
+  const retiredFeasibility = await request.post(
+    `${base}/planning/feasibility`,
     {
-      requesting_department_id: person("A").department!.id,
-      target_department_id: person("M").department!.id,
-      capability_key: "delivery",
-      headcount: 1,
-      allocation_percent: 50,
-      window_start: start,
-      window_end: later(13),
-      description: "合成配额与弹性空间端到端验证需求",
+      headers: { Authorization: `Bearer ${requesterToken}` },
+      data: {
+        capability_key: "delivery",
+        window_start: start,
+        window_end: later(13),
+        estimated_headcount: 1,
+        estimated_allocation_percent: 50,
+      },
     },
-    requesterToken,
   )
+  expect(retiredFeasibility.status()).toBe(404)
 
-  await open(managerToken, `/capacity?tab=incoming&demand=${demand.id}&plans=1`)
-  await expect(
-    page.getByText("当前模式：遵循企业常规配额上限（70%）"),
-  ).toBeVisible()
-  const elasticToggle = page.getByRole("checkbox", { name: "允许动用弹性空间" })
-  await expect(elasticToggle).not.toBeChecked()
-  const directCard = page.getByRole("article", { name: "直接安排方案" })
-  await expect(directCard).toContainText("直接安排 · 不可行")
-  await expect(directCard).toContainText("超出常规配额")
-
-  await elasticToggle.check()
-  const elasticRespPromise = page.waitForResponse(
-    (response) =>
-      response.url().includes(`/planning/demands/${demand.id}/cases`) &&
-      response.request().method() === "POST",
-  )
-  await page.getByRole("button", { name: "重新模拟" }).click()
-  const elasticResp = await elasticRespPromise
-  expect(elasticResp.ok()).toBeTruthy()
-  expect(elasticResp.request().postDataJSON()).toEqual({ allow_elastic: true })
-
-  await expect(
-    page.getByText(
-      "当前模式：已允许动用弹性空间（常规配额上限 70%，最高不超过员工可用容量）",
-    ),
-  ).toBeVisible()
-  await expect(directCard).toContainText("直接安排 · 可行")
-  await expect(directCard).toContainText("已占用弹性配额 10%")
-  await captureDesktop(page, testInfo, "03-manager-plans-elastic")
-
-  // 4. 跨部门需求方在内置助手查询 6–8 周后远期时段，收到真实 backend 计算的 FeasibilityCard
+  // 4. 跨部门需求方调用已停用的旧版评估工具时，验证 D1-2 停用契约：拦截返回迁移提示且不渲染旧卡
   const farStart = later(42)
   const farEnd = later(55)
+  let sawRetiredHint = false
   const server = createServer(async (req, res) => {
     let raw = ""
     for await (const chunk of req) raw += chunk
     const body = JSON.parse(raw)
-    const done = body.messages.at(-1).role === "tool"
+    const lastMessage = body.messages.at(-1)
+    const done = lastMessage?.role === "tool"
+    if (done) {
+      const toolContent =
+        typeof lastMessage.content === "string"
+          ? lastMessage.content
+          : JSON.stringify(lastMessage.content ?? "")
+      sawRetiredHint = toolContent.includes("inspect_people")
+    }
     res.writeHead(200, { "Content-Type": "text/event-stream" })
     res.end(
       `data: ${JSON.stringify({
@@ -348,7 +327,7 @@ test("NERE-1316：配额设置 → 预测基线排期表 → 弹性求解 → �
               ? {
                   role: "assistant",
                   content:
-                    "已完成 6 至 8 周后远期时段评估：研发部基于预测基线可承接该需求，当前常规配额余量不足，需动用弹性空间并由目标部门经理最终确认。",
+                    "旧版跨部门可行性评估工具已停用，请前往新版协作工作台使用项目图谱原语完成部门评估与协同调度。",
                 }
               : {
                   role: "assistant",
@@ -416,29 +395,18 @@ test("NERE-1316：配额设置 → 预测基线排期表 → 弹性求解 → �
     await panel.getByRole("button", { name: "发送", exact: true }).click()
 
     const log = page.getByRole("log")
-    const card = log.getByRole("region", { name: "合成交付跨部门可行性" })
-    await expect(card).toContainText(
-      `评估时间窗 ${farStart} 至 ${farEnd} · 常规配额 70% / 弹性空间 30%`,
-    )
-    const deptItem = card.getByRole("listitem").filter({ hasText: "研发部" })
-    await expect(deptItem).toContainText("3%")
-    await expect(deptItem).toContainText(
-      "常规配额（上限 70%）：已用 3% · 余量 67%",
-    )
-    await expect(deptItem).toContainText("弹性空间（30%）：已用 0% · 余量 30%")
-    await expect(deptItem).toContainText("有空承接")
-    await expect(deptItem).toContainText("预测基线")
-    await expect(deptItem).toContainText("需动用弹性空间")
-    await expect(deptItem).toContainText(`最早可能开始：${farStart}`)
-    await expect(card).toContainText(
-      "提示：预测基线由系统基于历史排期与在途工作自动估算；动用弹性空间需目标部门经理最终确认。",
-    )
+    await expect(log).toContainText("旧版跨部门可行性评估工具已停用")
+    await expect(log).toContainText("新版协作工作台")
+    expect(sawRetiredHint).toBe(true)
+    await expect(
+      log.getByRole("region", { name: "合成交付跨部门可行性" }),
+    ).toHaveCount(0)
     for (const code of ["M", "B1", "B2"]) {
       await expect(log).not.toContainText(person(code).display_name)
       await expect(log).not.toContainText(person(code).id)
     }
     await expectChineseCopy(page)
-    await card.scrollIntoViewIfNeeded()
+    await panel.scrollIntoViewIfNeeded()
     await captureDesktop(page, testInfo, "04-requester-assistant-feasibility")
   } finally {
     server.closeAllConnections()

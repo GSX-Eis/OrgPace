@@ -176,6 +176,26 @@ def rehire_notices(
     return notices
 
 
+def _format_issue(issue: RosterIssue) -> str:
+    location = " ".join(
+        part
+        for part in (
+            tr("第 {row} 行", row=issue.row_number)
+            if issue.row_number is not None
+            else "",
+            tr(issue.column) if issue.column else "",
+        )
+        if part
+    )
+    if location:
+        return tr(
+            "；{location}：{message}",
+            location=location,
+            message=tr(issue.message),
+        )
+    return tr("；{message}", message=tr(issue.message))
+
+
 def impact(db: Session, p: Principal, args: MaterialArgs) -> BaseModel:
     roster = prepare(db, p, args)
     preview = service.create_import(db, p, roster, "材料预览", persist=False)
@@ -220,9 +240,11 @@ def impact(db: Session, p: Principal, args: MaterialArgs) -> BaseModel:
                 for f in c.fields
             )
         )
-        labels.setdefault(
+        parts = labels.setdefault(
             tr("{name}（{code}）", name=c.display_name, code=c.employee_code), []
-        ).append(label)
+        )
+        if label and label not in parts:
+            parts.append(label)
     text = tr("新增 {count} 人", count=len(added))
     if reactivated:
         text += tr("、恢复在职 {count} 人", count=len(reactivated))
@@ -258,15 +280,7 @@ def impact(db: Session, p: Principal, args: MaterialArgs) -> BaseModel:
             text += tr("；另外 {count} 个下级部门", count=len(hierarchy) - 20)
     elif len(departments) > 1:
         text += tr("；所有部门都会建在第一层，没有上下级")
-    text += "".join(
-        tr(
-            "；第 {row} 行 {column}：{message}",
-            row=i.row_number,
-            column=tr(i.column) if i.column else "",
-            message=tr(i.message),
-        )
-        for i in preview.issues
-    )
+    text += "".join(_format_issue(i) for i in preview.issues)
     text += "".join(
         tr("；{message}", message=i.message) for i in rehire_notices(db, p, roster)
     )

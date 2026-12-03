@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from uuid import UUID
+from hashlib import sha256
+from uuid import NAMESPACE_URL, UUID, uuid5
 
+import pydantic
+import sqlalchemy as sa
 from fastapi import APIRouter
 from pydantic import (
     BaseModel,
@@ -12,11 +15,11 @@ from pydantic import (
     Field,
     JsonValue,
     StrictBool,
-    field_validator,
 )
+from sqlmodel import col, select
 
 from app.api.deps import SessionDep
-from app.api.routes.collab_goals import resolve_and_preview_draft_card
+from app.api.routes.collab_goals import resolve_collab_draft_card
 from app.authz.deps import OrgPrincipalDep
 from app.domains import scheduling_core as sc
 from app.domains.change_request.assignment_feedback import FeedbackInput
@@ -33,11 +36,18 @@ class PatchProposeInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    goal_id: UUID
+    goal_id: UUID | None = None
+    new_goal: commit_gate.NewGoalDraftInput | None = None
     ops: list[JsonValue]
     note: str = Field(default="", max_length=1000)
     kind: cm.PatchKind = cm.PatchKind.PROPOSE
     allow_elastic: StrictBool = False
+
+    @pydantic.model_validator(mode="after")
+    def _check_goal_target(self) -> PatchProposeInput:
+        if (self.goal_id is None) == (self.new_goal is None):
+            raise ValueError(tr("必须且只能提供已有目标或新建目标草稿"))
+        return self
 
 
 class PatchDecideInput(BaseModel):
@@ -49,7 +59,7 @@ class PatchDecideInput(BaseModel):
     reason: str | None = Field(default=None, max_length=500)
     allow_elastic: StrictBool = False
 
-    @field_validator("reason", mode="before")
+    @pydantic.field_validator("reason", mode="before")
     @classmethod
     def _clean_reason(cls, value: object) -> object:
         if isinstance(value, str):
@@ -95,6 +105,7 @@ def propose_collab_patch(
             session,
             body.goal_id,
             dec,
+            new_goal=body.new_goal,
             allow_elastic=body.allow_elastic,
             kind=body.kind,
         )
@@ -102,31 +113,111 @@ def propose_collab_patch(
     return _run_patch_mutation(principal, session, _act)
 
 
+@router.post("/patch-groups", status_code=201)
+def propose_collab_patch_group(
+    principal: OrgPrincipalDep, session: SessionDep, body: queries.PatchGroupInput
+) -> queries.PatchGroupOut:
+    collab_settings.require_enabled(principal, session)
+    specs = [queries.decode_group_member_spec(m) for m in body.members]
+    try:
+        prs = commit_gate.propose_patch_group(
+            principal, session, specs, allow_elastic=body.allow_elastic
+        )
+    except commit_gate.PatchFailed:
+        session.commit()
+        raise
+    assert prs and prs[0].patch_group_id is not None
+    out = queries.get_patch_group_detail(principal, session, prs[0].patch_group_id)
+    session.commit()
+    return out
+
+
+def _draft_lock(session: SessionDep, key: str) -> None:
+    lk = int.from_bytes(sha256(key.encode()).digest()[:8], "big", signed=True)
+    session.execute(sa.text("SELECT pg_advisory_xact_lock(:k)"), {"k": lk})
+
+
+def _assert_draft_preview_ok(
+    pv: queries.PatchPreviewOut | queries.PatchGroupPreviewOut,
+) -> None:
+    if pv.verdict == "withheld" or pv.feasibility.withheld:
+        msg = tr(
+            "部分跨部门明细按隐私策略已扣留，暂无法确认方案是否满足全部约束，请前往网页协作工作台查看或调整后重试。"
+        )
+        raise commit_gate.PatchValidationFailed(msg, codes=("draft_preview_withheld",))
+    if (
+        not pv.committable
+        or not pv.is_feasible
+        or pv.hard_findings
+        or pv.verdict != "feasible"
+    ):
+        raise commit_gate.PatchValidationFailed(
+            tr("当前协作方案存在阻塞问题，暂无法生成确认卡，请先调整后重试。"),
+            codes=tuple(pv.non_committable_codes) or ("draft_preview_blocked",),
+        )
+
+
 @router.post("/draft-cards/{card_id}/submit", status_code=201)
 def submit_collab_draft_card(
     principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
-) -> queries.PatchOut:
-    def _act() -> cm.CollabPatch:
-        gid, ops, note, allow_elastic, pv = resolve_and_preview_draft_card(
-            principal, session, card_id
-        )
-        if pv.verdict == "withheld" or pv.feasibility.withheld:
-            detail_msg = tr(
-                "部分跨部门明细按隐私策略已扣留，暂无法确认方案是否满足全部约束，请前往网页协作工作台查看或调整后重试。"
-            )
-            raise commit_gate.PatchValidationFailed(
-                detail_msg, codes=("draft_preview_withheld",)
-            )
-        if (
-            not pv.committable
-            or not pv.is_feasible
-            or pv.hard_findings
-            or pv.verdict != "feasible"
+) -> queries.PatchOut | queries.PatchGroupOut:
+    collab_settings.require_enabled(principal, session)
+    _, card, draft_pl = resolve_collab_draft_card(principal, session, card_id)
+    single, group_in = queries.resolve_draft_card_request(
+        principal, session, card, draft_pl
+    )
+    if group_in is not None:
+        oid = principal.org_id
+        _draft_lock(session, f"dc-grp:{oid}:{card_id}")
+        fgid = uuid5(NAMESPACE_URL, f"orgpace-draft-card-group:{oid}:{card_id}")
+        CG = cm.CollabPatch
+        q = select(CG).where(CG.org_id == oid, CG.patch_group_id == fgid)
+        if existing := list(
+            session.exec(q.order_by(col(CG.id)).with_for_update()).all()
         ):
-            raise commit_gate.PatchValidationFailed(
-                tr("当前协作方案存在阻塞问题，暂无法生成确认卡，请先调整后重试。"),
-                codes=tuple(pv.non_committable_codes) or ("draft_preview_blocked",),
+            ok_st = (cm.PatchStatus.PENDING, cm.PatchStatus.COMMITTED)
+            if all(r.status in ok_st for r in existing):
+                return queries.get_patch_group_detail(principal, session, fgid)
+            raise commit_gate.PatchConflict(
+                "Draft card patch group has already been finalized"
             )
+        pv = queries.preview_goal_patch_group(principal, session, group_in)
+        _assert_draft_preview_ok(pv)
+        specs = [queries.decode_group_member_spec(m) for m in group_in.members]
+        try:
+            commit_gate.propose_patch_group(
+                principal,
+                session,
+                specs,
+                allow_elastic=group_in.allow_elastic,
+                patch_group_id=fgid,
+            )
+        except commit_gate.PatchFailed:
+            session.commit()
+            raise
+        out = queries.get_patch_group_detail(principal, session, fgid)
+        session.commit()
+        return out
+
+    assert single is not None
+    gid, ng, ops, note, allow_elastic = single
+
+    def _act() -> cm.CollabPatch:
+        fixed_pid: UUID | None = None
+        if ng is not None:
+            oid, cg = principal.org_id, commit_gate
+            _draft_lock(session, f"dc:{oid}:{card_id}")
+            fixed_pid = cg._draft_card_patch_uuid(oid, card_id)
+            if (
+                ex := cg._lock_opt(session, cm.CollabPatch, oid, fixed_pid)
+            ) is not None:
+                if ex.status in (cm.PatchStatus.PENDING, cm.PatchStatus.COMMITTED):
+                    return ex
+                raise cg.PatchConflict("Draft card patch has already been finalized")
+        pv_in = queries.PatchPreviewInput(
+            goal_id=gid, new_goal=ng, ops=ops, note=note, allow_elastic=allow_elastic
+        )
+        _assert_draft_preview_ok(queries.preview_goal_patch(principal, session, pv_in))
         dec = patch_codec.decode_patch(ops)
         if note and not dec.note:
             dec = sc.GraphPatch(ops=dec.ops, note=note)
@@ -135,8 +226,10 @@ def submit_collab_draft_card(
             session,
             gid,
             dec,
+            new_goal=ng,
             allow_elastic=allow_elastic,
             kind=cm.PatchKind.PROPOSE,
+            patch_id=fixed_pid,
         )
 
     return _run_patch_mutation(principal, session, _act)

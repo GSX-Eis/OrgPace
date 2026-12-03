@@ -193,23 +193,13 @@ function ReadTable({ table }: { table: TableCard }) {
   const personId = columns.includes("capability_name")
     ? columns.indexOf("employee_id")
     : -1
-  const projectId =
-    table.page === "/capacity" && columns.includes("requesting_department_name")
-      ? columns.indexOf("id")
-      : -1
-  const demandIdIndex =
-    table.page === "/capacity" && columns.includes("capability_name")
-      ? columns.indexOf("id")
-      : -1
-  const canReplyIndex = columns.indexOf("can_reply")
+  const isCapacityTable = table.page === "/capacity"
   const shown = columns
     .map((column, index) => ({ column, index }))
     .filter(
       ({ column, index }) =>
         index !== personId &&
-        index !== projectId &&
-        index !== demandIdIndex &&
-        !(demandIdIndex >= 0 && index === canReplyIndex) &&
+        !(isCapacityTable && (column === "id" || column === "can_reply")) &&
         !(personId >= 0 && ["capability_key", "level"].includes(column)),
     )
 
@@ -234,9 +224,7 @@ function ReadTable({ table }: { table: TableCard }) {
           <tr>
             {shown.map(({ column }) => (
               <th key={column} className="whitespace-nowrap p-2">
-                {projectId >= 0 && column === "title"
-                  ? t("adminAssistant.projectNameColumn")
-                  : (labels[column] ?? t("adminAssistant.infoColumn"))}
+                {labels[column] ?? t("adminAssistant.infoColumn")}
               </th>
             ))}
           </tr>
@@ -254,8 +242,6 @@ function ReadTable({ table }: { table: TableCard }) {
                   column,
                 )
                 const employeeId = row[personId]
-                const project = row[projectId]
-                const demandId = row[demandIdIndex]
                 return (
                   <td
                     key={column}
@@ -270,29 +256,6 @@ function ReadTable({ table }: { table: TableCard }) {
                       >
                         {text}
                       </Link>
-                    ) : column === "title" && typeof project === "string" ? (
-                      <Link
-                        to="/capacity"
-                        search={{ tab: "projects", project }}
-                        className="underline"
-                      >
-                        {text}
-                      </Link>
-                    ) : column === "capability_name" &&
-                      typeof demandId === "string" ? (
-                      <Link
-                        to="/capacity"
-                        search={{
-                          tab:
-                            row[canReplyIndex] === true
-                              ? "incoming"
-                              : "outgoing",
-                          demand: demandId,
-                        }}
-                        className="underline"
-                      >
-                        {text}
-                      </Link>
                     ) : (
                       text
                     )}
@@ -303,11 +266,7 @@ function ReadTable({ table }: { table: TableCard }) {
           ))}
         </tbody>
       </table>
-      <Link
-        to={table.page}
-        search={projectId >= 0 ? { tab: "projects" } : undefined}
-        className="underline"
-      >
+      <Link to={table.page} className="underline">
         {t("adminAssistant.openPage")}
       </Link>
     </div>

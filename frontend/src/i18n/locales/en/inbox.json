@@ -14,11 +14,10 @@
     "decided": "Profile review outcome"
   },
   "capacityLinks": {
-    "openPlans": "Open plans",
-    "openBorrows": "Open borrow requests",
     "viewReviews": "View pending reviews",
     "viewDetails": "View details",
-    "openAdminAssistant": "Open Admin Assistant"
+    "openAdminAssistant": "Open Admin Assistant",
+    "rescheduleInAssistant": "Reschedule in Assistant"
   },
   "question": {
     "answered": "Answered and saved as restricted self-report evidence",
@@ -80,16 +79,6 @@
     "changeNew": "Requested {{after}}",
     "weeksLabel": "Applicable weeks: ",
     "approvedWeek": "Week of approval",
-    "reasonLabel": "Request reason: ",
-    "managerReason": "Manager reason: "
-  },
-  "extensionDetail": {
-    "reviewer": "Reviewer: {{name}}",
-    "time": "Time: {{time}}",
-    "capabilityLabel": "Capability: ",
-    "changeLabel": "Change: ",
-    "changeApproved": "Previous due {{before}} → New due {{after}}",
-    "changeRequested": "Previous due {{before}} → Requested {{after}}",
     "reasonLabel": "Request reason: ",
     "managerReason": "Manager reason: "
   },

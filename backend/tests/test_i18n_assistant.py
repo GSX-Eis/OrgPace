@@ -74,7 +74,6 @@ def test_presentation_english_routing_parity(
         "read_capacity_settings",
         lambda _p, _db: CapacitySettingsInput(enabled=True),
     )
-    monkeypatch.setattr(presentation.demand, "require_requester", lambda _p, _db: None)
 
     # Pending reviews parity
     zh_review = presentation.manual_failure(db, mgr_p, "m", intent_text="查一下待审批")
@@ -107,7 +106,7 @@ def test_presentation_english_routing_parity(
     assert [link.href for link in zh_team.capacity_links] == ["/capacity?tab=team"]
     assert [link.href for link in en_team.capacity_links] == ["/capacity?tab=team"]
 
-    # Capacity demand parity + English link label under en locale
+    # Collaboration workspace fallback parity + English link label under en locale
     with use_locale("en"):
         zh_cap = presentation.manual_failure(
             db, emp_p, "Model disabled", intent_text="发起跨部门需求"
@@ -118,10 +117,9 @@ def test_presentation_english_routing_parity(
             "Model disabled",
             intent_text="Submit cross-department capacity demand",
         )
-    assert [link.href for link in zh_cap.capacity_links] == ["/capacity?tab=outgoing"]
-    assert [link.href for link in en_cap.capacity_links] == ["/capacity?tab=outgoing"]
-    assert en_cap.capacity_links[0].label == "My Demands"
-    assert "Plan -> My Demands" in en_cap.text
+    assert [link.href for link in zh_cap.capacity_links] == ["/collab"]
+    assert [link.href for link in en_cap.capacity_links] == ["/collab"]
+    assert "/collab" in en_cap.text
 
 
 def test_reviews_english_direct_guard_and_summary(demo: tuple, db: Session) -> None:

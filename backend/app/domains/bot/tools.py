@@ -8,14 +8,13 @@ from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
-from pydantic import BaseModel, Field, JsonValue, StrictBool, ValidationError
+from pydantic import BaseModel, Field, JsonValue, ValidationError
 from sqlmodel import Session, col, func, select
 
 from app.authz.principal import Principal
 from app.domains.bot import (
     attachments,
     collab_tools,
-    project_drafts,
     reviews,
     team_workload,
 )
@@ -25,22 +24,11 @@ from app.domains.bot.models import BotSession
 from app.domains.capability.proposals import suggest_capability
 from app.domains.capability.schemas import SuggestCapability
 from app.domains.capability.search import PeopleSearchInput, find_people
-from app.domains.capability.service import get_schema, list_capabilities
 from app.domains.capacity import assistant as capacity
-from app.domains.capacity import demand as capacity_demand
-from app.domains.capacity import forecast as capacity_forecast
-from app.domains.capacity import proposal as capacity_proposal
-from app.domains.capacity.demand_schemas import (
-    DemandPublic,
-    PlanReplyDemandInput,
-    ProjectInput,
-    ProposalLineInput,
-)
 from app.domains.capacity.schemas import (
     CapacityInput,
     LeaveInput,
     TeamWorkloadInput,
-    Via,
 )
 from app.domains.capacity.settings import read_settings as read_capacity_settings
 from app.domains.change_request import employee
@@ -57,21 +45,51 @@ from app.domains.evidence.models import Evidence
 from app.domains.model.client import ModelUnavailable
 from app.domains.model.pi_client import ToolDefinition
 from app.domains.org.models import Department, Employee, EmploymentStatus
-from app.domains.planning import compose as planning_compose
-from app.domains.planning import service as planning_service
-from app.domains.planning.models import OptionKind
-from app.domains.planning.schemas import VERDICT_LABELS, CasePublic, OptionPublic
-from app.domains.planning.tools import BOT_FEASIBILITY_TOOL, COORDINATION_TOOLS
-from app.domains.planning.tools import Result as CoordinationResult
 from app.domains.profile.service import read_profile
 from app.domains.review import direct
 from app.i18n import EN_CATALOG, tr
 
 TOOLS = {t.name: t for t in EMPLOYEE_TOOLS if t.bot_allowed}
-COORDINATION = {t.name: t for t in (*COORDINATION_TOOLS, BOT_FEASIBILITY_TOOL)}
-PROJECT_READS = {
-    name: capacity.READS[name] for name in ("list_projects", "get_project")
-}
+
+_LEGACY_COORDINATION_FUNCTIONS = frozenset(
+    {
+        "assess_cross_department_feasibility",
+        "read_coordination_context",
+        "inspect_capacity",
+        "search_qualified_candidates",
+        "simulate_plan",
+        "compare_plan_options",
+        "get_approval_status",
+        "prepare_project_draft",
+        "list_projects",
+        "get_project",
+    }
+)
+_LEGACY_TOP_LEVEL_TOOL_NAMES = frozenset(
+    {
+        "prepare_plan_proposal",
+        "prepare_demand",
+        "prepare_demand_reply",
+        "prepare_demand_response",
+        "prepare_extension_request",
+        "capacity_reference",
+        "list_demands",
+        "get_demand",
+        "get_demand_basis",
+        "list_my_assignments",
+        "prepare_project_draft",
+        "list_projects",
+        "get_project",
+    }
+)
+
+
+def _legacy_tool_retired_error() -> str:
+    return tr(
+        "该旧版部门需求协调工具已停用，请改用新版微内核协作图原语（inspect_people、inspect_graph、analyze_output、propose_graph_patch、solve_schedule、submit_patch_for_confirmation）。"
+    )
+
+
 TITLES = {t.name: t.description for t in TOOLS.values()} | {
     "read_attachment": "读取会话附件",
     "suggest_capability": "建议新增能力",
@@ -85,7 +103,6 @@ TITLES = {t.name: t.description for t in TOOLS.values()} | {
 }
 COORDINATION_TITLES = {
     "coordination": "调查并模拟部门协调方案",
-    "prepare_plan_proposal": "预览部门方案答复",
 }
 PROJECTIONS: dict[str, type[s.Projection]] = {
     "get_my_profile": s.Profile,
@@ -116,19 +133,9 @@ class ProfileEditInput(direct.DirectEditInput):
 
 class CoordinationInput(BaseModel):
     function: Literal[
-        "assess_cross_department_feasibility",
-        "read_coordination_context",
-        "inspect_capacity",
-        "search_qualified_candidates",
-        "simulate_plan",
-        "compare_plan_options",
-        "get_approval_status",
-        "prepare_project_draft",
         "get_named_workload",
         "prepare_leave",
         "prepare_team_workload",
-        "list_projects",
-        "get_project",
         "get_forecast_config",
         "prepare_forecast_policy",
         "prepare_forecast_event",
@@ -151,20 +158,7 @@ FORECAST_COORDINATION_FUNCTIONS = frozenset(
 )
 
 
-class PreparePlanProposalInput(BaseModel):
-    case_id: UUID
-    option_id: UUID
-    text: str = Field(min_length=1, max_length=2000)
-    outside_basis: StrictBool = False
-    lender_department_id: UUID | None = None
-    borrow_headcount: int | None = Field(default=None, strict=True, ge=1)
-
-
 BOT_COORDINATION_FUNCTIONS = {
-    "prepare_project_draft": {
-        "description": "只生成项目草稿。先查能力词典和可选部门；用户须在网页点击确认才创建项目。",
-        "parameters": project_drafts.input_schema(),
-    },
     "get_named_workload": {
         "description": "按完整姓名查询管辖内员工的周负荷，部门可选；普通员工仅可查自己。不需要需求编号。",
         "parameters": team_workload.NamedWorkloadQuery.model_json_schema(),
@@ -190,23 +184,7 @@ BOT_COORDINATION_FUNCTIONS = {
         "parameters": capacity.PrepareForecastEventInput.model_json_schema(),
     },
     **collab_tools.COLLAB_COORDINATION_FUNCTIONS,
-    **{
-        name: {
-            "description": tool.description,
-            "parameters": tool.input_model.model_json_schema(),
-        }
-        for name, tool in PROJECT_READS.items()
-    },
 }
-
-
-def confirm_plan_reply(
-    p: Principal, db: Session, body: PlanReplyDemandInput, *, via: Via, client_name: str
-) -> DemandPublic:
-    """Compose Planning reads and Capacity writes only after a human clicks."""
-    return planning_compose.propose_plan(
-        p, db, body.demand_id, body, via=via, client_name=client_name
-    )
 
 
 TEAM_INPUTS: dict[str, type[BaseModel]] = {
@@ -349,8 +327,6 @@ def _coordination_schema(
     can_manage_forecast: bool, *, slack_only: bool = False
 ) -> dict[str, JsonValue]:
     schema = cast("dict[str, JsonValue]", CoordinationInput.model_json_schema())
-    if can_manage_forecast and not slack_only:
-        return schema
     props = schema.get("properties")
     if isinstance(props, dict) and isinstance(fn := props.get("function"), dict):
         if isinstance(ev := fn.get("enum"), list):
@@ -358,7 +334,13 @@ def _coordination_schema(
             fn["enum"] = [
                 n
                 for n in ev
-                if (n in ok if slack_only else n not in FORECAST_COORDINATION_FUNCTIONS)
+                if (
+                    n in ok
+                    if slack_only
+                    else (
+                        can_manage_forecast or n not in FORECAST_COORDINATION_FUNCTIONS
+                    )
+                )
             ]
     return schema
 
@@ -403,42 +385,17 @@ def definitions(
         else []
     )
     return (
-        (
-            [
-                tool
-                for tool in capacity.definitions(db, p)
-                if tool.name not in PROJECT_READS
-                and (
-                    not coordination_enabled
-                    or tool.name not in {"get_demand", "get_demand_basis"}
-                )
-            ]
-            if db is not None and p and cap_ch
-            else []
-        )
+        (capacity.definitions(db, p) if db is not None and p and cap_ch else [])
         + team
         + (
             [
                 ToolDefinition(
                     name="coordination",
                     description=(
-                        "按当前用户权限调查、模拟和比较部门方案；方案不是承诺。"
-                        "simulate_plan 首次模拟只传 demand_id，生成快照和候选方案；"
-                        "已有首次模拟后，传 demand_id 和 assignees 校验自定方案。"
-                        "项目草稿、项目查询、姓名查负荷及预测配置与事件管理的 function 及 arguments JSON Schema：\n"
-                        + json.dumps(bot_coord_functions, ensure_ascii=False)
-                        + "\n"
+                        "按当前用户权限查询协作人员空闲、图结构、排期影响分析、沙盒推演与生成网页确认卡，"
+                        "以及查询姓名负荷、请假、下属负荷与预测配置或事件管理；方案不是承诺，确认仅限网页 /collab。"
                         "各 function 的说明及 arguments JSON Schema 如下（required 为必填字段）：\n"
-                        + json.dumps(
-                            {
-                                tool.name: {
-                                    "description": tool.description,
-                                    "parameters": tool.input_model.model_json_schema(),
-                                }
-                                for tool in COORDINATION.values()
-                            },
-                            ensure_ascii=False,
-                        )
+                        + json.dumps(bot_coord_functions, ensure_ascii=False)
                     ),
                     parameters=_coordination_schema(can_manage_forecast),
                 )
@@ -462,24 +419,6 @@ def definitions(
                 )
             ]
             if slack_collab_enabled
-            else []
-        )
-        + (
-            [
-                ToolDefinition(
-                    name="prepare_plan_proposal",
-                    description=(
-                        "只为目标部门经理生成内部方案确认卡。"
-                        "窗内排期经经理确认直接生效，超窗排期预占 72 小时等待需求方确认。"
-                        "说明与系统追加的完整方案条件合计最多 2000 字；"
-                        "超限时按工具提示缩短说明后重新预览，不删减方案条件。"
-                    ),
-                    parameters=PreparePlanProposalInput.model_json_schema(),
-                )
-            ]
-            if coordination_enabled
-            and p
-            and (p.is_org_admin or p.managed_department_ids)
             else []
         )
         + [
@@ -517,170 +456,6 @@ def redact(value: JsonValue) -> JsonValue:
     if isinstance(value, dict):
         return {k: redact(v) for k, v in value.items()}
     return value
-
-
-VERDICT_ORDER = {
-    "feasible": 0,
-    "conditional": 1,
-    "insufficient_data": 2,
-    "infeasible": 3,
-}
-
-
-def plan_metrics(option: OptionPublic) -> list[s.CardField]:
-    summary = option.summary
-    return [
-        s.CardField(label=tr("类型"), value=tr(option.kind_label)),
-        s.CardField(label=tr("结论"), value=tr(option.verdict_label)),
-        s.CardField(
-            label=tr("交付日期"), value=str(summary.get("finish_date") or tr("未定"))
-        ),
-        s.CardField(
-            label=tr("覆盖人数"),
-            value=tr("{count} 人", count=summary.get("covered_headcount", 0)),
-        ),
-        s.CardField(
-            label=tr("缺口"),
-            value=tr("{count} 人周", count=summary.get("gap_person_weeks", 0)),
-        ),
-        s.CardField(
-            label=tr("新人数"),
-            value=tr("{count} 人", count=summary.get("newcomer_count", 0)),
-        ),
-    ]
-
-
-def plan_card(option: OptionPublic, case: CasePublic) -> s.PlanCard:
-    names = {str(person.employee_id): person.display_name for person in case.people}
-    assignees = cast("list[dict[str, JsonValue]]", option.params.get("assignees", []))
-    summary = option.summary
-    affected = cast("list[str]", summary.get("affected_assignment_ids", []))
-    findings = option.findings
-    people = tr("、").join(
-        names.get(str(person.get("employee_id")), tr("待确认人员"))
-        for person in assignees
-    ) or tr("尚未确定具体人员")
-    risks = tr("；").join(tr(str(item.get("message", ""))) for item in findings) or tr(
-        "暂无已发现风险"
-    )
-    approvers = cast("list[str]", summary.get("approvers", []))
-    metrics = plan_metrics(option)
-    fields = [
-        *metrics[:5],
-        s.CardField(label=tr("人员"), value=people),
-        s.CardField(
-            label=tr("受影响的工作数"), value=tr("{count} 项", count=len(affected))
-        ),
-        s.CardField(label=tr("风险"), value=risks),
-        s.CardField(label=tr("审批人"), value=tr("、").join(approvers) or tr("未定")),
-    ]
-    if summary.get("uses_elastic"):
-        fields.append(
-            s.CardField(
-                label=tr("弹性配额占用"),
-                value=tr(
-                    "已占用弹性配额 {percent}%",
-                    percent=summary.get("elastic_used_percent", 0),
-                ),
-            )
-        )
-    changes = None
-    if isinstance(summary.get("diff"), dict):
-        diff = cast("dict[str, dict[str, JsonValue]]", summary["diff"])
-        parts = [str(summary.get("changes") or tr("已修改方案"))]
-        for key, label in (
-            ("verdict", "结论"),
-            ("finish_date", "交付日期"),
-            ("covered_headcount", "覆盖人数"),
-            ("gap_person_weeks", "缺口"),
-        ):
-            values = diff.get(key)
-            if isinstance(values, dict) and values.get("before") != values.get("after"):
-                before, after = values.get("before"), values.get("after")
-                if key == "verdict":
-                    before = tr(
-                        next(
-                            (
-                                verdict_label
-                                for verdict, verdict_label in VERDICT_LABELS.items()
-                                if verdict.value == before
-                            ),
-                            str(before),
-                        )
-                    )
-                    after = tr(
-                        next(
-                            (
-                                verdict_label
-                                for verdict, verdict_label in VERDICT_LABELS.items()
-                                if verdict.value == after
-                            ),
-                            str(after),
-                        )
-                    )
-                if key == "covered_headcount":
-                    before_text = (
-                        tr("未定") if before is None else tr("{value} 人", value=before)
-                    )
-                    after_text = (
-                        tr("未定") if after is None else tr("{value} 人", value=after)
-                    )
-                elif key == "gap_person_weeks":
-                    before_text = (
-                        tr("未定")
-                        if before is None
-                        else tr("{value} 人周", value=before)
-                    )
-                    after_text = (
-                        tr("未定") if after is None else tr("{value} 人周", value=after)
-                    )
-                else:
-                    before_text = tr("未定") if before is None else str(before)
-                    after_text = tr("未定") if after is None else str(after)
-                parts.append(
-                    tr(
-                        "{label}：{before} → {after}",
-                        label=tr(label),
-                        before=before_text,
-                        after=after_text,
-                    )
-                )
-        changes = tr("；").join(parts)
-    base_link = f"/capacity?tab=incoming&demand={case.demand_id}&plans=1"
-    link = f"{base_link}#case={case.id}&option={option.id}"
-    best = min(
-        (
-            o
-            for o in case.options
-            if o.kind not in {OptionKind.CUSTOM, OptionKind.OPTIMIZED}
-            and o.snapshot_id == option.snapshot_id
-        ),
-        key=lambda o: VERDICT_ORDER[o.verdict],
-        default=None,
-    )
-    fallback = None
-    if best is not None and VERDICT_ORDER[option.verdict] > VERDICT_ORDER[best.verdict]:
-        rule_metrics = plan_metrics(best)
-        fields.insert(5, metrics[-1])
-        fallback = s.RulePlanFallback(
-            fields=rule_metrics,
-            differences=[
-                s.CardField(label=a.label, value=f"{a.value} → {b.value}")
-                for a, b in zip(metrics, rule_metrics, strict=True)
-            ],
-            link=f"{base_link}#case={case.id}&option={best.id}",
-        )
-    return s.PlanCard(
-        title=(
-            tr(option.kind_label)
-            if option.kind == OptionKind.OPTIMIZED
-            else tr("{kind}方案", kind=tr(option.kind_label))
-        ),
-        fields=fields,
-        changes=changes,
-        link=link,
-        rule_fallback=fallback,
-    )
 
 
 def preview_card(
@@ -753,12 +528,32 @@ def request_card(cards: list[s.Message], card: s.PreviewCard | s.StatusCard) -> 
     cards.append(card)
 
 
+def _record_request_id(
+    db: Session,
+    session: BotSession,
+    request_id: UUID,
+    recorded_request_ids: list[UUID] | None,
+) -> None:
+    if recorded_request_ids is not None:
+        if (
+            request_id not in session.request_ids
+            and request_id not in recorded_request_ids
+        ):
+            recorded_request_ids.append(request_id)
+        return
+    if request_id not in session.request_ids:
+        session.request_ids = [*session.request_ids, request_id]
+        db.add(session)
+
+
 def pending_overlap(
     db: Session,
     p: Principal,
     session: BotSession,
     cards: list[s.Message],
     items: list[ItemInput],
+    *,
+    recorded_request_ids: list[UUID] | None = None,
 ) -> tuple[list[ItemInput], dict[str, JsonValue]]:
     keys = {item.capability_key for item in items}
     blocked: set[str] = set()
@@ -812,9 +607,7 @@ def pending_overlap(
                 ],
             }
         )
-        if request.id not in session.request_ids:
-            session.request_ids = [*session.request_ids, request.id]
-            db.add(session)
+        _record_request_id(db, session, request.id, recorded_request_ids)
         request_card(
             cards, status_card(name_levels(db, p, s.Request.model_validate(request)))
         )
@@ -855,6 +648,8 @@ def checked_preview_card(
     session: BotSession,
     cards: list[s.Message],
     request_id: UUID,
+    *,
+    recorded_request_ids: list[UUID] | None = None,
 ) -> dict[str, JsonValue]:
     request = next(
         r for r in employee.my_requests(p, db, "all").data if r.id == request_id
@@ -873,6 +668,7 @@ def checked_preview_card(
                 )
                 for i in request.items
             ],
+            recorded_request_ids=recorded_request_ids,
         )
         if notice:
             keys = {i.capability_key for i in remaining}
@@ -902,43 +698,6 @@ def checked_preview_card(
     return {}
 
 
-def _set_feasibility_card(
-    db: Session, p: Principal, cards: list[s.Message], data: dict[str, JsonValue]
-) -> None:
-    key = str(data["capability_key"])
-    departments = [
-        s.FeasibilityDepartmentItem.model_validate(row)
-        for row in cast("list[dict[str, JsonValue]]", data["departments"])
-        if not (
-            row["conclusion"] == "cannot_do"
-            and row["load_level"] == "unknown"
-            and row["department_load_percent"] is None
-            and row["earliest_start_date"] is None
-        )
-    ]
-    index = next(
-        (
-            i
-            for i, card in enumerate(cards)
-            if isinstance(card, s.FeasibilityCard) and card.capability_key == key
-        ),
-        len(cards),
-    )
-    if not departments:
-        del cards[index : index + 1]
-        return
-    schema = get_schema(db, p.org_id)
-    name = next(
-        (c.name for c in list_capabilities(db, p.org_id, schema.id) if c.key == key),
-        key,
-    )
-    cards[index : index + 1] = [
-        s.FeasibilityCard.model_validate(
-            {**data, "capability_name": redact_text(name), "departments": departments}
-        )
-    ]
-
-
 def call(
     db: Session,
     p: Principal,
@@ -951,6 +710,7 @@ def call(
     on_collab_read: Callable[[set[str]], None] | None = None,
     drafted_ids: list[UUID] | None = None,
     decided_review_ids: list[UUID] | None = None,
+    recorded_request_ids: list[UUID] | None = None,
     turn_text: str | None = None,
     refreshed_forecast: list[bool] | None = None,
 ) -> JsonValue:
@@ -966,6 +726,7 @@ def call(
         on_collab_read=on_collab_read,
         drafted_ids=drafted_ids,
         decided_review_ids=decided_review_ids,
+        recorded_request_ids=recorded_request_ids,
         turn_text=turn_text,
         refreshed_forecast=refreshed_forecast,
     )
@@ -975,6 +736,9 @@ def call(
     previous_drafts = drafted_ids[:] if drafted_ids is not None else None
     previous_decisions = (
         decided_review_ids[:] if decided_review_ids is not None else None
+    )
+    previous_request_ids = (
+        recorded_request_ids[:] if recorded_request_ids is not None else None
     )
     result: JsonValue
     try:
@@ -1010,6 +774,8 @@ def call(
         drafted_ids[:] = previous_drafts
     if decided_review_ids is not None and previous_decisions is not None:
         decided_review_ids[:] = previous_decisions
+    if recorded_request_ids is not None and previous_request_ids is not None:
+        recorded_request_ids[:] = previous_request_ids
     return redact(result)
 
 
@@ -1025,263 +791,104 @@ def _call(
     on_collab_read: Callable[[set[str]], None] | None = None,
     drafted_ids: list[UUID] | None = None,
     decided_review_ids: list[UUID] | None = None,
+    recorded_request_ids: list[UUID] | None = None,
     turn_text: str | None = None,
     refreshed_forecast: list[bool] | None = None,
 ) -> JsonValue:
-    if name in {"coordination", "prepare_plan_proposal"}:
-        allowed_channels = (
-            ("web", "feishu", "slack") if name == "coordination" else ("web", "feishu")
-        )
-        if session.channel not in allowed_channels:
+    del refreshed_forecast
+    if name in _LEGACY_TOP_LEVEL_TOOL_NAMES:
+        if session.channel not in ("web", "feishu", "slack") or not (
+            read_capacity_settings(p, db).enabled
+        ):
+            return {"error": "不允许调用此工具"}
+        return {"error": _legacy_tool_retired_error()}
+    if name == "coordination":
+        if session.channel not in ("web", "feishu", "slack"):
             return {"error": "不允许调用此工具"}
         if not read_capacity_settings(p, db).enabled:
             return {
                 "error": team_workload.DISABLED
-                if name == "coordination"
-                and session.channel in ("web", "feishu")
+                if session.channel in ("web", "feishu")
                 and arguments.get("function") == "get_named_workload"
                 else "不允许调用此工具"
             }
         try:
-            if name == "coordination":
-                coord_request = CoordinationInput.model_validate(arguments)
+            fn_name = arguments.get("function") if isinstance(arguments, dict) else None
+            if isinstance(fn_name, str) and fn_name in _LEGACY_COORDINATION_FUNCTIONS:
+                return {"error": _legacy_tool_retired_error()}
+            coord_request = CoordinationInput.model_validate(arguments)
+            if (
+                session.channel == "slack"
+                and coord_request.function
+                not in collab_tools.COLLAB_COORDINATION_FUNCTIONS
+            ):
+                return {"error": "不允许调用此工具"}
+            if coord_request.function == "get_named_workload":
+                query = team_workload.NamedWorkloadQuery.model_validate(
+                    coord_request.arguments
+                )
+                return redact(team_workload.read(db, p, query, on_read))
+            if coord_request.function == "prepare_leave":
+                return redact(
+                    capacity.call(
+                        db,
+                        p,
+                        cards,
+                        "prepare_leave",
+                        coord_request.arguments,
+                    )
+                )
+            if coord_request.function == "prepare_team_workload":
+                result_data = redact(
+                    capacity.call(
+                        db,
+                        p,
+                        cards,
+                        "prepare_team_workload",
+                        coord_request.arguments,
+                    )
+                )
                 if (
-                    session.channel == "slack"
-                    and coord_request.function
-                    not in collab_tools.COLLAB_COORDINATION_FUNCTIONS
+                    on_read
+                    and isinstance(result_data, dict)
+                    and "error" not in result_data
+                    and isinstance(
+                        emp_id := coord_request.arguments.get("employee_id"), str
+                    )
                 ):
+                    on_read({emp_id})
+                return result_data
+            if coord_request.function in FORECAST_COORDINATION_FUNCTIONS:
+                if not (p.is_org_admin or p.managed_department_ids):
                     return {"error": "不允许调用此工具"}
-                if coord_request.function == "get_named_workload":
-                    query = team_workload.NamedWorkloadQuery.model_validate(
-                        coord_request.arguments
-                    )
-                    return redact(team_workload.read(db, p, query, on_read))
-                if coord_request.function == "prepare_project_draft":
-                    project_input = ProjectInput.model_validate(coord_request.arguments)
-                    project_drafts.prepare(db, p, session, cards, project_input)
-                    return {"message": "项目草稿已生成，请在网页核对并点击确认创建项目"}
-                if coord_request.function == "prepare_leave":
-                    return redact(
-                        capacity.call(
-                            db,
-                            p,
-                            cards,
-                            "prepare_leave",
-                            coord_request.arguments,
-                        )
-                    )
-                if coord_request.function == "prepare_team_workload":
-                    result_data = redact(
-                        capacity.call(
-                            db,
-                            p,
-                            cards,
-                            "prepare_team_workload",
-                            coord_request.arguments,
-                        )
-                    )
-                    if (
-                        on_read
-                        and isinstance(result_data, dict)
-                        and "error" not in result_data
-                        and isinstance(
-                            emp_id := coord_request.arguments.get("employee_id"), str
-                        )
-                    ):
-                        on_read({emp_id})
-                    return result_data
-                if coord_request.function in PROJECT_READS:
-                    return redact(
-                        capacity.call(
-                            db,
-                            p,
-                            cards,
-                            coord_request.function,
-                            coord_request.arguments,
-                        )
-                    )
-                if coord_request.function in FORECAST_COORDINATION_FUNCTIONS:
-                    if not (p.is_org_admin or p.managed_department_ids):
-                        return {"error": "不允许调用此工具"}
-                    if coord_request.function == "get_forecast_config":
-                        CapacityInput.model_validate(coord_request.arguments)
-                        result_data = redact(
-                            capacity.get_forecast_config_for_bot(p, db)
-                        )
-                        if on_read:
-                            on_read(set())
-                        return result_data
-                    result_data = redact(
-                        capacity.call(
-                            db,
-                            p,
-                            cards,
-                            coord_request.function,
-                            coord_request.arguments,
-                        )
-                    )
+                if coord_request.function == "get_forecast_config":
+                    CapacityInput.model_validate(coord_request.arguments)
+                    result_data = redact(capacity.get_forecast_config_for_bot(p, db))
                     if on_read:
                         on_read(set())
                     return result_data
-                if coord_request.function in collab_tools.COLLAB_COORDINATION_FUNCTIONS:
-                    return redact(
-                        collab_tools.call_collab_function(
-                            db,
-                            p,
-                            coord_request.function,
-                            coord_request.arguments,
-                            cards=cards,
-                            on_read=on_collab_read
-                            if on_collab_read is not None
-                            else on_read,
-                        )
+                result_data = redact(
+                    capacity.call(
+                        db,
+                        p,
+                        cards,
+                        coord_request.function,
+                        coord_request.arguments,
                     )
-                coord_tool = COORDINATION[coord_request.function]
-                input_body = coord_tool.input_model.model_validate(
-                    coord_request.arguments
                 )
-                should_refresh_forecast = (
-                    coord_request.function == "assess_cross_department_feasibility"
-                    and not (refreshed_forecast and refreshed_forecast[0])
-                )
-                with db.begin_nested():
-                    if should_refresh_forecast:
-                        capacity_forecast.refresh_org_forecasts(db, p.org_id)
-                    result = coord_tool.handler(p, db, input_body)
-                if should_refresh_forecast and refreshed_forecast is not None:
-                    refreshed_forecast[:] = [True]
-                read_ids = (
-                    result._read_employee_ids
-                    if isinstance(result, CoordinationResult) and result._reads_complete
-                    else None
-                )
-                if on_read and read_ids is not None:
-                    on_read(read_ids)
-                data = result.model_dump(mode="json")
-                if (
-                    coord_request.function in {"simulate_plan", "compare_plan_options"}
-                    and "error" not in data
-                ):
-                    case = planning_service.get_case(p, db, UUID(data["case_id"]))
-                    if on_read and read_ids is not None:
-                        on_read({str(person.employee_id) for person in case.people})
-                    row = capacity_demand.demand_row(p, db, case.demand_id)
-                    if not capacity_demand.represents_department(
-                        p, row.target_department_id
-                    ):
-                        return {"error": "无权查看方案"}
-                    selected = [
-                        UUID(item["id"])
-                        for item in data.get("options", [data.get("option")])
-                        if item
-                    ]
-                    new_cards = [
-                        plan_card(option, case)
-                        for option in case.options
-                        if option.id in selected
-                    ]
-                    cards.extend(new_cards)
-                public_data = redact(data)
-                if (
-                    coord_request.function == "assess_cross_department_feasibility"
-                    and isinstance(public_data, dict)
-                    and "error" not in public_data
-                ):
-                    _set_feasibility_card(db, p, cards, public_data)
-                return public_data
-            proposal = PreparePlanProposalInput.model_validate(arguments)
-            case = planning_service.get_case(p, db, proposal.case_id)
-            if on_read:
-                on_read({str(person.employee_id) for person in case.people})
-            row = capacity_demand.demand_row(p, db, case.demand_id)
-            if not capacity_demand.represents_department(p, row.target_department_id):
-                return {"error": "无权查看方案"}
-            option = next((o for o in case.options if o.id == proposal.option_id), None)
-            if option is None or case.stale:
-                return {"error": "方案已变化，请重新模拟"}
-            if any(
-                person.display_name and person.display_name in proposal.text
-                for person in case.people
-            ):
-                return {"error": "答复只写部门层面的结论，不写人名"}
-            assignees = cast("list[dict[str, str]]", option.params.get("assignees", []))
-            start_date = min((a["start_date"] for a in assignees), default=None)
-            end_date = max((a["end_date"] for a in assignees), default=None)
-            outcome = {
-                "feasible": "can_do",
-                "conditional": "partial",
-                "infeasible": "not_now",
-                "insufficient_data": "not_now",
-            }[option.verdict]
-            conditions = cast("list[str]", option.summary.get("conditions", []))
-            condition_text = "\n条件：" + ("；".join(conditions) or "无")
-            text = proposal.text + condition_text
-            if len(text) > 2000:
-                return {
-                    "error": (
-                        "说明与完整方案条件合计不能超过 2000 字，"
-                        f"本次说明最多可写 {2000 - len(condition_text)} 字，"
-                        f"当前超出 {len(text) - 2000} 字。"
-                        "请缩短说明后重新预览，保留全部方案条件。"
-                    )
-                }
-            is_borrow = option.kind == OptionKind.BORROW
-            if not is_borrow and (
-                proposal.lender_department_id is not None
-                or proposal.borrow_headcount is not None
-            ):
-                return {"error": "只有借调方案可以指定借出部门和人数"}
-            if is_borrow:
-                start_date, end_date = (
-                    row.window_start.isoformat(),
-                    row.window_end.isoformat(),
-                )
-            has_plan = outcome != "not_now"
-            reply_body = PlanReplyDemandInput.model_validate(
-                {
-                    "demand_id": str(row.id),
-                    "revision": row.revision,
-                    "outcome": outcome,
-                    "start_date": start_date,
-                    "end_date": end_date,
-                    "text": text,
-                    "option_id": option.id if has_plan else None,
-                    "outside_basis": proposal.outside_basis,
-                    "lender_department_id": proposal.lender_department_id,
-                    "borrow_headcount": proposal.borrow_headcount,
-                }
-            )
-            if is_borrow and has_plan:
-                capacity_proposal.plan_lines(
-                    p, db, row, reply_body, option.params, borrow=True
-                )
-            direct_commit = (
-                has_plan
-                and not is_borrow
-                and capacity_proposal.is_direct_commit(
-                    row,
-                    [ProposalLineInput.model_validate(line) for line in assignees],
-                    is_borrow=False,
+                if on_read:
+                    on_read(set())
+                return result_data
+            return redact(
+                collab_tools.call_collab_function(
+                    db,
+                    p,
+                    coord_request.function,
+                    coord_request.arguments,
+                    cards=cards,
+                    on_read=on_collab_read if on_collab_read is not None else on_read,
                 )
             )
-            reply_result = capacity.call(
-                db,
-                p,
-                cards,
-                "prepare_demand_reply",
-                reply_body.model_dump(mode="json", exclude_none=True),
-                plan_reply=True,
-                direct_commit=direct_commit,
-            )
-            if isinstance(reply_result, dict) and "error" not in reply_result:
-                card = plan_card(option, case)
-                if card.rule_fallback is not None:
-                    message = cards[-1]
-                    assert isinstance(message, s.CapacityCard)
-                    message.plan = card.model_copy(
-                        update={"fields": plan_metrics(option), "changes": None}
-                    )
-            return redact(reply_result)
         except ValidationError as exc:
             return {"error": validation_message(exc, "工具参数不正确")}
         except HTTPException as exc:
@@ -1290,8 +897,6 @@ def _call(
             raise ModelUnavailable(code="coordination_tool") from None
         except Exception:
             raise ModelUnavailable(code="coordination_tool") from None
-    if name in PROJECT_READS:
-        return {"error": "请通过 coordination 调用此工具"}
     if name in capacity.FORECAST_PREPARE_NAMES:
         if not read_capacity_settings(p, db).enabled:
             return {"error": "规划与负荷功能未开启"}
@@ -1352,7 +957,14 @@ def _call(
         changed_items, skipped_keys = _filter_unchanged_items(db, p, body.items)
         if not changed_items:
             return {"error": "没有实际改动的内容，请说明需要修改的能力或新内容"}
-        remaining, notice = pending_overlap(db, p, session, cards, changed_items)
+        remaining, notice = pending_overlap(
+            db,
+            p,
+            session,
+            cards,
+            changed_items,
+            recorded_request_ids=recorded_request_ids,
+        )
         if notice and not remaining:
             if skipped_keys:
                 notice["skipped_unchanged"] = cast(JsonValue, skipped_keys)
@@ -1395,9 +1007,7 @@ def _call(
     blocked_drafts: list[JsonValue] = []
     if isinstance(result, (s.Request, s.Preview)):
         request_id = result.id if isinstance(result, s.Request) else result.request_id
-        if request_id not in session.request_ids:
-            session.request_ids = [*session.request_ids, request_id]
-            db.add(session)
+        _record_request_id(db, session, request_id, recorded_request_ids)
         if name == "draft_update_request":
             if drafted_ids is not None and request_id not in drafted_ids:
                 drafted_ids.append(request_id)
@@ -1409,18 +1019,30 @@ def _call(
         if not (
             name == "preview_request" and drafted_ids and request_id != drafted_ids[-1]
         ):
-            blocked = checked_preview_card(db, p, session, cards, request_id)
+            blocked = checked_preview_card(
+                db,
+                p,
+                session,
+                cards,
+                request_id,
+                recorded_request_ids=recorded_request_ids,
+            )
             if blocked:
                 blocked_drafts.append(blocked)
     if isinstance(result, s.Requests):
         for request in result.data:
-            if request.id not in session.request_ids:
-                session.request_ids = [*session.request_ids, request.id]
-                db.add(session)
+            _record_request_id(db, session, request.id, recorded_request_ids)
             if request.status in ("draft", "pending_owner"):
                 if drafted_ids and request.id != drafted_ids[-1]:
                     continue
-                blocked = checked_preview_card(db, p, session, cards, request.id)
+                blocked = checked_preview_card(
+                    db,
+                    p,
+                    session,
+                    cards,
+                    request.id,
+                    recorded_request_ids=recorded_request_ids,
+                )
                 if blocked:
                     blocked_drafts.append(blocked)
             else:

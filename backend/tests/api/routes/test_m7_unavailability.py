@@ -1,17 +1,73 @@
 from collections.abc import Generator
 from datetime import timedelta
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlmodel import Session, delete
+from sqlmodel import Session, delete, select
 
 from app.domains.capacity.calendar import this_week
-from app.domains.capacity.models import CapacityUnavailability
-from tests.api.routes import test_m6_capacity_mcp, test_m6_capacity_workload
+from app.domains.capacity.models import CapacitySetting, CapacityUnavailability
+from app.domains.org.models import OrgMembership
+from app.models import User
+from tests.api.routes import test_m6_capacity_workload
 from tests.api.routes.test_m6_capacity_workload import enable
 
 workload_capacity = test_m6_capacity_workload.capacity
-mcp_capacity = test_m6_capacity_mcp.capacity
+
+
+@pytest.fixture
+def mcp_capacity(
+    request: pytest.FixtureRequest,
+    workload_capacity: tuple,
+    db: Session,
+    client: TestClient,
+) -> Generator[tuple]:
+    del client
+    request.getfixturevalue("enable_external_mcp")
+    _, people, _ = workload_capacity
+    org_id = people["E01"].org_id
+    e01_member = db.exec(
+        select(OrgMembership).where(
+            OrgMembership.org_id == org_id,
+            OrgMembership.employee_id == people["E01"].id,
+        )
+    ).one()
+    db.add(
+        CapacitySetting(
+            org_id=org_id, enabled=True, updated_by_user_id=e01_member.user_id
+        )
+    )
+    if (
+        db.exec(
+            select(OrgMembership).where(
+                OrgMembership.org_id == org_id,
+                OrgMembership.employee_id == people["E04"].id,
+            )
+        ).first()
+        is None
+    ):
+        user = User(
+            username=str(uuid4()),
+            email=f"{uuid4()}@example.com",
+            hashed_password="unused",
+        )
+        db.add(user)
+        db.flush()
+        db.add(
+            OrgMembership(org_id=org_id, user_id=user.id, employee_id=people["E04"].id)
+        )
+    db.commit()
+    try:
+        yield people, {}, {}
+    finally:
+        db.rollback()
+        db.exec(
+            delete(CapacityUnavailability).where(
+                CapacityUnavailability.org_id == org_id
+            )
+        )
+        db.commit()
 
 
 @pytest.fixture
@@ -170,9 +226,7 @@ def test_unavailability_overload_audit_and_inactive(
     from sqlmodel import select
 
     from app.domains.audit.models import AuditEvent
-    from app.domains.capacity.models import CapacityAssignment, CapacityDemand
     from app.domains.inbox.models import InboxItem
-    from tests.api.routes.test_m6_capacity_workload import user_id
 
     url, people, auth = capacity
     enable(client, capacity)
@@ -193,35 +247,6 @@ def test_unavailability_overload_audit_and_inactive(
             ).status_code
             == 422
         )
-    actor = user_id(db, people["E01"])
-    demand = CapacityDemand(
-        org_id=person.org_id,
-        requesting_department_id=person.department_id,
-        target_department_id=person.department_id,
-        requester_user_id=actor,
-        capability_key="synthetic",
-        capability_name="合成能力",
-        headcount=1,
-        allocation_percent=60,
-        window_start=start,
-        window_end=start + timedelta(days=4),
-        description="合成需求",
-    )
-    db.add(demand)
-    db.flush()
-    assignment = CapacityAssignment(
-        org_id=person.org_id,
-        demand_id=demand.id,
-        employee_id=person.id,
-        allocation_percent=60,
-        start_date=start,
-        due_date=start + timedelta(days=4),
-        assigned_by_user_id=actor,
-    )
-    db.add(assignment)
-    db.commit()
-    db.refresh(assignment)
-    before = assignment.model_dump()
     assert (
         client.put(
             f"{endpoint}/weeks",
@@ -229,7 +254,7 @@ def test_unavailability_overload_audit_and_inactive(
             json={
                 "start_week": start.isoformat(),
                 "end_week": start.isoformat(),
-                "items": [{"employee_id": str(person.id), "other_percent": 20}],
+                "items": [{"employee_id": str(person.id), "other_percent": 80}],
             },
         ).status_code
         == 200
@@ -240,8 +265,6 @@ def test_unavailability_overload_audit_and_inactive(
     assert result.status_code == 200 and result.json()["over_weeks"] == [
         start.isoformat()
     ]
-    db.refresh(assignment)
-    assert assignment.model_dump() == before
     assert db.exec(
         select(InboxItem).where(
             InboxItem.org_id == person.org_id,
@@ -269,14 +292,16 @@ def test_unavailability_overload_audit_and_inactive(
 
 
 def test_requester_cannot_read_unavailability(
-    mcp_capacity: tuple, db: Session, client: TestClient
+    mcp_capacity: tuple,
+    db: Session,
+    client: TestClient,
 ) -> None:
     import json
 
-    from tests.api.routes.test_m6_capacity_mcp import listing, use
     from tests.api.routes.test_m6_capacity_workload import headers
+    from tests.api.routes.test_mcp import call, initialize, token_for
 
-    people, body, auth = mcp_capacity
+    people, _body, _auth = mcp_capacity
     person = people["E04"]
     base = f"/api/v1/orgs/{person.org_id}/capacity"
     private = {
@@ -289,6 +314,9 @@ def test_requester_cannot_read_unavailability(
     )
     assert row.status_code == 200, row.text
     requester = headers(db, people["E02"])
+    requester_mcp = initialize(
+        client, token_for(db, people["E02"])[0], name="Capacity client"
+    )
     params = {
         "employee_id": str(person.id),
         "from": private["start_date"],
@@ -312,23 +340,23 @@ def test_requester_cannot_read_unavailability(
         ).status_code
         == 404
     )
-    created = use(client, auth["a"], "submit_demand", body)
-    for name, args in [
-        ("get_demand", {"demand_id": created["id"]}),
-        ("list_demands", {}),
-        ("get_my_workload", {}),
-        (
-            "capacity_reference",
-            {k: body[k] for k in ("target_department_id", "capability_key")},
-        ),
-    ]:
-        raw = json.dumps(use(client, auth["a"], name, args))
-        assert (
-            row.json()["id"] not in raw
-            and private["start_date"] not in raw
-            and "unavailability" not in raw
-        )
-    assert not any("unavailability" in name for name in listing(client, auth["a"]))
+    wl_res = call(client, requester_mcp, "get_my_workload", {})
+    assert not wl_res.get("isError"), wl_res
+    raw = json.dumps(wl_res["structuredContent"])
+    assert (
+        row.json()["id"] not in raw
+        and private["start_date"] not in raw
+        and "unavailability" not in raw
+    )
+    listed = client.post(
+        "/mcp",
+        headers=requester_mcp,
+        json={"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
+    )
+    assert listed.status_code == 200, listed.text
+    tool_names = [t["name"] for t in listed.json()["result"]["tools"]]
+    assert not any("unavailability" in name for name in tool_names)
+    assert "submit_demand" not in tool_names
     db.exec(
         delete(CapacityUnavailability).where(
             CapacityUnavailability.org_id == person.org_id

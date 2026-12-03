@@ -8,7 +8,7 @@ import {
   type CollabSettingsInput,
 } from "@/client"
 import { RulesLayout } from "@/components/Admin/RulesLayout"
-import { HelpTip, SectionCard } from "@/components/Common/WorkbenchPrimitives"
+import { SectionCard } from "@/components/Common/WorkbenchPrimitives"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import { SetupError } from "@/components/Setup/SetupError"
 import { Button } from "@/components/ui/button"
@@ -113,12 +113,6 @@ function SettingsForm({ orgId }: { orgId: string }) {
             : t("capacity.settings.disabled"),
         ],
         [
-          t("capacity.settings.requesterPolicyLabel"),
-          settings.data.requester_policy === "managers"
-            ? t("capacity.settings.managersOnly")
-            : t("capacity.settings.everyone"),
-        ],
-        [
           t("capacity.settings.quotaLabel"),
           `${formatCapacityPercent(savedCap)} / ${formatCapacityPercent(100 - savedCap)}`,
         ],
@@ -146,15 +140,9 @@ function SettingsForm({ orgId }: { orgId: string }) {
       }
     >
       <SectionCard className="space-y-3 p-3">
-        <div className="flex items-center gap-2">
-          <h2 className="text-sm font-semibold">
-            {t("capacity.settings.cardTitle")}
-          </h2>
-          <HelpTip
-            label={t("capacity.settings.helpLabel")}
-            content={t("capacity.settings.helpContent")}
-          />
-        </div>
+        <h2 className="text-sm font-semibold">
+          {t("capacity.settings.cardTitle")}
+        </h2>
         <form
           aria-label={t("capacity.settings.formAria")}
           className="space-y-3"
@@ -174,37 +162,6 @@ function SettingsForm({ orgId }: { orgId: string }) {
               />
               {t("capacity.settings.enableCheckbox")}
             </label>
-            <div className="space-y-2">
-              <Label htmlFor="requester-policy">
-                {t("capacity.settings.whoCanRequest")}
-              </Label>
-              <Select
-                value={current.requester_policy}
-                onValueChange={(value) =>
-                  setChanges({
-                    ...current,
-                    requester_policy:
-                      value === "managers" ? "managers" : "everyone",
-                  })
-                }
-              >
-                <SelectTrigger
-                  id="requester-policy"
-                  size="sm"
-                  className="w-full sm:max-w-xs"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="everyone">
-                    {t("capacity.settings.everyone")}
-                  </SelectItem>
-                  <SelectItem value="managers">
-                    {t("capacity.settings.managersOnly")}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
             <div className="space-y-2">
               <Label htmlFor="default-allocation-cap">
                 {t("capacity.settings.defaultCapLabel")}

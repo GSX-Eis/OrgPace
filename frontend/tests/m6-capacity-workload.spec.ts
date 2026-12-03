@@ -102,16 +102,19 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
   }
   await open(admin.access_token, "/admin/rules?tab=capacity")
   await expect(
+    page.getByRole("button", {
+      name: /需求发起权限说明|Demand request permission guide/,
+    }),
+  ).toHaveCount(0)
+  await expect(
     page.getByRole("checkbox", { name: "启用规划与负荷功能" }),
   ).not.toBeChecked()
   await page.getByRole("checkbox", { name: "启用规划与负荷功能" }).check()
-  await page.getByRole("combobox", { name: "谁可以提需求" }).click()
-  await page.getByRole("option", { name: "只有部门经理", exact: true }).click()
   await page.getByRole("button", { name: "保存设置", exact: true }).click()
   await expect(page.getByRole("status")).toContainText("负荷与需求规则已保存")
   await page.goto("/capacity?tab=team")
   const plan = page.getByRole("navigation", { name: "空间导航" })
-  await expect(plan.getByRole("link")).toHaveText(["团队负荷", "借调请求"])
+  await expect(plan.getByRole("link")).toHaveText(["团队负荷"])
   await expect(page.getByRole("tablist")).toHaveCount(0)
   const chart = page.getByRole("table", { name: "团队负荷，按部门、姓名排序" })
   await expect(chart).toBeVisible()
@@ -200,9 +203,10 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
       page.getByRole("link", { name: "规划", exact: true }),
     ).toBeVisible()
     await page.reload()
-    await expect(
-      page.getByRole("link", { name: /^负荷与延期/ }),
-    ).toHaveAttribute("aria-current", "page")
+    await expect(page.getByRole("link", { name: /^负荷调整/ })).toHaveAttribute(
+      "aria-current",
+      "page",
+    )
     const row = page.locator("summary").filter({ hasText: `申请 ${percent}%` })
     await expect(row).toContainText(
       `${start} 至 ${end.toISOString().slice(0, 10)}`,
@@ -296,12 +300,16 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
     .getByRole("button", { name: /查看负荷明细/ })
     .first()
   await selfCell.click()
+  // Clear pointer hover so the cell Tooltip DismissableLayer cannot intercept Escape ahead of SideDrawer.
+  await page.mouse.move(0, 0)
   const selfDetails = page.getByRole("dialog", { name: "负荷明细 · 合成经理" })
   await expect(selfDetails).toBeVisible()
+  await expect(selfCell).toHaveAttribute("data-state", "closed")
   await expect(
     selfDetails.getByRole("button", { name: "设置周投入" }),
   ).toHaveCount(0)
   await selfDetails.press("Escape")
+  await expect(selfDetails).toBeHidden()
   await expect(selfCell).toBeFocused()
   await page.getByRole("combobox", { name: "部门筛选" }).click()
   await expect(

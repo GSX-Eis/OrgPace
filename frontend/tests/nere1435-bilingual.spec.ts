@@ -280,7 +280,7 @@ async function setupSyntheticOrg(request: APIRequestContext, modelUrl: string) {
   await api(
     `${base}/capacity-settings`,
     admin.access_token,
-    { enabled: true, requester_policy: "everyone" },
+    { enabled: true },
     "PUT",
   )
   await api(

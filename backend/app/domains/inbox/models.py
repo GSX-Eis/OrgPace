@@ -41,6 +41,7 @@ class InboxTargetType(StrEnum):
     REVIEWS_WORKLOAD = "reviews_workload"
     REVIEWS_DEMAND = "reviews_demand"
     ASSISTANT_ADMIN = "assistant_admin"
+    COLLAB_PATCH = "collab_patch"
 
 
 class InboxItem(TenantRecord, table=True):

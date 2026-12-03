@@ -10,16 +10,13 @@ from sqlmodel import Session, col, select
 
 from app.domains.base import utc_now
 from app.domains.capacity.models import (
-    AssignmentStatus,
-    CapacityAssignment,
-    CapacityProposal,
-    CapacityProposalLine,
     CapacityUnavailability,
     CapacityWeek,
     CapacityWeekForecast,
     ForecastSource,
-    ProposalStatus,
 )
+from app.domains.collab.graph_store import PendingHoldEntry, load_pending_holds
+from app.domains.collab.models import CollabCommitment, CommitmentStatus
 from app.domains.org.timezone import read_timezone
 
 FRESH_DAYS = 28
@@ -95,12 +92,14 @@ def loads(
     from_week: date,
     weeks: int,
     *,
-    exclude_assignment_id: UUID | None = None,
-    exclude_proposal_id: UUID | None = None,
-    exclude_demand_id: UUID | None = None,
-    exclude_committed_demand_id: UUID | None = None,
+    now: datetime | None = None,
 ) -> dict[UUID, list[WeekLoad]]:
+    if not employee_ids:
+        return {}
+    if weeks <= 0:
+        return {employee_id: [] for employee_id in employee_ids}
     end = from_week + timedelta(weeks=weeks)
+    end_inclusive = end - timedelta(days=1)
     records = {
         (r.employee_id, r.week_start): r
         for r in session.exec(
@@ -112,40 +111,6 @@ def loads(
             )
         ).all()
     }
-    assignments = session.exec(
-        select(CapacityAssignment).where(
-            CapacityAssignment.org_id == org_id,
-            col(CapacityAssignment.employee_id).in_(employee_ids),
-            CapacityAssignment.status == AssignmentStatus.ACTIVE,
-            CapacityAssignment.due_date >= from_week,
-        )
-    ).all()
-    holds = session.exec(
-        select(CapacityProposalLine, CapacityProposal)
-        .join(
-            CapacityProposal,
-            (col(CapacityProposal.org_id) == CapacityProposalLine.org_id)
-            & (col(CapacityProposal.id) == CapacityProposalLine.proposal_id),
-        )
-        .where(
-            CapacityProposalLine.org_id == org_id,
-            col(CapacityProposalLine.employee_id).in_(employee_ids),
-            CapacityProposal.status == ProposalStatus.PENDING,
-            CapacityProposal.hold_expires_at > utc_now(),
-            CapacityProposalLine.end_date >= from_week,
-            CapacityProposalLine.start_date < end,
-            *(
-                [CapacityProposal.id != exclude_proposal_id]
-                if exclude_proposal_id
-                else []
-            ),
-            *(
-                [CapacityProposal.demand_id != exclude_demand_id]
-                if exclude_demand_id
-                else []
-            ),
-        )
-    ).all()
     unavailable = session.exec(
         select(CapacityUnavailability).where(
             CapacityUnavailability.org_id == org_id,
@@ -165,21 +130,38 @@ def loads(
             )
         ).all()
     }
-    cutoff = utc_now() - timedelta(days=FRESH_DAYS)
+    commitments_by_emp: dict[UUID, list[CollabCommitment]] = defaultdict(list)
+    for commitment in session.exec(
+        select(CollabCommitment).where(
+            CollabCommitment.org_id == org_id,
+            col(CollabCommitment.employee_id).in_(employee_ids),
+            CollabCommitment.status == CommitmentStatus.ACTIVE,
+            CollabCommitment.end_date >= from_week,
+            CollabCommitment.start_date < end,
+        )
+    ).all():
+        commitments_by_emp[commitment.employee_id].append(commitment)
+    eff_now = now if now is not None else utc_now()
+    holds_by_emp: dict[UUID, list[PendingHoldEntry]] = defaultdict(list)
+    for entry in load_pending_holds(
+        session,
+        org_id,
+        valid_employee_ids=employee_ids,
+        window_start=from_week,
+        window_end=end_inclusive,
+        now=eff_now,
+    ):
+        holds_by_emp[UUID(entry.edge.person_id)].append(entry)
+    cutoff = eff_now - timedelta(days=FRESH_DAYS)
     result: dict[UUID, list[WeekLoad]] = {}
     for employee_id in employee_ids:
         result[employee_id] = []
+        emp_commitments = commitments_by_emp.get(employee_id, ())
+        emp_holds = holds_by_emp.get(employee_id, ())
         for offset in range(weeks):
             start = from_week + timedelta(weeks=offset)
+            week_end = start + timedelta(days=6)
             record = records.get((employee_id, start))
-            overlapping = [
-                a
-                for a in assignments
-                if a.employee_id == employee_id
-                and (a.start_date or week_start(a.created_at.date()))
-                <= start + timedelta(days=6)
-                and a.due_date >= start
-            ]
             days = sum(
                 not any(
                     u.employee_id == employee_id
@@ -188,50 +170,22 @@ def loads(
                 )
                 for d in range(5)
             )
-            amounts: dict[UUID, int] = defaultdict(int)
-            proposals: dict[UUID, CapacityProposal] = {}
-            details: list[HoldLoad] = []
-            for line, proposal in holds:
-                if (
-                    line.employee_id == employee_id
-                    and line.start_date <= start + timedelta(days=6)
-                    and line.end_date >= start
-                ):
-                    if proposal.kind == "change":
-                        amounts[proposal.id] += line.allocation_percent
-                        proposals[proposal.id] = proposal
-                    else:
-                        details.append(
-                            HoldLoad(
-                                allocation_percent=line.allocation_percent,
-                                expires_at=proposal.hold_expires_at,
-                            )
-                        )
-            for proposal_id, amount in amounts.items():
-                proposal = proposals[proposal_id]
-                amount -= sum(
-                    a.allocation_percent
-                    for a in overlapping
-                    if a.demand_id == proposal.demand_id
-                    and a.proposal_line_id is not None
+            committed = sum(
+                c.allocation_percent
+                for c in emp_commitments
+                if c.start_date <= week_end and c.end_date >= start
+            )
+            details = [
+                HoldLoad(
+                    allocation_percent=entry.edge.allocation_percent,
+                    expires_at=entry.patch.hold_expires_at,
                 )
-                if amount > 0:
-                    details.append(
-                        HoldLoad(
-                            allocation_percent=amount,
-                            expires_at=proposal.hold_expires_at,
-                        )
-                    )
-            overlapping = [
-                a
-                for a in overlapping
-                if a.id != exclude_assignment_id
-                and not (
-                    a.demand_id == exclude_committed_demand_id
-                    and a.proposal_line_id is not None
-                )
+                for entry in emp_holds
+                if entry.patch.hold_expires_at is not None
+                and entry.edge.start_date <= week_end
+                and entry.edge.end_date >= start
             ]
-            held = sum(hold.allocation_percent for hold in details)
+            held = sum(h.allocation_percent for h in details)
             status: Literal["unconfirmed", "confirmed", "stale"] = (
                 "unconfirmed"
                 if record is None
@@ -265,13 +219,12 @@ def loads(
                     week_start=start,
                     capacity_percent=100 * days // 5,
                     other_percent=record.other_percent if record else None,
-                    platform_percent=sum(a.allocation_percent for a in overlapping)
-                    + held,
+                    platform_percent=committed + held,
                     hold_percent=held,
                     holds=details,
                     status=status,
                     confirmed_at=record.confirmed_at if record else None,
-                    legacy_start=any(a.start_date is None for a in overlapping),
+                    legacy_start=False,
                     forecast_other_percent=(
                         forecast.forecast_other_percent if forecast else None
                     ),

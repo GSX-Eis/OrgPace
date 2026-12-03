@@ -7,11 +7,10 @@ from fastapi import HTTPException
 from pydantic import JsonValue
 from sqlmodel import Session
 
-from app.authz.deps import get_org_principal
 from app.authz.principal import Principal
 from app.domains import manager_tools
 from app.domains.base import utc_now
-from app.domains.bot import attachments, delivery, project_drafts, store, tools
+from app.domains.bot import attachments, delivery, store, tools
 from app.domains.bot import schemas as s
 from app.domains.bot.admission import begin_turn
 from app.domains.bot.levels import name_levels
@@ -26,10 +25,8 @@ from app.domains.chat_runtime.turn import PiTurnSpec, TurnErrorCopy, execute_tur
 from app.domains.inbox import service as inbox
 from app.domains.model import pi_client
 from app.domains.model.service import model_config, read_setting, supports_images
-from app.domains.org.service import lock_org
 from app.domains.review import direct
 from app.i18n import tr
-from app.models import User
 
 logger = logging.getLogger(__name__)
 BOT_ERROR_COPY = TurnErrorCopy(
@@ -101,9 +98,8 @@ def turn(
     cards: list[s.Message] = []
     drafted_ids: list[UUID] = []
     decided_review_ids: list[UUID] = []
+    recorded_request_ids: list[UUID] = []
     refreshed_forecast = [False]
-    project_draft_attempted = False
-    project_draft_error: str | None = None
     # Keep the scope that admitted inherited state, not a later persistence snapshot.
     scope = store.session_scope(db, p)
     visible_scope = dict(scope)
@@ -124,7 +120,6 @@ def turn(
         scope["collab_read_employee_ids"] = collab_ids
 
     def call(name: str, args: dict[str, JsonValue]) -> JsonValue:
-        nonlocal project_draft_attempted, project_draft_error
         title = tr(
             tools.TITLES.get(
                 name,
@@ -161,6 +156,7 @@ def turn(
                 on_collab_read=on_collab_read,
                 drafted_ids=drafted_ids,
                 decided_review_ids=decided_review_ids,
+                recorded_request_ids=recorded_request_ids,
                 turn_text=text,
                 refreshed_forecast=refreshed_forecast,
             )
@@ -177,17 +173,13 @@ def turn(
                     if isinstance(ids, list):
                         report_reads({str(id) for id in ids})
         ok = not (isinstance(result, dict) and "error" in result)
-        if name == "coordination" and args.get("function") == "prepare_project_draft":
-            project_draft_attempted = True
-            error = result.get("error") if isinstance(result, dict) else None
-            project_draft_error = error if isinstance(error, str) else None
         steps.append(s.ToolStep(name=title, ok=ok))
         if stream:
             stream.on_tool(title, "end", ok)
         return result
 
     def on_text(chunk: str) -> None:
-        if stream and not project_draft_attempted:
+        if stream:
             stream.on_text(chunk)
 
     def before_admit() -> None:
@@ -212,6 +204,9 @@ def turn(
             except Exception:
                 logger.warning("Bot processing receipt failed")
         if setting is None or not setting.enabled or not setting.model:
+            if stream is not None:
+                session.turn_count += 1
+                store.append_message(db, session, "user", user_payload)
             return _save(
                 db,
                 session,
@@ -260,9 +255,17 @@ def turn(
         )
 
     def on_success(result: pi_client.TurnResult, active_notice: str) -> s.TurnResponse:
+        if recorded_request_ids:
+            merged = list(session.request_ids)
+            for request_id in recorded_request_ids:
+                if request_id not in merged:
+                    merged.append(request_id)
+            if merged != session.request_ids:
+                session.request_ids = merged
+                db.add(session)
         store.save_scoped_state(db, p, session, result.session_state, scope=scope)
         messages: list[s.Message] = []
-        reply_text = project_draft_error if project_draft_attempted else result.text
+        reply_text = result.text
         if active_notice or reply_text:
             messages.append(
                 s.TextMessage(text="\n".join(filter(None, [active_notice, reply_text])))
@@ -312,16 +315,7 @@ def act(
     *,
     client_name: str = "内置助手",
     commit: bool = True,
-    web_project_confirmation: bool = False,
 ) -> s.TurnResponse:
-    if isinstance(action, s.ProjectDraftAction):
-        if not web_project_confirmation:
-            raise project_drafts.DraftUnavailable()
-        lock_org(db, p.org_id, read=True)
-        user = db.get(User, p.user_id, populate_existing=True) if p.user_id else None
-        if user is None or not user.is_active:
-            raise store.BotSessionNotFound()
-        p = get_org_principal(p.org_id, user, db)
     session = store.get_session(db, p, session_id, lock=True)
     if session.lease_until and session.lease_until > utc_now():
         return s.TurnResponse(
@@ -335,9 +329,7 @@ def act(
     ]
     confirmed_card_id: UUID | None = None
     messages: list[s.Message]
-    if isinstance(action, s.ProjectDraftAction):
-        messages = [project_drafts.confirm(db, p, session, cards, action)]
-    elif isinstance(action, s.CapacityAction):
+    if isinstance(action, s.CapacityAction):
         target_card = next(
             (
                 c
@@ -350,11 +342,7 @@ def act(
             raise HTTPException(
                 403, tr("协作确认与审批仅限网页端操作，请前往网页处理。")
             )
-        messages = [
-            capacity.act(
-                db, p, session, cards, action, on_plan_reply=tools.confirm_plan_reply
-            )
-        ]
+        messages = [capacity.act(db, p, session, cards, action)]
     elif isinstance(action, s.ProfileEditAction):
         edit_card = next(
             (

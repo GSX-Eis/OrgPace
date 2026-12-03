@@ -642,7 +642,7 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   ).toBeVisible()
   await expect(
     page.getByText(
-      "需求 320 百分点·周 · 可用 280 百分点·周 · 缺口 40 百分点·周",
+      "需求 320 百分点·周 · 可用 180 百分点·周 · 缺口 140 百分点·周",
     ),
   ).toBeVisible()
   await expect(page.getByText("存在缺口").first()).toBeVisible()
@@ -907,15 +907,12 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     await new Promise<void>((r) => llm.close(() => r()))
   }
 
-  // 7. Legacy /capacity zero-regression check.
+  // 7. Legacy /capacity redirect & personal workload zero-regression check.
   await page.goto("/capacity")
   await expect(
     page.getByRole("heading", { name: "我的负荷", exact: true }),
   ).toBeVisible()
   await expect(page.getByRole("alert")).toHaveCount(0)
   await page.goto("/capacity?tab=outgoing")
-  await expect(
-    page.getByRole("heading", { name: "协作需求", exact: true }),
-  ).toBeVisible()
-  await expect(page.getByRole("button", { name: "新建需求" })).toBeVisible()
+  await expect(page).toHaveURL(/\/collab/)
 })

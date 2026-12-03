@@ -28,7 +28,7 @@ export function UnmatchedIdentities({
       (
         await ExternalIdentitiesService.identitiesGetIdentities({
           path: { org_id: orgId },
-          query: { status: "unlinked", source: "jira", limit: 1 },
+          query: { status: "unlinked", limit: 1 },
         })
       ).data.count,
   })
@@ -57,7 +57,7 @@ export function UnmatchedIdentities({
         <p className="text-sm text-muted-foreground">
           {t("sources.identities.unmatched.dialogDesc")}
         </p>
-        <IdentityTable orgId={orgId} initialSource="jira" />
+        <IdentityTable orgId={orgId} />
       </DialogContent>
     </Dialog>
   )

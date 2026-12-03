@@ -2,8 +2,6 @@ from fastapi import APIRouter
 from fastapi.routing import APIRoute
 
 from app.api.routes import (
-    capacity_assignments,
-    capacity_demands,
     capacity_forecast,
     capacity_workload,
 )
@@ -13,26 +11,6 @@ _LEGACY_ROUTE_ORDER = (
     "list_unavailability",
     "register_unavailability",
     "delete_unavailability",
-    "list_demand_assignments",
-    "create_assignment",
-    "update_assignment",
-    "list_my_assignments",
-    "list_capacity_departments",
-    "capacity_reference",
-    "submit_project",
-    "list_projects",
-    "get_project",
-    "submit_demand",
-    "list_demands",
-    "get_demand",
-    "get_demand_history",
-    "get_demand_basis",
-    "reply_demand",
-    "propose_change",
-    "respond_demand",
-    "list_borrow_requests",
-    "decide_borrow_request",
-    "withdraw_proposal",
     "get_capacity_settings",
     "put_capacity_settings",
     "get_my_workload",
@@ -55,9 +33,6 @@ _LEGACY_ROUTE_ORDER = (
     "request_workload_change",
     "list_workload_requests",
     "decide_workload_request",
-    "request_extension",
-    "list_extension_requests",
-    "decide_extension_request",
 )
 _ROUTE_RANK = {name: idx for idx, name in enumerate(_LEGACY_ROUTE_ORDER)}
 
@@ -66,8 +41,6 @@ _sub_routes = [
     route
     for sub_router in (
         capacity_workload.router,
-        capacity_assignments.router,
-        capacity_demands.router,
         capacity_forecast.router,
     )
     for route in sub_router.routes

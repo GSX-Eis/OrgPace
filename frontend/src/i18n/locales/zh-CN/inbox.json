@@ -14,11 +14,10 @@
     "decided": "画像审批结果"
   },
   "capacityLinks": {
-    "openPlans": "打开方案页",
-    "openBorrows": "打开借调页",
     "viewReviews": "查看待审批",
     "viewDetails": "查看详情",
-    "openAdminAssistant": "打开管理助手"
+    "openAdminAssistant": "打开管理助手",
+    "rescheduleInAssistant": "前往助手重排"
   },
   "question": {
     "answered": "已回答，已保存为受限自述证据",
@@ -80,16 +79,6 @@
     "changeNew": "申请调整为 {{after}}",
     "weeksLabel": "适用周次：",
     "approvedWeek": "批准当周",
-    "reasonLabel": "申请理由：",
-    "managerReason": "经理理由："
-  },
-  "extensionDetail": {
-    "reviewer": "审批人：{{name}}",
-    "time": "时间：{{time}}",
-    "capabilityLabel": "涉及能力：",
-    "changeLabel": "变更内容：",
-    "changeApproved": "原完成日期 {{before}} → 新完成日期 {{after}}",
-    "changeRequested": "原完成日期 {{before}} → 申请延至 {{after}}",
     "reasonLabel": "申请理由：",
     "managerReason": "经理理由："
   },

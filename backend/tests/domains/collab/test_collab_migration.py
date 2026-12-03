@@ -292,8 +292,10 @@ def test_m7_collab_architecture_single_head_and_l0_isolation() -> None:
     heads = sd.get_heads()
     revs = {r.revision for r in sd.walk_revisions("base", heads[0])}
     rev = sd.get_revision(CURR)
-    assert len(heads) == 1 and {CURR, PREV} <= revs
+    rev_b1 = sd.get_revision("e61a1b2c3d4f")
+    assert len(heads) == 1 and {"e61a1b2c3d4f", CURR, PREV} <= revs
     assert rev is not None and rev.down_revision == PREV
+    assert rev_b1 is not None and rev_b1.down_revision == CURR
     for n in ast.walk(ast.parse((bdir / "app/domains/collab/models.py").read_text())):
         if isinstance(n, ast.Import):
             assert not any(a.name.startswith("app.domains.capacity") for a in n.names)
@@ -306,3 +308,82 @@ def test_m7_collab_architecture_single_head_and_l0_isolation() -> None:
     assert not _no_target_dept(bad, {"id"})
     tbl("profile_probe", p, col("goal_id", sa.Integer, sa.ForeignKey("collab_goal.id")))
     assert fk_v(p) == ["profile_probe"]
+
+
+def _b1_cp(s: _SeedT, g: UUID | None, ng: object, **kw: object) -> cm.CollabPatch:
+    PK = cm.PatchKind.PROPOSE
+    return cm.CollabPatch(  # type: ignore[arg-type]
+        org_id=s[0],
+        goal_id=g,
+        new_goal_payload=ng,
+        kind=PK,
+        proposed_by_user_id=s[1],
+        **kw,
+    )
+
+
+def test_b1_1_new_goal_and_group_migration_roundtrip_and_constraints(
+    migration_engine: sa.Engine,
+) -> None:
+    from alembic.autogenerate import compare_metadata
+    from alembic.runtime.migration import MigrationContext
+
+    def _inc(o: object, n: str | None, t: str, _r: bool, _c: object) -> bool:
+        tn = n if t == "table" else getattr(getattr(o, "table", None), "name", None)
+        return not (isinstance(tn, str) and tn.startswith("procrastinate_"))
+
+    with Session(migration_engine) as db:
+        s = _seed(db)
+        db.commit()
+    migrate(migration_engine, "downgrade", CURR)
+    new_c = {"new_goal_payload", "patch_group_id"}
+    assert not (
+        new_c
+        & {c["name"] for c in sa.inspect(migration_engine).get_columns("collab_patch")}
+    )
+    migrate(migration_engine, "upgrade", "head")
+    insp = sa.inspect(migration_engine)
+    cols = {c["name"]: c for c in insp.get_columns("collab_patch")}
+    assert cols["goal_id"]["nullable"]
+    assert new_c <= set(cols)
+    ixs = [(ix["name"], ix["column_names"]) for ix in insp.get_indexes("collab_patch")]
+    assert ("ix_collab_patch_org_group", ["org_id", "patch_group_id"]) in ixs
+    with migration_engine.connect() as conn:
+        op_d = {"include_object": _inc, "compare_type": True}
+        assert (
+            compare_metadata(
+                MigrationContext.configure(conn, opts=op_d), SQLModel.metadata
+            )
+            == []
+        )
+    with Session(migration_engine) as db:
+        other, st = _seed(db), cm.PatchStatus.COMMITTED
+        _reject(
+            db,
+            _b1_cp(s, None, None),
+            _b1_cp(s, None, {"title": "X"}, status=st),
+            _b1_cp(s, other[4], None),
+        )
+        ng_p = _b1_cp(s, None, {"title": "Draft"})
+        db.add(ng_p)
+        db.commit()
+        assert ng_p.goal_id is None
+
+
+@pytest.mark.parametrize("kind", ["patch_group_id", "new_goal_payload", "goal_id_null"])
+def test_b1_1_downgrade_e60_protects_new_fields(
+    migration_engine: sa.Engine, kind: str
+) -> None:
+    with Session(migration_engine) as db:
+        s = _seed(db)
+        ng_v = {"title": "D"} if kind != "patch_group_id" else None
+        pg_v = uuid4() if kind == "patch_group_id" else None
+        gv = None if kind == "goal_id_null" else s[4]
+        row = _b1_cp(s, gv, ng_v, patch_group_id=pg_v)
+        db.add(row)
+        db.commit()
+        pid = row.id
+    with pytest.raises(RuntimeError, match="无法降级"):
+        migrate(migration_engine, "downgrade", CURR)
+    with Session(migration_engine) as db:
+        assert db.get(cm.CollabPatch, pid) is not None

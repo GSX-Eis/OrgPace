@@ -26,6 +26,13 @@ def list_collab_goals(
     return queries.list_goals(principal, session, status=status)
 
 
+@router.get("/collaborator-candidates")
+def list_collaborator_candidates(
+    principal: OrgPrincipalDep, session: SessionDep
+) -> list[queries.CollaboratorCandidateOut]:
+    return queries.list_collaborator_candidates(principal, session)
+
+
 @router.post("/goals", status_code=201)
 def create_collab_goal(
     principal: OrgPrincipalDep, session: SessionDep, body: queries.GoalCreateInput
@@ -47,11 +54,23 @@ def list_collab_patches(
     principal: OrgPrincipalDep,
     session: SessionDep,
     goal_id: UUID | None = None,
+    patch_group_id: UUID | None = None,
     status: cm.PatchStatus | None = None,
     pending_for_me: bool = False,
 ) -> list[queries.PatchOut]:
-    kw: dict[str, Any] = {"goal_id": goal_id, "status": status}
+    kw: dict[str, Any] = {
+        "goal_id": goal_id,
+        "patch_group_id": patch_group_id,
+        "status": status,
+    }
     return queries.list_patches(principal, session, pending_for_me=pending_for_me, **kw)
+
+
+@router.get("/patch-groups/{patch_group_id}")
+def get_collab_patch_group_detail(
+    principal: OrgPrincipalDep, session: SessionDep, patch_group_id: UUID
+) -> queries.PatchGroupOut:
+    return queries.get_patch_group_detail(principal, session, patch_group_id)
 
 
 @router.get("/patches/{patch_id}")
@@ -66,6 +85,13 @@ def preview_collab_patch(
     principal: OrgPrincipalDep, session: SessionDep, body: queries.PatchPreviewInput
 ) -> queries.PatchPreviewOut:
     return queries.preview_goal_patch(principal, session, body)
+
+
+@router.post("/patch-groups/preview")
+def preview_collab_patch_group(
+    principal: OrgPrincipalDep, session: SessionDep, body: queries.PatchGroupInput
+) -> queries.PatchGroupPreviewOut:
+    return queries.preview_goal_patch_group(principal, session, body)
 
 
 def resolve_collab_draft_card(
@@ -97,23 +123,44 @@ def get_collab_draft_card(
 
 def resolve_and_preview_draft_card(
     principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
-) -> tuple[UUID, list[Any], str, bool, queries.PatchPreviewOut]:
+) -> tuple[
+    UUID | None,
+    commit_gate.NewGoalDraftInput | None,
+    list[Any],
+    str,
+    bool,
+    queries.PatchPreviewOut,
+]:
     _, card, draft_pl = resolve_collab_draft_card(principal, session, card_id)
-    gid, ops, note, allow_elastic = queries.resolve_draft_card_payload(
+    gid, ng, ops, note, allow_elastic = queries.resolve_draft_card_payload(
         principal, session, card, draft_pl
     )
     pv = queries.preview_goal_patch(
         principal,
         session,
         queries.PatchPreviewInput(
-            goal_id=gid, ops=ops, note=note, allow_elastic=allow_elastic
+            goal_id=gid, new_goal=ng, ops=ops, note=note, allow_elastic=allow_elastic
         ),
     )
-    return gid, ops, note, allow_elastic, pv
+    return gid, ng, ops, note, allow_elastic, pv
 
 
 @router.post("/draft-cards/{card_id}/preview")
 def preview_collab_draft_card(
     principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
-) -> queries.PatchPreviewOut:
-    return resolve_and_preview_draft_card(principal, session, card_id)[-1]
+) -> queries.PatchPreviewOut | queries.PatchGroupPreviewOut:
+    _, card, draft_pl = resolve_collab_draft_card(principal, session, card_id)
+    single, group_in = queries.resolve_draft_card_request(
+        principal, session, card, draft_pl
+    )
+    if group_in is not None:
+        return queries.preview_goal_patch_group(principal, session, group_in)
+    assert single is not None
+    gid, ng, ops, note, allow_elastic = single
+    return queries.preview_goal_patch(
+        principal,
+        session,
+        queries.PatchPreviewInput(
+            goal_id=gid, new_goal=ng, ops=ops, note=note, allow_elastic=allow_elastic
+        ),
+    )

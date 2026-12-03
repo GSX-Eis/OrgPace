@@ -58,10 +58,6 @@ def test_web_parity(
         args = {"department_id": str(employees["E02"].department_id)}
     if name == "get_appeal":
         args = {"appeal_id": str(uuid4())}
-    if name == "get_project":
-        args = {"project_id": str(uuid4())}
-    if name == "get_demand":
-        args = {"demand_id": str(uuid4())}
     if name == "test_im_connection":
         args = {"platform": "feishu"}
     result = call(db, principal(db, shared_demo), name, args)
@@ -76,11 +72,6 @@ def test_web_parity(
         )
         if response.status_code == 404:
             error = "找不到该记录"
-            if (
-                name in ("list_projects", "get_project", "list_demands", "get_demand")
-                and response.json()["detail"] == "规划与负荷功能未开启"
-            ):
-                error = "规划与负荷功能未开启，如需使用请先在负荷与需求规则中开启"
             assert result == {"data": {"error": error}}
             return
         assert response.status_code == 200, response.text
@@ -92,8 +83,6 @@ def test_web_parity(
     web = expected[0]
     if name == "get_progress":
         web = {"sync_runs": expected[0], "drafting": expected[1]}
-    if name == "list_projects":
-        web = {"data": web, "count": len(web)}
     if name == "get_employee_profile":
         for item in web["items"]:
             for ref in (item["claim"] or {}).get("evidence", []):
@@ -157,45 +146,6 @@ def test_table_limit() -> None:
     assert card and len(card.rows) == 20 and card.total == 123
     assert card.columns == ["名称"] and card.page == "/employees"
     assert r._table(r.FUNCTIONS["list_roles"], []).total == 0
-
-
-def test_demand_table_columns() -> None:
-    row = {
-        "events": [{"kind": "submitted"}],
-        "proposal": None,
-        "project": None,
-        "basis_url": None,
-        "created_at": "2026-11-01T00:00:00Z",
-        "status": "submitted",
-        "window_end": "2026-12-31",
-        "window_start": "2026-12-01",
-        "allocation_percent": 50,
-        "headcount": 2,
-        "capability_name": "接口开发",
-        "can_reply": True,
-        "id": str(uuid4()),
-    }
-    columns = [
-        "id",
-        "can_reply",
-        "capability_name",
-        "headcount",
-        "allocation_percent",
-        "window_start",
-        "window_end",
-        "status",
-        "created_at",
-    ]
-    function = r.FUNCTIONS["list_demands"]
-    card = r._table(function, {"data": [row] * 25, "count": 40})
-    assert card is not None
-    assert card.columns == columns
-    assert card.rows == [[row[column] for column in columns]] * 20
-    assert card.total == 40 and card.page == "/capacity"
-
-    empty = r._table(function, {"data": [], "count": 0})
-    assert empty is not None
-    assert empty.columns == empty.rows == []
 
 
 def test_capability_template_discovery(db: Session, shared_demo: tuple) -> None:

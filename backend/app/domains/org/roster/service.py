@@ -38,6 +38,7 @@ from app.domains.org.roster.schemas import (
 from app.domains.org.service import lock_admin_org as lock_org
 from app.i18n import tr
 from app.models import User, uses_email_login
+from app.worker.enqueue import defer_rt_feedback
 
 type OnDeactivated = Callable[[Session, Principal, set[UUID]], None]
 type LinkIdentities = Callable[[Session, UUID, Sequence[ExternalIdentity]], None]
@@ -379,6 +380,9 @@ def apply_import(
         details={"id": str(record.id), **diff.summary},
     )
     session.flush()
+    for emp_id in sorted(deactivated, key=str):
+        pl = {"employee_id": str(emp_id), "require_inactive": True}
+        defer_rt_feedback(session, principal.org_id, "person_offboard", emp_id, pl)
     if commit:
         session.commit()
     return RosterImportResult(

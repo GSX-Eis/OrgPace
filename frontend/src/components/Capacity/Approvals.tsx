@@ -2,31 +2,24 @@ import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { ChevronDown } from "lucide-react"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
-import {
-  CapacityService,
-  type ExtensionPublic,
-  type WorkloadRequestPublic,
-} from "@/client"
+import { CapacityService, type WorkloadRequestPublic } from "@/client"
 import { SetupError } from "@/components/Setup/SetupError"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
-import { ExtensionReviews } from "./ExtensionReviews"
 import { invalidateWorkloadMutation } from "./queries"
 import { formatCapacityPercent, formatIsoDateRange } from "./shared"
 
 export function Approvals({
   orgId,
   pendingWorkloads,
-  pendingExtensions,
 }: {
   orgId: string
   pendingWorkloads: WorkloadRequestPublic[]
-  pendingExtensions: ExtensionPublic[]
 }) {
   const { t } = useTranslation()
   return (
     <div className="divide-y divide-surface-border">
-      {!pendingWorkloads.length && !pendingExtensions.length && (
+      {!pendingWorkloads.length && (
         <p role="status" className="p-3 text-sm text-muted-foreground">
           {t("capacity.approvals.empty")}
         </p>
@@ -40,7 +33,6 @@ export function Approvals({
           <WorkloadDecision key={request.id} orgId={orgId} request={request} />
         ))}
       </section>
-      <ExtensionReviews orgId={orgId} requests={pendingExtensions} />
     </div>
   )
 }

@@ -15,6 +15,7 @@ from app.domains.change_request.schemas import (
     RequestPreview,
     SubmitInput,
 )
+from app.domains.collab import rt_feedback as _rt_feedback  # noqa: F401
 from app.domains.evidence.models import EvidenceKind
 from app.domains.evidence.schemas import EvidenceList
 from app.domains.inbox import service as inbox

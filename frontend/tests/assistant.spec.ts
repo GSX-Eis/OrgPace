@@ -359,7 +359,7 @@ for (const admin of [false, true]) {
       )
       await page.route("**/orgs/*/capacity-settings", (route) =>
         route.fulfill({
-          json: { enabled: true, requester_policy: "everyone" },
+          json: { enabled: true },
         }),
       )
       await page.route("**/capacity/workloads/me", (route) =>
@@ -438,6 +438,12 @@ for (const admin of [false, true]) {
       { type: "text", text: "合成输出片段" },
     ])
     await logInUser(page, email, password)
+    if (admin) {
+      await expect(page).toHaveURL("/collab")
+      await page.getByRole("link", { name: "AI 助手", exact: true }).click()
+      await expect(page).toHaveURL("/assistant")
+      await page.getByRole("link", { name: "企业管理", exact: true }).click()
+    }
     await expect(page).toHaveURL(admin ? "/assistant?mode=admin" : "/assistant")
     const log = page.getByRole("log", {
       name: admin ? "管理助手对话" : "工作助手对话",
@@ -483,12 +489,9 @@ for (const admin of [false, true]) {
 
           if (admin) {
             await page.getByRole("link", { name: "规划", exact: true }).click()
-            await page
-              .getByRole("link", { name: "需求与项目", exact: true })
-              .click()
-            await page
-              .getByRole("link", { name: "去 AI 助手", exact: true })
-              .click()
+            await expect(page).toHaveURL(/\/capacity/)
+            await page.getByRole("link", { name: /^协同/ }).click()
+            await assistant.click()
             await expect(
               page.getByRole("link", { name: "企业管理", exact: true }),
             ).toHaveAttribute("aria-current", "page")

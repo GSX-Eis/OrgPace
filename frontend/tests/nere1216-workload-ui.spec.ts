@@ -1,6 +1,10 @@
 import { expect, test } from "@playwright/test"
-import type { EmployeeAccount } from "../src/client"
-import { seedLegacyAcceptedDemand } from "./utils/legacyCapacity"
+import type {
+  EmployeeAccount,
+  MyWorkload,
+  WorkloadList,
+  WorkloadPublic,
+} from "../src/client"
 
 test.use({
   storageState: { cookies: [], origins: [] },
@@ -33,7 +37,7 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
   const base = `/api/v1/orgs/${admin.org_id}`
   const headers = { Authorization: `Bearer ${admin.access_token}` }
 
-  // 创建部门、能力词典和员工（需求方 A，经理 M，员工 E1/E2）
+  // 创建部门、能力词典和员工（经理 M，员工 E1/E2）
   const roster = await request.post(`${base}/roster/imports`, {
     headers,
     multipart: {
@@ -41,7 +45,7 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
         name: "roster.csv",
         mimeType: "text/csv",
         buffer: Buffer.from(
-          `工号,姓名,部门,上级工号,邮箱\nA,张需求,市场部,,a-${crypto.randomUUID()}@example.com\nM,林经理,产品部,,m-${crypto.randomUUID()}@example.com\nE1,陈一,产品部,M,e1-${crypto.randomUUID()}@example.com\nE2,周二,产品部,M,e2-${crypto.randomUUID()}@example.com\n`,
+          `工号,姓名,部门,上级工号,邮箱\nM,林经理,产品部,,m-${crypto.randomUUID()}@example.com\nE1,陈一,产品部,M,e1-${crypto.randomUUID()}@example.com\nE2,周二,产品部,M,e2-${crypto.randomUUID()}@example.com\n`,
         ),
       },
     },
@@ -79,7 +83,6 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
   const accounts: EmployeeAccount[] = (
     await (await request.get(`${base}/accounts`, { headers })).json()
   ).data
-  const requester = accounts.find((row) => row.employee_code === "A")!
   const manager = accounts.find((row) => row.employee_code === "M")!
   const emp1 = accounts.find((row) => row.employee_code === "E1")!
   const emp2 = accounts.find((row) => row.employee_code === "E2")!
@@ -96,13 +99,13 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
     (
       await request.put(`${base}/capacity-settings`, {
         headers,
-        data: { enabled: true, requester_policy: "everyone" },
+        data: { enabled: true },
       })
     ).ok(),
   ).toBeTruthy()
 
   const tokens = new Map<string, string>()
-  for (const account of [requester, manager, emp1, emp2]) {
+  for (const account of [manager, emp1, emp2]) {
     const reset = await post(
       `${base}/accounts/${account.account!.user_id}/reset-password`,
       {},
@@ -123,7 +126,6 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
     tokens.set(account.employee_code!, (await changed.json()).access_token)
   }
 
-  const reqToken = tokens.get("A")!
   const mgrToken = tokens.get("M")!
   const e1Token = tokens.get("E1")!
   const mgrHeaders = { Authorization: `Bearer ${mgrToken}` }
@@ -136,7 +138,7 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
   const w1 = myData.weeks[1].week_start as string
   const w2 = myData.weeks[2].week_start as string
 
-  // 为陈一补充能力画像并确认本周基线，再创建一个已承接的部门需求任务，占本周 20%
+  // 为陈一补充能力画像并确认本周基线
   await post(
     `${base}/employees/${emp1.id}/profile/direct-edits`,
     {
@@ -166,47 +168,55 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
   ).toBeTruthy()
   const w0Fri = new Date(`${w0}T00:00:00Z`)
   w0Fri.setUTCDate(w0Fri.getUTCDate() + 4)
-  const demand = await post(
-    `${base}/capacity/demands`,
-    {
-      requesting_department_id: requester.department!.id,
-      target_department_id: emp1.department!.id,
-      capability_key: "delivery",
-      headcount: 1,
-      allocation_percent: 20,
-      window_start: w0,
-      window_end: w0Fri.toISOString().slice(0, 10),
-      description: "合成产品需求交付",
-    },
-    reqToken,
-  )
-  await post(
-    `${base}/capacity/demands/${demand.id}/reply`,
-    {
-      revision: demand.revision,
-      outcome: "can_do",
-      start_date: w0,
-      end_date: w0Fri.toISOString().slice(0, 10),
-      text: "可以承接",
-    },
-    mgrToken,
-  )
-  await seedLegacyAcceptedDemand(
-    request,
-    admin.org_id,
-    demand.id,
-    admin.access_token,
-  )
-  await post(
-    `${base}/capacity/demands/${demand.id}/assignments`,
-    {
-      employee_id: emp1.id,
-      allocation_percent: 20,
-      start_date: w0,
-      due_date: w0Fri.toISOString().slice(0, 10),
-    },
-    mgrToken,
-  )
+  const w0FriIso = w0Fri.toISOString().slice(0, 10)
+  const injectMixedAssignment = <T extends WorkloadPublic>(row: T): T => {
+    const weeks = row.weeks.map((week) =>
+      week.week_start === w0
+        ? { ...week, platform_percent: 20, hold_percent: 0 }
+        : week,
+    )
+    return {
+      ...row,
+      platform_percent: 20,
+      confirmed_percent:
+        row.base_percent === null || row.base_percent === undefined
+          ? row.confirmed_percent
+          : row.base_percent + 20,
+      weeks,
+      assignments: [
+        ...(row.assignments ?? []),
+        {
+          id: "legacy-w0-assignment",
+          demand_id: "legacy-w0-demand",
+          title: "合成产品交付",
+          capability_name: "产品交付",
+          requesting_department_name: "市场部",
+          kind: "committed",
+          allocation_percent: 20,
+          start_date: w0,
+          due_date: w0FriIso,
+          legacy_start: false,
+        },
+      ],
+    }
+  }
+  const teamWorkloadPattern = /\/capacity\/workloads(\?|$)/
+  const myWorkloadPattern = /\/capacity\/workloads\/me(\?|$)/
+  await page.route(teamWorkloadPattern, async (route) => {
+    const response = await route.fetch()
+    expect(response.ok()).toBeTruthy()
+    const payload: WorkloadList = await response.json()
+    payload.data = payload.data.map((row) =>
+      row.employee_id === emp1.id ? injectMixedAssignment(row) : row,
+    )
+    await route.fulfill({ response, json: payload })
+  })
+  await page.route(myWorkloadPattern, async (route) => {
+    const response = await route.fetch()
+    expect(response.ok()).toBeTruthy()
+    const payload: MyWorkload = await response.json()
+    await route.fulfill({ response, json: injectMixedAssignment(payload) })
+  })
 
   const open = async (token: string, path = "/capacity") => {
     await page.goto("/login")
@@ -339,6 +349,8 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
     animations: "disabled",
   })
   await page.setViewportSize({ width: 1440, height: 900 })
+  await page.unroute(teamWorkloadPattern)
+  await page.unroute(myWorkloadPattern)
 
   // 3. 逐周沿用（基准周选择、已确认周不覆盖、连续点 3 次填 3 周、连续回撤 2 次恢复数据与审计）
   // 设陈一 W2=75%（W1 留空，最后已确认周应为 W2），周二 W0=50%、W1=80%（最后已确认周应为 W1）

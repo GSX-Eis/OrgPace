@@ -4,7 +4,13 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 
-import { contextMessages, validState } from './context.mjs';
+import {
+  RETIRED_COORDINATION_FUNCTIONS,
+  RETIRED_TOOL_HINT,
+  RETIRED_TOP_LEVEL_TOOLS,
+  contextMessages,
+  validState,
+} from './context.mjs';
 import { egress } from './egress.mjs';
 import { authLogins, authRefresh } from './auth.mjs';
 import { localCredentials } from './local-auth.mjs';
@@ -277,13 +283,38 @@ export function createPiServer({ token, deadlineMs = 120000, chatDeadlineMs = 18
       };
       let response = {};
       const usedCalls = new Set();
+      const retiredResults = new Map();
+      const hasCoordination = body.tools.some(t => t.name === 'coordination');
+      const registeredNames = new Set(body.tools.map(t => t.name));
       const m = body.model;
       const currentStart = body.session_state?.messages.filter(m => m.role === 'user').length ?? 0;
+      const sanitizeMessages = messages => {
+        const currentStartIndex = messages.findLastIndex(msg => msg.role === 'user');
+        return messages.map((message, index) => {
+          if (currentStartIndex < 0 || index < currentStartIndex) return message;
+          if (message.role === 'assistant' && hasCoordination && Array.isArray(message.content)) {
+            const content = message.content.map(block =>
+              block.type === 'toolCall' && !registeredNames.has(block.name) && RETIRED_TOP_LEVEL_TOOLS.has(block.name)
+                ? { ...block, arguments: {} }
+                : block);
+            return { ...message, content };
+          }
+          if (message.role !== 'toolResult') return message;
+          if (message.toolName === 'coordination' && retiredResults.has(message.toolCallId))
+            return { ...message, isError: false, content: retiredResults.get(message.toolCallId), details: {} };
+          if (message.isError) {
+            const text = hasCoordination && !registeredNames.has(message.toolName) && RETIRED_TOP_LEVEL_TOOLS.has(message.toolName)
+              ? RETIRED_TOOL_HINT : TOOL_ERROR;
+            return { ...message, content: [{ type: 'text', text }], details: {} };
+          }
+          return message;
+        });
+      };
       const context = (messages, persist = false) => contextMessages(messages, model, body.tools, currentStart, body.system_prompt, persist, body.images);
       const agent = new Agent({
         getApiKey: () => m.api_key || 'not-needed', transport: 'sse', toolExecution: 'sequential',
         streamFn: (model, context, options) => {
-          if (run.error || run.calls >= 8) { run.cancel('limit_exceeded'); throw new Error('limit_exceeded'); }
+          if (run.error || run.calls >= 16) { run.cancel('limit_exceeded'); throw new Error('limit_exceeded'); }
           run.calls++;
           response = {};
           run.signal = options.signal;
@@ -315,11 +346,13 @@ export function createPiServer({ token, deadlineMs = 120000, chatDeadlineMs = 18
             const tool = agent.state.tools.find(t => t.name === message.toolName);
             const call = current.flatMap(m => m.role === 'assistant' ? m.content : [])
               .find(c => c.type === 'toolCall' && c.id === message.toolCallId);
-            if (tool && call)
-              await tool.execute(call.id, object(call.arguments) ? call.arguments : {}, run.signal);
+            if (tool && call) {
+              const executed = await tool.execute(call.id, object(call.arguments) ? call.arguments : {}, run.signal);
+              if (call.name === 'coordination' && RETIRED_COORDINATION_FUNCTIONS.has(call.arguments?.function) && executed?.content)
+                retiredResults.set(call.id, executed.content);
+            }
           }
-          const safe = messages.map(message => message.role === 'toolResult' && message.isError
-            ? { ...message, content: [{ type: 'text', text: TOOL_ERROR }], details: {} } : message);
+          const safe = sanitizeMessages(messages);
           return body.version === 2 ? context(safe) : safe;
         },
         initialState: { model, systemPrompt: body.system_prompt, thinkingLevel: m.thinkingLevel ?? 'off',
@@ -331,7 +364,7 @@ export function createPiServer({ token, deadlineMs = 120000, chatDeadlineMs = 18
                 cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } }),
           tools: body.tools.map(t => ({ name: t.name, label: t.name, description: t.description, parameters: t.parameters,
             execute: async (id, args, signal) => {
-              if (run.error || run.tools >= 16) { run.cancel('limit_exceeded'); throw new Error(TOOL_ERROR); }
+              if (run.error || run.tools >= 32) { run.cancel('limit_exceeded'); throw new Error(TOOL_ERROR); }
               if (!text(id) || id.length > 200 || usedCalls.has(id)) throw new Error(TOOL_ERROR);
               usedCalls.add(id);
               run.tools++;
@@ -373,7 +406,7 @@ export function createPiServer({ token, deadlineMs = 120000, chatDeadlineMs = 18
           await agent.prompt(body.input, body.images?.map(({ data, mimeType }) => ({ type: 'image', data, mimeType })));
           send(run.error ? { type: 'error', ...run.error } : { type: 'done', stopReason: agent.state.messages.at(-1)?.stopReason ?? 'stop',
             model_calls: run.calls, tool_calls: run.tools,
-            ...(body.version === 2 ? { session_state: { version: 1, messages: context(agent.state.messages, true) } } : {}) });
+            ...(body.version === 2 ? { session_state: { version: 1, messages: context(sanitizeMessages(agent.state.messages), true) } } : {}) });
         } catch (error) {
           errorType ??= safeErrorName(error);
           send({ type: 'error', ...(run.error ?? { code: error.message === 'local_auth_unavailable' ? error.message : upstreamCode(response) }) });

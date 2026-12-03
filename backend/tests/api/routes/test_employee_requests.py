@@ -1259,3 +1259,29 @@ def test_resubmit_reuses_single_draft_and_blocks_duplicate_after_submit(
     recreated = create_clone(3)
     assert recreated["id"] != results[0]["id"]
     assert recreated["parent_request_id"] == str(mixed.id)
+
+
+def test_preview_request_uses_shared_row_lock(demo: tuple, db: Session) -> None:
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.orm import ORMExecuteState
+
+    p = principal_for(db, demo[1]["E02"].org_id)
+    draft = employee.save_draft(
+        p, db, None, [ItemInput.model_validate(payload())], "web"
+    )
+    db.commit()
+    seen: list[str] = []
+
+    def track(state: ORMExecuteState) -> None:
+        if state.is_select:
+            sql = str(state.statement.compile(dialect=postgresql.dialect()))
+            if "FROM profile_change_request" in sql and "FOR SHARE" in sql:
+                seen.append(sql)
+
+    event.listen(db, "do_orm_execute", track)
+    try:
+        preview = employee.preview(p, db, draft.id)
+    finally:
+        event.remove(db, "do_orm_execute", track)
+    assert preview.revision == draft.revision == 1
+    assert seen

@@ -469,3 +469,41 @@ def test_cb7_and_cb4_codec_validation_edges() -> None:
     dec = decode_patch([op0, sw])
     enc_s = str(encode_patch(dec))
     assert "person_name" not in enc_s and "work_title" not in enc_s and dec.ops[0] == up
+
+
+def _aw(**kw: Any) -> dict[str, Any]:
+    return {"op": "add_work", "work": {**_valid_add_work_raw()["work"], **kw}}
+
+
+@pytest.mark.parametrize(
+    ("raw_ops", "tokens"),
+    [
+        (
+            [{"op": "add_work", "work": {"work_id": "w1", "goal_id": "g1"}}],
+            ("ops[0](add_work)", "deliverable"),
+        ),
+        (
+            [{"op": "remove_work", "work_id": "w1", "绝密员工张三": "secret"}],
+            ("ops[0](remove_work)", "extra_count=1", "allowed="),
+        ),
+        ([_aw(work_kind="绝密工种张三")], ("ops[0](add_work)", "execution")),
+        ([_aw(window_start="非日期李四")], ("ops[0](add_work)", "YYYY-MM-DD")),
+        ([_aw(window_start="2026-W49-4")], ("ops[0](add_work)", "YYYY-MM-DD")),
+        ([{"op": "秘密操作王五", "work_id": "w1"}], ("ops[0]", "add_work")),
+        (
+            [{"op": "remove_work", "work_id": "w1"}, {"op": "patch_meta", "note": "n"}],
+            ("ops[1](patch_meta)", "first"),
+        ),
+    ],
+)
+def test_k2_patch_invalid_diagnostics_redact_raw_values(
+    raw_ops: Any, tokens: tuple[str, ...]
+) -> None:
+    with pytest.raises(PatchInvalid) as exc_info:
+        decode_patch(raw_ops)
+    assert exc_info.value.status_code == 422
+    detail = str(exc_info.value.detail)
+    assert all(tok in detail for tok in tokens)
+    assert all(
+        s not in detail for s in ("张三", "李四", "王五", "secret", "秘密操作", "绝密")
+    )
