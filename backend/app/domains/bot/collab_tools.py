@@ -5,18 +5,20 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, replace
-from datetime import date
-from typing import Any, Literal, Self, cast
+from datetime import date, datetime
+from typing import Annotated, Any, Literal, Self, cast
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     JsonValue,
     StrictBool,
     TypeAdapter,
+    ValidationError,
     model_validator,
 )
 from sqlmodel import Session, col, or_, select
@@ -90,6 +92,195 @@ class InspectGraphInput(BaseModel):
     rt_event: str | None = Field(default=None, min_length=1, max_length=64)
 
 
+def _parse_iso_date(value: object) -> date:
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    if isinstance(value, str) and len(value) == 10:
+        try:
+            return date.fromisoformat(value)
+        except ValueError as exc:
+            raise ValueError("YYYY-MM-DD") from exc
+    raise ValueError("YYYY-MM-DD")
+
+
+IsoDate = Annotated[date, BeforeValidator(_parse_iso_date)]
+_NonEmptyStr = Annotated[str, Field(min_length=1)]
+_WorkKindLiteral = Literal["execution", "co_design", "review_mentoring", "verification"]
+_RelTypeLiteral = Literal["work_dependency", "person_collaboration"]
+_RelKindLiteral = Literal[
+    "finish_to_start",
+    "start_to_start",
+    "co_create",
+    "mentor_review",
+    "handoff",
+    "parallel",
+]
+_FeedbackKindLiteral = Literal["leave", "load_change", "work_delay", "person_offboard"]
+_WORK_DEP_KINDS = frozenset({"finish_to_start", "start_to_start"})
+_PERSON_COLLAB_KINDS = frozenset({"co_create", "mentor_review", "handoff", "parallel"})
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class CapabilityReqSpec(_Strict):
+    key: _NonEmptyStr
+    minimum_level: _NonEmptyStr
+    required: StrictBool = True
+
+
+class WorkSpec(_Strict):
+    work_id: _NonEmptyStr
+    goal_id: _NonEmptyStr
+    title: str
+    deliverable: str
+    window_start: IsoDate
+    window_end: IsoDate
+    required_capabilities: list[CapabilityReqSpec] = Field(default_factory=list)
+    work_kind: _WorkKindLiteral = "execution"
+    parent_work_id: str | None = Field(default=None, min_length=1)
+    headcount: int = Field(default=1, strict=True, ge=1)
+    allocation_percent: int | None = Field(default=None, strict=True, ge=1, le=100)
+
+
+class RelationSpec(_Strict):
+    relation_id: _NonEmptyStr
+    relation_type: _RelTypeLiteral
+    source_id: _NonEmptyStr
+    target_id: _NonEmptyStr
+    kind: _RelKindLiteral
+    work_id: str | None = Field(default=None, min_length=1)
+    work_title: str | None = None
+    source_work_title: str | None = None
+    target_work_title: str | None = None
+    source_person_name: str | None = None
+    target_person_name: str | None = None
+
+    @model_validator(mode="after")
+    def _check_relation_shape(self) -> RelationSpec:
+        if self.relation_type == "work_dependency":
+            if self.kind not in _WORK_DEP_KINDS or self.work_id is not None:
+                raise ValueError("work_dependency_invalid")
+        elif self.kind not in _PERSON_COLLAB_KINDS or not self.work_id:
+            raise ValueError("person_collaboration_invalid")
+        return self
+
+
+class CommitmentSpec(_Strict):
+    commitment_id: _NonEmptyStr
+    person_id: _NonEmptyStr
+    work_id: _NonEmptyStr
+    allocation_percent: int = Field(strict=True, ge=1)
+    start_date: IsoDate
+    end_date: IsoDate
+    role_in_work: _NonEmptyStr = "execution"
+    person_name: str | None = None
+    work_title: str | None = None
+
+
+class AddWorkOp(_Strict):
+    op: Literal["add_work"]
+    work: WorkSpec
+
+
+class RemoveWorkOp(_Strict):
+    op: Literal["remove_work"]
+    work_id: _NonEmptyStr
+    work_title: str | None = None
+
+
+class SplitWorkOp(_Strict):
+    op: Literal["split_work"]
+    source_work_id: _NonEmptyStr
+    new_works: list[WorkSpec] = Field(min_length=1)
+    new_relations: list[RelationSpec] = Field(default_factory=list)
+    new_commitments: list[CommitmentSpec] = Field(default_factory=list)
+    work_title: str | None = None
+
+
+class MergeWorksOp(_Strict):
+    op: Literal["merge_works"]
+    source_work_ids: list[_NonEmptyStr] = Field(min_length=2)
+    merged_work: WorkSpec
+    new_relations: list[RelationSpec] = Field(default_factory=list)
+    new_commitments: list[CommitmentSpec] = Field(default_factory=list)
+    source_work_titles: list[str] | None = None
+
+
+class ShiftWorkWindowOp(_Strict):
+    op: Literal["shift_work_window"]
+    work_id: _NonEmptyStr
+    delta_days: int = Field(strict=True)
+    shift_commitments: StrictBool = True
+    work_title: str | None = None
+
+
+class AddRelationOp(_Strict):
+    op: Literal["add_relation"]
+    relation: RelationSpec
+
+
+class RemoveRelationOp(_Strict):
+    op: Literal["remove_relation"]
+    relation_id: _NonEmptyStr
+
+
+class UpsertCommitmentOp(_Strict):
+    op: Literal["upsert_commitment"]
+    commitment: CommitmentSpec
+
+
+class RemoveCommitmentOp(_Strict):
+    op: Literal["remove_commitment"]
+    commitment_id: _NonEmptyStr
+
+
+class InjectRTFeedbackOp(_Strict):
+    op: Literal["inject_rt_feedback"]
+    kind: _FeedbackKindLiteral
+    person_id: str | None = Field(default=None, min_length=1)
+    work_id: str | None = Field(default=None, min_length=1)
+    week_start: IsoDate | None = None
+    capacity_deduction_percent: int | None = Field(default=None, strict=True)
+    other_percent: int | None = Field(default=None, strict=True)
+    delay_days: int | None = Field(default=None, strict=True)
+    shift_commitments: StrictBool = True
+    work_title: str | None = None
+    person_name: str | None = None
+
+
+class PatchMetaOp(_Strict):
+    op: Literal["patch_meta"]
+    note: str | None = None
+    allow_elastic: StrictBool | None = None
+
+    @model_validator(mode="after")
+    def _check_meta_fields(self) -> PatchMetaOp:
+        if self.note is None and self.allow_elastic is None:
+            raise ValueError("patch_meta_empty")
+        return self
+
+
+CollabPatchOp = Annotated[
+    AddWorkOp
+    | RemoveWorkOp
+    | SplitWorkOp
+    | MergeWorksOp
+    | ShiftWorkWindowOp
+    | AddRelationOp
+    | RemoveRelationOp
+    | UpsertCommitmentOp
+    | RemoveCommitmentOp
+    | InjectRTFeedbackOp
+    | PatchMetaOp,
+    Field(discriminator="op"),
+]
+
+_OP_TAGS = frozenset(patch_codec._OP_NAMES.values()) | {"patch_meta"}
+_ALLOWED_OP_LIST = ", ".join(sorted(patch_codec._OP_NAMES.values()))
+
+
 class AnalyzeOutputInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     view: Literal["schedule", "workload", "dependency"]
@@ -99,7 +290,7 @@ class AnalyzeOutputInput(BaseModel):
     window_end: date | None = None
     allow_elastic: StrictBool = False
     sandbox_patch_id: UUID | None = None
-    ops: list[JsonValue] | None = None
+    ops: list[CollabPatchOp] | None = None
     delay_work_id: UUID | None = None
     delay_days: int | None = Field(default=None, strict=True, ge=0)
 
@@ -108,7 +299,7 @@ class PatchGroupMemberToolInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     goal_id: UUID | None = None
     new_goal: commit_gate.NewGoalDraftInput | None = None
-    ops: list[JsonValue] = Field(min_length=1)
+    ops: list[CollabPatchOp] = Field(min_length=1)
     note: str = Field(default="", max_length=1000)
 
     @model_validator(mode="after")
@@ -122,7 +313,7 @@ class _PatchToolInputBase(BaseModel):
     model_config = ConfigDict(extra="forbid")
     goal_id: UUID | None = None
     new_goal: commit_gate.NewGoalDraftInput | None = None
-    ops: list[JsonValue] | None = None
+    ops: list[CollabPatchOp] | None = None
     members: list[PatchGroupMemberToolInput] | None = Field(
         default=None, min_length=2, max_length=10
     )
@@ -410,10 +601,17 @@ def _inspect_graph(
     return {"goals": gs_out, "patches": patches}
 
 
+def _dump_ops(ops: Sequence[CollabPatchOp]) -> list[JsonValue]:
+    return [
+        cast(JsonValue, op.model_dump(mode="json", exclude_none=True)) for op in ops
+    ]
+
+
 def _analyze_output(
     db: Session, p: Principal, b: AnalyzeOutputInput, on_r: Any
 ) -> JsonValue:
-    sb = (b.sandbox_patch_id, b.ops, b.delay_work_id, b.delay_days)
+    raw_ops = _dump_ops(b.ops) if b.ops is not None else None
+    sb = (b.sandbox_patch_id, raw_ops, b.delay_work_id, b.delay_days)
     if b.view != "dependency" and any(v is not None for v in sb):
         return {"error": tr("仅 dependency 视图支持影响推演")}
     kw: dict[str, Any] = {
@@ -731,6 +929,94 @@ def _diagnose_and_redact_bottlenecks(
     }, vis_eids
 
 
+def _format_loc(loc: Sequence[int | str]) -> str:
+    parts: list[str] = []
+    for item in loc:
+        if isinstance(item, int):
+            if parts:
+                parts[-1] = f"{parts[-1]}[{item}]"
+            else:
+                parts.append(f"[{item}]")
+        elif item in _OP_TAGS and parts and parts[-1].endswith("]"):
+            parts[-1] = f"{parts[-1]}({item})"
+        else:
+            parts.append(item)
+    return ".".join(parts) or "ops"
+
+
+def _format_ops_validation_error(exc: ValidationError) -> str:
+    items: list[str] = []
+    for err in exc.errors()[:5]:
+        loc, etype, ctx = err.get("loc", ()), err.get("type", ""), err.get("ctx") or {}
+        if etype == "extra_forbidden" and loc:
+            items.append(
+                tr(
+                    "{path}: 存在多余字段，请仅使用 Schema 允许的字段",
+                    path=_format_loc(loc[:-1]),
+                )
+            )
+            continue
+        path = _format_loc(loc)
+        raw_err = str(ctx.get("error", ""))
+        if etype in ("missing", "union_tag_not_found"):
+            items.append(
+                tr(
+                    "{path}: 缺少必填字段",
+                    path=f"{path}.op" if etype == "union_tag_not_found" else path,
+                )
+            )
+        elif etype == "union_tag_invalid":
+            items.append(
+                tr(
+                    "{path}.op: 不支持的 op 类型，仅允许 {allowed}",
+                    path=path,
+                    allowed=_ALLOWED_OP_LIST,
+                )
+            )
+        elif etype == "literal_error":
+            items.append(
+                tr(
+                    "{path}: 枚举值无效，仅允许 {expected}",
+                    path=path,
+                    expected=str(ctx.get("expected", "")),
+                )
+            )
+        elif etype.startswith("date_") or (
+            etype == "value_error" and "YYYY-MM-DD" in raw_err
+        ):
+            items.append(tr("{path}: 日期格式无效，须为 YYYY-MM-DD", path=path))
+        elif etype == "value_error" and "work_dependency_invalid" in raw_err:
+            items.append(
+                tr(
+                    "{path}: work_dependency 仅允许 kind 为 finish_to_start 或 start_to_start 且 work_id 必须为 null",
+                    path=path,
+                )
+            )
+        elif etype == "value_error" and "person_collaboration_invalid" in raw_err:
+            items.append(
+                tr(
+                    "{path}: person_collaboration 仅允许 kind 为 co_create/mentor_review/handoff/parallel 且 work_id 不能为空",
+                    path=path,
+                )
+            )
+        elif etype == "value_error" and "patch_meta_empty" in raw_err:
+            items.append(
+                tr("{path}: patch_meta 至少需要 note 或 allow_elastic", path=path)
+            )
+        else:
+            items.append(tr("{path}: 字段类型或数值范围无效", path=path))
+    if not items:
+        return tr("协作方案格式有误，请核对后重试")
+    return tr("协作方案格式有误：{detail}", detail=tr("；").join(items))
+
+
+def _format_patch_invalid(exc: patch_codec.PatchInvalid) -> str:
+    detail = exc.detail.strip() if isinstance(exc.detail, str) else ""
+    if not detail:
+        return tr("协作方案格式有误，请核对后重试")
+    return tr("协作方案格式有误：{detail}", detail=_sanitize_note(detail))
+
+
 def _run_preview(
     db: Session,
     p: Principal,
@@ -746,18 +1032,23 @@ def _run_preview(
     list[_PatchSpec],
 ]:
     if b.members is not None:
+        member_ops = [_dump_ops(m.ops) for m in b.members]
         spec_list: list[_PatchSpec] = [
-            (m.goal_id, m.new_goal, m.ops) for m in b.members
+            (m.goal_id, m.new_goal, m_ops)
+            for m, m_ops in zip(b.members, member_ops, strict=True)
         ]
         pv_in: Any = queries.PatchGroupInput(
             members=[
-                queries.PatchGroupMemberInput(**m.model_dump()) for m in b.members
+                queries.PatchGroupMemberInput(
+                    **m.model_dump(exclude={"ops"}), ops=m_ops
+                )
+                for m, m_ops in zip(b.members, member_ops, strict=True)
             ],
             allow_elastic=b.allow_elastic,
         )
         pv_fn: Any = queries.preview_goal_patch_group
     else:
-        ops = b.ops or []
+        ops = _dump_ops(b.ops) if b.ops else []
         spec_list = [(b.goal_id, b.new_goal, ops)]
         pv_in = queries.PatchPreviewInput(
             **b.model_dump(exclude={"members", "ops", "patch_id"}), ops=ops
@@ -765,8 +1056,8 @@ def _run_preview(
         pv_fn = queries.preview_goal_patch
     try:
         pv: queries.PatchPreviewOut | queries.PatchGroupPreviewOut = pv_fn(p, db, pv_in)
-    except patch_codec.PatchInvalid:
-        raise HTTPException(422, tr("协作方案格式有误，请核对后重试")) from None
+    except patch_codec.PatchInvalid as exc:
+        raise HTTPException(422, _format_patch_invalid(exc)) from None
 
     goals = [queries.get_goal_detail(p, db, g) if g else None for g, _, _ in spec_list]
     eids = {str(vp.employee_id) for vp in pv.feasibility.visible_people}
@@ -1197,7 +1488,13 @@ def call_collab_function(
     on_read: Callable[[set[str]], None] | None = None,
 ) -> JsonValue:
     """Dispatch one of the 6 collab query/sandbox/solve/confirmation tools."""
-    body = COLLAB_INPUT_MODELS[function].model_validate(arguments)
+    try:
+        body = COLLAB_INPUT_MODELS[function].model_validate(arguments)
+    except ValidationError as exc:
+        errs = exc.errors()
+        if errs and all("ops" in err.get("loc", ()) for err in errs):
+            raise patch_codec.PatchInvalid(_format_ops_validation_error(exc)) from None
+        raise
     handler = _HANDLERS[type(body)]
     if isinstance(body, SubmitPatchForConfirmationInput):
         return handler(db, p, body, on_read, cards=cards)

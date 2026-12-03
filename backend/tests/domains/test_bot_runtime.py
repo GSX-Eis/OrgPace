@@ -542,3 +542,94 @@ def test_migration_roundtrip(migration_engine: Engine) -> None:
     assert len(inspect(migration_engine).get_foreign_keys("bot_message")) == 2
     migrate(migration_engine, "downgrade", "b102001bc001")
     migrate(migration_engine, "upgrade", "head")
+
+
+def test_streaming_turn_releases_org_locks_and_preserves_counts(
+    isolated_demo: tuple, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.domains.bot import core
+    from app.domains.model.client import ModelUnavailable
+    from app.domains.model.pi_client import TurnResult, TurnStream
+    from app.domains.org.departments import DepartmentUpdate, update_department
+    from app.domains.org.models import Department
+    from tests.domains.test_admin_assistant import admin
+    from tests.domains.test_bot_core import enable
+
+    _, people, _ = isolated_demo
+    org_id = people["E02"].org_id
+    enable(db, org_id)
+    p, admin_p = principal_for(db, org_id), admin(db, org_id)
+    dept = db.exec(select(Department).where(Department.org_id == org_id)).first()
+    assert dept is not None
+    sess = store.create_session(db, p)
+
+    def mk_s(tag: str) -> TurnStream:
+        return TurnStream(tag, lambda _t: None, lambda *_a: None, Event())
+
+    # 1. Streaming run_turn must NOT hold RowShareLock on organization or block update_department.
+    entered, release = Event(), Event()
+
+    def blocked_run(*_a: object, **_k: object) -> TurnResult:
+        entered.set()
+        assert release.wait(timeout=5)
+        return TurnResult(
+            text="规划完成", stop_reason="stop", model_calls=1, tool_calls=0
+        )
+
+    monkeypatch.setattr(core.pi_client, "run_turn", blocked_run)
+    with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as turn_db:
+        fut = pool.submit(core.turn, turn_db, p, sess.id, "规划一", stream=mk_s("lock"))
+        assert entered.wait(timeout=5)
+        with Session(engine) as admin_db:
+            admin_db.execute(text("SET LOCAL lock_timeout = '500ms'"))
+            locks = admin_db.execute(
+                text(
+                    "SELECT count(*) FROM pg_locks l JOIN pg_class c ON l.relation = c.oid "
+                    "WHERE c.relname = 'organization' AND l.mode = 'RowShareLock' "
+                    "AND l.pid <> pg_backend_pid()"
+                )
+            ).scalar_one()
+            assert locks == 0
+            upd = DepartmentUpdate(name="并发改名")
+            assert update_department(admin_db, admin_p, dept.id, upd).name == "并发改名"
+        release.set()
+        assert fut.result(timeout=10).messages[0].text == "规划完成"
+
+    # 2. Cancelled streaming turn writes zero messages and leaves turn_count=1.
+    cs = mk_s("cancel")
+    monkeypatch.setattr(
+        core.pi_client,
+        "run_turn",
+        lambda *_a, **_k: (
+            cs.cancelled.set(),
+            TurnResult(text="x", stop_reason="stop", model_calls=1, tool_calls=0),
+        )[1],
+    )
+    assert core.turn(db, p, sess.id, "已取消输入", stream=cs).messages == []
+
+    # 3. Streaming fallback writes user + assistant once (turn_count=2).
+    monkeypatch.setattr(
+        core.pi_client,
+        "run_turn",
+        lambda *_a, **_k: (_ for _ in ()).throw(ModelUnavailable("unavailable")),
+    )
+    core.turn(db, p, sess.id, "异常降级输入", stream=mk_s("fallback"))
+
+    # 4. Model-disabled early return in streaming mode writes user before assistant (turn_count=3).
+    setting = db.get(ModelSetting, org_id)
+    assert setting is not None
+    setting.enabled = False
+    db.add(setting)
+    db.commit()
+    core.turn(db, p, sess.id, "未启用模型输入", stream=mk_s("early"))
+
+    db.expire_all()
+    row = db.get(BotSession, sess.id)
+    assert row is not None and row.turn_count == 3 and row.lease_until is None
+    msgs = store.messages_for(db, p, sess.id)
+    assert [m.role for m in msgs] == ["user", "assistant"] * 3
+    assert [msgs[i].payload["text"] for i in (0, 2, 4)] == [
+        "规划一",
+        "异常降级输入",
+        "未启用模型输入",
+    ]

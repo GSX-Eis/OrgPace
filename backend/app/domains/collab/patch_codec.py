@@ -113,37 +113,42 @@ def _require_mapping(
     missing = req - keys
     extra = keys - req - opt
     if missing or extra:
-        _fail(f"Invalid patch fields missing={sorted(missing)} extra={sorted(extra)}")
+        parts = ["Invalid patch fields"]
+        if missing:
+            parts.append(f"missing={sorted(missing)}")
+        if extra:
+            parts.append(f"extra_count={len(extra)} allowed={sorted(req | opt)}")
+        _fail(" ".join(parts))
     return mapping
 
 
 def _require_str(value: object, *, min_len: int = 1) -> str:
     if not isinstance(value, str) or len(value) < min_len:
-        _fail(f"Invalid string field: {value!r}")
+        _fail(f"Invalid string field (min_len={min_len})")
     return value
 
 
 def _require_int(value: object) -> int:
     if type(value) is not int:
-        _fail(f"Invalid integer field: {value!r}")
+        _fail("Invalid integer field")
     return value
 
 
 def _require_bool(value: object) -> bool:
     if type(value) is not bool:
-        _fail(f"Invalid boolean field: {value!r}")
+        _fail("Invalid boolean field")
     return value
 
 
 def _require_date(value: object) -> date:
     if isinstance(value, date) and not isinstance(value, datetime):
         return value
-    if isinstance(value, str):
+    if isinstance(value, str) and len(value) == 10:
         try:
             return date.fromisoformat(value)
         except ValueError as exc:
-            raise PatchInvalid(f"Invalid ISO date format: {value!r}") from exc
-    _fail(f"Invalid date field: {value!r}")
+            raise PatchInvalid("Invalid ISO date format (expected YYYY-MM-DD)") from exc
+    _fail("Invalid date field (expected YYYY-MM-DD)")
 
 
 def _require_list(value: object) -> list[object]:
@@ -169,15 +174,15 @@ def _decode_work(raw: object) -> st.WorkNode:
     )
     work_kind = _require_str(m.get("work_kind", "execution"))
     if work_kind not in _WORK_KINDS:
-        _fail(f"Invalid work_kind: {work_kind}")
+        _fail(f"Invalid work_kind; allowed={sorted(_WORK_KINDS)}")
     parent_work_id = m.get("parent_work_id")
     raw_alloc = m.get("allocation_percent")
     alloc = _require_int(raw_alloc) if raw_alloc is not None else None
     if alloc is not None and not (1 <= alloc <= 100):
-        _fail(f"Work allocation_percent must be between 1 and 100: {alloc}")
+        _fail("Work allocation_percent must be between 1 and 100")
     headcount = _require_int(m.get("headcount", 1))
     if headcount < 1:
-        _fail(f"Work headcount must be >= 1: {headcount}")
+        _fail("Work headcount must be >= 1")
     return st.WorkNode(
         work_id=_require_str(m["work_id"]),
         goal_id=_require_str(m["goal_id"]),
@@ -200,7 +205,9 @@ def _decode_relation(raw: object) -> st.RelationEdge:
     rel_type = _require_str(m["relation_type"])
     kind = _require_str(m["kind"])
     if rel_type not in _REL_TYPES or kind not in _REL_KINDS:
-        _fail(f"Invalid relation type/kind: {rel_type}/{kind}")
+        _fail(
+            f"Invalid relation_type/kind; relation_type={sorted(_REL_TYPES)} kind={sorted(_REL_KINDS)}"
+        )
     work_id = m.get("work_id")
     try:
         return st.RelationEdge(
@@ -212,7 +219,13 @@ def _decode_relation(raw: object) -> st.RelationEdge:
             work_id=_require_str(work_id) if work_id is not None else None,
         )
     except ValueError as exc:
-        raise PatchInvalid(str(exc)) from exc
+        if rel_type == "work_dependency":
+            raise PatchInvalid(
+                "work_dependency requires kind in ['finish_to_start', 'start_to_start'] and work_id=null"
+            ) from exc
+        raise PatchInvalid(
+            "person_collaboration requires kind in ['co_create', 'mentor_review', 'handoff', 'parallel'] and non-empty work_id"
+        ) from exc
 
 
 def _decode_commitment(raw: object) -> st.CommitmentEdge:
@@ -310,7 +323,7 @@ def _decode_op(raw: object) -> sp.PatchOp:
         _require_mapping(m, frozenset({"op", "kind"}), _RT_OPT)
         kind = _require_str(m["kind"])
         if kind not in _FEEDBACK_KINDS:
-            _fail(f"Invalid feedback kind: {kind}")
+            _fail(f"Invalid feedback kind; allowed={sorted(_FEEDBACK_KINDS)}")
         person_id = m.get("person_id")
         work_id = m.get("work_id")
         week_start = m.get("week_start")
@@ -332,7 +345,7 @@ def _decode_op(raw: object) -> sp.PatchOp:
             delay_days=_require_int(delay_days) if delay_days is not None else None,
             shift_commitments=shift_c,
         )
-    _fail(f"Unknown patch op: {op}")
+    _fail(f"Unknown patch op; allowed={sorted(_OP_NAMES.values())}")
 
 
 def _to_json(value: object) -> JsonValue:
@@ -389,10 +402,21 @@ def decode_patch(raw_ops: object) -> sp.GraphPatch:
         if "allow_elastic" in meta:
             _require_bool(meta["allow_elastic"])
         start = 1
-    return sp.GraphPatch(
-        ops=tuple(_decode_op(item) for item in items[start:]),
-        note=note,
-    )
+    decoded: list[sp.PatchOp] = []
+    for idx, item in enumerate(items[start:], start=start):
+        try:
+            decoded.append(_decode_op(item))
+        except PatchInvalid as exc:
+            op_name = (
+                raw_op
+                if isinstance(item, Mapping)
+                and isinstance(raw_op := item.get("op"), str)
+                and raw_op in _OP_NAMES.values()
+                else None
+            )
+            prefix = f"ops[{idx}]({op_name})" if op_name else f"ops[{idx}]"
+            raise PatchInvalid(f"{prefix}: {exc.detail}") from None
+    return sp.GraphPatch(ops=tuple(decoded), note=note)
 
 
 def extract_allow_elastic(raw_ops: object) -> bool:
@@ -410,7 +434,7 @@ def extract_allow_elastic(raw_ops: object) -> bool:
 def parse_collab_uuid(raw: str) -> UUID | None:
     """Parse a collab UUID while hard-rejecting synthetic ``::hold::`` edge IDs."""
     if "::hold::" in raw:
-        _fail(f"Synthetic hold ID is forbidden here: {raw}")
+        _fail("Synthetic hold ID is forbidden here")
     try:
         return UUID(raw)
     except ValueError:
@@ -421,7 +445,7 @@ def require_employee_uuid(raw: str) -> UUID:
     """Parse a required employee UUID, rejecting non-UUIDs and ``::hold::`` IDs."""
     parsed = parse_collab_uuid(raw)
     if parsed is None:
-        _fail(f"Invalid employee UUID: {raw!r}")
+        _fail("Invalid employee UUID")
     return parsed
 
 

@@ -272,14 +272,14 @@ test('twenty-nine tool definitions are accepted; thirty are rejected before the 
   assert.equal(modelCalls, 1);
 });
 
-test('eight model calls and sixteen tool executions are hard limits', async t => {
+test('sixteen model calls and thirty-two tool executions are hard limits', async t => {
   let calls = 0;
   const first = await setup(t, { streamFn: fake(() => [call('unknown')], () => calls++) });
   const a = await first.start(); assert.equal((await a.next()).code, 'limit_exceeded');
-  assert.equal(calls, 8);
-  const second = await setup(t, { streamFn: fake(() => Array.from({ length: 17 }, (_, i) => call('submit_draft', { statement: 'ok' }, `call-${i}`))) });
+  assert.equal(calls, 16);
+  const second = await setup(t, { streamFn: fake(() => Array.from({ length: 33 }, (_, i) => call('submit_draft', { statement: 'ok' }, `call-${i}`))) });
   const b = await second.start();
-  for (let i = 0; i < 16; i++) { const c = await b.next(); assert.equal(c.type, 'tool_call'); await b.result(c.call_id); }
+  for (let i = 0; i < 32; i++) { const c = await b.next(); assert.equal(c.type, 'tool_call'); await b.result(c.call_id); }
   assert.equal((await b.next()).code, 'limit_exceeded');
 });
 
