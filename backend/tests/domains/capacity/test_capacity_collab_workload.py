@@ -106,7 +106,7 @@ def _up(cid: UUID, eid: UUID, wid: UUID, pct: int, s: date, e: date) -> dict[str
 def _or(db: Session, oid: UUID, eid: UUID, ws: date, we: date, now: datetime) -> Any:
     kw = {"window_start": ws, "window_end": we, "include_pending_holds": True}
     g = graph_store.load_world_graph(db, oid, **kw, now=now)
-    sp = sc.ProjectionScope(frozenset({str(eid)}), window_start=ws, window_end=we)
+    sp = sc.ProjectionScope(None, frozenset({str(eid)}), ws, we)
     return {pw.week_start: pw for pw in sc.project_workload(g, sp).person_weeks}
 
 
