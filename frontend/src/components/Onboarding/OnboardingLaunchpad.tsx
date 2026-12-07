@@ -1,0 +1,616 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { Link, useNavigate } from "@tanstack/react-router"
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Sparkles,
+} from "lucide-react"
+import { type ReactNode, useState } from "react"
+import { useTranslation } from "react-i18next"
+import {
+  type SetupMilestonePublic,
+  type SetupPublic,
+  SetupService,
+} from "@/client"
+import { useCapacitySettings } from "@/components/Capacity/shared"
+import {
+  SectionCard,
+  WorkspacePage,
+} from "@/components/Common/WorkbenchPrimitives"
+import { SetupError } from "@/components/Setup/SetupError"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { LoadingButton } from "@/components/ui/loading-button"
+import { useOrg } from "@/hooks/useOrg"
+import { useSetup } from "@/hooks/useSetup"
+import { cn } from "@/lib/utils"
+import { Day2Shelf } from "./Day2Shelf"
+import {
+  type EmployeeFieldKey,
+  ManualDictionaryForm,
+} from "./ManualDictionaryForm"
+import { ManualGovernanceForm } from "./ManualGovernanceForm"
+import { ManualOrgRosterForm } from "./ManualOrgRosterForm"
+import { MilestoneModelCard } from "./MilestoneModelCard"
+
+export type MilestoneKey = SetupMilestonePublic["key"]
+export type PodMilestoneKey = Exclude<MilestoneKey, "model">
+
+export const NEXT_MILESTONE: Record<MilestoneKey, MilestoneKey | null> = {
+  model: "capabilities",
+  capabilities: "organization",
+  organization: "governance",
+  governance: null,
+}
+
+const CIRC = 2 * Math.PI * 26
+const AMBER =
+  "flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-sm text-amber-800 dark:text-amber-300"
+const BADGE_CLS: Record<SetupMilestonePublic["status"], string> = {
+  completed:
+    "bg-emerald-500/15 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300",
+  skipped:
+    "bg-amber-500/15 text-amber-700 hover:bg-amber-500/15 dark:text-amber-300",
+  pending: "",
+}
+const STATUS_KEY: Record<SetupMilestonePublic["status"], string> = {
+  completed: "statusCompleted",
+  skipped: "statusSkipped",
+  pending: "statusPending",
+}
+
+export function resolveEffectiveTab(
+  aiReady: boolean,
+  override?: "ai" | "manual",
+): "ai" | "manual" {
+  return aiReady ? (override ?? "ai") : "manual"
+}
+
+export function resolveExpandedMilestone(
+  milestones: ReadonlyArray<SetupMilestonePublic>,
+  manualExpanded: MilestoneKey | null | undefined,
+): MilestoneKey | null {
+  return manualExpanded !== undefined
+    ? manualExpanded
+    : (milestones.find((m) => m.status === "pending")?.key ?? null)
+}
+
+/** Authoritative progression: advance only after GET /setup confirms status === "completed". */
+export async function advanceMilestoneAfterRefresh({
+  milestoneKey,
+  setupBefore,
+  completeStep,
+  refetchSetup,
+}: {
+  milestoneKey: PodMilestoneKey
+  setupBefore?: SetupPublic
+  completeStep: (stepKey: string) => Promise<unknown>
+  refetchSetup: () => Promise<SetupPublic | undefined>
+}): Promise<{
+  advanced: boolean
+  nextExpanded?: MilestoneKey | null
+  setup?: SetupPublic
+}> {
+  const m = setupBefore?.milestones.find((x) => x.key === milestoneKey)
+  const stepMap = new Map(setupBefore?.steps.map((s) => [s.key, s.status]))
+  const keys = m?.step_keys ?? []
+  if (milestoneKey === "governance") {
+    for (const k of keys.length ? keys : ["approval_policy"])
+      if (stepMap.get(k) !== "completed") await completeStep(k)
+  } else {
+    for (const k of keys) {
+      if (stepMap.get(k) === "skipped") {
+        try {
+          await completeStep(k)
+        } catch {
+          // Remaining blockers keep the milestone pending after refresh.
+        }
+      }
+    }
+  }
+  let refreshed: SetupPublic | undefined
+  try {
+    refreshed = await refetchSetup()
+  } catch {
+    return { advanced: false }
+  }
+  const current = refreshed?.milestones.find((x) => x.key === milestoneKey)
+  return refreshed && current?.status === "completed"
+    ? {
+        advanced: true,
+        nextExpanded: NEXT_MILESTONE[milestoneKey],
+        setup: refreshed,
+      }
+    : { advanced: false, setup: refreshed }
+}
+
+const circleCls = (status: SetupMilestonePublic["status"], open: boolean) =>
+  cn(
+    "grid size-7 shrink-0 place-items-center rounded-full border-2 text-xs font-bold",
+    status === "completed"
+      ? "border-emerald-600 bg-emerald-600 text-white"
+      : status === "skipped"
+        ? "border-amber-500/60 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+        : open
+          ? "border-primary bg-primary/10 text-primary"
+          : "border-surface-border text-muted-foreground",
+  )
+
+export function OnboardingLaunchpad({
+  orgId,
+  orgName,
+  employeeFields,
+  renderAiPod,
+}: {
+  orgId: string
+  orgName: string
+  employeeFields?: ReadonlyArray<EmployeeFieldKey>
+  renderAiPod?: (args: {
+    milestoneKey: PodMilestoneKey
+    orgId: string
+    onApplied: () => Promise<void>
+  }) => ReactNode
+}) {
+  const { t } = useTranslation()
+  const navigate = useNavigate()
+  const client = useQueryClient()
+  const { roles, employeeId } = useOrg()
+  const setup = useSetup()
+  const capacity = useCapacitySettings(orgId)
+  const [manualExpanded, setManualExpanded] = useState<
+    MilestoneKey | null | undefined
+  >(undefined)
+  const [tabOverrides, setTabOverrides] = useState<
+    Partial<Record<PodMilestoneKey, "ai" | "manual">>
+  >({})
+  const [aiBlocked, setAiBlocked] = useState<PodMilestoneKey | null>(null)
+
+  const invalidate = () =>
+    Promise.all(
+      [
+        ["admin-overview", orgId],
+        ["admin-assistant-availability", orgId],
+        ["conversation-history", orgId, true],
+      ].map((queryKey) => client.invalidateQueries({ queryKey })),
+    )
+
+  const skipSteps = async (keys: string[]) => {
+    let latest = setup.data
+    for (const key of keys)
+      latest = (await SetupService.skipStep({ path: { org_id: orgId, key } }))
+        .data
+    return latest
+  }
+
+  const skipMilestone = useMutation({
+    mutationFn: (m: SetupMilestonePublic) =>
+      skipSteps(
+        setup.data?.steps
+          .filter(
+            (s) =>
+              m.step_keys.includes(s.key) &&
+              s.skippable &&
+              s.status === "pending",
+          )
+          .map((s) => s.key) ?? [],
+      ),
+    onSuccess: async (latest, m) => {
+      if (latest) client.setQueryData(["setup", orgId], latest)
+      await invalidate()
+      setManualExpanded(NEXT_MILESTONE[m.key])
+    },
+  })
+
+  const enterWorkspace = useMutation({
+    mutationFn: () =>
+      skipSteps(
+        setup.data?.steps
+          .filter((s) => s.required && s.skippable && s.status === "pending")
+          .map((s) => s.key) ?? [],
+      ),
+    onSuccess: async (latest) => {
+      if (latest) client.setQueryData(["setup", orgId], latest)
+      await invalidate()
+      const canPlan = Boolean(
+        capacity.data?.enabled &&
+          (employeeId ||
+            roles.includes("org_admin") ||
+            roles.includes("dept_manager")),
+      )
+      await navigate(
+        canPlan
+          ? { to: "/collab", replace: true }
+          : { to: "/assistant", search: { mode: "admin" }, replace: true },
+      )
+    },
+  })
+
+  const lt = (k: string, p?: Record<string, string | number>) =>
+    p
+      ? t(`setup.onboarding.launchpad.${k}`, p)
+      : t(`setup.onboarding.launchpad.${k}`)
+
+  if (setup.isPending)
+    return (
+      <WorkspacePage variant="form">
+        <p role="status" className="text-sm text-muted-foreground">
+          {lt("loading")}
+        </p>
+      </WorkspacePage>
+    )
+  if (setup.isError || !setup.data) {
+    return (
+      <WorkspacePage variant="form" className="space-y-3">
+        <SetupError error={setup.error} />
+        <Button type="button" size="sm" onClick={() => void setup.refetch()}>
+          {lt("retry")}
+        </Button>
+      </WorkspacePage>
+    )
+  }
+
+  const data = setup.data
+  const milestones = data.milestones
+  const doneCount = milestones.filter((m) => m.status === "completed").length
+  const aiReady = data.model_status === "completed"
+  const expandedKey = resolveExpandedMilestone(milestones, manualExpanded)
+
+  const handleCallback = async (milestoneKey: PodMilestoneKey) => {
+    const res = await advanceMilestoneAfterRefresh({
+      milestoneKey,
+      setupBefore: setup.data,
+      completeStep: (key) =>
+        SetupService.completeStep({ path: { org_id: orgId, key } }),
+      refetchSetup: async () => (await setup.refetch()).data,
+    })
+    if (res.setup) client.setQueryData(["setup", orgId], res.setup)
+    await invalidate()
+    if (res.advanced && res.nextExpanded !== undefined)
+      setManualExpanded(res.nextExpanded)
+  }
+
+  const renderPodContent = (podKey: PodMilestoneKey, tab: "ai" | "manual") => {
+    if (tab === "ai" && aiReady) {
+      if (renderAiPod)
+        return renderAiPod({
+          milestoneKey: podKey,
+          orgId,
+          onApplied: () => handleCallback(podKey),
+        })
+      return (
+        <SectionCard className="space-y-3 border-primary/30">
+          <div className="flex items-start gap-2 text-sm">
+            <Sparkles
+              className="mt-0.5 size-4 shrink-0 text-primary"
+              aria-hidden="true"
+            />
+            <p className="text-muted-foreground">{lt("aiSlotDesc")}</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button asChild size="sm">
+              <Link
+                to="/assistant"
+                search={{
+                  mode: "admin",
+                  prompt: lt(`milestones.${podKey}.prompt`),
+                }}
+              >
+                {lt("openAssistantAction")}
+              </Link>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                setTabOverrides((prev) => ({ ...prev, [podKey]: "manual" }))
+              }
+            >
+              {lt("switchToManual")}
+            </Button>
+          </div>
+        </SectionCard>
+      )
+    }
+    if (podKey === "capabilities")
+      return (
+        <ManualDictionaryForm
+          orgId={orgId}
+          initialEmployeeFields={employeeFields}
+          onCompleted={() => void handleCallback("capabilities")}
+        />
+      )
+    if (podKey === "organization")
+      return (
+        <ManualOrgRosterForm
+          orgId={orgId}
+          onChanged={() => void handleCallback("organization")}
+        />
+      )
+    return (
+      <ManualGovernanceForm
+        orgId={orgId}
+        onCompleted={() => void handleCallback("governance")}
+      />
+    )
+  }
+
+  return (
+    <WorkspacePage variant="form" className="max-w-5xl space-y-4">
+      <SectionCard className="flex flex-wrap items-center justify-between gap-5 shadow-xs">
+        <div className="min-w-0 flex-1 space-y-2">
+          <div className="flex flex-wrap gap-1.5">
+            <Badge className="bg-primary/10 text-primary hover:bg-primary/10">
+              {lt("tierP0")}
+            </Badge>
+            <Badge variant="secondary">{lt("tierP1")}</Badge>
+            <Badge variant="outline">{lt("tierP2")}</Badge>
+          </div>
+          <h1 className="text-xl font-semibold tracking-tight">
+            {lt("heroTitle", { org: orgName })}
+          </h1>
+          <p className="text-sm leading-relaxed text-muted-foreground">
+            {lt("heroSubtitle")}
+          </p>
+          <div className="flex flex-wrap gap-2 pt-1">
+            <Button
+              type="button"
+              size="sm"
+              onClick={() =>
+                setManualExpanded(
+                  milestones.find((m) => m.status === "pending")?.key ??
+                    "model",
+                )
+              }
+            >
+              {lt("continueButton")}
+            </Button>
+            <LoadingButton
+              type="button"
+              size="sm"
+              variant="outline"
+              loading={enterWorkspace.isPending}
+              disabled={!data.can_enter_workspace || enterWorkspace.isPending}
+              onClick={() => enterWorkspace.mutate()}
+            >
+              {doneCount === 4
+                ? lt("enterWorkspaceDone")
+                : lt("enterWorkspaceSkipRest")}
+            </LoadingButton>
+          </div>
+          <SetupError error={enterWorkspace.error ?? skipMilestone.error} />
+        </div>
+        <div className="flex items-center gap-3.5 rounded-lg border border-surface-border bg-surface-muted px-4 py-3">
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 64 64"
+            className="size-14 -rotate-90"
+          >
+            <circle
+              cx="32"
+              cy="32"
+              r="26"
+              fill="none"
+              strokeWidth="6"
+              className="stroke-muted"
+            />
+            <circle
+              cx="32"
+              cy="32"
+              r="26"
+              fill="none"
+              strokeWidth="6"
+              strokeLinecap="round"
+              strokeDasharray={CIRC}
+              strokeDashoffset={CIRC * (1 - doneCount / 4)}
+              className="stroke-primary transition-[stroke-dashoffset] duration-300"
+            />
+          </svg>
+          <div>
+            <div className="text-base font-bold tabular-nums">
+              {lt("ringCount", { done: doneCount })}
+            </div>
+            <div className="text-xs text-muted-foreground">
+              {doneCount === 4
+                ? lt("ringReady")
+                : lt("ringRemaining", { count: 4 - doneCount })}
+            </div>
+          </div>
+        </div>
+      </SectionCard>
+
+      {data.model_status === "skipped" && (
+        <div role="status" className={AMBER}>
+          <span className="flex items-center gap-2 font-medium">
+            <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
+            {lt("degradedBanner")}
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => setManualExpanded("model")}
+          >
+            {lt("degradedAction")}
+          </Button>
+        </div>
+      )}
+
+      <div className="space-y-3">
+        {milestones.map((m, idx) => {
+          const open = expandedKey === m.key
+          const podKey = m.key === "model" ? null : (m.key as PodMilestoneKey)
+          const tab = podKey
+            ? resolveEffectiveTab(aiReady, tabOverrides[podKey])
+            : "manual"
+          const skippable =
+            podKey !== null &&
+            m.skippable &&
+            m.status === "pending" &&
+            data.steps.some(
+              (s) =>
+                m.step_keys.includes(s.key) &&
+                s.skippable &&
+                s.status === "pending",
+            )
+          return (
+            <section
+              key={m.key}
+              aria-label={lt(`milestones.${m.key}.title`)}
+              className={cn(
+                "overflow-hidden rounded-xl border bg-surface transition-colors",
+                open
+                  ? "border-primary/40 shadow-xs"
+                  : m.status === "completed"
+                    ? "border-emerald-500/30"
+                    : "border-surface-border",
+              )}
+            >
+              <button
+                type="button"
+                aria-expanded={open}
+                onClick={() => setManualExpanded(open ? null : m.key)}
+                className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left hover:bg-surface-muted/60"
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className={circleCls(m.status, open)}>
+                    {m.status === "completed" ? (
+                      <Check className="size-3.5" aria-hidden="true" />
+                    ) : (
+                      idx + 1
+                    )}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold">
+                        {lt(`milestones.${m.key}.title`)}
+                      </span>
+                      <Badge variant="outline" className="text-[11px]">
+                        {lt(`milestones.${m.key}.badge`)}
+                      </Badge>
+                    </div>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      {lt(`milestones.${m.key}.subtitle`)}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <Badge
+                    variant={m.status === "pending" ? "secondary" : "default"}
+                    className={BADGE_CLS[m.status]}
+                  >
+                    {lt(STATUS_KEY[m.status])}
+                  </Badge>
+                  {open ? (
+                    <ChevronUp className="size-4 text-muted-foreground" />
+                  ) : (
+                    <ChevronDown className="size-4 text-muted-foreground" />
+                  )}
+                </div>
+              </button>
+
+              {open && (
+                <div className="space-y-4 border-t border-surface-border bg-surface-muted/40 p-4">
+                  {m.key === "model" ? (
+                    <MilestoneModelCard
+                      orgId={orgId}
+                      modelStatus={data.model_status}
+                      onCompleted={() => {
+                        setAiBlocked(null)
+                        setTabOverrides({})
+                        setManualExpanded("capabilities")
+                      }}
+                      onSkipped={() => {
+                        setTabOverrides({
+                          capabilities: "manual",
+                          organization: "manual",
+                          governance: "manual",
+                        })
+                        setManualExpanded("capabilities")
+                      }}
+                    />
+                  ) : (
+                    podKey && (
+                      <>
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-surface-border pb-3">
+                          <div
+                            role="tablist"
+                            className="inline-flex rounded-lg border border-surface-border bg-surface-muted p-0.5"
+                          >
+                            {(["ai", "manual"] as const).map((mode) => (
+                              <button
+                                key={mode}
+                                type="button"
+                                role="tab"
+                                aria-selected={tab === mode}
+                                onClick={() => {
+                                  if (mode === "ai" && !aiReady) {
+                                    setAiBlocked(podKey)
+                                    return
+                                  }
+                                  setAiBlocked(null)
+                                  setTabOverrides((prev) => ({
+                                    ...prev,
+                                    [podKey]: mode,
+                                  }))
+                                }}
+                                className={cn(
+                                  "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors",
+                                  tab === mode
+                                    ? mode === "ai"
+                                      ? "bg-surface text-primary shadow-xs"
+                                      : "bg-surface text-foreground shadow-xs"
+                                    : "text-muted-foreground hover:text-foreground",
+                                )}
+                              >
+                                {lt(mode === "ai" ? "tabAi" : "tabManual")}
+                              </button>
+                            ))}
+                          </div>
+                          {skippable && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              disabled={skipMilestone.isPending}
+                              onClick={() => skipMilestone.mutate(m)}
+                            >
+                              {lt(
+                                podKey === "governance"
+                                  ? "skipGovernance"
+                                  : "skipMilestone",
+                              )}
+                            </Button>
+                          )}
+                        </div>
+                        {aiBlocked === podKey && !aiReady && (
+                          <div role="alert" className={AMBER}>
+                            <span className="text-xs">
+                              {lt("aiRequiresModel")}
+                            </span>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setManualExpanded("model")}
+                            >
+                              {lt("goConfigModel")}
+                            </Button>
+                          </div>
+                        )}
+                        {renderPodContent(podKey, tab)}
+                      </>
+                    )
+                  )}
+                </div>
+              )}
+            </section>
+          )
+        })}
+      </div>
+
+      <Day2Shelf />
+    </WorkspacePage>
+  )
+}
