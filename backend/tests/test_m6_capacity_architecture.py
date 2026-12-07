@@ -30,6 +30,12 @@ COLLAB_CAPACITY_ALLOWED = tuple(
     f"app.domains.capacity.{m}"
     for m in ("models", "calendar", "workload_weeks", "settings", "forecast")
 )
+ADMIN_ASSISTANT_RULES_CAPACITY_ALLOWED = frozenset(
+    {
+        "app.domains.capacity.settings",
+        "app.domains.capacity.schemas.CapacitySettingsInput",
+    }
+)
 
 
 def _is_collab_allowed(m: str) -> bool:
@@ -69,6 +75,10 @@ def violations(root: Path) -> list[str]:
                     relative == "worker/tasks.py"
                     and module == "app.domains.capacity.forecast.refresh_org_forecasts"
                 )
+                and not (
+                    relative == "domains/admin_assistant/rules.py"
+                    and module in ADMIN_ASSISTANT_RULES_CAPACITY_ALLOWED
+                )
                 and (
                     module == "app.domains.capacity"
                     or module.startswith("app.domains.capacity.")
@@ -105,6 +115,14 @@ def test_capacity_import_boundaries() -> None:
         (
             "domains/admin_assistant/registry.py",
             "from app.domains.capacity.settings import read_settings",
+        ),
+        (
+            "domains/admin_assistant/rules.py",
+            "from app.domains.capacity import workload",
+        ),
+        (
+            "domains/admin_assistant/rules.py",
+            "from app.domains.capacity.schemas import WorkloadWeekItem",
         ),
         ("domains/capacity/bad.py", "from app.domains.review import publish"),
         ("domains/capacity/bad.py", "from ..profile.models import ProfileVersion"),
@@ -146,6 +164,20 @@ def test_worker_forecast_entrypoint(tmp_path: Path) -> None:
     path.write_text("from app.domains.capacity.forecast import override_forecasts")
     assert violations(tmp_path) == [
         "worker/tasks.py: app.domains.capacity.forecast.override_forecasts"
+    ]
+
+
+def test_admin_assistant_rules_capacity_whitelist(tmp_path: Path) -> None:
+    path = tmp_path / "domains/admin_assistant/rules.py"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        "from app.domains.capacity import settings as capacity_settings\n"
+        "from app.domains.capacity.schemas import CapacitySettingsInput\n"
+    )
+    assert violations(tmp_path) == []
+    path.write_text("from app.domains.capacity import workload\n")
+    assert violations(tmp_path) == [
+        "domains/admin_assistant/rules.py: app.domains.capacity.workload"
     ]
 
 

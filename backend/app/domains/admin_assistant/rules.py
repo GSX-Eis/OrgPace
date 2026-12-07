@@ -21,7 +21,11 @@ from app.domains.capability.schemas import (
 )
 from app.domains.capability.service import activate_template, read_editor
 from app.domains.capability.templates import get_template, load_catalog
+from app.domains.capacity import settings as capacity_settings
+from app.domains.capacity.schemas import CapacitySettingsInput
 from app.domains.change_request.handover import hand_over, notify_dictionary_changed
+from app.domains.collab import policy as collab_policy
+from app.domains.collab import settings as collab_settings
 from app.domains.drafting import settings
 from app.domains.drafting.note import DraftingNoteInput, read_note, save_note
 from app.domains.drafting.service import (
@@ -30,14 +34,15 @@ from app.domains.drafting.service import (
     queue_drafting,
 )
 from app.domains.org.models import Organization
-from app.domains.org.schemas import OrganizationUpdate
+from app.domains.org.schemas import OrganizationTimezone, OrganizationUpdate
 from app.domains.org.service import rename_organization
+from app.domains.org.timezone import read_timezone, save_timezone
 from app.domains.setup.models import SetupStatus
 from app.domains.setup.wizard import update_step
 from app.i18n import tr
 
 if TYPE_CHECKING:
-    from app.domains.admin_assistant.registry import AdminFunction
+    from app.domains.admin_assistant.registry import AdminFunction, Risk
 
 
 class RuleArgs(BaseModel):
@@ -123,6 +128,81 @@ def handover(
     db: Session, p: Principal, _: BaseModel, *, commit: bool = True
 ) -> BaseModel:
     return RootModel({"count": hand_over(db, p, confirm=True, commit=commit)})
+
+
+def save_capacity_settings(
+    db: Session,
+    p: Principal,
+    args: CapacitySettingsInput,
+    *,
+    commit: bool = True,
+) -> BaseModel:
+    result = capacity_settings.save_settings(p, db, args)
+    if commit:
+        db.commit()
+    return result
+
+
+def capacity_impact(
+    db: Session, p: Principal, args: CapacitySettingsInput
+) -> BaseModel:
+    return RootModel(
+        {
+            "count": len(active_employees(db, p.org_id)),
+            "text": tr(
+                "开启规划与负荷，常规配额上限 {cap}%",
+                cap=args.default_allocation_cap_percent,
+            )
+            if args.enabled
+            else tr(
+                "关闭规划与负荷，常规配额上限 {cap}%",
+                cap=args.default_allocation_cap_percent,
+            ),
+        }
+    )
+
+
+def collab_snapshot(db: Session, p: Principal, _: Any) -> BaseModel:
+    return collab_settings.CollabSettingsInput.model_validate(
+        collab_settings.read_collab_settings(p, db).model_dump(
+            include=set(collab_settings.CollabSettingsInput.model_fields)
+        )
+    )
+
+
+def save_collab_settings(
+    db: Session,
+    p: Principal,
+    args: collab_settings.CollabSettingsInput,
+    *,
+    commit: bool = True,
+) -> BaseModel:
+    result = collab_settings.save_collab_settings(p, db, args)
+    if commit:
+        db.commit()
+    return result
+
+
+def collab_risk(args: collab_settings.CollabSettingsInput) -> Risk:
+    return (
+        "high"
+        if args.visibility_mode == collab_policy.VisibilityMode.OPEN
+        or args.approval_mode == collab_policy.ApprovalMode.DIRECT_CONSENT
+        else "normal"
+    )
+
+
+def collab_impact(
+    db: Session, p: Principal, args: collab_settings.CollabSettingsInput
+) -> BaseModel:
+    return RootModel(
+        {
+            "count": len(active_employees(db, p.org_id)),
+            "text": tr("放宽跨部门协作可见范围或直同意策略，需要再次确认")
+            if collab_risk(args) == "high"
+            else tr("跨部门协作采用部门可见与经理审批策略"),
+        }
+    )
 
 
 def drafting_impact(
@@ -343,6 +423,88 @@ def register_rules(functions: dict[str, AdminFunction]) -> None:
                 name=d.exec(
                     select(Organization.name).where(Organization.id == p.org_id)
                 ).one()
+            ),
+        ),
+        AdminFunction(
+            "get_capacity_settings",
+            "rules",
+            "read",
+            "normal",
+            "查看规划与负荷开关及常规配额上限",
+            NoArgs,
+            lambda d, p, a: capacity_settings.read_settings(p, d),
+            "/admin/rules?tab=capacity",
+            (("GET", "/capacity-settings"),),
+        ),
+        AdminFunction(
+            "update_capacity_settings",
+            "rules",
+            "change",
+            "normal",
+            "修改规划与负荷开关及常规配额上限（50%–100%）",
+            CapacitySettingsInput,
+            save_capacity_settings,
+            "/admin/rules?tab=capacity",
+            (("PUT", "/capacity-settings"),),
+            snapshot=lambda d, p, a: capacity_settings.read_settings(p, d),
+            impact=capacity_impact,
+            merge_settings=True,
+        ),
+        AdminFunction(
+            "get_collab_settings",
+            "rules",
+            "read",
+            "normal",
+            "查看跨部门协作可见范围与审批策略",
+            NoArgs,
+            lambda d, p, a: collab_settings.read_collab_settings(p, d),
+            "/admin/rules?tab=capacity",
+            (("GET", "/collab/settings"),),
+        ),
+        AdminFunction(
+            "update_collab_settings",
+            "rules",
+            "change",
+            collab_risk,
+            "修改跨部门协作可见范围与审批策略；放宽为全员可见或直同意需二次确认",
+            collab_settings.CollabSettingsInput,
+            save_collab_settings,
+            "/admin/rules?tab=capacity",
+            (("PUT", "/collab/settings"),),
+            snapshot=collab_snapshot,
+            impact=collab_impact,
+            merge_settings=True,
+        ),
+        AdminFunction(
+            "get_org_timezone",
+            "rules",
+            "read",
+            "normal",
+            "查看企业时区",
+            NoArgs,
+            lambda d, p, a: read_timezone(d, p.org_id),
+            "/admin/rules?tab=reminders",
+            (("GET", "/update-settings/timezone"),),
+        ),
+        AdminFunction(
+            "update_org_timezone",
+            "rules",
+            "change",
+            "normal",
+            "修改企业时区",
+            OrganizationTimezone,
+            save_timezone,
+            "/admin/rules?tab=reminders",
+            (("PUT", "/update-settings/timezone"),),
+            snapshot=lambda d, p, a: read_timezone(d, p.org_id),
+            impact=lambda d, p, a: RootModel(
+                {
+                    "count": len(active_employees(d, p.org_id)),
+                    "text": tr(
+                        "将企业时区设为 {timezone}，影响提醒与日期边界",
+                        timezone=a.timezone,
+                    ),
+                }
             ),
         ),
     ]

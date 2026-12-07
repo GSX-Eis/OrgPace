@@ -9,6 +9,7 @@ import { ChangeHistory } from "@/components/Admin/ChangeHistory"
 import { PageDraft } from "@/components/AdminAssistant/PageDraft"
 import { usePageDraft } from "@/components/AdminAssistant/usePageDraft"
 import { TopbarActions } from "@/components/Common/TopbarSlot"
+import { ManualDictionaryForm } from "@/components/Onboarding/ManualDictionaryForm"
 import { OrgState } from "@/components/Profile/OrgState"
 import { SetupError } from "@/components/Setup/SetupError"
 import { Button } from "@/components/ui/button"
@@ -169,11 +170,23 @@ function Dictionary({
       )}
       <SetupError error={missingDictionary ? null : current.error} />
       {missingDictionary && (
-        <p>
-          {admin
-            ? t("setup.dictionary.emptyAdmin")
-            : t("setup.dictionary.emptyMember")}
-        </p>
+        <div className="space-y-4">
+          <p>
+            {admin
+              ? t("setup.dictionary.emptyAdmin")
+              : t("setup.dictionary.emptyMember")}
+          </p>
+          {admin && !managing && !suggestion.draft && (
+            <ManualDictionaryForm
+              orgId={orgId}
+              showEmployeeFields={false}
+              onCompleted={() => {
+                setSaved(true)
+                void client.invalidateQueries()
+              }}
+            />
+          )}
+        </div>
       )}
       {!managing && !suggestion.draft && current.data && (
         <CapabilityBrowser
