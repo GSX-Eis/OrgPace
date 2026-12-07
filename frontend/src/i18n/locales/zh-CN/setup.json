@@ -321,9 +321,7 @@
       "goConfigModel": "前往里程碑 1 配置",
       "syncFailed": "规则已保存，但登记里程碑完成失败，请重试完成登记。",
       "retrySync": "重试完成登记",
-      "aiSlotDesc": "AI 模型已连通。在引导舱全面嵌入前，可先前往管理助手对话完成此阶段配置，或直接使用右侧「手动填表（备用）」完成。",
-      "openAssistantAction": "前往管理助手完成此步",
-      "switchToManual": "切换手动填表",
+      "oneTimeOutputsTitle": "一次性初始账号凭据（仅本次展示，请立即下载或复制）",
       "skipMilestone": "暂缓此步",
       "skipGovernance": "沿用默认并跳过",
       "statusCompleted": "已完成",
@@ -353,6 +351,105 @@
           "subtitle": "确认默认审批策略、企业时区、70%/30% 负荷配额与跨部门协作规则",
           "badge": "P1/P2 · 可跳过沿用默认",
           "prompt": "帮我配置审批规则、企业时区、负荷配额和协作策略"
+        }
+      }
+    },
+    "aiPod": {
+      "ariaLabel": "AI 快捷引导舱",
+      "switchToManual": "手动填表（备用）",
+      "uploadFileInputAria": "选择导入材料文件",
+      "logAria": "AI 引导舱对话记录",
+      "composerLabel": "向 AI 引导舱描述配置需求",
+      "capabilities": {
+        "hint": "点击起手卡或用一句话定制能力词典与扩展字段，生成确认卡后一键应用。",
+        "placeholder": "一句话定制词典或扩展字段，例如「增加工业视觉标定能力并开启岗位序列」…",
+        "uploadFallbackPrompt": "请根据我上传的胜任力材料附件，使用 draft_dictionary_from_material 起草能力词典确认卡。",
+        "allTemplatesToggle": "查看全部 {{count}} 套内置行业模板",
+        "templatePrompt": "请先查询内置模板 {{id}}（{{name}}）的明细，并用 apply_capability_template 起草启用确认卡。",
+        "starters": {
+          "techRnd": {
+            "title": "科技研发推荐（tech-rnd）",
+            "desc": "4 大类 12 项标准研发能力 + 岗位序列与工作地点扩展字段",
+            "prompt": "请使用内置能力词典模板 tech-rnd（科技研发）起草 apply_capability_template 确认卡，并调用 update_employee_fields 开启岗位序列（job_family）和工作地点（work_location）扩展字段。"
+          },
+          "aiotHardware": {
+            "title": "智能硬件定制（aiot-hardware）",
+            "desc": "覆盖硬件设计、嵌入式、端侧算法与现场交付能力",
+            "prompt": "请使用内置能力词典模板 aiot-hardware（智能硬件）起草 apply_capability_template 确认卡，并调用 update_employee_fields 开启岗位序列（job_family）和工作地点（work_location）扩展字段。"
+          },
+          "uploadMaterial": {
+            "title": "上传胜任力表（Excel / CSV）",
+            "desc": "自动解析岗位胜任力材料并生成统一 3 级标尺草案",
+            "prompt": "请根据我上传的胜任力表格附件，使用 draft_dictionary_from_material 起草能力词典确认卡。"
+          }
+        }
+      },
+      "organization": {
+        "hint": "支持上传花名册、建立最小试点团队或一句话口述部门结构；自动校验 E16 邮箱并支持批量签发账号。",
+        "placeholder": "描述部门结构与经理（E8 授权），或附加花名册后发送…",
+        "uploadFallbackPrompt": "请根据我上传的花名册附件，使用 draft_roster_from_material 起草组织与花名册确认卡（校验 E16 必填工作邮箱）。",
+        "starters": {
+          "uploadRoster": {
+            "title": "上传 CSV / Excel 花名册",
+            "desc": "自动按部门路径建层级，严格校验 E16 必填工作邮箱",
+            "prompt": "请根据我上传的花名册附件，使用 draft_roster_from_material 起草组织架构与花名册确认卡，并提示签发首批账号。"
+          },
+          "pilotTeam": {
+            "title": "建立最小试点团队",
+            "desc": "快速生成研发与交付 4 人试点名单草案并准备签发首批账号",
+            "prompt": "请用 draft_roster_from_material 起草一个 4 人 2 部门的最小试点团队名单（含研发部、产品交付部及完整工号、姓名、工作邮箱），并用 grant_role 为部门经理授予 dept_manager 角色，以及用 issue_accounts 起草首批账号签发确认卡。"
+          },
+          "describeOrg": {
+            "title": "一句话口述部门与经理授权",
+            "desc": "填入模板后直接修改部门名称、经理姓名与 E8 管辖范围",
+            "prompt": "请帮我创建「研发中心/平台工程部」和「产品交付部」，录入部门经理（工号、姓名、工作邮箱）并授予部门经理（E8）权限，同时为员工签发首批账号。"
+          }
+        }
+      },
+      "governance": {
+        "hint": "选择预设治理风格或自然语言微调 E21/E51 审批策略、时区、70%/30% 负荷与飞书预配。",
+        "placeholder": "描述你的审批、时区、负荷配额或协作规则需求…",
+        "uploadFallbackPrompt": "请根据我上传的材料起草治理规则确认卡。",
+        "starters": {
+          "standard": {
+            "title": "标准稳健方案（推荐）",
+            "desc": "经理审批 (E21) · 14 天过目 · 70%/30% 负荷 · 部门隔离共审",
+            "prompt": "请起草标准稳健治理方案确认卡：update_approval_policy（require_manager=true, owner_review_days=14）、update_org_timezone（Asia/Shanghai）、update_capacity_settings（enabled=true, default_allocation_cap_percent=70）以及 update_collab_settings（visibility_mode=\"department_scoped\", approval_mode=\"manager_routed\"）。"
+          },
+          "agile": {
+            "title": "轻量敏捷协作",
+            "desc": "免经理确认（暂定）· 7 天过目 · 75% 负荷 · 开放透明协作",
+            "prompt": "请起草轻量敏捷协作方案确认卡：update_approval_policy（require_manager=false, owner_review_days=7）、update_capacity_settings（enabled=true, default_allocation_cap_percent=75）以及 update_collab_settings（visibility_mode=\"open\", approval_mode=\"direct_consent\"）。"
+          },
+          "fastLaunch": {
+            "title": "极速冷启动（含 E51 & 飞书）",
+            "desc": "开启分类 E51 无需审批、开放协作与飞书预配（高风险二次确认）",
+            "prompt": "请起草极速冷启动方案确认卡：update_approval_policy（require_manager=true, owner_review_days=7 并为交付协作类开启 E51 无需审批）、update_capacity_settings（enabled=true, default_allocation_cap_percent=70）、update_collab_settings（visibility_mode=\"open\", approval_mode=\"direct_consent\"）以及 update_im_setting（platform=\"feishu\", enabled=true, email_auto_bind=true），并通过安全输入框填写飞书凭据。"
+          }
+        }
+      }
+    },
+    "copilot": {
+      "fabLabel": "✦ 问问 AI 副驾",
+      "panelAria": "配置问答副驾",
+      "title": "✦ 配置问答副驾",
+      "closeAria": "关闭问答副驾",
+      "intro": "关于 E8 权限边界、正式画像红线或 E21/E51 审批策略，可点下方快捷提问或自由输入：",
+      "inputLabel": "向配置问答副驾提问",
+      "inputPlaceholder": "输入关于配置或合规边界的问题…",
+      "sendAria": "发送问题",
+      "presets": {
+        "e8Scope": {
+          "label": "部门经理 (E8) 能看到哪些下属和受限自述？",
+          "prompt": "请说明 E8 部门经理可见范围和受限自述（restricted）的读取权限边界。"
+        },
+        "noPerfEval": {
+          "label": "正式画像会被用来做绩效或薪酬评估吗？",
+          "prompt": "请说明正式画像是否会用于绩效、薪酬或晋升判断，以及平台的合规红线。"
+        },
+        "e21VsE51": {
+          "label": "「免经理确认」和「无需审批 (E51)」有什么区别？",
+          "prompt": "请对比说明「免经理确认（暂定）」与「无需审批 (E51)」的区别及风险保护机制。"
         }
       }
     }
