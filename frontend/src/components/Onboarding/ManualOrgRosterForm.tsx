@@ -48,12 +48,13 @@ const EMPTY_FORM: QuickOnboardInput = {
   title: "",
 }
 
+/** State-change notification only; downstream checks server setup milestones before advancing. */
 export function ManualOrgRosterForm({
   orgId,
-  onCompleted,
+  onChanged,
 }: {
   orgId: string
-  onCompleted?: () => void
+  onChanged?: () => void
 }) {
   const { t } = useTranslation()
   const rt = (k: string, p?: Record<string, string | number>) =>
@@ -124,6 +125,7 @@ export function ManualOrgRosterForm({
       setPreview(null)
       setMassDeactivateAck(false)
       await refresh()
+      onChanged?.()
     },
   })
 
@@ -161,6 +163,7 @@ export function ManualOrgRosterForm({
       setForm(EMPTY_FORM)
       setPreview(null)
       await refresh()
+      onChanged?.()
     },
   })
 
@@ -196,7 +199,7 @@ export function ManualOrgRosterForm({
       setIssueErr("")
       setIssuedCount(count)
       await refresh()
-      onCompleted?.()
+      onChanged?.()
     },
     onError: async (err) => {
       let detail: unknown

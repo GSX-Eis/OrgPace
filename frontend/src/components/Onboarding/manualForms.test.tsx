@@ -10,12 +10,21 @@ import {
   requiresCollabRiskConfirmation,
   validateGovernanceDraft,
 } from "./ManualGovernanceForm"
-import { validateQuickOnboardInput } from "./ManualOrgRosterForm"
+import {
+  type ManualOrgRosterForm,
+  validateQuickOnboardInput,
+} from "./ManualOrgRosterForm"
 
 afterEach(() => setLocale("zh-CN", { invalidate: false }))
 
 describe("Onboarding manual fallback forms", () => {
   test("validates E16 required email, capacity 50-100 bounds, collab risk gate, and Feishu ack", () => {
+    const hasNoOnCompleted: "onCompleted" extends keyof Parameters<
+      typeof ManualOrgRosterForm
+    >[0]
+      ? false
+      : true = true
+    equal(hasNoOnCompleted, true)
     const r0 = {
       employeeCode: "E01",
       displayName: "张三",
@@ -106,7 +115,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 const [R, RQ] = await Promise.all([import("react"), import("@tanstack/react-query")]);
 const qOk = (data) => ({ isPending: false, isSuccess: true, isError: false, error: null, data });
 const govData = { policy: { current: { require_manager: true, owner_review_days: 14, category_overrides: {}, no_approval_category_overrides: {} } }, timezone: { timezone: "Asia/Shanghai" }, capacity: { enabled: true, default_allocation_cap_percent: 70 }, collab: { visibility_mode: "department_scoped", approval_mode: "manager_routed" }, imSettings: [{ platform: "feishu", enabled: false, has_credentials: false, email_auto_bind: true }] };
-let states = [], si = 0, calls = [], completed = 0, accountsState = qOk(2), failCollabOnce = false, mutErr = null;
+let states = [], si = 0, calls = [], completed = 0, changed = 0, accountsState = qOk(2), failCollabOnce = false, mutErr = null;
 mock.module("react", () => ({ ...R, useId: () => "t", useState: (i) => { const x = si++; if (!(x in states)) states[x] = typeof i === "function" ? i() : i; return [states[x], (v) => { states[x] = typeof v === "function" ? v(states[x]) : v; }]; } }));
 const i18n = (await import("./src/i18n/index.ts")).default;
 await i18n.changeLanguage("zh-CN");
@@ -148,6 +157,8 @@ const { Checkbox } = await import("./src/components/ui/checkbox.tsx");
 
 const render = (fn) => { si = 0; return fn({ orgId: "o1", onCompleted: () => { completed++; } }); };
 const sub = (fn) => { const el = render(fn); submit(el); return el; };
+const renderR = () => { si = 0; return ManualOrgRosterForm({ orgId: "o1", onChanged: () => { changed++; } }); };
+const subR = () => { const el = renderR(); submit(el); return el; };
 
 let d = render(ManualDictionaryForm);
 equal(renderToStaticMarkup(d).includes("模板10"), true);
@@ -162,17 +173,18 @@ si = 0;
 equal(renderToStaticMarkup(ManualDictionaryForm({ orgId: "o1", showEmployeeFields: false })).includes("t-f-job_family"), false);
 
 states = []; calls = [];
-let r = render(ManualOrgRosterForm);
+let r = renderR();
 setVal(r, "t-employeeCode", "E009");
 setVal(r, "t-displayName", "王五");
 setVal(r, "t-department", "研发中心/平台组");
-r = sub(ManualOrgRosterForm);
+r = subR();
 equal(calls.length, 0);
-equal(Boolean(find(render(ManualOrgRosterForm), (e) => e.props?.role === "alert")), true);
+equal(Boolean(find(renderR(), (e) => e.props?.role === "alert")), true);
 setVal(r, "t-email", "wangwu@example.com");
-r = sub(ManualOrgRosterForm);
+r = subR();
 await tick();
 deepEqual(calls.map((c) => c[0]), ["onboard", "apply"]);
+equal(changed, 1);
 equal(completed, 1);
 globalThis.document = { createElement: () => ({ click: () => {} }) };
 globalThis.URL.createObjectURL = () => "blob:test";
@@ -180,30 +192,33 @@ globalThis.URL.revokeObjectURL = () => {};
 const upload = async (name) => {
   find(r, (e) => e.props?.type === "file").props.onChange({ target: { files: [{ name }], value: name } });
   await tick();
-  r = render(ManualOrgRosterForm);
+  r = renderR();
 };
-r = render(ManualOrgRosterForm);
+r = renderR();
 await upload("r.csv");
 equal(btn(r, "applyButton").props.disabled, true);
 find(r, (e) => e.type === Checkbox && e.props?.id === "t-mass-deactivate").props.onCheckedChange(true);
-r = render(ManualOrgRosterForm);
+r = renderR();
 equal(btn(r, "applyButton").props.disabled, false);
 await upload("rejected.csv");
 equal(btn(r, "applyButton"), null);
 await upload("r.csv");
 find(r, (e) => e.type === Checkbox && e.props?.id === "t-mass-deactivate").props.onCheckedChange(true);
-r = render(ManualOrgRosterForm);
+r = renderR();
 btn(r, "applyButton").props.onClick();
 await tick();
+equal(changed, 2);
 equal(completed, 1);
 btn(r, "issueButton").props.onClick();
 await tick();
-equal(completed, 2);
+equal(accountsState.data, 2);
+equal(changed, 3);
+equal(completed, 1);
 deepEqual(calls.map((c) => c[0]), ["onboard", "apply", "upload", "upload", "upload", "apply", "issue"]);
 equal(calls[1][2], false);
 equal(calls[5][2], true);
 accountsState = { isPending: false, isSuccess: false, isError: true, error: new Error("net"), data: undefined, refetch: async () => {} };
-const errHtml = renderToStaticMarkup(render(ManualOrgRosterForm));
+const errHtml = renderToStaticMarkup(renderR());
 equal(errHtml.includes(i18n.t("setup.onboarding.roster.allIssued")), false);
 equal(errHtml.includes(i18n.t("common.actions.retry")), true);
 
@@ -224,7 +239,8 @@ equal(renderToStaticMarkup(render(ManualGovernanceForm)).includes(i18n.t("setup.
 g = sub(ManualGovernanceForm);
 await tick();
 deepEqual(calls.map((c) => c[0]), ["policy", "tz", "cap", "collab"]);
-equal(completed, 3);
+equal(completed, 2);
+equal(changed, 3);
 process.exit(0);
 `
     const res = spawnSync(process.execPath, ["-e", script], {
