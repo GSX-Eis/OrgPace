@@ -1419,6 +1419,7 @@ export type {
   setupInitializeOrganizationErrors,
   setupInitializeOrganizationResponse,
   setupInitializeOrganizationResponses,
+  SetupMilestonePublic,
   SetupPublic,
   SetupPurpose,
   setupReadSetupData,
