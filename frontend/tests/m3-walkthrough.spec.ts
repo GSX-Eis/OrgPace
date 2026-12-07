@@ -66,11 +66,18 @@ test("M3: setup, mandatory model, mobile form and bot", async ({
   const link = page.getByRole("button", { name: /确认所选候选/ })
   if (await link.isEnabled()) await link.click()
   await page.goto("/")
-  await expect(page).toHaveURL(/\/assistant\?mode=admin&session=/)
-  await page.getByRole("button", { name: "完成模型配置", exact: true }).click()
+  await expect(page).toHaveURL("/onboarding")
+  await page
+    .getByRole("button", { name: "启用并展开里程碑 2", exact: true })
+    .click()
   await expect(page.getByRole("alert")).toContainText("模型")
   await configureModel(page, modelUrl)
-  await page.getByRole("button", { name: "完成模型配置", exact: true }).click()
+  await page
+    .getByRole("button", { name: "启用并展开里程碑 2", exact: true })
+    .click()
+  await expect(
+    page.getByRole("button", { name: "跳过剩余，先进入工作台", exact: true }),
+  ).toBeEnabled()
   await page.goto("/admin/rules?tab=approval")
   await expect(
     page.getByRole("link", { name: "审批规则", exact: true }),
