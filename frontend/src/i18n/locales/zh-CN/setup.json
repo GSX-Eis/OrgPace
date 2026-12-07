@@ -378,7 +378,7 @@
             "prompt": "请使用内置能力词典模板 aiot-hardware（智能硬件）起草 apply_capability_template 确认卡，并调用 update_employee_fields 开启岗位序列（job_family）和工作地点（work_location）扩展字段。"
           },
           "uploadMaterial": {
-            "title": "上传胜任力表（Excel / CSV）",
+            "title": "上传 Excel / YAML 胜任力表",
             "desc": "自动解析岗位胜任力材料并生成统一 3 级标尺草案",
             "prompt": "请根据我上传的胜任力表格附件，使用 draft_dictionary_from_material 起草能力词典确认卡。"
           }

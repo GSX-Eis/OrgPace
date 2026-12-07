@@ -5,6 +5,7 @@ import { type ReactNode, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   type ChangeSetApplied,
+  type ChangeSetPublic,
   type SetupMilestonePublic,
   type SetupPublic,
   SetupService,
@@ -241,9 +242,11 @@ export function OnboardingLaunchpad({
     error: Error
   } | null>(null)
   const [oneTimeOutputs, setOneTimeOutputs] = useState<{
-    milestone: PodMilestoneKey
+    orgId: string
     items: NonNullable<ChangeSetApplied["one_time"]>
   } | null>(null)
+  const visibleOneTime =
+    oneTimeOutputs?.orgId === orgId ? oneTimeOutputs.items : null
 
   const invalidate = () =>
     Promise.all(
@@ -343,10 +346,7 @@ export function OnboardingLaunchpad({
   const aiReady = data.model_status === "completed"
   const expandedKey = resolveExpandedMilestone(milestones, manualExpanded)
 
-  const handleCallback = async (
-    milestoneKey: PodMilestoneKey,
-    oneTime?: NonNullable<ChangeSetApplied["one_time"]>,
-  ) => {
+  const handleCallback = async (milestoneKey: PodMilestoneKey) => {
     setSyncError(null)
     const res = await advanceMilestoneAfterRefresh({
       milestoneKey,
@@ -363,11 +363,27 @@ export function OnboardingLaunchpad({
       return
     }
     if (res.advanced && res.nextExpanded !== undefined) {
-      if (oneTime?.length && res.nextExpanded !== milestoneKey) {
-        setOneTimeOutputs({ milestone: milestoneKey, items: oneTime })
-      }
       setManualExpanded(res.nextExpanded)
     }
+  }
+
+  const handlePodApplied = async (
+    podKey: PodMilestoneKey,
+    _changeSet: ChangeSetPublic,
+    oneTime: NonNullable<ChangeSetApplied["one_time"]>,
+    canAdvance: boolean,
+  ) => {
+    if (oneTime.length) {
+      setOneTimeOutputs((prev) => ({
+        orgId,
+        items: [...(prev?.orgId === orgId ? prev.items : []), ...oneTime],
+      }))
+    }
+    if (!canAdvance) {
+      await invalidate()
+      return
+    }
+    await handleCallback(podKey)
   }
 
   const renderPodContent = (podKey: PodMilestoneKey, tab: "ai" | "manual") => {
@@ -382,7 +398,9 @@ export function OnboardingLaunchpad({
         <EmbeddedAiPod
           orgId={orgId}
           milestoneKey={podKey}
-          onApplied={(oneTime) => handleCallback(podKey, oneTime)}
+          onApplied={(changeSet, oneTime, canAdvance) =>
+            handlePodApplied(podKey, changeSet, oneTime, canAdvance)
+          }
           onSwitchToManual={() =>
             setTabOverrides((prev) => ({ ...prev, [podKey]: "manual" }))
           }
@@ -512,7 +530,7 @@ export function OnboardingLaunchpad({
         </div>
       )}
 
-      {oneTimeOutputs && (
+      {visibleOneTime && visibleOneTime.length > 0 && (
         <SectionCard className="space-y-2 border-primary/30">
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-semibold">
@@ -529,7 +547,7 @@ export function OnboardingLaunchpad({
               <X className="size-4" aria-hidden="true" />
             </Button>
           </div>
-          <OneTimeOutputCards oneTime={oneTimeOutputs.items} />
+          <OneTimeOutputCards oneTime={visibleOneTime} />
         </SectionCard>
       )}
 

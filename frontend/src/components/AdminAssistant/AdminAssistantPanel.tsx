@@ -293,7 +293,9 @@ export function AdminAssistantMessageCards({
   busy,
   onUploaded,
   onUploading,
+  suppressOneTime,
   onChangeSetApplied,
+  onChangeSetDiscarded,
 }: {
   orgId: string
   sessionId: string
@@ -301,10 +303,12 @@ export function AdminAssistantMessageCards({
   busy: boolean
   onUploaded: (response: AdminTurnResponse) => void
   onUploading: (busy: boolean) => void
+  suppressOneTime?: boolean
   onChangeSetApplied?: (
     data: ChangeSetPublic,
     oneTime: NonNullable<ChangeSetApplied["one_time"]>,
   ) => void
+  onChangeSetDiscarded?: (data: ChangeSetPublic) => void
 }) {
   return messages.map((message, i) =>
     message.type === "setup_checklist" || message.type === "setup_form" ? (
@@ -351,7 +355,9 @@ export function AdminAssistantMessageCards({
         orgId={orgId}
         changeSet={message.change_set}
         disabled={busy}
+        suppressOneTime={suppressOneTime}
         onApplied={onChangeSetApplied}
+        onDiscarded={onChangeSetDiscarded}
       />
     ) : message.type === "secret_input" ? (
       <SecretInputCard key={i} orgId={orgId} card={message} disabled={busy} />

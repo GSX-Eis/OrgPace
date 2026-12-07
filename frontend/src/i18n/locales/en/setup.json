@@ -378,7 +378,7 @@
             "prompt": "Please draft an apply_capability_template change set using built-in template aiot-hardware, and call update_employee_fields to enable job_family and work_location."
           },
           "uploadMaterial": {
-            "title": "Upload Competency Sheet (Excel / CSV)",
+            "title": "Upload Excel / YAML Competency Sheet",
             "desc": "Parse competency materials into a unified 3-level rubric draft",
             "prompt": "Please draft a capability dictionary change set using draft_dictionary_from_material from the uploaded competency attachment."
           }

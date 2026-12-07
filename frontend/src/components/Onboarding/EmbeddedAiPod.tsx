@@ -11,6 +11,7 @@ import {
   type AttachmentPublic,
   CapabilityTemplatesService,
   type ChangeSetApplied,
+  type ChangeSetPublic,
 } from "@/client"
 import {
   AdminAssistantMessageCards,
@@ -110,6 +111,45 @@ const isBootstrapCard = (
   >["messages"][number],
 ) => card.type === "setup_checklist" || card.type === "setup_form"
 
+export function canCompleteMilestoneFromCards(
+  milestoneKey: PodMilestoneKey,
+  target: ChangeSetPublic,
+  milestoneMessages: ReadonlyArray<
+    Pick<AdminSessionMessage, "role" | "payload">
+  >,
+  resolveCard: (cs: ChangeSetPublic) => ChangeSetPublic,
+): boolean {
+  const fnSet = MILESTONE_FUNCTIONS[milestoneKey]
+  if (!target.items.some((item) => fnSet.has(item.function))) return false
+  if (milestoneKey !== "governance") return true
+  const govCards = milestoneMessages.flatMap((entry) =>
+    entry.role === "assistant" && "messages" in entry.payload
+      ? entry.payload.messages.flatMap((c) =>
+          c.type === "admin_change_set" &&
+          c.change_set.items.some((item) => fnSet.has(item.function))
+            ? [
+                c.change_set.id === target.id
+                  ? target
+                  : resolveCard(c.change_set),
+              ]
+            : [],
+        )
+      : [],
+  )
+  const cards = govCards.some((c) => c.id === target.id)
+    ? govCards
+    : [...govCards, target]
+  const approvalApplied = cards.some(
+    (c) =>
+      c.status === "applied" &&
+      c.items.some((i) => i.function === "update_approval_policy"),
+  )
+  const pendingDrafts = cards.some(
+    (c) => c.id !== target.id && c.status === "draft",
+  )
+  return approvalApplied && !pendingDrafts
+}
+
 export function filterMilestoneMessages(
   messages: ReadonlyArray<
     Pick<AdminSessionMessage, "role" | "payload"> & { created_at?: string }
@@ -120,14 +160,27 @@ export function filterMilestoneMessages(
   const tracked = sessionId
     ? podMessageTimestamps.get(`${sessionId}:${milestoneKey}`)
     : undefined
+  const targetPage = MILESTONE_PAGE[milestoneKey]
   const fnSet = MILESTONE_FUNCTIONS[milestoneKey]
   const matched = new Set<number>()
+  let inMilestoneTurn = false
   messages.forEach((entry, idx) => {
-    if (entry.created_at && tracked?.has(entry.created_at)) {
+    if (entry.role === "user") {
+      const page = "page" in entry.payload ? entry.payload.page : undefined
+      inMilestoneTurn = page
+        ? page === targetPage
+        : Boolean(entry.created_at && tracked?.has(entry.created_at))
+      if (inMilestoneTurn) matched.add(idx)
+      return
+    }
+    if (!("messages" in entry.payload)) return
+    if (
+      inMilestoneTurn ||
+      (entry.created_at && tracked?.has(entry.created_at))
+    ) {
       matched.add(idx)
       return
     }
-    if (entry.role !== "assistant" || !("messages" in entry.payload)) return
     const hit = entry.payload.messages.some(
       (c) =>
         (c.type === "admin_change_set" &&
@@ -216,7 +269,9 @@ export function EmbeddedAiPod({
   orgId: string
   milestoneKey: PodMilestoneKey
   onApplied: (
-    oneTime?: NonNullable<ChangeSetApplied["one_time"]>,
+    changeSet: ChangeSetPublic,
+    oneTime: NonNullable<ChangeSetApplied["one_time"]>,
+    canAdvance: boolean,
   ) => Promise<void>
   onSwitchToManual?: () => void
 }) {
@@ -431,7 +486,7 @@ export function EmbeddedAiPod({
         type="file"
         hidden
         aria-label={pt("uploadFileInputAria")}
-        accept=".csv,.xlsx,.txt,.md,.json,.docx,.pdf"
+        accept=".csv,.xlsx,.txt,.md,.json,.yaml,.yml,.docx,.pdf"
         disabled={busy || unavailable}
         onChange={(e) => {
           const file = e.target.files?.[0]
@@ -561,11 +616,44 @@ export function EmbeddedAiPod({
                       (c) => !isBootstrapCard(c),
                     )}
                     busy={busy}
+                    suppressOneTime
                     onUploaded={uploadedCard}
                     onUploading={setUploading}
-                    onChangeSetApplied={(_data, oneTime) =>
-                      void onApplied(oneTime)
+                    onChangeSetApplied={(data, oneTime) =>
+                      void onApplied(
+                        data,
+                        oneTime,
+                        canCompleteMilestoneFromCards(
+                          milestoneKey,
+                          data,
+                          messages,
+                          (cs) =>
+                            client.getQueryData<ChangeSetPublic>([
+                              "admin-change-set",
+                              orgId,
+                              cs.id,
+                            ]) ?? cs,
+                        ),
+                      )
                     }
+                    onChangeSetDiscarded={(data) => {
+                      if (
+                        milestoneKey === "governance" &&
+                        canCompleteMilestoneFromCards(
+                          milestoneKey,
+                          data,
+                          messages,
+                          (cs) =>
+                            client.getQueryData<ChangeSetPublic>([
+                              "admin-change-set",
+                              orgId,
+                              cs.id,
+                            ]) ?? cs,
+                        )
+                      ) {
+                        void onApplied(data, [], true)
+                      }
+                    }}
                   />
                 ) : (
                   entry.payload.text

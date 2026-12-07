@@ -183,16 +183,20 @@ export function ChangeSetCard({
   changeSet,
   disabled,
   inline = false,
+  suppressOneTime = false,
   onApplied,
+  onDiscarded,
 }: {
   orgId: string
   changeSet: ChangeSetPublic
   disabled: boolean
   inline?: boolean
+  suppressOneTime?: boolean
   onApplied?: (
     data: ChangeSetPublic,
     oneTime: NonNullable<ChangeSetApplied["one_time"]>,
   ) => void
+  onDiscarded?: (data: ChangeSetPublic) => void
 }) {
   const { t } = useTranslation()
   const labels: Record<string, string> = {
@@ -372,6 +376,7 @@ export function ChangeSetCard({
       if (data.id !== changeSet.id && data.status === "draft") setReverse(data)
       if (kind === "apply" && data.status === "applied")
         onApplied?.(data, latestOneTime.current)
+      if (kind === "discard" && data.status === "discarded") onDiscarded?.(data)
     },
     onSettled: () => client.invalidateQueries(),
   })
@@ -562,7 +567,7 @@ export function ChangeSetCard({
             ))}
         </div>
       )}
-      <OneTimeOutputCards oneTime={oneTime} />
+      {!suppressOneTime && <OneTimeOutputCards oneTime={oneTime} />}
       <SetupError
         error={
           (test.submittedAt > action.submittedAt
