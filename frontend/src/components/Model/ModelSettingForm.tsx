@@ -26,7 +26,17 @@ const qwenUrls = [
   ["https://dashscope-us.aliyuncs.com/compatible-mode/v1", "us"],
 ] as const
 
-export function ModelSettingForm({ orgId }: { orgId: string }) {
+export function ModelSettingForm({
+  orgId,
+  onTested,
+}: {
+  orgId: string
+  onTested?: (result: {
+    ok: boolean
+    message: string
+    latencyMs: number
+  }) => void
+}) {
   const { t } = useTranslation()
   const client = useQueryClient()
   const path = { org_id: orgId }
@@ -52,7 +62,21 @@ export function ModelSettingForm({ orgId }: { orgId: string }) {
     },
   })
   const test = useMutation({
-    mutationFn: () => ModelSettingService.settingTestModelSetting({ path }),
+    mutationFn: async () => {
+      const started = performance.now()
+      const res = await ModelSettingService.settingTestModelSetting({ path })
+      return {
+        res,
+        latencyMs: Math.max(1, Math.round(performance.now() - started)),
+      }
+    },
+    onSuccess: ({ res, latencyMs }) => {
+      onTested?.({
+        ok: res.data.ok,
+        message: res.data.message,
+        latencyMs,
+      })
+    },
   })
   const resetManual = useCallback(() => {
     setChanges(null)
@@ -398,8 +422,8 @@ export function ModelSettingForm({ orgId }: { orgId: string }) {
           <SetupError error={save.error ?? test.error} />
           {save.isSuccess && <p role="status">{t("admin.modelForm.saved")}</p>}
           {test.data && (
-            <p role={test.data.data.ok ? "status" : "alert"}>
-              {test.data.data.message}
+            <p role={test.data.res.data.ok ? "status" : "alert"}>
+              {test.data.res.data.message}
             </p>
           )}
           <div className="flex flex-wrap gap-2">

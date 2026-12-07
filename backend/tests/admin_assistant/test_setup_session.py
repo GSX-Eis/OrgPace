@@ -70,7 +70,7 @@ def test_setup_session(client: TestClient, db: Session, tenant: SetupTenant) -> 
         ).json()["todos"]
         if t["kind"] == "setup_step"
     )
-    assert todo["page"] == f"/admin/assistant?session={row.id}"
+    assert todo["page"] == "/onboarding"
     for role in ("manager", "employee", "foreign"):
         assert (
             client.get(

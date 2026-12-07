@@ -15,6 +15,7 @@ import {
   MessageSquare,
   Network,
   Plus,
+  Rocket,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -39,9 +40,11 @@ import {
 import { useInbox } from "@/hooks/useInbox"
 import { useOrg } from "@/hooks/useOrg"
 import { usePendingApprovals } from "@/hooks/usePendingApprovals"
+import { useSetup } from "@/hooks/useSetup"
 import { cn } from "@/lib/utils"
 
 export const spaceTitleKeys = {
+  onboarding: "common.nav.spaces.onboarding",
   collab: "common.nav.spaces.collab",
   org: "common.nav.spaces.org",
   plan: "common.nav.spaces.plan",
@@ -70,6 +73,7 @@ function tabItem(to: string, tab: string, title: string, icon: LucideIcon) {
 export function useWorkspaceNavigation() {
   const { t } = useTranslation()
   const { org, roles, employeeId } = useOrg()
+  const setup = useSetup()
   const inbox = useInbox()
   const { capacity, totalCount: pending } = usePendingApprovals()
   const { pathname, search } = useLocation()
@@ -104,6 +108,19 @@ export function useWorkspaceNavigation() {
   )
 
   const groups: Record<Space, Group[]> = {
+    onboarding: isAdmin
+      ? [
+          {
+            items: [
+              {
+                title: t("common.nav.items.onboardingLaunchpad"),
+                icon: Rocket,
+                to: "/onboarding",
+              },
+            ],
+          },
+        ]
+      : [],
     collab: [
       {
         items: [
@@ -290,7 +307,9 @@ export function useWorkspaceNavigation() {
     ],
   }
   let space: Space = "org"
-  if (
+  if (isAdmin && path === "/onboarding") {
+    space = "onboarding"
+  } else if (
     path === "/" ||
     isAssistant ||
     path === "/inbox" ||
@@ -352,6 +371,12 @@ export function useWorkspaceNavigation() {
     groups: groups[space],
     active,
     destinations: {
+      onboarding: isAdmin
+        ? {
+            to: "/onboarding",
+            dot: Boolean(setup.data && !setup.data.all_milestones_completed),
+          }
+        : undefined,
       collab: canPlan
         ? { to: "/collab", badge: unread + pending }
         : {
