@@ -208,5 +208,19 @@
     "statusInactive": "停用",
     "createdDepartments": "新建部门 {{count}} 个",
     "departmentTreeHeading": "导入后的部门树"
+  },
+  "onboarding": {
+    "dictionary": {
+      "sectionAriaLabel": "选择内置能力模板",
+      "templateLabel": "选择内置行业模板",
+      "loading": "正在加载内置能力模板…",
+      "recommendedBadge": "推荐",
+      "capabilityCount": "{{count}} 项能力",
+      "categoriesLabel": "包含分类",
+      "extendedFieldsLabel": "画像扩展字段（白名单）",
+      "saveButton": "启用模板并保存",
+      "saving": "正在启用…",
+      "saved": "能力词典模板已启用。"
+    }
   }
 }

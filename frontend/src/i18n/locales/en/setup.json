@@ -208,5 +208,19 @@
     "statusInactive": "Inactive",
     "createdDepartments": "New departments ({{count}})",
     "departmentTreeHeading": "Resulting Department Tree"
+  },
+  "onboarding": {
+    "dictionary": {
+      "sectionAriaLabel": "Select built-in capability template",
+      "templateLabel": "Built-in Industry Template",
+      "loading": "Loading built-in templates...",
+      "recommendedBadge": "Recommended",
+      "capabilityCount": "{{count}} capabilities",
+      "categoriesLabel": "Categories",
+      "extendedFieldsLabel": "Extended Profile Fields (Allowlist)",
+      "saveButton": "Activate Template & Save",
+      "saving": "Activating...",
+      "saved": "Capability dictionary template activated."
+    }
   }
 }
