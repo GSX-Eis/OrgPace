@@ -10,6 +10,7 @@ import {
 import { SectionCard } from "@/components/Common/WorkbenchPrimitives"
 import { RosterPreview } from "@/components/Roster/RosterPreview"
 import { SetupError } from "@/components/Setup/SetupError"
+import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -96,6 +97,10 @@ export function ManualOrgRosterForm({
       setMassDeactivateAck(false)
       setRosterMsg("")
     },
+    onError: () => {
+      setPreview(null)
+      setMassDeactivateAck(false)
+    },
   })
 
   const apply = useMutation({
@@ -117,7 +122,6 @@ export function ManualOrgRosterForm({
       setPreview(null)
       setMassDeactivateAck(false)
       await refresh()
-      onCompleted?.()
     },
   })
 
@@ -155,7 +159,6 @@ export function ManualOrgRosterForm({
       setForm(EMPTY_FORM)
       setPreview(null)
       await refresh()
-      onCompleted?.()
     },
   })
 
@@ -241,13 +244,16 @@ export function ManualOrgRosterForm({
           <Input
             id={`${id}-file`}
             type="file"
-            accept=".csv,.xlsx,.xls"
+            accept=".csv,.xlsx"
             disabled={busy}
             className="max-w-sm"
             onChange={(e) => {
               const file = e.target.files?.[0]
               if (!file) return
+              setPreview(null)
+              setMassDeactivateAck(false)
               setRosterMsg("")
+              upload.reset()
               upload.mutate(file)
               e.target.value = ""
             }}
@@ -369,13 +375,33 @@ export function ManualOrgRosterForm({
         <h3 className="text-sm font-semibold">
           {t("setup.onboarding.roster.accountsHeading")}
         </h3>
-        <p className="text-xs text-muted-foreground">
-          {unissued.data
-            ? t("setup.onboarding.roster.unissuedCount", {
-                count: unissued.data,
-              })
-            : t("setup.onboarding.roster.allIssued")}
-        </p>
+        {unissued.isPending && (
+          <p role="status" className="text-xs text-muted-foreground">
+            {t("setup.onboarding.roster.loadingAccounts")}
+          </p>
+        )}
+        {unissued.isError && (
+          <div className="space-y-2">
+            <SetupError error={unissued.error} />
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void unissued.refetch()}
+            >
+              {t("common.actions.retry")}
+            </Button>
+          </div>
+        )}
+        {unissued.isSuccess && (
+          <p className="text-xs text-muted-foreground">
+            {unissued.data > 0
+              ? t("setup.onboarding.roster.unissuedCount", {
+                  count: unissued.data,
+                })
+              : t("setup.onboarding.roster.allIssued")}
+          </p>
+        )}
         {issueErr && (
           <p role="alert" className="text-sm text-destructive">
             {issueErr}
@@ -391,7 +417,7 @@ export function ManualOrgRosterForm({
             type="button"
             size="sm"
             loading={issue.isPending}
-            disabled={busy || !unissued.data}
+            disabled={busy || !unissued.isSuccess || unissued.data <= 0}
             onClick={() => issue.mutate()}
           >
             {t("setup.onboarding.roster.issueButton")}

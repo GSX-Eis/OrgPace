@@ -239,6 +239,7 @@
       "errRequired": "Please enter employee ID, name, department path, and work email.",
       "errEmailInvalid": "Invalid work email format. A valid work email is required (E16).",
       "accountsHeading": "Issue Initial Employee Accounts",
+      "loadingAccounts": "Checking unissued account count...",
       "unissuedCount": "{{count}} active employee(s) do not have an account yet.",
       "allIssued": "All active employees already have accounts.",
       "issueButton": "Issue Accounts & Download (.xlsx)",
@@ -261,7 +262,15 @@
       "errCapacityCap": "Regular allocation cap must be an integer between 50 and 100.",
       "errCollabRiskAck": "Please confirm the risk notice before relaxing collaboration rules.",
       "errFeishuAck": "Please acknowledge the external data transfer notice before enabling Feishu.",
-      "errFeishuCreds": "Enter both App ID and App Secret when enabling Feishu for the first time.",
+      "errFeishuCreds": "Enter both App ID and App Secret when enabling Feishu or updating App ID (leave both blank to keep existing credentials).",
+      "partialSaved": "Saved earlier sections (retrying continues remaining sections only): {{items}}",
+      "stepLabels": {
+        "policy": "Approval policy",
+        "timezone": "Timezone",
+        "capacity": "Capacity quota",
+        "collab": "Collab policy",
+        "feishu": "Feishu"
+      },
       "saveButton": "Save Governance Rules",
       "saved": "Governance rules saved."
     }

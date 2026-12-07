@@ -100,6 +100,32 @@ describe("Onboarding manual fallback forms", () => {
       ),
       null,
     )
+    equal(
+      validateGovernanceDraft(
+        {
+          ...base,
+          feishuEnabled: true,
+          feishuRiskAck: true,
+          feishuAppId: "new-app-id",
+          feishuAppSecret: "",
+        },
+        true,
+      ),
+      "errFeishuCreds",
+    )
+    equal(
+      validateGovernanceDraft(
+        {
+          ...base,
+          feishuEnabled: true,
+          feishuRiskAck: true,
+          feishuAppId: "new-app-id",
+          feishuAppSecret: "new-secret",
+        },
+        true,
+      ),
+      null,
+    )
   })
 
   test("bilingual setup.onboarding keys exist in zh-CN and en", async () => {
@@ -107,10 +133,13 @@ describe("Onboarding manual fallback forms", () => {
       "setup.onboarding.dictionary.saveButton",
       "setup.onboarding.roster.errEmailInvalid",
       "setup.onboarding.roster.massDeactivateAck",
+      "setup.onboarding.roster.loadingAccounts",
       "setup.onboarding.roster.issueButton",
       "setup.onboarding.governance.collabRiskWarning",
       "setup.onboarding.governance.feishuRiskAck",
       "setup.onboarding.governance.errCapacityCap",
+      "setup.onboarding.governance.partialSaved",
+      "setup.onboarding.governance.stepLabels.policy",
     ]
     for (const loc of ["zh-CN", "en"] as const) {
       await setLocale(loc, { invalidate: false })
@@ -127,7 +156,7 @@ describe("Onboarding manual fallback forms", () => {
 import { deepEqual, equal } from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
 const [R, RQ] = await Promise.all([import("react"), import("@tanstack/react-query")]);
-let states = [], si = 0, calls = [], completed = 0;
+let states = [], si = 0, calls = [], completed = 0, accountsState = { isPending: false, isSuccess: true, isError: false, error: null, data: 2, refetch: async () => {} }, failCollabOnce = false, mutErr = null;
 mock.module("react", () => ({
   ...R,
   useState: (i) => { const x = si++; if (!(x in states)) states[x] = typeof i === "function" ? i() : i; return [states[x], (v) => { states[x] = typeof v === "function" ? v(states[x]) : v; }]; },
@@ -143,13 +172,24 @@ const templates = Array.from({ length: 11 }, (_, idx) => ({
 mock.module("@tanstack/react-query", () => ({
   ...RQ,
   useQueryClient: () => ({ invalidateQueries: async () => {} }),
-  useMutation: (o) => ({ isPending: false, error: null, mutate: (a) => { Promise.resolve(o.mutationFn(a)).then((d) => o.onSuccess?.(d)); } }),
+  useMutation: (o) => ({
+    isPending: false,
+    error: mutErr,
+    reset: () => { mutErr = null; },
+    mutate: (a) => {
+      mutErr = null;
+      Promise.resolve().then(() => o.mutationFn(a)).then(
+        (d) => o.onSuccess?.(d),
+        (e) => { mutErr = e; o.onError?.(e); },
+      ).finally(() => o.onSettled?.());
+    },
+  }),
   useQuery: (o) => {
     const k = o.queryKey[0];
-    if (k === "capability-templates") return { isPending: false, error: null, data: templates };
-    if (k === "accounts") return { isPending: false, error: null, data: 2 };
+    if (k === "capability-templates") return { isPending: false, isSuccess: true, isError: false, error: null, data: templates };
+    if (k === "accounts") return accountsState;
     if (k === "onboarding-governance") return {
-      isPending: false, error: null,
+      isPending: false, isSuccess: true, isError: false, error: null,
       data: {
         policy: { current: { require_manager: true, owner_review_days: 14, category_overrides: {}, no_approval_category_overrides: {} } },
         timezone: { timezone: "Asia/Shanghai" },
@@ -158,7 +198,7 @@ mock.module("@tanstack/react-query", () => ({
         imSettings: [{ platform: "feishu", enabled: false, has_credentials: false, email_auto_bind: true }],
       },
     };
-    return { isPending: false, error: null, data: undefined };
+    return { isPending: false, isSuccess: false, isError: false, error: null, data: undefined };
   },
 }));
 mock.module("@/client", () => ({
@@ -167,7 +207,11 @@ mock.module("@/client", () => ({
   RosterService: {
     previewSingleChange: async (p) => { calls.push(["onboard", p.body]); return { data: { id: "imp-1", base_revision: 1, can_apply: true } }; },
     applyImport: async (p) => { calls.push(["apply", p.path.id, p.body.confirm_mass_deactivation]); return { data: { summary: { added: 1 } } }; },
-    uploadImport: async (p) => { calls.push(["upload", p.body.file.name]); return { data: { id: "imp-2", base_revision: 2, can_apply: true, summary: { added: 1 }, changes: [], departments: [], created_departments: [], unused_departments: [], warnings: [], blockers: [], active_count: 1, requires_mass_deactivation_confirm: true, column_mapping: {}, issues: [] } }; },
+    uploadImport: async (p) => {
+      calls.push(["upload", p.body.file.name]);
+      if (p.body.file.name === "rejected.csv") throw new Error("too large");
+      return { data: { id: "imp-2", base_revision: 2, can_apply: true, summary: { added: 1 }, changes: [], departments: [], created_departments: [], unused_departments: [], warnings: [], blockers: [], active_count: 1, requires_mass_deactivation_confirm: true, column_mapping: {}, issues: [] } };
+    },
   },
   AccountsService: {
     readAccounts: async () => ({ data: { count: 2 } }),
@@ -176,7 +220,7 @@ mock.module("@/client", () => ({
   ApprovalPolicyService: { policyPutApprovalPolicy: async (p) => { calls.push(["policy", p.body.owner_review_days]); return { data: {} }; } },
   DraftingSettingsService: { settingsPutOrgTimezone: async (p) => { calls.push(["tz", p.body.timezone]); return { data: {} }; } },
   CapacityService: { putCapacitySettings: async (p) => { calls.push(["cap", p.body.default_allocation_cap_percent]); return { data: {} }; } },
-  CollabService: { putCollabSettings: async (p) => { calls.push(["collab", p.body]); return { data: {} }; } },
+  CollabService: { putCollabSettings: async (p) => { if (failCollabOnce) { failCollabOnce = false; throw new Error("collab fail"); } calls.push(["collab", p.body]); return { data: {} }; } },
   ImSettingsService: { settingsPutImSetting: async (p) => { calls.push(["im", p.body]); return { data: {} }; } },
 }));
 const find = (n, p) => { if (!n || typeof n !== "object") return null; if (Array.isArray(n)) { for (const c of n) { const h = find(c, p); if (h) return h; } return null; } return p(n) ? n : find(n.props?.children, p); };
@@ -214,6 +258,7 @@ si = 0; r = ManualOrgRosterForm({ orgId: "o1", onCompleted: () => { completed++;
 find(r, (e) => e.type === "form").props.onSubmit({ preventDefault: () => {} });
 await new Promise((x) => setTimeout(x, 10));
 deepEqual(calls.map((c) => c[0]), ["onboard", "apply"]);
+equal(completed, 1);
 globalThis.document = { createElement: () => ({ click: () => {} }) };
 globalThis.URL.createObjectURL = () => "blob:test";
 globalThis.URL.revokeObjectURL = () => {};
@@ -227,15 +272,31 @@ find(r, (e) => e.type === Checkbox && e.props?.id === "t-mass-deactivate").props
 si = 0; r = ManualOrgRosterForm({ orgId: "o1", onCompleted: () => { completed++; } });
 const applyBtnAfter = find(r, (e) => e.props?.type === "button" && e.props?.children === i18n.t("setup.onboarding.roster.applyButton"));
 equal(applyBtnAfter.props.disabled, false);
-applyBtnAfter.props.onClick();
+find(r, (e) => e.props?.type === "file").props.onChange({ target: { files: [{ name: "rejected.csv" }], value: "rejected.csv" } });
 await new Promise((x) => setTimeout(x, 10));
+si = 0; r = ManualOrgRosterForm({ orgId: "o1", onCompleted: () => { completed++; } });
+equal(find(r, (e) => e.props?.type === "button" && e.props?.children === i18n.t("setup.onboarding.roster.applyButton")), null);
+find(r, (e) => e.props?.type === "file").props.onChange({ target: { files: [{ name: "r.csv" }], value: "r.csv" } });
+await new Promise((x) => setTimeout(x, 10));
+si = 0; r = ManualOrgRosterForm({ orgId: "o1", onCompleted: () => { completed++; } });
+find(r, (e) => e.type === Checkbox && e.props?.id === "t-mass-deactivate").props.onCheckedChange(true);
+si = 0; r = ManualOrgRosterForm({ orgId: "o1", onCompleted: () => { completed++; } });
+find(r, (e) => e.props?.type === "button" && e.props?.children === i18n.t("setup.onboarding.roster.applyButton")).props.onClick();
+await new Promise((x) => setTimeout(x, 10));
+equal(completed, 1);
 find(r, (e) => e.props?.type === "button" && e.props?.children === i18n.t("setup.onboarding.roster.issueButton")).props.onClick();
 await new Promise((x) => setTimeout(x, 10));
-deepEqual(calls.map((c) => c[0]), ["onboard", "apply", "upload", "apply", "issue"]);
+equal(completed, 2);
+deepEqual(calls.map((c) => c[0]), ["onboard", "apply", "upload", "upload", "upload", "apply", "issue"]);
 equal(calls[1][2], false);
-equal(calls[3][2], true);
+equal(calls[5][2], true);
+accountsState = { isPending: false, isSuccess: false, isError: true, error: new Error("net"), data: undefined, refetch: async () => {} };
+si = 0;
+const errHtml = renderToStaticMarkup(ManualOrgRosterForm({ orgId: "o1" }));
+equal(errHtml.includes(i18n.t("setup.onboarding.roster.allIssued")), false);
+equal(errHtml.includes(i18n.t("common.actions.retry")), true);
 
-states = []; calls = []; si = 0;
+states = []; calls = []; si = 0; mutErr = null; failCollabOnce = true;
 let g = ManualGovernanceForm({ orgId: "o1", onCompleted: () => { completed++; } });
 find(g, (e) => e.props?.id === "t-cap").props.onChange({ target: { value: "49" } });
 si = 0; g = ManualGovernanceForm({ orgId: "o1", onCompleted: () => { completed++; } });
@@ -250,7 +311,15 @@ find(g, (e) => e.props?.id === "t-cack").props.onChange(true);
 si = 0; g = ManualGovernanceForm({ orgId: "o1", onCompleted: () => { completed++; } });
 find(g, (e) => e.type === "form").props.onSubmit({ preventDefault: () => {} });
 await new Promise((x) => setTimeout(x, 10));
+deepEqual(calls.map((c) => c[0]), ["policy", "tz", "cap"]);
+si = 0;
+const partialHtml = renderToStaticMarkup(ManualGovernanceForm({ orgId: "o1", onCompleted: () => { completed++; } }));
+equal(partialHtml.includes(i18n.t("setup.onboarding.governance.stepLabels.policy")), true);
+si = 0; g = ManualGovernanceForm({ orgId: "o1", onCompleted: () => { completed++; } });
+find(g, (e) => e.type === "form").props.onSubmit({ preventDefault: () => {} });
+await new Promise((x) => setTimeout(x, 10));
 deepEqual(calls.map((c) => c[0]), ["policy", "tz", "cap", "collab"]);
+equal(completed, 3);
 process.exit(0);
 `
     const res = spawnSync(process.execPath, ["-e", script], {

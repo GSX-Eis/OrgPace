@@ -239,6 +239,7 @@
       "errRequired": "请填写工号、姓名、部门路径和工作邮箱。",
       "errEmailInvalid": "工作邮箱格式无效，请填写有效工作邮箱（E16 必填）。",
       "accountsHeading": "签发首批员工账号",
+      "loadingAccounts": "正在检查待签发账号数量…",
       "unissuedCount": "当前有 {{count}} 名在职员工尚未签发账号。",
       "allIssued": "当前在职员工均已签发账号。",
       "issueButton": "一键签发并下载密码表（.xlsx）",
@@ -261,7 +262,15 @@
       "errCapacityCap": "常规配额上限须为 50–100 之间的整数。",
       "errCollabRiskAck": "请先勾选确认放宽跨部门协作策略的风险提示。",
       "errFeishuAck": "启用飞书前，请先勾选外部数据外发确认。",
-      "errFeishuCreds": "首次启用飞书请填写应用标识与应用密钥。",
+      "errFeishuCreds": "首次启用飞书或修改应用标识时，请同时填写应用标识与应用密钥（两项均留空则保留现有凭据）。",
+      "partialSaved": "以下部分已保存（重试将仅继续未完成项）：{{items}}",
+      "stepLabels": {
+        "policy": "审批策略",
+        "timezone": "企业时区",
+        "capacity": "负荷配额",
+        "collab": "协作策略",
+        "feishu": "飞书配置"
+      },
       "saveButton": "保存治理规则",
       "saved": "治理规则已保存。"
     }

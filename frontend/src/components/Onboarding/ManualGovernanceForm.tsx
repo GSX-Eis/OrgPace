@@ -71,9 +71,11 @@ export function validateGovernanceDraft(
     return "errCollabRiskAck"
   if (draft.feishuEnabled) {
     if (!draft.feishuRiskAck) return "errFeishuAck"
+    const hasId = draft.feishuAppId.trim() !== ""
+    const hasSecret = draft.feishuAppSecret.trim() !== ""
     if (
-      !hasExistingFeishuCreds &&
-      (!draft.feishuAppId.trim() || !draft.feishuAppSecret.trim())
+      (!hasExistingFeishuCreds && (!hasId || !hasSecret)) ||
+      (hasId && !hasSecret)
     )
       return "errFeishuCreds"
   }
@@ -106,6 +108,8 @@ function CheckOption({
   )
 }
 
+type StepKey = "policy" | "timezone" | "capacity" | "collab" | "feishu"
+
 export function ManualGovernanceForm({
   orgId,
   onCompleted,
@@ -117,6 +121,9 @@ export function ManualGovernanceForm({
   const client = useQueryClient()
   const id = useId()
   const [overrides, setOverrides] = useState<Partial<GovernanceDraft>>({})
+  const [savedSteps, setSavedSteps] = useState<
+    Partial<Record<StepKey, boolean>>
+  >({})
   const [err, setErr] = useState("")
   const [saved, setSaved] = useState(false)
 
@@ -176,44 +183,64 @@ export function ManualGovernanceForm({
     feishuAppSecret: overrides.feishuAppSecret ?? "",
     feishuRiskAck: overrides.feishuRiskAck ?? false,
   }
-  const update = (patch: Partial<GovernanceDraft>) => {
+  const update = (patch: Partial<GovernanceDraft>, step?: StepKey) => {
     setSaved(false)
     setErr("")
     setOverrides((prev) => ({ ...prev, ...patch }))
+    if (step) setSavedSteps((prev) => ({ ...prev, [step]: false }))
   }
 
   const save = useMutation({
     mutationFn: async () => {
-      await ApprovalPolicyService.policyPutApprovalPolicy({
-        path: { org_id: orgId },
-        body: {
-          require_manager: draft.requireManager,
-          owner_review_days: Number(draft.ownerReviewDays.trim()),
-          category_overrides:
-            settings.data?.policy.current.category_overrides ?? {},
-          no_approval_category_overrides:
-            settings.data?.policy.current.no_approval_category_overrides ?? {},
-        },
-      })
-      await DraftingSettingsService.settingsPutOrgTimezone({
-        path: { org_id: orgId },
-        body: { timezone: draft.timezone },
-      })
-      await CapacityService.putCapacitySettings({
-        path: { org_id: orgId },
-        body: {
-          enabled: draft.capacityEnabled,
-          default_allocation_cap_percent: Number(draft.capacityCap.trim()),
-        },
-      })
-      await CollabService.putCollabSettings({
-        path: { org_id: orgId },
-        body: {
-          visibility_mode: draft.visibilityMode,
-          approval_mode: draft.approvalMode,
-        },
-      })
-      if (draft.feishuEnabled || feishu?.enabled) {
+      const done = { ...savedSteps }
+      const mark = async (step: StepKey, key: string) => {
+        done[step] = true
+        setSavedSteps({ ...done })
+        await client.invalidateQueries({ queryKey: [key, orgId] })
+      }
+      if (!done.policy) {
+        await ApprovalPolicyService.policyPutApprovalPolicy({
+          path: { org_id: orgId },
+          body: {
+            require_manager: draft.requireManager,
+            owner_review_days: Number(draft.ownerReviewDays.trim()),
+            category_overrides:
+              settings.data?.policy.current.category_overrides ?? {},
+            no_approval_category_overrides:
+              settings.data?.policy.current.no_approval_category_overrides ??
+              {},
+          },
+        })
+        await mark("policy", "approval-policy")
+      }
+      if (!done.timezone) {
+        await DraftingSettingsService.settingsPutOrgTimezone({
+          path: { org_id: orgId },
+          body: { timezone: draft.timezone },
+        })
+        await mark("timezone", "org-timezone")
+      }
+      if (!done.capacity) {
+        await CapacityService.putCapacitySettings({
+          path: { org_id: orgId },
+          body: {
+            enabled: draft.capacityEnabled,
+            default_allocation_cap_percent: Number(draft.capacityCap.trim()),
+          },
+        })
+        await mark("capacity", "capacity")
+      }
+      if (!done.collab) {
+        await CollabService.putCollabSettings({
+          path: { org_id: orgId },
+          body: {
+            visibility_mode: draft.visibilityMode,
+            approval_mode: draft.approvalMode,
+          },
+        })
+        await mark("collab", "collab")
+      }
+      if (!done.feishu && (draft.feishuEnabled || feishu?.enabled)) {
         const credentials: Record<string, string> = {}
         if (draft.feishuAppId.trim())
           credentials.app_id = draft.feishuAppId.trim()
@@ -230,23 +257,20 @@ export function ManualGovernanceForm({
               : false,
           },
         })
+        await mark("feishu", "im-settings")
       }
     },
     onSuccess: async () => {
       setOverrides({})
+      setSavedSteps({})
       setSaved(true)
-      for (const k of [
-        "onboarding-governance",
-        "approval-policy",
-        "org-timezone",
-        "capacity",
-        "collab",
-        "im-settings",
-        "setup",
-      ]) {
-        await client.invalidateQueries({ queryKey: [k, orgId] })
-      }
       onCompleted?.()
+    },
+    onSettled: async () => {
+      await client.invalidateQueries({
+        queryKey: ["onboarding-governance", orgId],
+      })
+      await client.invalidateQueries({ queryKey: ["setup", orgId] })
     },
   })
 
@@ -258,6 +282,18 @@ export function ManualGovernanceForm({
   const selectCls =
     "h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
 
+  const savedList = (
+    [
+      ["policy", t("setup.onboarding.governance.stepLabels.policy")],
+      ["timezone", t("setup.onboarding.governance.stepLabels.timezone")],
+      ["capacity", t("setup.onboarding.governance.stepLabels.capacity")],
+      ["collab", t("setup.onboarding.governance.stepLabels.collab")],
+      ["feishu", t("setup.onboarding.governance.stepLabels.feishu")],
+    ] as const
+  )
+    .filter(([k]) => savedSteps[k])
+    .map(([, label]) => label)
+
   return (
     <SectionCard
       aria-label={t("setup.onboarding.governance.sectionAriaLabel")}
@@ -266,6 +302,13 @@ export function ManualGovernanceForm({
       {settings.isPending && (
         <p role="status" className="text-sm text-muted-foreground">
           {t("setup.onboarding.governance.loading")}
+        </p>
+      )}
+      {savedList.length > 0 && !saved && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {t("setup.onboarding.governance.partialSaved", {
+            items: savedList.join(t("setup.preview.joinSeparator")),
+          })}
         </p>
       )}
       <SetupError error={settings.error ?? save.error} />
@@ -295,7 +338,7 @@ export function ManualGovernanceForm({
               checked={draft.requireManager}
               disabled={save.isPending}
               label={t("admin.approvalPolicy.requireManagerLabel")}
-              onChange={(v) => update({ requireManager: v })}
+              onChange={(v) => update({ requireManager: v }, "policy")}
             />
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
@@ -310,7 +353,9 @@ export function ManualGovernanceForm({
                   step={1}
                   value={draft.ownerReviewDays}
                   disabled={save.isPending}
-                  onChange={(e) => update({ ownerReviewDays: e.target.value })}
+                  onChange={(e) =>
+                    update({ ownerReviewDays: e.target.value }, "policy")
+                  }
                 />
               </div>
               <div className="space-y-1.5">
@@ -319,7 +364,9 @@ export function ManualGovernanceForm({
                   id={`${id}-tz`}
                   value={draft.timezone}
                   disabled={save.isPending}
-                  onChange={(e) => update({ timezone: e.target.value })}
+                  onChange={(e) =>
+                    update({ timezone: e.target.value }, "timezone")
+                  }
                   className={selectCls}
                 >
                   {timezoneIds.map((zone) => (
@@ -347,7 +394,7 @@ export function ManualGovernanceForm({
               checked={draft.capacityEnabled}
               disabled={save.isPending}
               label={t("capacity.settings.enableCheckbox")}
-              onChange={(v) => update({ capacityEnabled: v })}
+              onChange={(v) => update({ capacityEnabled: v }, "capacity")}
             />
             <div className="space-y-1.5 sm:max-w-xs">
               <Label htmlFor={`${id}-cap`}>
@@ -361,7 +408,9 @@ export function ManualGovernanceForm({
                 step={1}
                 value={draft.capacityCap}
                 disabled={save.isPending}
-                onChange={(e) => update({ capacityCap: e.target.value })}
+                onChange={(e) =>
+                  update({ capacityCap: e.target.value }, "capacity")
+                }
               />
               <p className="text-xs text-muted-foreground">
                 {capOk
@@ -387,13 +436,16 @@ export function ManualGovernanceForm({
                   value={draft.visibilityMode}
                   disabled={save.isPending}
                   onChange={(e) =>
-                    update({
-                      visibilityMode:
-                        e.target.value === "open"
-                          ? "open"
-                          : "department_scoped",
-                      collabRiskAck: false,
-                    })
+                    update(
+                      {
+                        visibilityMode:
+                          e.target.value === "open"
+                            ? "open"
+                            : "department_scoped",
+                        collabRiskAck: false,
+                      },
+                      "collab",
+                    )
                   }
                   className={selectCls}
                 >
@@ -414,13 +466,16 @@ export function ManualGovernanceForm({
                   value={draft.approvalMode}
                   disabled={save.isPending}
                   onChange={(e) =>
-                    update({
-                      approvalMode:
-                        e.target.value === "direct_consent"
-                          ? "direct_consent"
-                          : "manager_routed",
-                      collabRiskAck: false,
-                    })
+                    update(
+                      {
+                        approvalMode:
+                          e.target.value === "direct_consent"
+                            ? "direct_consent"
+                            : "manager_routed",
+                        collabRiskAck: false,
+                      },
+                      "collab",
+                    )
                   }
                   className={selectCls}
                 >
@@ -441,7 +496,7 @@ export function ManualGovernanceForm({
                   checked={draft.collabRiskAck}
                   disabled={save.isPending}
                   label={t("setup.onboarding.governance.collabRiskAck")}
-                  onChange={(v) => update({ collabRiskAck: v })}
+                  onChange={(v) => update({ collabRiskAck: v }, "collab")}
                 />
               </aside>
             )}
@@ -457,7 +512,7 @@ export function ManualGovernanceForm({
               disabled={save.isPending}
               label={t("setup.onboarding.governance.feishuEnableLabel")}
               onChange={(v) =>
-                update({ feishuEnabled: v, feishuRiskAck: false })
+                update({ feishuEnabled: v, feishuRiskAck: false }, "feishu")
               }
             />
             {draft.feishuEnabled && (
@@ -489,7 +544,9 @@ export function ManualGovernanceForm({
                         autoComplete="new-password"
                         value={draft[field]}
                         disabled={save.isPending}
-                        onChange={(e) => update({ [field]: e.target.value })}
+                        onChange={(e) =>
+                          update({ [field]: e.target.value }, "feishu")
+                        }
                       />
                     </div>
                   ))}
@@ -499,7 +556,7 @@ export function ManualGovernanceForm({
                   checked={draft.feishuRiskAck}
                   disabled={save.isPending}
                   label={t("setup.onboarding.governance.feishuRiskAck")}
-                  onChange={(v) => update({ feishuRiskAck: v })}
+                  onChange={(v) => update({ feishuRiskAck: v }, "feishu")}
                 />
               </div>
             )}
