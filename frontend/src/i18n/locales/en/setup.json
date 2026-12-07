@@ -273,6 +273,88 @@
       },
       "saveButton": "Save Governance Rules",
       "saved": "Governance rules saved."
+    },
+    "model": {
+      "aria": "Configure AI Model",
+      "desc": "Connect and enable an AI model to unlock embedded AI Quick Pods and auto-drafting. Keys are Fernet-encrypted and never touch ~/.claude.",
+      "latencyPassed": "Connection verified ({{ms}} ms): {{message}}",
+      "latencyFailed": "Connection failed ({{ms}} ms): {{message}}",
+      "skipButton": "Skip model & use manual forms",
+      "enableAndNext": "Enable & Expand Milestone 2"
+    },
+    "day2": {
+      "aria": "Day-2 Optional Capabilities",
+      "badge": "P2 · Day-2 Optional",
+      "heading": "Advanced features can be configured anytime after entering the workspace",
+      "hint": "Avoid onboarding overload · Configure anytime in Settings",
+      "mcpHint": "External AI (MCP) requires EXTERNAL_MCP_ENABLED=true at deployment and client authorization by an admin. Personal connection details are under Settings -> Connections & Integrations.",
+      "mcpLink": "Go to Personal Integrations",
+      "sourcesTitle": "Jira Cloud / DC Scheduled Sync",
+      "sourcesDesc": "Sync work records periodically as profile evidence (never reads comments or worklogs)",
+      "imTitle": "WeCom / Telegram / Slack",
+      "imDesc": "Preview and confirm profiles in IM with auto email binding or 6-digit codes",
+      "mcpTitle": "External AI Tools (MCP)",
+      "mcpDesc": "PAT (90d) and OAuth 2.1 + PKCE access for external assistants",
+      "capacityTitle": "Forecast Tiers & Surge Events",
+      "capacityDesc": "Tune mid/long-term capacity forecasts by department or job family"
+    },
+    "launchpad": {
+      "pageTitle": "Organization Launchpad - OrgPace",
+      "loading": "Loading onboarding launchpad...",
+      "retry": "Retry",
+      "tierP0": "P0 Required · Model",
+      "tierP1": "P1 Recommended · AI Pod Default",
+      "tierP2": "P2 Day-2 Optional",
+      "heroTitle": "Set up {{org}}",
+      "heroSubtitle": "Connect your AI model in Milestone 1 first. Each milestone below defaults to its AI Quick Pod, with Manual Form (Fallback) available anytime or skippable to enter the workspace.",
+      "continueButton": "Continue Current Milestone",
+      "enterWorkspaceDone": "Finish & Enter Workspace",
+      "enterWorkspaceSkipRest": "Skip Rest & Enter Workspace",
+      "ringCount": "Completed {{done}} / 4",
+      "ringReady": "All milestones ready",
+      "ringRemaining": "{{count}} milestone(s) remaining",
+      "degradedBanner": "No AI model connected · Milestones 2–4 switched to Manual Form (Fallback)",
+      "degradedAction": "Configure Model Now to Unlock AI Pods",
+      "tabAi": "✦ AI Quick Pod (Default)",
+      "tabManual": "Manual Form (Fallback)",
+      "aiRequiresModel": "Please configure and enable an AI model in Milestone 1 before opening the AI Quick Pod.",
+      "goConfigModel": "Go to Milestone 1",
+      "syncFailed": "Saved changes, but failed to record milestone completion. Please retry.",
+      "retrySync": "Retry completion",
+      "aiSlotDesc": "AI model is ready. Use the Admin Assistant conversation for this milestone, or switch to Manual Form (Fallback) to finish directly.",
+      "openAssistantAction": "Open Admin Assistant for This Step",
+      "switchToManual": "Switch to Manual Form",
+      "skipMilestone": "Skip for Now",
+      "skipGovernance": "Use Defaults & Skip",
+      "statusCompleted": "Completed",
+      "statusSkipped": "Skipped",
+      "statusPending": "Pending",
+      "milestones": {
+        "model": {
+          "title": "Connect AI Model to Unlock AI Pods",
+          "subtitle": "Supports 8 cloud APIs, local Ollama, OpenAI-compatible endpoints, and ChatGPT OAuth",
+          "badge": "P0 · Required",
+          "prompt": "Help me complete initial setup"
+        },
+        "capabilities": {
+          "title": "Capability Dictionary & Extended Fields",
+          "subtitle": "11 built-in industry templates + employee profile fields via AI or manual template picker",
+          "badge": "P1 · Recommended",
+          "prompt": "Help me configure the capability dictionary and employee profile fields"
+        },
+        "organization": {
+          "title": "Org Structure, Roster & Initial Accounts",
+          "subtitle": "Upload CSV/Excel or quick-onboard with required E16 work emails and issue accounts",
+          "badge": "P1 · Recommended",
+          "prompt": "Help me import the employee roster and issue initial accounts"
+        },
+        "governance": {
+          "title": "Governance (E21/E51), 70%/30% Capacity & Channels",
+          "subtitle": "Confirm approval policy, org timezone, 70%/30% capacity cap, and collaboration rules",
+          "badge": "P1/P2 · Optional",
+          "prompt": "Help me configure approval rules, timezone, capacity quota, and collaboration settings"
+        }
+      }
     }
   }
 }

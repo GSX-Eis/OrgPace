@@ -36,6 +36,7 @@
   },
   "nav": {
     "spaces": {
+      "onboarding": "启动",
       "collab": "协同",
       "org": "组织",
       "plan": "规划",
@@ -48,6 +49,7 @@
       "orgAdmin": "企业管理"
     },
     "items": {
+      "onboardingLaunchpad": "启动画布",
       "aiAssistant": "AI 助手",
       "inbox": "收件箱",
       "reviews": "待审批",

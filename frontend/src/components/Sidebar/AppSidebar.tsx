@@ -93,6 +93,13 @@ export function AppSidebar({
       <SidebarContent className={isAssistant ? "gap-0 px-1" : "gap-0 px-1.5"}>
         {!isPending && (
           <nav aria-label={t("common.nav.aria.mainNav")} className="space-y-1">
+            {destinations.onboarding && (
+              <Main
+                space="onboarding"
+                active={space}
+                {...destinations.onboarding}
+              />
+            )}
             <Main space="collab" active={space} {...destinations.collab} />
             <Main space="org" active={space} {...destinations.org} />
             {destinations.plan && (

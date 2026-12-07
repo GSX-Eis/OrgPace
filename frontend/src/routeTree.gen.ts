@@ -19,6 +19,7 @@ import { Route as LayoutCapacityRouteImport } from './routes/_layout/capacity'
 import { Route as LayoutCollabRouteImport } from './routes/_layout/collab'
 import { Route as LayoutFindPeopleRouteImport } from './routes/_layout/find-people'
 import { Route as LayoutInboxRouteImport } from './routes/_layout/inbox'
+import { Route as LayoutOnboardingRouteImport } from './routes/_layout/onboarding'
 import { Route as LayoutOrgChartRouteImport } from './routes/_layout/org-chart'
 import { Route as LayoutSettingsRouteImport } from './routes/_layout/settings'
 import { Route as LayoutSetupWizardRouteImport } from './routes/_layout/setup-wizard'
@@ -97,6 +98,11 @@ const LayoutFindPeopleRoute = LayoutFindPeopleRouteImport.update({
 const LayoutInboxRoute = LayoutInboxRouteImport.update({
   id: '/inbox',
   path: '/inbox',
+  getParentRoute: () => LayoutRoute,
+} as any)
+const LayoutOnboardingRoute = LayoutOnboardingRouteImport.update({
+  id: '/onboarding',
+  path: '/onboarding',
   getParentRoute: () => LayoutRoute,
 } as any)
 const LayoutOrgChartRoute = LayoutOrgChartRouteImport.update({
@@ -263,6 +269,7 @@ export interface FileRoutesByFullPath {
   '/collab': typeof LayoutCollabRoute
   '/find-people': typeof LayoutFindPeopleRoute
   '/inbox': typeof LayoutInboxRoute
+  '/onboarding': typeof LayoutOnboardingRoute
   '/org-chart': typeof LayoutOrgChartRoute
   '/settings': typeof LayoutSettingsRoute
   '/setup-wizard': typeof LayoutSetupWizardRoute
@@ -303,6 +310,7 @@ export interface FileRoutesByTo {
   '/collab': typeof LayoutCollabRoute
   '/find-people': typeof LayoutFindPeopleRoute
   '/inbox': typeof LayoutInboxRoute
+  '/onboarding': typeof LayoutOnboardingRoute
   '/org-chart': typeof LayoutOrgChartRoute
   '/settings': typeof LayoutSettingsRoute
   '/setup-wizard': typeof LayoutSetupWizardRoute
@@ -346,6 +354,7 @@ export interface FileRoutesById {
   '/_layout/collab': typeof LayoutCollabRoute
   '/_layout/find-people': typeof LayoutFindPeopleRoute
   '/_layout/inbox': typeof LayoutInboxRoute
+  '/_layout/onboarding': typeof LayoutOnboardingRoute
   '/_layout/org-chart': typeof LayoutOrgChartRoute
   '/_layout/settings': typeof LayoutSettingsRoute
   '/_layout/setup-wizard': typeof LayoutSetupWizardRoute
@@ -390,6 +399,7 @@ export interface FileRouteTypes {
     | '/collab'
     | '/find-people'
     | '/inbox'
+    | '/onboarding'
     | '/org-chart'
     | '/settings'
     | '/setup-wizard'
@@ -430,6 +440,7 @@ export interface FileRouteTypes {
     | '/collab'
     | '/find-people'
     | '/inbox'
+    | '/onboarding'
     | '/org-chart'
     | '/settings'
     | '/setup-wizard'
@@ -472,6 +483,7 @@ export interface FileRouteTypes {
     | '/_layout/collab'
     | '/_layout/find-people'
     | '/_layout/inbox'
+    | '/_layout/onboarding'
     | '/_layout/org-chart'
     | '/_layout/settings'
     | '/_layout/setup-wizard'
@@ -582,6 +594,13 @@ declare module '@tanstack/react-router' {
       path: '/inbox'
       fullPath: '/inbox'
       preLoaderRoute: typeof LayoutInboxRouteImport
+      parentRoute: typeof LayoutRoute
+    }
+    '/_layout/onboarding': {
+      id: '/_layout/onboarding'
+      path: '/onboarding'
+      fullPath: '/onboarding'
+      preLoaderRoute: typeof LayoutOnboardingRouteImport
       parentRoute: typeof LayoutRoute
     }
     '/_layout/org-chart': {
@@ -814,6 +833,7 @@ interface LayoutRouteChildren {
   LayoutCollabRoute: typeof LayoutCollabRoute
   LayoutFindPeopleRoute: typeof LayoutFindPeopleRoute
   LayoutInboxRoute: typeof LayoutInboxRoute
+  LayoutOnboardingRoute: typeof LayoutOnboardingRoute
   LayoutOrgChartRoute: typeof LayoutOrgChartRoute
   LayoutSettingsRoute: typeof LayoutSettingsRoute
   LayoutSetupWizardRoute: typeof LayoutSetupWizardRoute
@@ -852,6 +872,7 @@ const LayoutRouteChildren: LayoutRouteChildren = {
   LayoutCollabRoute: LayoutCollabRoute,
   LayoutFindPeopleRoute: LayoutFindPeopleRoute,
   LayoutInboxRoute: LayoutInboxRoute,
+  LayoutOnboardingRoute: LayoutOnboardingRoute,
   LayoutOrgChartRoute: LayoutOrgChartRoute,
   LayoutSettingsRoute: LayoutSettingsRoute,
   LayoutSetupWizardRoute: LayoutSetupWizardRoute,

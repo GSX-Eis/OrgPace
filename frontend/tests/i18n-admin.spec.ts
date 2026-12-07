@@ -157,7 +157,7 @@ test("setup, employees, rules, data-ai, sources, and audit pages render cleanly 
   expect(initRes.ok()).toBeTruthy()
   const { org_id: orgId, access_token: accessToken } =
     (await initRes.json()) as { org_id: string; access_token: string }
-  await expect(page).toHaveURL(/\/assistant\?mode=admin/)
+  await expect(page).toHaveURL("/onboarding")
 
   const headers = { Authorization: `Bearer ${accessToken}` }
   const base = `/api/v1/orgs/${orgId}`
