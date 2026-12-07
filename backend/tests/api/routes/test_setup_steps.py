@@ -714,10 +714,19 @@ def test_initial_profiles_checks(
     progress.inference_status = InferenceStatus.GENERATED
     db.add(progress)
     db.commit()
+    auto_data = client.get(f"{tenant.url}/setup", headers=auth).json()
+    auto_step = next(s for s in auto_data["steps"] if s["key"] == "initial_profiles")
+    assert auto_step["status"] == "completed" and not auto_step["skippable"]
+    assert db.get(SetupStepState, (tenant.org_id, "initial_profiles")) is None
+    auto_skip = client.post(f"{base}/initial_profiles/skip", headers=auth)
+    assert auto_skip.status_code == 422
+    assert auto_skip.json()["detail"] == "这一步不能跳过"
+    assert not audits(db, tenant)
     assert (
         client.post(f"{base}/initial_profiles/complete", headers=auth).status_code
         == 200
     )
+    assert client.post(f"{base}/initial_profiles/skip", headers=auth).status_code == 409
 
 
 def test_two_step_completion_and_home_todos(
