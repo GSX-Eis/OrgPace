@@ -50,6 +50,7 @@ test("M2: roster, Jira and PLM, identities, model, employee evidence", async ({
     process.env.JIRA_TEST_URL ?? "http://mock-jira:8080/qiguang-aiot",
     "jira-admin@example.com",
     "mock-cloud-token",
+    "2025-06-01",
   )
   await syncJira(page)
   await page.getByRole("button", { name: "关闭", exact: true }).click()
