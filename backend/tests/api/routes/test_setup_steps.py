@@ -950,3 +950,112 @@ def test_skip_all_milestones_completes_setup_and_overview(
         "/admin/people?tab=accounts",
         "/admin/rules?tab=approval",
     ]
+
+
+@pytest.mark.parametrize(
+    "step_key,milestone_key",
+    [
+        ("capabilities", "capabilities"),
+        ("roster", "organization"),
+        ("accounts", "organization"),
+        ("sources", None),
+    ],
+)
+def test_auto_completed_step_cannot_be_skipped(
+    tenant: SetupTenant,
+    client: TestClient,
+    db: Session,
+    step_key: str,
+    milestone_key: str | None,
+) -> None:
+    if step_key == "capabilities":
+        db.add(
+            CapabilitySchemaVersion(
+                org_id=tenant.org_id, version=1, status=SchemaStatus.ACTIVE
+            )
+        )
+    elif step_key in ("roster", "accounts"):
+        employee = Employee(
+            org_id=tenant.org_id, employee_code="SYN01", display_name="合成员工"
+        )
+        db.add(employee)
+        db.flush()
+        if step_key == "roster":
+            db.add(
+                RosterImport(
+                    org_id=tenant.org_id,
+                    status="applied",
+                    filename="synthetic.csv",
+                    file_sha256="c" * 64,
+                    rows=[],
+                    column_mapping={},
+                    issues=[],
+                    summary={},
+                    base_revision=0,
+                    uploaded_by_user_id=tenant.admin_id,
+                )
+            )
+        else:
+            db.add(
+                RosterImport(
+                    org_id=tenant.org_id,
+                    status="applied",
+                    filename="synthetic.csv",
+                    file_sha256="d" * 64,
+                    rows=[],
+                    column_mapping={},
+                    issues=[],
+                    summary={},
+                    base_revision=0,
+                    uploaded_by_user_id=tenant.admin_id,
+                )
+            )
+            membership = db.exec(
+                select(OrgMembership).where(
+                    OrgMembership.org_id == tenant.org_id,
+                    OrgMembership.user_id != tenant.admin_id,
+                )
+            ).first()
+            assert membership is not None
+            membership.employee_id = employee.id
+            db.add(membership)
+    else:
+        connection = SourceConnection(
+            org_id=tenant.org_id, kind="csv", updated_by_user_id=tenant.admin_id
+        )
+        db.add(connection)
+        db.flush()
+        db.add(
+            SyncRun(
+                org_id=tenant.org_id,
+                connection_id=connection.id,
+                requested_by_user_id=tenant.admin_id,
+                status="succeeded",
+            )
+        )
+    db.commit()
+
+    auth = tenant.auth["admin"]
+    setup_url = f"{tenant.url}/setup"
+
+    def step_status() -> tuple[str, str | None]:
+        data = client.get(setup_url, headers=auth).json()
+        step_val = next(s["status"] for s in data["steps"] if s["key"] == step_key)
+        milestone_val = (
+            next(m["status"] for m in data["milestones"] if m["key"] == milestone_key)
+            if milestone_key
+            else None
+        )
+        return step_val, milestone_val
+
+    expected_milestone = (
+        None
+        if milestone_key is None
+        else ("pending" if step_key == "roster" else "completed")
+    )
+    assert step_status() == ("completed", expected_milestone)
+    response = client.post(f"{setup_url}/steps/{step_key}/skip", headers=auth)
+    assert response.status_code == 409
+    assert response.json()["detail"] == "这一步已经完成"
+    assert step_status() == ("completed", expected_milestone)
+    assert not audits(db, tenant)

@@ -132,7 +132,9 @@ def update_step(
     state = session.get(SetupStepState, (principal.org_id, key))
     completed = step.implicit or (state and state.status == SetupStatus.COMPLETED)
     if status == SetupStatus.SKIPPED:
-        if completed:
+        if completed or (
+            state is None and step.auto and not step.check(session, principal.org_id)
+        ):
             raise SetupStepError(status_code=409, detail="这一步已经完成")
         if not step.skippable:
             raise SetupStepError(status_code=422, detail="这一步不能跳过")

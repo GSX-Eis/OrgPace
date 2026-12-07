@@ -28,6 +28,8 @@ from app.domains.setup.models import SetupStatus, SetupStepState
 from app.domains.setup.steps import STEPS
 from app.domains.source.models import SourceConnection, SyncRun
 from tests.api.routes.test_reviews import actor
+from tests.api.routes.test_setup_steps import SetupTenant
+from tests.api.routes.test_setup_steps import tenant as tenant
 
 
 def overview(client: TestClient, demo: tuple) -> dict:
@@ -113,9 +115,9 @@ def test_skipped_setup_todos(db: Session, client: TestClient, demo: tuple) -> No
 
 
 def test_skip_all_skippable_setup_steps_overview(
-    client: TestClient, demo: tuple
+    client: TestClient, tenant: SetupTenant
 ) -> None:
-    base, headers = demo[0], demo[2]["admin"]
+    base, headers = tenant.url, tenant.auth["admin"]
     expected = [
         ("model", "/admin/data-ai?tab=model"),
         ("capabilities", "/admin/rules?tab=dictionary"),
@@ -130,9 +132,9 @@ def test_skip_all_skippable_setup_steps_overview(
             client.post(f"{base}/setup/steps/{key}/skip", headers=headers).status_code
             == 200
         )
-    skipped = next(
-        t for t in overview(client, demo)["todos"] if t["kind"] == "setup_skipped"
-    )
+    response = client.get(f"{base}/admin/overview", headers=headers)
+    assert response.status_code == 200, response.text
+    skipped = next(t for t in response.json()["todos"] if t["kind"] == "setup_skipped")
     assert skipped["count"] == len(expected)
     assert [s["page"] for s in skipped["steps"]] == [page for _, page in expected]
 
