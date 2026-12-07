@@ -13,9 +13,9 @@ test("IM settings require disclosure acknowledgement and never echo credentials"
     "admin@demo.example.com",
     process.env.DEMO_USER_PASSWORD!,
   )
-  await page.waitForURL((url) => url.pathname !== "/")
+  await expect(page).toHaveURL("/onboarding")
   await expect(
-    page.getByRole("heading", { name: "管理助手", exact: true }),
+    page.getByRole("heading", { name: /欢迎配置/, level: 1 }),
   ).toBeVisible()
   await page.getByRole("link", { name: "设置", exact: true }).click()
   await page.getByRole("link", { name: "IM 入口", exact: true }).click()
