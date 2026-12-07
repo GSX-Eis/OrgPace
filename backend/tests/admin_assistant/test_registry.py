@@ -28,6 +28,7 @@ def principal(db: Session, demo: tuple, role: str = "admin") -> Principal:
             User.email
             == {
                 "admin": "admin@demo.example.com",
+                "manager": "manager.platform@demo.example.com",
                 "employee": "employee.platform@demo.example.com",
             }[role]
         )
@@ -512,3 +513,118 @@ def test_template_prompt_keeps_selection_in_assistant(
     assert "list_capability_templates 列出模板让管理员选择" in prompt
     assert "再起草 apply_capability_template 确认卡" in prompt
     assert "词典页面没有模板选择器" in prompt
+
+
+@pytest.mark.parametrize(
+    "name,page",
+    [
+        ("get_capacity_settings", "/admin/rules?tab=capacity"),
+        ("update_capacity_settings", "/admin/rules?tab=capacity"),
+        ("get_collab_settings", "/admin/rules?tab=capacity"),
+        ("update_collab_settings", "/admin/rules?tab=capacity"),
+        ("get_org_timezone", "/admin/rules?tab=reminders"),
+        ("update_org_timezone", "/admin/rules?tab=reminders"),
+    ],
+)
+def test_capacity_collab_timezone_boundaries_and_pages(
+    db: Session, demo: tuple, name: str, page: str
+) -> None:
+    from app.domains.admin_assistant import change_set as c
+    from app.domains.admin_assistant import store
+    from app.domains.admin_assistant.schemas import ProposeChanges
+    from app.domains.capacity.schemas import CapacitySettingsInput
+    from app.domains.capacity.settings import save_settings as save_cap
+    from app.domains.collab.policy import ApprovalMode, VisibilityMode
+    from app.domains.collab.settings import CollabSettingsInput, save_collab_settings
+    from app.domains.org.schemas import OrganizationTimezone
+    from app.domains.org.timezone import save_timezone
+
+    entry = r.FUNCTIONS[name]
+    assert entry.page == page
+
+    admin_p = principal(db, demo)
+    save_cap(
+        admin_p,
+        db,
+        CapacitySettingsInput(enabled=True, default_allocation_cap_percent=88),
+    )
+    save_collab_settings(
+        admin_p,
+        db,
+        CollabSettingsInput(
+            visibility_mode=VisibilityMode.OPEN,
+            approval_mode=ApprovalMode.DIRECT_CONSENT,
+        ),
+    )
+    save_timezone(db, admin_p, OrganizationTimezone(timezone="Asia/Tokyo"))
+
+    # C1: employee and dept_manager are denied on both read and change tools.
+    for role in ("employee", "manager"):
+        role_p = principal(db, demo, role)
+        read_res = call(db, role_p, name)
+        assert "error" in read_res["data"]
+        if entry.kind == "read":
+            assert read_res["data"]["error"] == "需要企业管理员权限"
+        else:
+            with pytest.raises(Exception) as exc_info:
+                store.create_session(db, role_p)
+            assert getattr(exc_info.value, "status_code", None) in (403, 404)
+
+    # C1: cross-tenant org_admin cannot read or mutate demo org settings.
+    foreign = db.exec(
+        select(Organization).where(Organization.id != admin_p.org_id)
+    ).first()
+    assert foreign is not None
+    foreign_admin = replace(admin_p, org_id=foreign.id)
+    if entry.kind == "read":
+        foreign_data = call(db, foreign_admin, name)["data"]
+        if name == "get_capacity_settings":
+            assert foreign_data == {
+                "enabled": False,
+                "default_allocation_cap_percent": 70,
+            }
+        elif name == "get_collab_settings":
+            assert foreign_data == {
+                "enabled": False,
+                "visibility_mode": "department_scoped",
+                "approval_mode": "manager_routed",
+            }
+        else:
+            assert foreign_data == {"timezone": "Asia/Shanghai"}
+    else:
+        sid = store.create_session(db, admin_p).id
+        sample_args = {
+            "update_capacity_settings": {
+                "enabled": False,
+                "default_allocation_cap_percent": 60,
+            },
+            "update_collab_settings": {
+                "visibility_mode": "department_scoped",
+                "approval_mode": "manager_routed",
+            },
+            "update_org_timezone": {"timezone": "Europe/Berlin"},
+        }[name]
+        demo_cs = c.propose(
+            db,
+            admin_p,
+            sid,
+            ProposeChanges.model_validate(
+                {"items": [{"function": name, "args": sample_args}]}
+            ),
+        )
+        db.commit()
+        for op in (
+            lambda: c.get(db, foreign_admin, demo_cs.id),
+            lambda: c.apply(db, foreign_admin, demo_cs.id, demo_cs.revision),
+        ):
+            with pytest.raises(c.ChangeSetError) as exc_info:
+                op()
+            assert exc_info.value.status_code == 404
+        # Demo org settings remain untouched.
+        assert call(db, admin_p, "get_org_timezone")["data"] == {
+            "timezone": "Asia/Tokyo"
+        }
+        assert call(db, admin_p, "get_capacity_settings")["data"] == {
+            "enabled": True,
+            "default_allocation_cap_percent": 88,
+        }
