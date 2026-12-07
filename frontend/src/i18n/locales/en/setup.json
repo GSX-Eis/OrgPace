@@ -208,5 +208,71 @@
     "statusInactive": "Inactive",
     "createdDepartments": "New departments ({{count}})",
     "departmentTreeHeading": "Resulting Department Tree"
+  },
+  "onboarding": {
+    "dictionary": {
+      "sectionAriaLabel": "Select built-in capability template",
+      "templateLabel": "Built-in Industry Template",
+      "loading": "Loading built-in templates...",
+      "recommendedBadge": "Recommended",
+      "capabilityCount": "{{count}} capabilities",
+      "categoriesLabel": "Categories",
+      "extendedFieldsLabel": "Extended Profile Fields (Allowlist)",
+      "saveButton": "Activate Template & Save",
+      "saving": "Activating...",
+      "saved": "Capability dictionary template activated."
+    },
+    "roster": {
+      "sectionAriaLabel": "Organization structure, roster, and initial accounts",
+      "uploadHeading": "Upload Roster File (CSV / Excel)",
+      "uploadLabel": "Select roster file",
+      "uploading": "Parsing roster...",
+      "applyButton": "Confirm & Import Roster",
+      "massDeactivateAck": "This import will deactivate a large number of active employees. I have reviewed the preview and confirm.",
+      "appliedSummary": "Roster imported ({{count}} change(s)).",
+      "quickHeading": "Quick Onboard Single Active Employee",
+      "departmentPlaceholder": "e.g., R&D Center/Platform Engineering",
+      "emailLabel": "Work Email (required)",
+      "titleLabel": "Job Title (optional)",
+      "quickSubmit": "Onboard & Apply",
+      "quickSaved": "Onboarded employee {{name}}.",
+      "errRequired": "Please enter employee ID, name, department path, and work email.",
+      "errEmailInvalid": "Invalid work email format. A valid work email is required (E16).",
+      "accountsHeading": "Issue Initial Employee Accounts",
+      "loadingAccounts": "Checking unissued account count...",
+      "unissuedCount": "{{count}} active employee(s) do not have an account yet.",
+      "allIssued": "All active employees already have accounts.",
+      "issueButton": "Issue Accounts & Download (.xlsx)",
+      "issuedStatus": "Issued {{count}} initial account(s). Save the one-time password sheet securely.",
+      "fallbackFilename": "initial-employee-accounts.xlsx"
+    },
+    "governance": {
+      "sectionAriaLabel": "Approval policy, capacity quota, and collaboration rules",
+      "loading": "Loading governance rules...",
+      "approvalHeading": "Default Approval Policy & Timezone",
+      "capacityHeading": "Planning & Capacity Quota",
+      "collabRiskWarning": "You selected open visibility or direct employee consent. Confirm that you understand the broader visibility and approval scope.",
+      "collabRiskAck": "I understand and confirm the impact of relaxing collaboration rules",
+      "feishuHeading": "Feishu Quick Setup (optional)",
+      "feishuEnableLabel": "Enable Feishu bot channel",
+      "feishuKeepExisting": "Credentials already stored; enter new values to update or leave blank to keep existing.",
+      "feishuRiskWarning": "Enabling Feishu sends employee bot messages and confirmation cards through the Feishu Open Platform.",
+      "feishuRiskAck": "I acknowledge this external data transfer notice",
+      "errOwnerDays": "Confirmation window must be an integer between 1 and 90.",
+      "errCapacityCap": "Regular allocation cap must be an integer between 50 and 100.",
+      "errCollabRiskAck": "Please confirm the risk notice before relaxing collaboration rules.",
+      "errFeishuAck": "Please acknowledge the external data transfer notice before enabling Feishu.",
+      "errFeishuCreds": "Enter both App ID and App Secret when enabling Feishu or updating App ID (leave both blank to keep existing credentials).",
+      "partialSaved": "Saved earlier sections (retrying continues remaining sections only): {{items}}",
+      "stepLabels": {
+        "policy": "Approval policy",
+        "timezone": "Timezone",
+        "capacity": "Capacity quota",
+        "collab": "Collab policy",
+        "feishu": "Feishu"
+      },
+      "saveButton": "Save Governance Rules",
+      "saved": "Governance rules saved."
+    }
   }
 }

@@ -1,0 +1,252 @@
+import { equal } from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import path from "node:path"
+import { afterEach, describe, test } from "node:test"
+import i18n, { setLocale } from "@/i18n"
+import {
+  type GovernanceDraft,
+  isValidCapacityCap,
+  isValidOwnerReviewDays,
+  requiresCollabRiskConfirmation,
+  validateGovernanceDraft,
+} from "./ManualGovernanceForm"
+import {
+  type ManualOrgRosterForm,
+  validateQuickOnboardInput,
+} from "./ManualOrgRosterForm"
+
+afterEach(() => setLocale("zh-CN", { invalidate: false }))
+
+describe("Onboarding manual fallback forms", () => {
+  test("validates E16 required email, capacity 50-100 bounds, collab risk gate, and Feishu ack", () => {
+    const hasNoOnCompleted: "onCompleted" extends keyof Parameters<
+      typeof ManualOrgRosterForm
+    >[0]
+      ? false
+      : true = true
+    equal(hasNoOnCompleted, true)
+    const r0 = {
+      employeeCode: "E01",
+      displayName: "张三",
+      department: "研发中心/平台工程部",
+      email: "zhangsan@example.com",
+    }
+    for (const [e, exp] of [
+      ["", "errRequired"],
+      ["bad-email", "errEmailInvalid"],
+      [r0.email, null],
+    ] as const)
+      equal(validateQuickOnboardInput({ ...r0, email: e }), exp)
+    for (const bad of ["49", "101", "70.5", "", "abc"])
+      equal(isValidCapacityCap(bad), false)
+    for (const good of ["50", "70", "100"])
+      equal(isValidCapacityCap(good), true)
+    for (const [d, exp] of [
+      ["0", false],
+      ["91", false],
+      ["14", true],
+    ] as const)
+      equal(isValidOwnerReviewDays(d), exp)
+    for (const [v, a, exp] of [
+      ["department_scoped", "manager_routed", false],
+      ["open", "manager_routed", true],
+      ["department_scoped", "direct_consent", true],
+    ] as const)
+      equal(requiresCollabRiskConfirmation(v, a), exp)
+
+    const base: GovernanceDraft = {
+      requireManager: true,
+      ownerReviewDays: "14",
+      timezone: "Asia/Shanghai",
+      capacityEnabled: true,
+      capacityCap: "70",
+      visibilityMode: "department_scoped",
+      approvalMode: "manager_routed",
+      collabRiskAck: false,
+      feishuEnabled: false,
+      feishuAppId: "",
+      feishuAppSecret: "",
+      feishuRiskAck: false,
+    }
+    const fs = { feishuEnabled: true, feishuRiskAck: true }
+    const cases: Array<[Partial<typeof base>, string | null, boolean?]> = [
+      [{}, null],
+      [{ capacityCap: "49" }, "errCapacityCap"],
+      [{ capacityCap: "101" }, "errCapacityCap"],
+      [{ visibilityMode: "open" }, "errCollabRiskAck"],
+      [{ visibilityMode: "open", collabRiskAck: true }, null],
+      [{ feishuEnabled: true }, "errFeishuAck"],
+      [fs, "errFeishuCreds"],
+      [fs, null, true],
+      [{ ...fs, feishuAppId: "a1" }, "errFeishuCreds", true],
+      [{ ...fs, feishuAppId: "a1", feishuAppSecret: "s1" }, null, true],
+    ]
+    for (const [patch, expected, hasCreds = false] of cases)
+      equal(validateGovernanceDraft({ ...base, ...patch }, hasCreds), expected)
+  })
+
+  test("bilingual setup.onboarding keys exist in zh-CN and en", async () => {
+    const keys = [
+      "setup.onboarding.dictionary.saveButton",
+      "setup.onboarding.roster.errEmailInvalid",
+      "setup.onboarding.roster.massDeactivateAck",
+      "setup.onboarding.roster.loadingAccounts",
+      "setup.onboarding.roster.issueButton",
+      "setup.onboarding.governance.collabRiskWarning",
+      "setup.onboarding.governance.feishuRiskAck",
+      "setup.onboarding.governance.errCapacityCap",
+      "setup.onboarding.governance.partialSaved",
+      "setup.onboarding.governance.stepLabels.policy",
+    ]
+    for (const loc of ["zh-CN", "en"] as const) {
+      await setLocale(loc, { invalidate: false })
+      for (const k of keys) {
+        const val = i18n.t(k)
+        equal(Boolean(val) && val !== k, true, `${loc} missing ${k}`)
+      }
+    }
+  })
+
+  test("renders and submits all three manual fallback forms with boundary checks", () => {
+    const frontendDir = path.resolve(import.meta.dirname, "../../..")
+    const script = `import { mock } from "bun:test";
+import { deepEqual, equal } from "node:assert/strict";
+import { renderToStaticMarkup } from "react-dom/server";
+const [R, RQ] = await Promise.all([import("react"), import("@tanstack/react-query")]);
+const qOk = (data) => ({ isPending: false, isSuccess: true, isError: false, error: null, data });
+const govData = { policy: { current: { require_manager: true, owner_review_days: 14, category_overrides: {}, no_approval_category_overrides: {} } }, timezone: { timezone: "Asia/Shanghai" }, capacity: { enabled: true, default_allocation_cap_percent: 70 }, collab: { visibility_mode: "department_scoped", approval_mode: "manager_routed" }, imSettings: [{ platform: "feishu", enabled: false, has_credentials: false, email_auto_bind: true }] };
+let states = [], si = 0, calls = [], completed = 0, changed = 0, accountsState = qOk(2), failCollabOnce = false, mutErr = null;
+mock.module("react", () => ({ ...R, useId: () => "t", useState: (i) => { const x = si++; if (!(x in states)) states[x] = typeof i === "function" ? i() : i; return [states[x], (v) => { states[x] = typeof v === "function" ? v(states[x]) : v; }]; } }));
+const i18n = (await import("./src/i18n/index.ts")).default;
+await i18n.changeLanguage("zh-CN");
+mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
+const templates = Array.from({ length: 11 }, (_, idx) => ({ id: "tpl-" + idx, name: "模板" + idx, industry: "行业" + idx, description: "描述" + idx, capability_count: 10 + idx, categories: ["研发", "协作"], recommended: idx === 0 }));
+mock.module("@tanstack/react-query", () => ({
+  ...RQ,
+  useQueryClient: () => ({ invalidateQueries: async () => {} }),
+  useMutation: (o) => ({ isPending: false, error: mutErr, reset: () => { mutErr = null; }, mutate: (a) => { mutErr = null; Promise.resolve().then(() => o.mutationFn(a)).then((d) => o.onSuccess?.(d), (e) => { mutErr = e; o.onError?.(e); }).finally(() => o.onSettled?.()); } }),
+  useQuery: (o) => o.queryKey[0] === "capability-templates" ? qOk(templates) : o.queryKey[0] === "accounts" ? accountsState : o.queryKey[0] === "onboarding-governance" ? qOk(govData) : { isPending: false, isSuccess: false, isError: false, error: null, data: undefined },
+}));
+mock.module("@/client", () => ({
+  CapabilityTemplatesService: { templatesReadTemplates: async () => ({ data: templates }), templatesActivateCapabilitySchema: async (p) => { calls.push(["activate", p.body.template_id]); return { data: {} }; } },
+  OrgsService: { updateEmployeeFields: async (p) => { calls.push(["fields", p.body.fields]); return { data: {} }; } },
+  RosterService: {
+    previewSingleChange: async (p) => { calls.push(["onboard", p.body]); return { data: { id: "imp-1", base_revision: 1, can_apply: true } }; },
+    applyImport: async (p) => { calls.push(["apply", p.path.id, p.body.confirm_mass_deactivation]); return { data: { summary: { added: 1 } } }; },
+    uploadImport: async (p) => { calls.push(["upload", p.body.file.name]); if (p.body.file.name === "rejected.csv") throw new Error("too large"); return { data: { id: "imp-2", base_revision: 2, can_apply: true, summary: { added: 1 }, changes: [], departments: [], created_departments: [], unused_departments: [], warnings: [], blockers: [], active_count: 1, requires_mass_deactivation_confirm: true, column_mapping: {}, issues: [] } }; },
+  },
+  AccountsService: {
+    readAccounts: async () => ({ data: { count: 2 } }),
+    issueAccounts: async () => { calls.push(["issue"]); return { data: new Blob(["x"]), headers: { "x-issued-count": "2", "content-disposition": "attachment; filename*=UTF-8''accounts.xlsx" } }; },
+  },
+  ApprovalPolicyService: { policyPutApprovalPolicy: async (p) => { calls.push(["policy", p.body.owner_review_days]); return { data: {} }; } },
+  DraftingSettingsService: { settingsPutOrgTimezone: async (p) => { calls.push(["tz", p.body.timezone]); return { data: {} }; } },
+  CapacityService: { putCapacitySettings: async (p) => { calls.push(["cap", p.body.default_allocation_cap_percent]); return { data: {} }; } },
+  CollabService: { putCollabSettings: async (p) => { if (failCollabOnce) { failCollabOnce = false; throw new Error("collab fail"); } calls.push(["collab", p.body]); return { data: {} }; } },
+  ImSettingsService: { settingsPutImSetting: async (p) => { calls.push(["im", p.body]); return { data: {} }; } },
+}));
+const find = (n, p) => { if (!n || typeof n !== "object") return null; if (Array.isArray(n)) { for (const c of n) { const h = find(c, p); if (h) return h; } return null; } return p(n) ? n : find(n.props?.children, p); };
+const tick = () => new Promise((r) => setTimeout(r, 10));
+const setVal = (n, id, value) => find(n, (e) => e.props?.id === id).props.onChange({ target: { value } });
+const submit = (n) => find(n, (e) => e.type === "form").props.onSubmit({ preventDefault: () => {} });
+const btn = (n, key) => find(n, (e) => e.props?.type === "button" && e.props?.children === i18n.t("setup.onboarding.roster." + key));
+const { ManualDictionaryForm } = await import("./src/components/Onboarding/ManualDictionaryForm.tsx");
+const { ManualOrgRosterForm } = await import("./src/components/Onboarding/ManualOrgRosterForm.tsx");
+const { ManualGovernanceForm } = await import("./src/components/Onboarding/ManualGovernanceForm.tsx");
+const { Checkbox } = await import("./src/components/ui/checkbox.tsx");
+
+const render = (fn) => { si = 0; return fn({ orgId: "o1", onCompleted: () => { completed++; } }); };
+const sub = (fn) => { const el = render(fn); submit(el); return el; };
+const renderR = () => { si = 0; return ManualOrgRosterForm({ orgId: "o1", onChanged: () => { changed++; } }); };
+const subR = () => { const el = renderR(); submit(el); return el; };
+
+let d = render(ManualDictionaryForm);
+equal(renderToStaticMarkup(d).includes("模板10"), true);
+find(d, (e) => e.type === "select").props.onChange({ target: { value: "tpl-2" } });
+d = render(ManualDictionaryForm);
+find(d, (e) => e.type === Checkbox && e.props?.id === "t-f-job_family").props.onCheckedChange(true);
+d = sub(ManualDictionaryForm);
+await tick();
+deepEqual(calls, [["activate", "tpl-2"], ["fields", ["job_family"]]]);
+equal(completed, 1);
+si = 0;
+equal(renderToStaticMarkup(ManualDictionaryForm({ orgId: "o1", showEmployeeFields: false })).includes("t-f-job_family"), false);
+
+states = []; calls = [];
+let r = renderR();
+setVal(r, "t-employeeCode", "E009");
+setVal(r, "t-displayName", "王五");
+setVal(r, "t-department", "研发中心/平台组");
+r = subR();
+equal(calls.length, 0);
+equal(Boolean(find(renderR(), (e) => e.props?.role === "alert")), true);
+setVal(r, "t-email", "wangwu@example.com");
+r = subR();
+await tick();
+deepEqual(calls.map((c) => c[0]), ["onboard", "apply"]);
+equal(changed, 1);
+equal(completed, 1);
+globalThis.document = { createElement: () => ({ click: () => {} }) };
+globalThis.URL.createObjectURL = () => "blob:test";
+globalThis.URL.revokeObjectURL = () => {};
+const upload = async (name) => {
+  find(r, (e) => e.props?.type === "file").props.onChange({ target: { files: [{ name }], value: name } });
+  await tick();
+  r = renderR();
+};
+r = renderR();
+await upload("r.csv");
+equal(btn(r, "applyButton").props.disabled, true);
+find(r, (e) => e.type === Checkbox && e.props?.id === "t-mass-deactivate").props.onCheckedChange(true);
+r = renderR();
+equal(btn(r, "applyButton").props.disabled, false);
+await upload("rejected.csv");
+equal(btn(r, "applyButton"), null);
+await upload("r.csv");
+find(r, (e) => e.type === Checkbox && e.props?.id === "t-mass-deactivate").props.onCheckedChange(true);
+r = renderR();
+btn(r, "applyButton").props.onClick();
+await tick();
+equal(changed, 2);
+equal(completed, 1);
+btn(r, "issueButton").props.onClick();
+await tick();
+equal(accountsState.data, 2);
+equal(changed, 3);
+equal(completed, 1);
+deepEqual(calls.map((c) => c[0]), ["onboard", "apply", "upload", "upload", "upload", "apply", "issue"]);
+equal(calls[1][2], false);
+equal(calls[5][2], true);
+accountsState = { isPending: false, isSuccess: false, isError: true, error: new Error("net"), data: undefined, refetch: async () => {} };
+const errHtml = renderToStaticMarkup(renderR());
+equal(errHtml.includes(i18n.t("setup.onboarding.roster.allIssued")), false);
+equal(errHtml.includes(i18n.t("common.actions.retry")), true);
+
+states = []; calls = []; mutErr = null; failCollabOnce = true;
+let g = render(ManualGovernanceForm);
+setVal(g, "t-cap", "49");
+g = sub(ManualGovernanceForm);
+equal(calls.length, 0);
+setVal(g, "t-cap", "80");
+find(g, (e) => e.props?.id === "t-vis").props.onValueChange("open");
+g = sub(ManualGovernanceForm);
+equal(calls.length, 0);
+find(g, (e) => e.props?.id === "t-cack").props.onChange(true);
+g = sub(ManualGovernanceForm);
+await tick();
+deepEqual(calls.map((c) => c[0]), ["policy", "tz", "cap"]);
+equal(renderToStaticMarkup(render(ManualGovernanceForm)).includes(i18n.t("setup.onboarding.governance.stepLabels.policy")), true);
+g = sub(ManualGovernanceForm);
+await tick();
+deepEqual(calls.map((c) => c[0]), ["policy", "tz", "cap", "collab"]);
+equal(completed, 2);
+equal(changed, 3);
+process.exit(0);
+`
+    const res = spawnSync(process.execPath, ["-e", script], {
+      cwd: frontendDir,
+      encoding: "utf8",
+    })
+    equal(res.status, 0, res.stderr || res.stdout)
+  })
+})
