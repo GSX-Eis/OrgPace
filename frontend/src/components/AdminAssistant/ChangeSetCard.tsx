@@ -4,7 +4,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   AdminAssistantService,
@@ -113,16 +113,86 @@ function DictionaryDiff({ changes }: { changes: DictionaryChanges }) {
   )
 }
 
+export function OneTimeOutputCards({
+  oneTime,
+}: {
+  oneTime: NonNullable<ChangeSetApplied["one_time"]>
+}) {
+  const { t } = useTranslation()
+  const [, copy] = useCopyToClipboard()
+  if (!oneTime.length) return null
+  return (
+    <>
+      {oneTime.map((output, i) => (
+        <div key={i} className="space-y-2 rounded-lg border p-3 text-sm">
+          <p>{t("adminAssistant.changeSet.oneTimeNotice")}</p>
+          {output.type === "initial_password" ? (
+            <>
+              <p>
+                {output.display_name} · {output.username}
+              </p>
+              <label className="block">
+                {t("adminAssistant.changeSet.initialPasswordLabel")}
+                <input
+                  aria-label={t(
+                    "adminAssistant.changeSet.initialPasswordLabel",
+                  )}
+                  readOnly
+                  value={output.initial_password}
+                  className="ml-2 rounded border p-2"
+                />
+              </label>
+              <Button
+                variant="outline"
+                onClick={() => copy(output.initial_password)}
+              >
+                {t("adminAssistant.changeSet.copyPassword")}
+              </Button>
+            </>
+          ) : (
+            <Button
+              variant="outline"
+              onClick={() => {
+                const bytes = Uint8Array.from(
+                  atob(output.content_base64),
+                  (c) => c.charCodeAt(0),
+                )
+                const url = URL.createObjectURL(
+                  new Blob([bytes], {
+                    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                  }),
+                )
+                const link = document.createElement("a")
+                link.href = url
+                link.download = output.filename
+                link.click()
+                URL.revokeObjectURL(url)
+              }}
+            >
+              {t("adminAssistant.changeSet.downloadAccounts")}
+            </Button>
+          )}
+        </div>
+      ))}
+    </>
+  )
+}
+
 export function ChangeSetCard({
   orgId,
   changeSet,
   disabled,
   inline = false,
+  onApplied,
 }: {
   orgId: string
   changeSet: ChangeSetPublic
   disabled: boolean
   inline?: boolean
+  onApplied?: (
+    data: ChangeSetPublic,
+    oneTime: NonNullable<ChangeSetApplied["one_time"]>,
+  ) => void
 }) {
   const { t } = useTranslation()
   const labels: Record<string, string> = {
@@ -261,11 +331,11 @@ export function ChangeSetCard({
     stale: t("adminAssistant.changeSet.statuses.stale"),
     undone: t("adminAssistant.changeSet.statuses.undone"),
   }
-  const [, copy] = useCopyToClipboard()
   const client = useQueryClient()
   const [oneTime, setOneTime] = useState<
     NonNullable<ChangeSetApplied["one_time"]>
   >([])
+  const latestOneTime = useRef<NonNullable<ChangeSetApplied["one_time"]>>([])
   const [reverse, setReverse] = useState<ChangeSetPublic | null>(null)
   const path = { org_id: orgId, id: changeSet.id }
   const key = ["admin-change-set", orgId, changeSet.id]
@@ -287,7 +357,9 @@ export function ChangeSetCard({
             body: { revision: current.revision },
           })
         ).data
-        setOneTime(one_time ?? [])
+        const outputs = one_time ?? []
+        latestOneTime.current = outputs
+        setOneTime(outputs)
         return data
       }
       if (kind === "discard")
@@ -295,9 +367,11 @@ export function ChangeSetCard({
           .data
       return (await AdminAssistantService.assistantUndoChangeSet({ path })).data
     },
-    onSuccess: (data) => {
+    onSuccess: (data, kind) => {
       client.setQueryData(["admin-change-set", orgId, data.id], data)
       if (data.id !== changeSet.id && data.status === "draft") setReverse(data)
+      if (kind === "apply" && data.status === "applied")
+        onApplied?.(data, latestOneTime.current)
     },
     onSettled: () => client.invalidateQueries(),
   })
@@ -488,57 +562,7 @@ export function ChangeSetCard({
             ))}
         </div>
       )}
-      {oneTime.map((output, i) => (
-        <div key={i} className="space-y-2 rounded-lg border p-3 text-sm">
-          <p>{t("adminAssistant.changeSet.oneTimeNotice")}</p>
-          {output.type === "initial_password" ? (
-            <>
-              <p>
-                {output.display_name} · {output.username}
-              </p>
-              <label className="block">
-                {t("adminAssistant.changeSet.initialPasswordLabel")}
-                <input
-                  aria-label={t(
-                    "adminAssistant.changeSet.initialPasswordLabel",
-                  )}
-                  readOnly
-                  value={output.initial_password}
-                  className="ml-2 rounded border p-2"
-                />
-              </label>
-              <Button
-                variant="outline"
-                onClick={() => copy(output.initial_password)}
-              >
-                {t("adminAssistant.changeSet.copyPassword")}
-              </Button>
-            </>
-          ) : (
-            <Button
-              variant="outline"
-              onClick={() => {
-                const bytes = Uint8Array.from(
-                  atob(output.content_base64),
-                  (c) => c.charCodeAt(0),
-                )
-                const url = URL.createObjectURL(
-                  new Blob([bytes], {
-                    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                  }),
-                )
-                const link = document.createElement("a")
-                link.href = url
-                link.download = output.filename
-                link.click()
-                URL.revokeObjectURL(url)
-              }}
-            >
-              {t("adminAssistant.changeSet.downloadAccounts")}
-            </Button>
-          )}
-        </div>
-      ))}
+      <OneTimeOutputCards oneTime={oneTime} />
       <SetupError
         error={
           (test.submittedAt > action.submittedAt
