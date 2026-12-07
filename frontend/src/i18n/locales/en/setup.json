@@ -221,6 +221,29 @@
       "saveButton": "Activate Template & Save",
       "saving": "Activating...",
       "saved": "Capability dictionary template activated."
+    },
+    "roster": {
+      "sectionAriaLabel": "Organization structure, roster, and initial accounts",
+      "uploadHeading": "Upload Roster File (CSV / Excel)",
+      "uploadLabel": "Select roster file",
+      "uploading": "Parsing roster...",
+      "applyButton": "Confirm & Import Roster",
+      "massDeactivateAck": "This import will deactivate a large number of active employees. I have reviewed the preview and confirm.",
+      "appliedSummary": "Roster imported ({{count}} change(s)).",
+      "quickHeading": "Quick Onboard Single Active Employee",
+      "departmentPlaceholder": "e.g., R&D Center/Platform Engineering",
+      "emailLabel": "Work Email (required)",
+      "titleLabel": "Job Title (optional)",
+      "quickSubmit": "Onboard & Apply",
+      "quickSaved": "Onboarded employee {{name}}.",
+      "errRequired": "Please enter employee ID, name, department path, and work email.",
+      "errEmailInvalid": "Invalid work email format. A valid work email is required (E16).",
+      "accountsHeading": "Issue Initial Employee Accounts",
+      "unissuedCount": "{{count}} active employee(s) do not have an account yet.",
+      "allIssued": "All active employees already have accounts.",
+      "issueButton": "Issue Accounts & Download (.xlsx)",
+      "issuedStatus": "Issued {{count}} initial account(s). Save the one-time password sheet securely.",
+      "fallbackFilename": "initial-employee-accounts.xlsx"
     }
   }
 }

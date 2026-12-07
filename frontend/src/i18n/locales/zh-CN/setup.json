@@ -221,6 +221,29 @@
       "saveButton": "启用模板并保存",
       "saving": "正在启用…",
       "saved": "能力词典模板已启用。"
+    },
+    "roster": {
+      "sectionAriaLabel": "组织架构、花名册与首批账号",
+      "uploadHeading": "上传花名册文件（CSV / Excel）",
+      "uploadLabel": "选择花名册文件",
+      "uploading": "正在解析名单…",
+      "applyButton": "确认导入花名册",
+      "massDeactivateAck": "本次导入将停用大量在职员工，我已核对预览清单并确认执行",
+      "appliedSummary": "花名册已导入（共 {{count}} 条变更）。",
+      "quickHeading": "轻量快录单名在职员工",
+      "departmentPlaceholder": "例如：研发中心/平台工程部",
+      "emailLabel": "工作邮箱（必填）",
+      "titleLabel": "职位（可选）",
+      "quickSubmit": "录入并应用",
+      "quickSaved": "已录入员工 {{name}}。",
+      "errRequired": "请填写工号、姓名、部门路径和工作邮箱。",
+      "errEmailInvalid": "工作邮箱格式无效，请填写有效工作邮箱（E16 必填）。",
+      "accountsHeading": "签发首批员工账号",
+      "unissuedCount": "当前有 {{count}} 名在职员工尚未签发账号。",
+      "allIssued": "当前在职员工均已签发账号。",
+      "issueButton": "一键签发并下载密码表（.xlsx）",
+      "issuedStatus": "已签发 {{count}} 个初始账号，请妥善保存一次性密码表。",
+      "fallbackFilename": "首批员工初始账号.xlsx"
     }
   }
 }

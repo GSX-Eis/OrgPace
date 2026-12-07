@@ -3,24 +3,44 @@ import { spawnSync } from "node:child_process"
 import path from "node:path"
 import { afterEach, describe, test } from "node:test"
 import i18n, { setLocale } from "@/i18n"
+import { validateQuickOnboardInput } from "./ManualOrgRosterForm"
 
 afterEach(() => setLocale("zh-CN", { invalidate: false }))
 
 describe("Onboarding manual fallback forms", () => {
-  test("bilingual setup.onboarding.dictionary keys exist in zh-CN and en", async () => {
+  test("validates E16 required email and bilingual M2/M3 keys", async () => {
+    const baseRoster = {
+      employeeCode: "E01",
+      displayName: "张三",
+      department: "研发中心/平台工程部",
+      email: "zhangsan@example.com",
+    }
+    equal(
+      validateQuickOnboardInput({ ...baseRoster, email: "" }),
+      "errRequired",
+    )
+    equal(
+      validateQuickOnboardInput({ ...baseRoster, email: "bad-email" }),
+      "errEmailInvalid",
+    )
+    equal(validateQuickOnboardInput(baseRoster), null)
+
+    const keys = [
+      "setup.onboarding.dictionary.saveButton",
+      "setup.onboarding.roster.errEmailInvalid",
+      "setup.onboarding.roster.massDeactivateAck",
+      "setup.onboarding.roster.issueButton",
+    ]
     for (const loc of ["zh-CN", "en"] as const) {
       await setLocale(loc, { invalidate: false })
-      for (const k of [
-        "setup.onboarding.dictionary.templateLabel",
-        "setup.onboarding.dictionary.saveButton",
-      ]) {
+      for (const k of keys) {
         const val = i18n.t(k)
         equal(Boolean(val) && val !== k, true, `${loc} missing ${k}`)
       }
     }
   })
 
-  test("ManualDictionaryForm loads 11 templates, selects and saves fields", () => {
+  test("renders and submits M2 dictionary and M3 roster forms with E16 & mass deactivation gates", () => {
     const frontendDir = path.resolve(import.meta.dirname, "../../..")
     const script = `import { mock } from "bun:test";
 import { deepEqual, equal } from "node:assert/strict";
@@ -43,16 +63,29 @@ mock.module("@tanstack/react-query", () => ({
   ...RQ,
   useQueryClient: () => ({ invalidateQueries: async () => {} }),
   useMutation: (o) => ({ isPending: false, error: null, mutate: (a) => { Promise.resolve(o.mutationFn(a)).then((d) => o.onSuccess?.(d)); } }),
-  useQuery: (o) => o.queryKey[0] === "capability-templates"
-    ? { isPending: false, error: null, data: templates }
-    : { isPending: false, error: null, data: undefined },
+  useQuery: (o) => {
+    const k = o.queryKey[0];
+    if (k === "capability-templates") return { isPending: false, error: null, data: templates };
+    if (k === "accounts") return { isPending: false, error: null, data: 2 };
+    return { isPending: false, error: null, data: undefined };
+  },
 }));
 mock.module("@/client", () => ({
   CapabilityTemplatesService: { templatesReadTemplates: async () => ({ data: templates }), templatesActivateCapabilitySchema: async (p) => { calls.push(["activate", p.body.template_id]); return { data: {} }; } },
   OrgsService: { updateEmployeeFields: async (p) => { calls.push(["fields", p.body.fields]); return { data: {} }; } },
+  RosterService: {
+    previewSingleChange: async (p) => { calls.push(["onboard", p.body]); return { data: { id: "imp-1", base_revision: 1, can_apply: true } }; },
+    applyImport: async (p) => { calls.push(["apply", p.path.id, p.body.confirm_mass_deactivation]); return { data: { summary: { added: 1 } } }; },
+    uploadImport: async (p) => { calls.push(["upload", p.body.file.name]); return { data: { id: "imp-2", base_revision: 2, can_apply: true, summary: { added: 1 }, changes: [], departments: [], created_departments: [], unused_departments: [], warnings: [], blockers: [], active_count: 1, requires_mass_deactivation_confirm: true, column_mapping: {}, issues: [] } }; },
+  },
+  AccountsService: {
+    readAccounts: async () => ({ data: { count: 2 } }),
+    issueAccounts: async () => { calls.push(["issue"]); return { data: new Blob(["x"]), headers: { "x-issued-count": "2", "content-disposition": "attachment; filename*=UTF-8''accounts.xlsx" } }; },
+  },
 }));
 const find = (n, p) => { if (!n || typeof n !== "object") return null; if (Array.isArray(n)) { for (const c of n) { const h = find(c, p); if (h) return h; } return null; } return p(n) ? n : find(n.props?.children, p); };
 const { ManualDictionaryForm } = await import("./src/components/Onboarding/ManualDictionaryForm.tsx");
+const { ManualOrgRosterForm } = await import("./src/components/Onboarding/ManualOrgRosterForm.tsx");
 const { Checkbox } = await import("./src/components/ui/checkbox.tsx");
 
 let d = ManualDictionaryForm({ orgId: "o1", onCompleted: () => { completed++; } });
@@ -67,6 +100,43 @@ deepEqual(calls, [["activate", "tpl-2"], ["fields", ["job_family"]]]);
 equal(completed, 1);
 si = 0;
 equal(renderToStaticMarkup(ManualDictionaryForm({ orgId: "o1", showEmployeeFields: false })).includes("t-f-job_family"), false);
+
+states = []; calls = []; si = 0;
+let r = ManualOrgRosterForm({ orgId: "o1", onCompleted: () => { completed++; } });
+find(r, (e) => e.props?.id === "t-employeeCode").props.onChange({ target: { value: "E009" } });
+find(r, (e) => e.props?.id === "t-displayName").props.onChange({ target: { value: "王五" } });
+find(r, (e) => e.props?.id === "t-department").props.onChange({ target: { value: "研发中心/平台组" } });
+si = 0; r = ManualOrgRosterForm({ orgId: "o1", onCompleted: () => { completed++; } });
+find(r, (e) => e.type === "form").props.onSubmit({ preventDefault: () => {} });
+equal(calls.length, 0);
+si = 0; r = ManualOrgRosterForm({ orgId: "o1", onCompleted: () => { completed++; } });
+equal(Boolean(find(r, (e) => e.props?.role === "alert")), true);
+find(r, (e) => e.props?.id === "t-email").props.onChange({ target: { value: "wangwu@example.com" } });
+si = 0; r = ManualOrgRosterForm({ orgId: "o1", onCompleted: () => { completed++; } });
+find(r, (e) => e.type === "form").props.onSubmit({ preventDefault: () => {} });
+await new Promise((x) => setTimeout(x, 10));
+deepEqual(calls.map((c) => c[0]), ["onboard", "apply"]);
+globalThis.document = { createElement: () => ({ click: () => {} }) };
+globalThis.URL.createObjectURL = () => "blob:test";
+globalThis.URL.revokeObjectURL = () => {};
+si = 0; r = ManualOrgRosterForm({ orgId: "o1", onCompleted: () => { completed++; } });
+find(r, (e) => e.props?.type === "file").props.onChange({ target: { files: [{ name: "r.csv" }], value: "r.csv" } });
+await new Promise((x) => setTimeout(x, 10));
+si = 0; r = ManualOrgRosterForm({ orgId: "o1", onCompleted: () => { completed++; } });
+const applyBtnBefore = find(r, (e) => e.props?.type === "button" && e.props?.children === i18n.t("setup.onboarding.roster.applyButton"));
+equal(applyBtnBefore.props.disabled, true);
+find(r, (e) => e.type === Checkbox && e.props?.id === "t-mass-deactivate").props.onCheckedChange(true);
+si = 0; r = ManualOrgRosterForm({ orgId: "o1", onCompleted: () => { completed++; } });
+const applyBtnAfter = find(r, (e) => e.props?.type === "button" && e.props?.children === i18n.t("setup.onboarding.roster.applyButton"));
+equal(applyBtnAfter.props.disabled, false);
+applyBtnAfter.props.onClick();
+await new Promise((x) => setTimeout(x, 10));
+find(r, (e) => e.props?.type === "button" && e.props?.children === i18n.t("setup.onboarding.roster.issueButton")).props.onClick();
+await new Promise((x) => setTimeout(x, 10));
+deepEqual(calls.map((c) => c[0]), ["onboard", "apply", "upload", "apply", "issue"]);
+equal(calls[1][2], false);
+equal(calls[3][2], true);
+process.exit(0);
 `
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,
