@@ -179,9 +179,8 @@ import { renderToStaticMarkup as r } from "react-dom/server";
 const [R, RQ, RR, clientMod] = await Promise.all([
   import("react"), import("@tanstack/react-query"), import("@tanstack/react-router"), import("./src/client/index.ts"),
 ]);
-let st = new Map(), rc = new Map(), streamCalls = [], uploadedFiles = [], completeCalls = [], failRefetch = false, refetchSetup = null;
-const resetRender = () => rc.clear();
-const resetState = () => { st.clear(); rc.clear(); };
+let st = new Map(), rc = new Map(), streamCalls = [], uploadedFiles = [], completeCalls = [], failRefetch = false, refetchSetup = null, refetchCount = 0;
+const resetRender = () => rc.clear(), resetState = () => { st.clear(); rc.clear(); };
 const cacheMap = new Map();
 const makeSetup = (m3, m4) => ({
   completed: m3 === "completed" && m4 === "completed",
@@ -217,7 +216,7 @@ const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLan
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
 mock.module("@tanstack/react-router", () => ({ ...RR, Link: ({ children, to, ...p }) => R.createElement("a", { href: to, ...p }, children), useLocation: () => ({ pathname: "/onboarding", search: {} }), useNavigate: () => async () => {}, useRouter: () => ({ state: {} }) }));
 mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ org: { id: "o1", name: "星澜科技", employee_fields: [] }, roles: ["org_admin"], employeeId: "e1", memberships: [], isPending: false }) }));
-mock.module("@/hooks/useSetup", () => ({ useSetup: () => ({ isPending: false, isError: false, data: setupData, refetch: async () => { if (failRefetch) return { isError: true, error: new Error("503"), data: setupData }; if (refetchSetup) { setupData = refetchSetup; refetchSetup = null; } return { isError: false, data: setupData }; } }) }));
+mock.module("@/hooks/useSetup", () => ({ useSetup: () => ({ isPending: false, isError: false, data: setupData, refetch: async () => { refetchCount++; if (failRefetch) return { isError: true, error: new Error("503"), data: setupData }; if (refetchSetup) { setupData = refetchSetup; refetchSetup = null; } return { isError: false, data: setupData }; } }) }));
 mock.module("@/hooks/useAdminAvailability", () => ({ useAdminAvailability: () => ({ data: { available: true, reason: "" } }) }));
 mock.module("@/hooks/useCopyToClipboard", () => ({ useCopyToClipboard: () => [null, async () => true] }));
 for (const [m, k, v] of [["Model/ModelSettingForm","ModelSettingForm","MODEL_FORM"],["Onboarding/ManualDictionaryForm","ManualDictionaryForm","MANUAL_DICT"],["Onboarding/ManualOrgRosterForm","ManualOrgRosterForm","MANUAL_ROSTER"],["Onboarding/ManualGovernanceForm","ManualGovernanceForm","MANUAL_GOV"]]) mock.module("@/components/" + m, () => ({ [k]: () => R.createElement("div", null, v) }));
@@ -256,13 +255,8 @@ mock.module("@/client", () => ({
     assistantUploadAttachment: async ({ body }) => { uploadedFiles.push(body.file.name); return { data: { id: "att-yaml-1", filename: body.file.name, kind: "file", size: 120 } }; },
     assistantApplyChangeSet: async ({ path: p }) => {
       const cur = cacheMap.get("admin-change-set:o1:" + p.id);
-      if (p.id === "cs-acc-1" && !cur.confirmed_once_at) {
-        const next = { ...cur, confirmed_once_at: "2026-12-07T02:01:00Z" };
-        cacheMap.set("admin-change-set:o1:" + p.id, next);
-        return { data: { ...next, one_time: [] } };
-      }
-      const applied = { ...cur, status: "applied", confirmed_once_at: null };
-      cacheMap.set("admin-change-set:o1:" + p.id, applied);
+      if (p.id === "cs-acc-1" && !cur.confirmed_once_at) { const n = { ...cur, confirmed_once_at: "2026-12-07T02:01:00Z" }; cacheMap.set("admin-change-set:o1:" + p.id, n); return { data: { ...n, one_time: [] } }; }
+      const applied = { ...cur, status: "applied", confirmed_once_at: null }; cacheMap.set("admin-change-set:o1:" + p.id, applied);
       const one_time = p.id === "cs-acc-1" ? [{ type: "accounts_excel", filename: "batch1.xlsx", content_base64: "AA==" }] : p.id === "cs-acc-2" ? [{ type: "accounts_excel", filename: "batch2.xlsx", content_base64: "AA==" }] : [];
       return { data: { ...applied, one_time } };
     },
@@ -295,17 +289,24 @@ const clickApply = async (tree, idx, labelKey) => {
   await new Promise((res) => setTimeout(res, 15));
 };
 
-// 1. YAML upload contract in M2 Pod + tech-rnd starter streaming turn.
+// 1. YAML upload + real M2 tech-rnd & M4 standard starter streaming turns.
 resetState();
 const pod2 = EmbeddedAiPod({ orgId: "o1", milestoneKey: "capabilities", onApplied: async () => {} });
 const fileInput = find(pod2, (e) => e.type === "input" && e.props?.type === "file");
 equal(fileInput.props.accept.includes(".yaml,.yml"), true);
 fileInput.props.onChange({ target: { files: [{ name: "skills.yaml", size: 120 }], value: "x" } });
 await new Promise((res) => setTimeout(res, 15));
-equal(uploadedFiles[0], "skills.yaml");
-equal(streamCalls[0].body.attachment_ids[0], "att-yaml-1");
+equal(uploadedFiles[0], "skills.yaml"); equal(streamCalls[0].body.attachment_ids[0], "att-yaml-1");
+const b1 = streamCalls.length;
+find(pod2, (e) => e.type === "button" && r(e).includes("tech-rnd")).props.onClick();
+await Promise.resolve();
+equal(streamCalls.length, b1 + 1); equal(streamCalls.at(-1).body.page, "/admin/rules?tab=dictionary"); equal(streamCalls.at(-1).body.text.includes("tech-rnd"), true);
+resetRender(); const pod4 = EmbeddedAiPod({ orgId: "o1", milestoneKey: "governance", onApplied: async () => {} });
+find(pod4, (e) => e.type === "button" && r(e).includes(i18n.t("setup.onboarding.aiPod.governance.starters.standard.title"))).props.onClick();
+await Promise.resolve();
+equal(streamCalls.at(-1).body.page, "/admin/rules?tab=approval"); equal(streamCalls.at(-1).body.text.includes("update_approval_policy"), true);
 
-// 2. B3 full flow: Launchpad -> EmbeddedAiPod(M3) -> high-risk ChangeSetCard 2-step + GET /setup failure -> retry -> M4 still has .xlsx!
+// 2. B3 full flow: high-risk 1st confirm MUST NOT call setup.refetch or emit .xlsx; 2 batches + retry -> M4 preserves BOTH .xlsx!
 sessionMessages = [
   { role: "user", payload: { text: "issue accounts", page: "/admin/people?tab=roster" } },
   { role: "assistant", payload: { messages: [{ type: "admin_change_set", change_set: csMap["cs-acc-1"] }, { type: "admin_change_set", change_set: csMap["cs-acc-2"] }] } },
@@ -313,6 +314,8 @@ sessionMessages = [
 resetState();
 const lp1 = expand(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
 await clickApply(lp1, 0, "applyButton");
+resetRender(); equal(refetchCount, 0);
+equal(r(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" })).includes(i18n.t("adminAssistant.changeSet.downloadAccounts")), false);
 failRefetch = true;
 resetRender();
 const lp2 = expand(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
@@ -320,19 +323,17 @@ await clickApply(lp2, 0, "reconfirmButton");
 resetRender();
 const lpRetryHtml = r(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
 equal(lpRetryHtml.includes(i18n.t("setup.onboarding.launchpad.syncFailed")) && lpRetryHtml.includes(i18n.t("adminAssistant.changeSet.downloadAccounts")), true);
-// Batch 2 applied before M3 completes, then retry succeeds -> M4 expands with download button preserved.
 resetRender();
 const lp2b = expand(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
 await clickApply(lp2b, 1, "applyButton");
-failRefetch = false;
-refetchSetup = makeSetup("completed", "pending");
+failRefetch = false; refetchSetup = makeSetup("completed", "pending");
 resetRender();
 const lpRetryTree = OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" });
 find(lpRetryTree, (e) => e.props?.children === i18n.t("setup.onboarding.launchpad.retrySync")).props.onClick();
 await new Promise((res) => setTimeout(res, 15));
 resetRender();
 const lpM4Html = r(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
-equal(lpM4Html.includes("已完成 3 / 4") && lpM4Html.includes(i18n.t("adminAssistant.changeSet.downloadAccounts")), true);
+equal(lpM4Html.includes("已完成 3 / 4") && lpM4Html.split(i18n.t("adminAssistant.changeSet.downloadAccounts")).length - 1 === 2, true);
 
 // 3. B4 full flow: M4 expanded -> unrelated card & partial multi-card do NOT complete; final governance card completes M4!
 sessionMessages = [
@@ -358,7 +359,8 @@ resetState(); equal(r(OnboardingCopilot({ orgId: "o1", modelStatus: "skipped" })
 resetState(); const cop = OnboardingCopilot({ orgId: "o1", modelStatus: "completed" });
 find(cop, (e) => e.props?.["aria-expanded"] === false).props.onClick();
 resetRender(); const copOpen = OnboardingCopilot({ orgId: "o1", modelStatus: "completed" });
-equal(r(copOpen).includes("无需审批 (E51)"), true);
+const copHtml = r(copOpen);
+for (const p of ["e8Scope", "noPerfEval", "e21VsE51"]) equal(copHtml.includes(i18n.t("setup.onboarding.copilot.presets." + p + ".label")), true);
 findAll(copOpen, (e) => typeof e.props?.onClick === "function" && r(e).includes("E51"))[0].props.onClick();
 await new Promise((res) => setTimeout(res, 15));
 equal(streamCalls.some((c) => c.storageKey === "onboarding-copilot:o1" && c.body.text.includes("E51")), true);
