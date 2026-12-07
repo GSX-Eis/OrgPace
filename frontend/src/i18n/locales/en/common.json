@@ -36,6 +36,7 @@
   },
   "nav": {
     "spaces": {
+      "onboarding": "Launch",
       "collab": "Collab",
       "org": "Org",
       "plan": "Plan",
@@ -48,6 +49,7 @@
       "orgAdmin": "Org Admin"
     },
     "items": {
+      "onboardingLaunchpad": "Launchpad",
       "aiAssistant": "AI Assistant",
       "inbox": "Inbox",
       "reviews": "Reviews",

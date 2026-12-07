@@ -273,6 +273,86 @@
       },
       "saveButton": "保存治理规则",
       "saved": "治理规则已保存。"
+    },
+    "model": {
+      "aria": "配置 AI 模型",
+      "desc": "配置并启用 AI 模型后，可解锁各里程碑嵌入式 AI 引导舱与自动起草；密钥 Fernet 加密直传，绝不触碰 ~/.claude。",
+      "latencyPassed": "连通性测试通过（{{ms}} ms）：{{message}}",
+      "latencyFailed": "连通性测试失败（{{ms}} ms）：{{message}}",
+      "skipButton": "暂不配置模型，降级手动填表",
+      "enableAndNext": "启用并展开里程碑 2"
+    },
+    "day2": {
+      "aria": "Day-2 按需扩展能力",
+      "badge": "P2 · Day-2 按需开启",
+      "heading": "以下高级能力今天无需配置，进入工作台后随时可开启",
+      "hint": "避免首启过载 · 随时可在设置中补配",
+      "mcpHint": "外部 AI 工具 MCP 需部署开启 EXTERNAL_MCP_ENABLED=true 并由管理员在企业设置授权客户端，个人连接入口位于「设置 → 连接与集成」。",
+      "mcpLink": "前往个人集成设置",
+      "sourcesTitle": "Jira Cloud / DC 定时同步",
+      "sourcesDesc": "按周期拉取工作记录，辅助持续更新画像证据（绝不抓评论与工时）",
+      "imTitle": "企业微信 / Telegram / Slack",
+      "imDesc": "多 IM 通道预览确认画像，支持邮箱自动绑定或 6 位绑定码",
+      "mcpTitle": "外部 AI 工具 (MCP)",
+      "mcpDesc": "PAT（90 天）与 OAuth 2.1 + PKCE 接入，支持外部助手直提",
+      "capacityTitle": "分层预测与业务波动事件",
+      "capacityDesc": "结合部门/岗位序列做中长期负荷预测与峰值事件修正"
+    },
+    "launchpad": {
+      "pageTitle": "企业首次启动画布 - 知程",
+      "loading": "正在加载首次启动画布…",
+      "retry": "重试加载",
+      "tierP0": "P0 冷启动必配 · 模型",
+      "tierP1": "P1 首启推荐 · AI 引导舱默认展开",
+      "tierP2": "P2 Day-2 按需扩展",
+      "heroTitle": "欢迎配置「{{org}}」",
+      "heroSubtitle": "先完成第 1 步模型连通，下方每个里程碑默认提供专属「AI 快捷引导舱」，也可随时切到「手动填表（备用）」或跳过非必选步先进入工作台。",
+      "continueButton": "继续当前里程碑",
+      "enterWorkspaceDone": "完成并进入工作台",
+      "enterWorkspaceSkipRest": "跳过剩余，先进入工作台",
+      "ringCount": "已完成 {{done}} / 4",
+      "ringReady": "全部就绪，可进入工作台",
+      "ringRemaining": "还有 {{count}} 个里程碑待完成",
+      "degradedBanner": "当前未连接 AI 模型 · 里程碑 2–4 已切换至「手动填表（备用）」",
+      "degradedAction": "立即配置模型，开启 AI 引导舱",
+      "tabAi": "✦ AI 快捷引导舱（默认）",
+      "tabManual": "手动填表（备用）",
+      "aiRequiresModel": "请先在里程碑 1 配置并启用 AI 模型，再开启 AI 快捷引导舱。",
+      "goConfigModel": "前往里程碑 1 配置",
+      "aiSlotDesc": "AI 模型已连通。在引导舱全面嵌入前，可先前往管理助手对话完成此阶段配置，或直接使用右侧「手动填表（备用）」完成。",
+      "openAssistantAction": "前往管理助手完成此步",
+      "switchToManual": "切换手动填表",
+      "skipMilestone": "暂缓此步",
+      "skipGovernance": "沿用默认并跳过",
+      "statusCompleted": "已完成",
+      "statusSkipped": "已暂缓",
+      "statusPending": "待配置",
+      "milestones": {
+        "model": {
+          "title": "连接 AI 模型，解锁各阶段智能引导舱",
+          "subtitle": "支持云端 API、Ollama 本地模型、兼容接口与 ChatGPT 订阅",
+          "badge": "P0 · 冷启动必配",
+          "prompt": "帮我完成首次设置"
+        },
+        "capabilities": {
+          "title": "搭建能力词典与画像扩展字段",
+          "subtitle": "11 套内置行业模板 + 画像扩展字段；支持 AI 导入或手动启用模板",
+          "badge": "P1 · 首启推荐",
+          "prompt": "帮我配置能力词典和员工档案扩展字段"
+        },
+        "organization": {
+          "title": "导入组织架构、员工花名册与首批账号",
+          "subtitle": "支持 CSV/Excel 导入或轻量快录，自动校验 E16 必填邮箱并签发首批账号",
+          "badge": "P1 · 首启推荐",
+          "prompt": "帮我导入员工花名册并签发首批账号"
+        },
+        "governance": {
+          "title": "确认审批规则 (E21/E51)、70%/30% 负荷与外部接入",
+          "subtitle": "确认默认审批策略、企业时区、70%/30% 负荷配额与跨部门协作规则",
+          "badge": "P1/P2 · 可跳过沿用默认",
+          "prompt": "帮我配置审批规则、企业时区、负荷配额和协作策略"
+        }
+      }
     }
   }
 }
