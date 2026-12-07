@@ -527,8 +527,9 @@ def test_template_prompt_keeps_selection_in_assistant(
     ],
 )
 def test_capacity_collab_timezone_boundaries_and_pages(
-    db: Session, demo: tuple, name: str, page: str
+    db: Session, demo: tuple, client: TestClient, name: str, page: str
 ) -> None:
+    from app.authz.policies import OrgAdminRequired
     from app.domains.admin_assistant import change_set as c
     from app.domains.admin_assistant import store
     from app.domains.admin_assistant.schemas import ProposeChanges
@@ -558,25 +559,20 @@ def test_capacity_collab_timezone_boundaries_and_pages(
     )
     save_timezone(db, admin_p, OrganizationTimezone(timezone="Asia/Tokyo"))
 
-    # C1: employee and dept_manager are denied on both read and change tools.
-    for role in ("employee", "manager"):
-        role_p = principal(db, demo, role)
-        read_res = call(db, role_p, name)
-        assert "error" in read_res["data"]
-        if entry.kind == "read":
-            assert read_res["data"]["error"] == "需要企业管理员权限"
-        else:
-            with pytest.raises(Exception) as exc_info:
-                store.create_session(db, role_p)
-            assert getattr(exc_info.value, "status_code", None) in (403, 404)
-
-    # C1: cross-tenant org_admin cannot read or mutate demo org settings.
     foreign = db.exec(
         select(Organization).where(Organization.id != admin_p.org_id)
     ).first()
     assert foreign is not None
     foreign_admin = replace(admin_p, org_id=foreign.id)
+
     if entry.kind == "read":
+        # C1: employee and dept_manager are denied on read tools.
+        for role in ("employee", "manager"):
+            read_res = call(db, principal(db, demo, role), name)
+            assert read_res == {"data": {"error": "需要企业管理员权限"}}
+        # C1: cross-tenant HTTP and principal isolation on read tools.
+        _, path = entry.endpoints[0]
+        assert client.get(demo[0] + path, headers=demo[2]["foreign"]).status_code == 404
         foreign_data = call(db, foreign_admin, name)["data"]
         if name == "get_capacity_settings":
             assert foreign_data == {
@@ -613,18 +609,83 @@ def test_capacity_collab_timezone_boundaries_and_pages(
             ),
         )
         db.commit()
+        validated_args = entry.input_model.model_validate(sample_args)
+        cs_url = f"{demo[0]}/admin-assistant/change-sets/{demo_cs.id}"
+
+        # C1: employee and dept_manager cannot read, create session, propose, get/apply/discard/undo, or call handler.
+        for role in ("employee", "manager"):
+            role_p = principal(db, demo, role)
+            assert "error" in call(db, role_p, name)["data"]
+            with pytest.raises(Exception) as sess_exc:
+                store.create_session(db, role_p)
+            assert getattr(sess_exc.value, "status_code", None) in (403, 404)
+            with pytest.raises(Exception) as prop_exc:
+                c.propose(
+                    db,
+                    role_p,
+                    sid,
+                    ProposeChanges.model_validate(
+                        {"items": [{"function": name, "args": sample_args}]}
+                    ),
+                )
+            assert getattr(prop_exc.value, "status_code", None) in (403, 404)
+            for op in (
+                lambda rp=role_p: c.get(db, rp, demo_cs.id),
+                lambda rp=role_p: c.apply(db, rp, demo_cs.id, demo_cs.revision),
+                lambda rp=role_p: c.discard(db, rp, demo_cs.id),
+                lambda rp=role_p: c.undo(db, rp, demo_cs.id),
+            ):
+                with pytest.raises(c.ChangeSetError) as cs_exc:
+                    op()
+                assert cs_exc.value.status_code == 404
+            assert (
+                client.post(
+                    f"{cs_url}/apply",
+                    headers=demo[2][role],
+                    json={"revision": demo_cs.revision},
+                ).status_code
+                == 404
+            )
+            with pytest.raises(OrgAdminRequired):
+                entry.handler(db, role_p, validated_args)
+
+        # C1: cross-tenant org_admin cannot propose on demo session or get/apply/discard/undo demo changeset.
+        with pytest.raises(Exception) as foreign_prop_exc:
+            c.propose(
+                db,
+                foreign_admin,
+                sid,
+                ProposeChanges.model_validate(
+                    {"items": [{"function": name, "args": sample_args}]}
+                ),
+            )
+        assert getattr(foreign_prop_exc.value, "status_code", None) == 404
         for op in (
             lambda: c.get(db, foreign_admin, demo_cs.id),
             lambda: c.apply(db, foreign_admin, demo_cs.id, demo_cs.revision),
+            lambda: c.discard(db, foreign_admin, demo_cs.id),
+            lambda: c.undo(db, foreign_admin, demo_cs.id),
         ):
             with pytest.raises(c.ChangeSetError) as exc_info:
                 op()
             assert exc_info.value.status_code == 404
-        # Demo org settings remain untouched.
-        assert call(db, admin_p, "get_org_timezone")["data"] == {
-            "timezone": "Asia/Tokyo"
-        }
-        assert call(db, admin_p, "get_capacity_settings")["data"] == {
-            "enabled": True,
-            "default_allocation_cap_percent": 88,
-        }
+        assert (
+            client.post(
+                f"{cs_url}/apply",
+                headers=demo[2]["foreign"],
+                json={"revision": demo_cs.revision},
+            ).status_code
+            == 404
+        )
+
+    # All three settings on demo org remain untouched after rejected calls.
+    assert call(db, admin_p, "get_org_timezone")["data"] == {"timezone": "Asia/Tokyo"}
+    assert call(db, admin_p, "get_capacity_settings")["data"] == {
+        "enabled": True,
+        "default_allocation_cap_percent": 88,
+    }
+    assert call(db, admin_p, "get_collab_settings")["data"] == {
+        "enabled": True,
+        "visibility_mode": "open",
+        "approval_mode": "direct_consent",
+    }

@@ -562,17 +562,18 @@ def test_collab_settings_dynamic_risk_and_confirmation(
         {"enabled": True, "requester_policy": "everyone"},
     ],
 )
-def test_capacity_settings_rejects_invalid_and_preserves_merged_fields(
+def test_capacity_settings_rejects_invalid_args(
     db: Session, demo: tuple, bad_args: dict[str, Any]
 ) -> None:
-    p = principal(db, demo)
     with pytest.raises(c.ChangeSetError) as exc_info:
         proposal(
             db, demo, items=[{"function": "update_capacity_settings", "args": bad_args}]
         )
     assert exc_info.value.status_code == 422
 
-    # Partial update preserves untouched fields via merge_settings=True.
+
+def test_capacity_settings_preserves_merged_fields(db: Session, demo: tuple) -> None:
+    p = principal(db, demo)
     first = proposal(
         db,
         demo,
@@ -612,17 +613,18 @@ def test_capacity_settings_rejects_invalid_and_preserves_merged_fields(
         {"timezone": "Asia/Tokyo", "extra_field": "nope"},
     ],
 )
-def test_org_timezone_validation_and_multi_item_transaction(
+def test_org_timezone_rejects_invalid_args(
     db: Session, demo: tuple, bad_args: dict[str, Any]
 ) -> None:
-    p = principal(db, demo)
     with pytest.raises(c.ChangeSetError) as exc_info:
         proposal(
             db, demo, items=[{"function": "update_org_timezone", "args": bad_args}]
         )
     assert exc_info.value.status_code == 422
 
-    # Multi-item atomic commit & undo across timezone + capacity settings.
+
+def test_org_timezone_multi_item_transaction(db: Session, demo: tuple) -> None:
+    p = principal(db, demo)
     multi = proposal(
         db,
         demo,
