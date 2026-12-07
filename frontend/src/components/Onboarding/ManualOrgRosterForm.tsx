@@ -56,6 +56,8 @@ export function ManualOrgRosterForm({
   onCompleted?: () => void
 }) {
   const { t } = useTranslation()
+  const rt = (k: string, p?: Record<string, string | number>) =>
+    p ? t(`setup.onboarding.roster.${k}`, p) : t(`setup.onboarding.roster.${k}`)
   const client = useQueryClient()
   const id = useId()
   const [preview, setPreview] = useState<RosterImportPreview | null>(null)
@@ -118,7 +120,7 @@ export function ManualOrgRosterForm({
       ).data,
     onSuccess: async (res) => {
       const count = Object.values(res.summary).reduce((s, v) => s + v, 0)
-      setRosterMsg(t("setup.onboarding.roster.appliedSummary", { count }))
+      setRosterMsg(rt("appliedSummary", { count }))
       setPreview(null)
       setMassDeactivateAck(false)
       await refresh()
@@ -155,7 +157,7 @@ export function ManualOrgRosterForm({
     },
     onSuccess: async (name) => {
       if (!name) return
-      setQuickSaved(t("setup.onboarding.roster.quickSaved", { name }))
+      setQuickSaved(rt("quickSaved", { name }))
       setForm(EMPTY_FORM)
       setPreview(null)
       await refresh()
@@ -169,7 +171,7 @@ export function ManualOrgRosterForm({
         body: { regenerate_pending: false },
         responseType: "blob",
       })
-      let filename = t("setup.onboarding.roster.fallbackFilename")
+      let filename = rt("fallbackFilename")
       const enc = /filename\*=UTF-8''([^;]+)/i.exec(
         res.headers["content-disposition"] ?? "",
       )?.[1]
@@ -197,18 +199,19 @@ export function ManualOrgRosterForm({
       onCompleted?.()
     },
     onError: async (err) => {
-      if (err instanceof AxiosError && err.response?.data instanceof Blob) {
-        try {
-          err.response.data = JSON.parse(await err.response.data.text())
-        } catch {
-          // Ignore non-JSON error Blob and use fallback message.
+      let detail: unknown
+      if (err instanceof AxiosError) {
+        let data = err.response?.data
+        if (data instanceof Blob) {
+          try {
+            data = JSON.parse(await data.text())
+          } catch {
+            // Non-JSON Blob falls through to generic error handler.
+          }
         }
+        detail = data?.detail
       }
-      if (
-        err instanceof AxiosError &&
-        typeof err.response?.data?.detail === "string"
-      )
-        setIssueErr(err.response.data.detail)
+      if (typeof detail === "string") setIssueErr(detail)
       else
         handleError.call(setIssueErr, err instanceof Error ? err : new Error())
     },
@@ -222,24 +225,19 @@ export function ManualOrgRosterForm({
     [
       "department",
       t("admin.personnel.fields.department"),
-      t("setup.onboarding.roster.departmentPlaceholder"),
+      rt("departmentPlaceholder"),
     ],
-    ["email", t("setup.onboarding.roster.emailLabel"), ""],
-    ["title", t("setup.onboarding.roster.titleLabel"), ""],
+    ["email", rt("emailLabel"), ""],
+    ["title", rt("titleLabel"), ""],
   ] as const
 
   return (
-    <SectionCard
-      aria-label={t("setup.onboarding.roster.sectionAriaLabel")}
-      className="space-y-4"
-    >
+    <SectionCard aria-label={rt("sectionAriaLabel")} className="space-y-4">
       <div className="space-y-2">
-        <h3 className="text-sm font-semibold">
-          {t("setup.onboarding.roster.uploadHeading")}
-        </h3>
+        <h3 className="text-sm font-semibold">{rt("uploadHeading")}</h3>
         <div className="flex flex-wrap items-center gap-3">
           <Label htmlFor={`${id}-file`} className="sr-only">
-            {t("setup.onboarding.roster.uploadLabel")}
+            {rt("uploadLabel")}
           </Label>
           <Input
             id={`${id}-file`}
@@ -260,7 +258,7 @@ export function ManualOrgRosterForm({
           />
           {upload.isPending && (
             <span role="status" className="text-xs text-muted-foreground">
-              {t("setup.onboarding.roster.uploading")}
+              {rt("uploading")}
             </span>
           )}
         </div>
@@ -279,7 +277,7 @@ export function ManualOrgRosterForm({
                   disabled={busy}
                   onCheckedChange={(v) => setMassDeactivateAck(v === true)}
                 />
-                <span>{t("setup.onboarding.roster.massDeactivateAck")}</span>
+                <span>{rt("massDeactivateAck")}</span>
               </label>
             )}
             <div className="flex justify-end">
@@ -295,7 +293,7 @@ export function ManualOrgRosterForm({
                 }
                 onClick={() => apply.mutate(preview)}
               >
-                {t("setup.onboarding.roster.applyButton")}
+                {rt("applyButton")}
               </LoadingButton>
             </div>
           </div>
@@ -314,16 +312,14 @@ export function ManualOrgRosterForm({
           setQuickSaved("")
           const errKey = validateQuickOnboardInput(form)
           if (errKey) {
-            setQuickErr(t(`setup.onboarding.roster.${errKey}`))
+            setQuickErr(rt(errKey))
             return
           }
           setQuickErr("")
           quick.mutate()
         }}
       >
-        <h3 className="text-sm font-semibold">
-          {t("setup.onboarding.roster.quickHeading")}
-        </h3>
+        <h3 className="text-sm font-semibold">{rt("quickHeading")}</h3>
         <div className="grid gap-3 sm:grid-cols-2">
           {quickFields.map(([key, label, placeholder]) => (
             <div
@@ -366,18 +362,16 @@ export function ManualOrgRosterForm({
             loading={quick.isPending}
             disabled={busy}
           >
-            {t("setup.onboarding.roster.quickSubmit")}
+            {rt("quickSubmit")}
           </LoadingButton>
         </div>
       </form>
 
       <div className="space-y-2 border-t border-surface-border pt-4">
-        <h3 className="text-sm font-semibold">
-          {t("setup.onboarding.roster.accountsHeading")}
-        </h3>
+        <h3 className="text-sm font-semibold">{rt("accountsHeading")}</h3>
         {unissued.isPending && (
           <p role="status" className="text-xs text-muted-foreground">
-            {t("setup.onboarding.roster.loadingAccounts")}
+            {rt("loadingAccounts")}
           </p>
         )}
         {unissued.isError && (
@@ -396,10 +390,8 @@ export function ManualOrgRosterForm({
         {unissued.isSuccess && (
           <p className="text-xs text-muted-foreground">
             {unissued.data > 0
-              ? t("setup.onboarding.roster.unissuedCount", {
-                  count: unissued.data,
-                })
-              : t("setup.onboarding.roster.allIssued")}
+              ? rt("unissuedCount", { count: unissued.data })
+              : rt("allIssued")}
           </p>
         )}
         {issueErr && (
@@ -409,7 +401,7 @@ export function ManualOrgRosterForm({
         )}
         {issuedCount !== null && (
           <p role="status" className="text-sm text-primary">
-            {t("setup.onboarding.roster.issuedStatus", { count: issuedCount })}
+            {rt("issuedStatus", { count: issuedCount })}
           </p>
         )}
         <div className="flex justify-end">
@@ -420,7 +412,7 @@ export function ManualOrgRosterForm({
             disabled={busy || !unissued.isSuccess || unissued.data <= 0}
             onClick={() => issue.mutate()}
           >
-            {t("setup.onboarding.roster.issueButton")}
+            {rt("issueButton")}
           </LoadingButton>
         </div>
       </div>
