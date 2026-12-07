@@ -3,12 +3,18 @@ import { spawnSync } from "node:child_process"
 import path from "node:path"
 import { afterEach, describe, test } from "node:test"
 import i18n, { setLocale } from "@/i18n"
+import {
+  isValidCapacityCap,
+  isValidOwnerReviewDays,
+  requiresCollabRiskConfirmation,
+  validateGovernanceDraft,
+} from "./ManualGovernanceForm"
 import { validateQuickOnboardInput } from "./ManualOrgRosterForm"
 
 afterEach(() => setLocale("zh-CN", { invalidate: false }))
 
 describe("Onboarding manual fallback forms", () => {
-  test("validates E16 required email and bilingual M2/M3 keys", async () => {
+  test("validates E16 required email, capacity 50-100 bounds, collab risk gate, and Feishu ack", () => {
     const baseRoster = {
       employeeCode: "E01",
       displayName: "张三",
@@ -25,11 +31,86 @@ describe("Onboarding manual fallback forms", () => {
     )
     equal(validateQuickOnboardInput(baseRoster), null)
 
+    for (const bad of ["49", "101", "70.5", "", "abc"])
+      equal(isValidCapacityCap(bad), false)
+    for (const good of ["50", "70", "100"])
+      equal(isValidCapacityCap(good), true)
+    equal(isValidOwnerReviewDays("0"), false)
+    equal(isValidOwnerReviewDays("91"), false)
+    equal(isValidOwnerReviewDays("14"), true)
+    equal(
+      requiresCollabRiskConfirmation("department_scoped", "manager_routed"),
+      false,
+    )
+    equal(requiresCollabRiskConfirmation("open", "manager_routed"), true)
+    equal(
+      requiresCollabRiskConfirmation("department_scoped", "direct_consent"),
+      true,
+    )
+
+    const base = {
+      requireManager: true,
+      ownerReviewDays: "14",
+      timezone: "Asia/Shanghai",
+      capacityEnabled: true,
+      capacityCap: "70",
+      visibilityMode: "department_scoped" as const,
+      approvalMode: "manager_routed" as const,
+      collabRiskAck: false,
+      feishuEnabled: false,
+      feishuAppId: "",
+      feishuAppSecret: "",
+      feishuRiskAck: false,
+    }
+    equal(validateGovernanceDraft(base, false), null)
+    equal(
+      validateGovernanceDraft({ ...base, capacityCap: "49" }, false),
+      "errCapacityCap",
+    )
+    equal(
+      validateGovernanceDraft({ ...base, capacityCap: "101" }, false),
+      "errCapacityCap",
+    )
+    equal(
+      validateGovernanceDraft({ ...base, visibilityMode: "open" }, false),
+      "errCollabRiskAck",
+    )
+    equal(
+      validateGovernanceDraft(
+        { ...base, visibilityMode: "open", collabRiskAck: true },
+        false,
+      ),
+      null,
+    )
+    equal(
+      validateGovernanceDraft({ ...base, feishuEnabled: true }, false),
+      "errFeishuAck",
+    )
+    equal(
+      validateGovernanceDraft(
+        { ...base, feishuEnabled: true, feishuRiskAck: true },
+        false,
+      ),
+      "errFeishuCreds",
+    )
+    equal(
+      validateGovernanceDraft(
+        { ...base, feishuEnabled: true, feishuRiskAck: true },
+        true,
+      ),
+      null,
+    )
+  })
+
+  test("bilingual setup.onboarding keys exist in zh-CN and en", async () => {
     const keys = [
       "setup.onboarding.dictionary.saveButton",
       "setup.onboarding.roster.errEmailInvalid",
       "setup.onboarding.roster.massDeactivateAck",
       "setup.onboarding.roster.issueButton",
+      "setup.onboarding.governance.collabRiskWarning",
+      "setup.onboarding.governance.feishuRiskAck",
+      "setup.onboarding.governance.errCapacityCap",
     ]
     for (const loc of ["zh-CN", "en"] as const) {
       await setLocale(loc, { invalidate: false })
@@ -40,7 +121,7 @@ describe("Onboarding manual fallback forms", () => {
     }
   })
 
-  test("renders and submits M2 dictionary and M3 roster forms with E16 & mass deactivation gates", () => {
+  test("renders and submits all three manual fallback forms with boundary checks", () => {
     const frontendDir = path.resolve(import.meta.dirname, "../../..")
     const script = `import { mock } from "bun:test";
 import { deepEqual, equal } from "node:assert/strict";
@@ -67,6 +148,16 @@ mock.module("@tanstack/react-query", () => ({
     const k = o.queryKey[0];
     if (k === "capability-templates") return { isPending: false, error: null, data: templates };
     if (k === "accounts") return { isPending: false, error: null, data: 2 };
+    if (k === "onboarding-governance") return {
+      isPending: false, error: null,
+      data: {
+        policy: { current: { require_manager: true, owner_review_days: 14, category_overrides: {}, no_approval_category_overrides: {} } },
+        timezone: { timezone: "Asia/Shanghai" },
+        capacity: { enabled: true, default_allocation_cap_percent: 70 },
+        collab: { visibility_mode: "department_scoped", approval_mode: "manager_routed" },
+        imSettings: [{ platform: "feishu", enabled: false, has_credentials: false, email_auto_bind: true }],
+      },
+    };
     return { isPending: false, error: null, data: undefined };
   },
 }));
@@ -82,12 +173,19 @@ mock.module("@/client", () => ({
     readAccounts: async () => ({ data: { count: 2 } }),
     issueAccounts: async () => { calls.push(["issue"]); return { data: new Blob(["x"]), headers: { "x-issued-count": "2", "content-disposition": "attachment; filename*=UTF-8''accounts.xlsx" } }; },
   },
+  ApprovalPolicyService: { policyPutApprovalPolicy: async (p) => { calls.push(["policy", p.body.owner_review_days]); return { data: {} }; } },
+  DraftingSettingsService: { settingsPutOrgTimezone: async (p) => { calls.push(["tz", p.body.timezone]); return { data: {} }; } },
+  CapacityService: { putCapacitySettings: async (p) => { calls.push(["cap", p.body.default_allocation_cap_percent]); return { data: {} }; } },
+  CollabService: { putCollabSettings: async (p) => { calls.push(["collab", p.body]); return { data: {} }; } },
+  ImSettingsService: { settingsPutImSetting: async (p) => { calls.push(["im", p.body]); return { data: {} }; } },
 }));
 const find = (n, p) => { if (!n || typeof n !== "object") return null; if (Array.isArray(n)) { for (const c of n) { const h = find(c, p); if (h) return h; } return null; } return p(n) ? n : find(n.props?.children, p); };
 const { ManualDictionaryForm } = await import("./src/components/Onboarding/ManualDictionaryForm.tsx");
 const { ManualOrgRosterForm } = await import("./src/components/Onboarding/ManualOrgRosterForm.tsx");
+const { ManualGovernanceForm } = await import("./src/components/Onboarding/ManualGovernanceForm.tsx");
 const { Checkbox } = await import("./src/components/ui/checkbox.tsx");
 
+states = []; si = 0;
 let d = ManualDictionaryForm({ orgId: "o1", onCompleted: () => { completed++; } });
 equal(renderToStaticMarkup(d).includes("模板10"), true);
 find(d, (e) => e.type === "select").props.onChange({ target: { value: "tpl-2" } });
@@ -136,6 +234,23 @@ await new Promise((x) => setTimeout(x, 10));
 deepEqual(calls.map((c) => c[0]), ["onboard", "apply", "upload", "apply", "issue"]);
 equal(calls[1][2], false);
 equal(calls[3][2], true);
+
+states = []; calls = []; si = 0;
+let g = ManualGovernanceForm({ orgId: "o1", onCompleted: () => { completed++; } });
+find(g, (e) => e.props?.id === "t-cap").props.onChange({ target: { value: "49" } });
+si = 0; g = ManualGovernanceForm({ orgId: "o1", onCompleted: () => { completed++; } });
+find(g, (e) => e.type === "form").props.onSubmit({ preventDefault: () => {} });
+equal(calls.length, 0);
+find(g, (e) => e.props?.id === "t-cap").props.onChange({ target: { value: "80" } });
+find(g, (e) => e.props?.id === "t-vis").props.onChange({ target: { value: "open" } });
+si = 0; g = ManualGovernanceForm({ orgId: "o1", onCompleted: () => { completed++; } });
+find(g, (e) => e.type === "form").props.onSubmit({ preventDefault: () => {} });
+equal(calls.length, 0);
+find(g, (e) => e.props?.id === "t-cack").props.onChange(true);
+si = 0; g = ManualGovernanceForm({ orgId: "o1", onCompleted: () => { completed++; } });
+find(g, (e) => e.type === "form").props.onSubmit({ preventDefault: () => {} });
+await new Promise((x) => setTimeout(x, 10));
+deepEqual(calls.map((c) => c[0]), ["policy", "tz", "cap", "collab"]);
 process.exit(0);
 `
     const res = spawnSync(process.execPath, ["-e", script], {

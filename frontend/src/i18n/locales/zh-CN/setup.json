@@ -244,6 +244,26 @@
       "issueButton": "一键签发并下载密码表（.xlsx）",
       "issuedStatus": "已签发 {{count}} 个初始账号，请妥善保存一次性密码表。",
       "fallbackFilename": "首批员工初始账号.xlsx"
+    },
+    "governance": {
+      "sectionAriaLabel": "审批规则、负荷配额与协作策略",
+      "loading": "正在加载治理规则…",
+      "approvalHeading": "默认审批策略与时区",
+      "capacityHeading": "规划与负荷配额",
+      "collabRiskWarning": "已选择放宽跨部门可见范围（开放透明）或由员工本人直签确认，请确认知晓全员可见范围与授权变更风险。",
+      "collabRiskAck": "我已了解并确认放宽跨部门协作策略的影响",
+      "feishuHeading": "飞书快速接入（可选）",
+      "feishuEnableLabel": "启用飞书机器人入口",
+      "feishuKeepExisting": "已配置凭据；如需更新请填写新凭据，留空则保留现有凭据。",
+      "feishuRiskWarning": "启用飞书后，员工在飞书内的对话与确认信息将通过飞书开放平台传输。",
+      "feishuRiskAck": "我已确认上述外部数据外发提示",
+      "errOwnerDays": "员工确认期限须为 1–90 之间的整数。",
+      "errCapacityCap": "常规配额上限须为 50–100 之间的整数。",
+      "errCollabRiskAck": "请先勾选确认放宽跨部门协作策略的风险提示。",
+      "errFeishuAck": "启用飞书前，请先勾选外部数据外发确认。",
+      "errFeishuCreds": "首次启用飞书请填写应用标识与应用密钥。",
+      "saveButton": "保存治理规则",
+      "saved": "治理规则已保存。"
     }
   }
 }

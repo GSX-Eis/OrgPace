@@ -244,6 +244,26 @@
       "issueButton": "Issue Accounts & Download (.xlsx)",
       "issuedStatus": "Issued {{count}} initial account(s). Save the one-time password sheet securely.",
       "fallbackFilename": "initial-employee-accounts.xlsx"
+    },
+    "governance": {
+      "sectionAriaLabel": "Approval policy, capacity quota, and collaboration rules",
+      "loading": "Loading governance rules...",
+      "approvalHeading": "Default Approval Policy & Timezone",
+      "capacityHeading": "Planning & Capacity Quota",
+      "collabRiskWarning": "You selected open visibility or direct employee consent. Confirm that you understand the broader visibility and approval scope.",
+      "collabRiskAck": "I understand and confirm the impact of relaxing collaboration rules",
+      "feishuHeading": "Feishu Quick Setup (optional)",
+      "feishuEnableLabel": "Enable Feishu bot channel",
+      "feishuKeepExisting": "Credentials already stored; enter new values to update or leave blank to keep existing.",
+      "feishuRiskWarning": "Enabling Feishu sends employee bot messages and confirmation cards through the Feishu Open Platform.",
+      "feishuRiskAck": "I acknowledge this external data transfer notice",
+      "errOwnerDays": "Confirmation window must be an integer between 1 and 90.",
+      "errCapacityCap": "Regular allocation cap must be an integer between 50 and 100.",
+      "errCollabRiskAck": "Please confirm the risk notice before relaxing collaboration rules.",
+      "errFeishuAck": "Please acknowledge the external data transfer notice before enabling Feishu.",
+      "errFeishuCreds": "Enter both App ID and App Secret when enabling Feishu for the first time.",
+      "saveButton": "Save Governance Rules",
+      "saved": "Governance rules saved."
     }
   }
 }
