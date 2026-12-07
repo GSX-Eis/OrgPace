@@ -98,18 +98,24 @@ def read_setup(session: Session, org_id: UUID) -> SetupPublic:
     model_status: SetupStatus | Literal["pending"] = (
         model_step.status if model_step is not None else "pending"
     )
+    done = {SetupStatus.COMPLETED, SetupStatus.SKIPPED}
+    # Keep completed monotonic once model and approval_policy are persisted so Day-2 hires without accounts do not reopen onboarding.
+    onboarded = states.get("model") in done and states.get("approval_policy") in done
+    auto_keys = {step.key for step in steps.STEPS if step.auto}
+    pending_required = [
+        s.key
+        for s in result
+        if s.required
+        and s.status not in done
+        and not (onboarded and s.key in auto_keys)
+    ]
     return SetupPublic(
         steps=result,
-        completed=all(
-            s.status in {"completed", "skipped"} for s in result if s.required
-        ),
-        next_step_key=next(
-            (s.key for s in result if s.required and s.status == "pending"), None
-        ),
+        completed=not pending_required,
+        next_step_key=pending_required[0] if pending_required else None,
         milestones=milestones,
         model_status=model_status,
-        can_enter_workspace=model_status
-        in {SetupStatus.COMPLETED, SetupStatus.SKIPPED},
+        can_enter_workspace=model_status in done,
         all_milestones_completed=all(
             m.status == SetupStatus.COMPLETED for m in milestones
         ),

@@ -393,6 +393,60 @@ def test_completed_no_setup(
     assert sessions(client, tenant)["data"] == []
 
 
+def test_setup_retention_stays_cleaned_after_day2_hire(
+    client: TestClient, db: Session, tenant: SetupTenant
+) -> None:
+    from app.domains.org.models import Employee
+
+    sessions(client, tenant)
+    row = db.exec(
+        select(AdminAssistantSession).where(
+            AdminAssistantSession.org_id == tenant.org_id
+        )
+    ).one()
+    old = utc_now() - timedelta(days=8)
+    row.last_activity_at = old
+    message = db.exec(
+        select(AdminAssistantMessage).where(
+            AdminAssistantMessage.org_id == tenant.org_id
+        )
+    ).one()
+    message.created_at = old
+    db.add_all(
+        [
+            row,
+            message,
+            BotSetting(org_id=tenant.org_id, retention_days=0),
+            ModelSetting(
+                org_id=tenant.org_id, enabled=True, updated_by_user_id=tenant.admin_id
+            ),
+            SetupStepState(
+                org_id=tenant.org_id,
+                step_key="model",
+                status=SetupStatus.COMPLETED,
+                updated_by_user_id=tenant.admin_id,
+            ),
+            SetupStepState(
+                org_id=tenant.org_id,
+                step_key="approval_policy",
+                status=SetupStatus.COMPLETED,
+                updated_by_user_id=tenant.admin_id,
+            ),
+            Employee(
+                org_id=tenant.org_id,
+                employee_code="DAY2-001",
+                display_name="Day2未开账号员工",
+            ),
+        ]
+    )
+    db.commit()
+    assert wizard.read_setup(db, tenant.org_id).completed
+    cleanup_messages(db, utc_now())
+    db.expire_all()
+    assert messages_for(db, row) == []
+    assert sessions(client, tenant)["data"] == []
+
+
 def test_setup_session_migration(migration_engine: Engine) -> None:
     # Removing purpose preserves sessions and messages, including a setup conversation.
     from uuid import uuid4

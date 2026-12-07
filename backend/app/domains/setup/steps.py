@@ -200,7 +200,7 @@ STEPS = [
         "审批规则",
         "确认经理审批要求与员工过目期限",
         60,
-        True,
+        False,
         True,
         check_org_profile,
     ),

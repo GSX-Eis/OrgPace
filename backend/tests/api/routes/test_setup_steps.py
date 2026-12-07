@@ -28,7 +28,7 @@ from app.domains.org.models import (
     RosterImport,
 )
 from app.domains.profile.models import InferenceStatus, ProfileProgress
-from app.domains.setup import steps
+from app.domains.setup import steps, wizard
 from app.domains.setup.models import SetupStatus, SetupStepState
 from app.domains.source.models import SourceConnection, SyncRun
 from app.models import User
@@ -148,7 +148,6 @@ def test_new_setup_and_blockers(
         "capabilities",
         "roster",
         "accounts",
-        "approval_policy",
     }
     assert {s["key"] for s in data["steps"] if not s["skippable"]} == {
         "org_profile",
@@ -282,11 +281,13 @@ def test_complete_persist_and_extend(
     )
     after_model = client.get(f"{tenant.url}/setup", headers=auth).json()
     assert (
-        not after_model["completed"]
-        and after_model["next_step_key"] == "approval_policy"
+        after_model["completed"]
+        and after_model["next_step_key"] is None
         and after_model["can_enter_workspace"]
         and after_model["model_status"] == "completed"
         and not after_model["all_milestones_completed"]
+        and [m["status"] for m in after_model["milestones"]]
+        == ["completed", "completed", "completed", "pending"]
     )
     after_policy = client.post(
         f"{tenant.url}/setup/steps/approval_policy/complete", headers=auth
@@ -1068,3 +1069,142 @@ def test_auto_completed_step_cannot_be_skipped(
     assert response.json()["detail"] == "这一步已经完成"
     assert step_status() == ("completed", expected_milestone)
     assert not audits(db, tenant)
+
+
+class _FakeSetupSession:
+    def __init__(self, rows: list[SetupStepState]) -> None:
+        self.rows = rows
+
+    def exec(self, _query: object) -> object:
+        rows = self.rows
+        return type("Result", (), {"all": lambda _self: rows})()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "states,blocked,expected_completed,expected_next",
+    [
+        pytest.param(
+            {"model": "completed", "approval_policy": "completed"},
+            {"accounts"},
+            True,
+            None,
+            id="day2-new-hire-completed-policy",
+        ),
+        pytest.param(
+            {"model": "skipped", "approval_policy": "skipped"},
+            {"accounts", "capabilities", "roster"},
+            True,
+            None,
+            id="day2-new-hire-skipped-policy",
+        ),
+        pytest.param(
+            {"model": "completed"},
+            set(),
+            True,
+            None,
+            id="legacy-org-post-upgrade",
+        ),
+        pytest.param(
+            {"model": "completed"},
+            {"capabilities", "roster", "accounts"},
+            False,
+            "capabilities",
+            id="fresh-org-model-completed-only",
+        ),
+        pytest.param(
+            {"model": "skipped"},
+            {"capabilities", "roster", "accounts"},
+            False,
+            "capabilities",
+            id="fresh-org-model-skipped-only",
+        ),
+    ],
+)
+def test_setup_completed_is_sticky(
+    monkeypatch: pytest.MonkeyPatch,
+    states: dict[str, str],
+    blocked: set[str],
+    expected_completed: bool,
+    expected_next: str | None,
+) -> None:
+    org = uuid4()
+    monkeypatch.setattr(
+        steps,
+        "STEPS",
+        [
+            replace(
+                s,
+                check=lambda _s, _o, k=s.key: ["x"] if k in blocked else [],
+            )
+            for s in steps.STEPS
+        ],
+    )
+    rows = [
+        SetupStepState(
+            org_id=org,
+            step_key=k,
+            status=SetupStatus(v),
+            updated_by_user_id=uuid4(),
+        )
+        for k, v in states.items()
+    ]
+    setup = wizard.read_setup(_FakeSetupSession(rows), org)  # type: ignore[arg-type]
+    assert setup.completed is expected_completed
+    assert setup.next_step_key == expected_next
+    assert setup.can_enter_workspace is True
+    if not states.get("approval_policy"):
+        assert setup.milestones[3].key == "governance"
+        assert setup.milestones[3].status == "pending"
+        assert setup.all_milestones_completed is False
+
+
+def test_day2_hire_preserves_completed_and_tenant_isolation(
+    tenant: SetupTenant, client: TestClient, db: Session
+) -> None:
+    foreign_user_id = db.exec(
+        select(OrgMembership.user_id).where(
+            OrgMembership.org_id == tenant.foreign_org_id
+        )
+    ).one()
+    db.add_all(
+        [
+            SetupStepState(
+                org_id=tenant.foreign_org_id,
+                step_key=key,
+                status=SetupStatus.COMPLETED,
+                updated_by_user_id=foreign_user_id,
+            )
+            for key in ("model", "approval_policy")
+        ]
+    )
+    db.commit()
+    initial = client.get(f"{tenant.url}/setup", headers=tenant.auth["admin"]).json()
+    assert not initial["completed"] and initial["next_step_key"] == "model"
+
+    db.add(
+        ModelSetting(
+            org_id=tenant.org_id, enabled=True, updated_by_user_id=tenant.admin_id
+        )
+    )
+    db.add_all(
+        [
+            SetupStepState(
+                org_id=tenant.org_id,
+                step_key=key,
+                status=SetupStatus.COMPLETED,
+                updated_by_user_id=tenant.admin_id,
+            )
+            for key in ("model", "approval_policy")
+        ]
+    )
+    db.add(
+        Employee(
+            org_id=tenant.org_id,
+            employee_code="DAY2-001",
+            display_name="Day2未开账号员工",
+        )
+    )
+    db.commit()
+    after_hire = client.get(f"{tenant.url}/setup", headers=tenant.auth["admin"]).json()
+    assert after_hire["completed"] and after_hire["next_step_key"] is None
