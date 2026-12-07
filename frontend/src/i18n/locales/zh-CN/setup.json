@@ -220,7 +220,15 @@
       "extendedFieldsLabel": "画像扩展字段（白名单）",
       "saveButton": "启用模板并保存",
       "saving": "正在启用…",
-      "saved": "能力词典模板已启用。"
+      "saved": "能力词典模板已启用。",
+      "activeSummary": "当前生效词典：第 {{version}} 版 · {{count}} 项能力",
+      "keepCurrentOption": "保持当前生效词典不变（仅保存扩展字段）",
+      "overwriteWarning": "切换到内置模板将覆盖当前第 {{version}} 版能力词典并发布新版本（原有画像判断保留，未提交草稿自动同步）。",
+      "overwriteAck": "我已了解并确认使用所选模板覆盖当前生效词典",
+      "errOverwriteAck": "请先勾选确认使用所选模板覆盖当前生效词典。",
+      "saveFieldsOnlyButton": "仅保存扩展字段",
+      "savingFields": "正在保存…",
+      "fieldsSaved": "画像扩展字段已保存（当前能力词典保持不变）。"
     },
     "roster": {
       "sectionAriaLabel": "组织架构、花名册与首批账号",
@@ -279,6 +287,8 @@
       "desc": "配置并启用 AI 模型后，可解锁各里程碑嵌入式 AI 引导舱与自动起草；密钥 Fernet 加密直传，绝不触碰 ~/.claude。",
       "latencyPassed": "连通性测试通过（{{ms}} ms）：{{message}}",
       "latencyFailed": "连通性测试失败（{{ms}} ms）：{{message}}",
+      "connectFailed": "模型连通性验证失败，请检查配置并重试。",
+      "connectFailedWithReason": "模型连通性验证失败：{{message}}",
       "skipButton": "暂不配置模型，降级手动填表",
       "enableAndNext": "启用并展开里程碑 2"
     },

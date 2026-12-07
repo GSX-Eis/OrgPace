@@ -277,7 +277,7 @@ test("path 2: skip model degraded fallback, manual completion, and re-enabling A
   const dlPromise = page.waitForEvent("download")
   await issueBtn.click()
   expect(await (await dlPromise).failure()).toBeNull()
-  await expect(m3.getByText(/已签发 1 个初始账号/)).toBeVisible()
+  await expect(page.getByText(/已签发 1 个初始账号/)).toBeVisible()
   await expect(page.getByText("已完成 2 / 4", { exact: true })).toBeVisible()
 
   // Milestone 4 manual: non-default governance persistence across reload.

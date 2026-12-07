@@ -1,6 +1,7 @@
 import { useMutation } from "@tanstack/react-query"
+import { AxiosError } from "axios"
 import { ArrowUp, Sparkles, Square, X } from "lucide-react"
-import { useId, useState } from "react"
+import { useEffect, useId, useState } from "react"
 import { useTranslation } from "react-i18next"
 import type { AdminTurnInput, AdminTurnResponse, SetupPublic } from "@/client"
 import { displayInput } from "@/components/AdminAssistant/AdminAssistantPanel"
@@ -8,6 +9,7 @@ import { useStreamingTurn } from "@/components/Chat/useStreamingTurn"
 import { SetupError } from "@/components/Setup/SetupError"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { useAdminAvailability } from "@/hooks/useAdminAvailability"
 import { useSetup } from "@/hooks/useSetup"
 import { useSetupAssistantSession } from "./EmbeddedAiPod"
 
@@ -34,6 +36,7 @@ export function OnboardingCopilot({
 }) {
   const { t } = useTranslation()
   const setup = useSetup()
+  const availability = useAdminAvailability()
   const resolvedModelStatus = modelStatus ?? setup.data?.model_status
   const [open, setOpen] = useState(false)
   const [question, setQuestion] = useState("")
@@ -41,12 +44,13 @@ export function OnboardingCopilot({
   const inputId = useId()
   const storageKey = `onboarding-copilot:${orgId}`
 
-  const { sessionId, ensureSession } = useSetupAssistantSession(orgId)
+  const { sessionId, ensureSession, resetSession } =
+    useSetupAssistantSession(orgId)
   const stream = useStreamingTurn<AdminTurnInput, AdminTurnResponse>({
     storageKey,
     sessionId,
     url: (id) => `/api/v1/admin-assistant/sessions/${id}/turns?org_id=${orgId}`,
-    resolveSession: ensureSession,
+    resolveSession: (signal) => ensureSession({ signal }),
     onComplete: (_id, user, response) => {
       const reply = extractReplyText(response)
       setEntries((prev) => [
@@ -56,6 +60,11 @@ export function OnboardingCopilot({
       ])
     },
   })
+  const expired =
+    stream.error instanceof AxiosError && stream.error.response?.status === 404
+  useEffect(() => {
+    if (expired) resetSession(sessionId)
+  }, [expired, sessionId, resetSession])
 
   const ask = useMutation({
     mutationFn: (rawText: string) => {
@@ -70,7 +79,11 @@ export function OnboardingCopilot({
     },
   })
 
-  if (resolvedModelStatus !== "completed") return null
+  if (
+    resolvedModelStatus !== "completed" ||
+    availability.data?.available !== true
+  )
+    return null
 
   const ct = (k: string) => t(`setup.onboarding.copilot.${k}`)
   const busy = stream.isPending || ask.isPending

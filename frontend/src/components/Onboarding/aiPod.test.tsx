@@ -163,12 +163,86 @@ describe("Onboarding EmbeddedAiPod & OnboardingCopilot", () => {
       ],
       [{ ...ap, status: "applied" }, m4Msgs, idFn, false],
       [{ ...cap, status: "applied" }, m4Msgs, apDone, true],
+      // CB3-M4: earlier abandoned turn draft does not block new turn applied approval card.
+      [
+        { ...ap, id: "ap-new", status: "applied" },
+        [
+          asst("2026-12-07T00:05:00Z", {
+            type: "admin_change_set",
+            change_set: cs("ap-old", "update_approval_policy", "draft"),
+          }),
+          asst("2026-12-07T00:10:00Z", {
+            type: "admin_change_set",
+            change_set: cs("ap-new", "update_approval_policy", "draft"),
+          }),
+        ],
+        idFn,
+        true,
+      ],
     ] as const) {
       equal(
         canCompleteMilestoneFromCards("governance", card, msgs, resolve),
         expected,
       )
     }
+
+    // CB3-M2/M3: same-turn pending sibling draft blocks premature collapse until all cards settle.
+    const tpl = cs("tpl", "apply_capability_template")
+    const fld = cs("fld", "update_employee_fields")
+    const m2Msgs = [
+      asst(
+        "2026-12-07T00:12:00Z",
+        { type: "admin_change_set", change_set: tpl },
+        { type: "admin_change_set", change_set: fld },
+      ),
+    ]
+    const tplDone: Resolver = (x) =>
+      x.id === "tpl" ? { ...tpl, status: "applied" } : x
+    equal(
+      canCompleteMilestoneFromCards(
+        "capabilities",
+        { ...tpl, status: "applied" },
+        m2Msgs,
+        idFn,
+      ),
+      false,
+    )
+    equal(
+      canCompleteMilestoneFromCards(
+        "capabilities",
+        { ...fld, status: "applied" },
+        m2Msgs,
+        tplDone,
+      ),
+      true,
+    )
+    const ros = cs("ros", "draft_roster_from_material")
+    const acc = cs("acc-m3", "issue_accounts")
+    const m3Msgs = [
+      asst(
+        "2026-12-07T00:13:00Z",
+        { type: "admin_change_set", change_set: ros },
+        { type: "admin_change_set", change_set: acc },
+      ),
+    ]
+    equal(
+      canCompleteMilestoneFromCards(
+        "organization",
+        { ...ros, status: "applied" },
+        m3Msgs,
+        idFn,
+      ),
+      false,
+    )
+    equal(
+      canCompleteMilestoneFromCards(
+        "organization",
+        { ...acc, status: "applied" },
+        m3Msgs,
+        (x) => (x.id === "ros" ? { ...ros, status: "applied" } : x),
+      ),
+      true,
+    )
   })
 
   test("integrates OnboardingLaunchpad -> EmbeddedAiPod -> ChangeSetCard (YAML, B3 retry/batch .xlsx, B4 multi-card, Copilot)", () => {
@@ -179,7 +253,11 @@ import { renderToStaticMarkup as r } from "react-dom/server";
 const [R, RQ, RR, clientMod] = await Promise.all([
   import("react"), import("@tanstack/react-query"), import("@tanstack/react-router"), import("./src/client/index.ts"),
 ]);
-let st = new Map(), rc = new Map(), streamCalls = [], uploadedFiles = [], completeCalls = [], failRefetch = false, refetchSetup = null, refetchCount = 0;
+let st = new Map(), rc = new Map(), streamCalls = [], uploadedFiles = [], uploadedSessions = [], completeCalls = [], failRefetch = false, refetchSetup = null, refetchCount = 0;
+const storage = new Map();
+globalThis.localStorage = { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)), removeItem: (k) => storage.delete(k) };
+let convSessions = [{ id: "sess-setup", purpose: "setup", last_activity_at: "2026-12-07T00:00:00Z", turn_count: 0, preview: "" }];
+let createdSeq = 0, historyError = null;
 const resetRender = () => rc.clear(), resetState = () => { st.clear(); rc.clear(); };
 const cacheMap = new Map();
 const makeSetup = (m3, m4) => ({
@@ -235,8 +313,8 @@ mock.module("@tanstack/react-query", () => ({
   }),
   useQuery: (opts) => {
     const k = opts.queryKey[0];
-    if (k === "conversation-history") return { isPending: false, isFetching: false, isError: false, data: { data: [{ id: "sess-setup", purpose: "setup", last_activity_at: "2026-12-07T00:00:00Z", turn_count: 0, preview: "" }], retention_days: 90 } };
-    if (k === "admin-assistant-messages") return { isPending: false, isFetching: false, isError: false, data: sessionMessages };
+    if (k === "conversation-history") return { isPending: false, isFetching: false, isError: false, data: { data: convSessions, retention_days: 90 } };
+    if (k === "admin-assistant-messages") return { isPending: false, isFetching: false, isError: Boolean(historyError), error: historyError, data: historyError ? undefined : sessionMessages };
     if (k === "admin-change-set") return { isPending: false, isFetching: false, isError: false, data: cacheMap.get(opts.queryKey.join(":")) ?? csMap[opts.queryKey[2]], error: null };
     if (k === "admin-assistant-availability") return { isPending: false, isError: false, data: { available: true, reason: "" } };
     if (k === "setup") return { isPending: false, isError: false, data: setupData, refetch: async () => ({ isError: false, data: setupData }) };
@@ -251,8 +329,14 @@ mock.module("@/client", () => ({
   },
   AdminAssistantService: {
     ...clientMod.AdminAssistantService,
-    assistantListSessions: async () => ({ data: { data: [{ id: "sess-setup", purpose: "setup" }] } }),
-    assistantUploadAttachment: async ({ body }) => { uploadedFiles.push(body.file.name); return { data: { id: "att-yaml-1", filename: body.file.name, kind: "file", size: 120 } }; },
+    assistantListSessions: async () => ({ data: { data: convSessions } }),
+    assistantCreateSession: async () => {
+      createdSeq += 1;
+      const id = "sess-fallback-" + createdSeq;
+      convSessions = [{ id, purpose: null, last_activity_at: "2026-12-07T02:00:00Z", turn_count: 0, preview: "" }, ...convSessions];
+      return { data: { session_id: id } };
+    },
+    assistantUploadAttachment: async ({ path: p, body }) => { uploadedSessions.push(p.session_id); uploadedFiles.push(body.file.name); return { data: { id: "att-yaml-1", filename: body.file.name, kind: "file", size: 120 } }; },
     assistantApplyChangeSet: async ({ path: p }) => {
       const cur = cacheMap.get("admin-change-set:o1:" + p.id);
       if (p.id === "cs-acc-1" && !cur.confirmed_once_at) { const n = { ...cur, confirmed_once_at: "2026-12-07T02:01:00Z" }; cacheMap.set("admin-change-set:o1:" + p.id, n); return { data: { ...n, one_time: [] } }; }
@@ -321,21 +405,29 @@ resetRender();
 const lp2 = expand(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
 await clickApply(lp2, 0, "reconfirmButton");
 resetRender();
-const lpRetryHtml = r(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
-equal(lpRetryHtml.includes(i18n.t("setup.onboarding.launchpad.syncFailed")) && lpRetryHtml.includes(i18n.t("adminAssistant.changeSet.downloadAccounts")), true);
+// CB3: cs-acc-2 is still draft in the same turn, so card 1 does NOT collapse/refetch yet.
+equal(refetchCount, 0);
+const lpMidHtml = r(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
+equal(lpMidHtml.includes(i18n.t("adminAssistant.changeSet.downloadAccounts")), true);
+equal(lpMidHtml.includes(i18n.t("setup.onboarding.launchpad.syncFailed")), false);
 resetRender();
 const lp2b = expand(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
 await clickApply(lp2b, 1, "applyButton");
+resetRender();
+const lpRetryHtml = r(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
+equal(lpRetryHtml.includes(i18n.t("setup.onboarding.launchpad.syncFailed")) && lpRetryHtml.includes(i18n.t("adminAssistant.changeSet.downloadAccounts")), true);
 failRefetch = false; refetchSetup = makeSetup("completed", "pending");
 resetRender();
 const lpRetryTree = OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" });
 find(lpRetryTree, (e) => e.props?.children === i18n.t("setup.onboarding.launchpad.retrySync")).props.onClick();
 await new Promise((res) => setTimeout(res, 15));
+deepEqual(completeCalls, ["roster", "accounts"]);
 resetRender();
 const lpM4Html = r(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
 equal(lpM4Html.includes("已完成 3 / 4") && lpM4Html.split(i18n.t("adminAssistant.changeSet.downloadAccounts")).length - 1 === 2, true);
 
 // 3. B4 full flow: M4 expanded -> unrelated card & partial multi-card do NOT complete; final governance card completes M4!
+completeCalls = [];
 sessionMessages = [
   { role: "user", payload: { text: "gov", page: "/admin/rules?tab=approval" } },
   { role: "assistant", payload: { messages: [
@@ -364,6 +456,36 @@ for (const p of ["e8Scope", "noPerfEval", "e21VsE51"]) equal(copHtml.includes(i1
 findAll(copOpen, (e) => typeof e.props?.onClick === "function" && r(e).includes("E51"))[0].props.onClick();
 await new Promise((res) => setTimeout(res, 15));
 equal(streamCalls.some((c) => c.storageKey === "onboarding-copilot:o1" && c.body.text.includes("E51")), true);
+
+// 5. CB1: fallback session without purpose="setup" persists across remount, and 404 expiry resets & creates a fresh session.
+const { AxiosError, AxiosHeaders } = await import("axios");
+const { clearAssistantTurns } = await import("./src/components/Chat/assistantTurnStore.ts");
+clearAssistantTurns();
+storage.clear();
+convSessions = [];
+createdSeq = 0;
+uploadedSessions = [];
+sessionMessages = [];
+resetState();
+const podCold = EmbeddedAiPod({ orgId: "o-cb1", milestoneKey: "capabilities", onApplied: async () => {} });
+find(podCold, (e) => e.type === "input" && e.props?.type === "file").props.onChange({ target: { files: [{ name: "a.yaml", size: 10 }], value: "x" } });
+await new Promise((res) => setTimeout(res, 15));
+equal(uploadedSessions.at(-1), "sess-fallback-1");
+equal(storage.get("onboarding-setup-session:o-cb1"), "sess-fallback-1");
+// Remount (e.g. accordion collapse / tab switch / page reload) keeps the exact same fallback session ID.
+resetState();
+const podRemount = EmbeddedAiPod({ orgId: "o-cb1", milestoneKey: "capabilities", onApplied: async () => {} });
+find(podRemount, (e) => e.type === "input" && e.props?.type === "file").props.onChange({ target: { files: [{ name: "b.yaml", size: 10 }], value: "x" } });
+await new Promise((res) => setTimeout(res, 15));
+equal(uploadedSessions.at(-1), "sess-fallback-1");
+// 404 on history clears expired fallback session ID and creates sess-fallback-2 instead of retrying sess-fallback-1.
+historyError = new AxiosError("Not Found", undefined, undefined, undefined, { status: 404, statusText: "Not Found", headers: {}, config: { headers: new AxiosHeaders() }, data: { detail: "not found" } });
+resetRender();
+const podExpired = EmbeddedAiPod({ orgId: "o-cb1", milestoneKey: "capabilities", onApplied: async () => {} });
+find(podExpired, (e) => e.type === "input" && e.props?.type === "file").props.onChange({ target: { files: [{ name: "c.yaml", size: 10 }], value: "x" } });
+await new Promise((res) => setTimeout(res, 15));
+equal(uploadedSessions.at(-1), "sess-fallback-2");
+equal(storage.get("onboarding-setup-session:o-cb1"), "sess-fallback-2");
 process.exit(0);`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,

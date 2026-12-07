@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
-import { type SetupPublic, SetupService } from "@/client"
+import { ModelSettingService, type SetupPublic, SetupService } from "@/client"
 import { ModelSettingForm } from "@/components/Model/ModelSettingForm"
 import { SetupError } from "@/components/Setup/SetupError"
 import { Button } from "@/components/ui/button"
@@ -20,14 +20,34 @@ export function MilestoneModelCard({
   const { t } = useTranslation()
   const client = useQueryClient()
   const act = useMutation({
-    mutationFn: async (mode: "complete" | "skip") =>
-      (
-        await (mode === "skip"
-          ? SetupService.skipStep
-          : SetupService.completeStep)({
+    mutationFn: async (mode: "complete" | "skip") => {
+      if (mode === "skip") {
+        return (
+          await SetupService.skipStep({
+            path: { org_id: orgId, key: "model" },
+          })
+        ).data
+      }
+      const check = (
+        await ModelSettingService.settingTestModelSetting({
+          path: { org_id: orgId },
+        })
+      ).data
+      if (!check.ok) {
+        throw new Error(
+          check.message
+            ? t("setup.onboarding.model.connectFailedWithReason", {
+                message: check.message,
+              })
+            : t("setup.onboarding.model.connectFailed"),
+        )
+      }
+      return (
+        await SetupService.completeStep({
           path: { org_id: orgId, key: "model" },
         })
-      ).data,
+      ).data
+    },
     onSuccess: async (data, mode) => {
       client.setQueryData(["setup", orgId], data)
       await Promise.all(
