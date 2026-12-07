@@ -204,11 +204,7 @@ for (const [id, v] of Object.entries(csMap)) cacheMap.set("admin-change-set:o1:"
 let sessionMessages = [];
 mock.module("react", () => ({
   ...R,
-  useId: () => "id",
-  useRef: (x) => ({ current: x }),
-  useEffect: () => {},
-  useLayoutEffect: () => {},
-  useSyncExternalStore: (_sub, get) => get(),
+  useId: () => "id", useRef: (x) => ({ current: x }), useEffect: () => {}, useLayoutEffect: () => {}, useSyncExternalStore: (_sub, get) => get(),
   useState: (x) => {
     const loc = (new Error().stack || "").split("\\n")[2] || String(rc.size);
     const n = (rc.get(loc) ?? 0) + 1; rc.set(loc, n);
@@ -224,10 +220,7 @@ mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ org: { id: "o1", name: "
 mock.module("@/hooks/useSetup", () => ({ useSetup: () => ({ isPending: false, isError: false, data: setupData, refetch: async () => { if (failRefetch) return { isError: true, error: new Error("503"), data: setupData }; if (refetchSetup) { setupData = refetchSetup; refetchSetup = null; } return { isError: false, data: setupData }; } }) }));
 mock.module("@/hooks/useAdminAvailability", () => ({ useAdminAvailability: () => ({ data: { available: true, reason: "" } }) }));
 mock.module("@/hooks/useCopyToClipboard", () => ({ useCopyToClipboard: () => [null, async () => true] }));
-mock.module("@/components/Model/ModelSettingForm", () => ({ ModelSettingForm: () => R.createElement("div", null, "MODEL_FORM") }));
-mock.module("@/components/Onboarding/ManualDictionaryForm", () => ({ ManualDictionaryForm: () => R.createElement("div", null, "MANUAL_DICT") }));
-mock.module("@/components/Onboarding/ManualOrgRosterForm", () => ({ ManualOrgRosterForm: () => R.createElement("div", null, "MANUAL_ROSTER") }));
-mock.module("@/components/Onboarding/ManualGovernanceForm", () => ({ ManualGovernanceForm: () => R.createElement("div", null, "MANUAL_GOV") }));
+for (const [m, k, v] of [["Model/ModelSettingForm","ModelSettingForm","MODEL_FORM"],["Onboarding/ManualDictionaryForm","ManualDictionaryForm","MANUAL_DICT"],["Onboarding/ManualOrgRosterForm","ManualOrgRosterForm","MANUAL_ROSTER"],["Onboarding/ManualGovernanceForm","ManualGovernanceForm","MANUAL_GOV"]]) mock.module("@/components/" + m, () => ({ [k]: () => R.createElement("div", null, v) }));
 mock.module("@tanstack/react-query", () => ({
   ...RQ,
   useQueryClient: () => ({

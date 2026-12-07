@@ -180,8 +180,19 @@ def test_private_api_and_snapshots(
 @pytest.mark.parametrize(
     "ext",
     [
-        "csv", "txt", "md", "json", "yaml", "yml",
-        "xlsx", "docx", "pdf", "png", "jpeg", "webp", "gif",
+        "csv",
+        "txt",
+        "md",
+        "json",
+        "yaml",
+        "yml",
+        "xlsx",
+        "docx",
+        "pdf",
+        "png",
+        "jpeg",
+        "webp",
+        "gif",
     ],
 )
 def test_types_and_extraction(minimal_demo: tuple, db: Session, ext: str) -> None:
