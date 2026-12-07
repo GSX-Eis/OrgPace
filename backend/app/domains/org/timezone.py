@@ -2,6 +2,7 @@ from uuid import UUID
 
 from sqlmodel import Session, select
 
+from app.authz.deps import OrgAdminRequired
 from app.authz.principal import Principal
 from app.domains.audit.service import record_audit
 from app.domains.org.models import Organization
@@ -17,8 +18,14 @@ def read_timezone(session: Session, org_id: UUID) -> OrganizationTimezone:
 
 
 def save_timezone(
-    session: Session, principal: Principal, body: OrganizationTimezone
+    session: Session,
+    principal: Principal,
+    body: OrganizationTimezone,
+    *,
+    commit: bool = True,
 ) -> OrganizationTimezone:
+    if not principal.is_org_admin or principal.user_id is None:
+        raise OrgAdminRequired()
     org = lock_org(session, principal.org_id)
     if org.timezone != body.timezone:
         before = org.timezone
@@ -34,5 +41,8 @@ def save_timezone(
             target_id=str(principal.org_id),
             details={"before": {"timezone": before}, "after": body.model_dump()},
         )
-    session.commit()
+    if commit:
+        session.commit()
+    else:
+        session.flush()
     return body
