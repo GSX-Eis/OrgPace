@@ -319,6 +319,8 @@
       "tabManual": "手动填表（备用）",
       "aiRequiresModel": "请先在里程碑 1 配置并启用 AI 模型，再开启 AI 快捷引导舱。",
       "goConfigModel": "前往里程碑 1 配置",
+      "syncFailed": "规则已保存，但登记里程碑完成失败，请重试完成登记。",
+      "retrySync": "重试完成登记",
       "aiSlotDesc": "AI 模型已连通。在引导舱全面嵌入前，可先前往管理助手对话完成此阶段配置，或直接使用右侧「手动填表（备用）」完成。",
       "openAssistantAction": "前往管理助手完成此步",
       "switchToManual": "切换手动填表",

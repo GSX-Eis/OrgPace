@@ -319,6 +319,8 @@
       "tabManual": "Manual Form (Fallback)",
       "aiRequiresModel": "Please configure and enable an AI model in Milestone 1 before opening the AI Quick Pod.",
       "goConfigModel": "Go to Milestone 1",
+      "syncFailed": "Saved changes, but failed to record milestone completion. Please retry.",
+      "retrySync": "Retry completion",
       "aiSlotDesc": "AI model is ready. Use the Admin Assistant conversation for this milestone, or switch to Manual Form (Fallback) to finish directly.",
       "openAssistantAction": "Open Admin Assistant for This Step",
       "switchToManual": "Switch to Manual Form",

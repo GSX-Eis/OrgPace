@@ -1,5 +1,4 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { type SetupPublic, SetupService } from "@/client"
 import { ModelSettingForm } from "@/components/Model/ModelSettingForm"
@@ -20,11 +19,6 @@ export function MilestoneModelCard({
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
-  const [tested, setTested] = useState<{
-    ok: boolean
-    message: string
-    latencyMs: number
-  } | null>(null)
   const act = useMutation({
     mutationFn: async (mode: "complete" | "skip") =>
       (
@@ -55,24 +49,7 @@ export function MilestoneModelCard({
       <p className="text-xs text-muted-foreground">
         {t("setup.onboarding.model.desc")}
       </p>
-      <ModelSettingForm orgId={orgId} onTested={setTested} />
-      {tested && (
-        <p
-          role="status"
-          className={
-            tested.ok
-              ? "text-xs font-medium text-emerald-700 dark:text-emerald-300"
-              : "text-xs font-medium text-destructive"
-          }
-        >
-          {t(
-            tested.ok
-              ? "setup.onboarding.model.latencyPassed"
-              : "setup.onboarding.model.latencyFailed",
-            { ms: tested.latencyMs, message: tested.message },
-          )}
-        </p>
-      )}
+      <ModelSettingForm orgId={orgId} showTestLatency />
       <SetupError error={act.error} />
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-surface-border pt-3">
         <div>

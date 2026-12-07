@@ -14,6 +14,7 @@ import {
   type SetupPublic,
   SetupService,
 } from "@/client"
+import { capacityKeys } from "@/components/Capacity/queries"
 import { useCapacitySettings } from "@/components/Capacity/shared"
 import {
   SectionCard,
@@ -77,6 +78,65 @@ export function resolveExpandedMilestone(
     : (milestones.find((m) => m.status === "pending")?.key ?? null)
 }
 
+export function unwrapSetupRefetch(res: {
+  isError?: boolean
+  error?: unknown
+  data?: SetupPublic
+}): SetupPublic {
+  if (res.isError) throw res.error ?? new Error("Setup refresh failed")
+  if (!res.data) throw new Error("Setup refresh returned empty data")
+  return res.data
+}
+
+export function resolveWorkspaceDestination(
+  capacityEnabled: boolean | undefined,
+  opts: { employeeId?: string | null; roles: ReadonlyArray<string> },
+): { to: "/collab" } | { to: "/assistant"; search: { mode: "admin" } } {
+  const canPlan = Boolean(
+    capacityEnabled &&
+      (opts.employeeId ||
+        opts.roles.includes("org_admin") ||
+        opts.roles.includes("dept_manager")),
+  )
+  return canPlan
+    ? { to: "/collab" }
+    : { to: "/assistant", search: { mode: "admin" } }
+}
+
+const toErr = (e: unknown): Error =>
+  e instanceof Error ? e : new Error(String(e))
+
+export async function skipStepsProgressively({
+  initialSetup,
+  stepKeys,
+  skipStep,
+  refetchSetup,
+  onSync,
+}: {
+  initialSetup: SetupPublic
+  stepKeys: ReadonlyArray<string>
+  skipStep: (key: string) => Promise<SetupPublic>
+  refetchSetup: () => Promise<SetupPublic>
+  onSync: (latest: SetupPublic) => void
+}): Promise<{ setup: SetupPublic; failedKey?: string; error?: Error }> {
+  let latest = initialSetup
+  for (const key of stepKeys) {
+    try {
+      latest = await skipStep(key)
+      onSync(latest)
+    } catch (error) {
+      try {
+        latest = await refetchSetup()
+        onSync(latest)
+      } catch {
+        // Keep most recent synced authoritative setup if recovery GET fails.
+      }
+      return { setup: latest, failedKey: key, error: toErr(error) }
+    }
+  }
+  return { setup: latest }
+}
+
 /** Authoritative progression: advance only after GET /setup confirms status === "completed". */
 export async function advanceMilestoneAfterRefresh({
   milestoneKey,
@@ -92,13 +152,23 @@ export async function advanceMilestoneAfterRefresh({
   advanced: boolean
   nextExpanded?: MilestoneKey | null
   setup?: SetupPublic
+  error?: Error
 }> {
   const m = setupBefore?.milestones.find((x) => x.key === milestoneKey)
   const stepMap = new Map(setupBefore?.steps.map((s) => [s.key, s.status]))
   const keys = m?.step_keys ?? []
+  let stepError: Error | undefined
   if (milestoneKey === "governance") {
-    for (const k of keys.length ? keys : ["approval_policy"])
-      if (stepMap.get(k) !== "completed") await completeStep(k)
+    for (const k of keys.length ? keys : ["approval_policy"]) {
+      if (stepMap.get(k) !== "completed") {
+        try {
+          await completeStep(k)
+        } catch (err) {
+          stepError = toErr(err)
+          break
+        }
+      }
+    }
   } else {
     for (const k of keys) {
       if (stepMap.get(k) === "skipped") {
@@ -113,9 +183,11 @@ export async function advanceMilestoneAfterRefresh({
   let refreshed: SetupPublic | undefined
   try {
     refreshed = await refetchSetup()
-  } catch {
-    return { advanced: false }
+  } catch (err) {
+    return { advanced: false, error: stepError ?? toErr(err) }
   }
+  if (stepError !== undefined)
+    return { advanced: false, setup: refreshed, error: stepError }
   const current = refreshed?.milestones.find((x) => x.key === milestoneKey)
   return refreshed && current?.status === "completed"
     ? {
@@ -166,6 +238,10 @@ export function OnboardingLaunchpad({
     Partial<Record<PodMilestoneKey, "ai" | "manual">>
   >({})
   const [aiBlocked, setAiBlocked] = useState<PodMilestoneKey | null>(null)
+  const [syncError, setSyncError] = useState<{
+    key: PodMilestoneKey
+    error: Error
+  } | null>(null)
 
   const invalidate = () =>
     Promise.all(
@@ -173,20 +249,31 @@ export function OnboardingLaunchpad({
         ["admin-overview", orgId],
         ["admin-assistant-availability", orgId],
         ["conversation-history", orgId, true],
+        capacityKeys.settings(orgId),
+        ["onboarding-governance", orgId],
       ].map((queryKey) => client.invalidateQueries({ queryKey })),
     )
 
-  const skipSteps = async (keys: string[]) => {
-    let latest = setup.data
-    for (const key of keys)
-      latest = (await SetupService.skipStep({ path: { org_id: orgId, key } }))
-        .data
-    return latest
+  const runSkip = async (stepKeys: string[]) => {
+    if (!setup.data) throw new Error("Setup not loaded")
+    setSyncError(null)
+    const res = await skipStepsProgressively({
+      initialSetup: setup.data,
+      stepKeys,
+      skipStep: async (key) =>
+        (await SetupService.skipStep({ path: { org_id: orgId, key } })).data,
+      refetchSetup: async () =>
+        unwrapSetupRefetch(await setup.refetch({ throwOnError: true })),
+      onSync: (latest) => client.setQueryData(["setup", orgId], latest),
+    })
+    await invalidate()
+    if (res.error !== undefined) throw res.error
+    return res.setup
   }
 
   const skipMilestone = useMutation({
     mutationFn: (m: SetupMilestonePublic) =>
-      skipSteps(
+      runSkip(
         setup.data?.steps
           .filter(
             (s) =>
@@ -196,34 +283,31 @@ export function OnboardingLaunchpad({
           )
           .map((s) => s.key) ?? [],
       ),
-    onSuccess: async (latest, m) => {
-      if (latest) client.setQueryData(["setup", orgId], latest)
-      await invalidate()
-      setManualExpanded(NEXT_MILESTONE[m.key])
-    },
+    onSuccess: async (_, m) => setManualExpanded(NEXT_MILESTONE[m.key]),
   })
 
   const enterWorkspace = useMutation({
     mutationFn: () =>
-      skipSteps(
+      runSkip(
         setup.data?.steps
           .filter((s) => s.required && s.skippable && s.status === "pending")
           .map((s) => s.key) ?? [],
       ),
     onSuccess: async (latest) => {
-      if (latest) client.setQueryData(["setup", orgId], latest)
-      await invalidate()
-      const canPlan = Boolean(
-        capacity.data?.enabled &&
-          (employeeId ||
-            roles.includes("org_admin") ||
-            roles.includes("dept_manager")),
-      )
-      await navigate(
-        canPlan
-          ? { to: "/collab", replace: true }
-          : { to: "/assistant", search: { mode: "admin" }, replace: true },
-      )
+      if (!latest.completed) return
+      const freshCap =
+        (await capacity.refetch()).data ??
+        client.getQueryData<{ enabled?: boolean }>(
+          capacityKeys.settings(orgId),
+        ) ??
+        capacity.data
+      await navigate({
+        ...resolveWorkspaceDestination(freshCap?.enabled, {
+          employeeId,
+          roles,
+        }),
+        replace: true,
+      })
     },
   })
 
@@ -258,15 +342,21 @@ export function OnboardingLaunchpad({
   const expandedKey = resolveExpandedMilestone(milestones, manualExpanded)
 
   const handleCallback = async (milestoneKey: PodMilestoneKey) => {
+    setSyncError(null)
     const res = await advanceMilestoneAfterRefresh({
       milestoneKey,
       setupBefore: setup.data,
       completeStep: (key) =>
         SetupService.completeStep({ path: { org_id: orgId, key } }),
-      refetchSetup: async () => (await setup.refetch()).data,
+      refetchSetup: async () =>
+        unwrapSetupRefetch(await setup.refetch({ throwOnError: true })),
     })
     if (res.setup) client.setQueryData(["setup", orgId], res.setup)
     await invalidate()
+    if (res.error !== undefined) {
+      setSyncError({ key: milestoneKey, error: res.error })
+      return
+    }
     if (res.advanced && res.nextExpanded !== undefined)
       setManualExpanded(res.nextExpanded)
   }
@@ -600,6 +690,22 @@ export function OnboardingLaunchpad({
                           </div>
                         )}
                         {renderPodContent(podKey, tab)}
+                        {syncError?.key === podKey && (
+                          <div className={AMBER}>
+                            <div className="min-w-0 flex-1 space-y-1 text-xs">
+                              <p className="font-medium">{lt("syncFailed")}</p>
+                              <SetupError error={syncError.error} />
+                            </div>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => void handleCallback(podKey)}
+                            >
+                              {lt("retrySync")}
+                            </Button>
+                          </div>
+                        )}
                       </>
                     )
                   )}

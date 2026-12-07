@@ -15,6 +15,7 @@ import {
   timezoneIds,
   timezoneLabel,
 } from "@/components/Admin/OrganizationTimezoneSettings"
+import { capacityKeys } from "@/components/Capacity/queries"
 import { SectionCard } from "@/components/Common/WorkbenchPrimitives"
 import { SetupError } from "@/components/Setup/SetupError"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -202,16 +203,16 @@ export function ManualGovernanceForm({
       const org = { org_id: orgId }
       const run = async (
         step: StepKey,
-        key: string,
+        key: readonly unknown[],
         fn: () => Promise<unknown>,
       ) => {
         if (done[step]) return
         await fn()
         done[step] = true
         setSavedSteps({ ...done })
-        await client.invalidateQueries({ queryKey: [key, orgId] })
+        await client.invalidateQueries({ queryKey: key })
       }
-      await run("policy", "approval-policy", () =>
+      await run("policy", ["approval-policy", orgId], () =>
         ApprovalPolicyService.policyPutApprovalPolicy({
           path: org,
           body: {
@@ -223,22 +224,24 @@ export function ManualGovernanceForm({
           },
         }),
       )
-      await run("timezone", "org-timezone", () =>
+      await run("timezone", ["org-timezone", orgId], () =>
         DraftingSettingsService.settingsPutOrgTimezone({
           path: org,
           body: { timezone: draft.timezone },
         }),
       )
-      await run("capacity", "capacity", () =>
-        CapacityService.putCapacitySettings({
+      await run("capacity", capacityKeys.settings(orgId), async () => {
+        const { data } = await CapacityService.putCapacitySettings({
           path: org,
           body: {
             enabled: draft.capacityEnabled,
             default_allocation_cap_percent: Number(draft.capacityCap.trim()),
           },
-        }),
-      )
-      await run("collab", "collab", () =>
+        })
+        client.setQueryData?.(capacityKeys.settings(orgId), data)
+        client.removeQueries?.({ queryKey: capacityKeys.all(orgId) })
+      })
+      await run("collab", ["collab", orgId], () =>
         CollabService.putCollabSettings({
           path: org,
           body: {
@@ -250,7 +253,7 @@ export function ManualGovernanceForm({
       if (draft.feishuEnabled || feishu?.enabled) {
         const appId = draft.feishuAppId.trim()
         const appSecret = draft.feishuAppSecret.trim()
-        await run("feishu", "im-settings", () =>
+        await run("feishu", ["im-settings", orgId], () =>
           ImSettingsService.settingsPutImSetting({
             path: { org_id: orgId, platform: "feishu" },
             body: {

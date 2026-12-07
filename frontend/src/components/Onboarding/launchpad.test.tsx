@@ -7,6 +7,9 @@ import {
   advanceMilestoneAfterRefresh,
   resolveEffectiveTab,
   resolveExpandedMilestone,
+  resolveWorkspaceDestination,
+  skipStepsProgressively,
+  unwrapSetupRefetch,
 } from "./OnboardingLaunchpad"
 
 afterEach(() => setLocale("zh-CN", { invalidate: false }))
@@ -125,6 +128,90 @@ describe("OnboardingLaunchpad authoritative flow & guards", () => {
     equal(r4.nextExpanded, null)
   })
 
+  test("M4 failed completion keeps milestone open", async () => {
+    const before = makeSetup("completed", "completed", "completed", "pending")
+    const result = await advanceMilestoneAfterRefresh({
+      milestoneKey: "governance",
+      setupBefore: before,
+      completeStep: async () => {
+        throw new Error("503")
+      },
+      refetchSetup: async () => before,
+    })
+    equal(result.advanced, false)
+    equal(result.nextExpanded, undefined)
+  })
+
+  test("unwrapSetupRefetch blocks cached completion on GET failure and skipStepsProgressively recovers from 409", async () => {
+    const cachedDone = makeSetup("completed", "completed")
+    const errRes = await advanceMilestoneAfterRefresh({
+      milestoneKey: "capabilities",
+      setupBefore: makeSetup("completed", "pending"),
+      completeStep: async () => {},
+      refetchSetup: async () =>
+        unwrapSetupRefetch({
+          isError: true,
+          error: new Error("503"),
+          data: cachedDone,
+        }),
+    })
+    equal(errRes.advanced, false)
+    equal(errRes.nextExpanded, undefined)
+
+    const synced: string[] = []
+    const s1 = makeSetup("completed", "completed", "skipped", "pending")
+    s1.steps[2].status = "skipped"
+    s1.steps[3].status = "pending"
+    const s2 = {
+      ...makeSetup("completed", "completed", "completed", "pending"),
+      steps: s1.steps.map((s) =>
+        s.key === "accounts" ? { ...s, status: "completed" as const } : s,
+      ),
+    }
+    const r409 = await skipStepsProgressively({
+      initialSetup: makeSetup("completed", "completed", "pending"),
+      stepKeys: ["roster", "accounts", "approval_policy"],
+      skipStep: async (k) => {
+        if (k === "roster") return s1
+        throw new Error("409")
+      },
+      refetchSetup: async () => s2,
+      onSync: (st) =>
+        synced.push(st.steps.map((s) => `${s.key}:${s.status}`).join(",")),
+    })
+    equal(r409.failedKey, "accounts")
+    equal(synced.length, 2)
+    equal(synced[0].includes("roster:skipped"), true)
+    equal(synced[1].includes("accounts:completed"), true)
+
+    const retried: string[] = []
+    const retryKeys = r409.setup.steps
+      .filter((s) => s.skippable && s.status === "pending")
+      .map((s) => s.key)
+    deepEqual(retryKeys, ["approval_policy"])
+    const s3 = { ...s2, completed: true }
+    const rRetry = await skipStepsProgressively({
+      initialSetup: r409.setup,
+      stepKeys: retryKeys,
+      skipStep: async (k) => {
+        retried.push(k)
+        return s3
+      },
+      refetchSetup: async () => s3,
+      onSync: () => {},
+    })
+    deepEqual(retried, ["approval_policy"])
+    equal(rRetry.setup.completed, true)
+
+    deepEqual(resolveWorkspaceDestination(false, { roles: ["org_admin"] }), {
+      to: "/assistant",
+      search: { mode: "admin" },
+    })
+    deepEqual(resolveWorkspaceDestination(true, { roles: ["org_admin"] }), {
+      to: "/collab",
+    })
+  })
+
   test("enforces C2/C3/C4 rules and bilingual keys", async () => {
     equal(
       resolveExpandedMilestone(makeSetup("pending").milestones, undefined),
@@ -167,7 +254,7 @@ const make = (m, rest = "pending", extra = {}) => ({
 mock.module("react", () => ({ ...R, useId: () => "id", useState: (x) => { const i = si++; if (!(i in st)) st[i] = typeof x === "function" ? x() : x; return [st[i], (v) => { st[i] = typeof v === "function" ? v(st[i]) : v; }]; } }));
 const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
-mock.module("@tanstack/react-router", () => ({ Link: ({ children, to, ...p }) => R.createElement("a", { href: to, ...p }, children), useLocation: () => ({ pathname: "/collab", search: {} }), useNavigate: () => async () => {} }));
+mock.module("@tanstack/react-router", () => ({ createFileRoute: () => (o) => ({ options: o }), Navigate: ({ to }) => R.createElement("div", { "data-redirect": to }), Link: ({ children, to, ...p }) => R.createElement("a", { href: to, ...p }, children), useLocation: () => ({ pathname: "/collab", search: {} }), useNavigate: () => async () => {} }));
 mock.module("@tanstack/react-query", () => ({ ...RQ, useQueryClient: () => ({ setQueryData: () => {}, invalidateQueries: async () => {} }), useMutation: () => ({ isPending: false, error: null, mutate: () => {} }), useQuery: (o) => ({ isPending: false, isError: false, data: o.queryKey[0] === "setup" ? sd : { enabled: true }, refetch: async () => ({ data: sd }) }) }));
 mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ org: { id: "o1", name: "星澜科技", employee_fields: [] }, roles, employeeId: "e1", memberships: [], isPending: false }) }));
 mock.module("@/hooks/useInbox", () => ({ useInbox: () => ({ data: { unread_count: 0 } }) }));
@@ -178,12 +265,15 @@ mock.module("@/components/Onboarding/ManualDictionaryForm", () => ({ ManualDicti
 mock.module("@/components/Onboarding/ManualOrgRosterForm", () => ({ ManualOrgRosterForm: () => R.createElement("div", null, "MANUAL_ROSTER") }));
 mock.module("@/components/Onboarding/ManualGovernanceForm", () => ({ ManualGovernanceForm: () => R.createElement("div", null, "MANUAL_GOV") }));
 const { OnboardingLaunchpad } = await import("./src/components/Onboarding/OnboardingLaunchpad.tsx");
+const { Route: OnboardingRoute } = await import("./src/routes/_layout/onboarding.tsx");
+const OnboardingPage = OnboardingRoute.options.component;
 const { useWorkspaceNavigation } = await import("./src/components/Sidebar/SpacePanel.tsx");
 const { Main } = await import("./src/components/Sidebar/Main.tsx");
 const find = (n, p) => (!n || typeof n !== "object") ? null : Array.isArray(n) ? n.reduce((a, c) => a ?? find(c, p), null) : p(n) ? n : find(n.props?.children, p);
 sd = make("completed", "skipped", { completed: true, all_milestones_completed: false });
-roles = ["employee"]; equal(useWorkspaceNavigation().destinations.onboarding, undefined);
-roles = ["org_admin"]; const navInc = useWorkspaceNavigation(); equal(navInc.destinations.onboarding?.dot, true);
+for (const nr of [["employee"], ["dept_manager"]]) { roles = nr; equal(useWorkspaceNavigation().destinations.onboarding, undefined); equal(r(OnboardingPage()).includes('data-redirect="/"'), true); }
+roles = ["org_admin"]; equal(r(OnboardingPage()).includes("欢迎配置「星澜科技」"), true);
+const navInc = useWorkspaceNavigation(); equal(navInc.destinations.onboarding?.dot, true);
 equal(r(Main({ space: "onboarding", active: "collab", ...navInc.destinations.onboarding })).includes("onboarding-progress-dot"), true);
 sd = make("completed", "completed", { completed: true, all_milestones_completed: true });
 equal(r(Main({ space: "onboarding", active: "collab", ...useWorkspaceNavigation().destinations.onboarding })).includes("onboarding-progress-dot"), false);
