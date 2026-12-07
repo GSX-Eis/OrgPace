@@ -49,6 +49,7 @@ test("M3: setup, mandatory model, mobile form and bot", async ({
     new URL("/qingli-saas", jiraTestUrl).href,
     "jira-admin@example.com",
     "mock-cloud-token",
+    "2025-06-01",
   )
   await syncJira(page)
   await page.screenshot({

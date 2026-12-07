@@ -23,10 +23,17 @@ for (const deployment of ["cloud", "data_center"]) {
       .getByRole("button", { name: `配置 ${name}`, exact: true })
       .click()
     if (deployment === "cloud") {
-      await saveCloud(page, base, "jira-admin@example.com", "mock-cloud-token")
+      await saveCloud(
+        page,
+        base,
+        "jira-admin@example.com",
+        "mock-cloud-token",
+        "2025-06-01",
+      )
     } else {
       await page.getByLabel("站点地址").fill(base)
       await page.getByLabel("个人访问令牌", { exact: true }).fill("mock-dc-pat")
+      await page.getByLabel("首次同步的起始日期").fill("2025-06-01")
       await page.getByRole("button", { name: "保存", exact: true }).click()
       await expect(page.getByText("Jira 配置已保存。")).toBeVisible()
     }
@@ -103,7 +110,13 @@ test("Cloud connection, secret preservation, sync and complete source step", asy
   await expect(
     page.getByText("如果暂时接不上，可以先导入工作记录文件。"),
   ).toBeVisible()
-  await saveCloud(page, base, "jira-admin@example.com", "mock-cloud-token")
+  await saveCloud(
+    page,
+    base,
+    "jira-admin@example.com",
+    "mock-cloud-token",
+    "2025-06-01",
+  )
   await page.reload()
   await page
     .getByRole("button", { name: "配置 Jira Cloud", exact: true })
