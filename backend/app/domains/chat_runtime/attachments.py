@@ -62,6 +62,8 @@ MIME = {
     "txt": "text/plain",
     "md": "text/markdown",
     "json": "application/json",
+    "yaml": "application/yaml",
+    "yml": "application/yaml",
     "pdf": "application/pdf",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -182,7 +184,7 @@ def manifest(db: Session, p: Principal, kind: SessionKind, session_id: UUID) -> 
 
 
 def _chunks(ext: str, data: bytes) -> Generator[str]:
-    if ext in ("csv", "txt", "md", "json"):
+    if ext in ("csv", "txt", "md", "json", "yaml", "yml"):
         try:
             yield data.decode("utf-8")
         except UnicodeDecodeError:

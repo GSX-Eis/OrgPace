@@ -1,19 +1,16 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { Link, useNavigate } from "@tanstack/react-router"
-import {
-  AlertTriangle,
-  Check,
-  ChevronDown,
-  ChevronUp,
-  Sparkles,
-} from "lucide-react"
+import { useNavigate } from "@tanstack/react-router"
+import { AlertTriangle, Check, ChevronDown, ChevronUp, X } from "lucide-react"
 import { type ReactNode, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
+  type ChangeSetApplied,
+  type ChangeSetPublic,
   type SetupMilestonePublic,
   type SetupPublic,
   SetupService,
 } from "@/client"
+import { OneTimeOutputCards } from "@/components/AdminAssistant/ChangeSetCard"
 import { capacityKeys } from "@/components/Capacity/queries"
 import { useCapacitySettings } from "@/components/Capacity/shared"
 import {
@@ -28,6 +25,7 @@ import { useOrg } from "@/hooks/useOrg"
 import { useSetup } from "@/hooks/useSetup"
 import { cn } from "@/lib/utils"
 import { Day2Shelf } from "./Day2Shelf"
+import { EmbeddedAiPod } from "./EmbeddedAiPod"
 import {
   type EmployeeFieldKey,
   ManualDictionaryForm,
@@ -35,6 +33,7 @@ import {
 import { ManualGovernanceForm } from "./ManualGovernanceForm"
 import { ManualOrgRosterForm } from "./ManualOrgRosterForm"
 import { MilestoneModelCard } from "./MilestoneModelCard"
+import { OnboardingCopilot } from "./OnboardingCopilot"
 
 export type MilestoneKey = SetupMilestonePublic["key"]
 export type PodMilestoneKey = Exclude<MilestoneKey, "model">
@@ -242,6 +241,12 @@ export function OnboardingLaunchpad({
     key: PodMilestoneKey
     error: Error
   } | null>(null)
+  const [oneTimeOutputs, setOneTimeOutputs] = useState<{
+    orgId: string
+    items: NonNullable<ChangeSetApplied["one_time"]>
+  } | null>(null)
+  const visibleOneTime =
+    oneTimeOutputs?.orgId === orgId ? oneTimeOutputs.items : null
 
   const invalidate = () =>
     Promise.all(
@@ -357,8 +362,28 @@ export function OnboardingLaunchpad({
       setSyncError({ key: milestoneKey, error: res.error })
       return
     }
-    if (res.advanced && res.nextExpanded !== undefined)
+    if (res.advanced && res.nextExpanded !== undefined) {
       setManualExpanded(res.nextExpanded)
+    }
+  }
+
+  const handlePodApplied = async (
+    podKey: PodMilestoneKey,
+    _changeSet: ChangeSetPublic,
+    oneTime: NonNullable<ChangeSetApplied["one_time"]>,
+    canAdvance: boolean,
+  ) => {
+    if (oneTime.length) {
+      setOneTimeOutputs((prev) => ({
+        orgId,
+        items: [...(prev?.orgId === orgId ? prev.items : []), ...oneTime],
+      }))
+    }
+    if (!canAdvance) {
+      await invalidate()
+      return
+    }
+    await handleCallback(podKey)
   }
 
   const renderPodContent = (podKey: PodMilestoneKey, tab: "ai" | "manual") => {
@@ -370,38 +395,16 @@ export function OnboardingLaunchpad({
           onApplied: () => handleCallback(podKey),
         })
       return (
-        <SectionCard className="space-y-3 border-primary/30">
-          <div className="flex items-start gap-2 text-sm">
-            <Sparkles
-              className="mt-0.5 size-4 shrink-0 text-primary"
-              aria-hidden="true"
-            />
-            <p className="text-muted-foreground">{lt("aiSlotDesc")}</p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Button asChild size="sm">
-              <Link
-                to="/assistant"
-                search={{
-                  mode: "admin",
-                  prompt: lt(`milestones.${podKey}.prompt`),
-                }}
-              >
-                {lt("openAssistantAction")}
-              </Link>
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() =>
-                setTabOverrides((prev) => ({ ...prev, [podKey]: "manual" }))
-              }
-            >
-              {lt("switchToManual")}
-            </Button>
-          </div>
-        </SectionCard>
+        <EmbeddedAiPod
+          orgId={orgId}
+          milestoneKey={podKey}
+          onApplied={(changeSet, oneTime, canAdvance) =>
+            handlePodApplied(podKey, changeSet, oneTime, canAdvance)
+          }
+          onSwitchToManual={() =>
+            setTabOverrides((prev) => ({ ...prev, [podKey]: "manual" }))
+          }
+        />
       )
     }
     if (podKey === "capabilities")
@@ -525,6 +528,27 @@ export function OnboardingLaunchpad({
             {lt("degradedAction")}
           </Button>
         </div>
+      )}
+
+      {visibleOneTime && visibleOneTime.length > 0 && (
+        <SectionCard className="space-y-2 border-primary/30">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-semibold">
+              {lt("oneTimeOutputsTitle")}
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-7"
+              aria-label={t("common.actions.close")}
+              onClick={() => setOneTimeOutputs(null)}
+            >
+              <X className="size-4" aria-hidden="true" />
+            </Button>
+          </div>
+          <OneTimeOutputCards oneTime={visibleOneTime} />
+        </SectionCard>
       )}
 
       <div className="space-y-3">
@@ -717,6 +741,13 @@ export function OnboardingLaunchpad({
       </div>
 
       <Day2Shelf />
+      {aiReady && (
+        <OnboardingCopilot
+          key={orgId}
+          orgId={orgId}
+          modelStatus={data.model_status}
+        />
+      )}
     </WorkspacePage>
   )
 }

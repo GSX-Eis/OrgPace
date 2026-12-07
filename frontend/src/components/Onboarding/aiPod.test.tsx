@@ -1,0 +1,374 @@
+import { equal } from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import path from "node:path"
+import { afterEach, describe, test } from "node:test"
+import i18n, { setLocale } from "@/i18n"
+import {
+  canCompleteMilestoneFromCards,
+  filterMilestoneMessages,
+  isSecretOnlyNotice,
+  MILESTONE_FUNCTIONS,
+  recordPodTimestamp,
+} from "./EmbeddedAiPod"
+
+afterEach(() => setLocale("zh-CN", { invalidate: false }))
+
+const cs = (id: string, fn: string, status: "draft" | "applied" = "draft") => ({
+  id,
+  revision: 1,
+  status,
+  undo_of_id: null,
+  confirmed_once_at: null,
+  items: [
+    {
+      function: fn,
+      args: {},
+      before: null,
+      after: {},
+      risk: "normal" as const,
+      undoable: true,
+    },
+  ],
+})
+
+describe("Onboarding EmbeddedAiPod & OnboardingCopilot", () => {
+  test("restored dictionary turn keeps its clarification", () => {
+    const rows: Parameters<typeof filterMilestoneMessages>[0] = [
+      {
+        role: "user",
+        created_at: "2026-12-07T02:00:00.123456Z",
+        payload: {
+          text: "Customize my dictionary",
+          page: "/admin/rules?tab=dictionary",
+        },
+      },
+      {
+        role: "assistant",
+        created_at: "2026-12-07T02:00:02.234567Z",
+        payload: {
+          messages: [
+            { type: "text", text: "Which capabilities should I add?" },
+          ],
+        },
+      },
+    ]
+    equal(
+      filterMilestoneMessages(rows, "capabilities", "cold-session").length,
+      2,
+    )
+    equal(
+      filterMilestoneMessages(rows, "organization", "cold-session").length,
+      0,
+    )
+  })
+
+  test("validates bilingual keys, cold/refetch/cross-milestone filtering, and M4 completion rules", async () => {
+    const keys = [
+      "setup.onboarding.aiPod.ariaLabel",
+      "setup.onboarding.aiPod.capabilities.allTemplatesToggle",
+      "setup.onboarding.aiPod.capabilities.starters.techRnd.title",
+      "setup.onboarding.aiPod.capabilities.starters.uploadMaterial.title",
+      "setup.onboarding.aiPod.organization.starters.uploadRoster.title",
+      "setup.onboarding.aiPod.governance.starters.standard.title",
+      "setup.onboarding.copilot.fabLabel",
+      "setup.onboarding.copilot.presets.e8Scope.label",
+      "setup.onboarding.copilot.presets.noPerfEval.label",
+      "setup.onboarding.copilot.presets.e21VsE51.label",
+    ]
+    for (const loc of ["zh-CN", "en"] as const) {
+      await setLocale(loc, { invalidate: false })
+      for (const k of keys) {
+        const val = i18n.t(k, { count: 11 })
+        equal(Boolean(val) && val !== k, true, `${loc}:${k}`)
+      }
+      equal(
+        i18n
+          .t(
+            "setup.onboarding.aiPod.capabilities.starters.uploadMaterial.title",
+          )
+          .includes("YAML"),
+        true,
+      )
+    }
+    equal(
+      MILESTONE_FUNCTIONS.capabilities.has("apply_capability_template"),
+      true,
+    )
+    equal(MILESTONE_FUNCTIONS.organization.has("issue_accounts"), true)
+    equal(
+      isSecretOnlyNotice({
+        messages: [{ type: "text", text: "请用安全输入框填写" }],
+      }),
+      true,
+    )
+
+    recordPodTimestamp("sess-filter", "organization", "2026-12-07T01:00:00Z")
+    const asst = (created_at: string, ...messages: Record<string, unknown>[]) =>
+      ({ role: "assistant", created_at, payload: { messages } }) as Parameters<
+        typeof filterMilestoneMessages
+      >[0][number]
+    const rawMessages: Parameters<typeof filterMilestoneMessages>[0] = [
+      asst(
+        "2026-12-07T00:00:00Z",
+        { type: "text", text: "welcome" },
+        { type: "setup_checklist" },
+        { type: "setup_form", step: "model" },
+      ),
+      {
+        role: "user",
+        created_at: "2026-12-07T00:10:00Z",
+        payload: { text: "import roster", page: "/admin/people?tab=roster" },
+      },
+      asst("2026-12-07T00:10:05Z", { type: "file_upload", kind: "work_csv" }),
+      asst("2026-12-07T00:10:15Z", { type: "text", text: "Uploaded 3 rows" }),
+    ]
+    // Cold load / refetch: persisted page keeps user turn + FileUploadCard + follow-up upload reply.
+    equal(
+      filterMilestoneMessages(rawMessages, "organization", "fresh").length,
+      3,
+    )
+    equal(
+      filterMilestoneMessages(rawMessages, "capabilities", "fresh").length,
+      0,
+    )
+
+    // M4 completion gating: unrelated / timezone-only / pending multi-card vs final card.
+    const tz = cs("tz", "update_org_timezone"),
+      ap = cs("ap", "update_approval_policy"),
+      cap = cs("cap", "update_capacity_settings"),
+      unrel = cs("acc", "issue_accounts", "applied")
+    const m4Msgs = [
+      asst(
+        "2026-12-07T00:10:00Z",
+        { type: "admin_change_set", change_set: ap },
+        { type: "admin_change_set", change_set: cap },
+      ),
+    ]
+    type Resolver = Parameters<typeof canCompleteMilestoneFromCards>[3]
+    const idFn: Resolver = (x) => x
+    const apDone: Resolver = (x) =>
+      x.id === "ap" ? { ...ap, status: "applied" } : x
+    for (const [card, msgs, resolve, expected] of [
+      [unrel, m4Msgs, idFn, false],
+      [
+        { ...tz, status: "applied" },
+        [
+          asst("2026-12-07T00:10:00Z", {
+            type: "admin_change_set",
+            change_set: tz,
+          }),
+        ],
+        idFn,
+        false,
+      ],
+      [{ ...ap, status: "applied" }, m4Msgs, idFn, false],
+      [{ ...cap, status: "applied" }, m4Msgs, apDone, true],
+    ] as const) {
+      equal(
+        canCompleteMilestoneFromCards("governance", card, msgs, resolve),
+        expected,
+      )
+    }
+  })
+
+  test("integrates OnboardingLaunchpad -> EmbeddedAiPod -> ChangeSetCard (YAML, B3 retry/batch .xlsx, B4 multi-card, Copilot)", () => {
+    const frontendDir = path.resolve(import.meta.dirname, "../../..")
+    const script = `import { mock } from "bun:test";
+import { deepEqual, equal } from "node:assert/strict";
+import { renderToStaticMarkup as r } from "react-dom/server";
+const [R, RQ, RR, clientMod] = await Promise.all([
+  import("react"), import("@tanstack/react-query"), import("@tanstack/react-router"), import("./src/client/index.ts"),
+]);
+let st = new Map(), rc = new Map(), streamCalls = [], uploadedFiles = [], completeCalls = [], failRefetch = false, refetchSetup = null, refetchCount = 0;
+const resetRender = () => rc.clear(), resetState = () => { st.clear(); rc.clear(); };
+const cacheMap = new Map();
+const makeSetup = (m3, m4) => ({
+  completed: m3 === "completed" && m4 === "completed",
+  next_step_key: m3 === "pending" ? "accounts" : m4 === "pending" ? "approval_policy" : null,
+  model_status: "completed",
+  can_enter_workspace: true,
+  all_milestones_completed: m3 === "completed" && m4 === "completed",
+  steps: [["model","completed"],["capabilities","completed"],["roster",m3],["accounts",m3],["approval_policy",m4]].map(([key,status],i) => ({ key, title: key, description: "", order: i*10+20, required: true, skippable: true, status, blockers: [] })),
+  milestones: [["model",1,"P0","completed",["model"]],["capabilities",2,"P1","completed",["capabilities"]],["organization",3,"P1",m3,["roster","accounts"]],["governance",4,"P1",m4,["approval_policy"]]].map(([key,order,tier,status,step_keys]) => ({ key, order, tier, status, skippable: true, step_keys, blockers: [] })),
+});
+let setupData = makeSetup("pending", "pending");
+const csMap = {
+  "cs-acc-1": { id: "cs-acc-1", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "issue_accounts", title: "Issue accounts", args: {}, before: null, after: {}, risk: "high", undoable: false }] },
+  "cs-acc-2": { id: "cs-acc-2", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "issue_accounts", title: "Issue batch 2", args: {}, before: null, after: {}, risk: "normal", undoable: false }] },
+  "cs-unrel": { id: "cs-unrel", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "issue_accounts", title: "Unrelated", args: {}, before: null, after: {}, risk: "normal", undoable: false }] },
+  "cs-ap": { id: "cs-ap", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "update_approval_policy", title: "Approval", args: {}, before: {}, after: {}, risk: "normal", undoable: true }] },
+  "cs-cap": { id: "cs-cap", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "update_capacity_settings", title: "Capacity", args: {}, before: {}, after: {}, risk: "normal", undoable: true }] },
+};
+for (const [id, v] of Object.entries(csMap)) cacheMap.set("admin-change-set:o1:" + id, v);
+let sessionMessages = [];
+mock.module("react", () => ({
+  ...R,
+  useId: () => "id", useRef: (x) => ({ current: x }), useEffect: () => {}, useLayoutEffect: () => {}, useSyncExternalStore: (_sub, get) => get(),
+  useState: (x) => {
+    const loc = (new Error().stack || "").split("\\n")[2] || String(rc.size);
+    const n = (rc.get(loc) ?? 0) + 1; rc.set(loc, n);
+    const k = loc + "#" + n;
+    if (!st.has(k)) st.set(k, typeof x === "function" ? x() : x);
+    return [st.get(k), (v) => { st.set(k, typeof v === "function" ? v(st.get(k)) : v); }];
+  },
+}));
+const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
+mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
+mock.module("@tanstack/react-router", () => ({ ...RR, Link: ({ children, to, ...p }) => R.createElement("a", { href: to, ...p }, children), useLocation: () => ({ pathname: "/onboarding", search: {} }), useNavigate: () => async () => {}, useRouter: () => ({ state: {} }) }));
+mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ org: { id: "o1", name: "星澜科技", employee_fields: [] }, roles: ["org_admin"], employeeId: "e1", memberships: [], isPending: false }) }));
+mock.module("@/hooks/useSetup", () => ({ useSetup: () => ({ isPending: false, isError: false, data: setupData, refetch: async () => { refetchCount++; if (failRefetch) return { isError: true, error: new Error("503"), data: setupData }; if (refetchSetup) { setupData = refetchSetup; refetchSetup = null; } return { isError: false, data: setupData }; } }) }));
+mock.module("@/hooks/useAdminAvailability", () => ({ useAdminAvailability: () => ({ data: { available: true, reason: "" } }) }));
+mock.module("@/hooks/useCopyToClipboard", () => ({ useCopyToClipboard: () => [null, async () => true] }));
+for (const [m, k, v] of [["Model/ModelSettingForm","ModelSettingForm","MODEL_FORM"],["Onboarding/ManualDictionaryForm","ManualDictionaryForm","MANUAL_DICT"],["Onboarding/ManualOrgRosterForm","ManualOrgRosterForm","MANUAL_ROSTER"],["Onboarding/ManualGovernanceForm","ManualGovernanceForm","MANUAL_GOV"]]) mock.module("@/components/" + m, () => ({ [k]: () => R.createElement("div", null, v) }));
+mock.module("@tanstack/react-query", () => ({
+  ...RQ,
+  useQueryClient: () => ({
+    setQueryData: (k, v) => { if (k[0] === "admin-change-set") cacheMap.set(k.join(":"), v); if (k[0] === "setup") setupData = v; },
+    getQueryData: (k) => cacheMap.get(k.join(":")),
+    invalidateQueries: async () => {},
+  }),
+  useMutationState: () => [],
+  useMutation: (opts) => ({
+    isPending: false, isSuccess: false, error: null, data: undefined, variables: undefined, submittedAt: 0, reset: () => {},
+    mutate: (arg) => Promise.resolve(opts.mutationFn(arg)).then((res) => opts.onSuccess?.(res, arg)),
+    mutateAsync: async (arg) => { const res = await opts.mutationFn(arg); opts.onSuccess?.(res, arg); return res; },
+  }),
+  useQuery: (opts) => {
+    const k = opts.queryKey[0];
+    if (k === "conversation-history") return { isPending: false, isFetching: false, isError: false, data: { data: [{ id: "sess-setup", purpose: "setup", last_activity_at: "2026-12-07T00:00:00Z", turn_count: 0, preview: "" }], retention_days: 90 } };
+    if (k === "admin-assistant-messages") return { isPending: false, isFetching: false, isError: false, data: sessionMessages };
+    if (k === "admin-change-set") return { isPending: false, isFetching: false, isError: false, data: cacheMap.get(opts.queryKey.join(":")) ?? csMap[opts.queryKey[2]], error: null };
+    if (k === "admin-assistant-availability") return { isPending: false, isError: false, data: { available: true, reason: "" } };
+    if (k === "setup") return { isPending: false, isError: false, data: setupData, refetch: async () => ({ isError: false, data: setupData }) };
+    return { isPending: false, isFetching: false, isError: false, data: { enabled: true } };
+  },
+}));
+mock.module("@/client", () => ({
+  ...clientMod,
+  SetupService: {
+    ...clientMod.SetupService,
+    completeStep: async ({ path: p }) => { completeCalls.push(p.key); if (p.key === "approval_policy") setupData = makeSetup("completed", "completed"); return { data: setupData }; },
+  },
+  AdminAssistantService: {
+    ...clientMod.AdminAssistantService,
+    assistantListSessions: async () => ({ data: { data: [{ id: "sess-setup", purpose: "setup" }] } }),
+    assistantUploadAttachment: async ({ body }) => { uploadedFiles.push(body.file.name); return { data: { id: "att-yaml-1", filename: body.file.name, kind: "file", size: 120 } }; },
+    assistantApplyChangeSet: async ({ path: p }) => {
+      const cur = cacheMap.get("admin-change-set:o1:" + p.id);
+      if (p.id === "cs-acc-1" && !cur.confirmed_once_at) { const n = { ...cur, confirmed_once_at: "2026-12-07T02:01:00Z" }; cacheMap.set("admin-change-set:o1:" + p.id, n); return { data: { ...n, one_time: [] } }; }
+      const applied = { ...cur, status: "applied", confirmed_once_at: null }; cacheMap.set("admin-change-set:o1:" + p.id, applied);
+      const one_time = p.id === "cs-acc-1" ? [{ type: "accounts_excel", filename: "batch1.xlsx", content_base64: "AA==" }] : p.id === "cs-acc-2" ? [{ type: "accounts_excel", filename: "batch2.xlsx", content_base64: "AA==" }] : [];
+      return { data: { ...applied, one_time } };
+    },
+  },
+}));
+mock.module("@/components/Chat/useStreamingTurn", () => ({
+  useStreamingTurn: ({ storageKey, onComplete }) => ({
+    run: async (body, payload) => {
+      streamCalls.push({ storageKey, body, payload });
+      onComplete("sess-setup", { role: "user", payload, created_at: "2026-12-07T02:00:00Z" }, { messages: [{ type: "text", text: "ok" }] }, "2026-12-07T02:00:01Z");
+      return "sess-setup";
+    },
+    sessionId: "sess-setup", pendingUserMessage: undefined, isPending: false, stopped: false, error: null, text: "", tools: [], stop: () => {},
+  }),
+}));
+const { OnboardingLaunchpad } = await import("./src/components/Onboarding/OnboardingLaunchpad.tsx");
+const { EmbeddedAiPod } = await import("./src/components/Onboarding/EmbeddedAiPod.tsx");
+const { OnboardingCopilot } = await import("./src/components/Onboarding/OnboardingCopilot.tsx");
+const find = (n, p) => (!n || typeof n !== "object") ? null : Array.isArray(n) ? n.reduce((a, c) => a ?? find(c, p), null) : p(n) ? n : find(n.props?.children, p);
+const findAll = (n, p, acc = []) => { if (!n || typeof n !== "object") return acc; if (Array.isArray(n)) { for (const c of n) findAll(c, p, acc); return acc; } if (p(n)) acc.push(n); findAll(n.props?.children, p, acc); return acc; };
+const expand = (n) => {
+  if (!n || typeof n !== "object") return n;
+  if (Array.isArray(n)) return n.map(expand);
+  if (typeof n.type === "function") return expand(n.type(n.props));
+  return n.props?.children ? { ...n, props: { ...n.props, children: expand(n.props.children) } } : n;
+};
+const clickApply = async (tree, idx, labelKey) => {
+  const card = findAll(tree, (e) => e.type === "section" && e.props?.["aria-label"] === i18n.t("adminAssistant.changeSet.cardAria"))[idx];
+  find(card, (e) => e.props?.children === i18n.t("adminAssistant.changeSet." + labelKey)).props.onClick();
+  await new Promise((res) => setTimeout(res, 15));
+};
+
+// 1. YAML upload + real M2 tech-rnd & M4 standard starter streaming turns.
+resetState();
+const pod2 = EmbeddedAiPod({ orgId: "o1", milestoneKey: "capabilities", onApplied: async () => {} });
+const fileInput = find(pod2, (e) => e.type === "input" && e.props?.type === "file");
+equal(fileInput.props.accept.includes(".yaml,.yml"), true);
+fileInput.props.onChange({ target: { files: [{ name: "skills.yaml", size: 120 }], value: "x" } });
+await new Promise((res) => setTimeout(res, 15));
+equal(uploadedFiles[0], "skills.yaml"); equal(streamCalls[0].body.attachment_ids[0], "att-yaml-1");
+const b1 = streamCalls.length;
+find(pod2, (e) => e.type === "button" && r(e).includes("tech-rnd")).props.onClick();
+await Promise.resolve();
+equal(streamCalls.length, b1 + 1); equal(streamCalls.at(-1).body.page, "/admin/rules?tab=dictionary"); equal(streamCalls.at(-1).body.text.includes("tech-rnd"), true);
+resetRender(); const pod4 = EmbeddedAiPod({ orgId: "o1", milestoneKey: "governance", onApplied: async () => {} });
+find(pod4, (e) => e.type === "button" && r(e).includes(i18n.t("setup.onboarding.aiPod.governance.starters.standard.title"))).props.onClick();
+await Promise.resolve();
+equal(streamCalls.at(-1).body.page, "/admin/rules?tab=approval"); equal(streamCalls.at(-1).body.text.includes("update_approval_policy"), true);
+
+// 2. B3 full flow: high-risk 1st confirm MUST NOT call setup.refetch or emit .xlsx; 2 batches + retry -> M4 preserves BOTH .xlsx!
+sessionMessages = [
+  { role: "user", payload: { text: "issue accounts", page: "/admin/people?tab=roster" } },
+  { role: "assistant", payload: { messages: [{ type: "admin_change_set", change_set: csMap["cs-acc-1"] }, { type: "admin_change_set", change_set: csMap["cs-acc-2"] }] } },
+];
+resetState();
+const lp1 = expand(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
+await clickApply(lp1, 0, "applyButton");
+resetRender(); equal(refetchCount, 0);
+equal(r(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" })).includes(i18n.t("adminAssistant.changeSet.downloadAccounts")), false);
+failRefetch = true;
+resetRender();
+const lp2 = expand(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
+await clickApply(lp2, 0, "reconfirmButton");
+resetRender();
+const lpRetryHtml = r(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
+equal(lpRetryHtml.includes(i18n.t("setup.onboarding.launchpad.syncFailed")) && lpRetryHtml.includes(i18n.t("adminAssistant.changeSet.downloadAccounts")), true);
+resetRender();
+const lp2b = expand(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
+await clickApply(lp2b, 1, "applyButton");
+failRefetch = false; refetchSetup = makeSetup("completed", "pending");
+resetRender();
+const lpRetryTree = OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" });
+find(lpRetryTree, (e) => e.props?.children === i18n.t("setup.onboarding.launchpad.retrySync")).props.onClick();
+await new Promise((res) => setTimeout(res, 15));
+resetRender();
+const lpM4Html = r(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
+equal(lpM4Html.includes("已完成 3 / 4") && lpM4Html.split(i18n.t("adminAssistant.changeSet.downloadAccounts")).length - 1 === 2, true);
+
+// 3. B4 full flow: M4 expanded -> unrelated card & partial multi-card do NOT complete; final governance card completes M4!
+sessionMessages = [
+  { role: "user", payload: { text: "gov", page: "/admin/rules?tab=approval" } },
+  { role: "assistant", payload: { messages: [
+    { type: "admin_change_set", change_set: csMap["cs-unrel"] },
+    { type: "admin_change_set", change_set: csMap["cs-ap"] },
+    { type: "admin_change_set", change_set: csMap["cs-cap"] },
+  ] } },
+];
+resetState();
+for (const idx of [0, 1]) {
+  resetRender();
+  await clickApply(expand(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" })), idx, "applyButton");
+  deepEqual(completeCalls, []);
+}
+resetRender();
+await clickApply(expand(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" })), 2, "applyButton");
+deepEqual(completeCalls, ["approval_policy"]);
+
+// 4. Copilot visibility gate & 3 redline presets.
+resetState(); equal(r(OnboardingCopilot({ orgId: "o1", modelStatus: "skipped" })), "");
+resetState(); const cop = OnboardingCopilot({ orgId: "o1", modelStatus: "completed" });
+find(cop, (e) => e.props?.["aria-expanded"] === false).props.onClick();
+resetRender(); const copOpen = OnboardingCopilot({ orgId: "o1", modelStatus: "completed" });
+const copHtml = r(copOpen);
+for (const p of ["e8Scope", "noPerfEval", "e21VsE51"]) equal(copHtml.includes(i18n.t("setup.onboarding.copilot.presets." + p + ".label")), true);
+findAll(copOpen, (e) => typeof e.props?.onClick === "function" && r(e).includes("E51"))[0].props.onClick();
+await new Promise((res) => setTimeout(res, 15));
+equal(streamCalls.some((c) => c.storageKey === "onboarding-copilot:o1" && c.body.text.includes("E51")), true);
+process.exit(0);`
+    const res = spawnSync(process.execPath, ["-e", script], {
+      cwd: frontendDir,
+      encoding: "utf8",
+    })
+    equal(res.status, 0, res.stderr || res.stdout)
+  })
+})

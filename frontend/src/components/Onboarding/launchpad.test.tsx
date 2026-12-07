@@ -264,6 +264,8 @@ mock.module("@/components/Model/ModelSettingForm", () => ({ ModelSettingForm: ()
 mock.module("@/components/Onboarding/ManualDictionaryForm", () => ({ ManualDictionaryForm: () => R.createElement("div", null, "MANUAL_DICT") }));
 mock.module("@/components/Onboarding/ManualOrgRosterForm", () => ({ ManualOrgRosterForm: () => R.createElement("div", null, "MANUAL_ROSTER") }));
 mock.module("@/components/Onboarding/ManualGovernanceForm", () => ({ ManualGovernanceForm: () => R.createElement("div", null, "MANUAL_GOV") }));
+mock.module("@/components/Onboarding/EmbeddedAiPod", () => ({ EmbeddedAiPod: () => R.createElement("div", null, "EMBEDDED_AI_POD") }));
+mock.module("@/components/Onboarding/OnboardingCopilot", () => ({ OnboardingCopilot: () => R.createElement("div", null, "ONBOARDING_COPILOT") }));
 const { OnboardingLaunchpad } = await import("./src/components/Onboarding/OnboardingLaunchpad.tsx");
 const { Route: OnboardingRoute } = await import("./src/routes/_layout/onboarding.tsx");
 const OnboardingPage = OnboardingRoute.options.component;
@@ -278,12 +280,12 @@ equal(r(Main({ space: "onboarding", active: "collab", ...navInc.destinations.onb
 sd = make("completed", "completed", { completed: true, all_milestones_completed: true });
 equal(r(Main({ space: "onboarding", active: "collab", ...useWorkspaceNavigation().destinations.onboarding })).includes("onboarding-progress-dot"), false);
 st = []; si = 0; sd = make("pending"); const h2 = r(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
-equal(h2.includes("已完成 0 / 4") && h2.includes("MODEL_FORM"), true);
+equal(h2.includes("已完成 0 / 4") && h2.includes("MODEL_FORM") && !h2.includes("ONBOARDING_COPILOT"), true);
 si = 0; equal(find(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }), (e) => e.props?.children === i18n.t("setup.onboarding.launchpad.enterWorkspaceSkipRest")).props.disabled, true);
 st = []; si = 0; sd = make("completed"); const h3 = r(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
-equal(h3.includes("已完成 1 / 4") && h3.includes(i18n.t("setup.onboarding.launchpad.openAssistantAction")), true);
+equal(h3.includes("已完成 1 / 4") && h3.includes("EMBEDDED_AI_POD") && h3.includes("ONBOARDING_COPILOT"), true);
 st = []; si = 0; sd = make("skipped"); const t4 = OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" });
-equal(r(t4).includes(i18n.t("setup.onboarding.launchpad.degradedBanner")) && r(t4).includes("MANUAL_DICT"), true);
+equal(r(t4).includes(i18n.t("setup.onboarding.launchpad.degradedBanner")) && r(t4).includes("MANUAL_DICT") && !r(t4).includes("ONBOARDING_COPILOT"), true);
 find(t4, (e) => e.props?.role === "tab" && e.props?.children === i18n.t("setup.onboarding.launchpad.tabAi")).props.onClick();
 si = 0; const h4 = r(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
 equal(h4.includes(i18n.t("setup.onboarding.launchpad.aiRequiresModel")) && h4.includes("MANUAL_DICT"), true); process.exit(0);`

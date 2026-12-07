@@ -321,9 +321,7 @@
       "goConfigModel": "Go to Milestone 1",
       "syncFailed": "Saved changes, but failed to record milestone completion. Please retry.",
       "retrySync": "Retry completion",
-      "aiSlotDesc": "AI model is ready. Use the Admin Assistant conversation for this milestone, or switch to Manual Form (Fallback) to finish directly.",
-      "openAssistantAction": "Open Admin Assistant for This Step",
-      "switchToManual": "Switch to Manual Form",
+      "oneTimeOutputsTitle": "One-time initial account credentials (shown once only, download or copy now)",
       "skipMilestone": "Skip for Now",
       "skipGovernance": "Use Defaults & Skip",
       "statusCompleted": "Completed",
@@ -353,6 +351,105 @@
           "subtitle": "Confirm approval policy, org timezone, 70%/30% capacity cap, and collaboration rules",
           "badge": "P1/P2 · Optional",
           "prompt": "Help me configure approval rules, timezone, capacity quota, and collaboration settings"
+        }
+      }
+    },
+    "aiPod": {
+      "ariaLabel": "AI Quick Pod",
+      "switchToManual": "Manual Form (Fallback)",
+      "uploadFileInputAria": "Select material file to upload",
+      "logAria": "AI Quick Pod conversation",
+      "composerLabel": "Describe configuration requirements for AI Quick Pod",
+      "capabilities": {
+        "hint": "Pick a starter card or describe your dictionary and profile fields in one sentence to draft a confirmation card.",
+        "placeholder": "Describe custom capabilities or extended fields, e.g. add visual calibration and enable job family...",
+        "uploadFallbackPrompt": "Please draft a capability dictionary change set using draft_dictionary_from_material from the uploaded attachment.",
+        "allTemplatesToggle": "Browse all {{count}} built-in industry templates",
+        "templatePrompt": "Please inspect built-in template {{id}} ({{name}}) and draft an apply_capability_template change set.",
+        "starters": {
+          "techRnd": {
+            "title": "Tech R&D Recommended (tech-rnd)",
+            "desc": "4 categories, 12 standard R&D capabilities + job_family and work_location fields",
+            "prompt": "Please draft an apply_capability_template change set using built-in template tech-rnd, and call update_employee_fields to enable job_family and work_location."
+          },
+          "aiotHardware": {
+            "title": "AIoT Hardware (aiot-hardware)",
+            "desc": "Covers hardware design, embedded firmware, edge AI, and field delivery",
+            "prompt": "Please draft an apply_capability_template change set using built-in template aiot-hardware, and call update_employee_fields to enable job_family and work_location."
+          },
+          "uploadMaterial": {
+            "title": "Upload Excel / YAML Competency Sheet",
+            "desc": "Parse competency materials into a unified 3-level rubric draft",
+            "prompt": "Please draft a capability dictionary change set using draft_dictionary_from_material from the uploaded competency attachment."
+          }
+        }
+      },
+      "organization": {
+        "hint": "Upload a roster, create a minimal pilot team, or dictate your department tree; enforces E16 work emails and initial account issuance.",
+        "placeholder": "Describe departments and managers (E8 scope), or attach a roster file...",
+        "uploadFallbackPrompt": "Please draft an organization and roster change set using draft_roster_from_material from the uploaded roster attachment (enforcing required E16 work emails).",
+        "starters": {
+          "uploadRoster": {
+            "title": "Upload CSV / Excel Roster",
+            "desc": "Builds department hierarchy from paths and enforces required E16 work emails",
+            "prompt": "Please draft an organization and roster change set using draft_roster_from_material from the uploaded roster attachment, and prepare initial account issuance."
+          },
+          "pilotTeam": {
+            "title": "Create Minimal Pilot Team",
+            "desc": "Draft a 4-person, 2-department pilot roster and prepare initial account issuance",
+            "prompt": "Please use draft_roster_from_material to draft a minimal 4-person, 2-department pilot team (Engineering and Delivery with codes, names, and work emails), grant dept_manager via grant_role, and draft issue_accounts."
+          },
+          "describeOrg": {
+            "title": "Dictate Org Tree & Manager E8 Roles",
+            "desc": "Prefills a prompt so you can customize departments, managers, and E8 scope",
+            "prompt": "Please create departments Engineering/Platform and Delivery, onboard managers (employee code, name, work email) with dept_manager (E8) role, and issue initial accounts."
+          }
+        }
+      },
+      "governance": {
+        "hint": "Pick a governance preset or customize E21/E51 approval rules, timezone, 70%/30% capacity cap, and Feishu setup.",
+        "placeholder": "Describe your approval policy, timezone, capacity cap, or collaboration rules...",
+        "uploadFallbackPrompt": "Please draft governance rules change sets from the uploaded attachment.",
+        "starters": {
+          "standard": {
+            "title": "Standard Balanced (Recommended)",
+            "desc": "Manager approval (E21) · 14d review · 70%/30% capacity · Scoped collab",
+            "prompt": "Please draft the standard balanced governance change set: update_approval_policy (require_manager=true, owner_review_days=14), update_org_timezone (Asia/Shanghai), update_capacity_settings (enabled=true, default_allocation_cap_percent=70), and update_collab_settings (visibility_mode=\"department_scoped\", approval_mode=\"manager_routed\")."
+          },
+          "agile": {
+            "title": "Lightweight Agile Collab",
+            "desc": "Tentative self-confirm · 7d review · 75% capacity · Open direct-consent collab",
+            "prompt": "Please draft the agile collaboration governance change set: update_approval_policy (require_manager=false, owner_review_days=7), update_capacity_settings (enabled=true, default_allocation_cap_percent=75), and update_collab_settings (visibility_mode=\"open\", approval_mode=\"direct_consent\")."
+          },
+          "fastLaunch": {
+            "title": "Fast Launch (E51 & Feishu)",
+            "desc": "Category E51 no-approval, open collab, and Feishu preset (high-risk 2-step confirm)",
+            "prompt": "Please draft the fast launch governance change set: update_approval_policy (require_manager=true, owner_review_days=7, with E51 no_approval_category_overrides for delivery/collaboration), update_capacity_settings (enabled=true, default_allocation_cap_percent=70), update_collab_settings (visibility_mode=\"open\", approval_mode=\"direct_consent\"), and update_im_setting (platform=\"feishu\", enabled=true, email_auto_bind=true) with secure credential input."
+          }
+        }
+      }
+    },
+    "copilot": {
+      "fabLabel": "✦ Ask AI Copilot",
+      "panelAria": "Onboarding Copilot",
+      "title": "✦ Onboarding Copilot",
+      "closeAria": "Close Copilot",
+      "intro": "Ask about E8 manager scope, profile compliance boundaries, or E21/E51 approval rules:",
+      "inputLabel": "Ask Onboarding Copilot",
+      "inputPlaceholder": "Ask a setup or compliance question...",
+      "sendAria": "Send question",
+      "presets": {
+        "e8Scope": {
+          "label": "Which subordinates & restricted claims can a Dept Manager (E8) see?",
+          "prompt": "Explain E8 department manager visibility scope and restricted self-statement access boundaries."
+        },
+        "noPerfEval": {
+          "label": "Are published profiles ever used for performance or compensation?",
+          "prompt": "Explain why published profiles are never used for performance, compensation, or promotion decisions."
+        },
+        "e21VsE51": {
+          "label": "What is the difference between No-Manager-Confirm and No-Approval (E51)?",
+          "prompt": "Compare No-Manager-Confirm (tentative) versus No-Approval (E51) and their safety confirmations."
         }
       }
     }

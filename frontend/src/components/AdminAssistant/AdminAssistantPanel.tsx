@@ -9,6 +9,8 @@ import {
   type AdminTurnInput,
   type AdminTurnResponse,
   type AdminUserMessage,
+  type ChangeSetApplied,
+  type ChangeSetPublic,
   type TableCard,
 } from "@/client"
 import {
@@ -101,7 +103,7 @@ function formatCellText(
     : String(value)
 }
 
-function ReadTable({ table }: { table: TableCard }) {
+export function ReadTable({ table }: { table: TableCard }) {
   const { t } = useTranslation()
   const labels: Record<string, string> = {
     id: t("adminAssistant.labels.id"),
@@ -273,7 +275,7 @@ function ReadTable({ table }: { table: TableCard }) {
   )
 }
 
-function displayInput(
+export function displayInput(
   body: AdminUserMessage,
   hiddenText: string,
 ): AdminUserMessage {
@@ -282,6 +284,94 @@ function displayInput(
   )
     ? { ...body, text: hiddenText }
     : body
+}
+
+export function AdminAssistantMessageCards({
+  orgId,
+  sessionId,
+  messages,
+  busy,
+  onUploaded,
+  onUploading,
+  suppressOneTime,
+  onChangeSetApplied,
+  onChangeSetDiscarded,
+}: {
+  orgId: string
+  sessionId: string
+  messages: AdminTurnResponse["messages"]
+  busy: boolean
+  onUploaded: (response: AdminTurnResponse) => void
+  onUploading: (busy: boolean) => void
+  suppressOneTime?: boolean
+  onChangeSetApplied?: (
+    data: ChangeSetPublic,
+    oneTime: NonNullable<ChangeSetApplied["one_time"]>,
+  ) => void
+  onChangeSetDiscarded?: (data: ChangeSetPublic) => void
+}) {
+  return messages.map((message, i) =>
+    message.type === "setup_checklist" || message.type === "setup_form" ? (
+      <SetupCard
+        key={i}
+        orgId={orgId}
+        showCompanyEditor={
+          message.type === "setup_checklist" &&
+          !messages.some(
+            (card) => card.type === "setup_form" && card.step === "org_profile",
+          )
+        }
+        step={message.type === "setup_form" ? message.step : undefined}
+      />
+    ) : message.type === "link" ? (
+      <Link
+        key={i}
+        to={message.page}
+        className="block rounded-xl border p-4 underline"
+      >
+        {message.title}
+      </Link>
+    ) : message.type === "file_upload" ? (
+      <FileUploadCard
+        key={i}
+        orgId={orgId}
+        sessionId={sessionId}
+        card={message}
+        disabled={busy}
+        onUploaded={onUploaded}
+        onUploading={onUploading}
+      />
+    ) : message.type === "file_preview" ? (
+      <div key={i} className="rounded-xl border bg-background p-4">
+        {"counts" in message.preview ? (
+          <FileSummaryPreview preview={message.preview} />
+        ) : (
+          <RosterPreview preview={message.preview} />
+        )}
+      </div>
+    ) : message.type === "admin_change_set" ? (
+      <ChangeSetCard
+        key={i}
+        orgId={orgId}
+        changeSet={message.change_set}
+        disabled={busy}
+        suppressOneTime={suppressOneTime}
+        onApplied={onChangeSetApplied}
+        onDiscarded={onChangeSetDiscarded}
+      />
+    ) : message.type === "secret_input" ? (
+      <SecretInputCard key={i} orgId={orgId} card={message} disabled={busy} />
+    ) : message.type === "table" ? (
+      <ReadTable key={i} table={message} />
+    ) : (
+      <BotMessage
+        key={i}
+        message={message}
+        disabled={busy}
+        onAction={() => {}}
+      />
+    ),
+  )
 }
 
 export function AdminAssistantPanel({
@@ -593,83 +683,18 @@ export function AdminAssistantPanel({
           stopped={stream.stopped}
           renderMessage={(entry, index) => (
             <div key={`${sessionId}:${index}`} className="space-y-4">
-              {"messages" in entry.payload
-                ? entry.payload.messages.map((message, i) =>
-                    message.type === "setup_checklist" ||
-                    message.type === "setup_form" ? (
-                      <SetupCard
-                        key={i}
-                        orgId={orgId}
-                        showCompanyEditor={
-                          message.type === "setup_checklist" &&
-                          "messages" in entry.payload &&
-                          !entry.payload.messages.some(
-                            (card) =>
-                              card.type === "setup_form" &&
-                              card.step === "org_profile",
-                          )
-                        }
-                        step={
-                          message.type === "setup_form"
-                            ? message.step
-                            : undefined
-                        }
-                      />
-                    ) : message.type === "link" ? (
-                      <Link
-                        key={i}
-                        to={message.page}
-                        className="block rounded-xl border p-4 underline"
-                      >
-                        {message.title}
-                      </Link>
-                    ) : message.type === "file_upload" ? (
-                      <FileUploadCard
-                        key={i}
-                        orgId={orgId}
-                        sessionId={sessionId!}
-                        card={message}
-                        disabled={busy}
-                        onUploaded={uploaded}
-                        onUploading={setUploading}
-                      />
-                    ) : message.type === "file_preview" ? (
-                      <div
-                        key={i}
-                        className="rounded-xl border bg-background p-4"
-                      >
-                        {"counts" in message.preview ? (
-                          <FileSummaryPreview preview={message.preview} />
-                        ) : (
-                          <RosterPreview preview={message.preview} />
-                        )}
-                      </div>
-                    ) : message.type === "admin_change_set" ? (
-                      <ChangeSetCard
-                        key={i}
-                        orgId={orgId}
-                        changeSet={message.change_set}
-                        disabled={busy}
-                      />
-                    ) : message.type === "secret_input" ? (
-                      <SecretInputCard
-                        key={i}
-                        orgId={orgId}
-                        card={message}
-                        disabled={busy}
-                      />
-                    ) : message.type === "table" ? (
-                      <ReadTable key={i} table={message} />
-                    ) : (
-                      <BotMessage
-                        key={i}
-                        message={message}
-                        disabled={busy}
-                        onAction={() => {}}
-                      />
-                    ),
-                  )
-                : entry.payload.text}
+              {"messages" in entry.payload ? (
+                <AdminAssistantMessageCards
+                  orgId={orgId}
+                  sessionId={sessionId!}
+                  messages={entry.payload.messages}
+                  busy={busy}
+                  onUploaded={uploaded}
+                  onUploading={setUploading}
+                />
+              ) : (
+                entry.payload.text
+              )}
             </div>
           )}
         />
