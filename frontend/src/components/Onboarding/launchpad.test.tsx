@@ -258,7 +258,7 @@ mock.module("react", () => ({ ...R, useId: () => "id", useState: (x) => { const 
 const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
 mock.module("@tanstack/react-router", () => ({ createFileRoute: () => (o) => ({ options: o }), Navigate: ({ to }) => R.createElement("div", { "data-redirect": to }), Link: ({ children, to, ...p }) => R.createElement("a", { href: to, ...p }, children), useLocation: () => ({ pathname: "/collab", search: {} }), useNavigate: () => async () => {} }));
-mock.module("@tanstack/react-query", () => ({ ...RQ, useQueryClient: () => ({ setQueryData: () => {}, invalidateQueries: async () => {} }), useMutation: (o) => ({ isPending: false, error: null, variables: undefined, mutate: (a) => Promise.resolve(o?.mutationFn?.(a)).then((d) => o?.onSuccess?.(d, a), () => {}) }), useQuery: (o) => o.queryKey[0] === "admin-assistant-availability" ? avail : { isPending: false, isError: false, data: o.queryKey[0] === "setup" ? sd : { enabled: true }, refetch: async () => ({ data: sd }) } }));
+mock.module("@tanstack/react-query", () => ({ ...RQ, useQueryClient: () => ({ setQueryData: () => {}, invalidateQueries: async () => {} }), useMutation: (o) => ({ isPending: false, error: null, variables: undefined, mutate: (a) => { o?.onMutate?.(a); return Promise.resolve(o?.mutationFn?.(a)).then((d) => o?.onSuccess?.(d, a), () => {}); } }), useQuery: (o) => o.queryKey[0] === "admin-assistant-availability" ? avail : { isPending: false, isError: false, data: o.queryKey[0] === "setup" ? sd : { enabled: true }, refetch: async () => ({ data: sd }) } }));
 mock.module("@/client", () => ({ ...clientMod, ModelSettingService: { settingTestModelSetting: async () => ({ data: testResult }) }, SetupService: { completeStep: async ({ path: p }) => { if (p.key === "model") modelCompleteCalls++; return { data: make("completed") }; }, skipStep: async () => ({ data: make("skipped") }) } }));
 mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ org: { id: "o1", name: "星澜科技", employee_fields: [] }, roles, employeeId: "e1", memberships: [], isPending: false }) }));
 mock.module("@/hooks/useInbox", () => ({ useInbox: () => ({ data: { unread_count: 0 } }) }));
@@ -303,6 +303,9 @@ st = []; si = 0; testResult = { ok: false, message: "连接超时" }; modelCompl
 const mcFail = MilestoneModelCard({ orgId: "o1", modelStatus: "pending", onCompleted: () => { modelCompletedEvents++; }, onSkipped: () => {} });
 await find(mcFail, (e) => e.props?.children === i18n.t("setup.onboarding.model.enableAndNext")).props.onClick();
 equal(modelCompleteCalls, 0); equal(modelCompletedEvents, 0);
+si = 0;
+const mcFailHtml = r(MilestoneModelCard({ orgId: "o1", modelStatus: "pending", onCompleted: () => {}, onSkipped: () => {} }));
+equal(mcFailHtml.includes("连接超时"), true);
 testResult = { ok: true, message: "ok" };
 si = 0;
 const mcOk = MilestoneModelCard({ orgId: "o1", modelStatus: "pending", onCompleted: () => { modelCompletedEvents++; }, onSkipped: () => {} });
