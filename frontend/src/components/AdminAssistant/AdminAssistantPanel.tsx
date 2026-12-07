@@ -676,9 +676,10 @@ export function AdminAssistantPanel({
         {setupIntro &&
           !pendingMessage &&
           available &&
-          setup.data?.steps
-            .filter((step) => step.required)
-            .every((step) => step.status === "completed") && (
+          setup.data?.model_status === "completed" &&
+          setup.data.steps.some(
+            (step) => step.key === "org_profile" && step.status === "completed",
+          ) && (
             <Button
               disabled={busy}
               onClick={() => {

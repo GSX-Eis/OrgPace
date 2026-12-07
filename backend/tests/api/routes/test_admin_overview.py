@@ -112,6 +112,31 @@ def test_skipped_setup_todos(db: Session, client: TestClient, demo: tuple) -> No
     assert "setup_skipped" not in {t["kind"] for t in overview(client, demo)["todos"]}
 
 
+def test_skip_all_skippable_setup_steps_overview(
+    client: TestClient, demo: tuple
+) -> None:
+    base, headers = demo[0], demo[2]["admin"]
+    expected = [
+        ("model", "/admin/data-ai?tab=model"),
+        ("capabilities", "/admin/rules?tab=dictionary"),
+        ("roster", "/employees"),
+        ("accounts", "/admin/people?tab=accounts"),
+        ("approval_policy", "/admin/rules?tab=approval"),
+        ("sources", "/admin/data-ai?tab=sources"),
+        ("identities", "/employees?filter=identities"),
+    ]
+    for key, _page in expected:
+        assert (
+            client.post(f"{base}/setup/steps/{key}/skip", headers=headers).status_code
+            == 200
+        )
+    skipped = next(
+        t for t in overview(client, demo)["todos"] if t["kind"] == "setup_skipped"
+    )
+    assert skipped["count"] == len(expected)
+    assert [s["page"] for s in skipped["steps"]] == [page for _, page in expected]
+
+
 @pytest.mark.parametrize(
     "role,status",
     [("admin", 200), ("manager", 403), ("employee", 403), ("foreign", 404)],

@@ -7794,6 +7794,40 @@ export type SetupFormCard = {
 }
 
 /**
+ * SetupMilestonePublic
+ */
+export type SetupMilestonePublic = {
+  /**
+   * Key
+   */
+  key: "model" | "capabilities" | "organization" | "governance"
+  /**
+   * Order
+   */
+  order: number
+  /**
+   * Tier
+   */
+  tier: "P0" | "P1" | "P2"
+  /**
+   * Status
+   */
+  status: SetupStatus | "pending"
+  /**
+   * Skippable
+   */
+  skippable: boolean
+  /**
+   * Step Keys
+   */
+  step_keys: Array<string>
+  /**
+   * Blockers
+   */
+  blockers: Array<string>
+}
+
+/**
  * SetupPublic
  */
 export type SetupPublic = {
@@ -7809,6 +7843,22 @@ export type SetupPublic = {
    * Next Step Key
    */
   next_step_key: string | null
+  /**
+   * Milestones
+   */
+  milestones: Array<SetupMilestonePublic>
+  /**
+   * Model Status
+   */
+  model_status: SetupStatus | "pending"
+  /**
+   * Can Enter Workspace
+   */
+  can_enter_workspace: boolean
+  /**
+   * All Milestones Completed
+   */
+  all_milestones_completed: boolean
 }
 
 /**

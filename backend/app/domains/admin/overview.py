@@ -311,15 +311,18 @@ def build_overview(session: Session, principal: Principal) -> AdminOverviewPubli
         tr("帮我完成首次设置"),
     )
     pages = {
+        "model": "/admin/data-ai?tab=model",
+        "capabilities": "/admin/rules?tab=dictionary",
+        "roster": "/employees",
+        "accounts": "/admin/people?tab=accounts",
+        "approval_policy": "/admin/rules?tab=approval",
         "sources": "/admin/data-ai?tab=sources",
         "identities": "/employees?filter=identities",
-        "model": "/admin/data-ai?tab=model",
-        "approval_policy": "/admin/rules?tab=approval",
     }
     skipped = [
         SetupTodoStep(
             title=s.title,
-            page=pages[s.key],
+            page=pages.get(s.key, "/admin/assistant"),
             assistant_prompt=tr("帮我继续暂缓的设置：{titles}", titles=s.title),
         )
         for s in setup.steps

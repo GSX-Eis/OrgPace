@@ -68,7 +68,15 @@ test("manual console completes all fifteen tabs without a model", async ({
       enabled: false,
       has_api_key: false,
     })
-    await post("/setup/steps/model/skip")
+    for (const key of [
+      "model",
+      "capabilities",
+      "roster",
+      "accounts",
+      "approval_policy",
+    ]) {
+      await post(`/setup/steps/${key}/skip`)
+    }
     await logInUser(page, email, password)
     await expect(page).toHaveURL(/\/assistant\?mode=admin$/)
     await expect(page.getByRole("log")).toContainText(

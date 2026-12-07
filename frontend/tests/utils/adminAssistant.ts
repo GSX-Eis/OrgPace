@@ -65,6 +65,10 @@ export async function mockCompletedSetup(page: Page) {
         completed: true,
         next_step_key: null,
         steps: [],
+        milestones: [],
+        model_status: "completed",
+        can_enter_workspace: true,
+        all_milestones_completed: true,
       } satisfies SetupPublic,
     }),
   )

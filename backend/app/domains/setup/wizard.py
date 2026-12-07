@@ -10,12 +10,59 @@ from app.domains.base import utc_now
 from app.domains.org.service import lock_org
 from app.domains.setup import steps
 from app.domains.setup.models import SetupStatus, SetupStepState
-from app.domains.setup.schemas import SetupPublic, SetupStepPublic
+from app.domains.setup.schemas import (
+    SetupMilestonePublic,
+    SetupPublic,
+    SetupStepPublic,
+)
 from app.i18n import tr
 
 
 class SetupStepError(HTTPException):
     pass
+
+
+_MILESTONES: tuple[
+    tuple[
+        Literal["model", "capabilities", "organization", "governance"],
+        int,
+        Literal["P0", "P1", "P2"],
+        tuple[str, ...],
+    ],
+    ...,
+] = (
+    ("model", 1, "P0", ("model",)),
+    ("capabilities", 2, "P1", ("capabilities",)),
+    ("organization", 3, "P1", ("roster", "accounts")),
+    ("governance", 4, "P1", ("approval_policy",)),
+)
+
+
+def _build_milestones(
+    step_map: dict[str, SetupStepPublic],
+) -> list[SetupMilestonePublic]:
+    milestones: list[SetupMilestonePublic] = []
+    for key, order, tier, step_keys in _MILESTONES:
+        items = [step_map[k] for k in step_keys if k in step_map]
+        statuses = [item.status for item in items]
+        if not items or "pending" in statuses:
+            status: SetupStatus | Literal["pending"] = "pending"
+        elif "skipped" in statuses:
+            status = SetupStatus.SKIPPED
+        else:
+            status = SetupStatus.COMPLETED
+        milestones.append(
+            SetupMilestonePublic(
+                key=key,
+                order=order,
+                tier=tier,
+                status=status,
+                skippable=all(item.skippable for item in items),
+                step_keys=list(step_keys),
+                blockers=[blocker for item in items for blocker in item.blockers],
+            )
+        )
+    return milestones
 
 
 def read_setup(session: Session, org_id: UUID) -> SetupPublic:
@@ -25,7 +72,7 @@ def read_setup(session: Session, org_id: UUID) -> SetupPublic:
             select(SetupStepState).where(SetupStepState.org_id == org_id)
         ).all()
     }
-    result = []
+    result: list[SetupStepPublic] = []
     for step in sorted(steps.STEPS, key=lambda step: step.order):
         status: SetupStatus | Literal["pending"] = (
             SetupStatus.COMPLETED if step.implicit else states.get(step.key, "pending")
@@ -45,6 +92,12 @@ def read_setup(session: Session, org_id: UUID) -> SetupPublic:
                 blockers=blockers,
             )
         )
+    step_map = {step.key: step for step in result}
+    milestones = _build_milestones(step_map)
+    model_step = step_map.get("model")
+    model_status: SetupStatus | Literal["pending"] = (
+        model_step.status if model_step is not None else "pending"
+    )
     return SetupPublic(
         steps=result,
         completed=all(
@@ -52,6 +105,13 @@ def read_setup(session: Session, org_id: UUID) -> SetupPublic:
         ),
         next_step_key=next(
             (s.key for s in result if s.required and s.status == "pending"), None
+        ),
+        milestones=milestones,
+        model_status=model_status,
+        can_enter_workspace=model_status
+        in {SetupStatus.COMPLETED, SetupStatus.SKIPPED},
+        all_milestones_completed=all(
+            m.status == SetupStatus.COMPLETED for m in milestones
         ),
     )
 

@@ -51,7 +51,21 @@ class SetupStepPublic(SQLModel):
     blockers: list[str]
 
 
+class SetupMilestonePublic(SQLModel):
+    key: Literal["model", "capabilities", "organization", "governance"]
+    order: int
+    tier: Literal["P0", "P1", "P2"]
+    status: SetupStatus | Literal["pending"]
+    skippable: bool
+    step_keys: list[str]
+    blockers: list[str]
+
+
 class SetupPublic(SQLModel):
     steps: list[SetupStepPublic]
     completed: bool
     next_step_key: str | None
+    milestones: list[SetupMilestonePublic]
+    model_status: SetupStatus | Literal["pending"]
+    can_enter_workspace: bool
+    all_milestones_completed: bool

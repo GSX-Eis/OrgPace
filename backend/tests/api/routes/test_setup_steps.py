@@ -112,24 +112,53 @@ def test_new_setup_and_blockers(
     assert response.status_code == 200
     data = response.json()
     assert not data["completed"] and data["next_step_key"] == "model"
+    assert not data["can_enter_workspace"] and not data["all_milestones_completed"]
+    assert data["model_status"] == "pending"
+    assert [
+        (
+            m["key"],
+            m["order"],
+            m["tier"],
+            m["status"],
+            m["skippable"],
+            m["step_keys"],
+        )
+        for m in data["milestones"]
+    ] == [
+        ("model", 1, "P0", "pending", True, ["model"]),
+        ("capabilities", 2, "P1", "pending", True, ["capabilities"]),
+        ("organization", 3, "P1", "pending", True, ["roster", "accounts"]),
+        ("governance", 4, "P1", "pending", True, ["approval_policy"]),
+    ]
     assert [s["key"] for s in data["steps"]] == [
         "org_profile",
-        "roster",
+        "model",
         "capabilities",
+        "roster",
         "accounts",
+        "approval_policy",
         "sources",
         "identities",
-        "model",
-        "approval_policy",
         "initial_profiles",
     ]
     assert [s["order"] for s in data["steps"]] == [10, 20, 30, 40, 50, 60, 70, 80, 90]
     assert {s["key"] for s in data["steps"] if s["required"]} == {
         "org_profile",
         "model",
+        "capabilities",
+        "roster",
+        "accounts",
+        "approval_policy",
     }
-    assert next(s for s in data["steps"] if s["key"] == "model")["skippable"]
-    assert data["steps"][-4]["blockers"] == []
+    assert {s["key"] for s in data["steps"] if not s["skippable"]} == {
+        "org_profile",
+        "initial_profiles",
+    }
+    assert next(s for s in data["steps"] if s["key"] == "identities")["blockers"] == []
+    assert (
+        next(s for s in data["steps"] if s["key"] == "approval_policy")["blockers"]
+        == []
+    )
     assert data["steps"][0]["status"] == "completed"
     assert data["steps"][0]["blockers"] == []
     for step in [
@@ -251,14 +280,22 @@ def test_complete_persist_and_extend(
         ).status_code
         == 200
     )
+    after_model = client.get(f"{tenant.url}/setup", headers=auth).json()
     assert (
-        client.get(f"{tenant.url}/setup", headers=auth).json()["next_step_key"] is None
+        not after_model["completed"]
+        and after_model["next_step_key"] == "approval_policy"
+        and after_model["can_enter_workspace"]
+        and after_model["model_status"] == "completed"
+        and not after_model["all_milestones_completed"]
     )
+    after_policy = client.post(
+        f"{tenant.url}/setup/steps/approval_policy/complete", headers=auth
+    )
+    assert after_policy.status_code == 200
     assert (
-        client.post(
-            f"{tenant.url}/setup/steps/approval_policy/complete", headers=auth
-        ).status_code
-        == 200
+        after_policy.json()["completed"]
+        and after_policy.json()["next_step_key"] is None
+        and after_policy.json()["all_milestones_completed"]
     )
     db.add_all(
         [
@@ -368,10 +405,10 @@ def test_skips_and_unknown_steps(
     base = f"{tenant.url}/setup/steps"
     auth = tenant.auth["admin"]
     assert (
-        client.post(f"{base}/roster/skip", headers=auth).json()["detail"]
+        client.post(f"{base}/initial_profiles/skip", headers=auth).json()["detail"]
         == "这一步不能跳过"
     )
-    assert client.post(f"{base}/roster/skip", headers=auth).status_code == 422
+    assert client.post(f"{base}/initial_profiles/skip", headers=auth).status_code == 422
     assert client.post(f"{base}/org_profile/skip", headers=auth).status_code == 409
     for action in ("complete", "skip"):
         response = client.post(f"{base}/unknown/{action}", headers=auth)
@@ -528,14 +565,35 @@ def test_model_step(tenant: SetupTenant, client: TestClient, db: Session) -> Non
     url = f"{tenant.url}/setup/steps/model"
     auth = tenant.auth["admin"]
     assert client.post(f"{url}/complete", headers=auth).status_code == 422
-    assert client.post(f"{url}/skip", headers=auth).json()["completed"]
+    skipped = client.post(f"{url}/skip", headers=auth)
+    assert skipped.status_code == 200
+    skipped_data = skipped.json()
+    assert (
+        not skipped_data["completed"]
+        and skipped_data["can_enter_workspace"]
+        and not skipped_data["all_milestones_completed"]
+        and skipped_data["model_status"] == "skipped"
+        and skipped_data["next_step_key"] == "capabilities"
+    )
     db.add(
         ModelSetting(
             org_id=tenant.org_id, enabled=True, updated_by_user_id=tenant.admin_id
         )
     )
     db.commit()
-    assert client.post(f"{url}/complete", headers=auth).status_code == 200
+    completed = client.post(f"{url}/complete", headers=auth)
+    assert completed.status_code == 200
+    completed_data = completed.json()
+    assert (
+        completed_data["model_status"] == "completed"
+        and completed_data["can_enter_workspace"]
+        and not completed_data["completed"]
+    )
+    assert [e.action for e in audits(db, tenant)] == [
+        "setup.step_skipped",
+        "setup.step_completed",
+    ]
+    assert client.post(f"{url}/skip", headers=auth).status_code == 409
 
 
 @pytest.mark.parametrize("old_status", [SetupStatus.COMPLETED, SetupStatus.SKIPPED])
@@ -666,9 +724,14 @@ def test_two_step_completion_and_home_todos(
     tenant: SetupTenant, client: TestClient, db: Session
 ) -> None:
     auth = tenant.auth["admin"]
-    assert client.post(f"{tenant.url}/setup/steps/model/skip", headers=auth).json()[
-        "completed"
-    ]
+    skipped = client.post(f"{tenant.url}/setup/steps/model/skip", headers=auth).json()
+    assert (
+        not skipped["completed"]
+        and skipped["can_enter_workspace"]
+        and not skipped["all_milestones_completed"]
+        and skipped["model_status"] == "skipped"
+        and skipped["next_step_key"] == "capabilities"
+    )
     overview = client.get(f"{tenant.url}/admin/overview", headers=auth).json()
     todo = next(t for t in overview["todos"] if t["kind"] == "setup_step")
     assert todo["count"] == 7
@@ -682,7 +745,13 @@ def test_two_step_completion_and_home_todos(
     result = client.post(
         f"{tenant.url}/setup/steps/model/complete", headers=auth
     ).json()
-    assert result["completed"] and result["next_step_key"] is None
+    assert (
+        not result["completed"]
+        and result["next_step_key"] == "capabilities"
+        and result["model_status"] == "completed"
+        and result["can_enter_workspace"]
+        and not result["all_milestones_completed"]
+    )
     assert (
         next(s for s in result["steps"] if s["key"] == "roster")["status"] == "pending"
     )
@@ -761,13 +830,123 @@ def test_completed_model_step_survives_disabling_model(
     result = client.post(
         f"{tenant.url}/setup/steps/model/complete", headers=tenant.auth["admin"]
     )
-    assert result.status_code == 200 and result.json()["completed"]
+    assert result.status_code == 200
+    assert (
+        result.json()["model_status"] == "completed"
+        and result.json()["can_enter_workspace"]
+        and not result.json()["completed"]
+    )
     db.refresh(setting)
     setting.enabled = False
     db.add(setting)
     db.commit()
     setup = client.get(f"{tenant.url}/setup", headers=tenant.auth["admin"]).json()
-    assert setup["completed"]
+    assert setup["model_status"] == "completed" and setup["can_enter_workspace"]
     assert (
         next(s for s in setup["steps"] if s["key"] == "model")["status"] == "completed"
     )
+
+
+def test_organization_milestone_aggregation_and_tenant_isolation(
+    tenant: SetupTenant, client: TestClient, db: Session
+) -> None:
+    auth = tenant.auth["admin"]
+    foreign_user_id = db.exec(
+        select(OrgMembership.user_id).where(
+            OrgMembership.org_id == tenant.foreign_org_id
+        )
+    ).one()
+    db.add(
+        ModelSetting(
+            org_id=tenant.foreign_org_id,
+            enabled=True,
+            updated_by_user_id=foreign_user_id,
+        )
+    )
+    db.commit()
+    initial = client.get(f"{tenant.url}/setup", headers=auth).json()
+    assert initial["model_status"] == "pending" and not initial["can_enter_workspace"]
+    assert (
+        next(m for m in initial["milestones"] if m["key"] == "model")["status"]
+        == "pending"
+    )
+
+    employee = Employee(
+        org_id=tenant.org_id, employee_code="SYN01", display_name="合成员工"
+    )
+    db.add_all(
+        [
+            employee,
+            RosterImport(
+                org_id=tenant.org_id,
+                status="applied",
+                filename="synthetic.csv",
+                file_sha256="b" * 64,
+                rows=[],
+                column_mapping={},
+                issues=[],
+                summary={},
+                base_revision=0,
+                uploaded_by_user_id=tenant.admin_id,
+            ),
+        ]
+    )
+    db.commit()
+    partial = client.get(f"{tenant.url}/setup", headers=auth).json()
+    org_milestone = next(m for m in partial["milestones"] if m["key"] == "organization")
+    assert org_milestone["status"] == "pending"
+    assert org_milestone["blockers"] == ["还有 1 名在职员工没有账号"]
+
+    skipped_accounts = client.post(
+        f"{tenant.url}/setup/steps/accounts/skip", headers=auth
+    ).json()
+    org_milestone = next(
+        m for m in skipped_accounts["milestones"] if m["key"] == "organization"
+    )
+    assert org_milestone["status"] == "skipped" and org_milestone["blockers"] == []
+
+    membership = db.exec(
+        select(OrgMembership).where(
+            OrgMembership.org_id == tenant.org_id,
+            OrgMembership.user_id != tenant.admin_id,
+        )
+    ).first()
+    assert membership is not None
+    membership.employee_id = employee.id
+    db.add(membership)
+    db.commit()
+    completed = client.post(
+        f"{tenant.url}/setup/steps/accounts/complete", headers=auth
+    ).json()
+    org_milestone = next(
+        m for m in completed["milestones"] if m["key"] == "organization"
+    )
+    assert org_milestone["status"] == "completed" and org_milestone["blockers"] == []
+
+
+def test_skip_all_milestones_completes_setup_and_overview(
+    tenant: SetupTenant, client: TestClient
+) -> None:
+    auth = tenant.auth["admin"]
+    for key in ("model", "capabilities", "roster", "accounts", "approval_policy"):
+        response = client.post(f"{tenant.url}/setup/steps/{key}/skip", headers=auth)
+        assert response.status_code == 200
+    data = response.json()
+    assert (
+        data["completed"]
+        and data["can_enter_workspace"]
+        and not data["all_milestones_completed"]
+        and data["next_step_key"] is None
+    )
+    assert all(m["status"] == "skipped" for m in data["milestones"])
+    overview = client.get(f"{tenant.url}/admin/overview", headers=auth)
+    assert overview.status_code == 200
+    skipped = next(t for t in overview.json()["todos"] if t["kind"] == "setup_skipped")
+    assert skipped["count"] == 5
+    assert [s["page"] for s in skipped["steps"]] == [
+        "/admin/data-ai?tab=model",
+        "/admin/rules?tab=dictionary",
+        "/employees",
+        "/admin/people?tab=accounts",
+        "/admin/rules?tab=approval",
+    ]

@@ -139,7 +139,8 @@ def test_recent_sessions(
     org_id = people["E02"].org_id
     p = admin(db, org_id) if administrator else principal_for(db, org_id)
     if administrator:
-        update_step(db, p, "model", SetupStatus.SKIPPED)
+        for key in ("model", "capabilities", "roster", "accounts", "approval_policy"):
+            update_step(db, p, key, SetupStatus.SKIPPED)
     settings = db.get(BotSetting, org_id) or BotSetting(org_id=org_id)
     settings.retention_days = days
     db.add(settings)
