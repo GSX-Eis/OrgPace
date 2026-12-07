@@ -13,7 +13,11 @@ import {
 
 afterEach(() => setLocale("zh-CN", { invalidate: false }))
 
-const cs = (id: string, fn: string, status: "draft" | "applied" = "draft") => ({
+const cs = (
+  id: string,
+  fn: string,
+  status: "draft" | "applied" | "discarded" = "draft",
+) => ({
   id,
   revision: 1,
   status,
@@ -186,7 +190,7 @@ describe("Onboarding EmbeddedAiPod & OnboardingCopilot", () => {
       )
     }
 
-    // CB3-M2/M3: same-turn pending sibling draft blocks premature collapse until all cards settle.
+    // CB3-M2/M3 & mixed-stage sibling cards: pending sibling draft in same turn blocks premature collapse until settled.
     const tpl = cs("tpl", "apply_capability_template")
     const fld = cs("fld", "update_employee_fields")
     const m2Msgs = [
@@ -196,26 +200,6 @@ describe("Onboarding EmbeddedAiPod & OnboardingCopilot", () => {
         { type: "admin_change_set", change_set: fld },
       ),
     ]
-    const tplDone: Resolver = (x) =>
-      x.id === "tpl" ? { ...tpl, status: "applied" } : x
-    equal(
-      canCompleteMilestoneFromCards(
-        "capabilities",
-        { ...tpl, status: "applied" },
-        m2Msgs,
-        idFn,
-      ),
-      false,
-    )
-    equal(
-      canCompleteMilestoneFromCards(
-        "capabilities",
-        { ...fld, status: "applied" },
-        m2Msgs,
-        tplDone,
-      ),
-      true,
-    )
     const ros = cs("ros", "draft_roster_from_material")
     const acc = cs("acc-m3", "issue_accounts")
     const m3Msgs = [
@@ -225,22 +209,55 @@ describe("Onboarding EmbeddedAiPod & OnboardingCopilot", () => {
         { type: "admin_change_set", change_set: acc },
       ),
     ]
-    equal(
-      canCompleteMilestoneFromCards(
-        "organization",
-        { ...ros, status: "applied" },
-        m3Msgs,
-        idFn,
+    const mixedTpl = cs("mixed-tpl", "apply_capability_template", "applied")
+    const mixedRoster = cs("mixed-roster", "draft_roster_from_material")
+    const mixed = [
+      asst(
+        "2026-12-07T00:14:00Z",
+        { type: "admin_change_set", change_set: mixedTpl },
+        { type: "admin_change_set", change_set: mixedRoster },
       ),
-      false,
+    ]
+    const markDone =
+      (id: string): Resolver =>
+      (x) =>
+        x.id === id ? { ...x, status: "applied" } : x
+    const check = (
+      m: "capabilities" | "organization",
+      c: Parameters<typeof canCompleteMilestoneFromCards>[1],
+      ms: typeof m2Msgs,
+      r: Resolver,
+      exp: boolean,
+    ) => equal(canCompleteMilestoneFromCards(m, c, ms, r), exp)
+    check("capabilities", { ...tpl, status: "applied" }, m2Msgs, idFn, false)
+    check(
+      "capabilities",
+      { ...fld, status: "applied" },
+      m2Msgs,
+      markDone("tpl"),
+      true,
     )
-    equal(
-      canCompleteMilestoneFromCards(
-        "organization",
-        { ...acc, status: "applied" },
-        m3Msgs,
-        (x) => (x.id === "ros" ? { ...ros, status: "applied" } : x),
-      ),
+    check("organization", { ...ros, status: "applied" }, m3Msgs, idFn, false)
+    check(
+      "organization",
+      { ...acc, status: "applied" },
+      m3Msgs,
+      markDone("ros"),
+      true,
+    )
+    check("capabilities", mixedTpl, mixed, idFn, false)
+    check(
+      "capabilities",
+      { ...mixedRoster, status: "applied" },
+      mixed,
+      idFn,
+      true,
+    )
+    check(
+      "capabilities",
+      { ...mixedRoster, status: "discarded" },
+      mixed,
+      idFn,
       true,
     )
   })
@@ -347,13 +364,14 @@ mock.module("@/client", () => ({
   },
 }));
 mock.module("@/components/Chat/useStreamingTurn", () => ({
-  useStreamingTurn: ({ storageKey, onComplete }) => ({
+  useStreamingTurn: ({ storageKey, sessionId, resolveSession, onComplete }) => ({
     run: async (body, payload) => {
-      streamCalls.push({ storageKey, body, payload });
-      onComplete("sess-setup", { role: "user", payload, created_at: "2026-12-07T02:00:00Z" }, { messages: [{ type: "text", text: "ok" }] }, "2026-12-07T02:00:01Z");
-      return "sess-setup";
+      const id = sessionId ?? (await resolveSession(new AbortController().signal));
+      streamCalls.push({ storageKey, body, payload, id });
+      onComplete(id, { role: "user", payload, created_at: "2026-12-07T02:00:00Z" }, { messages: [{ type: "text", text: "ok" }] }, "2026-12-07T02:00:01Z");
+      return id;
     },
-    sessionId: "sess-setup", pendingUserMessage: undefined, isPending: false, stopped: false, error: null, text: "", tools: [], stop: () => {},
+    sessionId, pendingUserMessage: undefined, isPending: false, stopped: false, error: null, text: "", tools: [], stop: () => {},
   }),
 }));
 const { OnboardingLaunchpad } = await import("./src/components/Onboarding/OnboardingLaunchpad.tsx");
@@ -472,13 +490,14 @@ find(podCold, (e) => e.type === "input" && e.props?.type === "file").props.onCha
 await new Promise((res) => setTimeout(res, 15));
 equal(uploadedSessions.at(-1), "sess-fallback-1");
 equal(storage.get("onboarding-setup-session:o-cb1"), "sess-fallback-1");
-// Remount (e.g. accordion collapse / tab switch / page reload) keeps the exact same fallback session ID.
+// Remount (even if session summary list does not include freshly created session) keeps the exact same fallback session ID.
+convSessions = [];
 resetState();
 const podRemount = EmbeddedAiPod({ orgId: "o-cb1", milestoneKey: "capabilities", onApplied: async () => {} });
 find(podRemount, (e) => e.type === "input" && e.props?.type === "file").props.onChange({ target: { files: [{ name: "b.yaml", size: 10 }], value: "x" } });
 await new Promise((res) => setTimeout(res, 15));
 equal(uploadedSessions.at(-1), "sess-fallback-1");
-// 404 on history clears expired fallback session ID and creates sess-fallback-2 instead of retrying sess-fallback-1.
+// 404 on history clears expired fallback session ID and creates sess-fallback-2 once for both upload and send.
 historyError = new AxiosError("Not Found", undefined, undefined, undefined, { status: 404, statusText: "Not Found", headers: {}, config: { headers: new AxiosHeaders() }, data: { detail: "not found" } });
 resetRender();
 const podExpired = EmbeddedAiPod({ orgId: "o-cb1", milestoneKey: "capabilities", onApplied: async () => {} });
@@ -486,6 +505,9 @@ find(podExpired, (e) => e.type === "input" && e.props?.type === "file").props.on
 await new Promise((res) => setTimeout(res, 15));
 equal(uploadedSessions.at(-1), "sess-fallback-2");
 equal(storage.get("onboarding-setup-session:o-cb1"), "sess-fallback-2");
+equal(streamCalls.at(-1).body.attachment_ids[0], "att-yaml-1");
+equal(streamCalls.at(-1).id, uploadedSessions.at(-1));
+equal(createdSeq, 2);
 process.exit(0);`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,

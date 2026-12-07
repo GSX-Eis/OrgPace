@@ -77,6 +77,11 @@ export function OnboardingCopilot({
         displayInput(payload, t("adminAssistant.secretHidden")),
       )
     },
+    onError: (err) => {
+      if (err instanceof AxiosError && err.response?.status === 404) {
+        resetSession(sessionId)
+      }
+    },
   })
 
   if (

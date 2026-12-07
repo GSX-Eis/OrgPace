@@ -144,6 +144,21 @@ describe("OnboardingLaunchpad authoritative flow & guards", () => {
     equal(result.nextExpanded, undefined)
   })
 
+  test("does not advance when automatic steps cannot be persisted", async () => {
+    const done = makeSetup("completed", "completed", "completed", "pending")
+    const result = await advanceMilestoneAfterRefresh({
+      milestoneKey: "organization",
+      setupBefore: done,
+      refetchSetup: async () => done,
+      completeStep: async () => {
+        throw new Error("503")
+      },
+    })
+    equal(result.advanced, false)
+    equal(result.nextExpanded, undefined)
+    equal(result.error?.message, "503")
+  })
+
   test("unwrapSetupRefetch blocks cached completion on GET failure and skipStepsProgressively recovers from 409", async () => {
     const cachedDone = makeSetup("completed", "completed")
     const errRes = await advanceMilestoneAfterRefresh({

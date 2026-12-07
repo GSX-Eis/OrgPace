@@ -125,14 +125,15 @@ export function canCompleteMilestoneFromCards(
   resolveCard: (cs: ChangeSetPublic) => ChangeSetPublic,
 ): boolean {
   const fnSet = MILESTONE_FUNCTIONS[milestoneKey]
-  if (!target.items.some((item) => fnSet.has(item.function))) return false
   const extractCards = (
     entry: Pick<AdminSessionMessage, "role" | "payload">,
+    onlyMilestone: boolean,
   ): ChangeSetPublic[] =>
     entry.role === "assistant" && "messages" in entry.payload
       ? entry.payload.messages.flatMap((c) =>
           c.type === "admin_change_set" &&
-          c.change_set.items.some((item) => fnSet.has(item.function))
+          (!onlyMilestone ||
+            c.change_set.items.some((item) => fnSet.has(item.function)))
             ? [
                 c.change_set.id === target.id
                   ? target
@@ -149,15 +150,21 @@ export function canCompleteMilestoneFromCards(
         (c) => c.type === "admin_change_set" && c.change_set.id === target.id,
       ),
   )
-  const turnCards = turnEntry ? extractCards(turnEntry) : [target]
-  const pendingDrafts = turnCards.some(
-    (c) => c.id !== target.id && c.status === "draft",
-  )
-  if (pendingDrafts) return false
+  const turnCards = turnEntry ? extractCards(turnEntry, false) : [target]
+  if (!turnCards.some((c) => c.items.some((item) => fnSet.has(item.function))))
+    return false
+  if (turnCards.some((c) => c.id !== target.id && c.status === "draft"))
+    return false
   if (milestoneKey !== "governance") {
-    return turnCards.some((c) => c.status === "applied")
+    return turnCards.some(
+      (c) =>
+        c.status === "applied" &&
+        c.items.some((item) => fnSet.has(item.function)),
+    )
   }
-  const allGovCards = milestoneMessages.flatMap(extractCards)
+  const allGovCards = milestoneMessages.flatMap((entry) =>
+    extractCards(entry, true),
+  )
   const cards = allGovCards.some((c) => c.id === target.id)
     ? allGovCards
     : [...allGovCards, target]
@@ -246,7 +253,6 @@ export function useSetupAssistantSession(orgId: string, expired = false) {
     () => new Set(),
   )
   const expiredIdsRef = useRef<Set<string>>(new Set())
-  const createdIdsRef = useRef<Set<string>>(new Set())
   const creatingRef = useRef<Promise<string> | null>(null)
 
   const isDead = (id?: string) =>
@@ -257,33 +263,14 @@ export function useSetupAssistantSession(orgId: string, expired = false) {
     (e) => e.purpose === "setup" && !isDead(e.id),
   )?.id
   const validRememberedId =
-    rememberedId &&
-    !isDead(rememberedId) &&
-    (!entries ||
-      entries.some((e) => e.id === rememberedId) ||
-      createdIdsRef.current.has(rememberedId))
-      ? rememberedId
-      : undefined
-  const sessionId = expired ? undefined : (setupEntryId ?? validRememberedId)
-
-  useEffect(() => {
-    if (
-      entries &&
-      rememberedId &&
-      !entries.some((e) => e.id === rememberedId) &&
-      !createdIdsRef.current.has(rememberedId)
-    ) {
-      rememberConversation(sessionStorageKey, "")
-    }
-  }, [entries, rememberedId, sessionStorageKey])
+    rememberedId && !isDead(rememberedId) ? rememberedId : undefined
+  const activeCandidateId = setupEntryId ?? validRememberedId
+  const sessionId = expired ? undefined : activeCandidateId
 
   const resetSession = (deadId?: string) => {
-    if (deadId) {
-      createdIdsRef.current.delete(deadId)
-      if (!expiredIdsRef.current.has(deadId)) {
-        expiredIdsRef.current.add(deadId)
-        setExpiredIds(new Set(expiredIdsRef.current))
-      }
+    if (deadId && !expiredIdsRef.current.has(deadId)) {
+      expiredIdsRef.current.add(deadId)
+      setExpiredIds(new Set(expiredIdsRef.current))
     }
     const stored = getCurrentConversation(sessionStorageKey)
     if (!deadId || stored === deadId) {
@@ -297,7 +284,11 @@ export function useSetupAssistantSession(orgId: string, expired = false) {
     const { signal, forceNew = false } =
       arg && "aborted" in arg ? { signal: arg, forceNew: false } : (arg ?? {})
     if (forceNew) {
-      resetSession(setupEntryId ?? validRememberedId)
+      if (activeCandidateId && isDead(activeCandidateId)) {
+        const stored = getCurrentConversation(sessionStorageKey)
+        if (stored && !isDead(stored)) return stored
+      }
+      resetSession(activeCandidateId)
     } else if (!expired && sessionId) {
       return sessionId
     }
@@ -315,12 +306,7 @@ export function useSetupAssistantSession(orgId: string, expired = false) {
         )
         if (existing) return existing.id
         const currentStored = getCurrentConversation(sessionStorageKey)
-        if (
-          !forceNew &&
-          currentStored &&
-          !isDead(currentStored) &&
-          list.data.some((e) => e.id === currentStored)
-        ) {
+        if (!forceNew && currentStored && !isDead(currentStored)) {
           return currentStored
         }
         const created = (
@@ -329,26 +315,7 @@ export function useSetupAssistantSession(orgId: string, expired = false) {
             signal,
           })
         ).data.session_id
-        createdIdsRef.current.add(created)
         rememberConversation(sessionStorageKey, created)
-        client.setQueryData(
-          ["conversation-history", orgId, true],
-          list.data.some((e) => e.id === created)
-            ? list
-            : {
-                ...list,
-                data: [
-                  {
-                    id: created,
-                    purpose: null,
-                    last_activity_at: new Date().toISOString(),
-                    turn_count: 0,
-                    preview: "",
-                  },
-                  ...list.data,
-                ],
-              },
-        )
         void client.invalidateQueries({
           queryKey: ["conversation-history", orgId, true],
         })
@@ -535,8 +502,9 @@ export function EmbeddedAiPod({
   const handleQuickFile = async (file: File) => {
     setUploadError(null)
     setUploading(true)
+    let id: string | undefined
     try {
-      const id = await ensureSession({ forceNew: expired })
+      id = await ensureSession({ forceNew: expired })
       const attachment = (
         await AdminAssistantService.assistantUploadAttachment({
           query,
@@ -551,6 +519,9 @@ export function EmbeddedAiPod({
         attachments: [attachment],
       })
     } catch (err) {
+      if (err instanceof AxiosError && err.response?.status === 404) {
+        resetSession(id ?? sessionId)
+      }
       setUploadError(err instanceof Error ? err : new Error(String(err)))
     } finally {
       setUploading(false)

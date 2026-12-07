@@ -137,6 +137,13 @@ export async function skipStepsProgressively({
   return { setup: latest }
 }
 
+const asSetup = (res: unknown): SetupPublic | undefined => {
+  const v = res && typeof res === "object" && "data" in res ? res.data : res
+  return v && typeof v === "object" && "milestones" in v && "steps" in v
+    ? (v as SetupPublic)
+    : undefined
+}
+
 /** Authoritative progression: advance only after GET /setup confirms status === "completed". */
 export async function advanceMilestoneAfterRefresh({
   milestoneKey,
@@ -200,14 +207,16 @@ export async function advanceMilestoneAfterRefresh({
     for (const k of current.step_keys) {
       if (!completedKeys.has(k)) {
         try {
-          await completeStep(k)
-        } catch {
-          // Best-effort persistence for auto-completed steps.
+          const persisted = asSetup(await completeStep(k))
+          if (persisted) refreshed = persisted
+        } catch (err) {
+          return { advanced: false, setup: refreshed, error: toErr(err) }
         }
       }
     }
   }
-  return refreshed && current?.status === "completed"
+  const latest = refreshed?.milestones.find((x) => x.key === milestoneKey)
+  return refreshed && latest?.status === "completed"
     ? {
         advanced: true,
         nextExpanded: NEXT_MILESTONE[milestoneKey],

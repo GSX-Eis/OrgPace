@@ -40,7 +40,6 @@ export function ManualDictionaryForm({
   const id = useId()
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [overwriteAck, setOverwriteAck] = useState(false)
-  const [overwriteErr, setOverwriteErr] = useState(false)
   const [fieldDraft, setFieldDraft] = useState<EmployeeFieldKey[] | null>(null)
   const [savedMode, setSavedMode] = useState<"activated" | "fields" | null>(
     null,
@@ -78,35 +77,24 @@ export function ManualDictionaryForm({
 
   const save = useMutation({
     mutationFn: async () => {
-      if (keepingCurrent) {
-        if (showEmployeeFields) {
-          await OrgsService.updateEmployeeFields({
-            path: { org_id: orgId },
-            body: { fields },
-          })
-        }
-        return "fields" as const
+      if (!keepingCurrent) {
+        if (!active || (existing && !overwriteAck)) return null
+        await CapabilityTemplatesService.templatesActivateCapabilitySchema({
+          path: { org_id: orgId },
+          body: { template_id: active.id },
+        })
       }
-      if (!active) return null
-      if (existing && !overwriteAck) {
-        throw new Error(t("setup.onboarding.dictionary.errOverwriteAck"))
-      }
-      await CapabilityTemplatesService.templatesActivateCapabilitySchema({
-        path: { org_id: orgId },
-        body: { template_id: active.id },
-      })
       if (showEmployeeFields) {
         await OrgsService.updateEmployeeFields({
           path: { org_id: orgId },
           body: { fields },
         })
       }
-      return "activated" as const
+      return keepingCurrent ? ("fields" as const) : ("activated" as const)
     },
     onSuccess: async (mode) => {
       if (!mode) return
       setSavedMode(mode)
-      setOverwriteErr(false)
       if (mode === "activated") {
         setSelectedId(null)
         setOverwriteAck(false)
@@ -141,11 +129,7 @@ export function ManualDictionaryForm({
           onSubmit={(e) => {
             e.preventDefault()
             setSavedMode(null)
-            if (needsOverwriteConfirm && !overwriteAck) {
-              setOverwriteErr(true)
-              return
-            }
-            setOverwriteErr(false)
+            if (needsOverwriteConfirm && !overwriteAck) return
             save.mutate()
           }}
         >
@@ -171,7 +155,6 @@ export function ManualDictionaryForm({
               onChange={(e) => {
                 setSelectedId(e.target.value)
                 setOverwriteAck(false)
-                setOverwriteErr(false)
                 setSavedMode(null)
               }}
               className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
@@ -234,10 +217,9 @@ export function ManualDictionaryForm({
                   id={`${id}-overwrite-ack`}
                   checked={overwriteAck}
                   disabled={save.isPending}
-                  onCheckedChange={(checked) => {
+                  onCheckedChange={(checked) =>
                     setOverwriteAck(checked === true)
-                    if (checked === true) setOverwriteErr(false)
-                  }}
+                  }
                 />
                 <span>{t("setup.onboarding.dictionary.overwriteAck")}</span>
               </label>
@@ -278,11 +260,6 @@ export function ManualDictionaryForm({
                 ))}
               </div>
             </div>
-          )}
-          {overwriteErr && (
-            <p role="alert" className="text-sm text-destructive">
-              {t("setup.onboarding.dictionary.errOverwriteAck")}
-            </p>
           )}
           {savedMode && (
             <p role="status" className="text-sm text-primary">
