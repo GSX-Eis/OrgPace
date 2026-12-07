@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
-import { type SetupPublic, SetupService } from "@/client"
+import { ModelSettingService, type SetupPublic, SetupService } from "@/client"
 import { ModelSettingForm } from "@/components/Model/ModelSettingForm"
 import { SetupError } from "@/components/Setup/SetupError"
 import { Button } from "@/components/ui/button"
@@ -19,16 +20,50 @@ export function MilestoneModelCard({
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
+  const [connectError, setConnectError] = useState<string | null>(null)
   const act = useMutation({
-    mutationFn: async (mode: "complete" | "skip") =>
-      (
-        await (mode === "skip"
-          ? SetupService.skipStep
-          : SetupService.completeStep)({
-          path: { org_id: orgId, key: "model" },
+    mutationFn: async (mode: "complete" | "skip") => {
+      if (mode === "skip") {
+        return {
+          rejected: false as const,
+          setup: (
+            await SetupService.skipStep({
+              path: { org_id: orgId, key: "model" },
+            })
+          ).data,
+        }
+      }
+      const check = (
+        await ModelSettingService.settingTestModelSetting({
+          path: { org_id: orgId },
         })
-      ).data,
-    onSuccess: async (data, mode) => {
+      ).data
+      if (!check.ok) {
+        return {
+          rejected: true as const,
+          message: check.message
+            ? t("setup.onboarding.model.connectFailedWithReason", {
+                message: check.message,
+              })
+            : t("setup.onboarding.model.connectFailed"),
+        }
+      }
+      return {
+        rejected: false as const,
+        setup: (
+          await SetupService.completeStep({
+            path: { org_id: orgId, key: "model" },
+          })
+        ).data,
+      }
+    },
+    onMutate: () => setConnectError(null),
+    onSuccess: async (result, mode) => {
+      if (result.rejected) {
+        setConnectError(result.message)
+        return
+      }
+      const data = result.setup
       client.setQueryData(["setup", orgId], data)
       await Promise.all(
         [
@@ -50,6 +85,14 @@ export function MilestoneModelCard({
         {t("setup.onboarding.model.desc")}
       </p>
       <ModelSettingForm orgId={orgId} showTestLatency />
+      {connectError && (
+        <div
+          role="alert"
+          className="rounded-lg border border-destructive/40 p-4 text-sm text-destructive"
+        >
+          <p>{connectError}</p>
+        </div>
+      )}
       <SetupError error={act.error} />
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-surface-border pt-3">
         <div>

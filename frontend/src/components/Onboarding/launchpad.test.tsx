@@ -66,14 +66,16 @@ describe("OnboardingLaunchpad authoritative flow & guards", () => {
   test("advances only after GET /setup confirms milestone completed (positive & negative)", async () => {
     const s2Before = makeSetup("completed", "pending")
     const s2After = makeSetup("completed", "completed", "pending")
+    const m2Calls: string[] = []
     const r2 = await advanceMilestoneAfterRefresh({
       milestoneKey: "capabilities",
       setupBefore: s2Before,
-      completeStep: async () => {
-        throw new Error("unexpected")
+      completeStep: async (k) => {
+        m2Calls.push(k)
       },
       refetchSetup: async () => s2After,
     })
+    deepEqual(m2Calls, ["capabilities"])
     equal(r2.advanced, true)
     equal(r2.nextExpanded, "organization")
 
@@ -140,6 +142,21 @@ describe("OnboardingLaunchpad authoritative flow & guards", () => {
     })
     equal(result.advanced, false)
     equal(result.nextExpanded, undefined)
+  })
+
+  test("does not advance when automatic steps cannot be persisted", async () => {
+    const done = makeSetup("completed", "completed", "completed", "pending")
+    const result = await advanceMilestoneAfterRefresh({
+      milestoneKey: "organization",
+      setupBefore: done,
+      refetchSetup: async () => done,
+      completeStep: async () => {
+        throw new Error("503")
+      },
+    })
+    equal(result.advanced, false)
+    equal(result.nextExpanded, undefined)
+    equal(result.error?.message, "503")
   })
 
   test("unwrapSetupRefetch blocks cached completion on GET failure and skipStepsProgressively recovers from 409", async () => {
@@ -243,8 +260,9 @@ describe("OnboardingLaunchpad authoritative flow & guards", () => {
   test("renders launchpad C1-C5 states, degraded AI tab block, and sidebar red dot gating", () => {
     const frontendDir = path.resolve(import.meta.dirname, "../../..")
     const script = `import { mock } from "bun:test"; import { equal } from "node:assert/strict"; import { renderToStaticMarkup as r } from "react-dom/server";
-const [R, RQ] = await Promise.all([import("react"), import("@tanstack/react-query")]);
-let st = [], si = 0, roles = ["org_admin"], sd = null;
+const [R, RQ, clientMod] = await Promise.all([import("react"), import("@tanstack/react-query"), import("./src/client/index.ts")]);
+let st = [], si = 0, roles = ["org_admin"], sd = null, avail = { isPending: false, isError: false, data: { available: true, reason: "" } };
+let testResult = { ok: true, message: "ok" }, modelCompleteCalls = 0, modelCompletedEvents = 0;
 const make = (m, rest = "pending", extra = {}) => ({
   completed: false, next_step_key: "model", model_status: m, can_enter_workspace: m !== "pending", all_milestones_completed: false,
   steps: ["model", "capabilities", "roster", "accounts", "approval_policy"].map((key, i) => ({ key, title: key, description: "", order: i * 10 + 20, required: true, skippable: true, status: key === "model" ? m : rest, blockers: [] })),
@@ -255,7 +273,8 @@ mock.module("react", () => ({ ...R, useId: () => "id", useState: (x) => { const 
 const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
 mock.module("@tanstack/react-router", () => ({ createFileRoute: () => (o) => ({ options: o }), Navigate: ({ to }) => R.createElement("div", { "data-redirect": to }), Link: ({ children, to, ...p }) => R.createElement("a", { href: to, ...p }, children), useLocation: () => ({ pathname: "/collab", search: {} }), useNavigate: () => async () => {} }));
-mock.module("@tanstack/react-query", () => ({ ...RQ, useQueryClient: () => ({ setQueryData: () => {}, invalidateQueries: async () => {} }), useMutation: () => ({ isPending: false, error: null, mutate: () => {} }), useQuery: (o) => ({ isPending: false, isError: false, data: o.queryKey[0] === "setup" ? sd : { enabled: true }, refetch: async () => ({ data: sd }) }) }));
+mock.module("@tanstack/react-query", () => ({ ...RQ, useQueryClient: () => ({ setQueryData: () => {}, invalidateQueries: async () => {} }), useMutation: (o) => ({ isPending: false, error: null, variables: undefined, mutate: (a) => { o?.onMutate?.(a); return Promise.resolve(o?.mutationFn?.(a)).then((d) => o?.onSuccess?.(d, a), () => {}); } }), useQuery: (o) => o.queryKey[0] === "admin-assistant-availability" ? avail : { isPending: false, isError: false, data: o.queryKey[0] === "setup" ? sd : { enabled: true }, refetch: async () => ({ data: sd }) } }));
+mock.module("@/client", () => ({ ...clientMod, ModelSettingService: { settingTestModelSetting: async () => ({ data: testResult }) }, SetupService: { completeStep: async ({ path: p }) => { if (p.key === "model") modelCompleteCalls++; return { data: make("completed") }; }, skipStep: async () => ({ data: make("skipped") }) } }));
 mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ org: { id: "o1", name: "星澜科技", employee_fields: [] }, roles, employeeId: "e1", memberships: [], isPending: false }) }));
 mock.module("@/hooks/useInbox", () => ({ useInbox: () => ({ data: { unread_count: 0 } }) }));
 mock.module("@/hooks/usePendingApprovals", () => ({ usePendingApprovals: () => ({ capacity: { data: { enabled: false } }, totalCount: 0 }) }));
@@ -267,6 +286,7 @@ mock.module("@/components/Onboarding/ManualGovernanceForm", () => ({ ManualGover
 mock.module("@/components/Onboarding/EmbeddedAiPod", () => ({ EmbeddedAiPod: () => R.createElement("div", null, "EMBEDDED_AI_POD") }));
 mock.module("@/components/Onboarding/OnboardingCopilot", () => ({ OnboardingCopilot: () => R.createElement("div", null, "ONBOARDING_COPILOT") }));
 const { OnboardingLaunchpad } = await import("./src/components/Onboarding/OnboardingLaunchpad.tsx");
+const { MilestoneModelCard } = await import("./src/components/Onboarding/MilestoneModelCard.tsx");
 const { Route: OnboardingRoute } = await import("./src/routes/_layout/onboarding.tsx");
 const OnboardingPage = OnboardingRoute.options.component;
 const { useWorkspaceNavigation } = await import("./src/components/Sidebar/SpacePanel.tsx");
@@ -288,7 +308,25 @@ st = []; si = 0; sd = make("skipped"); const t4 = OnboardingLaunchpad({ orgId: "
 equal(r(t4).includes(i18n.t("setup.onboarding.launchpad.degradedBanner")) && r(t4).includes("MANUAL_DICT") && !r(t4).includes("ONBOARDING_COPILOT"), true);
 find(t4, (e) => e.props?.role === "tab" && e.props?.children === i18n.t("setup.onboarding.launchpad.tabAi")).props.onClick();
 si = 0; const h4 = r(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
-equal(h4.includes(i18n.t("setup.onboarding.launchpad.aiRequiresModel")) && h4.includes("MANUAL_DICT"), true); process.exit(0);`
+equal(h4.includes(i18n.t("setup.onboarding.launchpad.aiRequiresModel")) && h4.includes("MANUAL_DICT"), true);
+// CB5-1: historical model_status=completed with real-time available=false degrades to manual tab, banner, and hides copilot.
+st = []; si = 0; sd = make("completed"); avail = { isPending: false, isError: false, data: { available: false, reason: "模型已关闭" } };
+const h5 = r(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
+equal(h5.includes(i18n.t("setup.onboarding.launchpad.degradedBanner")) && h5.includes("MANUAL_DICT") && !h5.includes("EMBEDDED_AI_POD") && !h5.includes("ONBOARDING_COPILOT"), true);
+// CB5-2: MilestoneModelCard blocks completeStep and onCompleted when connectivity test fails, and advances when ok=true.
+st = []; si = 0; testResult = { ok: false, message: "连接超时" }; modelCompleteCalls = 0; modelCompletedEvents = 0;
+const mcFail = MilestoneModelCard({ orgId: "o1", modelStatus: "pending", onCompleted: () => { modelCompletedEvents++; }, onSkipped: () => {} });
+await find(mcFail, (e) => e.props?.children === i18n.t("setup.onboarding.model.enableAndNext")).props.onClick();
+equal(modelCompleteCalls, 0); equal(modelCompletedEvents, 0);
+si = 0;
+const mcFailHtml = r(MilestoneModelCard({ orgId: "o1", modelStatus: "pending", onCompleted: () => {}, onSkipped: () => {} }));
+equal(mcFailHtml.includes("连接超时"), true);
+testResult = { ok: true, message: "ok" };
+si = 0;
+const mcOk = MilestoneModelCard({ orgId: "o1", modelStatus: "pending", onCompleted: () => { modelCompletedEvents++; }, onSkipped: () => {} });
+await find(mcOk, (e) => e.props?.children === i18n.t("setup.onboarding.model.enableAndNext")).props.onClick();
+equal(modelCompleteCalls, 1); equal(modelCompletedEvents, 1);
+process.exit(0);`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,
       encoding: "utf8",

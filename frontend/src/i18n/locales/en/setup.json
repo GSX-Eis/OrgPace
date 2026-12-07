@@ -220,7 +220,15 @@
       "extendedFieldsLabel": "Extended Profile Fields (Allowlist)",
       "saveButton": "Activate Template & Save",
       "saving": "Activating...",
-      "saved": "Capability dictionary template activated."
+      "saved": "Capability dictionary template activated.",
+      "activeSummary": "Active dictionary: v{{version}} · {{count}} capabilities",
+      "keepCurrentOption": "Keep current active dictionary (save profile fields only)",
+      "overwriteWarning": "Switching to a built-in template will replace the active v{{version}} dictionary and publish a new version (existing profile assessments are preserved).",
+      "overwriteAck": "I understand and confirm replacing the active dictionary with the selected template",
+      "errOverwriteAck": "Please confirm replacing the active dictionary before saving.",
+      "saveFieldsOnlyButton": "Save Profile Fields Only",
+      "savingFields": "Saving...",
+      "fieldsSaved": "Extended profile fields saved (active capability dictionary unchanged)."
     },
     "roster": {
       "sectionAriaLabel": "Organization structure, roster, and initial accounts",
@@ -279,6 +287,8 @@
       "desc": "Connect and enable an AI model to unlock embedded AI Quick Pods and auto-drafting. Keys are Fernet-encrypted and never touch ~/.claude.",
       "latencyPassed": "Connection verified ({{ms}} ms): {{message}}",
       "latencyFailed": "Connection failed ({{ms}} ms): {{message}}",
+      "connectFailed": "Model connectivity test failed. Please check settings and try again.",
+      "connectFailedWithReason": "Model connectivity test failed: {{message}}",
       "skipButton": "Skip model & use manual forms",
       "enableAndNext": "Enable & Expand Milestone 2"
     },

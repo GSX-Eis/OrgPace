@@ -51,9 +51,11 @@ const EMPTY_FORM: QuickOnboardInput = {
 /** State-change notification only; downstream checks server setup milestones before advancing. */
 export function ManualOrgRosterForm({
   orgId,
+  onAccountsIssued,
   onChanged,
 }: {
   orgId: string
+  onAccountsIssued?: (count: number) => void
   onChanged?: () => void
 }) {
   const { t } = useTranslation()
@@ -197,7 +199,8 @@ export function ManualOrgRosterForm({
     },
     onSuccess: async (count) => {
       setIssueErr("")
-      setIssuedCount(count)
+      if (onAccountsIssued) onAccountsIssued(count)
+      else setIssuedCount(count)
       await refresh()
       onChanged?.()
     },

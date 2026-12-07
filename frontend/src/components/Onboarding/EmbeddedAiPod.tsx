@@ -26,6 +26,11 @@ import { useAdminConversations } from "@/components/Sidebar/AdminConversations"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { useAdminAvailability } from "@/hooks/useAdminAvailability"
+import {
+  getCurrentConversation,
+  rememberConversation,
+  useCurrentConversation,
+} from "@/hooks/useCurrentConversation"
 import type { PodMilestoneKey } from "./OnboardingLaunchpad"
 
 type AdminPage = AdminTurnInput["page"]
@@ -120,13 +125,15 @@ export function canCompleteMilestoneFromCards(
   resolveCard: (cs: ChangeSetPublic) => ChangeSetPublic,
 ): boolean {
   const fnSet = MILESTONE_FUNCTIONS[milestoneKey]
-  if (!target.items.some((item) => fnSet.has(item.function))) return false
-  if (milestoneKey !== "governance") return true
-  const govCards = milestoneMessages.flatMap((entry) =>
+  const extractCards = (
+    entry: Pick<AdminSessionMessage, "role" | "payload">,
+    onlyMilestone: boolean,
+  ): ChangeSetPublic[] =>
     entry.role === "assistant" && "messages" in entry.payload
       ? entry.payload.messages.flatMap((c) =>
           c.type === "admin_change_set" &&
-          c.change_set.items.some((item) => fnSet.has(item.function))
+          (!onlyMilestone ||
+            c.change_set.items.some((item) => fnSet.has(item.function)))
             ? [
                 c.change_set.id === target.id
                   ? target
@@ -134,20 +141,38 @@ export function canCompleteMilestoneFromCards(
               ]
             : [],
         )
-      : [],
+      : []
+  const turnEntry = milestoneMessages.find(
+    (entry) =>
+      entry.role === "assistant" &&
+      "messages" in entry.payload &&
+      entry.payload.messages.some(
+        (c) => c.type === "admin_change_set" && c.change_set.id === target.id,
+      ),
   )
-  const cards = govCards.some((c) => c.id === target.id)
-    ? govCards
-    : [...govCards, target]
-  const approvalApplied = cards.some(
+  const turnCards = turnEntry ? extractCards(turnEntry, false) : [target]
+  if (!turnCards.some((c) => c.items.some((item) => fnSet.has(item.function))))
+    return false
+  if (turnCards.some((c) => c.id !== target.id && c.status === "draft"))
+    return false
+  if (milestoneKey !== "governance") {
+    return turnCards.some(
+      (c) =>
+        c.status === "applied" &&
+        c.items.some((item) => fnSet.has(item.function)),
+    )
+  }
+  const allGovCards = milestoneMessages.flatMap((entry) =>
+    extractCards(entry, true),
+  )
+  const cards = allGovCards.some((c) => c.id === target.id)
+    ? allGovCards
+    : [...allGovCards, target]
+  return cards.some(
     (c) =>
       c.status === "applied" &&
       c.items.some((i) => i.function === "update_approval_policy"),
   )
-  const pendingDrafts = cards.some(
-    (c) => c.id !== target.id && c.status === "draft",
-  )
-  return approvalApplied && !pendingDrafts
 }
 
 export function filterMilestoneMessages(
@@ -216,18 +241,57 @@ const invalidatePodQueries = (client: ReturnType<typeof useQueryClient>) =>
       ),
   })
 
+const setupSessionStorageKey = (orgId: string) =>
+  `onboarding-setup-session:${orgId}`
+
 export function useSetupAssistantSession(orgId: string, expired = false) {
   const client = useQueryClient()
   const sessions = useAdminConversations(orgId)
-  const [fallbackSessionId, setFallbackSessionId] = useState<string>()
+  const sessionStorageKey = setupSessionStorageKey(orgId)
+  const rememberedId = useCurrentConversation(sessionStorageKey) || undefined
+  const [expiredIds, setExpiredIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
+  const expiredIdsRef = useRef<Set<string>>(new Set())
   const creatingRef = useRef<Promise<string> | null>(null)
-  const setupEntryId = sessions.data?.data.find(
-    (e) => e.purpose === "setup",
-  )?.id
-  const sessionId = expired ? undefined : (setupEntryId ?? fallbackSessionId)
 
-  const ensureSession = async (signal?: AbortSignal): Promise<string> => {
-    if (!expired && sessionId) return sessionId
+  const isDead = (id?: string) =>
+    Boolean(id && (expiredIds.has(id) || expiredIdsRef.current.has(id)))
+
+  const entries = sessions.data?.data
+  const setupEntryId = entries?.find(
+    (e) => e.purpose === "setup" && !isDead(e.id),
+  )?.id
+  const validRememberedId =
+    rememberedId && !isDead(rememberedId) ? rememberedId : undefined
+  const activeCandidateId = setupEntryId ?? validRememberedId
+  const sessionId = expired ? undefined : activeCandidateId
+
+  const resetSession = (deadId?: string) => {
+    if (deadId && !expiredIdsRef.current.has(deadId)) {
+      expiredIdsRef.current.add(deadId)
+      setExpiredIds(new Set(expiredIdsRef.current))
+    }
+    const stored = getCurrentConversation(sessionStorageKey)
+    if (!deadId || stored === deadId) {
+      rememberConversation(sessionStorageKey, "")
+    }
+  }
+
+  const ensureSession = async (
+    arg?: AbortSignal | { signal?: AbortSignal; forceNew?: boolean },
+  ): Promise<string> => {
+    const { signal, forceNew = false } =
+      arg && "aborted" in arg ? { signal: arg, forceNew: false } : (arg ?? {})
+    if (forceNew) {
+      if (activeCandidateId && isDead(activeCandidateId)) {
+        const stored = getCurrentConversation(sessionStorageKey)
+        if (stored && !isDead(stored)) return stored
+      }
+      resetSession(activeCandidateId)
+    } else if (!expired && sessionId) {
+      return sessionId
+    }
     if (!creatingRef.current) {
       const promise = (async () => {
         const list = (
@@ -237,15 +301,21 @@ export function useSetupAssistantSession(orgId: string, expired = false) {
           })
         ).data
         client.setQueryData(["conversation-history", orgId, true], list)
-        const existing = list.data.find((e) => e.purpose === "setup")
+        const existing = list.data.find(
+          (e) => e.purpose === "setup" && !isDead(e.id),
+        )
         if (existing) return existing.id
+        const currentStored = getCurrentConversation(sessionStorageKey)
+        if (!forceNew && currentStored && !isDead(currentStored)) {
+          return currentStored
+        }
         const created = (
           await AdminAssistantService.assistantCreateSession({
             query: { org_id: orgId },
             signal,
           })
         ).data.session_id
-        setFallbackSessionId(created)
+        rememberConversation(sessionStorageKey, created)
         void client.invalidateQueries({
           queryKey: ["conversation-history", orgId, true],
         })
@@ -257,7 +327,7 @@ export function useSetupAssistantSession(orgId: string, expired = false) {
     }
     return creatingRef.current
   }
-  return { sessionId, ensureSession }
+  return { sessionId, ensureSession, resetSession }
 }
 
 export function EmbeddedAiPod({
@@ -287,7 +357,8 @@ export function EmbeddedAiPod({
   const pendingUploadPromptRef = useRef("")
   const composerId = `onboarding-pod-${milestoneKey}-input`
 
-  const { sessionId, ensureSession } = useSetupAssistantSession(orgId)
+  const { sessionId, ensureSession, resetSession } =
+    useSetupAssistantSession(orgId)
   const query = { org_id: orgId }
   const messageKey = ["admin-assistant-messages", orgId, sessionId]
   const activeTurn = getAssistantTurn(storageKey, sessionId)
@@ -314,11 +385,12 @@ export function EmbeddedAiPod({
     history.error.response?.status === 404
   useEffect(() => {
     if (expired) {
+      resetSession(sessionId)
       void client.invalidateQueries({
         queryKey: ["conversation-history", orgId, true],
       })
     }
-  }, [expired, orgId, client])
+  }, [expired, sessionId, resetSession, orgId, client])
 
   const templates = useQuery({
     queryKey: ["capability-templates"],
@@ -331,7 +403,7 @@ export function EmbeddedAiPod({
     storageKey,
     sessionId: expired ? undefined : sessionId,
     url: (id) => `/api/v1/admin-assistant/sessions/${id}/turns?org_id=${orgId}`,
-    resolveSession: ensureSession,
+    resolveSession: (signal) => ensureSession({ signal, forceNew: expired }),
     onComplete: (id, user, response, createdAt) => {
       recordPodTimestamp(id, milestoneKey, user.created_at)
       recordPodTimestamp(id, milestoneKey, createdAt)
@@ -377,7 +449,7 @@ export function EmbeddedAiPod({
     },
   })
 
-  const activeSessionId = stream.sessionId ?? sessionId
+  const activeSessionId = stream.sessionId ?? (expired ? undefined : sessionId)
   const messages = filterMilestoneMessages(
     history.data ?? [],
     milestoneKey,
@@ -430,8 +502,9 @@ export function EmbeddedAiPod({
   const handleQuickFile = async (file: File) => {
     setUploadError(null)
     setUploading(true)
+    let id: string | undefined
     try {
-      const id = await ensureSession()
+      id = await ensureSession({ forceNew: expired })
       const attachment = (
         await AdminAssistantService.assistantUploadAttachment({
           query,
@@ -446,6 +519,9 @@ export function EmbeddedAiPod({
         attachments: [attachment],
       })
     } catch (err) {
+      if (err instanceof AxiosError && err.response?.status === 404) {
+        resetSession(id ?? sessionId)
+      }
       setUploadError(err instanceof Error ? err : new Error(String(err)))
     } finally {
       setUploading(false)
@@ -638,7 +714,6 @@ export function EmbeddedAiPod({
                     }
                     onChangeSetDiscarded={(data) => {
                       if (
-                        milestoneKey === "governance" &&
                         canCompleteMilestoneFromCards(
                           milestoneKey,
                           data,
@@ -685,7 +760,7 @@ export function EmbeddedAiPod({
         text={text}
         onChange={setText}
         onUpload={async (file) => {
-          const id = await ensureSession()
+          const id = await ensureSession({ forceNew: expired })
           return (
             await AdminAssistantService.assistantUploadAttachment({
               query,

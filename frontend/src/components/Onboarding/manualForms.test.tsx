@@ -88,6 +88,10 @@ describe("Onboarding manual fallback forms", () => {
   test("bilingual setup.onboarding keys exist in zh-CN and en", async () => {
     const keys = [
       "setup.onboarding.dictionary.saveButton",
+      "setup.onboarding.dictionary.keepCurrentOption",
+      "setup.onboarding.dictionary.overwriteAck",
+      "setup.onboarding.dictionary.saveFieldsOnlyButton",
+      "setup.onboarding.model.connectFailed",
       "setup.onboarding.roster.errEmailInvalid",
       "setup.onboarding.roster.massDeactivateAck",
       "setup.onboarding.roster.loadingAccounts",
@@ -115,7 +119,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 const [R, RQ] = await Promise.all([import("react"), import("@tanstack/react-query")]);
 const qOk = (data) => ({ isPending: false, isSuccess: true, isError: false, error: null, data });
 const govData = { policy: { current: { require_manager: true, owner_review_days: 14, category_overrides: {}, no_approval_category_overrides: {} } }, timezone: { timezone: "Asia/Shanghai" }, capacity: { enabled: true, default_allocation_cap_percent: 70 }, collab: { visibility_mode: "department_scoped", approval_mode: "manager_routed" }, imSettings: [{ platform: "feishu", enabled: false, has_credentials: false, email_auto_bind: true }] };
-let states = [], si = 0, calls = [], completed = 0, changed = 0, accountsState = qOk(2), failCollabOnce = false, mutErr = null;
+let states = [], si = 0, calls = [], completed = 0, changed = 0, accountsState = qOk(2), capabilitiesState = { isPending: false, isSuccess: false, isError: false, error: null, data: undefined }, failCollabOnce = false, mutErr = null;
 mock.module("react", () => ({ ...R, useId: () => "t", useState: (i) => { const x = si++; if (!(x in states)) states[x] = typeof i === "function" ? i() : i; return [states[x], (v) => { states[x] = typeof v === "function" ? v(states[x]) : v; }]; } }));
 const i18n = (await import("./src/i18n/index.ts")).default;
 await i18n.changeLanguage("zh-CN");
@@ -125,9 +129,10 @@ mock.module("@tanstack/react-query", () => ({
   ...RQ,
   useQueryClient: () => ({ invalidateQueries: async () => {} }),
   useMutation: (o) => ({ isPending: false, error: mutErr, reset: () => { mutErr = null; }, mutate: (a) => { mutErr = null; Promise.resolve().then(() => o.mutationFn(a)).then((d) => o.onSuccess?.(d), (e) => { mutErr = e; o.onError?.(e); }).finally(() => o.onSettled?.()); } }),
-  useQuery: (o) => o.queryKey[0] === "capability-templates" ? qOk(templates) : o.queryKey[0] === "accounts" ? accountsState : o.queryKey[0] === "onboarding-governance" ? qOk(govData) : { isPending: false, isSuccess: false, isError: false, error: null, data: undefined },
+  useQuery: (o) => o.queryKey[0] === "capability-templates" ? qOk(templates) : o.queryKey[0] === "capabilities" ? capabilitiesState : o.queryKey[0] === "accounts" ? accountsState : o.queryKey[0] === "onboarding-governance" ? qOk(govData) : { isPending: false, isSuccess: false, isError: false, error: null, data: undefined },
 }));
 mock.module("@/client", () => ({
+  CapabilitiesService: { readCapabilities: async () => ({ data: capabilitiesState.data }) },
   CapabilityTemplatesService: { templatesReadTemplates: async () => ({ data: templates }), templatesActivateCapabilitySchema: async (p) => { calls.push(["activate", p.body.template_id]); return { data: {} }; } },
   OrgsService: { updateEmployeeFields: async (p) => { calls.push(["fields", p.body.fields]); return { data: {} }; } },
   RosterService: {
@@ -171,6 +176,34 @@ deepEqual(calls, [["activate", "tpl-2"], ["fields", ["job_family"]]]);
 equal(completed, 1);
 si = 0;
 equal(renderToStaticMarkup(ManualDictionaryForm({ orgId: "o1", showEmployeeFields: false })).includes("t-f-job_family"), false);
+
+// CB6: existing active dictionary defaults to keep-current (only saves fields), requires explicit switch + ack to activate template.
+states = []; calls = [];
+capabilitiesState = qOk({ schema_version: { version: 2 }, data: [{ key: "k1" }, { key: "k2" }] });
+let dExist = render(ManualDictionaryForm);
+const dExistHtml = renderToStaticMarkup(dExist);
+equal(dExistHtml.includes("第 2 版 · 2 项能力"), true);
+equal(find(dExist, (e) => e.type === "select").props.value, "__keep__");
+find(dExist, (e) => e.type === Checkbox && e.props?.id === "t-f-job_family").props.onCheckedChange(true);
+dExist = sub(ManualDictionaryForm);
+await tick();
+deepEqual(calls, [["fields", ["job_family"]]]);
+calls = [];
+find(dExist, (e) => e.type === "select").props.onChange({ target: { value: "tpl-2" } });
+dExist = render(ManualDictionaryForm);
+equal(find(dExist, (e) => e.props?.type === "submit").props.disabled, true);
+submit(dExist);
+await tick();
+deepEqual(calls, []);
+find(dExist, (e) => e.type === Checkbox && e.props?.id === "t-overwrite-ack").props.onCheckedChange(true);
+dExist = render(ManualDictionaryForm);
+equal(find(dExist, (e) => e.props?.type === "submit").props.disabled, false);
+submit(dExist);
+await tick();
+deepEqual(calls, [["activate", "tpl-2"], ["fields", ["job_family"]]]);
+equal(completed, 3);
+completed = 1;
+capabilitiesState = { isPending: false, isSuccess: false, isError: false, error: null, data: undefined };
 
 states = []; calls = [];
 let r = renderR();

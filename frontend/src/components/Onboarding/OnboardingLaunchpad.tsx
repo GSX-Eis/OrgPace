@@ -21,6 +21,7 @@ import { SetupError } from "@/components/Setup/SetupError"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { LoadingButton } from "@/components/ui/loading-button"
+import { useAdminAvailability } from "@/hooks/useAdminAvailability"
 import { useOrg } from "@/hooks/useOrg"
 import { useSetup } from "@/hooks/useSetup"
 import { cn } from "@/lib/utils"
@@ -136,6 +137,13 @@ export async function skipStepsProgressively({
   return { setup: latest }
 }
 
+const asSetup = (res: unknown): SetupPublic | undefined => {
+  const v = res && typeof res === "object" && "data" in res ? res.data : res
+  return v && typeof v === "object" && "milestones" in v && "steps" in v
+    ? (v as SetupPublic)
+    : undefined
+}
+
 /** Authoritative progression: advance only after GET /setup confirms status === "completed". */
 export async function advanceMilestoneAfterRefresh({
   milestoneKey,
@@ -156,12 +164,14 @@ export async function advanceMilestoneAfterRefresh({
   const m = setupBefore?.milestones.find((x) => x.key === milestoneKey)
   const stepMap = new Map(setupBefore?.steps.map((s) => [s.key, s.status]))
   const keys = m?.step_keys ?? []
+  const completedKeys = new Set<string>()
   let stepError: Error | undefined
   if (milestoneKey === "governance") {
     for (const k of keys.length ? keys : ["approval_policy"]) {
       if (stepMap.get(k) !== "completed") {
         try {
           await completeStep(k)
+          completedKeys.add(k)
         } catch (err) {
           stepError = toErr(err)
           break
@@ -173,6 +183,7 @@ export async function advanceMilestoneAfterRefresh({
       if (stepMap.get(k) === "skipped") {
         try {
           await completeStep(k)
+          completedKeys.add(k)
         } catch {
           // Remaining blockers keep the milestone pending after refresh.
         }
@@ -188,7 +199,24 @@ export async function advanceMilestoneAfterRefresh({
   if (stepError !== undefined)
     return { advanced: false, setup: refreshed, error: stepError }
   const current = refreshed?.milestones.find((x) => x.key === milestoneKey)
-  return refreshed && current?.status === "completed"
+  if (
+    milestoneKey !== "governance" &&
+    refreshed &&
+    current?.status === "completed"
+  ) {
+    for (const k of current.step_keys) {
+      if (!completedKeys.has(k)) {
+        try {
+          const persisted = asSetup(await completeStep(k))
+          if (persisted) refreshed = persisted
+        } catch (err) {
+          return { advanced: false, setup: refreshed, error: toErr(err) }
+        }
+      }
+    }
+  }
+  const latest = refreshed?.milestones.find((x) => x.key === milestoneKey)
+  return refreshed && latest?.status === "completed"
     ? {
         advanced: true,
         nextExpanded: NEXT_MILESTONE[milestoneKey],
@@ -229,6 +257,7 @@ export function OnboardingLaunchpad({
   const client = useQueryClient()
   const { roles, employeeId } = useOrg()
   const setup = useSetup()
+  const availability = useAdminAvailability()
   const capacity = useCapacitySettings(orgId)
   const [manualExpanded, setManualExpanded] = useState<
     MilestoneKey | null | undefined
@@ -245,8 +274,14 @@ export function OnboardingLaunchpad({
     orgId: string
     items: NonNullable<ChangeSetApplied["one_time"]>
   } | null>(null)
+  const [manualIssuedNotice, setManualIssuedNotice] = useState<{
+    orgId: string
+    count: number
+  } | null>(null)
   const visibleOneTime =
     oneTimeOutputs?.orgId === orgId ? oneTimeOutputs.items : null
+  const visibleIssuedNotice =
+    manualIssuedNotice?.orgId === orgId ? manualIssuedNotice : null
 
   const invalidate = () =>
     Promise.all(
@@ -343,7 +378,15 @@ export function OnboardingLaunchpad({
   const data = setup.data
   const milestones = data.milestones
   const doneCount = milestones.filter((m) => m.status === "completed").length
-  const aiReady = data.model_status === "completed"
+  const aiLoading = data.model_status === "completed" && availability.isPending
+  const aiReady =
+    data.model_status === "completed" && availability.data?.available === true
+  const modelDegraded =
+    data.model_status === "skipped" ||
+    (data.model_status === "completed" &&
+      !aiLoading &&
+      availability.data?.available === false)
+  const aiTabAvailable = aiReady || aiLoading
   const expandedKey = resolveExpandedMilestone(milestones, manualExpanded)
 
   const handleCallback = async (milestoneKey: PodMilestoneKey) => {
@@ -387,7 +430,7 @@ export function OnboardingLaunchpad({
   }
 
   const renderPodContent = (podKey: PodMilestoneKey, tab: "ai" | "manual") => {
-    if (tab === "ai" && aiReady) {
+    if (tab === "ai" && aiTabAvailable) {
       if (renderAiPod)
         return renderAiPod({
           milestoneKey: podKey,
@@ -419,6 +462,7 @@ export function OnboardingLaunchpad({
       return (
         <ManualOrgRosterForm
           orgId={orgId}
+          onAccountsIssued={(count) => setManualIssuedNotice({ orgId, count })}
           onChanged={() => void handleCallback("organization")}
         />
       )
@@ -514,7 +558,7 @@ export function OnboardingLaunchpad({
         </div>
       </SectionCard>
 
-      {data.model_status === "skipped" && (
+      {modelDegraded && (
         <div role="status" className={AMBER}>
           <span className="flex items-center gap-2 font-medium">
             <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
@@ -528,6 +572,26 @@ export function OnboardingLaunchpad({
             {lt("degradedAction")}
           </Button>
         </div>
+      )}
+
+      {visibleIssuedNotice && (
+        <SectionCard className="flex items-center justify-between gap-2 border-primary/30">
+          <p role="status" className="text-sm text-primary">
+            {t("setup.onboarding.roster.issuedStatus", {
+              count: visibleIssuedNotice.count,
+            })}
+          </p>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="size-7 shrink-0"
+            aria-label={t("common.actions.close")}
+            onClick={() => setManualIssuedNotice(null)}
+          >
+            <X className="size-4" aria-hidden="true" />
+          </Button>
+        </SectionCard>
       )}
 
       {visibleOneTime && visibleOneTime.length > 0 && (
@@ -556,7 +620,7 @@ export function OnboardingLaunchpad({
           const open = expandedKey === m.key
           const podKey = m.key === "model" ? null : (m.key as PodMilestoneKey)
           const tab = podKey
-            ? resolveEffectiveTab(aiReady, tabOverrides[podKey])
+            ? resolveEffectiveTab(aiTabAvailable, tabOverrides[podKey])
             : "manual"
           const skippable =
             podKey !== null &&
@@ -659,7 +723,7 @@ export function OnboardingLaunchpad({
                                 role="tab"
                                 aria-selected={tab === mode}
                                 onClick={() => {
-                                  if (mode === "ai" && !aiReady) {
+                                  if (mode === "ai" && !aiTabAvailable) {
                                     setAiBlocked(podKey)
                                     return
                                   }
@@ -698,7 +762,7 @@ export function OnboardingLaunchpad({
                             </Button>
                           )}
                         </div>
-                        {aiBlocked === podKey && !aiReady && (
+                        {aiBlocked === podKey && !aiTabAvailable && (
                           <div role="alert" className={AMBER}>
                             <span className="text-xs">
                               {lt("aiRequiresModel")}
