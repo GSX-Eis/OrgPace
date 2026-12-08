@@ -8,6 +8,7 @@ import {
   resolveEffectiveTab,
   resolveExpandedMilestone,
   resolveWorkspaceDestination,
+  selectCoreSkippableStepKeys,
   skipStepsProgressively,
   unwrapSetupRefetch,
 } from "./OnboardingLaunchpad"
@@ -241,6 +242,40 @@ describe("OnboardingLaunchpad authoritative flow & guards", () => {
     equal(resolveEffectiveTab(false, "ai"), "manual")
     equal(resolveEffectiveTab(true, undefined), "ai")
     equal(resolveEffectiveTab(true, "manual"), "manual")
+    const baseSetup = makeSetup("completed", "completed", "pending", "pending")
+    const setupWithDay2 = {
+      ...baseSetup,
+      steps: [
+        ...baseSetup.steps.map((s) =>
+          s.key === "approval_policy" ? { ...s, required: false } : s,
+        ),
+        {
+          key: "sources",
+          title: "sources",
+          description: "",
+          order: 70,
+          required: false,
+          skippable: true,
+          status: "pending" as const,
+          blockers: [],
+        },
+        {
+          key: "initial_profiles",
+          title: "initial_profiles",
+          description: "",
+          order: 90,
+          required: false,
+          skippable: false,
+          status: "pending" as const,
+          blockers: [],
+        },
+      ],
+    }
+    deepEqual(selectCoreSkippableStepKeys(setupWithDay2), [
+      "roster",
+      "accounts",
+      "approval_policy",
+    ])
     const keys = [
       "common.nav.spaces.onboarding",
       "common.nav.items.onboardingLaunchpad",

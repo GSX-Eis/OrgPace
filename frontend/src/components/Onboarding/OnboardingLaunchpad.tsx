@@ -88,6 +88,14 @@ export function unwrapSetupRefetch(res: {
   return res.data
 }
 
+export function selectCoreSkippableStepKeys(setup?: SetupPublic): string[] {
+  if (!setup) return []
+  const coreKeys = new Set(setup.milestones.flatMap((m) => m.step_keys))
+  return setup.steps
+    .filter((s) => coreKeys.has(s.key) && s.skippable && s.status === "pending")
+    .map((s) => s.key)
+}
+
 export function resolveWorkspaceDestination(
   capacityEnabled: boolean | undefined,
   opts: { employeeId?: string | null; roles: ReadonlyArray<string> },
@@ -327,12 +335,7 @@ export function OnboardingLaunchpad({
   })
 
   const enterWorkspace = useMutation({
-    mutationFn: () =>
-      runSkip(
-        setup.data?.steps
-          .filter((s) => s.required && s.skippable && s.status === "pending")
-          .map((s) => s.key) ?? [],
-      ),
+    mutationFn: () => runSkip(selectCoreSkippableStepKeys(setup.data)),
     onSuccess: async (latest) => {
       if (!latest.completed) return
       const freshCap =
@@ -423,6 +426,8 @@ export function OnboardingLaunchpad({
       }))
     }
     if (!canAdvance) {
+      // Lock the active milestone before ChangeSetCard's invalidateQueries() refetches GET /setup.
+      setManualExpanded(podKey)
       await invalidate()
       return
     }

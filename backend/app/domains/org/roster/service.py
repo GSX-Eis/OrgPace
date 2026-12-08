@@ -10,7 +10,7 @@ from sqlmodel import Session, col, select
 
 from app.authz.principal import Principal
 from app.domains.audit.service import record_audit
-from app.domains.base import utc_now
+from app.domains.base import sync_setup_completion, utc_now
 from app.domains.org.employee_fields import FIELD_LABELS
 from app.domains.org.models import (
     Department,
@@ -380,6 +380,7 @@ def apply_import(
         details={"id": str(record.id), **diff.summary},
     )
     session.flush()
+    sync_setup_completion(session, principal.org_id, principal.user_id)
     for emp_id in sorted(deactivated, key=str):
         pl = {"employee_id": str(emp_id), "require_inactive": True}
         defer_rt_feedback(session, principal.org_id, "person_offboard", emp_id, pl)

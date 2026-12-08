@@ -270,22 +270,23 @@ import { renderToStaticMarkup as r } from "react-dom/server";
 const [R, RQ, RR, clientMod] = await Promise.all([
   import("react"), import("@tanstack/react-query"), import("@tanstack/react-router"), import("./src/client/index.ts"),
 ]);
-let st = new Map(), rc = new Map(), streamCalls = [], uploadedFiles = [], uploadedSessions = [], completeCalls = [], failRefetch = false, refetchSetup = null, refetchCount = 0;
+let st = new Map(), rc = new Map(), streamCalls = [], uploadedFiles = [], uploadedSessions = [], completeCalls = [], failRefetch = false, refetchSetup = null, refetchCount = 0, serverSetupData = null;
 const storage = new Map();
 globalThis.localStorage = { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)), removeItem: (k) => storage.delete(k) };
 let convSessions = [{ id: "sess-setup", purpose: "setup", last_activity_at: "2026-12-07T00:00:00Z", turn_count: 0, preview: "" }];
 let createdSeq = 0, historyError = null;
 const resetRender = () => rc.clear(), resetState = () => { st.clear(); rc.clear(); };
 const cacheMap = new Map();
-const makeSetup = (m3, m4) => ({
-  completed: m3 === "completed" && m4 === "completed",
-  next_step_key: m3 === "pending" ? "accounts" : m4 === "pending" ? "approval_policy" : null,
+const makeSetupM2 = (m2, m3 = "pending", m4 = "pending") => ({
+  completed: m2 === "completed" && m3 === "completed" && m4 === "completed",
+  next_step_key: m2 === "pending" ? "capabilities" : m3 === "pending" ? "roster" : m4 === "pending" ? "approval_policy" : null,
   model_status: "completed",
   can_enter_workspace: true,
-  all_milestones_completed: m3 === "completed" && m4 === "completed",
-  steps: [["model","completed"],["capabilities","completed"],["roster",m3],["accounts",m3],["approval_policy",m4]].map(([key,status],i) => ({ key, title: key, description: "", order: i*10+20, required: true, skippable: true, status, blockers: [] })),
-  milestones: [["model",1,"P0","completed",["model"]],["capabilities",2,"P1","completed",["capabilities"]],["organization",3,"P1",m3,["roster","accounts"]],["governance",4,"P1",m4,["approval_policy"]]].map(([key,order,tier,status,step_keys]) => ({ key, order, tier, status, skippable: true, step_keys, blockers: [] })),
+  all_milestones_completed: m2 === "completed" && m3 === "completed" && m4 === "completed",
+  steps: [["model","completed"],["capabilities",m2],["roster",m3],["accounts",m3],["approval_policy",m4]].map(([key,status],i) => ({ key, title: key, description: "", order: i*10+20, required: true, skippable: true, status, blockers: [] })),
+  milestones: [["model",1,"P0","completed",["model"]],["capabilities",2,"P1",m2,["capabilities"]],["organization",3,"P1",m3,["roster","accounts"]],["governance",4,"P1",m4,["approval_policy"]]].map(([key,order,tier,status,step_keys]) => ({ key, order, tier, status, skippable: true, step_keys, blockers: [] })),
 });
+const makeSetup = (m3, m4) => makeSetupM2("completed", m3, m4);
 let setupData = makeSetup("pending", "pending");
 const csMap = {
   "cs-acc-1": { id: "cs-acc-1", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "issue_accounts", title: "Issue accounts", args: {}, before: null, after: {}, risk: "high", undoable: false }] },
@@ -293,6 +294,10 @@ const csMap = {
   "cs-unrel": { id: "cs-unrel", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "issue_accounts", title: "Unrelated", args: {}, before: null, after: {}, risk: "normal", undoable: false }] },
   "cs-ap": { id: "cs-ap", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "update_approval_policy", title: "Approval", args: {}, before: {}, after: {}, risk: "normal", undoable: true }] },
   "cs-cap": { id: "cs-cap", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "update_capacity_settings", title: "Capacity", args: {}, before: {}, after: {}, risk: "normal", undoable: true }] },
+  "cs-tpl": { id: "cs-tpl", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "apply_capability_template", title: "Apply template", args: {}, before: null, after: {}, risk: "normal", undoable: true }] },
+  "cs-fld": { id: "cs-fld", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "update_employee_fields", title: "Update fields", args: {}, before: null, after: {}, risk: "normal", undoable: true }] },
+  "cs-tpl-2": { id: "cs-tpl-2", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "apply_capability_template", title: "Apply template 2", args: {}, before: null, after: {}, risk: "normal", undoable: true }] },
+  "cs-fld-2": { id: "cs-fld-2", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "update_employee_fields", title: "Update fields 2", args: {}, before: null, after: {}, risk: "normal", undoable: true }] },
 };
 for (const [id, v] of Object.entries(csMap)) cacheMap.set("admin-change-set:o1:" + id, v);
 let sessionMessages = [];
@@ -311,7 +316,7 @@ const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLan
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
 mock.module("@tanstack/react-router", () => ({ ...RR, Link: ({ children, to, ...p }) => R.createElement("a", { href: to, ...p }, children), useLocation: () => ({ pathname: "/onboarding", search: {} }), useNavigate: () => async () => {}, useRouter: () => ({ state: {} }) }));
 mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ org: { id: "o1", name: "星澜科技", employee_fields: [] }, roles: ["org_admin"], employeeId: "e1", memberships: [], isPending: false }) }));
-mock.module("@/hooks/useSetup", () => ({ useSetup: () => ({ isPending: false, isError: false, data: setupData, refetch: async () => { refetchCount++; if (failRefetch) return { isError: true, error: new Error("503"), data: setupData }; if (refetchSetup) { setupData = refetchSetup; refetchSetup = null; } return { isError: false, data: setupData }; } }) }));
+mock.module("@/hooks/useSetup", () => ({ useSetup: () => ({ isPending: false, isError: false, data: setupData, refetch: async () => { refetchCount++; if (failRefetch) return { isError: true, error: new Error("503"), data: setupData }; if (refetchSetup) { setupData = refetchSetup; refetchSetup = null; } else if (serverSetupData) { setupData = serverSetupData; } return { isError: false, data: setupData }; } }) }));
 mock.module("@/hooks/useAdminAvailability", () => ({ useAdminAvailability: () => ({ data: { available: true, reason: "" } }) }));
 mock.module("@/hooks/useCopyToClipboard", () => ({ useCopyToClipboard: () => [null, async () => true] }));
 for (const [m, k, v] of [["Model/ModelSettingForm","ModelSettingForm","MODEL_FORM"],["Onboarding/ManualDictionaryForm","ManualDictionaryForm","MANUAL_DICT"],["Onboarding/ManualOrgRosterForm","ManualOrgRosterForm","MANUAL_ROSTER"],["Onboarding/ManualGovernanceForm","ManualGovernanceForm","MANUAL_GOV"]]) mock.module("@/components/" + m, () => ({ [k]: () => R.createElement("div", null, v) }));
@@ -320,13 +325,17 @@ mock.module("@tanstack/react-query", () => ({
   useQueryClient: () => ({
     setQueryData: (k, v) => { if (k[0] === "admin-change-set") cacheMap.set(k.join(":"), v); if (k[0] === "setup") setupData = v; },
     getQueryData: (k) => cacheMap.get(k.join(":")),
-    invalidateQueries: async () => {},
+    invalidateQueries: async (opts) => {
+      if (serverSetupData && (!opts || (opts.queryKey ? opts.queryKey[0] === "setup" : !opts.predicate || opts.predicate({ queryKey: ["setup", "o1"] })))) {
+        setupData = serverSetupData;
+      }
+    },
   }),
   useMutationState: () => [],
   useMutation: (opts) => ({
     isPending: false, isSuccess: false, error: null, data: undefined, variables: undefined, submittedAt: 0, reset: () => {},
-    mutate: (arg) => Promise.resolve(opts.mutationFn(arg)).then((res) => opts.onSuccess?.(res, arg)),
-    mutateAsync: async (arg) => { const res = await opts.mutationFn(arg); opts.onSuccess?.(res, arg); return res; },
+    mutate: (arg) => Promise.resolve(opts.mutationFn(arg)).then((res) => opts.onSuccess?.(res, arg)).finally(() => opts.onSettled?.()),
+    mutateAsync: async (arg) => { try { const res = await opts.mutationFn(arg); await opts.onSuccess?.(res, arg); return res; } finally { await opts.onSettled?.(); } },
   }),
   useQuery: (opts) => {
     const k = opts.queryKey[0];
@@ -342,7 +351,8 @@ mock.module("@/client", () => ({
   ...clientMod,
   SetupService: {
     ...clientMod.SetupService,
-    completeStep: async ({ path: p }) => { completeCalls.push(p.key); if (p.key === "approval_policy") setupData = makeSetup("completed", "completed"); return { data: setupData }; },
+    readSetup: async () => ({ data: serverSetupData ?? setupData }),
+    completeStep: async ({ path: p }) => { completeCalls.push(p.key); if (p.key === "approval_policy") setupData = makeSetup("completed", "completed"); if (p.key === "capabilities" && serverSetupData) serverSetupData = { ...serverSetupData, steps: serverSetupData.steps.map((s) => s.key === "capabilities" ? { ...s, status: "completed" } : s) }; setupData = serverSetupData ?? setupData; return { data: setupData }; },
   },
   AdminAssistantService: {
     ...clientMod.AdminAssistantService,
@@ -358,8 +368,15 @@ mock.module("@/client", () => ({
       const cur = cacheMap.get("admin-change-set:o1:" + p.id);
       if (p.id === "cs-acc-1" && !cur.confirmed_once_at) { const n = { ...cur, confirmed_once_at: "2026-12-07T02:01:00Z" }; cacheMap.set("admin-change-set:o1:" + p.id, n); return { data: { ...n, one_time: [] } }; }
       const applied = { ...cur, status: "applied", confirmed_once_at: null }; cacheMap.set("admin-change-set:o1:" + p.id, applied);
+      if (p.id === "cs-tpl" || p.id === "cs-tpl-2") { serverSetupData = makeSetupM2("completed", "pending", "pending"); }
       const one_time = p.id === "cs-acc-1" ? [{ type: "accounts_excel", filename: "batch1.xlsx", content_base64: "AA==" }] : p.id === "cs-acc-2" ? [{ type: "accounts_excel", filename: "batch2.xlsx", content_base64: "AA==" }] : [];
       return { data: { ...applied, one_time } };
+    },
+    assistantDiscardChangeSet: async ({ path: p }) => {
+      const cur = cacheMap.get("admin-change-set:o1:" + p.id);
+      const discarded = { ...cur, status: "discarded" };
+      cacheMap.set("admin-change-set:o1:" + p.id, discarded);
+      return { data: discarded };
     },
   },
 }));
@@ -508,6 +525,44 @@ equal(storage.get("onboarding-setup-session:o-cb1"), "sess-fallback-2");
 equal(streamCalls.at(-1).body.attachment_ids[0], "att-yaml-1");
 equal(streamCalls.at(-1).id, uploadedSessions.at(-1));
 equal(createdSeq, 2);
+
+// 6. CB3-R: cold/resume (manualExpanded=undefined) keeps M2 expanded across real setup refetch while sibling card is draft, then advances to M3 on discard or apply.
+const sectionToggle = (tree, titleKey) => {
+  const sec = find(tree, (e) => e.type === "section" && e.props?.["aria-label"] === i18n.t("setup.onboarding.launchpad.milestones." + titleKey + ".title"));
+  return find(sec, (e) => e.type === "button" && typeof e.props?.["aria-expanded"] === "boolean");
+};
+const runCb3RefetchFlow = async (tplId, fldId, settleAction) => {
+  historyError = null;
+  convSessions = [{ id: "sess-setup", purpose: "setup", last_activity_at: "2026-12-07T00:00:00Z", turn_count: 0, preview: "" }];
+  serverSetupData = makeSetupM2("pending", "pending", "pending");
+  setupData = serverSetupData;
+  sessionMessages = [
+    { role: "user", payload: { text: "setup capabilities", page: "/admin/rules?tab=dictionary" } },
+    { role: "assistant", payload: { messages: [{ type: "admin_change_set", change_set: csMap[tplId] }, { type: "admin_change_set", change_set: csMap[fldId] }] } },
+  ];
+  resetState();
+  const initialTree = expand(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
+  equal(sectionToggle(initialTree, "capabilities").props["aria-expanded"], true);
+  equal(sectionToggle(initialTree, "organization").props["aria-expanded"], false);
+
+  await clickApply(initialTree, 0, "applyButton");
+  resetRender();
+  equal(setupData.milestones[1].status, "completed");
+  const midTree = expand(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
+  equal(sectionToggle(midTree, "capabilities").props["aria-expanded"], true);
+  equal(sectionToggle(midTree, "organization").props["aria-expanded"], false);
+  const fldCard = findAll(midTree, (e) => e.type === "section" && e.props?.["aria-label"] === i18n.t("adminAssistant.changeSet.cardAria"))[1];
+  equal(Boolean(find(fldCard, (e) => e.props?.children === i18n.t("adminAssistant.changeSet.applyButton"))), true);
+  equal(Boolean(find(fldCard, (e) => e.props?.children === i18n.t("adminAssistant.changeSet.discardButton"))), true);
+
+  await clickApply(midTree, 1, settleAction);
+  resetRender();
+  const doneTree = expand(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
+  equal(sectionToggle(doneTree, "capabilities").props["aria-expanded"], false);
+  equal(sectionToggle(doneTree, "organization").props["aria-expanded"], true);
+};
+await runCb3RefetchFlow("cs-tpl", "cs-fld", "discardButton");
+await runCb3RefetchFlow("cs-tpl-2", "cs-fld-2", "applyButton");
 process.exit(0);`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,

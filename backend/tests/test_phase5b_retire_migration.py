@@ -631,7 +631,11 @@ def _seed_retired_target(
 def test_phase5b_migration_metadata_and_safety() -> None:
     script = ScriptDirectory.from_config(_alembic_config())
     heads = script.get_heads()
-    assert heads == [REVISION], f"Expected single Alembic head {REVISION}, got {heads}"
+    assert len(heads) == 1, f"Expected single Alembic head, got {heads}"
+    ancestors = {r.revision for r in script.iterate_revisions(heads[0], "base")}
+    assert REVISION in ancestors, (
+        f"Expected {REVISION} in single head {heads[0]} ancestry"
+    )
     rev = script.get_revision(REVISION)
     assert rev is not None
     assert rev.down_revision == PREVIOUS
@@ -897,11 +901,11 @@ def test_ce2_preserves_retained_capacity_and_collab_tables_across_roundtrip(
             )
         }
 
-    migrate(previous_migration_engine, "upgrade", "head")
+    migrate(previous_migration_engine, "upgrade", REVISION)
     assert_all_preserved(expect_revision=REVISION)
     migrate(previous_migration_engine, "downgrade", PREVIOUS)
     assert_all_preserved(expect_revision=PREVIOUS)
-    migrate(previous_migration_engine, "upgrade", "head")
+    migrate(previous_migration_engine, "upgrade", REVISION)
     assert_all_preserved(expect_revision=REVISION)
 
 

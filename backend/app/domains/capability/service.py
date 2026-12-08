@@ -9,6 +9,7 @@ from sqlmodel import Session, col, delete, select
 
 from app.authz.principal import Principal
 from app.domains.audit.service import record_audit
+from app.domains.base import sync_setup_completion
 from app.domains.capability.models import (
     CapabilityDefinition,
     CapabilitySchemaVersion,
@@ -212,6 +213,8 @@ def save_version(
         target_id=str(schema.id),
         details=details,
     )
+    session.flush()
+    sync_setup_completion(session, org_id, principal.user_id)
     return schema
 
 
