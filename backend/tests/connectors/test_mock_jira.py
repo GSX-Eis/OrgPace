@@ -642,3 +642,174 @@ def test_timeout_budget_and_member_eviction(monkeypatch: pytest.MonkeyPatch) -> 
     r0 = org.project_roles[0]
     assert r0["lead"] is None and not r0["roles"][0]["users"]
     assert org.coverage["members"] == "partial" and org.coverage["groups"] == "partial"
+
+
+def test_inspect_secondary_404_403_degradation_and_malformed_fields() -> None:
+    # 1. Secondary 404 must mark truncated=True and non-complete coverage; real 200 empty stays complete.
+    for dep, ver in [("cloud", "3"), ("data_center", "2")]:
+        u1 = _u(ver, "u1", "林澈", "lin@x.com")
+        proj = {"key": "PLAT", "name": "平台", "lead": u1}
+
+        def h_404(
+            req: httpx.Request,
+            v: str = ver,
+            p_row: dict[str, Any] = proj,
+            user: dict[str, Any] = u1,
+        ) -> httpx.Response:
+            p = req.url.path.removeprefix(f"/rest/api/{v}/")
+            if p in ("project/PLAT/components", "groups/picker", "project/PLAT/role"):
+                return httpx.Response(404)
+            routes: dict[str, Any] = {
+                "project/search": {"values": [p_row], "isLast": True},
+                "project": [p_row],
+                "issuetype": [{"name": "Task", "subtask": False}],
+                "label": {"values": ["backend"], "isLast": True},
+                "jql/autocompletedata/suggestions": {"results": [{"value": "backend"}]},
+                "users/search": [user],
+                "user/search": [user],
+            }
+            return _ok(routes[p])
+
+        with _jira_client(dep, h_404) as cl:
+            cap = cl.inspect_capability_config()
+            org = cl.inspect_org_structure()
+        assert cap.truncated is True and cap.coverage["projects"] != "complete"
+        assert len(cap.projects) == 1 and cap.projects[0]["lead"] == "林澈"
+        assert org.truncated is True
+        assert org.coverage["groups"] == "unavailable"
+        assert org.coverage["project_roles"] == "unavailable"
+        assert len(org.members) == 1 and org.project_roles[0]["lead"] is not None
+
+        def h_empty(
+            req: httpx.Request, v: str = ver, p_row: dict[str, Any] = proj
+        ) -> httpx.Response:
+            p = req.url.path.removeprefix(f"/rest/api/{v}/")
+            routes: dict[str, Any] = {
+                "project/search": {"values": [p_row], "isLast": True},
+                "project": [p_row],
+                "project/PLAT/components": [],
+                "issuetype": [],
+                "label": {"values": [], "isLast": True},
+                "jql/autocompletedata/suggestions": {"results": []},
+                "users/search": [],
+                "user/search": [],
+                "groups/picker": {"groups": []},
+                "project/PLAT/role": {},
+            }
+            return _ok(routes[p])
+
+        with _jira_client(dep, h_empty) as cl:
+            cap_ok = cl.inspect_capability_config()
+            org_ok = cl.inspect_org_structure()
+        assert cap_ok.coverage["projects"] == "complete"
+        assert cap_ok.coverage["issue_types"] == "complete"
+        assert org_ok.coverage["groups"] == "complete"
+        assert org_ok.coverage["project_roles"] == "complete"
+        if ver == "3":
+            assert not cap_ok.truncated and cap_ok.coverage["labels"] == "complete"
+            assert not org_ok.truncated and org_ok.coverage["members"] == "complete"
+
+    # 2. Secondary 403 degrades without losing members / leads / groups; primary 401/403 still raises.
+    u1 = _u("3", "u1", "林澈", "lin@x.com")
+    proj = {"key": "PLAT", "name": "平台", "lead": u1}
+    r_url = "https://jira.example.test/rest/api/3/project/PLAT/role"
+
+    def h_sec_403(req: httpx.Request) -> httpx.Response:
+        p = req.url.path.removeprefix("/rest/api/3/")
+        if p in (
+            "group/member",
+            "project/PLAT/role",
+            "project/PLAT/components",
+            "label",
+        ):
+            return httpx.Response(403, text="secret-upstream-forbidden")
+        routes: dict[str, Any] = {
+            "project/search": {"values": [proj], "isLast": True},
+            "issuetype": [{"name": "Task", "subtask": False}],
+            "users/search": [u1],
+            "groups/picker": {"groups": [{"name": "eng", "groupId": "g1"}]},
+        }
+        return _ok(routes[p])
+
+    with _jira_client("cloud", h_sec_403) as cl:
+        cap_403 = cl.inspect_capability_config()
+        org_403 = cl.inspect_org_structure()
+    assert cap_403.truncated is True and cap_403.coverage["projects"] == "partial"
+    assert cap_403.coverage["labels"] == "unavailable"
+    assert org_403.truncated is True
+    assert org_403.coverage["groups"] in ("partial", "unavailable")
+    assert org_403.coverage["project_roles"] in ("partial", "unavailable")
+    assert [m["account_id"] for m in org_403.members] == ["u1"]
+    assert org_403.groups == [{"name": "eng", "members": [], "truncated": True}]
+    assert org_403.project_roles[0]["lead"] == {
+        "account_id": "u1",
+        "display_name": "林澈",
+    }
+
+    # Partial role success (role/1 OK, role/2 403) marks project_roles as partial.
+    def h_role_partial(req: httpx.Request) -> httpx.Response:
+        p = req.url.path.removeprefix("/rest/api/3/")
+        if p == "project/PLAT/role/2":
+            return httpx.Response(403)
+        routes: dict[str, Any] = {
+            "project/search": {"values": [proj], "isLast": True},
+            "users/search": [u1],
+            "groups/picker": {"groups": []},
+            "project/PLAT/role": {"Dev": f"{r_url}/1", "Admin": f"{r_url}/2"},
+            "project/PLAT/role/1": {"name": "Dev", "actors": []},
+        }
+        return _ok(routes[p])
+
+    with _jira_client("cloud", h_role_partial) as cl:
+        org_part = cl.inspect_org_structure()
+    assert (
+        org_part.truncated is True and org_part.coverage["project_roles"] == "partial"
+    )
+
+    for primary in ("project/search", "issuetype", "users/search"):
+
+        def h_pri_403(req: httpx.Request, target: str = primary) -> httpx.Response:
+            p = req.url.path.removeprefix("/rest/api/3/")
+            if p == target:
+                return httpx.Response(403, text="sk-jira-secret-canary body")
+            if p == "project/search":
+                return _ok({"values": [proj], "isLast": True})
+            return _ok([])
+
+        with _jira_client("cloud", h_pri_403) as cl:
+            fn = (
+                cl.inspect_org_structure
+                if primary == "users/search"
+                else cl.inspect_capability_config
+            )
+            with pytest.raises(SourceAuthError) as err:
+                fn()
+            assert "sk-jira-secret-canary" not in str(err.value)
+
+    # 3. Malformed non-dict nested fields turn into SourceUnreachable, not AttributeError.
+    def h_bad_cat(req: httpx.Request) -> httpx.Response:
+        p = req.url.path.removeprefix("/rest/api/3/")
+        if p == "project/search":
+            return _ok(
+                {"values": [{"key": "PLAT", "projectCategory": "oops"}], "isLast": True}
+            )
+        return _ok({"values": [], "isLast": True} if p == "label" else [])
+
+    with _jira_client("cloud", h_bad_cat) as cl:
+        with pytest.raises(SourceUnreachable):
+            cl.inspect_capability_config()
+
+    def h_bad_actor(req: httpx.Request) -> httpx.Response:
+        p = req.url.path.removeprefix("/rest/api/3/")
+        routes: dict[str, Any] = {
+            "project/search": {"values": [proj], "isLast": True},
+            "users/search": [u1],
+            "groups/picker": {"groups": []},
+            "project/PLAT/role": {"Dev": f"{r_url}/1"},
+            "project/PLAT/role/1": {"name": "Dev", "actors": [{"actorGroup": "oops"}]},
+        }
+        return _ok(routes[p])
+
+    with _jira_client("cloud", h_bad_actor) as cl:
+        with pytest.raises(SourceUnreachable):
+            cl.inspect_org_structure()

@@ -191,6 +191,18 @@ export function filterMilestoneMessages(
     : undefined
   const targetPage = MILESTONE_PAGE[milestoneKey]
   const fnSet = MILESTONE_FUNCTIONS[milestoneKey]
+  const changeSetFns = new Map<string, readonly string[]>()
+  for (const entry of messages) {
+    if (entry.role !== "assistant" || !("messages" in entry.payload)) continue
+    for (const c of entry.payload.messages) {
+      if (c.type === "admin_change_set") {
+        changeSetFns.set(
+          c.change_set.id,
+          c.change_set.items.map((item) => item.function),
+        )
+      }
+    }
+  }
   const matched = new Set<number>()
   let inMilestoneTurn = false
   let otherMilestonePage = false
@@ -217,6 +229,14 @@ export function filterMilestoneMessages(
     const allowJiraSetupCards =
       (milestoneKey === "capabilities" || milestoneKey === "organization") &&
       !otherMilestonePage
+    const isMatchedSecret = (changeSetId: string) => {
+      if (otherMilestonePage) return false
+      const fns = changeSetFns.get(changeSetId)
+      if (!fns) return false
+      return milestoneKey === "governance"
+        ? fns.some((fn) => fnSet.has(fn))
+        : allowJiraSetupCards && fns.includes("update_jira_connection")
+    }
     const hit = entry.payload.messages.some(
       (c) =>
         (c.type === "admin_change_set" &&
@@ -226,8 +246,7 @@ export function filterMilestoneMessages(
               (allowJiraSetupCards &&
                 item.function === "update_jira_connection"),
           )) ||
-        (c.type === "secret_input" &&
-          (milestoneKey === "governance" || allowJiraSetupCards)),
+        (c.type === "secret_input" && isMatchedSecret(c.change_set_id)),
     )
     if (hit) {
       matched.add(idx)

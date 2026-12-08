@@ -138,8 +138,14 @@ def _inspect_jira(
 ) -> BaseModel:
     conn = service.read_jira(db, p.org_id)
     if conn is None or not conn.secret_ciphertext:
-        msg = "尚未连接 Jira 或未保存凭据，请先用 update_jira_connection 和 request_secret_input 完成配置后再探测。"
-        return RootModel({"connected": False, "message": tr(msg)})
+        return RootModel(
+            {
+                "connected": False,
+                "message": tr(
+                    "尚未连接 Jira 或未保存凭据，请先用 update_jira_connection 和 request_secret_input 完成配置后再探测。"
+                ),
+            }
+        )
     try:
         with jira_client_for(conn) as jira:
             res = (
