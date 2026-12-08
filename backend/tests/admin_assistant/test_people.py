@@ -594,8 +594,12 @@ def test_roster_and_issue_accounts_atomic_scenarios(
         expected_names = {"在职无号A", "离职无号C", "新增D"}
         excluded_names = {"在职有号B", "在职离职E"}
     else:
+        dept = Department(org_id=p.org_id, name="研发部")
+        db.add(dept)
+        db.flush()
         emp_a = Employee(
             org_id=p.org_id,
+            department_id=dept.id,
             employee_code="EXP-A",
             display_name="指定A",
             work_email=f"exp-a-{uuid4()}@example.com",
@@ -603,6 +607,7 @@ def test_roster_and_issue_accounts_atomic_scenarios(
         )
         emp_b = Employee(
             org_id=p.org_id,
+            department_id=dept.id,
             employee_code="EXP-B",
             display_name="未选B",
             work_email=f"exp-b-{uuid4()}@example.com",
