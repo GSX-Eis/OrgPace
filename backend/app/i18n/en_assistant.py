@@ -416,6 +416,7 @@ EN: dict[str, str] = {
     "请先填写新的凭据": "Please enter the new credentials first",
     "模型连接失败，请检查密钥、模型设置和网络": "Model connection failed. Please check the API key, model settings, and network.",
     "Jira 连接失败，请检查凭据、站点地址和网络": "Jira connection failed. Please check credentials, site URL, and network.",
+    "Jira 配置不正确，请检查后重试": "Jira configuration is invalid. Please check settings and try again.",
     "更新工作记录来源；撤销只恢复非密钥字段，凭据不回滚": "Updates work record source; undoing only restores non-secret fields, not credentials",
     "发放账号：{names}": "Issue accounts: {names}",
     "发放账号：共 {count} 人（{names}……）": "Issue accounts: {count} people total ({names}...)",

@@ -484,6 +484,7 @@ EN: dict[str, str] = {
     "Jira 请求失败，请检查地址和配置": "Jira request failed. Check the URL and configuration.",
     "Jira 返回的数据格式不正确": "Jira returned an unexpected response format",
     "Jira 返回的项目格式不正确": "Jira returned an unexpected project format",
+    "Jira 请求路径不受支持": "Unsupported Jira request path",
     "工作记录模板.{format}": "work-records-template.{format}",
     "该历史 Jira 同步批次缺少任务关联记录，当前仅能按已生成证据匹配，未关联账号或未变更的记录可能未包含在内，结果可能不完整。": "This legacy Jira sync batch lacks task-link records and can only match via generated evidence; unlinked or unchanged records may be omitted.",
     "该 Jira 同步批次部分历史页面缺少任务关联记录，未关联账号或未变更的记录可能未包含在内，结果可能不完整。": "Some historical pages in this Jira sync batch lack task-link records; unlinked or unchanged records may be omitted.",
