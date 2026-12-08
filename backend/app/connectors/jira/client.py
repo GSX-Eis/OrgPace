@@ -1,6 +1,7 @@
 import json
 import re
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Literal, Self
 
@@ -161,12 +162,24 @@ def _json_bytes(obj: dict[str, Any]) -> int:
     return len(json.dumps(obj, ensure_ascii=False).encode("utf-8"))
 
 
+def _missing_refs(members: list[dict[str, Any]]) -> list[dict[str, str]]:
+    return [
+        {"account_id": m["account_id"], "display_name": m["display_name"]}
+        for m in members
+        if m["email"] is None
+    ]
+
+
 def _trim_bytes(payload: dict[str, Any], trim_keys: tuple[str, ...]) -> None:
     while _json_bytes(payload) > MAX_INSPECT_BYTES:
         for k in trim_keys:
             if payload[k]:
                 payload[k].pop()
                 payload["truncated"] = True
+                if k in payload["coverage"]:
+                    payload["coverage"][k] = "partial"
+                if k == "members" and "missing_email_members" in payload:
+                    payload["missing_email_members"] = _missing_refs(payload["members"])
                 break
         else:
             break
@@ -199,7 +212,13 @@ class JiraClient:
         self.close()
 
     def _request(
-        self, method: str, path: str, *, allow_404: bool = False, **kwargs: Any
+        self,
+        method: str,
+        path: str,
+        *,
+        allow_404: bool = False,
+        timeout: tuple[float, float, float, float] | float | None = None,
+        **kwargs: Any,
     ) -> dict[str, Any]:
         try:
             response = self._http.request(
@@ -208,10 +227,12 @@ class JiraClient:
                 auth=self._auth,
                 headers=self._headers,
                 follow_redirects=False,
-                timeout=(10, 30, 30, 30),
+                timeout=(10, 30, 30, 30) if timeout is None else timeout,
                 **kwargs,
             )
         except httpx.TimeoutException:
+            if timeout is not None:
+                raise
             raise RetryableSourceError(NETWORK_MESSAGE) from None
         except httpx.RequestError as error:
             message = (
@@ -275,10 +296,22 @@ class JiraClient:
     ) -> dict[str, Any] | None:
         if not _INSPECT_ALLOWED_RE.fullmatch(path):
             raise SourceUnreachable("Jira 请求路径不受支持")
-        if b.exhausted(sec):
+        is_first = b.left == MAX_INSPECT_REQUESTS
+        rem = b.deadline - time.monotonic()
+        if b.left <= 0 or rem <= 0:
+            b.partial(sec)
             return None
         b.left -= 1
-        return self._request("GET", path, allow_404=allow_404, params=params)
+        try:
+            p_kw: dict[str, Any] = {"allow_404": allow_404, "params": params}
+            return self._request(
+                "GET", path, timeout=(min(10.0, rem), rem, rem, rem), **p_kw
+            )
+        except httpx.TimeoutException:
+            if not is_first or time.monotonic() >= b.deadline:
+                b.partial(sec)
+                return None
+            raise RetryableSourceError(NETWORK_MESSAGE) from None
 
     def _fetch_projects_raw(self, b: _InspectBudget, sec: str) -> list[dict[str, Any]]:
         v3 = self.version == "3"
@@ -295,7 +328,7 @@ class JiraClient:
         return rows[:MAX_INSPECT_PROJECTS]
 
     def _human_user(
-        self, user: Any, rejected: set[str] | None = None
+        self, user: Any, on_reject: Callable[[list[str]], None] | None = None
     ) -> tuple[str, str, str | None, list[str]] | None:
         if not isinstance(user, dict):
             return None
@@ -305,8 +338,8 @@ class JiraClient:
             or user.get("deleted") is True
             or user.get("accountType") not in (None, "atlassian")
         ):
-            if rejected is not None:
-                rejected.update(aliases)
+            if on_reject is not None:
+                on_reject(aliases)
             return None
         if not aliases:
             return None
@@ -462,7 +495,11 @@ class JiraClient:
                 if rid:
                     seen.add(rid)
                     fresh = True
-                if not reg(row) and self._human_user(row, rejected) is not None:
+                if (
+                    not reg(row)
+                    and (u := self._human_user(row))
+                    and not any(a in rejected for a in u[3])
+                ):
                     return
             if not fresh or len(rows) < page_size:
                 return
@@ -481,25 +518,47 @@ class JiraClient:
         alias_to_uid: dict[str, str] = {}
         rejected: set[str] = set()
 
-        def reg(row: Any, *, group: str | None = None) -> str | None:
-            parsed = self._human_user(row, rejected)
-            if parsed is None:
+        def reject_and_evict(aliases: list[str]) -> None:
+            rejected.update(aliases)
+            victims = {alias_to_uid[a] for a in aliases if a in alias_to_uid}
+            for v_uid in victims:
+                members_by_id.pop(v_uid, None)
+                for k_alias, target in list(alias_to_uid.items()):
+                    if target == v_uid:
+                        rejected.add(k_alias)
+                        alias_to_uid.pop(k_alias, None)
+
+        def reg(
+            row: Any, *, from_group: bool = False, group: str | None = None
+        ) -> str | None:
+            parsed = self._human_user(row, reject_and_evict)
+            if not parsed or any(a in rejected for a in parsed[3]):
                 return None
             uid, name, email, aliases = parsed
-            uid = next((alias_to_uid[a] for a in aliases if a in alias_to_uid), uid)
-            m = members_by_id.get(uid)
-            if m is None:
+            known = next((alias_to_uid[a] for a in aliases if a in alias_to_uid), None)
+            if known is not None and known in members_by_id:
+                uid = known
+                m = members_by_id[uid]
+                if m["email"] is None and email is not None:
+                    m["email"] = email
+            else:
+                if from_group and not (
+                    row.get("active") is True
+                    and (row.get("accountType") == "atlassian" if v3 else True)
+                ):
+                    b.partial("members")
+                    b.partial("groups")
+                    return None
                 if len(members_by_id) >= MAX_INSPECT_USERS:
                     b.partial("members")
                     return None
-                base: dict[str, Any] = {"account_id": uid, "display_name": name}
-                m = members_by_id[uid] = base | {
+                m = members_by_id[uid] = {
+                    "account_id": uid,
+                    "display_name": name,
                     "email": email,
                     "groups": [],
                     "project_roles": [],
                 }
-            elif m["email"] is None and email is not None:
-                m["email"] = email
             for a in aliases:
                 alias_to_uid.setdefault(a, uid)
             if group and group not in m["groups"]:
@@ -507,23 +566,11 @@ class JiraClient:
             return uid
 
         def resolve_ref(ref: Any, *, role: str) -> dict[str, str] | None:
-            if not isinstance(ref, dict):
+            parsed = self._human_user(ref, reject_and_evict)
+            if not parsed or any(a in rejected for a in parsed[3]):
                 return None
-            aliases = _user_aliases(ref, v3=v3)
-            if (
-                ref.get("active") is False
-                or ref.get("deleted") is True
-                or ref.get("accountType") not in (None, "atlassian")
-            ):
-                rejected.update(aliases)
-                return None
-            if not aliases or any(a in rejected for a in aliases):
-                return None
-            if (
-                uid := next(
-                    (alias_to_uid[a] for a in aliases if a in alias_to_uid), None
-                )
-            ) is None:
+            uid = next((alias_to_uid[a] for a in parsed[3] if a in alias_to_uid), None)
+            if uid is None or uid not in members_by_id:
                 b.partial("members")
                 return None
             m = members_by_id[uid]
@@ -541,7 +588,7 @@ class JiraClient:
                 params={"maxResults": _CAP_ITEMS},
             )
             raw_groups, _ = b.dicts(picker, "groups", _CAP_ITEMS, "groups", page=True)
-            groups = []
+            groups: list[dict[str, Any]] = []
             for grp in raw_groups:
                 if not (gn := str(grp.get("name") or "").strip()[:200]):
                     continue
@@ -560,7 +607,7 @@ class JiraClient:
                 gm = [
                     {"account_id": u, "display_name": members_by_id[u]["display_name"]}
                     for r in gm_rows
-                    if (u := reg(r, group=gn))
+                    if (u := reg(r, from_group=True, group=gn))
                 ]
                 groups.append({"name": gn, "members": gm, "truncated": g_t})
 
@@ -617,22 +664,24 @@ class JiraClient:
                 pr = {"project_key": key, "project_name": _txt(proj.get("name") or key)}
                 project_roles.append(pr | {"lead": lead_ref, "roles": role_entries})
 
-            members = list(members_by_id.values())
+            keep = set(members_by_id)
+            for g in groups:
+                g["members"] = [m for m in g["members"] if m["account_id"] in keep]
+            for p in project_roles:
+                if p["lead"] and p["lead"]["account_id"] not in keep:
+                    p["lead"] = None
+                for e in p["roles"]:
+                    e["users"] = [u for u in e["users"] if u["account_id"] in keep]
+
             payload: dict[str, Any] = {
                 "groups": groups,
                 "project_roles": project_roles,
-                "members": members,
-                "missing_email_members": [],
+                "members": (members := list(members_by_id.values())),
+                "missing_email_members": _missing_refs(members),
                 "coverage": b.cov,
                 "truncated": b.truncated,
             }
             _trim_bytes(payload, ("project_roles", "groups", "members"))
-            payload["missing_email_members"] = [
-                {"account_id": m["account_id"], "display_name": m["display_name"]}
-                for m in payload["members"]
-                if m["email"] is None
-            ]
-            _trim_bytes(payload, ("missing_email_members", "members"))
             return JiraOrgStructure(**payload)
         except ValueError, KeyError, TypeError:
             raise SourceUnreachable("Jira 返回的数据格式不正确") from None

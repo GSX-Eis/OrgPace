@@ -1,5 +1,6 @@
 import json
 import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -7,6 +8,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app.connectors.jira import client as jira_client_mod
 from app.connectors.jira.client import (
     MAX_INSPECT_BYTES,
     MAX_INSPECT_REQUESTS,
@@ -572,3 +574,71 @@ def test_inspect_budgets_unavailable_labels_and_masks_errors() -> None:
                 fn()
             msg = str(err.value)
             assert sec not in msg and "<html>" not in msg and "boom" not in msg
+
+
+def test_budget_preserves_missing_email_invariant() -> None:
+    users = [_u("3", f"u{i}", "王" * 190 + str(i), None) for i in range(200)]
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        p = req.url.path.removeprefix("/rest/api/3/")
+        if p == "users/search":
+            return _ok(users[int(req.url.params.get("startAt", 0)) :][:100])
+        if p == "groups/picker":
+            return _ok({"groups": [{"name": f"group{i}"} for i in range(10)]})
+        vals = [] if p == "project/search" else users[:50]
+        return _ok({"values": vals, "isLast": True, "total": len(vals)})
+
+    with _jira_client("cloud", handle) as cl:
+        org = cl.inspect_org_structure()
+    assert org.truncated and org.members
+    assert {m["account_id"] for m in org.members if m["email"] is None} == {
+        m["account_id"] for m in org.missing_email_members
+    }
+    assert org.coverage["groups"] == "partial"
+    raw = json.dumps(org.model_dump(), ensure_ascii=False)
+    assert len(raw.encode()) <= MAX_INSPECT_BYTES
+
+
+def test_timeout_budget_and_member_eviction(monkeypatch: pytest.MonkeyPatch) -> None:
+    # B3b: remaining-budget timeout + TimeoutException partial return vs search() default.
+    ticks, seen_t = iter([100.0, 100.0, 124.2, 124.2, 124.2]), []
+    monkeypatch.setattr(jira_client_mod.time, "monotonic", lambda: next(ticks, 130.0))
+
+    def h_time(req: httpx.Request) -> httpx.Response:
+        seen_t.append(req.extensions.get("timeout"))
+        p = req.url.path.removeprefix("/rest/api/3/")
+        if p == "issuetype":
+            raise httpx.ReadTimeout("slow", request=req)
+        d = {"values": [{"key": "P1", "name": "P1"}]} if p == "project/search" else {}
+        return _ok(d)
+
+    with _jira_client("cloud", h_time) as cl:
+        cap = cl.inspect_capability_config()
+        cl.search(datetime(2026, 1, 1, tzinfo=UTC), None)
+    assert cap.truncated and cap.coverage["issue_types"] == "partial"
+    assert seen_t[1]["read"] == pytest.approx(0.8, abs=0.05)  # type: ignore[index]
+    assert seen_t[-1] == {"connect": 10, "read": 30, "write": 30, "pool": 30}
+
+    # B5: rejected bot excluded in group; unconfirmed skipped; late active=False evicts.
+    u1, off = _u("3", "u1", "Lin", "lin@x.com"), _u("3", "u_off", "Off", None)
+    bot = _u("3", "b1", "Bot", "b@x.com", accountType="app")
+    r_url = "https://jira.example.test/rest/api/3/project/P1/role/1"
+    gm = [u1, off, {"accountId": "b1"}, {"accountId": "unconf"}]
+    act = {"actorUser": {"accountId": "u_off", "active": False}}
+    r_b5: dict[str, Any] = {
+        "project/search": {"values": [{"key": "P1", "lead": {"accountId": "u_off"}}]},
+        "users/search": [u1, off, bot],
+        "groups/picker": {"groups": [{"name": "eng", "groupId": "g1"}]},
+        "group/member": {"values": gm, "isLast": True},
+        "project/P1/role": {"Dev": r_url},
+        "project/P1/role/1": {"name": "Dev", "actors": [act]},
+    }
+    p3 = "/rest/api/3/"
+    with _jira_client("cloud", lambda r: _ok(r_b5[r.url.path.removeprefix(p3)])) as cl:
+        org = cl.inspect_org_structure()
+    assert [m["account_id"] for m in org.members] == ["u1"]
+    assert org.missing_email_members == []
+    assert [m["account_id"] for m in org.groups[0]["members"]] == ["u1"]
+    r0 = org.project_roles[0]
+    assert r0["lead"] is None and not r0["roles"][0]["users"]
+    assert org.coverage["members"] == "partial" and org.coverage["groups"] == "partial"
