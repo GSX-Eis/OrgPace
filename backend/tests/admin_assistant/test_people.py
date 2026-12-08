@@ -20,13 +20,24 @@ from app.domains.audit.models import AuditEvent
 from app.domains.bot import store as messages
 from app.domains.change_request.models import ItemDecision
 from app.domains.model.pi_client import TurnResult
-from app.domains.org.models import Employee, OrgMembership, Role, RoleGrant
+from app.domains.org.models import (
+    Department,
+    Employee,
+    EmploymentStatus,
+    OrgMembership,
+    Role,
+    RoleGrant,
+)
 from app.domains.review import service as reviews
 from app.domains.review.models import ReviewAppeal
+from app.domains.setup.wizard import read_setup
 from app.models import User
+from tests.admin_assistant.test_personnel import principal as tenant_principal
 from tests.admin_assistant.test_registry import principal
 from tests.admin_assistant.test_secure_changes import draft
 from tests.api.routes.test_reviews import manager, pending, values
+from tests.api.routes.test_setup_steps import SetupTenant
+from tests.api.routes.test_setup_steps import tenant as tenant
 from tests.domains.test_bot_core import enable
 
 
@@ -492,3 +503,197 @@ def test_state_changes_stale(db: Session, demo: tuple, kind: str) -> None:
     with pytest.raises(c.ChangeSetError, match="内容已更新"):
         c.apply(db, p, change.id, change.revision)
     assert c.get(db, p, change.id).status == "stale"
+
+
+@pytest.mark.parametrize(
+    "scenario", ["empty_pilot", "mixed_enterprise", "explicit_ids"]
+)
+def test_roster_and_issue_accounts_atomic_scenarios(
+    db: Session, tenant: SetupTenant, scenario: str
+) -> None:
+    p = tenant_principal(db, tenant)
+    sid = store.create_session(db, p).id
+    if scenario == "empty_pilot":
+        rows = [
+            {
+                "action": "onboard",
+                "employee_code": f"P0{i}",
+                "display_name": f"试点成员{i}",
+                "department": "研发部" if i <= 2 else "产品交付部",
+                "email": f"pilot-{i}-{uuid4()}@example.com",
+            }
+            for i in range(1, 5)
+        ]
+        issue_args: dict[str, object] = {}
+        expected_names = {f"试点成员{i}" for i in range(1, 5)}
+        excluded_names: set[str] = set()
+    elif scenario == "mixed_enterprise":
+        dept = Department(org_id=p.org_id, name="混合部门")
+        db.add(dept)
+        db.flush()
+        emp_a = Employee(
+            org_id=p.org_id,
+            department_id=dept.id,
+            employee_code="MIX-A",
+            display_name="在职无号A",
+            work_email=f"mix-a-{uuid4()}@example.com",
+            employment_status=EmploymentStatus.ACTIVE,
+        )
+        emp_b = Employee(
+            org_id=p.org_id,
+            department_id=dept.id,
+            employee_code="MIX-B",
+            display_name="在职有号B",
+            work_email=f"mix-b-{uuid4()}@example.com",
+            employment_status=EmploymentStatus.ACTIVE,
+        )
+        emp_c = Employee(
+            org_id=p.org_id,
+            department_id=dept.id,
+            employee_code="MIX-C",
+            display_name="离职无号C",
+            work_email=f"mix-c-{uuid4()}@example.com",
+            employment_status=EmploymentStatus.INACTIVE,
+        )
+        emp_e = Employee(
+            org_id=p.org_id,
+            department_id=dept.id,
+            employee_code="MIX-E",
+            display_name="在职离职E",
+            work_email=f"mix-e-{uuid4()}@example.com",
+            employment_status=EmploymentStatus.ACTIVE,
+        )
+        user_b = User(
+            username=emp_b.work_email,
+            email=emp_b.work_email,
+            full_name=emp_b.display_name,
+            hashed_password="unused",
+        )
+        db.add_all([emp_a, emp_b, emp_c, emp_e, user_b])
+        db.flush()
+        db.add(OrgMembership(org_id=p.org_id, user_id=user_b.id, employee_id=emp_b.id))
+        db.commit()
+        rows = [
+            {
+                "action": "onboard",
+                "employee_code": "MIX-D",
+                "display_name": "新增D",
+                "department": "混合部门",
+                "email": f"mix-d-{uuid4()}@example.com",
+            },
+            {
+                "action": "onboard",
+                "employee_code": "MIX-C",
+                "display_name": "离职无号C",
+                "department": "混合部门",
+                "email": emp_c.work_email,
+            },
+            {"action": "offboard", "employee_code": "MIX-E"},
+        ]
+        issue_args = {}
+        expected_names = {"在职无号A", "离职无号C", "新增D"}
+        excluded_names = {"在职有号B", "在职离职E"}
+    else:
+        emp_a = Employee(
+            org_id=p.org_id,
+            employee_code="EXP-A",
+            display_name="指定A",
+            work_email=f"exp-a-{uuid4()}@example.com",
+            employment_status=EmploymentStatus.ACTIVE,
+        )
+        emp_b = Employee(
+            org_id=p.org_id,
+            employee_code="EXP-B",
+            display_name="未选B",
+            work_email=f"exp-b-{uuid4()}@example.com",
+            employment_status=EmploymentStatus.ACTIVE,
+        )
+        db.add_all([emp_a, emp_b])
+        db.commit()
+        with pytest.raises(HTTPException) as missing_err:
+            c.propose(
+                db,
+                p,
+                sid,
+                ProposeChanges.model_validate(
+                    {
+                        "items": [
+                            {
+                                "function": "draft_roster_from_material",
+                                "args": {
+                                    "materials": [{"label": "名单", "attachment_id": None}],
+                                    "rows": [
+                                        {
+                                            "action": "onboard",
+                                            "employee_code": "EXP-D",
+                                            "display_name": "新增D",
+                                            "department": "研发部",
+                                            "email": f"exp-d-{uuid4()}@example.com",
+                                        }
+                                    ],
+                                },
+                            },
+                            {
+                                "function": "issue_accounts",
+                                "args": {"employee_ids": [str(uuid4())]},
+                            },
+                        ]
+                    }
+                ),
+            )
+        assert missing_err.value.status_code == 404
+        rows = [
+            {
+                "action": "onboard",
+                "employee_code": "EXP-D",
+                "display_name": "新增D",
+                "department": "研发部",
+                "email": f"exp-d-{uuid4()}@example.com",
+            }
+        ]
+        issue_args = {"employee_ids": [str(emp_a.id)]}
+        expected_names = {"指定A"}
+        excluded_names = {"未选B", "新增D"}
+
+    row = c.propose(
+        db,
+        p,
+        sid,
+        ProposeChanges.model_validate(
+            {
+                "items": [
+                    {
+                        "function": "draft_roster_from_material",
+                        "args": {
+                            "materials": [{"label": "名单", "attachment_id": None}],
+                            "rows": rows,
+                        },
+                    },
+                    {"function": "issue_accounts", "args": issue_args},
+                ]
+            }
+        ),
+    )
+    db.commit()
+    issue_impact = row.items[1]["impact"]
+    assert issue_impact["count"] == len(expected_names)
+    for name in expected_names:
+        assert name in issue_impact["text"]
+    for name in excluded_names:
+        assert name not in issue_impact["text"]
+
+    result = c.apply(db, p, row.id, row.revision)
+    if row.items[0]["risk"] == "high":
+        assert result.status == "draft" and result.one_time == []
+        result = c.apply(db, p, row.id, row.revision)
+    assert result.status == "applied" and len(result.one_time) == 1
+    output = result.one_time[0]
+    assert output.type == "accounts_file" and output.count == len(expected_names)
+    sheet = load_workbook(BytesIO(b64decode(output.content_base64))).active
+    issued_names = {r[1] for r in list(sheet.values)[1:]}
+    assert issued_names == expected_names
+
+    if scenario == "empty_pilot":
+        setup = read_setup(db, tenant.org_id)
+        org_m = next(m for m in setup.milestones if m.key == "organization")
+        assert org_m.status == "completed" and org_m.blockers == []

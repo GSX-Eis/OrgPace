@@ -15,6 +15,7 @@ from app.domains.account.schemas import GrantRole, IssueAccounts, RolePublic
 from app.domains.admin_assistant.outputs import AccountsOutput, PasswordOutput
 from app.domains.org.employee_fields import FIELD_LABELS
 from app.domains.org.models import Employee, EmploymentStatus, OrgMembership, Role
+from app.domains.org.roster.schemas import ParsedRoster
 from app.domains.review import appeal
 from app.domains.review.appeal_schemas import ResolveAppealInput
 from app.i18n import tr
@@ -140,6 +141,47 @@ def revoke_snapshot(db: Session, p: Principal, args: RevokeArgs) -> RolePublic:
     return role
 
 
+def _format_issue_impact(names: list[str], count: int) -> BaseModel:
+    shown = names[:10]
+    text = tr("发放账号：{names}", names=tr("、").join(shown))
+    if count > 10:
+        text = tr(
+            "发放账号：共 {count} 人（{names}……）",
+            count=count,
+            names=tr("、").join(shown),
+        )
+    return RootModel({"count": count, "text": text})
+
+
+def issue_impact_for_roster(
+    db: Session, p: Principal, roster: ParsedRoster
+) -> BaseModel:
+    """Preview accounts to issue after a pending roster draft in the same change set."""
+    accounts.require_admin(p)
+    linked_codes = {
+        code.casefold()
+        for code in db.exec(
+            select(Employee.employee_code)
+            .join(OrgMembership, col(OrgMembership.employee_id) == Employee.id)
+            .where(
+                OrgMembership.org_id == p.org_id,
+                col(OrgMembership.employee_id).is_not(None),
+                col(Employee.employee_code).is_not(None),
+            )
+        ).all()
+        if code
+    }
+    eligible = [
+        row
+        for row in roster.active().rows
+        if (row.employee_code or "").strip()
+        and row.employee_code.casefold() not in linked_codes
+    ]
+    return _format_issue_impact(
+        [row.display_name for row in eligible[:10]], len(eligible)
+    )
+
+
 def people_impact(db: Session, p: Principal, args: Any) -> BaseModel:
     if isinstance(args, IssueArgs):
         snapshot = issue_snapshot(db, p, args).model_dump()
@@ -152,14 +194,7 @@ def people_impact(db: Session, p: Principal, args: Any) -> BaseModel:
                 .limit(10)
             ).all()
         )
-        text = tr("发放账号：{names}", names=tr("、").join(names))
-        if snapshot["count"] > 10:
-            text = tr(
-                "发放账号：共 {count} 人（{names}……）",
-                count=snapshot["count"],
-                names=tr("、").join(names),
-            )
-        return RootModel({"count": snapshot["count"], "text": text})
+        return _format_issue_impact(names, snapshot["count"])
     elif isinstance(args, RevokeArgs):
         role = revoke_snapshot(db, p, args)
         names = [role.display_name or role.username]

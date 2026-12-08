@@ -115,6 +115,22 @@ describe("Onboarding EmbeddedAiPod & OnboardingCopilot", () => {
         )
         equal(p.includes("update_employee_fields"), false, `${loc}:${starter}`)
       }
+      const pilotPrompt = i18n.t(
+        "setup.onboarding.aiPod.organization.starters.pilotTeam.prompt",
+      )
+      equal(pilotPrompt.includes("draft_roster_from_material"), true, loc)
+      equal(pilotPrompt.includes("issue_accounts"), true, loc)
+      equal(
+        pilotPrompt.includes("并用 grant_role") ||
+          pilotPrompt.includes("via grant_role"),
+        false,
+        `${loc}:pilotTeam`,
+      )
+      const describePrompt = i18n.t(
+        "setup.onboarding.aiPod.organization.starters.describeOrg.prompt",
+      )
+      equal(describePrompt.includes("draft_roster_from_material"), true, loc)
+      equal(describePrompt.includes("issue_accounts"), true, loc)
     }
     equal(
       MILESTONE_FUNCTIONS.capabilities.has("apply_capability_template"),
@@ -320,6 +336,8 @@ const csMap = {
   "cs-fld": { id: "cs-fld", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "update_employee_fields", title: "Update fields", args: {}, before: null, after: {}, risk: "normal", undoable: true }] },
   "cs-tpl-2": { id: "cs-tpl-2", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "apply_capability_template", title: "Apply template 2", args: {}, before: null, after: {}, risk: "normal", undoable: true }] },
   "cs-fld-2": { id: "cs-fld-2", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "update_employee_fields", title: "Update fields 2", args: {}, before: null, after: {}, risk: "normal", undoable: true }] },
+  "cs-pilot": { id: "cs-pilot", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "draft_roster_from_material", title: "Draft pilot", args: {}, before: null, after: {}, risk: "high", undoable: false }, { function: "issue_accounts", title: "Issue accounts", args: {}, before: null, after: {}, risk: "normal", undoable: false }] },
+  "cs-roster-only": { id: "cs-roster-only", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "draft_roster_from_material", title: "Roster only", args: {}, before: null, after: {}, risk: "normal", undoable: false }] },
 };
 for (const [id, v] of Object.entries(csMap)) cacheMap.set("admin-change-set:o1:" + id, v);
 let sessionMessages = [];
@@ -388,10 +406,16 @@ mock.module("@/client", () => ({
     assistantUploadAttachment: async ({ path: p, body }) => { uploadedSessions.push(p.session_id); uploadedFiles.push(body.file.name); return { data: { id: "att-yaml-1", filename: body.file.name, kind: "file", size: 120 } }; },
     assistantApplyChangeSet: async ({ path: p }) => {
       const cur = cacheMap.get("admin-change-set:o1:" + p.id);
-      if (p.id === "cs-acc-1" && !cur.confirmed_once_at) { const n = { ...cur, confirmed_once_at: "2026-12-07T02:01:00Z" }; cacheMap.set("admin-change-set:o1:" + p.id, n); return { data: { ...n, one_time: [] } }; }
+      if ((p.id === "cs-acc-1" || p.id === "cs-pilot") && !cur.confirmed_once_at) { const n = { ...cur, confirmed_once_at: "2026-12-07T02:01:00Z" }; cacheMap.set("admin-change-set:o1:" + p.id, n); return { data: { ...n, one_time: [] } }; }
       const applied = { ...cur, status: "applied", confirmed_once_at: null }; cacheMap.set("admin-change-set:o1:" + p.id, applied);
       if (p.id === "cs-tpl" || p.id === "cs-tpl-2") { serverSetupData = makeSetupM2("completed", "pending", "pending"); }
-      const one_time = p.id === "cs-acc-1" ? [{ type: "accounts_excel", filename: "batch1.xlsx", content_base64: "AA==" }] : p.id === "cs-acc-2" ? [{ type: "accounts_excel", filename: "batch2.xlsx", content_base64: "AA==" }] : [];
+      if (p.id === "cs-pilot") { serverSetupData = makeSetupM2("completed", "completed", "pending"); }
+      if (p.id === "cs-roster-only") {
+        const blocked = makeSetupM2("completed", "pending", "pending");
+        blocked.milestones[2].blockers = ["还有 4 名在职员工没有账号"];
+        serverSetupData = blocked;
+      }
+      const one_time = p.id === "cs-acc-1" ? [{ type: "accounts_excel", filename: "batch1.xlsx", content_base64: "AA==" }] : p.id === "cs-acc-2" ? [{ type: "accounts_excel", filename: "batch2.xlsx", content_base64: "AA==" }] : p.id === "cs-pilot" ? [{ type: "accounts_file", filename: "账号-星澜科技.xlsx", content_base64: "AA==", count: 4 }] : [];
       return { data: { ...applied, one_time } };
     },
     assistantDiscardChangeSet: async ({ path: p }) => {
@@ -604,6 +628,39 @@ const runCb3RefetchFlow = async (tplId, fldId, settleAction) => {
 };
 await runCb3RefetchFlow("cs-tpl", "cs-fld", "discardButton");
 await runCb3RefetchFlow("cs-tpl-2", "cs-fld-2", "applyButton");
+
+// 7. M3 single-card atomic pilot team (roster + issue_accounts) shows OneTimeOutputCards, completes M3, expands M4; partial roster shows blockers.
+serverSetupData = makeSetupM2("completed", "pending", "pending");
+setupData = serverSetupData;
+sessionMessages = [
+  { role: "user", payload: { text: "roster only", page: "/admin/people?tab=roster" } },
+  { role: "assistant", payload: { messages: [{ type: "admin_change_set", change_set: csMap["cs-roster-only"] }] } },
+];
+resetState();
+await clickApply(expand(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" })), 0, "applyButton");
+resetRender();
+const m3BlockedTree = expand(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
+equal(sectionToggle(m3BlockedTree, "organization").props["aria-expanded"], true);
+equal(r(m3BlockedTree).includes("还有 4 名在职员工没有账号"), true);
+
+completeCalls = [];
+serverSetupData = makeSetupM2("completed", "pending", "pending");
+setupData = serverSetupData;
+sessionMessages = [
+  { role: "user", payload: { text: "pilot team", page: "/admin/people?tab=roster" } },
+  { role: "assistant", payload: { messages: [{ type: "admin_change_set", change_set: csMap["cs-pilot"] }] } },
+];
+resetState();
+await clickApply(expand(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" })), 0, "applyButton");
+resetRender();
+await clickApply(expand(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" })), 0, "reconfirmButton");
+resetRender();
+const m3DoneTree = expand(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
+const m3DoneHtml = r(m3DoneTree);
+equal(m3DoneHtml.includes(i18n.t("adminAssistant.changeSet.downloadAccounts")), true);
+equal(m3DoneHtml.includes("已完成 3 / 4"), true);
+equal(sectionToggle(m3DoneTree, "organization").props["aria-expanded"], false);
+equal(sectionToggle(m3DoneTree, "governance").props["aria-expanded"], true);
 process.exit(0);`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,

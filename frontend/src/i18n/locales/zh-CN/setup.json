@@ -331,6 +331,7 @@
       "goConfigModel": "前往里程碑 1 配置",
       "syncFailed": "规则已保存，但登记里程碑完成失败，请重试完成登记。",
       "retrySync": "重试完成登记",
+      "milestoneBlockersTitle": "当前里程碑还需完成以下前置条件：",
       "oneTimeOutputsTitle": "一次性初始账号凭据（仅本次展示，请立即下载或复制）",
       "skipMilestone": "暂缓此步",
       "skipGovernance": "沿用默认并跳过",
@@ -406,13 +407,13 @@
           },
           "pilotTeam": {
             "title": "建立最小试点团队",
-            "desc": "快速生成研发与交付 4 人试点名单草案并准备签发首批账号",
-            "prompt": "请用 draft_roster_from_material 起草一个 4 人 2 部门的最小试点团队名单（含研发部、产品交付部及完整工号、姓名、工作邮箱），并用 grant_role 为部门经理授予 dept_manager 角色，以及用 issue_accounts 起草首批账号签发确认卡。"
+            "desc": "快速生成研发与交付 4 人试点名单并同卡签发首批账号",
+            "prompt": "请在同一张 propose_changes 确认卡中按顺序包含：1) draft_roster_from_material（起草 4 人 2 部门的最小试点团队名单，含研发部、产品交付部及完整工号、姓名、工作邮箱）；2) issue_accounts（省略 employee_ids，为本批新员工同步签发首批账号）。暂不在本轮调用 grant_role；确认生效后可在后续提示中再为部门经理授予 dept_manager 角色。"
           },
           "describeOrg": {
             "title": "一句话口述部门与经理授权",
-            "desc": "填入模板后直接修改部门名称、经理姓名与 E8 管辖范围",
-            "prompt": "请帮我创建「研发中心/平台工程部」和「产品交付部」，录入部门经理（工号、姓名、工作邮箱）并授予部门经理（E8）权限，同时为员工签发首批账号。"
+            "desc": "填入模板后直接修改部门名称与成员，建成后再按需授予 E8 经理权限",
+            "prompt": "请先在同一张确认卡中用 draft_roster_from_material 创建「研发中心/平台工程部」和「产品交付部」并录入团队成员与部门经理（工号、姓名、工作邮箱），再用 issue_accounts（省略 employee_ids）签发首批账号；部门经理（E8）角色授权请在人员与账号生效后的下一步进行。"
           }
         }
       },

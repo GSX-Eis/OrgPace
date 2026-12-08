@@ -695,6 +695,21 @@ export function OnboardingLaunchpad({
 
               {open && (
                 <div className="space-y-4 border-t border-surface-border bg-surface-muted/40 p-4">
+                  {m.status === "pending" && m.blockers.length > 0 && (
+                    <div
+                      role="status"
+                      className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300"
+                    >
+                      <p className="font-medium">
+                        {lt("milestoneBlockersTitle")}
+                      </p>
+                      <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                        {m.blockers.map((blocker) => (
+                          <li key={blocker}>{blocker}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                   {m.key === "model" ? (
                     <MilestoneModelCard
                       orgId={orgId}

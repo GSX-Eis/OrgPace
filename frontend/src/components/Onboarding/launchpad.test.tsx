@@ -282,6 +282,7 @@ describe("OnboardingLaunchpad authoritative flow & guards", () => {
       "setup.onboarding.launchpad.heroTitle",
       "setup.onboarding.launchpad.degradedBanner",
       "setup.onboarding.launchpad.aiRequiresModel",
+      "setup.onboarding.launchpad.milestoneBlockersTitle",
       "setup.onboarding.model.enableAndNext",
       "setup.onboarding.day2.mcpHint",
     ]
@@ -361,6 +362,19 @@ si = 0;
 const mcOk = MilestoneModelCard({ orgId: "o1", modelStatus: "pending", onCompleted: () => { modelCompletedEvents++; }, onSkipped: () => {} });
 await find(mcOk, (e) => e.props?.children === i18n.t("setup.onboarding.model.enableAndNext")).props.onClick();
 equal(modelCompleteCalls, 1); equal(modelCompletedEvents, 1);
+// M3 pending with server blockers renders blocker banner explicitly; cleared when completed.
+st = []; si = 0; avail = { isPending: false, isError: false, data: { available: true, reason: "" } };
+sd = make("completed");
+sd.milestones[1].status = "completed";
+sd.milestones[2].blockers = ["还有 4 名在职员工没有账号"];
+const hBlocked = r(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
+equal(hBlocked.includes(i18n.t("setup.onboarding.launchpad.milestoneBlockersTitle")), true);
+equal(hBlocked.includes("还有 4 名在职员工没有账号"), true);
+sd.milestones[2].status = "completed";
+sd.milestones[2].blockers = [];
+si = 0;
+const hCleared = r(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
+equal(hCleared.includes("还有 4 名在职员工没有账号"), false);
 process.exit(0);`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,
