@@ -120,6 +120,15 @@ const isBootstrapCard = (
   >["messages"][number],
 ) => card.type === "setup_checklist" || card.type === "setup_form"
 
+type MilestoneMessageEntry = Pick<AdminSessionMessage, "role" | "payload"> & {
+  created_at?: string
+}
+
+type AssistantPayload = Extract<
+  AdminSessionMessage["payload"],
+  { messages: unknown }
+>
+
 export function canCompleteMilestoneFromCards(
   milestoneKey: PodMilestoneKey,
   target: ChangeSetPublic,
@@ -180,9 +189,7 @@ export function canCompleteMilestoneFromCards(
 }
 
 export function filterMilestoneMessages(
-  messages: ReadonlyArray<
-    Pick<AdminSessionMessage, "role" | "payload"> & { created_at?: string }
-  >,
+  messages: ReadonlyArray<MilestoneMessageEntry>,
   milestoneKey: PodMilestoneKey,
   sessionId?: string,
 ) {
@@ -203,7 +210,22 @@ export function filterMilestoneMessages(
       }
     }
   }
+  const isMatchedSecret = (
+    card: Extract<
+      AssistantPayload["messages"][number],
+      { type: "secret_input" }
+    >,
+    inOtherMilestonePage: boolean,
+  ) => {
+    if (inOtherMilestonePage) return false
+    const fns = changeSetFns.get(card.change_set_id)
+    if (!fns) return false
+    return milestoneKey === "governance"
+      ? fns.some((fn) => fnSet.has(fn)) && card.field !== "secret"
+      : fns.includes("update_jira_connection") && card.field === "secret"
+  }
   const matched = new Set<number>()
+  const filteredCardsByIdx = new Map<number, AssistantPayload["messages"]>()
   let inMilestoneTurn = false
   let otherMilestonePage = false
   messages.forEach((entry, idx) => {
@@ -219,25 +241,24 @@ export function filterMilestoneMessages(
       return
     }
     if (!("messages" in entry.payload)) return
+    const filteredCards = entry.payload.messages.filter(
+      (c) =>
+        !isBootstrapCard(c) &&
+        (c.type !== "secret_input" || isMatchedSecret(c, otherMilestonePage)),
+    )
+    if (filteredCards.length === 0) return
     if (
       inMilestoneTurn ||
       (entry.created_at && tracked?.has(entry.created_at))
     ) {
       matched.add(idx)
+      filteredCardsByIdx.set(idx, filteredCards)
       return
     }
     const allowJiraSetupCards =
       (milestoneKey === "capabilities" || milestoneKey === "organization") &&
       !otherMilestonePage
-    const isMatchedSecret = (changeSetId: string) => {
-      if (otherMilestonePage) return false
-      const fns = changeSetFns.get(changeSetId)
-      if (!fns) return false
-      return milestoneKey === "governance"
-        ? fns.some((fn) => fnSet.has(fn))
-        : allowJiraSetupCards && fns.includes("update_jira_connection")
-    }
-    const hit = entry.payload.messages.some(
+    const hit = filteredCards.some(
       (c) =>
         (c.type === "admin_change_set" &&
           c.change_set.items.some(
@@ -246,19 +267,23 @@ export function filterMilestoneMessages(
               (allowJiraSetupCards &&
                 item.function === "update_jira_connection"),
           )) ||
-        (c.type === "secret_input" && isMatchedSecret(c.change_set_id)),
+        c.type === "secret_input",
     )
     if (hit) {
       matched.add(idx)
+      filteredCardsByIdx.set(idx, filteredCards)
       if (idx > 0 && messages[idx - 1]?.role === "user") matched.add(idx - 1)
     }
   })
-  return messages.filter(
-    (entry, idx) =>
-      matched.has(idx) &&
-      (!("messages" in entry.payload) ||
-        entry.payload.messages.some((c) => !isBootstrapCard(c))),
-  )
+  return messages.flatMap((entry, idx) => {
+    if (!matched.has(idx)) return []
+    if (!("messages" in entry.payload)) return [entry]
+    const filteredCards = filteredCardsByIdx.get(idx)
+    if (!filteredCards?.length) return []
+    return [
+      { ...entry, payload: { ...entry.payload, messages: filteredCards } },
+    ]
+  })
 }
 
 export const isSecretOnlyNotice = (response: AdminTurnResponse) =>
@@ -730,9 +755,7 @@ export function EmbeddedAiPod({
                   <AdminAssistantMessageCards
                     orgId={orgId}
                     sessionId={activeSessionId!}
-                    messages={entry.payload.messages.filter(
-                      (c) => !isBootstrapCard(c),
-                    )}
+                    messages={entry.payload.messages}
                     busy={busy}
                     suppressOneTime
                     onUploaded={uploadedCard}
