@@ -1,4 +1,4 @@
-import { equal } from "node:assert/strict"
+import { deepEqual, equal } from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import path from "node:path"
 import { afterEach, describe, test } from "node:test"
@@ -403,6 +403,282 @@ describe("Onboarding EmbeddedAiPod & OnboardingCopilot", () => {
     equal(canCompleteMilestoneFromCards("capabilities", dCs, dMsgs, idFn), true)
   })
 
+  test("filters secret_input cards per card across mixed turns, mixed ChangeSets, and cross-turn replies", () => {
+    const asst = (created_at: string, ...messages: Record<string, unknown>[]) =>
+      ({ role: "assistant", created_at, payload: { messages } }) as Parameters<
+        typeof filterMilestoneMessages
+      >[0][number]
+    const cardsOf = (
+      filtered: ReturnType<typeof filterMilestoneMessages>,
+      index = 1,
+    ) => {
+      const entry = filtered[index]
+      equal(Boolean(entry && "messages" in entry.payload), true)
+      return entry && "messages" in entry.payload ? entry.payload.messages : []
+    }
+    const secretFields = (
+      cards: ReadonlyArray<{ type?: string; field?: string }>,
+    ) =>
+      cards.flatMap((c) =>
+        c.type === "secret_input" && typeof c.field === "string"
+          ? [c.field]
+          : [],
+      )
+
+    const rosCs = cs("ros-mix", "draft_roster_from_material")
+    const imCs = cs("im-mix", "update_im_setting")
+    const sameTurnMixed: Parameters<typeof filterMilestoneMessages>[0] = [
+      {
+        role: "user",
+        payload: {
+          text: "import roster and bind feishu",
+          page: "/admin/assistant",
+        },
+      },
+      asst(
+        "2026-12-08T01:00:00Z",
+        { type: "text", text: "已起草花名册与飞书配置" },
+        { type: "admin_change_set", change_set: rosCs },
+        { type: "admin_change_set", change_set: imCs },
+        {
+          type: "secret_input",
+          change_set_id: "im-mix",
+          field: "app_secret",
+          title: "Feishu App Secret",
+        },
+      ),
+    ]
+    const orgCards = cardsOf(
+      filterMilestoneMessages(sameTurnMixed, "organization", "cold"),
+    )
+    deepEqual(
+      orgCards.map((c) => c.type),
+      ["text", "admin_change_set", "admin_change_set"],
+    )
+    deepEqual(secretFields(orgCards), [])
+    equal(
+      orgCards.some(
+        (c) =>
+          c.type === "admin_change_set" &&
+          c.change_set.items.some(
+            (i) => i.function === "draft_roster_from_material",
+          ),
+      ),
+      true,
+    )
+    deepEqual(
+      secretFields(
+        cardsOf(filterMilestoneMessages(sameTurnMixed, "governance", "cold")),
+      ),
+      ["app_secret"],
+    )
+    equal(
+      filterMilestoneMessages(sameTurnMixed, "capabilities", "cold").length,
+      0,
+    )
+
+    const hybridCs = {
+      ...cs("hybrid-1", "update_jira_connection"),
+      items: [
+        ...cs("hybrid-1", "update_jira_connection").items,
+        ...cs("hybrid-1", "update_im_setting").items,
+      ],
+    }
+    const mkHybridTurn = (
+      page:
+        | "/admin/assistant"
+        | "/admin/rules?tab=dictionary"
+        | "/admin/people?tab=roster"
+        | "/admin/rules?tab=approval",
+    ): Parameters<typeof filterMilestoneMessages>[0] => [
+      { role: "user", payload: { text: "hybrid", page } },
+      asst(
+        "2026-12-08T01:05:00Z",
+        { type: "text", text: "请按需填写密钥" },
+        { type: "admin_change_set", change_set: hybridCs },
+        {
+          type: "secret_input",
+          change_set_id: "hybrid-1",
+          field: "secret",
+          title: "Jira Secret",
+        },
+        {
+          type: "secret_input",
+          change_set_id: "hybrid-1",
+          field: "app_secret",
+          title: "Feishu App Secret",
+        },
+      ),
+    ]
+    const hybridAssistant = mkHybridTurn("/admin/assistant")
+    for (const m of ["capabilities", "organization"] as const) {
+      deepEqual(
+        secretFields(
+          cardsOf(filterMilestoneMessages(hybridAssistant, m, "cold")),
+        ),
+        ["secret"],
+        m,
+      )
+    }
+    deepEqual(
+      secretFields(
+        cardsOf(filterMilestoneMessages(hybridAssistant, "governance", "cold")),
+      ),
+      ["app_secret"],
+    )
+    deepEqual(
+      secretFields(
+        cardsOf(
+          filterMilestoneMessages(
+            mkHybridTurn("/admin/rules?tab=dictionary"),
+            "capabilities",
+            "cold",
+          ),
+        ),
+      ),
+      ["secret"],
+    )
+    equal(
+      filterMilestoneMessages(
+        mkHybridTurn("/admin/rules?tab=dictionary"),
+        "organization",
+        "cold",
+      ).length,
+      0,
+    )
+    deepEqual(
+      secretFields(
+        cardsOf(
+          filterMilestoneMessages(
+            mkHybridTurn("/admin/rules?tab=dictionary"),
+            "governance",
+            "cold",
+          ),
+        ),
+      ),
+      [],
+    )
+    deepEqual(
+      secretFields(
+        cardsOf(
+          filterMilestoneMessages(
+            mkHybridTurn("/admin/people?tab=roster"),
+            "organization",
+            "cold",
+          ),
+        ),
+      ),
+      ["secret"],
+    )
+    deepEqual(
+      secretFields(
+        cardsOf(
+          filterMilestoneMessages(
+            mkHybridTurn("/admin/rules?tab=approval"),
+            "governance",
+            "cold",
+          ),
+        ),
+      ),
+      ["app_secret"],
+    )
+
+    const emptyAfterCardFilter: Parameters<typeof filterMilestoneMessages>[0] =
+      [
+        {
+          role: "user",
+          payload: { text: "roster", page: "/admin/people?tab=roster" },
+        },
+        asst(
+          "2026-12-08T01:08:00Z",
+          { type: "setup_checklist" },
+          {
+            type: "secret_input",
+            change_set_id: "im-mix",
+            field: "app_secret",
+            title: "Feishu App Secret",
+          },
+        ),
+        asst("2026-12-08T01:08:05Z", { type: "text", text: "请补充邮箱列" }),
+      ]
+    const filteredEmpty = filterMilestoneMessages(
+      emptyAfterCardFilter,
+      "organization",
+      "cold",
+    )
+    equal(filteredEmpty.length, 2)
+    deepEqual(cardsOf(filteredEmpty, 1), [
+      { type: "text", text: "请补充邮箱列" },
+    ])
+
+    const jiraCs = cs("j-cross", "update_jira_connection", "applied")
+    const imCrossCs = cs("im-cross", "update_im_setting")
+    const crossTurnMsgs: Parameters<typeof filterMilestoneMessages>[0] = [
+      {
+        role: "user",
+        payload: { text: "connect jira", page: "/admin/assistant" },
+      },
+      asst(
+        "2026-12-08T01:10:00Z",
+        { type: "admin_change_set", change_set: jiraCs },
+        { type: "text", text: "请先确认连接参数" },
+      ),
+      {
+        role: "user",
+        payload: { text: "jira token", page: "/admin/assistant" },
+      },
+      asst(
+        "2026-12-08T01:11:00Z",
+        { type: "text", text: "请填写 Jira Token" },
+        {
+          type: "secret_input",
+          change_set_id: "j-cross",
+          field: "secret",
+          title: "Jira Secret",
+        },
+      ),
+      {
+        role: "user",
+        payload: { text: "setup feishu", page: "/admin/assistant" },
+      },
+      asst("2026-12-08T01:12:00Z", {
+        type: "admin_change_set",
+        change_set: imCrossCs,
+      }),
+      {
+        role: "user",
+        payload: { text: "feishu secret", page: "/admin/assistant" },
+      },
+      asst(
+        "2026-12-08T01:13:00Z",
+        { type: "text", text: "请填写飞书 App Secret" },
+        {
+          type: "secret_input",
+          change_set_id: "im-cross",
+          field: "app_secret",
+          title: "Feishu App Secret",
+        },
+      ),
+    ]
+    for (const m of ["capabilities", "organization"] as const) {
+      const res = filterMilestoneMessages(crossTurnMsgs, m, "cold")
+      equal(res.length, 4, m)
+      deepEqual(
+        cardsOf(res, 1).map((c) => c.type),
+        ["admin_change_set", "text"],
+      )
+      deepEqual(secretFields(cardsOf(res, 3)), ["secret"], m)
+      equal(
+        canCompleteMilestoneFromCards(m, jiraCs, res, (x) => x),
+        false,
+        m,
+      )
+    }
+    const govRes = filterMilestoneMessages(crossTurnMsgs, "governance", "cold")
+    equal(govRes.length, 4)
+    deepEqual(secretFields(cardsOf(govRes, 3)), ["app_secret"])
+  })
+
   test("integrates OnboardingLaunchpad -> EmbeddedAiPod -> ChangeSetCard (YAML, B3 retry/batch .xlsx, B4 multi-card, Copilot)", () => {
     const frontendDir = path.resolve(import.meta.dirname, "../../..")
     const script = `import { mock } from "bun:test";
@@ -442,6 +718,7 @@ const csMap = {
   "cs-pilot": { id: "cs-pilot", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "draft_roster_from_material", title: "Draft pilot", args: {}, before: null, after: {}, risk: "high", undoable: false }, { function: "issue_accounts", title: "Issue accounts", args: {}, before: null, after: {}, risk: "normal", undoable: false }] },
   "cs-roster-only": { id: "cs-roster-only", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "draft_roster_from_material", title: "Roster only", args: {}, before: null, after: {}, risk: "normal", undoable: false }] },
   "cs-jira": { id: "cs-jira", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "update_jira_connection", title: "Update Jira", args: {}, before: null, after: {}, risk: "normal", undoable: true }] },
+  "cs-im": { id: "cs-im", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "update_im_setting", title: "Update IM", args: {}, before: null, after: {}, risk: "normal", undoable: true }] },
 };
 for (const [id, v] of Object.entries(csMap)) cacheMap.set("admin-change-set:o1:" + id, v);
 let sessionMessages = [];
@@ -784,6 +1061,33 @@ for (const [key, fn] of [["capabilities", "inspect_jira_capability_config"], ["o
   await Promise.resolve();
   equal(streamCalls.at(-1).body.text.includes(fn), true);
 }
+
+// 9. Mixed-card render check: EmbeddedAiPod strips mismatched Feishu secret_input from M3 view while keeping M4 & M2 Jira secret_input.
+sessionMessages = [
+  { role: "user", payload: { text: "mixed assistant reply", page: "/admin/assistant" } },
+  {
+    role: "assistant",
+    payload: {
+      messages: [
+        { type: "text", text: "Mixed assistant summary" },
+        { type: "admin_change_set", change_set: csMap["cs-pilot"] },
+        { type: "admin_change_set", change_set: csMap["cs-im"] },
+        { type: "secret_input", change_set_id: "cs-im", field: "app_secret", title: "Feishu App Secret" },
+        { type: "admin_change_set", change_set: csMap["cs-jira"] },
+        { type: "secret_input", change_set_id: "cs-jira", field: "secret", title: "Jira Token Secret" },
+      ],
+    },
+  },
+];
+resetState();
+const m3MixedHtml = r(EmbeddedAiPod({ orgId: "o1", milestoneKey: "organization", onApplied: async () => {} }));
+equal(m3MixedHtml.includes("Mixed assistant summary"), true);
+equal(m3MixedHtml.includes("Draft pilot"), true);
+equal(m3MixedHtml.includes("Jira Token Secret"), true);
+equal(m3MixedHtml.includes(i18n.t("adminAssistant.secretInput.appSecretTitle")), false);
+const m4MixedHtml = r(EmbeddedAiPod({ orgId: "o1", milestoneKey: "governance", onApplied: async () => {} }));
+equal(m4MixedHtml.includes(i18n.t("adminAssistant.secretInput.appSecretTitle")), true);
+equal(m4MixedHtml.includes("Jira Token Secret"), false);
 process.exit(0);`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,
