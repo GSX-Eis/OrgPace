@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.core.security import create_access_token
 from app.domains.audit.models import AuditEvent
@@ -103,7 +103,11 @@ def tenant(db: Session) -> Generator[SetupTenant]:
 
 def audits(db: Session, tenant: SetupTenant) -> list[AuditEvent]:
     return list(
-        db.exec(select(AuditEvent).where(AuditEvent.org_id == tenant.org_id)).all()
+        db.exec(
+            select(AuditEvent)
+            .where(AuditEvent.org_id == tenant.org_id)
+            .order_by(col(AuditEvent.created_at), col(AuditEvent.id))
+        ).all()
     )
 
 
