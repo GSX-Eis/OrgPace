@@ -41,6 +41,8 @@ const MILESTONE_PAGE: Record<PodMilestoneKey, AdminPage> = {
   governance: "/admin/rules?tab=approval",
 }
 
+const ALL_MILESTONE_PAGES = new Set<string>(Object.values(MILESTONE_PAGE))
+
 export const MILESTONE_FUNCTIONS: Record<
   PodMilestoneKey,
   ReadonlySet<string>
@@ -79,11 +81,13 @@ const STARTERS: Record<
     { key: "techRnd", action: "send" },
     { key: "aiotHardware", action: "send" },
     { key: "uploadMaterial", action: "upload" },
+    { key: "fromJira", action: "send" },
   ],
   organization: [
     { key: "uploadRoster", action: "upload" },
     { key: "pilotTeam", action: "send" },
     { key: "describeOrg", action: "prefill" },
+    { key: "fromJira", action: "send" },
   ],
   governance: [
     { key: "standard", action: "send" },
@@ -189,9 +193,13 @@ export function filterMilestoneMessages(
   const fnSet = MILESTONE_FUNCTIONS[milestoneKey]
   const matched = new Set<number>()
   let inMilestoneTurn = false
+  let otherMilestonePage = false
   messages.forEach((entry, idx) => {
     if (entry.role === "user") {
       const page = "page" in entry.payload ? entry.payload.page : undefined
+      otherMilestonePage = Boolean(
+        page && page !== targetPage && ALL_MILESTONE_PAGES.has(page),
+      )
       inMilestoneTurn = page
         ? page === targetPage
         : Boolean(entry.created_at && tracked?.has(entry.created_at))
@@ -206,11 +214,20 @@ export function filterMilestoneMessages(
       matched.add(idx)
       return
     }
+    const allowJiraSetupCards =
+      (milestoneKey === "capabilities" || milestoneKey === "organization") &&
+      !otherMilestonePage
     const hit = entry.payload.messages.some(
       (c) =>
         (c.type === "admin_change_set" &&
-          c.change_set.items.some((item) => fnSet.has(item.function))) ||
-        (milestoneKey === "governance" && c.type === "secret_input"),
+          c.change_set.items.some(
+            (item) =>
+              fnSet.has(item.function) ||
+              (allowJiraSetupCards &&
+                item.function === "update_jira_connection"),
+          )) ||
+        (c.type === "secret_input" &&
+          (milestoneKey === "governance" || allowJiraSetupCards)),
     )
     if (hit) {
       matched.add(idx)
@@ -570,7 +587,13 @@ export function EmbeddedAiPod({
           if (file) void handleQuickFile(file)
         }}
       />
-      <div className="grid gap-2.5 sm:grid-cols-3">
+      <div
+        className={
+          STARTERS[milestoneKey].length === 4
+            ? "grid gap-2.5 sm:grid-cols-2"
+            : "grid gap-2.5 sm:grid-cols-3"
+        }
+      >
         {STARTERS[milestoneKey].map((starter) => (
           <button
             key={starter.key}

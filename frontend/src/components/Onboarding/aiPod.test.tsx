@@ -72,7 +72,9 @@ describe("Onboarding EmbeddedAiPod & OnboardingCopilot", () => {
       "setup.onboarding.aiPod.capabilities.allTemplatesToggle",
       "setup.onboarding.aiPod.capabilities.starters.techRnd.title",
       "setup.onboarding.aiPod.capabilities.starters.uploadMaterial.title",
+      "setup.onboarding.aiPod.capabilities.starters.fromJira.title",
       "setup.onboarding.aiPod.organization.starters.uploadRoster.title",
+      "setup.onboarding.aiPod.organization.starters.fromJira.title",
       "setup.onboarding.aiPod.governance.starters.standard.title",
       "setup.onboarding.copilot.fabLabel",
       "setup.onboarding.copilot.presets.e8Scope.label",
@@ -131,6 +133,18 @@ describe("Onboarding EmbeddedAiPod & OnboardingCopilot", () => {
       )
       equal(describePrompt.includes("draft_roster_from_material"), true, loc)
       equal(describePrompt.includes("issue_accounts"), true, loc)
+      for (const [m, toks] of [
+        ["capabilities", ["inspect_jira_capability_config"]],
+        [
+          "organization",
+          ["inspect_jira_org_structure", "missing_email_members"],
+        ],
+      ] as const) {
+        const jp = i18n.t(
+          `setup.onboarding.aiPod.${m}.starters.fromJira.prompt`,
+        )
+        for (const t of toks) equal(jp.includes(t), true, `${loc}:${m}:${t}`)
+      }
     }
     equal(
       MILESTONE_FUNCTIONS.capabilities.has("apply_capability_template"),
@@ -298,6 +312,50 @@ describe("Onboarding EmbeddedAiPod & OnboardingCopilot", () => {
       idFn,
       true,
     )
+
+    // M2/M3 Jira inline connect: keeps update_jira_connection & secret_input without premature complete or leak.
+    const jCs = cs("j1", "update_jira_connection", "applied")
+    const mkJ = (page: "/admin/assistant" | "/admin/rules?tab=dictionary") => [
+      { role: "user" as const, payload: { text: "jira", page } },
+      asst(
+        "2026-12-08T00:10:00Z",
+        { type: "admin_change_set", change_set: jCs },
+        { type: "secret_input", change_set_id: "j1", field: "secret" },
+      ),
+    ]
+    const jMsgs = mkJ("/admin/assistant")
+    const m4Sec = [
+      {
+        role: "user" as const,
+        payload: { text: "im", page: "/admin/rules?tab=approval" as const },
+      },
+      asst("2026-12-08T00:12:00Z", {
+        type: "secret_input",
+        change_set_id: "im",
+        field: "s",
+      }),
+    ]
+    for (const m of ["capabilities", "organization"] as const) {
+      equal(filterMilestoneMessages(jMsgs, m, "cold").length, 2, m)
+      equal(canCompleteMilestoneFromCards(m, jCs, jMsgs, idFn), false, m)
+      equal(filterMilestoneMessages(m4Sec, m, "cold").length, 0, `${m}:m4`)
+    }
+    equal(
+      filterMilestoneMessages(
+        mkJ("/admin/rules?tab=dictionary"),
+        "organization",
+        "cold",
+      ).length,
+      0,
+    )
+    const dCs = cs("d1", "draft_dictionary_from_material", "applied")
+    const dMsgs = [
+      asst("2026-12-08T00:13:00Z", {
+        type: "admin_change_set",
+        change_set: dCs,
+      }),
+    ]
+    equal(canCompleteMilestoneFromCards("capabilities", dCs, dMsgs, idFn), true)
   })
 
   test("integrates OnboardingLaunchpad -> EmbeddedAiPod -> ChangeSetCard (YAML, B3 retry/batch .xlsx, B4 multi-card, Copilot)", () => {
@@ -338,6 +396,7 @@ const csMap = {
   "cs-fld-2": { id: "cs-fld-2", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "update_employee_fields", title: "Update fields 2", args: {}, before: null, after: {}, risk: "normal", undoable: true }] },
   "cs-pilot": { id: "cs-pilot", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "draft_roster_from_material", title: "Draft pilot", args: {}, before: null, after: {}, risk: "high", undoable: false }, { function: "issue_accounts", title: "Issue accounts", args: {}, before: null, after: {}, risk: "normal", undoable: false }] },
   "cs-roster-only": { id: "cs-roster-only", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "draft_roster_from_material", title: "Roster only", args: {}, before: null, after: {}, risk: "normal", undoable: false }] },
+  "cs-jira": { id: "cs-jira", revision: 1, status: "draft", undo_of_id: null, confirmed_once_at: null, items: [{ function: "update_jira_connection", title: "Update Jira", args: {}, before: null, after: {}, risk: "normal", undoable: true }] },
 };
 for (const [id, v] of Object.entries(csMap)) cacheMap.set("admin-change-set:o1:" + id, v);
 let sessionMessages = [];
@@ -661,6 +720,25 @@ equal(m3DoneHtml.includes(i18n.t("adminAssistant.changeSet.downloadAccounts")), 
 equal(m3DoneHtml.includes("已完成 3 / 4"), true);
 equal(sectionToggle(m3DoneTree, "organization").props["aria-expanded"], false);
 equal(sectionToggle(m3DoneTree, "governance").props["aria-expanded"], true);
+
+// 8. M2 & M3 fromJira starters and non-advancing update_jira_connection card.
+completeCalls = [];
+serverSetupData = setupData = makeSetupM2("pending", "pending", "pending");
+sessionMessages = [
+  { role: "user", payload: { text: "from jira", page: "/admin/rules?tab=dictionary" } },
+  { role: "assistant", payload: { messages: [{ type: "admin_change_set", change_set: csMap["cs-jira"] }, { type: "secret_input", change_set_id: "cs-jira", field: "secret" }] } },
+];
+resetState();
+await clickApply(expand(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" })), 0, "applyButton");
+resetRender();
+deepEqual(completeCalls, []);
+equal(sectionToggle(expand(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" })), "capabilities").props["aria-expanded"], true);
+for (const [key, fn] of [["capabilities", "inspect_jira_capability_config"], ["organization", "inspect_jira_org_structure"]] as const) {
+  const pod = EmbeddedAiPod({ orgId: "o1", milestoneKey: key, onApplied: async () => {} });
+  find(pod, (e) => e.type === "button" && r(e).includes("Jira")).props.onClick();
+  await Promise.resolve();
+  equal(streamCalls.at(-1).body.text.includes(fn), true);
+}
 process.exit(0);`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,

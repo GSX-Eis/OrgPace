@@ -40,6 +40,7 @@ _DICTIONARY_FUNCTIONS = frozenset(
         "draft_dictionary_from_material",
         "apply_capability_template",
         "update_capability_dictionary",
+        "draft_roster_from_material",
     }
 )
 ADMIN_ERROR_COPY = TurnErrorCopy(

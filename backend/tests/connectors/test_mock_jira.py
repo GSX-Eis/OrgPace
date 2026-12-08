@@ -3,10 +3,19 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app.connectors.jira.client import (
+    CloudJiraClient,
+    DataCenterJiraClient,
+    RetryableSourceError,
+    SourceAuthError,
+    SourceUnreachable,
+)
 from app.connectors.jira.mock import create_mock_app
+from app.domains.source.schemas import JiraConfig
 
 EXAMPLES = Path(__file__).resolve().parents[3] / "examples"
 CLOUD = {"Authorization": "Basic amlyYS1hZG1pbkBleGFtcGxlLmNvbTptb2NrLWNsb3VkLXRva2Vu"}
@@ -323,3 +332,132 @@ def test_cloud_page_size_limit(tmp_path: Path) -> None:
         )
         == 50
     )
+
+
+def _jira_client(
+    dep: str, handler: Any, *, secret: str = "sk-jira-secret-canary"
+) -> CloudJiraClient | DataCenterJiraClient:
+    is_c = dep == "cloud"
+    cfg = JiraConfig(
+        deployment=dep,
+        base_url="https://jira.example.test",  # type: ignore[arg-type]
+        auth_type="api_token" if is_c else "pat",
+        username="a@x.com" if is_c else None,
+    )
+    cls = CloudJiraClient if is_c else DataCenterJiraClient
+    return cls(cfg, secret, httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+def _ok(data: Any) -> httpx.Response:
+    return httpx.Response(200, json=data)
+
+
+def _u(ver: str, uid: str, name: str, email: str | None, **ex: Any) -> dict[str, Any]:
+    d = {"displayName": name, "active": True, **ex} | (
+        {"accountId": uid, "accountType": ex.get("accountType", "atlassian")}
+        if ver == "3"
+        else {"key": uid, "name": uid}
+    )
+    return d if email is None else d | {"emailAddress": email}
+
+
+def test_inspect_capability_and_org_parity() -> None:
+    seen: list[str] = []
+    out: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+    for dep, ver in [("cloud", "3"), ("data_center", "2")]:
+        u1, u2 = _u(ver, "u1", "林澈", "lin@x.com"), _u(ver, "u2", "周岚", "")
+        proj: dict[str, Any] = {"key": "PLAT", "name": "平台", "lead": u1}
+        proj["projectCategory"] = {"name": "研发"}
+        users = [
+            u1,
+            u2,
+            _u(ver, "u3", "赵宁", None),
+            _u(ver, "b1", "Bot", "b@x.com", accountType="app"),
+            _u(ver, "c1", "Guest", "g@x.com", accountType="customer"),
+            _u(ver, "o1", "Off", "o@x.com", active=False),
+        ]
+        r_url = f"https://jira.example.test/rest/api/{ver}/project/PLAT/role"
+        au: dict[str, Any] = {
+            "type": "atlassian-user-role-actor",
+            "displayName": "林澈",
+        }
+        au["actorUser"] = {"accountId": "u1", "key": "u1"}
+        ag = {"type": "atlassian-group-role-actor", "actorGroup": {"name": "platform"}}
+        roles = {"Dev": f"{r_url}/1", "atlassian-addons-project-access": f"{r_url}/2"}
+        routes: dict[str, Any] = {
+            "project/search": {"values": [proj], "isLast": True},
+            "project": [proj],
+            "project/PLAT/components": [{"name": "API网关", "lead": u1}],
+            "issuetype": [{"name": "Task", "subtask": False}],
+            "label": {"values": ["backend", "infra"], "isLast": True},
+            "users/search": users,
+            "user/search": users,
+            "groups/picker": {"groups": [{"name": "platform", "groupId": "g1"}]},
+            "group/member": {"values": [u1, u2], "isLast": True},
+            "project/PLAT/role": roles,
+            "project/PLAT/role/1": {"name": "Dev", "actors": [au, ag]},
+        }
+
+        def handle(
+            req: httpx.Request, v: str = ver, r: dict[str, Any] = routes
+        ) -> httpx.Response:
+            low = str(req.url).lower()
+            seen.append(low)
+            assert all(b not in low for b in ("comment", "worklog", "attachment"))
+            return _ok(r[req.url.path.removeprefix(f"/rest/api/{v}/")])
+
+        with _jira_client(dep, handle) as client:
+            c_dump = client.inspect_capability_config().model_dump()
+            out[dep] = (c_dump, client.inspect_org_structure().model_dump())
+
+    assert out["cloud"] == out["data_center"]
+    cap, org = out["cloud"]
+    assert cap["categories"] == ["研发"] and cap["labels"] == ["backend", "infra"]
+    assert not cap["truncated"] and cap["issue_types"][0]["name"] == "Task"
+    assert cap["projects"][0]["components"][0]["name"] == "API网关"
+    members = [(m["account_id"], m["email"]) for m in org["members"]]
+    assert members == [("u1", "lin@x.com"), ("u2", None), ("u3", None)]
+    assert [m["account_id"] for m in org["missing_email_members"]] == ["u2", "u3"]
+    assert org["groups"][0]["name"] == "platform" and not org["truncated"]
+    joined = " ".join(seen)
+    assert "/rest/api/3/users/search" in joined and "/rest/api/2/user/search" in joined
+
+
+def test_inspect_bounds_large_site_and_masks_errors() -> None:
+    def large(req: httpx.Request) -> httpx.Response:
+        path = req.url.path.removeprefix("/rest/api/3/")
+        if path == "project/search":
+            rows = [{"key": f"P{i}", "name": f"P{i}"} for i in range(55)]
+            return _ok({"values": rows, "isLast": False})
+        if path == "users/search":
+            s = int(req.url.params.get("startAt", 0))
+            rows = [_u("3", f"u{i}", f"U{i}", f"u{i}@x.com") for i in range(s, 220)]
+            return _ok(rows[:100])
+        if path in ("label", "groups/picker"):
+            return _ok({"values": [], "groups": [], "isLast": True})
+        return _ok({} if path.endswith("/role") else [])
+
+    with _jira_client("cloud", large) as client:
+        cap, org = client.inspect_capability_config(), client.inspect_org_structure()
+    assert len(cap.projects) == 50 and cap.truncated
+    assert len(org.members) == 200 and org.truncated
+
+    sec = "sk-jira-secret-canary"
+    e1, e2, e3 = SourceAuthError, RetryableSourceError, SourceUnreachable
+    for arg, exc in [(401, e1), (403, e1), (429, e2), (500, e2), (None, e3)]:
+
+        def h(req: httpx.Request, c: int | None = arg) -> httpx.Response:
+            if c is None:
+                raise httpx.ConnectError(f"boom {sec}", request=req)
+            return httpx.Response(c, text=f"<html>{sec} Bearer x</html>")
+
+        with _jira_client("cloud", h, secret=sec) as cl:
+            fn = (
+                cl.inspect_org_structure
+                if arg is None
+                else cl.inspect_capability_config
+            )
+            with pytest.raises(exc) as err:
+                fn()
+            msg = str(err.value)
+            assert sec not in msg and "<html>" not in msg and "boom" not in msg
