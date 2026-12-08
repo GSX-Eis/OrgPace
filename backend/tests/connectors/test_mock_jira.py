@@ -609,7 +609,7 @@ def test_timeout_budget_and_member_eviction(monkeypatch: pytest.MonkeyPatch) -> 
         p = req.url.path.removeprefix("/rest/api/3/")
         if p == "issuetype":
             raise httpx.ReadTimeout("slow", request=req)
-        d = {"values": [{"key": "P1", "name": "P1"}]} if p == "project/search" else {}
+        d = {"values": [{"key": "P1"}]} if p == "project/search" else {"issues": []}
         return _ok(d)
 
     with _jira_client("cloud", h_time) as cl:
