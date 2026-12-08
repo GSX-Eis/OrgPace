@@ -538,6 +538,10 @@ def apply(
                             "已发放 {count} 个账号，账号表只能下载这一次",
                             count=result.count,
                         )
+                        if result.count > 0
+                        else tr(
+                            "所有涉及员工均已复用已有账号，未新生成密码（账号表仅本次可下载）"
+                        )
                     )
                 )
             if entry.snapshot and entry.undoable:

@@ -701,6 +701,89 @@ def test_roster_and_issue_accounts_atomic_scenarios(
     assert issued_names == expected_names
 
     if scenario == "empty_pilot":
+        employees = db.exec(select(Employee).where(Employee.org_id == p.org_id)).all()
+        assert len(employees) == 4
+        dept_by_id = {
+            d.id: d.name
+            for d in db.exec(
+                select(Department).where(Department.org_id == p.org_id)
+            ).all()
+        }
+        assert {e.display_name: dept_by_id[e.department_id] for e in employees} == {
+            f"试点成员{i}": "研发部" if i <= 2 else "产品交付部" for i in range(1, 5)
+        }
+        linked = set(
+            db.exec(
+                select(OrgMembership.employee_id).where(
+                    OrgMembership.org_id == p.org_id
+                )
+            ).all()
+        )
+        assert {e.id for e in employees} <= linked
         setup = read_setup(db, tenant.org_id)
         org_m = next(m for m in setup.milestones if m.key == "organization")
         assert org_m.status == "completed" and org_m.blockers == []
+
+
+@pytest.mark.parametrize("prelinked", [False, True])
+def test_pilot_issue_counts_new_accounts(
+    db: Session, tenant: SetupTenant, prelinked: bool
+) -> None:
+    p = tenant_principal(db, tenant)
+    owner = db.get_one(User, tenant.admin_id)
+    owner.username = owner.email = f"owner-{uuid4()}@example.com"
+    db.add(owner)
+    db.commit()
+    sid = store.create_session(db, p).id
+    a = {
+        "action": "onboard",
+        "employee_code": "A",
+        "display_name": "既有账号A",
+        "department": "研发",
+        "email": owner.email,
+    }
+    b = {
+        "action": "onboard",
+        "employee_code": "B",
+        "display_name": "新员工B",
+        "department": "研发",
+        "email": f"new-{uuid4()}@example.com",
+    }
+
+    def propose_card(rows: list[dict[str, object]], issue: bool) -> AdminChangeSet:
+        items: list[dict[str, object]] = [
+            {
+                "function": "draft_roster_from_material",
+                "args": {"materials": [{"label": "名单"}], "rows": rows},
+            }
+        ]
+        if issue:
+            items.append({"function": "issue_accounts", "args": {}})
+        return c.propose(db, p, sid, ProposeChanges.model_validate({"items": items}))
+
+    if prelinked:
+        pre_draft = propose_card([a], False)
+        assert c.apply(db, p, pre_draft.id, pre_draft.revision).status == "applied"
+    draft_row = propose_card([b] if prelinked else [a, b], True)
+    impact = draft_row.items[-1]["impact"]
+    assert impact["count"] == 1
+    assert "新员工B" in impact["text"]
+    if not prelinked:
+        assert "复用已有账号（既有账号A）" in impact["text"]
+    res = c.apply(db, p, draft_row.id, draft_row.revision)
+    if res.status == "draft":
+        res = c.apply(db, p, draft_row.id, draft_row.revision)
+    assert res.status == "applied" and res.one_time[0].count == 1
+    sheet_rows = list(
+        load_workbook(BytesIO(b64decode(res.one_time[0].content_base64))).active.values
+    )[1:]
+    assert {r[1] for r in sheet_rows if r[4]} == {"新员工B"}
+    preserved = next(r for r in sheet_rows if r[1] == "既有账号A")
+    assert preserved[4] is None and preserved[5] == "已有账号"
+    assert not db.exec(
+        select(AuditEvent).where(
+            AuditEvent.org_id == p.org_id,
+            AuditEvent.action == "account.issued",
+            AuditEvent.target_id == str(owner.id),
+        )
+    ).all()

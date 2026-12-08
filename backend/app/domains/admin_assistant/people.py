@@ -171,15 +171,61 @@ def issue_impact_for_roster(
         ).all()
         if code
     }
-    eligible = [
-        row
-        for row in roster.active().rows
-        if (row.employee_code or "").strip()
-        and row.employee_code.casefold() not in linked_codes
-    ]
-    return _format_issue_impact(
-        [row.display_name for row in eligible[:10]], len(eligible)
+    existing_codes = {
+        code.casefold()
+        for code in db.exec(
+            select(Employee.employee_code).where(
+                Employee.org_id == p.org_id,
+                col(Employee.employee_code).is_not(None),
+            )
+        ).all()
+        if code
+    }
+    shared_accounts = select(OrgMembership.user_id).where(
+        OrgMembership.org_id != p.org_id
     )
+    unlinked_identifiers = {
+        identifier.strip().lower()
+        for user_email, user_name in db.exec(
+            select(User.email, User.username)
+            .join(OrgMembership, col(OrgMembership.user_id) == User.id)
+            .where(
+                OrgMembership.org_id == p.org_id,
+                col(OrgMembership.employee_id).is_(None),
+                col(User.is_active),
+                ~col(User.is_superuser),
+                ~col(User.id).in_(shared_accounts),
+            )
+        ).all()
+        for identifier in (user_email, user_name)
+        if identifier
+    }
+    eligible = []
+    reused = []
+    for row in roster.active().rows:
+        if not (row.employee_code or "").strip():
+            continue
+        code = row.employee_code.casefold()
+        if code in linked_codes:
+            continue
+        email = (row.email or "").strip().lower()
+        if code not in existing_codes and email and email in unlinked_identifiers:
+            reused.append(row)
+        else:
+            eligible.append(row)
+    impact = _format_issue_impact(
+        [row.display_name for row in eligible[:10]], len(eligible)
+    ).model_dump()
+    if reused:
+        reused_names = tr("、").join(row.display_name for row in reused[:10]) + (
+            "..." if len(reused) > 10 else ""
+        )
+        impact["text"] += tr(
+            "；{count} 人复用已有账号（{names}）",
+            count=len(reused),
+            names=reused_names,
+        )
+    return RootModel(impact)
 
 
 def people_impact(db: Session, p: Principal, args: Any) -> BaseModel:
@@ -263,10 +309,11 @@ def issue(
     db: Session, p: Principal, args: IssueArgs, *, commit: bool = False
 ) -> AccountsOutput:
     org, rows = accounts.issue_accounts(db, p, args)
+    issued_count = sum(1 for row in rows if row[4])
     result = AccountsOutput(
         filename=f"账号-{org.name}.xlsx",
         content_base64=b64encode(export_accounts(rows)).decode(),
-        count=len(rows),
+        count=issued_count,
     )
     if commit:
         db.commit()
