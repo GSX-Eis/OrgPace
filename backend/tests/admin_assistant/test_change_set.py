@@ -566,9 +566,7 @@ def test_roster_and_issue_accounts_rollback_stale_and_authz(
         ),
     )
     db.commit()
-    emp_before = len(
-        db.exec(select(Employee).where(Employee.org_id == p.org_id)).all()
-    )
+    emp_before = len(db.exec(select(Employee).where(Employee.org_id == p.org_id)).all())
     dept_before = len(
         db.exec(select(Department).where(Department.org_id == p.org_id)).all()
     )
@@ -596,7 +594,11 @@ def test_roster_and_issue_accounts_rollback_stale_and_authz(
             == dept_before
         )
         assert (
-            len(db.exec(select(RosterImport).where(RosterImport.org_id == p.org_id)).all())
+            len(
+                db.exec(
+                    select(RosterImport).where(RosterImport.org_id == p.org_id)
+                ).all()
+            )
             == import_before
         )
         assert (

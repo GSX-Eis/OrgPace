@@ -621,7 +621,9 @@ def test_roster_and_issue_accounts_atomic_scenarios(
                             {
                                 "function": "draft_roster_from_material",
                                 "args": {
-                                    "materials": [{"label": "名单", "attachment_id": None}],
+                                    "materials": [
+                                        {"label": "名单", "attachment_id": None}
+                                    ],
                                     "rows": [
                                         {
                                             "action": "onboard",
