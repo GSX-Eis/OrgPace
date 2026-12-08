@@ -680,8 +680,10 @@ def test_inspect_secondary_404_403_degradation_and_malformed_fields() -> None:
         assert org.coverage["project_roles"] == "unavailable"
         assert len(org.members) == 1 and org.project_roles[0]["lead"] is not None
 
+        proj_empty = {"key": "PLAT", "name": "平台"}
+
         def h_empty(
-            req: httpx.Request, v: str = ver, p_row: dict[str, Any] = proj
+            req: httpx.Request, v: str = ver, p_row: dict[str, Any] = proj_empty
         ) -> httpx.Response:
             p = req.url.path.removeprefix(f"/rest/api/{v}/")
             routes: dict[str, Any] = {
