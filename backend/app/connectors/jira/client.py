@@ -259,12 +259,12 @@ class JiraClient:
                     if cn := _txt(c.get("name")):
                         cd, cl = _txt(c.get("description"), 300), self._lead(c)
                         c_list.append({"name": cn, "description": cd, "lead": cl})
-                pn = _txt(row.get("name") or key)
+                p_name = _txt(row.get("name") or key)
                 pd = _txt(row.get("description"), 300)
                 projects.append(
                     {
                         "key": key,
-                        "name": pn,
+                        "name": p_name,
                         "category": cat,
                         "description": pd,
                         "lead": self._lead(row),
@@ -399,7 +399,8 @@ class JiraClient:
             project_roles = []
             skip_role = "atlassian-addons-project-access"
             for proj in raw_projects:
-                key, pn = str(proj["key"])[:50], _txt(proj.get("name") or proj["key"])
+                key = str(proj["key"])[:50]
+                p_name = _txt(proj.get("name") or key)
                 lead_ref = None
                 if lead := self._human_user(proj.get("lead")):
                     lead_ref = _ref(lead)
@@ -434,7 +435,7 @@ class JiraClient:
                             ru.append(_ref(parsed))
                             add_member(parsed, role=f"{key}:{cr}")
                     role_entries.append({"name": cr, "users": ru, "groups": rg})
-                pr = {"project_key": key, "project_name": pn}
+                pr = {"project_key": key, "project_name": p_name}
                 project_roles.append(pr | {"lead": lead_ref, "roles": role_entries})
 
             members = list(members_by_id.values())
