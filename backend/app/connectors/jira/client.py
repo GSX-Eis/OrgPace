@@ -1,4 +1,6 @@
+import json
 import re
+import time
 from datetime import UTC, datetime
 from typing import Any, Literal, Self
 
@@ -12,10 +14,19 @@ from app.domains.source.schemas import JiraConfig, JiraProject
 
 MAX_INSPECT_PROJECTS = 50
 MAX_INSPECT_USERS = 200
+MAX_INSPECT_REQUESTS = 40
+MAX_INSPECT_SECONDS = 25.0
+MAX_INSPECT_BYTES = 256 * 1024
 _CAP_ITEMS = 50
 _CAP_LABELS = 100
 _CAP_PAGES = 5
 
+_PROJECT_KEY_RE = re.compile(r"[A-Z][A-Z0-9_]{0,49}")
+_ROLE_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_INSPECT_ALLOWED_RE = re.compile(
+    r"^(?:project(?:/search|/[A-Z][A-Z0-9_]{0,49}/(?:components|role(?:/[A-Za-z0-9_-]{1,64})?))?"
+    r"|issuetype|label|jql/autocompletedata/suggestions|users/search|user/search|groups/picker|group/member)$"
+)
 _LIST_METADATA_PATHS = frozenset(
     {"project", "issuetype", "users/search", "user/search", "label", "projectCategory"}
 )
@@ -73,6 +84,7 @@ class JiraCapabilityConfig(BaseModel):
     categories: list[str] = Field(default_factory=list)
     issue_types: list[dict[str, Any]] = Field(default_factory=list)
     labels: list[str] = Field(default_factory=list)
+    coverage: dict[str, str] = Field(default_factory=dict)
     truncated: bool = False
 
 
@@ -81,31 +93,83 @@ class JiraOrgStructure(BaseModel):
     project_roles: list[dict[str, Any]] = Field(default_factory=list)
     members: list[dict[str, Any]] = Field(default_factory=list)
     missing_email_members: list[dict[str, str]] = Field(default_factory=list)
+    coverage: dict[str, str] = Field(default_factory=dict)
     truncated: bool = False
+
+
+class _InspectBudget:
+    def __init__(self, cov: dict[str, str]) -> None:
+        self.left = MAX_INSPECT_REQUESTS
+        self.deadline = time.monotonic() + MAX_INSPECT_SECONDS
+        self.cov, self.truncated = cov, False
+
+    def partial(self, sec: str, status: str = "partial") -> None:
+        self.truncated = True
+        self.cov[sec] = status
+
+    def exhausted(self, sec: str | None = None) -> bool:
+        if self.left > 0 and time.monotonic() < self.deadline:
+            return False
+        self.partial(sec) if sec else setattr(self, "truncated", True)
+        return True
+
+    def dicts(
+        self,
+        data: dict[str, Any] | None,
+        key: str,
+        limit: int,
+        sec: str,
+        *,
+        page: bool = False,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        if data is None:
+            self.partial(sec)
+            return [], True
+        rows = data.get(key) or []
+        if not isinstance(rows, list):
+            raise SourceUnreachable("Jira 返回的数据格式不正确")
+        tot = data.get("total")
+        over = page and (
+            data.get("isLast") is False or (isinstance(tot, int) and tot > limit)
+        )
+        if t := len(rows) > limit or over:
+            self.partial(sec)
+        return [r for r in rows[:limit] if isinstance(r, dict)], t
 
 
 def _txt(v: Any, n: int = 200) -> str:
     return str(v or "")[:n]
 
 
+def _valid_project_key(raw: Any) -> str | None:
+    key = str(raw or "").strip()
+    return key if _PROJECT_KEY_RE.fullmatch(key) else None
+
+
 def _allows_list_json(path: str) -> bool:
     return path in _LIST_METADATA_PATHS or bool(
-        re.fullmatch(r"project/[^/]+/components", path)
+        re.fullmatch(r"project/[A-Z][A-Z0-9_]{0,49}/components", path)
     )
 
 
-def _ref(parsed: tuple[str, str, str | None]) -> dict[str, str]:
-    return {"account_id": parsed[0], "display_name": parsed[1]}
+def _user_aliases(user: dict[str, Any], *, v3: bool) -> list[str]:
+    order = ("accountId", "key", "name") if v3 else ("key", "name", "accountId")
+    return [v for k in order if (v := _txt(user.get(k)).strip())]
 
 
-def _bounded_dicts(
-    data: dict[str, Any], key: str, limit: int, *, check_last: bool = False
-) -> tuple[list[dict[str, Any]], bool]:
-    rows = data.get(key) or []
-    if not isinstance(rows, list):
-        raise SourceUnreachable("Jira 返回的数据格式不正确")
-    truncated = len(rows) > limit or (check_last and data.get("isLast") is False)
-    return [row for row in rows[:limit] if isinstance(row, dict)], truncated
+def _json_bytes(obj: dict[str, Any]) -> int:
+    return len(json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+
+def _trim_bytes(payload: dict[str, Any], trim_keys: tuple[str, ...]) -> None:
+    while _json_bytes(payload) > MAX_INSPECT_BYTES:
+        for k in trim_keys:
+            if payload[k]:
+                payload[k].pop()
+                payload["truncated"] = True
+                break
+        else:
+            break
 
 
 class JiraClient:
@@ -200,224 +264,333 @@ class JiraClient:
         except ValueError, KeyError, TypeError:
             raise SourceUnreachable("Jira 返回的项目格式不正确") from None
 
-    def _fetch_projects_raw(self) -> tuple[list[dict[str, Any]], bool]:
-        v3 = self.version == "3"
-        path = "project/search" if v3 else "project"
-        params = {"expand": "description,lead"}
-        if v3:
-            params["maxResults"] = str(MAX_INSPECT_PROJECTS)
-        data = self._request("GET", path, params=params)
-        raw = data.get("values")
-        if not isinstance(raw, list):
-            raise SourceUnreachable("Jira 返回的项目格式不正确")
-        tot, lim = data.get("total"), MAX_INSPECT_PROJECTS
-        truncated = len(raw) > lim or (v3 and data.get("isLast") is False)
-        truncated = truncated or (isinstance(tot, int) and tot > lim)
-        rows = [row for row in raw if isinstance(row, dict)]
-        if self.config.project_keys:
-            allowed = {k.upper() for k in self.config.project_keys}
-            rows = [r for r in rows if str(r.get("key") or "").upper() in allowed]
-        return rows[:lim], truncated
+    def _inspect_get(
+        self,
+        path: str,
+        b: _InspectBudget,
+        sec: str,
+        *,
+        allow_404: bool = False,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        if not _INSPECT_ALLOWED_RE.fullmatch(path):
+            raise SourceUnreachable("Jira 请求路径不受支持")
+        if b.exhausted(sec):
+            return None
+        b.left -= 1
+        return self._request("GET", path, allow_404=allow_404, params=params)
 
-    def _human_user(self, user: Any) -> tuple[str, str, str | None] | None:
-        if not isinstance(user, dict) or user.get("active") is False:
-            return None
-        if user.get("deleted") is True or user.get("accountType") not in (
-            None,
-            "atlassian",
-        ):
-            return None
+    def _fetch_projects_raw(self, b: _InspectBudget, sec: str) -> list[dict[str, Any]]:
         v3 = self.version == "3"
-        uid = user.get("accountId") if v3 else (user.get("key") or user.get("name"))
-        if not uid:
+        params = {"expand": "description,lead"} | (
+            {"maxResults": str(MAX_INSPECT_PROJECTS)} if v3 else {}
+        )
+        data = self._inspect_get(
+            "project/search" if v3 else "project", b, sec, params=params
+        )
+        rows, _ = b.dicts(data, "values", MAX_INSPECT_PROJECTS, sec, page=True)
+        if self.config.project_keys:
+            allow = {k.upper() for k in self.config.project_keys}
+            rows = [r for r in rows if str(r.get("key") or "").upper() in allow]
+        return rows[:MAX_INSPECT_PROJECTS]
+
+    def _human_user(
+        self, user: Any, rejected: set[str] | None = None
+    ) -> tuple[str, str, str | None, list[str]] | None:
+        if not isinstance(user, dict):
+            return None
+        aliases = list(dict.fromkeys(_user_aliases(user, v3=self.version == "3")))
+        if (
+            user.get("active") is False
+            or user.get("deleted") is True
+            or user.get("accountType") not in (None, "atlassian")
+        ):
+            if rejected is not None:
+                rejected.update(aliases)
+            return None
+        if not aliases:
             return None
         raw_mail = user.get("emailAddress")
         mail = (raw_mail if isinstance(raw_mail, str) else "").strip()[:320] or None
-        return str(uid)[:200], str(user.get("displayName") or uid).strip()[:200], mail
+        uid = aliases[0]
+        return uid, str(user.get("displayName") or uid).strip()[:200], mail, aliases
 
     def _lead(self, obj: dict[str, Any]) -> str | None:
         u = self._human_user(obj.get("lead"))
         return u[1] if u else None
 
     def inspect_capability_config(self) -> JiraCapabilityConfig:
-        raw_projects, truncated = self._fetch_projects_raw()
+        b = _InspectBudget(
+            {"projects": "complete", "issue_types": "complete", "labels": "complete"}
+        )
+        raw_projects = self._fetch_projects_raw(b, "projects")
         try:
-            projects, categories = [], []
+            projects: list[dict[str, Any]] = []
+            categories: list[str] = []
             for row in raw_projects:
-                key = str(row["key"])[:50]
+                if (key := _valid_project_key(row.get("key"))) is None:
+                    b.partial("projects")
+                    continue
+                if (
+                    b.exhausted("projects")
+                    or _json_bytes({"p": projects}) >= MAX_INSPECT_BYTES
+                ):
+                    b.partial("projects")
+                    break
                 raw_cat = (row.get("projectCategory") or {}).get("name")
                 cat = str(raw_cat).strip()[:200] if raw_cat else None
                 if cat and cat not in categories:
                     categories.append(cat)
-                c_raw = self._request(
-                    "GET", f"project/{key}/components", allow_404=True
+                c_raw = self._inspect_get(
+                    f"project/{key}/components", b, "projects", allow_404=True
                 )
-                comps, c_t = _bounded_dicts(c_raw, "values", 30)
-                truncated = truncated or c_t
-                c_list = []
-                for c in comps:
-                    if cn := _txt(c.get("name")):
-                        cd, cl = _txt(c.get("description"), 300), self._lead(c)
-                        c_list.append({"name": cn, "description": cd, "lead": cl})
-                p_name = _txt(row.get("name") or key)
-                pd = _txt(row.get("description"), 300)
+                comps, _ = b.dicts(c_raw, "values", 30, "projects")
+                c_list = [
+                    {
+                        "name": _txt(c["name"]),
+                        "description": _txt(c.get("description"), 200),
+                        "lead": self._lead(c),
+                    }
+                    for c in comps
+                    if c.get("name")
+                ]
+                pn, pd = _txt(row.get("name") or key), _txt(row.get("description"), 200)
                 projects.append(
                     {
                         "key": key,
-                        "name": p_name,
+                        "name": pn,
                         "category": cat,
                         "description": pd,
                         "lead": self._lead(row),
                         "components": c_list,
                     }
                 )
-            it_raw = self._request("GET", "issuetype")
-            it_rows, it_trunc = _bounded_dicts(it_raw, "values", _CAP_ITEMS)
-            truncated = truncated or it_trunc
+
+            it_rows, _ = b.dicts(
+                self._inspect_get("issuetype", b, "issue_types"),
+                "values",
+                _CAP_ITEMS,
+                "issue_types",
+            )
             issue_types: list[dict[str, Any]] = []
             seen_types: set[tuple[str, bool]] = set()
             for r in it_rows:
                 name, sub = _txt(r.get("name")), bool(r.get("subtask", False))
                 if name and (name, sub) not in seen_types:
                     seen_types.add((name, sub))
-                    d = _txt(r.get("description"), 300)
-                    issue_types.append({"name": name, "description": d, "subtask": sub})
-            lbl_p = {"maxResults": _CAP_LABELS} if self.version == "3" else {}
-            lbl = self._request("GET", "label", allow_404=True, params=lbl_p)
-            lbl_vals = lbl.get("values") or []
-            if not isinstance(lbl_vals, list):
-                raise SourceUnreachable("Jira 返回的数据格式不正确")
-            lbl_last = self.version == "3" and lbl.get("isLast") is False
-            lbl_t = len(lbl_vals) > _CAP_LABELS or lbl_last
-            labels: list[str] = []
-            for x in lbl_vals[:_CAP_LABELS]:
-                if isinstance(x, str) and (s := x.strip()[:100]) and s not in labels:
-                    labels.append(s)
-            return JiraCapabilityConfig(
-                projects=projects,
-                categories=categories,
-                issue_types=issue_types,
-                labels=labels,
-                truncated=truncated or lbl_t,
-            )
+                    issue_types.append(
+                        {
+                            "name": name,
+                            "description": _txt(r.get("description"), 200),
+                            "subtask": sub,
+                        }
+                    )
+
+            labels = self._inspect_labels(b)
+            payload: dict[str, Any] = {
+                "projects": projects,
+                "categories": categories,
+                "issue_types": issue_types,
+                "labels": labels,
+                "coverage": b.cov,
+                "truncated": b.truncated,
+            }
+            _trim_bytes(payload, ("projects", "labels", "issue_types"))
+            return JiraCapabilityConfig(**payload)
         except ValueError, KeyError, TypeError:
             raise SourceUnreachable("Jira 返回的数据格式不正确") from None
 
-    def _inspect_users(self, add_member: Any) -> bool:
-        user_path = "users/search" if self.version == "3" else "user/search"
-        seen_ids: set[str] = set()
-        start_at, page_size = 0, 100
+    def _inspect_labels(self, b: _InspectBudget) -> list[str]:
+        v3 = self.version == "3"
+        path = "label" if v3 else "jql/autocompletedata/suggestions"
+        params = (
+            {"maxResults": _CAP_LABELS}
+            if v3
+            else {"fieldName": "labels", "fieldValue": ""}
+        )
+        res = self._inspect_get(path, b, "labels", allow_404=True, params=params)
+        if res is None:
+            return []
+        key = "values" if v3 else "results"
+        if key not in res:
+            b.partial("labels", "unavailable")
+            return []
+        vals = res[key] or []
+        if not isinstance(vals, list):
+            raise SourceUnreachable("Jira 返回的数据格式不正确")
+        if not v3 or len(vals) > _CAP_LABELS or res.get("isLast") is False:
+            b.partial("labels")
+        items = vals if v3 else [x.get("value") for x in vals if isinstance(x, dict)]
+        out: list[str] = []
+        for x in items[:_CAP_LABELS]:
+            if isinstance(x, str) and (s := x.strip()[:100]) and s not in out:
+                out.append(s)
+        return out
+
+    def _inspect_users(self, b: _InspectBudget, reg: Any, rejected: set[str]) -> None:
+        v3 = self.version == "3"
+        path = "users/search" if v3 else "user/search"
+        seen, start_at, page_size = set[str](), 0, 100
         for _ in range(_CAP_PAGES):
-            params: dict[str, Any] = {"startAt": start_at, "maxResults": page_size}
-            if self.version == "2":
-                params["username"] = "."
-            page_rows = self._request("GET", user_path, params=params).get("values")
-            if not isinstance(page_rows, list):
+            p: dict[str, Any] = {"startAt": start_at, "maxResults": page_size}
+            if not v3:
+                p |= {
+                    "username": ".",
+                    "includeActive": "true",
+                    "includeInactive": "false",
+                }
+            resp = self._inspect_get(path, b, "members", params=p)
+            if resp is None:
+                return
+            rows = resp.get("values")
+            if not isinstance(rows, list):
                 raise SourceUnreachable("Jira 返回的数据格式不正确")
-            if not page_rows:
-                return False
-            new_in_page = False
-            for row in page_rows:
+            if not rows:
+                return
+            fresh = False
+            for row in rows:
                 if not isinstance(row, dict):
                     continue
-                raw_id = row.get("accountId") or row.get("key") or row.get("name") or ""
-                rid = str(raw_id)
-                if rid and rid in seen_ids:
+                als = _user_aliases(row, v3=v3)
+                rid = als[0] if als else ""
+                if rid and rid in seen:
                     continue
                 if rid:
-                    seen_ids.add(rid)
-                    new_in_page = True
-                if (parsed := self._human_user(row)) and not add_member(parsed):
-                    return True
-            if not new_in_page or len(page_rows) < page_size:
-                return False
-            start_at += len(page_rows)
-        return True
+                    seen.add(rid)
+                    fresh = True
+                if not reg(row) and self._human_user(row, rejected) is not None:
+                    return
+            if not fresh or len(rows) < page_size:
+                return
+            start_at += len(rows)
+        b.partial("members")
 
     def inspect_org_structure(self) -> JiraOrgStructure:
-        raw_projects, truncated = self._fetch_projects_raw()
+        v3 = self.version == "3"
+        b = _InspectBudget(
+            {"members": "complete", "groups": "complete", "project_roles": "complete"}
+        )
+        if not v3:
+            b.partial("members")
+        raw_projects = self._fetch_projects_raw(b, "project_roles")
         members_by_id: dict[str, dict[str, Any]] = {}
+        alias_to_uid: dict[str, str] = {}
+        rejected: set[str] = set()
 
-        def add_member(
-            parsed: tuple[str, str, str | None],
-            *,
-            group: str | None = None,
-            role: str | None = None,
-        ) -> bool:
-            nonlocal truncated
-            uid, name, email = parsed
-            member = members_by_id.get(uid)
-            if member is None:
+        def reg(row: Any, *, group: str | None = None) -> str | None:
+            parsed = self._human_user(row, rejected)
+            if parsed is None:
+                return None
+            uid, name, email, aliases = parsed
+            uid = next((alias_to_uid[a] for a in aliases if a in alias_to_uid), uid)
+            m = members_by_id.get(uid)
+            if m is None:
                 if len(members_by_id) >= MAX_INSPECT_USERS:
-                    truncated = True
-                    return False
-                m: dict[str, Any] = {"account_id": uid, "display_name": name}
-                member = members_by_id[uid] = m | {
+                    b.partial("members")
+                    return None
+                base: dict[str, Any] = {"account_id": uid, "display_name": name}
+                m = members_by_id[uid] = base | {
                     "email": email,
                     "groups": [],
                     "project_roles": [],
                 }
-            elif member["email"] is None and email is not None:
-                member["email"] = email
-            if group and group not in member["groups"]:
-                member["groups"].append(group)
-            if role and role not in member["project_roles"]:
-                member["project_roles"].append(role)
-            return True
+            elif m["email"] is None and email is not None:
+                m["email"] = email
+            for a in aliases:
+                alias_to_uid.setdefault(a, uid)
+            if group and group not in m["groups"]:
+                m["groups"].append(group)
+            return uid
+
+        def resolve_ref(ref: Any, *, role: str) -> dict[str, str] | None:
+            if not isinstance(ref, dict):
+                return None
+            als = _user_aliases(ref, v3=v3)
+            if (
+                ref.get("active") is False
+                or ref.get("deleted") is True
+                or ref.get("accountType") not in (None, "atlassian")
+            ):
+                rejected.update(als)
+                return None
+            if not als or any(a in rejected for a in als):
+                return None
+            if (
+                uid := next((alias_to_uid[a] for a in als if a in alias_to_uid), None)
+            ) is None:
+                b.partial("members")
+                return None
+            m = members_by_id[uid]
+            if role not in m["project_roles"]:
+                m["project_roles"].append(role)
+            return {"account_id": uid, "display_name": m["display_name"]}
 
         try:
-            if self._inspect_users(add_member):
-                truncated = True
-            p_p = {"maxResults": _CAP_ITEMS}
-            picker = self._request("GET", "groups/picker", allow_404=True, params=p_p)
-            raw_groups, grp_trunc = _bounded_dicts(picker, "groups", _CAP_ITEMS)
-            tot = picker.get("total")
-            over_tot = isinstance(tot, int) and tot > _CAP_ITEMS
-            truncated = truncated or grp_trunc or over_tot
+            self._inspect_users(b, reg, rejected)
+            picker = self._inspect_get(
+                "groups/picker",
+                b,
+                "groups",
+                allow_404=True,
+                params={"maxResults": _CAP_ITEMS},
+            )
+            raw_groups, _ = b.dicts(picker, "groups", _CAP_ITEMS, "groups", page=True)
             groups = []
             for grp in raw_groups:
                 if not (gn := str(grp.get("name") or "").strip()[:200]):
                     continue
-                gid = grp.get("groupId") if self.version == "3" else None
+                gid = grp.get("groupId") if v3 else None
                 gk = "groupId" if gid else "groupname"
-                gm_d = self._request(
-                    "GET",
+                gm_d = self._inspect_get(
                     "group/member",
+                    b,
+                    "groups",
                     allow_404=True,
                     params={"maxResults": _CAP_ITEMS, gk: gid or gn},
                 )
-                ck = self.version == "3"
-                gm_rows, g_t = _bounded_dicts(gm_d, "values", _CAP_ITEMS, check_last=ck)
-                truncated = truncated or g_t
-                g_members = []
-                for gm_row in gm_rows:
-                    if parsed := self._human_user(gm_row):
-                        g_members.append(_ref(parsed))
-                        add_member(parsed, group=gn)
-                groups.append({"name": gn, "members": g_members, "truncated": g_t})
+                if gm_d is None:
+                    break
+                gm_rows, g_t = b.dicts(gm_d, "values", _CAP_ITEMS, "groups", page=True)
+                gm = [
+                    {"account_id": u, "display_name": members_by_id[u]["display_name"]}
+                    for r in gm_rows
+                    if (u := reg(r, group=gn))
+                ]
+                groups.append({"name": gn, "members": gm, "truncated": g_t})
 
-            project_roles = []
+            project_roles: list[dict[str, Any]] = []
             skip_role = "atlassian-addons-project-access"
             for proj in raw_projects:
-                key = str(proj["key"])[:50]
-                p_name = _txt(proj.get("name") or key)
-                lead_ref = None
-                if lead := self._human_user(proj.get("lead")):
-                    lead_ref = _ref(lead)
-                    add_member(lead, role=f"{key}:project_lead")
-                rmap = self._request("GET", f"project/{key}/role", allow_404=True)
+                if (key := _valid_project_key(proj.get("key"))) is None:
+                    b.partial("project_roles")
+                    continue
+                if (
+                    b.exhausted("project_roles")
+                    or _json_bytes({"g": groups, "r": project_roles})
+                    >= MAX_INSPECT_BYTES
+                ):
+                    b.partial("project_roles")
+                    break
+                lead_ref = resolve_ref(proj.get("lead"), role=f"{key}:project_lead")
+                rmap = self._inspect_get(
+                    f"project/{key}/role", b, "project_roles", allow_404=True
+                )
+                if rmap is None:
+                    break
                 filtered = [(rn, ru) for rn, ru in rmap.items() if rn != skip_role]
-                truncated = truncated or len(filtered) > 20
+                if len(filtered) > 20:
+                    b.partial("project_roles")
                 role_entries = []
                 for rn, r_url in filtered[:20]:
                     rid = str(r_url).rstrip("/").rsplit("/", 1)[-1]
-                    if not re.fullmatch(r"[A-Za-z0-9_-]+", rid):
+                    if not _ROLE_ID_RE.fullmatch(rid):
                         continue
-                    dt = self._request(
-                        "GET", f"project/{key}/role/{rid}", allow_404=True
+                    dt = self._inspect_get(
+                        f"project/{key}/role/{rid}", b, "project_roles", allow_404=True
                     )
-                    actors, act_t = _bounded_dicts(dt, "actors", _CAP_ITEMS)
-                    truncated = truncated or act_t
+                    if dt is None:
+                        break
+                    actors, _ = b.dicts(dt, "actors", _CAP_ITEMS, "project_roles")
                     ru, rg, cr = [], [], _txt(dt.get("name") or rn)
                     for a in actors:
                         ag = (a.get("actorGroup") or {}).get("name")
@@ -425,29 +598,36 @@ class JiraClient:
                             "actorGroup" in a
                             or a.get("type") == "atlassian-group-role-actor"
                         ):
-                            ag_n = _txt(ag or a.get("name")).strip()
-                            if ag_n and ag_n not in rg:
+                            if (
+                                ag_n := _txt(ag or a.get("name")).strip()
+                            ) and ag_n not in rg:
                                 rg.append(ag_n)
                             continue
                         au = a.get("actorUser")
                         merged = {**a, **au} if isinstance(au, dict) else a
-                        if parsed := self._human_user(merged):
-                            ru.append(_ref(parsed))
-                            add_member(parsed, role=f"{key}:{cr}")
+                        if u_ref := resolve_ref(merged, role=f"{key}:{cr}"):
+                            ru.append(u_ref)
                     role_entries.append({"name": cr, "users": ru, "groups": rg})
-                pr = {"project_key": key, "project_name": p_name}
+                pr = {"project_key": key, "project_name": _txt(proj.get("name") or key)}
                 project_roles.append(pr | {"lead": lead_ref, "roles": role_entries})
 
             members = list(members_by_id.values())
-            miss_k = ("account_id", "display_name")
-            missing = [{k: m[k] for k in miss_k} for m in members if m["email"] is None]
-            return JiraOrgStructure(
-                groups=groups,
-                project_roles=project_roles,
-                members=members,
-                missing_email_members=missing,
-                truncated=truncated,
-            )
+            payload: dict[str, Any] = {
+                "groups": groups,
+                "project_roles": project_roles,
+                "members": members,
+                "missing_email_members": [],
+                "coverage": b.cov,
+                "truncated": b.truncated,
+            }
+            _trim_bytes(payload, ("project_roles", "groups", "members"))
+            payload["missing_email_members"] = [
+                {"account_id": m["account_id"], "display_name": m["display_name"]}
+                for m in payload["members"]
+                if m["email"] is None
+            ]
+            _trim_bytes(payload, ("missing_email_members", "members"))
+            return JiraOrgStructure(**payload)
         except ValueError, KeyError, TypeError:
             raise SourceUnreachable("Jira 返回的数据格式不正确") from None
 

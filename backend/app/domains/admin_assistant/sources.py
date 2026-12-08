@@ -121,8 +121,9 @@ def link_identity(
 
 def _sanitize_jira_value(value: Any) -> Any:
     if isinstance(value, str):
-        s = attachments.data_only(value).replace(JIRA_DATA_START, "[已移除标记]")
-        return _CONTROL_CHARS_RE.sub("", s.replace(JIRA_DATA_END, "[已移除标记]"))
+        norm = _CONTROL_CHARS_RE.sub("", value)
+        s = attachments.data_only(norm).replace(JIRA_DATA_START, "[已移除标记]")
+        return s.replace(JIRA_DATA_END, "[已移除标记]")
     if isinstance(value, list):
         return [_sanitize_jira_value(item) for item in value]
     if isinstance(value, dict):
