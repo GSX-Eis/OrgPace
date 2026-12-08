@@ -1,5 +1,13 @@
 # 依赖许可证核验（NERE-780）
 
+## NERE-2303 运行依赖增量
+
+后端运行依赖新增纯 Python 库 `xlrd == 2.0.2`（无任何传递依赖），用于只读解析对话与引导舱上传的旧版 Excel（`.xls`）附件；Python 3.14 环境实测可正常导入并解析 BIFF8 工作簿。核验依据为 PyPI 发行元数据及发行包内 `xlrd-2.0.2.dist-info/LICENSE` 与 `METADATA`（[PyPI 发行记录](https://pypi.org/project/xlrd/2.0.2/)）。
+
+| 包 | 锁定版本 | 许可证 | 用途 | Apache-2.0 共存结论与义务 |
+| --- | --- | --- | --- | --- |
+| xlrd | 2.0.2 | BSD-3-Clause（Stephen John Machin / Lingfo Pty Ltd）AND BSD-4-Clause（David Giffin 早期代码声明） | 后端直接；纯 Python 只读解析 `.xls` 附件 | 无 GPL/AGPL，可与 Apache-2.0 源码分发共存；发行包内 `LICENSE` 对早期组件要求在相关宣传或再分发材料保留署名声明 `"This product includes software developed by David Giffin <david@giffin.org>."`，再分发制品须保留其版权、免责与上述署名文本 |
+
 ## NERE-839 运行依赖增量
 
 OR-Tools `9.15.6755` 从开发组移入后端运行依赖，版本和锁定制品保持一致。其 Python 发行包采用 Apache-2.0，应用通过 Python 接口调用 CP-SAT。核验依据为发行包内的 LICENSE、PyPI 元数据及上游版本标签。[PyPI 发行记录](https://pypi.org/project/ortools/9.15.6755/) · [上游许可证](https://github.com/google/or-tools/blob/v9.15/LICENSE)

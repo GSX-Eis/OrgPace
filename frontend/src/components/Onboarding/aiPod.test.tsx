@@ -85,14 +85,36 @@ describe("Onboarding EmbeddedAiPod & OnboardingCopilot", () => {
         const val = i18n.t(k, { count: 11 })
         equal(Boolean(val) && val !== k, true, `${loc}:${k}`)
       }
-      equal(
-        i18n
-          .t(
-            "setup.onboarding.aiPod.capabilities.starters.uploadMaterial.title",
-          )
-          .includes("YAML"),
-        true,
+      const uploadTitle = i18n.t(
+        "setup.onboarding.aiPod.capabilities.starters.uploadMaterial.title",
       )
+      const uploadDesc = i18n.t(
+        "setup.onboarding.aiPod.capabilities.starters.uploadMaterial.desc",
+      )
+      const uploadPrompt = i18n.t(
+        "setup.onboarding.aiPod.capabilities.starters.uploadMaterial.prompt",
+      )
+      const uploadFallback = i18n.t(
+        "setup.onboarding.aiPod.capabilities.uploadFallbackPrompt",
+      )
+      equal(
+        uploadTitle.includes("胜任力表") ||
+          uploadTitle.includes("Competency Sheet"),
+        false,
+      )
+      for (const text of [uploadDesc, uploadPrompt, uploadFallback]) {
+        equal(
+          /\btsv\b/.test(text) && /\bxls\b/.test(text),
+          true,
+          `${loc}:${text}`,
+        )
+      }
+      for (const starter of ["techRnd", "aiotHardware"] as const) {
+        const p = i18n.t(
+          `setup.onboarding.aiPod.capabilities.starters.${starter}.prompt`,
+        )
+        equal(p.includes("update_employee_fields"), false, `${loc}:${starter}`)
+      }
     }
     equal(
       MILESTONE_FUNCTIONS.capabilities.has("apply_capability_template"),
@@ -413,6 +435,25 @@ resetState();
 const pod2 = EmbeddedAiPod({ orgId: "o1", milestoneKey: "capabilities", onApplied: async () => {} });
 const fileInput = find(pod2, (e) => e.type === "input" && e.props?.type === "file");
 equal(fileInput.props.accept.includes(".yaml,.yml"), true);
+const { ChatComposer } = await import("./src/components/Chat/ChatComposer.tsx");
+const received = [];
+const composer = ChatComposer({
+  id: "c1", label: "l", placeholder: "p", text: "",
+  onChange: () => {}, onSend: async () => true,
+  busy: false, disabled: false, onStop: () => {},
+  onUpload: async (file) => { received.push(file.name); return {}; },
+});
+const input = find(composer, (e) => e.type === "input" && e.props?.type === "file");
+for (const picker of [fileInput, input]) {
+  for (const ext of [".xls", ".tsv"]) {
+    equal(picker.props.accept.split(",").includes(ext), true);
+  }
+}
+input.props.onChange({ target: {
+  files: [new File(["x"], "skills.xls"), new File(["x"], "skills.tsv")],
+  value: "x",
+}});
+deepEqual(received, ["skills.xls", "skills.tsv"]);
 fileInput.props.onChange({ target: { files: [{ name: "skills.yaml", size: 120 }], value: "x" } });
 await new Promise((res) => setTimeout(res, 15));
 equal(uploadedFiles[0], "skills.yaml"); equal(streamCalls[0].body.attachment_ids[0], "att-yaml-1");

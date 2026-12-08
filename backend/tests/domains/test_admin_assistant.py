@@ -570,3 +570,107 @@ def test_tool_http_errors_are_action_specific(
         "data": {"error": expected}
     }
     assert not cards
+
+
+@pytest.mark.parametrize(
+    "read_fn,expected_types",
+    [
+        ("get_capability_dictionary", []),
+        ("get_model_setting", ["link"]),
+        ("list_accounts", ["link", "table"]),
+        ("list_capability_templates", ["link", "table"]),
+    ],
+)
+def test_admin_read_only_emits_link_card_when_table_or_model_page_needed(
+    demo: tuple,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    read_fn: str,
+    expected_types: list[str],
+) -> None:
+    p = admin(db, demo[1]["E02"].org_id)
+    enable(db, p.org_id)
+    row = store.create_session(db, p)
+
+    def reply(_config: object, **kwargs: object) -> TurnResult:
+        res = kwargs["on_tool_call"]("admin_read", {"function": read_fn, "args": {}})
+        assert "error" not in res["data"]
+        return TurnResult(
+            text="已查看", stop_reason="stop", model_calls=1, tool_calls=1
+        )
+
+    monkeypatch.setattr(core.pi_client, "run_turn", reply)
+    response = core.turn(db, p, row.id, AdminTurnInput(text="查看", page="/admin"))
+    assert [m.type for m in response.messages] == ["text", *expected_types]
+
+
+@pytest.mark.parametrize(
+    "draft_fn",
+    [
+        "draft_dictionary_from_material",
+        "apply_capability_template",
+        "update_capability_dictionary",
+    ],
+)
+def test_dictionary_change_set_suppresses_prior_link_and_table_cards(
+    demo: tuple,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    draft_fn: str,
+) -> None:
+    from app.domains.capability.service import read_editor
+
+    p = admin(db, demo[1]["E02"].org_id)
+    enable(db, p.org_id)
+    row = store.create_session(db, p)
+    editor = read_editor(db, p)
+    definitions = [d.model_dump(mode="json") for d in editor.definitions]
+    definitions[0]["name"] = "合成调整能力"
+    draft_args = (
+        {
+            "materials": [{"attachment_id": None, "label": "能力说明"}],
+            "mode": "merge",
+            "capabilities": [
+                {
+                    "key": "sys_design",
+                    "name": "系统设计",
+                    "category": "工程",
+                    "description": "负责核心系统架构",
+                    "levels": [
+                        {
+                            "key": "basic",
+                            "label": "基础",
+                            "description": "独立完成模块设计",
+                        }
+                    ],
+                }
+            ],
+        }
+        if draft_fn == "draft_dictionary_from_material"
+        else {"template_id": "tech-rnd"}
+        if draft_fn == "apply_capability_template"
+        else {"definitions": definitions, "expected_version": editor.expected_version}
+    )
+
+    def reply(_config: object, **kwargs: object) -> TurnResult:
+        cb = kwargs["on_tool_call"]
+        cb("admin_read", {"function": "get_capability_dictionary", "args": {}})
+        cb("admin_read", {"function": "list_capability_templates", "args": {}})
+        cb("admin_read", {"function": "get_model_setting", "args": {}})
+        cb("propose_changes", {"items": [{"function": draft_fn, "args": draft_args}]})
+        return TurnResult(
+            text="已为你起草能力词典确认卡。",
+            stop_reason="stop",
+            model_calls=1,
+            tool_calls=4,
+        )
+
+    monkeypatch.setattr(core.pi_client, "run_turn", reply)
+    response = core.turn(
+        db,
+        p,
+        row.id,
+        AdminTurnInput(text="起草词典", page="/admin/rules?tab=dictionary"),
+    )
+    assert [m.type for m in response.messages] == ["text", "admin_change_set"]
+    assert response.messages[1].change_set.items[0].function == draft_fn

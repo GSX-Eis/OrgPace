@@ -373,24 +373,24 @@
       "capabilities": {
         "hint": "Pick a starter card or describe your dictionary and profile fields in one sentence to draft a confirmation card.",
         "placeholder": "Describe custom capabilities or extended fields, e.g. add visual calibration and enable job family...",
-        "uploadFallbackPrompt": "Please draft a capability dictionary change set using draft_dictionary_from_material from the uploaded attachment.",
+        "uploadFallbackPrompt": "Please read the uploaded material attachment (any structure or layout: txt, csv, tsv, xlsx, xls, md, docx, pdf, yaml, or json), understand its semantics automatically, and draft a capability dictionary confirmation card using draft_dictionary_from_material without extra link cards or unrequested extended field changes.",
         "allTemplatesToggle": "Browse all {{count}} built-in industry templates",
-        "templatePrompt": "Please inspect built-in template {{id}} ({{name}}) and draft an apply_capability_template change set.",
+        "templatePrompt": "Please draft an apply_capability_template change set directly for built-in template {{id}} ({{name}}) with a brief one-sentence note, without extra lookup cards or unrequested extended field changes.",
         "starters": {
           "techRnd": {
             "title": "Tech R&D Recommended (tech-rnd)",
-            "desc": "4 categories, 12 standard R&D capabilities + job_family and work_location fields",
-            "prompt": "Please draft an apply_capability_template change set using built-in template tech-rnd, and call update_employee_fields to enable job_family and work_location."
+            "desc": "4 categories, 12 standard R&D capabilities — draft dictionary confirmation card directly",
+            "prompt": "Please draft an apply_capability_template change set directly using built-in template tech-rnd, returning only the confirmation card and a brief note without unrequested extended field changes or extra lookup cards."
           },
           "aiotHardware": {
             "title": "AIoT Hardware (aiot-hardware)",
-            "desc": "Covers hardware design, embedded firmware, edge AI, and field delivery",
-            "prompt": "Please draft an apply_capability_template change set using built-in template aiot-hardware, and call update_employee_fields to enable job_family and work_location."
+            "desc": "Covers hardware design, embedded firmware, edge AI, and field delivery — draft directly",
+            "prompt": "Please draft an apply_capability_template change set directly using built-in template aiot-hardware, returning only the confirmation card and a brief note without unrequested extended field changes or extra lookup cards."
           },
           "uploadMaterial": {
-            "title": "Upload Excel / YAML Competency Sheet",
-            "desc": "Parse competency materials into a unified 3-level rubric draft",
-            "prompt": "Please draft a capability dictionary change set using draft_dictionary_from_material from the uploaded competency attachment."
+            "title": "Upload Any Material File",
+            "desc": "Supports any-layout txt / csv / tsv / xlsx / xls (plus md / docx / pdf / yaml / json) — auto-parsed into a capability dictionary draft",
+            "prompt": "Please parse the uploaded material file (any structure or layout: txt, csv, tsv, xlsx, xls, md, docx, pdf, yaml, or json), understand its semantics automatically, and draft a capability dictionary confirmation card using draft_dictionary_from_material with a brief note and no extra cards."
           }
         }
       },

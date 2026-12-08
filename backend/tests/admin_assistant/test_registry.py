@@ -513,6 +513,9 @@ def test_template_prompt_keeps_selection_in_assistant(
     assert "list_capability_templates 列出模板让管理员选择" in prompt
     assert "再起草 apply_capability_template 确认卡" in prompt
     assert "词典页面没有模板选择器" in prompt
+    assert "起草能力词典确认卡" in prompt
+    assert "不夹带用户未要求的扩展字段改动" in prompt
+    assert "不在正文中大段复述卡片已展示的能力清单" in prompt
 
 
 @pytest.mark.parametrize(

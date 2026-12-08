@@ -35,6 +35,13 @@ from app.i18n import tr
 
 DRAFTING_REASON = "正在起草画像，期间管理助手暂停，你也可以直接在对应页面操作。"
 logger = logging.getLogger(__name__)
+_DICTIONARY_FUNCTIONS = frozenset(
+    {
+        "draft_dictionary_from_material",
+        "apply_capability_template",
+        "update_capability_dictionary",
+    }
+)
 ADMIN_ERROR_COPY = TurnErrorCopy(
     drafting_priority=DRAFTING_REASON,
     busy="系统正忙，请稍后重试，你也可以直接在对应页面操作。",
@@ -154,11 +161,23 @@ def turn(
         result: pi_client.TurnResult, active_notice: str
     ) -> AdminTurnResponse:
         messages.save_state(db, row, result.session_state)
+        has_dictionary_card = any(
+            isinstance(card, ChangeSetCard)
+            and any(
+                item.function in _DICTIONARY_FUNCTIONS for item in card.change_set.items
+            )
+            for card in cards
+        )
+        visible_cards = (
+            [card for card in cards if not isinstance(card, LinkCard | TableCard)]
+            if has_dictionary_card
+            else cards
+        )
         response = AdminTurnResponse(
             steps=steps,
             messages=[
                 TextMessage(text="\n".join(filter(None, [active_notice, result.text]))),
-                *cards,
+                *visible_cards,
             ],
         )
         messages.append_message(db, row, "assistant", response.model_dump(mode="json"))
