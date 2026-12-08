@@ -354,11 +354,14 @@ class JiraClient:
                     for c in comps
                     if c.get("name")
                 ]
-                pn, pd = _txt(row.get("name") or key), _txt(row.get("description"), 200)
+                p_name, pd = (
+                    _txt(row.get("name") or key),
+                    _txt(row.get("description"), 200),
+                )
                 projects.append(
                     {
                         "key": key,
-                        "name": pn,
+                        "name": p_name,
                         "category": cat,
                         "description": pd,
                         "lead": self._lead(row),
@@ -451,8 +454,8 @@ class JiraClient:
             for row in rows:
                 if not isinstance(row, dict):
                     continue
-                als = _user_aliases(row, v3=v3)
-                rid = als[0] if als else ""
+                aliases = _user_aliases(row, v3=v3)
+                rid = aliases[0] if aliases else ""
                 if rid and rid in seen:
                     continue
                 if rid:
@@ -505,18 +508,20 @@ class JiraClient:
         def resolve_ref(ref: Any, *, role: str) -> dict[str, str] | None:
             if not isinstance(ref, dict):
                 return None
-            als = _user_aliases(ref, v3=v3)
+            aliases = _user_aliases(ref, v3=v3)
             if (
                 ref.get("active") is False
                 or ref.get("deleted") is True
                 or ref.get("accountType") not in (None, "atlassian")
             ):
-                rejected.update(als)
+                rejected.update(aliases)
                 return None
-            if not als or any(a in rejected for a in als):
+            if not aliases or any(a in rejected for a in aliases):
                 return None
             if (
-                uid := next((alias_to_uid[a] for a in als if a in alias_to_uid), None)
+                uid := next(
+                    (alias_to_uid[a] for a in aliases if a in alias_to_uid), None
+                )
             ) is None:
                 b.partial("members")
                 return None
