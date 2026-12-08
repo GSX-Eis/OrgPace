@@ -502,22 +502,16 @@ def test_deferred_foreign_key_migration(migration_engine: Engine) -> None:
     ["rollback_occupied_email", "stale_roster", "stale_accounts", "authz_tenant"],
 )
 def test_roster_and_issue_accounts_rollback_stale_and_authz(
-    db: Session, tenant: SetupTenant, client: TestClient, scenario: str
+    db: Session,
+    tenant: SetupTenant,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
 ) -> None:
     p = tenant_principal(db, tenant)
     sid = store.create_session(db, p).id
     occupied_email = f"taken-{uuid4()}@example.com"
-    if scenario == "rollback_occupied_email":
-        foreign_user = User(
-            username=occupied_email,
-            email=occupied_email,
-            hashed_password="synthetic",
-        )
-        db.add(foreign_user)
-        db.flush()
-        db.add(OrgMembership(org_id=tenant.foreign_org_id, user_id=foreign_user.id))
-        db.commit()
-    elif scenario == "stale_accounts":
+    if scenario == "stale_accounts":
         emp_a = Employee(
             org_id=p.org_id,
             employee_code="STALE-A",
@@ -580,9 +574,30 @@ def test_roster_and_issue_accounts_rollback_stale_and_authz(
 
     if scenario == "rollback_occupied_email":
         assert c.apply(db, p, change.id, change.revision).status == "draft"
+        orig_issue = accounts.issue_accounts
+
+        def collide_then_issue(
+            session: Session, principal_arg: object, body_arg: IssueAccounts
+        ) -> tuple[Organization, list[list[str]]]:
+            with Session(session.get_bind()) as other:
+                foreign_user = User(
+                    username=occupied_email,
+                    email=occupied_email,
+                    hashed_password="synthetic",
+                )
+                other.add(foreign_user)
+                other.flush()
+                other.add(
+                    OrgMembership(org_id=tenant.foreign_org_id, user_id=foreign_user.id)
+                )
+                other.commit()
+            return orig_issue(session, principal_arg, body_arg)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(accounts, "issue_accounts", collide_then_issue)
         with pytest.raises(c.ChangeSetError, match="所有改动均已回滚") as err:
             c.apply(db, p, change.id, change.revision)
         assert err.value.status_code == 409
+        assert "邮箱已被占用" in err.value.detail
         db.expire_all()
         assert c.get(db, p, change.id).status == "draft"
         assert (
