@@ -562,7 +562,7 @@ export function EmbeddedAiPod({
         type="file"
         hidden
         aria-label={pt("uploadFileInputAria")}
-        accept=".csv,.xlsx,.txt,.md,.json,.yaml,.yml,.docx,.pdf"
+        accept=".csv,.tsv,.xlsx,.xls,.txt,.md,.json,.yaml,.yml,.docx,.pdf"
         disabled={busy || unavailable}
         onChange={(e) => {
           const file = e.target.files?.[0]

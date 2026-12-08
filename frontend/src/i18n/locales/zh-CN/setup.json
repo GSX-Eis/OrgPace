@@ -373,24 +373,24 @@
       "capabilities": {
         "hint": "点击起手卡或用一句话定制能力词典与扩展字段，生成确认卡后一键应用。",
         "placeholder": "一句话定制词典或扩展字段，例如「增加工业视觉标定能力并开启岗位序列」…",
-        "uploadFallbackPrompt": "请根据我上传的胜任力材料附件，使用 draft_dictionary_from_material 起草能力词典确认卡。",
+        "uploadFallbackPrompt": "请根据我上传的材料附件（支持任意结构与排版的 txt / csv / tsv / xlsx / xls / md / docx / pdf / yaml / json），自动理解语义并使用 draft_dictionary_from_material 直接起草能力词典确认卡，不要附加无关页面链接或扩展字段改动。",
         "allTemplatesToggle": "查看全部 {{count}} 套内置行业模板",
-        "templatePrompt": "请先查询内置模板 {{id}}（{{name}}）的明细，并用 apply_capability_template 起草启用确认卡。",
+        "templatePrompt": "请直接调用 apply_capability_template 为内置模板 {{id}}（{{name}}）起草启用确认卡，直接返回确认卡与一句简短说明，不要附加多余查询卡片或未要求的扩展字段改动。",
         "starters": {
           "techRnd": {
             "title": "科技研发推荐（tech-rnd）",
-            "desc": "4 大类 12 项标准研发能力 + 岗位序列与工作地点扩展字段",
-            "prompt": "请使用内置能力词典模板 tech-rnd（科技研发）起草 apply_capability_template 确认卡，并调用 update_employee_fields 开启岗位序列（job_family）和工作地点（work_location）扩展字段。"
+            "desc": "4 大类 12 项标准研发能力，一键起草能力词典确认卡",
+            "prompt": "请直接使用内置能力词典模板 tech-rnd（科技研发）起草 apply_capability_template 确认卡，直接返回确认卡与一句简短说明，不要附加未要求的扩展字段改动或多余查询卡片。"
           },
           "aiotHardware": {
             "title": "智能硬件定制（aiot-hardware）",
-            "desc": "覆盖硬件设计、嵌入式、端侧算法与现场交付能力",
-            "prompt": "请使用内置能力词典模板 aiot-hardware（智能硬件）起草 apply_capability_template 确认卡，并调用 update_employee_fields 开启岗位序列（job_family）和工作地点（work_location）扩展字段。"
+            "desc": "覆盖硬件设计、嵌入式、端侧算法与现场交付能力，一键起草词典确认卡",
+            "prompt": "请直接使用内置能力词典模板 aiot-hardware（智能硬件）起草 apply_capability_template 确认卡，直接返回确认卡与一句简短说明，不要附加未要求的扩展字段改动或多余查询卡片。"
           },
           "uploadMaterial": {
-            "title": "上传 Excel / YAML 胜任力表",
-            "desc": "自动解析岗位胜任力材料并生成统一 3 级标尺草案",
-            "prompt": "请根据我上传的胜任力表格附件，使用 draft_dictionary_from_material 起草能力词典确认卡。"
+            "title": "上传任意格式材料",
+            "desc": "支持任意排版的 txt / csv / tsv / xlsx / xls（及 md / docx / pdf / yaml / json），自动理解语义起草能力词典",
+            "prompt": "请根据我上传的任意排版材料附件（支持 txt / csv / tsv / xlsx / xls / md / docx / pdf / yaml / json），自动理解语义并使用 draft_dictionary_from_material 直接起草能力词典确认卡，直接返回确认卡与一句简短说明，不要附加无关卡片。"
           }
         }
       },
