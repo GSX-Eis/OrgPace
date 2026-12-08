@@ -22,6 +22,10 @@ class SetupStepError(HTTPException):
     pass
 
 
+# Internal monotonic completion marker persisted in setup_step_state (never exposed in steps.STEPS).
+ONBOARDING_COMPLETED_KEY = "onboarding_completed"
+
+
 _MILESTONES: tuple[
     tuple[
         Literal["model", "capabilities", "organization", "governance"],
@@ -99,20 +103,17 @@ def read_setup(session: Session, org_id: UUID) -> SetupPublic:
         model_step.status if model_step is not None else "pending"
     )
     done = {SetupStatus.COMPLETED, SetupStatus.SKIPPED}
-    # Keep completed monotonic once model and approval_policy are persisted so Day-2 hires without accounts do not reopen onboarding.
-    onboarded = states.get("model") in done and states.get("approval_policy") in done
-    auto_keys = {step.key for step in steps.STEPS if step.auto}
-    pending_required = [
-        s.key
-        for s in result
-        if s.required
-        and s.status not in done
-        and not (onboarded and s.key in auto_keys)
-    ]
+    is_terminal = states.get(ONBOARDING_COMPLETED_KEY) == SetupStatus.COMPLETED
+    pending_required = (
+        []
+        if is_terminal
+        else [s.key for s in result if s.required and s.status not in done]
+    )
+    completed = is_terminal or not pending_required
     return SetupPublic(
         steps=result,
-        completed=not pending_required,
-        next_step_key=pending_required[0] if pending_required else None,
+        completed=completed,
+        next_step_key=None if completed else pending_required[0],
         milestones=milestones,
         model_status=model_status,
         can_enter_workspace=model_status in done,
@@ -120,6 +121,28 @@ def read_setup(session: Session, org_id: UUID) -> SetupPublic:
             m.status == SetupStatus.COMPLETED for m in milestones
         ),
     )
+
+
+def _mark_terminal_if_complete(
+    session: Session, principal: Principal
+) -> tuple[SetupPublic, bool]:
+    setup = read_setup(session, principal.org_id)
+    if (
+        not setup.completed
+        or session.get(SetupStepState, (principal.org_id, ONBOARDING_COMPLETED_KEY))
+        is not None
+    ):
+        return setup, False
+    assert principal.user_id is not None
+    session.add(
+        SetupStepState(
+            org_id=principal.org_id,
+            step_key=ONBOARDING_COMPLETED_KEY,
+            status=SetupStatus.COMPLETED,
+            updated_by_user_id=principal.user_id,
+        )
+    )
+    return setup, True
 
 
 def update_step(
@@ -145,7 +168,13 @@ def update_step(
         if state is None and step.auto and not step.check(session, principal.org_id):
             raise SetupStepError(status_code=409, detail="这一步已经完成")
     elif completed:
-        return read_setup(session, principal.org_id)
+        setup, marked = _mark_terminal_if_complete(session, principal)
+        if marked:
+            if commit:
+                session.commit()
+            else:
+                session.flush()
+        return setup
     else:
         blockers = step.check(session, principal.org_id)
         if blockers:
@@ -179,11 +208,13 @@ def update_step(
             target_id=key,
             details={"step_key": key},
         )
+    session.flush()
+    setup, _ = _mark_terminal_if_complete(session, principal)
     if commit:
         session.commit()
     else:
         session.flush()
-    return read_setup(session, principal.org_id)
+    return setup
 
 
 from app.domains.chat_runtime.store import (  # noqa: E402

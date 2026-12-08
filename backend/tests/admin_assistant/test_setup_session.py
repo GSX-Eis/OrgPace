@@ -432,6 +432,12 @@ def test_setup_retention_stays_cleaned_after_day2_hire(
                 status=SetupStatus.COMPLETED,
                 updated_by_user_id=tenant.admin_id,
             ),
+            SetupStepState(
+                org_id=tenant.org_id,
+                step_key="onboarding_completed",
+                status=SetupStatus.COMPLETED,
+                updated_by_user_id=tenant.admin_id,
+            ),
             Employee(
                 org_id=tenant.org_id,
                 employee_code="DAY2-001",
