@@ -104,7 +104,7 @@ describe("Onboarding EmbeddedAiPod & OnboardingCopilot", () => {
       )
       for (const text of [uploadDesc, uploadPrompt, uploadFallback]) {
         equal(
-          text.includes("tsv") && text.includes("xls"),
+          /\btsv\b/.test(text) && /\bxls\b/.test(text),
           true,
           `${loc}:${text}`,
         )
@@ -435,11 +435,25 @@ resetState();
 const pod2 = EmbeddedAiPod({ orgId: "o1", milestoneKey: "capabilities", onApplied: async () => {} });
 const fileInput = find(pod2, (e) => e.type === "input" && e.props?.type === "file");
 equal(fileInput.props.accept.includes(".yaml,.yml"), true);
-equal(fileInput.props.accept.includes(".tsv") && fileInput.props.accept.includes(".xls"), true);
 const { ChatComposer } = await import("./src/components/Chat/ChatComposer.tsx");
-const composerTree = ChatComposer({ id: "c1", label: "l", placeholder: "p", text: "", onChange: () => {}, onSend: async () => true, busy: false, disabled: false, onStop: () => {}, onUpload: async () => ({}) });
-const composerInput = find(composerTree, (e) => e.type === "input" && e.props?.type === "file");
-equal(composerInput.props.accept.includes(".tsv") && composerInput.props.accept.includes(".xls"), true);
+const received = [];
+const composer = ChatComposer({
+  id: "c1", label: "l", placeholder: "p", text: "",
+  onChange: () => {}, onSend: async () => true,
+  busy: false, disabled: false, onStop: () => {},
+  onUpload: async (file) => { received.push(file.name); return {}; },
+});
+const input = find(composer, (e) => e.type === "input" && e.props?.type === "file");
+for (const picker of [fileInput, input]) {
+  for (const ext of [".xls", ".tsv"]) {
+    equal(picker.props.accept.split(",").includes(ext), true);
+  }
+}
+input.props.onChange({ target: {
+  files: [new File(["x"], "skills.xls"), new File(["x"], "skills.tsv")],
+  value: "x",
+}});
+deepEqual(received, ["skills.xls", "skills.tsv"]);
 fileInput.props.onChange({ target: { files: [{ name: "skills.yaml", size: 120 }], value: "x" } });
 await new Promise((res) => setTimeout(res, 15));
 equal(uploadedFiles[0], "skills.yaml"); equal(streamCalls[0].body.attachment_ids[0], "att-yaml-1");
