@@ -51,6 +51,8 @@
 | 数据来源 | 读取脱敏的 Jira 配置 | 数据与 AI / 数据来源 | `get_sources` |
 | 数据来源 | 保存 Cloud / Data Center 凭据、日期、描述和定时同步周期 | 数据与 AI / 数据来源 | `update_jira_connection` |
 | 数据来源 | 测试已保存的 Jira 连接 | 数据与 AI / 数据来源 | `test_jira_connection` |
+| 数据来源 | 只读查看已连接 Jira 的项目、分类、组件与 Issue 类型（用于起草能力词典） | 管理助手（仅助手只读探测） | `inspect_jira_capability_config` |
+| 数据来源 | 只读查看已连接 Jira 的用户组、项目角色与活跃成员（用于起草组织架构与花名册） | 管理助手（仅助手只读探测） | `inspect_jira_org_structure` |
 | 数据来源 | 立即同步 | 数据与 AI / 数据来源 | `start_jira_sync` |
 | 数据来源 | 下载工作记录模板 | 数据与 AI / 数据来源 | NOT_FOR_ASSISTANT：模板下载由助手给页面链接 |
 | 数据来源 | 上传并导入 CSV / Excel 工作记录 | 数据与 AI / 数据来源 | `import_work_records`（先在上传框传文件） |

@@ -392,6 +392,11 @@
             "title": "Upload Any Material File",
             "desc": "Supports any-layout txt / csv / tsv / xlsx / xls (plus md / docx / pdf / yaml / json) — auto-parsed into a capability dictionary draft",
             "prompt": "Please parse the uploaded material file (any structure or layout: txt, csv, tsv, xlsx, xls, md, docx, pdf, yaml, or json), understand its semantics automatically, and draft a capability dictionary confirmation card using draft_dictionary_from_material with a brief note and no extra cards."
+          },
+          "fromJira": {
+            "title": "Import Dictionary from Jira",
+            "desc": "Inspect connected Jira projects, components, and issue types to draft capabilities; or connect Jira inline first",
+            "prompt": "Please first call admin_read with inspect_jira_capability_config to inspect the connected Jira projects, categories, components, and issue types. If Jira is not connected yet (connected: false), draft an update_jira_connection change set and call request_secret_input(function=\"update_jira_connection\", field=\"secret\") so I can configure and test it here; if already connected, draft a capability dictionary confirmation card directly via draft_dictionary_from_material and return only the card with a brief note."
           }
         }
       },
@@ -414,6 +419,11 @@
             "title": "Dictate Org Tree & Manager E8 Roles",
             "desc": "Prefills a prompt for departments and members; grant E8 manager roles as a follow-up",
             "prompt": "Please first use draft_roster_from_material in one confirmation card to create Engineering/Platform and Delivery with members and managers (employee code, name, work email), followed by issue_accounts (omitting employee_ids) to issue initial accounts; grant dept_manager (E8) roles in the next step after accounts take effect."
+          },
+          "fromJira": {
+            "title": "Import Org & Roster from Jira",
+            "desc": "Inspect Jira groups, project roles, and active members; flags any members missing E16 work emails",
+            "prompt": "Please first call admin_read with inspect_jira_org_structure to inspect connected Jira user groups, project roles, and active members. If Jira is not connected yet (connected: false), draft an update_jira_connection change set and call request_secret_input(function=\"update_jira_connection\", field=\"secret\") so I can configure and test it here; if already connected, organize the department hierarchy and members into draft_roster_from_material (strictly enforce E16 required emails: if missing_email_members is non-empty, never invent placeholder emails—list them clearly so I can supply real work emails first), and optionally include issue_accounts (with employee_ids omitted) to issue initial accounts."
           }
         }
       },

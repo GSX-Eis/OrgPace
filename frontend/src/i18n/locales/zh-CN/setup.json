@@ -392,6 +392,11 @@
             "title": "上传任意格式材料",
             "desc": "支持任意排版的 txt / csv / tsv / xlsx / xls（及 md / docx / pdf / yaml / json），自动理解语义起草能力词典",
             "prompt": "请根据我上传的任意排版材料附件（支持 txt / csv / tsv / xlsx / xls / md / docx / pdf / yaml / json），自动理解语义并使用 draft_dictionary_from_material 直接起草能力词典确认卡，直接返回确认卡与一句简短说明，不要附加无关卡片。"
+          },
+          "fromJira": {
+            "title": "从 Jira 导入能力词典",
+            "desc": "读取已连接 Jira 的项目、组件与 Issue 类型起草词典；未连接时可直接在舱内配置并测试",
+            "prompt": "请先调用 admin_read 的 inspect_jira_capability_config 查看已连接的 Jira 企业配置（项目、分类、组件与 Issue 类型）。如果尚未连接 Jira（connected: false），请先起草 update_jira_connection 确认卡并调用 request_secret_input(function=\"update_jira_connection\", field=\"secret\") 引导我填写凭据并连接测试；如果已连接，请直接根据探测结果整理能力并调用 propose_changes 的 draft_dictionary_from_material 起草能力词典确认卡，只返回确认卡与一句简短说明，不要附加无关卡片。"
           }
         }
       },
@@ -414,6 +419,11 @@
             "title": "一句话口述部门与经理授权",
             "desc": "填入模板后直接修改部门名称与成员，建成后再按需授予 E8 经理权限",
             "prompt": "请先在同一张确认卡中用 draft_roster_from_material 创建「研发中心/平台工程部」和「产品交付部」并录入团队成员与部门经理（工号、姓名、工作邮箱），再用 issue_accounts（省略 employee_ids）签发首批账号；部门经理（E8）角色授权请在人员与账号生效后的下一步进行。"
+          },
+          "fromJira": {
+            "title": "从 Jira 导入组织与花名册",
+            "desc": "读取 Jira 用户组、项目角色与活跃成员起草花名册；缺失邮箱的成员会列出待补齐（遵循 E16）",
+            "prompt": "请先调用 admin_read 的 inspect_jira_org_structure 查看已连接的 Jira 用户组、项目角色与活跃成员。如果尚未连接 Jira（connected: false），请先起草 update_jira_connection 确认卡并调用 request_secret_input(function=\"update_jira_connection\", field=\"secret\") 引导我填写凭据并连接测试；如果已连接，请整理部门层级与成员名单并用 draft_roster_from_material 起草确认卡（严格遵循 E16 必填邮箱：若 missing_email_members 非空，绝不伪造占位邮箱，请先列出缺邮箱成员请我补齐真实工作邮箱后再确认导入），可同卡附 issue_accounts（省略 employee_ids）签发首批账号。"
           }
         }
       },

@@ -81,6 +81,10 @@ def test_web_parity(
         expected.append(
             client.get("/api/v1/capability-templates", headers=auth["admin"]).json()
         )
+    if name in ("inspect_jira_capability_config", "inspect_jira_org_structure"):
+        assert result["data"]["connected"] is False
+        assert "update_jira_connection" in result["data"]["message"]
+        return
     web = expected[0]
     if name == "get_progress":
         web = {"sync_runs": expected[0], "drafting": expected[1]}
@@ -373,6 +377,24 @@ def test_secret_and_title_canaries(
         return ImConnectionTest(ok=True, message="连接成功")
 
     monkeypatch.setattr(r.im, "test_connection", im_ok)
+    import httpx
+
+    from app.connectors.jira.client import CloudJiraClient
+    from app.domains.source.schemas import JiraConfig
+
+    monkeypatch.setattr(
+        r.sources,
+        "jira_client_for",
+        lambda conn: CloudJiraClient(
+            JiraConfig.model_validate(conn.config),
+            secret,
+            httpx.Client(
+                transport=httpx.MockTransport(
+                    lambda _req: httpx.Response(401, text=f"upstream {secret}")
+                )
+            ),
+        ),
+    )
     for name in r.FUNCTIONS:
         args = (
             {"employee_id": str(claim.subject_employee_id)}
@@ -516,6 +538,9 @@ def test_template_prompt_keeps_selection_in_assistant(
     assert "起草能力词典确认卡" in prompt
     assert "不夹带用户未要求的扩展字段改动" in prompt
     assert "不在正文中大段复述卡片已展示的能力清单" in prompt
+    assert "inspect_jira_capability_config" in prompt
+    assert "inspect_jira_org_structure" in prompt
+    assert "missing_email_members" in prompt
 
 
 @pytest.mark.parametrize(
