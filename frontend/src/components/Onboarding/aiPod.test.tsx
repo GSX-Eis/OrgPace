@@ -315,7 +315,12 @@ describe("Onboarding EmbeddedAiPod & OnboardingCopilot", () => {
 
     // M2/M3 Jira inline connect: keeps update_jira_connection & secret_input without premature complete or leak.
     const jCs = cs("j1", "update_jira_connection", "applied")
-    const mkJ = (page: "/admin/assistant" | "/admin/rules?tab=dictionary") => [
+    const mkJ = (
+      page:
+        | "/admin/assistant"
+        | "/admin/rules?tab=dictionary"
+        | "/admin/people?tab=roster",
+    ) => [
       { role: "user" as const, payload: { text: "jira", page } },
       asst(
         "2026-12-08T00:10:00Z",
@@ -324,22 +329,62 @@ describe("Onboarding EmbeddedAiPod & OnboardingCopilot", () => {
       ),
     ]
     const jMsgs = mkJ("/admin/assistant")
-    const m4Sec = [
-      {
-        role: "user" as const,
-        payload: { text: "im", page: "/admin/rules?tab=approval" as const },
-      },
-      asst("2026-12-08T00:12:00Z", {
-        type: "secret_input",
-        change_set_id: "im",
-        field: "s",
-      }),
+    const imCs = cs("im", "update_im_setting")
+    const mkIm = (page: "/admin/assistant" | "/admin/rules?tab=approval") => [
+      { role: "user" as const, payload: { text: "im", page } },
+      asst(
+        "2026-12-08T00:12:00Z",
+        { type: "admin_change_set", change_set: imCs },
+        { type: "secret_input", change_set_id: "im", field: "app_secret" },
+      ),
     ]
     for (const m of ["capabilities", "organization"] as const) {
       equal(filterMilestoneMessages(jMsgs, m, "cold").length, 2, m)
       equal(canCompleteMilestoneFromCards(m, jCs, jMsgs, idFn), false, m)
-      equal(filterMilestoneMessages(m4Sec, m, "cold").length, 0, `${m}:m4`)
+      equal(
+        filterMilestoneMessages(mkIm("/admin/rules?tab=approval"), m, "cold")
+          .length,
+        0,
+        `${m}:m4`,
+      )
+      equal(
+        filterMilestoneMessages(mkIm("/admin/assistant"), m, "cold").length,
+        0,
+        `${m}:assistant-im`,
+      )
     }
+    for (const p of [
+      "/admin/rules?tab=dictionary",
+      "/admin/people?tab=roster",
+      "/admin/assistant",
+    ] as const) {
+      equal(
+        filterMilestoneMessages(mkJ(p), "governance", "cold").length,
+        0,
+        `governance:no-jira-leak:${p}`,
+      )
+    }
+    equal(
+      filterMilestoneMessages(mkIm("/admin/assistant"), "governance", "cold")
+        .length,
+      2,
+    )
+    equal(
+      filterMilestoneMessages(
+        mkIm("/admin/rules?tab=approval"),
+        "governance",
+        "cold",
+      ).length,
+      2,
+    )
+    equal(
+      filterMilestoneMessages(
+        mkJ("/admin/rules?tab=dictionary"),
+        "capabilities",
+        "cold",
+      ).length,
+      2,
+    )
     equal(
       filterMilestoneMessages(
         mkJ("/admin/rules?tab=dictionary"),

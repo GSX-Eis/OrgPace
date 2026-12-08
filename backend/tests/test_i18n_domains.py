@@ -103,6 +103,19 @@ def test_en_catalog_split_and_placeholders() -> None:
             == "End week cannot be earlier than the current week"
         )
 
+    from app.domains.admin_assistant.registry import FUNCTIONS
+
+    disconnected_msg = "尚未连接 Jira 或未保存凭据，请先用 update_jira_connection 和 request_secret_input 完成配置后再探测。"
+    assert disconnected_msg in EN_CATALOG
+    for fn_name, fn in FUNCTIONS.items():
+        assert fn.description in EN_CATALOG, f"Missing EN_CATALOG for {fn_name}"
+    with use_locale("en"):
+        assert tr(disconnected_msg) == EN_CATALOG[disconnected_msg]
+        for fn_name, fn in FUNCTIONS.items():
+            translated = tr(fn.description)
+            assert translated == EN_CATALOG[fn.description], fn_name
+            assert not any("\u4e00" <= ch <= "\u9fff" for ch in translated), fn_name
+
 
 def test_openapi_preserves_chinese_literal_enums() -> None:
     schema = app.main.app.openapi()

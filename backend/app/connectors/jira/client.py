@@ -52,6 +52,12 @@ class RetryableSourceError(Exception):
         self.retry_after = retry_after
 
 
+class _EndpointUnavailable(Exception):
+    def __init__(self, status_code: int) -> None:
+        super().__init__()
+        self.status_code = status_code
+
+
 class JiraPerson(BaseModel):
     role: Literal["assignee", "reporter"]
     id: str
@@ -217,6 +223,7 @@ class JiraClient:
         path: str,
         *,
         allow_404: bool = False,
+        allow_403: bool = False,
         timeout: tuple[float, float, float, float] | float | None = None,
         **kwargs: Any,
     ) -> dict[str, Any]:
@@ -243,15 +250,15 @@ class JiraClient:
             raise SourceUnreachable(message) from None
         except httpx.HTTPError:
             raise SourceUnreachable("Jira 请求失败，请检查地址和配置") from None
-        if response.status_code in (401, 403):
-            raise SourceAuthError(
-                "账号或令牌不正确"
-                if response.status_code == 401
-                else "账号没有浏览或搜索 issue 的权限"
-            )
+        if response.status_code == 401:
+            raise SourceAuthError("账号或令牌不正确")
+        if response.status_code == 403:
+            if allow_403:
+                raise _EndpointUnavailable(403)
+            raise SourceAuthError("账号没有浏览或搜索 issue 的权限")
         if response.status_code in (404, 410):
             if allow_404:
-                return {}
+                raise _EndpointUnavailable(response.status_code)
             raise SourceUnreachable("地址不对，或者 Jira 类型选错了")
         if response.status_code == 429 or response.status_code >= 500:
             retry = response.headers.get("Retry-After", "")
@@ -285,33 +292,62 @@ class JiraClient:
         except ValueError, KeyError, TypeError:
             raise SourceUnreachable("Jira 返回的项目格式不正确") from None
 
-    def _inspect_get(
+    def _inspect_call(
         self,
         path: str,
         b: _InspectBudget,
         sec: str,
         *,
-        allow_404: bool = False,
+        optional: bool = False,
         params: dict[str, Any] | None = None,
-    ) -> dict[str, Any] | None:
+    ) -> tuple[dict[str, Any] | None, int | None]:
         if not _INSPECT_ALLOWED_RE.fullmatch(path):
             raise SourceUnreachable("Jira 请求路径不受支持")
         is_first = b.left == MAX_INSPECT_REQUESTS
         rem = b.deadline - time.monotonic()
         if b.left <= 0 or rem <= 0:
             b.partial(sec)
-            return None
+            return None, None
         b.left -= 1
         try:
-            p_kw: dict[str, Any] = {"allow_404": allow_404, "params": params}
-            return self._request(
-                "GET", path, timeout=(min(10.0, rem), rem, rem, rem), **p_kw
+            return (
+                self._request(
+                    "GET",
+                    path,
+                    allow_404=optional,
+                    allow_403=optional,
+                    timeout=(min(10.0, rem), rem, rem, rem),
+                    params=params,
+                ),
+                None,
             )
+        except _EndpointUnavailable as err:
+            return None, err.status_code
         except httpx.TimeoutException:
             if not is_first or time.monotonic() >= b.deadline:
                 b.partial(sec)
-                return None
+                return None, None
             raise RetryableSourceError(NETWORK_MESSAGE) from None
+
+    def _inspect_get(
+        self,
+        path: str,
+        b: _InspectBudget,
+        sec: str,
+        *,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        return self._inspect_call(path, b, sec, optional=False, params=params)[0]
+
+    def _inspect_optional(
+        self,
+        path: str,
+        b: _InspectBudget,
+        sec: str,
+        *,
+        params: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any] | None, int | None]:
+        return self._inspect_call(path, b, sec, optional=True, params=params)
 
     def _fetch_projects_raw(self, b: _InspectBudget, sec: str) -> list[dict[str, Any]]:
         v3 = self.version == "3"
@@ -396,10 +432,14 @@ class JiraClient:
                 cat = str(raw_cat).strip()[:200] if raw_cat else None
                 if cat and cat not in categories:
                     categories.append(cat)
-                c_raw = self._inspect_get(
-                    f"project/{key}/components", b, "projects", allow_404=True
+                c_raw, c_unavail = self._inspect_optional(
+                    f"project/{key}/components", b, "projects"
                 )
-                comps, _ = b.dicts(c_raw, "values", 30, "projects")
+                if c_unavail is not None:
+                    b.partial("projects")
+                    comps: list[dict[str, Any]] = []
+                else:
+                    comps, _ = b.dicts(c_raw, "values", 30, "projects")
                 c_list = [
                     {
                         "name": _txt(c["name"]),
@@ -434,7 +474,7 @@ class JiraClient:
             }
             _trim_bytes(payload, ("projects", "labels", "issue_types"))
             return JiraCapabilityConfig(**payload)
-        except ValueError, KeyError, TypeError:
+        except AttributeError, ValueError, KeyError, TypeError:
             raise SourceUnreachable("Jira 返回的数据格式不正确") from None
 
     def _inspect_labels(self, b: _InspectBudget) -> list[str]:
@@ -445,7 +485,10 @@ class JiraClient:
             if v3
             else {"fieldName": "labels", "fieldValue": ""}
         )
-        res = self._inspect_get(path, b, "labels", allow_404=True, params=params)
+        res, unavail = self._inspect_optional(path, b, "labels", params=params)
+        if unavail is not None:
+            b.partial("labels", "unavailable")
+            return []
         if res is None:
             return []
         key = "values" if v3 else "results"
@@ -580,29 +623,47 @@ class JiraClient:
 
         try:
             self._inspect_users(b, reg, rejected)
-            picker = self._inspect_get(
+            picker, picker_unavail = self._inspect_optional(
                 "groups/picker",
                 b,
                 "groups",
-                allow_404=True,
                 params={"maxResults": _CAP_ITEMS},
             )
-            raw_groups, _ = b.dicts(picker, "groups", _CAP_ITEMS, "groups", page=True)
+            if picker_unavail is not None:
+                b.partial("groups", "unavailable")
+                raw_groups: list[dict[str, Any]] = []
+            else:
+                raw_groups, _ = b.dicts(
+                    picker, "groups", _CAP_ITEMS, "groups", page=True
+                )
             groups: list[dict[str, Any]] = []
-            for grp in raw_groups:
+            groups_ok = False
+            groups_failed = False
+            for idx, grp in enumerate(raw_groups):
                 if not (gn := str(grp.get("name") or "").strip()[:200]):
                     continue
                 gid = grp.get("groupId") if v3 else None
                 gk = "groupId" if gid else "groupname"
-                gm_d = self._inspect_get(
+                gm_d, gm_unavail = self._inspect_optional(
                     "group/member",
                     b,
                     "groups",
-                    allow_404=True,
                     params={"maxResults": _CAP_ITEMS, gk: gid or gn},
                 )
+                if gm_unavail is not None:
+                    groups_failed = True
+                    groups.append({"name": gn, "members": [], "truncated": True})
+                    if gm_unavail == 403:
+                        for rest_grp in raw_groups[idx + 1 :]:
+                            if r_gn := str(rest_grp.get("name") or "").strip()[:200]:
+                                groups.append(
+                                    {"name": r_gn, "members": [], "truncated": True}
+                                )
+                        break
+                    continue
                 if gm_d is None:
                     break
+                groups_ok = True
                 gm_rows, g_t = b.dicts(gm_d, "values", _CAP_ITEMS, "groups", page=True)
                 gm = [
                     {"account_id": u, "display_name": members_by_id[u]["display_name"]}
@@ -610,9 +671,18 @@ class JiraClient:
                     if (u := reg(r, from_group=True, group=gn))
                 ]
                 groups.append({"name": gn, "members": gm, "truncated": g_t})
+            if groups_failed:
+                b.partial(
+                    "groups",
+                    "partial"
+                    if groups_ok or groups or b.cov["groups"] == "partial"
+                    else "unavailable",
+                )
 
             project_roles: list[dict[str, Any]] = []
             skip_role = "atlassian-addons-project-access"
+            roles_ok = False
+            roles_failed = False
             for proj in raw_projects:
                 if (key := _valid_project_key(proj.get("key"))) is None:
                     b.partial("project_roles")
@@ -625,24 +695,36 @@ class JiraClient:
                     b.partial("project_roles")
                     break
                 lead_ref = resolve_ref(proj.get("lead"), role=f"{key}:project_lead")
-                rmap = self._inspect_get(
-                    f"project/{key}/role", b, "project_roles", allow_404=True
+                rmap, rmap_unavail = self._inspect_optional(
+                    f"project/{key}/role", b, "project_roles"
                 )
+                pr = {"project_key": key, "project_name": _txt(proj.get("name") or key)}
+                if rmap_unavail is not None:
+                    roles_failed = True
+                    project_roles.append(pr | {"lead": lead_ref, "roles": []})
+                    continue
                 if rmap is None:
+                    project_roles.append(pr | {"lead": lead_ref, "roles": []})
                     break
                 filtered = [(rn, ru) for rn, ru in rmap.items() if rn != skip_role]
                 if len(filtered) > 20:
                     b.partial("project_roles")
+                if not filtered:
+                    roles_ok = True
                 role_entries = []
                 for rn, r_url in filtered[:20]:
                     rid = str(r_url).rstrip("/").rsplit("/", 1)[-1]
                     if not _ROLE_ID_RE.fullmatch(rid):
                         continue
-                    dt = self._inspect_get(
-                        f"project/{key}/role/{rid}", b, "project_roles", allow_404=True
+                    dt, dt_unavail = self._inspect_optional(
+                        f"project/{key}/role/{rid}", b, "project_roles"
                     )
+                    if dt_unavail is not None:
+                        roles_failed = True
+                        continue
                     if dt is None:
                         break
+                    roles_ok = True
                     actors, _ = b.dicts(dt, "actors", _CAP_ITEMS, "project_roles")
                     ru, rg, cr = [], [], _txt(dt.get("name") or rn)
                     for a in actors:
@@ -661,8 +743,14 @@ class JiraClient:
                         if u_ref := resolve_ref(merged, role=f"{key}:{cr}"):
                             ru.append(u_ref)
                     role_entries.append({"name": cr, "users": ru, "groups": rg})
-                pr = {"project_key": key, "project_name": _txt(proj.get("name") or key)}
                 project_roles.append(pr | {"lead": lead_ref, "roles": role_entries})
+            if roles_failed:
+                b.partial(
+                    "project_roles",
+                    "partial"
+                    if roles_ok or b.cov["project_roles"] == "partial"
+                    else "unavailable",
+                )
 
             keep = set(members_by_id)
             for g in groups:
@@ -683,7 +771,7 @@ class JiraClient:
             }
             _trim_bytes(payload, ("project_roles", "groups", "members"))
             return JiraOrgStructure(**payload)
-        except ValueError, KeyError, TypeError:
+        except AttributeError, ValueError, KeyError, TypeError:
             raise SourceUnreachable("Jira 返回的数据格式不正确") from None
 
     def search(
