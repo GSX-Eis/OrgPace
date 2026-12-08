@@ -331,6 +331,7 @@
       "goConfigModel": "Go to Milestone 1",
       "syncFailed": "Saved changes, but failed to record milestone completion. Please retry.",
       "retrySync": "Retry completion",
+      "milestoneBlockersTitle": "Remaining items required to complete this milestone:",
       "oneTimeOutputsTitle": "One-time initial account credentials (shown once only, download or copy now)",
       "skipMilestone": "Skip for Now",
       "skipGovernance": "Use Defaults & Skip",
@@ -406,13 +407,13 @@
           },
           "pilotTeam": {
             "title": "Create Minimal Pilot Team",
-            "desc": "Draft a 4-person, 2-department pilot roster and prepare initial account issuance",
-            "prompt": "Please use draft_roster_from_material to draft a minimal 4-person, 2-department pilot team (Engineering and Delivery with codes, names, and work emails), grant dept_manager via grant_role, and draft issue_accounts."
+            "desc": "Draft a 4-person, 2-department pilot roster and issue initial accounts together",
+            "prompt": "Please draft a single propose_changes confirmation card containing, in order: 1) draft_roster_from_material for a minimal 4-person, 2-department pilot team (Engineering and Delivery, each with employee code, name, and work email); and 2) issue_accounts with employee_ids omitted so initial accounts are issued together. Do not call grant_role in this turn; mention it only as an optional follow-up after the pilot team is created."
           },
           "describeOrg": {
             "title": "Dictate Org Tree & Manager E8 Roles",
-            "desc": "Prefills a prompt so you can customize departments, managers, and E8 scope",
-            "prompt": "Please create departments Engineering/Platform and Delivery, onboard managers (employee code, name, work email) with dept_manager (E8) role, and issue initial accounts."
+            "desc": "Prefills a prompt for departments and members; grant E8 manager roles as a follow-up",
+            "prompt": "Please first use draft_roster_from_material in one confirmation card to create Engineering/Platform and Delivery with members and managers (employee code, name, work email), followed by issue_accounts (omitting employee_ids) to issue initial accounts; grant dept_manager (E8) roles in the next step after accounts take effect."
           }
         }
       },
