@@ -1,14 +1,31 @@
 import uuid
 from calendar import monthrange
+from collections.abc import Callable
 from datetime import UTC, datetime
 from enum import StrEnum
 
 from sqlalchemy import DateTime, Enum, ForeignKeyConstraint
-from sqlmodel import Field, SQLModel
+from sqlmodel import Field, Session, SQLModel
 
 
 def utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+type SetupSyncHook = Callable[[Session, uuid.UUID, uuid.UUID | None], None]
+_setup_sync_hook: SetupSyncHook | None = None
+
+
+def register_setup_sync_hook(hook: SetupSyncHook) -> None:
+    global _setup_sync_hook
+    _setup_sync_hook = hook
+
+
+def sync_setup_completion(
+    session: Session, org_id: uuid.UUID, actor_user_id: uuid.UUID | None
+) -> None:
+    if _setup_sync_hook is not None:
+        _setup_sync_hook(session, org_id, actor_user_id)
 
 
 def months_before(now: datetime, months: int) -> datetime:

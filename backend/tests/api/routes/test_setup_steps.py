@@ -32,7 +32,7 @@ from app.domains.setup import steps, wizard
 from app.domains.setup.models import SetupStatus, SetupStepState
 from app.domains.source.models import SourceConnection, SyncRun
 from app.models import User
-from tests.utils.org import delete_test_organization
+from tests.utils.org import cleanup_new_users, delete_test_organization
 
 
 @dataclass
@@ -82,6 +82,7 @@ def tenant(db: Session) -> Generator[SetupTenant]:
         )
     )
     db.commit()
+    existing_user_ids = set(db.exec(select(User.id)).all())
     auth = {
         role: {
             "Authorization": f"Bearer {create_access_token(user.id, timedelta(minutes=5))}"
@@ -96,6 +97,7 @@ def tenant(db: Session) -> Generator[SetupTenant]:
         delete_test_organization(db, org.id)
     for user in users:
         db.delete(user)
+    cleanup_new_users(db, existing_user_ids)
     db.commit()
 
 
@@ -1254,3 +1256,117 @@ def test_day2_hire_preserves_completed_and_tenant_isolation(
     db.commit()
     after_hire = client.get(f"{tenant.url}/setup", headers=tenant.auth["admin"]).json()
     assert after_hire["completed"] and after_hire["next_step_key"] is None
+
+
+def test_auto_account_completion_is_sticky(
+    tenant: SetupTenant, client: TestClient, db: Session
+) -> None:
+    auth = tenant.auth["admin"]
+    base = tenant.url
+    for key in ("model", "capabilities", "roster", "approval_policy"):
+        assert (
+            client.post(f"{base}/setup/steps/{key}/skip", headers=auth).status_code
+            == 200
+        )
+    email = f"{uuid4()}@example.com"
+    db.add(
+        Employee(
+            org_id=tenant.org_id,
+            employee_code="SYN-FIRST",
+            display_name="合成员工",
+            work_email=email,
+        )
+    )
+    db.commit()
+    before = client.get(f"{base}/setup", headers=auth).json()
+    assert not before["completed"] and before["next_step_key"] == "accounts"
+    assert db.get(SetupStepState, (tenant.org_id, "onboarding_completed")) is None
+
+    assert (
+        client.post(f"{base}/accounts/issue", headers=auth, json={}).status_code == 200
+    )
+    marker = db.get(SetupStepState, (tenant.org_id, "onboarding_completed"))
+    assert marker is not None and marker.status == SetupStatus.COMPLETED
+    assert (
+        db.get(SetupStepState, (tenant.foreign_org_id, "onboarding_completed")) is None
+    )
+
+    ready = client.get(f"{base}/setup", headers=auth).json()
+    assert ready["completed"] and ready["next_step_key"] is None
+
+    db.add(
+        Employee(
+            org_id=tenant.org_id,
+            employee_code="SYN-DAY2",
+            display_name="合成新员工",
+            work_email=f"{uuid4()}@example.com",
+        )
+    )
+    db.commit()
+    after = client.get(f"{base}/setup", headers=auth).json()
+    assert after["completed"] and after["next_step_key"] is None
+
+
+@pytest.mark.parametrize("last_step", ["capabilities", "roster"])
+def test_auto_domain_completion_persists_terminal_marker(
+    tenant: SetupTenant, client: TestClient, db: Session, last_step: str
+) -> None:
+    auth = tenant.auth["admin"]
+    base = tenant.url
+    for key in ("model", "capabilities", "roster", "accounts", "approval_policy"):
+        if key != last_step:
+            assert (
+                client.post(f"{base}/setup/steps/{key}/skip", headers=auth).status_code
+                == 200
+            )
+    before = client.get(f"{base}/setup", headers=auth).json()
+    assert not before["completed"] and before["next_step_key"] == last_step
+    assert db.get(SetupStepState, (tenant.org_id, "onboarding_completed")) is None
+
+    if last_step == "capabilities":
+        res = client.post(
+            f"{base}/capability-schema",
+            headers=auth,
+            json={"template_id": "tech-rnd"},
+        )
+        assert res.status_code == 200
+    else:
+        uploaded = client.post(
+            f"{base}/roster/imports",
+            headers=auth,
+            files={
+                "file": (
+                    "synthetic.csv",
+                    (
+                        "工号,姓名,部门,职位,上级工号,邮箱\n"
+                        f"SYN-R1,合成花名册员工,研发部,,,{uuid4()}@example.com\n"
+                    ).encode(),
+                    "text/csv",
+                )
+            },
+        )
+        assert uploaded.status_code == 200
+        preview = uploaded.json()
+        applied = client.post(
+            f"{base}/roster/imports/{preview['id']}/apply",
+            headers=auth,
+            json={"base_revision": preview["base_revision"]},
+        )
+        assert applied.status_code == 200
+
+    marker = db.get(SetupStepState, (tenant.org_id, "onboarding_completed"))
+    assert marker is not None and marker.status == SetupStatus.COMPLETED
+    ready = client.get(f"{base}/setup", headers=auth).json()
+    assert ready["completed"] and ready["next_step_key"] is None
+
+    db.add(
+        Employee(
+            org_id=tenant.org_id,
+            employee_code="SYN-DAY2-AFTER",
+            display_name="合成后续员工",
+            work_email=f"{uuid4()}@example.com",
+        )
+    )
+    db.commit()
+    after = client.get(f"{base}/setup", headers=auth).json()
+    assert after["completed"] and after["next_step_key"] is None

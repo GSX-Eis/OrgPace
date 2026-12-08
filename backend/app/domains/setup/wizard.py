@@ -6,7 +6,7 @@ from sqlmodel import Session, select
 
 from app.authz.principal import Principal
 from app.domains.audit.service import record_audit
-from app.domains.base import utc_now
+from app.domains.base import register_setup_sync_hook, utc_now
 from app.domains.org.service import lock_org
 from app.domains.setup import steps
 from app.domains.setup.models import SetupStatus, SetupStepState
@@ -123,25 +123,25 @@ def read_setup(session: Session, org_id: UUID) -> SetupPublic:
     )
 
 
-def _mark_terminal_if_complete(
-    session: Session, principal: Principal
+def _persist_terminal_if_complete(
+    session: Session, org_id: UUID, actor_user_id: UUID | None
 ) -> tuple[SetupPublic, bool]:
-    setup = read_setup(session, principal.org_id)
+    setup = read_setup(session, org_id)
     if (
         not setup.completed
-        or session.get(SetupStepState, (principal.org_id, ONBOARDING_COMPLETED_KEY))
-        is not None
+        or actor_user_id is None
+        or session.get(SetupStepState, (org_id, ONBOARDING_COMPLETED_KEY)) is not None
     ):
         return setup, False
-    assert principal.user_id is not None
     session.add(
         SetupStepState(
-            org_id=principal.org_id,
+            org_id=org_id,
             step_key=ONBOARDING_COMPLETED_KEY,
             status=SetupStatus.COMPLETED,
-            updated_by_user_id=principal.user_id,
+            updated_by_user_id=actor_user_id,
         )
     )
+    session.flush()
     return setup, True
 
 
@@ -168,7 +168,9 @@ def update_step(
         if state is None and step.auto and not step.check(session, principal.org_id):
             raise SetupStepError(status_code=409, detail="这一步已经完成")
     elif completed:
-        setup, marked = _mark_terminal_if_complete(session, principal)
+        setup, marked = _persist_terminal_if_complete(
+            session, principal.org_id, principal.user_id
+        )
         if marked:
             if commit:
                 session.commit()
@@ -209,12 +211,23 @@ def update_step(
             details={"step_key": key},
         )
     session.flush()
-    setup, _ = _mark_terminal_if_complete(session, principal)
+    setup, _ = _persist_terminal_if_complete(
+        session, principal.org_id, principal.user_id
+    )
     if commit:
         session.commit()
     else:
         session.flush()
     return setup
+
+
+def _sync_terminal_marker(
+    session: Session, org_id: UUID, actor_user_id: UUID | None
+) -> None:
+    _persist_terminal_if_complete(session, org_id, actor_user_id)
+
+
+register_setup_sync_hook(_sync_terminal_marker)
 
 
 from app.domains.chat_runtime.store import (  # noqa: E402
