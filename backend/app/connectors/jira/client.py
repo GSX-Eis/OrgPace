@@ -325,6 +325,28 @@ class JiraClient:
         )
         raw_projects = self._fetch_projects_raw(b, "projects")
         try:
+            # Fetch tenant-wide issue types and labels first so large project lists never starve them.
+            it_rows, _ = b.dicts(
+                self._inspect_get("issuetype", b, "issue_types"),
+                "values",
+                _CAP_ITEMS,
+                "issue_types",
+            )
+            issue_types: list[dict[str, Any]] = []
+            seen_types: set[tuple[str, bool]] = set()
+            for r in it_rows:
+                name, sub = _txt(r.get("name")), bool(r.get("subtask", False))
+                if name and (name, sub) not in seen_types:
+                    seen_types.add((name, sub))
+                    issue_types.append(
+                        {
+                            "name": name,
+                            "description": _txt(r.get("description"), 200),
+                            "subtask": sub,
+                        }
+                    )
+            labels = self._inspect_labels(b)
+
             projects: list[dict[str, Any]] = []
             categories: list[str] = []
             for row in raw_projects:
@@ -369,27 +391,6 @@ class JiraClient:
                     }
                 )
 
-            it_rows, _ = b.dicts(
-                self._inspect_get("issuetype", b, "issue_types"),
-                "values",
-                _CAP_ITEMS,
-                "issue_types",
-            )
-            issue_types: list[dict[str, Any]] = []
-            seen_types: set[tuple[str, bool]] = set()
-            for r in it_rows:
-                name, sub = _txt(r.get("name")), bool(r.get("subtask", False))
-                if name and (name, sub) not in seen_types:
-                    seen_types.add((name, sub))
-                    issue_types.append(
-                        {
-                            "name": name,
-                            "description": _txt(r.get("description"), 200),
-                            "subtask": sub,
-                        }
-                    )
-
-            labels = self._inspect_labels(b)
             payload: dict[str, Any] = {
                 "projects": projects,
                 "categories": categories,
