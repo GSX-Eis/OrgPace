@@ -1,6 +1,8 @@
 import { deepEqual, equal } from "node:assert/strict"
 import { describe, test } from "node:test"
+import { defaultParseSearch } from "@tanstack/react-router"
 import {
+  buildHref,
   clearContextTarget,
   collabBackToPlanTarget,
   describeActiveContext,
@@ -10,7 +12,9 @@ import {
   resolveCollabContext,
   switchViewTarget,
   validateCollabSearch,
+  validatePlanSearch,
 } from "./contextRouting"
+import { resolveSelectedPlanGoal } from "./planUtils"
 
 const projects = [
   { id: "p1", title: "Alpha", plan_goal_id: "g1" },
@@ -159,5 +163,30 @@ describe("CommandCenter contextRouting", () => {
       ),
       true,
     )
+  })
+
+  test("overview survives the router's actual href parsing", () => {
+    const href = buildHref("/plan", { overview: "1" })
+    const search = defaultParseSearch(
+      new URL(href, "https://example.invalid").search,
+    )
+    const validated = validatePlanSearch(search)
+    equal(validated.overview, "1")
+    const sel = resolveSelectedPlanGoal(
+      [
+        {
+          id: "o1",
+          kind: "objective",
+          quarter: "2026 Q4",
+          title: "Q4",
+          progress_percent: 0,
+          created_at: "2026-12-01T00:00:00Z",
+        },
+      ],
+      undefined,
+      { overview: validated.overview === "1" },
+    )
+    equal(sel.selectedId, undefined)
+    equal(switchViewTarget("collab", { view: "plan" }).href, "/collab")
   })
 })

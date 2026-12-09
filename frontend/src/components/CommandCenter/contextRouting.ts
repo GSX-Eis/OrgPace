@@ -69,7 +69,7 @@ export function validatePlanSearch(
   return {
     ...(hasStr(s.quarter) ? { quarter: s.quarter } : {}),
     ...(hasStr(s.q) ? { q: s.q } : {}),
-    ...(s.overview === "1" ? { overview: "1" } : {}),
+    ...(s.overview === "1" || s.overview === 1 ? { overview: "1" } : {}),
   }
 }
 

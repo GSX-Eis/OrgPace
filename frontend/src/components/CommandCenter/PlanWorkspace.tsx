@@ -101,7 +101,7 @@ export function PlanWorkspace(p: {
     p.goalId,
     {
       overview: p.overview,
-      fallbackItems: visItems.length ? visItems : baseItems,
+      fallbackItems: visItems,
     },
   )
   const selSum = [...baseNs, ...baseObjs].find((g) => g.id === selectedId)
