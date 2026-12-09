@@ -572,4 +572,7 @@ EN: dict[str, str] = {
     "候选成员当前可用配额已不足，请刷新建议后再试": "Candidate member no longer has enough free capacity; please refresh suggestions",
     "关联工作项时间窗已变更，请刷新建议后再试": "Work item window has changed; please refresh suggestions",
     "源协作承诺已变更，请刷新建议后再试": "Source collaboration commitment has changed; please refresh suggestions",
+    "未找到该协作工作项": "Collaboration work item not found",
+    "无权标记该工作项完工": "You do not have permission to mark this work item complete",
+    "已结束的项目或已完工/已取消的工作项不可标记完工": "Completed or cancelled projects and finished or cancelled work items cannot be marked complete",
 }

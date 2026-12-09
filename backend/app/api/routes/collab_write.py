@@ -23,7 +23,13 @@ from app.api.routes.collab_goals import resolve_collab_draft_card
 from app.authz.deps import OrgPrincipalDep
 from app.domains import scheduling_core as sc
 from app.domains.change_request.assignment_feedback import FeedbackInput
-from app.domains.collab import commit_gate, feedback, patch_codec, queries
+from app.domains.collab import (
+    commit_gate,
+    dispatch_engine,
+    feedback,
+    patch_codec,
+    queries,
+)
 from app.domains.collab import models as cm
 from app.domains.collab import settings as collab_settings
 from app.i18n import tr
@@ -265,6 +271,15 @@ def withdraw_collab_patch(
         session,
         lambda: commit_gate.withdraw_patch(principal, session, patch_id),
     )
+
+
+@router.post("/works/{work_id}/complete")
+def complete_collab_work(
+    principal: OrgPrincipalDep, session: SessionDep, work_id: UUID
+) -> queries.GoalWorkOut:
+    res = dispatch_engine.complete_work(principal, session, work_id)
+    session.commit()
+    return res
 
 
 @router.post("/commitments/{commitment_id}/complete")
