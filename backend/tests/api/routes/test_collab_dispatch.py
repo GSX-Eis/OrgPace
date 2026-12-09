@@ -938,23 +938,20 @@ def test_staffing_conflict_rollback_and_concurrency(
     ad2w = _act(client, env, "admin", sid2w, "adopt")
     assert ad2w.status_code == 200, ad2w.text
     _, ops2w = _patch_cmts(db, sid2w)
+    d5_i, d6_i = d5_s.isoformat(), d6_e.isoformat()
     assert len(ops2w) == 2 and all(
-        op["start_date"] == d5_s.isoformat() and op["end_date"] == d6_e.isoformat()
-        for op in ops2w
+        op["start_date"] == d5_i and op["end_date"] == d6_i for op in ops2w
     )
     assert {op["person_id"]: op["allocation_percent"] for op in ops2w} == {
         str(env.refs["ea2"].eid): 30,
         str(env.refs["eb"].eid): 20,
     }
     aud2w = db.get(AuditEvent, UUID(ad2w.json()["audit_event_id"]))
-    assert (
-        aud2w is not None
-        and all(
-            c["start_date"] == d5_s.isoformat() and c["end_date"] == d6_e.isoformat()
-            for c in aud2w.details["after"]["commitments"]  # type: ignore[index]
-        )
-        and aud2w.details["before"]["commitments"][0]["start_date"] == d5_s.isoformat()
+    assert aud2w is not None and all(
+        c["start_date"] == d5_i and c["end_date"] == d6_i
+        for c in aud2w.details["after"]["commitments"]
     )  # type: ignore[index]
+    assert aud2w.details["before"]["commitments"][0]["start_date"] == d5_i  # type: ignore[index]
     cnts0 = _counts(db, env.oid)
 
     monkeypatch.setattr(
