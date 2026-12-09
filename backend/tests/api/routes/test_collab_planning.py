@@ -18,11 +18,14 @@ from app.core.security import create_access_token
 from app.domains.audit.models import ActorKind, AuditEvent
 from app.domains.capacity import models as cap
 from app.domains.collab import models as cm
+from app.domains.collab import patch_apply, planning, policy
 from app.domains.org import models as om
+from app.domains.scheduling_core import patch as sp
 from app.models import User
 from tests.utils.org import cleanup_new_users, delete_test_organization
 
-D1, D2 = date(2026, 12, 7), date(2026, 12, 18)
+_WK1 = date.today() + timedelta(days=7 - date.today().weekday())
+D1, D2 = _WK1, _WK1 + timedelta(days=11)
 
 
 @dataclass(frozen=True, slots=True)
@@ -360,3 +363,248 @@ def test_c3_dispatch_audits_visibility_redaction(
         str(env.refs["ea"].eid),
         str(eb.eid),
     }
+
+
+def test_b1_audit_redaction_allowlist_and_unknown_identity(env: _Env) -> None:
+    from app.authz.principal import Principal
+
+    ea, eb = env.refs["ea"], env.refs["eb"]
+    p = Principal(ActorKind.USER, env.oid, ea.uid, ea.eid, False, frozenset({env.da}))
+    emps = {
+        ea.eid: om.Employee(
+            id=ea.eid, org_id=env.oid, department_id=env.da, display_name=ea.name
+        ),
+        eb.eid: om.Employee(
+            id=eb.eid, org_id=env.oid, department_id=env.db_, display_name=eb.name
+        ),
+    }
+    u_map: dict[UUID, om.Employee | None] = {ea.uid: emps[ea.eid], eb.uid: emps[eb.eid]}
+    ghost_id, ghost_nm = uuid4(), "离职历史员工"
+    ev = AuditEvent(
+        org_id=env.oid,
+        actor_type=ActorKind.USER,
+        actor_id=str(uuid4()),
+        action="collab.dispatch_adopted",
+        target_type="collab_dispatch_suggestion",
+        details={
+            "actor": "未知操作者",
+            "action": f"调度 {eb.name} 与 {ghost_nm}",
+            "trigger": f"成员 {eb.eid}",
+            "affected_people": [
+                {"employee_id": str(ghost_id), "display_name": ghost_nm}
+            ],
+            "before": {
+                "user_id": str(eb.uid),
+                "display_name": ghost_nm,
+                "status": "pending",
+                "unlisted_secret": "leak",
+            },
+            "after": f"{ghost_nm} ({ghost_id}) -> {eb.name}",
+            "mode": "suggest",
+        },
+    )
+    out = planning._audit_item(
+        ev,
+        p,
+        policy.VisibilityMode.DEPARTMENT_SCOPED,
+        emps,
+        u_map,
+        False,
+        {},
+        {},
+        "Hidden",
+    )
+    assert out.has_redacted_cross_department is True
+    assert out.actor == "Hidden" and out.affected_people == ()
+    assert out.before == {
+        "user_id": "redacted",
+        "display_name": "Hidden",
+        "status": "pending",
+    }
+    for hidden in (
+        str(eb.eid),
+        eb.name,
+        str(eb.uid),
+        str(ghost_id),
+        ghost_nm,
+        "leak",
+        "未知操作者",
+    ):
+        assert hidden not in str(out.model_dump())
+
+
+def test_b2_plan_kr_parent_and_quarter_invariants(
+    env: _Env, client: TestClient
+) -> None:
+    def create(**body: Any) -> httpx.Response:
+        return _req(client, env, "mgr", "POST", "/plan-goals", json=body)
+
+    ns = create(kind="north_star", title="Hierarchy").json()
+    assert create(kind="key_result", title="RootKR").status_code == 422
+    assert (
+        create(kind="key_result", title="DirectKR", parent_id=ns["id"]).status_code
+        == 422
+    )
+
+    o1 = create(
+        kind="objective", parent_id=ns["id"], title="Q1", quarter="2027 Q1"
+    ).json()
+    o2 = create(
+        kind="objective", parent_id=ns["id"], title="Q2", quarter="2027 Q2"
+    ).json()
+    assert (
+        create(
+            kind="key_result", title="BadQ", parent_id=o1["id"], quarter="2027 Q2"
+        ).status_code
+        == 422
+    )
+
+    kr1 = create(
+        kind="key_result", title="GoodQ1", parent_id=o1["id"], achieved=True
+    ).json()
+    kr2 = create(
+        kind="key_result", title="GoodQ2", parent_id=o2["id"], achieved=False
+    ).json()
+    assert kr1["quarter"] == "2027 Q1" and kr2["quarter"] == "2027 Q2"
+    assert (
+        _req(
+            client,
+            env,
+            "mgr",
+            "PATCH",
+            f"/plan-goals/{kr1['id']}",
+            json={"quarter": "2027 Q2"},
+        ).status_code
+        == 422
+    )
+
+    q1_tree = _req(
+        client, env, "mgr", "GET", "/plan-goals", params={"quarter": "2027 Q1"}
+    ).json()
+    ns_q1 = next(x for x in q1_tree["items"] if x["id"] == ns["id"])
+    assert len(ns_q1["children"]) == 1 and ns_q1["progress_percent"] == 100
+
+    assert (
+        _req(
+            client,
+            env,
+            "mgr",
+            "PATCH",
+            f"/plan-goals/{o1['id']}",
+            json={"quarter": "2027 Q3"},
+        ).status_code
+        == 200
+    )
+    det = _req(client, env, "mgr", "GET", f"/plan-goals/{o1['id']}").json()
+    assert det["quarter"] == "2027 Q3" and det["key_results"][0]["quarter"] == "2027 Q3"
+
+
+@pytest.mark.parametrize(
+    ("offset_b", "exp_fc", "exp_frc", "exp_st"), [(7, 0, 1, "free"), (0, 1, 0, "full")]
+)
+def test_b3_workload_disjoint_vs_overlapping_weeks(
+    offset_b: int, exp_fc: int, exp_frc: int, exp_st: str
+) -> None:
+    from app.authz.principal import Principal
+
+    oid, uid, eid, gid = (uuid4() for _ in range(4))
+    p = Principal(ActorKind.USER, oid, uid, eid, True, frozenset())
+    emp = om.Employee(id=eid, org_id=oid, display_name="Member")
+    works, cmts = [], []
+    for off in (0, offset_b):
+        s = _WK1 + timedelta(days=off)
+        e = s + timedelta(days=4)
+        w = cm.CollabWork(
+            org_id=oid, goal_id=gid, title="Work", window_start=s, window_end=e
+        )
+        works.append(w)
+        cmts.append(
+            cm.CollabCommitment(
+                org_id=oid,
+                goal_id=gid,
+                work_id=w.id,
+                employee_id=eid,
+                start_date=s,
+                end_date=e,
+                allocation_percent=40,
+            )
+        )
+    out = planning._proj_workload(
+        p, policy.VisibilityMode.OPEN, {eid: emp}, False, works, cmts, as_of=_WK1
+    )
+    assert (out.full_count, out.free_count, out.status) == (exp_fc, exp_frc, exp_st)
+
+
+@pytest.mark.parametrize("value", [False, 0, [], {}, ""])
+def test_b4_audit_snapshots_keep_falsey_json(value: Any) -> None:
+    from app.authz.principal import Principal
+
+    oid, uid = uuid4(), uuid4()
+    p = Principal(ActorKind.USER, oid, uid, None, True, frozenset())
+    ev = AuditEvent(
+        org_id=oid,
+        actor_type=ActorKind.AGENT,
+        actor_id="agent-auto",
+        action="collab.dispatch_auto_executed",
+        target_type="collab_dispatch_suggestion",
+        details={"before": value, "after": value, "mode": "auto"},
+    )
+    out = planning._audit_item(
+        ev, p, policy.VisibilityMode.OPEN, {}, {}, False, {}, {}, "Hidden"
+    )
+    assert type(out.before) is type(value) and out.before == value
+    assert type(out.after) is type(value) and out.after == value
+
+
+def test_b5_dispatch_suggestion_survives_remove_work_patch(
+    env: _Env, db: Session
+) -> None:
+    uid = env.refs["mgr"].uid
+    goal = cm.CollabGoal(
+        org_id=env.oid,
+        title="PatchDel",
+        target_start=D1,
+        target_end=D2,
+        status=cm.GoalStatus.ACTIVE,
+        owner_user_id=uid,
+    )
+    db.add(goal)
+    db.flush()
+    w1 = cm.CollabWork(
+        org_id=env.oid, goal_id=goal.id, title="Keep", window_start=D1, window_end=D2
+    )
+    w2 = cm.CollabWork(
+        org_id=env.oid, goal_id=goal.id, title="Drop", window_start=D1, window_end=D2
+    )
+    db.add_all([w1, w2])
+    db.flush()
+    sug = cm.CollabDispatchSuggestion(
+        org_id=env.oid,
+        project_id=goal.id,
+        work_id=w2.id,
+        suggestion_kind=cm.DispatchSuggestionKind.WAKE_DOWNSTREAM,
+        fingerprint=f"fp-{uuid4().hex[:8]}",
+        action_summary="Keep audit",
+        before_snapshot={"status": "open"},
+        after_snapshot={"status": "done"},
+    )
+    patch_row = cm.CollabPatch(
+        org_id=env.oid,
+        goal_id=goal.id,
+        kind=cm.PatchKind.ADJUST,
+        status=cm.PatchStatus.COMMITTED,
+        proposed_by_user_id=uid,
+    )
+    db.add_all([sug, patch_row])
+    db.commit()
+
+    gp = sp.GraphPatch(ops=(sp.RemoveWork(work_id=str(w2.id)),))
+    patch_apply.apply_patch_to_db(db, env.oid, goal, patch_row, gp, datetime.now(UTC))
+    db.commit()
+    db.expire_all()
+    kept = db.get_one(cm.CollabDispatchSuggestion, sug.id)
+    assert (
+        kept.work_id is None
+        and kept.project_id == goal.id
+        and kept.before_snapshot == {"status": "open"}
+    )

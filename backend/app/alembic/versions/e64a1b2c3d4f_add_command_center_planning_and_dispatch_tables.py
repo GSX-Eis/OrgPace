@@ -100,7 +100,7 @@ def upgrade() -> None:
         sa.Column("resolved_at", sa.DateTime(timezone=True), nullable=True),
         sa.ForeignKeyConstraint(["org_id"], ["organization.id"]),
         sa.ForeignKeyConstraint(["org_id", "project_id"], ["collab_goal.org_id", "collab_goal.id"]),
-        sa.ForeignKeyConstraint(["org_id", "work_id"], ["collab_work.org_id", "collab_work.id"]),
+        sa.ForeignKeyConstraint(["org_id", "work_id"], ["collab_work.org_id", "collab_work.id"], name="fk_collab_dispatch_suggestion_work", ondelete="SET NULL (work_id)"),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("org_id", "id"),
         sa.UniqueConstraint("org_id", "project_id", "fingerprint", name="uq_collab_dispatch_suggestion_fingerprint"),

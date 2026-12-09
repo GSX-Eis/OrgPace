@@ -21,6 +21,7 @@ from app.domains.collab import commit_gate, outputs, queries
 from app.domains.collab import models as cm
 from app.domains.collab import policy as cp
 from app.domains.org import models as om
+from app.domains.scheduling_core.types import iter_weeks
 from app.i18n import tr
 
 _TSTR = Field(min_length=1, max_length=200)
@@ -338,11 +339,16 @@ def list_plan_goals(
         kids = tuple(
             n for k in ctx.by_parent.get(g.id, ()) if (n := _b(k, matched=hit))
         )
-        if qn and not hit and not kids:
+        if (qn and not hit and not kids) or (
+            qtr and is_ns and g.quarter != qtr and not kids
+        ):
             return None
-        return PlanGoalNodeOut(
-            **_node_fields(g, principal, vis, u_map, gp, ctx)[0], children=kids
-        )
+        fields = _node_fields(g, principal, vis, u_map, gp, ctx)[0]
+        if qtr and is_ns and kids:
+            fields["progress_percent"] = round(
+                sum(k.progress_percent for k in kids) / len(kids)
+            )
+        return PlanGoalNodeOut(**fields, children=kids)
 
     by_id = {g.id: g for g in ctx.goals}
     roots = [g for g in ctx.goals if g.parent_id is None or g.parent_id not in by_id]
@@ -365,14 +371,26 @@ def create_plan_goal(
     K = cm.PlanGoalKind
     bad_ns = body.kind == K.NORTH_STAR and par is not None
     bad_obj = body.kind == K.OBJECTIVE and par is not None and par.kind != K.NORTH_STAR
-    bad_kr = body.kind == K.KEY_RESULT and (par is None or par.kind == K.KEY_RESULT)
+    bad_kr = body.kind == K.KEY_RESULT and (par is None or par.kind != K.OBJECTIVE)
     if bad_ns or bad_obj or bad_kr:
         raise HTTPException(status_code=422, detail=tr("规划目标层级关系不合法"))
-    qtr = (
-        body.quarter.strip() or None
-        if body.quarter is not None
-        else (par.quarter if par else None)
-    )
+    req_q = body.quarter.strip() or None if body.quarter is not None else None
+    if body.kind == K.KEY_RESULT:
+        assert par is not None
+        if body.quarter is not None and req_q != par.quarter:
+            raise HTTPException(
+                status_code=422, detail=tr("关键结果季度必须与所属目标一致")
+            )
+        qtr: str | None = par.quarter
+    else:
+        if (
+            par is not None
+            and par.quarter
+            and body.quarter is not None
+            and req_q != par.quarter
+        ):
+            raise HTTPException(status_code=422, detail=tr("规划目标层级关系不合法"))
+        qtr = req_q if body.quarter is not None else (par.quarter if par else None)
     row = cm.CollabPlanGoal(
         org_id=oid,
         kind=body.kind,
@@ -411,7 +429,31 @@ def update_plan_goal(
     if "description" in fields and body.description is not None:
         row.description = body.description.strip()
     if "quarter" in fields:
-        row.quarter = body.quarter.strip() or None if body.quarter is not None else None
+        new_q = body.quarter.strip() or None if body.quarter is not None else None
+        if row.kind == cm.PlanGoalKind.KEY_RESULT:
+            par = _get_pg(session, oid, row.parent_id) if row.parent_id else None
+            if par is not None and new_q != par.quarter:
+                raise HTTPException(
+                    status_code=422, detail=tr("关键结果季度必须与所属目标一致")
+                )
+        elif row.kind == cm.PlanGoalKind.OBJECTIVE:
+            par = _get_pg(session, oid, row.parent_id) if row.parent_id else None
+            if par is not None and par.quarter and new_q != par.quarter:
+                raise HTTPException(
+                    status_code=422, detail=tr("规划目标层级关系不合法")
+                )
+            PG = cm.CollabPlanGoal
+            krs = session.exec(
+                select(PG).where(
+                    PG.org_id == oid,
+                    PG.parent_id == row.id,
+                    PG.kind == cm.PlanGoalKind.KEY_RESULT,
+                )
+            ).all()
+            for kid in krs:
+                kid.quarter = new_q
+                session.add(kid)
+        row.quarter = new_q
     if "achieved" in fields and body.achieved is not None:
         row.achieved = bool(body.achieved)
     if "sort_order" in fields and body.sort_order is not None:
@@ -430,39 +472,46 @@ def _proj_workload(
     gp: bool,
     works: Sequence[cm.CollabWork],
     cmts: Sequence[cm.CollabCommitment],
+    *,
+    as_of: date | None = None,
 ) -> PlanLinkedProjectWorkloadOut:
-    today = date.today()
+    today = as_of or date.today()
     overdue = {
         w.id for w in works if w.status != cm.WorkStatus.DONE and w.window_end < today
     }
-    load: dict[UUID, int] = defaultdict(int)
+    week_loads: dict[UUID, dict[date, int]] = defaultdict(lambda: defaultdict(int))
     blk_emps: set[UUID] = set()
     red = False
     for c in cmts:
         emp = emps.get(c.employee_id)
-        if not queries._can(p, vis, emp, gp) or emp is None:
+        if emp is None or not queries._can(p, vis, emp, gp):
             red = True
             continue
-        load[emp.id] += c.allocation_percent
+        wks = iter_weeks(c.start_date, c.end_date)
+        for wk in wks:
+            week_loads[emp.id][wk] += c.allocation_percent
+        if not wks:
+            week_loads[emp.id]
         if (
             c.tracking_state == cm.CommitmentTrackingState.OVERDUE
             or c.work_id in overdue
         ):
             blk_emps.add(emp.id)
-    fc = sum(1 for eid, pct in load.items() if eid not in blk_emps and pct >= 80)
-    frc = sum(1 for eid, pct in load.items() if eid not in blk_emps and pct < 80)
+    peaks = {eid: max(wm.values(), default=0) for eid, wm in week_loads.items()}
+    fc = sum(1 for eid, pct in peaks.items() if eid not in blk_emps and pct >= 80)
+    frc = sum(1 for eid, pct in peaks.items() if eid not in blk_emps and pct < 80)
     bc = len(blk_emps)
     status: Literal["full", "blocked", "free", "idle"] = (
         "blocked"
-        if (bc > 0 or (not load and overdue))
+        if (bc > 0 or (not peaks and overdue))
         else "full"
-        if (load and fc >= frc and fc > 0)
+        if (peaks and fc >= frc and fc > 0)
         else "free"
-        if load
+        if peaks
         else "idle"
     )
     return PlanLinkedProjectWorkloadOut(
-        visible_member_count=len(load),
+        visible_member_count=len(peaks),
         full_count=fc,
         blocked_count=bc,
         free_count=frc,
@@ -689,48 +738,204 @@ def _extract_proj_refs(event: AuditEvent) -> list[tuple[UUID | None, str | None]
     return refs
 
 
-_ID_KEYS = frozenset(
-    {"employee_id", "person_id", "source_employee_id", "target_employee_id"}
+_EMP_ID_KEYS = frozenset(
+    "employee_id person_id source_employee_id target_employee_id "
+    "member_id assignee_id".split()
 )
-_NAME_KEYS = frozenset({"employee_name", "person_name", "display_name"})
+_USER_ID_KEYS = frozenset(
+    "user_id owner_user_id author_user_id actor_id resolved_by_user_id".split()
+)
+_ID_KEYS = _EMP_ID_KEYS | _USER_ID_KEYS
+_NAME_KEYS = frozenset(
+    "employee_name person_name source_employee_name target_employee_name "
+    "display_name name owner_name author_name actor actor_name "
+    "member_name assignee_name".split()
+)
+_BIZ_KEYS = frozenset(
+    "status old_status new_status allocation_percent old_allocation_percent "
+    "new_allocation_percent window_start window_end start_date end_date "
+    "target_start target_end week_start week_end auto_execute_enabled "
+    "work_id work_title project_id project_title goal_id plan_goal_id role "
+    "tracking_state priority is_critical kind suggestion_kind count percent "
+    "reason summary action_summary expected_benefit note action trigger mode "
+    "items commitments changes slots weeks before after from to old new "
+    "schedule workload title affected_projects affected_project_ids".split()
+)
+
+
+@dataclass(slots=True)
+class _AuditVis:
+    principal: Principal
+    vis: cp.VisibilityMode
+    gp: bool
+    restricted: bool
+    emps: Mapping[UUID, om.Employee]
+    u_map: Mapping[UUID, om.Employee | None]
+    vis_names: frozenset[str]
+    hid_ids: frozenset[str]
+    hid_names: tuple[str, ...]
+    placeholder: str
+
+
+def _build_audit_vis(
+    principal: Principal,
+    vis: cp.VisibilityMode,
+    emps: Mapping[UUID, om.Employee],
+    u_map: Mapping[UUID, om.Employee | None],
+    gp: bool,
+    placeholder: str,
+) -> _AuditVis:
+    restricted = vis != cp.VisibilityMode.OPEN and not principal.is_org_admin and not gp
+    vis_names = frozenset(
+        e.display_name
+        for e in emps.values()
+        if e.display_name and (not restricted or queries._can(principal, vis, e, gp))
+    )
+    hid_e = {
+        str(k)
+        for k, e in emps.items()
+        if restricted and not queries._can(principal, vis, e, gp)
+    }
+    hid_u = {
+        str(u)
+        for u, emp in u_map.items()
+        if restricted
+        and u != principal.user_id
+        and not queries._can(principal, vis, emp, gp)
+    }
+    hid_names = tuple(
+        sorted(
+            {
+                e.display_name
+                for k, e in emps.items()
+                if str(k) in hid_e and e.display_name
+            },
+            key=len,
+            reverse=True,
+        )
+    )
+    return _AuditVis(
+        principal,
+        vis,
+        gp,
+        restricted,
+        emps,
+        u_map,
+        vis_names,
+        frozenset(hid_e | hid_u),
+        hid_names,
+        placeholder,
+    )
+
+
+def _resolve_pid(
+    raw: object, *, user_key: bool, av: _AuditVis
+) -> tuple[om.Employee | None, UUID | None, bool]:
+    uid = parse_id(raw)
+    if uid is None:
+        return None, None, False
+    if user_key:
+        emp = av.u_map.get(uid)
+        ok = (
+            (not av.restricted)
+            or (uid == av.principal.user_id)
+            or (uid in av.u_map and queries._can(av.principal, av.vis, emp, av.gp))
+        )
+        return emp, uid, ok
+    emp = av.emps.get(uid)
+    ok = emp is not None and (
+        not av.restricted or queries._can(av.principal, av.vis, emp, av.gp)
+    )
+    return emp, uid, ok
+
+
+def _collect_val_hid(
+    val: JsonValue, av: _AuditVis, h_ids: set[str], h_names: set[str]
+) -> None:
+    if isinstance(val, list):
+        for item in val:
+            _collect_val_hid(item, av, h_ids, h_names)
+    elif isinstance(val, Mapping):
+        for k, v in val.items():
+            ks = str(k)
+            if ks in _ID_KEYS and v is not None:
+                emp, uid, ok = _resolve_pid(v, user_key=ks in _USER_ID_KEYS, av=av)
+                if not ok:
+                    if uid is not None:
+                        h_ids.add(str(uid))
+                    if emp and emp.display_name:
+                        h_names.add(emp.display_name)
+                    if emp is not None:
+                        h_ids.add(str(emp.id))
+            elif ks in _NAME_KEYS and isinstance(v, str) and v:
+                if av.restricted and v not in av.vis_names:
+                    h_names.add(v)
+            elif ks in _BIZ_KEYS or not av.restricted:
+                _collect_val_hid(v, av, h_ids, h_names)
 
 
 def _redact_val(
     val: JsonValue,
-    hidden_ids: Mapping[str, om.Employee],
-    hidden_names: Sequence[str],
-    placeholder: str,
+    av: _AuditVis,
+    h_ids: frozenset[str],
+    h_names: tuple[str, ...],
 ) -> tuple[JsonValue, bool]:
     red = False
+    if val is None or isinstance(val, bool | int | float):
+        return val, False
     if isinstance(val, str):
         out = val
-        for hid in hidden_ids:
+        for hid in h_ids:
             if hid in out:
                 out, red = out.replace(hid, outputs.REDACTED_PERSON_ID), True
-        for nm in hidden_names:
+        for nm in h_names:
             if nm and nm in out:
-                out, red = out.replace(nm, placeholder), True
+                out, red = out.replace(nm, av.placeholder), True
         return out, red
     if isinstance(val, list):
-        pairs = [_redact_val(x, hidden_ids, hidden_names, placeholder) for x in val]
+        pairs = [_redact_val(x, av, h_ids, h_names) for x in val]
         return [p[0] for p in pairs], any(p[1] for p in pairs)
     if isinstance(val, Mapping):
-        row_hid = any(
-            isinstance(val.get(k), str) and str(val[k]) in hidden_ids for k in _ID_KEYS
-        )
+        row_hid, row_emp = False, None
+        for k in _ID_KEYS:
+            if k in val and val[k] is not None:
+                emp, _, ok = _resolve_pid(val[k], user_key=k in _USER_ID_KEYS, av=av)
+                if not ok:
+                    row_hid = True
+                elif emp is not None and row_emp is None:
+                    row_emp = emp
         d: dict[str, JsonValue] = {}
+        h_name_set = set(h_names)
         for k, v in val.items():
             ks = str(k)
-            if ks in _ID_KEYS and isinstance(v, str) and v in hidden_ids:
-                d[ks], red = outputs.REDACTED_PERSON_ID, True
-            elif ks in _NAME_KEYS and (
-                row_hid or (isinstance(v, str) and v in hidden_names)
-            ):
-                d[ks], red = placeholder, True
+            if ks in _ID_KEYS:
+                if v is None:
+                    d[ks] = None
+                else:
+                    _, uid, ok = _resolve_pid(v, user_key=ks in _USER_ID_KEYS, av=av)
+                    if ok and uid is not None:
+                        d[ks] = str(uid)
+                    else:
+                        d[ks], red = outputs.REDACTED_PERSON_ID, True
+            elif ks in _NAME_KEYS:
+                if v is None:
+                    d[ks] = None
+                elif row_hid:
+                    d[ks], red = av.placeholder, True
+                elif row_emp is not None and row_emp.display_name:
+                    d[ks] = row_emp.display_name
+                elif isinstance(v, str) and (
+                    (not av.restricted and v not in h_name_set)
+                    or (v in av.vis_names and v not in h_name_set)
+                ):
+                    d[ks] = v
+                else:
+                    d[ks], red = av.placeholder, True
+            elif ks in _BIZ_KEYS or not av.restricted:
+                rv, rr = _redact_val(v, av, h_ids, h_names)
+                d[ks], red = rv, (red or rr)
             else:
-                rv, rr = _redact_val(v, hidden_ids, hidden_names, placeholder)
-                red = red or rr
-                d[ks] = rv
+                red = True
         return d, red
     return val, False
 
@@ -746,25 +951,27 @@ def _parse_ts(raw: object, fallback: datetime) -> datetime:
 
 def _resolve_audit_people(
     raw_people: object,
-    principal: Principal,
-    vis: cp.VisibilityMode,
-    emps: Mapping[UUID, om.Employee],
-    gp: bool,
-) -> tuple[list[DispatchAuditPersonOut], list[str], bool]:
+    av: _AuditVis,
+    h_ids: set[str],
+    h_names: set[str],
+) -> tuple[list[DispatchAuditPersonOut], bool]:
     out: list[DispatchAuditPersonOut] = []
-    hidden_names: list[str] = []
     red = False
     if not isinstance(raw_people, list):
-        return out, hidden_names, red
+        return out, red
     for entry in raw_people:
         m = entry if isinstance(entry, Mapping) else {}
-        eid = parse_id(
-            entry if isinstance(entry, str) else (m.get("employee_id") or m.get("id"))
-        )
+        if isinstance(entry, str):
+            emp, pid, ok = _resolve_pid(entry, user_key=False, av=av)
+        elif m.get("employee_id") is not None or m.get("id") is not None:
+            emp, pid, ok = _resolve_pid(
+                m.get("employee_id") or m.get("id"), user_key=False, av=av
+            )
+        else:
+            emp, pid, ok = _resolve_pid(m.get("user_id"), user_key=True, av=av)
         role = m["role"] if isinstance(m.get("role"), str) else None
         raw_nm = m.get("display_name") or m.get("name")
-        emp = emps.get(eid) if eid is not None else None
-        if emp is not None and queries._can(principal, vis, emp, gp):
+        if ok and emp is not None:
             out.append(
                 DispatchAuditPersonOut(
                     employee_id=emp.id, display_name=emp.display_name, role=role
@@ -772,11 +979,14 @@ def _resolve_audit_people(
             )
             continue
         red = True
+        if pid is not None:
+            h_ids.add(str(pid))
         if emp and emp.display_name:
-            hidden_names.append(emp.display_name)
+            h_ids.add(str(emp.id))
+            h_names.add(emp.display_name)
         if isinstance(raw_nm, str) and raw_nm:
-            hidden_names.append(raw_nm)
-    return out, hidden_names, red
+            h_names.add(raw_nm)
+    return out, red
 
 
 def _audit_item(
@@ -787,40 +997,74 @@ def _audit_item(
     u_map: Mapping[UUID, om.Employee | None],
     gp: bool,
     pt: Mapping[UUID, str],
-    hid_emps: Mapping[str, om.Employee],
+    _hid_emps: Mapping[str, om.Employee],
     placeholder: str,
+    *,
+    audit_vis: _AuditVis | None = None,
 ) -> DispatchAuditOut:
+    av_ctx = audit_vis or _build_audit_vis(principal, vis, emps, u_map, gp, placeholder)
     det = e.details
-    is_auto = det.get("mode") == "auto" or e.actor_type == ActorKind.AGENT
+    is_auto = det.get("mode") == "auto" or e.actor_type in (
+        ActorKind.AGENT,
+        ActorKind.SYSTEM_WORKER,
+    )
     mode_val: Literal["suggest", "auto"] = "auto" if is_auto else "suggest"
-    ap_out: list[DispatchAuditProjectOut] = []
-    seen_p: set[tuple[UUID | None, str]] = set()
-    for pid, rtitle in _extract_proj_refs(e):
-        t = (pt.get(pid) if pid else None) or rtitle or (str(pid) if pid else "")
-        if t and (pid, t) not in seen_p:
-            seen_p.add((pid, t))
-            ap_out.append(DispatchAuditProjectOut(project_id=pid, title=t))
-    people_out, h_names, red = _resolve_audit_people(
-        det.get("affected_people"), principal, vis, emps, gp
+    h_ids, h_names = set(av_ctx.hid_ids), set(av_ctx.hid_names)
+    people_out, red = _resolve_audit_people(
+        det.get("affected_people"), av_ctx, h_ids, h_names
     )
     raw_actor = det.get("actor")
     if is_auto or raw_actor == "agent-auto":
         actor_str = "agent-auto"
     elif e.actor_type == ActorKind.USER and (auid := parse_id(e.actor_id)):
         _, uname, a_red = queries._vis_u(principal, vis, auid, u_map, gp)
-        if a_red:
+        if a_red or (av_ctx.restricted and not uname):
             red, actor_str = True, placeholder
+            h_ids.add(str(auid))
             if (emp := u_map.get(auid)) and emp.display_name:
-                h_names.append(emp.display_name)
-            if isinstance(raw_actor, str):
-                h_names.append(raw_actor)
+                h_ids.add(str(emp.id))
+                h_names.add(emp.display_name)
+            if isinstance(raw_actor, str) and raw_actor:
+                h_names.add(raw_actor)
         else:
             actor_str = uname or (str(raw_actor) if isinstance(raw_actor, str) else "")
+    elif av_ctx.restricted:
+        red, actor_str = True, placeholder
+        if e.actor_id:
+            h_ids.add(e.actor_id)
+        if isinstance(raw_actor, str) and raw_actor:
+            h_names.add(raw_actor)
     else:
         actor_str = str(raw_actor) if isinstance(raw_actor, str) else ""
-    ns = sorted({nm for nm in h_names if nm}, key=len, reverse=True)
-    keys = (("before", None), ("after", None), ("action", e.action), ("trigger", ""))
-    rv = [_redact_val(det.get(k) or fb, hid_emps, ns, placeholder) for k, fb in keys]
+    for k in ("before", "after", "action", "trigger"):
+        if k in det:
+            _collect_val_hid(det[k], av_ctx, h_ids, h_names)
+    fh_ids = frozenset(h_ids)
+    fh_names = tuple(sorted({nm for nm in h_names if nm}, key=len, reverse=True))
+    ap_out: list[DispatchAuditProjectOut] = []
+    seen_p: set[tuple[UUID | None, str]] = set()
+    for pid, rtitle in _extract_proj_refs(e):
+        t = (pt.get(pid) if pid else None) or rtitle or (str(pid) if pid else "")
+        st, sr = _redact_val(t, av_ctx, fh_ids, fh_names)
+        red = red or sr
+        ts = str(st)
+        if ts and (pid, ts) not in seen_p:
+            seen_p.add((pid, ts))
+            ap_out.append(DispatchAuditProjectOut(project_id=pid, title=ts))
+    san_people: list[DispatchAuditPersonOut] = []
+    for po in people_out:
+        if po.role is not None:
+            r_val, r_red = _redact_val(po.role, av_ctx, fh_ids, fh_names)
+            red = red or r_red
+            po = po.model_copy(update={"role": str(r_val)})
+        san_people.append(po)
+    raw_vals = (
+        det["before"] if "before" in det else None,
+        det["after"] if "after" in det else None,
+        det["action"] if "action" in det else e.action,
+        det["trigger"] if "trigger" in det else "",
+    )
+    rv = [_redact_val(v, av_ctx, fh_ids, fh_names) for v in raw_vals]
     (bv, _), (av, _), (actv, _), (trgv, _) = rv
     out_d: dict[str, Any] = {
         "id": e.id,
@@ -831,7 +1075,7 @@ def _audit_item(
         "before": bv,
         "after": av,
         "affected_projects": tuple(ap_out),
-        "affected_people": tuple(people_out),
+        "affected_people": tuple(san_people),
         "has_redacted_cross_department": red or any(f for _, f in rv),
         "mode": mode_val,
         "timestamp": _parse_ts(det.get("timestamp"), e.created_at),
@@ -853,6 +1097,7 @@ def list_dispatch_audits(
     oid, gp = principal.org_id, is_authorized_global_planner
     emps, u_map = queries._people(session, oid)
     placeholder = tr("跨部门协作成员（已脱敏）")
+    av_ctx = _build_audit_vis(principal, vis, emps, u_map, gp, placeholder)
     stmt = (
         select(AuditEvent)
         .where(
@@ -873,11 +1118,10 @@ def list_dispatch_audits(
     pt = _proj_titles(
         session, oid, {pid for e in events for pid, _ in _extract_proj_refs(e) if pid}
     )
-    hid_emps = {
-        str(k): v for k, v in emps.items() if not queries._can(principal, vis, v, gp)
-    }
     items = tuple(
-        _audit_item(e, principal, vis, emps, u_map, gp, pt, hid_emps, placeholder)
+        _audit_item(
+            e, principal, vis, emps, u_map, gp, pt, {}, placeholder, audit_vis=av_ctx
+        )
         for e in events
     )
     return DispatchAuditListOut(items=items, count=len(items))

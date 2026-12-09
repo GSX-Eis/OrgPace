@@ -474,14 +474,21 @@ def test_e64_planning_and_dispatch_migration_roundtrip_and_fks(
             ds(b[4]),
             ds(a[4], wid=b[5]),
         )
+        dw = cm.CollabWork(
+            org_id=a[0], goal_id=a[4], title="Tmp", window_start=D1, window_end=D2
+        )
         gl = cm.CollabGoal(org_id=a[0], title="L", plan_goal_id=pga.id, **gd)
-        db.add_all([ds(a[4], "f1", a[5]), gl])
+        db.add_all([ds(a[4], "f1", a[5]), dw, gl])
         db.flush()
         dl = PD(plan_goal_id=pga.id, title="Dec", source_project_id=gl.id, **dk)
-        db.add(dl)
+        sw = ds(a[4], "f-del-work", dw.id)
+        db.add_all([dl, sw])
         db.commit()
         _reject(db, ds(a[4], "f1"))
         db.delete(gl)
+        db.delete(dw)
         db.commit()
         db.expire_all()
         assert db.get_one(PD, dl.id).source_project_id is None
+        kept_sw = db.get_one(DS, sw.id)
+        assert kept_sw.work_id is None and kept_sw.project_id == a[4]

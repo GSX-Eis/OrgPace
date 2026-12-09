@@ -374,11 +374,18 @@ class CollabPatchApproval(TenantRecord, table=True):
 
 
 class CollabDispatchSuggestion(TenantRecord, table=True):
+    """Persist dispatch suggestions; clearing work_id via SET NULL expires removed work targets."""
+
     __tablename__ = "collab_dispatch_suggestion"
     __table_args__ = (
         _uq("org_id", "id"),
         _tfk("project_id", "collab_goal"),
-        _tfk("work_id", "collab_work"),
+        sa.ForeignKeyConstraint(
+            ["org_id", "work_id"],
+            ["collab_work.org_id", "collab_work.id"],
+            name="fk_collab_dispatch_suggestion_work",
+            ondelete="SET NULL (work_id)",
+        ),
         _uq(
             "org_id",
             "project_id",

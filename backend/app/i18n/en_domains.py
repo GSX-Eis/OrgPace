@@ -545,6 +545,7 @@ EN: dict[str, str] = {
     "未找到该规划目标": "Planning goal not found",
     "规划目标标题不能为空": "Planning goal title cannot be empty",
     "规划目标层级关系不合法": "Invalid planning goal hierarchy",
+    "关键结果季度必须与所属目标一致": "Key result quarter must match its parent objective",
     "文档标题不能为空": "Document title cannot be empty",
     "未找到该协作项目": "Collaboration project not found",
 }
