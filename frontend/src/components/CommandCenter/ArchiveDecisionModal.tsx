@@ -34,10 +34,16 @@ const DOC_KINDS: readonly PlanDocKind[] = ["plan", "adr", "decision", "note"]
 const areaCls =
   "block min-h-20 w-full rounded-md border border-input bg-background p-2 text-sm"
 
+export function usePlanI18n() {
+  const { t } = useTranslation()
+  const tp = (k: string, o?: Record<string, unknown>) =>
+    o ? t(`collab.plan.${k}`, o) : t(`collab.plan.${k}`)
+  return { t, tp }
+}
+
 export function PlanField({
   label,
   area,
-  defaultValue,
   ...p
 }: ComponentProps<typeof Input> & { label: string; area?: boolean }) {
   const id = useId()
@@ -51,12 +57,12 @@ export function PlanField({
           id={id}
           name={p.name}
           rows={4}
-          defaultValue={defaultValue as string | undefined}
+          defaultValue={p.defaultValue as string | undefined}
           placeholder={p.placeholder}
           className={areaCls}
         />
       ) : (
-        <Input id={id} defaultValue={defaultValue} {...p} />
+        <Input id={id} {...p} />
       )}
     </div>
   )
@@ -67,10 +73,11 @@ export function PlanFormDialog(p: {
   onOpenChange: (o: boolean) => void
   testId: string
   title: string
-  headerExtra?: ReactNode
+  subtitle?: string | false | null
   submitLabel: string
-  pending: boolean
-  errMsg: string | null
+  cancelLabel?: string
+  pending?: boolean
+  errMsg?: string | null
   formKey?: string
   onSubmit: (fd: FormData) => void
   children: ReactNode
@@ -90,7 +97,9 @@ export function PlanFormDialog(p: {
           >
             <DialogHeader>
               <DialogTitle>{p.title}</DialogTitle>
-              {p.headerExtra}
+              {p.subtitle && (
+                <p className="text-xs text-muted-foreground">{p.subtitle}</p>
+              )}
             </DialogHeader>
             <div className="space-y-3 text-xs">
               {p.children}
@@ -107,7 +116,7 @@ export function PlanFormDialog(p: {
                 disabled={p.pending}
                 onClick={() => p.onOpenChange(false)}
               >
-                {t("common.actions.cancel")}
+                {p.cancelLabel ?? t("common.actions.cancel")}
               </Button>
               <Button type="submit" disabled={p.pending}>
                 {p.submitLabel}
@@ -132,7 +141,7 @@ export function ArchiveDecisionModal(p: {
   sourceProjectTitle?: string | null
   onCreated?: (doc: PlanDocOut) => void
 }) {
-  const { t } = useTranslation()
+  const { t, tp } = usePlanI18n()
   const qc = useQueryClient()
   const defKind = p.defaultDocKind ?? "decision"
   const [docKind, setDocKind] = useState<PlanDocKind>(defKind)
@@ -155,7 +164,7 @@ export function ArchiveDecisionModal(p: {
       ).data,
     onSuccess: async (doc) => {
       await qc.invalidateQueries({ queryKey: collabKeys.all(p.orgId) })
-      toast.success(t("collab.plan.docCreated"))
+      toast.success(tp("docCreated"))
       p.onCreated?.(doc)
       p.onOpenChange(false)
     },
@@ -166,56 +175,46 @@ export function ArchiveDecisionModal(p: {
     <PlanFormDialog
       open={p.open}
       onOpenChange={(v) => {
-        if (v) setDocKind(defKind)
-        else setErrMsg(null)
+        if (!v) setErrMsg(null)
         p.onOpenChange(v)
       }}
       testId="archive-decision-modal"
-      title={t(
-        p.sourceProjectId
-          ? "collab.plan.archiveModalTitle"
-          : "collab.plan.newDocModalTitle",
-      )}
-      headerExtra={
-        p.sourceProjectTitle && (
-          <p className="text-xs text-muted-foreground">
-            {t("collab.plan.sourceProjectTag", { title: p.sourceProjectTitle })}
-          </p>
-        )
+      title={tp(p.sourceProjectId ? "archiveModalTitle" : "newDocModalTitle")}
+      subtitle={
+        p.sourceProjectTitle &&
+        tp("sourceProjectTag", { title: p.sourceProjectTitle })
       }
-      submitLabel={t("collab.plan.docSubmit")}
+      submitLabel={tp("docSubmit")}
       pending={mutate.isPending}
       errMsg={errMsg}
       formKey={`${defKind}-${p.defaultTitle ?? ""}`}
       onSubmit={(fd) => {
         if (!String(fd.get("title") ?? "").trim())
-          return setErrMsg(t("collab.plan.errTitleRequired"))
+          return setErrMsg(tp("errTitleRequired"))
         setErrMsg(null)
         mutate.mutate(fd)
       }}
     >
       <PlanField
-        label={t("collab.plan.docTitleLabel")}
+        label={tp("docTitleLabel")}
         name="title"
         defaultValue={p.defaultTitle ?? ""}
-        placeholder={t("collab.plan.docTitlePlaceholder")}
+        placeholder={tp("docTitlePlaceholder")}
         required
       />
       <div className="space-y-1">
-        <span className="block font-medium">
-          {t("collab.plan.docKindLabel")}
-        </span>
+        <span className="block font-medium">{tp("docKindLabel")}</span>
         <Select
           value={docKind}
           onValueChange={(v) => setDocKind(v as PlanDocKind)}
         >
-          <SelectTrigger aria-label={t("collab.plan.docKindLabel")} size="sm">
+          <SelectTrigger aria-label={tp("docKindLabel")} size="sm">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
             {DOC_KINDS.map((k) => (
               <SelectItem key={k} value={k}>
-                {t(`collab.plan.docKinds.${k}`)}
+                {tp(`docKinds.${k}`)}
               </SelectItem>
             ))}
           </SelectContent>
@@ -223,10 +222,10 @@ export function ArchiveDecisionModal(p: {
       </div>
       <PlanField
         area
-        label={t("collab.plan.docContentLabel")}
+        label={tp("docContentLabel")}
         name="content"
         defaultValue={p.defaultContent ?? ""}
-        placeholder={t("collab.plan.docContentPlaceholder")}
+        placeholder={tp("docContentPlaceholder")}
       />
     </PlanFormDialog>
   )

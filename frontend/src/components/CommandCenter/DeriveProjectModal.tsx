@@ -1,14 +1,13 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
-import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
-import { CollabService, type DerivedProjectOut } from "@/client"
+import { CollabService as CS, type DerivedProjectOut } from "@/client"
 import {
   collabErrorMessage,
   collabKeys,
   localIsoDate,
 } from "@/components/Collab/CollabWorkbench"
-import { PlanField, PlanFormDialog } from "./ArchiveDecisionModal"
+import { PlanField, PlanFormDialog, usePlanI18n } from "./ArchiveDecisionModal"
 import { validateDeriveProjectForm } from "./planUtils"
 
 export function DeriveProjectModal(p: {
@@ -20,13 +19,13 @@ export function DeriveProjectModal(p: {
   onOpenProject?: (projectId: string) => void
   onDerived?: (res: DerivedProjectOut) => void
 }) {
-  const { t } = useTranslation()
+  const { t, tp } = usePlanI18n()
   const qc = useQueryClient()
   const [errMsg, setErrMsg] = useState<string | null>(null)
-  const mutate = useMutation({
+  const m = useMutation({
     mutationFn: async (fd: FormData) =>
       (
-        await CollabService.deriveProjectFromPlanGoal({
+        await CS.deriveProjectFromPlanGoal({
           path: { org_id: p.orgId, plan_goal_id: p.planGoalId },
           body: {
             title: String(fd.get("title") ?? "").trim(),
@@ -40,11 +39,11 @@ export function DeriveProjectModal(p: {
     onSuccess: async (res) => {
       await qc.invalidateQueries({ queryKey: collabKeys.all(p.orgId) })
       toast.success(
-        t("collab.plan.deriveSuccess", { title: res.project.title }),
+        tp("deriveSuccess", { title: res.project.title }),
         p.onOpenProject
           ? {
               action: {
-                label: t("collab.plan.openProjectLane"),
+                label: tp("openProjectLane"),
                 onClick: () => p.onOpenProject?.(res.project.id),
               },
             }
@@ -64,16 +63,12 @@ export function DeriveProjectModal(p: {
         p.onOpenChange(v)
       }}
       testId="derive-project-modal"
-      title={t("collab.plan.deriveModalTitle")}
-      headerExtra={
-        p.planGoalTitle && (
-          <p className="text-xs text-muted-foreground">
-            {t("collab.plan.deriveModalSubtitle", { title: p.planGoalTitle })}
-          </p>
-        )
+      title={tp("deriveModalTitle")}
+      subtitle={
+        p.planGoalTitle && tp("deriveModalSubtitle", { title: p.planGoalTitle })
       }
-      submitLabel={t("collab.plan.deriveSubmit")}
-      pending={mutate.isPending}
+      submitLabel={tp("deriveSubmit")}
+      pending={m.isPending}
       errMsg={errMsg}
       onSubmit={(fd) => {
         const vErr = validateDeriveProjectForm({
@@ -83,13 +78,13 @@ export function DeriveProjectModal(p: {
         })
         if (vErr) return setErrMsg(t(vErr))
         setErrMsg(null)
-        mutate.mutate(fd)
+        m.mutate(fd)
       }}
     >
       <PlanField
-        label={t("collab.plan.deriveTitleLabel")}
+        label={tp("deriveTitleLabel")}
         name="title"
-        placeholder={t("collab.plan.deriveTitlePlaceholder")}
+        placeholder={tp("deriveTitlePlaceholder")}
         required
       />
       <div className="grid grid-cols-2 gap-3">
@@ -109,9 +104,9 @@ export function DeriveProjectModal(p: {
         />
       </div>
       <PlanField
-        label={t("collab.plan.deriveInitialWorkLabel")}
+        label={tp("deriveInitialWorkLabel")}
         name="initial_work_title"
-        placeholder={t("collab.plan.deriveInitialWorkPlaceholder")}
+        placeholder={tp("deriveInitialWorkPlaceholder")}
       />
     </PlanFormDialog>
   )

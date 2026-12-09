@@ -283,6 +283,7 @@
     "tabPlan": "规划",
     "tabCollab": "协同",
     "quarterLabel": "季度",
+    "allQuarters": "全部季度",
     "searchPlaceholder": "搜索目标 / 项目 / 文档…",
     "searchAria": "搜索目标、项目或文档",
     "filterGoalChip": "筛选：目标「{{label}}」",

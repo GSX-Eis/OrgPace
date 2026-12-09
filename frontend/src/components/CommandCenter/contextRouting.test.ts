@@ -132,5 +132,32 @@ describe("CommandCenter contextRouting", () => {
       switchViewTarget("collab", q, projects).href,
       "/collab/project/p1?q=Beta",
     )
+    equal(
+      switchViewTarget("collab", {
+        view: "plan",
+        selectedPlanGoalId: "g1",
+        quarter: "2026 Q4",
+        q: "doc-only",
+      }).href,
+      "/collab?goal=g1&quarter=2026+Q4",
+    )
+    equal(
+      switchViewTarget("collab", { view: "plan", q: "doc-only" }).href,
+      "/collab",
+    )
+    const chipDest = projectChipToCollabTarget("p1", { quarter: "2026 Q4" })
+    const chipCtx = resolveCollabContext({
+      routeProjectId:
+        chipDest.to === "/collab/project/$projectId"
+          ? chipDest.params.projectId
+          : undefined,
+    })
+    equal(chipCtx.focusedProjectId, "p1")
+    equal(
+      filterProjectsByContext(projects, chipCtx, chipDest.search?.q).some(
+        (p) => p.id === "p1",
+      ),
+      true,
+    )
   })
 })

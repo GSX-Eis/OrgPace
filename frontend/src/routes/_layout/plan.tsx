@@ -29,14 +29,20 @@ export const Route = createFileRoute("/_layout/plan")({
 
 function PlanRouteLayout() {
   const childMatches = useChildMatches()
-  const { quarter, q } = Route.useSearch()
+  const { quarter, q, overview } = Route.useSearch()
   const navigate = useNavigate()
   if (childMatches.length > 0) return <Outlet />
   return (
     <PlanShell
       quarter={quarter}
       q={q}
-      onUpdateSearch={(next) => void navigate({ to: "/plan", search: next })}
+      overview={overview}
+      onUpdateSearch={(next) =>
+        void navigate({
+          to: "/plan",
+          search: { ...next, ...(overview ? { overview } : {}) },
+        })
+      }
     />
   )
 }
@@ -45,12 +51,14 @@ export function PlanShell({
   goalId,
   quarter,
   q,
+  overview,
   focusDocs,
   onUpdateSearch,
 }: {
   goalId?: string
   quarter?: string
   q?: string
+  overview?: "1"
   focusDocs?: boolean
   onUpdateSearch: (next: { quarter?: string; q?: string }) => void
 }) {
@@ -74,6 +82,7 @@ export function PlanShell({
       goalId={goalId}
       quarter={quarter}
       q={q}
+      overview={overview === "1"}
       focusDocs={focusDocs}
       onUpdateSearch={onUpdateSearch}
       onNavigate={go}

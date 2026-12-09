@@ -1,10 +1,9 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { ArrowRight, FileText, Pencil, Plus } from "lucide-react"
 import { useState } from "react"
-import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import {
-  CollabService,
+  CollabService as CS,
   type PlanDocKind,
   type PlanDocOut,
   type PlanGoalDetailOut,
@@ -17,23 +16,35 @@ import { SectionCard } from "@/components/Common/WorkbenchPrimitives"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
-import { ArchiveDecisionModal } from "./ArchiveDecisionModal"
+import {
+  ArchiveDecisionModal,
+  PlanFormDialog,
+  usePlanI18n,
+} from "./ArchiveDecisionModal"
 import { DeriveProjectModal } from "./DeriveProjectModal"
 import { summarizeObjectiveProgress, workloadDotClass } from "./planUtils"
 
-const okBadge = "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-const chipCls =
+const okB = "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+const chipC =
   "inline-flex items-center gap-2 rounded-md border border-surface-border bg-muted/40 px-3 py-1.5 text-xs font-medium transition-colors hover:border-primary hover:bg-primary/5"
-const docCls =
+const docC =
   "flex w-full items-center justify-between gap-2 rounded-md border border-surface-border bg-muted/30 px-3 py-2 text-left text-xs transition-colors hover:border-primary"
+
+function AddBtn(b: { id?: string; label: string; onClick: () => void }) {
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      data-testid={b.id}
+      onClick={b.onClick}
+    >
+      <Plus aria-hidden="true" className="size-3.5" />
+      {b.label}
+    </Button>
+  )
+}
 
 export function GoalDetailPanel(p: {
   orgId: string
@@ -43,38 +54,37 @@ export function GoalDetailPanel(p: {
   onOpenProject: (id: string) => void
   onEditGoal: (g: PlanGoalDetailOut) => void
 }) {
-  const { t } = useTranslation()
+  const { t, tp } = usePlanI18n()
   const qc = useQueryClient()
+  const inv = () => qc.invalidateQueries({ queryKey: collabKeys.all(p.orgId) })
   const [krDraft, setKrDraft] = useState("")
   const [krErr, setKrErr] = useState<string | null>(null)
   const [deriveOpen, setDeriveOpen] = useState(false)
-  const [docModal, setDocModal] = useState<{
-    open: boolean
-    kind?: PlanDocKind
+  const [docM, setDocM] = useState<{
+    kind: PlanDocKind
     title?: string
     content?: string
-  }>({ open: false })
-  const [viewingDoc, setViewingDoc] = useState<PlanDocOut | null>(null)
+  } | null>(null)
+  const [viewDoc, setViewDoc] = useState<PlanDocOut | null>(null)
   const { goal } = p
-  const krs = goal.key_results ?? []
+  const krs = (goal.key_results ?? []).filter((k) => k.kind === "key_result")
   const projects = goal.projects ?? []
   const docs = goal.docs ?? []
   const { progressPercent } = summarizeObjectiveProgress(goal, krs)
 
   const toggleKr = useMutation({
     mutationFn: ({ id, achieved }: { id: string; achieved: boolean }) =>
-      CollabService.updatePlanGoal({
+      CS.updatePlanGoal({
         path: { org_id: p.orgId, plan_goal_id: id },
         body: { achieved },
       }),
-    onSuccess: () =>
-      qc.invalidateQueries({ queryKey: collabKeys.all(p.orgId) }),
-    onError: (err) =>
-      toast.error(collabErrorMessage(err, t) ?? t("common.errors.fallback")),
+    onSuccess: inv,
+    onError: (e) =>
+      toast.error(collabErrorMessage(e, t) ?? t("common.errors.fallback")),
   })
   const addKr = useMutation({
     mutationFn: (title: string) =>
-      CollabService.createPlanGoal({
+      CS.createPlanGoal({
         path: { org_id: p.orgId },
         body: {
           kind: "key_result",
@@ -86,15 +96,16 @@ export function GoalDetailPanel(p: {
     onSuccess: async () => {
       setKrDraft("")
       setKrErr(null)
-      await qc.invalidateQueries({ queryKey: collabKeys.all(p.orgId) })
+      await inv()
     },
-    onError: (err) => setKrErr(collabErrorMessage(err, t)),
+    onError: (e) => setKrErr(collabErrorMessage(e, t)),
   })
-  const kindText = t(
-    goal.kind === "north_star"
-      ? "collab.plan.kindNorthStar"
-      : "collab.plan.kindObjective",
+  const kind = tp(
+    goal.kind === "north_star" ? "kindNorthStar" : "kindObjective",
   )
+  const sub = goal.quarter
+    ? `${kind} · ${goal.quarter} · ${progressPercent}%`
+    : tp("detailSubtitle", { kind, percent: progressPercent })
 
   return (
     <div className="min-w-0 space-y-4" data-testid="plan-goal-detail">
@@ -107,20 +118,13 @@ export function GoalDetailPanel(p: {
                 type="button"
                 size="icon-sm"
                 variant="ghost"
-                aria-label={t("collab.plan.editGoalBtn")}
+                aria-label={tp("editGoalBtn")}
                 onClick={() => p.onEditGoal(goal)}
               >
                 <Pencil aria-hidden="true" className="size-3.5" />
               </Button>
             </div>
-            <p className="text-xs text-muted-foreground">
-              {goal.quarter
-                ? `${kindText} · ${goal.quarter} · ${progressPercent}%`
-                : t("collab.plan.detailSubtitle", {
-                    kind: kindText,
-                    percent: progressPercent,
-                  })}
-            </p>
+            <p className="text-xs text-muted-foreground">{sub}</p>
             {goal.description && (
               <p className="text-sm text-muted-foreground">
                 {goal.description}
@@ -130,8 +134,8 @@ export function GoalDetailPanel(p: {
           <Button
             type="button"
             size="sm"
-            onClick={() => p.onGoToCollab(goal.id)}
             data-testid="plan-go-collab-btn"
+            onClick={() => p.onGoToCollab(goal.id)}
           >
             {t("collab.commandCenter.goToCollab")}
             <ArrowRight aria-hidden="true" className="size-3.5" />
@@ -141,45 +145,35 @@ export function GoalDetailPanel(p: {
 
       {goal.kind === "objective" && (
         <SectionCard className="space-y-3" data-testid="plan-kr-card">
-          <h2 className="text-sm font-semibold">
-            {t("collab.plan.krCardTitle")}
-          </h2>
-          {krs.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              {t("collab.plan.krEmpty")}
-            </p>
+          <h2 className="text-sm font-semibold">{tp("krCardTitle")}</h2>
+          {!krs.length ? (
+            <p className="text-xs text-muted-foreground">{tp("krEmpty")}</p>
           ) : (
             <ul className="divide-y divide-surface-border">
-              {krs.map((kr) => (
+              {krs.map((k) => (
                 <li
-                  key={kr.id}
+                  key={k.id}
                   className="flex items-center justify-between gap-3 py-2"
                 >
-                  <div className="flex min-w-0 flex-1 items-center gap-2.5 text-sm">
+                  <label
+                    htmlFor={`kr-${k.id}`}
+                    className={`flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-sm ${k.achieved ? "line-through text-muted-foreground" : ""}`}
+                  >
                     <Checkbox
-                      id={`kr-${kr.id}`}
-                      checked={Boolean(kr.achieved)}
+                      id={`kr-${k.id}`}
+                      checked={Boolean(k.achieved)}
                       disabled={toggleKr.isPending}
                       onCheckedChange={(v) =>
-                        toggleKr.mutate({ id: kr.id, achieved: Boolean(v) })
+                        toggleKr.mutate({ id: k.id, achieved: Boolean(v) })
                       }
                     />
-                    <label
-                      htmlFor={`kr-${kr.id}`}
-                      className={`min-w-0 flex-1 cursor-pointer ${kr.achieved ? "line-through text-muted-foreground" : ""}`}
-                    >
-                      {kr.title}
-                    </label>
-                  </div>
+                    <span className="min-w-0 flex-1">{k.title}</span>
+                  </label>
                   <Badge
-                    variant={kr.achieved ? "secondary" : "outline"}
-                    className={kr.achieved ? okBadge : ""}
+                    variant={k.achieved ? "secondary" : "outline"}
+                    className={k.achieved ? okB : ""}
                   >
-                    {t(
-                      kr.achieved
-                        ? "collab.plan.krAchieved"
-                        : "collab.plan.krInProgress",
-                    )}
+                    {tp(k.achieved ? "krAchieved" : "krInProgress")}
                   </Badge>
                 </li>
               ))}
@@ -190,15 +184,15 @@ export function GoalDetailPanel(p: {
             onSubmit={(e) => {
               e.preventDefault()
               const c = krDraft.trim()
-              if (!c) return setKrErr(t("collab.plan.errTitleRequired"))
+              if (!c) return setKrErr(tp("errTitleRequired"))
               addKr.mutate(c)
             }}
           >
             <Input
               value={krDraft}
               onChange={(e) => setKrDraft(e.target.value)}
-              placeholder={t("collab.plan.krPlaceholder")}
-              aria-label={t("collab.plan.addKrBtn")}
+              placeholder={tp("krPlaceholder")}
+              aria-label={tp("addKrBtn")}
               className="h-8 flex-1 text-xs"
             />
             <Button
@@ -209,7 +203,7 @@ export function GoalDetailPanel(p: {
               className="h-8 text-xs"
             >
               <Plus aria-hidden="true" className="size-3.5" />
-              {t("collab.plan.addKrBtn")}
+              {tp("addKrBtn")}
             </Button>
           </form>
           {krErr && (
@@ -225,45 +219,38 @@ export function GoalDetailPanel(p: {
         data-testid="plan-linked-projects-card"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold">
-            {t("collab.plan.linkedProjectsTitle")}
-          </h2>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
+          <h2 className="text-sm font-semibold">{tp("linkedProjectsTitle")}</h2>
+          <AddBtn
+            id="plan-derive-project-btn"
+            label={tp("deriveProjectBtn")}
             onClick={() => setDeriveOpen(true)}
-            data-testid="plan-derive-project-btn"
-          >
-            <Plus aria-hidden="true" className="size-3.5" />
-            {t("collab.plan.deriveProjectBtn")}
-          </Button>
+          />
         </div>
         {goal.has_redacted_cross_department && (
           <p className="text-xs text-muted-foreground">
             {t("collab.redactedNotice")}
           </p>
         )}
-        {projects.length === 0 ? (
+        {!projects.length ? (
           <p className="text-xs text-muted-foreground">
-            {t("collab.plan.linkedProjectsEmpty")}
+            {tp("linkedProjectsEmpty")}
           </p>
         ) : (
           <div className="flex flex-wrap gap-2">
-            {projects.map((proj) => (
+            {projects.map((j) => (
               <button
-                key={proj.id}
+                key={j.id}
                 type="button"
-                data-testid={`plan-project-chip-${proj.id}`}
-                onClick={() => p.onOpenProject(proj.id)}
-                className={chipCls}
+                data-testid={`plan-project-chip-${j.id}`}
+                onClick={() => p.onOpenProject(j.id)}
+                className={chipC}
               >
                 <span
-                  className={`size-2 rounded-full ${workloadDotClass(proj.workload_summary?.status)}`}
+                  className={`size-2 rounded-full ${workloadDotClass(j.workload_summary?.status)}`}
                 />
-                <span>{proj.title}</span>
+                <span>{j.title}</span>
                 <span className="text-muted-foreground">
-                  · {proj.owner_name ?? t("collab.plan.ownerUnknown")}
+                  · {j.owner_name ?? tp("ownerUnknown")}
                 </span>
               </button>
             ))}
@@ -278,30 +265,21 @@ export function GoalDetailPanel(p: {
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold">
-              {t("collab.plan.docsCardTitle")}
-            </h2>
+            <h2 className="text-sm font-semibold">{tp("docsCardTitle")}</h2>
             {p.highlightDocs && (
               <Badge variant="secondary" className="text-[11px]">
-                {t("collab.plan.docsHighlightedHint")}
+                {tp("docsHighlightedHint")}
               </Badge>
             )}
           </div>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => setDocModal({ open: true, kind: "plan" })}
-            data-testid="plan-new-doc-btn"
-          >
-            <Plus aria-hidden="true" className="size-3.5" />
-            {t("collab.plan.newDocBtn")}
-          </Button>
+          <AddBtn
+            id="plan-new-doc-btn"
+            label={tp("newDocBtn")}
+            onClick={() => setDocM({ kind: "plan" })}
+          />
         </div>
-        {docs.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
-            {t("collab.plan.docsEmpty")}
-          </p>
+        {!docs.length ? (
+          <p className="text-xs text-muted-foreground">{tp("docsEmpty")}</p>
         ) : (
           <ul className="space-y-2">
             {docs.map((d) => (
@@ -309,8 +287,8 @@ export function GoalDetailPanel(p: {
                 <button
                   type="button"
                   data-testid={`plan-doc-item-${d.id}`}
-                  onClick={() => setViewingDoc(d)}
-                  className={docCls}
+                  onClick={() => setViewDoc(d)}
+                  className={docC}
                 >
                   <div className="flex min-w-0 items-center gap-2">
                     <FileText
@@ -318,7 +296,7 @@ export function GoalDetailPanel(p: {
                       className="size-3.5 shrink-0 text-primary"
                     />
                     <Badge variant="outline" className="shrink-0 text-[10px]">
-                      {t(`collab.plan.docKinds.${d.doc_kind}`)}
+                      {tp(`docKinds.${d.doc_kind}`)}
                     </Badge>
                     <span className="truncate font-medium text-sm">
                       {d.title}
@@ -327,14 +305,12 @@ export function GoalDetailPanel(p: {
                   <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
                     {d.source_project_title && (
                       <Badge variant="secondary" className="text-[10px]">
-                        {t("collab.plan.sourceProjectTag", {
+                        {tp("sourceProjectTag", {
                           title: d.source_project_title,
                         })}
                       </Badge>
                     )}
-                    <span>
-                      {d.author_name ?? t("collab.plan.ownerUnknown")}
-                    </span>
+                    <span>{d.author_name ?? tp("ownerUnknown")}</span>
                   </div>
                 </button>
               </li>
@@ -352,67 +328,46 @@ export function GoalDetailPanel(p: {
         onOpenProject={p.onOpenProject}
       />
       <ArchiveDecisionModal
-        open={docModal.open}
-        onOpenChange={(o) => setDocModal((s) => ({ ...s, open: o }))}
+        open={Boolean(docM)}
+        onOpenChange={(o) => !o && setDocM(null)}
         orgId={p.orgId}
         planGoalId={goal.id}
-        defaultDocKind={docModal.kind ?? "plan"}
-        defaultTitle={docModal.title}
-        defaultContent={docModal.content}
+        defaultDocKind={docM?.kind ?? "plan"}
+        defaultTitle={docM?.title}
+        defaultContent={docM?.content}
       />
-      <Dialog
-        open={Boolean(viewingDoc)}
-        onOpenChange={(o) => !o && setViewingDoc(null)}
+      <PlanFormDialog
+        open={Boolean(viewDoc)}
+        onOpenChange={(o) => !o && setViewDoc(null)}
+        testId="plan-doc-viewer"
+        title={viewDoc?.title ?? ""}
+        cancelLabel={t("common.actions.close")}
+        submitLabel={tp("docCreateRevision")}
+        onSubmit={() => {
+          if (!viewDoc) return
+          const { doc_kind: kind, title, content } = viewDoc
+          setViewDoc(null)
+          setDocM({ kind, title, content })
+        }}
       >
-        <DialogContent data-testid="plan-doc-viewer">
-          {viewingDoc && (
-            <>
-              <DialogHeader>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant="outline">
-                    {t(`collab.plan.docKinds.${viewingDoc.doc_kind}`)}
-                  </Badge>
-                  {viewingDoc.source_project_title && (
-                    <Badge variant="secondary">
-                      {t("collab.plan.sourceProjectTag", {
-                        title: viewingDoc.source_project_title,
-                      })}
-                    </Badge>
-                  )}
-                </div>
-                <DialogTitle>{viewingDoc.title}</DialogTitle>
-              </DialogHeader>
-              <div className="max-h-72 overflow-y-auto whitespace-pre-wrap rounded-md border border-surface-border bg-muted/30 p-3 text-sm">
-                {viewingDoc.content || "—"}
-              </div>
-              <DialogFooter>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setViewingDoc(null)}
-                >
-                  {t("common.actions.close")}
-                </Button>
-                <Button
-                  type="button"
-                  onClick={() => {
-                    const d = viewingDoc
-                    setViewingDoc(null)
-                    setDocModal({
-                      open: true,
-                      kind: d.doc_kind,
-                      title: d.title,
-                      content: d.content,
-                    })
-                  }}
-                >
-                  {t("collab.plan.docCreateRevision")}
-                </Button>
-              </DialogFooter>
-            </>
-          )}
-        </DialogContent>
-      </Dialog>
+        {viewDoc && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="outline">
+              {tp(`docKinds.${viewDoc.doc_kind}`)}
+            </Badge>
+            {viewDoc.source_project_title && (
+              <Badge variant="secondary">
+                {tp("sourceProjectTag", {
+                  title: viewDoc.source_project_title,
+                })}
+              </Badge>
+            )}
+          </div>
+        )}
+        <div className="max-h-72 overflow-y-auto whitespace-pre-wrap rounded-md border border-surface-border bg-muted/30 p-3 text-sm">
+          {viewDoc?.content || "—"}
+        </div>
+      </PlanFormDialog>
     </div>
   )
 }

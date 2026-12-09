@@ -283,6 +283,7 @@
     "tabPlan": "Plan",
     "tabCollab": "Collab",
     "quarterLabel": "Quarter",
+    "allQuarters": "All Quarters",
     "searchPlaceholder": "Search goals, projects, docs...",
     "searchAria": "Search goals, projects, or docs",
     "filterGoalChip": "Filter: Goal \"{{label}}\"",

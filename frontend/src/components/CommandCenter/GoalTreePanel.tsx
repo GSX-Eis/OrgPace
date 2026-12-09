@@ -1,18 +1,17 @@
 import { FileText, FolderKanban, Pencil, Plus, Star } from "lucide-react"
-import { useTranslation } from "react-i18next"
 import type { PlanGoalNodeOut } from "@/client"
 import { SectionCard } from "@/components/Common/WorkbenchPrimitives"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { usePlanI18n } from "./ArchiveDecisionModal"
 
-const selCls = (sel: boolean) =>
-  sel
+const selC = (s: boolean) =>
+  s
     ? "border-primary bg-primary/5 ring-1 ring-primary"
     : "border-surface-border hover:bg-muted/40"
-const okCls =
+const okC =
   "h-4 shrink-0 bg-emerald-500/15 px-1.5 text-[10px] text-emerald-700 dark:text-emerald-300"
-const emptyCls =
-  "space-y-2 rounded-md border border-dashed border-surface-border p-4 text-center text-xs text-muted-foreground"
+const dashC = "rounded-lg border border-dashed border-surface-border"
 
 export function GoalTreePanel(p: {
   northStars: readonly PlanGoalNodeOut[]
@@ -20,17 +19,16 @@ export function GoalTreePanel(p: {
   selectedGoalId?: string
   hasFilters: boolean
   onSelectGoal: (id: string) => void
-  onCreateNorthStar: () => void
-  onEditNorthStar: (g: PlanGoalNodeOut) => void
+  onNorthStarAction: (g?: PlanGoalNodeOut) => void
   onCreateObjective: () => void
   onClearFilters: () => void
 }) {
-  const { t } = useTranslation()
+  const { tp } = usePlanI18n()
   const ns = p.northStars[0]
   return (
     <SectionCard className="space-y-3 p-3" data-testid="plan-goal-tree">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold">{t("collab.plan.treeTitle")}</h2>
+        <h2 className="text-sm font-semibold">{tp("treeTitle")}</h2>
         <Button
           type="button"
           size="sm"
@@ -39,25 +37,25 @@ export function GoalTreePanel(p: {
           onClick={p.onCreateObjective}
         >
           <Plus aria-hidden="true" className="size-3.5" />
-          {t("collab.plan.newObjectiveBtn")}
+          {tp("newObjectiveBtn")}
         </Button>
       </div>
       {ns ? (
         <div
-          className={`rounded-lg border p-3 transition-colors bg-primary/5 ${selCls(p.selectedGoalId === ns.id)}`}
+          className={`rounded-lg border p-3 transition-colors bg-primary/5 ${selC(p.selectedGoalId === ns.id)}`}
         >
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary">
               <Star aria-hidden="true" className="size-3 fill-current" />
-              {t("collab.plan.northStarLabel")}
+              {tp("northStarLabel")}
             </span>
             <Button
               type="button"
               size="icon-sm"
               variant="ghost"
-              aria-label={t("collab.plan.editGoalBtn")}
+              aria-label={tp("editGoalBtn")}
               className="size-6"
-              onClick={() => p.onEditNorthStar(ns)}
+              onClick={() => p.onNorthStarAction(ns)}
             >
               <Pencil aria-hidden="true" className="size-3" />
             </Button>
@@ -77,42 +75,34 @@ export function GoalTreePanel(p: {
           </button>
         </div>
       ) : (
-        <div className="flex items-center justify-between rounded-lg border border-dashed border-surface-border p-3">
+        <div className={`flex items-center justify-between p-3 ${dashC}`}>
           <span className="text-xs text-muted-foreground">
-            {t("collab.plan.northStarLabel")}
+            {tp("northStarLabel")}
           </span>
           <Button
             type="button"
             size="sm"
             variant="ghost"
             className="h-7 text-xs"
-            onClick={p.onCreateNorthStar}
+            onClick={() => p.onNorthStarAction()}
           >
             <Plus aria-hidden="true" className="size-3.5" />
-            {t("collab.plan.newNorthStarBtn")}
+            {tp("newNorthStarBtn")}
           </Button>
         </div>
       )}
-      {p.objectives.length === 0 ? (
-        <div className={emptyCls}>
-          <p>
-            {t(
-              p.hasFilters
-                ? "collab.plan.emptyFiltered"
-                : "collab.plan.emptyTree",
-            )}
-          </p>
+      {!p.objectives.length ? (
+        <div
+          className={`space-y-2 p-4 text-center text-xs text-muted-foreground ${dashC}`}
+        >
+          <p>{tp(p.hasFilters ? "emptyFiltered" : "emptyTree")}</p>
           <Button
             type="button"
             size="sm"
             variant="outline"
             onClick={p.hasFilters ? p.onClearFilters : p.onCreateObjective}
           >
-            {t(
-              p.hasFilters
-                ? "collab.plan.clearFiltersBtn"
-                : "collab.plan.newObjectiveBtn",
-            )}
+            {tp(p.hasFilters ? "clearFiltersBtn" : "newObjectiveBtn")}
           </Button>
         </div>
       ) : (
@@ -130,7 +120,7 @@ export function GoalTreePanel(p: {
                   data-testid={`plan-goal-node-${g.id}`}
                   aria-current={sel ? "true" : undefined}
                   onClick={() => p.onSelectGoal(g.id)}
-                  className={`w-full rounded-lg border p-3 text-left transition-colors ${selCls(sel)}`}
+                  className={`w-full rounded-lg border p-3 text-left transition-colors ${selC(sel)}`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <span className="text-sm font-semibold leading-snug">
@@ -147,13 +137,13 @@ export function GoalTreePanel(p: {
                     {g.quarter && <span>{g.quarter}</span>}
                     <span className="inline-flex items-center gap-1">
                       <FolderKanban aria-hidden="true" className="size-3" />
-                      {t("collab.plan.projectsCount", {
+                      {tp("projectsCount", {
                         count: g.linked_project_count ?? 0,
                       })}
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <FileText aria-hidden="true" className="size-3" />
-                      {t("collab.plan.docsCount", { count: g.doc_count ?? 0 })}
+                      {tp("docsCount", { count: g.doc_count ?? 0 })}
                     </span>
                   </div>
                   <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
@@ -164,15 +154,15 @@ export function GoalTreePanel(p: {
                   </div>
                   {krs.length > 0 && (
                     <ul className="mt-2 space-y-1">
-                      {krs.map((kr) => (
+                      {krs.map((k) => (
                         <li
-                          key={kr.id}
+                          key={k.id}
                           className="flex items-center justify-between gap-2 text-xs text-muted-foreground"
                         >
-                          <span className="truncate">• {kr.title}</span>
-                          {kr.achieved && (
-                            <Badge variant="secondary" className={okCls}>
-                              {t("collab.plan.krAchieved")}
+                          <span className="truncate">• {k.title}</span>
+                          {k.achieved && (
+                            <Badge variant="secondary" className={okC}>
+                              {tp("krAchieved")}
                             </Badge>
                           )}
                         </li>

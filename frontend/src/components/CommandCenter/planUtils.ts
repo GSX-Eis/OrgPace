@@ -1,27 +1,26 @@
 import type {
+  PlanGoalNodeOut as N,
   PlanGoalDetailOut,
-  PlanGoalNodeOut,
   PlanLinkedProjectWorkloadOut,
 } from "@/client"
 
-export const DEFAULT_QUARTERS = [
-  "2026 Q1",
-  "2026 Q2",
-  "2026 Q3",
-  "2026 Q4",
-  "2027 Q1",
-] as const
-
-export const planKeys = {
-  tree: (orgId: string, quarter?: string, q?: string) =>
-    ["collab", orgId, "plan-goals", quarter ?? "", q ?? ""] as const,
-  detail: (orgId: string, goalId: string) =>
-    ["collab", orgId, "plan-goal", goalId] as const,
+export const DEFAULT_QUARTERS: readonly string[] =
+  "2026 Q1,2026 Q2,2026 Q3,2026 Q4,2027 Q1".split(",")
+const DOT: Record<string, string> = {
+  full: "bg-red-500",
+  blocked: "bg-amber-500",
+  free: "bg-emerald-500",
 }
 
-export function partitionPlanTree(items: readonly PlanGoalNodeOut[]) {
-  const northStars: PlanGoalNodeOut[] = []
-  const objectives: PlanGoalNodeOut[] = []
+export const planKeys = {
+  tree: (o: string, quarter?: string, q?: string) =>
+    ["collab", o, "plan-goals", quarter ?? "", q ?? ""] as const,
+  detail: (o: string, g: string) => ["collab", o, "plan-goal", g] as const,
+}
+
+export function partitionPlanTree(items: readonly N[]) {
+  const northStars: N[] = []
+  const objectives: N[] = []
   for (const n of items) {
     if (n.kind === "north_star") {
       northStars.push(n)
@@ -33,16 +32,16 @@ export function partitionPlanTree(items: readonly PlanGoalNodeOut[]) {
 }
 
 export function findPlanGoalById(
-  items: readonly PlanGoalNodeOut[],
+  items: readonly N[],
   id: string,
-  parentObjId?: string,
-): { node: PlanGoalNodeOut; parentObjectiveId?: string } | null {
+  parentObjectiveId?: string,
+): { node: N; parentObjectiveId?: string } | null {
   for (const n of items) {
-    if (n.id === id) return { node: n, parentObjectiveId: parentObjId }
+    if (n.id === id) return { node: n, parentObjectiveId }
     const hit = findPlanGoalById(
       n.children ?? [],
       id,
-      n.kind === "objective" ? n.id : parentObjId,
+      n.kind === "objective" ? n.id : parentObjectiveId,
     )
     if (hit) return hit
   }
@@ -50,12 +49,19 @@ export function findPlanGoalById(
 }
 
 export function resolveSelectedPlanGoal(
-  items: readonly PlanGoalNodeOut[],
+  items: readonly N[],
   requestedId?: string,
+  opts?: { overview?: boolean; fallbackItems?: readonly N[] },
 ) {
-  const { northStars, objectives } = partitionPlanTree(items)
+  const { northStars, objectives } = partitionPlanTree(
+    opts?.fallbackItems ?? items,
+  )
   const fallbackId = objectives[0]?.id ?? northStars[0]?.id
-  if (!requestedId) return { selectedId: fallbackId, requestedMissing: false }
+  if (!requestedId)
+    return {
+      selectedId: opts?.overview ? undefined : fallbackId,
+      requestedMissing: false,
+    }
   const hit = findPlanGoalById(items, requestedId)
   if (!hit) return { selectedId: fallbackId, requestedMissing: true }
   return {
@@ -68,60 +74,52 @@ export function resolveSelectedPlanGoal(
 }
 
 export function filterPlanTree(
-  items: readonly PlanGoalNodeOut[],
+  items: readonly N[],
   opts: { quarter?: string; q?: string },
-): PlanGoalNodeOut[] {
+): N[] {
   const qtr = opts.quarter?.trim() ?? ""
   const q = opts.q?.trim().toLowerCase() ?? ""
-  const match = (n: PlanGoalNodeOut) =>
+  const match = (n: N) =>
     !q ||
     n.title.toLowerCase().includes(q) ||
     (n.description ?? "").toLowerCase().includes(q)
-  const walk = (
-    n: PlanGoalNodeOut,
-    inherited: boolean,
-  ): PlanGoalNodeOut | null => {
+  const walk = (n: N, inherited: boolean): N | null => {
     const isNs = n.kind === "north_star"
     if (qtr && !isNs && (n.quarter ?? "") !== qtr) return null
     const hit = inherited || match(n)
     const kids = (n.children ?? [])
       .map((c) => walk(c, hit))
-      .filter((c): c is PlanGoalNodeOut => c !== null)
+      .filter((c): c is N => c !== null)
     if (
       (qtr && isNs && !kids.length) ||
       (q && !hit && !kids.length && (!qtr || !isNs))
     )
       return null
-    const pct =
+    const progress_percent =
       isNs && qtr && kids.length
         ? Math.round(
             kids.reduce((s, k) => s + (k.progress_percent ?? 0), 0) /
               kids.length,
           )
         : (n.progress_percent ?? 0)
-    return { ...n, progress_percent: pct, children: kids }
+    return { ...n, progress_percent, children: kids }
   }
-  return items
-    .map((n) => walk(n, false))
-    .filter((n): n is PlanGoalNodeOut => n !== null)
+  return items.map((n) => walk(n, false)).filter((n): n is N => n !== null)
 }
 
 export function summarizeObjectiveProgress(
-  goal: Pick<PlanGoalNodeOut | PlanGoalDetailOut, "progress_percent">,
-  krs: readonly PlanGoalNodeOut[] = [],
+  goal: Pick<N | PlanGoalDetailOut, "progress_percent">,
+  children: readonly N[] = [],
 ) {
-  if (!krs.length)
-    return {
-      achievedCount: 0,
-      totalCount: 0,
-      progressPercent: goal.progress_percent ?? 0,
-    }
-  const achievedCount = krs.filter((k) => Boolean(k.achieved)).length
-  return {
-    achievedCount,
-    totalCount: krs.length,
-    progressPercent: Math.round((100 * achievedCount) / krs.length),
-  }
+  const realKrs = children.filter((k) => k.kind === "key_result")
+  const achievedCount = realKrs.filter((k) => Boolean(k.achieved)).length
+  const progressPercent =
+    typeof goal.progress_percent === "number"
+      ? goal.progress_percent
+      : realKrs.length
+        ? Math.round((100 * achievedCount) / realKrs.length)
+        : 0
+  return { achievedCount, totalCount: realKrs.length, progressPercent }
 }
 
 export const validateDeriveProjectForm = (i: {
@@ -143,13 +141,7 @@ export const mergeQuarterOptions = (
 ) => [...new Set([...defs, ...avail])].sort()
 
 export const workloadDotClass = (s?: PlanLinkedProjectWorkloadOut["status"]) =>
-  s === "full"
-    ? "bg-red-500"
-    : s === "blocked"
-      ? "bg-amber-500"
-      : s === "free"
-        ? "bg-emerald-500"
-        : "bg-muted-foreground/50"
+  (s && DOT[s]) || "bg-muted-foreground/50"
 
 export function consumeCollabReturnFlag(
   storage: Pick<Storage, "getItem" | "setItem"> | undefined,

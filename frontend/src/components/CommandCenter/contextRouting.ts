@@ -13,7 +13,7 @@ export type ProjectRouteRef = {
   plan_goal_id?: string | null
 }
 export type PlanGoalRouteRef = { id: string; title?: string }
-export type PlanSearchParams = { quarter?: string; q?: string }
+export type PlanSearchParams = { quarter?: string; q?: string; overview?: "1" }
 export type CollabSearchParams = PlanSearchParams & {
   goal?: string
   tab?: CollabTab
@@ -69,6 +69,7 @@ export function validatePlanSearch(
   return {
     ...(hasStr(s.quarter) ? { quarter: s.quarter } : {}),
     ...(hasStr(s.q) ? { q: s.q } : {}),
+    ...(s.overview === "1" ? { overview: "1" } : {}),
   }
 }
 
@@ -188,8 +189,15 @@ export function switchViewTarget(
 ): CommandCenterDestination {
   const shared = clean({ quarter: ctx.quarter, q: ctx.q })
   if (targetView === "collab") {
-    if (ctx.view === "plan" && ctx.selectedPlanGoalId) {
-      return planGoalToCollabTarget(ctx.selectedPlanGoalId, shared)
+    if (ctx.view === "plan") {
+      const planShared = clean({ quarter: ctx.quarter })
+      return ctx.selectedPlanGoalId
+        ? planGoalToCollabTarget(ctx.selectedPlanGoalId, planShared)
+        : {
+            to: "/collab",
+            search: planShared,
+            href: buildHref("/collab", planShared),
+          }
     }
     if (
       ctx.view === "collab" &&
