@@ -121,6 +121,7 @@ def env() -> Generator[_Env]:
             ("mgr", e.oid, e.da, "部门A经理", M, e.da),
             ("mgr_b", e.oid, e.db_, "部门B经理", M, e.db_),
             ("ea", e.oid, e.da, "同部员工丙", None, None),
+            ("ea2", e.oid, e.da, "同部员工己", None, None),
             ("eb", e.oid, e.db_, "跨部员工丁", None, None),
             ("for", e.foid, df.id, "外租户戊", A, None),
         ):
@@ -135,7 +136,7 @@ def env() -> Generator[_Env]:
                 )
             )
         db.flush()
-        for rk in ("mgr", "ea", "eb"):
+        for rk in ("mgr", "ea", "ea2", "eb"):
             for i in range(5):
                 db.add(
                     cap.CapacityWeek(
@@ -925,8 +926,9 @@ def test_staffing_conflict_rollback_and_concurrency(
     _wk(db, env.oid, pg2, w2_h, "WiderHold", cm.WorkStatus.IN_PROGRESS, d6, d6_e)
     db.flush()
     _cmt(db, env.oid, env.pc, w_ea3, env.refs["ea"].eid, 30, d5_s, d6_e)
-    _cmt(db, env.oid, pg2, w2, env.refs["mgr"].eid, 50, d5_s, d6_e)
-    _cmt(db, env.oid, pg2, w2_h, env.refs["mgr"].eid, 40, d6, d6_e)
+    _cmt(db, env.oid, env.pc, w_ea3, env.refs["mgr"].eid, 30, d5_s, d6_e)
+    _cmt(db, env.oid, pg2, w2, env.refs["ea2"].eid, 50, d5_s, d6_e)
+    _cmt(db, env.oid, pg2, w2_h, env.refs["ea2"].eid, 40, d6, d6_e)
     db.commit()
     sid2w = next(
         s["id"]
@@ -941,7 +943,7 @@ def test_staffing_conflict_rollback_and_concurrency(
         for op in ops2w
     )
     assert {op["person_id"]: op["allocation_percent"] for op in ops2w} == {
-        str(env.refs["mgr"].eid): 30,
+        str(env.refs["ea2"].eid): 30,
         str(env.refs["eb"].eid): 20,
     }
     aud2w = db.get(AuditEvent, UUID(ad2w.json()["audit_event_id"]))
