@@ -510,7 +510,7 @@ for (const active of ["schedule", "workload", "dependency", "approvals"]) {
   equal(panelTxt(wb, "dependency").includes(i18n.t("collab.dependencyHint")) && panelTxt(wb, "dependency").includes("Core API → Web UI") && !panelTxt(wb, "dependency").includes(i18n.t("collab.workloadHint")), true);
   equal(Boolean(find(find(wb, (e) => e.type === TabsContent && e.props?.value === "approvals"), (e) => e.type === CollabApprovalPanel)), true);
 }
-deepEqual(calls, [{ goal: "g1", tab: "schedule", patch: undefined }, { goal: "g1", tab: "workload", patch: undefined }, { goal: "g1", tab: "dependency", patch: undefined }, { goal: "g1", tab: "approvals", patch: "p1" }]);
+deepEqual(calls, [{ goal: undefined, tab: "schedule", patch: undefined }, { goal: undefined, tab: "workload", patch: undefined }, { goal: undefined, tab: "dependency", patch: undefined }, { goal: undefined, tab: "approvals", patch: "p1" }]);
 st.goals = []; si = 0; states = [];
 const emptyWb = CollabWorkbench({ orgId: "o1", onSearchChange: () => {} });
 equal(panelTxt(emptyWb, "schedule").includes(i18n.t("collab.selectGoalPrompt")), true);
@@ -542,7 +542,23 @@ find(legWb, (e) => e.type?.name === "CommandCenterTopbar").props.onSwitchView("c
 si = 0; states = [];
 const clrWb = CollabWorkbench({ orgId: "o1", onSearchChange: () => {}, onNavigateCommandCenter: (t) => navLog.push(t) });
 find(clrWb, (e) => e.type?.name === "CommandCenterTopbar").props.onSwitchView("plan");
-deepEqual([navLog[0]?.search?.patch, navLog[0]?.search?.draft, navLog[1]?.to], ["patch-9", "draft-2", "/plan"]);`
+deepEqual([navLog[0]?.search?.patch, navLog[0]?.search?.draft, navLog[1]?.to], ["patch-9", "draft-2", "/plan"]);
+const tabNav = [];
+si = 0; states = [];
+const filteredLegacy = CollabWorkbench({
+  orgId: "o1",
+  selectedGoalId: "p1",
+  activeTab: "schedule",
+  searchQuery: "Beta",
+  onSearchChange: (next) => tabNav.push(next),
+});
+find(filteredLegacy, (e) => e.type === Tabs).props.onValueChange("workload");
+deepEqual([tabNav[0]?.goal, tabNav[0]?.tab, tabNav[0]?.q], ["p1", "workload", "Beta"]);
+const overviewNav = [];
+si = 0; states = [];
+const overviewWb = CollabWorkbench({ orgId: "o1", activeTab: "schedule", onSearchChange: (next) => overviewNav.push(next) });
+find(overviewWb, (e) => e.type === Tabs).props.onValueChange("workload");
+deepEqual([overviewNav[0]?.goal, overviewNav[0]?.tab], [undefined, "workload"]);`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,
       encoding: "utf8",

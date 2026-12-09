@@ -806,7 +806,12 @@ export function CollabWorkbench({
   ]
   const doneDraft = async (goal?: string, patch?: string) => {
     if (patch) await refresh()
-    const keep = { goal: currentGoalId, tab: activeTab, patch: selectedPatchId }
+    const keep = {
+      goal: selectedGoalId,
+      tab: activeTab,
+      patch: selectedPatchId,
+      ...sharedSearch,
+    }
     onSearchChange(patch ? { goal, tab: "approvals", patch } : keep)
   }
 
@@ -929,10 +934,7 @@ export function CollabWorkbench({
             value={tab}
             onValueChange={(next) =>
               onSearchChange({
-                goal:
-                  resolvedCtx.source === "plan-goal-query"
-                    ? selectedGoalId
-                    : currentGoalId,
+                goal: selectedGoalId,
                 tab: next as CollabTab,
                 patch: next === "approvals" ? selectedPatchId : undefined,
                 ...sharedSearch,
