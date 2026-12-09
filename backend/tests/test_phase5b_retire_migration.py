@@ -798,10 +798,10 @@ def test_ce2_preserves_retained_capacity_and_collab_tables_across_roundtrip(
                 policy,
                 event_row,
                 inbox,
-                goal,
             ]
         )
         db.flush()
+        insert_historical_rows(db, goal)
 
         carry_item = CapacityCarryOverItem(
             org_id=org.id,

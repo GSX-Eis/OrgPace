@@ -20,6 +20,14 @@ def _jlist() -> sa.Column[list[dict[str, JsonValue]]]:
     return sa.Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
 
 
+def _jstrlist() -> sa.Column[list[str]]:
+    return sa.Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+
+
+def _jdict() -> sa.Column[dict[str, JsonValue]]:
+    return sa.Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+
+
 class GoalStatus(StrEnum):
     DRAFT, ACTIVE, COMPLETED, CANCELLED = "draft", "active", "completed", "cancelled"
 
@@ -78,6 +86,29 @@ class ApprovalDecision(StrEnum):
     APPROVED, REJECTED = "approved", "rejected"
 
 
+class PlanGoalKind(StrEnum):
+    NORTH_STAR, OBJECTIVE, KEY_RESULT = "north_star", "objective", "key_result"
+
+
+class PlanDocKind(StrEnum):
+    PLAN, ADR, DECISION, NOTE = "plan", "adr", "decision", "note"
+
+
+class DispatchSuggestionKind(StrEnum):
+    WAKE_DOWNSTREAM = "wake_downstream"
+    CRITICAL_PATH_BLOCKER = "critical_path_blocker"
+    LOAD_REBALANCE = "load_rebalance"
+
+
+class DispatchSuggestionStatus(StrEnum):
+    PENDING, ADOPTED, AUTO_EXECUTED, IGNORED = (
+        "pending",
+        "adopted",
+        "auto_executed",
+        "ignored",
+    )
+
+
 _tfk, _mfk, _ix, _uq = tenant_fk, member_fk, sa.Index, sa.UniqueConstraint
 
 
@@ -124,9 +155,16 @@ class CollabGoal(TenantRecord, table=True):
             name="fk_collab_goal_context_department",
             ondelete="SET NULL (context_department_id)",
         ),
+        sa.ForeignKeyConstraint(
+            ["org_id", "plan_goal_id"],
+            ["collab_plan_goal.org_id", "collab_plan_goal.id"],
+            name="fk_collab_goal_plan_goal",
+            ondelete="SET NULL (plan_goal_id)",
+        ),
         _ck("target_end >= target_start", "ck_collab_goal_dates"),
         _ck("revision >= 1", "ck_collab_goal_revision"),
         _ix("ix_collab_goal_org_status", "org_id", "status"),
+        _ix("ix_collab_goal_org_plan_goal", "org_id", "plan_goal_id"),
     )
     title: str
     description: str = ""
@@ -138,6 +176,54 @@ class CollabGoal(TenantRecord, table=True):
     origin: str = "web"
     context_department_id: UUID | None = None
     revision: int = 1
+    plan_goal_id: UUID | None = None
+    auto_execute_enabled: bool = False
+
+
+class CollabPlanGoal(TenantRecord, table=True):
+    __tablename__ = "collab_plan_goal"
+    __table_args__ = (
+        _uq("org_id", "id"),
+        _tfk("parent_id", "collab_plan_goal"),
+        _mfk("owner_user_id"),
+        _ck(
+            "parent_id IS NULL OR parent_id <> id",
+            "ck_collab_plan_goal_parent_not_self",
+        ),
+        _ix("ix_collab_plan_goal_org_quarter", "org_id", "quarter"),
+        _ix("ix_collab_plan_goal_org_parent", "org_id", "parent_id"),
+    )
+    kind: PlanGoalKind = _ef(PlanGoalKind)
+    parent_id: UUID | None = None
+    quarter: str | None = None
+    title: str
+    description: str = ""
+    achieved: bool = False
+    sort_order: int = 0
+    owner_user_id: UUID
+
+
+class CollabPlanDoc(TenantRecord, table=True):
+    __tablename__ = "collab_plan_doc"
+    __table_args__ = (
+        _uq("org_id", "id"),
+        _tfk("plan_goal_id", "collab_plan_goal"),
+        _mfk("author_user_id"),
+        sa.ForeignKeyConstraint(
+            ["org_id", "source_project_id"],
+            ["collab_goal.org_id", "collab_goal.id"],
+            name="fk_collab_plan_doc_source_project",
+            ondelete="SET NULL (source_project_id)",
+        ),
+        _ix("ix_collab_plan_doc_org_plan_goal", "org_id", "plan_goal_id"),
+        _ix("ix_collab_plan_doc_org_source_project", "org_id", "source_project_id"),
+    )
+    plan_goal_id: UUID
+    title: str
+    doc_kind: PlanDocKind = _ef(PlanDocKind, PlanDocKind.NOTE)
+    content: str = Field(default="", sa_type=sa.Text())
+    author_user_id: UUID
+    source_project_id: UUID | None = None
 
 
 class CollabWork(TenantRecord, table=True):
@@ -285,3 +371,58 @@ class CollabPatchApproval(TenantRecord, table=True):
     decision: ApprovalDecision = _ef(ApprovalDecision)
     reason: str | None = None
     via: str = "web"
+
+
+class CollabDispatchSuggestion(TenantRecord, table=True):
+    """Persist dispatch suggestions; clearing work_id via SET NULL expires removed work targets."""
+
+    __tablename__ = "collab_dispatch_suggestion"
+    __table_args__ = (
+        _uq("org_id", "id"),
+        _tfk("project_id", "collab_goal"),
+        sa.ForeignKeyConstraint(
+            ["org_id", "work_id"],
+            ["collab_work.org_id", "collab_work.id"],
+            name="fk_collab_dispatch_suggestion_work",
+            ondelete="SET NULL (work_id)",
+        ),
+        _uq(
+            "org_id",
+            "project_id",
+            "fingerprint",
+            name="uq_collab_dispatch_suggestion_fingerprint",
+        ),
+        _ix(
+            "ix_collab_dispatch_suggestion_org_proj_status",
+            "org_id",
+            "project_id",
+            "status",
+        ),
+    )
+    project_id: UUID
+    work_id: UUID | None = None
+    suggestion_kind: DispatchSuggestionKind = _ef(DispatchSuggestionKind)
+    fingerprint: str
+    status: DispatchSuggestionStatus = _ef(
+        DispatchSuggestionStatus, DispatchSuggestionStatus.PENDING
+    )
+    is_critical: bool = False
+    action_summary: str
+    reason: str = ""
+    expected_benefit: str = ""
+    affected_project_ids: list[str] = Field(default_factory=list, sa_column=_jstrlist())
+    affected_employee_ids: list[str] = Field(
+        default_factory=list, sa_column=_jstrlist()
+    )
+    before_snapshot: dict[str, JsonValue] = Field(
+        default_factory=dict, sa_column=_jdict()
+    )
+    after_snapshot: dict[str, JsonValue] = Field(
+        default_factory=dict, sa_column=_jdict()
+    )
+    action_payload: dict[str, JsonValue] = Field(
+        default_factory=dict, sa_column=_jdict()
+    )
+    audit_event_id: UUID | None = None
+    resolved_by_user_id: UUID | None = None
+    resolved_at: datetime | None = _dtf()

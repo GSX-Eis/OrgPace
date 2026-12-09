@@ -540,4 +540,14 @@ EN: dict[str, str] = {
     "仅已有协作目标支持指定 patch_id": "patch_id is only supported for an existing collaboration goal",
     "协作方案未包含任何实际调整": "The collaboration plan contains no actual adjustments",
     "部分跨部门明细按隐私策略已扣留，暂不展示具体瓶颈人员明细。": "Some cross-department details are withheld under privacy policy; specific bottleneck person details are hidden.",
+    # Collaboration Planning
+    "系统账号不可操作规划目标": "System accounts cannot modify planning goals",
+    "未找到该规划目标": "Planning goal not found",
+    "规划目标标题不能为空": "Planning goal title cannot be empty",
+    "规划目标层级关系不合法": "Invalid planning goal hierarchy",
+    "北极星目标不能指定季度": "North star goals cannot specify a quarter",
+    "关键结果季度必须与所属目标一致": "Key result quarter must match its parent objective",
+    "文档标题不能为空": "Document title cannot be empty",
+    "未找到该协作项目": "Collaboration project not found",
+    "已归档项目": "Archived project",
 }
