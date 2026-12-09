@@ -924,8 +924,8 @@ def test_staffing_conflict_rollback_and_concurrency(
     _wk(db, env.oid, pg2, w2, "WiderReb", cm.WorkStatus.IN_PROGRESS, d5_s, d6_e)
     _wk(db, env.oid, pg2, w2_h, "WiderHold", cm.WorkStatus.IN_PROGRESS, d6, d6_e)
     db.flush()
-    _cmt(db, env.oid, pg2, w2, env.refs["ea"].eid, 50, d5_s, d6_e)
-    _cmt(db, env.oid, pg2, w2_h, env.refs["ea"].eid, 40, d6, d6_e)
+    _cmt(db, env.oid, pg2, w2, env.refs["mgr"].eid, 50, d5_s, d6_e)
+    _cmt(db, env.oid, pg2, w2_h, env.refs["mgr"].eid, 40, d6, d6_e)
     db.commit()
     sid2w = next(
         s["id"]
@@ -933,14 +933,14 @@ def test_staffing_conflict_rollback_and_concurrency(
         if s["work_id"] == str(w2) and s["suggestion_kind"] == "load_rebalance"
     )
     ad2w = _act(client, env, "admin", sid2w, "adopt")
-    assert ad2w.status_code == 200
+    assert ad2w.status_code == 200, ad2w.text
     _, ops2w = _patch_cmts(db, sid2w)
     assert len(ops2w) == 2 and all(
         op["start_date"] == d5_s.isoformat() and op["end_date"] == d6_e.isoformat()
         for op in ops2w
     )
     assert {op["person_id"]: op["allocation_percent"] for op in ops2w} == {
-        str(env.refs["ea"].eid): 30,
+        str(env.refs["mgr"].eid): 30,
         str(env.refs["eb"].eid): 20,
     }
     aud2w = db.get(AuditEvent, UUID(ad2w.json()["audit_event_id"]))
