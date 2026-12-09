@@ -984,8 +984,12 @@ def test_staffing_conflict_rollback_and_concurrency(
     )
 
 
+@pytest.mark.parametrize(
+    "term_st",
+    [cm.GoalStatus.COMPLETED, cm.GoalStatus.CANCELLED],
+)
 def test_complete_work_auth_tenant_state_and_non_human(
-    env: _Env, client: TestClient, db: Session
+    env: _Env, client: TestClient, db: Session, term_st: cm.GoalStatus
 ) -> None:
     pg_act, pg_term = uuid4(), uuid4()
     w_open, w_done, w_canc, w_term = uuid4(), uuid4(), uuid4(), uuid4()
@@ -999,7 +1003,7 @@ def test_complete_work_auth_tenant_state_and_non_human(
         D1,
         D2,
         did=env.da,
-        st=cm.GoalStatus.COMPLETED,
+        st=term_st,
     )
     db.flush()
     for gid, wid, st in (
@@ -1127,6 +1131,15 @@ def test_complete_work_manual_updates_progress_and_queues_wake(
     )
     res = _js(client, env, "mgr", "POST", f"/works/{w_up}/complete")
     assert res["id"] == str(w_up) and res["status"] == "done"
+    assert (
+        db.exec(
+            select(cm.CollabDispatchSuggestion).where(
+                cm.CollabDispatchSuggestion.org_id == env.oid,
+                cm.CollabDispatchSuggestion.project_id == g_id,
+            )
+        ).all()
+        == []
+    )
 
     aud = db.exec(
         select(AuditEvent).where(
@@ -1256,6 +1269,14 @@ def test_complete_work_auto_execute_wakes_downstream_only(
         and wake.status == cm.DispatchSuggestionStatus.AUTO_EXECUTED
     )
     assert staff and all(s.status == cm.DispatchSuggestionStatus.PENDING for s in staff)
+    reb = next(
+        s
+        for s in staff
+        if s.work_id == w_reb
+        and s.suggestion_kind == cm.DispatchSuggestionKind.LOAD_REBALANCE
+    )
+    assert reb.action_payload["source_project_id"] not in (None, str(g_id))
+    assert reb.status == cm.DispatchSuggestionStatus.PENDING
 
     aud = db.exec(
         select(AuditEvent).where(
