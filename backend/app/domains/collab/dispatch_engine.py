@@ -835,6 +835,26 @@ def _pending_payload_still_valid(
     return True
 
 
+def _payload_without_i18n(
+    payload: Mapping[str, JsonValue],
+) -> dict[str, JsonValue]:
+    return {k: v for k, v in payload.items() if k != "i18n"}
+
+
+def _same_action_spec(row: cm.CollabDispatchSuggestion, c: _Cand) -> bool:
+    return (
+        row.work_id == c.work_id
+        and row.is_critical == c.is_critical
+        and row.affected_project_ids == c.affected_project_ids
+        and row.affected_employee_ids == c.affected_employee_ids
+        and row.before_snapshot == c.before_snapshot
+        and row.after_snapshot == c.after_snapshot
+        and isinstance(row.action_payload, Mapping)
+        and _payload_without_i18n(row.action_payload)
+        == _payload_without_i18n(c.action_payload)
+    )
+
+
 def _sync_suggestions(
     db: Session,
     ctx: _Ctx,
@@ -866,13 +886,11 @@ def _sync_suggestions(
     db.flush()
     for c in cands:
         if (row := by_fp.get((c.project_id, c.fingerprint))) is not None:
-            if row.status == cm.DispatchSuggestionStatus.PENDING:
+            if row.status == cm.DispatchSuggestionStatus.PENDING and _same_action_spec(
+                row, c
+            ):
                 c_i18n = c.action_payload.get("i18n")
-                cur_i18n = (
-                    row.action_payload.get("i18n")
-                    if isinstance(row.action_payload, Mapping)
-                    else None
-                )
+                cur_i18n = row.action_payload.get("i18n")
                 if (
                     row.action_summary != c.action_summary
                     or row.reason != c.reason
@@ -883,14 +901,9 @@ def _sync_suggestions(
                     row.reason = c.reason
                     row.expected_benefit = c.expected_benefit
                     if c_i18n is not None:
-                        base_pay = (
-                            dict(row.action_payload)
-                            if isinstance(row.action_payload, Mapping)
-                            else {}
-                        )
-                        row.action_payload = {**base_pay, "i18n": c_i18n}
+                        row.action_payload = {**row.action_payload, "i18n": c_i18n}
                     db.add(row)
-            continue  # Never mutate ignored or resolved rows.
+            continue  # Never mutate ignored, resolved, or diverged valid pending rows.
         db.execute(
             pg_insert(DS)
             .values(
@@ -1155,11 +1168,7 @@ def _exec_staffing(
             )
         )
     )
-    safe_note = tr(
-        "调度建议分流：工作项「{title}」（{alloc}%）",
-        title=work.title,
-        alloc=alloc,
-    )
+    safe_note = f"调度建议分流：工作项「{work.title}」（{alloc}%）"
     pr = commit_gate.propose_patch(
         principal,
         db,

@@ -1693,3 +1693,184 @@ def test_bilingual_dispatch_suggestions_redaction_and_inbox(
     finally:
         _vis(db, env.oid, cap.VisibilityMode.OPEN)
         db.rollback()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("cand_alloc", "switch_cand", "exp_pct", "exp_member"),
+    [
+        (20, False, 20, "EmpA"),  # Identical spec upgrades legacy i18n/copy.
+        (
+            30,
+            False,
+            20,
+            "EmpA",
+        ),  # B1: diverged allocation keeps original copy + payload.
+        (
+            20,
+            True,
+            20,
+            "EmpA",
+        ),  # B2: diverged candidate keeps original copy + visibility.
+    ],
+)
+def test_sync_suggestions_diverged_pending_consistency(
+    cand_alloc: int, switch_cand: bool, exp_pct: int, exp_member: str
+) -> None:
+    d = date(2026, 12, 21)
+    oid, pid, wid, eid_a, eid_b, uid = [uuid4() for _ in range(6)]
+    emp_a = om.Employee(
+        org_id=oid, id=eid_a, department_id=uuid4(), display_name="EmpA"
+    )
+    ctx = de._Ctx(oid, {eid_a: emp_a}, {uid: emp_a}, {eid_a: uid}, de.utc_now())
+    cand_eid = eid_b if switch_cand else eid_a
+    cand_name = "SecretEmpB" if switch_cand else "EmpA"
+    s20_zh, _ = de.bilingual(
+        "为关键路径工作项「{title}」增派协助成员 {member}（{alloc}%）",
+        title="Task",
+        member="EmpA",
+        alloc=20,
+    )
+    sc_zh, sc_en = de.bilingual(
+        "为关键路径工作项「{title}」增派协助成员 {member}（{alloc}%）",
+        title="Task",
+        member=cand_name,
+        alloc=cand_alloc,
+    )
+    row = cm.CollabDispatchSuggestion(
+        org_id=oid,
+        project_id=pid,
+        work_id=wid,
+        suggestion_kind=cm.DispatchSuggestionKind.CRITICAL_PATH_BLOCKER,
+        fingerprint="fp1",
+        is_critical=True,
+        action_summary=s20_zh,
+        reason="关键路径工作项存在超期风险",
+        expected_benefit="分担 20% 工作量并缓解关键路径延期风险",
+        affected_project_ids=[str(pid)],
+        affected_employee_ids=[str(eid_a)],
+        before_snapshot={
+            "commitments": [{"employee_id": str(eid_a), "allocation_percent": 0}]
+        },
+        after_snapshot={
+            "commitments": [{"employee_id": str(eid_a), "allocation_percent": 20}]
+        },
+        action_payload={
+            "work_id": str(wid),
+            "candidate_employee_id": str(eid_a),
+            "allocation_percent": 20,
+            "start_date": d.isoformat(),
+            "end_date": (d + timedelta(days=1)).isoformat(),
+        },
+    )
+    cand = de._Cand(
+        pid,
+        wid,
+        cm.DispatchSuggestionKind.CRITICAL_PATH_BLOCKER,
+        "fp1",
+        True,
+        sc_zh,
+        "关键路径工作项存在超期风险",
+        f"分担 {cand_alloc}% 工作量并缓解关键路径延期风险",
+        [str(pid)],
+        [str(cand_eid)],
+        {"commitments": [{"employee_id": str(cand_eid), "allocation_percent": 0}]},
+        {
+            "commitments": [
+                {"employee_id": str(cand_eid), "allocation_percent": cand_alloc}
+            ]
+        },
+        {
+            "work_id": str(wid),
+            "candidate_employee_id": str(cand_eid),
+            "allocation_percent": cand_alloc,
+            "start_date": d.isoformat(),
+            "end_date": (d + timedelta(days=1)).isoformat(),
+            "i18n": de._i18n_dict(
+                sc_en,
+                "Critical-path work item is at risk of missing its deadline",
+                f"Share {cand_alloc}%",
+            ),
+        },
+    )
+    by_pw = {
+        (str(eid_a), d): de.sc.PersonWeekLoad(
+            str(eid_a), d, 0, 0, 0, 70, 100, 30, False, False, False, 0, ()
+        )
+    }
+
+    class _Res:
+        def all(self) -> list[cm.CollabDispatchSuggestion]:
+            return [row]
+
+    class _FakeDB:
+        def exec(self, _q: Any) -> _Res:
+            return _Res()
+
+        def flush(self) -> None:
+            pass
+
+        def add(self, _x: Any) -> None:
+            pass
+
+        def delete(self, _x: Any) -> None:
+            raise AssertionError("valid pending row should not be deleted")
+
+    de._sync_suggestions(_FakeDB(), ctx, [pid], [cand], de.sc.WorldGraph(), by_pw)  # type: ignore[arg-type]
+    assert f"{exp_pct}%" in row.action_summary and exp_member in row.action_summary
+    assert row.action_payload["allocation_percent"] == exp_pct
+    assert row.affected_employee_ids == [str(eid_a)]
+    assert row.after_snapshot["commitments"][0]["allocation_percent"] == exp_pct  # type: ignore[index]
+    if cand_alloc == 20 and not switch_cand:
+        assert row.action_payload["i18n"]["action_summary_en"] == sc_en  # type: ignore[index]
+    else:
+        assert "i18n" not in row.action_payload
+
+
+def test_pending_copy_matches_allocation(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    d = _WK1 + timedelta(days=49)
+    pg, wid = uuid4(), uuid4()
+    eid = env.refs["ea2"].eid
+    _goal(db, env.oid, pg, "P", env.refs["mgr"].uid, d, d + timedelta(days=1))
+    db.flush()
+    _wk(
+        db,
+        env.oid,
+        pg,
+        wid,
+        "Task",
+        cm.WorkStatus.IN_PROGRESS,
+        d,
+        d + timedelta(days=2),
+    )
+    cw = cap.CapacityWeek(
+        org_id=env.oid,
+        employee_id=eid,
+        week_start=d,
+        other_percent=50,
+        confirmed_by_user_id=env.refs["admin"].uid,
+    )
+    db.add(cw)
+    db.commit()
+
+    def suggestion(lang: str) -> dict[str, Any]:
+        return next(
+            s
+            for s in _ov(client, env, "admin", pg, lang=lang)["suggestions"]
+            if s["suggestion_kind"] == "critical_path_blocker"
+        )
+
+    assert "20%" in suggestion("zh-CN")["action_summary"]
+    cw.other_percent = 40
+    db.add(cw)
+    db.commit()
+    for lang in ("zh-CN", "en"):
+        s = suggestion(lang)
+        db.expire_all()
+        row = db.get(cm.CollabDispatchSuggestion, UUID(s["id"]))
+        assert row is not None
+        pct = row.action_payload["allocation_percent"]
+        assert f"{pct}%" in s["action_summary"] and f"{pct}%" in s["expected_benefit"]
+        assert s["after_snapshot"]["commitments"][0]["allocation_percent"] == pct

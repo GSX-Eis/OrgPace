@@ -586,6 +586,5 @@ EN: dict[str, str] = {
     "{from_member} 峰值负荷 {peak}% 超过常规上限 {cap}%，{to_member} 具备 {free}% 空闲配额": "{from_member} peak load ({peak}%) exceeds regular cap ({cap}%), while {to_member} has {free}% free capacity",
     "目标成员峰值负荷预计由 {peak}% 降至 {after}%": "Target member peak load is projected to drop from {peak}% to {after}%",
     "工作项「{title}」已推进为进行中": 'Work item "{title}" moved to in progress',
-    "调度建议分流：工作项「{title}」（{alloc}%）": 'Dispatch rebalance: work item "{title}" ({alloc}%)',
     "已提交「{title}」跨项目人员调度方案（{alloc}%）": 'Submitted staffing rebalance for "{title}" ({alloc}%)',
 }
