@@ -208,6 +208,9 @@ class GoalSummary(_Out):
     context_department_id: UUID | None = None
     revision: int
     created_at: datetime
+    plan_goal_id: UUID | None = None
+    plan_goal_title: str | None = None
+    auto_execute_enabled: bool = False
 
 
 class CollaboratorCandidateOut(_Out):
@@ -383,18 +386,35 @@ def _vis_u(
     return None, None, True
 
 
+def _plan_titles(
+    db: Session, oid: UUID, goals: Sequence[cm.CollabGoal]
+) -> dict[UUID, str]:
+    pids = {g.plan_goal_id for g in goals if g.plan_goal_id is not None}
+    if not pids:
+        return {}
+    PG = cm.CollabPlanGoal
+    q = select(PG.id, PG.title).where(PG.org_id == oid, col(PG.id).in_(list(pids)))
+    return dict(db.exec(q).all())
+
+
 def _gsum(
     g: cm.CollabGoal,
     p: Principal,
     m: cp.VisibilityMode,
     u_map: Mapping[UUID, om.Employee | None],
     gp: bool,
+    plan_titles: Mapping[UUID, str] | None = None,
 ) -> tuple[GoalSummary, bool]:
     uid, uname, red = _vis_u(p, m, g.owner_user_id, u_map, gp)
     u: dict[str, Any] = {
         "owner_user_id": uid,
         "owner_name": uname,
         "is_owner": p.user_id == g.owner_user_id,
+        "plan_goal_title": (
+            plan_titles.get(g.plan_goal_id)
+            if g.plan_goal_id is not None and plan_titles is not None
+            else None
+        ),
     }
     return GoalSummary.model_validate(g).model_copy(update=u), red
 
@@ -444,7 +464,8 @@ def list_goals(
     if status is not None:
         q = q.where(CG.status == status)
     rows = session.exec(q.order_by(col(CG.created_at).desc(), col(CG.id))).all()
-    return [_gsum(g, principal, vis, u_map, gp)[0] for g in rows]
+    pt = _plan_titles(session, principal.org_id, rows)
+    return [_gsum(g, principal, vis, u_map, gp, pt)[0] for g in rows]
 
 
 def list_collaborator_candidates(
@@ -511,7 +532,8 @@ def get_goal_detail(
     works = _grows(session, CW, oid, goal_id, col(CW.window_start), col(CW.id))
     rels = _grows(session, CR, oid, goal_id, col(CR.id))
     cmts = _grows(session, CC, oid, goal_id, col(CC.start_date), col(CC.id))
-    summary, red = _gsum(goal, principal, vis, u_map, gp)
+    pt = _plan_titles(session, oid, [goal])
+    summary, red = _gsum(goal, principal, vis, u_map, gp, pt)
 
     rels_out, seen_r = [], set()
     for r in rels:
