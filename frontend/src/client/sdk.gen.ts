@@ -260,6 +260,9 @@ import type {
   changeRequestsReadRequestTimelineData,
   changeRequestsReadRequestTimelineErrors,
   changeRequestsReadRequestTimelineResponses,
+  collabAdoptDispatchSuggestionData,
+  collabAdoptDispatchSuggestionErrors,
+  collabAdoptDispatchSuggestionResponses,
   collabCompleteCollabCommitmentData,
   collabCompleteCollabCommitmentErrors,
   collabCompleteCollabCommitmentResponses,
@@ -299,9 +302,15 @@ import type {
   collabGetCollabSettingsData,
   collabGetCollabSettingsErrors,
   collabGetCollabSettingsResponses,
+  collabGetDispatchOverviewData,
+  collabGetDispatchOverviewErrors,
+  collabGetDispatchOverviewResponses,
   collabGetPlanGoalDetailData,
   collabGetPlanGoalDetailErrors,
   collabGetPlanGoalDetailResponses,
+  collabIgnoreDispatchSuggestionData,
+  collabIgnoreDispatchSuggestionErrors,
+  collabIgnoreDispatchSuggestionResponses,
   collabLinkCollabCommitmentTaskData,
   collabLinkCollabCommitmentTaskErrors,
   collabLinkCollabCommitmentTaskResponses,
@@ -347,9 +356,15 @@ import type {
   collabReadWorkloadOutputData,
   collabReadWorkloadOutputErrors,
   collabReadWorkloadOutputResponses,
+  collabRestoreDispatchSuggestionData,
+  collabRestoreDispatchSuggestionErrors,
+  collabRestoreDispatchSuggestionResponses,
   collabSubmitCollabDraftCardData,
   collabSubmitCollabDraftCardErrors,
   collabSubmitCollabDraftCardResponses,
+  collabToggleProjectAutoExecuteData,
+  collabToggleProjectAutoExecuteErrors,
+  collabToggleProjectAutoExecuteResponses,
   collabUpdatePlanGoalData,
   collabUpdatePlanGoalErrors,
   collabUpdatePlanGoalResponses,
@@ -1211,6 +1226,100 @@ export class CapacityService {
 }
 
 export class CollabService {
+  /**
+   * Get Dispatch Overview
+   */
+  public static getDispatchOverview<ThrowOnError extends boolean = true>(
+    options: Options<collabGetDispatchOverviewData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      collabGetDispatchOverviewResponses,
+      collabGetDispatchOverviewErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/dispatch-overview",
+      ...options,
+    })
+  }
+
+  /**
+   * Adopt Dispatch Suggestion
+   */
+  public static adoptDispatchSuggestion<ThrowOnError extends boolean = true>(
+    options: Options<collabAdoptDispatchSuggestionData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabAdoptDispatchSuggestionResponses,
+      collabAdoptDispatchSuggestionErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/dispatch-suggestions/{suggestion_id}/adopt",
+      ...options,
+    })
+  }
+
+  /**
+   * Ignore Dispatch Suggestion
+   */
+  public static ignoreDispatchSuggestion<ThrowOnError extends boolean = true>(
+    options: Options<collabIgnoreDispatchSuggestionData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabIgnoreDispatchSuggestionResponses,
+      collabIgnoreDispatchSuggestionErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/dispatch-suggestions/{suggestion_id}/ignore",
+      ...options,
+    })
+  }
+
+  /**
+   * Restore Dispatch Suggestion
+   */
+  public static restoreDispatchSuggestion<ThrowOnError extends boolean = true>(
+    options: Options<collabRestoreDispatchSuggestionData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabRestoreDispatchSuggestionResponses,
+      collabRestoreDispatchSuggestionErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/dispatch-suggestions/{suggestion_id}/restore",
+      ...options,
+    })
+  }
+
+  /**
+   * Toggle Project Auto Execute
+   */
+  public static toggleProjectAutoExecute<ThrowOnError extends boolean = true>(
+    options: Options<collabToggleProjectAutoExecuteData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).put<
+      collabToggleProjectAutoExecuteResponses,
+      collabToggleProjectAutoExecuteErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/projects/{project_id}/auto-execute",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
+    })
+  }
+
   /**
    * Read Schedule Output
    */
