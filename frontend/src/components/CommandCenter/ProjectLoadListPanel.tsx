@@ -152,19 +152,23 @@ export function ProjectLoadListPanel({
           })}
         </ul>
       )}
-      {canArchiveDecision && (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          data-testid="collab-archive-decision-btn"
-          className="w-full justify-center text-xs"
-          onClick={onOpenArchiveDecision}
-        >
-          <Archive aria-hidden="true" className="size-3.5" />
-          {t("collab.dispatch.archiveDecisionBtn")}
-        </Button>
-      )}
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        data-testid="collab-archive-decision-btn"
+        disabled={!canArchiveDecision}
+        title={
+          canArchiveDecision
+            ? undefined
+            : t("collab.dispatch.archiveRequiresBindingHint")
+        }
+        className="w-full justify-center text-xs"
+        onClick={onOpenArchiveDecision}
+      >
+        <Archive aria-hidden="true" className="size-3.5" />
+        {t("collab.dispatch.archiveDecisionBtn")}
+      </Button>
     </SectionCard>
   )
 }

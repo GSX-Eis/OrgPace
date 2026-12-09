@@ -35,6 +35,8 @@ export function ScheduleTab({
   goalId,
   goalDetail,
   planGoalId,
+  ganttGoalIds,
+  planGoalByProjectId,
   focusedProjectId,
   onBackToPlan,
 }: {
@@ -42,39 +44,60 @@ export function ScheduleTab({
   goalId: string
   goalDetail?: GoalDetail
   planGoalId?: string | null
+  ganttGoalIds?: readonly string[]
+  planGoalByProjectId?: ReadonlyMap<string, string | null | undefined>
   focusedProjectId?: string
   onBackToPlan?: (projectId: string, planGoalId?: string | null) => void
 }) {
   const { t } = useTranslation()
+  const laneIds = Array.from(
+    new Set(ganttGoalIds?.length ? ganttGoalIds : [goalId]),
+  )
+  const multiLane = laneIds.length > 1
+  const readSched = (ids: readonly string[]) => async () =>
+    (
+      await CollabService.readScheduleOutput({
+        path: { org_id: orgId },
+        query: { goal_ids: [...ids] },
+      })
+    ).data
+  const readDep = (ids: readonly string[]) => async () =>
+    (
+      await CollabService.readDependencyOutput({
+        path: { org_id: orgId },
+        query: { goal_ids: [...ids] },
+      })
+    ).data
   const q = useQuery({
     queryKey: ["collab", orgId, "goal", goalId, "schedule"] as const,
-    queryFn: async () =>
-      (
-        await CollabService.readScheduleOutput({
-          path: { org_id: orgId },
-          query: { goal_ids: [goalId] },
-        })
-      ).data,
+    queryFn: readSched([goalId]),
   })
   const depQ = useQuery({
     queryKey: ["collab", orgId, "goal", goalId, "dependency", "goal"] as const,
-    queryFn: async () =>
-      (
-        await CollabService.readDependencyOutput({
-          path: { org_id: orgId },
-          query: { goal_ids: [goalId] },
-        })
-      ).data,
+    queryFn: readDep([goalId]),
+  })
+  const ganttSchedQ = useQuery({
+    queryKey: ["collab", orgId, "gantt", "schedule", ...laneIds] as const,
+    queryFn: readSched(laneIds),
+    enabled: multiLane,
+  })
+  const ganttDepQ = useQuery({
+    queryKey: ["collab", orgId, "gantt", "dependency", ...laneIds] as const,
+    queryFn: readDep(laneIds),
+    enabled: multiLane,
   })
   if (q.isPending) return <ProfileLoading />
   if (q.isError) return <ProfileError retry={() => q.refetch()} />
 
   const d = q.data
+  const gSched = multiLane ? ganttSchedQ.data : d
+  const gDep = multiLane ? ganttDepQ.data : depQ.data
   const ganttData = fromScheduleAndDependency({
     goalDetail,
-    scheduleOutput: d,
-    dependencyOutput: depQ.data,
+    scheduleOutput: gSched,
+    dependencyOutput: gDep,
     planGoalId,
+    planGoalByProjectId,
   })
   const goal = d.goals?.find((g) => g.goal_id === goalId) ?? d.goals?.[0]
   const works = goal?.works ?? []
@@ -153,13 +176,28 @@ export function ScheduleTab({
           </span>
         ))}
       </div>
-      {works.length > 0 &&
-        (depQ.isError ? (
-          <ProfileError retry={() => depQ.refetch()} />
-        ) : depQ.isPending ||
-          !depQ.data ||
-          Array.isArray(depQ.data) ||
-          !goalDetail ? (
+      {(works.length > 0 ||
+        ganttData.projects.some((p) => p.works.length > 0) ||
+        (multiLane && (ganttSchedQ.isPending || ganttDepQ.isPending))) &&
+        ((
+          multiLane
+            ? ganttSchedQ.isError || ganttDepQ.isError
+            : depQ.isError
+        ) ? (
+          <ProfileError
+            retry={() =>
+              void (multiLane
+                ? Promise.all([ganttSchedQ.refetch(), ganttDepQ.refetch()])
+                : depQ.refetch())
+            }
+          />
+        ) : !goalDetail ||
+          !gSched ||
+          !gDep ||
+          Array.isArray(gDep) ||
+          (multiLane
+            ? ganttSchedQ.isPending || ganttDepQ.isPending
+            : depQ.isPending) ? (
           <ProfileLoading />
         ) : (
           <DailyGantt

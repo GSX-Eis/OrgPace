@@ -1,4 +1,5 @@
 import {
+  type QueryClient,
   type UseMutationResult,
   useMutation,
   useQuery,
@@ -12,6 +13,7 @@ import { toast } from "sonner"
 import {
   CollabService,
   type DispatchAuditOut,
+  type DispatchOverviewOut,
   type DispatchSuggestionOut,
   type DraftCardOut,
   type GoalCreateInput,
@@ -154,6 +156,30 @@ export const resolveGoalId = (
   selected && goals.some((g) => g.id === selected) ? selected : goals[0]?.id
 export const resolveTab = (tab?: CollabTab, patch?: string): CollabTab =>
   tab ?? (patch ? "approvals" : "schedule")
+export const autoExecutedAuditSignature = (
+  overview?: DispatchOverviewOut | null,
+): string =>
+  (overview?.suggestions ?? [])
+    .filter((s) => s.status === "auto_executed")
+    .map((s) => `${s.id}:${s.audit_event_id ?? ""}`)
+    .sort()
+    .join("|")
+export async function reconcileDispatchOverviewCache(
+  qc: QueryClient,
+  orgId: string,
+  prev?: DispatchOverviewOut | null,
+  next?: DispatchOverviewOut | null,
+): Promise<boolean> {
+  const nextSig = autoExecutedAuditSignature(next)
+  if (!nextSig || nextSig === autoExecutedAuditSignature(prev)) return false
+  await qc.invalidateQueries({
+    predicate: ({ queryKey: k }) =>
+      Array.isArray(k) &&
+      ((k[0] === "inbox" && k[1] === orgId) ||
+        (k[0] === "collab" && k[1] === orgId && k[2] !== "dispatch-overview")),
+  })
+  return true
+}
 export const buildGoalInput = (fd: FormData): GoalCreateInput => ({
   title: val(fd, "title"),
   description: val(fd, "description"),
@@ -594,8 +620,16 @@ export function CollabWorkbench({
   })
   const dispatchQuery = useQuery({
     queryKey: ["collab", orgId, "dispatch-overview"] as const,
-    queryFn: async () =>
-      (await CollabService.getDispatchOverview({ path })).data,
+    queryFn: async () => {
+      const prev = client.getQueryData<DispatchOverviewOut>([
+        "collab",
+        orgId,
+        "dispatch-overview",
+      ])
+      const data = (await CollabService.getDispatchOverview({ path })).data
+      await reconcileDispatchOverviewCache(client, orgId, prev, data)
+      return data
+    },
   })
   const auditsQuery = useQuery({
     queryKey: ["collab", orgId, "dispatch-audits"] as const,
@@ -743,12 +777,26 @@ export function CollabWorkbench({
     new Set(allGoals.map((g) => g.id)),
   )
   const visibleProjects = resolvedCtx.focusedProjectId
-    ? goals.filter((g) => g.id === resolvedCtx.focusedProjectId)
+    ? allGoals.filter((g) => g.id === resolvedCtx.focusedProjectId)
     : goals
   const currentProject = allGoals.find((g) => g.id === currentGoalId)
   const currentPlanGoalId =
     currentProject?.plan_goal_id ?? resolvedCtx.filterPlanGoalId
-  const archivePlanGoalId = currentPlanGoalId ?? flatPlanGoals[0]?.id
+  const archivePlanGoalId = currentPlanGoalId
+  const planGoalByProjectId = new Map(
+    allGoals.map((g) => [g.id, g.plan_goal_id] as const),
+  )
+  const ganttGoalIds = resolvedCtx.focusedProjectId
+    ? currentGoalId
+      ? [currentGoalId]
+      : []
+    : visibleProjects.map((p) => p.id)
+  const openAuditDrawer = () => {
+    setAuditOpen(true)
+    void client.invalidateQueries({
+      queryKey: ["collab", orgId, "dispatch-audits"],
+    })
+  }
   const sharedSearch = {
     ...(quarter ? { quarter } : {}),
     ...(searchQuery ? { q: searchQuery } : {}),
@@ -983,6 +1031,9 @@ export function CollabWorkbench({
               projectChipToCollabTarget(projectId, {
                 tab,
                 ...sharedSearch,
+                q: goals.some((g) => g.id === projectId)
+                  ? searchQuery
+                  : undefined,
               }),
             )
           }
@@ -1016,6 +1067,8 @@ export function CollabWorkbench({
                   goalId={currentGoalId!}
                   goalDetail={d}
                   planGoalId={currentPlanGoalId}
+                  ganttGoalIds={ganttGoalIds}
+                  planGoalByProjectId={planGoalByProjectId}
                   focusedProjectId={resolvedCtx.focusedProjectId}
                   onBackToPlan={
                     onNavigateCommandCenter
@@ -1086,7 +1139,7 @@ export function CollabWorkbench({
             isPending={dispatchQuery.isPending}
             isError={dispatchQuery.isError}
             onRetry={() => void dispatchQuery.refetch()}
-            onOpenAudit={() => setAuditOpen(true)}
+            onOpenAudit={openAuditDrawer}
           />
         </div>
       </div>

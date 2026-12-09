@@ -4,30 +4,23 @@ import type { DispatchAuditOut } from "@/client"
 import { SideDrawer } from "@/components/Common/WorkbenchPrimitives"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import { Badge } from "@/components/ui/badge"
-import { getLocale } from "@/i18n"
+import i18n, { getLocale } from "@/i18n"
 
+const keysMap = (prefix: string, keys: string) =>
+  Object.fromEntries(keys.split(",").map((k) => [k, `${prefix}.${k}`]))
 const ACTION_KEYS: Record<string, string> = {
   "collab.dispatch_adopted": "collab.dispatch.actions.adopted",
   "collab.dispatch_auto_executed": "collab.dispatch.actions.auto_executed",
   "collab.dispatch_auto_toggled": "collab.dispatch.actions.auto_toggled",
 }
-const TRIGGER_KEYS: Record<string, string> = {
-  wake_downstream: "collab.dispatch.triggers.wake_downstream",
-  critical_path_blocker: "collab.dispatch.triggers.critical_path_blocker",
-  load_rebalance: "collab.dispatch.triggers.load_rebalance",
-  auto_execute_toggle: "collab.dispatch.triggers.auto_execute_toggle",
-}
-const ROLE_KEYS: Record<string, string> = {
-  project_owner: "collab.dispatch.roles.project_owner",
-  assignee: "collab.dispatch.roles.assignee",
-  moved_member: "collab.dispatch.roles.moved_member",
-  source_owner: "collab.dispatch.roles.source_owner",
-  target_owner: "collab.dispatch.roles.target_owner",
-  member: "collab.dispatch.roles.member",
-  manager: "collab.dispatch.roles.manager",
-  affected_member: "collab.dispatch.roles.affected_member",
-  owner: "collab.dispatch.roles.owner",
-}
+const TRIGGER_KEYS = keysMap(
+  "collab.dispatch.triggers",
+  "wake_downstream,critical_path_blocker,load_rebalance,auto_execute_toggle",
+)
+const ROLE_KEYS = keysMap(
+  "collab.dispatch.roles",
+  "project_owner,assignee,moved_member,source_owner,target_owner,member,manager,affected_member,owner",
+)
 
 export const formatDispatchRole = (
   role: string | null | undefined,
@@ -47,18 +40,49 @@ export const formatAuditTrigger = (trigger: string, t: TFunction) => {
   return k ? t(k) : trigger || "—"
 }
 
-export function formatSnapshot(val: unknown): string {
+const SNAP_KEYS = keysMap(
+  "collab.dispatch.snapshotKeys",
+  "project_id,work_id,status,auto_execute_enabled,commitments,employee_id,allocation_percent,start_date,end_date",
+)
+const SNAP_VALS = keysMap(
+  "collab.dispatch.snapshotValues",
+  "open,in_progress,done,completed,cancelled,pending,active,adopted,ignored,auto_executed",
+)
+
+export type SnapshotFormatContext = {
+  t?: TFunction
+  names?: ReadonlyMap<string, string>
+  projects?: ReadonlyMap<string, string>
+}
+
+export function formatSnapshot(
+  val: unknown,
+  ctx?: SnapshotFormatContext,
+): string {
+  const tr = (k: string) => (ctx?.t ? ctx.t(k) : i18n.t(k))
   if (val === null || val === undefined) return "—"
+  if (typeof val === "boolean")
+    return tr(`collab.dispatch.snapshotValues.${val ? "true" : "false"}`)
   if (typeof val !== "object") return String(val)
   if (Array.isArray(val))
-    return val.length ? val.map(formatSnapshot).join(", ") : "—"
+    return val.length ? val.map((x) => formatSnapshot(x, ctx)).join("; ") : "—"
   const entries = Object.entries(val as Record<string, unknown>)
   return entries.length
     ? entries
-        .map(
-          ([k, v]) =>
-            `${k}: ${typeof v === "object" && v !== null ? JSON.stringify(v) : String(v)}`,
-        )
+        .map(([k, v]) => {
+          const label = SNAP_KEYS[k] ? tr(SNAP_KEYS[k]) : k
+          const fmt =
+            k === "status" && typeof v === "string" && SNAP_VALS[v]
+              ? tr(SNAP_VALS[v])
+              : k === "project_id" && typeof v === "string"
+                ? (ctx?.projects?.get(v) ?? v)
+                : k === "employee_id" && typeof v === "string"
+                  ? (ctx?.names?.get(v) ?? v)
+                  : k === "allocation_percent" && typeof v === "number"
+                    ? `${v}%`
+                    : formatSnapshot(v, ctx)
+          return `${label}: ${fmt}`
+        })
         .join(" · ")
     : "—"
 }
@@ -147,10 +171,25 @@ export function DispatchAuditDrawer({
                 ],
                 ["mode", t("collab.dispatch.auditFields.mode"), item.mode],
               ]
+              const snapCtx: SnapshotFormatContext = {
+                t,
+                names: new Map(
+                  (item.affected_people ?? []).flatMap((p) =>
+                    p.employee_id ? [[p.employee_id, p.display_name]] : [],
+                  ),
+                ),
+                projects: new Map(
+                  (item.affected_projects ?? []).flatMap((p) =>
+                    p.project_id ? [[p.project_id, p.title]] : [],
+                  ),
+                ),
+              }
               return (
                 <li
                   key={item.id}
                   data-testid="dispatch-audit-item"
+                  data-audit-id={item.id}
+                  data-audit-trigger={item.trigger}
                   data-audit-mode={item.mode}
                   className="overflow-hidden rounded-lg border border-surface-border bg-muted/20 text-xs"
                 >
@@ -194,10 +233,10 @@ export function DispatchAuditDrawer({
                       </dt>
                       <dd className="space-y-0.5 font-mono text-[11px]">
                         <div className="text-destructive line-through">
-                          {formatSnapshot(item.before)}
+                          {formatSnapshot(item.before, snapCtx)}
                         </div>
                         <div className="text-emerald-700 dark:text-emerald-300">
-                          {formatSnapshot(item.after)}
+                          {formatSnapshot(item.after, snapCtx)}
                         </div>
                       </dd>
                     </div>

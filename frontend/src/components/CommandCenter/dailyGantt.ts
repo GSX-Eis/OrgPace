@@ -154,12 +154,14 @@ export function fromScheduleAndDependency({
   dependencyOutput,
   fallbackTitle,
   planGoalId,
+  planGoalByProjectId,
 }: {
   goalDetail?: GoalDetail
   scheduleOutput?: ScheduleOutput | null
   dependencyOutput?: DependencyOutput | null
   fallbackTitle?: string
   planGoalId?: string | null
+  planGoalByProjectId?: ReadonlyMap<string, string | null | undefined>
 }): {
   projects: DailyGanttProjectInput[]
   dependency?: DailyGanttDependencyInput
@@ -171,48 +173,63 @@ export function fromScheduleAndDependency({
     ),
     ...(scheduleOutput?.work_titles ?? {}),
   }
-  const projects: DailyGanttProjectInput[] = goalDetail
-    ? (() => {
-        const sg = schedGoals.find((g) => g.goal_id === goalDetail.id)
-        const swMap = new Map((sg?.works ?? []).map((w) => [w.work_id, w]))
-        return [
-          {
-            id: goalDetail.id,
-            title: goalDetail.title,
-            target_start: goalDetail.target_start,
-            target_end: goalDetail.target_end,
-            milestone_start: sg?.milestone_start,
-            milestone_end: sg?.milestone_end,
-            plan_goal_id: planGoalId,
-            works: (goalDetail.works ?? []).map((w) => ({
-              id: w.id,
-              parent_work_id: w.parent_work_id ?? null,
-              title: w.title,
-              window_start: swMap.get(w.id)?.milestone_start ?? w.window_start,
-              window_end: swMap.get(w.id)?.milestone_end ?? w.window_end,
-              status: w.status,
-            })),
-          },
-        ]
-      })()
-    : schedGoals.map((sg) => ({
-        id: sg.goal_id,
-        title:
-          scheduleOutput?.goal_titles?.[sg.goal_id] ??
-          fallbackTitle ??
-          sg.goal_id,
-        target_start: sg.target_start,
-        target_end: sg.target_end,
-        milestone_start: sg.milestone_start,
-        milestone_end: sg.milestone_end,
-        plan_goal_id: planGoalId,
-        works: sg.works.map((w) => ({
-          id: w.work_id,
-          title: workTitles[w.work_id] ?? w.work_id,
-          window_start: w.milestone_start,
-          window_end: w.milestone_end,
-        })),
-      }))
+  const detailOnly = (): DailyGanttProjectInput | null =>
+    goalDetail
+      ? {
+          id: goalDetail.id,
+          title: goalDetail.title,
+          target_start: goalDetail.target_start,
+          target_end: goalDetail.target_end,
+          plan_goal_id:
+            planGoalByProjectId?.get(goalDetail.id) ?? planGoalId ?? undefined,
+          works: (goalDetail.works ?? []).map((w) => ({
+            id: w.id,
+            parent_work_id: w.parent_work_id ?? null,
+            title: w.title,
+            window_start: w.window_start,
+            window_end: w.window_end,
+            status: w.status,
+          })),
+        }
+      : null
+  const projects: DailyGanttProjectInput[] = schedGoals.map((sg) => {
+    const det =
+      goalDetail && sg.goal_id === goalDetail.id ? goalDetail : undefined
+    const swMap = new Map(sg.works.map((w) => [w.work_id, w]))
+    return {
+      id: sg.goal_id,
+      title:
+        det?.title ??
+        scheduleOutput?.goal_titles?.[sg.goal_id] ??
+        fallbackTitle ??
+        sg.goal_id,
+      target_start: det?.target_start ?? sg.target_start,
+      target_end: det?.target_end ?? sg.target_end,
+      milestone_start: sg.milestone_start,
+      milestone_end: sg.milestone_end,
+      plan_goal_id:
+        planGoalByProjectId?.get(sg.goal_id) ?? planGoalId ?? undefined,
+      works: det
+        ? (det.works ?? []).map((w) => ({
+            id: w.id,
+            parent_work_id: w.parent_work_id ?? null,
+            title: w.title,
+            window_start: swMap.get(w.id)?.milestone_start ?? w.window_start,
+            window_end: swMap.get(w.id)?.milestone_end ?? w.window_end,
+            status: w.status,
+          }))
+        : sg.works.map((w) => ({
+            id: w.work_id,
+            title: workTitles[w.work_id] ?? w.work_id,
+            window_start: w.milestone_start,
+            window_end: w.milestone_end,
+          })),
+    }
+  })
+  if (goalDetail && !schedGoals.some((sg) => sg.goal_id === goalDetail.id)) {
+    const extra = detailOnly()
+    if (extra) projects.unshift(extra)
+  }
   const dep =
     dependencyOutput && !Array.isArray(dependencyOutput)
       ? dependencyOutput

@@ -34,9 +34,9 @@ test("command center scheme C end-to-end golden loop", async ({
   const adm = setup.adminToken
   const d = dates()
   const accts = setup.accounts as EmployeeAccount[]
-  const empA = accts.find((a) => a.employee_code === "A")
-  const empB = accts.find((a) => a.employee_code === "B")
-  const empC = accts.find((a) => a.employee_code === "C")
+  const [empA, empB, empC] = ["A", "B", "C"].map((code) =>
+    accts.find((a) => a.employee_code === code),
+  )
   if (!empA?.account || !empB?.department || !empC?.department)
     throw new Error("Missing A/B/C accounts")
 
@@ -100,13 +100,12 @@ test("command center scheme C end-to-end golden loop", async ({
     visibility_mode: "open",
     approval_mode: "direct_consent",
   })
-  for (const deptId of [empB.department.id, empC.department.id]) {
+  for (const dId of [empB.department.id, empC.department.id])
     await api("POST", "/role-grants", adm, {
       user_id: empA.account.user_id,
       role: "dept_manager",
-      department_id: deptId,
+      department_id: dId,
     })
-  }
   await api("PUT", "/capacity/weeks", setup.managerToken, {
     start_week: d.mon,
     end_week: d.mon2,
@@ -115,20 +114,23 @@ test("command center scheme C end-to-end golden loop", async ({
       { employee_id: empC.id, other_percent: 40 },
     ],
   })
-
-  // Seed secondary project P_other with B committed so B qualifies for cross-project rebalance.
-  const pOther = await api<{ id: string }>("POST", "/collab/goals", adm, {
-    title: "基座运维池",
-    description: "存量项目",
-    target_start: d.mon,
-    target_end: d.fri2,
-    priority: 10,
-  })
+  const pOther = await api<{ id: string }>(
+    "POST",
+    "/collab/goals",
+    setup.managerToken,
+    {
+      title: "基座运维池",
+      description: "存量项目",
+      target_start: d.mon,
+      target_end: d.fri2,
+      priority: 10,
+    },
+  )
   const wOtherId = crypto.randomUUID()
   const pOtherPatch = await api<{ id: string }>(
     "POST",
     "/collab/patches",
-    adm,
+    setup.managerToken,
     {
       goal_id: pOther.id,
       kind: "propose",
@@ -146,20 +148,25 @@ test("command center scheme C end-to-end golden loop", async ({
     { decision: "approved" },
   )
 
-  // 1. /plan: Create North Star -> Objective -> KR -> Derive Project -> /collab/project/:id
+  const fillDlg = async (
+    dlg: Locator,
+    submit: string,
+    fields: [string, string][],
+  ) => {
+    for (const [k, v] of fields) await dlg.getByLabel(k).fill(v)
+    await dlg.getByRole("button", { name: submit }).click()
+    await expect(dlg).toHaveCount(0)
+  }
   await setup.open(page, "admin", "/plan")
   await expect(tid("command-center-topbar")).toBeVisible()
-  await btn("新建北极星").click()
   const goalDlg = tid("plan-goal-dialog")
-  await goalDlg.getByLabel("目标标题").fill("全公司协同提效北极星")
-  await goalDlg.getByRole("button", { name: "保存" }).click()
-  await expect(goalDlg).toHaveCount(0)
-
+  await btn("新建北极星").click()
+  await fillDlg(goalDlg, "保存", [["目标标题", "全公司协同提效北极星"]])
   await btn("新建季度目标").first().click()
-  await goalDlg.getByLabel("目标标题").fill("方案C指挥台上线")
-  await goalDlg.getByLabel("目标说明").fill("规划协同闭环")
-  await goalDlg.getByRole("button", { name: "保存" }).click()
-  await expect(goalDlg).toHaveCount(0)
+  await fillDlg(goalDlg, "保存", [
+    ["目标标题", "方案C指挥台上线"],
+    ["目标说明", "规划协同闭环"],
+  ])
   await expect(page).toHaveURL(/\/plan\/goal\//)
   const planGoalId = page.url().split("/plan/goal/")[1]!.split("?")[0]!
 
@@ -168,33 +175,43 @@ test("command center scheme C end-to-end golden loop", async ({
   await expect(tid("plan-kr-card")).toContainText("关键路径与自动唤醒全通")
 
   await tid("plan-derive-project-btn").click()
-  const deriveDlg = tid("derive-project-modal")
-  await deriveDlg.getByLabel("项目名称").fill("核心指挥台集成")
-  await deriveDlg.getByLabel("开始日期").fill(d.mon)
-  await deriveDlg.getByLabel("结束日期").fill(d.fri2)
-  await deriveDlg.getByLabel("初始工作项（选填）").fill("上游底座联调")
-  await deriveDlg.getByRole("button", { name: "生成泳道并绑定" }).click()
-  await expect(deriveDlg).toHaveCount(0)
+  await fillDlg(tid("derive-project-modal"), "生成泳道并绑定", [
+    ["项目名称", "核心指挥台集成"],
+    ["开始日期", d.mon],
+    ["结束日期", d.fri2],
+    ["初始工作项（选填）", "上游底座联调"],
+  ])
   await page.locator('[data-testid^="plan-project-chip-"]').first().click()
   await expect(page).toHaveURL(/\/collab\/project\//)
   const projId = page.url().split("/collab/project/")[1]!.split("?")[0]!
+  const proj2 = await api<{ project: { id: string } }>(
+    "POST",
+    `/collab/plan-goals/${planGoalId}/derive-project`,
+    adm,
+    {
+      title: "协同压测分流",
+      target_start: d.mon,
+      target_end: d.fri2,
+      initial_work_title: "分流联调",
+    },
+  )
 
-  // Seed downstream work (overdue + finish_to_start) & week-2 rebalance work on derived project.
   const projDetail = await api<{ works: { id: string }[] }>(
     "GET",
     `/collab/goals/${projId}`,
     adm,
   )
-  const wInitId = projDetail.works[0]!.id
-  const wUpId = crypto.randomUUID()
-  const wDownId = crypto.randomUUID()
-  const wRebId = crypto.randomUUID()
+  const [wUpId, wDownId, wRebId] = [
+    crypto.randomUUID(),
+    crypto.randomUUID(),
+    crypto.randomUUID(),
+  ]
   await api("POST", "/collab/patches", adm, {
     goal_id: projId,
     kind: "propose",
     note: "关键路径与分流工作",
     ops: [
-      { op: "remove_work", work_id: wInitId },
+      { op: "remove_work", work_id: projDetail.works[0]!.id },
       wk(wUpId, projId, "上游底座联调", d.mon, d.fri),
       wk(wDownId, projId, "下游压测验收", d.mon2, d.endOver),
       wk(wRebId, projId, "次周文档整理", d.mon2, d.tue2),
@@ -226,12 +243,10 @@ test("command center scheme C end-to-end golden loop", async ({
     "true",
   )
   const gantt = tid("daily-gantt")
-  await expect(
-    gantt.locator(`[data-testid="gantt-critline-work:${wDownId}"]`),
-  ).toBeVisible()
-  await expect(
-    gantt.locator(`[data-testid="gantt-blocker-work:${wDownId}"]`),
-  ).toBeVisible()
+  for (const t of ["critline", "blocker"])
+    await expect(
+      gantt.locator(`[data-testid="gantt-${t}-work:${wDownId}"]`),
+    ).toBeVisible()
 
   await gantt.getByRole("button", { name: "← 回规划看目标" }).click()
   await expect(page).toHaveURL(new RegExp(`/plan/goal/${planGoalId}`))
@@ -240,121 +255,220 @@ test("command center scheme C end-to-end golden loop", async ({
   await expect(tid("command-center-context-chip")).toContainText(
     "筛选：目标「方案C指挥台上线」",
   )
+  const backBtn = (id: string) =>
+    tid(`gantt-lane-${id}`).getByRole("button", { name: "← 回规划看目标" })
   await btn("清除筛选返回全景").click()
   await expect(tid("command-center-context-chip")).toHaveCount(0)
-  await btn("规划", true).click()
+  for (const id of [pOther.id, projId, proj2.project.id])
+    await expect(tid(`gantt-lane-${id}`)).toBeVisible()
+  await backBtn(pOther.id).click()
   await expect(page).toHaveURL(/\/plan/)
+  await tid(`plan-goal-node-${planGoalId}`).click()
   await tid("plan-go-collab-btn").click()
   await expect(page).toHaveURL(new RegExp(`/collab\\?goal=${planGoalId}`))
+  await expect(tid(`gantt-lane-${projId}`)).toBeVisible()
+  await expect(tid(`gantt-lane-${proj2.project.id}`)).toBeVisible()
+  await expect(tid(`gantt-lane-${pOther.id}`)).toHaveCount(0)
+  await backBtn(proj2.project.id).click()
+  await expect(page).toHaveURL(new RegExp(`/plan/goal/${planGoalId}`))
+  await tid("plan-go-collab-btn").click()
+  await tid(`collab-project-item-${pOther.id}`).click()
+  await expect(tid("collab-archive-decision-btn")).toBeDisabled()
   await tid(`collab-project-item-${projId}`).click()
   await expect(page).toHaveURL(new RegExp(`/collab/project/${projId}`))
+  await expect(tid("collab-archive-decision-btn")).toBeEnabled()
   await page.goBack()
-  await expect(page).toHaveURL(new RegExp(`/collab\\?goal=${planGoalId}`))
+  await expect(page).toHaveURL(
+    new RegExp(`/collab\\?goal=${planGoalId}|/collab/project/${pOther.id}`),
+  )
   await page.goForward()
   await expect(page).toHaveURL(new RegExp(`/collab/project/${projId}`))
 
-  // 3. Agent suggestions: Ignore -> reload persists -> Restore -> Adopt staffing (mode=suggest).
+  // 3. Agent suggestions: Ignore -> reload persists same ID & count -> Restore -> Adopt staffing -> B consent & real writeback.
   const critCard = sug("critical_path_blocker")
+  const critTestId = await critCard.getAttribute("data-testid")
   await expect(critCard).toContainText("需人工采纳")
   await critCard.getByRole("button", { name: "忽略" }).click()
   await st(critCard, "ignored")
   await page.reload()
-  await st(critCard, "ignored")
+  await expect(tid(critTestId!)).toHaveAttribute(
+    "data-suggestion-status",
+    "ignored",
+  )
+  await expect(
+    page.locator('[data-suggestion-kind="critical_path_blocker"]'),
+  ).toHaveCount(1)
   await critCard.getByRole("button", { name: "恢复" }).click()
   await st(critCard, "pending")
   await critCard.getByRole("button", { name: "采纳" }).click()
   await st(critCard, "adopted")
-  await expect(page.getByText(empB.display_name).first()).toBeVisible()
+  await setup.open(page, "B", `/collab/project/${projId}?tab=approvals`)
+  await btn("同意").click()
+  await expect(page.getByText("已更新确认结果")).toBeVisible()
+  type GoalSnap = {
+    commitments: {
+      work_id: string
+      employee_id: string
+      allocation_percent: number
+      status: string
+    }[]
+    works: { id: string; status: string }[]
+  }
+  const snap = () => api<GoalSnap>("GET", `/collab/goals/${projId}`, adm)
+  const afterAdopt = await snap()
+  expect(
+    afterAdopt.commitments.some(
+      (c) =>
+        c.work_id === wDownId &&
+        c.employee_id === empB.id &&
+        c.allocation_percent === 30 &&
+        c.status === "active",
+    ),
+  ).toBe(true)
 
-  // Trigger week-2 overload (85% > 70% regular cap) after adopting critCard so allow_elastic=False accepts it.
   await api("PUT", "/capacity/weeks", setup.managerToken, {
     start_week: d.mon2,
     end_week: d.mon2,
     items: [{ employee_id: empC.id, other_percent: 55 }],
   })
-  await page.reload()
+  await setup.open(page, "admin", `/collab/project/${projId}`)
+  await expect(page.getByText(empB.display_name).first()).toBeVisible()
+  await expect(page.getByText("30%").first()).toBeVisible()
 
-  // 4. Per-project auto-execute: wake_downstream auto-executes; non-whitelist load_rebalance stays pending.
+  const rebBefore = afterAdopt.commitments.filter((c) => c.work_id === wRebId)
+  expect(afterAdopt.works.find((w) => w.id === wDownId)?.status).toBe("open")
   const toggle = tid(`auto-execute-toggle-${projId}`)
   await toggle.click()
   await expect(toggle).toHaveAttribute("aria-checked", "true")
   const rebCard = sug("load_rebalance")
   await st(rebCard, "pending")
-
   await api("POST", `/collab/works/${wUpId}/complete`, adm)
   await page.reload()
   const wakeCard = sug("wake_downstream")
   await st(wakeCard, "auto_executed")
   await expect(wakeCard).toContainText("已自动执行 · 已强制通知 + 审计")
   await st(rebCard, "pending")
+  const afterAuto = await snap()
+  expect(afterAuto.works.find((w) => w.id === wDownId)?.status).toBe(
+    "in_progress",
+  )
+  expect(afterAuto.commitments.filter((c) => c.work_id === wRebId)).toEqual(
+    rebBefore,
+  )
 
-  // 5. Audit drawer (8 fields), ZH/EN bilingual checks, archive decision -> /plan/goal/:id, /inbox.
+  const ov = await api<{
+    suggestions: { suggestion_kind: string; audit_event_id?: string | null }[]
+  }>("GET", "/collab/dispatch-overview", adm)
+  const auditOf = (k: string) =>
+    ov.suggestions.find((s) => s.suggestion_kind === k)?.audit_event_id
+  const [adoptAuditId, wakeAuditId] = [
+    auditOf("critical_path_blocker"),
+    auditOf("wake_downstream"),
+  ]
+  expect(adoptAuditId && wakeAuditId).toBeTruthy()
+
   await tid("dispatch-audit-open-btn").click()
   const drawer = tid("dispatch-audit-drawer")
-  const autoAudit = drawer.locator('[data-audit-mode="auto"]').first()
-  await expect(autoAudit).toBeVisible()
-  await expect(
-    drawer.locator('[data-audit-mode="suggest"]').first(),
-  ).toBeVisible()
-  await expect(autoAudit.locator('[data-audit-field="actor"]')).toContainText(
-    "agent-auto",
-  )
-  for (const f of "action,trigger,actor,affected_projects,affected_people,before_after,timestamp,mode".split(
-    ",",
-  )) {
-    await expect(autoAudit.locator(`[data-audit-field="${f}"]`)).not.toBeEmpty()
+  const dd = (el: Locator, f: string) =>
+    el.locator(`[data-audit-field="${f}"] dd`)
+  const adoptAudit = drawer.locator(`[data-audit-id="${adoptAuditId}"]`)
+  const autoAudit = drawer.locator(`[data-audit-id="${wakeAuditId}"]`)
+  await expect(adoptAudit).toHaveAttribute("data-audit-mode", "suggest")
+  await expect(autoAudit).toHaveAttribute("data-audit-mode", "auto")
+  const chkDd = async (el: Locator, pairs: string) => {
+    for (const p of pairs.split("|")) {
+      const [f, v] = p.split("=")
+      await expect(el.locator(`[data-audit-field="${f}"] dd`)).toContainText(v!)
+    }
   }
+  await chkDd(
+    adoptAudit,
+    `trigger=关键路径卡点|affected_projects=核心指挥台集成|affected_projects=基座运维池|affected_people=${empB.display_name} (调配成员)|before_after=30%`,
+  )
+  await expect(dd(adoptAudit, "before_after")).not.toContainText(
+    /auto_execute_enabled|project_id|work_id/,
+  )
+  await chkDd(
+    autoAudit,
+    "action=自动执行|trigger=下游可唤醒|actor=agent-auto|affected_projects=核心指挥台集成|before_after=待开始|before_after=进行中|mode=auto",
+  )
+  await expect(dd(autoAudit, "before_after")).not.toContainText(
+    /in_progress|project_id|work_id/,
+  )
+  await expect(dd(autoAudit, "timestamp")).not.toBeEmpty()
 
   const zhAllow = [
-    ...["agent", "auto", "suggest", "finish", "start"],
+    "agent",
+    "auto",
+    "suggest",
     empB.display_name,
     empC.display_name,
   ]
-  const enAllow =
-    "全公司协同提效北极星,方案C指挥台上线,核心指挥台集成,基座运维池,上游底座联调,下游压测验收,次周文档整理,常规巡检,合成研发经理,合成测试员工,测试,研发,管理员".split(
+  const enBizOnly =
+    "全公司协同提效北极星,方案C指挥台上线,核心指挥台集成,基座运维池,协同压测分流,分流联调,上游底座联调,下游压测验收,次周文档整理,常规巡检,合成需求经理,合成研发经理,合成测试员工,测试,研发,管理员".split(
       ",",
     )
-  await expectChineseCopy(tid("project-load-list-panel"), zhAllow, enAllow)
-  await expectChineseCopy(tid("agent-suggestions-panel"), zhAllow, [
-    ...enAllow,
-    ..."唤醒下游工作项,分流至,增派协助成员,关键路径,峰值负荷,预计,前置,消除等待".split(
-      ",",
-    ),
-  ])
+  for (const el of [
+    tid("project-load-list-panel"),
+    tid("agent-suggestions-panel"),
+  ]) {
+    await expectChineseCopy(
+      el,
+      [empB.display_name, empC.display_name],
+      enBizOnly,
+    )
+  }
+  const drawerUuids =
+    ((await drawer.textContent()) ?? "").match(
+      /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi,
+    ) ?? []
+  await expectChineseCopy(drawer, zhAllow, enBizOnly.concat(drawerUuids))
   await expect(drawer).not.toContainText(RAW_KEY_RE)
   await page.keyboard.press("Escape")
 
   await tid("language-switch-en").click()
   await expect(page.locator("html")).toHaveAttribute("lang", "en")
+  await expect(tid("agent-suggestions-panel")).toContainText(
+    "All 1 upstream dependencies are complete",
+  )
   await tid("dispatch-audit-open-btn").click()
-  await expectEnglishCopy(drawer, {
-    allow: [
-      ...enAllow,
-      ..."工作项,已推进为进行中,跨项目人员调度方案,已提交".split(","),
-    ],
-  })
+  await expect(autoAudit).toContainText("In Progress")
+  for (const el of [
+    tid("agent-suggestions-panel"),
+    tid("project-load-list-panel"),
+    drawer,
+  ]) {
+    await expectEnglishCopy(el, { allow: enBizOnly })
+  }
   await expect(drawer).not.toContainText(RAW_KEY_RE)
   await page.keyboard.press("Escape")
-  await expectEnglishCopy(tid("project-load-list-panel"), { allow: enAllow })
   await tid("language-switch-zh-CN").click()
   await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN")
 
   await tid("collab-archive-decision-btn").click()
-  const archDlg = tid("archive-decision-modal")
-  await archDlg.getByLabel("文档标题").fill("指挥台调度决策记录")
-  await archDlg.getByLabel("正文内容").fill("采纳跨项目增援并开启下游自动唤醒")
-  await archDlg.getByRole("button", { name: "保存文档" }).click()
-  await expect(archDlg).toHaveCount(0)
+  await fillDlg(tid("archive-decision-modal"), "保存文档", [
+    ["文档标题", "指挥台调度决策记录"],
+    ["正文内容", "采纳跨项目增援并开启下游自动唤醒"],
+  ])
 
   await gantt.getByRole("button", { name: "← 回规划看目标" }).click()
   await expect(page).toHaveURL(new RegExp(`/plan/goal/${planGoalId}`))
   await expect(tid("plan-docs-card")).toContainText("指挥台调度决策记录")
 
-  await page.goto("/inbox")
-  await expect(
-    page.getByText("[自动执行] 调度建议已生效").first(),
-  ).toBeVisible()
-  await expect(page.getByText("调度建议已采纳").first()).toBeVisible()
-  await expect(page.locator("body")).not.toContainText(RAW_KEY_RE)
+  for (const [u, txts, aids] of [
+    [
+      "admin",
+      ["[自动执行] 调度建议已生效", "调度建议已采纳"],
+      [wakeAuditId!, adoptAuditId!],
+    ],
+    ["A", ["调度建议已采纳"], [adoptAuditId!]],
+    ["B", ["调度建议已采纳"], [adoptAuditId!]],
+  ] as const) {
+    await setup.open(page, u, "/inbox")
+    for (const s of [...txts, ...aids]) {
+      await expect(page.getByText(s).first()).toBeVisible()
+    }
+    await expect(page.locator("body")).not.toContainText(RAW_KEY_RE)
+  }
   expect(errs).toEqual([])
 })
