@@ -314,10 +314,15 @@ export function useWorkspaceNavigation() {
     isAssistant ||
     path === "/inbox" ||
     path === "/collab" ||
+    path.startsWith("/collab/") ||
     /^\/reviews(?:\/|$)/.test(path)
   ) {
     space = "collab"
-  } else if (path === "/capacity") {
+  } else if (
+    path === "/capacity" ||
+    path === "/plan" ||
+    path.startsWith("/plan/")
+  ) {
     space = "plan"
   } else if (
     [
@@ -335,7 +340,9 @@ export function useWorkspaceNavigation() {
     ? assistant
     : path.startsWith("/reviews/")
       ? "/reviews"
-      : path
+      : path.startsWith("/collab/")
+        ? "/collab"
+        : path
   const candidates = groups[space]
     .flatMap((group) => group.items)
     .filter((item) => item.to === pagePath)
@@ -356,13 +363,15 @@ export function useWorkspaceNavigation() {
       ? t("common.nav.titles.employeeDetail")
       : path === "/capacity"
         ? t("common.nav.titles.capacityAndWorkload")
-        : path === "/collab"
+        : path === "/collab" || path.startsWith("/collab/")
           ? t("common.nav.titles.goalsAndCollab")
-          : path === "/find-people"
-            ? t("common.nav.titles.findPeople")
-            : path === "/oauth/consent"
-              ? t("common.nav.titles.oauthConsent")
-              : undefined)
+          : path === "/plan" || path.startsWith("/plan/")
+            ? t("common.nav.titles.commandCenterPlan")
+            : path === "/find-people"
+              ? t("common.nav.titles.findPeople")
+              : path === "/oauth/consent"
+                ? t("common.nav.titles.oauthConsent")
+                : undefined)
 
   return {
     space,
