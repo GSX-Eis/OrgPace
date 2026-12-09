@@ -295,7 +295,8 @@
     "planShellTitle": "Planning View",
     "planShellSelected": "Selected goal: {{goalId}}",
     "planShellHint": "The planning goal tree, KR progress rollup, and docs repository will connect in the next phase. Switch to Collab to inspect project schedules and critical paths.",
-    "planShellOverview": "Select a goal or switch to Collab to inspect the overall schedule."
+    "planShellOverview": "Select a goal or switch to Collab to inspect the overall schedule.",
+    "projectNotFoundOrFiltered": "The focused project was not found or does not match the current filter."
   },
   "gantt": {
     "title": "Daily Schedule Gantt · Critical Path",

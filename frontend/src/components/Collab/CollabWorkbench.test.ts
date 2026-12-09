@@ -226,7 +226,7 @@ mock.module("react", () => ({ ...realReact, useState: (init) => { const i = si++
 const st = { sched: null, workload: null, globalWorkload: null, dep: null, sim: null, goals: [{ id: "g1", title: "Q4 Goal", status: "active", target_start: "2026-12-01", target_end: "2026-12-14" }] };
 const detail = { id: "g1", title: "Q4 Goal", status: "active", target_start: "2026-12-01", target_end: "2026-12-14", works: [{ id: "w1", title: "Core API", work_kind: "execution", window_start: "2026-12-01", window_end: "2026-12-10", status: "open" }], commitments: [{ id: "cm1", work_id: "w1", person_redacted: true }], relations: [{ id: "r1", relation_kind: "work_dependency", dependency_kind: "finish_to_start" }] };
 const wqCalls = [], gqCalls = [], dqCalls = [];
-mock.module("@tanstack/react-query", () => ({ ...realRq, useQueryClient: () => ({ invalidateQueries: async () => {} }), useQuery: (o) => { const k = o.queryKey; if (k[4] === "schedule") return { isPending: false, isError: false, data: st.sched }; if (k[2] === "workload" && k[3] === "global") { gqCalls.push(o.queryFn); return { isPending: false, isError: false, data: st.globalWorkload ?? st.workload, elastic: k[4], ...st.globalQueryState }; } if (k[4] === "workload") { if (o.enabled !== false) wqCalls.push(o.queryFn); return { isPending: false, isError: false, data: st.workload, elastic: k[5], ...st.goalQueryState }; } if (k[4] === "dependency") { dqCalls.push(o.queryFn); return { isPending: false, isError: false, data: st.dep }; } if (k[4] === "dependency-sim") { if (o.enabled) dqCalls.push(o.queryFn); return { isPending: false, isError: false, data: o.enabled ? st.sim : undefined }; } if (k[2] === "goals") return { isPending: false, isError: false, data: st.goals }; if (k[2] === "goal") return { isPending: false, isError: false, data: detail }; if (k[0] === "assignment-feedback-capabilities") return { isPending: false, isError: false, data: [{ key: "py", name: "Python" }, { key: "go", name: "Go" }] }; return { isPending: false, isError: false, data: [] }; }, useMutation: () => ({ isPending: false, error: null, reset: () => {}, mutate: () => {} }) }));
+mock.module("@tanstack/react-query", () => ({ ...realRq, useQueryClient: () => ({ invalidateQueries: async () => {} }), useQuery: (o) => { const k = o.queryKey; if (k[4] === "schedule") return { isPending: false, isError: false, data: st.sched }; if (k[2] === "workload" && k[3] === "global") { gqCalls.push(o.queryFn); return { isPending: false, isError: false, data: st.globalWorkload ?? st.workload, elastic: k[4], ...st.globalQueryState }; } if (k[4] === "workload") { if (o.enabled !== false) wqCalls.push(o.queryFn); return { isPending: false, isError: false, data: st.workload, elastic: k[5], ...st.goalQueryState }; } if (k[4] === "dependency") { dqCalls.push(o.queryFn); return { isPending: Boolean(st.depPending), isError: Boolean(st.depErr), data: st.dep, refetch: () => {} }; } if (k[4] === "dependency-sim") { if (o.enabled) dqCalls.push(o.queryFn); return { isPending: false, isError: false, data: o.enabled ? st.sim : undefined }; } if (k[2] === "goals") return { isPending: false, isError: false, data: st.goals }; if (k[2] === "goal") return { isPending: false, isError: false, data: detail }; if (k[0] === "assignment-feedback-capabilities") return { isPending: false, isError: false, data: [{ key: "py", name: "Python" }, { key: "go", name: "Go" }] }; return { isPending: false, isError: false, data: [] }; }, useMutation: () => ({ isPending: false, error: null, reset: () => {}, mutate: () => {} }) }));
 const clientMod = await import("./src/client/index.ts");
 const getWorkloadParams = [], getDepParams = [];
 clientMod.CollabService.readWorkloadOutput = async (opts) => { getWorkloadParams.push(opts.query); return { data: st.workload }; };
@@ -520,7 +520,29 @@ equal(panelTxt(emptyWb, "dependency").includes(i18n.t("collab.selectGoalPrompt")
 equal(find(find(emptyWb, (e) => e.type === TabsContent && e.props?.value === "schedule"), (e) => e.type === ScheduleTab), null);
 const emptyWComp = find(find(emptyWb, (e) => e.type === TabsContent && e.props?.value === "workload"), (e) => e.type === WorkloadTab);
 equal(Boolean(emptyWComp) && emptyWComp.props.goalId === undefined, true);
-equal(find(find(emptyWb, (e) => e.type === TabsContent && e.props?.value === "dependency"), (e) => e.type === DependencyTab), null);`
+equal(find(find(emptyWb, (e) => e.type === TabsContent && e.props?.value === "dependency"), (e) => e.type === DependencyTab), null);
+st.depPending = true; si = 0; states = [];
+const pendTree = ScheduleTab({ orgId: "o1", goalId: "g1", goalDetail: detail });
+equal(Boolean(find(pendTree, (e) => e.type?.name === "ProfileLoading")) && !find(pendTree, (e) => e.type?.name === "DailyGantt"), true);
+st.depPending = false; st.depErr = true; si = 0; states = [];
+const errTree = ScheduleTab({ orgId: "o1", goalId: "g1", goalDetail: detail });
+equal(Boolean(find(errTree, (e) => e.type?.name === "ProfileError")) && !find(errTree, (e) => e.type?.name === "DailyGantt"), true);
+st.depErr = false; st.dep = { ...redDep, logic_critical_path: ["w1"] }; si = 0; states = [];
+const okTree = ScheduleTab({ orgId: "o1", goalId: "g1", goalDetail: detail });
+const dg = find(okTree, (e) => e.type?.name === "DailyGantt");
+si = 0; states = []; const dgNode = dg.type(dg.props);
+equal(Boolean(find(dgNode, (e) => e.props?.["data-testid"] === "gantt-critline-work:w1" && String(e.props?.className).includes("bottom-[3px]"))), true);
+st.goals = [{ id: "p1", title: "Alpha", status: "active", target_start: "2026-12-01", target_end: "2026-12-14", plan_goal_id: "g1" }, { id: "p2", title: "Beta", status: "active", target_start: "2026-12-01", target_end: "2026-12-14" }];
+const navLog = []; si = 0; states = [];
+const nfWb = CollabWorkbench({ orgId: "o1", focusedProjectId: "p1", searchQuery: "Beta", onSearchChange: () => {}, onNavigateCommandCenter: (t) => navLog.push(t) });
+equal(txt(nfWb).includes(i18n.t("collab.commandCenter.projectNotFoundOrFiltered")) && !panelTxt(nfWb, "schedule").includes("Beta"), true);
+si = 0; states = [];
+const legWb = CollabWorkbench({ orgId: "o1", selectedGoalId: "p1", selectedPatchId: "patch-9", draftCardId: "draft-2", onSearchChange: () => {}, onNavigateCommandCenter: (t) => navLog.push(t) });
+find(legWb, (e) => e.type?.name === "CommandCenterTopbar").props.onSwitchView("collab");
+si = 0; states = [];
+const clrWb = CollabWorkbench({ orgId: "o1", onSearchChange: () => {}, onNavigateCommandCenter: (t) => navLog.push(t) });
+find(clrWb, (e) => e.type?.name === "CommandCenterTopbar").props.onSwitchView("plan");
+deepEqual([navLog[0]?.search?.patch, navLog[0]?.search?.draft, navLog[1]?.to], ["patch-9", "draft-2", "/plan"]);`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,
       encoding: "utf8",

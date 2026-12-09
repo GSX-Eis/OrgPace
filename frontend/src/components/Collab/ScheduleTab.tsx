@@ -153,14 +153,22 @@ export function ScheduleTab({
           </span>
         ))}
       </div>
-      {works.length > 0 && (
-        <DailyGantt
-          projects={ganttData.projects}
-          dependency={ganttData.dependency}
-          focusedProjectId={focusedProjectId}
-          onBackToPlan={onBackToPlan}
-        />
-      )}
+      {works.length > 0 &&
+        (depQ.isError ? (
+          <ProfileError retry={() => depQ.refetch()} />
+        ) : depQ.isPending ||
+          !depQ.data ||
+          Array.isArray(depQ.data) ||
+          !goalDetail ? (
+          <ProfileLoading />
+        ) : (
+          <DailyGantt
+            projects={ganttData.projects}
+            dependency={ganttData.dependency}
+            focusedProjectId={focusedProjectId}
+            onBackToPlan={onBackToPlan}
+          />
+        ))}
       {!works.length ? (
         <p className="text-sm text-muted-foreground">
           {t("collab.emptyWorks")}

@@ -66,10 +66,7 @@ export function DailyGantt({
     )
 
   const rows = model.rows.filter(
-    (r) =>
-      r.level === 0 ||
-      (!collapsed[`proj:${r.projectId}`] &&
-        !(r.level === 2 && r.parentRowId && collapsed[r.parentRowId])),
+    (r) => !r.ancestorIds.some((id) => collapsed[id]),
   )
   const sel = selectedId
     ? model.rows.find((r) => r.id === selectedId)
@@ -188,14 +185,13 @@ export function DailyGantt({
                 )}
               >
                 <div
+                  style={{ paddingLeft: `${8 + row.level * 14}px` }}
                   className={cn(
-                    "sticky left-0 z-10 flex min-h-9 items-center gap-1 border-r border-surface-border bg-surface pr-2 text-xs",
+                    "sticky left-0 z-10 flex min-h-10 items-center gap-1 border-r border-surface-border bg-surface pr-2 text-xs",
                     focused && "shadow-[inset_3px_0_0_var(--color-primary)]",
                     row.level === 0
-                      ? "pl-2 font-semibold"
-                      : row.level === 1
-                        ? "pl-6"
-                        : "pl-10 text-muted-foreground",
+                      ? "font-semibold"
+                      : row.level >= 2 && "text-muted-foreground",
                   )}
                 >
                   {row.hasChildren ? (
@@ -234,7 +230,7 @@ export function DailyGantt({
                     </Button>
                   )}
                 </div>
-                <div className="relative grid min-h-9" style={gridCols}>
+                <div className="relative grid min-h-10" style={gridCols}>
                   {model.days.map((d) => (
                     <div
                       key={d.iso}
@@ -256,11 +252,12 @@ export function DailyGantt({
                   {row.isCritical && (
                     <div
                       aria-hidden="true"
+                      data-testid={`gantt-critline-${row.id}`}
                       style={{
                         left: `${row.leftPct}%`,
                         width: `${row.widthPct}%`,
                       }}
-                      className="pointer-events-none absolute top-1/2 z-1 border-t-2 border-dashed border-red-500/80"
+                      className="pointer-events-none absolute bottom-[3px] z-3 border-t-2 border-dashed border-red-500"
                     />
                   )}
                   <button

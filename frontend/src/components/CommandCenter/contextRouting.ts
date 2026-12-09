@@ -174,6 +174,7 @@ export function switchViewTarget(
   targetView: CommandCenterView,
   ctx: {
     view: CommandCenterView
+    source?: ResolvedCollabContext["source"]
     selectedPlanGoalId?: string
     focusedProjectId?: string
     filterPlanGoalId?: string
@@ -192,8 +193,11 @@ export function switchViewTarget(
     }
     if (
       ctx.view === "collab" &&
+      ctx.source === "project-route" &&
       ctx.focusedProjectId &&
-      !ctx.filterPlanGoalId
+      !ctx.filterPlanGoalId &&
+      !ctx.patch &&
+      !ctx.draft
     ) {
       return projectChipToCollabTarget(ctx.focusedProjectId, {
         tab: ctx.tab,
@@ -201,7 +205,7 @@ export function switchViewTarget(
       })
     }
     const next = clean({
-      goal: ctx.filterPlanGoalId,
+      goal: ctx.filterPlanGoalId ?? ctx.focusedProjectId,
       tab: ctx.tab,
       patch: ctx.patch,
       draft: ctx.draft,

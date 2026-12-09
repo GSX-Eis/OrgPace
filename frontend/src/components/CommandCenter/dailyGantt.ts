@@ -55,7 +55,8 @@ export type DailyGanttRow = {
   id: string
   projectId: string
   parentRowId?: string
-  level: 0 | 1 | 2
+  ancestorIds: string[]
+  level: number
   kind: "project" | "work" | "subwork"
   title: string
   startIso: string
@@ -161,7 +162,7 @@ export function fromScheduleAndDependency({
   planGoalId?: string | null
 }): {
   projects: DailyGanttProjectInput[]
-  dependency: DailyGanttDependencyInput
+  dependency?: DailyGanttDependencyInput
 } {
   const schedGoals = scheduleOutput?.goals ?? []
   const workTitles = {
@@ -218,19 +219,21 @@ export function fromScheduleAndDependency({
       : undefined
   return {
     projects,
-    dependency: {
-      criticalPathWorkIds: Array.isArray(dep?.logic_critical_path)
-        ? dep.logic_critical_path
-        : [],
-      workDependencies: Array.isArray(dep?.work_dependencies)
-        ? dep.work_dependencies
-        : [],
-      resourceConflicts: Array.isArray(dep?.resource_conflicts)
-        ? dep.resource_conflicts
-        : [],
-      personNames: dep?.person_names ?? scheduleOutput?.person_names,
-      workTitles: { ...workTitles, ...(dep?.work_titles ?? {}) },
-    },
+    dependency: dep
+      ? {
+          criticalPathWorkIds: Array.isArray(dep.logic_critical_path)
+            ? dep.logic_critical_path
+            : [],
+          workDependencies: Array.isArray(dep.work_dependencies)
+            ? dep.work_dependencies
+            : [],
+          resourceConflicts: Array.isArray(dep.resource_conflicts)
+            ? dep.resource_conflicts
+            : [],
+          personNames: dep.person_names ?? scheduleOutput?.person_names,
+          workTitles: { ...workTitles, ...(dep.work_titles ?? {}) },
+        }
+      : undefined,
   }
 }
 
@@ -338,6 +341,7 @@ export function buildDailyGanttModel({
     rows.push({
       id: `proj:${p.id}`,
       projectId: p.id,
+      ancestorIds: [],
       level: 0,
       kind: "project",
       title: p.title,
@@ -353,8 +357,9 @@ export function buildDailyGanttModel({
     const visited = new Set<string>()
     const pushWork = (
       w: DailyGanttWorkInput,
-      level: 1 | 2,
+      level: number,
       parentRowId: string,
+      ancestorIds: string[],
     ) => {
       if (visited.has(w.id)) return
       visited.add(w.id)
@@ -372,7 +377,13 @@ export function buildDailyGanttModel({
         for (const d of deps) {
           if (d.target_id !== w.id) continue
           const src = byId.get(d.source_id)
-          if (!src || (src.status !== "done" && src.status !== "cancelled")) {
+          const satisfied =
+            d.kind === "start_to_start"
+              ? src?.status === "in_progress" ||
+                src?.status === "done" ||
+                src?.status === "cancelled"
+              : src?.status === "done" || src?.status === "cancelled"
+          if (!satisfied) {
             blockerReasons.push({
               kind: "dependency",
               sourceTitle: src?.title ?? workTitles[d.source_id] ?? d.source_id,
@@ -401,19 +412,21 @@ export function buildDailyGanttModel({
         id: rowId,
         projectId: p.id,
         parentRowId,
+        ancestorIds,
         level,
         kind: level === 1 ? "work" : "subwork",
         title: w.title,
         ...wGeom,
         status: w.status,
-        hasChildren: children.length > 0 && level === 1,
+        hasChildren: children.length > 0,
         isCritical,
         isBlocker: isCritical && blockerReasons.length > 0,
         blockerReasons,
       })
-      if (level === 1) for (const c of children) pushWork(c, 2, rowId)
+      for (const c of children)
+        pushWork(c, level + 1, rowId, [...ancestorIds, rowId])
     }
-    for (const w of topWorks) pushWork(w, 1, `proj:${p.id}`)
+    for (const w of topWorks) pushWork(w, 1, `proj:${p.id}`, [`proj:${p.id}`])
   }
 
   return { isEmpty: false, totalDays, todayIndex, days, months, weeks, rows }

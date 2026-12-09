@@ -99,4 +99,38 @@ describe("CommandCenter contextRouting", () => {
       ["p1", "p2", "p3"],
     )
   })
+
+  test("keeps existing approval and draft on collab navigation", () => {
+    const ctx = resolveCollabContext({ goalParam: "p1", projects })
+    const dest = switchViewTarget(
+      "collab",
+      {
+        view: "collab",
+        focusedProjectId: ctx.focusedProjectId,
+        tab: "approvals",
+        patch: "patch-9",
+        draft: "draft-2",
+      },
+      projects,
+    )
+    const s = dest.search && "patch" in dest.search ? dest.search : undefined
+    equal(s?.patch, "patch-9")
+    equal(s?.draft, "draft-2")
+  })
+
+  test("overview /collab to plan does not inherit project and project route keeps query context", () => {
+    equal(switchViewTarget("plan", { view: "collab" }, projects).to, "/plan")
+    const r = resolveCollabContext({ routeProjectId: "p1", projects })
+    deepEqual([r.focusedProjectId, r.source], ["p1", "project-route"])
+    const q = {
+      view: "collab" as const,
+      focusedProjectId: "p1",
+      source: r.source,
+      q: "Beta",
+    }
+    equal(
+      switchViewTarget("collab", q, projects).href,
+      "/collab/project/p1?q=Beta",
+    )
+  })
 })

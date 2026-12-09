@@ -49,13 +49,20 @@ function CollabProjectPage() {
       activeTab={tab}
       quarter={quarter}
       searchQuery={q}
-      onSearchChange={(next) =>
+      onSearchChange={(next) => {
+        if (next.patch || next.draft) {
+          void navigate({
+            to: "/collab",
+            search: { ...next, goal: next.goal || projectId },
+          })
+          return
+        }
         void navigate({
           to: "/collab/project/$projectId",
           params: { projectId: next.goal || projectId },
           search: { tab: next.tab, quarter: next.quarter, q: next.q },
         })
-      }
+      }}
       onNavigateCommandCenter={(dest: CommandCenterDestination) =>
         void navigate(dest as Parameters<typeof navigate>[0])
       }

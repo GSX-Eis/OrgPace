@@ -583,10 +583,11 @@ export function CollabWorkbench({
     projects: allGoals,
   })
   const goals = filterProjectsByContext(allGoals, resolvedCtx, searchQuery)
-  const currentGoalId = resolveGoalId(
-    goals,
-    resolvedCtx.focusedProjectId ?? selectedGoalId,
-  )
+  const currentGoalId = resolvedCtx.focusedProjectId
+    ? goals.some((g) => g.id === resolvedCtx.focusedProjectId)
+      ? resolvedCtx.focusedProjectId
+      : undefined
+    : resolveGoalId(goals)
   const detailQuery = useQuery({
     queryKey: collabKeys.goal(orgId, currentGoalId ?? ""),
     queryFn: async () =>
@@ -695,7 +696,11 @@ export function CollabWorkbench({
 
   const detailBody = !currentGoalId ? (
     <p className="text-sm text-muted-foreground">
-      {t("collab.selectGoalPrompt")}
+      {t(
+        resolvedCtx.focusedProjectId
+          ? "collab.commandCenter.projectNotFoundOrFiltered"
+          : "collab.selectGoalPrompt",
+      )}
     </p>
   ) : detailQuery.isPending ? (
     <ProfileLoading />
@@ -839,7 +844,8 @@ export function CollabWorkbench({
               view,
               {
                 view: "collab",
-                focusedProjectId: resolvedCtx.focusedProjectId ?? currentGoalId,
+                source: resolvedCtx.source,
+                focusedProjectId: resolvedCtx.focusedProjectId,
                 filterPlanGoalId: resolvedCtx.filterPlanGoalId,
                 quarter,
                 q: searchQuery,

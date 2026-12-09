@@ -295,7 +295,8 @@
     "planShellTitle": "战略规划视角",
     "planShellSelected": "当前定位目标：{{goalId}}",
     "planShellHint": "规划目标树、KR 进度聚合与文档沉淀将在下一阶段接入真实规划树服务，当前可切换至协同视角查看项目排期与关键路径。",
-    "planShellOverview": "请选择目标或点击下方按钮前往协同视角查看全局排期。"
+    "planShellOverview": "请选择目标或点击下方按钮前往协同视角查看全局排期。",
+    "projectNotFoundOrFiltered": "未找到当前聚焦的项目，或当前搜索条件未匹配该项目。"
   },
   "gantt": {
     "title": "按日排期甘特 · 关键路径",
