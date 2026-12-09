@@ -379,7 +379,7 @@ def test_b1_audit_redaction_allowlist_and_unknown_identity(env: _Env) -> None:
         ),
     }
     u_map: dict[UUID, om.Employee | None] = {ea.uid: emps[ea.eid], eb.uid: emps[eb.eid]}
-    ghost_id, ghost_nm = uuid4(), "离职历史员工"
+    ghost_id, ghost_nm = uuid4(), "离职未入库历史人员"
     ev = AuditEvent(
         org_id=env.oid,
         actor_type=ActorKind.USER,
@@ -388,18 +388,28 @@ def test_b1_audit_redaction_allowlist_and_unknown_identity(env: _Env) -> None:
         target_type="collab_dispatch_suggestion",
         details={
             "actor": "未知操作者",
-            "action": f"调度 {eb.name} 与 {ghost_nm}",
-            "trigger": f"成员 {eb.eid}",
+            "suggestion_kind": "wake_downstream",
+            "action": f"调度 {ghost_nm} ({ghost_id})",
+            "trigger": f"触发 {ghost_nm}",
+            "affected_projects": [
+                {"title": f"隐秘项目 {ghost_nm}"},
+                {"project_id": str(env.pa)},
+            ],
             "affected_people": [
-                {"employee_id": str(ghost_id), "display_name": ghost_nm}
+                {"employee_id": str(ea.eid), "role": f"临时负责 {ghost_nm}"},
+                {"employee_id": str(ea.eid), "role": "project_owner"},
             ],
             "before": {
-                "user_id": str(eb.uid),
-                "display_name": ghost_nm,
+                "employee_id": str(ea.eid),
+                "display_name": "非规范别名",
                 "status": "pending",
+                "allocation_percent": 40,
+                "auto_execute_enabled": False,
+                "count": 0,
+                "note": f"备注 {ghost_nm} {ghost_id}",
                 "unlisted_secret": "leak",
             },
-            "after": f"{ghost_nm} ({ghost_id}) -> {eb.name}",
+            "after": f"转派完成 {ghost_nm} ({ghost_id})",
             "mode": "suggest",
         },
     )
@@ -410,27 +420,44 @@ def test_b1_audit_redaction_allowlist_and_unknown_identity(env: _Env) -> None:
         emps,
         u_map,
         False,
-        {},
+        {env.pa: "调度引擎"},
         {},
         "Hidden",
     )
     assert out.has_redacted_cross_department is True
-    assert out.actor == "Hidden" and out.affected_people == ()
+    assert out.actor == "Hidden"
+    assert out.action == "collab.dispatch_adopted" and out.trigger == "wake_downstream"
+    assert [(x.display_name, x.role) for x in out.affected_people] == [
+        (ea.name, None),
+        (ea.name, "project_owner"),
+    ]
+    assert out.affected_projects == (
+        planning.DispatchAuditProjectOut(project_id=env.pa, title="调度引擎"),
+    )
     assert out.before == {
-        "user_id": "redacted",
-        "display_name": "Hidden",
+        "employee_id": str(ea.eid),
+        "display_name": ea.name,
         "status": "pending",
+        "allocation_percent": 40,
+        "auto_execute_enabled": False,
+        "count": 0,
     }
-    for hidden in (
+    assert out.before["auto_execute_enabled"] is False and out.before["count"] == 0
+    assert out.after == "Hidden"
+    serialized = out.model_dump_json()
+    for secret in (
         str(eb.eid),
         eb.name,
-        str(eb.uid),
         str(ghost_id),
         ghost_nm,
-        "leak",
         "未知操作者",
+        "隐秘项目",
+        "备注",
+        "临时负责",
+        "非规范别名",
+        "leak",
     ):
-        assert hidden not in str(out.model_dump())
+        assert secret not in serialized
 
 
 def test_b2_plan_kr_parent_and_quarter_invariants(
@@ -439,7 +466,23 @@ def test_b2_plan_kr_parent_and_quarter_invariants(
     def create(**body: Any) -> httpx.Response:
         return _req(client, env, "mgr", "POST", "/plan-goals", json=body)
 
-    ns = create(kind="north_star", title="Hierarchy").json()
+    assert (
+        create(kind="north_star", title="BadNS", quarter="2027 Q1").status_code == 422
+    )
+    ns_res = create(kind="north_star", title="Hierarchy")
+    assert ns_res.status_code == 201 and ns_res.json()["quarter"] is None
+    ns = ns_res.json()
+    assert (
+        _req(
+            client,
+            env,
+            "mgr",
+            "PATCH",
+            f"/plan-goals/{ns['id']}",
+            json={"quarter": "2027 Q2"},
+        ).status_code
+        == 422
+    )
     assert create(kind="key_result", title="RootKR").status_code == 422
     assert (
         create(kind="key_result", title="DirectKR", parent_id=ns["id"]).status_code
@@ -478,11 +521,17 @@ def test_b2_plan_kr_parent_and_quarter_invariants(
         == 422
     )
 
-    q1_tree = _req(
-        client, env, "mgr", "GET", "/plan-goals", params={"quarter": "2027 Q1"}
-    ).json()
-    ns_q1 = next(x for x in q1_tree["items"] if x["id"] == ns["id"])
-    assert len(ns_q1["children"]) == 1 and ns_q1["progress_percent"] == 100
+    def _q_items(qstr: str) -> list[dict[str, Any]]:
+        return _req(
+            client, env, "mgr", "GET", "/plan-goals", params={"quarter": qstr}
+        ).json()["items"]
+
+    ns_q1 = next(x for x in _q_items("2027 Q1") if x["id"] == ns["id"])
+    assert [c["id"] for c in ns_q1["children"]] == [o1["id"]]
+    assert ns_q1["progress_percent"] == 100
+    ns_q2 = next(x for x in _q_items("2027 Q2") if x["id"] == ns["id"])
+    assert [c["id"] for c in ns_q2["children"]] == [o2["id"]]
+    assert ns_q2["progress_percent"] == 0
 
     assert (
         _req(
@@ -497,6 +546,10 @@ def test_b2_plan_kr_parent_and_quarter_invariants(
     )
     det = _req(client, env, "mgr", "GET", f"/plan-goals/{o1['id']}").json()
     assert det["quarter"] == "2027 Q3" and det["key_results"][0]["quarter"] == "2027 Q3"
+    assert not any(x["id"] == ns["id"] for x in _q_items("2027 Q1"))
+    ns_q3 = next(x for x in _q_items("2027 Q3") if x["id"] == ns["id"])
+    assert ns_q3["children"][0]["id"] == o1["id"]
+    assert ns_q3["children"][0]["children"][0]["id"] == kr1["id"]
 
 
 @pytest.mark.parametrize(

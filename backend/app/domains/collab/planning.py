@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -333,15 +334,17 @@ def list_plan_goals(
 
     def _b(g: cm.CollabPlanGoal, *, matched: bool = False) -> PlanGoalNodeOut | None:
         is_ns = g.kind == cm.PlanGoalKind.NORTH_STAR
-        if qtr and (g.quarter not in (None, "", qtr) if is_ns else g.quarter != qtr):
+        if qtr and not is_ns and g.quarter != qtr:
             return None
         hit = matched or _hit(g)
         kids = tuple(
             n for k in ctx.by_parent.get(g.id, ()) if (n := _b(k, matched=hit))
         )
-        if (qn and not hit and not kids) or (
-            qtr and is_ns and g.quarter != qtr and not kids
-        ):
+        if qtr and is_ns and not kids:
+            return None
+        if not qtr and qn and not hit and not kids:
+            return None
+        if qtr and qn and not is_ns and not hit and not kids:
             return None
         fields = _node_fields(g, principal, vis, u_map, gp, ctx)[0]
         if qtr and is_ns and kids:
@@ -375,22 +378,19 @@ def create_plan_goal(
     if bad_ns or bad_obj or bad_kr:
         raise HTTPException(status_code=422, detail=tr("规划目标层级关系不合法"))
     req_q = body.quarter.strip() or None if body.quarter is not None else None
-    if body.kind == K.KEY_RESULT:
+    if body.kind == K.NORTH_STAR:
+        if req_q is not None:
+            raise HTTPException(status_code=422, detail=tr("北极星目标不能指定季度"))
+        qtr: str | None = None
+    elif body.kind == K.KEY_RESULT:
         assert par is not None
         if body.quarter is not None and req_q != par.quarter:
             raise HTTPException(
                 status_code=422, detail=tr("关键结果季度必须与所属目标一致")
             )
-        qtr: str | None = par.quarter
+        qtr = par.quarter
     else:
-        if (
-            par is not None
-            and par.quarter
-            and body.quarter is not None
-            and req_q != par.quarter
-        ):
-            raise HTTPException(status_code=422, detail=tr("规划目标层级关系不合法"))
-        qtr = req_q if body.quarter is not None else (par.quarter if par else None)
+        qtr = req_q
     row = cm.CollabPlanGoal(
         org_id=oid,
         kind=body.kind,
@@ -430,18 +430,18 @@ def update_plan_goal(
         row.description = body.description.strip()
     if "quarter" in fields:
         new_q = body.quarter.strip() or None if body.quarter is not None else None
-        if row.kind == cm.PlanGoalKind.KEY_RESULT:
+        if row.kind == cm.PlanGoalKind.NORTH_STAR:
+            if new_q is not None:
+                raise HTTPException(
+                    status_code=422, detail=tr("北极星目标不能指定季度")
+                )
+        elif row.kind == cm.PlanGoalKind.KEY_RESULT:
             par = _get_pg(session, oid, row.parent_id) if row.parent_id else None
             if par is not None and new_q != par.quarter:
                 raise HTTPException(
                     status_code=422, detail=tr("关键结果季度必须与所属目标一致")
                 )
         elif row.kind == cm.PlanGoalKind.OBJECTIVE:
-            par = _get_pg(session, oid, row.parent_id) if row.parent_id else None
-            if par is not None and par.quarter and new_q != par.quarter:
-                raise HTTPException(
-                    status_code=422, detail=tr("规划目标层级关系不合法")
-                )
             PG = cm.CollabPlanGoal
             krs = session.exec(
                 select(PG).where(
@@ -751,16 +751,35 @@ _NAME_KEYS = frozenset(
     "display_name name owner_name author_name actor actor_name "
     "member_name assignee_name".split()
 )
-_BIZ_KEYS = frozenset(
-    "status old_status new_status allocation_percent old_allocation_percent "
-    "new_allocation_percent window_start window_end start_date end_date "
-    "target_start target_end week_start week_end auto_execute_enabled "
-    "work_id work_title project_id project_title goal_id plan_goal_id role "
-    "tracking_state priority is_critical kind suggestion_kind count percent "
-    "reason summary action_summary expected_benefit note action trigger mode "
-    "items commitments changes slots weeks before after from to old new "
-    "schedule workload title affected_projects affected_project_ids".split()
+_NON_PERSON_UUID_KEYS = frozenset("work_id project_id goal_id plan_goal_id".split())
+_SAFE_SCALAR_KEYS = (
+    frozenset(
+        "status old_status new_status tracking_state priority kind suggestion_kind "
+        "mode role allocation_percent old_allocation_percent new_allocation_percent "
+        "auto_execute_enabled is_critical count percent window_start window_end "
+        "start_date end_date target_start target_end week_start week_end".split()
+    )
+    | _NON_PERSON_UUID_KEYS
 )
+_CONTAINER_KEYS = frozenset(
+    "items commitments changes slots weeks before after from to old new "
+    "schedule workload affected_projects affected_project_ids".split()
+)
+_SAFE_ROLES = frozenset(
+    "project_owner assignee moved_member source_owner target_owner "
+    "member manager affected_member owner".split()
+)
+_SAFE_TRIGGERS = frozenset(
+    {
+        "",
+        "wake_downstream",
+        "critical_path_blocker",
+        "load_rebalance",
+        "auto_execute_toggle",
+    }
+)
+_ACTION_RE = re.compile(r"^collab\.dispatch_[a-z0-9_]+$")
+_SAFE_CODE_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
 
 
 @dataclass(slots=True)
@@ -771,9 +790,7 @@ class _AuditVis:
     restricted: bool
     emps: Mapping[UUID, om.Employee]
     u_map: Mapping[UUID, om.Employee | None]
-    vis_names: frozenset[str]
     hid_ids: frozenset[str]
-    hid_names: tuple[str, ...]
     placeholder: str
 
 
@@ -786,11 +803,6 @@ def _build_audit_vis(
     placeholder: str,
 ) -> _AuditVis:
     restricted = vis != cp.VisibilityMode.OPEN and not principal.is_org_admin and not gp
-    vis_names = frozenset(
-        e.display_name
-        for e in emps.values()
-        if e.display_name and (not restricted or queries._can(principal, vis, e, gp))
-    )
     hid_e = {
         str(k)
         for k, e in emps.items()
@@ -803,17 +815,6 @@ def _build_audit_vis(
         and u != principal.user_id
         and not queries._can(principal, vis, emp, gp)
     }
-    hid_names = tuple(
-        sorted(
-            {
-                e.display_name
-                for k, e in emps.items()
-                if str(k) in hid_e and e.display_name
-            },
-            key=len,
-            reverse=True,
-        )
-    )
     return _AuditVis(
         principal,
         vis,
@@ -821,9 +822,7 @@ def _build_audit_vis(
         restricted,
         emps,
         u_map,
-        vis_names,
         frozenset(hid_e | hid_u),
-        hid_names,
         placeholder,
     )
 
@@ -849,51 +848,48 @@ def _resolve_pid(
     return emp, uid, ok
 
 
-def _collect_val_hid(
-    val: JsonValue, av: _AuditVis, h_ids: set[str], h_names: set[str]
-) -> None:
-    if isinstance(val, list):
-        for item in val:
-            _collect_val_hid(item, av, h_ids, h_names)
-    elif isinstance(val, Mapping):
-        for k, v in val.items():
-            ks = str(k)
-            if ks in _ID_KEYS and v is not None:
-                emp, uid, ok = _resolve_pid(v, user_key=ks in _USER_ID_KEYS, av=av)
-                if not ok:
-                    if uid is not None:
-                        h_ids.add(str(uid))
-                    if emp and emp.display_name:
-                        h_names.add(emp.display_name)
-                    if emp is not None:
-                        h_ids.add(str(emp.id))
-            elif ks in _NAME_KEYS and isinstance(v, str) and v:
-                if av.restricted and v not in av.vis_names:
-                    h_names.add(v)
-            elif ks in _BIZ_KEYS or not av.restricted:
-                _collect_val_hid(v, av, h_ids, h_names)
+def _is_iso_dt(s: str) -> bool:
+    if len(s) < 10:
+        return False
+    try:
+        date.fromisoformat(s)
+        return True
+    except ValueError:
+        pass
+    try:
+        datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return True
+    except ValueError:
+        return False
 
 
-def _redact_val(
-    val: JsonValue,
-    av: _AuditVis,
-    h_ids: frozenset[str],
-    h_names: tuple[str, ...],
+def _is_safe_scalar(val: JsonValue, av: _AuditVis, *, key: str | None = None) -> bool:
+    if val is None or isinstance(val, bool | int | float):
+        return True
+    if not isinstance(val, str):
+        return False
+    if val == "":
+        return True
+    if key == "role":
+        return val in _SAFE_ROLES
+    if key in _NON_PERSON_UUID_KEYS and (uid := parse_id(val)) is not None:
+        return str(uid) not in av.hid_ids
+    return _is_iso_dt(val) or bool(_SAFE_CODE_RE.fullmatch(val))
+
+
+def _project_val(
+    val: JsonValue, av: _AuditVis, pt: Mapping[UUID, str]
 ) -> tuple[JsonValue, bool]:
-    red = False
     if val is None or isinstance(val, bool | int | float):
         return val, False
+    if not av.restricted:
+        return val, False
     if isinstance(val, str):
-        out = val
-        for hid in h_ids:
-            if hid in out:
-                out, red = out.replace(hid, outputs.REDACTED_PERSON_ID), True
-        for nm in h_names:
-            if nm and nm in out:
-                out, red = out.replace(nm, av.placeholder), True
-        return out, red
+        if _is_safe_scalar(val, av):
+            return val, False
+        return av.placeholder, True
     if isinstance(val, list):
-        pairs = [_redact_val(x, av, h_ids, h_names) for x in val]
+        pairs = [_project_val(x, av, pt) for x in val]
         return [p[0] for p in pairs], any(p[1] for p in pairs)
     if isinstance(val, Mapping):
         row_hid, row_emp = False, None
@@ -905,7 +901,7 @@ def _redact_val(
                 elif emp is not None and row_emp is None:
                     row_emp = emp
         d: dict[str, JsonValue] = {}
-        h_name_set = set(h_names)
+        red = False
         for k, v in val.items():
             ks = str(k)
             if ks in _ID_KEYS:
@@ -920,19 +916,25 @@ def _redact_val(
             elif ks in _NAME_KEYS:
                 if v is None:
                     d[ks] = None
-                elif row_hid:
-                    d[ks], red = av.placeholder, True
-                elif row_emp is not None and row_emp.display_name:
+                elif not row_hid and row_emp is not None and row_emp.display_name:
                     d[ks] = row_emp.display_name
-                elif isinstance(v, str) and (
-                    (not av.restricted and v not in h_name_set)
-                    or (v in av.vis_names and v not in h_name_set)
-                ):
-                    d[ks] = v
                 else:
                     d[ks], red = av.placeholder, True
-            elif ks in _BIZ_KEYS or not av.restricted:
-                rv, rr = _redact_val(v, av, h_ids, h_names)
+            elif ks in _SAFE_SCALAR_KEYS:
+                if _is_safe_scalar(v, av, key=ks):
+                    d[ks] = v
+                else:
+                    red = True
+            elif ks == "affected_project_ids" and isinstance(v, list):
+                pids: list[JsonValue] = []
+                for item in v:
+                    if (pid := parse_id(item)) is not None and pid in pt:
+                        pids.append(str(pid))
+                    else:
+                        red = True
+                d[ks] = pids
+            elif ks in _CONTAINER_KEYS:
+                rv, rr = _project_val(v, av, pt)
                 d[ks], red = rv, (red or rr)
             else:
                 red = True
@@ -950,10 +952,7 @@ def _parse_ts(raw: object, fallback: datetime) -> datetime:
 
 
 def _resolve_audit_people(
-    raw_people: object,
-    av: _AuditVis,
-    h_ids: set[str],
-    h_names: set[str],
+    raw_people: object, av: _AuditVis
 ) -> tuple[list[DispatchAuditPersonOut], bool]:
     out: list[DispatchAuditPersonOut] = []
     red = False
@@ -962,31 +961,53 @@ def _resolve_audit_people(
     for entry in raw_people:
         m = entry if isinstance(entry, Mapping) else {}
         if isinstance(entry, str):
-            emp, pid, ok = _resolve_pid(entry, user_key=False, av=av)
+            emp, _, ok = _resolve_pid(entry, user_key=False, av=av)
         elif m.get("employee_id") is not None or m.get("id") is not None:
-            emp, pid, ok = _resolve_pid(
+            emp, _, ok = _resolve_pid(
                 m.get("employee_id") or m.get("id"), user_key=False, av=av
             )
         else:
-            emp, pid, ok = _resolve_pid(m.get("user_id"), user_key=True, av=av)
-        role = m["role"] if isinstance(m.get("role"), str) else None
-        raw_nm = m.get("display_name") or m.get("name")
+            emp, _, ok = _resolve_pid(m.get("user_id"), user_key=True, av=av)
+        raw_role = m["role"] if isinstance(m.get("role"), str) else None
         if ok and emp is not None:
+            if av.restricted and raw_role is not None and raw_role not in _SAFE_ROLES:
+                role: str | None = None
+                red = True
+            else:
+                role = raw_role
             out.append(
                 DispatchAuditPersonOut(
                     employee_id=emp.id, display_name=emp.display_name, role=role
                 )
             )
-            continue
-        red = True
-        if pid is not None:
-            h_ids.add(str(pid))
-        if emp and emp.display_name:
-            h_ids.add(str(emp.id))
-            h_names.add(emp.display_name)
-        if isinstance(raw_nm, str) and raw_nm:
-            h_names.add(raw_nm)
+        else:
+            red = True
     return out, red
+
+
+def _safe_action(raw: object, fallback: str, *, restricted: bool) -> tuple[str, bool]:
+    if not restricted:
+        return (raw if isinstance(raw, str) else fallback), False
+    if isinstance(raw, str) and (
+        raw == fallback or _ACTION_RE.fullmatch(raw) or raw in _SAFE_TRIGGERS - {""}
+    ):
+        return raw, False
+    return fallback, True
+
+
+def _safe_trigger(
+    raw: object, suggestion_kind: object, *, restricted: bool
+) -> tuple[str, bool]:
+    if not restricted:
+        return (raw if isinstance(raw, str) else ""), False
+    if isinstance(raw, str) and raw in _SAFE_TRIGGERS:
+        return raw, False
+    fb = (
+        suggestion_kind
+        if isinstance(suggestion_kind, str) and suggestion_kind in _SAFE_TRIGGERS
+        else ""
+    )
+    return fb, True
 
 
 def _audit_item(
@@ -1009,10 +1030,7 @@ def _audit_item(
         ActorKind.SYSTEM_WORKER,
     )
     mode_val: Literal["suggest", "auto"] = "auto" if is_auto else "suggest"
-    h_ids, h_names = set(av_ctx.hid_ids), set(av_ctx.hid_names)
-    people_out, red = _resolve_audit_people(
-        det.get("affected_people"), av_ctx, h_ids, h_names
-    )
+    people_out, red = _resolve_audit_people(det.get("affected_people"), av_ctx)
     raw_actor = det.get("actor")
     if is_auto or raw_actor == "agent-auto":
         actor_str = "agent-auto"
@@ -1020,63 +1038,53 @@ def _audit_item(
         _, uname, a_red = queries._vis_u(principal, vis, auid, u_map, gp)
         if a_red or (av_ctx.restricted and not uname):
             red, actor_str = True, placeholder
-            h_ids.add(str(auid))
-            if (emp := u_map.get(auid)) and emp.display_name:
-                h_ids.add(str(emp.id))
-                h_names.add(emp.display_name)
-            if isinstance(raw_actor, str) and raw_actor:
-                h_names.add(raw_actor)
         else:
             actor_str = uname or (str(raw_actor) if isinstance(raw_actor, str) else "")
     elif av_ctx.restricted:
         red, actor_str = True, placeholder
-        if e.actor_id:
-            h_ids.add(e.actor_id)
-        if isinstance(raw_actor, str) and raw_actor:
-            h_names.add(raw_actor)
     else:
         actor_str = str(raw_actor) if isinstance(raw_actor, str) else ""
-    for k in ("before", "after", "action", "trigger"):
-        if k in det:
-            _collect_val_hid(det[k], av_ctx, h_ids, h_names)
-    fh_ids = frozenset(h_ids)
-    fh_names = tuple(sorted({nm for nm in h_names if nm}, key=len, reverse=True))
     ap_out: list[DispatchAuditProjectOut] = []
     seen_p: set[tuple[UUID | None, str]] = set()
+    archived = tr("已归档项目")
     for pid, rtitle in _extract_proj_refs(e):
-        t = (pt.get(pid) if pid else None) or rtitle or (str(pid) if pid else "")
-        st, sr = _redact_val(t, av_ctx, fh_ids, fh_names)
-        red = red or sr
-        ts = str(st)
-        if ts and (pid, ts) not in seen_p:
-            seen_p.add((pid, ts))
-            ap_out.append(DispatchAuditProjectOut(project_id=pid, title=ts))
-    san_people: list[DispatchAuditPersonOut] = []
-    for po in people_out:
-        if po.role is not None:
-            r_val, r_red = _redact_val(po.role, av_ctx, fh_ids, fh_names)
-            red = red or r_red
-            po = po.model_copy(update={"role": str(r_val)})
-        san_people.append(po)
-    raw_vals = (
-        det["before"] if "before" in det else None,
-        det["after"] if "after" in det else None,
+        if av_ctx.restricted:
+            if pid is None:
+                red = True
+                continue
+            if pid in pt:
+                title_str = pt[pid]
+            else:
+                title_str, red = archived, True
+        else:
+            title_str = (pt.get(pid) or "") if pid else ""
+            title_str = title_str or rtitle or (str(pid) if pid else "")
+        if title_str and (pid, title_str) not in seen_p:
+            seen_p.add((pid, title_str))
+            ap_out.append(DispatchAuditProjectOut(project_id=pid, title=title_str))
+    act_str, act_red = _safe_action(
         det["action"] if "action" in det else e.action,
-        det["trigger"] if "trigger" in det else "",
+        e.action,
+        restricted=av_ctx.restricted,
     )
-    rv = [_redact_val(v, av_ctx, fh_ids, fh_names) for v in raw_vals]
-    (bv, _), (av, _), (actv, _), (trgv, _) = rv
+    trg_str, trg_red = _safe_trigger(
+        det["trigger"] if "trigger" in det else "",
+        det.get("suggestion_kind"),
+        restricted=av_ctx.restricted,
+    )
+    bv, br = _project_val(det["before"] if "before" in det else None, av_ctx, pt)
+    av_val, ar = _project_val(det["after"] if "after" in det else None, av_ctx, pt)
     out_d: dict[str, Any] = {
         "id": e.id,
         "event_action": e.action,
-        "action": str(actv),
-        "trigger": str(trgv),
+        "action": act_str,
+        "trigger": trg_str,
         "actor": actor_str,
         "before": bv,
-        "after": av,
+        "after": av_val,
         "affected_projects": tuple(ap_out),
-        "affected_people": tuple(san_people),
-        "has_redacted_cross_department": red or any(f for _, f in rv),
+        "affected_people": tuple(people_out),
+        "has_redacted_cross_department": red or act_red or trg_red or br or ar,
         "mode": mode_val,
         "timestamp": _parse_ts(det.get("timestamp"), e.created_at),
     }
