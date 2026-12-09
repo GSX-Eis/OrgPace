@@ -384,6 +384,25 @@ def _pick_cand(
     return (best[1], best[2], best[3]) if best else None
 
 
+def _parse_iso(val: JsonValue) -> date | None:
+    if not isinstance(val, str):
+        return None
+    try:
+        return date.fromisoformat(val)
+    except ValueError:
+        return None
+
+
+def _is_int(val: JsonValue) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _match_opt_date(pay: Mapping[str, JsonValue], key: str, expected: date) -> bool:
+    if key not in pay or pay[key] is None:
+        return True
+    return _parse_iso(pay[key]) == expected
+
+
 def _commit_snaps(
     from_eid: UUID | None,
     before_alloc: int | None,
@@ -392,14 +411,29 @@ def _commit_snaps(
     sd: date,
     ed: date,
 ) -> tuple[list[JsonValue], list[JsonValue]]:
+    sd_s, ed_s = sd.isoformat(), ed.isoformat()
     bs: list[JsonValue] = (
-        [{"employee_id": str(from_eid), "allocation_percent": before_alloc}]
+        [
+            {
+                "employee_id": str(from_eid),
+                "allocation_percent": before_alloc,
+                "start_date": sd_s,
+                "end_date": ed_s,
+            }
+        ]
         if from_eid and before_alloc is not None
         else []
     )
     bs.append({"employee_id": str(cand_eid), "allocation_percent": 0})
     as_: list[JsonValue] = (
-        [{"employee_id": str(from_eid), "allocation_percent": before_alloc - alloc}]
+        [
+            {
+                "employee_id": str(from_eid),
+                "allocation_percent": before_alloc - alloc,
+                "start_date": sd_s,
+                "end_date": ed_s,
+            }
+        ]
         if from_eid and before_alloc is not None and before_alloc > alloc
         else []
     )
@@ -407,8 +441,8 @@ def _commit_snaps(
         {
             "employee_id": str(cand_eid),
             "allocation_percent": alloc,
-            "start_date": sd.isoformat(),
-            "end_date": ed.isoformat(),
+            "start_date": sd_s,
+            "end_date": ed_s,
         }
     )
     return bs, as_
@@ -454,6 +488,10 @@ def _staff_cand(
             "from_employee_id": str(feid) if feid else None,
             "from_commitment_id": str(ov_cmt.id) if ov_cmt else None,
             "expected_from_alloc": balloc,
+            "expected_from_start": ov_cmt.start_date.isoformat() if ov_cmt else None,
+            "expected_from_end": ov_cmt.end_date.isoformat() if ov_cmt else None,
+            "expected_work_start": w.window_start.isoformat(),
+            "expected_work_end": w.window_end.isoformat(),
             "source_project_id": str(spid) if spid else None,
             "allocation_percent": alloc,
             "start_date": sd.isoformat(),
@@ -483,6 +521,30 @@ def _build_candidates(
     ).all():
         if gid not in emp_projs[eid]:
             emp_projs[eid].append(gid)
+
+    def _pick(
+        proj: cm.CollabGoal,
+        wnode: sc.WorkNode | None,
+        assigned: set[UUID],
+        s_d: date,
+        e_d: date,
+        *,
+        min_f: int,
+        other: bool = False,
+    ) -> tuple[om.Employee, int, UUID | None] | None:
+        return _pick_cand(
+            wnode,
+            graph,
+            ctx,
+            by_pw,
+            assigned,
+            emp_projs,
+            proj,
+            s_d,
+            e_d,
+            other_only=other,
+            min_free=min_f,
+        )
 
     cands: list[_Cand] = []
     for proj in projects:
@@ -551,8 +613,9 @@ def _build_candidates(
             assigned = {c.employee_id for c in wcs}
             ov_cmt, ov_pk, ov_cap = None, 0, 70
             for c in wcs:
-                cs_d, ce_d = _clamp(c.start_date, c.end_date, proj)
-                for ws in sc.iter_weeks(cs_d, ce_d):
+                if c.start_date > c.end_date:
+                    continue
+                for ws in sc.iter_weeks(c.start_date, c.end_date):
                     if (
                         (pwl := by_pw.get((str(c.employee_id), ws)))
                         and pwl.total_load_percent > pwl.regular_cap_percent
@@ -563,11 +626,12 @@ def _build_candidates(
                             pwl.regular_cap_percent,
                             c,
                         )
+
             is_od = w.window_end > proj.target_end
             if str(w.id) in crit_wids and (is_od or str(w.id) in ov_wids):
                 sd, ed = (
-                    _clamp(ov_cmt.start_date, ov_cmt.end_date, proj)
-                    if ov_cmt
+                    (ov_cmt.start_date, ov_cmt.end_date)
+                    if ov_cmt is not None
                     else _clamp(w.window_start, w.window_end, proj)
                 )
                 need_offload = ov_cmt is not None and (ov_pk - ov_cap) > 0
@@ -579,21 +643,13 @@ def _build_candidates(
                     else 1
                 )
                 if (
-                    hit := _pick_cand(
-                        wnode,
-                        graph,
-                        ctx,
-                        by_pw,
-                        assigned,
-                        emp_projs,
-                        proj,
-                        sd,
-                        ed,
-                        min_free=min_f,
+                    sd <= ed
+                    and (
+                        not need_offload
+                        or (ov_cmt and ov_cmt.allocation_percent >= (ov_pk - ov_cap))
                     )
-                ) and (
-                    not need_offload
-                    or (ov_cmt and ov_cmt.allocation_percent >= (ov_pk - ov_cap))
+                    and (hit := _pick(proj, wnode, assigned, sd, ed, min_f=min_f))
+                    is not None
                 ):
                     ce, fp, spid = hit
                     alloc = max(
@@ -624,22 +680,17 @@ def _build_candidates(
                     )
                     emitted.add(w.id)
             if ov_cmt is not None and w.id not in emitted:
-                sd, ed = _clamp(ov_cmt.start_date, ov_cmt.end_date, proj)
+                sd, ed = ov_cmt.start_date, ov_cmt.end_date
                 excess = max(1, ov_pk - ov_cap)
-                if ov_cmt.allocation_percent >= excess and (
-                    hit := _pick_cand(
-                        wnode,
-                        graph,
-                        ctx,
-                        by_pw,
-                        assigned,
-                        emp_projs,
-                        proj,
-                        sd,
-                        ed,
-                        other_only=True,
-                        min_free=excess,
+                if (
+                    sd <= ed
+                    and ov_cmt.allocation_percent >= excess
+                    and (
+                        hit := _pick(
+                            proj, wnode, assigned, sd, ed, min_f=excess, other=True
+                        )
                     )
+                    is not None
                 ):
                     ce, fp, spid = hit
                     tr_pct = max(
@@ -686,25 +737,49 @@ def _pending_payload_still_valid(
         or cand_eid not in ctx.emp_users
         or (emp := ctx.emps.get(cand_eid)) is None
         or emp.employment_status != om.EmploymentStatus.ACTIVE
+        or not _is_int(raw_alloc)
         or not isinstance(raw_alloc, int)
         or raw_alloc < 1
     ):
         return False
-    try:
-        sd, ed = (
-            date.fromisoformat(str(pay.get("start_date"))),
-            date.fromisoformat(str(pay.get("end_date"))),
+    sd, ed = _parse_iso(pay.get("start_date")), _parse_iso(pay.get("end_date"))
+    if (
+        sd is None
+        or ed is None
+        or sd > ed
+        or _cand_free(by_pw, cand_eid, sd, ed) < raw_alloc
+    ):
+        return False
+    wid = parse_id(pay.get("work_id")) or row.work_id
+    if (
+        wid is not None
+        and (wn := graph.work(str(wid))) is not None
+        and not (
+            _match_opt_date(pay, "expected_work_start", wn.window_start)
+            and _match_opt_date(pay, "expected_work_end", wn.window_end)
         )
-    except ValueError:
+    ):
         return False
-    if _cand_free(by_pw, cand_eid, sd, ed) < raw_alloc:
+    feid, fcid = (
+        parse_id(pay.get("from_employee_id")),
+        parse_id(pay.get("from_commitment_id")),
+    )
+    if feid is not None and fcid is None:
         return False
-    if (fcid := parse_id(pay.get("from_commitment_id"))) is not None:
+    if fcid is not None:
         c, exp = graph.commitment(str(fcid)), pay.get("expected_from_alloc")
         if (
             c is None
             or c.allocation_percent < raw_alloc
-            or (isinstance(exp, int) and c.allocation_percent != exp)
+            or c.start_date != sd
+            or c.end_date != ed
+            or (feid is not None and c.person_id != str(feid))
+            or (wid is not None and c.work_id != str(wid))
+            or (exp is not None and (not _is_int(exp) or c.allocation_percent != exp))
+            or not (
+                _match_opt_date(pay, "expected_from_start", c.start_date)
+                and _match_opt_date(pay, "expected_from_end", c.end_date)
+            )
         ):
             return False
     return True
@@ -923,14 +998,22 @@ def _exec_staffing(
         pay.get("allocation_percent"),
         pay.get("expected_from_alloc"),
     )
-    alloc = raw_alloc if isinstance(raw_alloc, int) and 1 <= raw_alloc <= 100 else 20
-    try:
-        sd, ed = (
-            date.fromisoformat(str(pay.get("start_date"))),
-            date.fromisoformat(str(pay.get("end_date"))),
-        )
-    except ValueError:
-        sd, ed = _clamp(work.window_start, work.window_end, proj)
+    sd, ed = _parse_iso(pay.get("start_date")), _parse_iso(pay.get("end_date"))
+    if (
+        not _is_int(raw_alloc)
+        or not isinstance(raw_alloc, int)
+        or not 1 <= raw_alloc <= 100
+        or sd is None
+        or ed is None
+        or sd > ed
+    ):
+        raise commit_gate.PatchConflict(tr("调度建议参数不完整，无法采纳"))
+    if not (
+        _match_opt_date(pay, "expected_work_start", work.window_start)
+        and _match_opt_date(pay, "expected_work_end", work.window_end)
+    ):
+        raise commit_gate.PatchConflict(tr("关联工作项时间窗已变更，请刷新建议后再试"))
+    alloc = raw_alloc
 
     graph = graph_store.load_world_graph(db, oid, include_pending_holds=True)
     by_pw = {
@@ -961,9 +1044,18 @@ def _exec_staffing(
             or fc.work_id != work.id
             or fc.employee_id != from_eid
             or fc.allocation_percent < alloc
+            or fc.start_date != sd
+            or fc.end_date != ed
             or (
-                isinstance(exp_from_alloc, int)
-                and fc.allocation_percent != exp_from_alloc
+                exp_from_alloc is not None
+                and (
+                    not _is_int(exp_from_alloc)
+                    or fc.allocation_percent != exp_from_alloc
+                )
+            )
+            or not (
+                _match_opt_date(pay, "expected_from_start", fc.start_date)
+                and _match_opt_date(pay, "expected_from_end", fc.end_date)
             )
         ):
             raise commit_gate.PatchConflict(tr("源协作承诺已变更，请刷新建议后再试"))
@@ -1259,35 +1351,21 @@ def _load_data(
     dict[UUID, list[cm.CollabCommitment]],
 ]:
     pids = [p.id for p in projs]
-    wbg: dict[UUID, list[cm.CollabWork]] = defaultdict(list)
-    rbg: dict[UUID, list[cm.CollabRelation]] = defaultdict(list)
-    cbg: dict[UUID, list[cm.CollabCommitment]] = defaultdict(list)
     if not pids:
-        return wbg, rbg, cbg
-    CW, CR, CC = cm.CollabWork, cm.CollabRelation, cm.CollabCommitment
-    for w in db.exec(
-        select(CW)
-        .where(CW.org_id == oid, col(CW.goal_id).in_(pids))
-        .order_by(col(CW.id))
-    ).all():
-        wbg[w.goal_id].append(w)
-    for r in db.exec(
-        select(CR)
-        .where(CR.org_id == oid, col(CR.goal_id).in_(pids))
-        .order_by(col(CR.id))
-    ).all():
-        rbg[r.goal_id].append(r)
-    for c in db.exec(
-        select(CC)
-        .where(
-            CC.org_id == oid,
-            col(CC.goal_id).in_(pids),
-            CC.status == cm.CommitmentStatus.ACTIVE,
-        )
-        .order_by(col(CC.id))
-    ).all():
-        cbg[c.goal_id].append(c)
-    return wbg, rbg, cbg
+        return defaultdict(list), defaultdict(list), defaultdict(list)
+
+    def _q[T: (cm.CollabWork, cm.CollabRelation, cm.CollabCommitment)](
+        m: type[T], active_only: bool = False
+    ) -> dict[UUID, list[T]]:
+        out: dict[UUID, list[T]] = defaultdict(list)
+        q = select(m).where(m.org_id == oid, col(m.goal_id).in_(pids))
+        if active_only:
+            q = q.where(cm.CollabCommitment.status == cm.CommitmentStatus.ACTIVE)
+        for item in db.exec(q.order_by(col(m.id))).all():
+            out[item.goal_id].append(item)
+        return out
+
+    return _q(cm.CollabWork), _q(cm.CollabRelation), _q(cm.CollabCommitment, True)
 
 
 def get_dispatch_overview(
@@ -1442,46 +1520,58 @@ def adopt_suggestion(
     return _one_out(session, row, principal, vis, emps, u_map)
 
 
-def ignore_suggestion(
-    principal: Principal, session: Session, suggestion_id: UUID
+def _flip_pending(
+    principal: Principal,
+    session: Session,
+    suggestion_id: UUID,
+    from_st: cm.DispatchSuggestionStatus,
+    to_st: cm.DispatchSuggestionStatus,
+    err_msg: str,
 ) -> DispatchSuggestionOut:
-    """Ignore a pending dispatch suggestion and suppress duplicate regeneration."""
     uid, vis, row, _, emps, u_map = _load_for_action(principal, session, suggestion_id)
     if row.status in (
         cm.DispatchSuggestionStatus.ADOPTED,
         cm.DispatchSuggestionStatus.AUTO_EXECUTED,
     ):
-        raise commit_gate.PatchConflict(tr("已生效的调度建议不可忽略"))
-    if row.status == cm.DispatchSuggestionStatus.PENDING:
-        row.status, row.resolved_by_user_id, row.resolved_at = (
-            cm.DispatchSuggestionStatus.IGNORED,
-            uid,
-            utc_now(),
+        raise commit_gate.PatchConflict(tr(err_msg))
+    if row.status == from_st:
+        row.status = to_st
+        row.resolved_by_user_id, row.resolved_at = (
+            (uid, utc_now())
+            if to_st == cm.DispatchSuggestionStatus.IGNORED
+            else (None, None)
         )
         session.add(row)
         session.flush()
     return _one_out(session, row, principal, vis, emps, u_map)
+
+
+def ignore_suggestion(
+    principal: Principal, session: Session, suggestion_id: UUID
+) -> DispatchSuggestionOut:
+    """Ignore a pending dispatch suggestion and suppress duplicate regeneration."""
+    return _flip_pending(
+        principal,
+        session,
+        suggestion_id,
+        cm.DispatchSuggestionStatus.PENDING,
+        cm.DispatchSuggestionStatus.IGNORED,
+        "已生效的调度建议不可忽略",
+    )
 
 
 def restore_suggestion(
     principal: Principal, session: Session, suggestion_id: UUID
 ) -> DispatchSuggestionOut:
     """Restore an ignored dispatch suggestion back to pending."""
-    _, vis, row, _, emps, u_map = _load_for_action(principal, session, suggestion_id)
-    if row.status in (
-        cm.DispatchSuggestionStatus.ADOPTED,
-        cm.DispatchSuggestionStatus.AUTO_EXECUTED,
-    ):
-        raise commit_gate.PatchConflict(tr("已生效的调度建议无需恢复"))
-    if row.status == cm.DispatchSuggestionStatus.IGNORED:
-        row.status, row.resolved_by_user_id, row.resolved_at = (
-            cm.DispatchSuggestionStatus.PENDING,
-            None,
-            None,
-        )
-        session.add(row)
-        session.flush()
-    return _one_out(session, row, principal, vis, emps, u_map)
+    return _flip_pending(
+        principal,
+        session,
+        suggestion_id,
+        cm.DispatchSuggestionStatus.IGNORED,
+        cm.DispatchSuggestionStatus.PENDING,
+        "已生效的调度建议无需恢复",
+    )
 
 
 def toggle_project_auto_execute(

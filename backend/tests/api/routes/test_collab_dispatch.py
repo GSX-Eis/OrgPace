@@ -181,24 +181,13 @@ def env() -> Generator[_Env]:
         ):
             _wk(db, e.oid, gid, wid, ttl, st, ws, we)
         db.flush()
-        RK, DK = cm.RelationKind.WORK_DEPENDENCY, cm.DependencyKind.FINISH_TO_START
         for gid, src, dst in (
             (e.pa, w_done, e.w_wake),
             (e.pa, w_done, e.w_blk),
             (e.pa, w_prog, e.w_blk),
             (e.pc, w_c_done, e.w_c_wake),
         ):
-            db.add(
-                cm.CollabRelation(
-                    org_id=e.oid,
-                    goal_id=gid,
-                    relation_kind=RK,
-                    source_work_id=src,
-                    target_work_id=dst,
-                    dependency_kind=DK,
-                )
-            )
-        CC = cm.CollabCommitment
+            _rel(db, e.oid, gid, src, dst)
         for gid, wid, rk, pct, ws, we in (
             (e.pa, e.w_wake, "mgr", 20, D1 + timedelta(days=3), d_end),
             (e.pa, e.w_wake, "ea", 20, D1 + timedelta(days=3), d_end),
@@ -206,17 +195,7 @@ def env() -> Generator[_Env]:
             (e.pa, e.w_reb, "ea", 25, D1, d_mid),
             (e.pb, w_b, "eb", 20, D1, D2),
         ):
-            db.add(
-                CC(
-                    org_id=e.oid,
-                    goal_id=gid,
-                    work_id=wid,
-                    employee_id=e.refs[rk].eid,
-                    allocation_percent=pct,
-                    start_date=ws,
-                    end_date=we,
-                )
-            )
+            _cmt(db, e.oid, gid, wid, e.refs[rk].eid, pct, ws, we)
         db.commit()
     try:
         yield e
@@ -243,6 +222,52 @@ def _js(c: TestClient, env: _Env, r: str, m: str, p: str, **kw: Any) -> Any:
 
 def _st(c: TestClient, env: _Env, r: str, m: str, p: str, **kw: Any) -> int:
     return _req(c, env, r, m, p, **kw).status_code
+
+
+def _ov(c: TestClient, env: _Env, r: str, pid: UUID) -> dict[str, Any]:
+    return _js(c, env, r, "GET", f"/dispatch-overview?project_id={pid}")
+
+
+def _act(c: TestClient, env: _Env, r: str, sid: str, op: str) -> httpx.Response:
+    return _req(c, env, r, "POST", f"/dispatch-suggestions/{sid}/{op}")
+
+
+def _goal(
+    db: Session,
+    oid: UUID,
+    gid: UUID,
+    ttl: str,
+    uid: UUID,
+    ws: date,
+    we: date,
+    did: UUID | None = None,
+    st: cm.GoalStatus = cm.GoalStatus.ACTIVE,
+) -> None:
+    db.add(
+        cm.CollabGoal(
+            id=gid,
+            org_id=oid,
+            title=ttl,
+            target_start=ws,
+            target_end=we,
+            status=st,
+            owner_user_id=uid,
+            context_department_id=did,
+        )
+    )
+
+
+def _patch_cmts(db: Session, sid: str) -> tuple[cm.CollabPatch, list[dict[str, Any]]]:
+    sug = db.get(cm.CollabDispatchSuggestion, UUID(sid))
+    assert sug is not None
+    p = db.get(cm.CollabPatch, UUID(str(sug.action_payload["patch_id"])))
+    assert p is not None
+    return p, [
+        op["commitment"]
+        for op in p.ops
+        if op.get("op") == "upsert_commitment"
+        and isinstance(op.get("commitment"), dict)
+    ]  # type: ignore[index,misc]
 
 
 def _rel(db: Session, oid: UUID, gid: UUID, src: UUID, dst: UUID) -> None:
@@ -281,6 +306,18 @@ def _cmt(
             end_date=we,
         )
     )
+
+
+def _inb(db: Session, oid: UUID, aid: UUID) -> list[InboxItem]:
+    return list(
+        db.exec(
+            select(InboxItem).where(InboxItem.org_id == oid, InboxItem.target_id == aid)
+        ).all()
+    )
+
+
+def _audits(c: TestClient, env: _Env, r: str, pid: UUID) -> list[dict[str, Any]]:
+    return _js(c, env, r, "GET", f"/dispatch-audits?project_id={pid}")["items"]  # type: ignore[no-any-return]
 
 
 def _vis(db: Session, oid: UUID, mode: cap.VisibilityMode) -> None:
@@ -390,6 +427,55 @@ def test_load_dot_weekly_cap(
     assert out.member_dots[0].status == expected and out.free_percent == exp_free
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("lo", "hi", "exp"), [(7, 11, False), (-7, 4, False), (0, 4, True)]
+)
+def test_pending_transfer_requires_matching_source_window(
+    lo: int, hi: int, exp: bool
+) -> None:
+    d = date(2026, 1, 12)
+    oid, gid, wid, eid, src, cid = [uuid4() for _ in range(6)]
+    c = de.sc.CommitmentEdge(
+        str(cid), str(src), str(wid), 50, d + timedelta(days=lo), d + timedelta(days=hi)
+    )
+    row = cm.CollabDispatchSuggestion(
+        org_id=oid,
+        project_id=gid,
+        work_id=wid,
+        suggestion_kind=cm.DispatchSuggestionKind.LOAD_REBALANCE,
+        fingerprint="p",
+        action_summary="rebalance",
+        action_payload={
+            "candidate_employee_id": str(eid),
+            "from_employee_id": str(src),
+            "from_commitment_id": str(cid),
+            "expected_from_alloc": 50,
+            "allocation_percent": 20,
+            "start_date": str(d),
+            "end_date": str(d + timedelta(days=4)),
+        },
+    )
+    ctx = de._Ctx(
+        oid,
+        {eid: om.Employee(org_id=oid, id=eid, display_name="E")},
+        {},
+        {eid: uuid4()},
+        de.utc_now(),
+    )
+    rows = {
+        (str(eid), d): de.sc.PersonWeekLoad(
+            str(eid), d, 0, 0, 0, 70, 100, 70, False, False, False, 0, ()
+        )
+    }
+    assert (
+        de._pending_payload_still_valid(
+            row, de.sc.WorldGraph(commitments=(c,)), rows, ctx
+        )
+        is exp
+    )
+
+
 def _counts(db: Session, oid: UUID) -> tuple[int, int, int]:
     return (
         db.exec(
@@ -421,9 +507,7 @@ def test_c1_c2_auto_execute_whitelist_and_blocked_upstream(
     env: _Env, client: TestClient, db: Session
 ) -> None:
     _vis(db, env.oid, cap.VisibilityMode.DEPARTMENT_SCOPED)
-    ov = _req(client, env, "mgr", "GET", f"/dispatch-overview?project_id={env.pa}")
-    assert ov.status_code == 200
-    data = ov.json()
+    data = _ov(client, env, "mgr", env.pa)
     eb_nm, eb_id = env.refs["eb"].name, str(env.refs["eb"].eid)
     assert eb_nm not in str(data) and eb_id not in str(data)
     ld = data["project_loads"][0]
@@ -446,7 +530,6 @@ def test_c1_c2_auto_execute_whitelist_and_blocked_upstream(
         s["suggestion_kind"] == "critical_path_blocker" and s["is_critical"]
         for s in sugs
     )
-    # B2: scoped refresh preserves canonical DB payload & row identity.
     reb_db = db.get(cm.CollabDispatchSuggestion, UUID(reb0["id"]))
     assert (
         reb_db is not None and reb_db.action_payload["candidate_employee_id"] == eb_id
@@ -462,7 +545,7 @@ def test_c1_c2_auto_execute_whitelist_and_blocked_upstream(
         json={"enabled": True},
     )
     assert tog["auto_execute_enabled"] is True and tog["auto_executed_count"] == 1
-    ov2 = _js(client, env, "mgr", "GET", f"/dispatch-overview?project_id={env.pa}")
+    ov2 = _ov(client, env, "mgr", env.pa)
     assert eb_nm not in str(ov2) and eb_id not in str(ov2)
     wake_s = next(
         s
@@ -501,30 +584,16 @@ def test_c1_c2_auto_execute_whitelist_and_blocked_upstream(
             AuditEvent.target_id == wake_s["id"],
         )
     ).one()
-    req_keys = {
-        "action",
-        "trigger",
-        "actor",
-        "affected_projects",
-        "affected_people",
-        "before",
-        "after",
-        "timestamp",
-        "mode",
-    }
+    req_keys = set(
+        "action trigger actor affected_projects affected_people before after timestamp mode".split()
+    )
     assert (
         aud.actor_type == ActorKind.AGENT
         and aud.details["actor"] == "agent-auto"
         and aud.details["mode"] == "auto"
     )
     assert req_keys <= set(aud.details)
-    inb = list(
-        db.exec(
-            select(InboxItem).where(
-                InboxItem.org_id == env.oid, InboxItem.target_id == aud.id
-            )
-        ).all()
-    )
+    inb = _inb(db, env.oid, aud.id)
     assert {i.recipient_user_id for i in inb} == {
         env.refs["mgr"].uid,
         env.refs["ea"].uid,
@@ -537,9 +606,7 @@ def test_c1_c2_auto_execute_whitelist_and_blocked_upstream(
         for i in inb
     )
 
-    items = _js(client, env, "mgr", "GET", f"/dispatch-audits?project_id={env.pa}")[
-        "items"
-    ]
+    items = _audits(client, env, "mgr", env.pa)
     auto_ev = next(
         x for x in items if x["event_action"] == "collab.dispatch_auto_executed"
     )
@@ -560,21 +627,17 @@ def test_c1_c2_auto_execute_whitelist_and_blocked_upstream(
 def test_c3_ignore_silence_restore_and_state_machine(
     env: _Env, client: TestClient
 ) -> None:
-    ov = _js(client, env, "mgr", "GET", f"/dispatch-overview?project_id={env.pc}")
+    ov = _ov(client, env, "mgr", env.pc)
     sid = next(
         s["id"]
         for s in ov["suggestions"]
         if s["work_id"] == str(env.w_c_wake)
         and s["suggestion_kind"] == "wake_downstream"
     )
-    assert (
-        _js(client, env, "mgr", "POST", f"/dispatch-suggestions/{sid}/ignore")["status"]
-        == "ignored"
-    )
-    ov2 = _js(client, env, "mgr", "GET", f"/dispatch-overview?project_id={env.pc}")
+    assert _act(client, env, "mgr", sid, "ignore").json()["status"] == "ignored"
     matches = [
         s
-        for s in ov2["suggestions"]
+        for s in _ov(client, env, "mgr", env.pc)["suggestions"]
         if s["work_id"] == str(env.w_c_wake)
         and s["suggestion_kind"] == "wake_downstream"
     ]
@@ -583,28 +646,18 @@ def test_c3_ignore_silence_restore_and_state_machine(
         and matches[0]["id"] == sid
         and matches[0]["status"] == "ignored"
     )
-    assert _st(client, env, "mgr", "POST", f"/dispatch-suggestions/{sid}/adopt") == 409
-    assert (
-        _js(client, env, "mgr", "POST", f"/dispatch-suggestions/{sid}/restore")[
-            "status"
-        ]
-        == "pending"
-    )
-    assert (
-        _js(client, env, "mgr", "POST", f"/dispatch-suggestions/{sid}/adopt")["status"]
-        == "adopted"
-    )
-    assert _st(client, env, "mgr", "POST", f"/dispatch-suggestions/{sid}/ignore") == 409
-    assert (
-        _st(client, env, "mgr", "POST", f"/dispatch-suggestions/{sid}/restore") == 409
-    )
+    assert _act(client, env, "mgr", sid, "adopt").status_code == 409
+    assert _act(client, env, "mgr", sid, "restore").json()["status"] == "pending"
+    assert _act(client, env, "mgr", sid, "adopt").json()["status"] == "adopted"
+    assert _act(client, env, "mgr", sid, "ignore").status_code == 409
+    assert _act(client, env, "mgr", sid, "restore").status_code == 409
 
 
 def test_c4_adopt_staffing_double_adopt_and_dept_redaction(
     env: _Env, client: TestClient, db: Session
 ) -> None:
     _vis(db, env.oid, cap.VisibilityMode.OPEN)
-    ov = _js(client, env, "admin", "GET", f"/dispatch-overview?project_id={env.pa}")
+    ov = _ov(client, env, "admin", env.pa)
     sid = next(
         s["id"]
         for s in ov["suggestions"]
@@ -612,28 +665,16 @@ def test_c4_adopt_staffing_double_adopt_and_dept_redaction(
         and s["status"] == "pending"
         and s["suggestion_kind"] == "load_rebalance"
     )
-    ad = _js(client, env, "admin", "POST", f"/dispatch-suggestions/{sid}/adopt")
-    assert ad["status"] == "adopted"
-    aud_id = UUID(ad["audit_event_id"])
-    sug_db = db.get(cm.CollabDispatchSuggestion, UUID(sid))
-    assert sug_db is not None
-    patch = db.get(cm.CollabPatch, UUID(str(sug_db.action_payload["patch_id"])))
+    ad = _act(client, env, "admin", sid, "adopt")
+    assert ad.status_code == 200 and ad.json()["status"] == "adopted"
+    aud_id = UUID(ad.json()["audit_event_id"])
+    patch, cmt_ops = _patch_cmts(db, sid)
     assert (
-        patch is not None
-        and patch.goal_id == env.pa
+        patch.goal_id == env.pa
         and patch.status == cm.PatchStatus.PENDING
+        and len(cmt_ops) == 2
     )
-    cmt_ops = [
-        op
-        for op in patch.ops
-        if op.get("op") == "upsert_commitment"
-        and isinstance(op.get("commitment"), dict)
-    ]
-    assert len(cmt_ops) == 2
-    edges = {
-        op["commitment"]["person_id"]: op["commitment"]["allocation_percent"]
-        for op in cmt_ops
-    }  # type: ignore[index]
+    edges = {op["person_id"]: op["allocation_percent"] for op in cmt_ops}
     assert (
         edges.get(str(env.refs["eb"].eid)) == 20
         and edges.get(str(env.refs["ea"].eid)) == 5
@@ -665,17 +706,11 @@ def test_c4_adopt_staffing_double_adopt_and_dept_redaction(
 
     cnts = _counts(db, env.oid)
     assert (
-        _st(client, env, "admin", "POST", f"/dispatch-suggestions/{sid}/adopt") == 409
+        _act(client, env, "admin", sid, "adopt").status_code == 409
         and _counts(db, env.oid) == cnts
     )
 
-    inb = list(
-        db.exec(
-            select(InboxItem).where(
-                InboxItem.org_id == env.oid, InboxItem.target_id == aud_id
-            )
-        ).all()
-    )
+    inb = _inb(db, env.oid, aud_id)
     assert {i.recipient_user_id for i in inb} == {
         env.refs["mgr"].uid,
         env.refs["mgr_b"].uid,
@@ -686,18 +721,10 @@ def test_c4_adopt_staffing_double_adopt_and_dept_redaction(
     _vis(db, env.oid, cap.VisibilityMode.DEPARTMENT_SCOPED)
     eb_nm, eb_id = env.refs["eb"].name, str(env.refs["eb"].eid)
     s_m = next(
-        x
-        for x in _js(
-            client, env, "mgr", "GET", f"/dispatch-overview?project_id={env.pa}"
-        )["suggestions"]
-        if x["id"] == sid
+        x for x in _ov(client, env, "mgr", env.pa)["suggestions"] if x["id"] == sid
     )
     ev_m = next(
-        x
-        for x in _js(
-            client, env, "mgr", "GET", f"/dispatch-audits?project_id={env.pa}"
-        )["items"]
-        if UUID(x["id"]) == aud_id
+        x for x in _audits(client, env, "mgr", env.pa) if UUID(x["id"]) == aud_id
     )
     for rec in (s_m, ev_m):
         assert (
@@ -801,21 +828,20 @@ def test_duplicate_fs_wake_and_terminal_project(
     db.flush()
     _rel(db, env.oid, env.pc, up, down)
     _rel(db, env.oid, env.pc, up, down)
-    db.add(
-        cm.CollabGoal(
-            id=term_g,
-            org_id=env.oid,
-            title="Closed",
-            target_start=D1,
-            target_end=D2,
-            status=cm.GoalStatus.COMPLETED,
-            owner_user_id=env.refs["mgr"].uid,
-        )
+    _goal(
+        db,
+        env.oid,
+        term_g,
+        "Closed",
+        env.refs["mgr"].uid,
+        D1,
+        D2,
+        st=cm.GoalStatus.COMPLETED,
     )
     db.commit()
-    ov = _js(client, env, "mgr", "GET", f"/dispatch-overview?project_id={env.pc}")
+    ov = _ov(client, env, "mgr", env.pc)
     sid = next(s["id"] for s in ov["suggestions"] if s["work_id"] == str(down))
-    assert _st(client, env, "mgr", "POST", f"/dispatch-suggestions/{sid}/adopt") == 200
+    assert _act(client, env, "mgr", sid, "adopt").status_code == 200
     assert (
         _st(
             client,
@@ -835,18 +861,7 @@ def test_staffing_conflict_rollback_and_concurrency(
     _vis(db, env.oid, cap.VisibilityMode.OPEN)
     d3, d4 = _WK1 + timedelta(days=14), _WK1 + timedelta(days=18)
     pg, w1, w_hold, w_up, w_dn = uuid4(), uuid4(), uuid4(), uuid4(), uuid4()
-    db.add(
-        cm.CollabGoal(
-            id=pg,
-            org_id=env.oid,
-            title="Iso",
-            target_start=d3,
-            target_end=d4,
-            status=cm.GoalStatus.ACTIVE,
-            owner_user_id=env.refs["mgr"].uid,
-            context_department_id=env.da,
-        )
-    )
+    _goal(db, env.oid, pg, "Iso", env.refs["mgr"].uid, d3, d4, did=env.da)
     db.flush()
     _wk(db, env.oid, pg, w1, "IsoReb", cm.WorkStatus.IN_PROGRESS, d3, d4)
     _wk(db, env.oid, pg, w_hold, "IsoHold", cm.WorkStatus.IN_PROGRESS, d3, d4)
@@ -874,7 +889,7 @@ def test_staffing_conflict_rollback_and_concurrency(
         res_sets = [f.result() for f in [pool.submit(_refresh) for _ in range(2)]]
         assert len(res_sets[0]) >= 2 and res_sets[0] == res_sets[1]
 
-    ov = _js(client, env, "admin", "GET", f"/dispatch-overview?project_id={pg}")
+    ov = _ov(client, env, "admin", pg)
     reb_sid = next(
         s["id"]
         for s in ov["suggestions"]
@@ -888,23 +903,55 @@ def test_staffing_conflict_rollback_and_concurrency(
     )
     cmt = db.get(cm.CollabCommitment, cid)
     assert cmt is not None
-    cmt.allocation_percent = 45
+    cmt.start_date, cmt.end_date = d3 + timedelta(days=1), d4 + timedelta(days=1)
     db.add(cmt)
     db.commit()
     cnts0 = _counts(db, env.oid)
     assert (
-        _st(client, env, "admin", "POST", f"/dispatch-suggestions/{reb_sid}/adopt")
-        == 409
+        _act(client, env, "admin", reb_sid, "adopt").status_code == 409
         and _counts(db, env.oid) == cnts0
     )
+
+    d2_lo = _WK1 + timedelta(days=7)
+    pg2, w2, w2_h = uuid4(), uuid4(), uuid4()
+    _goal(db, env.oid, pg2, "Wider", env.refs["mgr"].uid, d3, d4, did=env.da)
+    db.flush()
+    _wk(db, env.oid, pg2, w2, "WiderReb", cm.WorkStatus.IN_PROGRESS, d2_lo, d4)
+    _wk(db, env.oid, pg2, w2_h, "WiderHold", cm.WorkStatus.IN_PROGRESS, d3, d4)
+    db.flush()
+    _cmt(db, env.oid, pg2, w2, env.refs["ea"].eid, 50, d2_lo, d4)
+    _cmt(db, env.oid, pg2, w2_h, env.refs["ea"].eid, 40, d3, d4)
+    db.commit()
+    sid2w = next(
+        s["id"]
+        for s in _ov(client, env, "admin", pg2)["suggestions"]
+        if s["work_id"] == str(w2) and s["suggestion_kind"] == "load_rebalance"
+    )
+    ad2w = _act(client, env, "admin", sid2w, "adopt")
+    assert ad2w.status_code == 200
+    _, ops2w = _patch_cmts(db, sid2w)
+    assert len(ops2w) == 2 and all(
+        op["start_date"] == d2_lo.isoformat() and op["end_date"] == d4.isoformat()
+        for op in ops2w
+    )
+    assert {op["person_id"]: op["allocation_percent"] for op in ops2w} == {
+        str(env.refs["ea"].eid): 30,
+        str(env.refs["eb"].eid): 20,
+    }
+    aud2w = db.get(AuditEvent, UUID(ad2w.json()["audit_event_id"]))
+    assert aud2w is not None and all(
+        c["start_date"] == d2_lo.isoformat() and c["end_date"] == d4.isoformat()
+        for c in aud2w.details["after"]["commitments"]
+    )  # type: ignore[index]
+    cnts0 = _counts(db, env.oid)
 
     monkeypatch.setattr(
         de, "add_item", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom"))
     )
     with pytest.raises(RuntimeError, match="boom"):
-        _req(client, env, "mgr", "POST", f"/dispatch-suggestions/{wake_sid}/adopt")
+        _act(client, env, "mgr", wake_sid, "adopt")
     with pytest.raises(RuntimeError, match="boom"):
-        _req(
+        _st(
             client,
             env,
             "mgr",
