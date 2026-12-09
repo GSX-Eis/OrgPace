@@ -1035,10 +1035,34 @@ def test_complete_work_auth_tenant_state_and_non_human(
             )
             == expected
         )
-    for actor_kind in (ActorKind.AGENT, ActorKind.SYSTEM_WORKER):
-        non_user = Principal(actor_kind, env.oid, None, None, True, frozenset())
-        with pytest.raises(de.cp.CollabForbidden):
-            de.complete_work(non_user, db, w_open)
+    for p_bad, exc in (
+        (Principal.system_worker(env.oid), de.cp.CollabForbidden),
+        (
+            Principal(
+                ActorKind.USER,
+                env.foid,
+                env.refs["for"].uid,
+                env.refs["for"].eid,
+                True,
+                frozenset(),
+            ),
+            de.commit_gate.CollabNotFound,
+        ),
+    ):
+        with pytest.raises(exc):
+            de.complete_work(p_bad, db, w_open)
+    agent_p = Principal.__new__(Principal)
+    for k, v in (
+        ("actor_type", ActorKind.AGENT),
+        ("org_id", env.oid),
+        ("user_id", None),
+        ("employee_id", None),
+        ("is_org_admin", True),
+        ("managed_department_ids", frozenset()),
+    ):
+        object.__setattr__(agent_p, k, v)
+    with pytest.raises(de.cp.CollabForbidden):
+        de.complete_work(agent_p, db, w_open)
     db.expire_all()
     assert (
         _wsts(db, env.oid) == w_sts
