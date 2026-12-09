@@ -26,7 +26,7 @@ from app.domains.collab import policy as cp
 from app.domains.inbox.models import InboxItem, InboxKind, InboxTargetType
 from app.domains.inbox.service import add_item
 from app.domains.org import models as om
-from app.i18n import bilingual, tr
+from app.i18n import bilingual, current_locale, tr
 from app.models import User
 
 AUTO_EXECUTE_WHITELIST: frozenset[cm.DispatchSuggestionKind] = frozenset(
@@ -448,15 +448,25 @@ def _commit_snaps(
     return bs, as_
 
 
+def _i18n_dict(
+    summary_en: str, reason_en: str, benefit_en: str
+) -> dict[str, JsonValue]:
+    return {
+        "action_summary_en": summary_en,
+        "reason_en": reason_en,
+        "expected_benefit_en": benefit_en,
+    }
+
+
 def _staff_cand(
     proj: cm.CollabGoal,
     w: cm.CollabWork,
     kind: cm.DispatchSuggestionKind,
     fp_parts: tuple[object, ...],
     is_crit: bool,
-    summary: str,
-    reason: str,
-    benefit: str,
+    summary_pair: tuple[str, str],
+    reason_pair: tuple[str, str],
+    benefit_pair: tuple[str, str],
     ce: om.Employee,
     spid: UUID | None,
     ov_cmt: cm.CollabCommitment | None,
@@ -464,6 +474,9 @@ def _staff_cand(
     sd: date,
     ed: date,
 ) -> _Cand:
+    summary, summary_en = summary_pair
+    reason, reason_en = reason_pair
+    benefit, benefit_en = benefit_pair
     apids = [str(proj.id)] + ([str(spid)] if spid and spid != proj.id else [])
     aeids = [str(ce.id)] + ([str(ov_cmt.employee_id)] if ov_cmt else [])
     feid = ov_cmt.employee_id if ov_cmt else None
@@ -496,6 +509,7 @@ def _staff_cand(
             "allocation_percent": alloc,
             "start_date": sd.isoformat(),
             "end_date": ed.isoformat(),
+            "i18n": _i18n_dict(summary_en, reason_en, benefit_en),
         },
     )
 
@@ -571,6 +585,13 @@ def _build_candidates(
                     for u in ups
                 )
             ):
+                s_zh, s_en = bilingual(
+                    "唤醒下游工作项「{title}」并推进为进行中", title=w.title
+                )
+                r_zh, r_en = bilingual(
+                    "前置 {count} 项上游依赖已全部完成", count=len(ups)
+                )
+                b_zh, b_en = bilingual("消除等待空窗，下游可立即启动")
                 cands.append(
                     _Cand(
                         proj.id,
@@ -578,9 +599,9 @@ def _build_candidates(
                         cm.DispatchSuggestionKind.WAKE_DOWNSTREAM,
                         _fp(cm.DispatchSuggestionKind.WAKE_DOWNSTREAM, w.id),
                         False,
-                        f"唤醒下游工作项「{w.title}」并推进为进行中",
-                        f"前置 {len(ups)} 项 finish-to-start 依赖已全部完成",
-                        "消除等待空窗，下游可立即启动",
+                        s_zh,
+                        r_zh,
+                        b_zh,
                         [str(proj.id)],
                         sorted({str(c.employee_id) for c in c_by_w[w.id]}),
                         {
@@ -593,7 +614,7 @@ def _build_candidates(
                             "work_id": str(w.id),
                             "status": "in_progress",
                         },
-                        {"work_id": str(w.id)},
+                        {"work_id": str(w.id), "i18n": _i18n_dict(s_en, r_en, b_en)},
                     )
                 )
 
@@ -656,9 +677,13 @@ def _build_candidates(
                         min_f, min(ov_cmt.allocation_percent if ov_cmt else 30, fp, 50)
                     )
                     rsn = (
-                        "关键路径工作项存在超期风险"
+                        bilingual("关键路径工作项存在超期风险")
                         if is_od
-                        else f"关键路径负责人周负荷达 {ov_pk}%（超常规上限 {ov_cap}%）"
+                        else bilingual(
+                            "关键路径负责人周负荷达 {peak}%（超常规上限 {cap}%）",
+                            peak=ov_pk,
+                            cap=ov_cap,
+                        )
                     )
                     cands.append(
                         _staff_cand(
@@ -667,9 +692,17 @@ def _build_candidates(
                             cm.DispatchSuggestionKind.CRITICAL_PATH_BLOCKER,
                             (w.id,),
                             True,
-                            f"为关键路径工作项「{w.title}」增派协助成员 {ce.display_name}（{alloc}%）",
+                            bilingual(
+                                "为关键路径工作项「{title}」增派协助成员 {member}（{alloc}%）",
+                                title=w.title,
+                                member=ce.display_name,
+                                alloc=alloc,
+                            ),
                             rsn,
-                            f"分担 {alloc}% 工作量并缓解关键路径延期风险",
+                            bilingual(
+                                "分担 {alloc}% 工作量并缓解关键路径延期风险",
+                                alloc=alloc,
+                            ),
                             ce,
                             spid,
                             ov_cmt,
@@ -705,9 +738,26 @@ def _build_candidates(
                             cm.DispatchSuggestionKind.LOAD_REBALANCE,
                             (w.id, ov_cmt.employee_id),
                             False,
-                            f"将「{w.title}」的 {tr_pct}% 负荷由 {fn} 分流至 {ce.display_name}",
-                            f"{fn} 峰值负荷 {ov_pk}% 超过常规上限 {ov_cap}%，{ce.display_name} 具备 {fp}% 空闲配额",
-                            f"目标成员峰值负荷预计由 {ov_pk}% 降至 {max(0, ov_pk - tr_pct)}%",
+                            bilingual(
+                                "将「{title}」的 {alloc}% 负荷由 {from_member} 分流至 {to_member}",
+                                title=w.title,
+                                alloc=tr_pct,
+                                from_member=fn,
+                                to_member=ce.display_name,
+                            ),
+                            bilingual(
+                                "{from_member} 峰值负荷 {peak}% 超过常规上限 {cap}%，{to_member} 具备 {free}% 空闲配额",
+                                from_member=fn,
+                                peak=ov_pk,
+                                cap=ov_cap,
+                                to_member=ce.display_name,
+                                free=fp,
+                            ),
+                            bilingual(
+                                "目标成员峰值负荷预计由 {peak}% 降至 {after}%",
+                                peak=ov_pk,
+                                after=max(0, ov_pk - tr_pct),
+                            ),
                             ce,
                             spid,
                             ov_cmt,
@@ -785,6 +835,26 @@ def _pending_payload_still_valid(
     return True
 
 
+def _payload_without_i18n(
+    payload: Mapping[str, JsonValue],
+) -> dict[str, JsonValue]:
+    return {k: v for k, v in payload.items() if k != "i18n"}
+
+
+def _same_action_spec(row: cm.CollabDispatchSuggestion, c: _Cand) -> bool:
+    return (
+        row.work_id == c.work_id
+        and row.is_critical == c.is_critical
+        and row.affected_project_ids == c.affected_project_ids
+        and row.affected_employee_ids == c.affected_employee_ids
+        and row.before_snapshot == c.before_snapshot
+        and row.after_snapshot == c.after_snapshot
+        and isinstance(row.action_payload, Mapping)
+        and _payload_without_i18n(row.action_payload)
+        == _payload_without_i18n(c.action_payload)
+    )
+
+
 def _sync_suggestions(
     db: Session,
     ctx: _Ctx,
@@ -815,8 +885,25 @@ def _sync_suggestions(
             by_fp.pop((r.project_id, r.fingerprint), None)
     db.flush()
     for c in cands:
-        if (c.project_id, c.fingerprint) in by_fp:
-            continue  # Never mutate existing pending/ignored/resolved rows.
+        if (row := by_fp.get((c.project_id, c.fingerprint))) is not None:
+            if row.status == cm.DispatchSuggestionStatus.PENDING and _same_action_spec(
+                row, c
+            ):
+                c_i18n = c.action_payload.get("i18n")
+                cur_i18n = row.action_payload.get("i18n")
+                if (
+                    row.action_summary != c.action_summary
+                    or row.reason != c.reason
+                    or row.expected_benefit != c.expected_benefit
+                    or cur_i18n != c_i18n
+                ):
+                    row.action_summary = c.action_summary
+                    row.reason = c.reason
+                    row.expected_benefit = c.expected_benefit
+                    if c_i18n is not None:
+                        row.action_payload = {**row.action_payload, "i18n": c_i18n}
+                    db.add(row)
+            continue  # Never mutate ignored, resolved, or diverged valid pending rows.
         db.execute(
             pg_insert(DS)
             .values(
@@ -944,6 +1031,9 @@ def _exec_wake(
             )
         ).all()
     )
+    summary_zh, summary_en = bilingual(
+        "工作项「{title}」已推进为进行中", title=work.title
+    )
     _finalize_applied(
         db,
         ctx,
@@ -959,8 +1049,8 @@ def _exec_wake(
         w_eids,
         {"project_id": str(proj.id), "work_id": str(work.id), "status": "open"},
         {"project_id": str(proj.id), "work_id": str(work.id), "status": "in_progress"},
-        f"工作项「{work.title}」已推进为进行中",
-        f'Work item "{work.title}" moved to in_progress',
+        summary_zh,
+        summary_en,
     )
 
 
@@ -1116,6 +1206,11 @@ def _exec_staffing(
     patch_st: Literal["pending", "active"] = (
         "pending" if pr.status == cm.PatchStatus.PENDING else "active"
     )
+    summary_zh, summary_en = bilingual(
+        "已提交「{title}」跨项目人员调度方案（{alloc}%）",
+        title=work.title,
+        alloc=alloc,
+    )
     _finalize_applied(
         db,
         ctx,
@@ -1132,8 +1227,8 @@ def _exec_staffing(
             "status": patch_st,
             "commitments": as_c,
         },
-        f"已提交「{work.title}」跨项目人员调度方案（{alloc}%）",
-        f'Submitted staffing rebalance for "{work.title}" ({alloc}%)',
+        summary_zh,
+        summary_en,
         {"patch_id": str(pr.id), "patch_status": pr.status.value},
     )
 
@@ -1268,6 +1363,23 @@ def _proj_loads(
     return tuple(out)
 
 
+def _localized_suggestion_copy(
+    row: cm.CollabDispatchSuggestion,
+) -> tuple[str, str, str]:
+    if current_locale.get() == "en" and isinstance(row.action_payload, Mapping):
+        raw = row.action_payload.get("i18n")
+        if isinstance(raw, Mapping):
+            s_en = raw.get("action_summary_en")
+            r_en = raw.get("reason_en")
+            b_en = raw.get("expected_benefit_en")
+            return (
+                s_en if isinstance(s_en, str) and s_en else row.action_summary,
+                r_en if isinstance(r_en, str) and r_en else row.reason,
+                b_en if isinstance(b_en, str) else row.expected_benefit,
+            )
+    return row.action_summary, row.reason, row.expected_benefit
+
+
 def _sug_out(
     row: cm.CollabDispatchSuggestion,
     principal: Principal,
@@ -1305,6 +1417,15 @@ def _sug_out(
         if red
         else row.fingerprint
     )
+    summary, reason, benefit = (
+        (
+            tr("跨部门协作调度建议（已脱敏）"),
+            tr("涉及跨部门成员，受当前可见范围限制暂不展示明细"),
+            "",
+        )
+        if red
+        else _localized_suggestion_copy(row)
+    )
     return DispatchSuggestionOut(
         id=row.id,
         project_id=row.project_id,
@@ -1315,13 +1436,9 @@ def _sug_out(
         status=row.status,
         is_critical=row.is_critical,
         auto_executable=row.suggestion_kind in AUTO_EXECUTE_WHITELIST,
-        action_summary=tr("跨部门协作调度建议（已脱敏）")
-        if red
-        else row.action_summary,
-        reason=tr("涉及跨部门成员，受当前可见范围限制暂不展示明细")
-        if red
-        else row.reason,
-        expected_benefit="" if red else row.expected_benefit,
+        action_summary=summary,
+        reason=reason,
+        expected_benefit=benefit,
         affected_projects=aps,
         affected_people=tuple(ppl),
         before_snapshot=bs if isinstance(bs, dict) else {},
