@@ -1,4 +1,5 @@
 import { Search, X, Zap } from "lucide-react"
+import { useEffect } from "react"
 import { useTranslation } from "react-i18next"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -12,11 +13,12 @@ import {
 } from "@/components/ui/select"
 import type { CommandCenterView } from "./contextRouting"
 
+const ALL_QUARTERS = "__all__"
 const QUARTERS = ["2026 Q1", "2026 Q2", "2026 Q3", "2026 Q4", "2027 Q1"]
 
 export function CommandCenterTopbar({
   activeView,
-  quarter = "2026 Q4",
+  quarter,
   quarters = QUARTERS,
   onQuarterChange,
   searchQuery = "",
@@ -30,7 +32,7 @@ export function CommandCenterTopbar({
   activeView: CommandCenterView
   quarter?: string
   quarters?: readonly string[]
-  onQuarterChange?: (next: string) => void
+  onQuarterChange?: (next?: string) => void
   searchQuery?: string
   onSearchQueryChange?: (next: string) => void
   contextChip?: { kind: "goal" | "project"; id: string; label: string } | null
@@ -40,7 +42,14 @@ export function CommandCenterTopbar({
   onAgentClick?: () => void
 }) {
   const { t } = useTranslation()
-  const opts = quarters.includes(quarter) ? quarters : [quarter, ...quarters]
+  const opts =
+    quarter && !quarters.includes(quarter) ? [quarter, ...quarters] : quarters
+  useEffect(() => {
+    if (activeView !== "collab") return
+    try {
+      sessionStorage.setItem("orgpace:cc:lastView", "collab")
+    } catch {}
+  }, [activeView])
 
   return (
     <div
@@ -69,7 +78,12 @@ export function CommandCenterTopbar({
           </Button>
         ))}
       </fieldset>
-      <Select value={quarter} onValueChange={(v) => onQuarterChange?.(v)}>
+      <Select
+        value={quarter || ALL_QUARTERS}
+        onValueChange={(v) =>
+          onQuarterChange?.(v === ALL_QUARTERS ? undefined : v)
+        }
+      >
         <SelectTrigger
           size="sm"
           aria-label={t("collab.commandCenter.quarterLabel")}
@@ -78,6 +92,9 @@ export function CommandCenterTopbar({
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
+          <SelectItem value={ALL_QUARTERS}>
+            {t("collab.commandCenter.allQuarters")}
+          </SelectItem>
           {opts.map((qOpt) => (
             <SelectItem key={qOpt} value={qOpt}>
               {qOpt}

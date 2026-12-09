@@ -1,6 +1,8 @@
 import { deepEqual, equal } from "node:assert/strict"
 import { describe, test } from "node:test"
+import { defaultParseSearch } from "@tanstack/react-router"
 import {
+  buildHref,
   clearContextTarget,
   collabBackToPlanTarget,
   describeActiveContext,
@@ -10,7 +12,9 @@ import {
   resolveCollabContext,
   switchViewTarget,
   validateCollabSearch,
+  validatePlanSearch,
 } from "./contextRouting"
+import { resolveSelectedPlanGoal } from "./planUtils"
 
 const projects = [
   { id: "p1", title: "Alpha", plan_goal_id: "g1" },
@@ -132,5 +136,57 @@ describe("CommandCenter contextRouting", () => {
       switchViewTarget("collab", q, projects).href,
       "/collab/project/p1?q=Beta",
     )
+    equal(
+      switchViewTarget("collab", {
+        view: "plan",
+        selectedPlanGoalId: "g1",
+        quarter: "2026 Q4",
+        q: "doc-only",
+      }).href,
+      "/collab?goal=g1&quarter=2026+Q4",
+    )
+    equal(
+      switchViewTarget("collab", { view: "plan", q: "doc-only" }).href,
+      "/collab",
+    )
+    const chipDest = projectChipToCollabTarget("p1", { quarter: "2026 Q4" })
+    const chipCtx = resolveCollabContext({
+      routeProjectId:
+        chipDest.to === "/collab/project/$projectId"
+          ? chipDest.params.projectId
+          : undefined,
+    })
+    equal(chipCtx.focusedProjectId, "p1")
+    equal(
+      filterProjectsByContext(projects, chipCtx, chipDest.search?.q).some(
+        (p) => p.id === "p1",
+      ),
+      true,
+    )
+  })
+
+  test("overview survives the router's actual href parsing", () => {
+    const href = buildHref("/plan", { overview: "1" })
+    const search = defaultParseSearch(
+      new URL(href, "https://example.invalid").search,
+    )
+    const validated = validatePlanSearch(search)
+    equal(validated.overview, "1")
+    const sel = resolveSelectedPlanGoal(
+      [
+        {
+          id: "o1",
+          kind: "objective",
+          quarter: "2026 Q4",
+          title: "Q4",
+          progress_percent: 0,
+          created_at: "2026-12-01T00:00:00Z",
+        },
+      ],
+      undefined,
+      { overview: validated.overview === "1" },
+    )
+    equal(sel.selectedId, undefined)
+    equal(switchViewTarget("collab", { view: "plan" }).href, "/collab")
   })
 })

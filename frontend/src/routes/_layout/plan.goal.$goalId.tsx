@@ -5,7 +5,10 @@ import { PlanShell } from "./plan"
 
 export const Route = createFileRoute("/_layout/plan/goal/$goalId")({
   component: PlanGoalPage,
-  validateSearch: validatePlanSearch,
+  validateSearch: (s: Record<string, unknown>) => ({
+    ...validatePlanSearch(s),
+    ...(s.focus === "docs" ? { focus: "docs" as const } : {}),
+  }),
   head: () => ({
     meta: [{ title: i18n.t("common.nav.titles.commandCenterPlan") }],
   }),
@@ -13,13 +16,14 @@ export const Route = createFileRoute("/_layout/plan/goal/$goalId")({
 
 function PlanGoalPage() {
   const { goalId } = Route.useParams()
-  const { quarter, q } = Route.useSearch()
+  const { quarter, q, focus } = Route.useSearch()
   const navigate = useNavigate()
   return (
     <PlanShell
       goalId={goalId}
       quarter={quarter}
       q={q}
+      focusDocs={focus === "docs"}
       onUpdateSearch={(next) =>
         void navigate({
           to: "/plan/goal/$goalId",
