@@ -623,26 +623,25 @@ def test_c4_adopt_staffing_double_adopt_and_dept_redaction(
         and patch.goal_id == env.pa
         and patch.status == cm.PatchStatus.PENDING
     )
-    assert len(patch.ops) == 2
-    edges = {
-        op["commitment"]["employee_id"]: op["commitment"]["allocation_percent"]
+    cmt_ops = [
+        op
         for op in patch.ops
         if op.get("op") == "upsert_commitment"
         and isinstance(op.get("commitment"), dict)
+    ]
+    assert len(cmt_ops) == 2
+    edges = {
+        op["commitment"]["person_id"]: op["commitment"]["allocation_percent"]
+        for op in cmt_ops
     }  # type: ignore[index]
     assert (
         edges.get(str(env.refs["eb"].eid)) == 20
         and edges.get(str(env.refs["ea"].eid)) == 5
     )
-    p_aud = db.exec(
-        select(AuditEvent).where(
-            AuditEvent.org_id == env.oid, AuditEvent.target_id == str(patch.id)
-        )
-    ).first()
-    if p_aud is not None:
-        assert env.refs["ea"].name not in str(
-            p_aud.details.get("note", "")
-        ) and env.refs["eb"].name not in str(p_aud.details.get("note", ""))
+    meta = next(op for op in patch.ops if op.get("op") == "patch_meta")
+    assert env.refs["ea"].name not in str(meta.get("note", "")) and env.refs[
+        "eb"
+    ].name not in str(meta.get("note", ""))
 
     aud = db.get(AuditEvent, aud_id)
     assert (
