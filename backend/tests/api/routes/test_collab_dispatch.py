@@ -464,7 +464,11 @@ def test_c1_c2_auto_execute_whitelist_and_blocked_upstream(
     assert tog["auto_execute_enabled"] is True and tog["auto_executed_count"] == 1
     ov2 = _js(client, env, "mgr", "GET", f"/dispatch-overview?project_id={env.pa}")
     assert eb_nm not in str(ov2) and eb_id not in str(ov2)
-    wake_s = next(s for s in ov2["suggestions"] if s["work_id"] == str(env.w_wake))
+    wake_s = next(
+        s
+        for s in ov2["suggestions"]
+        if s["work_id"] == str(env.w_wake) and s["suggestion_kind"] == "wake_downstream"
+    )
     staff_s = [
         s
         for s in ov2["suggestions"]
@@ -557,13 +561,23 @@ def test_c3_ignore_silence_restore_and_state_machine(
     env: _Env, client: TestClient
 ) -> None:
     ov = _js(client, env, "mgr", "GET", f"/dispatch-overview?project_id={env.pc}")
-    sid = next(s["id"] for s in ov["suggestions"] if s["work_id"] == str(env.w_c_wake))
+    sid = next(
+        s["id"]
+        for s in ov["suggestions"]
+        if s["work_id"] == str(env.w_c_wake)
+        and s["suggestion_kind"] == "wake_downstream"
+    )
     assert (
         _js(client, env, "mgr", "POST", f"/dispatch-suggestions/{sid}/ignore")["status"]
         == "ignored"
     )
     ov2 = _js(client, env, "mgr", "GET", f"/dispatch-overview?project_id={env.pc}")
-    matches = [s for s in ov2["suggestions"] if s["work_id"] == str(env.w_c_wake)]
+    matches = [
+        s
+        for s in ov2["suggestions"]
+        if s["work_id"] == str(env.w_c_wake)
+        and s["suggestion_kind"] == "wake_downstream"
+    ]
     assert (
         len(matches) == 1
         and matches[0]["id"] == sid
@@ -594,7 +608,9 @@ def test_c4_adopt_staffing_double_adopt_and_dept_redaction(
     sid = next(
         s["id"]
         for s in ov["suggestions"]
-        if s["status"] == "pending" and s["suggestion_kind"] == "load_rebalance"
+        if s["work_id"] == str(env.w_reb)
+        and s["status"] == "pending"
+        and s["suggestion_kind"] == "load_rebalance"
     )
     ad = _js(client, env, "admin", "POST", f"/dispatch-suggestions/{sid}/adopt")
     assert ad["status"] == "adopted"
@@ -849,18 +865,28 @@ def test_staffing_conflict_rollback_and_concurrency(
         ActorKind.USER, env.oid, mgr_ref.uid, mgr_ref.eid, False, frozenset({env.da})
     )
 
-    def _refresh() -> int:
+    def _refresh() -> set[UUID]:
         with Session(engine) as s2:
             out = de.get_dispatch_overview(p_mgr, s2, project_id=pg)
             s2.commit()
-            return len(out.suggestions)
+            return {s.id for s in out.suggestions}
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        assert [f.result() for f in [pool.submit(_refresh) for _ in range(2)]] == [2, 2]
+        res_sets = [f.result() for f in [pool.submit(_refresh) for _ in range(2)]]
+        assert len(res_sets[0]) >= 2 and res_sets[0] == res_sets[1]
 
     ov = _js(client, env, "admin", "GET", f"/dispatch-overview?project_id={pg}")
-    reb_sid = next(s["id"] for s in ov["suggestions"] if s["work_id"] == str(w1))
-    wake_sid = next(s["id"] for s in ov["suggestions"] if s["work_id"] == str(w_dn))
+    reb_sid = next(
+        s["id"]
+        for s in ov["suggestions"]
+        if s["work_id"] == str(w1)
+        and s["suggestion_kind"] in ("load_rebalance", "critical_path_blocker")
+    )
+    wake_sid = next(
+        s["id"]
+        for s in ov["suggestions"]
+        if s["work_id"] == str(w_dn) and s["suggestion_kind"] == "wake_downstream"
+    )
     cmt = db.get(cm.CollabCommitment, cid)
     assert cmt is not None
     cmt.allocation_percent = 45
