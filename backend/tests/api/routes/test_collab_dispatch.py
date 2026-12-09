@@ -599,6 +599,7 @@ def test_c1_c2_auto_execute_whitelist_and_blocked_upstream(
         env.refs["mgr"].uid,
         env.refs["ea"].uid,
     } and len(inb) == 2
+    db.rollback()
     assert all(
         "[自动执行]" in i.message
         and str(aud.id) in i.message
@@ -1035,40 +1036,44 @@ def test_complete_work_auth_tenant_state_and_non_human(
             )
             == expected
         )
-    for p_bad, exc in (
-        (Principal.system_worker(env.oid), de.cp.CollabForbidden),
-        (
-            Principal(
-                ActorKind.USER,
-                env.foid,
-                env.refs["for"].uid,
-                env.refs["for"].eid,
-                True,
-                frozenset(),
+    with Session(engine) as s:
+        for p_bad, exc in (
+            (Principal.system_worker(env.oid), de.cp.CollabForbidden),
+            (
+                Principal(
+                    ActorKind.USER,
+                    env.foid,
+                    env.refs["for"].uid,
+                    env.refs["for"].eid,
+                    True,
+                    frozenset(),
+                ),
+                de.commit_gate.CollabNotFound,
             ),
-            de.commit_gate.CollabNotFound,
-        ),
-    ):
-        with pytest.raises(exc):
-            de.complete_work(p_bad, db, w_open)
-    agent_p = Principal.__new__(Principal)
-    for k, v in (
-        ("actor_type", ActorKind.AGENT),
-        ("org_id", env.oid),
-        ("user_id", None),
-        ("employee_id", None),
-        ("is_org_admin", True),
-        ("managed_department_ids", frozenset()),
-    ):
-        object.__setattr__(agent_p, k, v)
-    with pytest.raises(de.cp.CollabForbidden):
-        de.complete_work(agent_p, db, w_open)
+        ):
+            with pytest.raises(exc):
+                de.complete_work(p_bad, s, w_open)
+            s.rollback()
+        agent_p = Principal.__new__(Principal)
+        for k, v in (
+            ("actor_type", ActorKind.AGENT),
+            ("org_id", env.oid),
+            ("user_id", None),
+            ("employee_id", None),
+            ("is_org_admin", True),
+            ("managed_department_ids", frozenset()),
+        ):
+            object.__setattr__(agent_p, k, v)
+        with pytest.raises(de.cp.CollabForbidden):
+            de.complete_work(agent_p, s, w_open)
+        s.rollback()
     db.expire_all()
     assert (
         _wsts(db, env.oid) == w_sts
         and _counts(db, env.oid) == cnts_o
         and _counts(db, env.foid) == cnts_f
     )
+    db.rollback()
 
 
 @pytest.mark.parametrize("init_st", [cm.WorkStatus.OPEN, cm.WorkStatus.IN_PROGRESS])
@@ -1151,6 +1156,7 @@ def test_complete_work_manual_updates_progress_and_queues_wake(
     cnts_before = _counts(db, env.oid)
     assert _st(client, env, "mgr", "POST", f"/works/{w_up}/complete") == 409
     assert _counts(db, env.oid) == cnts_before
+    db.rollback()
 
 
 def test_complete_work_auto_execute_wakes_downstream_only(
@@ -1265,3 +1271,4 @@ def test_complete_work_auto_execute_wakes_downstream_only(
         env.refs["mgr"].uid,
         env.refs["ea"].uid,
     } and len(inb) == 2
+    db.rollback()
