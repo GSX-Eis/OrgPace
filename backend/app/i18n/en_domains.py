@@ -567,4 +567,8 @@ EN: dict[str, str] = {
     "已生效的调度建议不可忽略": "Applied dispatch suggestions cannot be ignored",
     "已生效的调度建议无需恢复": "Applied dispatch suggestions do not need to be restored",
     "仅项目负责人或企业管理员可切换自动执行开关": "Only the project owner or an organization admin can toggle auto-execute",
+    "已结束或已取消的项目不可执行调度操作": "Completed or cancelled projects cannot execute dispatch actions",
+    "已完工或已取消的工作项不可执行调度调整": "Completed or cancelled work items cannot accept dispatch adjustments",
+    "候选成员当前可用配额已不足，请刷新建议后再试": "Candidate member no longer has enough free capacity; please refresh suggestions",
+    "源协作承诺已变更，请刷新建议后再试": "Source collaboration commitment has changed; please refresh suggestions",
 }

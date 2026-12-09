@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any, Literal
+from typing import Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlmodel import Session, col, select
 
 from app.authz.policies import manages_department
@@ -24,13 +26,14 @@ from app.domains.collab import policy as cp
 from app.domains.inbox.models import InboxItem, InboxKind, InboxTargetType
 from app.domains.inbox.service import add_item
 from app.domains.org import models as om
-from app.domains.review import routing
 from app.i18n import bilingual, tr
 from app.models import User
 
 AUTO_EXECUTE_WHITELIST: frozenset[cm.DispatchSuggestionKind] = frozenset(
     {cm.DispatchSuggestionKind.WAKE_DOWNSTREAM}
 )
+_TERM_GOAL = (cm.GoalStatus.COMPLETED, cm.GoalStatus.CANCELLED)
+_TERM_WORK = (cm.WorkStatus.DONE, cm.WorkStatus.CANCELLED)
 
 
 class AutoExecuteToggleInput(BaseModel):
@@ -100,6 +103,37 @@ class AutoExecuteToggleOut(_Out):
     auto_executed_suggestion_ids: tuple[UUID, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class _Ctx:
+    oid: UUID
+    emps: Mapping[UUID, om.Employee]
+    u_map: Mapping[UUID, om.Employee | None]
+    emp_users: Mapping[UUID, UUID]
+    now: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class _Actor:
+    kind: ActorKind
+    id: str
+    label: str
+    uid: UUID | None
+
+
+_AGENT_ACTOR = _Actor(ActorKind.AGENT, "agent-auto", "agent-auto", None)
+
+
+def _user_actor(u_map: Mapping[UUID, om.Employee | None], uid: UUID) -> _Actor:
+    emp = u_map.get(uid)
+    lbl = emp.display_name if emp and emp.display_name else str(uid)
+    return _Actor(ActorKind.USER, str(uid), lbl, uid)
+
+
+def _load_ctx(db: Session, oid: UUID, now: datetime | None = None) -> _Ctx:
+    emps, u_map = queries._people(db, oid)
+    return _Ctx(oid, emps, u_map, _active_emp_users(db, oid), now or utc_now())
+
+
 @dataclass(slots=True)
 class _Cand:
     project_id: UUID
@@ -117,6 +151,11 @@ class _Cand:
     action_payload: dict[str, JsonValue]
 
 
+def _fp(kind: cm.DispatchSuggestionKind, *parts: object) -> str:
+    raw = "|".join(str(p) for p in parts)
+    return f"{kind.value}:{hashlib.sha256(raw.encode()).hexdigest()[:24]}"
+
+
 def _require_user(p: Principal) -> UUID:
     if p.actor_type != ActorKind.USER or p.user_id is None:
         raise cp.CollabForbidden(tr("系统账号不可执行调度操作"))
@@ -126,9 +165,11 @@ def _require_user(p: Principal) -> UUID:
 def _can_manage(
     p: Principal, proj: cm.CollabGoal, u_map: Mapping[UUID, om.Employee | None]
 ) -> bool:
-    if p.is_org_admin or p.user_id == proj.owner_user_id:
-        return True
-    if manages_department(p, proj.context_department_id):
+    if (
+        p.is_org_admin
+        or p.user_id == proj.owner_user_id
+        or manages_department(p, proj.context_department_id)
+    ):
         return True
     emp = u_map.get(proj.owner_user_id)
     return emp is not None and manages_department(p, emp.department_id)
@@ -150,19 +191,11 @@ def _active_emp_users(db: Session, oid: UUID) -> dict[UUID, UUID]:
     return {eid: uid for eid, uid in db.exec(q).all() if eid is not None}
 
 
-def _actor_label(u_map: Mapping[UUID, om.Employee | None], uid: UUID) -> str:
-    emp = u_map.get(uid)
-    return emp.display_name if emp and emp.display_name else str(uid)
-
-
 def _record_audit_ev(
     db: Session,
+    ctx: _Ctx,
+    act_by: _Actor,
     *,
-    oid: UUID,
-    actor_type: ActorKind,
-    actor_id: str,
-    actor_label: str,
-    is_auto: bool,
     is_toggle: bool,
     target_id: UUID,
     trigger: str,
@@ -170,8 +203,8 @@ def _record_audit_ev(
     people: Sequence[dict[str, JsonValue]],
     before: dict[str, JsonValue],
     after: dict[str, JsonValue],
-    now: datetime,
 ) -> AuditEvent:
+    is_auto = act_by.kind == ActorKind.AGENT
     act = (
         "collab.dispatch_auto_toggled"
         if is_toggle
@@ -182,19 +215,19 @@ def _record_audit_ev(
     det: dict[str, JsonValue] = {
         "action": act,
         "trigger": trigger,
-        "actor": actor_label,
+        "actor": act_by.label,
         "affected_projects": [str(p) for p in proj_ids],
         "affected_people": list(people),
         "before": before,
         "after": after,
-        "timestamp": now.isoformat(),
+        "timestamp": ctx.now.isoformat(),
         "mode": "auto" if is_auto else "suggest",
     }
     return record_audit(
         db,
-        org_id=oid,
-        actor_type=actor_type,
-        actor_id=actor_id,
+        org_id=ctx.oid,
+        actor_type=act_by.kind,
+        actor_id=act_by.id,
         action=(
             "collab.dispatch_auto_toggled"
             if is_toggle
@@ -211,12 +244,9 @@ def _record_audit_ev(
 
 def _send_inbox(
     db: Session,
-    *,
-    oid: UUID,
+    ctx: _Ctx,
     owner_uids: Sequence[UUID],
     emp_ids: Sequence[UUID],
-    emp_users: Mapping[UUID, UUID],
-    emps: Mapping[UUID, om.Employee],
     audit_id: UUID,
     summary_zh: str,
     summary_en: str,
@@ -229,7 +259,7 @@ def _send_inbox(
     )
     m_zh, _ = bilingual(tmpl, summary=summary_zh, audit_id=audit_id)
     _, m_en = bilingual(tmpl, summary=summary_en, audit_id=audit_id)
-    active_u = set(emp_users.values()) | {
+    active_u = set(ctx.emp_users.values()) | {
         u
         for u in owner_uids
         if db.exec(select(User.id).where(User.id == u, User.is_active)).first()
@@ -242,12 +272,12 @@ def _send_inbox(
             seen_u.add(uid)
             targets.append((uid, None))
     for eid in emp_ids:
-        if (e_uid := emp_users.get(eid)) is not None:
+        if (e_uid := ctx.emp_users.get(eid)) is not None:
             if e_uid not in seen_u:
                 seen_u.add(e_uid)
                 targets.append((e_uid, None))
         elif (
-            (e := emps.get(eid)) is not None
+            (e := ctx.emps.get(eid)) is not None
             and e.employment_status == om.EmploymentStatus.ACTIVE
             and eid not in seen_e
         ):
@@ -257,7 +287,7 @@ def _send_inbox(
         add_item(
             db,
             InboxItem(
-                org_id=oid,
+                org_id=ctx.oid,
                 recipient_user_id=r_uid,
                 recipient_employee_id=r_eid,
                 kind=InboxKind.CAPACITY,
@@ -312,35 +342,33 @@ def _cand_free(
 
 
 def _pick_cand(
-    principal: Principal,
-    vis: cp.VisibilityMode,
-    gp: bool,
-    work: cm.CollabWork,
     wnode: sc.WorkNode | None,
     graph: sc.WorldGraph,
-    emps: Mapping[UUID, om.Employee],
-    emp_users: Mapping[UUID, UUID],
+    ctx: _Ctx,
     by_pw: Mapping[tuple[str, date], sc.PersonWeekLoad],
     assigned: set[UUID],
     emp_projs: Mapping[UUID, list[UUID]],
     proj: cm.CollabGoal,
+    sd: date,
+    ed: date,
     *,
     other_only: bool = False,
+    min_free: int = 1,
 ) -> tuple[om.Employee, int, UUID | None] | None:
-    sd, ed = _clamp(work.window_start, work.window_end, proj)
     reqs = [r for r in (wnode.required_capabilities if wnode else ()) if r.required]
     best: tuple[tuple[int, int, int, str], om.Employee, int, UUID | None] | None = None
-    for eid in sorted(emp_users, key=str):
-        emp = emps.get(eid)
+    for eid in sorted(ctx.emp_users, key=str):
+        emp = ctx.emps.get(eid)
         if (
             eid in assigned
             or emp is None
             or emp.employment_status != om.EmploymentStatus.ACTIVE
-            or not queries._can(principal, vis, emp, gp)
         ):
             continue
         others = [p for p in emp_projs.get(eid, ()) if p != proj.id]
-        if (other_only and not others) or (fp := _cand_free(by_pw, eid, sd, ed)) <= 0:
+        if (other_only and not others) or (
+            fp := _cand_free(by_pw, eid, sd, ed)
+        ) < min_free:
             continue
         pnode = graph.person(str(eid))
         cap_ok = int(
@@ -356,31 +384,102 @@ def _pick_cand(
     return (best[1], best[2], best[3]) if best else None
 
 
+def _commit_snaps(
+    from_eid: UUID | None,
+    before_alloc: int | None,
+    cand_eid: UUID,
+    alloc: int,
+    sd: date,
+    ed: date,
+) -> tuple[list[JsonValue], list[JsonValue]]:
+    bs: list[JsonValue] = (
+        [{"employee_id": str(from_eid), "allocation_percent": before_alloc}]
+        if from_eid and before_alloc is not None
+        else []
+    )
+    bs.append({"employee_id": str(cand_eid), "allocation_percent": 0})
+    as_: list[JsonValue] = (
+        [{"employee_id": str(from_eid), "allocation_percent": before_alloc - alloc}]
+        if from_eid and before_alloc is not None and before_alloc > alloc
+        else []
+    )
+    as_.append(
+        {
+            "employee_id": str(cand_eid),
+            "allocation_percent": alloc,
+            "start_date": sd.isoformat(),
+            "end_date": ed.isoformat(),
+        }
+    )
+    return bs, as_
+
+
+def _staff_cand(
+    proj: cm.CollabGoal,
+    w: cm.CollabWork,
+    kind: cm.DispatchSuggestionKind,
+    fp_parts: tuple[object, ...],
+    is_crit: bool,
+    summary: str,
+    reason: str,
+    benefit: str,
+    ce: om.Employee,
+    spid: UUID | None,
+    ov_cmt: cm.CollabCommitment | None,
+    alloc: int,
+    sd: date,
+    ed: date,
+) -> _Cand:
+    apids = [str(proj.id)] + ([str(spid)] if spid and spid != proj.id else [])
+    aeids = [str(ce.id)] + ([str(ov_cmt.employee_id)] if ov_cmt else [])
+    feid = ov_cmt.employee_id if ov_cmt else None
+    balloc = ov_cmt.allocation_percent if ov_cmt else None
+    bs_c, as_c = _commit_snaps(feid, balloc, ce.id, alloc, sd, ed)
+    return _Cand(
+        proj.id,
+        w.id,
+        kind,
+        _fp(kind, *fp_parts),
+        is_crit,
+        summary,
+        reason,
+        benefit,
+        apids,
+        aeids,
+        {"project_id": str(proj.id), "work_id": str(w.id), "commitments": bs_c},
+        {"project_id": str(proj.id), "work_id": str(w.id), "commitments": as_c},
+        {
+            "work_id": str(w.id),
+            "candidate_employee_id": str(ce.id),
+            "from_employee_id": str(feid) if feid else None,
+            "from_commitment_id": str(ov_cmt.id) if ov_cmt else None,
+            "expected_from_alloc": balloc,
+            "source_project_id": str(spid) if spid else None,
+            "allocation_percent": alloc,
+            "start_date": sd.isoformat(),
+            "end_date": ed.isoformat(),
+        },
+    )
+
+
 def _build_candidates(
-    principal: Principal,
     db: Session,
-    vis: cp.VisibilityMode,
-    gp: bool,
+    ctx: _Ctx,
     projects: Sequence[cm.CollabGoal],
     works_by_g: Mapping[UUID, Sequence[cm.CollabWork]],
     rels_by_g: Mapping[UUID, Sequence[cm.CollabRelation]],
     cmts_by_g: Mapping[UUID, Sequence[cm.CollabCommitment]],
-    emps: Mapping[UUID, om.Employee],
-    emp_users: Mapping[UUID, UUID],
-) -> tuple[list[_Cand], dict[tuple[str, date], sc.PersonWeekLoad]]:
-    oid = principal.org_id
-    graph = graph_store.load_world_graph(db, oid, include_pending_holds=True)
+) -> tuple[list[_Cand], sc.WorldGraph, dict[tuple[str, date], sc.PersonWeekLoad]]:
+    graph = graph_store.load_world_graph(db, ctx.oid, include_pending_holds=True)
     by_pw = {
         (r.person_id, r.week_start): r for r in sc.project_workload(graph).person_weeks
     }
     emp_projs: dict[UUID, list[UUID]] = defaultdict(list)
+    CC = cm.CollabCommitment
     for eid, gid in db.exec(
-        select(cm.CollabCommitment.employee_id, cm.CollabCommitment.goal_id)
-        .where(
-            cm.CollabCommitment.org_id == oid,
-            cm.CollabCommitment.status == cm.CommitmentStatus.ACTIVE,
-        )
-        .order_by(col(cm.CollabCommitment.goal_id))
+        select(CC.employee_id, CC.goal_id)
+        .where(CC.org_id == ctx.oid, CC.status == cm.CommitmentStatus.ACTIVE)
+        .order_by(col(CC.goal_id))
     ).all():
         if gid not in emp_projs[eid]:
             emp_projs[eid].append(gid)
@@ -391,7 +490,7 @@ def _build_candidates(
         wmap, c_by_w = {w.id: w for w in works}, defaultdict(list)
         for c in cmts_by_g.get(proj.id, ()):
             c_by_w[c.work_id].append(c)
-        up_map: dict[UUID, list[UUID]] = defaultdict(list)
+        up_map: dict[UUID, set[UUID]] = defaultdict(set)
         for r in rels:
             if (
                 r.relation_kind == cm.RelationKind.WORK_DEPENDENCY
@@ -399,9 +498,9 @@ def _build_candidates(
                 and r.source_work_id
                 and r.target_work_id
             ):
-                up_map[r.target_work_id].append(r.source_work_id)
+                up_map[r.target_work_id].add(r.source_work_id)
         for w in works:
-            ups = up_map.get(w.id, ())
+            ups = up_map.get(w.id)
             if (
                 w.status == cm.WorkStatus.OPEN
                 and ups
@@ -415,7 +514,7 @@ def _build_candidates(
                         proj.id,
                         w.id,
                         cm.DispatchSuggestionKind.WAKE_DOWNSTREAM,
-                        f"wake_downstream:{w.id}",
+                        _fp(cm.DispatchSuggestionKind.WAKE_DOWNSTREAM, w.id),
                         False,
                         f"唤醒下游工作项「{w.title}」并推进为进行中",
                         f"前置 {len(ups)} 项 finish-to-start 依赖已全部完成",
@@ -446,260 +545,305 @@ def _build_candidates(
         }
         crit_wids, emitted = set(dep.logic_critical_path), set[UUID]()
         for w in works:
-            if w.status in (cm.WorkStatus.DONE, cm.WorkStatus.CANCELLED):
+            if w.status in _TERM_WORK:
                 continue
             wcs, wnode = c_by_w[w.id], graph.work(str(w.id))
             assigned = {c.employee_id for c in wcs}
             ov_cmt, ov_pk, ov_cap = None, 0, 70
             for c in wcs:
-                for ws in sc.iter_weeks(c.start_date, c.end_date):
+                cs_d, ce_d = _clamp(c.start_date, c.end_date, proj)
+                for ws in sc.iter_weeks(cs_d, ce_d):
                     if (
-                        pwl := by_pw.get((str(c.employee_id), ws))
-                    ) and pwl.total_load_percent > pwl.regular_cap_percent:
-                        if pwl.total_load_percent > ov_pk:
-                            ov_pk, ov_cap, ov_cmt = (
-                                pwl.total_load_percent,
-                                pwl.regular_cap_percent,
-                                c,
-                            )
+                        (pwl := by_pw.get((str(c.employee_id), ws)))
+                        and pwl.total_load_percent > pwl.regular_cap_percent
+                        and pwl.total_load_percent > ov_pk
+                    ):
+                        ov_pk, ov_cap, ov_cmt = (
+                            pwl.total_load_percent,
+                            pwl.regular_cap_percent,
+                            c,
+                        )
             is_od = w.window_end > proj.target_end
             if str(w.id) in crit_wids and (is_od or str(w.id) in ov_wids):
-                if hit := _pick_cand(
-                    principal,
-                    vis,
-                    gp,
-                    w,
-                    wnode,
-                    graph,
-                    emps,
-                    emp_users,
-                    by_pw,
-                    assigned,
-                    emp_projs,
-                    proj,
+                sd, ed = (
+                    _clamp(ov_cmt.start_date, ov_cmt.end_date, proj)
+                    if ov_cmt
+                    else _clamp(w.window_start, w.window_end, proj)
+                )
+                need_offload = ov_cmt is not None and (ov_pk - ov_cap) > 0
+                min_f = (
+                    (ov_pk - ov_cap)
+                    if need_offload
+                    and ov_cmt
+                    and ov_cmt.allocation_percent >= (ov_pk - ov_cap)
+                    else 1
+                )
+                if (
+                    hit := _pick_cand(
+                        wnode,
+                        graph,
+                        ctx,
+                        by_pw,
+                        assigned,
+                        emp_projs,
+                        proj,
+                        sd,
+                        ed,
+                        min_free=min_f,
+                    )
+                ) and (
+                    not need_offload
+                    or (ov_cmt and ov_cmt.allocation_percent >= (ov_pk - ov_cap))
                 ):
                     ce, fp, spid = hit
-                    sd, ed = _clamp(w.window_start, w.window_end, proj)
                     alloc = max(
-                        1, min(ov_cmt.allocation_percent if ov_cmt else 30, fp, 50)
+                        min_f, min(ov_cmt.allocation_percent if ov_cmt else 30, fp, 50)
                     )
-                    apids = [str(proj.id)] + (
-                        [str(spid)] if spid and spid != proj.id else []
+                    rsn = (
+                        "关键路径工作项存在超期风险"
+                        if is_od
+                        else f"关键路径负责人周负荷达 {ov_pk}%（超常规上限 {ov_cap}%）"
                     )
-                    aeids = [str(ce.id)] + ([str(ov_cmt.employee_id)] if ov_cmt else [])
-                    bs: dict[str, JsonValue] = {
-                        "project_id": str(proj.id),
-                        "work_id": str(w.id),
-                        "window_end": w.window_end.isoformat(),
-                    }
-                    if ov_cmt:
-                        bs |= {
-                            "employee_id": str(ov_cmt.employee_id),
-                            "allocation_percent": ov_cmt.allocation_percent,
-                        }
-                    as_: dict[str, JsonValue] = {
-                        "project_id": str(proj.id),
-                        "work_id": str(w.id),
-                        "employee_id": str(ce.id),
-                        "allocation_percent": alloc,
-                        "start_date": sd.isoformat(),
-                        "end_date": ed.isoformat(),
-                    }
                     cands.append(
-                        _Cand(
-                            proj.id,
-                            w.id,
+                        _staff_cand(
+                            proj,
+                            w,
                             cm.DispatchSuggestionKind.CRITICAL_PATH_BLOCKER,
-                            f"critical_path_blocker:{w.id}",
+                            (w.id,),
                             True,
                             f"为关键路径工作项「{w.title}」增派协助成员 {ce.display_name}（{alloc}%）",
-                            "关键路径工作项存在超期风险"
-                            if is_od
-                            else f"关键路径负责人周负荷达 {ov_pk}%（超常规上限 {ov_cap}%）",
+                            rsn,
                             f"分担 {alloc}% 工作量并缓解关键路径延期风险",
-                            apids,
-                            aeids,
-                            bs,
-                            as_,
-                            {
-                                "work_id": str(w.id),
-                                "candidate_employee_id": str(ce.id),
-                                "from_employee_id": str(ov_cmt.employee_id)
-                                if ov_cmt
-                                else None,
-                                "from_commitment_id": str(ov_cmt.id)
-                                if ov_cmt
-                                else None,
-                                "source_project_id": str(spid) if spid else None,
-                                "allocation_percent": alloc,
-                                "start_date": sd.isoformat(),
-                                "end_date": ed.isoformat(),
-                            },
+                            ce,
+                            spid,
+                            ov_cmt,
+                            alloc,
+                            sd,
+                            ed,
                         )
                     )
                     emitted.add(w.id)
             if ov_cmt is not None and w.id not in emitted:
-                hit = _pick_cand(
-                    principal,
-                    vis,
-                    gp,
-                    w,
-                    wnode,
-                    graph,
-                    emps,
-                    emp_users,
-                    by_pw,
-                    assigned,
-                    emp_projs,
-                    proj,
-                    other_only=True,
-                ) or _pick_cand(
-                    principal,
-                    vis,
-                    gp,
-                    w,
-                    wnode,
-                    graph,
-                    emps,
-                    emp_users,
-                    by_pw,
-                    assigned,
-                    emp_projs,
-                    proj,
-                )
-                if hit:
+                sd, ed = _clamp(ov_cmt.start_date, ov_cmt.end_date, proj)
+                excess = max(1, ov_pk - ov_cap)
+                if ov_cmt.allocation_percent >= excess and (
+                    hit := _pick_cand(
+                        wnode,
+                        graph,
+                        ctx,
+                        by_pw,
+                        assigned,
+                        emp_projs,
+                        proj,
+                        sd,
+                        ed,
+                        other_only=True,
+                        min_free=excess,
+                    )
+                ):
                     ce, fp, spid = hit
-                    sd, ed = _clamp(ov_cmt.start_date, ov_cmt.end_date, proj)
                     tr_pct = max(
-                        1,
-                        min(ov_cmt.allocation_percent, fp, max(1, ov_pk - ov_cap, 20)),
+                        excess, min(ov_cmt.allocation_percent, fp, max(excess, 20))
                     )
-                    fe = emps.get(ov_cmt.employee_id)
+                    fe = ctx.emps.get(ov_cmt.employee_id)
                     fn = fe.display_name if fe else str(ov_cmt.employee_id)
-                    apids = [str(proj.id)] + (
-                        [str(spid)] if spid and spid != proj.id else []
-                    )
                     cands.append(
-                        _Cand(
-                            proj.id,
-                            w.id,
+                        _staff_cand(
+                            proj,
+                            w,
                             cm.DispatchSuggestionKind.LOAD_REBALANCE,
-                            f"load_rebalance:{w.id}:{ov_cmt.employee_id}",
+                            (w.id, ov_cmt.employee_id),
                             False,
                             f"将「{w.title}」的 {tr_pct}% 负荷由 {fn} 分流至 {ce.display_name}",
                             f"{fn} 峰值负荷 {ov_pk}% 超过常规上限 {ov_cap}%，{ce.display_name} 具备 {fp}% 空闲配额",
                             f"目标成员峰值负荷预计由 {ov_pk}% 降至 {max(0, ov_pk - tr_pct)}%",
-                            apids,
-                            [str(ov_cmt.employee_id), str(ce.id)],
-                            {
-                                "project_id": str(proj.id),
-                                "work_id": str(w.id),
-                                "employee_id": str(ov_cmt.employee_id),
-                                "allocation_percent": ov_cmt.allocation_percent,
-                            },
-                            {
-                                "project_id": str(proj.id),
-                                "work_id": str(w.id),
-                                "employee_id": str(ce.id),
-                                "allocation_percent": tr_pct,
-                                "start_date": sd.isoformat(),
-                                "end_date": ed.isoformat(),
-                            },
-                            {
-                                "work_id": str(w.id),
-                                "candidate_employee_id": str(ce.id),
-                                "from_employee_id": str(ov_cmt.employee_id),
-                                "from_commitment_id": str(ov_cmt.id),
-                                "source_project_id": str(spid) if spid else None,
-                                "allocation_percent": tr_pct,
-                                "start_date": sd.isoformat(),
-                                "end_date": ed.isoformat(),
-                            },
+                            ce,
+                            spid,
+                            ov_cmt,
+                            tr_pct,
+                            sd,
+                            ed,
                         )
                     )
-    return cands, by_pw
+    return cands, graph, by_pw
+
+
+def _pending_payload_still_valid(
+    row: cm.CollabDispatchSuggestion,
+    graph: sc.WorldGraph,
+    by_pw: Mapping[tuple[str, date], sc.PersonWeekLoad],
+    ctx: _Ctx,
+) -> bool:
+    if row.suggestion_kind == cm.DispatchSuggestionKind.WAKE_DOWNSTREAM:
+        return True
+    pay = row.action_payload
+    cand_eid, raw_alloc = (
+        parse_id(pay.get("candidate_employee_id")),
+        pay.get("allocation_percent"),
+    )
+    if (
+        cand_eid is None
+        or cand_eid not in ctx.emp_users
+        or (emp := ctx.emps.get(cand_eid)) is None
+        or emp.employment_status != om.EmploymentStatus.ACTIVE
+        or not isinstance(raw_alloc, int)
+        or raw_alloc < 1
+    ):
+        return False
+    try:
+        sd, ed = (
+            date.fromisoformat(str(pay.get("start_date"))),
+            date.fromisoformat(str(pay.get("end_date"))),
+        )
+    except ValueError:
+        return False
+    if _cand_free(by_pw, cand_eid, sd, ed) < raw_alloc:
+        return False
+    if (fcid := parse_id(pay.get("from_commitment_id"))) is not None:
+        c, exp = graph.commitment(str(fcid)), pay.get("expected_from_alloc")
+        if (
+            c is None
+            or c.allocation_percent < raw_alloc
+            or (isinstance(exp, int) and c.allocation_percent != exp)
+        ):
+            return False
+    return True
 
 
 def _sync_suggestions(
-    db: Session, oid: UUID, pids: Sequence[UUID], cands: Sequence[_Cand]
+    db: Session,
+    ctx: _Ctx,
+    pids: Sequence[UUID],
+    cands: Sequence[_Cand],
+    graph: sc.WorldGraph,
+    by_pw: Mapping[tuple[str, date], sc.PersonWeekLoad],
 ) -> None:
     if not pids:
         return
     DS = cm.CollabDispatchSuggestion
     existing = list(
-        db.exec(select(DS).where(DS.org_id == oid, col(DS.project_id).in_(pids))).all()
+        db.exec(
+            select(DS)
+            .where(DS.org_id == ctx.oid, col(DS.project_id).in_(pids))
+            .with_for_update()
+        ).all()
     )
     by_fp = {(r.project_id, r.fingerprint): r for r in existing}
     live = {(c.project_id, c.fingerprint) for c in cands}
     for r in existing:
         if r.status == cm.DispatchSuggestionStatus.PENDING and (
-            r.work_id is None or (r.project_id, r.fingerprint) not in live
+            r.work_id is None
+            or (r.project_id, r.fingerprint) not in live
+            or not _pending_payload_still_valid(r, graph, by_pw, ctx)
         ):
             db.delete(r)
+            by_fp.pop((r.project_id, r.fingerprint), None)
+    db.flush()
     for c in cands:
-        row = by_fp.get((c.project_id, c.fingerprint))
-        attrs: dict[str, Any] = {
-            "work_id": c.work_id,
-            "is_critical": c.is_critical,
-            "action_summary": c.action_summary,
-            "reason": c.reason,
-            "expected_benefit": c.expected_benefit,
-            "affected_project_ids": c.affected_project_ids,
-            "affected_employee_ids": c.affected_employee_ids,
-            "before_snapshot": c.before_snapshot,
-            "after_snapshot": c.after_snapshot,
-            "action_payload": c.action_payload,
-        }
-        if row is None:
-            db.add(
-                DS(
-                    org_id=oid,
-                    project_id=c.project_id,
-                    suggestion_kind=c.kind,
-                    fingerprint=c.fingerprint,
-                    **attrs,
-                )
+        if (c.project_id, c.fingerprint) in by_fp:
+            continue  # Never mutate existing pending/ignored/resolved rows.
+        db.execute(
+            pg_insert(DS)
+            .values(
+                id=uuid4(),
+                org_id=ctx.oid,
+                project_id=c.project_id,
+                work_id=c.work_id,
+                suggestion_kind=c.kind,
+                fingerprint=c.fingerprint,
+                status=cm.DispatchSuggestionStatus.PENDING,
+                is_critical=c.is_critical,
+                action_summary=c.action_summary,
+                reason=c.reason,
+                expected_benefit=c.expected_benefit,
+                affected_project_ids=c.affected_project_ids,
+                affected_employee_ids=c.affected_employee_ids,
+                before_snapshot=c.before_snapshot,
+                after_snapshot=c.after_snapshot,
+                action_payload=c.action_payload,
             )
-        elif row.status == cm.DispatchSuggestionStatus.PENDING:
-            for k, v in attrs.items():
-                setattr(row, k, v)
-            db.add(row)
+            .on_conflict_do_nothing(
+                constraint="uq_collab_dispatch_suggestion_fingerprint"
+            )
+        )
+    db.flush()
+
+
+def _finalize_applied(
+    db: Session,
+    ctx: _Ctx,
+    act_by: _Actor,
+    row: cm.CollabDispatchSuggestion,
+    *,
+    proj_ids: Sequence[UUID],
+    people_refs: Sequence[dict[str, JsonValue]],
+    owner_uids: Sequence[UUID],
+    notif_eids: Sequence[UUID],
+    before: dict[str, JsonValue],
+    after: dict[str, JsonValue],
+    summary_zh: str,
+    summary_en: str,
+    extra_payload: dict[str, JsonValue] | None = None,
+) -> None:
+    is_auto = act_by.kind == ActorKind.AGENT
+    ev = _record_audit_ev(
+        db,
+        ctx,
+        act_by,
+        is_toggle=False,
+        target_id=row.id,
+        trigger=row.suggestion_kind.value,
+        proj_ids=proj_ids,
+        people=people_refs,
+        before=before,
+        after=after,
+    )
+    row.status = (
+        cm.DispatchSuggestionStatus.AUTO_EXECUTED
+        if is_auto
+        else cm.DispatchSuggestionStatus.ADOPTED
+    )
+    row.audit_event_id, row.resolved_by_user_id, row.resolved_at = (
+        ev.id,
+        act_by.uid,
+        ctx.now,
+    )
+    row.before_snapshot, row.after_snapshot = before, after
+    if extra_payload:
+        row.action_payload = {**row.action_payload, **extra_payload}
+    db.add(row)
+    _send_inbox(db, ctx, owner_uids, notif_eids, ev.id, summary_zh, summary_en, is_auto)
     db.flush()
 
 
 def _exec_wake(
     db: Session,
-    *,
-    oid: UUID,
+    ctx: _Ctx,
+    act_by: _Actor,
     row: cm.CollabDispatchSuggestion,
     proj: cm.CollabGoal,
-    actor_type: ActorKind,
-    actor_id: str,
-    actor_label: str,
-    resolved_uid: UUID | None,
-    emps: Mapping[UUID, om.Employee],
-    u_map: Mapping[UUID, om.Employee | None],
-    emp_users: Mapping[UUID, UUID],
-    now: datetime,
 ) -> None:
+    oid = ctx.oid
     if row.work_id is None:
         raise commit_gate.PatchConflict(tr("关联工作项已删除，该建议已失效"))
     work = commit_gate._lock_opt(db, cm.CollabWork, oid, row.work_id)
     if work is None or work.goal_id != proj.id or work.status != cm.WorkStatus.OPEN:
         raise commit_gate.PatchConflict(tr("工作项当前状态非待开始，无法执行唤醒"))
     CR, CW = cm.CollabRelation, cm.CollabWork
-    ups = [
-        u
-        for u in db.exec(
-            select(CR.source_work_id).where(
-                CR.org_id == oid,
-                CR.relation_kind == cm.RelationKind.WORK_DEPENDENCY,
-                CR.dependency_kind == cm.DependencyKind.FINISH_TO_START,
-                CR.target_work_id == work.id,
-            )
-        ).all()
-        if u is not None
-    ]
+    ups = sorted(
+        {
+            u
+            for u in db.exec(
+                select(CR.source_work_id).where(
+                    CR.org_id == oid,
+                    CR.relation_kind == cm.RelationKind.WORK_DEPENDENCY,
+                    CR.dependency_kind == cm.DependencyKind.FINISH_TO_START,
+                    CR.target_work_id == work.id,
+                )
+            ).all()
+            if u is not None
+        }
+    )
     sts = (
         dict(
             db.exec(
@@ -726,77 +870,39 @@ def _exec_wake(
             )
         ).all()
     )
-    before: dict[str, JsonValue] = {
-        "project_id": str(proj.id),
-        "work_id": str(work.id),
-        "status": "open",
-    }
-    after: dict[str, JsonValue] = {
-        "project_id": str(proj.id),
-        "work_id": str(work.id),
-        "status": "in_progress",
-    }
-    is_auto = actor_type == ActorKind.AGENT
-    ev = _record_audit_ev(
+    _finalize_applied(
         db,
-        oid=oid,
-        actor_type=actor_type,
-        actor_id=actor_id,
-        actor_label=actor_label,
-        is_auto=is_auto,
-        is_toggle=False,
-        target_id=row.id,
-        trigger=row.suggestion_kind.value,
+        ctx,
+        act_by,
+        row,
         proj_ids=[proj.id],
-        people=_people_refs(
+        people_refs=_people_refs(
             [(proj.owner_user_id, "project_owner")],
             [(e, "assignee") for e in w_eids],
-            u_map,
+            ctx.u_map,
         ),
-        before=before,
-        after=after,
-        now=now,
-    )
-    row.status = (
-        cm.DispatchSuggestionStatus.AUTO_EXECUTED
-        if is_auto
-        else cm.DispatchSuggestionStatus.ADOPTED
-    )
-    row.audit_event_id, row.resolved_by_user_id, row.resolved_at = (
-        ev.id,
-        resolved_uid,
-        now,
-    )
-    row.before_snapshot, row.after_snapshot = before, after
-    db.add(row)
-    _send_inbox(
-        db,
-        oid=oid,
         owner_uids=[proj.owner_user_id],
-        emp_ids=w_eids,
-        emp_users=emp_users,
-        emps=emps,
-        audit_id=ev.id,
+        notif_eids=w_eids,
+        before={"project_id": str(proj.id), "work_id": str(work.id), "status": "open"},
+        after={
+            "project_id": str(proj.id),
+            "work_id": str(work.id),
+            "status": "in_progress",
+        },
         summary_zh=f"工作项「{work.title}」已推进为进行中",
         summary_en=f'Work item "{work.title}" moved to in_progress',
-        is_auto=is_auto,
     )
-    db.flush()
 
 
 def _exec_staffing(
     principal: Principal,
     db: Session,
-    *,
+    ctx: _Ctx,
     uid: UUID,
     row: cm.CollabDispatchSuggestion,
     proj: cm.CollabGoal,
-    emps: Mapping[UUID, om.Employee],
-    u_map: Mapping[UUID, om.Employee | None],
-    emp_users: Mapping[UUID, UUID],
-    now: datetime,
 ) -> None:
-    oid, pay = principal.org_id, row.action_payload
+    oid, pay = ctx.oid, row.action_payload
     wid, cand_eid = (
         parse_id(pay.get("work_id")) or row.work_id,
         parse_id(pay.get("candidate_employee_id")),
@@ -806,12 +912,17 @@ def _exec_staffing(
     work = commit_gate._lock_opt(db, cm.CollabWork, oid, wid)
     if work is None or work.goal_id != proj.id:
         raise commit_gate.PatchConflict(tr("关联工作项不存在或已失效"))
+    if work.status in _TERM_WORK:
+        raise commit_gate.PatchConflict(tr("已完工或已取消的工作项不可执行调度调整"))
     from_eid, from_cid, src_pid = (
         parse_id(pay.get("from_employee_id")),
         parse_id(pay.get("from_commitment_id")),
         parse_id(pay.get("source_project_id")),
     )
-    raw_alloc = pay.get("allocation_percent")
+    raw_alloc, exp_from_alloc = (
+        pay.get("allocation_percent"),
+        pay.get("expected_from_alloc"),
+    )
     alloc = raw_alloc if isinstance(raw_alloc, int) and 1 <= raw_alloc <= 100 else 20
     try:
         sd, ed = (
@@ -820,39 +931,59 @@ def _exec_staffing(
         )
     except ValueError:
         sd, ed = _clamp(work.window_start, work.window_end, proj)
+
+    graph = graph_store.load_world_graph(db, oid, include_pending_holds=True)
+    by_pw = {
+        (r.person_id, r.week_start): r for r in sc.project_workload(graph).person_weeks
+    }
+    if (
+        cand_eid not in ctx.emp_users
+        or (ce := ctx.emps.get(cand_eid)) is None
+        or ce.employment_status != om.EmploymentStatus.ACTIVE
+        or _cand_free(by_pw, cand_eid, sd, ed) < alloc
+    ):
+        raise commit_gate.PatchConflict(
+            tr("候选成员当前可用配额已不足，请刷新建议后再试")
+        )
+
     ops: list[sc.PatchOp] = []
     before_alloc: int | None = None
-    if (
-        from_cid
-        and from_eid
-        and (emp_users.get(from_eid) not in (None, uid))
-        and bool(
-            (
-                set(routing.review_participants(db, oid, from_eid)[0])
-                | set(routing.review_participants(db, oid, from_eid)[1])
-            )
-            - {uid}
+    if from_cid is not None or from_eid is not None:
+        fc = (
+            commit_gate._lock_opt(db, cm.CollabCommitment, oid, from_cid)
+            if from_cid
+            else None
         )
-    ):
-        fc = commit_gate._lock_opt(db, cm.CollabCommitment, oid, from_cid)
-        if fc is not None and fc.status == cm.CommitmentStatus.ACTIVE:
-            before_alloc = fc.allocation_percent
-            rem = fc.allocation_percent - alloc
-            ops.append(
-                sc.UpsertCommitment(
-                    sc.CommitmentEdge(
-                        str(fc.id),
-                        str(fc.employee_id),
-                        str(fc.work_id),
-                        rem,
-                        fc.start_date,
-                        fc.end_date,
-                        fc.role_in_work,
-                    )
-                )
-                if rem > 0
-                else sc.RemoveCommitment(str(fc.id))
+        if (
+            fc is None
+            or fc.status != cm.CommitmentStatus.ACTIVE
+            or fc.goal_id != proj.id
+            or fc.work_id != work.id
+            or fc.employee_id != from_eid
+            or fc.allocation_percent < alloc
+            or (
+                isinstance(exp_from_alloc, int)
+                and fc.allocation_percent != exp_from_alloc
             )
+        ):
+            raise commit_gate.PatchConflict(tr("源协作承诺已变更，请刷新建议后再试"))
+        before_alloc = fc.allocation_percent
+        rem = fc.allocation_percent - alloc
+        ops.append(
+            sc.UpsertCommitment(
+                sc.CommitmentEdge(
+                    str(fc.id),
+                    str(fc.employee_id),
+                    str(fc.work_id),
+                    rem,
+                    fc.start_date,
+                    fc.end_date,
+                    fc.role_in_work,
+                )
+            )
+            if rem > 0
+            else sc.RemoveCommitment(str(fc.id))
+        )
     ops.append(
         sc.UpsertCommitment(
             sc.CommitmentEdge(
@@ -860,26 +991,16 @@ def _exec_staffing(
             )
         )
     )
-    try:
-        pr = commit_gate.propose_patch(
-            principal,
-            db,
-            proj.id,
-            sc.GraphPatch(tuple(ops), note=row.action_summary),
-            allow_elastic=False,
-            via="web",
-            now=now,
-        )
-    except commit_gate.PatchValidationFailed:
-        pr = commit_gate.propose_patch(
-            principal,
-            db,
-            proj.id,
-            sc.GraphPatch(tuple(ops), note=row.action_summary),
-            allow_elastic=True,
-            via="web",
-            now=now,
-        )
+    safe_note = f"调度建议分流：工作项「{work.title}」（{alloc}%）"
+    pr = commit_gate.propose_patch(
+        principal,
+        db,
+        proj.id,
+        sc.GraphPatch(tuple(ops), note=safe_note),
+        allow_elastic=False,
+        via="web",
+        now=ctx.now,
+    )
 
     apids, owner_refs, owner_uids = (
         [proj.id],
@@ -904,81 +1025,45 @@ def _exec_staffing(
         [(from_eid, "affected_member")] if from_eid and from_eid != cand_eid else []
     )
     notif_eids = [cand_eid] + ([from_eid] if from_eid and from_eid != cand_eid else [])
-    before: dict[str, JsonValue] = {"project_id": str(proj.id), "work_id": str(work.id)}
-    if from_eid:
-        before["employee_id"] = str(from_eid)
-    if before_alloc is not None:
-        before["allocation_percent"] = before_alloc
-    after: dict[str, JsonValue] = {
-        "project_id": str(proj.id),
-        "work_id": str(work.id),
-        "employee_id": str(cand_eid),
-        "allocation_percent": alloc,
-        "start_date": sd.isoformat(),
-        "end_date": ed.isoformat(),
-    }
-    ev = _record_audit_ev(
+    bs_c, as_c = _commit_snaps(from_eid, before_alloc, cand_eid, alloc, sd, ed)
+    patch_st: Literal["pending", "active"] = (
+        "pending" if pr.status == cm.PatchStatus.PENDING else "active"
+    )
+    _finalize_applied(
         db,
-        oid=oid,
-        actor_type=ActorKind.USER,
-        actor_id=str(uid),
-        actor_label=_actor_label(u_map, uid),
-        is_auto=False,
-        is_toggle=False,
-        target_id=row.id,
-        trigger=row.suggestion_kind.value,
+        ctx,
+        _user_actor(ctx.u_map, uid),
+        row,
         proj_ids=apids,
-        people=_people_refs(owner_refs, emp_roles, u_map),
-        before=before,
-        after=after,
-        now=now,
-    )
-    row.status, row.audit_event_id, row.resolved_by_user_id, row.resolved_at = (
-        cm.DispatchSuggestionStatus.ADOPTED,
-        ev.id,
-        uid,
-        now,
-    )
-    row.action_payload = {
-        **pay,
-        "patch_id": str(pr.id),
-        "patch_status": pr.status.value,
-    }
-    row.before_snapshot, row.after_snapshot = before, after
-    db.add(row)
-    _send_inbox(
-        db,
-        oid=oid,
+        people_refs=_people_refs(owner_refs, emp_roles, ctx.u_map),
         owner_uids=owner_uids,
-        emp_ids=notif_eids,
-        emp_users=emp_users,
-        emps=emps,
-        audit_id=ev.id,
+        notif_eids=notif_eids,
+        before={
+            "project_id": str(proj.id),
+            "work_id": str(work.id),
+            "commitments": bs_c,
+        },
+        after={
+            "project_id": str(proj.id),
+            "work_id": str(work.id),
+            "status": patch_st,
+            "commitments": as_c,
+        },
         summary_zh=f"已提交「{work.title}」跨项目人员调度方案（{alloc}%）",
         summary_en=f'Submitted staffing rebalance for "{work.title}" ({alloc}%)',
-        is_auto=False,
+        extra_payload={"patch_id": str(pr.id), "patch_status": pr.status.value},
     )
-    db.flush()
 
 
-def _auto_exec_project(
-    db: Session,
-    *,
-    oid: UUID,
-    proj: cm.CollabGoal,
-    emps: Mapping[UUID, om.Employee],
-    u_map: Mapping[UUID, om.Employee | None],
-    emp_users: Mapping[UUID, UUID],
-    now: datetime,
-) -> list[UUID]:
-    if not proj.auto_execute_enabled:
+def _auto_exec_project(db: Session, ctx: _Ctx, proj: cm.CollabGoal) -> list[UUID]:
+    if not proj.auto_execute_enabled or proj.status in _TERM_GOAL:
         return []
     DS = cm.CollabDispatchSuggestion
     rows = list(
         db.exec(
             select(DS)
             .where(
-                DS.org_id == oid,
+                DS.org_id == ctx.oid,
                 DS.project_id == proj.id,
                 DS.status == cm.DispatchSuggestionStatus.PENDING,
             )
@@ -991,20 +1076,7 @@ def _auto_exec_project(
         if r.suggestion_kind not in AUTO_EXECUTE_WHITELIST:
             continue
         try:
-            _exec_wake(
-                db,
-                oid=oid,
-                row=r,
-                proj=proj,
-                actor_type=ActorKind.AGENT,
-                actor_id="agent-auto",
-                actor_label="agent-auto",
-                resolved_uid=None,
-                emps=emps,
-                u_map=u_map,
-                emp_users=emp_users,
-                now=now,
-            )
+            _exec_wake(db, ctx, _AGENT_ACTOR, r, proj)
             done_ids.append(r.id)
         except commit_gate.PatchConflict:
             continue
@@ -1040,7 +1112,7 @@ def _proj_loads(
         blk_wids = {
             w.id
             for w in works
-            if (w.status != cm.WorkStatus.DONE and w.window_end < today)
+            if (w.status not in _TERM_WORK and w.window_end < today)
             or (
                 w.status == cm.WorkStatus.OPEN
                 and any(
@@ -1056,7 +1128,7 @@ def _proj_loads(
                 continue
             e_cmts[c.employee_id].append(c)
         dots: list[ProjectMemberLoadDotOut] = []
-        fn = bn = frn = 0
+        fn = bn = 0
         for eid in sorted(e_cmts, key=str):
             cs = e_cmts[eid]
             is_blk = any(
@@ -1064,24 +1136,25 @@ def _proj_loads(
                 or c.work_id in blk_wids
                 for c in cs
             )
-            pk, cap = 0, 70
+            is_full, pk = False, 0
             for c in cs:
                 for ws in sc.iter_weeks(c.start_date, c.end_date):
-                    if pwl := by_pw.get((str(eid), ws)):
-                        pk, cap = (
-                            max(pk, pwl.total_load_percent),
-                            pwl.regular_cap_percent or cap,
-                        )
-                    else:
+                    pwl = by_pw.get((str(eid), ws))
+                    if pwl is None or pwl.is_insufficient_data:
+                        is_blk = True
                         pk = max(pk, c.allocation_percent)
+                    else:
+                        pk = max(pk, pwl.total_load_percent)
+                        if (
+                            pwl.is_overloaded
+                            or pwl.total_load_percent >= pwl.regular_cap_percent
+                            or pwl.free_regular_percent <= 0
+                        ):
+                            is_full = True
             st: Literal["full", "blocked", "free"] = (
-                "blocked" if is_blk else "full" if pk >= cap else "free"
+                "blocked" if is_blk else "full" if is_full else "free"
             )
-            bn, fn, frn = (
-                bn + (st == "blocked"),
-                fn + (st == "full"),
-                frn + (st == "free"),
-            )
+            bn, fn = bn + (st == "blocked"), fn + (st == "full")
             dots.append(
                 ProjectMemberLoadDotOut(
                     employee_id=eid,
@@ -1144,13 +1217,18 @@ def _sug_out(
         else (None, None, False)
     )
     red = p_red or b_red or a_red or r_red
+    safe_fp = (
+        f"{row.suggestion_kind.value}:{hashlib.sha256(row.fingerprint.encode()).hexdigest()[:16]}"
+        if red
+        else row.fingerprint
+    )
     return DispatchSuggestionOut(
         id=row.id,
         project_id=row.project_id,
         project_title=pt.get(row.project_id, ""),
         work_id=row.work_id,
         suggestion_kind=row.suggestion_kind,
-        fingerprint=row.fingerprint,
+        fingerprint=safe_fp,
         status=row.status,
         is_critical=row.is_critical,
         auto_executable=row.suggestion_kind in AUTO_EXECUTE_WHITELIST,
@@ -1221,40 +1299,42 @@ def get_dispatch_overview(
     is_authorized_global_planner: bool = False,
     org_id: UUID | None = None,
 ) -> DispatchOverviewOut:
-    """Refresh deterministic suggestions, auto-execute whitelisted items, and return redacted overview."""
+    """Refresh canonical suggestions under project locks, auto-execute whitelisted items, and return redacted overview."""
     vis = queries._setup(principal, session, org_id)
     oid, gp, now = principal.org_id, is_authorized_global_planner, utc_now()
     CG = cm.CollabGoal
-    pq = select(CG).where(
-        CG.org_id == oid,
-        col(CG.status).not_in((cm.GoalStatus.COMPLETED, cm.GoalStatus.CANCELLED)),
-    )
+    pq = select(CG.id).where(CG.org_id == oid, col(CG.status).not_in(_TERM_GOAL))
     if plan_goal_id is not None:
         pq = pq.where(CG.plan_goal_id == plan_goal_id)
     if project_id is not None:
         pq = pq.where(CG.id == project_id)
-    projs = list(session.exec(pq.order_by(col(CG.created_at).desc(), col(CG.id))).all())
+    cand_pids = list(session.exec(pq.order_by(col(CG.id))).all())
+    if not cand_pids:
+        return DispatchOverviewOut()
+    # Lock goals in deterministic ID order before reading auto_execute_enabled or syncing suggestions.
+    locked = list(
+        session.exec(
+            select(CG)
+            .where(CG.org_id == oid, col(CG.id).in_(cand_pids))
+            .order_by(col(CG.id))
+            .with_for_update()
+        ).all()
+    )
+    projs = sorted(
+        [p for p in locked if p.status not in _TERM_GOAL],
+        key=lambda p: (p.created_at, p.id),
+        reverse=True,
+    )
     if not projs:
         return DispatchOverviewOut()
-    emps, u_map = queries._people(session, oid)
-    emp_users = _active_emp_users(session, oid)
+    ctx = _load_ctx(session, oid, now)
     wbg, rbg, cbg = _load_data(session, oid, projs)
-    cands, by_pw = _build_candidates(
-        principal, session, vis, gp, projs, wbg, rbg, cbg, emps, emp_users
-    )
+    cands, graph, by_pw = _build_candidates(session, ctx, projs, wbg, rbg, cbg)
     pids = [p.id for p in projs]
-    _sync_suggestions(session, oid, pids, cands)
-    for proj in projs:
+    _sync_suggestions(session, ctx, pids, cands, graph, by_pw)
+    for proj in sorted(projs, key=lambda p: p.id):
         if proj.auto_execute_enabled:
-            _auto_exec_project(
-                session,
-                oid=oid,
-                proj=proj,
-                emps=emps,
-                u_map=u_map,
-                emp_users=emp_users,
-                now=now,
-            )
+            _auto_exec_project(session, ctx, proj)
     DS = cm.CollabDispatchSuggestion
     rows = list(
         session.exec(
@@ -1264,7 +1344,7 @@ def get_dispatch_overview(
         ).all()
     )
     loads = _proj_loads(
-        principal, vis, gp, projs, wbg, rbg, cbg, emps, u_map, by_pw, now.date()
+        principal, vis, gp, projs, wbg, rbg, cbg, ctx.emps, ctx.u_map, by_pw, now.date()
     )
     all_pids = {p.id for p in projs} | {
         u for r in rows for raw in r.affected_project_ids if (u := parse_id(raw))
@@ -1272,12 +1352,12 @@ def get_dispatch_overview(
     pt = planning._proj_titles(session, oid, all_pids)
     vw = frozenset(w.id for ws in wbg.values() for w in ws)
     av = planning._build_audit_vis(
-        principal, vis, emps, u_map, gp, tr("跨部门协作成员（已脱敏）")
+        principal, vis, ctx.emps, ctx.u_map, gp, tr("跨部门协作成员（已脱敏）")
     )
     return DispatchOverviewOut(
         project_loads=loads,
         suggestions=tuple(
-            _sug_out(r, principal, vis, u_map, gp, pt, av, vw) for r in rows
+            _sug_out(r, principal, vis, ctx.u_map, gp, pt, av, vw) for r in rows
         ),
     )
 
@@ -1295,17 +1375,25 @@ def _load_for_action(
     vis = queries._setup(principal, db, None)
     uid, oid = _require_user(principal), principal.org_id
     DS = cm.CollabDispatchSuggestion
+    proj_id = db.exec(
+        select(DS.project_id).where(DS.org_id == oid, DS.id == suggestion_id)
+    ).one_or_none()
+    if proj_id is None:
+        raise commit_gate.CollabNotFound(tr("未找到该调度建议"))
+    # Unified lock order: CollabGoal -> CollabDispatchSuggestion.
+    proj = commit_gate._lock_opt(db, cm.CollabGoal, oid, proj_id)
+    if proj is None:
+        raise commit_gate.CollabNotFound(tr("未找到该协作项目"))
     row = db.exec(
         select(DS).where(DS.org_id == oid, DS.id == suggestion_id).with_for_update()
     ).one_or_none()
     if row is None:
         raise commit_gate.CollabNotFound(tr("未找到该调度建议"))
-    proj = commit_gate._lock_opt(db, cm.CollabGoal, oid, row.project_id)
-    if proj is None:
-        raise commit_gate.CollabNotFound(tr("未找到该协作项目"))
     emps, u_map = queries._people(db, oid)
     if not _can_manage(principal, proj, u_map):
         raise cp.CollabForbidden(tr("无权操作该项目的调度建议"))
+    if proj.status in _TERM_GOAL:
+        raise commit_gate.PatchConflict(tr("已结束或已取消的项目不可执行调度操作"))
     return uid, vis, row, proj, emps, u_map
 
 
@@ -1340,35 +1428,17 @@ def adopt_suggestion(
     )
     if row.status != cm.DispatchSuggestionStatus.PENDING:
         raise commit_gate.PatchConflict(tr("该调度建议已处理或已忽略，无法重复采纳"))
-    oid, now = principal.org_id, utc_now()
-    emp_users = _active_emp_users(session, oid)
+    ctx = _Ctx(
+        principal.org_id,
+        emps,
+        u_map,
+        _active_emp_users(session, principal.org_id),
+        utc_now(),
+    )
     if row.suggestion_kind == cm.DispatchSuggestionKind.WAKE_DOWNSTREAM:
-        _exec_wake(
-            session,
-            oid=oid,
-            row=row,
-            proj=proj,
-            actor_type=ActorKind.USER,
-            actor_id=str(uid),
-            actor_label=_actor_label(u_map, uid),
-            resolved_uid=uid,
-            emps=emps,
-            u_map=u_map,
-            emp_users=emp_users,
-            now=now,
-        )
+        _exec_wake(session, ctx, _user_actor(u_map, uid), row, proj)
     else:
-        _exec_staffing(
-            principal,
-            session,
-            uid=uid,
-            row=row,
-            proj=proj,
-            emps=emps,
-            u_map=u_map,
-            emp_users=emp_users,
-            now=now,
-        )
+        _exec_staffing(principal, session, ctx, uid, row, proj)
     return _one_out(session, row, principal, vis, emps, u_map)
 
 
@@ -1421,51 +1491,38 @@ def toggle_project_auto_execute(
     body: AutoExecuteToggleInput,
 ) -> AutoExecuteToggleOut:
     """Toggle per-project auto_execute_enabled; when enabled, auto-execute whitelisted wakeups."""
-    vis = queries._setup(principal, session, None)
+    queries._setup(principal, session, None)
     uid, oid, now = _require_user(principal), principal.org_id, utc_now()
     proj = commit_gate._lock_opt(session, cm.CollabGoal, oid, project_id)
     if proj is None:
         raise commit_gate.CollabNotFound(tr("未找到该协作项目"))
     if not (principal.is_org_admin or proj.owner_user_id == uid):
         raise cp.CollabForbidden(tr("仅项目负责人或企业管理员可切换自动执行开关"))
-    emps, u_map = queries._people(session, oid)
-    emp_users = _active_emp_users(session, oid)
+    if proj.status in _TERM_GOAL:
+        raise commit_gate.PatchConflict(tr("已结束或已取消的项目不可执行调度操作"))
+    ctx = _load_ctx(session, oid, now)
     old_val, new_val = proj.auto_execute_enabled, bool(body.enabled)
     proj.auto_execute_enabled = new_val
     session.add(proj)
     session.flush()
     _record_audit_ev(
         session,
-        oid=oid,
-        actor_type=ActorKind.USER,
-        actor_id=str(uid),
-        actor_label=_actor_label(u_map, uid),
-        is_auto=False,
+        ctx,
+        _user_actor(ctx.u_map, uid),
         is_toggle=True,
         target_id=proj.id,
         trigger="auto_execute_toggle",
         proj_ids=[proj.id],
-        people=_people_refs([(proj.owner_user_id, "project_owner")], (), u_map),
+        people=_people_refs([(proj.owner_user_id, "project_owner")], (), ctx.u_map),
         before={"project_id": str(proj.id), "auto_execute_enabled": old_val},
         after={"project_id": str(proj.id), "auto_execute_enabled": new_val},
-        now=now,
     )
     done_ids: list[UUID] = []
     if new_val:
         wbg, rbg, cbg = _load_data(session, oid, [proj])
-        cands, _ = _build_candidates(
-            principal, session, vis, False, [proj], wbg, rbg, cbg, emps, emp_users
-        )
-        _sync_suggestions(session, oid, [proj.id], cands)
-        done_ids = _auto_exec_project(
-            session,
-            oid=oid,
-            proj=proj,
-            emps=emps,
-            u_map=u_map,
-            emp_users=emp_users,
-            now=now,
-        )
+        cands, graph, by_pw = _build_candidates(session, ctx, [proj], wbg, rbg, cbg)
+        _sync_suggestions(session, ctx, [proj.id], cands, graph, by_pw)
+        done_ids = _auto_exec_project(session, ctx, proj)
     return AutoExecuteToggleOut(
         project_id=proj.id,
         auto_execute_enabled=proj.auto_execute_enabled,

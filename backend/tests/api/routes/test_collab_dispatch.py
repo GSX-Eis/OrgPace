@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 from collections.abc import Generator
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -11,8 +12,9 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlmodel import Session, select
+from sqlmodel import Session, func, select
 
+from app.authz.principal import Principal
 from app.core.db import engine
 from app.core.security import create_access_token
 from app.domains.audit.models import ActorKind, AuditEvent
@@ -233,6 +235,54 @@ def _req(
     )
 
 
+def _js(c: TestClient, env: _Env, r: str, m: str, p: str, **kw: Any) -> Any:
+    res = _req(c, env, r, m, p, **kw)
+    assert res.status_code == 200
+    return res.json()
+
+
+def _st(c: TestClient, env: _Env, r: str, m: str, p: str, **kw: Any) -> int:
+    return _req(c, env, r, m, p, **kw).status_code
+
+
+def _rel(db: Session, oid: UUID, gid: UUID, src: UUID, dst: UUID) -> None:
+    db.add(
+        cm.CollabRelation(
+            org_id=oid,
+            goal_id=gid,
+            relation_kind=cm.RelationKind.WORK_DEPENDENCY,
+            source_work_id=src,
+            target_work_id=dst,
+            dependency_kind=cm.DependencyKind.FINISH_TO_START,
+        )
+    )
+
+
+def _cmt(
+    db: Session,
+    oid: UUID,
+    gid: UUID,
+    wid: UUID,
+    eid: UUID,
+    pct: int,
+    ws: date,
+    we: date,
+    cid: UUID | None = None,
+) -> None:
+    db.add(
+        cm.CollabCommitment(
+            id=cid or uuid4(),
+            org_id=oid,
+            goal_id=gid,
+            work_id=wid,
+            employee_id=eid,
+            allocation_percent=pct,
+            start_date=ws,
+            end_date=we,
+        )
+    )
+
+
 def _vis(db: Session, oid: UUID, mode: cap.VisibilityMode) -> None:
     row = db.exec(
         select(cap.CapacitySetting).where(cap.CapacitySetting.org_id == oid)
@@ -266,6 +316,107 @@ def test_dispatch_whitelist_and_clamp_invariants(
         assert s <= e
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("caps", "unknown", "cancelled_od", "expected", "exp_free"),
+    [
+        ((20, 70), False, False, "full", 0),
+        ((70, 70), True, False, "blocked", 0),
+        ((70, 70), False, True, "free", 100),
+    ],
+)
+def test_load_dot_weekly_cap(
+    caps: tuple[int, int],
+    unknown: bool,
+    cancelled_od: bool,
+    expected: str,
+    exp_free: int,
+) -> None:
+    d, oid, uid, eid = date(2026, 1, 5), uuid4(), uuid4(), uuid4()
+    end = d + timedelta(days=13)
+    p = Principal(ActorKind.USER, oid, uid, eid, True, frozenset())
+    g = cm.CollabGoal(
+        org_id=oid, owner_user_id=uid, title="P", target_start=d, target_end=end
+    )
+    e = om.Employee(org_id=oid, id=eid, display_name="E")
+    w = cm.CollabWork(
+        org_id=oid,
+        goal_id=g.id,
+        title="W",
+        window_start=d - timedelta(days=7) if cancelled_od else d,
+        window_end=d - timedelta(days=1) if cancelled_od else end,
+        status=cm.WorkStatus.CANCELLED if cancelled_od else cm.WorkStatus.IN_PROGRESS,
+    )
+    c = cm.CollabCommitment(
+        org_id=oid,
+        goal_id=g.id,
+        work_id=w.id,
+        employee_id=eid,
+        allocation_percent=30,
+        start_date=d,
+        end_date=end,
+    )
+    rows = {
+        (str(eid), d + timedelta(days=7 * i)): de.sc.PersonWeekLoad(
+            str(eid),
+            d + timedelta(days=7 * i),
+            min(30, cap_),
+            0,
+            30,
+            cap_,
+            100,
+            0 if unknown else max(0, cap_ - 30),
+            30 > cap_,
+            unknown,
+            False,
+            30,
+            (),
+        )
+        for i, cap_ in enumerate(caps)
+    }
+    out = de._proj_loads(
+        p,
+        de.cp.VisibilityMode.OPEN,
+        False,
+        [g],
+        {g.id: [w]},
+        {},
+        {g.id: [c]},
+        {eid: e},
+        {uid: e},
+        rows,
+        d,
+    )[0]
+    assert out.member_dots[0].status == expected and out.free_percent == exp_free
+
+
+def _counts(db: Session, oid: UUID) -> tuple[int, int, int]:
+    return (
+        db.exec(
+            select(func.count())
+            .select_from(cm.CollabPatch)
+            .where(cm.CollabPatch.org_id == oid)
+        ).one(),
+        db.exec(
+            select(func.count()).select_from(AuditEvent).where(AuditEvent.org_id == oid)
+        ).one(),
+        db.exec(
+            select(func.count()).select_from(InboxItem).where(InboxItem.org_id == oid)
+        ).one(),
+    )
+
+
+def test_rebalance_requires_other_project(env: _Env, db: Session) -> None:
+    mgr = env.refs["mgr"]
+    proj = db.get(cm.CollabGoal, env.pa)
+    assert proj is not None
+    emps, u_map = de.queries._people(db, env.oid)
+    wbg, rbg, cbg = de._load_data(db, env.oid, [proj])
+    ctx = de._Ctx(env.oid, emps, u_map, {mgr.eid: mgr.uid}, de.utc_now())
+    cands, _, _ = de._build_candidates(db, ctx, [proj], wbg, rbg, cbg)
+    assert not any(c.kind == cm.DispatchSuggestionKind.LOAD_REBALANCE for c in cands)
+
+
 def test_c1_c2_auto_execute_whitelist_and_blocked_upstream(
     env: _Env, client: TestClient, db: Session
 ) -> None:
@@ -273,13 +424,11 @@ def test_c1_c2_auto_execute_whitelist_and_blocked_upstream(
     ov = _req(client, env, "mgr", "GET", f"/dispatch-overview?project_id={env.pa}")
     assert ov.status_code == 200
     data = ov.json()
-    assert env.refs["eb"].name not in str(data) and str(env.refs["eb"].eid) not in str(
-        data
-    )
+    eb_nm, eb_id = env.refs["eb"].name, str(env.refs["eb"].eid)
+    assert eb_nm not in str(data) and eb_id not in str(data)
     ld = data["project_loads"][0]
     assert ld["full_percent"] + ld["blocked_percent"] + ld["free_percent"] == 100
     sugs = data["suggestions"]
-    # C2: w_blk has done + in_progress upstream -> never generates wake_downstream.
     assert not any(
         s["work_id"] == str(env.w_blk) and s["suggestion_kind"] == "wake_downstream"
         for s in sugs
@@ -288,14 +437,23 @@ def test_c1_c2_auto_execute_whitelist_and_blocked_upstream(
         s["work_id"] == str(env.w_wake) and s["suggestion_kind"] == "wake_downstream"
         for s in sugs
     )
+    reb0 = next(s for s in sugs if s["suggestion_kind"] == "load_rebalance")
+    assert (
+        reb0["has_redacted_cross_department"] is True
+        and eb_id not in reb0["fingerprint"]
+    )
     assert any(
         s["suggestion_kind"] == "critical_path_blocker" and s["is_critical"]
         for s in sugs
     )
-    assert any(s["suggestion_kind"] == "load_rebalance" for s in sugs)
+    # B2: scoped refresh preserves canonical DB payload & row identity.
+    reb_db = db.get(cm.CollabDispatchSuggestion, UUID(reb0["id"]))
+    assert (
+        reb_db is not None and reb_db.action_payload["candidate_employee_id"] == eb_id
+    )
+    pay0 = dict(reb_db.action_payload)
 
-    # C1: enable auto_execute -> only wake_downstream auto-executes; staffing stays pending.
-    tog = _req(
+    tog = _js(
         client,
         env,
         "mgr",
@@ -303,14 +461,9 @@ def test_c1_c2_auto_execute_whitelist_and_blocked_upstream(
         f"/projects/{env.pa}/auto-execute",
         json={"enabled": True},
     )
-    assert (
-        tog.status_code == 200
-        and tog.json()["auto_execute_enabled"] is True
-        and tog.json()["auto_executed_count"] == 1
-    )
-    ov2 = _req(
-        client, env, "mgr", "GET", f"/dispatch-overview?project_id={env.pa}"
-    ).json()
+    assert tog["auto_execute_enabled"] is True and tog["auto_executed_count"] == 1
+    ov2 = _js(client, env, "mgr", "GET", f"/dispatch-overview?project_id={env.pa}")
+    assert eb_nm not in str(ov2) and eb_id not in str(ov2)
     wake_s = next(s for s in ov2["suggestions"] if s["work_id"] == str(env.w_wake))
     staff_s = [
         s
@@ -322,15 +475,20 @@ def test_c1_c2_auto_execute_whitelist_and_blocked_upstream(
         and staff_s
         and all(s["status"] == "pending" for s in staff_s)
     )
+    db.refresh(reb_db)
+    assert reb_db.action_payload == pay0
 
     w_wake_db, w_blk_db = (
         db.get(cm.CollabWork, env.w_wake),
         db.get(cm.CollabWork, env.w_blk),
     )
+    assert w_wake_db is not None and w_blk_db is not None
     db.refresh(w_wake_db)
     db.refresh(w_blk_db)
-    assert w_wake_db is not None and w_wake_db.status == cm.WorkStatus.IN_PROGRESS
-    assert w_blk_db is not None and w_blk_db.status == cm.WorkStatus.OPEN
+    assert (
+        w_wake_db.status == cm.WorkStatus.IN_PROGRESS
+        and w_blk_db.status == cm.WorkStatus.OPEN
+    )
 
     aud = db.exec(
         select(AuditEvent).where(
@@ -339,12 +497,7 @@ def test_c1_c2_auto_execute_whitelist_and_blocked_upstream(
             AuditEvent.target_id == wake_s["id"],
         )
     ).one()
-    assert (
-        aud.actor_type == ActorKind.AGENT
-        and aud.details["actor"] == "agent-auto"
-        and aud.details["mode"] == "auto"
-    )
-    for k in (
+    req_keys = {
         "action",
         "trigger",
         "actor",
@@ -354,8 +507,13 @@ def test_c1_c2_auto_execute_whitelist_and_blocked_upstream(
         "after",
         "timestamp",
         "mode",
-    ):
-        assert k in aud.details
+    }
+    assert (
+        aud.actor_type == ActorKind.AGENT
+        and aud.details["actor"] == "agent-auto"
+        and aud.details["mode"] == "auto"
+    )
+    assert req_keys <= set(aud.details)
     inb = list(
         db.exec(
             select(InboxItem).where(
@@ -375,10 +533,9 @@ def test_c1_c2_auto_execute_whitelist_and_blocked_upstream(
         for i in inb
     )
 
-    # Read-write integration check via NERE-2363 /dispatch-audits under department_scoped.
-    items = _req(
-        client, env, "mgr", "GET", f"/dispatch-audits?project_id={env.pa}"
-    ).json()["items"]
+    items = _js(client, env, "mgr", "GET", f"/dispatch-audits?project_id={env.pa}")[
+        "items"
+    ]
     auto_ev = next(
         x for x in items if x["event_action"] == "collab.dispatch_auto_executed"
     )
@@ -399,54 +556,33 @@ def test_c1_c2_auto_execute_whitelist_and_blocked_upstream(
 def test_c3_ignore_silence_restore_and_state_machine(
     env: _Env, client: TestClient
 ) -> None:
-    ov = _req(
-        client, env, "mgr", "GET", f"/dispatch-overview?project_id={env.pc}"
-    ).json()
+    ov = _js(client, env, "mgr", "GET", f"/dispatch-overview?project_id={env.pc}")
     sid = next(s["id"] for s in ov["suggestions"] if s["work_id"] == str(env.w_c_wake))
     assert (
-        _req(client, env, "mgr", "POST", f"/dispatch-suggestions/{sid}/ignore").json()[
-            "status"
-        ]
+        _js(client, env, "mgr", "POST", f"/dispatch-suggestions/{sid}/ignore")["status"]
         == "ignored"
     )
-    ov2 = _req(
-        client, env, "mgr", "GET", f"/dispatch-overview?project_id={env.pc}"
-    ).json()
+    ov2 = _js(client, env, "mgr", "GET", f"/dispatch-overview?project_id={env.pc}")
     matches = [s for s in ov2["suggestions"] if s["work_id"] == str(env.w_c_wake)]
     assert (
         len(matches) == 1
         and matches[0]["id"] == sid
         and matches[0]["status"] == "ignored"
     )
+    assert _st(client, env, "mgr", "POST", f"/dispatch-suggestions/{sid}/adopt") == 409
     assert (
-        _req(
-            client, env, "mgr", "POST", f"/dispatch-suggestions/{sid}/adopt"
-        ).status_code
-        == 409
-    )
-    assert (
-        _req(client, env, "mgr", "POST", f"/dispatch-suggestions/{sid}/restore").json()[
+        _js(client, env, "mgr", "POST", f"/dispatch-suggestions/{sid}/restore")[
             "status"
         ]
         == "pending"
     )
     assert (
-        _req(client, env, "mgr", "POST", f"/dispatch-suggestions/{sid}/adopt").json()[
-            "status"
-        ]
+        _js(client, env, "mgr", "POST", f"/dispatch-suggestions/{sid}/adopt")["status"]
         == "adopted"
     )
+    assert _st(client, env, "mgr", "POST", f"/dispatch-suggestions/{sid}/ignore") == 409
     assert (
-        _req(
-            client, env, "mgr", "POST", f"/dispatch-suggestions/{sid}/ignore"
-        ).status_code
-        == 409
-    )
-    assert (
-        _req(
-            client, env, "mgr", "POST", f"/dispatch-suggestions/{sid}/restore"
-        ).status_code
-        == 409
+        _st(client, env, "mgr", "POST", f"/dispatch-suggestions/{sid}/restore") == 409
     )
 
 
@@ -454,68 +590,106 @@ def test_c4_adopt_staffing_double_adopt_and_dept_redaction(
     env: _Env, client: TestClient, db: Session
 ) -> None:
     _vis(db, env.oid, cap.VisibilityMode.OPEN)
-    ov = _req(
-        client, env, "admin", "GET", f"/dispatch-overview?project_id={env.pa}"
-    ).json()
-    reb = next(
-        s
+    ov = _js(client, env, "admin", "GET", f"/dispatch-overview?project_id={env.pa}")
+    sid = next(
+        s["id"]
         for s in ov["suggestions"]
         if s["status"] == "pending" and s["suggestion_kind"] == "load_rebalance"
     )
-    sid = reb["id"]
-    ad = _req(client, env, "admin", "POST", f"/dispatch-suggestions/{sid}/adopt")
-    assert ad.status_code == 200 and ad.json()["status"] == "adopted"
-    aud_id = UUID(ad.json()["audit_event_id"])
-    assert db.exec(select(cm.CollabPatch).where(cm.CollabPatch.org_id == env.oid)).all()
+    ad = _js(client, env, "admin", "POST", f"/dispatch-suggestions/{sid}/adopt")
+    assert ad["status"] == "adopted"
+    aud_id = UUID(ad["audit_event_id"])
+    sug_db = db.get(cm.CollabDispatchSuggestion, UUID(sid))
+    assert sug_db is not None
+    patch = db.get(cm.CollabPatch, UUID(str(sug_db.action_payload["patch_id"])))
+    assert (
+        patch is not None
+        and patch.goal_id == env.pa
+        and patch.status == cm.PatchStatus.PENDING
+    )
+    assert len(patch.ops) == 2
+    edges = {
+        op["commitment"]["employee_id"]: op["commitment"]["allocation_percent"]
+        for op in patch.ops
+        if op.get("op") == "upsert_commitment"
+        and isinstance(op.get("commitment"), dict)
+    }  # type: ignore[index]
+    assert (
+        edges.get(str(env.refs["eb"].eid)) == 20
+        and edges.get(str(env.refs["ea"].eid)) == 5
+    )
+    p_aud = db.exec(
+        select(AuditEvent).where(
+            AuditEvent.org_id == env.oid, AuditEvent.target_id == str(patch.id)
+        )
+    ).first()
+    if p_aud is not None:
+        assert env.refs["ea"].name not in str(
+            p_aud.details.get("note", "")
+        ) and env.refs["eb"].name not in str(p_aud.details.get("note", ""))
 
-    n_aud = len(db.exec(select(AuditEvent).where(AuditEvent.org_id == env.oid)).all())
-    n_inb = len(db.exec(select(InboxItem).where(InboxItem.org_id == env.oid)).all())
-    # C4: second adopt -> 409 with zero extra AuditEvent or InboxItem.
+    aud = db.get(AuditEvent, aud_id)
     assert (
-        _req(
-            client, env, "admin", "POST", f"/dispatch-suggestions/{sid}/adopt"
-        ).status_code
-        == 409
+        aud is not None
+        and aud.action == "collab.dispatch_adopted"
+        and aud.actor_type == ActorKind.USER
     )
     assert (
-        len(db.exec(select(AuditEvent).where(AuditEvent.org_id == env.oid)).all())
-        == n_aud
+        aud.details["actor"] == env.refs["admin"].name
+        and aud.details["mode"] == "suggest"
+        and aud.details["trigger"] == "load_rebalance"
     )
     assert (
-        len(db.exec(select(InboxItem).where(InboxItem.org_id == env.oid)).all())
-        == n_inb
+        set(aud.details["affected_projects"]) == {str(env.pa), str(env.pb)}
+        and aud.details["after"]["status"] == "pending"
+    )  # type: ignore[arg-type,index]
+    assert (
+        len(aud.details["before"]["commitments"]) == 2
+        and len(aud.details["after"]["commitments"]) == 2
+    )  # type: ignore[arg-type,index]
+
+    cnts = _counts(db, env.oid)
+    assert (
+        _st(client, env, "admin", "POST", f"/dispatch-suggestions/{sid}/adopt") == 409
+        and _counts(db, env.oid) == cnts
     )
 
-    inb_uids = {
-        i.recipient_user_id
-        for i in db.exec(
+    inb = list(
+        db.exec(
             select(InboxItem).where(
                 InboxItem.org_id == env.oid, InboxItem.target_id == aud_id
             )
         ).all()
-    }
-    assert {env.refs["mgr"].uid, env.refs["eb"].uid}.issubset(inb_uids)
+    )
+    assert {i.recipient_user_id for i in inb} == {
+        env.refs["mgr"].uid,
+        env.refs["mgr_b"].uid,
+        env.refs["ea"].uid,
+        env.refs["eb"].uid,
+    } and len(inb) == 4
 
-    # Read-write VisibilityPolicy check under DEPARTMENT_SCOPED: mgr must not see Dept B eb.
     _vis(db, env.oid, cap.VisibilityMode.DEPARTMENT_SCOPED)
     eb_nm, eb_id = env.refs["eb"].name, str(env.refs["eb"].eid)
     s_m = next(
         x
-        for x in _req(
+        for x in _js(
             client, env, "mgr", "GET", f"/dispatch-overview?project_id={env.pa}"
-        ).json()["suggestions"]
+        )["suggestions"]
         if x["id"] == sid
     )
     ev_m = next(
         x
-        for x in _req(
+        for x in _js(
             client, env, "mgr", "GET", f"/dispatch-audits?project_id={env.pa}"
-        ).json()["items"]
+        )["items"]
         if UUID(x["id"]) == aud_id
     )
     for rec in (s_m, ev_m):
-        assert rec["has_redacted_cross_department"] is True
-        assert eb_nm not in str(rec) and eb_id not in str(rec)
+        assert (
+            rec["has_redacted_cross_department"] is True
+            and eb_nm not in str(rec)
+            and eb_id not in str(rec)
+        )
 
 
 @pytest.mark.parametrize(
@@ -548,23 +722,181 @@ def test_c5_permissions_and_cross_tenant_adversarial(
     )
     if (sug := db.exec(q).first()) is None:
         assert (
-            _req(
-                client, env, "mgr", "GET", f"/dispatch-overview?project_id={env.pa}"
-            ).status_code
+            _st(client, env, "mgr", "GET", f"/dispatch-overview?project_id={env.pa}")
             == 200
         )
         sug = db.exec(q).first()
-    assert sug is not None
-    before_st = sug.status
-    res = _req(
-        client,
-        env,
-        role,
-        method,
-        suffix.format(pa=env.pa, sid=sug.id),
-        oid=env.foid if use_foreign_org else env.oid,
-        json=body,
+    proj = db.get(cm.CollabGoal, env.pa)
+    assert sug is not None and proj is not None
+    before_st, before_auto = sug.status, proj.auto_execute_enabled
+    w_sts = {
+        w.id: w.status
+        for w in db.exec(
+            select(cm.CollabWork).where(cm.CollabWork.org_id == env.oid)
+        ).all()
+    }
+    cnts_o, cnts_f = _counts(db, env.oid), _counts(db, env.foid)
+    assert (
+        _st(
+            client,
+            env,
+            role,
+            method,
+            suffix.format(pa=env.pa, sid=sug.id),
+            oid=env.foid if use_foreign_org else env.oid,
+            json=body,
+        )
+        == expected
     )
-    assert res.status_code == expected
-    db.refresh(sug)
-    assert sug.status == before_st
+    db.expire_all()
+    sug2, proj2 = (
+        db.get(cm.CollabDispatchSuggestion, sug.id),
+        db.get(cm.CollabGoal, env.pa),
+    )
+    assert (
+        sug2 is not None
+        and sug2.status == before_st
+        and proj2 is not None
+        and proj2.auto_execute_enabled == before_auto
+    )
+    assert {
+        w.id: w.status
+        for w in db.exec(
+            select(cm.CollabWork).where(cm.CollabWork.org_id == env.oid)
+        ).all()
+    } == w_sts
+    assert _counts(db, env.oid) == cnts_o and _counts(db, env.foid) == cnts_f
+
+
+def test_duplicate_fs_wake_and_terminal_project(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    up, down, term_g = uuid4(), uuid4(), uuid4()
+    _wk(db, env.oid, env.pc, up, "up", cm.WorkStatus.DONE, D1, D1)
+    _wk(
+        db,
+        env.oid,
+        env.pc,
+        down,
+        "down",
+        cm.WorkStatus.OPEN,
+        D1 + timedelta(days=1),
+        D2,
+    )
+    db.flush()
+    _rel(db, env.oid, env.pc, up, down)
+    _rel(db, env.oid, env.pc, up, down)
+    db.add(
+        cm.CollabGoal(
+            id=term_g,
+            org_id=env.oid,
+            title="Closed",
+            target_start=D1,
+            target_end=D2,
+            status=cm.GoalStatus.COMPLETED,
+            owner_user_id=env.refs["mgr"].uid,
+        )
+    )
+    db.commit()
+    ov = _js(client, env, "mgr", "GET", f"/dispatch-overview?project_id={env.pc}")
+    sid = next(s["id"] for s in ov["suggestions"] if s["work_id"] == str(down))
+    assert _st(client, env, "mgr", "POST", f"/dispatch-suggestions/{sid}/adopt") == 200
+    assert (
+        _st(
+            client,
+            env,
+            "mgr",
+            "PUT",
+            f"/projects/{term_g}/auto-execute",
+            json={"enabled": True},
+        )
+        == 409
+    )
+
+
+def test_staffing_conflict_rollback_and_concurrency(
+    env: _Env, client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _vis(db, env.oid, cap.VisibilityMode.OPEN)
+    d3, d4 = _WK1 + timedelta(days=14), _WK1 + timedelta(days=18)
+    pg, w1, w_hold, w_up, w_dn = uuid4(), uuid4(), uuid4(), uuid4(), uuid4()
+    db.add(
+        cm.CollabGoal(
+            id=pg,
+            org_id=env.oid,
+            title="Iso",
+            target_start=d3,
+            target_end=d4,
+            status=cm.GoalStatus.ACTIVE,
+            owner_user_id=env.refs["mgr"].uid,
+            context_department_id=env.da,
+        )
+    )
+    db.flush()
+    _wk(db, env.oid, pg, w1, "IsoReb", cm.WorkStatus.IN_PROGRESS, d3, d4)
+    _wk(db, env.oid, pg, w_hold, "IsoHold", cm.WorkStatus.IN_PROGRESS, d3, d4)
+    _wk(db, env.oid, pg, w_up, "IsoUp", cm.WorkStatus.DONE, d3, d3)
+    _wk(db, env.oid, pg, w_dn, "IsoDn", cm.WorkStatus.OPEN, d3 + timedelta(days=1), d4)
+    db.flush()
+    _rel(db, env.oid, pg, w_up, w_dn)
+    cid = uuid4()
+    _cmt(db, env.oid, pg, w1, env.refs["ea"].eid, 50, d3, d4, cid=cid)
+    _cmt(db, env.oid, pg, w_hold, env.refs["ea"].eid, 40, d3, d4)
+    db.commit()
+
+    mgr_ref = env.refs["mgr"]
+    p_mgr = Principal(
+        ActorKind.USER, env.oid, mgr_ref.uid, mgr_ref.eid, False, frozenset({env.da})
+    )
+
+    def _refresh() -> int:
+        with Session(engine) as s2:
+            out = de.get_dispatch_overview(p_mgr, s2, project_id=pg)
+            s2.commit()
+            return len(out.suggestions)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        assert [f.result() for f in [pool.submit(_refresh) for _ in range(2)]] == [2, 2]
+
+    ov = _js(client, env, "admin", "GET", f"/dispatch-overview?project_id={pg}")
+    reb_sid = next(s["id"] for s in ov["suggestions"] if s["work_id"] == str(w1))
+    wake_sid = next(s["id"] for s in ov["suggestions"] if s["work_id"] == str(w_dn))
+    cmt = db.get(cm.CollabCommitment, cid)
+    assert cmt is not None
+    cmt.allocation_percent = 45
+    db.add(cmt)
+    db.commit()
+    cnts0 = _counts(db, env.oid)
+    assert (
+        _st(client, env, "admin", "POST", f"/dispatch-suggestions/{reb_sid}/adopt")
+        == 409
+        and _counts(db, env.oid) == cnts0
+    )
+
+    monkeypatch.setattr(
+        de, "add_item", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom"))
+    )
+    with pytest.raises(RuntimeError, match="boom"):
+        _req(client, env, "mgr", "POST", f"/dispatch-suggestions/{wake_sid}/adopt")
+    with pytest.raises(RuntimeError, match="boom"):
+        _req(
+            client,
+            env,
+            "mgr",
+            "PUT",
+            f"/projects/{pg}/auto-execute",
+            json={"enabled": True},
+        )
+    db.expire_all()
+    w_dn_db, s_dn_db, pg_db = (
+        db.get(cm.CollabWork, w_dn),
+        db.get(cm.CollabDispatchSuggestion, UUID(wake_sid)),
+        db.get(cm.CollabGoal, pg),
+    )
+    assert w_dn_db is not None and w_dn_db.status == cm.WorkStatus.OPEN
+    assert s_dn_db is not None and s_dn_db.status == cm.DispatchSuggestionStatus.PENDING
+    assert (
+        pg_db is not None
+        and pg_db.auto_execute_enabled is False
+        and _counts(db, env.oid) == cnts0
+    )
