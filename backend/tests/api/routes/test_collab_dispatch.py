@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import re
 from collections.abc import Generator
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -23,6 +24,7 @@ from app.domains.collab import dispatch_engine as de
 from app.domains.collab import models as cm
 from app.domains.inbox.models import InboxItem
 from app.domains.org import models as om
+from app.i18n import use_locale
 from app.models import User
 from tests.utils.org import cleanup_new_users, delete_test_organization
 
@@ -208,15 +210,29 @@ def env() -> Generator[_Env]:
 
 
 def _req(
-    c: TestClient, env: _Env, r: str, m: str, p: str, oid: UUID | None = None, **kw: Any
+    c: TestClient,
+    env: _Env,
+    r: str,
+    m: str,
+    p: str,
+    oid: UUID | None = None,
+    lang: str | None = None,
+    **kw: Any,
 ) -> httpx.Response:
-    return c.request(
-        m, f"/api/v1/orgs/{oid or env.oid}/collab{p}", headers=env.refs[r].hdr, **kw
-    )
+    hdr = {**env.refs[r].hdr, "Accept-Language": lang} if lang else env.refs[r].hdr
+    return c.request(m, f"/api/v1/orgs/{oid or env.oid}/collab{p}", headers=hdr, **kw)
 
 
-def _js(c: TestClient, env: _Env, r: str, m: str, p: str, **kw: Any) -> Any:
-    res = _req(c, env, r, m, p, **kw)
+def _js(
+    c: TestClient,
+    env: _Env,
+    r: str,
+    m: str,
+    p: str,
+    lang: str | None = None,
+    **kw: Any,
+) -> Any:
+    res = _req(c, env, r, m, p, lang=lang, **kw)
     assert res.status_code == 200
     return res.json()
 
@@ -225,12 +241,16 @@ def _st(c: TestClient, env: _Env, r: str, m: str, p: str, **kw: Any) -> int:
     return _req(c, env, r, m, p, **kw).status_code
 
 
-def _ov(c: TestClient, env: _Env, r: str, pid: UUID) -> dict[str, Any]:
-    return _js(c, env, r, "GET", f"/dispatch-overview?project_id={pid}")
+def _ov(
+    c: TestClient, env: _Env, r: str, pid: UUID, lang: str | None = None
+) -> dict[str, Any]:
+    return _js(c, env, r, "GET", f"/dispatch-overview?project_id={pid}", lang=lang)
 
 
-def _act(c: TestClient, env: _Env, r: str, sid: str, op: str) -> httpx.Response:
-    return _req(c, env, r, "POST", f"/dispatch-suggestions/{sid}/{op}")
+def _act(
+    c: TestClient, env: _Env, r: str, sid: str, op: str, lang: str | None = None
+) -> httpx.Response:
+    return _req(c, env, r, "POST", f"/dispatch-suggestions/{sid}/{op}", lang=lang)
 
 
 def _goal(
@@ -1293,3 +1313,564 @@ def test_complete_work_auto_execute_wakes_downstream_only(
         env.refs["ea"].uid,
     } and len(inb) == 2
     db.rollback()
+
+
+_HAN_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+def _strip_tokens(text: str, *tokens: str) -> str:
+    cleaned = text
+    for tok in tokens:
+        cleaned = cleaned.replace(tok, "")
+    return cleaned
+
+
+_EN_3 = {
+    "i18n": {
+        "action_summary_en": "EN summary",
+        "reason_en": "EN reason",
+        "expected_benefit_en": "EN benefit",
+    }
+}
+_SEC_3 = {
+    "i18n": {
+        "action_summary_en": "Secret EN summary",
+        "reason_en": "Secret EN reason",
+        "expected_benefit_en": "Secret EN benefit",
+    }
+}
+_LEG = ("Legacy ZH summary", "Legacy ZH reason", "Legacy ZH benefit")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("payload", "redacted", "locale", "exp"),
+    [
+        ({}, False, "en", _LEG),
+        ({"i18n": None}, False, "en", _LEG),
+        ({"i18n": "bad"}, False, "en", _LEG),
+        (
+            {"i18n": {"action_summary_en": "", "reason_en": "EN reason"}},
+            False,
+            "en",
+            ("Legacy ZH summary", "EN reason", "Legacy ZH benefit"),
+        ),
+        (_EN_3, False, "en", ("EN summary", "EN reason", "EN benefit")),
+        (_EN_3, False, "zh-CN", _LEG),
+        (
+            _SEC_3,
+            True,
+            "en",
+            (
+                "Cross-department dispatch suggestion (redacted)",
+                "Involves cross-department members; details hidden under current visibility policy",
+                "",
+            ),
+        ),
+        (
+            _SEC_3,
+            True,
+            "zh-CN",
+            (
+                "跨部门协作调度建议（已脱敏）",
+                "涉及跨部门成员，受当前可见范围限制暂不展示明细",
+                "",
+            ),
+        ),
+    ],
+)
+def test_localized_suggestion_copy_legacy_and_redaction_fallback(
+    payload: dict[str, Any],
+    redacted: bool,
+    locale: str,
+    exp: tuple[str, str, str],
+) -> None:
+    oid, gid, wid, hidden_eid, hidden_uid = [uuid4() for _ in range(5)]
+    emp_hidden = om.Employee(
+        org_id=oid, id=hidden_eid, department_id=uuid4(), display_name="跨部保密戊"
+    )
+    row = cm.CollabDispatchSuggestion(
+        org_id=oid,
+        project_id=gid,
+        work_id=wid,
+        suggestion_kind=cm.DispatchSuggestionKind.LOAD_REBALANCE,
+        fingerprint="fp-legacy",
+        action_summary=_LEG[0],
+        reason=_LEG[1],
+        expected_benefit=_LEG[2],
+        affected_project_ids=[str(gid)],
+        affected_employee_ids=[str(hidden_eid)] if redacted else [],
+        action_payload=payload,
+    )
+    principal = Principal(
+        ActorKind.USER, oid, uuid4(), uuid4(), False, frozenset({uuid4()})
+    )
+    av = de.planning._build_audit_vis(
+        principal,
+        de.cp.VisibilityMode.DEPARTMENT_SCOPED,
+        {hidden_eid: emp_hidden} if redacted else {},
+        {},
+        False,
+        "Redacted",
+    )
+    with use_locale("en" if locale == "en" else "zh-CN"):
+        out = de._sug_out(
+            row,
+            principal,
+            de.cp.VisibilityMode.DEPARTMENT_SCOPED,
+            {hidden_uid: emp_hidden},
+            False,
+            {gid: "Proj"},
+            av,
+            frozenset({wid}),
+        )
+    assert out.has_redacted_cross_department is redacted
+    assert (out.action_summary, out.reason, out.expected_benefit) == exp
+    if redacted:
+        assert "跨部保密戊" not in out.model_dump_json()
+        assert "Secret EN" not in out.model_dump_json()
+
+
+def test_bilingual_dispatch_suggestions_redaction_and_inbox(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    d_b, d_e = _WK1 + timedelta(days=42), _WK1 + timedelta(days=45)
+    e_a = _u(db, env.oid, env.da, "双语员工甲")
+    e_a2 = _u(db, env.oid, env.da, "双语员工乙")
+    e_b = _u(db, env.oid, env.db_, "跨部员工丙")
+    db.flush()
+    for emp_ref in (e_a, e_a2, e_b):
+        db.add(
+            cap.CapacityWeek(
+                org_id=env.oid,
+                employee_id=emp_ref.eid,
+                week_start=d_b,
+                other_percent=0,
+                confirmed_by_user_id=env.refs["admin"].uid,
+            )
+        )
+    pg, pg_src, pg_ov = uuid4(), uuid4(), uuid4()
+    w_up, w_wake, w_crit, w_reb, w_src = [uuid4() for _ in range(5)]
+    w_ov_crit, w_leg = uuid4(), uuid4()
+    _goal(db, env.oid, pg, "双语项目Alpha", env.refs["mgr"].uid, d_b, d_e, did=env.da)
+    _goal(
+        db,
+        env.oid,
+        pg_src,
+        "跨部基线ProjB",
+        env.refs["mgr_b"].uid,
+        d_b,
+        d_e,
+        did=env.db_,
+    )
+    _goal(db, env.oid, pg_ov, "双语超载Proj", env.refs["mgr"].uid, d_b, d_e, did=env.da)
+    db.flush()
+    _wk(db, env.oid, pg, w_up, "前置完成Up", cm.WorkStatus.DONE, d_b, d_b)
+    _wk(
+        db,
+        env.oid,
+        pg,
+        w_wake,
+        "下游任务Beta",
+        cm.WorkStatus.OPEN,
+        d_b + timedelta(days=1),
+        d_e,
+    )
+    _wk(
+        db,
+        env.oid,
+        pg,
+        w_crit,
+        "关键路径Gamma",
+        cm.WorkStatus.IN_PROGRESS,
+        d_b,
+        d_e + timedelta(days=2),
+    )
+    _wk(
+        db,
+        env.oid,
+        pg,
+        w_reb,
+        "分流任务Epsilon",
+        cm.WorkStatus.IN_PROGRESS,
+        d_b,
+        d_b + timedelta(days=2),
+    )
+    _wk(db, env.oid, pg_src, w_src, "跨部基线Work", cm.WorkStatus.IN_PROGRESS, d_b, d_e)
+    _wk(
+        db,
+        env.oid,
+        pg_ov,
+        w_ov_crit,
+        "超载关键Work",
+        cm.WorkStatus.IN_PROGRESS,
+        d_b,
+        d_e,
+    )
+    _wk(db, env.oid, pg_ov, w_leg, "历史兼容Work", cm.WorkStatus.OPEN, d_b, d_b)
+    db.flush()
+    _rel(db, env.oid, pg, w_up, w_wake)
+    _cmt(db, env.oid, pg, w_crit, e_a.eid, 50, d_b, d_e)
+    _cmt(db, env.oid, pg, w_reb, e_a.eid, 40, d_b, d_b + timedelta(days=2))
+    _cmt(db, env.oid, pg_src, w_src, e_b.eid, 20, d_b, d_e)
+    _cmt(db, env.oid, pg_ov, w_ov_crit, e_a2.eid, 80, d_b, d_e)
+    db.commit()
+
+    biz_tokens = (
+        "下游任务Beta",
+        "关键路径Gamma",
+        "分流任务Epsilon",
+        "超载关键Work",
+        e_a.name,
+        e_a2.name,
+        e_b.name,
+    )
+
+    try:
+        _vis(db, env.oid, cap.VisibilityMode.OPEN)
+
+        # 1) Generate all 3 kinds under zh-CN, verify no internal finish-to-start leak.
+        ov_zh = _ov(client, env, "admin", pg, lang="zh-CN")
+        by_kind_zh = {s["suggestion_kind"]: s for s in ov_zh["suggestions"]}
+        assert set(by_kind_zh) == {
+            "wake_downstream",
+            "critical_path_blocker",
+            "load_rebalance",
+        }
+        assert "finish-to-start" not in by_kind_zh["wake_downstream"]["reason"]
+        assert "上游依赖已全部完成" in by_kind_zh["wake_downstream"]["reason"]
+        assert "超期风险" in by_kind_zh["critical_path_blocker"]["reason"]
+
+        # Check critical_path_blocker overload reason variant on pg_ov.
+        ov_ov_zh = _ov(client, env, "admin", pg_ov, lang="zh-CN")
+        ov_ov_en = _ov(client, env, "admin", pg_ov, lang="en")
+        crit_ov_zh = next(
+            s
+            for s in ov_ov_zh["suggestions"]
+            if s["suggestion_kind"] == "critical_path_blocker"
+        )
+        crit_ov_en = next(
+            s
+            for s in ov_ov_en["suggestions"]
+            if s["suggestion_kind"] == "critical_path_blocker"
+        )
+        assert "周负荷达 80%" in crit_ov_zh["reason"]
+        assert "weekly load reached 80%" in crit_ov_en["reason"]
+        for fld in ("action_summary", "reason", "expected_benefit"):
+            assert not _HAN_RE.search(_strip_tokens(crit_ov_en[fld], *biz_tokens))
+
+        # 2) Read all 3 kinds under Accept-Language: en (preserve business titles/names, zero system Han).
+        ov_en = _ov(client, env, "admin", pg, lang="en")
+        by_kind_en = {s["suggestion_kind"]: s for s in ov_en["suggestions"]}
+        for kind, s in by_kind_en.items():
+            for fld in ("action_summary", "reason", "expected_benefit"):
+                assert s[fld], f"Empty {fld} for {kind}"
+                assert not _HAN_RE.search(_strip_tokens(s[fld], *biz_tokens)), (
+                    kind,
+                    fld,
+                    s[fld],
+                )
+        assert "下游任务Beta" in by_kind_en["wake_downstream"]["action_summary"]
+        assert "关键路径Gamma" in by_kind_en["critical_path_blocker"]["action_summary"]
+        assert "分流任务Epsilon" in by_kind_en["load_rebalance"]["action_summary"]
+        assert e_a.name in by_kind_en["load_rebalance"]["action_summary"]
+        assert e_b.name in by_kind_en["load_rebalance"]["action_summary"]
+
+        # 3) Legacy row without action_payload["i18n"] + _sync_suggestions refresh on stale PENDING row.
+        wake_id = UUID(by_kind_en["wake_downstream"]["id"])
+        wake_db = db.get(cm.CollabDispatchSuggestion, wake_id)
+        assert wake_db is not None
+        wake_db.reason = "前置 1 项 finish-to-start 依赖已全部完成"
+        wake_db.action_payload = {
+            k: v for k, v in wake_db.action_payload.items() if k != "i18n"
+        }
+        db.add(wake_db)
+        leg_row = cm.CollabDispatchSuggestion(
+            org_id=env.oid,
+            project_id=pg_ov,
+            work_id=w_leg,
+            suggestion_kind=cm.DispatchSuggestionKind.WAKE_DOWNSTREAM,
+            fingerprint=f"legacy-no-i18n-{uuid4().hex[:8]}",
+            action_summary="旧版无i18n建议",
+            reason="旧版原因",
+            expected_benefit="旧版收益",
+            action_payload={"work_id": str(w_leg)},
+        )
+        db.add(leg_row)
+        db.commit()
+
+        ign_leg = _act(client, env, "admin", str(leg_row.id), "ignore", lang="en")
+        assert ign_leg.status_code == 200
+        assert ign_leg.json()["action_summary"] == "旧版无i18n建议"
+
+        ov_refreshed = _ov(client, env, "admin", pg, lang="en")
+        wake_ref = next(
+            s for s in ov_refreshed["suggestions"] if s["id"] == str(wake_id)
+        )
+        assert "All 1 upstream dependencies are complete" in wake_ref["reason"]
+        assert "finish-to-start" not in wake_ref["reason"]
+
+        # 4) ignore / restore / adopt under Accept-Language: en + inbox bilingual checks.
+        wake_aud_id: UUID | None = None
+        for op, exp_st in (
+            ("ignore", "ignored"),
+            ("restore", "pending"),
+            ("adopt", "adopted"),
+        ):
+            resp = _act(client, env, "admin", str(wake_id), op, lang="en")
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["status"] == exp_st
+            for fld in ("action_summary", "reason", "expected_benefit"):
+                assert not _HAN_RE.search(_strip_tokens(body[fld], *biz_tokens))
+            if op == "adopt":
+                wake_aud_id = UUID(body["audit_event_id"])
+        assert wake_aud_id is not None
+        wake_inb = _inb(db, env.oid, wake_aud_id)
+        assert wake_inb
+        for item in wake_inb:
+            assert item.message_en is not None
+            assert "Dispatch suggestion adopted:" in item.message_en
+            assert "moved to in progress" in item.message_en
+            assert "in_progress" not in item.message_en
+            assert "下游任务Beta" in item.message_en
+            assert not _HAN_RE.search(_strip_tokens(item.message_en, *biz_tokens))
+
+        reb_id = by_kind_en["load_rebalance"]["id"]
+        reb_ad = _act(client, env, "admin", reb_id, "adopt", lang="en")
+        assert reb_ad.status_code == 200, reb_ad.text
+        reb_body = reb_ad.json()
+        for fld in ("action_summary", "reason", "expected_benefit"):
+            assert not _HAN_RE.search(_strip_tokens(reb_body[fld], *biz_tokens))
+        reb_inb = _inb(db, env.oid, UUID(reb_body["audit_event_id"]))
+        assert reb_inb
+        for item in reb_inb:
+            assert item.message_en is not None
+            assert "Submitted staffing rebalance for" in item.message_en
+            assert "分流任务Epsilon" in item.message_en
+            assert not _HAN_RE.search(_strip_tokens(item.message_en, *biz_tokens))
+
+        me_en = client.get(
+            f"/api/v1/orgs/{env.oid}/me/inbox",
+            headers={**env.refs["mgr"].hdr, "Accept-Language": "en"},
+        )
+        me_zh = client.get(
+            f"/api/v1/orgs/{env.oid}/me/inbox",
+            headers={**env.refs["mgr"].hdr, "Accept-Language": "zh-CN"},
+        )
+        assert me_en.status_code == 200 and me_zh.status_code == 200
+        assert any(
+            'Work item "下游任务Beta" moved to in progress' in r["message"]
+            for r in me_en.json()["data"]
+        )
+        assert any(
+            "工作项「下游任务Beta」已推进为进行中" in r["message"]
+            for r in me_zh.json()["data"]
+        )
+
+        # 5) Cross-department redaction invariant in both zh-CN and en.
+        _vis(db, env.oid, cap.VisibilityMode.DEPARTMENT_SCOPED)
+        eb_nm, eb_id = e_b.name, str(e_b.eid)
+        for lang, exp_sum, exp_rsn in (
+            (
+                "zh-CN",
+                "跨部门协作调度建议（已脱敏）",
+                "涉及跨部门成员，受当前可见范围限制暂不展示明细",
+            ),
+            (
+                "en",
+                "Cross-department dispatch suggestion (redacted)",
+                "Involves cross-department members; details hidden under current visibility policy",
+            ),
+        ):
+            ov_red = _ov(client, env, "mgr", pg, lang=lang)
+            assert eb_nm not in str(ov_red) and eb_id not in str(ov_red)
+            red_s = next(s for s in ov_red["suggestions"] if s["id"] == reb_id)
+            assert red_s["has_redacted_cross_department"] is True
+            assert red_s["action_summary"] == exp_sum
+            assert red_s["reason"] == exp_rsn
+            assert red_s["expected_benefit"] == ""
+    finally:
+        _vis(db, env.oid, cap.VisibilityMode.OPEN)
+        db.rollback()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("cand_alloc", "switch_cand", "exp_pct", "exp_member"),
+    [
+        (20, False, 20, "EmpA"),  # Identical spec upgrades legacy i18n/copy.
+        (
+            30,
+            False,
+            20,
+            "EmpA",
+        ),  # B1: diverged allocation keeps original copy + payload.
+        (
+            20,
+            True,
+            20,
+            "EmpA",
+        ),  # B2: diverged candidate keeps original copy + visibility.
+    ],
+)
+def test_sync_suggestions_diverged_pending_consistency(
+    cand_alloc: int, switch_cand: bool, exp_pct: int, exp_member: str
+) -> None:
+    d = date(2026, 12, 21)
+    oid, pid, wid, eid_a, eid_b, uid = [uuid4() for _ in range(6)]
+    emp_a = om.Employee(
+        org_id=oid, id=eid_a, department_id=uuid4(), display_name="EmpA"
+    )
+    ctx = de._Ctx(oid, {eid_a: emp_a}, {uid: emp_a}, {eid_a: uid}, de.utc_now())
+    cand_eid = eid_b if switch_cand else eid_a
+    cand_name = "SecretEmpB" if switch_cand else "EmpA"
+    s20_zh, _ = de.bilingual(
+        "为关键路径工作项「{title}」增派协助成员 {member}（{alloc}%）",
+        title="Task",
+        member="EmpA",
+        alloc=20,
+    )
+    sc_zh, sc_en = de.bilingual(
+        "为关键路径工作项「{title}」增派协助成员 {member}（{alloc}%）",
+        title="Task",
+        member=cand_name,
+        alloc=cand_alloc,
+    )
+    row = cm.CollabDispatchSuggestion(
+        org_id=oid,
+        project_id=pid,
+        work_id=wid,
+        suggestion_kind=cm.DispatchSuggestionKind.CRITICAL_PATH_BLOCKER,
+        fingerprint="fp1",
+        is_critical=True,
+        action_summary=s20_zh,
+        reason="关键路径工作项存在超期风险",
+        expected_benefit="分担 20% 工作量并缓解关键路径延期风险",
+        affected_project_ids=[str(pid)],
+        affected_employee_ids=[str(eid_a)],
+        before_snapshot={
+            "commitments": [{"employee_id": str(eid_a), "allocation_percent": 0}]
+        },
+        after_snapshot={
+            "commitments": [{"employee_id": str(eid_a), "allocation_percent": 20}]
+        },
+        action_payload={
+            "work_id": str(wid),
+            "candidate_employee_id": str(eid_a),
+            "allocation_percent": 20,
+            "start_date": d.isoformat(),
+            "end_date": (d + timedelta(days=1)).isoformat(),
+        },
+    )
+    cand = de._Cand(
+        pid,
+        wid,
+        cm.DispatchSuggestionKind.CRITICAL_PATH_BLOCKER,
+        "fp1",
+        True,
+        sc_zh,
+        "关键路径工作项存在超期风险",
+        f"分担 {cand_alloc}% 工作量并缓解关键路径延期风险",
+        [str(pid)],
+        [str(cand_eid)],
+        {"commitments": [{"employee_id": str(cand_eid), "allocation_percent": 0}]},
+        {
+            "commitments": [
+                {"employee_id": str(cand_eid), "allocation_percent": cand_alloc}
+            ]
+        },
+        {
+            "work_id": str(wid),
+            "candidate_employee_id": str(cand_eid),
+            "allocation_percent": cand_alloc,
+            "start_date": d.isoformat(),
+            "end_date": (d + timedelta(days=1)).isoformat(),
+            "i18n": de._i18n_dict(
+                sc_en,
+                "Critical-path work item is at risk of missing its deadline",
+                f"Share {cand_alloc}%",
+            ),
+        },
+    )
+    by_pw = {
+        (str(eid_a), d): de.sc.PersonWeekLoad(
+            str(eid_a), d, 0, 0, 0, 70, 100, 30, False, False, False, 0, ()
+        )
+    }
+
+    class _Res:
+        def all(self) -> list[cm.CollabDispatchSuggestion]:
+            return [row]
+
+    class _FakeDB:
+        def exec(self, _q: Any) -> _Res:
+            return _Res()
+
+        def flush(self) -> None:
+            pass
+
+        def add(self, _x: Any) -> None:
+            pass
+
+        def delete(self, _x: Any) -> None:
+            raise AssertionError("valid pending row should not be deleted")
+
+    de._sync_suggestions(_FakeDB(), ctx, [pid], [cand], de.sc.WorldGraph(), by_pw)  # type: ignore[arg-type]
+    assert f"{exp_pct}%" in row.action_summary and exp_member in row.action_summary
+    assert row.action_payload["allocation_percent"] == exp_pct
+    assert row.affected_employee_ids == [str(eid_a)]
+    assert row.after_snapshot["commitments"][0]["allocation_percent"] == exp_pct  # type: ignore[index]
+    if cand_alloc == 20 and not switch_cand:
+        assert row.action_payload["i18n"]["action_summary_en"] == sc_en  # type: ignore[index]
+    else:
+        assert "i18n" not in row.action_payload
+
+
+def test_pending_copy_matches_allocation(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    d = _WK1 + timedelta(days=49)
+    pg, wid = uuid4(), uuid4()
+    eid = env.refs["ea2"].eid
+    _goal(db, env.oid, pg, "P", env.refs["mgr"].uid, d, d + timedelta(days=1))
+    db.flush()
+    _wk(
+        db,
+        env.oid,
+        pg,
+        wid,
+        "Task",
+        cm.WorkStatus.IN_PROGRESS,
+        d,
+        d + timedelta(days=2),
+    )
+    cw = cap.CapacityWeek(
+        org_id=env.oid,
+        employee_id=eid,
+        week_start=d,
+        other_percent=50,
+        confirmed_by_user_id=env.refs["admin"].uid,
+    )
+    db.add(cw)
+    db.commit()
+
+    def suggestion(lang: str) -> dict[str, Any]:
+        return next(
+            s
+            for s in _ov(client, env, "admin", pg, lang=lang)["suggestions"]
+            if s["suggestion_kind"] == "critical_path_blocker"
+        )
+
+    assert "20%" in suggestion("zh-CN")["action_summary"]
+    cw.other_percent = 40
+    db.add(cw)
+    db.commit()
+    for lang in ("zh-CN", "en"):
+        s = suggestion(lang)
+        db.expire_all()
+        row = db.get(cm.CollabDispatchSuggestion, UUID(s["id"]))
+        assert row is not None
+        pct = row.action_payload["allocation_percent"]
+        assert f"{pct}%" in s["action_summary"] and f"{pct}%" in s["expected_benefit"]
+        assert s["after_snapshot"]["commitments"][0]["allocation_percent"] == pct
