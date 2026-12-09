@@ -387,3 +387,101 @@ def test_b1_1_downgrade_e60_protects_new_fields(
         migrate(migration_engine, "downgrade", CURR)
     with Session(migration_engine) as db:
         assert db.get(cm.CollabPatch, pid) is not None
+
+
+def test_e64_planning_and_dispatch_migration_roundtrip_and_fks(
+    migration_engine: sa.Engine,
+) -> None:
+    """C1/C2: single head e64a1b2c3d4f roundtrip, zero drift, defaults, and org FKs."""
+    from alembic.autogenerate import compare_metadata
+    from alembic.runtime.migration import MigrationContext
+
+    def _inc(o: object, n: str | None, t: str, _r: bool, _c: object) -> bool:
+        tn = n if t == "table" else getattr(getattr(o, "table", None), "name", None)
+        return not (isinstance(tn, str) and tn.startswith("procrastinate_"))
+
+    bdir = Path(__file__).resolve().parents[3]
+    cfg = Config(str(bdir / "alembic.ini"))
+    cfg.set_main_option("script_location", str(bdir / "app/alembic"))
+    sd = ScriptDirectory.from_config(cfg)
+    assert sd.get_heads() == ["e64a1b2c3d4f"]
+    rev = sd.get_revision("e64a1b2c3d4f")
+    assert rev is not None and rev.down_revision == "e63a1b2c3d4f"
+
+    migrate(migration_engine, "downgrade", "e63a1b2c3d4f")
+    with Session(migration_engine) as db:
+        oid, uid = _org_user(db)
+        lgid = uuid4()
+        sql = (
+            "INSERT INTO collab_goal (id, created_at, org_id, title, description, "
+            "target_start, target_end, priority, status, owner_user_id, origin, revision) "
+            "VALUES (:id, now(), :oid, 'Legacy', '', :d1, :d2, 0, 'draft', :uid, 'web', 1)"
+        )
+        db.execute(
+            sa.text(sql), {"id": lgid, "oid": oid, "d1": D1, "d2": D2, "uid": uid}
+        )
+        db.commit()
+
+    ntbls = {"collab_plan_goal", "collab_plan_doc", "collab_dispatch_suggestion"}
+    ncols = {"plan_goal_id", "auto_execute_enabled"}
+    for _ in range(2):
+        migrate(migration_engine, "upgrade", "head")
+        insp = sa.inspect(migration_engine)
+        assert ntbls <= set(insp.get_table_names())
+        assert ncols <= {c["name"] for c in insp.get_columns("collab_goal")}
+        with Session(migration_engine) as db:
+            lg = db.get_one(cm.CollabGoal, lgid)
+            assert lg.plan_goal_id is None and lg.auto_execute_enabled is False
+        with migration_engine.connect() as conn:
+            opts = {"include_object": _inc, "compare_type": True}
+            ctx = MigrationContext.configure(conn, opts=opts)
+            assert compare_metadata(ctx, SQLModel.metadata) == []
+        migrate(migration_engine, "downgrade", "e63a1b2c3d4f")
+        idn = sa.inspect(migration_engine)
+        assert not (ntbls & set(idn.get_table_names()))
+        assert not (ncols & {c["name"] for c in idn.get_columns("collab_goal")})
+        with Session(migration_engine) as db:
+            q = sa.text("SELECT id FROM collab_goal WHERE id = :id")
+            assert db.execute(q, {"id": lgid}).one_or_none() is not None
+
+    migrate(migration_engine, "upgrade", "head")
+    with Session(migration_engine) as db:
+        a, b = _seed(db), _seed(db)
+        PG, PD, DS = cm.CollabPlanGoal, cm.CollabPlanDoc, cm.CollabDispatchSuggestion
+        OK, KR = cm.PlanGoalKind.OBJECTIVE, cm.PlanGoalKind.KEY_RESULT
+        WD = cm.DispatchSuggestionKind.WAKE_DOWNSTREAM
+        pga = PG(org_id=a[0], kind=OK, quarter="2026 Q4", title="A", owner_user_id=a[1])
+        pgb = PG(org_id=b[0], kind=OK, quarter="2026 Q4", title="B", owner_user_id=b[1])
+        db.add_all([pga, pgb])
+        db.flush()
+        sid, gd = uuid4(), {"target_start": D1, "target_end": D2, "owner_user_id": a[1]}
+        pk = {"org_id": a[0], "owner_user_id": a[1]}
+        dk = {"org_id": a[0], "author_user_id": a[1]}
+
+        def ds(
+            pid: UUID, fp: str = "f", wid: UUID | None = None
+        ) -> cm.CollabDispatchSuggestion:
+            v: dict[str, object] = {"org_id": a[0], "project_id": pid, "work_id": wid}
+            return DS(**v, suggestion_kind=WD, fingerprint=fp, action_summary="S")  # type: ignore[arg-type]
+
+        _reject(
+            db,
+            PG(id=sid, kind=OK, parent_id=sid, title="S", **pk),
+            PG(kind=KR, parent_id=pgb.id, title="X", **pk),
+            PD(plan_goal_id=pgb.id, title="D1", **dk),
+            PD(plan_goal_id=pga.id, title="D2", source_project_id=b[4], **dk),
+            cm.CollabGoal(org_id=a[0], title="G", plan_goal_id=pgb.id, **gd),
+            ds(b[4]),
+            ds(a[4], wid=b[5]),
+        )
+        gl = cm.CollabGoal(org_id=a[0], title="L", plan_goal_id=pga.id, **gd)
+        db.add_all([ds(a[4], "f1", a[5]), gl])
+        db.flush()
+        dl = PD(plan_goal_id=pga.id, title="Dec", source_project_id=gl.id, **dk)
+        db.add(dl)
+        db.commit()
+        _reject(db, ds(a[4], "f1"))
+        db.delete(gl)
+        db.commit()
+        db.expire_all()
+        assert db.get_one(PD, dl.id).source_project_id is None

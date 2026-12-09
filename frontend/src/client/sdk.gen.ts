@@ -269,9 +269,18 @@ import type {
   collabCreateCommitmentFeedbackData,
   collabCreateCommitmentFeedbackErrors,
   collabCreateCommitmentFeedbackResponses,
+  collabCreatePlanDocData,
+  collabCreatePlanDocErrors,
+  collabCreatePlanDocResponses,
+  collabCreatePlanGoalData,
+  collabCreatePlanGoalErrors,
+  collabCreatePlanGoalResponses,
   collabDecideCollabPatchData,
   collabDecideCollabPatchErrors,
   collabDecideCollabPatchResponses,
+  collabDeriveProjectFromPlanGoalData,
+  collabDeriveProjectFromPlanGoalErrors,
+  collabDeriveProjectFromPlanGoalResponses,
   collabEvaluateCollabFeasibilityData,
   collabEvaluateCollabFeasibilityErrors,
   collabEvaluateCollabFeasibilityResponses,
@@ -290,6 +299,9 @@ import type {
   collabGetCollabSettingsData,
   collabGetCollabSettingsErrors,
   collabGetCollabSettingsResponses,
+  collabGetPlanGoalDetailData,
+  collabGetPlanGoalDetailErrors,
+  collabGetPlanGoalDetailResponses,
   collabLinkCollabCommitmentTaskData,
   collabLinkCollabCommitmentTaskErrors,
   collabLinkCollabCommitmentTaskResponses,
@@ -302,6 +314,12 @@ import type {
   collabListCollabPatchesData,
   collabListCollabPatchesErrors,
   collabListCollabPatchesResponses,
+  collabListDispatchAuditsData,
+  collabListDispatchAuditsErrors,
+  collabListDispatchAuditsResponses,
+  collabListPlanGoalsData,
+  collabListPlanGoalsErrors,
+  collabListPlanGoalsResponses,
   collabPreviewCollabDraftCardData,
   collabPreviewCollabDraftCardErrors,
   collabPreviewCollabDraftCardResponses,
@@ -332,6 +350,9 @@ import type {
   collabSubmitCollabDraftCardData,
   collabSubmitCollabDraftCardErrors,
   collabSubmitCollabDraftCardResponses,
+  collabUpdatePlanGoalData,
+  collabUpdatePlanGoalErrors,
+  collabUpdatePlanGoalResponses,
   collabWithdrawCollabPatchData,
   collabWithdrawCollabPatchErrors,
   collabWithdrawCollabPatchResponses,
@@ -1494,6 +1515,148 @@ export class CollabService {
       responseType: "json",
       security: [{ scheme: "bearer", type: "http" }],
       url: "/api/v1/orgs/{org_id}/collab/draft-cards/{card_id}/preview",
+      ...options,
+    })
+  }
+
+  /**
+   * List Plan Goals
+   */
+  public static listPlanGoals<ThrowOnError extends boolean = true>(
+    options: Options<collabListPlanGoalsData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      collabListPlanGoalsResponses,
+      collabListPlanGoalsErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/plan-goals",
+      ...options,
+    })
+  }
+
+  /**
+   * Create Plan Goal
+   */
+  public static createPlanGoal<ThrowOnError extends boolean = true>(
+    options: Options<collabCreatePlanGoalData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabCreatePlanGoalResponses,
+      collabCreatePlanGoalErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/plan-goals",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
+    })
+  }
+
+  /**
+   * Get Plan Goal Detail
+   */
+  public static getPlanGoalDetail<ThrowOnError extends boolean = true>(
+    options: Options<collabGetPlanGoalDetailData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      collabGetPlanGoalDetailResponses,
+      collabGetPlanGoalDetailErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/plan-goals/{plan_goal_id}",
+      ...options,
+    })
+  }
+
+  /**
+   * Update Plan Goal
+   */
+  public static updatePlanGoal<ThrowOnError extends boolean = true>(
+    options: Options<collabUpdatePlanGoalData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).patch<
+      collabUpdatePlanGoalResponses,
+      collabUpdatePlanGoalErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/plan-goals/{plan_goal_id}",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
+    })
+  }
+
+  /**
+   * Derive Project From Plan Goal
+   */
+  public static deriveProjectFromPlanGoal<ThrowOnError extends boolean = true>(
+    options: Options<collabDeriveProjectFromPlanGoalData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabDeriveProjectFromPlanGoalResponses,
+      collabDeriveProjectFromPlanGoalErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/plan-goals/{plan_goal_id}/derive-project",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
+    })
+  }
+
+  /**
+   * Create Plan Doc
+   */
+  public static createPlanDoc<ThrowOnError extends boolean = true>(
+    options: Options<collabCreatePlanDocData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabCreatePlanDocResponses,
+      collabCreatePlanDocErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/plan-goals/{plan_goal_id}/docs",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
+    })
+  }
+
+  /**
+   * List Dispatch Audits
+   */
+  public static listDispatchAudits<ThrowOnError extends boolean = true>(
+    options: Options<collabListDispatchAuditsData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      collabListDispatchAuditsResponses,
+      collabListDispatchAuditsErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/dispatch-audits",
       ...options,
     })
   }

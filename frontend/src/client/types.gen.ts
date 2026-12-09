@@ -2371,6 +2371,14 @@ export type DependencyOutput = {
 }
 
 /**
+ * DerivedProjectOut
+ */
+export type DerivedProjectOut = {
+  project: GoalSummary
+  initial_work?: GoalWorkOut | null
+}
+
+/**
  * DictionaryChanges
  */
 export type DictionaryChanges = {
@@ -2590,6 +2598,100 @@ export type DirectReport = {
    * Is Reviewer
    */
   is_reviewer: boolean
+}
+
+/**
+ * DispatchAuditListOut
+ */
+export type DispatchAuditListOut = {
+  /**
+   * Items
+   */
+  items?: Array<DispatchAuditOut>
+  /**
+   * Count
+   */
+  count?: number
+}
+
+/**
+ * DispatchAuditOut
+ */
+export type DispatchAuditOut = {
+  /**
+   * Id
+   */
+  id: string
+  /**
+   * Event Action
+   */
+  event_action: string
+  /**
+   * Action
+   */
+  action: string
+  /**
+   * Trigger
+   */
+  trigger: string
+  /**
+   * Actor
+   */
+  actor: string
+  /**
+   * Affected Projects
+   */
+  affected_projects?: Array<DispatchAuditProjectOut>
+  /**
+   * Affected People
+   */
+  affected_people?: Array<DispatchAuditPersonOut>
+  /**
+   * Has Redacted Cross Department
+   */
+  has_redacted_cross_department?: boolean
+  before?: JsonValue
+  after?: JsonValue
+  /**
+   * Timestamp
+   */
+  timestamp: string
+  /**
+   * Mode
+   */
+  mode: "suggest" | "auto"
+}
+
+/**
+ * DispatchAuditPersonOut
+ */
+export type DispatchAuditPersonOut = {
+  /**
+   * Employee Id
+   */
+  employee_id: string
+  /**
+   * Display Name
+   */
+  display_name: string
+  /**
+   * Role
+   */
+  role?: string | null
+}
+
+/**
+ * DispatchAuditProjectOut
+ */
+export type DispatchAuditProjectOut = {
+  /**
+   * Project Id
+   */
+  project_id?: string | null
+  /**
+   * Title
+   */
+  title: string
 }
 
 /**
@@ -3927,6 +4029,18 @@ export type GoalDetail = {
    * Created At
    */
   created_at: string
+  /**
+   * Plan Goal Id
+   */
+  plan_goal_id?: string | null
+  /**
+   * Plan Goal Title
+   */
+  plan_goal_title?: string | null
+  /**
+   * Auto Execute Enabled
+   */
+  auto_execute_enabled?: boolean
   visibility_mode: VisibilityMode
   /**
    * Has Redacted Cross Department
@@ -4109,6 +4223,18 @@ export type GoalSummary = {
    * Created At
    */
   created_at: string
+  /**
+   * Plan Goal Id
+   */
+  plan_goal_id?: string | null
+  /**
+   * Plan Goal Title
+   */
+  plan_goal_title?: string | null
+  /**
+   * Auto Execute Enabled
+   */
+  auto_execute_enabled?: boolean
 }
 
 /**
@@ -6238,6 +6364,391 @@ export type PlanCard = {
    */
   link: string
   rule_fallback?: RulePlanFallback | null
+}
+
+/**
+ * PlanDeriveProjectInput
+ */
+export type PlanDeriveProjectInput = {
+  /**
+   * Title
+   */
+  title: string
+  /**
+   * Description
+   */
+  description?: string
+  /**
+   * Target Start
+   */
+  target_start: string
+  /**
+   * Target End
+   */
+  target_end: string
+  /**
+   * Priority
+   */
+  priority?: number
+  /**
+   * Context Department Id
+   */
+  context_department_id?: string | null
+  /**
+   * Initial Work Title
+   */
+  initial_work_title?: string | null
+  /**
+   * Auto Execute Enabled
+   */
+  auto_execute_enabled?: boolean
+}
+
+/**
+ * PlanDocCreateInput
+ */
+export type PlanDocCreateInput = {
+  /**
+   * Title
+   */
+  title: string
+  doc_kind?: PlanDocKind
+  /**
+   * Content
+   */
+  content?: string
+  /**
+   * Source Project Id
+   */
+  source_project_id?: string | null
+}
+
+/**
+ * PlanDocKind
+ */
+export type PlanDocKind = "plan" | "adr" | "decision" | "note"
+
+/**
+ * PlanDocOut
+ */
+export type PlanDocOut = {
+  /**
+   * Id
+   */
+  id: string
+  /**
+   * Plan Goal Id
+   */
+  plan_goal_id: string
+  /**
+   * Title
+   */
+  title: string
+  doc_kind: PlanDocKind
+  /**
+   * Content
+   */
+  content: string
+  /**
+   * Author User Id
+   */
+  author_user_id?: string | null
+  /**
+   * Author Name
+   */
+  author_name?: string | null
+  /**
+   * Source Project Id
+   */
+  source_project_id?: string | null
+  /**
+   * Source Project Title
+   */
+  source_project_title?: string | null
+  /**
+   * Created At
+   */
+  created_at: string
+}
+
+/**
+ * PlanGoalCreateInput
+ */
+export type PlanGoalCreateInput = {
+  kind: PlanGoalKind
+  /**
+   * Parent Id
+   */
+  parent_id?: string | null
+  /**
+   * Quarter
+   */
+  quarter?: string | null
+  /**
+   * Title
+   */
+  title: string
+  /**
+   * Description
+   */
+  description?: string
+  /**
+   * Achieved
+   */
+  achieved?: boolean
+  /**
+   * Sort Order
+   */
+  sort_order?: number
+}
+
+/**
+ * PlanGoalDetailOut
+ */
+export type PlanGoalDetailOut = {
+  /**
+   * Id
+   */
+  id: string
+  kind: PlanGoalKind
+  /**
+   * Parent Id
+   */
+  parent_id?: string | null
+  /**
+   * Quarter
+   */
+  quarter?: string | null
+  /**
+   * Title
+   */
+  title: string
+  /**
+   * Description
+   */
+  description?: string
+  /**
+   * Achieved
+   */
+  achieved?: boolean
+  /**
+   * Sort Order
+   */
+  sort_order?: number
+  /**
+   * Owner User Id
+   */
+  owner_user_id?: string | null
+  /**
+   * Owner Name
+   */
+  owner_name?: string | null
+  /**
+   * Linked Project Count
+   */
+  linked_project_count?: number
+  /**
+   * Doc Count
+   */
+  doc_count?: number
+  /**
+   * Progress Percent
+   */
+  progress_percent?: number
+  /**
+   * Created At
+   */
+  created_at: string
+  /**
+   * Key Results
+   */
+  key_results?: Array<PlanGoalNodeOut>
+  /**
+   * Projects
+   */
+  projects?: Array<PlanLinkedProjectOut>
+  /**
+   * Docs
+   */
+  docs?: Array<PlanDocOut>
+  /**
+   * Has Redacted Cross Department
+   */
+  has_redacted_cross_department?: boolean
+}
+
+/**
+ * PlanGoalKind
+ */
+export type PlanGoalKind = "north_star" | "objective" | "key_result"
+
+/**
+ * PlanGoalNodeOut
+ */
+export type PlanGoalNodeOut = {
+  /**
+   * Id
+   */
+  id: string
+  kind: PlanGoalKind
+  /**
+   * Parent Id
+   */
+  parent_id?: string | null
+  /**
+   * Quarter
+   */
+  quarter?: string | null
+  /**
+   * Title
+   */
+  title: string
+  /**
+   * Description
+   */
+  description?: string
+  /**
+   * Achieved
+   */
+  achieved?: boolean
+  /**
+   * Sort Order
+   */
+  sort_order?: number
+  /**
+   * Owner User Id
+   */
+  owner_user_id?: string | null
+  /**
+   * Owner Name
+   */
+  owner_name?: string | null
+  /**
+   * Linked Project Count
+   */
+  linked_project_count?: number
+  /**
+   * Doc Count
+   */
+  doc_count?: number
+  /**
+   * Progress Percent
+   */
+  progress_percent?: number
+  /**
+   * Created At
+   */
+  created_at: string
+  /**
+   * Children
+   */
+  children?: Array<PlanGoalNodeOut>
+}
+
+/**
+ * PlanGoalUpdateInput
+ */
+export type PlanGoalUpdateInput = {
+  /**
+   * Title
+   */
+  title?: string | null
+  /**
+   * Description
+   */
+  description?: string | null
+  /**
+   * Quarter
+   */
+  quarter?: string | null
+  /**
+   * Achieved
+   */
+  achieved?: boolean | null
+  /**
+   * Sort Order
+   */
+  sort_order?: number | null
+}
+
+/**
+ * PlanGoalsTreeOut
+ */
+export type PlanGoalsTreeOut = {
+  /**
+   * Items
+   */
+  items?: Array<PlanGoalNodeOut>
+  /**
+   * Available Quarters
+   */
+  available_quarters?: Array<string>
+}
+
+/**
+ * PlanLinkedProjectOut
+ */
+export type PlanLinkedProjectOut = {
+  /**
+   * Id
+   */
+  id: string
+  /**
+   * Title
+   */
+  title: string
+  status: GoalStatus
+  /**
+   * Owner User Id
+   */
+  owner_user_id?: string | null
+  /**
+   * Owner Name
+   */
+  owner_name?: string | null
+  /**
+   * Target Start
+   */
+  target_start: string
+  /**
+   * Target End
+   */
+  target_end: string
+  /**
+   * Auto Execute Enabled
+   */
+  auto_execute_enabled?: boolean
+  workload_summary: PlanLinkedProjectWorkloadOut
+}
+
+/**
+ * PlanLinkedProjectWorkloadOut
+ */
+export type PlanLinkedProjectWorkloadOut = {
+  /**
+   * Visible Member Count
+   */
+  visible_member_count?: number
+  /**
+   * Full Count
+   */
+  full_count?: number
+  /**
+   * Blocked Count
+   */
+  blocked_count?: number
+  /**
+   * Free Count
+   */
+  free_count?: number
+  /**
+   * Status
+   */
+  status?: "full" | "blocked" | "free" | "idle"
+  /**
+   * Has Redacted Cross Department
+   */
+  has_redacted_cross_department?: boolean
 }
 
 /**
@@ -11326,6 +11837,264 @@ export type collabPreviewCollabDraftCardResponses = {
 
 export type collabPreviewCollabDraftCardResponse =
   collabPreviewCollabDraftCardResponses[keyof collabPreviewCollabDraftCardResponses]
+
+export type collabListPlanGoalsData = {
+  body?: never
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: {
+    /**
+     * Quarter
+     */
+    quarter?: string | null
+    /**
+     * Q
+     */
+    q?: string | null
+  }
+  url: "/api/v1/orgs/{org_id}/collab/plan-goals"
+}
+
+export type collabListPlanGoalsErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabListPlanGoalsError =
+  collabListPlanGoalsErrors[keyof collabListPlanGoalsErrors]
+
+export type collabListPlanGoalsResponses = {
+  /**
+   * Successful Response
+   */
+  200: PlanGoalsTreeOut
+}
+
+export type collabListPlanGoalsResponse =
+  collabListPlanGoalsResponses[keyof collabListPlanGoalsResponses]
+
+export type collabCreatePlanGoalData = {
+  body: PlanGoalCreateInput
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/plan-goals"
+}
+
+export type collabCreatePlanGoalErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabCreatePlanGoalError =
+  collabCreatePlanGoalErrors[keyof collabCreatePlanGoalErrors]
+
+export type collabCreatePlanGoalResponses = {
+  /**
+   * Successful Response
+   */
+  201: PlanGoalNodeOut
+}
+
+export type collabCreatePlanGoalResponse =
+  collabCreatePlanGoalResponses[keyof collabCreatePlanGoalResponses]
+
+export type collabGetPlanGoalDetailData = {
+  body?: never
+  path: {
+    /**
+     * Plan Goal Id
+     */
+    plan_goal_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/plan-goals/{plan_goal_id}"
+}
+
+export type collabGetPlanGoalDetailErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabGetPlanGoalDetailError =
+  collabGetPlanGoalDetailErrors[keyof collabGetPlanGoalDetailErrors]
+
+export type collabGetPlanGoalDetailResponses = {
+  /**
+   * Successful Response
+   */
+  200: PlanGoalDetailOut
+}
+
+export type collabGetPlanGoalDetailResponse =
+  collabGetPlanGoalDetailResponses[keyof collabGetPlanGoalDetailResponses]
+
+export type collabUpdatePlanGoalData = {
+  body: PlanGoalUpdateInput
+  path: {
+    /**
+     * Plan Goal Id
+     */
+    plan_goal_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/plan-goals/{plan_goal_id}"
+}
+
+export type collabUpdatePlanGoalErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabUpdatePlanGoalError =
+  collabUpdatePlanGoalErrors[keyof collabUpdatePlanGoalErrors]
+
+export type collabUpdatePlanGoalResponses = {
+  /**
+   * Successful Response
+   */
+  200: PlanGoalNodeOut
+}
+
+export type collabUpdatePlanGoalResponse =
+  collabUpdatePlanGoalResponses[keyof collabUpdatePlanGoalResponses]
+
+export type collabDeriveProjectFromPlanGoalData = {
+  body: PlanDeriveProjectInput
+  path: {
+    /**
+     * Plan Goal Id
+     */
+    plan_goal_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/plan-goals/{plan_goal_id}/derive-project"
+}
+
+export type collabDeriveProjectFromPlanGoalErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabDeriveProjectFromPlanGoalError =
+  collabDeriveProjectFromPlanGoalErrors[keyof collabDeriveProjectFromPlanGoalErrors]
+
+export type collabDeriveProjectFromPlanGoalResponses = {
+  /**
+   * Successful Response
+   */
+  201: DerivedProjectOut
+}
+
+export type collabDeriveProjectFromPlanGoalResponse =
+  collabDeriveProjectFromPlanGoalResponses[keyof collabDeriveProjectFromPlanGoalResponses]
+
+export type collabCreatePlanDocData = {
+  body: PlanDocCreateInput
+  path: {
+    /**
+     * Plan Goal Id
+     */
+    plan_goal_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/plan-goals/{plan_goal_id}/docs"
+}
+
+export type collabCreatePlanDocErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabCreatePlanDocError =
+  collabCreatePlanDocErrors[keyof collabCreatePlanDocErrors]
+
+export type collabCreatePlanDocResponses = {
+  /**
+   * Successful Response
+   */
+  201: PlanDocOut
+}
+
+export type collabCreatePlanDocResponse =
+  collabCreatePlanDocResponses[keyof collabCreatePlanDocResponses]
+
+export type collabListDispatchAuditsData = {
+  body?: never
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: {
+    /**
+     * Project Id
+     */
+    project_id?: string | null
+    /**
+     * Limit
+     */
+    limit?: number
+  }
+  url: "/api/v1/orgs/{org_id}/collab/dispatch-audits"
+}
+
+export type collabListDispatchAuditsErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabListDispatchAuditsError =
+  collabListDispatchAuditsErrors[keyof collabListDispatchAuditsErrors]
+
+export type collabListDispatchAuditsResponses = {
+  /**
+   * Successful Response
+   */
+  200: DispatchAuditListOut
+}
+
+export type collabListDispatchAuditsResponse =
+  collabListDispatchAuditsResponses[keyof collabListDispatchAuditsResponses]
 
 export type collabProposeCollabPatchGroupData = {
   body: PatchGroupInput
