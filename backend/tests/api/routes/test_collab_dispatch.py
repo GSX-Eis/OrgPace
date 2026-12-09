@@ -911,6 +911,9 @@ def test_staffing_conflict_rollback_and_concurrency(
         _act(client, env, "admin", reb_sid, "adopt").status_code == 409
         and _counts(db, env.oid) == cnts0
     )
+    cmt.allocation_percent = 20
+    db.add(cmt)
+    db.commit()
 
     d5, d5_s = _WK1 + timedelta(days=21), _WK1 + timedelta(days=22)
     d6, d6_e = _WK1 + timedelta(days=28), _WK1 + timedelta(days=32)
