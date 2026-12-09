@@ -150,16 +150,20 @@ function barGeom(
 
 export function fromScheduleAndDependency({
   goalDetail,
+  goalDetailsById,
   scheduleOutput,
   dependencyOutput,
   fallbackTitle,
   planGoalId,
+  planGoalByProjectId,
 }: {
   goalDetail?: GoalDetail
+  goalDetailsById?: ReadonlyMap<string, GoalDetail>
   scheduleOutput?: ScheduleOutput | null
   dependencyOutput?: DependencyOutput | null
   fallbackTitle?: string
   planGoalId?: string | null
+  planGoalByProjectId?: ReadonlyMap<string, string | null | undefined>
 }): {
   projects: DailyGanttProjectInput[]
   dependency?: DailyGanttDependencyInput
@@ -167,52 +171,68 @@ export function fromScheduleAndDependency({
   const schedGoals = scheduleOutput?.goals ?? []
   const workTitles = {
     ...Object.fromEntries(
-      (goalDetail?.works ?? []).map((w) => [w.id, w.title]),
+      Array.from(goalDetailsById?.values() ?? (goalDetail ? [goalDetail] : []))
+        .flatMap((g) => g.works ?? [])
+        .map((w) => [w.id, w.title]),
     ),
     ...(scheduleOutput?.work_titles ?? {}),
   }
-  const projects: DailyGanttProjectInput[] = goalDetail
-    ? (() => {
-        const sg = schedGoals.find((g) => g.goal_id === goalDetail.id)
-        const swMap = new Map((sg?.works ?? []).map((w) => [w.work_id, w]))
-        return [
-          {
-            id: goalDetail.id,
-            title: goalDetail.title,
-            target_start: goalDetail.target_start,
-            target_end: goalDetail.target_end,
-            milestone_start: sg?.milestone_start,
-            milestone_end: sg?.milestone_end,
-            plan_goal_id: planGoalId,
-            works: (goalDetail.works ?? []).map((w) => ({
-              id: w.id,
-              parent_work_id: w.parent_work_id ?? null,
-              title: w.title,
-              window_start: swMap.get(w.id)?.milestone_start ?? w.window_start,
-              window_end: swMap.get(w.id)?.milestone_end ?? w.window_end,
-              status: w.status,
-            })),
-          },
-        ]
-      })()
-    : schedGoals.map((sg) => ({
-        id: sg.goal_id,
-        title:
-          scheduleOutput?.goal_titles?.[sg.goal_id] ??
-          fallbackTitle ??
-          sg.goal_id,
-        target_start: sg.target_start,
-        target_end: sg.target_end,
-        milestone_start: sg.milestone_start,
-        milestone_end: sg.milestone_end,
-        plan_goal_id: planGoalId,
-        works: sg.works.map((w) => ({
-          id: w.work_id,
-          title: workTitles[w.work_id] ?? w.work_id,
-          window_start: w.milestone_start,
-          window_end: w.milestone_end,
-        })),
-      }))
+  const pgOf = (gid: string) =>
+    planGoalByProjectId?.has(gid)
+      ? (planGoalByProjectId.get(gid) ?? null)
+      : gid === goalDetail?.id
+        ? (planGoalId ?? null)
+        : null
+  const laneFromDetail = (
+    det: GoalDetail,
+    sg?: (typeof schedGoals)[number],
+  ): DailyGanttProjectInput => {
+    const swMap = new Map((sg?.works ?? []).map((w) => [w.work_id, w]))
+    return {
+      id: det.id,
+      title: det.title,
+      target_start: det.target_start,
+      target_end: det.target_end,
+      milestone_start: sg?.milestone_start,
+      milestone_end: sg?.milestone_end,
+      plan_goal_id: pgOf(det.id),
+      works: (det.works ?? []).map((w) => ({
+        id: w.id,
+        parent_work_id: w.parent_work_id ?? null,
+        title: w.title,
+        window_start: swMap.get(w.id)?.milestone_start ?? w.window_start,
+        window_end: swMap.get(w.id)?.milestone_end ?? w.window_end,
+        status: w.status,
+      })),
+    }
+  }
+  const projects: DailyGanttProjectInput[] = schedGoals.map((sg) => {
+    const det =
+      goalDetailsById?.get(sg.goal_id) ??
+      (goalDetail && sg.goal_id === goalDetail.id ? goalDetail : undefined)
+    if (det) return laneFromDetail(det, sg)
+    return {
+      id: sg.goal_id,
+      title:
+        scheduleOutput?.goal_titles?.[sg.goal_id] ??
+        fallbackTitle ??
+        sg.goal_id,
+      target_start: sg.target_start,
+      target_end: sg.target_end,
+      milestone_start: sg.milestone_start,
+      milestone_end: sg.milestone_end,
+      plan_goal_id: pgOf(sg.goal_id),
+      works: sg.works.map((w) => ({
+        id: w.work_id,
+        title: workTitles[w.work_id] ?? w.work_id,
+        window_start: w.milestone_start,
+        window_end: w.milestone_end,
+      })),
+    }
+  })
+  if (goalDetail && !schedGoals.some((sg) => sg.goal_id === goalDetail.id)) {
+    projects.unshift(laneFromDetail(goalDetail))
+  }
   const dep =
     dependencyOutput && !Array.isArray(dependencyOutput)
       ? dependencyOutput
