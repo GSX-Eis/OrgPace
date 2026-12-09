@@ -1,4 +1,5 @@
 import { Search, X, Zap } from "lucide-react"
+import { useEffect } from "react"
 import { useTranslation } from "react-i18next"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -41,6 +42,12 @@ export function CommandCenterTopbar({
 }) {
   const { t } = useTranslation()
   const opts = quarters.includes(quarter) ? quarters : [quarter, ...quarters]
+  useEffect(() => {
+    if (activeView !== "collab") return
+    try {
+      sessionStorage.setItem("orgpace:cc:lastView", "collab")
+    } catch {}
+  }, [activeView])
 
   return (
     <div
