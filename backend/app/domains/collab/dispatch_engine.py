@@ -849,7 +849,6 @@ def _finalize_applied(
     ctx: _Ctx,
     act_by: _Actor,
     row: cm.CollabDispatchSuggestion,
-    *,
     proj_ids: Sequence[UUID],
     people_refs: Sequence[dict[str, JsonValue]],
     owner_uids: Sequence[UUID],
@@ -950,22 +949,18 @@ def _exec_wake(
         ctx,
         act_by,
         row,
-        proj_ids=[proj.id],
-        people_refs=_people_refs(
+        [proj.id],
+        _people_refs(
             [(proj.owner_user_id, "project_owner")],
             [(e, "assignee") for e in w_eids],
             ctx.u_map,
         ),
-        owner_uids=[proj.owner_user_id],
-        notif_eids=w_eids,
-        before={"project_id": str(proj.id), "work_id": str(work.id), "status": "open"},
-        after={
-            "project_id": str(proj.id),
-            "work_id": str(work.id),
-            "status": "in_progress",
-        },
-        summary_zh=f"工作项「{work.title}」已推进为进行中",
-        summary_en=f'Work item "{work.title}" moved to in_progress',
+        [proj.owner_user_id],
+        w_eids,
+        {"project_id": str(proj.id), "work_id": str(work.id), "status": "open"},
+        {"project_id": str(proj.id), "work_id": str(work.id), "status": "in_progress"},
+        f"工作项「{work.title}」已推进为进行中",
+        f'Work item "{work.title}" moved to in_progress',
     )
 
 
@@ -1126,24 +1121,20 @@ def _exec_staffing(
         ctx,
         _user_actor(ctx.u_map, uid),
         row,
-        proj_ids=apids,
-        people_refs=_people_refs(owner_refs, emp_roles, ctx.u_map),
-        owner_uids=owner_uids,
-        notif_eids=notif_eids,
-        before={
-            "project_id": str(proj.id),
-            "work_id": str(work.id),
-            "commitments": bs_c,
-        },
-        after={
+        apids,
+        _people_refs(owner_refs, emp_roles, ctx.u_map),
+        owner_uids,
+        notif_eids,
+        {"project_id": str(proj.id), "work_id": str(work.id), "commitments": bs_c},
+        {
             "project_id": str(proj.id),
             "work_id": str(work.id),
             "status": patch_st,
             "commitments": as_c,
         },
-        summary_zh=f"已提交「{work.title}」跨项目人员调度方案（{alloc}%）",
-        summary_en=f'Submitted staffing rebalance for "{work.title}" ({alloc}%)',
-        extra_payload={"patch_id": str(pr.id), "patch_status": pr.status.value},
+        f"已提交「{work.title}」跨项目人员调度方案（{alloc}%）",
+        f'Submitted staffing rebalance for "{work.title}" ({alloc}%)',
+        {"patch_id": str(pr.id), "patch_status": pr.status.value},
     )
 
 

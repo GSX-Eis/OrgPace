@@ -136,7 +136,7 @@ def env() -> Generator[_Env]:
             )
         db.flush()
         for rk in ("mgr", "ea", "eb"):
-            for i in range(3):
+            for i in range(5):
                 db.add(
                     cap.CapacityWeek(
                         org_id=e.oid,
@@ -734,6 +734,13 @@ def test_c4_adopt_staffing_double_adopt_and_dept_redaction(
         )
 
 
+def _wsts(db: Session, oid: UUID) -> dict[UUID, cm.WorkStatus]:
+    return {
+        w.id: w.status
+        for w in db.exec(select(cm.CollabWork).where(cm.CollabWork.org_id == oid)).all()
+    }
+
+
 @pytest.mark.parametrize(
     ("role", "method", "suffix", "body", "use_foreign_org", "expected"),
     [
@@ -770,13 +777,11 @@ def test_c5_permissions_and_cross_tenant_adversarial(
         sug = db.exec(q).first()
     proj = db.get(cm.CollabGoal, env.pa)
     assert sug is not None and proj is not None
-    before_st, before_auto = sug.status, proj.auto_execute_enabled
-    w_sts = {
-        w.id: w.status
-        for w in db.exec(
-            select(cm.CollabWork).where(cm.CollabWork.org_id == env.oid)
-        ).all()
-    }
+    before_st, before_auto, w_sts = (
+        sug.status,
+        proj.auto_execute_enabled,
+        _wsts(db, env.oid),
+    )
     cnts_o, cnts_f = _counts(db, env.oid), _counts(db, env.foid)
     assert (
         _st(
@@ -800,13 +805,8 @@ def test_c5_permissions_and_cross_tenant_adversarial(
         and sug2.status == before_st
         and proj2 is not None
         and proj2.auto_execute_enabled == before_auto
+        and _wsts(db, env.oid) == w_sts
     )
-    assert {
-        w.id: w.status
-        for w in db.exec(
-            select(cm.CollabWork).where(cm.CollabWork.org_id == env.oid)
-        ).all()
-    } == w_sts
     assert _counts(db, env.oid) == cnts_o and _counts(db, env.foid) == cnts_f
 
 
@@ -912,15 +912,17 @@ def test_staffing_conflict_rollback_and_concurrency(
         and _counts(db, env.oid) == cnts0
     )
 
-    d2_lo = _WK1 + timedelta(days=7)
-    pg2, w2, w2_h = uuid4(), uuid4(), uuid4()
-    _goal(db, env.oid, pg2, "Wider", env.refs["mgr"].uid, d3, d4, did=env.da)
+    d5, d5_s = _WK1 + timedelta(days=21), _WK1 + timedelta(days=22)
+    d6, d6_e = _WK1 + timedelta(days=28), _WK1 + timedelta(days=32)
+    pg2, w_cr, w2, w2_h = uuid4(), uuid4(), uuid4(), uuid4()
+    _goal(db, env.oid, pg2, "Wider", env.refs["mgr"].uid, d6, d6_e, did=env.da)
     db.flush()
-    _wk(db, env.oid, pg2, w2, "WiderReb", cm.WorkStatus.IN_PROGRESS, d2_lo, d4)
-    _wk(db, env.oid, pg2, w2_h, "WiderHold", cm.WorkStatus.IN_PROGRESS, d3, d4)
+    _wk(db, env.oid, pg2, w_cr, "WiderCrit", cm.WorkStatus.IN_PROGRESS, d5, d6_e)
+    _wk(db, env.oid, pg2, w2, "WiderReb", cm.WorkStatus.IN_PROGRESS, d5_s, d6_e)
+    _wk(db, env.oid, pg2, w2_h, "WiderHold", cm.WorkStatus.IN_PROGRESS, d6, d6_e)
     db.flush()
-    _cmt(db, env.oid, pg2, w2, env.refs["ea"].eid, 50, d2_lo, d4)
-    _cmt(db, env.oid, pg2, w2_h, env.refs["ea"].eid, 40, d3, d4)
+    _cmt(db, env.oid, pg2, w2, env.refs["ea"].eid, 50, d5_s, d6_e)
+    _cmt(db, env.oid, pg2, w2_h, env.refs["ea"].eid, 40, d6, d6_e)
     db.commit()
     sid2w = next(
         s["id"]
@@ -931,7 +933,7 @@ def test_staffing_conflict_rollback_and_concurrency(
     assert ad2w.status_code == 200
     _, ops2w = _patch_cmts(db, sid2w)
     assert len(ops2w) == 2 and all(
-        op["start_date"] == d2_lo.isoformat() and op["end_date"] == d4.isoformat()
+        op["start_date"] == d5_s.isoformat() and op["end_date"] == d6_e.isoformat()
         for op in ops2w
     )
     assert {op["person_id"]: op["allocation_percent"] for op in ops2w} == {
@@ -939,9 +941,13 @@ def test_staffing_conflict_rollback_and_concurrency(
         str(env.refs["eb"].eid): 20,
     }
     aud2w = db.get(AuditEvent, UUID(ad2w.json()["audit_event_id"]))
-    assert aud2w is not None and all(
-        c["start_date"] == d2_lo.isoformat() and c["end_date"] == d4.isoformat()
-        for c in aud2w.details["after"]["commitments"]
+    assert (
+        aud2w is not None
+        and all(
+            c["start_date"] == d5_s.isoformat() and c["end_date"] == d6_e.isoformat()
+            for c in aud2w.details["after"]["commitments"]  # type: ignore[index]
+        )
+        and aud2w.details["before"]["commitments"][0]["start_date"] == d5_s.isoformat()
     )  # type: ignore[index]
     cnts0 = _counts(db, env.oid)
 
