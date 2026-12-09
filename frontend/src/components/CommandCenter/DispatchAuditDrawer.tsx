@@ -232,10 +232,16 @@ export function DispatchAuditDrawer({
                         {t("collab.dispatch.auditFields.beforeAfter")}
                       </dt>
                       <dd className="space-y-0.5 font-mono text-[11px]">
-                        <div className="text-destructive line-through">
+                        <div
+                          data-audit-snapshot="before"
+                          className="text-destructive line-through"
+                        >
                           {formatSnapshot(item.before, snapCtx)}
                         </div>
-                        <div className="text-emerald-700 dark:text-emerald-300">
+                        <div
+                          data-audit-snapshot="after"
+                          className="text-emerald-700 dark:text-emerald-300"
+                        >
                           {formatSnapshot(item.after, snapCtx)}
                         </div>
                       </dd>

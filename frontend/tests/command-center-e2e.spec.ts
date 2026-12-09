@@ -127,6 +127,7 @@ test("command center scheme C end-to-end golden loop", async ({
     },
   )
   const wOtherId = crypto.randomUUID()
+  const wOtherChildId = crypto.randomUUID()
   const pOtherPatch = await api<{ id: string }>(
     "POST",
     "/collab/patches",
@@ -136,8 +137,30 @@ test("command center scheme C end-to-end golden loop", async ({
       kind: "propose",
       note: "基座任务",
       ops: [
-        wk(wOtherId, pOther.id, "常规巡检", d.mon, d.fri2),
-        cmt(empB.id, wOtherId, 10, d.mon, d.fri2),
+        wk(wOtherId, pOther.id, "常规巡检", d.mon, d.fri),
+        {
+          op: "add_work",
+          work: {
+            work_id: wOtherChildId,
+            goal_id: pOther.id,
+            parent_work_id: wOtherId,
+            title: "巡检复核",
+            deliverable: "巡检复核",
+            window_start: d.mon2,
+            window_end: d.fri2,
+          },
+        },
+        {
+          op: "add_relation",
+          relation: {
+            relation_id: crypto.randomUUID(),
+            relation_type: "work_dependency",
+            source_id: wOtherId,
+            target_id: wOtherChildId,
+            kind: "finish_to_start",
+          },
+        },
+        cmt(empB.id, wOtherChildId, 10, d.mon2, d.fri2),
       ],
     },
   )
@@ -147,6 +170,7 @@ test("command center scheme C end-to-end golden loop", async ({
     setup.targetManagerToken,
     { decision: "approved" },
   )
+  await api("POST", `/collab/works/${wOtherId}/complete`, setup.managerToken)
 
   const fillDlg = async (
     dlg: Locator,
@@ -261,8 +285,15 @@ test("command center scheme C end-to-end golden loop", async ({
   await expect(tid("command-center-context-chip")).toHaveCount(0)
   for (const id of [pOther.id, projId, proj2.project.id])
     await expect(tid(`gantt-lane-${id}`)).toBeVisible()
+  await expect(tid(`gantt-row-work:${wOtherChildId}`)).toHaveAttribute(
+    "data-gantt-level",
+    "2",
+  )
+  await expect(
+    gantt.locator(`[data-testid="gantt-blocker-work:${wOtherChildId}"]`),
+  ).toHaveCount(0)
   await backBtn(pOther.id).click()
-  await expect(page).toHaveURL(/\/plan/)
+  await expect(page).toHaveURL((u) => u.pathname === "/plan")
   await tid(`plan-goal-node-${planGoalId}`).click()
   await tid("plan-go-collab-btn").click()
   await expect(page).toHaveURL(new RegExp(`/collab\\?goal=${planGoalId}`))
@@ -274,6 +305,13 @@ test("command center scheme C end-to-end golden loop", async ({
   await tid("plan-go-collab-btn").click()
   await tid(`collab-project-item-${pOther.id}`).click()
   await expect(tid("collab-archive-decision-btn")).toBeDisabled()
+  await expect(tid(`gantt-row-work:${wOtherChildId}`)).toHaveAttribute(
+    "data-gantt-level",
+    "2",
+  )
+  await expect(
+    gantt.locator(`[data-testid="gantt-blocker-work:${wOtherChildId}"]`),
+  ).toHaveCount(0)
   await tid(`collab-project-item-${projId}`).click()
   await expect(page).toHaveURL(new RegExp(`/collab/project/${projId}`))
   await expect(tid("collab-archive-decision-btn")).toBeEnabled()
@@ -332,8 +370,10 @@ test("command center scheme C end-to-end golden loop", async ({
     items: [{ employee_id: empC.id, other_percent: 55 }],
   })
   await setup.open(page, "admin", `/collab/project/${projId}`)
-  await expect(page.getByText(empB.display_name).first()).toBeVisible()
-  await expect(page.getByText("30%").first()).toBeVisible()
+  const workCard = tid(`schedule-work-card-${wDownId}`)
+  await expect(workCard).toContainText(empB.display_name)
+  await expect(workCard).toContainText("30%")
+  await expect(tid(`gantt-row-work:${wDownId}`)).toBeVisible()
 
   const rebBefore = afterAdopt.commitments.filter((c) => c.work_id === wRebId)
   expect(afterAdopt.works.find((w) => w.id === wDownId)?.status).toBe("open")
@@ -383,15 +423,32 @@ test("command center scheme C end-to-end golden loop", async ({
   }
   await chkDd(
     adoptAudit,
-    `trigger=关键路径卡点|affected_projects=核心指挥台集成|affected_projects=基座运维池|affected_people=${empB.display_name} (调配成员)|before_after=30%`,
+    `action=人工采纳|trigger=关键路径卡点|affected_projects=核心指挥台集成|affected_projects=基座运维池|affected_people=${empB.display_name} (调配成员)|mode=suggest`,
   )
+  for (const f of ["actor", "timestamp"] as const)
+    await expect(dd(adoptAudit, f)).not.toBeEmpty()
+  await expect(
+    adoptAudit.locator('[data-audit-snapshot="before"]'),
+  ).toContainText("0%")
+  await expect(
+    adoptAudit.locator('[data-audit-snapshot="after"]'),
+  ).toContainText("30%")
+  await expect(
+    adoptAudit.locator('[data-audit-snapshot="after"]'),
+  ).toContainText("待确认")
   await expect(dd(adoptAudit, "before_after")).not.toContainText(
     /auto_execute_enabled|project_id|work_id/,
   )
   await chkDd(
     autoAudit,
-    "action=自动执行|trigger=下游可唤醒|actor=agent-auto|affected_projects=核心指挥台集成|before_after=待开始|before_after=进行中|mode=auto",
+    `action=自动执行|trigger=下游可唤醒|actor=agent-auto|affected_projects=核心指挥台集成|affected_people=${empB.display_name}|mode=auto`,
   )
+  await expect(
+    autoAudit.locator('[data-audit-snapshot="before"]'),
+  ).toContainText("待开始")
+  await expect(
+    autoAudit.locator('[data-audit-snapshot="after"]'),
+  ).toContainText("进行中")
   await expect(dd(autoAudit, "before_after")).not.toContainText(
     /in_progress|project_id|work_id/,
   )
@@ -405,7 +462,7 @@ test("command center scheme C end-to-end golden loop", async ({
     empC.display_name,
   ]
   const enBizOnly =
-    "全公司协同提效北极星,方案C指挥台上线,核心指挥台集成,基座运维池,协同压测分流,分流联调,上游底座联调,下游压测验收,次周文档整理,常规巡检,合成需求经理,合成研发经理,合成测试员工,测试,研发,管理员".split(
+    "全公司协同提效北极星,方案C指挥台上线,核心指挥台集成,基座运维池,协同压测分流,分流联调,上游底座联调,下游压测验收,次周文档整理,常规巡检,巡检复核,合成需求经理,合成研发经理,合成测试员工,测试,研发,管理员".split(
       ",",
     )
   for (const el of [
@@ -462,7 +519,11 @@ test("command center scheme C end-to-end golden loop", async ({
       [wakeAuditId!, adoptAuditId!],
     ],
     ["A", ["调度建议已采纳"], [adoptAuditId!]],
-    ["B", ["调度建议已采纳"], [adoptAuditId!]],
+    [
+      "B",
+      ["调度建议已采纳", "[自动执行] 调度建议已生效"],
+      [adoptAuditId!, wakeAuditId!],
+    ],
   ] as const) {
     await setup.open(page, u, "/inbox")
     for (const s of [...txts, ...aids]) {

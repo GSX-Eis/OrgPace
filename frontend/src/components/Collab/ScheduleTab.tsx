@@ -53,6 +53,7 @@ export function ScheduleTab({
   const laneIds = Array.from(
     new Set(ganttGoalIds?.length ? ganttGoalIds : [goalId]),
   )
+  const otherLaneIds = laneIds.filter((id) => id !== goalId)
   const multiLane = laneIds.length > 1
   const readSched = (ids: readonly string[]) => async () =>
     (
@@ -86,14 +87,35 @@ export function ScheduleTab({
     queryFn: readDep(laneIds),
     enabled: multiLane,
   })
+  const extraDetailsQ = useQuery({
+    queryKey: ["collab", orgId, "gantt", "details", ...otherLaneIds] as const,
+    queryFn: () =>
+      Promise.all(
+        otherLaneIds.map(
+          async (gid) =>
+            (
+              await CollabService.getCollabGoalDetail({
+                path: { org_id: orgId, goal_id: gid },
+              })
+            ).data,
+        ),
+      ),
+    enabled: multiLane && otherLaneIds.length > 0,
+  })
   if (q.isPending) return <ProfileLoading />
   if (q.isError) return <ProfileError retry={() => q.refetch()} />
 
   const d = q.data
   const gSched = multiLane ? ganttSchedQ.data : d
   const gDep = multiLane ? ganttDepQ.data : depQ.data
+  const goalDetailsById = new Map<string, GoalDetail>()
+  if (goalDetail) goalDetailsById.set(goalDetail.id, goalDetail)
+  for (const gd of extraDetailsQ.data ?? []) {
+    if (gd) goalDetailsById.set(gd.id, gd)
+  }
   const ganttData = fromScheduleAndDependency({
     goalDetail,
+    goalDetailsById,
     scheduleOutput: gSched,
     dependencyOutput: gDep,
     planGoalId,
@@ -177,17 +199,21 @@ export function ScheduleTab({
         ))}
       </div>
       {(works.length > 0 ||
-        ganttData.projects.some((p) => p.works.length > 0) ||
+        ganttData.projects.length > 0 ||
         (multiLane && (ganttSchedQ.isPending || ganttDepQ.isPending))) &&
         ((
           multiLane
-            ? ganttSchedQ.isError || ganttDepQ.isError
+            ? ganttSchedQ.isError || ganttDepQ.isError || extraDetailsQ.isError
             : depQ.isError
         ) ? (
           <ProfileError
             retry={() =>
               void (multiLane
-                ? Promise.all([ganttSchedQ.refetch(), ganttDepQ.refetch()])
+                ? Promise.all([
+                    ganttSchedQ.refetch(),
+                    ganttDepQ.refetch(),
+                    extraDetailsQ.refetch(),
+                  ])
                 : depQ.refetch())
             }
           />
@@ -196,7 +222,9 @@ export function ScheduleTab({
           !gDep ||
           Array.isArray(gDep) ||
           (multiLane
-            ? ganttSchedQ.isPending || ganttDepQ.isPending
+            ? ganttSchedQ.isPending ||
+              ganttDepQ.isPending ||
+              (otherLaneIds.length > 0 && extraDetailsQ.isPending)
             : depQ.isPending) ? (
           <ProfileLoading />
         ) : (
@@ -222,7 +250,11 @@ export function ScheduleTab({
                 spanMs,
               )
               return (
-                <div key={w.work_id} className={box}>
+                <div
+                  key={w.work_id}
+                  data-testid={`schedule-work-card-${w.work_id}`}
+                  className={box}
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-medium">
                       {safeTitle(w.work_id, titles, t("collab.s.untitled"))}

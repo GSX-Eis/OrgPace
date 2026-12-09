@@ -182,8 +182,9 @@ export function DailyGantt({
                 data-testid={
                   row.kind === "project"
                     ? `gantt-lane-${row.projectId}`
-                    : undefined
+                    : `gantt-row-${row.id}`
                 }
+                data-gantt-level={row.level}
                 className={cn(
                   "grid grid-cols-[240px_1fr] items-center border-b border-surface-border/60 last:border-b-0",
                   focused && "bg-primary/5",

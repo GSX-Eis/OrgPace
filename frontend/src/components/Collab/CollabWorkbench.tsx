@@ -172,12 +172,12 @@ export async function reconcileDispatchOverviewCache(
 ): Promise<boolean> {
   const nextSig = autoExecutedAuditSignature(next)
   if (!nextSig || nextSig === autoExecutedAuditSignature(prev)) return false
-  await qc.invalidateQueries({
-    predicate: ({ queryKey: k }) =>
-      Array.isArray(k) &&
-      ((k[0] === "inbox" && k[1] === orgId) ||
-        (k[0] === "collab" && k[1] === orgId && k[2] !== "dispatch-overview")),
-  })
+  const predicate = ({ queryKey: k }: { queryKey: readonly unknown[] }) =>
+    Array.isArray(k) &&
+    ((k[0] === "inbox" && k[1] === orgId) ||
+      (k[0] === "collab" && k[1] === orgId && k[2] !== "dispatch-overview"))
+  await qc.cancelQueries({ predicate })
+  await qc.invalidateQueries({ predicate })
   return true
 }
 export const buildGoalInput = (fd: FormData): GoalCreateInput => ({
@@ -793,9 +793,11 @@ export function CollabWorkbench({
     : visibleProjects.map((p) => p.id)
   const openAuditDrawer = () => {
     setAuditOpen(true)
-    void client.invalidateQueries({
-      queryKey: ["collab", orgId, "dispatch-audits"],
-    })
+    const queryKey = ["collab", orgId, "dispatch-audits"] as const
+    void (async () => {
+      await client.cancelQueries({ queryKey })
+      await client.invalidateQueries({ queryKey })
+    })()
   }
   const sharedSearch = {
     ...(quarter ? { quarter } : {}),

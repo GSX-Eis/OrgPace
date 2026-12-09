@@ -2,7 +2,7 @@ import { deepEqual, equal } from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import path from "node:path"
 import { afterEach, describe, test } from "node:test"
-import { QueryClient } from "@tanstack/react-query"
+import { QueryClient, QueryObserver } from "@tanstack/react-query"
 import i18n, { setLocale } from "@/i18n"
 import { reconcileDispatchOverviewCache } from "../Collab/CollabWorkbench"
 import { partitionSuggestions } from "./AgentSuggestionsPanel"
@@ -12,7 +12,10 @@ import {
   formatDispatchRole,
   formatSnapshot,
 } from "./DispatchAuditDrawer"
-import { fromScheduleAndDependency } from "./dailyGantt.ts"
+import {
+  buildDailyGanttModel,
+  fromScheduleAndDependency,
+} from "./dailyGantt.ts"
 import { normalizeLoadSegments } from "./ProjectLoadListPanel"
 
 afterEach(() => setLocale("zh-CN", { invalidate: false }))
@@ -166,114 +169,126 @@ describe("CommandCenter dispatch panels & helpers", () => {
     equal(s.includes("进行中"), true)
   })
 
-  test("fromScheduleAndDependency preserves multi-project lanes and distinct planGoalIds (B1)", () => {
-    const sg = (gid: string, wid: string) => ({
-      goal_id: gid,
+  test("fromScheduleAndDependency preserves multi-project child hierarchy, done dep, empty lanes, and explicit null (B1)", () => {
+    const d = {
       target_start: "2026-12-01",
-      target_end: "2026-12-14",
+      target_end: "2026-12-05",
       milestone_start: "2026-12-01",
-      milestone_end: "2026-12-14",
-      projected_delivery_date: "2026-12-14",
-      works: [
-        {
-          work_id: wid,
-          milestone_start: "2026-12-01",
-          milestone_end: "2026-12-05",
-        },
-      ],
+      milestone_end: "2026-12-05",
+    }
+    const w = (id: string, status: string, parent_work_id?: string) => ({
+      id,
+      title: id,
+      status,
+      parent_work_id,
+      window_start: d.target_start,
+      window_end: d.target_end,
     })
+    const sg = (id: string, ids: string[]) => ({
+      goal_id: id,
+      ...d,
+      works: ids.map((work_id) => ({ work_id, ...d, people: [] })),
+    })
+    const p1 = { id: "p1", title: "P1", ...d, works: [w("a", "open")] }
+    const p2 = {
+      id: "p2",
+      title: "P2",
+      ...d,
+      works: [w("parent", "done"), w("child", "open", "parent")],
+    }
     const out = fromScheduleAndDependency({
-      goalDetail: {
-        id: "p1",
-        title: "P1",
-        status: "active",
-        target_start: "2026-12-01",
-        target_end: "2026-12-14",
-        works: [
-          {
-            id: "w1",
-            title: "W1",
-            status: "open",
-            window_start: "2026-12-01",
-            window_end: "2026-12-05",
-          },
+      goalDetail: p1 as never,
+      goalDetailsById: new Map([
+        ["p1", p1 as never],
+        ["p2", p2 as never],
+      ]),
+      scheduleOutput: {
+        goals: [sg("p1", ["a"]), sg("p2", ["parent", "child"])],
+      } as never,
+      dependencyOutput: {
+        logic_critical_path: ["child"],
+        work_dependencies: [
+          { source_id: "parent", target_id: "child", kind: "finish_to_start" },
         ],
       } as never,
-      scheduleOutput: {
-        visibility_mode: "open",
-        goal_titles: { p1: "P1", p2: "P2" },
-        work_titles: { w1: "W1", w2: "W2" },
-        goals: [sg("p1", "w1"), sg("p2", "w2")],
-      } as never,
-      planGoalByProjectId: new Map([
+      planGoalId: "g1",
+      planGoalByProjectId: new Map<string, string | null>([
         ["p1", "g1"],
-        ["p2", "g2"],
+        ["p2", null],
+      ]),
+    })
+    const child = buildDailyGanttModel(out).rows.find(
+      (r) => r.id === "work:child",
+    )
+    equal(child?.level, 2)
+    equal(child?.isBlocker, false)
+    equal(out.projects.find((p) => p.id === "p2")?.plan_goal_id ?? null, null)
+
+    const emptyOut = fromScheduleAndDependency({
+      goalDetail: { id: "p1", title: "Empty P1", ...d, works: [] } as never,
+      goalDetailsById: new Map([
+        ["p1", { id: "p1", title: "Empty P1", ...d, works: [] } as never],
+        ["p2", { id: "p2", title: "Empty P2", ...d, works: [] } as never],
+      ]),
+      scheduleOutput: { goals: [sg("p1", []), sg("p2", [])] } as never,
+      planGoalByProjectId: new Map([
+        ["p1", null],
+        ["p2", null],
       ]),
     })
     deepEqual(
-      out.projects.map((p) => [p.id, p.title, p.plan_goal_id]),
-      [
-        ["p1", "P1", "g1"],
-        ["p2", "P2", "g2"],
-      ],
+      buildDailyGanttModel(emptyOut).rows.map((r) => r.id),
+      ["proj:p1", "proj:p2"],
     )
   })
 
-  test("reconcileDispatchOverviewCache updates stale audit/schedule without looping overview (B4)", async () => {
-    const qc = new QueryClient()
-    let a = 0,
-      s = 0,
-      ovInv = 0
-    const ak = ["collab", "o1", "dispatch-audits"] as const
-    const sk = ["collab", "o1", "goal", "p1", "schedule"] as const
-    qc.setQueryDefaults(ak, {
-      queryFn: async () => ({
-        items: ++a === 1 ? [] : [{ id: "aud-1" }],
-        count: a === 1 ? 0 : 1,
-      }),
+  test("reconcileDispatchOverviewCache cancels stale in-flight query and refreshes without looping overview (B4)", async () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
     })
-    qc.setQueryDefaults(sk, {
-      queryFn: async () => ({ status: ++s === 1 ? "open" : "in_progress" }),
+    const key = ["collab", "o1", "dispatch-audits"]
+    const ovKey = ["collab", "o1", "dispatch-overview"]
+    let calls = 0
+    let ovCalls = 0
+    let release!: (v: { count: number }) => void
+    const old = new Promise<{ count: number }>((r) => {
+      release = r
     })
-    const orig = qc.invalidateQueries.bind(qc)
-    qc.invalidateQueries = ((f?: Parameters<typeof orig>[0]) => {
-      if (
-        f &&
-        "queryKey" in f &&
-        Array.isArray(f.queryKey) &&
-        f.queryKey[2] === "dispatch-overview"
+    const obs = new QueryObserver(qc, {
+      queryKey: key,
+      queryFn: () => (++calls === 1 ? old : Promise.resolve({ count: 1 })),
+    })
+    const ovObs = new QueryObserver(qc, {
+      queryKey: ovKey,
+      queryFn: async () => ({ seq: ++ovCalls }),
+    })
+    const unsub = obs.subscribe(() => {})
+    const ovUnsub = ovObs.subscribe(() => {})
+    try {
+      await Promise.resolve()
+      const next = {
+        suggestions: [
+          { id: "s1", status: "auto_executed", audit_event_id: "aud-1" },
+        ],
+      } as never
+      const done = reconcileDispatchOverviewCache(
+        qc,
+        "o1",
+        { suggestions: [] },
+        next,
       )
-        ovInv++
-      return orig(f)
-    }) as typeof qc.invalidateQueries
-    await Promise.all([
-      qc.fetchQuery({ queryKey: ak }),
-      qc.fetchQuery({ queryKey: sk }),
-    ])
-    const prev = { suggestions: [] } as never
-    const next = {
-      suggestions: [
-        {
-          id: "s1",
-          project_id: "p1",
-          suggestion_kind: "wake_downstream",
-          status: "auto_executed",
-          audit_event_id: "aud-1",
-          fingerprint: "f",
-          action_summary: "W",
-          created_at: "2026-12-09T00:00:00Z",
-        },
-      ],
-    } as never
-    equal(await reconcileDispatchOverviewCache(qc, "o1", prev, next), true)
-    await Promise.all([
-      qc.fetchQuery({ queryKey: ak }),
-      qc.fetchQuery({ queryKey: sk }),
-    ])
-    deepEqual(qc.getQueryData(ak), { items: [{ id: "aud-1" }], count: 1 })
-    deepEqual(qc.getQueryData(sk), { status: "in_progress" })
-    equal(ovInv, 0)
-    equal(await reconcileDispatchOverviewCache(qc, "o1", next, next), false)
+      release({ count: 0 })
+      await done
+      equal(calls, 2)
+      deepEqual(qc.getQueryData(key), { count: 1 })
+      equal(ovCalls, 1)
+      equal(await reconcileDispatchOverviewCache(qc, "o1", next, next), false)
+      equal(ovCalls, 1)
+    } finally {
+      unsub()
+      ovUnsub()
+      qc.clear()
+    }
   })
 
   test("CollabWorkbench resolves KR chip, search+click focus (B2), and unbound archive guard (B3)", () => {

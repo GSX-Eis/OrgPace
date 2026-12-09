@@ -54,11 +54,13 @@ export function AgentSuggestionsPanel({
 }) {
   const { t } = useTranslation()
   const qc = useQueryClient()
-  const inv = () =>
-    Promise.all([
-      qc.invalidateQueries({ queryKey: collabKeys.all(orgId) }),
-      qc.invalidateQueries({ queryKey: ["inbox", orgId] }),
-    ])
+  const inv = async () => {
+    const keys = [collabKeys.all(orgId), ["inbox", orgId]] as const
+    await Promise.all(keys.map((queryKey) => qc.cancelQueries({ queryKey })))
+    await Promise.all(
+      keys.map((queryKey) => qc.invalidateQueries({ queryKey })),
+    )
+  }
   const onError = (err: unknown) =>
     toast.error(collabErrorMessage(err, t) ?? t("common.errors.fallback"))
 
