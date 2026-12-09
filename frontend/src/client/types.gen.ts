@@ -615,6 +615,38 @@ export type AutoDraftUpdate = {
 }
 
 /**
+ * AutoExecuteToggleInput
+ */
+export type AutoExecuteToggleInput = {
+  /**
+   * Enabled
+   */
+  enabled: boolean
+}
+
+/**
+ * AutoExecuteToggleOut
+ */
+export type AutoExecuteToggleOut = {
+  /**
+   * Project Id
+   */
+  project_id: string
+  /**
+   * Auto Execute Enabled
+   */
+  auto_execute_enabled: boolean
+  /**
+   * Auto Executed Count
+   */
+  auto_executed_count?: number
+  /**
+   * Auto Executed Suggestion Ids
+   */
+  auto_executed_suggestion_ids?: Array<string>
+}
+
+/**
  * Availability
  */
 export type Availability = {
@@ -2693,6 +2725,125 @@ export type DispatchAuditProjectOut = {
    */
   title: string
 }
+
+/**
+ * DispatchOverviewOut
+ */
+export type DispatchOverviewOut = {
+  /**
+   * Project Loads
+   */
+  project_loads?: Array<ProjectLoadSummaryOut>
+  /**
+   * Suggestions
+   */
+  suggestions?: Array<DispatchSuggestionOut>
+}
+
+/**
+ * DispatchSuggestionKind
+ */
+export type DispatchSuggestionKind =
+  | "wake_downstream"
+  | "critical_path_blocker"
+  | "load_rebalance"
+
+/**
+ * DispatchSuggestionOut
+ */
+export type DispatchSuggestionOut = {
+  /**
+   * Id
+   */
+  id: string
+  /**
+   * Project Id
+   */
+  project_id: string
+  /**
+   * Project Title
+   */
+  project_title?: string
+  /**
+   * Work Id
+   */
+  work_id?: string | null
+  suggestion_kind: DispatchSuggestionKind
+  /**
+   * Fingerprint
+   */
+  fingerprint: string
+  status: DispatchSuggestionStatus
+  /**
+   * Is Critical
+   */
+  is_critical?: boolean
+  /**
+   * Auto Executable
+   */
+  auto_executable?: boolean
+  /**
+   * Action Summary
+   */
+  action_summary: string
+  /**
+   * Reason
+   */
+  reason?: string
+  /**
+   * Expected Benefit
+   */
+  expected_benefit?: string
+  /**
+   * Affected Projects
+   */
+  affected_projects?: Array<DispatchAuditProjectOut>
+  /**
+   * Affected People
+   */
+  affected_people?: Array<DispatchAuditPersonOut>
+  /**
+   * Before Snapshot
+   */
+  before_snapshot?: {
+    [key: string]: JsonValue
+  }
+  /**
+   * After Snapshot
+   */
+  after_snapshot?: {
+    [key: string]: JsonValue
+  }
+  /**
+   * Audit Event Id
+   */
+  audit_event_id?: string | null
+  /**
+   * Resolved By User Id
+   */
+  resolved_by_user_id?: string | null
+  /**
+   * Resolved At
+   */
+  resolved_at?: string | null
+  /**
+   * Has Redacted Cross Department
+   */
+  has_redacted_cross_department?: boolean
+  /**
+   * Created At
+   */
+  created_at: string
+}
+
+/**
+ * DispatchSuggestionStatus
+ */
+export type DispatchSuggestionStatus =
+  | "pending"
+  | "adopted"
+  | "auto_executed"
+  | "ignored"
 
 /**
  * DraftBody
@@ -7300,6 +7451,82 @@ export type ProgressReviewStatus =
   | "disputed"
 
 /**
+ * ProjectLoadSummaryOut
+ */
+export type ProjectLoadSummaryOut = {
+  /**
+   * Project Id
+   */
+  project_id: string
+  /**
+   * Title
+   */
+  title: string
+  /**
+   * Plan Goal Id
+   */
+  plan_goal_id?: string | null
+  /**
+   * Owner User Id
+   */
+  owner_user_id?: string | null
+  /**
+   * Owner Name
+   */
+  owner_name?: string | null
+  /**
+   * Auto Execute Enabled
+   */
+  auto_execute_enabled?: boolean
+  /**
+   * Visible Member Count
+   */
+  visible_member_count?: number
+  /**
+   * Full Percent
+   */
+  full_percent?: number
+  /**
+   * Blocked Percent
+   */
+  blocked_percent?: number
+  /**
+   * Free Percent
+   */
+  free_percent?: number
+  /**
+   * Member Dots
+   */
+  member_dots?: Array<ProjectMemberLoadDotOut>
+  /**
+   * Has Redacted Cross Department
+   */
+  has_redacted_cross_department?: boolean
+}
+
+/**
+ * ProjectMemberLoadDotOut
+ */
+export type ProjectMemberLoadDotOut = {
+  /**
+   * Employee Id
+   */
+  employee_id: string
+  /**
+   * Display Name
+   */
+  display_name: string
+  /**
+   * Status
+   */
+  status: "full" | "blocked" | "free"
+  /**
+   * Load Percent
+   */
+  load_percent: number
+}
+
+/**
  * PublishedSummary
  */
 export type PublishedSummary = {
@@ -11200,6 +11427,191 @@ export type capacityDecideWorkloadRequestResponses = {
 
 export type capacityDecideWorkloadRequestResponse =
   capacityDecideWorkloadRequestResponses[keyof capacityDecideWorkloadRequestResponses]
+
+export type collabGetDispatchOverviewData = {
+  body?: never
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: {
+    /**
+     * Plan Goal Id
+     */
+    plan_goal_id?: string | null
+    /**
+     * Project Id
+     */
+    project_id?: string | null
+  }
+  url: "/api/v1/orgs/{org_id}/collab/dispatch-overview"
+}
+
+export type collabGetDispatchOverviewErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabGetDispatchOverviewError =
+  collabGetDispatchOverviewErrors[keyof collabGetDispatchOverviewErrors]
+
+export type collabGetDispatchOverviewResponses = {
+  /**
+   * Successful Response
+   */
+  200: DispatchOverviewOut
+}
+
+export type collabGetDispatchOverviewResponse =
+  collabGetDispatchOverviewResponses[keyof collabGetDispatchOverviewResponses]
+
+export type collabAdoptDispatchSuggestionData = {
+  body?: never
+  path: {
+    /**
+     * Suggestion Id
+     */
+    suggestion_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/dispatch-suggestions/{suggestion_id}/adopt"
+}
+
+export type collabAdoptDispatchSuggestionErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabAdoptDispatchSuggestionError =
+  collabAdoptDispatchSuggestionErrors[keyof collabAdoptDispatchSuggestionErrors]
+
+export type collabAdoptDispatchSuggestionResponses = {
+  /**
+   * Successful Response
+   */
+  200: DispatchSuggestionOut
+}
+
+export type collabAdoptDispatchSuggestionResponse =
+  collabAdoptDispatchSuggestionResponses[keyof collabAdoptDispatchSuggestionResponses]
+
+export type collabIgnoreDispatchSuggestionData = {
+  body?: never
+  path: {
+    /**
+     * Suggestion Id
+     */
+    suggestion_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/dispatch-suggestions/{suggestion_id}/ignore"
+}
+
+export type collabIgnoreDispatchSuggestionErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabIgnoreDispatchSuggestionError =
+  collabIgnoreDispatchSuggestionErrors[keyof collabIgnoreDispatchSuggestionErrors]
+
+export type collabIgnoreDispatchSuggestionResponses = {
+  /**
+   * Successful Response
+   */
+  200: DispatchSuggestionOut
+}
+
+export type collabIgnoreDispatchSuggestionResponse =
+  collabIgnoreDispatchSuggestionResponses[keyof collabIgnoreDispatchSuggestionResponses]
+
+export type collabRestoreDispatchSuggestionData = {
+  body?: never
+  path: {
+    /**
+     * Suggestion Id
+     */
+    suggestion_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/dispatch-suggestions/{suggestion_id}/restore"
+}
+
+export type collabRestoreDispatchSuggestionErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabRestoreDispatchSuggestionError =
+  collabRestoreDispatchSuggestionErrors[keyof collabRestoreDispatchSuggestionErrors]
+
+export type collabRestoreDispatchSuggestionResponses = {
+  /**
+   * Successful Response
+   */
+  200: DispatchSuggestionOut
+}
+
+export type collabRestoreDispatchSuggestionResponse =
+  collabRestoreDispatchSuggestionResponses[keyof collabRestoreDispatchSuggestionResponses]
+
+export type collabToggleProjectAutoExecuteData = {
+  body: AutoExecuteToggleInput
+  path: {
+    /**
+     * Project Id
+     */
+    project_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/projects/{project_id}/auto-execute"
+}
+
+export type collabToggleProjectAutoExecuteErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabToggleProjectAutoExecuteError =
+  collabToggleProjectAutoExecuteErrors[keyof collabToggleProjectAutoExecuteErrors]
+
+export type collabToggleProjectAutoExecuteResponses = {
+  /**
+   * Successful Response
+   */
+  200: AutoExecuteToggleOut
+}
+
+export type collabToggleProjectAutoExecuteResponse =
+  collabToggleProjectAutoExecuteResponses[keyof collabToggleProjectAutoExecuteResponses]
 
 export type collabReadScheduleOutputData = {
   body?: never

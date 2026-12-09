@@ -14,6 +14,7 @@ from app.api.routes import (
     capability_templates,
     capacity,
     change_requests,
+    collab_dispatch,
     collab_goals,
     collab_outputs,
     collab_planning,
@@ -49,6 +50,7 @@ from app.core.config import settings
 
 api_router = APIRouter()
 api_router.include_router(capacity.router)
+api_router.include_router(collab_dispatch.router)
 api_router.include_router(collab_outputs.router)
 api_router.include_router(collab_goals.router)
 api_router.include_router(collab_planning.router)
