@@ -16,6 +16,7 @@ from app.api.routes import (
     change_requests,
     collab_goals,
     collab_outputs,
+    collab_planning,
     collab_write,
     drafting_settings,
     employees,
@@ -50,6 +51,7 @@ api_router = APIRouter()
 api_router.include_router(capacity.router)
 api_router.include_router(collab_outputs.router)
 api_router.include_router(collab_goals.router)
+api_router.include_router(collab_planning.router)
 api_router.include_router(collab_write.router)
 api_router.include_router(people_search.router)
 api_router.include_router(admin_assistant.router)
