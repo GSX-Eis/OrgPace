@@ -277,5 +277,40 @@
     "opNotePrefix": "Note: {{note}}",
     "opRedacted": "Cross-department proposal (masked by policy)",
     "opFallback": "Collaboration update proposal"
+  },
+  "commandCenter": {
+    "viewSwitchAria": "Command center view switch",
+    "tabPlan": "Plan",
+    "tabCollab": "Collab",
+    "quarterLabel": "Quarter",
+    "searchPlaceholder": "Search goals, projects, docs...",
+    "searchAria": "Search goals, projects, or docs",
+    "filterGoalChip": "Filter: Goal \"{{label}}\"",
+    "focusProjectChip": "Focus: Project \"{{label}}\"",
+    "clearContext": "Clear filter and return to overview",
+    "agentEntry": "Agent",
+    "agentEntryAria": "Switch to collaboration dispatch view",
+    "backToPlan": "← Back to Plan Goal",
+    "goToCollab": "View Schedule in Collab →",
+    "planShellTitle": "Planning View",
+    "planShellSelected": "Selected goal: {{goalId}}",
+    "planShellHint": "The planning goal tree, KR progress rollup, and docs repository will connect in the next phase. Switch to Collab to inspect project schedules and critical paths.",
+    "planShellOverview": "Select a goal or switch to Collab to inspect the overall schedule."
+  },
+  "gantt": {
+    "title": "Daily Schedule Gantt · Critical Path",
+    "empty": "No daily schedule data available.",
+    "legendNormal": "Regular",
+    "legendCritical": "Critical path",
+    "legendBlocker": "Blocker",
+    "legendCritline": "Critical line",
+    "legendToday": "Today",
+    "weekPrefix": "W{{week}}",
+    "toggleExpand": "Toggle expand or collapse",
+    "daysSpan": "{{days}} day(s)",
+    "blockerOverdue": "Overdue (past target end {{targetEnd}})",
+    "blockerDependency": "Blocked by upstream \"{{source}}\"",
+    "blockerConflict": "Resource conflict ({{person}} · {{week}})",
+    "detailClose": "Close details"
   }
 }

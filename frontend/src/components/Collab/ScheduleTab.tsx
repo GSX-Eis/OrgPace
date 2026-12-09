@@ -10,6 +10,8 @@ import {
   segmentKinds,
   timelineWidth,
 } from "@/components/Capacity/WorkloadGanttShared"
+import { DailyGantt } from "@/components/CommandCenter/DailyGantt.tsx"
+import { fromScheduleAndDependency } from "@/components/CommandCenter/dailyGantt.ts"
 import { SectionCard } from "@/components/Common/WorkbenchPrimitives"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import { Badge } from "@/components/ui/badge"
@@ -32,10 +34,16 @@ export function ScheduleTab({
   orgId,
   goalId,
   goalDetail,
+  planGoalId,
+  focusedProjectId,
+  onBackToPlan,
 }: {
   orgId: string
   goalId: string
   goalDetail?: GoalDetail
+  planGoalId?: string | null
+  focusedProjectId?: string
+  onBackToPlan?: (projectId: string, planGoalId?: string | null) => void
 }) {
   const { t } = useTranslation()
   const q = useQuery({
@@ -48,10 +56,26 @@ export function ScheduleTab({
         })
       ).data,
   })
+  const depQ = useQuery({
+    queryKey: ["collab", orgId, "goal", goalId, "dependency", "goal"] as const,
+    queryFn: async () =>
+      (
+        await CollabService.readDependencyOutput({
+          path: { org_id: orgId },
+          query: { goal_ids: [goalId] },
+        })
+      ).data,
+  })
   if (q.isPending) return <ProfileLoading />
   if (q.isError) return <ProfileError retry={() => q.refetch()} />
 
   const d = q.data
+  const ganttData = fromScheduleAndDependency({
+    goalDetail,
+    scheduleOutput: d,
+    dependencyOutput: depQ.data,
+    planGoalId,
+  })
   const goal = d.goals?.find((g) => g.goal_id === goalId) ?? d.goals?.[0]
   const works = goal?.works ?? []
   const red = t("collab.redactedPerson")
@@ -129,6 +153,14 @@ export function ScheduleTab({
           </span>
         ))}
       </div>
+      {works.length > 0 && (
+        <DailyGantt
+          projects={ganttData.projects}
+          dependency={ganttData.dependency}
+          focusedProjectId={focusedProjectId}
+          onBackToPlan={onBackToPlan}
+        />
+      )}
       {!works.length ? (
         <p className="text-sm text-muted-foreground">
           {t("collab.emptyWorks")}
