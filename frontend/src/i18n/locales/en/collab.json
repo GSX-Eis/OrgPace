@@ -376,5 +376,75 @@
       "decision": "Decision",
       "note": "Note"
     }
+  },
+  "dispatch": {
+    "panelTitle": "Agent Suggestions",
+    "auditBtn": "Audit Log ({{count}})",
+    "auditDrawerTitle": "Dispatch Audit Log",
+    "auditEmpty": "No dispatch audit records yet. Adopt a suggestion or enable auto-execute to log changes.",
+    "whitelistNotice": "Auto-execute whitelist: only waking downstream items runs automatically; cross-project staffing always requires manual adoption.",
+    "autoExecuteLabel": "Auto-execute",
+    "autoExecuteAria": "Toggle auto-execute for project \"{{title}}\"",
+    "manualOnlyBadge": "Manual approval",
+    "reasonLabel": "Reason",
+    "benefitLabel": "Expected benefit: {{benefit}}",
+    "affectedLabel": "Affected",
+    "adoptBtn": "Adopt",
+    "ignoreBtn": "Ignore",
+    "restoreBtn": "Restore",
+    "viewAudit": "View audit",
+    "adoptedToast": "Suggestion adopted and owners notified",
+    "ignoredToast": "Suggestion ignored (suppressed; can restore anytime)",
+    "restoredToast": "Suggestion restored",
+    "autoEnabledToast": "Project auto-execute enabled",
+    "autoDisabledToast": "Project auto-execute disabled",
+    "autoToggleAppliedToast": "Auto-execute enabled; applied {{count}} whitelisted suggestion(s) with mandatory notice and audit",
+    "statusAdopted": "Adopted · Owners notified + audit",
+    "statusAuto": "Auto-executed · Mandatory notice + audit",
+    "statusIgnored": "Ignored (suppressed; restorable)",
+    "emptySuggestions": "No pending dispatch suggestions in the current scope.",
+    "archiveDecisionBtn": "Archive Decision to Plan Doc",
+    "loadLegendFull": "Full {{percent}}%",
+    "loadLegendBlocked": "Blocked {{percent}}%",
+    "loadLegendFree": "Free {{percent}}%",
+    "memberCount": "{{count}} member(s)",
+    "projectOwnerShort": "Owner: {{name}}",
+    "kinds": {
+      "wake_downstream": "Wake Downstream",
+      "critical_path_blocker": "Critical Blocker",
+      "load_rebalance": "Load Rebalance"
+    },
+    "triggers": {
+      "wake_downstream": "Wake downstream",
+      "critical_path_blocker": "Critical path blocker",
+      "load_rebalance": "Load imbalance",
+      "auto_execute_toggle": "Auto-execute toggle"
+    },
+    "actions": {
+      "adopted": "Adopted dispatch suggestion",
+      "auto_executed": "Auto-executed whitelisted suggestion",
+      "auto_toggled": "Toggled project auto-execute"
+    },
+    "roles": {
+      "project_owner": "Project Owner",
+      "assignee": "Assignee",
+      "moved_member": "Moved Member",
+      "source_owner": "Source Owner",
+      "target_owner": "Target Owner",
+      "member": "Member",
+      "manager": "Manager",
+      "affected_member": "Affected Member",
+      "owner": "Owner"
+    },
+    "auditFields": {
+      "action": "Action",
+      "trigger": "Trigger",
+      "actor": "Actor",
+      "affectedProjects": "Affected Projects",
+      "affectedPeople": "Affected People",
+      "beforeAfter": "Before / After",
+      "timestamp": "Timestamp",
+      "mode": "Mode"
+    }
   }
 }

@@ -11,11 +11,20 @@ import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import {
   CollabService,
+  type DispatchAuditOut,
+  type DispatchSuggestionOut,
   type DraftCardOut,
   type GoalCreateInput,
   type PatchProposeInput,
+  type PlanGoalNodeOut,
+  type ProjectLoadSummaryOut,
   type WorkKind,
 } from "@/client"
+import {
+  AgentSuggestionsPanel,
+  partitionSuggestions,
+} from "@/components/CommandCenter/AgentSuggestionsPanel"
+import { ArchiveDecisionModal } from "@/components/CommandCenter/ArchiveDecisionModal"
 import { CommandCenterTopbar } from "@/components/CommandCenter/CommandCenterTopbar"
 import {
   type CollabSearchParams,
@@ -26,9 +35,13 @@ import {
   describeActiveContext,
   filterProjectsByContext,
   type ProjectRouteRef,
+  projectChipToCollabTarget,
   resolveCollabContext,
   switchViewTarget,
 } from "@/components/CommandCenter/contextRouting"
+import { DispatchAuditDrawer } from "@/components/CommandCenter/DispatchAuditDrawer"
+import { ProjectLoadListPanel } from "@/components/CommandCenter/ProjectLoadListPanel"
+import { planKeys } from "@/components/CommandCenter/planUtils"
 import { TopbarActions } from "@/components/Common/TopbarSlot"
 import {
   SectionCard,
@@ -565,6 +578,8 @@ export function CollabWorkbench({
   const [goalOpen, setGoalOpen] = useState(false)
   const [workOpen, setWorkOpen] = useState(false)
   const [inviteOpen, setInviteOpen] = useState(false)
+  const [archiveOpen, setArchiveOpen] = useState(false)
+  const [auditOpen, setAuditOpen] = useState(false)
   const [workKind, setWorkKind] = useState<WorkKind>("execution")
   const [inv, setInv] = useState({ w: "", p: "", r: "execution" as InviteRole })
   const [el, setEl] = useState(false)
@@ -572,6 +587,21 @@ export function CollabWorkbench({
   const goalsQuery = useQuery({
     queryKey: collabKeys.goals(orgId),
     queryFn: async () => (await CollabService.listCollabGoals({ path })).data,
+  })
+  const planGoalsQuery = useQuery({
+    queryKey: planKeys.tree(orgId),
+    queryFn: async () => (await CollabService.listPlanGoals({ path })).data,
+  })
+  const dispatchQuery = useQuery({
+    queryKey: ["collab", orgId, "dispatch-overview"] as const,
+    queryFn: async () =>
+      (await CollabService.getDispatchOverview({ path })).data,
+  })
+  const auditsQuery = useQuery({
+    queryKey: ["collab", orgId, "dispatch-audits"] as const,
+    queryFn: async () =>
+      (await CollabService.listDispatchAudits({ path, query: { limit: 50 } }))
+        .data,
   })
   const allGoals = (goalsQuery.data ?? []) as (NonNullable<
     typeof goalsQuery.data
@@ -621,7 +651,7 @@ export function CollabWorkbench({
     onSuccess: async ({ data }) => {
       setGoalOpen(false)
       toast.success(t("collab.goalCreated"))
-      await client.invalidateQueries({ queryKey: collabKeys.goals(orgId) })
+      await refresh()
       onSearchChange({ goal: data.id, tab })
     },
   })
@@ -680,9 +710,45 @@ export function CollabWorkbench({
   if (goalsQuery.isError)
     return wrap(<ProfileError retry={() => goalsQuery.refetch()} />)
 
+  const planGoalsRaw: readonly PlanGoalNodeOut[] = Array.isArray(
+    planGoalsQuery.data?.items,
+  )
+    ? planGoalsQuery.data.items
+    : []
+  const flattenPlanGoals = (
+    nodes: readonly PlanGoalNodeOut[],
+  ): PlanGoalNodeOut[] =>
+    nodes.flatMap((n) => [n, ...flattenPlanGoals(n.children ?? [])])
+  const flatPlanGoals = flattenPlanGoals(planGoalsRaw)
+  const projectLoads: readonly ProjectLoadSummaryOut[] = Array.isArray(
+    dispatchQuery.data?.project_loads,
+  )
+    ? dispatchQuery.data.project_loads
+    : []
+  const loadByProjectId = new Map(
+    projectLoads.map((l) => [l.project_id, l] as const),
+  )
+  const dispatchSuggestions: readonly DispatchSuggestionOut[] = Array.isArray(
+    dispatchQuery.data?.suggestions,
+  )
+    ? dispatchQuery.data.suggestions
+    : []
+  const dispatchAudits: readonly DispatchAuditOut[] = Array.isArray(
+    auditsQuery.data?.items,
+  )
+    ? auditsQuery.data.items
+    : []
+  const { pendingCount } = partitionSuggestions(
+    dispatchSuggestions,
+    new Set(allGoals.map((g) => g.id)),
+  )
+  const visibleProjects = resolvedCtx.focusedProjectId
+    ? goals.filter((g) => g.id === resolvedCtx.focusedProjectId)
+    : goals
+  const currentProject = allGoals.find((g) => g.id === currentGoalId)
   const currentPlanGoalId =
-    allGoals.find((g) => g.id === currentGoalId)?.plan_goal_id ??
-    resolvedCtx.filterPlanGoalId
+    currentProject?.plan_goal_id ?? resolvedCtx.filterPlanGoalId
+  const archivePlanGoalId = currentPlanGoalId ?? flatPlanGoals[0]?.id
   const sharedSearch = {
     ...(quarter ? { quarter } : {}),
     ...(searchQuery ? { q: searchQuery } : {}),
@@ -841,8 +907,18 @@ export function CollabWorkbench({
             q: next || undefined,
           })
         }
-        contextChip={describeActiveContext(resolvedCtx, allGoals)}
+        contextChip={describeActiveContext(
+          resolvedCtx,
+          allGoals,
+          flatPlanGoals,
+        )}
         onClearContext={() => goCC(clearContextTarget(sharedSearch))}
+        pendingSuggestionCount={pendingCount}
+        onAgentClick={() =>
+          document
+            .getElementById("collab-agent-panel")
+            ?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+        }
         onSwitchView={(view) =>
           goCC(
             switchViewTarget(
@@ -894,40 +970,24 @@ export function CollabWorkbench({
           onDone={doneDraft}
         />
       )}
-      <div className="grid gap-4 lg:grid-cols-[280px_1fr]">
-        <SectionCard className="space-y-2 p-3">
-          <h2 className="text-sm font-semibold">
-            {t("collab.goalsListTitle")}
-          </h2>
-          {goals.length === 0 ? (
-            <p className={muted}>{t("collab.emptyGoals")}</p>
-          ) : (
-            <ul className="space-y-1.5">
-              {goals.map((g) => (
-                <li key={g.id}>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onSearchChange({ goal: g.id, tab, ...sharedSearch })
-                    }
-                    aria-current={g.id === currentGoalId ? "true" : undefined}
-                    className={`w-full rounded-md border p-2.5 text-left transition-colors ${g.id === currentGoalId ? "border-primary bg-primary/5" : "border-surface-border hover:bg-muted/50"}`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate font-medium text-sm">
-                        {g.title}
-                      </span>
-                      {badge(g.status)}
-                    </div>
-                    <p className={`mt-1 ${muted}`}>
-                      {g.target_start} – {g.target_end}
-                    </p>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </SectionCard>
+      <div className="grid gap-4 lg:grid-cols-[260px_minmax(0,1fr)] xl:grid-cols-[260px_minmax(0,1fr)_320px]">
+        <ProjectLoadListPanel
+          goals={allGoals}
+          loadByProjectId={loadByProjectId}
+          currentGoalId={currentGoalId}
+          focusedProjectId={resolvedCtx.focusedProjectId}
+          filterPlanGoalId={resolvedCtx.filterPlanGoalId}
+          canArchiveDecision={Boolean(archivePlanGoalId)}
+          onSelectProject={(projectId) =>
+            goCC(
+              projectChipToCollabTarget(projectId, {
+                tab,
+                ...sharedSearch,
+              }),
+            )
+          }
+          onOpenArchiveDecision={() => setArchiveOpen(true)}
+        />
         <div className="min-w-0 space-y-4">
           <SectionCard className="space-y-2">{detailBody}</SectionCard>
           <Tabs
@@ -1013,7 +1073,42 @@ export function CollabWorkbench({
             </TabsContent>
           </Tabs>
         </div>
+        <div
+          id="collab-agent-panel"
+          className="min-w-0 lg:col-span-2 xl:col-span-1"
+        >
+          <AgentSuggestionsPanel
+            orgId={orgId}
+            visibleProjects={visibleProjects}
+            loadByProjectId={loadByProjectId}
+            suggestions={dispatchSuggestions}
+            auditCount={auditsQuery.data?.count ?? dispatchAudits.length}
+            isPending={dispatchQuery.isPending}
+            isError={dispatchQuery.isError}
+            onRetry={() => void dispatchQuery.refetch()}
+            onOpenAudit={() => setAuditOpen(true)}
+          />
+        </div>
       </div>
+      <DispatchAuditDrawer
+        open={auditOpen}
+        onOpenChange={setAuditOpen}
+        items={dispatchAudits}
+        isPending={auditsQuery.isPending}
+        isError={auditsQuery.isError}
+        onRetry={() => void auditsQuery.refetch()}
+      />
+      {archivePlanGoalId && (
+        <ArchiveDecisionModal
+          open={archiveOpen}
+          onOpenChange={setArchiveOpen}
+          orgId={orgId}
+          planGoalId={archivePlanGoalId}
+          defaultDocKind="decision"
+          sourceProjectId={currentProject?.id ?? null}
+          sourceProjectTitle={d?.title ?? currentProject?.title ?? null}
+        />
+      )}
       <FormDrawer
         title={t("collab.newGoalBtn")}
         open={goalOpen}

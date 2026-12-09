@@ -376,5 +376,75 @@
       "decision": "决策记录",
       "note": "工作笔记"
     }
+  },
+  "dispatch": {
+    "panelTitle": "AI 调度建议",
+    "auditBtn": "审计记录（{{count}}）",
+    "auditDrawerTitle": "调度审计记录",
+    "auditEmpty": "暂无调度审计记录，采纳建议或开启自动执行后将在此留痕。",
+    "whitelistNotice": "自动执行白名单：仅「唤醒下游子单」可自动执行，跨项目调人始终需人工采纳。",
+    "autoExecuteLabel": "自动执行",
+    "autoExecuteAria": "切换项目「{{title}}」自动执行开关",
+    "manualOnlyBadge": "需人工采纳",
+    "reasonLabel": "原因",
+    "benefitLabel": "预期收益：{{benefit}}",
+    "affectedLabel": "受影响人员",
+    "adoptBtn": "采纳",
+    "ignoreBtn": "忽略",
+    "restoreBtn": "恢复",
+    "viewAudit": "查看审计",
+    "adoptedToast": "已采纳调度建议并通知负责人",
+    "ignoredToast": "已忽略该建议（同类静默，可随时恢复）",
+    "restoredToast": "已恢复该调度建议",
+    "autoEnabledToast": "已开启项目自动执行",
+    "autoDisabledToast": "已关闭项目自动执行",
+    "autoToggleAppliedToast": "已开启自动执行，并自动应用 {{count}} 条白名单建议（已强制通知并记录审计）",
+    "statusAdopted": "已采纳 · 已通知负责人 + 审计",
+    "statusAuto": "已自动执行 · 已强制通知 + 审计",
+    "statusIgnored": "已忽略（同类静默，可恢复）",
+    "emptySuggestions": "当前范围暂无待处理调度建议。",
+    "archiveDecisionBtn": "归档决策到规划文档",
+    "loadLegendFull": "满 {{percent}}%",
+    "loadLegendBlocked": "阻 {{percent}}%",
+    "loadLegendFree": "闲 {{percent}}%",
+    "memberCount": "{{count}} 人",
+    "projectOwnerShort": "负责人：{{name}}",
+    "kinds": {
+      "wake_downstream": "下游唤醒",
+      "critical_path_blocker": "卡点 · 关键路径超期",
+      "load_rebalance": "负载失衡"
+    },
+    "triggers": {
+      "wake_downstream": "下游可唤醒",
+      "critical_path_blocker": "关键路径卡点",
+      "load_rebalance": "负载失衡",
+      "auto_execute_toggle": "自动执行开关"
+    },
+    "actions": {
+      "adopted": "人工采纳调度建议",
+      "auto_executed": "自动执行白名单建议",
+      "auto_toggled": "切换项目自动执行开关"
+    },
+    "roles": {
+      "project_owner": "项目负责人",
+      "assignee": "工作负责人",
+      "moved_member": "调配成员",
+      "source_owner": "原项目负责人",
+      "target_owner": "目标项目负责人",
+      "member": "协作成员",
+      "manager": "主管经理",
+      "affected_member": "受影响成员",
+      "owner": "负责人"
+    },
+    "auditFields": {
+      "action": "动作",
+      "trigger": "触发来源",
+      "actor": "执行主体",
+      "affectedProjects": "影响项目",
+      "affectedPeople": "影响人员",
+      "beforeAfter": "变更前 / 变更后",
+      "timestamp": "时间",
+      "mode": "模式"
+    }
   }
 }
