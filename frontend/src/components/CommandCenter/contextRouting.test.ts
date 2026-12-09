@@ -1,0 +1,136 @@
+import { deepEqual, equal } from "node:assert/strict"
+import { describe, test } from "node:test"
+import {
+  clearContextTarget,
+  collabBackToPlanTarget,
+  describeActiveContext,
+  filterProjectsByContext,
+  planGoalToCollabTarget,
+  projectChipToCollabTarget,
+  resolveCollabContext,
+  switchViewTarget,
+  validateCollabSearch,
+} from "./contextRouting"
+
+const projects = [
+  { id: "p1", title: "Alpha", plan_goal_id: "g1" },
+  { id: "p2", title: "Beta", plan_goal_id: "g2" },
+  { id: "p3", title: "Legacy", plan_goal_id: null },
+]
+const planGoals = [{ id: "g1", title: "Q4 Growth" }]
+
+describe("CommandCenter contextRouting", () => {
+  test("enforces all 4 plan <-> collab rules and clear/fallback", () => {
+    equal(
+      switchViewTarget("collab", { view: "plan", selectedPlanGoalId: "g1" })
+        .href,
+      "/collab?goal=g1",
+    )
+    equal(
+      planGoalToCollabTarget("g1", { quarter: "2026 Q4" }).href,
+      "/collab?goal=g1&quarter=2026+Q4",
+    )
+    equal(projectChipToCollabTarget("p1").href, "/collab/project/p1")
+    equal(
+      collabBackToPlanTarget({ focusedProjectId: "p1", projects }).href,
+      "/plan/goal/g1",
+    )
+    equal(
+      switchViewTarget(
+        "plan",
+        { view: "collab", focusedProjectId: "p1" },
+        projects,
+      ).href,
+      "/plan/goal/g1",
+    )
+    equal(
+      switchViewTarget(
+        "plan",
+        { view: "collab", filterPlanGoalId: "g2" },
+        projects,
+      ).href,
+      "/plan/goal/g2",
+    )
+    equal(switchViewTarget("collab", { view: "plan" }).href, "/collab")
+    equal(switchViewTarget("plan", { view: "collab" }, projects).href, "/plan")
+    equal(
+      collabBackToPlanTarget({ focusedProjectId: "p3", projects }).href,
+      "/plan",
+    )
+    equal(clearContextTarget().href, "/collab")
+  })
+
+  test("preserves backward-compatible /collab?goal=<CollabGoal.id>&tab=&patch=&draft=", () => {
+    const s = {
+      goal: "p3",
+      tab: "approvals",
+      patch: "patch-9",
+      draft: "draft-2",
+    }
+    deepEqual(validateCollabSearch(s), s)
+    deepEqual(
+      validateCollabSearch({ goal: "p3", tab: "bad", patch: "", draft: "" }),
+      { goal: "p3" },
+    )
+
+    const leg = resolveCollabContext({ goalParam: "p3", projects })
+    deepEqual(leg, { focusedProjectId: "p3", source: "legacy-goal-query" })
+    deepEqual(describeActiveContext(leg, projects, planGoals), {
+      kind: "project",
+      id: "p3",
+      label: "Legacy",
+    })
+
+    const planCtx = resolveCollabContext({ goalParam: "g1", projects })
+    deepEqual(planCtx, { filterPlanGoalId: "g1", source: "plan-goal-query" })
+    deepEqual(
+      filterProjectsByContext(projects, planCtx).map((p) => p.id),
+      ["p1"],
+    )
+    deepEqual(describeActiveContext(planCtx, projects, planGoals), {
+      kind: "goal",
+      id: "g1",
+      label: "Q4 Growth",
+    })
+    deepEqual(
+      filterProjectsByContext(projects, resolveCollabContext({ projects })).map(
+        (p) => p.id,
+      ),
+      ["p1", "p2", "p3"],
+    )
+  })
+
+  test("keeps existing approval and draft on collab navigation", () => {
+    const ctx = resolveCollabContext({ goalParam: "p1", projects })
+    const dest = switchViewTarget(
+      "collab",
+      {
+        view: "collab",
+        focusedProjectId: ctx.focusedProjectId,
+        tab: "approvals",
+        patch: "patch-9",
+        draft: "draft-2",
+      },
+      projects,
+    )
+    const s = dest.search && "patch" in dest.search ? dest.search : undefined
+    equal(s?.patch, "patch-9")
+    equal(s?.draft, "draft-2")
+  })
+
+  test("overview /collab to plan does not inherit project and project route keeps query context", () => {
+    equal(switchViewTarget("plan", { view: "collab" }, projects).to, "/plan")
+    const r = resolveCollabContext({ routeProjectId: "p1", projects })
+    deepEqual([r.focusedProjectId, r.source], ["p1", "project-route"])
+    const q = {
+      view: "collab" as const,
+      focusedProjectId: "p1",
+      source: r.source,
+      q: "Beta",
+    }
+    equal(
+      switchViewTarget("collab", q, projects).href,
+      "/collab/project/p1?q=Beta",
+    )
+  })
+})

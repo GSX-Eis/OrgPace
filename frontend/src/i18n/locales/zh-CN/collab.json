@@ -277,5 +277,41 @@
     "opNotePrefix": "备注：{{note}}",
     "opRedacted": "跨部门调整提议（已按策略脱敏）",
     "opFallback": "协作变更提议"
+  },
+  "commandCenter": {
+    "viewSwitchAria": "调度指挥台视角切换",
+    "tabPlan": "规划",
+    "tabCollab": "协同",
+    "quarterLabel": "季度",
+    "searchPlaceholder": "搜索目标 / 项目 / 文档…",
+    "searchAria": "搜索目标、项目或文档",
+    "filterGoalChip": "筛选：目标「{{label}}」",
+    "focusProjectChip": "聚焦：项目「{{label}}」",
+    "clearContext": "清除筛选返回全景",
+    "agentEntry": "AI 调度",
+    "agentEntryAria": "打开协同调度视角",
+    "backToPlan": "← 回规划看目标",
+    "goToCollab": "去协同看排期 →",
+    "planShellTitle": "战略规划视角",
+    "planShellSelected": "当前定位目标：{{goalId}}",
+    "planShellHint": "规划目标树、KR 进度聚合与文档沉淀将在下一阶段接入真实规划树服务，当前可切换至协同视角查看项目排期与关键路径。",
+    "planShellOverview": "请选择目标或点击下方按钮前往协同视角查看全局排期。",
+    "projectNotFoundOrFiltered": "未找到当前聚焦的项目，或当前搜索条件未匹配该项目。"
+  },
+  "gantt": {
+    "title": "按日排期甘特 · 关键路径",
+    "empty": "暂无可展示的按日排期数据。",
+    "legendNormal": "常规任务",
+    "legendCritical": "关键路径",
+    "legendBlocker": "卡点阻塞",
+    "legendCritline": "临界路径",
+    "legendToday": "今日",
+    "weekPrefix": "W{{week}}",
+    "toggleExpand": "展开或收起层级",
+    "daysSpan": "{{days}} 天",
+    "blockerOverdue": "超期（晚于目标截止日 {{targetEnd}}）",
+    "blockerDependency": "受上游依赖「{{source}}」阻塞",
+    "blockerConflict": "资源冲突（{{person}} · {{week}}）",
+    "detailClose": "关闭详情"
   }
 }

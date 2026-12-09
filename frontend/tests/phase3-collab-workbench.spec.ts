@@ -327,7 +327,7 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   await workDrawer.getByLabel("补充说明").fill("手工创建")
   await workDrawer.getByRole("button", { name: "提交工作项" }).click()
   await expect(workDrawer).toHaveCount(0)
-  await expect(page.getByText("接口方案设计")).toBeVisible()
+  await expect(page.getByText("接口方案设计").first()).toBeVisible()
 
   const goalId = new URL(page.url()).searchParams.get("goal")!
   expect(goalId).toBeTruthy()
@@ -433,7 +433,7 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   // Verify 3 tabs render and read-only RT delay simulation does not mutate backend schedule.
   await signIn(tokens.get("A1")!)
   await page.goto(`/collab?goal=${goalId}`)
-  await expect(page.getByText("联调集成测试")).toBeVisible()
+  await expect(page.getByText("联调集成测试").first()).toBeVisible()
   await page.getByRole("tab", { name: "负荷" }).click()
   await expect(page.getByText("能力维度产能瓶颈")).toBeVisible()
   await page.getByRole("tab", { name: "依赖与影响" }).click()

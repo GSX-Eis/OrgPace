@@ -16,6 +16,19 @@ import {
   type PatchProposeInput,
   type WorkKind,
 } from "@/client"
+import { CommandCenterTopbar } from "@/components/CommandCenter/CommandCenterTopbar"
+import {
+  type CollabSearchParams,
+  type CollabTab,
+  type CommandCenterDestination,
+  clearContextTarget,
+  collabBackToPlanTarget,
+  describeActiveContext,
+  filterProjectsByContext,
+  type ProjectRouteRef,
+  resolveCollabContext,
+  switchViewTarget,
+} from "@/components/CommandCenter/contextRouting"
 import { TopbarActions } from "@/components/Common/TopbarSlot"
 import {
   SectionCard,
@@ -46,13 +59,8 @@ import {
 import { ScheduleTab } from "./ScheduleTab"
 import { WorkloadTab } from "./WorkloadTab"
 
-export type CollabTab = "schedule" | "workload" | "dependency" | "approvals"
-export type CollabSearch = {
-  goal?: string
-  tab?: CollabTab
-  patch?: string
-  draft?: string
-}
+export type { CollabTab }
+export type CollabSearch = CollabSearchParams
 export const INVITE_ROLES = [
   "execution",
   "co_design",
@@ -532,17 +540,25 @@ function DraftCardBanner(p: {
 export function CollabWorkbench({
   orgId,
   selectedGoalId,
+  focusedProjectId,
   activeTab,
   selectedPatchId,
   draftCardId,
+  quarter,
+  searchQuery,
   onSearchChange,
+  onNavigateCommandCenter,
 }: {
   orgId: string
   selectedGoalId?: string
+  focusedProjectId?: string
   activeTab?: CollabTab
   selectedPatchId?: string
   draftCardId?: string
+  quarter?: string
+  searchQuery?: string
   onSearchChange: (next: CollabSearch) => void
+  onNavigateCommandCenter?: (dest: CommandCenterDestination) => void
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
@@ -557,8 +573,21 @@ export function CollabWorkbench({
     queryKey: collabKeys.goals(orgId),
     queryFn: async () => (await CollabService.listCollabGoals({ path })).data,
   })
-  const goals = goalsQuery.data ?? []
-  const currentGoalId = resolveGoalId(goals, selectedGoalId)
+  const allGoals = (goalsQuery.data ?? []) as (NonNullable<
+    typeof goalsQuery.data
+  >[number] &
+    ProjectRouteRef)[]
+  const resolvedCtx = resolveCollabContext({
+    routeProjectId: focusedProjectId,
+    goalParam: selectedGoalId,
+    projects: allGoals,
+  })
+  const goals = filterProjectsByContext(allGoals, resolvedCtx, searchQuery)
+  const currentGoalId = resolvedCtx.focusedProjectId
+    ? goals.some((g) => g.id === resolvedCtx.focusedProjectId)
+      ? resolvedCtx.focusedProjectId
+      : undefined
+    : resolveGoalId(goals)
   const detailQuery = useQuery({
     queryKey: collabKeys.goal(orgId, currentGoalId ?? ""),
     queryFn: async () =>
@@ -651,9 +680,27 @@ export function CollabWorkbench({
   if (goalsQuery.isError)
     return wrap(<ProfileError retry={() => goalsQuery.refetch()} />)
 
+  const currentPlanGoalId =
+    allGoals.find((g) => g.id === currentGoalId)?.plan_goal_id ??
+    resolvedCtx.filterPlanGoalId
+  const sharedSearch = {
+    ...(quarter ? { quarter } : {}),
+    ...(searchQuery ? { q: searchQuery } : {}),
+  }
+  const goCC = (dest: CommandCenterDestination) =>
+    onNavigateCommandCenter
+      ? onNavigateCommandCenter(dest)
+      : dest.to === "/collab"
+        ? onSearchChange(dest.search ?? {})
+        : undefined
+
   const detailBody = !currentGoalId ? (
     <p className="text-sm text-muted-foreground">
-      {t("collab.selectGoalPrompt")}
+      {t(
+        resolvedCtx.focusedProjectId
+          ? "collab.commandCenter.projectNotFoundOrFiltered"
+          : "collab.selectGoalPrompt",
+      )}
     </p>
   ) : detailQuery.isPending ? (
     <ProfileLoading />
@@ -663,11 +710,30 @@ export function CollabWorkbench({
     <>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-base font-semibold">{d.title}</h2>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {badge(d.status)}
           <Badge variant="secondary">
             {t("collab.worksCount", { count: d.works?.length ?? 0 })}
           </Badge>
+          {currentPlanGoalId && onNavigateCommandCenter && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                goCC(
+                  collabBackToPlanTarget({
+                    focusedProjectId: currentGoalId,
+                    filterPlanGoalId: resolvedCtx.filterPlanGoalId,
+                    projects: allGoals,
+                    search: sharedSearch,
+                  }),
+                )
+              }
+            >
+              {t("collab.commandCenter.backToPlan")}
+            </Button>
+          )}
         </div>
       </div>
       {d.description && (
@@ -740,12 +806,63 @@ export function CollabWorkbench({
   ]
   const doneDraft = async (goal?: string, patch?: string) => {
     if (patch) await refresh()
-    const keep = { goal: currentGoalId, tab: activeTab, patch: selectedPatchId }
+    const keep = {
+      goal: selectedGoalId,
+      tab: activeTab,
+      patch: selectedPatchId,
+      ...sharedSearch,
+    }
     onSearchChange(patch ? { goal, tab: "approvals", patch } : keep)
   }
 
   return wrap(
     <>
+      <CommandCenterTopbar
+        activeView="collab"
+        quarter={quarter}
+        searchQuery={searchQuery}
+        onQuarterChange={(next) =>
+          onSearchChange({
+            goal: selectedGoalId,
+            tab: activeTab,
+            patch: selectedPatchId,
+            draft: draftCardId,
+            quarter: next,
+            q: searchQuery,
+          })
+        }
+        onSearchQueryChange={(next) =>
+          onSearchChange({
+            goal: selectedGoalId,
+            tab: activeTab,
+            patch: selectedPatchId,
+            draft: draftCardId,
+            quarter,
+            q: next || undefined,
+          })
+        }
+        contextChip={describeActiveContext(resolvedCtx, allGoals)}
+        onClearContext={() => goCC(clearContextTarget(sharedSearch))}
+        onSwitchView={(view) =>
+          goCC(
+            switchViewTarget(
+              view,
+              {
+                view: "collab",
+                source: resolvedCtx.source,
+                focusedProjectId: resolvedCtx.focusedProjectId,
+                filterPlanGoalId: resolvedCtx.filterPlanGoalId,
+                quarter,
+                q: searchQuery,
+                tab: activeTab,
+                patch: selectedPatchId,
+                draft: draftCardId,
+              },
+              allGoals,
+            ),
+          )
+        }
+      />
       <TopbarActions>
         <Button size="sm" onClick={() => setGoalOpen(true)}>
           <Plus aria-hidden="true" />
@@ -790,7 +907,9 @@ export function CollabWorkbench({
                 <li key={g.id}>
                   <button
                     type="button"
-                    onClick={() => onSearchChange({ goal: g.id, tab })}
+                    onClick={() =>
+                      onSearchChange({ goal: g.id, tab, ...sharedSearch })
+                    }
                     aria-current={g.id === currentGoalId ? "true" : undefined}
                     className={`w-full rounded-md border p-2.5 text-left transition-colors ${g.id === currentGoalId ? "border-primary bg-primary/5" : "border-surface-border hover:bg-muted/50"}`}
                   >
@@ -815,9 +934,10 @@ export function CollabWorkbench({
             value={tab}
             onValueChange={(next) =>
               onSearchChange({
-                goal: currentGoalId,
+                goal: selectedGoalId,
                 tab: next as CollabTab,
                 patch: next === "approvals" ? selectedPatchId : undefined,
+                ...sharedSearch,
               })
             }
           >
@@ -835,6 +955,22 @@ export function CollabWorkbench({
                   orgId={orgId}
                   goalId={currentGoalId!}
                   goalDetail={d}
+                  planGoalId={currentPlanGoalId}
+                  focusedProjectId={resolvedCtx.focusedProjectId}
+                  onBackToPlan={
+                    onNavigateCommandCenter
+                      ? (pid, pgid) =>
+                          goCC(
+                            collabBackToPlanTarget({
+                              focusedProjectId: pid,
+                              filterPlanGoalId:
+                                pgid ?? resolvedCtx.filterPlanGoalId,
+                              projects: allGoals,
+                              search: sharedSearch,
+                            }),
+                          )
+                      : undefined
+                  }
                 />,
               )}
             </TabsContent>
