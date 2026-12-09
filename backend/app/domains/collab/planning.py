@@ -751,16 +751,15 @@ _NAME_KEYS = frozenset(
     "display_name name owner_name author_name actor actor_name "
     "member_name assignee_name".split()
 )
-_NON_PERSON_UUID_KEYS = frozenset("work_id project_id goal_id plan_goal_id".split())
-_SAFE_SCALAR_KEYS = (
-    frozenset(
-        "status old_status new_status tracking_state priority kind suggestion_kind "
-        "mode role allocation_percent old_allocation_percent new_allocation_percent "
-        "auto_execute_enabled is_critical count percent window_start window_end "
-        "start_date end_date target_start target_end week_start week_end".split()
-    )
-    | _NON_PERSON_UUID_KEYS
+_NUM_BOOL_KEYS = frozenset(
+    "allocation_percent old_allocation_percent new_allocation_percent "
+    "auto_execute_enabled is_critical count percent".split()
 )
+_DATE_KEYS = frozenset(
+    "window_start window_end start_date end_date target_start target_end "
+    "week_start week_end".split()
+)
+_BIZ_UUID_KEYS = frozenset("work_id project_id goal_id plan_goal_id".split())
 _CONTAINER_KEYS = frozenset(
     "items commitments changes slots weeks before after from to old new "
     "schedule workload affected_projects affected_project_ids".split()
@@ -768,6 +767,10 @@ _CONTAINER_KEYS = frozenset(
 _SAFE_ROLES = frozenset(
     "project_owner assignee moved_member source_owner target_owner "
     "member manager affected_member owner".split()
+)
+_SAFE_ACTIONS = frozenset(
+    "collab.dispatch_adopted collab.dispatch_auto_executed collab.dispatch_auto_toggled "
+    "wake_downstream critical_path_blocker load_rebalance auto_execute_toggle".split()
 )
 _SAFE_TRIGGERS = frozenset(
     {
@@ -778,8 +781,35 @@ _SAFE_TRIGGERS = frozenset(
         "auto_execute_toggle",
     }
 )
-_ACTION_RE = re.compile(r"^collab\.dispatch_[a-z0-9_]+$")
-_SAFE_CODE_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
+_ST_VALS = frozenset(
+    "open in_progress done blocked cancelled pending adopted auto_executed "
+    "ignored free full active archived".split()
+)
+_ENUM_KEY_VALUES: Mapping[str, frozenset[str]] = {
+    "status": _ST_VALS,
+    "old_status": _ST_VALS,
+    "new_status": _ST_VALS,
+    "tracking_state": frozenset(
+        "on_track at_risk delayed blocked completed not_started".split()
+    ),
+    "priority": frozenset("low medium high urgent critical".split()),
+    "kind": frozenset(
+        "north_star objective key_result wake_downstream "
+        "critical_path_blocker load_rebalance auto_execute_toggle".split()
+    ),
+    "suggestion_kind": frozenset(
+        "north_star objective key_result wake_downstream "
+        "critical_path_blocker load_rebalance auto_execute_toggle".split()
+    ),
+    "mode": frozenset("suggest auto".split()),
+    "role": _SAFE_ROLES,
+}
+_ALL_SAFE_ENUMS = frozenset().union(
+    *_ENUM_KEY_VALUES.values(), _SAFE_ACTIONS, _SAFE_TRIGGERS
+)
+_ISO_DT_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})?)?$"
+)
 
 
 @dataclass(slots=True)
@@ -790,7 +820,6 @@ class _AuditVis:
     restricted: bool
     emps: Mapping[UUID, om.Employee]
     u_map: Mapping[UUID, om.Employee | None]
-    hid_ids: frozenset[str]
     placeholder: str
 
 
@@ -803,28 +832,7 @@ def _build_audit_vis(
     placeholder: str,
 ) -> _AuditVis:
     restricted = vis != cp.VisibilityMode.OPEN and not principal.is_org_admin and not gp
-    hid_e = {
-        str(k)
-        for k, e in emps.items()
-        if restricted and not queries._can(principal, vis, e, gp)
-    }
-    hid_u = {
-        str(u)
-        for u, emp in u_map.items()
-        if restricted
-        and u != principal.user_id
-        and not queries._can(principal, vis, emp, gp)
-    }
-    return _AuditVis(
-        principal,
-        vis,
-        gp,
-        restricted,
-        emps,
-        u_map,
-        frozenset(hid_e | hid_u),
-        placeholder,
-    )
+    return _AuditVis(principal, vis, gp, restricted, emps, u_map, placeholder)
 
 
 def _resolve_pid(
@@ -849,47 +857,37 @@ def _resolve_pid(
 
 
 def _is_iso_dt(s: str) -> bool:
-    if len(s) < 10:
+    if not _ISO_DT_RE.fullmatch(s):
         return False
     try:
-        date.fromisoformat(s)
-        return True
-    except ValueError:
-        pass
-    try:
-        datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if len(s) == 10:
+            date.fromisoformat(s)
+        else:
+            datetime.fromisoformat(s.replace("Z", "+00:00"))
         return True
     except ValueError:
         return False
-
-
-def _is_safe_scalar(val: JsonValue, av: _AuditVis, *, key: str | None = None) -> bool:
-    if val is None or isinstance(val, bool | int | float):
-        return True
-    if not isinstance(val, str):
-        return False
-    if val == "":
-        return True
-    if key == "role":
-        return val in _SAFE_ROLES
-    if key in _NON_PERSON_UUID_KEYS and (uid := parse_id(val)) is not None:
-        return str(uid) not in av.hid_ids
-    return _is_iso_dt(val) or bool(_SAFE_CODE_RE.fullmatch(val))
 
 
 def _project_val(
-    val: JsonValue, av: _AuditVis, pt: Mapping[UUID, str]
+    val: JsonValue,
+    av: _AuditVis,
+    pt: Mapping[UUID, str],
+    valid_work_ids: frozenset[UUID] = frozenset(),
+    valid_plan_goal_ids: frozenset[UUID] = frozenset(),
 ) -> tuple[JsonValue, bool]:
     if val is None or isinstance(val, bool | int | float):
         return val, False
     if not av.restricted:
         return val, False
     if isinstance(val, str):
-        if _is_safe_scalar(val, av):
+        if val == "" or _is_iso_dt(val) or val in _ALL_SAFE_ENUMS:
             return val, False
         return av.placeholder, True
     if isinstance(val, list):
-        pairs = [_project_val(x, av, pt) for x in val]
+        pairs = [
+            _project_val(x, av, pt, valid_work_ids, valid_plan_goal_ids) for x in val
+        ]
         return [p[0] for p in pairs], any(p[1] for p in pairs)
     if isinstance(val, Mapping):
         row_hid, row_emp = False, None
@@ -920,11 +918,38 @@ def _project_val(
                     d[ks] = row_emp.display_name
                 else:
                     d[ks], red = av.placeholder, True
-            elif ks in _SAFE_SCALAR_KEYS:
-                if _is_safe_scalar(v, av, key=ks):
+            elif ks in _NUM_BOOL_KEYS:
+                if v is None or isinstance(v, bool | int | float):
                     d[ks] = v
                 else:
                     red = True
+            elif ks in _DATE_KEYS:
+                if v is None or (isinstance(v, str) and _is_iso_dt(v)):
+                    d[ks] = v
+                else:
+                    red = True
+            elif ks in _ENUM_KEY_VALUES:
+                allowed = _ENUM_KEY_VALUES[ks]
+                if v is None or (isinstance(v, str) and v in allowed):
+                    d[ks] = v
+                else:
+                    red = True
+            elif ks in _BIZ_UUID_KEYS:
+                if v is None:
+                    d[ks] = None
+                else:
+                    uid = parse_id(v)
+                    valid_set = (
+                        valid_work_ids
+                        if ks == "work_id"
+                        else valid_plan_goal_ids
+                        if ks == "plan_goal_id"
+                        else pt
+                    )
+                    if uid is not None and uid in valid_set:
+                        d[ks] = str(uid)
+                    else:
+                        red = True
             elif ks == "affected_project_ids" and isinstance(v, list):
                 pids: list[JsonValue] = []
                 for item in v:
@@ -934,7 +959,7 @@ def _project_val(
                         red = True
                 d[ks] = pids
             elif ks in _CONTAINER_KEYS:
-                rv, rr = _project_val(v, av, pt)
+                rv, rr = _project_val(v, av, pt, valid_work_ids, valid_plan_goal_ids)
                 d[ks], red = rv, (red or rr)
             else:
                 red = True
@@ -988,9 +1013,7 @@ def _resolve_audit_people(
 def _safe_action(raw: object, fallback: str, *, restricted: bool) -> tuple[str, bool]:
     if not restricted:
         return (raw if isinstance(raw, str) else fallback), False
-    if isinstance(raw, str) and (
-        raw == fallback or _ACTION_RE.fullmatch(raw) or raw in _SAFE_TRIGGERS - {""}
-    ):
+    if isinstance(raw, str) and raw in _SAFE_ACTIONS:
         return raw, False
     return fallback, True
 
@@ -1010,6 +1033,38 @@ def _safe_trigger(
     return fb, True
 
 
+def _collect_biz_ids(
+    val: object, projs: set[UUID], works: set[UUID], pg_ids: set[UUID]
+) -> None:
+    if isinstance(val, list):
+        for x in val:
+            _collect_biz_ids(x, projs, works, pg_ids)
+    elif isinstance(val, Mapping):
+        for k, v in val.items():
+            ks = str(k)
+            if ks in ("project_id", "goal_id") and (u := parse_id(v)) is not None:
+                projs.add(u)
+            elif ks == "work_id" and (u := parse_id(v)) is not None:
+                works.add(u)
+            elif ks == "plan_goal_id" and (u := parse_id(v)) is not None:
+                pg_ids.add(u)
+            elif ks == "affected_project_ids" and isinstance(v, list):
+                projs.update(u for x in v if (u := parse_id(x)) is not None)
+            elif ks in _CONTAINER_KEYS:
+                _collect_biz_ids(v, projs, works, pg_ids)
+
+
+def _existing_ids(
+    db: Session, model: Any, oid: UUID, cands: set[UUID]
+) -> frozenset[UUID]:
+    if not cands:
+        return frozenset()
+    rows = db.exec(
+        select(model.id).where(model.org_id == oid, col(model.id).in_(list(cands)))
+    ).all()
+    return frozenset(rows)
+
+
 def _audit_item(
     e: AuditEvent,
     principal: Principal,
@@ -1022,6 +1077,8 @@ def _audit_item(
     placeholder: str,
     *,
     audit_vis: _AuditVis | None = None,
+    valid_work_ids: frozenset[UUID] = frozenset(),
+    valid_plan_goal_ids: frozenset[UUID] = frozenset(),
 ) -> DispatchAuditOut:
     av_ctx = audit_vis or _build_audit_vis(principal, vis, emps, u_map, gp, placeholder)
     det = e.details
@@ -1072,8 +1129,20 @@ def _audit_item(
         det.get("suggestion_kind"),
         restricted=av_ctx.restricted,
     )
-    bv, br = _project_val(det["before"] if "before" in det else None, av_ctx, pt)
-    av_val, ar = _project_val(det["after"] if "after" in det else None, av_ctx, pt)
+    bv, br = _project_val(
+        det["before"] if "before" in det else None,
+        av_ctx,
+        pt,
+        valid_work_ids,
+        valid_plan_goal_ids,
+    )
+    av_val, ar = _project_val(
+        det["after"] if "after" in det else None,
+        av_ctx,
+        pt,
+        valid_work_ids,
+        valid_plan_goal_ids,
+    )
     out_d: dict[str, Any] = {
         "id": e.id,
         "event_action": e.action,
@@ -1123,12 +1192,28 @@ def list_dispatch_audits(
             if any(p == project_id for p, _ in _extract_proj_refs(ev))
         )
         events = list(islice(gen, limit))
-    pt = _proj_titles(
-        session, oid, {pid for e in events for pid, _ in _extract_proj_refs(e) if pid}
-    )
+    c_projs = {pid for e in events for pid, _ in _extract_proj_refs(e) if pid}
+    c_works: set[UUID] = set()
+    c_pgs: set[UUID] = set()
+    for e in events:
+        _collect_biz_ids(e.details, c_projs, c_works, c_pgs)
+    pt = _proj_titles(session, oid, c_projs)
+    v_works = _existing_ids(session, cm.CollabWork, oid, c_works)
+    v_pgs = _existing_ids(session, cm.CollabPlanGoal, oid, c_pgs)
     items = tuple(
         _audit_item(
-            e, principal, vis, emps, u_map, gp, pt, {}, placeholder, audit_vis=av_ctx
+            e,
+            principal,
+            vis,
+            emps,
+            u_map,
+            gp,
+            pt,
+            {},
+            placeholder,
+            audit_vis=av_ctx,
+            valid_work_ids=v_works,
+            valid_plan_goal_ids=v_pgs,
         )
         for e in events
     )

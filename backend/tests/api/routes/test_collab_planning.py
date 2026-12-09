@@ -379,39 +379,47 @@ def test_b1_audit_redaction_allowlist_and_unknown_identity(env: _Env) -> None:
         ),
     }
     u_map: dict[UUID, om.Employee | None] = {ea.uid: emps[ea.eid], eb.uid: emps[eb.eid]}
-    ghost_id, ghost_nm = uuid4(), "离职未入库历史人员"
+    ghost_id = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+    ghost_nm, uname = "离职未入库历史人员", "alice.smith"
+    wid_ok, pg_ok = uuid4(), uuid4()
+    base_det: dict[str, Any] = {
+        "actor": "未知操作者",
+        "suggestion_kind": "wake_downstream",
+        "action": f"调度 {ghost_nm} ({ghost_id})",
+        "trigger": f"触发 {ghost_nm}",
+        "affected_projects": [
+            {"title": f"隐秘项目 {ghost_nm}"},
+            {"project_id": str(env.pa)},
+        ],
+        "affected_people": [
+            {"employee_id": str(ea.eid), "role": f"临时负责 {ghost_nm}"},
+            {"employee_id": str(ea.eid), "role": "project_owner"},
+        ],
+        "before": {
+            "employee_id": str(ea.eid),
+            "display_name": "非规范别名",
+            "status": "pending",
+            "suggestion_kind": "wake_downstream",
+            "window_start": "2027-01-04",
+            "project_id": str(env.pa),
+            "work_id": str(wid_ok),
+            "plan_goal_id": str(pg_ok),
+            "allocation_percent": 40,
+            "auto_execute_enabled": False,
+            "count": 0,
+            "note": f"备注 {ghost_nm} {ghost_id}",
+            "unlisted_secret": "leak",
+        },
+        "after": f"转派完成 {ghost_nm} ({ghost_id})",
+        "mode": "suggest",
+    }
     ev = AuditEvent(
         org_id=env.oid,
         actor_type=ActorKind.USER,
         actor_id=str(uuid4()),
         action="collab.dispatch_adopted",
         target_type="collab_dispatch_suggestion",
-        details={
-            "actor": "未知操作者",
-            "suggestion_kind": "wake_downstream",
-            "action": f"调度 {ghost_nm} ({ghost_id})",
-            "trigger": f"触发 {ghost_nm}",
-            "affected_projects": [
-                {"title": f"隐秘项目 {ghost_nm}"},
-                {"project_id": str(env.pa)},
-            ],
-            "affected_people": [
-                {"employee_id": str(ea.eid), "role": f"临时负责 {ghost_nm}"},
-                {"employee_id": str(ea.eid), "role": "project_owner"},
-            ],
-            "before": {
-                "employee_id": str(ea.eid),
-                "display_name": "非规范别名",
-                "status": "pending",
-                "allocation_percent": 40,
-                "auto_execute_enabled": False,
-                "count": 0,
-                "note": f"备注 {ghost_nm} {ghost_id}",
-                "unlisted_secret": "leak",
-            },
-            "after": f"转派完成 {ghost_nm} ({ghost_id})",
-            "mode": "suggest",
-        },
+        details=base_det,
     )
     out = planning._audit_item(
         ev,
@@ -423,9 +431,10 @@ def test_b1_audit_redaction_allowlist_and_unknown_identity(env: _Env) -> None:
         {env.pa: "调度引擎"},
         {},
         "Hidden",
+        valid_work_ids=frozenset({wid_ok}),
+        valid_plan_goal_ids=frozenset({pg_ok}),
     )
-    assert out.has_redacted_cross_department is True
-    assert out.actor == "Hidden"
+    assert out.has_redacted_cross_department is True and out.actor == "Hidden"
     assert out.action == "collab.dispatch_adopted" and out.trigger == "wake_downstream"
     assert [(x.display_name, x.role) for x in out.affected_people] == [
         (ea.name, None),
@@ -438,17 +447,60 @@ def test_b1_audit_redaction_allowlist_and_unknown_identity(env: _Env) -> None:
         "employee_id": str(ea.eid),
         "display_name": ea.name,
         "status": "pending",
+        "suggestion_kind": "wake_downstream",
+        "window_start": "2027-01-04",
+        "project_id": str(env.pa),
+        "work_id": str(wid_ok),
+        "plan_goal_id": str(pg_ok),
         "allocation_percent": 40,
         "auto_execute_enabled": False,
         "count": 0,
     }
     assert out.before["auto_execute_enabled"] is False and out.before["count"] == 0
     assert out.after == "Hidden"
+    for bad in (ghost_id, uname):
+        ev_m = AuditEvent(
+            org_id=env.oid,
+            actor_type=ActorKind.AGENT,
+            actor_id="agent-auto",
+            action="collab.dispatch_auto_executed",
+            target_type="collab_dispatch_suggestion",
+            details={
+                "before": {
+                    "status": bad,
+                    "work_id": bad,
+                    "project_id": bad,
+                    "plan_goal_id": bad,
+                    "allocation_percent": bad,
+                },
+                "after": bad,
+                "mode": "auto",
+            },
+        )
+        m_out = planning._audit_item(
+            ev_m,
+            p,
+            policy.VisibilityMode.DEPARTMENT_SCOPED,
+            emps,
+            u_map,
+            False,
+            {env.pa: "调度引擎"},
+            {},
+            "Hidden",
+            valid_work_ids=frozenset({wid_ok}),
+            valid_plan_goal_ids=frozenset({pg_ok}),
+        )
+        assert (
+            m_out.has_redacted_cross_department is True
+            and m_out.before == {}
+            and m_out.after == "Hidden"
+            and bad not in m_out.model_dump_json()
+        )
     serialized = out.model_dump_json()
     for secret in (
         str(eb.eid),
         eb.name,
-        str(ghost_id),
+        ghost_id,
         ghost_nm,
         "未知操作者",
         "隐秘项目",
