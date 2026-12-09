@@ -981,3 +981,263 @@ def test_staffing_conflict_rollback_and_concurrency(
         and pg_db.auto_execute_enabled is False
         and _counts(db, env.oid) == cnts0
     )
+
+
+def test_complete_work_auth_tenant_state_and_non_human(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    pg_act, pg_term = uuid4(), uuid4()
+    w_open, w_done, w_canc, w_term = uuid4(), uuid4(), uuid4(), uuid4()
+    _goal(db, env.oid, pg_act, "CWAct", env.refs["mgr"].uid, D1, D2, did=env.da)
+    _goal(
+        db,
+        env.oid,
+        pg_term,
+        "CWTerm",
+        env.refs["mgr"].uid,
+        D1,
+        D2,
+        did=env.da,
+        st=cm.GoalStatus.COMPLETED,
+    )
+    db.flush()
+    for gid, wid, st in (
+        (pg_act, w_open, cm.WorkStatus.OPEN),
+        (pg_act, w_done, cm.WorkStatus.DONE),
+        (pg_act, w_canc, cm.WorkStatus.CANCELLED),
+        (pg_term, w_term, cm.WorkStatus.OPEN),
+    ):
+        _wk(db, env.oid, gid, wid, f"cw-{wid.hex[:4]}", st, D1, D2)
+    db.commit()
+
+    cnts_o, cnts_f, w_sts = (
+        _counts(db, env.oid),
+        _counts(db, env.foid),
+        _wsts(db, env.oid),
+    )
+    for role, wid, use_foreign_org, expected in (
+        ("for", w_open, False, 404),
+        ("for", w_open, True, 404),
+        ("ea", w_open, False, 403),
+        ("mgr_b", w_open, False, 403),
+        ("mgr", w_done, False, 409),
+        ("mgr", w_canc, False, 409),
+        ("mgr", w_term, False, 409),
+    ):
+        assert (
+            _st(
+                client,
+                env,
+                role,
+                "POST",
+                f"/works/{wid}/complete",
+                oid=env.foid if use_foreign_org else env.oid,
+            )
+            == expected
+        )
+    for actor_kind in (ActorKind.AGENT, ActorKind.SYSTEM_WORKER):
+        non_user = Principal(actor_kind, env.oid, None, None, True, frozenset())
+        with pytest.raises(de.cp.CollabForbidden):
+            de.complete_work(non_user, db, w_open)
+    db.expire_all()
+    assert (
+        _wsts(db, env.oid) == w_sts
+        and _counts(db, env.oid) == cnts_o
+        and _counts(db, env.foid) == cnts_f
+    )
+
+
+@pytest.mark.parametrize("init_st", [cm.WorkStatus.OPEN, cm.WorkStatus.IN_PROGRESS])
+def test_complete_work_manual_updates_progress_and_queues_wake(
+    env: _Env, client: TestClient, db: Session, init_st: cm.WorkStatus
+) -> None:
+    pg_id, g_id, w_up, w_dn = uuid4(), uuid4(), uuid4(), uuid4()
+    db.add(
+        cm.CollabPlanGoal(
+            id=pg_id,
+            org_id=env.oid,
+            kind=cm.PlanGoalKind.OBJECTIVE,
+            quarter="2026 Q4",
+            title=f"Plan-{init_st.value}",
+            owner_user_id=env.refs["mgr"].uid,
+        )
+    )
+    db.flush()
+    db.add(
+        cm.CollabGoal(
+            id=g_id,
+            org_id=env.oid,
+            title=f"Proj-{init_st.value}",
+            target_start=D1,
+            target_end=D2,
+            status=cm.GoalStatus.ACTIVE,
+            owner_user_id=env.refs["mgr"].uid,
+            context_department_id=env.da,
+            plan_goal_id=pg_id,
+            auto_execute_enabled=False,
+        )
+    )
+    db.flush()
+    _wk(db, env.oid, g_id, w_up, "ManualUp", init_st, D1, D1 + timedelta(days=2))
+    _wk(
+        db,
+        env.oid,
+        g_id,
+        w_dn,
+        "ManualDn",
+        cm.WorkStatus.OPEN,
+        D1 + timedelta(days=3),
+        D2,
+    )
+    db.flush()
+    _rel(db, env.oid, g_id, w_up, w_dn)
+    db.commit()
+
+    assert (
+        _js(client, env, "mgr", "GET", f"/plan-goals/{pg_id}")["progress_percent"] == 0
+    )
+    res = _js(client, env, "mgr", "POST", f"/works/{w_up}/complete")
+    assert res["id"] == str(w_up) and res["status"] == "done"
+
+    aud = db.exec(
+        select(AuditEvent).where(
+            AuditEvent.org_id == env.oid,
+            AuditEvent.action == "collab.work_completed",
+            AuditEvent.target_id == str(w_up),
+        )
+    ).one()
+    assert aud.target_type == "collab_work" and aud.details == {
+        "goal_id": str(g_id),
+        "work_id": str(w_up),
+        "previous_status": init_st.value,
+        "status": "done",
+    }
+    assert (
+        _js(client, env, "mgr", "GET", f"/plan-goals/{pg_id}")["progress_percent"] == 50
+    )
+    ov = _ov(client, env, "mgr", g_id)
+    assert any(
+        s["work_id"] == str(w_dn)
+        and s["suggestion_kind"] == "wake_downstream"
+        and s["status"] == "pending"
+        for s in ov["suggestions"]
+    )
+    dn_db = db.get(cm.CollabWork, w_dn)
+    assert dn_db is not None and dn_db.status == cm.WorkStatus.OPEN
+    cnts_before = _counts(db, env.oid)
+    assert _st(client, env, "mgr", "POST", f"/works/{w_up}/complete") == 409
+    assert _counts(db, env.oid) == cnts_before
+
+
+def test_complete_work_auto_execute_wakes_downstream_only(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    d_w, d_we = _WK1 + timedelta(days=35), _WK1 + timedelta(days=39)
+    for rk in ("mgr", "ea", "ea2", "eb"):
+        db.add(
+            cap.CapacityWeek(
+                org_id=env.oid,
+                employee_id=env.refs[rk].eid,
+                week_start=d_w,
+                other_percent=0,
+                confirmed_by_user_id=env.refs["admin"].uid,
+            )
+        )
+    g_id, w_up, w_dn, w_reb, w_hold = uuid4(), uuid4(), uuid4(), uuid4(), uuid4()
+    db.add(
+        cm.CollabGoal(
+            id=g_id,
+            org_id=env.oid,
+            title="AutoCompleteProj",
+            target_start=d_w,
+            target_end=d_we,
+            status=cm.GoalStatus.ACTIVE,
+            owner_user_id=env.refs["mgr"].uid,
+            context_department_id=env.da,
+            auto_execute_enabled=True,
+        )
+    )
+    db.flush()
+    _wk(
+        db,
+        env.oid,
+        g_id,
+        w_up,
+        "AutoUp",
+        cm.WorkStatus.IN_PROGRESS,
+        d_w,
+        d_w + timedelta(days=1),
+    )
+    _wk(
+        db,
+        env.oid,
+        g_id,
+        w_dn,
+        "AutoDn",
+        cm.WorkStatus.OPEN,
+        d_w + timedelta(days=2),
+        d_we,
+    )
+    _wk(
+        db,
+        env.oid,
+        g_id,
+        w_reb,
+        "AutoReb",
+        cm.WorkStatus.IN_PROGRESS,
+        d_w,
+        d_w + timedelta(days=1),
+    )
+    _wk(db, env.oid, g_id, w_hold, "AutoHold", cm.WorkStatus.IN_PROGRESS, d_w, d_we)
+    db.flush()
+    _rel(db, env.oid, g_id, w_up, w_dn)
+    _cmt(db, env.oid, g_id, w_up, env.refs["mgr"].eid, 60, d_w, d_we)
+    _cmt(db, env.oid, g_id, w_dn, env.refs["ea"].eid, 60, d_w, d_we)
+    _cmt(db, env.oid, g_id, w_reb, env.refs["ea2"].eid, 50, d_w, d_we)
+    _cmt(db, env.oid, g_id, w_hold, env.refs["ea2"].eid, 40, d_w, d_we)
+    db.commit()
+
+    res = _js(client, env, "mgr", "POST", f"/works/{w_up}/complete")
+    assert res["status"] == "done"
+    db.expire_all()
+    dn_db = db.get(cm.CollabWork, w_dn)
+    assert dn_db is not None and dn_db.status == cm.WorkStatus.IN_PROGRESS
+
+    sugs = list(
+        db.exec(
+            select(cm.CollabDispatchSuggestion).where(
+                cm.CollabDispatchSuggestion.org_id == env.oid,
+                cm.CollabDispatchSuggestion.project_id == g_id,
+            )
+        ).all()
+    )
+    wake = next(
+        s
+        for s in sugs
+        if s.suggestion_kind == cm.DispatchSuggestionKind.WAKE_DOWNSTREAM
+    )
+    staff = [
+        s
+        for s in sugs
+        if s.suggestion_kind != cm.DispatchSuggestionKind.WAKE_DOWNSTREAM
+    ]
+    assert (
+        wake.work_id == w_dn
+        and wake.status == cm.DispatchSuggestionStatus.AUTO_EXECUTED
+    )
+    assert staff and all(s.status == cm.DispatchSuggestionStatus.PENDING for s in staff)
+
+    aud = db.exec(
+        select(AuditEvent).where(
+            AuditEvent.org_id == env.oid,
+            AuditEvent.action == "collab.dispatch_auto_executed",
+            AuditEvent.target_id == str(wake.id),
+        )
+    ).one()
+    assert aud.actor_type == ActorKind.AGENT and aud.details["actor"] == "agent-auto"
+    assert aud.details["mode"] == "auto"
+    inb = _inb(db, env.oid, aud.id)
+    assert {i.recipient_user_id for i in inb} == {
+        env.refs["mgr"].uid,
+        env.refs["ea"].uid,
+    } and len(inb) == 2

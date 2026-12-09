@@ -1565,6 +1565,68 @@ def restore_suggestion(
     )
 
 
+def _eval_auto_exec(db: Session, ctx: _Ctx, proj: cm.CollabGoal) -> list[UUID]:
+    wbg, rbg, cbg = _load_data(db, ctx.oid, [proj])
+    cands, graph, by_pw = _build_candidates(db, ctx, [proj], wbg, rbg, cbg)
+    _sync_suggestions(db, ctx, [proj.id], cands, graph, by_pw)
+    return _auto_exec_project(db, ctx, proj)
+
+
+def complete_work(
+    principal: Principal, session: Session, work_id: UUID
+) -> queries.GoalWorkOut:
+    """Mark an OPEN/IN_PROGRESS CollabWork DONE and auto-execute whitelisted downstream wakeups if enabled."""
+    queries._setup(principal, session, None)
+    uid, oid = _require_user(principal), principal.org_id
+    CW = cm.CollabWork
+    goal_id = session.exec(
+        select(CW.goal_id).where(CW.org_id == oid, CW.id == work_id)
+    ).one_or_none()
+    if goal_id is None:
+        raise commit_gate.CollabNotFound(tr("未找到该协作工作项"))
+    # Unified lock order: CollabGoal -> CollabWork.
+    proj = commit_gate._lock_opt(session, cm.CollabGoal, oid, goal_id)
+    if proj is None:
+        raise commit_gate.CollabNotFound(tr("未找到该协作项目"))
+    work = commit_gate._lock_opt(session, CW, oid, work_id)
+    if work is None or work.goal_id != proj.id:
+        raise commit_gate.CollabNotFound(tr("未找到该协作工作项"))
+    emps, u_map = queries._people(session, oid)
+    if not _can_manage(principal, proj, u_map):
+        raise cp.CollabForbidden(tr("无权标记该工作项完工"))
+    if proj.status in _TERM_GOAL or work.status not in (
+        cm.WorkStatus.OPEN,
+        cm.WorkStatus.IN_PROGRESS,
+    ):
+        raise commit_gate.PatchConflict(
+            tr("已结束的项目或已完工/已取消的工作项不可标记完工")
+        )
+    prev_status = work.status.value
+    work.status = cm.WorkStatus.DONE
+    session.add(work)
+    session.flush()
+    record_audit(
+        session,
+        org_id=oid,
+        actor_type=principal.actor_type,
+        actor_id=str(uid),
+        action="collab.work_completed",
+        target_type="collab_work",
+        target_id=str(work.id),
+        details={
+            "goal_id": str(proj.id),
+            "work_id": str(work.id),
+            "previous_status": prev_status,
+            "status": cm.WorkStatus.DONE.value,
+        },
+        flush=True,
+    )
+    if proj.auto_execute_enabled:
+        ctx = _Ctx(oid, emps, u_map, _active_emp_users(session, oid), utc_now())
+        _eval_auto_exec(session, ctx, proj)
+    return queries.GoalWorkOut.model_validate(work)
+
+
 def toggle_project_auto_execute(
     principal: Principal,
     session: Session,
@@ -1598,12 +1660,7 @@ def toggle_project_auto_execute(
         before={"project_id": str(proj.id), "auto_execute_enabled": old_val},
         after={"project_id": str(proj.id), "auto_execute_enabled": new_val},
     )
-    done_ids: list[UUID] = []
-    if new_val:
-        wbg, rbg, cbg = _load_data(session, oid, [proj])
-        cands, graph, by_pw = _build_candidates(session, ctx, [proj], wbg, rbg, cbg)
-        _sync_suggestions(session, ctx, [proj.id], cands, graph, by_pw)
-        done_ids = _auto_exec_project(session, ctx, proj)
+    done_ids = _eval_auto_exec(session, ctx, proj) if new_val else []
     return AutoExecuteToggleOut(
         project_id=proj.id,
         auto_execute_enabled=proj.auto_execute_enabled,

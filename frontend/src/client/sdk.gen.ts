@@ -266,6 +266,9 @@ import type {
   collabCompleteCollabCommitmentData,
   collabCompleteCollabCommitmentErrors,
   collabCompleteCollabCommitmentResponses,
+  collabCompleteCollabWorkData,
+  collabCompleteCollabWorkErrors,
+  collabCompleteCollabWorkResponses,
   collabCreateCollabGoalData,
   collabCreateCollabGoalErrors,
   collabCreateCollabGoalResponses,
@@ -1846,6 +1849,24 @@ export class CollabService {
       responseType: "json",
       security: [{ scheme: "bearer", type: "http" }],
       url: "/api/v1/orgs/{org_id}/collab/patches/{patch_id}/withdraw",
+      ...options,
+    })
+  }
+
+  /**
+   * Complete Collab Work
+   */
+  public static completeCollabWork<ThrowOnError extends boolean = true>(
+    options: Options<collabCompleteCollabWorkData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabCompleteCollabWorkResponses,
+      collabCompleteCollabWorkErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/works/{work_id}/complete",
       ...options,
     })
   }

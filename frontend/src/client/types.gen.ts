@@ -12650,6 +12650,42 @@ export type collabWithdrawCollabPatchResponses = {
 export type collabWithdrawCollabPatchResponse =
   collabWithdrawCollabPatchResponses[keyof collabWithdrawCollabPatchResponses]
 
+export type collabCompleteCollabWorkData = {
+  body?: never
+  path: {
+    /**
+     * Work Id
+     */
+    work_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/works/{work_id}/complete"
+}
+
+export type collabCompleteCollabWorkErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabCompleteCollabWorkError =
+  collabCompleteCollabWorkErrors[keyof collabCompleteCollabWorkErrors]
+
+export type collabCompleteCollabWorkResponses = {
+  /**
+   * Successful Response
+   */
+  200: GoalWorkOut
+}
+
+export type collabCompleteCollabWorkResponse =
+  collabCompleteCollabWorkResponses[keyof collabCompleteCollabWorkResponses]
+
 export type collabCompleteCollabCommitmentData = {
   body?: never
   path: {
