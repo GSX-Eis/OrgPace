@@ -888,7 +888,6 @@ def test_staffing_conflict_rollback_and_concurrency(
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         res_sets = [f.result() for f in [pool.submit(_refresh) for _ in range(2)]]
         assert len(res_sets[0]) >= 2 and res_sets[0] == res_sets[1]
-
     ov = _ov(client, env, "admin", pg)
     reb_sid = next(
         s["id"]
@@ -924,6 +923,7 @@ def test_staffing_conflict_rollback_and_concurrency(
     _wk(db, env.oid, pg2, w2, "WiderReb", cm.WorkStatus.IN_PROGRESS, d5_s, d6_e)
     _wk(db, env.oid, pg2, w2_h, "WiderHold", cm.WorkStatus.IN_PROGRESS, d6, d6_e)
     db.flush()
+    _cmt(db, env.oid, pg2, w_cr, env.refs["ea"].eid, 30, d5_s, d6_e)
     _cmt(db, env.oid, pg2, w2, env.refs["mgr"].eid, 50, d5_s, d6_e)
     _cmt(db, env.oid, pg2, w2_h, env.refs["mgr"].eid, 40, d6, d6_e)
     db.commit()
