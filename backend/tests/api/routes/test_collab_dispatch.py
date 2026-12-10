@@ -22,7 +22,7 @@ from app.domains.audit.models import ActorKind, AuditEvent
 from app.domains.capacity import models as cap
 from app.domains.collab import dispatch_engine as de
 from app.domains.collab import models as cm
-from app.domains.inbox.models import InboxItem
+from app.domains.inbox.models import InboxItem, InboxTargetType
 from app.domains.org import models as om
 from app.i18n import use_locale
 from app.models import User
@@ -1874,3 +1874,155 @@ def test_pending_copy_matches_allocation(
         pct = row.action_payload["allocation_percent"]
         assert f"{pct}%" in s["action_summary"] and f"{pct}%" in s["expected_benefit"]
         assert s["after_snapshot"]["commitments"][0]["allocation_percent"] == pct
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("spec", "expected"),
+    [
+        ("", False),
+        ("F:open", False),
+        ("F:in_progress", False),
+        ("F:cancelled", False),
+        ("F:done", True),
+        ("S:open", False),
+        ("S:cancelled", False),
+        ("S:in_progress", True),
+        ("S:done", True),
+        ("F:done,S:open", False),
+        ("F:cancelled,S:in_progress", False),
+        ("F:done,S:cancelled", False),
+        ("F:done,S:in_progress", True),
+        ("F:done,S:done", True),
+    ],
+)
+def test_r1_predecessors_satisfied_truth_table(spec: str, expected: bool) -> None:
+    oid, gid, target_id = uuid4(), uuid4(), uuid4()
+    rels, status_map = [], {}
+    for item in filter(None, spec.split(",")):
+        kc, st = item.split(":")
+        sid = uuid4()
+        dk = (
+            cm.DependencyKind.FINISH_TO_START
+            if kc == "F"
+            else cm.DependencyKind.START_TO_START
+        )
+        rels.append(
+            cm.CollabRelation(
+                org_id=oid,
+                goal_id=gid,
+                relation_kind=cm.RelationKind.WORK_DEPENDENCY,
+                source_work_id=sid,
+                target_work_id=target_id,
+                dependency_kind=dk,
+            )
+        )
+        status_map[sid] = cm.WorkStatus(st)
+    assert de._predecessors_satisfied(target_id, rels, status_map) is expected
+
+
+def test_r1_r2_mixed_dependencies_and_collab_dispatch_inbox_target(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    d, pg, wa, wb, wc = _WK1 + timedelta(days=56), uuid4(), uuid4(), uuid4(), uuid4()
+    _goal(
+        db, env.oid, pg, "R1Mix", env.refs["mgr"].uid, d, d + timedelta(days=4), env.da
+    )
+    db.flush()
+    db.get_one(cm.CollabGoal, pg).auto_execute_enabled = True
+    for wid, ttl, st, s0, e0 in (
+        (wa, "PredFS", cm.WorkStatus.DONE, d, d + timedelta(days=1)),
+        (wb, "PredSS", cm.WorkStatus.OPEN, d, d + timedelta(days=1)),
+        (wc, "DownC", cm.WorkStatus.OPEN, d + timedelta(days=2), d + timedelta(days=4)),
+    ):
+        _wk(db, env.oid, pg, wid, ttl, st, s0, e0)
+    db.flush()
+    RK, DK, sa, sb = (
+        cm.RelationKind.WORK_DEPENDENCY,
+        cm.DependencyKind,
+        uuid4(),
+        uuid4(),
+    )
+    for src, dk in ((wa, DK.FINISH_TO_START), (wb, DK.START_TO_START)):
+        db.add(
+            cm.CollabRelation(
+                org_id=env.oid,
+                goal_id=pg,
+                relation_kind=RK,
+                source_work_id=src,
+                target_work_id=wc,
+                dependency_kind=dk,
+            )
+        )
+    _cmt(
+        db,
+        env.oid,
+        pg,
+        wc,
+        env.refs["ea"].eid,
+        20,
+        d + timedelta(days=2),
+        d + timedelta(days=4),
+    )
+    for sid in (sa, sb):
+        db.add(
+            cm.CollabDispatchSuggestion(
+                id=sid,
+                org_id=env.oid,
+                project_id=pg,
+                work_id=wc,
+                suggestion_kind=cm.DispatchSuggestionKind.WAKE_DOWNSTREAM,
+                fingerprint=f"s-{sid.hex[:8]}",
+                action_summary="Stale",
+            )
+        )
+    db.commit()
+
+    # R1(a): A=done, B=open -> 409 on adopt, no wake, member blocked
+    assert _act(client, env, "mgr", str(sa), "adopt").status_code == 409
+    ov_a = _ov(client, env, "mgr", pg)
+    assert not any(
+        s["work_id"] == str(wc) and s["suggestion_kind"] == "wake_downstream"
+        for s in ov_a["suggestions"]
+    )
+    assert ov_a["project_loads"][0]["member_dots"][0]["status"] == "blocked"
+    assert db.get_one(cm.CollabWork, wc).status == cm.WorkStatus.OPEN
+
+    # R1(b): A=cancelled, B=in_progress -> 409 on adopt, no wake
+    db.get_one(cm.CollabWork, wa).status = cm.WorkStatus.CANCELLED
+    db.get_one(cm.CollabWork, wb).status = cm.WorkStatus.IN_PROGRESS
+    db.commit()
+    assert _act(client, env, "mgr", str(sb), "adopt").status_code == 409
+    assert not any(
+        s["work_id"] == str(wc) and s["suggestion_kind"] == "wake_downstream"
+        for s in _ov(client, env, "mgr", pg)["suggestions"]
+    )
+
+    # R1(c): A=done, B=in_progress -> auto-executed & R2 InboxItem target_type == collab_dispatch
+    db.get_one(cm.CollabWork, wa).status = cm.WorkStatus.DONE
+    db.commit()
+    w_sugs = [
+        s
+        for s in _ov(client, env, "mgr", pg)["suggestions"]
+        if s["work_id"] == str(wc) and s["suggestion_kind"] == "wake_downstream"
+    ]
+    assert len(w_sugs) == 1 and w_sugs[0]["status"] == "auto_executed"
+    audit_id = UUID(w_sugs[0]["audit_event_id"])
+    db.expire_all()
+    assert db.get_one(cm.CollabWork, wc).status == cm.WorkStatus.IN_PROGRESS
+    inbox_rows = list(
+        db.exec(
+            select(InboxItem).where(
+                InboxItem.org_id == env.oid, InboxItem.target_id == audit_id
+            )
+        ).all()
+    )
+    assert inbox_rows and all(
+        it.target_type == InboxTargetType.COLLAB_DISPATCH for it in inbox_rows
+    )
+    hit = next(
+        it
+        for it in client.get("/api/v1/inbox", headers=env.refs["ea"].hdr).json()["data"]
+        if it.get("target_id") == str(audit_id)
+    )
+    assert hit["target_type"] == "collab_dispatch"

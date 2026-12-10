@@ -1169,3 +1169,82 @@ def test_nere2017_single_goal_rcp_and_delay_impact_redaction(
         ):
             db.exec(tbl.__table__.delete().where(col(tbl.id) == rid))  # type: ignore[attr-defined]
         db.commit()
+
+
+def test_r5_multi_project_dependency_preserves_per_project_critical_paths(
+    collab_env: _Env, client: TestClient, db: Session
+) -> None:
+    e, CG, CWk, CR = collab_env, cm.CollabGoal, cm.CollabWork, cm.CollabRelation
+    created: list[tuple[type[Any], UUID]] = []
+    chains: dict[UUID, list[str]] = {}
+    for ttl, uidx, end_d, d1, d2 in (
+        ("P1-Long14", 1, W2_E, 6, 13),
+        ("P2-Short8Overdue", 4, W1_E, 3, 7),
+    ):
+        g = _mk(
+            db,
+            e.oid,
+            CG,
+            title=ttl,
+            target_start=W1,
+            target_end=end_d,
+            status=cm.GoalStatus.ACTIVE,
+            owner_user_id=e.uids[uidx],
+        )
+        w1 = _mk(
+            db,
+            e.oid,
+            CWk,
+            goal_id=g.id,
+            title=f"{ttl}-W1",
+            window_start=W1,
+            window_end=W1 + timedelta(days=d1),
+        )
+        w2 = _mk(
+            db,
+            e.oid,
+            CWk,
+            goal_id=g.id,
+            title=f"{ttl}-W2",
+            window_start=W1 + timedelta(days=d1 + 1),
+            window_end=W1 + timedelta(days=d2),
+        )
+        _mk(
+            db,
+            e.oid,
+            CR,
+            goal_id=g.id,
+            relation_kind=cm.RelationKind.WORK_DEPENDENCY,
+            source_work_id=w1.id,
+            target_work_id=w2.id,
+            dependency_kind=cm.DependencyKind.FINISH_TO_START,
+        )
+        chains[g.id] = [str(w1.id), str(w2.id)]
+        created.extend([(CWk, w1.id), (CWk, w2.id), (CG, g.id)])
+    p1_id, p2_id = list(chains)
+    db.commit()
+    try:
+        d_adm = _get(
+            client, e, "admin", "/outputs/dependency", goal_ids=[str(p1_id), str(p2_id)]
+        ).json()
+        assert d_adm["logic_critical_path"] == chains[p1_id]
+        assert d_adm["project_critical_paths"][str(p1_id)] == chains[p1_id]
+        assert d_adm["project_critical_paths"][str(p2_id)] == chains[p2_id]
+
+        _set_mode(db, e.oid, enabled=True, vis="department_scoped")
+        r_mgr = _get(
+            client,
+            e,
+            "manager",
+            "/outputs/dependency",
+            goal_ids=[str(p1_id), str(p2_id)],
+        )
+        d_mgr = r_mgr.json()
+        assert r_mgr.status_code == 200 and d_mgr["has_redacted_cross_department"]
+        assert d_mgr["project_critical_paths"] == {str(p1_id): chains[p1_id]}
+        assert "P2-Short8Overdue" not in r_mgr.text
+    finally:
+        _set_mode(db, e.oid, enabled=True, vis="department_scoped")
+        for tbl, rid in created:
+            db.exec(tbl.__table__.delete().where(col(tbl.id) == rid))  # type: ignore[attr-defined]
+        db.commit()

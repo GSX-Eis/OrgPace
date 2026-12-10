@@ -5,8 +5,9 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any, cast
+from typing import Any, Literal, cast
 from uuid import UUID
 
 import pydantic
@@ -27,6 +28,7 @@ from app.domains.collab import models as cm
 from app.domains.collab import policy as cp
 from app.domains.org import models as om
 from app.i18n import tr
+from app.models import User
 
 _RED = outputs.REDACTED_PERSON_ID
 _TERM_REPLACEMENTS = {
@@ -210,6 +212,7 @@ class GoalSummary(_Out):
     created_at: datetime
     plan_goal_id: UUID | None = None
     plan_goal_title: str | None = None
+    plan_goal_quarter: str | None = None
     auto_execute_enabled: bool = False
 
 
@@ -218,6 +221,7 @@ class CollaboratorCandidateOut(_Out):
     display_name: str
     department_id: UUID | None = None
     department_name: str | None = None
+    user_id: UUID | None = None
 
 
 class GoalDetail(GoalSummary):
@@ -386,15 +390,22 @@ def _vis_u(
     return None, None, True
 
 
-def _plan_titles(
+def _plan_meta(
     db: Session, oid: UUID, goals: Sequence[cm.CollabGoal]
-) -> dict[UUID, str]:
+) -> tuple[dict[UUID, str], dict[UUID, str | None]]:
     pids = {g.plan_goal_id for g in goals if g.plan_goal_id is not None}
     if not pids:
-        return {}
+        return {}, {}
     PG = cm.CollabPlanGoal
-    q = select(PG.id, PG.title).where(PG.org_id == oid, col(PG.id).in_(list(pids)))
-    return dict(db.exec(q).all())
+    q = select(PG.id, PG.title, PG.quarter).where(
+        PG.org_id == oid, col(PG.id).in_(list(pids))
+    )
+    titles: dict[UUID, str] = {}
+    quarters: dict[UUID, str | None] = {}
+    for pid, title, quarter in db.exec(q).all():
+        titles[pid] = title
+        quarters[pid] = quarter
+    return titles, quarters
 
 
 def _gsum(
@@ -404,6 +415,7 @@ def _gsum(
     u_map: Mapping[UUID, om.Employee | None],
     gp: bool,
     plan_titles: Mapping[UUID, str] | None = None,
+    plan_quarters: Mapping[UUID, str | None] | None = None,
 ) -> tuple[GoalSummary, bool]:
     uid, uname, red = _vis_u(p, m, g.owner_user_id, u_map, gp)
     u: dict[str, Any] = {
@@ -413,6 +425,11 @@ def _gsum(
         "plan_goal_title": (
             plan_titles.get(g.plan_goal_id)
             if g.plan_goal_id is not None and plan_titles is not None
+            else None
+        ),
+        "plan_goal_quarter": (
+            plan_quarters.get(g.plan_goal_id)
+            if g.plan_goal_id is not None and plan_quarters is not None
             else None
         ),
     }
@@ -464,8 +481,8 @@ def list_goals(
     if status is not None:
         q = q.where(CG.status == status)
     rows = session.exec(q.order_by(col(CG.created_at).desc(), col(CG.id))).all()
-    pt = _plan_titles(session, principal.org_id, rows)
-    return [_gsum(g, principal, vis, u_map, gp, pt)[0] for g in rows]
+    pt, pq = _plan_meta(session, principal.org_id, rows)
+    return [_gsum(g, principal, vis, u_map, gp, pt, pq)[0] for g in rows]
 
 
 def list_collaborator_candidates(
@@ -477,7 +494,24 @@ def list_collaborator_candidates(
 ) -> list[CollaboratorCandidateOut]:
     """List active collaborator invite candidates obeying VisibilityPolicy."""
     vis = _setup(principal, session, org_id)
-    E, D, gp = om.Employee, om.Department, is_authorized_global_planner
+    E, D, OM, gp = (
+        om.Employee,
+        om.Department,
+        om.OrgMembership,
+        is_authorized_global_planner,
+    )
+    active_users_q = (
+        select(OM.employee_id, OM.user_id)
+        .join(User, col(User.id) == OM.user_id)
+        .where(
+            OM.org_id == principal.org_id,
+            col(OM.employee_id).is_not(None),
+            User.is_active,
+        )
+    )
+    emp_users = {
+        eid: uid for eid, uid in session.exec(active_users_q).all() if eid is not None
+    }
     q = (
         select(E.id, E.display_name, E.department_id, D.name)
         .outerjoin(
@@ -495,6 +529,7 @@ def list_collaborator_candidates(
             display_name=name,
             department_id=did,
             department_name=dname,
+            user_id=emp_users.get(eid),
         )
         for eid, name, did, dname in session.exec(q).all()
         if cp.VisibilityPolicy.can_view_person_detail(
@@ -532,8 +567,8 @@ def get_goal_detail(
     works = _grows(session, CW, oid, goal_id, col(CW.window_start), col(CW.id))
     rels = _grows(session, CR, oid, goal_id, col(CR.id))
     cmts = _grows(session, CC, oid, goal_id, col(CC.start_date), col(CC.id))
-    pt = _plan_titles(session, oid, [goal])
-    summary, red = _gsum(goal, principal, vis, u_map, gp, pt)
+    pt, pq = _plan_meta(session, oid, [goal])
+    summary, red = _gsum(goal, principal, vis, u_map, gp, pt, pq)
 
     rels_out, seen_r = [], set()
     for r in rels:
@@ -1603,3 +1638,148 @@ def get_draft_card(
         is_group=is_grp,
         members=tuple(m_outs) if is_grp else (),
     )
+
+
+def work_dep_edges(
+    work_id: UUID, rels: Sequence[cm.CollabRelation]
+) -> list[tuple[UUID, cm.DependencyKind]]:
+    """Collect incoming finish_to_start / start_to_start dependency edges for work_id."""
+    return [
+        (r.source_work_id, r.dependency_kind)
+        for r in rels
+        if r.relation_kind == cm.RelationKind.WORK_DEPENDENCY
+        and r.target_work_id == work_id
+        and r.source_work_id is not None
+        and r.dependency_kind
+        in (cm.DependencyKind.FINISH_TO_START, cm.DependencyKind.START_TO_START)
+    ]
+
+
+def predecessors_satisfied(
+    work_id: UUID,
+    rels: Sequence[cm.CollabRelation],
+    work_status_map: Mapping[UUID, cm.WorkStatus],
+) -> bool:
+    """Return True iff work_id has >= 1 dependency predecessor and every predecessor satisfies its edge kind."""
+    edges = work_dep_edges(work_id, rels)
+    if not edges:
+        return False
+    for src_id, dep_kind in edges:
+        st = work_status_map.get(src_id)
+        if dep_kind == cm.DependencyKind.FINISH_TO_START:
+            if st != cm.WorkStatus.DONE:
+                return False
+        elif dep_kind == cm.DependencyKind.START_TO_START:
+            if st not in (cm.WorkStatus.IN_PROGRESS, cm.WorkStatus.DONE):
+                return False
+        else:
+            return False
+    return True
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectMemberLoad:
+    employee_id: UUID
+    display_name: str
+    status: Literal["full", "blocked", "free"]
+    load_percent: int
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectWorkloadStats:
+    dots: tuple[ProjectMemberLoad, ...]
+    full_count: int
+    blocked_count: int
+    free_count: int
+    status: Literal["full", "blocked", "free", "idle"]
+    has_redacted_cross_department: bool
+
+
+def _member_load_status(
+    eid: UUID,
+    emp: om.Employee,
+    cs: Sequence[cm.CollabCommitment],
+    blk_wids: set[UUID],
+    by_pw: Mapping[tuple[str, date], sc.PersonWeekLoad] | None,
+) -> ProjectMemberLoad:
+    is_blk = any(
+        c.tracking_state == cm.CommitmentTrackingState.OVERDUE or c.work_id in blk_wids
+        for c in cs
+    )
+    is_full, pk = False, 0
+    if by_pw is None:
+        week_loads: dict[date, int] = defaultdict(int)
+        for c in cs:
+            for ws in sc.iter_weeks(c.start_date, c.end_date):
+                week_loads[ws] += c.allocation_percent
+        pk = max(week_loads.values(), default=0)
+        is_full = pk >= sc.DEFAULT_WORK_ALLOCATION_PERCENT
+    else:
+        for c in cs:
+            for ws in sc.iter_weeks(c.start_date, c.end_date):
+                pwl = by_pw.get((str(eid), ws))
+                if pwl is None or pwl.is_insufficient_data:
+                    is_blk = True
+                    pk = max(pk, c.allocation_percent)
+                else:
+                    pk = max(pk, pwl.total_load_percent)
+                    if (
+                        pwl.is_overloaded
+                        or pwl.total_load_percent >= pwl.regular_cap_percent
+                        or pwl.free_regular_percent <= 0
+                    ):
+                        is_full = True
+    st: Literal["full", "blocked", "free"] = (
+        "blocked" if is_blk else "full" if is_full else "free"
+    )
+    return ProjectMemberLoad(eid, emp.display_name, st, pk)
+
+
+def compute_project_workload(
+    principal: Principal,
+    vis: cp.VisibilityMode,
+    gp: bool,
+    works: Sequence[cm.CollabWork],
+    rels: Sequence[cm.CollabRelation],
+    cmts: Sequence[cm.CollabCommitment],
+    emps: Mapping[UUID, om.Employee],
+    by_pw: Mapping[tuple[str, date], sc.PersonWeekLoad] | None,
+    today: date,
+) -> ProjectWorkloadStats:
+    """Compute unified per-project member loads and primary status using WorldGraph capacities."""
+    term_work = (cm.WorkStatus.DONE, cm.WorkStatus.CANCELLED)
+    w_status = {w.id: w.status for w in works}
+    blk_wids = {
+        w.id
+        for w in works
+        if (w.status not in term_work and w.window_end < today)
+        or (
+            w.status == cm.WorkStatus.OPEN
+            and bool(work_dep_edges(w.id, rels))
+            and not predecessors_satisfied(w.id, rels, w_status)
+        )
+    }
+    red, e_cmts = False, defaultdict(list)
+    for c in cmts:
+        if not _can(principal, vis, emps.get(c.employee_id), gp):
+            red = True
+            continue
+        e_cmts[c.employee_id].append(c)
+    dots = tuple(
+        _member_load_status(eid, emps[eid], e_cmts[eid], blk_wids, by_pw)
+        for eid in sorted(e_cmts, key=str)
+    )
+    n = len(dots)
+    bn = sum(1 for d in dots if d.status == "blocked")
+    fn = sum(1 for d in dots if d.status == "full")
+    frn = n - bn - fn
+    status: Literal["full", "blocked", "free", "idle"] = (
+        "blocked"
+        if (bn > 0 or (n == 0 and bool(blk_wids)))
+        else "full"
+        if (n > 0 and fn >= frn and fn > 0)
+        else "free"
+        if n > 0
+        else "idle"
+    )
+    return ProjectWorkloadStats(dots, fn, bn, frn, status, red)

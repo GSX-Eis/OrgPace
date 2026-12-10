@@ -291,7 +291,7 @@ def _send_inbox(
                 recipient_user_id=r_uid,
                 recipient_employee_id=r_eid,
                 kind=InboxKind.CAPACITY,
-                target_type=InboxTargetType.CAPACITY,
+                target_type=InboxTargetType.COLLAB_DISPATCH,
                 target_id=audit_id,
                 message=m_zh,
                 message_en=m_en,
@@ -514,6 +514,9 @@ def _staff_cand(
     )
 
 
+_predecessors_satisfied = queries.predecessors_satisfied
+
+
 def _build_candidates(
     db: Session,
     ctx: _Ctx,
@@ -563,28 +566,15 @@ def _build_candidates(
     cands: list[_Cand] = []
     for proj in projects:
         works, rels = works_by_g.get(proj.id, ()), rels_by_g.get(proj.id, ())
-        wmap, c_by_w = {w.id: w for w in works}, defaultdict(list)
+        c_by_w = defaultdict(list)
         for c in cmts_by_g.get(proj.id, ()):
             c_by_w[c.work_id].append(c)
-        up_map: dict[UUID, set[UUID]] = defaultdict(set)
-        for r in rels:
-            if (
-                r.relation_kind == cm.RelationKind.WORK_DEPENDENCY
-                and r.dependency_kind == cm.DependencyKind.FINISH_TO_START
-                and r.source_work_id
-                and r.target_work_id
-            ):
-                up_map[r.target_work_id].add(r.source_work_id)
+        w_status = {w.id: w.status for w in works}
         for w in works:
-            ups = up_map.get(w.id)
-            if (
-                w.status == cm.WorkStatus.OPEN
-                and ups
-                and all(
-                    (uw := wmap.get(u)) is not None and uw.status == cm.WorkStatus.DONE
-                    for u in ups
-                )
+            if w.status == cm.WorkStatus.OPEN and _predecessors_satisfied(
+                w.id, rels, w_status
             ):
+                ups = {src for src, _ in queries.work_dep_edges(w.id, rels)}
                 s_zh, s_en = bilingual(
                     "唤醒下游工作项「{title}」并推进为进行中", title=w.title
                 )
@@ -991,34 +981,27 @@ def _exec_wake(
     if work is None or work.goal_id != proj.id or work.status != cm.WorkStatus.OPEN:
         raise commit_gate.PatchConflict(tr("工作项当前状态非待开始，无法执行唤醒"))
     CR, CW = cm.CollabRelation, cm.CollabWork
-    ups = sorted(
-        {
-            u
-            for u in db.exec(
-                select(CR.source_work_id).where(
-                    CR.org_id == oid,
-                    CR.relation_kind == cm.RelationKind.WORK_DEPENDENCY,
-                    CR.dependency_kind == cm.DependencyKind.FINISH_TO_START,
-                    CR.target_work_id == work.id,
-                )
-            ).all()
-            if u is not None
-        }
+    rels = list(
+        db.exec(
+            select(CR).where(
+                CR.org_id == oid,
+                CR.relation_kind == cm.RelationKind.WORK_DEPENDENCY,
+                CR.target_work_id == work.id,
+            )
+        ).all()
     )
-    sts = (
-        dict(
-            db.exec(
+    ups = sorted({r.source_work_id for r in rels if r.source_work_id is not None})
+    sts: dict[UUID, cm.WorkStatus] = (
+        {
+            wid: cm.WorkStatus(st)
+            for wid, st in db.exec(
                 select(CW.id, CW.status).where(CW.org_id == oid, col(CW.id).in_(ups))
             ).all()
-        )
+        }
         if ups
         else {}
     )
-    if (
-        not ups
-        or len(sts) != len(ups)
-        or any(s != cm.WorkStatus.DONE for s in sts.values())
-    ):
+    if not _predecessors_satisfied(work.id, rels, sts):
         raise commit_gate.PatchConflict(tr("上游依赖尚未全部完成，不能提前唤醒"))
     work.status = cm.WorkStatus.IN_PROGRESS
     db.add(work)
@@ -1277,73 +1260,20 @@ def _proj_loads(
     out: list[ProjectLoadSummaryOut] = []
     for p in projects:
         puid, pname, _ = queries._vis_u(principal, vis, p.owner_user_id, u_map, gp)
-        works = works_by_g.get(p.id, ())
-        wmap, up_t = {w.id: w for w in works}, defaultdict(list)
-        for r in rels_by_g.get(p.id, ()):
-            if (
-                r.relation_kind == cm.RelationKind.WORK_DEPENDENCY
-                and r.dependency_kind == cm.DependencyKind.FINISH_TO_START
-                and r.source_work_id
-                and r.target_work_id
-            ):
-                up_t[r.target_work_id].append(r.source_work_id)
-        blk_wids = {
-            w.id
-            for w in works
-            if (w.status not in _TERM_WORK and w.window_end < today)
-            or (
-                w.status == cm.WorkStatus.OPEN
-                and any(
-                    (uw := wmap.get(u)) is not None and uw.status != cm.WorkStatus.DONE
-                    for u in up_t.get(w.id, ())
-                )
-            )
-        }
-        red, e_cmts = False, defaultdict(list)
-        for c in cmts_by_g.get(p.id, ()):
-            if not queries._can(principal, vis, emps.get(c.employee_id), gp):
-                red = True
-                continue
-            e_cmts[c.employee_id].append(c)
-        dots: list[ProjectMemberLoadDotOut] = []
-        fn = bn = 0
-        for eid in sorted(e_cmts, key=str):
-            cs = e_cmts[eid]
-            is_blk = any(
-                c.tracking_state == cm.CommitmentTrackingState.OVERDUE
-                or c.work_id in blk_wids
-                for c in cs
-            )
-            is_full, pk = False, 0
-            for c in cs:
-                for ws in sc.iter_weeks(c.start_date, c.end_date):
-                    pwl = by_pw.get((str(eid), ws))
-                    if pwl is None or pwl.is_insufficient_data:
-                        is_blk = True
-                        pk = max(pk, c.allocation_percent)
-                    else:
-                        pk = max(pk, pwl.total_load_percent)
-                        if (
-                            pwl.is_overloaded
-                            or pwl.total_load_percent >= pwl.regular_cap_percent
-                            or pwl.free_regular_percent <= 0
-                        ):
-                            is_full = True
-            st: Literal["full", "blocked", "free"] = (
-                "blocked" if is_blk else "full" if is_full else "free"
-            )
-            bn, fn = bn + (st == "blocked"), fn + (st == "full")
-            dots.append(
-                ProjectMemberLoadDotOut(
-                    employee_id=eid,
-                    display_name=emps[eid].display_name,
-                    status=st,
-                    load_percent=pk,
-                )
-            )
-        n = len(dots)
-        bp = round(100 * bn / n) if n else 0
-        fp = min(100 - bp, round(100 * fn / n)) if n else 0
+        st = queries.compute_project_workload(
+            principal,
+            vis,
+            gp,
+            works_by_g.get(p.id, ()),
+            rels_by_g.get(p.id, ()),
+            cmts_by_g.get(p.id, ()),
+            emps,
+            by_pw,
+            today,
+        )
+        n = len(st.dots)
+        bp = round(100 * st.blocked_count / n) if n else 0
+        fp = min(100 - bp, round(100 * st.full_count / n)) if n else 0
         out.append(
             ProjectLoadSummaryOut(
                 project_id=p.id,
@@ -1356,8 +1286,16 @@ def _proj_loads(
                 full_percent=fp,
                 blocked_percent=bp,
                 free_percent=max(0, 100 - bp - fp) if n else 0,
-                member_dots=tuple(dots),
-                has_redacted_cross_department=red,
+                member_dots=tuple(
+                    ProjectMemberLoadDotOut(
+                        employee_id=d.employee_id,
+                        display_name=d.display_name,
+                        status=d.status,
+                        load_percent=d.load_percent,
+                    )
+                    for d in st.dots
+                ),
+                has_redacted_cross_department=st.has_redacted_cross_department,
             )
         )
     return tuple(out)

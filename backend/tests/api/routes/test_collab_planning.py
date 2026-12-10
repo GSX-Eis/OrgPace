@@ -713,3 +713,153 @@ def test_b5_dispatch_suggestion_survives_remove_work_patch(
         and kept.project_id == goal.id
         and kept.before_snapshot == {"status": "open"}
     )
+
+
+def test_r3_derive_owner_authz_candidates_and_goal_quarter(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    _vis(db, env.oid, "department_scoped")
+    pg = cm.CollabPlanGoal(
+        org_id=env.oid,
+        kind=cm.PlanGoalKind.OBJECTIVE,
+        quarter="2027 Q1",
+        title="CB34Plan",
+        owner_user_id=env.refs["mgr"].uid,
+    )
+    no_user_emp = om.Employee(
+        org_id=env.oid, department_id=env.da, display_name="无账号同部员工"
+    )
+    db.add_all([pg, no_user_emp])
+    db.commit()
+
+    by_eid = {
+        c["id"]: c
+        for c in _req(client, env, "mgr", "GET", "/collaborator-candidates").json()
+    }
+    assert by_eid[str(env.refs["ea"].eid)]["user_id"] == str(env.refs["ea"].uid)
+    assert (
+        by_eid[str(no_user_emp.id)]["user_id"] is None
+        and str(env.refs["eb"].eid) not in by_eid
+    )
+
+    def drv(role: str, owner_uid: UUID, ttl: str) -> httpx.Response:
+        return _req(
+            client,
+            env,
+            role,
+            "POST",
+            f"/plan-goals/{pg.id}/derive-project",
+            json={
+                "title": ttl,
+                "target_start": D1.isoformat(),
+                "target_end": D2.isoformat(),
+                "owner_user_id": str(owner_uid),
+            },
+        )
+
+    assert drv("admin", env.refs["for"].uid, "XOrg").status_code == 404
+    assert drv("ea", env.refs["mgr"].uid, "UnauthEmp").status_code == 403
+    assert drv("mgr", env.refs["eb"].uid, "OutDeptMgr").status_code == 403
+    for role, target_key, ttl in (
+        ("mgr", "ea", "MgrDelegated"),
+        ("admin", "eb", "AdminDelegated"),
+    ):
+        res = drv(role, env.refs[target_key].uid, ttl)
+        assert res.status_code == 201 and res.json()["project"]["owner_user_id"] == str(
+            env.refs[target_key].uid
+        )
+        assert res.json()["project"]["plan_goal_quarter"] == "2027 Q1"
+        ev = db.exec(
+            select(AuditEvent)
+            .where(
+                AuditEvent.org_id == env.oid,
+                AuditEvent.action == "collab.plan_project_derived",
+                AuditEvent.target_id == str(pg.id),
+            )
+            .order_by(col(AuditEvent.created_at).desc())
+        ).first()
+        assert (
+            ev is not None
+            and ev.details["owner_user_id"] == str(env.refs[target_key].uid)
+            and ev.details["actor_id"] == str(env.refs[role].uid)
+        )
+
+    by_title = {
+        g["title"]: g for g in _req(client, env, "admin", "GET", "/goals").json()
+    }
+    assert (
+        by_title["MgrDelegated"]["plan_goal_quarter"] == "2027 Q1"
+        and by_title["调度引擎"]["plan_goal_quarter"] is None
+    )
+
+
+def test_r4_plan_and_dispatch_workload_consistency(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    _vis(db, env.oid, "open")
+    wk1, wk2 = _WK1 + timedelta(days=42), _WK1 + timedelta(days=49)
+    pg = cm.CollabPlanGoal(
+        org_id=env.oid,
+        kind=cm.PlanGoalKind.OBJECTIVE,
+        quarter="2027 Q2",
+        title="R4Consistency",
+        owner_user_id=env.refs["admin"].uid,
+    )
+    db.add(pg)
+    db.flush()
+    specs = [
+        ("R4-70pct", wk1, "ea", 70),
+        ("R4-50A", wk2, "eb", 50),
+        ("R4-50B", wk2, "eb", 50),
+    ]
+    pids: list[UUID] = []
+    for ttl, wk, rk, pct in specs:
+        we = wk + timedelta(days=4)
+        g = cm.CollabGoal(
+            org_id=env.oid,
+            plan_goal_id=pg.id,
+            title=ttl,
+            target_start=wk,
+            target_end=we,
+            status=cm.GoalStatus.ACTIVE,
+            owner_user_id=env.refs["admin"].uid,
+        )
+        db.add(g)
+        db.flush()
+        w = cm.CollabWork(
+            org_id=env.oid,
+            goal_id=g.id,
+            title=f"W-{ttl}",
+            window_start=wk,
+            window_end=we,
+        )
+        db.add(w)
+        db.flush()
+        db.add(
+            cm.CollabCommitment(
+                org_id=env.oid,
+                goal_id=g.id,
+                work_id=w.id,
+                employee_id=env.refs[rk].eid,
+                allocation_percent=pct,
+                start_date=wk,
+                end_date=we,
+            )
+        )
+        pids.append(g.id)
+    db.commit()
+
+    det = _req(client, env, "admin", "GET", f"/plan-goals/{pg.id}").json()
+    ov = _req(
+        client, env, "admin", "GET", f"/dispatch-overview?plan_goal_id={pg.id}"
+    ).json()
+    plan_by_id = {p["id"]: p["workload_summary"] for p in det["projects"]}
+    ov_by_id = {p["project_id"]: p for p in ov["project_loads"]}
+    for pid in (str(x) for x in pids):
+        assert (
+            plan_by_id[pid]["status"] == "full" and plan_by_id[pid]["full_count"] == 1
+        )
+        assert (
+            ov_by_id[pid]["full_percent"] == 100
+            and ov_by_id[pid]["member_dots"][0]["status"] == "full"
+        )
