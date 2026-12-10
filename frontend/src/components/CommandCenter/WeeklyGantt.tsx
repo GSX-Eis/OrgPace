@@ -206,7 +206,7 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
     const ow = row.ownerName ?? w("ownerHidden")
     const owFull =
       row.memberCount != null
-        ? `${ow} · ${g("commandCenter.memberCount", { count: row.memberCount })}`
+        ? `${ow} · ${g("dispatch.memberCount", { count: row.memberCount })}`
         : ow
     const toggle = () =>
       isProj

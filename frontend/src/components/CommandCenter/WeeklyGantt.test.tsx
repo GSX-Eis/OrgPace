@@ -99,7 +99,7 @@ equal((5 / 8) * 806 - scrollEl.scrollLeft >= 0 && (7.5 / 8) * 806 - scrollEl.scr
 
 await i18n.changeLanguage("en");
 const html = renderToStaticMarkup(realReact.createElement(WeeklyGantt, propsBase));
-equal(html.includes("Dec 7") && html.includes("‹ Done earlier") && !html.includes("gantt-critline-"), true);
+equal(html.includes("Dec 7") && html.includes("‹ Done earlier") && html.includes("member(s)") && !html.includes("collab.") && !html.includes("gantt-critline-"), true);
 process.exit(0);`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,
