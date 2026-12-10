@@ -100,7 +100,7 @@ function scopeRow(
 function simDiffNode(
   diff: ImpactDiffOut,
   wt: Lookup,
-  pn: Lookup,
+  pFn: Lookup,
   gT: IdMap,
   td: Tr,
 ) {
@@ -108,16 +108,16 @@ function simDiffNode(
   const risks = [
     ...diff.new_resource_conflict_chains.map((c) =>
       td("rConflict", {
-        person: pn(c.person_id),
+        person: pFn(c.person_id),
         week: c.week_start,
         works: c.work_ids.map(wt).join(" × "),
       }),
     ),
     ...diff.new_overloaded_weeks.map(([id, w]) =>
-      td("rOver", { person: pn(id), week: w }),
+      td("rOver", { person: pFn(id), week: w }),
     ),
     ...(diff.new_insufficient_data_weeks ?? []).map(([id, w]) =>
-      td("rInsuff", { person: pn(id), week: w }),
+      td("rInsuff", { person: pFn(id), week: w }),
     ),
     ...(diff.new_dependency_cycles ?? []).map((xs) =>
       td("rCycle", { chain: ch(xs) }),
@@ -235,7 +235,7 @@ export function BlockerDelayPanel(props: BlockerDelayPanelProps) {
   const pNames = { ...d.person_names, ...sd?.person_names }
   const wt: Lookup = (id) =>
     isR(id) ? t("collab.redactedWork") : safe(id, wT, t("collab.s.untitled"))
-  const pn: Lookup = (id) => safe(id, pNames, t("collab.redactedPerson"))
+  const pFn: Lookup = (id) => safe(id, pNames, t("collab.redactedPerson"))
   const simSrc =
     scope === "goal" && goalDetail?.works?.length
       ? goalDetail.works.map((w) => [w.id, w.title] as const)
@@ -355,7 +355,7 @@ export function BlockerDelayPanel(props: BlockerDelayPanelProps) {
           simDiffNode(
             sd.diff_impact,
             wt,
-            pn,
+            pFn,
             { ...d.goal_titles, ...sd.goal_titles },
             td,
           )}
