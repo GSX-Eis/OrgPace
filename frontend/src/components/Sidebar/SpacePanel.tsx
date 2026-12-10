@@ -104,7 +104,7 @@ export function useWorkspaceNavigation() {
     "/capacity",
     "team",
     t("common.nav.items.teamWorkload"),
-    ChartGantt,
+    Users,
   )
 
   const groups: Record<Space, Group[]> = {
@@ -124,15 +124,6 @@ export function useWorkspaceNavigation() {
     collab: [
       {
         items: [
-          ...(canPlan
-            ? [
-                {
-                  title: t("common.nav.items.goalsAndCollab"),
-                  icon: Target,
-                  to: "/collab",
-                },
-              ]
-            : []),
           ...(isAdmin || employeeId
             ? [
                 {
@@ -229,6 +220,22 @@ export function useWorkspaceNavigation() {
     plan: canPlan
       ? [
           {
+            title: t("common.nav.groups.goalsAndSchedule"),
+            items: [
+              {
+                title: t("common.nav.items.schedule"),
+                icon: ChartGantt,
+                to: "/plan/schedule",
+              },
+              {
+                title: t("common.nav.items.goals"),
+                icon: Target,
+                to: "/plan",
+              },
+            ],
+          },
+          {
+            title: t("common.nav.groups.workload"),
             items: [
               ...(employeeId ? [myLoad] : []),
               ...(managesEmployees ? [teamLoad] : []),
@@ -313,15 +320,15 @@ export function useWorkspaceNavigation() {
     path === "/" ||
     isAssistant ||
     path === "/inbox" ||
-    path === "/collab" ||
-    path.startsWith("/collab/") ||
     /^\/reviews(?:\/|$)/.test(path)
   ) {
     space = "collab"
   } else if (
     path === "/capacity" ||
     path === "/plan" ||
-    path.startsWith("/plan/")
+    path.startsWith("/plan/") ||
+    path === "/collab" ||
+    path.startsWith("/collab/")
   ) {
     space = "plan"
   } else if (
@@ -340,9 +347,13 @@ export function useWorkspaceNavigation() {
     ? assistant
     : path.startsWith("/reviews/")
       ? "/reviews"
-      : path.startsWith("/collab/")
-        ? "/collab"
-        : path
+      : path === "/plan/schedule" ||
+          path === "/collab" ||
+          path.startsWith("/collab/")
+        ? "/plan/schedule"
+        : path.startsWith("/plan/")
+          ? "/plan"
+          : path
   const candidates = groups[space]
     .flatMap((group) => group.items)
     .filter((item) => item.to === pagePath)
@@ -363,10 +374,12 @@ export function useWorkspaceNavigation() {
       ? t("common.nav.titles.employeeDetail")
       : path === "/capacity"
         ? t("common.nav.titles.capacityAndWorkload")
-        : path === "/collab" || path.startsWith("/collab/")
-          ? t("common.nav.titles.goalsAndCollab")
+        : path === "/plan/schedule" ||
+            path === "/collab" ||
+            path.startsWith("/collab/")
+          ? t("common.nav.items.schedule")
           : path === "/plan" || path.startsWith("/plan/")
-            ? t("common.nav.titles.commandCenterPlan")
+            ? t("common.nav.items.goals")
             : path === "/find-people"
               ? t("common.nav.titles.findPeople")
               : path === "/oauth/consent"
@@ -386,19 +399,23 @@ export function useWorkspaceNavigation() {
             dot: Boolean(setup.data && !setup.data.all_milestones_completed),
           }
         : undefined,
-      collab: canPlan
-        ? { to: "/collab", badge: unread + pending }
-        : {
-            to: assistant,
-            search: assistantSearch,
-            badge: unread + pending,
-          },
+      collab:
+        isAdmin || employeeId
+          ? {
+              to: assistant,
+              search: assistantSearch,
+              badge: unread + pending,
+            }
+          : {
+              to: org ? "/inbox" : "/reviews",
+              badge: unread + pending,
+            },
       org: ownProfile
         ? { to: ownProfile }
         : managesEmployees
           ? { to: "/employees" }
           : dictionary,
-      plan: canPlan ? (employeeId ? myLoad : teamLoad) : undefined,
+      plan: canPlan ? { to: "/plan/schedule" } : undefined,
       settings: { to: "/settings" },
     },
   }

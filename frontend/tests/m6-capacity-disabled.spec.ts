@@ -209,7 +209,7 @@ for (const trigger of ["focus", "operation", "query"] as const) {
     await expect(menu).toHaveCount(0)
     await expect(page.getByRole("alert")).toHaveCount(0)
     const collabLink = page.getByRole("link", {
-      name: "目标与协作",
+      name: "排期",
       exact: true,
     })
     if (trigger === "focus") {
@@ -225,7 +225,9 @@ for (const trigger of ["focus", "operation", "query"] as const) {
     )
     if (trigger === "focus") {
       await expect(collabLink).toBeVisible()
-      await expect(page).toHaveURL(/\/collab\?goal=g1&tab=approvals&patch=p1/)
+      await expect(page).toHaveURL(
+        /\/plan\/schedule\?goal=g1&tab=approvals&patch=p1/,
+      )
       await expect(
         page.getByRole("heading", { name: "目标与协作", level: 1 }),
       ).toBeVisible()

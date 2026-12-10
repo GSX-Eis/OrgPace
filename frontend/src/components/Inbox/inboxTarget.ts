@@ -13,7 +13,7 @@ export type InboxTargetLink =
       labelKey: "inbox.capacityLinks.viewDetails"
     }
   | {
-      to: "/collab"
+      to: "/plan/schedule"
       search?: {
         goal?: string
         tab?: "approvals"
@@ -39,7 +39,7 @@ export type InboxTargetLink =
     }
 
 const COLLAB_TARGET: InboxTargetLink = {
-  to: "/collab",
+  to: "/plan/schedule",
   labelKey: "inbox.capacityLinks.viewDetails",
 }
 
@@ -99,14 +99,14 @@ export function resolveInboxTarget(
     }
   if (item.target_type === "collab_dispatch") {
     return {
-      to: "/collab",
+      to: "/plan/schedule",
       search: item.target_id ? { audit: item.target_id } : {},
       labelKey: "inbox.capacityLinks.viewDispatchAudit",
     }
   }
   if (item.target_type === "collab_patch") {
     return {
-      to: "/collab",
+      to: "/plan/schedule",
       search: {
         ...(item.goal_id ? { goal: item.goal_id } : {}),
         tab: "approvals",

@@ -330,7 +330,7 @@ test("business action returns to its topbar slot after a working assistant conve
   request,
 }) => {
   const { open } = await setupProjectManagers(request)
-  await open(page, "A", "/collab")
+  await open(page, "A", "/plan/schedule")
   const slot = page.locator("header #workspace-topbar-actions")
   const action = page.getByRole("button", { name: "新建目标", exact: true })
   await expect(
@@ -364,7 +364,7 @@ test("business action returns to its topbar slot after a working assistant conve
   await page.setViewportSize(desktop)
 
   await page.goBack()
-  await expect(page).toHaveURL("/collab")
+  await expect(page).toHaveURL("/plan/schedule")
   await expect(action).toHaveCount(1)
   const restoredAction = slot.getByRole("button", {
     name: "新建目标",
@@ -494,6 +494,6 @@ for (const viewport of [desktop, mobile]) {
       page.getByRole("button", { name: "申请调整", exact: true }),
     ).toBeInViewport({ ratio: 1 })
     await visit("/capacity?tab=team", "团队负荷")
-    await visit("/collab", "目标与协作")
+    await visit("/plan/schedule", "目标与协作")
   })
 }

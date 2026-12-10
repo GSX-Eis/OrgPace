@@ -171,7 +171,7 @@ function AssistantPage() {
             </Button>
           ) : (
             <Button size="sm" variant="outline" asChild>
-              <Link to="/collab" search={{ goal: collab_goal }}>
+              <Link to="/plan/schedule" search={{ goal: collab_goal }}>
                 {t("bot.rtFeedbackBanner.goToCollabBtn")}
               </Link>
             </Button>

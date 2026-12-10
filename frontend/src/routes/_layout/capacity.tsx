@@ -39,7 +39,7 @@ export const Route = createFileRoute("/_layout/capacity")({
       })
     if (tab && RETIRED_COLLAB_TABS.has(tab))
       throw redirect({
-        to: "/collab",
+        to: "/plan/schedule",
         replace: true,
       })
   },

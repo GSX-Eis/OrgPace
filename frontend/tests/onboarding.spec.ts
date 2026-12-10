@@ -196,7 +196,7 @@ test("path 1: AI primary onboarding loop from model setup through copilot and wo
   await page
     .getByRole("button", { name: "完成并进入工作台", exact: true })
     .click()
-  await expect(page).toHaveURL("/collab")
+  await expect(page).toHaveURL(/\/assistant\?mode=admin/)
   await expect(page.getByTestId("onboarding-progress-dot")).toHaveCount(0)
 })
 

@@ -177,7 +177,7 @@ test("capacity route redirects legacy tabs cleanly without throwing unhandled er
     }
 
     for (const tab of ["outgoing", "incoming", "projects", "borrows"]) {
-      deepEqual(runBeforeLoad({ tab }), { to: "/collab", replace: true })
+      deepEqual(runBeforeLoad({ tab }), { to: "/plan/schedule", replace: true })
     }
     deepEqual(runBeforeLoad({ tab: "assignments" }), {
       to: "/capacity",

@@ -25,9 +25,9 @@ import { CommandCenterTopbar } from "./CommandCenterTopbar"
 import {
   buildHref,
   type CommandCenterDestination,
+  clearContextTarget,
   planGoalToCollabTarget,
   projectChipToCollabTarget,
-  switchViewTarget,
 } from "./contextRouting"
 import { GoalDetailPanel } from "./GoalDetailPanel"
 import { GoalTreePanel } from "./GoalTreePanel"
@@ -204,13 +204,11 @@ export function PlanWorkspace(p: {
             href: buildHref("/plan", clearS),
           })
         }
-        onSwitchView={(view) =>
+        onAgentClick={() =>
           p.onNavigate(
-            switchViewTarget(view, {
-              view: "plan",
-              selectedPlanGoalId: selectedId,
-              quarter: p.quarter,
-            }),
+            selectedId
+              ? planGoalToCollabTarget(selectedId, collabQ)
+              : clearContextTarget(collabQ),
           )
         }
       />
@@ -258,10 +256,9 @@ export function PlanWorkspace(p: {
                     size="sm"
                     onClick={() =>
                       p.onNavigate(
-                        switchViewTarget("collab", {
-                          view: "plan",
-                          quarter: p.quarter,
-                        }),
+                        clearContextTarget(
+                          p.quarter ? { quarter: p.quarter } : undefined,
+                        ),
                       )
                     }
                   >

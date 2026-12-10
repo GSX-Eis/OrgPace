@@ -138,7 +138,7 @@ test("model re-edit clears stale test pass and governance capacity toggles works
   await page
     .getByRole("button", { name: "跳过剩余，先进入工作台", exact: true })
     .click()
-  await expect(page).toHaveURL("/collab")
+  await expect(page).toHaveURL(/\/assistant\?mode=admin/)
   await expect(
     page
       .getByTestId("app-rail")
