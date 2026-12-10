@@ -1242,6 +1242,7 @@ def list_dispatch_audits(
     session: Session,
     *,
     project_id: UUID | None = None,
+    audit_id: UUID | None = None,
     limit: int = 50,
     is_authorized_global_planner: bool = False,
     org_id: UUID | None = None,
@@ -1249,26 +1250,40 @@ def list_dispatch_audits(
     """List structured dispatch audit events with VisibilityPolicy person redaction."""
     vis = queries._setup(principal, session, org_id)
     oid, gp = principal.org_id, is_authorized_global_planner
+    base_conds = (
+        AuditEvent.org_id == oid,
+        col(AuditEvent.action).startswith("collab.dispatch_", autoescape=True),
+    )
+    if audit_id is not None:
+        ev = session.exec(
+            select(AuditEvent).where(*base_conds, AuditEvent.id == audit_id)
+        ).one_or_none()
+        if ev is None or (
+            project_id is not None
+            and not any(p == project_id for p, _ in _extract_proj_refs(ev))
+        ):
+            return DispatchAuditListOut(items=(), count=0)
+        events = [ev]
+    else:
+        stmt = (
+            select(AuditEvent)
+            .where(*base_conds)
+            .order_by(col(AuditEvent.created_at).desc(), col(AuditEvent.id).desc())
+        )
+        if project_id is None:
+            events = list(session.exec(stmt.limit(limit)).all())
+        else:
+            gen = (
+                ev
+                for ev in session.exec(stmt)
+                if any(p == project_id for p, _ in _extract_proj_refs(ev))
+            )
+            events = list(islice(gen, limit))
+    if not events:
+        return DispatchAuditListOut(items=(), count=0)
     emps, u_map = queries._people(session, oid)
     placeholder = tr("跨部门协作成员（已脱敏）")
     av_ctx = _build_audit_vis(principal, vis, emps, u_map, gp, placeholder)
-    stmt = (
-        select(AuditEvent)
-        .where(
-            AuditEvent.org_id == oid,
-            col(AuditEvent.action).startswith("collab.dispatch_", autoescape=True),
-        )
-        .order_by(col(AuditEvent.created_at).desc(), col(AuditEvent.id).desc())
-    )
-    if project_id is None:
-        events = list(session.exec(stmt.limit(limit)).all())
-    else:
-        gen = (
-            ev
-            for ev in session.exec(stmt)
-            if any(p == project_id for p, _ in _extract_proj_refs(ev))
-        )
-        events = list(islice(gen, limit))
     c_projs = {pid for e in events for pid, _ in _extract_proj_refs(e) if pid}
     c_works: set[UUID] = set()
     c_pgs: set[UUID] = set()

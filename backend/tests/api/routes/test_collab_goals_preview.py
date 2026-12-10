@@ -794,3 +794,100 @@ def test_collaborator_candidates_boundaries_and_e8_isolation(
         )
         db.commit()
         _set_mode(db, env.oid, enabled=True, vis="department_scoped")
+
+
+@pytest.mark.parametrize(
+    ("role", "expected"),
+    [
+        ("admin", {"gid": True, "gsub": True, "gb": True}),
+        ("owner", {"gid": True, "gsub": True, "gb": False}),
+        ("emp_asub", {"gid": False, "gsub": True, "gb": False}),
+        ("emp_a", {"gid": False, "gsub": False, "gb": False}),
+    ],
+)
+def test_goal_can_manage_permission_matrix(
+    env: _Env,
+    client: TestClient,
+    db: Session,
+    role: str,
+    expected: dict[str, bool],
+) -> None:
+    gids = {"gid": env.gid, "gsub": env.gsub, "gb": env.gb}
+    for vis in ("department_scoped", "open"):
+        _set_mode(db, env.oid, enabled=True, vis=vis)
+        list_res = _get(client, env, role, "/goals")
+        assert list_res.status_code == 200
+        by_id = {UUID(item["id"]): item for item in list_res.json()}
+        for key, gid in gids.items():
+            assert by_id[gid]["can_manage"] is expected[key]
+            det_res = _get(client, env, role, f"/goals/{gid}")
+            assert det_res.status_code == 200
+            assert det_res.json()["can_manage"] is expected[key]
+    _set_mode(db, env.oid, enabled=True, vis="department_scoped")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    (
+        "is_worker",
+        "same_org",
+        "is_admin",
+        "managed",
+        "ctx_dept",
+        "own_dept",
+        "exp",
+    ),
+    [
+        (False, True, True, (), None, "b", True),
+        (False, True, False, ("a", "asub"), None, "asub", True),
+        (False, True, False, ("a", "asub"), "asub", "b", True),
+        (False, True, False, ("c",), "b", "asub", False),
+        (False, True, False, (), None, "a", False),
+        (True, True, False, (), "a", "a", False),
+        (False, False, True, ("a",), "a", "a", False),
+    ],
+)
+def test_can_manage_goal_actor_and_dispatch_parity(
+    is_worker: bool,
+    same_org: bool,
+    is_admin: bool,
+    managed: tuple[str, ...],
+    ctx_dept: str | None,
+    own_dept: str,
+    exp: bool,
+) -> None:
+    from app.domains.collab import dispatch_engine
+
+    oid, other_oid = u(), u()
+    depts = {"a": u(), "asub": u(), "b": u(), "c": u()}
+    owner_uid = u()
+    proj = cm.CollabGoal(
+        org_id=oid,
+        title="P",
+        target_start=W1,
+        target_end=W2_E,
+        owner_user_id=owner_uid,
+        context_department_id=depts[ctx_dept] if ctx_dept else None,
+    )
+    emp = om.Employee(
+        org_id=oid,
+        id=u(),
+        department_id=depts[own_dept],
+        display_name="Owner",
+    )
+    u_map: dict[UUID, om.Employee | None] = {owner_uid: emp}
+    target_oid = oid if same_org else other_oid
+    principal = (
+        Principal.system_worker(target_oid)
+        if is_worker
+        else Principal(
+            actor_type=ActorKind.USER,
+            org_id=target_oid,
+            user_id=u(),
+            employee_id=None,
+            is_org_admin=is_admin,
+            managed_department_ids=frozenset(depts[k] for k in managed),
+        )
+    )
+    assert queries.can_manage_goal(principal, proj, u_map) is exp
+    assert dispatch_engine._can_manage(principal, proj, u_map) is exp
