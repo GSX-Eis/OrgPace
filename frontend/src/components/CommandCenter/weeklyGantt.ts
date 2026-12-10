@@ -531,13 +531,25 @@ export function buildWeeklyGanttModel(
 
     const ow = (load?.owner_name ?? det?.owner_name)?.trim()
     const bCnt = workRows.filter((r) => r.isBlocker).length
+    const isVis = normG.isVisible || ovG.isVisible
+    const visLeft = isVis
+      ? !normG.isVisible && ovG.isVisible
+        ? ovG.leftPct
+        : normG.leftPct
+      : pActG.leftPct
+    const visEnd = isVis
+      ? Math.max(
+          normG.isVisible ? normG.endEdgePct : 0,
+          ovG.isVisible ? ovG.endEdgePct : 0,
+        )
+      : pActG.endEdgePct
     rows.push(
       makeRow({
         ...pActG,
-        leftPct: normG.leftPct,
+        leftPct: visLeft,
         widthPct: normG.widthPct,
-        endEdgePct: Math.max(normG.endEdgePct, ovG.endEdgePct),
-        isVisible: normG.isVisible || ovG.isVisible,
+        endEdgePct: visEnd,
+        isVisible: isVis,
         completedBeforeWindow: false,
         id: `proj:${pid}`,
         projectId: pid,

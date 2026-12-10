@@ -94,6 +94,17 @@ equal(renderToStaticMarkup(ren({ requestedSubpanel: "delay", requestedSubpanelKe
 states = [];
 const emptyHtml = renderToStaticMarkup(ren({ selectedRowId: null, model: { isEmpty: true, weekSpan: 8, windowStartIso: W0, windowEndIso: W0, totalDays: 56, todayPct: null, months: [], weeks: [], rows: [] } }));
 equal(emptyHtml.includes("mock-workload-subpanel") && Boolean(byId(ren({ selectedRowId: null, model: { isEmpty: true, weekSpan: 8, windowStartIso: W0, windowEndIso: W0, totalDays: 56, todayPct: null, months: [], weeks: [], rows: [] } }), "blocker-list-empty")), true);
+// NERE-2481 CB2: missing/stale work deep-link displays notice in zh-CN & en and hides mark-complete button
+for (const locale of ["zh-CN", "en"]) {
+  await i18n.changeLanguage(locale);
+  for (const extra of [{ selectedRowId: null, missingWorkId: "removed" }, { selectedRowId: "work:removed" }]) {
+    const missTree = ren(extra);
+    const missHtml = renderToStaticMarkup(missTree);
+    equal(Boolean(byId(missTree, "blocker-missing-work-notice")), true);
+    equal(byId(missTree, "blocker-mark-complete-btn"), null);
+    equal(missHtml.includes(i18n.t("collab.blockerDrawer.workNotFound")) && !missHtml.includes("collab."), true);
+  }
+}
 process.exit(0);`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,

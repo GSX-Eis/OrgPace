@@ -711,11 +711,16 @@ export function CollabWorkbench({
     quarter,
   )
   const baseGoalIds = baseGoals.map((g) => g.id)
+  const detailGoalIds = resolvedCtx.focusedProjectId
+    ? baseGoals.some((g) => g.id === resolvedCtx.focusedProjectId)
+      ? [resolvedCtx.focusedProjectId]
+      : []
+    : baseGoalIds
   const ganttDetailsQ = useQuery({
-    queryKey: ["collab", orgId, "gantt", "details", ...baseGoalIds] as const,
+    queryKey: ["collab", orgId, "gantt", "details", ...detailGoalIds] as const,
     queryFn: () =>
       Promise.all(
-        baseGoalIds.map(
+        detailGoalIds.map(
           async (gid) =>
             (
               await CollabService.getCollabGoalDetail({
@@ -724,7 +729,7 @@ export function CollabWorkbench({
             ).data,
         ),
       ),
-    enabled: baseGoalIds.length > 0,
+    enabled: detailGoalIds.length > 0,
   })
   const allDetailsById = new Map<string, GoalDetail>()
   for (const gd of ganttDetailsQ.data ?? []) {
@@ -849,8 +854,7 @@ export function CollabWorkbench({
   })
   const defaultDetailRowId = (() => {
     if (workId) {
-      const wr = weeklyModel.rows.find((r) => r.workId === workId)
-      if (wr) return wr.id
+      return weeklyModel.rows.find((r) => r.workId === workId)?.id ?? null
     }
     const pid =
       currentGoalId ??
@@ -1244,11 +1248,19 @@ export function CollabWorkbench({
   }
 
   const ganttLoading =
-    (baseGoalIds.length > 0 && ganttDetailsQ.isPending) ||
+    (detailGoalIds.length > 0 && ganttDetailsQ.isPending) ||
     (laneIds.length > 0 && (ganttSchedQ.isPending || ganttDepQ.isPending))
   const ganttError =
-    (baseGoalIds.length > 0 && ganttDetailsQ.isError) ||
+    (detailGoalIds.length > 0 && ganttDetailsQ.isError) ||
     (laneIds.length > 0 && (ganttSchedQ.isError || ganttDepQ.isError))
+  const missingWorkId =
+    workId &&
+    !ganttLoading &&
+    !ganttError &&
+    !activeSelectedRowId &&
+    !weeklyModel.rows.some((r) => r.workId === workId)
+      ? workId
+      : null
 
   const filterSlot = (
     <>
@@ -1487,6 +1499,7 @@ export function CollabWorkbench({
         orgId={orgId}
         model={weeklyModel}
         selectedRowId={effectiveRowId}
+        missingWorkId={missingWorkId}
         onSelectBlockerRow={(item) =>
           openDrawer("blocker", { mode: "detail", rowId: item.rowId })
         }

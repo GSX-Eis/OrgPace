@@ -58,6 +58,7 @@ export type BlockerDetailDrawerProps = {
   orgId: string
   model?: WeeklyGanttModel | null
   selectedRowId?: string | null
+  missingWorkId?: string | null
   onSelectBlockerRow?: (item: BlockerListItem) => void
   goalDetailsById?: ReadonlyMap<string, GoalDetail>
   scheduleOutput?: ScheduleOutput | null
@@ -484,10 +485,27 @@ export function BlockerDetailDrawer(props: BlockerDetailDrawerProps) {
     setExp({ d: exp.d, l: exp.l })
   }
 
+  const showMissingWork = Boolean(
+    !ctx &&
+      (props.missingWorkId ||
+        (props.selectedRowId?.startsWith("work:") &&
+          props.model &&
+          !props.model.isEmpty)),
+  )
+
   let body: ReactNode
   if (!ctx) {
     body = (
       <div className="space-y-4">
+        {showMissingWork && (
+          <p
+            role="status"
+            data-testid="blocker-missing-work-notice"
+            className={RED}
+          >
+            {tr.b("workNotFound")}
+          </p>
+        )}
         {listView(blockerItems, false, tr, onSel, () => onModeChange("detail"))}
         <BlockerWorkloadPanel orgId={orgId} />
       </div>
