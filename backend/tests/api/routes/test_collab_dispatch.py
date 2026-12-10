@@ -1607,7 +1607,9 @@ def test_bilingual_dispatch_suggestions_redaction_and_inbox(
         wake_ref = next(
             s for s in ov_refreshed["suggestions"] if s["id"] == str(wake_id)
         )
-        assert "All 1 upstream dependencies are complete" in wake_ref["reason"]
+        assert (
+            "All 1 upstream dependency conditions are satisfied" in wake_ref["reason"]
+        )
         assert "finish-to-start" not in wake_ref["reason"]
 
         # 4) ignore / restore / adopt under Accept-Language: en + inbox bilingual checks.
