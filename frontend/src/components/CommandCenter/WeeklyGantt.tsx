@@ -18,41 +18,43 @@ import * as wg from "./weeklyGantt.ts"
 
 const rowH = (k: wg.WeeklyGanttRow["kind"]) => (k === "project" ? 44 : 38)
 const SPANS: readonly wg.WeeklySpan[] = [4, 8, 12]
+const pct = (l: number, w?: number): CSSProperties =>
+  w == null ? { left: `${l}%` } : { left: `${l}%`, width: `${w}%` }
 const stripe = (s: number, a: string, b: string): CSSProperties => ({
   backgroundImage: `repeating-linear-gradient(135deg,${a} 0 ${s}px,${b} ${s}px ${s * 2}px)`,
 })
-const BAR_CLS = {
+const VAR = {
   redacted: "bg-zinc-200 ring-1 ring-zinc-300/80",
   done: "bg-emerald-200 dark:bg-emerald-900/70",
   critical: "bg-red-600 ring-1 ring-red-400/70",
   normal: "bg-emerald-600",
 } as const
+const OV_ST = stripe(4, "#ef4444", "#fca5a5")
+const RED_ST = stripe(5, "#d4d4d8", "#e4e4e7")
 const LEGEND: ReadonlyArray<[string, string, CSSProperties?]> = [
   ["ganttWeekly.legendProgress", "h-2 w-3.5 rounded-xs bg-slate-700"],
   ["gantt.legendNormal", "h-2 w-3.5 rounded-xs bg-emerald-600"],
   ["gantt.legendCritical", "h-2 w-3.5 rounded-xs bg-red-600"],
   ["gantt.legendBlocker", "inline-block size-2 rotate-45 bg-red-500"],
-  [
-    "ganttWeekly.legendOverdue",
-    "h-2 w-3.5 rounded-xs",
-    stripe(4, "#ef4444", "#fca5a5"),
-  ],
+  ["ganttWeekly.legendOverdue", "h-2 w-3.5 rounded-xs", OV_ST],
   ["gantt.legendToday", "h-3 w-0.5 bg-primary"],
 ]
-const C = {
+const S = {
+  ava: "inline-flex size-3.5 shrink-0 items-center justify-center rounded-full bg-white/95 text-[9px] font-semibold text-slate-900 shadow-xs",
   bar: "absolute top-1/2 z-2 flex h-[18px] min-w-1.5 -translate-y-1/2 items-center rounded-[5px] px-0.5 shadow-xs hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring",
-  barOld:
-    "absolute top-1/2 left-2 z-2 -translate-y-1/2 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted whitespace-nowrap",
   btn: "inline-flex h-7 items-center gap-1 rounded-md border border-surface-border bg-background px-2 text-xs font-medium whitespace-nowrap hover:bg-muted",
-  diamond:
-    "absolute top-1/2 z-3 size-3 -translate-x-1/2 -translate-y-1/2 rotate-45 bg-red-500 ring-2 ring-surface focus-visible:outline-2 focus-visible:outline-ring",
+  crit: "pointer-events-none absolute bottom-[3px] z-3 border-t-2 border-dashed border-red-500",
+  dia: "absolute top-1/2 z-3 size-3 -translate-x-1/2 -translate-y-1/2 rotate-45 bg-red-500 ring-2 ring-surface focus-visible:outline-2 focus-visible:outline-ring",
+  lg: "inline-flex items-center gap-1.5",
+  mo: "truncate border-l border-surface-border/60 px-2 py-0.5 font-medium",
+  old: "absolute top-1/2 left-2 z-2 -translate-y-1/2 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted whitespace-nowrap",
+  ov: "pointer-events-none absolute top-1/2 z-2 h-2.5 -translate-y-1/2 rounded-r-[3px]",
   prog: "absolute top-1/2 z-2 h-2.5 -translate-y-1/2 overflow-hidden rounded-[3px] bg-slate-300 dark:bg-slate-700",
-  tip: "pointer-events-none absolute z-10 max-w-[320px] rounded-md border border-surface-border bg-popover px-2.5 py-1 text-[11px] text-popover-foreground shadow-md",
+  svg: "pointer-events-none absolute inset-0 z-1 h-full w-full",
+  tip: "pointer-events-none absolute z-10 max-w-[300px] rounded-md border border-surface-border bg-popover px-2.5 py-1 text-[11px] text-popover-foreground shadow-md",
+  wk: "flex items-center justify-center truncate border-l border-surface-border/60 px-1 text-[11px] font-medium tabular-nums",
+  wl: "border-l border-surface-border/50",
 } as const
-const pct = (left: number, width?: number): CSSProperties =>
-  width == null
-    ? { left: `${left}%` }
-    : { left: `${left}%`, width: `${width}%` }
 const isRed = (v?: string | null) =>
   !v || v === "redacted" || v.startsWith("redacted:")
 const safeTitle = (r: wg.WeeklyGanttRow, g: (k: string) => string) =>
@@ -97,6 +99,7 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
   const { t } = useTranslation()
   const g = (k: string, o?: Record<string, unknown>) =>
     o ? t(`collab.${k}`, o) : t(`collab.${k}`)
+  const w = (k: string, o?: Record<string, unknown>) => g(`ganttWeekly.${k}`, o)
   const locale = getLocale()
   const today = props.todayIso ?? new Date().toLocaleDateString("sv-SE")
   const drawerW = Math.max(props.drawerOpenWidth ?? 0, 0)
@@ -142,11 +145,11 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
   const blockerTotal = model.rows.filter(
     (r) => r.kind !== "project" && r.isBlocker,
   ).length
-  const selRow = selId ? visible.find((r) => r.id === selId) : undefined
-
-  const selVis = selRow?.isVisible ?? false
-  const selLeft = selRow?.leftPct ?? 0
-  const selRight = selRow?.endEdgePct ?? 0
+  const {
+    isVisible: selVis = false,
+    leftPct: selL = 0,
+    endEdgePct: selR = 0,
+  } = visible.find((r) => r.id === selId) ?? {}
 
   useEffect(() => {
     const el = scrollRef.current
@@ -159,8 +162,8 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
     const left = wg.computeDrawerScrollLeft({
       containerWidth: el.clientWidth,
       drawerWidth: drawerW,
-      barLeft: (selLeft / 100) * baseW,
-      barRight: (selRight / 100) * baseW,
+      barLeft: (selL / 100) * baseW,
+      barRight: (selR / 100) * baseW,
       currentScrollLeft: el.scrollLeft,
       scrollWidth: el.scrollWidth,
     })
@@ -168,25 +171,31 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
     if (typeof el.scrollTo === "function")
       el.scrollTo({ left, behavior: "smooth" })
     else el.scrollLeft = left
-  }, [selId, selVis, selLeft, selRight, drawerW])
+  }, [selId, selVis, selL, selR, drawerW])
 
-  if (model.isEmpty)
-    return <p className="text-sm text-muted-foreground">{g("gantt.empty")}</p>
-
-  const gridStyle: CSSProperties = {
+  const gridSt: CSSProperties = {
     gridTemplateColumns: `repeat(${model.weeks.length}, minmax(0, 1fr))`,
   }
   const selectRow = (r: wg.WeeklyGanttRow) => {
     setInnerSel(r.id)
     props.onSelectRow?.(r)
   }
-  const fmtRange = (s: string, e: string, d: number) =>
-    g("ganttWeekly.dateRangeWithDays", { start: s, end: e, days: d })
-  const fmtAsg = (name: string) => g("ganttWeekly.assigneeLine", { name })
   const shiftWin = (d: number) =>
     setWinStart((c) =>
       d === 0 ? wg.alignMondayIso(today) : wg.shiftWindowMonday(c, d),
     )
+  const fmtRange = (start: string, end: string, days: number) =>
+    w("dateRangeWithDays", { start, end, days })
+  const fmtAsg = (name: string) => w("assigneeLine", { name })
+  const wkLbl = (iso: string) => wg.formatWeekColLabel(iso, locale)
+  const moLbl = (key: string) => wg.formatMonthHeaderLabel(key, locale)
+  const depAttr = (e: wg.WeeklyDependencyLine) => ({
+    "data-testid": `gantt-dep-${e.sourceWorkId}-${e.targetWorkId}`,
+    d: wg.buildDependencyElbowPath(e, rowYs),
+    className: "fill-none stroke-[1.5]",
+    stroke: e.isCritical ? "#ef4444" : "#94a3b8",
+    vectorEffect: "non-scaling-stroke" as const,
+  })
 
   const renderName = (row: wg.WeeklyGanttRow) => {
     const isProj = row.kind === "project"
@@ -194,16 +203,39 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
       ? wg.isWeeklyProjectExpanded(row, visOpts)
       : !colSub[row.id]
     const title = safeTitle(row, g)
-    const owner = row.ownerName ?? g("ganttWeekly.ownerHidden")
-    const ownerFull =
+    const ow = row.ownerName ?? w("ownerHidden")
+    const owFull =
       row.memberCount != null
-        ? `${owner} · ${g("commandCenter.memberCount", { count: row.memberCount })}`
-        : owner
+        ? `${ow} · ${g("commandCenter.memberCount", { count: row.memberCount })}`
+        : ow
     const toggle = () =>
       isProj
         ? setExpProj((p) => ({ ...p, [row.projectId]: !exp }))
         : setColSub((p) => ({ ...p, [row.id]: !p[row.id] }))
     const Chev = exp ? ChevronDown : ChevronRight
+    const cls = cn(
+      "flex items-center gap-1.5 border-b border-surface-border/60 pr-2.5 text-xs last:border-b-0",
+      isProj ? "font-semibold" : "text-foreground/90",
+      props.focusedProjectId === row.projectId &&
+        "shadow-[inset_3px_0_0_var(--color-primary)]",
+      selId === row.id && "bg-red-50/70 dark:bg-red-950/20",
+    )
+    const st = {
+      height: rowH(row.kind),
+      paddingLeft: isProj ? 8 : 10 + row.level * 14,
+    }
+    const badge =
+      row.statusKind && row.statusKind !== "normal"
+        ? row.statusKind === "late"
+          ? w("lateDays", { days: row.lateDays ?? 0 })
+          : w("atRisk")
+        : null
+    const badCls = cn(
+      "shrink-0 rounded px-1 text-[10px] font-medium whitespace-nowrap",
+      row.statusKind === "late"
+        ? "bg-red-100 text-red-700"
+        : "bg-amber-100 text-amber-800",
+    )
     return (
       <div
         key={row.id}
@@ -211,17 +243,8 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
           isProj ? `gantt-lane-${row.projectId}` : `gantt-row-${row.id}`
         }
         data-gantt-level={row.level}
-        style={{
-          height: rowH(row.kind),
-          paddingLeft: isProj ? 8 : 10 + row.level * 14,
-        }}
-        className={cn(
-          "flex items-center gap-1.5 border-b border-surface-border/60 pr-2.5 text-xs last:border-b-0",
-          isProj ? "font-semibold" : "text-foreground/90",
-          props.focusedProjectId === row.projectId &&
-            "shadow-[inset_3px_0_0_var(--color-primary)]",
-          selId === row.id && "bg-red-50/70 dark:bg-red-950/20",
-        )}
+        style={st}
+        className={cls}
       >
         {row.hasChildren ? (
           <button
@@ -257,9 +280,9 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
           <>
             <span
               className="max-w-[92px] shrink-0 truncate text-[11px] font-normal text-muted-foreground"
-              title={ownerFull}
+              title={owFull}
             >
-              {ownerFull}
+              {owFull}
             </span>
             {(row.blockerCount ?? 0) > 0 && (
               <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-semibold text-red-700">
@@ -267,20 +290,7 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
                 {row.blockerCount}
               </span>
             )}
-            {row.statusKind && row.statusKind !== "normal" && (
-              <span
-                className={cn(
-                  "shrink-0 rounded px-1 text-[10px] font-medium whitespace-nowrap",
-                  row.statusKind === "late"
-                    ? "bg-red-100 text-red-700"
-                    : "bg-amber-100 text-amber-800",
-                )}
-              >
-                {row.statusKind === "late"
-                  ? g("ganttWeekly.lateDays", { days: row.lateDays ?? 0 })
-                  : g("ganttWeekly.atRisk")}
-              </span>
-            )}
+            {badge && <span className={badCls}>{badge}</span>}
             <span className="shrink-0 text-[11px] font-normal tabular-nums text-muted-foreground">
               {row.progressPct ?? 0}%
             </span>
@@ -301,20 +311,31 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
       selId === row.id && "bg-red-50/70 dark:bg-red-950/20",
     )
     if (row.kind === "project") {
+      const ovW = row.overdueWidthPct ?? 0
+      const te = row.targetEndPct
+      const pCls = cn(
+        S.prog,
+        row.clippedLeft && "rounded-l-none",
+        (row.clippedRight || ovW > 0) && "rounded-r-none",
+      )
+      const teCls = cn(
+        "pointer-events-none absolute inset-y-0.5 z-2 border-l-2 border-dashed border-red-700",
+        (te ?? 0) >= 99 && "-translate-x-full",
+      )
+      const tagCls = cn(
+        "absolute top-0 rounded bg-surface/90 px-1 text-[10px] font-semibold text-red-700 whitespace-nowrap",
+        (te ?? 0) >= 85 ? "right-1" : "left-1",
+      )
       return (
         <div
           key={row.id}
           style={{ height: rowH("project") }}
           className={rowCls}
         >
-          {row.targetEndPct != null && row.targetEndIso && (
-            <div
-              aria-hidden
-              style={pct(row.targetEndPct)}
-              className="pointer-events-none absolute inset-y-0.5 z-2 border-l-2 border-dashed border-red-700"
-            >
-              <span className="absolute top-0 left-1 rounded bg-surface/90 px-1 text-[10px] font-semibold text-red-700 whitespace-nowrap">
-                {g("ganttWeekly.targetLine", { md: row.targetEndIso.slice(5) })}
+          {te != null && row.targetEndIso && (
+            <div aria-hidden style={pct(te)} className={teCls}>
+              <span className={tagCls}>
+                {w("targetLine", { md: row.targetEndIso.slice(5) })}
               </span>
             </div>
           )}
@@ -322,12 +343,7 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
             <div
               title={`${title} · ${row.progressPct ?? 0}%`}
               style={pct(row.leftPct, row.widthPct)}
-              className={cn(
-                C.prog,
-                row.clippedLeft && "rounded-l-none",
-                (row.clippedRight || (row.overdueWidthPct ?? 0) > 0) &&
-                  "rounded-r-none",
-              )}
+              className={pCls}
             >
               <div
                 style={{ width: `${row.progressPct ?? 0}%` }}
@@ -335,14 +351,11 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
               />
             </div>
           )}
-          {(row.overdueWidthPct ?? 0) > 0 && (
+          {ovW > 0 && (
             <div
               aria-hidden
-              style={{
-                ...pct(row.overdueLeftPct ?? 0, row.overdueWidthPct),
-                ...stripe(4, "#ef4444", "#fca5a5"),
-              }}
-              className="pointer-events-none absolute top-1/2 z-2 h-2.5 -translate-y-1/2 rounded-r-[3px]"
+              style={{ ...pct(row.overdueLeftPct ?? 0, ovW), ...OV_ST }}
+              className={S.ov}
             />
           )}
         </div>
@@ -372,8 +385,7 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
         setTip((c) => (c?.rowId === row.id && c.kind === k ? null : c))
       return {
         type: "button" as const,
-        "data-testid":
-          k === "bar" ? `gantt-bar-${row.id}` : `gantt-blocker-${row.id}`,
+        "data-testid": `gantt-${k}-${row.id}`,
         "aria-label": text,
         title: text,
         onClick: () => selectRow(row),
@@ -384,70 +396,65 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
         onKeyDown: (e: KeyboardEvent) => e.key === "Escape" && setTip(null),
       }
     }
-    const showBar = row.isVisible && row.widthPct > 0
-    const variant = row.isRedacted
+    const {
+      isVisible,
+      leftPct: lp,
+      widthPct: wp,
+      completedBeforeWindow: pre,
+    } = row
+    const showBar = isVisible && wp > 0
+    const vk = row.isRedacted
       ? "redacted"
       : row.status === "done"
         ? "done"
         : row.isCritical
           ? "critical"
           : "normal"
-    const barCls = row.completedBeforeWindow
-      ? C.barOld
+    const barCls = pre
+      ? S.old
       : cn(
-          C.bar,
-          BAR_CLS[variant],
+          S.bar,
+          VAR[vk],
           row.clippedLeft && "rounded-l-none",
           row.clippedRight && "rounded-r-none",
           selId === row.id && "ring-2 ring-foreground ring-offset-1",
         )
+    const barStyle = pre
+      ? undefined
+      : row.isRedacted
+        ? { ...pct(lp, wp), ...RED_ST }
+        : pct(lp, wp)
+    const barProps = ev("bar", tipText, pre ? 4 : lp + wp / 2)
     return (
       <div key={row.id} style={{ height: rowH(row.kind) }} className={rowCls}>
         {showCritline && row.isCritical && showBar && (
           <div
             aria-hidden
             data-testid={`gantt-critline-${row.id}`}
-            style={pct(row.leftPct, row.widthPct)}
-            className="pointer-events-none absolute bottom-[3px] z-3 border-t-2 border-dashed border-red-500"
+            style={pct(lp, wp)}
+            className={S.crit}
           />
         )}
-        {(row.completedBeforeWindow || showBar) && (
-          <button
-            {...ev(
-              "bar",
-              tipText,
-              row.completedBeforeWindow ? 4 : row.leftPct + row.widthPct / 2,
-            )}
-            style={
-              row.completedBeforeWindow
-                ? undefined
-                : {
-                    ...pct(row.leftPct, row.widthPct),
-                    ...(row.isRedacted
-                      ? stripe(5, "#d4d4d8", "#e4e4e7")
-                      : undefined),
-                  }
-            }
-            className={barCls}
-          >
-            {row.completedBeforeWindow ? (
-              g("ganttWeekly.completedBefore")
+        {(pre || showBar) && (
+          <button {...barProps} style={barStyle} className={barCls}>
+            {pre ? (
+              w("completedBefore")
             ) : row.assigneeName && row.assigneeInitial ? (
               <span
                 aria-hidden
                 data-testid={`gantt-avatar-${row.id}`}
-                className="inline-flex size-3.5 shrink-0 items-center justify-center rounded-full bg-white/95 text-[9px] font-semibold text-slate-900 shadow-xs"
+                className={S.ava}
               >
                 {row.assigneeInitial}
               </span>
             ) : null}
           </button>
         )}
-        {row.isBlocker && row.isVisible && (
+        {row.isBlocker && isVisible && (
           <button
             {...ev("blocker", blkSum || title, row.endEdgePct)}
-            style={pct(row.endEdgePct)}
-            className={C.diamond}
+            style={{ left: `clamp(9px, ${row.endEdgePct}%, calc(100% - 9px))` }}
+            className={S.dia}
           />
         )}
       </div>
@@ -472,37 +479,34 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
-              {g("ganttWeekly.spanWeeks", { weeks: s })}
+              {w("spanWeeks", { weeks: s })}
             </button>
           ))}
         </div>
         <div className="inline-flex items-center gap-1">
-          <button
-            type="button"
-            data-testid="gantt-prev-week"
-            aria-label={g("ganttWeekly.prevWeek")}
-            className={C.btn}
-            onClick={() => shiftWin(-1)}
-          >
-            <ChevronLeft className="size-3.5" />
-          </button>
-          <button
-            type="button"
-            data-testid="gantt-today-btn"
-            className={cn(C.btn, "px-2.5")}
-            onClick={() => shiftWin(0)}
-          >
-            {g("ganttWeekly.todayBtn")}
-          </button>
-          <button
-            type="button"
-            data-testid="gantt-next-week"
-            aria-label={g("ganttWeekly.nextWeek")}
-            className={C.btn}
-            onClick={() => shiftWin(1)}
-          >
-            <ChevronRight className="size-3.5" />
-          </button>
+          {([-1, 0, 1] as const).map((d) => {
+            const Icon = d < 0 ? ChevronLeft : d > 0 ? ChevronRight : null
+            const tid =
+              d < 0
+                ? "gantt-prev-week"
+                : d > 0
+                  ? "gantt-next-week"
+                  : "gantt-today-btn"
+            const lbl =
+              d < 0 ? w("prevWeek") : d > 0 ? w("nextWeek") : undefined
+            return (
+              <button
+                key={d}
+                type="button"
+                data-testid={tid}
+                aria-label={lbl}
+                className={cn(S.btn, !Icon && "px-2.5")}
+                onClick={() => shiftWin(d)}
+              >
+                {Icon ? <Icon className="size-3.5" /> : w("todayBtn")}
+              </button>
+            )
+          })}
         </div>
         {props.toolbarFilterSlot}
         <button
@@ -510,13 +514,13 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
           aria-pressed={onlyBlockers}
           data-testid="gantt-only-blockers"
           className={cn(
-            C.btn,
+            S.btn,
             "px-2.5",
             onlyBlockers && "border-red-300 bg-red-50 text-red-700",
           )}
           onClick={() => setOnlyBlockers((v) => !v)}
         >
-          {g("ganttWeekly.onlyBlockers")}
+          {w("onlyBlockers")}
         </button>
         {(props.onOpenBlockers || props.toolbarActionsSlot) && (
           <div className="ml-auto flex flex-wrap items-center gap-2">
@@ -524,7 +528,7 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
               <button
                 type="button"
                 data-testid="gantt-open-blockers"
-                className={cn(C.btn, "gap-1.5 px-2.5")}
+                className={cn(S.btn, "gap-1.5 px-2.5")}
                 onClick={() => props.onOpenBlockers?.(blockerTotal)}
               >
                 <i className="inline-block size-2 rotate-45 bg-red-500" />
@@ -539,18 +543,18 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
         )}
       </div>
       <div className="overflow-hidden rounded-lg border border-surface-border bg-surface">
-        {visible.length === 0 ? (
+        {model.isEmpty || visible.length === 0 ? (
           <p
-            data-testid="gantt-empty-filtered"
+            data-testid={model.isEmpty ? "gantt-empty" : "gantt-empty-filtered"}
             className="px-4 py-8 text-center text-sm text-muted-foreground"
           >
-            {g("ganttWeekly.emptyFiltered")}
+            {model.isEmpty ? g("gantt.empty") : w("emptyFiltered")}
           </p>
         ) : (
           <div className="flex min-w-0">
             <div className="w-[276px] shrink-0 border-r border-surface-border bg-surface xl:w-[308px]">
               <div className="flex h-12 items-end border-b border-surface-border bg-muted/30 px-3 pb-1.5 text-[11px] font-medium text-muted-foreground">
-                <span className="truncate">{g("ganttWeekly.headerCol")}</span>
+                <span className="truncate">{w("headerCol")}</span>
               </div>
               {visible.map(renderName)}
             </div>
@@ -573,7 +577,7 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
                   <div className="h-12 border-b border-surface-border bg-muted/30 text-[11px] text-muted-foreground">
                     <div
                       className="grid h-5 border-b border-surface-border/70"
-                      style={gridStyle}
+                      style={gridSt}
                     >
                       {model.months.map((m) => (
                         <div
@@ -581,19 +585,16 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
                           style={{
                             gridColumn: `${m.startCol + 1} / span ${m.spanCols}`,
                           }}
-                          className="truncate border-l border-surface-border/60 px-2 py-0.5 font-medium"
+                          className={S.mo}
                         >
-                          {wg.formatMonthHeaderLabel(m.key, locale)}
+                          {moLbl(m.key)}
                         </div>
                       ))}
                     </div>
-                    <div className="grid h-7" style={gridStyle}>
-                      {model.weeks.map((w) => (
-                        <div
-                          key={w.startIso}
-                          className="flex items-center justify-center truncate border-l border-surface-border/60 px-1 text-[11px] font-medium tabular-nums"
-                        >
-                          {wg.formatWeekColLabel(w.startIso, locale)}
+                    <div className="grid h-7" style={gridSt}>
+                      {model.weeks.map((x) => (
+                        <div key={x.startIso} className={S.wk}>
+                          {wkLbl(x.startIso)}
                         </div>
                       ))}
                     </div>
@@ -602,13 +603,10 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
                     <div
                       aria-hidden
                       className="pointer-events-none absolute inset-0 grid"
-                      style={gridStyle}
+                      style={gridSt}
                     >
-                      {model.weeks.map((w) => (
-                        <div
-                          key={w.startIso}
-                          className="h-full border-l border-surface-border/50"
-                        />
+                      {model.weeks.map((x) => (
+                        <div key={x.startIso} className={S.wl} />
                       ))}
                     </div>
                     {model.todayPct !== null && (
@@ -616,7 +614,10 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
                         aria-hidden
                         data-testid="gantt-today-line"
                         style={pct(model.todayPct)}
-                        className="pointer-events-none absolute inset-y-0 z-1 border-l-2 border-primary/70"
+                        className={cn(
+                          "pointer-events-none absolute inset-y-0 z-1 border-l-2 border-primary/70",
+                          model.todayPct >= 99 && "-translate-x-full",
+                        )}
                       />
                     )}
                     {edges.length > 0 && (
@@ -625,17 +626,10 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
                         data-testid="gantt-deps-svg"
                         viewBox={`0 0 1000 ${Math.max(1, accY)}`}
                         preserveAspectRatio="none"
-                        className="pointer-events-none absolute inset-0 z-1 h-full w-full overflow-visible"
+                        className={S.svg}
                       >
                         {edges.map((e) => (
-                          <path
-                            key={e.id}
-                            data-testid={`gantt-dep-${e.sourceWorkId}-${e.targetWorkId}`}
-                            d={wg.buildDependencyElbowPath(e, rowYs)}
-                            className="fill-none stroke-[1.5]"
-                            stroke={e.isCritical ? "#ef4444" : "#94a3b8"}
-                            vectorEffect="non-scaling-stroke"
-                          />
+                          <path key={e.id} {...depAttr(e)} />
                         ))}
                       </svg>
                     )}
@@ -645,10 +639,10 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
                         role="tooltip"
                         data-testid="gantt-tooltip"
                         style={{
-                          left: `${Math.max(2, Math.min(62, tip.leftPct))}%`,
+                          left: `${Math.max(2, Math.min(50, tip.leftPct))}%`,
                           top: Math.max(4, (rowYs[tip.rowIndex] ?? 20) - 34),
                         }}
-                        className={C.tip}
+                        className={S.tip}
                       >
                         {tip.text}
                       </div>
@@ -661,10 +655,10 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
         )}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-surface-border bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground">
           <div className="flex flex-wrap items-center gap-3">
-            {LEGEND.map(([key, cls, style]) => (
-              <span key={key} className="inline-flex items-center gap-1.5">
-                <span className={cls} style={style} />
-                {g(key)}
+            {LEGEND.map(([k, cls, st]) => (
+              <span key={k} className={S.lg}>
+                <span className={cls} style={st} />
+                {g(k)}
               </span>
             ))}
             <button
@@ -678,12 +672,10 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
               )}
             >
               <span className="w-3.5 border-t-2 border-dashed border-red-500" />
-              {g("ganttWeekly.legendCritlineToggle")}
+              {w("legendCritlineToggle")}
             </button>
           </div>
-          <span className="whitespace-nowrap">
-            {g("ganttWeekly.hoverHint")}
-          </span>
+          <span className="whitespace-nowrap">{w("hoverHint")}</span>
         </div>
       </div>
     </div>

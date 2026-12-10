@@ -40,54 +40,56 @@ const propsBase = {
 };
 const render = (extra = {}) => { si = 0; ri = 0; ei = 0; effects = []; const tree = WeeklyGantt({ ...propsBase, ...extra }); for (const eff of effects) if (!sameDeps(prevDeps[eff.i], eff.deps)) { prevDeps[eff.i] = eff.deps; eff.fn(); } return tree; };
 
-let tree = render();
+let tree = render(); const B = (id) => byId(tree, id); const clk = (id) => { B(id).props.onClick(); tree = render(); };
 equal(findAll(tree, (e) => String(e.props?.["data-testid"] ?? "").startsWith("gantt-critline-")).length, 0);
-byId(tree, "gantt-toggle-critline").props.onClick(); tree = render();
-equal(Boolean(byId(tree, "gantt-critline-work:wCrit")), true);
-byId(tree, "gantt-toggle-critline").props.onClick(); tree = render();
-equal(findAll(tree, (e) => String(e.props?.["data-testid"] ?? "").startsWith("gantt-critline-")).length, 0);
+clk("gantt-toggle-critline"); equal(Boolean(B("gantt-critline-work:wCrit")), true);
+clk("gantt-toggle-critline"); equal(findAll(tree, (e) => String(e.props?.["data-testid"] ?? "").startsWith("gantt-critline-")).length, 0);
 
-equal(txt(byId(tree, "gantt-avatar-work:wCrit")).trim(), "周");
-equal(byId(tree, "gantt-avatar-work:wRed"), null);
-byId(tree, "gantt-bar-work:wRed").props.onFocus(); tree = render();
-const redTip = txt(byId(tree, "gantt-tooltip"));
+equal(txt(B("gantt-avatar-work:wCrit")).trim(), "周"); equal(B("gantt-avatar-work:wRed"), null);
+B("gantt-bar-work:wRed").props.onFocus(); tree = render();
+const redTip = txt(B("gantt-tooltip"));
 equal(redTip.includes("HiddenName") || redTip.includes("u-secret") || redTip.includes("redacted") || redTip.includes("负责人"), false);
-byId(tree, "gantt-bar-work:wRed").props.onBlur(); tree = render();
-equal(byId(tree, "gantt-tooltip"), null);
+B("gantt-bar-work:wRed").props.onBlur(); tree = render(); equal(B("gantt-tooltip"), null);
 
 deepEqual(findAll(tree, (e) => e.type === "path").map((p) => p.props["data-testid"]), ["gantt-dep-w1-wCrit"]);
-byId(tree, "gantt-bar-work:w1").props.onFocus(); tree = render();
-equal(txt(byId(tree, "gantt-tooltip")).includes("12-07 周一 至 12-11 周五"), true);
-byId(tree, "gantt-bar-work:w1").props.onKeyDown({ key: "Escape" }); tree = render();
-equal(byId(tree, "gantt-tooltip"), null);
-equal(txt(byId(tree, "gantt-bar-work:wOld")).includes("‹ 窗前已完成"), true);
+clk("gantt-toggle-proj:pLate"); equal(B("gantt-row-work:wCrit"), null); equal(findAll(tree, (e) => e.type === "path").length, 0);
+clk("gantt-toggle-proj:pLate"); equal(findAll(tree, (e) => e.type === "path").length, 1);
 
-byId(tree, "gantt-span-4").props.onClick(); tree = render();
-equal(byId(tree, "gantt-span-4").props["aria-pressed"], true);
-byId(tree, "gantt-next-week").props.onClick(); tree = render();
-equal(txt(tree).includes("12-14 周") && !txt(tree).includes("12-07 周"), true);
-byId(tree, "gantt-today-btn").props.onClick(); byId(tree, "gantt-span-8").props.onClick();
-byId(tree, "gantt-toggle-proj:pRisk").props.onClick(); tree = render();
-equal(Boolean(byId(tree, "gantt-row-work:wR1")), true);
-byId(tree, "gantt-blocker-work:wR1").props.onMouseEnter(); tree = render();
-const blkTip = txt(byId(tree, "gantt-tooltip"));
-equal(!blkTip.includes("redacted") && !blkTip.includes("u-secret") && blkTip.includes("跨部门成员"), true);
-byId(tree, "gantt-blocker-work:wR1").props.onMouseLeave();
-byId(tree, "gantt-only-blockers").props.onClick(); tree = render();
-equal(byId(tree, "gantt-lane-pNorm"), null);
+B("gantt-bar-work:w1").props.onMouseEnter(); tree = render(); equal(txt(B("gantt-tooltip")).includes("12-07 周一 至 12-11 周五"), true);
+B("gantt-bar-work:w1").props.onMouseLeave();
+let clickedRow = null; tree = render({ onSelectRow: (r) => { clickedRow = r.id; } }); clk("gantt-bar-work:w1");
+equal(clickedRow, "work:w1"); equal(B("gantt-row-work:w1").props.className.includes("bg-red-50/70"), true);
+
+B("gantt-bar-work:w1").props.onFocus(); tree = render(); equal(txt(B("gantt-tooltip")).includes("12-07 周一 至 12-11 周五"), true);
+B("gantt-bar-work:w1").props.onKeyDown({ key: "Escape" }); tree = render(); equal(B("gantt-tooltip"), null);
+equal(txt(B("gantt-bar-work:wOld")).includes("‹ 窗前已完成"), true);
+
+clk("gantt-span-4"); equal(B("gantt-span-4").props["aria-pressed"], true);
+clk("gantt-next-week"); equal(txt(tree).includes("12-14 周") && !txt(tree).includes("12-07 周"), true);
+clk("gantt-today-btn"); clk("gantt-span-8"); clk("gantt-toggle-proj:pRisk"); equal(Boolean(B("gantt-row-work:wR1")), true);
+B("gantt-blocker-work:wR1").props.onMouseEnter(); tree = render();
+const blkTip = txt(B("gantt-tooltip")); equal(!blkTip.includes("redacted") && !blkTip.includes("u-secret") && blkTip.includes("跨部门成员"), true);
+B("gantt-blocker-work:wR1").props.onMouseLeave();
+clk("gantt-only-blockers"); equal(B("gantt-lane-pNorm"), null);
 equal(Boolean(byId(render({ scheduleOutput: { goals: [sg("pNorm", "2026-12-18")] }, goalDetailsById: new Map([["pNorm", propsBase.goalDetailsById.get("pNorm")]]), dependencyOutput: undefined }), "gantt-empty-filtered")), true);
-byId(tree, "gantt-only-blockers").props.onClick();
-let picked = null, openedBlockers = 0;
-tree = render({ onSelectRow: (r) => { picked = r.id; }, onOpenBlockers: (n) => { openedBlockers = n; } });
-byId(tree, "gantt-blocker-work:wCrit").props.onClick(); byId(tree, "gantt-open-blockers").props.onClick();
-equal(picked, "work:wCrit"); equal(openedBlockers, 2);
+clk("gantt-only-blockers");
+let picked = null, openedBlockers = 0; tree = render({ onSelectRow: (r) => { picked = r.id; }, onOpenBlockers: (n) => { openedBlockers = n; } });
+B("gantt-blocker-work:wCrit").props.onClick(); B("gantt-open-blockers").props.onClick(); equal(picked, "work:wCrit"); equal(openedBlockers, 2);
+
+const empty = render({ scheduleOutput: { goals: [] }, goalDetailsById: new Map(), dependencyOutput: undefined, toolbarFilterSlot: realReact.createElement("button", { "data-testid": "clear-filter" }, "Clear filter"), toolbarActionsSlot: realReact.createElement("button", { "data-testid": "open-actions" }, "Open actions"), onOpenBlockers: () => {} });
+equal(Boolean(byId(empty, "gantt-empty")), true);
+for (const id of ["gantt-today-btn", "clear-filter", "open-actions", "gantt-open-blockers"]) equal(Boolean(byId(empty, id)), true, id);
+
+const endProj = { ...propsBase.goalDetailsById.get("pLate"), target_end: "2027-01-31", works: [w("wEnd", "窗口末卡点", "2027-01-25", "2027-01-31")] };
+const edge = render({ goalDetailsById: new Map([["pLate", endProj]]), scheduleOutput: { goals: [{ ...sg("pLate", "2027-02-02"), target_end: "2027-01-31" }] }, dependencyOutput: { project_critical_paths: { pLate: ["wEnd"] }, work_dependencies: [], resource_conflicts: [{ work_a: "wEnd", work_b: "w1", person_id: "e1", week_start: W0, overloaded: true }] }, drawerOpenWidth: 0 });
+const tgtLine = findAll(edge, (e) => e.props?.style?.left === "100%" && e.props?.className?.includes("border-dashed"))[0];
+equal(Boolean(tgtLine) && tgtLine.props.className.includes("-translate-x-full") && tgtLine.props.children.props.className.includes("right-1"), true);
+equal(String(byId(edge, "gantt-blocker-work:wEnd").props.style.left).includes("calc(100% - 9px)"), true);
 
 const scrollEl = { clientWidth: 806, scrollWidth: 1206, scrollLeft: 0, scrollTo({ left }) { this.scrollLeft = left; } };
 refs[0] = { current: scrollEl };
 tree = render({ selectedRowId: "work:wRight", drawerOpenWidth: 400 });
-const track = byId(tree, "gantt-timeline-track");
-equal(track.props["data-drawer-space"], 400);
-equal(track.props.style.paddingRight, 400);
+const track = B("gantt-timeline-track"); equal(track.props["data-drawer-space"], 400); equal(track.props.style.paddingRight, 400);
 equal(scrollEl.scrollLeft > 0 && scrollEl.scrollLeft <= 400, true);
 equal((5 / 8) * 806 - scrollEl.scrollLeft >= 0 && (7.5 / 8) * 806 - scrollEl.scrollLeft <= 406, true);
 
