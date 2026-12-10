@@ -152,6 +152,18 @@ describe("CommandCenter planUtils", () => {
     equal(consumeCollabReturnFlag(storage, "g2"), false)
   })
 
+  test("includes every quarter of a legal multi-year project", () => {
+    const project = {
+      target_start: "2021-01-01",
+      target_end: "2026-12-31",
+    }
+    const options = deriveQuarterOptions({
+      projects: [project],
+      now: new Date(2026, 11, 10),
+    })
+    equal(options.includes("2026 Q2"), true)
+  })
+
   test("PlanWorkspace keeps topbar mounted, preserves north-star parent across filters, and drops planning q on collab links", () => {
     const frontendDir = path.resolve(import.meta.dirname, "../../..")
     const s = [

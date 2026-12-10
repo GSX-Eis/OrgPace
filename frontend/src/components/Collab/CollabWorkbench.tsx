@@ -779,11 +779,10 @@ export function CollabWorkbench({
   )
     ? dispatchQuery.data.suggestions
     : []
-  const dispatchAudits: readonly DispatchAuditOut[] = Array.isArray(
-    auditsQuery.data?.items,
-  )
-    ? auditsQuery.data.items
-    : []
+  const dispatchAudits: readonly DispatchAuditOut[] =
+    !auditsQuery.isError && Array.isArray(auditsQuery.data?.items)
+      ? auditsQuery.data.items
+      : []
   const { pendingCount } = partitionSuggestions(
     dispatchSuggestions,
     new Set(allGoals.map((g) => g.id)),

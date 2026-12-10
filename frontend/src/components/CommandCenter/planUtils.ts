@@ -20,7 +20,7 @@ export function quartersFromRange(
     Number(m[1]) * 4 + Math.floor((Number(m[2]) - 1) / 3)
   const s = qIdx(sm ?? em!)
   const e = Math.max(s, qIdx(em ?? sm!))
-  return Array.from({ length: Math.min(e - s + 1, 20) }, (_, i) => {
+  return Array.from({ length: Math.min(e - s + 1, 4000) }, (_, i) => {
     const qi = s + i
     return `${Math.floor(qi / 4)} Q${(qi % 4) + 1}`
   })
