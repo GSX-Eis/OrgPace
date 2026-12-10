@@ -189,7 +189,7 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
   const fmtAsg = (name: string) => w("assigneeLine", { name })
   const wkLbl = (iso: string) => wg.formatWeekColLabel(iso, locale)
   const moLbl = (key: string) => wg.formatMonthHeaderLabel(key, locale)
-  const depAttr = (e: wg.WeeklyDependencyLine) => ({
+  const depAttr = (e: wg.WeeklyDependencyEdge) => ({
     "data-testid": `gantt-dep-${e.sourceWorkId}-${e.targetWorkId}`,
     d: wg.buildDependencyElbowPath(e, rowYs),
     className: "fill-none stroke-[1.5]",
