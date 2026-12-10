@@ -316,6 +316,26 @@
     "detailClose": "Close details",
     "workCompletedToast": "Work item marked completed"
   },
+  "ganttWeekly": {
+    "headerCol": "Project / Work Item",
+    "spanWeeks": "{{weeks}} wk",
+    "prevWeek": "Previous week",
+    "nextWeek": "Next week",
+    "todayBtn": "Today",
+    "onlyBlockers": "Blockers only",
+    "ownerHidden": "Owner hidden",
+    "lateDays": "{{days}}d late",
+    "atRisk": "At risk",
+    "targetLine": "Target {{md}}",
+    "completedBefore": "‹ Done {{md}}",
+    "legendProgress": "Project progress",
+    "legendOverdue": "Past target date",
+    "legendCritlineToggle": "Critical line",
+    "hoverHint": "Hover for dates & owner · Click bar or ◆ for details",
+    "assigneeLine": "Owner: {{name}}",
+    "dateRangeWithDays": "{{start}} to {{end}} ({{days}}d)",
+    "emptyFiltered": "No projects with blockers match the current filter."
+  },
   "plan": {
     "treeTitle": "Goal Tree",
     "northStarLabel": "North Star",
