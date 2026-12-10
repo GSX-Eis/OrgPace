@@ -119,12 +119,20 @@ export function DispatchAuditDrawer({
 }) {
   const { t } = useTranslation()
   const highlightedRef = useRef<HTMLLIElement | null>(null)
-  const targetAuditId =
-    highlightedAuditId && items.some((item) => item.id === highlightedAuditId)
-      ? highlightedAuditId
-      : null
+  const targetIndex = highlightedAuditId
+    ? items.findIndex((item) => item.id === highlightedAuditId)
+    : -1
+  const targetAuditId = targetIndex >= 0 ? highlightedAuditId! : null
   useEffect(() => {
-    if (!open || !targetAuditId) return
+    if (
+      !open ||
+      isPending ||
+      isForbidden ||
+      isError ||
+      !targetAuditId ||
+      targetIndex < 0
+    )
+      return
     const raf = requestAnimationFrame(() =>
       highlightedRef.current?.scrollIntoView({
         behavior: "auto",
@@ -132,7 +140,7 @@ export function DispatchAuditDrawer({
       }),
     )
     return () => cancelAnimationFrame(raf)
-  }, [open, targetAuditId])
+  }, [open, isPending, isForbidden, isError, targetAuditId, targetIndex])
   const showMissingNotice = Boolean(
     !isForbidden &&
       !isPending &&
