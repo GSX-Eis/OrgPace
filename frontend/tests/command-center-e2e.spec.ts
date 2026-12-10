@@ -486,7 +486,7 @@ test("command center scheme C end-to-end golden loop", async ({
   await tid("language-switch-en").click()
   await expect(page.locator("html")).toHaveAttribute("lang", "en")
   await expect(tid("agent-suggestions-panel")).toContainText(
-    "All 1 upstream dependencies are complete",
+    "All 1 upstream dependency conditions are satisfied",
   )
   await tid("dispatch-audit-open-btn").click()
   await expect(autoAudit).toContainText("In Progress")
