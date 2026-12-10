@@ -375,4 +375,68 @@ describe("CommandCenter weeklyGantt", () => {
       { kind: "dependency", sourceTitle: "u2" },
     ])
   })
+
+  test("NERE-2481 CB1: overdue-only project bars keep clickable span and accurate leftPct", () => {
+    const pPast = bld({
+      scheduleOutput: {
+        visibility_mode: "open",
+        goals: [
+          {
+            goal_id: "pPast",
+            target_start: "2026-11-23",
+            target_end: "2026-12-04",
+            milestone_start: "2026-11-23",
+            milestone_end: "2026-12-20",
+            projected_delivery_date: "2026-12-20",
+            works: [],
+          },
+        ],
+      },
+    }).rows[0]!
+    deepEqual(
+      [
+        pPast.isVisible,
+        pPast.leftPct,
+        pPast.widthPct,
+        pPast.overdueWidthPct,
+        pPast.endEdgePct,
+      ],
+      [true, 0, 0, 25, 25],
+    )
+
+    const pAfter = bld({
+      scheduleOutput: {
+        visibility_mode: "open",
+        goals: [
+          {
+            goal_id: "pAfter",
+            target_start: "2026-12-07",
+            target_end: "2026-12-11",
+            milestone_start: "2026-12-14",
+            milestone_end: "2026-12-18",
+            projected_delivery_date: "2026-12-18",
+            works: [],
+          },
+        ],
+      },
+    }).rows[0]!
+    equal(pAfter.isVisible, true)
+    equal(pAfter.leftPct, 12.5)
+    equal(pAfter.leftPct, pAfter.overdueLeftPct)
+    equal(
+      Math.abs(
+        pAfter.endEdgePct -
+          ((pAfter.overdueLeftPct ?? 0) + (pAfter.overdueWidthPct ?? 0)),
+      ) < 1e-9,
+      true,
+    )
+    const scrolled = wg.computeDrawerScrollLeft({
+      containerWidth: 806,
+      drawerWidth: 400,
+      barLeft: (pAfter.leftPct / 100) * 806,
+      barRight: (pAfter.endEdgePct / 100) * 806,
+      currentScrollLeft: 200,
+    })
+    equal(Math.round(scrolled * 100) / 100, 84.75)
+  })
 })

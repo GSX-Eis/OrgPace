@@ -131,6 +131,45 @@ const projectBar = findAll(tree, (e) => e.props?.title === "空白项目 · 0%")
 equal(typeof projectBar?.props?.onClick, "function");
 projectBar.props.onClick();
 equal(pickedProject, "proj:pEmpty");
+
+// NERE-2481 CB1: overdue-only (pPast / pAfter) & mixed project bars render one clickable button
+let pickedCb1 = null;
+states = []; refs = []; prevDeps = [];
+tree = render({
+  goalDetailsById: new Map([
+    ["pPast", { ...det("pPast", "窗前截止超期项目", [], "周岚"), target_start: "2026-11-23", target_end: "2026-12-04" }],
+    ["pAfter", { ...det("pAfter", "延后开工超期项目", [], "苏芮"), target_end: "2026-12-11" }],
+    ["pMix", { ...det("pMix", "混合段超期项目", [], "周岚"), target_end: "2026-12-18" }],
+  ]),
+  scheduleOutput: {
+    visibility_mode: "open",
+    goals: [
+      { goal_id: "pPast", target_start: "2026-11-23", target_end: "2026-12-04", milestone_start: "2026-11-23", milestone_end: "2026-12-20", projected_delivery_date: "2026-12-20", works: [] },
+      { goal_id: "pAfter", target_start: W0, target_end: "2026-12-11", milestone_start: "2026-12-14", milestone_end: "2026-12-18", projected_delivery_date: "2026-12-18", works: [] },
+      { goal_id: "pMix", target_start: W0, target_end: "2026-12-18", milestone_start: W0, milestone_end: "2026-12-25", projected_delivery_date: "2026-12-25", works: [] },
+    ],
+  },
+  dependencyOutput: undefined,
+  onSelectRow: (r) => { pickedCb1 = r.id; },
+});
+const pastBar = B("gantt-bar-proj:pPast");
+equal(Boolean(pastBar) && pastBar.type === "button" && pastBar.props.style.left === "0%" && pastBar.props.style.width === "25%", true);
+equal(renderToStaticMarkup(pastBar).includes("repeating-linear-gradient"), true);
+pastBar.props.onClick(); equal(pickedCb1, "proj:pPast");
+
+const afterBar = B("gantt-bar-proj:pAfter");
+equal(Boolean(afterBar) && afterBar.type === "button" && afterBar.props.style.left === "12.5%", true);
+equal(renderToStaticMarkup(afterBar).includes("repeating-linear-gradient"), true);
+afterBar.props.onClick(); equal(pickedCb1, "proj:pAfter");
+
+const mixBars = findAll(tree, (e) => e.props?.["data-testid"] === "gantt-bar-proj:pMix");
+equal(mixBars.length, 1);
+const mixBar = mixBars[0];
+const mixMarkup = renderToStaticMarkup(mixBar);
+equal(mixBar.type === "button" && mixMarkup.includes("bg-slate-300") && mixMarkup.includes("repeating-linear-gradient"), true);
+equal(mixBar.props.style.left, "0%");
+equal(Math.abs(parseFloat(mixBar.props.style.width) - (19 / 56) * 100) < 1e-9, true);
+mixBar.props.onClick(); equal(pickedCb1, "proj:pMix");
 process.exit(0);`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,

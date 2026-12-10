@@ -528,6 +528,7 @@
     "goPlanGoal": "去目标「{{title}}」",
     "goPlanDefault": "去关联目标",
     "emptyList": "当前筛选范围内暂无活跃卡点。",
+    "workNotFound": "该工作项不存在或已不可见，请从下方选择其他卡点或关闭抽屉。",
     "listReasonCount": "{{count}} 条建议",
     "auditAction": "审计记录"
   }

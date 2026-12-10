@@ -221,13 +221,22 @@ equal(txt(find(tree, (e) => e.props?.role === "alert")).includes(i18n.t("collab.
     const frontendDir = path.resolve(import.meta.dirname, "../../..")
     const script = `import { mock } from "bun:test"; import { deepEqual, equal } from "node:assert/strict";
 const [realReact, realRq] = await Promise.all([import("react"), import("@tanstack/react-query")]);
-let states = [], si = 0;
+let states = [], si = 0, detailKeyLog = [], detailQueryFn = null;
 mock.module("react", () => ({ ...realReact, useState: (init) => { const i = si++; if (!(i in states)) states[i] = typeof init === "function" ? init() : init; return [states[i], (v) => { states[i] = typeof v === "function" ? v(states[i]) : v }]; }, useId: () => "id", useRef: (v) => ({ current: v }) }));
-const st = { sched: null, dep: null, goals: [{ id: "g1", title: "Q4 Goal", status: "active", can_manage: true, target_start: "2026-12-01", target_end: "2026-12-14", plan_goal_id: "pg1" }], pendingPatches: [{ id: "p1" }], ganttPending: false, ganttErr: false };
+const st = { sched: null, dep: null, goals: [{ id: "g1", title: "Q4 Goal", status: "active", can_manage: true, target_start: "2026-12-01", target_end: "2026-12-14", plan_goal_id: "pg1" }], pendingPatches: [{ id: "p1" }], ganttPending: false, ganttErr: false, failDetailsFor: new Set() };
 const detail = { id: "g1", title: "Q4 Goal", status: "active", can_manage: true, target_start: "2026-12-01", target_end: "2026-12-14", plan_goal_id: "pg1", works: [{ id: "w1", title: "Core API", work_kind: "execution", window_start: "2026-12-01", window_end: "2026-12-10", status: "open" }], commitments: [], relations: [] };
 mock.module("@tanstack/react-query", () => ({ ...realRq, useQueryClient: () => ({ invalidateQueries: async () => {}, getQueryData: () => undefined }), useQuery: (o) => {
   const k = o.queryKey;
-  if (k[2] === "gantt" && k[3] === "details") return { isPending: false, isError: false, data: k.slice(4).filter(Boolean).map((id) => id === "g1" ? detail : { ...(st.goals.find((g) => g.id === id) ?? { id }), works: [{ id: id === "p2" ? "w2" : "wx", title: id === "p2" ? "Beta Task" : "Task", window_start: "2026-12-01", window_end: "2026-12-05", status: "open" }], commitments: [], relations: [] }), refetch: () => {} };
+  if (k[2] === "gantt" && k[3] === "details") {
+    const ids = k.slice(4).filter(Boolean);
+    if (o.enabled !== false) {
+      detailKeyLog.push(ids);
+      detailQueryFn = o.queryFn;
+    }
+    const failed = ids.some((id) => st.failDetailsFor.has(id));
+    if (failed) return { isPending: false, isError: true, data: undefined, refetch: () => {} };
+    return { isPending: false, isError: false, data: ids.map((id) => id === "g1" ? detail : { ...(st.goals.find((g) => g.id === id) ?? { id }), works: [{ id: id === "p2" ? "w2" : "wx", title: id === "p2" ? "Beta Task" : "Task " + id, window_start: "2026-12-01", window_end: "2026-12-05", status: "open" }], commitments: [], relations: [] }), refetch: () => {} };
+  }
   if (k[2] === "gantt" && k[3] === "schedule") return { isPending: Boolean(st.ganttPending), isError: Boolean(st.ganttErr), data: st.sched, refetch: () => {} };
   if (k[2] === "gantt" && k[3] === "dependency") return { isPending: Boolean(st.ganttPending), isError: Boolean(st.ganttErr), data: st.dep, refetch: () => {} };
   if (k[2] === "patches") return { isPending: false, isError: false, isSuccess: true, data: k[4] ? st.pendingPatches : [] };
@@ -394,7 +403,56 @@ equal(find(nB1, (e) => e.type === BlockerDetailDrawer).props.selectedRowId, "wor
 find(nB1, (e) => typeof e.type === "function" && txt(e).trim() === i18n.t("collab.addWorkBtn") && e.props?.onClick).props.onClick();
 si = 0; nB1 = CollabWorkbench(linkB1);
 const formB1 = find(nB1, (e) => e.type?.name === "FormDrawer" && e.props?.title === i18n.t("collab.addWorkBtn"));
-equal(find(formB1, (e) => e.type === "select" && e.props?.["aria-label"] === i18n.t("collab.goalTitle"))?.props?.value, "p2");`
+equal(find(formB1, (e) => e.type === "select" && e.props?.["aria-label"] === i18n.t("collab.goalTitle"))?.props?.value, "p2");
+
+// NERE-2481 CB2: stale/missing work deep-link must not fall back to w2 or show mark-complete
+st.goals = [
+  { id: "p1", title: "A", status: "active", can_manage: true, target_start: "2026-12-01", target_end: "2026-12-14" },
+  { id: "p2", title: "B", status: "active", can_manage: true, target_start: "2026-12-01", target_end: "2026-12-14" },
+];
+st.sched = { visibility_mode: "open", goals: [{ goal_id: "p2", target_start: "2026-12-01", target_end: "2026-12-14", milestone_start: "2026-12-01", milestone_end: "2026-12-10", works: [] }] };
+states = []; si = 0;
+const staleWorkWb = CollabWorkbench({ orgId: "o1", focusedProjectId: "p2", workId: "removed", onSearchChange: () => {} });
+const staleBd = find(staleWorkWb, (e) => e.type === BlockerDetailDrawer);
+equal(staleBd.props.open, true);
+equal(staleBd.props.selectedRowId, null);
+equal(staleBd.props.missingWorkId, "removed");
+equal(find(staleWorkWb, (e) => e.type === WeeklyGantt).props.selectedRowId, null);
+
+// NERE-2481 CB3: focused project isolates ganttDetailsQ from unrelated project failures while overview search remains intact
+st.goals = [
+  { id: "P", title: "Project P", status: "active", can_manage: true, target_start: "2026-12-01", target_end: "2026-12-14" },
+  { id: "Q", title: "Project Q", status: "active", can_manage: true, target_start: "2026-12-01", target_end: "2026-12-14" },
+  { id: "R", title: "Project R", status: "active", can_manage: true, target_start: "2026-12-01", target_end: "2026-12-14" },
+];
+st.sched = { visibility_mode: "open", goals: [{ goal_id: "P", target_start: "2026-12-01", target_end: "2026-12-14", milestone_start: "2026-12-01", milestone_end: "2026-12-10", works: [] }] };
+st.failDetailsFor = new Set(["Q"]);
+detailKeyLog = [];
+states = []; si = 0;
+const focusIsoWb = CollabWorkbench({ orgId: "o1", focusedProjectId: "P", searchQuery: "Task", onSearchChange: () => {} });
+deepEqual(detailKeyLog, [["P"]]);
+equal(Boolean(find(focusIsoWb, (e) => e.type === WeeklyGantt)) && !find(focusIsoWb, (e) => e.type?.name === "ProfileError"), true);
+const { CollabService } = await import("./src/client/index.ts");
+const origGetDetail = CollabService.getCollabGoalDetail;
+const actualCalls = [];
+try {
+  CollabService.getCollabGoalDetail = async ({ path: { goal_id } }) => {
+    actualCalls.push(goal_id);
+    if (goal_id === "Q") throw Error("synthetic detail unavailable");
+    return { data: { id: goal_id } };
+  };
+  deepEqual(await detailQueryFn(), [{ id: "P" }]);
+  deepEqual(actualCalls, ["P"]);
+} finally {
+  CollabService.getCollabGoalDetail = origGetDetail;
+}
+
+st.failDetailsFor = new Set();
+detailKeyLog = [];
+states = []; si = 0;
+const ovSearchWb = CollabWorkbench({ orgId: "o1", searchQuery: "Task Q", onSearchChange: () => {} });
+deepEqual(detailKeyLog, [["P", "Q", "R"]]);
+deepEqual(find(ovSearchWb, (e) => e.type === WeeklyGantt).props.autoExpandProjectIds, ["Q"]);`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,
       encoding: "utf8",

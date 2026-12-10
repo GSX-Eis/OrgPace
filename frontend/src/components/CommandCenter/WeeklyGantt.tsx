@@ -48,8 +48,7 @@ const S = {
   lg: "inline-flex items-center gap-1.5",
   mo: "truncate border-l border-surface-border/60 px-2 py-0.5 font-medium",
   old: "absolute top-1/2 left-2 z-2 -translate-y-1/2 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted whitespace-nowrap",
-  ov: "pointer-events-none absolute top-1/2 z-2 h-2.5 -translate-y-1/2 rounded-r-[3px]",
-  prog: "absolute top-1/2 z-2 h-2.5 -translate-y-1/2 overflow-hidden rounded-[3px] bg-slate-300 dark:bg-slate-700",
+  prog: "absolute top-1/2 z-2 flex h-2.5 -translate-y-1/2 overflow-hidden rounded-[3px]",
   svg: "pointer-events-none absolute inset-0 z-1 h-full w-full",
   tip: "pointer-events-none absolute z-10 max-w-[300px] rounded-md border border-surface-border bg-popover px-2.5 py-1 text-[11px] text-popover-foreground shadow-md",
   wk: "flex items-center justify-center truncate border-l border-surface-border/60 px-1 text-[11px] font-medium tabular-nums",
@@ -355,12 +354,14 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
       selId === row.id && "bg-red-50/70 dark:bg-red-950/20",
     )
     if (row.kind === "project") {
+      const normalW = row.widthPct
       const ovW = row.overdueWidthPct ?? 0
+      const totalW = Math.max(0, row.endEdgePct - row.leftPct)
       const te = row.targetEndPct
       const pCls = cn(
         S.prog,
         row.clippedLeft && "rounded-l-none",
-        (row.clippedRight || ovW > 0) && "rounded-r-none",
+        row.clippedRight && "rounded-r-none",
       )
       const teCls = cn(
         "pointer-events-none absolute inset-y-0.5 z-2 border-l-2 border-dashed border-red-700",
@@ -383,32 +384,42 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
               </span>
             </div>
           )}
-          {row.isVisible && row.widthPct > 0 && (
+          {row.isVisible && (normalW > 0 || ovW > 0) && totalW > 0 && (
             <button
               type="button"
               data-testid={`gantt-bar-${row.id}`}
               aria-pressed={selId === row.id}
               aria-label={`${title} · ${row.progressPct ?? 0}%`}
               title={`${title} · ${row.progressPct ?? 0}%`}
-              style={pct(row.leftPct, row.widthPct)}
+              style={pct(row.leftPct, totalW)}
               className={cn(
                 pCls,
                 "cursor-pointer border-0 p-0 text-left focus-visible:outline-2 focus-visible:outline-ring",
               )}
               onClick={() => selectRow(row)}
             >
-              <div
-                style={{ width: `${row.progressPct ?? 0}%` }}
-                className="h-full bg-slate-700 dark:bg-slate-200"
-              />
+              {normalW > 0 && (
+                <div
+                  style={{ width: `${(normalW / totalW) * 100}%` }}
+                  className="h-full shrink-0 overflow-hidden bg-slate-300 dark:bg-slate-700"
+                >
+                  <div
+                    style={{ width: `${row.progressPct ?? 0}%` }}
+                    className="h-full bg-slate-700 dark:bg-slate-200"
+                  />
+                </div>
+              )}
+              {ovW > 0 && (
+                <div
+                  aria-hidden
+                  style={{
+                    width: `${(ovW / totalW) * 100}%`,
+                    ...OV_ST,
+                  }}
+                  className="h-full shrink-0"
+                />
+              )}
             </button>
-          )}
-          {ovW > 0 && (
-            <div
-              aria-hidden
-              style={{ ...pct(row.overdueLeftPct ?? 0, ovW), ...OV_ST }}
-              className={S.ov}
-            />
           )}
         </div>
       )
