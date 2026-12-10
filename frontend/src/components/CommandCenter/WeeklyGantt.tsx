@@ -494,7 +494,7 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
         data-testid="weekly-gantt-toolbar"
         className={cn(
           "flex flex-wrap items-center gap-1.5 text-xs",
-          drawerW === 0 && "lg:flex-nowrap",
+          drawerW === 0 && "xl:flex-nowrap",
           drawerW > 0 && "md:pr-[var(--wg-drawer-w)]",
         )}
         style={
