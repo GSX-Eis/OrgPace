@@ -496,5 +496,36 @@
       "timestamp": "Timestamp",
       "mode": "Mode"
     }
+  },
+  "blockerDrawer": {
+    "titleDetail": "Schedule & Blocker Details",
+    "titleList": "Blockers ({{count}})",
+    "switchToList": "All Blockers ({{count}})",
+    "backToDetail": "Back to Details",
+    "badgeBlocker": "Blocker",
+    "badgeOwner": "Owner: {{name}}",
+    "sectionWhy": "Why It Is Blocked",
+    "noBlockerHint": "On track with no active blockers.",
+    "terminalHint": "This work item is closed and no longer active.",
+    "sectionChain": "Dependency Chain",
+    "noChain": "No visible upstream or downstream dependencies.",
+    "chainCurrent": "Current",
+    "toggleSimPanel": "Delay Simulation & Dependency Details",
+    "simInvalidDays": "Enter a whole number between 1 and 180 days.",
+    "sectionImpact": "Project Delivery Impact",
+    "impactLate": "\"{{project}}\" is projected for {{projected}}, {{days}}d past target {{target}}.",
+    "impactRisk": "\"{{project}}\" is projected for {{projected}} (target {{target}}) with active blockers.",
+    "impactOnTrack": "\"{{project}}\" is projected for {{projected}} (target {{target}}), on track.",
+    "sectionSuggestions": "Related AI Suggestions ({{count}})",
+    "noSuggestions": "No dispatch suggestions for this item or project.",
+    "adoptNotice": "Notifies owners & logs audit",
+    "sectionPeople": "Participants & Workload",
+    "noPeople": "No visible participant workload records.",
+    "toggleLoadPanel": "Workload & Capability Bottlenecks",
+    "goPlanGoal": "Goal \"{{title}}\"",
+    "goPlanDefault": "View Plan Goal",
+    "emptyList": "No active blockers in the current filter scope.",
+    "listReasonCount": "{{count}} suggestion(s)",
+    "auditAction": "Audit Log"
   }
 }
