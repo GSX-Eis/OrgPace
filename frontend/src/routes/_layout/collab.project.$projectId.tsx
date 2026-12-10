@@ -7,7 +7,7 @@ export const Route = createFileRoute("/_layout/collab/project/$projectId")({
     throw redirect({
       to: "/plan/schedule",
       search: {
-        ...search,
+        ...validateCollabSearch(search),
         project: params.projectId,
       },
       replace: true,

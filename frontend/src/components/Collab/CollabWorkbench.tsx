@@ -29,6 +29,7 @@ import {
 import { ArchiveDecisionModal } from "@/components/CommandCenter/ArchiveDecisionModal"
 import { CommandCenterTopbar } from "@/components/CommandCenter/CommandCenterTopbar"
 import {
+  COLLAB_TABS,
   type CollabSearchParams,
   type CollabTab,
   type CommandCenterDestination,
@@ -157,7 +158,7 @@ export const resolveGoalId = (
 ) =>
   selected && goals.some((g) => g.id === selected) ? selected : goals[0]?.id
 export const resolveTab = (tab?: CollabTab, patch?: string): CollabTab =>
-  tab ?? (patch ? "approvals" : "schedule")
+  tab && COLLAB_TABS.has(tab) ? tab : patch ? "approvals" : "schedule"
 export const autoExecutedAuditSignature = (
   overview?: DispatchOverviewOut | null,
 ): string =>

@@ -109,7 +109,7 @@ describe("CommandCenter contextRouting", () => {
     )
   })
 
-  test("keeps existing approval and draft on schedule navigation", () => {
+  test("keeps existing project and tab on schedule navigation", () => {
     const ctx = resolveCollabContext({ goalParam: "p1", projects })
     const dest = projectChipToCollabTarget(ctx.focusedProjectId!, {
       tab: "approvals",

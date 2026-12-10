@@ -615,6 +615,43 @@ equal(txt(missPnl).includes(i18n.t("collab.focusedSection")), true);`
       import { deepEqual, equal } from "node:assert/strict"
       import { renderToStaticMarkup as r } from "react-dom/server"
       const [R, router] = await Promise.all([import("react"), import("@tanstack/react-router")])
+      const [{ Route: legacy }, { Route: project }, { validatePlanSearch, validateCollabSearch }, { resolveTab }] = await Promise.all([
+        import("./src/routes/_layout/collab.tsx"),
+        import("./src/routes/_layout/collab.project.$projectId.tsx"),
+        import("./src/components/CommandCenter/contextRouting.ts"),
+        import("./src/components/Collab/CollabWorkbench.tsx"),
+      ])
+      // 1-3 & 6: Real TanStack Router merge + beforeLoad + resolveRedirect (no pre-sanitization)
+      const root = router.createRootRoute()
+      const layout = router.createRoute({ getParentRoute: () => root, id: "_layout" })
+      const c = legacy.update({ id: "/collab", path: "/collab", getParentRoute: () => layout })
+      const p = project.update({ id: "/project/$projectId", path: "/project/$projectId", getParentRoute: () => c })
+      const plan = router.createRoute({ getParentRoute: () => layout, path: "/plan", validateSearch: validatePlanSearch })
+      const s = router.createRoute({ getParentRoute: () => plan, path: "/schedule", validateSearch: validateCollabSearch })
+      const routeTree = root.addChildren([layout.addChildren([c.addChildren([p]), plan.addChildren([s])])])
+      for (const [entry, expectedHref] of [
+        ["/collab?tab=approvals&patch=p1&goal=g1", "/plan/schedule?goal=g1&tab=approvals&patch=p1"],
+        ["/collab?draft=d1", "/plan/schedule?draft=d1"],
+        ["/collab?audit=a1&quarter=2026+Q4", "/plan/schedule?audit=a1&quarter=2026+Q4"],
+        ["/collab?tab=invalid&goal=&patch=", "/plan/schedule"],
+        ["/collab/project/proj-1?tab=schedule&quarter=2026+Q4&q=foo&work=w1", "/plan/schedule?tab=schedule&work=w1&quarter=2026+Q4&q=foo&project=proj-1"],
+        ["/collab/project/proj-1?tab=invalid&goal=&patch=", "/plan/schedule?project=proj-1"],
+      ]) {
+        const tr = router.createRouter({ routeTree, history: router.createMemoryHistory({ initialEntries: [entry] }) })
+        const location = tr.state.location
+        const m = tr.matchRoutes(location).at(-1)
+        let href = null
+        if (entry.startsWith("/collab/project/")) {
+          equal(c.options.beforeLoad({ search: m.search, params: m.params, location }), undefined)
+          try { p.options.beforeLoad({ search: m.search, params: m.params, location }) } catch (e) { href = tr.resolveRedirect(e).options.href }
+        } else {
+          try { c.options.beforeLoad({ search: m.search, params: m.params, location }) } catch (e) { href = tr.resolveRedirect(e).options.href }
+        }
+        equal(href, expectedHref)
+      }
+      equal(resolveTab("invalid"), "schedule")
+      equal(resolveTab("invalid", "p1"), "approvals")
+
       let loc = { pathname: "/plan/schedule", search: {} }
       let orgState = { org: { id: "o1", name: "Org" }, roles: ["org_admin"], employeeId: "e1" }
       let setupState = { isPending: false, isError: false, data: { completed: true, all_milestones_completed: true } }
@@ -629,6 +666,7 @@ equal(txt(missPnl).includes(i18n.t("collab.focusedSection")), true);`
         useLocation: (sel) => (sel?.select ? sel.select(loc) : loc),
         useNavigate: () => async () => {},
       }))
+      mock.module("@/components/Capacity/shared", () => ({ useCapacityDisabled: () => false, useCapacitySettings: () => ({ isPending: false, isError: false, data: { enabled: true }, refetch: async () => ({}) }) }))
       mock.module("@/hooks/useOrg", () => ({ useOrg: () => orgState }))
       mock.module("@/hooks/useSetup", () => ({ useSetup: () => setupState }))
       mock.module("@/hooks/useInbox", () => ({ useInbox: () => ({ data: { unread_count: 1 } }) }))
@@ -638,33 +676,14 @@ equal(txt(missPnl).includes(i18n.t("collab.focusedSection")), true);`
       const i18n = (await import("./src/i18n/index.ts")).default
       await i18n.changeLanguage("zh-CN")
       mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }))
-      const [collabR, collabProjR, planSchedR, indexR, { useWorkspaceNavigation }] = await Promise.all([
-        import("./src/routes/_layout/collab.tsx"),
-        import("./src/routes/_layout/collab.project.$projectId.tsx"),
-        import("./src/routes/_layout/plan.schedule.tsx"),
+      const [planSchedR, indexR, { useWorkspaceNavigation }] = await Promise.all([
+        import("./src/routes/_layout/plan.schedule.tsx?recheck=1"),
         import("./src/routes/_layout/index.tsx"),
         import("./src/components/Sidebar/SpacePanel.tsx"),
       ])
-      const runBeforeLoad = (route, ctx) => {
-        try { route.Route.options.beforeLoad(ctx); return null } catch (e) { return e.__redirect ?? e }
-      }
-      // 1-3 & 6: /collab and /collab/project/:id permanent redirects + param fidelity + cleaning
-      for (const [raw, exp] of [
-        [{ tab: "approvals", patch: "p1", goal: "g1" }, { tab: "approvals", patch: "p1", goal: "g1" }],
-        [{ draft: "d1" }, { draft: "d1" }],
-        [{ audit: "a1", quarter: "2026 Q4" }, { audit: "a1", quarter: "2026 Q4" }],
-        [{ tab: "invalid", goal: "", patch: "" }, {}],
-      ]) {
-        const search = collabR.Route.options.validateSearch(raw)
-        deepEqual(runBeforeLoad(collabR, { search, location: { pathname: "/collab" } }), { to: "/plan/schedule", search: exp, replace: true })
-      }
-      equal(runBeforeLoad(collabR, { search: {}, location: { pathname: "/collab/project/proj-1" } }), null)
-      const projSearch = collabProjR.Route.options.validateSearch({ tab: "schedule", quarter: "2026 Q4", q: "foo", work: "w1" })
-      deepEqual(runBeforeLoad(collabProjR, { params: { projectId: "proj-1" }, search: projSearch }), {
-        to: "/plan/schedule",
-        search: { project: "proj-1", tab: "schedule", quarter: "2026 Q4", q: "foo", work: "w1" },
-        replace: true,
-      })
+      loc = { pathname: "/plan/schedule", search: { tab: "invalid", goal: "", patch: "" } }
+      const dirtyNode = planSchedR.Route.options.component()
+      deepEqual([dirtyNode.props.activeTab, dirtyNode.props.selectedGoalId, dirtyNode.props.selectedPatchId], [undefined, undefined, undefined])
       deepEqual(planSchedR.Route.options.validateSearch({ project: "p1", goal: "g1", tab: "schedule", patch: "p", draft: "d", audit: "a", quarter: "2026 Q4", q: "x", work: "w1" }), {
         project: "p1", goal: "g1", tab: "schedule", patch: "p", draft: "d", audit: "a", quarter: "2026 Q4", q: "x", work: "w1",
       })

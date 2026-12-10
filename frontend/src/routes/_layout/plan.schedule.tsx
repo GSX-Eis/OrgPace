@@ -26,7 +26,7 @@ function PlanSchedulePage() {
   const settings = useCapacitySettings(org?.id)
   const disabled = useCapacityDisabled(org?.id)
   const { project, goal, tab, patch, draft, quarter, q, audit } =
-    Route.useSearch()
+    validateCollabSearch(Route.useSearch())
   const navigate = useNavigate()
   if (!org) return <OrgState />
   if (disabled || settings.data?.enabled === false)

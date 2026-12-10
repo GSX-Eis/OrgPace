@@ -13,7 +13,7 @@ export const Route = createFileRoute("/_layout/collab")({
     if (location.pathname.replace(/\/$/, "") !== "/collab") return
     throw redirect({
       to: "/plan/schedule",
-      search,
+      search: validateCollabSearch(search),
       replace: true,
     })
   },
