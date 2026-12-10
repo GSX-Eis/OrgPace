@@ -496,5 +496,37 @@
       "timestamp": "时间",
       "mode": "模式"
     }
+  },
+  "blockerDrawer": {
+    "titleDetail": "卡点与排期详情",
+    "titleList": "卡点清单（{{count}}）",
+    "switchToList": "全部卡点 ({{count}})",
+    "backToDetail": "返回详情",
+    "badgeBlocker": "卡点",
+    "badgeOwner": "负责人：{{name}}",
+    "sectionWhy": "为什么卡住",
+    "noBlockerHint": "当前推进正常，暂无阻塞卡点。",
+    "terminalHint": "该工作项已结束，不再计为卡点。",
+    "sectionChain": "依赖链",
+    "noChain": "暂无可见上下游依赖关系。",
+    "chainCurrent": "当前",
+    "toggleSimPanel": "展开延期影响推演与依赖明细",
+    "simInvalidDays": "请输入 1 至 180 之间的整数天数。",
+    "sectionImpact": "对项目的影响",
+    "impactLate": "「{{project}}」预计 {{projected}} 交付，晚于目标截止日 {{target}}，延期 {{days}} 天。",
+    "impactRisk": "「{{project}}」预计 {{projected}} 交付（目标 {{target}}），存在卡点风险。",
+    "impactOnTrack": "「{{project}}」预计 {{projected}} 交付（目标 {{target}}），当前按期推进。",
+    "impactUnknown": "「{{project}}」暂未取得预计交付日（目标 {{target}}）。",
+    "sectionSuggestions": "相关 AI 调度建议（{{count}}）",
+    "noSuggestions": "当前工作项/项目暂无相关调度建议。",
+    "adoptNotice": "采纳后通知负责人并记审计",
+    "sectionPeople": "参与人与负荷",
+    "noPeople": "暂无可见参与人负荷记录。",
+    "toggleLoadPanel": "展开项目/全局负荷与能力瓶颈明细",
+    "goPlanGoal": "去目标「{{title}}」",
+    "goPlanDefault": "去关联目标",
+    "emptyList": "当前筛选范围内暂无活跃卡点。",
+    "listReasonCount": "{{count}} 条建议",
+    "auditAction": "审计记录"
   }
 }
