@@ -314,7 +314,7 @@ equal(find(focused, (e) => e.type === ArchiveDecisionModal), null);
 states = []; si = 0;
 const qFiltered = CollabWorkbench({ orgId: "o1", quarter: "2027 Q1", onSearchChange: () => {} });
 deepEqual(Array.from(find(qFiltered, (e) => e.type === WeeklyGantt).props.goalDetailsById.keys()), ["p2"]);
-deepEqual(find(qFiltered, (e) => e.type === AgentSuggestionsPanel).props.visibleProjects.map((g) => g.id), ["p2"]);
+deepEqual(find(qFiltered, (e) => e.type === AgentSuggestionsPanel).props.visibleProjects.map((g) => g.id), ["p1", "p2"]);
 states = []; si = 0; const auditNav = [];
 const audWb = CollabWorkbench({ orgId: "o1", highlightedAuditId: OLD_AUDIT_UUID, quarter: "2026 Q4", onSearchChange: (s) => auditNav.push(s) });
 const drawerEl = find(audWb, (e) => e.type === DispatchAuditDrawer);

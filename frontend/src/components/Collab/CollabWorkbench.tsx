@@ -618,11 +618,30 @@ export function CollabWorkbench({
     planGoalId: string
     title: string
   } | null>(null)
-  const [activeDrawer, setActiveDrawer] = useState<
-    "blocker" | "approvals" | "dispatch" | null
-  >(null)
-  const [blockerMode, setBlockerMode] = useState<BlockerDrawerMode>("detail")
-  const [selectedRowId, setSelectedRowId] = useState<string | null>(null)
+  const routeSyncKey = `${activeTab ?? ""}|${selectedPatchId ?? ""}|${workId ?? ""}`
+  const [nav, setNav] = useState<{
+    key: string
+    nextKey?: string
+    drawer: "blocker" | "approvals" | "dispatch" | "closed" | null
+    mode: BlockerDrawerMode
+    rowId: string | null
+  }>({ key: routeSyncKey, drawer: null, mode: "detail", rowId: null })
+  const navKept = nav.key === routeSyncKey || nav.nextKey === routeSyncKey
+  const localDrawer = navKept ? nav.drawer : null
+  const blockerMode: BlockerDrawerMode = navKept ? nav.mode : "detail"
+  const rawSelectedRowId = navKept ? nav.rowId : null
+  if (!navKept) {
+    setNav({ key: routeSyncKey, drawer: null, mode: "detail", rowId: null })
+  } else if (nav.nextKey === routeSyncKey) {
+    setNav({
+      key: routeSyncKey,
+      drawer: nav.drawer === "closed" ? null : nav.drawer,
+      mode: nav.mode,
+      rowId: nav.rowId,
+    })
+  }
+  const setBlockerMode = (mode: BlockerDrawerMode) =>
+    setNav((s) => ({ ...s, key: routeSyncKey, nextKey: undefined, mode }))
   const path = { org_id: orgId }
 
   const goalsQuery = useQuery({
@@ -713,13 +732,20 @@ export function CollabWorkbench({
   }
   const qNorm =
     typeof searchQuery === "string" ? searchQuery.trim().toLowerCase() : ""
+  const matchedWorkProjectIds = qNorm
+    ? baseGoals
+        .filter((p) =>
+          (allDetailsById.get(p.id)?.works ?? []).some((w) =>
+            (w.title ?? "").toLowerCase().includes(qNorm),
+          ),
+        )
+        .map((p) => p.id)
+    : undefined
   const goals = qNorm
     ? baseGoals.filter(
         (p) =>
           (p.title ?? "").toLowerCase().includes(qNorm) ||
-          (allDetailsById.get(p.id)?.works ?? []).some((w) =>
-            (w.title ?? "").toLowerCase().includes(qNorm),
-          ),
+          (matchedWorkProjectIds?.includes(p.id) ?? false),
       )
     : baseGoals
   const currentGoalId = resolvedCtx.focusedProjectId
@@ -777,14 +803,38 @@ export function CollabWorkbench({
         })
       ).data,
   })
-  const selectedRowProjectId = selectedRowId
-    ? selectedRowId.startsWith("proj:")
-      ? selectedRowId.slice(5)
+  const urlWantsApprovals =
+    activeTab === "approvals" || Boolean(selectedPatchId)
+  const urlWantsDetail = activeTab === "workload" || activeTab === "dependency"
+  const urlWantsBlocker = urlWantsDetail || Boolean(workId)
+  const approvalsOpen =
+    localDrawer === "approvals" || (localDrawer === null && urlWantsApprovals)
+  const blockerOpen =
+    localDrawer === "blocker" ||
+    (localDrawer === null && !urlWantsApprovals && urlWantsBlocker)
+  const dispatchOpen = localDrawer === "dispatch"
+  const anyRightDrawerOpen = approvalsOpen || blockerOpen || dispatchOpen
+
+  const rawRowProjectId = rawSelectedRowId
+    ? rawSelectedRowId.startsWith("proj:")
+      ? rawSelectedRowId.slice(5)
       : Array.from(allDetailsById.values()).find((gd) =>
-          (gd.works ?? []).some((w) => `work:${w.id}` === selectedRowId),
+          (gd.works ?? []).some((w) => `work:${w.id}` === rawSelectedRowId),
         )?.id
     : undefined
-  const actionGoalId = selectedRowProjectId ?? currentGoalId
+  const activeSelectedRowProjectId =
+    blockerOpen &&
+    rawSelectedRowId &&
+    rawRowProjectId &&
+    laneIds.includes(rawRowProjectId) &&
+    (!resolvedCtx.focusedProjectId ||
+      rawRowProjectId === resolvedCtx.focusedProjectId)
+      ? rawRowProjectId
+      : undefined
+  const activeSelectedRowId = activeSelectedRowProjectId
+    ? rawSelectedRowId
+    : null
+  const actionGoalId = activeSelectedRowProjectId ?? currentGoalId
   const effWorkProjectId =
     workProjectId && allGoals.some((g) => g.id === workProjectId)
       ? workProjectId
@@ -799,10 +849,30 @@ export function CollabWorkbench({
       (await CollabService.listCollaboratorCandidates({ path })).data,
     enabled: Boolean(effInviteProjectId && inviteOpen),
   })
+  const missingInviteDetail = Boolean(
+    effInviteProjectId && !allDetailsById.has(effInviteProjectId),
+  )
+  const inviteDetailQ = useQuery({
+    queryKey: [
+      "collab",
+      orgId,
+      "gantt",
+      "details",
+      effInviteProjectId ?? "",
+    ] as const,
+    queryFn: async () => {
+      const res = await CollabService.getCollabGoalDetail({
+        path: { ...path, goal_id: effInviteProjectId! },
+      })
+      return res.data ? [res.data] : []
+    },
+    enabled: inviteOpen && missingInviteDetail,
+  })
 
   const inviteWorks =
     (effInviteProjectId
-      ? allDetailsById.get(effInviteProjectId)?.works
+      ? (allDetailsById.get(effInviteProjectId) ?? inviteDetailQ.data?.[0])
+          ?.works
       : undefined) ?? []
   const allWorks = Array.from(allDetailsById.values()).flatMap(
     (gd) => gd.works ?? [],
@@ -1016,33 +1086,53 @@ export function CollabWorkbench({
     redactedWorkLabel: t("collab.redactedWork"),
   })
 
-  const urlWantsApprovals =
-    activeTab === "approvals" || Boolean(selectedPatchId)
-  const urlWantsDetail = activeTab === "workload" || activeTab === "dependency"
-  const approvalsOpen =
-    activeDrawer === "approvals" || (activeDrawer === null && urlWantsApprovals)
-  const blockerOpen =
-    activeDrawer === "blocker" ||
-    (activeDrawer === null && !urlWantsApprovals && urlWantsDetail)
-  const dispatchOpen = activeDrawer === "dispatch"
-  const anyRightDrawerOpen = approvalsOpen || blockerOpen || dispatchOpen
-
+  const searchSyncKey = (s: CollabSearch) =>
+    `${s.tab ?? ""}|${s.patch ?? ""}|${s.work ?? ""}`
   const closeApprovals = () => {
-    setActiveDrawer(null)
-    if (urlWantsApprovals) onSearchChange(buildSearch({}, ["tab", "patch"]))
+    const next = urlWantsApprovals ? buildSearch({}, ["tab", "patch"]) : null
+    setNav({
+      key: routeSyncKey,
+      nextKey: next ? searchSyncKey(next) : undefined,
+      drawer: "closed",
+      mode: "detail",
+      rowId: null,
+    })
+    if (next) onSearchChange(next)
   }
   const closeBlocker = () => {
-    setActiveDrawer(null)
-    setSelectedRowId(null)
-    if (urlWantsDetail || workId)
-      onSearchChange(buildSearch({}, ["tab", "work"]))
+    const next = urlWantsBlocker ? buildSearch({}, ["tab", "work"]) : null
+    setNav({
+      key: routeSyncKey,
+      nextKey: next ? searchSyncKey(next) : undefined,
+      drawer: "closed",
+      mode: "detail",
+      rowId: null,
+    })
+    if (next) onSearchChange(next)
   }
-  const openDrawer = (kind: "blocker" | "approvals" | "dispatch") => {
-    if (kind !== "approvals" && urlWantsApprovals)
-      onSearchChange(buildSearch({}, ["tab", "patch"]))
-    else if (kind !== "blocker" && (urlWantsDetail || workId))
-      onSearchChange(buildSearch({}, ["tab", "work"]))
-    setActiveDrawer(kind)
+  const openDrawer = (
+    kind: "blocker" | "approvals" | "dispatch",
+    opt?: { mode?: BlockerDrawerMode; rowId?: string | null },
+  ) => {
+    const next =
+      kind !== "approvals" && urlWantsApprovals
+        ? buildSearch({}, ["tab", "patch"])
+        : kind !== "blocker" && urlWantsBlocker
+          ? buildSearch({}, ["tab", "work"])
+          : null
+    if (next) onSearchChange(next)
+    setNav((s) => ({
+      key: routeSyncKey,
+      nextKey: next ? searchSyncKey(next) : undefined,
+      drawer: kind,
+      mode: opt?.mode ?? "detail",
+      rowId:
+        opt?.rowId !== undefined
+          ? opt.rowId
+          : kind === "blocker"
+            ? s.rowId
+            : null,
+    }))
   }
 
   const defaultDetailRowId = (() => {
@@ -1060,7 +1150,7 @@ export function CollabWorkbench({
     )
   })()
   const effectiveRowId =
-    selectedRowId ?? (urlWantsDetail || workId ? defaultDetailRowId : null)
+    activeSelectedRowId ?? (blockerOpen ? defaultDetailRowId : null)
 
   const currentProject = allGoals.find((g) => g.id === currentGoalId)
   const approvalsGoalDetail: GoalDetail | undefined = approvalsGoalId
@@ -1184,7 +1274,7 @@ export function CollabWorkbench({
           ))}
         </SelectContent>
       </Select>
-      <div className="relative w-36 sm:w-44">
+      <div className="relative w-32 xl:w-40">
         <Search
           aria-hidden="true"
           className="pointer-events-none absolute top-1.5 left-2 size-3.5 text-muted-foreground"
@@ -1204,7 +1294,7 @@ export function CollabWorkbench({
         <Badge
           variant="secondary"
           data-testid="command-center-context-chip"
-          className="max-w-52 gap-1 border border-primary/30 bg-primary/10 px-2 py-0.5 text-xs text-primary"
+          className="max-w-40 gap-1 border border-primary/30 bg-primary/10 px-2 py-0.5 text-xs text-primary xl:max-w-52"
         >
           <span className="truncate" title={contextChip.label}>
             {t(
@@ -1256,7 +1346,9 @@ export function CollabWorkbench({
           dispatchOpen && "border-primary/40 bg-primary/10 text-primary",
         )}
         onClick={() =>
-          dispatchOpen ? setActiveDrawer(null) : openDrawer("dispatch")
+          dispatchOpen
+            ? setNav((s) => ({ ...s, key: routeSyncKey, drawer: null }))
+            : openDrawer("dispatch")
         }
       >
         <Zap aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
@@ -1320,9 +1412,20 @@ export function CollabWorkbench({
         />
       )}
       {allGoals.length === 0 && (
-        <p className="rounded-lg border border-dashed border-surface-border bg-surface px-4 py-3 text-xs text-muted-foreground">
-          {t("collab.emptyGoals")}
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-surface-border bg-surface px-4 py-3 text-xs text-muted-foreground">
+          <span>{t("collab.emptyGoals")}</span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="collab-open-global-workload-btn"
+            onClick={() =>
+              openDrawer("blocker", { mode: "detail", rowId: null })
+            }
+          >
+            {t("collab.tabWorkload")}
+          </Button>
+        </div>
       )}
       {resolvedCtx.focusedProjectId && !currentGoalId && (
         <p className="rounded-lg border border-surface-border bg-surface px-4 py-3 text-sm text-muted-foreground">
@@ -1350,19 +1453,15 @@ export function CollabWorkbench({
           planGoalByProjectId={planGoalByProjectId}
           canManageProject={canManageProject}
           focusedProjectId={resolvedCtx.focusedProjectId}
+          autoExpandProjectIds={matchedWorkProjectIds}
           selectedRowId={effectiveRowId}
           drawerOpenWidth={anyRightDrawerOpen ? DRAWER_WIDTH : 0}
           toolbarFilterSlot={filterSlot}
           toolbarActionsSlot={actionsSlot}
-          onSelectRow={(row) => {
-            setSelectedRowId(row.id)
-            setBlockerMode("detail")
-            openDrawer("blocker")
-          }}
-          onOpenBlockers={() => {
-            setBlockerMode("list")
-            openDrawer("blocker")
-          }}
+          onSelectRow={(row) =>
+            openDrawer("blocker", { mode: "detail", rowId: row.id })
+          }
+          onOpenBlockers={() => openDrawer("blocker", { mode: "list" })}
         />
       )}
       <BlockerDetailDrawer
@@ -1372,14 +1471,20 @@ export function CollabWorkbench({
         }}
         mode={blockerMode}
         onModeChange={setBlockerMode}
+        requestedSubpanel={
+          activeTab === "dependency"
+            ? "delay"
+            : activeTab === "workload"
+              ? "workload"
+              : null
+        }
+        requestedSubpanelKey={routeSyncKey}
         orgId={orgId}
         model={weeklyModel}
         selectedRowId={effectiveRowId}
-        onSelectBlockerRow={(item) => {
-          setSelectedRowId(item.rowId)
-          setBlockerMode("detail")
-          openDrawer("blocker")
-        }}
+        onSelectBlockerRow={(item) =>
+          openDrawer("blocker", { mode: "detail", rowId: item.rowId })
+        }
         goalDetailsById={visibleDetailsById}
         scheduleOutput={scheduleOutput}
         dependencyOutput={dependencyOutput}
@@ -1447,7 +1552,7 @@ export function CollabWorkbench({
         title={t("collab.dispatch.panelTitle")}
         open={dispatchOpen}
         onOpenChange={(next) => {
-          if (!next) setActiveDrawer(null)
+          if (!next) setNav((s) => ({ ...s, key: routeSyncKey, drawer: null }))
         }}
         modal={false}
         showOverlay={false}
@@ -1456,7 +1561,7 @@ export function CollabWorkbench({
         <div data-testid="collab-dispatch-drawer">
           <AgentSuggestionsPanel
             orgId={orgId}
-            visibleProjects={visibleProjects}
+            visibleProjects={allGoals}
             loadByProjectId={loadByProjectId}
             suggestions={dispatchSuggestions}
             auditCount={auditsQuery.data?.count ?? dispatchAudits.length}

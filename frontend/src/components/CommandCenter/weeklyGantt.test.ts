@@ -309,4 +309,70 @@ describe("CommandCenter weeklyGantt", () => {
     equal(zhCollab.ganttWeekly.completedBefore.includes("{{"), false)
     equal(enCollab.ganttWeekly.completedBefore.includes("{{"), false)
   })
+
+  test("CB1-FE: started/done S2S unblocks while cancelled and mixed unmet predecessors block", () => {
+    const dep = (
+      s: string,
+      t: string,
+      kind: "finish_to_start" | "start_to_start",
+    ) => ({
+      relation_id: `${s}-${t}`,
+      relation_type: "work_dependency" as const,
+      source_id: s,
+      target_id: t,
+      kind,
+    })
+    const m = run(
+      [
+        mk("pS2S", [
+          ["a", W0, "2026-12-09", "in_progress"],
+          ["b", W0, "2026-12-09", "open"],
+          ["c", W0, "2026-12-09", "cancelled"],
+          ["d", W0, "2026-12-09", "open"],
+          ["e", W0, "2026-12-09", "done"],
+          ["f", W0, "2026-12-09", "open"],
+        ]),
+      ],
+      {
+        dependencyOutput: {
+          visibility_mode: "open",
+          project_critical_paths: { pS2S: ["a", "b", "c", "d", "e", "f"] },
+          work_dependencies: [
+            dep("a", "b", "start_to_start"),
+            dep("c", "d", "finish_to_start"),
+            dep("c", "f", "start_to_start"),
+            dep("e", "f", "start_to_start"),
+            dep("e", "b", "finish_to_start"),
+          ],
+        },
+      },
+    )
+    const row = (id: string) => m.rows.find((r) => r.id === `work:${id}`)!
+    deepEqual(
+      [row("b").isBlocker, row("d").isBlocker, row("f").isBlocker],
+      [false, true, true],
+    )
+    const mixed = run(
+      [
+        mk("pMix", [
+          ["u1", W0, "2026-12-09", "done"],
+          ["u2", W0, "2026-12-09", "open"],
+          ["dn", W0, "2026-12-09", "open"],
+        ]),
+      ],
+      {
+        dependencyOutput: {
+          visibility_mode: "open",
+          project_critical_paths: { pMix: ["u1", "u2", "dn"] },
+          work_dependencies: [
+            dep("u1", "dn", "finish_to_start"),
+            dep("u2", "dn", "start_to_start"),
+          ],
+        },
+      },
+    )
+    deepEqual(mixed.rows.find((r) => r.id === "work:dn")?.blockerReasons, [
+      { kind: "dependency", sourceTitle: "u2" },
+    ])
+  })
 })

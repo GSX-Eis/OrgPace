@@ -294,6 +294,26 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   await expect(
     page.getByText("暂无项目，可直接点击「新建项目」手工创建"),
   ).toBeVisible()
+  // B3: Workload global view is directly accessible before any project exists.
+  await page.getByTestId("collab-open-global-workload-btn").click()
+  await expect(
+    page.getByRole("heading", { name: "能力维度产能瓶颈" }),
+  ).toBeVisible()
+  await expect(
+    page.getByText("统计口径：企业全局（跨全部协作目标）").first(),
+  ).toBeVisible()
+  await expect(page.getByRole("button", { name: "企业全局" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  )
+  await expect(page.getByRole("button", { name: "当前目标" })).toBeDisabled()
+  await page.getByRole("dialog").getByRole("button", { name: "关闭" }).click()
+  await page.goto("/collab?tab=workload")
+  await expect(page).toHaveURL(/\/plan\/schedule\?tab=workload/)
+  await expect(
+    page.getByRole("heading", { name: "能力维度产能瓶颈" }),
+  ).toBeVisible()
+  await page.getByRole("dialog").getByRole("button", { name: "关闭" }).click()
 
   await page.getByRole("button", { name: "新建项目" }).click()
   const goalDrawer = page.getByRole("dialog", { name: "新建项目" })
@@ -580,16 +600,31 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
       .locator("[data-patch-id]", { hasText: "已生效" }),
   ).toHaveCount(4)
 
-  // 4. Dual visibility modes (department_scoped redacted vs open visible) across WeeklyGantt & BlockerDetailDrawer.
+  // 4. Dual visibility modes (department_scoped redacted vs open visible) across WeeklyGantt, BlockerDetailDrawer, & AI Dispatch drawer.
   const assertNoDeptBLeak = async () => {
     const body = page.locator("body")
     for (const secret of ["研发乙", "研发丙", "研发主管", empB1.id, empB2.id]) {
       await expect(body).not.toContainText(secret)
     }
+    const attrText = await page.evaluate(() =>
+      Array.from(document.querySelectorAll("[title], [aria-label]"))
+        .map(
+          (el) =>
+            `${el.getAttribute("title") ?? ""} ${el.getAttribute("aria-label") ?? ""}`,
+        )
+        .join("\n"),
+    )
+    for (const secret of ["研发乙", "研发丙", "研发主管", empB1.id, empB2.id]) {
+      expect(attrText).not.toContain(secret)
+    }
   }
 
   await page.goto(`/plan/schedule?goal=${goalId}`)
   await expect(page.getByTestId(`gantt-avatar-work:${work1Id}`)).toHaveCount(0)
+  await assertNoDeptBLeak()
+
+  await page.getByTestId("collab-open-dispatch-btn").click()
+  await expect(page.getByTestId("agent-suggestions-panel")).toBeVisible()
   await assertNoDeptBLeak()
 
   await page.getByTestId(`gantt-bar-work:${work1Id}`).click()
@@ -698,11 +733,53 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   ]
   const checkNoOverflow = async (w: number, h: number) => {
     await page.setViewportSize({ width: w, height: h })
-    const overflow = await page.evaluate(() => ({
-      scrollW: document.documentElement.scrollWidth,
-      clientW: document.documentElement.clientWidth,
-    }))
-    expect(overflow.scrollW).toBeLessThanOrEqual(overflow.clientW)
+    const metrics = await page.evaluate(() => {
+      const tb = document.querySelector('[data-testid="weekly-gantt-toolbar"]')
+      const tbRect = tb?.getBoundingClientRect()
+      const header = document.querySelector("header")
+      const nameRows = Array.from(
+        document.querySelectorAll('[data-testid^="gantt-row-"]'),
+      )
+      return {
+        docOk:
+          document.documentElement.scrollWidth <=
+          document.documentElement.clientWidth,
+        headerOk: !header || header.scrollWidth <= header.clientWidth + 1,
+        tbOverflow: Boolean(tb && tb.scrollWidth > tb.clientWidth + 1),
+        tbRectH: tbRect?.height ?? 0,
+        nameClipped: nameRows.some((el) => el.scrollWidth > el.clientWidth + 1),
+      }
+    })
+    expect(metrics.docOk).toBe(true)
+    expect(metrics.headerOk).toBe(true)
+    expect(metrics.tbOverflow).toBe(false)
+    expect(metrics.nameClipped).toBe(false)
+    const barRect = await page
+      .getByTestId(`gantt-bar-work:${work1Id}`)
+      .boundingBox()
+    const dlgRect = await page.getByRole("dialog").boundingBox()
+    if (barRect && dlgRect) {
+      expect(barRect.x + barRect.width).toBeLessThanOrEqual(dlgRect.x + 2)
+    }
+  }
+  const checkClosedSingleRowToolbar = async (w: number, h: number) => {
+    await page.setViewportSize({ width: w, height: h })
+    const m = await page.evaluate(() => {
+      const tb = document.querySelector('[data-testid="weekly-gantt-toolbar"]')
+      const disp = document.querySelector(
+        '[data-testid="collab-open-dispatch-btn"]',
+      )
+      return {
+        h: tb?.getBoundingClientRect().height ?? 999,
+        sw: tb?.scrollWidth ?? 0,
+        cw: tb?.clientWidth ?? 0,
+        dispRight: disp?.getBoundingClientRect().right ?? 9999,
+        tbRight: tb?.getBoundingClientRect().right ?? 0,
+      }
+    })
+    expect(m.h).toBeLessThanOrEqual(42)
+    expect(m.sw).toBeLessThanOrEqual(m.cw + 1)
+    expect(m.dispRight).toBeLessThanOrEqual(m.tbRight + 2)
   }
 
   await expect(
@@ -720,6 +797,9 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   await page.getByTestId("collab-open-dispatch-btn").click()
   await expect(page.getByTestId("agent-suggestions-panel")).toBeVisible()
   await assertCleanCopy(page, "zh-CN", englishAllow)
+  await page.getByRole("dialog").getByRole("button", { name: "关闭" }).click()
+  await checkClosedSingleRowToolbar(1280, 800)
+  await checkClosedSingleRowToolbar(1440, 900)
 
   await Promise.all([
     page.waitForResponse(
@@ -732,6 +812,9 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   ])
   await expect(page.locator("html")).toHaveAttribute("lang", "en")
   await expect(page).toHaveTitle("Goals & Collab - OrgPace")
+  await checkClosedSingleRowToolbar(1280, 800)
+  await checkClosedSingleRowToolbar(1440, 900)
+  await page.getByTestId("collab-open-dispatch-btn").click()
   await expect(page.getByTestId("agent-suggestions-panel")).toBeVisible()
   await expect(page.getByText("Agent Suggestions").first()).toBeVisible()
   await assertCleanCopy(page, "en", englishAllow)

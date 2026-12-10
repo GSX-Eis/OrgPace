@@ -100,6 +100,28 @@ equal((5 / 8) * 806 - scrollEl.scrollLeft >= 0 && (7.5 / 8) * 806 - scrollEl.scr
 await i18n.changeLanguage("en");
 const html = renderToStaticMarkup(realReact.createElement(WeeklyGantt, propsBase));
 equal(html.includes("Dec 7") && html.includes("‹ Done earlier") && html.includes("member(s)") && !html.includes("collab.") && !html.includes("gantt-critline-"), true);
+
+await i18n.changeLanguage("zh-CN");
+states = []; refs = []; prevDeps = [];
+tree = render({ selectedRowId: "work:wR1", drawerOpenWidth: 440 });
+equal(Boolean(B("gantt-row-work:wR1")), true);
+equal(Boolean(B("gantt-bar-work:wR1")), true);
+states = []; refs = []; prevDeps = [];
+tree = render({ autoExpandProjectIds: ["pRisk"] });
+equal(Boolean(B("gantt-row-work:wR1")), true);
+const emptyGoal = det("pEmpty", "空白项目", [], "Owner");
+let pickedProject = null;
+states = []; refs = []; prevDeps = [];
+tree = render({
+  goalDetailsById: new Map([["pEmpty", emptyGoal]]),
+  scheduleOutput: { visibility_mode: "open", goals: [sg("pEmpty", "2026-12-25")] },
+  dependencyOutput: undefined,
+  onSelectRow: (r) => { pickedProject = r.id; },
+});
+const projectBar = findAll(tree, (e) => e.props?.title === "空白项目 · 0%")[0];
+equal(typeof projectBar?.props?.onClick, "function");
+projectBar.props.onClick();
+equal(pickedProject, "proj:pEmpty");
 process.exit(0);`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,

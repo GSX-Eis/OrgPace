@@ -94,8 +94,12 @@ test("command center scheme C end-to-end golden loop", async ({
   const btn = (n: string, exact = false) =>
     page.getByRole("button", { name: n, exact })
   const tid = (id: string) => page.getByTestId(id)
-  const sug = (k: string) =>
-    page.locator(`[data-suggestion-kind="${k}"]`).first()
+  const sugFor = (pid: string, k: string) =>
+    page
+      .locator(
+        `[data-suggestion-project="${pid}"][data-suggestion-kind="${k}"]`,
+      )
+      .first()
   const st = (l: Locator, v: string) =>
     expect(l).toHaveAttribute("data-suggestion-status", v)
 
@@ -330,26 +334,51 @@ test("command center scheme C end-to-end golden loop", async ({
     gantt.locator(`[data-testid="gantt-blocker-work:${wDownId}"]`),
   ).toBeVisible()
 
+  const barBoxCheck = async (vp: { width: number; height: number }) => {
+    await page.setViewportSize(vp)
+    await expect
+      .poll(async () => {
+        const barBox = await tid(`gantt-bar-work:${wDownId}`).boundingBox()
+        const scrollBox = await tid("gantt-timeline-scroll").boundingBox()
+        const drawerBox = await page.getByRole("dialog").boundingBox()
+        return Boolean(
+          barBox &&
+            scrollBox &&
+            drawerBox &&
+            barBox.x >= scrollBox.x - 2 &&
+            barBox.x + barBox.width <= drawerBox.x + 2,
+        )
+      })
+      .toBe(true)
+    expect(
+      await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth <=
+          document.documentElement.clientWidth,
+      ),
+    ).toBe(true)
+  }
   await page.setViewportSize({ width: 1280, height: 800 })
+  const closedToolbarBox = await tid("weekly-gantt-toolbar").boundingBox()
+  expect(closedToolbarBox?.height ?? 999).toBeLessThanOrEqual(42)
   await tid(`gantt-bar-work:${wDownId}`).click()
   await expect(tid("blocker-detail-view")).toBeVisible()
-  await expect
-    .poll(async () => {
-      const barBox = await tid(`gantt-bar-work:${wDownId}`).boundingBox()
-      const drawerBox = await page.getByRole("dialog").boundingBox()
-      return Boolean(
-        barBox && drawerBox && barBox.x + barBox.width <= drawerBox.x + 2,
-      )
-    })
-    .toBe(true)
-  expect(
-    await page.evaluate(
-      () =>
-        document.documentElement.scrollWidth <=
-        document.documentElement.clientWidth,
-    ),
-  ).toBe(true)
-  await page.setViewportSize({ width: 1440, height: 900 })
+  await barBoxCheck({ width: 1280, height: 800 })
+  await barBoxCheck({ width: 1440, height: 900 })
+  await setup.open(page, "admin", `/collab?goal=${projId}&tab=workload`)
+  await expect(tid("toggle-workload-subpanel")).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  )
+  await setup.open(page, "admin", `/collab?goal=${projId}&tab=dependency`)
+  await expect(tid("toggle-delay-subpanel")).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  )
+  await page.getByRole("dialog").getByRole("button", { name: "关闭" }).click()
+  await expect(page).not.toHaveURL(/tab=/)
+  await expect(tid("blocker-detail-view")).toHaveCount(0)
+  await tid(`gantt-bar-work:${wDownId}`).click()
 
   await tid("blocker-go-plan-goal-btn").click()
   await expect(page).toHaveURL(new RegExp(`/plan/goal/${planGoalId}`))
@@ -411,7 +440,10 @@ test("command center scheme C end-to-end golden loop", async ({
 
   // 3. Agent suggestions drawer: Ignore -> reload persists same ID & count -> Restore -> Adopt staffing -> B consent & real writeback.
   await tid("collab-open-dispatch-btn").click()
-  const critCard = sug("critical_path_blocker")
+  await expect(tid(`auto-execute-toggle-${projId}`)).toBeVisible()
+  await expect(tid(`auto-execute-toggle-${proj2.project.id}`)).toBeVisible()
+  await expect(tid(`auto-execute-toggle-${pOther.id}`)).toBeVisible()
+  const critCard = sugFor(projId, "critical_path_blocker")
   const critTestId = await critCard.getAttribute("data-testid")
   await expect(critCard).toContainText("需人工采纳")
   await critCard.getByRole("button", { name: "忽略" }).click()
@@ -423,7 +455,9 @@ test("command center scheme C end-to-end golden loop", async ({
     "ignored",
   )
   await expect(
-    page.locator('[data-suggestion-kind="critical_path_blocker"]'),
+    page.locator(
+      `[data-suggestion-project="${projId}"][data-suggestion-kind="critical_path_blocker"]`,
+    ),
   ).toHaveCount(1)
   await critCard.getByRole("button", { name: "恢复" }).click()
   await st(critCard, "pending")
@@ -433,9 +467,28 @@ test("command center scheme C end-to-end golden loop", async ({
   await expect(tid(`gantt-row-work:${wUpId}`)).toBeVisible()
   await tid(`gantt-bar-work:${wUpId}`).click()
   await expect(tid("blocker-mark-complete-btn")).toHaveCount(0)
-  await setup.open(page, "B", `/collab/project/${projId}?tab=approvals`)
+  const bPatches = await api<{ id: string; goal_id: string }[]>(
+    "GET",
+    `/collab/patches?goal_id=${projId}&pending_for_me=true`,
+    setup.targetManagerToken,
+  )
+  const bPatchId = bPatches[0]!.id
+  await setup.open(
+    page,
+    "B",
+    `/collab?goal=${projId}&tab=approvals&patch=${bPatchId}`,
+  )
+  await expect(page).toHaveURL(
+    new RegExp(
+      `/plan/schedule\\?project=${projId}&tab=approvals&patch=${bPatchId}`,
+    ),
+  )
+  await expect(page.locator(`[data-patch-id="${bPatchId}"]`)).toBeVisible()
   await btn("同意").click()
   await expect(page.getByText("已更新确认结果")).toBeVisible()
+  await page.getByRole("dialog").getByRole("button", { name: "关闭" }).click()
+  await expect(page).not.toHaveURL(/patch=|tab=/)
+  await expect(tid("collab-approvals-drawer")).toHaveCount(0)
   type GoalSnap = {
     commitments: {
       work_id: string
@@ -476,7 +529,7 @@ test("command center scheme C end-to-end golden loop", async ({
   const toggle = tid(`auto-execute-toggle-${projId}`)
   await toggle.click()
   await expect(toggle).toHaveAttribute("aria-checked", "true")
-  const rebCard = sug("load_rebalance")
+  const rebCard = sugFor(projId, "load_rebalance")
   await st(rebCard, "pending")
   await tid(`gantt-bar-work:${wUpId}`).click()
   const completeUpBtn = tid("blocker-mark-complete-btn")
@@ -484,7 +537,7 @@ test("command center scheme C end-to-end golden loop", async ({
   await completeUpBtn.click()
   await expect(completeUpBtn).toHaveCount(0)
   await tid("collab-open-dispatch-btn").click()
-  const wakeCard = sug("wake_downstream")
+  const wakeCard = sugFor(projId, "wake_downstream")
   await st(wakeCard, "auto_executed")
   await expect(wakeCard).toContainText("已自动执行 · 已强制通知 + 审计")
   await st(rebCard, "pending")

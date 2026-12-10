@@ -227,7 +227,7 @@ const st = { sched: null, dep: null, goals: [{ id: "g1", title: "Q4 Goal", statu
 const detail = { id: "g1", title: "Q4 Goal", status: "active", can_manage: true, target_start: "2026-12-01", target_end: "2026-12-14", plan_goal_id: "pg1", works: [{ id: "w1", title: "Core API", work_kind: "execution", window_start: "2026-12-01", window_end: "2026-12-10", status: "open" }], commitments: [], relations: [] };
 mock.module("@tanstack/react-query", () => ({ ...realRq, useQueryClient: () => ({ invalidateQueries: async () => {}, getQueryData: () => undefined }), useQuery: (o) => {
   const k = o.queryKey;
-  if (k[2] === "gantt" && k[3] === "details") return { isPending: false, isError: false, data: st.goals.map((g) => g.id === "g1" ? detail : { ...g, works: [{ id: "w2", title: "Beta Task", window_start: "2026-12-01", window_end: "2026-12-05", status: "open" }], commitments: [], relations: [] }), refetch: () => {} };
+  if (k[2] === "gantt" && k[3] === "details") return { isPending: false, isError: false, data: k.slice(4).filter(Boolean).map((id) => id === "g1" ? detail : { ...(st.goals.find((g) => g.id === id) ?? { id }), works: [{ id: id === "p2" ? "w2" : "wx", title: id === "p2" ? "Beta Task" : "Task", window_start: "2026-12-01", window_end: "2026-12-05", status: "open" }], commitments: [], relations: [] }), refetch: () => {} };
   if (k[2] === "gantt" && k[3] === "schedule") return { isPending: Boolean(st.ganttPending), isError: Boolean(st.ganttErr), data: st.sched, refetch: () => {} };
   if (k[2] === "gantt" && k[3] === "dependency") return { isPending: Boolean(st.ganttPending), isError: Boolean(st.ganttErr), data: st.dep, refetch: () => {} };
   if (k[2] === "patches") return { isPending: false, isError: false, isSuccess: true, data: k[4] ? st.pendingPatches : [] };
@@ -239,11 +239,12 @@ mock.module("@tanstack/react-query", () => ({ ...realRq, useQueryClient: () => (
 const i18n = (await import("./src/i18n/index.ts")).default;
 await i18n.changeLanguage("zh-CN");
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
-const [{ CollabWorkbench }, { WeeklyGantt }, { BlockerDetailDrawer }, { CollabApprovalPanel }] = await Promise.all([
+const [{ CollabWorkbench }, { WeeklyGantt }, { BlockerDetailDrawer }, { CollabApprovalPanel }, { AgentSuggestionsPanel }] = await Promise.all([
   import("./src/components/Collab/CollabWorkbench.tsx"),
   import("./src/components/CommandCenter/WeeklyGantt.tsx"),
   import("./src/components/CommandCenter/BlockerDetailDrawer.tsx"),
   import("./src/components/Collab/CollabApprovalPanel.tsx"),
+  import("./src/components/CommandCenter/AgentSuggestionsPanel.tsx"),
 ]);
 const walk = (n, fn) => { if (!n || typeof n !== "object") return; if (Array.isArray(n)) return n.forEach((c) => walk(c, fn)); fn(n); walk(n.props?.children, fn); };
 const find = (n, p) => { let h = null; walk(n, (e) => { if (!h && p(e)) h = e; }); return h; };
@@ -304,7 +305,73 @@ const legWb = CollabWorkbench({ orgId: "o1", selectedGoalId: "p1", selectedPatch
 const wg = find(legWb, (e) => e.type === WeeklyGantt);
 find(wg.props.toolbarFilterSlot, (e) => e.props?.["aria-label"] === i18n.t("collab.commandCenter.clearContext")).props.onClick();
 find(legWb, (e) => e.type === BlockerDetailDrawer).props.onGoToPlanGoal("g1", "p1");
-deepEqual([navLog[0]?.to, navLog[0]?.search, navLog[1]?.to], ["/plan/schedule", undefined, "/plan/goal/$goalId"]);`
+deepEqual([navLog[0]?.to, navLog[0]?.search, navLog[1]?.to], ["/plan/schedule", undefined, "/plan/goal/$goalId"]);
+
+// B1: same-route deep-link overrides open local drawer, resets list mode, syncs requestedSubpanel, opens standalone workId & prevents stale row from hijacking focused project
+states = []; si = 0;
+const props = { orgId: "o1", onSearchChange: () => {} };
+let wb = CollabWorkbench(props);
+const ganttEl = find(wb, (e) => e.type === WeeklyGantt);
+find(ganttEl.props.toolbarActionsSlot, (e) => e.props?.["data-testid"] === "collab-open-dispatch-btn").props.onClick();
+si = 0;
+wb = CollabWorkbench({ ...props, activeTab: "approvals", selectedPatchId: "p1" });
+const approvalsSd = find(wb, (e) => e.type?.name === "SideDrawer" && e.props?.title === i18n.t("collab.tabApprovals"));
+const dispatchSd = find(wb, (e) => e.type?.name === "SideDrawer" && e.props?.title === i18n.t("collab.dispatch.panelTitle"));
+equal(approvalsSd.props.open, true);
+equal(dispatchSd.props.open, false);
+equal(find(wb, (e) => e.type === CollabApprovalPanel).props.highlightPatchId, "p1");
+
+si = 0;
+wb = CollabWorkbench({ ...props, activeTab: "workload", workId: "wx" });
+let bdEl = find(wb, (e) => e.type === BlockerDetailDrawer);
+equal(bdEl.props.open, true);
+equal(bdEl.props.mode, "detail");
+equal(bdEl.props.requestedSubpanel, "workload");
+equal(bdEl.props.selectedRowId, "work:wx");
+si = 0;
+wb = CollabWorkbench({ ...props, activeTab: "dependency", workId: "wx" });
+equal(find(wb, (e) => e.type === BlockerDetailDrawer).props.requestedSubpanel, "delay");
+si = 0;
+wb = CollabWorkbench({ ...props, workId: "wx" });
+equal(find(wb, (e) => e.type === BlockerDetailDrawer).props.open, true);
+si = 0;
+wb = CollabWorkbench({ ...props, focusedProjectId: "p2", workId: "wx" });
+find(wb, (e) => typeof e.type === "function" && txt(e).trim() === i18n.t("collab.addWorkBtn") && e.props?.onClick).props.onClick();
+si = 0;
+wb = CollabWorkbench({ ...props, focusedProjectId: "p2", workId: "wx" });
+const addFormFocused = find(wb, (e) => e.type?.name === "FormDrawer" && e.props?.title === i18n.t("collab.addWorkBtn"));
+equal(find(addFormFocused, (e) => e.type === "select" && e.props?.["aria-label"] === i18n.t("collab.goalTitle"))?.props?.value, "p2");
+
+// B3: empty projects exposes global workload button & opens BlockerDetailDrawer with requestedSubpanel
+st.goals = []; states = []; si = 0;
+const emptyWlWb = CollabWorkbench({ orgId: "o1", activeTab: "workload", onSearchChange: () => {} });
+equal(Boolean(find(emptyWlWb, (e) => e.props?.["data-testid"] === "collab-open-global-workload-btn")), true);
+equal(find(emptyWlWb, (e) => e.type === BlockerDetailDrawer).props.open, true);
+equal(find(emptyWlWb, (e) => e.type === BlockerDetailDrawer).props.requestedSubpanel, "workload");
+
+// B4: quarter filter + Invite drawer selecting out-of-quarter project loads its work items
+st.goals = [
+  { id: "g1", title: "A", status: "active", can_manage: true, target_start: "2026-12-01", target_end: "2026-12-14" },
+  { id: "p2", title: "B", status: "active", can_manage: true, target_start: "2027-01-01", target_end: "2027-01-14" },
+];
+states = []; si = 0;
+const pB4 = { orgId: "o1", quarter: "2026 Q4", onSearchChange: () => {} };
+let wb4 = CollabWorkbench(pB4);
+find(wb4, (e) => typeof e.type === "function" && txt(e).trim() === i18n.t("collab.inviteBtn") && e.props?.onClick).props.onClick();
+si = 0; wb4 = CollabWorkbench(pB4);
+const form4 = find(wb4, (e) => e.type?.name === "FormDrawer" && e.props?.title === i18n.t("collab.inviteBtn"));
+const ps4 = find(form4, (e) => e.type === "select" && e.props?.["aria-label"] === i18n.t("collab.goalTitle"));
+if (find(ps4, (e) => e.type === "option" && e.props?.value === "p2")) {
+  ps4.props.onChange({ target: { value: "p2" } });
+  si = 0; wb4 = CollabWorkbench(pB4);
+  const ws4 = find(wb4, (e) => e.type === "select" && e.props?.["aria-label"] === i18n.t("collab.inviteWork"));
+  equal(Boolean(find(ws4, (e) => e.type === "option" && e.props?.value === "w2")), true);
+}
+
+// B5: focused project still passes all server-visible projects to AgentSuggestionsPanel
+states = []; si = 0;
+const focusWb = CollabWorkbench({ orgId: "o1", focusedProjectId: "g1", onSearchChange: () => {} });
+deepEqual(find(focusWb, (e) => e.type === AgentSuggestionsPanel).props.visibleProjects.map((g) => g.id), ["g1", "p2"]);`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,
       encoding: "utf8",
@@ -321,7 +388,7 @@ states = []; si = 0; const wb = CollabWorkbench({ orgId: "o1", selectedGoalId: "
 // Phase 4 D3: new_goal & linked patch_group draft cards and approval badges.
 st.draftErr = null;
 st.draft = { card_id: "c-ng", goal_id: null, goal_title: "Launch V2", new_goal: { title: "Launch V2", description: "Dynamic plan", target_start: "2026-12-01", target_end: "2026-12-20", priority: 2 }, title: "Draft NG", ops: [{ op: "add_work", work: { work_id: "nw1", title: "Core Build", window_start: "2026-12-01", window_end: "2026-12-10" } }], submittable: true, is_group: false, members: [] };
-si = 0; const ngWb = CollabWorkbench({ orgId: "o1", selectedGoalId: "g1", draftCardId: "c-ng", onSearchChange: () => {} });
+states = []; si = 0; const ngWb = CollabWorkbench({ orgId: "o1", selectedGoalId: "g1", draftCardId: "c-ng", onSearchChange: () => {} });
 const ngTxt = txt(ngWb);
 equal([i18n.t("collab.newGoalDraftBadge"), "2026-12-01", "2026-12-20", "Core Build"].every((s) => ngTxt.includes(s)), true);
 st.draft = { card_id: "c-grp", goal_id: null, goal_title: "Goal A、Goal B", title: "Linked Group", ops: [], submittable: true, is_group: true, summary_lines: ["STALE_GRP"], members: [{ goal_id: "g1", goal_title: "Goal A", ops: [{ op: "add_work", work: { work_id: "w-a", title: "Urgent Task", window_start: "2026-12-02", window_end: "2026-12-08" } }], note: "" }, { goal_id: null, goal_title: "Goal B", new_goal: { title: "Goal B", target_start: "2026-12-10", target_end: "2026-12-30", priority: 0 }, ops: [{ op: "add_work", work: { work_id: "w-b", title: "Deferred Task", window_start: "2026-12-10", window_end: "2026-12-20" } }], note: "" }] };
