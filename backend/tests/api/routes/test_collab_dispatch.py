@@ -2033,7 +2033,9 @@ def test_r1_r2_mixed_dependencies_and_collab_dispatch_inbox_target(
     )
     hit = next(
         it
-        for it in client.get("/api/v1/inbox", headers=env.refs["ea"].hdr).json()["data"]
+        for it in client.get(
+            f"/api/v1/orgs/{env.oid}/me/inbox", headers=env.refs["ea"].hdr
+        ).json()["data"]
         if it.get("target_id") == str(audit_id)
     )
     assert hit["target_type"] == "collab_dispatch"
