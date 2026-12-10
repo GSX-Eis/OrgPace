@@ -221,7 +221,7 @@ equal(txt(find(tree, (e) => e.props?.role === "alert")).includes(i18n.t("collab.
     const frontendDir = path.resolve(import.meta.dirname, "../../..")
     const script = `import { mock } from "bun:test"; import { deepEqual, equal } from "node:assert/strict";
 const [realReact, realRq] = await Promise.all([import("react"), import("@tanstack/react-query")]);
-let states = [], si = 0, detailKeyLog = [];
+let states = [], si = 0, detailKeyLog = [], detailQueryFn = null;
 mock.module("react", () => ({ ...realReact, useState: (init) => { const i = si++; if (!(i in states)) states[i] = typeof init === "function" ? init() : init; return [states[i], (v) => { states[i] = typeof v === "function" ? v(states[i]) : v }]; }, useId: () => "id", useRef: (v) => ({ current: v }) }));
 const st = { sched: null, dep: null, goals: [{ id: "g1", title: "Q4 Goal", status: "active", can_manage: true, target_start: "2026-12-01", target_end: "2026-12-14", plan_goal_id: "pg1" }], pendingPatches: [{ id: "p1" }], ganttPending: false, ganttErr: false, failDetailsFor: new Set() };
 const detail = { id: "g1", title: "Q4 Goal", status: "active", can_manage: true, target_start: "2026-12-01", target_end: "2026-12-14", plan_goal_id: "pg1", works: [{ id: "w1", title: "Core API", work_kind: "execution", window_start: "2026-12-01", window_end: "2026-12-10", status: "open" }], commitments: [], relations: [] };
@@ -229,7 +229,10 @@ mock.module("@tanstack/react-query", () => ({ ...realRq, useQueryClient: () => (
   const k = o.queryKey;
   if (k[2] === "gantt" && k[3] === "details") {
     const ids = k.slice(4).filter(Boolean);
-    if (o.enabled !== false) detailKeyLog.push(ids);
+    if (o.enabled !== false) {
+      detailKeyLog.push(ids);
+      detailQueryFn = o.queryFn;
+    }
     const failed = ids.some((id) => st.failDetailsFor.has(id));
     if (failed) return { isPending: false, isError: true, data: undefined, refetch: () => {} };
     return { isPending: false, isError: false, data: ids.map((id) => id === "g1" ? detail : { ...(st.goals.find((g) => g.id === id) ?? { id }), works: [{ id: id === "p2" ? "w2" : "wx", title: id === "p2" ? "Beta Task" : "Task " + id, window_start: "2026-12-01", window_end: "2026-12-05", status: "open" }], commitments: [], relations: [] }), refetch: () => {} };
@@ -429,6 +432,20 @@ states = []; si = 0;
 const focusIsoWb = CollabWorkbench({ orgId: "o1", focusedProjectId: "P", searchQuery: "Task", onSearchChange: () => {} });
 deepEqual(detailKeyLog, [["P"]]);
 equal(Boolean(find(focusIsoWb, (e) => e.type === WeeklyGantt)) && !find(focusIsoWb, (e) => e.type?.name === "ProfileError"), true);
+const { CollabService } = await import("./src/client/index.ts");
+const origGetDetail = CollabService.getCollabGoalDetail;
+const actualCalls = [];
+try {
+  CollabService.getCollabGoalDetail = async ({ path: { goal_id } }) => {
+    actualCalls.push(goal_id);
+    if (goal_id === "Q") throw Error("synthetic detail unavailable");
+    return { data: { id: goal_id } };
+  };
+  deepEqual(await detailQueryFn(), [{ id: "P" }]);
+  deepEqual(actualCalls, ["P"]);
+} finally {
+  CollabService.getCollabGoalDetail = origGetDetail;
+}
 
 st.failDetailsFor = new Set();
 detailKeyLog = [];

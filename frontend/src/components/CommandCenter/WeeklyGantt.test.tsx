@@ -162,9 +162,13 @@ equal(Boolean(afterBar) && afterBar.type === "button" && afterBar.props.style.le
 equal(renderToStaticMarkup(afterBar).includes("repeating-linear-gradient"), true);
 afterBar.props.onClick(); equal(pickedCb1, "proj:pAfter");
 
-const mixBar = B("gantt-bar-proj:pMix");
+const mixBars = findAll(tree, (e) => e.props?.["data-testid"] === "gantt-bar-proj:pMix");
+equal(mixBars.length, 1);
+const mixBar = mixBars[0];
 const mixMarkup = renderToStaticMarkup(mixBar);
 equal(mixBar.type === "button" && mixMarkup.includes("bg-slate-300") && mixMarkup.includes("repeating-linear-gradient"), true);
+equal(mixBar.props.style.left, "0%");
+equal(Math.abs(parseFloat(mixBar.props.style.width) - (19 / 56) * 100) < 1e-9, true);
 mixBar.props.onClick(); equal(pickedCb1, "proj:pMix");
 process.exit(0);`
     const res = spawnSync(process.execPath, ["-e", script], {
