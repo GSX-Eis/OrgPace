@@ -313,7 +313,8 @@
     "blockerOverdue": "超期（晚于目标截止日 {{targetEnd}}）",
     "blockerDependency": "受上游依赖「{{source}}」阻塞",
     "blockerConflict": "资源冲突（{{person}} · {{week}}）",
-    "detailClose": "关闭详情"
+    "detailClose": "关闭详情",
+    "workCompletedToast": "已标记工作项完工"
   },
   "plan": {
     "treeTitle": "目标树",
@@ -348,6 +349,8 @@
     "deriveModalSubtitle": "目标：{{title}}",
     "deriveTitleLabel": "项目名称",
     "deriveTitlePlaceholder": "例：指挥台前端重构",
+    "deriveOwnerLabel": "负责人",
+    "deriveOwnerSelf": "当前登录用户（本人）",
     "deriveInitialWorkLabel": "初始工作项（选填）",
     "deriveInitialWorkPlaceholder": "例：骨架搭建与接口联调",
     "deriveSubmit": "生成泳道并绑定",
@@ -382,6 +385,7 @@
     "auditBtn": "审计记录（{{count}}）",
     "auditDrawerTitle": "调度审计记录",
     "auditEmpty": "暂无调度审计记录，采纳建议或开启自动执行后将在此留痕。",
+    "auditNotFound": "未找到该条调度审计记录或你无权查看。",
     "whitelistNotice": "自动执行白名单：仅「唤醒下游子单」可自动执行，跨项目调人始终需人工采纳。",
     "autoExecuteLabel": "自动执行",
     "autoExecuteAria": "切换项目「{{title}}」自动执行开关",

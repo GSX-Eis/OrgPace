@@ -11,6 +11,9 @@ export type ProjectRouteRef = {
   id: string
   title?: string
   plan_goal_id?: string | null
+  plan_goal_quarter?: string | null
+  target_start?: string
+  target_end?: string
 }
 export type PlanGoalRouteRef = { id: string; title?: string }
 export type PlanSearchParams = { quarter?: string; q?: string; overview?: "1" }
@@ -19,6 +22,7 @@ export type CollabSearchParams = PlanSearchParams & {
   tab?: CollabTab
   patch?: string
   draft?: string
+  audit?: string
 }
 export type ResolvedCollabContext = {
   focusedProjectId?: string
@@ -83,6 +87,7 @@ export function validateCollabSearch(
       : {}),
     ...(hasStr(s.patch) ? { patch: s.patch } : {}),
     ...(hasStr(s.draft) ? { draft: s.draft } : {}),
+    ...(hasStr(s.audit) ? { audit: s.audit } : {}),
     ...validatePlanSearch(s),
   }
 }
@@ -105,19 +110,57 @@ export function resolveCollabContext({
   return { filterPlanGoalId: goalParam, source: "plan-goal-query" }
 }
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+const QUARTER_RE = /^(\d{4})\s*Q([1-4])$/i
+
+export function parseQuarterRange(
+  quarter: string,
+): { start: string; end: string } | null {
+  const m = quarter.trim().match(QUARTER_RE)
+  if (!m) return null
+  const y = Number(m[1])
+  const q = Number(m[2])
+  const startMonth = String((q - 1) * 3 + 1).padStart(2, "0")
+  const end = new Date(Date.UTC(y, q * 3, 0)).toISOString().slice(0, 10)
+  return { start: `${y}-${startMonth}-01`, end }
+}
+
+export function projectMatchesQuarter(
+  project: ProjectRouteRef,
+  quarter?: string,
+): boolean {
+  const qtr = typeof quarter === "string" ? quarter.trim() : ""
+  if (!qtr) return true
+  if (project.plan_goal_quarter?.trim() === qtr) return true
+  const range = parseQuarterRange(qtr)
+  if (!range) return false
+  const rawS = project.target_start?.trim()
+  const rawE = project.target_end?.trim()
+  const sOk = rawS && ISO_DATE_RE.test(rawS) ? rawS : null
+  const eOk = rawE && ISO_DATE_RE.test(rawE) ? rawE : null
+  if (!sOk && !eOk) return false
+  const start = sOk ?? eOk!
+  const end = eOk && eOk >= start ? eOk : start
+  return start <= range.end && end >= range.start
+}
+
 export function filterProjectsByContext<T extends ProjectRouteRef>(
   projects: readonly T[],
   resolved: ResolvedCollabContext,
   query?: string,
+  quarter?: string,
 ): T[] {
-  const base =
+  const byGoal =
     resolved.source === "plan-goal-query" && resolved.filterPlanGoalId
       ? projects.filter((p) => p.plan_goal_id === resolved.filterPlanGoalId)
       : [...projects]
+  const byQuarter = quarter?.trim()
+    ? byGoal.filter((p) => projectMatchesQuarter(p, quarter))
+    : byGoal
   const q = typeof query === "string" ? query.trim().toLowerCase() : ""
   return q
-    ? base.filter((p) => (p.title ?? "").toLowerCase().includes(q))
-    : base
+    ? byQuarter.filter((p) => (p.title ?? "").toLowerCase().includes(q))
+    : byQuarter
 }
 
 export function planGoalToCollabTarget(

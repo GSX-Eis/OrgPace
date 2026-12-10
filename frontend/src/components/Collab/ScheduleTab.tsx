@@ -1,5 +1,6 @@
-import { useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
+import { toast } from "sonner"
 import { CollabService, type GoalDetail } from "@/client"
 import {
   formatCapacityPercent,
@@ -16,6 +17,7 @@ import { SectionCard } from "@/components/Common/WorkbenchPrimitives"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
+import { collabErrorMessage, collabKeys } from "./CollabWorkbench"
 import {
   roleInWorkLabel,
   safePersonName,
@@ -34,6 +36,7 @@ export function ScheduleTab({
   orgId,
   goalId,
   goalDetail,
+  canManageAll = false,
   planGoalId,
   ganttGoalIds,
   planGoalByProjectId,
@@ -43,6 +46,7 @@ export function ScheduleTab({
   orgId: string
   goalId: string
   goalDetail?: GoalDetail
+  canManageAll?: boolean
   planGoalId?: string | null
   ganttGoalIds?: readonly string[]
   planGoalByProjectId?: ReadonlyMap<string, string | null | undefined>
@@ -50,6 +54,23 @@ export function ScheduleTab({
   onBackToPlan?: (projectId: string, planGoalId?: string | null) => void
 }) {
   const { t } = useTranslation()
+  const qc = useQueryClient()
+  const completeWorkMut = useMutation({
+    mutationFn: (workId: string) =>
+      CollabService.completeCollabWork({
+        path: { org_id: orgId, work_id: workId },
+      }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: collabKeys.all(orgId) }),
+        qc.invalidateQueries({ queryKey: ["inbox", orgId] }),
+      ])
+      toast.success(t("collab.gantt.workCompletedToast"))
+    },
+    onError: (err) => {
+      toast.error(collabErrorMessage(err, t) ?? t("common.errors.fallback"))
+    },
+  })
   const laneIds = Array.from(
     new Set(ganttGoalIds?.length ? ganttGoalIds : [goalId]),
   )
@@ -120,6 +141,11 @@ export function ScheduleTab({
     dependencyOutput: gDep,
     planGoalId,
     planGoalByProjectId,
+    canManageProject: (_pid, det) =>
+      Boolean(
+        (!det || (det.status !== "completed" && det.status !== "cancelled")) &&
+          (canManageAll || det?.is_owner),
+      ),
   })
   const goal = d.goals?.find((g) => g.goal_id === goalId) ?? d.goals?.[0]
   const works = goal?.works ?? []
@@ -233,6 +259,10 @@ export function ScheduleTab({
             dependency={ganttData.dependency}
             focusedProjectId={focusedProjectId}
             onBackToPlan={onBackToPlan}
+            onCompleteWork={(workId) => completeWorkMut.mutate(workId)}
+            completingWorkId={
+              completeWorkMut.isPending ? completeWorkMut.variables : null
+            }
           />
         ))}
       {!works.length ? (

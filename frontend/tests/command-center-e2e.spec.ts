@@ -13,7 +13,10 @@ function dates() {
     new Date(d.getTime() + n * 864e5).toISOString().slice(0, 10)
   return {
     mon: f(0),
+    tue: f(1),
+    wed: f(2),
     fri: f(4),
+    sat: f(5),
     mon2: f(7),
     tue2: f(8),
     fri2: f(11),
@@ -170,7 +173,11 @@ test("command center scheme C end-to-end golden loop", async ({
     setup.targetManagerToken,
     { decision: "approved" },
   )
-  await api("POST", `/collab/works/${wOtherId}/complete`, setup.managerToken)
+  await setup.open(page, "A", `/collab/project/${pOther.id}`)
+  const completeOtherBtn = tid(`gantt-complete-work-${wOtherId}`)
+  await expect(completeOtherBtn).toBeVisible()
+  await completeOtherBtn.click()
+  await expect(completeOtherBtn).toHaveCount(0)
 
   const fillDlg = async (
     dlg: Locator,
@@ -205,20 +212,66 @@ test("command center scheme C end-to-end golden loop", async ({
     ["结束日期", d.fri2],
     ["初始工作项（选填）", "上游底座联调"],
   ])
-  await page.locator('[data-testid^="plan-project-chip-"]').first().click()
+  await tid("plan-derive-project-btn").click()
+  const deriveDlg2 = tid("derive-project-modal")
+  await deriveDlg2
+    .getByTestId("derive-project-owner-select")
+    .selectOption(empA.account.user_id)
+  await fillDlg(deriveDlg2, "生成泳道并绑定", [
+    ["项目名称", "协同压测分流"],
+    ["开始日期", d.mon],
+    ["结束日期", d.fri],
+  ])
+  await expect(tid("plan-linked-projects-card")).toContainText(
+    empA.display_name,
+  )
+  await page
+    .locator('[data-testid^="plan-project-chip-"]')
+    .filter({ hasText: "核心指挥台集成" })
+    .click()
   await expect(page).toHaveURL(/\/collab\/project\//)
   const projId = page.url().split("/collab/project/")[1]!.split("?")[0]!
-  const proj2 = await api<{ project: { id: string } }>(
+  const goalDetailPlan = await api<{
+    projects: { id: string; title: string; owner_user_id?: string | null }[]
+  }>("GET", `/collab/plan-goals/${planGoalId}`, adm)
+  const proj2Record = goalDetailPlan.projects.find(
+    (p) => p.title === "协同压测分流",
+  )!
+  expect(proj2Record.owner_user_id).toBe(empA.account.user_id)
+  const proj2 = { project: { id: proj2Record.id } }
+  const [w2UpId, w2DownId] = [crypto.randomUUID(), crypto.randomUUID()]
+  const proj2Patch = await api<{ id: string; status: string }>(
     "POST",
-    `/collab/plan-goals/${planGoalId}/derive-project`,
-    adm,
+    "/collab/patches",
+    setup.managerToken,
     {
-      title: "协同压测分流",
-      target_start: d.mon,
-      target_end: d.fri2,
-      initial_work_title: "分流联调",
+      goal_id: proj2.project.id,
+      kind: "propose",
+      note: "短项目关键路径",
+      ops: [
+        wk(w2UpId, proj2.project.id, "分流上游", d.mon, d.tue),
+        wk(w2DownId, proj2.project.id, "分流下游", d.wed, d.sat),
+        {
+          op: "add_relation",
+          relation: {
+            relation_id: crypto.randomUUID(),
+            relation_type: "work_dependency",
+            source_id: w2UpId,
+            target_id: w2DownId,
+            kind: "finish_to_start",
+          },
+        },
+      ],
     },
   )
+  if (proj2Patch.status === "pending") {
+    await api(
+      "POST",
+      `/collab/patches/${proj2Patch.id}/decide`,
+      setup.managerToken,
+      { decision: "approved" },
+    )
+  }
 
   const projDetail = await api<{ works: { id: string }[] }>(
     "GET",
@@ -300,6 +353,13 @@ test("command center scheme C end-to-end golden loop", async ({
   await expect(tid(`gantt-lane-${projId}`)).toBeVisible()
   await expect(tid(`gantt-lane-${proj2.project.id}`)).toBeVisible()
   await expect(tid(`gantt-lane-${pOther.id}`)).toHaveCount(0)
+  for (const wid of [wDownId, w2DownId]) {
+    for (const kind of ["critline", "blocker"]) {
+      await expect(
+        gantt.locator(`[data-testid="gantt-${kind}-work:${wid}"]`),
+      ).toBeVisible()
+    }
+  }
   await backBtn(proj2.project.id).click()
   await expect(page).toHaveURL(new RegExp(`/plan/goal/${planGoalId}`))
   await tid("plan-go-collab-btn").click()
@@ -382,8 +442,10 @@ test("command center scheme C end-to-end golden loop", async ({
   await expect(toggle).toHaveAttribute("aria-checked", "true")
   const rebCard = sug("load_rebalance")
   await st(rebCard, "pending")
-  await api("POST", `/collab/works/${wUpId}/complete`, adm)
-  await page.reload()
+  const completeUpBtn = tid(`gantt-complete-work-${wUpId}`)
+  await expect(completeUpBtn).toBeVisible()
+  await completeUpBtn.click()
+  await expect(completeUpBtn).toHaveCount(0)
   const wakeCard = sug("wake_downstream")
   await st(wakeCard, "auto_executed")
   await expect(wakeCard).toContainText("已自动执行 · 已强制通知 + 审计")
@@ -462,7 +524,7 @@ test("command center scheme C end-to-end golden loop", async ({
     empC.display_name,
   ]
   const enBizOnly =
-    "全公司协同提效北极星,方案C指挥台上线,核心指挥台集成,基座运维池,协同压测分流,分流联调,上游底座联调,下游压测验收,次周文档整理,常规巡检,巡检复核,合成需求经理,合成研发经理,合成测试员工,测试,研发,管理员".split(
+    "全公司协同提效北极星,方案C指挥台上线,核心指挥台集成,基座运维池,协同压测分流,分流联调,分流上游,分流下游,上游底座联调,下游压测验收,次周文档整理,常规巡检,巡检复核,合成需求经理,合成研发经理,合成测试员工,测试,研发,管理员".split(
       ",",
     )
   for (const el of [
@@ -512,24 +574,69 @@ test("command center scheme C end-to-end golden loop", async ({
   await expect(page).toHaveURL(new RegExp(`/plan/goal/${planGoalId}`))
   await expect(tid("plan-docs-card")).toContainText("指挥台调度决策记录")
 
+  const futureYear = Number(d.mon.slice(0, 4)) + 1
+  const futureProj = await api<{ id: string }>("POST", "/collab/goals", adm, {
+    title: "远期协同演进",
+    description: "跨季度过滤验证",
+    target_start: `${futureYear}-04-10`,
+    target_end: `${futureYear}-04-20`,
+    priority: 5,
+  })
+  await setup.open(page, "admin", "/collab")
+  await expect(tid(`collab-project-item-${projId}`)).toBeVisible()
+  await expect(tid(`collab-project-item-${futureProj.id}`)).toBeVisible()
+  await tid("command-center-quarter-select").click()
+  await page
+    .getByRole("option", { name: `${futureYear} Q2`, exact: true })
+    .click()
+  await expect(page).toHaveURL(new RegExp(`quarter=${futureYear}(?:%20|\\+)Q2`))
+  for (const sel of [
+    `collab-project-item-${futureProj.id}`,
+    `gantt-lane-${futureProj.id}`,
+  ])
+    await expect(tid(sel)).toBeVisible()
+  for (const sel of [`collab-project-item-${projId}`, `gantt-lane-${projId}`])
+    await expect(tid(sel)).toHaveCount(0)
+  await page.reload()
+  await expect(tid(`collab-project-item-${futureProj.id}`)).toBeVisible()
+  await expect(tid(`collab-project-item-${projId}`)).toHaveCount(0)
+  await tid("command-center-quarter-select").click()
+  await page.getByRole("option", { name: "全部季度", exact: true }).click()
+  await expect(tid(`collab-project-item-${projId}`)).toBeVisible()
+  await expect(tid(`collab-project-item-${futureProj.id}`)).toBeVisible()
+
   for (const [u, txts, aids] of [
-    [
-      "admin",
-      ["[自动执行] 调度建议已生效", "调度建议已采纳"],
-      [wakeAuditId!, adoptAuditId!],
-    ],
     ["A", ["调度建议已采纳"], [adoptAuditId!]],
     [
       "B",
       ["调度建议已采纳", "[自动执行] 调度建议已生效"],
       [adoptAuditId!, wakeAuditId!],
     ],
+    [
+      "admin",
+      ["[自动执行] 调度建议已生效", "调度建议已采纳"],
+      [wakeAuditId!, adoptAuditId!],
+    ],
   ] as const) {
     await setup.open(page, u, "/inbox")
-    for (const s of [...txts, ...aids]) {
+    for (const s of [...txts, ...aids])
       await expect(page.getByText(s).first()).toBeVisible()
-    }
     await expect(page.locator("body")).not.toContainText(RAW_KEY_RE)
   }
+  await page
+    .getByRole("listitem")
+    .filter({ hasText: wakeAuditId! })
+    .getByRole("button")
+    .click()
+  await page.getByRole("link", { name: "查看审计", exact: true }).click()
+  await expect(page).toHaveURL(new RegExp(`/collab\\?audit=${wakeAuditId}`))
+  const inboxDrawer = tid("dispatch-audit-drawer")
+  await expect(inboxDrawer).toBeVisible()
+  await expect(
+    inboxDrawer.locator(`[data-audit-id="${wakeAuditId}"]`),
+  ).toHaveAttribute("data-audit-highlighted", "true")
+  await page.keyboard.press("Escape")
+  await expect(inboxDrawer).toHaveCount(0)
+  await expect(page).not.toHaveURL(/audit=/)
   expect(errs).toEqual([])
 })

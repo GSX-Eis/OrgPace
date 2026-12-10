@@ -4,8 +4,51 @@ import type {
   PlanLinkedProjectWorkloadOut,
 } from "@/client"
 
-export const DEFAULT_QUARTERS: readonly string[] =
-  "2026 Q1,2026 Q2,2026 Q3,2026 Q4,2027 Q1".split(",")
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-\d{2}$/
+
+export const currentQuarter = (now = new Date()): string =>
+  `${now.getFullYear()} Q${Math.floor(now.getMonth() / 3) + 1}`
+
+export function quartersFromRange(
+  rawS?: string | null,
+  rawE?: string | null,
+): string[] {
+  const sm = rawS?.trim().match(ISO_DATE_RE)
+  const em = rawE?.trim().match(ISO_DATE_RE)
+  if (!sm && !em) return []
+  const qIdx = (m: RegExpMatchArray) =>
+    Number(m[1]) * 4 + Math.floor((Number(m[2]) - 1) / 3)
+  const s = qIdx(sm ?? em!)
+  const e = Math.max(s, qIdx(em ?? sm!))
+  return Array.from({ length: Math.min(e - s + 1, 20) }, (_, i) => {
+    const qi = s + i
+    return `${Math.floor(qi / 4)} Q${(qi % 4) + 1}`
+  })
+}
+
+export function deriveQuarterOptions({
+  availableQuarters = [],
+  projects = [],
+  now = new Date(),
+}: {
+  availableQuarters?: readonly string[]
+  projects?: readonly {
+    plan_goal_quarter?: string | null
+    target_start?: string | null
+    target_end?: string | null
+  }[]
+  now?: Date
+} = {}): string[] {
+  const fromProj = projects.flatMap((p) => [
+    ...(p.plan_goal_quarter ? [p.plan_goal_quarter] : []),
+    ...quartersFromRange(p.target_start, p.target_end),
+  ])
+  return mergeQuarterOptions(
+    [...availableQuarters, ...fromProj],
+    [currentQuarter(now)],
+  )
+}
+
 const DOT: Record<string, string> = {
   full: "bg-red-500",
   blocked: "bg-amber-500",
@@ -137,8 +180,8 @@ export const validateDeriveProjectForm = (i: {
 
 export const mergeQuarterOptions = (
   avail: readonly string[] = [],
-  defs: readonly string[] = DEFAULT_QUARTERS,
-) => [...new Set([...defs, ...avail])].sort()
+  defs: readonly string[] = [currentQuarter()],
+) => [...new Set([...defs, ...avail].filter(Boolean))].sort()
 
 export const workloadDotClass = (s?: PlanLinkedProjectWorkloadOut["status"]) =>
   (s && DOT[s]) || "bg-muted-foreground/50"

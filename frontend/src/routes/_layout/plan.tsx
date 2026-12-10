@@ -16,6 +16,7 @@ import {
 import { PlanWorkspace } from "@/components/CommandCenter/PlanWorkspace"
 import { OrgState } from "@/components/Profile/OrgState"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
+import useAuth from "@/hooks/useAuth"
 import { useOrg } from "@/hooks/useOrg"
 import i18n from "@/i18n"
 
@@ -63,7 +64,8 @@ export function PlanShell({
   onUpdateSearch: (next: { quarter?: string; q?: string }) => void
 }) {
   const { t } = useTranslation()
-  const { org } = useOrg()
+  const { user } = useAuth()
+  const { org, roles, managedDepartmentIds } = useOrg()
   const settings = useCapacitySettings(org?.id)
   const disabled = useCapacityDisabled(org?.id)
   const navigate = useNavigate()
@@ -79,6 +81,9 @@ export function PlanShell({
     <PlanWorkspace
       key={org.id}
       orgId={org.id}
+      currentUserId={user?.id}
+      roles={roles}
+      managedDepartmentIds={managedDepartmentIds}
       goalId={goalId}
       quarter={quarter}
       q={q}

@@ -1,4 +1,5 @@
 import type { TFunction } from "i18next"
+import { useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import type { DispatchAuditOut } from "@/client"
 import { SideDrawer } from "@/components/Common/WorkbenchPrimitives"
@@ -101,18 +102,39 @@ export function DispatchAuditDrawer({
   open,
   onOpenChange,
   items,
+  highlightedAuditId,
   isPending,
   isError,
+  isForbidden = false,
   onRetry,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   items: readonly DispatchAuditOut[]
+  highlightedAuditId?: string
   isPending: boolean
   isError: boolean
+  isForbidden?: boolean
   onRetry: () => void
 }) {
   const { t } = useTranslation()
+  const highlightedRef = useRef<HTMLLIElement | null>(null)
+  const targetAuditId =
+    highlightedAuditId && items.some((item) => item.id === highlightedAuditId)
+      ? highlightedAuditId
+      : null
+  useEffect(() => {
+    if (open && targetAuditId)
+      highlightedRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+      })
+  }, [open, targetAuditId])
+  const showMissingNotice = Boolean(
+    highlightedAuditId &&
+      !isPending &&
+      (isForbidden || (!isError && !targetAuditId)),
+  )
   return (
     <SideDrawer
       title={t("collab.dispatch.auditDrawerTitle")}
@@ -121,14 +143,25 @@ export function DispatchAuditDrawer({
       className="sm:max-w-[540px]"
     >
       <div data-testid="dispatch-audit-drawer" className="space-y-3">
+        {showMissingNotice && (
+          <p
+            role="status"
+            data-testid="dispatch-audit-not-found"
+            className="rounded-md border border-surface-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+          >
+            {t("collab.dispatch.auditNotFound")}
+          </p>
+        )}
         {isPending ? (
           <ProfileLoading />
-        ) : isError ? (
+        ) : isError && !isForbidden ? (
           <ProfileError retry={onRetry} />
         ) : !items.length ? (
-          <p className="py-8 text-center text-xs text-muted-foreground">
-            {t("collab.dispatch.auditEmpty")}
-          </p>
+          !showMissingNotice && (
+            <p className="py-8 text-center text-xs text-muted-foreground">
+              {t("collab.dispatch.auditEmpty")}
+            </p>
+          )
         ) : (
           <ul className="space-y-3">
             {items.map((item) => {
@@ -184,14 +217,17 @@ export function DispatchAuditDrawer({
                   ),
                 ),
               }
+              const isHighlighted = highlightedAuditId === item.id
               return (
                 <li
                   key={item.id}
+                  ref={isHighlighted ? highlightedRef : undefined}
                   data-testid="dispatch-audit-item"
                   data-audit-id={item.id}
+                  data-audit-highlighted={isHighlighted ? "true" : undefined}
                   data-audit-trigger={item.trigger}
                   data-audit-mode={item.mode}
-                  className="overflow-hidden rounded-lg border border-surface-border bg-muted/20 text-xs"
+                  className={`overflow-hidden rounded-lg border text-xs transition-colors ${isHighlighted ? "border-primary bg-primary/5 ring-2 ring-primary/40" : "border-surface-border bg-muted/20"}`}
                 >
                   <div className="flex items-center justify-between gap-2 border-b border-surface-border bg-surface px-3 py-2">
                     <span className="font-semibold">{actionText}</span>

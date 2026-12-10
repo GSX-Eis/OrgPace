@@ -16,6 +16,7 @@
   "capacityLinks": {
     "viewReviews": "View pending reviews",
     "viewDetails": "View details",
+    "viewDispatchAudit": "View audit",
     "openAdminAssistant": "Open Admin Assistant",
     "rescheduleInAssistant": "Reschedule in Assistant"
   },

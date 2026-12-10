@@ -33,7 +33,8 @@ import { GoalDetailPanel } from "./GoalDetailPanel"
 import { GoalTreePanel } from "./GoalTreePanel"
 import {
   consumeCollabReturnFlag,
-  mergeQuarterOptions,
+  currentQuarter,
+  deriveQuarterOptions,
   partitionPlanTree,
   planKeys,
   resolveSelectedPlanGoal,
@@ -47,6 +48,9 @@ type Dlg = {
 
 export function PlanWorkspace(p: {
   orgId: string
+  currentUserId?: string
+  roles?: readonly string[]
+  managedDepartmentIds?: readonly string[]
   goalId?: string
   quarter?: string
   q?: string
@@ -173,7 +177,10 @@ export function PlanWorkspace(p: {
       <CommandCenterTopbar
         activeView="plan"
         quarter={p.quarter}
-        quarters={mergeQuarterOptions(baseQ.data?.available_quarters)}
+        quarters={deriveQuarterOptions({
+          availableQuarters: baseQ.data?.available_quarters,
+          projects: detQ.data?.projects,
+        })}
         searchQuery={p.q}
         onQuarterChange={(next) =>
           p.onUpdateSearch({ quarter: next || undefined, q: p.q })
@@ -269,6 +276,9 @@ export function PlanWorkspace(p: {
             ) : (
               <GoalDetailPanel
                 orgId={p.orgId}
+                currentUserId={p.currentUserId}
+                roles={p.roles}
+                managedDepartmentIds={p.managedDepartmentIds}
                 goal={detQ.data}
                 highlightDocs={Boolean(p.focusDocs || fromCollab)}
                 onGoToCollab={(id) =>
@@ -320,8 +330,8 @@ export function PlanWorkspace(p: {
           <PlanField
             label={tp("objectiveQuarterLabel")}
             name="quarter"
-            defaultValue={dlg.editing?.quarter ?? p.quarter ?? "2026 Q4"}
-            placeholder="2026 Q4"
+            defaultValue={dlg.editing?.quarter ?? p.quarter ?? currentQuarter()}
+            placeholder={currentQuarter()}
           />
         )}
         <PlanField

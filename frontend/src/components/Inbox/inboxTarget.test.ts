@@ -66,6 +66,24 @@ test("resolveInboxTarget maps all structured target types deterministically", ()
         labelKey: "inbox.capacityLinks.viewReviews",
       },
     ],
+    [
+      "collab_dispatch",
+      SAMPLE_ID,
+      {
+        to: "/collab",
+        search: { audit: SAMPLE_ID },
+        labelKey: "inbox.capacityLinks.viewDispatchAudit",
+      },
+    ],
+    [
+      "collab_dispatch",
+      null,
+      {
+        to: "/collab",
+        search: {},
+        labelKey: "inbox.capacityLinks.viewDispatchAudit",
+      },
+    ],
   ]
 
   for (const [target_type, target_id, expected] of cases) {

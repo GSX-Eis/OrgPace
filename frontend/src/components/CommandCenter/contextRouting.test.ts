@@ -189,4 +189,31 @@ describe("CommandCenter contextRouting", () => {
     equal(sel.selectedId, undefined)
     equal(switchViewTarget("collab", { view: "plan" }).href, "/collab")
   })
+
+  test("validates audit search param and filters projects across quarters (CB2-FE/CB3-FE)", () => {
+    deepEqual(
+      validateCollabSearch({ audit: "aud-123", quarter: "2027 Q1", q: "a" }),
+      { audit: "aud-123", quarter: "2027 Q1", q: "a" },
+    )
+    deepEqual(validateCollabSearch({ audit: "" }), {})
+    const qp = (
+      id: string,
+      plan_goal_quarter: string | null,
+      target_start: string,
+      target_end: string,
+    ) => ({ id, title: id, plan_goal_quarter, target_start, target_end })
+    const qProjects = [
+      qp("q4-bound", "2026 Q4", "2026-10-05", "2026-12-10"),
+      qp("cross-span", null, "2026-12-20", "2027-01-15"),
+      qp("q1-only", "2027 Q1", "2027-01-20", "2027-02-28"),
+      qp("q2-only", null, "2027-04-01", "2027-05-01"),
+    ]
+    const ovCtx = resolveCollabContext({ projects: qProjects })
+    const ids = (q?: string, qtr?: string) =>
+      filterProjectsByContext(qProjects, ovCtx, q, qtr).map((p) => p.id)
+    deepEqual(ids(undefined, "2026 Q4"), ["q4-bound", "cross-span"])
+    deepEqual(ids(undefined, "2027 Q1"), ["cross-span", "q1-only"])
+    deepEqual(ids("cross", "2027 Q1"), ["cross-span"])
+    deepEqual(ids(), ["q4-bound", "cross-span", "q1-only", "q2-only"])
+  })
 })
