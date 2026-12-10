@@ -480,13 +480,16 @@ test("command center scheme C end-to-end golden loop", async ({
   )
   await expect(page).toHaveURL(
     new RegExp(
-      `/plan/schedule\\?project=${projId}&tab=approvals&patch=${bPatchId}`,
+      `/plan/schedule\\?goal=${projId}&tab=approvals&patch=${bPatchId}`,
     ),
   )
   await expect(page.locator(`[data-patch-id="${bPatchId}"]`)).toBeVisible()
   await btn("同意").click()
   await expect(page.getByText("已更新确认结果")).toBeVisible()
-  await page.getByRole("dialog").getByRole("button", { name: "关闭" }).click()
+  await page
+    .getByRole("dialog", { name: "待确认" })
+    .getByRole("button", { name: "关闭" })
+    .click()
   await expect(page).not.toHaveURL(/patch=|tab=/)
   await expect(tid("collab-approvals-drawer")).toHaveCount(0)
   type GoalSnap = {

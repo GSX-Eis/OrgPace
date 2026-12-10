@@ -797,7 +797,11 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   await page.getByTestId("collab-open-dispatch-btn").click()
   await expect(page.getByTestId("agent-suggestions-panel")).toBeVisible()
   await assertCleanCopy(page, "zh-CN", englishAllow)
-  await page.getByRole("dialog").getByRole("button", { name: "关闭" }).click()
+  await page
+    .getByRole("dialog", { name: "AI 调度建议" })
+    .getByRole("button", { name: "关闭" })
+    .click()
+  await expect(page.getByTestId("agent-suggestions-panel")).toHaveCount(0)
   await checkClosedSingleRowToolbar(1280, 800)
   await checkClosedSingleRowToolbar(1440, 900)
 
