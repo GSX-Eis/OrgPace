@@ -612,7 +612,7 @@ def _build_candidates(
                     "唤醒下游工作项「{title}」并推进为进行中", title=w.title
                 )
                 r_zh, r_en = bilingual(
-                    "前置 {count} 项上游依赖已全部完成", count=len(ups)
+                    "前置 {count} 项上游依赖条件已全部满足", count=len(ups)
                 )
                 b_zh, b_en = bilingual("消除等待空窗，下游可立即启动")
                 cands.append(
@@ -1035,7 +1035,7 @@ def _exec_wake(
         else {}
     )
     if not _predecessors_satisfied(work.id, rels, sts):
-        raise commit_gate.PatchConflict(tr("上游依赖尚未全部完成，不能提前唤醒"))
+        raise commit_gate.PatchConflict(tr("上游依赖条件尚未全部满足，不能提前唤醒"))
     work.status = cm.WorkStatus.IN_PROGRESS
     db.add(work)
     w_eids = list(

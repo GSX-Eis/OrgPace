@@ -1538,7 +1538,7 @@ def test_bilingual_dispatch_suggestions_redaction_and_inbox(
             "load_rebalance",
         }
         assert "finish-to-start" not in by_kind_zh["wake_downstream"]["reason"]
-        assert "上游依赖已全部完成" in by_kind_zh["wake_downstream"]["reason"]
+        assert "上游依赖条件已全部满足" in by_kind_zh["wake_downstream"]["reason"]
         assert "超期风险" in by_kind_zh["critical_path_blocker"]["reason"]
 
         # Check critical_path_blocker overload reason variant on pg_ov.
@@ -2003,6 +2003,13 @@ def test_r1_r2_mixed_dependencies_and_collab_dispatch_inbox_target(
         if s["work_id"] == str(wc) and s["suggestion_kind"] == "wake_downstream"
     ]
     assert len(ws) == 1 and ws[0]["status"] == "auto_executed"
+    assert ws[0]["reason"] == "前置 2 项上游依赖条件已全部满足"
+    en = next(
+        s
+        for s in _ov(client, env, "mgr", pg, lang="en")["suggestions"]
+        if s["id"] == ws[0]["id"]
+    )
+    assert en["reason"] == "All 2 upstream dependency conditions are satisfied"
     aid = UUID(ws[0]["audit_event_id"])
     db.expire_all()
     assert db.get_one(cm.CollabWork, wc).status == cm.WorkStatus.IN_PROGRESS

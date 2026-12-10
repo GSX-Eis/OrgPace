@@ -810,11 +810,6 @@ def test_r3_r4_owner_quarter_and_workload_consistency(
     )
     db.add(pg2)
     db.flush()
-    gk, wk_k, ck = (
-        "org_id plan_goal_id title target_start target_end status owner_user_id".split(),
-        "org_id goal_id title window_start window_end".split(),
-        "org_id goal_id work_id employee_id allocation_percent start_date end_date".split(),
-    )
     pids: list[UUID] = []
     for ttl, wk, rk, pct in (
         ("R4-70", wk1, "ea", 70),
@@ -823,36 +818,34 @@ def test_r3_r4_owner_quarter_and_workload_consistency(
     ):
         we = wk + timedelta(days=4)
         g = CG(
-            **dict(
-                zip(
-                    gk,
-                    (
-                        env.oid,
-                        pg2.id,
-                        ttl,
-                        wk,
-                        we,
-                        cm.GoalStatus.ACTIVE,
-                        env.refs["admin"].uid,
-                    ),
-                    strict=True,
-                )
-            )
+            org_id=env.oid,
+            plan_goal_id=pg2.id,
+            title=ttl,
+            target_start=wk,
+            target_end=we,
+            status=cm.GoalStatus.ACTIVE,
+            owner_user_id=env.refs["admin"].uid,
         )
         db.add(g)
         db.flush()
-        w = CW(**dict(zip(wk_k, (env.oid, g.id, f"W-{ttl}", wk, we), strict=True)))
+        w = CW(
+            org_id=env.oid,
+            goal_id=g.id,
+            title=f"W-{ttl}",
+            window_start=wk,
+            window_end=we,
+        )
         db.add(w)
         db.flush()
         db.add(
             CC(
-                **dict(
-                    zip(
-                        ck,
-                        (env.oid, g.id, w.id, env.refs[rk].eid, pct, wk, we),
-                        strict=True,
-                    )
-                )
+                org_id=env.oid,
+                goal_id=g.id,
+                work_id=w.id,
+                employee_id=env.refs[rk].eid,
+                allocation_percent=pct,
+                start_date=wk,
+                end_date=we,
             )
         )
         pids.append(g.id)

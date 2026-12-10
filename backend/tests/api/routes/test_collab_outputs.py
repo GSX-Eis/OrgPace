@@ -1177,63 +1177,44 @@ def test_r5_multi_project_dependency_preserves_per_project_critical_paths(
     e, CG, CWk, CR = collab_env, cm.CollabGoal, cm.CollabWork, cm.CollabRelation
     created: list[tuple[type[Any], UUID]] = []
     chains: dict[UUID, list[str]] = {}
-    wk = "title window_start window_end"
-    rk = "goal_id relation_kind source_work_id target_work_id dependency_kind"
     for ttl, uidx, end_d, d1, d2 in (
         ("P1-Long14", 1, W2_E, 6, 13),
         ("P2-Short8Overdue", 4, W1_E, 3, 7),
     ):
-        g_kw = {"title": ttl, "target_start": W1, "target_end": end_d}
         g = _mk(
             db,
             e.oid,
             CG,
+            title=ttl,
+            target_start=W1,
+            target_end=end_d,
             status=cm.GoalStatus.ACTIVE,
             owner_user_id=e.uids[uidx],
-            **g_kw,
         )
-        w1 = _mk(
-            db,
-            e.oid,
-            CWk,
-            goal_id=g.id,
-            **dict(
-                zip(wk.split(), (f"{ttl}-W1", W1, W1 + timedelta(days=d1)), strict=True)
-            ),
-        )
-        w2 = _mk(
-            db,
-            e.oid,
-            CWk,
-            goal_id=g.id,
-            **dict(
-                zip(
-                    wk.split(),
-                    (f"{ttl}-W2", W1 + timedelta(days=d1 + 1), W1 + timedelta(days=d2)),
-                    strict=True,
-                )
-            ),
-        )
+        ws = [
+            _mk(
+                db,
+                e.oid,
+                CWk,
+                goal_id=g.id,
+                title=f"{ttl}-{s}",
+                window_start=W1 + timedelta(days=a),
+                window_end=W1 + timedelta(days=b),
+            )
+            for a, b, s in ((0, d1, "W1"), (d1 + 1, d2, "W2"))
+        ]
         rel = _mk(
             db,
             e.oid,
             CR,
-            **dict(
-                zip(
-                    rk.split(),
-                    (
-                        g.id,
-                        cm.RelationKind.WORK_DEPENDENCY,
-                        w1.id,
-                        w2.id,
-                        cm.DependencyKind.FINISH_TO_START,
-                    ),
-                    strict=True,
-                )
-            ),
+            goal_id=g.id,
+            relation_kind=cm.RelationKind.WORK_DEPENDENCY,
+            source_work_id=ws[0].id,
+            target_work_id=ws[1].id,
+            dependency_kind=cm.DependencyKind.FINISH_TO_START,
         )
-        chains[g.id] = [str(w1.id), str(w2.id)]
-        created.extend([(CR, rel.id), (CWk, w1.id), (CWk, w2.id), (CG, g.id)])
+        chains[g.id] = [str(ws[0].id), str(ws[1].id)]
+        created.extend([(CR, rel.id), (CWk, ws[0].id), (CWk, ws[1].id), (CG, g.id)])
     p1_id, p2_id = list(chains)
     db.commit()
     try:
