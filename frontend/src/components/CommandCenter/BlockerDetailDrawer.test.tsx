@@ -31,14 +31,9 @@ const gdOpen = new Map([["p1", { id: "p1", title: "华东仓配系统升级", ta
 const schedOpen = { visibility_mode: "open", person_names: { e1: "周岚" }, goals: [{ goal_id: "p1", target_start: W0, target_end: "2026-12-25", milestone_start: W0, milestone_end: "2026-12-29", projected_delivery_date: "2026-12-29", works: [{ work_id: "w2", goal_id: "p1", milestone_start: W0, milestone_end: "2026-12-18", people: [{ person_id: "e1", role_in_work: "execution", segments: [] }] }] }] };
 const depOpen = { visibility_mode: "open", project_critical_paths: { p1: ["w1", "w2", "w3"] }, work_dependencies: [{ relation_id: "d1", relation_type: "work_dependency", source_id: "w1", target_id: "w2", kind: "finish_to_start" }, { relation_id: "d2", relation_type: "work_dependency", source_id: "w2", target_id: "w3", kind: "finish_to_start" }, { relation_id: "d3", relation_type: "work_dependency", source_id: "w4", target_id: "w6", kind: "finish_to_start" }] };
 const loadsOpen = [{ project_id: "p1", title: "华东仓配系统升级", plan_goal_id: "pg1", owner_name: "周岚", visible_member_count: 2, member_dots: [{ employee_id: "e1", display_name: "周岚", status: "free", load_percent: 80 }] }];
-const sugs = [
-  { id: "s2", project_id: "p1", work_id: "w2", suggestion_kind: "load_rebalance", fingerprint: "s2", status: "pending", is_critical: true, auto_executable: false, action_summary: "调配支援w2", reason: "关键路径延期", expected_benefit: "提前2天", affected_people: [{ employee_id: "e1", display_name: "周岚", role: "assignee" }], created_at: "2026-12-10T00:00:00Z" },
-  { id: "s4", project_id: "p1", work_id: "w2", suggestion_kind: "wake_downstream", fingerprint: "s4", status: "ignored", auto_executable: true, action_summary: "已忽略建议", created_at: "2026-12-10T00:00:00Z" },
-  { id: "s3", project_id: "p2", work_id: "wx", suggestion_kind: "load_rebalance", fingerprint: "s3", status: "pending", action_summary: "其他项目无关建议", created_at: "2026-12-10T00:00:00Z" },
-];
+const sugs = [{ id: "s2", project_id: "p1", work_id: "w2", suggestion_kind: "load_rebalance", fingerprint: "s2", status: "pending", is_critical: true, auto_executable: false, action_summary: "调配支援w2", reason: "关键路径延期", expected_benefit: "提前2天", affected_people: [{ employee_id: "e1", display_name: "周岚", role: "assignee" }], created_at: "2026-12-10T00:00:00Z" }, { id: "s4", project_id: "p1", work_id: "w2", suggestion_kind: "wake_downstream", fingerprint: "s4", status: "ignored", auto_executable: true, action_summary: "已忽略建议", created_at: "2026-12-10T00:00:00Z" }, { id: "s3", project_id: "p2", work_id: "wx", suggestion_kind: "load_rebalance", fingerprint: "s3", status: "pending", action_summary: "其他项目无关建议", created_at: "2026-12-10T00:00:00Z" }];
 const mkModel = (ex = {}) => buildWeeklyGanttModel({ windowStartIso: W0, goalDetailsById: gdOpen, scheduleOutput: schedOpen, dependencyOutput: depOpen, projectLoads: loadsOpen, ...ex });
 const ren = (p = {}) => { si = 0; return BlockerDetailDrawer({ open: true, onOpenChange: () => {}, mode: "detail", onModeChange: () => {}, orgId: "o1", model: mkModel(), selectedRowId: "work:w2", goalDetailsById: gdOpen, scheduleOutput: schedOpen, dependencyOutput: depOpen, projectLoads: loadsOpen, suggestions: sugs, onOpenAudit: () => calls.push(["audit"]), ...p }); };
-
 // 1. Redacted department_scoped mode leaks zero hidden names or UUIDs
 const redSched = { ...schedOpen, visibility_mode: "department_scoped", has_redacted_cross_department: true, person_names: {} };
 const redDep = { visibility_mode: "department_scoped", has_redacted_cross_department: true, project_critical_paths: { p1: ["w2"] }, work_dependencies: [{ relation_id: "rx", relation_type: "work_dependency", source_id: "redacted:hidden-uuid-99", target_id: "w2", kind: "finish_to_start" }] };
@@ -48,11 +43,16 @@ const redTree = ren({ model: mkModel({ scheduleOutput: redSched, dependencyOutpu
 const redHtml = renderToStaticMarkup(redTree);
 equal(byId(redTree, "blocker-owner-badge") === null && Boolean(byId(redTree, "blocker-redacted-member-chip")) && redHtml.includes(i18n.t("collab.redactedNotice")), true);
 for (const leak of ["hidden-uuid-99", "secret-uuid-1", "hidden-secret-name", "隐身张三"]) equal(redHtml.includes(leak), false, "leaked: " + leak);
-// 2. Permissions: canManage=false & missing plan_goal_id
-const gdNoPerm = new Map([["p1", { ...gdOpen.get("p1"), plan_goal_id: null, plan_goal_title: null, can_manage: false }]]);
-const noPermTree = ren({ goalDetailsById: gdNoPerm, projectLoads: [{ ...loadsOpen[0], plan_goal_id: null }], canManageOverride: false });
-equal(byId(noPermTree, "blocker-mark-complete-btn") === null && byId(noPermTree, "blocker-go-plan-goal-btn") === null && byId(noPermTree, "blocker-archive-decision-btn").props.disabled, true);
-// 3. Terminal done/cancelled items & 4. Healthy non-blocker green item
+// 2. Permissions x binding matrix ([false,false], [false,true], [true,false]) & 3. Terminal done/cancelled items & 4. Healthy non-blocker green item
+for (const [manage, bound] of [[false, false], [false, true], [true, false]]) {
+  const id = bound ? "pg1" : null;
+  const gd = new Map([["p1", { ...gdOpen.get("p1"), can_manage: manage, plan_goal_id: id, plan_goal_title: bound ? "仓配履约提速" : null }]]);
+  const loads = [{ ...loadsOpen[0], plan_goal_id: id }];
+  const tree = ren({ goalDetailsById: gd, projectLoads: loads, model: mkModel({ goalDetailsById: gd, projectLoads: loads }) });
+  equal(Boolean(byId(tree, "blocker-mark-complete-btn")), manage);
+  equal(Boolean(byId(tree, "blocker-go-plan-goal-btn")), bound);
+  equal(byId(tree, "blocker-archive-decision-btn").props.disabled, !bound);
+}
 for (const sid of ["work:w4", "work:w5"]) {
   const tt = ren({ selectedRowId: sid });
   equal(byId(tt, "blocker-mark-complete-btn") === null && byId(tt, "blocker-why-alert") === null && Boolean(byId(tt, "blocker-why-terminal")), true);
@@ -76,9 +76,17 @@ const listHtml = renderToStaticMarkup(listTree);
 equal(listHtml.includes("分拣规则引擎联调") && listHtml.includes("压测与灰度") && !listHtml.includes("已完成准备"), true);
 byId(listTree, "blocker-list-item-w2").props.onClick();
 deepEqual([picked, switchedMode], ["work:w2", "detail"]);
-await i18n.changeLanguage("en");
-const enHtml = renderToStaticMarkup(ren());
-equal(enHtml.includes(i18n.t("collab.blockerDrawer.sectionWhy")) && !enHtml.includes("collab."), true);
+// B1: Non-modal SideDrawer without overlay & B2: Healthy & bilingual detail+list zero raw-key checks
+const side = ren({ selectedRowId: "work:w2" });
+equal(side.props.modal, false); equal(side.props.showOverlay, false);
+for (const locale of ["zh-CN", "en"]) {
+  await i18n.changeLanguage(locale);
+  const healthy = ren({ selectedRowId: "work:w6" });
+  const html = renderToStaticMarkup(healthy);
+  equal(html.includes("12-14 ~ 12-18") && html.includes(i18n.t("collab.blockerDrawer.sectionImpact")), true);
+  for (const id of ["blocker-section-impact", "blocker-section-people", "blocker-drawer-footer"]) equal(Boolean(byId(healthy, id)), true);
+  for (const out of [html, renderToStaticMarkup(ren({ mode: "list" }))]) equal(out.includes("collab.blockerDrawer.") || out.includes("collab."), false);
+}
 process.exit(0);`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,

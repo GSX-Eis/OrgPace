@@ -23,7 +23,6 @@ import {
   type DependencyOutput,
   type DispatchSuggestionOut,
   type GoalDetail,
-  type ProjectLoadSummaryOut,
   type ScheduleOutput,
 } from "@/client"
 import {
@@ -63,9 +62,7 @@ export type BlockerDetailDrawerProps = {
   goalDetailsById?: ReadonlyMap<string, GoalDetail>
   scheduleOutput?: ScheduleOutput | null
   dependencyOutput?: DependencyOutput | null
-  projectLoads?:
-    | ReadonlyMap<string, ProjectLoadSummaryOut>
-    | readonly ProjectLoadSummaryOut[]
+  projectLoads?: Parameters<typeof deriveBlockerDetail>[0]["projectLoads"]
   suggestions?: readonly DispatchSuggestionOut[]
   canManageOverride?: boolean
   onMarkComplete?: (workId: string, projectId: string) => void
@@ -191,12 +188,14 @@ function fmtImpact(d: BlockerDetailContext, tb: Tr): string {
     target: i.targetEnd ?? "—",
     days: i.lateDays,
   }
-  if (!i.projectedDeliveryDate) return tb("impactUnknown", v)
-  if (i.lateDays > 0) return tb("impactLate", v)
-  return tb(
-    i.statusKind === "atRisk" || d.isBlocker ? "impactRisk" : "impactOnTrack",
-    v,
-  )
+  const k = !i.projectedDeliveryDate
+    ? "impactUnknown"
+    : i.lateDays > 0
+      ? "impactLate"
+      : i.statusKind === "atRisk" || d.isBlocker
+        ? "impactRisk"
+        : "impactOnTrack"
+  return tb(k, v)
 }
 
 function chainNode(n: DependencyChainNode, cur?: string) {
@@ -394,18 +393,7 @@ const memChip = (m: MemberLoadChip, i: number) => (
 
 /** Schedule & blocker detail drawer combining 3A pure derivation and 3B subpanels. */
 export function BlockerDetailDrawer(props: BlockerDetailDrawerProps) {
-  const {
-    open,
-    onOpenChange,
-    mode,
-    onModeChange,
-    orgId,
-    onOpenAudit,
-    onAddWork,
-    onInviteMember,
-    onArchiveDecision,
-    onGoToPlanGoal,
-  } = props
+  const { open, onOpenChange, mode, onModeChange, orgId, onOpenAudit } = props
   const { t } = useTranslation()
   const tr: Trs = {
     t,
@@ -441,15 +429,18 @@ export function BlockerDetailDrawer(props: BlockerDetailDrawerProps) {
       ),
     onSuccess: async (_r, { kind }) => {
       await inv()
-      if (kind !== "adopt") {
-        toast.success(
-          tr.d(kind === "ignore" ? "ignoredToast" : "restoredToast"),
-        )
-        return
-      }
-      toast.success(tr.d("adoptedToast"), {
-        action: { label: tr.d("viewAudit"), onClick: onOpenAudit },
-      })
+      const tk =
+        kind === "adopt"
+          ? "adoptedToast"
+          : kind === "ignore"
+            ? "ignoredToast"
+            : "restoredToast"
+      toast.success(
+        tr.d(tk),
+        kind === "adopt"
+          ? { action: { label: tr.d("viewAudit"), onClick: onOpenAudit } }
+          : undefined,
+      )
     },
     onError,
   })
@@ -494,17 +485,11 @@ export function BlockerDetailDrawer(props: BlockerDetailDrawerProps) {
       ctx.durationDays > 0
         ? tr.c("gantt.daysSpan", { days: ctx.durationDays })
         : null
+    const unk = tr.c("labels.status_unknown")
     const stL = ctx.status
-      ? t(`collab.labels.${ctx.status}`, {
-          defaultValue: tr.c("labels.status_unknown"),
-        })
+      ? t(`collab.labels.${ctx.status}`, { defaultValue: unk })
       : null
-    const sub = [
-      ctx.kind !== "project" ? ctx.projectTitle : null,
-      rng,
-      dur,
-      stL,
-    ]
+    const sub = [ctx.kind !== "project" && ctx.projectTitle, rng, dur, stL]
       .filter(Boolean)
       .join(" · ")
     const tog = (k: "d" | "l") =>
@@ -618,28 +603,35 @@ export function BlockerDetailDrawer(props: BlockerDetailDrawerProps) {
           : tr.b("goPlanDefault")}
       </span>
     )
-    const swTxt = tr.b("switchToList", { count: blockerItems.length })
+    const [swTxt, cmpL, arcL, sugH] = [
+      tr.b("switchToList", { count: blockerItems.length }),
+      tr.c("markCompleteBtn"),
+      tr.d("archiveDecisionBtn"),
+      tr.b("sectionSuggestions", { count: sugs.length }),
+    ]
+    const [bSt, bCr, bOw] = [
+      tr.b("badgeBlocker"),
+      tr.c("gantt.legendCritical"),
+      owner ? tr.b("badgeOwner", { name: owner }) : "",
+    ]
+    const tip = ctx.canArchiveDecision
+      ? undefined
+      : tr.d("archiveRequiresBindingHint")
+    const arcO: BOpt = { dis: !ctx.canArchiveDecision || !planGoalId, tip }
+    const cmpO: BOpt = { v: "default", dis: busy }
     const onSw = () => onModeChange("list")
+    const onAdd = () => props.onAddWork?.(projectId)
+    const onInv = () => props.onInviteMember?.(projectId, workId)
+    const onGoal = () =>
+      planGoalId && props.onGoToPlanGoal?.(planGoalId, projectId)
+    const onArc = () =>
+      planGoalId &&
+      props.onArchiveDecision?.(projectId, planGoalId, ctx.projectTitle)
     const onCmp = () =>
       workId &&
       (props.onMarkComplete
         ? props.onMarkComplete(workId, projectId)
         : completeMut.mutate(workId))
-    const onGoal = () => planGoalId && onGoToPlanGoal?.(planGoalId, projectId)
-    const onAdd = () => onAddWork?.(projectId)
-    const onInv = () => onInviteMember?.(projectId, workId)
-    const onArc = () =>
-      planGoalId && onArchiveDecision?.(projectId, planGoalId, ctx.projectTitle)
-    const arcOpt: BOpt = {
-      dis: !ctx.canArchiveDecision || !planGoalId,
-      tip: ctx.canArchiveDecision
-        ? undefined
-        : tr.d("archiveRequiresBindingHint"),
-    }
-    const cmpO: BOpt = { v: "default", dis: busy }
-    const cmpL = tr.c("markCompleteBtn")
-    const arcL = tr.d("archiveDecisionBtn")
-    const sugH = tr.b("sectionSuggestions", { count: sugs.length })
     const secs: [string, string, ReactNode][] = [
       ["why", tr.b("sectionWhy"), whyEl],
       ["chain", tr.b("sectionChain"), chainEl],
@@ -659,12 +651,9 @@ export function BlockerDetailDrawer(props: BlockerDetailDrawerProps) {
               {fb("switch-list", swTxt, onSw, ListFilter, SW_O)}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              {ctx.isBlocker &&
-                sb("status", tr.b("badgeBlocker"), "destructive")}
-              {ctx.isCritical &&
-                sb("critical", tr.c("gantt.legendCritical"), "secondary")}
-              {owner &&
-                sb("owner", tr.b("badgeOwner", { name: owner }), "outline")}
+              {ctx.isBlocker && sb("status", bSt, "destructive")}
+              {ctx.isCritical && sb("critical", bCr, "secondary")}
+              {owner && sb("owner", bOw, "outline")}
             </div>
           </div>
           {secs.map(([id, h, sec]) => (
@@ -687,7 +676,7 @@ export function BlockerDetailDrawer(props: BlockerDetailDrawerProps) {
             fb("go-plan-goal", gTxt, onGoal, ExternalLink, GOAL_O)}
           {fb("add-work", tr.c("addWorkBtn"), onAdd, Plus)}
           {fb("invite-member", tr.c("inviteBtn"), onInv, UserPlus)}
-          {fb("archive-decision", arcL, onArc, Archive, arcOpt)}
+          {fb("archive-decision", arcL, onArc, Archive, arcO)}
           {fb("audit", tr.b("auditAction"), onOpenAudit, ClipboardList, AUD_O)}
         </footer>
       </div>
@@ -699,6 +688,8 @@ export function BlockerDetailDrawer(props: BlockerDetailDrawerProps) {
       title={title}
       open={open}
       onOpenChange={onOpenChange}
+      modal={false}
+      showOverlay={false}
       className="sm:max-w-[440px]"
     >
       {body}
