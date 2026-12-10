@@ -15,15 +15,18 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool
 from sqlmodel import Session, col, select
 
+from app.authz.policies import manages_department
 from app.authz.principal import Principal
+from app.domains import scheduling_core as sc
 from app.domains.audit.models import ActorKind, AuditEvent
 from app.domains.audit.service import parse_id, record_audit
-from app.domains.collab import commit_gate, outputs, queries
+from app.domains.base import utc_now
+from app.domains.collab import commit_gate, graph_store, outputs, queries
 from app.domains.collab import models as cm
 from app.domains.collab import policy as cp
 from app.domains.org import models as om
-from app.domains.scheduling_core.types import iter_weeks
 from app.i18n import tr
+from app.models import User
 
 _TSTR = Field(min_length=1, max_length=200)
 
@@ -63,6 +66,7 @@ class PlanDeriveProjectInput(_In):
     context_department_id: UUID | None = None
     initial_work_title: str | None = Field(default=None, max_length=200)
     auto_execute_enabled: StrictBool = False
+    owner_user_id: UUID | None = None
 
 
 class PlanDocCreateInput(_In):
@@ -473,50 +477,58 @@ def _proj_workload(
     works: Sequence[cm.CollabWork],
     cmts: Sequence[cm.CollabCommitment],
     *,
+    rels: Sequence[cm.CollabRelation] = (),
+    by_pw: Mapping[tuple[str, date], sc.PersonWeekLoad] | None = None,
     as_of: date | None = None,
 ) -> PlanLinkedProjectWorkloadOut:
-    today = as_of or date.today()
-    overdue = {
-        w.id for w in works if w.status != cm.WorkStatus.DONE and w.window_end < today
-    }
-    week_loads: dict[UUID, dict[date, int]] = defaultdict(lambda: defaultdict(int))
-    blk_emps: set[UUID] = set()
-    red = False
-    for c in cmts:
-        emp = emps.get(c.employee_id)
-        if emp is None or not queries._can(p, vis, emp, gp):
-            red = True
-            continue
-        wks = iter_weeks(c.start_date, c.end_date)
-        for wk in wks:
-            week_loads[emp.id][wk] += c.allocation_percent
-        if not wks:
-            week_loads[emp.id]
-        if (
-            c.tracking_state == cm.CommitmentTrackingState.OVERDUE
-            or c.work_id in overdue
-        ):
-            blk_emps.add(emp.id)
-    peaks = {eid: max(wm.values(), default=0) for eid, wm in week_loads.items()}
-    fc = sum(1 for eid, pct in peaks.items() if eid not in blk_emps and pct >= 80)
-    frc = sum(1 for eid, pct in peaks.items() if eid not in blk_emps and pct < 80)
-    bc = len(blk_emps)
+    from uuid import uuid4
+
+    from app.domains.collab import dispatch_engine as de
+
+    today = as_of or utc_now().date()
+    gid = works[0].goal_id if works else (cmts[0].goal_id if cmts else uuid4())
+    stub = cm.CollabGoal(
+        id=gid,
+        org_id=p.org_id,
+        title="",
+        target_start=today,
+        target_end=today,
+        owner_user_id=p.user_id or uuid4(),
+    )
+    summary = de._proj_loads(
+        p,
+        vis,
+        gp,
+        [stub],
+        {gid: works},
+        {gid: rels},
+        {gid: cmts},
+        emps,
+        {},
+        by_pw,
+        today,
+    )[0]
+    n = summary.visible_member_count
+    bc = sum(1 for d in summary.member_dots if d.status == "blocked")
+    fc = sum(1 for d in summary.member_dots if d.status == "full")
+    frc = n - bc - fc
+    has_blk = bool(de._blocked_work_ids(works, rels, today))
     status: Literal["full", "blocked", "free", "idle"] = (
         "blocked"
-        if (bc > 0 or (not peaks and overdue))
+        if (bc > 0 or (n == 0 and has_blk))
         else "full"
-        if (peaks and fc >= frc and fc > 0)
+        if (n > 0 and fc >= frc and fc > 0)
         else "free"
-        if peaks
+        if n > 0
         else "idle"
     )
     return PlanLinkedProjectWorkloadOut(
-        visible_member_count=len(peaks),
+        visible_member_count=n,
         full_count=fc,
         blocked_count=bc,
         free_count=frc,
         status=status,
-        has_redacted_cross_department=red,
+        has_redacted_cross_department=summary.has_redacted_cross_department,
     )
 
 
@@ -554,20 +566,41 @@ def get_plan_goal_detail(
     )
     linked = ctx.projs.get(goal.id, ())
     cmts_by_g: dict[UUID, list[cm.CollabCommitment]] = defaultdict(list)
+    rels_by_g: dict[UUID, list[cm.CollabRelation]] = defaultdict(list)
+    by_pw: dict[tuple[str, date], sc.PersonWeekLoad] | None = None
     if linked:
-        CC, pids = cm.CollabCommitment, [p.id for p in linked]
-        cq = select(CC).where(
-            CC.org_id == oid,
-            col(CC.goal_id).in_(pids),
-            CC.status == cm.CommitmentStatus.ACTIVE,
-        )
-        for c in session.exec(cq).all():
+        CC, CR, pids = cm.CollabCommitment, cm.CollabRelation, [p.id for p in linked]
+        for c in session.exec(
+            select(CC).where(
+                CC.org_id == oid,
+                col(CC.goal_id).in_(pids),
+                CC.status == cm.CommitmentStatus.ACTIVE,
+            )
+        ).all():
             cmts_by_g[c.goal_id].append(c)
+        for r in session.exec(
+            select(CR).where(CR.org_id == oid, col(CR.goal_id).in_(pids))
+        ).all():
+            rels_by_g[r.goal_id].append(r)
+        graph = graph_store.load_world_graph(session, oid, include_pending_holds=True)
+        by_pw = {
+            (r.person_id, r.week_start): r
+            for r in sc.project_workload(graph).person_weeks
+        }
+    today = utc_now().date()
     projects_out: list[PlanLinkedProjectOut] = []
     for p in linked:
         puid, pname, pred = queries._vis_u(principal, vis, p.owner_user_id, u_map, gp)
         wsum = _proj_workload(
-            principal, vis, emps, gp, ctx.works.get(p.id, ()), cmts_by_g.get(p.id, ())
+            principal,
+            vis,
+            emps,
+            gp,
+            ctx.works.get(p.id, ()),
+            cmts_by_g.get(p.id, ()),
+            rels=rels_by_g.get(p.id, ()),
+            by_pw=by_pw,
+            as_of=today,
         )
         redacted = redacted or pred or wsum.has_redacted_cross_department
         upd = {"owner_user_id": puid, "owner_name": pname, "workload_summary": wsum}
@@ -609,6 +642,41 @@ def _plan_audit(
     )
 
 
+def _resolve_derived_owner(
+    principal: Principal,
+    session: Session,
+    oid: UUID,
+    actor_uid: UUID,
+    requested_owner_uid: UUID | None,
+) -> UUID:
+    if requested_owner_uid is None or requested_owner_uid == actor_uid:
+        return actor_uid
+    OM, E = om.OrgMembership, om.Employee
+    row = session.exec(
+        select(OM, User, E)
+        .join(User, col(User.id) == OM.user_id)
+        .outerjoin(E, (col(E.org_id) == OM.org_id) & (col(E.id) == OM.employee_id))
+        .where(OM.org_id == oid, OM.user_id == requested_owner_uid)
+    ).one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail=tr("未找到该组织成员"))
+    _, target_user, target_emp = row
+    if not target_user.is_active or (
+        target_emp is not None
+        and target_emp.employment_status != om.EmploymentStatus.ACTIVE
+    ):
+        raise HTTPException(status_code=422, detail=tr("目标成员账号未激活或已离职"))
+    if not (
+        principal.is_org_admin
+        or (
+            target_emp is not None
+            and manages_department(principal, target_emp.department_id)
+        )
+    ):
+        raise cp.CollabForbidden(tr("无权代他人指定项目负责人"))
+    return requested_owner_uid
+
+
 def derive_project_from_plan_goal(
     principal: Principal,
     session: Session,
@@ -624,6 +692,7 @@ def derive_project_from_plan_goal(
     if body.target_end < body.target_start:
         raise HTTPException(status_code=422, detail=tr("结束日期不能早于开始日期"))
     pg = _get_pg(session, oid, plan_goal_id)
+    owner_uid = _resolve_derived_owner(principal, session, oid, uid, body.owner_user_id)
     if (did := body.context_department_id) is not None:
         if not session.exec(
             select(om.Department.id).where(
@@ -634,7 +703,11 @@ def derive_project_from_plan_goal(
     gk: dict[str, Any] = {"org_id": oid, "title": title, "priority": body.priority}
     gk |= {"description": body.description.strip(), "target_start": body.target_start}
     gk |= {"target_end": body.target_end, "status": cm.GoalStatus.ACTIVE}
-    gk |= {"owner_user_id": uid, "context_department_id": did, "plan_goal_id": pg.id}
+    gk |= {
+        "owner_user_id": owner_uid,
+        "context_department_id": did,
+        "plan_goal_id": pg.id,
+    }
     gk["auto_execute_enabled"] = bool(body.auto_execute_enabled)
     goal = cm.CollabGoal(**gk)
     session.add(goal)
@@ -652,6 +725,8 @@ def derive_project_from_plan_goal(
         "plan_goal_title": pg.title,
         "project_id": str(goal.id),
         "project_title": goal.title,
+        "owner_user_id": str(goal.owner_user_id),
+        "actor_id": str(uid),
         "initial_work_id": str(work.id) if work else None,
         "target_start": goal.target_start.isoformat(),
         "target_end": goal.target_end.isoformat(),
@@ -666,7 +741,9 @@ def derive_project_from_plan_goal(
         det,
     )
     _, u_map = queries._people(session, oid)
-    gs = queries._gsum(goal, principal, vis, u_map, False, {pg.id: pg.title})[0]
+    gs = queries._gsum(
+        goal, principal, vis, u_map, False, {pg.id: pg.title}, {pg.id: pg.quarter}
+    )[0]
     iw = queries.GoalWorkOut.model_validate(work) if work else None
     return DerivedProjectOut(project=gs, initial_work=iw)
 

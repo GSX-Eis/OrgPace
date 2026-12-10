@@ -123,6 +123,7 @@ class DependencyOutput:
     has_cycle: bool = False
     diff_impact: ImpactDiffOut | None = None
     work_goal_ids: dict[str, str] = field(default_factory=dict)
+    project_critical_paths: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 class CapabilityRequirementIn(BaseModel):
@@ -855,6 +856,31 @@ def get_dependency_output(
     lcp = tuple(_rw_id(w) for w in proj.logic_critical_path)
     rcp = tuple(_rw_id(w) for w in proj.resource_constrained_critical_path)
 
+    vis_g = dv.vis_g
+    cand_gids = sorted(
+        {
+            x.goal_id
+            for x in after_g.goals
+            if (scope.goal_ids is None or x.goal_id in scope.goal_ids)
+            and (vis_g is None or x.goal_id in vis_g)
+        }
+    )
+    project_critical_paths: dict[str, tuple[str, ...]] = {}
+    if (
+        len(cand_gids) == 1
+        and scope.goal_ids is not None
+        and set(cand_gids) == set(scope.goal_ids)
+    ):
+        project_critical_paths[cand_gids[0]] = lcp
+    else:
+        for gid_s in cand_gids:
+            sub_proj = sc.project_dependency(
+                after_g, replace(scope, goal_ids=frozenset({gid_s}))
+            )
+            project_critical_paths[gid_s] = tuple(
+                _rw_id(w) for w in sub_proj.logic_critical_path
+            )
+
     diff_out: ImpactDiffOut | None = None
     if raw_d is not None:
         diff_out, rd = _redact_diff(raw_d, principal, vis, emps, gp, names, dv=dv)
@@ -876,6 +902,7 @@ def get_dependency_output(
         proj.has_cycle,
         diff_out,
         w_gids,
+        project_critical_paths,
     )
 
 

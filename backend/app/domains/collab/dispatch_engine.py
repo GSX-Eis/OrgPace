@@ -291,7 +291,7 @@ def _send_inbox(
                 recipient_user_id=r_uid,
                 recipient_employee_id=r_eid,
                 kind=InboxKind.CAPACITY,
-                target_type=InboxTargetType.CAPACITY,
+                target_type=InboxTargetType.COLLAB_DISPATCH,
                 target_id=audit_id,
                 message=m_zh,
                 message_en=m_en,
@@ -514,6 +514,42 @@ def _staff_cand(
     )
 
 
+def _work_dep_edges(
+    work_id: UUID, rels: Sequence[cm.CollabRelation]
+) -> list[tuple[UUID, cm.DependencyKind]]:
+    return [
+        (r.source_work_id, r.dependency_kind)
+        for r in rels
+        if r.relation_kind == cm.RelationKind.WORK_DEPENDENCY
+        and r.target_work_id == work_id
+        and r.source_work_id is not None
+        and r.dependency_kind
+        in (cm.DependencyKind.FINISH_TO_START, cm.DependencyKind.START_TO_START)
+    ]
+
+
+def _predecessors_satisfied(
+    work_id: UUID,
+    rels: Sequence[cm.CollabRelation],
+    work_status_map: Mapping[UUID, cm.WorkStatus],
+) -> bool:
+    """Return True iff work_id has >= 1 dependency predecessor and every predecessor satisfies its edge kind."""
+    edges = _work_dep_edges(work_id, rels)
+    if not edges:
+        return False
+    for src_id, dep_kind in edges:
+        st = work_status_map.get(src_id)
+        if dep_kind == cm.DependencyKind.FINISH_TO_START:
+            if st != cm.WorkStatus.DONE:
+                return False
+        elif dep_kind == cm.DependencyKind.START_TO_START:
+            if st not in (cm.WorkStatus.IN_PROGRESS, cm.WorkStatus.DONE):
+                return False
+        else:
+            return False
+    return True
+
+
 def _build_candidates(
     db: Session,
     ctx: _Ctx,
@@ -563,33 +599,20 @@ def _build_candidates(
     cands: list[_Cand] = []
     for proj in projects:
         works, rels = works_by_g.get(proj.id, ()), rels_by_g.get(proj.id, ())
-        wmap, c_by_w = {w.id: w for w in works}, defaultdict(list)
+        c_by_w = defaultdict(list)
         for c in cmts_by_g.get(proj.id, ()):
             c_by_w[c.work_id].append(c)
-        up_map: dict[UUID, set[UUID]] = defaultdict(set)
-        for r in rels:
-            if (
-                r.relation_kind == cm.RelationKind.WORK_DEPENDENCY
-                and r.dependency_kind == cm.DependencyKind.FINISH_TO_START
-                and r.source_work_id
-                and r.target_work_id
-            ):
-                up_map[r.target_work_id].add(r.source_work_id)
+        w_status = {w.id: w.status for w in works}
         for w in works:
-            ups = up_map.get(w.id)
-            if (
-                w.status == cm.WorkStatus.OPEN
-                and ups
-                and all(
-                    (uw := wmap.get(u)) is not None and uw.status == cm.WorkStatus.DONE
-                    for u in ups
-                )
+            if w.status == cm.WorkStatus.OPEN and _predecessors_satisfied(
+                w.id, rels, w_status
             ):
+                ups = {src for src, _ in _work_dep_edges(w.id, rels)}
                 s_zh, s_en = bilingual(
                     "唤醒下游工作项「{title}」并推进为进行中", title=w.title
                 )
                 r_zh, r_en = bilingual(
-                    "前置 {count} 项上游依赖已全部完成", count=len(ups)
+                    "前置 {count} 项上游依赖条件已全部满足", count=len(ups)
                 )
                 b_zh, b_en = bilingual("消除等待空窗，下游可立即启动")
                 cands.append(
@@ -991,35 +1014,28 @@ def _exec_wake(
     if work is None or work.goal_id != proj.id or work.status != cm.WorkStatus.OPEN:
         raise commit_gate.PatchConflict(tr("工作项当前状态非待开始，无法执行唤醒"))
     CR, CW = cm.CollabRelation, cm.CollabWork
-    ups = sorted(
-        {
-            u
-            for u in db.exec(
-                select(CR.source_work_id).where(
-                    CR.org_id == oid,
-                    CR.relation_kind == cm.RelationKind.WORK_DEPENDENCY,
-                    CR.dependency_kind == cm.DependencyKind.FINISH_TO_START,
-                    CR.target_work_id == work.id,
-                )
-            ).all()
-            if u is not None
-        }
+    rels = list(
+        db.exec(
+            select(CR).where(
+                CR.org_id == oid,
+                CR.relation_kind == cm.RelationKind.WORK_DEPENDENCY,
+                CR.target_work_id == work.id,
+            )
+        ).all()
     )
-    sts = (
-        dict(
-            db.exec(
+    ups = sorted({r.source_work_id for r in rels if r.source_work_id is not None})
+    sts: dict[UUID, cm.WorkStatus] = (
+        {
+            wid: cm.WorkStatus(st)
+            for wid, st in db.exec(
                 select(CW.id, CW.status).where(CW.org_id == oid, col(CW.id).in_(ups))
             ).all()
-        )
+        }
         if ups
         else {}
     )
-    if (
-        not ups
-        or len(sts) != len(ups)
-        or any(s != cm.WorkStatus.DONE for s in sts.values())
-    ):
-        raise commit_gate.PatchConflict(tr("上游依赖尚未全部完成，不能提前唤醒"))
+    if not _predecessors_satisfied(work.id, rels, sts):
+        raise commit_gate.PatchConflict(tr("上游依赖条件尚未全部满足，不能提前唤醒"))
     work.status = cm.WorkStatus.IN_PROGRESS
     db.add(work)
     w_eids = list(
@@ -1261,6 +1277,24 @@ def _auto_exec_project(db: Session, ctx: _Ctx, proj: cm.CollabGoal) -> list[UUID
     return done_ids
 
 
+def _blocked_work_ids(
+    works: Sequence[cm.CollabWork],
+    rels: Sequence[cm.CollabRelation],
+    today: date,
+) -> set[UUID]:
+    w_status = {w.id: w.status for w in works}
+    return {
+        w.id
+        for w in works
+        if (w.status not in _TERM_WORK and w.window_end < today)
+        or (
+            w.status == cm.WorkStatus.OPEN
+            and bool(_work_dep_edges(w.id, rels))
+            and not _predecessors_satisfied(w.id, rels, w_status)
+        )
+    }
+
+
 def _proj_loads(
     principal: Principal,
     vis: cp.VisibilityMode,
@@ -1271,34 +1305,14 @@ def _proj_loads(
     cmts_by_g: Mapping[UUID, Sequence[cm.CollabCommitment]],
     emps: Mapping[UUID, om.Employee],
     u_map: Mapping[UUID, om.Employee | None],
-    by_pw: Mapping[tuple[str, date], sc.PersonWeekLoad],
+    by_pw: Mapping[tuple[str, date], sc.PersonWeekLoad] | None,
     today: date,
 ) -> tuple[ProjectLoadSummaryOut, ...]:
     out: list[ProjectLoadSummaryOut] = []
     for p in projects:
         puid, pname, _ = queries._vis_u(principal, vis, p.owner_user_id, u_map, gp)
         works = works_by_g.get(p.id, ())
-        wmap, up_t = {w.id: w for w in works}, defaultdict(list)
-        for r in rels_by_g.get(p.id, ()):
-            if (
-                r.relation_kind == cm.RelationKind.WORK_DEPENDENCY
-                and r.dependency_kind == cm.DependencyKind.FINISH_TO_START
-                and r.source_work_id
-                and r.target_work_id
-            ):
-                up_t[r.target_work_id].append(r.source_work_id)
-        blk_wids = {
-            w.id
-            for w in works
-            if (w.status not in _TERM_WORK and w.window_end < today)
-            or (
-                w.status == cm.WorkStatus.OPEN
-                and any(
-                    (uw := wmap.get(u)) is not None and uw.status != cm.WorkStatus.DONE
-                    for u in up_t.get(w.id, ())
-                )
-            )
-        }
+        blk_wids = _blocked_work_ids(works, rels_by_g.get(p.id, ()), today)
         red, e_cmts = False, defaultdict(list)
         for c in cmts_by_g.get(p.id, ()):
             if not queries._can(principal, vis, emps.get(c.employee_id), gp):
@@ -1315,9 +1329,16 @@ def _proj_loads(
                 for c in cs
             )
             is_full, pk = False, 0
-            for c in cs:
+            if by_pw is None:
+                wl: dict[date, int] = defaultdict(int)
+                for c in cs:
+                    for ws in sc.iter_weeks(c.start_date, c.end_date):
+                        wl[ws] += c.allocation_percent
+                pk = max(wl.values(), default=0)
+                is_full = pk >= sc.DEFAULT_WORK_ALLOCATION_PERCENT
+            for c in cs if by_pw is not None else ():
                 for ws in sc.iter_weeks(c.start_date, c.end_date):
-                    pwl = by_pw.get((str(eid), ws))
+                    pwl = by_pw.get((str(eid), ws))  # type: ignore[union-attr]
                     if pwl is None or pwl.is_insufficient_data:
                         is_blk = True
                         pk = max(pk, c.allocation_percent)

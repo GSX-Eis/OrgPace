@@ -670,6 +670,7 @@ def test_collaborator_candidates_visibility_matrix(
                 "display_name",
                 "department_id",
                 "department_name",
+                "user_id",
             }
     finally:
         _set_mode(db, env.oid, enabled=True, vis="department_scoped")
@@ -720,6 +721,7 @@ def test_collaborator_candidates_boundaries_and_e8_isolation(
             "display_name": "无部门活跃员工",
             "department_id": None,
             "department_name": None,
+            "user_id": None,
         }
         assert open_by_id[str(env.refs["emp_asub"].eid)]["department_name"] == "AS"
         raw_text = open_res.text

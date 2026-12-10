@@ -1889,6 +1889,10 @@ export type CollaboratorCandidateOut = {
    * Department Name
    */
   department_name?: string | null
+  /**
+   * User Id
+   */
+  user_id?: string | null
 }
 
 /**
@@ -2399,6 +2403,12 @@ export type DependencyOutput = {
    */
   work_goal_ids?: {
     [key: string]: string
+  }
+  /**
+   * Project Critical Paths
+   */
+  project_critical_paths?: {
+    [key: string]: Array<string>
   }
 }
 
@@ -4189,6 +4199,10 @@ export type GoalDetail = {
    */
   plan_goal_title?: string | null
   /**
+   * Plan Goal Quarter
+   */
+  plan_goal_quarter?: string | null
+  /**
    * Auto Execute Enabled
    */
   auto_execute_enabled?: boolean
@@ -4382,6 +4396,10 @@ export type GoalSummary = {
    * Plan Goal Title
    */
   plan_goal_title?: string | null
+  /**
+   * Plan Goal Quarter
+   */
+  plan_goal_quarter?: string | null
   /**
    * Auto Execute Enabled
    */
@@ -4974,6 +4992,7 @@ export type InboxTargetType =
   | "reviews_demand"
   | "assistant_admin"
   | "collab_patch"
+  | "collab_dispatch"
 
 /**
  * InboxWorkloadRequestDetail
@@ -6553,6 +6572,10 @@ export type PlanDeriveProjectInput = {
    * Auto Execute Enabled
    */
   auto_execute_enabled?: boolean
+  /**
+   * Owner User Id
+   */
+  owner_user_id?: string | null
 }
 
 /**
