@@ -466,7 +466,9 @@ test("command center scheme C end-to-end golden loop", async ({
   await expect(tid(`gantt-row-work:${wDownId}`)).toBeVisible()
   await tid(`gantt-bar-work:${wDownId}`).click()
   await expect(tid("blocker-section-people")).toContainText(empB.display_name)
-  await expect(tid("blocker-section-people")).toContainText("30%")
+  await expect(tid("blocker-section-people")).toContainText("40%")
+  await expect(tid("blocker-section-people")).toContainText(empC.display_name)
+  await expect(tid("blocker-section-people")).toContainText("85%")
 
   const rebBefore = afterAdopt.commitments.filter((c) => c.work_id === wRebId)
   expect(afterAdopt.works.find((w) => w.id === wDownId)?.status).toBe("open")

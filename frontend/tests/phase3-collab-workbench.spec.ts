@@ -637,6 +637,10 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   await expect(page.getByTestId(`gantt-avatar-work:${work1Id}`)).toBeVisible()
   await expect(page.getByTestId(`gantt-bar-work:${work1Id}`)).toHaveAttribute(
     "title",
+    /研发丙/,
+  )
+  await expect(page.getByTestId(`gantt-bar-work:${work2Id}`)).toHaveAttribute(
+    "title",
     /研发乙/,
   )
 
