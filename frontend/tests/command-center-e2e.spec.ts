@@ -400,6 +400,9 @@ test("command center scheme C end-to-end golden loop", async ({
   await st(critCard, "pending")
   await critCard.getByRole("button", { name: "采纳" }).click()
   await st(critCard, "adopted")
+  await setup.open(page, "B", `/collab/project/${projId}`)
+  await expect(tid(`gantt-row-work:${wUpId}`)).toBeVisible()
+  await expect(tid(`gantt-complete-work-${wUpId}`)).toHaveCount(0)
   await setup.open(page, "B", `/collab/project/${projId}?tab=approvals`)
   await btn("同意").click()
   await expect(page.getByText("已更新确认结果")).toBeVisible()
@@ -623,6 +626,12 @@ test("command center scheme C end-to-end golden loop", async ({
       await expect(page.getByText(s).first()).toBeVisible()
     await expect(page.locator("body")).not.toContainText(RAW_KEY_RE)
   }
+  for (let i = 0; i < 52; i += 1) {
+    await api("PUT", `/collab/projects/${futureProj.id}/auto-execute`, adm, {
+      enabled: i % 2 === 0,
+    })
+  }
+  await setup.open(page, "admin", "/inbox")
   await page
     .getByRole("listitem")
     .filter({ hasText: wakeAuditId! })
@@ -632,11 +641,21 @@ test("command center scheme C end-to-end golden loop", async ({
   await expect(page).toHaveURL(new RegExp(`/collab\\?audit=${wakeAuditId}`))
   const inboxDrawer = tid("dispatch-audit-drawer")
   await expect(inboxDrawer).toBeVisible()
-  await expect(
-    inboxDrawer.locator(`[data-audit-id="${wakeAuditId}"]`),
-  ).toHaveAttribute("data-audit-highlighted", "true")
+  const deepAudit = inboxDrawer.locator(`[data-audit-id="${wakeAuditId}"]`)
+  await expect(deepAudit).toHaveAttribute("data-audit-highlighted", "true")
+  await expect(deepAudit).toBeInViewport()
   await page.keyboard.press("Escape")
   await expect(inboxDrawer).toHaveCount(0)
   await expect(page).not.toHaveURL(/audit=/)
+  await page.goBack()
+  await expect(inboxDrawer).toBeVisible()
+  await expect(deepAudit).toBeInViewport()
+  await page.goto(`/collab?audit=${adoptAuditId}`)
+  await expect(inboxDrawer).toBeVisible()
+  const cachedAudit = inboxDrawer.locator(`[data-audit-id="${adoptAuditId}"]`)
+  await expect(cachedAudit).toHaveAttribute("data-audit-highlighted", "true")
+  await expect(cachedAudit).toBeInViewport()
+  await page.keyboard.press("Escape")
+  await expect(inboxDrawer).toHaveCount(0)
   expect(errs).toEqual([])
 })

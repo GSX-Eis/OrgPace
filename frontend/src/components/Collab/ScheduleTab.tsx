@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
-import { CollabService, type GoalDetail } from "@/client"
+import { CollabService, type GoalDetail, type GoalSummary } from "@/client"
 import {
   formatCapacityPercent,
   formatIsoDateRange,
@@ -36,7 +36,7 @@ export function ScheduleTab({
   orgId,
   goalId,
   goalDetail,
-  canManageAll = false,
+  goalSummaries,
   planGoalId,
   ganttGoalIds,
   planGoalByProjectId,
@@ -46,7 +46,7 @@ export function ScheduleTab({
   orgId: string
   goalId: string
   goalDetail?: GoalDetail
-  canManageAll?: boolean
+  goalSummaries?: readonly GoalSummary[]
   planGoalId?: string | null
   ganttGoalIds?: readonly string[]
   planGoalByProjectId?: ReadonlyMap<string, string | null | undefined>
@@ -134,6 +134,9 @@ export function ScheduleTab({
   for (const gd of extraDetailsQ.data ?? []) {
     if (gd) goalDetailsById.set(gd.id, gd)
   }
+  const summaryById = new Map(
+    (goalSummaries ?? []).map((g) => [g.id, g] as const),
+  )
   const ganttData = fromScheduleAndDependency({
     goalDetail,
     goalDetailsById,
@@ -141,11 +144,15 @@ export function ScheduleTab({
     dependencyOutput: gDep,
     planGoalId,
     planGoalByProjectId,
-    canManageProject: (_pid, det) =>
-      Boolean(
-        (!det || (det.status !== "completed" && det.status !== "cancelled")) &&
-          (canManageAll || det?.is_owner),
-      ),
+    canManageProject: (pid, det) => {
+      const g = det ?? summaryById.get(pid)
+      return Boolean(
+        g &&
+          g.status !== "completed" &&
+          g.status !== "cancelled" &&
+          g.can_manage,
+      )
+    },
   })
   const goal = d.goals?.find((g) => g.goal_id === goalId) ?? d.goals?.[0]
   const works = goal?.works ?? []

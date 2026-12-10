@@ -29,7 +29,7 @@ export const Route = createFileRoute("/_layout/collab/project/$projectId")({
 
 function CollabProjectPage() {
   const { t } = useTranslation()
-  const { org, roles } = useOrg()
+  const { org } = useOrg()
   const settings = useCapacitySettings(org?.id)
   const disabled = useCapacityDisabled(org?.id)
   const { projectId } = Route.useParams()
@@ -45,9 +45,6 @@ function CollabProjectPage() {
     <CollabWorkbench
       key={org.id}
       orgId={org.id}
-      canManageAll={
-        roles.includes("org_admin") || roles.includes("dept_manager")
-      }
       focusedProjectId={projectId}
       activeTab={tab}
       quarter={quarter}

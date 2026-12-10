@@ -581,7 +581,6 @@ function DraftCardBanner(p: {
 
 export function CollabWorkbench({
   orgId,
-  canManageAll = false,
   selectedGoalId,
   focusedProjectId,
   activeTab,
@@ -594,7 +593,6 @@ export function CollabWorkbench({
   onNavigateCommandCenter,
 }: {
   orgId: string
-  canManageAll?: boolean
   selectedGoalId?: string
   focusedProjectId?: string
   activeTab?: CollabTab
@@ -643,6 +641,29 @@ export function CollabWorkbench({
     queryFn: async () =>
       (await CollabService.listDispatchAudits({ path, query: { limit: 50 } }))
         .data,
+  })
+  const validAuditId = Boolean(
+    highlightedAuditId &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        highlightedAuditId,
+      ),
+  )
+  const targetAuditQuery = useQuery({
+    queryKey: [
+      "collab",
+      orgId,
+      "dispatch-audit",
+      highlightedAuditId ?? "",
+    ] as const,
+    queryFn: async () =>
+      (
+        await CollabService.listDispatchAudits({
+          path,
+          query: { audit_id: highlightedAuditId!, limit: 1 },
+        })
+      ).data,
+    enabled: validAuditId,
+    retry: false,
   })
   const allGoals = (goalsQuery.data ?? []) as (NonNullable<
     typeof goalsQuery.data
@@ -779,10 +800,38 @@ export function CollabWorkbench({
   )
     ? dispatchQuery.data.suggestions
     : []
-  const dispatchAudits: readonly DispatchAuditOut[] =
-    !auditsQuery.isError && Array.isArray(auditsQuery.data?.items)
+  const is403 = (e: unknown) =>
+    e instanceof AxiosError && e.response?.status === 403
+  const isAuditForbidden =
+    (auditsQuery.isError && is403(auditsQuery.error)) ||
+    (validAuditId && targetAuditQuery.isError && is403(targetAuditQuery.error))
+  const listAudits: readonly DispatchAuditOut[] =
+    !isAuditForbidden &&
+    !auditsQuery.isError &&
+    Array.isArray(auditsQuery.data?.items)
       ? auditsQuery.data.items
       : []
+  const targetAudits: readonly DispatchAuditOut[] =
+    !isAuditForbidden &&
+    validAuditId &&
+    !targetAuditQuery.isError &&
+    Array.isArray(targetAuditQuery.data?.items)
+      ? targetAuditQuery.data.items
+      : []
+  const listAuditIds = new Set(listAudits.map((a) => a.id))
+  const inListAudits = Boolean(
+    highlightedAuditId && listAuditIds.has(highlightedAuditId),
+  )
+  const dispatchAudits: readonly DispatchAuditOut[] = isAuditForbidden
+    ? []
+    : [...listAudits, ...targetAudits.filter((a) => !listAuditIds.has(a.id))]
+  const auditDrawerPending =
+    auditsQuery.isPending ||
+    (validAuditId && !inListAudits && targetAuditQuery.isPending)
+  const auditDrawerError =
+    !isAuditForbidden &&
+    (auditsQuery.isError ||
+      (validAuditId && !inListAudits && targetAuditQuery.isError))
   const { pendingCount } = partitionSuggestions(
     dispatchSuggestions,
     new Set(allGoals.map((g) => g.id)),
@@ -1094,7 +1143,7 @@ export function CollabWorkbench({
                   orgId={orgId}
                   goalId={currentGoalId!}
                   goalDetail={d}
-                  canManageAll={canManageAll}
+                  goalSummaries={allGoals}
                   planGoalId={currentPlanGoalId}
                   ganttGoalIds={ganttGoalIds}
                   planGoalByProjectId={planGoalByProjectId}
@@ -1188,14 +1237,13 @@ export function CollabWorkbench({
         }}
         items={dispatchAudits}
         highlightedAuditId={highlightedAuditId}
-        isPending={auditsQuery.isPending}
-        isError={auditsQuery.isError}
-        isForbidden={
-          auditsQuery.isError &&
-          auditsQuery.error instanceof AxiosError &&
-          auditsQuery.error.response?.status === 403
-        }
-        onRetry={() => void auditsQuery.refetch()}
+        isPending={auditDrawerPending}
+        isError={auditDrawerError}
+        isForbidden={isAuditForbidden}
+        onRetry={() => {
+          void auditsQuery.refetch()
+          if (validAuditId) void targetAuditQuery.refetch()
+        }}
       />
       {archivePlanGoalId && (
         <ArchiveDecisionModal

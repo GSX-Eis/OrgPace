@@ -124,11 +124,14 @@ export function DispatchAuditDrawer({
       ? highlightedAuditId
       : null
   useEffect(() => {
-    if (open && targetAuditId)
+    if (!open || !targetAuditId) return
+    const raf = requestAnimationFrame(() =>
       highlightedRef.current?.scrollIntoView({
-        behavior: "smooth",
+        behavior: "auto",
         block: "nearest",
-      })
+      }),
+    )
+    return () => cancelAnimationFrame(raf)
   }, [open, targetAuditId])
   const showMissingNotice = Boolean(
     !isForbidden &&

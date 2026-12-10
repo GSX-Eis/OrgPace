@@ -291,26 +291,44 @@ describe("CommandCenter dispatch panels & helpers", () => {
     }
   })
 
-  test("CollabWorkbench resolves KR chip, search+click focus (B2), unbound archive guard (B3), quarter filter (CB3-FE), audit drawer highlight (CB2-FE), and work completion button gating (CB7)", () => {
+  test("CollabWorkbench resolves KR chip, search+click focus (B2), unbound archive guard (B3), quarter filter (CB3-FE), exact audit_id merge + 403 short-circuit (CB2-FE/B2/B4), and ScheduleTab->DailyGantt project can_manage gating (CB7/B1)", () => {
     const frontendDir = path.resolve(import.meta.dirname, "../../..")
-    const script = `import { mock } from "bun:test"; import { deepEqual, equal } from "node:assert/strict";
+    const script = `import { mock } from "bun:test"; import { deepEqual, equal } from "node:assert/strict"; import { AxiosError } from "axios";
 const [R, RQ] = await Promise.all([import("react"), import("@tanstack/react-query")]);
-let states = [], si = 0;
+let states = [], si = 0; const auditCalls = [];
 mock.module("react", () => ({ ...R, useState: (i) => { const x = si++; if (!(x in states)) states[x] = typeof i === "function" ? i() : i; return [states[x], (v) => { states[x] = typeof v === "function" ? v(states[x]) : v }]; }, useEffect: () => {}, useId: () => "id", useRef: (v) => ({ current: v }) }));
+const OLD_AUDIT_UUID = "00000000-0000-4000-8000-000000000099";
+const FORBIDDEN_UUID = "00000000-0000-4000-8000-000000000403";
+const det = (id, status, can_manage, works) => ({ id, title: id, status, can_manage, target_start: "2026-12-01", target_end: "2026-12-14", works, commitments: [], relations: [] });
+const sg = (id, works) => ({ goal_id: id, target_start: "2026-12-01", target_end: "2026-12-14", milestone_start: "2026-12-01", milestone_end: "2026-12-14", works: works.map((w) => ({ work_id: w.id, milestone_start: w.window_start, milestone_end: w.window_end, people: [] })) });
+const wk = (id, status) => ({ id, title: id, status, window_start: "2026-12-01", window_end: "2026-12-05" });
+const p1Det = det("p1", "active", true, [wk("w-open", "open"), wk("w-done", "done")]);
+const p2Det = det("p2", "active", false, [wk("w-ro", "in_progress")]);
+const p3Det = det("p3", "completed", true, [wk("w-closed", "open")]);
 mock.module("@tanstack/react-query", () => ({ ...RQ, useQueryClient: () => ({ invalidateQueries: async () => {}, getQueryData: () => undefined }), useQuery: (o) => {
   const k = o.queryKey, gid = k[3] || "p1";
+  if (k[2] === "dispatch-audit") {
+    if (o.enabled && k[3] === OLD_AUDIT_UUID) { auditCalls.push(k[3]); return { isPending: false, isError: false, data: { items: [{ id: OLD_AUDIT_UUID, event_action: "collab.dispatch_auto_executed", action: "collab.dispatch_auto_executed", trigger: "wake_downstream", actor: "agent-auto", timestamp: "2026-12-01T00:00:00Z", mode: "auto" }], count: 1 } }; }
+    if (o.enabled && k[3] === FORBIDDEN_UUID) return { isPending: false, isError: true, error: new AxiosError("Forbidden", "403", undefined, undefined, { status: 403 }) };
+    return { isPending: false, isError: false, data: { items: [], count: 0 } };
+  }
+  if (k[2] === "gantt" && k[3] === "schedule") return { isPending: false, isError: false, data: { visibility_mode: "open", goals: [sg("p1", p1Det.works), sg("p2", p2Det.works), sg("p3", p3Det.works)] } };
+  if (k[2] === "gantt" && k[3] === "dependency") return { isPending: false, isError: false, data: { logic_critical_path: [] } };
+  if (k[2] === "gantt" && k[3] === "details") return { isPending: false, isError: false, data: [p2Det, p3Det] };
+  if (k[2] === "goal" && k[4] === "schedule") return { isPending: false, isError: false, data: { visibility_mode: "open", goals: [sg("p1", p1Det.works)] } };
+  if (k[2] === "goal" && k[4] === "dependency") return { isPending: false, isError: false, data: { logic_critical_path: [] } };
   const map = {
-    goals: [{ id: "p1", title: "Alpha", status: "active", target_start: "2026-12-01", target_end: "2026-12-14", plan_goal_id: "g2", plan_goal_quarter: "2026 Q4" }, { id: "p2", title: "Beta", status: "active", target_start: "2027-01-05", target_end: "2027-01-20", plan_goal_id: null, plan_goal_quarter: "2027 Q1" }],
+    goals: [{ id: "p1", title: "Alpha", status: "active", can_manage: true, target_start: "2026-12-01", target_end: "2026-12-14", plan_goal_id: "g2", plan_goal_quarter: "2026 Q4" }, { id: "p2", title: "Beta", status: "active", can_manage: false, target_start: "2027-01-05", target_end: "2027-01-20", plan_goal_id: null, plan_goal_quarter: "2027 Q1" }],
     "plan-goals": { items: [{ id: "g1", kind: "north_star", title: "Unrelated NS", children: [] }, { id: "ns1", kind: "north_star", title: "NS", children: [{ id: "obj1", kind: "objective", title: "Obj", children: [{ id: "g2", kind: "key_result", title: "KR Deep Title", children: [] }] }] }], available_quarters: ["2026 Q4"] },
     "dispatch-overview": { project_loads: [{ project_id: "p1", title: "Alpha", visible_member_count: 2, full_percent: 50, blocked_percent: 0, free_percent: 50, auto_execute_enabled: true, member_dots: [{ employee_id: "e1", display_name: "Alice", status: "full", load_percent: 80 }] }], suggestions: [{ id: "s1", project_id: "p1", suggestion_kind: "wake_downstream", fingerprint: "fp1", status: "pending", action_summary: "Wake W2", created_at: "2026-12-09T00:00:00Z" }] },
     "dispatch-audits": { items: [{ id: "aud-1", event_action: "collab.dispatch_adopted", action: "collab.dispatch_adopted", trigger: "wake_downstream", actor: "Admin", timestamp: "2026-12-09T00:00:00Z", mode: "suggest" }], count: 1 },
     "collaborator-candidates": [],
   };
-  return { isPending: false, isError: false, data: map[k[2]] ?? { id: gid, title: gid === "p2" ? "Beta" : "Alpha", status: "active", target_start: "2026-12-01", target_end: "2026-12-14", works: [], commitments: [] } };
+  return { isPending: false, isError: false, data: map[k[2]] ?? (gid === "p2" ? p2Det : p1Det) };
 }, useMutation: () => ({ isPending: false, isSuccess: false, error: null, reset: () => {}, mutate: () => {} }) }));
 const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
-const [{ CollabWorkbench }, { CommandCenterTopbar }, { ProjectLoadListPanel }, { AgentSuggestionsPanel }, { DispatchAuditDrawer }, { ScheduleTab }, { ArchiveDecisionModal }, { DailyGantt }] = await Promise.all(["Collab/CollabWorkbench", "CommandCenter/CommandCenterTopbar", "CommandCenter/ProjectLoadListPanel", "CommandCenter/AgentSuggestionsPanel", "CommandCenter/DispatchAuditDrawer", "Collab/ScheduleTab", "CommandCenter/ArchiveDecisionModal", "CommandCenter/DailyGantt"].map((m) => import(\`./src/components/\${m}.tsx\`)));
+const [{ CollabWorkbench }, { CommandCenterTopbar }, { ProjectLoadListPanel }, { AgentSuggestionsPanel }, { DispatchAuditDrawer }, { ScheduleTab }, { ArchiveDecisionModal }] = await Promise.all(["Collab/CollabWorkbench", "CommandCenter/CommandCenterTopbar", "CommandCenter/ProjectLoadListPanel", "CommandCenter/AgentSuggestionsPanel", "CommandCenter/DispatchAuditDrawer", "Collab/ScheduleTab", "CommandCenter/ArchiveDecisionModal"].map((m) => import(\`./src/components/\${m}.tsx\`)));
 const find = (n, p) => { if (!n || typeof n !== "object") return null; if (Array.isArray(n)) { for (const c of n) { const h = find(c, p); if (h) return h; } return null; } return p(n) ? n : find(n.props?.children, p); };
 const findAll = (n, p, acc = []) => { if (!n || typeof n !== "object") return acc; if (Array.isArray(n)) { for (const c of n) findAll(c, p, acc); return acc; } if (p(n)) acc.push(n); findAll(n.props?.children, p, acc); return acc; };
 states = []; si = 0;
@@ -336,20 +354,28 @@ deepEqual(find(qFiltered, (e) => e.type === ProjectLoadListPanel).props.goals.ma
 deepEqual(find(qFiltered, (e) => e.type === ScheduleTab).props.ganttGoalIds, ["p2"]);
 deepEqual(find(qFiltered, (e) => e.type === AgentSuggestionsPanel).props.visibleProjects.map((g) => g.id), ["p2"]);
 states = []; si = 0; const auditNav = [];
-const audWb = CollabWorkbench({ orgId: "o1", highlightedAuditId: "aud-1", quarter: "2026 Q4", onSearchChange: (s) => auditNav.push(s) });
+const audWb = CollabWorkbench({ orgId: "o1", highlightedAuditId: OLD_AUDIT_UUID, quarter: "2026 Q4", onSearchChange: (s) => auditNav.push(s) });
 const drawerEl = find(audWb, (e) => e.type === DispatchAuditDrawer);
 equal(drawerEl.props.open, true);
-equal(drawerEl.props.highlightedAuditId, "aud-1");
+equal(drawerEl.props.highlightedAuditId, OLD_AUDIT_UUID);
+deepEqual(auditCalls, [OLD_AUDIT_UUID]);
+deepEqual(drawerEl.props.items.map((a) => a.id), ["aud-1", OLD_AUDIT_UUID]);
 drawerEl.props.onOpenChange(false);
 deepEqual(auditNav[0], { goal: undefined, tab: undefined, patch: undefined, draft: undefined, quarter: "2026 Q4" });
-const drawerTree = DispatchAuditDrawer({ open: true, onOpenChange: () => {}, items: [{ id: "aud-1", event_action: "collab.dispatch_adopted", action: "collab.dispatch_adopted", trigger: "wake_downstream", actor: "Admin", timestamp: "2026-12-09T00:00:00Z", mode: "suggest" }], highlightedAuditId: "aud-missing", isPending: false, isError: false, onRetry: () => {} });
-equal(Boolean(find(drawerTree, (e) => e.props?.["data-testid"] === "dispatch-audit-not-found")), true);
+states = []; si = 0;
+const forbWb = CollabWorkbench({ orgId: "o1", highlightedAuditId: FORBIDDEN_UUID, onSearchChange: () => {} });
+const forbDrawer = find(forbWb, (e) => e.type === DispatchAuditDrawer);
+equal(forbDrawer.props.isForbidden, true);
+deepEqual(forbDrawer.props.items, []);
 const forbiddenTree = DispatchAuditDrawer({ open: true, onOpenChange: () => {}, items: [{ id: "aud-1", event_action: "collab.dispatch_adopted", action: "collab.dispatch_adopted", trigger: "wake_downstream", actor: "Admin", timestamp: "2026-12-09T00:00:00Z", mode: "suggest" }], isPending: false, isError: true, isForbidden: true, onRetry: () => {} });
 equal(Boolean(find(forbiddenTree, (e) => e.props?.["data-testid"] === "dispatch-audit-not-found")), true);
 equal(findAll(forbiddenTree, (e) => e.props?.["data-testid"] === "dispatch-audit-item").length, 0);
 states = []; si = 0;
-const ganttTree = DailyGantt({ projects: [{ id: "p1", title: "P1", target_start: "2026-12-01", target_end: "2026-12-10", can_manage: true, works: [{ id: "w-open", title: "Open", window_start: "2026-12-01", window_end: "2026-12-03", status: "open" }, { id: "w-done", title: "Done", window_start: "2026-12-04", window_end: "2026-12-05", status: "done" }] }, { id: "p2", title: "P2", target_start: "2026-12-01", target_end: "2026-12-10", can_manage: false, works: [{ id: "w-ro", title: "RO", window_start: "2026-12-01", window_end: "2026-12-03", status: "in_progress" }] }], onCompleteWork: () => {} });
-deepEqual(findAll(ganttTree, (e) => String(e.props?.["data-testid"] ?? "").startsWith("gantt-complete-work-")).map((e) => e.props["data-testid"]), ["gantt-complete-work-w-open"]);`
+const schedTree = ScheduleTab({ orgId: "o1", goalId: "p1", goalDetail: p1Det, ganttGoalIds: ["p1", "p2", "p3"] });
+const dgEl = find(schedTree, (e) => e.type?.name === "DailyGantt");
+states = []; si = 0;
+const dgTree = dgEl.type(dgEl.props);
+deepEqual(findAll(dgTree, (e) => String(e.props?.["data-testid"] ?? "").startsWith("gantt-complete-work-")).map((e) => e.props["data-testid"]), ["gantt-complete-work-w-open"]);`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,
       encoding: "utf8",

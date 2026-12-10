@@ -35,7 +35,7 @@ function CollabRouteLayout() {
 
 function CollabPage() {
   const { t } = useTranslation()
-  const { org, roles } = useOrg()
+  const { org } = useOrg()
   const settings = useCapacitySettings(org?.id)
   const disabled = useCapacityDisabled(org?.id)
   const { goal, tab, patch, draft, quarter, q, audit } = Route.useSearch()
@@ -50,9 +50,6 @@ function CollabPage() {
     <CollabWorkbench
       key={org.id}
       orgId={org.id}
-      canManageAll={
-        roles.includes("org_admin") || roles.includes("dept_manager")
-      }
       selectedGoalId={goal}
       activeTab={tab}
       selectedPatchId={patch}
