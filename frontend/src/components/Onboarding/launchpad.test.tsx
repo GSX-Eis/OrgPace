@@ -226,7 +226,8 @@ describe("OnboardingLaunchpad authoritative flow & guards", () => {
       search: { mode: "admin" },
     })
     deepEqual(resolveWorkspaceDestination(true, { roles: ["org_admin"] }), {
-      to: "/collab",
+      to: "/assistant",
+      search: { mode: "admin" },
     })
   })
 

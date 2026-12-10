@@ -229,8 +229,8 @@ test("command center scheme C end-to-end golden loop", async ({
     .locator('[data-testid^="plan-project-chip-"]')
     .filter({ hasText: "核心指挥台集成" })
     .click()
-  await expect(page).toHaveURL(/\/collab\/project\//)
-  const projId = page.url().split("/collab/project/")[1]!.split("?")[0]!
+  await expect(page).toHaveURL(/\/plan\/schedule\?project=/)
+  const projId = new URL(page.url()).searchParams.get("project")!
   const goalDetailPlan = await api<{
     projects: { id: string; title: string; owner_user_id?: string | null }[]
   }>("GET", `/collab/plan-goals/${planGoalId}`, adm)
@@ -327,8 +327,10 @@ test("command center scheme C end-to-end golden loop", async ({
 
   await gantt.getByRole("button", { name: "← 回规划看目标" }).click()
   await expect(page).toHaveURL(new RegExp(`/plan/goal/${planGoalId}`))
-  await btn("协同", true).click()
-  await expect(page).toHaveURL(new RegExp(`/collab\\?goal=${planGoalId}`))
+  await page.getByRole("button", { name: "打开协同调度视角" }).click()
+  await expect(page).toHaveURL(
+    new RegExp(`/plan/schedule\\?goal=${planGoalId}`),
+  )
   await expect(tid("command-center-context-chip")).toContainText(
     "筛选：目标「方案C指挥台上线」",
   )
@@ -349,7 +351,9 @@ test("command center scheme C end-to-end golden loop", async ({
   await expect(page).toHaveURL((u) => u.pathname === "/plan")
   await tid(`plan-goal-node-${planGoalId}`).click()
   await tid("plan-go-collab-btn").click()
-  await expect(page).toHaveURL(new RegExp(`/collab\\?goal=${planGoalId}`))
+  await expect(page).toHaveURL(
+    new RegExp(`/plan/schedule\\?goal=${planGoalId}`),
+  )
   await expect(tid(`gantt-lane-${projId}`)).toBeVisible()
   await expect(tid(`gantt-lane-${proj2.project.id}`)).toBeVisible()
   await expect(tid(`gantt-lane-${pOther.id}`)).toHaveCount(0)
@@ -373,14 +377,16 @@ test("command center scheme C end-to-end golden loop", async ({
     gantt.locator(`[data-testid="gantt-blocker-work:${wOtherChildId}"]`),
   ).toHaveCount(0)
   await tid(`collab-project-item-${projId}`).click()
-  await expect(page).toHaveURL(new RegExp(`/collab/project/${projId}`))
+  await expect(page).toHaveURL(new RegExp(`/plan/schedule\\?project=${projId}`))
   await expect(tid("collab-archive-decision-btn")).toBeEnabled()
   await page.goBack()
   await expect(page).toHaveURL(
-    new RegExp(`/collab\\?goal=${planGoalId}|/collab/project/${pOther.id}`),
+    new RegExp(
+      `/plan/schedule\\?(?:.*&)?(?:goal=${planGoalId}|project=${pOther.id})`,
+    ),
   )
   await page.goForward()
-  await expect(page).toHaveURL(new RegExp(`/collab/project/${projId}`))
+  await expect(page).toHaveURL(new RegExp(`/plan/schedule\\?project=${projId}`))
 
   // 3. Agent suggestions: Ignore -> reload persists same ID & count -> Restore -> Adopt staffing -> B consent & real writeback.
   const critCard = sug("critical_path_blocker")
@@ -585,7 +591,7 @@ test("command center scheme C end-to-end golden loop", async ({
     target_end: `${futureYear}-04-20`,
     priority: 5,
   })
-  await setup.open(page, "admin", "/collab")
+  await setup.open(page, "admin", "/plan/schedule")
   await expect(tid(`collab-project-item-${projId}`)).toBeVisible()
   await expect(tid(`collab-project-item-${futureProj.id}`)).toBeVisible()
   await tid("command-center-quarter-select").click()
@@ -638,7 +644,9 @@ test("command center scheme C end-to-end golden loop", async ({
     .getByRole("button")
     .click()
   await page.getByRole("link", { name: "查看审计", exact: true }).click()
-  await expect(page).toHaveURL(new RegExp(`/collab\\?audit=${wakeAuditId}`))
+  await expect(page).toHaveURL(
+    new RegExp(`/plan/schedule\\?audit=${wakeAuditId}`),
+  )
   const inboxDrawer = tid("dispatch-audit-drawer")
   await expect(inboxDrawer).toBeVisible()
   const deepAudit = inboxDrawer.locator(`[data-audit-id="${wakeAuditId}"]`)
@@ -651,6 +659,9 @@ test("command center scheme C end-to-end golden loop", async ({
   await expect(inboxDrawer).toBeVisible()
   await expect(deepAudit).toBeInViewport()
   await page.goto(`/collab?audit=${adoptAuditId}`)
+  await expect(page).toHaveURL(
+    new RegExp(`/plan/schedule\\?audit=${adoptAuditId}`),
+  )
   await expect(inboxDrawer).toBeVisible()
   const cachedAudit = inboxDrawer.locator(`[data-audit-id="${adoptAuditId}"]`)
   await expect(cachedAudit).toHaveAttribute("data-audit-highlighted", "true")

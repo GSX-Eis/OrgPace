@@ -18,11 +18,13 @@ export type ProjectRouteRef = {
 export type PlanGoalRouteRef = { id: string; title?: string }
 export type PlanSearchParams = { quarter?: string; q?: string; overview?: "1" }
 export type CollabSearchParams = PlanSearchParams & {
+  project?: string
   goal?: string
   tab?: CollabTab
   patch?: string
   draft?: string
   audit?: string
+  work?: string
 }
 export type ResolvedCollabContext = {
   focusedProjectId?: string
@@ -37,13 +39,7 @@ export type CommandCenterDestination =
       search?: PlanSearchParams
       href: string
     }
-  | { to: "/collab"; search?: CollabSearchParams; href: string }
-  | {
-      to: "/collab/project/$projectId"
-      params: { projectId: string }
-      search?: Omit<CollabSearchParams, "goal">
-      href: string
-    }
+  | { to: "/plan/schedule"; search?: CollabSearchParams; href: string }
 
 const hasStr = (v: unknown): v is string =>
   typeof v === "string" && v.length > 0
@@ -81,6 +77,7 @@ export function validateCollabSearch(
   s: Record<string, unknown>,
 ): CollabSearchParams {
   return {
+    ...(hasStr(s.project) ? { project: s.project } : {}),
     ...(hasStr(s.goal) ? { goal: s.goal } : {}),
     ...(typeof s.tab === "string" && COLLAB_TABS.has(s.tab as CollabTab)
       ? { tab: s.tab as CollabTab }
@@ -88,6 +85,7 @@ export function validateCollabSearch(
     ...(hasStr(s.patch) ? { patch: s.patch } : {}),
     ...(hasStr(s.draft) ? { draft: s.draft } : {}),
     ...(hasStr(s.audit) ? { audit: s.audit } : {}),
+    ...(hasStr(s.work) ? { work: s.work } : {}),
     ...validatePlanSearch(s),
   }
 }
@@ -168,23 +166,27 @@ export function planGoalToCollabTarget(
   search?: PlanSearchParams,
 ): CommandCenterDestination {
   const next = clean({ goal: goalId, quarter: search?.quarter, q: search?.q })
-  return { to: "/collab", search: next, href: buildHref("/collab", next) }
+  return {
+    to: "/plan/schedule",
+    search: next,
+    href: buildHref("/plan/schedule", next),
+  }
 }
 
 export function projectChipToCollabTarget(
   projectId: string,
-  search?: Omit<CollabSearchParams, "goal">,
+  search?: Omit<CollabSearchParams, "goal" | "project">,
 ): CommandCenterDestination {
   const next = clean({
+    project: projectId,
     tab: search?.tab,
     quarter: search?.quarter,
     q: search?.q,
   })
   return {
-    to: "/collab/project/$projectId",
-    params: { projectId },
+    to: "/plan/schedule",
     search: next,
-    href: buildHref(`/collab/project/${encodeURIComponent(projectId)}`, next),
+    href: buildHref("/plan/schedule", next),
   }
 }
 
@@ -214,69 +216,15 @@ export function collabBackToPlanTarget({
     : { to: "/plan", search: next, href: buildHref("/plan", next) }
 }
 
-export function switchViewTarget(
-  targetView: CommandCenterView,
-  ctx: {
-    view: CommandCenterView
-    source?: ResolvedCollabContext["source"]
-    selectedPlanGoalId?: string
-    focusedProjectId?: string
-    filterPlanGoalId?: string
-    quarter?: string
-    q?: string
-    tab?: CollabTab
-    patch?: string
-    draft?: string
-  },
-  projects?: readonly ProjectRouteRef[],
-): CommandCenterDestination {
-  const shared = clean({ quarter: ctx.quarter, q: ctx.q })
-  if (targetView === "collab") {
-    if (ctx.view === "plan") {
-      const planShared = clean({ quarter: ctx.quarter })
-      return ctx.selectedPlanGoalId
-        ? planGoalToCollabTarget(ctx.selectedPlanGoalId, planShared)
-        : {
-            to: "/collab",
-            search: planShared,
-            href: buildHref("/collab", planShared),
-          }
-    }
-    if (
-      ctx.view === "collab" &&
-      ctx.source === "project-route" &&
-      ctx.focusedProjectId &&
-      !ctx.filterPlanGoalId &&
-      !ctx.patch &&
-      !ctx.draft
-    ) {
-      return projectChipToCollabTarget(ctx.focusedProjectId, {
-        tab: ctx.tab,
-        ...shared,
-      })
-    }
-    const next = clean({
-      goal: ctx.filterPlanGoalId ?? ctx.focusedProjectId,
-      tab: ctx.tab,
-      patch: ctx.patch,
-      draft: ctx.draft,
-      ...shared,
-    })
-    return { to: "/collab", search: next, href: buildHref("/collab", next) }
-  }
-  return collabBackToPlanTarget({
-    focusedProjectId: ctx.focusedProjectId,
-    filterPlanGoalId: ctx.filterPlanGoalId || ctx.selectedPlanGoalId,
-    projects,
-    search: shared,
-  })
-}
-
 export function clearContextTarget(
   search?: PlanSearchParams,
 ): CommandCenterDestination {
   const next = clean({ quarter: search?.quarter, q: search?.q })
-  return { to: "/collab", search: next, href: buildHref("/collab", next) }
+  return {
+    to: "/plan/schedule",
+    search: next,
+    href: buildHref("/plan/schedule", next),
+  }
 }
 
 export function describeActiveContext(

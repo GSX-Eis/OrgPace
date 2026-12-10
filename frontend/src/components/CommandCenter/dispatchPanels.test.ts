@@ -342,7 +342,7 @@ equal(find(wb, (e) => e.type === ArchiveDecisionModal)?.props.planGoalId, "g2");
 states = []; si = 0; let next;
 const first = CollabWorkbench({ orgId: "o1", searchQuery: "Alpha", onSearchChange: () => {}, onNavigateCommandCenter: (n) => { next = n; } });
 find(first, (e) => e.type === ProjectLoadListPanel).props.onSelectProject("p2");
-equal(next.params.projectId, "p2");
+equal(next.search.project, "p2");
 states = []; si = 0;
 const focused = CollabWorkbench({ orgId: "o1", focusedProjectId: "p2", searchQuery: next.search?.q, onSearchChange: () => {} });
 equal(find(focused, (e) => e.type === ScheduleTab)?.props.goalId, "p2");

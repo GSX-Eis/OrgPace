@@ -29,6 +29,7 @@ import {
 import { ArchiveDecisionModal } from "@/components/CommandCenter/ArchiveDecisionModal"
 import { CommandCenterTopbar } from "@/components/CommandCenter/CommandCenterTopbar"
 import {
+  COLLAB_TABS,
   type CollabSearchParams,
   type CollabTab,
   type CommandCenterDestination,
@@ -39,7 +40,6 @@ import {
   type ProjectRouteRef,
   projectChipToCollabTarget,
   resolveCollabContext,
-  switchViewTarget,
 } from "@/components/CommandCenter/contextRouting"
 import { DispatchAuditDrawer } from "@/components/CommandCenter/DispatchAuditDrawer"
 import { ProjectLoadListPanel } from "@/components/CommandCenter/ProjectLoadListPanel"
@@ -158,7 +158,7 @@ export const resolveGoalId = (
 ) =>
   selected && goals.some((g) => g.id === selected) ? selected : goals[0]?.id
 export const resolveTab = (tab?: CollabTab, patch?: string): CollabTab =>
-  tab ?? (patch ? "approvals" : "schedule")
+  tab && COLLAB_TABS.has(tab) ? tab : patch ? "approvals" : "schedule"
 export const autoExecutedAuditSignature = (
   overview?: DispatchOverviewOut | null,
 ): string =>
@@ -878,7 +878,7 @@ export function CollabWorkbench({
   const goCC = (dest: CommandCenterDestination) =>
     onNavigateCommandCenter
       ? onNavigateCommandCenter(dest)
-      : dest.to === "/collab"
+      : dest.to === "/plan/schedule"
         ? onSearchChange(dest.search ?? {})
         : undefined
 
@@ -995,6 +995,7 @@ export function CollabWorkbench({
   const doneDraft = async (goal?: string, patch?: string) => {
     if (patch) await refresh()
     const keep = {
+      ...(focusedProjectId ? { project: focusedProjectId } : {}),
       goal: selectedGoalId,
       tab: activeTab,
       patch: selectedPatchId,
@@ -1012,6 +1013,7 @@ export function CollabWorkbench({
         searchQuery={searchQuery}
         onQuarterChange={(next) =>
           onSearchChange({
+            ...(focusedProjectId ? { project: focusedProjectId } : {}),
             goal: selectedGoalId,
             tab: activeTab,
             patch: selectedPatchId,
@@ -1023,6 +1025,7 @@ export function CollabWorkbench({
         }
         onSearchQueryChange={(next) =>
           onSearchChange({
+            ...(focusedProjectId ? { project: focusedProjectId } : {}),
             goal: selectedGoalId,
             tab: activeTab,
             patch: selectedPatchId,
@@ -1043,25 +1046,6 @@ export function CollabWorkbench({
           document
             .getElementById("collab-agent-panel")
             ?.scrollIntoView({ behavior: "smooth", block: "nearest" })
-        }
-        onSwitchView={(view) =>
-          goCC(
-            switchViewTarget(
-              view,
-              {
-                view: "collab",
-                source: resolvedCtx.source,
-                focusedProjectId: resolvedCtx.focusedProjectId,
-                filterPlanGoalId: resolvedCtx.filterPlanGoalId,
-                quarter,
-                q: searchQuery,
-                tab: activeTab,
-                patch: selectedPatchId,
-                draft: draftCardId,
-              },
-              allGoals,
-            ),
-          )
         }
       />
       <TopbarActions>
@@ -1122,6 +1106,7 @@ export function CollabWorkbench({
             value={tab}
             onValueChange={(next) =>
               onSearchChange({
+                ...(focusedProjectId ? { project: focusedProjectId } : {}),
                 goal: selectedGoalId,
                 tab: next as CollabTab,
                 patch: next === "approvals" ? selectedPatchId : undefined,
@@ -1227,6 +1212,7 @@ export function CollabWorkbench({
           setAuditOpen(nextOpen)
           if (!nextOpen && highlightedAuditId) {
             onSearchChange({
+              ...(focusedProjectId ? { project: focusedProjectId } : {}),
               goal: selectedGoalId,
               tab: activeTab,
               patch: selectedPatchId,

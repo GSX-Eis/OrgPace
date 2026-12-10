@@ -538,11 +538,15 @@ const nfWb = CollabWorkbench({ orgId: "o1", focusedProjectId: "p1", searchQuery:
 equal(txt(nfWb).includes(i18n.t("collab.commandCenter.projectNotFoundOrFiltered")) && !panelTxt(nfWb, "schedule").includes("Beta"), true);
 si = 0; states = [];
 const legWb = CollabWorkbench({ orgId: "o1", selectedGoalId: "p1", selectedPatchId: "patch-9", draftCardId: "draft-2", onSearchChange: () => {}, onNavigateCommandCenter: (t) => navLog.push(t) });
-find(legWb, (e) => e.type?.name === "CommandCenterTopbar").props.onSwitchView("collab");
+find(legWb, (e) => e.type?.name === "CommandCenterTopbar").props.onClearContext();
 si = 0; states = [];
-const clrWb = CollabWorkbench({ orgId: "o1", onSearchChange: () => {}, onNavigateCommandCenter: (t) => navLog.push(t) });
-find(clrWb, (e) => e.type?.name === "CommandCenterTopbar").props.onSwitchView("plan");
-deepEqual([navLog[0]?.search?.patch, navLog[0]?.search?.draft, navLog[1]?.to], ["patch-9", "draft-2", "/plan"]);
+const clrWb = CollabWorkbench({ orgId: "o1", focusedProjectId: "p1", onSearchChange: () => {}, onNavigateCommandCenter: (t) => navLog.push(t) });
+find(clrWb, (e) => e.type === Button && txt(e).includes(i18n.t("collab.commandCenter.backToPlan"))).props.onClick();
+deepEqual([navLog[0]?.to, navLog[0]?.search, navLog[1]?.to], ["/plan/schedule", undefined, "/plan/goal/$goalId"]);
+si = 0; states = [];
+const projWb = CollabWorkbench({ orgId: "o1", focusedProjectId: "p1", quarter: "2026 Q4", activeTab: "approvals", onSearchChange: (n) => navLog.push(n) });
+find(projWb, (e) => e.type === Tabs).props.onValueChange("schedule");
+deepEqual([navLog[2]?.project, navLog[2]?.tab, navLog[2]?.quarter], ["p1", "schedule", "2026 Q4"]);
 const tabNav = [];
 si = 0; states = [];
 const filteredLegacy = CollabWorkbench({
@@ -597,6 +601,133 @@ st.focused = { ...bp, id: "missing-p", goal_id: "g2", ops: [] };
 si = 0; effects.length = 0; const missPnl = CollabApprovalPanel({ ...panelProps, highlightPatchId: "missing-p" });
 equal(focusQuery.enabled, true);
 equal(txt(missPnl).includes(i18n.t("collab.focusedSection")), true);`
+    const res = spawnSync(process.execPath, ["-e", script], {
+      cwd: frontendDir,
+      encoding: "utf8",
+    })
+    equal(res.status, 0, res.stderr || res.stdout)
+  })
+
+  test("NERE-2419: /collab permanent redirects, /plan/schedule params, SpacePanel plan groups, and assistant landing matrix", () => {
+    const frontendDir = path.resolve(import.meta.dirname, "../../..")
+    const script = `
+      import { mock } from "bun:test"
+      import { deepEqual, equal } from "node:assert/strict"
+      import { renderToStaticMarkup as r } from "react-dom/server"
+      const [R, router] = await Promise.all([import("react"), import("@tanstack/react-router")])
+      const [{ Route: legacy }, { Route: project }, { validatePlanSearch, validateCollabSearch }, { resolveTab }] = await Promise.all([
+        import("./src/routes/_layout/collab.tsx"),
+        import("./src/routes/_layout/collab.project.$projectId.tsx"),
+        import("./src/components/CommandCenter/contextRouting.ts"),
+        import("./src/components/Collab/CollabWorkbench.tsx"),
+      ])
+      // 1-3 & 6: Real TanStack Router merge + beforeLoad + resolveRedirect (no pre-sanitization)
+      const root = router.createRootRoute()
+      const layout = router.createRoute({ getParentRoute: () => root, id: "_layout" })
+      const c = legacy.update({ id: "/collab", path: "/collab", getParentRoute: () => layout })
+      const p = project.update({ id: "/project/$projectId", path: "/project/$projectId", getParentRoute: () => c })
+      const plan = router.createRoute({ getParentRoute: () => layout, path: "/plan", validateSearch: validatePlanSearch })
+      const s = router.createRoute({ getParentRoute: () => plan, path: "/schedule", validateSearch: validateCollabSearch })
+      const routeTree = root.addChildren([layout.addChildren([c.addChildren([p]), plan.addChildren([s])])])
+      for (const [entry, expectedHref] of [
+        ["/collab?tab=approvals&patch=p1&goal=g1", "/plan/schedule?goal=g1&tab=approvals&patch=p1"],
+        ["/collab?draft=d1", "/plan/schedule?draft=d1"],
+        ["/collab?audit=a1&quarter=2026+Q4", "/plan/schedule?audit=a1&quarter=2026+Q4"],
+        ["/collab?tab=invalid&goal=&patch=", "/plan/schedule"],
+        ["/collab/project/proj-1?tab=schedule&quarter=2026+Q4&q=foo&work=w1", "/plan/schedule?tab=schedule&work=w1&quarter=2026+Q4&q=foo&project=proj-1"],
+        ["/collab/project/proj-1?tab=invalid&goal=&patch=", "/plan/schedule?project=proj-1"],
+      ]) {
+        const tr = router.createRouter({ routeTree, history: router.createMemoryHistory({ initialEntries: [entry] }) })
+        const location = tr.state.location
+        const m = tr.matchRoutes(location).at(-1)
+        let href = null
+        if (entry.startsWith("/collab/project/")) {
+          equal(c.options.beforeLoad({ search: m.search, params: m.params, location }), undefined)
+          try { p.options.beforeLoad({ search: m.search, params: m.params, location }) } catch (e) { href = tr.resolveRedirect(e).options.href }
+        } else {
+          try { c.options.beforeLoad({ search: m.search, params: m.params, location }) } catch (e) { href = tr.resolveRedirect(e).options.href }
+        }
+        equal(href, expectedHref)
+      }
+      equal(resolveTab("invalid"), "schedule")
+      equal(resolveTab("invalid", "p1"), "approvals")
+
+      let loc = { pathname: "/plan/schedule", search: {} }
+      let orgState = { org: { id: "o1", name: "Org" }, roles: ["org_admin"], employeeId: "e1" }
+      let setupState = { isPending: false, isError: false, data: { completed: true, all_milestones_completed: true } }
+      let capState = { enabled: true }
+      let assistantMode = "admin"
+      mock.module("@tanstack/react-router", () => ({
+        ...router,
+        createFileRoute: () => (opts) => ({ options: opts, useSearch: () => loc.search, useParams: () => ({}) }),
+        redirect: (opts) => ({ __redirect: opts }),
+        Navigate: ({ to, search }) => R.createElement("div", { "data-redirect": to, "data-search": JSON.stringify(search ?? null) }),
+        Link: ({ children, to, ...p }) => R.createElement("a", { href: to, ...p }, children),
+        useLocation: (sel) => (sel?.select ? sel.select(loc) : loc),
+        useNavigate: () => async () => {},
+      }))
+      mock.module("@/components/Capacity/shared", () => ({ useCapacityDisabled: () => false, useCapacitySettings: () => ({ isPending: false, isError: false, data: { enabled: true }, refetch: async () => ({}) }) }))
+      mock.module("@/hooks/useOrg", () => ({ useOrg: () => orgState }))
+      mock.module("@/hooks/useSetup", () => ({ useSetup: () => setupState }))
+      mock.module("@/hooks/useInbox", () => ({ useInbox: () => ({ data: { unread_count: 1 } }) }))
+      mock.module("@/hooks/usePendingApprovals", () => ({ usePendingApprovals: () => ({ capacity: { data: capState }, totalCount: 2 }) }))
+      mock.module("@/hooks/useAssistantWorkspace", () => ({ useAssistantWorkspace: () => ({ searchMode: assistantMode, org: orgState.org, mode: assistantMode, storageKey: "k" }) }))
+      mock.module("@/hooks/useCurrentConversation", () => ({ rememberConversation: () => {}, useCurrentConversation: () => undefined }))
+      const i18n = (await import("./src/i18n/index.ts")).default
+      await i18n.changeLanguage("zh-CN")
+      mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }))
+      const [planSchedR, indexR, { useWorkspaceNavigation }] = await Promise.all([
+        import("./src/routes/_layout/plan.schedule.tsx?recheck=1"),
+        import("./src/routes/_layout/index.tsx"),
+        import("./src/components/Sidebar/SpacePanel.tsx"),
+      ])
+      loc = { pathname: "/plan/schedule", search: { tab: "invalid", goal: "", patch: "" } }
+      const dirtyNode = planSchedR.Route.options.component()
+      deepEqual([dirtyNode.props.activeTab, dirtyNode.props.selectedGoalId, dirtyNode.props.selectedPatchId], [undefined, undefined, undefined])
+      deepEqual(planSchedR.Route.options.validateSearch({ project: "p1", goal: "g1", tab: "schedule", patch: "p", draft: "d", audit: "a", quarter: "2026 Q4", q: "x", work: "w1" }), {
+        project: "p1", goal: "g1", tab: "schedule", patch: "p", draft: "d", audit: "a", quarter: "2026 Q4", q: "x", work: "w1",
+      })
+      // 4: Landing matrix on /
+      loc = { pathname: "/", search: {} }
+      const Home = indexR.Route.options.component
+      orgState = { org: { id: "o1", name: "Org" }, roles: ["org_admin"], employeeId: "e1" }
+      equal(r(Home()).includes('data-redirect="/assistant"') && r(Home()).includes('&quot;mode&quot;:&quot;admin&quot;'), true)
+      orgState = { org: { id: "o1", name: "Org" }, roles: ["employee"], employeeId: "e1" }
+      equal(r(Home()).includes('data-redirect="/assistant"'), true)
+      orgState = { org: { id: "o1", name: "Org" }, roles: ["dept_manager"], employeeId: null }
+      equal(r(Home()).includes('data-redirect="/employees"'), true)
+      orgState = { org: { id: "o1", name: "Org" }, roles: [], employeeId: null }
+      equal(r(Home()).includes(i18n.t("common.nav.noEmployeeOrAdmin")), true)
+      // 4b & 5: SpacePanel groups, destinations, active highlight, and breadcrumb titles
+      orgState = { org: { id: "o1", name: "Org" }, roles: ["org_admin"], employeeId: "e1" }
+      loc = { pathname: "/plan/schedule", search: { project: "p1" } }
+      let nav = useWorkspaceNavigation()
+      equal(nav.space, "plan")
+      equal(nav.active?.to, "/plan/schedule")
+      equal(nav.pageTitle, "排期")
+      deepEqual(nav.destinations.plan, { to: "/plan/schedule" })
+      deepEqual(nav.groups.map((g) => [g.title, g.items.map((i) => i.to)]), [
+        ["目标与排期", ["/plan/schedule", "/plan"]],
+        ["负荷", ["/capacity", "/capacity"]],
+      ])
+      loc = { pathname: "/plan/goal/g1", search: {} }
+      nav = useWorkspaceNavigation()
+      deepEqual([nav.space, nav.active?.to, nav.pageTitle], ["plan", "/plan", "目标"])
+      loc = { pathname: "/capacity", search: { tab: "team" } }
+      nav = useWorkspaceNavigation()
+      deepEqual([nav.space, nav.active?.search?.tab, nav.pageTitle], ["plan", "team", "团队负荷"])
+      loc = { pathname: "/assistant", search: {} }
+      nav = useWorkspaceNavigation()
+      deepEqual([nav.space, nav.groups[0].items.map((i) => i.to)], ["collab", ["/assistant", "/inbox", "/reviews"]])
+      equal(nav.destinations.collab.to, "/assistant")
+      orgState = { org: { id: "o1", name: "Org" }, roles: ["dept_manager"], employeeId: null }
+      equal(useWorkspaceNavigation().destinations.collab.to, "/inbox")
+      orgState = { org: null, roles: ["dept_manager"], employeeId: null }
+      equal(useWorkspaceNavigation().destinations.collab.to, "/reviews")
+      await i18n.changeLanguage("en")
+      loc = { pathname: "/plan/schedule", search: {} }
+      equal(useWorkspaceNavigation().pageTitle, "Schedule")
+    `
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,
       encoding: "utf8",

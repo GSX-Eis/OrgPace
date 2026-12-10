@@ -5,7 +5,7 @@ import { messageText, resolveInboxTarget } from "./inboxTarget"
 
 const SAMPLE_ID = "00000000-0000-0000-0000-000000000123"
 const COLLAB_FALLBACK = {
-  to: "/collab" as const,
+  to: "/plan/schedule" as const,
   labelKey: "inbox.capacityLinks.viewDetails" as const,
 }
 
@@ -61,7 +61,7 @@ test("resolveInboxTarget maps all structured target types deterministically", ()
       "collab_patch",
       SAMPLE_ID,
       {
-        to: "/collab",
+        to: "/plan/schedule",
         search: { tab: "approvals", patch: SAMPLE_ID },
         labelKey: "inbox.capacityLinks.viewReviews",
       },
@@ -70,7 +70,7 @@ test("resolveInboxTarget maps all structured target types deterministically", ()
       "collab_dispatch",
       SAMPLE_ID,
       {
-        to: "/collab",
+        to: "/plan/schedule",
         search: { audit: SAMPLE_ID },
         labelKey: "inbox.capacityLinks.viewDispatchAudit",
       },
@@ -79,7 +79,7 @@ test("resolveInboxTarget maps all structured target types deterministically", ()
       "collab_dispatch",
       null,
       {
-        to: "/collab",
+        to: "/plan/schedule",
         search: {},
         labelKey: "inbox.capacityLinks.viewDispatchAudit",
       },
@@ -115,7 +115,7 @@ test("resolveInboxTarget falls back safely when target_type is absent", () => {
       goal_id: GOAL_ID,
     }),
     {
-      to: "/collab",
+      to: "/plan/schedule",
       search: { goal: GOAL_ID, tab: "approvals", patch: SAMPLE_ID },
       labelKey: "inbox.capacityLinks.viewReviews",
     },
@@ -128,7 +128,7 @@ test("resolveInboxTarget falls back safely when target_type is absent", () => {
       goal_id: null,
     }),
     {
-      to: "/collab",
+      to: "/plan/schedule",
       search: { tab: "approvals", patch: SAMPLE_ID },
       labelKey: "inbox.capacityLinks.viewReviews",
     },

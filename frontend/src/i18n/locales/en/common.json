@@ -45,6 +45,8 @@
     "groups": {
       "membersAndOrg": "People & Org",
       "capabilitiesAndRules": "Skills & Rules",
+      "goalsAndSchedule": "Goals & Schedule",
+      "workload": "Workload",
       "personal": "Personal",
       "orgAdmin": "Org Admin"
     },
@@ -53,7 +55,8 @@
       "aiAssistant": "AI Assistant",
       "inbox": "Inbox",
       "reviews": "Reviews",
-      "goalsAndCollab": "Goals & Collab",
+      "schedule": "Schedule",
+      "goals": "Goals",
       "myProfile": "My Profile",
       "employees": "Employees",
       "myTeam": "My Team",
@@ -78,7 +81,6 @@
     "titles": {
       "employeeDetail": "Employee Details",
       "capacityAndWorkload": "Collaboration & Workload",
-      "goalsAndCollab": "Goals & Collab",
       "commandCenterPlan": "Planning",
       "findPeople": "Find People",
       "oauthConsent": "App Authorization"

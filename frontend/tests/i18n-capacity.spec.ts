@@ -389,10 +389,10 @@ test("capacity settings, forecast policies, team workload, my workload, legacy t
   await expectEnglishCopy(carryDialog)
   await carryDialog.getByRole("button", { name: "Cancel", exact: true }).click()
 
-  // Retired legacy tabs redirect smoothly to /collab
+  // Retired legacy tabs redirect smoothly to /plan/schedule
   for (const legacyTab of ["borrows", "outgoing", "projects"]) {
     await page.goto(`/capacity?tab=${legacyTab}`)
-    await expect(page).toHaveURL(/\/collab/)
+    await expect(page).toHaveURL(/\/plan\/schedule/)
     await expectEnglishCopy(page)
   }
 

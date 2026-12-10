@@ -300,7 +300,7 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
       await see("已更新确认结果")
     }
     const sendDraft = async (q: string, m: string | RegExp, n = 1) => {
-      const drafts = page.locator('a[href*="/collab?draft="]')
+      const drafts = page.locator('a[href*="draft="]')
       await ask(q)
       await expect(drafts).toHaveCount(n, t20)
       await see(m)
@@ -309,7 +309,7 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
           (await goals()).some((g) => g.title === "Q1 核心网关"),
         ).toBeFalsy()
       await drafts.last().click()
-      await expect(page).toHaveURL(/\/collab\?draft=/)
+      await expect(page).toHaveURL(/\/plan\/schedule\?draft=/)
       const fix =
         "Q1 核心网关|网关改造|低优存量|旧模块|联调补位|合成测试员工|合成需求经理|新目标|拆|协作方案确认|释放|补位|跨目标置换"
       if (n !== 1) await see("联动提议组 · 2 项")
@@ -322,16 +322,25 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
       await see("已提交协作提议")
     }
 
+    const railLink = (name: string) =>
+      page.getByTestId("app-rail").getByRole("link", { name, exact: true })
     await setup.open(page, "A", "/")
-    await expect(page).toHaveURL(/\/collab/)
-    const nav = await page.locator("aside a").allTextContents()
-    expect(nav.findIndex((t) => t.includes("目标与协作"))).toBeLessThan(
-      nav.findIndex((t) => t.includes("AI 助手")),
-    )
+    await expect(page).toHaveURL(/\/assistant/)
+    const collabNav = await page
+      .locator("#workspace-navigation a")
+      .allTextContents()
+    expect(collabNav.some((t) => t.includes("AI 助手"))).toBeTruthy()
+    expect(collabNav.some((t) => t.includes("目标与协作"))).toBeFalsy()
     await page.goto("/inbox")
-    await lnk("目标与协作").click()
-    await expect(page).toHaveURL(/\/collab/)
-    await lnk("AI 助手").click()
+    await railLink("规划").click()
+    await expect(page).toHaveURL(/\/plan\/schedule/)
+    const planNav = await page
+      .locator("#workspace-navigation a")
+      .allTextContents()
+    expect(planNav.findIndex((t) => t.includes("排期"))).toBeLessThan(
+      planNav.findIndex((t) => t.includes("目标")),
+    )
+    await railLink("协同").click()
     await expect(page).toHaveURL(/\/assistant/)
     await sendDraft("规划 Q1 核心网关", "新建目标与工作拆分", 1)
     await approve("C", "/collab")
@@ -427,7 +436,7 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
     await expect(btn("请假")).toBeEnabled()
     await expect(btn("申请调整")).toBeEnabled()
     await setup.open(page, "A", "/capacity?tab=outgoing")
-    await expect(page).toHaveURL(/\/collab/)
+    await expect(page).toHaveURL(/\/plan\/schedule/)
     await expectChineseCopy(main, [
       "Q1",
       "API",
@@ -440,7 +449,7 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
       "/capacity?tab=borrows",
     ]) {
       await page.goto(legacyUrl)
-      await expect(page).toHaveURL(/\/collab/)
+      await expect(page).toHaveURL(/\/plan\/schedule/)
     }
     await page.goto("/reviews?type=demand")
     await expect(page.getByRole("link", { name: /^全部/ })).toHaveAttribute(
@@ -550,7 +559,10 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
     )
     await page.goto(`/assistant?collab_goal=${g1Id}&rt_event=${tok}`)
     await see(/当前管理员账号未绑定员工档案/)
-    await expect(lnk("前往目标与协作")).toHaveAttribute("href", /\/collab/)
+    await expect(lnk("前往目标与协作")).toHaveAttribute(
+      "href",
+      /\/plan\/schedule/,
+    )
     await noB("一键发起最小扰动重排")
     await expect(page.getByLabel("发给管理助手的消息")).toHaveValue("")
     await expect(page.locator("body")).not.toContainText(GRAPH_RE)

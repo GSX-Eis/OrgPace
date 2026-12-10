@@ -10,7 +10,6 @@ import {
   planGoalToCollabTarget,
   projectChipToCollabTarget,
   resolveCollabContext,
-  switchViewTarget,
   validateCollabSearch,
   validatePlanSearch,
 } from "./contextRouting"
@@ -24,44 +23,27 @@ const projects = [
 const planGoals = [{ id: "g1", title: "Q4 Growth" }]
 
 describe("CommandCenter contextRouting", () => {
-  test("enforces all 4 plan <-> collab rules and clear/fallback", () => {
-    equal(
-      switchViewTarget("collab", { view: "plan", selectedPlanGoalId: "g1" })
-        .href,
-      "/collab?goal=g1",
-    )
+  test("enforces all plan <-> schedule routing rules and clear/fallback", () => {
+    equal(planGoalToCollabTarget("g1").href, "/plan/schedule?goal=g1")
     equal(
       planGoalToCollabTarget("g1", { quarter: "2026 Q4" }).href,
-      "/collab?goal=g1&quarter=2026+Q4",
+      "/plan/schedule?goal=g1&quarter=2026+Q4",
     )
-    equal(projectChipToCollabTarget("p1").href, "/collab/project/p1")
+    equal(projectChipToCollabTarget("p1").href, "/plan/schedule?project=p1")
     equal(
       collabBackToPlanTarget({ focusedProjectId: "p1", projects }).href,
       "/plan/goal/g1",
     )
     equal(
-      switchViewTarget(
-        "plan",
-        { view: "collab", focusedProjectId: "p1" },
-        projects,
-      ).href,
-      "/plan/goal/g1",
-    )
-    equal(
-      switchViewTarget(
-        "plan",
-        { view: "collab", filterPlanGoalId: "g2" },
-        projects,
-      ).href,
+      collabBackToPlanTarget({ filterPlanGoalId: "g2", projects }).href,
       "/plan/goal/g2",
     )
-    equal(switchViewTarget("collab", { view: "plan" }).href, "/collab")
-    equal(switchViewTarget("plan", { view: "collab" }, projects).href, "/plan")
+    equal(collabBackToPlanTarget({ projects }).href, "/plan")
     equal(
       collabBackToPlanTarget({ focusedProjectId: "p3", projects }).href,
       "/plan",
     )
-    equal(clearContextTarget().href, "/collab")
+    equal(clearContextTarget().href, "/plan/schedule")
   })
 
   test("preserves backward-compatible /collab?goal=<CollabGoal.id>&tab=&patch=&draft=", () => {
@@ -73,8 +55,31 @@ describe("CommandCenter contextRouting", () => {
     }
     deepEqual(validateCollabSearch(s), s)
     deepEqual(
-      validateCollabSearch({ goal: "p3", tab: "bad", patch: "", draft: "" }),
+      validateCollabSearch({
+        goal: "p3",
+        tab: "bad",
+        patch: "",
+        draft: "",
+        project: "",
+        work: "",
+      }),
       { goal: "p3" },
+    )
+    deepEqual(
+      validateCollabSearch({
+        tab: "invalid",
+        goal: "",
+        patch: "",
+      }),
+      {},
+    )
+    deepEqual(
+      validateCollabSearch({
+        project: "proj-1",
+        work: "w-1",
+        tab: "schedule",
+      }),
+      { project: "proj-1", work: "w-1", tab: "schedule" },
     )
 
     const leg = resolveCollabContext({ goalParam: "p3", projects })
@@ -104,56 +109,36 @@ describe("CommandCenter contextRouting", () => {
     )
   })
 
-  test("keeps existing approval and draft on collab navigation", () => {
+  test("keeps existing project and tab on schedule navigation", () => {
     const ctx = resolveCollabContext({ goalParam: "p1", projects })
-    const dest = switchViewTarget(
-      "collab",
-      {
-        view: "collab",
-        focusedProjectId: ctx.focusedProjectId,
-        tab: "approvals",
-        patch: "patch-9",
-        draft: "draft-2",
-      },
-      projects,
-    )
-    const s = dest.search && "patch" in dest.search ? dest.search : undefined
-    equal(s?.patch, "patch-9")
-    equal(s?.draft, "draft-2")
+    const dest = projectChipToCollabTarget(ctx.focusedProjectId!, {
+      tab: "approvals",
+      patch: "patch-9",
+      draft: "draft-2",
+    })
+    const s = dest.search && "project" in dest.search ? dest.search : undefined
+    equal(s?.project, "p1")
+    equal(s?.tab, "approvals")
   })
 
-  test("overview /collab to plan does not inherit project and project route keeps query context", () => {
-    equal(switchViewTarget("plan", { view: "collab" }, projects).to, "/plan")
+  test("overview /plan/schedule to plan does not inherit project and project chip keeps query context", () => {
+    equal(collabBackToPlanTarget({ projects }).to, "/plan")
     const r = resolveCollabContext({ routeProjectId: "p1", projects })
     deepEqual([r.focusedProjectId, r.source], ["p1", "project-route"])
-    const q = {
-      view: "collab" as const,
-      focusedProjectId: "p1",
-      source: r.source,
-      q: "Beta",
-    }
     equal(
-      switchViewTarget("collab", q, projects).href,
-      "/collab/project/p1?q=Beta",
+      projectChipToCollabTarget("p1", { q: "Beta" }).href,
+      "/plan/schedule?project=p1&q=Beta",
     )
     equal(
-      switchViewTarget("collab", {
-        view: "plan",
-        selectedPlanGoalId: "g1",
-        quarter: "2026 Q4",
-        q: "doc-only",
-      }).href,
-      "/collab?goal=g1&quarter=2026+Q4",
+      planGoalToCollabTarget("g1", { quarter: "2026 Q4" }).href,
+      "/plan/schedule?goal=g1&quarter=2026+Q4",
     )
-    equal(
-      switchViewTarget("collab", { view: "plan", q: "doc-only" }).href,
-      "/collab",
-    )
+    equal(clearContextTarget().href, "/plan/schedule")
     const chipDest = projectChipToCollabTarget("p1", { quarter: "2026 Q4" })
     const chipCtx = resolveCollabContext({
       routeProjectId:
-        chipDest.to === "/collab/project/$projectId"
-          ? chipDest.params.projectId
+        chipDest.to === "/plan/schedule" && chipDest.search
+          ? chipDest.search.project
           : undefined,
     })
     equal(chipCtx.focusedProjectId, "p1")
@@ -187,7 +172,7 @@ describe("CommandCenter contextRouting", () => {
       { overview: validated.overview === "1" },
     )
     equal(sel.selectedId, undefined)
-    equal(switchViewTarget("collab", { view: "plan" }).href, "/collab")
+    equal(clearContextTarget().href, "/plan/schedule")
   })
 
   test("validates audit search param and filters projects across quarters (CB2-FE/CB3-FE)", () => {

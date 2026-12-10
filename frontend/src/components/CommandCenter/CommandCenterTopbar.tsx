@@ -25,7 +25,6 @@ export function CommandCenterTopbar({
   onSearchQueryChange,
   contextChip = null,
   onClearContext,
-  onSwitchView,
   pendingSuggestionCount = 0,
   onAgentClick,
 }: {
@@ -37,7 +36,6 @@ export function CommandCenterTopbar({
   onSearchQueryChange?: (next: string) => void
   contextChip?: { kind: "goal" | "project"; id: string; label: string } | null
   onClearContext?: () => void
-  onSwitchView: (view: CommandCenterView) => void
   pendingSuggestionCount?: number
   onAgentClick?: () => void
 }) {
@@ -56,28 +54,6 @@ export function CommandCenterTopbar({
       data-testid="command-center-topbar"
       className="flex flex-wrap items-center gap-2 rounded-lg border border-surface-border bg-surface px-3 py-2"
     >
-      <fieldset
-        aria-label={t("collab.commandCenter.viewSwitchAria")}
-        className="m-0 inline-flex rounded-md border border-surface-border bg-muted/50 p-0.5"
-      >
-        {(["plan", "collab"] as const).map((v) => (
-          <Button
-            key={v}
-            type="button"
-            size="sm"
-            variant={activeView === v ? "default" : "ghost"}
-            aria-pressed={activeView === v}
-            className="h-7 px-3 text-xs"
-            onClick={() => onSwitchView(v)}
-          >
-            {t(
-              v === "plan"
-                ? "collab.commandCenter.tabPlan"
-                : "collab.commandCenter.tabCollab",
-            )}
-          </Button>
-        ))}
-      </fieldset>
       <Select
         value={quarter || ALL_QUARTERS}
         onValueChange={(v) =>
@@ -149,7 +125,7 @@ export function CommandCenterTopbar({
         variant="outline"
         aria-label={t("collab.commandCenter.agentEntryAria")}
         className="ml-auto h-8 gap-1.5 text-xs"
-        onClick={() => (onAgentClick ? onAgentClick() : onSwitchView("collab"))}
+        onClick={() => onAgentClick?.()}
       >
         <Zap aria-hidden="true" className="size-3.5 text-primary" />
         <span>{t("collab.commandCenter.agentEntry")}</span>

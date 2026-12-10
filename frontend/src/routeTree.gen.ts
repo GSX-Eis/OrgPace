@@ -48,6 +48,7 @@ import { Route as LayoutAdminWorkRecordsRouteImport } from './routes/_layout/adm
 import { Route as LayoutEmployeesIndexRouteImport } from './routes/_layout/employees.index'
 import { Route as LayoutEmployeesEmployeeIdRouteImport } from './routes/_layout/employees.$employeeId'
 import { Route as LayoutOauthConsentRouteImport } from './routes/_layout/oauth/consent'
+import { Route as LayoutPlanScheduleRouteImport } from './routes/_layout/plan.schedule'
 import { Route as LayoutReviewsIndexRouteImport } from './routes/_layout/reviews.index'
 import { Route as LayoutReviewsRequestIdRouteImport } from './routes/_layout/reviews.$requestId'
 import { Route as LayoutAdminPeopleEmployeeIdRouteImport } from './routes/_layout/admin.people.$employeeId'
@@ -250,6 +251,11 @@ const LayoutOauthConsentRoute = LayoutOauthConsentRouteImport.update({
   path: '/oauth/consent',
   getParentRoute: () => LayoutRoute,
 } as any)
+const LayoutPlanScheduleRoute = LayoutPlanScheduleRouteImport.update({
+  id: '/schedule',
+  path: '/schedule',
+  getParentRoute: () => LayoutPlanRoute,
+} as any)
 const LayoutReviewsIndexRoute = LayoutReviewsIndexRouteImport.update({
   id: '/reviews/',
   path: '/reviews/',
@@ -315,6 +321,7 @@ export interface FileRoutesByFullPath {
   '/admin/work-records': typeof LayoutAdminWorkRecordsRoute
   '/employees/$employeeId': typeof LayoutEmployeesEmployeeIdRoute
   '/oauth/consent': typeof LayoutOauthConsentRoute
+  '/plan/schedule': typeof LayoutPlanScheduleRoute
   '/reviews/$requestId': typeof LayoutReviewsRequestIdRoute
   '/admin/': typeof LayoutAdminIndexRoute
   '/employees/': typeof LayoutEmployeesIndexRoute
@@ -360,6 +367,7 @@ export interface FileRoutesByTo {
   '/admin/work-records': typeof LayoutAdminWorkRecordsRoute
   '/employees/$employeeId': typeof LayoutEmployeesEmployeeIdRoute
   '/oauth/consent': typeof LayoutOauthConsentRoute
+  '/plan/schedule': typeof LayoutPlanScheduleRoute
   '/reviews/$requestId': typeof LayoutReviewsRequestIdRoute
   '/admin': typeof LayoutAdminIndexRoute
   '/employees': typeof LayoutEmployeesIndexRoute
@@ -407,6 +415,7 @@ export interface FileRoutesById {
   '/_layout/admin/work-records': typeof LayoutAdminWorkRecordsRoute
   '/_layout/employees/$employeeId': typeof LayoutEmployeesEmployeeIdRoute
   '/_layout/oauth/consent': typeof LayoutOauthConsentRoute
+  '/_layout/plan/schedule': typeof LayoutPlanScheduleRoute
   '/_layout/reviews/$requestId': typeof LayoutReviewsRequestIdRoute
   '/_layout/admin/': typeof LayoutAdminIndexRoute
   '/_layout/employees/': typeof LayoutEmployeesIndexRoute
@@ -454,6 +463,7 @@ export interface FileRouteTypes {
     | '/admin/work-records'
     | '/employees/$employeeId'
     | '/oauth/consent'
+    | '/plan/schedule'
     | '/reviews/$requestId'
     | '/admin/'
     | '/employees/'
@@ -499,6 +509,7 @@ export interface FileRouteTypes {
     | '/admin/work-records'
     | '/employees/$employeeId'
     | '/oauth/consent'
+    | '/plan/schedule'
     | '/reviews/$requestId'
     | '/admin'
     | '/employees'
@@ -545,6 +556,7 @@ export interface FileRouteTypes {
     | '/_layout/admin/work-records'
     | '/_layout/employees/$employeeId'
     | '/_layout/oauth/consent'
+    | '/_layout/plan/schedule'
     | '/_layout/reviews/$requestId'
     | '/_layout/admin/'
     | '/_layout/employees/'
@@ -836,6 +848,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LayoutOauthConsentRouteImport
       parentRoute: typeof LayoutRoute
     }
+    '/_layout/plan/schedule': {
+      id: '/_layout/plan/schedule'
+      path: '/schedule'
+      fullPath: '/plan/schedule'
+      preLoaderRoute: typeof LayoutPlanScheduleRouteImport
+      parentRoute: typeof LayoutPlanRoute
+    }
     '/_layout/reviews/': {
       id: '/_layout/reviews/'
       path: '/reviews'
@@ -887,10 +906,12 @@ const LayoutCollabRouteWithChildren = LayoutCollabRoute._addFileChildren(
 )
 
 interface LayoutPlanRouteChildren {
+  LayoutPlanScheduleRoute: typeof LayoutPlanScheduleRoute
   LayoutPlanGoalGoalIdRoute: typeof LayoutPlanGoalGoalIdRoute
 }
 
 const LayoutPlanRouteChildren: LayoutPlanRouteChildren = {
+  LayoutPlanScheduleRoute: LayoutPlanScheduleRoute,
   LayoutPlanGoalGoalIdRoute: LayoutPlanGoalGoalIdRoute,
 }
 

@@ -914,5 +914,5 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   ).toBeVisible()
   await expect(page.getByRole("alert")).toHaveCount(0)
   await page.goto("/capacity?tab=outgoing")
-  await expect(page).toHaveURL(/\/collab/)
+  await expect(page).toHaveURL(/\/plan\/schedule/)
 })

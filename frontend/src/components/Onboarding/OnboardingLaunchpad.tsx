@@ -22,7 +22,6 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { LoadingButton } from "@/components/ui/loading-button"
 import { useAdminAvailability } from "@/hooks/useAdminAvailability"
-import { useOrg } from "@/hooks/useOrg"
 import { useSetup } from "@/hooks/useSetup"
 import { cn } from "@/lib/utils"
 import { Day2Shelf } from "./Day2Shelf"
@@ -97,18 +96,10 @@ export function selectCoreSkippableStepKeys(setup?: SetupPublic): string[] {
 }
 
 export function resolveWorkspaceDestination(
-  capacityEnabled: boolean | undefined,
-  opts: { employeeId?: string | null; roles: ReadonlyArray<string> },
-): { to: "/collab" } | { to: "/assistant"; search: { mode: "admin" } } {
-  const canPlan = Boolean(
-    capacityEnabled &&
-      (opts.employeeId ||
-        opts.roles.includes("org_admin") ||
-        opts.roles.includes("dept_manager")),
-  )
-  return canPlan
-    ? { to: "/collab" }
-    : { to: "/assistant", search: { mode: "admin" } }
+  _capacityEnabled?: boolean,
+  _opts?: { employeeId?: string | null; roles: ReadonlyArray<string> },
+): { to: "/assistant"; search: { mode: "admin" } } {
+  return { to: "/assistant", search: { mode: "admin" } }
 }
 
 const toErr = (e: unknown): Error =>
@@ -263,7 +254,6 @@ export function OnboardingLaunchpad({
   const { t } = useTranslation()
   const navigate = useNavigate()
   const client = useQueryClient()
-  const { roles, employeeId } = useOrg()
   const setup = useSetup()
   const availability = useAdminAvailability()
   const capacity = useCapacitySettings(orgId)
@@ -338,17 +328,9 @@ export function OnboardingLaunchpad({
     mutationFn: () => runSkip(selectCoreSkippableStepKeys(setup.data)),
     onSuccess: async (latest) => {
       if (!latest.completed) return
-      const freshCap =
-        (await capacity.refetch()).data ??
-        client.getQueryData<{ enabled?: boolean }>(
-          capacityKeys.settings(orgId),
-        ) ??
-        capacity.data
+      await capacity.refetch()
       await navigate({
-        ...resolveWorkspaceDestination(freshCap?.enabled, {
-          employeeId,
-          roles,
-        }),
+        ...resolveWorkspaceDestination(),
         replace: true,
       })
     },
