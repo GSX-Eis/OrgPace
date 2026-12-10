@@ -1209,7 +1209,7 @@ def test_r5_multi_project_dependency_preserves_per_project_critical_paths(
             window_start=W1 + timedelta(days=d1 + 1),
             window_end=W1 + timedelta(days=d2),
         )
-        _mk(
+        rel = _mk(
             db,
             e.oid,
             CR,
@@ -1220,7 +1220,7 @@ def test_r5_multi_project_dependency_preserves_per_project_critical_paths(
             dependency_kind=cm.DependencyKind.FINISH_TO_START,
         )
         chains[g.id] = [str(w1.id), str(w2.id)]
-        created.extend([(CWk, w1.id), (CWk, w2.id), (CG, g.id)])
+        created.extend([(CR, rel.id), (CWk, w1.id), (CWk, w2.id), (CG, g.id)])
     p1_id, p2_id = list(chains)
     db.commit()
     try:
