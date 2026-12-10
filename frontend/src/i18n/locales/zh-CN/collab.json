@@ -316,6 +316,26 @@
     "detailClose": "关闭详情",
     "workCompletedToast": "已标记工作项完工"
   },
+  "ganttWeekly": {
+    "headerCol": "项目 / 工作项",
+    "spanWeeks": "{{weeks}} 周",
+    "prevWeek": "上一周",
+    "nextWeek": "下一周",
+    "todayBtn": "今天",
+    "onlyBlockers": "只看有卡点",
+    "ownerHidden": "负责人已隐藏",
+    "lateDays": "延期 {{days}} 天",
+    "atRisk": "有风险",
+    "targetLine": "目标 {{md}}",
+    "completedBefore": "‹ 窗前已完成",
+    "legendProgress": "项目进度",
+    "legendOverdue": "超出目标截止日",
+    "legendCritlineToggle": "显示临界虚线",
+    "hoverHint": "悬停看日期和负责人 · 点条形或 ◆ 看原因",
+    "assigneeLine": "负责人：{{name}}",
+    "dateRangeWithDays": "{{start}} 至 {{end}}（{{days}} 天）",
+    "emptyFiltered": "当前筛选条件下没有有卡点的项目。"
+  },
   "plan": {
     "treeTitle": "目标树",
     "northStarLabel": "北极星",
