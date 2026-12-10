@@ -1,8 +1,30 @@
-import { expect, type Locator, type Page, test } from "@playwright/test"
+import {
+  type APIRequestContext,
+  expect,
+  type Locator,
+  type Page,
+  test,
+} from "@playwright/test"
 import type { ConsentInfo } from "../src/client"
 import { expectChineseCopy } from "./utils/copy"
-import { setupPlans } from "./utils/plans"
+import { setupProjectManagers } from "./utils/projects"
 import { logInUser, logOutUser } from "./utils/user"
+
+async function apiRequest(
+  request: APIRequestContext,
+  url: string,
+  data?: object,
+  token?: string,
+  method = data ? "POST" : "GET",
+) {
+  const response = await request.fetch(url, {
+    method,
+    data,
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  })
+  expect(response.ok(), await response.text()).toBeTruthy()
+  return response.json()
+}
 
 const desktop = { width: 1440, height: 900 }
 const mobile = { width: 390, height: 844 }
@@ -129,9 +151,10 @@ test("review detail hides empty fields, opens evidence and switches decision rea
   page,
   request,
 }) => {
-  const { api, base, a, admin, open } = await setupPlans(page, request)
+  const { base, adminToken, managerToken } = await setupProjectManagers(request)
   const description = "本人确认的合成审批证据"
-  const draft = await api(
+  const draft = await apiRequest(
+    request,
     `${base}/me/requests`,
     {
       items: [
@@ -144,14 +167,23 @@ test("review detail hides empty fields, opens evidence and switches decision rea
         },
       ],
     },
-    a,
+    managerToken,
   )
-  await api(
+  await apiRequest(
+    request,
     `${base}/me/requests/${draft.id}/submit`,
     { revision: draft.revision },
-    a,
+    managerToken,
   )
-  await open(admin.access_token)
+  const orgId = base.split("/").pop()!
+  await page.goto("/login")
+  await page.evaluate(
+    ({ token, org }) => {
+      localStorage.setItem("access_token", token)
+      localStorage.setItem("current_org_id", org)
+    },
+    { token: adminToken, org: orgId },
+  )
   await page.goto(`/reviews/${draft.id}`)
 
   const changes = page.getByRole("region", { name: "待审批变更项" })
@@ -237,9 +269,33 @@ test("team workload toolbar stays on one line and the drawer switches directly b
   page,
   request,
 }) => {
-  const { m, open, start, later } = await setupPlans(page, request)
-  await open(m)
-  await page.goto("/capacity?tab=team")
+  const { base, targetManagerToken, accounts, open } =
+    await setupProjectManagers(request)
+  const start = (
+    await apiRequest(
+      request,
+      `${base}/capacity/workloads/me`,
+      undefined,
+      targetManagerToken,
+    )
+  ).weeks[0].week_start as string
+  const later = (days: number) =>
+    new Date(Date.parse(`${start}T12:00:00Z`) + days * 86400000)
+      .toISOString()
+      .slice(0, 10)
+  const dev = accounts.find((row) => row.employee_code === "D")!
+  await apiRequest(
+    request,
+    `${base}/capacity/weeks`,
+    {
+      items: [{ employee_id: dev.id, other_percent: 40 }],
+      start_week: start,
+      end_week: later(14),
+    },
+    targetManagerToken,
+    "PUT",
+  )
+  await open(page, "B", "/capacity?tab=team")
   await expectOneRow([
     page.getByRole("combobox", { name: "部门筛选" }),
     page.getByRole("button", { name: "上一期" }),
@@ -250,11 +306,11 @@ test("team workload toolbar stays on one line and the drawer switches directly b
     page.getByRole("button", { name: "回撤最近一次沿用" }),
   ])
   const table = page.getByRole("table", { name: "团队负荷，按部门、姓名排序" })
-  const row = table.getByRole("row").filter({ hasText: "合成研发甲" })
+  const row = table.getByRole("row").filter({ hasText: "合成研发员工" })
   const cells = row.getByRole("button", { name: /查看负荷明细$/ })
   await expect(cells).toHaveCount(8)
   await cells.first().click()
-  const drawer = page.getByRole("dialog", { name: "负荷明细 · 合成研发甲" })
+  const drawer = page.getByRole("dialog", { name: "负荷明细 · 合成研发员工" })
   await expectRightDrawer(page, drawer)
   await expect(drawer).not.toHaveAttribute("aria-modal", "true")
   await expect(page.locator('[data-slot="sheet-overlay"]')).toHaveCount(0)
@@ -269,84 +325,22 @@ test("team workload toolbar stays on one line and the drawer switches directly b
   await expectNoOverflow(page)
 })
 
-test("planning switches board and list views and creates a demand in a right drawer", async ({
-  page,
-  request,
-}) => {
-  const { a, open, person, start, later } = await setupPlans(page, request)
-  await open(a)
-  await page.goto("/capacity?tab=borrows")
-  await expect(page.getByText("跨部门借调功能当前已关闭")).toBeVisible()
-  await page.getByRole("link", { name: "查看已发出的需求" }).click()
-  await expect(page).toHaveURL(/\/capacity\?tab=outgoing/)
-  const navigation = page.getByRole("navigation", { name: "需求工作台" })
-  await expect(navigation.getByRole("link", { name: "借调看板" })).toHaveCount(
-    0,
-  )
-  const list = page.getByRole("button", { name: "紧凑列表" })
-  const board = page.getByRole("button", { name: "状态看板" })
-  const demands = page.getByRole("region", { name: "已发出的需求" })
-  const pending = demands.getByRole("region", {
-    name: "待目标部门确认",
-    exact: true,
-  })
-  await expect(pending).toContainText("合成方案需求")
-  await list.click()
-  await expect(pending).toHaveCount(0)
-  await expect(list).toHaveAttribute("aria-pressed", "true")
-  await expect(
-    demands.getByRole("article").filter({ hasText: "合成方案需求" }),
-  ).toBeVisible()
-  await board.click()
-  await expect(pending).toContainText("合成方案需求")
-
-  await page.getByRole("button", { name: "新建需求", exact: true }).click()
-  const drawer = page.getByRole("dialog", { name: "新建协作需求" })
-  await expectRightDrawer(page, drawer)
-  await drawer.getByLabel("需求方部门").selectOption(person("A").department!.id)
-  await drawer.getByLabel("目标部门").selectOption(person("M").department!.id)
-  await drawer.getByLabel("能力", { exact: true }).selectOption("delivery")
-  await drawer.getByLabel("开始日期").fill(start)
-  await drawer.getByLabel("结束日期").fill(later(6))
-  const description = "合成重构回归需求"
-  await drawer.getByLabel("需求说明").fill(description)
-  await drawer.getByRole("button", { name: "预览需求" }).click()
-  await expect(drawer.getByRole("region", { name: "需求预览" })).toContainText(
-    description,
-  )
-  await drawer.getByRole("button", { name: "确认提交需求" }).click()
-  await expect(drawer).toBeHidden()
-  const detail = page.getByRole("region", { name: "需求详情" })
-  await expect(detail).toContainText(description)
-  const timeline = detail.getByRole("region", { name: "事件时间线" })
-  const properties = detail.getByRole("complementary", {
-    name: "需求属性与操作",
-  })
-  await expect(timeline.getByRole("article")).toContainText(description)
-  await expect(properties).toContainText("待目标部门确认")
-  const left = await box(timeline)
-  expect((await box(properties)).x).toBeGreaterThanOrEqual(left.x + left.width)
-  await page.setViewportSize(mobile)
-  await expect(
-    detail.getByRole("button", { name: "查看需求属性与操作" }),
-  ).toBeVisible()
-  await expectNoOverflow(page)
-})
-
 test("business action returns to its topbar slot after a working assistant conversation", async ({
   page,
   request,
 }) => {
-  const { a, open } = await setupPlans(page, request)
-  await open(a)
-  await page.goto("/capacity?tab=outgoing")
+  const { open } = await setupProjectManagers(request)
+  await open(page, "A", "/plan/schedule")
   const slot = page.locator("header #workspace-topbar-actions")
-  const action = page.getByRole("button", { name: "新建需求", exact: true })
+  const action = page.getByRole("button", { name: "新建项目", exact: true })
   await expect(
-    slot.getByRole("button", { name: "新建需求", exact: true }),
+    slot.getByRole("button", { name: "新建项目", exact: true }),
   ).toBeEnabled()
   await expect(action).toHaveCount(1)
-  await page.getByRole("link", { name: "去 AI 助手", exact: true }).click()
+  await page
+    .getByTestId("app-rail")
+    .getByRole("link", { name: "协同", exact: true })
+    .click()
   await expect(page).toHaveURL(/\/assistant(?:\?|$)/)
   await expect(slot).toHaveCount(0)
   await expect(action).toHaveCount(0)
@@ -370,14 +364,14 @@ test("business action returns to its topbar slot after a working assistant conve
   await page.setViewportSize(desktop)
 
   await page.goBack()
-  await expect(page).toHaveURL("/capacity?tab=outgoing")
+  await expect(page).toHaveURL("/plan/schedule")
   await expect(action).toHaveCount(1)
   const restoredAction = slot.getByRole("button", {
-    name: "新建需求",
+    name: "新建项目",
     exact: true,
   })
   await restoredAction.click()
-  await expect(page.getByRole("dialog", { name: "新建协作需求" })).toBeVisible()
+  await expect(page.getByRole("dialog", { name: "新建项目" })).toBeVisible()
 })
 
 for (const viewport of [desktop, mobile]) {
@@ -385,7 +379,7 @@ for (const viewport of [desktop, mobile]) {
     page,
     request,
   }) => {
-    test.setTimeout(60_000)
+    test.setTimeout(120_000)
     await page.setViewportSize(viewport)
     const errors: string[] = []
     page.on("pageerror", (error) => errors.push(error.message))
@@ -493,19 +487,13 @@ for (const viewport of [desktop, mobile]) {
     await visit(new URL(page.url()).pathname, "张伟")
 
     await logOutUser(page)
-    const { m, open, demand } = await setupPlans(page, request)
-    await open(m)
+    const { open } = await setupProjectManagers(request)
+    await open(page, "B", "/capacity?tab=mine")
     await visit("/capacity?tab=mine", "我的负荷")
     await expect(
       page.getByRole("button", { name: "申请调整", exact: true }),
     ).toBeInViewport({ ratio: 1 })
     await visit("/capacity?tab=team", "团队负荷")
-    await visit("/capacity?tab=borrows", "借调请求")
-    await visit("/capacity?tab=outgoing", "协作需求")
-    await expect(
-      page.getByRole("button", { name: "新建项目", exact: true }),
-    ).toBeInViewport({ ratio: 1 })
-    await visit("/capacity?tab=projects", "项目需求")
-    await visit(`/capacity?tab=incoming&demand=${demand.id}`, "协作需求")
+    await visit("/plan/schedule", "目标与协作")
   })
 }

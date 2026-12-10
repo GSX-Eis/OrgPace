@@ -359,7 +359,7 @@ for (const admin of [false, true]) {
       )
       await page.route("**/orgs/*/capacity-settings", (route) =>
         route.fulfill({
-          json: { enabled: true, requester_policy: "everyone" },
+          json: { enabled: true },
         }),
       )
       await page.route("**/capacity/workloads/me", (route) =>
@@ -483,12 +483,9 @@ for (const admin of [false, true]) {
 
           if (admin) {
             await page.getByRole("link", { name: "规划", exact: true }).click()
-            await page
-              .getByRole("link", { name: "需求与项目", exact: true })
-              .click()
-            await page
-              .getByRole("link", { name: "去 AI 助手", exact: true })
-              .click()
+            await expect(page).toHaveURL(/\/plan\/schedule/)
+            await page.getByRole("link", { name: /^协同/ }).click()
+            await expect(page).toHaveURL(/\/assistant(?:\?|$)/)
             await expect(
               page.getByRole("link", { name: "企业管理", exact: true }),
             ).toHaveAttribute("aria-current", "page")

@@ -479,7 +479,11 @@ def session_scope(db: Session, principal: Principal) -> dict[str, JsonValue]:
         "collab_visible_employee_ids": [
             str(emp.id)
             for emp in org_employees
-            if VisibilityPolicy.can_view_person_detail(
+            if (
+                principal.is_org_admin
+                or emp.employment_status == EmploymentStatus.ACTIVE
+            )
+            and VisibilityPolicy.can_view_person_detail(
                 principal,
                 mode=collab.visibility_mode,
                 employee_org_id=emp.org_id,

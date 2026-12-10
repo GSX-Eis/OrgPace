@@ -28,6 +28,8 @@ from app.domains.setup.models import SetupStatus, SetupStepState
 from app.domains.setup.steps import STEPS
 from app.domains.source.models import SourceConnection, SyncRun
 from tests.api.routes.test_reviews import actor
+from tests.api.routes.test_setup_steps import SetupTenant
+from tests.api.routes.test_setup_steps import tenant as tenant
 
 
 def overview(client: TestClient, demo: tuple) -> dict:
@@ -110,6 +112,31 @@ def test_skipped_setup_todos(db: Session, client: TestClient, demo: tuple) -> No
         == 200
     )
     assert "setup_skipped" not in {t["kind"] for t in overview(client, demo)["todos"]}
+
+
+def test_skip_all_skippable_setup_steps_overview(
+    client: TestClient, tenant: SetupTenant
+) -> None:
+    base, headers = tenant.url, tenant.auth["admin"]
+    expected = [
+        ("model", "/admin/data-ai?tab=model"),
+        ("capabilities", "/admin/rules?tab=dictionary"),
+        ("roster", "/employees"),
+        ("accounts", "/admin/people?tab=accounts"),
+        ("approval_policy", "/admin/rules?tab=approval"),
+        ("sources", "/admin/data-ai?tab=sources"),
+        ("identities", "/employees?filter=identities"),
+    ]
+    for key, _page in expected:
+        assert (
+            client.post(f"{base}/setup/steps/{key}/skip", headers=headers).status_code
+            == 200
+        )
+    response = client.get(f"{base}/admin/overview", headers=headers)
+    assert response.status_code == 200, response.text
+    skipped = next(t for t in response.json()["todos"] if t["kind"] == "setup_skipped")
+    assert skipped["count"] == len(expected)
+    assert [s["page"] for s in skipped["steps"]] == [page for _, page in expected]
 
 
 @pytest.mark.parametrize(

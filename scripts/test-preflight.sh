@@ -13,16 +13,14 @@ git config user.email 'preflight@example.com'
 git config commit.gpgsign false
 git remote add origin .
 git config remote.origin.fetch '+refs/heads/main:refs/remotes/origin/master'
-mkdir -p scripts backend/app/domains/{sample,planning,admin_assistant} backend/app/alembic/versions backend/tests/{sample,domains,admin_assistant,api/routes,eval/planning,eval/coordination,acceptance} frontend/{src/routes,tests} .github
+mkdir -p scripts backend/app/domains/{sample,admin_assistant} backend/app/alembic/versions backend/tests/{sample,domains,admin_assistant,api/routes,eval/sample,acceptance} frontend/{src/routes,tests} .github
 cp "$source_script" scripts/preflight.sh
 cp "$source_dir/test_baseline_gate.py" scripts/test_baseline_gate.py
 touch frontend/tests/.gitkeep
 touch backend/tests/sample/test_feature.py backend/tests/domains/test_audit_labels.py backend/tests/test_ci_workflows.py backend/tests/test_sample_migration.py backend/tests/admin_assistant/test_change_set.py
 echo 'from app.domains.sample import feature' > backend/tests/domains/test_importer.py
-echo 'from app.domains.sample import feature' > backend/tests/eval/planning/test_eval.py
+echo 'from app.domains.sample import feature' > backend/tests/eval/sample/test_eval.py
 echo 'from app.domains.sample import feature' > backend/tests/acceptance/test_acceptance.py
-echo 'from app.domains import planning' > backend/tests/eval/coordination/test_coordination.py
-echo 'from app.domains.planning import solver' >> backend/tests/eval/coordination/test_coordination.py
 touch backend/tests/domains/test_sample_unrelated.py
 touch backend/tests/domains/test_admin_assistant.py backend/app/domains/admin_assistant/registry.py
 for i in {1..30}; do
@@ -42,7 +40,6 @@ echo 'before' > backend/app/domains/__init__.py
 echo 'oldrev000001' > backend/tests/test_old_migration.py
 printf 'audit(action="sample.existing")\nbefore\n' > backend/app/domains/sample/feature.py
 printf 'record_audit(\n    action="sample.old",\n    target_type="sample",\n)\n' > backend/app/domains/sample/audited.py
-echo 'before' > backend/app/domains/planning/solver.py
 echo 'before' > backend/app/domains/sample/deleted.py
 echo 'import app.domains.sample.deleted' > backend/tests/domains/test_deleted.py
 echo 'old' > backend/app/alembic/versions/base.py
@@ -170,18 +167,18 @@ expect_failure '数据库环境: 失败' env -u POSTGRES_PORT bash scripts/prefl
 expect_failure '数据库环境: 失败' env POSTGRES_PORT=5432 DATABASE_URL='postgresql://localhost:5432/db' bash scripts/preflight.sh
 
 # A directory and its directly changed child count only once; --full restores all targets.
-mkdir -p backend/tests/eval/planning
+mkdir -p backend/tests/eval/sample
 echo 'after' > backend/app/domains/sample/wide.py
 for i in {1..30}; do
-  touch "backend/tests/eval/planning/test_case_$i.py"
+  touch "backend/tests/eval/sample/test_case_$i.py"
 done
-echo 'changed' > backend/tests/eval/planning/test_case_1.py
-echo 'case data' > backend/tests/eval/planning/case.yml
+echo 'changed' > backend/tests/eval/sample/test_case_1.py
+echo 'case data' > backend/tests/eval/sample/case.yml
 : > "$PREFLIGHT_CALLS"
 bash scripts/preflight.sh > "$scratch/run"
 rg -q '^pytest 分流：命中 [0-9]+/[0-9]+ 个测试文件.*GitHub Actions CI' "$scratch/run"
-rg -q '^run pytest .*tests/eval/planning/test_case_1\.py.*tests/sample/test_feature\.py.*tests/test_ci_workflows\.py.*tests/test_sample_migration\.py' "$PREFLIGHT_CALLS"
-assert_absent '^run pytest .*tests/(domains/test_importer\.py|eval/planning/ |sample/test_unrelated_)' "$PREFLIGHT_CALLS"
+rg -q '^run pytest .*tests/eval/sample/test_case_1\.py.*tests/sample/test_feature\.py.*tests/test_ci_workflows\.py.*tests/test_sample_migration\.py' "$PREFLIGHT_CALLS"
+assert_absent '^run pytest .*tests/(domains/test_importer\.py|eval/sample/ |sample/test_unrelated_)' "$PREFLIGHT_CALLS"
 for override in flag env; do
   : > "$PREFLIGHT_CALLS"
   if [[ $override == flag ]]; then
@@ -191,11 +188,11 @@ for override in flag env; do
   fi
   assert_absent 'pytest 分流' "$scratch/run"
   rg -q '^run pytest .*--durations=20' "$PREFLIGHT_CALLS"
-  rg -q '^run pytest .*tests/domains/test_importer\.py.*tests/eval/planning/ .*tests/sample/test_unrelated_' "$PREFLIGHT_CALLS"
-  assert_absent '^run pytest .*tests/eval/planning/test_case_1\.py' "$PREFLIGHT_CALLS"
+  rg -q '^run pytest .*tests/domains/test_importer\.py.*tests/eval/sample/ .*tests/sample/test_unrelated_' "$PREFLIGHT_CALLS"
+  assert_absent '^run pytest .*tests/eval/sample/test_case_1\.py' "$PREFLIGHT_CALLS"
 done
 git restore backend/app/domains/sample/wide.py
-rm backend/tests/eval/planning/{case.yml,test_case_{1..30}.py}
+rm backend/tests/eval/sample/{case.yml,test_case_{1..30}.py}
 
 # Added migrations on both sides must stop before Alembic or pytest runs.
 git add .
@@ -230,18 +227,12 @@ for module in models schemas demand_schemas; do
   git restore "backend/app/domains/sample/$module.py"
 done
 
-echo 'after' > backend/app/domains/planning/solver.py
-bash scripts/preflight.sh --list > "$scratch/list"
-rg -q -F -x 'tests/eval/planning/' "$scratch/list"
-rg -q -F -x 'tests/eval/coordination/test_coordination.py' "$scratch/list"
-git restore backend/app/domains/planning/solver.py
-echo 'case' > backend/tests/eval/planning/case.yml
+echo 'case' > backend/tests/eval/sample/case.yml
 echo 'after' >> backend/tests/acceptance/test_acceptance.py
 bash scripts/preflight.sh --list > "$scratch/list"
-rg -q -F -x 'tests/eval/planning/' "$scratch/list"
+rg -q -F -x 'tests/eval/sample/' "$scratch/list"
 rg -q -F -x 'tests/acceptance/test_acceptance.py' "$scratch/list"
-assert_absent '^tests/eval/coordination/' "$scratch/list"
-rm backend/tests/eval/planning/case.yml
+rm backend/tests/eval/sample/case.yml
 git restore backend/tests/acceptance/test_acceptance.py
 
 echo 'newrev000001' > backend/app/alembic/versions/newrev000001_added.py

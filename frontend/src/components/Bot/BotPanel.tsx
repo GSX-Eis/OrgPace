@@ -13,6 +13,10 @@ import {
   type TurnResponse,
   type UserMessage,
 } from "@/client"
+import {
+  type RtTriggerState,
+  shouldRunRtTrigger,
+} from "@/components/Bot/assistantSearch"
 import { invalidateCapacityAll } from "@/components/Capacity/queries"
 import {
   getAssistantTurn,
@@ -47,6 +51,11 @@ export function BotConversation({
   restart,
   mode,
   prompt,
+  triggerTurn,
+  triggerScope,
+  onTriggerConsumed,
+  onBusyChange,
+  onSessionChange,
 }: {
   orgId: string
   employeeId: string
@@ -55,6 +64,11 @@ export function BotConversation({
   restart?: number
   mode?: AssistantMode
   prompt?: string
+  triggerTurn?: RtTriggerState
+  triggerScope?: string
+  onTriggerConsumed?: (nonce: number) => void
+  onBusyChange?: (busy: boolean) => void
+  onSessionChange?: (sessionId: string) => void
 }) {
   const { t } = useTranslation()
   const { managedDepartmentIds } = useOrg()
@@ -218,10 +232,7 @@ export function BotConversation({
     }),
     onSuccess: (result, input, startedAt) => {
       refreshProfileQueries()
-      if (
-        input.action === "confirm_project_draft" ||
-        input.action === "confirm_capacity"
-      )
+      if (input.action === "confirm_capacity")
         void invalidateCapacityAll(client, orgId)
       if (initialization.current !== startedAt) return
       if (input.action === "confirm_review") {
@@ -352,6 +363,45 @@ export function BotConversation({
     })
     return !!result
   }
+  const lastTriggerNonce = useRef(0)
+  useEffect(() => {
+    onBusyChange?.(busy)
+    return () => onBusyChange?.(false)
+  }, [busy, onBusyChange])
+  useEffect(() => {
+    onSessionChange?.(sessionId)
+    return () => onSessionChange?.("")
+  }, [sessionId, onSessionChange])
+  useEffect(() => {
+    if (!triggerTurn) return
+    const { nonce, text: triggerText } = triggerTurn
+    if (
+      !shouldRunRtTrigger(triggerTurn, {
+        scope: triggerScope,
+        lastNonce: lastTriggerNonce.current,
+        sessionId,
+        busy,
+      })
+    ) {
+      onTriggerConsumed?.(nonce)
+      return
+    }
+    lastTriggerNonce.current = nonce
+    onTriggerConsumed?.(nonce)
+    setText("")
+    sendTurn.mutate({
+      text: triggerText,
+      attachments: [],
+      attachment_ids: [],
+    })
+  }, [
+    triggerTurn,
+    triggerScope,
+    sessionId,
+    busy,
+    onTriggerConsumed,
+    sendTurn.mutate,
+  ])
   const cards = messages.flatMap(({ payload }) =>
     "messages" in payload ? payload.messages : [],
   )
@@ -382,9 +432,6 @@ export function BotConversation({
       ? [{ ...entry, payload: { ...entry.payload, messages: filtered } }]
       : []
   })
-  const latestProjectDraft = cards
-    .reverse()
-    .find((message) => message.type === "project_draft_card")
   return (
     <>
       <div
@@ -440,11 +487,7 @@ export function BotConversation({
                           ? requestHistory.get(message)
                           : undefined
                       }
-                      disabled={
-                        busy ||
-                        (message.type === "project_draft_card" &&
-                          message !== latestProjectDraft)
-                      }
+                      disabled={busy}
                       onAction={(action) => send.mutate(action)}
                     />
                   ))

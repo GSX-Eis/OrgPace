@@ -326,7 +326,7 @@ test("demand table shows Chinese labels and opens demand details", async ({
     "状态",
     "创建时间",
   ])
-  for (const { capability, id, label, tab } of demands) {
+  for (const { capability, label } of demands) {
     const row = table.getByRole("row").filter({ hasText: capability })
     await expect(row.getByRole("cell")).toHaveText([
       capability,
@@ -337,15 +337,6 @@ test("demand table shows Chinese labels and opens demand details", async ({
       label,
       "2026-11-20T00:00:00Z",
     ])
-    await expect(row.getByRole("link", { name: capability })).toHaveAttribute(
-      "href",
-      `/capacity?tab=${tab}&demand=${id}`,
-    )
-  }
-  for (const { capability, id, tab } of demands.slice(0, 2)) {
-    await table.getByRole("link", { name: capability }).click()
-    await expect(page).toHaveURL(`/capacity?tab=${tab}&demand=${id}`)
-    await page.goBack()
   }
 })
 

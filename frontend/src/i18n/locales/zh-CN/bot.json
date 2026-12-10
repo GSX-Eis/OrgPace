@@ -1,6 +1,6 @@
 {
   "pageTitle": "AI 助手 - 知程",
-  "cannotOpenProjectDraft": "无法打开项目草稿，请使用对应的员工账号登录。",
+  "legacyCardRetired": "该历史协作评估或项目草稿卡片已归档停用，请前往「目标与协作」工作台继续操作。",
   "assistantAria": "助手",
   "findPeopleHeading": "按能力找人",
   "findPeopleDesc": "直接告诉助手所需能力、等级或部门即可查找。",
@@ -106,53 +106,25 @@
   "alternativePlan": "备选方案",
   "compareWithRecommended": "与推荐方案对比",
   "viewAlternativePlan": "查看备选方案",
-  "projectDraftAria": "项目草稿",
-  "projectDraftTitle": "项目草稿",
-  "projectCreated": "项目已创建。",
-  "viewProjectDemands": "查看项目需求",
-  "confirmCreateProject": "确认创建项目",
-  "loadingProjectDraft": "正在加载项目草稿…",
   "sessionHistoryAria": "历史对话",
   "loadingConversations": "正在加载对话…",
   "conversationFallback": "对话",
   "noConversations": "暂无历史对话",
   "retentionZero": "闲置 2 小时后自动清除",
   "retentionDays": "保留 {{days}} 天",
-  "feasibility": {
-    "loadLevels": {
-      "low": "较空闲",
-      "medium": "负荷适中",
-      "high": "负荷偏高",
-      "very_high": "接近满载",
-      "unknown": "暂无负荷数据",
-      "withheld": "整体负荷暂不展示"
-    },
-    "conclusions": {
-      "can_do": "有空承接",
-      "later": "稍后可承接",
-      "needs_confirmation": "待部门确认",
-      "cannot_do": "暂难承接"
-    },
-    "missingDates": {
-      "can_do": "待排期确认",
-      "later": "待排期确认",
-      "needs_confirmation": "待目标部门确认",
-      "cannot_do": "近期暂无空档"
-    },
-    "dataSources": {
-      "confirmed": "已确认排期",
-      "forecast_baseline": "预测基线",
-      "mixed": "已确认+预测基线"
-    },
-    "ariaLabel": "{{name}}跨部门可行性",
-    "windowSummary": "评估时间窗 {{start}} 至 {{end}} · 常规配额 {{cap}}% / 弹性空间 {{elastic}}%",
-    "regularQuotaSplit": "常规配额（上限 {{cap}}%）：已用 {{used}}% · 余量 {{headroom}}%",
-    "elasticQuotaSplit": "弹性空间（{{elastic}}%）：已用 {{used}}% · 余量 {{headroom}}%",
-    "headroomSummary": "常规余量 {{regular}}% · 弹性余量 {{elastic}}%",
-    "estimatedReference": "估算参考",
-    "exceedsRegularCap": "已突破常规上限（动用弹性 {{percent}}%）",
-    "needsElastic": "需动用弹性空间",
-    "earliestStart": "最早可能开始：{{start}}",
-    "footerNotice": "提示：预测基线由系统基于历史排期与在途工作自动估算；动用弹性空间需目标部门经理最终确认。"
+  "rtFeedbackBanner": {
+    "aria": "协作排期预警上下文",
+    "title": "已加载协作变动预警上下文",
+    "desc": "助手将只读查看受影响目标及最新变动影响，协助起草最小扰动重排确认卡；在你于网页确认前不会修改任何已生效承诺。",
+    "startBtn": "一键发起最小扰动重排",
+    "adminNoEmployeeDesc": "当前管理员账号未绑定员工档案，暂不支持直接通过助手生成协作重排确认卡；请前往「目标与协作」工作台手动调整，或由已绑定员工档案的协作者发起重排。",
+    "goToCollabBtn": "前往目标与协作",
+    "prompt": "请查看协作目标 {{goalId}}{{rtEventSuffix}}的最新变动影响上下文，并帮我生成最小扰动的重排方案确认卡。",
+    "eventRef": "（预警编号 {{event}}）"
+  },
+  "collabCard": {
+    "newGoalBadge": "新建目标与工作拆分",
+    "patchGroupBadge": "跨目标联动置换 · {{count}} 项",
+    "groupAtomicSummary": "确认后将跨目标同步生效；任一成员未通过或被拒绝将整组回滚。"
   }
 }

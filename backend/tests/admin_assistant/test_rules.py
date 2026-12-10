@@ -14,9 +14,13 @@ from app.domains.audit.models import AuditEvent
 from app.domains.base import utc_now
 from app.domains.capability.models import CapabilitySchemaVersion
 from app.domains.capability.service import get_schema, read_editor
+from app.domains.capacity import settings as capacity_settings
+from app.domains.capacity.models import CapacitySetting
 from app.domains.change_request.models import ProfileChangeRequest
+from app.domains.collab import settings as collab_settings
 from app.domains.drafting.service import read_progress
 from app.domains.org.models import Organization
+from app.domains.org.timezone import read_timezone
 from app.domains.setup.models import SetupStepState
 from tests.admin_assistant.test_change_set import proposal
 from tests.admin_assistant.test_registry import principal
@@ -67,6 +71,12 @@ def args_for(db: Session, demo: tuple, name: str) -> dict[str, Any]:
         return {}
     if name.endswith("setup_step"):
         return {"key": "capabilities" if name.startswith("complete") else "sources"}
+    if name == "update_capacity_settings":
+        return {"enabled": True, "default_allocation_cap_percent": 85}
+    if name == "update_collab_settings":
+        return {"visibility_mode": "open", "approval_mode": "manager_routed"}
+    if name == "update_org_timezone":
+        return {"timezone": "Asia/Tokyo"}
     return {"name": "合成企业新名称"}
 
 
@@ -79,6 +89,9 @@ ACTIONS = [
     "complete_setup_step",
     "skip_setup_step",
     "update_org_profile",
+    "update_capacity_settings",
+    "update_collab_settings",
+    "update_org_timezone",
 ]
 
 
@@ -99,9 +112,16 @@ def test_manual_and_assistant_results(
             "set_auto_drafting",
             "start_initial_drafting",
             "hand_over_initial_profiles",
+            "update_capacity_settings",
+            "update_collab_settings",
+            "update_org_timezone",
         ):
             assert row.items[0]["impact"]["count"] > 0
-        assert c.apply(db, p, row.id, row.revision).status == "applied"
+        applied = c.apply(db, p, row.id, row.revision)
+        if row.items[0]["risk"] == "high":
+            assert applied.status == "draft" and applied.confirmed_once_at is not None
+            applied = c.apply(db, p, row.id, row.revision)
+        assert applied.status == "applied"
     else:
         method, path = registry.FUNCTIONS[name].endpoints[-1]
         response = client.request(
@@ -137,6 +157,17 @@ def test_manual_and_assistant_results(
         assert db.get(SetupStepState, (p.org_id, args["key"])).status == (
             "completed" if name.startswith("complete") else "skipped"
         )
+    elif name == "update_capacity_settings":
+        assert capacity_settings.read_settings(p, db).model_dump(mode="json") == args
+    elif name == "update_collab_settings":
+        assert (
+            collab_settings.read_collab_settings(p, db).model_dump(
+                mode="json", include=set(args)
+            )
+            == args
+        )
+    elif name == "update_org_timezone":
+        assert read_timezone(db, p.org_id).model_dump(mode="json") == args
     else:
         assert db.get(Organization, p.org_id).name == args["name"]
     events = [
@@ -157,6 +188,8 @@ def test_manual_and_assistant_results(
             )
             if name == "hand_over_initial_profiles":
                 assert event.details["via"] == "admin_handover"
+            elif name in ("update_capacity_settings", "update_collab_settings"):
+                assert event.details["via"] == "web"
             else:
                 assert "via" not in event.details
     if (
@@ -191,6 +224,9 @@ def jobs(db: Session, org_id: UUID) -> int:
         "complete_setup_step",
         "skip_setup_step",
         "update_org_profile",
+        "update_capacity_settings",
+        "update_collab_settings",
+        "update_org_timezone",
     ],
 )
 def test_later_failure_rolls_back(db: Session, demo: tuple, name: str) -> None:
@@ -204,6 +240,7 @@ def test_later_failure_rolls_back(db: Session, demo: tuple, name: str) -> None:
         args["redraft"] = True
     models = (
         CapabilitySchemaVersion,
+        CapacitySetting,
         ProfileChangeRequest,
         Organization,
         SetupStepState,
@@ -226,6 +263,9 @@ def test_later_failure_rolls_back(db: Session, demo: tuple, name: str) -> None:
         ] + [
             read_progress(db, p.org_id).model_dump(),
             registry.drafting.read_settings(db, p.org_id).model_dump(),
+            capacity_settings.read_settings(p, db).model_dump(),
+            collab_settings.read_collab_settings(p, db).model_dump(),
+            read_timezone(db, p.org_id).model_dump(),
             jobs(db, p.org_id),
         ]
 
@@ -238,6 +278,8 @@ def test_later_failure_rolls_back(db: Session, demo: tuple, name: str) -> None:
             {"function": "complete_setup_step", "args": {"key": "missing"}},
         ],
     )
+    if row.items[0]["risk"] == "high":
+        assert c.apply(db, p, row.id, row.revision).status == "draft"
     with pytest.raises(c.ChangeSetError, match="均已回滚"):
         c.apply(db, p, row.id, row.revision)
     assert state() == before
@@ -251,6 +293,9 @@ def test_later_failure_rolls_back(db: Session, demo: tuple, name: str) -> None:
         "apply_capability_template",
         "set_auto_drafting",
         "update_org_profile",
+        "update_capacity_settings",
+        "update_collab_settings",
+        "update_org_timezone",
     ],
 )
 def test_undo_and_stale(db: Session, demo: tuple, name: str) -> None:
@@ -259,7 +304,11 @@ def test_undo_and_stale(db: Session, demo: tuple, name: str) -> None:
     args = args_for(db, demo, name)
     before = entry.snapshot(db, p, None).model_dump(mode="json")
     row = proposal(db, demo, items=[{"function": name, "args": args}])
-    c.apply(db, p, row.id, row.revision)
+    applied = c.apply(db, p, row.id, row.revision)
+    if row.items[0]["risk"] == "high":
+        assert applied.status == "draft"
+        applied = c.apply(db, p, row.id, row.revision)
+    assert applied.status == "applied"
     reverse = c.undo(db, p, row.id)
     assert reverse.status == "applied" and c.get(db, p, row.id).status == "undone"
     restored = entry.snapshot(db, p, None).model_dump(mode="json")
@@ -411,3 +460,194 @@ def test_dictionary_merge_keeps_unmentioned_capabilities(
     assert len(impact["dictionary"]["added"]) == 1
     assert not impact["dictionary"]["removed"]
     assert not impact["dictionary"]["modified"]
+
+
+@pytest.mark.parametrize(
+    "initial,patch,expected_risk,expected_after",
+    [
+        (
+            ("department_scoped", "manager_routed"),
+            {"visibility_mode": "open", "approval_mode": "manager_routed"},
+            "high",
+            {"visibility_mode": "open", "approval_mode": "manager_routed"},
+        ),
+        (
+            ("department_scoped", "manager_routed"),
+            {"visibility_mode": "department_scoped", "approval_mode": "direct_consent"},
+            "high",
+            {"visibility_mode": "department_scoped", "approval_mode": "direct_consent"},
+        ),
+        (
+            ("department_scoped", "manager_routed"),
+            {"visibility_mode": "open", "approval_mode": "direct_consent"},
+            "high",
+            {"visibility_mode": "open", "approval_mode": "direct_consent"},
+        ),
+        (
+            ("department_scoped", "manager_routed"),
+            {"visibility_mode": "open"},
+            "high",
+            {"visibility_mode": "open", "approval_mode": "manager_routed"},
+        ),
+        (
+            ("open", "direct_consent"),
+            {"visibility_mode": "department_scoped"},
+            "high",
+            {"visibility_mode": "department_scoped", "approval_mode": "direct_consent"},
+        ),
+        (
+            ("open", "direct_consent"),
+            {"visibility_mode": "department_scoped", "approval_mode": "manager_routed"},
+            "normal",
+            {"visibility_mode": "department_scoped", "approval_mode": "manager_routed"},
+        ),
+    ],
+)
+def test_collab_settings_dynamic_risk_and_confirmation(
+    db: Session,
+    demo: tuple,
+    initial: tuple[str, str],
+    patch: dict[str, Any],
+    expected_risk: str,
+    expected_after: dict[str, str],
+) -> None:
+    from app.domains.collab.policy import ApprovalMode, VisibilityMode
+    from app.domains.collab.settings import CollabSettingsInput, save_collab_settings
+
+    p = principal(db, demo)
+    save_collab_settings(
+        p,
+        db,
+        CollabSettingsInput(
+            visibility_mode=VisibilityMode(initial[0]),
+            approval_mode=ApprovalMode(initial[1]),
+        ),
+    )
+    db.commit()
+    row = proposal(
+        db, demo, items=[{"function": "update_collab_settings", "args": patch}]
+    )
+    assert row.items[0]["risk"] == expected_risk
+    assert row.items[0]["after"] == expected_after
+
+    first = c.apply(db, p, row.id, row.revision)
+    if expected_risk == "high":
+        assert first.status == "draft" and first.confirmed_once_at is not None
+        assert collab_settings.read_collab_settings(p, db).model_dump(
+            mode="json", include={"visibility_mode", "approval_mode"}
+        ) == {"visibility_mode": initial[0], "approval_mode": initial[1]}
+        second = c.apply(db, p, row.id, row.revision)
+        assert second.status == "applied"
+    else:
+        assert first.status == "applied"
+
+    assert (
+        collab_settings.read_collab_settings(p, db).model_dump(
+            mode="json", include={"visibility_mode", "approval_mode"}
+        )
+        == expected_after
+    )
+
+
+@pytest.mark.parametrize(
+    "bad_args",
+    [
+        {"enabled": True, "default_allocation_cap_percent": 49},
+        {"enabled": True, "default_allocation_cap_percent": 101},
+        {"enabled": True, "default_allocation_cap_percent": True},
+        {"enabled": True, "default_allocation_cap_percent": "80"},
+        {"enabled": "true", "default_allocation_cap_percent": 70},
+        {"enabled": True, "org_id": "00000000-0000-0000-0000-000000000001"},
+        {"enabled": True, "user_id": "00000000-0000-0000-0000-000000000001"},
+        {"enabled": True, "requester_policy": "everyone"},
+    ],
+)
+def test_capacity_settings_rejects_invalid_args(
+    db: Session, demo: tuple, bad_args: dict[str, Any]
+) -> None:
+    with pytest.raises(c.ChangeSetError) as exc_info:
+        proposal(
+            db, demo, items=[{"function": "update_capacity_settings", "args": bad_args}]
+        )
+    assert exc_info.value.status_code == 422
+
+
+def test_capacity_settings_preserves_merged_fields(db: Session, demo: tuple) -> None:
+    p = principal(db, demo)
+    first = proposal(
+        db,
+        demo,
+        items=[
+            {
+                "function": "update_capacity_settings",
+                "args": {"enabled": True, "default_allocation_cap_percent": 85},
+            }
+        ],
+    )
+    c.apply(db, p, first.id, first.revision)
+    second = proposal(
+        db,
+        demo,
+        items=[{"function": "update_capacity_settings", "args": {"enabled": False}}],
+    )
+    assert second.items[0]["after"] == {
+        "enabled": False,
+        "default_allocation_cap_percent": 85,
+    }
+    c.apply(db, p, second.id, second.revision)
+    assert capacity_settings.read_settings(p, db).model_dump() == {
+        "enabled": False,
+        "default_allocation_cap_percent": 85,
+    }
+
+
+@pytest.mark.parametrize(
+    "bad_args",
+    [
+        {},
+        {"timezone": ""},
+        {"timezone": "Mars/Phobos"},
+        {"timezone": "../UTC"},
+        {"timezone": "x" * 101},
+        {"timezone": "Asia/Tokyo", "org_id": "00000000-0000-0000-0000-000000000001"},
+        {"timezone": "Asia/Tokyo", "extra_field": "nope"},
+    ],
+)
+def test_org_timezone_rejects_invalid_args(
+    db: Session, demo: tuple, bad_args: dict[str, Any]
+) -> None:
+    with pytest.raises(c.ChangeSetError) as exc_info:
+        proposal(
+            db, demo, items=[{"function": "update_org_timezone", "args": bad_args}]
+        )
+    assert exc_info.value.status_code == 422
+
+
+def test_org_timezone_multi_item_transaction(db: Session, demo: tuple) -> None:
+    p = principal(db, demo)
+    multi = proposal(
+        db,
+        demo,
+        items=[
+            {
+                "function": "update_org_timezone",
+                "args": {"timezone": "America/New_York"},
+            },
+            {
+                "function": "update_capacity_settings",
+                "args": {"enabled": True, "default_allocation_cap_percent": 90},
+            },
+        ],
+    )
+    assert c.apply(db, p, multi.id, multi.revision).status == "applied"
+    assert read_timezone(db, p.org_id).timezone == "America/New_York"
+    assert capacity_settings.read_settings(p, db).model_dump() == {
+        "enabled": True,
+        "default_allocation_cap_percent": 90,
+    }
+    assert c.undo(db, p, multi.id).status == "applied"
+    assert read_timezone(db, p.org_id).timezone == "Asia/Shanghai"
+    assert capacity_settings.read_settings(p, db).model_dump() == {
+        "enabled": False,
+        "default_allocation_cap_percent": 70,
+    }

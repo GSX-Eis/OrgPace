@@ -69,7 +69,9 @@ export function ChatComposer({
     for (const file of files) {
       const extension = file.name.split(".").pop()?.toLowerCase() ?? ""
       if (
-        !/^(png|jpe?g|webp|gif|csv|xlsx|txt|md|json|docx|pdf)$/.test(extension)
+        !/^(png|jpe?g|webp|gif|csv|tsv|xlsx|xls|txt|md|json|yaml|yml|docx|pdf)$/.test(
+          extension,
+        )
       )
         problem = t("common.chat.unsupportedFileType")
       else if (
@@ -146,7 +148,7 @@ export function ChatComposer({
         multiple
         hidden
         aria-label={t("common.chat.selectAttachmentsAria")}
-        accept=".png,.jpg,.jpeg,.webp,.gif,.csv,.xlsx,.txt,.md,.json,.docx,.pdf"
+        accept=".png,.jpg,.jpeg,.webp,.gif,.csv,.tsv,.xlsx,.xls,.txt,.md,.json,.yaml,.yml,.docx,.pdf"
         disabled={busy || disabled}
         onChange={(event) => {
           addFiles(Array.from(event.target.files ?? []))

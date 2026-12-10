@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import re
 from collections.abc import Generator
@@ -258,8 +259,39 @@ def test_c1_role_channel(db: Session, env: _Env, role: str, ch: str) -> None:
         assert len(defs) <= 29 and fns == c6
         assert not ({"prepare_plan_proposal", "prepare_leave", "get_demand"} & names)
     else:
-        assert (len(defs) == 29) if role == "admin" else (len(defs) <= 29)
-        assert c6 <= fns and ("prepare_plan_proposal" in names) is (role != "emp_a")
+        assert len(defs) <= 29
+        assert {
+            "get_my_workload",
+            "prepare_workload_request",
+            "list_capacity_departments",
+        } <= names
+        assert not (
+            {
+                "prepare_plan_proposal",
+                "prepare_demand",
+                "prepare_demand_reply",
+                "prepare_demand_response",
+                "prepare_extension_request",
+                "capacity_reference",
+                "list_demands",
+                "get_demand",
+                "get_demand_basis",
+                "list_my_assignments",
+                "list_projects",
+                "get_project",
+            }
+            & names
+        )
+        retained_fns = {"get_named_workload", "prepare_leave", "prepare_team_workload"}
+        forecast_fns = {
+            "get_forecast_config",
+            "prepare_forecast_policy",
+            "prepare_forecast_event",
+        }
+        expected_fns = c6 | retained_fns | (forecast_fns if role != "emp_a" else set())
+        assert fns == expected_fns
+        assert "simulate_plan" not in cd.description
+        assert "prepare_project_draft" not in cd.description
     sess, ws, we, gid = _s(db, p, ch), W2.isoformat(), W2_E.isoformat(), str(env.gid)
     calls = (
         ("inspect_people", {"window_start": ws, "window_end": we}),
@@ -1262,3 +1294,434 @@ def test_r2_b1_b3_bot_draft_payload_isolated(db: Session, env: _Env) -> None:
     _hide(env, pl)
     got = store.resolve_collab_draft_card(db, ea, UUID(str(res["card_id"])))
     assert got is not None and got[1] is not None and got[1]["goal_id"] == gid
+
+
+def test_d1_2_retired_legacy_tools_explicitly_rejected(db: Session, env: _Env) -> None:
+    from app.i18n import use_locale
+
+    _mode(db, env.oid, True, "open")
+    snap = _freeze(db, env.oid)
+    legacy_top_level = (
+        "prepare_plan_proposal",
+        "prepare_demand",
+        "prepare_demand_reply",
+        "prepare_demand_response",
+        "prepare_extension_request",
+        "capacity_reference",
+        "list_demands",
+        "get_demand",
+        "get_demand_basis",
+        "list_my_assignments",
+        "prepare_project_draft",
+        "list_projects",
+        "get_project",
+    )
+    legacy_coord_fns = (
+        "assess_cross_department_feasibility",
+        "read_coordination_context",
+        "inspect_capacity",
+        "search_qualified_candidates",
+        "simulate_plan",
+        "compare_plan_options",
+        "get_approval_status",
+        "prepare_project_draft",
+        "list_projects",
+        "get_project",
+    )
+    for role in ("admin", "owner", "emp_a"):
+        p = _p(db, env, role)
+        for ch in ("web", "feishu", "slack"):
+            sess = _s(db, p, ch)
+            for tool_name in legacy_top_level:
+                cards: list[schemas.Message] = []
+                res = tools.call(db, p, sess, cards, tool_name, {})
+                assert isinstance(res, dict) and "error" in res
+                assert "inspect_people" in str(res["error"])
+                assert "submit_patch_for_confirmation" in str(res["error"])
+                assert not cards
+            for fn_name in legacy_coord_fns:
+                cards = []
+                res = tools.call(
+                    db, p, sess, cards, "coordination", {"function": fn_name}
+                )
+                assert isinstance(res, dict) and "error" in res
+                assert "inspect_people" in str(res["error"])
+                assert "submit_patch_for_confirmation" in str(res["error"])
+                assert not cards
+    with use_locale("en"):
+        p = _p(db, env, "owner")
+        sess = _s(db, p, "web")
+        en_err = tools.call(
+            db, p, sess, [], "coordination", {"function": "simulate_plan"}
+        )
+        assert isinstance(en_err, dict) and "retired" in str(en_err["error"])
+        assert "inspect_people" in str(en_err["error"])
+    assert _freeze(db, env.oid) == snap
+
+
+def test_d1b_4_no_production_env_backdoor_and_4step_prompt_contract(
+    db: Session, env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for mod in (tools, prompts):
+        assert not hasattr(mod, "_PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT")
+        src = inspect.getsource(mod)
+        assert "os.environ" not in src and "os.getenv" not in src
+    monkeypatch.setenv("PHASE5A_LEGACY_BOT_TOOLS_TEST_COMPAT", "1")
+    _mode(db, env.oid, True, "open")
+    p = _p(db, env, "owner")
+    names = {t.name for t in tools.definitions(p, db=db, channel="web")}
+    assert "prepare_plan_proposal" not in names
+    assert "prepare_demand" not in names
+
+    pr = prompts.system_prompt(db, p, "web")
+    for expected in (
+        "inspect_people",
+        "new_goal",
+        "propose_graph_patch",
+        "bottlenecks",
+        "mentor_review",
+        "patch_group",
+        "submit_patch_for_confirmation",
+        "/collab",
+        "get_my_workload",
+        "prepare_workload_request",
+        "prepare_leave",
+        "get_named_workload",
+        "prepare_team_workload",
+        "get_forecast_config",
+        "prepare_forecast_policy",
+        "prepare_forecast_event",
+    ):
+        assert expected in pr
+    for legacy in (
+        "assess_cross_department_feasibility",
+        "simulate_plan",
+        "prepare_plan_proposal",
+        "prepare_demand",
+        "prepare_project_draft",
+        "list_demands",
+        "read_coordination_context",
+        "prepare_extension_request",
+    ):
+        assert legacy not in pr
+
+    _mode(db, env.oid, False)
+    try:
+        off = prompts.system_prompt(db, p, "web")
+        assert "规划与负荷功能未开启" in off
+        assert "inspect_people" not in off
+    finally:
+        _mode(db, env.oid, True)
+
+
+def test_b2_retired_project_draft_does_not_swallow_planning_reply(
+    db: Session, env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from threading import Event as ThreadEvent
+    from types import SimpleNamespace
+
+    from app.domains.model import pi_client
+
+    _mode(db, env.oid, True, "open")
+    owner = _p(db, env, "owner")
+    sess = _s(db, owner, "web")
+    ws, we = W2.isoformat(), W2_E.isoformat()
+    streamed: list[str] = []
+    tool_results: list[tuple[str, Any]] = []
+
+    monkeypatch.setattr(
+        core,
+        "read_setting",
+        lambda _db, _oid: SimpleNamespace(enabled=True, model="synthetic"),
+    )
+    monkeypatch.setattr(
+        core,
+        "model_config",
+        lambda _setting: pi_client.PiModelConfig(
+            provider="openai-compatible",
+            api="openai-completions",
+            id="synthetic",
+            baseUrl="http://127.0.0.1/v1",
+        ),
+    )
+
+    def fake_run_turn(*_args: Any, **kwargs: Any) -> pi_client.TurnResult:
+        on_tool = kwargs["on_tool_call"]
+        retired_res = on_tool(
+            "coordination", {"function": "prepare_project_draft", "arguments": {}}
+        )
+        tool_results.append(("prepare_project_draft", retired_res))
+        ip_res = on_tool(
+            "coordination",
+            {
+                "function": "inspect_people",
+                "arguments": {"window_start": ws, "window_end": we},
+            },
+        )
+        tool_results.append(("inspect_people", ip_res))
+        turn_stream = kwargs.get("stream")
+        if turn_stream is not None:
+            turn_stream.on_text("已读取协作规划事实")
+        return pi_client.TurnResult(
+            text="已读取协作规划事实",
+            stop_reason="stop",
+            model_calls=2,
+            tool_calls=2,
+            session_state={"version": 1, "messages": []},
+        )
+
+    monkeypatch.setattr(core.pi_client, "run_turn", fake_run_turn)
+    stream = pi_client.TurnStream(
+        run_id="b2-regression",
+        on_text=streamed.append,
+        on_tool=lambda *_a: None,
+        cancelled=ThreadEvent(),
+    )
+    resp = core.turn(db, owner, sess.id, "帮我规划一个协作项目", stream=stream)
+
+    assert "error" in tool_results[0][1]
+    assert "inspect_people" in str(tool_results[0][1]["error"])
+    assert "error" not in tool_results[1][1]
+    assert streamed == ["已读取协作规划事实"]
+    assert all(getattr(m, "type", None) != "project_draft_card" for m in resp.messages)
+    texts = [m.text for m in resp.messages if isinstance(m, schemas.TextMessage)]
+    assert texts == ["已读取协作规划事实"]
+    assert "已停用" not in "\n".join(texts)
+
+
+def _wop(
+    gid: str = "g1", wid: str = "nw1", drop: str = "", **kw: Any
+) -> dict[str, JsonValue]:
+    base: dict[str, Any] = {
+        "work_id": wid,
+        "goal_id": gid,
+        "title": "联调",
+        "deliverable": "交付",
+        "window_start": W2.isoformat(),
+        "window_end": W2_E.isoformat(),
+        **kw,
+    }
+    base.pop(drop, None)
+    return {"op": "add_work", "work": base}
+
+
+def _rel(wid: str | None, src: str = "w1", dst: str = "w2") -> dict[str, JsonValue]:
+    r: dict[str, Any] = {
+        "relation_id": str(u()),
+        "relation_type": "work_dependency",
+        "source_id": src,
+        "target_id": dst,
+        "kind": "finish_to_start",
+        "work_id": wid,
+    }
+    return {"op": "add_relation", "relation": r}
+
+
+def test_nere1987_ops_schema_and_sanitized_diagnostics(db: Session, env: _Env) -> None:
+    _mode(db, env.oid, True, "open")
+    own = _p(db, env, "owner")
+    sa, gid = _s(db, own), str(env.gid)
+    cases: list[tuple[list[JsonValue], tuple[str, ...], tuple[str, ...]]] = [
+        ([_wop(drop="deliverable")], ("ops[0](add_work).work.deliverable",), ()),
+        (
+            [{"op": "remove_work", "work_id": "w1", "绝密员工张三": "secret"}],
+            ("ops[0](remove_work)", "unexpected extra field"),
+            ("绝密员工张三", "secret"),
+        ),
+        (
+            [_wop(work_kind="绝密工种李四")],
+            ("ops[0](add_work).work.work_kind", "execution"),
+            ("绝密工种李四",),
+        ),
+        (
+            [_wop(window_start="非日期王五")],
+            ("ops[0](add_work).work.window_start", "YYYY-MM-DD"),
+            ("非日期王五",),
+        ),
+        (
+            [_rel("绝密工作标题赵六")],
+            ("ops[0](add_relation).relation", "work_dependency"),
+            ("绝密工作标题赵六",),
+        ),
+        (
+            [{"op": "秘密操作孙七", "work_id": "w1"}],
+            ("ops[0].op", "add_work"),
+            ("秘密操作孙七",),
+        ),
+    ]
+    for bad_ops, expected_diag, forbidden in cases:
+        err = _cc(db, own, sa, "propose_graph_patch", {"goal_id": gid, "ops": bad_ops})
+        err_text = str(err.get("error", ""))
+        assert err_text and err_text != "协作方案格式有误，请核对后重试"
+        assert all(tok in err_text for tok in expected_diag)
+        assert all(secret not in err_text for secret in forbidden)
+        with pytest.raises(HTTPException) as exc:
+            collab_tools.call_collab_function(
+                db, own, "propose_graph_patch", {"goal_id": gid, "ops": bad_ops}
+            )
+        assert exc.value.status_code == 422
+
+
+def test_nere1987_combined_planning_ops_roundtrip_and_confirm_card(
+    db: Session, env: _Env
+) -> None:
+    _mode(db, env.oid, True, "open")
+    own = _p(db, env, "owner")
+    all_ops = tuple(patch_codec._OP_NAMES.values())
+    for fn in (
+        "propose_graph_patch",
+        "submit_patch_for_confirmation",
+        "analyze_output",
+    ):
+        sj = json.dumps(
+            collab_tools.COLLAB_COORDINATION_FUNCTIONS[fn], ensure_ascii=False
+        )
+        assert _INTERNAL_TERM_RE.search(sj) is None and all(op in sj for op in all_ops)
+    assert all(op in prompts._collab_capacity_prompt(own) for op in all_ops)
+    sa, gid, w1, w2 = _s(db, own), str(env.gid), str(env.w1), str(env.w2)
+    b1_id, new_wid = str(env.users["emp_b1"][1]), str(u())
+    ops: list[JsonValue] = [
+        _wop(gid, new_wid, allocation_percent=20),
+        _rel(None, w1, new_wid),
+        _cmt_op(b1_id, new_wid, 20),
+        {
+            "op": "shift_work_window",
+            "work_id": w2,
+            "delta_days": 0,
+            "shift_commitments": False,
+        },
+    ]
+    assert len(patch_codec.decode_patch(ops).ops) == 4
+    assert "error" not in _cc(
+        db,
+        own,
+        sa,
+        "analyze_output",
+        {"view": "dependency", "goal_ids": [gid], "ops": ops},
+    )
+    pv = _cc(db, own, sa, "propose_graph_patch", {"goal_id": gid, "ops": ops})
+    assert pv["is_feasible"] and pv["verdict"] == "feasible"
+    cards: list[schemas.Message] = []
+    sub = _sp(db, own, sa, cards, gid, ops=ops)
+    assert sub["status"] == "pending" and len(cards) == 1
+    assert (
+        isinstance(cards[0], schemas.CapacityCard) and cards[0].kind == "collab_patch"
+    )
+
+
+def test_mixed_ops_error_keeps_field_diagnostic(db: Session, env: _Env) -> None:
+    _mode(db, env.oid, True, "open")
+    p = _p(db, env, "owner")
+    err = _cc(
+        db,
+        p,
+        _s(db, p),
+        "analyze_output",
+        {"view": "dependency", "delay_days": -1, "ops": [{"op": "remove_work"}]},
+    )
+    detail = str(err["error"])
+    assert "ops[0](remove_work).work_id" in detail and "delay_days" in detail
+
+
+def test_sandbox_meta_position_diagnostic(db: Session, env: _Env) -> None:
+    _mode(db, env.oid, True, "open")
+    p, sa, gid = _p(db, env, "owner"), None, str(env.gid)
+    sa = _s(db, p)
+    for bad in (
+        [
+            {"op": "remove_work", "work_id": str(env.w1)},
+            {"op": "patch_meta", "note": "n"},
+        ],
+        [{"op": "patch_meta", "note": "a"}, {"op": "patch_meta", "note": "b"}],
+    ):
+        err = _cc(
+            db,
+            p,
+            sa,
+            "analyze_output",
+            {"view": "dependency", "goal_ids": [gid], "ops": bad},
+        )
+        detail = str(err["error"])
+        assert (
+            "ops[1]" in detail and "patch_meta" in detail and "first" in detail.lower()
+        )
+
+
+def test_feedback_missing_fields_are_diagnostic(db: Session, env: _Env) -> None:
+    _mode(db, env.oid, True, "open")
+    p = _p(db, env, "owner")
+    sa, gid = _s(db, p), str(env.gid)
+    prompt = prompts._collab_capacity_prompt(p)
+    assert "work_delay" in prompt and "正式" in prompt
+    for op, toks in (
+        ({"op": "inject_rt_feedback", "kind": "work_delay"}, ("work_id", "delay_days")),
+        (
+            {"op": "inject_rt_feedback", "kind": "leave"},
+            ("person_id", "week_start", "capacity_deduction_percent"),
+        ),
+        (
+            {
+                "op": "inject_rt_feedback",
+                "kind": "load_change",
+                "person_id": "p1",
+                "week_start": "2026-06-01",
+                "other_percent": 201,
+            },
+            ("other_percent", "200"),
+        ),
+        ({"op": "inject_rt_feedback", "kind": "person_offboard"}, ("person_id",)),
+    ):
+        err = _cc(
+            db,
+            p,
+            sa,
+            "analyze_output",
+            {"view": "dependency", "goal_ids": [gid], "ops": [op]},
+        )
+        detail = str(err["error"])
+        assert "ops[0]" in detail and all(t in detail for t in toks)
+
+
+@pytest.mark.parametrize("kind", ["split_work", "merge_works"])
+def test_nested_ops_schema_codec_agree_and_confirm_card(
+    db: Session, env: _Env, kind: str
+) -> None:
+    _mode(db, env.oid, True, "open")
+    own = _p(db, env, "owner")
+    gid, w1, w2 = str(env.gid), str(env.w1), str(env.w2)
+    b1_id, nw1, nw2 = str(env.users["emp_b1"][1]), str(u()), str(u())
+    op: dict[str, JsonValue] = (
+        {
+            "op": "split_work",
+            "source_work_id": w1,
+            "new_works": [
+                _wop(
+                    gid, nw1, window_start=W1.isoformat(), window_end=W1_E.isoformat()
+                )["work"],
+                _wop(gid, nw2)["work"],
+            ],
+            "new_relations": [_rel(None, nw1, nw2)["relation"]],
+            "new_commitments": [_cmt_op(b1_id, nw2, 20)["commitment"]],
+        }
+        if kind == "split_work"
+        else {
+            "op": "merge_works",
+            "source_work_ids": [w1, w2],
+            "merged_work": _wop(gid, nw1)["work"],
+            "new_commitments": [_cmt_op(b1_id, nw1, 20)["commitment"]],
+        }
+    )
+    raw: list[JsonValue] = [op]
+    body = collab_tools.AnalyzeOutputInput.model_validate(
+        {"view": "dependency", "ops": raw}
+    )
+    assert body.ops is not None
+    assert patch_codec.decode_patch(
+        collab_tools._dump_ops(body.ops)
+    ) == patch_codec.decode_patch(raw)
+    sa = _s(db, own)
+    pv = _cc(db, own, sa, "propose_graph_patch", {"goal_id": gid, "ops": raw})
+    assert "error" not in pv and pv["is_feasible"]
+    cards: list[schemas.Message] = []
+    assert _sp(db, own, sa, cards, gid, ops=raw)["status"] == "pending"
+    assert len(cards) == 1 and isinstance(cards[0], schemas.CapacityCard)

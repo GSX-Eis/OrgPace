@@ -189,7 +189,7 @@ test("Chinese copy checks the requested region without relaxing translation rule
   await expect(expectChineseCopy(region)).rejects.toThrow("Untranslated")
 })
 
-test("m47: 谁能看到与未匹配 Jira 账号说明文案", async ({ page, request }) => {
+test("m47: 谁能看到与未匹配外部账号说明文案", async ({ page, request }) => {
   await createSourcesOrg(page)
   const csv =
     "工号,姓名,部门,职位,上级工号,邮箱\nCOPY1,合成员工,合成部门,员工,,copy@example.com\n"
@@ -211,11 +211,14 @@ test("m47: 谁能看到与未匹配 Jira 账号说明文案", async ({ page, req
     "数据保存在本企业自己部署的服务器上；存放位置、备份和保留期限请问企业管理员。",
   )
   await page.goto("/admin/identities")
-  const dlg = page.getByRole("dialog", { name: "未匹配 Jira 账号" })
+  const dlg = page.getByRole("dialog", { name: "未匹配外部账号" })
   await expect(
-    dlg.getByText("部分 Jira 账号可能隐藏了邮箱或使用昵称，请核对后再关联。", {
-      exact: true,
-    }),
+    dlg.getByText(
+      "部分外部账号（如 Jira）可能隐藏了邮箱或使用昵称，请核对后再关联。",
+      {
+        exact: true,
+      },
+    ),
   ).toBeVisible()
   await expect(dlg.getByRole("tab", { name: "未关联（0）" })).toBeVisible()
 })

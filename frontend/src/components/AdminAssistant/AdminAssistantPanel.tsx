@@ -9,6 +9,8 @@ import {
   type AdminTurnInput,
   type AdminTurnResponse,
   type AdminUserMessage,
+  type ChangeSetApplied,
+  type ChangeSetPublic,
   type TableCard,
 } from "@/client"
 import {
@@ -101,7 +103,7 @@ function formatCellText(
     : String(value)
 }
 
-function ReadTable({ table }: { table: TableCard }) {
+export function ReadTable({ table }: { table: TableCard }) {
   const { t } = useTranslation()
   const labels: Record<string, string> = {
     id: t("adminAssistant.labels.id"),
@@ -193,23 +195,13 @@ function ReadTable({ table }: { table: TableCard }) {
   const personId = columns.includes("capability_name")
     ? columns.indexOf("employee_id")
     : -1
-  const projectId =
-    table.page === "/capacity" && columns.includes("requesting_department_name")
-      ? columns.indexOf("id")
-      : -1
-  const demandIdIndex =
-    table.page === "/capacity" && columns.includes("capability_name")
-      ? columns.indexOf("id")
-      : -1
-  const canReplyIndex = columns.indexOf("can_reply")
+  const isCapacityTable = table.page === "/capacity"
   const shown = columns
     .map((column, index) => ({ column, index }))
     .filter(
       ({ column, index }) =>
         index !== personId &&
-        index !== projectId &&
-        index !== demandIdIndex &&
-        !(demandIdIndex >= 0 && index === canReplyIndex) &&
+        !(isCapacityTable && (column === "id" || column === "can_reply")) &&
         !(personId >= 0 && ["capability_key", "level"].includes(column)),
     )
 
@@ -234,9 +226,7 @@ function ReadTable({ table }: { table: TableCard }) {
           <tr>
             {shown.map(({ column }) => (
               <th key={column} className="whitespace-nowrap p-2">
-                {projectId >= 0 && column === "title"
-                  ? t("adminAssistant.projectNameColumn")
-                  : (labels[column] ?? t("adminAssistant.infoColumn"))}
+                {labels[column] ?? t("adminAssistant.infoColumn")}
               </th>
             ))}
           </tr>
@@ -254,8 +244,6 @@ function ReadTable({ table }: { table: TableCard }) {
                   column,
                 )
                 const employeeId = row[personId]
-                const project = row[projectId]
-                const demandId = row[demandIdIndex]
                 return (
                   <td
                     key={column}
@@ -270,29 +258,6 @@ function ReadTable({ table }: { table: TableCard }) {
                       >
                         {text}
                       </Link>
-                    ) : column === "title" && typeof project === "string" ? (
-                      <Link
-                        to="/capacity"
-                        search={{ tab: "projects", project }}
-                        className="underline"
-                      >
-                        {text}
-                      </Link>
-                    ) : column === "capability_name" &&
-                      typeof demandId === "string" ? (
-                      <Link
-                        to="/capacity"
-                        search={{
-                          tab:
-                            row[canReplyIndex] === true
-                              ? "incoming"
-                              : "outgoing",
-                          demand: demandId,
-                        }}
-                        className="underline"
-                      >
-                        {text}
-                      </Link>
                     ) : (
                       text
                     )}
@@ -303,18 +268,14 @@ function ReadTable({ table }: { table: TableCard }) {
           ))}
         </tbody>
       </table>
-      <Link
-        to={table.page}
-        search={projectId >= 0 ? { tab: "projects" } : undefined}
-        className="underline"
-      >
+      <Link to={table.page} className="underline">
         {t("adminAssistant.openPage")}
       </Link>
     </div>
   )
 }
 
-function displayInput(
+export function displayInput(
   body: AdminUserMessage,
   hiddenText: string,
 ): AdminUserMessage {
@@ -323,6 +284,94 @@ function displayInput(
   )
     ? { ...body, text: hiddenText }
     : body
+}
+
+export function AdminAssistantMessageCards({
+  orgId,
+  sessionId,
+  messages,
+  busy,
+  onUploaded,
+  onUploading,
+  suppressOneTime,
+  onChangeSetApplied,
+  onChangeSetDiscarded,
+}: {
+  orgId: string
+  sessionId: string
+  messages: AdminTurnResponse["messages"]
+  busy: boolean
+  onUploaded: (response: AdminTurnResponse) => void
+  onUploading: (busy: boolean) => void
+  suppressOneTime?: boolean
+  onChangeSetApplied?: (
+    data: ChangeSetPublic,
+    oneTime: NonNullable<ChangeSetApplied["one_time"]>,
+  ) => void
+  onChangeSetDiscarded?: (data: ChangeSetPublic) => void
+}) {
+  return messages.map((message, i) =>
+    message.type === "setup_checklist" || message.type === "setup_form" ? (
+      <SetupCard
+        key={i}
+        orgId={orgId}
+        showCompanyEditor={
+          message.type === "setup_checklist" &&
+          !messages.some(
+            (card) => card.type === "setup_form" && card.step === "org_profile",
+          )
+        }
+        step={message.type === "setup_form" ? message.step : undefined}
+      />
+    ) : message.type === "link" ? (
+      <Link
+        key={i}
+        to={message.page}
+        className="block rounded-xl border p-4 underline"
+      >
+        {message.title}
+      </Link>
+    ) : message.type === "file_upload" ? (
+      <FileUploadCard
+        key={i}
+        orgId={orgId}
+        sessionId={sessionId}
+        card={message}
+        disabled={busy}
+        onUploaded={onUploaded}
+        onUploading={onUploading}
+      />
+    ) : message.type === "file_preview" ? (
+      <div key={i} className="rounded-xl border bg-background p-4">
+        {"counts" in message.preview ? (
+          <FileSummaryPreview preview={message.preview} />
+        ) : (
+          <RosterPreview preview={message.preview} />
+        )}
+      </div>
+    ) : message.type === "admin_change_set" ? (
+      <ChangeSetCard
+        key={i}
+        orgId={orgId}
+        changeSet={message.change_set}
+        disabled={busy}
+        suppressOneTime={suppressOneTime}
+        onApplied={onChangeSetApplied}
+        onDiscarded={onChangeSetDiscarded}
+      />
+    ) : message.type === "secret_input" ? (
+      <SecretInputCard key={i} orgId={orgId} card={message} disabled={busy} />
+    ) : message.type === "table" ? (
+      <ReadTable key={i} table={message} />
+    ) : (
+      <BotMessage
+        key={i}
+        message={message}
+        disabled={busy}
+        onAction={() => {}}
+      />
+    ),
+  )
 }
 
 export function AdminAssistantPanel({
@@ -634,92 +683,28 @@ export function AdminAssistantPanel({
           stopped={stream.stopped}
           renderMessage={(entry, index) => (
             <div key={`${sessionId}:${index}`} className="space-y-4">
-              {"messages" in entry.payload
-                ? entry.payload.messages.map((message, i) =>
-                    message.type === "setup_checklist" ||
-                    message.type === "setup_form" ? (
-                      <SetupCard
-                        key={i}
-                        orgId={orgId}
-                        showCompanyEditor={
-                          message.type === "setup_checklist" &&
-                          "messages" in entry.payload &&
-                          !entry.payload.messages.some(
-                            (card) =>
-                              card.type === "setup_form" &&
-                              card.step === "org_profile",
-                          )
-                        }
-                        step={
-                          message.type === "setup_form"
-                            ? message.step
-                            : undefined
-                        }
-                      />
-                    ) : message.type === "link" ? (
-                      <Link
-                        key={i}
-                        to={message.page}
-                        className="block rounded-xl border p-4 underline"
-                      >
-                        {message.title}
-                      </Link>
-                    ) : message.type === "file_upload" ? (
-                      <FileUploadCard
-                        key={i}
-                        orgId={orgId}
-                        sessionId={sessionId!}
-                        card={message}
-                        disabled={busy}
-                        onUploaded={uploaded}
-                        onUploading={setUploading}
-                      />
-                    ) : message.type === "file_preview" ? (
-                      <div
-                        key={i}
-                        className="rounded-xl border bg-background p-4"
-                      >
-                        {"counts" in message.preview ? (
-                          <FileSummaryPreview preview={message.preview} />
-                        ) : (
-                          <RosterPreview preview={message.preview} />
-                        )}
-                      </div>
-                    ) : message.type === "admin_change_set" ? (
-                      <ChangeSetCard
-                        key={i}
-                        orgId={orgId}
-                        changeSet={message.change_set}
-                        disabled={busy}
-                      />
-                    ) : message.type === "secret_input" ? (
-                      <SecretInputCard
-                        key={i}
-                        orgId={orgId}
-                        card={message}
-                        disabled={busy}
-                      />
-                    ) : message.type === "table" ? (
-                      <ReadTable key={i} table={message} />
-                    ) : (
-                      <BotMessage
-                        key={i}
-                        message={message}
-                        disabled={busy}
-                        onAction={() => {}}
-                      />
-                    ),
-                  )
-                : entry.payload.text}
+              {"messages" in entry.payload ? (
+                <AdminAssistantMessageCards
+                  orgId={orgId}
+                  sessionId={sessionId!}
+                  messages={entry.payload.messages}
+                  busy={busy}
+                  onUploaded={uploaded}
+                  onUploading={setUploading}
+                />
+              ) : (
+                entry.payload.text
+              )}
             </div>
           )}
         />
         {setupIntro &&
           !pendingMessage &&
           available &&
-          setup.data?.steps
-            .filter((step) => step.required)
-            .every((step) => step.status === "completed") && (
+          setup.data?.model_status === "completed" &&
+          setup.data.steps.some(
+            (step) => step.key === "org_profile" && step.status === "completed",
+          ) && (
             <Button
               disabled={busy}
               onClick={() => {

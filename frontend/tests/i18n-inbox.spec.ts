@@ -8,9 +8,8 @@ import {
   test,
 } from "@playwright/test"
 import { checkNoChinese } from "../scripts/check-no-chinese"
-import type { EmployeeAccount, InboxList } from "../src/client"
+import type { EmployeeAccount } from "../src/client"
 import { expectEnglishCopy } from "./utils/copy"
-import { seedLegacyAcceptedDemand } from "./utils/legacyCapacity"
 
 test.use({
   storageState: { cookies: [], origins: [] },
@@ -255,12 +254,7 @@ async function setupInboxOrg(request: APIRequestContext) {
       ],
     },
   )
-  await api(
-    `${base}/capacity-settings`,
-    root,
-    { enabled: true, requester_policy: "everyone" },
-    "PUT",
-  )
+  await api(`${base}/capacity-settings`, root, { enabled: true }, "PUT")
 
   return { admin, base, root, api, person, tokens }
 }
@@ -284,25 +278,17 @@ async function openAs(
   await page.goto(dest)
 }
 
-test("inbox language switch, English capacity links, and redacted delegated extension receipt work end-to-end", async ({
+test("inbox language switch and English workload links work end-to-end", async ({
   page,
   request,
 }) => {
   test.setTimeout(120_000)
-  const { admin, base, root, api, person, tokens } =
-    await setupInboxOrg(request)
-  const reqToken = tokens.get("A01")!
-  const vpToken = tokens.get("D01")!
+  const { admin, base, api, tokens } = await setupInboxOrg(request)
   const mgrToken = tokens.get("M01")!
   const empToken = tokens.get("E01")!
-  const lenderToken = tokens.get("L01")!
 
   const meWeeks = await api(`${base}/capacity/workloads/me`, mgrToken)
   const monday = meWeeks.weeks[0].week_start as string
-  const addDays = (iso: string, days: number) =>
-    new Date(Date.parse(`${iso}T12:00:00Z`) + days * 86400000)
-      .toISOString()
-      .slice(0, 10)
 
   // 1. Employee submits a workload adjustment request -> manager receives bilingual inbox notification.
   const wlReq = await api(`${base}/capacity/workloads/me/requests`, empToken, {
@@ -375,159 +361,4 @@ test("inbox language switch, English capacity links, and redacted delegated exte
   await expect(enDetail).toContainText("Approved")
   await expect(enDetail).toContainText("Request reason: Q4 platform delivery")
   await expectEnglishCopy(page.locator("main"))
-
-  // 2. Borrow request notification in EN routes to /reviews?type=borrow.
-  await api(
-    `${base}/capacity/weeks`,
-    lenderToken,
-    {
-      items: [{ employee_id: person("B01").id, other_percent: 0 }],
-      start_week: monday,
-      end_week: addDays(monday, 14),
-    },
-    "PUT",
-  )
-  const borrowDemand = await api(`${base}/capacity/demands`, reqToken, {
-    requesting_department_id: person("A01").department!.id,
-    target_department_id: person("M01").department!.id,
-    capability_key: "delivery",
-    headcount: 1,
-    allocation_percent: 70,
-    window_start: monday,
-    window_end: addDays(monday, 13),
-    description: "Need support capacity for release",
-  })
-  const planCase = await api(
-    `${base}/planning/demands/${borrowDemand.id}/cases`,
-    mgrToken,
-    {},
-  )
-  const borrowOption = planCase.options.find(
-    (option: { kind: string }) => option.kind === "borrow",
-  )
-  expect(borrowOption).toBeTruthy()
-  await api(`${base}/capacity/demands/${borrowDemand.id}/reply`, mgrToken, {
-    option_id: borrowOption.id,
-    revision: borrowDemand.revision,
-    outcome: "partial",
-    text: "Borrow one engineer from Support",
-    lender_department_id: person("L01").department!.id,
-    borrow_headcount: 1,
-  })
-
-  await openAs(page, admin.org_id, lenderToken, "en", "/inbox")
-  const enBorrowItem = enInboxList
-    .getByRole("listitem")
-    .filter({ hasText: "Borrow request (Delivery," })
-    .first()
-  await expect(enBorrowItem).toBeVisible()
-  await enBorrowItem.getByRole("button").click()
-  await expectEnglishCopy(page.locator("main"))
-  await enDetail.getByRole("link", { name: "View pending reviews" }).click()
-  await expect(page).toHaveURL(/\/reviews\?type=borrow/)
-
-  // 3. Restricted delegated extension receipt in EN shows only the English redacted text.
-  const extDemand = await api(`${base}/capacity/demands`, reqToken, {
-    requesting_department_id: person("A01").department!.id,
-    target_department_id: person("D01").department!.id,
-    capability_key: "delivery",
-    headcount: 1,
-    allocation_percent: 30,
-    window_start: monday,
-    window_end: addDays(monday, 20),
-    description: "Backend extension scope test",
-  })
-  await api(`${base}/capacity/demands/${extDemand.id}/reply`, vpToken, {
-    revision: extDemand.revision,
-    outcome: "can_do",
-    start_date: monday,
-    end_date: addDays(monday, 20),
-    text: "Engineering can take this",
-  })
-  await seedLegacyAcceptedDemand(request, admin.org_id, extDemand.id, root)
-  await api(
-    `${base}/capacity/weeks`,
-    vpToken,
-    {
-      items: [{ employee_id: person("E01").id, other_percent: 0 }],
-      start_week: monday,
-      end_week: addDays(monday, 28),
-    },
-    "PUT",
-  )
-  const assignment = await api(
-    `${base}/capacity/demands/${extDemand.id}/assignments`,
-    vpToken,
-    {
-      employee_id: person("E01").id,
-      allocation_percent: 30,
-      start_date: monday,
-      outside_basis: true,
-      due_date: addDays(monday, 10),
-    },
-  )
-
-  // Move M01 out of Acme/Engineering to Acme/Marketing while E01 still reports to M01.
-  const movePreview = await api(`${base}/roster/single-change`, root, {
-    kind: "transfer",
-    employee_id: person("M01").id,
-    department: "Acme/Marketing",
-    title: "Cross-dept Manager",
-  })
-  await api(`${base}/roster/imports/${movePreview.id}/apply`, root, {
-    base_revision: movePreview.base_revision,
-  })
-
-  const extReq = await api(
-    `${base}/capacity/assignments/${assignment.id}/extension-requests`,
-    empToken,
-    {
-      requested_due_date: addDays(monday, 14),
-      reason: "SECRET_EXTENSION_REASON",
-    },
-  )
-  await api(
-    `${base}/capacity/extension-requests/${extReq.id}/decision`,
-    vpToken,
-    { approve: false, note: "SECRET_EXTENSION_NOTE" },
-  )
-
-  const redactedEn =
-    "An extension request was reviewed on your behalf by a senior reviewer; details are hidden due to target department visibility scope."
-  await openAs(page, admin.org_id, mgrToken, "en", "/inbox")
-  const redactedItem = enInboxList
-    .getByRole("listitem")
-    .filter({ hasText: redactedEn })
-    .first()
-  await expect(redactedItem).toBeVisible()
-  await redactedItem.getByRole("button").click()
-  await expect(enDetail).toContainText(redactedEn)
-  await expect(enInboxList).not.toContainText("Carol Eng")
-  await expect(enInboxList).not.toContainText("SECRET_EXTENSION_REASON")
-  await expect(enDetail).not.toContainText("Carol Eng")
-  await expect(enDetail).not.toContainText("SECRET_EXTENSION_REASON")
-  await expect(enDetail).not.toContainText("SECRET_EXTENSION_NOTE")
-  await expectEnglishCopy(page.locator("main"))
-
-  const mgrInboxRes = await request.get(`${base}/me/inbox`, {
-    headers: { Authorization: `Bearer ${mgrToken}`, "Accept-Language": "en" },
-  })
-  expect(mgrInboxRes.ok()).toBeTruthy()
-  const mgrInbox: InboxList = await mgrInboxRes.json()
-  const redactedApiItem = mgrInbox.data.find(
-    (entry) => entry.message === redactedEn,
-  )
-  expect(redactedApiItem).toBeTruthy()
-  expect(redactedApiItem?.extension_request_id).toBeNull()
-  const detailRes = await request.get(
-    `${base}/me/inbox/${redactedApiItem!.id}`,
-    {
-      headers: { Authorization: `Bearer ${mgrToken}`, "Accept-Language": "en" },
-    },
-  )
-  expect(detailRes.ok()).toBeTruthy()
-  const detailJson = await detailRes.json()
-  expect(detailJson.item.message).toBe(redactedEn)
-  expect(detailJson.item.extension_request_id).toBeNull()
-  expect(detailJson.extension_request).toBeNull()
 })

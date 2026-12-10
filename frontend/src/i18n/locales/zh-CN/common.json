@@ -36,6 +36,7 @@
   },
   "nav": {
     "spaces": {
+      "onboarding": "启动",
       "collab": "协同",
       "org": "组织",
       "plan": "规划",
@@ -44,14 +45,18 @@
     "groups": {
       "membersAndOrg": "成员与架构",
       "capabilitiesAndRules": "能力与规则",
+      "goalsAndSchedule": "目标与排期",
+      "workload": "负荷",
       "personal": "个人",
       "orgAdmin": "企业管理"
     },
     "items": {
+      "onboardingLaunchpad": "启动画布",
       "aiAssistant": "AI 助手",
       "inbox": "收件箱",
       "reviews": "待审批",
-      "goalsAndCollab": "目标与协作",
+      "schedule": "排期",
+      "goals": "目标",
       "myProfile": "我的画像",
       "employees": "员工",
       "myTeam": "我的团队",
@@ -76,7 +81,7 @@
     "titles": {
       "employeeDetail": "员工详情",
       "capacityAndWorkload": "协作与负荷",
-      "goalsAndCollab": "目标与协作",
+      "commandCenterPlan": "规划",
       "findPeople": "找人",
       "oauthConsent": "应用授权"
     },

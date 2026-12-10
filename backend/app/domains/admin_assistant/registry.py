@@ -52,16 +52,6 @@ from app.domains.capability import department as department_capabilities
 from app.domains.capability import search
 from app.domains.capability.service import read_editor
 from app.domains.capability.templates import template_names
-from app.domains.capacity.demand import get_demand, list_demands
-from app.domains.capacity.demand_schemas import (
-    DemandIdInput,
-    DemandListInput,
-    ProjectIdInput,
-)
-from app.domains.capacity.project import get_project
-from app.domains.capacity.settings import CapacityNotFound
-from app.domains.capacity.settings import read_settings as read_capacity_settings
-from app.domains.capacity.tools import list_projects
 from app.domains.change_request.handover import withdraw_deactivated_requests
 from app.domains.chat_runtime import settings as bot
 from app.domains.drafting import settings as drafting
@@ -488,42 +478,6 @@ FUNCTIONS = {
             "POST /im-settings/{platform}/test",
         ),
         _f(
-            "list_projects",
-            "more",
-            "查看多角色项目列表",
-            NoArgs,
-            lambda d, p, a: list_projects(p, d),
-            "/capacity",
-            "GET /capacity/projects",
-        ),
-        _f(
-            "get_project",
-            "more",
-            "查看多角色项目详情、角色承接状态与排程延期影响",
-            ProjectIdInput,
-            lambda d, p, a: get_project(p, d, a.project_id),
-            "/capacity",
-            "GET /capacity/projects/{project_id}",
-        ),
-        _f(
-            "list_demands",
-            "more",
-            "查看部门需求列表和状态，可按收发方向和状态筛选",
-            DemandListInput,
-            lambda d, p, a: list_demands(p, d, **a.model_dump()),
-            "/capacity",
-            "GET /capacity/demands",
-        ),
-        _f(
-            "get_demand",
-            "more",
-            "查看部门需求详情、历史记录与处理状态",
-            DemandIdInput,
-            lambda d, p, a: get_demand(p, d, a.demand_id, include_previous=True),
-            "/capacity",
-            "GET /capacity/demands/{demand_id}",
-        ),
-        _f(
             "list_audit_events",
             "more",
             "查看操作审计记录",
@@ -783,18 +737,6 @@ def _table(function: AdminFunction, data: Any) -> TableCard | None:
     if not isinstance(rows, list):
         return None
     columns = list(rows[0]) if rows else []
-    if rows and function.name == "list_demands":
-        columns = [
-            "id",
-            "can_reply",
-            "capability_name",
-            "headcount",
-            "allocation_percent",
-            "window_start",
-            "window_end",
-            "status",
-            "created_at",
-        ]
     return TableCard(
         queried_at=utc_now(),
         title=tr(function.description),
@@ -834,19 +776,6 @@ async def admin_read(
         }
     except HTTPException as error:
         # Never echo arbitrary service details (including rejected input) to the model.
-        if (
-            isinstance(error, CapacityNotFound)
-            and function
-            in ("list_projects", "get_project", "list_demands", "get_demand")
-            and not read_capacity_settings(principal, db).enabled
-        ):
-            return {
-                "data": {
-                    "error": tr(
-                        "规划与负荷功能未开启，如需使用请先在负荷与需求规则中开启"
-                    )
-                }
-            }
         message = (
             tr("找不到该记录")
             if error.status_code == 404
@@ -858,8 +787,6 @@ async def admin_read(
 
 
 NOT_FOR_ASSISTANT = {
-    ("GET", "/update-settings/timezone"): "企业时区仅在定期提醒页面设置",
-    ("PUT", "/update-settings/timezone"): "企业时区仅在定期提醒页面设置",
     ("GET", "/accounts/unlinked"): "员工列表的仅账号筛选，助手沿用现有账号和角色查询",
     (
         "POST",

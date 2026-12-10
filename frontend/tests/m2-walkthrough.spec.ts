@@ -50,6 +50,7 @@ test("M2: roster, Jira and PLM, identities, model, employee evidence", async ({
     process.env.JIRA_TEST_URL ?? "http://mock-jira:8080/qiguang-aiot",
     "jira-admin@example.com",
     "mock-cloud-token",
+    "2025-06-01",
   )
   await syncJira(page)
   await page.getByRole("button", { name: "关闭", exact: true }).click()
@@ -86,11 +87,18 @@ test("M2: roster, Jira and PLM, identities, model, employee evidence", async ({
   await page.getByRole("button", { name: /确认所选候选/ }).click()
   await expect(page.getByRole("status")).toContainText("已补充")
   await page.goto("/")
-  await expect(page).toHaveURL(/\/assistant\?mode=admin&session=/)
-  await page.getByRole("button", { name: "完成模型配置", exact: true }).click()
+  await expect(page).toHaveURL("/onboarding")
+  await page
+    .getByRole("button", { name: "启用并展开里程碑 2", exact: true })
+    .click()
   await expect(page.getByRole("alert")).toContainText("模型")
   await configureModel(page, modelUrl)
-  await page.getByRole("button", { name: "完成模型配置", exact: true }).click()
+  await page
+    .getByRole("button", { name: "启用并展开里程碑 2", exact: true })
+    .click()
+  await expect(
+    page.getByRole("button", { name: "跳过剩余，先进入工作台", exact: true }),
+  ).toBeEnabled()
   await page.goto("/admin/rules?tab=approval")
   await expect(
     page.getByRole("link", { name: "审批规则", exact: true }),

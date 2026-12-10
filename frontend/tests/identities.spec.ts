@@ -254,7 +254,7 @@ for (const username of ["manager.platform", "employee.platform"]) {
         : "/assistant",
     )
     await expect(
-      page.getByRole("dialog", { name: "未匹配 Jira 账号", exact: true }),
+      page.getByRole("dialog", { name: "未匹配外部账号", exact: true }),
     ).toHaveCount(0)
     await expect
       .poll(() => page.evaluate(() => localStorage.getItem("current_org_id")))

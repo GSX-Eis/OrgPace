@@ -22,7 +22,7 @@ from app.domains.bot.admission import (
     BotRateLimited,
 )
 from app.domains.bot.models import BotSetting
-from app.domains.bot.presentation import DEADLINE_MESSAGE
+from app.domains.bot.presentation import DEADLINE_MESSAGE, LIMIT_EXCEEDED_MESSAGE
 from app.domains.bot.prompts import request_states
 from app.domains.bot.schemas import QuestionAction, RequestAction
 from app.domains.change_request import employee
@@ -431,7 +431,7 @@ def test_fixed_errors(
         assert db.get(ModelSetting, p.org_id).paused_until > utc_now()
 
 
-@pytest.mark.parametrize("code", ["deadline", "upstream_unavailable"])
+@pytest.mark.parametrize("code", ["deadline", "limit_exceeded", "upstream_unavailable"])
 def test_model_failure_logs_only_metadata(
     demo: tuple,
     db: Session,
@@ -450,9 +450,14 @@ def test_model_failure_logs_only_metadata(
     monkeypatch.setattr(core.pi_client, "run_turn", fail)
     response = core.turn(db, p, session.id, "synthetic-input-secret")
     assert response.messages[0].type == "text"
-    assert response.messages[0].text == (
-        DEADLINE_MESSAGE if code == "deadline" else "模型服务暂时不可用，请稍后重试"
+    expected_msg = (
+        DEADLINE_MESSAGE
+        if code == "deadline"
+        else LIMIT_EXCEEDED_MESSAGE
+        if code == "limit_exceeded"
+        else "模型服务暂时不可用，请稍后重试"
     )
+    assert response.messages[0].text == expected_msg
     records = [r for r in caplog.records if r.name == core.__name__]
     assert len(records) == 1
     record = records[0]
@@ -464,6 +469,15 @@ def test_model_failure_logs_only_metadata(
     assert "synthetic-input-secret" not in record.getMessage()
     assert "synthetic-reply-secret" not in record.getMessage()
     assert "synthetic-api-key" not in record.getMessage()
+    if code == "limit_exceeded":
+        assert "模型服务暂时不可用" not in response.messages[0].text
+        from app.i18n import tr, use_locale
+
+        with use_locale("en"):
+            en_resp = core.turn(db, p, session.id, "synthetic-input-secret")
+            assert en_resp.messages[0].type == "text"
+            assert en_resp.messages[0].text == tr(LIMIT_EXCEEDED_MESSAGE)
+            assert "temporarily unavailable" not in en_resp.messages[0].text.lower()
 
 
 def test_no_model_and_http_scope(
@@ -637,3 +651,84 @@ def test_tool_error_rolls_back_only_failed_tool(
     assert session.turn_count == 4
     db.commit()
     assert db.get(type(session), session.id).turn_count == 4
+
+
+def test_stream_read_tool_ends_transaction(
+    demo: tuple, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from threading import Event
+
+    from app.domains.model.pi_client import TurnStream
+
+    p = principal_for(db, demo[1]["E02"].org_id)
+    enable(db, p.org_id)
+    row = store.create_session(db, p)
+
+    def model(*_args: object, **kwargs: object) -> TurnResult:
+        result = kwargs["on_tool_call"]("get_my_requests", {})
+        assert "error" not in result
+        assert not db.in_transaction()
+        return TurnResult(text="完成", stop_reason="stop", model_calls=2, tool_calls=1)
+
+    monkeypatch.setattr(core.pi_client, "run_turn", model)
+    stream = TurnStream("read", lambda _: None, lambda *_: None, Event())
+    assert (
+        core.turn(db, p, row.id, "查询请求", stream=stream).messages[0].text == "完成"
+    )
+
+
+@pytest.mark.parametrize("outcome", ["stop", "deadline", "cancelled"])
+def test_write_tool_retains_turn_transaction_across_later_read_tool(
+    demo: tuple,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+) -> None:
+    from threading import Event
+
+    from sqlmodel import select
+
+    from app.domains.capability.models import CapabilityProposal
+    from app.domains.model.pi_client import TurnCancelled, TurnStream
+
+    p = principal_for(db, demo[1]["E02"].org_id)
+    enable(db, p.org_id)
+    row = store.create_session(db, p)
+    stream = TurnStream("write-then-read", lambda _: None, lambda *_: None, Event())
+
+    def model(*_args: object, **kwargs: object) -> TurnResult:
+        on_tool = kwargs["on_tool_call"]
+        res = on_tool(
+            "suggest_capability",
+            {
+                "name": "系统架构治理",
+                "description": "跨团队架构评审",
+                "reason": "工作需要",
+            },
+        )
+        assert "error" not in res
+        assert db.in_transaction()
+        profile = on_tool("get_my_profile", {})
+        assert "error" not in profile
+        assert db.in_transaction()
+        if outcome == "deadline":
+            raise ModelUnavailable(code="deadline")
+        if outcome == "cancelled":
+            raise TurnCancelled()
+        return TurnResult(
+            text="已保留", stop_reason="stop", model_calls=2, tool_calls=2
+        )
+
+    monkeypatch.setattr(core.pi_client, "run_turn", model)
+    response = core.turn(db, p, row.id, "提建议再看画像", stream=stream)
+    db.rollback()
+    proposals = db.exec(
+        select(CapabilityProposal).where(CapabilityProposal.org_id == p.org_id)
+    ).all()
+    assert len(proposals) == (1 if outcome == "stop" else 0)
+    if outcome == "cancelled":
+        assert response.messages == []
+    elif outcome == "stop":
+        assert response.messages[0].text == "已保留"
+    else:
+        assert response.messages[0].text.startswith(DEADLINE_MESSAGE)

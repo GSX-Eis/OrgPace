@@ -125,7 +125,7 @@ export async function setupProjectManagers(
   }
   await api(
     `${base}/capacity-settings`,
-    { enabled: true, requester_policy: "managers" },
+    { enabled: true },
     admin.access_token,
     "PUT",
   )

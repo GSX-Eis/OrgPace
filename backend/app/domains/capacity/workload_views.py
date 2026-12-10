@@ -1,16 +1,18 @@
 from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, timedelta
-from uuid import UUID
+from datetime import date, datetime, timedelta
+from typing import Any
+from uuid import NAMESPACE_URL, UUID, uuid5
 
-from sqlalchemy.engine import Row
-from sqlalchemy.orm import Bundle
-from sqlmodel import Session, case, col, func, or_, select
+from pydantic import JsonValue
+from sqlmodel import Session, col, func, select
 
 from app.authz.deps import get_org_principal
 from app.authz.policies import employee_scope_clause
 from app.authz.principal import Principal
 from app.domains.base import utc_now
+from app.domains.capability import models as capm
 from app.domains.capacity import calendar
 from app.domains.capacity.common import (
     CapacityForbidden,
@@ -21,18 +23,12 @@ from app.domains.capacity.common import (
     user_names,
 )
 from app.domains.capacity.models import (
-    AssignmentStatus,
-    CapacityApproval,
-    CapacityAssignment,
-    CapacityDemand,
-    CapacityProject,
-    CapacityProposal,
-    CapacityProposalLine,
     CapacityRequestStatus,
+    CapacitySetting,
     CapacityUnavailability,
     CapacityWeek,
     CapacityWorkloadRequest,
-    ProposalStatus,
+    VisibilityMode,
 )
 from app.domains.capacity.schemas import (
     LastConfirmed,
@@ -44,6 +40,8 @@ from app.domains.capacity.schemas import (
     WorkloadRequestPublic,
     WorkloadUnavailabilitySegment,
 )
+from app.domains.collab import models as cm
+from app.domains.collab.graph_store import _puuid, load_pending_holds
 from app.domains.org.models import (
     Department,
     Employee,
@@ -51,6 +49,7 @@ from app.domains.org.models import (
     OrgMembership,
 )
 from app.domains.review.routing import can_review, review_participants
+from app.i18n import tr
 from app.models import User
 
 AVAILABLE_BELOW = 80
@@ -63,22 +62,72 @@ class WorkloadSegments:
     unavailabilities: list[WorkloadUnavailabilitySegment] = field(default_factory=list)
 
 
-def _can_view_borrow_segment(
+def _can_view_goal_segment(
     principal: Principal,
+    vis: VisibilityMode,
     subject: Employee,
-    lender_department_id: UUID,
-    requester_user_id: UUID,
-    requesting_department_id: UUID,
-    target_department_id: UUID,
+    owner_user_id: UUID,
+    dept_id: UUID | None,
 ) -> bool:
-    managed = principal.managed_department_ids
-    return subject.id == principal.employee_id or (
-        lender_department_id in managed
-        and subject.department_id in managed
-        and principal.user_id != requester_user_id
-        and requesting_department_id not in managed
-        and target_department_id not in managed
+    if (
+        vis == VisibilityMode.OPEN
+        or principal.is_org_admin
+        or principal.employee_id == subject.id
+        or (principal.user_id is not None and principal.user_id == owner_user_id)
+    ):
+        return True
+    return dept_id is not None and dept_id in principal.managed_department_ids
+
+
+def _cap_label(
+    reqs: Sequence[Mapping[str, JsonValue]] | None,
+    role: str,
+    names: Mapping[str, str],
+) -> str:
+    keys = [
+        str(r["key"])
+        for r in (reqs or ())
+        if isinstance(r, Mapping) and isinstance(r.get("key"), str)
+    ]
+    return " / ".join(dict.fromkeys(names.get(k, k) for k in keys)) if keys else role
+
+
+def _seg_title(goal_title: str, work_title: str, fallback: str) -> str:
+    gt, wt = goal_title.strip(), work_title.strip()
+    return (
+        (wt if gt == wt else f"{gt} · {wt}") if (gt and wt) else (wt or gt or fallback)
     )
+
+
+def _patch_work_meta(
+    ops: Sequence[Mapping[str, JsonValue]],
+) -> dict[str, tuple[str, list[dict[str, JsonValue]]]]:
+    meta: dict[str, tuple[str, list[dict[str, JsonValue]]]] = {}
+    for op in ops:
+        k = str(op.get("op") or op.get("kind") or op.get("type") or "").lower()
+        items: Sequence[Any] = ()
+        if k in {"add_work", "addwork"}:
+            items = [op.get("work") if isinstance(op.get("work"), Mapping) else op]
+        elif k in {"split_work", "splitwork"} and isinstance(
+            ws := op.get("new_works") or op.get("works"), list
+        ):
+            items = ws
+        elif k in {"merge_works", "mergeworks"}:
+            items = [op.get("merged_work") or op.get("work")]
+        for raw in items:
+            if not isinstance(raw, Mapping):
+                continue
+            wid = raw.get("work_id") or raw.get("id")
+            if isinstance(wid, str) and wid:
+                t = raw.get("title")
+                reqs = raw.get("required_capabilities")
+                meta[wid] = (
+                    t.strip() if isinstance(t, str) else "",
+                    [r for r in reqs if isinstance(r, dict)]
+                    if isinstance(reqs, list)
+                    else [],
+                )
+    return meta
 
 
 def workload_segments(
@@ -87,158 +136,14 @@ def workload_segments(
     employees_by_id: dict[UUID, Employee],
     start: date,
     end: date,
+    *,
+    now: datetime | None = None,
 ) -> dict[UUID, WorkloadSegments]:
     ids = list(employees_by_id)
     if not ids:
         return {}
     org_id = principal.org_id
-    labels = (
-        select(
-            CapacityDemand.id,
-            CapacityDemand.capability_name,
-            col(Department.name).label("department_name"),
-            case(
-                (
-                    col(CapacityProject.title).is_not(None),
-                    col(CapacityProject.title) + " · " + col(CapacityDemand.role_name),
-                ),
-                else_=col(CapacityDemand.capability_name),
-            ).label("title"),
-        )
-        .add_columns(
-            col(CapacityDemand.requester_user_id),
-            col(CapacityDemand.requesting_department_id),
-            col(CapacityDemand.target_department_id),
-        )
-        .join(
-            Department,
-            (col(Department.org_id) == CapacityDemand.org_id)
-            & (col(Department.id) == CapacityDemand.requesting_department_id),
-        )
-        .outerjoin(
-            CapacityProject,
-            (col(CapacityProject.org_id) == CapacityDemand.org_id)
-            & (col(CapacityProject.id) == CapacityDemand.project_id),
-        )
-        .where(col(CapacityDemand.org_id) == org_id)
-        .subquery()
-    )
-    label_columns: Bundle[Row[tuple[str, str, str, UUID, UUID, UUID]]] = Bundle(
-        "demand_labels",
-        labels.c.capability_name,
-        labels.c.department_name,
-        labels.c.title,
-        labels.c.requester_user_id,
-        labels.c.requesting_department_id,
-        labels.c.target_department_id,
-    )
     segments: dict[UUID, WorkloadSegments] = defaultdict(WorkloadSegments)
-    assignments = session.exec(
-        select(
-            CapacityAssignment, CapacityProposalLine.lender_department_id, label_columns
-        )
-        .select_from(CapacityAssignment)
-        .join(labels, labels.c.id == CapacityAssignment.demand_id)
-        .outerjoin(
-            CapacityProposalLine,
-            (col(CapacityProposalLine.org_id) == CapacityAssignment.org_id)
-            & (col(CapacityProposalLine.id) == CapacityAssignment.proposal_line_id),
-        )
-        .where(
-            col(CapacityAssignment.org_id) == org_id,
-            col(CapacityAssignment.employee_id).in_(ids),
-            col(CapacityAssignment.status) == AssignmentStatus.ACTIVE,
-            col(CapacityAssignment.due_date) >= start,
-            or_(
-                col(CapacityAssignment.start_date).is_(None),
-                col(CapacityAssignment.start_date) < end,
-            ),
-        )
-        .order_by(col(CapacityAssignment.start_date), col(CapacityAssignment.id))
-    )
-    for row, lender_id, label in assignments:
-        if lender_id is not None and not _can_view_borrow_segment(
-            principal,
-            employees_by_id[row.employee_id],
-            lender_id,
-            label.requester_user_id,
-            label.requesting_department_id,
-            label.target_department_id,
-        ):
-            continue
-        effective_start = row.start_date or calendar.week_start(row.created_at.date())
-        if effective_start < end:
-            segments[row.employee_id].assignments.append(
-                WorkloadAssignmentSegment(
-                    id=row.id,
-                    demand_id=row.demand_id,
-                    title=label.title,
-                    capability_name=label.capability_name,
-                    requesting_department_name=label.department_name,
-                    kind="borrow" if lender_id is not None else "committed",
-                    allocation_percent=row.allocation_percent,
-                    start_date=effective_start,
-                    due_date=row.due_date,
-                    legacy_start=row.start_date is None,
-                )
-            )
-    holds = session.exec(
-        select(
-            CapacityProposalLine, CapacityProposal, CapacityApproval.id, label_columns
-        )
-        .select_from(CapacityProposalLine)
-        .join(
-            CapacityProposal,
-            (col(CapacityProposal.org_id) == CapacityProposalLine.org_id)
-            & (col(CapacityProposal.id) == CapacityProposalLine.proposal_id),
-        )
-        .join(labels, labels.c.id == CapacityProposal.demand_id)
-        .outerjoin(
-            CapacityApproval,
-            (col(CapacityApproval.org_id) == CapacityProposalLine.org_id)
-            & (col(CapacityApproval.proposal_id) == CapacityProposalLine.proposal_id)
-            & (col(CapacityApproval.line_id) == CapacityProposalLine.id)
-            & (col(CapacityApproval.party) == "employee")
-            & (col(CapacityApproval.decision) == "approved"),
-        )
-        .where(
-            col(CapacityProposalLine.org_id) == org_id,
-            col(CapacityProposalLine.employee_id).in_(ids),
-            col(CapacityProposal.status) == ProposalStatus.PENDING,
-            col(CapacityProposal.hold_expires_at) > utc_now(),
-            col(CapacityProposalLine.end_date) >= start,
-            col(CapacityProposalLine.start_date) < end,
-        )
-        .order_by(col(CapacityProposalLine.start_date), col(CapacityProposalLine.id))
-    )
-    for line, proposal, approval_id, label in holds:
-        assert line.employee_id is not None
-        if line.lender_department_id is not None and (
-            approval_id is None
-            or not _can_view_borrow_segment(
-                principal,
-                employees_by_id[line.employee_id],
-                line.lender_department_id,
-                label.requester_user_id,
-                label.requesting_department_id,
-                label.target_department_id,
-            )
-        ):
-            continue
-        segments[line.employee_id].holds.append(
-            WorkloadHoldSegment(
-                proposal_id=proposal.id,
-                demand_id=proposal.demand_id,
-                title=label.title,
-                capability_name=label.capability_name,
-                requesting_department_name=label.department_name,
-                is_borrow=line.lender_department_id is not None,
-                allocation_percent=line.allocation_percent,
-                start_date=line.start_date,
-                end_date=line.end_date,
-                expires_at=proposal.hold_expires_at,
-            )
-        )
     for interval in session.exec(
         select(CapacityUnavailability)
         .where(
@@ -254,6 +159,158 @@ def workload_segments(
         segments[interval.employee_id].unavailabilities.append(
             WorkloadUnavailabilitySegment.model_validate(interval, from_attributes=True)
         )
+    if end <= start:
+        return segments
+
+    CC, CG, CW = cm.CollabCommitment, cm.CollabGoal, cm.CollabWork
+    eff_now = now if now is not None else utc_now()
+    q_c = select(CC).where(
+        CC.org_id == org_id,
+        col(CC.employee_id).in_(ids),
+        CC.status == cm.CommitmentStatus.ACTIVE,
+        CC.end_date >= start,
+        CC.start_date < end,
+    )
+    commitments = list(session.exec(q_c.order_by(col(CC.start_date), col(CC.id))).all())
+    raw_holds = load_pending_holds(
+        session,
+        org_id,
+        valid_employee_ids=ids,
+        window_start=start,
+        window_end=end - timedelta(days=1),
+        now=eff_now,
+    )
+    holds = [
+        e for e in raw_holds if e.edge.start_date < end and e.edge.end_date >= start
+    ]
+    if not commitments and not holds:
+        return segments
+
+    def _q(m: Any, *w: Any) -> list[Any]:
+        return list(session.exec(select(m).where(m.org_id == org_id, *w)).all())
+
+    sr = session.exec(
+        select(CapacitySetting).where(CapacitySetting.org_id == org_id)
+    ).one_or_none()
+    vis = VisibilityMode(sr.visibility_mode) if sr else VisibilityMode.DEPARTMENT_SCOPED
+    gids = sorted(
+        {c.goal_id for c in commitments}
+        | {e.patch.goal_id for e in holds if e.patch.goal_id}
+    )
+    goals: dict[UUID, cm.CollabGoal] = (
+        {g.id: g for g in _q(CG, col(CG.id).in_(gids))} if gids else {}
+    )
+    wids = sorted(
+        {c.work_id for c in commitments}
+        | {hw for e in holds if (hw := _puuid(e.edge.work_id))}
+    )
+    works: dict[UUID, cm.CollabWork] = (
+        {w.id: w for w in _q(CW, col(CW.id).in_(wids))} if wids else {}
+    )
+    depts = {d.id: d.name for d in _q(Department)}
+    ouids = sorted(
+        {g.owner_user_id for g in goals.values()}
+        | {e.patch.proposed_by_user_id for e in holds if e.patch.goal_id is None}
+    )
+    OM, EM = OrgMembership, Employee
+    q_u = (
+        select(OM.user_id, EM.department_id)
+        .join(EM, (col(EM.org_id) == OM.org_id) & (col(EM.id) == OM.employee_id))
+        .where(OM.org_id == org_id, col(OM.user_id).in_(ouids))
+    )
+    udepts = dict(session.exec(q_u).all()) if ouids else {}
+    CS, CD = capm.CapabilitySchemaVersion, capm.CapabilityDefinition
+    svs = sorted(_q(CS), key=lambda x: x.version, reverse=True)
+    sid = next(
+        (s.id for s in svs if s.status == capm.SchemaStatus.ACTIVE),
+        svs[0].id if svs else None,
+    )
+    caps = {d.key: d.name for d in _q(CD, CD.schema_version_id == sid)} if sid else {}
+    fb_dept, fb_hold = tr("协作目标"), tr("协作方案")
+
+    def _meta(
+        owner_uid: UUID, raw_dept: UUID | None, subject: Employee
+    ) -> tuple[bool, str] | None:
+        ed_id = raw_dept if raw_dept is not None else udepts.get(owner_uid)
+        if not _can_view_goal_segment(principal, vis, subject, owner_uid, ed_id):
+            return None
+        return ed_id is not None and ed_id != subject.department_id, (
+            depts.get(ed_id) or fb_dept
+        ) if ed_id else fb_dept
+
+    for c in commitments:
+        s, g, w = (
+            employees_by_id.get(c.employee_id),
+            goals.get(c.goal_id),
+            works.get(c.work_id),
+        )
+        if s is None or g is None or w is None:
+            continue
+        if (m := _meta(g.owner_user_id, g.context_department_id, s)) is None:
+            continue
+        seg = WorkloadAssignmentSegment(
+            id=c.id,
+            demand_id=c.work_id,
+            title=_seg_title(g.title, w.title, c.role_in_work),
+            capability_name=_cap_label(w.required_capabilities, c.role_in_work, caps),
+            requesting_department_name=m[1],
+            kind="borrow" if m[0] else "committed",
+            allocation_percent=c.allocation_percent,
+            start_date=c.start_date,
+            due_date=c.end_date,
+            legacy_start=False,
+        )
+        segments[c.employee_id].assignments.append(seg)
+
+    pw_meta = {e.patch.id: _patch_work_meta(e.patch.ops) for e in holds}
+    for entry in holds:
+        p, e = entry.patch, entry.edge
+        eid = _puuid(e.person_id)
+        s = employees_by_id.get(eid) if eid is not None else None
+        if p.hold_expires_at is None or s is None or eid is None:
+            continue
+        g = goals.get(p.goal_id) if p.goal_id is not None else None
+        ng = p.new_goal_payload if g is None else None
+        if g is not None:
+            gt, ouid, r_dept = g.title, g.owner_user_id, g.context_department_id
+        elif isinstance(ng, Mapping):
+            rt = ng.get("title")
+            gt, ouid, r_dept = (
+                rt if isinstance(rt, str) else "",
+                p.proposed_by_user_id,
+                _puuid(ng.get("context_department_id")),
+            )
+        else:
+            continue
+        if (m := _meta(ouid, r_dept, s)) is None:
+            continue
+        wu = _puuid(e.work_id)
+        w = works.get(wu) if wu is not None else None
+        wt, req_c = (
+            (w.title, w.required_capabilities)
+            if w
+            else pw_meta.get(p.id, {}).get(e.work_id, ("", []))
+        )
+        did = (
+            wu
+            or p.goal_id
+            or uuid5(NAMESPACE_URL, f"orgpace-hold-work:{p.id}:{e.work_id}")
+        )
+        seg_h = WorkloadHoldSegment(
+            proposal_id=p.id,
+            demand_id=did,
+            title=_seg_title(gt, wt, fb_hold),
+            capability_name=_cap_label(req_c, e.role_in_work, caps),
+            requesting_department_name=m[1],
+            is_borrow=m[0],
+            allocation_percent=e.allocation_percent,
+            start_date=e.start_date,
+            end_date=e.end_date,
+            expires_at=p.hold_expires_at,
+        )
+        segments[eid].holds.append(seg_h)
+    for item in segments.values():
+        item.holds.sort(key=lambda h: (h.start_date, h.expires_at, h.proposal_id))
     return segments
 
 
@@ -268,9 +325,10 @@ def views(
 ) -> list[WorkloadPublic]:
     ids = [e.id for e in employees]
     org_id = principal.org_id
+    eff_now = utc_now()
     current = calendar.this_week(session, org_id)
     start = from_week or current
-    weekly = calendar.loads(session, org_id, ids, start, weeks)
+    weekly = calendar.loads(session, org_id, ids, start, weeks, now=eff_now)
     segments = (
         workload_segments(
             session,
@@ -278,6 +336,7 @@ def views(
             {e.id: e for e in employees},
             start,
             start + timedelta(weeks=weeks),
+            now=eff_now,
         )
         if include_segments
         else {}
@@ -293,9 +352,11 @@ def views(
         ).all()
     }
     current_loads = (
-        weekly if start == current else calendar.loads(session, org_id, ids, current, 1)
+        weekly
+        if start == current
+        else calendar.loads(session, org_id, ids, current, 1, now=eff_now)
     )
-    cutoff = utc_now() - timedelta(days=calendar.FRESH_DAYS)
+    cutoff = eff_now - timedelta(days=calendar.FRESH_DAYS)
     latest = {
         record.employee_id: record
         for record in session.exec(

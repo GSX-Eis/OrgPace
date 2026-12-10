@@ -1,4 +1,3 @@
-import json
 from collections.abc import Generator
 from datetime import date, timedelta
 from pathlib import Path
@@ -13,20 +12,11 @@ from sqlmodel import Session, select
 
 from app.authz.deps import get_org_principal
 from app.core.security import create_access_token, get_password_hash
-from app.domains.audit.models import AuditEvent
 from app.domains.base import utc_now
 from app.domains.capability.schemas import DictionaryDefinition
 from app.domains.capability.service import save_version
-from app.domains.capacity.calendar import this_week, week_start
-from app.domains.capacity.inbox_detail import (
-    CapacityInboxProvider,
-    record_capacity_inbox_link,
-)
+from app.domains.capacity.calendar import this_week
 from app.domains.capacity.models import (
-    AssignmentStatus,
-    CapacityAssignment,
-    CapacityDemand,
-    CapacityExtensionRequest,
     CapacityRequestStatus,
     CapacitySetting,
     CapacityWeek,
@@ -40,6 +30,7 @@ from app.domains.evidence.models import EvidenceKind, Visibility
 from app.domains.evidence.service import append_evidence
 from app.domains.inbox.models import InboxItem, InboxKind, InboxTargetType
 from app.domains.inbox.service import (
+    ARCHIVED_EXTENSION_NOTICE_MESSAGE,
     REDACTED_EXTENSION_RECEIPT_MESSAGE,
     _resolve_target,
     add_item,
@@ -55,6 +46,7 @@ from app.domains.org.models import (
 )
 from app.domains.review import service as review_service
 from app.domains.review.schemas import DecisionInput
+from app.i18n import EN_CATALOG
 from app.models import User
 from tests.api.routes.test_reviews import actor, manager
 from tests.utils.migrations import migrate
@@ -257,9 +249,6 @@ def capacity_demo(demo: tuple, db: Session) -> Generator[tuple]:
     org_id = demo[1]["E01"].org_id
     for model in (
         InboxItem,
-        CapacityExtensionRequest,
-        CapacityAssignment,
-        CapacityDemand,
         CapacityWorkloadRequest,
         CapacityWeekForecast,
         CapacityWeek,
@@ -269,7 +258,7 @@ def capacity_demo(demo: tuple, db: Session) -> Generator[tuple]:
     db.commit()
 
 
-def test_capacity_workload_and_extension_inbox_details(
+def test_capacity_workload_inbox_details(
     capacity_demo: tuple, db: Session, client: TestClient
 ) -> None:
     url, employees, auth = capacity_demo
@@ -294,33 +283,6 @@ def test_capacity_workload_and_extension_inbox_details(
             confirmed_by_user_id=mgr_user_id,
         )
     )
-    demand = CapacityDemand(
-        org_id=e02.org_id,
-        requesting_department_id=e02.department_id,
-        requester_user_id=mgr_user_id,
-        target_department_id=e02.department_id,
-        capability_key="backend_api",
-        capability_name="后端与接口",
-        headcount=1,
-        allocation_percent=40,
-        window_start=monday,
-        window_end=monday + timedelta(days=14),
-        description="核心服务扩容",
-    )
-    db.add(demand)
-    db.flush()
-    due_before = monday + timedelta(days=10)
-    assignment = CapacityAssignment(
-        org_id=e02.org_id,
-        demand_id=demand.id,
-        employee_id=e02.id,
-        allocation_percent=40,
-        start_date=monday,
-        due_date=due_before,
-        status=AssignmentStatus.ACTIVE,
-        assigned_by_user_id=mgr_user_id,
-    )
-    db.add(assignment)
     db.commit()
 
     wl_req = client.post(
@@ -343,28 +305,8 @@ def test_capacity_workload_and_extension_inbox_details(
     )
     assert wl_decide.status_code == 200, wl_decide.text
 
-    ext_target = due_before + timedelta(days=7)
-    ext_req = client.post(
-        f"{url}/capacity/assignments/{assignment.id}/extension-requests",
-        headers=auth["employee"],
-        json={
-            "requested_due_date": ext_target.isoformat(),
-            "reason": "需配合上游联调",
-        },
-    )
-    assert ext_req.status_code == 200, ext_req.text
-    ext_id = ext_req.json()["id"]
-
-    ext_decide = client.post(
-        f"{url}/capacity/extension-requests/{ext_id}/decision",
-        headers=auth["manager"],
-        json={"approve": False, "note": "请先拆分本周可交付范围"},
-    )
-    assert ext_decide.status_code == 200, ext_decide.text
-
     inbox = client.get(f"{url}/me/inbox", headers=auth["employee"]).json()["data"]
     wl_notice = next(row for row in inbox if row["workload_request_id"] == wl_id)
-    ext_notice = next(row for row in inbox if row["extension_request_id"] == ext_id)
 
     wl_detail = client.get(
         f"{url}/me/inbox/{wl_notice['id']}", headers=auth["employee"]
@@ -376,19 +318,6 @@ def test_capacity_workload_and_extension_inbox_details(
     assert wl_detail["decision_note"] == "专项期同意调整至 65%"
     assert wl_detail["decided_at"] is not None
     assert wl_detail["reviewer_name"] is not None
-
-    ext_detail = client.get(
-        f"{url}/me/inbox/{ext_notice['id']}", headers=auth["employee"]
-    ).json()["extension_request"]
-    assert ext_detail["status"] == CapacityRequestStatus.RETURNED
-    assert ext_detail["capability_name"] == "后端与接口"
-    assert ext_detail["before_due_date"] == due_before.isoformat()
-    assert ext_detail["requested_due_date"] == ext_target.isoformat()
-    assert ext_detail["new_due_date"] is None
-    assert ext_detail["reason"] == "需配合上游联调"
-    assert ext_detail["decision_note"] == "请先拆分本周可交付范围"
-    assert ext_detail["decided_at"] is not None
-    assert ext_detail["reviewer_name"] is not None
 
     # Another user cannot read E02's capacity inbox detail.
     assert (
@@ -751,800 +680,164 @@ def test_d060_inbox_detail_revoked_permissions_and_isolation(
         db.commit()
 
 
-def test_d086_extension_callback_and_inbox_detail_scope(
-    db: Session, client: TestClient
+def test_historical_extension_link_degrades_gracefully_without_retired_table_queries(
+    capacity_demo: tuple, db: Session, client: TestClient
 ) -> None:
-    org = Organization(slug=str(uuid4()), name="合成D086企业")
-    foreign = Organization(slug=str(uuid4()), name="合成D086外部企业")
-    db.add_all([org, foreign])
-    db.flush()
+    from sqlalchemy import event
 
-    dept_a = Department(org_id=org.id, name="合成需求部门A")
-    dept_b = Department(org_id=org.id, name="合成承接部门B")
-    db.add_all([dept_a, dept_b])
-    db.flush()
-    dept_child = Department(
-        org_id=org.id, name="合成承接子部门C", parent_department_id=dept_b.id
+    url, employees, auth = capacity_demo
+    e02 = employees["E02"]
+    e02_user_id = db.exec(
+        select(OrgMembership.user_id).where(
+            OrgMembership.org_id == e02.org_id, OrgMembership.employee_id == e02.id
+        )
+    ).one()
+    legacy_ext_id = uuid4()
+
+    archived_receipt = InboxItem(
+        org_id=e02.org_id,
+        recipient_employee_id=e02.id,
+        kind=InboxKind.CAPACITY,
+        target_type=InboxTargetType.CAPACITY_OUTGOING,
+        target_id=legacy_ext_id,
+        message="历史延期申请回执",
     )
-    db.add(dept_child)
-    db.flush()
+    archived_pending = InboxItem(
+        org_id=e02.org_id,
+        recipient_employee_id=e02.id,
+        kind=InboxKind.CAPACITY,
+        target_type=InboxTargetType.REVIEWS_WORKLOAD,
+        message="有延期申请等你审批（架构评审，申请延至 2026-01-16）。请前往「待审批 → 负荷与延期」处理。",
+        message_en="You have an extension request awaiting approval (Architecture, requested until 2026-01-16). Handle it in Approvals -> Workload & Extensions.",
+    )
+    archived_approved = InboxItem(
+        org_id=e02.org_id,
+        recipient_employee_id=e02.id,
+        kind=InboxKind.CAPACITY,
+        target_type=InboxTargetType.CAPACITY,
+        message="延期申请已同意（架构评审，新完成日期 2026-01-16）。请前往「我的负荷」核对。",
+        message_en="Your extension request was approved (Architecture, new due date 2026-01-16). Check My Workload.",
+    )
+    archived_returned = InboxItem(
+        org_id=e02.org_id,
+        recipient_employee_id=e02.id,
+        kind=InboxKind.CAPACITY,
+        target_type=InboxTargetType.CAPACITY,
+        message="延期申请已退回（架构评审，申请延至 2026-01-16）。请前往「我的负荷」查看。退回说明：需先完成里程碑",
+        message_en="Your extension request was returned (Architecture, requested until 2026-01-16). Check My Workload. Return note: finish milestone first",
+    )
+    unlinked_receipt = InboxItem(
+        org_id=e02.org_id,
+        recipient_user_id=e02_user_id,
+        kind=InboxKind.CAPACITY,
+        message="员工 张三 的延期申请（2026-01-16）已由上级 李四 代为审批",
+    )
+    archived_items = [
+        archived_receipt,
+        archived_pending,
+        archived_approved,
+        archived_returned,
+    ]
+    for notice in [*archived_items, unlinked_receipt]:
+        add_item(db, notice)
+    db.commit()
 
-    users: dict[str, User] = {}
-    members: dict[str, OrgMembership] = {}
-    people: dict[str, Employee] = {}
-    auth: dict[str, dict[str, str]] = {}
+    statements: list[str] = []
 
+    def record_sql(*args: object) -> None:
+        statements.append(str(args[2]))
+
+    event.listen(db.get_bind(), "before_cursor_execute", record_sql)
     try:
-        specs = {
-            "a": (org.id, dept_a.id, None, None),
-            "bm": (org.id, dept_b.id, Role.DEPT_MANAGER, dept_b.id),
-            "cm": (org.id, dept_child.id, Role.DEPT_MANAGER, dept_child.id),
-            "w": (org.id, dept_child.id, None, None),
-            "foreign": (foreign.id, None, Role.ORG_ADMIN, None),
-        }
-        for key, (tenant_id, emp_dept_id, role, grant_dept_id) in specs.items():
-            user = User(
-                username=f"{uuid4()}@example.com",
-                hashed_password=get_password_hash("synthetic-password-2026"),
-                full_name=f"合成_{key}",
-            )
-            db.add(user)
-            db.flush()
-            users[key] = user
-            emp_row = None
-            if emp_dept_id is not None:
-                emp_row = Employee(
-                    org_id=tenant_id,
-                    employee_code=f"D086_{key.upper()}",
-                    display_name=f"合成员工_{key}",
-                    work_email=user.username,
-                    department_id=emp_dept_id,
-                )
-                db.add(emp_row)
-                db.flush()
-                people[key] = emp_row
-            member = OrgMembership(
-                org_id=tenant_id,
-                user_id=user.id,
-                employee_id=emp_row.id if emp_row else None,
-            )
-            db.add(member)
-            db.flush()
-            members[key] = member
-            if role is not None:
-                db.add(
-                    RoleGrant(
-                        org_id=tenant_id,
-                        membership_id=member.id,
-                        role=role,
-                        department_id=grant_dept_id,
-                    )
-                )
-            db.flush()
-            auth[key] = {
-                "Authorization": f"Bearer {create_access_token(user.id, expires_delta=timedelta(minutes=30))}"
-            }
-
-        for tenant_id, user_key in ((org.id, "bm"), (foreign.id, "foreign")):
-            db.add(
-                CapacitySetting(
-                    org_id=tenant_id,
-                    enabled=True,
-                    updated_by_user_id=users[user_key].id,
-                )
-            )
-        monday = week_start(date(2026, 12, 1))
-        for offset in range(8):
-            db.add(
-                CapacityWeek(
-                    org_id=org.id,
-                    employee_id=people["w"].id,
-                    week_start=monday + timedelta(weeks=offset),
-                    other_percent=0,
-                    confirmed_by_user_id=users["bm"].id,
-                )
-            )
-        demand = CapacityDemand(
-            org_id=org.id,
-            requesting_department_id=dept_a.id,
-            target_department_id=dept_b.id,
-            requester_user_id=users["a"].id,
-            capability_key="d086_cap",
-            capability_name="D086保密专项工作",
-            headcount=1,
-            allocation_percent=30,
-            window_start=date(2026, 12, 1),
-            window_end=date(2026, 12, 31),
-            committed_start_date=date(2026, 12, 1),
-            committed_end_date=date(2026, 12, 31),
-            status="accepted",
-            description="合成D086需求",
-        )
-        db.add(demand)
-        db.flush()
-        assignment = CapacityAssignment(
-            org_id=org.id,
-            demand_id=demand.id,
-            employee_id=people["w"].id,
-            allocation_percent=30,
-            start_date=date(2026, 12, 1),
-            due_date=date(2026, 12, 20),
-            status=AssignmentStatus.ACTIVE,
-            assigned_by_user_id=users["bm"].id,
-        )
-        db.add(assignment)
-        db.commit()
-
-        org_url = f"/api/v1/orgs/{org.id}"
-
-        def submit_and_decide(
-            target_due: str, reason: str, approve: bool, note: str
-        ) -> tuple[str, dict]:
-            req_res = client.post(
-                f"{org_url}/capacity/assignments/{assignment.id}/extension-requests",
-                headers=auth["w"],
-                json={"requested_due_date": target_due, "reason": reason},
-            )
-            assert req_res.status_code == 200, req_res.text
-            req_id = req_res.json()["id"]
-            # Self-approval remains forbidden even when the subject gains a manager grant.
-            self_grant = RoleGrant(
-                org_id=org.id,
-                membership_id=members["w"].id,
-                role=Role.DEPT_MANAGER,
-                department_id=dept_b.id,
-            )
-            db.add(self_grant)
-            db.commit()
-            try:
-                assert (
-                    client.post(
-                        f"{org_url}/capacity/extension-requests/{req_id}/decision",
-                        headers=auth["w"],
-                        json={"approve": approve, "note": note},
-                    ).status_code
-                    == 404
-                )
-            finally:
-                db.delete(self_grant)
-                db.commit()
-
-            dec_res = client.post(
-                f"{org_url}/capacity/extension-requests/{req_id}/decision",
-                headers=auth["bm"],
-                json={"approve": approve, "note": note},
-            )
-            assert dec_res.status_code == 200, dec_res.text
-            return req_id, dec_res.json()
-
-        def assert_redacted_receipt(
-            inbox_id: str,
-            req_id: str,
-            reason: str,
-            note: str,
-        ) -> None:
-            forbidden_tokens = (
-                req_id,
-                str(assignment.id),
-                str(demand.id),
-                people["w"].display_name,
-                people["bm"].display_name,
-                "D086保密专项工作",
-                reason,
-                note,
-                "已同意",
-                "已退回",
-                "/capacity",
-                "/reviews",
-            )
-            listed = client.get(f"{org_url}/me/inbox", headers=auth["cm"]).json()[
-                "data"
-            ]
-            row = next(entry for entry in listed if entry["id"] == inbox_id)
-            assert row["extension_request_id"] is None
-            assert row["workload_request_id"] is None
-            assert row["request_id"] is None
-            assert row["question_id"] is None
-            assert row["message"] == REDACTED_EXTENSION_RECEIPT_MESSAGE
-            row_json = json.dumps(row, ensure_ascii=False)
-
-            detail_res = client.get(
-                f"{org_url}/me/inbox/{inbox_id}", headers=auth["cm"]
-            )
-            assert detail_res.status_code == 200
-            detail_json = detail_res.json()
-            assert detail_json["extension_request"] is None
-            assert detail_json["item"]["extension_request_id"] is None
-            assert detail_json["item"]["message"] == REDACTED_EXTENSION_RECEIPT_MESSAGE
-
-            read_res = client.post(
-                f"{org_url}/me/inbox/{inbox_id}/read", headers=auth["cm"]
-            )
-            assert read_res.status_code == 200
-            read_json = read_res.json()
-            assert read_json["extension_request_id"] is None
-            assert read_json["message"] == REDACTED_EXTENSION_RECEIPT_MESSAGE
-
-            for forbidden in forbidden_tokens:
-                assert forbidden not in row_json
-                assert forbidden not in detail_res.text
-                assert forbidden not in read_res.text
-
-        # 1) Authorized original reviewer (cm in child under B) receives openable receipt.
-        allowed_req_id, allowed_dec = submit_and_decide(
-            "2026-12-22", "D086_ALLOWED_REASON", True, "D086_ALLOWED_NOTE"
-        )
-        assert allowed_dec["decided_for_user_id"] == str(users["cm"].id)
-
-        cm_inbox_1 = client.get(f"{org_url}/me/inbox", headers=auth["cm"]).json()[
-            "data"
-        ]
-        allowed_notice = next(
-            row for row in cm_inbox_1 if row["extension_request_id"] == allowed_req_id
-        )
-        assert people["w"].display_name in allowed_notice["message"]
-        assert "D086保密专项工作" in allowed_notice["message"]
-        allowed_detail = client.get(
-            f"{org_url}/me/inbox/{allowed_notice['id']}", headers=auth["cm"]
-        )
-        assert allowed_detail.status_code == 200
-        ext_detail = allowed_detail.json()["extension_request"]
-        assert ext_detail is not None
-        assert ext_detail["reason"] == "D086_ALLOWED_REASON"
-        assert ext_detail["decision_note"] == "D086_ALLOWED_NOTE"
-        allowed_read = client.post(
-            f"{org_url}/me/inbox/{allowed_notice['id']}/read", headers=auth["cm"]
-        )
-        assert allowed_read.status_code == 200
-        assert allowed_read.json()["extension_request_id"] == allowed_req_id
-        assert people["w"].display_name in allowed_read.json()["message"]
-
-        # Applicant w retains normal access to their own extension receipt.
-        w_inbox = client.get(f"{org_url}/me/inbox", headers=auth["w"]).json()["data"]
-        w_notice = next(
-            row for row in w_inbox if row["extension_request_id"] == allowed_req_id
-        )
-        assert "D086保密专项工作" in w_notice["message"]
-        w_detail = client.get(f"{org_url}/me/inbox/{w_notice['id']}", headers=auth["w"])
-        assert w_detail.status_code == 200
-        assert w_detail.json()["extension_request"]["reason"] == "D086_ALLOWED_REASON"
-        w_read = client.post(
-            f"{org_url}/me/inbox/{w_notice['id']}/read", headers=auth["w"]
-        )
-        assert w_read.status_code == 200
-        assert w_read.json()["extension_request_id"] == allowed_req_id
-
-        # 2) Move cm's own employee record outside B (to A), keeping DEPT_MANAGER grant on child.
-        #    Existing receipt (list, detail, mark_read) must now redact summary, link, and detail.
-        people["cm"].department_id = dept_a.id
-        db.add(people["cm"])
-        db.commit()
-
-        assert_redacted_receipt(
-            allowed_notice["id"],
-            allowed_req_id,
-            "D086_ALLOWED_REASON",
-            "D086_ALLOWED_NOTE",
-        )
-
-        # Historical pre-PR#529 unauthorized receipt (linked and unlinked) must also be redacted.
-        legacy_linked = InboxItem(
-            org_id=org.id,
-            recipient_user_id=users["cm"].id,
-            kind=InboxKind.CAPACITY,
-            message=(
-                f"员工 {people['w'].display_name} 的延期申请（D086保密专项工作，已同意）"
-                f"已由上级 {people['bm'].display_name} 代为审批"
-            ),
-        )
-        add_item(db, legacy_linked)
-        record_capacity_inbox_link(
-            db, legacy_linked, extension_request_id=UUID(allowed_req_id)
-        )
-        legacy_unlinked = InboxItem(
-            org_id=org.id,
-            recipient_user_id=users["cm"].id,
-            kind=InboxKind.CAPACITY,
-            message=(
-                f"员工 {people['w'].display_name} 的延期申请（D086保密专项工作，已退回）"
-                f"已由上级 {people['bm'].display_name} 代为审批"
-            ),
-        )
-        add_item(db, legacy_unlinked)
-        db.commit()
-
-        assert_redacted_receipt(
-            str(legacy_linked.id),
-            allowed_req_id,
-            "D086_ALLOWED_REASON",
-            "D086_ALLOWED_NOTE",
-        )
-        assert_redacted_receipt(
-            str(legacy_unlinked.id),
-            allowed_req_id,
-            "D086_ALLOWED_REASON",
-            "D086_ALLOWED_NOTE",
-        )
-
-        # Direct provider call also enforces current scope (ignoring decided_for_user_id).
-        cm_principal_outside = get_org_principal(org.id, users["cm"], db)
-        assert (
-            CapacityInboxProvider().extension_detail(
-                cm_principal_outside, db, UUID(allowed_req_id)
-            )
-            is None
-        )
-        assert (
-            CapacityInboxProvider().accessible_extension_ids(
-                cm_principal_outside, db, {UUID(allowed_req_id)}
-            )
-            == set()
-        )
-
-        # 3) While cm lacks extension_department_allowed, both approve and return send only generic reminders.
-        for target_due, approve, reason, note in (
+        en_archived_msg = EN_CATALOG[ARCHIVED_EXTENSION_NOTICE_MESSAGE]
+        en_redacted_msg = EN_CATALOG[REDACTED_EXTENSION_RECEIPT_MESSAGE]
+        for locale, expected_archived, expected_unlinked in (
             (
-                "2026-12-24",
-                False,
-                "D086_SECRET_RETURN_REASON",
-                "D086_SECRET_RETURN_NOTE",
+                "zh-CN",
+                ARCHIVED_EXTENSION_NOTICE_MESSAGE,
+                REDACTED_EXTENSION_RECEIPT_MESSAGE,
             ),
-            (
-                "2026-12-25",
-                True,
-                "D086_SECRET_APPROVE_REASON",
-                "D086_SECRET_APPROVE_NOTE",
-            ),
+            ("en", en_archived_msg, en_redacted_msg),
         ):
-            before_ids = {
-                row["id"]
-                for row in client.get(f"{org_url}/me/inbox", headers=auth["cm"]).json()[
-                    "data"
-                ]
-            }
-            req_id, dec_json = submit_and_decide(target_due, reason, approve, note)
-            assert dec_json["decided_for_user_id"] == str(users["cm"].id)
+            hdr = {**auth["employee"], "Accept-Language": locale}
+            listed = client.get(f"{url}/me/inbox", headers=hdr)
+            assert listed.status_code == 200, listed.text
+            listed_rows = listed.json()["data"]
 
-            cm_inbox_after = client.get(
-                f"{org_url}/me/inbox", headers=auth["cm"]
-            ).json()["data"]
-            new_notices = [row for row in cm_inbox_after if row["id"] not in before_ids]
-            assert len(new_notices) == 1
-            generic = new_notices[0]
-            assert generic["extension_request_id"] is None
-            assert generic["workload_request_id"] is None
-            assert generic["request_id"] is None
-            assert generic["question_id"] is None
-            assert (
-                generic["message"]
-                == "一条延期申请已由上级代为审批，受承接部门可见范围限制，暂不展示详情"
-            )
+            for item in archived_items:
+                row = next(r for r in listed_rows if r["id"] == str(item.id))
+                assert "extension_request_id" not in row
+                assert row["target_type"] == "capacity"
+                assert row["target_id"] is None
+                assert row["message"] == expected_archived
+                assert "已由上级代为审批" not in row["message"]
+                assert "reviewed on your behalf" not in row["message"]
 
-            generic_detail = client.get(
-                f"{org_url}/me/inbox/{generic['id']}", headers=auth["cm"]
-            )
-            assert generic_detail.status_code == 200
-            assert generic_detail.json()["extension_request"] is None
-            generic_json = json.dumps(generic, ensure_ascii=False)
-            for forbidden in (
-                req_id,
-                str(assignment.id),
-                str(demand.id),
-                people["w"].display_name,
-                people["bm"].display_name,
-                "D086保密专项工作",
-                reason,
-                note,
-                "已同意",
-                "已退回",
-                "/capacity",
-                "/reviews",
-            ):
-                assert forbidden not in generic_detail.text
-                assert forbidden not in generic_json
+                detail = client.get(f"{url}/me/inbox/{item.id}", headers=hdr)
+                assert detail.status_code == 200, detail.text
+                detail_json = detail.json()
+                assert "extension_request" not in detail_json
+                assert "extension_request_id" not in detail_json["item"]
+                assert detail_json["item"]["target_type"] == "capacity"
+                assert detail_json["item"]["target_id"] is None
+                assert detail_json["item"]["message"] == expected_archived
 
-        # Verify delegated audit records acting_for_user_id & delegation_mode="org_hierarchy".
-        ext_audits = db.exec(
-            select(AuditEvent)
-            .where(
-                AuditEvent.org_id == org.id,
-                AuditEvent.action.in_(
-                    ["capacity.extension_approved", "capacity.extension_returned"]
-                ),
-            )
-            .order_by(AuditEvent.created_at)
-        ).all()
-        assert len(ext_audits) == 3
-        for evt in ext_audits:
-            assert evt.details["acting_for_user_id"] == str(users["cm"].id)
-            assert evt.details["delegation_mode"] == "org_hierarchy"
+                marked = client.post(f"{url}/me/inbox/{item.id}/read", headers=hdr)
+                assert marked.status_code == 200, marked.text
+                marked_json = marked.json()
+                assert "extension_request_id" not in marked_json
+                assert marked_json["target_type"] == "capacity"
+                assert marked_json["target_id"] is None
+                assert marked_json["message"] == expected_archived
 
-        # 4) Restoring cm to child restores access to the previously created receipt;
-        #    revoking cm's DEPT_MANAGER grant revokes it again across list, detail, and mark_read.
-        people["cm"].department_id = dept_child.id
-        db.add(people["cm"])
-        db.commit()
-        restored_list = client.get(f"{org_url}/me/inbox", headers=auth["cm"]).json()[
-            "data"
-        ]
-        restored_row = next(
-            row for row in restored_list if row["id"] == allowed_notice["id"]
-        )
-        assert restored_row["extension_request_id"] == allowed_req_id
-        assert people["w"].display_name in restored_row["message"]
-        assert "D086保密专项工作" in restored_row["message"]
-        restored = client.get(
-            f"{org_url}/me/inbox/{allowed_notice['id']}", headers=auth["cm"]
-        )
-        assert restored.status_code == 200
-        assert restored.json()["item"]["extension_request_id"] == allowed_req_id
-        assert restored.json()["extension_request"]["reason"] == "D086_ALLOWED_REASON"
-        restored_read = client.post(
-            f"{org_url}/me/inbox/{allowed_notice['id']}/read", headers=auth["cm"]
-        )
-        assert restored_read.status_code == 200
-        assert restored_read.json()["extension_request_id"] == allowed_req_id
+            unlinked_row = next(
+                r for r in listed_rows if r["id"] == str(unlinked_receipt.id)
+            )
+            assert "extension_request_id" not in unlinked_row
+            assert unlinked_row["target_type"] == "capacity"
+            assert unlinked_row["target_id"] is None
+            assert unlinked_row["message"] == expected_unlinked
+            unlinked_detail = client.get(
+                f"{url}/me/inbox/{unlinked_receipt.id}", headers=hdr
+            )
+            assert unlinked_detail.status_code == 200, unlinked_detail.text
+            unlinked_detail_json = unlinked_detail.json()
+            assert "extension_request" not in unlinked_detail_json
+            assert "extension_request_id" not in unlinked_detail_json["item"]
+            assert unlinked_detail_json["item"]["target_type"] == "capacity"
+            assert unlinked_detail_json["item"]["target_id"] is None
+            assert unlinked_detail_json["item"]["message"] == expected_unlinked
 
-        cm_grant = db.exec(
-            select(RoleGrant).where(
-                RoleGrant.org_id == org.id,
-                RoleGrant.membership_id == members["cm"].id,
-                RoleGrant.role == Role.DEPT_MANAGER,
+            unlinked_marked = client.post(
+                f"{url}/me/inbox/{unlinked_receipt.id}/read", headers=hdr
             )
-        ).one()
-        db.delete(cm_grant)
-        db.commit()
-        assert_redacted_receipt(
-            allowed_notice["id"],
-            allowed_req_id,
-            "D086_ALLOWED_REASON",
-            "D086_ALLOWED_NOTE",
-        )
-
-        # 5) Cross-tenant & cross-user isolation.
-        assert (
-            client.get(
-                f"{org_url}/me/inbox/{allowed_notice['id']}", headers=auth["foreign"]
-            ).status_code
-            == 404
-        )
-        assert (
-            client.get(
-                f"/api/v1/orgs/{foreign.id}/me/inbox/{allowed_notice['id']}",
-                headers=auth["foreign"],
-            ).status_code
-            == 404
-        )
-        assert (
-            client.post(
-                f"{org_url}/me/inbox/{allowed_notice['id']}/read",
-                headers=auth["foreign"],
-            ).status_code
-            == 404
-        )
-        assert (
-            client.post(
-                f"/api/v1/orgs/{foreign.id}/me/inbox/{allowed_notice['id']}/read",
-                headers=auth["foreign"],
-            ).status_code
-            == 404
-        )
-        assert (
-            client.get(
-                f"{org_url}/me/inbox/{allowed_notice['id']}", headers=auth["a"]
-            ).status_code
-            == 404
-        )
-        foreign_principal = get_org_principal(foreign.id, users["foreign"], db)
-        assert (
-            CapacityInboxProvider().extension_detail(
-                foreign_principal, db, UUID(allowed_req_id)
-            )
-            is None
-        )
-        assert (
-            CapacityInboxProvider().accessible_extension_ids(
-                foreign_principal, db, {UUID(allowed_req_id)}
-            )
-            == set()
-        )
+            assert unlinked_marked.status_code == 200, unlinked_marked.text
+            unlinked_marked_json = unlinked_marked.json()
+            assert "extension_request_id" not in unlinked_marked_json
+            assert unlinked_marked_json["target_type"] == "capacity"
+            assert unlinked_marked_json["target_id"] is None
+            assert unlinked_marked_json["message"] == expected_unlinked
     finally:
+        event.remove(db.get_bind(), "before_cursor_execute", record_sql)
         db.rollback()
-        for model in (
-            InboxItem,
-            CapacityExtensionRequest,
-            CapacityAssignment,
-            CapacityDemand,
-            CapacityWeek,
-            CapacitySetting,
-        ):
-            db.execute(delete(model).where(model.org_id == org.id))
-        db.execute(delete(CapacitySetting).where(CapacitySetting.org_id == foreign.id))
-        db.commit()
-        delete_test_organization(db, org.id)
-        delete_test_organization(db, foreign.id)
-        for user in users.values():
-            db.delete(user)
-        db.commit()
-
-
-def test_d086_historical_handler_respects_current_department_visibility(
-    db: Session, client: TestClient
-) -> None:
-    org = Organization(slug=str(uuid4()), name="合成D086历史处理人企业")
-    foreign = Organization(slug=str(uuid4()), name="合成D086历史处理人外部企业")
-    db.add_all([org, foreign])
-    db.flush()
-
-    dept_a = Department(org_id=org.id, name="合成部门A")
-    dept_b = Department(org_id=org.id, name="合成承接部门B")
-    db.add_all([dept_a, dept_b])
-    db.flush()
-    dept_child = Department(
-        org_id=org.id, name="合成承接子部门C", parent_department_id=dept_b.id
-    )
-    db.add(dept_child)
-    db.flush()
-
-    users: dict[str, User] = {}
-    members: dict[str, OrgMembership] = {}
-    people: dict[str, Employee] = {}
-    auth: dict[str, dict[str, str]] = {}
-
-    try:
-        for key, tenant_id, dept_id in (
-            ("a", org.id, dept_a.id),
-            ("cm", org.id, dept_child.id),
-            ("w", org.id, dept_child.id),
-            ("foreign", foreign.id, None),
-        ):
-            user = User(
-                username=f"{uuid4()}@example.com",
-                hashed_password=get_password_hash("synthetic-password-2026"),
-                full_name=f"合成_{key}",
-            )
-            db.add(user)
-            db.flush()
-            users[key] = user
-            emp_row = None
-            if dept_id is not None:
-                emp_row = Employee(
-                    org_id=tenant_id,
-                    employee_code=f"D086H_{key.upper()}",
-                    display_name=f"合成员工_{key}",
-                    work_email=user.username,
-                    department_id=dept_id,
-                )
-                db.add(emp_row)
-                db.flush()
-                people[key] = emp_row
-            member = OrgMembership(
-                org_id=tenant_id,
-                user_id=user.id,
-                employee_id=emp_row.id if emp_row else None,
-            )
-            db.add(member)
-            db.flush()
-            members[key] = member
-            auth[key] = {
-                "Authorization": f"Bearer {create_access_token(user.id, expires_delta=timedelta(minutes=30))}"
-            }
-
-        cm_child_grant = RoleGrant(
-            org_id=org.id,
-            membership_id=members["cm"].id,
-            role=Role.DEPT_MANAGER,
-            department_id=dept_child.id,
-        )
-        cm_a_grant = RoleGrant(
-            org_id=org.id,
-            membership_id=members["cm"].id,
-            role=Role.DEPT_MANAGER,
-            department_id=dept_a.id,
-        )
-        foreign_grant = RoleGrant(
-            org_id=foreign.id,
-            membership_id=members["foreign"].id,
-            role=Role.ORG_ADMIN,
-        )
-        db.add_all([cm_child_grant, cm_a_grant, foreign_grant])
-        db.add(
-            CapacitySetting(
-                org_id=org.id, enabled=True, updated_by_user_id=users["cm"].id
-            )
-        )
-        db.add(
-            CapacitySetting(
-                org_id=foreign.id, enabled=True, updated_by_user_id=users["foreign"].id
-            )
-        )
-        monday = week_start(date(2026, 12, 1))
-        for offset in range(8):
-            db.add(
-                CapacityWeek(
-                    org_id=org.id,
-                    employee_id=people["w"].id,
-                    week_start=monday + timedelta(weeks=offset),
-                    other_percent=0,
-                    confirmed_by_user_id=users["cm"].id,
-                )
-            )
-        demand = CapacityDemand(
-            org_id=org.id,
-            requesting_department_id=dept_a.id,
-            target_department_id=dept_b.id,
-            requester_user_id=users["a"].id,
-            capability_key="d086_hist_cap",
-            capability_name="D086历史处理人专项",
-            headcount=1,
-            allocation_percent=30,
-            window_start=date(2026, 12, 1),
-            window_end=date(2026, 12, 31),
-            committed_start_date=date(2026, 12, 1),
-            committed_end_date=date(2026, 12, 31),
-            status="accepted",
-            description="合成D086历史处理人需求",
-        )
-        db.add(demand)
-        db.flush()
-        assignment = CapacityAssignment(
-            org_id=org.id,
-            demand_id=demand.id,
-            employee_id=people["w"].id,
-            allocation_percent=30,
-            start_date=date(2026, 12, 1),
-            due_date=date(2026, 12, 20),
-            status=AssignmentStatus.ACTIVE,
-            assigned_by_user_id=users["cm"].id,
-        )
-        db.add(assignment)
-        db.commit()
-
-        org_url = f"/api/v1/orgs/{org.id}"
-        req_res = client.post(
-            f"{org_url}/capacity/assignments/{assignment.id}/extension-requests",
-            headers=auth["w"],
-            json={
-                "requested_due_date": "2026-12-23",
-                "reason": "D086_HIST_REASON",
+        db.execute(
+            text("DELETE FROM inbox_item WHERE id IN (:id1, :id2, :id3, :id4, :id5)"),
+            {
+                "id1": archived_receipt.id,
+                "id2": archived_pending.id,
+                "id3": archived_approved.id,
+                "id4": archived_returned.id,
+                "id5": unlinked_receipt.id,
             },
         )
-        assert req_res.status_code == 200, req_res.text
-        req_id = req_res.json()["id"]
-
-        dec_res = client.post(
-            f"{org_url}/capacity/extension-requests/{req_id}/decision",
-            headers=auth["cm"],
-            json={"approve": True, "note": "D086_HIST_NOTE"},
-        )
-        assert dec_res.status_code == 200, dec_res.text
-        assert dec_res.json()["decided_by_user_id"] == str(users["cm"].id)
-
-        handler_notice = InboxItem(
-            org_id=org.id,
-            recipient_user_id=users["cm"].id,
-            kind=InboxKind.CAPACITY,
-            message=(
-                f"员工 {people['w'].display_name} 的延期申请（D086历史处理人专项，已同意）"
-                f"已由上级 {people['cm'].display_name} 代为审批"
-            ),
-        )
-        add_item(db, handler_notice)
-        record_capacity_inbox_link(
-            db, handler_notice, extension_request_id=UUID(req_id)
-        )
         db.commit()
 
-        # While cm is in child under B, historical handler can open detail and see receipt.
-        cm_principal_before = get_org_principal(org.id, users["cm"], db)
-        before_detail = CapacityInboxProvider().extension_detail(
-            cm_principal_before, db, UUID(req_id)
-        )
-        assert before_detail is not None
-        assert before_detail.reason == "D086_HIST_REASON"
-
-        # cm and w both move to dept_a, and cm loses DEPT_MANAGER on dept_child while keeping dept_a.
-        # cm still satisfies can_view_employee(cm, w) and decided_by_user_id == cm,
-        # but extension_department_allowed(cm, dept_b) is now False.
-        people["cm"].department_id = dept_a.id
-        people["w"].department_id = dept_a.id
-        db.add_all([people["cm"], people["w"]])
-        db.delete(cm_child_grant)
-        db.commit()
-
-        cm_principal_after = get_org_principal(org.id, users["cm"], db)
-        assert (
-            CapacityInboxProvider().extension_detail(
-                cm_principal_after, db, UUID(req_id)
-            )
-            is None
-        )
-        assert (
-            CapacityInboxProvider().accessible_extension_ids(
-                cm_principal_after, db, {UUID(req_id)}
-            )
-            == set()
-        )
-        handler_list = client.get(f"{org_url}/me/inbox", headers=auth["cm"]).json()[
-            "data"
-        ]
-        handler_row = next(
-            row for row in handler_list if row["id"] == str(handler_notice.id)
-        )
-        assert handler_row["extension_request_id"] is None
-        assert handler_row["message"] == REDACTED_EXTENSION_RECEIPT_MESSAGE
-        assert "D086历史处理人专项" not in json.dumps(handler_row, ensure_ascii=False)
-
-        handler_detail = client.get(
-            f"{org_url}/me/inbox/{handler_notice.id}", headers=auth["cm"]
-        )
-        assert handler_detail.status_code == 200
-        assert handler_detail.json()["extension_request"] is None
-        assert handler_detail.json()["item"]["extension_request_id"] is None
-        assert (
-            handler_detail.json()["item"]["message"]
-            == REDACTED_EXTENSION_RECEIPT_MESSAGE
-        )
-        assert "D086_HIST_REASON" not in handler_detail.text
-
-        handler_read = client.post(
-            f"{org_url}/me/inbox/{handler_notice.id}/read", headers=auth["cm"]
-        )
-        assert handler_read.status_code == 200
-        assert handler_read.json()["extension_request_id"] is None
-        assert handler_read.json()["message"] == REDACTED_EXTENSION_RECEIPT_MESSAGE
-
-        # Applicant w retains normal access to their own extension receipt even after moving to dept_a.
-        w_inbox = client.get(f"{org_url}/me/inbox", headers=auth["w"]).json()["data"]
-        w_row = next(row for row in w_inbox if row["extension_request_id"] == req_id)
-        assert "D086历史处理人专项" in w_row["message"]
-        w_detail = client.get(f"{org_url}/me/inbox/{w_row['id']}", headers=auth["w"])
-        assert w_detail.status_code == 200
-        assert w_detail.json()["extension_request"]["reason"] == "D086_HIST_REASON"
-        w_read = client.post(
-            f"{org_url}/me/inbox/{w_row['id']}/read", headers=auth["w"]
-        )
-        assert w_read.status_code == 200
-        assert w_read.json()["extension_request_id"] == req_id
-
-        # Cross-tenant isolation.
-        foreign_principal = get_org_principal(foreign.id, users["foreign"], db)
-        assert (
-            CapacityInboxProvider().extension_detail(
-                foreign_principal, db, UUID(req_id)
-            )
-            is None
-        )
-        assert (
-            CapacityInboxProvider().accessible_extension_ids(
-                foreign_principal, db, {UUID(req_id)}
-            )
-            == set()
-        )
-        assert (
-            client.get(
-                f"{org_url}/me/inbox/{handler_notice.id}", headers=auth["foreign"]
-            ).status_code
-            == 404
-        )
-    finally:
-        db.rollback()
-        for model in (
-            InboxItem,
-            CapacityExtensionRequest,
-            CapacityAssignment,
-            CapacityDemand,
-            CapacityWeek,
-            CapacitySetting,
-        ):
-            db.execute(delete(model).where(model.org_id == org.id))
-        db.execute(delete(CapacitySetting).where(CapacitySetting.org_id == foreign.id))
-        db.commit()
-        delete_test_organization(db, org.id)
-        delete_test_organization(db, foreign.id)
-        for user in users.values():
-            db.delete(user)
-        db.commit()
+    assert not any(
+        "capacity_extension_request" in sql
+        or "capacity_assignment" in sql
+        or "capacity_demand" in sql
+        for sql in statements
+    )
 
 
 def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
@@ -1583,7 +876,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
         "stored_type",
         "stored_id",
         "wl_id",
-        "ext_id",
         "redacted",
         "expected_type",
         "has_target_id",
@@ -1595,7 +887,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
             InboxTargetType.REVIEWS_BORROW.value,
             UUID("00000000-0000-0000-0000-000000000011"),
             None,
-            None,
             False,
             InboxTargetType.REVIEWS_BORROW,
             True,
@@ -1603,7 +894,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
         (
             InboxKind.CAPACITY,
             "New collaboration demand received\n/capacity?tab=incoming&demand=00000000-0000-0000-0000-000000000022",
-            None,
             None,
             None,
             None,
@@ -1617,7 +907,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
             None,
             None,
             None,
-            None,
             False,
             InboxTargetType.CAPACITY_PLANS,
             True,
@@ -1625,7 +914,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
         (
             InboxKind.CAPACITY,
             "Tracking\n/capacity?tab=borrows",
-            None,
             None,
             None,
             None,
@@ -1639,7 +927,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
             None,
             None,
             None,
-            None,
             False,
             InboxTargetType.REVIEWS_WORKLOAD,
             False,
@@ -1647,7 +934,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
         (
             InboxKind.CAPACITY,
             "Borrow request (Delivery, 2026-12-01 to 2026-12-10)",
-            None,
             None,
             None,
             None,
@@ -1661,7 +947,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
             None,
             None,
             None,
-            None,
             False,
             InboxTargetType.REVIEWS_DEMAND,
             False,
@@ -1669,7 +954,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
         (
             InboxKind.CAPACITY,
             "协作需求已收到答复",
-            None,
             None,
             None,
             None,
@@ -1683,7 +967,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
             None,
             None,
             None,
-            None,
             False,
             InboxTargetType.CAPACITY_TEAM,
             False,
@@ -1691,7 +974,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
         (
             InboxKind.ADMIN_TODOS,
             "You have 3 admin to-dos",
-            None,
             None,
             None,
             None,
@@ -1705,7 +987,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
             InboxTargetType.CAPACITY_OUTGOING.value,
             UUID("00000000-0000-0000-0000-000000000033"),
             None,
-            UUID("00000000-0000-0000-0000-000000000044"),
             True,
             InboxTargetType.CAPACITY,
             False,
@@ -1713,7 +994,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
         (
             InboxKind.PROFILE_EDITED,
             "Profile updated",
-            None,
             None,
             None,
             None,
@@ -1727,7 +1007,6 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
             None,
             None,
             None,
-            None,
             False,
             InboxTargetType.CAPACITY,
             False,
@@ -1738,9 +1017,18 @@ def test_inbox_target_migration_roundtrip(migration_engine: Engine) -> None:
             None,
             None,
             None,
-            None,
             False,
             InboxTargetType.CAPACITY_INCOMING,
+            True,
+        ),
+        (
+            InboxKind.CAPACITY,
+            "你有新的协作方案待确认或审批，请前往「协作工作台」处理。",
+            InboxTargetType.COLLAB_PATCH.value,
+            UUID("00000000-0000-0000-0000-0000000000bb"),
+            None,
+            False,
+            InboxTargetType.COLLAB_PATCH,
             True,
         ),
     ],
@@ -1751,7 +1039,6 @@ def test_resolve_target_structured_and_legacy(
     stored_type: str | None,
     stored_id: UUID | None,
     wl_id: UUID | None,
-    ext_id: UUID | None,
     redacted: bool,
     expected_type: InboxTargetType | None,
     has_target_id: bool,
@@ -1764,7 +1051,7 @@ def test_resolve_target_structured_and_legacy(
         target_id=stored_id,
         message=message,
     )
-    resolved_type, resolved_id = _resolve_target(item, wl_id, ext_id, redacted=redacted)
+    resolved_type, resolved_id = _resolve_target(item, wl_id, redacted=redacted)
     assert resolved_type == expected_type
     assert (resolved_id is not None) == has_target_id
     if "00000000-0000-0000-0000-0000000000aa" in message:
@@ -1795,33 +1082,6 @@ def test_structured_inbox_targets_bilingual_and_legacy_fallback(
             confirmed_by_user_id=mgr_user_id,
         )
     )
-    demand = CapacityDemand(
-        org_id=e02.org_id,
-        requesting_department_id=e02.department_id,
-        requester_user_id=mgr_user_id,
-        target_department_id=e02.department_id,
-        capability_key="backend_api",
-        capability_name="后端与接口",
-        headcount=1,
-        allocation_percent=30,
-        window_start=monday,
-        window_end=monday + timedelta(days=14),
-        description="结构化跳转测试需求",
-    )
-    db.add(demand)
-    db.flush()
-    assignment = CapacityAssignment(
-        org_id=e02.org_id,
-        demand_id=demand.id,
-        employee_id=e02.id,
-        allocation_percent=30,
-        start_date=monday,
-        due_date=monday + timedelta(days=7),
-        status=AssignmentStatus.ACTIVE,
-        assigned_by_user_id=mgr_user_id,
-    )
-    db.add(assignment)
-    db.flush()
     # Historical DB rows with no target_type/target_id stored (including malformed demand ID).
     legacy_item = InboxItem(
         org_id=e02.org_id,
@@ -1850,32 +1110,6 @@ def test_structured_inbox_targets_bilingual_and_legacy_fallback(
         },
     )
     assert wl_res.status_code == 200
-    ext_res = client.post(
-        f"{url}/capacity/assignments/{assignment.id}/extension-requests",
-        headers=auth["employee"],
-        json={
-            "requested_due_date": (monday + timedelta(days=12)).isoformat(),
-            "reason": "联调延期",
-        },
-    )
-    assert ext_res.status_code == 200
-
-    # Verify exclude_own filters applicant's own extension requests while preserving reviewer view.
-    emp_exts = client.get(
-        f"{url}/capacity/extension-requests", headers=auth["employee"]
-    ).json()["data"]
-    assert len(emp_exts) == 1
-    assert (
-        client.get(
-            f"{url}/capacity/extension-requests?exclude_own=true",
-            headers=auth["employee"],
-        ).json()["data"]
-        == []
-    )
-    mgr_exts = client.get(
-        f"{url}/capacity/extension-requests?exclude_own=true", headers=auth["manager"]
-    ).json()["data"]
-    assert len(mgr_exts) == 1
 
     # Verify MembershipPublic.can_review for plain employee vs manager.
     emp_memberships = client.get(
@@ -1908,4 +1142,110 @@ def test_structured_inbox_targets_bilingual_and_legacy_fallback(
         and r["target_id"] is None
         for r in en_rows
     )
-    assert sum(1 for r in en_rows if r["target_type"] == "reviews_workload") >= 2
+    assert sum(1 for r in en_rows if r["target_type"] == "reviews_workload") >= 1
+
+
+def test_collab_patch_inbox_goal_lookup_and_tenant_isolation(
+    capacity_demo: tuple, db: Session, client: TestClient
+) -> None:
+    from app.domains.collab import models as cm
+
+    url, employees, auth = capacity_demo
+    e02 = employees["E02"]
+    mgr_emp = employees["E01"]
+    mgr_uid = db.exec(
+        select(OrgMembership.user_id).where(
+            OrgMembership.org_id == e02.org_id, OrgMembership.employee_id == mgr_emp.id
+        )
+    ).one()
+    other_org = Organization(slug=f"other-ib-{uuid4().hex[:6]}", name="Other")
+    other_user = User(
+        username=f"other-{uuid4().hex[:6]}@t.local",
+        email=f"other-{uuid4().hex[:6]}@t.local",
+        hashed_password="x",
+    )
+    db.add_all([other_org, other_user])
+    db.flush()
+    db.add(OrgMembership(org_id=other_org.id, user_id=other_user.id))
+    db.flush()
+    goal = cm.CollabGoal(
+        org_id=e02.org_id,
+        title="Target Goal",
+        target_start=date(2026, 12, 7),
+        target_end=date(2026, 12, 14),
+        owner_user_id=mgr_uid,
+    )
+    other_goal = cm.CollabGoal(
+        org_id=other_org.id,
+        title="Foreign Goal",
+        target_start=date(2026, 12, 7),
+        target_end=date(2026, 12, 14),
+        owner_user_id=other_user.id,
+    )
+    db.add_all([goal, other_goal])
+    db.flush()
+    p_goal = cm.CollabPatch(
+        org_id=e02.org_id,
+        goal_id=goal.id,
+        kind=cm.PatchKind.PROPOSE,
+        status=cm.PatchStatus.PENDING,
+        proposed_by_user_id=mgr_uid,
+    )
+    p_draft = cm.CollabPatch(
+        org_id=e02.org_id,
+        goal_id=None,
+        new_goal_payload={
+            "title": "Draft",
+            "target_start": "2026-12-07",
+            "target_end": "2026-12-14",
+        },
+        kind=cm.PatchKind.PROPOSE,
+        status=cm.PatchStatus.PENDING,
+        proposed_by_user_id=mgr_uid,
+    )
+    p_foreign = cm.CollabPatch(
+        org_id=other_org.id,
+        goal_id=other_goal.id,
+        kind=cm.PatchKind.PROPOSE,
+        status=cm.PatchStatus.PENDING,
+        proposed_by_user_id=other_user.id,
+    )
+    db.add_all([p_goal, p_draft, p_foreign])
+    db.flush()
+    it_goal = InboxItem(
+        org_id=e02.org_id,
+        recipient_user_id=mgr_uid,
+        kind=InboxKind.CAPACITY,
+        target_type=InboxTargetType.COLLAB_PATCH,
+        target_id=p_goal.id,
+        message="你有新的协作方案待确认或审批，请前往「协作工作台」处理。",
+    )
+    it_draft = InboxItem(
+        org_id=e02.org_id,
+        recipient_user_id=mgr_uid,
+        kind=InboxKind.CAPACITY,
+        target_type=InboxTargetType.COLLAB_PATCH,
+        target_id=p_draft.id,
+        message="你有新的协作方案待确认或审批，请前往「协作工作台」处理。",
+    )
+    it_cross = InboxItem(
+        org_id=e02.org_id,
+        recipient_user_id=mgr_uid,
+        kind=InboxKind.CAPACITY,
+        target_type=InboxTargetType.COLLAB_PATCH,
+        target_id=p_foreign.id,
+        message="cross tenant guard",
+    )
+    for it in (it_goal, it_draft, it_cross):
+        add_item(db, it)
+    db.commit()
+
+    res = client.get(f"{url}/me/inbox?pending_only=true", headers=auth["manager"])
+    assert res.status_code == 200
+    by_id = {r["id"]: r for r in res.json()["data"]}
+    assert by_id[str(it_goal.id)]["target_type"] == "collab_patch"
+    assert by_id[str(it_goal.id)]["target_id"] == str(p_goal.id)
+    assert by_id[str(it_goal.id)]["goal_id"] == str(goal.id)
+    assert by_id[str(it_draft.id)]["target_id"] == str(p_draft.id)
+    assert by_id[str(it_draft.id)]["goal_id"] is None
+    assert by_id[str(it_cross.id)]["goal_id"] is None

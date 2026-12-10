@@ -10,7 +10,6 @@ import type {
   ProfileItem,
 } from "../src/client"
 import { expectEnglishCopy } from "./utils/copy"
-import { seedLegacyAcceptedDemand } from "./utils/legacyCapacity"
 
 test.use({
   storageState: { cookies: [], origins: [] },
@@ -47,7 +46,6 @@ async function setupSyntheticEnglishOrg(request: APIRequestContext) {
 
   const mgrEmail = `i18n-mgr-${crypto.randomUUID()}@example.com`
   const empEmail = `i18n-emp-${crypto.randomUUID()}@example.com`
-  const reqEmail = `i18n-req-${crypto.randomUUID()}@example.com`
   const rosterRes = await request.post(`${base}/roster/imports`, {
     headers: adminHeaders,
     multipart: {
@@ -57,7 +55,6 @@ async function setupSyntheticEnglishOrg(request: APIRequestContext) {
         buffer: Buffer.from(
           [
             "工号,姓名,部门,职位,上级工号,邮箱",
-            `A01,Riley Requester,Client Ops,Product Lead,,${reqEmail}`,
             `M01,Morgan Manager,Engineering/Platform,Engineering Manager,,${mgrEmail}`,
             `E01,Taylor Engineer,Engineering/Platform,Backend Engineer,M01,${empEmail}`,
           ].join("\n"),
@@ -134,7 +131,6 @@ async function setupSyntheticEnglishOrg(request: APIRequestContext) {
   ).data
   const empRow = accounts.find((v) => v.employee_code === "E01")!
   const mgrRow = accounts.find((v) => v.employee_code === "M01")!
-  const reqRow = accounts.find((v) => v.employee_code === "A01")!
 
   const grantRes = await request.post(`${base}/role-grants`, {
     headers: adminHeaders,
@@ -175,7 +171,6 @@ async function setupSyntheticEnglishOrg(request: APIRequestContext) {
 
   const empToken = await activateAccount(empRow)
   const mgrToken = await activateAccount(mgrRow)
-  const reqToken = await activateAccount(reqRow)
 
   return {
     orgId: admin.org_id as string,
@@ -183,10 +178,8 @@ async function setupSyntheticEnglishOrg(request: APIRequestContext) {
     adminToken: admin.access_token as string,
     empToken,
     mgrToken,
-    reqToken,
     empRow,
     mgrRow,
-    reqRow,
   }
 }
 
@@ -199,9 +192,8 @@ test("profile, people, org-chart, reviews, and inbox render complete English UI"
   const adminHeaders = { Authorization: `Bearer ${env.adminToken}` }
   const mgrHeaders = { Authorization: `Bearer ${env.mgrToken}` }
   const empHeaders = { Authorization: `Bearer ${env.empToken}` }
-  const reqHeaders = { Authorization: `Bearer ${env.reqToken}` }
 
-  // Seed direct edit + employee mixed request + capacity workload/extension/demand notifications.
+  // Seed direct edit + employee mixed request + capacity workload notifications.
   await request.post(
     `${env.base}/employees/${env.empRow.id}/profile/direct-edits`,
     {
@@ -250,7 +242,7 @@ test("profile, people, org-chart, reviews, and inbox render complete English UI"
   // Enable capacity and seed workload + extension + incoming demand for reviews & inbox.
   await request.put(`${env.base}/capacity-settings`, {
     headers: adminHeaders,
-    data: { enabled: true, requester_policy: "everyone" },
+    data: { enabled: true },
   })
   const myWorkload = await (
     await request.get(`${env.base}/capacity/workloads/me`, {
@@ -286,72 +278,6 @@ test("profile, people, org-chart, reviews, and inbox render complete English UI"
     {
       headers: mgrHeaders,
       data: { approve: true, note: "Approved for launch week" },
-    },
-  )
-
-  const demand = await (
-    await request.post(`${env.base}/capacity/demands`, {
-      headers: reqHeaders,
-      data: {
-        requesting_department_id: env.reqRow.department!.id,
-        target_department_id: env.empRow.department!.id,
-        capability_key: "backend_api",
-        headcount: 1,
-        allocation_percent: 30,
-        window_start: mondayStr,
-        window_end: windowEnd,
-        description: "Core gateway support",
-      },
-    })
-  ).json()
-  await request.post(`${env.base}/capacity/demands/${demand.id}/reply`, {
-    headers: mgrHeaders,
-    data: {
-      revision: demand.revision,
-      outcome: "can_do",
-      start_date: mondayStr,
-      end_date: windowEnd,
-      text: "Available to support",
-    },
-  })
-  await seedLegacyAcceptedDemand(request, env.orgId, demand.id, env.adminToken)
-  const dueBefore = new Date(monday.getTime() + 7 * 86400000)
-    .toISOString()
-    .slice(0, 10)
-  const dueAfter = new Date(monday.getTime() + 14 * 86400000)
-    .toISOString()
-    .slice(0, 10)
-  const assignment = await (
-    await request.post(
-      `${env.base}/capacity/demands/${demand.id}/assignments`,
-      {
-        headers: mgrHeaders,
-        data: {
-          employee_id: env.empRow.id,
-          allocation_percent: 30,
-          start_date: mondayStr,
-          due_date: dueBefore,
-        },
-      },
-    )
-  ).json()
-  const extReq = await (
-    await request.post(
-      `${env.base}/capacity/assignments/${assignment.id}/extension-requests`,
-      {
-        headers: empHeaders,
-        data: {
-          requested_due_date: dueAfter,
-          reason: "Waiting for integration test sign-off",
-        },
-      },
-    )
-  ).json()
-  await request.post(
-    `${env.base}/capacity/extension-requests/${extReq.id}/decision`,
-    {
-      headers: mgrHeaders,
-      data: { approve: false, note: "Finish unit tests before extending" },
     },
   )
 
@@ -500,7 +426,7 @@ test("profile, people, org-chart, reviews, and inbox render complete English UI"
   ).toBeVisible()
   await expectEnglishCopy(findFallback)
 
-  // 6. Employee checks /inbox (Profile, Workload, Extension details) & own profile in EN.
+  // 6. Employee checks /inbox (Profile & Workload details) & own profile in EN.
   await setEnglishSession(page, env.empToken)
   // Route inbox messages to synthetic English text since backend notification translation is T06.
   await page.route("**/me/inbox?*", async (route) => {
@@ -511,14 +437,11 @@ test("profile, people, org-chart, reviews, and inbox render complete English UI"
         kind: string
         message: string
         workload_request_id?: string | null
-        extension_request_id?: string | null
       }) => {
         if (item.kind === "decided")
           return { ...item, message: "Profile request review completed" }
         if (item.workload_request_id)
           return { ...item, message: "Workload adjustment request approved" }
-        if (item.extension_request_id)
-          return { ...item, message: "Extension request returned" }
         return { ...item, message: "Profile updated" }
       },
     )
@@ -545,17 +468,6 @@ test("profile, people, org-chart, reviews, and inbox render complete English UI"
     .getByRole("button")
     .click()
   await expect(inboxDetail).toContainText("Before 25% → After 60%")
-  await expectEnglishCopy(page.locator("main"))
-
-  await inboxList
-    .getByRole("listitem")
-    .filter({ hasText: "Extension request returned" })
-    .first()
-    .getByRole("button")
-    .click()
-  await expect(inboxDetail).toContainText(
-    `Previous due ${dueBefore} → Requested ${dueAfter}`,
-  )
   await expectEnglishCopy(page.locator("main"))
 
   // Employee checks own profile Capabilities tab, ChangeRequestEditor, CapabilityPicker.

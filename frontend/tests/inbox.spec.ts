@@ -1,7 +1,6 @@
 import { expect, test } from "@playwright/test"
 import type { EmployeeAccount } from "../src/client"
 import { expectChineseCopy } from "./utils/copy"
-import { seedLegacyAcceptedDemand } from "./utils/legacyCapacity"
 import { logInUser, logOutUser } from "./utils/user"
 
 test.use({ storageState: { cookies: [], origins: [] } })
@@ -318,21 +317,21 @@ test("structured and fallback notices link to the matching workspace", async ({
       target_type: "reviews_demand",
       message: "收到新的协作需求",
       linkName: "查看详情",
-      href: "/reviews?type=demand",
+      href: "/plan/schedule",
     },
     {
       kind: "capacity",
       target_type: "reviews_demand",
       message: "协作需求收到追问",
       linkName: "查看详情",
-      href: "/reviews?type=demand",
+      href: "/plan/schedule",
     },
     {
       kind: "capacity",
       target_type: "capacity_outgoing",
       message: "协作需求已收到答复",
       linkName: "查看详情",
-      href: "/capacity?tab=outgoing",
+      href: "/plan/schedule",
     },
     {
       kind: "capacity",
@@ -411,7 +410,6 @@ test("approval result notifications mark read immediately and display details di
 
   const mgrEmail = `inbox-mgr-${crypto.randomUUID()}@example.com`
   const empEmail = `inbox-emp-${crypto.randomUUID()}@example.com`
-  const reqEmail = `inbox-req-${crypto.randomUUID()}@example.com`
   const roster = await request.post(`${base}/roster/imports`, {
     headers: adminHeaders,
     multipart: {
@@ -419,7 +417,7 @@ test("approval result notifications mark read immediately and display details di
         name: "roster.csv",
         mimeType: "text/csv",
         buffer: Buffer.from(
-          `工号,姓名,部门,职位,上级工号,邮箱\nA,合成需求方,客户部,需求方,,${reqEmail}\nM,合成经理,研发部,经理,,${mgrEmail}\nE,合成员工,研发部,工程师,M,${empEmail}\n`,
+          `工号,姓名,部门,职位,上级工号,邮箱\nM,合成经理,研发部,经理,,${mgrEmail}\nE,合成员工,研发部,工程师,M,${empEmail}\n`,
         ),
       },
     },
@@ -478,7 +476,6 @@ test("approval result notifications mark read immediately and display details di
   ).data
   const empRow = accounts.find((value) => value.employee_code === "E")!
   const mgrRow = accounts.find((value) => value.employee_code === "M")!
-  const reqRow = accounts.find((value) => value.employee_code === "A")!
   expect(
     (
       await request.post(`${base}/role-grants`, {
@@ -521,7 +518,6 @@ test("approval result notifications mark read immediately and display details di
 
   const empHeaders = await activateAccount(empRow)
   const mgrHeaders = await activateAccount(mgrRow)
-  const reqHeaders = await activateAccount(reqRow)
 
   // Seed an existing claim via direct edit so modify has a real "before" state.
   await request.post(`${base}/employees/${empRow.id}/profile/direct-edits`, {
@@ -594,12 +590,12 @@ test("approval result notifications mark read immediately and display details di
     },
   })
 
-  // Also test workload & extension approval results in inbox.
+  // Also test workload approval result in inbox.
   expect(
     (
       await request.put(`${base}/capacity-settings`, {
         headers: adminHeaders,
-        data: { enabled: true, requester_policy: "everyone" },
+        data: { enabled: true },
       })
     ).ok(),
   ).toBeTruthy()
@@ -644,85 +640,6 @@ test("approval result notifications mark read immediately and display details di
         {
           headers: mgrHeaders,
           data: { approve: true, note: "发布周同意调整负荷上限" },
-        },
-      )
-    ).ok(),
-  ).toBeTruthy()
-
-  const demandRes = await request.post(`${base}/capacity/demands`, {
-    headers: reqHeaders,
-    data: {
-      requesting_department_id: reqRow.department!.id,
-      target_department_id: empRow.department!.id,
-      capability_key: "skill_mod",
-      headcount: 1,
-      allocation_percent: 30,
-      window_start: mondayStr,
-      window_end: windowEnd,
-      description: "核心架构支持",
-    },
-  })
-  expect(demandRes.ok(), await demandRes.text()).toBeTruthy()
-  const demand = await demandRes.json()
-  const replyRes = await request.post(
-    `${base}/capacity/demands/${demand.id}/reply`,
-    {
-      headers: mgrHeaders,
-      data: {
-        revision: demand.revision,
-        outcome: "can_do",
-        start_date: mondayStr,
-        end_date: windowEnd,
-        text: "可以承接",
-      },
-    },
-  )
-  expect(replyRes.ok(), await replyRes.text()).toBeTruthy()
-  await seedLegacyAcceptedDemand(
-    request,
-    admin.org_id,
-    demand.id,
-    admin.access_token,
-  )
-  const dueBefore = new Date(monday.getTime() + 7 * 86400000)
-    .toISOString()
-    .slice(0, 10)
-  const dueAfter = new Date(monday.getTime() + 14 * 86400000)
-    .toISOString()
-    .slice(0, 10)
-  const assignmentRes = await request.post(
-    `${base}/capacity/demands/${demand.id}/assignments`,
-    {
-      headers: mgrHeaders,
-      data: {
-        employee_id: empRow.id,
-        allocation_percent: 30,
-        start_date: mondayStr,
-        due_date: dueBefore,
-      },
-    },
-  )
-  expect(assignmentRes.ok(), await assignmentRes.text()).toBeTruthy()
-  const assignment = await assignmentRes.json()
-  const extReqRes = await request.post(
-    `${base}/capacity/assignments/${assignment.id}/extension-requests`,
-    {
-      headers: empHeaders,
-      data: {
-        requested_due_date: dueAfter,
-        reason: "等待接口联调确认",
-      },
-    },
-  )
-  expect(extReqRes.ok(), await extReqRes.text()).toBeTruthy()
-  const extReq = await extReqRes.json()
-  expect(
-    (
-      await request.post(
-        `${base}/capacity/extension-requests/${extReq.id}/decision`,
-        {
-          headers: mgrHeaders,
-          data: { approve: false, note: "请先完成内部自测后再申请延期" },
         },
       )
     ).ok(),
@@ -786,25 +703,11 @@ test("approval result notifications mark read immediately and display details di
     "/capacity",
   )
 
-  // 3) Open extension result notification on mobile viewport
+  // 3) Re-open workload result notification on mobile viewport
   await page.setViewportSize({ width: 390, height: 844 })
   await page.getByRole("button", { name: "返回消息列表" }).click()
-  const extRow = page
-    .getByRole("listitem")
-    .filter({ hasText: "延期申请已退回" })
-    .first()
-  await extRow.getByRole("button").click()
-  await expect(extRow.getByText("未读", { exact: true })).toHaveCount(0)
-  await expect(detail).toContainText("后端架构")
-  await expect(detail).toContainText(
-    `原完成日期 ${dueBefore} → 申请延至 ${dueAfter}`,
-  )
-  await expect(detail).toContainText("等待接口联调确认")
-  await expect(detail).toContainText("请先完成内部自测后再申请延期")
-  await expect(detail.getByRole("link", { name: "查看详情" })).toHaveAttribute(
-    "href",
-    "/capacity",
-  )
+  await wlRow.getByRole("button").click()
+  await expect(detail).toContainText("改前 25% → 改后 60%")
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= window.innerWidth,
@@ -830,7 +733,7 @@ test("approval result notifications mark read immediately and display details di
   ).toHaveCount(0)
   await expect(
     page.getByRole("link", {
-      name: `收件箱 ${initialUnread - 3}`,
+      name: `收件箱 ${initialUnread - 2}`,
       exact: true,
     }),
   ).toBeVisible()
@@ -847,7 +750,6 @@ test("summary-only inbox detail renders notification summary and read state when
     request_id: "00000000-0000-0000-0000-000000000123",
     question_id: null,
     workload_request_id: null,
-    extension_request_id: null,
     message: "有新的画像请求待审批",
     created_at: timestamp,
     read_at: read ? timestamp : null,
@@ -875,7 +777,6 @@ test("summary-only inbox detail renders notification summary and read state when
         item: summaryItem(),
         profile_request: null,
         workload_request: null,
-        extension_request: null,
       },
     }),
   )

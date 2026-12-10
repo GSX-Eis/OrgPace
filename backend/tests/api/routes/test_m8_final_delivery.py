@@ -33,9 +33,11 @@ from tests.api.routes.test_m8_employee_session_visibility import (
     demo as demo,  # noqa: F401
 )
 from tests.api.routes.test_m8_session_scope import _headers
+from tests.api.routes.test_m8_session_scope import (
+    coordination as coordination,  # noqa: F401
+)
 from tests.domains.test_im_gateway import principal
 
-pytest_plugins = ("tests.api.routes.test_m8_coordination_tools",)
 NOTICE = "人员范围有变化，请重新提问"
 
 
@@ -152,14 +154,14 @@ def test_pending_reply(
 
     def model(*args: object, **kwargs: object) -> TurnResult:
         result = original_model(*args, **kwargs)
-        # Web's uncommitted user message holds an org FK lock until turn commit.
+        # Streaming turns release org locks during model execution (NERE-1994), so personnel writes proceed unblocked.
         if when == "model" and change != "unchanged":
-            personnel(change, blocked=channel == "web")
+            personnel(change)
         return result
 
     def turn(*args: object, **kwargs: object) -> s.TurnResponse:
         result = original_turn(*args, **kwargs)
-        if change != "unchanged" and (when == "completed" or channel == "web"):
+        if change != "unchanged" and when == "completed":
             personnel(change)
         return result
 

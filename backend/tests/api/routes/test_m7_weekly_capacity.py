@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, time, timedelta
+from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -85,8 +85,6 @@ def test_calendar_capacity_freshness_and_overlaps(
     from app.domains.base import utc_now
     from app.domains.capacity.calendar import loads, shortfalls
     from app.domains.capacity.models import (
-        CapacityAssignment,
-        CapacityDemand,
         CapacityUnavailability,
         CapacityWeek,
     )
@@ -107,31 +105,6 @@ def test_calendar_capacity_freshness_and_overlaps(
             confirmed_at=utc_now() - timedelta(days=29),
         )
     )
-    demand = CapacityDemand(
-        org_id=person.org_id,
-        requesting_department_id=person.department_id,
-        target_department_id=person.department_id,
-        requester_user_id=actor,
-        capability_key="synthetic",
-        capability_name="合成能力",
-        headcount=1,
-        allocation_percent=40,
-        window_start=start,
-        window_end=start + timedelta(weeks=4),
-        description="合成需求",
-    )
-    db.add(demand)
-    db.flush()
-    assignment = CapacityAssignment(
-        org_id=person.org_id,
-        demand_id=demand.id,
-        employee_id=person.id,
-        allocation_percent=40,
-        start_date=start + timedelta(days=4),
-        due_date=start + timedelta(weeks=1),
-        assigned_by_user_id=actor,
-    )
-    db.add(assignment)
     unavailable = CapacityUnavailability(
         org_id=person.org_id,
         employee_id=person.id,
@@ -151,39 +124,14 @@ def test_calendar_capacity_freshness_and_overlaps(
             current["capacity_percent"],
             current["platform_percent"],
             current["legacy_start"],
-        ) == ("stale", 60, 40, False)
-        assert row["band"] == "unconfirmed" and row["confirmed_percent"] == 90
+        ) == ("stale", 60, 0, False)
+        assert row["band"] == "unconfirmed" and row["confirmed_percent"] == 50
         computed = loads(db, person.org_id, [person.id], start, 3)[person.id]
-        assert [w.platform_percent for w in computed] == [40, 40, 0]
-        assert shortfalls(computed, 10) == (
+        assert [w.platform_percent for w in computed] == [0, 0, 0]
+        assert shortfalls(computed, 20) == (
             [w.week_start for w in computed],
-            [(start, 40)],
+            [(start, 10)],
         )
-        assert (
-            loads(
-                db,
-                person.org_id,
-                [person.id],
-                start,
-                1,
-                exclude_assignment_id=assignment.id,
-            )[person.id][0].platform_percent
-            == 0
-        )
-        assignment.start_date = None
-        assignment.created_at = datetime.combine(
-            start - timedelta(weeks=1), time(12), tzinfo=UTC
-        )
-        db.add(assignment)
-        db.commit()
-        legacy = loads(db, person.org_id, [person.id], start - timedelta(weeks=2), 3)[
-            person.id
-        ]
-        assert [(w.platform_percent, w.legacy_start) for w in legacy] == [
-            (0, False),
-            (40, True),
-            (40, True),
-        ]
     finally:
         db.delete(unavailable)
         db.commit()

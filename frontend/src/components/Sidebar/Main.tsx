@@ -1,10 +1,17 @@
 import { Link } from "@tanstack/react-router"
-import { CalendarRange, MessagesSquare, Network, Settings } from "lucide-react"
+import {
+  CalendarRange,
+  MessagesSquare,
+  Network,
+  Rocket,
+  Settings,
+} from "lucide-react"
 import { useTranslation } from "react-i18next"
 import type { AssistantMode } from "@/hooks/useAssistantWorkspace"
 import { type Space, spaceTitleKeys } from "./SpacePanel"
 
 const icons = {
+  onboarding: Rocket,
   collab: MessagesSquare,
   org: Network,
   plan: CalendarRange,
@@ -17,12 +24,14 @@ export function Main({
   to,
   search,
   badge,
+  dot,
 }: {
   space: Space
   active: Space
   to: string
   search?: { tab: string } | { mode: AssistantMode }
   badge?: number
+  dot?: boolean
 }) {
   const { t } = useTranslation()
   const Icon = icons[space]
@@ -36,6 +45,13 @@ export function Main({
     >
       <Icon className="size-5" aria-hidden="true" />
       <span>{t(spaceTitleKeys[space])}</span>
+      {dot && !badge && (
+        <span
+          aria-hidden="true"
+          data-testid="onboarding-progress-dot"
+          className="absolute right-2 top-1.5 size-2 rounded-full bg-rose-500 ring-2 ring-workspace-rail"
+        />
+      )}
       {!!badge && (
         <span className="absolute right-0.5 top-0.5 rounded-full bg-primary px-1 text-[10px] leading-4 tabular-nums text-primary-foreground">
           {badge}

@@ -1,10 +1,13 @@
 """A bot session must not reuse privileged history after its scope shrinks."""
 
+from collections.abc import Generator
 from dataclasses import replace
 from datetime import timedelta
 from threading import Event
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
+import jwt
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete
@@ -13,17 +16,119 @@ from sqlmodel import Session, select
 from app.core.security import create_access_token
 from app.domains.bot import core, store
 from app.domains.bot import schemas as s
-from app.domains.capacity.models import CapacitySetting
+from app.domains.capacity.calendar import this_week
+from app.domains.capacity.models import CapacitySetting, CapacityWeek
 from app.domains.model.client import ModelUnavailable
 from app.domains.model.pi_client import TurnResult, TurnStream
-from app.domains.org.models import OrgMembership, Role, RoleGrant
+from app.domains.org.models import Employee, OrgMembership, Role, RoleGrant
+from app.models import User
 from tests.domains.test_bot_core import enable
 from tests.domains.test_im_gateway import principal
 
-pytest_plugins = ("tests.api.routes.test_m8_coordination_tools",)
-
 HIDDEN = "你的权限已变化，这条之前的回复已隐藏，请重新提问"
 PRIVATE = "合成 B 部门姓名与个人负荷"
+
+
+@pytest.fixture
+def coordination(demo: tuple, db: Session) -> Generator[tuple]:
+    _, people, auth = demo
+    org_id = people["E01"].org_id
+    members = {
+        m.employee_id: m
+        for m in db.exec(
+            select(OrgMembership).where(OrgMembership.org_id == org_id)
+        ).all()
+    }
+    for code in ("E04", "E10"):
+        if people[code].id not in members:
+            user = User(
+                username=str(uuid4()),
+                email=f"{uuid4()}@example.com",
+                hashed_password="unused",
+            )
+            db.add(user)
+            db.flush()
+            member = OrgMembership(
+                org_id=org_id, user_id=user.id, employee_id=people[code].id
+            )
+            db.add(member)
+            db.flush()
+            members[people[code].id] = member
+            auth[code] = {
+                "Authorization": f"Bearer {create_access_token(user.id, expires_delta=timedelta(minutes=10))}"
+            }
+    foreign_user = UUID(
+        jwt.decode(
+            auth["foreign"]["Authorization"].split()[1],
+            options={"verify_signature": False},
+        )["sub"]
+    )
+    foreign_member = db.exec(
+        select(OrgMembership).where(OrgMembership.user_id == foreign_user)
+    ).one()
+    foreign_person = Employee(
+        org_id=foreign_member.org_id, display_name="合成外企业员工"
+    )
+    db.add(foreign_person)
+    db.flush()
+    foreign_member.employee_id = foreign_person.id
+    db.add(foreign_member)
+    people["foreign"] = foreign_person
+    db.add(
+        CapacitySetting(
+            org_id=foreign_member.org_id, enabled=True, updated_by_user_id=foreign_user
+        )
+    )
+    grants = []
+    for holder, target in (("E01", "E01"), ("E05", "E04"), ("E10", "E10")):
+        membership_id = members[people[holder].id].id
+        department_id = people[target].department_id
+        existing = db.exec(
+            select(RoleGrant).where(
+                RoleGrant.membership_id == membership_id,
+                RoleGrant.role == "dept_manager",
+                RoleGrant.department_id == department_id,
+            )
+        ).first()
+        if not existing:
+            grant = RoleGrant(
+                org_id=org_id,
+                membership_id=membership_id,
+                role="dept_manager",
+                department_id=department_id,
+            )
+            db.add(grant)
+            grants.append(grant.id)
+    db.add(
+        CapacitySetting(
+            org_id=org_id, enabled=True, updated_by_user_id=members[None].user_id
+        )
+    )
+    start = this_week(db, org_id)
+    for code in ("E04", "E05"):
+        for week in (start, start + timedelta(days=7)):
+            db.add(
+                CapacityWeek(
+                    org_id=org_id,
+                    employee_id=people[code].id,
+                    week_start=week,
+                    other_percent=10,
+                    confirmed_by_user_id=members[None].user_id,
+                )
+            )
+    db.commit()
+    yield (
+        people,
+        auth,
+        SimpleNamespace(org_id=org_id, start=start, end=start + timedelta(days=13)),
+    )
+    db.rollback()
+    db.execute(delete(RoleGrant).where(RoleGrant.id.in_(grants)))
+    for model in (CapacityWeek, CapacitySetting):
+        db.execute(
+            delete(model).where(model.org_id.in_([org_id, foreign_member.org_id]))
+        )
+    db.commit()
 
 
 def _headers(db: Session, org_id: UUID, employee_id: UUID) -> dict[str, str]:
@@ -65,21 +170,30 @@ def test_scope_shrink_hides_history_and_resets_state(
             assert row.state_ciphertext is None
         if turn_number == 1:
             call = kwargs["on_tool_call"]
-            for function in ("simulate_plan", "inspect_capacity"):
-                result = call(
-                    "coordination",
-                    {"function": function, "arguments": {"demand_id": str(demand.id)}},
-                )
-                assert "error" not in result
+            result = call(
+                "coordination",
+                {
+                    "function": "inspect_people",
+                    "arguments": {
+                        "window_start": demand.start.isoformat(),
+                        "window_end": demand.end.isoformat(),
+                    },
+                },
+            )
+            assert "error" not in result
             assert "error" not in call(
-                "get_demand_basis", {"demand_id": str(demand.id)}
+                "coordination",
+                {
+                    "function": "get_named_workload",
+                    "arguments": {"name": people["E04"].display_name},
+                },
             )
             assert "error" not in call("list_team_members", {})
         return TurnResult(
             text=private_text if turn_number == 1 else "新回复",
             stop_reason="stop",
             model_calls=1,
-            tool_calls=4 if turn_number == 1 else 0,
+            tool_calls=3 if turn_number == 1 else 0,
             session_state={"version": 1, "messages": [{"private": private_text}]},
         )
 

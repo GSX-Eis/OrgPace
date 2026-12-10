@@ -3,7 +3,6 @@ import {
   Bell,
   BookOpen,
   Bot,
-  BriefcaseBusiness,
   ChartGantt,
   ClipboardList,
   Cpu,
@@ -16,6 +15,7 @@ import {
   MessageSquare,
   Network,
   Plus,
+  Rocket,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -40,9 +40,11 @@ import {
 import { useInbox } from "@/hooks/useInbox"
 import { useOrg } from "@/hooks/useOrg"
 import { usePendingApprovals } from "@/hooks/usePendingApprovals"
+import { useSetup } from "@/hooks/useSetup"
 import { cn } from "@/lib/utils"
 
 export const spaceTitleKeys = {
+  onboarding: "common.nav.spaces.onboarding",
   collab: "common.nav.spaces.collab",
   org: "common.nav.spaces.org",
   plan: "common.nav.spaces.plan",
@@ -71,6 +73,7 @@ function tabItem(to: string, tab: string, title: string, icon: LucideIcon) {
 export function useWorkspaceNavigation() {
   const { t } = useTranslation()
   const { org, roles, employeeId } = useOrg()
+  const setup = useSetup()
   const inbox = useInbox()
   const { capacity, totalCount: pending } = usePendingApprovals()
   const { pathname, search } = useLocation()
@@ -101,10 +104,23 @@ export function useWorkspaceNavigation() {
     "/capacity",
     "team",
     t("common.nav.items.teamWorkload"),
-    ChartGantt,
+    Users,
   )
 
   const groups: Record<Space, Group[]> = {
+    onboarding: isAdmin
+      ? [
+          {
+            items: [
+              {
+                title: t("common.nav.items.onboardingLaunchpad"),
+                icon: Rocket,
+                to: "/onboarding",
+              },
+            ],
+          },
+        ]
+      : [],
     collab: [
       {
         items: [
@@ -135,15 +151,6 @@ export function useWorkspaceNavigation() {
                   icon: SquareCheck,
                   to: "/reviews",
                   badge: pending,
-                },
-              ]
-            : []),
-          ...(canPlan
-            ? [
-                {
-                  title: t("common.nav.items.goalsAndCollab"),
-                  icon: Target,
-                  to: "/collab",
                 },
               ]
             : []),
@@ -213,19 +220,25 @@ export function useWorkspaceNavigation() {
     plan: canPlan
       ? [
           {
+            title: t("common.nav.groups.goalsAndSchedule"),
+            items: [
+              {
+                title: t("common.nav.items.schedule"),
+                icon: ChartGantt,
+                to: "/plan/schedule",
+              },
+              {
+                title: t("common.nav.items.goals"),
+                icon: Target,
+                to: "/plan",
+              },
+            ],
+          },
+          {
+            title: t("common.nav.groups.workload"),
             items: [
               ...(employeeId ? [myLoad] : []),
-              ...(managesEmployees
-                ? [
-                    teamLoad,
-                    tabItem(
-                      "/capacity",
-                      "borrows",
-                      t("common.nav.items.borrowRequests"),
-                      BriefcaseBusiness,
-                    ),
-                  ]
-                : []),
+              ...(managesEmployees ? [teamLoad] : []),
             ],
           },
         ]
@@ -301,15 +314,22 @@ export function useWorkspaceNavigation() {
     ],
   }
   let space: Space = "org"
-  if (
+  if (isAdmin && path === "/onboarding") {
+    space = "onboarding"
+  } else if (
     path === "/" ||
     isAssistant ||
     path === "/inbox" ||
-    path === "/collab" ||
     /^\/reviews(?:\/|$)/.test(path)
   ) {
     space = "collab"
-  } else if (path === "/capacity") {
+  } else if (
+    path === "/capacity" ||
+    path === "/plan" ||
+    path.startsWith("/plan/") ||
+    path === "/collab" ||
+    path.startsWith("/collab/")
+  ) {
     space = "plan"
   } else if (
     [
@@ -327,7 +347,13 @@ export function useWorkspaceNavigation() {
     ? assistant
     : path.startsWith("/reviews/")
       ? "/reviews"
-      : path
+      : path === "/plan/schedule" ||
+          path === "/collab" ||
+          path.startsWith("/collab/")
+        ? "/plan/schedule"
+        : path.startsWith("/plan/")
+          ? "/plan"
+          : path
   const candidates = groups[space]
     .flatMap((group) => group.items)
     .filter((item) => item.to === pagePath)
@@ -340,11 +366,7 @@ export function useWorkspaceNavigation() {
           : "section" in item.search
             ? item.search.section === search.section
             : true),
-    ) ??
-    (path !== "/capacity" ||
-    !["incoming", "outgoing", "projects"].includes(String(search.tab))
-      ? candidates[0]
-      : undefined)
+    ) ?? candidates[0]
 
   const pageTitle =
     active?.title ??
@@ -352,13 +374,17 @@ export function useWorkspaceNavigation() {
       ? t("common.nav.titles.employeeDetail")
       : path === "/capacity"
         ? t("common.nav.titles.capacityAndWorkload")
-        : path === "/collab"
-          ? t("common.nav.titles.goalsAndCollab")
-          : path === "/find-people"
-            ? t("common.nav.titles.findPeople")
-            : path === "/oauth/consent"
-              ? t("common.nav.titles.oauthConsent")
-              : undefined)
+        : path === "/plan/schedule" ||
+            path === "/collab" ||
+            path.startsWith("/collab/")
+          ? t("common.nav.items.schedule")
+          : path === "/plan" || path.startsWith("/plan/")
+            ? t("common.nav.items.goals")
+            : path === "/find-people"
+              ? t("common.nav.titles.findPeople")
+              : path === "/oauth/consent"
+                ? t("common.nav.titles.oauthConsent")
+                : undefined)
 
   return {
     space,
@@ -367,17 +393,29 @@ export function useWorkspaceNavigation() {
     groups: groups[space],
     active,
     destinations: {
-      collab: {
-        to: assistant,
-        search: assistantSearch,
-        badge: unread + pending,
-      },
+      onboarding: isAdmin
+        ? {
+            to: "/onboarding",
+            dot: Boolean(setup.data && !setup.data.all_milestones_completed),
+          }
+        : undefined,
+      collab:
+        isAdmin || employeeId
+          ? {
+              to: assistant,
+              search: assistantSearch,
+              badge: unread + pending,
+            }
+          : {
+              to: org ? "/inbox" : "/reviews",
+              badge: unread + pending,
+            },
       org: ownProfile
         ? { to: ownProfile }
         : managesEmployees
           ? { to: "/employees" }
           : dictionary,
-      plan: canPlan ? (employeeId ? myLoad : teamLoad) : undefined,
+      plan: canPlan ? { to: "/plan/schedule" } : undefined,
       settings: { to: "/settings" },
     },
   }
@@ -401,9 +439,7 @@ export function SpacePanel({
   const navigate = useNavigate()
   const remembered = useCurrentConversation(storageKey)
   const session =
-    pathname === "/assistant" &&
-    !search.draft &&
-    typeof search.session === "string"
+    pathname === "/assistant" && typeof search.session === "string"
       ? search.session
       : undefined
   const showHistory = space === "collab" && org && storageKey
@@ -518,9 +554,7 @@ export function SpacePanel({
             <SessionHistory
               orgId={org.id}
               currentId={
-                pathname === "/assistant" && !search.draft
-                  ? (session ?? remembered)
-                  : undefined
+                pathname === "/assistant" ? (session ?? remembered) : undefined
               }
               explicitMode={searchMode === "personal"}
               onSelect={onNavigate}

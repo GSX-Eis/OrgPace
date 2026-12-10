@@ -1,9 +1,6 @@
 """Thin facade re-exporting capacity workload submodules."""
 
 from app.domains.capacity.common import (
-    EXTENSION_REVIEW_NOTICE as EXTENSION_REVIEW_NOTICE,
-)
-from app.domains.capacity.common import (
     WORKLOAD_REVIEW_NOTICE as WORKLOAD_REVIEW_NOTICE,
 )
 from app.domains.capacity.common import (
@@ -87,7 +84,6 @@ from app.domains.capacity.workload_weeks import (
 
 __all__ = [
     "AVAILABLE_BELOW",
-    "EXTENSION_REVIEW_NOTICE",
     "WORKLOAD_REVIEW_NOTICE",
     "ReversibleBatch",
     "WorkloadSegments",

@@ -7,7 +7,6 @@ from sqlalchemy import func
 from sqlmodel import Session, col, select
 
 from app.authz.principal import Principal
-from app.domains.admin_assistant.models import AdminAssistantSession
 from app.domains.base import utc_now
 from app.domains.capability.models import CapabilityProposal, ProposalStatus
 from app.domains.change_request.handover import hand_over
@@ -294,32 +293,26 @@ def build_overview(session: Session, principal: Principal) -> AdminOverviewPubli
     setup = read_setup(session, org_id)
     steps = [s for s in setup.steps if s.status == "pending"]
     titles = tr("、").join(s.title for s in steps[:2]) + ("…" if len(steps) > 2 else "")
-    setup_session = session.exec(
-        select(AdminAssistantSession.id).where(
-            AdminAssistantSession.org_id == org_id,
-            AdminAssistantSession.user_id == principal.user_id,
-            AdminAssistantSession.purpose == "setup",
-        )
-    ).one_or_none()
     add(
         "setup_step",
         len(steps),
         tr("还有 {count} 步首次设置没完成：{titles}", count=len(steps), titles=titles),
-        f"/admin/assistant?session={setup_session}"
-        if setup_session
-        else "/admin/assistant",
+        "/onboarding",
         tr("帮我完成首次设置"),
     )
     pages = {
+        "model": "/admin/data-ai?tab=model",
+        "capabilities": "/admin/rules?tab=dictionary",
+        "roster": "/employees",
+        "accounts": "/admin/people?tab=accounts",
+        "approval_policy": "/admin/rules?tab=approval",
         "sources": "/admin/data-ai?tab=sources",
         "identities": "/employees?filter=identities",
-        "model": "/admin/data-ai?tab=model",
-        "approval_policy": "/admin/rules?tab=approval",
     }
     skipped = [
         SetupTodoStep(
             title=s.title,
-            page=pages[s.key],
+            page=pages.get(s.key, "/admin/assistant"),
             assistant_prompt=tr("帮我继续暂缓的设置：{titles}", titles=s.title),
         )
         for s in setup.steps

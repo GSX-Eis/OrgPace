@@ -157,7 +157,7 @@ test("setup, employees, rules, data-ai, sources, and audit pages render cleanly 
   expect(initRes.ok()).toBeTruthy()
   const { org_id: orgId, access_token: accessToken } =
     (await initRes.json()) as { org_id: string; access_token: string }
-  await expect(page).toHaveURL(/\/assistant\?mode=admin/)
+  await expect(page).toHaveURL("/onboarding")
 
   const headers = { Authorization: `Bearer ${accessToken}` }
   const base = `/api/v1/orgs/${orgId}`
@@ -393,7 +393,7 @@ test("setup, employees, rules, data-ai, sources, and audit pages render cleanly 
     page.getByRole("tablist", { name: "Account link status" }),
   ).toBeVisible()
   await expectEnglishCopy(
-    page.getByRole("dialog", { name: "Unmatched Jira Accounts" }),
+    page.getByRole("dialog", { name: "Unmatched External Accounts" }),
   )
   await expectEnglishCopy(page)
 
@@ -447,7 +447,7 @@ test("setup, employees, rules, data-ai, sources, and audit pages render cleanly 
   await expectEnglishCopy(actionItems)
 })
 
-test("switching language refreshes backend copy live without losing unsaved drafts or recreating plan snapshots", async ({
+test("switching language refreshes backend copy live without losing unsaved drafts", async ({
   page,
   request,
 }) => {
@@ -517,7 +517,6 @@ test("switching language refreshes backend copy live without losing unsaved draf
     department?: { id: string } | null
     account?: { user_id: string } | null
   }>
-  const alice = accounts.find((a) => a.employee_code === "E01")!
   const bob = accounts.find((a) => a.employee_code === "E02")!
   await api(`${base}/role-grants`, admin.access_token, {
     user_id: bob.account!.user_id,
@@ -547,7 +546,7 @@ test("switching language refreshes backend copy live without losing unsaved draf
   await api(
     `${base}/capacity-settings`,
     admin.access_token,
-    { enabled: true, requester_policy: "everyone" },
+    { enabled: true },
     "PUT",
   )
 
@@ -573,20 +572,7 @@ test("switching language refreshes backend copy live without losing unsaved draf
     return changed.access_token as string
   }
 
-  const aliceToken = await userToken(alice.account!.user_id)
   const bobToken = await userToken(bob.account!.user_id)
-  const start = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
-  const end = new Date(Date.now() + 10 * 86_400_000).toISOString().slice(0, 10)
-  const demand = await api(`${base}/capacity/demands`, aliceToken, {
-    requesting_department_id: alice.department!.id,
-    target_department_id: bob.department!.id,
-    capability_key: "sys_arch",
-    window_start: start,
-    window_end: end,
-    headcount: 1,
-    allocation_percent: 50,
-    description: "Architecture support for Q4",
-  })
 
   const openAs = async (token: string, path: string, locale = "zh-CN") => {
     if (page.url().startsWith("http")) {
@@ -768,54 +754,6 @@ test("switching language refreshes backend copy live without losing unsaved draf
   ).toHaveValue("保留的能力说明草稿")
   await page.keyboard.press("Escape")
   await page.getByRole("button", { name: "Discard", exact: true }).click()
-
-  // 5. Planning workbench keeps existing snapshot (no POST createCase, stale remains false) across language switch.
-  const caseUrl = `/capacity?tab=incoming&demand=${demand.id}&plans=1`
-  const [initialCaseRes] = await Promise.all([
-    page.waitForResponse(
-      (res) =>
-        res.url().includes("/planning/demands/") &&
-        res.url().endsWith("/cases") &&
-        res.request().method() === "POST" &&
-        res.ok(),
-    ),
-    page.goto(caseUrl),
-  ])
-  const initialCase = (await initialCaseRes.json()) as {
-    snapshot_id: string
-    stale: boolean
-  }
-  await expect(
-    page.getByRole("heading", { name: "Internal Plans" }),
-  ).toBeVisible()
-
-  let postCaseCount = 0
-  page.on("request", (req) => {
-    if (
-      req.url().includes("/planning/") &&
-      req.url().endsWith("/cases") &&
-      req.method() === "POST"
-    ) {
-      postCaseCount += 1
-    }
-  })
-  const [refetchCaseRes] = await Promise.all([
-    page.waitForResponse(
-      (res) =>
-        res.url().includes("/planning/cases/") &&
-        res.request().method() === "GET" &&
-        res.ok(),
-    ),
-    page.getByTestId("language-switch-zh-CN").click(),
-  ])
-  const refetchedCase = (await refetchCaseRes.json()) as {
-    snapshot_id: string
-    stale: boolean
-  }
-  expect(postCaseCount).toBe(0)
-  expect(refetchedCase.snapshot_id).toBe(initialCase.snapshot_id)
-  expect(refetchedCase.stale).toBe(false)
-  await expect(page.getByRole("heading", { name: "内部方案" })).toBeVisible()
 })
 
 test("switching language while initial admin-overview request is in flight still resolves target language", async ({
@@ -917,383 +855,4 @@ test("switching language while initial admin-overview request is in flight still
     "Model is not enabled; auto-drafting and AI Assistant are unavailable",
   )
   expect(seenAcceptLanguages).toEqual(["zh-CN", "en"])
-})
-
-test("switching language while cached replan snapshot creation is in flight refreshes read without replaying POST", async ({
-  page,
-  request,
-}) => {
-  const password = "synthetic-replan-password-2026"
-  const api = async (
-    url: string,
-    data?: object,
-    token?: string,
-    method = data ? "POST" : "GET",
-  ) => {
-    const response = await request.fetch(url, {
-      method,
-      data,
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    })
-    expect(response.ok(), await response.text()).toBeTruthy()
-    return response.json()
-  }
-
-  const setup = await api("/api/v1/private/setup-tokens", {
-    purpose: "new_org",
-  })
-  const admin = await api("/api/v1/setup/initialize", {
-    token: setup.token,
-    org_name: "Replan Inflight Org",
-    admin_username: `replan-${crypto.randomUUID()}@example.com`,
-    admin_password: password,
-  })
-  const base = `/api/v1/orgs/${admin.org_id}`
-  const roster = await request.post(`${base}/roster/imports`, {
-    headers: { Authorization: `Bearer ${admin.access_token}` },
-    multipart: {
-      file: {
-        name: "roster.csv",
-        mimeType: "text/csv",
-        buffer: Buffer.from(
-          [
-            "工号,姓名,部门,上级工号,邮箱",
-            `A,Synthetic Requester,Client,,a-${crypto.randomUUID()}@example.com`,
-            `M,Synthetic Manager,R&D,,m-${crypto.randomUUID()}@example.com`,
-            `B,Synthetic Worker,R&D,M,b-${crypto.randomUUID()}@example.com`,
-          ].join("\n"),
-        ),
-      },
-    },
-  })
-  expect(roster.ok(), await roster.text()).toBeTruthy()
-  const preview = await roster.json()
-  await api(
-    `${base}/roster/imports/${preview.id}/apply`,
-    { base_revision: preview.base_revision },
-    admin.access_token,
-  )
-  await api(
-    `${base}/capabilities/versions`,
-    {
-      expected_version: 0,
-      definitions: [
-        {
-          key: "delivery",
-          name: "Delivery",
-          category: "Engineering",
-          description: "Synthetic delivery capability",
-          level_rubric: {
-            levels: [
-              {
-                key: "routine",
-                label: "Independent",
-                description: "Works independently",
-              },
-            ],
-          },
-        },
-      ],
-    },
-    admin.access_token,
-  )
-  const issued = await request.post(`${base}/accounts/issue`, {
-    data: {},
-    headers: { Authorization: `Bearer ${admin.access_token}` },
-  })
-  expect(issued.ok()).toBeTruthy()
-  const accounts = (
-    await api(`${base}/accounts`, undefined, admin.access_token)
-  ).data as Array<{
-    id: string
-    employee_code: string
-    department?: { id: string } | null
-    account?: { user_id: string } | null
-  }>
-  const person = (code: string) =>
-    accounts.find((row) => row.employee_code === code)!
-
-  const tokens = new Map<string, string>()
-  for (const code of ["A", "M"]) {
-    await api(
-      `${base}/role-grants`,
-      {
-        user_id: person(code).account!.user_id,
-        role: "dept_manager",
-        department_id: person(code).department!.id,
-      },
-      admin.access_token,
-    )
-    const reset = await api(
-      `${base}/accounts/${person(code).account!.user_id}/reset-password`,
-      {},
-      admin.access_token,
-    )
-    const login = await request.post("/api/v1/login/access-token", {
-      form: { username: reset.username, password: reset.initial_password },
-    })
-    expect(login.ok()).toBeTruthy()
-    const changed = await api(
-      "/api/v1/users/me/password",
-      { current_password: reset.initial_password, new_password: password },
-      (await login.json()).access_token,
-      "PATCH",
-    )
-    tokens.set(code, changed.access_token as string)
-  }
-  const requesterToken = tokens.get("A")!
-  const managerToken = tokens.get("M")!
-
-  await api(
-    `${base}/employees/${person("B").id}/profile/direct-edits`,
-    {
-      base_revision: null,
-      items: [
-        {
-          op: "add",
-          capability_key: "delivery",
-          statement: "Synthetic delivery capability",
-          level: "routine",
-        },
-      ],
-    },
-    admin.access_token,
-  )
-  await api(
-    `${base}/capacity-settings`,
-    { enabled: true, requester_policy: "everyone" },
-    admin.access_token,
-    "PUT",
-  )
-
-  const start = (
-    await api(`${base}/capacity/workloads/me`, undefined, managerToken)
-  ).weeks[0].week_start as string
-  const later = (days: number) =>
-    new Date(Date.parse(`${start}T12:00:00Z`) + days * 86_400_000)
-      .toISOString()
-      .slice(0, 10)
-  await api(
-    `${base}/capacity/weeks`,
-    {
-      items: [{ employee_id: person("B").id, other_percent: 0 }],
-      start_week: start,
-      end_week: later(14),
-    },
-    managerToken,
-    "PUT",
-  )
-
-  const demand = await api(
-    `${base}/capacity/demands`,
-    {
-      requesting_department_id: person("A").department!.id,
-      target_department_id: person("M").department!.id,
-      capability_key: "delivery",
-      headcount: 1,
-      allocation_percent: 50,
-      window_start: start,
-      window_end: later(13),
-      description: "Synthetic replan demand",
-    },
-    requesterToken,
-  )
-  const initialCase = await api(
-    `${base}/planning/demands/${demand.id}/cases`,
-    {},
-    managerToken,
-  )
-  const initialOption = await api(
-    `${base}/planning/cases/${initialCase.id}/options`,
-    {
-      assignees: [
-        {
-          employee_id: person("B").id,
-          allocation_percent: 50,
-          start_date: start,
-          end_date: later(13),
-        },
-      ],
-    },
-    managerToken,
-  )
-  const accepted = await api(
-    `${base}/capacity/demands/${demand.id}/reply`,
-    {
-      option_id: initialOption.id,
-      revision: demand.revision,
-      outcome: "can_do",
-      text: "Synthetic commitment",
-    },
-    managerToken,
-  )
-  expect(accepted.status).toBe("accepted")
-  // Generate the active post-commit planning snapshot before opening the page so initial navigation renders it directly via GET.
-  const openedCase = (await api(
-    `${base}/planning/demands/${demand.id}/cases`,
-    {},
-    managerToken,
-  )) as { id: string; snapshot_id: string }
-
-  await page.goto("/login")
-  await page.evaluate(
-    ({ authToken, orgId, demandId, caseId }) => {
-      localStorage.setItem("access_token", authToken)
-      localStorage.setItem("current_org_id", orgId)
-      localStorage.setItem("locale", "zh-CN")
-      localStorage.setItem(`planning-case:${orgId}:${demandId}`, caseId)
-    },
-    {
-      authToken: managerToken,
-      orgId: admin.org_id,
-      demandId: demand.id,
-      caseId: openedCase.id,
-    },
-  )
-
-  await Promise.all([
-    page.waitForResponse(
-      (res) =>
-        res.url().includes(`/planning/cases/${openedCase.id}`) &&
-        res.request().method() === "GET" &&
-        res.ok(),
-    ),
-    page.goto(`/capacity?tab=incoming&demand=${demand.id}&plans=1`),
-  ])
-  await expect(page.getByRole("heading", { name: "内部方案" })).toBeVisible()
-  await expect(
-    page.locator("#capacity-plans").getByRole("checkbox"),
-  ).toBeVisible()
-
-  // Make the cached snapshot genuinely stale on the backend so a focus refetch enters create(false).
-  await api(
-    `${base}/capacity/weeks`,
-    {
-      items: [{ employee_id: person("B").id, other_percent: 10 }],
-      start_week: start,
-      end_week: later(14),
-    },
-    managerToken,
-    "PUT",
-  )
-
-  let releasePost!: () => void
-  const postGate = new Promise<void>((resolve) => {
-    releasePost = resolve
-  })
-  let postStarted!: () => void
-  const postStartedPromise = new Promise<void>((resolve) => {
-    postStarted = resolve
-  })
-  let postCount = 0
-
-  await page.route("**/planning/demands/*/cases", async (route) => {
-    if (route.request().method() === "POST") {
-      postCount += 1
-      if (postCount === 1) {
-        postStarted()
-        await postGate
-      }
-    }
-    const response = await route.fetch()
-    await route.fulfill({ response })
-  })
-
-  // 1. Idle cached replan page with genuinely stale backend snapshot: switching to EN only runs GET and keeps original snapshot_id.
-  const enIdleReadPromise = page.waitForResponse(
-    (res) =>
-      res.url().includes(`/planning/cases/${openedCase.id}`) &&
-      res.request().method() === "GET" &&
-      res.request().headers()["accept-language"] === "en" &&
-      res.ok(),
-  )
-  await Promise.all([
-    page.waitForResponse(
-      (res) =>
-        res.url().includes("/api/v1/users/me/preferences") &&
-        res.request().method() === "PATCH" &&
-        res.ok(),
-    ),
-    page.getByTestId("language-switch-en").click(),
-  ])
-  const enIdleRead = (await (await enIdleReadPromise).json()) as {
-    id: string
-    snapshot_id: string
-    stale: boolean
-  }
-  expect(postCount).toBe(0)
-  expect(enIdleRead.id).toBe(openedCase.id)
-  expect(enIdleRead.snapshot_id).toBe(openedCase.snapshot_id)
-  expect(enIdleRead.stale).toBe(true)
-  await expect(
-    page.getByRole("heading", { name: "Internal Plans" }),
-  ).toBeVisible()
-  await expect(
-    page.locator("#capacity-plans").getByRole("alert"),
-  ).toContainText("Data changed; please re-simulate")
-
-  // 2. Focus refetch on cached stale Plans enters create(false) in flight; switching to zh-CN waits for that POST without replaying it.
-  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")))
-  await postStartedPromise
-  expect(postCount).toBe(1)
-
-  const createdCasePromise = page.waitForResponse(
-    (res) =>
-      res.url().endsWith(`/planning/demands/${demand.id}/cases`) &&
-      res.request().method() === "POST" &&
-      res.ok(),
-  )
-
-  await Promise.all([
-    page.waitForResponse(
-      (res) =>
-        res.url().includes("/api/v1/users/me/preferences") &&
-        res.request().method() === "PATCH" &&
-        res.ok(),
-    ),
-    page.getByTestId("language-switch-zh-CN").click(),
-  ])
-  expect(postCount).toBe(1)
-
-  const zhReadPromise = page.waitForResponse(
-    (res) =>
-      res.url().includes(`/planning/cases/${openedCase.id}`) &&
-      res.request().method() === "GET" &&
-      res.request().headers()["accept-language"] === "zh-CN" &&
-      res.ok(),
-  )
-  releasePost()
-
-  const createdCase = (await (await createdCasePromise).json()) as {
-    id: string
-    snapshot_id: string
-  }
-  const zhRead = (await (await zhReadPromise).json()) as {
-    id: string
-    snapshot_id: string
-    stale: boolean
-  }
-  expect(postCount).toBe(1)
-  expect(createdCase.snapshot_id).not.toBe(openedCase.snapshot_id)
-  expect(zhRead.id).toBe(createdCase.id)
-  expect(zhRead.snapshot_id).toBe(createdCase.snapshot_id)
-  expect(zhRead.stale).toBe(false)
-  await expect(page.getByRole("heading", { name: "内部方案" })).toBeVisible()
-
-  // 3. Explicit resimulate button still creates a fresh snapshot on user demand.
-  const [resimulatedRes] = await Promise.all([
-    page.waitForResponse(
-      (res) =>
-        res.url().endsWith(`/planning/demands/${demand.id}/cases`) &&
-        res.request().method() === "POST" &&
-        res.ok(),
-    ),
-    page
-      .locator("#capacity-plans")
-      .getByRole("button", { name: "重新模拟" })
-      .click(),
-  ])
-  const resimulated = (await resimulatedRes.json()) as { snapshot_id: string }
-  expect(postCount).toBe(2)
-  expect(resimulated.snapshot_id).not.toBe(createdCase.snapshot_id)
 })

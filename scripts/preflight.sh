@@ -139,10 +139,6 @@ select_checks() {
         if [[ $stem == __init__ ]]; then boundary='([^[:alnum:]_.]|$)'; fi
         test_globs=(--glob 'test_*.py' --glob '!**/acceptance/**')
         case "$path" in
-          backend/app/domains/planning/solver.py|backend/app/domains/planning/simulator.py|backend/app/domains/planning/validator.py|backend/app/domains/planning/cpsat.py|backend/app/domains/planning/snapshot.py|backend/scripts/eval_planning.py|backend/scripts/eval_solver.py|backend/scripts/export_planning_case.py)
-            echo tests/eval/planning/ >> "$scratch/targets" ;;
-          backend/scripts/eval_coordination.py)
-            echo tests/eval/coordination/ >> "$scratch/targets" ;;
           backend/scripts/eval_*.py) ;;
           *) test_globs+=(--glob '!**/eval/**') ;;
         esac

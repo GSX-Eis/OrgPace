@@ -630,3 +630,264 @@ def test_c3_c4_c5_goal_commitment_feedback_flags(
         db.exec(cg_t.delete().where(cm.CollabGoal.id == fgid))
         db.commit()
         _set_mode(db, env.oid, enabled=True, vis="department_scoped")
+
+
+@pytest.mark.parametrize(
+    ("vis", "role", "expected_roles"),
+    [
+        ("open", "emp_a", {"admin", "owner", "emp_a", "emp_asub", "emp_b1", "emp_b2"}),
+        ("open", "owner", {"admin", "owner", "emp_a", "emp_asub", "emp_b1", "emp_b2"}),
+        ("open", "admin", {"admin", "owner", "emp_a", "emp_asub", "emp_b1", "emp_b2"}),
+        ("department_scoped", "emp_a", {"emp_a"}),
+        ("department_scoped", "emp_asub", {"emp_asub"}),
+        ("department_scoped", "emp_b1", {"emp_b1"}),
+        ("department_scoped", "owner", {"admin", "owner", "emp_a", "emp_asub"}),
+        (
+            "department_scoped",
+            "admin",
+            {"admin", "owner", "emp_a", "emp_asub", "emp_b1", "emp_b2"},
+        ),
+    ],
+)
+def test_collaborator_candidates_visibility_matrix(
+    client: TestClient,
+    db: Session,
+    env: _Env,
+    vis: str,
+    role: str,
+    expected_roles: set[str],
+) -> None:
+    try:
+        _set_mode(db, env.oid, enabled=True, vis=vis)
+        res = _get(client, env, role, "/collaborator-candidates")
+        assert res.status_code == 200
+        rows = res.json()
+        expected_ids = {str(env.refs[k].eid) for k in expected_roles}
+        assert {r["id"] for r in rows} == expected_ids
+        for r in rows:
+            assert set(r.keys()) == {
+                "id",
+                "display_name",
+                "department_id",
+                "department_name",
+                "user_id",
+            }
+    finally:
+        _set_mode(db, env.oid, enabled=True, vis="department_scoped")
+
+
+def test_collaborator_candidates_boundaries_and_e8_isolation(
+    client: TestClient, db: Session, env: _Env
+) -> None:
+    inactive_eid, nodept_eid = u(), u()
+    try:
+        db.add(
+            om.Employee(
+                org_id=env.oid,
+                id=inactive_eid,
+                department_id=env.da,
+                display_name="已离职员工",
+                employment_status=om.EmploymentStatus.INACTIVE,
+                work_email="inactive@t.local",
+                employee_code="OFF-001",
+            )
+        )
+        db.add(
+            om.Employee(
+                org_id=env.oid,
+                id=nodept_eid,
+                department_id=None,
+                display_name="无部门活跃员工",
+                employment_status=om.EmploymentStatus.ACTIVE,
+                work_email="secret-nodept@t.local",
+                employee_code="ACT-999",
+                title="Staff Engineer",
+                job_family="ENG",
+                work_location="SH",
+            )
+        )
+        db.commit()
+
+        # Open mode returns active no-dept employee with minimal fields only, excludes inactive & foreign org
+        _set_mode(db, env.oid, enabled=True, vis="open")
+        open_res = _get(client, env, "emp_a", "/collaborator-candidates")
+        assert open_res.status_code == 200
+        open_rows = open_res.json()
+        open_by_id = {r["id"]: r for r in open_rows}
+        assert str(inactive_eid) not in open_by_id
+        assert str(env.refs["foreign"].eid) not in open_by_id
+        assert open_by_id[str(nodept_eid)] == {
+            "id": str(nodept_eid),
+            "display_name": "无部门活跃员工",
+            "department_id": None,
+            "department_name": None,
+            "user_id": None,
+        }
+        assert open_by_id[str(env.refs["emp_asub"].eid)]["department_name"] == "AS"
+        raw_text = open_res.text
+        assert "secret-nodept@t.local" not in raw_text
+        assert "ACT-999" not in raw_text
+        assert "Staff Engineer" not in raw_text
+
+        # Even in open mode, GET /orgs/{org_id}/employees strictly keeps E8 Principal scope
+        e8_res = client.get(
+            f"/api/v1/orgs/{env.oid}/employees", headers=env.refs["emp_a"].hdr
+        )
+        assert e8_res.status_code == 200
+        assert {r["id"] for r in e8_res.json()["data"]} == {str(env.refs["emp_a"].eid)}
+
+        # Department-scoped: no-dept active employee is hidden from manager & regular employee, visible to org admin / gp
+        _set_mode(db, env.oid, enabled=True, vis="department_scoped")
+        mgr_ids = {
+            r["id"]
+            for r in _get(client, env, "owner", "/collaborator-candidates").json()
+        }
+        assert str(nodept_eid) not in mgr_ids
+        adm_ids = {
+            r["id"]
+            for r in _get(client, env, "admin", "/collaborator-candidates").json()
+        }
+        assert str(nodept_eid) in adm_ids and str(inactive_eid) not in adm_ids
+        gp_ids = {
+            str(r.id)
+            for r in queries.list_collaborator_candidates(
+                Principal(
+                    ActorKind.USER,
+                    env.oid,
+                    env.refs["emp_a"].uid,
+                    env.refs["emp_a"].eid,
+                    False,
+                    frozenset(),
+                ),
+                db,
+                is_authorized_global_planner=True,
+            )
+        }
+        assert str(nodept_eid) in gp_ids
+
+        # Cross-tenant denied at both HTTP route (404) and domain layer (403)
+        cross_res = _get(client, env, "foreign", "/collaborator-candidates")
+        assert cross_res.status_code == 404
+        with pytest.raises(CollabForbidden):
+            queries.list_collaborator_candidates(
+                Principal(
+                    ActorKind.USER,
+                    env.foid,
+                    env.refs["foreign"].uid,
+                    env.refs["foreign"].eid,
+                    True,
+                    frozenset(),
+                ),
+                db,
+                org_id=env.oid,
+            )
+
+        # Disabled collab/capacity module returns 404
+        _set_mode(db, env.oid, enabled=False, vis="open")
+        dis_res = _get(client, env, "emp_a", "/collaborator-candidates")
+        assert dis_res.status_code == 404
+    finally:
+        db.rollback()
+        emp_t = om.Employee.__table__  # type: ignore[attr-defined]
+        db.exec(
+            emp_t.delete().where(col(om.Employee.id).in_([inactive_eid, nodept_eid]))
+        )
+        db.commit()
+        _set_mode(db, env.oid, enabled=True, vis="department_scoped")
+
+
+@pytest.mark.parametrize(
+    ("role", "expected"),
+    [
+        ("admin", {"gid": True, "gsub": True, "gb": True}),
+        ("owner", {"gid": True, "gsub": True, "gb": False}),
+        ("emp_asub", {"gid": False, "gsub": True, "gb": False}),
+        ("emp_a", {"gid": False, "gsub": False, "gb": False}),
+    ],
+)
+def test_goal_can_manage_permission_matrix(
+    env: _Env,
+    client: TestClient,
+    db: Session,
+    role: str,
+    expected: dict[str, bool],
+) -> None:
+    gids = {"gid": env.gid, "gsub": env.gsub, "gb": env.gb}
+    for vis in ("department_scoped", "open"):
+        _set_mode(db, env.oid, enabled=True, vis=vis)
+        list_res = _get(client, env, role, "/goals")
+        assert list_res.status_code == 200
+        by_id = {UUID(item["id"]): item for item in list_res.json()}
+        for key, gid in gids.items():
+            assert by_id[gid]["can_manage"] is expected[key]
+            det_res = _get(client, env, role, f"/goals/{gid}")
+            assert det_res.status_code == 200
+            assert det_res.json()["can_manage"] is expected[key]
+    _set_mode(db, env.oid, enabled=True, vis="department_scoped")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    (
+        "is_worker",
+        "same_org",
+        "is_admin",
+        "managed",
+        "ctx_dept",
+        "own_dept",
+        "exp",
+    ),
+    [
+        (False, True, True, (), None, "b", True),
+        (False, True, False, ("a", "asub"), None, "asub", True),
+        (False, True, False, ("a", "asub"), "asub", "b", True),
+        (False, True, False, ("c",), "b", "asub", False),
+        (False, True, False, (), None, "a", False),
+        (True, True, False, (), "a", "a", False),
+        (False, False, True, ("a",), "a", "a", False),
+    ],
+)
+def test_can_manage_goal_actor_and_dispatch_parity(
+    is_worker: bool,
+    same_org: bool,
+    is_admin: bool,
+    managed: tuple[str, ...],
+    ctx_dept: str | None,
+    own_dept: str,
+    exp: bool,
+) -> None:
+    from app.domains.collab import dispatch_engine
+
+    oid, other_oid = u(), u()
+    depts = {"a": u(), "asub": u(), "b": u(), "c": u()}
+    owner_uid = u()
+    proj = cm.CollabGoal(
+        org_id=oid,
+        title="P",
+        target_start=W1,
+        target_end=W2_E,
+        owner_user_id=owner_uid,
+        context_department_id=depts[ctx_dept] if ctx_dept else None,
+    )
+    emp = om.Employee(
+        org_id=oid,
+        id=u(),
+        department_id=depts[own_dept],
+        display_name="Owner",
+    )
+    u_map: dict[UUID, om.Employee | None] = {owner_uid: emp}
+    target_oid = oid if same_org else other_oid
+    principal = (
+        Principal.system_worker(target_oid)
+        if is_worker
+        else Principal(
+            actor_type=ActorKind.USER,
+            org_id=target_oid,
+            user_id=u(),
+            employee_id=None,
+            is_org_admin=is_admin,
+            managed_department_ids=frozenset(depts[k] for k in managed),
+        )
+    )
+    assert queries.can_manage_goal(principal, proj, u_map) is exp
+    assert dispatch_engine._can_manage(principal, proj, u_map) is exp

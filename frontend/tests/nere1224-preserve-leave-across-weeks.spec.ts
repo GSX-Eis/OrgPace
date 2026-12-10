@@ -78,7 +78,7 @@ test("NERE-1224：跨周调整负荷时保留已有请假，支持单周正常�
     (
       await request.put(`${base}/capacity-settings`, {
         headers,
-        data: { enabled: true, requester_policy: "everyone" },
+        data: { enabled: true },
       })
     ).ok(),
   ).toBeTruthy()

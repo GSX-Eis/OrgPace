@@ -16,7 +16,7 @@ import {
 import { i18n } from "@/i18n"
 import { handleError } from "@/utils"
 
-const timezoneIds = [
+export const timezoneIds = [
   "Asia/Shanghai",
   "Asia/Hong_Kong",
   "Asia/Singapore",

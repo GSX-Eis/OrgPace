@@ -7,7 +7,7 @@ import heapq
 import json
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, cast
 from uuid import UUID
@@ -19,7 +19,6 @@ from sqlmodel import Session, col, select
 
 from app.domains.base import utc_now
 from app.domains.capability import models as capm
-from app.domains.capacity import calendar
 from app.domains.capacity import models as cap
 from app.domains.collab import models as cm
 from app.domains.evidence import models as em
@@ -39,11 +38,13 @@ def _utc(dt: datetime) -> datetime:
 
 
 def _anchor(db: Session, oid: UUID, now: datetime | None) -> date:
+    from app.domains.capacity import calendar
+
     if now is None:
         return calendar.this_week(db, oid)
     tz_q = select(om.Organization.timezone).where(om.Organization.id == oid)
     tz = db.exec(tz_q).first() or "Asia/Shanghai"
-    return calendar.week_start(_utc(now).astimezone(ZoneInfo(tz)).date())
+    return sc.week_start(_utc(now).astimezone(ZoneInfo(tz)).date())
 
 
 def _pdate(raw: object) -> date | None:
@@ -85,7 +86,7 @@ def _pcomm(raw: object) -> sc.CommitmentEdge | None:
 
 def _patch_holds(
     ops: Sequence[Mapping[str, object]],
-    patch_gid: str,
+    patch_gid: str | None,
     formal_commitments: Sequence[sc.CommitmentEdge] = (),
 ) -> tuple[list[sc.CommitmentEdge], set[str]]:
     state: dict[str, sc.CommitmentEdge] = {
@@ -97,7 +98,11 @@ def _patch_holds(
     def _add_nw(raw: object) -> None:
         if isinstance(raw, Mapping):
             wid, gid = raw.get("work_id") or raw.get("id"), raw.get("goal_id")
-            if isinstance(wid, str) and wid and (gid is None or gid == patch_gid):
+            if (
+                isinstance(wid, str)
+                and wid
+                and (patch_gid is None or gid is None or gid == patch_gid)
+            ):
                 new_wids.add(wid)
 
     def _drop_works(wids: set[str]) -> None:
@@ -384,6 +389,8 @@ def _load_avail(
         e = min(u.end_date, av_end) if av_end else u.end_date
         ew[u.employee_id].update(sc.iter_weeks(s, e))
 
+    from app.domains.capacity import calendar
+
     anchor_w, mw = _anchor(db, oid, now), calendar.MAX_WORKLOAD_WEEKS
     st_w = ws_f or anchor_w
     if ws_c is not None:
@@ -442,6 +449,151 @@ def _rel_edge(r: cm.CollabRelation, wids: set[UUID]) -> sc.RelationEdge | None:
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class PendingHoldEntry:
+    patch: cm.CollabPatch
+    edge: sc.CommitmentEdge
+
+
+def load_pending_holds(
+    session: Session,
+    org_id: UUID,
+    *,
+    valid_employee_ids: Collection[UUID],
+    window_start: date | None = None,
+    window_end: date | None = None,
+    now: datetime | None = None,
+    exclude_patch_id: UUID | None = None,
+    exclude_patch_ids: Collection[UUID] = (),
+    exclude_draft_work_ids: Collection[UUID] = (),
+    exclude_draft_commitment_ids: Collection[UUID] = (),
+    formal_commitments: Sequence[cm.CollabCommitment] | None = None,
+) -> list[PendingHoldEntry]:
+    """Resolve unexpired PENDING CollabPatch hold deltas overlapping the window."""
+    CP, CW, CC = cm.CollabPatch, cm.CollabWork, cm.CollabCommitment
+    eff = _utc(now) if now is not None else utc_now()
+    excl = set(exclude_patch_ids) | ({exclude_patch_id} if exclude_patch_id else set())
+    pq = select(CP).where(
+        CP.org_id == org_id,
+        CP.status == cm.PatchStatus.PENDING,
+        col(CP.hold_expires_at).is_not(None),
+        col(CP.hold_expires_at) > eff,
+    )
+    if excl:
+        pq = pq.where(col(CP.id).notin_(sorted(excl)))
+    pending = [
+        p
+        for p in session.exec(pq.order_by(col(CP.created_at), col(CP.id))).all()
+        if p.hold_expires_at and _utc(p.hold_expires_at) > eff
+    ]
+    if not pending:
+        return []
+
+    vpids = {str(e) for e in valid_employee_ids}
+    ex_dw, ex_dc = set(exclude_draft_work_ids), set(exclude_draft_commitment_ids)
+    wgs = {
+        k: v
+        for k, v in session.exec(
+            select(CW.id, CW.goal_id).where(CW.org_id == org_id)
+        ).all()
+        if k not in ex_dw
+    }
+    cgs = {
+        k: v
+        for k, v in session.exec(
+            select(CC.id, CC.goal_id).where(CC.org_id == org_id)
+        ).all()
+        if k not in ex_dc
+    }
+    pgids = {p.goal_id for p in pending if p.goal_id is not None}
+    if formal_commitments is not None:
+        raw_f = [c for c in formal_commitments if c.goal_id in pgids]
+    elif pgids:
+        raw_f = list(
+            session.exec(
+                select(CC)
+                .where(
+                    CC.org_id == org_id,
+                    CC.status == cm.CommitmentStatus.ACTIVE,
+                    col(CC.goal_id).in_(sorted(pgids)),
+                )
+                .order_by(col(CC.id))
+            ).all()
+        )
+    else:
+        raw_f = []
+
+    f_id: dict[tuple[UUID, str], sc.CommitmentEdge] = {}
+    f_wks: dict[tuple[UUID, str], set[date]] = {}
+    f_goal: dict[UUID, list[sc.CommitmentEdge]] = defaultdict(list)
+    for c in raw_f:
+        ce = sc.CommitmentEdge(
+            str(c.id),
+            str(c.employee_id),
+            str(c.work_id),
+            c.allocation_percent,
+            c.start_date,
+            c.end_date,
+            c.role_in_work,
+        )
+        fk = (c.goal_id, ce.commitment_id)
+        f_id[fk], f_wks[fk] = ce, set(sc.iter_weeks(ce.start_date, ce.end_date))
+        f_goal[c.goal_id].append(ce)
+
+    entries: list[PendingHoldEntry] = []
+    for patch in pending:
+        pg, pid = patch.goal_id, patch.id
+        edges, new_w = _patch_holds(
+            patch.ops, str(pg) if pg else None, f_goal.get(pg, ()) if pg else ()
+        )
+        for e in edges:
+            wu, cu = _puuid(e.work_id), _puuid(e.commitment_id)
+            wg = wgs.get(wu) if wu is not None else None
+            cg = cgs.get(cu) if cu is not None else None
+            ok_w = (
+                (pg is not None and wg == pg) if wg is not None else e.work_id in new_w
+            )
+            if (
+                e.person_id not in vpids
+                or not ok_w
+                or (cg is not None and cg != pg)
+                or e.allocation_percent <= 0
+                or e.end_date < e.start_date
+            ):
+                continue
+            if (window_start and e.end_date < window_start) or (
+                window_end and e.start_date > window_end
+            ):
+                continue
+            if pg is None or (cf := f_id.get((pg, e.commitment_id))) is None:
+                entries.append(
+                    PendingHoldEntry(
+                        patch,
+                        replace(e, commitment_id=f"{e.commitment_id}::hold::{pid}"),
+                    )
+                )
+                continue
+            fw = f_wks[(pg, e.commitment_id)]
+            for ws in sc.iter_weeks(e.start_date, e.end_date):
+                f_pw = (
+                    cf.allocation_percent
+                    if (e.person_id == cf.person_id and ws in fw)
+                    else 0
+                )
+                if (delta := e.allocation_percent - f_pw) > 0:
+                    ce = sc.CommitmentEdge(
+                        f"{e.commitment_id}::hold::{pid}::{ws.isoformat()}",
+                        e.person_id,
+                        e.work_id,
+                        delta,
+                        ws,
+                        ws + timedelta(days=6),
+                        e.role_in_work,
+                    )
+                    entries.append(PendingHoldEntry(patch, ce))
+    return entries
+
+
 def load_world_graph(
     session: Session,
     org_id: UUID,
@@ -451,12 +603,16 @@ def load_world_graph(
     window_end: date | None = None,
     include_pending_holds: bool = True,
     exclude_patch_id: UUID | None = None,
+    exclude_patch_ids: Collection[UUID] = (),
     now: datetime | None = None,
     cap_sources_out: dict[tuple[UUID, str], set[str]] | None = None,
+    extra_goal_windows: Sequence[tuple[date, date]] = (),
+    exclude_draft_work_ids: Collection[UUID] = (),
+    exclude_draft_commitment_ids: Collection[UUID] = (),
 ) -> sc.WorldGraph:
     """Assemble an immutable WorldGraph from tenant-scoped read-only queries."""
     CG, CW, CR = cm.CollabGoal, cm.CollabWork, cm.CollabRelation
-    CC, CP = cm.CollabCommitment, cm.CollabPatch
+    CC = cm.CollabCommitment
     q_e = select(om.Employee).where(om.Employee.org_id == org_id)
     emps = list(session.exec(q_e.order_by(col(om.Employee.id))).all())
     eids = [e.id for e in emps]
@@ -482,107 +638,49 @@ def load_world_graph(
         r_rows = list(session.exec(rq.order_by(col(CR.id))).all())
     wids = {w.id for w in w_rows}
 
-    ws_f = calendar.week_start(window_start) if window_start else None
-    ws_c = calendar.week_start(window_end) if window_end else None
+    ws_f = sc.week_start(window_start) if window_start else None
+    ws_c = sc.week_start(window_end) if window_end else None
     we_c = ws_c + timedelta(days=6) if ws_c else None
 
     seen_c: dict[str, sc.CommitmentEdge] = {}
     p_cmts: dict[str, list[sc.CommitmentEdge]] = defaultdict(list)
     g_cmts: dict[str, sc.CommitmentEdge] = {}
-    formal_by_id: dict[str, sc.CommitmentEdge] = {}
-    formal_weeks: dict[str, set[date]] = {}
-    formal_by_goal: dict[UUID, list[sc.CommitmentEdge]] = defaultdict(list)
 
-    def _rec(edge: sc.CommitmentEdge, gid: UUID) -> None:
+    def _rec(edge: sc.CommitmentEdge, gid: UUID | None) -> None:
         if edge.commitment_id not in seen_c:
             seen_c[edge.commitment_id] = edge
             p_cmts[edge.person_id].append(edge)
-            if gid in gids:
+            if gid is not None and gid in gids:
                 g_cmts[edge.commitment_id] = edge
 
     cq = select(CC).where(CC.org_id == org_id, CC.status == cm.CommitmentStatus.ACTIVE)
-    for c in session.exec(
-        _win(cq, CC.start_date, CC.end_date, ws_f, we_c).order_by(col(CC.id))
-    ).all():
+    loaded_cmts = list(
+        session.exec(
+            _win(cq, CC.start_date, CC.end_date, ws_f, we_c).order_by(col(CC.id))
+        ).all()
+    )
+    for c in loaded_cmts:
         a = (str(c.id), str(c.employee_id), str(c.work_id), c.allocation_percent)
-        ce = sc.CommitmentEdge(*a, c.start_date, c.end_date, c.role_in_work)
-        _rec(ce, c.goal_id)
-        formal_by_id[ce.commitment_id] = ce
-        formal_weeks[ce.commitment_id] = set(sc.iter_weeks(ce.start_date, ce.end_date))
-        formal_by_goal[c.goal_id].append(ce)
+        _rec(sc.CommitmentEdge(*a, c.start_date, c.end_date, c.role_in_work), c.goal_id)
 
     if include_pending_holds:
-        valid_pids = {str(e.id) for e in emps}
-        wg_q = select(CW.id, CW.goal_id).where(CW.org_id == org_id)
-        work_goals = dict(session.exec(wg_q).all())
-        cg_q = select(CC.id, CC.goal_id).where(CC.org_id == org_id)
-        cmt_goals = dict(session.exec(cg_q).all())
-        eff, hc = _utc(now) if now is not None else utc_now(), col(CP.hold_expires_at)
-        pq = select(CP).where(CP.org_id == org_id, CP.status == cm.PatchStatus.PENDING)
-        pq = pq.where(hc.is_not(None), hc > eff)
-        if exclude_patch_id is not None:
-            pq = pq.where(CP.id != exclude_patch_id)
-        pending = [
-            patch
-            for patch in session.exec(pq.order_by(col(CP.created_at), col(CP.id))).all()
-            if patch.hold_expires_at and _utc(patch.hold_expires_at) > eff
-        ]
-        if pending and (ws_f is not None or we_c is not None):
-            for c in session.exec(cq.order_by(col(CC.id))).all():
-                cid_s = str(c.id)
-                if cid_s not in formal_by_id:
-                    a = (
-                        cid_s,
-                        str(c.employee_id),
-                        str(c.work_id),
-                        c.allocation_percent,
-                    )
-                    ce = sc.CommitmentEdge(*a, c.start_date, c.end_date, c.role_in_work)
-                    formal_by_id[cid_s] = ce
-                    formal_weeks[cid_s] = set(sc.iter_weeks(ce.start_date, ce.end_date))
-                    formal_by_goal[c.goal_id].append(ce)
-        for patch in pending:
-            pg, pid = patch.goal_id, patch.id
-            edges, new_wids = _patch_holds(
-                patch.ops, str(pg), formal_by_goal.get(pg, ())
-            )
-            for e in edges:
-                wu, ep, ew, rw = (
-                    _puuid(e.work_id),
-                    e.person_id,
-                    e.work_id,
-                    e.role_in_work,
-                )
-                existing_wg = work_goals.get(wu) if wu is not None else None
-                ok_w = existing_wg == pg if existing_wg is not None else ew in new_wids
-                cu = _puuid(e.commitment_id)
-                existing_cg = cmt_goals.get(cu) if cu is not None else None
-                ok_d = e.allocation_percent > 0 and e.end_date >= e.start_date
-                if (
-                    ep not in valid_pids
-                    or not ok_w
-                    or (existing_cg is not None and existing_cg != pg)
-                    or not ok_d
-                ):
-                    continue
-                if (ws_f and e.end_date < ws_f) or (we_c and e.start_date > we_c):
-                    continue
-                ecid = e.commitment_id
-                if (cf := formal_by_id.get(ecid)) is None:
-                    hid0 = f"{ecid}::hold::{pid}"
-                    _rec(replace(e, commitment_id=hid0), pg)
-                    continue
-                fw = formal_weeks[ecid]
-                for ws in sc.iter_weeks(e.start_date, e.end_date):
-                    ok_pw = ep == cf.person_id and ws in fw
-                    f_pw = cf.allocation_percent if ok_pw else 0
-                    if (delta := e.allocation_percent - f_pw) > 0:
-                        hid = f"{ecid}::hold::{pid}::{ws.isoformat()}"
-                        wed = ws + timedelta(days=6)
-                        ce = sc.CommitmentEdge(hid, ep, ew, delta, ws, wed, rw)
-                        _rec(ce, pg)
+        for entry in load_pending_holds(
+            session,
+            org_id,
+            valid_employee_ids=eids,
+            window_start=ws_f,
+            window_end=we_c,
+            now=now,
+            exclude_patch_id=exclude_patch_id,
+            exclude_patch_ids=exclude_patch_ids,
+            exclude_draft_work_ids=exclude_draft_work_ids,
+            exclude_draft_commitment_ids=exclude_draft_commitment_ids,
+            formal_commitments=loaded_cmts if ws_f is None and we_c is None else None,
+        ):
+            _rec(entry.edge, entry.patch.goal_id)
 
     gw = {w for g in g_rows for w in sc.iter_weeks(g.target_start, g.target_end)}
+    gw |= {w for ws_d, we_d in extra_goal_windows for w in sc.iter_weeks(ws_d, we_d)}
     gw |= {w for wk in w_rows for w in sc.iter_weeks(wk.window_start, wk.window_end)}
     gw |= {w for e in seen_c.values() for w in sc.iter_weeks(e.start_date, e.end_date)}
     avail = _load_avail(session, org_id, eids, ws_f, ws_c, gw, now)
@@ -599,9 +697,31 @@ def load_world_graph(
         for g in g_rows
     )
     works = tuple(_work_node(w) for w in w_rows)
+    ext_works: tuple[sc.WorkNode, ...] = ()
+    if goal_ids and gids:
+        ext_wuids = sorted(
+            {
+                u
+                for c in seen_c.values()
+                if (u := _puuid(c.work_id)) is not None and u not in wids
+            }
+        )
+        if ext_wuids:
+            ext_rows = list(
+                session.exec(
+                    select(CW)
+                    .where(
+                        CW.org_id == org_id,
+                        col(CW.id).in_(ext_wuids),
+                        col(CW.goal_id).notin_(gids),
+                    )
+                    .order_by(col(CW.id))
+                ).all()
+            )
+            ext_works = tuple(_work_node(w) for w in ext_rows)
     rels = tuple(edge for r in r_rows if (edge := _rel_edge(r, wids)) is not None)
     cmts = tuple(sorted(g_cmts.values(), key=lambda c: c.commitment_id))
-    return sc.WorldGraph(tuple(people), goals, works, rels, cmts, cap_lvls)
+    return sc.WorldGraph(tuple(people), goals, works, rels, cmts, cap_lvls, ext_works)
 
 
 def _canon(v: object) -> Any:

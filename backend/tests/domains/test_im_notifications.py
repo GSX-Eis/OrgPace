@@ -522,3 +522,74 @@ def test_slack_notifications_deliver_and_skip_admin_todos(
     posts = [b for m, b in slack_server["requests"] if m == "chat.postMessage"]
     assert rows[0].status == "sent" and len(posts) == 1 and posts[0]["channel"] == "D1"
     assert notifications.REMINDERS[InboxKind.QUESTION] in posts[0]["text"]
+
+
+def test_retired_tracking_message_classification() -> None:
+    from types import SimpleNamespace
+
+    from app.domains.im.notifications import _retired_tracking_message
+    from app.domains.inbox.models import InboxTargetType
+
+    for suffix, expected in (
+        ("/capacity?tab=borrows", True),
+        (
+            "/capacity?tab=incoming&demand=00000000-0000-0000-0000-000000000001&plans=1",
+            True,
+        ),
+        ("/capacity?tab=mine", False),
+        ("/capacity?tab=team", False),
+    ):
+        item = SimpleNamespace(message="Synthetic\n" + suffix)
+        assert _retired_tracking_message(item) is expected  # type: ignore[arg-type]
+
+    assert (
+        _retired_tracking_message(
+            SimpleNamespace(
+                target_type=InboxTargetType.CAPACITY_BORROWS,
+                message="Historical borrow notice without URL suffix",
+            )  # type: ignore[arg-type]
+        )
+        is True
+    )
+    assert (
+        _retired_tracking_message(
+            SimpleNamespace(
+                target_type=InboxTargetType.CAPACITY_PLANS,
+                message="Historical plan tracking notice without URL suffix",
+            )  # type: ignore[arg-type]
+        )
+        is True
+    )
+    assert (
+        _retired_tracking_message(
+            SimpleNamespace(
+                target_type=InboxTargetType.REVIEWS_WORKLOAD,
+                message="Workload approval waiting",
+            )  # type: ignore[arg-type]
+        )
+        is False
+    )
+
+
+def test_retired_borrow_tracking_notification_is_suppressed_by_claim(
+    db: Session, bound: tuple
+) -> None:
+    p, _, _ = bound
+    retired = InboxItem(
+        org_id=p.org_id,
+        recipient_employee_id=p.employee_id,
+        kind=InboxKind.CAPACITY,
+        message="分配任务跟踪：借调更新\n/capacity?tab=borrows",
+    )
+    add_item(db, retired)
+    db.commit()
+    row = db.exec(
+        select(ImNotification).where(
+            ImNotification.org_id == p.org_id,
+            ImNotification.inbox_item_id == retired.id,
+        )
+    ).one()
+    with notifications.claim(engine, p.org_id, row.id) as claimed:
+        assert claimed is None
+    db.refresh(row)
+    assert row.status == "failed" and row.last_error_code == "binding_inactive"

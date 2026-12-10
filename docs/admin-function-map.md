@@ -51,6 +51,8 @@
 | 数据来源 | 读取脱敏的 Jira 配置 | 数据与 AI / 数据来源 | `get_sources` |
 | 数据来源 | 保存 Cloud / Data Center 凭据、日期、描述和定时同步周期 | 数据与 AI / 数据来源 | `update_jira_connection` |
 | 数据来源 | 测试已保存的 Jira 连接 | 数据与 AI / 数据来源 | `test_jira_connection` |
+| 数据来源 | 只读查看已连接 Jira 的项目、分类、组件与 Issue 类型（用于起草能力词典） | 管理助手（仅助手只读探测） | `inspect_jira_capability_config` |
+| 数据来源 | 只读查看已连接 Jira 的用户组、项目角色与活跃成员（用于起草组织架构与花名册） | 管理助手（仅助手只读探测） | `inspect_jira_org_structure` |
 | 数据来源 | 立即同步 | 数据与 AI / 数据来源 | `start_jira_sync` |
 | 数据来源 | 下载工作记录模板 | 数据与 AI / 数据来源 | NOT_FOR_ASSISTANT：模板下载由助手给页面链接 |
 | 数据来源 | 上传并导入 CSV / Excel 工作记录 | 数据与 AI / 数据来源 | `import_work_records`（先在上传框传文件） |
@@ -65,10 +67,6 @@
 | IM 入口 | 保存飞书开关、邮箱绑定和凭据 | 数据与 AI / IM 入口 | `update_im_setting` |
 | IM 入口 | 测试已保存的连接（支持飞书、Telegram、Slack 及企业微信心跳） | 数据与 AI / IM 入口 | `test_im_connection` |
 | IM 入口 | 企业微信、Telegram、Slack 设置 | 数据与 AI / IM 入口 | `update_im_setting` 仅支持飞书；企业微信、Telegram、Slack 仅限网页端修改，助手提供网页链接并支持只读查询与连接测试 |
-| 需求与容量 | 查看本企业的多角色项目列表 | 规划（`/capacity`） | `list_projects` |
-| 需求与容量 | 查看项目详情、各角色承接状态与排程延期影响 | 项目详情（`/capacity?tab=projects&project={id}`） | `get_project` |
-| 需求与容量 | 查看部门需求列表和状态，支持收发方向及状态筛选 | 规划（`/capacity`） | `list_demands` |
-| 需求与容量 | 查看部门需求历史、状态和详情，通过详情卡片进入网页答复 | 需求详情（`/capacity?tab=incoming&demand={id}` 或 `/capacity?tab=outgoing&demand={id}`） | `get_demand` |
 | 审计日志 | 按时间、操作、操作者或对象查日志 | 更多 / 审计日志；各设置页修改记录 | `list_audit_events` |
 | 首次设置 | 查看设置进度 | 管理助手 / 首次设置引导 | `get_setup_status` |
 | 首次设置 | 修改企业名 | 管理助手 / 首次设置引导 | `update_org_profile` |
@@ -85,6 +83,12 @@
 | 设置 / 审批规则 | 改全企业、分类规则和员工过目期限 | 能力与规则 / 审批规则 | `update_approval_policy` |
 | 设置 / 定期提醒 | 读取提醒周期及证据较旧期限 | 能力与规则 / 定期提醒 | `get_update_settings` |
 | 设置 / 定期提醒 | 保存提醒周期及证据较旧期限 | 能力与规则 / 定期提醒 | `update_update_settings` |
+| 设置 / 定期提醒 | 读取企业时区 | 能力与规则 / 定期提醒 | `get_org_timezone` |
+| 设置 / 定期提醒 | 修改企业时区 | 能力与规则 / 定期提醒 | `update_org_timezone` |
+| 设置 / 规划与负荷 | 读取规划与负荷开关及常规配额上限 | 能力与规则 / 规划与负荷 | `get_capacity_settings` |
+| 设置 / 规划与负荷 | 修改规划与负荷开关及常规配额上限 | 能力与规则 / 规划与负荷 | `update_capacity_settings` |
+| 设置 / 规划与负荷 | 读取跨部门协作可见范围与审批策略 | 能力与规则 / 规划与负荷 | `get_collab_settings` |
+| 设置 / 规划与负荷 | 修改跨部门协作可见范围与审批策略（放宽需二次确认） | 能力与规则 / 规划与负荷 | `update_collab_settings` |
 
 安全输入、上传、确认、放弃、撤销和会话恢复由管理员本人操作。它们在 NOT_FOR_ASSISTANT 中分别标为「密钥由创建人通过安全输入框直接提交」「管理员通过上传框提交文件，不由模型传入内容」「变更集只能由创建人在确认卡上操作」「助手自身的会话接口」。测试草稿连接也只能由创建人在确认卡上操作。助手没有点击确认或批准画像的工具。
 

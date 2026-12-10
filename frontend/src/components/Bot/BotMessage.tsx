@@ -7,7 +7,6 @@ import type {
   Claim,
   PlanCard,
   ProfileEditAction,
-  ProjectDraftAction,
   QuestionAction,
   RequestAction,
   ReviewAction,
@@ -16,10 +15,9 @@ import type {
 import { levelLabel } from "@/components/Profile/fields"
 import { RequestReviewers } from "@/components/Profile/RequestReviewers"
 import { StatusBadge } from "@/components/Profile/StatusBadge"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { safeNext } from "@/utils"
-import { FeasibilityCard } from "./FeasibilityCard"
-import { ProjectDraftMessage } from "./ProjectDraftMessage"
 import { previewHistoryLabel, type RequestCard } from "./requestCards"
 
 export type BotAction =
@@ -28,36 +26,25 @@ export type BotAction =
   | ReviewAction
   | ProfileEditAction
   | CapacityAction
-  | ProjectDraftAction
 
 function assistantText(text: string) {
   const detailLinks =
-    /(?:\[([^\]\n]+)\]\()?((?<![\w:/=&.-])\/(employees\/|capacity\?tab=projects&project=)([\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}))(?![\w/-])\)?/g
+    /(?:\[([^\]\n]+)\]\()?((?<![\w:/=&.-])\/employees\/([\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}))(?![\w/-])\)?/g
   let cursor = 0
   const parts = Array.from(text.matchAll(detailLinks)).flatMap((match) => {
-    const [whole, label, path, prefix, id] = match
+    const [whole, label, path, id] = match
     const before = text.slice(cursor, match.index)
     cursor = match.index + (label ? whole.length : path.length)
-    const link =
-      prefix === "employees/" ? (
-        <Link
-          key={match.index}
-          to="/employees/$employeeId"
-          params={{ employeeId: id }}
-          className="underline"
-        >
-          {label ?? path}
-        </Link>
-      ) : (
-        <Link
-          key={match.index}
-          to="/capacity"
-          search={{ tab: "projects", project: id }}
-          className="underline"
-        >
-          {label ?? path}
-        </Link>
-      )
+    const link = (
+      <Link
+        key={match.index}
+        to="/employees/$employeeId"
+        params={{ employeeId: id }}
+        className="underline"
+      >
+        {label ?? path}
+      </Link>
+    )
     return [before, link]
   })
   return parts.concat(text.slice(cursor))
@@ -92,15 +79,14 @@ export function BotMessage({
     changes_requested: t("bot.statuses.changes_requested"),
     rejected: t("bot.statuses.rejected"),
   }
-  if (message.type === "feasibility_card")
-    return <FeasibilityCard card={message} />
-  if (message.type === "project_draft_card")
+  if (
+    message.type === "feasibility_card" ||
+    (message as { type: string }).type === "project_draft_card"
+  )
     return (
-      <ProjectDraftMessage
-        card={message}
-        disabled={disabled}
-        onConfirm={onAction}
-      />
+      <section className="rounded-xl border bg-background p-4 text-sm text-muted-foreground">
+        <p>{t("bot.legacyCardRetired")}</p>
+      </section>
     )
   const displayLevel = (claim: Claim | null | undefined, key: string) =>
     claim?.level_name ??
@@ -115,12 +101,58 @@ export function BotMessage({
       : t("bot.ungraded"))
   if (message.type === "capacity_card") {
     const link = message.detail_link
+    const isCollab = message.kind === "collab_patch"
+    const args =
+      isCollab && message.arguments && typeof message.arguments === "object"
+        ? (message.arguments as Record<string, unknown>)
+        : undefined
+    const newGoal =
+      args?.new_goal && typeof args.new_goal === "object"
+        ? (args.new_goal as Record<string, unknown>)
+        : undefined
+    const groupMembers = Array.isArray(args?.members) ? args.members : undefined
+    const targetUrl =
+      isCollab && link && safeNext(link.href) === link.href
+        ? new URL(link.href, "https://platform.invalid")
+        : null
     return (
       <section
         className="space-y-4 rounded-xl border bg-background p-4"
         aria-label={message.title}
       >
-        <h3 className="font-semibold">{message.title}</h3>
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="font-semibold">{message.title}</h3>
+          {newGoal && (
+            <Badge variant="secondary">
+              {t("bot.collabCard.newGoalBadge")}
+            </Badge>
+          )}
+          {groupMembers && (
+            <Badge variant="secondary">
+              {t("bot.collabCard.patchGroupBadge", {
+                count: groupMembers.length,
+              })}
+            </Badge>
+          )}
+          {args?.allow_elastic === true && (
+            <Badge variant="outline">{t("collab.elasticBadge")}</Badge>
+          )}
+        </div>
+        {newGoal &&
+          typeof newGoal.target_start === "string" &&
+          typeof newGoal.target_end === "string" && (
+            <p className="text-xs text-muted-foreground">
+              {t("collab.goalWindow", {
+                start: newGoal.target_start,
+                end: newGoal.target_end,
+              })}
+            </p>
+          )}
+        {groupMembers && (
+          <p className="text-xs text-muted-foreground">
+            {t("bot.collabCard.groupAtomicSummary")}
+          </p>
+        )}
         {!!message.questions?.length && (
           <div className="rounded-md bg-amber-50 p-3 text-amber-950">
             <p className="font-medium">{t("bot.confirmOperation")}</p>
@@ -156,15 +188,26 @@ export function BotMessage({
             {message.content}
           </p>
         )}
-        {link && safeNext(link.href) === link.href && (
-          <Link
-            to={link.href}
-            href={link.href}
-            className="inline-block underline"
-          >
-            {link.label}
-          </Link>
-        )}
+        {link &&
+          safeNext(link.href) === link.href &&
+          (targetUrl ? (
+            <Button size="sm" asChild>
+              <Link
+                to={targetUrl.pathname as "/collab"}
+                search={Object.fromEntries(targetUrl.searchParams)}
+              >
+                {link.label}
+              </Link>
+            </Button>
+          ) : (
+            <Link
+              to={link.href}
+              href={link.href}
+              className="inline-block underline"
+            >
+              {link.label}
+            </Link>
+          ))}
         {message.result && <p role="status">{message.result}</p>}
         {message.plan && <PlanDetails plan={message.plan} />}
         {message.status === "pending" && (

@@ -58,11 +58,7 @@ export function InboxDetailPane({
   const hasDetailBody =
     !!item &&
     Boolean(
-      item.question_id ||
-        item.request_id ||
-        item.workload_request_id ||
-        item.extension_request_id ||
-        target,
+      item.question_id || item.request_id || item.workload_request_id || target,
     )
   return (
     <div
@@ -110,9 +106,7 @@ export function InboxDetailPane({
             </h2>
             {hasDetailBody && (
               <div className="space-y-3 border-surface-border border-t p-3 sm:p-4">
-                {(item.request_id ||
-                  item.workload_request_id ||
-                  item.extension_request_id) && (
+                {(item.request_id || item.workload_request_id) && (
                   <InboxApprovalDetail
                     key={item.id}
                     orgId={orgId}

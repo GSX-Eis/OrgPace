@@ -17,7 +17,6 @@ from app.domains.capacity.calendar import MAX_WORKLOAD_WEEKS, WeekLoad
 from app.domains.capacity.models import (
     CapacityRequestStatus,
     ForecastModifierKind,
-    RequesterPolicy,
 )
 from app.i18n import tr
 
@@ -44,7 +43,6 @@ class CapacityInput(BaseModel):
 
 class CapacitySettingsInput(CapacityInput):
     enabled: StrictBool = False
-    requester_policy: RequesterPolicy = RequesterPolicy.EVERYONE
     default_allocation_cap_percent: int = Field(default=70, strict=True, ge=50, le=100)
 
 

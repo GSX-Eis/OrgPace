@@ -1,6 +1,6 @@
 {
   "pageTitle": "AI Assistant - OrgPace",
-  "cannotOpenProjectDraft": "Unable to open project draft. Please sign in with the corresponding employee account.",
+  "legacyCardRetired": "This legacy collaboration feasibility or project draft card has been retired. Please continue in Goals & Collab.",
   "assistantAria": "Assistant",
   "findPeopleHeading": "Find People by Capability",
   "findPeopleDesc": "Tell the assistant the capability, level, or department you need.",
@@ -106,53 +106,25 @@
   "alternativePlan": "Alternative Plan",
   "compareWithRecommended": "Comparison with Recommended Plan",
   "viewAlternativePlan": "View alternative plan",
-  "projectDraftAria": "Project Draft",
-  "projectDraftTitle": "Project Draft",
-  "projectCreated": "Project created. ",
-  "viewProjectDemands": "View project demands",
-  "confirmCreateProject": "Confirm & Create Project",
-  "loadingProjectDraft": "Loading project draft...",
   "sessionHistoryAria": "Conversation History",
   "loadingConversations": "Loading conversations...",
   "conversationFallback": "Conversation",
   "noConversations": "No conversation history",
   "retentionZero": "Clears automatically after 2 hours of inactivity",
   "retentionDays": "Retained for {{days}} days",
-  "feasibility": {
-    "loadLevels": {
-      "low": "Light load",
-      "medium": "Moderate load",
-      "high": "High load",
-      "very_high": "Near full load",
-      "unknown": "No workload data",
-      "withheld": "Overall workload withheld"
-    },
-    "conclusions": {
-      "can_do": "Available",
-      "later": "Available Later",
-      "needs_confirmation": "Pending Confirmation",
-      "cannot_do": "Unavailable"
-    },
-    "missingDates": {
-      "can_do": "Pending schedule confirmation",
-      "later": "Pending schedule confirmation",
-      "needs_confirmation": "Pending target department confirmation",
-      "cannot_do": "No upcoming availability"
-    },
-    "dataSources": {
-      "confirmed": "Confirmed Schedule",
-      "forecast_baseline": "Forecast Baseline",
-      "mixed": "Confirmed + Forecast Baseline"
-    },
-    "ariaLabel": "{{name}} Cross-Department Feasibility",
-    "windowSummary": "Evaluation window {{start}} to {{end}} · Regular cap {{cap}}% / Elastic {{elastic}}%",
-    "regularQuotaSplit": "Regular cap ({{cap}}%): used {{used}}% · headroom {{headroom}}%",
-    "elasticQuotaSplit": "Elastic capacity ({{elastic}}%): used {{used}}% · headroom {{headroom}}%",
-    "headroomSummary": "Regular headroom {{regular}}% · Elastic headroom {{elastic}}%",
-    "estimatedReference": "Estimated reference",
-    "exceedsRegularCap": "Exceeds regular cap ({{percent}}% elastic used)",
-    "needsElastic": "Requires elastic capacity",
-    "earliestStart": "Earliest possible start: {{start}}",
-    "footerNotice": "Note: Forecast baselines are automatically estimated from historical schedules and in-flight work; using elastic capacity requires final confirmation from the target department manager."
+  "rtFeedbackBanner": {
+    "aria": "Collaboration alert context",
+    "title": "Collaboration change alert context loaded",
+    "desc": "The assistant will inspect the affected goal and impact context in read-only mode to draft a minimal-disruption rescheduling card. No active commitments change until you confirm on the web.",
+    "startBtn": "Start Minimal Reschedule",
+    "adminNoEmployeeDesc": "This admin account has no linked employee profile, so generating collaboration reschedule cards from the assistant is unavailable here. Please go to Goals & Collab to adjust it manually or let a collaborator with an employee profile reschedule.",
+    "goToCollabBtn": "Go to Goals & Collab",
+    "prompt": "Please inspect the latest impact context for collaboration goal {{goalId}}{{rtEventSuffix}} and draft a minimal-disruption rescheduling confirmation card.",
+    "eventRef": " (alert ref {{event}}) "
+  },
+  "collabCard": {
+    "newGoalBadge": "New Goal & Work Breakdown",
+    "patchGroupBadge": "Cross-Goal Linked Adjustment ({{count}})",
+    "groupAtomicSummary": "Changes take effect across linked goals together once confirmed; any rejection or conflict rolls back the entire group."
   }
 }

@@ -208,5 +208,271 @@
     "statusInactive": "Inactive",
     "createdDepartments": "New departments ({{count}})",
     "departmentTreeHeading": "Resulting Department Tree"
+  },
+  "onboarding": {
+    "dictionary": {
+      "sectionAriaLabel": "Select built-in capability template",
+      "templateLabel": "Built-in Industry Template",
+      "loading": "Loading built-in templates...",
+      "recommendedBadge": "Recommended",
+      "capabilityCount": "{{count}} capabilities",
+      "categoriesLabel": "Categories",
+      "extendedFieldsLabel": "Extended Profile Fields (Allowlist)",
+      "saveButton": "Activate Template & Save",
+      "saving": "Activating...",
+      "saved": "Capability dictionary template activated.",
+      "activeSummary": "Active dictionary: v{{version}} · {{count}} capabilities",
+      "keepCurrentOption": "Keep current active dictionary (save profile fields only)",
+      "overwriteWarning": "Switching to a built-in template will replace the active v{{version}} dictionary and publish a new version (existing profile assessments are preserved).",
+      "overwriteAck": "I understand and confirm replacing the active dictionary with the selected template",
+      "errOverwriteAck": "Please confirm replacing the active dictionary before saving.",
+      "saveFieldsOnlyButton": "Save Profile Fields Only",
+      "savingFields": "Saving...",
+      "fieldsSaved": "Extended profile fields saved (active capability dictionary unchanged)."
+    },
+    "roster": {
+      "sectionAriaLabel": "Organization structure, roster, and initial accounts",
+      "uploadHeading": "Upload Roster File (CSV / Excel)",
+      "uploadLabel": "Select roster file",
+      "uploading": "Parsing roster...",
+      "applyButton": "Confirm & Import Roster",
+      "massDeactivateAck": "This import will deactivate a large number of active employees. I have reviewed the preview and confirm.",
+      "appliedSummary": "Roster imported ({{count}} change(s)).",
+      "quickHeading": "Quick Onboard Single Active Employee",
+      "departmentPlaceholder": "e.g., R&D Center/Platform Engineering",
+      "emailLabel": "Work Email (required)",
+      "titleLabel": "Job Title (optional)",
+      "quickSubmit": "Onboard & Apply",
+      "quickSaved": "Onboarded employee {{name}}.",
+      "errRequired": "Please enter employee ID, name, department path, and work email.",
+      "errEmailInvalid": "Invalid work email format. A valid work email is required (E16).",
+      "accountsHeading": "Issue Initial Employee Accounts",
+      "loadingAccounts": "Checking unissued account count...",
+      "unissuedCount": "{{count}} active employee(s) do not have an account yet.",
+      "allIssued": "All active employees already have accounts.",
+      "issueButton": "Issue Accounts & Download (.xlsx)",
+      "issuedStatus": "Issued {{count}} initial account(s). Save the one-time password sheet securely.",
+      "fallbackFilename": "initial-employee-accounts.xlsx"
+    },
+    "governance": {
+      "sectionAriaLabel": "Approval policy, capacity quota, and collaboration rules",
+      "loading": "Loading governance rules...",
+      "approvalHeading": "Default Approval Policy & Timezone",
+      "capacityHeading": "Planning & Capacity Quota",
+      "collabRiskWarning": "You selected open visibility or direct employee consent. Confirm that you understand the broader visibility and approval scope.",
+      "collabRiskAck": "I understand and confirm the impact of relaxing collaboration rules",
+      "feishuHeading": "Feishu Quick Setup (optional)",
+      "feishuEnableLabel": "Enable Feishu bot channel",
+      "feishuKeepExisting": "Credentials already stored; enter new values to update or leave blank to keep existing.",
+      "feishuRiskWarning": "Enabling Feishu sends employee bot messages and confirmation cards through the Feishu Open Platform.",
+      "feishuRiskAck": "I acknowledge this external data transfer notice",
+      "errOwnerDays": "Confirmation window must be an integer between 1 and 90.",
+      "errCapacityCap": "Regular allocation cap must be an integer between 50 and 100.",
+      "errCollabRiskAck": "Please confirm the risk notice before relaxing collaboration rules.",
+      "errFeishuAck": "Please acknowledge the external data transfer notice before enabling Feishu.",
+      "errFeishuCreds": "Enter both App ID and App Secret when enabling Feishu or updating App ID (leave both blank to keep existing credentials).",
+      "partialSaved": "Saved earlier sections (retrying continues remaining sections only): {{items}}",
+      "stepLabels": {
+        "policy": "Approval policy",
+        "timezone": "Timezone",
+        "capacity": "Capacity quota",
+        "collab": "Collab policy",
+        "feishu": "Feishu"
+      },
+      "saveButton": "Save Governance Rules",
+      "saved": "Governance rules saved."
+    },
+    "model": {
+      "aria": "Configure AI Model",
+      "desc": "Connect and enable an AI model to unlock embedded AI Quick Pods and auto-drafting. Keys are Fernet-encrypted and never touch ~/.claude.",
+      "latencyPassed": "Connection verified ({{ms}} ms): {{message}}",
+      "latencyFailed": "Connection failed ({{ms}} ms): {{message}}",
+      "connectFailed": "Model connectivity test failed. Please check settings and try again.",
+      "connectFailedWithReason": "Model connectivity test failed: {{message}}",
+      "skipButton": "Skip model & use manual forms",
+      "enableAndNext": "Enable & Expand Milestone 2"
+    },
+    "day2": {
+      "aria": "Day-2 Optional Capabilities",
+      "badge": "P2 · Day-2 Optional",
+      "heading": "Advanced features can be configured anytime after entering the workspace",
+      "hint": "Avoid onboarding overload · Configure anytime in Settings",
+      "mcpHint": "External AI (MCP) requires EXTERNAL_MCP_ENABLED=true at deployment and client authorization by an admin. Personal connection details are under Settings -> Connections & Integrations.",
+      "mcpLink": "Go to Personal Integrations",
+      "sourcesTitle": "Jira Cloud / DC Scheduled Sync",
+      "sourcesDesc": "Sync work records periodically as profile evidence (never reads comments or worklogs)",
+      "imTitle": "WeCom / Telegram / Slack",
+      "imDesc": "Preview and confirm profiles in IM with auto email binding or 6-digit codes",
+      "mcpTitle": "External AI Tools (MCP)",
+      "mcpDesc": "PAT (90d) and OAuth 2.1 + PKCE access for external assistants",
+      "capacityTitle": "Forecast Tiers & Surge Events",
+      "capacityDesc": "Tune mid/long-term capacity forecasts by department or job family"
+    },
+    "launchpad": {
+      "pageTitle": "Organization Launchpad - OrgPace",
+      "loading": "Loading onboarding launchpad...",
+      "retry": "Retry",
+      "tierP0": "P0 Required · Model",
+      "tierP1": "P1 Recommended · AI Pod Default",
+      "tierP2": "P2 Day-2 Optional",
+      "heroTitle": "Set up {{org}}",
+      "heroSubtitle": "Connect your AI model in Milestone 1 first. Each milestone below defaults to its AI Quick Pod, with Manual Form (Fallback) available anytime or skippable to enter the workspace.",
+      "continueButton": "Continue Current Milestone",
+      "enterWorkspaceDone": "Finish & Enter Workspace",
+      "enterWorkspaceSkipRest": "Skip Rest & Enter Workspace",
+      "ringCount": "Completed {{done}} / 4",
+      "ringReady": "All milestones ready",
+      "ringRemaining": "{{count}} milestone(s) remaining",
+      "degradedBanner": "No AI model connected · Milestones 2–4 switched to Manual Form (Fallback)",
+      "degradedAction": "Configure Model Now to Unlock AI Pods",
+      "tabAi": "✦ AI Quick Pod (Default)",
+      "tabManual": "Manual Form (Fallback)",
+      "aiRequiresModel": "Please configure and enable an AI model in Milestone 1 before opening the AI Quick Pod.",
+      "goConfigModel": "Go to Milestone 1",
+      "syncFailed": "Saved changes, but failed to record milestone completion. Please retry.",
+      "retrySync": "Retry completion",
+      "milestoneBlockersTitle": "Remaining items required to complete this milestone:",
+      "oneTimeOutputsTitle": "One-time initial account credentials (shown once only, download or copy now)",
+      "skipMilestone": "Skip for Now",
+      "skipGovernance": "Use Defaults & Skip",
+      "statusCompleted": "Completed",
+      "statusSkipped": "Skipped",
+      "statusPending": "Pending",
+      "milestones": {
+        "model": {
+          "title": "Connect AI Model to Unlock AI Pods",
+          "subtitle": "Supports 8 cloud APIs, local Ollama, OpenAI-compatible endpoints, and ChatGPT OAuth",
+          "badge": "P0 · Required",
+          "prompt": "Help me complete initial setup"
+        },
+        "capabilities": {
+          "title": "Capability Dictionary & Extended Fields",
+          "subtitle": "11 built-in industry templates + employee profile fields via AI or manual template picker",
+          "badge": "P1 · Recommended",
+          "prompt": "Help me configure the capability dictionary and employee profile fields"
+        },
+        "organization": {
+          "title": "Org Structure, Roster & Initial Accounts",
+          "subtitle": "Upload CSV/Excel or quick-onboard with required E16 work emails and issue accounts",
+          "badge": "P1 · Recommended",
+          "prompt": "Help me import the employee roster and issue initial accounts"
+        },
+        "governance": {
+          "title": "Governance (E21/E51), 70%/30% Capacity & Channels",
+          "subtitle": "Confirm approval policy, org timezone, 70%/30% capacity cap, and collaboration rules",
+          "badge": "P1/P2 · Optional",
+          "prompt": "Help me configure approval rules, timezone, capacity quota, and collaboration settings"
+        }
+      }
+    },
+    "aiPod": {
+      "ariaLabel": "AI Quick Pod",
+      "switchToManual": "Manual Form (Fallback)",
+      "uploadFileInputAria": "Select material file to upload",
+      "logAria": "AI Quick Pod conversation",
+      "composerLabel": "Describe configuration requirements for AI Quick Pod",
+      "capabilities": {
+        "hint": "Pick a starter card or describe your dictionary and profile fields in one sentence to draft a confirmation card.",
+        "placeholder": "Describe custom capabilities or extended fields, e.g. add visual calibration and enable job family...",
+        "uploadFallbackPrompt": "Please read the uploaded material attachment (any structure or layout: txt, csv, tsv, xlsx, xls, md, docx, pdf, yaml, or json), understand its semantics automatically, and draft a capability dictionary confirmation card using draft_dictionary_from_material without extra link cards or unrequested extended field changes.",
+        "allTemplatesToggle": "Browse all {{count}} built-in industry templates",
+        "templatePrompt": "Please draft an apply_capability_template change set directly for built-in template {{id}} ({{name}}) with a brief one-sentence note, without extra lookup cards or unrequested extended field changes.",
+        "starters": {
+          "techRnd": {
+            "title": "Tech R&D Recommended (tech-rnd)",
+            "desc": "4 categories, 12 standard R&D capabilities — draft dictionary confirmation card directly",
+            "prompt": "Please draft an apply_capability_template change set directly using built-in template tech-rnd, returning only the confirmation card and a brief note without unrequested extended field changes or extra lookup cards."
+          },
+          "aiotHardware": {
+            "title": "AIoT Hardware (aiot-hardware)",
+            "desc": "Covers hardware design, embedded firmware, edge AI, and field delivery — draft directly",
+            "prompt": "Please draft an apply_capability_template change set directly using built-in template aiot-hardware, returning only the confirmation card and a brief note without unrequested extended field changes or extra lookup cards."
+          },
+          "uploadMaterial": {
+            "title": "Upload Any Material File",
+            "desc": "Supports any-layout txt / csv / tsv / xlsx / xls (plus md / docx / pdf / yaml / json) — auto-parsed into a capability dictionary draft",
+            "prompt": "Please parse the uploaded material file (any structure or layout: txt, csv, tsv, xlsx, xls, md, docx, pdf, yaml, or json), understand its semantics automatically, and draft a capability dictionary confirmation card using draft_dictionary_from_material with a brief note and no extra cards."
+          },
+          "fromJira": {
+            "title": "Import Dictionary from Jira",
+            "desc": "Inspect connected Jira projects, components, and issue types to draft capabilities; or connect Jira inline first",
+            "prompt": "Please first call admin_read with inspect_jira_capability_config to inspect the connected Jira projects, categories, components, and issue types. If Jira is not connected yet (connected: false), draft an update_jira_connection change set and call request_secret_input(function=\"update_jira_connection\", field=\"secret\") so I can configure and test it here; if already connected, draft a capability dictionary confirmation card directly via draft_dictionary_from_material and return only the card with a brief note."
+          }
+        }
+      },
+      "organization": {
+        "hint": "Upload a roster, create a minimal pilot team, or dictate your department tree; enforces E16 work emails and initial account issuance.",
+        "placeholder": "Describe departments and managers (E8 scope), or attach a roster file...",
+        "uploadFallbackPrompt": "Please draft an organization and roster change set using draft_roster_from_material from the uploaded roster attachment (enforcing required E16 work emails).",
+        "starters": {
+          "uploadRoster": {
+            "title": "Upload CSV / Excel Roster",
+            "desc": "Builds department hierarchy from paths and enforces required E16 work emails",
+            "prompt": "Please draft an organization and roster change set using draft_roster_from_material from the uploaded roster attachment, and prepare initial account issuance."
+          },
+          "pilotTeam": {
+            "title": "Create Minimal Pilot Team",
+            "desc": "Draft a 4-person, 2-department pilot roster and issue initial accounts together",
+            "prompt": "Please draft a single propose_changes confirmation card containing, in order: 1) draft_roster_from_material for a minimal 4-person, 2-department pilot team (Engineering and Delivery, each with employee code, name, and work email); and 2) issue_accounts with employee_ids omitted so initial accounts are issued together. Do not call grant_role in this turn; mention it only as an optional follow-up after the pilot team is created."
+          },
+          "describeOrg": {
+            "title": "Dictate Org Tree & Manager E8 Roles",
+            "desc": "Prefills a prompt for departments and members; grant E8 manager roles as a follow-up",
+            "prompt": "Please first use draft_roster_from_material in one confirmation card to create Engineering/Platform and Delivery with members and managers (employee code, name, work email), followed by issue_accounts (omitting employee_ids) to issue initial accounts; grant dept_manager (E8) roles in the next step after accounts take effect."
+          },
+          "fromJira": {
+            "title": "Import Org & Roster from Jira",
+            "desc": "Inspect Jira groups, project roles, and active members; flags any members missing E16 work emails",
+            "prompt": "Please first call admin_read with inspect_jira_org_structure to inspect connected Jira user groups, project roles, and active members. If Jira is not connected yet (connected: false), draft an update_jira_connection change set and call request_secret_input(function=\"update_jira_connection\", field=\"secret\") so I can configure and test it here; if already connected, organize the department hierarchy and members into draft_roster_from_material (strictly enforce E16 required emails: if missing_email_members is non-empty, never invent placeholder emails—list them clearly so I can supply real work emails first), and optionally include issue_accounts (with employee_ids omitted) to issue initial accounts."
+          }
+        }
+      },
+      "governance": {
+        "hint": "Pick a governance preset or customize E21/E51 approval rules, timezone, 70%/30% capacity cap, and Feishu setup.",
+        "placeholder": "Describe your approval policy, timezone, capacity cap, or collaboration rules...",
+        "uploadFallbackPrompt": "Please draft governance rules change sets from the uploaded attachment.",
+        "starters": {
+          "standard": {
+            "title": "Standard Balanced (Recommended)",
+            "desc": "Manager approval (E21) · 14d review · 70%/30% capacity · Scoped collab",
+            "prompt": "Please draft the standard balanced governance change set: update_approval_policy (require_manager=true, owner_review_days=14), update_org_timezone (Asia/Shanghai), update_capacity_settings (enabled=true, default_allocation_cap_percent=70), and update_collab_settings (visibility_mode=\"department_scoped\", approval_mode=\"manager_routed\")."
+          },
+          "agile": {
+            "title": "Lightweight Agile Collab",
+            "desc": "Tentative self-confirm · 7d review · 75% capacity · Open direct-consent collab",
+            "prompt": "Please draft the agile collaboration governance change set: update_approval_policy (require_manager=false, owner_review_days=7), update_capacity_settings (enabled=true, default_allocation_cap_percent=75), and update_collab_settings (visibility_mode=\"open\", approval_mode=\"direct_consent\")."
+          },
+          "fastLaunch": {
+            "title": "Fast Launch (E51 & Feishu)",
+            "desc": "Category E51 no-approval, open collab, and Feishu preset (high-risk 2-step confirm)",
+            "prompt": "Please draft the fast launch governance change set: update_approval_policy (require_manager=true, owner_review_days=7, with E51 no_approval_category_overrides for delivery/collaboration), update_capacity_settings (enabled=true, default_allocation_cap_percent=70), update_collab_settings (visibility_mode=\"open\", approval_mode=\"direct_consent\"), and update_im_setting (platform=\"feishu\", enabled=true, email_auto_bind=true) with secure credential input."
+          }
+        }
+      }
+    },
+    "copilot": {
+      "fabLabel": "✦ Ask AI Copilot",
+      "panelAria": "Onboarding Copilot",
+      "title": "✦ Onboarding Copilot",
+      "closeAria": "Close Copilot",
+      "intro": "Ask about E8 manager scope, profile compliance boundaries, or E21/E51 approval rules:",
+      "inputLabel": "Ask Onboarding Copilot",
+      "inputPlaceholder": "Ask a setup or compliance question...",
+      "sendAria": "Send question",
+      "presets": {
+        "e8Scope": {
+          "label": "Which subordinates & restricted claims can a Dept Manager (E8) see?",
+          "prompt": "Explain E8 department manager visibility scope and restricted self-statement access boundaries."
+        },
+        "noPerfEval": {
+          "label": "Are published profiles ever used for performance or compensation?",
+          "prompt": "Explain why published profiles are never used for performance, compensation, or promotion decisions."
+        },
+        "e21VsE51": {
+          "label": "What is the difference between No-Manager-Confirm and No-Approval (E51)?",
+          "prompt": "Compare No-Manager-Confirm (tentative) versus No-Approval (E51) and their safety confirmations."
+        }
+      }
+    }
   }
 }

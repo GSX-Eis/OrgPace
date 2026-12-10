@@ -425,7 +425,7 @@ test("setup administrator appears only in account-only mode without a detail lin
   ).toHaveCount(0)
 })
 
-test("unmatched Jira dialog links an account to the selected employee", async ({
+test("unmatched external account dialog links an account to the selected employee", async ({
   page,
   request,
 }) => {
@@ -448,9 +448,9 @@ test("unmatched Jira dialog links an account to the selected employee", async ({
     ).ok(),
   ).toBeTruthy()
   await page.goto("/employees")
-  await page.getByRole("button", { name: /\d+ 个 Jira 账号未匹配/ }).click()
+  await page.getByRole("button", { name: /\d+ 个外部账号未匹配/ }).click()
   const unmatched = page.getByRole("dialog", {
-    name: "未匹配 Jira 账号",
+    name: "未匹配外部账号",
     exact: true,
   })
   await unmatched

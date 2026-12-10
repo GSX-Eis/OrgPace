@@ -33,8 +33,6 @@ from app.domains.access_token.models import PersonalAccessToken
 from app.domains.access_token.service import get_setting
 from app.domains.audit.service import record_audit
 from app.domains.base import utc_now
-from app.domains.capacity.models import RequesterPolicy
-from app.domains.capacity.proposal import ProposalFailed
 from app.domains.capacity.settings import read_settings
 from app.domains.capacity.tools import CAPACITY_TOOLS
 from app.domains.change_request.models import ReviewVia
@@ -42,7 +40,6 @@ from app.domains.change_request.schemas import validation_message
 from app.domains.employee_tools import EMPLOYEE_TOOLS, EmployeeTool
 from app.domains.manager_tools import MANAGER_TOOLS
 from app.domains.org.employee_fields import FIELD_LABELS
-from app.domains.planning.tools import COORDINATION_TOOLS
 from app.mcp.oauth import resource_url
 
 logger = logging.getLogger(__name__)
@@ -54,25 +51,7 @@ def available_tools(principal: Principal, session: Session) -> dict[str, Employe
     tools = TOOLS.copy()
     setting = read_settings(principal, session)
     if setting.enabled:
-        can_request = (
-            setting.requester_policy == RequesterPolicy.EVERYONE
-            or principal.is_org_admin
-            or bool(principal.managed_department_ids)
-        )
-        tools.update(
-            (tool.name, tool)
-            for tool in CAPACITY_TOOLS
-            if can_request
-            or tool.name
-            not in ("list_capacity_departments", "capacity_reference", "submit_demand")
-        )
-        tools.update(
-            (tool.name, tool)
-            for tool in COORDINATION_TOOLS
-            if tool.name not in {"simulate_plan", "compare_plan_options"}
-            or principal.is_org_admin
-            or principal.managed_department_ids
-        )
+        tools.update((tool.name, tool) for tool in CAPACITY_TOOLS)
     return tools
 
 
@@ -81,9 +60,7 @@ class McpRequestError(HTTPException):
         super().__init__(status, message)
 
 
-def _http_error_message(tool_name: str, exc: HTTPException) -> str:
-    if tool_name in {t.name for t in COORDINATION_TOOLS}:
-        return "操作未完成，请检查权限或参数"
+def _http_error_message(exc: HTTPException) -> str:
     return json.dumps(
         {"status": exc.status_code, "detail": exc.detail},
         ensure_ascii=False,
@@ -111,12 +88,7 @@ async def list_tools(
                             "不要写个人负荷，只写能否承接、时间和条件。"
                             "答复和承诺说明不写任何负荷说法，也不能换说法。"
                         )
-                if tool in COORDINATION_TOOLS:
-                    description += "。方案不是承诺；只按当前用户权限返回结果。"
                 schema = tool.input_model.model_json_schema()
-                if tool.name == "reply_demand":
-                    for field in ("option_id", "outside_basis"):
-                        schema["properties"].pop(field, None)
                 tools.append(
                     types.Tool(
                         name=tool.name,
@@ -155,13 +127,6 @@ def invoke(
             session.commit()
             if tool is None:
                 raise McpRequestError(404, "工具不存在")
-            if params.name == "reply_demand" and {
-                "option_id",
-                "outside_basis",
-            }.intersection(params.arguments or {}):
-                raise McpRequestError(
-                    400, "MCP 不能提议方案或预占人员，请在网页或助手确认卡里操作"
-                )
             body = tool.input_model.model_validate(params.arguments or {})
             arguments = {key: getattr(body, key) for key in type(body).model_fields}
             if tool.name in ("draft_update_request", "submit_request"):
@@ -170,17 +135,7 @@ def invoke(
                 arguments.update(via=ReviewVia.MCP, client_name=client_name)
             if tool in CAPACITY_TOOLS and tool.writes:
                 arguments.update(via="mcp", client_name=client_name)
-            result = (
-                tool.handler(principal, session, body)
-                if tool in COORDINATION_TOOLS
-                else tool.handler(principal=principal, session=session, **arguments)
-            )
-            if tool in COORDINATION_TOOLS and result.model_dump().get("error"):
-                session.rollback()
-                return types.CallToolResult(
-                    is_error=True,
-                    content=[types.TextContent(type="text", text="无权查看方案")],
-                )
+            result = tool.handler(principal=principal, session=session, **arguments)
             session.commit()
             data = result.model_dump(
                 mode="json",
@@ -201,32 +156,9 @@ def invoke(
                 structured_content=data,
             )
         except ValidationError as exc:
-            message = (
-                "工具参数不正确"
-                if params.name in {t.name for t in COORDINATION_TOOLS}
-                else validation_message(exc)
-            )
-        except ProposalFailed as exc:
-            # Commit legitimate domain state transitions (e.g. proposal expiry) before returning the error.
-            try:
-                session.commit()
-                return types.CallToolResult(
-                    is_error=True,
-                    content=[
-                        types.TextContent(
-                            type="text", text=_http_error_message(params.name, exc)
-                        )
-                    ],
-                )
-            except Exception as exc:
-                logger.warning(
-                    "MCP tool %s commit failed (%s)",
-                    tool.name if tool else "unknown",
-                    type(exc).__name__,
-                )
-                message = "操作失败，请稍后重试"
+            message = validation_message(exc)
         except HTTPException as exc:
-            message = _http_error_message(params.name, exc)
+            message = _http_error_message(exc)
         except Exception as exc:
             logger.warning(
                 "MCP tool %s failed (%s)",
