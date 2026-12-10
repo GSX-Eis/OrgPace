@@ -38,7 +38,7 @@ function CollabPage() {
   const { org } = useOrg()
   const settings = useCapacitySettings(org?.id)
   const disabled = useCapacityDisabled(org?.id)
-  const { goal, tab, patch, draft, quarter, q } = Route.useSearch()
+  const { goal, tab, patch, draft, quarter, q, audit } = Route.useSearch()
   const navigate = useNavigate()
   if (!org) return <OrgState />
   if (disabled || settings.data?.enabled === false)
@@ -56,6 +56,7 @@ function CollabPage() {
       draftCardId={draft}
       quarter={quarter}
       searchQuery={q}
+      highlightedAuditId={audit}
       onSearchChange={(next) => void navigate({ to: "/collab", search: next })}
       onNavigateCommandCenter={(dest: CommandCenterDestination) =>
         void navigate(dest as Parameters<typeof navigate>[0])

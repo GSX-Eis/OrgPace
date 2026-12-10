@@ -48,6 +48,9 @@ function AddBtn(b: { id?: string; label: string; onClick: () => void }) {
 
 export function GoalDetailPanel(p: {
   orgId: string
+  currentUserId?: string
+  roles?: readonly string[]
+  managedDepartmentIds?: readonly string[]
   goal: PlanGoalDetailOut
   highlightDocs?: boolean
   onGoToCollab: (id: string) => void
@@ -323,6 +326,9 @@ export function GoalDetailPanel(p: {
         open={deriveOpen}
         onOpenChange={setDeriveOpen}
         orgId={p.orgId}
+        currentUserId={p.currentUserId}
+        roles={p.roles}
+        managedDepartmentIds={p.managedDepartmentIds}
         planGoalId={goal.id}
         planGoalTitle={goal.title}
         onOpenProject={p.onOpenProject}

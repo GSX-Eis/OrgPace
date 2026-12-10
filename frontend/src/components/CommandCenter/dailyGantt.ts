@@ -27,6 +27,7 @@ export type DailyGanttProjectInput = {
   milestone_start?: string
   milestone_end?: string
   plan_goal_id?: string | null
+  can_manage?: boolean
   works: readonly DailyGanttWorkInput[]
 }
 export type DailyGanttDependencyInput = {
@@ -53,6 +54,7 @@ export type BlockerReason =
 
 export type DailyGanttRow = {
   id: string
+  workId?: string
   projectId: string
   parentRowId?: string
   ancestorIds: string[]
@@ -67,6 +69,7 @@ export type DailyGanttRow = {
   endEdgePct: number
   status?: string
   planGoalId?: string | null
+  canManage?: boolean
   hasChildren: boolean
   isCritical: boolean
   isBlocker: boolean
@@ -156,6 +159,7 @@ export function fromScheduleAndDependency({
   fallbackTitle,
   planGoalId,
   planGoalByProjectId,
+  canManageProject,
 }: {
   goalDetail?: GoalDetail
   goalDetailsById?: ReadonlyMap<string, GoalDetail>
@@ -164,6 +168,7 @@ export function fromScheduleAndDependency({
   fallbackTitle?: string
   planGoalId?: string | null
   planGoalByProjectId?: ReadonlyMap<string, string | null | undefined>
+  canManageProject?: (projectId: string, detail?: GoalDetail) => boolean
 }): {
   projects: DailyGanttProjectInput[]
   dependency?: DailyGanttDependencyInput
@@ -196,6 +201,7 @@ export function fromScheduleAndDependency({
       milestone_start: sg?.milestone_start,
       milestone_end: sg?.milestone_end,
       plan_goal_id: pgOf(det.id),
+      can_manage: canManageProject?.(det.id, det) ?? false,
       works: (det.works ?? []).map((w) => ({
         id: w.id,
         parent_work_id: w.parent_work_id ?? null,
@@ -222,6 +228,7 @@ export function fromScheduleAndDependency({
       milestone_start: sg.milestone_start,
       milestone_end: sg.milestone_end,
       plan_goal_id: pgOf(sg.goal_id),
+      can_manage: canManageProject?.(sg.goal_id) ?? false,
       works: sg.works.map((w) => ({
         id: w.work_id,
         title: workTitles[w.work_id] ?? w.work_id,
@@ -237,13 +244,25 @@ export function fromScheduleAndDependency({
     dependencyOutput && !Array.isArray(dependencyOutput)
       ? dependencyOutput
       : undefined
+  const perProjectCriticalIds = dep?.project_critical_paths
+    ? Object.values(dep.project_critical_paths).flatMap((ids) =>
+        Array.isArray(ids) ? ids : [],
+      )
+    : []
+  const criticalPathWorkIds = Array.from(
+    new Set(
+      perProjectCriticalIds.length > 0
+        ? perProjectCriticalIds
+        : Array.isArray(dep?.logic_critical_path)
+          ? dep.logic_critical_path
+          : [],
+    ),
+  )
   return {
     projects,
     dependency: dep
       ? {
-          criticalPathWorkIds: Array.isArray(dep.logic_critical_path)
-            ? dep.logic_critical_path
-            : [],
+          criticalPathWorkIds,
           workDependencies: Array.isArray(dep.work_dependencies)
             ? dep.work_dependencies
             : [],
@@ -399,10 +418,8 @@ export function buildDailyGanttModel({
           const src = byId.get(d.source_id)
           const satisfied =
             d.kind === "start_to_start"
-              ? src?.status === "in_progress" ||
-                src?.status === "done" ||
-                src?.status === "cancelled"
-              : src?.status === "done" || src?.status === "cancelled"
+              ? src?.status === "in_progress" || src?.status === "done"
+              : src?.status === "done"
           if (!satisfied) {
             blockerReasons.push({
               kind: "dependency",
@@ -430,6 +447,7 @@ export function buildDailyGanttModel({
       const rowId = `work:${w.id}`
       rows.push({
         id: rowId,
+        workId: w.id,
         projectId: p.id,
         parentRowId,
         ancestorIds,
@@ -438,6 +456,7 @@ export function buildDailyGanttModel({
         title: w.title,
         ...wGeom,
         status: w.status,
+        canManage: Boolean(p.can_manage),
         hasChildren: children.length > 0,
         isCritical,
         isBlocker: isCritical && blockerReasons.length > 0,

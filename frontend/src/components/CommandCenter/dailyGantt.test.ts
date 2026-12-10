@@ -119,21 +119,124 @@ describe("CommandCenter dailyGantt", () => {
     )
   })
 
-  test("started start-to-start predecessor does not block", () => {
+  test("started/done S2S unblocks while cancelled and mixed unmet predecessors block (CB1-FE)", () => {
     const m = buildDailyGanttModel({
       projects: mk([
-        { id: "a", title: "A", status: "in_progress", ...span },
-        { id: "b", title: "B", status: "in_progress", ...span },
+        w("a", "2026-12-02", "2026-12-04", "in_progress"),
+        w("b", "2026-12-02", "2026-12-04", "open"),
+        w("c", "2026-12-02", "2026-12-04", "cancelled"),
+        w("d", "2026-12-02", "2026-12-04", "open"),
+        w("e", "2026-12-02", "2026-12-04", "done"),
+        w("f", "2026-12-02", "2026-12-04", "open"),
       ]),
       dependency: {
-        criticalPathWorkIds: ["a", "b"],
+        criticalPathWorkIds: ["a", "b", "c", "d", "e", "f"],
         workDependencies: [
           { source_id: "a", target_id: "b", kind: "start_to_start" },
+          { source_id: "c", target_id: "d", kind: "finish_to_start" },
+          { source_id: "c", target_id: "f", kind: "start_to_start" },
+          { source_id: "e", target_id: "f", kind: "start_to_start" },
+          { source_id: "e", target_id: "b", kind: "finish_to_start" },
         ],
       },
     })
-    const b = m.rows.find((r) => r.id === "work:b")!
-    deepEqual([b.isCritical, b.isBlocker, b.blockerReasons], [true, false, []])
+    const row = (id: string) => m.rows.find((r) => r.id === `work:${id}`)!
+    deepEqual(
+      [row("b").isBlocker, row("d").isBlocker, row("f").isBlocker],
+      [false, true, true],
+    )
+    const mixed = buildDailyGanttModel({
+      projects: mk([
+        w("u1", "2026-12-02", "2026-12-04", "done"),
+        w("u2", "2026-12-02", "2026-12-04", "open"),
+        w("dn", "2026-12-02", "2026-12-04", "open"),
+      ]),
+      dependency: {
+        criticalPathWorkIds: ["u1", "u2", "dn"],
+        workDependencies: [
+          { source_id: "u1", target_id: "dn", kind: "finish_to_start" },
+          { source_id: "u2", target_id: "dn", kind: "start_to_start" },
+        ],
+      },
+    })
+    deepEqual(mixed.rows.find((r) => r.id === "work:dn")?.blockerReasons, [
+      { kind: "dependency", sourceTitle: "u2" },
+    ])
+  })
+
+  test("multi-lane merges project_critical_paths so shorter projects keep critical path & blockers (CB6-FE)", () => {
+    const sw = (id: string, s: string, e: string) => ({
+      work_id: id,
+      milestone_start: s,
+      milestone_end: e,
+      people: [],
+    })
+    const out = fromScheduleAndDependency({
+      goalDetailsById: new Map([
+        [
+          "p-long",
+          {
+            id: "p-long",
+            title: "Long",
+            target_start: "2026-12-01",
+            target_end: "2026-12-20",
+            works: [w("lw1", "2026-12-01", "2026-12-20", "in_progress")],
+          } as never,
+        ],
+        [
+          "p-short",
+          {
+            id: "p-short",
+            title: "Short",
+            target_start: "2026-12-01",
+            target_end: "2026-12-05",
+            works: [
+              w("sw1", "2026-12-01", "2026-12-02"),
+              w("sw2", "2026-12-03", "2026-12-06"),
+            ],
+          } as never,
+        ],
+      ]),
+      scheduleOutput: {
+        visibility_mode: "open",
+        goals: [
+          {
+            goal_id: "p-long",
+            target_start: "2026-12-01",
+            target_end: "2026-12-20",
+            milestone_start: "2026-12-01",
+            milestone_end: "2026-12-20",
+            works: [sw("lw1", "2026-12-01", "2026-12-20")],
+          },
+          {
+            goal_id: "p-short",
+            target_start: "2026-12-01",
+            target_end: "2026-12-05",
+            milestone_start: "2026-12-01",
+            milestone_end: "2026-12-06",
+            works: [
+              sw("sw1", "2026-12-01", "2026-12-02"),
+              sw("sw2", "2026-12-03", "2026-12-06"),
+            ],
+          },
+        ],
+      } as never,
+      dependencyOutput: {
+        logic_critical_path: ["lw1"],
+        project_critical_paths: {
+          "p-long": ["lw1"],
+          "p-short": ["sw1", "sw2"],
+        },
+        work_dependencies: [
+          { source_id: "sw1", target_id: "sw2", kind: "finish_to_start" },
+        ],
+      } as never,
+    })
+    const sw2 = buildDailyGanttModel(out).rows.find((r) => r.id === "work:sw2")!
+    deepEqual(
+      [sw2.isCritical, sw2.isBlocker, sw2.blockerReasons.map((b) => b.kind)],
+      [true, true, ["overdue", "dependency"]],
+    )
   })
 
   test("all legal nested critical work remains visible", () => {

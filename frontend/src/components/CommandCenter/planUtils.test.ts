@@ -5,9 +5,12 @@ import { describe, test } from "node:test"
 import type { PlanGoalNodeOut } from "@/client"
 import {
   consumeCollabReturnFlag,
+  currentQuarter,
+  deriveQuarterOptions,
   filterPlanTree,
   mergeQuarterOptions,
   partitionPlanTree,
+  quartersFromRange,
   resolveSelectedPlanGoal,
   summarizeObjectiveProgress,
   validateDeriveProjectForm,
@@ -117,6 +120,28 @@ describe("CommandCenter planUtils", () => {
     chk(" ", "2026-12-01", "2026-12-10", "collab.plan.errTitleRequired")
     chk("P", "2026-12-01", "2026-12-10", null)
     equal(mergeQuarterOptions(["2025 Q4", "2026 Q4"]).includes("2025 Q4"), true)
+    const nov = new Date(2026, 10, 15)
+    equal(currentQuarter(nov), "2026 Q4")
+    deepEqual(deriveQuarterOptions({ now: nov }), ["2026 Q4"])
+    deepEqual(quartersFromRange("2026-12-20", "2027-04-02"), [
+      "2026 Q4",
+      "2027 Q1",
+      "2027 Q2",
+    ])
+    deepEqual(
+      deriveQuarterOptions({
+        availableQuarters: ["2028 Q1"],
+        projects: [
+          {
+            plan_goal_quarter: "2026 Q3",
+            target_start: "2026-12-15",
+            target_end: "2027-01-10",
+          },
+        ],
+        now: nov,
+      }),
+      ["2026 Q3", "2026 Q4", "2027 Q1", "2028 Q1"],
+    )
     equal(workloadDotClass("blocked"), "bg-amber-500")
     const bag = new Map<string, string>([["orgpace:cc:lastView", "collab"]])
     const storage = {
@@ -125,6 +150,18 @@ describe("CommandCenter planUtils", () => {
     }
     equal(consumeCollabReturnFlag(storage, "g1"), true)
     equal(consumeCollabReturnFlag(storage, "g2"), false)
+  })
+
+  test("includes every quarter of a legal multi-year project", () => {
+    const project = {
+      target_start: "2021-01-01",
+      target_end: "2026-12-31",
+    }
+    const options = deriveQuarterOptions({
+      projects: [project],
+      now: new Date(2026, 11, 10),
+    })
+    equal(options.includes("2026 Q2"), true)
   })
 
   test("PlanWorkspace keeps topbar mounted, preserves north-star parent across filters, and drops planning q on collab links", () => {

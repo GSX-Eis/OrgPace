@@ -14,10 +14,16 @@ export type InboxTargetLink =
     }
   | {
       to: "/collab"
-      search?: { goal?: string; tab?: "approvals"; patch?: string }
+      search?: {
+        goal?: string
+        tab?: "approvals"
+        patch?: string
+        audit?: string
+      }
       labelKey:
         | "inbox.capacityLinks.viewDetails"
         | "inbox.capacityLinks.viewReviews"
+        | "inbox.capacityLinks.viewDispatchAudit"
     }
   | {
       to: "/reviews"
@@ -91,6 +97,13 @@ export function resolveInboxTarget(
       search: { collab_goal: rt[1], rt_event: rt[2] },
       labelKey: "inbox.capacityLinks.rescheduleInAssistant",
     }
+  if (item.target_type === "collab_dispatch") {
+    return {
+      to: "/collab",
+      search: item.target_id ? { audit: item.target_id } : {},
+      labelKey: "inbox.capacityLinks.viewDispatchAudit",
+    }
+  }
   if (item.target_type === "collab_patch") {
     return {
       to: "/collab",

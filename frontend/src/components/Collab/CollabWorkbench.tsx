@@ -43,7 +43,10 @@ import {
 } from "@/components/CommandCenter/contextRouting"
 import { DispatchAuditDrawer } from "@/components/CommandCenter/DispatchAuditDrawer"
 import { ProjectLoadListPanel } from "@/components/CommandCenter/ProjectLoadListPanel"
-import { planKeys } from "@/components/CommandCenter/planUtils"
+import {
+  deriveQuarterOptions,
+  planKeys,
+} from "@/components/CommandCenter/planUtils"
 import { TopbarActions } from "@/components/Common/TopbarSlot"
 import {
   SectionCard,
@@ -585,6 +588,7 @@ export function CollabWorkbench({
   draftCardId,
   quarter,
   searchQuery,
+  highlightedAuditId,
   onSearchChange,
   onNavigateCommandCenter,
 }: {
@@ -596,6 +600,7 @@ export function CollabWorkbench({
   draftCardId?: string
   quarter?: string
   searchQuery?: string
+  highlightedAuditId?: string
   onSearchChange: (next: CollabSearch) => void
   onNavigateCommandCenter?: (dest: CommandCenterDestination) => void
 }) {
@@ -637,6 +642,29 @@ export function CollabWorkbench({
       (await CollabService.listDispatchAudits({ path, query: { limit: 50 } }))
         .data,
   })
+  const validAuditId = Boolean(
+    highlightedAuditId &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        highlightedAuditId,
+      ),
+  )
+  const targetAuditQuery = useQuery({
+    queryKey: [
+      "collab",
+      orgId,
+      "dispatch-audit",
+      highlightedAuditId ?? "",
+    ] as const,
+    queryFn: async () =>
+      (
+        await CollabService.listDispatchAudits({
+          path,
+          query: { audit_id: highlightedAuditId!, limit: 1 },
+        })
+      ).data,
+    enabled: validAuditId,
+    retry: false,
+  })
   const allGoals = (goalsQuery.data ?? []) as (NonNullable<
     typeof goalsQuery.data
   >[number] &
@@ -646,7 +674,12 @@ export function CollabWorkbench({
     goalParam: selectedGoalId,
     projects: allGoals,
   })
-  const goals = filterProjectsByContext(allGoals, resolvedCtx, searchQuery)
+  const goals = filterProjectsByContext(
+    allGoals,
+    resolvedCtx,
+    searchQuery,
+    quarter,
+  )
   const currentGoalId = resolvedCtx.focusedProjectId
     ? goals.some((g) => g.id === resolvedCtx.focusedProjectId)
       ? resolvedCtx.focusedProjectId
@@ -767,18 +800,57 @@ export function CollabWorkbench({
   )
     ? dispatchQuery.data.suggestions
     : []
-  const dispatchAudits: readonly DispatchAuditOut[] = Array.isArray(
-    auditsQuery.data?.items,
+  const is403 = (e: unknown) =>
+    e instanceof AxiosError && e.response?.status === 403
+  const isAuditForbidden =
+    (auditsQuery.isError && is403(auditsQuery.error)) ||
+    (validAuditId && targetAuditQuery.isError && is403(targetAuditQuery.error))
+  const listAudits: readonly DispatchAuditOut[] =
+    !isAuditForbidden &&
+    !auditsQuery.isError &&
+    Array.isArray(auditsQuery.data?.items)
+      ? auditsQuery.data.items
+      : []
+  const targetAudits: readonly DispatchAuditOut[] =
+    !isAuditForbidden &&
+    validAuditId &&
+    !targetAuditQuery.isError &&
+    Array.isArray(targetAuditQuery.data?.items)
+      ? targetAuditQuery.data.items
+      : []
+  const listAuditIds = new Set(listAudits.map((a) => a.id))
+  const inListAudits = Boolean(
+    highlightedAuditId && listAuditIds.has(highlightedAuditId),
   )
-    ? auditsQuery.data.items
-    : []
+  const dispatchAudits: readonly DispatchAuditOut[] = isAuditForbidden
+    ? []
+    : [...listAudits, ...targetAudits.filter((a) => !listAuditIds.has(a.id))]
+  const auditDrawerPending =
+    auditsQuery.isPending ||
+    (validAuditId && !inListAudits && targetAuditQuery.isPending)
+  const auditDrawerError =
+    !isAuditForbidden &&
+    (auditsQuery.isError ||
+      (validAuditId && !inListAudits && targetAuditQuery.isError))
   const { pendingCount } = partitionSuggestions(
     dispatchSuggestions,
     new Set(allGoals.map((g) => g.id)),
   )
   const visibleProjects = resolvedCtx.focusedProjectId
-    ? allGoals.filter((g) => g.id === resolvedCtx.focusedProjectId)
+    ? goals.filter((g) => g.id === resolvedCtx.focusedProjectId)
     : goals
+  const sidebarGoals = quarter
+    ? filterProjectsByContext(
+        allGoals,
+        { source: "overview" },
+        undefined,
+        quarter,
+      )
+    : allGoals
+  const quarterOptions = deriveQuarterOptions({
+    availableQuarters: planGoalsQuery.data?.available_quarters,
+    projects: allGoals,
+  })
   const currentProject = allGoals.find((g) => g.id === currentGoalId)
   const currentPlanGoalId =
     currentProject?.plan_goal_id ?? resolvedCtx.filterPlanGoalId
@@ -936,6 +1008,7 @@ export function CollabWorkbench({
       <CommandCenterTopbar
         activeView="collab"
         quarter={quarter}
+        quarters={quarterOptions}
         searchQuery={searchQuery}
         onQuarterChange={(next) =>
           onSearchChange({
@@ -943,6 +1016,7 @@ export function CollabWorkbench({
             tab: activeTab,
             patch: selectedPatchId,
             draft: draftCardId,
+            ...(highlightedAuditId ? { audit: highlightedAuditId } : {}),
             quarter: next,
             q: searchQuery,
           })
@@ -953,6 +1027,7 @@ export function CollabWorkbench({
             tab: activeTab,
             patch: selectedPatchId,
             draft: draftCardId,
+            ...(highlightedAuditId ? { audit: highlightedAuditId } : {}),
             quarter,
             q: next || undefined,
           })
@@ -1022,7 +1097,7 @@ export function CollabWorkbench({
       )}
       <div className="grid gap-4 lg:grid-cols-[260px_minmax(0,1fr)] xl:grid-cols-[260px_minmax(0,1fr)_320px]">
         <ProjectLoadListPanel
-          goals={allGoals}
+          goals={sidebarGoals}
           loadByProjectId={loadByProjectId}
           currentGoalId={currentGoalId}
           focusedProjectId={resolvedCtx.focusedProjectId}
@@ -1068,6 +1143,7 @@ export function CollabWorkbench({
                   orgId={orgId}
                   goalId={currentGoalId!}
                   goalDetail={d}
+                  goalSummaries={allGoals}
                   planGoalId={currentPlanGoalId}
                   ganttGoalIds={ganttGoalIds}
                   planGoalByProjectId={planGoalByProjectId}
@@ -1146,12 +1222,28 @@ export function CollabWorkbench({
         </div>
       </div>
       <DispatchAuditDrawer
-        open={auditOpen}
-        onOpenChange={setAuditOpen}
+        open={auditOpen || Boolean(highlightedAuditId)}
+        onOpenChange={(nextOpen) => {
+          setAuditOpen(nextOpen)
+          if (!nextOpen && highlightedAuditId) {
+            onSearchChange({
+              goal: selectedGoalId,
+              tab: activeTab,
+              patch: selectedPatchId,
+              draft: draftCardId,
+              ...sharedSearch,
+            })
+          }
+        }}
         items={dispatchAudits}
-        isPending={auditsQuery.isPending}
-        isError={auditsQuery.isError}
-        onRetry={() => void auditsQuery.refetch()}
+        highlightedAuditId={highlightedAuditId}
+        isPending={auditDrawerPending}
+        isError={auditDrawerError}
+        isForbidden={isAuditForbidden}
+        onRetry={() => {
+          void auditsQuery.refetch()
+          if (validAuditId) void targetAuditQuery.refetch()
+        }}
       />
       {archivePlanGoalId && (
         <ArchiveDecisionModal

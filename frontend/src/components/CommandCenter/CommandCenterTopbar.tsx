@@ -12,14 +12,14 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import type { CommandCenterView } from "./contextRouting"
+import { currentQuarter } from "./planUtils"
 
 const ALL_QUARTERS = "__all__"
-const QUARTERS = ["2026 Q1", "2026 Q2", "2026 Q3", "2026 Q4", "2027 Q1"]
 
 export function CommandCenterTopbar({
   activeView,
   quarter,
-  quarters = QUARTERS,
+  quarters = [currentQuarter()],
   onQuarterChange,
   searchQuery = "",
   onSearchQueryChange,
@@ -87,6 +87,7 @@ export function CommandCenterTopbar({
         <SelectTrigger
           size="sm"
           aria-label={t("collab.commandCenter.quarterLabel")}
+          data-testid="command-center-quarter-select"
           className="h-8 w-28 text-xs"
         >
           <SelectValue />

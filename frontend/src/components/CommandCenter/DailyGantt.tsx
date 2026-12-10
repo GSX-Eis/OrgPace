@@ -40,12 +40,16 @@ export function DailyGantt({
   focusedProjectId,
   todayIso,
   onBackToPlan,
+  onCompleteWork,
+  completingWorkId,
 }: {
   projects: readonly DailyGanttProjectInput[]
   dependency?: DailyGanttDependencyInput
   focusedProjectId?: string
   todayIso?: string
   onBackToPlan?: (projectId: string, planGoalId?: string | null) => void
+  onCompleteWork?: (workId: string) => void
+  completingWorkId?: string | null
 }) {
   const { t } = useTranslation()
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
@@ -68,6 +72,10 @@ export function DailyGantt({
   const rows = model.rows.filter(
     (r) => !r.ancestorIds.some((id) => collapsed[id]),
   )
+  const canComplete = (r: (typeof rows)[number]) =>
+    r.kind !== "project" &&
+    Boolean(r.canManage && r.workId && onCompleteWork) &&
+    (r.status === "open" || r.status === "in_progress")
   const sel = selectedId
     ? model.rows.find((r) => r.id === selectedId)
     : undefined
@@ -235,6 +243,19 @@ export function DailyGantt({
                       {t("collab.commandCenter.backToPlan")}
                     </Button>
                   )}
+                  {canComplete(row) && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      data-testid={`gantt-complete-work-${row.workId}`}
+                      disabled={completingWorkId === row.workId}
+                      className="ml-auto h-6 shrink-0 px-1.5 text-[11px] text-primary"
+                      onClick={() => onCompleteWork!(row.workId!)}
+                    >
+                      {t("collab.markCompleteBtn")}
+                    </Button>
+                  )}
                 </div>
                 <div className="relative grid min-h-10" style={gridCols}>
                   {model.days.map((d) => (
@@ -328,6 +349,19 @@ export function DailyGantt({
               ◆ {blockerText(r, t)}
             </span>
           ))}
+          {canComplete(sel) && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="gantt-detail-complete-work"
+              disabled={completingWorkId === sel.workId}
+              className="h-6 px-2 text-xs"
+              onClick={() => onCompleteWork!(sel.workId!)}
+            >
+              {t("collab.markCompleteBtn")}
+            </Button>
+          )}
           <Button
             type="button"
             size="sm"

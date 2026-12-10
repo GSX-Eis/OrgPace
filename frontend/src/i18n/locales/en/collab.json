@@ -313,7 +313,8 @@
     "blockerOverdue": "Overdue (past target end {{targetEnd}})",
     "blockerDependency": "Blocked by upstream \"{{source}}\"",
     "blockerConflict": "Resource conflict ({{person}} · {{week}})",
-    "detailClose": "Close details"
+    "detailClose": "Close details",
+    "workCompletedToast": "Work item marked completed"
   },
   "plan": {
     "treeTitle": "Goal Tree",
@@ -348,6 +349,8 @@
     "deriveModalSubtitle": "Goal: {{title}}",
     "deriveTitleLabel": "Project Name",
     "deriveTitlePlaceholder": "e.g. Command Center UI",
+    "deriveOwnerLabel": "Owner",
+    "deriveOwnerSelf": "Current user (self)",
     "deriveInitialWorkLabel": "Initial Work Item (optional)",
     "deriveInitialWorkPlaceholder": "e.g. Core scaffold & API integration",
     "deriveSubmit": "Create & Bind",
@@ -382,6 +385,7 @@
     "auditBtn": "Audit Log ({{count}})",
     "auditDrawerTitle": "Dispatch Audit Log",
     "auditEmpty": "No dispatch audit records yet. Adopt a suggestion or enable auto-execute to log changes.",
+    "auditNotFound": "The dispatch audit record was not found or you do not have permission to view it.",
     "whitelistNotice": "Auto-execute whitelist: only waking downstream items runs automatically; cross-project staffing always requires manual adoption.",
     "autoExecuteLabel": "Auto-execute",
     "autoExecuteAria": "Toggle auto-execute for project \"{{title}}\"",
