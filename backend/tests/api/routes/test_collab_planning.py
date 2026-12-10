@@ -95,6 +95,17 @@ def env() -> Generator[_Env]:
             e.refs[k] = _u(db, oid, did, nm, r, rd)
         for oid, rk in ((e.oid, "admin"), (e.foid, "for")):
             db.add(CS(org_id=oid, enabled=True, updated_by_user_id=e.refs[rk].uid))
+        for rk in ("mgr", "ea", "eb"):
+            for i in range(9):
+                db.add(
+                    cap.CapacityWeek(
+                        org_id=e.oid,
+                        employee_id=e.refs[rk].eid,
+                        week_start=_WK1 + timedelta(days=7 * i),
+                        other_percent=0,
+                        confirmed_by_user_id=e.refs["admin"].uid,
+                    )
+                )
         db.flush()
         CG, PG = cm.CollabGoal, cm.CollabPlanGoal
         db.add(
