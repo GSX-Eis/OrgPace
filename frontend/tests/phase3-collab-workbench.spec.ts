@@ -740,8 +740,12 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   await assertCleanCopy(page, "en", englishAllow)
   await page.getByTestId(`gantt-bar-work:${work1Id}`).click()
   await expect(page.getByTestId("blocker-detail-view")).toBeVisible()
-  await page.getByTestId("toggle-workload-subpanel").click()
-  await page.getByTestId("toggle-delay-subpanel").click()
+  for (const tid of ["toggle-workload-subpanel", "toggle-delay-subpanel"]) {
+    const toggleBtn = page.getByTestId(tid)
+    if ((await toggleBtn.getAttribute("aria-expanded")) !== "true") {
+      await toggleBtn.click()
+    }
+  }
   await expect(
     page.getByRole("heading", { name: "Capability Bottleneck Summary" }),
   ).toBeVisible()

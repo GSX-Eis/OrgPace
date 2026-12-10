@@ -562,7 +562,7 @@ test("command center scheme C end-to-end golden loop", async ({
     empC.display_name,
   ]
   const enBizOnly =
-    "全公司协同提效北极星,方案C指挥台上线,核心指挥台集成,基座运维池,协同压测分流,分流联调,分流上游,分流下游,上游底座联调,下游压测验收,次周文档整理,常规巡检,巡检复核,合成需求经理,合成研发经理,合成测试员工,测试,研发,管理员".split(
+    "全公司协同提效北极星,方案C指挥台上线,核心指挥台集成,基座运维池,协同压测分流,分流联调,分流上游,分流下游,上游底座联调,下游压测验收,次周文档整理,常规巡检,巡检复核,合成需求经理,合成研发经理,合成测试员工,合,测试,研发,管理员".split(
       ",",
     )
   for (const el of [tid("weekly-gantt"), tid("agent-suggestions-panel")]) {
