@@ -371,7 +371,30 @@ if (find(ps4, (e) => e.type === "option" && e.props?.value === "p2")) {
 // B5: focused project still passes all server-visible projects to AgentSuggestionsPanel
 states = []; si = 0;
 const focusWb = CollabWorkbench({ orgId: "o1", focusedProjectId: "g1", onSearchChange: () => {} });
-deepEqual(find(focusWb, (e) => e.type === AgentSuggestionsPanel).props.visibleProjects.map((g) => g.id), ["g1", "p2"]);`
+deepEqual(find(focusWb, (e) => e.type === AgentSuggestionsPanel).props.visibleProjects.map((g) => g.id), ["g1", "p2"]);
+
+// B1 (R2): same-tab navigation between different goals resets list mode & row to target goal, and standalone workId aligns topbar action target
+st.goals = [
+  { id: "g1", title: "A", status: "active", can_manage: true, target_start: "2026-12-01", target_end: "2026-12-14" },
+  { id: "p2", title: "B", status: "active", can_manage: true, target_start: "2026-12-01", target_end: "2026-12-14" },
+];
+states = []; si = 0;
+const rB1 = { orgId: "o1", selectedGoalId: "g1", activeTab: "workload", onSearchChange: () => {} };
+let nB1 = CollabWorkbench(rB1);
+find(nB1, (e) => e.type === BlockerDetailDrawer).props.onModeChange("list");
+si = 0; nB1 = CollabWorkbench(rB1);
+si = 0; nB1 = CollabWorkbench({ ...rB1, selectedGoalId: "p2" });
+const dB1 = find(nB1, (e) => e.type === BlockerDetailDrawer);
+equal(dB1.props.mode, "detail");
+equal(dB1.props.selectedRowId, "work:w2");
+states = []; si = 0;
+const linkB1 = { orgId: "o1", workId: "w2", onSearchChange: () => {} };
+nB1 = CollabWorkbench(linkB1);
+equal(find(nB1, (e) => e.type === BlockerDetailDrawer).props.selectedRowId, "work:w2");
+find(nB1, (e) => typeof e.type === "function" && txt(e).trim() === i18n.t("collab.addWorkBtn") && e.props?.onClick).props.onClick();
+si = 0; nB1 = CollabWorkbench(linkB1);
+const formB1 = find(nB1, (e) => e.type?.name === "FormDrawer" && e.props?.title === i18n.t("collab.addWorkBtn"));
+equal(find(formB1, (e) => e.type === "select" && e.props?.["aria-label"] === i18n.t("collab.goalTitle"))?.props?.value, "p2");`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,
       encoding: "utf8",

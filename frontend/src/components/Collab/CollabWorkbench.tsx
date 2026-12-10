@@ -618,7 +618,7 @@ export function CollabWorkbench({
     planGoalId: string
     title: string
   } | null>(null)
-  const routeSyncKey = `${activeTab ?? ""}|${selectedPatchId ?? ""}|${workId ?? ""}`
+  const routeSyncKey = `${focusedProjectId ?? ""}|${selectedGoalId ?? ""}|${activeTab ?? ""}|${selectedPatchId ?? ""}|${workId ?? ""}`
   const [nav, setNav] = useState<{
     key: string
     nextKey?: string
@@ -626,7 +626,7 @@ export function CollabWorkbench({
     mode: BlockerDrawerMode
     rowId: string | null
   }>({ key: routeSyncKey, drawer: null, mode: "detail", rowId: null })
-  const navKept = nav.key === routeSyncKey || nav.nextKey === routeSyncKey
+  const navKept = nav?.key === routeSyncKey || nav?.nextKey === routeSyncKey
   const localDrawer = navKept ? nav.drawer : null
   const blockerMode: BlockerDrawerMode = navKept ? nav.mode : "detail"
   const rawSelectedRowId = navKept ? nav.rowId : null
@@ -815,12 +815,59 @@ export function CollabWorkbench({
   const dispatchOpen = localDrawer === "dispatch"
   const anyRightDrawerOpen = approvalsOpen || blockerOpen || dispatchOpen
 
+  const visibleDetailsById = new Map<string, GoalDetail>()
+  for (const id of laneIds) {
+    const gd = allDetailsById.get(id)
+    if (gd) visibleDetailsById.set(id, gd)
+  }
+  const summaryById = new Map(allGoals.map((g) => [g.id, g] as const))
+  const planGoalByProjectId = new Map(
+    allGoals.map((g) => [g.id, g.plan_goal_id] as const),
+  )
+  const canManageProject = (pid: string, det?: GoalDetail) => {
+    const g = det ?? summaryById.get(pid)
+    return Boolean(
+      g && g.status !== "completed" && g.status !== "cancelled" && g.can_manage,
+    )
+  }
+  const projectLoads: readonly ProjectLoadSummaryOut[] = Array.isArray(
+    dispatchQuery.data?.project_loads,
+  )
+    ? dispatchQuery.data.project_loads
+    : []
+  const scheduleOutput = laneIds.length > 0 ? ganttSchedQ.data : undefined
+  const dependencyOutput = laneIds.length > 0 ? ganttDepQ.data : undefined
+  const weeklyModel = buildWeeklyGanttModel({
+    scheduleOutput,
+    dependencyOutput,
+    goalDetailsById: visibleDetailsById,
+    projectLoads,
+    planGoalByProjectId,
+    canManageProject,
+    redactedPersonLabel: t("collab.redactedPerson"),
+    redactedWorkLabel: t("collab.redactedWork"),
+  })
+  const defaultDetailRowId = (() => {
+    if (workId) {
+      const wr = weeklyModel.rows.find((r) => r.workId === workId)
+      if (wr) return wr.id
+    }
+    const pid =
+      currentGoalId ??
+      weeklyModel.rows.find((r) => r.kind === "project")?.projectId
+    if (!pid) return null
+    return (
+      weeklyModel.rows.find((r) => r.projectId === pid && r.kind !== "project")
+        ?.id ?? `proj:${pid}`
+    )
+  })()
   const rawRowProjectId = rawSelectedRowId
-    ? rawSelectedRowId.startsWith("proj:")
-      ? rawSelectedRowId.slice(5)
-      : Array.from(allDetailsById.values()).find((gd) =>
-          (gd.works ?? []).some((w) => `work:${w.id}` === rawSelectedRowId),
-        )?.id
+    ? (weeklyModel.rows.find((r) => r.id === rawSelectedRowId)?.projectId ??
+      (rawSelectedRowId.startsWith("proj:")
+        ? rawSelectedRowId.slice(5)
+        : Array.from(allDetailsById.values()).find((gd) =>
+            (gd.works ?? []).some((w) => `work:${w.id}` === rawSelectedRowId),
+          )?.id))
     : undefined
   const activeSelectedRowProjectId =
     blockerOpen &&
@@ -834,7 +881,15 @@ export function CollabWorkbench({
   const activeSelectedRowId = activeSelectedRowProjectId
     ? rawSelectedRowId
     : null
-  const actionGoalId = activeSelectedRowProjectId ?? currentGoalId
+  const effectiveRowId =
+    activeSelectedRowId ?? (blockerOpen ? defaultDetailRowId : null)
+  const effectiveRowProjectId = effectiveRowId
+    ? (weeklyModel.rows.find((r) => r.id === effectiveRowId)?.projectId ??
+      (effectiveRowId.startsWith("proj:")
+        ? effectiveRowId.slice(5)
+        : undefined))
+    : undefined
+  const actionGoalId = effectiveRowProjectId ?? currentGoalId
   const effWorkProjectId =
     workProjectId && allGoals.some((g) => g.id === workProjectId)
       ? workProjectId
@@ -962,11 +1017,6 @@ export function CollabWorkbench({
   ): PlanGoalNodeOut[] =>
     nodes.flatMap((n) => [n, ...flattenPlanGoals(n.children ?? [])])
   const flatPlanGoals = flattenPlanGoals(planGoalsRaw)
-  const projectLoads: readonly ProjectLoadSummaryOut[] = Array.isArray(
-    dispatchQuery.data?.project_loads,
-  )
-    ? dispatchQuery.data.project_loads
-    : []
   const loadByProjectId = new Map(
     projectLoads.map((l) => [l.project_id, l] as const),
   )
@@ -1058,36 +1108,8 @@ export function CollabWorkbench({
     })()
   }
 
-  const visibleDetailsById = new Map<string, GoalDetail>()
-  for (const id of laneIds) {
-    const gd = allDetailsById.get(id)
-    if (gd) visibleDetailsById.set(id, gd)
-  }
-  const summaryById = new Map(allGoals.map((g) => [g.id, g] as const))
-  const planGoalByProjectId = new Map(
-    allGoals.map((g) => [g.id, g.plan_goal_id] as const),
-  )
-  const canManageProject = (pid: string, det?: GoalDetail) => {
-    const g = det ?? summaryById.get(pid)
-    return Boolean(
-      g && g.status !== "completed" && g.status !== "cancelled" && g.can_manage,
-    )
-  }
-  const scheduleOutput = laneIds.length > 0 ? ganttSchedQ.data : undefined
-  const dependencyOutput = laneIds.length > 0 ? ganttDepQ.data : undefined
-  const weeklyModel = buildWeeklyGanttModel({
-    scheduleOutput,
-    dependencyOutput,
-    goalDetailsById: visibleDetailsById,
-    projectLoads,
-    planGoalByProjectId,
-    canManageProject,
-    redactedPersonLabel: t("collab.redactedPerson"),
-    redactedWorkLabel: t("collab.redactedWork"),
-  })
-
   const searchSyncKey = (s: CollabSearch) =>
-    `${s.tab ?? ""}|${s.patch ?? ""}|${s.work ?? ""}`
+    `${s.project ?? ""}|${s.goal ?? ""}|${s.tab ?? ""}|${s.patch ?? ""}|${s.work ?? ""}`
   const closeApprovals = () => {
     const next = urlWantsApprovals ? buildSearch({}, ["tab", "patch"]) : null
     setNav({
@@ -1134,23 +1156,6 @@ export function CollabWorkbench({
             : null,
     }))
   }
-
-  const defaultDetailRowId = (() => {
-    if (workId) {
-      const wr = weeklyModel.rows.find((r) => r.workId === workId)
-      if (wr) return wr.id
-    }
-    const pid =
-      currentGoalId ??
-      weeklyModel.rows.find((r) => r.kind === "project")?.projectId
-    if (!pid) return null
-    return (
-      weeklyModel.rows.find((r) => r.projectId === pid && r.kind !== "project")
-        ?.id ?? `proj:${pid}`
-    )
-  })()
-  const effectiveRowId =
-    activeSelectedRowId ?? (blockerOpen ? defaultDetailRowId : null)
 
   const currentProject = allGoals.find((g) => g.id === currentGoalId)
   const approvalsGoalDetail: GoalDetail | undefined = approvalsGoalId

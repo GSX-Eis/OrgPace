@@ -113,6 +113,8 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
   const [expProj, setExpProj] = useState<Record<string, boolean>>({})
   const [colSub, setColSub] = useState<Record<string, boolean>>({})
   const [selSync, setSelSync] = useState<string | null>(null)
+  const autoExpKey = (props.autoExpandProjectIds ?? []).join(",")
+  const [autoExpSync, setAutoExpSync] = useState(autoExpKey)
   const [innerSel, setInnerSel] = useState<string | null>(null)
   const [tip, setTip] = useState<Tip | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -130,13 +132,36 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
   const selRow = selId ? model.rows.find((r) => r.id === selId) : undefined
   let effExpProj = expProj
   let effColSub = colSub
+  if (autoExpKey !== autoExpSync) {
+    if (props.autoExpandProjectIds?.length) {
+      const matchSet = new Set(props.autoExpandProjectIds)
+      const subMatchIds = new Set(
+        model.rows
+          .filter((r) => r.kind !== "project" && matchSet.has(r.projectId))
+          .map((r) => r.id),
+      )
+      effExpProj = Object.fromEntries(
+        Object.entries(effExpProj).filter(
+          ([k, v]) => !(matchSet.has(k) && v === false),
+        ),
+      )
+      effColSub = Object.fromEntries(
+        Object.entries(effColSub).filter(([k]) => !subMatchIds.has(k)),
+      )
+      setExpProj(effExpProj)
+      setColSub(effColSub)
+    }
+    setAutoExpSync(autoExpKey)
+  }
   if (!selId && selSync !== null) {
     setSelSync(null)
   } else if (selId && selRow && selId !== selSync) {
     if (selRow.kind !== "project") {
-      effExpProj = { ...expProj, [selRow.projectId]: true }
+      effExpProj = { ...effExpProj, [selRow.projectId]: true }
       effColSub = Object.fromEntries(
-        Object.entries(colSub).filter(([k]) => !selRow.ancestorIds.includes(k)),
+        Object.entries(effColSub).filter(
+          ([k]) => !selRow.ancestorIds.includes(k),
+        ),
       )
       setExpProj(effExpProj)
       setColSub(effColSub)

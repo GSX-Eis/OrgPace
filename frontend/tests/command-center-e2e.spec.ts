@@ -484,6 +484,10 @@ test("command center scheme C end-to-end golden loop", async ({
     ),
   )
   await expect(page.locator(`[data-patch-id="${bPatchId}"]`)).toBeVisible()
+  await expect(page.locator(`[data-patch-id="${bPatchId}"]`)).toHaveAttribute(
+    "data-highlighted",
+    "true",
+  )
   await btn("同意").click()
   await expect(page.getByText("已更新确认结果")).toBeVisible()
   await page
