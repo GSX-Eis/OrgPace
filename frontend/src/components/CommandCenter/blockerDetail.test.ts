@@ -5,7 +5,7 @@ import i18n, { setLocale } from "@/i18n"
 import enCollab from "@/i18n/locales/en/collab.json"
 import zhCollab from "@/i18n/locales/zh-CN/collab.json"
 import * as bd from "./blockerDetail"
-import { buildWeeklyGanttModel } from "./weeklyGantt"
+import { buildWeeklyGanttModel } from "./weeklyGantt.ts"
 
 afterEach(() => setLocale("zh-CN", { invalidate: false }))
 

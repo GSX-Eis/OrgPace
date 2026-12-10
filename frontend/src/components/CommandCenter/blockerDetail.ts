@@ -11,7 +11,7 @@ import type {
   WeeklyGanttModel,
   WeeklyGanttRow,
   WeeklyProjectStatusKind,
-} from "./weeklyGantt"
+} from "./weeklyGantt.ts"
 
 export type BlockerListItem = {
   rowId: string
