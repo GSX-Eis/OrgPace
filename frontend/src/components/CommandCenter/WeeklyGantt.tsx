@@ -42,7 +42,7 @@ const LEGEND: ReadonlyArray<[string, string, CSSProperties?]> = [
 const S = {
   ava: "inline-flex size-3.5 shrink-0 items-center justify-center rounded-full bg-white/95 text-[9px] font-semibold text-slate-900 shadow-xs",
   bar: "absolute top-1/2 z-2 flex h-[18px] min-w-1.5 -translate-y-1/2 items-center rounded-[5px] px-0.5 shadow-xs hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring",
-  btn: "inline-flex h-7 items-center gap-1 rounded-md border border-surface-border bg-background px-2 text-xs font-medium whitespace-nowrap hover:bg-muted",
+  btn: "inline-flex h-7 items-center gap-1 rounded-md border border-surface-border bg-background px-1.5 text-xs font-medium whitespace-nowrap hover:bg-muted min-[1400px]:px-2",
   crit: "pointer-events-none absolute bottom-[3px] z-3 border-t-2 border-dashed border-red-500",
   dia: "absolute top-1/2 z-3 size-3 -translate-x-1/2 -translate-y-1/2 rotate-45 bg-red-500 ring-2 ring-surface focus-visible:outline-2 focus-visible:outline-ring",
   lg: "inline-flex items-center gap-1.5",
@@ -493,7 +493,7 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
       <div
         data-testid="weekly-gantt-toolbar"
         className={cn(
-          "flex flex-wrap items-center gap-1.5 text-xs",
+          "flex flex-wrap items-center gap-1 text-xs min-[1400px]:gap-1.5",
           drawerW === 0 && "xl:flex-nowrap",
           drawerW > 0 && "md:pr-[var(--wg-drawer-w)]",
         )}
@@ -512,7 +512,7 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
               data-testid={`gantt-span-${s}`}
               onClick={() => setWeekSpan(s)}
               className={cn(
-                "rounded px-2 py-1 text-xs font-medium whitespace-nowrap",
+                "rounded px-1.5 py-1 text-xs font-medium whitespace-nowrap min-[1400px]:px-2",
                 weekSpan === s
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground",
@@ -554,7 +554,7 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
           data-testid="gantt-only-blockers"
           className={cn(
             S.btn,
-            "px-2.5",
+            "min-[1400px]:px-2.5",
             onlyBlockers && "border-red-300 bg-red-50 text-red-700",
           )}
           onClick={() => setOnlyBlockers((v) => !v)}
@@ -564,7 +564,7 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
         {(props.onOpenBlockers || props.toolbarActionsSlot) && (
           <div
             className={cn(
-              "ml-auto flex items-center gap-1.5",
+              "ml-auto flex items-center gap-1 min-[1400px]:gap-1.5",
               drawerW > 0 ? "flex-wrap" : "shrink-0 flex-nowrap",
             )}
           >
@@ -572,7 +572,10 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
               <button
                 type="button"
                 data-testid="gantt-open-blockers"
-                className={cn(S.btn, "gap-1.5 px-2.5")}
+                className={cn(
+                  S.btn,
+                  "gap-1 min-[1400px]:gap-1.5 min-[1400px]:px-2.5",
+                )}
                 onClick={() => props.onOpenBlockers?.(blockerTotal)}
               >
                 <i className="inline-block size-2 rotate-45 bg-red-500" />

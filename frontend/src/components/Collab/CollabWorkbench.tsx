@@ -111,7 +111,7 @@ const ERR_ORDER: readonly [string, string][] = [
 ]
 const muted = "text-xs text-muted-foreground"
 const TOOL_BTN =
-  "inline-flex h-7 max-w-[160px] items-center gap-1.5 rounded-md border border-surface-border bg-background px-2 text-xs font-medium whitespace-nowrap hover:bg-muted min-[1400px]:px-2.5"
+  "inline-flex h-7 max-w-[160px] items-center gap-1 rounded-md border border-surface-border bg-background px-1.5 text-xs font-medium whitespace-nowrap hover:bg-muted min-[1400px]:gap-1.5 min-[1400px]:px-2.5"
 
 export const localIsoDate = (daysOffset = 0, now = new Date()): string => {
   const dt = new Date(
@@ -1274,7 +1274,7 @@ export function CollabWorkbench({
           ))}
         </SelectContent>
       </Select>
-      <div className="relative w-28 min-[1400px]:w-40">
+      <div className="relative w-24 min-[1400px]:w-40">
         <Search
           aria-hidden="true"
           className="pointer-events-none absolute top-1.5 left-2 size-3.5 text-muted-foreground"
@@ -1294,7 +1294,7 @@ export function CollabWorkbench({
         <Badge
           variant="secondary"
           data-testid="command-center-context-chip"
-          className="max-w-36 gap-1 border border-primary/30 bg-primary/10 px-2 py-0.5 text-xs text-primary min-[1400px]:max-w-52"
+          className="max-w-28 gap-1 border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-xs text-primary min-[1400px]:max-w-52 min-[1400px]:px-2"
         >
           <span className="truncate" title={contextChip.label}>
             {t(
