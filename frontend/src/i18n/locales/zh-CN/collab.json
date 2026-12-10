@@ -327,7 +327,7 @@
     "lateDays": "延期 {{days}} 天",
     "atRisk": "有风险",
     "targetLine": "目标 {{md}}",
-    "completedBefore": "‹ 已于 {{md}} 完成",
+    "completedBefore": "‹ 窗前已完成",
     "legendProgress": "项目进度",
     "legendOverdue": "超出目标截止日",
     "legendCritlineToggle": "显示临界虚线",

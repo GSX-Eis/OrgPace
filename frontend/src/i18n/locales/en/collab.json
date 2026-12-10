@@ -327,7 +327,7 @@
     "lateDays": "{{days}}d late",
     "atRisk": "At risk",
     "targetLine": "Target {{md}}",
-    "completedBefore": "‹ Done {{md}}",
+    "completedBefore": "‹ Done earlier",
     "legendProgress": "Project progress",
     "legendOverdue": "Past target date",
     "legendCritlineToggle": "Critical line",
