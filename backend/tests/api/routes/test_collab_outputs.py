@@ -1177,68 +1177,74 @@ def test_r5_multi_project_dependency_preserves_per_project_critical_paths(
     e, CG, CWk, CR = collab_env, cm.CollabGoal, cm.CollabWork, cm.CollabRelation
     created: list[tuple[type[Any], UUID]] = []
     chains: dict[UUID, list[str]] = {}
+    wk = "title window_start window_end"
+    rk = "goal_id relation_kind source_work_id target_work_id dependency_kind"
     for ttl, uidx, end_d, d1, d2 in (
         ("P1-Long14", 1, W2_E, 6, 13),
         ("P2-Short8Overdue", 4, W1_E, 3, 7),
     ):
+        g_kw = {"title": ttl, "target_start": W1, "target_end": end_d}
         g = _mk(
             db,
             e.oid,
             CG,
-            title=ttl,
-            target_start=W1,
-            target_end=end_d,
             status=cm.GoalStatus.ACTIVE,
             owner_user_id=e.uids[uidx],
+            **g_kw,
         )
         w1 = _mk(
             db,
             e.oid,
             CWk,
             goal_id=g.id,
-            title=f"{ttl}-W1",
-            window_start=W1,
-            window_end=W1 + timedelta(days=d1),
+            **dict(
+                zip(wk.split(), (f"{ttl}-W1", W1, W1 + timedelta(days=d1)), strict=True)
+            ),
         )
         w2 = _mk(
             db,
             e.oid,
             CWk,
             goal_id=g.id,
-            title=f"{ttl}-W2",
-            window_start=W1 + timedelta(days=d1 + 1),
-            window_end=W1 + timedelta(days=d2),
+            **dict(
+                zip(
+                    wk.split(),
+                    (f"{ttl}-W2", W1 + timedelta(days=d1 + 1), W1 + timedelta(days=d2)),
+                    strict=True,
+                )
+            ),
         )
         rel = _mk(
             db,
             e.oid,
             CR,
-            goal_id=g.id,
-            relation_kind=cm.RelationKind.WORK_DEPENDENCY,
-            source_work_id=w1.id,
-            target_work_id=w2.id,
-            dependency_kind=cm.DependencyKind.FINISH_TO_START,
+            **dict(
+                zip(
+                    rk.split(),
+                    (
+                        g.id,
+                        cm.RelationKind.WORK_DEPENDENCY,
+                        w1.id,
+                        w2.id,
+                        cm.DependencyKind.FINISH_TO_START,
+                    ),
+                    strict=True,
+                )
+            ),
         )
         chains[g.id] = [str(w1.id), str(w2.id)]
         created.extend([(CR, rel.id), (CWk, w1.id), (CWk, w2.id), (CG, g.id)])
     p1_id, p2_id = list(chains)
     db.commit()
     try:
-        d_adm = _get(
-            client, e, "admin", "/outputs/dependency", goal_ids=[str(p1_id), str(p2_id)]
-        ).json()
+        gids = [str(p1_id), str(p2_id)]
+        d_adm = _get(client, e, "admin", "/outputs/dependency", goal_ids=gids).json()
         assert d_adm["logic_critical_path"] == chains[p1_id]
         assert d_adm["project_critical_paths"][str(p1_id)] == chains[p1_id]
         assert d_adm["project_critical_paths"][str(p2_id)] == chains[p2_id]
 
         _set_mode(db, e.oid, enabled=True, vis="department_scoped")
-        r_mgr = _get(
-            client,
-            e,
-            "manager",
-            "/outputs/dependency",
-            goal_ids=[str(p1_id), str(p2_id)],
-        )
+        r_mgr = _get(client, e, "manager", "/outputs/dependency", goal_ids=gids)
         d_mgr = r_mgr.json()
         assert r_mgr.status_code == 200 and d_mgr["has_redacted_cross_department"]
         assert d_mgr["project_critical_paths"] == {str(p1_id): chains[p1_id]}

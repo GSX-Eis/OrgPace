@@ -726,60 +726,58 @@ def test_b5_dispatch_suggestion_survives_remove_work_patch(
     )
 
 
-def test_r3_derive_owner_authz_candidates_and_goal_quarter(
+def test_r3_r4_owner_quarter_and_workload_consistency(
     env: _Env, client: TestClient, db: Session
 ) -> None:
     _vis(db, env.oid, "department_scoped")
-    pg = cm.CollabPlanGoal(
+    PG, CG, CW, CC = (
+        cm.CollabPlanGoal,
+        cm.CollabGoal,
+        cm.CollabWork,
+        cm.CollabCommitment,
+    )
+    pg = PG(
         org_id=env.oid,
         kind=cm.PlanGoalKind.OBJECTIVE,
         quarter="2027 Q1",
-        title="CB34Plan",
+        title="CB34",
         owner_user_id=env.refs["mgr"].uid,
     )
-    no_user_emp = om.Employee(
-        org_id=env.oid, department_id=env.da, display_name="无账号同部员工"
-    )
-    db.add_all([pg, no_user_emp])
+    no_u = om.Employee(org_id=env.oid, department_id=env.da, display_name="无账号")
+    db.add_all([pg, no_u])
     db.commit()
 
-    by_eid = {
+    cands = {
         c["id"]: c
         for c in _req(client, env, "mgr", "GET", "/collaborator-candidates").json()
     }
-    assert by_eid[str(env.refs["ea"].eid)]["user_id"] == str(env.refs["ea"].uid)
+    assert cands[str(env.refs["ea"].eid)]["user_id"] == str(env.refs["ea"].uid)
     assert (
-        by_eid[str(no_user_emp.id)]["user_id"] is None
-        and str(env.refs["eb"].eid) not in by_eid
+        cands[str(no_u.id)]["user_id"] is None and str(env.refs["eb"].eid) not in cands
     )
 
-    def drv(role: str, owner_uid: UUID, ttl: str) -> httpx.Response:
+    def drv(r: str, u: UUID, t: str) -> httpx.Response:
+        pl = {
+            "title": t,
+            "target_start": D1.isoformat(),
+            "target_end": D2.isoformat(),
+            "owner_user_id": str(u),
+        }
         return _req(
-            client,
-            env,
-            role,
-            "POST",
-            f"/plan-goals/{pg.id}/derive-project",
-            json={
-                "title": ttl,
-                "target_start": D1.isoformat(),
-                "target_end": D2.isoformat(),
-                "owner_user_id": str(owner_uid),
-            },
+            client, env, r, "POST", f"/plan-goals/{pg.id}/derive-project", json=pl
         )
 
-    assert drv("admin", env.refs["for"].uid, "XOrg").status_code == 404
-    assert drv("ea", env.refs["mgr"].uid, "UnauthEmp").status_code == 403
-    assert drv("mgr", env.refs["eb"].uid, "OutDeptMgr").status_code == 403
-    for role, target_key, ttl in (
-        ("mgr", "ea", "MgrDelegated"),
-        ("admin", "eb", "AdminDelegated"),
-    ):
-        res = drv(role, env.refs[target_key].uid, ttl)
-        assert res.status_code == 201 and res.json()["project"]["owner_user_id"] == str(
-            env.refs[target_key].uid
+    assert drv("admin", env.refs["for"].uid, "X").status_code == 404
+    assert drv("ea", env.refs["mgr"].uid, "U").status_code == 403
+    assert drv("mgr", env.refs["eb"].uid, "O").status_code == 403
+    for r, tk, ttl in (("mgr", "ea", "MgrDel"), ("admin", "eb", "AdmDel")):
+        res = drv(r, env.refs[tk].uid, ttl)
+        pr = res.json()["project"]
+        assert (
+            res.status_code == 201
+            and pr["owner_user_id"] == str(env.refs[tk].uid)
+            and pr["plan_goal_quarter"] == "2027 Q1"
         )
-        assert res.json()["project"]["plan_goal_quarter"] == "2027 Q1"
         ev = db.exec(
             select(AuditEvent)
             .where(
@@ -790,87 +788,85 @@ def test_r3_derive_owner_authz_candidates_and_goal_quarter(
             .order_by(col(AuditEvent.created_at).desc())
         ).first()
         assert (
-            ev is not None
-            and ev.details["owner_user_id"] == str(env.refs[target_key].uid)
-            and ev.details["actor_id"] == str(env.refs[role].uid)
+            ev
+            and ev.details["owner_user_id"] == str(env.refs[tk].uid)
+            and ev.details["actor_id"] == str(env.refs[r].uid)
         )
 
-    by_title = {
-        g["title"]: g for g in _req(client, env, "admin", "GET", "/goals").json()
-    }
+    ttls = {g["title"]: g for g in _req(client, env, "admin", "GET", "/goals").json()}
     assert (
-        by_title["MgrDelegated"]["plan_goal_quarter"] == "2027 Q1"
-        and by_title["调度引擎"]["plan_goal_quarter"] is None
+        ttls["MgrDel"]["plan_goal_quarter"] == "2027 Q1"
+        and ttls["调度引擎"]["plan_goal_quarter"] is None
     )
 
-
-def test_r4_plan_and_dispatch_workload_consistency(
-    env: _Env, client: TestClient, db: Session
-) -> None:
     _vis(db, env.oid, "open")
     wk1, wk2 = _WK1 + timedelta(days=42), _WK1 + timedelta(days=49)
-    pg = cm.CollabPlanGoal(
+    pg2 = PG(
         org_id=env.oid,
         kind=cm.PlanGoalKind.OBJECTIVE,
         quarter="2027 Q2",
-        title="R4Consistency",
+        title="R4",
         owner_user_id=env.refs["admin"].uid,
     )
-    db.add(pg)
+    db.add(pg2)
     db.flush()
-    specs = [
-        ("R4-70pct", wk1, "ea", 70),
+    gk, wk_k, ck = (
+        "org_id plan_goal_id title target_start target_end status owner_user_id".split(),
+        "org_id goal_id title window_start window_end".split(),
+        "org_id goal_id work_id employee_id allocation_percent start_date end_date".split(),
+    )
+    pids: list[UUID] = []
+    for ttl, wk, rk, pct in (
+        ("R4-70", wk1, "ea", 70),
         ("R4-50A", wk2, "eb", 50),
         ("R4-50B", wk2, "eb", 50),
-    ]
-    pids: list[UUID] = []
-    for ttl, wk, rk, pct in specs:
+    ):
         we = wk + timedelta(days=4)
-        g = cm.CollabGoal(
-            org_id=env.oid,
-            plan_goal_id=pg.id,
-            title=ttl,
-            target_start=wk,
-            target_end=we,
-            status=cm.GoalStatus.ACTIVE,
-            owner_user_id=env.refs["admin"].uid,
+        g = CG(
+            **dict(
+                zip(
+                    gk,
+                    (
+                        env.oid,
+                        pg2.id,
+                        ttl,
+                        wk,
+                        we,
+                        cm.GoalStatus.ACTIVE,
+                        env.refs["admin"].uid,
+                    ),
+                    strict=True,
+                )
+            )
         )
         db.add(g)
         db.flush()
-        w = cm.CollabWork(
-            org_id=env.oid,
-            goal_id=g.id,
-            title=f"W-{ttl}",
-            window_start=wk,
-            window_end=we,
-        )
+        w = CW(**dict(zip(wk_k, (env.oid, g.id, f"W-{ttl}", wk, we), strict=True)))
         db.add(w)
         db.flush()
         db.add(
-            cm.CollabCommitment(
-                org_id=env.oid,
-                goal_id=g.id,
-                work_id=w.id,
-                employee_id=env.refs[rk].eid,
-                allocation_percent=pct,
-                start_date=wk,
-                end_date=we,
+            CC(
+                **dict(
+                    zip(
+                        ck,
+                        (env.oid, g.id, w.id, env.refs[rk].eid, pct, wk, we),
+                        strict=True,
+                    )
+                )
             )
         )
         pids.append(g.id)
     db.commit()
 
-    det = _req(client, env, "admin", "GET", f"/plan-goals/{pg.id}").json()
+    det = _req(client, env, "admin", "GET", f"/plan-goals/{pg2.id}").json()
     ov = _req(
-        client, env, "admin", "GET", f"/dispatch-overview?plan_goal_id={pg.id}"
+        client, env, "admin", "GET", f"/dispatch-overview?plan_goal_id={pg2.id}"
     ).json()
-    plan_by_id = {p["id"]: p["workload_summary"] for p in det["projects"]}
-    ov_by_id = {p["project_id"]: p for p in ov["project_loads"]}
-    for pid in (str(x) for x in pids):
+    p_by = {p["id"]: p["workload_summary"] for p in det["projects"]}
+    o_by = {p["project_id"]: p for p in ov["project_loads"]}
+    for pid in map(str, pids):
+        assert p_by[pid]["status"] == "full" and p_by[pid]["full_count"] == 1
         assert (
-            plan_by_id[pid]["status"] == "full" and plan_by_id[pid]["full_count"] == 1
-        )
-        assert (
-            ov_by_id[pid]["full_percent"] == 100
-            and ov_by_id[pid]["member_dots"][0]["status"] == "full"
+            o_by[pid]["full_percent"] == 100
+            and o_by[pid]["member_dots"][0]["status"] == "full"
         )

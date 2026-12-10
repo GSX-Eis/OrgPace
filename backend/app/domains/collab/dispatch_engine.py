@@ -514,7 +514,40 @@ def _staff_cand(
     )
 
 
-_predecessors_satisfied = queries.predecessors_satisfied
+def _work_dep_edges(
+    work_id: UUID, rels: Sequence[cm.CollabRelation]
+) -> list[tuple[UUID, cm.DependencyKind]]:
+    return [
+        (r.source_work_id, r.dependency_kind)
+        for r in rels
+        if r.relation_kind == cm.RelationKind.WORK_DEPENDENCY
+        and r.target_work_id == work_id
+        and r.source_work_id is not None
+        and r.dependency_kind
+        in (cm.DependencyKind.FINISH_TO_START, cm.DependencyKind.START_TO_START)
+    ]
+
+
+def _predecessors_satisfied(
+    work_id: UUID,
+    rels: Sequence[cm.CollabRelation],
+    work_status_map: Mapping[UUID, cm.WorkStatus],
+) -> bool:
+    """Return True iff work_id has >= 1 dependency predecessor and every predecessor satisfies its edge kind."""
+    edges = _work_dep_edges(work_id, rels)
+    if not edges:
+        return False
+    for src_id, dep_kind in edges:
+        st = work_status_map.get(src_id)
+        if dep_kind == cm.DependencyKind.FINISH_TO_START:
+            if st != cm.WorkStatus.DONE:
+                return False
+        elif dep_kind == cm.DependencyKind.START_TO_START:
+            if st not in (cm.WorkStatus.IN_PROGRESS, cm.WorkStatus.DONE):
+                return False
+        else:
+            return False
+    return True
 
 
 def _build_candidates(
@@ -574,7 +607,7 @@ def _build_candidates(
             if w.status == cm.WorkStatus.OPEN and _predecessors_satisfied(
                 w.id, rels, w_status
             ):
-                ups = {src for src, _ in queries.work_dep_edges(w.id, rels)}
+                ups = {src for src, _ in _work_dep_edges(w.id, rels)}
                 s_zh, s_en = bilingual(
                     "唤醒下游工作项「{title}」并推进为进行中", title=w.title
                 )
@@ -1244,6 +1277,24 @@ def _auto_exec_project(db: Session, ctx: _Ctx, proj: cm.CollabGoal) -> list[UUID
     return done_ids
 
 
+def _blocked_work_ids(
+    works: Sequence[cm.CollabWork],
+    rels: Sequence[cm.CollabRelation],
+    today: date,
+) -> set[UUID]:
+    w_status = {w.id: w.status for w in works}
+    return {
+        w.id
+        for w in works
+        if (w.status not in _TERM_WORK and w.window_end < today)
+        or (
+            w.status == cm.WorkStatus.OPEN
+            and bool(_work_dep_edges(w.id, rels))
+            and not _predecessors_satisfied(w.id, rels, w_status)
+        )
+    }
+
+
 def _proj_loads(
     principal: Principal,
     vis: cp.VisibilityMode,
@@ -1254,26 +1305,66 @@ def _proj_loads(
     cmts_by_g: Mapping[UUID, Sequence[cm.CollabCommitment]],
     emps: Mapping[UUID, om.Employee],
     u_map: Mapping[UUID, om.Employee | None],
-    by_pw: Mapping[tuple[str, date], sc.PersonWeekLoad],
+    by_pw: Mapping[tuple[str, date], sc.PersonWeekLoad] | None,
     today: date,
 ) -> tuple[ProjectLoadSummaryOut, ...]:
     out: list[ProjectLoadSummaryOut] = []
     for p in projects:
         puid, pname, _ = queries._vis_u(principal, vis, p.owner_user_id, u_map, gp)
-        st = queries.compute_project_workload(
-            principal,
-            vis,
-            gp,
-            works_by_g.get(p.id, ()),
-            rels_by_g.get(p.id, ()),
-            cmts_by_g.get(p.id, ()),
-            emps,
-            by_pw,
-            today,
-        )
-        n = len(st.dots)
-        bp = round(100 * st.blocked_count / n) if n else 0
-        fp = min(100 - bp, round(100 * st.full_count / n)) if n else 0
+        works = works_by_g.get(p.id, ())
+        blk_wids = _blocked_work_ids(works, rels_by_g.get(p.id, ()), today)
+        red, e_cmts = False, defaultdict(list)
+        for c in cmts_by_g.get(p.id, ()):
+            if not queries._can(principal, vis, emps.get(c.employee_id), gp):
+                red = True
+                continue
+            e_cmts[c.employee_id].append(c)
+        dots: list[ProjectMemberLoadDotOut] = []
+        fn = bn = 0
+        for eid in sorted(e_cmts, key=str):
+            cs = e_cmts[eid]
+            is_blk = any(
+                c.tracking_state == cm.CommitmentTrackingState.OVERDUE
+                or c.work_id in blk_wids
+                for c in cs
+            )
+            is_full, pk = False, 0
+            if by_pw is None:
+                wl: dict[date, int] = defaultdict(int)
+                for c in cs:
+                    for ws in sc.iter_weeks(c.start_date, c.end_date):
+                        wl[ws] += c.allocation_percent
+                pk = max(wl.values(), default=0)
+                is_full = pk >= sc.DEFAULT_WORK_ALLOCATION_PERCENT
+            for c in cs if by_pw is not None else ():
+                for ws in sc.iter_weeks(c.start_date, c.end_date):
+                    pwl = by_pw.get((str(eid), ws))  # type: ignore[union-attr]
+                    if pwl is None or pwl.is_insufficient_data:
+                        is_blk = True
+                        pk = max(pk, c.allocation_percent)
+                    else:
+                        pk = max(pk, pwl.total_load_percent)
+                        if (
+                            pwl.is_overloaded
+                            or pwl.total_load_percent >= pwl.regular_cap_percent
+                            or pwl.free_regular_percent <= 0
+                        ):
+                            is_full = True
+            st: Literal["full", "blocked", "free"] = (
+                "blocked" if is_blk else "full" if is_full else "free"
+            )
+            bn, fn = bn + (st == "blocked"), fn + (st == "full")
+            dots.append(
+                ProjectMemberLoadDotOut(
+                    employee_id=eid,
+                    display_name=emps[eid].display_name,
+                    status=st,
+                    load_percent=pk,
+                )
+            )
+        n = len(dots)
+        bp = round(100 * bn / n) if n else 0
+        fp = min(100 - bp, round(100 * fn / n)) if n else 0
         out.append(
             ProjectLoadSummaryOut(
                 project_id=p.id,
@@ -1286,16 +1377,8 @@ def _proj_loads(
                 full_percent=fp,
                 blocked_percent=bp,
                 free_percent=max(0, 100 - bp - fp) if n else 0,
-                member_dots=tuple(
-                    ProjectMemberLoadDotOut(
-                        employee_id=d.employee_id,
-                        display_name=d.display_name,
-                        status=d.status,
-                        load_percent=d.load_percent,
-                    )
-                    for d in st.dots
-                ),
-                has_redacted_cross_department=st.has_redacted_cross_department,
+                member_dots=tuple(dots),
+                has_redacted_cross_department=red,
             )
         )
     return tuple(out)

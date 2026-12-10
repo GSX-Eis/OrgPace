@@ -481,16 +481,54 @@ def _proj_workload(
     by_pw: Mapping[tuple[str, date], sc.PersonWeekLoad] | None = None,
     as_of: date | None = None,
 ) -> PlanLinkedProjectWorkloadOut:
-    st = queries.compute_project_workload(
-        p, vis, gp, works, rels, cmts, emps, by_pw, as_of or utc_now().date()
+    from uuid import uuid4
+
+    from app.domains.collab import dispatch_engine as de
+
+    today = as_of or utc_now().date()
+    gid = works[0].goal_id if works else (cmts[0].goal_id if cmts else uuid4())
+    stub = cm.CollabGoal(
+        id=gid,
+        org_id=p.org_id,
+        title="",
+        target_start=today,
+        target_end=today,
+        owner_user_id=p.user_id or uuid4(),
+    )
+    summary = de._proj_loads(
+        p,
+        vis,
+        gp,
+        [stub],
+        {gid: works},
+        {gid: rels},
+        {gid: cmts},
+        emps,
+        {},
+        by_pw,
+        today,
+    )[0]
+    n = summary.visible_member_count
+    bc = sum(1 for d in summary.member_dots if d.status == "blocked")
+    fc = sum(1 for d in summary.member_dots if d.status == "full")
+    frc = n - bc - fc
+    has_blk = bool(de._blocked_work_ids(works, rels, today))
+    status: Literal["full", "blocked", "free", "idle"] = (
+        "blocked"
+        if (bc > 0 or (n == 0 and has_blk))
+        else "full"
+        if (n > 0 and fc >= frc and fc > 0)
+        else "free"
+        if n > 0
+        else "idle"
     )
     return PlanLinkedProjectWorkloadOut(
-        visible_member_count=len(st.dots),
-        full_count=st.full_count,
-        blocked_count=st.blocked_count,
-        free_count=st.free_count,
-        status=st.status,
-        has_redacted_cross_department=st.has_redacted_cross_department,
+        visible_member_count=n,
+        full_count=fc,
+        blocked_count=bc,
+        free_count=frc,
+        status=status,
+        has_redacted_cross_department=summary.has_redacted_cross_department,
     )
 
 
