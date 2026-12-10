@@ -295,7 +295,7 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
     }
     const approve = async (c: string, u: string) => {
       await setup.open(page, c, u)
-      await page.getByRole("tab", { name: /待确认/ }).click()
+      await page.getByTestId("collab-open-approvals-btn").click()
       await btn("同意").click()
       await see("已更新确认结果")
     }
@@ -359,7 +359,7 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
     await setup.open(page, "A", "/assistant")
     await sendDraft("跨目标置换", /跨目标联动置换/, 2)
     await setup.open(page, "C", `/collab?goal=${g1Id}`)
-    await page.getByRole("tab", { name: /待确认/ }).click()
+    await page.getByTestId("collab-open-approvals-btn").click()
     await btn("拒绝").click()
     const priv = "私有原因：优先故障"
     await page.getByLabel("拒绝理由（选填）").fill(priv)
@@ -374,7 +374,7 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
       )
     expect(await hasLow()).toBeTruthy()
     await setup.open(page, "A", `/collab?goal=${g2.id}`)
-    await page.getByRole("tab", { name: /待确认/ }).click()
+    await page.getByTestId("collab-open-approvals-btn").click()
     await see("未生效")
     await expect(main).not.toContainText(priv)
 
@@ -383,7 +383,7 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
     // R3-B6: verify collaboration approval card renders cleanly in English without raw i18n keys.
     await setup.open(page, "C", `/collab?goal=${g1Id}`)
     await lang("en")
-    await page.getByRole("tab", { name: "Confirmations" }).click()
+    await page.getByTestId("collab-open-approvals-btn").click()
     await expect(
       page.getByRole("heading", { name: "Pending My Confirmation" }),
     ).toBeVisible()
@@ -419,7 +419,7 @@ test("phase4 collab cutover B1-B6", async ({ page, request, baseURL }) => {
     )
     await lang("zh-CN")
     await zhSaved
-    await expect(page.getByRole("tab", { name: /待确认/ })).toBeVisible()
+    await expect(page.getByTestId("collab-open-approvals-btn")).toBeVisible()
     await btn("同意").click()
     await see("已更新确认结果")
     expect(
