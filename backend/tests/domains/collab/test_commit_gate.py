@@ -1067,12 +1067,12 @@ def test_b2_3_rejection_cascades_and_redacts_private_reason(tx_db: Session) -> N
     )
     assert not _q(tx_db, CC, org_id=env.oid)
     assert (
-        queries.get_patch_detail(pb, tx_db, prs[1].id).approvals[0].reason
+        queries.get_patch_detail(pb, tx_db, prs[1].id, now=NOW).approvals[0].reason
         == "近期身体不适"
     )
     for viewer in (po, pm, pa):
         for r in prs:
-            p_out = queries.get_patch_detail(viewer, tx_db, r.id)
+            p_out = queries.get_patch_detail(viewer, tx_db, r.id, now=NOW)
             assert p_out.fail_reason == "not_reached"
             assert all(
                 a.reason is None
@@ -1111,7 +1111,7 @@ def test_b2_3_rejection_cascades_and_redacts_private_reason(tx_db: Session) -> N
     _dp(pmb2, tx_db, mprs[1].id, d=AD.REJECTED, r="保密事由")
     assert all(tx_db.get_one(CP, r.id).fail_reason == "not_reached" for r in mprs)
     assert (
-        queries.get_patch_detail(pmb2, tx_db, mprs[1].id).approvals[0].reason
+        queries.get_patch_detail(pmb2, tx_db, mprs[1].id, now=NOW).approvals[0].reason
         == "保密事由"
     )
     for vis_mode in (
@@ -1122,7 +1122,7 @@ def test_b2_3_rejection_cascades_and_redacts_private_reason(tx_db: Session) -> N
         tx_db.add(cs2)
         tx_db.flush()
         for v2 in (po2, adm2):
-            p_o = queries.get_patch_detail(v2, tx_db, mprs[1].id)
+            p_o = queries.get_patch_detail(v2, tx_db, mprs[1].id, now=NOW)
             ap = p_o.approvals[0]
             assert (
                 ap.decision == "not_reached"
@@ -1487,10 +1487,24 @@ def test_nere1911_draft_goal_uuid_salt_roundtrip_single_and_isomorphic_group(
     assert cg.decode_patch(s_pr.ops).ops[0].work.goal_id == str(expected_single)  # type: ignore[union-attr]
     assert seen == [(expected_single,), (expected_single,)]
     seen.clear()
-    s_detail = queries.get_patch_detail(pb, tx_db, s_pr.id)
+    s_detail = queries.get_patch_detail(pb, tx_db, s_pr.id, now=NOW)
     assert s_detail.my_pending_roles == (cm.ApprovalRole.SELF_CONSENT,)
     assert seen == [(expected_single,)]
     seen.clear()
+    # Deterministic clock boundary around 72h hold TTL (HOLD_DURATION)
+    assert queries.get_patch_detail(
+        pb, tx_db, s_pr.id, now=NOW + cg.HOLD_DURATION - timedelta(seconds=1)
+    ).my_pending_roles == (cm.ApprovalRole.SELF_CONSENT,)
+    assert seen == [(expected_single,)]
+    seen.clear()
+    for expired_now in (NOW + cg.HOLD_DURATION, NOW + timedelta(hours=73)):
+        assert (
+            queries.get_patch_detail(
+                pb, tx_db, s_pr.id, now=expired_now
+            ).my_pending_roles
+            == ()
+        )
+    assert seen == []
     _dp(pb, tx_db, s_pr.id)
     assert tx_db.get_one(CP, s_pr.id).status == PS.COMMITTED
     assert seen == [(expected_single,), (expected_single,)]
@@ -1516,14 +1530,21 @@ def test_nere1911_draft_goal_uuid_salt_roundtrip_single_and_isomorphic_group(
     seen.clear()
 
     # Query pending roles, reverse-order decide, and explicit _approval_state consistency
-    assert queries.get_patch_detail(pa, tx_db, g_prs[0].id).my_pending_roles == (
-        cm.ApprovalRole.SELF_CONSENT,
-    )
+    assert queries.get_patch_detail(
+        pa, tx_db, g_prs[0].id, now=NOW
+    ).my_pending_roles == (cm.ApprovalRole.SELF_CONSENT,)
     assert seen == [(g0_exp,)]
     seen.clear()
-    assert queries.get_patch_detail(pb, tx_db, g_prs[1].id).my_pending_roles == (
-        cm.ApprovalRole.SELF_CONSENT,
+    assert (
+        queries.get_patch_detail(
+            pa, tx_db, g_prs[0].id, now=NOW + timedelta(hours=73)
+        ).my_pending_roles
+        == ()
     )
+    assert seen == []
+    assert queries.get_patch_detail(
+        pb, tx_db, g_prs[1].id, now=NOW
+    ).my_pending_roles == (cm.ApprovalRole.SELF_CONSENT,)
     assert seen == [(g1_exp,)]
     seen.clear()
     # Decide member 1 first, then member 0 to commit

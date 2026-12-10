@@ -1175,10 +1175,13 @@ def get_patch_detail(
     *,
     is_authorized_global_planner: bool = False,
     org_id: UUID | None = None,
+    now: datetime | None = None,
 ) -> PatchOut:
     """Fetch a single collaboration patch with redacted approvals and ops."""
     gp = is_authorized_global_planner
-    rows = _query_patches(principal, session, pid=patch_id, gp=gp, org_id=org_id)
+    rows = _query_patches(
+        principal, session, pid=patch_id, gp=gp, org_id=org_id, now=now
+    )
     if not rows:
         raise commit_gate.CollabNotFound()
     return rows[0]
