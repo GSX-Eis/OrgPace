@@ -757,7 +757,9 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     const barRect = await page
       .getByTestId(`gantt-bar-work:${work1Id}`)
       .boundingBox()
-    const dlgRect = await page.getByRole("dialog").boundingBox()
+    const dlgRect = await page
+      .locator('[role="dialog"][data-state="open"]')
+      .boundingBox()
     if (barRect && dlgRect) {
       expect(barRect.x + barRect.width).toBeLessThanOrEqual(dlgRect.x + 2)
     }
