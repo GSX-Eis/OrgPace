@@ -516,6 +516,7 @@
     "impactLate": "\"{{project}}\" is projected for {{projected}}, {{days}}d past target {{target}}.",
     "impactRisk": "\"{{project}}\" is projected for {{projected}} (target {{target}}) with active blockers.",
     "impactOnTrack": "\"{{project}}\" is projected for {{projected}} (target {{target}}), on track.",
+    "impactUnknown": "\"{{project}}\" has no projected delivery date yet (target {{target}}).",
     "sectionSuggestions": "Related AI Suggestions ({{count}})",
     "noSuggestions": "No dispatch suggestions for this item or project.",
     "adoptNotice": "Notifies owners & logs audit",

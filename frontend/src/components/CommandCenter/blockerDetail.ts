@@ -87,7 +87,8 @@ const isRedTxt = (v?: string | null) =>
   Boolean(v && (v === "redacted" || v.startsWith("redacted:")))
 const clean = (v?: string | null) =>
   !v?.trim() || isRed(v.trim()) ? null : v.trim()
-const isEnd = (s?: string) => s === "done" || s === "cancelled"
+const isEnd = (s?: string) =>
+  s === "done" || s === "completed" || s === "cancelled"
 const diffD = (a?: string | null, b?: string | null) => {
   const [x, y] = [a ? parseIsoDateUtc(a) : null, b ? parseIsoDateUtc(b) : null]
   return x && y ? Math.round((y.getTime() - x.getTime()) / DAY_MS) : 0
@@ -216,8 +217,26 @@ export function deriveBlockerDetail(opts: {
       ? opts.dependencyOutput
       : undefined
   const canManage = opts.canManageOverride ?? row.canManage
-  const blockerReasons =
-    row.kind === "project" || isEnd(row.status) ? [] : row.blockerReasons
+  const status =
+    row.kind === "project" ? (det?.status ?? row.status) : row.status
+  const blockerReasons = isEnd(status)
+    ? []
+    : row.kind === "project"
+      ? Array.from(
+          new Map(
+            rows
+              .flatMap((r) =>
+                r.kind !== "project" &&
+                r.projectId === row.projectId &&
+                !isEnd(r.status) &&
+                r.isBlocker
+                  ? r.blockerReasons
+                  : [],
+              )
+              .map((r) => [JSON.stringify(r), r]),
+          ).values(),
+        )
+      : row.blockerReasons
   const planGoalId =
     det?.plan_goal_id ?? pr?.planGoalId ?? load?.plan_goal_id ?? null
   const projectTitle =
@@ -289,12 +308,11 @@ export function deriveBlockerDetail(opts: {
   )
   const targetEnd =
     det?.target_end ?? sg?.target_end ?? pr?.targetEndIso ?? null
-  const projDate =
-    sg?.projected_delivery_date ?? sg?.milestone_end ?? targetEnd ?? null
+  const projDate = sg?.projected_delivery_date ?? sg?.milestone_end ?? null
   const lateDays =
     targetEnd && projDate && projDate > targetEnd
       ? Math.max(0, diffD(targetEnd, projDate))
-      : (pr?.lateDays ?? 0)
+      : 0
   const memberLoads: MemberLoadChip[] = []
   let hasRedDot = false
   for (const dot of load?.member_dots ?? []) {
@@ -311,7 +329,7 @@ export function deriveBlockerDetail(opts: {
   const actions = deriveDrawerActionAvailability({
     kind: row.kind,
     workId: row.workId,
-    status: row.status,
+    status,
     canManage,
     planGoalId,
   })
@@ -327,12 +345,12 @@ export function deriveBlockerDetail(opts: {
     startIso: row.startIso,
     endIso: row.endIso,
     durationDays: row.durationDays,
-    status: row.status,
+    status,
     isBlocker:
-      row.kind !== "project" &&
-      !isEnd(row.status) &&
-      row.isBlocker &&
-      blockerReasons.length > 0,
+      !isEnd(status) &&
+      (row.kind === "project"
+        ? Boolean(row.isBlocker || blockerReasons.length > 0)
+        : row.isBlocker && blockerReasons.length > 0),
     isCritical: row.isCritical,
     canManage,
     ...actions,
@@ -366,6 +384,10 @@ export function deriveBlockerDetail(opts: {
       row.workId,
     ),
     memberLoads,
-    hasRedactedMembers: Boolean(hasRedDot || hasRed),
+    hasRedactedMembers: Boolean(
+      hasRedDot ||
+        load?.has_redacted_cross_department ||
+        det?.has_redacted_cross_department,
+    ),
   }
 }
