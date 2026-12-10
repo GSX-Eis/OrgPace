@@ -1964,7 +1964,7 @@ def test_r1_r2_mixed_dependencies_and_collab_dispatch_inbox_target(
         d + timedelta(days=2),
         d + timedelta(days=4),
     )
-    for sid in (sa, sb):
+    for sid in (sa,):
         db.add(
             cm.CollabDispatchSuggestion(
                 id=sid,
@@ -1991,6 +1991,17 @@ def test_r1_r2_mixed_dependencies_and_collab_dispatch_inbox_target(
     # R1(b): A=cancelled, B=in_progress -> 409 on adopt, no wake
     db.get_one(cm.CollabWork, wa).status = cm.WorkStatus.CANCELLED
     db.get_one(cm.CollabWork, wb).status = cm.WorkStatus.IN_PROGRESS
+    db.add(
+        cm.CollabDispatchSuggestion(
+            id=sb,
+            org_id=env.oid,
+            project_id=pg,
+            work_id=wc,
+            suggestion_kind=cm.DispatchSuggestionKind.WAKE_DOWNSTREAM,
+            fingerprint=f"s-{sb.hex[:8]}",
+            action_summary="Stale B",
+        )
+    )
     db.commit()
     assert _act(client, env, "mgr", str(sb), "adopt").status_code == 409
     assert not any(
