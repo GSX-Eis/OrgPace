@@ -12,11 +12,7 @@ import {
   formatDispatchRole,
   formatSnapshot,
 } from "./DispatchAuditDrawer"
-import {
-  buildDailyGanttModel,
-  fromScheduleAndDependency,
-} from "./dailyGantt.ts"
-import { normalizeLoadSegments } from "./ProjectLoadListPanel"
+import { buildWeeklyGanttModel } from "./weeklyGantt.ts"
 
 afterEach(() => setLocale("zh-CN", { invalidate: false }))
 
@@ -25,43 +21,7 @@ const SAFE_ROLES =
     ",",
   )
 
-const ld = (c: number, f: number, b: number, r: number) => ({
-  project_id: "p1",
-  title: "P1",
-  visible_member_count: c,
-  full_percent: f,
-  blocked_percent: b,
-  free_percent: r,
-})
-
 describe("CommandCenter dispatch panels & helpers", () => {
-  test("normalizeLoadSegments clamps bounds and handles empty/zero member projects", () => {
-    deepEqual(normalizeLoadSegments(undefined), {
-      full: 0,
-      blocked: 0,
-      free: 0,
-      count: 0,
-    })
-    deepEqual(normalizeLoadSegments(ld(0, 50, 25, 25)), {
-      full: 0,
-      blocked: 0,
-      free: 0,
-      count: 0,
-    })
-    deepEqual(normalizeLoadSegments(ld(3, 120, 30, -10)), {
-      full: 100,
-      blocked: 0,
-      free: 0,
-      count: 3,
-    })
-    deepEqual(normalizeLoadSegments(ld(4, 50, 25, 25)), {
-      full: 50,
-      blocked: 25,
-      free: 25,
-      count: 4,
-    })
-  })
-
   test("partitionSuggestions filters by visible projects and counts all pending suggestions", () => {
     const mk = (
       id: string,
@@ -169,7 +129,7 @@ describe("CommandCenter dispatch panels & helpers", () => {
     equal(s.includes("进行中"), true)
   })
 
-  test("fromScheduleAndDependency preserves multi-project child hierarchy, done dep, empty lanes, and explicit null (B1)", () => {
+  test("buildWeeklyGanttModel preserves multi-project child hierarchy, done dep, empty lanes, and explicit null (B1)", () => {
     const d = {
       target_start: "2026-12-01",
       target_end: "2026-12-05",
@@ -196,8 +156,9 @@ describe("CommandCenter dispatch panels & helpers", () => {
       ...d,
       works: [w("parent", "done"), w("child", "open", "parent")],
     }
-    const out = fromScheduleAndDependency({
-      goalDetail: p1 as never,
+    const model = buildWeeklyGanttModel({
+      todayIso: "2026-12-01",
+      windowStartIso: "2026-11-30",
       goalDetailsById: new Map([
         ["p1", p1 as never],
         ["p2", p2 as never],
@@ -211,21 +172,19 @@ describe("CommandCenter dispatch panels & helpers", () => {
           { source_id: "parent", target_id: "child", kind: "finish_to_start" },
         ],
       } as never,
-      planGoalId: "g1",
       planGoalByProjectId: new Map<string, string | null>([
         ["p1", "g1"],
         ["p2", null],
       ]),
     })
-    const child = buildDailyGanttModel(out).rows.find(
-      (r) => r.id === "work:child",
-    )
+    const child = model.rows.find((r) => r.id === "work:child")
     equal(child?.level, 2)
     equal(child?.isBlocker, false)
-    equal(out.projects.find((p) => p.id === "p2")?.plan_goal_id ?? null, null)
+    equal(model.rows.find((r) => r.id === "proj:p2")?.planGoalId ?? null, null)
 
-    const emptyOut = fromScheduleAndDependency({
-      goalDetail: { id: "p1", title: "Empty P1", ...d, works: [] } as never,
+    const emptyModel = buildWeeklyGanttModel({
+      todayIso: "2026-12-01",
+      windowStartIso: "2026-11-30",
       goalDetailsById: new Map([
         ["p1", { id: "p1", title: "Empty P1", ...d, works: [] } as never],
         ["p2", { id: "p2", title: "Empty P2", ...d, works: [] } as never],
@@ -237,7 +196,7 @@ describe("CommandCenter dispatch panels & helpers", () => {
       ]),
     })
     deepEqual(
-      buildDailyGanttModel(emptyOut).rows.map((r) => r.id),
+      emptyModel.rows.map((r) => r.id),
       ["proj:p1", "proj:p2"],
     )
   })
@@ -291,7 +250,7 @@ describe("CommandCenter dispatch panels & helpers", () => {
     }
   })
 
-  test("CollabWorkbench resolves KR chip, search+click focus (B2), unbound archive guard (B3), quarter filter (CB3-FE), exact audit_id merge + 403 short-circuit (CB2-FE/B2/B4), and ScheduleTab->DailyGantt project can_manage gating (CB7/B1)", () => {
+  test("CollabWorkbench resolves KR chip, work-item search, unbound archive guard (B3), quarter filter (CB3-FE), exact audit_id merge + 403 short-circuit (CB2-FE/B2/B4), and WeeklyGantt->BlockerDetailDrawer can_manage gating (CB7/B1)", () => {
     const frontendDir = path.resolve(import.meta.dirname, "../../..")
     const script = `import { mock } from "bun:test"; import { deepEqual, equal } from "node:assert/strict"; import { AxiosError } from "axios";
 const [R, RQ] = await Promise.all([import("react"), import("@tanstack/react-query")]);
@@ -299,24 +258,27 @@ let states = [], si = 0; const auditCalls = [];
 mock.module("react", () => ({ ...R, useState: (i) => { const x = si++; if (!(x in states)) states[x] = typeof i === "function" ? i() : i; return [states[x], (v) => { states[x] = typeof v === "function" ? v(states[x]) : v }]; }, useEffect: () => {}, useId: () => "id", useRef: (v) => ({ current: v }) }));
 const OLD_AUDIT_UUID = "00000000-0000-4000-8000-000000000099";
 const FORBIDDEN_UUID = "00000000-0000-4000-8000-000000000403";
-const det = (id, status, can_manage, works) => ({ id, title: id, status, can_manage, target_start: "2026-12-01", target_end: "2026-12-14", works, commitments: [], relations: [] });
+const det = (id, status, can_manage, works, plan_goal_id = null) => ({ id, title: id, status, can_manage, plan_goal_id, target_start: "2026-12-01", target_end: "2026-12-14", works, commitments: [], relations: [] });
 const sg = (id, works) => ({ goal_id: id, target_start: "2026-12-01", target_end: "2026-12-14", milestone_start: "2026-12-01", milestone_end: "2026-12-14", works: works.map((w) => ({ work_id: w.id, milestone_start: w.window_start, milestone_end: w.window_end, people: [] })) });
-const wk = (id, status) => ({ id, title: id, status, window_start: "2026-12-01", window_end: "2026-12-05" });
-const p1Det = det("p1", "active", true, [wk("w-open", "open"), wk("w-done", "done")]);
-const p2Det = det("p2", "active", false, [wk("w-ro", "in_progress")]);
-const p3Det = det("p3", "completed", true, [wk("w-closed", "open")]);
+const wk = (id, status, title = id) => ({ id, title, status, window_start: "2026-12-01", window_end: "2026-12-05" });
+const p1Det = det("p1", "active", true, [wk("w-open", "open", "Open Gateway"), wk("w-done", "done", "Done Prep")], "g2");
+const p2Det = det("p2", "active", false, [wk("w-ro", "in_progress", "Beta ReadOnly")], null);
+const p3Det = det("p3", "completed", true, [wk("w-closed", "open", "Closed Work")], null);
+const byId = { p1: p1Det, p2: p2Det, p3: p3Det };
 mock.module("@tanstack/react-query", () => ({ ...RQ, useQueryClient: () => ({ invalidateQueries: async () => {}, getQueryData: () => undefined }), useQuery: (o) => {
-  const k = o.queryKey, gid = k[3] || "p1";
+  const k = o.queryKey;
   if (k[2] === "dispatch-audit") {
     if (o.enabled && k[3] === OLD_AUDIT_UUID) { auditCalls.push(k[3]); return { isPending: false, isError: false, data: { items: [{ id: OLD_AUDIT_UUID, event_action: "collab.dispatch_auto_executed", action: "collab.dispatch_auto_executed", trigger: "wake_downstream", actor: "agent-auto", timestamp: "2026-12-01T00:00:00Z", mode: "auto" }], count: 1 } }; }
     if (o.enabled && k[3] === FORBIDDEN_UUID) return { isPending: false, isError: true, error: new AxiosError("Forbidden", "403", undefined, undefined, { status: 403 }) };
     return { isPending: false, isError: false, data: { items: [], count: 0 } };
   }
-  if (k[2] === "gantt" && k[3] === "schedule") return { isPending: false, isError: false, data: { visibility_mode: "open", goals: [sg("p1", p1Det.works), sg("p2", p2Det.works), sg("p3", p3Det.works)] } };
+  if (k[2] === "gantt" && k[3] === "schedule") {
+    const ids = k.slice(4);
+    return { isPending: false, isError: false, data: { visibility_mode: "open", goals: ids.map((id) => sg(id, (byId[id] || p1Det).works)) } };
+  }
   if (k[2] === "gantt" && k[3] === "dependency") return { isPending: false, isError: false, data: { logic_critical_path: [] } };
-  if (k[2] === "gantt" && k[3] === "details") return { isPending: false, isError: false, data: [p2Det, p3Det] };
-  if (k[2] === "goal" && k[4] === "schedule") return { isPending: false, isError: false, data: { visibility_mode: "open", goals: [sg("p1", p1Det.works)] } };
-  if (k[2] === "goal" && k[4] === "dependency") return { isPending: false, isError: false, data: { logic_critical_path: [] } };
+  if (k[2] === "gantt" && k[3] === "details") return { isPending: false, isError: false, data: k.slice(4).map((id) => byId[id]).filter(Boolean) };
+  if (k[2] === "patches") return { isPending: false, isError: false, isSuccess: true, data: [] };
   const map = {
     goals: [{ id: "p1", title: "Alpha", status: "active", can_manage: true, target_start: "2026-12-01", target_end: "2026-12-14", plan_goal_id: "g2", plan_goal_quarter: "2026 Q4" }, { id: "p2", title: "Beta", status: "active", can_manage: false, target_start: "2027-01-05", target_end: "2027-01-20", plan_goal_id: null, plan_goal_quarter: "2027 Q1" }],
     "plan-goals": { items: [{ id: "g1", kind: "north_star", title: "Unrelated NS", children: [] }, { id: "ns1", kind: "north_star", title: "NS", children: [{ id: "obj1", kind: "objective", title: "Obj", children: [{ id: "g2", kind: "key_result", title: "KR Deep Title", children: [] }] }] }], available_quarters: ["2026 Q4"] },
@@ -324,35 +286,35 @@ mock.module("@tanstack/react-query", () => ({ ...RQ, useQueryClient: () => ({ in
     "dispatch-audits": { items: [{ id: "aud-1", event_action: "collab.dispatch_adopted", action: "collab.dispatch_adopted", trigger: "wake_downstream", actor: "Admin", timestamp: "2026-12-09T00:00:00Z", mode: "suggest" }], count: 1 },
     "collaborator-candidates": [],
   };
-  return { isPending: false, isError: false, data: map[k[2]] ?? (gid === "p2" ? p2Det : p1Det) };
+  return { isPending: false, isError: false, data: map[k[2]] ?? p1Det };
 }, useMutation: () => ({ isPending: false, isSuccess: false, error: null, reset: () => {}, mutate: () => {} }) }));
 const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
-const [{ CollabWorkbench }, { CommandCenterTopbar }, { ProjectLoadListPanel }, { AgentSuggestionsPanel }, { DispatchAuditDrawer }, { ScheduleTab }, { ArchiveDecisionModal }] = await Promise.all(["Collab/CollabWorkbench", "CommandCenter/CommandCenterTopbar", "CommandCenter/ProjectLoadListPanel", "CommandCenter/AgentSuggestionsPanel", "CommandCenter/DispatchAuditDrawer", "Collab/ScheduleTab", "CommandCenter/ArchiveDecisionModal"].map((m) => import(\`./src/components/\${m}.tsx\`)));
+const [{ CollabWorkbench }, { WeeklyGantt }, { BlockerDetailDrawer }, { AgentSuggestionsPanel }, { DispatchAuditDrawer }, { ArchiveDecisionModal }] = await Promise.all(["Collab/CollabWorkbench", "CommandCenter/WeeklyGantt", "CommandCenter/BlockerDetailDrawer", "CommandCenter/AgentSuggestionsPanel", "CommandCenter/DispatchAuditDrawer", "CommandCenter/ArchiveDecisionModal"].map((m) => import(\`./src/components/\${m}.tsx\`)));
 const find = (n, p) => { if (!n || typeof n !== "object") return null; if (Array.isArray(n)) { for (const c of n) { const h = find(c, p); if (h) return h; } return null; } return p(n) ? n : find(n.props?.children, p); };
 const findAll = (n, p, acc = []) => { if (!n || typeof n !== "object") return acc; if (Array.isArray(n)) { for (const c of n) findAll(c, p, acc); return acc; } if (p(n)) acc.push(n); findAll(n.props?.children, p, acc); return acc; };
+const txt = (n) => (n == null || typeof n === "boolean" ? "" : typeof n === "string" || typeof n === "number" ? String(n) : Array.isArray(n) ? n.map(txt).join(" ") : txt(n.props?.children));
 states = []; si = 0;
 const wb = CollabWorkbench({ orgId: "o1", selectedGoalId: "g2", onSearchChange: () => {} });
-const tb = find(wb, (e) => e.type === CommandCenterTopbar);
-equal(tb.props.contextChip?.label, "KR Deep Title"); equal(tb.props.pendingSuggestionCount, 1);
-equal(tb.props.quarters.includes("2027 Q1"), true);
-for (const C of [ProjectLoadListPanel, AgentSuggestionsPanel, DispatchAuditDrawer]) equal(Boolean(find(wb, (e) => e.type === C)), true);
-equal(find(wb, (e) => e.type === ProjectLoadListPanel).props.canArchiveDecision, true);
+const wgEl = find(wb, (e) => e.type === WeeklyGantt);
+equal(Boolean(wgEl), true);
+const chipEl = find(wgEl.props.toolbarFilterSlot, (e) => e.props?.["data-testid"] === "command-center-context-chip");
+equal(txt(chipEl).includes("KR Deep Title"), true);
+equal(txt(find(wgEl.props.toolbarActionsSlot, (e) => e.props?.["data-testid"] === "collab-open-dispatch-btn")).includes("1"), true);
+equal(Boolean(find(wgEl.props.toolbarFilterSlot, (e) => e.props?.value === "2027 Q1")), true);
+for (const C of [WeeklyGantt, BlockerDetailDrawer, AgentSuggestionsPanel, DispatchAuditDrawer]) equal(Boolean(find(wb, (e) => e.type === C)), true);
 equal(find(wb, (e) => e.type === ArchiveDecisionModal)?.props.planGoalId, "g2");
-states = []; si = 0; let next;
-const first = CollabWorkbench({ orgId: "o1", searchQuery: "Alpha", onSearchChange: () => {}, onNavigateCommandCenter: (n) => { next = n; } });
-find(first, (e) => e.type === ProjectLoadListPanel).props.onSelectProject("p2");
-equal(next.search.project, "p2");
 states = []; si = 0;
-const focused = CollabWorkbench({ orgId: "o1", focusedProjectId: "p2", searchQuery: next.search?.q, onSearchChange: () => {} });
-equal(find(focused, (e) => e.type === ScheduleTab)?.props.goalId, "p2");
-equal(find(focused, (e) => e.type === ProjectLoadListPanel).props.canArchiveDecision, false);
+const workSearchWb = CollabWorkbench({ orgId: "o1", searchQuery: "Open Gateway", onSearchChange: () => {} });
+deepEqual(Array.from(find(workSearchWb, (e) => e.type === WeeklyGantt).props.goalDetailsById.keys()), ["p1"]);
+states = []; si = 0;
+const focused = CollabWorkbench({ orgId: "o1", focusedProjectId: "p2", onSearchChange: () => {} });
+equal(find(focused, (e) => e.type === WeeklyGantt)?.props.focusedProjectId, "p2");
 equal(find(focused, (e) => e.type === ArchiveDecisionModal), null);
 states = []; si = 0;
 const qFiltered = CollabWorkbench({ orgId: "o1", quarter: "2027 Q1", onSearchChange: () => {} });
-deepEqual(find(qFiltered, (e) => e.type === ProjectLoadListPanel).props.goals.map((g) => g.id), ["p2"]);
-deepEqual(find(qFiltered, (e) => e.type === ScheduleTab).props.ganttGoalIds, ["p2"]);
-deepEqual(find(qFiltered, (e) => e.type === AgentSuggestionsPanel).props.visibleProjects.map((g) => g.id), ["p2"]);
+deepEqual(Array.from(find(qFiltered, (e) => e.type === WeeklyGantt).props.goalDetailsById.keys()), ["p2"]);
+deepEqual(find(qFiltered, (e) => e.type === AgentSuggestionsPanel).props.visibleProjects.map((g) => g.id), ["p1", "p2"]);
 states = []; si = 0; const auditNav = [];
 const audWb = CollabWorkbench({ orgId: "o1", highlightedAuditId: OLD_AUDIT_UUID, quarter: "2026 Q4", onSearchChange: (s) => auditNav.push(s) });
 const drawerEl = find(audWb, (e) => e.type === DispatchAuditDrawer);
@@ -361,7 +323,7 @@ equal(drawerEl.props.highlightedAuditId, OLD_AUDIT_UUID);
 deepEqual(auditCalls, [OLD_AUDIT_UUID]);
 deepEqual(drawerEl.props.items.map((a) => a.id), ["aud-1", OLD_AUDIT_UUID]);
 drawerEl.props.onOpenChange(false);
-deepEqual(auditNav[0], { goal: undefined, tab: undefined, patch: undefined, draft: undefined, quarter: "2026 Q4" });
+deepEqual(auditNav[0], { quarter: "2026 Q4" });
 states = []; si = 0;
 const forbWb = CollabWorkbench({ orgId: "o1", highlightedAuditId: FORBIDDEN_UUID, onSearchChange: () => {} });
 const forbDrawer = find(forbWb, (e) => e.type === DispatchAuditDrawer);
@@ -370,12 +332,15 @@ deepEqual(forbDrawer.props.items, []);
 const forbiddenTree = DispatchAuditDrawer({ open: true, onOpenChange: () => {}, items: [{ id: "aud-1", event_action: "collab.dispatch_adopted", action: "collab.dispatch_adopted", trigger: "wake_downstream", actor: "Admin", timestamp: "2026-12-09T00:00:00Z", mode: "suggest" }], isPending: false, isError: true, isForbidden: true, onRetry: () => {} });
 equal(Boolean(find(forbiddenTree, (e) => e.props?.["data-testid"] === "dispatch-audit-not-found")), true);
 equal(findAll(forbiddenTree, (e) => e.props?.["data-testid"] === "dispatch-audit-item").length, 0);
-states = []; si = 0;
-const schedTree = ScheduleTab({ orgId: "o1", goalId: "p1", goalDetail: p1Det, ganttGoalIds: ["p1", "p2", "p3"] });
-const dgEl = find(schedTree, (e) => e.type?.name === "DailyGantt");
-states = []; si = 0;
-const dgTree = dgEl.type(dgEl.props);
-deepEqual(findAll(dgTree, (e) => String(e.props?.["data-testid"] ?? "").startsWith("gantt-complete-work-")).map((e) => e.props["data-testid"]), ["gantt-complete-work-w-open"]);`
+const { buildWeeklyGanttModel } = await import("./src/components/CommandCenter/weeklyGantt.ts");
+const gdMap = new Map([["p1", p1Det], ["p2", p2Det], ["p3", p3Det]]);
+const canManageProject = (pid, det) => { const g = det ?? gdMap.get(pid); return Boolean(g && g.status !== "completed" && g.status !== "cancelled" && g.can_manage); };
+const model = buildWeeklyGanttModel({ goalDetailsById: gdMap, canManageProject });
+for (const [wid, wantComplete] of [["work:w-open", true], ["work:w-done", false], ["work:w-ro", false], ["work:w-closed", false]]) {
+  states = []; si = 0;
+  const dt = BlockerDetailDrawer({ open: true, onOpenChange: () => {}, mode: "detail", onModeChange: () => {}, orgId: "o1", model, selectedRowId: wid, goalDetailsById: gdMap, onOpenAudit: () => {} });
+  equal(Boolean(find(dt, (e) => e.props?.["data-testid"] === "blocker-mark-complete-btn")), wantComplete, wid);
+}`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,
       encoding: "utf8",

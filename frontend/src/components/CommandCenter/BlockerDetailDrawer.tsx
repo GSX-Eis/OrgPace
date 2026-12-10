@@ -65,6 +65,8 @@ export type BlockerDetailDrawerProps = {
   projectLoads?: Parameters<typeof deriveBlockerDetail>[0]["projectLoads"]
   suggestions?: readonly DispatchSuggestionOut[]
   canManageOverride?: boolean
+  requestedSubpanel?: "delay" | "workload" | null
+  requestedSubpanelKey?: string
   onMarkComplete?: (workId: string, projectId: string) => void
   completingWorkId?: string | null
   onGoToPlanGoal?: (planGoalId: string, projectId: string) => void
@@ -402,7 +404,11 @@ export function BlockerDetailDrawer(props: BlockerDetailDrawerProps) {
     d: trNs(t, "collab.dispatch"),
   }
   const qc = useQueryClient()
-  const [exp, setExp] = useState<{ d?: string | null; l?: string | null }>({})
+  const [exp, setExp] = useState<{
+    d?: string | null
+    l?: string | null
+    sync?: string
+  }>({})
 
   const inv = async () => {
     const ks = [collabKeys.all(orgId), ["inbox", orgId]] as const
@@ -462,17 +468,38 @@ export function BlockerDetailDrawer(props: BlockerDetailDrawerProps) {
     onModeChange("detail")
   }
 
+  const reqSub = props.requestedSubpanel ?? null
+  const reqSig = reqSub
+    ? `${props.requestedSubpanelKey ?? ""}|${reqSub}|${ctx?.rowId ?? ""}`
+    : ""
+  let effExp = exp
+  if (ctx && reqSig && exp.sync !== reqSig) {
+    effExp = {
+      d: reqSub === "delay" ? ctx.rowId : null,
+      l: reqSub === "workload" ? ctx.rowId : null,
+      sync: reqSig,
+    }
+    setExp(effExp)
+  } else if (!reqSig && exp.sync) {
+    setExp({ d: exp.d, l: exp.l })
+  }
+
   let body: ReactNode
-  if (mode === "list" || !ctx) {
-    body = listView(blockerItems, Boolean(ctx), tr, onSel, () =>
-      onModeChange("detail"),
+  if (!ctx) {
+    body = (
+      <div className="space-y-4">
+        {listView(blockerItems, false, tr, onSel, () => onModeChange("detail"))}
+        <BlockerWorkloadPanel orgId={orgId} />
+      </div>
     )
+  } else if (mode === "list") {
+    body = listView(blockerItems, true, tr, onSel, () => onModeChange("detail"))
   } else {
     const { projectId, workId, planGoalId, dependencyChain: ch } = ctx
     const owner = ctx.kind === "project" ? ctx.ownerName : ctx.assigneeName
     const terminal = isEnd(ctx.status)
     const hasChain = ch.upstream.length > 0 || ch.downstream.length > 0
-    const [dOpen, lOpen] = [exp.d === ctx.rowId, exp.l === ctx.rowId]
+    const [dOpen, lOpen] = [effExp.d === ctx.rowId, effExp.l === ctx.rowId]
     const busy =
       Boolean(workId) &&
       (props.completingWorkId === workId ||

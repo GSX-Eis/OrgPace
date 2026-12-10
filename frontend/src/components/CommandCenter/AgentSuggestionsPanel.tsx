@@ -226,6 +226,7 @@ export function AgentSuggestionsPanel({
               key={s.id}
               data-testid={`dispatch-suggestion-${s.id}`}
               data-suggestion-kind={s.suggestion_kind}
+              data-suggestion-project={s.project_id}
               data-suggestion-status={s.status}
               className={`overflow-hidden rounded-lg border border-surface-border bg-background ${s.status !== "pending" ? "opacity-80" : ""}`}
             >

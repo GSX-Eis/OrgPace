@@ -42,7 +42,7 @@ const LEGEND: ReadonlyArray<[string, string, CSSProperties?]> = [
 const S = {
   ava: "inline-flex size-3.5 shrink-0 items-center justify-center rounded-full bg-white/95 text-[9px] font-semibold text-slate-900 shadow-xs",
   bar: "absolute top-1/2 z-2 flex h-[18px] min-w-1.5 -translate-y-1/2 items-center rounded-[5px] px-0.5 shadow-xs hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring",
-  btn: "inline-flex h-7 items-center gap-1 rounded-md border border-surface-border bg-background px-2 text-xs font-medium whitespace-nowrap hover:bg-muted",
+  btn: "inline-flex h-7 items-center gap-1 rounded-md border border-surface-border bg-background px-1.5 text-xs font-medium whitespace-nowrap hover:bg-muted min-[1400px]:px-2",
   crit: "pointer-events-none absolute bottom-[3px] z-3 border-t-2 border-dashed border-red-500",
   dia: "absolute top-1/2 z-3 size-3 -translate-x-1/2 -translate-y-1/2 rotate-45 bg-red-500 ring-2 ring-surface focus-visible:outline-2 focus-visible:outline-ring",
   lg: "inline-flex items-center gap-1.5",
@@ -79,6 +79,7 @@ export type WeeklyGanttProps = Omit<
   "windowStartIso" | "weekSpan" | "redactedPersonLabel" | "redactedWorkLabel"
 > & {
   focusedProjectId?: string
+  autoExpandProjectIds?: readonly string[]
   selectedRowId?: string | null
   drawerOpenWidth?: number
   defaultWeekSpan?: wg.WeeklySpan
@@ -111,6 +112,9 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
   const [showCritline, setShowCritline] = useState(false)
   const [expProj, setExpProj] = useState<Record<string, boolean>>({})
   const [colSub, setColSub] = useState<Record<string, boolean>>({})
+  const [selSync, setSelSync] = useState<string | null>(null)
+  const autoExpKey = (props.autoExpandProjectIds ?? []).join(",")
+  const [autoExpSync, setAutoExpSync] = useState(autoExpKey)
   const [innerSel, setInnerSel] = useState<string | null>(null)
   const [tip, setTip] = useState<Tip | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -125,10 +129,50 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
     redactedPersonLabel: g("redactedPerson"),
     redactedWorkLabel: g("redactedWork"),
   })
-  const visOpts = {
-    expandedProjects: expProj,
-    collapsedSubworks: colSub,
+  const selRow = selId ? model.rows.find((r) => r.id === selId) : undefined
+  let effExpProj = expProj
+  let effColSub = colSub
+  if (autoExpKey !== autoExpSync) {
+    if (props.autoExpandProjectIds?.length) {
+      const matchSet = new Set(props.autoExpandProjectIds)
+      const subMatchIds = new Set(
+        model.rows
+          .filter((r) => r.kind !== "project" && matchSet.has(r.projectId))
+          .map((r) => r.id),
+      )
+      effExpProj = Object.fromEntries(
+        Object.entries(effExpProj).filter(
+          ([k, v]) => !(matchSet.has(k) && v === false),
+        ),
+      )
+      effColSub = Object.fromEntries(
+        Object.entries(effColSub).filter(([k]) => !subMatchIds.has(k)),
+      )
+      setExpProj(effExpProj)
+      setColSub(effColSub)
+    }
+    setAutoExpSync(autoExpKey)
+  }
+  if (!selId && selSync !== null) {
+    setSelSync(null)
+  } else if (selId && selRow && selId !== selSync) {
+    if (selRow.kind !== "project") {
+      effExpProj = { ...effExpProj, [selRow.projectId]: true }
+      effColSub = Object.fromEntries(
+        Object.entries(effColSub).filter(
+          ([k]) => !selRow.ancestorIds.includes(k),
+        ),
+      )
+      setExpProj(effExpProj)
+      setColSub(effColSub)
+    }
+    setSelSync(selId)
+  }
+  const visOpts: wg.WeeklyVisibilityOptions = {
+    expandedProjects: effExpProj,
+    collapsedSubworks: effColSub,
     focusedProjectId: props.focusedProjectId,
+    autoExpandProjectIds: props.autoExpandProjectIds,
     onlyBlockers,
   }
   const visible = wg.getVisibleWeeklyRows(model.rows, visOpts)
@@ -206,7 +250,7 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
     const ow = row.ownerName ?? w("ownerHidden")
     const owFull =
       row.memberCount != null
-        ? `${ow} · ${g("commandCenter.memberCount", { count: row.memberCount })}`
+        ? `${ow} · ${g("dispatch.memberCount", { count: row.memberCount })}`
         : ow
     const toggle = () =>
       isProj
@@ -340,16 +384,24 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
             </div>
           )}
           {row.isVisible && row.widthPct > 0 && (
-            <div
+            <button
+              type="button"
+              data-testid={`gantt-bar-${row.id}`}
+              aria-pressed={selId === row.id}
+              aria-label={`${title} · ${row.progressPct ?? 0}%`}
               title={`${title} · ${row.progressPct ?? 0}%`}
               style={pct(row.leftPct, row.widthPct)}
-              className={pCls}
+              className={cn(
+                pCls,
+                "cursor-pointer border-0 p-0 text-left focus-visible:outline-2 focus-visible:outline-ring",
+              )}
+              onClick={() => selectRow(row)}
             >
               <div
                 style={{ width: `${row.progressPct ?? 0}%` }}
                 className="h-full bg-slate-700 dark:bg-slate-200"
               />
-            </div>
+            </button>
           )}
           {ovW > 0 && (
             <div
@@ -463,7 +515,19 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
 
   return (
     <div className="space-y-2.5" data-testid="weekly-gantt">
-      <div className="flex flex-wrap items-center gap-2 text-xs">
+      <div
+        data-testid="weekly-gantt-toolbar"
+        className={cn(
+          "flex flex-wrap items-center gap-1 text-xs min-[1400px]:gap-1.5",
+          drawerW === 0 && "xl:flex-nowrap",
+          drawerW > 0 && "md:pr-[var(--wg-drawer-w)]",
+        )}
+        style={
+          drawerW > 0
+            ? ({ "--wg-drawer-w": `${drawerW}px` } as CSSProperties)
+            : undefined
+        }
+      >
         <div className="inline-flex items-center rounded-md border border-surface-border bg-muted/30 p-0.5">
           {SPANS.map((s) => (
             <button
@@ -473,7 +537,7 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
               data-testid={`gantt-span-${s}`}
               onClick={() => setWeekSpan(s)}
               className={cn(
-                "rounded px-2 py-1 text-xs font-medium whitespace-nowrap",
+                "rounded px-1.5 py-1 text-xs font-medium whitespace-nowrap min-[1400px]:px-2",
                 weekSpan === s
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground",
@@ -515,7 +579,7 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
           data-testid="gantt-only-blockers"
           className={cn(
             S.btn,
-            "px-2.5",
+            "min-[1400px]:px-2.5",
             onlyBlockers && "border-red-300 bg-red-50 text-red-700",
           )}
           onClick={() => setOnlyBlockers((v) => !v)}
@@ -523,12 +587,20 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
           {w("onlyBlockers")}
         </button>
         {(props.onOpenBlockers || props.toolbarActionsSlot) && (
-          <div className="ml-auto flex flex-wrap items-center gap-2">
+          <div
+            className={cn(
+              "ml-auto flex items-center gap-1 min-[1400px]:gap-1.5",
+              drawerW > 0 ? "flex-wrap" : "shrink-0 flex-nowrap",
+            )}
+          >
             {props.onOpenBlockers && (
               <button
                 type="button"
                 data-testid="gantt-open-blockers"
-                className={cn(S.btn, "gap-1.5 px-2.5")}
+                className={cn(
+                  S.btn,
+                  "gap-1 min-[1400px]:gap-1.5 min-[1400px]:px-2.5",
+                )}
                 onClick={() => props.onOpenBlockers?.(blockerTotal)}
               >
                 <i className="inline-block size-2 rotate-45 bg-red-500" />

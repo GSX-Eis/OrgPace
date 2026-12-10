@@ -84,18 +84,53 @@ const endProj = { ...propsBase.goalDetailsById.get("pLate"), target_end: "2027-0
 const edge = render({ goalDetailsById: new Map([["pLate", endProj]]), scheduleOutput: { goals: [{ ...sg("pLate", "2027-02-02"), target_end: "2027-01-31" }] }, dependencyOutput: { project_critical_paths: { pLate: ["wEnd"] }, work_dependencies: [], resource_conflicts: [{ work_a: "wEnd", work_b: "w1", person_id: "e1", week_start: W0, overloaded: true }] }, drawerOpenWidth: 0 });
 const tgtLine = findAll(edge, (e) => e.props?.style?.left === "100%" && e.props?.className?.includes("border-dashed"))[0];
 equal(Boolean(tgtLine) && tgtLine.props.className.includes("-translate-x-full") && tgtLine.props.children.props.className.includes("right-1"), true);
+equal(Boolean(byId(edge, "weekly-gantt-toolbar")?.props.style), false);
 equal(String(byId(edge, "gantt-blocker-work:wEnd").props.style.left).includes("calc(100% - 9px)"), true);
 
 const scrollEl = { clientWidth: 806, scrollWidth: 1206, scrollLeft: 0, scrollTo({ left }) { this.scrollLeft = left; } };
 refs[0] = { current: scrollEl };
 tree = render({ selectedRowId: "work:wRight", drawerOpenWidth: 400 });
+const toolbar = B("weekly-gantt-toolbar");
+equal(String(toolbar.props.className).includes("md:pr-[var(--wg-drawer-w)]"), true);
+equal(toolbar.props.style["--wg-drawer-w"], "400px");
 const track = B("gantt-timeline-track"); equal(track.props["data-drawer-space"], 400); equal(track.props.style.paddingRight, 400);
 equal(scrollEl.scrollLeft > 0 && scrollEl.scrollLeft <= 400, true);
 equal((5 / 8) * 806 - scrollEl.scrollLeft >= 0 && (7.5 / 8) * 806 - scrollEl.scrollLeft <= 406, true);
 
 await i18n.changeLanguage("en");
 const html = renderToStaticMarkup(realReact.createElement(WeeklyGantt, propsBase));
-equal(html.includes("Dec 7") && html.includes("‹ Done earlier") && !html.includes("gantt-critline-"), true);
+equal(html.includes("Dec 7") && html.includes("‹ Done earlier") && html.includes("member(s)") && !html.includes("collab.") && !html.includes("gantt-critline-"), true);
+
+await i18n.changeLanguage("zh-CN");
+states = []; refs = []; prevDeps = [];
+tree = render({ selectedRowId: "work:wR1", drawerOpenWidth: 440 });
+equal(Boolean(B("gantt-row-work:wR1")), true);
+equal(Boolean(B("gantt-bar-work:wR1")), true);
+states = []; refs = []; prevDeps = [];
+tree = render({ autoExpandProjectIds: ["pRisk"] });
+equal(Boolean(B("gantt-row-work:wR1")), true);
+states = []; refs = []; prevDeps = [];
+tree = render();
+clk("gantt-toggle-proj:pRisk");
+clk("gantt-toggle-proj:pRisk");
+equal(Boolean(B("gantt-row-work:wR1")), false);
+tree = render({ autoExpandProjectIds: ["pRisk"] });
+equal(Boolean(B("gantt-row-work:wR1")), true);
+clk("gantt-toggle-proj:pRisk");
+equal(Boolean(B("gantt-row-work:wR1")), false);
+const emptyGoal = det("pEmpty", "空白项目", [], "Owner");
+let pickedProject = null;
+states = []; refs = []; prevDeps = [];
+tree = render({
+  goalDetailsById: new Map([["pEmpty", emptyGoal]]),
+  scheduleOutput: { visibility_mode: "open", goals: [sg("pEmpty", "2026-12-25")] },
+  dependencyOutput: undefined,
+  onSelectRow: (r) => { pickedProject = r.id; },
+});
+const projectBar = findAll(tree, (e) => e.props?.title === "空白项目 · 0%")[0];
+equal(typeof projectBar?.props?.onClick, "function");
+projectBar.props.onClick();
+equal(pickedProject, "proj:pEmpty");
 process.exit(0);`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,

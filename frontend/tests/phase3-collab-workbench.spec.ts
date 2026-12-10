@@ -289,9 +289,16 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
 
   await signIn(tokens.get("A1")!)
   await page.goto("/collab")
-  // Workload global view is directly accessible before any goal exists.
-  await page.getByRole("tab", { name: "负荷" }).click()
-  await expect(page.getByText("能力维度产能瓶颈")).toBeVisible()
+  await expect(page).toHaveURL(/\/plan\/schedule/)
+  await expect(page.getByTestId("gantt-empty")).toBeVisible()
+  await expect(
+    page.getByText("暂无项目，可直接点击「新建项目」手工创建"),
+  ).toBeVisible()
+  // B3: Workload global view is directly accessible before any project exists.
+  await page.getByTestId("collab-open-global-workload-btn").click()
+  await expect(
+    page.getByRole("heading", { name: "能力维度产能瓶颈" }),
+  ).toBeVisible()
   await expect(
     page.getByText("统计口径：企业全局（跨全部协作目标）").first(),
   ).toBeVisible()
@@ -300,19 +307,22 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     "true",
   )
   await expect(page.getByRole("button", { name: "当前目标" })).toBeDisabled()
-  await page.getByRole("tab", { name: "排期" }).click()
+  await page.getByRole("dialog").getByRole("button", { name: "关闭" }).click()
+  await page.goto("/collab?tab=workload")
+  await expect(page).toHaveURL(/\/plan\/schedule\?tab=workload/)
+  await expect(
+    page.getByRole("heading", { name: "能力维度产能瓶颈" }),
+  ).toBeVisible()
+  await page.getByRole("dialog").getByRole("button", { name: "关闭" }).click()
 
-  await page.getByRole("button", { name: "新建目标" }).click()
-  const goalDrawer = page.getByRole("dialog", { name: "新建目标" })
-  await goalDrawer.getByLabel("目标名称").fill("跨部门联合发布")
-  await goalDrawer.getByLabel("目标说明").fill("不指定部门手工创建")
+  await page.getByRole("button", { name: "新建项目" }).click()
+  const goalDrawer = page.getByRole("dialog", { name: "新建项目" })
+  await goalDrawer.getByLabel("项目名称").fill("跨部门联合发布")
+  await goalDrawer.getByLabel("项目说明").fill("不指定部门手工创建")
   await goalDrawer.getByLabel("开始日期").fill(goalStart)
   await goalDrawer.getByLabel("结束日期").fill(goalEnd)
-  await goalDrawer.getByRole("button", { name: "创建目标" }).click()
+  await goalDrawer.getByRole("button", { name: "创建项目" }).click()
   await expect(goalDrawer).toHaveCount(0)
-  await expect(
-    page.getByRole("heading", { name: "跨部门联合发布" }),
-  ).toBeVisible()
 
   await page.getByRole("button", { name: "添加工作项" }).click()
   const workDrawer = page.getByRole("dialog", { name: "添加工作项" })
@@ -327,15 +337,16 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   await workDrawer.getByLabel("补充说明").fill("手工创建")
   await workDrawer.getByRole("button", { name: "提交工作项" }).click()
   await expect(workDrawer).toHaveCount(0)
-  await expect(page.getByText("接口方案设计").first()).toBeVisible()
 
   const goalId = new URL(page.url()).searchParams.get("goal")!
   expect(goalId).toBeTruthy()
+  await expect(page.getByTestId(`gantt-lane-${goalId}`)).toBeVisible()
   const detailRes = await request.get(`${base}/collab/goals/${goalId}`, {
     headers: { Authorization: `Bearer ${tokens.get("A1")}` },
   })
   expect(detailRes.ok()).toBeTruthy()
   const work1Id = (await detailRes.json()).works[0].id as string
+  await expect(page.getByTestId(`gantt-row-work:${work1Id}`)).toBeVisible()
 
   const work2Id = crypto.randomUUID()
   await proposeFor(goalId, "补充联调工作与依赖", [
@@ -368,14 +379,14 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     },
   ])
 
-  // Second Goal competing for the same "delivery" capability across w2Start..w2End (CB6).
-  await page.getByRole("button", { name: "新建目标" }).click()
-  const goal2Drawer = page.getByRole("dialog", { name: "新建目标" })
-  await goal2Drawer.getByLabel("目标名称").fill("全球合规冲刺")
-  await goal2Drawer.getByLabel("目标说明").fill("跨目标产能竞争验证")
+  // Second Project competing for the same "delivery" capability across w2Start..w2End (CB6).
+  await page.getByRole("button", { name: "新建项目" }).click()
+  const goal2Drawer = page.getByRole("dialog", { name: "新建项目" })
+  await goal2Drawer.getByLabel("项目名称").fill("全球合规冲刺")
+  await goal2Drawer.getByLabel("项目说明").fill("跨目标产能竞争验证")
   await goal2Drawer.getByLabel("开始日期").fill(w2Start)
   await goal2Drawer.getByLabel("结束日期").fill(w2End)
-  await goal2Drawer.getByRole("button", { name: "创建目标" }).click()
+  await goal2Drawer.getByRole("button", { name: "创建项目" }).click()
   await expect(goal2Drawer).toHaveCount(0)
   const goal2Id = new URL(page.url()).searchParams.get("goal")!
   expect(goal2Id && goal2Id !== goalId).toBeTruthy()
@@ -430,18 +441,19 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     note: "备选评审邀请",
   })
 
-  // Verify 3 tabs render and read-only RT delay simulation does not mutate backend schedule.
+  // Verify weekly Gantt + BlockerDetailDrawer subpanels and read-only RT delay simulation does not mutate backend schedule.
   await signIn(tokens.get("A1")!)
   await page.goto(`/collab?goal=${goalId}`)
   await expect(page.getByText("联调集成测试").first()).toBeVisible()
-  await page.getByRole("tab", { name: "负荷" }).click()
+  await page.getByTestId(`gantt-bar-work:${work1Id}`).click()
+  await expect(page.getByTestId("blocker-detail-view")).toBeVisible()
+  await page.getByTestId("toggle-workload-subpanel").click()
   await expect(page.getByText("能力维度产能瓶颈")).toBeVisible()
-  await page.getByRole("tab", { name: "依赖与影响" }).click()
+  await page.getByTestId("toggle-delay-subpanel").click()
   await expect(page.getByText("逻辑关键路径")).toBeVisible()
   await expect(page.getByText("资源受限关键路径")).toBeVisible()
 
-  await page.getByLabel("选择工作项").click()
-  await page.getByRole("option", { name: "接口方案设计" }).click()
+  await page.getByLabel("选择工作项").selectOption({ label: "接口方案设计" })
   await page.getByLabel("延期天数").fill("3")
   await page.getByRole("button", { name: "推演影响" }).click()
   await expect(page.getByText("最大级联延期：3 天")).toBeVisible()
@@ -458,9 +470,14 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
 
   await page.reload()
   await expect(page.getByText("最大级联延期：3 天")).toHaveCount(0)
-  await page.getByRole("tab", { name: "排期" }).click()
-  await expect(page.getByText(`${w1Start} 至 ${w1End}`)).toBeVisible()
-  await expect(page.getByText(`${w2Start} 至 ${w2End}`)).toBeVisible()
+  await expect(page.getByTestId(`gantt-bar-work:${work1Id}`)).toHaveAttribute(
+    "title",
+    new RegExp(w1Start.slice(5)),
+  )
+  await expect(page.getByTestId(`gantt-bar-work:${work2Id}`)).toHaveAttribute(
+    "title",
+    new RegExp(w2Start.slice(5)),
+  )
 
   // 3. Approval fact verification (CB4), elastic quota (CB7), & private-reason rejection flow.
   const b1Summary1 = `邀请 研发乙 参与「接口方案设计」（联合共创 · 投入 30% · ${w1Start} 至 ${w1End}）`
@@ -583,23 +600,43 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
       .locator("[data-patch-id]", { hasText: "已生效" }),
   ).toHaveCount(4)
 
-  // 4. Dual visibility modes (department_scoped redacted vs open visible) across all 3 views.
+  // 4. Dual visibility modes (department_scoped redacted vs open visible) across WeeklyGantt, BlockerDetailDrawer, & AI Dispatch drawer.
   const assertNoDeptBLeak = async () => {
     const body = page.locator("body")
     for (const secret of ["研发乙", "研发丙", "研发主管", empB1.id, empB2.id]) {
       await expect(body).not.toContainText(secret)
     }
+    const attrText = await page.evaluate(() =>
+      Array.from(document.querySelectorAll("[title], [aria-label]"))
+        .map(
+          (el) =>
+            `${el.getAttribute("title") ?? ""} ${el.getAttribute("aria-label") ?? ""}`,
+        )
+        .join("\n"),
+    )
+    for (const secret of ["研发乙", "研发丙", "研发主管", empB1.id, empB2.id]) {
+      expect(attrText).not.toContain(secret)
+    }
   }
 
-  await page.getByRole("tab", { name: "排期" }).click()
-  await expect(page.getByText("跨部门成员（已脱敏）").first()).toBeVisible()
-  await expect(
-    page.getByText("跨部门协作者阶段（明细已隐藏）").first(),
-  ).toBeVisible()
-  await expect(page.getByText("总计：跨部门详情已脱敏")).toBeVisible()
+  await page.goto(`/plan/schedule?goal=${goalId}`)
+  await expect(page.getByTestId(`gantt-avatar-work:${work1Id}`)).toHaveCount(0)
   await assertNoDeptBLeak()
 
-  await page.getByRole("tab", { name: "负荷" }).click()
+  await page.getByTestId("collab-open-dispatch-btn").click()
+  await expect(page.getByTestId("agent-suggestions-panel")).toBeVisible()
+  await assertNoDeptBLeak()
+
+  await page.getByTestId(`gantt-bar-work:${work1Id}`).click()
+  await expect(page.getByTestId("blocker-redacted-member-chip")).toContainText(
+    "跨部门成员（已脱敏）",
+  )
+  await expect(
+    page.getByText("部分跨部门协作者详情已按企业可见范围规则自动隐藏").first(),
+  ).toBeVisible()
+  await assertNoDeptBLeak()
+
+  await page.getByTestId("toggle-workload-subpanel").click()
   await expect(page.getByText("部分跨部门汇总已按策略隐藏")).toBeVisible()
   await expect(page.getByText("已按范围隐藏").first()).toBeVisible()
   await expect(page.getByText("交付能力：已按范围隐藏")).toBeVisible()
@@ -613,7 +650,7 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   await expect(page.getByText("交付能力：已按范围隐藏")).toBeVisible()
   await assertNoDeptBLeak()
 
-  await page.getByRole("tab", { name: "依赖与影响" }).click()
+  await page.getByTestId("toggle-delay-subpanel").click()
   await expect(
     page.getByText("接口方案设计 → 联调集成测试").first(),
   ).toBeVisible()
@@ -632,10 +669,18 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   ).toBeTruthy()
 
   await page.goto(`/collab?goal=${goalId}&tab=schedule`)
-  await expect(page.getByText("研发乙").first()).toBeVisible()
-  await expect(page.getByText("总计：跨部门详情已脱敏")).toHaveCount(0)
+  await expect(page.getByTestId(`gantt-avatar-work:${work1Id}`)).toBeVisible()
+  await expect(page.getByTestId(`gantt-bar-work:${work1Id}`)).toHaveAttribute(
+    "title",
+    /研发丙/,
+  )
+  await expect(page.getByTestId(`gantt-bar-work:${work2Id}`)).toHaveAttribute(
+    "title",
+    /研发乙/,
+  )
 
-  await page.getByRole("tab", { name: "负荷" }).click()
+  await page.getByTestId(`gantt-bar-work:${work1Id}`).click()
+  await page.getByTestId("toggle-workload-subpanel").click()
   await expect(page.getByText("当前目标投入：")).toBeVisible()
   await expect(
     page.getByText("统计口径：企业全局（跨全部协作目标）").first(),
@@ -653,12 +698,12 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   await expect(page.getByText("已按范围隐藏")).toHaveCount(0)
   await page.getByRole("button", { name: "当前目标" }).click()
 
-  await page.getByRole("tab", { name: "依赖与影响" }).click()
+  await page.getByTestId("toggle-delay-subpanel").click()
   await expect(page.getByText("产品甲 → 研发乙")).toBeVisible()
   await expect(page.getByText("60% / 上限 70%")).toBeVisible()
   await expect(page.getByText("跨部门负荷已脱敏")).toHaveCount(0)
 
-  // 5. Bilingual zh-CN <-> en across all 4 tabs with zero raw i18n keys and zero internal graph terms.
+  // 5. Bilingual zh-CN <-> en across WeeklyGantt & 3 drawers with zero raw i18n keys, zero internal graph terms, and 1440/1280 no-overflow.
   const englishAllow = [
     "Review",
     "协作演示企业",
@@ -686,16 +731,81 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     "产",
     "研",
   ]
-  for (const [tabName, marker] of [
-    ["排期", "预计交付日："],
-    ["负荷", "能力维度产能瓶颈"],
-    ["依赖与影响", "延期影响推演"],
-    ["待确认", "我发起的协作提议"],
-  ] as const) {
-    await page.getByRole("tab", { name: tabName }).click()
-    await expect(page.getByText(marker).first()).toBeVisible()
-    await assertCleanCopy(page, "zh-CN", englishAllow)
+  const checkNoOverflow = async (w: number, h: number) => {
+    await page.setViewportSize({ width: w, height: h })
+    const metrics = await page.evaluate(() => {
+      const tb = document.querySelector('[data-testid="weekly-gantt-toolbar"]')
+      const tbRect = tb?.getBoundingClientRect()
+      const header = document.querySelector("header")
+      const nameRows = Array.from(
+        document.querySelectorAll('[data-testid^="gantt-row-"]'),
+      )
+      return {
+        docOk:
+          document.documentElement.scrollWidth <=
+          document.documentElement.clientWidth,
+        headerOk: !header || header.scrollWidth <= header.clientWidth + 1,
+        tbOverflow: Boolean(tb && tb.scrollWidth > tb.clientWidth + 1),
+        tbRectH: tbRect?.height ?? 0,
+        nameClipped: nameRows.some((el) => el.scrollWidth > el.clientWidth + 1),
+      }
+    })
+    expect(metrics.docOk).toBe(true)
+    expect(metrics.headerOk).toBe(true)
+    expect(metrics.tbOverflow).toBe(false)
+    expect(metrics.nameClipped).toBe(false)
+    const barRect = await page
+      .getByTestId(`gantt-bar-work:${work1Id}`)
+      .boundingBox()
+    const dlgRect = await page
+      .locator('[role="dialog"][data-state="open"]')
+      .boundingBox()
+    if (barRect && dlgRect) {
+      expect(barRect.x + barRect.width).toBeLessThanOrEqual(dlgRect.x + 2)
+    }
   }
+  const checkClosedSingleRowToolbar = async (w: number, h: number) => {
+    await page.setViewportSize({ width: w, height: h })
+    const m = await page.evaluate(() => {
+      const tb = document.querySelector('[data-testid="weekly-gantt-toolbar"]')
+      const disp = document.querySelector(
+        '[data-testid="collab-open-dispatch-btn"]',
+      )
+      return {
+        h: tb?.getBoundingClientRect().height ?? 999,
+        sw: tb?.scrollWidth ?? 0,
+        cw: tb?.clientWidth ?? 0,
+        dispRight: disp?.getBoundingClientRect().right ?? 9999,
+        tbRight: tb?.getBoundingClientRect().right ?? 0,
+      }
+    })
+    expect(m.h).toBeLessThanOrEqual(42)
+    expect(m.sw).toBeLessThanOrEqual(m.cw + 1)
+    expect(m.dispRight).toBeLessThanOrEqual(m.tbRight + 2)
+  }
+
+  await expect(
+    page.getByRole("heading", { name: "延期影响推演" }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole("heading", { name: "能力维度产能瓶颈" }),
+  ).toBeVisible()
+  await assertCleanCopy(page, "zh-CN", englishAllow)
+  await checkNoOverflow(1280, 800)
+  await checkNoOverflow(1440, 900)
+  await page.getByTestId("collab-open-approvals-btn").click()
+  await expect(page.getByText("我发起的协作提议")).toBeVisible()
+  await assertCleanCopy(page, "zh-CN", englishAllow)
+  await page.getByTestId("collab-open-dispatch-btn").click()
+  await expect(page.getByTestId("agent-suggestions-panel")).toBeVisible()
+  await assertCleanCopy(page, "zh-CN", englishAllow)
+  await page
+    .getByRole("dialog", { name: "AI 调度建议" })
+    .getByRole("button", { name: "关闭" })
+    .click()
+  await expect(page.getByTestId("agent-suggestions-panel")).toHaveCount(0)
+  await checkClosedSingleRowToolbar(1280, 800)
+  await checkClosedSingleRowToolbar(1440, 900)
 
   await Promise.all([
     page.waitForResponse(
@@ -708,17 +818,32 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   ])
   await expect(page.locator("html")).toHaveAttribute("lang", "en")
   await expect(page).toHaveTitle("Goals & Collab - OrgPace")
-
-  for (const [tabName, marker] of [
-    ["Schedule", "Projected delivery:"],
-    ["Workload", "Capability Bottleneck Summary"],
-    ["Dependency", "Delay Impact Simulation"],
-    ["Confirmations", "Proposed by Me"],
-  ] as const) {
-    await page.getByRole("tab", { name: tabName }).click()
-    await expect(page.getByText(marker).first()).toBeVisible()
-    await assertCleanCopy(page, "en", englishAllow)
+  await checkClosedSingleRowToolbar(1280, 800)
+  await checkClosedSingleRowToolbar(1440, 900)
+  await page.getByTestId("collab-open-dispatch-btn").click()
+  await expect(page.getByTestId("agent-suggestions-panel")).toBeVisible()
+  await expect(page.getByText("Agent Suggestions").first()).toBeVisible()
+  await assertCleanCopy(page, "en", englishAllow)
+  await page.getByTestId("collab-open-approvals-btn").click()
+  await expect(page.getByText("Proposed by Me")).toBeVisible()
+  await assertCleanCopy(page, "en", englishAllow)
+  await page.getByTestId(`gantt-bar-work:${work1Id}`).click()
+  await expect(page.getByTestId("blocker-detail-view")).toBeVisible()
+  for (const tid of ["toggle-workload-subpanel", "toggle-delay-subpanel"]) {
+    const toggleBtn = page.getByTestId(tid)
+    if ((await toggleBtn.getAttribute("aria-expanded")) !== "true") {
+      await toggleBtn.click()
+    }
   }
+  await expect(
+    page.getByRole("heading", { name: "Capability Bottleneck Summary" }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole("heading", { name: "Delay Impact Simulation" }),
+  ).toBeVisible()
+  await assertCleanCopy(page, "en", englishAllow)
+  await checkNoOverflow(1280, 800)
+  await checkNoOverflow(1440, 900)
 
   await Promise.all([
     page.waitForResponse(

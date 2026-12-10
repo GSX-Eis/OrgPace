@@ -87,6 +87,13 @@ for (const locale of ["zh-CN", "en"]) {
   for (const id of ["blocker-section-impact", "blocker-section-people", "blocker-drawer-footer"]) equal(Boolean(byId(healthy, id)), true);
   for (const out of [html, renderToStaticMarkup(ren({ mode: "list" }))]) equal(out.includes("collab.blockerDrawer.") || out.includes("collab."), false);
 }
+// B1/B3: requestedSubpanel syncs workload/delay subpanels & empty ctx mounts global BlockerWorkloadPanel
+states = [];
+equal(renderToStaticMarkup(ren({ requestedSubpanel: "workload", requestedSubpanelKey: "k1" })).includes("mock-workload-subpanel"), true);
+equal(renderToStaticMarkup(ren({ requestedSubpanel: "delay", requestedSubpanelKey: "k2" })).includes("mock-delay-subpanel"), true);
+states = [];
+const emptyHtml = renderToStaticMarkup(ren({ selectedRowId: null, model: { isEmpty: true, weekSpan: 8, windowStartIso: W0, windowEndIso: W0, totalDays: 56, todayPct: null, months: [], weeks: [], rows: [] } }));
+equal(emptyHtml.includes("mock-workload-subpanel") && Boolean(byId(ren({ selectedRowId: null, model: { isEmpty: true, weekSpan: 8, windowStartIso: W0, windowEndIso: W0, totalDays: 56, todayPct: null, months: [], weeks: [], rows: [] } }), "blocker-list-empty")), true);
 process.exit(0);`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,

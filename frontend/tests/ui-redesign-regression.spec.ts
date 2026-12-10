@@ -332,9 +332,9 @@ test("business action returns to its topbar slot after a working assistant conve
   const { open } = await setupProjectManagers(request)
   await open(page, "A", "/plan/schedule")
   const slot = page.locator("header #workspace-topbar-actions")
-  const action = page.getByRole("button", { name: "新建目标", exact: true })
+  const action = page.getByRole("button", { name: "新建项目", exact: true })
   await expect(
-    slot.getByRole("button", { name: "新建目标", exact: true }),
+    slot.getByRole("button", { name: "新建项目", exact: true }),
   ).toBeEnabled()
   await expect(action).toHaveCount(1)
   await page
@@ -367,11 +367,11 @@ test("business action returns to its topbar slot after a working assistant conve
   await expect(page).toHaveURL("/plan/schedule")
   await expect(action).toHaveCount(1)
   const restoredAction = slot.getByRole("button", {
-    name: "新建目标",
+    name: "新建项目",
     exact: true,
   })
   await restoredAction.click()
-  await expect(page.getByRole("dialog", { name: "新建目标" })).toBeVisible()
+  await expect(page.getByRole("dialog", { name: "新建项目" })).toBeVisible()
 })
 
 for (const viewport of [desktop, mobile]) {

@@ -88,6 +88,7 @@ export type WeeklyVisibilityOptions = {
   expandedProjects?: Readonly<Record<string, boolean>>
   collapsedSubworks?: Readonly<Record<string, boolean>>
   focusedProjectId?: string
+  autoExpandProjectIds?: readonly string[]
   onlyBlockers?: boolean
 }
 export type BuildWeeklyGanttInput = {
@@ -573,6 +574,7 @@ export function isWeeklyProjectExpanded(
   if (opts.focusedProjectId === pr.projectId) return true
   if (opts.expandedProjects && pr.projectId in opts.expandedProjects)
     return Boolean(opts.expandedProjects[pr.projectId])
+  if (opts.autoExpandProjectIds?.includes(pr.projectId)) return true
   return Boolean(
     pr.defaultExpanded || (opts.onlyBlockers && (pr.blockerCount ?? 0) > 0),
   )
