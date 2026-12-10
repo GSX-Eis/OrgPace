@@ -863,3 +863,140 @@ def test_r3_r4_owner_quarter_and_workload_consistency(
             o_by[pid]["full_percent"] == 100
             and o_by[pid]["member_dots"][0]["status"] == "full"
         )
+
+
+def test_dispatch_audits_exact_audit_id_lookup_and_isolation(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    created_ids: list[UUID] = []
+    ea, eb = env.refs["ea"], env.refs["eb"]
+    base_ts = datetime.now(UTC) - timedelta(hours=2)
+    try:
+        for i in range(56):
+            ts_ev = base_ts + timedelta(seconds=i)
+            ev_id = uuid4()
+            created_ids.append(ev_id)
+            det: dict[str, Any] = {
+                "action": "借调",
+                "trigger": "失衡",
+                "actor": eb.name,
+                "affected_projects": [str(env.pa)],
+                "affected_people": [
+                    {
+                        "employee_id": str(ea.eid),
+                        "display_name": ea.name,
+                        "role": "负责人",
+                    },
+                    {
+                        "employee_id": str(eb.eid),
+                        "display_name": eb.name,
+                        "role": "被调动",
+                    },
+                ],
+                "before": {"employee_id": str(eb.eid), "employee_name": eb.name},
+                "after": f"{eb.name} ({eb.eid})",
+                "mode": "suggest",
+                "timestamp": ts_ev.isoformat(),
+            }
+            db.add(
+                AuditEvent(
+                    id=ev_id,
+                    org_id=env.oid,
+                    actor_type=ActorKind.USER,
+                    actor_id=str(eb.uid),
+                    action="collab.dispatch_adopted",
+                    target_type="collab_dispatch_suggestion",
+                    target_id=str(env.pa),
+                    details=det,
+                    created_at=ts_ev,
+                )
+            )
+        foreign_ev_id = uuid4()
+        non_dispatch_id = uuid4()
+        created_ids.extend([foreign_ev_id, non_dispatch_id])
+        db.add(
+            AuditEvent(
+                id=foreign_ev_id,
+                org_id=env.foid,
+                actor_type=ActorKind.USER,
+                actor_id=str(env.refs["for"].uid),
+                action="collab.dispatch_adopted",
+                target_type="collab_dispatch_suggestion",
+                target_id=str(env.fproj),
+                details={"action": "外租户调度", "mode": "suggest"},
+            )
+        )
+        db.add(
+            AuditEvent(
+                id=non_dispatch_id,
+                org_id=env.oid,
+                actor_type=ActorKind.USER,
+                actor_id=str(env.refs["mgr"].uid),
+                action="collab.goal_created",
+                target_type="collab_goal",
+                target_id=str(env.pa),
+                details={"title": "非调度事件"},
+            )
+        )
+        db.commit()
+
+        oldest_id = created_ids[0]
+        _vis(db, env.oid, "department_scoped")
+
+        # S5: default list (limit=50) truncates the oldest record; ?audit_id= retrieves it with identical redaction.
+        list_res = _req(client, env, "mgr", "GET", "/dispatch-audits")
+        assert list_res.status_code == 200
+        list_body = list_res.json()
+        assert list_body["count"] == 50
+        assert str(oldest_id) not in {x["id"] for x in list_body["items"]}
+
+        exact_scoped = _req(
+            client,
+            env,
+            "mgr",
+            "GET",
+            "/dispatch-audits",
+            params={"audit_id": str(oldest_id)},
+        )
+        assert exact_scoped.status_code == 200
+        scoped_body = exact_scoped.json()
+        assert scoped_body["count"] == 1
+        assert scoped_body["items"][0]["id"] == str(oldest_id)
+        assert scoped_body["items"][0]["has_redacted_cross_department"] is True
+        assert str(eb.eid) not in exact_scoped.text and eb.name not in exact_scoped.text
+
+        _vis(db, env.oid, "open")
+        exact_open = _req(
+            client,
+            env,
+            "mgr",
+            "GET",
+            "/dispatch-audits",
+            params={"audit_id": str(oldest_id), "project_id": str(env.pa)},
+        )
+        assert exact_open.status_code == 200
+        open_body = exact_open.json()
+        assert open_body["count"] == 1
+        assert open_body["items"][0]["id"] == str(oldest_id)
+        assert open_body["items"][0]["has_redacted_cross_department"] is False
+        assert {p["employee_id"] for p in open_body["items"][0]["affected_people"]} == {
+            str(ea.eid),
+            str(eb.eid),
+        }
+
+        # S6: cross-tenant, non-dispatch, unknown UUID, and mismatched project_id all return empty 200.
+        for bad_params in (
+            {"audit_id": str(foreign_ev_id)},
+            {"audit_id": str(non_dispatch_id)},
+            {"audit_id": str(uuid4())},
+            {"audit_id": str(oldest_id), "project_id": str(env.pb)},
+        ):
+            r = _req(client, env, "mgr", "GET", "/dispatch-audits", params=bad_params)
+            assert r.status_code == 200
+            assert r.json() == {"items": [], "count": 0}
+    finally:
+        db.rollback()
+        ae_t = AuditEvent.__table__  # type: ignore[attr-defined]
+        db.exec(ae_t.delete().where(col(AuditEvent.id).in_(created_ids)))
+        db.commit()
+        _vis(db, env.oid, "department_scoped")

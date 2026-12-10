@@ -4206,6 +4206,10 @@ export type GoalDetail = {
    * Auto Execute Enabled
    */
   auto_execute_enabled?: boolean
+  /**
+   * Can Manage
+   */
+  can_manage?: boolean
   visibility_mode: VisibilityMode
   /**
    * Has Redacted Cross Department
@@ -4404,6 +4408,10 @@ export type GoalSummary = {
    * Auto Execute Enabled
    */
   auto_execute_enabled?: boolean
+  /**
+   * Can Manage
+   */
+  can_manage?: boolean
 }
 
 /**
@@ -12503,6 +12511,10 @@ export type collabListDispatchAuditsData = {
      * Project Id
      */
     project_id?: string | null
+    /**
+     * Audit Id
+     */
+    audit_id?: string | null
     /**
      * Limit
      */

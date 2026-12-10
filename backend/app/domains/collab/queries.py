@@ -213,6 +213,7 @@ class GoalSummary(_Out):
     plan_goal_title: str | None = None
     plan_goal_quarter: str | None = None
     auto_execute_enabled: bool = False
+    can_manage: bool = False
 
 
 class CollaboratorCandidateOut(_Out):
@@ -407,6 +408,24 @@ def _plan_meta(
     return titles, quarters
 
 
+def can_manage_goal(
+    p: Principal,
+    proj: cm.CollabGoal,
+    u_map: Mapping[UUID, om.Employee | None],
+) -> bool:
+    """Return whether principal may manage proj under E8 department hierarchy rules."""
+    if p.actor_type != ActorKind.USER or p.user_id is None or p.org_id != proj.org_id:
+        return False
+    if (
+        p.is_org_admin
+        or p.user_id == proj.owner_user_id
+        or manages_department(p, proj.context_department_id)
+    ):
+        return True
+    emp = u_map.get(proj.owner_user_id)
+    return emp is not None and manages_department(p, emp.department_id)
+
+
 def _gsum(
     g: cm.CollabGoal,
     p: Principal,
@@ -421,6 +440,7 @@ def _gsum(
         "owner_user_id": uid,
         "owner_name": uname,
         "is_owner": p.user_id == g.owner_user_id,
+        "can_manage": can_manage_goal(p, g, u_map),
         "plan_goal_title": (
             plan_titles.get(g.plan_goal_id)
             if g.plan_goal_id is not None and plan_titles is not None

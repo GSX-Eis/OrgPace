@@ -14,7 +14,6 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlmodel import Session, col, select
 
-from app.authz.policies import manages_department
 from app.authz.principal import Principal
 from app.domains import scheduling_core as sc
 from app.domains.audit.models import ActorKind, AuditEvent
@@ -165,14 +164,7 @@ def _require_user(p: Principal) -> UUID:
 def _can_manage(
     p: Principal, proj: cm.CollabGoal, u_map: Mapping[UUID, om.Employee | None]
 ) -> bool:
-    if (
-        p.is_org_admin
-        or p.user_id == proj.owner_user_id
-        or manages_department(p, proj.context_department_id)
-    ):
-        return True
-    emp = u_map.get(proj.owner_user_id)
-    return emp is not None and manages_department(p, emp.department_id)
+    return queries.can_manage_goal(p, proj, u_map)
 
 
 def _active_emp_users(db: Session, oid: UUID) -> dict[UUID, UUID]:
