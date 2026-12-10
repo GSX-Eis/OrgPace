@@ -705,8 +705,12 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
     expect(overflow.scrollW).toBeLessThanOrEqual(overflow.clientW)
   }
 
-  await expect(page.getByText("延期影响推演")).toBeVisible()
-  await expect(page.getByText("能力维度产能瓶颈")).toBeVisible()
+  await expect(
+    page.getByRole("heading", { name: "延期影响推演" }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole("heading", { name: "能力维度产能瓶颈" }),
+  ).toBeVisible()
   await assertCleanCopy(page, "zh-CN", englishAllow)
   await checkNoOverflow(1280, 800)
   await checkNoOverflow(1440, 900)
@@ -728,7 +732,8 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   ])
   await expect(page.locator("html")).toHaveAttribute("lang", "en")
   await expect(page).toHaveTitle("Goals & Collab - OrgPace")
-  await expect(page.getByText("Agent Suggestions")).toBeVisible()
+  await expect(page.getByTestId("agent-suggestions-panel")).toBeVisible()
+  await expect(page.getByText("Agent Suggestions").first()).toBeVisible()
   await assertCleanCopy(page, "en", englishAllow)
   await page.getByTestId("collab-open-approvals-btn").click()
   await expect(page.getByText("Proposed by Me")).toBeVisible()
@@ -737,8 +742,12 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   await expect(page.getByTestId("blocker-detail-view")).toBeVisible()
   await page.getByTestId("toggle-workload-subpanel").click()
   await page.getByTestId("toggle-delay-subpanel").click()
-  await expect(page.getByText("Capability Bottleneck Summary")).toBeVisible()
-  await expect(page.getByText("Delay Impact Simulation")).toBeVisible()
+  await expect(
+    page.getByRole("heading", { name: "Capability Bottleneck Summary" }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole("heading", { name: "Delay Impact Simulation" }),
+  ).toBeVisible()
   await assertCleanCopy(page, "en", englishAllow)
   await checkNoOverflow(1280, 800)
   await checkNoOverflow(1440, 900)

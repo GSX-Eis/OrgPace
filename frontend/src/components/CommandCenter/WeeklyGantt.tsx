@@ -463,7 +463,18 @@ export function WeeklyGantt(props: WeeklyGanttProps) {
 
   return (
     <div className="space-y-2.5" data-testid="weekly-gantt">
-      <div className="flex flex-wrap items-center gap-2 text-xs">
+      <div
+        data-testid="weekly-gantt-toolbar"
+        className={cn(
+          "flex flex-wrap items-center gap-2 text-xs",
+          drawerW > 0 && "md:pr-[var(--wg-drawer-w)]",
+        )}
+        style={
+          drawerW > 0
+            ? ({ "--wg-drawer-w": `${drawerW}px` } as CSSProperties)
+            : undefined
+        }
+      >
         <div className="inline-flex items-center rounded-md border border-surface-border bg-muted/30 p-0.5">
           {SPANS.map((s) => (
             <button
