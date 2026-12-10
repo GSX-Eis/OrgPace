@@ -338,8 +338,8 @@ test("business action returns to its topbar slot after a working assistant conve
   ).toBeEnabled()
   await expect(action).toHaveCount(1)
   await page
-    .getByRole("navigation", { name: "空间导航" })
-    .getByRole("link", { name: "AI 助手" })
+    .getByTestId("app-rail")
+    .getByRole("link", { name: "协同", exact: true })
     .click()
   await expect(page).toHaveURL(/\/assistant(?:\?|$)/)
   await expect(slot).toHaveCount(0)
