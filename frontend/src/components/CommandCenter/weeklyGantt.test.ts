@@ -255,6 +255,27 @@ describe("CommandCenter weeklyGantt", () => {
       wg.buildDependencyElbowPath(edges[0]!, [22, 62, 98]).startsWith("M "),
       true,
     )
+    const blkM = run([mk("pb", [["wb", W0, "2026-12-18"]], "2026-12-18")], {
+      redactedWorkLabel: "隐藏任务",
+      dependencyOutput: {
+        visibility_mode: "open" as const,
+        project_critical_paths: { pb: ["wb"] },
+        work_dependencies: [
+          dep("redacted", "wb"),
+          dep("redacted:2", "wb"),
+          dep("ext-no-title", "wb"),
+          dep("ext-with-title", "wb"),
+        ],
+        work_titles: { redacted: "LeakTitle", "ext-with-title": "跨部门前置" },
+      },
+    })
+    const wb = blkM.rows.find((r) => r.workId === "wb")!
+    deepEqual(
+      wb.blockerReasons.map((r) =>
+        r.kind === "dependency" ? r.sourceTitle : "",
+      ),
+      ["隐藏任务", "隐藏任务", "隐藏任务", "跨部门前置"],
+    )
   })
 
   test("C5: computeDrawerScrollLeft & i18n parity", () => {

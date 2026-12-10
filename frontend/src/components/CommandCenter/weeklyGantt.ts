@@ -145,6 +145,13 @@ export function formatDateWithWeekday(iso: string, l: string) {
   return `${md} (${fmtUtc(iso, "en", { weekday: "short" })})`
 }
 
+const isRedactedToken = (v?: string | null) =>
+  !v || v === "redacted" || v.startsWith("redacted:")
+const safeLabel = (raw: string | null | undefined, fallback: string) => {
+  const n = raw?.trim()
+  return !n || isRedactedToken(n) ? fallback : n
+}
+
 /** Extract an unredacted assignee name and initial; never leak IDs or redacted placeholders. */
 export function extractUnredactedAssignee(opts: {
   people?: readonly Pick<WorkPersonSchedule, "person_id" | "role_in_work">[]
@@ -163,17 +170,20 @@ export function extractUnredactedAssignee(opts: {
   let fb = ""
   const candidates: Array<{ raw?: string | null; role?: string | null }> = []
   for (const p of opts.people ?? [])
-    if (p.person_id !== "redacted" && !red.has(p.person_id))
+    if (!isRedactedToken(p.person_id) && !red.has(p.person_id))
       candidates.push({ raw: names?.[p.person_id], role: p.role_in_work })
   for (const c of opts.commitments ?? [])
-    if (!c.person_redacted && c.employee_id !== "redacted")
+    if (
+      !c.person_redacted &&
+      !(c.employee_id && isRedactedToken(c.employee_id))
+    )
       candidates.push({
         raw: c.employee_name || (c.employee_id ? names?.[c.employee_id] : null),
         role: c.role_in_work,
       })
   for (const item of candidates) {
-    const n = item.raw?.trim()
-    if (!n || n === "redacted") continue
+    const n = safeLabel(item.raw, "")
+    if (!n) continue
     if (item.role === "execution")
       return { name: n, initial: Array.from(n)[0]?.toUpperCase() ?? null }
     if (!fb) fb = n
@@ -462,10 +472,14 @@ export function buildWeeklyGanttModel(
               ? src?.status === "in_progress" || src?.status === "done"
               : src?.status === "done"
           if (!ok) {
-            const raw = src?.title ?? wTitles[d.source_id]
             reasons.push({
               kind: "dependency",
-              sourceTitle: raw === "redacted" ? rl : (raw ?? d.source_id),
+              sourceTitle: safeLabel(
+                isRedactedToken(d.source_id)
+                  ? null
+                  : (src?.title ?? wTitles[d.source_id]),
+                rl,
+              ),
             })
           }
         }
@@ -476,10 +490,10 @@ export function buildWeeklyGanttModel(
           )
             reasons.push({
               kind: "conflict",
-              personName:
-                rc.person_id && rc.person_id !== "redacted"
-                  ? (pN[rc.person_id] ?? rp)
-                  : rp,
+              personName: safeLabel(
+                isRedactedToken(rc.person_id) ? null : pN[rc.person_id!],
+                rp,
+              ),
               weekStart: rc.week_start ?? "",
             })
       }
@@ -505,7 +519,7 @@ export function buildWeeklyGanttModel(
           isCritical: crit,
           isBlocker: crit && reasons.length > 0,
           blockerReasons: reasons,
-          isRedacted: w.id === "redacted" || w.id.startsWith("redacted:"),
+          isRedacted: isRedactedToken(w.id),
           assigneeName: asg.name,
           assigneeInitial: asg.initial,
         }),
