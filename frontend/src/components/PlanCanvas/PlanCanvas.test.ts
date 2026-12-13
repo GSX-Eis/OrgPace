@@ -302,8 +302,7 @@ equal(sideOnlyHtml.includes("AI 帮你排") && !sideOnlyHtml.includes("collab.")
   test("NERE-2535 Screen 4: PublishPlanModal preview, gating, rejection_mode, and publish", () => {
     const script = `import { mock } from "bun:test"; import { deepEqual, equal } from "node:assert/strict"; import { renderToStaticMarkup } from "react-dom/server";
 const [R, RQ, CL] = await Promise.all(["react", "@tanstack/react-query", "./src/client/index.ts"].map((p) => import(p)));
-const fiberMap = new Map(), calls = { preview: [], publish: [], toasts: [], inv: [], onPub: [] };
-let curKey = "root";
+const fiberMap = new Map(), calls = { preview: [], publish: [], toasts: [], inv: [], onPub: [] }; let curKey = "root";
 const getF = (k) => { let f = fiberMap.get(k); if (!f) { f = { s: [], r: [], si: 0, ri: 0 }; fiberMap.set(k, f); } return f; };
 mock.module("react", () => ({ ...R, useId: () => "pm-id", useEffect: () => {}, useLayoutEffect: () => {}, useSyncExternalStore: (_s, g) => g(), useRef: (init) => { const f = getF(curKey); return (f.r[f.ri++] ??= { current: init }); }, useState: (init) => { const f = getF(curKey), i = f.si++; if (!(i in f.s)) f.s[i] = typeof init === "function" ? init() : init; return [f.s[i], (v) => { f.s[i] = typeof v === "function" ? v(f.s[i]) : v; }]; } }));
 const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
@@ -315,9 +314,7 @@ mock.module("@tanstack/react-query", () => ({ ...RQ, useQueryClient: () => ({ in
 mock.module("@/client", () => ({ ...CL, CollabService: { ...CL.CollabService, previewCollabGoalPublish: async () => ({ data: previewData }), publishCollabGoal: async (req) => (calls.publish.push(req), { data: { goal: { id: "g1", status: "active" }, patches: [{ id: "p1" }], rejection_mode: req.body.rejection_mode, unassigned_work_ids: ["w2"] } }) } }));
 const [{ PublishPlanModal }, { StageColumn }, zhCollab, enCollab] = await Promise.all([import("./src/components/PlanCanvas/PublishPlanModal.tsx"), import("./src/components/PlanCanvas/StageColumn.tsx"), import("./src/i18n/locales/zh-CN/collab.json"), import("./src/i18n/locales/en/collab.json")]);
 deepEqual(Object.keys(zhCollab.default.publishModal).sort(), Object.keys(enCollab.default.publishModal).sort());
-const walk = (n, fn) => { if (n && typeof n === "object") { if (Array.isArray(n)) n.forEach((c) => walk(c, fn)); else { fn(n); walk(n.props?.children, fn); } } };
-const byId = (n, id) => { let r = null; walk(n, (e) => { if (!r && e.props?.["data-testid"] === id) r = e; }); return r; };
-const expandAll = (n, path = "m") => { if (!n || typeof n !== "object") return n; if (Array.isArray(n)) return n.map((c, i) => expandAll(c, path + "[" + i + "]")); if (typeof n.type === "function") { const fk = path + ":" + (n.type.name || "f"); const prev = curKey; curKey = fk; const f = getF(fk); f.si = 0; f.ri = 0; const out = n.type(n.props); curKey = prev; return expandAll(out, fk); } return n.props?.children !== undefined ? { ...n, props: { ...n.props, children: expandAll(n.props.children, path) } } : n; };
+const walk = (n, fn) => { if (n && typeof n === "object") { if (Array.isArray(n)) n.forEach((c) => walk(c, fn)); else { fn(n); walk(n.props?.children, fn); } } }, byId = (n, id) => { let r = null; walk(n, (e) => { if (!r && e.props?.["data-testid"] === id) r = e; }); return r; }, expandAll = (n, path = "m") => { if (!n || typeof n !== "object") return n; if (Array.isArray(n)) return n.map((c, i) => expandAll(c, path + "[" + i + "]")); if (typeof n.type === "function") { const fk = path + ":" + (n.type.name || "f"); const prev = curKey; curKey = fk; const f = getF(fk); f.si = 0; f.ri = 0; const out = n.type(n.props); curKey = prev; return expandAll(out, fk); } return n.props?.children !== undefined ? { ...n, props: { ...n.props, children: expandAll(n.props.children, path) } } : n; };
 const renderModal = () => { curKey = "root"; const f = getF(curKey); f.si = 0; f.ri = 0; return expandAll(PublishPlanModal({ orgId: "o1", goalId: "g1", goalTitle: "采购试点", expectedRevision: 4, open: true, onOpenChange: () => {}, onPublished: (g) => calls.onPub.push(g) })); };
 let tree = renderModal(), html = renderToStaticMarkup(tree);
 equal(["发出「采购试点」？", "本人同意才算数", "需 韩霁 同意", "其他部门", "带教 程野", "灰度发布", "郑岚在 2026-12-21 将达到 130%", "collab."].every((s, idx) => idx < 7 ? html.includes(s) : !html.includes(s)) && byId(tree, "publish-plan-submit-btn").props.disabled, true);
@@ -337,10 +334,10 @@ deepEqual(calls.publish[0], { path: { org_id: "o1", goal_id: "g1" }, body: { rej
 const mHtml = renderToStaticMarkup(expandAll(StageColumn({ stage: { id: "st-1", title: "阶段1", stage_goal: "", window_start: "2026-12-14", window_end: "2026-12-25", sort_order: 0, work_ids: ["wm-1"] }, stageIndex: 0, works: [{ id: "wm-1", title: "接口开发", deliverable: "d", window_start: "2026-12-14", window_end: "2026-12-18", status: "planned", allocation_percent: 40, work_kind: "execution" }], commitmentsByWorkId: new Map([["wm-1", [{ id: "mc-1", work_id: "wm-1", employee_id: "e2", employee_name: "郑岚", role_in_work: "mentor", allocation_percent: 10, start_date: "2026-12-14", end_date: "2026-12-18", status: "active", person_redacted: false }]]]), assessments: {}, projectStart: "2026-12-14", projectEnd: "2026-12-25", editable: false, selectedWorkId: null, onSaveStage: () => {}, onAddWork: () => {}, onSelectWork: () => {}, onDropPerson: () => {}, onToggleMentor: () => {}, onExtendProject: () => {} })));
 equal(calls.onPub[0]?.status === "active" && mHtml.includes("待指派") && mHtml.includes("郑岚带") && mHtml.includes("0.5"), true);
 `
-    const res = spawnSync(process.execPath, ["-e", script], {
+    const r = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,
       encoding: "utf8",
     })
-    equal(res.status, 0, res.stderr || res.stdout)
+    equal(r.status, 0, r.stderr || r.stdout)
   })
 })
