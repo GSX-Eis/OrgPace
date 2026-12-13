@@ -1373,7 +1373,7 @@ def test_materialized_draft_inherits_source_scope_shrink(
         "relation": {
             "relation_id": str(u()),
             "relation_type": "person_collaboration",
-            "source_id": str(ow.eid),
+            "source_id": str(env.refs["emp_a"].eid),
             "target_id": str(env.refs["emp_b1"].eid),
             "kind": "handoff",
             "work_id": wid,
@@ -1406,6 +1406,7 @@ def test_materialized_draft_inherits_source_scope_shrink(
     )
     db.commit()
     dg = queries.bot_draft_goal_id(env.oid, cid)
+    ea_row = db.get_one(om.Employee, env.refs["emp_a"].eid)
     try:
         assert (
             client.post(
@@ -1419,7 +1420,29 @@ def test_materialized_draft_inherits_source_scope_shrink(
             x["id"] for x in _get(client, env, "owner", "/goals").json()
         }
         assert _get(client, env, "owner", f"/goals/{dg}").status_code == 403
+        _set_mode(db, env.oid, enabled=True, vis="open")
+        ea_row.employment_status = om.EmploymentStatus.INACTIVE
+        db.add(ea_row)
+        db.commit()
+        assert str(dg) not in {
+            x["id"] for x in _get(client, env, "owner", "/goals").json()
+        }
+        assert _get(client, env, "owner", f"/goals/{dg}").status_code == 403
+        goal_obj = db.get_one(cm.CollabGoal, dg)
+        emps_m, u_m = queries._people(db, env.oid)
+        for scope_k in ("collab_read_employee_ids", "read_employee_ids"):
+            g_one = goal_obj.model_copy(
+                update={"draft_source_scope": {scope_k: [str(ea_row.id)]}}
+            )
+            assert (
+                queries._can_access_draft_goal(
+                    p_ow, g_one, queries.cp.VisibilityMode.OPEN, emps_m, u_m
+                )
+                is False
+            )
     finally:
+        ea_row.employment_status = om.EmploymentStatus.ACTIVE
+        db.add(ea_row)
         _set_mode(db, env.oid, enabled=True, vis="department_scoped")
         for t, c in (
             (bm.BotMessage, bm.BotMessage.session_id == bs.id),

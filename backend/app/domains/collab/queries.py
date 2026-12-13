@@ -17,7 +17,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool
 from sqlmodel import Session, col, select
 
-from app.authz.policies import manages_department
+from app.authz.policies import can_view_employee, manages_department
 from app.authz.principal import Principal
 from app.domains import scheduling_core as sc
 from app.domains.audit.models import ActorKind
@@ -565,17 +565,17 @@ def _can_access_draft_goal(
             return False
         cs = _uids(ss.get("collab_read_employee_ids"))
         if cs is not None and any(
-            e is None or not _can(p, vis, emps.get(e), False) for e in cs
+            (ce := emps.get(e) if e is not None else None) is None
+            or ce.employment_status != om.EmploymentStatus.ACTIVE
+            or not _can(p, vis, ce, False)
+            for e in cs
         ):
             return False
         rs = _uids(ss.get("read_employee_ids", ss.get("visible_employee_ids")))
         if rs is not None:
             if any(
                 (re := emps.get(e) if e is not None else None) is None
-                or (
-                    re.id != p.employee_id
-                    and not manages_department(p, re.department_id)
-                )
+                or not can_view_employee(p, re)
                 for e in rs
             ):
                 return False
