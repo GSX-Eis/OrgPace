@@ -2010,14 +2010,14 @@ def test_nere2534_c1_c5_propose_diff_compare_confirm_and_undo(
         with db.begin_nested() as savepoint, monkeypatch.context() as m:
             from app.domains.capacity import models as cap
 
-            b2_id = env.users["emp_b2"][1]
-            db.exec(
-                select(cap.CapacityWeek).where(
-                    cap.CapacityWeek.org_id == env.oid,
-                    cap.CapacityWeek.employee_id == b2_id,
-                    cap.CapacityWeek.week_start == W1,
-                )
-            ).one().other_percent = 55
+            own_eid = own.employee_id
+            _ins(
+                db,
+                env.oid,
+                cap.CapacityWeek,
+                "employee_id week_start other_percent confirmed_by_user_id",
+                (own_eid, W1, 55, env.users["admin"][0]),
+            )
             w_ex_row = db.get(cm.CollabWork, w_ex)
             assert w_ex_row is not None
             w_ex_row.allocation_percent = 10
@@ -2030,8 +2030,8 @@ def test_nere2534_c1_c5_propose_diff_compare_confirm_and_undo(
             )
             db.flush()
             dm = queries.MentorRecommendationOut(
-                mentor_employee_id=b2_id,
-                mentor_name="合成乙二",
+                mentor_employee_id=own_eid,
+                mentor_name="合成负责人",
                 mentor_days_per_week=0.5,
                 mentor_checked=True,
             )
@@ -2384,6 +2384,7 @@ def test_nere2534_c2_c3_web_only_channel_mcp_and_principal_isolation(
                 {
                     "upsert_relations": [
                         {
+                            "id": str(u()),
                             "relation_kind": "person_collaboration",
                             "work_id": str(w_nest_p),
                             "source_employee_id": str(ea_id),
@@ -2398,6 +2399,7 @@ def test_nere2534_c2_c3_web_only_channel_mcp_and_principal_isolation(
                 {
                     "upsert_relations": [
                         {
+                            "id": str(u()),
                             "relation_kind": "work_dependency",
                             "source_work_id": str(wid),
                             "target_work_id": str(w_nest_p),
