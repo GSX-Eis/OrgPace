@@ -6,7 +6,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import JsonValue
-from sqlalchemy import false, func
+from sqlalchemy import false, func, update
 from sqlmodel import Session, col, select
 
 from app.authz.policies import employee_scope_clause
@@ -254,18 +254,21 @@ def list_unsubmitted_collab_drafts(
 def bind_session_goal(
     db: Session, principal: Principal, card_id: UUID, goal_id: UUID
 ) -> UUID | None:
-    """Bind owning BotSession to materialized goal_id if unset or already matching."""
+    """Atomically bind owning BotSession to materialized goal_id if unset or matching."""
     if not (hits := _scoped_collab_cards(db, principal, card_id)):
         return None
     sid = hits[0][0]
-    if (sess := db.get(BotSession, sid)) is None or (
-        sess.goal_id is not None and sess.goal_id != goal_id
-    ):
-        return None
-    if sess.goal_id is None:
-        sess.goal_id = goal_id
-        db.add(sess)
-    return sid
+    stmt = (
+        update(BotSession)
+        .where(
+            col(BotSession.org_id) == principal.org_id,
+            col(BotSession.id) == sid,
+            (col(BotSession.goal_id).is_(None)) | (col(BotSession.goal_id) == goal_id),
+        )
+        .values(goal_id=goal_id)
+        .returning(col(BotSession.id))
+    )
+    return db.execute(stmt).scalar_one_or_none()
 
 
 def list_messages(

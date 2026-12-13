@@ -1068,16 +1068,20 @@ def test_c1_to_c6_stage_patch_legacy_and_bot_drafts(
         assert ok.json()["stages"][0]["work_ids"] == [str(wid)]
         ds = next(x for x in ok.json()["works"] if x["id"] == str(wid))["draft_spec"]
         assert ok.json()["has_redacted_cross_department"] is True
-        assert ds["candidate_id"] is None and ds["person_redacted"] is True
-        assert (
-            ds["assignments"][0]["employee_id"] is None
-            and ds["assignments"][0]["person_redacted"] is True
-        )
-        assert (
-            ds["relations"][0]["source_id"] == ea
-            and ds["relations"][0]["target_id"] is None
-            and ds["relations"][0]["person_redacted"] is True
-        )
+        assert str(gid) not in {
+            x["project_id"]
+            for x in _get(client, env, "owner", "/dispatch-overview").json()[
+                "project_loads"
+            ]
+        }
+        assert ds == {
+            "candidate_id": None,
+            "person_redacted": True,
+            "assignments": [{"person_redacted": True}],
+            "relations": [
+                {"relation_type": "person_collaboration", "person_redacted": True}
+            ],
+        }
         wl1 = wl()
         assert (
             wl1["person_weeks"] == wl0["person_weeks"]
@@ -1107,6 +1111,18 @@ def test_c1_to_c6_stage_patch_legacy_and_bot_drafts(
         assert rem.status_code == 200 and {str(sid), str(wid), str(c_id)}.isdisjoint(
             {x["id"] for x in rem.json()["works"]}
         )
+        bad = wk | {"draft_spec": {"candidate_id": 42}}
+        assert pt({"upsert_works": [bad]}).status_code == 422
+        assert _get(client, env, "owner", f"/goals/{gid}").status_code == 200
+        for shrunk in (
+            Principal(ActorKind.USER, env.oid, ow.uid, ow.eid, False, frozenset()),
+            Principal(
+                ActorKind.USER, env.oid, ow.uid, ow.eid, False, frozenset({env.da_s})
+            ),
+        ):
+            assert all(x.id != gid for x in queries.list_goals(shrunk, db))
+            with pytest.raises(CollabForbidden):
+                queries.get_goal_detail(shrunk, db, gid)
         assert str(dg) not in {
             x["id"]
             for x in _get(
@@ -1154,6 +1170,26 @@ def test_c1_to_c6_stage_patch_legacy_and_bot_drafts(
             assert r_dup.status_code == 409 and r_dup.json()["detail"][
                 "goal_id"
             ] == str(dg)
+        p_url = f"{env.url}/goals/{dg}"
+        invalid = client.patch(
+            p_url,
+            headers=ow.hdr,
+            json={
+                "upsert_works": [
+                    base | {"id": w1b, "parent_work_id": w1b},
+                    base | {"id": str(u())},
+                ]
+            },
+        )
+        assert invalid.status_code == 422
+        deleted = client.patch(p_url, headers=ow.hdr, json={"delete_work_ids": [w1b]})
+        assert deleted.status_code == 200
+        assert [x["id"] for x in deleted.json()["works"]] == [w2b]
+        assert deleted.json()["relations"] == []
+        w2_row = db.get_one(cm.CollabWork, UUID(w2b))
+        w2_row.draft_spec = {"candidate_id": 42, "mentor_employee_id": 99}
+        db.commit()
+        assert _get(client, env, "owner", f"/goals/{dg}").status_code == 200
         with pytest.raises(CollabForbidden):
             queries.materialize_bot_draft(
                 p_ow,
@@ -1215,29 +1251,97 @@ def test_grouped_draft_lists_new_plan_in_either_order() -> None:
     }
     for members in ([old, new], [new, old]):
         row = queries._bot_draft_summary(p, {}, u(), u(), ts, {"members": members})
-        assert row is not None and (row.title, row.stage_count) == ("New plan", 1)
+        assert row is not None and (
+            row.title,
+            row.stage_count,
+            row.draft_is_group,
+        ) == ("New plan", 1, True)
+
+
+def test_materialize_does_not_consume_mixed_patch_group(env: _Env, db: Session) -> None:
+    from fastapi import HTTPException
+
+    ow = env.refs["owner"]
+    p = Principal(ActorKind.USER, env.oid, ow.uid, ow.eid, False, frozenset({env.da}))
+    old = {
+        "goal_id": str(env.gid),
+        "ops": [{"op": "remove_work", "work_id": str(env.w1)}],
+    }
+    start, end = W1.isoformat(), W1_E.isoformat()
+    new = {
+        "new_goal": {"title": "New plan", "target_start": start, "target_end": end},
+        "ops": [
+            {
+                "op": "add_work",
+                "work": {
+                    "work_id": str(u()),
+                    "goal_id": "new",
+                    "title": "New work",
+                    "deliverable": "",
+                    "window_start": start,
+                    "window_end": end,
+                },
+            }
+        ],
+    }
+    try:
+        with pytest.raises(HTTPException) as exc:
+            queries.materialize_bot_draft(p, db, u(), {}, {"members": [old, new]})
+        assert exc.value.status_code == 422
+    finally:
+        db.rollback()
 
 
 def test_binding_does_not_report_session_still_linked_to_other_plan(
-    monkeypatch: pytest.MonkeyPatch,
+    env: _Env, db: Session
 ) -> None:
-    from types import SimpleNamespace
-
+    from app.domains.bot import models as bm
     from app.domains.bot import store as bot_store
 
-    sid, first, second = u(), u(), u()
-    sess = SimpleNamespace(goal_id=first)
-
-    class _FakeDb:
-        def get(self, _model: Any, key: UUID) -> Any:
-            return sess if key == sid else None
-
-        def add(self, _obj: Any) -> None:
-            raise AssertionError("should not mutate bound session")
-
-    p = Principal(ActorKind.USER, u(), u(), u(), True, frozenset())
-    monkeypatch.setattr(
-        bot_store, "_scoped_collab_cards", lambda *a: [(sid, u(), None, {}, {})]
+    ow = env.refs["owner"]
+    p = Principal(ActorKind.USER, env.oid, ow.uid, ow.eid, False, frozenset({env.da}))
+    bs = bot_store.create_session(db, p)
+    c1, c2 = u(), u()
+    g1, g2 = u(), u()
+    for gid in (g1, g2):
+        db.add(
+            cm.CollabGoal(
+                id=gid,
+                org_id=env.oid,
+                title=f"G-{gid.hex[:4]}",
+                target_start=W1,
+                target_end=W1_E,
+                owner_user_id=ow.uid,
+            )
+        )
+    db.flush()
+    scp = bot_store.session_scope(db, p)
+    bot_store.append_message(
+        db,
+        bs,
+        "assistant",
+        {
+            "messages": [
+                {"type": "capacity_card", "kind": "collab_patch", "card_id": str(c1)},
+                {"type": "capacity_card", "kind": "collab_patch", "card_id": str(c2)},
+            ],
+            "collab_draft_payloads": {str(c1): {}, str(c2): {}},
+            "scope": scp,
+        },
     )
-    assert bot_store.bind_session_goal(_FakeDb(), p, u(), second) is None  # type: ignore[arg-type]
-    assert sess.goal_id == first
+    db.commit()
+    try:
+        assert bot_store.bind_session_goal(db, p, c1, g1) == bs.id
+        assert bot_store.bind_session_goal(db, p, c1, g1) == bs.id
+        assert bot_store.bind_session_goal(db, p, c2, g2) is None
+        db.commit()
+        db.expire_all()
+        assert db.get_one(bm.BotSession, bs.id).goal_id == g1
+    finally:
+        for t, c in (
+            (bm.BotMessage, bm.BotMessage.session_id == bs.id),
+            (bm.BotSession, bm.BotSession.id == bs.id),
+            (cm.CollabGoal, col(cm.CollabGoal.id).in_([g1, g2])),
+        ):
+            db.exec(t.__table__.delete().where(c))  # type: ignore[attr-defined]
+        db.commit()

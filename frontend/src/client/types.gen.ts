@@ -4251,6 +4251,10 @@ export type GoalDetail = {
    */
   draft_card_id?: string | null
   /**
+   * Draft Is Group
+   */
+  draft_is_group?: boolean
+  /**
    * Bot Session Id
    */
   bot_session_id?: string | null
@@ -4580,6 +4584,10 @@ export type GoalSummary = {
    * Draft Card Id
    */
   draft_card_id?: string | null
+  /**
+   * Draft Is Group
+   */
+  draft_is_group?: boolean
   /**
    * Bot Session Id
    */

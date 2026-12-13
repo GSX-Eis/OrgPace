@@ -32,6 +32,7 @@ AUTO_EXECUTE_WHITELIST: frozenset[cm.DispatchSuggestionKind] = frozenset(
     {cm.DispatchSuggestionKind.WAKE_DOWNSTREAM}
 )
 _TERM_GOAL = (cm.GoalStatus.COMPLETED, cm.GoalStatus.CANCELLED)
+_EXCL_OVERVIEW = (*_TERM_GOAL, cm.GoalStatus.DRAFT)
 _TERM_WORK = (cm.WorkStatus.DONE, cm.WorkStatus.CANCELLED)
 
 
@@ -1502,7 +1503,7 @@ def get_dispatch_overview(
     vis = queries._setup(principal, session, org_id)
     oid, gp, now = principal.org_id, is_authorized_global_planner, utc_now()
     CG = cm.CollabGoal
-    pq = select(CG.id).where(CG.org_id == oid, col(CG.status).not_in(_TERM_GOAL))
+    pq = select(CG.id).where(CG.org_id == oid, col(CG.status).not_in(_EXCL_OVERVIEW))
     if plan_goal_id is not None:
         pq = pq.where(CG.plan_goal_id == plan_goal_id)
     if project_id is not None:
@@ -1520,7 +1521,7 @@ def get_dispatch_overview(
         ).all()
     )
     projs = sorted(
-        [p for p in locked if p.status not in _TERM_GOAL],
+        [p for p in locked if p.status not in _EXCL_OVERVIEW],
         key=lambda p: (p.created_at, p.id),
         reverse=True,
     )
