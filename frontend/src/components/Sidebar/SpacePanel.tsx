@@ -107,8 +107,11 @@ export function useWorkspaceNavigation() {
     Users,
   )
 
+  const showOnboarding =
+    isAdmin && setup.data?.all_milestones_completed !== true
+
   const groups: Record<Space, Group[]> = {
-    onboarding: isAdmin
+    onboarding: showOnboarding
       ? [
           {
             items: [
@@ -223,14 +226,14 @@ export function useWorkspaceNavigation() {
             title: t("common.nav.groups.goalsAndSchedule"),
             items: [
               {
-                title: t("common.nav.items.schedule"),
-                icon: ChartGantt,
-                to: "/plan/schedule",
-              },
-              {
                 title: t("common.nav.items.goals"),
                 icon: Target,
                 to: "/plan",
+              },
+              {
+                title: t("common.nav.items.schedule"),
+                icon: ChartGantt,
+                to: "/plan/schedule",
               },
             ],
           },
@@ -393,7 +396,7 @@ export function useWorkspaceNavigation() {
     groups: groups[space],
     active,
     destinations: {
-      onboarding: isAdmin
+      onboarding: showOnboarding
         ? {
             to: "/onboarding",
             dot: Boolean(setup.data && !setup.data.all_milestones_completed),
@@ -415,7 +418,7 @@ export function useWorkspaceNavigation() {
         : managesEmployees
           ? { to: "/employees" }
           : dictionary,
-      plan: canPlan ? { to: "/plan/schedule" } : undefined,
+      plan: canPlan ? { to: "/plan" } : undefined,
       settings: { to: "/settings" },
     },
   }

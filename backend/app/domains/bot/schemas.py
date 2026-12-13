@@ -397,7 +397,7 @@ class PlanChangeCard(BaseModel):
     consent_people: list[str] = Field(default_factory=list)
     notice_only_people: list[str] = Field(default_factory=list)
     candidate_ids: list[UUID] = Field(default_factory=list)
-    stuck_action: Literal["add_person", "delay_next_stage"] | None = None
+    stuck_action: Literal["add_person", "delay_next_stage", "shift_week"] | None = None
     change_kind: (
         Literal["add_person", "replace_person", "remove_person", "delay_next_stage"]
         | None
@@ -481,7 +481,7 @@ class TurnResponse(BaseModel):
             {
                 "type": "text",
                 "text": tr(
-                    "该历史项目草稿卡片已归档停用，请前往「目标与协作」工作台继续操作。"
+                    "该历史项目草稿卡片已归档停用，请前往「排期总览」继续操作。"
                 ),
             }
             if isinstance(m, dict) and m.get("type") == "project_draft_card"

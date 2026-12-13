@@ -86,8 +86,8 @@ class PlanStageChangeInput(_Strict):
     stage_goal: str | None = None
     window_start: IsoDate | None = None
     window_end: IsoDate | None = None
-    extend_days: int | None = Field(default=None, strict=True, ge=-180, le=180)
     shift_days: int | None = Field(default=None, strict=True, ge=-180, le=180)
+    extend_days: int | None = Field(default=None, strict=True, ge=-180, le=180)
 
 
 class PlanWorkChangeInput(_Strict):
@@ -470,6 +470,8 @@ def _propose_active_plan_changes(
     b: ProposePlanChangesInput,
     cards: list[s.Message],
     on_read: Callable[[set[str]], None] | None,
+    *,
+    work_shift_days: Mapping[UUID, int] | None = None,
 ) -> JsonValue:
     stages = list(detail.stages)
     works = [w for w in detail.works if not w.is_stage]
@@ -763,9 +765,21 @@ def _propose_active_plan_changes(
             )
             continue
 
+        w_delta = (
+            work_shift_days.get(wc.id)
+            if work_shift_days and wc.id is not None
+            else None
+        )
         wns, wne = (
-            wc.window_start or ex_w.window_start,
-            wc.window_end or ex_w.window_end,
+            (
+                ex_w.window_start + timedelta(days=w_delta),
+                ex_w.window_end + timedelta(days=w_delta),
+            )
+            if w_delta is not None
+            else (
+                wc.window_start or ex_w.window_start,
+                wc.window_end or ex_w.window_end,
+            )
         )
         w_title_chg = bool(wc.title and wc.title != ex_w.title)
         w_win_chg = (wns, wne) != (ex_w.window_start, ex_w.window_end)
@@ -790,7 +804,14 @@ def _propose_active_plan_changes(
                 if wc.allocation_percent is not None
                 else c.allocation_percent
             )
-            ns, ne = wc.window_start or c.start_date, wc.window_end or c.end_date
+            ns, ne = (
+                (
+                    c.start_date + timedelta(days=w_delta),
+                    c.end_date + timedelta(days=w_delta),
+                )
+                if w_delta is not None
+                else (wc.window_start or c.start_date, wc.window_end or c.end_date)
+            )
             if (npct, ns, ne) == (c.allocation_percent, c.start_date, c.end_date):
                 continue
             had_c_diff = True
@@ -896,7 +917,7 @@ def preview_stuck_action(
     session: BotSession,
     goal_id: UUID,
     work_id: UUID,
-    action: Literal["delay_next_stage", "add_person"],
+    action: Literal["delay_next_stage", "add_person", "shift_week"],
     *,
     exclude_candidate_ids: Sequence[UUID] = (),
 ) -> s.PlanChangeCard:
@@ -907,6 +928,7 @@ def preview_stuck_action(
     if detail.status != cm.GoalStatus.ACTIVE:
         raise HTTPException(409, tr("仅进行中计划支持卡住快速处理"))
     alert = next((a for a in detail.stuck_alerts if a.work_id == work_id), None)
+    work_shifts: dict[UUID, int] | None = None
     if action == "delay_next_stage":
         if alert is None or alert.next_stage_id is None:
             raise HTTPException(422, tr("当前没有可推后的后续阶段"))
@@ -919,6 +941,17 @@ def preview_stuck_action(
                     id=alert.next_stage_id, shift_days=max(alert.delay_days, 1)
                 )
             ],
+        )
+    elif action == "shift_week":
+        w = next((x for x in detail.works if x.id == work_id and not x.is_stage), None)
+        if w is None:
+            raise HTTPException(404, tr("未找到目标工作项"))
+        work_shifts = {work_id: 7}
+        prop = ProposePlanChangesInput(
+            action="propose_plan_changes",
+            goal_id=goal_id,
+            summary=tr("把「{title}」往后挪一周", title=w.title),
+            upsert_works=[PlanWorkChangeInput(id=work_id)],
         )
     else:
         w = next((x for x in detail.works if x.id == work_id and not x.is_stage), None)
@@ -956,7 +989,9 @@ def preview_stuck_action(
         )
     read_ids: set[str] = set()
     cards: list[s.Message] = []
-    _propose_active_plan_changes(db, p, detail, prop, cards, read_ids.update)
+    _propose_active_plan_changes(
+        db, p, detail, prop, cards, read_ids.update, work_shift_days=work_shifts
+    )
     card = cast(s.PlanChangeCard, cards[0])
     card.stuck_action = action
     assert card._plan_patch_payload is not None

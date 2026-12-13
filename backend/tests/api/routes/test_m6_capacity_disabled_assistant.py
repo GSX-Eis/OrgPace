@@ -99,7 +99,7 @@ def test_capacity_switch_updates_next_turn_prompt(
                     "协同规划与负荷功能只使用当前可用的协作图原语与个人/团队负荷工具。"
                     in prompt
                 )
-                assert "所有确认与方案接受仅限网页 /collab 完成" in prompt
+                assert "所有确认与方案接受仅限网页端完成" in prompt
                 assert DISABLED not in prompt
             else:
                 assert DISABLED in prompt

@@ -152,7 +152,7 @@ for (const trigger of ["focus", "operation", "query"] as const) {
       { token, orgId: admin.org_id },
     )
     await page.goto("/capacity")
-    const menu = page.getByRole("link", { name: "规划", exact: true })
+    const menu = page.getByRole("link", { name: "计划", exact: true })
     await expect(menu).toBeVisible()
     const adjustment = page.getByRole("dialog", { name: "申请调整" })
     const openAdjustment = async () => {
@@ -211,7 +211,7 @@ for (const trigger of ["focus", "operation", "query"] as const) {
     await expect(menu).toHaveCount(0)
     await expect(page.getByRole("alert")).toHaveCount(0)
     const collabLink = page.getByRole("link", {
-      name: "排期",
+      name: "排期总览",
       exact: true,
     })
     if (trigger === "focus") {
@@ -231,7 +231,7 @@ for (const trigger of ["focus", "operation", "query"] as const) {
         /\/plan\/schedule\?goal=g1&tab=approvals&patch=p1/,
       )
       await expect(
-        page.getByRole("heading", { name: "目标与协作", level: 1 }),
+        page.getByRole("heading", { name: "排期总览", level: 1 }),
       ).toBeVisible()
       await expect(
         page.locator(

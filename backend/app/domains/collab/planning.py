@@ -1282,7 +1282,7 @@ def list_dispatch_audits(
     if not events:
         return DispatchAuditListOut(items=(), count=0)
     emps, u_map = queries._people(session, oid)
-    placeholder = tr("跨部门协作成员（已脱敏）")
+    placeholder = tr("其他部门成员（细节已隐藏）")
     av_ctx = _build_audit_vis(principal, vis, emps, u_map, gp, placeholder)
     c_projs = {pid for e in events for pid, _ in _extract_proj_refs(e) if pid}
     c_works: set[UUID] = set()

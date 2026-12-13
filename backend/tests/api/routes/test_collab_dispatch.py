@@ -1362,7 +1362,7 @@ _LEG = ("Legacy ZH summary", "Legacy ZH reason", "Legacy ZH benefit")
             True,
             "en",
             (
-                "Cross-department dispatch suggestion (redacted)",
+                "Other department collaboration suggestion (details hidden)",
                 "Involves cross-department members; details hidden under current visibility policy",
                 "",
             ),
@@ -1372,7 +1372,7 @@ _LEG = ("Legacy ZH summary", "Legacy ZH reason", "Legacy ZH benefit")
             True,
             "zh-CN",
             (
-                "跨部门协作调度建议（已脱敏）",
+                "其他部门协作建议（细节已隐藏）",
                 "涉及跨部门成员，受当前可见范围限制暂不展示明细",
                 "",
             ),
@@ -1555,7 +1555,7 @@ def test_bilingual_dispatch_suggestions_redaction_and_inbox(
             if s["suggestion_kind"] == "critical_path_blocker"
         )
         assert "周负荷达 80%" in crit_ov_zh["reason"]
-        assert "weekly load reached 80%" in crit_ov_en["reason"]
+        assert "reached 80% weekly load" in crit_ov_en["reason"]
         for fld in ("action_summary", "reason", "expected_benefit"):
             assert not _HAN_RE.search(_strip_tokens(crit_ov_en[fld], *biz_tokens))
 
@@ -1632,7 +1632,7 @@ def test_bilingual_dispatch_suggestions_redaction_and_inbox(
         assert wake_inb
         for item in wake_inb:
             assert item.message_en is not None
-            assert "Dispatch suggestion adopted:" in item.message_en
+            assert "Change applied:" in item.message_en
             assert "moved to in progress" in item.message_en
             assert "in_progress" not in item.message_en
             assert "下游任务Beta" in item.message_en
@@ -1676,12 +1676,12 @@ def test_bilingual_dispatch_suggestions_redaction_and_inbox(
         for lang, exp_sum, exp_rsn in (
             (
                 "zh-CN",
-                "跨部门协作调度建议（已脱敏）",
+                "其他部门协作建议（细节已隐藏）",
                 "涉及跨部门成员，受当前可见范围限制暂不展示明细",
             ),
             (
                 "en",
-                "Cross-department dispatch suggestion (redacted)",
+                "Other department collaboration suggestion (details hidden)",
                 "Involves cross-department members; details hidden under current visibility policy",
             ),
         ):
@@ -1728,13 +1728,13 @@ def test_sync_suggestions_diverged_pending_consistency(
     cand_eid = eid_b if switch_cand else eid_a
     cand_name = "SecretEmpB" if switch_cand else "EmpA"
     s20_zh, _ = de.bilingual(
-        "为关键路径工作项「{title}」增派协助成员 {member}（{alloc}%）",
+        "为决定完工日的工作「{title}」增派协助成员 {member}（{alloc}%）",
         title="Task",
         member="EmpA",
         alloc=20,
     )
     sc_zh, sc_en = de.bilingual(
-        "为关键路径工作项「{title}」增派协助成员 {member}（{alloc}%）",
+        "为决定完工日的工作「{title}」增派协助成员 {member}（{alloc}%）",
         title="Task",
         member=cand_name,
         alloc=cand_alloc,
@@ -1747,8 +1747,8 @@ def test_sync_suggestions_diverged_pending_consistency(
         fingerprint="fp1",
         is_critical=True,
         action_summary=s20_zh,
-        reason="关键路径工作项存在超期风险",
-        expected_benefit="分担 20% 工作量并缓解关键路径延期风险",
+        reason="决定完工日的工作存在超期风险",
+        expected_benefit="分担 20% 工作量并缓解完工日延期风险",
         affected_project_ids=[str(pid)],
         affected_employee_ids=[str(eid_a)],
         before_snapshot={
@@ -1772,8 +1772,8 @@ def test_sync_suggestions_diverged_pending_consistency(
         "fp1",
         True,
         sc_zh,
-        "关键路径工作项存在超期风险",
-        f"分担 {cand_alloc}% 工作量并缓解关键路径延期风险",
+        "决定完工日的工作存在超期风险",
+        f"分担 {cand_alloc}% 工作量并缓解完工日延期风险",
         [str(pid)],
         [str(cand_eid)],
         {"commitments": [{"employee_id": str(cand_eid), "allocation_percent": 0}]},

@@ -1,6 +1,6 @@
 {
   "pageTitle": "AI Assistant - OrgPace",
-  "legacyCardRetired": "This legacy collaboration feasibility or project draft card has been retired. Please continue in Goals & Collab.",
+  "legacyCardRetired": "This legacy collaboration feasibility or project draft card has been retired. Please continue in Project Plans.",
   "assistantAria": "Assistant",
   "findPeopleHeading": "Find People by Capability",
   "findPeopleDesc": "Tell the assistant the capability, level, or department you need.",
@@ -117,8 +117,8 @@
     "title": "Collaboration change alert context loaded",
     "desc": "The assistant will inspect the affected goal and impact context in read-only mode to draft a minimal-disruption rescheduling card. No active commitments change until you confirm on the web.",
     "startBtn": "Start Minimal Reschedule",
-    "adminNoEmployeeDesc": "This admin account has no linked employee profile, so generating collaboration reschedule cards from the assistant is unavailable here. Please go to Goals & Collab to adjust it manually or let a collaborator with an employee profile reschedule.",
-    "goToCollabBtn": "Go to Goals & Collab",
+    "adminNoEmployeeDesc": "This admin account has no linked employee profile, so generating collaboration reschedule cards from the assistant is unavailable here. Please go to Project Plans to adjust it manually or let a collaborator with an employee profile reschedule.",
+    "goToCollabBtn": "Go to Project Plans",
     "prompt": "Please inspect the latest impact context for collaboration goal {{goalId}}{{rtEventSuffix}} and draft a minimal-disruption rescheduling confirmation card.",
     "eventRef": " (alert ref {{event}}) "
   },

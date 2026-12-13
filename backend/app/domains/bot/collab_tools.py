@@ -341,7 +341,7 @@ class PatchGroupMemberToolInput(BaseModel):
     @model_validator(mode="after")
     def _check_target(self) -> PatchGroupMemberToolInput:
         if (self.goal_id is None) == (self.new_goal is None):
-            raise ValueError(tr("必须且只能提供已有目标或新建目标草稿"))
+            raise ValueError(tr("必须且只能提供已有计划或新建计划草稿"))
         return self
 
 
@@ -360,10 +360,10 @@ class _PatchToolInputBase(BaseModel):
     def _check_mode(self) -> Self:
         if sum(x is not None for x in (self.goal_id, self.new_goal, self.members)) != 1:
             raise ValueError(
-                tr("必须且只能提供已有目标、新建目标草稿或联动提议成员列表")
+                tr("必须且只能提供已有计划、新建计划草稿或一起调整的成员列表")
             )
         if self.members is not None and self.ops is not None:
-            raise ValueError(tr("联动提议模式请在各成员内提供 ops"))
+            raise ValueError(tr("一起调整模式请在各成员内提供 ops"))
         if self.members is None and not self.ops:
             raise ValueError(tr("协作方案未包含任何实际调整"))
         return self
@@ -387,39 +387,39 @@ class SubmitPatchForConfirmationInput(_PatchToolInputBase):
     @model_validator(mode="after")
     def _check_patch_id_scope(self) -> SubmitPatchForConfirmationInput:
         if self.patch_id is not None and self.goal_id is None:
-            raise ValueError(tr("仅已有协作目标支持指定 patch_id"))
+            raise ValueError(tr("仅已有项目计划支持指定 patch_id"))
         return self
 
 
 _SPECS: tuple[tuple[str, str, type[BaseModel]], ...] = (
     (
         "inspect_people",
-        "按多维能力、经验记录数与指定时间窗周空闲查询候选人，严格受企业可见性与隐私脱敏策略约束。",
+        "按多维能力、经验记录数与指定时间窗周空闲查询候选人，严格受企业可见性与跨部门隐藏规则约束。",
         InspectPeopleInput,
     ),
     (
         "inspect_graph",
-        "只读查询协作目标、工作项、协作关联、承诺与待确认提议摘要（可带 goal_id 与 rt_event 读取授权后的预警只读上下文），员工拒绝理由对非本人脱敏为未达成。",
+        "只读查询项目计划、工作项、协作关联、承诺与待确认提议摘要（可带 goal_id 与 rt_event 读取授权后的预警只读上下文），员工拒绝理由仅本人可见，其他人看到未达成。",
         InspectGraphInput,
     ),
     (
         "analyze_output",
-        "按需输出排期 schedule、负荷 workload 或依赖与级联影响 dependency（仅 dependency 支持沙盒 ops 或 delay_work_id 推演，纯只读）。",
+        "按需输出排期 schedule、负荷 workload 或依赖与如果延期会怎样 dependency（仅 dependency 支持只读推演，纯只读）。",
         AnalyzeOutputInput,
     ),
     (
         "propose_graph_patch",
-        "沙盒推演既有目标、新建目标草稿（new_goal）或跨目标联动置换（members）的动态拆活、老带新结对建议与瓶颈诊断，纯只读不落库。",
+        "预检已有计划、新建计划草稿（new_goal）或跨项目一起调整（members）的动态拆活、老带新结对建议与缺人诊断，纯只读不落库。",
         ProposeGraphPatchInput,
     ),
     (
         "solve_schedule",
-        "对指定目标的多项工作联合求解脱敏排期建议方案，仅推演不落库，超时或无解如实回报。",
+        "对指定计划的多项工作联合求解排期建议方案，仅预检不落库，超时或无解如实回报。",
         SolveScheduleInput,
     ),
     (
         "submit_patch_for_confirmation",
-        "二次校验单目标、新建目标草稿（new_goal）或跨目标联动置换（members）方案并生成大白话网页确认卡，绝不替员工或经理写入承诺或审批决定。",
+        "二次校验单个计划、新建计划草稿（new_goal）或跨项目一起调整（members）方案并生成大白话网页确认卡，绝不替员工或经理写入承诺或审批决定。",
         SubmitPatchForConfirmationInput,
     ),
 )
@@ -681,7 +681,7 @@ def _plabel(
     emp = emps.get(pid) if (pid := _uid(raw)) is not None else None
     if _can_view(p, vis, emp) and emp is not None:
         return emp.display_name
-    return tr("跨部门协作成员（已脱敏）")
+    return tr("其他部门成员（细节已隐藏）")
 
 
 def _plain_op_summary(
@@ -709,13 +709,13 @@ def _plain_op_summary(
         if bool(c.get("person_redacted")) or not _can_view(p, vis, emp):
             out.append(
                 tr(
-                    "协作邀请：{who} 参与「{work}」（已脱敏）",
-                    who=tr("跨部门协作成员（已脱敏）"),
+                    "协作邀请：{who} 参与「{work}」（其他部门的细节已隐藏）",
+                    who=tr("其他部门成员（细节已隐藏）"),
                     work=wk,
                 )
             )
             return
-        who = emp.display_name if emp is not None else tr("跨部门协作成员（已脱敏）")
+        who = emp.display_name if emp is not None else tr("其他部门成员（细节已隐藏）")
         sd, ed = str(c.get("start_date", "")), str(c.get("end_date", ""))
         out.append(
             tr(
@@ -740,7 +740,7 @@ def _plain_op_summary(
         if not isinstance(raw, Mapping):
             continue
         if raw.get("redacted") is True:
-            out.append(tr("跨部门协作调整（已脱敏）"))
+            out.append(tr("其他部门协作调整（细节已隐藏）"))
             continue
         op = raw.get("op")
         if isinstance(op, str) and op in _STATIC_OP:
@@ -1454,7 +1454,7 @@ def _submit_patch_for_confirmation(
     )
     draft_payload: dict[str, JsonValue] = {"members": m_d, **base} if is_grp else dp_s
 
-    fields = [s.CardField(label=tr("协作目标"), value=title_str)]
+    fields = [s.CardField(label=tr("项目计划"), value=title_str)]
     if plain:
         fields.append(s.CardField(label=tr("建议调整"), value=tr("；").join(plain)))
     if clean_note:

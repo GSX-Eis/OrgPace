@@ -996,14 +996,14 @@ def _resolve_group_targets(
     allow_same_goal: bool = False,
 ) -> tuple[list[_ResolvedMember], sc.WorldGraph]:
     if len(members) < 2:
-        raise PatchInvalid(tr("联动提议组至少需要 2 个成员补丁"))
+        raise PatchInvalid(tr("一起调整至少需要 2 个项目"))
     oid, CG, seen, ex_gids = p.org_id, cm.CollabGoal, set[UUID](), list[UUID]()
     for m in members:
         if (m.goal_id is None) == (m.new_goal is None):
             raise PatchInvalid("Exactly one of goal_id or new_goal must be provided")
         if m.goal_id is not None:
             if not allow_same_goal and m.goal_id in seen:
-                raise PatchInvalid(tr("联动提议组内不能重复包含同一协作目标"))
+                raise PatchInvalid(tr("一起调整内不能重复包含同一项目计划"))
             if m.goal_id not in seen:
                 ex_gids.append(m.goal_id)
             seen.add(m.goal_id)
@@ -1265,7 +1265,7 @@ def _fail_patch(
     db.flush()
 
 
-_PATCH_INBOX_NOTICE = "你有新的协作方案待确认或审批，请前往「协作工作台」处理。"
+_PATCH_INBOX_NOTICE = "你有新的协作邀请待确认，请前往网页处理。"
 
 
 def _notify_patch_approvers(

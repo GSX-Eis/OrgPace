@@ -246,9 +246,9 @@ def _send_inbox(
     is_auto: bool,
 ) -> None:
     tmpl = (
-        "[自动执行] 调度建议已生效：{summary}（审计ID：{audit_id}）"
+        "[自动执行] 调整已生效：{summary}（记录 {audit_id}）"
         if is_auto
-        else "调度建议已采纳：{summary}（审计ID：{audit_id}）"
+        else "已采用调整：{summary}（记录 {audit_id}）"
     )
     m_zh, _ = bilingual(tmpl, summary=summary_zh, audit_id=audit_id)
     _, m_en = bilingual(tmpl, summary=summary_en, audit_id=audit_id)
@@ -693,10 +693,10 @@ def _build_candidates(
                         min_f, min(ov_cmt.allocation_percent if ov_cmt else 30, fp, 50)
                     )
                     rsn = (
-                        bilingual("关键路径工作项存在超期风险")
+                        bilingual("决定完工日的工作存在超期风险")
                         if is_od
                         else bilingual(
-                            "关键路径负责人周负荷达 {peak}%（超常规上限 {cap}%）",
+                            "决定完工日的工作负责人周负荷达 {peak}%（超平时 {cap}% 上限）",
                             peak=ov_pk,
                             cap=ov_cap,
                         )
@@ -709,14 +709,14 @@ def _build_candidates(
                             (w.id,),
                             True,
                             bilingual(
-                                "为关键路径工作项「{title}」增派协助成员 {member}（{alloc}%）",
+                                "为决定完工日的工作「{title}」增派协助成员 {member}（{alloc}%）",
                                 title=w.title,
                                 member=ce.display_name,
                                 alloc=alloc,
                             ),
                             rsn,
                             bilingual(
-                                "分担 {alloc}% 工作量并缓解关键路径延期风险",
+                                "分担 {alloc}% 工作量并缓解完工日延期风险",
                                 alloc=alloc,
                             ),
                             ce,
@@ -1433,7 +1433,7 @@ def _sug_out(
     )
     summary, reason, benefit = (
         (
-            tr("跨部门协作调度建议（已脱敏）"),
+            tr("其他部门协作建议（细节已隐藏）"),
             tr("涉及跨部门成员，受当前可见范围限制暂不展示明细"),
             "",
         )
@@ -1557,7 +1557,7 @@ def get_dispatch_overview(
     pt = planning._proj_titles(session, oid, all_pids)
     vw = frozenset(w.id for ws in wbg.values() for w in ws)
     av = planning._build_audit_vis(
-        principal, vis, ctx.emps, ctx.u_map, gp, tr("跨部门协作成员（已脱敏）")
+        principal, vis, ctx.emps, ctx.u_map, gp, tr("其他部门成员（细节已隐藏）")
     )
     return DispatchOverviewOut(
         project_loads=loads,
@@ -1619,7 +1619,7 @@ def _one_out(
         db, cm.CollabWork, oid, {row.work_id} if row.work_id else set()
     )
     av = planning._build_audit_vis(
-        principal, vis, emps, u_map, False, tr("跨部门协作成员（已脱敏）")
+        principal, vis, emps, u_map, False, tr("其他部门成员（细节已隐藏）")
     )
     return _sug_out(row, principal, vis, u_map, False, pt, av, vw)
 

@@ -8,7 +8,7 @@ import {
   collabErrorMessage,
   collabKeys,
   localIsoDate,
-} from "@/components/Collab/CollabWorkbench"
+} from "@/components/Collab/collabShared"
 import {
   buildHref,
   type CommandCenterDestination,
@@ -336,6 +336,7 @@ export function PlanListPage({
             type="button"
             variant="outline"
             size="sm"
+            className="h-auto max-w-full whitespace-normal py-1.5 text-left"
             data-testid="plan-upload-material-btn"
             onClick={() => fileRef.current?.click()}
           >

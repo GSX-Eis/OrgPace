@@ -13,22 +13,17 @@ import {
   validateCollabSearch,
   validatePlanSearch,
 } from "./contextRouting"
-import { resolveSelectedPlanGoal } from "./planUtils"
 
 const projects = [
   { id: "p1", title: "Alpha", plan_goal_id: "g1" },
   { id: "p2", title: "Beta", plan_goal_id: "g2" },
   { id: "p3", title: "Legacy", plan_goal_id: null },
 ]
-const planGoals = [{ id: "g1", title: "Q4 Growth" }]
+const planGoals = [{ id: "g1", title: "Growth Initiative" }]
 
 describe("CommandCenter contextRouting", () => {
   test("enforces all plan <-> schedule routing rules and clear/fallback", () => {
     equal(planGoalToCollabTarget("g1").href, "/plan/schedule?goal=g1")
-    equal(
-      planGoalToCollabTarget("g1", { quarter: "2026 Q4" }).href,
-      "/plan/schedule?goal=g1&quarter=2026+Q4",
-    )
     equal(projectChipToCollabTarget("p1").href, "/plan/schedule?project=p1")
     equal(
       collabBackToPlanTarget({ focusedProjectId: "p1", projects }).href,
@@ -65,14 +60,7 @@ describe("CommandCenter contextRouting", () => {
       }),
       { goal: "p3" },
     )
-    deepEqual(
-      validateCollabSearch({
-        tab: "invalid",
-        goal: "",
-        patch: "",
-      }),
-      {},
-    )
+    deepEqual(validateCollabSearch({ tab: "invalid", goal: "", patch: "" }), {})
     deepEqual(
       validateCollabSearch({
         project: "proj-1",
@@ -99,7 +87,7 @@ describe("CommandCenter contextRouting", () => {
     deepEqual(describeActiveContext(planCtx, projects, planGoals), {
       kind: "goal",
       id: "g1",
-      label: "Q4 Growth",
+      label: "Growth Initiative",
     })
     deepEqual(
       filterProjectsByContext(projects, resolveCollabContext({ projects })).map(
@@ -109,7 +97,7 @@ describe("CommandCenter contextRouting", () => {
     )
   })
 
-  test("keeps existing project and tab on schedule navigation", () => {
+  test("keeps existing project and tab on schedule navigation and strips legacy quarter params", () => {
     const ctx = resolveCollabContext({ goalParam: "p1", projects })
     const dest = projectChipToCollabTarget(ctx.focusedProjectId!, {
       tab: "approvals",
@@ -119,34 +107,19 @@ describe("CommandCenter contextRouting", () => {
     const s = dest.search && "project" in dest.search ? dest.search : undefined
     equal(s?.project, "p1")
     equal(s?.tab, "approvals")
-  })
-
-  test("overview /plan/schedule to plan does not inherit project and project chip keeps query context", () => {
-    equal(collabBackToPlanTarget({ projects }).to, "/plan")
-    const r = resolveCollabContext({ routeProjectId: "p1", projects })
-    deepEqual([r.focusedProjectId, r.source], ["p1", "project-route"])
-    equal(
-      projectChipToCollabTarget("p1", { q: "Beta" }).href,
-      "/plan/schedule?project=p1&q=Beta",
+    deepEqual(
+      validateCollabSearch({ audit: "aud-123", quarter: "2027 Q1", q: "a" }),
+      {
+        audit: "aud-123",
+        q: "a",
+      },
     )
-    equal(
-      planGoalToCollabTarget("g1", { quarter: "2026 Q4" }).href,
-      "/plan/schedule?goal=g1&quarter=2026+Q4",
-    )
-    equal(clearContextTarget().href, "/plan/schedule")
-    const chipDest = projectChipToCollabTarget("p1", { quarter: "2026 Q4" })
-    const chipCtx = resolveCollabContext({
-      routeProjectId:
-        chipDest.to === "/plan/schedule" && chipDest.search
-          ? chipDest.search.project
-          : undefined,
-    })
-    equal(chipCtx.focusedProjectId, "p1")
-    equal(
-      filterProjectsByContext(projects, chipCtx, chipDest.search?.q).some(
-        (p) => p.id === "p1",
-      ),
-      true,
+    deepEqual(
+      validatePlanSearch({ quarter: "2026 Q4", q: "Beta", overview: "1" }),
+      {
+        q: "Beta",
+        overview: "1",
+      },
     )
   })
 
@@ -157,48 +130,6 @@ describe("CommandCenter contextRouting", () => {
     )
     const validated = validatePlanSearch(search)
     equal(validated.overview, "1")
-    const sel = resolveSelectedPlanGoal(
-      [
-        {
-          id: "o1",
-          kind: "objective",
-          quarter: "2026 Q4",
-          title: "Q4",
-          progress_percent: 0,
-          created_at: "2026-12-01T00:00:00Z",
-        },
-      ],
-      undefined,
-      { overview: validated.overview === "1" },
-    )
-    equal(sel.selectedId, undefined)
     equal(clearContextTarget().href, "/plan/schedule")
-  })
-
-  test("validates audit search param and filters projects across quarters (CB2-FE/CB3-FE)", () => {
-    deepEqual(
-      validateCollabSearch({ audit: "aud-123", quarter: "2027 Q1", q: "a" }),
-      { audit: "aud-123", quarter: "2027 Q1", q: "a" },
-    )
-    deepEqual(validateCollabSearch({ audit: "" }), {})
-    const qp = (
-      id: string,
-      plan_goal_quarter: string | null,
-      target_start: string,
-      target_end: string,
-    ) => ({ id, title: id, plan_goal_quarter, target_start, target_end })
-    const qProjects = [
-      qp("q4-bound", "2026 Q4", "2026-10-05", "2026-12-10"),
-      qp("cross-span", null, "2026-12-20", "2027-01-15"),
-      qp("q1-only", "2027 Q1", "2027-01-20", "2027-02-28"),
-      qp("q2-only", null, "2027-04-01", "2027-05-01"),
-    ]
-    const ovCtx = resolveCollabContext({ projects: qProjects })
-    const ids = (q?: string, qtr?: string) =>
-      filterProjectsByContext(qProjects, ovCtx, q, qtr).map((p) => p.id)
-    deepEqual(ids(undefined, "2026 Q4"), ["q4-bound", "cross-span"])
-    deepEqual(ids(undefined, "2027 Q1"), ["cross-span", "q1-only"])
-    deepEqual(ids("cross", "2027 Q1"), ["cross-span"])
-    deepEqual(ids(), ["q4-bound", "cross-span", "q1-only", "q2-only"])
   })
 })

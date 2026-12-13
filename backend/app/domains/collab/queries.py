@@ -222,7 +222,7 @@ class PatchPreviewInput(BaseModel):
     @pydantic.model_validator(mode="after")
     def _check_goal_target(self) -> PatchPreviewInput:
         if (self.goal_id is None) == (self.new_goal is None):
-            raise ValueError(tr("必须且只能提供已有目标或新建目标草稿"))
+            raise ValueError(tr("必须且只能提供已有计划或新建计划草稿"))
         return self
 
 
@@ -237,7 +237,7 @@ class PatchGroupMemberInput(BaseModel):
     @pydantic.model_validator(mode="after")
     def _check_goal_target(self) -> PatchGroupMemberInput:
         if (self.goal_id is None) == (self.new_goal is None):
-            raise ValueError(tr("必须且只能提供已有目标或新建目标草稿"))
+            raise ValueError(tr("必须且只能提供已有计划或新建计划草稿"))
         return self
 
 
@@ -842,7 +842,7 @@ def _active_progress(
             nm = (
                 emp.display_name
                 if emp and _can(principal, vis, emp, gp)
-                else tr("跨部门成员（已脱敏）")
+                else tr("其他部门成员（细节已隐藏）")
             )
             if nm not in pend_by_w[wid]:
                 pend_by_w[wid].append(nm)
@@ -2626,7 +2626,7 @@ def materialize_bot_draft(
         if len(group.members) > 1:
             raise HTTPException(
                 status_code=422,
-                detail="联动提议组请通过原整组确认入口提交，暂不支持拆单物化",
+                detail="一起调整的方案请通过原确认入口提交，暂不支持拆开处理",
             )
         m = group.members[0]
         tgid, ng, ops = m.goal_id, m.new_goal, m.ops
@@ -3353,7 +3353,7 @@ def get_patch_group_detail(
         org_id=org_id,
     )
     if not rows:
-        raise commit_gate.CollabNotFound(tr("未找到该协作联动提议组"))
+        raise commit_gate.CollabNotFound(tr("未找到该协作调整方案"))
     ordered = tuple(sorted(rows, key=lambda r: (r.created_at, r.id)))
     st = (
         cm.PatchStatus.PENDING
@@ -3591,7 +3591,7 @@ def _parse_draft_target(
     miss = commit_gate.CollabNotFound("未找到该协作草稿卡")
     ag, raw_ng = src.get("goal_id"), src.get("new_goal")
     if (ag is None) == (raw_ng is None):
-        raise patch_codec.PatchInvalid(tr("必须且只能提供已有目标或新建目标草稿"))
+        raise patch_codec.PatchInvalid(tr("必须且只能提供已有计划或新建计划草稿"))
     if ag is not None:
         gid, CG = commit_gate._opt_uuid(str(ag)), cm.CollabGoal
         gq = select(CG).where(CG.org_id == p.org_id, CG.id == gid)
@@ -3634,7 +3634,7 @@ def resolve_draft_card_payload(
     single, group = resolve_draft_card_request(p, db, card, draft_payload)
     if group is not None or single is None:
         raise patch_codec.PatchInvalid(
-            tr("必须且只能提供已有目标、新建目标草稿或联动提议成员列表")
+            tr("必须且只能提供已有计划、新建计划草稿或一起调整的成员列表")
         )
     return single
 
@@ -3661,10 +3661,10 @@ def resolve_draft_card_request(
         return (goal.id if goal is not None else None, ng, ops, note, el), None
     if src.get("goal_id") is not None or src.get("new_goal") is not None:
         raise patch_codec.PatchInvalid(
-            tr("必须且只能提供已有目标、新建目标草稿或联动提议成员列表")
+            tr("必须且只能提供已有计划、新建计划草稿或一起调整的成员列表")
         )
     if not isinstance(raw_ms, list) or not (2 <= len(raw_ms) <= 10):
-        raise patch_codec.PatchInvalid(tr("联动提议组至少需要 2 个成员补丁"))
+        raise patch_codec.PatchInvalid(tr("一起调整至少需要 2 个项目"))
     seen_gids, members = set[UUID](), list[PatchGroupMemberInput]()
     for rm in raw_ms:
         if not isinstance(rm, Mapping):
@@ -3672,9 +3672,7 @@ def resolve_draft_card_request(
         mg, mng = _parse_draft_target(p, db, rm)
         if mg is not None:
             if mg.id in seen_gids:
-                raise patch_codec.PatchInvalid(
-                    tr("联动提议组内不能重复包含同一协作目标")
-                )
+                raise patch_codec.PatchInvalid(tr("一起调整内不能重复包含同一项目计划"))
             seen_gids.add(mg.id)
         m_ops, m_note = _decode_draft_ops(mg, rm)
         gid = mg.id if mg is not None else None
@@ -5002,7 +5000,7 @@ def _build_publish_plan(
                 invitations.append(
                     PublishInviteItemOut(
                         **bkw,
-                        employee_name=tr("跨部门成员（已脱敏）"),
+                        employee_name=tr("其他部门成员（细节已隐藏）"),
                         person_redacted=True,
                     )
                 )
@@ -5305,7 +5303,7 @@ def get_inbox_patch_invitation(
         return (
             e.display_name
             if _can(principal, vis, e, False)
-            else tr("跨部门成员（已脱敏）")
+            else tr("其他部门成员（细节已隐藏）")
         )
 
     items: list[InboxCollabInvitationItem] = []

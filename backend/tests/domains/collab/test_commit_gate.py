@@ -1669,7 +1669,7 @@ def test_nere2015_collab_patch_inbox_lifecycle_and_privacy(tx_db: Session) -> No
             for x in my_inbox(pb, tx_db, pending_only=True).data
             if x.target_id == pr.id
         )
-        assert "Collaboration Workbench" in en_hit.message
+        assert "awaiting your confirmation on the web" in en_hit.message
 
     # 3. Partial approval closes signed-off user (and co-managers for that role) immediately.
     _dp(pb, tx_db, pr.id)

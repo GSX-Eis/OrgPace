@@ -252,7 +252,7 @@ test("work bot renders English UI, cards, and session history", async ({
   await page.getByRole("button", { name: "Send", exact: true }).click()
 
   const retiredCards = log.getByText(
-    "This legacy collaboration feasibility or project draft card has been retired. Please continue in Goals & Collab.",
+    "This legacy collaboration feasibility or project draft card has been retired. Please continue in Project Plans.",
   )
   await expect(retiredCards).toHaveCount(2)
   await expectEnglishCopy(log)

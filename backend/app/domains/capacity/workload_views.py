@@ -226,7 +226,7 @@ def workload_segments(
         svs[0].id if svs else None,
     )
     caps = {d.key: d.name for d in _q(CD, CD.schema_version_id == sid)} if sid else {}
-    fb_dept, fb_hold = tr("协作目标"), tr("协作方案")
+    fb_dept, fb_hold = tr("协作项目"), tr("协作方案")
 
     def _meta(
         owner_uid: UUID, raw_dept: UUID | None, subject: Employee

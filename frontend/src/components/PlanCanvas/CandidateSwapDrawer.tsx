@@ -9,7 +9,7 @@ import {
   type WorkCandidateOut,
   type WorkDraftAssessmentOut,
 } from "@/client"
-import { collabKeys } from "@/components/Collab/CollabWorkbench"
+import { collabKeys } from "@/components/Collab/collabShared"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import { cn } from "@/lib/utils"
 import * as H from "./planCanvasHelpers"
