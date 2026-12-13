@@ -33,12 +33,12 @@ import {
   type BlockerDrawerMode,
 } from "@/components/CommandCenter/BlockerDetailDrawer"
 import {
+  buildHref,
   COLLAB_TABS,
   type CollabSearchParams,
   type CollabTab,
   type CommandCenterDestination,
   clearContextTarget,
-  collabBackToPlanTarget,
   describeActiveContext,
   filterProjectsByContext,
   type ProjectRouteRef,
@@ -1508,15 +1508,12 @@ export function CollabWorkbench({
         dependencyOutput={dependencyOutput}
         projectLoads={projectLoads}
         suggestions={dispatchSuggestions}
-        onGoToPlanGoal={(planGoalId, projectId) =>
-          goCC(
-            collabBackToPlanTarget({
-              focusedProjectId: projectId,
-              filterPlanGoalId: planGoalId,
-              projects: allGoals,
-              search: sharedSearch,
-            }),
-          )
+        onGoToPlanGoal={(_planGoalId, projectId) =>
+          goCC({
+            to: "/plan/goal/$goalId",
+            params: { goalId: projectId },
+            href: buildHref(`/plan/goal/${encodeURIComponent(projectId)}`),
+          })
         }
         onAddWork={(projectId) => {
           setWorkProjectId(projectId)

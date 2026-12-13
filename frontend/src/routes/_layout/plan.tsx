@@ -13,10 +13,11 @@ import {
   type CommandCenterDestination,
   validatePlanSearch,
 } from "@/components/CommandCenter/contextRouting"
-import { PlanWorkspace } from "@/components/CommandCenter/PlanWorkspace"
+import { PlanCanvasShell } from "@/components/PlanCanvas/PlanCanvasShell"
+import { PlanListPage } from "@/components/PlanCanvas/PlanListPage"
+import { canManagePlans } from "@/components/PlanCanvas/planCanvasHelpers"
 import { OrgState } from "@/components/Profile/OrgState"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
-import useAuth from "@/hooks/useAuth"
 import { useOrg } from "@/hooks/useOrg"
 import i18n from "@/i18n"
 
@@ -30,41 +31,12 @@ export const Route = createFileRoute("/_layout/plan")({
 
 function PlanRouteLayout() {
   const childMatches = useChildMatches()
-  const { quarter, q, overview } = Route.useSearch()
-  const navigate = useNavigate()
   if (childMatches.length > 0) return <Outlet />
-  return (
-    <PlanShell
-      quarter={quarter}
-      q={q}
-      overview={overview}
-      onUpdateSearch={(next) =>
-        void navigate({
-          to: "/plan",
-          search: { ...next, ...(overview ? { overview } : {}) },
-        })
-      }
-    />
-  )
+  return <PlanShell />
 }
 
-export function PlanShell({
-  goalId,
-  quarter,
-  q,
-  overview,
-  focusDocs,
-  onUpdateSearch,
-}: {
-  goalId?: string
-  quarter?: string
-  q?: string
-  overview?: "1"
-  focusDocs?: boolean
-  onUpdateSearch: (next: { quarter?: string; q?: string }) => void
-}) {
+export function PlanShell({ goalId }: { goalId?: string }) {
   const { t } = useTranslation()
-  const { user } = useAuth()
   const { org, roles, managedDepartmentIds } = useOrg()
   const settings = useCapacitySettings(org?.id)
   const disabled = useCapacityDisabled(org?.id)
@@ -77,19 +49,18 @@ export function PlanShell({
 
   const go = (dest: CommandCenterDestination) =>
     void navigate(dest as Parameters<typeof navigate>[0])
-  return (
-    <PlanWorkspace
+  return goalId ? (
+    <PlanCanvasShell
+      key={`${org.id}:${goalId}`}
+      orgId={org.id}
+      goalId={goalId}
+      onNavigate={go}
+    />
+  ) : (
+    <PlanListPage
       key={org.id}
       orgId={org.id}
-      currentUserId={user?.id}
-      roles={roles}
-      managedDepartmentIds={managedDepartmentIds}
-      goalId={goalId}
-      quarter={quarter}
-      q={q}
-      overview={overview === "1"}
-      focusDocs={focusDocs}
-      onUpdateSearch={onUpdateSearch}
+      canCreate={canManagePlans(roles, managedDepartmentIds)}
       onNavigate={go}
     />
   )
