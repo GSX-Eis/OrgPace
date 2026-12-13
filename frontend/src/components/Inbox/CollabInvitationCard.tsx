@@ -13,7 +13,7 @@ import {
 import {
   collabErrorMessage,
   collabKeys,
-} from "@/components/Collab/CollabWorkbench"
+} from "@/components/Collab/collabShared"
 import { formatPlanDateRange } from "@/components/PlanCanvas/planCanvasHelpers"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import { Badge } from "@/components/ui/badge"

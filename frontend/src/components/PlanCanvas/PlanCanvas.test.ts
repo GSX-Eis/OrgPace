@@ -615,3 +615,89 @@ deepEqual(calls.feedback.map((req) => req.path.commitment_id), []);
     equal(r.status, 0, r.stderr || r.stdout)
   })
 })
+
+describe("ScheduleOverview, SpacePanel & Section 4 Jargon Sweep", () => {
+  test("renders timeline stage statuses, unknown/load heatmap, C3 redaction, conflict shift_week preview, and hides completed onboarding nav", () => {
+    const script = `import { mock } from "bun:test"; import { deepEqual, equal } from "node:assert/strict"; import { renderToStaticMarkup } from "react-dom/server"; import fs from "node:fs"; import path from "node:path";
+const [R, RQ, CL] = await Promise.all(["react", "@tanstack/react-query", "./src/client/index.ts"].map((p) => import(p)));
+const fiberMap = new Map(), calls = { preview: [], nav: [], sess: [] }; let curKey = "root", sideMessages = [], setupDone = false;
+const getF = (k) => { let f = fiberMap.get(k); if (!f) { f = { s: [], r: [], si: 0, ri: 0 }; fiberMap.set(k, f); } return f; };
+mock.module("react", () => ({ ...R, useId: () => "ov-id", useEffect: () => {}, useLayoutEffect: () => {}, useMemo: (fn) => fn(), useCallback: (fn) => fn, useSyncExternalStore: (_s, g) => g(), useRef: (init) => { const f = getF(curKey); return (f.r[f.ri++] ??= { current: init }); }, useState: (init) => { const f = getF(curKey), i = f.si++; if (!(i in f.s)) f.s[i] = typeof init === "function" ? init() : init; return [f.s[i], (v) => { f.s[i] = typeof v === "function" ? v(f.s[i]) : v; }]; } }));
+const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
+mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
+mock.module("@tanstack/react-router", () => ({ Link: (p) => R.createElement("a", p, p.children), useLocation: () => ({ pathname: "/plan", search: {} }), useNavigate: () => () => {} }));
+const schedData = {
+  visibility_mode: "department_scoped",
+  goals: [{ goal_id: "g1", title: "采购试点", target_start: "2026-12-14", target_end: "2027-01-10", status: "active" }],
+  goal_stages: { g1: [{ id: "s1", title: "阶段Done", window_start: "2026-12-14", window_end: "2026-12-20", status: "completed" }, { id: "s2", title: "阶段卡住", window_start: "2026-12-21", window_end: "2026-12-28", status: "stuck" }, { id: "s3", title: "阶段进行", window_start: "2026-12-29", window_end: "2027-01-04", status: "in_progress" }, { id: "s4", title: "阶段未始", window_start: "2027-01-05", window_end: "2027-01-10", status: "not_started" }] },
+  conflict_alerts: [{ person_id: "p2", person_name: "郑岚", week_start: "2026-12-21", total_load_percent: 120, project_count: 2, target_goal_id: "g1", target_goal_title: "采购试点", target_work_id: "w2", target_work_title: "后端接口" }],
+};
+const wkBase = { regular_used_percent: 0, elastic_used_percent: 0, regular_cap_percent: 70, elastic_cap_percent: 100, free_regular_percent: 0, used_forecast: false };
+const loadData = {
+  visibility_mode: "department_scoped", has_redacted_cross_department: true,
+  person_names: { p1: "程野", p2: "郑岚", p3: "吴棠", p4: "其他部门成员（细节已隐藏）" },
+  person_weeks: [
+    { ...wkBase, person_id: "p1", week_start: "2026-12-21", total_load_percent: 60, is_overloaded: false, is_insufficient_data: false },
+    { ...wkBase, person_id: "p2", week_start: "2026-12-21", total_load_percent: 100, is_overloaded: true, is_insufficient_data: false },
+    { ...wkBase, person_id: "p3", week_start: "2026-12-21", total_load_percent: 0, is_overloaded: false, is_insufficient_data: true },
+    { ...wkBase, person_id: "p4", week_start: "2026-12-21", total_load_percent: 85, is_overloaded: false, is_insufficient_data: false },
+  ],
+};
+mock.module("@tanstack/react-query", () => ({
+  ...RQ,
+  useQueryClient: () => ({ invalidateQueries: async () => {}, setQueryData: (_k, u) => { sideMessages = typeof u === "function" ? u(sideMessages) : u; } }),
+  useQuery: (o) => {
+    const k = o.queryKey;
+    if (k[0] === "plan-side-chat-session") return { isPending: false, isError: false, data: "s-ov" };
+    if (k[0] === "plan-side-chat-messages") return { isPending: false, isError: false, data: sideMessages };
+    if (k[2] === "goals") return { isPending: false, isError: false, data: [{ id: "g1", title: "采购试点", target_start: "2026-12-14", target_end: "2027-01-10", status: "active" }], refetch: async () => {} };
+    if (k[2] === "schedule-overview") return { isPending: false, isError: false, data: schedData, refetch: async () => {} };
+    if (k[2] === "workload-overview") return { isPending: false, isError: false, data: loadData, refetch: async () => {} };
+    return { isPending: false, isError: false, data: undefined };
+  },
+  useMutation: (o) => { const run = async (v) => o.onSuccess?.(await o.mutationFn(v), v); return { isPending: false, mutateAsync: run, mutate: (v) => void run(v) }; },
+}));
+mock.module("@/client", () => ({ ...CL, BotService: { createSession: async (req) => (calls.sess.push(req), { data: { session_id: "s-ov" } }), listMessages: async () => ({ data: [] }) }, CollabService: { ...CL.CollabService, previewStuckAction: async (req) => (calls.preview.push(req), { data: { type: "plan_change_card", stuck_action: "shift_week", card_id: "c-sw", goal_id: "g1", title: "采购试点", target_work_id: "w2", diffs: [{ label: "后端接口", kind: "summary", change_type: "updated", before: "12-21", after: "12-28" }], consent_people: [], notice_only_people: ["郑岚"], status: "pending" } }) } }));
+mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ org: { id: "o1" }, roles: ["org_admin"], employeeId: "e1" }) }));
+mock.module("@/hooks/useSetup", () => ({ useSetup: () => ({ data: { all_milestones_completed: setupDone } }) }));
+mock.module("@/hooks/useInbox", () => ({ useInbox: () => ({ data: { unread_count: 0 } }) }));
+mock.module("@/hooks/usePendingApprovals", () => ({ usePendingApprovals: () => ({ capacity: { data: { enabled: true } }, totalCount: 0 }) }));
+mock.module("@/hooks/useAssistantWorkspace", () => ({ useAssistantWorkspace: () => ({ searchMode: undefined }) }));
+
+const [{ ScheduleOverview }, { useWorkspaceNavigation }] = await Promise.all(["./src/components/PlanCanvas/ScheduleOverview.tsx", "./src/components/Sidebar/SpacePanel.tsx"].map((p) => import(p)));
+const walk = (n, fn) => { if (n && typeof n === "object") { if (Array.isArray(n)) n.forEach((c) => walk(c, fn)); else { fn(n); walk(n.props?.children, fn); } } }, byId = (n, id) => { let r = null; walk(n, (e) => { if (!r && e.props?.["data-testid"] === id) r = e; }); return r; }, expandAll = (n, path = "ov") => { if (!n || typeof n !== "object") return n; if (Array.isArray(n)) return n.map((c, i) => expandAll(c, path + "[" + i + "]")); if (typeof n.type === "function") { const fk = path + ":" + (n.type.name || "f"); const prev = curKey; curKey = fk; const f = getF(fk); f.si = 0; f.ri = 0; const out = n.type(n.props); curKey = prev; return expandAll(out, fk); } return n.props?.children !== undefined ? { ...n, props: { ...n.props, children: expandAll(n.props.children, path) } } : n; };
+const renderOv = () => { curKey = "ov-root"; const f = getF(curKey); f.si = 0; f.ri = 0; return expandAll(ScheduleOverview({ orgId: "o1", onSearchChange: () => {}, onNavigateCommandCenter: (d) => calls.nav.push(d) })); };
+const tree = renderOv(), html = renderToStaticMarkup(tree);
+equal(["排期总览", "阶段Done", "阶段卡住", "60%", "85%", "100%", "忙闲未知", "「忙闲未知」不算有空", "其他部门成员（细节已隐藏）", "AI 帮你看", "看改动", "SecretProject"].every((s, idx) => idx < 11 ? html.includes(s) : !html.includes(s)), true);
+equal(html.includes('data-load-state="unknown"') && !html.includes("bg-emerald-100 text-muted-foreground"), true);
+let stageBtn = null; walk(byId(tree, "schedule-project-timeline"), (e) => { if (!stageBtn && e.type === "button" && e.props?.["data-stage-status"]) stageBtn = e; });
+stageBtn.props.onClick();
+equal(calls.nav.at(-1)?.params?.goalId, "g1");
+await byId(tree, "schedule-conflict-preview").props.onClick();
+equal(calls.sess.at(-1)?.query?.goal_id, "g1");
+equal(calls.preview.at(-1)?.body?.action, "shift_week");
+
+const navBefore = useWorkspaceNavigation();
+equal(Boolean(navBefore.destinations.onboarding) && navBefore.destinations.plan?.to === "/plan", true);
+deepEqual(navBefore.groups[0].items.map((i) => i.title), ["项目计划", "排期总览"]);
+setupDone = true;
+const navAfter = useWorkspaceNavigation();
+equal(navAfter.destinations.onboarding, undefined);
+
+const badZh = ["泳道", "关键路径", "临界虚线", "调度指挥台", "目标与协作", "基线承诺", "软预占", "提交门", "待确认补丁", "脱敏", "瓶颈识别", "能力缺口", "变更集", "北极星", "战略视角", "人周"];
+const badEn = ["swimlane", "critical path", "command center", "baseline commitment", "soft reservation", "commit gate", "redacted", "bottleneck", "capability gap", "changeset", "north star"];
+const walkV = (o) => typeof o === "string" ? [o] : Array.isArray(o) ? o.flatMap(walkV) : o && typeof o === "object" ? Object.values(o).flatMap(walkV) : [];
+for (const ns of ["collab", "common", "inbox", "bot", "audit"]) {
+  const zhV = walkV(JSON.parse(fs.readFileSync(path.join("./src/i18n/locales/zh-CN", ns + ".json"), "utf8"))).join("\\n");
+  const enV = walkV(JSON.parse(fs.readFileSync(path.join("./src/i18n/locales/en", ns + ".json"), "utf8"))).join("\\n").toLowerCase();
+  for (const w of badZh) equal(zhV.includes(w), false, "zh " + ns + ": " + w);
+  for (const w of badEn) equal(enV.includes(w), false, "en " + ns + ": " + w);
+}
+`
+    const r = spawnSync(process.execPath, ["-e", script], {
+      cwd: frontendDir,
+      encoding: "utf8",
+    })
+    equal(r.status, 0, r.stderr || r.stdout)
+  })
+})

@@ -11,7 +11,7 @@ import {
 import {
   collabErrorMessage,
   collabKeys,
-} from "@/components/Collab/CollabWorkbench"
+} from "@/components/Collab/collabShared"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,

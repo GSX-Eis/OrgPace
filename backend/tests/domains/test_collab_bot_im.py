@@ -516,7 +516,7 @@ def test_c2_c3_propose_graph_patch_plain_summary_and_readonly(
     kw1 = (
         "拆分为 2 项",
         "老带新结对建议",
-        "跨部门协作成员（已脱敏）",
+        "其他部门成员（细节已隐藏）",
         "协作邀请",
         "延期影响提示",
         "先后顺序",
@@ -581,8 +581,8 @@ def test_c2_c3_propose_graph_patch_plain_summary_and_readonly(
         "解除协作",
         "取消一项",
         "负荷调整",
-        "跨部门协作调整（已脱敏）",
-        "跨部门协作成员（已脱敏） 参与「联调」（已脱敏）",
+        "其他部门协作调整（细节已隐藏）",
+        "其他部门成员（细节已隐藏） 参与「联调」（其他部门的细节已隐藏）",
     )
     assert all(w in a10 for w in kw2)
     assert "35%" not in a10 and W2.isoformat() not in a10
@@ -1090,7 +1090,7 @@ def test_c3_submit_patch_department_scoped_and_redacted_card(
     ds_txt, ds_off = rendering.render(ds_card)
     assert (
         ds_off == []
-        and "跨部门协作成员（已脱敏）" in ds_txt
+        and "其他部门成员（细节已隐藏）" in ds_txt
         and _INTERNAL_TERM_RE.search(ds_txt) is None
     )
     for secret in (W2.isoformat(), W2_E.isoformat(), "60%", "20%"):
@@ -1391,7 +1391,7 @@ def test_d1b_4_no_production_env_backdoor_and_4step_prompt_contract(
         "mentor_review",
         "patch_group",
         "submit_patch_for_confirmation",
-        "/collab",
+        "所有确认与方案接受仅限网页端完成",
         "get_my_workload",
         "prepare_workload_request",
         "prepare_leave",

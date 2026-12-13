@@ -7225,7 +7225,7 @@ export type PlanChangeCard = {
   /**
    * Stuck Action
    */
-  stuck_action?: "add_person" | "delay_next_stage" | null
+  stuck_action?: "add_person" | "delay_next_stage" | "shift_week" | null
   /**
    * Change Kind
    */
@@ -9547,6 +9547,48 @@ export type SaveDictionary = {
 }
 
 /**
+ * ScheduleConflictAlertOut
+ */
+export type ScheduleConflictAlertOut = {
+  /**
+   * Person Id
+   */
+  person_id: string
+  /**
+   * Person Name
+   */
+  person_name: string
+  /**
+   * Week Start
+   */
+  week_start: string
+  /**
+   * Total Load Percent
+   */
+  total_load_percent: number
+  /**
+   * Project Count
+   */
+  project_count: number
+  /**
+   * Target Goal Id
+   */
+  target_goal_id?: string | null
+  /**
+   * Target Goal Title
+   */
+  target_goal_title?: string | null
+  /**
+   * Target Work Id
+   */
+  target_work_id?: string | null
+  /**
+   * Target Work Title
+   */
+  target_work_title?: string | null
+}
+
+/**
  * ScheduleOutput
  */
 export type ScheduleOutput = {
@@ -9585,6 +9627,16 @@ export type ScheduleOutput = {
    * Goals
    */
   goals?: Array<GoalSchedule>
+  /**
+   * Goal Stages
+   */
+  goal_stages?: {
+    [key: string]: Array<ScheduleStageOut>
+  }
+  /**
+   * Conflict Alerts
+   */
+  conflict_alerts?: Array<ScheduleConflictAlertOut>
 }
 
 /**
@@ -9611,6 +9663,32 @@ export type ScheduleSegment = {
    * Weeks
    */
   weeks: Array<string>
+}
+
+/**
+ * ScheduleStageOut
+ */
+export type ScheduleStageOut = {
+  /**
+   * Id
+   */
+  id: string | null
+  /**
+   * Title
+   */
+  title: string
+  /**
+   * Window Start
+   */
+  window_start: string
+  /**
+   * Window End
+   */
+  window_end: string
+  /**
+   * Status
+   */
+  status: "completed" | "in_progress" | "stuck" | "not_started"
 }
 
 /**
@@ -9963,7 +10041,7 @@ export type StuckActionPreviewInput = {
   /**
    * Action
    */
-  action: "delay_next_stage" | "add_person"
+  action: "delay_next_stage" | "add_person" | "shift_week"
   /**
    * Exclude Candidate Ids
    */

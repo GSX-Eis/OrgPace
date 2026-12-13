@@ -450,7 +450,7 @@ def test_persisted_legacy_project_draft_card_coerces_on_history_load(
     assert zh.status_code == 200, zh.text
     zh_msgs = zh.json()[0]["payload"]["messages"]
     assert zh_msgs[0]["type"] == "text"
-    assert "目标与协作" in zh_msgs[0]["text"]
+    assert "排期总览" in zh_msgs[0]["text"]
     assert zh_msgs[1] == {"type": "text", "text": "正常保留消息"}
 
     en = client.get(
@@ -461,5 +461,5 @@ def test_persisted_legacy_project_draft_card_coerces_on_history_load(
     assert en.status_code == 200, en.text
     en_msgs = en.json()[0]["payload"]["messages"]
     assert en_msgs[0]["type"] == "text"
-    assert "Goals & Collaboration" in en_msgs[0]["text"]
+    assert "Schedule Overview" in en_msgs[0]["text"]
     assert en_msgs[1] == {"type": "text", "text": "正常保留消息"}

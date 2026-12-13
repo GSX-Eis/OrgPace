@@ -142,7 +142,7 @@ test("model re-edit clears stale test pass and governance capacity toggles works
   await expect(
     page
       .getByTestId("app-rail")
-      .getByRole("link", { name: "规划", exact: true }),
+      .getByRole("link", { name: "计划", exact: true }),
   ).toBeVisible()
   await page
     .getByTestId("app-rail")

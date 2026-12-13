@@ -52,7 +52,7 @@ def feasibility_text(card: s.FeasibilityCard) -> str:
     cap = card.allocation_cap_percent
     lines = [
         tr(
-            "{capability} · {start} 至 {end} · 常规配额 {cap}% / 弹性空间 {elastic}%",
+            "{capability} · {start} 至 {end} · 平时最多排 {cap}%，赶工最多再加 {elastic}%",
             capability=card.capability_name,
             start=card.window_start,
             end=card.window_end,
@@ -74,7 +74,7 @@ def feasibility_text(card: s.FeasibilityCard) -> str:
                 and row.elastic_headroom_percent is not None
             ):
                 load += tr(
-                    "（常规配额已用 {reg_used}%/余量 {reg_headroom}% · 弹性空间已用 {el_used}%/余量 {el_headroom}%）",
+                    "（平时已用 {reg_used}%/余量 {reg_headroom}% · 赶工已用 {el_used}%/余量 {el_headroom}%）",
                     reg_used=row.regular_used_percent,
                     reg_headroom=row.regular_headroom_percent,
                     el_used=row.elastic_used_percent,
@@ -91,7 +91,7 @@ def feasibility_text(card: s.FeasibilityCard) -> str:
                 )
         start = row.earliest_start_date or tr(
             {
-                "needs_confirmation": "待目标部门确认",
+                "needs_confirmation": "待对应部门确认",
                 "cannot_do": "近期暂无空档",
             }.get(row.conclusion, "待排期确认")
         )
@@ -131,7 +131,7 @@ def feasibility_text(card: s.FeasibilityCard) -> str:
     ):
         lines.append(
             tr(
-                "提示：预测基线由系统基于历史排期与在途工作自动估算；动用弹性空间需目标部门经理最终确认。"
+                "提示：预测负荷由系统根据历史排期自动估算；用到赶工额度需对应部门经理最终确认。"
             )
         )
     return "\n".join(lines)

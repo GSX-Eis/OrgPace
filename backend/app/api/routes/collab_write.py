@@ -400,7 +400,7 @@ class StuckActionPreviewInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     session_id: UUID
     work_id: UUID
-    action: Literal["delay_next_stage", "add_person"]
+    action: Literal["delay_next_stage", "add_person", "shift_week"]
     exclude_candidate_ids: list[UUID] = Field(default_factory=list)
 
 

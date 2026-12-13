@@ -482,8 +482,8 @@ for (const admin of [false, true]) {
           await expect.poll(rememberedSession).toBe(otherSession)
 
           if (admin) {
-            await page.getByRole("link", { name: "规划", exact: true }).click()
-            await expect(page).toHaveURL(/\/plan\/schedule/)
+            await page.getByRole("link", { name: "计划", exact: true }).click()
+            await expect(page).toHaveURL(/\/plan/)
             await page.getByRole("link", { name: /^协同/ }).click()
             await expect(page).toHaveURL(/\/assistant(?:\?|$)/)
             await expect(

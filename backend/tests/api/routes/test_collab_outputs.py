@@ -1238,3 +1238,163 @@ def test_r5_multi_project_dependency_preserves_per_project_critical_paths(
         for tbl, rid in created:
             db.exec(tbl.__table__.delete().where(col(tbl.id) == rid))  # type: ignore[attr-defined]
         db.commit()
+
+
+def test_schedule_goal_stages_and_conflict_alerts_redaction(
+    collab_env: _Env, client: TestClient, db: Session
+) -> None:
+    e, CG, CWk, CC = collab_env, cm.CollabGoal, cm.CollabWork, cm.CollabCommitment
+    created: list[tuple[type[Any], UUID]] = []
+    g1 = _mk(
+        db,
+        e.oid,
+        CG,
+        title="Visible-P1",
+        target_start=W1,
+        target_end=W2_E,
+        status=cm.GoalStatus.ACTIVE,
+        owner_user_id=e.uids[1],
+    )
+    g2 = _mk(
+        db,
+        e.oid,
+        CG,
+        title="Secret-OtherDept-P2",
+        target_start=W1,
+        target_end=W2_E,
+        status=cm.GoalStatus.ACTIVE,
+        owner_user_id=e.uids[4],
+    )
+    g3 = _mk(
+        db,
+        e.oid,
+        CG,
+        title="Secret-Hidden-P3",
+        target_start=W1,
+        target_end=W2_E,
+        status=cm.GoalStatus.ACTIVE,
+        owner_user_id=e.uids[4],
+    )
+    s1 = _mk(
+        db,
+        e.oid,
+        CWk,
+        goal_id=g1.id,
+        title="Stage1",
+        is_stage=True,
+        stage_goal="Goal1",
+        window_start=W1,
+        window_end=W1_E,
+    )
+    w1 = _mk(
+        db,
+        e.oid,
+        CWk,
+        goal_id=g1.id,
+        parent_work_id=s1.id,
+        title="W1",
+        window_start=W1,
+        window_end=W1_E,
+        allocation_percent=50,
+    )
+    w2 = _mk(
+        db,
+        e.oid,
+        CWk,
+        goal_id=g2.id,
+        title="Secret-Work-2",
+        window_start=W1,
+        window_end=W1_E,
+        allocation_percent=50,
+    )
+    w3 = _mk(
+        db,
+        e.oid,
+        CWk,
+        goal_id=g3.id,
+        title="Secret-Hidden-W3",
+        window_start=W1,
+        window_end=W1_E,
+        allocation_percent=50,
+    )
+    c1 = _mk(
+        db,
+        e.oid,
+        CC,
+        goal_id=g1.id,
+        work_id=w1.id,
+        employee_id=e.emps["a"].id,
+        allocation_percent=50,
+        start_date=W1,
+        end_date=W1_E,
+    )
+    c2 = _mk(
+        db,
+        e.oid,
+        CC,
+        goal_id=g2.id,
+        work_id=w2.id,
+        employee_id=e.emps["a"].id,
+        allocation_percent=50,
+        start_date=W1,
+        end_date=W1_E,
+    )
+    c3 = _mk(
+        db,
+        e.oid,
+        CC,
+        goal_id=g3.id,
+        work_id=w3.id,
+        employee_id=e.emps["b1"].id,
+        allocation_percent=50,
+        start_date=W1,
+        end_date=W1_E,
+    )
+    created.extend(
+        [
+            (CC, c1.id),
+            (CC, c2.id),
+            (CC, c3.id),
+            (CWk, w1.id),
+            (CWk, w2.id),
+            (CWk, w3.id),
+            (CWk, s1.id),
+            (CG, g1.id),
+            (CG, g2.id),
+            (CG, g3.id),
+        ]
+    )
+    db.commit()
+    try:
+        _set_mode(db, e.oid, enabled=True, vis="department_scoped")
+        res = _get(
+            client,
+            e,
+            "manager",
+            "/outputs/schedule",
+            window_start=W1.isoformat(),
+            window_end=W2_E.isoformat(),
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert str(g1.id) in body["goal_stages"]
+        assert str(g3.id) not in body["goal_stages"]
+        assert body["goal_stages"][str(g1.id)][0]["title"] == "Stage1"
+        alerts = [
+            a for a in body["conflict_alerts"] if a["person_id"] == str(e.emps["a"].id)
+        ]
+        assert len(alerts) == 1
+        assert alerts[0]["total_load_percent"] >= 100
+        assert alerts[0]["target_goal_id"] == str(g1.id)
+        assert "Secret-OtherDept-P2" not in str(alerts)
+        assert "Secret-Work-2" not in str(alerts)
+        assert "Secret-Hidden" not in str(body["goal_stages"])
+        assert "Secret-Hidden" not in str(body["conflict_alerts"])
+        plan_goals = _get(client, e, "manager", "/goals", plan_scope="true")
+        assert plan_goals.status_code == 200
+        assert "Secret-Hidden" not in plan_goals.text
+    finally:
+        _set_mode(db, e.oid, enabled=True, vis="department_scoped")
+        for tbl, rid in created:
+            db.exec(tbl.__table__.delete().where(col(tbl.id) == rid))  # type: ignore[attr-defined]
+        db.commit()

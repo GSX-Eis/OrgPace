@@ -11,7 +11,7 @@ import {
 import {
   collabErrorMessage,
   collabKeys,
-} from "@/components/Collab/CollabWorkbench"
+} from "@/components/Collab/collabShared"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"

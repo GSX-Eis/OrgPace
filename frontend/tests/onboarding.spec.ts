@@ -198,6 +198,13 @@ test("path 1: AI primary onboarding loop from model setup through copilot and wo
     .click()
   await expect(page).toHaveURL(/\/assistant\?mode=admin/)
   await expect(page.getByTestId("onboarding-progress-dot")).toHaveCount(0)
+  await expect(
+    page
+      .getByTestId("app-rail")
+      .getByRole("link", { name: "启动", exact: true }),
+  ).toHaveCount(0)
+  await page.goto("/onboarding")
+  await expect(page.getByText("已完成 4 / 4", { exact: true })).toBeVisible()
 })
 
 test("path 2: skip model degraded fallback, manual completion, and re-enabling AI", async ({

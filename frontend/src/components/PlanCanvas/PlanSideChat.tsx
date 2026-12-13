@@ -10,6 +10,7 @@ import {
   CollabService,
   type GoalDetail,
   type PlanAiApplyOut,
+  type ScheduleConflictAlertOut,
   type SessionMessage,
   type TurnInput,
   type TurnResponse,
@@ -22,7 +23,7 @@ import { useStreamingTurn } from "@/components/Chat/useStreamingTurn"
 import {
   collabErrorMessage,
   collabKeys,
-} from "@/components/Collab/CollabWorkbench"
+} from "@/components/Collab/collabShared"
 import { Button } from "@/components/ui/button"
 import { PlanChangeDiffCard } from "./PlanChangeDiffCard"
 
@@ -35,42 +36,54 @@ const QUICK_COMPARE = [
   { key: "mentoring", i18n: "collab.planCanvas.sideChatQuickMentoring" },
 ] as const
 
-const msgKey = (orgId: string, goalId: string, sid: string) =>
-  ["plan-side-chat-messages", orgId, goalId, sid] as const
+const msgKey = (orgId: string, scopeId: string, sid: string) =>
+  ["plan-side-chat-messages", orgId, scopeId, sid] as const
 
 export function PlanSideChat({
   orgId,
   goalId,
   detail,
-  alertCount,
+  alertCount = 0,
+  conflictAlerts = [],
   onApplied,
+  onScheduleMutated,
 }: {
   orgId: string
-  goalId: string
-  detail: GoalDetail
-  alertCount: number
-  onApplied: (updated: GoalDetail, highlightedIds: string[]) => void
+  goalId?: string
+  detail?: GoalDetail
+  alertCount?: number
+  conflictAlerts?: readonly ScheduleConflictAlertOut[]
+  onApplied?: (updated: GoalDetail, highlightedIds: string[]) => void
+  onScheduleMutated?: () => void
 }) {
   const { t } = useTranslation()
   const qc = useQueryClient()
   const [collapsed, setCollapsed] = useState(false)
   const [text, setText] = useState("")
   const [ignoredWids, setIgnoredWids] = useState<string[]>([])
+  const [ignoredConflicts, setIgnoredConflicts] = useState<string[]>([])
   const [elasticCardIds, setElasticCardIds] = useState<Set<string>>(
     () => new Set(),
   )
   const lastTurnRef = useRef<TurnResponse | null>(null)
   const stuckAddCardsRef = useRef<Set<string>>(new Set())
   const excludedByWorkRef = useRef<Map<string, string[]>>(new Map())
-  const isWatch = detail.status === "active"
-  const storageKey = `plan-side:${orgId}:${goalId}`
+  const cardTargetRef = useRef<
+    Map<string, { goalId: string; sessionId: string }>
+  >(new Map())
+  const isOverview = !goalId || !detail
+  const isWatch = !isOverview && detail.status === "active"
+  const scopeId = goalId ?? "schedule-overview"
+  const storageKey = `plan-side:${orgId}:${scopeId}`
 
   const sessionQ = useQuery({
-    queryKey: ["plan-side-chat-session", orgId, goalId] as const,
+    queryKey: ["plan-side-chat-session", orgId, scopeId] as const,
     queryFn: async () => {
       const s = (
         await BotService.createSession({
-          query: { org_id: orgId, goal_id: goalId },
+          query: goalId
+            ? { org_id: orgId, goal_id: goalId }
+            : { org_id: orgId },
         })
       ).data
       const msgs = (
@@ -79,13 +92,13 @@ export function PlanSideChat({
           query: { org_id: orgId },
         })
       ).data
-      qc.setQueryData(msgKey(orgId, goalId, s.session_id), msgs)
+      qc.setQueryData(msgKey(orgId, scopeId, s.session_id), msgs)
       return s.session_id
     },
   })
   const sessionId = sessionQ.data ?? ""
   const messagesQ = useQuery<ChatEntry[]>({
-    queryKey: msgKey(orgId, goalId, sessionId),
+    queryKey: msgKey(orgId, scopeId, sessionId),
     enabled: false,
   })
   const messages = messagesQ.data ?? []
@@ -96,7 +109,7 @@ export function PlanSideChat({
     url: (id) => `/api/v1/bot/sessions/${id}/turns?org_id=${orgId}`,
     onComplete: (id, user, response, created_at) => {
       lastTurnRef.current = response
-      qc.setQueryData<ChatEntry[]>(msgKey(orgId, goalId, id), (prev = []) => [
+      qc.setQueryData<ChatEntry[]>(msgKey(orgId, scopeId, id), (prev = []) => [
         ...prev,
         user,
         { role: "assistant", payload: response, created_at },
@@ -134,7 +147,7 @@ export function PlanSideChat({
     resultText?: string,
   ) => {
     qc.setQueryData<ChatEntry[]>(
-      msgKey(orgId, goalId, sessionId),
+      msgKey(orgId, scopeId, sessionId),
       (prev = []) =>
         prev.map((entry) =>
           "messages" in entry.payload
@@ -169,30 +182,40 @@ export function PlanSideChat({
       action: "confirm" | "cancel"
       optionKey?: "fastest" | "balanced" | "mentoring"
       allowElastic?: boolean
-    }): Promise<PlanAiApplyOut> =>
-      (
+    }): Promise<PlanAiApplyOut> => {
+      const tgt = cardTargetRef.current.get(vars.cardId)
+      const gid = tgt?.goalId ?? goalId
+      const sid = tgt?.sessionId ?? sessionId
+      if (!gid || !sid) throw new Error("Missing target goal or session")
+      return (
         await CollabService.applyPlanAiChanges({
-          path: { org_id: orgId, goal_id: goalId },
+          path: { org_id: orgId, goal_id: gid },
           body: {
-            session_id: sessionId,
+            session_id: sid,
             card_id: vars.cardId,
             action: vars.action,
             option_key: vars.optionKey ?? null,
-            expected_revision: detail.revision,
+            ...(tgt || !detail ? {} : { expected_revision: detail.revision }),
             allow_elastic: vars.allowElastic ?? false,
           },
         })
-      ).data,
+      ).data
+    },
     onSuccess: async (res, vars) => {
       updateCardStatus(
         vars.cardId,
         vars.action === "confirm" ? "confirmed" : "cancelled",
         vars.optionKey,
       )
+      const tgt = cardTargetRef.current.get(vars.cardId)
+      const gid = tgt?.goalId ?? goalId
       if (vars.action === "confirm" && res.goal) {
-        onApplied(res.goal, res.highlighted_work_ids ?? [])
+        onApplied?.(res.goal, res.highlighted_work_ids ?? [])
+        onScheduleMutated?.()
         await Promise.all([
-          qc.invalidateQueries({ queryKey: collabKeys.goal(orgId, goalId) }),
+          ...(gid
+            ? [qc.invalidateQueries({ queryKey: collabKeys.goal(orgId, gid) })]
+            : []),
           qc.invalidateQueries({ queryKey: collabKeys.goals(orgId) }),
         ])
       }
@@ -208,9 +231,12 @@ export function PlanSideChat({
           return void toast.error(t("collab.planCanvas.diffElasticPrompt"))
         }
         toast.error(t("collab.planCanvas.sideChatApplyConflict"))
-        return void qc.invalidateQueries({
-          queryKey: collabKeys.goal(orgId, goalId),
-        })
+        if (goalId) {
+          void qc.invalidateQueries({
+            queryKey: collabKeys.goal(orgId, goalId),
+          })
+        }
+        return
       }
       toast.error(collabErrorMessage(err, t) ?? t("common.errors.fallback"))
     },
@@ -218,18 +244,52 @@ export function PlanSideChat({
 
   const pushBotMsg = (msg: TurnResponse["messages"][number]) =>
     sessionId &&
-    qc.setQueryData<ChatEntry[]>(msgKey(orgId, goalId, sessionId), (p = []) => [
-      ...p,
-      { role: "assistant", payload: { messages: [msg], steps: [] } },
-    ])
+    qc.setQueryData<ChatEntry[]>(
+      msgKey(orgId, scopeId, sessionId),
+      (p = []) => [
+        ...p,
+        { role: "assistant", payload: { messages: [msg], steps: [] } },
+      ],
+    )
+
+  const conflictMut = useMutation({
+    mutationFn: async (a: ScheduleConflictAlertOut) => {
+      if (!a.target_goal_id || !a.target_work_id)
+        throw new Error("Missing target work")
+      const s = (
+        await BotService.createSession({
+          query: { org_id: orgId, goal_id: a.target_goal_id },
+        })
+      ).data
+      const card = (
+        await CollabService.previewStuckAction({
+          path: { org_id: orgId, goal_id: a.target_goal_id },
+          body: {
+            session_id: s.session_id,
+            work_id: a.target_work_id,
+            action: "shift_week",
+          },
+        })
+      ).data
+      return { card, goalId: a.target_goal_id, sessionId: s.session_id }
+    },
+    onSuccess: ({ card, goalId: tg, sessionId: ts }) => {
+      if (card.card_id)
+        cardTargetRef.current.set(card.card_id, { goalId: tg, sessionId: ts })
+      pushBotMsg({ ...card, type: "plan_change_card" })
+    },
+    onError: (err) =>
+      toast.error(collabErrorMessage(err, t) ?? t("common.errors.fallback")),
+  })
 
   const stuckMut = useMutation({
     mutationFn: async (v: {
       workId: string
       action: "delay_next_stage" | "add_person"
       excludeCandidateIds?: string[]
-    }) =>
-      (
+    }) => {
+      if (!goalId) throw new Error("Missing goalId")
+      return (
         await CollabService.previewStuckAction({
           path: { org_id: orgId, goal_id: goalId },
           body: {
@@ -241,7 +301,8 @@ export function PlanSideChat({
               : {}),
           },
         })
-      ).data,
+      ).data
+    },
     onSuccess: (card, v) => {
       if (v.action === "add_person" && card.card_id) {
         stuckAddCardsRef.current.add(card.card_id)
@@ -262,7 +323,7 @@ export function PlanSideChat({
     oldCid: string,
     wid: string | null | undefined,
     m: {
-      stuck_action?: "add_person" | "delay_next_stage" | null
+      stuck_action?: "add_person" | "delay_next_stage" | "shift_week" | null
       change_kind?:
         | "add_person"
         | "replace_person"
@@ -298,7 +359,7 @@ export function PlanSideChat({
         })
         .catch(() => {})
     }
-    const ttl = m.diffs[0]?.label ?? detail.title
+    const ttl = m.diffs[0]?.label ?? detail?.title ?? ""
     const oldBefore = m.diffs[0]?.before
     const oldAfter = m.diffs[0]?.after
     const isReplaceCard =
@@ -315,7 +376,7 @@ export function PlanSideChat({
         if (
           x.type !== "plan_change_card" ||
           x.card_id === oldCid ||
-          x.goal_id !== detail.id
+          (goalId && x.goal_id !== goalId)
         ) {
           return false
         }
@@ -394,39 +455,48 @@ export function PlanSideChat({
             className="mr-1.5 size-3.5 text-violet-600"
           />
           {t(
-            isWatch
-              ? "collab.planCanvas.sideWatchExpand"
-              : "collab.planCanvas.sideChatExpand",
+            isOverview
+              ? "collab.planCanvas.scheduleWatchExpand"
+              : isWatch
+                ? "collab.planCanvas.sideWatchExpand"
+                : "collab.planCanvas.sideChatExpand",
           )}
         </Button>
       </div>
     )
   }
 
-  const stageCount = Math.max(detail.stages?.length ?? 0, 1)
-  const workCount = (detail.works ?? []).filter((w) => !w.is_stage).length
+  const stageCount = Math.max(detail?.stages?.length ?? 0, 1)
+  const workCount = (detail?.works ?? []).filter((w) => !w.is_stage).length
   const activeAlert = isWatch
-    ? (detail.stuck_alerts ?? []).find((a) => !ignoredWids.includes(a.work_id))
+    ? (detail?.stuck_alerts ?? []).find((a) => !ignoredWids.includes(a.work_id))
     : undefined
+  const activeConflict = isOverview
+    ? conflictAlerts.find(
+        (a) => !ignoredConflicts.includes(`${a.person_id}:${a.week_start}`),
+      )
+    : undefined
+  const headerTitleKey = isOverview
+    ? "collab.planCanvas.scheduleWatchTitle"
+    : isWatch
+      ? "collab.planCanvas.sideWatchTitle"
+      : "collab.planCanvas.sideChatTitle"
+  const placeholderKey = isOverview
+    ? "collab.planCanvas.scheduleWatchPlaceholder"
+    : isWatch
+      ? "collab.planCanvas.sideWatchPlaceholder"
+      : "collab.planCanvas.sideChatPlaceholder"
 
   return (
     <aside
       data-testid="plan-side-chat"
-      aria-label={t(
-        isWatch
-          ? "collab.planCanvas.sideWatchTitle"
-          : "collab.planCanvas.sideChatTitle",
-      )}
+      aria-label={t(headerTitleKey)}
       className="flex max-h-[680px] w-full shrink-0 flex-col gap-2.5 rounded-lg border border-surface-border bg-muted/20 p-3 lg:w-80"
     >
       <div className="flex items-center justify-between border-b pb-2">
         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-800 dark:text-violet-300">
           <Sparkles aria-hidden="true" className="size-3.5" />
-          {t(
-            isWatch
-              ? "collab.planCanvas.sideWatchTitle"
-              : "collab.planCanvas.sideChatTitle",
-          )}
+          {t(headerTitleKey)}
         </span>
         <button
           type="button"
@@ -443,7 +513,64 @@ export function PlanSideChat({
           data-testid="plan-side-opening"
           className="space-y-2 rounded-lg border bg-background p-2.5"
         >
-          {isWatch ? (
+          {isOverview ? (
+            activeConflict ? (
+              <>
+                <p className="leading-5">
+                  {activeConflict.target_goal_title &&
+                  activeConflict.target_work_title
+                    ? t("collab.planCanvas.scheduleConflictMsg", {
+                        name: activeConflict.person_name,
+                        week: activeConflict.week_start.slice(5),
+                        count: activeConflict.project_count,
+                        load: activeConflict.total_load_percent,
+                        project: activeConflict.target_goal_title,
+                        work: activeConflict.target_work_title,
+                      })
+                    : t("collab.planCanvas.scheduleConflictMsgGeneric", {
+                        name: activeConflict.person_name,
+                        week: activeConflict.week_start.slice(5),
+                        load: activeConflict.total_load_percent,
+                      })}
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {activeConflict.target_goal_id &&
+                    activeConflict.target_work_id && (
+                      <button
+                        type="button"
+                        disabled={!sessionId || conflictMut.isPending}
+                        data-testid="schedule-conflict-preview"
+                        onClick={() => conflictMut.mutate(activeConflict)}
+                        className="rounded-full border border-violet-300 bg-background px-2.5 py-0.5 text-[11px] text-violet-800 hover:bg-violet-50 disabled:opacity-50"
+                      >
+                        {t("collab.planCanvas.scheduleSeeChangeBtn")}
+                      </button>
+                    )}
+                  <button
+                    type="button"
+                    data-testid="schedule-conflict-ignore"
+                    onClick={() => {
+                      setIgnoredConflicts((p) => [
+                        ...p,
+                        `${activeConflict.person_id}:${activeConflict.week_start}`,
+                      ])
+                      pushBotMsg({
+                        type: "text",
+                        text: t("collab.planCanvas.scheduleIgnoredReply"),
+                      })
+                    }}
+                    className="rounded-full border border-border bg-background px-2.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted"
+                  >
+                    {t("collab.planCanvas.scheduleNotNowBtn")}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <p className="leading-5 text-muted-foreground">
+                {t("collab.planCanvas.scheduleWatchNoAlerts")}
+              </p>
+            )
+          ) : isWatch ? (
             activeAlert ? (
               <>
                 <p className="leading-5">⚠ {activeAlert.message}</p>
@@ -505,7 +632,7 @@ export function PlanSideChat({
             <>
               <p className="leading-5">
                 {t("collab.planCanvas.sideChatOpening", {
-                  title: detail.title,
+                  title: detail?.title ?? "",
                   stages: stageCount,
                   works: workCount,
                 })}
@@ -598,17 +725,9 @@ export function PlanSideChat({
 
       <ChatComposer
         draftKey={storageKey}
-        id={`plan-side-input-${goalId}`}
-        label={t(
-          isWatch
-            ? "collab.planCanvas.sideWatchTitle"
-            : "collab.planCanvas.sideChatTitle",
-        )}
-        placeholder={t(
-          isWatch
-            ? "collab.planCanvas.sideWatchPlaceholder"
-            : "collab.planCanvas.sideChatPlaceholder",
-        )}
+        id={`plan-side-input-${scopeId}`}
+        label={t(headerTitleKey)}
+        placeholder={t(placeholderKey)}
         text={text}
         onChange={setText}
         busy={stream.isPending}

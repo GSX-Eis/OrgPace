@@ -130,7 +130,7 @@ _PROFILE_KEYWORDS = (
 
 
 def _capacity_links_message(message: str) -> s.TextMessage:
-    link = s.CardLink(label=tr("目标与协作"), href="/collab")
+    link = s.CardLink(label=tr("排期总览"), href="/collab")
     return s.TextMessage(
         text=tr(
             "{message}\n可以在「{label}」操作：{href}",

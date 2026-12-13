@@ -896,7 +896,7 @@ def preview_stuck_action(
     session: BotSession,
     goal_id: UUID,
     work_id: UUID,
-    action: Literal["delay_next_stage", "add_person"],
+    action: Literal["delay_next_stage", "add_person", "shift_week"],
     *,
     exclude_candidate_ids: Sequence[UUID] = (),
 ) -> s.PlanChangeCard:
@@ -917,6 +917,22 @@ def preview_stuck_action(
             upsert_stages=[
                 PlanStageChangeInput(
                     id=alert.next_stage_id, shift_days=max(alert.delay_days, 1)
+                )
+            ],
+        )
+    elif action == "shift_week":
+        w = next((x for x in detail.works if x.id == work_id and not x.is_stage), None)
+        if w is None:
+            raise HTTPException(404, tr("未找到目标工作项"))
+        prop = ProposePlanChangesInput(
+            action="propose_plan_changes",
+            goal_id=goal_id,
+            summary=tr("把「{title}」往后挪一周", title=w.title),
+            upsert_works=[
+                PlanWorkChangeInput(
+                    id=work_id,
+                    window_start=w.window_start + timedelta(days=7),
+                    window_end=w.window_end + timedelta(days=7),
                 )
             ],
         )

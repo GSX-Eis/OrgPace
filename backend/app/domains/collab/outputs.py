@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from typing import Literal
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -14,6 +15,8 @@ from sqlmodel import Session, col, select
 
 from app.authz.principal import Principal
 from app.domains import scheduling_core as sc
+from app.domains.audit.models import ActorKind
+from app.domains.base import utc_now
 from app.domains.capacity.models import CapacitySetting
 from app.domains.capacity.settings import require_enabled
 from app.domains.collab import graph_store, patch_codec
@@ -27,6 +30,28 @@ REDACTED_WORK_ID = "redacted"
 
 
 @dataclass(frozen=True, slots=True)
+class ScheduleStageOut:
+    id: str | None
+    title: str
+    window_start: date
+    window_end: date
+    status: Literal["completed", "in_progress", "stuck", "not_started"]
+
+
+@dataclass(frozen=True, slots=True)
+class ScheduleConflictAlertOut:
+    person_id: str
+    person_name: str
+    week_start: date
+    total_load_percent: int
+    project_count: int
+    target_goal_id: str | None = None
+    target_goal_title: str | None = None
+    target_work_id: str | None = None
+    target_work_title: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ScheduleOutput:
     visibility_mode: cp.VisibilityMode
     has_redacted_cross_department: bool = False
@@ -36,6 +61,8 @@ class ScheduleOutput:
     goal_titles: dict[str, str] = field(default_factory=dict)
     work_titles: dict[str, str] = field(default_factory=dict)
     goals: tuple[sc.GoalSchedule, ...] = ()
+    goal_stages: dict[str, tuple[ScheduleStageOut, ...]] = field(default_factory=dict)
+    conflict_alerts: tuple[ScheduleConflictAlertOut, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,6 +301,171 @@ def _k_ok(
     return len(d) >= 2 and len(sourced) >= 2 and len(all_s) >= 2
 
 
+def _schedule_stages_and_conflicts(
+    principal: Principal,
+    session: Session,
+    vis: cp.VisibilityMode,
+    emps: Mapping[UUID, om.Employee],
+    gp: bool,
+    g: sc.WorldGraph,
+    goals_out: Sequence[sc.GoalSchedule],
+    window_start: date | None,
+    window_end: date | None,
+    today: date,
+) -> tuple[
+    dict[str, tuple[ScheduleStageOut, ...]], tuple[ScheduleConflictAlertOut, ...]
+]:
+    from app.domains.collab import queries
+
+    gids = [uid for gs in goals_out if (uid := _opt_uuid(gs.goal_id)) is not None]
+    if not gids:
+        return {}, ()
+    oid = principal.org_id
+    CG, CW, CR, CC = (
+        cm.CollabGoal,
+        cm.CollabWork,
+        cm.CollabRelation,
+        cm.CollabCommitment,
+    )
+    g_rows = list(
+        session.exec(select(CG).where(CG.org_id == oid, col(CG.id).in_(gids))).all()
+    )
+    _, u_map = queries._people(session, oid)
+    pub_drafts = graph_store.published_draft_goal_ids(
+        session, oid, [r.id for r in g_rows if r.status == cm.GoalStatus.DRAFT]
+    )
+    vis_goals = (
+        queries._filter_plan_scope_goals(
+            principal, session, g_rows, pub_drafts, emps, u_map, gp
+        )
+        if principal.actor_type == ActorKind.USER and principal.user_id is not None
+        else (g_rows if gp or principal.actor_type != ActorKind.USER else [])
+    )
+    vis_gids = [gr.id for gr in vis_goals]
+    w_by_g: dict[UUID, list[cm.CollabWork]] = defaultdict(list)
+    r_by_g: dict[UUID, list[cm.CollabRelation]] = defaultdict(list)
+    c_by_g: dict[UUID, list[cm.CollabCommitment]] = defaultdict(list)
+    if vis_gids:
+        for w in session.exec(
+            select(CW)
+            .where(CW.org_id == oid, col(CW.goal_id).in_(vis_gids))
+            .order_by(col(CW.sort_order), col(CW.window_start), col(CW.id))
+        ).all():
+            w_by_g[w.goal_id].append(w)
+        for rel in session.exec(
+            select(CR).where(CR.org_id == oid, col(CR.goal_id).in_(vis_gids))
+        ).all():
+            r_by_g[rel.goal_id].append(rel)
+        for cmt in session.exec(
+            select(CC).where(CC.org_id == oid, col(CC.goal_id).in_(vis_gids))
+        ).all():
+            c_by_g[cmt.goal_id].append(cmt)
+
+    stages_map: dict[str, tuple[ScheduleStageOut, ...]] = {}
+    vis_w_info: dict[str, tuple[cm.CollabGoal, cm.CollabWork, bool]] = {}
+    for gr in vis_goals:
+        ws, rs, cs = w_by_g[gr.id], r_by_g[gr.id], c_by_g[gr.id]
+        st_out, w_meta, *_ = queries._active_progress(
+            gr, ws, rs, cs, (), today, principal=principal, vis=vis, emps=emps, gp=gp
+        )
+        can_mgr = queries._can_edit_goal_target(
+            principal, gr, vis, emps, u_map, published=gr.id in pub_drafts
+        )
+        for w in ws:
+            if (
+                not w.is_stage
+                and w.status != cm.WorkStatus.CANCELLED
+                and w_meta.get(w.id, {}).get("display_status") != "completed"
+            ):
+                vis_w_info[str(w.id)] = (gr, w, can_mgr)
+        if st_out:
+            stages_map[str(gr.id)] = tuple(
+                ScheduleStageOut(
+                    str(st.id) if st.id else None,
+                    st.title,
+                    st.window_start,
+                    st.window_end,
+                    "stuck"
+                    if any(
+                        w_meta.get(wid, {}).get("display_status") == "stuck"
+                        for wid in st.work_ids
+                    )
+                    else st.status,
+                )
+                for st in st_out
+            )
+        else:
+            fb: Literal["completed", "in_progress", "not_started"] = (
+                "completed"
+                if gr.status == cm.GoalStatus.COMPLETED
+                else (
+                    "in_progress"
+                    if gr.status == cm.GoalStatus.ACTIVE
+                    else "not_started"
+                )
+            )
+            stages_map[str(gr.id)] = (
+                ScheduleStageOut(None, gr.title, gr.target_start, gr.target_end, fb),
+            )
+
+    vis_pids = frozenset(
+        str(eid) for eid, emp in emps.items() if _can_view(principal, vis, emp, gp)
+    )
+    if not vis_pids:
+        return stages_map, ()
+    w_goal_all = {w.work_id: w.goal_id for w in g.works}
+    wk_s = window_start or today - timedelta(days=today.weekday())
+    wk_e = window_end or wk_s + timedelta(days=34)
+    wk_proj = sc.project_workload(
+        g,
+        sc.ProjectionScope(
+            person_ids=vis_pids, window_start=wk_s, window_end=wk_e, allow_elastic=True
+        ),
+    )
+    alerts, seen_p = [], set[str]()
+    for r in sorted(wk_proj.person_weeks, key=lambda x: (x.week_start, x.person_id)):
+        if r.person_id in seen_p or r.is_insufficient_data:
+            continue
+        if (
+            r.total_load_percent < (r.elastic_cap_percent or 100)
+            and not r.is_overloaded
+        ):
+            continue
+        wids = [wid for wid, pct in r.work_loads if pct > 0]
+        if len({w_goal_all[wid] for wid in wids if wid in w_goal_all}) < 2:
+            continue
+        if (pid_u := _opt_uuid(r.person_id)) is None or (
+            emp := emps.get(pid_u)
+        ) is None:
+            continue
+        seen_p.add(r.person_id)
+        hits = [vis_w_info[wid] for wid in wids if wid in vis_w_info]
+        pick = next(
+            (
+                (gr, w)
+                for gr, w, mgr in hits
+                if mgr and gr.status == cm.GoalStatus.ACTIVE
+            ),
+            None,
+        )
+        alerts.append(
+            ScheduleConflictAlertOut(
+                person_id=r.person_id,
+                person_name=emp.display_name,
+                week_start=r.week_start,
+                total_load_percent=r.total_load_percent,
+                project_count=len({gr.id for gr, _, _ in hits}),
+                target_goal_id=str(pick[0].id) if pick else None,
+                target_goal_title=pick[0].title if pick else None,
+                target_work_id=str(pick[1].id) if pick else None,
+                target_work_title=pick[1].title if pick else None,
+            )
+        )
+        if len(alerts) >= 5:
+            break
+    return stages_map, tuple(alerts)
+
+
 def get_schedule_output(
     principal: Principal,
     session: Session,
@@ -317,7 +509,31 @@ def get_schedule_output(
     wt = {w.work_id: w.title for w in g.works}
     tpw = None if redacted else proj.total_person_weeks
     tap = None if redacted else proj.total_allocated_percent_weeks
-    return ScheduleOutput(vis, redacted, tpw, tap, names, gt, wt, tuple(goals_out))
+    eff_today = (now or utc_now()).date()
+    goal_stages, conflict_alerts = _schedule_stages_and_conflicts(
+        principal,
+        session,
+        vis,
+        emps,
+        gp,
+        g,
+        goals_out,
+        window_start,
+        window_end,
+        eff_today,
+    )
+    return ScheduleOutput(
+        vis,
+        redacted,
+        tpw,
+        tap,
+        names,
+        gt,
+        wt,
+        tuple(goals_out),
+        goal_stages,
+        conflict_alerts,
+    )
 
 
 def get_workload_output(
