@@ -128,7 +128,8 @@ export function PlanChangeDiffCard({
             : d.after_allocation_percent
         const stTitle =
           px === "before"
-            ? (d.before_stage_title ?? d.stage_title)
+            ? (d.before_stage_title ??
+              (d.after_stage_title ? undefined : d.stage_title))
             : (d.after_stage_title ?? d.stage_title)
         const m = mn
           ? `, ${t("collab.planCanvas.mentorLabel", { name: mn })}`

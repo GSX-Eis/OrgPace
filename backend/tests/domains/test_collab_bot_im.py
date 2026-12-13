@@ -1902,6 +1902,15 @@ def test_fastest_preserves_nested_finish_to_start() -> None:
     assert out[s2] == (d0 + timedelta(days=5), d0 + timedelta(days=7))
 
 
+def test_plan_schedule_keeps_hidden_assignment_state() -> None:
+    from types import SimpleNamespace as NS
+
+    work = NS(
+        draft_spec={"assignments": [{"person_redacted": True}], "person_redacted": True}
+    )
+    assert plan_tools._work_spec_info(work) == ("redacted", None, None)
+
+
 def test_nere2534_c1_c5_propose_diff_compare_confirm_and_undo(
     db: Session, env: _Env, client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1948,6 +1957,48 @@ def test_nere2534_c1_c5_propose_diff_compare_confirm_and_undo(
             },
         )
         sa = store.get_or_create_goal_session(db, own, gid)
+
+        # B6: nested child moving from Stage 1 to Stage 2 preserves distinct before_stage_title & after_stage_title
+        with db.begin_nested() as savepoint:
+            child = u()
+            _ins(
+                db,
+                env.oid,
+                cm.CollabWork,
+                "id goal_id is_stage parent_work_id sort_order title deliverable window_start window_end allocation_percent",
+                (child, gid, False, w_ex, 0, "Nested work", "", W1, W1_E, 20),
+            )
+            res_mv = tools.call(
+                db,
+                own,
+                sa,
+                [],
+                "plan_canvas_ai",
+                {
+                    "action": "propose_plan_changes",
+                    "goal_id": str(gid),
+                    "summary": "Move",
+                    "upsert_works": [
+                        {
+                            "id": str(child),
+                            "stage_id": str(s2),
+                            "window_start": W2.isoformat(),
+                            "window_end": W2_E.isoformat(),
+                        }
+                    ],
+                },
+            )
+            assert isinstance(res_mv, dict) and "diffs" in res_mv
+            diff_mv = next(
+                d
+                for d in res_mv["diffs"]
+                if isinstance(d, dict) and d["work_id"] == str(child)
+            )
+            assert (diff_mv["before_stage_title"], diff_mv["after_stage_title"]) == (
+                "阶段一",
+                "阶段二",
+            )
+            savepoint.rollback()
 
         def compare() -> dict[str, Any]:
             result = tools.call(
@@ -2359,14 +2410,24 @@ def test_nere2534_c2_c3_web_only_channel_mcp_and_principal_isolation(
             and w_after2.draft_spec.get("candidate_id") == str(b1_id)
         )
 
-        s_nest, w_nest_p, w_nest_c, ea_id = u(), u(), u(), env.users["emp_a"][1]
+        s_nest, w_nest_p, w_nest_c, w_top_m, ea_id = (
+            u(),
+            u(),
+            u(),
+            u(),
+            env.users["emp_a"][1],
+        )
         mix_sp = {
+            "candidate_id": str(ea_id),
+            "candidate_name": "合成甲员工",
+            "assignments": [{"employee_id": str(b1_id), "role_in_work": "mentor"}],
+        }
+        top_only_sp = {
             "candidate_id": str(ea_id),
             "candidate_name": "合成甲员工",
             "mentor_employee_id": str(b1_id),
             "mentor_name": "合成乙一",
             "mentor_checked": True,
-            "assignments": [{"employee_id": str(b1_id), "role_in_work": "mentor"}],
         }
         _ins(
             db,
@@ -2387,22 +2448,31 @@ def test_nere2534_c2_c3_web_only_channel_mcp_and_principal_isolation(
                 W1_E,
                 {"candidate_id": str(b1_id)},
             ),
+            (w_top_m, gid, False, s_nest, 1, "顶层带教", "", W1, W1_E, top_only_sp),
         )
         db.commit()
         _propose_confirm(
             3,
             summary="清空可见人选",
-            upsert_works=[{"id": str(w_nest_p), "clear_candidate": True}],
+            upsert_works=[
+                {"id": str(w_nest_p), "clear_candidate": True},
+                {"id": str(w_top_m), "clear_candidate": True},
+            ],
         )
-        w_mix = db.get(cm.CollabWork, w_nest_p)
+        w_mix, w_top = db.get(cm.CollabWork, w_nest_p), db.get(cm.CollabWork, w_top_m)
         assert (
             w_mix is not None
             and isinstance(w_mix.draft_spec, dict)
             and w_mix.draft_spec.get("candidate_id") is None
-            and w_mix.draft_spec.get("mentor_employee_id") == str(b1_id)
-            and w_mix.draft_spec.get("mentor_name") == "合成乙一"
             and w_mix.draft_spec.get("assignments", [{}])[0].get("employee_id")
             == str(b1_id)
+        )
+        assert (
+            w_top is not None
+            and isinstance(w_top.draft_spec, dict)
+            and w_top.draft_spec.get("candidate_id") is None
+            and w_top.draft_spec.get("mentor_employee_id") == str(b1_id)
+            and w_top.draft_spec.get("mentor_name") == "合成乙一"
         )
         del_args = {
             "action": "propose_plan_changes",

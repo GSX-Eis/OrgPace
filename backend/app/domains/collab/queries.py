@@ -3720,8 +3720,15 @@ def _sync_draft_mentors(
         if w.is_stage or not isinstance(sp := w.draft_spec, Mapping):
             continue
         sp_d = dict(sp)
+        mid_ex = _opt_str_uuid(sp_d.get("mentor_employee_id"))
+        hidden_mentor = mid_ex is not None and (
+            (me_ex := emps.get(mid_ex)) is None
+            or not _can(principal, vis, me_ex, False)
+        )
         cid = _spec_candidate_id(w)
         if cid is None:
+            if hidden_mentor:
+                continue
             for k in (
                 "mentor_employee_id",
                 "mentor_name",
@@ -3739,6 +3746,8 @@ def _sync_draft_mentors(
         ):
             continue
         if sp_d.get("mentor_checked") is False:
+            if hidden_mentor:
+                continue
             for k in ("mentor_employee_id", "mentor_name", "mentor_days_per_week"):
                 sp_d.pop(k, None)
             w.draft_spec = sp_d

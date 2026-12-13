@@ -382,24 +382,46 @@ def _work_summary(
         if sp.get("mentor_checked") and isinstance(sp.get("mentor_name"), str)
         else ""
     )
-    st_lbl = (
-        f"{stage_titles[w.parent_work_id]} / "
-        if stage_titles and w.parent_work_id in stage_titles
-        else ""
+    st_key = (
+        stage_titles.get(w.id)
+        or (stage_titles.get(w.parent_work_id) if w.parent_work_id else None)
+        if stage_titles
+        else None
     )
+    st_lbl = f"{st_key} / " if st_key else ""
     return f"{st_lbl}{w.window_start}→{w.window_end} · {who}{m_txt}，{_days_label(w.allocation_percent)}"
 
 
 def _work_spec_info(
-    w: queries.GoalWorkOut,
+    w: Any,
 ) -> tuple[Literal["assigned", "unassigned", "redacted"], str | None, str | None]:
-    sp = w.draft_spec or {}
-    if isinstance(cname := sp.get("candidate_name"), str) and cname:
+    sp = getattr(w, "draft_spec", None) or {}
+    cname_raw = sp.get("candidate_name")
+    cname: str | None = cname_raw if isinstance(cname_raw, str) and cname_raw else None
+    asgs = sp.get("assignments")
+    vis_asg = (
+        next(
+            (
+                a
+                for a in asgs
+                if isinstance(a, dict)
+                and not a.get("person_redacted")
+                and (a.get("employee_id") or a.get("employee_name"))
+            ),
+            None,
+        )
+        if isinstance(asgs, list)
+        else None
+    )
+    has_red_asg = isinstance(asgs, list) and any(
+        isinstance(a, dict) and a.get("person_redacted") for a in asgs
+    )
+    if not sp.get("person_redacted") and (cname or sp.get("candidate_id")):
         st: Literal["assigned", "unassigned", "redacted"] = "assigned"
-    elif isinstance(asgs := sp.get("assignments"), list) and asgs:
-        enm = asgs[0].get("employee_name") if isinstance(asgs[0], dict) else None
+    elif vis_asg is not None:
+        enm = vis_asg.get("employee_name")
         st, cname = "assigned", enm if isinstance(enm, str) and enm else None
-    elif sp.get("person_redacted"):
+    elif sp.get("person_redacted") or has_red_asg:
         st, cname = "redacted", None
     else:
         st, cname = "unassigned", None
@@ -629,6 +651,16 @@ def _propose_plan_changes(
     after_w = {w.id: w for w in after_detail.works if not w.is_stage}
     old_st_titles = {k: v.title for k, v in st_by_id.items()}
     new_st_titles = {k: v.title for k, v in after_s.items()}
+    old_wk_st = {
+        wid: old_st_titles[sid]
+        for wid, sid in _stage_of_map(detail).items()
+        if sid in old_st_titles
+    }
+    new_wk_st = {
+        wid: new_st_titles[sid]
+        for wid, sid in _stage_of_map(after_detail).items()
+        if sid in new_st_titles
+    }
     diffs: list[s.PlanDiffItem] = []
     affected: list[str] = []
 
@@ -643,22 +675,14 @@ def _propose_plan_changes(
         ow_i: queries.GoalWorkOut | None,
         nw_i: queries.GoalWorkOut | None,
     ) -> s.PlanDiffItem:
-        bst_t = (
-            old_st_titles.get(ow_i.parent_work_id)
-            if ow_i and ow_i.parent_work_id
-            else None
-        )
-        ast_t = (
-            new_st_titles.get(nw_i.parent_work_id)
-            if nw_i and nw_i.parent_work_id
-            else None
-        )
+        bst_t = old_wk_st.get(ow_i.id) if ow_i else None
+        ast_t = new_wk_st.get(nw_i.id) if nw_i else None
         bst, bcn, bmn = _work_spec_info(ow_i) if ow_i else (None, None, None)
         ast, a_name, amn = _work_spec_info(nw_i) if nw_i else (None, None, None)
         return s.PlanDiffItem(
             label=label,
-            before=_work_summary(ow_i, old_st_titles) if ow_i else "无",
-            after=_work_summary(nw_i, new_st_titles) if nw_i else "移除",
+            before=_work_summary(ow_i, old_wk_st) if ow_i else "无",
+            after=_work_summary(nw_i, new_wk_st) if nw_i else "移除",
             work_id=nw_i.id if nw_i else None,
             kind="work",
             change_type=ct,
@@ -745,7 +769,7 @@ def _propose_plan_changes(
         ow = w_by_id.get(wid)
         if (
             ow is None
-            or _work_summary(ow, old_st_titles) != _work_summary(nw, new_st_titles)
+            or _work_summary(ow, old_wk_st) != _work_summary(nw, new_wk_st)
             or ow.title != nw.title
         ):
             highlighted.append(str(wid))
@@ -1246,15 +1270,7 @@ def _compare_plan_schedules(
         unassigned = sum(
             1
             for w in updated.works
-            if not w.is_stage
-            and not (
-                isinstance(w.draft_spec, dict)
-                and (
-                    w.draft_spec.get("candidate_id")
-                    or w.draft_spec.get("assignments")
-                    or w.draft_spec.get("person_redacted")
-                )
-            )
+            if not w.is_stage and _work_spec_info(w)[0] == "unassigned"
         )
         diffs: list[str] = []
         work_diffs: list[s.PlanCompareWorkDiff] = []
