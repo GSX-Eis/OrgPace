@@ -2063,11 +2063,11 @@ def test_nere2534_c1_c5_propose_diff_compare_confirm_and_undo(
                 "action": "propose_plan_changes",
                 "goal_id": str(gid),
                 "summary": "调整开始日期",
-                "target_start": (W1 + timedelta(days=1)).isoformat(),
+                "target_start": (W1 - timedelta(days=1)).isoformat(),
             },
         )
         c_ts = next(c for c in cards_ts if isinstance(c, schemas.PlanChangeCard))
-        assert c_ts.before_start_date == W1 and c_ts.after_start_date == W1 + timedelta(
+        assert c_ts.before_start_date == W1 and c_ts.after_start_date == W1 - timedelta(
             days=1
         )
         assert any(d.kind == "project_dates" for d in c_ts.diffs)
