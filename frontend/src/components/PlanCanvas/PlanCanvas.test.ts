@@ -25,14 +25,14 @@ const baseG = { description: "", priority: 0, origin: "web", revision: 1, create
   availFetching: false,
 };
 mockData.workCands.candidates = mockData.workCands.recommended;
-let activeGoalDetail = mockData.detail, detailState = { isPending: false, isError: false, error: null };
+let activeGoalDetail = mockData.detail, detailState = { isPending: false, isError: false, error: null }, updateGoalHandler = null;
 mock.module("@tanstack/react-query", () => ({
   ...RQ,
   useQueryClient: () => ({ invalidateQueries: async (arg) => calls.inv.push(arg) }),
   useQuery: (o) => o.queryKey[2] === "goals" ? (calls.listQueries.push(o), { isPending: false, isError: false, data: mockData.goals, refetch: async () => {} }) : o.queryKey[2] === "goal" && o.queryKey[4] === "available-people" ? { isPending: false, isFetching: Boolean(mockData.availFetching), isError: false, data: o.enabled ? mockData.availPeople : undefined } : o.queryKey[2] === "goal" && o.queryKey[4] === "work-candidates" ? { isPending: false, isError: false, data: mockData.workCands } : o.queryKey[2] === "goal" ? (calls.detailQueries.push(o), { ...(detailState.isError ? { ...detailState, data: undefined } : { isPending: false, isError: false, data: activeGoalDetail }), refetch: async () => {} }) : { isPending: false, isError: false, data: undefined },
   useMutation: (o) => ({ isPending: false, mutate: async (arg) => { o.onMutate?.(arg); try { const r = await o.mutationFn(arg); await o.onSuccess?.(r, arg); } catch (e) { o.onError?.(e, arg); } finally { o.onSettled?.(); } } }),
 }));
-mock.module("@/client", () => ({ ...CL, CollabService: { listCollabGoals: async (req) => (calls.listReq.push(req), { data: mockData.goals }), createCollabGoal: async ({ body }) => (calls.create.push(body), { data: { ...body, id: "g-created", status: "draft", revision: 1, created_at: "2026-12-13" } }), materializeCollabDraftCard: async ({ path }) => (calls.materialize.push(path.card_id), { data: { id: "g-mat-1", status: "draft" } }), getCollabGoalDetail: async (req) => (calls.detailReq.push(req), { data: activeGoalDetail }), updateCollabGoal: async (req) => (calls.update.push(req.body), { data: activeGoalDetail }), listAvailablePeople: async (req) => (calls.availReq.push(req), { data: mockData.availPeople }), listWorkCandidates: async (req) => (calls.candidatesReq.push(req), { data: mockData.workCands }) } }));
+mock.module("@/client", () => ({ ...CL, CollabService: { listCollabGoals: async (req) => (calls.listReq.push(req), { data: mockData.goals }), createCollabGoal: async ({ body }) => (calls.create.push(body), { data: { ...body, id: "g-created", status: "draft", revision: 1, created_at: "2026-12-13" } }), materializeCollabDraftCard: async ({ path }) => (calls.materialize.push(path.card_id), { data: { id: "g-mat-1", status: "draft" } }), getCollabGoalDetail: async (req) => (calls.detailReq.push(req), { data: activeGoalDetail }), updateCollabGoal: async (req) => (calls.update.push(req.body), updateGoalHandler ? updateGoalHandler(req.body) : { data: activeGoalDetail }), listAvailablePeople: async (req) => (calls.availReq.push(req), { data: mockData.availPeople }), listWorkCandidates: async (req) => (calls.candidatesReq.push(req), { data: mockData.workCands }) } }));
 const [{ PlanListPage }, { PlanCanvasShell }, H, zhCollab, enCollab] = await Promise.all(["./src/components/PlanCanvas/PlanListPage.tsx", "./src/components/PlanCanvas/PlanCanvasShell.tsx", "./src/components/PlanCanvas/planCanvasHelpers.ts", "./src/i18n/locales/zh-CN/collab.json", "./src/i18n/locales/en/collab.json"].map((p) => import(p)));
 deepEqual(Object.keys(zhCollab.default.planCanvas).sort(), Object.keys(enCollab.default.planCanvas).sort());
 equal(H.formatDaysPerWeek(40) + "," + H.formatDaysPerWeek(10), "2,0.5"); equal(H.formatPlanDateRange("2026-12-14", "2026-12-25", "2026") + "|" + H.formatPlanDateRange("2026-12-01", "2027-01-30", "2026"), "12-14 → 12-25|2026-12-01 → 2027-01-30");
@@ -122,16 +122,66 @@ const undoMatEntry = H.buildUndoEntry(prevImpl, { upsert_stages: [matSt], upsert
 const savedMat = { ...prevImpl, revision: 2, stages: [matSt], works: [movedW] }, undoMatBody = H.buildGoalUndoPatch(savedMat, undoMatEntry);
 deepEqual(undoMatBody?.delete_stage_ids, [matSt.id]); equal(undoMatBody?.upsert_works?.[0].parent_work_id, null);
 
-// Consecutive undo refreshes next stack top's afterRevision to server's new revision
+// Continuous consecutive undo refreshes next stack top's afterRevision to server's new revision
+updateGoalHandler = (body) => {
+  equal(body.expected_revision, activeGoalDetail.revision);
+  activeGoalDetail = { ...activeGoalDetail, revision: activeGoalDetail.revision + 1 };
+  return { data: activeGoalDetail };
+};
 activeGoalDetail = { ...mockData.draftDetail, revision: 1 }; states = []; refs = [];
 let cu = expandAll(renderDraft()); byId(cu, "plan-work-mentor-toggle-dw1").props.onChange({ target: { checked: false } }); await tick();
-activeGoalDetail = { ...mockData.draftDetail, revision: 2 };
 cu = expandAll(renderDraft()); byId(cu, "plan-work-select-dw2").props.onClick(); cu = expandAll(renderDraft()); byId(cu, "plan-pool-person-e-cheng").props.onClick(); await tick();
-activeGoalDetail = { ...mockData.draftDetail, revision: 4 };
+equal(activeGoalDetail.revision, 3);
 cu = expandAll(renderDraft()); byId(cu, "plan-undo-btn").props.onClick(); await tick();
-equal(calls.update.at(-1).expected_revision, 2);
+equal([calls.update.at(-1).expected_revision, activeGoalDetail.revision].join(","), "3,4");
 cu = expandAll(renderDraft()); byId(cu, "plan-undo-btn").props.onClick(); await tick();
-equal(calls.update.at(-1).expected_revision, 4);
+equal([calls.update.at(-1).expected_revision, activeGoalDetail.revision].join(","), "4,5");
+
+// Reviewer Inc #1: pendingNewStage locks baseRevision and invalidates stale extend-project confirmation on refresh
+updateGoalHandler = null;
+activeGoalDetail = { ...implicitDraft, revision: 1 };
+states = []; refs = [];
+byId(expandAll(renderDraft()), "plan-add-stage-btn").props.onClick();
+const newTitle = "另一位经理的新工作标题";
+activeGoalDetail = { ...activeGoalDetail, revision: 2, works: [
+  { ...activeGoalDetail.works[0], title: newTitle }, ...activeGoalDetail.works.slice(1),
+] };
+const count = calls.update.length;
+const confirm = byId(expandAll(renderDraft()), "plan-add-stage-extend-project-btn");
+if (confirm && !confirm.props.disabled) await confirm.props.onClick();
+await tick();
+const submitted = calls.update[count];
+if (submitted?.expected_revision === 2) {
+  const root = submitted.upsert_works?.find((w) => w.id === activeGoalDetail.works[0].id);
+  equal(root?.title ?? newTitle, newTitle);
+}
+
+// Reviewer Inc #2: consecutive undo refuses to carry revision across interleaved remote edit
+const applyPatch = (body) => {
+  equal(body.expected_revision, activeGoalDetail.revision);
+  activeGoalDetail = { ...activeGoalDetail, title: body.title ?? activeGoalDetail.title,
+    revision: activeGoalDetail.revision + 1 };
+  return { data: activeGoalDetail };
+};
+updateGoalHandler = applyPatch;
+activeGoalDetail = { ...mockData.draftDetail, title: "起始标题", revision: 1 };
+states = []; refs = [];
+byId(expandAll(renderDraft()), "plan-title-edit-btn").props.onClick();
+byId(expandAll(renderDraft()), "plan-title-input").props.onChange({ target: { value: "本地改标题" } });
+byId(expandAll(renderDraft()), "plan-title-input").props.onKeyDown({ key: "Enter" });
+await tick();
+equal(activeGoalDetail.revision, 2);
+activeGoalDetail = { ...activeGoalDetail, title: "他人改标题", revision: 3 };
+byId(expandAll(renderDraft()), "plan-work-mentor-toggle-dw1").props.onChange({ target: { checked: false } });
+await tick();
+equal(activeGoalDetail.revision, 4);
+byId(expandAll(renderDraft()), "plan-undo-btn").props.onClick(); await tick();
+equal(activeGoalDetail.revision, 5);
+const undo = byId(expandAll(renderDraft()), "plan-undo-btn");
+if (!undo.props.disabled) await undo.props.onClick();
+await tick();
+equal(activeGoalDetail.title, "他人改标题");
+updateGoalHandler = null;
 
 // Reviewer R2 #6 followStage dirty check
 activeGoalDetail = { ...mockData.draftDetail, works: [mockData.draftDetail.works[0], { ...mockData.draftDetail.works[1], window_start: "2026-12-21", window_end: "2027-01-01", draft_spec: { candidate_id: "e-zheng", follow_stage: false } }] };

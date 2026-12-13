@@ -442,6 +442,8 @@ export function buildGoalUndoPatch(
   raw: GoalDetail | UndoEntry,
 ): GoalPatchInput | null {
   const e = "prev" in raw ? raw : null
+  if (e && e.afterRevision !== undefined && cur.revision !== e.afterRevision)
+    return null
   const snap = e ? e.prev : (raw as GoalDetail)
   const curS = new Set(idList(cur.stages))
   const curWList = (cur.works ?? []).filter((w) => !w.is_stage)
