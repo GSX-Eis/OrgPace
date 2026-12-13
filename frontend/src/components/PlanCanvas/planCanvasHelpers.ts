@@ -264,9 +264,7 @@ export function resolveDraftAssignees(
     if (eid && seen.has(eid)) continue
     if (eid) seen.add(eid)
     const fnm =
-      assessment?.candidate_id === eid || (cid === null && !out.length)
-        ? assessment?.candidate_name
-        : undefined
+      assessment?.candidate_id === eid ? assessment?.candidate_name : undefined
     out.push({
       employee_id: eid,
       display_name:
@@ -361,11 +359,30 @@ export function buildAssigneeDraftSpec(
 export function buildScheduleDraftSpec(
   prevSpec: Record<string, unknown> | null | undefined,
   followStage: boolean,
+  sched?: {
+    allocationPercent?: number
+    windowStart?: string
+    windowEnd?: string
+  },
 ): Record<string, unknown> {
-  return {
-    ...stripKeys(prevSpec, ["sprint_quota_confirmed"]),
-    follow_stage: followStage,
+  const next = stripKeys(prevSpec, ["sprint_quota_confirmed"])
+  next.follow_stage = followStage
+  if (Array.isArray(next.assignments) && sched) {
+    next.assignments = next.assignments.map((raw) => {
+      if (!raw || typeof raw !== "object") return raw
+      const r = raw as Record<string, unknown>
+      if (r.role_in_work && r.role_in_work !== "execution") return raw
+      return {
+        ...r,
+        ...(sched.allocationPercent != null
+          ? { allocation_percent: sched.allocationPercent }
+          : {}),
+        ...(sched.windowStart ? { start_date: sched.windowStart } : {}),
+        ...(sched.windowEnd ? { end_date: sched.windowEnd } : {}),
+      }
+    })
   }
+  return next
 }
 
 export function buildMentorToggleDraftSpec(
@@ -378,8 +395,16 @@ export function buildMentorToggleDraftSpec(
   return { ...(prevSpec ?? {}), ...mentorPatch(mentor), mentor_checked: true }
 }
 
+export type GoalScalarKey =
+  | "title"
+  | "description"
+  | "target_start"
+  | "target_end"
+
 export interface UndoEntry {
   prev: GoalDetail
+  afterRevision?: number
+  goalKeys: GoalScalarKey[]
   createdS: string[]
   createdW: string[]
   sIds: string[]
@@ -399,8 +424,12 @@ export function buildUndoEntry(
   )
   const us = idList(body.upsert_stages)
   const uw = idList(body.upsert_works)
+  const goalKeys = (
+    ["title", "description", "target_start", "target_end"] as const
+  ).filter((k) => body[k] !== undefined)
   return {
     prev,
+    goalKeys,
     createdS: us.filter((i) => !ps.has(i)),
     createdW: uw.filter((i) => !pw.has(i)),
     sIds: us.filter((i) => ps.has(i)),
@@ -411,40 +440,65 @@ export function buildUndoEntry(
 export function buildGoalUndoPatch(
   cur: GoalDetail,
   raw: GoalDetail | UndoEntry,
-): GoalPatchInput {
+): GoalPatchInput | null {
   const e = "prev" in raw ? raw : null
   const snap = e ? e.prev : (raw as GoalDetail)
   const curS = new Set(idList(cur.stages))
-  const curW = new Set(
-    (cur.works ?? []).filter((w) => !w.is_stage).map((w) => w.id),
-  )
+  const curWList = (cur.works ?? []).filter((w) => !w.is_stage)
+  const curW = new Set(curWList.map((w) => w.id))
+  const createdWSet = new Set(e ? e.createdW : [])
   const sAllow = e ? new Set(e.sIds) : null
   const wAllow = e ? new Set(e.wIds) : null
-  return {
-    title: snap.title,
-    description: snap.description,
-    target_start: snap.target_start,
-    target_end: snap.target_end,
-    expected_revision: cur.revision,
-    extend_project_dates: true,
-    delete_stage_ids: e ? e.createdS.filter((i) => curS.has(i)) : [],
-    delete_work_ids: e ? e.createdW.filter((i) => curW.has(i)) : [],
-    upsert_stages: (snap.stages ?? [])
-      .filter(
-        (s): s is GoalStageOut & { id: string } =>
-          Boolean(s.id) && (!sAllow || sAllow.has(s.id ?? "")),
+  const hasK = (k: GoalScalarKey) => !e || e.goalKeys.includes(k)
+  const delete_stage_ids = e
+    ? e.createdS.filter(
+        (sid) =>
+          curS.has(sid) &&
+          !curWList.some(
+            (w) => w.parent_work_id === sid && !createdWSet.has(w.id),
+          ),
       )
-      .map((s, idx) => ({
-        id: s.id,
-        title: s.title,
-        stage_goal: s.stage_goal ?? "",
-        window_start: s.window_start,
-        window_end: s.window_end,
-        sort_order: s.sort_order ?? idx,
-      })),
-    upsert_works: (snap.works ?? [])
-      .filter((w) => !w.is_stage && (!wAllow || wAllow.has(w.id)))
-      .map((w) => toWorkUpsert(w)),
+    : []
+  const delete_work_ids = e ? e.createdW.filter((i) => curW.has(i)) : []
+  const upsert_stages = (snap.stages ?? [])
+    .filter(
+      (s): s is GoalStageOut & { id: string } =>
+        Boolean(s.id) &&
+        curS.has(s.id ?? "") &&
+        (!sAllow || sAllow.has(s.id ?? "")),
+    )
+    .map((s, idx) => ({
+      id: s.id,
+      title: s.title,
+      stage_goal: s.stage_goal ?? "",
+      window_start: s.window_start,
+      window_end: s.window_end,
+      sort_order: s.sort_order ?? idx,
+    }))
+  const upsert_works = (snap.works ?? [])
+    .filter((w) => !w.is_stage && (!wAllow || wAllow.has(w.id)))
+    .map((w) => toWorkUpsert(w))
+  const scalars: Partial<GoalPatchInput> = {
+    ...(hasK("title") ? { title: snap.title } : {}),
+    ...(hasK("description") ? { description: snap.description } : {}),
+    ...(hasK("target_start") ? { target_start: snap.target_start } : {}),
+    ...(hasK("target_end") ? { target_end: snap.target_end } : {}),
+  }
+  const hasChange =
+    Object.keys(scalars).length > 0 ||
+    delete_stage_ids.length > 0 ||
+    delete_work_ids.length > 0 ||
+    upsert_stages.length > 0 ||
+    upsert_works.length > 0
+  if (e && !hasChange) return null
+  return {
+    ...scalars,
+    expected_revision: e?.afterRevision ?? cur.revision,
+    extend_project_dates: true,
+    delete_stage_ids,
+    delete_work_ids,
+    upsert_stages,
+    upsert_works,
   }
 }
 

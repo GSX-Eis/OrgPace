@@ -100,10 +100,12 @@ export function CandidateSwapDrawer({
   const rec = candsQ.data?.recommended ?? []
   const all = candsQ.data?.candidates ?? []
   const visible = showAll ? all : rec
+  const initialFollow = stage ? H.workFollowsStage(work, stage) : false
   const dirty =
     allocPct !== (work.allocation_percent ?? 20) ||
     winStart !== work.window_start ||
-    winEnd !== work.window_end
+    winEnd !== work.window_end ||
+    followStage !== initialFollow
 
   return (
     <aside data-testid="plan-candidate-drawer" className={C_CARD}>

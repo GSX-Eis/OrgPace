@@ -103,7 +103,11 @@ export function PlanCanvasShell({
     detail && detail.status === "draft" && detail.can_manage,
   )
   const availQ = useQuery({
-    queryKey: [...collabKeys.goal(orgId, goalId), "available-people"] as const,
+    queryKey: [
+      ...collabKeys.goal(orgId, goalId),
+      "available-people",
+      detail?.revision ?? null,
+    ] as const,
     enabled: editable,
     queryFn: () =>
       CollabService.listAvailablePeople({
@@ -122,9 +126,21 @@ export function PlanCanvasShell({
         path: { org_id: orgId, goal_id: goalId },
         body,
       }).then((r) => r.data),
-    onSuccess: async (_u, v) => {
+    onSuccess: async (updated, v) => {
       if (v.isUndo) setUndoStack((s) => s.slice(0, -1))
-      else if (v.undoEntry) setUndoStack((s) => [...s.slice(-19), v.undoEntry!])
+      else if (v.undoEntry) {
+        const gk = new Set(v.undoEntry.goalKeys)
+        if (updated.target_start !== v.undoEntry.prev.target_start)
+          gk.add("target_start")
+        if (updated.target_end !== v.undoEntry.prev.target_end)
+          gk.add("target_end")
+        const entry: H.UndoEntry = {
+          ...v.undoEntry,
+          afterRevision: updated.revision,
+          goalKeys: Array.from(gk),
+        }
+        setUndoStack((s) => [...s.slice(-19), entry])
+      }
       await Promise.all([
         qc.invalidateQueries({ queryKey: collabKeys.goal(orgId, goalId) }),
         qc.invalidateQueries({ queryKey: collabKeys.goals(orgId) }),
@@ -254,6 +270,10 @@ export function PlanCanvasShell({
                 H.toWorkUpsert(w, {
                   window_start: stIn.window_start,
                   window_end: stIn.window_end,
+                  draft_spec: H.buildScheduleDraftSpec(w.draft_spec, true, {
+                    windowStart: stIn.window_start,
+                    windowEnd: stIn.window_end,
+                  }),
                 }),
               )
           : [],
@@ -309,7 +329,10 @@ export function PlanCanvasShell({
 
   const handleCheckAndSend = () => {
     const availReady =
-      !availQ.isPending && !availQ.isError && Boolean(availQ.data)
+      !availQ.isPending &&
+      !availQ.isFetching &&
+      !availQ.isError &&
+      Boolean(availQ.data)
     const r = H.validateDraftSendReadiness(
       detail.works ?? [],
       availQ.data?.work_assessments,
@@ -343,9 +366,29 @@ export function PlanCanvasShell({
       detail.target_start,
       detail.target_end,
     )
+    const imp = stages[0] && !stages[0].stage.id ? stages[0] : null
+    const impId = imp ? H.newLocalNodeId() : null
+    const impUpserts: StageUpsertInput[] =
+      imp && impId
+        ? [
+            {
+              id: impId,
+              title: imp.stage.title,
+              stage_goal: imp.stage.stage_goal ?? "",
+              window_start: imp.stage.window_start,
+              window_end: imp.stage.window_end,
+              sort_order: 0,
+            },
+          ]
+        : []
+    const reparent =
+      imp && impId
+        ? imp.works.map((w) => H.toWorkUpsert(w, { parent_work_id: impId }))
+        : []
     mutateWithUndo({
-      extend_project_dates: window_end > detail.target_end,
+      extend_project_dates: false,
       upsert_stages: [
+        ...impUpserts,
         {
           id: H.newLocalNodeId(),
           title: `${t("collab.planCanvas.newStageDefaultTitle")} ${stages.length + 1}`,
@@ -355,6 +398,7 @@ export function PlanCanvasShell({
           sort_order: stages.length,
         },
       ],
+      ...(reparent.length ? { upsert_works: reparent } : {}),
     })
   }
 
@@ -508,11 +552,14 @@ export function PlanCanvasShell({
                 className={`${S.btn} inline-flex items-center disabled:opacity-50`}
                 onClick={() => {
                   const p = undoStack[undoStack.length - 1]
-                  if (p && !patchMut.isPending)
-                    patchMut.mutate({
-                      body: H.buildGoalUndoPatch(detail, p),
-                      isUndo: true,
-                    })
+                  if (!p || patchMut.isPending) return
+                  const body = H.buildGoalUndoPatch(detail, p)
+                  if (!body) {
+                    setUndoStack((s) => s.slice(0, -1))
+                    toast.info(t("collab.planCanvas.undoBlockedMsg"))
+                    return
+                  }
+                  patchMut.mutate({ body, isUndo: true })
                 }}
               >
                 <Undo2 aria-hidden="true" className="mr-1 size-3.5" />
@@ -687,6 +734,11 @@ export function PlanCanvasShell({
                 draft_spec: H.buildScheduleDraftSpec(
                   selectedPair.work.draft_spec,
                   o.followStage,
+                  {
+                    allocationPercent: o.allocationPercent,
+                    windowStart: o.windowStart,
+                    windowEnd: o.windowEnd,
+                  },
                 ),
               })
             }

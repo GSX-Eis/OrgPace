@@ -616,6 +616,7 @@
     "checkSprintMsg": "{{count}} work item(s) exceed 70%. Confirm \"Use sprint quota\" in the drawer first.",
     "checkReadyMsg": "Checks passed and ready to send (confirmation dialog coming next).",
     "checkReadyWithGapMsg": "{{count}} work item(s) still unassigned; checks passed and ready to send.",
-    "checkMissingAssessmentsMsg": "Availability checks are still loading or failed; try again shortly."
+    "checkMissingAssessmentsMsg": "Availability checks are still loading or failed; try again shortly.",
+    "undoBlockedMsg": "Cannot undo because another editor updated or added items in that stage."
   }
 }
