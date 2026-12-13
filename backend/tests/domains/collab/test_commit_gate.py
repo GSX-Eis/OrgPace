@@ -1735,22 +1735,22 @@ def test_nere2015_collab_patch_inbox_lifecycle_and_privacy(tx_db: Session) -> No
     assert ep and um and udel and pdel
 
 
-def test_legacy_invite_requires_known_load_at_commit(tx_db: Session) -> None:
+def test_legacy_invite_requires_known_load_at_commit(db: Session) -> None:
     """Blocker #5: legacy propose_patch rejects hard_insufficient_data at commit unless published via canvas."""
-    with _Env(tx_db, "N2535_B5", "direct_consent") as env:
-        uo, _, _ = env.emp("Owner", env.da, adm=True)
-        _, _, pp = env.emp("Peer", env.da)
+    with _Env(db, "N2535_B5", "direct_consent") as env:
+        uo, _, po = env.emp("Owner", env.da, adm=True)
         ub, eb, pb = env.emp("EmpB", env.db_)
         env.week(eb, 10, ub)
         g, w = env.gw(uo)
-        pr = _pp(pp, tx_db, g.id, _p(eb, w.id, 15))
-        tx_db.exec(
+        pr = _pp(po, db, g.id, _p(eb, w.id, 15))
+        db.exec(
             CWk.__table__.delete().where(CWk.org_id == env.oid, CWk.employee_id == eb)
         )  # type: ignore[attr-defined]
-        tx_db.flush()
+        db.commit()
         with pytest.raises(PatchFailed) as exc:
-            _dp(pb, tx_db, pr.id)
+            _dp(pb, db, pr.id)
         assert "insufficient_data" in exc.value.codes
+        db.commit()
 
 
 def test_publish_goal_locks_all_employees_sorted_upfront(
