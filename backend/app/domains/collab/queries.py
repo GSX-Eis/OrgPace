@@ -1788,7 +1788,7 @@ def _merge_preserved_draft_spec(
         base: dict[str, Any] = dict(ex_spec or {})
 
         def _vis_uid(raw: object) -> bool:
-            uid = _opt_str_uuid(raw)
+            uid = raw if isinstance(raw, UUID) else _opt_str_uuid(raw)
             if uid is None:
                 return False
             if principal is None or vis is None or emps is None:
