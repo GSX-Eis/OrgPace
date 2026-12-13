@@ -1783,25 +1783,23 @@ def update_goal(
     w_map = {w.id: w for w in session.exec(wq).all()}
     del_sids, del_wids = set(body.delete_stage_ids), set(body.delete_work_ids)
     gone_ids = del_sids | del_wids
-    detached = False
-    for uw in body.upsert_works:
-        if (
-            uw.id is not None
-            and uw.id not in gone_ids
-            and uw.parent_work_id not in gone_ids
-            and (ex_w := w_map.get(uw.id)) is not None
-            and ex_w.parent_work_id != uw.parent_work_id
-        ):
-            # Detach moved works before subtree delete so removing a materialized stage preserves them.
-            ex_w.parent_work_id = (
-                uw.parent_work_id
-                if uw.parent_work_id is not None and uw.parent_work_id in w_map
-                else None
-            )
-            session.add(ex_w)
-            detached = True
-    if detached:
-        session.flush()
+    if gone_ids:
+        detached = False
+        for uw in body.upsert_works:
+            if (
+                uw.id is not None
+                and uw.id not in gone_ids
+                and uw.parent_work_id not in gone_ids
+                and uw.parent_work_id != uw.id
+                and (ex_w := w_map.get(uw.id)) is not None
+                and ex_w.parent_work_id != uw.parent_work_id
+            ):
+                # Detach moved works temporarily before subtree delete; _upsert_node sets final parent.
+                ex_w.parent_work_id = None
+                session.add(ex_w)
+                detached = True
+        if detached:
+            session.flush()
     _delete_work_subtree(session, oid, w_map, del_sids, del_wids)
     nodes: Sequence[StageUpsertInput | WorkUpsertInput] = [
         *body.upsert_stages,
