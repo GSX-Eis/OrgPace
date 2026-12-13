@@ -1802,7 +1802,10 @@ def test_plan_candidates_available_pool_and_mentoring(
                 id=pv_b1,
                 org_id=oid,
                 subject_employee_id=eb1,
-                revision=1,
+                revision=99,
+                schema_version_id=sv_id,
+                published_at=datetime.now(UTC),
+                published_by={},
                 snapshot={
                     "claims": [
                         {
@@ -1821,7 +1824,10 @@ def test_plan_candidates_available_pool_and_mentoring(
                 id=pv_a,
                 org_id=oid,
                 subject_employee_id=ea,
-                revision=1,
+                revision=99,
+                schema_version_id=sv_id,
+                published_at=datetime.now(UTC),
+                published_by={},
                 snapshot={
                     "claims": [
                         {
@@ -1886,7 +1892,7 @@ def test_plan_candidates_available_pool_and_mentoring(
                     employee_id=emp_id,
                     week_start=ws,
                     other_percent=pct,
-                    submitted_at=datetime.now(UTC),
+                    confirmed_by_user_id=env.refs["admin"].uid,
                 )
             )
         db.add(
