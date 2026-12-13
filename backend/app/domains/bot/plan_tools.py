@@ -637,7 +637,7 @@ def _propose_plan_changes(
     ) -> s.PlanDiffItem:
         ref, st_m = nw_i or ow_i, (new_st_titles if nw_i else old_st_titles)
         bst, bcn, bmn = _work_spec_info(ow_i) if ow_i else (None, None, None)
-        ast, acn, amn = _work_spec_info(nw_i) if nw_i else (None, None, None)
+        ast, a_name, amn = _work_spec_info(nw_i) if nw_i else (None, None, None)
         return s.PlanDiffItem(
             label=label,
             before=_work_summary(ow_i, old_st_titles) if ow_i else "无",
@@ -653,7 +653,7 @@ def _propose_plan_changes(
             before_assignee_state=bst,
             after_assignee_state=ast,
             before_assignee_name=bcn,
-            after_assignee_name=acn,
+            after_assignee_name=a_name,
             before_mentor_name=bmn,
             after_mentor_name=amn,
             before_allocation_percent=ow_i.allocation_percent if ow_i else None,
@@ -1238,18 +1238,18 @@ def _compare_plan_schedules(
         diffs: list[str] = []
         work_diffs: list[s.PlanCompareWorkDiff] = []
         for w in (x for x in updated.works if not x.is_stage):
-            ast, acn, amn = _work_spec_info(w)
+            ast, a_name, amn = _work_spec_info(w)
             work_diffs.append(
                 s.PlanCompareWorkDiff(
                     work_title=w.title,
                     window_start=w.window_start,
                     window_end=w.window_end,
                     assignee_state=ast,
-                    assignee_name=acn,
+                    assignee_name=a_name,
                     mentor_name=amn,
                 )
             )
-            who = acn or ("已隐藏成员" if ast == "redacted" else "待指派")
+            who = a_name or ("已隐藏成员" if ast == "redacted" else "待指派")
             m_txt = f"（{amn}带）" if amn else ""
             diffs.append(f"{w.title}（{w.window_start}→{w.window_end}）：{who}{m_txt}")
         peak_lbl = f"{peak}%" if peak is not None else tr("未知")
