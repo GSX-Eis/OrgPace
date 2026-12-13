@@ -42,6 +42,7 @@
     "collab_patch_failed": "协作方案补丁未达成",
     "collab_patch_withdrawn": "撤回协作方案补丁",
     "collab_commitment_completed": "标记协作承诺完工",
+    "collab_commitment_reduced": "调整协作承诺投入或周期",
     "collab_work_completed": "标记协作工作项完工",
     "collab_commitment_task_linked": "关联协作承诺任务",
     "collab_settings_updated": "修改协作策略配置",

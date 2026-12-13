@@ -46,6 +46,7 @@ export const auditLabels: Record<string, string> = localeRecord(
     "collab.patch_failed": "",
     "collab.patch_withdrawn": "",
     "collab.commitment_completed": "",
+    "collab.commitment_reduced": "",
     "collab.work_completed": "",
     "collab.commitment_task_linked": "",
     "collab.settings_updated": "",

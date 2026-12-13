@@ -42,6 +42,7 @@
     "collab_patch_failed": "Collaboration patch failed",
     "collab_patch_withdrawn": "Withdraw collaboration patch",
     "collab_commitment_completed": "Mark collaboration commitment complete",
+    "collab_commitment_reduced": "Adjust collaboration commitment effort or window",
     "collab_work_completed": "Mark collaboration work item complete",
     "collab_commitment_task_linked": "Link task to collaboration commitment",
     "collab_settings_updated": "Update collaboration settings",
