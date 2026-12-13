@@ -1818,3 +1818,333 @@ def test_publish_goal_locks_all_employees_sorted_upfront(
             and events[1][0] == "propose"
         )
         db.commit()
+
+
+@pytest.mark.parametrize(
+    ("opct", "os_", "oe", "npct", "ns", "ne", "expected"),
+    [
+        (40, W1, W1_END, 20, W1, W1_END, True),
+        (40, W1, W1_END, 40, W1, W1_END - timedelta(days=1), True),
+        (40, W1, W1_END, 40, W1 + timedelta(days=1), W1_END, True),
+        (40, W1, W1_END, 20, W1 + timedelta(days=1), W1_END - timedelta(days=1), True),
+        (40, W1, W1_END, 40, W1, W1_END, False),
+        (20, W1, W1_END, 40, W1, W1_END, False),
+        (40, W1, W1_END, 60, W1 + timedelta(days=1), W1_END - timedelta(days=1), False),
+        (40, W1, W1_END, 20, W1, W1_END + timedelta(days=1), False),
+        (40, W1, W1_END, 20, W1 - timedelta(days=1), W1_END, False),
+    ],
+)
+@pytest.mark.unit
+def test_nere2536_commitment_reduction_invariant(
+    opct: int, os_: date, oe: date, npct: int, ns: date, ne: date, expected: bool
+) -> None:
+    assert (
+        cg.is_commitment_reduction_or_shortening(opct, os_, oe, npct, ns, ne)
+        is expected
+    )
+
+
+def test_nere2536_c2_differential_updates_and_c3_feedback_append_only(
+    tx_db: Session,
+) -> None:
+    from app.domains.capability.models import (
+        CapabilityDefinition,
+        CapabilitySchemaVersion,
+        SchemaStatus,
+    )
+    from app.domains.change_request.assignment_feedback import FeedbackInput
+    from app.domains.change_request.models import ProfileChangeRequest, RequestStatus
+    from app.domains.collab import feedback as cf
+    from app.domains.evidence.models import Evidence
+    from app.domains.inbox.models import InboxItem
+    from app.domains.profile.models import (
+        ProfileClaim,
+        ProfileVersion,
+    )
+
+    env = _Env(tx_db, "N2536C2", "direct_consent")
+    uo, _, po = env.emp("OwnMgr", env.da, mgr=True, adm=True)
+    ua, ea, pa = env.emp("EmpA", env.da)
+    ub, eb, pb = env.emp("EmpB", env.db_)
+    uc, ec, _ = env.emp("EmpC", env.da)
+    env.week(ea, 0, ua)
+    env.week(eb, 40, ub)
+    env.week(ec, 0, uc)
+    _q(tx_db, cap.CapacitySetting, org_id=env.oid)[0].enabled = True
+    g, w1 = env.gw(uo)
+    g.status = cm.GoalStatus.ACTIVE
+    tx_db.flush()
+    w2 = env.mk(CW, goal_id=g.id, title="Unrelated", window_start=W1, window_end=W1_END)
+    ca = env.mk(
+        CC,
+        goal_id=g.id,
+        work_id=w1.id,
+        employee_id=ea,
+        allocation_percent=40,
+        start_date=W1,
+        end_date=W1_END,
+    )
+    env.mk(
+        CC,
+        goal_id=g.id,
+        work_id=w2.id,
+        employee_id=ec,
+        allocation_percent=20,
+        start_date=W1,
+        end_date=W1_END,
+    )
+
+    # 1) C2 shrink (40% -> 20%): direct effect, zero CollabPatch, notify EmpA only, EmpC zero notice
+    _, ps_shrink, not_u = cg.apply_active_plan_changes(
+        po,
+        tx_db,
+        g.id,
+        {
+            "commitment_updates": [
+                {"commitment_id": str(ca.id), "allocation_percent": 20}
+            ]
+        },
+        now=NOW,
+    )
+    tx_db.refresh(ca)
+    assert ps_shrink == [] and ca.allocation_percent == 20 and not_u == [ua]
+    assert not _q(tx_db, CP, goal_id=g.id)
+    assert len(_q(tx_db, InboxItem, recipient_user_id=ua)) == 1
+    assert len(_q(tx_db, InboxItem, recipient_user_id=uc)) == 0
+
+    # 2) C2 combo (shorten window + raise effort 20% -> 40%): MUST create pending CollabPatch
+    _, ps_combo, _ = cg.apply_active_plan_changes(
+        po,
+        tx_db,
+        g.id,
+        {
+            "commitment_updates": [
+                {
+                    "commitment_id": str(ca.id),
+                    "allocation_percent": 40,
+                    "end_date": (W1_END - timedelta(days=1)).isoformat(),
+                }
+            ]
+        },
+        now=NOW,
+    )
+    assert len(ps_combo) == 1 and ps_combo[0].status == PS.PENDING
+    tx_db.refresh(ca)
+    assert (
+        ca.allocation_percent == 20
+        and len(_q(tx_db, InboxItem, recipient_user_id=uc)) == 0
+    )
+    _dp(pa, tx_db, ps_combo[0].id)
+    tx_db.refresh(ca)
+    assert ca.allocation_percent == 40
+
+    # 3) C2 add collaborator (>100% hard blocked; valid add requires consent, unaffected zero notice)
+    with pytest.raises(PatchValidationFailed) as ov_exc:
+        cg.apply_active_plan_changes(
+            po,
+            tx_db,
+            g.id,
+            {
+                "add_commitments": [
+                    {
+                        "work_id": str(w1.id),
+                        "employee_id": str(eb),
+                        "allocation_percent": 80,
+                    }
+                ]
+            },
+            now=NOW,
+        )
+    assert ov_exc.value.status_code == 409 and "over_capacity" in ov_exc.value.codes
+    _, ps_add, add_not = cg.apply_active_plan_changes(
+        po,
+        tx_db,
+        g.id,
+        {
+            "add_commitments": [
+                {
+                    "work_id": str(w1.id),
+                    "employee_id": str(eb),
+                    "allocation_percent": 20,
+                }
+            ]
+        },
+        now=NOW,
+    )
+    assert len(ps_add) == 1 and ps_add[0].status == PS.PENDING and add_not == [ua]
+    assert len(_q(tx_db, InboxItem, recipient_user_id=uc)) == 0
+    with pytest.raises(policy.SelfApprovalForbidden):
+        _dp(po, tx_db, ps_add[0].id)
+    _dp(pb, tx_db, ps_add[0].id)
+
+    # 4) C2 authz & cross-tenant isolation
+    with pytest.raises(policy.CollabForbidden):
+        cg.apply_active_plan_changes(
+            pa, tx_db, g.id, {"commitment_updates": []}, now=NOW
+        )
+    other_p = Principal(ActorKind.USER, u(), uo, ea, True, frozenset())
+    with pytest.raises(cg.CollabNotFound):
+        cg.apply_active_plan_changes(
+            other_p, tx_db, g.id, {"commitment_updates": []}, now=NOW
+        )
+
+    # 4b) Dependent stage+works shift (w_s -> w_d1 -> w_d2): single combined patch & clean rejection
+    td, sh = (
+        lambda d: timedelta(days=d),
+        lambda x, a, b: {
+            "id": str(x.id),
+            "window_start": a.isoformat(),
+            "window_end": b.isoformat(),
+        },
+    )  # noqa: E731
+    w_s = env.mk(
+        CW,
+        goal_id=g.id,
+        is_stage=True,
+        title="Stage2",
+        window_start=W1,
+        window_end=W1_END,
+    )
+    w_d1 = env.mk(
+        CW,
+        goal_id=g.id,
+        parent_work_id=w_s.id,
+        title="Dep1",
+        window_start=W1,
+        window_end=W1 + td(1),
+    )
+    w_d2 = env.mk(
+        CW,
+        goal_id=g.id,
+        parent_work_id=w_s.id,
+        title="Dep2",
+        window_start=W1 + td(2),
+        window_end=W1_END,
+    )
+    env.mk(
+        cm.CollabRelation,
+        goal_id=g.id,
+        relation_kind=cm.RelationKind.WORK_DEPENDENCY,
+        dependency_kind=cm.DependencyKind.FINISH_TO_START,
+        source_work_id=w_d1.id,
+        target_work_id=w_d2.id,
+    )
+    env.mk(
+        CC,
+        goal_id=g.id,
+        work_id=w_d1.id,
+        employee_id=ea,
+        allocation_percent=10,
+        start_date=W1,
+        end_date=W1 + td(1),
+    )
+    _, ps_sh, _ = cg.apply_active_plan_changes(
+        po,
+        tx_db,
+        g.id,
+        {
+            "target_end": (g.target_end + td(2)).isoformat(),
+            "stage_updates": [sh(w_s, W1 + td(2), W1_END + td(2))],
+            "work_updates": [
+                sh(w_d1, W1 + td(2), W1 + td(3)),
+                sh(w_d2, W1 + td(4), W1_END + td(2)),
+            ],
+        },
+        now=NOW,
+    )
+    assert len(ps_sh) == 1 and ps_sh[0].status == PS.PENDING
+    for obj in (g, w_s, w_d1, w_d2):
+        tx_db.refresh(obj)
+    assert (w_s.window_start, w_d1.window_start, w_d2.window_start) == (
+        W1,
+        W1,
+        W1 + td(2),
+    )
+    _dp(pa, tx_db, ps_sh[0].id, AD.REJECTED)
+    for obj in (w_s, w_d1, w_d2):
+        tx_db.refresh(obj)
+    assert (w_s.window_start, w_d2.window_start) == (W1, W1 + td(2))
+
+    # 4c) Direct add_works + cancel_commitment_ids + work_updates shrink/rename
+    new_wid, c_w2 = (
+        u(),
+        _q(tx_db, CC, work_id=w2.id, status=cm.CommitmentStatus.ACTIVE)[0],
+    )
+    cg.apply_active_plan_changes(
+        po,
+        tx_db,
+        g.id,
+        {
+            "add_works": [
+                {
+                    "id": str(new_wid),
+                    "parent_work_id": str(w_s.id),
+                    "title": "NewTask",
+                    "window_start": W1.isoformat(),
+                    "window_end": W1_END.isoformat(),
+                }
+            ],
+            "cancel_commitment_ids": [str(c_w2.id)],
+            "work_updates": [
+                {**sh(w_d2, W1 + td(2), W1_END - td(1)), "title": "Dep2Renamed"}
+            ],
+        },
+        now=NOW,
+    )
+    tx_db.refresh(c_w2)
+    tx_db.refresh(w_d2)
+    assert c_w2.status == cm.CommitmentStatus.CANCELLED and tx_db.get(CW, new_wid)
+    assert w_d2.title == "Dep2Renamed" and w_d2.window_end == W1_END - td(1)
+
+    # 5) C3: complete + feedback appends Evidence + creates PENDING_OWNER request, ProfileVersion unchanged
+    sch = env.mk(CapabilitySchemaVersion, version=1, status=SchemaStatus.ACTIVE)
+    env.mk(
+        CapabilityDefinition,
+        schema_version_id=sch.id,
+        key="be",
+        position=0,
+        name="Backend",
+        level_rubric={"levels": [{"key": "mid", "label": "Mid", "description": "d"}]},
+    )
+    pv0 = env.mk(
+        ProfileVersion,
+        subject_employee_id=ea,
+        revision=1,
+        schema_version_id=sch.id,
+        snapshot={},
+        published_at=NOW,
+        published_by={"user_id": str(uo)},
+    )
+    ev0 = env.mk(
+        Evidence,
+        subject_employee_id=ea,
+        kind="manager_review",
+        source="seed",
+        source_ref="s0",
+        title="Existing",
+        content={"comment": "old"},
+        visibility="restricted",
+        provenance={},
+        content_hash="h0",
+    )
+    cf.complete_commitment(po, tx_db, ca.id)
+    req_id = cf.submit_commitment_feedback(
+        po,
+        tx_db,
+        ca.id,
+        FeedbackInput(
+            text="员工高效完成跨部门后端接口联调并按时交付验收。",
+            capability_keys=["be"],
+        ),
+    )
+    tx_db.refresh(ev0)
+    assert ev0.content == {"comment": "old"} and ev0.status == "active"
+    evs = _q(tx_db, Evidence, subject_employee_id=ea)
+    pvs = _q(tx_db, ProfileVersion, subject_employee_id=ea)
+    req = tx_db.get_one(ProfileChangeRequest, req_id)
+    assert len(evs) == 2 and len(pvs) == 1 and pvs[0].id == pv0.id
+    assert (
+        req.status == RequestStatus.PENDING_OWNER
+        and pvs[0].snapshot == {}
+        and not _q(tx_db, ProfileClaim, subject_employee_id=ea)
+    )

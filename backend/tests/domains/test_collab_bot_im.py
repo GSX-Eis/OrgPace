@@ -2582,3 +2582,248 @@ def test_nere2534_c2_c3_web_only_channel_mcp_and_principal_isolation(
         db.exec(delete(cm.CollabWork).where(col(cm.CollabWork.goal_id) == gid))
         db.exec(delete(cm.CollabGoal).where(col(cm.CollabGoal.id) == gid))
         db.commit()
+
+
+def test_nere2536_c4_active_side_chat_preview_cancel_confirm_and_authz(
+    db: Session, env: _Env, client: Any
+) -> None:
+    """C4: stuck-actions preview + cancel + propose_plan_changes on active goal have zero DB write side effects until confirm."""
+    _mode(db, env.oid, True, "open")
+    own = _p(db, env, "owner")
+    ea_uid, ea_id, _ = env.users["emp_a"]
+    b1_id = env.users["emp_b1"][1]
+    ohdr = _auth_hdr(db, env.users["owner"][0])
+    ehdr = _auth_hdr(db, ea_uid)
+    today = datetime.now(UTC).date()
+    s1_s, s1_e = today - timedelta(days=8), today - timedelta(days=2)
+    s2_s, s2_e = today + timedelta(days=1), today + timedelta(days=7)
+    gid, s1, s2, w1 = u(), u(), u(), u()
+    _ins(
+        db,
+        env.oid,
+        cm.CollabGoal,
+        "id title description target_start target_end priority status owner_user_id origin context_department_id revision",
+        (
+            gid,
+            "试点项目",
+            "",
+            s1_s,
+            s2_e,
+            1,
+            cm.GoalStatus.ACTIVE,
+            env.users["owner"][0],
+            "web",
+            env.da,
+            1,
+        ),
+    )
+    _ins(
+        db,
+        env.oid,
+        cm.CollabWork,
+        "id goal_id is_stage parent_work_id sort_order title deliverable window_start window_end allocation_percent status",
+        (s1, gid, True, None, 0, "阶段1", "", s1_s, s1_e, None, cm.WorkStatus.OPEN),
+        (s2, gid, True, None, 1, "阶段2", "", s2_s, s2_e, None, cm.WorkStatus.OPEN),
+        (
+            w1,
+            gid,
+            False,
+            s1,
+            0,
+            "后端接口",
+            "",
+            s1_s,
+            s1_e,
+            40,
+            cm.WorkStatus.IN_PROGRESS,
+        ),
+    )
+    _ins(
+        db,
+        env.oid,
+        cm.CollabCommitment,
+        "id goal_id work_id employee_id allocation_percent start_date end_date",
+        (u(), gid, w1, ea_id, 40, s1_s, s1_e),
+    )
+    db.commit()
+    try:
+        sess = store.create_session(db, own, channel="web", goal_id=gid)
+        db.commit()
+        pv_u = f"{settings.API_V1_STR}/orgs/{env.oid}/collab/goals/{gid}/stuck-actions/preview"
+        ap_u = (
+            f"{settings.API_V1_STR}/orgs/{env.oid}/collab/goals/{gid}/ai-changes/apply"
+        )
+
+        # 403 for non-manager participant
+        assert (
+            client.post(
+                pv_u,
+                json={
+                    "session_id": str(sess.id),
+                    "work_id": str(w1),
+                    "action": "add_person",
+                },
+                headers=ehdr,
+            ).status_code
+            == 403
+        )
+
+        # Preview add_person + cancel -> zero CollabPatch / CollabCommitment writes
+        r_pv = client.post(
+            pv_u,
+            json={
+                "session_id": str(sess.id),
+                "work_id": str(w1),
+                "action": "add_person",
+            },
+            headers=ohdr,
+        )
+        assert r_pv.status_code == 200
+        card = r_pv.json()
+        ea_emp = db.get_one(om.Employee, ea_id)
+        assert (
+            card["consent_people"] and ea_emp.display_name in card["notice_only_people"]
+        )
+        assert (
+            db.exec(select(cm.CollabPatch).where(cm.CollabPatch.goal_id == gid)).all()
+            == []
+        )
+        assert (
+            len(
+                db.exec(
+                    select(cm.CollabCommitment).where(
+                        cm.CollabCommitment.goal_id == gid
+                    )
+                ).all()
+            )
+            == 1
+        )
+
+        r_can = client.post(
+            ap_u,
+            json={
+                "session_id": str(sess.id),
+                "card_id": card["card_id"],
+                "action": "cancel",
+            },
+            headers=ohdr,
+        )
+        assert r_can.status_code == 200 and r_can.json()["status"] == "cancelled"
+        assert (
+            db.exec(select(cm.CollabPatch).where(cm.CollabPatch.goal_id == gid)).all()
+            == []
+        )
+
+        # Preview again with explicit candidate, verify stale revision 409, add_assignee 422, delay preview & scope redaction
+        err_add = tools.call(
+            db,
+            own,
+            sess,
+            [],
+            "plan_canvas_ai",
+            {
+                "action": "propose_plan_changes",
+                "goal_id": str(gid),
+                "summary": "无可增派",
+                "upsert_works": [
+                    {"id": str(w1), "candidate_id": str(ea_id), "add_assignee": True}
+                ],
+            },
+        )
+        assert isinstance(err_add, dict) and "error" in err_add
+        assert (
+            len(
+                db.exec(
+                    select(cm.CollabCommitment).where(
+                        cm.CollabCommitment.goal_id == gid,
+                        cm.CollabCommitment.status == cm.CommitmentStatus.ACTIVE,
+                    )
+                ).all()
+            )
+            == 1
+        )
+        r_del = client.post(
+            pv_u,
+            json={
+                "session_id": str(sess.id),
+                "work_id": str(w1),
+                "action": "delay_next_stage",
+            },
+            headers=ohdr,
+        )
+        assert r_del.status_code == 200 and r_del.json()["target_work_id"] is None
+
+        cards: list[schemas.Message] = []
+        tools.call(
+            db,
+            own,
+            sess,
+            cards,
+            "plan_canvas_ai",
+            {
+                "action": "propose_plan_changes",
+                "goal_id": str(gid),
+                "summary": "加人",
+                "upsert_works": [
+                    {
+                        "id": str(w1),
+                        "candidate_id": str(b1_id),
+                        "add_assignee": True,
+                        "allocation_percent": 40,
+                    }
+                ],
+            },
+        )
+        core._save(db, sess, cards, None, own)
+        db.commit()
+        assert (
+            db.exec(select(cm.CollabPatch).where(cm.CollabPatch.goal_id == gid)).all()
+            == []
+        )
+        cid2 = next(c for c in cards if isinstance(c, schemas.PlanChangeCard)).card_id
+        assert (
+            client.post(
+                ap_u,
+                json={
+                    "session_id": str(sess.id),
+                    "card_id": str(cid2),
+                    "action": "confirm",
+                    "expected_revision": 2,
+                },
+                headers=ohdr,
+            ).status_code
+            == 409
+        )
+        assert (
+            client.post(
+                ap_u,
+                json={
+                    "session_id": str(sess.id),
+                    "card_id": str(cid2),
+                    "action": "confirm",
+                    "expected_revision": 1,
+                },
+                headers=ohdr,
+            ).status_code
+            == 200
+        )
+        patches = db.exec(
+            select(cm.CollabPatch).where(cm.CollabPatch.goal_id == gid)
+        ).all()
+        assert len(patches) == 1 and patches[0].status == cm.PatchStatus.PENDING
+        _mode(db, env.oid, True, "department_scoped")
+        msgs = store.list_messages(db, own, sess.id)
+        assert not any(
+            m.get("card_id") == card["card_id"]
+            for e in msgs
+            for m in (e.payload.get("messages") or [])
+            if isinstance(m, dict)
+        )
+    finally:
+        db.exec(delete(cm.CollabPatch).where(col(cm.CollabPatch.goal_id) == gid))
+        db.exec(
+            delete(cm.CollabCommitment).where(col(cm.CollabCommitment.goal_id) == gid)
+        )
+        db.exec(delete(cm.CollabWork).where(col(cm.CollabWork.goal_id) == gid))
+        db.exec(delete(cm.CollabGoal).where(col(cm.CollabGoal.id) == gid))
+        db.commit()
