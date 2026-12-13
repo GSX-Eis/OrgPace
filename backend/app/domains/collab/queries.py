@@ -1878,10 +1878,6 @@ def _delete_work_subtree(
     del_sids: set[UUID],
     del_wids: set[UUID],
 ) -> None:
-    if any((s := w_map.get(i)) is not None and not s.is_stage for i in del_sids):
-        raise HTTPException(status_code=422, detail="指定删除的阶段标识无效")
-    if any((w := w_map.get(i)) is not None and w.is_stage for i in del_wids):
-        raise HTTPException(status_code=422, detail="请使用 delete_stage_ids 删除阶段")
     gone = del_sids | del_wids
     while extra := {
         k for k, v in w_map.items() if k not in gone and v.parent_work_id in gone
@@ -1980,6 +1976,12 @@ def update_goal(
     del_sids, del_wids = set(body.delete_stage_ids), set(body.delete_work_ids)
     gone_ids = del_sids | del_wids
     if gone_ids:
+        if any((s := w_map.get(i)) is not None and not s.is_stage for i in del_sids):
+            raise HTTPException(status_code=422, detail="指定删除的阶段标识无效")
+        if any((w := w_map.get(i)) is not None and w.is_stage for i in del_wids):
+            raise HTTPException(
+                status_code=422, detail="请使用 delete_stage_ids 删除阶段"
+            )
         detached = False
         for uw in body.upsert_works:
             if (
@@ -1996,12 +1998,10 @@ def update_goal(
                 detached = True
         if detached:
             session.flush()
-    if (del_sids or del_wids) and has_redacted_work_relations(
-        principal, session, goal_id, del_sids | del_wids
-    ):
-        raise HTTPException(
-            409, "所选阶段或工作下存在受限跨部门排人或协作关系，不可在此删除"
-        )
+        if has_redacted_work_relations(principal, session, goal_id, gone_ids):
+            raise HTTPException(
+                409, "所选阶段或工作下存在受限跨部门排人或协作关系，不可在此删除"
+            )
     _delete_work_subtree(session, oid, w_map, del_sids, del_wids)
     nodes: Sequence[StageUpsertInput | WorkUpsertInput] = [
         *body.upsert_stages,
