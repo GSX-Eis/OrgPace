@@ -310,42 +310,32 @@ const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLan
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
 mock.module("sonner", () => ({ toast: { error: (m) => calls.toasts.push(m), success: (m) => calls.toasts.push(m) } }));
 mock.module("@/components/ui/dialog", () => ({ Dialog: ({ open, children }) => (open ? children : null), DialogContent: ({ children, ...p }) => R.createElement("div", p, children), DialogHeader: ({ children }) => R.createElement("div", null, children), DialogTitle: ({ children }) => R.createElement("h2", null, children), DialogDescription: ({ children }) => R.createElement("p", null, children), DialogFooter: ({ children }) => R.createElement("div", null, children) }));
-let previewData = {
-  goal_id: "g1", goal_title: "采购试点", rejection_mode: "vacate_one", can_publish: false, blocked_over_100: true, needs_elastic_confirm: true,
-  blocking_reasons: ["郑岚在 2026-12-21 将达到 130%"],
-  invitations: [
-    { work_id: "w1", work_title: "后端接口", stage_title: "阶段1", stage_index: 1, employee_id: "e1", employee_name: "程野", role_in_work: "execution", allocation_percent: 40, days_per_week: 2, window_start: "2026-12-21", window_end: "2026-12-25", requires_manager_approval: true, approver_manager_name: "韩霁", needs_sprint_quota: true },
-    { work_id: "w1", work_title: "后端接口", stage_title: "阶段1", stage_index: 1, employee_id: "e2", employee_name: "郑岚", role_in_work: "mentor", mentee_name: "程野", allocation_percent: 10, days_per_week: 0.5, window_start: "2026-12-21", window_end: "2026-12-25", blocked_over_100: true, overload_reason: "超 100%" },
-  ],
-  unassigned_works: [{ work_id: "w2", work_title: "灰度发布", stage_title: "阶段2", stage_index: 2 }],
-};
-mock.module("@tanstack/react-query", () => ({
-  ...RQ,
-  useQueryClient: () => ({ invalidateQueries: async (arg) => calls.inv.push(arg) }),
-  useQuery: (o) => o.enabled ? (calls.preview.push(o.queryKey), { isPending: false, isError: false, data: previewData, refetch: async () => {} }) : { isPending: false, isError: false, data: undefined },
-  useMutation: (o) => ({ isPending: false, mutate: async (arg) => { const r = await o.mutationFn(arg); await o.onSuccess?.(r, arg); } }),
-}));
+let previewData = { goal_id: "g1", goal_title: "采购试点", rejection_mode: "vacate_one", can_publish: false, blocked_over_100: true, needs_elastic_confirm: true, has_sprint_quota: true, blocking_reasons: ["郑岚在 2026-12-21 将达到 130%"], invitations: [{ work_id: "w1", work_title: "后端接口", stage_title: "阶段1", stage_index: 1, employee_id: "e1", employee_name: "程野", role_in_work: "execution", cross_department: true, allocation_percent: 40, days_per_week: 2, window_start: "2026-12-21", window_end: "2026-12-25", requires_manager_approval: true, approver_manager_name: "韩霁", needs_sprint_quota: true }, { work_id: "w1", work_title: "后端接口", stage_title: "阶段1", stage_index: 1, employee_id: "e2", employee_name: "郑岚", role_in_work: "mentor", mentee_name: "程野", allocation_percent: 10, days_per_week: 0.5, window_start: "2026-12-21", window_end: "2026-12-25", blocked_over_100: true, overload_reason: "超 100%" }], unassigned_works: [{ work_id: "w2", work_title: "灰度发布", stage_title: "阶段2", stage_index: 2 }] };
+mock.module("@tanstack/react-query", () => ({ ...RQ, useQueryClient: () => ({ invalidateQueries: async (arg) => calls.inv.push(arg) }), useQuery: (o) => o.enabled ? (calls.preview.push(o.queryKey), { isPending: false, isError: false, data: previewData, refetch: async () => {} }) : { isPending: false, isError: false, data: undefined }, useMutation: (o) => ({ isPending: false, mutate: async (arg) => { const r = await o.mutationFn(arg); await o.onSuccess?.(r, arg); } }) }));
 mock.module("@/client", () => ({ ...CL, CollabService: { ...CL.CollabService, previewCollabGoalPublish: async () => ({ data: previewData }), publishCollabGoal: async (req) => (calls.publish.push(req), { data: { goal: { id: "g1", status: "active" }, patches: [{ id: "p1" }], rejection_mode: req.body.rejection_mode, unassigned_work_ids: ["w2"] } }) } }));
-const [{ PublishPlanModal }, zhCollab, enCollab] = await Promise.all([import("./src/components/PlanCanvas/PublishPlanModal.tsx"), import("./src/i18n/locales/zh-CN/collab.json"), import("./src/i18n/locales/en/collab.json")]);
+const [{ PublishPlanModal }, { StageColumn }, zhCollab, enCollab] = await Promise.all([import("./src/components/PlanCanvas/PublishPlanModal.tsx"), import("./src/components/PlanCanvas/StageColumn.tsx"), import("./src/i18n/locales/zh-CN/collab.json"), import("./src/i18n/locales/en/collab.json")]);
 deepEqual(Object.keys(zhCollab.default.publishModal).sort(), Object.keys(enCollab.default.publishModal).sort());
 const walk = (n, fn) => { if (n && typeof n === "object") { if (Array.isArray(n)) n.forEach((c) => walk(c, fn)); else { fn(n); walk(n.props?.children, fn); } } };
 const byId = (n, id) => { let r = null; walk(n, (e) => { if (!r && e.props?.["data-testid"] === id) r = e; }); return r; };
 const expandAll = (n, path = "m") => { if (!n || typeof n !== "object") return n; if (Array.isArray(n)) return n.map((c, i) => expandAll(c, path + "[" + i + "]")); if (typeof n.type === "function") { const fk = path + ":" + (n.type.name || "f"); const prev = curKey; curKey = fk; const f = getF(fk); f.si = 0; f.ri = 0; const out = n.type(n.props); curKey = prev; return expandAll(out, fk); } return n.props?.children !== undefined ? { ...n, props: { ...n.props, children: expandAll(n.props.children, path) } } : n; };
 const renderModal = () => { curKey = "root"; const f = getF(curKey); f.si = 0; f.ri = 0; return expandAll(PublishPlanModal({ orgId: "o1", goalId: "g1", goalTitle: "采购试点", expectedRevision: 4, open: true, onOpenChange: () => {}, onPublished: (g) => calls.onPub.push(g) })); };
-let tree = renderModal();
-let html = renderToStaticMarkup(tree);
-equal(["发出「采购试点」？", "需 韩霁 同意", "带教", "灰度发布", "郑岚在 2026-12-21 将达到 130%", "collab."].every((s, idx) => idx < 5 ? html.includes(s) : !html.includes(s)), true);
-equal(byId(tree, "publish-plan-submit-btn").props.disabled, true);
+let tree = renderModal(), html = renderToStaticMarkup(tree);
+equal(["发出「采购试点」？", "本人同意才算数", "需 韩霁 同意", "其他部门", "带教 程野", "灰度发布", "郑岚在 2026-12-21 将达到 130%", "collab."].every((s, idx) => idx < 7 ? html.includes(s) : !html.includes(s)) && byId(tree, "publish-plan-submit-btn").props.disabled, true);
 previewData = { ...previewData, can_publish: true, blocked_over_100: false, blocking_reasons: [] };
-tree = renderModal();
-equal(byId(tree, "publish-plan-submit-btn").props.disabled, true);
-byId(tree, "publish-plan-sprint-checkbox").props.onChange({ target: { checked: true } });
-byId(tree, "publish-mode-all-or-nothing").props.onChange();
-tree = renderModal();
-equal(byId(tree, "publish-plan-submit-btn").props.disabled, false);
+equal(byId(renderModal(), "publish-plan-submit-btn").props.disabled, true);
+byId(renderModal(), "publish-plan-sprint-checkbox").props.onChange({ target: { checked: true } });
+previewData = { ...previewData, needs_elastic_confirm: false, has_sprint_quota: true, can_publish: true };
+equal(Boolean(byId(tree = renderModal(), "publish-plan-sprint-checkbox")) && byId(tree, "publish-plan-sprint-checkbox").props.checked, true);
+byId(tree, "publish-plan-sprint-checkbox").props.onChange({ target: { checked: false } });
+previewData = { ...previewData, needs_elastic_confirm: true, has_sprint_quota: true, can_publish: true };
+equal(byId(renderModal(), "publish-plan-submit-btn").props.disabled, true);
+byId(renderModal(), "publish-plan-sprint-checkbox").props.onChange({ target: { checked: true } });
+byId(renderModal(), "publish-mode-all-or-nothing").props.onChange();
+equal(byId(tree = renderModal(), "publish-plan-submit-btn").props.disabled, false);
 await byId(tree, "publish-plan-submit-btn").props.onClick();
 deepEqual(calls.publish[0], { path: { org_id: "o1", goal_id: "g1" }, body: { rejection_mode: "all_or_nothing", allow_elastic: true, expected_revision: 4 } });
-equal(calls.onPub[0]?.status, "active");
+const mHtml = renderToStaticMarkup(expandAll(StageColumn({ stage: { id: "st-1", title: "阶段1", stage_goal: "", window_start: "2026-12-14", window_end: "2026-12-25", sort_order: 0, work_ids: ["wm-1"] }, stageIndex: 0, works: [{ id: "wm-1", title: "接口开发", deliverable: "d", window_start: "2026-12-14", window_end: "2026-12-18", status: "planned", allocation_percent: 40, work_kind: "execution" }], commitmentsByWorkId: new Map([["wm-1", [{ id: "mc-1", work_id: "wm-1", employee_id: "e2", employee_name: "郑岚", role_in_work: "mentor", allocation_percent: 10, start_date: "2026-12-14", end_date: "2026-12-18", status: "active", person_redacted: false }]]]), assessments: {}, projectStart: "2026-12-14", projectEnd: "2026-12-25", editable: false, selectedWorkId: null, onSaveStage: () => {}, onAddWork: () => {}, onSelectWork: () => {}, onDropPerson: () => {}, onToggleMentor: () => {}, onExtendProject: () => {} })));
+equal(calls.onPub[0]?.status === "active" && mHtml.includes("待指派") && mHtml.includes("郑岚带") && mHtml.includes("0.5"), true);
 `
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,

@@ -31,6 +31,7 @@ from app.domains.collab.patch_codec import (
     decode_patch,
     encode_patch,
     extract_allow_elastic,
+    extract_allow_unknown_workload,
     non_committable_op_codes,
     parse_collab_uuid,
     validate_patch_scope,
@@ -1791,7 +1792,13 @@ def _commit_group_locked(
                     else:
                         g = _create_goal_for_patch(db, p.org_id, pr)
                         pr.goal_id, pt = g.id, _rebind_patch_goal(patch, g.id)
-                        pr.ops = encode_patch(pt, allow_elastic=allow_elastic)
+                        pr.ops = encode_patch(
+                            pt,
+                            allow_elastic=allow_elastic,
+                            allow_unknown_workload=extract_allow_unknown_workload(
+                                pr.ops
+                            ),
+                        )
                     gs.append(g)
                     pts.append(pt)
                 ok, live_a, codes, msg = _try_apply_group(
@@ -1872,7 +1879,14 @@ def _propose_resolved(
     allow_unknown_workload: bool = False,
 ) -> list[cm.CollabPatch]:
     oid = principal.org_id
-    enc_ops = [encode_patch(r[4], allow_elastic=allow_elastic) for r in resolved]
+    enc_ops = [
+        encode_patch(
+            r[4],
+            allow_elastic=allow_elastic,
+            allow_unknown_workload=allow_unknown_workload,
+        )
+        for r in resolved
+    ]
     emps = _lock_emps(
         session,
         oid,
@@ -2308,7 +2322,7 @@ def decide_patch(
         via,
         eff_now,
         target_idx=idx,
-        allow_unknown_workload=True,
+        allow_unknown_workload=all(extract_allow_unknown_workload(r.ops) for r in prs),
     )
 
 
@@ -2362,7 +2376,7 @@ def commit_patch(
         via,
         eff_now,
         target_idx=idx,
-        allow_unknown_workload=True,
+        allow_unknown_workload=all(extract_allow_unknown_workload(r.ops) for r in prs),
     )
 
 

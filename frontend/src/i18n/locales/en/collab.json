@@ -4,9 +4,11 @@
   "opDetailsToggle": "View change details",
   "publishModal": {
     "title": "Send \"{{title}}\"?",
-    "subtitle": "The people below (and required approvers) will receive to-do cards",
+    "subtitle": "The people below (and required approvers) will receive to-do cards; invitations take effect only after their personal consent",
     "roleMentor": "Mentor",
+    "roleMentorFor": "Mentor for {{name}}",
     "roleMentee": "Owner (with mentor)",
+    "crossDepartmentBadge": "Other department",
     "needsManager": "Needs {{name}}'s approval",
     "needsManagerUnknown": "Needs manager approval",
     "over100Badge": "Exceeds 100%",

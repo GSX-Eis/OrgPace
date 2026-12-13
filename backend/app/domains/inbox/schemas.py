@@ -79,6 +79,8 @@ class InboxCollabInvitationItem(SQLModel):
     stage_index: int | None = None
     stage_title: str | None = None
     stage_goal: str | None = None
+    stage_start: date | None = None
+    stage_end: date | None = None
     window_start: date | None = None
     window_end: date | None = None
     role_in_work: str = "execution"

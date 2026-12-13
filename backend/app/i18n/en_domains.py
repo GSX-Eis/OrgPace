@@ -644,6 +644,7 @@ EN: dict[str, str] = {
     "仅草稿计划支持检查并发出": "Only draft plans can be checked and published",
     "该计划已发出，不能重复发送": "This plan has already been published",
     "当前已有待确认的邀请，请先撤回或等待处理后再发出": "Pending invitations already exist; withdraw or wait for responses before publishing again",
+    "当前存在待确认的邀请，暂不可直接修改或删除草稿计划": "Draft plans cannot be edited or deleted directly while invitations are pending",
     "存在不可见或已离职的成员，请重新选择后再发出": "Includes hidden or departed members; please re-select before publishing",
     "你本人没有可审批的上级或管理员，无法替自己发出邀请": "You do not have an eligible manager or administrator to approve assigning yourself",
     "当前计划存在阻塞问题，暂无法发出": "This plan has blocking issues and cannot be published yet",

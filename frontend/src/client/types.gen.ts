@@ -5237,6 +5237,14 @@ export type InboxCollabInvitationItem = {
    */
   stage_goal?: string | null
   /**
+   * Stage Start
+   */
+  stage_start?: string | null
+  /**
+   * Stage End
+   */
+  stage_end?: string | null
+  /**
    * Window Start
    */
   window_start?: string | null
@@ -5449,6 +5457,7 @@ export type InboxTargetType =
   | "reviews_demand"
   | "assistant_admin"
   | "collab_patch"
+  | "collab_patch_adjust"
   | "collab_dispatch"
 
 /**
@@ -6666,6 +6675,12 @@ export type PatchOut = {
   ops?: Array<{
     [key: string]: JsonValue
   }>
+  /**
+   * Stage Titles
+   */
+  stage_titles?: {
+    [key: string]: string
+  }
   /**
    * Allow Elastic
    */
@@ -8536,6 +8551,10 @@ export type PublishPreviewOut = {
    * Needs Elastic Confirm
    */
   needs_elastic_confirm?: boolean
+  /**
+   * Has Sprint Quota
+   */
+  has_sprint_quota?: boolean
   /**
    * Blocking Reasons
    */

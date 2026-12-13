@@ -126,6 +126,7 @@ function buildStructuredCardItems(
   goalDetail: GoalDetail | undefined,
   opCtx: PatchOpSummaryContext,
   redactedLabel: string,
+  stageTitles?: Record<string, string> | null,
 ): CardRow[] {
   if (!ops?.length) return []
   const stMap = Object.fromEntries(
@@ -134,13 +135,16 @@ function buildStructuredCardItems(
   const wMap = Object.fromEntries(
     (goalDetail?.works ?? []).map((w) => [w.id, w] as const),
   )
+  const stFor = (id?: string) =>
+    id ? (stageTitles?.[id] ?? stMap[id]) : undefined
   const opSt: Record<string, string> = {}
   for (const op of ops)
     if (op.op === "add_work" && op.work && typeof op.work === "object") {
       const w = op.work as Record<string, unknown>,
         wid = str(w.work_id) ?? str(w.id),
-        pid = str(w.parent_work_id)
-      if (wid && pid && stMap[pid]) opSt[wid] = stMap[pid]
+        pid = str(w.parent_work_id),
+        st = stFor(wid) ?? stFor(pid)
+      if (wid && st) opSt[wid] = st
     }
   const out: CardRow[] = []
   const pushCm = (cm: Record<string, unknown>, fb?: string) => {
@@ -159,7 +163,9 @@ function buildStructuredCardItems(
     out.push({
       workTitle,
       stageTitle:
-        opSt[wid] ?? (w?.parent_work_id ? stMap[w.parent_work_id] : undefined),
+        opSt[wid] ??
+        stFor(wid) ??
+        (w?.parent_work_id ? stFor(w.parent_work_id) : undefined),
       personLabel: cm.person_redacted
         ? redactedLabel
         : (str(cm.person_name) ?? opCtx.personNames?.[pid] ?? pid),
@@ -445,6 +451,7 @@ export function CollabApprovalPanel({
               goalDetail,
               opCtx,
               t("collab.redactedPerson"),
+              p.stage_titles,
             )
             return (
               <div className="space-y-2">

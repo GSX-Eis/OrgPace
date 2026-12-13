@@ -18,10 +18,10 @@ mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n
 mock.module("sonner", () => ({ toast: { error: (m) => calls.toasts.push(m), success: (m) => calls.toasts.push(m) } }));
 const item = { id: "ib-1", kind: "capacity", target_type: "collab_patch", target_id: "p-1", title: "邀请", created_at: "2026-12-10T00:00:00Z" };
 let invData = {
-  patch_id: "p-1", goal_id: "g-1", goal_title: "采购试点", proposer_name: "陈墨", patch_status: "pending_approval",
+  patch_id: "p-1", goal_id: "g-1", goal_title: "采购试点", proposer_name: "陈墨", patch_status: "pending",
   can_decide: true, is_self_consent: true, is_manager_approval: false, allow_elastic: true,
   workload_unknown: true,
-  items: [{ work_id: "w1", work_title: "后端接口", stage_index: 1, stage_title: "做出小样", stage_goal: "跑通核心接口", window_start: "2026-12-21", window_end: "2026-12-25", role_in_work: "execution", days_per_week: 2, allocation_percent: 40, mentor_name: "郑岚", mentor_days_per_week: 0.5 }],
+  items: [{ work_id: "w1", work_title: "后端接口", stage_index: 1, stage_title: "做出小样", stage_goal: "跑通核心接口", stage_start: "2026-12-14", stage_end: "2026-12-25", window_start: "2026-12-21", window_end: "2026-12-25", role_in_work: "execution", days_per_week: 2, allocation_percent: 40, mentor_name: "郑岚", mentor_days_per_week: 0.5 }],
 };
 mock.module("@tanstack/react-query", () => ({
   ...RQ,
@@ -44,50 +44,43 @@ const byId = (n, id) => { let r = null; walk(n, (e) => { if (!r && e.props?.["da
 const expandAll = (n, path = "c") => { if (!n || typeof n !== "object") return n; if (Array.isArray(n)) return n.map((c, i) => expandAll(c, path + "[" + i + "]")); if (typeof n.type === "function") { const fk = path + ":" + (n.type.name || "f"); const prev = curKey; curKey = fk; const f = getF(fk); f.si = 0; f.ri = 0; const out = n.type(n.props); curKey = prev; return expandAll(out, fk); } return n.props?.children !== undefined ? { ...n, props: { ...n.props, children: expandAll(n.props.children, path) } } : n; };
 const renderCard = () => { curKey = "inv"; const f = getF(curKey); f.si = 0; f.ri = 0; return expandAll(CollabInvitationCard({ orgId: "o1", item, onDecided: () => { calls.decidedCb++; } })); };
 
-let tree = renderCard();
-let html = renderToStaticMarkup(tree);
-equal(["陈墨 邀请你参与「采购试点」", "第 1 阶段 · 做出小样", "阶段目标：跑通核心接口", "每周 2 天（40%）", "带教老师：郑岚（每周 0.5 天）", "你当前的忙闲度未知"].every((s) => html.includes(s)) && !html.includes("inbox."), true);
-
-// Approve with entered self_workload_percent
+let tree = renderCard(), html = renderToStaticMarkup(tree);
+equal(["陈墨 邀请你参与「采购试点」", "第 1 阶段 · 做出小样", "阶段目标：跑通核心接口", "阶段周期：12-14 → 12-25", "12-21 → 12-25", "每周 2 天（40%）", "带教老师：郑岚（每周 0.5 天）", "你当前的忙闲度未知"].every((s) => html.includes(s)) && !html.includes("inbox."), true);
+equal(Boolean(byId(tree, "invitation-approve-btn") && byId(tree, "invitation-adjust-toggle-btn") && byId(tree, "invitation-reject-toggle-btn")), true);
 byId(tree, "invitation-self-workload-input").props.onChange({ target: { value: "30" } });
-tree = renderCard();
-await byId(tree, "invitation-approve-btn").props.onClick();
+await byId(renderCard(), "invitation-approve-btn").props.onClick();
 deepEqual(calls.decide[0], { path: { org_id: "o1", patch_id: "p-1" }, body: { decision: "approved", reason: undefined, allow_elastic: true, self_workload_percent: 30 } });
-
-// Adjust time request form
-byId(tree, "invitation-adjust-toggle-btn").props.onClick();
+byId(renderCard(), "invitation-adjust-toggle-btn").props.onClick();
 tree = renderCard();
 byId(tree, "invitation-adjust-start").props.onChange({ target: { value: "2027-01-04" } });
 byId(tree, "invitation-adjust-end").props.onChange({ target: { value: "2027-01-08" } });
 byId(tree, "invitation-adjust-comment").props.onChange({ target: { value: "下周需要支援线上发布，能否延后一周" } });
-tree = renderCard();
-await byId(tree, "invitation-adjust-form").props.onSubmit({ preventDefault: () => {} });
+await byId(renderCard(), "invitation-adjust-form").props.onSubmit({ preventDefault: () => {} });
 deepEqual(calls.adjust[0], { path: { org_id: "o1", patch_id: "p-1" }, body: { message: "下周需要支援线上发布，能否延后一周", suggested_start: "2027-01-04", suggested_end: "2027-01-08" } });
-
-// Reject form with privacy disclaimer & private my_rejection_reason display
 byId(renderCard(), "invitation-reject-toggle-btn").props.onClick();
 tree = renderCard();
-equal(renderToStaticMarkup(tree).includes("拒绝原因仅发起人/项目负责人可见"), true);
-byId(tree, "invitation-reject-reason").props.onChange({ target: { value: "当周已有客户驻场" } });
-tree = renderCard();
+equal(renderToStaticMarkup(tree).includes("拒绝理由仅本人可见，不会写入画像或用于考核") && !byId(tree, "invitation-reject-reason").props.required, true);
 await byId(tree, "invitation-reject-form").props.onSubmit({ preventDefault: () => {} });
-deepEqual(calls.decide[1], { path: { org_id: "o1", patch_id: "p-1" }, body: { decision: "rejected", reason: "当周已有客户驻场", allow_elastic: true, self_workload_percent: undefined } });
+deepEqual(calls.decide[1], { path: { org_id: "o1", patch_id: "p-1" }, body: { decision: "rejected", reason: undefined, allow_elastic: true, self_workload_percent: undefined } });
+byId(renderCard(), "invitation-reject-toggle-btn").props.onClick();
+byId(renderCard(), "invitation-reject-reason").props.onChange({ target: { value: "当周已有客户驻场" } });
+await byId(renderCard(), "invitation-reject-form").props.onSubmit({ preventDefault: () => {} });
+deepEqual(calls.decide[2], { path: { org_id: "o1", patch_id: "p-1" }, body: { decision: "rejected", reason: "当周已有客户驻场", allow_elastic: true, self_workload_percent: undefined } });
 await new Promise((r) => setTimeout(r, 10));
-equal(calls.decidedCb, 3);
-
-// Manager / redacted view hides private name + shows only own my_rejection_reason + workload compare
-invData = {
-  patch_id: "p-2", goal_id: "g-1", goal_title: "采购试点", proposer_name: "陈墨", patch_status: "rejected",
-  can_decide: false, is_self_consent: false, is_manager_approval: true, allow_elastic: false,
-  my_decision: "rejected", my_rejection_reason: "当周另有交付",
-  workload_unknown: false, current_percent: 40, current_days_per_week: 2, added_days_per_week: 2, after_percent: 80, after_days_per_week: 4, needs_sprint_quota: true,
-  items: [{ work_id: "w1", work_title: "后端接口", subject_employee_name: "Secret", person_redacted: true }],
-};
+equal(calls.decidedCb, 4);
+invData = { ...invData, patch_id: "p-mgr", is_self_consent: false, is_manager_approval: true };
+fiberMap.clear();
+byId(renderCard(), "invitation-reject-toggle-btn").props.onClick();
+equal(renderToStaticMarkup(renderCard()).includes("审批拒绝说明"), true);
+invData = { patch_id: "p-2", goal_id: "g-1", goal_title: "采购试点", proposer_name: "陈墨", patch_status: "failed", fail_reason: "rejected", can_decide: false, is_self_consent: false, is_manager_approval: true, allow_elastic: false, my_decision: "rejected", my_rejection_reason: "当周另有交付", workload_unknown: false, current_percent: 40, current_days_per_week: 2, added_days_per_week: 2, after_percent: 80, after_days_per_week: 4, needs_sprint_quota: true, items: [{ work_id: "w1", work_title: "后端接口", subject_employee_name: "Secret", person_redacted: true }] };
 fiberMap.clear();
 await i18n.changeLanguage("en");
 const enHtml = renderToStaticMarkup(renderCard());
-equal(enHtml.includes("Secret"), false);
-equal(enHtml.includes("当周另有交付") && enHtml.includes("40%") && enHtml.includes("80%") && !enHtml.includes("inbox."), true);
+equal(!enHtml.includes("Secret") && enHtml.includes("Declined") && enHtml.includes("当周另有交付") && enHtml.includes("40%") && enHtml.includes("80%") && !enHtml.includes("inbox."), true);
+invData = { ...invData, patch_status: "committed", my_decision: "approved", my_rejection_reason: null };
+equal(renderToStaticMarkup(renderCard()).includes("Approved"), true);
+invData = { ...invData, patch_status: "withdrawn" };
+equal(renderToStaticMarkup(renderCard()).includes("Superseded"), true);
 `
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,

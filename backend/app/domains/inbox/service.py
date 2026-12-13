@@ -376,12 +376,12 @@ def _collab_patch_goals(
     session: Session,
     rows: Sequence[tuple[InboxItem, UUID | None]],
 ) -> dict[UUID, UUID | None]:
+    patch_types = (InboxTargetType.COLLAB_PATCH, InboxTargetType.COLLAB_PATCH_ADJUST)
     patch_ids = sorted(
         {
             item.target_id
             for item, _ in rows
-            if item.target_type == InboxTargetType.COLLAB_PATCH
-            and item.target_id is not None
+            if item.target_type in patch_types and item.target_id is not None
         }
     )
     if not patch_ids:
@@ -413,7 +413,8 @@ def _project_inbox_items(
         archived_ext = False if red else _is_archived_extension_notice(item)
         goal_id = (
             patch_goals.get(item.target_id)
-            if item.target_type == InboxTargetType.COLLAB_PATCH
+            if item.target_type
+            in (InboxTargetType.COLLAB_PATCH, InboxTargetType.COLLAB_PATCH_ADJUST)
             and item.target_id is not None
             else None
         )

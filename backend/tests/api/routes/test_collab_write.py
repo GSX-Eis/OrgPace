@@ -166,6 +166,7 @@ def env() -> Generator[_Env]:
         m(CC, cc, e.ca, e.gm, e.w1, b1, 10, W1, W1_E, cm.CommitmentStatus.ACTIVE, None)
         m(CC, cc, e.cd, e.gm, e.w1, b1, 10, W1, W1_E, cm.CommitmentStatus.DONE, NOW)
         db.commit()
+
     try:
         yield e
     finally:
@@ -201,6 +202,7 @@ def test_c1_c2_self_approval_and_rejection_isolation(
         return _call(client, env, r, "post", p, js)
 
     _mode(db, env.oid, "direct_consent")
+
     try:
         assert (
             post(
@@ -322,6 +324,7 @@ def test_c3_concurrent_quota_race_and_commit_failure(
     wk.other_percent = 50
     db.add(wk)
     db.commit()
+
     try:
         assert (
             post(
@@ -395,6 +398,7 @@ def test_c5_collab_settings_permissions_and_isolation(
     )
     db.add(cs)
     db.commit()
+
     try:
         rk = _call(client, env, "admin", "put", "/settings", upd)
         assert rk.status_code == 200 and rk.json() == {"enabled": True, **upd}
@@ -796,6 +800,7 @@ def test_b2_patch_group_routes_and_privacy(
     }
     pids, gids, cids = list[UUID](), list[UUID](), list[UUID]()
     _mode(db, env.oid, "direct_consent")
+
     try:
         fg = cm.CollabGoal(
             org_id=env.foid,
@@ -1015,7 +1020,25 @@ def test_publish_plan_c1_to_c6_and_inbox_invitation(
     def ib_det(r: str, iid: str):
         return client.get(
             f"/api/v1/orgs/{env.oid}/me/inbox/{iid}", headers=env.h[r]
+        ).json()["collab_invitation"]
+
+    def dec(r: str, pid: str, d: str, **kw: Any):
+        return post(r, f"/patches/{pid}/decide", {"decision": d, **kw})
+
+    def pub_aon(gid: str) -> dict[str, Any]:
+        return post(
+            "mgr_b",
+            f"/goals/{gid}/publish",
+            {"rejection_mode": "all_or_nothing", "allow_elastic": True},
         ).json()
+
+    def by_w(ps: list[dict[str, Any]]) -> dict[str, str]:
+        return {
+            o["commitment"]["work_id"]: p["id"]
+            for p in ps
+            for o in p["ops"]
+            if o.get("op") == "upsert_commitment"
+        }
 
     def c_goal(role: str, ttl: str) -> str:
         r = post(
@@ -1059,24 +1082,23 @@ def test_publish_plan_c1_to_c6_and_inbox_invitation(
             d["draft_spec"] = {"candidate_id": str(eid), **extra}
         return d
 
-    def dec(role: str, pid: str, d: str, **kw: Any):
-        return post(role, f"/patches/{pid}/decide", {"decision": d, **kw})
-
     try:
         # 1. C5 + C6 + elastic gate + cross-dept badge + mentor
         g1 = c_goal("mgr_b", "发布闭环测试")
+        w2_end_2w = (W2 + timedelta(days=13)).isoformat()
         s1_id, w_over_id, w_el_id, w_ok_id, w_gap_id = (str(u()) for _ in range(5))
         p_goal(
             "mgr_b",
             g1,
             {
+                "extend_project_dates": True,
                 "upsert_stages": [
                     {
                         "id": s1_id,
                         "title": "做出小样",
                         "stage_goal": "能给采购演示的小样",
                         "window_start": w2_s,
-                        "window_end": w2_e,
+                        "window_end": w2_end_2w,
                         "sort_order": 0,
                     }
                 ],
@@ -1099,26 +1121,48 @@ def test_publish_plan_c1_to_c6_and_inbox_invitation(
         )
         pv1 = post("mgr_b", f"/goals/{g1}/publish-preview", {}).json()
         assert (
-            pv1["can_publish"] is False
-            and pv1["blocked_over_100"] is True
-            and pv1["needs_elastic_confirm"] is True
+            not pv1["can_publish"]
+            and pv1["blocked_over_100"]
+            and pv1["needs_elastic_confirm"]
         )
         assert [x["work_id"] for x in pv1["unassigned_works"]] == [w_gap_id]
         mentor_inv = next(
             x for x in pv1["invitations"] if x["role_in_work"] == "mentor"
         )
-        assert (
-            mentor_inv["mentee_name"] == "B员工3"
-            and mentor_inv["cross_department"] is True
-        )
-        # C5: >100% hard blocked; then fix -> 71-100% blocked unless allow_elastic=True
+        assert mentor_inv["mentee_name"] == "B员工3" and mentor_inv["cross_department"]
         assert post(
             "mgr_b",
             f"/goals/{g1}/publish",
             {"rejection_mode": "vacate_one", "allow_elastic": True},
         ).status_code in (409, 422)
         assert get("mgr_b", f"/goals/{g1}").json()["status"] == "draft"
-        p_goal("mgr_b", g1, {"upsert_works": [wk(w_over_id, "常规项1", 40, s1_id, b1)]})
+        p_goal(
+            "mgr_b",
+            g1,
+            {
+                "upsert_works": [
+                    wk(w_over_id, "常规项1", 40, s1_id, b1),
+                    wk(w_el_id, "赶工项", 60, s1_id, b2, sprint_quota_confirmed=True),
+                ]
+            },
+        )
+
+        def pv(el: bool):
+            return post(
+                "mgr_b", f"/goals/{g1}/publish-preview", {"allow_elastic": el}
+            ).json()
+
+        pv0, pv1_el = pv(False), pv(True)
+        assert (
+            not pv0["can_publish"]
+            and pv0["needs_elastic_confirm"]
+            and pv0["has_sprint_quota"]
+        )
+        assert (
+            pv1_el["can_publish"]
+            and not pv1_el["needs_elastic_confirm"]
+            and pv1_el["has_sprint_quota"]
+        )
         assert (
             post(
                 "mgr_b",
@@ -1157,7 +1201,6 @@ def test_publish_plan_c1_to_c6_and_inbox_invitation(
             by_key[(w_ok_id, "mentor")],
         )
 
-        # C1 + adjust-request
         for r in ("mgr_b", "admin", "owner"):
             assert dec(r, p_b1, "approved").status_code == 403
         assert (
@@ -1172,59 +1215,91 @@ def test_publish_plan_c1_to_c6_and_inbox_invitation(
             {"message": "希望下周再开始", "suggested_days_per_week": 1.5},
         )
         assert adj.status_code == 200 and adj.json()["status"] == "pending"
-        assert any("希望下周再开始" in it["message"] for it in ib_of("mgr_b"))
+        adj_item = next(
+            it for it in ib_of("mgr_b") if "希望下周再开始" in it["message"]
+        )
+        assert (
+            adj_item["target_type"] == "collab_patch_adjust"
+            and adj_item["goal_id"] == g1
+            and adj_item["read_at"] is None
+        )
+        assert (
+            post(
+                "emp_b2", f"/patches/{p_b2}/adjust-request", {"message": "周三才能开始"}
+            ).status_code
+            == 200
+        )
+        adj2_item = next(it for it in ib_of("mgr_b") if "周三才能开始" in it["message"])
 
-        # InboxDetail.collab_invitation projection
         b1_ib = next(it for it in ib_of("emp_b1") if it.get("target_id") == p_b1)
-        inv = ib_det("emp_b1", b1_ib["id"])["collab_invitation"]
+        inv = ib_det("emp_b1", b1_ib["id"])
         assert (
             inv["goal_title"] == "发布闭环测试"
             and inv["can_decide"]
             and inv["items"][0]["stage_index"] == 1
         )
+        it0 = inv["items"][0]
         assert (
-            inv["items"][0]["stage_goal"] == "能给采购演示的小样"
-            and inv["current_percent"] == 20
-            and inv["after_percent"] == 60
+            it0["stage_start"],
+            it0["stage_end"],
+            it0["window_start"],
+            it0["window_end"],
+        ) == (w2_s, w2_end_2w, w2_s, w2_e)
+        assert (
+            next(p for p in get("mgr_b", "/patches").json() if p["id"] == p_b3)[
+                "stage_titles"
+            ].get(w_ok_id)
+            == "做出小样"
         )
+        assert it0["stage_goal"] == "能给采购演示的小样" and (
+            inv["current_percent"],
+            inv["after_percent"],
+        ) == (20, 60)
         b3_ib = next(it for it in ib_of("emp_b3") if it.get("target_id") == p_b3)
-        assert (
-            ib_det("emp_b3", b3_ib["id"])["collab_invitation"]["items"][0][
-                "mentor_name"
-            ]
-            == "A员工"
-        )
+        assert ib_det("emp_b3", b3_ib["id"])["items"][0]["mentor_name"] == "A员工"
 
-        # C2 + C3: private rejection
         sec = "近期身体不适需就医_SECRET_2535"
         assert (
             dec("emp_b1", p_b1, "rejected", reason=sec).json()["fail_reason"]
             == "not_reached"
         )
-        assert (
-            ib_det("emp_b1", b1_ib["id"])["collab_invitation"]["my_rejection_reason"]
-            == sec
-        )
+        assert ib_det("emp_b1", b1_ib["id"])["my_rejection_reason"] == sec
         for r in ("mgr_b", "admin", "emp_b2"):
             assert sec not in get(r, f"/patches/{p_b1}").text
-        assert all(
-            sec not in str(a.details)
-            for a in db.exec(
-                select(AuditEvent).where(
-                    AuditEvent.org_id == env.oid, AuditEvent.target_id == p_b1
-                )
-            ).all()
+        ev_q = select(AuditEvent).where(
+            AuditEvent.org_id == env.oid, AuditEvent.target_id == p_b1
         )
+        assert all(sec not in str(a.details) for a in db.exec(ev_q).all())
+        b2_ib = next(it for it in ib_of("emp_b2") if it.get("target_id") == p_b2)
         for rk, pid_x in (("emp_b2", p_b2), ("emp_b3", p_b3), ("emp_a", p_m)):
             assert dec(rk, pid_x, "approved").json()["status"] == "committed"
+        d2 = ib_det("emp_b2", b2_ib["id"])
+        assert (
+            d2["patch_status"],
+            d2["current_percent"],
+            d2["after_percent"],
+            d2["needs_sprint_quota"],
+            d2["overloaded"],
+        ) == ("committed", 20, 80, True, False)
+        unreads = {
+            it["id"]
+            for it in client.get(
+                f"/api/v1/orgs/{env.oid}/me/inbox?unread_only=true",
+                headers=env.h["mgr_b"],
+            ).json()["data"]
+        }
+        assert adj_item["id"] in unreads and adj2_item["id"] in unreads
         assert (
             len(_q(db, CC, goal_id=UUID(g1))) == 3
             and _q(db, CC, work_id=UUID(w_over_id)) == []
         )
 
-        # 2. C4: all_or_nothing rollback
-        g2 = c_goal("mgr_b", "全员同意才开始")
-        wa_id, wb_id, wc_id = (str(u()) for _ in range(3))
+        # 2. C4: all_or_nothing rollback, revision bump & pending lock, and positive full commit
+        g2, g2_ok = (
+            c_goal("mgr_b", "全员同意才开始"),
+            c_goal("mgr_b", "全员同意正式激活"),
+        )
+        wa_id, wb_id, wc_id, wa2, wb2 = (str(u()) for _ in range(5))
         p_goal(
             "mgr_b",
             g2,
@@ -1239,32 +1314,63 @@ def test_publish_plan_c1_to_c6_and_inbox_invitation(
                 ]
             },
         )
-        aon_r = post(
-            "mgr_b",
-            f"/goals/{g2}/publish",
-            {"rejection_mode": "all_or_nothing", "allow_elastic": True},
+        rev_g2 = get("mgr_b", f"/goals/{g2}").json()["revision"]
+        aon_j = pub_aon(g2)
+        assert (
+            aon_j["goal"]["status"] == "draft"
+            and aon_j["patch_group_id"]
+            and aon_j["goal"]["revision"] == rev_g2 + 1
         )
-        assert aon_r.status_code == 200, aon_r.text
-        aon_j = aon_r.json()
-        assert aon_j["goal"]["status"] == "draft" and aon_j["patch_group_id"]
+        for body_p in (
+            {"title": "旧版覆盖", "expected_revision": rev_g2},
+            {"title": "待确认期误编辑"},
+        ):
+            assert (
+                _call(client, env, "mgr_b", "patch", f"/goals/{g2}", body_p).status_code
+                == 409
+            )
         pids.extend(UUID(p["id"]) for p in aon_j["patches"])
-        aon_by_w = {
-            c["work_id"]: p["id"]
-            for p in aon_j["patches"]
-            for o in p["ops"]
-            if o.get("op") == "upsert_commitment" and (c := o.get("commitment"))
-        }
-        pa, pb = aon_by_w[wa_id], aon_by_w[wb_id]
-        r_pa = dec("emp_b1", pa, "approved")
-        assert r_pa.status_code == 200 and r_pa.json()["status"] == "pending"
-        r_pb = dec("emp_b2", pb, "rejected", reason="个人原因_AON")
-        assert r_pb.status_code == 200 and r_pb.json()["status"] == "failed"
+        aon_by_w = by_w(aon_j["patches"])
+        assert (
+            dec("emp_b1", aon_by_w[wa_id], "approved").json()["status"] == "pending"
+            and _q(db, CC, goal_id=UUID(g2)) == []
+        )
+        assert (
+            dec("emp_b2", aon_by_w[wb_id], "rejected", reason="个人原因_AON").json()[
+                "status"
+            ]
+            == "failed"
+        )
         grp = get("mgr_b", f"/patch-groups/{aon_j['patch_group_id']}").json()
         assert grp["status"] == "failed" and all(
             p["status"] == "failed" and p["fail_reason"] == "not_reached"
             for p in grp["patches"]
         )
         assert "个人原因_AON" not in str(grp) and _q(db, CC, goal_id=UUID(g2)) == []
+
+        p_goal(
+            "mgr_b",
+            g2_ok,
+            {
+                "upsert_works": [
+                    wk(wa2, "正项A", 10, eid=b1),
+                    wk(wb2, "正项B", 10, eid=b2),
+                ]
+            },
+        )
+        ok_ps = pub_aon(g2_ok)["patches"]
+        pids.extend(UUID(p["id"]) for p in ok_ps)
+        ok_m = by_w(ok_ps)
+        assert dec("emp_b1", ok_m[wa2], "approved").json()["status"] == "pending"
+        assert (
+            get("mgr_b", f"/goals/{g2_ok}").json()["status"] == "draft"
+            and _q(db, CC, goal_id=UUID(g2_ok)) == []
+        )
+        assert dec("emp_b2", ok_m[wb2], "approved").json()["status"] == "committed"
+        assert (
+            get("mgr_b", f"/goals/{g2_ok}").json()["status"] == "active"
+            and len(_q(db, CC, goal_id=UUID(g2_ok))) == 2
+        )
 
         # 3. Unknown workload self-fill on approval
         g3 = c_goal("admin", "忙闲未知补填")
@@ -1274,10 +1380,7 @@ def test_publish_plan_c1_to_c6_and_inbox_invitation(
         ).json()["patches"][0]["id"]
         pids.append(UUID(pu_id))
         ea_ib = next(it for it in ib_of("emp_a") if it.get("target_id") == pu_id)
-        assert (
-            ib_det("emp_a", ea_ib["id"])["collab_invitation"]["workload_unknown"]
-            is True
-        )
+        assert ib_det("emp_a", ea_ib["id"])["workload_unknown"] is True
         assert (
             dec("emp_a", pu_id, "approved", self_workload_percent=50).status_code == 409
         )
@@ -1294,10 +1397,11 @@ def test_publish_plan_c1_to_c6_and_inbox_invitation(
             CWk.__table__.delete().where(CWk.org_id == env.oid, CWk.employee_id == ea)
         )  # type: ignore[attr-defined]
         if pids:
+            pts = [InboxTargetType.COLLAB_PATCH, InboxTargetType.COLLAB_PATCH_ADJUST]
             db.exec(
                 InboxItem.__table__.delete().where(
                     InboxItem.org_id == env.oid,
-                    InboxItem.target_type == InboxTargetType.COLLAB_PATCH,
+                    InboxItem.target_type.in_(pts),
                     InboxItem.target_id.in_(pids),
                 )
             )  # type: ignore[attr-defined]
@@ -1308,8 +1412,11 @@ def test_publish_plan_c1_to_c6_and_inbox_invitation(
             ):
                 db.exec(tbl.__table__.delete().where(col_f.in_(pids)))  # type: ignore[attr-defined]
         for gid in gids:
-            for m in (CC, cm.CollabRelation, cm.CollabWork):
-                db.exec(m.__table__.delete().where(m.goal_id == gid))  # type: ignore[attr-defined]
-            db.exec(cm.CollabGoal.__table__.delete().where(cm.CollabGoal.id == gid))  # type: ignore[attr-defined]
+            for m in (CC, cm.CollabRelation, cm.CollabWork, cm.CollabGoal):
+                db.exec(
+                    m.__table__.delete().where(
+                        (m.id if m is cm.CollabGoal else m.goal_id) == gid
+                    )
+                )  # type: ignore[attr-defined]
         _mode(db, env.oid, "manager_routed")
         db.commit()

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import date, datetime, timedelta
 from hashlib import sha256
 from typing import Any, Literal, cast
@@ -392,6 +392,7 @@ class PatchOut(_Out):
     status: cm.PatchStatus
     fail_reason: str | None = None
     ops: tuple[dict[str, JsonValue], ...] = ()
+    stage_titles: dict[str, str] = Field(default_factory=dict)
     allow_elastic: bool = False
     proposed_by_user_id: UUID | None = None
     proposed_by_name: str | None = None
@@ -1986,6 +1987,19 @@ def _validate_work_tree(w_map: Mapping[UUID, cm.CollabWork]) -> None:
             cur = w_map[cur].parent_work_id
 
 
+def _has_pending_goal_patch(session: Session, oid: UUID, goal_id: UUID) -> bool:
+    return (
+        session.exec(
+            select(cm.CollabPatch.id).where(
+                cm.CollabPatch.org_id == oid,
+                cm.CollabPatch.goal_id == goal_id,
+                cm.CollabPatch.status == cm.PatchStatus.PENDING,
+            )
+        ).first()
+        is not None
+    )
+
+
 def update_goal(
     principal: Principal,
     session: Session,
@@ -2010,6 +2024,11 @@ def update_goal(
         raise HTTPException(
             status_code=409,
             detail="该计划已存在正式提交或协作承诺，不可作为草稿直接修改或删除",
+        )
+    if _has_pending_goal_patch(session, oid, goal_id):
+        raise HTTPException(
+            status_code=409,
+            detail="当前存在待确认的邀请，暂不可直接修改或删除草稿计划",
         )
     if body.expected_revision is not None and goal.revision != body.expected_revision:
         raise HTTPException(status_code=409, detail="计划已被其他人更新，请刷新后重试")
@@ -2414,6 +2433,62 @@ def _work_titles(db: Session, oid: UUID, gids: Collection[UUID]) -> dict[str, st
     return {str(wid): title for wid, title in db.exec(q).all()}
 
 
+def _stage_titles_map(
+    db: Session, oid: UUID, goals: Mapping[UUID, cm.CollabGoal]
+) -> tuple[dict[str, str], dict[str, str]]:
+    if not goals:
+        return {}, {}
+    CW = cm.CollabWork
+    rows = db.exec(
+        select(CW)
+        .where(CW.org_id == oid, col(CW.goal_id).in_(list(goals)))
+        .order_by(col(CW.sort_order), col(CW.id))
+    ).all()
+    w_titles = {str(w.id): w.title for w in rows}
+    by_g: dict[UUID, list[cm.CollabWork]] = defaultdict(list)
+    for w in rows:
+        by_g[w.goal_id].append(w)
+    s_titles = {
+        k: st.title
+        for gid, g in goals.items()
+        for st in _project_stages(g, by_g.get(gid, ()))
+        for k in ([str(st.id)] if st.id is not None else [])
+        + [str(wid) for wid in st.work_ids]
+    }
+    return w_titles, s_titles
+
+
+def _visible_stage_titles(
+    ops_out: Sequence[Mapping[str, JsonValue]],
+    all_stage_titles: Mapping[str, str] | None,
+) -> dict[str, str]:
+    if not all_stage_titles:
+        return {}
+    wids: set[str] = set()
+
+    def _add(m: object) -> None:
+        if isinstance(m, Mapping):
+            wids.update(
+                v
+                for k in ("work_id", "id", "parent_work_id", "source_work_id")
+                if isinstance(v := m.get(k), str)
+            )
+
+    for op in ops_out:
+        if op.get("redacted"):
+            continue
+        _add(op)
+        if isinstance(sw := op.get("source_work_ids"), list):
+            wids.update(x for x in sw if isinstance(x, str))
+        for k in ("work", "merged_work", "commitment"):
+            _add(op.get(k))
+        for k in ("new_commitments", "new_works"):
+            if isinstance(arr := op.get(k), list):
+                for row in arr:
+                    _add(row)
+    return {k: all_stage_titles[k] for k in wids if k in all_stage_titles}
+
+
 _COMM_FIELDS = frozenset(
     {
         "commitment_id",
@@ -2666,12 +2741,14 @@ def _serialize_patch(
     gp: bool,
     my_pending_roles: tuple[cm.ApprovalRole, ...] = (),
     work_titles: Mapping[str, str] | None = None,
+    stage_titles: Mapping[str, str] | None = None,
     new_goal: commit_gate.NewGoalDraftInput | None = None,
     group_members: tuple[PatchGroupMemberSummary, ...] = (),
 ) -> PatchOut:
     pu = patch.proposed_by_user_id
     p_uid, p_name, p_red = _vis_u(p, vis, pu, u_map, gp)
     ops_out, ops_red = _redact_ops(patch.ops, p, vis, emps, gp, pu, work_titles)
+    vis_stage_titles = _visible_stage_titles(ops_out, stage_titles)
     red, out, r_rej, v_rej = p_red or ops_red, [], False, False
     seen_ra: set[tuple[cm.ApprovalRole, str, bool]] = set()
     is_group = patch.patch_group_id is not None
@@ -2695,18 +2772,22 @@ def _serialize_patch(
             ak["subject_employee_name"] = semp.display_name if semp else None
         out.append(PatchApprovalOut(**ak))
     fr = _neutral_fail_reason(patch, r_rej, v_rej)
-    upd: dict[str, Any] = {
+    props = {
         "goal_title": g_title,
         "new_goal": new_goal,
         "fail_reason": fr,
         "ops": ops_out,
+        "stage_titles": vis_stage_titles,
         "allow_elastic": patch_codec.extract_allow_elastic(patch.ops),
+        "proposed_by_user_id": p_uid,
+        "proposed_by_name": p_name,
+        "approvals": tuple(out),
+        "my_pending_roles": my_pending_roles,
+        "group_members": group_members,
+        "visibility_mode": vis,
+        "has_redacted_cross_department": red,
     }
-    upd |= {"proposed_by_user_id": p_uid, "proposed_by_name": p_name}
-    upd |= {"approvals": tuple(out), "my_pending_roles": my_pending_roles}
-    upd |= {"group_members": group_members}
-    upd |= {"visibility_mode": vis, "has_redacted_cross_department": red}
-    return PatchOut.model_validate(patch).model_copy(update=upd)
+    return PatchOut.model_validate(patch).model_copy(update=props)
 
 
 def _query_patches(
@@ -2759,7 +2840,7 @@ def _query_patches(
     for a in db.exec(aq.order_by(col(CPA.created_at), col(CPA.id))).all():
         amap[a.patch_id].append(a)
     emps, u_map = _people(db, oid)
-    work_titles = _work_titles(db, oid, gids)
+    work_titles, all_stage_titles = _stage_titles_map(db, oid, goals)
     eff_now = commit_gate._utc(now) if now is not None else utc_now()
     out, NG = list[PatchOut](), commit_gate.NewGoalDraftInput
 
@@ -2831,6 +2912,7 @@ def _query_patches(
                     gp,
                     roles,
                     work_titles,
+                    all_stage_titles,
                     ng,
                     gms,
                 )
@@ -4359,6 +4441,7 @@ class PublishPreviewOut(_Out):
     can_publish: bool
     blocked_over_100: bool = False
     needs_elastic_confirm: bool = False
+    has_sprint_quota: bool = False
     blocking_reasons: tuple[str, ...] = ()
     invitations: tuple[PublishInviteItemOut, ...] = ()
     unassigned_works: tuple[PublishUnassignedWorkOut, ...] = ()
@@ -4420,14 +4503,7 @@ def _ensure_draft_publishable(
         raise HTTPException(status_code=409, detail="仅草稿计划支持检查并发出")
     if graph_store.has_published_records(session, principal.org_id, goal.id):
         raise HTTPException(status_code=409, detail="该计划已发出，不能重复发送")
-    has_pending = session.exec(
-        select(cm.CollabPatch.id).where(
-            cm.CollabPatch.org_id == principal.org_id,
-            cm.CollabPatch.goal_id == goal.id,
-            cm.CollabPatch.status == cm.PatchStatus.PENDING,
-        )
-    ).first()
-    if has_pending is not None:
+    if _has_pending_goal_patch(session, principal.org_id, goal.id):
         raise HTTPException(
             status_code=409, detail="当前已有待确认的邀请，请先撤回或等待处理后再发出"
         )
@@ -4435,11 +4511,11 @@ def _ensure_draft_publishable(
 
 def _stage_lookup(
     goal: cm.CollabGoal, works: Sequence[cm.CollabWork]
-) -> dict[UUID, tuple[int, str, str]]:
-    out: dict[UUID, tuple[int, str, str]] = {}
+) -> dict[UUID, tuple[int, str, str, date, date]]:
+    out: dict[UUID, tuple[int, str, str, date, date]] = {}
     for idx, st in enumerate(_project_stages(goal, works), start=1):
         for wid in st.work_ids:
-            out[wid] = (idx, st.title, st.stage_goal)
+            out[wid] = (idx, st.title, st.stage_goal, st.window_start, st.window_end)
     return out
 
 
@@ -4468,14 +4544,16 @@ def _build_publish_plan(
     unassigned: list[PublishUnassignedWorkOut] = []
     specs: list[tuple[UUID, UUID, int, date, date, str, bool]] = []
     reasons: list[str] = []
-    any_blk, any_need_el, any_red = False, False, False
+    any_blk, any_need_el, any_sp, any_red = False, False, False, False
 
     def _add_reason(msg: str) -> None:
         if msg not in reasons:
             reasons.append(msg)
 
     for w in (x for x in works if not x.is_stage):
-        st_idx, st_ttl, _ = st_map.get(w.id, (1, goal.title, goal.description))
+        st_idx, st_ttl, _, _, _ = st_map.get(
+            w.id, (1, goal.title, goal.description, goal.target_start, goal.target_end)
+        )
         entries = _work_role_entries(w)
         non_mentors = [r for r in entries if r[4] != "mentor"]
         if not non_mentors:
@@ -4499,7 +4577,7 @@ def _build_publish_plan(
         wk_by_emp = _work_role_wk_map(w)
         for eid, pct, sd, ed, role in entries:
             emp = emps.get(eid)
-            base_kw: dict[str, Any] = {
+            bkw: dict[str, Any] = {
                 "work_id": w.id,
                 "work_title": w.title,
                 "stage_title": st_ttl,
@@ -4520,8 +4598,7 @@ def _build_publish_plan(
                 _add_reason(tr("存在不可见或已离职的成员，请重新选择后再发出"))
                 invitations.append(
                     PublishInviteItemOut(
-                        **base_kw,
-                        employee_id=None,
+                        **bkw,
                         employee_name=tr("跨部门成员（已脱敏）"),
                         person_redacted=True,
                     )
@@ -4562,14 +4639,16 @@ def _build_publish_plan(
                 _add_reason(
                     f"{emp.display_name} · {w.title}：{ov_msg or tr('负荷已超 100%，不能发出')}"
                 )
-            elif need_sp and not (allow_elastic or sp_conf):
-                any_need_el = True
-                _add_reason(
-                    f"{emp.display_name} · {w.title}：{ov_msg or tr('需明确勾选「用赶工额度」')}"
-                )
+            elif need_sp:
+                any_sp = True
+                if not allow_elastic:
+                    any_need_el = True
+                    _add_reason(
+                        f"{emp.display_name} · {w.title}：{ov_msg or tr('需明确勾选「用赶工额度」')}"
+                    )
             invitations.append(
                 PublishInviteItemOut(
-                    **base_kw,
+                    **bkw,
                     employee_id=eid,
                     employee_name=emp.display_name,
                     cross_department=cross,
@@ -4594,6 +4673,7 @@ def _build_publish_plan(
         can_publish=not reasons and not any_blk and not any_need_el,
         blocked_over_100=any_blk,
         needs_elastic_confirm=any_need_el,
+        has_sprint_quota=any_sp,
         blocking_reasons=tuple(reasons),
         invitations=tuple(invitations),
         unassigned_works=tuple(unassigned),
@@ -4655,6 +4735,7 @@ def publish_goal(
         if not w.is_stage and w.draft_spec is not None:
             w.draft_spec = None
             session.add(w)
+    commit_gate._lock_emps(session, oid, {eid for _, eid, _, _, _, _, _ in specs})
     proposer_emp = u_map.get(principal.user_id) if principal.user_id else None
     prop_name = proposer_emp.display_name if proposer_emp else tr("项目负责人")
     notice = bilingual(
@@ -4682,24 +4763,24 @@ def publish_goal(
     if body.rejection_mode == "vacate_one" or len(patches_in) <= 1:
         if body.rejection_mode == "vacate_one" or not patches_in:
             goal.status = cm.GoalStatus.ACTIVE
-            goal.revision += 1
-            session.add(goal)
-        session.flush()
-        for gp_patch, el in patches_in:
-            patch_objs.append(
-                commit_gate.propose_patch(
-                    principal,
-                    session,
-                    goal.id,
-                    gp_patch,
-                    allow_elastic=el,
-                    kind=cm.PatchKind.PROPOSE,
-                    custom_notice=notice,
-                    allow_unknown_workload=True,
-                )
+    goal.revision += 1
+    session.add(goal)
+    session.flush()
+    if body.rejection_mode == "vacate_one" or len(patches_in) <= 1:
+        patch_objs = [
+            commit_gate.propose_patch(
+                principal,
+                session,
+                goal.id,
+                gp_patch,
+                allow_elastic=el,
+                kind=cm.PatchKind.PROPOSE,
+                custom_notice=notice,
+                allow_unknown_workload=True,
             )
+            for gp_patch, el in patches_in
+        ]
     else:
-        session.flush()
         grp_specs = [
             commit_gate.PatchGroupMemberSpec(patch=gp_patch, goal_id=goal.id)
             for gp_patch, _ in patches_in
@@ -4727,11 +4808,10 @@ def publish_goal(
             "unassigned_count": len(preview.unassigned_works),
         },
     )
-    patch_outs = tuple(get_patch_detail(principal, session, p.id) for p in patch_objs)
     grp_id = patch_objs[0].patch_group_id if patch_objs else None
     return PublishPlanOut(
         goal=get_goal_detail(principal, session, goal.id, plan_scope=True),
-        patches=patch_outs,
+        patches=tuple(get_patch_detail(principal, session, p.id) for p in patch_objs),
         patch_group_id=grp_id,
         rejection_mode=body.rejection_mode,
         unassigned_work_ids=tuple(u.work_id for u in preview.unassigned_works),
@@ -4776,47 +4856,45 @@ def get_inbox_patch_invitation(
     mentors_by_w: dict[UUID, tuple[UUID, float]] = {}
     mentees_by_w: dict[UUID, UUID] = {}
     if goal is not None:
+
+        def _reg_role(
+            wid_x: UUID | None, pid_x: UUID | None, rl: object, pct_x: object
+        ) -> None:
+            if not (wid_x and pid_x):
+                return
+            if rl == "mentor":
+                days = round(int(pct_x) / 20, 1) if isinstance(pct_x, int) else 0.5
+                mentors_by_w.setdefault(wid_x, (pid_x, days))
+            else:
+                mentees_by_w.setdefault(wid_x, pid_x)
+
         for c in _grows(
             session, cm.CollabCommitment, oid, goal.id, col(cm.CollabCommitment.id)
         ):
             if c.status == cm.CommitmentStatus.ACTIVE:
-                (
-                    mentors_by_w.setdefault(
-                        c.work_id, (c.employee_id, round(c.allocation_percent / 20, 1))
-                    )
-                    if c.role_in_work == "mentor"
-                    else mentees_by_w.setdefault(c.work_id, c.employee_id)
+                _reg_role(
+                    c.work_id, c.employee_id, c.role_in_work, c.allocation_percent
                 )
-        for pp in session.exec(
-            select(cm.CollabPatch).where(
-                cm.CollabPatch.org_id == oid,
-                cm.CollabPatch.goal_id == goal.id,
-                cm.CollabPatch.status == cm.PatchStatus.PENDING,
-            )
-        ).all():
-            for op in pp.ops:
-                if op.get("op") != "upsert_commitment" or not isinstance(
-                    cm_d := op.get("commitment"), Mapping
-                ):
-                    continue
-                wid_u, pid_u, pct_v = (
+        for op in (
+            o
+            for pp in session.exec(
+                select(cm.CollabPatch).where(
+                    cm.CollabPatch.org_id == oid,
+                    cm.CollabPatch.goal_id == goal.id,
+                    cm.CollabPatch.status == cm.PatchStatus.PENDING,
+                )
+            ).all()
+            for o in pp.ops
+        ):
+            if op.get("op") == "upsert_commitment" and isinstance(
+                cm_d := op.get("commitment"), Mapping
+            ):
+                _reg_role(
                     _opt_str_uuid(cm_d.get("work_id")),
                     _opt_str_uuid(cm_d.get("person_id")),
+                    cm_d.get("role_in_work"),
                     cm_d.get("allocation_percent"),
                 )
-                if wid_u and pid_u:
-                    if cm_d.get("role_in_work") == "mentor":
-                        mentors_by_w.setdefault(
-                            wid_u,
-                            (
-                                pid_u,
-                                round(int(pct_v) / 20, 1)
-                                if isinstance(pct_v, int)
-                                else 0.5,
-                            ),
-                        )
-                    else:
-                        mentees_by_w.setdefault(wid_u, pid_u)
 
     def _vis_name(eid: UUID | None) -> str | None:
         if eid is None or (e := emps.get(eid)) is None:
@@ -4829,6 +4907,7 @@ def get_inbox_patch_invitation(
 
     items: list[InboxCollabInvitationItem] = []
     my_wks: dict[date, int] = defaultdict(int)
+    own_cids: set[str] = set()
     min_sd: date | None = None
     max_ed: date | None = None
     for op in pout.ops:
@@ -4836,14 +4915,23 @@ def get_inbox_patch_invitation(
             c := op.get("commitment"), Mapping
         ):
             continue
+        if isinstance(raw_cid := c.get("commitment_id"), str) and raw_cid:
+            own_cids.add(raw_cid)
         red_p = c.get("person_redacted") is True
         wid = _opt_str_uuid(c.get("work_id"))
         wk_row = w_map.get(wid) if wid else None
-        st_idx, st_ttl, st_goal = (
-            st_map.get(wid, (None, None, None)) if wid else (None, None, None)
+        st_idx, st_ttl, st_goal, st_start, st_end = (
+            st_map.get(wid, (None, None, None, None, None))
+            if wid
+            else (None, None, None, None, None)
         )
         if st_ttl is None and goal is not None:
-            st_ttl, st_goal = goal.title, goal.description
+            st_ttl, st_goal, st_start, st_end = (
+                goal.title,
+                goal.description,
+                goal.target_start,
+                goal.target_end,
+            )
         raw_pct = c.get("allocation_percent")
         pct = raw_pct if isinstance(raw_pct, int) else None
         role = str(c.get("role_in_work") or "execution")
@@ -4862,6 +4950,8 @@ def get_inbox_patch_invitation(
                 stage_index=st_idx,
                 stage_title=st_ttl,
                 stage_goal=st_goal or None,
+                stage_start=st_start,
+                stage_end=st_end,
                 window_start=sd,
                 window_end=ed,
                 role_in_work=role,
@@ -4886,16 +4976,11 @@ def get_inbox_patch_invitation(
             for wk in sc.iter_weeks(sd, ed) or (sc.week_start(sd),):
                 my_wks[wk] += pct
 
-    wl_unk, cur_pct, cur_days, add_days, aft_pct, aft_days, ov, need_sp = (
-        False,
-        None,
-        None,
-        None,
-        None,
-        None,
-        False,
-        False,
-    )
+    load_kw: dict[str, Any] = {
+        "workload_unknown": False,
+        "overloaded": False,
+        "needs_sprint_quota": False,
+    }
     if principal.employee_id and my_wks and min_sd is not None and max_ed is not None:
         g = graph_store.load_world_graph(
             session,
@@ -4905,8 +4990,14 @@ def get_inbox_patch_invitation(
             window_end=max_ed,
             include_pending_holds=False,
         )
+        if pout.status == cm.PatchStatus.COMMITTED and own_cids:
+            g = replace(
+                g,
+                commitments=tuple(
+                    row for row in g.commitments if row.commitment_id not in own_cids
+                ),
+            )
         req_peak = max(my_wks.values())
-        add_days = round(req_peak / 20, 1)
         wl_unk, cur_pct, aft_pct, _, _, _, need_sp, ov, _ = _emp_window_load(
             g,
             principal.employee_id,
@@ -4917,20 +5008,35 @@ def get_inbox_patch_invitation(
             {},
             req_wk_loads=my_wks,
         )
-        if not wl_unk and cur_pct is not None and aft_pct is not None:
-            cur_days, aft_days = round(cur_pct / 20, 1), round(aft_pct / 20, 1)
-
-    my_dec, my_reason = None, None
-    for a in pout.approvals:
-        if not a.is_redacted and (
-            a.approver_user_id == principal.user_id
-            or (
-                a.approval_role == cm.ApprovalRole.SELF_CONSENT
-                and a.subject_employee_id == principal.employee_id
+        load_kw = {
+            "workload_unknown": wl_unk,
+            "current_percent": cur_pct,
+            "current_days_per_week": None
+            if wl_unk or cur_pct is None
+            else round(cur_pct / 20, 1),
+            "added_days_per_week": round(req_peak / 20, 1),
+            "after_percent": aft_pct,
+            "after_days_per_week": None
+            if wl_unk or aft_pct is None
+            else round(aft_pct / 20, 1),
+            "overloaded": ov,
+            "needs_sprint_quota": need_sp,
+        }
+    my_dec, my_reason = next(
+        (
+            (a.decision, a.reason)
+            for a in reversed(pout.approvals)
+            if not a.is_redacted
+            and (
+                a.approver_user_id == principal.user_id
+                or (
+                    a.approval_role == cm.ApprovalRole.SELF_CONSENT
+                    and a.subject_employee_id == principal.employee_id
+                )
             )
-        ):
-            my_dec, my_reason = a.decision, a.reason
-
+        ),
+        (None, None),
+    )
     my_roles = set(pout.my_pending_roles)
     return InboxCollabInvitationDetail(
         patch_id=pout.id,
@@ -4946,14 +5052,7 @@ def get_inbox_patch_invitation(
         my_decision=my_dec,
         my_rejection_reason=my_reason,
         items=items,
-        workload_unknown=wl_unk,
-        current_percent=cur_pct,
-        current_days_per_week=cur_days,
-        added_days_per_week=add_days,
-        after_percent=aft_pct,
-        after_days_per_week=aft_days,
-        overloaded=ov,
-        needs_sprint_quota=need_sp,
+        **load_kw,
     )
 
 
@@ -5029,7 +5128,7 @@ def request_patch_adjust(
             org_id=oid,
             recipient_user_id=patch.proposed_by_user_id,
             kind=InboxKind.CAPACITY,
-            target_type=InboxTargetType.COLLAB_PATCH,
+            target_type=InboxTargetType.COLLAB_PATCH_ADJUST,
             target_id=patch.id,
             message=msg_zh,
             message_en=msg_en,

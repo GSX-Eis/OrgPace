@@ -61,6 +61,10 @@ function renderWorkBody(
       : sp
         ? "border-amber-200 bg-amber-100/80 text-amber-900"
         : "border-border bg-muted text-muted-foreground"
+  const execCommitments = commitments.filter((c) => c.role_in_work !== "mentor")
+  const mentorCommitments = commitments.filter(
+    (c) => c.role_in_work === "mentor",
+  )
   const chips = editable
     ? assignees.map((a, i) => ({
         k: a.employee_id ?? `${work.id}-a-${i}`,
@@ -68,10 +72,18 @@ function renderWorkBody(
         nm: a.display_name,
         d: undefined as string | undefined,
       }))
-    : commitments.map((c, i) => ({
+    : execCommitments.map((c, i) => ({
         k: c.id ?? `${work.id}-${i}`,
         red: c.person_redacted,
         nm: c.employee_name || t("collab.planCanvas.workUnassigned"),
+        d: H.formatDaysPerWeek(c.allocation_percent),
+      }))
+  const mentorChips = editable
+    ? []
+    : mentorCommitments.map((c, i) => ({
+        k: c.id ?? `${work.id}-m-${i}`,
+        red: c.person_redacted,
+        nm: c.employee_name,
         d: H.formatDaysPerWeek(c.allocation_percent),
       }))
   const chipBg =
@@ -79,7 +91,8 @@ function renderWorkBody(
       ? "border-amber-400 bg-amber-50/80"
       : "border-border"
   return {
-    alert: editable && (isOver || (!assignees.length && !commitments.length)),
+    alert:
+      editable && (isOver || (!assignees.length && !execCommitments.length)),
     body: (
       <>
         <div className="flex items-start justify-between gap-2">
@@ -152,6 +165,29 @@ function renderWorkBody(
               )}
             </>
           )}
+          {mentorChips.map((m) => (
+            <span
+              key={m.k}
+              className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50/60 px-2 py-0.5 text-[11px] text-indigo-800 dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-200"
+            >
+              <GraduationCap
+                aria-hidden="true"
+                className="size-3 text-indigo-600"
+              />
+              <span>
+                {m.red
+                  ? t("collab.redactedPerson")
+                  : t("collab.planCanvas.mentorLabel", {
+                      name: m.nm || t("collab.planCanvas.workUnassigned"),
+                    })}
+              </span>
+              {m.d && (
+                <span className="text-muted-foreground">
+                  {t("collab.planCanvas.daysPerWeek", { days: m.d })}
+                </span>
+              )}
+            </span>
+          ))}
         </div>
         {editable && (
           <div className="flex flex-wrap items-center gap-1">

@@ -4,9 +4,11 @@
   "opDetailsToggle": "查看操作明细",
   "publishModal": {
     "title": "发出「{{title}}」？",
-    "subtitle": "以下同事（含需审批人）将收到待办卡片",
+    "subtitle": "以下同事（含需审批人）将收到待办卡片，需本人同意才算数",
     "roleMentor": "带教",
+    "roleMentorFor": "带教 {{name}}",
     "roleMentee": "主责（配带教）",
+    "crossDepartmentBadge": "其他部门",
     "needsManager": "需 {{name}} 同意",
     "needsManagerUnknown": "需对方经理同意",
     "over100Badge": "超过 100% 上限",

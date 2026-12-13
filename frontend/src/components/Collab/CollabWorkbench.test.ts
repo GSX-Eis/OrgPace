@@ -209,7 +209,12 @@ tree = render(); find(tree, (e) => txt(e).trim() === i18n.t("collab.rejectBtn") 
 const sf = find(tree, (e) => e.type === "form"); equal(txt(sf).includes(i18n.t("collab.rejectPrivacyNotice")), true);
 await sf.props.onSubmit({ preventDefault: () => {} }); tree = render(); tree = render();
 equal(txt(tree).includes(i18n.t("collab.emptyPending")) && find(tree, (e) => e.type === "form") === null && find(tree, (e) => txt(e).trim() === i18n.t("collab.approveBtn") && e.props?.onClick) === null, true);
-equal(txt(find(tree, (e) => e.props?.role === "alert")).includes(i18n.t("collab.errExpired")) && states[0] === null && states[1] === "", true);`
+equal(txt(find(tree, (e) => e.props?.role === "alert")).includes(i18n.t("collab.errExpired")) && states[0] === null && states[1] === "", true);
+// Blocker #11: global unfiltered approval card (goalDetail undefined) shows project title + stage_titles
+const gp2 = { ...bp, id: "p-global", goal_id: "g-x", goal_title: "跨部门试点项目", stage_titles: { w99: "第1阶段 · 搭架子" }, ops: [{ op: "upsert_commitment", commitment: { work_id: "w99", work_title: "接口联调", person_id: "e1", person_name: "程野", allocation_percent: 40, start_date: "2026-12-14", end_date: "2026-12-18", role_in_work: "execution" } }], my_pending_roles: ["self_consent"] };
+states = []; st.mutErr = null; st.pending = [gp2]; st.all = [gp2];
+const gTxt = txt(render(undefined));
+equal(gTxt.includes("跨部门试点项目") && gTxt.includes("第1阶段 · 搭架子") && gTxt.includes("接口联调") && gTxt.includes("程野"), true);`
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,
       encoding: "utf8",

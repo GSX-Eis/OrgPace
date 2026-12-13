@@ -62,7 +62,9 @@ function InvitationRow({ item: it }: { item: PublishInviteItemOut }) {
     : it.employee_name
   const role =
     it.role_in_work === "mentor"
-      ? t("collab.publishModal.roleMentor")
+      ? it.mentee_name
+        ? t("collab.publishModal.roleMentorFor", { name: it.mentee_name })
+        : t("collab.publishModal.roleMentor")
       : it.role_in_work === "mentee"
         ? t("collab.publishModal.roleMentee")
         : null
@@ -75,6 +77,11 @@ function InvitationRow({ item: it }: { item: PublishInviteItemOut }) {
     : t("collab.publishModal.needsManagerUnknown")
   const tags: [boolean | undefined, string, string][] = [
     [Boolean(role), B.base, role ?? ""],
+    [
+      it.cross_department && !it.person_redacted,
+      B.base,
+      t("collab.publishModal.crossDepartmentBadge"),
+    ],
     [it.requires_manager_approval, B.ind, mgr],
     [it.blocked_over_100, B.err, t("collab.publishModal.over100Badge")],
     [
@@ -201,16 +208,15 @@ export function PublishPlanModal({
       !pubMut.isPending,
   )
 
+  const close = () => {
+    reset()
+    onOpenChange(false)
+  }
+
   return (
     <Dialog
       open={open}
-      onOpenChange={(nx) => {
-        if (nx) onOpenChange(true)
-        else {
-          reset()
-          onOpenChange(false)
-        }
-      }}
+      onOpenChange={(nx) => (nx ? onOpenChange(true) : close())}
     >
       <DialogContent
         data-testid="publish-plan-modal"
@@ -288,7 +294,9 @@ export function PublishPlanModal({
                 </ul>
               </div>
             )}
-            {pv.needs_elastic_confirm && (
+            {(pv.needs_elastic_confirm ||
+              pv.has_sprint_quota ||
+              allowElastic) && (
               <label
                 data-testid="publish-plan-sprint-confirm-label"
                 className="flex cursor-pointer items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs"
@@ -343,10 +351,7 @@ export function PublishPlanModal({
           {btn(
             "publish-plan-cancel-btn",
             t("collab.publishModal.cancelBtn"),
-            () => {
-              reset()
-              onOpenChange(false)
-            },
+            close,
             "outline",
           )}
           {btn(

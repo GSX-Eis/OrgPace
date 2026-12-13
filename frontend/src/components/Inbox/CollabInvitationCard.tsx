@@ -6,6 +6,7 @@ import { toast } from "sonner"
 import {
   CollabService,
   EmployeeRequestsService,
+  type InboxCollabInvitationDetail,
   type InboxCollabInvitationItem,
   type InboxPublic,
 } from "@/client"
@@ -18,22 +19,15 @@ import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 
-const S = {
-  card: "space-y-3 rounded-lg border border-surface-border bg-muted/20 p-3 text-sm",
-  box: "space-y-1 rounded-md border border-surface-border bg-background px-3 py-2 text-xs",
-  warn: "space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-200",
-  inDate: "h-7 rounded border border-border px-1.5",
-  area: "w-full rounded border border-border px-2 py-1 text-xs",
-  bErr: "border-destructive/40 bg-destructive/10 text-destructive",
-  bWarn:
-    "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300",
-} as const
-const ST_K: Record<string, string> = {
-  pending_approval: "inbox.collabInvitation.statusPending",
-  applied: "inbox.collabInvitation.statusApproved",
-  rejected: "inbox.collabInvitation.statusRejected",
-  superseded: "inbox.collabInvitation.statusSuperseded",
+const BOX =
+  "space-y-1 rounded-md border border-surface-border bg-background px-3 py-2 text-xs"
+const K_ST: Record<string, string> = {
+  pending: "statusPending",
+  committed: "statusApproved",
+  withdrawn: "statusSuperseded",
 }
+const statusKey = (inv: InboxCollabInvitationDetail) =>
+  `inbox.collabInvitation.${K_ST[inv.patch_status] ?? (inv.my_decision === "rejected" || inv.fail_reason === "rejected" ? "statusRejected" : "statusFailed")}`
 const actBtn = (
   id: string,
   lbl: ReactNode,
@@ -85,19 +79,31 @@ function WorkRow({ row }: { row: InboxCollabInvitationItem }) {
       !row.person_redacted &&
       t("inbox.collabInvitation.mentee", { name: row.mentee_name }),
   ].filter(Boolean) as string[]
+  const stWin =
+    row.stage_start && row.stage_end
+      ? formatPlanDateRange(row.stage_start, row.stage_end)
+      : ""
+  const wkWin =
+    row.window_start && row.window_end
+      ? formatPlanDateRange(row.window_start, row.window_end)
+      : ""
   return (
-    <div className={S.box}>
+    <div className={BOX}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-medium text-foreground">
           {st ? `${st} · ` : ""}
           {row.work_title}
         </span>
-        {row.window_start && row.window_end && (
-          <span className="text-muted-foreground">
-            {formatPlanDateRange(row.window_start, row.window_end)}
-          </span>
-        )}
+        {wkWin && <span className="text-muted-foreground">{wkWin}</span>}
       </div>
+      {stWin && stWin !== wkWin && (
+        <div
+          data-testid={`invitation-stage-window-${row.work_id ?? "item"}`}
+          className="text-muted-foreground"
+        >
+          {t("inbox.collabInvitation.stageWindow", { range: stWin })}
+        </div>
+      )}
       {row.stage_goal && (
         <div className="text-muted-foreground">
           {t("inbox.collabInvitation.stageGoal", { goal: row.stage_goal })}
@@ -160,57 +166,49 @@ export function CollabInvitationCard({
     setText("")
   }
 
+  const doneMut = async (msgKey: string) => {
+    doneClear()
+    toast.success(t(msgKey))
+    await doneRefresh()
+  }
   const decideMut = useMutation({
     mutationFn: async (v: {
       decision: "approved" | "rejected"
       reason?: string
       pct?: number | null
-    }) => {
-      if (!inv) throw new Error("Missing")
-      return (
+    }) =>
+      (
         await CollabService.decideCollabPatch({
-          path: { org_id: orgId, patch_id: inv.patch_id },
+          path: { org_id: orgId, patch_id: inv!.patch_id },
           body: {
             decision: v.decision,
             reason: v.reason || undefined,
-            allow_elastic: Boolean(inv.allow_elastic),
+            allow_elastic: Boolean(inv!.allow_elastic),
             self_workload_percent: v.pct ?? undefined,
           },
         })
-      ).data
-    },
-    onSuccess: async (_r, v) => {
-      doneClear()
-      toast.success(
-        t(
-          v.decision === "approved"
-            ? "inbox.collabInvitation.approveSuccess"
-            : "inbox.collabInvitation.rejectSuccess",
-        ),
-      )
-      await doneRefresh()
-    },
+      ).data,
+    onSuccess: (_r, v) =>
+      doneMut(
+        v.decision === "approved"
+          ? "inbox.collabInvitation.approveSuccess"
+          : "inbox.collabInvitation.rejectSuccess",
+      ),
     onError: onErr,
   })
   const adjustMut = useMutation({
-    mutationFn: async () => {
-      if (!inv) throw new Error("Missing")
-      return (
+    mutationFn: async () =>
+      (
         await CollabService.requestCollabPatchAdjust({
-          path: { org_id: orgId, patch_id: inv.patch_id },
+          path: { org_id: orgId, patch_id: inv!.patch_id },
           body: {
             message: text.trim(),
             suggested_start: adjStart || undefined,
             suggested_end: adjEnd || undefined,
           },
         })
-      ).data
-    },
-    onSuccess: async () => {
-      doneClear()
-      toast.success(t("inbox.collabInvitation.adjustSuccess"))
-      await doneRefresh()
-    },
+      ).data,
+    onSuccess: () => doneMut("inbox.collabInvitation.adjustSuccess"),
     onError: onErr,
   })
 
@@ -219,7 +217,7 @@ export function CollabInvitationCard({
   if (!inv) return null
 
   const items = inv.items ?? [],
-    canAct = Boolean(inv.can_decide && inv.patch_status === "pending_approval"),
+    canAct = Boolean(inv.can_decide && inv.patch_status === "pending"),
     busy = decideMut.isPending || adjustMut.isPending,
     isAdj = form === "adjust"
   const approve = () => {
@@ -242,20 +240,20 @@ export function CollabInvitationCard({
   const submitForm = (e: React.FormEvent) => {
     e.preventDefault()
     const v = text.trim()
-    if (!v)
-      return void setErrMsg(
-        t(
-          isAdj
-            ? "inbox.collabInvitation.adjustCommentRequired"
-            : "inbox.collabInvitation.rejectReasonRequired",
-        ),
-      )
-    if (isAdj) adjustMut.mutate()
-    else decideMut.mutate({ decision: "rejected", reason: v })
+    if (isAdj) {
+      if (!v)
+        return void setErrMsg(t("inbox.collabInvitation.adjustCommentRequired"))
+      adjustMut.mutate()
+    } else {
+      decideMut.mutate({ decision: "rejected", reason: v || undefined })
+    }
   }
 
   return (
-    <div data-testid="collab-invitation-card" className={S.card}>
+    <div
+      data-testid="collab-invitation-card"
+      className="space-y-3 rounded-lg border border-surface-border bg-muted/20 p-3 text-sm"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="space-y-0.5">
           <div className="font-medium text-foreground">
@@ -275,7 +273,7 @@ export function CollabInvitationCard({
           </div>
         </div>
         <Badge variant="outline" className="text-xs">
-          {t(ST_K[inv.patch_status] ?? "inbox.collabInvitation.statusFailed")}
+          {t(statusKey(inv))}
         </Badge>
       </div>
       {items.length > 0 && (
@@ -289,7 +287,10 @@ export function CollabInvitationCard({
         </div>
       )}
       {inv.workload_unknown ? (
-        <div data-testid="invitation-workload-unknown" className={S.warn}>
+        <div
+          data-testid="invitation-workload-unknown"
+          className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-200"
+        >
           <div>{t("inbox.collabInvitation.workloadUnknownHint")}</div>
           {canAct && inv.is_self_consent && (
             <label className="flex flex-wrap items-center gap-2">
@@ -316,7 +317,7 @@ export function CollabInvitationCard({
       ) : inv.current_percent != null && inv.after_percent != null ? (
         <div
           data-testid="invitation-workload-comparison"
-          className={`flex flex-wrap items-center justify-between gap-2 ${S.box}`}
+          className={`flex flex-wrap items-center justify-between gap-2 ${BOX}`}
         >
           <span>
             {t("inbox.collabInvitation.workloadCompare", {
@@ -327,19 +328,25 @@ export function CollabInvitationCard({
             })}
           </span>
           {inv.overloaded && (
-            <Badge variant="outline" className={S.bErr}>
+            <Badge
+              variant="outline"
+              className="border-destructive/40 bg-destructive/10 text-destructive"
+            >
               {t("inbox.collabInvitation.overloadedBadge")}
             </Badge>
           )}
           {inv.needs_sprint_quota && !inv.overloaded && (
-            <Badge variant="outline" className={S.bWarn}>
+            <Badge
+              variant="outline"
+              className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+            >
               {t("inbox.collabInvitation.sprintBadge")}
             </Badge>
           )}
         </div>
       ) : null}
       {inv.my_decision && (
-        <div data-testid="invitation-my-decision" className={S.box}>
+        <div data-testid="invitation-my-decision" className={BOX}>
           <div className="font-medium">
             {t("inbox.collabInvitation.myDecisionLabel", {
               decision: t(
@@ -409,43 +416,46 @@ export function CollabInvitationCard({
             >
               {isAdj ? (
                 <div className="flex flex-wrap items-center gap-2">
-                  {(
-                    [
-                      [
-                        adjStart,
-                        setAdjStart,
-                        t("inbox.collabInvitation.adjustStartLabel"),
-                        "invitation-adjust-start",
-                      ],
-                      [
-                        adjEnd,
-                        setAdjEnd,
-                        t("inbox.collabInvitation.adjustEndLabel"),
-                        "invitation-adjust-end",
-                      ],
-                    ] as const
-                  ).map(([v, setV, lbl, tid]) => (
-                    <label key={tid} className="flex items-center gap-1">
-                      <span className="text-muted-foreground">{lbl}</span>
-                      <input
-                        type="date"
-                        value={v}
-                        onChange={(e) => setV(e.target.value)}
-                        data-testid={tid}
-                        className={S.inDate}
-                      />
-                    </label>
-                  ))}
+                  <label className="flex items-center gap-1">
+                    <span className="text-muted-foreground">
+                      {t("inbox.collabInvitation.adjustStartLabel")}
+                    </span>
+                    <input
+                      type="date"
+                      value={adjStart}
+                      onChange={(e) => setAdjStart(e.target.value)}
+                      data-testid="invitation-adjust-start"
+                      className="h-7 rounded border border-border px-1.5"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1">
+                    <span className="text-muted-foreground">
+                      {t("inbox.collabInvitation.adjustEndLabel")}
+                    </span>
+                    <input
+                      type="date"
+                      value={adjEnd}
+                      onChange={(e) => setAdjEnd(e.target.value)}
+                      data-testid="invitation-adjust-end"
+                      className="h-7 rounded border border-border px-1.5"
+                    />
+                  </label>
                 </div>
               ) : (
                 <div className="flex items-center gap-1.5 text-muted-foreground">
                   <Lock className="size-3.5 shrink-0" />
-                  <span>{t("inbox.collabInvitation.rejectPrivacyNote")}</span>
+                  <span>
+                    {t(
+                      inv.is_manager_approval && !inv.is_self_consent
+                        ? "inbox.collabInvitation.rejectPrivacyNoteManager"
+                        : "inbox.collabInvitation.rejectPrivacyNote",
+                    )}
+                  </span>
                 </div>
               )}
               <textarea
                 rows={2}
-                required
+                required={isAdj}
                 value={text}
                 onChange={(e) => setText(e.target.value)}
                 placeholder={t(
@@ -458,7 +468,7 @@ export function CollabInvitationCard({
                     ? "invitation-adjust-comment"
                     : "invitation-reject-reason"
                 }
-                className={S.area}
+                className="w-full rounded border border-border px-2 py-1 text-xs"
               />
               <div className="flex gap-2">
                 {actBtn(

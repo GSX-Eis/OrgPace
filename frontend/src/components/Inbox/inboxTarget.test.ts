@@ -110,7 +110,33 @@ test("resolveInboxTarget falls back safely when target_type is absent", () => {
   deepEqual(
     resolveInboxTarget({
       kind: "capacity",
+      target_type: "collab_patch_adjust",
+      target_id: SAMPLE_ID,
+      goal_id: GOAL_ID,
+    }),
+    {
+      to: "/plan/schedule",
+      search: { goal: GOAL_ID, tab: "approvals", patch: SAMPLE_ID },
+      labelKey: "inbox.capacityLinks.viewReviews",
+    },
+  )
+  deepEqual(
+    resolveInboxTarget({
+      kind: "capacity",
       target_type: "collab_patch",
+      target_id: SAMPLE_ID,
+      goal_id: GOAL_ID,
+    }),
+    {
+      to: "/plan/schedule",
+      search: { goal: GOAL_ID, tab: "approvals", patch: SAMPLE_ID },
+      labelKey: "inbox.capacityLinks.viewReviews",
+    },
+  )
+  deepEqual(
+    resolveInboxTarget({
+      kind: "capacity",
+      target_type: "collab_patch_adjust",
       target_id: SAMPLE_ID,
       goal_id: GOAL_ID,
     }),

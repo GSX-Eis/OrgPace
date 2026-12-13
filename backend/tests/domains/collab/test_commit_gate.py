@@ -1733,3 +1733,86 @@ def test_nere2015_collab_patch_inbox_lifecycle_and_privacy(tx_db: Session) -> No
         _dp(pb, tx_db, p_exp2.id, now=NOW + cg.HOLD_DURATION)
     assert all(i.done_at is not None for i in _items(p_exp2.id))
     assert ep and um and udel and pdel
+
+
+def test_legacy_invite_requires_known_load_at_commit(tx_db: Session) -> None:
+    """Blocker #5: legacy propose_patch rejects hard_insufficient_data at commit unless published via canvas."""
+    with _Env(tx_db, "N2535_B5", "direct_consent") as env:
+        uo, _, _ = env.emp("Owner", env.da, adm=True)
+        _, _, pp = env.emp("Peer", env.da)
+        ub, eb, pb = env.emp("EmpB", env.db_)
+        env.week(eb, 10, ub)
+        g, w = env.gw(uo)
+        pr = _pp(pp, tx_db, g.id, _p(eb, w.id, 15))
+        tx_db.exec(
+            CWk.__table__.delete().where(CWk.org_id == env.oid, CWk.employee_id == eb)
+        )  # type: ignore[attr-defined]
+        tx_db.flush()
+        with pytest.raises(PatchFailed) as exc:
+            _dp(pb, tx_db, pr.id)
+        assert "insufficient_data" in exc.value.codes
+
+
+def test_publish_goal_locks_all_employees_sorted_upfront(
+    tx_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Blocker #6: publish_goal vacate_one acquires employee FOR UPDATE locks in sorted order upfront."""
+    with _Env(tx_db, "N2535_B6", "direct_consent") as env:
+        uo, _, po = env.emp("Owner", env.da, adm=True)
+        tx_db.exec(
+            cap.CapacitySetting.__table__.update()
+            .where(cap.CapacitySetting.org_id == env.oid)
+            .values(enabled=True)
+        )  # type: ignore[attr-defined]
+        _, eb, _ = env.emp("EmpB", env.db_)
+        _, ep, _ = env.emp("Peer", env.da)
+        g = env.mk(
+            CG,
+            title="LockOrder",
+            status=cm.GoalStatus.DRAFT,
+            target_start=W1,
+            target_end=W1_END,
+            owner_user_id=uo,
+        )
+        env.mk(
+            CW,
+            goal_id=g.id,
+            title="W1",
+            window_start=W1,
+            window_end=W1_END,
+            draft_spec={"candidate_id": str(max(eb, ep))},
+        )
+        env.mk(
+            CW,
+            goal_id=g.id,
+            title="W2",
+            window_start=W1,
+            window_end=W1_END,
+            draft_spec={"candidate_id": str(min(eb, ep))},
+        )
+        events: list[tuple[str, Any]] = []
+        orig_lock, orig_prop = cg._lock_emps, cg.propose_patch
+        monkeypatch.setattr(
+            cg,
+            "_lock_emps",
+            lambda db, oid, eids: (
+                events.append(("lock", sorted(eids, key=str))),
+                orig_lock(db, oid, eids),
+            )[1],
+        )
+        monkeypatch.setattr(
+            queries.commit_gate,
+            "propose_patch",
+            lambda *a, **kw: (
+                events.append(("propose", len(events))),
+                orig_prop(*a, **kw),
+            )[1],
+        )
+        out = queries.publish_goal(
+            po, tx_db, g.id, queries.PublishPlanInput(rejection_mode="vacate_one")
+        )
+        assert (
+            len(out.patches) == 2
+            and events[0] == ("lock", sorted([eb, ep], key=str))
+            and events[1][0] == "propose"
+        )
