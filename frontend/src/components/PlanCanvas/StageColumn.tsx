@@ -10,6 +10,7 @@ import type {
 } from "@/client"
 import { collabLabel } from "@/components/Collab/plainLabels"
 import { cn } from "@/lib/utils"
+import { ActiveWorkCard } from "./ActiveWorkCard"
 import * as H from "./planCanvasHelpers"
 
 const S_IN = "h-7 w-full rounded border bg-background px-2 text-xs"
@@ -233,6 +234,7 @@ export function StageColumn(props: {
   projectStart: string
   projectEnd: string
   editable: boolean
+  goalStatus?: string
   selectedWorkId: string | null
   aiHighlightedIds?: ReadonlySet<string>
   onSaveStage: (
@@ -243,8 +245,19 @@ export function StageColumn(props: {
   onSelectWork: (workId: string) => void
   onDropPerson: (w: GoalWorkOut, pid: string, pnm: string) => void
   onToggleMentor: (work: GoalWorkOut, checked: boolean) => void
+  onOpenFeedback?: (work: GoalWorkOut, cmts: GoalCommitmentOut[]) => void
 }) {
-  const { stage, stageIndex, works, editable, projectStart, projectEnd } = props
+  const {
+    stage,
+    stageIndex,
+    works,
+    editable,
+    goalStatus,
+    projectStart,
+    projectEnd,
+  } = props
+  const isLifecycle =
+    !editable && (goalStatus === "active" || goalStatus === "completed")
   const { t } = useTranslation()
   const sk = stage.id ?? `implicit-${stageIndex}`
   const [mode, setMode] = useState<"title" | "dates" | "goal" | null>(null)
@@ -348,6 +361,10 @@ export function StageColumn(props: {
       data-testid={`plan-canvas-stage-${sk}`}
       className={cn(
         "flex min-w-0 flex-col gap-2 rounded-lg border border-surface-border bg-muted/30 p-3",
+        isLifecycle && stage.status === "completed" && "opacity-75",
+        isLifecycle &&
+          stage.status === "in_progress" &&
+          "border-blue-400 bg-blue-50/40",
         outOfBounds && "border-amber-400 bg-amber-50/40",
       )}
     >
@@ -370,6 +387,25 @@ export function StageColumn(props: {
                 },
                 `${stageIndex + 1} ${stage.title}`,
               )}
+          {isLifecycle && (
+            <span
+              data-testid={`plan-stage-status-${sk}`}
+              className={cn(
+                BDG,
+                stage.status === "completed"
+                  ? "border-emerald-200 bg-emerald-100/80 text-emerald-900"
+                  : stage.status === "in_progress"
+                    ? "border-blue-200 bg-blue-100/80 text-blue-900"
+                    : "border-border bg-muted text-muted-foreground",
+              )}
+            >
+              {stage.status === "completed"
+                ? "✓"
+                : stage.status === "in_progress"
+                  ? t("collab.planCanvas.stageInProgress")
+                  : t("collab.planCanvas.stageNotStarted")}
+            </span>
+          )}
           {stage.is_implicit && (
             <span className="rounded-full border px-2 py-0.5 text-[11px]">
               {t("collab.planCanvas.singleStageBadge")}
@@ -486,8 +522,19 @@ export function StageColumn(props: {
         ) : (
           works.map((w) => {
             const cmts = props.commitmentsByWorkId.get(w.id) ?? []
-            const asmt = props.assessments[w.id]
             const aiHl = Boolean(props.aiHighlightedIds?.has(w.id))
+            if (isLifecycle && w.display_status != null) {
+              return (
+                <ActiveWorkCard
+                  key={w.id}
+                  work={w}
+                  commitments={cmts}
+                  aiHighlighted={aiHl}
+                  onOpenFeedback={props.onOpenFeedback}
+                />
+              )
+            }
+            const asmt = props.assessments[w.id]
             const { alert, body } = renderWorkBody(
               w,
               cmts,

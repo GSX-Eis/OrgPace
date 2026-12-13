@@ -13,13 +13,18 @@ import { formatDaysPerWeek } from "./planCanvasHelpers"
 export function PlanChangeDiffCard({
   card,
   busy = false,
+  needsElastic = false,
   onConfirm,
   onCancel,
   onSwap,
 }: {
   card: PlanChangeCard | PlanCompareCard
   busy?: boolean
-  onConfirm?: (optionKey?: "fastest" | "balanced" | "mentoring") => void
+  needsElastic?: boolean
+  onConfirm?: (
+    optionKey?: "fastest" | "balanced" | "mentoring",
+    allowElastic?: boolean,
+  ) => void
   onCancel?: () => void
   onSwap?: (workId?: string | null) => void
 }) {
@@ -31,6 +36,7 @@ export function PlanChangeDiffCard({
       ? (card.selected_key ?? card.options[0]?.key ?? "fastest")
       : "fastest",
   )
+  const [useElastic, setUseElastic] = useState(false)
   const pending = card.status === "pending" && Boolean(onConfirm)
 
   const OPT_KEYS = {
@@ -163,6 +169,19 @@ export function PlanChangeDiffCard({
     ) : null
 
   const isDiffCard = card.type === "plan_change_card" || !("options" in card)
+  const elasticNode =
+    pending && needsElastic ? (
+      <label className="flex items-center gap-1.5 pt-1 text-[11px] font-medium text-amber-800">
+        <input
+          type="checkbox"
+          checked={useElastic}
+          disabled={busy}
+          data-testid={`plan-diff-elastic-${card.card_id}`}
+          onChange={(e) => setUseElastic(e.target.checked)}
+        />
+        <span>{t("collab.planCanvas.diffElasticCheckbox")}</span>
+      </label>
+    ) : null
   const footerNode = pending && (
     <div className="flex flex-wrap items-center gap-1.5 pt-1">
       <Button
@@ -171,7 +190,9 @@ export function PlanChangeDiffCard({
         className="h-7 px-2.5 text-xs"
         disabled={busy}
         data-testid={`plan-${isDiffCard ? "diff" : "compare"}-confirm-${card.card_id}`}
-        onClick={() => onConfirm?.(isDiffCard ? undefined : selectedKey)}
+        onClick={() =>
+          onConfirm?.(isDiffCard ? undefined : selectedKey, useElastic)
+        }
       >
         {t("collab.planCanvas.diffConfirm")}
       </Button>
@@ -249,14 +270,28 @@ export function PlanChangeDiffCard({
               <span className="font-semibold text-emerald-700">{a}</span>
             </p>
           ))}
-        {(card.affected_people ?? []).length > 0 && (
+        {((card.consent_people?.length ?? 0) > 0 ||
+          (card.notice_only_people?.length ?? 0) > 0 ||
+          (card.affected_people ?? []).length > 0) && (
           <p className="text-[11px] text-muted-foreground">
             {t("collab.planCanvas.diffAffected", {
-              people: card.affected_people?.join("、"),
+              people:
+                (card.consent_people?.length ?? 0) > 0 ||
+                (card.notice_only_people?.length ?? 0) > 0
+                  ? [
+                      ...(card.consent_people ?? []).map((name) =>
+                        t("collab.planCanvas.diffConsentSuffix", { name }),
+                      ),
+                      ...(card.notice_only_people ?? []),
+                    ].join(t("collab.planCanvas.diffListSep"))
+                  : card.affected_people?.join(
+                      t("collab.planCanvas.diffListSep"),
+                    ),
             })}
           </p>
         )}
         {statusNode}
+        {elasticNode}
         {footerNode}
       </section>
     )
@@ -322,6 +357,7 @@ export function PlanChangeDiffCard({
         })}
       </div>
       {statusNode}
+      {elasticNode}
       {footerNode}
     </section>
   )

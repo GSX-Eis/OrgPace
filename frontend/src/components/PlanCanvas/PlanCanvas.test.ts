@@ -258,7 +258,7 @@ let dSide = expandAll(renderDraft());
 equal(Boolean(byId(dSide, "plan-side-chat") && byId(dSide, "plan-side-quick-fastest") && byId(dSide, "plan-diff-card-diff-1") && byId(dSide, "plan-compare-card-cmp-1")), true);
 await byId(dSide, "plan-diff-swap-diff-1").props.onClick(); await tick();
 equal(calls.applyAi.some((c) => c.card_id === "diff-1" && c.action === "cancel"), false);
-botTurnHandler = () => new Response(JSON.stringify({ type: "final", response: { messages: [{ type: "plan_change_card", card_id: "diff-2", goal_id: "g-draft", title: "Draft Goal", diffs: [], status: "pending" }], steps: [] } }) + "\\n", { status: 200 });
+botTurnHandler = () => new Response(JSON.stringify({ type: "final", response: { messages: [{ type: "plan_change_card", card_id: "diff-2", goal_id: "g-draft", target_work_id: "dw-ai-test", title: "Draft Goal", diffs: [], status: "pending" }], steps: [] } }) + "\\n", { status: 200 });
 await byId(expandAll(renderDraft()), "plan-diff-swap-diff-1").props.onClick(); await tick();
 equal(calls.applyAi.some((c) => c.card_id === "diff-1" && c.action === "cancel"), true);
 botTurnHandler = null;
@@ -334,6 +334,279 @@ await byId(tree, "publish-plan-submit-btn").props.onClick();
 deepEqual(calls.publish[0], { path: { org_id: "o1", goal_id: "g1" }, body: { rejection_mode: "all_or_nothing", allow_elastic: true, expected_revision: 4 } });
 const mHtml = renderToStaticMarkup(expandAll(StageColumn({ stage: { id: "st-1", title: "阶段1", stage_goal: "", window_start: "2026-12-14", window_end: "2026-12-25", sort_order: 0, work_ids: ["wm-1"] }, stageIndex: 0, works: [{ id: "wm-1", title: "接口开发", deliverable: "d", window_start: "2026-12-14", window_end: "2026-12-18", status: "planned", allocation_percent: 40, work_kind: "execution" }], commitmentsByWorkId: new Map([["wm-1", [{ id: "mc-1", work_id: "wm-1", employee_id: "e2", employee_name: "郑岚", role_in_work: "mentor", allocation_percent: 10, start_date: "2026-12-14", end_date: "2026-12-18", status: "active", person_redacted: false }]]]), assessments: {}, projectStart: "2026-12-14", projectEnd: "2026-12-25", editable: false, selectedWorkId: null, onSaveStage: () => {}, onAddWork: () => {}, onSelectWork: () => {}, onDropPerson: () => {}, onToggleMentor: () => {}, onExtendProject: () => {} })));
 equal(calls.onPub[0]?.status === "active" && mHtml.includes("待指派") && mHtml.includes("郑岚带") && mHtml.includes("0.5"), true);
+`
+    const r = spawnSync(process.execPath, ["-e", script], {
+      cwd: frontendDir,
+      encoding: "utf8",
+    })
+    equal(r.status, 0, r.stderr || r.stdout)
+  })
+
+  test("NERE-2536 Screen 5: active board/timeline toggle, 6 work states, feedback modal, and AI watch side chat", () => {
+    const script = `import { mock } from "bun:test"; import { deepEqual, equal } from "node:assert/strict"; import { renderToStaticMarkup } from "react-dom/server";
+const [R, RQ, CL] = await Promise.all(["react", "@tanstack/react-query", "./src/client/index.ts"].map((p) => import(p)));
+const fiberMap = new Map(), calls = { previewStuck: [], applyAi: [], complete: [], feedback: [], inv: [] }; let curKey = "root";
+const getF = (k) => { let f = fiberMap.get(k); if (!f) { f = { s: [], r: [], si: 0, ri: 0 }; fiberMap.set(k, f); } return f; };
+mock.module("react", () => ({ ...R, useId: () => "s5-id", useEffect: () => {}, useLayoutEffect: () => {}, useSyncExternalStore: (_s, g) => g(), useRef: (init) => { const f = getF(curKey); return (f.r[f.ri++] ??= { current: init }); }, useState: (init) => { const f = getF(curKey), i = f.si++; if (!(i in f.s)) f.s[i] = typeof init === "function" ? init() : init; return [f.s[i], (v) => { f.s[i] = typeof v === "function" ? v(f.s[i]) : v; }]; } }));
+const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
+mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
+mock.module("sonner", () => ({ toast: { error: () => {}, success: () => {}, info: () => {} } }));
+mock.module("@/components/Profile/QueryState", () => ({ ProfileError: () => null, ProfileLoading: () => null }));
+mock.module("@/components/ui/dialog", () => ({ Dialog: ({ open, children }) => (open ? children : null), DialogContent: ({ children, ...p }) => R.createElement("div", p, children), DialogHeader: ({ children }) => R.createElement("div", null, children), DialogTitle: ({ children }) => R.createElement("h2", null, children), DialogDescription: ({ children }) => R.createElement("p", null, children), DialogFooter: ({ children }) => R.createElement("div", null, children) }));
+mock.module("@/components/Chat/ChatComposer", () => ({ ChatComposer: ({ placeholder }) => R.createElement("div", { "data-testid": "chat-composer" }, placeholder) }));
+mock.module("@/components/Chat/ChatMessages", () => ({ ChatMessages: ({ messages, renderMessage }) => R.createElement("div", null, messages.map((m, i) => R.createElement("div", { key: i }, renderMessage(m)))) }));
+let swapTurnIdx = 0;
+mock.module("@/components/Chat/useStreamingTurn", () => ({
+	useStreamingTurn: (opts?: {
+		onComplete?: (
+			id: string,
+			user: unknown,
+			res: unknown,
+		) => void;
+	}) => ({
+		text: "",
+		tools: [],
+		stopped: false,
+		isPending: false,
+		run: async (_req: unknown, user: unknown) => {
+			const idx = swapTurnIdx++;
+			opts?.onComplete?.(
+				"sess-act-1",
+				{ role: "user", payload: user },
+				{
+					messages:
+						idx === 0
+							? [
+									{
+										type: "plan_change_card",
+										card_id: "unrelated-card",
+										goal_id: "g-act",
+										target_work_id: "w4",
+										status: "pending",
+										candidate_ids: ["e9"],
+										diffs: [
+											{
+												label: "上线保障",
+												kind: "summary",
+												change_type: "updated",
+												before: "吴棠",
+												after: "吴棠 + 新人",
+											},
+										],
+									},
+									{
+										type: "plan_change_card",
+										card_id: "remove-assignee",
+										goal_id: "g-act",
+										target_work_id: "w3",
+										status: "pending",
+										candidate_ids: [],
+										diffs: [
+											{
+												label: "后端接口",
+												kind: "summary",
+												change_type: "updated",
+												before: "程野",
+												after: "缺人",
+											},
+										],
+									},
+									{
+										type: "plan_change_card",
+										card_id: "mixed-removal-and-add",
+										goal_id: "g-act",
+										target_work_id: "w3",
+										status: "pending",
+										change_kind: null,
+										candidate_ids: ["e9"],
+										replace_employee_ids: ["e-cheng"],
+										diffs: [
+											{
+												label: "后端接口",
+												work_id: "w3",
+												kind: "summary",
+												change_type: "updated",
+												before: "程野",
+												after: "缺人",
+											},
+											{
+												label: "上线保障",
+												work_id: "w4",
+												kind: "summary",
+												change_type: "updated",
+												before: "吴棠",
+												after: "吴棠 + 新人",
+											},
+										],
+									},
+								]
+							: [
+									{
+										type: "plan_change_card",
+										card_id: "replace-2",
+										goal_id: "g-act",
+										target_work_id: "w3",
+										change_kind: "replace_person",
+										status: "pending",
+										candidate_ids: ["e-new"],
+										replace_employee_ids: ["e-cheng"],
+										diffs: [
+											{
+												label: "后端接口",
+												work_id: "w3",
+												kind: "summary",
+												change_type: "updated",
+												before: "程野",
+												after: "林雾（每周 2 天）",
+											},
+										],
+									},
+								],
+					steps: [],
+				},
+			);
+		},
+		stop: () => {},
+	}),
+}));
+const msgCache = new Map();
+const activeDetail = {
+  id: "g-act", title: "采购协作试点", description: "", target_start: "2026-12-14", target_end: "2027-01-15",
+  expected_end_date: "2027-01-17", delay_days: 2, status: "active", owner_name: "陈墨", can_manage: true, revision: 2,
+  stages: [
+    { id: "st1", title: "摸清需求", stage_goal: "确认最小流程", window_start: "2026-12-14", window_end: "2026-12-18", status: "completed", progress_percent: 100, work_ids: ["w1"] },
+    { id: "st2", title: "做出小样", stage_goal: "演示小样", window_start: "2026-12-21", window_end: "2027-01-01", status: "in_progress", progress_percent: 50, work_ids: ["w2", "w3"] },
+    { id: "st3", title: "上线验收", stage_goal: "正式上线", window_start: "2027-01-04", window_end: "2027-01-15", status: "not_started", progress_percent: 0, work_ids: ["w4", "w5", "w6"] },
+  ],
+  works: [
+    { id: "w1", parent_work_id: "st1", title: "采购访谈", window_start: "2026-12-14", window_end: "2026-12-18", status: "done", display_status: "completed", work_kind: "execution" },
+    { id: "w2", parent_work_id: "st2", title: "前端交互", window_start: "2026-12-21", window_end: "2027-01-01", status: "in_progress", display_status: "in_progress", work_kind: "execution", required_capabilities: [{ key: "fe" }] },
+    { id: "w3", parent_work_id: "st2", title: "后端接口", window_start: "2026-12-21", window_end: "2027-01-01", status: "in_progress", display_status: "stuck", delay_days: 2, work_kind: "execution" },
+    { id: "w4", parent_work_id: "st3", title: "上线保障", window_start: "2027-01-04", window_end: "2027-01-15", status: "open", display_status: "accepted", work_kind: "execution" },
+    { id: "w5", parent_work_id: "st3", title: "测试", window_start: "2027-01-04", window_end: "2027-01-15", status: "open", display_status: "waiting_confirm", pending_assignees: ["林雾"], work_kind: "execution" },
+    { id: "w6", parent_work_id: "st3", title: "采购验收", window_start: "2027-01-04", window_end: "2027-01-15", status: "open", display_status: "missing_person", work_kind: "execution" },
+  ],
+  commitments: [
+    { id: "c1", work_id: "w1", employee_id: "e1", employee_name: "周屿", allocation_percent: 40, status: "done", person_redacted: false },
+    { id: "c2", work_id: "w2", employee_id: "e2", employee_name: "Alex", allocation_percent: 40, status: "active", can_complete: true, can_submit_feedback: false, person_redacted: false },
+    { id: "c3", work_id: "w3", employee_id: "e3", employee_name: "程野", allocation_percent: 40, status: "active", person_redacted: false },
+    { id: "c4", work_id: "w4", employee_id: "e4", employee_name: "吴棠", allocation_percent: 20, status: "active", person_redacted: false },
+  ],
+  stuck_alerts: [{ work_id: "w3", work_title: "后端接口", delay_days: 2, next_stage_id: "st3", next_stage_title: "阶段 3", projected_next_stage_start: "2027-01-06", message: "后端接口晚 2 天，阶段 3 会推迟到 01-06 开始。怎么处理？" }],
+};
+mock.module("@tanstack/react-query", () => ({
+  ...RQ,
+  useQueryClient: () => ({
+    invalidateQueries: async (k) => calls.inv.push(k),
+    setQueryData: (k, u) => { const key = JSON.stringify(k); const next = typeof u === "function" ? u(msgCache.get(key)) : u; msgCache.set(key, next); },
+  }),
+  useQuery: (o) => {
+    const k = o.queryKey;
+    if (k[0] === "plan-side-chat-session") return { isPending: false, isError: false, data: "sess-act-1" };
+    if (k[0] === "plan-side-chat-messages") return { isPending: false, isError: false, data: msgCache.get(JSON.stringify(k)) ?? [] };
+    if (k[0] === "assignment-feedback-capabilities") return { isPending: false, isError: false, isSuccess: true, data: [{ key: "fe", name: "前端开发" }] };
+    if (k.includes("plan-scope")) return { isPending: false, isError: false, data: activeDetail };
+    return { isPending: false, isError: false, data: undefined };
+  },
+  useMutation: (o) => { const run = async (v) => { try { const r = await o.mutationFn(v); await o.onSuccess?.(r, v); return r; } catch (e) { o.onError?.(e, v); throw e; } }; return { isPending: false, mutateAsync: run, mutate: (v) => { void run(v).catch(() => {}); } }; },
+}));
+let completeAttempt = 0;
+mock.module("@/client", () => ({
+  ...CL,
+  CapabilitiesService: { readCapabilities: async () => ({ data: { data: [{ key: "fe", name: "前端开发" }] } }) },
+  CollabService: {
+    ...CL.CollabService,
+    getCollabGoalDetail: async () => ({ data: activeDetail }),
+    previewStuckAction: async (req) => { calls.previewStuck.push(req); const d = req.body.action === "delay_next_stage", s = Boolean(req.body.exclude_candidate_ids?.length); return { data: { type: "plan_change_card", stuck_action: d ? "delay_next_stage" : "add_person", card_id: d ? "card-del-1" : s ? "card-add-2" : "card-add-1", goal_id: "g-act", title: "采购协作试点", before_end_date: d ? "2027-01-17" : null, after_end_date: d ? "2027-01-15" : null, target_work_id: d ? null : "w3", candidate_ids: d ? [] : s ? ["e-zhao"] : ["e-su"], diffs: [{ label: "后端接口", kind: "summary", change_type: "updated", before: "程野", after: s ? "程野 + 赵云（每周 2 天）" : "程野 + 苏禾（每周 2 天）" }], consent_people: [s ? "赵云" : "苏禾"], notice_only_people: ["程野"], status: "pending" } }; },
+    applyPlanAiChanges: async (req) => (calls.applyAi.push(req.body), { data: { status: "confirmed", goal: activeDetail, highlighted_work_ids: ["w3"] } }),
+    completeCollabCommitment: async (req) => { calls.complete.push(req.path.commitment_id); if (++completeAttempt === 1) { activeDetail.commitments[1].can_complete = false; activeDetail.commitments[1].can_submit_feedback = true; throw new Error("409"); } return { data: {} }; },
+    createCommitmentFeedback: async (req) => (calls.feedback.push(req), { data: "req-1" }),
+  },
+}));
+const [{ PlanCanvasShell }, zhCollab, enCollab] = await Promise.all([import("./src/components/PlanCanvas/PlanCanvasShell.tsx"), import("./src/i18n/locales/zh-CN/collab.json"), import("./src/i18n/locales/en/collab.json")]);
+deepEqual(Object.keys(zhCollab.default.planCanvas).sort(), Object.keys(enCollab.default.planCanvas).sort());
+const walk = (n, fn) => { if (n && typeof n === "object") { if (Array.isArray(n)) n.forEach((c) => walk(c, fn)); else { fn(n); walk(n.props?.children, fn); } } }, byId = (n, id) => { let r = null; walk(n, (e) => { if (!r && e.props?.["data-testid"] === id) r = e; }); return r; }, expandAll = (n, path = "s5") => { if (!n || typeof n !== "object") return n; if (Array.isArray(n)) return n.map((c, i) => expandAll(c, path + "[" + i + "]")); if (typeof n.type === "function") { const fk = path + ":" + (n.type.name || "f"); const prev = curKey; curKey = fk; const f = getF(fk); f.si = 0; f.ri = 0; const out = n.type(n.props); curKey = prev; return expandAll(out, fk); } return n.props?.children !== undefined ? { ...n, props: { ...n.props, children: expandAll(n.props.children, path) } } : n; };
+const renderShell = () => { curKey = "root"; const f = getF(curKey); f.si = 0; f.ri = 0; return expandAll(PlanCanvasShell({ orgId: "o1", goalId: "g-act", onNavigate: () => {} })); };
+
+let tree = renderShell(), html = renderToStaticMarkup(tree);
+equal(["预计 01-17 完成", "晚 2 天", "时间线视图", "正常", "卡住", "已同意", "等确认", "林雾", "缺人", "标记完成并写反馈", "AI 帮你盯", "后端接口晚 2 天"].every((s) => html.includes(s)), true);
+equal(["泳道", "关键路径", "临界虚线", "collab."].every((bad) => !html.includes(bad)), true);
+equal(Boolean(byId(tree, "plan-mini-stage-progress")) && Boolean(byId(tree, "plan-canvas-board")), true);
+
+// Toggle to timeline view
+byId(tree, "plan-view-toggle-btn").props.onClick();
+tree = renderShell(); html = renderToStaticMarkup(tree);
+equal(Boolean(byId(tree, "plan-timeline-view")) && !byId(tree, "plan-canvas-board") && html.includes("画布视图") && html.includes("标记完成并写反馈"), true);
+byId(tree, "plan-view-toggle-btn").props.onClick();
+tree = renderShell();
+
+// Delay date diff & swap add-person excluding previous candidate
+const tick = () => new Promise((r) => setTimeout(r, 0));
+byId(tree, "plan-side-stuck-delay").props.onClick(); await tick();
+tree = renderShell(); html = renderToStaticMarkup(tree);
+equal(!byId(tree, "plan-diff-swap-card-del-1") && html.includes("01-17") && html.includes("01-15"), true);
+byId(tree, "plan-side-stuck-add").props.onClick(); await tick();
+tree = renderShell(); html = renderToStaticMarkup(tree);
+equal(Boolean(byId(tree, "plan-diff-swap-card-add-1")) && html.includes("苏禾（需本人同意）、程野"), true);
+byId(tree, "plan-diff-swap-card-add-1").props.onClick(); await tick(); await tick();
+tree = renderShell();
+equal(calls.previewStuck.filter((r) => r.body.action === "add_person").length === 2, true);
+deepEqual(calls.previewStuck[2]?.body.exclude_candidate_ids, ["e-su"]);
+equal(calls.applyAi.some((b) => b.card_id === "card-add-1" && b.action === "cancel"), true);
+byId(tree, "plan-diff-confirm-card-add-2").props.onClick(); await tick();
+equal(calls.applyAi.some((b) => b.card_id === "card-add-2" && b.action === "confirm"), true);
+
+// Feedback modal 409 retry keeps modal open & uses updated live commitment
+byId(tree, "plan-work-feedback-btn-w2").props.onClick();
+tree = renderShell();
+const findForm = (n) => { let fm = null; walk(n, (e) => { if (!fm && e.type === "form") fm = e; }); return fm; };
+const fdStub = { get: () => "Alex 独立完成前端交互页面与多状态联调交付验收。", getAll: () => ["fe"] };
+const origFD = globalThis.FormData; globalThis.FormData = function() { return fdStub; };
+findForm(byId(tree, "work-feedback-modal")).props.onSubmit({ preventDefault: () => {}, currentTarget: {} }); await tick();
+equal(calls.complete.length === 1 && calls.feedback.length === 0, true);
+tree = renderShell();
+const modal2 = byId(tree, "work-feedback-modal");
+equal(Boolean(modal2), true);
+findForm(modal2).props.onSubmit({ preventDefault: () => {}, currentTarget: {} }); await tick();
+globalThis.FormData = origFD;
+deepEqual(calls.complete, ["c2"]);
+deepEqual(calls.feedback[0]?.body, { text: "Alex 独立完成前端交互页面与多状态联调交付验收。", capability_keys: ["fe"] });
+
+// Ignore stuck alert locally
+byId(tree, "plan-side-stuck-ignore").props.onClick();
+tree = renderShell();
+equal(!byId(tree, "plan-side-stuck-add") && renderToStaticMarkup(tree).includes("暂不调整"), true);
+
+// Commit 5 #4: natural-language replace card swap keeps replace intent (zero add_person preview or cancel)
+const msgKey0 = [...msgCache.keys()][0];
+msgCache.get(msgKey0).push({ role: "assistant", payload: { messages: [{ type: "plan_change_card", card_id: "replace-1", goal_id: "g-act", title: "Change assigned member", target_work_id: "w3", change_kind: "replace_person", candidate_ids: ["e-replace"], replace_employee_ids: ["e-cheng"], status: "pending", diffs: [{ label: "后端接口", kind: "summary", change_type: "updated", before: "程野", after: "韩星" }] }], steps: [] } });
+tree = renderShell();
+const pvBeforeSwap = calls.previewStuck.length;
+byId(tree, "plan-diff-swap-replace-1").props.onClick();
+await tick(); await tick();
+equal(calls.previewStuck.length, pvBeforeSwap);
+equal(calls.applyAi.some((b) => b.card_id === "replace-1" && b.action === "cancel"), false);
+byId(tree, "plan-diff-swap-replace-1").props.onClick();
+await tick(); await tick();
+equal(calls.applyAi.some((b) => b.card_id === "replace-1" && b.action === "cancel"), true);
+
+// Commit 5 #3: concurrent completion + feedback loss locks original selectedCid and never falls back to Robin (c5)
+calls.feedback.length = 0; completeAttempt = 0;
+activeDetail.commitments[1].can_complete = true; activeDetail.commitments[1].can_submit_feedback = false;
+activeDetail.commitments.push({ id: "c5", work_id: "w2", employee_id: "e5", employee_name: "Robin", status: "done", can_complete: false, can_submit_feedback: true, person_redacted: false });
+tree = renderShell();
+byId(tree, "plan-work-feedback-btn-w2").props.onClick();
+tree = renderShell();
+const fbFD = { get: () => "Alex 并发测试校验，确认不会把反馈错发给同任务的另一位同事。", getAll: () => ["fe"] };
+const origFD2 = globalThis.FormData; globalThis.FormData = function() { return fbFD; };
+findForm(byId(tree, "work-feedback-modal")).props.onSubmit({ preventDefault: () => {}, currentTarget: {} });
+activeDetail.commitments[1].can_complete = false; activeDetail.commitments[1].can_submit_feedback = false;
+await tick();
+tree = renderShell();
+findForm(byId(tree, "work-feedback-modal")).props.onSubmit({ preventDefault: () => {}, currentTarget: {} });
+await tick();
+globalThis.FormData = origFD2;
+deepEqual(calls.feedback.map((req) => req.path.commitment_id), []);
 `
     const r = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,

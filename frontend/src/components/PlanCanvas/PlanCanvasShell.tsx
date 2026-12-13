@@ -16,6 +16,7 @@ import { toast } from "sonner"
 import {
   type AvailablePersonOut,
   CollabService,
+  type GoalCommitmentOut,
   type GoalPatchInput,
   type GoalStageOut,
   type GoalSummary,
@@ -37,9 +38,11 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { CandidateSwapDrawer } from "./CandidateSwapDrawer"
 import { PlanSideChat } from "./PlanSideChat"
+import { PlanTimelineView } from "./PlanTimelineView"
 import { PublishPlanModal } from "./PublishPlanModal"
 import * as H from "./planCanvasHelpers"
 import { StageColumn } from "./StageColumn"
+import { WorkFeedbackModal } from "./WorkFeedbackModal"
 
 const S = {
   box: "space-y-2 rounded-lg border border-surface-border bg-surface p-4",
@@ -102,6 +105,11 @@ export function PlanCanvasShell({
   const [startVal, setStartVal] = useState("")
   const [endVal, setEndVal] = useState("")
   const [publishOpen, setPublishOpen] = useState(false)
+  const [viewMode, setViewMode] = useState<"board" | "timeline">("board")
+  const [feedbackTarget, setFeedbackTarget] = useState<{
+    work: GoalWorkOut
+    commitments: GoalCommitmentOut[]
+  } | null>(null)
 
   const detailQ = useQuery({
     queryKey: [...collabKeys.goal(orgId, goalId), "plan-scope"] as const,
@@ -229,6 +237,8 @@ export function PlanCanvasShell({
     )
   }
 
+  const isLifecycle =
+    detail.status === "active" || detail.status === "completed"
   const { stages, commitmentsByWorkId } = H.resolveCanvasStages(detail)
   const assessments = availQ.data?.work_assessments ?? {}
   const selectedPair = selectedWorkId
@@ -560,6 +570,42 @@ export function PlanCanvasShell({
               {detail.owner_name || t("collab.planCanvas.ownerUnassigned")}
             </span>
           )}
+          {isLifecycle && detail.expected_end_date && (
+            <span
+              data-testid="plan-expected-finish"
+              className="text-xs text-muted-foreground"
+            >
+              {t("collab.planCanvas.expectedFinish", {
+                date: detail.expected_end_date.slice(5),
+              })}
+              {(detail.delay_days ?? 0) > 0 && (
+                <span className="ml-1 font-medium text-red-700">
+                  ·{" "}
+                  {t("collab.planCanvas.delayDaysBadge", {
+                    days: detail.delay_days,
+                  })}
+                </span>
+              )}
+            </span>
+          )}
+          {isLifecycle && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="plan-view-toggle-btn"
+              className="ml-auto h-7 text-xs"
+              onClick={() =>
+                setViewMode((v) => (v === "board" ? "timeline" : "board"))
+              }
+            >
+              {t(
+                viewMode === "board"
+                  ? "collab.planCanvas.timelineViewBtn"
+                  : "collab.planCanvas.boardViewBtn",
+              )}
+            </Button>
+          )}
           {editable && (
             <div className="ml-auto flex items-center gap-1.5">
               <button
@@ -595,6 +641,37 @@ export function PlanCanvasShell({
         </div>
         {detail.description && (
           <p className="text-xs text-muted-foreground">{detail.description}</p>
+        )}
+        {isLifecycle && stages.length > 0 && (
+          <div
+            data-testid="plan-mini-stage-progress"
+            className="flex h-2 gap-1 overflow-hidden pt-0.5"
+          >
+            {stages.map(({ stage }, idx) => {
+              const days = Math.max(
+                1,
+                Math.round(
+                  (new Date(`${stage.window_end}T00:00:00Z`).getTime() -
+                    new Date(`${stage.window_start}T00:00:00Z`).getTime()) /
+                    86_400_000,
+                ) + 1,
+              )
+              const segCls =
+                stage.status === "completed"
+                  ? "bg-slate-400"
+                  : stage.status === "in_progress"
+                    ? "bg-blue-600"
+                    : "bg-indigo-200"
+              return (
+                <span
+                  key={stage.id ?? `mini-${idx}`}
+                  title={`${idx + 1} ${stage.title}`}
+                  style={{ flexGrow: days }}
+                  className={`block h-full rounded-sm ${segCls}`}
+                />
+              )
+            })}
+          </div>
         )}
       </header>
       {editable && (
@@ -672,7 +749,16 @@ export function PlanCanvasShell({
                   <span>{addLbl}</span>
                 </button>
               )
-            return stages.length === 0 ? (
+            return isLifecycle && viewMode === "timeline" ? (
+              <PlanTimelineView
+                detail={detail}
+                stages={stages}
+                commitmentsByWorkId={commitmentsByWorkId}
+                onOpenFeedback={(work, commitments) =>
+                  setFeedbackTarget({ work, commitments })
+                }
+              />
+            ) : stages.length === 0 ? (
               <div data-testid="plan-canvas-empty-stages" className={S.emp}>
                 <p>{t("collab.planCanvas.emptyStages")}</p>
                 {addBtn(`${S.btn} inline-flex items-center gap-1`, "size-3.5")}
@@ -694,6 +780,7 @@ export function PlanCanvasShell({
                       projectStart={detail.target_start}
                       projectEnd={detail.target_end}
                       editable={editable}
+                      goalStatus={detail.status}
                       selectedWorkId={selectedWorkId}
                       aiHighlightedIds={aiHighlightedIds}
                       onSaveStage={handleSaveStage}
@@ -701,6 +788,9 @@ export function PlanCanvasShell({
                       onDropPerson={handleDropPerson}
                       onToggleMentor={toggleMentor}
                       onAddWork={addWorkOnStage}
+                      onOpenFeedback={(work, commitments) =>
+                        setFeedbackTarget({ work, commitments })
+                      }
                     />
                   ))}
                 </div>
@@ -812,7 +902,7 @@ export function PlanCanvasShell({
             }
           />
         )}
-        {editable && (
+        {(editable || (detail.status === "active" && detail.can_manage)) && (
           <PlanSideChat
             orgId={orgId}
             goalId={goalId}
@@ -826,15 +916,35 @@ export function PlanCanvasShell({
               ).length
             }
             onApplied={(updated, hlIds) => {
-              setUndoStack((s) => [
-                ...s.slice(-19),
-                H.buildUndoEntryFromDiff(detail, updated),
-              ])
+              if (editable) {
+                setUndoStack((s) => [
+                  ...s.slice(-19),
+                  H.buildUndoEntryFromDiff(detail, updated),
+                ])
+              }
               setAiHighlightedIds(new Set(hlIds))
               qc.setQueryData(
                 [...collabKeys.goal(orgId, goalId), "plan-scope"],
                 updated,
               )
+            }}
+          />
+        )}
+        {feedbackTarget && (
+          <WorkFeedbackModal
+            orgId={orgId}
+            goalId={goalId}
+            work={feedbackTarget.work}
+            commitments={(detail.commitments ?? []).filter(
+              (c) =>
+                c.work_id === feedbackTarget.work.id &&
+                !c.person_redacted &&
+                (c.can_complete || c.can_submit_feedback) &&
+                Boolean(c.id),
+            )}
+            open={Boolean(feedbackTarget)}
+            onOpenChange={(o) => {
+              if (!o) setFeedbackTarget(null)
             }}
           />
         )}

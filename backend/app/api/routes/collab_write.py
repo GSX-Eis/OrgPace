@@ -21,6 +21,8 @@ from app.api.deps import SessionDep
 from app.api.routes.collab_goals import resolve_collab_draft_card
 from app.authz.deps import OrgPrincipalDep
 from app.domains import scheduling_core as sc
+from app.domains.bot import plan_tools
+from app.domains.bot import schemas as bot_schemas
 from app.domains.bot import store as bot_store
 from app.domains.change_request.assignment_feedback import FeedbackInput
 from app.domains.collab import (
@@ -31,6 +33,7 @@ from app.domains.collab import (
     queries,
 )
 from app.domains.collab import models as cm
+from app.domains.collab import policy as cp
 from app.domains.collab import settings as collab_settings
 from app.i18n import tr
 
@@ -384,12 +387,46 @@ class PlanAiApplyInput(BaseModel):
     action: Literal["confirm", "cancel"] = "confirm"
     option_key: Literal["fastest", "balanced", "mentoring"] | None = None
     expected_revision: int | None = Field(default=None, strict=True, ge=1)
+    allow_elastic: StrictBool = False
 
 
 class PlanAiApplyOut(BaseModel):
     status: Literal["confirmed", "cancelled"]
     goal: queries.GoalDetail | None = None
     highlighted_work_ids: list[UUID] = Field(default_factory=list)
+
+
+class StuckActionPreviewInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: UUID
+    work_id: UUID
+    action: Literal["delay_next_stage", "add_person"]
+    exclude_candidate_ids: list[UUID] = Field(default_factory=list)
+
+
+@router.post("/goals/{goal_id}/stuck-actions/preview")
+def preview_stuck_action(
+    principal: OrgPrincipalDep,
+    session: SessionDep,
+    goal_id: UUID,
+    body: StuckActionPreviewInput,
+) -> bot_schemas.PlanChangeCard:
+    collab_settings.require_enabled(principal, session)
+    detail = queries.require_goal_plan_access(principal, session, goal_id)
+    if not detail.can_manage:
+        raise cp.CollabForbidden("仅项目负责人或管辖经理可处理进行中卡住项")
+    bot_sess = bot_store.get_session(session, principal, body.session_id, lock=True)
+    card = plan_tools.preview_stuck_action(
+        session,
+        principal,
+        bot_sess,
+        goal_id,
+        body.work_id,
+        body.action,
+        exclude_candidate_ids=body.exclude_candidate_ids,
+    )
+    session.commit()
+    return card
 
 
 @router.post("/goals/{goal_id}/ai-changes/apply")
@@ -400,7 +437,7 @@ def apply_plan_ai_changes(
     body: PlanAiApplyInput,
 ) -> PlanAiApplyOut:
     collab_settings.require_enabled(principal, session)
-    queries.require_goal_plan_access(principal, session, goal_id)
+    detail = queries.require_goal_plan_access(principal, session, goal_id)
     bot_sess, raw_pl = bot_store.resolve_plan_patch_card(
         session, principal, body.session_id, body.card_id, goal_id=goal_id
     )
@@ -413,24 +450,45 @@ def apply_plan_ai_changes(
         )
         session.commit()
         return PlanAiApplyOut(status="cancelled")
-    if isinstance(raw_patch := raw_pl.get("patch"), dict):
-        patch_dict = dict(raw_patch)
-    elif isinstance(raw_opts := raw_pl.get("options"), dict):
-        if body.option_key is None or not isinstance(
-            sel := raw_opts.get(body.option_key), dict
+    if isinstance(raw_active := raw_pl.get("active_ops"), dict):
+        if not detail.can_manage:
+            raise cp.CollabForbidden("仅项目负责人或管辖经理可修改进行中计划")
+        pl_rev = raw_pl.get("expected_revision")
+        if (
+            body.expected_revision is not None
+            and isinstance(pl_rev, int)
+            and body.expected_revision != pl_rev
         ):
-            raise HTTPException(422, tr("请选择有效的排法方案后再确认"))
-        patch_dict = dict(sel)
+            raise HTTPException(409, tr("计划已被更新，请让 AI 重新生成修改确认卡"))
+        exp_rev = pl_rev if isinstance(pl_rev, int) else body.expected_revision
+        commit_gate.apply_active_plan_changes(
+            principal,
+            session,
+            goal_id,
+            raw_active,
+            expected_revision=exp_rev,
+            allow_elastic=body.allow_elastic,
+        )
+        updated = queries.get_goal_detail(principal, session, goal_id, plan_scope=True)
     else:
-        raise HTTPException(404, tr("未找到可应用的计划修改数据"))
-    patch_in = queries.GoalPatchInput.model_validate(patch_dict)
-    if (
-        body.expected_revision is not None
-        and patch_in.expected_revision is not None
-        and body.expected_revision != patch_in.expected_revision
-    ):
-        raise HTTPException(409, tr("计划已被更新，请让 AI 重新生成修改确认卡"))
-    updated = queries.update_goal(principal, session, goal_id, patch_in)
+        if isinstance(raw_patch := raw_pl.get("patch"), dict):
+            patch_dict = dict(raw_patch)
+        elif isinstance(raw_opts := raw_pl.get("options"), dict):
+            if body.option_key is None or not isinstance(
+                sel := raw_opts.get(body.option_key), dict
+            ):
+                raise HTTPException(422, tr("请选择有效的排法方案后再确认"))
+            patch_dict = dict(sel)
+        else:
+            raise HTTPException(404, tr("未找到可应用的计划修改数据"))
+        patch_in = queries.GoalPatchInput.model_validate(patch_dict)
+        if (
+            body.expected_revision is not None
+            and patch_in.expected_revision is not None
+            and body.expected_revision != patch_in.expected_revision
+        ):
+            raise HTTPException(409, tr("计划已被更新，请让 AI 重新生成修改确认卡"))
+        updated = queries.update_goal(principal, session, goal_id, patch_in)
     confirm_payload: dict[str, JsonValue] = {
         "messages": [],
         "confirmed_card_id": str(body.card_id),

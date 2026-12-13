@@ -4317,6 +4317,14 @@ export type GoalDetail = {
    */
   blocked_count?: number
   /**
+   * Expected End Date
+   */
+  expected_end_date?: string | null
+  /**
+   * Delay Days
+   */
+  delay_days?: number
+  /**
    * Pending Approval Count
    */
   pending_approval_count?: number
@@ -4361,6 +4369,10 @@ export type GoalDetail = {
    * Commitments
    */
   commitments?: Array<GoalCommitmentOut>
+  /**
+   * Stuck Alerts
+   */
+  stuck_alerts?: Array<PlanStuckAlertOut>
 }
 
 /**
@@ -4554,6 +4566,14 @@ export type GoalStageOut = {
    * Work Ids
    */
   work_ids?: Array<string>
+  /**
+   * Status
+   */
+  status?: "completed" | "in_progress" | "not_started"
+  /**
+   * Progress Percent
+   */
+  progress_percent?: number
 }
 
 /**
@@ -4663,6 +4683,14 @@ export type GoalSummary = {
    */
   blocked_count?: number
   /**
+   * Expected End Date
+   */
+  expected_end_date?: string | null
+  /**
+   * Delay Days
+   */
+  delay_days?: number
+  /**
    * Pending Approval Count
    */
   pending_approval_count?: number
@@ -4754,6 +4782,29 @@ export type GoalWorkOut = {
    * Has Execution Commitment
    */
   has_execution_commitment?: boolean
+  /**
+   * Display Status
+   */
+  display_status?:
+    | "completed"
+    | "in_progress"
+    | "stuck"
+    | "accepted"
+    | "waiting_confirm"
+    | "missing_person"
+    | null
+  /**
+   * Delay Days
+   */
+  delay_days?: number
+  /**
+   * Stuck Reason
+   */
+  stuck_reason?: string | null
+  /**
+   * Pending Assignees
+   */
+  pending_assignees?: Array<string>
 }
 
 /**
@@ -7067,6 +7118,10 @@ export type PlanAiApplyInput = {
    * Expected Revision
    */
   expected_revision?: number | null
+  /**
+   * Allow Elastic
+   */
+  allow_elastic?: boolean
 }
 
 /**
@@ -7155,6 +7210,35 @@ export type PlanChangeCard = {
    * Affected People
    */
   affected_people?: Array<string>
+  /**
+   * Consent People
+   */
+  consent_people?: Array<string>
+  /**
+   * Notice Only People
+   */
+  notice_only_people?: Array<string>
+  /**
+   * Candidate Ids
+   */
+  candidate_ids?: Array<string>
+  /**
+   * Stuck Action
+   */
+  stuck_action?: "add_person" | "delay_next_stage" | null
+  /**
+   * Change Kind
+   */
+  change_kind?:
+    | "add_person"
+    | "replace_person"
+    | "remove_person"
+    | "delay_next_stage"
+    | null
+  /**
+   * Replace Employee Ids
+   */
+  replace_employee_ids?: Array<string>
   /**
    * Target Work Id
    */
@@ -7764,6 +7848,48 @@ export type PlanLinkedProjectWorkloadOut = {
    * Has Redacted Cross Department
    */
   has_redacted_cross_department?: boolean
+}
+
+/**
+ * PlanStuckAlertOut
+ */
+export type PlanStuckAlertOut = {
+  /**
+   * Work Id
+   */
+  work_id: string
+  /**
+   * Work Title
+   */
+  work_title: string
+  /**
+   * Stage Id
+   */
+  stage_id?: string | null
+  /**
+   * Stage Title
+   */
+  stage_title?: string | null
+  /**
+   * Delay Days
+   */
+  delay_days?: number
+  /**
+   * Next Stage Id
+   */
+  next_stage_id?: string | null
+  /**
+   * Next Stage Title
+   */
+  next_stage_title?: string | null
+  /**
+   * Projected Next Stage Start
+   */
+  projected_next_stage_start?: string | null
+  /**
+   * Message
+   */
+  message: string
 }
 
 /**
@@ -9820,6 +9946,28 @@ export type StageUpsertInput = {
    * Stage Goal
    */
   stage_goal?: string
+}
+
+/**
+ * StuckActionPreviewInput
+ */
+export type StuckActionPreviewInput = {
+  /**
+   * Session Id
+   */
+  session_id: string
+  /**
+   * Work Id
+   */
+  work_id: string
+  /**
+   * Action
+   */
+  action: "delay_next_stage" | "add_person"
+  /**
+   * Exclude Candidate Ids
+   */
+  exclude_candidate_ids?: Array<string>
 }
 
 /**
@@ -14568,6 +14716,42 @@ export type collabPutCollabSettingsResponses = {
 
 export type collabPutCollabSettingsResponse =
   collabPutCollabSettingsResponses[keyof collabPutCollabSettingsResponses]
+
+export type collabPreviewStuckActionData = {
+  body: StuckActionPreviewInput
+  path: {
+    /**
+     * Goal Id
+     */
+    goal_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}/stuck-actions/preview"
+}
+
+export type collabPreviewStuckActionErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabPreviewStuckActionError =
+  collabPreviewStuckActionErrors[keyof collabPreviewStuckActionErrors]
+
+export type collabPreviewStuckActionResponses = {
+  /**
+   * Successful Response
+   */
+  200: PlanChangeCard
+}
+
+export type collabPreviewStuckActionResponse =
+  collabPreviewStuckActionResponses[keyof collabPreviewStuckActionResponses]
 
 export type collabApplyPlanAiChangesData = {
   body: PlanAiApplyInput

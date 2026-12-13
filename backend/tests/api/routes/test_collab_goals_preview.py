@@ -2275,3 +2275,229 @@ def test_candidate_and_mentoring_invariants() -> None:
         and ev[4] is True
         and queries._cap_eval(sc.WorldGraph(people=(ps,)), ps, [])[5] is True
     )
+
+
+def _seed_c1(
+    db: Session,
+    name: str,
+    gid: Any,
+    d0: Any,
+    d1: Any,
+    st_w: list[Any],
+    c_rows: list[Any],
+    extra_emps: int = 0,
+) -> tuple[Any, Any, Any, list[Any]]:
+    oid, da = u(), u()
+    db.add(om.Organization(id=oid, name=name, slug=f"n-{u().hex[:8]}"))
+    db.flush()
+    db.add(om.Department(id=da, org_id=oid, name="研发部"))
+    db.flush()
+    own = _emp(db, oid, da, "陈墨", om.Role.ORG_ADMIN)
+    db.add(cap.CapacitySetting(org_id=oid, enabled=True, updated_by_user_id=own.uid))
+    emps = [_emp(db, oid, da, nm) for nm in ("程野", "Alex", "林雾")[: 1 + extra_emps]]
+    g = cm.CollabGoal(
+        id=gid,
+        org_id=oid,
+        title=name,
+        target_start=d0,
+        target_end=d1,
+        status=cm.GoalStatus.ACTIVE,
+        owner_user_id=own.uid,
+        context_department_id=da,
+    )
+    db.add(g)
+    db.flush()
+    CW, CC = cm.CollabWork, cm.CollabCommitment
+    ws = [
+        CW(
+            id=wid,
+            org_id=oid,
+            goal_id=gid,
+            is_stage=stg,
+            parent_work_id=par,
+            sort_order=idx,
+            title=ttl,
+            window_start=a,
+            window_end=b,
+            status=st,
+            allocation_percent=pc,
+        )
+        for wid, stg, par, idx, ttl, a, b, st, pc in st_w
+    ]
+    db.add_all(ws)
+    db.flush()
+    cs = [
+        CC(
+            org_id=oid,
+            goal_id=gid,
+            work_id=w,
+            employee_id=emps[ei].eid,
+            allocation_percent=pc,
+            start_date=a,
+            end_date=b,
+            status=st,
+        )
+        for w, ei, pc, a, b, st in c_rows
+    ]
+    db.add_all(cs)
+    return oid, da, own, emps
+
+
+def test_nere2536_c1_active_canvas_no_cascade_and_six_work_states(
+    client: TestClient,
+) -> None:
+    """C1: overdue stage 1 + started stage 2 NEVER auto-shifts dates; all 6 states compute read-only."""
+    today = datetime.now(UTC).date()
+    d = lambda k: today + timedelta(days=k)  # noqa: E731
+    s1_s, s1_e, s2_s, s2_e, s3_s, s3_e = d(-9), d(-2), d(-1), d(5), d(7), d(14)
+    gid, s1, s2, s3 = u(), u(), u(), u()
+    w_done, w_late, w_blk, w_ok, w_acc, w_pend, w_miss = (u() for _ in range(7))
+    CS, WS = cm.CommitmentStatus, cm.WorkStatus
+    oid = None
+    try:
+        with Session(engine) as db:
+            rows = [
+                (s1, True, None, 0, "阶段1", s1_s, s1_e, WS.OPEN, None),
+                (s2, True, None, 1, "阶段2", s2_s, s2_e, WS.OPEN, None),
+                (s3, True, None, 2, "阶段3", s3_s, s3_e, WS.OPEN, None),
+                (w_done, False, s1, 0, "完成项", s1_s, s1_e, WS.IN_PROGRESS, None),
+                (w_late, False, s1, 0, "后端接口", s1_s, s1_e, WS.IN_PROGRESS, 40),
+                (w_ok, False, s1, 0, "前端", s1_s, d(2), WS.IN_PROGRESS, 40),
+                (w_blk, False, s2, 0, "联调", s2_s, s2_e, WS.OPEN, 20),
+                (w_acc, False, s3, 0, "上线", s3_s, s3_e, WS.OPEN, 20),
+                (w_pend, False, s3, 0, "测试", s3_s, s3_e, WS.OPEN, 20),
+                (w_miss, False, s3, 0, "验收", s3_s, s3_e, WS.OPEN, 20),
+            ]
+            c_r = [
+                (w_done, 0, 20, s1_s, s1_e, CS.DONE),
+                (w_late, 0, 40, s1_s, s1_e, CS.ACTIVE),
+                (w_ok, 1, 40, s1_s, d(2), CS.ACTIVE),
+                (w_blk, 1, 20, s2_s, s2_e, CS.ACTIVE),
+                (w_acc, 0, 20, s3_s, s3_e, CS.ACTIVE),
+            ]
+            oid, _, own, emps = _seed_c1(
+                db, "N2536C1", gid, s1_s, s3_e, rows, c_r, extra_emps=2
+            )
+            cd = {
+                "commitment_id": str(u()),
+                "person_id": str(emps[2].eid),
+                "person_name": "林雾",
+                "work_id": str(w_pend),
+                "allocation_percent": 20,
+                "start_date": str(s3_s),
+                "end_date": str(s3_e),
+                "role_in_work": "execution",
+            }
+            db.add(
+                cm.CollabPatch(
+                    org_id=oid,
+                    goal_id=gid,
+                    proposed_by_user_id=own.uid,
+                    kind=cm.PatchKind.PROPOSE,
+                    ops=[{"op": "upsert_commitment", "commitment": cd}],
+                    status=cm.PatchStatus.PENDING,
+                )
+            )
+            db.commit()
+            ohdr = own.hdr
+
+        resp = client.get(
+            f"/api/v1/orgs/{oid}/collab/goals/{gid}?plan_scope=true", headers=ohdr
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["delay_days"] >= 2 and body["expected_end_date"] > str(s3_e)
+        gl = client.get(
+            f"/api/v1/orgs/{oid}/collab/goals?plan_scope=true", headers=ohdr
+        ).json()
+        li = next(g for g in gl if g["id"] == str(gid))
+        assert li["progress_percent"] == body["progress_percent"] > 0
+        assert li["blocked_count"] == 1 and body["blocked_count"] == 2
+        st_map = {s["id"]: s for s in body["stages"]}
+        assert (st_map[str(s2)]["window_start"], st_map[str(s2)]["window_end"]) == (
+            str(s2_s),
+            str(s2_e),
+        )
+        assert (st_map[str(s1)]["status"], st_map[str(s3)]["status"]) == (
+            "in_progress",
+            "not_started",
+        )
+        w_map = {w["id"]: w for w in body["works"]}
+        assert {
+            k: w_map[str(k)]["display_status"]
+            for k in (w_done, w_late, w_blk, w_ok, w_acc, w_miss, w_pend)
+        } == {
+            w_done: "completed",
+            w_late: "stuck",
+            w_blk: "stuck",
+            w_ok: "in_progress",
+            w_acc: "accepted",
+            w_miss: "missing_person",
+            w_pend: "waiting_confirm",
+        }
+        assert w_map[str(w_pend)]["pending_assignees"] == ["林雾"]
+        assert any(
+            a["work_id"] == str(w_late) and a["next_stage_id"] == str(s2)
+            for a in body["stuck_alerts"]
+        )
+        with Session(engine) as db:
+            db_s2 = db.get_one(cm.CollabWork, s2)
+            assert (db_s2.window_start, db_s2.window_end) == (s2_s, s2_e)
+    finally:
+        if oid is not None:
+            with Session(engine) as db:
+                if db.get(om.Organization, oid) is not None:
+                    delete_test_organization(db, oid)
+                    db.commit()
+
+
+def test_empty_or_cancelled_stage_does_not_block_next(client: TestClient) -> None:
+    """Blocker #5 & #8: empty/cancelled stage does not block next; EN alerts translated."""
+    today = datetime.now(UTC).date()
+    d = lambda k: today + timedelta(days=k)  # noqa: E731
+    gid, s1, s2, s3, w_c, w_f, w_l = (u() for _ in range(7))
+    CS, WS, oid = cm.CommitmentStatus, cm.WorkStatus, None
+    try:
+        with Session(engine) as db:
+            rows = [
+                (s1, True, None, 0, "S1", d(-5), d(-1), WS.OPEN, None),
+                (s2, True, None, 1, "S2", d(2), d(8), WS.OPEN, None),
+                (s3, True, None, 2, "S3", d(9), d(15), WS.OPEN, None),
+                (w_c, False, s1, 0, "C", d(-5), d(-1), WS.CANCELLED, None),
+                (w_f, False, s2, 0, "F", d(2), d(8), WS.OPEN, 20),
+                (w_l, False, s3, 0, "L", d(-5), d(-1), WS.IN_PROGRESS, 20),
+            ]
+            c_r = [
+                (w_f, 0, 20, d(2), d(8), CS.ACTIVE),
+                (w_l, 0, 20, d(-5), d(-1), CS.ACTIVE),
+            ]
+            oid, _, own, _ = _seed_c1(db, "N2536Empty", gid, d(-5), d(15), rows, c_r)
+            db.commit()
+            ohdr = own.hdr
+
+        r = client.get(
+            f"/api/v1/orgs/{oid}/collab/goals/{gid}?plan_scope=true",
+            headers={**ohdr, "Accept-Language": "en"},
+        )
+        assert r.status_code == 200
+        b = r.json()
+        sts, wks = {s["id"]: s for s in b["stages"]}, {w["id"]: w for w in b["works"]}
+        assert (sts[str(s1)]["status"], sts[str(s1)]["progress_percent"]) == (
+            "not_started",
+            0,
+        )
+        assert (
+            sts[str(s2)]["status"] == "not_started"
+            and wks[str(w_f)]["display_status"] == "accepted"
+        )
+        assert (
+            wks[str(w_c)]["display_status"] is None
+            and "overdue" in wks[str(w_l)]["stuck_reason"]
+        )
+        assert b["stuck_alerts"] and "late" in b["stuck_alerts"][0]["message"]
+    finally:
+        if oid is not None:
+            with Session(engine) as db:
+                if db.get(om.Organization, oid) is not None:
+                    delete_test_organization(db, oid)
+                    db.commit()

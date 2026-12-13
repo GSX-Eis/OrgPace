@@ -17,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
 from app.authz.deps import get_org_principal
+from app.authz.policies import manages_department
 from app.authz.principal import Principal
 from app.domains import scheduling_core as sc
 from app.domains.audit.models import ActorKind
@@ -32,6 +33,7 @@ from app.domains.collab.patch_codec import (
     encode_patch,
     extract_allow_elastic,
     extract_allow_unknown_workload,
+    extract_patch_meta,
     non_committable_op_codes,
     parse_collab_uuid,
     validate_patch_scope,
@@ -1735,6 +1737,23 @@ def _create_goal_for_patch(db: Session, oid: UUID, pr: cm.CollabPatch) -> cm.Col
     return goal
 
 
+def _cap_inbox(
+    db: Session, oid: UUID, ruid: UUID, gid: UUID, msg: tuple[str, str]
+) -> None:
+    add_item(
+        db,
+        InboxItem(
+            org_id=oid,
+            recipient_user_id=ruid,
+            kind=InboxKind.CAPACITY,
+            target_type=InboxTargetType.CAPACITY_PLANS,
+            target_id=gid,
+            message=msg[0],
+            message_en=msg[1],
+        ),
+    )
+
+
 def _commit_group_locked(
     p: Principal,
     db: Session,
@@ -1817,6 +1836,40 @@ def _commit_group_locked(
                     cmf, PS = patch_apply.confirm_manager_forecasts, cm.PatchStatus
                     for g, pr, pt in zip(gs, prs, pts, strict=True):
                         cmf(db, p.org_id, g, pr, live_b, live_a, pt, actors, emps, via)
+                        ccs = extract_patch_meta(pr.ops).get("cancel_commitments")
+                        if isinstance(ccs, list):
+                            rems = [
+                                c
+                                for c in ccs
+                                if isinstance(c, Mapping) and c.get("employee_id")
+                            ]
+                            um = (
+                                cp._load_emp_users(
+                                    db,
+                                    p.org_id,
+                                    sorted(
+                                        {UUID(str(c["employee_id"])) for c in rems},
+                                        key=str,
+                                    ),
+                                )
+                                if rems
+                                else {}
+                            )
+                            for c in rems:
+                                if (
+                                    ru := um.get(UUID(str(c["employee_id"])))
+                                ) and ru != pr.proposed_by_user_id:
+                                    _cap_inbox(
+                                        db,
+                                        p.org_id,
+                                        ru,
+                                        g.id,
+                                        bilingual(
+                                            "你已从「{title}」中的「{work}」移除安排。",
+                                            title=g.title,
+                                            work=str(c.get("work_title") or g.title),
+                                        ),
+                                    )
                         if (
                             g.status == cm.GoalStatus.DRAFT
                             and pr.kind == cm.PatchKind.PROPOSE
@@ -1877,6 +1930,7 @@ def _propose_resolved(
     single_patch_id: UUID | None = None,
     custom_notices: Sequence[tuple[str, str]] | None = None,
     allow_unknown_workload: bool = False,
+    extra_meta: Mapping[str, JsonValue] | None = None,
 ) -> list[cm.CollabPatch]:
     oid = principal.org_id
     enc_ops = [
@@ -1884,6 +1938,7 @@ def _propose_resolved(
             r[4],
             allow_elastic=allow_elastic,
             allow_unknown_workload=allow_unknown_workload,
+            extra_meta=extra_meta if not is_group else None,
         )
         for r in resolved
     ]
@@ -2033,6 +2088,7 @@ def propose_patch(
     patch_id: UUID | None = None,
     custom_notice: tuple[str, str] | None = None,
     allow_unknown_workload: bool = False,
+    extra_meta: Mapping[str, JsonValue] | None = None,
 ) -> cm.CollabPatch:
     """Propose a GraphPatch with deterministic locks, 72h hold, or direct commit."""
     uid = _require_web_user(principal, via, "System accounts cannot propose patches")
@@ -2062,6 +2118,7 @@ def propose_patch(
         single_patch_id=patch_id,
         custom_notices=(custom_notice,) if custom_notice else None,
         allow_unknown_workload=allow_unknown_workload,
+        extra_meta=extra_meta,
     )[0]
 
 
@@ -2378,6 +2435,558 @@ def commit_patch(
         target_idx=idx,
         allow_unknown_workload=all(extract_allow_unknown_workload(r.ops) for r in prs),
     )
+
+
+def is_commitment_reduction_or_shortening(
+    old_pct: int,
+    old_start: date,
+    old_end: date,
+    new_pct: int,
+    new_start: date,
+    new_end: date,
+) -> bool:
+    """Return True iff allocation/window only shrinks without increasing load or duration."""
+    return (
+        new_pct <= old_pct
+        and new_start >= old_start
+        and new_end <= old_end
+        and (new_pct < old_pct or new_start > old_start or new_end < old_end)
+    )
+
+
+def _active_cmt_target(
+    c: cm.CollabCommitment,
+    wr: cm.CollabWork,
+    ns: date,
+    ne: date,
+    cu_map: Mapping[UUID, tuple[int, date, date]],
+) -> tuple[int, date, date]:
+    if c.id in cu_map:
+        return cu_map[c.id]
+    ds, de = (ns - wr.window_start).days, (ne - wr.window_end).days
+    if ns >= wr.window_start and ne <= wr.window_end:
+        cs, ce = max(c.start_date, ns), min(c.end_date, ne)
+        return (
+            (c.allocation_percent, cs, ce)
+            if ce >= cs
+            else (c.allocation_percent, ns, ne)
+        )
+    if ds == de:
+        return (
+            c.allocation_percent,
+            c.start_date + timedelta(days=ds),
+            c.end_date + timedelta(days=de),
+        )
+    ts = ns if ns != wr.window_start else c.start_date
+    te = (
+        ne
+        if (ne > wr.window_end and c.end_date == wr.window_end)
+        else min(max(c.end_date, ns), ne)
+    )
+    return (
+        (c.allocation_percent, ts, te) if te >= ts else (c.allocation_percent, ns, ne)
+    )
+
+
+def apply_active_plan_changes(
+    principal: Principal,
+    session: Session,
+    goal_id: UUID,
+    ops_spec: Mapping[str, Any],
+    *,
+    expected_revision: int | None = None,
+    allow_elastic: bool = False,
+    via: str = "web",
+    now: datetime | None = None,
+    is_authorized_global_planner: bool = False,
+) -> tuple[cm.CollabGoal, list[cm.CollabPatch], list[UUID]]:
+    """Apply confirmed active-plan changes: direct+notice on shrink, CollabPatch on expand/new."""
+    uid = _require_web_user(
+        principal, via, "Collaboration mutations are only allowed via web"
+    )
+    eff_now = _utc(now) if now is not None else utc_now()
+    oid = principal.org_id
+    CG, CW, CC = cm.CollabGoal, cm.CollabWork, cm.CollabCommitment
+    goal = _lock_opt(session, CG, oid, goal_id)
+    if goal is None:
+        raise CollabNotFound()
+    if goal.status != cm.GoalStatus.ACTIVE:
+        raise PatchConflict(tr("仅进行中计划支持此变更路径"))
+    if expected_revision is not None and goal.revision != expected_revision:
+        raise HTTPException(409, tr("计划已被更新，请刷新后重试"))
+    can_edit = (
+        principal.is_org_admin
+        or goal.owner_user_id == uid
+        or manages_department(principal, goal.context_department_id)
+    )
+    if not can_edit and principal.managed_department_ids:
+        om_m = om.OrgMembership
+        om_j = (col(om_m.org_id) == om.Employee.org_id) & (
+            col(om_m.employee_id) == om.Employee.id
+        )
+        oe_q = (
+            select(om.Employee)
+            .join(om_m, om_j)
+            .where(om_m.org_id == oid, om_m.user_id == goal.owner_user_id)
+        )
+        oe = session.exec(oe_q).first()
+        can_edit = oe is not None and manages_department(principal, oe.department_id)
+    if not can_edit:
+        raise cp.CollabForbidden(tr("无权修改该进行中计划"))
+    w_q = select(CW).where(CW.org_id == oid, CW.goal_id == goal_id).with_for_update()
+    works = {w.id: w for w in session.exec(w_q).all()}
+    c_q = select(CC).where(
+        CC.org_id == oid, CC.goal_id == goal_id, CC.status == cm.CommitmentStatus.ACTIVE
+    )
+    cmts = {c.id: c for c in session.exec(c_q.with_for_update()).all()}
+    cmts_by_w: dict[UUID, list[cm.CollabCommitment]] = {}
+    for c in cmts.values():
+        cmts_by_w.setdefault(c.work_id, []).append(c)
+
+    def _d(v: Any, fb: date) -> date:
+        return (
+            v
+            if isinstance(v, date) and not isinstance(v, datetime)
+            else (date.fromisoformat(v) if isinstance(v, str) and len(v) == 10 else fb)
+        )
+
+    def _adj(
+        ops: tuple[Any, ...],
+        msg: tuple[str, str],
+        meta: Mapping[str, JsonValue] | None = None,
+    ) -> None:
+        gp_p = sc.GraphPatch(ops=ops, note=goal.title)
+        kw: dict[str, Any] = {
+            "kind": cm.PatchKind.ADJUST,
+            "via": via,
+            "now": eff_now,
+            "custom_notice": msg,
+            "allow_unknown_workload": True,
+            "extra_meta": meta,
+        }
+        try:
+            patches.append(
+                propose_patch(
+                    principal, session, goal.id, gp_p, allow_elastic=allow_elastic, **kw
+                )
+            )
+        except PatchValidationFailed as exc:
+            if not allow_elastic and "over_capacity" in exc.codes:
+                el_ok, sp = False, session.begin_nested()
+                try:
+                    propose_patch(
+                        principal, session, goal.id, gp_p, allow_elastic=True, **kw
+                    )
+                    el_ok = True
+                except PatchValidationFailed:
+                    pass
+                finally:
+                    if sp.is_active:
+                        sp.rollback()
+                if el_ok:
+                    raise PatchValidationFailed(
+                        tr("已超出常规工时上限，勾选使用弹性额度后可继续"),
+                        codes=("over_regular_cap",),
+                    ) from exc
+            raise
+
+    add_c = [
+        ac
+        for ac in (ops_spec.get("add_commitments") or ())
+        if isinstance(ac, Mapping) and ac.get("work_id") and ac.get("employee_id")
+    ]
+    vis_mode, _ = _load_modes(session, oid)
+    add_eids = {UUID(str(ac["employee_id"])) for ac in add_c}
+    q_e = select(om.Employee).where(
+        om.Employee.org_id == oid, col(om.Employee.id).in_(add_eids)
+    )
+    emp_rows = {e.id: e for e in session.exec(q_e).all()} if add_eids else {}
+    vp, gp = cp.VisibilityPolicy.can_view_person_detail, is_authorized_global_planner
+    for eid in add_eids:
+        e = emp_rows.get(eid)
+        if (
+            e is None
+            or e.employment_status != om.EmploymentStatus.ACTIVE
+            or not vp(
+                principal,
+                mode=vis_mode,
+                employee_org_id=e.org_id,
+                employee_id=e.id,
+                employee_department_id=e.department_id,
+                is_authorized_global_planner=gp,
+            )
+        ):
+            raise HTTPException(422, tr("存在不可见或已离职的成员，请重新选择"))
+
+    notices: dict[UUID, tuple[str, str]] = {}
+    patches: list[cm.CollabPatch] = []
+    direct_dirty = False
+    shifted_wids, handled_cids = set[UUID](), set[UUID]()
+    cu_map: dict[UUID, tuple[int, date, date]] = {}
+    for cu in ops_spec.get("commitment_updates") or ():
+        if not (isinstance(cu, Mapping) and cu.get("commitment_id")):
+            continue
+        if (cr := cmts.get(UUID(str(cu["commitment_id"])))) is None:
+            continue
+        p_raw = cu.get("allocation_percent")
+        npct = int(p_raw) if p_raw is not None else cr.allocation_percent
+        ns = _d(cu.get("start_date"), cr.start_date)
+        ne = _d(cu.get("end_date"), cr.end_date)
+        if not (1 <= npct <= 100) or ne < ns:
+            raise HTTPException(422, tr("工作投入或日期范围无效"))
+        cu_map[cr.id] = (npct, ns, ne)
+
+    def _win_list(
+        key: str,
+    ) -> list[tuple[Mapping[str, Any], cm.CollabWork, date, date]]:
+        out: list[tuple[Mapping[str, Any], cm.CollabWork, date, date]] = []
+        for it in ops_spec.get(key) or ():
+            if not (isinstance(it, Mapping) and it.get("id")):
+                continue
+            if (r := works.get(UUID(str(it["id"])))) is not None:
+                ns = _d(it.get("window_start"), r.window_start)
+                ne = _d(it.get("window_end"), r.window_end)
+                if ne < ns:
+                    raise HTTPException(422, tr("结束日期不能早于开始日期"))
+                out.append((it, r, ns, ne))
+        return out
+
+    st_upds, wk_upds = _win_list("stage_updates"), _win_list("work_updates")
+    target_te = goal.target_end
+    raw_te = ops_spec.get("target_end")
+    if isinstance(raw_te, str):
+        te = _d(raw_te, goal.target_end)
+        if te >= goal.target_start:
+            target_te = te
+    for _, _, _, ne in st_upds + wk_upds:
+        target_te = max(target_te, ne)
+
+    defer_wids: set[UUID] = set()
+    red_w: dict[UUID, list[Any]] = {}
+    def_w: dict[UUID, list[Any]] = {}
+    _red_chk = is_commitment_reduction_or_shortening
+    for _, wr, ns, ne in wk_upds:
+        for c in cmts_by_w.get(wr.id, ()):
+            if (ns, ne) == (wr.window_start, wr.window_end) and c.id not in cu_map:
+                continue
+            tp, ts, te = _active_cmt_target(c, wr, ns, ne, cu_map)
+            if (tp, ts, te) != (c.allocation_percent, c.start_date, c.end_date):
+                ok = _red_chk(
+                    c.allocation_percent, c.start_date, c.end_date, tp, ts, te
+                )
+                (red_w if ok else def_w).setdefault(wr.id, []).append((c, tp, ts, te))
+                if not ok:
+                    defer_wids.add(wr.id)
+
+    def _reduce(
+        cr: cm.CollabCommitment, npct: int, ns: date, ne: date, clip: bool = False
+    ) -> None:
+        nonlocal direct_dirty
+        old_p = cr.allocation_percent
+        wt = works[cr.work_id].title if cr.work_id in works else goal.title
+        cr.allocation_percent, cr.start_date, cr.end_date = npct, ns, ne
+        direct_dirty = True
+        session.add(cr)
+        if npct < old_p or not clip:
+            det: dict[str, JsonValue] = {
+                "goal_id": str(goal.id),
+                "work_id": str(cr.work_id),
+                "old_percent": old_p,
+                "new_percent": npct,
+            }
+            _audit(principal, session, "collab.commitment_reduced", cr.id, det)
+        k = (
+            "「{title}」中的「{work}」周期已缩短为 {sd} → {ed}。"
+            if clip
+            else "「{title}」中你的「{work}」投入已调整为 {pct}%（{sd} → {ed}），无需重新审批。"
+        )
+        notices[cr.employee_id] = bilingual(
+            k, title=goal.title, work=wt, pct=npct, sd=ns.isoformat(), ed=ne.isoformat()
+        )
+
+    defer_shift = bool(defer_wids)
+    defer_ops: list[Any] = []
+    win_ovr: list[dict[str, JsonValue]] = []
+    def_msgs: list[tuple[str, str]] = []
+    exp_def_cmts: dict[UUID, cm.CollabCommitment] = {}
+
+    def _snap_c(cr: cm.CollabCommitment) -> dict[str, JsonValue]:
+        return {
+            "commitment_id": str(cr.id),
+            "status": cr.status.value,
+            "start_date": cr.start_date.isoformat(),
+            "end_date": cr.end_date.isoformat(),
+            "allocation_percent": cr.allocation_percent,
+        }
+
+    def _push_def(
+        cr: cm.CollabCommitment, npct: int, ns: date, ne: date, wt: str
+    ) -> None:
+        exp_def_cmts[cr.id] = cr
+        edge = sc.CommitmentEdge(
+            str(cr.id),
+            str(cr.employee_id),
+            str(cr.work_id),
+            npct,
+            ns,
+            ne,
+            cr.role_in_work,
+        )
+        defer_ops.append(sc.UpsertCommitment(edge))
+        def_msgs.append(
+            bilingual(
+                "「{title}」中的「{work}」需要你重新确认投入或时间。",
+                title=goal.title,
+                work=wt,
+            )
+        )
+
+    if not defer_shift and target_te != goal.target_end:
+        goal.target_end, direct_dirty = target_te, True
+    for item, r, ns, ne in st_upds + wk_upds:
+        is_st = r.is_stage
+        if item.get("title"):
+            r.title, direct_dirty = str(item["title"]).strip() or r.title, True
+        if is_st and item.get("stage_goal") is not None:
+            r.stage_goal, direct_dirty = str(item["stage_goal"]), True
+        wchg = (ns, ne) != (r.window_start, r.window_end)
+        ds, de = (ns - r.window_start).days, (ne - r.window_end).days
+        has_rc = not is_st and (
+            bool(red_w.get(r.id))
+            or any(c.id in cu_map for c in cmts_by_w.get(r.id, ()))
+        )
+        if defer_shift and (r.id in defer_wids or wchg):
+            if wchg and ds == de and ds != 0 and not has_rc:
+                defer_ops.append(
+                    sc.ShiftWorkWindow(str(r.id), ds, shift_commitments=not is_st)
+                )
+                win_ovr.append(
+                    {
+                        "work_id": str(r.id),
+                        "window_start": ns.isoformat(),
+                        "window_end": ne.isoformat(),
+                        "expected_window_start": r.window_start.isoformat(),
+                        "expected_window_end": r.window_end.isoformat(),
+                    }
+                )
+                if not is_st:
+                    shifted_wids.add(r.id)
+                    for c_sh in cmts_by_w.get(r.id, ()):
+                        exp_def_cmts[c_sh.id] = c_sh
+                    def_msgs.append(
+                        bilingual(
+                            "「{title}」有排期调整，请确认新时间。", title=goal.title
+                        )
+                    )
+            else:
+                if wchg:
+                    win_ovr.append(
+                        {
+                            "work_id": str(r.id),
+                            "window_start": ns.isoformat(),
+                            "window_end": ne.isoformat(),
+                            "expected_window_start": r.window_start.isoformat(),
+                            "expected_window_end": r.window_end.isoformat(),
+                        }
+                    )
+                for cr, npct, cs, ce in def_w.get(r.id, ()):
+                    handled_cids.add(cr.id)
+                    _push_def(cr, npct, cs, ce, r.title)
+                for cr, npct, cs, ce in red_w.get(r.id, ()):
+                    handled_cids.add(cr.id)
+                    _reduce(cr, npct, cs, ce)
+        else:
+            if wchg:
+                r.window_start, r.window_end, direct_dirty = ns, ne, True
+                if is_st:
+                    goal.target_end = max(goal.target_end, ne)
+            for cr, npct, cs, ce in red_w.get(r.id, ()):
+                handled_cids.add(cr.id)
+                _reduce(cr, npct, cs, ce, clip=cr.id not in cu_map)
+        session.add(r)
+
+    for cid, (npct, ns, ne) in cu_map.items():
+        if cid in shifted_wids or cid in handled_cids:
+            continue
+        cr = cmts[cid]
+        if (npct, ns, ne) != (cr.allocation_percent, cr.start_date, cr.end_date):
+            wt = works[cr.work_id].title if cr.work_id in works else goal.title
+            if _red_chk(
+                cr.allocation_percent, cr.start_date, cr.end_date, npct, ns, ne
+            ):
+                _reduce(cr, npct, ns, ne)
+            else:
+                _push_def(cr, npct, ns, ne, wt)
+
+    if defer_ops:
+        meta: dict[str, JsonValue] = {}
+        if win_ovr:
+            meta["work_windows"] = cast(JsonValue, win_ovr)
+        if exp_def_cmts:
+            meta["expected_commitments"] = cast(
+                JsonValue, [_snap_c(c) for c in exp_def_cmts.values()]
+            )
+        if defer_shift and target_te != goal.target_end:
+            meta["goal_target_end"] = target_te.isoformat()
+        fb_m = bilingual("「{title}」有排期调整，请确认新时间。", title=goal.title)
+        _adj(tuple(defer_ops), def_msgs[0] if def_msgs else fb_m, meta or None)
+
+    for nw in ops_spec.get("add_works") or ():
+        if not isinstance(nw, Mapping):
+            continue
+        wid, pid_r = UUID(str(nw.get("id") or uuid4())), nw.get("parent_work_id")
+        wr = CW(
+            id=wid,
+            org_id=oid,
+            goal_id=goal.id,
+            title=str(nw.get("title") or tr("新工作")),
+            deliverable="",
+            parent_work_id=UUID(str(pid_r)) if pid_r else None,
+            window_start=_d(nw.get("window_start"), goal.target_start),
+            window_end=_d(nw.get("window_end"), goal.target_end),
+            allocation_percent=int(nw.get("allocation_percent") or 20),
+            status=cm.WorkStatus.OPEN,
+        )
+        session.add(wr)
+        works[wid], direct_dirty = wr, True
+    session.flush()
+
+    c_rows = [
+        cmts[UUID(str(r))]
+        for r in (ops_spec.get("cancel_commitment_ids") or ())
+        if UUID(str(r)) in cmts
+    ]
+    c_ids = {r.id for r in c_rows}
+    c_by_id = {r.id: r for r in c_rows}
+
+    eids = set(notices) | add_eids | {cr.employee_id for cr in c_rows}
+    e_q = select(om.Employee.id, om.Employee.display_name).where(
+        om.Employee.org_id == oid, col(om.Employee.id).in_(eids)
+    )
+    enames = dict(session.exec(e_q).all()) if eids else {}
+    v_add = [ac for ac in add_c if works.get(UUID(str(ac["work_id"]))) is not None]
+
+    # Bind replacements explicitly (add_only / replaces_commitment_ids), then 1-to-1 per work; unbound cancel immediately.
+    explicit_c: dict[int, list[cm.CollabCommitment]] = {}
+    claimed_c: set[UUID] = set()
+    skip_pos: set[int] = set()
+    for i, ac in enumerate(v_add):
+        if ac.get("add_only") is True:
+            skip_pos.add(i)
+            continue
+        if "replaces_commitment_ids" in ac or "replaces_commitment_id" in ac:
+            skip_pos.add(i)
+            raw_list = ac.get("replaces_commitment_ids")
+            rep_raw = (
+                list(raw_list)
+                if isinstance(raw_list, Sequence) and not isinstance(raw_list, str)
+                else []
+            )
+            if (single := ac.get("replaces_commitment_id")) is not None:
+                rep_raw.append(single)
+            for rr in rep_raw:
+                if (rcid := UUID(str(rr))) in c_by_id and rcid not in claimed_c:
+                    explicit_c.setdefault(i, []).append(c_by_id[rcid])
+                    claimed_c.add(rcid)
+    unclaimed_by_w: dict[UUID, list[cm.CollabCommitment]] = {}
+    for cr in c_rows:
+        if cr.id not in claimed_c:
+            unclaimed_by_w.setdefault(cr.work_id, []).append(cr)
+    eligible_by_w: dict[UUID, list[int]] = {}
+    for i, ac in enumerate(v_add):
+        if i not in skip_pos:
+            eligible_by_w.setdefault(UUID(str(ac["work_id"])), []).append(i)
+    for wid_k, idxs in eligible_by_w.items():
+        rems = unclaimed_by_w.get(wid_k, [])
+        for pos, i in enumerate(idxs):
+            if not rems:
+                break
+            if pos < len(idxs) - 1:
+                cr = rems.pop(0)
+                explicit_c.setdefault(i, []).append(cr)
+                claimed_c.add(cr.id)
+            else:
+                explicit_c.setdefault(i, []).extend(rems)
+                claimed_c.update(cr.id for cr in rems)
+                rems.clear()
+    for cr in c_rows:
+        if cr.id not in claimed_c:
+            cr.status, cr.closed_at, direct_dirty = (
+                cm.CommitmentStatus.CANCELLED,
+                eff_now,
+                True,
+            )
+            session.add(cr)
+            wt = works[cr.work_id].title if cr.work_id in works else goal.title
+            notices[cr.employee_id] = bilingual(
+                "你已从「{title}」中的「{work}」移除安排。", title=goal.title, work=wt
+            )
+
+    for i, ac in enumerate(v_add):
+        wid, eid = UUID(str(ac["work_id"])), UUID(str(ac["employee_id"]))
+        wr = works[wid]
+        pct = int(ac.get("allocation_percent") or wr.allocation_percent or 20)
+        sd, ed_dt = (
+            _d(ac.get("start_date"), wr.window_start),
+            _d(ac.get("end_date"), wr.window_end),
+        )
+        bound_cs = explicit_c.get(i, ())
+        sc_list: list[dict[str, JsonValue]] = [
+            {
+                "commitment_id": str(cr.id),
+                "employee_id": str(cr.employee_id),
+                "work_title": works[cr.work_id].title
+                if cr.work_id in works
+                else goal.title,
+            }
+            for cr in bound_cs
+        ]
+        p_meta: dict[str, JsonValue] = {}
+        if sc_list:
+            p_meta["cancel_commitments"] = cast(JsonValue, sc_list)
+            p_meta["expected_commitments"] = cast(
+                JsonValue, [_snap_c(cr) for cr in bound_cs]
+            )
+        edge = sc.CommitmentEdge(
+            str(uuid4()),
+            str(eid),
+            str(wid),
+            pct,
+            sd,
+            ed_dt,
+            str(ac.get("role_in_work") or "execution"),
+        )
+        imsg = bilingual(
+            "「{title}」邀请你加入「{work}」，请在收件箱确认。",
+            title=goal.title,
+            work=wr.title,
+        )
+        _adj((sc.UpsertCommitment(edge),), imsg, p_meta or None)
+        for ex_c in cmts_by_w.get(wid, ()):
+            if (
+                ex_c.id not in c_ids
+                and ex_c.employee_id != eid
+                and ex_c.status == cm.CommitmentStatus.ACTIVE
+            ):
+                nmsg = bilingual(
+                    "「{title}」中的「{work}」已邀请 {name} 加入协助。",
+                    title=goal.title,
+                    work=wr.title,
+                    name=enames.get(eid, tr("成员")),
+                )
+                notices.setdefault(ex_c.employee_id, nmsg)
+    notified_users: list[UUID] = []
+    if notices:
+        u_by_emp = cp._load_emp_users(session, oid, sorted(notices))
+        for eid, msg in sorted(notices.items(), key=lambda kv: str(kv[0])):
+            if (ruid := u_by_emp.get(eid)) is not None and ruid != uid:
+                _cap_inbox(session, oid, ruid, goal.id, msg)
+                notified_users.append(ruid)
+    if direct_dirty:
+        goal.revision += 1
+        session.add(goal)
+    session.flush()
+    return goal, patches, notified_users
 
 
 def withdraw_patch(

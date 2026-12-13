@@ -546,7 +546,6 @@ EN: dict[str, str] = {
     "该历史项目草稿卡片已归档停用，请前往「目标与协作」工作台继续操作。": "This legacy project draft card has been archived and retired. Please continue in Goals & Collaboration.",
     "{message}\n可以在「{label}」操作：{href}": '{message}\nManage in "{label}": {href}',
     "会话与当前计划不匹配": "Chat session does not match the current plan",
-    "仅草稿计划支持通过侧边 AI 修改": "Only draft plans support edits via the side AI assistant",
     "当前计划暂无工作项，请先添加工作后再对比排法": "This plan has no work items yet; add work items before comparing schedules",
     "计划起草与局部修改确认仅限网页端操作，请前往网页处理。": "Plan drafting and partial change confirmations are only supported on the web. Please handle them there.",
     "阶段结束日期不能早于开始日期": "Stage end date cannot be earlier than start date",
@@ -567,7 +566,6 @@ EN: dict[str, str] = {
     "未找到该计划修改确认卡": "Plan change confirmation card was not found",
     "该确认卡已处理，请勿重复操作": "This confirmation card has already been processed",
     "确认卡与当前计划不匹配": "Confirmation card does not match the current plan",
-    "已应用到计划草稿": "Applied to plan draft",
     "已取消本次修改": "Change cancelled",
     "计划草稿调整仅限网页端查看与确认。": "Plan draft adjustments can only be viewed and confirmed on the web.",
 }

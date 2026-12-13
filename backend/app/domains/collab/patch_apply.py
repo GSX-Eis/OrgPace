@@ -16,6 +16,7 @@ from app.domains.capacity.workload_weeks import set_week
 from app.domains.collab import models as cm
 from app.domains.collab.patch_codec import (
     PatchInvalid,
+    extract_patch_meta,
     non_committable_op_codes,
     parse_collab_uuid,
     require_employee_uuid,
@@ -301,6 +302,42 @@ def apply_patch_to_db(
         for c in nc:
             _upsert_cmt(c)
 
+    meta = extract_patch_meta(patch_row.ops)
+    if isinstance(raw_ec := meta.get("expected_commitments"), list):
+        for ec in raw_ec:
+            if not isinstance(ec, Mapping):
+                continue
+            cid = _lookup(str(ec["commitment_id"]))
+            cmt = _by_id(session, CC, oid, cid) if cid is not None else None
+            _ok(
+                cmt is not None
+                and cmt.goal_id == gid
+                and cmt.status.value == ec["status"]
+                and cmt.start_date.isoformat() == ec["start_date"]
+                and cmt.end_date.isoformat() == ec["end_date"]
+                and cmt.allocation_percent == ec["allocation_percent"],
+                "Target commitment changed before approval",
+            )
+    if isinstance(raw_w_chk := meta.get("work_windows"), list):
+        for item in raw_w_chk:
+            if not isinstance(item, Mapping):
+                continue
+            if "expected_window_start" in item or "expected_window_end" in item:
+                work = _by_id(session, CW, oid, _work_id(str(item["work_id"])))
+                _ok(
+                    work is not None
+                    and (
+                        "expected_window_start" not in item
+                        or work.window_start.isoformat()
+                        == item["expected_window_start"]
+                    )
+                    and (
+                        "expected_window_end" not in item
+                        or work.window_end.isoformat() == item["expected_window_end"]
+                    ),
+                    "Target work window changed before approval",
+                )
+
     for op in patch.ops:
         if isinstance(op, sp.AddWork):
             _add_work(op.work)
@@ -352,6 +389,44 @@ def apply_patch_to_db(
             _shift(op.work_id, op.delay_days, op.shift_commitments)
         else:
             raise PatchInvalid("Unsupported patch operation")
+    if isinstance(raw_te := meta.get("goal_target_end"), str):
+        te = date.fromisoformat(raw_te)
+        _ok(te >= goal.target_start, "Goal target_end before target_start")
+        # Never roll back a later committed goal deadline while approving an older patch.
+        if te > goal.target_end:
+            goal.target_end = te
+            session.add(goal)
+    if isinstance(raw_w := meta.get("work_windows"), list):
+        for item in raw_w:
+            if isinstance(item, Mapping):
+                work = _by_id(session, CW, oid, _work_id(str(item["work_id"])))
+                w_s, w_e = (
+                    date.fromisoformat(str(item["window_start"])),
+                    date.fromisoformat(str(item["window_end"])),
+                )
+                _ok(
+                    goal.target_start <= w_s <= w_e <= goal.target_end,
+                    "Invalid work date window",
+                )
+                work.window_start, work.window_end = w_s, w_e
+                session.add(work)
+    if isinstance(raw_c := meta.get("cancel_commitments"), list):
+        for ci in raw_c:
+            cid = _lookup(str(ci["commitment_id"] if isinstance(ci, Mapping) else ci))
+            cmt = _by_id(session, CC, oid, cid) if cid is not None else None
+            _ok(
+                cmt is not None and cmt.goal_id == gid,
+                "Invalid commitment cancellation",
+            )
+            assert cmt is not None
+            cmt.status, cmt.closed_at, cmt.source_patch_id = (
+                cm.CommitmentStatus.CANCELLED,
+                eff_now,
+                pid,
+            )
+            session.add(cmt)
+    if meta:
+        session.flush()
 
 
 def confirm_manager_forecasts(

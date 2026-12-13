@@ -1818,3 +1818,657 @@ def test_publish_goal_locks_all_employees_sorted_upfront(
             and events[1][0] == "propose"
         )
         db.commit()
+
+
+@pytest.mark.parametrize(
+    ("opct", "os_", "oe", "npct", "ns", "ne", "expected"),
+    [
+        (40, W1, W1_END, 20, W1, W1_END, True),
+        (40, W1, W1_END, 40, W1, W1_END - timedelta(days=1), True),
+        (40, W1, W1_END, 40, W1 + timedelta(days=1), W1_END, True),
+        (40, W1, W1_END, 20, W1 + timedelta(days=1), W1_END - timedelta(days=1), True),
+        (40, W1, W1_END, 40, W1, W1_END, False),
+        (20, W1, W1_END, 40, W1, W1_END, False),
+        (40, W1, W1_END, 60, W1 + timedelta(days=1), W1_END - timedelta(days=1), False),
+        (40, W1, W1_END, 20, W1, W1_END + timedelta(days=1), False),
+        (40, W1, W1_END, 20, W1 - timedelta(days=1), W1_END, False),
+    ],
+)
+@pytest.mark.unit
+def test_nere2536_commitment_reduction_invariant(
+    opct: int, os_: date, oe: date, npct: int, ns: date, ne: date, expected: bool
+) -> None:
+    assert (
+        cg.is_commitment_reduction_or_shortening(opct, os_, oe, npct, ns, ne)
+        is expected
+    )
+
+
+def test_nere2536_c2_differential_updates_and_c3_feedback_append_only(
+    tx_db: Session,
+) -> None:
+    from app.domains.capability.models import CapabilityDefinition as CD
+    from app.domains.capability.models import CapabilitySchemaVersion as CSV
+    from app.domains.capability.models import SchemaStatus
+    from app.domains.change_request.assignment_feedback import FeedbackInput
+    from app.domains.change_request.models import ProfileChangeRequest, RequestStatus
+    from app.domains.collab import feedback as cf
+    from app.domains.evidence.models import Evidence
+    from app.domains.inbox.models import InboxItem
+    from app.domains.profile.models import ProfileClaim, ProfileVersion
+
+    env = _Env(tx_db, "N2536C2", "direct_consent")
+    uo, _, po = env.emp("OwnMgr", env.da, mgr=True, adm=True)
+    ua, ea, pa = env.emp("EmpA", env.da)
+    ub, eb, pb = env.emp("EmpB", env.db_)
+    uc, ec, _ = env.emp("EmpC", env.da)
+    for ex, wk, ux in [(ea, 0, ua), (eb, 40, ub), (ec, 0, uc)]:
+        env.week(ex, wk, ux)
+    _q(tx_db, cap.CapacitySetting, org_id=env.oid)[0].enabled = True
+    g, w1 = env.gw(uo)
+    g.status = cm.GoalStatus.ACTIVE
+    tx_db.flush()
+    w2 = env.mk(CW, goal_id=g.id, title="Unrelated", window_start=W1, window_end=W1_END)
+
+    def cmk(wk: Any, eid: UUID, p: int, s: date = W1, e: date = W1_END) -> Any:
+        return env.mk(
+            CC,
+            goal_id=g.id,
+            work_id=wk.id,
+            employee_id=eid,
+            allocation_percent=p,
+            start_date=s,
+            end_date=e,
+        )
+
+    ca = cmk(w1, ea, 40)
+    cmk(w2, ec, 20)
+    ap = cg.apply_active_plan_changes
+
+    # 1) C2 shrink (40% -> 20%): direct effect, zero CollabPatch, notify EmpA only
+    cu1 = {"commitment_id": str(ca.id), "allocation_percent": 20}
+    _, ps_shrink, not_u = ap(po, tx_db, g.id, {"commitment_updates": [cu1]}, now=NOW)
+    tx_db.refresh(ca)
+    assert ps_shrink == [] and ca.allocation_percent == 20 and not_u == [ua]
+    assert not _q(tx_db, CP, goal_id=g.id)
+    assert len(_q(tx_db, InboxItem, recipient_user_id=ua)) == 1
+    assert not _q(tx_db, InboxItem, recipient_user_id=uc)
+
+    # 2) C2 combo (shorten window + raise effort 20% -> 40%): MUST create pending patch
+    e_m1 = (W1_END - timedelta(days=1)).isoformat()
+    cu2 = {"commitment_id": str(ca.id), "allocation_percent": 40, "end_date": e_m1}
+    ps_combo = ap(po, tx_db, g.id, {"commitment_updates": [cu2]}, now=NOW)[1]
+    assert len(ps_combo) == 1 and ps_combo[0].status == PS.PENDING
+    tx_db.refresh(ca)
+    assert ca.allocation_percent == 20 and not _q(
+        tx_db, InboxItem, recipient_user_id=uc
+    )
+    _dp(pa, tx_db, ps_combo[0].id)
+    tx_db.refresh(ca)
+    assert ca.allocation_percent == 40
+
+    # 3) C2 add collaborator (>100% hard blocked; valid add requires consent)
+    def ac_fn(eid: UUID, p: int, wk: Any = w1) -> dict[str, Any]:
+        return {
+            "add_commitments": [
+                {
+                    "work_id": str(wk.id),
+                    "employee_id": str(eid),
+                    "allocation_percent": p,
+                }
+            ]
+        }
+
+    with pytest.raises(PatchValidationFailed) as ov_exc:
+        ap(po, tx_db, g.id, ac_fn(eb, 80), now=NOW)
+    assert ov_exc.value.status_code == 409 and "over_capacity" in ov_exc.value.codes
+    _, ps_add, add_not = ap(po, tx_db, g.id, ac_fn(eb, 20), now=NOW)
+    assert len(ps_add) == 1 and ps_add[0].status == PS.PENDING and add_not == [ua]
+    assert not _q(tx_db, InboxItem, recipient_user_id=uc)
+    with pytest.raises(policy.SelfApprovalForbidden):
+        _dp(po, tx_db, ps_add[0].id)
+    _dp(pb, tx_db, ps_add[0].id)
+
+    # 4) C2 authz & cross-tenant isolation
+    with pytest.raises(policy.CollabForbidden):
+        ap(pa, tx_db, g.id, {"commitment_updates": []}, now=NOW)
+    other_p = Principal(ActorKind.USER, u(), uo, ea, True, frozenset())
+    with pytest.raises(cg.CollabNotFound):
+        ap(other_p, tx_db, g.id, {"commitment_updates": []}, now=NOW)
+
+    # 4b) Dependent stage+works shift (w_s -> w_d1 -> w_d2): single combined patch
+    td = lambda d: timedelta(days=d)  # noqa: E731
+
+    def sh(x: Any, a: date, b: date) -> dict[str, str]:
+        return {
+            "id": str(x.id),
+            "window_start": a.isoformat(),
+            "window_end": b.isoformat(),
+        }
+
+    def wmk(ttl: str, a: date, b: date, **kw: Any) -> Any:
+        return env.mk(CW, goal_id=g.id, title=ttl, window_start=a, window_end=b, **kw)
+
+    w_s = wmk("Stage2", W1, W1_END, is_stage=True)
+    w_d1 = wmk("Dep1", W1, W1 + td(1), parent_work_id=w_s.id)
+    w_d2 = wmk("Dep2", W1 + td(2), W1_END, parent_work_id=w_s.id)
+    env.mk(
+        cm.CollabRelation,
+        goal_id=g.id,
+        relation_kind=cm.RelationKind.WORK_DEPENDENCY,
+        dependency_kind=cm.DependencyKind.FINISH_TO_START,
+        source_work_id=w_d1.id,
+        target_work_id=w_d2.id,
+    )
+    cmk(w_d1, ea, 10, W1, W1 + td(1))
+    sh_body = {
+        "target_end": (g.target_end + td(2)).isoformat(),
+        "stage_updates": [sh(w_s, W1 + td(2), W1_END + td(2))],
+        "work_updates": [
+            sh(w_d1, W1 + td(2), W1 + td(3)),
+            sh(w_d2, W1 + td(4), W1_END + td(2)),
+        ],
+    }
+    ps_sh = ap(po, tx_db, g.id, sh_body, now=NOW)[1]
+    assert len(ps_sh) == 1 and ps_sh[0].status == PS.PENDING
+    for obj in (g, w_s, w_d1, w_d2):
+        tx_db.refresh(obj)
+    assert (w_s.window_start, w_d1.window_start, w_d2.window_start) == (
+        W1,
+        W1,
+        W1 + td(2),
+    )
+    _dp(pa, tx_db, ps_sh[0].id, AD.REJECTED)
+    for obj in (w_s, w_d1, w_d2):
+        tx_db.refresh(obj)
+    assert (w_s.window_start, w_d2.window_start) == (W1, W1 + td(2))
+
+    # 4c) Direct add_works + cancel_commitment_ids + work_updates shrink/rename
+    new_wid = u()
+    c_w2 = _q(tx_db, CC, work_id=w2.id, status=cm.CommitmentStatus.ACTIVE)[0]
+    add_w = {
+        **sh(type("X", (), {"id": new_wid})(), W1, W1_END),
+        "parent_work_id": str(w_s.id),
+        "title": "NewTask",
+    }
+    wu = {**sh(w_d2, W1 + td(2), W1_END - td(1)), "title": "Dep2Renamed"}
+    ap(
+        po,
+        tx_db,
+        g.id,
+        {
+            "add_works": [add_w],
+            "cancel_commitment_ids": [str(c_w2.id)],
+            "work_updates": [wu],
+        },
+        now=NOW,
+    )
+    tx_db.refresh(c_w2)
+    tx_db.refresh(w_d2)
+    assert c_w2.status == cm.CommitmentStatus.CANCELLED and tx_db.get(CW, new_wid)
+    assert w_d2.title == "Dep2Renamed" and w_d2.window_end == W1_END - td(1)
+
+    # 5) C3: complete + feedback appends Evidence + creates PENDING_OWNER request
+    sch = env.mk(CSV, version=1, status=SchemaStatus.ACTIVE)
+    env.mk(
+        CD,
+        schema_version_id=sch.id,
+        key="be",
+        position=0,
+        name="Backend",
+        level_rubric={"levels": [{"key": "mid", "label": "Mid", "description": "d"}]},
+    )
+    pv0 = env.mk(
+        ProfileVersion,
+        subject_employee_id=ea,
+        revision=1,
+        schema_version_id=sch.id,
+        snapshot={},
+        published_at=NOW,
+        published_by={"user_id": str(uo)},
+    )
+    ev0 = env.mk(
+        Evidence,
+        subject_employee_id=ea,
+        kind="manager_review",
+        source="seed",
+        source_ref="s0",
+        title="Existing",
+        content={"comment": "old"},
+        visibility="restricted",
+        provenance={},
+        content_hash="h0",
+    )
+    cf.complete_commitment(po, tx_db, ca.id)
+    req_id = cf.submit_commitment_feedback(
+        po,
+        tx_db,
+        ca.id,
+        FeedbackInput(
+            text="员工高效完成跨部门后端接口联调并按时交付验收。",
+            capability_keys=["be"],
+        ),
+    )
+    tx_db.refresh(ev0)
+    assert ev0.content == {"comment": "old"} and ev0.status == "active"
+    evs, pvs = (
+        _q(tx_db, Evidence, subject_employee_id=ea),
+        _q(tx_db, ProfileVersion, subject_employee_id=ea),
+    )
+    req = tx_db.get_one(ProfileChangeRequest, req_id)
+    assert len(evs) == 2 and len(pvs) == 1 and pvs[0].id == pv0.id
+    assert req.status == RequestStatus.PENDING_OWNER and pvs[0].snapshot == {}
+    assert not _q(tx_db, ProfileClaim, subject_employee_id=ea)
+    # 5) Blockers #3a/#3b/#4: disjoint shrink -> SELF_CONSENT; allow_elastic=False; hidden 422
+    from fastapi import HTTPException
+
+    w_b3 = env.mk(CW, goal_id=g.id, title="W3", window_start=W1, window_end=W1_END)
+    c_d = env.mk(
+        CC,
+        goal_id=g.id,
+        work_id=w1.id,
+        employee_id=ea,
+        allocation_percent=10,
+        start_date=W1,
+        end_date=W1 + timedelta(days=1),
+    )
+    m_p, ap = (
+        Principal(ActorKind.USER, env.oid, uo, None, False, frozenset({env.da})),
+        cg.apply_active_plan_changes,
+    )
+    dis = {"work_updates": [sh(w1, W1 + td(4), W1_END)]}
+    ps_d = ap(m_p, tx_db, g.id, dis, now=NOW)[1]
+    tx_db.refresh(c_d)
+    assert len(ps_d) == 1 and c_d.start_date == W1
+    _dp(pa, tx_db, ps_d[0].id, AD.REJECTED)
+    ov = ac_fn(ea, 70, w_b3)
+    with pytest.raises(PatchValidationFailed) as re_:
+        ap(m_p, tx_db, g.id, ov, now=NOW)
+    assert "over_regular_cap" in re_.value.codes
+    assert len(ap(m_p, tx_db, g.id, ov, allow_elastic=True, now=NOW)[1]) == 1
+    with pytest.raises(HTTPException) as ve:
+        ap(m_p, tx_db, g.id, ac_fn(eb, 10, w_b3), now=NOW)
+    assert ve.value.status_code == 422
+
+
+def _b_env(db: Session, tag: str) -> Any:
+    env = _Env(db, tag, "direct_consent")
+    uo, _, po = env.emp("OwnMgr", env.da, mgr=True, adm=True)
+    emps = [
+        env.emp("EmpA", env.da),
+        env.emp("Alice", env.db_),
+        env.emp("Carol", env.db_),
+    ]
+    for ux, ex, _ in emps:
+        env.week(ex, 0, ux)
+        env.week(ex, 0, ux, W1 + timedelta(days=7))
+    _q(db, cap.CapacitySetting, org_id=env.oid)[0].enabled = True
+    g, w1 = env.gw(uo)
+    g.status = cm.GoalStatus.ACTIVE
+    db.flush()
+    return env, po, g, w1, emps
+
+
+def test_active_extension_preserves_start_and_applies_both_changes(
+    tx_db: Session,
+) -> None:
+    """Blocker #1: extend end + raise effort keeps start & commits atomically."""
+    env, po, g, w1, emps = _b_env(tx_db, "N2536B1")
+    _, ea, pa = emps[0]
+    ne = w1.window_end + timedelta(days=3)
+    c1 = env.mk(
+        CC,
+        goal_id=g.id,
+        work_id=w1.id,
+        employee_id=ea,
+        allocation_percent=40,
+        start_date=W1,
+        end_date=w1.window_end,
+    )
+    body = {
+        "target_end": ne.isoformat(),
+        "work_updates": [{"id": str(w1.id), "window_end": ne.isoformat()}],
+        "commitment_updates": [
+            {
+                "commitment_id": str(c1.id),
+                "end_date": ne.isoformat(),
+                "allocation_percent": 60,
+            }
+        ],
+    }
+    ps = cg.apply_active_plan_changes(po, tx_db, g.id, body, now=NOW)[1]
+    _dp(pa, tx_db, ps[0].id)
+    for o in (g, w1, c1):
+        tx_db.refresh(o)
+    assert (w1.window_start, w1.window_end, g.target_end) == (W1, ne, ne)
+    assert (c1.start_date, c1.allocation_percent, c1.end_date) == (W1, 60, ne)
+
+
+def test_active_replacement_rejection_keeps_current_assignment(tx_db: Session) -> None:
+    """Blocker #2: swap cancel+add stays atomic; reject keeps ACTIVE, commit cancels & notifies."""
+    from app.domains.inbox.models import InboxItem
+
+    env, po, g, w1, emps = _b_env(tx_db, "N2536B2")
+    (ua, ea, _), (_, eb, pb), (_, ec, pc) = emps
+    c_old = env.mk(
+        CC,
+        goal_id=g.id,
+        work_id=w1.id,
+        employee_id=ea,
+        allocation_percent=40,
+        start_date=W1,
+        end_date=W1_END,
+    )
+
+    def swp(eid: UUID) -> dict[str, Any]:
+        ac = {"work_id": str(w1.id), "employee_id": str(eid), "allocation_percent": 40}
+        return {"cancel_commitment_ids": [str(c_old.id)], "add_commitments": [ac]}
+
+    _, ps_r, nu = cg.apply_active_plan_changes(po, tx_db, g.id, swp(eb), now=NOW)
+    assert ua not in nu and not _q(tx_db, InboxItem, recipient_user_id=ua)
+    _dp(pb, tx_db, ps_r[0].id, AD.REJECTED)
+    tx_db.refresh(c_old)
+    assert c_old.status == cm.CommitmentStatus.ACTIVE
+    ps_k = cg.apply_active_plan_changes(po, tx_db, g.id, swp(ec), now=NOW)[1]
+    assert not _q(tx_db, InboxItem, recipient_user_id=ua)
+    _dp(pc, tx_db, ps_k[0].id, AD.APPROVED)
+    tx_db.refresh(c_old)
+    assert c_old.status == cm.CommitmentStatus.CANCELLED
+    assert len(_q(tx_db, InboxItem, recipient_user_id=ua)) == 1
+
+
+def test_two_replacements_keep_the_assignment_whose_successor_declines(
+    tx_db: Session,
+) -> None:
+    """Commit 5 #1 & #5: 1-to-1 binding keeps B active when D declines; patch_meta strips internal keys."""
+    from app.domains.collab import queries as cq
+
+    env, po, g, w, people = _b_env(tx_db, "N2536TwoSwaps")
+    (_, ea, _), (_, eb, _), (_, ec, pc) = people
+    ud, ed, pd = env.emp("D", env.da)
+    env.week(ed, 0, ud)
+    old = [
+        env.mk(
+            CC,
+            goal_id=g.id,
+            work_id=w.id,
+            employee_id=eid,
+            allocation_percent=20,
+            start_date=W1,
+            end_date=W1_END,
+        )
+        for eid in (ea, eb)
+    ]
+    _, patches, _ = cg.apply_active_plan_changes(
+        po,
+        tx_db,
+        g.id,
+        {
+            "cancel_commitment_ids": [str(c.id) for c in old],
+            "add_commitments": [
+                {
+                    "work_id": str(w.id),
+                    "employee_id": str(eid),
+                    "allocation_percent": 20,
+                }
+                for eid in (ec, ed)
+            ],
+        },
+        now=NOW,
+    )
+    # Commit 5 #5: verify internal cancel_commitments/work_windows/goal_target_end stripped even for proposer.
+    for viewer in (po, pc):
+        for p_out in cq.list_patches(viewer, tx_db, goal_id=g.id):
+            for op in p_out.ops:
+                if op.get("op") == "patch_meta":
+                    assert not (
+                        {
+                            "cancel_commitments",
+                            "expected_commitments",
+                            "work_windows",
+                            "goal_target_end",
+                        }
+                        & set(op)
+                    )
+    _dp(pc, tx_db, patches[0].id)
+    _dp(pd, tx_db, patches[-1].id, AD.REJECTED)
+    tx_db.refresh(old[0])
+    tx_db.refresh(old[1])
+    assert old[0].status == cm.CommitmentStatus.CANCELLED
+    assert old[1].status == cm.CommitmentStatus.ACTIVE
+
+
+def test_pending_extension_preserves_later_committed_goal_end(tx_db: Session) -> None:
+    """Commit 5 #2: approving older pending extension must never shrink later goal.target_end."""
+    env, po, g, w, people = _b_env(tx_db, "N2536PendingEnd")
+    _, eid, employee = people[0]
+    env.mk(
+        CC,
+        goal_id=g.id,
+        work_id=w.id,
+        employee_id=eid,
+        allocation_percent=20,
+        start_date=W1,
+        end_date=W1_END,
+    )
+    old_proposal_end = W1_END + timedelta(days=2)
+    later_end = W1_END + timedelta(days=5)
+    _, [pending], _ = cg.apply_active_plan_changes(
+        po,
+        tx_db,
+        g.id,
+        {
+            "work_updates": [
+                {"id": str(w.id), "window_end": old_proposal_end.isoformat()}
+            ]
+        },
+        now=NOW,
+    )
+    assert pending.status == PS.PENDING
+    cg.apply_active_plan_changes(
+        po, tx_db, g.id, {"target_end": later_end.isoformat()}, now=NOW
+    )
+    try:
+        _dp(employee, tx_db, pending.id)
+    except cg.PatchConflict:
+        pass
+    tx_db.refresh(g)
+    assert g.target_end == later_end
+
+
+def test_adding_helper_does_not_remove_assignee_waiting_for_replacement(
+    tx_db: Session,
+) -> None:
+    """Commit 6 #1: add_only never steals replacement cancel; cross-work cancel stays immediate."""
+    from app.domains.bot import plan_tools as pt
+    from app.domains.collab import queries as cq
+
+    env, po, g, w, emps = _b_env(tx_db, "N2536R3A")
+    (_, ea, _), (_, ec, pc), (_, ed, pd) = emps
+    a = env.mk(
+        CC,
+        goal_id=g.id,
+        work_id=w.id,
+        employee_id=ea,
+        allocation_percent=30,
+        start_date=W1,
+        end_date=W1_END,
+    )
+    detail = cq.get_goal_detail(po, tx_db, g.id, plan_scope=True)
+    cards: list[Any] = []
+    res = pt._propose_active_plan_changes(
+        tx_db,
+        po,
+        detail,
+        pt.ProposePlanChangesInput(
+            action="propose_plan_changes",
+            goal_id=g.id,
+            summary="add+replace",
+            upsert_works=[
+                pt.PlanWorkChangeInput(
+                    id=w.id,
+                    add_assignee=True,
+                    candidate_id=ec,
+                    allocation_percent=30,
+                ),
+                pt.PlanWorkChangeInput(
+                    id=w.id,
+                    replace_employee_id=ea,
+                    candidate_id=ed,
+                    allocation_percent=30,
+                ),
+            ],
+        ),
+        cards,
+        None,
+    )
+    assert isinstance(res, dict) and res.get("card_id") and len(cards) == 1
+    payload = cast(dict[str, Any], cards[0]._plan_patch_payload)
+    ps_ar = cg.apply_active_plan_changes(
+        po, tx_db, g.id, payload["active_ops"], now=NOW
+    )[1]
+    by_eid = {
+        next(
+            op["commitment"]["person_id"]
+            for op in p.ops
+            if op.get("op") == "upsert_commitment"
+        ): p.id
+        for p in ps_ar
+    }
+    _dp(pc, tx_db, by_eid[str(ec)], AD.APPROVED)
+    tx_db.refresh(a)
+    assert a.status == cm.CommitmentStatus.ACTIVE
+    _dp(pd, tx_db, by_eid[str(ed)], AD.REJECTED)
+    tx_db.refresh(a)
+    assert a.status == cm.CommitmentStatus.ACTIVE
+    w2 = env.mk(CW, goal_id=g.id, title="W2", window_start=W1, window_end=W1_END)
+    ps_cross = cg.apply_active_plan_changes(
+        po,
+        tx_db,
+        g.id,
+        {
+            "cancel_commitment_ids": [str(a.id)],
+            "add_commitments": [
+                {
+                    "work_id": str(w2.id),
+                    "employee_id": str(ed),
+                    "allocation_percent": 30,
+                    "add_only": True,
+                }
+            ],
+        },
+        now=NOW,
+    )[1]
+    tx_db.refresh(a)
+    assert a.status == cm.CommitmentStatus.CANCELLED
+    assert not any(
+        isinstance(op, dict)
+        and op.get("op") == "patch_meta"
+        and op.get("cancel_commitments")
+        for p in ps_cross
+        for op in p.ops
+    )
+
+
+def test_older_approval_preserves_newer_work_and_commitment_dates(
+    tx_db: Session,
+) -> None:
+    """Commit 6 #2: fine-grained work/commitment CAS blocks older end date from overwriting newer."""
+    env, po, g, w, emps = _b_env(tx_db, "N2536R3B")
+    _, ea, emp_p = emps[0]
+    c = env.mk(
+        CC,
+        goal_id=g.id,
+        work_id=w.id,
+        employee_id=ea,
+        allocation_percent=30,
+        start_date=W1,
+        end_date=W1_END,
+    )
+    older_end = W1_END + timedelta(days=2)
+    newer_end = W1_END + timedelta(days=5)
+
+    def _prop(end: date) -> CP:
+        return cg.apply_active_plan_changes(
+            po,
+            tx_db,
+            g.id,
+            {
+                "target_end": end.isoformat(),
+                "work_updates": [{"id": str(w.id), "window_end": end.isoformat()}],
+                "commitment_updates": [
+                    {"commitment_id": str(c.id), "end_date": end.isoformat()}
+                ],
+            },
+            now=NOW,
+        )[1][0]
+
+    older, newer = _prop(older_end), _prop(newer_end)
+    _dp(emp_p, tx_db, newer.id, AD.APPROVED)
+    with pytest.raises(cg.PatchConflict):
+        _dp(emp_p, tx_db, older.id, AD.APPROVED)
+    for row in (g, w, c):
+        tx_db.refresh(row)
+    assert (g.target_end, w.window_end, c.end_date) == (newer_end,) * 3
+
+
+def test_pending_stage_shift_checks_unstaffed_work_window(tx_db: Session) -> None:
+    """Commit 7 #1: ShiftWorkWindow checks original window CAS for stages and unstaffed works."""
+    env, po, g, staffed, people = _b_env(tx_db, "N2536ShiftCas")
+    _, eid, employee = people[0]
+    t = timedelta
+    g.target_end = W1_END + t(days=7)
+    stage = env.mk(
+        CW,
+        goal_id=g.id,
+        title="Stage",
+        is_stage=True,
+        window_start=W1,
+        window_end=W1_END,
+    )
+    staffed.parent_work_id = stage.id
+    vacant = env.mk(
+        CW,
+        goal_id=g.id,
+        parent_work_id=stage.id,
+        title="Vacant",
+        window_start=W1,
+        window_end=W1_END,
+    )
+    env.mk(
+        CC,
+        goal_id=g.id,
+        work_id=staffed.id,
+        employee_id=eid,
+        allocation_percent=20,
+        start_date=W1,
+        end_date=W1_END,
+    )
+
+    def window(row: cm.CollabWork, days: int) -> dict[str, str]:
+        return {
+            "id": str(row.id),
+            "window_start": str(W1 + t(days=days)),
+            "window_end": str(W1_END + t(days=days)),
+        }
+
+    _, [pending], _ = cg.apply_active_plan_changes(
+        po,
+        tx_db,
+        g.id,
+        {
+            "stage_updates": [window(stage, 2)],
+            "work_updates": [window(staffed, 2), window(vacant, 2)],
+        },
+        now=NOW,
+    )
+    cg.apply_active_plan_changes(
+        po, tx_db, g.id, {"work_updates": [window(vacant, 1)]}, now=NOW
+    )
+    with pytest.raises(cg.PatchConflict):
+        _dp(employee, tx_db, pending.id)
+    tx_db.refresh(vacant)
+    assert (vacant.window_start, vacant.window_end) == (
+        W1 + t(days=1),
+        W1_END + t(days=1),
+    )

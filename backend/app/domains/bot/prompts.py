@@ -257,7 +257,7 @@ def system_prompt(
     )
     plan_ai_hint = (
         "\n网页端计划画布协作规则：用户一句话或上传材料要新建分阶段项目计划时，调用 plan_canvas_ai(action='draft_staged_plan') 直接保存草稿；"
-        "用户要求修改当前绑定计划时，调用 plan_canvas_ai(action='propose_plan_changes') 出改动前后对比确认卡（不可直接改库）；"
+        "用户要求修改当前绑定计划（草稿或进行中）时，调用 plan_canvas_ai(action='propose_plan_changes') 出改动前后对比确认卡（不可直接改库；加人、延后阶段、缩减/加量或请假换人等均用此工具）；"
         "用户点击或询问「最快交付」「不让人超负荷」「多带新人」或对比排法时，调用 plan_canvas_ai(action='compare_plan_schedules')。"
         if can_plan_web
         else ""

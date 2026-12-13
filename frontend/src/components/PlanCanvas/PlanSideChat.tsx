@@ -55,7 +55,14 @@ export function PlanSideChat({
   const qc = useQueryClient()
   const [collapsed, setCollapsed] = useState(false)
   const [text, setText] = useState("")
+  const [ignoredWids, setIgnoredWids] = useState<string[]>([])
+  const [elasticCardIds, setElasticCardIds] = useState<Set<string>>(
+    () => new Set(),
+  )
   const lastTurnRef = useRef<TurnResponse | null>(null)
+  const stuckAddCardsRef = useRef<Set<string>>(new Set())
+  const excludedByWorkRef = useRef<Map<string, string[]>>(new Map())
+  const isWatch = detail.status === "active"
   const storageKey = `plan-side:${orgId}:${goalId}`
 
   const sessionQ = useQuery({
@@ -161,6 +168,7 @@ export function PlanSideChat({
       cardId: string
       action: "confirm" | "cancel"
       optionKey?: "fastest" | "balanced" | "mentoring"
+      allowElastic?: boolean
     }): Promise<PlanAiApplyOut> =>
       (
         await CollabService.applyPlanAiChanges({
@@ -171,6 +179,7 @@ export function PlanSideChat({
             action: vars.action,
             option_key: vars.optionKey ?? null,
             expected_revision: detail.revision,
+            allow_elastic: vars.allowElastic ?? false,
           },
         })
       ).data,
@@ -188,15 +197,187 @@ export function PlanSideChat({
         ])
       }
     },
-    onError: (err) => {
+    onError: (err, vars) => {
       if (err instanceof AxiosError && err.response?.status === 409) {
+        if (
+          (
+            err.response.data as { detail?: { codes?: string[] } } | undefined
+          )?.detail?.codes?.includes("over_regular_cap")
+        ) {
+          setElasticCardIds((prev) => new Set([...prev, vars.cardId]))
+          return void toast.error(t("collab.planCanvas.diffElasticPrompt"))
+        }
         toast.error(t("collab.planCanvas.sideChatApplyConflict"))
-        void qc.invalidateQueries({ queryKey: collabKeys.goal(orgId, goalId) })
-        return
+        return void qc.invalidateQueries({
+          queryKey: collabKeys.goal(orgId, goalId),
+        })
       }
       toast.error(collabErrorMessage(err, t) ?? t("common.errors.fallback"))
     },
   })
+
+  const pushBotMsg = (msg: TurnResponse["messages"][number]) =>
+    sessionId &&
+    qc.setQueryData<ChatEntry[]>(msgKey(orgId, goalId, sessionId), (p = []) => [
+      ...p,
+      { role: "assistant", payload: { messages: [msg], steps: [] } },
+    ])
+
+  const stuckMut = useMutation({
+    mutationFn: async (v: {
+      workId: string
+      action: "delay_next_stage" | "add_person"
+      excludeCandidateIds?: string[]
+    }) =>
+      (
+        await CollabService.previewStuckAction({
+          path: { org_id: orgId, goal_id: goalId },
+          body: {
+            session_id: sessionId,
+            work_id: v.workId,
+            action: v.action,
+            ...(v.excludeCandidateIds?.length
+              ? { exclude_candidate_ids: v.excludeCandidateIds }
+              : {}),
+          },
+        })
+      ).data,
+    onSuccess: (card, v) => {
+      if (v.action === "add_person" && card.card_id) {
+        stuckAddCardsRef.current.add(card.card_id)
+        excludedByWorkRef.current.set(v.workId, [
+          ...new Set([
+            ...(excludedByWorkRef.current.get(v.workId) ?? []),
+            ...(card.candidate_ids ?? []),
+          ]),
+        ])
+      }
+      pushBotMsg({ ...card, type: "plan_change_card" })
+    },
+    onError: (err) =>
+      toast.error(collabErrorMessage(err, t) ?? t("common.errors.fallback")),
+  })
+
+  const swapCard = (
+    oldCid: string,
+    wid: string | null | undefined,
+    m: {
+      stuck_action?: "add_person" | "delay_next_stage" | null
+      change_kind?:
+        | "add_person"
+        | "replace_person"
+        | "remove_person"
+        | "delay_next_stage"
+        | null
+      replace_employee_ids?: string[]
+      candidate_ids?: string[]
+      diffs: { label: string; before?: string | null; after?: string | null }[]
+    },
+  ) => {
+    if (applyMut.isPending || stream.isPending || stuckMut.isPending) return
+    if (
+      wid &&
+      (stuckAddCardsRef.current.has(oldCid) || m.stuck_action === "add_person")
+    ) {
+      const nextEx = [
+        ...new Set([
+          ...(excludedByWorkRef.current.get(wid) ?? []),
+          ...(m.candidate_ids ?? []),
+        ]),
+      ]
+      excludedByWorkRef.current.set(wid, nextEx)
+      return void stuckMut
+        .mutateAsync({
+          workId: wid,
+          action: "add_person",
+          excludeCandidateIds: nextEx,
+        })
+        .then((nc) => {
+          if (nc?.card_id)
+            void applyMut.mutateAsync({ cardId: oldCid, action: "cancel" })
+        })
+        .catch(() => {})
+    }
+    const ttl = m.diffs[0]?.label ?? detail.title
+    const oldBefore = m.diffs[0]?.before
+    const oldAfter = m.diffs[0]?.after
+    const isReplaceCard =
+      m.change_kind === "replace_person" ||
+      Boolean(oldBefore && oldAfter && !oldAfter.startsWith(`${oldBefore} + `))
+    void sendPrompt(
+      t("collab.planCanvas.sideChatSwapPrompt", {
+        title: ttl,
+        cardId: oldCid,
+        workId: wid ?? "new",
+      }),
+    ).then((resp) => {
+      const matched = resp?.messages?.some((x) => {
+        if (
+          x.type !== "plan_change_card" ||
+          x.card_id === oldCid ||
+          x.goal_id !== detail.id
+        ) {
+          return false
+        }
+        const workOk = wid
+          ? x.target_work_id === wid
+          : x.diffs?.[0]?.label === ttl
+        if (
+          !workOk ||
+          x.stuck_action === "add_person" ||
+          x.stuck_action === "delay_next_stage"
+        ) {
+          return false
+        }
+        if (isReplaceCard) {
+          if (x.change_kind !== "replace_person") {
+            return false
+          }
+          if (
+            (x.diffs?.length ?? 0) !== (m.diffs.length || 1) ||
+            (wid && (x.diffs ?? []).some((d) => d.work_id && d.work_id !== wid))
+          ) {
+            return false
+          }
+          const nextCands = x.candidate_ids ?? []
+          const oldCands = m.candidate_ids ?? []
+          if (
+            nextCands.length === 0 ||
+            (oldCands.length > 0 &&
+              !nextCands.some((id) => !oldCands.includes(id)))
+          ) {
+            return false
+          }
+          const oldReplaced = m.replace_employee_ids ?? []
+          if (oldReplaced.length > 0) {
+            const nextReplaced = x.replace_employee_ids ?? []
+            if (
+              nextReplaced.length !== oldReplaced.length ||
+              !oldReplaced.every((id) => nextReplaced.includes(id))
+            ) {
+              return false
+            }
+          }
+          const nextDiff = x.diffs?.[0]
+          if (
+            oldBefore &&
+            oldAfter &&
+            (!nextDiff ||
+              nextDiff.before !== oldBefore ||
+              !nextDiff.after ||
+              nextDiff.after.startsWith(`${oldBefore} +`) ||
+              nextDiff.after === oldAfter)
+          ) {
+            return false
+          }
+        }
+        return true
+      })
+      if (matched) {
+        void applyMut.mutateAsync({ cardId: oldCid, action: "cancel" })
+      }
+    })
+  }
 
   if (collapsed) {
     return (
@@ -212,7 +393,11 @@ export function PlanSideChat({
             aria-hidden="true"
             className="mr-1.5 size-3.5 text-violet-600"
           />
-          {t("collab.planCanvas.sideChatExpand")}
+          {t(
+            isWatch
+              ? "collab.planCanvas.sideWatchExpand"
+              : "collab.planCanvas.sideChatExpand",
+          )}
         </Button>
       </div>
     )
@@ -220,17 +405,28 @@ export function PlanSideChat({
 
   const stageCount = Math.max(detail.stages?.length ?? 0, 1)
   const workCount = (detail.works ?? []).filter((w) => !w.is_stage).length
+  const activeAlert = isWatch
+    ? (detail.stuck_alerts ?? []).find((a) => !ignoredWids.includes(a.work_id))
+    : undefined
 
   return (
     <aside
       data-testid="plan-side-chat"
-      aria-label={t("collab.planCanvas.sideChatTitle")}
+      aria-label={t(
+        isWatch
+          ? "collab.planCanvas.sideWatchTitle"
+          : "collab.planCanvas.sideChatTitle",
+      )}
       className="flex max-h-[680px] w-full shrink-0 flex-col gap-2.5 rounded-lg border border-surface-border bg-muted/20 p-3 lg:w-80"
     >
       <div className="flex items-center justify-between border-b pb-2">
         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-800 dark:text-violet-300">
           <Sparkles aria-hidden="true" className="size-3.5" />
-          {t("collab.planCanvas.sideChatTitle")}
+          {t(
+            isWatch
+              ? "collab.planCanvas.sideWatchTitle"
+              : "collab.planCanvas.sideChatTitle",
+          )}
         </span>
         <button
           type="button"
@@ -247,29 +443,91 @@ export function PlanSideChat({
           data-testid="plan-side-opening"
           className="space-y-2 rounded-lg border bg-background p-2.5"
         >
-          <p className="leading-5">
-            {t("collab.planCanvas.sideChatOpening", {
-              title: detail.title,
-              stages: stageCount,
-              works: workCount,
-            })}
-            {alertCount > 0 &&
-              ` ${t("collab.planCanvas.sideChatOpeningAlerts", { count: alertCount })}`}
-          </p>
-          <div className="flex flex-wrap gap-1.5">
-            {QUICK_COMPARE.map((q) => (
-              <button
-                key={q.key}
-                type="button"
-                disabled={!sessionId || stream.isPending}
-                data-testid={`plan-side-quick-${q.key}`}
-                onClick={() => void sendPrompt(t(q.i18n))}
-                className="rounded-full border border-violet-300 bg-background px-2.5 py-0.5 text-[11px] text-violet-800 hover:bg-violet-50 disabled:opacity-50"
-              >
-                {t(q.i18n)}
-              </button>
-            ))}
-          </div>
+          {isWatch ? (
+            activeAlert ? (
+              <>
+                <p className="leading-5">⚠ {activeAlert.message}</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {activeAlert.next_stage_id && (
+                    <button
+                      type="button"
+                      disabled={!sessionId || stuckMut.isPending}
+                      data-testid="plan-side-stuck-delay"
+                      onClick={() =>
+                        stuckMut.mutate({
+                          workId: activeAlert.work_id,
+                          action: "delay_next_stage",
+                        })
+                      }
+                      className="rounded-full border border-violet-300 bg-background px-2.5 py-0.5 text-[11px] text-violet-800 hover:bg-violet-50 disabled:opacity-50"
+                    >
+                      {t("collab.planCanvas.stuckDelayBtn", {
+                        stage: activeAlert.next_stage_title ?? "",
+                      })}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!sessionId || stuckMut.isPending}
+                    data-testid="plan-side-stuck-add"
+                    onClick={() =>
+                      stuckMut.mutate({
+                        workId: activeAlert.work_id,
+                        action: "add_person",
+                      })
+                    }
+                    className="rounded-full border border-violet-300 bg-background px-2.5 py-0.5 text-[11px] text-violet-800 hover:bg-violet-50 disabled:opacity-50"
+                  >
+                    {t("collab.planCanvas.stuckAddPersonBtn")}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="plan-side-stuck-ignore"
+                    onClick={() => {
+                      setIgnoredWids((p) => [...p, activeAlert.work_id])
+                      pushBotMsg({
+                        type: "text",
+                        text: t("collab.planCanvas.stuckIgnoredReply"),
+                      })
+                    }}
+                    className="rounded-full border border-border bg-background px-2.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted"
+                  >
+                    {t("collab.planCanvas.stuckIgnoreBtn")}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <p className="leading-5 text-muted-foreground">
+                {t("collab.planCanvas.sideWatchNoAlerts")}
+              </p>
+            )
+          ) : (
+            <>
+              <p className="leading-5">
+                {t("collab.planCanvas.sideChatOpening", {
+                  title: detail.title,
+                  stages: stageCount,
+                  works: workCount,
+                })}
+                {alertCount > 0 &&
+                  ` ${t("collab.planCanvas.sideChatOpeningAlerts", { count: alertCount })}`}
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {QUICK_COMPARE.map((q) => (
+                  <button
+                    key={q.key}
+                    type="button"
+                    disabled={!sessionId || stream.isPending}
+                    data-testid={`plan-side-quick-${q.key}`}
+                    onClick={() => void sendPrompt(t(q.i18n))}
+                    className="rounded-full border border-violet-300 bg-background px-2.5 py-0.5 text-[11px] text-violet-800 hover:bg-violet-50 disabled:opacity-50"
+                  >
+                    {t(q.i18n)}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
         </div>
 
         <ChatMessages
@@ -296,12 +554,16 @@ export function PlanSideChat({
                       key={m.card_id ?? idx}
                       card={m}
                       busy={applyMut.isPending}
-                      onConfirm={(opt) =>
+                      needsElastic={Boolean(
+                        m.card_id && elasticCardIds.has(m.card_id),
+                      )}
+                      onConfirm={(opt, allowElastic) =>
                         m.card_id &&
                         applyMut.mutate({
                           cardId: m.card_id,
                           action: "confirm",
                           optionKey: opt,
+                          allowElastic,
                         })
                       }
                       onCancel={() =>
@@ -312,35 +574,10 @@ export function PlanSideChat({
                         })
                       }
                       onSwap={
-                        m.type === "plan_change_card"
-                          ? (wid) => {
-                              if (
-                                !m.card_id ||
-                                applyMut.isPending ||
-                                stream.isPending
-                              )
-                                return
-                              const oldCid = m.card_id
-                              const ttl = m.diffs[0]?.label ?? detail.title
-                              void sendPrompt(
-                                t("collab.planCanvas.sideChatSwapPrompt", {
-                                  title: ttl,
-                                  cardId: oldCid,
-                                  workId: wid ?? "new",
-                                }),
-                              ).then((resp) => {
-                                if (
-                                  resp?.messages?.some(
-                                    (x) => x.type === "plan_change_card",
-                                  )
-                                ) {
-                                  void applyMut.mutateAsync({
-                                    cardId: oldCid,
-                                    action: "cancel",
-                                  })
-                                }
-                              })
-                            }
+                        m.type === "plan_change_card" &&
+                        m.card_id &&
+                        m.target_work_id
+                          ? (wid) => swapCard(m.card_id!, wid, m)
                           : undefined
                       }
                     />
@@ -362,8 +599,16 @@ export function PlanSideChat({
       <ChatComposer
         draftKey={storageKey}
         id={`plan-side-input-${goalId}`}
-        label={t("collab.planCanvas.sideChatTitle")}
-        placeholder={t("collab.planCanvas.sideChatPlaceholder")}
+        label={t(
+          isWatch
+            ? "collab.planCanvas.sideWatchTitle"
+            : "collab.planCanvas.sideChatTitle",
+        )}
+        placeholder={t(
+          isWatch
+            ? "collab.planCanvas.sideWatchPlaceholder"
+            : "collab.planCanvas.sideChatPlaceholder",
+        )}
         text={text}
         onChange={setText}
         busy={stream.isPending}

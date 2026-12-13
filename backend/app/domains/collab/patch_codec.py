@@ -363,11 +363,20 @@ def _to_json(value: object) -> JsonValue:
     return cast(JsonValue, value)
 
 
+_PATCH_META_EXTRAS = (
+    "work_windows",
+    "goal_target_end",
+    "cancel_commitments",
+    "expected_commitments",
+)
+
+
 def encode_patch(
     patch: sp.GraphPatch,
     *,
     allow_elastic: bool = False,
     allow_unknown_workload: bool = False,
+    extra_meta: Mapping[str, JsonValue] | None = None,
 ) -> list[dict[str, JsonValue]]:
     """Validate and deterministically encode a GraphPatch into JSONB ops."""
     if not isinstance(patch, sp.GraphPatch):
@@ -378,8 +387,15 @@ def encode_patch(
         _fail(f"Invalid allow_elastic flag: {allow_elastic!r}")
     if type(allow_unknown_workload) is not bool:
         _fail(f"Invalid allow_unknown_workload flag: {allow_unknown_workload!r}")
+    extras: dict[str, JsonValue] = {}
+    if extra_meta:
+        for k, v in extra_meta.items():
+            if k not in _PATCH_META_EXTRAS:
+                _fail(f"Unsupported patch_meta key: {k}")
+            if v:
+                extras[k] = v
     encoded: list[dict[str, JsonValue]] = []
-    if patch.note or allow_elastic or allow_unknown_workload:
+    if patch.note or allow_elastic or allow_unknown_workload or extras:
         meta: dict[str, JsonValue] = {"op": "patch_meta"}
         if patch.note:
             meta["note"] = patch.note
@@ -387,6 +403,7 @@ def encode_patch(
             meta["allow_elastic"] = True
         if allow_unknown_workload:
             meta["allow_unknown_workload"] = True
+        meta.update(extras)
         encoded.append(meta)
     for op in patch.ops:
         name = _OP_NAMES.get(type(op))
@@ -407,20 +424,72 @@ def decode_patch(raw_ops: object) -> sp.GraphPatch:
         meta = _require_mapping(
             items[0],
             frozenset({"op"}),
-            frozenset({"note", "allow_elastic", "allow_unknown_workload"}),
+            frozenset(
+                {"note", "allow_elastic", "allow_unknown_workload", *_PATCH_META_EXTRAS}
+            ),
         )
-        if (
-            "note" not in meta
-            and "allow_elastic" not in meta
-            and "allow_unknown_workload" not in meta
-        ):
+        if len(meta) == 1:
             _fail("patch_meta requires note or allow_elastic")
         if "note" in meta:
             note = _require_str(meta["note"], min_len=0)
-        if "allow_elastic" in meta:
-            _require_bool(meta["allow_elastic"])
-        if "allow_unknown_workload" in meta:
-            _require_bool(meta["allow_unknown_workload"])
+        for bk in ("allow_elastic", "allow_unknown_workload"):
+            if bk in meta:
+                _require_bool(meta[bk])
+        if "goal_target_end" in meta:
+            _require_date(meta["goal_target_end"])
+        for w in _require_list(meta["work_windows"]) if "work_windows" in meta else ():
+            wm = _require_mapping(
+                w,
+                frozenset({"work_id", "window_start", "window_end"}),
+                frozenset({"expected_window_start", "expected_window_end"}),
+            )
+            if parse_collab_uuid(_require_str(wm["work_id"])) is None or _require_date(
+                wm["window_end"]
+            ) < _require_date(wm["window_start"]):
+                _fail("Invalid work_windows entry")
+            for ek in ("expected_window_start", "expected_window_end"):
+                if ek in wm:
+                    _require_date(wm[ek])
+        for ec in (
+            _require_list(meta["expected_commitments"])
+            if "expected_commitments" in meta
+            else ()
+        ):
+            em_i = _require_mapping(
+                ec,
+                frozenset(
+                    {
+                        "commitment_id",
+                        "status",
+                        "start_date",
+                        "end_date",
+                        "allocation_percent",
+                    }
+                ),
+            )
+            if parse_collab_uuid(_require_str(em_i["commitment_id"])) is None:
+                _fail("Invalid expected_commitments commitment_id")
+            _require_str(em_i["status"], min_len=1)
+            _require_date(em_i["start_date"])
+            _require_date(em_i["end_date"])
+            if not 1 <= _require_int(em_i["allocation_percent"]) <= 100:
+                _fail("Invalid expected_commitments allocation_percent")
+        for c in (
+            _require_list(meta["cancel_commitments"])
+            if "cancel_commitments" in meta
+            else ()
+        ):
+            cv = (
+                _require_mapping(
+                    c,
+                    frozenset({"commitment_id"}),
+                    frozenset({"employee_id", "work_title"}),
+                )["commitment_id"]
+                if isinstance(c, Mapping)
+                else c
+            )
+            if parse_collab_uuid(_require_str(cv)) is None:
+                _fail("Invalid cancel_commitments commitment_id")
         start = 1
     decoded: list[sp.PatchOp] = []
     for idx, item in enumerate(items[start:], start=start):
@@ -465,6 +534,19 @@ def extract_allow_unknown_workload(raw_ops: object) -> bool:
         if isinstance(m := raw_ops[0], Mapping) and m.get("op") == "patch_meta":
             return m.get("allow_unknown_workload") is True
     return False
+
+
+def extract_patch_meta(raw_ops: object) -> dict[str, JsonValue]:
+    """Read optional patch_meta header mapping from raw JSONB ops."""
+    if (
+        isinstance(raw_ops, Sequence)
+        and not isinstance(raw_ops, (str, bytes))
+        and raw_ops
+        and isinstance(m := raw_ops[0], Mapping)
+        and m.get("op") == "patch_meta"
+    ):
+        return {str(k): cast(JsonValue, v) for k, v in m.items()}
+    return {}
 
 
 def parse_collab_uuid(raw: str) -> UUID | None:

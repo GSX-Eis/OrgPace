@@ -640,7 +640,7 @@ def _refresh_request_cards(
             card["status"] = "confirmed"
             if cid in sel_opts and card.get("type") == "plan_compare_card":
                 card["selected_key"] = sel_opts[cid]
-            card["result"] = tr("已应用到计划草稿")
+            card["result"] = tr("已确认并应用修改")
         elif cid in cancelled:
             card["status"] = "cancelled"
             card["result"] = tr("已取消本次修改")

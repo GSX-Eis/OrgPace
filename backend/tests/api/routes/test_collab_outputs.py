@@ -18,6 +18,7 @@ from app.core.db import engine
 from app.core.security import create_access_token
 from app.domains.audit.models import ActorKind
 from app.domains.capability import models as capm
+from app.domains.capacity import calendar
 from app.domains.capacity import models as cap
 from app.domains.collab import models as cm
 from app.domains.collab import outputs
@@ -586,12 +587,14 @@ def test_c8_dependency_sandbox_zero_write_and_redaction(
         "proposed_by_user_id": e.uids[0],
     }
     p_ok = [{"op": "shift_work_window", "work_id": str(e.w1), "delta_days": 7}]
+    cur_mon = date.today() - timedelta(days=date.today().weekday())
+    oob_week = (cur_mon + timedelta(weeks=calendar.MAX_WORKLOAD_WEEKS + 4)).isoformat()
     p_app = [
         {
             "op": "inject_rt_feedback",
             "kind": "leave",
             "person_id": b1_id,
-            "week_start": "2027-06-07",
+            "week_start": oob_week,
             "capacity_deduction_percent": 20,
         }
     ]
@@ -646,7 +649,7 @@ def test_c8_dependency_sandbox_zero_write_and_redaction(
 
         for bad_pid in (p_app_err, p_dec_err):
             err = _get(c, e, "employee", "/outputs/dependency", patch_id=str(bad_pid))
-            assert err.status_code == 422 and "2027-06-07" not in err.text
+            assert err.status_code == 422 and oob_week not in err.text
             _no_leaks(err.text, e, ("b1",))
             assert _freeze_rows(db, e.oid, tbls) == before
 

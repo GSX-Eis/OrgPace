@@ -247,6 +247,18 @@ class PatchGroupInput(BaseModel):
     allow_elastic: StrictBool = False
 
 
+class PlanStuckAlertOut(_Out):
+    work_id: UUID
+    work_title: str
+    stage_id: UUID | None = None
+    stage_title: str | None = None
+    delay_days: int = 0
+    next_stage_id: UUID | None = None
+    next_stage_title: str | None = None
+    projected_next_stage_start: date | None = None
+    message: str
+
+
 class GoalWorkOut(_Out):
     id: UUID
     parent_work_id: UUID | None = None
@@ -264,6 +276,20 @@ class GoalWorkOut(_Out):
     sort_order: int = 0
     draft_spec: dict[str, JsonValue] | None = None
     has_execution_commitment: bool = False
+    display_status: (
+        Literal[
+            "completed",
+            "in_progress",
+            "stuck",
+            "accepted",
+            "waiting_confirm",
+            "missing_person",
+        ]
+        | None
+    ) = None
+    delay_days: int = 0
+    stuck_reason: str | None = None
+    pending_assignees: tuple[str, ...] = ()
 
 
 class GoalStageOut(_Out):
@@ -275,6 +301,8 @@ class GoalStageOut(_Out):
     sort_order: int = 0
     is_implicit: bool = False
     work_ids: tuple[UUID, ...] = ()
+    status: Literal["completed", "in_progress", "not_started"] = "not_started"
+    progress_percent: int = 0
 
 
 class GoalRelationOut(_Out):
@@ -336,6 +364,8 @@ class GoalSummary(_Out):
     current_stage_title: str | None = None
     progress_percent: int = 0
     blocked_count: int = 0
+    expected_end_date: date | None = None
+    delay_days: int = 0
     pending_approval_count: int = 0
     pending_approver_count: int = 0
     is_bot_draft: bool = False
@@ -359,6 +389,7 @@ class GoalDetail(GoalSummary):
     works: tuple[GoalWorkOut, ...] = ()
     relations: tuple[GoalRelationOut, ...] = ()
     commitments: tuple[GoalCommitmentOut, ...] = ()
+    stuck_alerts: tuple[PlanStuckAlertOut, ...] = ()
 
 
 class PatchApprovalOut(_Out):
@@ -747,9 +778,241 @@ def _project_stages(
             cur = by_id[cur].parent_work_id if cur in by_id else None
         grp[cur if cur in grp else ex[0].id].append(w.id)
     return tuple(
-        GoalStageOut.model_validate(s).model_copy(update={"work_ids": tuple(grp[s.id])})
+        GoalStageOut(
+            id=s.id,
+            title=s.title,
+            stage_goal=s.stage_goal,
+            window_start=s.window_start,
+            window_end=s.window_end,
+            sort_order=s.sort_order,
+            work_ids=tuple(grp[s.id]),
+        )
         for s in ex
     )
+
+
+def _active_progress(
+    goal: cm.CollabGoal,
+    works: Sequence[cm.CollabWork],
+    rels: Sequence[cm.CollabRelation],
+    cmts: Sequence[cm.CollabCommitment],
+    pending_patches: Sequence[cm.CollabPatch],
+    today: date,
+    *,
+    principal: Principal,
+    vis: cp.VisibilityMode,
+    emps: Mapping[UUID, om.Employee],
+    gp: bool,
+) -> tuple[
+    tuple[GoalStageOut, ...],
+    dict[UUID, dict[str, Any]],
+    date | None,
+    int,
+    tuple[PlanStuckAlertOut, ...],
+    int,
+]:
+    raw_stages = _project_stages(goal, works)
+    act_by_id = {w.id: w for w in works if w.status != cm.WorkStatus.CANCELLED}
+    cmts_by_w: dict[UUID, list[cm.CollabCommitment]] = defaultdict(list)
+    for c in cmts:
+        if c.status != cm.CommitmentStatus.CANCELLED:
+            cmts_by_w[c.work_id].append(c)
+
+    def _done(w: cm.CollabWork) -> bool:
+        if goal.status == cm.GoalStatus.COMPLETED or w.status == cm.WorkStatus.DONE:
+            return True
+        ex = [
+            c
+            for c in cmts_by_w.get(w.id, ())
+            if (c.role_in_work or "execution") != "mentor"
+        ]
+        return bool(ex) and all(c.status == cm.CommitmentStatus.DONE for c in ex)
+
+    pend_by_w: dict[UUID, list[str]] = defaultdict(list)
+    for pr in pending_patches:
+        for op in pr.ops:
+            if op.get("op") != "upsert_commitment" or not isinstance(
+                cd := op.get("commitment"), Mapping
+            ):
+                continue
+            wid = _opt_str_uuid(cd.get("work_id"))
+            if wid is None or cd.get("role_in_work", "execution") == "mentor":
+                continue
+            emp = emps.get(pid) if (pid := _opt_str_uuid(cd.get("person_id"))) else None
+            nm = (
+                emp.display_name
+                if emp and _can(principal, vis, emp, gp)
+                else tr("跨部门成员（已脱敏）")
+            )
+            if nm not in pend_by_w[wid]:
+                pend_by_w[wid].append(nm)
+
+    preds_by_w: dict[UUID, list[UUID]] = defaultdict(list)
+    for r in rels:
+        if (
+            r.relation_kind == cm.RelationKind.WORK_DEPENDENCY
+            and r.source_work_id in act_by_id
+            and r.target_work_id in act_by_id
+        ):
+            preds_by_w[r.target_work_id].append(r.source_work_id)
+    st_of_w = {wid: i for i, st in enumerate(raw_stages) for wid in st.work_ids}
+    first_open = next(
+        (
+            i
+            for i, st in enumerate(raw_stages)
+            if any(
+                not _done(act_by_id[k])
+                for k in st.work_ids
+                if k in act_by_id and not act_by_id[k].is_stage
+            )
+        ),
+        None,
+    )
+    stages_out, st_done = [], []
+    for i, st in enumerate(raw_stages):
+        sw = [
+            act_by_id[k]
+            for k in st.work_ids
+            if k in act_by_id and not act_by_id[k].is_stage
+        ]
+        dn = sum(1 for w in sw if _done(w))
+        has_open = dn < len(sw)
+        all_d = goal.status == cm.GoalStatus.COMPLETED or (bool(sw) and dn == len(sw))
+        st_done.append(goal.status == cm.GoalStatus.COMPLETED or not has_open)
+        min_ws = min((w.window_start for w in sw), default=st.window_start)
+        s_st: Literal["completed", "in_progress", "not_started"] = (
+            "completed"
+            if all_d
+            else (
+                "in_progress"
+                if goal.status == cm.GoalStatus.ACTIVE
+                and bool(sw)
+                and (
+                    any(w.status != cm.WorkStatus.OPEN or _done(w) for w in sw)
+                    or (i == first_open and today >= min_ws)
+                )
+                else "not_started"
+            )
+        )
+        prog = 100 if all_d else (round(100 * dn / len(sw)) if sw else 0)
+        stages_out.append(
+            st.model_copy(update={"status": s_st, "progress_percent": prog})
+        )
+
+    w_meta: dict[UUID, dict[str, Any]] = {}
+    max_d, max_end, alerts, stuck_cnt = 0, goal.target_end, [], 0
+    is_life = goal.status in (cm.GoalStatus.ACTIVE, cm.GoalStatus.COMPLETED)
+    for w in (x for x in works if not x.is_stage):
+        if w.status == cm.WorkStatus.CANCELLED:
+            w_meta[w.id] = {
+                "display_status": None,
+                "delay_days": 0,
+                "stuck_reason": None,
+                "pending_assignees": (),
+            }
+            continue
+        dw, wcs = _done(w), cmts_by_w.get(w.id, ())
+        ex_cs = [c for c in wcs if (c.role_in_work or "execution") != "mentor"]
+        p_nms, si = tuple(pend_by_w.get(w.id, ())), st_of_w.get(w.id)
+        cst = stages_out[si] if si is not None and si < len(stages_out) else None
+        ov_d = 0
+        if is_life and not dw:
+            ov_d = max(0, (today - w.window_end).days)
+            for c in ex_cs:
+                if c.status == cm.CommitmentStatus.ACTIVE:
+                    ov = (
+                        1
+                        if c.tracking_state == cm.CommitmentTrackingState.OVERDUE
+                        else 0
+                    )
+                    ov_d = max(ov_d, (today - c.end_date).days, ov)
+            max_d = max(max_d, ov_d)
+            max_end = max(max_end, w.window_end, today if ov_d > 0 else w.window_end)
+        dep_b = any(
+            (pw := act_by_id.get(p))
+            and not _done(pw)
+            and (today >= w.window_start or pw.window_end < today)
+            for p in preds_by_w.get(w.id, ())
+        )
+        prev_b = bool(si and not st_done[si - 1] and cst and today >= cst.window_start)
+        rsn: str | None = None
+        if is_life and not dw:
+            if ov_d > 0:
+                rsn = tr("已晚 {days} 天", days=ov_d)
+            elif dep_b:
+                rsn = tr("前置工作尚未完成")
+            elif prev_b:
+                rsn = tr("上一阶段尚未完成")
+        if not is_life:
+            ds = None
+        elif dw:
+            ds = "completed"
+        elif rsn:
+            ds = "stuck"
+        elif p_nms and not ex_cs:
+            ds = "waiting_confirm"
+        elif not ex_cs:
+            ds = "missing_person"
+        elif w.status == cm.WorkStatus.OPEN and (
+            today < w.window_start or (cst and cst.status == "not_started")
+        ):
+            ds = "accepted"
+        else:
+            ds = "in_progress"
+        stuck_cnt += ds == "stuck"
+        w_meta[w.id] = {
+            "display_status": ds,
+            "delay_days": ov_d,
+            "stuck_reason": rsn,
+            "pending_assignees": p_nms,
+        }
+        if goal.status == cm.GoalStatus.ACTIVE and ds == "stuck":
+            nxt = (
+                stages_out[si + 1]
+                if si is not None and si + 1 < len(stages_out)
+                else None
+            )
+            pns = nxt.window_start + timedelta(days=max(ov_d, 1)) if nxt else None
+            if nxt and ov_d > 0 and pns:
+                msg = tr(
+                    "{work} 晚 {days} 天，{next_stage} 会推迟到 {start} 开始。怎么处理？",
+                    work=w.title,
+                    days=ov_d,
+                    next_stage=nxt.title,
+                    start=pns.strftime("%m-%d"),
+                )
+            elif ov_d > 0:
+                msg = tr(
+                    "{work} 已晚 {days} 天，预计影响项目按期完成。怎么处理？",
+                    work=w.title,
+                    days=ov_d,
+                )
+            else:
+                msg = tr("{work} 因前置环节未完成已卡住。怎么处理？", work=w.title)
+            alerts.append(
+                PlanStuckAlertOut(
+                    work_id=w.id,
+                    work_title=w.title,
+                    stage_id=cst.id if cst else None,
+                    stage_title=cst.title if cst else None,
+                    delay_days=ov_d,
+                    next_stage_id=nxt.id if nxt else None,
+                    next_stage_title=nxt.title if nxt else None,
+                    projected_next_stage_start=pns,
+                    message=msg,
+                )
+            )
+    exp_end = (
+        max(goal.target_end + timedelta(days=max_d), max_end)
+        if goal.status == cm.GoalStatus.ACTIVE
+        else goal.target_end
+    )
+    g_delay = (
+        max(0, (exp_end - goal.target_end).days)
+        if goal.status == cm.GoalStatus.ACTIVE
+        else 0
+    )
+    return tuple(stages_out), w_meta, exp_end, g_delay, tuple(alerts), stuck_cnt
 
 
 def _goal_metrics(
@@ -759,18 +1022,34 @@ def _goal_metrics(
     ov: set[UUID],
     today: date,
     pa_cnt: int = 0,
+    cmt_done: Collection[UUID] = (),
 ) -> dict[str, Any]:
     stages, by_id = _project_stages(g, works), {w.id: w for w in works}
-    leaf = [w for w in works if not w.is_stage]
-    done = sum(w.status == cm.WorkStatus.DONE for w in leaf)
+    leaf = [w for w in works if not w.is_stage and w.status != cm.WorkStatus.CANCELLED]
+
+    def _done(w: cm.CollabWork) -> bool:
+        return (
+            g.status == cm.GoalStatus.COMPLETED
+            or w.status == cm.WorkStatus.DONE
+            or w.id in cmt_done
+        )
+
+    done = sum(_done(w) for w in leaf)
     act = (cm.WorkStatus.OPEN, cm.WorkStatus.IN_PROGRESS)
-    blk = sum(w.status in act and (w.window_end < today or w.id in ov) for w in leaf)
+    blk = sum(
+        not _done(w) and w.status in act and (w.window_end < today or w.id in ov)
+        for w in leaf
+    )
     c_idx, c_ttl = None, None
     if stages and g.status == cm.GoalStatus.ACTIVE and p_cnt == 0:
         pick = len(stages) - 1
         for i, st in enumerate(stages):
-            sw = [by_id[k] for k in st.work_ids if k in by_id]
-            if not sw or any(w.status != cm.WorkStatus.DONE for w in sw):
+            sw = [
+                by_id[k]
+                for k in st.work_ids
+                if k in by_id and by_id[k].status != cm.WorkStatus.CANCELLED
+            ]
+            if sw and any(not _done(w) for w in sw):
                 pick = i
                 break
         c_idx = pick + 1
@@ -1067,9 +1346,10 @@ def _load_goal_aux(
     dict[UUID, int],
     dict[UUID, int],
     dict[UUID, set[UUID]],
+    dict[UUID, set[UUID]],
 ]:
     if not gmap:
-        return {}, {}, {}, {}
+        return {}, {}, {}, {}, {}
     CW, CP, CC, gl = cm.CollabWork, cm.CollabPatch, cm.CollabCommitment, list(gmap)
     wm: dict[UUID, list[cm.CollabWork]] = defaultdict(list)
     for w in db.exec(
@@ -1107,16 +1387,30 @@ def _load_goal_aux(
             if g is not None:
                 pc[g] += 1
     ov: dict[UUID, set[UUID]] = defaultdict(set)
-    for g, wid in db.exec(
-        select(CC.goal_id, CC.work_id).where(
+    ex_total: dict[tuple[UUID, UUID], int] = defaultdict(int)
+    ex_done: dict[tuple[UUID, UUID], int] = defaultdict(int)
+    for c_row in db.exec(
+        select(CC).where(
             CC.org_id == oid,
             col(CC.goal_id).in_(gl),
-            CC.status == cm.CommitmentStatus.ACTIVE,
-            CC.tracking_state == cm.CommitmentTrackingState.OVERDUE,
+            CC.status != cm.CommitmentStatus.CANCELLED,
         )
     ).all():
-        ov[g].add(wid)
-    return wm, pc, {g: len(k) for g, k in akeys.items()}, ov
+        g, wid = c_row.goal_id, c_row.work_id
+        if (
+            c_row.status == cm.CommitmentStatus.ACTIVE
+            and c_row.tracking_state == cm.CommitmentTrackingState.OVERDUE
+        ):
+            ov[g].add(wid)
+        if (c_row.role_in_work or "execution") != "mentor":
+            ex_total[(g, wid)] += 1
+            if c_row.status == cm.CommitmentStatus.DONE:
+                ex_done[(g, wid)] += 1
+    cmt_done: dict[UUID, set[UUID]] = defaultdict(set)
+    for (g, wid), cnt in ex_total.items():
+        if cnt > 0 and ex_done[(g, wid)] == cnt:
+            cmt_done[g].add(wid)
+    return wm, pc, {g: len(k) for g, k in akeys.items()}, ov, cmt_done
 
 
 def _filter_plan_scope_goals(
@@ -1287,7 +1581,9 @@ def list_goals(
             principal, session, rows, pub_drafts, emps, u_map, gp, pb
         )
     pt, pq = _plan_meta(session, oid, rows)
-    wm, pc, pa_cnt, ov = _load_goal_aux(session, oid, {g.id: g for g in rows}, pb)
+    wm, pc, pa_cnt, ov, cmt_done = _load_goal_aux(
+        session, oid, {g.id: g for g in rows}, pb
+    )
     td = utc_now().date()
     out = [
         _gsum(
@@ -1305,6 +1601,7 @@ def list_goals(
                 ov.get(g.id, set()),
                 td,
                 pa_cnt.get(g.id, 0),
+                cmt_done.get(g.id, ()),
             ),
             emps=emps,
             published=g.id in pub_drafts,
@@ -1454,7 +1751,9 @@ def get_goal_detail(
     )
     rels = _grows(session, CR, oid, goal_id, col(CR.id))
     cmts = _grows(session, CC, oid, goal_id, col(CC.start_date), col(CC.id))
-    _, p_cnt, pa_cnt, ov_map = _load_goal_aux(session, oid, {goal_id: goal}, pb)
+    _, p_cnt, pa_cnt, ov_map, cmt_done = _load_goal_aux(
+        session, oid, {goal_id: goal}, pb
+    )
     metrics = _goal_metrics(
         goal,
         works,
@@ -1462,6 +1761,7 @@ def get_goal_detail(
         ov_map.get(goal_id, set()),
         utc_now().date(),
         pa_cnt.get(goal_id, 0),
+        cmt_done.get(goal_id, ()),
     )
     pt, pq = _plan_meta(session, oid, [goal])
     summary, red = _gsum(
@@ -1585,21 +1885,61 @@ def get_goal_detail(
             out["relations"] = r_rows
         return cast(dict[str, JsonValue], out)
 
-    exec_wids = {c.work_id for c in cmts if (c.role_in_work or "execution") != "mentor"}
+    exec_wids = {
+        c.work_id
+        for c in cmts
+        if c.status != cm.CommitmentStatus.CANCELLED
+        and (c.role_in_work or "execution") != "mentor"
+    }
+    today_d = utc_now().date()
+    pend_patches = (
+        [pr for pr in pb[0] if pr.goal_id == goal_id]
+        if pb is not None
+        else list(
+            session.exec(
+                select(cm.CollabPatch).where(
+                    cm.CollabPatch.org_id == oid,
+                    cm.CollabPatch.goal_id == goal_id,
+                    cm.CollabPatch.status == cm.PatchStatus.PENDING,
+                    col(cm.CollabPatch.hold_expires_at).is_(None)
+                    | (col(cm.CollabPatch.hold_expires_at) > utc_now()),
+                )
+            ).all()
+        )
+    )
+    stages_out, w_meta, exp_end, g_delay, stuck_alerts, stuck_cnt = _active_progress(
+        goal,
+        works,
+        rels,
+        cmts,
+        pend_patches,
+        today_d,
+        principal=principal,
+        vis=vis,
+        emps=emps,
+        gp=gp,
+    )
     w_out = tuple(
         GoalWorkOut.model_validate(w).model_copy(
             update={
                 "draft_spec": _redact_spec(w.draft_spec),
                 "has_execution_commitment": w.id in exec_wids,
+                **w_meta.get(w.id, {}),
             }
         )
         for w in works
     )
     gd: dict[str, Any] = {**summary.model_dump(), "visibility_mode": vis}
-    gd |= {"has_redacted_cross_department": red}
-    gd["stages"] = _project_stages(goal, works)
+    gd |= {
+        "has_redacted_cross_department": red,
+        "expected_end_date": exp_end,
+        "delay_days": g_delay,
+        "blocked_count": max(summary.blocked_count, stuck_cnt),
+    }
+    gd["stages"] = stages_out
     gd["works"] = w_out
     gd["relations"], gd["commitments"] = tuple(rels_out), tuple(cmts_out)
+    gd["stuck_alerts"] = stuck_alerts
     return GoalDetail(**gd)
 
 
@@ -2636,12 +2976,15 @@ def _redact_ops(
             else:
                 op.pop("person_name", None)
             _wt(op, wid)
-        elif k == "patch_meta" and not priv and p.user_id != prop_uid:
+        elif k == "patch_meta":
             el = item.get("allow_elastic")
             em: dict[str, JsonValue] = {"allow_elastic": el} if type(el) is bool else {}
-            red = red or ("note" in item)
-            nr: dict[str, JsonValue] = {"note_redacted": True} if "note" in item else {}
-            op = {"op": "patch_meta", **nr, **em}
+            if priv or p.user_id == prop_uid:
+                if isinstance(nt := item.get("note"), str):
+                    em["note"] = nt
+            elif "note" in item:
+                red, em["note_redacted"] = True, True
+            op = {"op": "patch_meta", **em}
         elif not priv and k != "patch_meta" and k not in _SAFE_OPS:
             red, op = True, {"op": str(k), "redacted": True}
         out.append(op)
@@ -4092,6 +4435,36 @@ def _cross_info(
     req_mgr = cross and app_mode == cp.ApprovalMode.MANAGER_ROUTED
     mgr_nm = mgr_names.get(emp.id) if cross else None
     return cross, can_view_employee(p, emp), req_mgr, mgr_nm
+
+
+def require_visible_candidate(
+    principal: Principal,
+    session: Session,
+    goal_id: UUID,
+    employee_id: UUID,
+    *,
+    is_authorized_global_planner: bool = False,
+) -> om.Employee:
+    """Verify an active org employee exists and is within principal's visible candidate scope."""
+    vis, oid = _setup(principal, session, None), principal.org_id
+    if not session.exec(
+        select(cm.CollabGoal.id).where(
+            cm.CollabGoal.org_id == oid, cm.CollabGoal.id == goal_id
+        )
+    ).one_or_none():
+        raise commit_gate.CollabNotFound()
+    emp = session.exec(
+        select(om.Employee).where(
+            om.Employee.org_id == oid, om.Employee.id == employee_id
+        )
+    ).one_or_none()
+    if (
+        emp is None
+        or emp.employment_status != om.EmploymentStatus.ACTIVE
+        or not _can(principal, vis, emp, is_authorized_global_planner)
+    ):
+        raise HTTPException(422, tr("存在不可见或已离职的成员，请重新选择"))
+    return emp
 
 
 def list_work_candidates(

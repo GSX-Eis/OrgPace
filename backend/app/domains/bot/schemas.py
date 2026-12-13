@@ -394,6 +394,15 @@ class PlanChangeCard(BaseModel):
     before_end_date: date | None = None
     after_end_date: date | None = None
     affected_people: list[str] = Field(default_factory=list)
+    consent_people: list[str] = Field(default_factory=list)
+    notice_only_people: list[str] = Field(default_factory=list)
+    candidate_ids: list[UUID] = Field(default_factory=list)
+    stuck_action: Literal["add_person", "delay_next_stage"] | None = None
+    change_kind: (
+        Literal["add_person", "replace_person", "remove_person", "delay_next_stage"]
+        | None
+    ) = None
+    replace_employee_ids: list[UUID] = Field(default_factory=list)
     target_work_id: UUID | None = None
     status: Literal["pending", "confirmed", "cancelled", "stale"] = "pending"
     result: str | None = None
