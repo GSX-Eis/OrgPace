@@ -616,7 +616,7 @@ EN: dict[str, str] = {
     "无权查看或排定该计划候选人": "You do not have permission to view or schedule candidates for this plan",
     "每周投入比例需在 1% 到 100% 之间": "Weekly allocation percentage must be between 1% and 100%",
     "未找到工作项": "Work item not found",
-    "联动提议组请通过原整组确认入口提交，暂不支持拆单物化": "Linked proposal groups must be submitted via the original group confirmation flow; partial materialization is not supported",
+    "一起调整的方案请通过原确认入口提交，暂不支持拆开处理": "Coordinated plan changes must be submitted via the original confirmation flow; separate handling is not supported",
     "未找到可物化的新建计划草稿": "New plan draft for materialization was not found",
     "新建草稿物化暂不支持操作: {op_name}": "Unsupported operation for new draft materialization: {op_name}",
     "未核实": "Unverified",

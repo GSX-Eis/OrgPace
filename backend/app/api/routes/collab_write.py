@@ -55,7 +55,7 @@ class PatchProposeInput(BaseModel):
     @pydantic.model_validator(mode="after")
     def _check_goal_target(self) -> PatchProposeInput:
         if (self.goal_id is None) == (self.new_goal is None):
-            raise ValueError(tr("必须且只能提供已有目标或新建目标草稿"))
+            raise ValueError(tr("必须且只能提供已有计划或新建计划草稿"))
         return self
 
 
