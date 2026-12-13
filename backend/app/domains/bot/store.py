@@ -254,13 +254,18 @@ def list_unsubmitted_collab_drafts(
 def bind_session_goal(
     db: Session, principal: Principal, card_id: UUID, goal_id: UUID
 ) -> UUID | None:
-    """Bind owning BotSession to materialized goal_id if unset."""
+    """Bind owning BotSession to materialized goal_id if unset or already matching."""
     if not (hits := _scoped_collab_cards(db, principal, card_id)):
         return None
-    if (sess := db.get(BotSession, hits[0][0])) is not None and sess.goal_id is None:
+    sid = hits[0][0]
+    if (sess := db.get(BotSession, sid)) is None or (
+        sess.goal_id is not None and sess.goal_id != goal_id
+    ):
+        return None
+    if sess.goal_id is None:
         sess.goal_id = goal_id
         db.add(sess)
-    return hits[0][0]
+    return sid
 
 
 def list_messages(

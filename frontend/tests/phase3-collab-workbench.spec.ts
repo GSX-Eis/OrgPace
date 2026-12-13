@@ -143,15 +143,17 @@ test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", a
   const empB1 = accounts.find((r) => r.employee_code === "B1")!
   const empB2 = accounts.find((r) => r.employee_code === "B2")!
 
-  await post(
-    `${base}/role-grants`,
-    {
-      user_id: mgrB.account!.user_id,
-      role: "dept_manager",
-      department_id: mgrB.department!.id,
-    },
-    admin.access_token,
-  )
+  for (const mgr of [empA, mgrB]) {
+    await post(
+      `${base}/role-grants`,
+      {
+        user_id: mgr.account!.user_id,
+        role: "dept_manager",
+        department_id: mgr.department!.id,
+      },
+      admin.access_token,
+    )
+  }
 
   for (const person of [empB1, empB2]) {
     await post(

@@ -12135,6 +12135,10 @@ export type collabListCollabGoalsData = {
      * Status
      */
     status?: GoalStatus | null
+    /**
+     * Include Bot Drafts
+     */
+    include_bot_drafts?: boolean
   }
   url: "/api/v1/orgs/{org_id}/collab/goals"
 }

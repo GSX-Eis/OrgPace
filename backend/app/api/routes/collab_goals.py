@@ -21,11 +21,14 @@ router = APIRouter(prefix="/orgs/{org_id}/collab", tags=["collab"])
 
 @router.get("/goals")
 def list_collab_goals(
-    principal: OrgPrincipalDep, session: SessionDep, status: cm.GoalStatus | None = None
+    principal: OrgPrincipalDep,
+    session: SessionDep,
+    status: cm.GoalStatus | None = None,
+    include_bot_drafts: bool = False,
 ) -> list[queries.GoalSummary]:
     bot_drafts = (
         bot_store.list_unsubmitted_collab_drafts(session, principal)
-        if status is None or status == cm.GoalStatus.DRAFT
+        if include_bot_drafts and status in (None, cm.GoalStatus.DRAFT)
         else ()
     )
     return queries.list_goals(principal, session, status=status, bot_drafts=bot_drafts)
@@ -178,6 +181,17 @@ def preview_collab_draft_card(
     principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
 ) -> queries.PatchPreviewOut | queries.PatchGroupPreviewOut:
     _, card, draft_pl = resolve_collab_draft_card(principal, session, card_id)
+    if (
+        mat_gid := queries.find_materialized_draft_goal_id(principal, session, card_id)
+    ) is not None:
+        raise HTTPException(
+            409,
+            {
+                "code": "draft_card_already_materialized",
+                "message": "该草稿卡已物化为项目，请直接编辑并提交该项目",
+                "goal_id": str(mat_gid),
+            },
+        )
     single, group_in = queries.resolve_draft_card_request(
         principal, session, card, draft_pl
     )

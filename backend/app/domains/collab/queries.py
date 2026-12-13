@@ -7,10 +7,12 @@ from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict
 from datetime import date, datetime
+from hashlib import sha256
 from typing import Any, Literal, cast
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import pydantic
+import sqlalchemy as sa
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool
 from sqlmodel import Session, col, select
@@ -653,6 +655,21 @@ def _load_goal_aux(
     return wm, pc, ov
 
 
+def _extract_draft_new_goal(
+    dpl: Mapping[str, Any],
+) -> tuple[Any, list[Any]]:
+    if dpl.get("new_goal") is not None:
+        r = dpl.get("ops")
+        return dpl.get("new_goal"), r if isinstance(r, list) else []
+    ms = dpl.get("members")
+    if isinstance(ms, list):
+        for m in ms:
+            if isinstance(m, Mapping) and m.get("new_goal") is not None:
+                r = m.get("ops")
+                return m.get("new_goal"), r if isinstance(r, list) else []
+    return None, []
+
+
 def _bot_draft_summary(
     p: Principal,
     u_map: Mapping[UUID, om.Employee | None],
@@ -661,21 +678,12 @@ def _bot_draft_summary(
     ts: datetime,
     dpl: Mapping[str, Any],
 ) -> GoalSummary | None:
-    ms = dpl.get("members")
-    m_ng = next(
-        (
-            m.get("new_goal")
-            for m in (ms if isinstance(ms, list) else [])
-            if isinstance(m, Mapping)
-        ),
-        None,
-    )
+    raw_ng, ops = _extract_draft_new_goal(dpl)
     try:
-        ng = commit_gate.NewGoalDraftInput.model_validate(dpl.get("new_goal") or m_ng)
+        ng = commit_gate.NewGoalDraftInput.model_validate(raw_ng)
     except pydantic.ValidationError:
         return None
     emp = u_map.get(p.user_id) if p.user_id else None
-    ops = r if isinstance(r := dpl.get("ops"), list) else []
     st_n = int(any(isinstance(o, Mapping) and o.get("op") == "add_work" for o in ops))
     d = ng.model_dump() | {"id": bot_draft_goal_id(p.org_id, cid), "revision": 1}
     d |= {"title": sanitize_collab_display(ng.title), "status": cm.GoalStatus.DRAFT}
@@ -921,10 +929,40 @@ def get_goal_detail(
             seen_c.add(c.work_id)
             cmts_out.append(GoalCommitmentOut(work_id=c.work_id, person_redacted=True))
 
+    def _hide(val: Any) -> bool:
+        uid = commit_gate._opt_uuid(val)
+        return uid is not None and not _can(principal, vis, emps.get(uid), gp)
+
+    def _mask(it: Any, fks: tuple[str, ...]) -> Any:
+        nonlocal red
+        bad = [k for k in fks if _hide(it.get(k))] if isinstance(it, Mapping) else []
+        if not bad:
+            return it
+        red = True
+        return dict(it) | dict.fromkeys(bad, None) | {"person_redacted": True}
+
+    def _redact_spec(spec: Mapping[str, Any] | None) -> dict[str, JsonValue] | None:
+        if not spec:
+            return None
+        out = dict(_mask(spec, ("candidate_id",)))
+        for k, fks in (
+            ("assignments", ("employee_id",)),
+            ("relations", ("source_id", "target_id")),
+        ):
+            if isinstance(arr := out.get(k), list):
+                out[k] = [_mask(it, fks) for it in arr]
+        return cast(dict[str, JsonValue], out)
+
+    w_out = tuple(
+        GoalWorkOut.model_validate(w).model_copy(
+            update={"draft_spec": _redact_spec(w.draft_spec)}
+        )
+        for w in works
+    )
     gd: dict[str, Any] = {**summary.model_dump(), "visibility_mode": vis}
     gd |= {"has_redacted_cross_department": red}
     gd["stages"] = _project_stages(goal, works)
-    gd["works"] = tuple(GoalWorkOut.model_validate(w) for w in works)
+    gd["works"] = w_out
     gd["relations"], gd["commitments"] = tuple(rels_out), tuple(cmts_out)
     return GoalDetail(**gd)
 
@@ -1006,9 +1044,12 @@ def _upsert_node(
         raise HTTPException(status_code=422, detail="阶段与工作项类型不可混改")
     data = item.model_dump(exclude={"id"}) | {"title": ttl}
     if not is_st:
-        for k in ("required_capabilities", "draft_spec"):
-            if data.get(k) is None:
-                data.pop(k, None)
+        if "draft_spec" not in item.model_fields_set:
+            data.pop("draft_spec", None)
+        if "required_capabilities" not in item.model_fields_set:
+            data.pop("required_capabilities", None)
+        elif data.get("required_capabilities") is None:
+            data["required_capabilities"] = []
     if ex is None:
         if item.id is not None and db.get(cm.CollabWork, item.id) is not None:
             raise HTTPException(status_code=409, detail="工作项标识已存在")
@@ -1021,6 +1062,46 @@ def _upsert_node(
         row = ex
     w_map[row.id] = row
     db.add(row)
+
+
+def _delete_work_subtree(
+    db: Session,
+    w_map: dict[UUID, cm.CollabWork],
+    del_sids: set[UUID],
+    del_wids: set[UUID],
+) -> None:
+    if any((s := w_map.get(i)) is not None and not s.is_stage for i in del_sids):
+        raise HTTPException(status_code=422, detail="指定删除的阶段标识无效")
+    if any((w := w_map.get(i)) is not None and w.is_stage for i in del_wids):
+        raise HTTPException(status_code=422, detail="请使用 delete_stage_ids 删除阶段")
+    gone = del_sids | del_wids
+    while extra := {
+        k for k, v in w_map.items() if k not in gone and v.parent_work_id in gone
+    }:
+        gone |= extra
+    rem = [w_map.pop(i) for i in gone if i in w_map]
+    while rem:
+        leaves = [w for w in rem if not any(c.parent_work_id == w.id for c in rem)]
+        for w in leaves or rem:
+            db.delete(w)
+        if not leaves:
+            break
+        db.flush()
+        rem = [w for w in rem if w not in leaves]
+
+
+def _validate_work_tree(w_map: Mapping[UUID, cm.CollabWork]) -> None:
+    for w in w_map.values():
+        if w.is_stage and w.parent_work_id is not None:
+            raise HTTPException(status_code=422, detail="阶段不能挂载在其他工作项下")
+        cur, seen = w.parent_work_id, {w.id}
+        while cur is not None:
+            if cur in seen:
+                raise HTTPException(status_code=422, detail="工作项层级存在循环引用")
+            if cur not in w_map:
+                raise HTTPException(status_code=422, detail="所属父工作项或阶段不存在")
+            seen.add(cur)
+            cur = w_map[cur].parent_work_id
 
 
 def update_goal(
@@ -1054,24 +1135,16 @@ def update_goal(
         raise HTTPException(status_code=422, detail="结束日期不能早于开始日期")
     wq = select(CW).where(CW.org_id == oid, CW.goal_id == goal_id).with_for_update()
     w_map = {w.id: w for w in session.exec(wq).all()}
-    del_sids = set(body.delete_stage_ids)
-    for sid in del_sids:
-        if (st := w_map.pop(sid, None)) is not None:
-            if not st.is_stage:
-                raise HTTPException(status_code=422, detail="指定删除的阶段标识无效")
-            session.delete(st)
-    for wid in [
-        *body.delete_work_ids,
-        *(k for k, v in w_map.items() if v.parent_work_id in del_sids),
-    ]:
-        if (w := w_map.pop(wid, None)) is not None:
-            session.delete(w)
+    _delete_work_subtree(
+        session, w_map, set(body.delete_stage_ids), set(body.delete_work_ids)
+    )
     nodes: Sequence[StageUpsertInput | WorkUpsertInput] = [
         *body.upsert_stages,
         *body.upsert_works,
     ]
     for item in nodes:
         _upsert_node(session, oid, goal_id, w_map, item)
+    _validate_work_tree(w_map)
     stages = [s for s in w_map.values() if s.is_stage]
     bad = [
         {
@@ -1114,6 +1187,32 @@ def update_goal(
     return get_goal_detail(principal, session, goal_id)
 
 
+def draft_card_lock(db: Session, oid: UUID, card_id: UUID) -> None:
+    if db.get_bind().dialect.name != "postgresql":
+        return
+    lk = int.from_bytes(
+        sha256(f"dc-card:{oid}:{card_id}".encode()).digest()[:8], "big", signed=True
+    )
+    db.execute(sa.text("SELECT pg_advisory_xact_lock(:k)"), {"k": lk})
+
+
+def find_materialized_draft_goal_id(
+    principal: Principal, session: Session, card_id: UUID
+) -> UUID | None:
+    oid = principal.org_id
+    det_gid = bot_draft_goal_id(oid, card_id)
+    ex = session.exec(
+        select(cm.CollabGoal).where(
+            cm.CollabGoal.org_id == oid, cm.CollabGoal.id == det_gid
+        )
+    ).one_or_none()
+    if ex is None:
+        return None
+    if not can_manage_goal(principal, ex, _people(session, oid)[1]):
+        raise cp.CollabForbidden("无权访问该草稿计划")
+    return det_gid
+
+
 def materialize_bot_draft(
     principal: Principal,
     session: Session,
@@ -1124,22 +1223,45 @@ def materialize_bot_draft(
     """Materialize an unsubmitted bot draft card into a DRAFT CollabGoal."""
     vis = _setup(principal, session, None)
     _require_goal_creator(principal)
-    oid, CG, CW = principal.org_id, cm.CollabGoal, cm.CollabWork
+    oid, CG, CW, CP = principal.org_id, cm.CollabGoal, cm.CollabWork, cm.CollabPatch
+    draft_card_lock(session, oid, card_id)
+    fgid = uuid5(NAMESPACE_URL, f"orgpace-draft-card-group:{oid}:{card_id}")
+    fpid = commit_gate._draft_card_patch_uuid(oid, card_id)
+    _, u_map = _people(session, oid)
+    for p_row in session.exec(
+        select(CP).where(
+            CP.org_id == oid, (CP.id == fpid) | (CP.patch_group_id == fgid)
+        )
+    ).all():
+        if p_row.status == cm.PatchStatus.COMMITTED and p_row.goal_id is not None:
+            ex_g = session.exec(
+                select(CG).where(CG.org_id == oid, CG.id == p_row.goal_id)
+            ).one_or_none()
+            if ex_g is not None:
+                if not can_manage_goal(principal, ex_g, u_map):
+                    raise cp.CollabForbidden("无权访问该草稿计划")
+                return _gsum(ex_g, principal, vis, u_map, False)[0]
+        if p_row.status in (cm.PatchStatus.PENDING, cm.PatchStatus.COMMITTED):
+            raise commit_gate.PatchConflict(
+                "Draft card patch has already been finalized"
+            )
     single, group = resolve_draft_card_request(principal, session, card, draft_pl)
     tgid, ng, ops = single[:3] if single else (None, None, [])
     if group is not None:
-        m = next((x for x in group.members if x.new_goal is not None), None)
+        new_ms = [x for x in group.members if x.new_goal is not None]
+        if len(new_ms) > 1:
+            raise HTTPException(status_code=422, detail="暂不支持一次物化多个新建计划")
+        m = new_ms[0] if new_ms else None
         ng, ops = (m.new_goal, m.ops) if m else (None, [])
         tgid = (
             None if m else next((x.goal_id for x in group.members if x.goal_id), None)
         )
-    _, u_map = _people(session, oid)
     det_gid = bot_draft_goal_id(oid, card_id)
     if (lk := det_gid if ng is not None else tgid) is None:
         raise commit_gate.CollabNotFound("未找到可物化的新建计划草稿")
     ex = session.exec(select(CG).where(CG.org_id == oid, CG.id == lk)).one_or_none()
     if ex is not None:
-        if ng is not None and not can_manage_goal(principal, ex, u_map):
+        if not can_manage_goal(principal, ex, u_map):
             raise cp.CollabForbidden("无权访问该草稿计划")
         s = _gsum(ex, principal, vis, u_map, False)[0]
         return (
@@ -1157,60 +1279,89 @@ def materialize_bot_draft(
     )
     dec = patch_codec.decode_patch(ops)
     aw: dict[str, list[dict[str, JsonValue]]] = defaultdict(list)
-    for op in dec.ops:
-        if isinstance(op, sc.UpsertCommitment):
-            c = op.commitment
-            d = asdict(c) | {
-                "employee_id": c.person_id,
-                "start_date": str(c.start_date),
-                "end_date": str(c.end_date),
-            }
-            aw[c.work_id].append(
-                {
-                    k: d[k]
-                    for k in (
-                        "employee_id",
-                        "allocation_percent",
-                        "start_date",
-                        "end_date",
-                        "role_in_work",
-                    )
-                }
-            )
+    ar: dict[str, list[dict[str, JsonValue]]] = defaultdict(list)
     wmap = {
         o.work.work_id: commit_gate._opt_uuid(o.work.work_id) or uuid4()
         for o in dec.ops
         if isinstance(o, sc.AddWork)
     }
-    wf = (
-        "title",
-        "deliverable",
-        "window_start",
-        "window_end",
-        "headcount",
-        "allocation_percent",
-    )
+    w_deps: list[Any] = []
+    for op in dec.ops:
+        if isinstance(op, sc.UpsertCommitment):
+            c = op.commitment
+            aw[c.work_id].append(
+                {
+                    "employee_id": c.person_id,
+                    "allocation_percent": c.allocation_percent,
+                    "start_date": str(c.start_date),
+                    "end_date": str(c.end_date),
+                    "role_in_work": c.role_in_work,
+                }
+            )
+        elif isinstance(op, sc.AddRelation):
+            r = op.relation
+            if r.relation_type == "work_dependency":
+                w_deps.append(r)
+            elif rwid := r.work_id:
+                ar[rwid].append(
+                    {
+                        "relation_type": r.relation_type,
+                        "kind": r.kind,
+                        "source_id": r.source_id,
+                        "target_id": r.target_id,
+                    }
+                )
+        elif not isinstance(op, sc.AddWork):
+            raise HTTPException(
+                status_code=422, detail=f"新建草稿物化暂不支持操作: {type(op).__name__}"
+            )
     for idx, op in enumerate(dec.ops):
         if isinstance(op, sc.AddWork):
-            w, asg = op.work, aw.get(op.work.work_id)
-            kw: dict[str, Any] = {k: getattr(w, k) for k in wf}
-            kw |= {
-                "id": wmap[w.work_id],
-                "org_id": oid,
-                "goal_id": det_gid,
-                "sort_order": idx,
+            w = op.work
+            spec: dict[str, JsonValue] = {
+                k: cast(list[JsonValue], v)
+                for k, v in (
+                    ("assignments", aw.get(w.work_id)),
+                    ("relations", ar.get(w.work_id)),
+                )
+                if v
             }
-            kw["parent_work_id"] = (
-                wmap.get(w.parent_work_id) if w.parent_work_id else None
+            session.add(
+                CW(
+                    id=wmap[w.work_id],
+                    org_id=oid,
+                    goal_id=det_gid,
+                    sort_order=idx,
+                    title=w.title,
+                    deliverable=w.deliverable,
+                    window_start=w.window_start,
+                    window_end=w.window_end,
+                    headcount=w.headcount,
+                    allocation_percent=w.allocation_percent,
+                    parent_work_id=wmap.get(w.parent_work_id)
+                    if w.parent_work_id
+                    else None,
+                    work_kind=cm.WorkKind(str(w.work_kind)),
+                    required_capabilities=[
+                        cast(dict[str, JsonValue], asdict(k))
+                        for k in w.required_capabilities
+                    ],
+                    draft_spec=spec or None,
+                )
             )
-            kw["work_kind"] = cm.WorkKind(str(w.work_kind))
-            kw["required_capabilities"] = [
-                cast(dict[str, JsonValue], asdict(k)) for k in w.required_capabilities
-            ]
-            kw["draft_spec"] = (
-                {"assignments": cast(list[JsonValue], asg)} if asg else None
+    session.flush()
+    for r in w_deps:
+        if (sw := wmap.get(r.source_id)) and (tw := wmap.get(r.target_id)):
+            session.add(
+                cm.CollabRelation(
+                    org_id=oid,
+                    goal_id=det_gid,
+                    relation_kind=cm.RelationKind.WORK_DEPENDENCY,
+                    source_work_id=sw,
+                    target_work_id=tw,
+                    dependency_kind=cm.DependencyKind(r.kind),
+                )
             )
-            session.add(CW(**kw))
     session.flush()
     return res.model_copy(update={"is_bot_draft": True, "draft_card_id": card_id})
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -933,19 +933,45 @@ def test_c1_to_c6_stage_patch_legacy_and_bot_drafts(
     ng_base = {
         k: gp[k] for k in ("target_start", "target_end", "context_department_id")
     }
+    w1b, w2b = str(u()), str(u())
+    ea, eb1 = str(env.refs["emp_a"].eid), str(env.refs["emp_b1"].eid)
+
+    def aw(i: str) -> dict[str, Any]:
+        return {
+            "op": "add_work",
+            "work": base | {"work_id": i, "goal_id": "new", "deliverable": ""},
+        }
+
+    def ar(rt: str, s: str, t: str, k: str, w: str | None = None) -> dict[str, Any]:
+        return {
+            "op": "add_relation",
+            "relation": {
+                "relation_id": str(u()),
+                "relation_type": rt,
+                "source_id": s,
+                "target_id": t,
+                "kind": k,
+                "work_id": w,
+            },
+        }
+
     dpl = {
         "new_goal": ng_base | {"title": "B"},
         "ops": [
-            {
-                "op": "add_work",
-                "work": base
-                | {"work_id": str(u()), "goal_id": "new", "deliverable": ""},
-            }
+            aw(w1b),
+            aw(w2b),
+            ar("work_dependency", w1b, w2b, "finish_to_start"),
+            ar(
+                "person_collaboration",
+                ea,
+                str(env.refs["emp_asub"].eid),
+                "handoff",
+                w1b,
+            ),
         ],
         "allow_elastic": False,
     }
     cur_scp = bot_store.session_scope(db, p_ow)
-    scp = {**cur_scp, "is_org_admin": True}
     crd = {
         "type": "capacity_card",
         "kind": "collab_patch",
@@ -957,9 +983,25 @@ def test_c1_to_c6_stage_patch_legacy_and_bot_drafts(
         db,
         bs,
         "assistant",
-        {"messages": [crd], "collab_draft_payloads": {str(cid): dpl}, "scope": scp},
+        {
+            "messages": [crd],
+            "collab_draft_payloads": {str(cid): dpl},
+            "scope": cur_scp | {"is_org_admin": True},
+        },
     )
     dg = queries.bot_draft_goal_id(env.oid, cid)
+
+    def pt(body: dict[str, Any], h: dict[str, str] = ow.hdr) -> httpx.Response:
+        return client.patch(f"{env.url}/goals/{gid}", headers=h, json=body)
+
+    def dc(ep: str) -> httpx.Response:
+        return client.post(f"{env.url}/draft-cards/{cid}/{ep}", headers=ow.hdr)
+
+    def wl() -> dict[str, Any]:
+        return _get(
+            client, env, "owner", "/outputs/workload", window_start=w1, window_end=w1e
+        ).json()
+
     try:
         for hdr, code in (
             (env.refs["emp_a"].hdr, 403),
@@ -970,16 +1012,15 @@ def test_c1_to_c6_stage_patch_legacy_and_bot_drafts(
                 assert (
                     client.get(f"{env.url}/goals/{gid}", headers=hdr).status_code == 403
                 )
-            assert (
-                client.patch(
-                    f"{env.url}/goals/{gid}", headers=hdr, json={"title": "X"}
-                ).status_code
-                == code
-            )
+            assert pt({"title": "X"}, hdr).status_code == code
         assert str(gid) not in {
             x["id"] for x in client.get(f"{env.url}/goals", headers=mgr_b.hdr).json()
         }
-        oe = (W2_E + timedelta(days=7)).isoformat()
+        assert (
+            str(gid)
+            not in _get(client, env, "owner", "/outputs/schedule").json()["goal_titles"]
+        )
+        wl0, oe = wl(), (W2_E + timedelta(days=7)).isoformat()
         s1 = {
             "id": str(sid),
             "title": "S1",
@@ -988,45 +1029,94 @@ def test_c1_to_c6_stage_patch_legacy_and_bot_drafts(
             "window_end": oe,
             "sort_order": 0,
         }
-        r422 = client.patch(
-            f"{env.url}/goals/{gid}", headers=ow.hdr, json={"upsert_stages": [s1]}
-        )
+        r422 = pt({"upsert_stages": [s1]})
         assert (
             r422.status_code == 422
             and r422.json()["detail"]["code"] == "stage_window_out_of_bounds"
         )
+        asg = {
+            "employee_id": eb1,
+            "allocation_percent": 20,
+            "start_date": w1,
+            "end_date": w1e,
+            "role_in_work": "execution",
+        }
+        rl = {
+            "relation_type": "person_collaboration",
+            "kind": "handoff",
+            "source_id": ea,
+            "target_id": eb1,
+        }
         wk = base | {
             "id": str(wid),
             "parent_work_id": str(sid),
             "allocation_percent": 40,
-            "draft_spec": {"candidate_id": str(env.refs["emp_a"].eid)},
-        }
-        ok = client.patch(
-            f"{env.url}/goals/{gid}",
-            headers=ow.hdr,
-            json={
-                "upsert_stages": [s1],
-                "extend_project_dates": True,
-                "upsert_works": [wk],
+            "required_capabilities": [{"key": "nere2532_cap", "minimum_level": ""}],
+            "draft_spec": {
+                "candidate_id": eb1,
+                "assignments": [asg],
+                "relations": [rl],
             },
+        }
+        ok = pt(
+            {"upsert_stages": [s1], "extend_project_dates": True, "upsert_works": [wk]}
         )
         assert ok.status_code == 200 and (
             ok.json()["target_end"],
             ok.json()["rejection_mode"],
         ) == (oe, "all_or_nothing")
         assert ok.json()["stages"][0]["work_ids"] == [str(wid)]
-        assert str(dg) not in {
-            x["id"] for x in _get(client, env, "owner", "/goals").json()
-        }
+        ds = next(x for x in ok.json()["works"] if x["id"] == str(wid))["draft_spec"]
+        assert ok.json()["has_redacted_cross_department"] is True
+        assert ds["candidate_id"] is None and ds["person_redacted"] is True
         assert (
-            client.post(
-                f"{env.url}/draft-cards/{cid}/materialize", headers=ow.hdr
+            ds["assignments"][0]["employee_id"] is None
+            and ds["assignments"][0]["person_redacted"] is True
+        )
+        assert (
+            ds["relations"][0]["source_id"] == ea
+            and ds["relations"][0]["target_id"] is None
+            and ds["relations"][0]["person_redacted"] is True
+        )
+        wl1 = wl()
+        assert (
+            wl1["person_weeks"] == wl0["person_weeks"]
+            and wl1["capability_bottlenecks"] == wl0["capability_bottlenecks"]
+        )
+        c_id = u()
+        assert (
+            pt(
+                {"upsert_works": [base | {"id": str(c_id), "parent_work_id": str(wid)}]}
             ).status_code
-            == 404
+            == 200
         )
+        assert (
+            pt({"upsert_works": [wk | {"parent_work_id": str(c_id)}]}).status_code
+            == 422
+        )
+        assert pt({"delete_work_ids": [str(sid)]}).status_code == 422
+        clr = pt({"upsert_works": [wk | {"draft_spec": None}]})
+        assert (
+            clr.status_code == 200
+            and next(x for x in clr.json()["works"] if x["id"] == str(wid))[
+                "draft_spec"
+            ]
+            is None
+        )
+        rem = pt({"delete_stage_ids": [str(sid)]})
+        assert rem.status_code == 200 and {str(sid), str(wid), str(c_id)}.isdisjoint(
+            {x["id"] for x in rem.json()["works"]}
+        )
+        assert str(dg) not in {
+            x["id"]
+            for x in _get(
+                client, env, "owner", "/goals", include_bot_drafts=True
+            ).json()
+        }
+        assert dc("materialize").status_code == 404
         db.exec(
-            bm.BotMessage.__table__.delete().where(bm.BotMessage.session_id == bs.id)  # type: ignore[attr-defined]
-        )
+            bm.BotMessage.__table__.delete().where(bm.BotMessage.session_id == bs.id)
+        )  # type: ignore[attr-defined]
         bot_store.append_message(
             db,
             bs,
@@ -1038,12 +1128,43 @@ def test_c1_to_c6_stage_patch_legacy_and_bot_drafts(
             },
         )
         db.commit()
+        assert str(dg) not in {
+            x["id"] for x in _get(client, env, "owner", "/goals").json()
+        }
         assert any(
             x["id"] == str(dg) and x["is_bot_draft"]
-            for x in _get(client, env, "owner", "/goals").json()
+            for x in _get(
+                client, env, "owner", "/goals", include_bot_drafts=True
+            ).json()
         )
-        mat = client.post(f"{env.url}/draft-cards/{cid}/materialize", headers=ow.hdr)
-        assert mat.status_code == 200 and mat.json()["id"] == str(dg)
+        mat = dc("materialize")
+        assert (
+            mat.status_code == 200
+            and mat.json()["id"] == str(dg)
+            and dc("materialize").json()["id"] == str(dg)
+        )
+        det = _get(client, env, "owner", f"/goals/{dg}").json()
+        w1_ds = next(x["draft_spec"] for x in det["works"] if x.get("draft_spec"))
+        assert (
+            len(det["relations"]) == 1
+            and w1_ds["relations"][0]["relation_type"] == "person_collaboration"
+        )
+        for ep in ("preview", "submit"):
+            r_dup = dc(ep)
+            assert r_dup.status_code == 409 and r_dup.json()["detail"][
+                "goal_id"
+            ] == str(dg)
+        with pytest.raises(CollabForbidden):
+            queries.materialize_bot_draft(
+                p_ow,
+                db,
+                u(),
+                {},
+                {
+                    "goal_id": str(env.gb),
+                    "ops": [{"op": "remove_work", "work_id": str(u())}],
+                },
+            )
         db.expire_all()
         assert db.get_one(bm.BotSession, bs.id).goal_id == dg
         assert (
@@ -1058,6 +1179,7 @@ def test_c1_to_c6_stage_patch_legacy_and_bot_drafts(
         for t, c in (
             (bm.BotMessage, bm.BotMessage.session_id == bs.id),
             (bm.BotSession, bm.BotSession.id == bs.id),
+            (cm.CollabRelation, col(cm.CollabRelation.goal_id).in_([gid, dg])),
             (cm.CollabWork, col(cm.CollabWork.goal_id).in_([gid, dg])),
             (cm.CollabGoal, col(cm.CollabGoal.id).in_([gid, dg])),
             (AuditEvent, col(AuditEvent.target_id).in_([str(gid), str(dg)])),
@@ -1069,3 +1191,53 @@ def test_c1_to_c6_stage_patch_legacy_and_bot_drafts(
         ):
             db.exec(t.__table__.delete().where(c))  # type: ignore[attr-defined]
         db.commit()
+
+
+def test_grouped_draft_lists_new_plan_in_either_order() -> None:
+    p = Principal(ActorKind.USER, u(), u(), u(), True, frozenset())
+    old, ts = {"goal_id": str(u()), "ops": []}, datetime(2026, 12, 7, tzinfo=UTC)
+    w = {
+        "op": "add_work",
+        "work": {
+            "work_id": str(u()),
+            "title": "W",
+            "window_start": W1.isoformat(),
+            "window_end": W1_E.isoformat(),
+        },
+    }
+    new = {
+        "new_goal": {
+            "title": "New plan",
+            "target_start": W1.isoformat(),
+            "target_end": W1_E.isoformat(),
+        },
+        "ops": [w],
+    }
+    for members in ([old, new], [new, old]):
+        row = queries._bot_draft_summary(p, {}, u(), u(), ts, {"members": members})
+        assert row is not None and (row.title, row.stage_count) == ("New plan", 1)
+
+
+def test_binding_does_not_report_session_still_linked_to_other_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from app.domains.bot import store as bot_store
+
+    sid, first, second = u(), u(), u()
+    sess = SimpleNamespace(goal_id=first)
+
+    class _FakeDb:
+        def get(self, _model: Any, key: UUID) -> Any:
+            return sess if key == sid else None
+
+        def add(self, _obj: Any) -> None:
+            raise AssertionError("should not mutate bound session")
+
+    p = Principal(ActorKind.USER, u(), u(), u(), True, frozenset())
+    monkeypatch.setattr(
+        bot_store, "_scoped_collab_cards", lambda *a: [(sid, u(), None, {}, {})]
+    )
+    assert bot_store.bind_session_goal(_FakeDb(), p, u(), second) is None  # type: ignore[arg-type]
+    assert sess.goal_id == first

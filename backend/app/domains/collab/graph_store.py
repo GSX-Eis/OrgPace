@@ -609,6 +609,7 @@ def load_world_graph(
     extra_goal_windows: Sequence[tuple[date, date]] = (),
     exclude_draft_work_ids: Collection[UUID] = (),
     exclude_draft_commitment_ids: Collection[UUID] = (),
+    include_draft_goals: bool = True,
 ) -> sc.WorldGraph:
     """Assemble an immutable WorldGraph from tenant-scoped read-only queries."""
     CG, CW, CR = cm.CollabGoal, cm.CollabWork, cm.CollabRelation
@@ -622,6 +623,8 @@ def load_world_graph(
     g_rows: list[cm.CollabGoal] = []
     if goal_ids is None or len(goal_ids) > 0:
         gq = select(CG).where(CG.org_id == org_id)
+        if not include_draft_goals:
+            gq = gq.where(CG.status != cm.GoalStatus.DRAFT)
         gq = _win(gq, CG.target_start, CG.target_end, window_start, window_end)
         if goal_ids is not None:
             gq = gq.where(col(CG.id).in_(list(goal_ids)))
@@ -632,6 +635,8 @@ def load_world_graph(
     r_rows: list[cm.CollabRelation] = []
     if gids:
         wq = select(CW).where(CW.org_id == org_id, col(CW.goal_id).in_(gids))
+        if not include_draft_goals:
+            wq = wq.where(~col(CW.is_stage))
         wq = _win(wq, CW.window_start, CW.window_end, window_start, window_end)
         w_rows = list(session.exec(wq.order_by(col(CW.id))).all())
         rq = select(CR).where(CR.org_id == org_id, col(CR.goal_id).in_(gids))

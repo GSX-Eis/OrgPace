@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from hashlib import sha256
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 import pydantic
-import sqlalchemy as sa
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -138,11 +136,6 @@ def propose_collab_patch_group(
     return out
 
 
-def _draft_lock(session: SessionDep, key: str) -> None:
-    lk = int.from_bytes(sha256(key.encode()).digest()[:8], "big", signed=True)
-    session.execute(sa.text("SELECT pg_advisory_xact_lock(:k)"), {"k": lk})
-
-
 def _assert_draft_preview_ok(
     pv: queries.PatchPreviewOut | queries.PatchGroupPreviewOut,
 ) -> None:
@@ -169,12 +162,23 @@ def submit_collab_draft_card(
 ) -> queries.PatchOut | queries.PatchGroupOut:
     collab_settings.require_enabled(principal, session)
     _, card, draft_pl = resolve_collab_draft_card(principal, session, card_id)
+    queries.draft_card_lock(session, principal.org_id, card_id)
+    if (
+        mat_gid := queries.find_materialized_draft_goal_id(principal, session, card_id)
+    ) is not None:
+        raise HTTPException(
+            409,
+            {
+                "code": "draft_card_already_materialized",
+                "message": "该草稿卡已物化为项目，请直接编辑并提交该项目",
+                "goal_id": str(mat_gid),
+            },
+        )
     single, group_in = queries.resolve_draft_card_request(
         principal, session, card, draft_pl
     )
     if group_in is not None:
         oid = principal.org_id
-        _draft_lock(session, f"dc-grp:{oid}:{card_id}")
         fgid = uuid5(NAMESPACE_URL, f"orgpace-draft-card-group:{oid}:{card_id}")
         CG = cm.CollabPatch
         q = select(CG).where(CG.org_id == oid, CG.patch_group_id == fgid)
@@ -212,7 +216,6 @@ def submit_collab_draft_card(
         fixed_pid: UUID | None = None
         if ng is not None:
             oid, cg = principal.org_id, commit_gate
-            _draft_lock(session, f"dc:{oid}:{card_id}")
             fixed_pid = cg._draft_card_patch_uuid(oid, card_id)
             if (
                 ex := cg._lock_opt(session, cm.CollabPatch, oid, fixed_pid)

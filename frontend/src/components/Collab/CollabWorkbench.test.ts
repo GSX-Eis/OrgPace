@@ -424,6 +424,7 @@ st.goals = [
   { id: "P", title: "Project P", status: "active", can_manage: true, target_start: "2026-12-01", target_end: "2026-12-14" },
   { id: "Q", title: "Project Q", status: "active", can_manage: true, target_start: "2026-12-01", target_end: "2026-12-14" },
   { id: "R", title: "Project R", status: "active", can_manage: true, target_start: "2026-12-01", target_end: "2026-12-14" },
+  { id: "D", title: "Bot Draft", status: "draft", can_manage: true, is_bot_draft: true, target_start: "2026-12-01", target_end: "2026-12-14" },
 ];
 st.sched = { visibility_mode: "open", goals: [{ goal_id: "P", target_start: "2026-12-01", target_end: "2026-12-14", milestone_start: "2026-12-01", milestone_end: "2026-12-10", works: [] }] };
 st.failDetailsFor = new Set(["Q"]);
