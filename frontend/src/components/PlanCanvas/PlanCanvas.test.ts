@@ -26,14 +26,14 @@ const baseG = { description: "", priority: 0, origin: "web", revision: 1, create
   availFetching: false,
 };
 mockData.workCands.candidates = mockData.workCands.recommended;
-let activeGoalDetail = mockData.detail, detailState = { isPending: false, isError: false, error: null }, updateGoalHandler = null, sideMessages = [], botTurnHandler = null, applyAiHandler = null;
+let activeGoalDetail = mockData.detail, detailState = { isPending: false, isError: false, error: null }, updateGoalHandler = null, sideMessages = [], botTurnHandler = null, applyAiHandler = null, uploadAttHandler = null;
 mock.module("@tanstack/react-query", () => ({
   ...RQ,
   useQueryClient: () => ({ invalidateQueries: async (arg) => calls.inv.push(arg), setQueryData: (k, u) => { if (Array.isArray(k) && k[0] === "plan-side-chat-messages") sideMessages = typeof u === "function" ? u(sideMessages) : u; } }),
   useQuery: (o) => o.queryKey[0] === "plan-side-chat-session" ? { isPending: false, isError: false, data: "side-sess-1" } : o.queryKey[0] === "plan-side-chat-messages" ? { isPending: false, isError: false, data: sideMessages } : o.queryKey[2] === "goals" ? (calls.listQueries.push(o), { isPending: false, isError: false, data: mockData.goals, refetch: async () => {} }) : o.queryKey[2] === "goal" && o.queryKey[4] === "available-people" ? { isPending: false, isFetching: Boolean(mockData.availFetching), isError: false, data: o.enabled ? mockData.availPeople : undefined } : o.queryKey[2] === "goal" && o.queryKey[4] === "work-candidates" ? { isPending: false, isError: false, data: mockData.workCands } : o.queryKey[2] === "goal" ? (calls.detailQueries.push(o), { ...(detailState.isError ? { ...detailState, data: undefined } : { isPending: false, isError: false, data: activeGoalDetail }), refetch: async () => {} }) : { isPending: false, isError: false, data: undefined },
-  useMutation: (o) => ({ isPending: false, mutate: async (arg) => { o.onMutate?.(arg); try { const r = await o.mutationFn(arg); await o.onSuccess?.(r, arg); } catch (e) { o.onError?.(e, arg); } finally { o.onSettled?.(); } } }),
+  useMutation: (o) => { const run = async (arg) => { o.onMutate?.(arg); try { const r = await o.mutationFn(arg); await o.onSuccess?.(r, arg); return r; } catch (e) { o.onError?.(e, arg); throw e; } finally { o.onSettled?.(); } }; return { isPending: false, mutateAsync: run, mutate: (arg) => { void run(arg).catch(() => {}); } }; },
 }));
-mock.module("@/client", () => ({ ...CL, BotService: { createSession: async (req) => (calls.botSession.push(req), { data: { session_id: "bot-sess-1" } }), listMessages: async () => ({ data: sideMessages }), uploadAttachment: async () => ({ data: { id: "att-1", filename: "a.txt", size_bytes: 10, content_type: "text/plain" } }), downloadAttachment: async () => ({ data: new Blob() }) }, CollabService: { listCollabGoals: async (req) => (calls.listReq.push(req), { data: mockData.goals }), createCollabGoal: async ({ body }) => (calls.create.push(body), { data: { ...body, id: "g-created", status: "draft", revision: 1, created_at: "2026-12-13" } }), materializeCollabDraftCard: async ({ path }) => (calls.materialize.push(path.card_id), { data: { id: "g-mat-1", status: "draft" } }), getCollabGoalDetail: async (req) => (calls.detailReq.push(req), { data: activeGoalDetail }), updateCollabGoal: async (req) => (calls.update.push(req.body), updateGoalHandler ? updateGoalHandler(req.body) : { data: activeGoalDetail }), applyPlanAiChanges: async (req) => (calls.applyAi.push(req.body), applyAiHandler ? applyAiHandler(req.body) : { data: { status: req.body.action === "cancel" ? "cancelled" : "confirmed", goal: activeGoalDetail, highlighted_work_ids: [] } }), listAvailablePeople: async (req) => (calls.availReq.push(req), { data: mockData.availPeople }), listWorkCandidates: async (req) => (calls.candidatesReq.push(req), { data: mockData.workCands }) } }));
+mock.module("@/client", () => ({ ...CL, BotService: { createSession: async (req) => (calls.botSession.push(req), { data: { session_id: "bot-sess-1" } }), listMessages: async () => ({ data: sideMessages }), uploadAttachment: async (req) => uploadAttHandler ? uploadAttHandler(req) : ({ data: { id: "att-1", filename: "a.txt", size_bytes: 10, content_type: "text/plain" } }), downloadAttachment: async () => ({ data: new Blob() }) }, CollabService: { listCollabGoals: async (req) => (calls.listReq.push(req), { data: mockData.goals }), createCollabGoal: async ({ body }) => (calls.create.push(body), { data: { ...body, id: "g-created", status: "draft", revision: 1, created_at: "2026-12-13" } }), materializeCollabDraftCard: async ({ path }) => (calls.materialize.push(path.card_id), { data: { id: "g-mat-1", status: "draft" } }), getCollabGoalDetail: async (req) => (calls.detailReq.push(req), { data: activeGoalDetail }), updateCollabGoal: async (req) => (calls.update.push(req.body), updateGoalHandler ? updateGoalHandler(req.body) : { data: activeGoalDetail }), applyPlanAiChanges: async (req) => (calls.applyAi.push(req.body), applyAiHandler ? applyAiHandler(req.body) : { data: { status: req.body.action === "cancel" ? "cancelled" : "confirmed", goal: activeGoalDetail, highlighted_work_ids: [] } }), listAvailablePeople: async (req) => (calls.availReq.push(req), { data: mockData.availPeople }), listWorkCandidates: async (req) => (calls.candidatesReq.push(req), { data: mockData.workCands }) } }));
 globalThis.fetch = async () => botTurnHandler ? botTurnHandler() : new Response("Service Unavailable", { status: 503 });
 const [{ PlanListPage }, { PlanCanvasShell }, { PlanSideChat }, H, zhCollab, enCollab] = await Promise.all(["./src/components/PlanCanvas/PlanListPage.tsx", "./src/components/PlanCanvas/PlanCanvasShell.tsx", "./src/components/PlanCanvas/PlanSideChat.tsx", "./src/components/PlanCanvas/planCanvasHelpers.ts", "./src/i18n/locales/zh-CN/collab.json", "./src/i18n/locales/en/collab.json"].map((p) => import(p)));
 deepEqual(Object.keys(zhCollab.default.planCanvas).sort(), Object.keys(enCollab.default.planCanvas).sort());
@@ -190,18 +190,40 @@ activeGoalDetail = { ...mockData.draftDetail, works: [mockData.draftDetail.works
 resetFibers(); byId(expandAll(renderDraft()), "plan-work-select-dw2").props.onClick(); byId(expandAll(renderDraft()), "plan-drawer-follow-stage").props.onClick();
 equal(Boolean(byId(expandAll(renderDraft()), "plan-drawer-apply-schedule")), true);
 
-// NERE-2534 C4: AI draft 503 preserves user prompt & selected dates; AI draft success navigates to /plan/goal/$goalId
-resetFibers(); let listTree = renderList();
-byId(listTree, "plan-manual-create-link").props.onClick(); listTree = renderList();
-byId(listTree, "plan-create-start").props.onChange({ target: { value: "2027-04-01" } }); byId(listTree, "plan-create-end").props.onChange({ target: { value: "2027-05-15" } });
-byId(listTree, "plan-ai-prompt-input").props.onChange({ target: { value: "保留的文本输入" } }); listTree = renderList();
-await byId(listTree, "plan-ai-draft-btn").props.onClick(); await tick(); listTree = renderList();
-deepEqual([byId(listTree, "plan-ai-prompt-input").props.value, byId(listTree, "plan-create-start").props.value, byId(listTree, "plan-create-end").props.value], ["保留的文本输入", "2027-04-01", "2027-05-15"]);
-botTurnHandler = () => new Response(JSON.stringify({ type: "final", response: { messages: [{ type: "plan_card", title: "AI草案", fields: [], link: "/plan/goal/11111111-1111-1111-1111-111111111111" }], steps: [] } }) + "\\n", { status: 200 });
-await byId(listTree, "plan-ai-draft-btn").props.onClick(); await tick();
-equal(calls.nav.at(-1)?.href, "/plan/goal/11111111-1111-1111-1111-111111111111");
+// NERE-2534 B4: undo deleted stage restores full stage + child work subtree
+const removedStage = { id: "s-del", title: "Stage", window_start: "2027-01-04", window_end: "2027-01-10" };
+const child = { ...removedStage, id: "w-del", parent_work_id: "s-del" };
+const undoSubtree = H.buildGoalUndoPatch({ revision: 5, stages: [], works: [] }, H.buildUndoEntryFromDiff({ revision: 4, stages: [removedStage], works: [child] }, { revision: 5, stages: [], works: [] }));
+deepEqual(undoSubtree?.upsert_stages?.map((s) => s.id), ["s-del"]);
+deepEqual(undoSubtree?.upsert_works?.map((w) => [w.id, w.parent_work_id]), [["w-del", "s-del"]]);
 
-// NERE-2534 C1/C5 & PlanSideChat: collapse/expand, diff confirm -> AI highlight + undo, and 3-way schedule compare
+// NERE-2534 C4 + B7 + B8: closed dialog 503 preserves exact raw text (incl whitespace/newlines); partial attachment failure warns clearly & keeps remaining valid files + text
+const originalRaw = "  scope\\n\\nrequirements  ";
+equal(H.buildPromptFallbackDraft(originalRaw).description, originalRaw);
+resetFibers(); H.clearStagedMaterials(); calls.toasts.length = 0; botTurnHandler = null;
+const findDlg = (root) => { let hit = null; walk(root, (e) => { if (!hit && typeof e.props?.open === "boolean" && byId(e, "plan-manual-create-dialog")) hit = e; }); return hit; };
+let listTree = renderList();
+equal(findDlg(listTree)?.props.open, false);
+equal(byId(listTree, "plan-ai-fallback-notice"), null);
+byId(listTree, "plan-ai-prompt-input").props.onChange({ target: { value: originalRaw } }); listTree = renderList();
+await byId(listTree, "plan-ai-draft-btn").props.onClick(); await tick(); listTree = renderList();
+equal(findDlg(listTree)?.props.open, true);
+equal(Boolean(byId(listTree, "plan-ai-fallback-notice")) && byId(listTree, "plan-create-desc").props.value === originalRaw, true);
+equal(Boolean(byId(listTree, "plan-create-start").props.value && byId(listTree, "plan-create-end").props.value), true);
+byId(listTree, "plan-create-start").props.onChange({ target: { value: "2027-04-01" } }); byId(listTree, "plan-create-end").props.onChange({ target: { value: "2027-05-15" } });
+findDlg(listTree)?.props.onOpenChange(false); listTree = renderList();
+equal(findDlg(listTree)?.props.open, false);
+H.setStagedMaterials("o1", [{ name: "bad.exe", size: 1, type: "", file: { name: "bad.exe" } }, { name: "ok.pptx", size: 1, type: "", file: { name: "ok.pptx" } }], "u1");
+let turnBodies = [];
+uploadAttHandler = (req) => req.body.file.name === "bad.exe" ? Promise.reject(new Error("unsupported type")) : Promise.resolve({ data: { id: "att-pptx", filename: "ok.pptx", size_bytes: 1, content_type: "application/octet-stream" } });
+botTurnHandler = (opts) => { turnBodies.push(JSON.parse(opts?.body || "{}")); return new Response(JSON.stringify({ type: "final", response: { messages: [{ type: "plan_card", title: "AI草案", fields: [], link: "/plan/goal/11111111-1111-1111-1111-111111111111" }], steps: [] } }) + "\\n", { status: 200 }); };
+resetFibers(); listTree = renderList();
+await byId(listTree, "plan-ai-draft-btn").props.onClick(); await tick();
+equal(calls.toasts.some((m) => String(m).includes("bad.exe")), true);
+equal(calls.nav.at(-1)?.href, "/plan/goal/11111111-1111-1111-1111-111111111111");
+uploadAttHandler = null;
+
+// NERE-2534 C1/C5 & B6 PlanSideChat: collapse/expand, diff confirm -> AI highlight + undo, swap cancels card & prompts replacement, bilingual switch, and 3-way compare
 const aiAddedWork = { id: "dw-ai-test", parent_work_id: "s1", title: "测试", window_start: "2026-12-21", window_end: "2027-01-01", work_kind: "execution", allocation_percent: 20, status: "open", draft_spec: { candidate_id: "e-lin", candidate_name: "林雾" } };
 sideMessages = [{ role: "assistant", payload: { messages: [
   { type: "plan_change_card", card_id: "diff-1", goal_id: "g-draft", title: "采购协作试点", diffs: [{ label: "测试", before: "无", after: "测试（林雾，每周 1 天）", work_id: "dw-ai-test" }], affected_people: ["林雾"], target_work_id: "dw-ai-test", status: "pending" },
@@ -217,7 +239,7 @@ applyAiHandler = (b) => {
     activeGoalDetail = { ...mockData.draftDetail, revision: 2, works: [...mockData.draftDetail.works, aiAddedWork] };
     return { data: { status: "confirmed", goal: activeGoalDetail, highlighted_work_ids: ["dw-ai-test"] } };
   }
-  return { data: { status: "confirmed", goal: activeGoalDetail, highlighted_work_ids: [] } };
+  return { data: { status: b.action === "cancel" ? "cancelled" : "confirmed", goal: activeGoalDetail, highlighted_work_ids: [] } };
 };
 updateGoalHandler = (b) => {
   activeGoalDetail = { ...activeGoalDetail, revision: activeGoalDetail.revision + 1, works: activeGoalDetail.works.filter((w) => !(b.delete_work_ids ?? []).includes(w.id)) };
@@ -226,7 +248,10 @@ updateGoalHandler = (b) => {
 resetFibers();
 let dSide = expandAll(renderDraft());
 equal(Boolean(byId(dSide, "plan-side-chat") && byId(dSide, "plan-side-quick-fastest") && byId(dSide, "plan-diff-card-diff-1") && byId(dSide, "plan-compare-card-cmp-1")), true);
-await byId(dSide, "plan-diff-confirm-diff-1").props.onClick(); await tick();
+await byId(dSide, "plan-diff-swap-diff-1").props.onClick(); await tick();
+equal(calls.applyAi.some((c) => c.card_id === "diff-1" && c.action === "cancel"), true);
+sideMessages[0].payload.messages[0].status = "pending";
+await byId(expandAll(renderDraft()), "plan-diff-confirm-diff-1").props.onClick(); await tick();
 dSide = expandAll(renderDraft());
 equal(Boolean(byId(dSide, "plan-work-ai-badge-dw-ai-test")) && !byId(dSide, "plan-undo-btn").props.disabled, true);
 await byId(dSide, "plan-undo-btn").props.onClick(); await tick();
@@ -235,11 +260,15 @@ equal(Boolean(byId(dSide, "plan-work-ai-badge-dw-ai-test")) || activeGoalDetail.
 byId(dSide, "plan-compare-option-cmp-1-balanced").props.onClick(); dSide = expandAll(renderDraft());
 await byId(dSide, "plan-compare-confirm-cmp-1").props.onClick(); await tick();
 equal(calls.applyAi.at(-1)?.option_key, "balanced");
+await i18n.changeLanguage("en");
+const enCardHtml = renderToStaticMarkup(expandAll(PlanSideChat({ orgId: "o1", goalId: "g-draft", detail: activeGoalDetail, alertCount: 1, onApplied: () => {} })));
+equal(enCardHtml.includes("Balanced load") && enCardHtml.includes("14d · Peak 90%"), true);
+await i18n.changeLanguage("zh-CN");
 byId(dSide, "plan-side-chat-collapse").props.onClick(); dSide = expandAll(renderDraft());
 equal(Boolean(byId(dSide, "plan-side-chat-expand")) && !byId(dSide, "plan-side-chat"), true);
 byId(dSide, "plan-side-chat-expand").props.onClick(); dSide = expandAll(renderDraft());
 equal(Boolean(byId(dSide, "plan-side-chat")), true);
-const sideOnlyHtml = renderToStaticMarkup(expandAll(PlanSideChat({ orgId: "o1", goalId: "g-draft", detail: activeGoalDetail, alertCount: 1, onApplied: () => {}, onSelectWork: () => {} })));
+const sideOnlyHtml = renderToStaticMarkup(expandAll(PlanSideChat({ orgId: "o1", goalId: "g-draft", detail: activeGoalDetail, alertCount: 1, onApplied: () => {} })));
 equal(sideOnlyHtml.includes("AI 帮你排") && !sideOnlyHtml.includes("collab."), true);
 `
     const res = spawnSync(process.execPath, ["-e", script], {

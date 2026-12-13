@@ -27,6 +27,22 @@ export function PlanChangeDiffCard({
   )
   const pending = card.status === "pending" && Boolean(onConfirm)
 
+  const OPT_KEYS = {
+    fastest: "collab.planCanvas.sideChatQuickFastest",
+    balanced: "collab.planCanvas.sideChatQuickBalanced",
+    mentoring: "collab.planCanvas.sideChatQuickMentoring",
+  } as const
+  const statusNode =
+    card.status !== "pending" || card.result ? (
+      <p role="status" className="text-[11px] text-emerald-700">
+        {card.status === "confirmed"
+          ? t("collab.planCanvas.diffConfirmed")
+          : card.status === "cancelled"
+            ? t("collab.planCanvas.diffCancelled")
+            : card.result}
+      </p>
+    ) : null
+
   if (card.type === "plan_change_card" || !("options" in card)) {
     return (
       <section
@@ -67,16 +83,7 @@ export function PlanChangeDiffCard({
             })}
           </p>
         )}
-        {(card.result || card.status !== "pending") && (
-          <p role="status" className="text-[11px] text-emerald-700">
-            {card.result ??
-              t(
-                card.status === "confirmed"
-                  ? "collab.planCanvas.diffConfirmed"
-                  : "collab.planCanvas.diffCancelled",
-              )}
-          </p>
-        )}
+        {statusNode}
         {pending && (
           <div className="flex flex-wrap items-center gap-1.5 pt-1">
             <Button
@@ -145,14 +152,26 @@ export function PlanChangeDiffCard({
               )}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold">{opt.label}</span>
+                <span className="font-semibold">
+                  {t(OPT_KEYS[opt.key]) || opt.label}
+                </span>
                 {active && (
                   <span className="rounded bg-blue-600 px-1.5 py-0.5 text-[10px] text-white">
                     {t("collab.planCanvas.compareSelected")}
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-muted-foreground">{opt.summary}</p>
+              <p className="text-[11px] text-muted-foreground">
+                {t("collab.planCanvas.compareOptSummary", {
+                  days: opt.duration_days,
+                  peak:
+                    opt.peak_load_percent != null
+                      ? `${opt.peak_load_percent}%`
+                      : t("collab.planCanvas.compareUnknown"),
+                  mentors: opt.mentor_pair_count ?? 0,
+                  unassigned: opt.unassigned_count ?? 0,
+                })}
+              </p>
               {(opt.differences?.length ?? 0) > 0 && (
                 <p className="text-[11px] text-foreground/80">
                   {opt.differences?.join(" · ")}
@@ -162,16 +181,7 @@ export function PlanChangeDiffCard({
           )
         })}
       </div>
-      {(card.result || card.status !== "pending") && (
-        <p role="status" className="text-[11px] text-emerald-700">
-          {card.result ??
-            t(
-              card.status === "confirmed"
-                ? "collab.planCanvas.diffConfirmed"
-                : "collab.planCanvas.diffCancelled",
-            )}
-        </p>
-      )}
+      {statusNode}
       {pending && (
         <div className="flex flex-wrap items-center gap-1.5 pt-1">
           <Button

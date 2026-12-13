@@ -1766,6 +1766,7 @@ def test_nere2534_staged_draft_and_c6_assistant_visible_in_plan(
             "description": "C6 验证",
             "target_start": W1.isoformat(),
             "target_end": W2_E.isoformat(),
+            "context_department_id": str(env.da),
             "stages": [
                 {
                     "title": "摸清需求",
@@ -1821,6 +1822,17 @@ def test_nere2534_staged_draft_and_c6_assistant_visible_in_plan(
             headers=hdr,
         )
         assert r_sess.status_code == 201 and r_sess.json()["session_id"] == str(sa.id)
+        # B2: draft_source_scope enforces open -> department_scoped tightening
+        g_row = db.get(cm.CollabGoal, gid)
+        assert isinstance(g_row and g_row.draft_source_scope, dict)
+        assert g_row.draft_source_scope["collab_visibility_mode"] == "open"
+        _mode(db, env.oid, True, "department_scoped")
+        assert (
+            client.get(
+                f"{settings.API_V1_STR}/orgs/{env.oid}/collab/goals/{gid}", headers=hdr
+            ).status_code
+            == 403
+        )
     finally:
         db.exec(delete(cm.CollabWork).where(col(cm.CollabWork.goal_id) == gid))
         db.exec(delete(cm.CollabGoal).where(col(cm.CollabGoal.id) == gid))
@@ -1828,18 +1840,23 @@ def test_nere2534_staged_draft_and_c6_assistant_visible_in_plan(
 
 
 def test_nere2534_c1_c5_propose_diff_compare_confirm_and_undo(
-    db: Session, env: _Env, client: Any
+    db: Session, env: _Env, client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from types import SimpleNamespace as NS
+
+    from app.domains.collab import queries
+
     _mode(db, env.oid, True, "open")
     own = _p(db, env, "owner")
     hdr = _auth_hdr(db, env.users["owner"][0])
-    gid, s1, s2, w_ex = u(), u(), u(), u()
+    gid, gid2, s1, s2, w_ex = u(), u(), u(), u(), u()
     _ins(
         db,
         env.oid,
         cm.CollabGoal,
         "id title target_start target_end status owner_user_id origin revision",
         (gid, "AI局部修改测试", W1, W2_E, cm.GoalStatus.DRAFT, own.user_id, "web", 1),
+        (gid2, "无关草稿", W1, W2_E, cm.GoalStatus.DRAFT, own.user_id, "web", 1),
     )
     _ins(
         db,
@@ -1852,7 +1869,60 @@ def test_nere2534_c1_c5_propose_diff_compare_confirm_and_undo(
     )
     db.commit()
     try:
+        # B1: unbound session cannot propose changes for any draft
+        unbound = _s(db, own, "web")
+        assert "error" in tools.call(
+            db,
+            own,
+            unbound,
+            [],
+            "plan_canvas_ai",
+            {
+                "action": "propose_plan_changes",
+                "goal_id": str(gid),
+                "summary": "偷改",
+                "title": "偷改",
+            },
+        )
         sa = store.get_or_create_goal_session(db, own, gid)
+
+        def compare() -> dict[str, Any]:
+            result = tools.call(
+                db,
+                own,
+                sa,
+                [],
+                "plan_canvas_ai",
+                {"action": "compare_plan_schedules", "goal_id": str(gid)},
+            )
+            assert isinstance(result, dict) and "options" in result
+            return {o["key"]: o for o in result["options"]}
+
+        # B5 #1: independent overlapping stages keep parallel fastest duration_days == 5
+        with db.begin_nested() as savepoint:
+            goal_r, st_r = db.get(cm.CollabGoal, gid), db.get(cm.CollabWork, s2)
+            assert goal_r is not None and st_r is not None
+            goal_r.target_end = W1_E
+            st_r.window_start, st_r.window_end = W1, W1_E
+            db.flush()
+            assert compare()["fastest"]["duration_days"] == 5
+            savepoint.rollback()
+
+        # B5 #2: balanced never falls back to 85% / needs_sprint_quota candidate
+        with monkeypatch.context() as m:
+            person = queries.WorkCandidateOut(
+                employee_id=env.users["emp_a"][1],
+                display_name="A",
+                capability_status="confirmed",
+                baseline_load_percent=65,
+                projected_load_percent=85,
+                needs_sprint_quota=True,
+            )
+            m.setattr(
+                queries, "list_work_candidates", lambda *a, **k: NS(candidates=[person])
+            )
+            assert compare()["balanced"]["unassigned_count"] == 1
+
         cards: list[schemas.Message] = []
         # C1: propose_plan_changes & compare_plan_schedules must NOT write DB before Confirm
         diff_res = tools.call(
@@ -1887,9 +1957,23 @@ def test_nere2534_c1_c5_propose_diff_compare_confirm_and_undo(
         ).all()
         assert [w.title for w in works_before] == ["接口开发"]
 
-        # Apply diff card -> persists "测试"
+        # Apply diff card -> B1 cross-goal confirm/cancel rejected (403); owner confirm persists "测试"
         c_diff = next(c for c in cards if isinstance(c, schemas.PlanChangeCard))
         c_cmp = next(c for c in cards if isinstance(c, schemas.PlanCompareCard))
+        for act in ("confirm", "cancel"):
+            assert (
+                client.post(
+                    f"{settings.API_V1_STR}/orgs/{env.oid}/collab/goals/{gid2}/ai-changes/apply",
+                    json={
+                        "session_id": str(sa.id),
+                        "card_id": str(c_diff.card_id),
+                        "action": act,
+                        "expected_revision": 1,
+                    },
+                    headers=hdr,
+                ).status_code
+                == 403
+            )
         apply_url = (
             f"{settings.API_V1_STR}/orgs/{env.oid}/collab/goals/{gid}/ai-changes/apply"
         )
@@ -1959,8 +2043,10 @@ def test_nere2534_c1_c5_propose_diff_compare_confirm_and_undo(
             "接口开发"
         ]
     finally:
-        db.exec(delete(cm.CollabWork).where(col(cm.CollabWork.goal_id) == gid))
-        db.exec(delete(cm.CollabGoal).where(col(cm.CollabGoal.id) == gid))
+        db.exec(
+            delete(cm.CollabWork).where(col(cm.CollabWork.goal_id).in_([gid, gid2]))
+        )
+        db.exec(delete(cm.CollabGoal).where(col(cm.CollabGoal.id).in_([gid, gid2])))
         db.commit()
 
 
@@ -1969,7 +2055,7 @@ def test_nere2534_c2_c3_web_only_channel_mcp_and_principal_isolation(
 ) -> None:
     from app.mcp import server as mcp_server
 
-    _mode(db, env.oid, True, "department_scoped")
+    _mode(db, env.oid, True, "open")
     own = _p(db, env, "owner")
     ea = _p(db, env, "emp_a")
     assert "plan_canvas_ai" in {
@@ -1984,7 +2070,6 @@ def test_nere2534_c2_c3_web_only_channel_mcp_and_principal_isolation(
         }
     assert "plan_canvas_ai" not in mcp_server.available_tools(own, db)
 
-    # Create dept B manager (no access to dept A owner's draft)
     mb_uid, mb_eid, mb_ml = u(), u(), f"cbi-mb-{u().hex[:8]}@t.local"
     db.add(User(id=mb_uid, username=mb_ml, email=mb_ml, hashed_password="x"))
     db.flush()
@@ -2036,11 +2121,73 @@ def test_nere2534_c2_c3_web_only_channel_mcp_and_principal_isolation(
             "",
             W1,
             W1_E,
-            {"candidate_id": str(b1_id), "candidate_name": "合成乙一"},
+            {
+                "candidate_id": str(b1_id),
+                "candidate_name": "合成乙一",
+                "assignments": [
+                    {"employee_id": str(b1_id), "role_in_work": "execution"}
+                ],
+            },
         ),
     )
     db.commit()
     try:
+        web_sess = store.get_or_create_goal_session(db, own, gid)
+        # B2: bound context under open collects collaborator IDs & visibility tightening invalidates state
+        open_reads: set[str] = set()
+        open_txt = prompts.system_prompt(
+            db, own, "web", web_sess, on_collab_read=open_reads.update
+        )
+        assert "合成乙一" in open_txt and str(b1_id) in open_reads
+        sc = store.session_scope(db, own) | {
+            "collab_read_employee_ids": sorted(open_reads),
+            "read_scope_format": store.READ_SCOPE_FORMAT,
+        }
+        store.save_scoped_state(db, own, web_sess, {"k": "v"}, scope=sc)
+        db.commit()
+        _mode(db, env.oid, True, "department_scoped")
+        assert store.state_for_turn(db, own, web_sess) is None
+        assert "合成乙一" not in prompts.system_prompt(db, own, "web", web_sess)
+
+        # B3: title-only AI confirm MUST preserve hidden cross-dept candidate_id & assignments
+        cards_b3: list[schemas.Message] = []
+        tools.call(
+            db,
+            own,
+            web_sess,
+            cards_b3,
+            "plan_canvas_ai",
+            {
+                "action": "propose_plan_changes",
+                "goal_id": str(gid),
+                "summary": "修改标题",
+                "title": "甲部改名",
+            },
+        )
+        core._save(db, web_sess, cards_b3, None, own)
+        db.commit()
+        c_b3 = next(c for c in cards_b3 if isinstance(c, schemas.PlanChangeCard))
+        assert (
+            client.post(
+                f"{settings.API_V1_STR}/orgs/{env.oid}/collab/goals/{gid}/ai-changes/apply",
+                json={
+                    "session_id": str(web_sess.id),
+                    "card_id": str(c_b3.card_id),
+                    "action": "confirm",
+                    "expected_revision": 1,
+                },
+                headers=_auth_hdr(db, env.users["owner"][0]),
+            ).status_code
+            == 200
+        )
+        w_after = db.get(cm.CollabWork, wid)
+        assert w_after is not None and isinstance(w_after.draft_spec, dict)
+        assert w_after.draft_spec.get("candidate_id") == str(
+            b1_id
+        ) and w_after.draft_spec.get("assignments", [{}])[0].get("employee_id") == str(
+            b1_id
+        )
+
         # C3: Unauthorized manager B, normal employee, and foreign tenant blocked
         for role_uid, code in (
             (mb_uid, 403),
@@ -2053,10 +2200,6 @@ def test_nere2534_c2_c3_web_only_channel_mcp_and_principal_isolation(
                 headers=_auth_hdr(db, role_uid),
             )
             assert r_bind.status_code == code
-        # C3: Bound context prompt strictly redacts cross-department assignee under department_scoped
-        web_sess = store.get_or_create_goal_session(db, own, gid)
-        p_txt = prompts.system_prompt(db, own, "web", web_sess)
-        assert "合成乙一" not in p_txt
 
         # C2: IM channel session cannot call plan_canvas_ai or apply endpoint (403)
         im_sess = store.create_session(db, own, channel="feishu", goal_id=gid)

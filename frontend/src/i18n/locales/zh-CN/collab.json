@@ -536,7 +536,8 @@
     "title": "项目计划",
     "subtitle": "说说要做什么，AI 帮你分阶段、排人。",
     "promptPlaceholder": "说说要做什么、大概什么时候开始和结束、希望谁参与…",
-    "uploadBtn": "上传材料（任意格式）",
+    "uploadBtn": "上传材料（Word/PPT/Excel/PDF/文本/图片）",
+    "uploadFileFailed": "文件「{{name}}」上传失败：{{reason}}",
     "removeFileAria": "移除文件 {{name}}",
     "manualCreateLink": "手动新建",
     "aiDraftBtn": "让 AI 起草 →",
@@ -639,7 +640,9 @@
     "diffCancel": "取消",
     "compareCardTitle": "三种排法对比（选择后点确认生效）",
     "compareSelected": "已选中",
-    "sideChatSwapPrompt": "请为「{{title}}」推荐其他人选。",
+    "compareUnknown": "未知",
+    "compareOptSummary": "工期 {{days}} 天 · 峰值负荷 {{peak}} · 带教 {{mentors}} · 待指派 {{unassigned}}",
+    "sideChatSwapPrompt": "请针对确认卡 {{cardId}} 中的工作「{{title}}」（{{workId}}）推荐其他人选并重新生成改动确认卡。",
     "sideChatApplyConflict": "计划刚刚已被修改，请刷新后再试或让 AI 重新生成方案。"
   }
 }

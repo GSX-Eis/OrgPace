@@ -173,7 +173,7 @@ export function PlanListPage({
         query: { org_id: orgId },
         signal: ac.signal,
       })
-      const attIds = await Promise.all(
+      const settled = await Promise.allSettled(
         files.map(async (f) => {
           const r = await BotService.uploadAttachment({
             path: { session_id: sess.session_id },
@@ -181,9 +181,30 @@ export function PlanListPage({
             body: { file: f.file },
             signal: ac.signal,
           })
-          return r.data.id
+          return { name: f.name, id: r.data.id }
         }),
       )
+      const attIds: string[] = []
+      const failedNames = new Set<string>()
+      settled.forEach((res, idx) => {
+        const fName = files[idx]?.name ?? ""
+        if (res.status === "fulfilled") {
+          attIds.push(res.value.id)
+        } else {
+          failedNames.add(fName)
+          toast.error(
+            t("collab.planCanvas.uploadFileFailed", {
+              name: fName,
+              reason:
+                collabErrorMessage(res.reason, t) ??
+                t("common.errors.fallback"),
+            }),
+          )
+        }
+      })
+      if (!promptText.trim() && attIds.length === 0) {
+        return
+      }
       const turn = await H.runOneShotBotTurn(
         orgId,
         sess.session_id,
@@ -198,8 +219,12 @@ export function PlanListPage({
         openCreateDialog("aiFallback")
         return
       }
-      setPromptText("")
-      updateFiles([])
+      if (failedNames.size === 0) {
+        setPromptText("")
+        updateFiles([])
+      } else {
+        updateFiles(files.filter((f) => failedNames.has(f.name)))
+      }
       await finishOpen(gid)
     } catch {
       openCreateDialog("aiFallback")

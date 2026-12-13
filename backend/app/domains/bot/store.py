@@ -377,12 +377,12 @@ def resolve_plan_patch_card(
         raise HTTPException(
             403, tr("计划起草与局部修改确认仅限网页端操作，请前往网页处理。")
         )
-    if session.goal_id is not None and session.goal_id != goal_id:
+    if session.goal_id != goal_id:
         raise HTTPException(403, tr("会话与当前计划不匹配"))
     messages = messages_for(db, session)
     current = session_scope(db, principal)
     legacy_sensitive = _session_legacy_sensitive(db, session, messages, current)
-    cid_str = str(card_id)
+    cid_str, gid_str = str(card_id), str(goal_id)
     target_pl: dict[str, Any] | None = None
     for message in reversed(messages):
         if message.role != "assistant" or not isinstance(message.payload, dict):
@@ -396,11 +396,30 @@ def resolve_plan_patch_card(
         ):
             continue
         raw_pl = message.payload.get("plan_patch_payloads")
-        if isinstance(raw_pl, dict):
-            raw_card_pl = raw_pl.get(cid_str)
-            if isinstance(raw_card_pl, dict):
-                target_pl = dict(raw_card_pl)
-                break
+        if isinstance(raw_pl, dict) and isinstance(
+            raw_card_pl := raw_pl.get(cid_str), dict
+        ):
+            raw_msgs = message.payload.get("messages")
+            vis_card = (
+                next(
+                    (
+                        m
+                        for m in raw_msgs
+                        if isinstance(m, dict) and m.get("card_id") == cid_str
+                    ),
+                    None,
+                )
+                if isinstance(raw_msgs, list)
+                else None
+            )
+            if (
+                raw_card_pl.get("goal_id") != gid_str
+                or not isinstance(vis_card, dict)
+                or vis_card.get("goal_id") != gid_str
+            ):
+                raise HTTPException(403, tr("确认卡与当前计划不匹配"))
+            target_pl = dict(raw_card_pl)
+            break
     if target_pl is None:
         raise HTTPException(404, tr("未找到该计划修改确认卡"))
     return session, target_pl

@@ -536,7 +536,8 @@
     "title": "Project Plans",
     "subtitle": "Describe what to build, and AI will split stages and staff it.",
     "promptPlaceholder": "Describe what you want to do, rough dates, and who should be involved...",
-    "uploadBtn": "Upload files (any format)",
+    "uploadBtn": "Upload files (Word/PPT/Excel/PDF/text/image)",
+    "uploadFileFailed": "Failed to upload \"{{name}}\": {{reason}}",
     "removeFileAria": "Remove file {{name}}",
     "manualCreateLink": "Create manually",
     "aiDraftBtn": "Draft with AI →",
@@ -639,7 +640,9 @@
     "diffCancel": "Cancel",
     "compareCardTitle": "Compare 3 schedule options (select & confirm)",
     "compareSelected": "Selected",
-    "sideChatSwapPrompt": "Please suggest another person for \"{{title}}\".",
+    "compareUnknown": "Unknown",
+    "compareOptSummary": "{{days}}d · Peak {{peak}} · Mentors {{mentors}} · Open {{unassigned}}",
+    "sideChatSwapPrompt": "Please suggest another candidate for \"{{title}}\" ({{workId}}) replacing pending card {{cardId}} and generate an updated change card.",
     "sideChatApplyConflict": "Plan changed concurrently. Please refresh or ask AI again."
   }
 }

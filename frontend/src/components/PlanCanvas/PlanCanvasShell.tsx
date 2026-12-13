@@ -858,7 +858,6 @@ export function PlanCanvasShell({
                 updated,
               )
             }}
-            onSelectWork={setSelectedWorkId}
           />
         )}
       </div>

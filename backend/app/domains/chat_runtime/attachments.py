@@ -66,10 +66,13 @@ MIME = {
     "json": "application/json",
     "yaml": "application/yaml",
     "yml": "application/yaml",
+    "log": "text/plain",
+    "xml": "application/xml",
     "pdf": "application/pdf",
     "xls": "application/vnd.ms-excel",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 }
 
 
@@ -209,7 +212,7 @@ def _xls_cell(datemode: int, cell_type: int, value: object) -> str:
 
 
 def _chunks(ext: str, data: bytes) -> Generator[str]:
-    if ext in ("csv", "tsv", "txt", "md", "json", "yaml", "yml"):
+    if ext in ("csv", "tsv", "txt", "md", "json", "yaml", "yml", "log", "xml"):
         try:
             yield data.decode("utf-8-sig")
         except UnicodeDecodeError:
@@ -262,6 +265,26 @@ def _chunks(ext: str, data: bytes) -> Generator[str]:
                     elif element.tag.endswith("}p"):
                         yield "\n"
                     element.clear()
+    elif ext == "pptx":
+        with ZipFile(BytesIO(data)) as archive:
+            if sum(info.file_size for info in archive.infolist()) > UNZIPPED_LIMIT:
+                raise AttachmentError()
+            slides = sorted(
+                (
+                    n
+                    for n in archive.namelist()
+                    if n.startswith("ppt/slides/slide") and n.endswith(".xml")
+                ),
+                key=lambda s: (len(s), s),
+            )
+            for name in slides:
+                with archive.open(name) as xml:
+                    for _, element in ElementTree.iterparse(xml):
+                        if element.tag.endswith("}t"):
+                            yield element.text or ""
+                        elif element.tag.endswith("}p"):
+                            yield "\n"
+                        element.clear()
     else:
         for page in PdfReader(BytesIO(data), strict=True).pages:
             yield (page.extract_text() or "") + "\n"

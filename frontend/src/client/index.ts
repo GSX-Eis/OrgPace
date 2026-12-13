@@ -1434,6 +1434,7 @@ export type {
   QuestionStatus,
   RelationEdge,
   RelationKind,
+  RelationUpsertInput,
   RequestAction,
   RequestGeneratedBy,
   RequestOrigin,

@@ -123,10 +123,10 @@ export function formatGoalStageSummary(
 
 export function buildPromptFallbackDraft(promptText: string) {
   const trimmed = promptText.trim()
-  if (!trimmed) return { title: "", description: "" }
+  if (!trimmed) return { title: "", description: promptText }
   return {
     title: (trimmed.split(/[\n。；;]+/)[0] ?? "").trim().slice(0, 40),
-    description: trimmed,
+    description: promptText,
   }
 }
 
@@ -283,21 +283,26 @@ export function resolveDraftAssignees(
 export const toWorkUpsert = (
   w: GoalWorkOut,
   over: Partial<WorkUpsertInput> = {},
-): WorkUpsertInput => ({
-  id: w.id,
-  parent_work_id: w.parent_work_id ?? null,
-  title: w.title,
-  deliverable: w.deliverable ?? "",
-  window_start: w.window_start,
-  window_end: w.window_end,
-  sort_order: w.sort_order ?? 0,
-  work_kind: w.work_kind,
-  headcount: w.headcount ?? null,
-  allocation_percent: w.allocation_percent ?? null,
-  required_capabilities: w.required_capabilities ?? [],
-  draft_spec: w.draft_spec ?? null,
-  ...over,
-})
+  options?: { omitDraftSpec?: boolean },
+): WorkUpsertInput => {
+  const base: WorkUpsertInput = {
+    id: w.id,
+    parent_work_id: w.parent_work_id ?? null,
+    title: w.title,
+    deliverable: w.deliverable ?? "",
+    window_start: w.window_start,
+    window_end: w.window_end,
+    sort_order: w.sort_order ?? 0,
+    work_kind: w.work_kind,
+    headcount: w.headcount ?? null,
+    allocation_percent: w.allocation_percent ?? null,
+    required_capabilities: w.required_capabilities ?? [],
+  }
+  if (!options?.omitDraftSpec) {
+    base.draft_spec = w.draft_spec ?? null
+  }
+  return { ...base, ...over }
+}
 
 const MENTOR_FIELDS = [
   "mentor_employee_id",
@@ -473,12 +478,12 @@ export function buildGoalUndoPatch(
       )
     : []
   const delete_work_ids = e ? e.createdW.filter((i) => curW.has(i)) : []
+  const curWById = new Map(curWList.map((w) => [w.id, w]))
   const upsert_stages = (snap.stages ?? [])
     .filter(
       (s): s is GoalStageOut & { id: string } =>
         Boolean(s.id) &&
-        curS.has(s.id ?? "") &&
-        (!sAllow || sAllow.has(s.id ?? "")),
+        (!sAllow || sAllow.has(s.id ?? "") || !curS.has(s.id ?? "")),
     )
     .map((s, idx) => ({
       id: s.id,
@@ -489,8 +494,42 @@ export function buildGoalUndoPatch(
       sort_order: s.sort_order ?? idx,
     }))
   const upsert_works = (snap.works ?? [])
-    .filter((w) => !w.is_stage && (!wAllow || wAllow.has(w.id)))
-    .map((w) => toWorkUpsert(w))
+    .filter(
+      (w) => !w.is_stage && (!wAllow || wAllow.has(w.id) || !curW.has(w.id)),
+    )
+    .map((w) => {
+      const cw = curWById.get(w.id)
+      const specSame =
+        Boolean(cw) &&
+        JSON.stringify(w.draft_spec ?? null) ===
+          JSON.stringify(cw?.draft_spec ?? null)
+      return toWorkUpsert(w, {}, { omitDraftSpec: specSame })
+    })
+  const curRIds = new Set((cur.relations ?? []).map((r) => r.id))
+  const restoredIds = new Set([
+    ...upsert_stages.map((s) => s.id),
+    ...upsert_works.map((w) => w.id).filter((i): i is string => Boolean(i)),
+  ])
+  const upsert_relations = (snap.relations ?? [])
+    .filter(
+      (r): r is NonNullable<GoalDetail["relations"]>[number] & { id: string } =>
+        Boolean(r.id) &&
+        !curRIds.has(r.id ?? "") &&
+        [r.source_work_id, r.target_work_id, r.work_id].some(
+          (wid) => wid && restoredIds.has(wid),
+        ),
+    )
+    .map((r) => ({
+      id: r.id,
+      relation_kind: r.relation_kind,
+      source_work_id: r.source_work_id ?? null,
+      target_work_id: r.target_work_id ?? null,
+      dependency_kind: r.dependency_kind ?? null,
+      work_id: r.work_id ?? null,
+      source_employee_id: r.source_employee_id ?? null,
+      target_employee_id: r.target_employee_id ?? null,
+      collaboration_kind: r.collaboration_kind ?? null,
+    }))
   const scalars: Partial<GoalPatchInput> = {
     ...(hasK("title") ? { title: snap.title } : {}),
     ...(hasK("description") ? { description: snap.description } : {}),
@@ -502,7 +541,8 @@ export function buildGoalUndoPatch(
     delete_stage_ids.length > 0 ||
     delete_work_ids.length > 0 ||
     upsert_stages.length > 0 ||
-    upsert_works.length > 0
+    upsert_works.length > 0 ||
+    upsert_relations.length > 0
   if (e && !hasChange) return null
   return {
     ...scalars,
@@ -512,6 +552,7 @@ export function buildGoalUndoPatch(
     delete_work_ids,
     upsert_stages,
     upsert_works,
+    ...(upsert_relations.length > 0 ? { upsert_relations } : {}),
   }
 }
 

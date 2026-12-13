@@ -44,14 +44,12 @@ export function PlanSideChat({
   detail,
   alertCount,
   onApplied,
-  onSelectWork,
 }: {
   orgId: string
   goalId: string
   detail: GoalDetail
   alertCount: number
   onApplied: (updated: GoalDetail, highlightedIds: string[]) => void
-  onSelectWork: (workId: string) => void
 }) {
   const { t } = useTranslation()
   const qc = useQueryClient()
@@ -314,18 +312,26 @@ export function PlanSideChat({
                         m.type === "plan_change_card"
                           ? (wid) => {
                               if (
-                                wid &&
-                                (detail.works ?? []).some((w) => w.id === wid)
-                              ) {
-                                onSelectWork(wid)
-                                return
-                              }
-                              const ttl = m.diffs[0]?.label ?? detail.title
-                              void sendPrompt(
-                                t("collab.planCanvas.sideChatSwapPrompt", {
-                                  title: ttl,
-                                }),
+                                !m.card_id ||
+                                applyMut.isPending ||
+                                stream.isPending
                               )
+                                return
+                              const ttl = m.diffs[0]?.label ?? detail.title
+                              void applyMut
+                                .mutateAsync({
+                                  cardId: m.card_id,
+                                  action: "cancel",
+                                })
+                                .then(() =>
+                                  sendPrompt(
+                                    t("collab.planCanvas.sideChatSwapPrompt", {
+                                      title: ttl,
+                                      cardId: m.card_id,
+                                      workId: wid ?? "new",
+                                    }),
+                                  ),
+                                )
                             }
                           : undefined
                       }

@@ -141,8 +141,9 @@ class WorkUpsertInput(_NodeUpsertBase):
     allocation_percent: int | None = Field(default=None, strict=True, ge=1, le=100)
     required_capabilities: list[dict[str, JsonValue]] | None = None
     draft_spec: dict[str, JsonValue] | None = None
+    draft_spec_patch: dict[str, JsonValue] | None = None
 
-    @pydantic.field_validator("draft_spec")
+    @pydantic.field_validator("draft_spec", "draft_spec_patch")
     @classmethod
     def _validate_draft_spec(
         cls, v: dict[str, JsonValue] | None
@@ -174,6 +175,19 @@ class WorkUpsertInput(_NodeUpsertBase):
         return v
 
 
+class RelationUpsertInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    relation_kind: cm.RelationKind
+    source_work_id: UUID | None = None
+    target_work_id: UUID | None = None
+    dependency_kind: cm.DependencyKind | None = None
+    work_id: UUID | None = None
+    source_employee_id: UUID | None = None
+    target_employee_id: UUID | None = None
+    collaboration_kind: cm.CollaborationKind | None = None
+
+
 class GoalPatchInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     title: str | None = Field(default=None, min_length=1, max_length=200)
@@ -187,6 +201,7 @@ class GoalPatchInput(BaseModel):
     delete_stage_ids: list[UUID] = []
     upsert_works: list[WorkUpsertInput] = []
     delete_work_ids: list[UUID] = []
+    upsert_relations: list[RelationUpsertInput] = []
 
 
 class PatchPreviewInput(BaseModel):
@@ -1592,6 +1607,50 @@ def require_goal_plan_access(
     return detail
 
 
+def build_staged_draft_source_scope(
+    principal: Principal, session: Session, emp_ids: Collection[str | UUID]
+) -> dict[str, JsonValue]:
+    """Build persisted source-scope metadata for AI-created draft plans."""
+    vis = _setup(principal, session, None)
+    return {
+        "is_org_admin": principal.is_org_admin,
+        "managed_department_ids": cast(
+            list[JsonValue],
+            sorted(str(d) for d in principal.managed_department_ids),
+        ),
+        "collab_visibility_mode": str(vis),
+        "collab_read_employee_ids": cast(
+            list[JsonValue], sorted({str(e) for e in emp_ids})
+        ),
+        "read_scope_format": "v2",
+    }
+
+
+def has_redacted_work_relations(
+    principal: Principal, session: Session, goal_id: UUID, work_ids: set[UUID]
+) -> bool:
+    """Return True if any non-dependency DB relation on work_ids involves hidden people."""
+    if not work_ids:
+        return False
+    vis, oid, CR = _setup(principal, session, None), principal.org_id, cm.CollabRelation
+    emps = _people(session, oid)[0]
+    rc = (
+        col(CR.source_work_id).in_(work_ids)
+        | col(CR.target_work_id).in_(work_ids)
+        | col(CR.work_id).in_(work_ids)
+    )
+    for rel in session.exec(
+        select(CR).where(CR.org_id == oid, CR.goal_id == goal_id, rc)
+    ).all():
+        if rel.relation_kind == cm.RelationKind.WORK_DEPENDENCY:
+            continue
+        se = emps.get(rel.source_employee_id) if rel.source_employee_id else None
+        te = emps.get(rel.target_employee_id) if rel.target_employee_id else None
+        if not (_can(principal, vis, se, False) and _can(principal, vis, te, False)):
+            return True
+    return False
+
+
 def create_goal(
     principal: Principal,
     session: Session,
@@ -1647,6 +1706,50 @@ def create_goal(
     return _gsum(goal, principal, vis, u_map, False, emps=emps)[0]
 
 
+def _merge_preserved_draft_spec(
+    ex_spec: Mapping[str, Any] | None,
+    incoming: Mapping[str, Any] | None,
+    *,
+    is_patch: bool = False,
+) -> dict[str, Any] | None:
+    if is_patch:
+        base: dict[str, Any] = dict(ex_spec or {})
+        for k, v in (incoming or {}).items():
+            if v is None:
+                base.pop(k, None)
+            else:
+                base[k] = v
+        base.pop("person_redacted", None)
+        return base or None
+    if incoming is None:
+        return None
+    out: dict[str, Any] = dict(incoming)
+    if ex_spec:
+        if out.get("person_redacted"):
+            for id_k, pfx in (
+                ("candidate_id", "candidate"),
+                ("mentor_employee_id", "mentor"),
+            ):
+                skip = (
+                    id_k == "mentor_employee_id" and out.get("mentor_checked") is False
+                )
+                if not skip and out.get(id_k) is None and ex_spec.get(id_k) is not None:
+                    for k, v in ex_spec.items():
+                        if k == pfx or k.startswith(f"{pfx}_"):
+                            out[k] = v
+        for arr_k in ("assignments", "relations"):
+            if (
+                isinstance(arr := out.get(arr_k), list)
+                and any(
+                    isinstance(x, Mapping) and x.get("person_redacted") for x in arr
+                )
+                and isinstance(ex_arr := ex_spec.get(arr_k), list)
+            ):
+                out[arr_k] = list(ex_arr)
+    out.pop("person_redacted", None)
+    return out
+
+
 def _upsert_node(
     db: Session,
     oid: UUID,
@@ -1665,8 +1768,22 @@ def _upsert_node(
         raise HTTPException(status_code=422, detail="阶段与工作项类型不可混改")
     data = item.model_dump(exclude={"id"}) | {"title": ttl}
     if not is_st:
-        if "draft_spec" not in item.model_fields_set:
+        spec_patch = data.pop("draft_spec_patch", None)
+        if "draft_spec_patch" in item.model_fields_set and isinstance(
+            spec_patch, Mapping
+        ):
+            data["draft_spec"] = _merge_preserved_draft_spec(
+                ex.draft_spec if ex else None, spec_patch, is_patch=True
+            )
+        elif "draft_spec" not in item.model_fields_set:
             data.pop("draft_spec", None)
+        else:
+            data["draft_spec"] = _merge_preserved_draft_spec(
+                ex.draft_spec if ex else None,
+                data.get("draft_spec")
+                if isinstance(data.get("draft_spec"), Mapping)
+                else None,
+            )
         if "required_capabilities" not in item.model_fields_set:
             data.pop("required_capabilities", None)
         elif data.get("required_capabilities") is None:
@@ -1822,11 +1939,37 @@ def update_goal(
             row = _upsert_node(session, oid, goal_id, w_map, item)
             if (
                 isinstance(item, WorkUpsertInput)
-                and "draft_spec" in item.model_fields_set
-                and item.draft_spec is not None
+                and (
+                    "draft_spec" in item.model_fields_set
+                    or "draft_spec_patch" in item.model_fields_set
+                )
+                and row.draft_spec is not None
             ):
                 spec_rows.append(row)
         _validate_work_tree(w_map)
+    if body.upsert_relations:
+        CR = cm.CollabRelation
+        ex_rids = {
+            r.id
+            for r in session.exec(
+                select(CR).where(CR.org_id == oid, CR.goal_id == goal_id)
+            ).all()
+        }
+        for ur in body.upsert_relations:
+            if ur.id in ex_rids:
+                continue
+            for wid in (ur.source_work_id, ur.target_work_id, ur.work_id):
+                if wid is not None and wid not in w_map:
+                    raise HTTPException(
+                        status_code=422, detail="关联依赖引用了不存在的工作项"
+                    )
+            session.add(
+                CR(
+                    org_id=oid,
+                    goal_id=goal_id,
+                    **ur.model_dump(),
+                )
+            )
     if new_ids := {w.id for w in w_map.values() if w in session.new}:
         if deferred := [
             (w, w.parent_work_id) for w in w_map.values() if w.parent_work_id in new_ids

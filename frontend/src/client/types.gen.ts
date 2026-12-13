@@ -4433,6 +4433,10 @@ export type GoalPatchInput = {
    * Delete Work Ids
    */
   delete_work_ids?: Array<string>
+  /**
+   * Upsert Relations
+   */
+  upsert_relations?: Array<RelationUpsertInput>
 }
 
 /**
@@ -8234,6 +8238,39 @@ export type RelationEdge = {
 export type RelationKind = "work_dependency" | "person_collaboration"
 
 /**
+ * RelationUpsertInput
+ */
+export type RelationUpsertInput = {
+  /**
+   * Id
+   */
+  id: string
+  relation_kind: RelationKind
+  /**
+   * Source Work Id
+   */
+  source_work_id?: string | null
+  /**
+   * Target Work Id
+   */
+  target_work_id?: string | null
+  dependency_kind?: DependencyKind | null
+  /**
+   * Work Id
+   */
+  work_id?: string | null
+  /**
+   * Source Employee Id
+   */
+  source_employee_id?: string | null
+  /**
+   * Target Employee Id
+   */
+  target_employee_id?: string | null
+  collaboration_kind?: CollaborationKind | null
+}
+
+/**
  * RequestAction
  */
 export type RequestAction = {
@@ -10614,6 +10651,12 @@ export type WorkUpsertInput = {
    * Draft Spec
    */
   draft_spec?: {
+    [key: string]: JsonValue
+  } | null
+  /**
+   * Draft Spec Patch
+   */
+  draft_spec_patch?: {
     [key: string]: JsonValue
   } | null
 }

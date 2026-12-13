@@ -252,7 +252,9 @@ def turn(
             config=config,
             images=images,
             session_state=session_state,
-            system_prompt=system_prompt(db, p, session.channel, session),
+            system_prompt=system_prompt(
+                db, p, session.channel, session, on_collab_read=report_collab_reads
+            ),
             input_text=tools.redact_text(model_input),
             tools=tools.definitions(p, db=db, channel=session.channel),
             on_tool_call=call,
