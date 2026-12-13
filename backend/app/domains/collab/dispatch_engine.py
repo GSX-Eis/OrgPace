@@ -32,6 +32,7 @@ AUTO_EXECUTE_WHITELIST: frozenset[cm.DispatchSuggestionKind] = frozenset(
     {cm.DispatchSuggestionKind.WAKE_DOWNSTREAM}
 )
 _TERM_GOAL = (cm.GoalStatus.COMPLETED, cm.GoalStatus.CANCELLED)
+_EXCL_OVERVIEW = (*_TERM_GOAL, cm.GoalStatus.DRAFT)
 _TERM_WORK = (cm.WorkStatus.DONE, cm.WorkStatus.CANCELLED)
 
 
@@ -1519,8 +1520,13 @@ def get_dispatch_overview(
             .with_for_update()
         ).all()
     )
+    pub_drafts = graph_store.published_draft_goal_ids(
+        session,
+        oid,
+        [p.id for p in locked if p.status == cm.GoalStatus.DRAFT],
+    )
     projs = sorted(
-        [p for p in locked if p.status not in _TERM_GOAL],
+        [p for p in locked if p.status not in _EXCL_OVERVIEW or p.id in pub_drafts],
         key=lambda p: (p.created_at, p.id),
         reverse=True,
     )

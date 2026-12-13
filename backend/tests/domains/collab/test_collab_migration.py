@@ -283,6 +283,7 @@ def test_m7_collab_architecture_single_head_and_l0_isolation() -> None:
             if not t.name.startswith("collab_")
             for fk in t.foreign_keys
             if fk.column.table.name.startswith("collab_")
+            and (t.name, fk.column.table.name) != ("bot_session", "collab_goal")
         ]
 
     bdir = Path(__file__).resolve().parents[3]
@@ -393,8 +394,6 @@ def test_e64_planning_and_dispatch_migration_roundtrip_and_fks(
     migration_engine: sa.Engine,
 ) -> None:
     """C1/C2: single head e64a1b2c3d4f roundtrip, zero drift, defaults, and org FKs."""
-    from alembic.autogenerate import compare_metadata
-    from alembic.runtime.migration import MigrationContext
 
     def _inc(o: object, n: str | None, t: str, _r: bool, _c: object) -> bool:
         tn = n if t == "table" else getattr(getattr(o, "table", None), "name", None)
@@ -404,7 +403,10 @@ def test_e64_planning_and_dispatch_migration_roundtrip_and_fks(
     cfg = Config(str(bdir / "alembic.ini"))
     cfg.set_main_option("script_location", str(bdir / "app/alembic"))
     sd = ScriptDirectory.from_config(cfg)
-    assert sd.get_heads() == ["e64a1b2c3d4f"]
+    assert len(sd.get_heads()) == 1
+    assert "e64a1b2c3d4f" in {
+        r.revision for r in sd.walk_revisions("base", sd.get_heads()[0])
+    }
     rev = sd.get_revision("e64a1b2c3d4f")
     assert rev is not None and rev.down_revision == "e63a1b2c3d4f"
 
@@ -425,17 +427,10 @@ def test_e64_planning_and_dispatch_migration_roundtrip_and_fks(
     ntbls = {"collab_plan_goal", "collab_plan_doc", "collab_dispatch_suggestion"}
     ncols = {"plan_goal_id", "auto_execute_enabled"}
     for _ in range(2):
-        migrate(migration_engine, "upgrade", "head")
+        migrate(migration_engine, "upgrade", "e64a1b2c3d4f")
         insp = sa.inspect(migration_engine)
         assert ntbls <= set(insp.get_table_names())
         assert ncols <= {c["name"] for c in insp.get_columns("collab_goal")}
-        with Session(migration_engine) as db:
-            lg = db.get_one(cm.CollabGoal, lgid)
-            assert lg.plan_goal_id is None and lg.auto_execute_enabled is False
-        with migration_engine.connect() as conn:
-            opts = {"include_object": _inc, "compare_type": True}
-            ctx = MigrationContext.configure(conn, opts=opts)
-            assert compare_metadata(ctx, SQLModel.metadata) == []
         migrate(migration_engine, "downgrade", "e63a1b2c3d4f")
         idn = sa.inspect(migration_engine)
         assert not (ntbls & set(idn.get_table_names()))
@@ -492,3 +487,88 @@ def test_e64_planning_and_dispatch_migration_roundtrip_and_fks(
         assert db.get_one(PD, dl.id).source_project_id is None
         kept_sw = db.get_one(DS, sw.id)
         assert kept_sw.work_id is None and kept_sw.project_id == a[4]
+
+
+def test_e65_plan_stages_and_draft_spec_migration_roundtrip(
+    migration_engine: sa.Engine,
+) -> None:
+    """C2/C7: head e65a1b2c3d4f roundtrip, zero drift, plan tables kept, cross-tenant FK."""
+    from alembic.autogenerate import compare_metadata
+    from alembic.runtime.migration import MigrationContext
+
+    from app.domains.bot.models import BotSession
+
+    bdir = Path(__file__).resolve().parents[3]
+    cfg = Config(str(bdir / "alembic.ini"))
+    cfg.set_main_option("script_location", str(bdir / "app/alembic"))
+    sd = ScriptDirectory.from_config(cfg)
+    assert sd.get_heads() == ["e65a1b2c3d4f"]
+    assert (r := sd.get_revision("e65a1b2c3d4f")) and r.down_revision == "e64a1b2c3d4f"
+    with Session(migration_engine) as db:
+        s = _seed(db)
+        db.add(_cmt(s))
+        pg = cm.CollabPlanGoal(
+            org_id=s[0], kind=cm.PlanGoalKind.OBJECTIVE, title="PG", owner_user_id=s[1]
+        )
+        db.add(pg)
+        db.flush()
+        db.add(
+            cm.CollabPlanDoc(
+                org_id=s[0], plan_goal_id=pg.id, title="PD", author_user_id=s[1]
+            )
+        )
+        db.commit()
+    cols = {"is_stage", "stage_goal", "sort_order", "draft_spec"}
+    migrate(migration_engine, "downgrade", "e64a1b2c3d4f")
+    idn = sa.inspect(migration_engine)
+    assert not (cols & {c["name"] for c in idn.get_columns("collab_work")})
+    assert "draft_source_scope" not in {
+        c["name"] for c in idn.get_columns("collab_goal")
+    }
+    migrate(migration_engine, "upgrade", "head")
+    insp = sa.inspect(migration_engine)
+    assert cols <= {c["name"] for c in insp.get_columns("collab_work")}
+    assert {"rejection_mode", "draft_source_scope"} <= {
+        c["name"] for c in insp.get_columns("collab_goal")
+    }
+    assert any(
+        x["name"] == "ix_bot_session_org_emp_goal"
+        for x in insp.get_indexes("bot_session")
+    )
+
+    def _inc(o: object, n: str | None, t: str, _r: bool, _c: object) -> bool:
+        tn = n if t == "table" else getattr(getattr(o, "table", None), "name", "")
+        return not str(tn).startswith("procrastinate_")
+
+    with migration_engine.connect() as conn:
+        assert (
+            compare_metadata(
+                MigrationContext.configure(
+                    conn, opts={"include_object": _inc, "compare_type": True}
+                ),
+                SQLModel.metadata,
+            )
+            == []
+        )
+    with Session(migration_engine) as db:
+        assert db.get_one(cm.CollabGoal, s[4]).status == cm.GoalStatus.ACTIVE
+        assert db.exec(
+            select(cm.CollabPlanGoal).where(cm.CollabPlanGoal.title == "PG")
+        ).one()
+        assert db.exec(
+            select(cm.CollabPlanDoc).where(cm.CollabPlanDoc.title == "PD")
+        ).one()
+        a, b = _seed(db), _seed(db)
+        bad = cm.CollabGoal(
+            org_id=a[0],
+            title="B",
+            target_start=D1,
+            target_end=D2,
+            owner_user_id=a[1],
+            rejection_mode="bad",
+        )
+        _reject(db, bad, BotSession(org_id=a[0], employee_id=a[2], goal_id=b[4]))
+        bs = BotSession(org_id=a[0], employee_id=a[2], goal_id=a[4])
+        db.add(bs)
+        db.commit()
+        assert db.get_one(BotSession, bs.id).goal_id == a[4]

@@ -40,6 +40,12 @@ class BotSession(SQLModel, table=True):
         UniqueConstraint("org_id", "id"),
         tenant_fk("employee_id", "employee"),
         tenant_fk("pending_question_id", "pending_question"),
+        ForeignKeyConstraint(
+            ["org_id", "goal_id"],
+            ["collab_goal.org_id", "collab_goal.id"],
+            name="fk_bot_session_goal",
+            ondelete="SET NULL (goal_id)",
+        ),
         CheckConstraint(
             "channel IN ('web', 'telegram', 'feishu', 'wecom', 'slack')",
             name="ck_bot_session_channel",
@@ -47,10 +53,12 @@ class BotSession(SQLModel, table=True):
         CheckConstraint("turn_count >= 0"),
         Index("ix_bot_session_employee", "org_id", "employee_id"),
         Index("ix_bot_session_lease", "org_id", "lease_until"),
+        Index("ix_bot_session_org_emp_goal", "org_id", "employee_id", "goal_id"),
     )
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     org_id: UUID = Field(foreign_key="organization.id", index=True)
     employee_id: UUID
+    goal_id: UUID | None = None
     channel: Literal["web", "telegram", "feishu", "wecom", "slack"] = Field(
         default="web", sa_type=String
     )

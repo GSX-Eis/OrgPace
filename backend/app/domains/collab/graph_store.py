@@ -594,6 +594,37 @@ def load_pending_holds(
     return entries
 
 
+def has_published_records(session: Session, org_id: UUID, goal_id: UUID) -> bool:
+    """Return True if a goal already has formal commitments or committed patches."""
+    return bool(published_draft_goal_ids(session, org_id, [goal_id]))
+
+
+def published_draft_goal_ids(
+    session: Session, org_id: UUID, draft_ids: Collection[UUID]
+) -> set[UUID]:
+    """Return subset of draft goal IDs that already have commitments or committed patches."""
+    if not draft_ids:
+        return set()
+    CC, CP, d_ids = cm.CollabCommitment, cm.CollabPatch, list(draft_ids)
+    out = set(
+        session.exec(
+            select(CC.goal_id).where(CC.org_id == org_id, col(CC.goal_id).in_(d_ids))
+        ).all()
+    )
+    out.update(
+        g
+        for g in session.exec(
+            select(CP.goal_id).where(
+                CP.org_id == org_id,
+                col(CP.goal_id).in_(d_ids),
+                CP.status == cm.PatchStatus.COMMITTED,
+            )
+        ).all()
+        if g is not None
+    )
+    return out
+
+
 def load_world_graph(
     session: Session,
     org_id: UUID,
@@ -609,6 +640,7 @@ def load_world_graph(
     extra_goal_windows: Sequence[tuple[date, date]] = (),
     exclude_draft_work_ids: Collection[UUID] = (),
     exclude_draft_commitment_ids: Collection[UUID] = (),
+    include_draft_goals: bool = True,
 ) -> sc.WorldGraph:
     """Assemble an immutable WorldGraph from tenant-scoped read-only queries."""
     CG, CW, CR = cm.CollabGoal, cm.CollabWork, cm.CollabRelation
@@ -625,13 +657,28 @@ def load_world_graph(
         gq = _win(gq, CG.target_start, CG.target_end, window_start, window_end)
         if goal_ids is not None:
             gq = gq.where(col(CG.id).in_(list(goal_ids)))
-        g_rows = list(session.exec(gq.order_by(col(CG.id))).all())
+        cand_rows = list(session.exec(gq.order_by(col(CG.id))).all())
+        if not include_draft_goals:
+            pub_drafts = published_draft_goal_ids(
+                session,
+                org_id,
+                [g.id for g in cand_rows if g.status == cm.GoalStatus.DRAFT],
+            )
+            g_rows = [
+                g
+                for g in cand_rows
+                if g.status != cm.GoalStatus.DRAFT or g.id in pub_drafts
+            ]
+        else:
+            g_rows = cand_rows
     gids = {g.id for g in g_rows}
 
     w_rows: list[cm.CollabWork] = []
     r_rows: list[cm.CollabRelation] = []
     if gids:
         wq = select(CW).where(CW.org_id == org_id, col(CW.goal_id).in_(gids))
+        if not include_draft_goals:
+            wq = wq.where(~col(CW.is_stage))
         wq = _win(wq, CW.window_start, CW.window_end, window_start, window_end)
         w_rows = list(session.exec(wq.order_by(col(CW.id))).all())
         rq = select(CR).where(CR.org_id == org_id, col(CR.goal_id).in_(gids))

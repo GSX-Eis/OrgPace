@@ -28,6 +28,7 @@
     "capacity_workload_request_approved": "同意负荷调整申请",
     "capacity_workload_request_returned": "退回负荷调整申请",
     "collab_goal_created": "创建协作目标",
+    "collab_goal_updated": "更新协作计划",
     "collab_plan_project_derived": "从规划目标派生项目",
     "collab_plan_doc_archived": "归档规划决策文档",
     "collab_dispatch_adopted": "采纳调度建议",

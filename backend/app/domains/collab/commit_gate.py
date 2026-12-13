@@ -1786,6 +1786,11 @@ def _commit_group_locked(
                     cmf, PS = patch_apply.confirm_manager_forecasts, cm.PatchStatus
                     for g, pr, pt in zip(gs, prs, pts, strict=True):
                         cmf(db, p.org_id, g, pr, live_b, live_a, pt, actors, emps, via)
+                        if (
+                            g.status == cm.GoalStatus.DRAFT
+                            and pr.kind == cm.PatchKind.PROPOSE
+                        ):
+                            g.status = cm.GoalStatus.ACTIVE
                         g.revision += 1
                         pr.status, pr.fail_reason, pr.committed_at = (
                             PS.COMMITTED,

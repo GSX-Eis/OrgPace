@@ -695,10 +695,10 @@ export function CollabWorkbench({
     retry: false,
   })
 
-  const allGoals = (goalsQuery.data ?? []) as (NonNullable<
-    typeof goalsQuery.data
-  >[number] &
-    ProjectRouteRef)[]
+  const allGoals = (
+    (goalsQuery.data ?? []) as (NonNullable<typeof goalsQuery.data>[number] &
+      ProjectRouteRef & { is_bot_draft?: boolean })[]
+  ).filter((g) => !g.is_bot_draft)
   const resolvedCtx = resolveCollabContext({
     routeProjectId: focusedProjectId,
     goalParam: selectedGoalId,

@@ -253,6 +253,7 @@ def _prepare(
         exclude_patch_id=exclude_patch_id,
         now=now,
         cap_sources_out=cap_srcs if with_src else None,
+        include_draft_goals=False,
     )
     # Filter person_ids upfront so callers cannot probe invisible employees via totals.
     gf = frozenset(str(x) for x in gids) if gids is not None else None

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -250,11 +250,22 @@ def test_c2_create_goal_without_department(
         "target_end": W2_E.isoformat(),
         "context_department_id": None,
     }
+    assert _post(client, env, "emp_a", "/goals", body).status_code == 403
+    assert (
+        _post(
+            client,
+            env,
+            "owner",
+            "/goals",
+            {**body, "context_department_id": str(env.db_)},
+        ).status_code
+        == 403
+    )
     created_ids: list[UUID] = []
     try:
         for did in (None, str(env.da)):
             res = _post(
-                client, env, "emp_a", "/goals", {**body, "context_department_id": did}
+                client, env, "owner", "/goals", {**body, "context_department_id": did}
             )
             assert res.status_code == 201
             c = res.json()
@@ -268,7 +279,7 @@ def test_c2_create_goal_without_department(
                 AuditEvent.target_id == str(gid),
             )
             assert db.exec(q).one().target_type == "collab_goal"
-        listed = _get(client, env, "emp_a", "/goals", status="draft")
+        listed = _get(client, env, "owner", "/goals", status="draft")
         assert listed.status_code == 200 and {str(x) for x in created_ids} <= {
             x["id"] for x in listed.json()
         }
@@ -288,7 +299,7 @@ def test_c2_create_goal_without_department(
         ({**body, "title": "   "}, 422),
         ({**body, "context_department_id": str(u())}, 404),
     ):
-        assert _post(client, env, "emp_a", "/goals", bad).status_code == code
+        assert _post(client, env, "owner", "/goals", bad).status_code == code
 
 
 def test_c3_department_scoped_matrix_and_open_mode(
@@ -891,3 +902,609 @@ def test_can_manage_goal_actor_and_dispatch_parity(
     )
     assert queries.can_manage_goal(principal, proj, u_map) is exp
     assert dispatch_engine._can_manage(principal, proj, u_map) is exp
+
+
+def test_c1_to_c6_stage_patch_legacy_and_bot_drafts(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    from app.domains.bot import models as bm
+    from app.domains.bot import store as bot_store
+
+    leg = _get(client, env, "owner", f"/goals/{env.gid}").json()
+    assert len(leg["stages"]) == 1 and leg["stages"][0]["is_implicit"]
+    assert set(leg["stages"][0]["work_ids"]) == {str(env.w1), str(env.w2)}
+    mgr_b = _emp(db, env.oid, env.db_, "B", om.Role.DEPT_MANAGER, env.db_)
+    db.commit()
+    w1, w1e, w2e = W1.isoformat(), W1_E.isoformat(), W2_E.isoformat()
+    gp = {
+        "title": "S",
+        "target_start": w1,
+        "target_end": w2e,
+        "context_department_id": str(env.da),
+        "rejection_mode": "all_or_nothing",
+    }
+    gid = UUID(_post(client, env, "owner", "/goals", gp).json()["id"])
+    sid, wid, ow, cid = u(), u(), env.refs["owner"], u()
+    p_ow = Principal(
+        ActorKind.USER, env.oid, ow.uid, ow.eid, False, frozenset({env.da, env.da_s})
+    )
+    bs = bot_store.create_session(db, p_ow)
+    base = {"title": "T", "window_start": w1, "window_end": w1e}
+    ng_base = {
+        k: gp[k] for k in ("target_start", "target_end", "context_department_id")
+    }
+    w1b, w2b = str(u()), str(u())
+    ea, eb1 = str(env.refs["emp_a"].eid), str(env.refs["emp_b1"].eid)
+
+    def aw(i: str) -> dict[str, Any]:
+        return {
+            "op": "add_work",
+            "work": base | {"work_id": i, "goal_id": "new", "deliverable": ""},
+        }
+
+    def ar(rt: str, s: str, t: str, k: str, w: str | None = None) -> dict[str, Any]:
+        return {
+            "op": "add_relation",
+            "relation": {
+                "relation_id": str(u()),
+                "relation_type": rt,
+                "source_id": s,
+                "target_id": t,
+                "kind": k,
+                "work_id": w,
+            },
+        }
+
+    dpl = {
+        "new_goal": ng_base | {"title": "B"},
+        "ops": [
+            aw(w1b),
+            aw(w2b),
+            ar("work_dependency", w1b, w2b, "finish_to_start"),
+            ar(
+                "person_collaboration",
+                ea,
+                str(env.refs["emp_asub"].eid),
+                "handoff",
+                w1b,
+            ),
+        ],
+        "allow_elastic": False,
+    }
+    cur_scp = bot_store.session_scope(db, p_ow)
+    crd = {
+        "type": "capacity_card",
+        "kind": "collab_patch",
+        "card_id": str(cid),
+        "title": "C",
+        "arguments": dpl,
+    }
+    bot_store.append_message(
+        db,
+        bs,
+        "assistant",
+        {
+            "messages": [crd],
+            "collab_draft_payloads": {str(cid): dpl},
+            "scope": cur_scp | {"is_org_admin": True},
+        },
+    )
+    dg = queries.bot_draft_goal_id(env.oid, cid)
+
+    def pt(body: dict[str, Any], h: dict[str, str] = ow.hdr) -> httpx.Response:
+        return client.patch(f"{env.url}/goals/{gid}", headers=h, json=body)
+
+    def dc(ep: str) -> httpx.Response:
+        return client.post(f"{env.url}/draft-cards/{cid}/{ep}", headers=ow.hdr)
+
+    def wl() -> dict[str, Any]:
+        return _get(
+            client, env, "owner", "/outputs/workload", window_start=w1, window_end=w1e
+        ).json()
+
+    try:
+        for hdr, code in (
+            (env.refs["emp_a"].hdr, 403),
+            (mgr_b.hdr, 403),
+            (env.refs["foreign"].hdr, 404),
+        ):
+            if code == 403:
+                assert (
+                    client.get(f"{env.url}/goals/{gid}", headers=hdr).status_code == 403
+                )
+            assert pt({"title": "X"}, hdr).status_code == code
+        assert str(gid) not in {
+            x["id"] for x in client.get(f"{env.url}/goals", headers=mgr_b.hdr).json()
+        }
+        assert (
+            str(gid)
+            not in _get(client, env, "owner", "/outputs/schedule").json()["goal_titles"]
+        )
+        wl0, oe = wl(), (W2_E + timedelta(days=7)).isoformat()
+        s1 = {
+            "id": str(sid),
+            "title": "S1",
+            "stage_goal": "G",
+            "window_start": w1,
+            "window_end": oe,
+            "sort_order": 0,
+        }
+        r422 = pt({"upsert_stages": [s1]})
+        assert (
+            r422.status_code == 422
+            and r422.json()["detail"]["code"] == "stage_window_out_of_bounds"
+        )
+        asg = {
+            "employee_id": eb1,
+            "allocation_percent": 20,
+            "start_date": w1,
+            "end_date": w1e,
+            "role_in_work": "execution",
+        }
+        rl = {
+            "relation_type": "person_collaboration",
+            "kind": "handoff",
+            "source_id": ea,
+            "target_id": eb1,
+        }
+        wk = base | {
+            "id": str(wid),
+            "parent_work_id": str(sid),
+            "allocation_percent": 40,
+            "required_capabilities": [{"key": "nere2532_cap", "minimum_level": ""}],
+            "draft_spec": {
+                "candidate_id": eb1,
+                "assignments": [asg],
+                "relations": [rl],
+            },
+        }
+        ok = pt(
+            {"upsert_stages": [s1], "extend_project_dates": True, "upsert_works": [wk]}
+        )
+        assert ok.status_code == 200 and (
+            ok.json()["target_end"],
+            ok.json()["rejection_mode"],
+        ) == (oe, "all_or_nothing")
+        assert ok.json()["stages"][0]["work_ids"] == [str(wid)]
+        ds = next(x for x in ok.json()["works"] if x["id"] == str(wid))["draft_spec"]
+        assert ok.json()["has_redacted_cross_department"] is True
+        assert str(gid) not in {
+            x["project_id"]
+            for x in _get(client, env, "owner", "/dispatch-overview").json()[
+                "project_loads"
+            ]
+        }
+        assert ds == {
+            "candidate_id": None,
+            "person_redacted": True,
+            "assignments": [{"person_redacted": True}],
+            "relations": [
+                {"relation_type": "person_collaboration", "person_redacted": True}
+            ],
+        }
+        wl1 = wl()
+        assert (
+            wl1["person_weeks"] == wl0["person_weeks"]
+            and wl1["capability_bottlenecks"] == wl0["capability_bottlenecks"]
+        )
+        c_id = u()
+        assert (
+            pt(
+                {"upsert_works": [base | {"id": str(c_id), "parent_work_id": str(wid)}]}
+            ).status_code
+            == 200
+        )
+        assert (
+            pt({"upsert_works": [wk | {"parent_work_id": str(c_id)}]}).status_code
+            == 422
+        )
+        assert pt({"delete_work_ids": [str(sid)]}).status_code == 422
+        clr = pt({"upsert_works": [wk | {"draft_spec": None}]})
+        assert (
+            clr.status_code == 200
+            and next(x for x in clr.json()["works"] if x["id"] == str(wid))[
+                "draft_spec"
+            ]
+            is None
+        )
+        rem = pt({"delete_stage_ids": [str(sid)]})
+        assert rem.status_code == 200 and {str(sid), str(wid), str(c_id)}.isdisjoint(
+            {x["id"] for x in rem.json()["works"]}
+        )
+        bad = wk | {"draft_spec": {"candidate_id": 42}}
+        assert pt({"upsert_works": [bad]}).status_code == 422
+        assert _get(client, env, "owner", f"/goals/{gid}").status_code == 200
+        for shrunk in (
+            Principal(ActorKind.USER, env.oid, ow.uid, ow.eid, False, frozenset()),
+            Principal(
+                ActorKind.USER, env.oid, ow.uid, ow.eid, False, frozenset({env.da_s})
+            ),
+        ):
+            assert all(x.id != gid for x in queries.list_goals(shrunk, db))
+            with pytest.raises(CollabForbidden):
+                queries.get_goal_detail(shrunk, db, gid)
+        assert str(dg) not in {
+            x["id"]
+            for x in _get(
+                client, env, "owner", "/goals", include_bot_drafts=True
+            ).json()
+        }
+        assert dc("materialize").status_code == 404
+        db.exec(
+            bm.BotMessage.__table__.delete().where(bm.BotMessage.session_id == bs.id)
+        )  # type: ignore[attr-defined]
+        bot_store.append_message(
+            db,
+            bs,
+            "assistant",
+            {
+                "messages": [crd],
+                "collab_draft_payloads": {str(cid): dpl},
+                "scope": cur_scp,
+            },
+        )
+        db.commit()
+        assert str(dg) not in {
+            x["id"] for x in _get(client, env, "owner", "/goals").json()
+        }
+        assert any(
+            x["id"] == str(dg) and x["is_bot_draft"]
+            for x in _get(
+                client, env, "owner", "/goals", include_bot_drafts=True
+            ).json()
+        )
+        mat = dc("materialize")
+        assert (
+            mat.status_code == 200
+            and mat.json()["id"] == str(dg)
+            and dc("materialize").json()["id"] == str(dg)
+        )
+        det = _get(client, env, "owner", f"/goals/{dg}").json()
+        w1_ds = next(x["draft_spec"] for x in det["works"] if x.get("draft_spec"))
+        assert (
+            len(det["relations"]) == 1
+            and w1_ds["relations"][0]["relation_type"] == "person_collaboration"
+        )
+        for ep in ("preview", "submit"):
+            r_dup = dc(ep)
+            assert r_dup.status_code == 409 and r_dup.json()["detail"][
+                "goal_id"
+            ] == str(dg)
+        p_url = f"{env.url}/goals/{dg}"
+        invalid = client.patch(
+            p_url,
+            headers=ow.hdr,
+            json={
+                "upsert_works": [
+                    base | {"id": w1b, "parent_work_id": w1b},
+                    base | {"id": str(u())},
+                ]
+            },
+        )
+        assert invalid.status_code == 422
+        deleted = client.patch(p_url, headers=ow.hdr, json={"delete_work_ids": [w1b]})
+        assert deleted.status_code == 200
+        assert [x["id"] for x in deleted.json()["works"]] == [w2b]
+        assert deleted.json()["relations"] == []
+        w2_row = db.get_one(cm.CollabWork, UUID(w2b))
+        w2_row.draft_spec = {"candidate_id": 42, "mentor_employee_id": 99}
+        db.commit()
+        assert _get(client, env, "owner", f"/goals/{dg}").status_code == 200
+        with pytest.raises(CollabForbidden):
+            queries.materialize_bot_draft(
+                p_ow,
+                db,
+                u(),
+                {},
+                {
+                    "goal_id": str(env.gb),
+                    "ops": [{"op": "remove_work", "work_id": str(u())}],
+                },
+            )
+        db.expire_all()
+        assert db.get_one(bm.BotSession, bs.id).goal_id == dg
+        assert (
+            db.exec(
+                select(cm.CollabCommitment).where(
+                    col(cm.CollabCommitment.goal_id).in_([gid, dg])
+                )
+            ).all()
+            == []
+        )
+    finally:
+        for t, c in (
+            (bm.BotMessage, bm.BotMessage.session_id == bs.id),
+            (bm.BotSession, bm.BotSession.id == bs.id),
+            (cm.CollabRelation, col(cm.CollabRelation.goal_id).in_([gid, dg])),
+            (cm.CollabWork, col(cm.CollabWork.goal_id).in_([gid, dg])),
+            (cm.CollabGoal, col(cm.CollabGoal.id).in_([gid, dg])),
+            (AuditEvent, col(AuditEvent.target_id).in_([str(gid), str(dg)])),
+            (
+                om.RoleGrant,
+                (om.RoleGrant.org_id == env.oid)
+                & (om.RoleGrant.department_id == env.db_),
+            ),
+        ):
+            db.exec(t.__table__.delete().where(c))  # type: ignore[attr-defined]
+        db.commit()
+
+
+def test_grouped_draft_lists_new_plan_in_either_order() -> None:
+    p = Principal(ActorKind.USER, u(), u(), u(), True, frozenset())
+    old, ts = {"goal_id": str(u()), "ops": []}, datetime(2026, 12, 7, tzinfo=UTC)
+    w = {
+        "op": "add_work",
+        "work": {
+            "work_id": str(u()),
+            "title": "W",
+            "window_start": W1.isoformat(),
+            "window_end": W1_E.isoformat(),
+        },
+    }
+    new = {
+        "new_goal": {
+            "title": "New plan",
+            "target_start": W1.isoformat(),
+            "target_end": W1_E.isoformat(),
+        },
+        "ops": [w],
+    }
+    for members in ([old, new], [new, old]):
+        row = queries._bot_draft_summary(p, {}, u(), u(), ts, {"members": members})
+        assert row is not None and (
+            row.title,
+            row.stage_count,
+            row.draft_is_group,
+        ) == ("New plan", 1, True)
+
+
+def test_materialize_does_not_consume_mixed_patch_group(env: _Env, db: Session) -> None:
+    from fastapi import HTTPException
+
+    ow = env.refs["owner"]
+    p = Principal(ActorKind.USER, env.oid, ow.uid, ow.eid, False, frozenset({env.da}))
+    old = {
+        "goal_id": str(env.gid),
+        "ops": [{"op": "remove_work", "work_id": str(env.w1)}],
+    }
+    start, end = W1.isoformat(), W1_E.isoformat()
+    new = {
+        "new_goal": {"title": "New plan", "target_start": start, "target_end": end},
+        "ops": [
+            {
+                "op": "add_work",
+                "work": {
+                    "work_id": str(u()),
+                    "goal_id": "new",
+                    "title": "New work",
+                    "deliverable": "",
+                    "window_start": start,
+                    "window_end": end,
+                },
+            }
+        ],
+    }
+    from uuid import NAMESPACE_URL, uuid5
+
+    try:
+        with pytest.raises(HTTPException) as exc:
+            queries.materialize_bot_draft(p, db, u(), {}, {"members": [old, new]})
+        assert exc.value.status_code == 422
+        card_id = u()
+        group_id = uuid5(NAMESPACE_URL, f"orgpace-draft-card-group:{env.oid}:{card_id}")
+        for gid in (env.gid, env.gsub):
+            db.add(
+                cm.CollabPatch(
+                    org_id=env.oid,
+                    goal_id=gid,
+                    patch_group_id=group_id,
+                    proposed_by_user_id=ow.uid,
+                    kind=cm.PatchKind.PROPOSE,
+                    status=cm.PatchStatus.COMMITTED,
+                )
+            )
+        db.flush()
+        with pytest.raises(HTTPException) as exc2:
+            queries.materialize_bot_draft(p, db, card_id, {}, {"members": [old, new]})
+        assert exc2.value.status_code == 422
+    finally:
+        db.rollback()
+
+
+def test_legacy_published_plan_cannot_delete_a_commitment_as_draft(
+    env: _Env, db: Session
+) -> None:
+    from fastapi import HTTPException
+
+    goal = db.get_one(cm.CollabGoal, env.gid)
+    cc = db.exec(
+        select(cm.CollabCommitment).where(
+            cm.CollabCommitment.org_id == env.oid,
+            cm.CollabCommitment.work_id == env.w1,
+            cm.CollabCommitment.status == cm.CommitmentStatus.ACTIVE,
+        )
+    ).first()
+    assert cc is not None
+    ow = env.refs["owner"]
+    p = Principal(ActorKind.USER, env.oid, ow.uid, ow.eid, False, frozenset({env.da}))
+    try:
+        goal.status = cm.GoalStatus.DRAFT
+        source = cm.CollabPatch(
+            org_id=env.oid,
+            goal_id=goal.id,
+            proposed_by_user_id=ow.uid,
+            kind=cm.PatchKind.PROPOSE,
+            status=cm.PatchStatus.COMMITTED,
+        )
+        db.add(source)
+        db.flush()
+        cc.source_patch_id = source.id
+        db.flush()
+        with pytest.raises(HTTPException) as exc:
+            queries.update_goal(
+                p, db, env.gid, queries.GoalPatchInput(delete_work_ids=[env.w1])
+            )
+        assert exc.value.status_code == 409
+        assert db.get(cm.CollabCommitment, cc.id) is not None
+    finally:
+        db.rollback()
+
+
+def test_materialized_draft_inherits_source_scope_shrink(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    from app.domains.bot import models as bm
+    from app.domains.bot import store as bot_store
+
+    ow, cid, wid = env.refs["owner"], u(), str(u())
+    p_ow = Principal(
+        ActorKind.USER, env.oid, ow.uid, ow.eid, False, frozenset({env.da})
+    )
+    _set_mode(db, env.oid, enabled=True, vis="open")
+    bs = bot_store.create_session(db, p_ow)
+    dt = {"window_start": W1.isoformat(), "window_end": W1_E.isoformat()}
+    w_op = {
+        "op": "add_work",
+        "work": dt
+        | {"work_id": wid, "goal_id": "new", "title": "W", "deliverable": "D"},
+    }
+    r_op = {
+        "op": "add_relation",
+        "relation": {
+            "relation_id": str(u()),
+            "relation_type": "person_collaboration",
+            "source_id": str(env.refs["emp_a"].eid),
+            "target_id": str(env.refs["emp_b1"].eid),
+            "kind": "handoff",
+            "work_id": wid,
+        },
+    }
+    dpl = {
+        "new_goal": {
+            "title": "SB",
+            "target_start": W1.isoformat(),
+            "target_end": W1_E.isoformat(),
+            "context_department_id": str(env.da),
+        },
+        "ops": [w_op, r_op],
+    }
+    crd = {
+        "type": "capacity_card",
+        "kind": "collab_patch",
+        "card_id": str(cid),
+        "arguments": dpl,
+    }
+    bot_store.append_message(
+        db,
+        bs,
+        "assistant",
+        {
+            "messages": [crd],
+            "collab_draft_payloads": {str(cid): dpl},
+            "scope": bot_store.session_scope(db, p_ow),
+        },
+    )
+    db.commit()
+    dg = queries.bot_draft_goal_id(env.oid, cid)
+    ea_row = db.get_one(om.Employee, env.refs["emp_a"].eid)
+    try:
+        assert (
+            client.post(
+                f"{env.url}/draft-cards/{cid}/materialize", headers=ow.hdr
+            ).status_code
+            == 200
+        )
+        assert _get(client, env, "owner", f"/goals/{dg}").status_code == 200
+        _set_mode(db, env.oid, enabled=True, vis="department_scoped")
+        assert str(dg) not in {
+            x["id"] for x in _get(client, env, "owner", "/goals").json()
+        }
+        assert _get(client, env, "owner", f"/goals/{dg}").status_code == 403
+        _set_mode(db, env.oid, enabled=True, vis="open")
+        ea_row.employment_status = om.EmploymentStatus.INACTIVE
+        db.add(ea_row)
+        db.commit()
+        assert str(dg) not in {
+            x["id"] for x in _get(client, env, "owner", "/goals").json()
+        }
+        assert _get(client, env, "owner", f"/goals/{dg}").status_code == 403
+        goal_obj = db.get_one(cm.CollabGoal, dg)
+        emps_m, u_m = queries._people(db, env.oid)
+        for scope_k in ("collab_read_employee_ids", "read_employee_ids"):
+            g_one = goal_obj.model_copy(
+                update={"draft_source_scope": {scope_k: [str(ea_row.id)]}}
+            )
+            assert (
+                queries._can_access_draft_goal(
+                    p_ow, g_one, queries.cp.VisibilityMode.OPEN, emps_m, u_m
+                )
+                is False
+            )
+    finally:
+        ea_row.employment_status = om.EmploymentStatus.ACTIVE
+        db.add(ea_row)
+        _set_mode(db, env.oid, enabled=True, vis="department_scoped")
+        for t, c in (
+            (bm.BotMessage, bm.BotMessage.session_id == bs.id),
+            (bm.BotSession, bm.BotSession.id == bs.id),
+            (cm.CollabWork, cm.CollabWork.goal_id == dg),
+            (cm.CollabGoal, cm.CollabGoal.id == dg),
+            (AuditEvent, AuditEvent.target_id == str(dg)),
+        ):
+            db.exec(t.__table__.delete().where(c))  # type: ignore[attr-defined]
+        db.commit()
+
+
+def test_binding_does_not_report_session_still_linked_to_other_plan(
+    env: _Env, db: Session
+) -> None:
+    from app.domains.bot import models as bm
+    from app.domains.bot import store as bot_store
+
+    ow = env.refs["owner"]
+    p = Principal(ActorKind.USER, env.oid, ow.uid, ow.eid, False, frozenset({env.da}))
+    bs = bot_store.create_session(db, p)
+    c1, c2 = u(), u()
+    g1, g2 = u(), u()
+    for gid in (g1, g2):
+        db.add(
+            cm.CollabGoal(
+                id=gid,
+                org_id=env.oid,
+                title=f"G-{gid.hex[:4]}",
+                target_start=W1,
+                target_end=W1_E,
+                owner_user_id=ow.uid,
+            )
+        )
+    db.flush()
+    scp = bot_store.session_scope(db, p)
+    bot_store.append_message(
+        db,
+        bs,
+        "assistant",
+        {
+            "messages": [
+                {"type": "capacity_card", "kind": "collab_patch", "card_id": str(c1)},
+                {"type": "capacity_card", "kind": "collab_patch", "card_id": str(c2)},
+            ],
+            "collab_draft_payloads": {str(c1): {}, str(c2): {}},
+            "scope": scp,
+        },
+    )
+    db.commit()
+    try:
+        assert bot_store.bind_session_goal(db, p, c1, g1) == bs.id
+        assert bot_store.bind_session_goal(db, p, c1, g1) == bs.id
+        assert bot_store.bind_session_goal(db, p, c2, g2) is None
+        db.commit()
+        db.expire_all()
+        assert db.get_one(bm.BotSession, bs.id).goal_id == g1
+    finally:
+        for t, c in (
+            (bm.BotMessage, bm.BotMessage.session_id == bs.id),
+            (bm.BotSession, bm.BotSession.id == bs.id),
+            (cm.CollabGoal, col(cm.CollabGoal.id).in_([g1, g2])),
+        ):
+            db.exec(t.__table__.delete().where(c))  # type: ignore[attr-defined]
+        db.commit()

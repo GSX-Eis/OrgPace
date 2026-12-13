@@ -21,9 +21,17 @@ router = APIRouter(prefix="/orgs/{org_id}/collab", tags=["collab"])
 
 @router.get("/goals")
 def list_collab_goals(
-    principal: OrgPrincipalDep, session: SessionDep, status: cm.GoalStatus | None = None
+    principal: OrgPrincipalDep,
+    session: SessionDep,
+    status: cm.GoalStatus | None = None,
+    include_bot_drafts: bool = False,
 ) -> list[queries.GoalSummary]:
-    return queries.list_goals(principal, session, status=status)
+    bot_drafts = (
+        bot_store.list_unsubmitted_collab_drafts(session, principal)
+        if include_bot_drafts and status in (None, cm.GoalStatus.DRAFT)
+        else ()
+    )
+    return queries.list_goals(principal, session, status=status, bot_drafts=bot_drafts)
 
 
 @router.get("/collaborator-candidates")
@@ -47,6 +55,33 @@ def get_collab_goal_detail(
     principal: OrgPrincipalDep, session: SessionDep, goal_id: UUID
 ) -> queries.GoalDetail:
     return queries.get_goal_detail(principal, session, goal_id)
+
+
+@router.patch("/goals/{goal_id}")
+def update_collab_goal(
+    principal: OrgPrincipalDep,
+    session: SessionDep,
+    goal_id: UUID,
+    body: queries.GoalPatchInput,
+) -> queries.GoalDetail:
+    res = queries.update_goal(principal, session, goal_id, body)
+    session.commit()
+    return res
+
+
+@router.post("/draft-cards/{card_id}/materialize")
+def materialize_collab_draft_card(
+    principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
+) -> queries.GoalSummary:
+    _, card, draft_pl, src_scope = resolve_collab_draft_card_with_scope(
+        principal, session, card_id
+    )
+    res = queries.materialize_bot_draft(
+        principal, session, card_id, card, draft_pl, source_scope=src_scope
+    )
+    sid = bot_store.bind_session_goal(session, principal, card_id, res.id)
+    session.commit()
+    return res.model_copy(update={"bot_session_id": sid}) if sid else res
 
 
 @router.get("/patches")
@@ -94,12 +129,19 @@ def preview_collab_patch_group(
     return queries.preview_goal_patch_group(principal, session, body)
 
 
-def resolve_collab_draft_card(
+def resolve_collab_draft_card_with_scope(
     principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
-) -> tuple[cp.VisibilityMode, Mapping[str, Any], Mapping[str, Any] | None]:
+) -> tuple[
+    cp.VisibilityMode,
+    Mapping[str, Any],
+    Mapping[str, Any] | None,
+    dict[str, Any] | None,
+]:
     vis = queries.require_draft_card_access(principal, session)
     try:
-        found = bot_store.resolve_collab_draft_card(session, principal, card_id)
+        found = bot_store.resolve_collab_draft_card_with_scope(
+            session, principal, card_id
+        )
     except (SecretUnavailable, ValueError) as exc:
         raise commit_gate.CollabNotFound("未找到该协作草稿卡") from exc
     except HTTPException as exc:
@@ -108,7 +150,16 @@ def resolve_collab_draft_card(
         raise
     if found is None:
         raise commit_gate.CollabNotFound("未找到该协作草稿卡")
-    return vis, found[0], found[1]
+    return vis, found[0], found[1], found[2]
+
+
+def resolve_collab_draft_card(
+    principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
+) -> tuple[cp.VisibilityMode, Mapping[str, Any], Mapping[str, Any] | None]:
+    vis, card, draft_pl, _ = resolve_collab_draft_card_with_scope(
+        principal, session, card_id
+    )
+    return vis, card, draft_pl
 
 
 @router.get("/draft-cards/{card_id}")
@@ -150,6 +201,17 @@ def preview_collab_draft_card(
     principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
 ) -> queries.PatchPreviewOut | queries.PatchGroupPreviewOut:
     _, card, draft_pl = resolve_collab_draft_card(principal, session, card_id)
+    if (
+        mat_gid := queries.find_materialized_draft_goal_id(principal, session, card_id)
+    ) is not None:
+        raise HTTPException(
+            409,
+            {
+                "code": "draft_card_already_materialized",
+                "message": "该草稿卡已物化为项目，请直接编辑并提交该项目",
+                "goal_id": str(mat_gid),
+            },
+        )
     single, group_in = queries.resolve_draft_card_request(
         principal, session, card, draft_pl
     )
