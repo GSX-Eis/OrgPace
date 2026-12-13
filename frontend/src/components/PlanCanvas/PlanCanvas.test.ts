@@ -387,6 +387,23 @@ mock.module("@/components/Chat/useStreamingTurn", () => ({
 							},
 						],
 					},
+					{
+						type: "plan_change_card",
+						card_id: "remove-assignee",
+						goal_id: "g-act",
+						target_work_id: "w3",
+						status: "pending",
+						candidate_ids: [],
+						diffs: [
+							{
+								label: "后端接口",
+								kind: "summary",
+								change_type: "updated",
+								before: "程野",
+								after: "缺人",
+							},
+						],
+					},
 				],
 				steps: [],
 			});
@@ -504,7 +521,7 @@ equal(!byId(tree, "plan-side-stuck-add") && renderToStaticMarkup(tree).includes(
 
 // Commit 5 #4: natural-language replace card swap keeps replace intent (zero add_person preview or cancel)
 const msgKey0 = [...msgCache.keys()][0];
-msgCache.get(msgKey0).push({ role: "assistant", payload: { messages: [{ type: "plan_change_card", card_id: "replace-1", goal_id: "g-act", title: "Change assigned member", target_work_id: "w3", candidate_ids: ["e-replace"], status: "pending", diffs: [{ label: "后端接口", kind: "summary", change_type: "updated", before: "程野", after: "韩星" }] }], steps: [] } });
+msgCache.get(msgKey0).push({ role: "assistant", payload: { messages: [{ type: "plan_change_card", card_id: "replace-1", goal_id: "g-act", title: "Change assigned member", target_work_id: "w3", change_kind: "replace_person", candidate_ids: ["e-replace"], replace_employee_ids: ["e-cheng"], status: "pending", diffs: [{ label: "后端接口", kind: "summary", change_type: "updated", before: "程野", after: "韩星" }] }], steps: [] } });
 tree = renderShell();
 const pvBeforeSwap = calls.previewStuck.length;
 byId(tree, "plan-diff-swap-replace-1").props.onClick();

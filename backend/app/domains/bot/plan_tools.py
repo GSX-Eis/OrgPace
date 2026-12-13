@@ -491,6 +491,10 @@ def _propose_active_plan_changes(
     del_c, diffs, hl, read_ids = [], [], [], set[str]()
     consent, notice = list[str](), list[str]()
     target_wid, new_end = None, None
+    ch_kinds: set[
+        Literal["add_person", "replace_person", "remove_person", "delay_next_stage"]
+    ] = set()
+    rep_emp_ids: list[UUID] = []
     DI = s.PlanDiffItem
 
     def _u(lst: list[str], nm: str | None) -> None:
@@ -536,6 +540,8 @@ def _propose_active_plan_changes(
         if (ns, ne) == (ex_s.window_start, ex_s.window_end):
             continue
         dw = (ne - ex_s.window_end).days or (ns - ex_s.window_start).days
+        if dw > 0:
+            ch_kinds.add("delay_next_stage")
         new_end = max(new_end or detail.target_end, ne)
         bw, aw = f"{ex_s.window_start} → {ex_s.window_end}", f"{ns} → {ne}"
         diffs.append(
@@ -684,6 +690,7 @@ def _propose_active_plan_changes(
             if wc.add_assignee:
                 if chosen is None:
                     raise HTTPException(422, tr("当前没有其他可增派的候选人"))
+                ch_kinds.add("add_person")
                 _push_c(ex_w.id, chosen.employee_id, pct, ws, we, add_only=True)
                 _u(consent, chosen.display_name)
                 read_ids.add(str(chosen.employee_id))
@@ -712,10 +719,16 @@ def _propose_active_plan_changes(
                         _u(notice, c.employee_name)
                         if not c.person_redacted and c.employee_id:
                             read_ids.add(str(c.employee_id))
+                            if c.employee_id not in rep_emp_ids:
+                                rep_emp_ids.append(c.employee_id)
                     elif not c.person_redacted and c.employee_name:
                         kept_nms.append(c.employee_name)
                         if c.employee_id:
                             read_ids.add(str(c.employee_id))
+                if removed_ids:
+                    ch_kinds.add("replace_person" if chosen else "remove_person")
+                elif chosen:
+                    ch_kinds.add("add_person")
                 if chosen:
                     _push_c(
                         ex_w.id,
@@ -835,6 +848,7 @@ def _propose_active_plan_changes(
     b_end = detail.expected_end_date or detail.target_end
     a_end = new_end if new_end is not None and new_end != b_end else None
     notice_only = [n for n in notice if n not in consent]
+    ch_kind = next(iter(ch_kinds)) if len(ch_kinds) == 1 else None
     card = s.PlanChangeCard(
         goal_id=b.goal_id,
         title=detail.title,
@@ -845,6 +859,8 @@ def _propose_active_plan_changes(
         consent_people=consent,
         notice_only_people=notice_only,
         candidate_ids=[UUID(str(ac["employee_id"])) for ac in add_c],
+        change_kind=ch_kind,
+        replace_employee_ids=rep_emp_ids,
         target_work_id=target_wid,
     )
     te_iso = new_end.isoformat() if new_end and new_end > detail.target_end else None

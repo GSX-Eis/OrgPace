@@ -2737,6 +2737,42 @@ def test_nere2536_c4_active_side_chat_preview_cancel_confirm_and_authz(
         ).all()
         assert len(patches) == 1 and patches[0].status == cm.PatchStatus.PENDING
 
+        rep_c: list[schemas.Message] = []
+        tc(
+            rep_c,
+            [
+                {
+                    "id": str(w1),
+                    "replace_employee_id": str(ea_id),
+                    "candidate_id": str(b1_id),
+                    "allocation_percent": 40,
+                }
+            ],
+            summary="换人",
+        )
+        rc0 = next(c for c in rep_c if isinstance(c, schemas.PlanChangeCard))
+        assert rc0.change_kind == "replace_person" and rc0.replace_employee_ids == [
+            ea_id
+        ]
+        rem_c: list[schemas.Message] = []
+        tc(
+            rem_c,
+            [
+                {
+                    "id": str(w1),
+                    "replace_employee_id": str(ea_id),
+                    "clear_candidate": True,
+                }
+            ],
+            summary="移除",
+        )
+        rm0 = next(c for c in rem_c if isinstance(c, schemas.PlanChangeCard))
+        assert (
+            rm0.change_kind == "remove_person"
+            and rm0.replace_employee_ids == [ea_id]
+            and rm0.candidate_ids == []
+        )
+
         _mode(db, env.oid, True, "department_scoped")
         from app.i18n import use_locale
 

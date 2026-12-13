@@ -2760,6 +2760,15 @@ def apply_active_plan_changes(
                 defer_ops.append(
                     sc.ShiftWorkWindow(str(r.id), ds, shift_commitments=not is_st)
                 )
+                win_ovr.append(
+                    {
+                        "work_id": str(r.id),
+                        "window_start": ns.isoformat(),
+                        "window_end": ne.isoformat(),
+                        "expected_window_start": r.window_start.isoformat(),
+                        "expected_window_end": r.window_end.isoformat(),
+                    }
+                )
                 if not is_st:
                     shifted_wids.add(r.id)
                     for c_sh in cmts_by_w.get(r.id, ()):

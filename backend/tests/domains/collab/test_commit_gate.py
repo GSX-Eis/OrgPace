@@ -2410,3 +2410,65 @@ def test_older_approval_preserves_newer_work_and_commitment_dates(
     for row in (g, w, c):
         tx_db.refresh(row)
     assert (g.target_end, w.window_end, c.end_date) == (newer_end,) * 3
+
+
+def test_pending_stage_shift_checks_unstaffed_work_window(tx_db: Session) -> None:
+    """Commit 7 #1: ShiftWorkWindow checks original window CAS for stages and unstaffed works."""
+    env, po, g, staffed, people = _b_env(tx_db, "N2536ShiftCas")
+    _, eid, employee = people[0]
+    t = timedelta
+    g.target_end = W1_END + t(days=7)
+    stage = env.mk(
+        CW,
+        goal_id=g.id,
+        title="Stage",
+        is_stage=True,
+        window_start=W1,
+        window_end=W1_END,
+    )
+    staffed.parent_work_id = stage.id
+    vacant = env.mk(
+        CW,
+        goal_id=g.id,
+        parent_work_id=stage.id,
+        title="Vacant",
+        window_start=W1,
+        window_end=W1_END,
+    )
+    env.mk(
+        CC,
+        goal_id=g.id,
+        work_id=staffed.id,
+        employee_id=eid,
+        allocation_percent=20,
+        start_date=W1,
+        end_date=W1_END,
+    )
+
+    def window(row: cm.CollabWork, days: int) -> dict[str, str]:
+        return {
+            "id": str(row.id),
+            "window_start": str(W1 + t(days=days)),
+            "window_end": str(W1_END + t(days=days)),
+        }
+
+    _, [pending], _ = cg.apply_active_plan_changes(
+        po,
+        tx_db,
+        g.id,
+        {
+            "stage_updates": [window(stage, 2)],
+            "work_updates": [window(staffed, 2), window(vacant, 2)],
+        },
+        now=NOW,
+    )
+    cg.apply_active_plan_changes(
+        po, tx_db, g.id, {"work_updates": [window(vacant, 1)]}, now=NOW
+    )
+    with pytest.raises(cg.PatchConflict):
+        _dp(employee, tx_db, pending.id)
+    tx_db.refresh(vacant)
+    assert (vacant.window_start, vacant.window_end) == (
+        W1 + t(days=1),
+        W1_END + t(days=1),
+    )

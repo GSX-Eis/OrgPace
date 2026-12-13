@@ -7227,6 +7227,19 @@ export type PlanChangeCard = {
    */
   stuck_action?: "add_person" | "delay_next_stage" | null
   /**
+   * Change Kind
+   */
+  change_kind?:
+    | "add_person"
+    | "replace_person"
+    | "remove_person"
+    | "delay_next_stage"
+    | null
+  /**
+   * Replace Employee Ids
+   */
+  replace_employee_ids?: Array<string>
+  /**
    * Target Work Id
    */
   target_work_id?: string | null

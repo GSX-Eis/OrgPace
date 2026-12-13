@@ -263,6 +263,13 @@ export function PlanSideChat({
     wid: string | null | undefined,
     m: {
       stuck_action?: "add_person" | "delay_next_stage" | null
+      change_kind?:
+        | "add_person"
+        | "replace_person"
+        | "remove_person"
+        | "delay_next_stage"
+        | null
+      replace_employee_ids?: string[]
       candidate_ids?: string[]
       diffs: { label: string; before?: string | null; after?: string | null }[]
     },
@@ -294,9 +301,9 @@ export function PlanSideChat({
     const ttl = m.diffs[0]?.label ?? detail.title
     const oldBefore = m.diffs[0]?.before
     const oldAfter = m.diffs[0]?.after
-    const isReplaceCard = Boolean(
-      oldBefore && oldAfter && !oldAfter.startsWith(`${oldBefore} + `),
-    )
+    const isReplaceCard =
+      m.change_kind === "replace_person" ||
+      Boolean(oldBefore && oldAfter && !oldAfter.startsWith(`${oldBefore} + `))
     void sendPrompt(
       t("collab.planCanvas.sideChatSwapPrompt", {
         title: ttl,
@@ -323,13 +330,37 @@ export function PlanSideChat({
           return false
         }
         if (isReplaceCard) {
+          if (x.change_kind && x.change_kind !== "replace_person") {
+            return false
+          }
+          const nextCands = x.candidate_ids ?? []
+          const oldCands = m.candidate_ids ?? []
+          if (
+            nextCands.length === 0 ||
+            (oldCands.length > 0 &&
+              !nextCands.some((id) => !oldCands.includes(id)))
+          ) {
+            return false
+          }
+          const oldReplaced = m.replace_employee_ids ?? []
+          if (oldReplaced.length > 0) {
+            const nextReplaced = x.replace_employee_ids ?? []
+            if (
+              nextReplaced.length !== oldReplaced.length ||
+              !oldReplaced.every((id) => nextReplaced.includes(id))
+            ) {
+              return false
+            }
+          }
           const nextDiff = x.diffs?.[0]
           if (
-            !nextDiff ||
-            nextDiff.before !== oldBefore ||
-            !nextDiff.after ||
-            nextDiff.after.startsWith(`${oldBefore} +`) ||
-            nextDiff.after === oldAfter
+            oldBefore &&
+            oldAfter &&
+            (!nextDiff ||
+              nextDiff.before !== oldBefore ||
+              !nextDiff.after ||
+              nextDiff.after.startsWith(`${oldBefore} +`) ||
+              nextDiff.after === oldAfter)
           ) {
             return false
           }
