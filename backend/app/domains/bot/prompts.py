@@ -210,7 +210,26 @@ def _bound_plan_context(
                     "work_id": str(w.id),
                     "title": w.title,
                     "allocation_percent": w.allocation_percent,
-                    "assignee": (w.draft_spec or {}).get("candidate_name")
+                    "assignee": (
+                        w.draft_spec.get("candidate_name")
+                        or (
+                            next(
+                                (
+                                    a.get("employee_name")
+                                    for a in raw_asgs
+                                    if isinstance(a, dict)
+                                    and str(a.get("role_in_work") or "execution")
+                                    != "mentor"
+                                    and a.get("employee_name")
+                                ),
+                                None,
+                            )
+                            if isinstance(
+                                raw_asgs := w.draft_spec.get("assignments"), list
+                            )
+                            else None
+                        )
+                    )
                     if isinstance(w.draft_spec, dict)
                     else None,
                 }

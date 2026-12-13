@@ -2258,9 +2258,10 @@ def test_pending_extension_preserves_later_committed_goal_end(tx_db: Session) ->
         tx_db,
         g.id,
         {
+            "target_end": old_proposal_end.isoformat(),
             "work_updates": [
                 {"id": str(w.id), "window_end": old_proposal_end.isoformat()}
-            ]
+            ],
         },
         now=NOW,
     )
@@ -2472,3 +2473,80 @@ def test_pending_stage_shift_checks_unstaffed_work_window(tx_db: Session) -> Non
         W1 + t(days=1),
         W1_END + t(days=1),
     )
+
+
+def test_active_plan_boundary_validation_and_explicit_expansion(
+    tx_db: Session,
+) -> None:
+    """NERE-2622 CB1: direct & deferred branches reject out-of-bounds without explicit expand; support explicit target_start."""
+    from fastapi import HTTPException
+
+    env, po, g, staffed, people = _b_env(tx_db, "N2622CB1Bounds")
+    _, eid, emp_p = people[0]
+    t = timedelta
+    st = env.mk(
+        CW, goal_id=g.id, title="S1", is_stage=True, window_start=W1, window_end=W1_END
+    )
+    staffed.parent_work_id = st.id
+    unstaffed = env.mk(
+        CW,
+        goal_id=g.id,
+        parent_work_id=st.id,
+        title="Unstaffed",
+        window_start=W1,
+        window_end=W1_END,
+    )
+    env.mk(
+        CC,
+        goal_id=g.id,
+        work_id=staffed.id,
+        employee_id=eid,
+        allocation_percent=20,
+        start_date=W1,
+        end_date=W1_END,
+    )
+    tx_db.flush()
+
+    def win_up(row: Any, s: date, e: date) -> dict[str, str]:
+        return {
+            "id": str(row.id),
+            "window_start": s.isoformat(),
+            "window_end": e.isoformat(),
+        }
+
+    for bad_w, bad_ws, bad_we in (
+        (unstaffed, W1 - t(days=7), W1_END - t(days=7)),
+        (unstaffed, W1, W1_END + t(days=3)),
+        (staffed, W1, W1_END + t(days=3)),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            cg.apply_active_plan_changes(
+                po,
+                tx_db,
+                g.id,
+                {"work_updates": [win_up(bad_w, bad_ws, bad_we)]},
+                now=NOW,
+            )
+        assert exc.value.status_code == 422
+    tx_db.refresh(unstaffed)
+    assert (unstaffed.window_start, unstaffed.window_end) == (W1, W1_END)
+
+    early_s, early_e = W1 - t(days=2), W1_END - t(days=2)
+    early_body = {
+        "target_start": early_s.isoformat(),
+        "extend_project_dates": True,
+        "stage_updates": [win_up(st, early_s, W1_END)],
+        "work_updates": [win_up(staffed, early_s, early_e)],
+    }
+    _, [patch_early], _ = cg.apply_active_plan_changes(
+        po, tx_db, g.id, early_body, now=NOW
+    )
+    _dp(emp_p, tx_db, patch_early.id, AD.APPROVED)
+    for row in (g, st, staffed):
+        tx_db.refresh(row)
+    assert (
+        g.target_start,
+        st.window_start,
+        staffed.window_start,
+        staffed.window_end,
+    ) == (early_s, early_s, early_s, early_e)

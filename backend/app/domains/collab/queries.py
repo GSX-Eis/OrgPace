@@ -1864,6 +1864,14 @@ def get_goal_detail(
                 if isinstance(it, Mapping) and _hide(it.get("employee_id")):
                     red = True
                     rows.append({"person_redacted": True})
+                elif isinstance(it, Mapping) and not it.get("employee_name"):
+                    eid_it = _opt_str_uuid(it.get("employee_id"))
+                    emp_r = emps.get(eid_it) if eid_it is not None else None
+                    rows.append(
+                        {**it, "employee_name": emp_r.display_name}
+                        if emp_r is not None
+                        else it
+                    )
                 else:
                     rows.append(it)
             out["assignments"] = rows
@@ -2151,7 +2159,27 @@ def _merge_preserved_draft_spec(
         mid_ex = _opt_str_uuid(base.get("mentor_employee_id"))
         hide_cand = cid_ex is not None and not _vis_uid(cid_ex)
         hide_mentor = mid_ex is not None and not _vis_uid(mid_ex)
-        for k, v in (incoming or {}).items():
+        inc = incoming or {}
+        if (
+            "candidate_id" in inc
+            and "assignments" not in inc
+            and not hide_cand
+            and isinstance(ex_asgs := base.get("assignments"), list)
+        ):
+            kept_non_exec = [
+                r
+                for r in ex_asgs
+                if isinstance(r, Mapping)
+                and (
+                    not _vis_uid(r.get("employee_id"))
+                    or str(r.get("role_in_work") or "execution") != "execution"
+                )
+            ]
+            if kept_non_exec:
+                base["assignments"] = kept_non_exec
+            else:
+                base.pop("assignments", None)
+        for k, v in inc.items():
             if hide_cand and (k == "candidate" or k.startswith("candidate_")):
                 continue
             if hide_mentor and (k == "mentor" or k.startswith("mentor_")):
@@ -2250,6 +2278,57 @@ def _upsert_node(
                 if isinstance(data.get("draft_spec"), Mapping)
                 else None,
             )
+        if ex is not None and isinstance(item, WorkUpsertInput):
+            pct_chg = (
+                item.allocation_percent is not None
+                and item.allocation_percent != ex.allocation_percent
+            )
+            win_chg = (
+                item.window_start != ex.window_start or item.window_end != ex.window_end
+            )
+            explicit_asg = (
+                "draft_spec" in item.model_fields_set
+                and isinstance(item.draft_spec, Mapping)
+                and "assignments" in item.draft_spec
+            )
+            cur_spec = data.get("draft_spec") if "draft_spec" in data else ex.draft_spec
+            if (
+                (pct_chg or win_chg)
+                and not explicit_asg
+                and isinstance(cur_spec, Mapping)
+                and isinstance(cur_asgs := cur_spec.get("assignments"), list)
+            ):
+                synced_asgs: list[Any] = []
+                asg_dirty = False
+                for r in cur_asgs:
+                    if (
+                        isinstance(r, Mapping)
+                        and str(r.get("role_in_work") or "execution") == "execution"
+                    ):
+                        eid_r = _opt_str_uuid(r.get("employee_id"))
+                        vis_ok = (
+                            principal is None
+                            or vis is None
+                            or emps is None
+                            or (
+                                eid_r is not None
+                                and _can(principal, vis, emps.get(eid_r), False)
+                            )
+                        )
+                        if vis_ok:
+                            nr = dict(r)
+                            if pct_chg and item.allocation_percent is not None:
+                                nr["allocation_percent"] = item.allocation_percent
+                            if item.window_start != ex.window_start:
+                                nr["start_date"] = item.window_start.isoformat()
+                            if item.window_end != ex.window_end:
+                                nr["end_date"] = item.window_end.isoformat()
+                            synced_asgs.append(nr)
+                            asg_dirty = True
+                            continue
+                    synced_asgs.append(r)
+                if asg_dirty:
+                    data["draft_spec"] = {**cur_spec, "assignments": synced_asgs}
         if "required_capabilities" not in item.model_fields_set:
             data.pop("required_capabilities", None)
         elif data.get("required_capabilities") is None:
@@ -2684,15 +2763,18 @@ def materialize_bot_draft(
     for op in dec.ops:
         if isinstance(op, sc.UpsertCommitment):
             c = op.commitment
-            aw[c.work_id].append(
-                {
-                    "employee_id": c.person_id,
-                    "allocation_percent": c.allocation_percent,
-                    "start_date": str(c.start_date),
-                    "end_date": str(c.end_date),
-                    "role_in_work": c.role_in_work,
-                }
-            )
+            cuid = commit_gate._opt_uuid(c.person_id) if c.person_id else None
+            emp_c = emps.get(cuid) if cuid is not None else None
+            entry: dict[str, JsonValue] = {
+                "employee_id": c.person_id,
+                "allocation_percent": c.allocation_percent,
+                "start_date": str(c.start_date),
+                "end_date": str(c.end_date),
+                "role_in_work": c.role_in_work,
+            }
+            if emp_c is not None:
+                entry["employee_name"] = emp_c.display_name
+            aw[c.work_id].append(entry)
         elif isinstance(op, sc.AddRelation):
             r = op.relation
             if r.relation_type == "work_dependency":
@@ -4128,11 +4210,11 @@ def _norm_mentor_pct(raw: object) -> int:
 def _work_role_entries(w: cm.CollabWork) -> list[tuple[UUID, int, date, date, str]]:
     sp = w.draft_spec if isinstance(w.draft_spec, Mapping) else {}
     rows = _spec_assignment_rows(w)
-    if (cid := _opt_str_uuid(sp.get("candidate_id"))) is not None and not any(
-        e == cid and role == "execution" for e, _, _, _, role in rows
-    ):
-        pct = w.allocation_percent if w.allocation_percent is not None else 20
-        rows.append((cid, pct, w.window_start, w.window_end, "execution"))
+    if (cid := _opt_str_uuid(sp.get("candidate_id"))) is not None:
+        rows = [r for r in rows if r[4] != "execution" or r[0] == cid]
+        if not any(e == cid and role == "execution" for e, _, _, _, role in rows):
+            pct = w.allocation_percent if w.allocation_percent is not None else 20
+            rows.append((cid, pct, w.window_start, w.window_end, "execution"))
     if (
         sp.get("mentor_checked") is True
         and (mid := _opt_str_uuid(sp.get("mentor_employee_id"))) is not None

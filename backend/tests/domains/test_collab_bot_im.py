@@ -24,6 +24,7 @@ from app.authz.principal import Principal
 from app.core.config import settings
 from app.core.db import engine
 from app.domains import scheduling_core as sc
+from app.domains.audit.models import ActorKind
 from app.domains.base import utc_now
 from app.domains.bot import (
     collab_tools,
@@ -2931,3 +2932,240 @@ def test_plan_work_change_rejects_internal_shift_days() -> None:
 
     with pytest.raises(ValidationError, match="shift_days"):
         plan_tools.PlanWorkChangeInput.model_validate({"id": str(u()), "shift_days": 7})
+
+
+def test_nere2622_cb1_cb4_active_extend_days_and_combo_diff() -> None:
+    """NERE-2622 CB1/CB4: extend_days keeps work start & notice; combo & rename diffs."""
+    from types import SimpleNamespace as NS
+
+    d = lambda m, day: date(2026, m, day)  # noqa: E731
+    gid, sid, wid, w2id, cid, eid = (u() for _ in range(6))
+    ss, se = d(4, 15), d(4, 29)
+    st = NS(
+        id=sid,
+        title="S2",
+        stage_goal="G1",
+        window_start=ss,
+        window_end=se,
+        work_ids=[wid, w2id],
+    )
+    wb = {"parent_work_id": sid, "is_stage": False, "window_end": se}
+    w = NS(id=wid, title="W1", window_start=ss, allocation_percent=40, **wb)
+    w2 = NS(id=w2id, title="W2", window_start=d(4, 24), allocation_percent=20, **wb)
+    cmt = NS(
+        id=cid,
+        work_id=wid,
+        employee_id=eid,
+        employee_name="Alice",
+        role_in_work="execution",
+        person_redacted=False,
+        allocation_percent=40,
+        start_date=ss,
+        end_date=se,
+        status=cm.CommitmentStatus.ACTIVE,
+    )
+    dtl = NS(
+        id=gid,
+        title="P",
+        target_start=ss,
+        target_end=se,
+        expected_end_date=None,
+        revision=1,
+        stages=[st],
+        works=[w, w2],
+        commitments=[cmt],
+        stuck_alerts=[],
+    )
+    pm = Principal(ActorKind.USER, u(), u(), u(), True, frozenset())
+
+    for ext, exp_e, exp_l, exp_c, exp_n in [
+        (7, "2026-05-06", None, ["Alice"], []),
+        (-7, "2026-04-22", ("2026-04-22", "2026-04-22"), [], ["Alice"]),
+    ]:
+        cards: list[schemas.Message] = []
+        inp = plan_tools.ProposePlanChangesInput(
+            action="propose_plan_changes",
+            goal_id=gid,
+            summary="ext",
+            upsert_stages=[plan_tools.PlanStageChangeInput(id=sid, extend_days=ext)],
+        )
+        plan_tools._propose_active_plan_changes(None, pm, dtl, inp, cards, None)  # type: ignore[arg-type]
+        c0 = cast(schemas.PlanChangeCard, cards[0])
+        pl = cast(dict[str, Any], c0._plan_patch_payload)["active_ops"]
+        wu = {x["id"]: x for x in pl["work_updates"]}
+        assert (wu[str(wid)]["window_start"], wu[str(wid)]["window_end"]) == (
+            "2026-04-15",
+            exp_e,
+        )
+        if exp_l:
+            w2u = wu[str(w2id)]
+            assert (w2u["window_start"], w2u["window_end"]) == exp_l
+        assert (c0.consent_people, c0.notice_only_people) == (exp_c, exp_n)
+
+    cards_c: list[schemas.Message] = []
+    inp_c = plan_tools.ProposePlanChangesInput(
+        action="propose_plan_changes",
+        goal_id=gid,
+        summary="combo",
+        upsert_stages=[
+            plan_tools.PlanStageChangeInput(
+                id=sid,
+                title="S2B",
+                stage_goal="G2",
+                extend_days=2,
+            )
+        ],
+        upsert_works=[plan_tools.PlanWorkChangeInput(id=wid, title="W1B")],
+    )
+    plan_tools._propose_active_plan_changes(None, pm, dtl, inp_c, cards_c, None)  # type: ignore[arg-type]
+    dc = cast(schemas.PlanChangeCard, cards_c[0]).diffs
+    sd = next(x for x in dc if x.kind == "stage")
+    wd = next(x for x in dc if x.work_id == wid)
+    assert (sd.before_title, sd.after_title) == ("S2", "S2B")
+    assert (sd.before_stage_goal, sd.after_stage_goal) == ("G1", "G2")
+    assert (wd.before_title, wd.after_title, wd.before_assignee_name) == (
+        "W1",
+        "W1B",
+        "Alice",
+    )
+
+
+def test_nere2622_cb2_cb3_materialized_draft_sync_and_compare_no_double_count(
+    db: Session, env: _Env
+) -> None:
+    """NERE-2622 CB2/CB3: single assignment truth & real DB compare no double-count."""
+    from app.domains.collab import queries
+
+    _mode(db, env.oid, True, "open")
+    own = _p(db, env, "owner")
+    ea, eb1, eb2 = (
+        env.users["emp_a"][1],
+        env.users["emp_b1"][1],
+        env.users["emp_b2"][1],
+    )
+    W3, W3_E = date(2026, 12, 21), date(2026, 12, 25)
+    w3s, w3e = W3.isoformat(), W3_E.isoformat()
+    with db.begin_nested() as sp:
+        _ins(
+            db,
+            env.oid,
+            cap.CapacityWeek,
+            "employee_id week_start other_percent confirmed_by_user_id",
+            (eb2, W3, 0, env.users["admin"][0]),
+        )
+        sid_s, wid_1, wid_2 = str(u()), str(u()), str(u())
+        bw = {"window_start": w3s, "window_end": w3e}
+
+        def wk_op(k: str, t: str, **kw: Any) -> dict[str, Any]:
+            return {"op": "add_work", "work": {"work_id": k, "title": t, **bw, **kw}}
+
+        def cm_op(k: str, pid: UUID, p: int, rl: str) -> dict[str, Any]:
+            c = {"commitment_id": str(u()), "work_id": k, "person_id": str(pid)}
+            return {
+                "op": "upsert_commitment",
+                "commitment": {
+                    **c,
+                    "allocation_percent": p,
+                    "start_date": w3s,
+                    "end_date": w3e,
+                    "role_in_work": rl,
+                },
+            }
+
+        ops = [
+            wk_op(sid_s, "S1", stage_goal="G", is_stage=True),
+            wk_op(wid_1, "主", parent_work_id=sid_s, allocation_percent=40),
+            wk_op(wid_2, "辅", parent_work_id=sid_s, allocation_percent=30),
+            cm_op(wid_1, eb2, 40, "execution"),
+            cm_op(wid_1, ea, 10, "mentor"),
+            cm_op(wid_2, eb2, 30, "execution"),
+        ]
+        ng = {
+            "title": "物化",
+            "description": "",
+            "target_start": w3s,
+            "target_end": w3e,
+        }
+        gid = queries.materialize_bot_draft(
+            own, db, u(), {}, {"new_goal": ng, "ops": ops}
+        ).id
+        sa = store.get_or_create_goal_session(db, own, gid)
+        det = queries.get_goal_detail(own, db, gid, plan_scope=True)
+        w1 = next(x for x in det.works if not x.is_stage and x.title == "主")
+        w2 = next(x for x in det.works if not x.is_stage and x.title == "辅")
+
+        cr = tools.call(
+            db,
+            own,
+            sa,
+            [],
+            "plan_canvas_ai",
+            {"action": "compare_plan_schedules", "goal_id": str(gid)},
+        )
+        assert isinstance(cr, dict) and all(
+            o["unassigned_count"] == 0 for o in cr["options"]
+        )
+        assert any(
+            o["key"] == "balanced" and o["peak_load_percent"] == 70
+            for o in cr["options"]
+        )
+
+        cs: list[schemas.Message] = []
+        up = {
+            "id": str(w1.id),
+            "candidate_id": str(eb1),
+            "allocation_percent": 20,
+            "mentor_checked": False,
+        }
+        tools.call(
+            db,
+            own,
+            sa,
+            cs,
+            "plan_canvas_ai",
+            {
+                "action": "propose_plan_changes",
+                "goal_id": str(gid),
+                "summary": "换",
+                "upsert_works": [up],
+            },
+        )
+        sc0 = next(c for c in cs if isinstance(c, schemas.PlanChangeCard))
+        sd0 = next(d for d in sc0.diffs if d.work_id == w1.id)
+        assert (sd0.before_assignee_name, sd0.after_assignee_name) == (
+            "合成乙二",
+            "合成乙一",
+        )
+        assert sc0._plan_patch_payload is not None
+        p_in = queries.GoalPatchInput.model_validate(sc0._plan_patch_payload["patch"])
+        queries.update_goal(own, db, gid, p_in)
+        pv = queries.publish_preview(own, db, gid)
+        w1_i = {
+            (i.employee_id, i.role_in_work, i.allocation_percent)
+            for i in pv.invitations
+            if i.work_id == w1.id
+        }
+        assert w1_i == {(eb1, "execution", 20), (ea, "mentor", 10)}
+
+        rev = queries.get_goal_detail(own, db, gid, plan_scope=True).revision
+        w2u = queries.WorkUpsertInput(
+            id=w2.id,
+            parent_work_id=w2.parent_work_id,
+            title=w2.title,
+            window_start=w2.window_start,
+            window_end=w2.window_end,
+            allocation_percent=20,
+        )
+        queries.update_goal(
+            own,
+            db,
+            gid,
+            queries.GoalPatchInput(expected_revision=rev, upsert_works=[w2u]),
+        )
+        pv2 = queries.publish_preview(own, db, gid)
+        assert [
+            (i.employee_id, i.allocation_percent)
+            for i in pv2.invitations
+            if i.work_id == w2.id
+        ] == [(eb2, 20)]
+        sp.rollback()

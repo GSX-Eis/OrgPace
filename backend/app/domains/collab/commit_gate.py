@@ -2585,7 +2585,7 @@ def apply_active_plan_changes(
                         sp.rollback()
                 if el_ok:
                     raise PatchValidationFailed(
-                        tr("已超出常规工时上限，勾选使用弹性额度后可继续"),
+                        tr("已超平时 70% 上限，勾选使用赶工额度后可继续"),
                         codes=("over_regular_cap",),
                     ) from exc
             raise
@@ -2652,14 +2652,29 @@ def apply_active_plan_changes(
         return out
 
     st_upds, wk_upds = _win_list("stage_updates"), _win_list("work_updates")
-    target_te = goal.target_end
-    raw_te = ops_spec.get("target_end")
-    if isinstance(raw_te, str):
-        te = _d(raw_te, goal.target_end)
-        if te >= goal.target_start:
-            target_te = te
-    for _, _, _, ne in st_upds + wk_upds:
-        target_te = max(target_te, ne)
+    target_ts, target_te = goal.target_start, goal.target_end
+    if isinstance(raw_ts := ops_spec.get("target_start"), str):
+        target_ts = _d(raw_ts, goal.target_start)
+    if isinstance(raw_te := ops_spec.get("target_end"), str):
+        target_te = _d(raw_te, goal.target_end)
+    if target_te < target_ts:
+        raise HTTPException(422, tr("结束日期不能早于开始日期"))
+    if bool(ops_spec.get("extend_project_dates")):
+        for _, _, ns, ne in st_upds + wk_upds:
+            target_ts = min(target_ts, ns)
+            target_te = max(target_te, ne)
+    for _, _, ns, ne in st_upds + wk_upds:
+        if ns < target_ts or ne > target_te:
+            raise HTTPException(422, tr("阶段或工作起止日期超出项目起止范围"))
+    upd_wids = {r.id for _, r, _, _ in st_upds + wk_upds}
+    for w_ex in works.values():
+        if w_ex.id not in upd_wids and (
+            w_ex.window_start < target_ts or w_ex.window_end > target_te
+        ):
+            raise HTTPException(422, tr("阶段或工作起止日期超出项目起止范围"))
+    for _, ns, ne in cu_map.values():
+        if ns < target_ts or ne > target_te:
+            raise HTTPException(422, tr("工作起止日期超出项目起止范围"))
 
     defer_wids: set[UUID] = set()
     red_w: dict[UUID, list[Any]] = {}
@@ -2741,14 +2756,21 @@ def apply_active_plan_changes(
             )
         )
 
-    if not defer_shift and target_te != goal.target_end:
-        goal.target_end, direct_dirty = target_te, True
+    if not defer_shift:
+        if target_ts != goal.target_start:
+            goal.target_start, direct_dirty = target_ts, True
+        if target_te != goal.target_end:
+            goal.target_end, direct_dirty = target_te, True
     for item, r, ns, ne in st_upds + wk_upds:
         is_st = r.is_stage
-        if item.get("title"):
-            r.title, direct_dirty = str(item["title"]).strip() or r.title, True
+        if raw_t := item.get("title"):
+            nt = str(raw_t).strip()
+            if nt and nt != r.title:
+                r.title, direct_dirty = nt, True
         if is_st and item.get("stage_goal") is not None:
-            r.stage_goal, direct_dirty = str(item["stage_goal"]), True
+            ng = str(item["stage_goal"])
+            if ng != r.stage_goal:
+                r.stage_goal, direct_dirty = ng, True
         wchg = (ns, ne) != (r.window_start, r.window_end)
         ds, de = (ns - r.window_start).days, (ne - r.window_end).days
         has_rc = not is_st and (
@@ -2798,17 +2820,15 @@ def apply_active_plan_changes(
         else:
             if wchg:
                 r.window_start, r.window_end, direct_dirty = ns, ne, True
-                if is_st:
-                    goal.target_end = max(goal.target_end, ne)
             for cr, npct, cs, ce in red_w.get(r.id, ()):
                 handled_cids.add(cr.id)
                 _reduce(cr, npct, cs, ce, clip=cr.id not in cu_map)
         session.add(r)
 
     for cid, (npct, ns, ne) in cu_map.items():
-        if cid in shifted_wids or cid in handled_cids:
-            continue
         cr = cmts[cid]
+        if cr.work_id in shifted_wids or cid in handled_cids:
+            continue
         if (npct, ns, ne) != (cr.allocation_percent, cr.start_date, cr.end_date):
             wt = works[cr.work_id].title if cr.work_id in works else goal.title
             if _red_chk(
@@ -2826,6 +2846,8 @@ def apply_active_plan_changes(
             meta["expected_commitments"] = cast(
                 JsonValue, [_snap_c(c) for c in exp_def_cmts.values()]
             )
+        if defer_shift and target_ts != goal.target_start:
+            meta["goal_target_start"] = target_ts.isoformat()
         if defer_shift and target_te != goal.target_end:
             meta["goal_target_end"] = target_te.isoformat()
         fb_m = bilingual("「{title}」有排期调整，请确认新时间。", title=goal.title)
@@ -2835,6 +2857,12 @@ def apply_active_plan_changes(
         if not isinstance(nw, Mapping):
             continue
         wid, pid_r = UUID(str(nw.get("id") or uuid4())), nw.get("parent_work_id")
+        ws_nw = _d(nw.get("window_start"), target_ts)
+        we_nw = _d(nw.get("window_end"), target_te)
+        if we_nw < ws_nw:
+            raise HTTPException(422, tr("结束日期不能早于开始日期"))
+        if ws_nw < target_ts or we_nw > target_te:
+            raise HTTPException(422, tr("工作起止日期超出项目起止范围"))
         wr = CW(
             id=wid,
             org_id=oid,
@@ -2842,8 +2870,8 @@ def apply_active_plan_changes(
             title=str(nw.get("title") or tr("新工作")),
             deliverable="",
             parent_work_id=UUID(str(pid_r)) if pid_r else None,
-            window_start=_d(nw.get("window_start"), goal.target_start),
-            window_end=_d(nw.get("window_end"), goal.target_end),
+            window_start=ws_nw,
+            window_end=we_nw,
             allocation_percent=int(nw.get("allocation_percent") or 20),
             status=cm.WorkStatus.OPEN,
         )
@@ -2930,6 +2958,10 @@ def apply_active_plan_changes(
             _d(ac.get("start_date"), wr.window_start),
             _d(ac.get("end_date"), wr.window_end),
         )
+        if ed_dt < sd:
+            raise HTTPException(422, tr("结束日期不能早于开始日期"))
+        if sd < target_ts or ed_dt > target_te:
+            raise HTTPException(422, tr("工作起止日期超出项目起止范围"))
         bound_cs = explicit_c.get(i, ())
         sc_list: list[dict[str, JsonValue]] = [
             {

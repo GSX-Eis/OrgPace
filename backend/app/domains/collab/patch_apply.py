@@ -389,6 +389,12 @@ def apply_patch_to_db(
             _shift(op.work_id, op.delay_days, op.shift_commitments)
         else:
             raise PatchInvalid("Unsupported patch operation")
+    if isinstance(raw_ts := meta.get("goal_target_start"), str):
+        ts = date.fromisoformat(raw_ts)
+        _ok(ts <= goal.target_end, "Goal target_start after target_end")
+        if ts < goal.target_start:
+            goal.target_start = ts
+            session.add(goal)
     if isinstance(raw_te := meta.get("goal_target_end"), str):
         te = date.fromisoformat(raw_te)
         _ok(te >= goal.target_start, "Goal target_end before target_start")

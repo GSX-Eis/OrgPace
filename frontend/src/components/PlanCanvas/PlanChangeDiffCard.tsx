@@ -121,7 +121,13 @@ export function PlanChangeDiffCard({
       }
     }
     if (d.kind === "work") {
+      const rename =
+        d.change_type === "updated" &&
+        Boolean(
+          d.before_title && d.after_title && d.before_title !== d.after_title,
+        )
       const side = (px: "before" | "after") => {
+        const ttl = px === "before" ? d.before_title : d.after_title
         const win = px === "before" ? d.before_window : d.after_window
         const st =
           px === "before" ? d.before_assignee_state : d.after_assignee_state
@@ -140,7 +146,14 @@ export function PlanChangeDiffCard({
         const m = mn
           ? `, ${t("collab.planCanvas.mentorLabel", { name: mn })}`
           : ""
-        return `${stTitle ? `${stTitle} / ` : ""}${win ?? ""} · ${assigneeLabel(st, nm)}${m}, ${effortLabel(al)}`
+        const head = `${stTitle ? `${stTitle} / ` : ""}${rename && ttl ? `${ttl} · ` : ""}${win ?? ""}`
+        if (st == null && al == null && !mn) {
+          return (
+            (rename && ttl ? head : px === "before" ? d.before : d.after) ||
+            head
+          )
+        }
+        return `${head} · ${assigneeLabel(st, nm)}${m}, ${effortLabel(al)}`
       }
       return {
         label: d.label,
