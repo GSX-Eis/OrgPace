@@ -13,6 +13,10 @@ import {
   type PatchOut,
 } from "@/client"
 import { SectionCard } from "@/components/Common/WorkbenchPrimitives"
+import {
+  formatDaysPerWeek,
+  formatPlanDateRange,
+} from "@/components/PlanCanvas/planCanvasHelpers"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -105,6 +109,94 @@ export const isHighlightPatchInGoal = (
 
 const canActOn = (p: Pick<PatchOut, "status" | "my_pending_roles">) =>
   p.status === "pending" && (p.my_pending_roles?.length ?? 0) > 0
+
+const str = (v: unknown): string | undefined =>
+  typeof v === "string" && v.trim() ? v.trim() : undefined
+type CardRow = {
+  workTitle: string
+  stageTitle?: string
+  personLabel: string
+  roleLabel?: string
+  windowLabel?: string
+  daysPerWeek?: string
+}
+
+function buildStructuredCardItems(
+  ops: Record<string, unknown>[] | null | undefined,
+  goalDetail: GoalDetail | undefined,
+  opCtx: PatchOpSummaryContext,
+  redactedLabel: string,
+  stageTitles?: Record<string, string> | null,
+): CardRow[] {
+  if (!ops?.length) return []
+  const stMap = Object.fromEntries(
+    (goalDetail?.stages ?? []).map((s) => [s.id, s.title] as const),
+  )
+  const wMap = Object.fromEntries(
+    (goalDetail?.works ?? []).map((w) => [w.id, w] as const),
+  )
+  const stFor = (id?: string) =>
+    id ? (stageTitles?.[id] ?? stMap[id]) : undefined
+  const opSt: Record<string, string> = {}
+  for (const op of ops)
+    if (op.op === "add_work" && op.work && typeof op.work === "object") {
+      const w = op.work as Record<string, unknown>,
+        wid = str(w.work_id) ?? str(w.id),
+        pid = str(w.parent_work_id),
+        st = stFor(wid) ?? stFor(pid)
+      if (wid && st) opSt[wid] = st
+    }
+  const out: CardRow[] = []
+  const pushCm = (cm: Record<string, unknown>, fb?: string) => {
+    const wid = str(cm.work_id) ?? "",
+      w = wMap[wid],
+      workTitle = opCtx.workTitles?.[wid] ?? w?.title ?? fb ?? wid
+    if (!workTitle) return
+    const pid = str(cm.person_id) ?? "",
+      s = str(cm.start_date) ?? w?.window_start,
+      e = str(cm.end_date) ?? w?.window_end,
+      pct =
+        typeof cm.allocation_percent === "number"
+          ? cm.allocation_percent
+          : null,
+      r = str(cm.role_in_work)
+    out.push({
+      workTitle,
+      stageTitle:
+        opSt[wid] ??
+        stFor(wid) ??
+        (w?.parent_work_id ? stFor(w.parent_work_id) : undefined),
+      personLabel: cm.person_redacted
+        ? redactedLabel
+        : (str(cm.person_name) ?? opCtx.personNames?.[pid] ?? pid),
+      roleLabel: r ? roleInWorkLabel(r) : undefined,
+      windowLabel: s && e ? formatPlanDateRange(s, e) : undefined,
+      daysPerWeek: (pct != null ? formatDaysPerWeek(pct) : null) ?? undefined,
+    })
+  }
+  for (const op of ops) {
+    if (
+      op.op === "upsert_commitment" &&
+      op.commitment &&
+      typeof op.commitment === "object"
+    )
+      pushCm(op.commitment as Record<string, unknown>)
+    else if (
+      (op.op === "split_work" || op.op === "merge_works") &&
+      Array.isArray(op.new_commitments)
+    ) {
+      const fb =
+        op.op === "merge_works" &&
+        op.merged_work &&
+        typeof op.merged_work === "object"
+          ? str((op.merged_work as Record<string, unknown>).title)
+          : undefined
+      for (const c of op.new_commitments)
+        if (c && typeof c === "object") pushCm(c as Record<string, unknown>, fb)
+    }
+  }
+  return out
+}
 
 export function CollabApprovalPanel({
   orgId,
@@ -352,13 +444,71 @@ export function CollabApprovalPanel({
         {p.allow_elastic && (
           <p className={muted}>{t("collab.elasticNotice")}</p>
         )}
-        {!!p.ops?.length && (
-          <ul className={`list-disc space-y-0.5 pl-4 ${muted}`}>
-            {patchSummaryLines(p.ops, opCtx).map((l, i) => (
-              <li key={i}>{l}</li>
-            ))}
-          </ul>
-        )}
+        {!!p.ops?.length &&
+          (() => {
+            const cardItems = buildStructuredCardItems(
+              p.ops,
+              goalDetail,
+              opCtx,
+              t("collab.redactedPerson"),
+              p.stage_titles,
+            )
+            return (
+              <div className="space-y-2">
+                {cardItems.length > 0 && (
+                  <div
+                    data-testid={`approval-structured-card-${p.id}`}
+                    className="grid gap-1.5 sm:grid-cols-2"
+                  >
+                    {cardItems.map((ci, idx) => (
+                      <div
+                        key={idx}
+                        className="space-y-0.5 rounded-md border border-surface-border bg-muted/20 px-2.5 py-2 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1">
+                          <span className="font-medium text-foreground">
+                            {ci.workTitle}
+                          </span>
+                          {ci.stageTitle && (
+                            <span className="text-muted-foreground">
+                              {ci.stageTitle}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-2 text-muted-foreground">
+                          <span>
+                            {t("collab.approvalCardPerson", {
+                              name: ci.personLabel,
+                            })}
+                          </span>
+                          {ci.roleLabel && <span>· {ci.roleLabel}</span>}
+                          {ci.daysPerWeek != null && (
+                            <span>
+                              ·{" "}
+                              {t("collab.planCanvas.daysPerWeek", {
+                                days: ci.daysPerWeek,
+                              })}
+                            </span>
+                          )}
+                          {ci.windowLabel && <span>· {ci.windowLabel}</span>}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <details className="text-xs">
+                  <summary className={`cursor-pointer ${muted}`}>
+                    {t("collab.opDetailsToggle")}
+                  </summary>
+                  <ul className={`mt-1 list-disc space-y-0.5 pl-4 ${muted}`}>
+                    {patchSummaryLines(p.ops, opCtx).map((l, i) => (
+                      <li key={i}>{l}</li>
+                    ))}
+                  </ul>
+                </details>
+              </div>
+            )
+          })()}
         {!!p.approvals?.length && (
           <div className="flex flex-wrap gap-1.5">
             {p.approvals.map((a, i) => {

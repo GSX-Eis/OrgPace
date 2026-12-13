@@ -104,7 +104,10 @@ export function resolveInboxTarget(
       labelKey: "inbox.capacityLinks.viewDispatchAudit",
     }
   }
-  if (item.target_type === "collab_patch") {
+  if (
+    item.target_type === "collab_patch" ||
+    item.target_type === "collab_patch_adjust"
+  ) {
     return {
       to: "/plan/schedule",
       search: {

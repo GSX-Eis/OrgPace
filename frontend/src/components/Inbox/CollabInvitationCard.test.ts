@@ -1,0 +1,75 @@
+import { equal } from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import path from "node:path"
+import { describe, test } from "node:test"
+
+const frontendDir = path.resolve(import.meta.dirname, "../../..")
+
+describe("CollabInvitationCard Screen 7", () => {
+  test("renders stage/mentor/load details, submits self_workload_percent, adjust-request, and private reject reason cleanly", () => {
+    const script = `import { mock } from "bun:test"; import { deepEqual, equal } from "node:assert/strict"; import { renderToStaticMarkup } from "react-dom/server";
+const [R, RQ, CL] = await Promise.all(["react", "@tanstack/react-query", "./src/client/index.ts"].map((p) => import(p)));
+const fiberMap = new Map(), calls = { decide: [], adjust: [], decidedCb: 0, toasts: [] }; let curKey = "inv";
+const getF = (k) => { let f = fiberMap.get(k); if (!f) { f = { s: [], r: [], si: 0, ri: 0 }; fiberMap.set(k, f); } return f; };
+mock.module("react", () => ({ ...R, useId: () => "inv-id", useEffect: () => {}, useLayoutEffect: () => {}, useSyncExternalStore: (_s, g) => g(), useRef: (init) => { const f = getF(curKey); return (f.r[f.ri++] ??= { current: init }); }, useState: (init) => { const f = getF(curKey), i = f.si++; if (!(i in f.s)) f.s[i] = typeof init === "function" ? init() : init; return [f.s[i], (v) => { f.s[i] = typeof v === "function" ? v(f.s[i]) : v; }]; } }));
+const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
+mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p), i18n }) }));
+mock.module("sonner", () => ({ toast: { error: (m) => calls.toasts.push(m), success: (m) => calls.toasts.push(m) } }));
+const item = { id: "ib-1", kind: "capacity", target_type: "collab_patch", target_id: "p-1", title: "邀请", created_at: "2026-12-10T00:00:00Z" };
+let invData = { patch_id: "p-1", goal_id: "g-1", goal_title: "采购试点", proposer_name: "陈墨", patch_status: "pending", can_decide: true, is_self_consent: true, is_manager_approval: false, allow_elastic: true, workload_unknown: true, items: [{ work_id: "w1", work_title: "后端接口", stage_index: 1, stage_title: "做出小样", stage_goal: "跑通核心接口", stage_start: "2026-12-14", stage_end: "2026-12-25", window_start: "2026-12-21", window_end: "2026-12-25", role_in_work: "execution", days_per_week: 2, allocation_percent: 40, mentor_name: "郑岚", mentor_days_per_week: 0.5 }] };
+mock.module("@tanstack/react-query", () => ({ ...RQ, useQueryClient: () => ({ invalidateQueries: async () => {} }), useQuery: () => ({ isPending: false, isError: false, data: { item, collab_invitation: invData }, refetch: async () => {} }), useMutation: (o) => ({ isPending: false, mutate: async (arg) => { const r = await o.mutationFn(arg); await o.onSuccess?.(r, arg); } }) }));
+mock.module("@/client", () => ({ ...CL, CollabService: { ...CL.CollabService, decideCollabPatch: async (req) => (calls.decide.push(req), { data: { id: "p-1" } }), requestCollabPatchAdjust: async (req) => (calls.adjust.push(req), { data: { id: "p-1" } }) } }));
+const [{ CollabInvitationCard }, zhInbox, enInbox] = await Promise.all([import("./src/components/Inbox/CollabInvitationCard.tsx"), import("./src/i18n/locales/zh-CN/inbox.json"), import("./src/i18n/locales/en/inbox.json")]);
+deepEqual(Object.keys(zhInbox.default.collabInvitation).sort(), Object.keys(enInbox.default.collabInvitation).sort());
+const walk = (n, fn) => { if (n && typeof n === "object") { if (Array.isArray(n)) n.forEach((c) => walk(c, fn)); else { fn(n); walk(n.props?.children, fn); } } }, byId = (n, id) => { let r = null; walk(n, (e) => { if (!r && e.props?.["data-testid"] === id) r = e; }); return r; }, expandAll = (n, path = "c") => { if (!n || typeof n !== "object") return n; if (Array.isArray(n)) return n.map((c, i) => expandAll(c, path + "[" + i + "]")); if (typeof n.type === "function") { const fk = path + ":" + (n.type.name || "f"); const prev = curKey; curKey = fk; const f = getF(fk); f.si = 0; f.ri = 0; const out = n.type(n.props); curKey = prev; return expandAll(out, fk); } return n.props?.children !== undefined ? { ...n, props: { ...n.props, children: expandAll(n.props.children, path) } } : n; };
+const renderCard = () => { curKey = "inv"; const f = getF(curKey); f.si = 0; f.ri = 0; return expandAll(CollabInvitationCard({ orgId: "o1", item, onDecided: () => { calls.decidedCb++; } })); };
+
+let tree = renderCard(), html = renderToStaticMarkup(tree);
+equal(["陈墨 邀请你参与「采购试点」", "第 1 阶段 · 做出小样", "阶段目标：跑通核心接口", "阶段周期：12-14 → 12-25", "12-21 → 12-25", "每周 2 天（40%）", "带教老师：郑岚（每周 0.5 天）", "你当前的忙闲度未知"].every((s) => html.includes(s)) && !html.includes("inbox."), true);
+equal(Boolean(byId(tree, "invitation-approve-btn") && byId(tree, "invitation-adjust-toggle-btn") && byId(tree, "invitation-reject-toggle-btn")), true);
+byId(tree, "invitation-self-workload-input").props.onChange({ target: { value: "30" } });
+await byId(renderCard(), "invitation-approve-btn").props.onClick();
+deepEqual(calls.decide[0], { path: { org_id: "o1", patch_id: "p-1" }, body: { decision: "approved", reason: undefined, allow_elastic: true, self_workload_percent: 30 } });
+byId(renderCard(), "invitation-adjust-toggle-btn").props.onClick();
+tree = renderCard();
+byId(tree, "invitation-adjust-start").props.onChange({ target: { value: "2027-01-04" } });
+byId(tree, "invitation-adjust-end").props.onChange({ target: { value: "2027-01-08" } });
+byId(tree, "invitation-adjust-comment").props.onChange({ target: { value: "下周需要支援线上发布，能否延后一周" } });
+await byId(renderCard(), "invitation-adjust-form").props.onSubmit({ preventDefault: () => {} });
+deepEqual(calls.adjust[0], { path: { org_id: "o1", patch_id: "p-1" }, body: { message: "下周需要支援线上发布，能否延后一周", suggested_start: "2027-01-04", suggested_end: "2027-01-08" } });
+byId(renderCard(), "invitation-reject-toggle-btn").props.onClick();
+tree = renderCard();
+equal(renderToStaticMarkup(tree).includes("拒绝理由仅本人可见，不会写入画像或用于考核") && !byId(tree, "invitation-reject-reason").props.required, true);
+await byId(tree, "invitation-reject-form").props.onSubmit({ preventDefault: () => {} });
+deepEqual(calls.decide[1], { path: { org_id: "o1", patch_id: "p-1" }, body: { decision: "rejected", reason: undefined, allow_elastic: true, self_workload_percent: undefined } });
+byId(renderCard(), "invitation-reject-toggle-btn").props.onClick();
+byId(renderCard(), "invitation-reject-reason").props.onChange({ target: { value: "当周已有客户驻场" } });
+await byId(renderCard(), "invitation-reject-form").props.onSubmit({ preventDefault: () => {} });
+deepEqual(calls.decide[2], { path: { org_id: "o1", patch_id: "p-1" }, body: { decision: "rejected", reason: "当周已有客户驻场", allow_elastic: true, self_workload_percent: undefined } });
+await new Promise((r) => setTimeout(r, 10));
+equal(calls.decidedCb, 4);
+invData = { ...invData, patch_id: "p-mgr", is_self_consent: false, is_manager_approval: true, is_group: false };
+fiberMap.clear();
+byId(renderCard(), "invitation-reject-toggle-btn").props.onClick();
+equal(renderToStaticMarkup(renderCard()).includes("对计划及提议相关方可见"), true);
+invData = { ...invData, patch_id: "p-grp", is_self_consent: false, is_manager_approval: true, is_group: true };
+fiberMap.clear();
+byId(renderCard(), "invitation-reject-toggle-btn").props.onClick();
+equal(renderToStaticMarkup(renderCard()).includes("联动提议中拒绝理由仅本人可见"), true);
+invData = { patch_id: "p-2", goal_id: "g-1", goal_title: "采购试点", proposer_name: "陈墨", patch_status: "failed", fail_reason: "rejected", can_decide: false, is_self_consent: false, is_manager_approval: true, allow_elastic: false, my_decision: "rejected", my_rejection_reason: "当周另有交付", workload_unknown: false, current_percent: 40, current_days_per_week: 2, added_days_per_week: 2, after_percent: 80, after_days_per_week: 4, needs_sprint_quota: true, items: [{ work_id: "w1", work_title: "后端接口", subject_employee_name: "Secret", person_redacted: true }] };
+fiberMap.clear();
+await i18n.changeLanguage("en");
+const enHtml = renderToStaticMarkup(renderCard());
+equal(!enHtml.includes("Secret") && enHtml.includes("Declined") && enHtml.includes("当周另有交付") && enHtml.includes("40%") && enHtml.includes("80%") && !enHtml.includes("inbox."), true);
+invData = { ...invData, patch_status: "committed", my_decision: "approved", my_rejection_reason: null };
+equal(renderToStaticMarkup(renderCard()).includes("Approved"), true);
+invData = { ...invData, patch_status: "withdrawn" };
+equal(renderToStaticMarkup(renderCard()).includes("Superseded"), true);
+`
+    const res = spawnSync(process.execPath, ["-e", script], {
+      cwd: frontendDir,
+      encoding: "utf8",
+    })
+    equal(res.status, 0, res.stderr || res.stdout)
+  })
+})

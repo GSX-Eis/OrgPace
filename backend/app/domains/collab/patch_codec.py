@@ -364,7 +364,10 @@ def _to_json(value: object) -> JsonValue:
 
 
 def encode_patch(
-    patch: sp.GraphPatch, *, allow_elastic: bool = False
+    patch: sp.GraphPatch,
+    *,
+    allow_elastic: bool = False,
+    allow_unknown_workload: bool = False,
 ) -> list[dict[str, JsonValue]]:
     """Validate and deterministically encode a GraphPatch into JSONB ops."""
     if not isinstance(patch, sp.GraphPatch):
@@ -373,13 +376,17 @@ def encode_patch(
         _fail(f"Invalid patch note field: {patch.note!r}")
     if type(allow_elastic) is not bool:
         _fail(f"Invalid allow_elastic flag: {allow_elastic!r}")
+    if type(allow_unknown_workload) is not bool:
+        _fail(f"Invalid allow_unknown_workload flag: {allow_unknown_workload!r}")
     encoded: list[dict[str, JsonValue]] = []
-    if patch.note or allow_elastic:
+    if patch.note or allow_elastic or allow_unknown_workload:
         meta: dict[str, JsonValue] = {"op": "patch_meta"}
         if patch.note:
             meta["note"] = patch.note
         if allow_elastic:
             meta["allow_elastic"] = True
+        if allow_unknown_workload:
+            meta["allow_unknown_workload"] = True
         encoded.append(meta)
     for op in patch.ops:
         name = _OP_NAMES.get(type(op))
@@ -398,14 +405,22 @@ def decode_patch(raw_ops: object) -> sp.GraphPatch:
     start = 0
     if items and isinstance(items[0], Mapping) and items[0].get("op") == "patch_meta":
         meta = _require_mapping(
-            items[0], frozenset({"op"}), frozenset({"note", "allow_elastic"})
+            items[0],
+            frozenset({"op"}),
+            frozenset({"note", "allow_elastic", "allow_unknown_workload"}),
         )
-        if "note" not in meta and "allow_elastic" not in meta:
+        if (
+            "note" not in meta
+            and "allow_elastic" not in meta
+            and "allow_unknown_workload" not in meta
+        ):
             _fail("patch_meta requires note or allow_elastic")
         if "note" in meta:
             note = _require_str(meta["note"], min_len=0)
         if "allow_elastic" in meta:
             _require_bool(meta["allow_elastic"])
+        if "allow_unknown_workload" in meta:
+            _require_bool(meta["allow_unknown_workload"])
         start = 1
     decoded: list[sp.PatchOp] = []
     for idx, item in enumerate(items[start:], start=start):
@@ -437,6 +452,18 @@ def extract_allow_elastic(raw_ops: object) -> bool:
     ):
         if isinstance(m := raw_ops[0], Mapping) and m.get("op") == "patch_meta":
             return m.get("allow_elastic") is True
+    return False
+
+
+def extract_allow_unknown_workload(raw_ops: object) -> bool:
+    """Read persisted allow_unknown_workload flag from raw JSONB ops."""
+    if (
+        isinstance(raw_ops, Sequence)
+        and not isinstance(raw_ops, (str, bytes))
+        and raw_ops
+    ):
+        if isinstance(m := raw_ops[0], Mapping) and m.get("op") == "patch_meta":
+            return m.get("allow_unknown_workload") is True
     return False
 
 

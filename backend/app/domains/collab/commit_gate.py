@@ -31,6 +31,7 @@ from app.domains.collab.patch_codec import (
     decode_patch,
     encode_patch,
     extract_allow_elastic,
+    extract_allow_unknown_workload,
     non_committable_op_codes,
     parse_collab_uuid,
     validate_patch_scope,
@@ -990,6 +991,7 @@ def _resolve_group_targets(
     now: datetime,
     *,
     lock: bool,
+    allow_same_goal: bool = False,
 ) -> tuple[list[_ResolvedMember], sc.WorldGraph]:
     if len(members) < 2:
         raise PatchInvalid(tr("联动提议组至少需要 2 个成员补丁"))
@@ -998,10 +1000,11 @@ def _resolve_group_targets(
         if (m.goal_id is None) == (m.new_goal is None):
             raise PatchInvalid("Exactly one of goal_id or new_goal must be provided")
         if m.goal_id is not None:
-            if m.goal_id in seen:
+            if not allow_same_goal and m.goal_id in seen:
                 raise PatchInvalid(tr("联动提议组内不能重复包含同一协作目标"))
+            if m.goal_id not in seen:
+                ex_gids.append(m.goal_id)
             seen.add(m.goal_id)
-            ex_gids.append(m.goal_id)
         else:
             assert m.new_goal is not None
             _check_new_goal(db, p, oid, m.new_goal)
@@ -1268,11 +1271,17 @@ def _notify_patch_approvers(
     prs: Sequence[cm.CollabPatch],
     plans: Sequence[cp.ApprovalPlan],
     proposer_uid: UUID,
+    custom_notices: Sequence[tuple[str, str]] | None = None,
 ) -> None:
-    msg_zh, msg_en = bilingual(_PATCH_INBOX_NOTICE)
-    for pr, pl in zip(prs, plans, strict=True):
+    def_zh, def_en = bilingual(_PATCH_INBOX_NOTICE)
+    for idx, (pr, pl) in enumerate(zip(prs, plans, strict=True)):
         if pl.can_direct_commit:
             continue
+        msg_zh, msg_en = (
+            custom_notices[idx]
+            if custom_notices is not None and idx < len(custom_notices)
+            else (def_zh, def_en)
+        )
         recipients = sorted(
             {
                 uid
@@ -1619,6 +1628,8 @@ def _try_apply_group(
     live_b: sc.WorldGraph,
     allow_elastic: bool,
     now: datetime,
+    *,
+    allow_unknown_workload: bool = False,
 ) -> tuple[bool, sc.WorldGraph | None, tuple[str, ...], str]:
     try:
         bc, nw_s, nc_s, touched = (
@@ -1663,9 +1674,14 @@ def _try_apply_group(
             ),
             allow_elastic=allow_elastic,
         )
-        if report.is_feasible:
+        hard_blockers = [
+            f
+            for f in report.hard_findings
+            if not (allow_unknown_workload and f.severity == "hard_insufficient_data")
+        ]
+        if not hard_blockers:
             return True, live_a, (), ""
-        codes = tuple(dict.fromkeys(f.code for f in report.hard_findings))
+        codes = tuple(dict.fromkeys(f.code for f in hard_blockers))
         return False, None, codes, f"Patch validation failed: {', '.join(codes)}"
     except Exception as exc:
         return False, None, *_match_patch_err(exc)
@@ -1732,6 +1748,7 @@ def _commit_group_locked(
     now: datetime,
     *,
     target_idx: int = 0,
+    allow_unknown_workload: bool = False,
 ) -> cm.CollabPatch:
     orig_gids = [pr.goal_id for pr in prs]
     ngs = [
@@ -1775,11 +1792,25 @@ def _commit_group_locked(
                     else:
                         g = _create_goal_for_patch(db, p.org_id, pr)
                         pr.goal_id, pt = g.id, _rebind_patch_goal(patch, g.id)
-                        pr.ops = encode_patch(pt, allow_elastic=allow_elastic)
+                        pr.ops = encode_patch(
+                            pt,
+                            allow_elastic=allow_elastic,
+                            allow_unknown_workload=extract_allow_unknown_workload(
+                                pr.ops
+                            ),
+                        )
                     gs.append(g)
                     pts.append(pt)
                 ok, live_a, codes, msg = _try_apply_group(
-                    db, p.org_id, gs, prs, pts, live_b, allow_elastic, now
+                    db,
+                    p.org_id,
+                    gs,
+                    prs,
+                    pts,
+                    live_b,
+                    allow_elastic,
+                    now,
+                    allow_unknown_workload=allow_unknown_workload,
                 )
                 if ok:
                     assert live_a is not None
@@ -1844,9 +1875,18 @@ def _propose_resolved(
     is_group: bool,
     patch_group_id: UUID | None = None,
     single_patch_id: UUID | None = None,
+    custom_notices: Sequence[tuple[str, str]] | None = None,
+    allow_unknown_workload: bool = False,
 ) -> list[cm.CollabPatch]:
     oid = principal.org_id
-    enc_ops = [encode_patch(r[4], allow_elastic=allow_elastic) for r in resolved]
+    enc_ops = [
+        encode_patch(
+            r[4],
+            allow_elastic=allow_elastic,
+            allow_unknown_workload=allow_unknown_workload,
+        )
+        for r in resolved
+    ]
     emps = _lock_emps(
         session,
         oid,
@@ -1909,7 +1949,15 @@ def _propose_resolved(
                 tprs.append(tpr)
             session.flush()
             ok, _, codes, msg = _try_apply_group(
-                session, oid, tgs, tprs, tps, before, allow_elastic, eff_now
+                session,
+                oid,
+                tgs,
+                tprs,
+                tps,
+                before,
+                allow_elastic,
+                eff_now,
+                allow_unknown_workload=allow_unknown_workload,
             )
         finally:
             if trial_sp.is_active:
@@ -1964,9 +2012,10 @@ def _propose_resolved(
             allow_elastic,
             via,
             eff_now,
+            allow_unknown_workload=allow_unknown_workload,
         )
     else:
-        _notify_patch_approvers(session, prs, plans, uid)
+        _notify_patch_approvers(session, prs, plans, uid, custom_notices=custom_notices)
     return prs
 
 
@@ -1982,6 +2031,8 @@ def propose_patch(
     via: str = "web",
     now: datetime | None = None,
     patch_id: UUID | None = None,
+    custom_notice: tuple[str, str] | None = None,
+    allow_unknown_workload: bool = False,
 ) -> cm.CollabPatch:
     """Propose a GraphPatch with deterministic locks, 72h hold, or direct commit."""
     uid = _require_web_user(principal, via, "System accounts cannot propose patches")
@@ -2009,6 +2060,8 @@ def propose_patch(
         eff_now=eff_now,
         is_group=False,
         single_patch_id=patch_id,
+        custom_notices=(custom_notice,) if custom_notice else None,
+        allow_unknown_workload=allow_unknown_workload,
     )[0]
 
 
@@ -2021,6 +2074,9 @@ def propose_patch_group(
     via: str = "web",
     now: datetime | None = None,
     patch_group_id: UUID | None = None,
+    allow_same_goal: bool = False,
+    custom_notices: Sequence[tuple[str, str]] | None = None,
+    allow_unknown_workload: bool = False,
 ) -> list[cm.CollabPatch]:
     """Propose a linked multi-goal patch group with joint validation and shared hold."""
     uid = _require_web_user(principal, via, "System accounts cannot propose patches")
@@ -2029,7 +2085,7 @@ def propose_patch_group(
             raise PatchInvalid("Patch ops must not be empty")
     eff_now = _utc(now) if now is not None else utc_now()
     resolved, formal = _resolve_group_targets(
-        session, principal, members, eff_now, lock=True
+        session, principal, members, eff_now, lock=True, allow_same_goal=allow_same_goal
     )
     return _propose_resolved(
         principal,
@@ -2042,6 +2098,8 @@ def propose_patch_group(
         eff_now=eff_now,
         is_group=True,
         patch_group_id=patch_group_id,
+        custom_notices=custom_notices,
+        allow_unknown_workload=allow_unknown_workload,
     )
 
 
@@ -2063,6 +2121,7 @@ def decide_patch(
     decision: cm.ApprovalDecision | str,
     reason: str | None = None,
     allow_elastic: bool = False,  # noqa: ARG001
+    self_workload_percent: int | None = None,
     via: str = "web",
     now: datetime | None = None,
 ) -> cm.CollabPatch:
@@ -2073,6 +2132,8 @@ def decide_patch(
         dec = AD(decision)
     except ValueError as exc:
         raise PatchInvalid("Invalid approval decision") from exc
+    if self_workload_percent is not None and not 0 <= self_workload_percent <= 100:
+        raise PatchInvalid("Current workload percent must be between 0 and 100")
     eff_now = _utc(now) if now is not None else utc_now()
     idx, prs, gmap, patches, emps = _lock_pending_scope(principal, session, patch_id)
     pr, patch = prs[idx], patches[idx]
@@ -2111,6 +2172,86 @@ def decide_patch(
     gid_opt = goal.id if goal else None
     _fail_if_expired_group(principal, session, prs, via, eff_now)
     SC_R = cp.ApprovalRole.SELF_CONSENT
+    if dec == AD.APPROVED and self_workload_percent is not None:
+        if principal.employee_id is None or not any(
+            r.approval_role == SC_R and r.subject_employee_id == principal.employee_id
+            for r in matched
+        ):
+            raise cp.CollabForbidden("仅本人确认邀请时可补充本人当前忙闲")
+        from app.domains.capacity.workload_weeks import set_week
+
+        wk_added: dict[date, int] = {}
+        for op in patch.ops:
+            if isinstance(op, sc.UpsertCommitment) and op.commitment.person_id == str(
+                principal.employee_id
+            ):
+                for wk in sc.iter_weeks(
+                    op.commitment.start_date, op.commitment.end_date
+                ) or (sc.week_start(op.commitment.start_date),):
+                    wk_added[wk] = (
+                        wk_added.get(wk, 0) + op.commitment.allocation_percent
+                    )
+        if wk_added:
+            known = set(
+                session.exec(
+                    select(col(capm.CapacityWeek.week_start)).where(
+                        capm.CapacityWeek.org_id == oid,
+                        capm.CapacityWeek.employee_id == principal.employee_id,
+                        col(capm.CapacityWeek.week_start).in_(sorted(wk_added)),
+                    )
+                ).all()
+            )
+            unk_wks = sorted(set(wk_added) - known)
+            if unk_wks:
+                el_ok = any(extract_allow_elastic(r.ops) for r in prs)
+                g_chk = _load_graph_multi(
+                    session,
+                    oid,
+                    list(gmap),
+                    eff_now,
+                    holds=True,
+                    excl_ids={r.id for r in prs},
+                )
+                person = g_chk.person(str(principal.employee_id))
+                av = (
+                    {w.week_start: w for w in person.weekly_availability}
+                    if person
+                    else {}
+                )
+                cmts = (
+                    g_chk.all_commitments(str(principal.employee_id)) if person else ()
+                )
+                for wk in unk_wks:
+                    wa = av.get(wk)
+                    cap_lim = (
+                        wa.effective_elastic_cap()
+                        if (wa and el_ok)
+                        else 100
+                        if el_ok
+                        else (wa.effective_regular_cap() if wa else 70)
+                    )
+                    ext = wa.external_committed_percent if wa else 0
+                    we = wk + timedelta(days=6)
+                    ex_cmt = sum(
+                        c.allocation_percent
+                        for c in cmts
+                        if c.start_date <= we and c.end_date >= wk
+                    )
+                    if self_workload_percent + ext + ex_cmt + wk_added[wk] > cap_lim:
+                        raise PatchValidationFailed(
+                            tr(
+                                "填报当前忙闲后总负荷将超过上限，请先核对或选择调整时间"
+                            ),
+                            codes=("over_capacity",),
+                        )
+                for wk in unk_wks:
+                    set_week(
+                        principal,
+                        session,
+                        principal.employee_id,
+                        self_workload_percent,
+                        wk,
+                    )
     to_rec = (
         sorted(matched, key=lambda r: r.approval_role != SC_R)[:1]
         if dec == AD.REJECTED
@@ -2181,6 +2322,7 @@ def decide_patch(
         via,
         eff_now,
         target_idx=idx,
+        allow_unknown_workload=all(extract_allow_unknown_workload(r.ops) for r in prs),
     )
 
 
@@ -2234,6 +2376,7 @@ def commit_patch(
         via,
         eff_now,
         target_idx=idx,
+        allow_unknown_workload=all(extract_allow_unknown_workload(r.ops) for r in prs),
     )
 
 

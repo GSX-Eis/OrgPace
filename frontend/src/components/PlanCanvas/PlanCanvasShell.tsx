@@ -37,6 +37,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { CandidateSwapDrawer } from "./CandidateSwapDrawer"
 import { PlanSideChat } from "./PlanSideChat"
+import { PublishPlanModal } from "./PublishPlanModal"
 import * as H from "./planCanvasHelpers"
 import { StageColumn } from "./StageColumn"
 
@@ -100,6 +101,7 @@ export function PlanCanvasShell({
   const [titleVal, setTitleVal] = useState("")
   const [startVal, setStartVal] = useState("")
   const [endVal, setEndVal] = useState("")
+  const [publishOpen, setPublishOpen] = useState(false)
 
   const detailQ = useQuery({
     queryKey: [...collabKeys.goal(orgId, goalId), "plan-scope"] as const,
@@ -112,7 +114,10 @@ export function PlanCanvasShell({
   })
   const detail = detailQ.data
   const editable = Boolean(
-    detail && detail.status === "draft" && detail.can_manage,
+    detail &&
+      detail.status === "draft" &&
+      detail.can_manage &&
+      (detail.pending_approval_count ?? 0) === 0,
   )
   const availQ = useQuery({
     queryKey: [
@@ -354,36 +359,9 @@ export function PlanCanvasShell({
   }
 
   const handleCheckAndSend = () => {
-    const availReady =
-      !availQ.isPending &&
-      !availQ.isFetching &&
-      !availQ.isError &&
-      Boolean(availQ.data)
-    const r = H.validateDraftSendReadiness(
-      detail.works ?? [],
-      availQ.data?.work_assessments,
-      availReady,
-    )
-    if (r.missingAssessments.length)
+    if (availQ.isPending || availQ.isFetching || availQ.isError || !availQ.data)
       return void toast.error(t("collab.planCanvas.checkMissingAssessmentsMsg"))
-    const blk = r.blockedWorks[0] ?? r.unconfirmedSprintWorks[0]
-    if (blk) {
-      const k = r.blockedWorks.length
-        ? "collab.planCanvas.checkBlockedMsg"
-        : "collab.planCanvas.checkSprintMsg"
-      toast.error(
-        t(k, {
-          count: r.blockedWorks.length || r.unconfirmedSprintWorks.length,
-        }),
-      )
-      return setSelectedWorkId(blk.id)
-    }
-    const okMsg = r.unassignedWorks.length
-      ? t("collab.planCanvas.checkReadyWithGapMsg", {
-          count: r.unassignedWorks.length,
-        })
-      : t("collab.planCanvas.checkReadyMsg")
-    toast.success(okMsg)
+    setPublishOpen(true)
   }
 
   const addStage = () => {
@@ -857,6 +835,23 @@ export function PlanCanvasShell({
                 [...collabKeys.goal(orgId, goalId), "plan-scope"],
                 updated,
               )
+            }}
+          />
+        )}
+        {editable && detail && publishOpen && (
+          <PublishPlanModal
+            orgId={orgId}
+            goalId={goalId}
+            goalTitle={detail.title}
+            expectedRevision={detail.revision ?? 1}
+            open={publishOpen}
+            onOpenChange={setPublishOpen}
+            onPublished={(updated) => {
+              qc.setQueryData(
+                [...collabKeys.goal(orgId, goalId), "plan-scope"],
+                updated,
+              )
+              setSelectedWorkId(null)
             }}
           />
         )}

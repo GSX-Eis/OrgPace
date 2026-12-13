@@ -14,6 +14,7 @@ from app.domains.collab.patch_codec import (
     decode_patch,
     encode_patch,
     extract_allow_elastic,
+    extract_allow_unknown_workload,
     non_committable_op_codes,
     parse_collab_uuid,
     require_employee_uuid,
@@ -452,6 +453,12 @@ def test_cb7_allow_elastic_patch_meta_roundtrip(note: str, el: bool) -> None:
 def test_cb7_and_cb4_codec_validation_edges() -> None:
     assert not extract_allow_elastic("bad")
     assert not extract_allow_elastic([{"op": "patch_meta", "allow_elastic": "yes"}])
+    enc_unk = encode_patch(
+        sp.GraphPatch(ops=(sp.RemoveWork("w-old"),)), allow_unknown_workload=True
+    )
+    assert extract_allow_unknown_workload(enc_unk) is True
+    assert extract_allow_unknown_workload("bad") is False
+    assert decode_patch(enc_unk) == sp.GraphPatch(ops=(sp.RemoveWork("w-old"),))
     for bad in (
         [{"op": "patch_meta"}],
         [{"op": "patch_meta", "allow_elastic": "true"}],

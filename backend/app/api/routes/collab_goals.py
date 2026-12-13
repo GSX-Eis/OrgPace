@@ -80,6 +80,16 @@ def update_collab_goal(
     return res
 
 
+@router.post("/goals/{goal_id}/publish-preview")
+def preview_collab_goal_publish(
+    principal: OrgPrincipalDep,
+    session: SessionDep,
+    goal_id: UUID,
+    body: queries.PublishPreviewInput | None = None,
+) -> queries.PublishPreviewOut:
+    return queries.publish_preview(principal, session, goal_id, body)
+
+
 @router.get("/goals/{goal_id}/works/{work_id}/candidates")
 def list_work_candidates(
     principal: OrgPrincipalDep,
