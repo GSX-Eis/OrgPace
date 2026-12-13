@@ -318,6 +318,7 @@ export function PlanListPage({
             ref={fileRef}
             type="file"
             multiple
+            accept=".docx,.pptx,.xlsx,.xls,.pdf,.txt,.md,.csv,.tsv,.json,.yaml,.yml,.log,.xml,.png,.jpg,.jpeg,.webp,.gif"
             className="hidden"
             data-testid="plan-upload-file-input"
             onChange={(e) => {

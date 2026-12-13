@@ -535,6 +535,7 @@ class WorkDraftAssessmentOut(_Out):
     availability_unknown: bool = False
     baseline_load_percent: int | None = None
     projected_load_percent: int | None = None
+    participant_peak_load_percent: int | None = None
     needs_sprint_quota: bool = False
     blocked_over_100: bool = False
     overload_reason: str | None = None
@@ -1608,36 +1609,103 @@ def require_goal_plan_access(
 
 
 def build_staged_draft_source_scope(
-    principal: Principal, session: Session, emp_ids: Collection[str | UUID]
+    principal: Principal,
+    session: Session,
+    emp_ids: Collection[str | UUID],
+    *,
+    turn_scope: Mapping[str, Any] | None = None,
 ) -> dict[str, JsonValue]:
     """Build persisted source-scope metadata for AI-created draft plans."""
     vis = _setup(principal, session, None)
-    return {
-        "is_org_admin": principal.is_org_admin,
-        "managed_department_ids": cast(
-            list[JsonValue],
-            sorted(str(d) for d in principal.managed_department_ids),
-        ),
-        "collab_visibility_mode": str(vis),
-        "collab_read_employee_ids": cast(
-            list[JsonValue], sorted({str(e) for e in emp_ids})
-        ),
+    ts = turn_scope if isinstance(turn_scope, Mapping) else {}
+    depts = {str(d) for d in principal.managed_department_ids}
+    if isinstance(ts_depts := ts.get("managed_department_ids"), list):
+        depts.update(str(d) for d in ts_depts)
+    c_ids = {str(e) for e in emp_ids}
+    if isinstance(ts_cids := ts.get("collab_read_employee_ids"), list):
+        c_ids.update(str(e) for e in ts_cids)
+    open_mode = str(vis) == "open" or ts.get("collab_visibility_mode") == "open"
+    out: dict[str, JsonValue] = {
+        "is_org_admin": bool(principal.is_org_admin or ts.get("is_org_admin")),
+        "managed_department_ids": cast(list[JsonValue], sorted(depts)),
+        "collab_visibility_mode": "open" if open_mode else str(vis),
+        "collab_read_employee_ids": cast(list[JsonValue], sorted(c_ids)),
         "read_scope_format": "v2",
     }
+    raw_r = ts.get("read_employee_ids", ts.get("visible_employee_ids"))
+    if isinstance(raw_r, list):
+        out["read_employee_ids"] = cast(
+            list[JsonValue], sorted({str(e) for e in raw_r})
+        )
+    return out
+
+
+def _hidden_spec_employee_ids(
+    p: Principal,
+    vis: cp.VisibilityMode,
+    emps: Mapping[UUID, om.Employee],
+    spec: Mapping[str, Any] | None,
+) -> bool:
+    if not spec:
+        return False
+    uids: list[UUID] = []
+    for k in ("candidate_id", "mentor_employee_id"):
+        if isinstance(raw := spec.get(k), str) and (uid := commit_gate._opt_uuid(raw)):
+            uids.append(uid)
+    if isinstance(arr := spec.get("assignments"), list):
+        for it in arr:
+            if isinstance(it, Mapping) and isinstance(
+                raw := it.get("employee_id"), str
+            ):
+                if uid := commit_gate._opt_uuid(raw):
+                    uids.append(uid)
+    if isinstance(arr := spec.get("relations"), list):
+        for it in arr:
+            if isinstance(it, Mapping):
+                for rk in ("source_id", "target_id"):
+                    if isinstance(raw := it.get(rk), str) and (
+                        uid := commit_gate._opt_uuid(raw)
+                    ):
+                        uids.append(uid)
+    return any(
+        (emp := emps.get(u)) is None
+        or emp.employment_status != om.EmploymentStatus.ACTIVE
+        or not _can(p, vis, emp, False)
+        for u in uids
+    )
 
 
 def has_redacted_work_relations(
     principal: Principal, session: Session, goal_id: UUID, work_ids: set[UUID]
 ) -> bool:
-    """Return True if any non-dependency DB relation on work_ids involves hidden people."""
+    """Return True if recursive subtree deletion would drop hidden employees or relations."""
     if not work_ids:
         return False
-    vis, oid, CR = _setup(principal, session, None), principal.org_id, cm.CollabRelation
+    vis, oid = _setup(principal, session, None), principal.org_id
+    CW, CR = cm.CollabWork, cm.CollabRelation
+    w_map = {
+        w.id: w
+        for w in session.exec(
+            select(CW).where(CW.org_id == oid, CW.goal_id == goal_id)
+        ).all()
+    }
+    gone = set(work_ids) & set(w_map)
+    while extra := {
+        k for k, v in w_map.items() if k not in gone and v.parent_work_id in gone
+    }:
+        gone |= extra
+    if not gone:
+        return False
     emps = _people(session, oid)[0]
+    if any(
+        _hidden_spec_employee_ids(principal, vis, emps, w_map[wid].draft_spec)
+        for wid in gone
+    ):
+        return True
     rc = (
-        col(CR.source_work_id).in_(work_ids)
-        | col(CR.target_work_id).in_(work_ids)
-        | col(CR.work_id).in_(work_ids)
+        col(CR.source_work_id).in_(gone)
+        | col(CR.target_work_id).in_(gone)
+        | col(CR.work_id).in_(gone)
     )
     for rel in session.exec(
         select(CR).where(CR.org_id == oid, CR.goal_id == goal_id, rc)
@@ -1958,18 +2026,42 @@ def update_goal(
         for ur in body.upsert_relations:
             if ur.id in ex_rids:
                 continue
-            for wid in (ur.source_work_id, ur.target_work_id, ur.work_id):
-                if wid is not None and wid not in w_map:
-                    raise HTTPException(
-                        status_code=422, detail="关联依赖引用了不存在的工作项"
-                    )
-            session.add(
-                CR(
-                    org_id=oid,
-                    goal_id=goal_id,
-                    **ur.model_dump(),
-                )
-            )
+            if ur.relation_kind == cm.RelationKind.WORK_DEPENDENCY:
+                if (
+                    ur.source_work_id not in w_map
+                    or ur.target_work_id not in w_map
+                    or ur.source_work_id == ur.target_work_id
+                    or ur.dependency_kind is None
+                    or ur.work_id is not None
+                    or ur.source_employee_id is not None
+                    or ur.target_employee_id is not None
+                    or ur.collaboration_kind is not None
+                ):
+                    raise HTTPException(status_code=422, detail="工作依赖关系字段无效")
+            else:
+                if (
+                    ur.work_id not in w_map
+                    or ur.source_work_id is not None
+                    or ur.target_work_id is not None
+                    or ur.dependency_kind is not None
+                    or ur.collaboration_kind is None
+                    or ur.source_employee_id is None
+                    or ur.target_employee_id is None
+                    or ur.source_employee_id == ur.target_employee_id
+                ):
+                    raise HTTPException(status_code=422, detail="人员协作关系字段无效")
+                se = emps.get(ur.source_employee_id)
+                te = emps.get(ur.target_employee_id)
+                if (
+                    se is None
+                    or te is None
+                    or se.employment_status != om.EmploymentStatus.ACTIVE
+                    or te.employment_status != om.EmploymentStatus.ACTIVE
+                    or not _can(principal, vis, se, False)
+                    or not _can(principal, vis, te, False)
+                ):
+                    raise cp.CollabForbidden("无权关联不可见或非在职成员关系")
+            session.add(CR(org_id=oid, goal_id=goal_id, **ur.model_dump()))
     if new_ids := {w.id for w in w_map.values() if w in session.new}:
         if deferred := [
             (w, w.parent_work_id) for w in w_map.values() if w.parent_work_id in new_ids
@@ -4070,7 +4162,7 @@ def list_available_people(
             continue
         emp, reqs = emps[cid], _work_reqs(w)
         can_prof = can_view_employee(principal, emp)
-        p_unk, p_base, p_proj = False, None, None
+        p_unk, p_base, p_proj, max_proj = False, None, None, None
         any_unk, any_sp, any_blk, ov_msgs = False, False, False, []
         ordered_emps = [cid, *(eid for eid in wk_by_emp if eid != cid)]
         for teid in ordered_emps:
@@ -4090,6 +4182,8 @@ def list_available_people(
             t_can = can_view_employee(principal, emps[teid])
             if teid == cid:
                 p_unk, p_base, p_proj = t_unk, t_base, t_proj
+            if t_can and t_proj is not None:
+                max_proj = t_proj if max_proj is None else max(max_proj, t_proj)
             any_unk, any_sp, any_blk = (
                 any_unk or t_unk,
                 any_sp or t_sp,
@@ -4127,6 +4221,7 @@ def list_available_people(
             availability_unknown=p_unk,
             baseline_load_percent=p_base if can_prof else None,
             projected_load_percent=p_proj if can_prof else None,
+            participant_peak_load_percent=max_proj if can_prof else None,
             needs_sprint_quota=any_sp,
             blocked_over_100=any_blk,
             overload_reason="；".join(ov_msgs) if ov_msgs else None,

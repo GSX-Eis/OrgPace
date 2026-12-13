@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import date, timedelta
-from typing import Annotated, Literal, cast
+from typing import Annotated, Any, Literal, cast
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
@@ -98,6 +98,7 @@ class PlanWorkChangeInput(_Strict):
     window_end: IsoDate | None = None
     allocation_percent: int | None = Field(default=None, strict=True, ge=1, le=100)
     candidate_id: UUID | None = None
+    clear_candidate: StrictBool = False
     auto_assign: StrictBool = True
     mentor_checked: StrictBool | None = None
     required_capabilities: list[PlanCapReq] | None = None
@@ -160,32 +161,34 @@ def _days_label(pct: int | None) -> str:
     return f"每周 {int(days) if days.is_integer() else days} 天"
 
 
+_CLEAR_MENTOR: dict[str, JsonValue] = {
+    "mentor_employee_id": None,
+    "mentor_name": None,
+    "mentor_days_per_week": None,
+    "mentor_checked": None,
+}
+
+
 def _cand_spec_patch(
     c: queries.WorkCandidateOut | None, *, mentor_checked: bool = True
 ) -> dict[str, JsonValue]:
     if c is None:
-        return {
-            "candidate_id": None,
-            "candidate_name": None,
-            "mentor_employee_id": None,
-            "mentor_name": None,
-            "mentor_days_per_week": None,
-            "mentor_checked": None,
-        }
+        return {"candidate_id": None, "candidate_name": None, **_CLEAR_MENTOR}
     out: dict[str, JsonValue] = {
         "candidate_id": str(c.employee_id),
         "candidate_name": c.display_name,
-        "mentor_employee_id": None,
-        "mentor_name": None,
-        "mentor_days_per_week": None,
+        **_CLEAR_MENTOR,
         "mentor_checked": False if not mentor_checked else None,
         "sprint_quota_confirmed": None,
     }
     if mentor_checked and c.default_mentor is not None:
-        out["mentor_employee_id"] = str(c.default_mentor.mentor_employee_id)
-        out["mentor_name"] = c.default_mentor.mentor_name
-        out["mentor_days_per_week"] = c.default_mentor.mentor_days_per_week
-        out["mentor_checked"] = True
+        dm = c.default_mentor
+        out.update(
+            mentor_employee_id=str(dm.mentor_employee_id),
+            mentor_name=dm.mentor_name,
+            mentor_days_per_week=dm.mentor_days_per_week,
+            mentor_checked=True,
+        )
     return out
 
 
@@ -216,6 +219,7 @@ def _draft_staged_plan(
     b: DraftStagedPlanInput,
     cards: list[s.Message],
     on_read: Callable[[set[str]], None] | None,
+    turn_scope: Mapping[str, JsonValue] | None = None,
 ) -> JsonValue:
     queries._require_goal_creator(p)
     if b.target_end < b.target_start:
@@ -292,7 +296,7 @@ def _draft_staged_plan(
             db.add(w_row)
     if (g_row := db.get(cm.CollabGoal, goal_sum.id)) is not None:
         g_row.draft_source_scope = queries.build_staged_draft_source_scope(
-            p, db, read_ids
+            p, db, read_ids, turn_scope=turn_scope
         )
         db.add(g_row)
     if session.goal_id is None:
@@ -381,6 +385,24 @@ def _work_summary(
     return f"{st_lbl}{w.window_start}→{w.window_end} · {who}{m_txt}，{_days_label(w.allocation_percent)}"
 
 
+def _work_spec_info(
+    w: queries.GoalWorkOut,
+) -> tuple[Literal["assigned", "unassigned", "redacted"], str | None, str | None]:
+    sp = w.draft_spec or {}
+    if isinstance(cname := sp.get("candidate_name"), str) and cname:
+        st: Literal["assigned", "unassigned", "redacted"] = "assigned"
+    elif sp.get("person_redacted"):
+        st, cname = "redacted", None
+    else:
+        st, cname = "unassigned", None
+    m_name = (
+        str(sp["mentor_name"])
+        if sp.get("mentor_checked") and isinstance(sp.get("mentor_name"), str)
+        else None
+    )
+    return st, cname, m_name
+
+
 def _visible_people_in_work(w: queries.GoalWorkOut) -> list[str]:
     sp = w.draft_spec or {}
     if not isinstance(sp, dict):
@@ -406,11 +428,10 @@ def _propose_plan_changes(
     st_by_id = {st.id: st for st in stages if st.id is not None}
     w_by_id = {w.id: w for w in works}
     del_sids, del_wids = set(b.delete_stage_ids), set(b.delete_work_ids)
-    gone_ids = (
-        del_sids | del_wids | {w.id for w in works if w.parent_work_id in del_sids}
-    )
-    if queries.has_redacted_work_relations(p, db, b.goal_id, gone_ids):
-        raise HTTPException(409, tr("所选阶段或工作包含跨部门受限关系，暂不可直接删除"))
+    if queries.has_redacted_work_relations(p, db, b.goal_id, del_sids | del_wids):
+        raise HTTPException(
+            409, tr("所选阶段或工作下存在受限跨部门排人或协作关系，不可在此删除")
+        )
 
     def resolve_stage(
         sid: UUID | None, sidx: int | None
@@ -449,7 +470,7 @@ def _propose_plan_changes(
         )
     st_win = {u.id: (u.window_start, u.window_end) for u in up_stages if u.id}
     up_works: list[queries.WorkUpsertInput] = []
-    req_cands: dict[UUID, tuple[UUID | None, bool | None]] = {}
+    req_cands: dict[UUID, tuple[UUID | None, bool | None, bool]] = {}
     new_auto: set[UUID] = set()
     seen_wids: set[UUID] = set()
     for wc in b.upsert_works:
@@ -503,30 +524,39 @@ def _propose_plan_changes(
                     r.model_dump() for r in (wc.required_capabilities or [])
                 ],
             )
-            if wc.auto_assign and wc.candidate_id is None:
+            if wc.auto_assign and wc.candidate_id is None and not wc.clear_candidate:
                 new_auto.add(wid)
         if (
             wid in new_auto
+            or wc.clear_candidate
             or wc.candidate_id is not None
             or wc.mentor_checked is not None
         ):
-            req_cands[wid] = (wc.candidate_id, wc.mentor_checked)
+            req_cands[wid] = (wc.candidate_id, wc.mentor_checked, wc.clear_candidate)
         if wid in seen_wids:
             up_works = [u for u in up_works if u.id != wid]
         seen_wids.add(wid)
         up_works.append(up_item)
 
-    patch_in = queries.GoalPatchInput(
-        title=b.title,
-        target_start=b.target_start,
-        target_end=b.target_end,
-        expected_revision=detail.revision,
-        extend_project_dates=b.extend_project_dates,
-        upsert_stages=up_stages,
-        delete_stage_ids=b.delete_stage_ids,
-        upsert_works=up_works,
-        delete_work_ids=b.delete_work_ids,
-    )
+    patch_raw: dict[str, Any] = {
+        "expected_revision": detail.revision,
+        "extend_project_dates": b.extend_project_dates,
+        "upsert_stages": [
+            s.model_dump(mode="python", exclude_unset=True) for s in up_stages
+        ],
+        "delete_stage_ids": b.delete_stage_ids,
+        "upsert_works": [
+            u.model_dump(mode="python", exclude_unset=True) for u in up_works
+        ],
+        "delete_work_ids": b.delete_work_ids,
+    }
+    if b.title is not None:
+        patch_raw["title"] = b.title
+    if b.target_start is not None:
+        patch_raw["target_start"] = b.target_start
+    if b.target_end is not None:
+        patch_raw["target_end"] = b.target_end
+    patch_in = queries.GoalPatchInput.model_validate(patch_raw)
     read_ids: set[str] = set()
     with db.begin_nested() as sp:
         after_detail = queries.update_goal(p, db, b.goal_id, patch_in)
@@ -536,27 +566,47 @@ def _propose_plan_changes(
             for idx, u in enumerate(updated_works):
                 if u.id is None or u.id not in req_cands:
                     continue
-                cid_req, m_chk = req_cands[u.id]
+                cid_req, m_chk, clr = req_cands[u.id]
+                if clr:
+                    updated_works[idx] = queries.WorkUpsertInput.model_validate(
+                        {
+                            **u.model_dump(exclude_unset=True),
+                            "draft_spec_patch": _cand_spec_patch(None),
+                        }
+                    )
+                    changed = True
+                    continue
                 cands = queries.list_work_candidates(p, db, b.goal_id, u.id)
                 read_ids.update(str(c.employee_id) for c in cands.candidates)
                 if cid_req is not None or u.id in new_auto:
                     if (chosen := _pick_cand(cands, cid_req)) is not None:
                         mc = True if m_chk is None else m_chk
-                        updated_works[idx] = u.model_copy(
-                            update={
+                        updated_works[idx] = queries.WorkUpsertInput.model_validate(
+                            {
+                                **u.model_dump(exclude_unset=True),
                                 "draft_spec_patch": _cand_spec_patch(
                                     chosen, mentor_checked=mc
-                                )
+                                ),
                             }
                         )
                         changed = True
                 elif m_chk is not None:
-                    updated_works[idx] = u.model_copy(
-                        update={"draft_spec_patch": {"mentor_checked": m_chk}}
+                    updated_works[idx] = queries.WorkUpsertInput.model_validate(
+                        {
+                            **u.model_dump(exclude_unset=True),
+                            "draft_spec_patch": {"mentor_checked": m_chk},
+                        }
                     )
                     changed = True
             if changed:
-                patch_in = patch_in.model_copy(update={"upsert_works": updated_works})
+                patch_in = queries.GoalPatchInput.model_validate(
+                    {
+                        **patch_in.model_dump(exclude_unset=True),
+                        "upsert_works": [
+                            w.model_dump(exclude_unset=True) for w in updated_works
+                        ],
+                    }
+                )
                 after_detail = queries.update_goal(
                     p,
                     db,
@@ -579,33 +629,96 @@ def _propose_plan_changes(
             if nm not in affected:
                 affected.append(nm)
 
+    def _work_diff(
+        label: str,
+        ct: Literal["added", "updated", "removed"],
+        ow_i: queries.GoalWorkOut | None,
+        nw_i: queries.GoalWorkOut | None,
+    ) -> s.PlanDiffItem:
+        ref, st_m = nw_i or ow_i, (new_st_titles if nw_i else old_st_titles)
+        bst, bcn, bmn = _work_spec_info(ow_i) if ow_i else (None, None, None)
+        ast, acn, amn = _work_spec_info(nw_i) if nw_i else (None, None, None)
+        return s.PlanDiffItem(
+            label=label,
+            before=_work_summary(ow_i, old_st_titles) if ow_i else "无",
+            after=_work_summary(nw_i, new_st_titles) if nw_i else "移除",
+            work_id=nw_i.id if nw_i else None,
+            kind="work",
+            change_type=ct,
+            stage_title=st_m.get(ref.parent_work_id)
+            if ref and ref.parent_work_id
+            else None,
+            before_window=f"{ow_i.window_start}→{ow_i.window_end}" if ow_i else None,
+            after_window=f"{nw_i.window_start}→{nw_i.window_end}" if nw_i else None,
+            before_assignee_state=bst,
+            after_assignee_state=ast,
+            before_assignee_name=bcn,
+            after_assignee_name=acn,
+            before_mentor_name=bmn,
+            after_mentor_name=amn,
+            before_allocation_percent=ow_i.allocation_percent if ow_i else None,
+            after_allocation_percent=nw_i.allocation_percent if nw_i else None,
+        )
+
     if after_detail.title != detail.title:
         diffs.append(
             s.PlanDiffItem(
-                label=tr("项目名称"), before=detail.title, after=after_detail.title
+                label=tr("项目名称"),
+                before=detail.title,
+                after=after_detail.title,
+                kind="project_title",
+                change_type="updated",
             )
         )
+    if (after_detail.target_start, after_detail.target_end) != (
+        detail.target_start,
+        detail.target_end,
+    ):
+        bw = f"{detail.target_start} → {detail.target_end}"
+        aw = f"{after_detail.target_start} → {after_detail.target_end}"
+        diffs.append(
+            s.PlanDiffItem(
+                label=tr("项目时间"),
+                before=bw,
+                after=aw,
+                kind="project_dates",
+                change_type="updated",
+                before_window=bw,
+                after_window=aw,
+            )
+        )
+
+    def _stage_diff(
+        label: str,
+        ct: Literal["added", "updated", "removed"],
+        os_i: queries.GoalStageOut | None,
+        ns_i: queries.GoalStageOut | None,
+    ) -> s.PlanDiffItem:
+        return s.PlanDiffItem(
+            label=label,
+            before=_stage_summary(os_i) if os_i else "无",
+            after=_stage_summary(ns_i) if ns_i else "移除",
+            kind="stage",
+            change_type=ct,
+            before_window=f"{os_i.window_start} → {os_i.window_end}" if os_i else None,
+            after_window=f"{ns_i.window_start} → {ns_i.window_end}" if ns_i else None,
+            before_stage_goal=(os_i.stage_goal or None) if os_i else None,
+            after_stage_goal=(ns_i.stage_goal or None) if ns_i else None,
+        )
+
     for sid, ns in after_s.items():
         if (os := st_by_id.get(sid)) is None:
-            diffs.append(
-                s.PlanDiffItem(label=ns.title, before="无", after=_stage_summary(ns))
-            )
+            diffs.append(_stage_diff(ns.title, "added", None, ns))
         elif (os.title, os.stage_goal, os.window_start, os.window_end) != (
             ns.title,
             ns.stage_goal,
             ns.window_start,
             ns.window_end,
         ):
-            diffs.append(
-                s.PlanDiffItem(
-                    label=ns.title, before=_stage_summary(os), after=_stage_summary(ns)
-                )
-            )
+            diffs.append(_stage_diff(ns.title, "updated", os, ns))
     for sid, os in st_by_id.items():
         if sid not in after_s:
-            diffs.append(
-                s.PlanDiffItem(label=os.title, before=_stage_summary(os), after="移除")
-            )
+            diffs.append(_stage_diff(os.title, "removed", os, None))
 
     highlighted: list[str] = []
     target_wid: UUID | None = None
@@ -622,24 +735,11 @@ def _propose_plan_changes(
                 (_visible_people_in_work(ow) if ow else [])
                 + _visible_people_in_work(nw)
             )
-            diffs.append(
-                s.PlanDiffItem(
-                    label=nw.title,
-                    before=_work_summary(ow, old_st_titles) if ow else "无",
-                    after=_work_summary(nw, new_st_titles),
-                    work_id=wid,
-                )
-            )
+            diffs.append(_work_diff(nw.title, "updated" if ow else "added", ow, nw))
     for wid, ow in w_by_id.items():
         if wid not in after_w:
             add_people(_visible_people_in_work(ow))
-            diffs.append(
-                s.PlanDiffItem(
-                    label=ow.title,
-                    before=_work_summary(ow, old_st_titles),
-                    after="移除",
-                )
-            )
+            diffs.append(_work_diff(ow.title, "removed", ow, None))
     if not diffs:
         diffs.append(
             s.PlanDiffItem(label=detail.title, before=detail.title, after=b.summary)
@@ -650,6 +750,12 @@ def _propose_plan_changes(
         goal_id=b.goal_id,
         title=detail.title,
         diffs=diffs,
+        before_start_date=detail.target_start
+        if after_detail.target_start != detail.target_start
+        else None,
+        after_start_date=after_detail.target_start
+        if after_detail.target_start != detail.target_start
+        else None,
         before_end_date=detail.target_end
         if after_detail.target_end != detail.target_end
         else None,
@@ -661,7 +767,7 @@ def _propose_plan_changes(
     )
     card._plan_patch_payload = {
         "goal_id": str(b.goal_id),
-        "patch": cast(JsonValue, patch_in.model_dump(mode="json")),
+        "patch": cast(JsonValue, patch_in.model_dump(mode="json", exclude_unset=True)),
         "highlighted_work_ids": cast(JsonValue, highlighted),
     }
     cards.append(card)
@@ -683,13 +789,30 @@ def _weeks_in_range(ws: date, we: date) -> list[date]:
     return out
 
 
-def _fastest_stage_windows(detail: queries.GoalDetail) -> dict[UUID, tuple[date, date]]:
+def _stage_of_map(detail: Any) -> dict[UUID, UUID]:
     stages = [st for st in detail.stages if st.id is not None]
-    w_to_st = {
+    st_ids = {st.id for st in stages if st.id is not None}
+    parent_map = {
         w.id: w.parent_work_id
         for w in detail.works
-        if not w.is_stage and w.parent_work_id
+        if not getattr(w, "is_stage", False)
     }
+    res: dict[UUID, UUID] = {}
+    for wid in parent_map:
+        cur: UUID | None = wid
+        seen: set[UUID] = set()
+        while cur is not None and cur not in seen:
+            if cur in st_ids:
+                res[wid] = cur
+                break
+            seen.add(cur)
+            cur = parent_map.get(cur)
+    return res
+
+
+def _fastest_stage_windows(detail: Any) -> dict[UUID, tuple[date, date]]:
+    stages = [st for st in detail.stages if st.id is not None]
+    w_to_st = _stage_of_map(detail)
     deps: dict[UUID, list[tuple[UUID, cm.DependencyKind | None]]] = defaultdict(list)
     for rel in detail.relations:
         if rel.relation_kind != cm.RelationKind.WORK_DEPENDENCY:
@@ -849,6 +972,7 @@ def _compare_plan_schedules(
             pass
 
     fast_st_win = _fastest_stage_windows(detail)
+    work_st_map = _stage_of_map(detail)
     options: list[s.PlanCompareOption] = []
     payload_options: dict[str, JsonValue] = {}
     highlighted_ids = [str(w.id) for w in leaf_works]
@@ -867,7 +991,7 @@ def _compare_plan_schedules(
             else:
                 ns, ne = st.window_start, st.window_end
             for cw in leaf_works:
-                if cw.parent_work_id == st.id and cw.id in w_shifts:
+                if work_st_map.get(cw.id) == st.id and cw.id in w_shifts:
                     sws, swe = w_shifts[cw.id]
                     ns, ne = min(ns, sws), max(ne, swe)
             st_wins[st.id] = (ns, ne)
@@ -889,15 +1013,15 @@ def _compare_plan_schedules(
                     window_start=w_shifts[w.id][0]
                     if w.id in w_shifts
                     else (
-                        st_wins[w.parent_work_id][0]
-                        if w.parent_work_id in st_wins
+                        st_wins[work_st_map[w.id]][0]
+                        if work_st_map.get(w.id) in st_wins
                         else w.window_start
                     ),
                     window_end=w_shifts[w.id][1]
                     if w.id in w_shifts
                     else (
-                        st_wins[w.parent_work_id][1]
-                        if w.parent_work_id in st_wins
+                        st_wins[work_st_map[w.id]][1]
+                        if work_st_map.get(w.id) in st_wins
                         else w.window_end
                     ),
                 )
@@ -920,7 +1044,7 @@ def _compare_plan_schedules(
                 lambda: defaultdict(int)
             )
             final_works: list[queries.WorkUpsertInput] = []
-            diffs: list[str] = []
+            max_cap = 70 if key == "balanced" else 100
             for w in mid_w:
                 cs = queries.list_work_candidates(p, db, b.goal_id, w.id)
                 read_ids.update(str(c.employee_id) for c in cs.candidates)
@@ -933,33 +1057,37 @@ def _compare_plan_schedules(
                     w.window_end,
                 )
                 alloc = w.allocation_percent or 20
+                wks = _weeks_in_range(w.window_start, w.window_end)
                 if chosen is not None:
-                    for wk in _weeks_in_range(w.window_start, w.window_end):
+                    for wk in wks:
                         weekly_booked[chosen.employee_id][wk] += alloc
+                    mentor_ok = chosen.default_mentor is not None
+                    if mentor_ok and chosen.default_mentor is not None:
+                        mid = chosen.default_mentor.mentor_employee_id
+                        mpct = round(
+                            (chosen.default_mentor.mentor_days_per_week or 0.5) * 20
+                        )
+                        if (
+                            max(
+                                (weekly_booked[mid].get(wk, 0) for wk in wks), default=0
+                            )
+                            + mpct
+                            > max_cap
+                        ):
+                            mentor_ok = False
+                        else:
+                            for wk in wks:
+                                weekly_booked[mid][wk] += mpct
                     sp_patch: dict[str, JsonValue] | None = _cand_spec_patch(
-                        chosen, mentor_checked=True
-                    )
-                    m_txt = (
-                        f"（{chosen.default_mentor.mentor_name}带）"
-                        if chosen.default_mentor
-                        else ""
-                    )
-                    diffs.append(
-                        f"{w.title}（{w.window_start}→{w.window_end}）：{chosen.display_name}{m_txt}"
+                        chosen, mentor_checked=mentor_ok
                     )
                 elif not (
                     isinstance(w.draft_spec, dict)
                     and w.draft_spec.get("person_redacted")
                 ):
                     sp_patch = _cand_spec_patch(None)
-                    diffs.append(
-                        f"{w.title}（{w.window_start}→{w.window_end}）：待指派"
-                    )
                 else:
                     sp_patch = None
-                    diffs.append(
-                        f"{w.title}（{w.window_start}→{w.window_end}）：已隐藏成员"
-                    )
                 final_works.append(
                     _work_upsert(
                         w,
@@ -970,30 +1098,121 @@ def _compare_plan_schedules(
                         ),
                     )
                 )
-            apply_patch = queries.GoalPatchInput(
-                target_start=detail.target_start,
-                target_end=target_end_ov,
-                expected_revision=detail.revision,
-                extend_project_dates=True,
-                upsert_stages=up_stages,
-                upsert_works=final_works,
+
+            def _apply_and_assess(
+                fw: list[queries.WorkUpsertInput],
+                exp_rev: int,
+                t_end: date = target_end_ov,
+                stages_arg: list[queries.StageUpsertInput] = up_stages,
+            ) -> tuple[
+                queries.GoalPatchInput, queries.GoalDetail, queries.AvailablePeopleOut
+            ]:
+                ap = queries.GoalPatchInput(
+                    target_start=detail.target_start,
+                    target_end=t_end,
+                    expected_revision=detail.revision,
+                    extend_project_dates=True,
+                    upsert_stages=stages_arg,
+                    upsert_works=fw,
+                )
+                upd = queries.update_goal(
+                    p,
+                    db,
+                    b.goal_id,
+                    ap.model_copy(update={"expected_revision": exp_rev}),
+                )
+                av = queries.list_available_people(p, db, b.goal_id)
+                return ap, upd, av
+
+            def _over(
+                wa: queries.WorkDraftAssessmentOut,
+                opt_key: Literal["fastest", "balanced", "mentoring"] = key,
+            ) -> bool:
+                pk = (
+                    wa.participant_peak_load_percent
+                    if wa.participant_peak_load_percent is not None
+                    else wa.projected_load_percent
+                )
+                if wa.blocked_over_100:
+                    return True
+                return opt_key == "balanced" and (
+                    wa.needs_sprint_quota
+                    or wa.availability_unknown
+                    or (pk is not None and pk > 70)
+                )
+
+            apply_patch, updated, avail = _apply_and_assess(
+                final_works, mid_detail.revision
             )
-            updated = queries.update_goal(
-                p,
-                db,
-                b.goal_id,
-                apply_patch.model_copy(
-                    update={"expected_revision": mid_detail.revision}
+            steps_strip: list[
+                tuple[
+                    Callable[[queries.GoalWorkOut], bool],
+                    Callable[[queries.WorkUpsertInput], dict[str, JsonValue]],
+                ]
+            ] = [
+                (
+                    lambda c: (
+                        isinstance(c.draft_spec, dict)
+                        and c.draft_spec.get("mentor_checked") is True
+                    ),
+                    lambda fw_i: {
+                        **(fw_i.draft_spec_patch or {}),
+                        **_CLEAR_MENTOR,
+                        "mentor_checked": False,
+                    },
                 ),
-            )
-            avail = queries.list_available_people(p, db, b.goal_id)
+            ]
+            if key == "balanced":
+                steps_strip.append(
+                    (
+                        lambda c: (
+                            not (
+                                isinstance(c.draft_spec, dict)
+                                and c.draft_spec.get("person_redacted")
+                            )
+                        ),
+                        lambda _fw_i: _cand_spec_patch(None),
+                    )
+                )
+            for match_fn, patch_fn in steps_strip:
+                bad = {wid for wid, wa in avail.work_assessments.items() if _over(wa)}
+                if not bad:
+                    break
+                w_map = {w.id: w for w in updated.works if not w.is_stage}
+                next_fw, chg = [], False
+                for fw_item in final_works:
+                    cur = w_map.get(fw_item.id) if fw_item.id else None
+                    if fw_item.id in bad and cur is not None and match_fn(cur):
+                        chg = True
+                        next_fw.append(
+                            queries.WorkUpsertInput.model_validate(
+                                {
+                                    **fw_item.model_dump(exclude_unset=True),
+                                    "draft_spec_patch": patch_fn(fw_item),
+                                }
+                            )
+                        )
+                    else:
+                        next_fw.append(fw_item)
+                if chg:
+                    final_works = next_fw
+                    apply_patch, updated, avail = _apply_and_assess(
+                        final_works, updated.revision
+                    )
             sp.rollback()
 
         dur_days = (updated.target_end - updated.target_start).days + 1
         loads = [
-            a.projected_load_percent
+            pk
             for a in avail.work_assessments.values()
-            if a.projected_load_percent is not None
+            if (
+                pk := (
+                    a.participant_peak_load_percent
+                    if a.participant_peak_load_percent is not None
+                    else a.projected_load_percent
+                )
+            )
+            is not None
         ]
         peak = max(loads) if loads else None
         mentor_cnt = sum(
@@ -1016,6 +1235,23 @@ def _compare_plan_schedules(
                 )
             )
         )
+        diffs: list[str] = []
+        work_diffs: list[s.PlanCompareWorkDiff] = []
+        for w in (x for x in updated.works if not x.is_stage):
+            ast, acn, amn = _work_spec_info(w)
+            work_diffs.append(
+                s.PlanCompareWorkDiff(
+                    work_title=w.title,
+                    window_start=w.window_start,
+                    window_end=w.window_end,
+                    assignee_state=ast,
+                    assignee_name=acn,
+                    mentor_name=amn,
+                )
+            )
+            who = acn or ("已隐藏成员" if ast == "redacted" else "待指派")
+            m_txt = f"（{amn}带）" if amn else ""
+            diffs.append(f"{w.title}（{w.window_start}→{w.window_end}）：{who}{m_txt}")
         peak_lbl = f"{peak}%" if peak is not None else tr("未知")
         options.append(
             s.PlanCompareOption(
@@ -1027,9 +1263,12 @@ def _compare_plan_schedules(
                 unassigned_count=unassigned,
                 summary=f"{tr('工期')} {dur_days} {tr('天')} · {tr('峰值负荷')} {peak_lbl} · {tr('带教')} {mentor_cnt} · {tr('待指派')} {unassigned}",
                 differences=diffs[:4],
+                work_diffs=work_diffs[:4],
             )
         )
-        payload_options[key] = cast(JsonValue, apply_patch.model_dump(mode="json"))
+        payload_options[key] = cast(
+            JsonValue, apply_patch.model_dump(mode="json", exclude_unset=True)
+        )
 
     if on_read is not None:
         on_read(read_ids)
@@ -1055,6 +1294,7 @@ def call_plan_canvas_ai(
     *,
     cards: list[s.Message],
     on_read: Callable[[set[str]], None] | None = None,
+    turn_scope: Mapping[str, JsonValue] | None = None,
 ) -> JsonValue:
     """Execute web-only plan drafting, partial diff proposal, or 3-way schedule comparison."""
     if session.channel != "web":
@@ -1067,7 +1307,7 @@ def call_plan_canvas_ai(
         TypeAdapter(PlanCanvasAiInput).validate_python(arguments)
     )
     if isinstance(body, DraftStagedPlanInput):
-        return _draft_staged_plan(db, p, session, body, cards, on_read)
+        return _draft_staged_plan(db, p, session, body, cards, on_read, turn_scope)
     if isinstance(body, ProposePlanChangesInput):
         return _propose_plan_changes(db, p, session, body, cards, on_read)
     return _compare_plan_schedules(db, p, session, body, cards, on_read)

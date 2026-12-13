@@ -35,7 +35,7 @@ mock.module("@tanstack/react-query", () => ({
 }));
 mock.module("@/client", () => ({ ...CL, BotService: { createSession: async (req) => (calls.botSession.push(req), { data: { session_id: "bot-sess-1" } }), listMessages: async () => ({ data: sideMessages }), uploadAttachment: async (req) => uploadAttHandler ? uploadAttHandler(req) : ({ data: { id: "att-1", filename: "a.txt", size_bytes: 10, content_type: "text/plain" } }), downloadAttachment: async () => ({ data: new Blob() }) }, CollabService: { listCollabGoals: async (req) => (calls.listReq.push(req), { data: mockData.goals }), createCollabGoal: async ({ body }) => (calls.create.push(body), { data: { ...body, id: "g-created", status: "draft", revision: 1, created_at: "2026-12-13" } }), materializeCollabDraftCard: async ({ path }) => (calls.materialize.push(path.card_id), { data: { id: "g-mat-1", status: "draft" } }), getCollabGoalDetail: async (req) => (calls.detailReq.push(req), { data: activeGoalDetail }), updateCollabGoal: async (req) => (calls.update.push(req.body), updateGoalHandler ? updateGoalHandler(req.body) : { data: activeGoalDetail }), applyPlanAiChanges: async (req) => (calls.applyAi.push(req.body), applyAiHandler ? applyAiHandler(req.body) : { data: { status: req.body.action === "cancel" ? "cancelled" : "confirmed", goal: activeGoalDetail, highlighted_work_ids: [] } }), listAvailablePeople: async (req) => (calls.availReq.push(req), { data: mockData.availPeople }), listWorkCandidates: async (req) => (calls.candidatesReq.push(req), { data: mockData.workCands }) } }));
 globalThis.fetch = async () => botTurnHandler ? botTurnHandler() : new Response("Service Unavailable", { status: 503 });
-const [{ PlanListPage }, { PlanCanvasShell }, { PlanSideChat }, H, zhCollab, enCollab] = await Promise.all(["./src/components/PlanCanvas/PlanListPage.tsx", "./src/components/PlanCanvas/PlanCanvasShell.tsx", "./src/components/PlanCanvas/PlanSideChat.tsx", "./src/components/PlanCanvas/planCanvasHelpers.ts", "./src/i18n/locales/zh-CN/collab.json", "./src/i18n/locales/en/collab.json"].map((p) => import(p)));
+const [{ PlanListPage }, { PlanCanvasShell }, { PlanSideChat }, { PlanChangeDiffCard }, H, zhCollab, enCollab] = await Promise.all(["./src/components/PlanCanvas/PlanListPage.tsx", "./src/components/PlanCanvas/PlanCanvasShell.tsx", "./src/components/PlanCanvas/PlanSideChat.tsx", "./src/components/PlanCanvas/PlanChangeDiffCard.tsx", "./src/components/PlanCanvas/planCanvasHelpers.ts", "./src/i18n/locales/zh-CN/collab.json", "./src/i18n/locales/en/collab.json"].map((p) => import(p)));
 deepEqual(Object.keys(zhCollab.default.planCanvas).sort(), Object.keys(enCollab.default.planCanvas).sort());
 equal(H.formatDaysPerWeek(40) + "," + H.formatDaysPerWeek(10), "2,0.5"); equal(H.formatPlanDateRange("2026-12-14", "2026-12-25", "2026") + "|" + H.formatPlanDateRange("2026-12-01", "2027-01-30", "2026"), "12-14 → 12-25|2026-12-01 → 2027-01-30");
 equal([H.validateManualPlanInput({ title: "A", targetStart: "2027-03-10", targetEnd: "2027-03-01" }), H.validateManualPlanInput({ title: "A", targetStart: "2027-03-01", targetEnd: "2027-03-10" })].join("|"), "collab.errDateOrder|");
@@ -218,19 +218,25 @@ let turnBodies = [];
 uploadAttHandler = (req) => req.body.file.name === "bad.exe" ? Promise.reject(new Error("unsupported type")) : Promise.resolve({ data: { id: "att-pptx", filename: "ok.pptx", size_bytes: 1, content_type: "application/octet-stream" } });
 botTurnHandler = (opts) => { turnBodies.push(JSON.parse(opts?.body || "{}")); return new Response(JSON.stringify({ type: "final", response: { messages: [{ type: "plan_card", title: "AI草案", fields: [], link: "/plan/goal/11111111-1111-1111-1111-111111111111" }], steps: [] } }) + "\\n", { status: 200 }); };
 resetFibers(); listTree = renderList();
+let fileInput = null; walk(listTree, (e) => { if (!fileInput && e.type === "input" && e.props?.type === "file") fileInput = e; });
+equal(String(fileInput?.props?.accept || "").includes(".docx,.pptx"), true);
 await byId(listTree, "plan-ai-draft-btn").props.onClick(); await tick();
-equal(calls.toasts.some((m) => String(m).includes("bad.exe")), true);
+equal(calls.toasts.some((m) => String(m).includes("bad.exe") && String(m).includes("DOCX/PPTX")), true);
 equal(calls.nav.at(-1)?.href, "/plan/goal/11111111-1111-1111-1111-111111111111");
 uploadAttHandler = null;
 
-// NERE-2534 C1/C5 & B6 PlanSideChat: collapse/expand, diff confirm -> AI highlight + undo, swap cancels card & prompts replacement, bilingual switch, and 3-way compare
+// NERE-2534 C1/C5 & B6 PlanSideChat: collapse/expand, diff confirm -> AI highlight + undo, swap keeps card on failure & cancels only after replacement, bilingual zero-Chinese structured cards, and 3-way compare
 const aiAddedWork = { id: "dw-ai-test", parent_work_id: "s1", title: "测试", window_start: "2026-12-21", window_end: "2027-01-01", work_kind: "execution", allocation_percent: 20, status: "open", draft_spec: { candidate_id: "e-lin", candidate_name: "林雾" } };
 sideMessages = [{ role: "assistant", payload: { messages: [
-  { type: "plan_change_card", card_id: "diff-1", goal_id: "g-draft", title: "采购协作试点", diffs: [{ label: "测试", before: "无", after: "测试（林雾，每周 1 天）", work_id: "dw-ai-test" }], affected_people: ["林雾"], target_work_id: "dw-ai-test", status: "pending" },
-  { type: "plan_compare_card", card_id: "cmp-1", goal_id: "g-draft", title: "采购协作试点", options: [
-    { key: "fastest", label: "最快交付", duration_days: 14, peak_load_percent: 90, mentor_pair_count: 1, unassigned_count: 0, summary: "14 天", differences: [] },
-    { key: "balanced", label: "不让人超负荷", duration_days: 21, peak_load_percent: 60, mentor_pair_count: 1, unassigned_count: 0, summary: "21 天", differences: [] },
-    { key: "mentoring", label: "多带新人", duration_days: 21, peak_load_percent: 70, mentor_pair_count: 2, unassigned_count: 0, summary: "2 对", differences: [] },
+  { type: "plan_change_card", card_id: "diff-1", goal_id: "g-draft", title: "Draft Goal", before_start_date: "2026-12-21", after_start_date: "2026-12-22", diffs: [
+    { kind: "project_dates", change_type: "updated", label: "project_dates", before_window: "2026-12-21..2027-01-01", after_window: "2026-12-22..2027-01-01" },
+    { kind: "stage", change_type: "added", label: "Stage A", after_stage_goal: "Deliver", after_window: "2026-12-22..2026-12-28" },
+    { kind: "work", change_type: "added", label: "QA", stage_title: "Stage A", after_window: "2026-12-22..2026-12-28", after_assignee_state: "assigned", after_assignee_name: "Lin", after_allocation_percent: 20, after_mentor_name: "Chen", work_id: "dw-ai-test" },
+  ], affected_people: ["Lin"], target_work_id: "dw-ai-test", status: "pending" },
+  { type: "plan_compare_card", card_id: "cmp-1", goal_id: "g-draft", title: "Draft Goal", options: [
+    { key: "fastest", label: "Fast", duration_days: 14, peak_load_percent: 90, mentor_pair_count: 1, unassigned_count: 0, summary: "", work_diffs: [{ work_title: "QA", window_start: "2026-12-22", window_end: "2026-12-28", assignee_state: "assigned", assignee_name: "Lin" }], differences: [] },
+    { key: "balanced", label: "Balanced", duration_days: 21, peak_load_percent: 60, mentor_pair_count: 1, unassigned_count: 0, summary: "", work_diffs: [{ work_title: "QA", window_start: "2026-12-29", window_end: "2027-01-04", assignee_state: "unassigned" }], differences: [] },
+    { key: "mentoring", label: "Mentor", duration_days: 21, peak_load_percent: 70, mentor_pair_count: 2, unassigned_count: 0, summary: "", work_diffs: [], differences: [] },
   ], status: "pending" },
 ], steps: [] } }];
 activeGoalDetail = { ...mockData.draftDetail, revision: 1 };
@@ -245,11 +251,16 @@ updateGoalHandler = (b) => {
   activeGoalDetail = { ...activeGoalDetail, revision: activeGoalDetail.revision + 1, works: activeGoalDetail.works.filter((w) => !(b.delete_work_ids ?? []).includes(w.id)) };
   return { data: activeGoalDetail };
 };
-resetFibers();
+resetFibers(); calls.applyAi.length = 0;
+botTurnHandler = () => new Response(JSON.stringify({ detail: "fail" }), { status: 503 });
 let dSide = expandAll(renderDraft());
 equal(Boolean(byId(dSide, "plan-side-chat") && byId(dSide, "plan-side-quick-fastest") && byId(dSide, "plan-diff-card-diff-1") && byId(dSide, "plan-compare-card-cmp-1")), true);
 await byId(dSide, "plan-diff-swap-diff-1").props.onClick(); await tick();
+equal(calls.applyAi.some((c) => c.card_id === "diff-1" && c.action === "cancel"), false);
+botTurnHandler = () => new Response(JSON.stringify({ type: "final", response: { messages: [{ type: "plan_change_card", card_id: "diff-2", goal_id: "g-draft", title: "Draft Goal", diffs: [], status: "pending" }], steps: [] } }) + "\\n", { status: 200 });
+await byId(expandAll(renderDraft()), "plan-diff-swap-diff-1").props.onClick(); await tick();
 equal(calls.applyAi.some((c) => c.card_id === "diff-1" && c.action === "cancel"), true);
+botTurnHandler = null;
 sideMessages[0].payload.messages[0].status = "pending";
 await byId(expandAll(renderDraft()), "plan-diff-confirm-diff-1").props.onClick(); await tick();
 dSide = expandAll(renderDraft());
@@ -261,14 +272,17 @@ byId(dSide, "plan-compare-option-cmp-1-balanced").props.onClick(); dSide = expan
 await byId(dSide, "plan-compare-confirm-cmp-1").props.onClick(); await tick();
 equal(calls.applyAi.at(-1)?.option_key, "balanced");
 await i18n.changeLanguage("en");
-const enCardHtml = renderToStaticMarkup(expandAll(PlanSideChat({ orgId: "o1", goalId: "g-draft", detail: activeGoalDetail, alertCount: 1, onApplied: () => {} })));
-equal(enCardHtml.includes("Balanced load") && enCardHtml.includes("14d · Peak 90%"), true);
+const [enDiffCard, enCompareCard] = sideMessages[0].payload.messages;
+const enDiffHtml = renderToStaticMarkup(expandAll(PlanChangeDiffCard({ card: { ...enDiffCard, status: "pending" }, onConfirm: () => {}, onSwap: () => {}, onCancel: () => {} })));
+const enCompareHtml = renderToStaticMarkup(expandAll(PlanChangeDiffCard({ card: enCompareCard, onConfirm: () => {}, onCancel: () => {} })));
+equal(enCompareHtml.includes("Balanced load") && enCompareHtml.includes("14d · Peak 90%") && enDiffHtml.includes("Project Timeline"), true);
+equal(/[一-鿿]/.test(enDiffHtml + enCompareHtml), false);
 await i18n.changeLanguage("zh-CN");
 byId(dSide, "plan-side-chat-collapse").props.onClick(); dSide = expandAll(renderDraft());
 equal(Boolean(byId(dSide, "plan-side-chat-expand")) && !byId(dSide, "plan-side-chat"), true);
 byId(dSide, "plan-side-chat-expand").props.onClick(); dSide = expandAll(renderDraft());
 equal(Boolean(byId(dSide, "plan-side-chat")), true);
-const sideOnlyHtml = renderToStaticMarkup(expandAll(PlanSideChat({ orgId: "o1", goalId: "g-draft", detail: activeGoalDetail, alertCount: 1, onApplied: () => {} })));
+const sideOnlyHtml = renderToStaticMarkup(dSide);
 equal(sideOnlyHtml.includes("AI 帮你排") && !sideOnlyHtml.includes("collab."), true);
 `
     const res = spawnSync(process.execPath, ["-e", script], {

@@ -1,6 +1,6 @@
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from functools import partial
 from typing import Literal, cast
@@ -731,6 +731,7 @@ def call(
     recorded_request_ids: list[UUID] | None = None,
     turn_text: str | None = None,
     refreshed_forecast: list[bool] | None = None,
+    turn_scope: Mapping[str, JsonValue] | None = None,
 ) -> JsonValue:
     invoke = partial(
         _call,
@@ -747,6 +748,7 @@ def call(
         recorded_request_ids=recorded_request_ids,
         turn_text=turn_text,
         refreshed_forecast=refreshed_forecast,
+        turn_scope=turn_scope,
     )
     if name not in TEAM_INPUTS and name not in reviews.INPUTS and name not in TOOLS:
         return invoke()
@@ -812,6 +814,7 @@ def _call(
     recorded_request_ids: list[UUID] | None = None,
     turn_text: str | None = None,
     refreshed_forecast: list[bool] | None = None,
+    turn_scope: Mapping[str, JsonValue] | None = None,
 ) -> JsonValue:
     del refreshed_forecast
     if name == "plan_canvas_ai":
@@ -830,6 +833,7 @@ def _call(
                     arguments,
                     cards=cards,
                     on_read=on_collab_read if on_collab_read is not None else on_read,
+                    turn_scope=turn_scope,
                 )
             )
         except ValidationError as exc:

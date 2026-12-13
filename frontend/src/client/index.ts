@@ -1345,6 +1345,7 @@ export type {
   PlanChangeCard,
   PlanCompareCard,
   PlanCompareOption,
+  PlanCompareWorkDiff,
   PlanDeriveProjectInput,
   PlanDiffItem,
   PlanDocCreateInput,

@@ -1,8 +1,14 @@
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
-import type { PlanChangeCard, PlanCompareCard } from "@/client"
+import type {
+  PlanChangeCard,
+  PlanCompareCard,
+  PlanCompareWorkDiff,
+  PlanDiffItem,
+} from "@/client"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+import { formatDaysPerWeek } from "./planCanvasHelpers"
 
 export function PlanChangeDiffCard({
   card,
@@ -32,6 +38,95 @@ export function PlanChangeDiffCard({
     balanced: "collab.planCanvas.sideChatQuickBalanced",
     mentoring: "collab.planCanvas.sideChatQuickMentoring",
   } as const
+
+  const effortLabel = (pct?: number | null) => {
+    if (!pct || pct <= 0) return t("collab.planCanvas.ownerUnassigned")
+    if (pct === 10) return t("collab.planCanvas.halfDayPerWeek")
+    return t("collab.planCanvas.daysPerWeek", {
+      days: formatDaysPerWeek(pct),
+    })
+  }
+
+  const assigneeLabel = (
+    st?: "assigned" | "unassigned" | "redacted" | null,
+    name?: string | null,
+  ) =>
+    st === "assigned" && name
+      ? name
+      : st === "redacted"
+        ? t("collab.planCanvas.diffRedactedMember")
+        : t("collab.planCanvas.workUnassigned")
+
+  const formatWorkDiff = (wd: PlanCompareWorkDiff) => {
+    const who = assigneeLabel(wd.assignee_state, wd.assignee_name)
+    const m = wd.mentor_name
+      ? ` (${t("collab.planCanvas.mentorLabel", { name: wd.mentor_name })})`
+      : ""
+    return `${wd.work_title} (${wd.window_start}→${wd.window_end}): ${who}${m}`
+  }
+
+  const formatDiff = (d: PlanDiffItem) => {
+    if (d.kind === "project_title")
+      return {
+        label: t("collab.planCanvas.diffLabelTitle"),
+        before: d.before,
+        after: d.after,
+      }
+    if (d.kind === "project_dates")
+      return {
+        label: t("collab.planCanvas.diffLabelDates"),
+        before: d.before_window ?? d.before,
+        after: d.after_window ?? d.after,
+      }
+    if (d.kind === "stage") {
+      const fmt = (win?: string | null, goal?: string | null) =>
+        goal
+          ? `${win ?? ""} · ${t("collab.planCanvas.diffStageGoal", { goal })}`
+          : (win ?? "")
+      return {
+        label: d.label,
+        before:
+          d.change_type === "added"
+            ? t("collab.planCanvas.diffNone")
+            : fmt(d.before_window, d.before_stage_goal) || d.before,
+        after:
+          d.change_type === "removed"
+            ? t("collab.planCanvas.diffRemoved")
+            : fmt(d.after_window, d.after_stage_goal) || d.after,
+      }
+    }
+    if (d.kind === "work") {
+      const side = (px: "before" | "after") => {
+        const win = px === "before" ? d.before_window : d.after_window
+        const st =
+          px === "before" ? d.before_assignee_state : d.after_assignee_state
+        const nm =
+          px === "before" ? d.before_assignee_name : d.after_assignee_name
+        const mn = px === "before" ? d.before_mentor_name : d.after_mentor_name
+        const al =
+          px === "before"
+            ? d.before_allocation_percent
+            : d.after_allocation_percent
+        const m = mn
+          ? `, ${t("collab.planCanvas.mentorLabel", { name: mn })}`
+          : ""
+        return `${d.stage_title ? `${d.stage_title} / ` : ""}${win ?? ""} · ${assigneeLabel(st, nm)}${m}, ${effortLabel(al)}`
+      }
+      return {
+        label: d.label,
+        before:
+          d.change_type === "added"
+            ? t("collab.planCanvas.diffNone")
+            : side("before"),
+        after:
+          d.change_type === "removed"
+            ? t("collab.planCanvas.diffRemoved")
+            : side("after"),
+      }
+    }
+    return { label: d.label, before: d.before, after: d.after }
+  }
+
   const statusNode =
     card.status !== "pending" || card.result ? (
       <p role="status" className="text-[11px] text-emerald-700">
@@ -43,7 +138,47 @@ export function PlanChangeDiffCard({
       </p>
     ) : null
 
-  if (card.type === "plan_change_card" || !("options" in card)) {
+  const isDiffCard = card.type === "plan_change_card" || !("options" in card)
+  const footerNode = pending && (
+    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+      <Button
+        type="button"
+        size="sm"
+        className="h-7 px-2.5 text-xs"
+        disabled={busy}
+        data-testid={`plan-${isDiffCard ? "diff" : "compare"}-confirm-${card.card_id}`}
+        onClick={() => onConfirm?.(isDiffCard ? undefined : selectedKey)}
+      >
+        {t("collab.planCanvas.diffConfirm")}
+      </Button>
+      {isDiffCard && onSwap && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="h-7 px-2 text-xs"
+          disabled={busy}
+          data-testid={`plan-diff-swap-${card.card_id}`}
+          onClick={() => onSwap(card.target_work_id)}
+        >
+          {t("collab.planCanvas.diffSwap")}
+        </Button>
+      )}
+      {onCancel && (
+        <button
+          type="button"
+          disabled={busy}
+          data-testid={`plan-${isDiffCard ? "diff" : "compare"}-cancel-${card.card_id}`}
+          className="px-1 text-[11px] text-muted-foreground underline hover:text-foreground"
+          onClick={onCancel}
+        >
+          {t("collab.planCanvas.diffCancel")}
+        </button>
+      )}
+    </div>
+  )
+
+  if (isDiffCard) {
     return (
       <section
         data-testid={`plan-diff-card-${card.card_id}`}
@@ -53,29 +188,43 @@ export function PlanChangeDiffCard({
           {t("collab.planCanvas.diffCardTitle")}
         </p>
         <div className="space-y-1.5">
-          {card.diffs.map((d, idx) => (
-            <div key={idx} className="space-y-0.5">
-              <span className="font-medium">{d.label}：</span>
-              <span className="text-muted-foreground line-through">
-                {d.before}
-              </span>
-              {" → "}
-              <span className="font-semibold text-emerald-700">{d.after}</span>
-            </div>
-          ))}
+          {card.diffs.map((d, idx) => {
+            const f = formatDiff(d)
+            return (
+              <div key={idx} className="space-y-0.5">
+                <span className="font-medium">{f.label}：</span>
+                <span className="text-muted-foreground line-through">
+                  {f.before}
+                </span>
+                {" → "}
+                <span className="font-semibold text-emerald-700">
+                  {f.after}
+                </span>
+              </div>
+            )
+          })}
         </div>
-        {card.before_end_date && card.after_end_date && (
-          <p className="text-[11px]">
-            {t("collab.planCanvas.diffEndDate")}
-            <span className="text-muted-foreground line-through">
-              {card.before_end_date}
-            </span>
-            {" → "}
-            <span className="font-semibold text-emerald-700">
-              {card.after_end_date}
-            </span>
-          </p>
-        )}
+        {[
+          [
+            t("collab.planCanvas.diffStartDate"),
+            card.before_start_date,
+            card.after_start_date,
+          ],
+          [
+            t("collab.planCanvas.diffEndDate"),
+            card.before_end_date,
+            card.after_end_date,
+          ],
+        ]
+          .filter(([, b, a]) => b && a)
+          .map(([lbl, b, a]) => (
+            <p key={lbl} className="text-[11px]">
+              {lbl}
+              <span className="text-muted-foreground line-through">{b}</span>
+              {" → "}
+              <span className="font-semibold text-emerald-700">{a}</span>
+            </p>
+          ))}
         {(card.affected_people ?? []).length > 0 && (
           <p className="text-[11px] text-muted-foreground">
             {t("collab.planCanvas.diffAffected", {
@@ -84,44 +233,7 @@ export function PlanChangeDiffCard({
           </p>
         )}
         {statusNode}
-        {pending && (
-          <div className="flex flex-wrap items-center gap-1.5 pt-1">
-            <Button
-              type="button"
-              size="sm"
-              className="h-7 px-2.5 text-xs"
-              disabled={busy}
-              data-testid={`plan-diff-confirm-${card.card_id}`}
-              onClick={() => onConfirm?.()}
-            >
-              {t("collab.planCanvas.diffConfirm")}
-            </Button>
-            {onSwap && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-7 px-2 text-xs"
-                disabled={busy}
-                data-testid={`plan-diff-swap-${card.card_id}`}
-                onClick={() => onSwap(card.target_work_id)}
-              >
-                {t("collab.planCanvas.diffSwap")}
-              </Button>
-            )}
-            {onCancel && (
-              <button
-                type="button"
-                disabled={busy}
-                data-testid={`plan-diff-cancel-${card.card_id}`}
-                className="px-1 text-[11px] text-muted-foreground underline hover:text-foreground"
-                onClick={onCancel}
-              >
-                {t("collab.planCanvas.diffCancel")}
-              </button>
-            )}
-          </div>
-        )}
+        {footerNode}
       </section>
     )
   }
@@ -137,6 +249,10 @@ export function PlanChangeDiffCard({
       <div className="space-y-1.5">
         {card.options.map((opt) => {
           const active = (card.selected_key ?? selectedKey) === opt.key
+          const lines =
+            (opt.work_diffs?.length ?? 0) > 0
+              ? opt.work_diffs!.map(formatWorkDiff)
+              : (opt.differences ?? [])
           return (
             <button
               key={opt.key}
@@ -172,9 +288,9 @@ export function PlanChangeDiffCard({
                   unassigned: opt.unassigned_count ?? 0,
                 })}
               </p>
-              {(opt.differences?.length ?? 0) > 0 && (
+              {lines.length > 0 && (
                 <p className="text-[11px] text-foreground/80">
-                  {opt.differences?.join(" · ")}
+                  {lines.join(" · ")}
                 </p>
               )}
             </button>
@@ -182,31 +298,7 @@ export function PlanChangeDiffCard({
         })}
       </div>
       {statusNode}
-      {pending && (
-        <div className="flex flex-wrap items-center gap-1.5 pt-1">
-          <Button
-            type="button"
-            size="sm"
-            className="h-7 px-2.5 text-xs"
-            disabled={busy}
-            data-testid={`plan-compare-confirm-${card.card_id}`}
-            onClick={() => onConfirm?.(selectedKey)}
-          >
-            {t("collab.planCanvas.diffConfirm")}
-          </Button>
-          {onCancel && (
-            <button
-              type="button"
-              disabled={busy}
-              data-testid={`plan-compare-cancel-${card.card_id}`}
-              className="px-1 text-[11px] text-muted-foreground underline hover:text-foreground"
-              onClick={onCancel}
-            >
-              {t("collab.planCanvas.diffCancel")}
-            </button>
-          )}
-        </div>
-      )}
+      {footerNode}
     </section>
   )
 }

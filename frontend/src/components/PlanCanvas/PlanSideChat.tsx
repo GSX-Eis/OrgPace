@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { AxiosError } from "axios"
 import { Sparkles } from "lucide-react"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import {
@@ -55,6 +55,7 @@ export function PlanSideChat({
   const qc = useQueryClient()
   const [collapsed, setCollapsed] = useState(false)
   const [text, setText] = useState("")
+  const lastTurnRef = useRef<TurnResponse | null>(null)
   const storageKey = `plan-side:${orgId}:${goalId}`
 
   const sessionQ = useQuery({
@@ -87,6 +88,7 @@ export function PlanSideChat({
     sessionId: sessionId || undefined,
     url: (id) => `/api/v1/bot/sessions/${id}/turns?org_id=${orgId}`,
     onComplete: (id, user, response, created_at) => {
+      lastTurnRef.current = response
       qc.setQueryData<ChatEntry[]>(msgKey(orgId, goalId, id), (prev = []) => [
         ...prev,
         user,
@@ -98,10 +100,11 @@ export function PlanSideChat({
   const sendPrompt = async (
     rawText: string,
     attachments: AttachmentPublic[] = [],
-  ): Promise<boolean> => {
-    if (!sessionId || stream.isPending) return false
+  ): Promise<TurnResponse | null> => {
+    if (!sessionId || stream.isPending) return null
     const clean = rawText.trim()
-    if (!clean && !attachments.length) return false
+    if (!clean && !attachments.length) return null
+    lastTurnRef.current = null
     try {
       await stream.run(
         {
@@ -110,10 +113,10 @@ export function PlanSideChat({
         },
         { text: clean, attachments } satisfies UserMessage,
       )
-      return true
+      return lastTurnRef.current
     } catch (e) {
       toast.error(collabErrorMessage(e, t) ?? t("common.errors.fallback"))
-      return false
+      return null
     }
   }
 
@@ -317,21 +320,26 @@ export function PlanSideChat({
                                 stream.isPending
                               )
                                 return
+                              const oldCid = m.card_id
                               const ttl = m.diffs[0]?.label ?? detail.title
-                              void applyMut
-                                .mutateAsync({
-                                  cardId: m.card_id,
-                                  action: "cancel",
-                                })
-                                .then(() =>
-                                  sendPrompt(
-                                    t("collab.planCanvas.sideChatSwapPrompt", {
-                                      title: ttl,
-                                      cardId: m.card_id,
-                                      workId: wid ?? "new",
-                                    }),
-                                  ),
-                                )
+                              void sendPrompt(
+                                t("collab.planCanvas.sideChatSwapPrompt", {
+                                  title: ttl,
+                                  cardId: oldCid,
+                                  workId: wid ?? "new",
+                                }),
+                              ).then((resp) => {
+                                if (
+                                  resp?.messages?.some(
+                                    (x) => x.type === "plan_change_card",
+                                  )
+                                ) {
+                                  void applyMut.mutateAsync({
+                                    cardId: oldCid,
+                                    action: "cancel",
+                                  })
+                                }
+                              })
                             }
                           : undefined
                       }
@@ -371,7 +379,7 @@ export function PlanSideChat({
         onSend={async (atts) => {
           const ok = await sendPrompt(text, atts)
           if (ok) setText("")
-          return ok
+          return Boolean(ok)
         }}
       />
     </aside>

@@ -6930,6 +6930,14 @@ export type PlanChangeCard = {
    */
   diffs: Array<PlanDiffItem>
   /**
+   * Before Start Date
+   */
+  before_start_date?: string | null
+  /**
+   * After Start Date
+   */
+  after_start_date?: string | null
+  /**
    * Before End Date
    */
   before_end_date?: string | null
@@ -7029,6 +7037,40 @@ export type PlanCompareOption = {
    * Differences
    */
   differences?: Array<string>
+  /**
+   * Work Diffs
+   */
+  work_diffs?: Array<PlanCompareWorkDiff>
+}
+
+/**
+ * PlanCompareWorkDiff
+ */
+export type PlanCompareWorkDiff = {
+  /**
+   * Work Title
+   */
+  work_title: string
+  /**
+   * Window Start
+   */
+  window_start: string
+  /**
+   * Window End
+   */
+  window_end: string
+  /**
+   * Assignee State
+   */
+  assignee_state: "assigned" | "unassigned" | "redacted"
+  /**
+   * Assignee Name
+   */
+  assignee_name?: string | null
+  /**
+   * Mentor Name
+   */
+  mentor_name?: string | null
 }
 
 /**
@@ -7093,6 +7135,66 @@ export type PlanDiffItem = {
    * Work Id
    */
   work_id?: string | null
+  /**
+   * Kind
+   */
+  kind?: "project_title" | "project_dates" | "stage" | "work" | "summary"
+  /**
+   * Change Type
+   */
+  change_type?: "added" | "updated" | "removed"
+  /**
+   * Stage Title
+   */
+  stage_title?: string | null
+  /**
+   * Before Window
+   */
+  before_window?: string | null
+  /**
+   * After Window
+   */
+  after_window?: string | null
+  /**
+   * Before Stage Goal
+   */
+  before_stage_goal?: string | null
+  /**
+   * After Stage Goal
+   */
+  after_stage_goal?: string | null
+  /**
+   * Before Assignee State
+   */
+  before_assignee_state?: "assigned" | "unassigned" | "redacted" | null
+  /**
+   * After Assignee State
+   */
+  after_assignee_state?: "assigned" | "unassigned" | "redacted" | null
+  /**
+   * Before Assignee Name
+   */
+  before_assignee_name?: string | null
+  /**
+   * After Assignee Name
+   */
+  after_assignee_name?: string | null
+  /**
+   * Before Mentor Name
+   */
+  before_mentor_name?: string | null
+  /**
+   * After Mentor Name
+   */
+  after_mentor_name?: string | null
+  /**
+   * Before Allocation Percent
+   */
+  before_allocation_percent?: number | null
+  /**
+   * After Allocation Percent
+   */
+  after_allocation_percent?: number | null
 }
 
 /**
@@ -10320,6 +10422,10 @@ export type WorkDraftAssessmentOut = {
    * Projected Load Percent
    */
   projected_load_percent?: number | null
+  /**
+   * Participant Peak Load Percent
+   */
+  participant_peak_load_percent?: number | null
   /**
    * Needs Sprint Quota
    */

@@ -167,6 +167,7 @@ def turn(
                 recorded_request_ids=recorded_request_ids,
                 turn_text=text,
                 refreshed_forecast=refreshed_forecast,
+                turn_scope=dict(scope),
             )
         except Exception:
             steps.append(s.ToolStep(name=title, ok=False))
