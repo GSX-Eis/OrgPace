@@ -1985,17 +1985,23 @@ def test_plan_candidates_available_pool_and_mentoring(
             b1_w3["blocked_over_100"],
         ) == (0, 40, False)
 
-        # Reviewer R2 #7: >180d expired evidence stays in candidates as confirmed but excluded from recommended
+        # Reviewer R2/R3 #7: >180d expired evidence stays ranked before unprofiled even when blocked (W2), never in recommended
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(queries, "utc_now", lambda: now_t + timedelta(days=181))
             data = gc(
                 "admin", window_start=W3.isoformat(), window_end=W3_E.isoformat()
+            ).json()
+            w2 = gc(
+                "admin", window_start=W2.isoformat(), window_end=W2_E.isoformat()
             ).json()
         old = next(c for c in data["candidates"] if c["employee_id"] == str(eb1))
         assert (
             old["no_recent_record"] is True and old["capability_status"] == "confirmed"
         )
         assert str(eb1) not in {c["employee_id"] for c in data["recommended"]}
+        ids_w2 = [c["employee_id"] for c in w2["candidates"]]
+        assert ids_w2.index(str(eb1)) < ids_w2.index(str(es))
+        assert str(eb1) not in {c["employee_id"] for c in w2["recommended"]}
 
         pool_res = _get(
             client,
@@ -2107,6 +2113,57 @@ def test_plan_candidates_available_pool_and_mentoring(
             a_multi["projected_load_percent"] == 110
             and a_multi["blocked_over_100"] is True
         )
+        # Reviewer R3 #2 atomic undo: delete materialized stage while preserving root + nested child work
+        mat_s, ch_id = u(), u()
+        db.add(
+            W(
+                id=ch_id,
+                org_id=oid,
+                goal_id=pg,
+                parent_work_id=wk_id,
+                title="嵌套子工作",
+                window_start=W2,
+                window_end=W2_E,
+                allocation_percent=20,
+            )
+        )
+        db.commit()
+        w_root = {
+            "id": str(wk_id),
+            "title": "接口开发",
+            "window_start": W2.isoformat(),
+            "window_end": W2_E.isoformat(),
+            "allocation_percent": 40,
+        }
+        assert (
+            pg_patch(
+                {
+                    "upsert_stages": [
+                        {
+                            "id": str(mat_s),
+                            "title": "物化阶段",
+                            "stage_goal": "",
+                            "window_start": W2.isoformat(),
+                            "window_end": W2_E.isoformat(),
+                            "sort_order": 1,
+                        }
+                    ],
+                    "upsert_works": [w_root | {"parent_work_id": str(mat_s)}],
+                }
+            ).status_code
+            == 200
+        )
+        undo_res = pg_patch(
+            {
+                "delete_stage_ids": [str(mat_s)],
+                "upsert_works": [w_root | {"parent_work_id": None}],
+            }
+        )
+        assert undo_res.status_code == 200
+        rj = undo_res.json()
+        assert str(mat_s) not in {s["id"] for s in rj["stages"]}
+        rw_map = {w["id"]: w["parent_work_id"] for w in rj["works"]}
+        assert rw_map[str(wk_id)] is None and rw_map[str(ch_id)] == str(wk_id)
     finally:
         db.rollback()
         row = cs()
@@ -2199,6 +2256,12 @@ def test_candidate_and_mentoring_invariants() -> None:
         (bid, wid, s): 30,
     }
 
+    undated = sc.CapabilityRecord("writing", "senior", "confirmed", 1)
+    ps_undated = sc.PersonNode("p", (undated,))
+    res_undated = queries._cap_eval(
+        sc.WorldGraph(people=(ps_undated,)), ps_undated, [rq]
+    )
+    assert res_undated[1] == "confirmed" and res_undated[4] is True
     cr_old = sc.CapabilityRecord("writing", "senior", "confirmed", 1, date(2020, 1, 1))
     cr_sup = sc.CapabilityRecord("writing", "needs_support", "confirmed", 1)
     ev = queries._cap_eval(

@@ -1781,9 +1781,28 @@ def update_goal(
         raise HTTPException(status_code=422, detail="结束日期不能早于开始日期")
     wq = select(CW).where(CW.org_id == oid, CW.goal_id == goal_id).with_for_update()
     w_map = {w.id: w for w in session.exec(wq).all()}
-    _delete_work_subtree(
-        session, oid, w_map, set(body.delete_stage_ids), set(body.delete_work_ids)
-    )
+    del_sids, del_wids = set(body.delete_stage_ids), set(body.delete_work_ids)
+    gone_ids = del_sids | del_wids
+    detached = False
+    for uw in body.upsert_works:
+        if (
+            uw.id is not None
+            and uw.id not in gone_ids
+            and uw.parent_work_id not in gone_ids
+            and (ex_w := w_map.get(uw.id)) is not None
+            and ex_w.parent_work_id != uw.parent_work_id
+        ):
+            # Detach moved works before subtree delete so removing a materialized stage preserves them.
+            ex_w.parent_work_id = (
+                uw.parent_work_id
+                if uw.parent_work_id is not None and uw.parent_work_id in w_map
+                else None
+            )
+            session.add(ex_w)
+            detached = True
+    if detached:
+        session.flush()
+    _delete_work_subtree(session, oid, w_map, del_sids, del_wids)
     nodes: Sequence[StageUpsertInput | WorkUpsertInput] = [
         *body.upsert_stages,
         *body.upsert_works,
@@ -3158,7 +3177,7 @@ def _is_recent_ev(c: sc.CapabilityRecord, cutoff: date) -> bool:
     if c.evidence_count <= 0:
         return False
     if (lat := c.latest_evidence_at) is None:
-        return True
+        return False
     return (lat.date() if isinstance(lat, datetime) else lat) >= cutoff
 
 
@@ -3753,7 +3772,8 @@ def list_work_candidates(
             tr("忙闲未知") if unk else None,
             cross_msg,
         ]
-        has_basis = cap_st in ("confirmed", "tentative") and not no_rec
+        has_profile_basis = cap_st in ("confirmed", "tentative")
+        rec_eligible = has_profile_basis and not no_rec and not blk
         out = WorkCandidateOut(
             employee_id=emp.id,
             display_name=emp.display_name,
@@ -3786,7 +3806,7 @@ def list_work_candidates(
         ranked.append(
             (
                 (
-                    not has_basis,
+                    not has_profile_basis,
                     blk,
                     tier,
                     unk,
@@ -3796,7 +3816,7 @@ def list_work_candidates(
                     emp.display_name,
                     str(emp.id),
                 ),
-                has_basis and not blk,
+                rec_eligible,
                 out,
             )
         )
