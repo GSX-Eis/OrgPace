@@ -661,6 +661,84 @@ export type Availability = {
 }
 
 /**
+ * AvailablePeopleOut
+ */
+export type AvailablePeopleOut = {
+  /**
+   * Goal Id
+   */
+  goal_id: string
+  /**
+   * Window Start
+   */
+  window_start: string
+  /**
+   * Window End
+   */
+  window_end: string
+  /**
+   * People
+   */
+  people?: Array<AvailablePersonOut>
+  /**
+   * Work Assessments
+   */
+  work_assessments?: {
+    [key: string]: WorkDraftAssessmentOut
+  }
+}
+
+/**
+ * AvailablePersonOut
+ */
+export type AvailablePersonOut = {
+  /**
+   * Employee Id
+   */
+  employee_id: string
+  /**
+   * Display Name
+   */
+  display_name: string
+  /**
+   * Department Id
+   */
+  department_id?: string | null
+  /**
+   * Department Name
+   */
+  department_name?: string | null
+  /**
+   * Cross Department
+   */
+  cross_department?: boolean
+  /**
+   * Requires Manager Approval
+   */
+  requires_manager_approval?: boolean
+  /**
+   * Approver Manager Name
+   */
+  approver_manager_name?: string | null
+  /**
+   * Free Percent
+   */
+  free_percent: number
+  /**
+   * Free Days Per Week
+   */
+  free_days_per_week: number
+  /**
+   * Baseline Load Percent
+   */
+  baseline_load_percent: number
+  /**
+   * Regular Cap Percent
+   */
+  regular_cap_percent?: number
+}
+
+/**
  * BindingCode
  */
 export type BindingCode = {
@@ -5696,6 +5774,32 @@ export type MembershipPublic = {
 }
 
 /**
+ * MentorRecommendationOut
+ */
+export type MentorRecommendationOut = {
+  /**
+   * Mentor Employee Id
+   */
+  mentor_employee_id: string
+  /**
+   * Mentor Name
+   */
+  mentor_name: string
+  /**
+   * Mentor Days Per Week
+   */
+  mentor_days_per_week?: number
+  /**
+   * Mentor Checked
+   */
+  mentor_checked?: boolean
+  /**
+   * Cross Department
+   */
+  cross_department?: boolean
+}
+
+/**
  * Message
  */
 export type Message = {
@@ -9810,6 +9914,202 @@ export type WeekLoad = {
 }
 
 /**
+ * WorkCandidateOut
+ */
+export type WorkCandidateOut = {
+  /**
+   * Employee Id
+   */
+  employee_id: string
+  /**
+   * Display Name
+   */
+  display_name: string
+  /**
+   * Department Id
+   */
+  department_id?: string | null
+  /**
+   * Department Name
+   */
+  department_name?: string | null
+  /**
+   * Cross Department
+   */
+  cross_department?: boolean
+  /**
+   * Requires Manager Approval
+   */
+  requires_manager_approval?: boolean
+  /**
+   * Approver Manager Name
+   */
+  approver_manager_name?: string | null
+  /**
+   * Capability Status
+   */
+  capability_status: "confirmed" | "tentative" | "unverified" | "none"
+  /**
+   * Capability Level
+   */
+  capability_level?: string | null
+  /**
+   * Evidence Count
+   */
+  evidence_count?: number
+  /**
+   * No Recent Record
+   */
+  no_recent_record?: boolean
+  /**
+   * Needs Mentoring
+   */
+  needs_mentoring?: boolean
+  default_mentor?: MentorRecommendationOut | null
+  /**
+   * Availability Unknown
+   */
+  availability_unknown?: boolean
+  /**
+   * Baseline Load Percent
+   */
+  baseline_load_percent?: number | null
+  /**
+   * Projected Load Percent
+   */
+  projected_load_percent?: number | null
+  /**
+   * Regular Cap Percent
+   */
+  regular_cap_percent?: number
+  /**
+   * Elastic Cap Percent
+   */
+  elastic_cap_percent?: number
+  /**
+   * Free Days Per Week
+   */
+  free_days_per_week?: number | null
+  /**
+   * Needs Sprint Quota
+   */
+  needs_sprint_quota?: boolean
+  /**
+   * Blocked Over 100
+   */
+  blocked_over_100?: boolean
+  /**
+   * Overload Reason
+   */
+  overload_reason?: string | null
+  /**
+   * Reason Summary
+   */
+  reason_summary?: string
+  /**
+   * Recommended
+   */
+  recommended?: boolean
+}
+
+/**
+ * WorkCandidatesOut
+ */
+export type WorkCandidatesOut = {
+  /**
+   * Work Id
+   */
+  work_id: string
+  /**
+   * Work Title
+   */
+  work_title: string
+  /**
+   * Stage Title
+   */
+  stage_title?: string | null
+  /**
+   * Window Start
+   */
+  window_start: string
+  /**
+   * Window End
+   */
+  window_end: string
+  /**
+   * Allocation Percent
+   */
+  allocation_percent: number
+  /**
+   * Required Capability Names
+   */
+  required_capability_names?: Array<string>
+  /**
+   * Recommended
+   */
+  recommended?: Array<WorkCandidateOut>
+  /**
+   * Candidates
+   */
+  candidates?: Array<WorkCandidateOut>
+}
+
+/**
+ * WorkDraftAssessmentOut
+ */
+export type WorkDraftAssessmentOut = {
+  /**
+   * Work Id
+   */
+  work_id: string
+  /**
+   * Candidate Id
+   */
+  candidate_id?: string | null
+  /**
+   * Candidate Name
+   */
+  candidate_name?: string | null
+  /**
+   * Availability Unknown
+   */
+  availability_unknown?: boolean
+  /**
+   * Baseline Load Percent
+   */
+  baseline_load_percent?: number | null
+  /**
+   * Projected Load Percent
+   */
+  projected_load_percent?: number | null
+  /**
+   * Needs Sprint Quota
+   */
+  needs_sprint_quota?: boolean
+  /**
+   * Blocked Over 100
+   */
+  blocked_over_100?: boolean
+  /**
+   * Overload Reason
+   */
+  overload_reason?: string | null
+  /**
+   * Cross Department
+   */
+  cross_department?: boolean
+  /**
+   * Approver Manager Name
+   */
+  approver_manager_name?: string | null
+  /**
+   * Needs Mentoring
+   */
+  needs_mentoring?: boolean
+  default_mentor?: MentorRecommendationOut | null
+}
+
+/**
  * WorkEventPublic
  */
 export type WorkEventPublic = {
@@ -12327,6 +12627,104 @@ export type collabUpdateCollabGoalResponses = {
 
 export type collabUpdateCollabGoalResponse =
   collabUpdateCollabGoalResponses[keyof collabUpdateCollabGoalResponses]
+
+export type collabListWorkCandidatesData = {
+  body?: never
+  path: {
+    /**
+     * Goal Id
+     */
+    goal_id: string
+    /**
+     * Work Id
+     */
+    work_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: {
+    /**
+     * Allocation Percent
+     */
+    allocation_percent?: number | null
+    /**
+     * Window Start
+     */
+    window_start?: string | null
+    /**
+     * Window End
+     */
+    window_end?: string | null
+  }
+  url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}/works/{work_id}/candidates"
+}
+
+export type collabListWorkCandidatesErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabListWorkCandidatesError =
+  collabListWorkCandidatesErrors[keyof collabListWorkCandidatesErrors]
+
+export type collabListWorkCandidatesResponses = {
+  /**
+   * Successful Response
+   */
+  200: WorkCandidatesOut
+}
+
+export type collabListWorkCandidatesResponse =
+  collabListWorkCandidatesResponses[keyof collabListWorkCandidatesResponses]
+
+export type collabListAvailablePeopleData = {
+  body?: never
+  path: {
+    /**
+     * Goal Id
+     */
+    goal_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: {
+    /**
+     * Window Start
+     */
+    window_start?: string | null
+    /**
+     * Window End
+     */
+    window_end?: string | null
+  }
+  url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}/available-people"
+}
+
+export type collabListAvailablePeopleErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabListAvailablePeopleError =
+  collabListAvailablePeopleErrors[keyof collabListAvailablePeopleErrors]
+
+export type collabListAvailablePeopleResponses = {
+  /**
+   * Successful Response
+   */
+  200: AvailablePeopleOut
+}
+
+export type collabListAvailablePeopleResponse =
+  collabListAvailablePeopleResponses[keyof collabListAvailablePeopleResponses]
 
 export type collabMaterializeCollabDraftCardData = {
   body?: never

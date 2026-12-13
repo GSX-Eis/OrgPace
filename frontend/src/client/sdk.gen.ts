@@ -317,6 +317,9 @@ import type {
   collabLinkCollabCommitmentTaskData,
   collabLinkCollabCommitmentTaskErrors,
   collabLinkCollabCommitmentTaskResponses,
+  collabListAvailablePeopleData,
+  collabListAvailablePeopleErrors,
+  collabListAvailablePeopleResponses,
   collabListCollabGoalsData,
   collabListCollabGoalsErrors,
   collabListCollabGoalsResponses,
@@ -332,6 +335,9 @@ import type {
   collabListPlanGoalsData,
   collabListPlanGoalsErrors,
   collabListPlanGoalsResponses,
+  collabListWorkCandidatesData,
+  collabListWorkCandidatesErrors,
+  collabListWorkCandidatesResponses,
   collabMaterializeCollabDraftCardData,
   collabMaterializeCollabDraftCardErrors,
   collabMaterializeCollabDraftCardResponses,
@@ -1500,6 +1506,42 @@ export class CollabService {
         "Content-Type": "application/json",
         ...options.headers,
       },
+    })
+  }
+
+  /**
+   * List Work Candidates
+   */
+  public static listWorkCandidates<ThrowOnError extends boolean = true>(
+    options: Options<collabListWorkCandidatesData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      collabListWorkCandidatesResponses,
+      collabListWorkCandidatesErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}/works/{work_id}/candidates",
+      ...options,
+    })
+  }
+
+  /**
+   * List Available People
+   */
+  public static listAvailablePeople<ThrowOnError extends boolean = true>(
+    options: Options<collabListAvailablePeopleData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      collabListAvailablePeopleResponses,
+      collabListAvailablePeopleErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}/available-people",
+      ...options,
     })
   }
 
