@@ -404,7 +404,7 @@ mock.module("@/client", () => ({
   CollabService: {
     ...CL.CollabService,
     getCollabGoalDetail: async () => ({ data: activeDetail }),
-    previewStuckAction: async (req) => { calls.previewStuck.push(req); const d = req.body.action === "delay_next_stage", s = Boolean(req.body.exclude_candidate_ids?.length); return { data: { type: "plan_change_card", card_id: d ? "card-del-1" : s ? "card-add-2" : "card-add-1", goal_id: "g-act", title: "采购协作试点", before_end_date: d ? "2027-01-17" : null, after_end_date: d ? "2027-01-15" : null, target_work_id: d ? null : "w3", candidate_ids: d ? [] : s ? ["e-zhao"] : ["e-su"], diffs: [{ label: "后端接口", kind: "summary", change_type: "updated", before: "程野", after: s ? "程野 + 赵云（每周 2 天）" : "程野 + 苏禾（每周 2 天）" }], consent_people: [s ? "赵云" : "苏禾"], notice_only_people: ["程野"], status: "pending" } }; },
+    previewStuckAction: async (req) => { calls.previewStuck.push(req); const d = req.body.action === "delay_next_stage", s = Boolean(req.body.exclude_candidate_ids?.length); return { data: { type: "plan_change_card", stuck_action: d ? "delay_next_stage" : "add_person", card_id: d ? "card-del-1" : s ? "card-add-2" : "card-add-1", goal_id: "g-act", title: "采购协作试点", before_end_date: d ? "2027-01-17" : null, after_end_date: d ? "2027-01-15" : null, target_work_id: d ? null : "w3", candidate_ids: d ? [] : s ? ["e-zhao"] : ["e-su"], diffs: [{ label: "后端接口", kind: "summary", change_type: "updated", before: "程野", after: s ? "程野 + 赵云（每周 2 天）" : "程野 + 苏禾（每周 2 天）" }], consent_people: [s ? "赵云" : "苏禾"], notice_only_people: ["程野"], status: "pending" } }; },
     applyPlanAiChanges: async (req) => (calls.applyAi.push(req.body), { data: { status: "confirmed", goal: activeDetail, highlighted_work_ids: ["w3"] } }),
     completeCollabCommitment: async (req) => { calls.complete.push(req.path.commitment_id); if (++completeAttempt === 1) { activeDetail.commitments[1].can_complete = false; activeDetail.commitments[1].can_submit_feedback = true; throw new Error("409"); } return { data: {} }; },
     createCommitmentFeedback: async (req) => (calls.feedback.push(req), { data: "req-1" }),
@@ -463,6 +463,34 @@ deepEqual(calls.feedback[0]?.body, { text: "Alex 独立完成前端交互页面�
 byId(tree, "plan-side-stuck-ignore").props.onClick();
 tree = renderShell();
 equal(!byId(tree, "plan-side-stuck-add") && renderToStaticMarkup(tree).includes("暂不调整"), true);
+
+// Commit 5 #4: natural-language replace card swap keeps replace intent (zero add_person preview or cancel)
+const msgKey0 = [...msgCache.keys()][0];
+msgCache.get(msgKey0).push({ role: "assistant", payload: { messages: [{ type: "plan_change_card", card_id: "replace-1", goal_id: "g-act", title: "Change assigned member", target_work_id: "w3", candidate_ids: ["e-replace"], status: "pending", diffs: [{ label: "后端接口", kind: "summary", change_type: "updated", before: "程野", after: "韩星" }] }], steps: [] } });
+tree = renderShell();
+const pvBeforeSwap = calls.previewStuck.length;
+byId(tree, "plan-diff-swap-replace-1").props.onClick();
+await tick(); await tick();
+equal(calls.previewStuck.length, pvBeforeSwap);
+equal(calls.applyAi.some((b) => b.card_id === "replace-1" && b.action === "cancel"), false);
+
+// Commit 5 #3: concurrent completion + feedback loss locks original selectedCid and never falls back to Robin (c5)
+calls.feedback.length = 0; completeAttempt = 0;
+activeDetail.commitments[1].can_complete = true; activeDetail.commitments[1].can_submit_feedback = false;
+activeDetail.commitments.push({ id: "c5", work_id: "w2", employee_id: "e5", employee_name: "Robin", status: "done", can_complete: false, can_submit_feedback: true, person_redacted: false });
+tree = renderShell();
+byId(tree, "plan-work-feedback-btn-w2").props.onClick();
+tree = renderShell();
+const fbFD = { get: () => "Alex 并发测试校验，确认不会把反馈错发给同任务的另一位同事。", getAll: () => ["fe"] };
+const origFD2 = globalThis.FormData; globalThis.FormData = function() { return fbFD; };
+findForm(byId(tree, "work-feedback-modal")).props.onSubmit({ preventDefault: () => {}, currentTarget: {} });
+activeDetail.commitments[1].can_complete = false; activeDetail.commitments[1].can_submit_feedback = false;
+await tick();
+tree = renderShell();
+findForm(byId(tree, "work-feedback-modal")).props.onSubmit({ preventDefault: () => {}, currentTarget: {} });
+await tick();
+globalThis.FormData = origFD2;
+deepEqual(calls.feedback.map((req) => req.path.commitment_id), []);
 `
     const r = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,

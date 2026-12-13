@@ -261,13 +261,16 @@ export function PlanSideChat({
   const swapCard = (
     oldCid: string,
     wid: string | null | undefined,
-    m: { candidate_ids?: string[]; diffs: { label: string }[] },
+    m: {
+      stuck_action?: "add_person" | "delay_next_stage" | null
+      candidate_ids?: string[]
+      diffs: { label: string }[]
+    },
   ) => {
     if (applyMut.isPending || stream.isPending || stuckMut.isPending) return
     if (
       wid &&
-      (stuckAddCardsRef.current.has(oldCid) ||
-        (isWatch && (m.candidate_ids?.length ?? 0) > 0))
+      (stuckAddCardsRef.current.has(oldCid) || m.stuck_action === "add_person")
     ) {
       const nextEx = [
         ...new Set([

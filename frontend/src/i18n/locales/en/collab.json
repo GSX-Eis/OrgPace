@@ -692,6 +692,8 @@
     "writeFeedbackBtn": "Write Feedback",
     "feedbackModalTitle": "Complete & Write Feedback · {{work}}",
     "feedbackTargetMember": "Member",
+    "feedbackTargetSelect": "Original assignee already handled; select another member",
+    "feedbackTargetUnavailable": "This assignment has already been handled or is no longer eligible. Select another member or close to refresh.",
     "sideWatchTitle": "AI Watch",
     "sideWatchExpand": "Open AI Watch",
     "sideWatchPlaceholder": "e.g. Lin Wu is on leave",

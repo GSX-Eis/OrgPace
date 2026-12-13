@@ -929,6 +929,7 @@ def preview_stuck_action(
     cards: list[s.Message] = []
     _propose_active_plan_changes(db, p, detail, prop, cards, read_ids.update)
     card = cast(s.PlanChangeCard, cards[0])
+    card.stuck_action = action
     assert card._plan_patch_payload is not None
     scope = dict(bot_store.session_scope(db, p))
     scope.pop("visible_employee_ids", None)

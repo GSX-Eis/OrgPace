@@ -2976,12 +2976,15 @@ def _redact_ops(
             else:
                 op.pop("person_name", None)
             _wt(op, wid)
-        elif k == "patch_meta" and not priv and p.user_id != prop_uid:
+        elif k == "patch_meta":
             el = item.get("allow_elastic")
             em: dict[str, JsonValue] = {"allow_elastic": el} if type(el) is bool else {}
-            red = red or ("note" in item)
-            nr: dict[str, JsonValue] = {"note_redacted": True} if "note" in item else {}
-            op = {"op": "patch_meta", **nr, **em}
+            if priv or p.user_id == prop_uid:
+                if isinstance(nt := item.get("note"), str):
+                    em["note"] = nt
+            elif "note" in item:
+                red, em["note_redacted"] = True, True
+            op = {"op": "patch_meta", **em}
         elif not priv and k != "patch_meta" and k not in _SAFE_OPS:
             red, op = True, {"op": str(k), "redacted": True}
         out.append(op)

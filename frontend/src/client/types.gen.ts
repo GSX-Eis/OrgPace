@@ -7223,6 +7223,10 @@ export type PlanChangeCard = {
    */
   candidate_ids?: Array<string>
   /**
+   * Stuck Action
+   */
+  stuck_action?: "add_person" | "delay_next_stage" | null
+  /**
    * Target Work Id
    */
   target_work_id?: string | null

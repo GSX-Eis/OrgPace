@@ -692,6 +692,8 @@
     "writeFeedbackBtn": "写完工反馈",
     "feedbackModalTitle": "标记完成并写反馈 · {{work}}",
     "feedbackTargetMember": "反馈对象",
+    "feedbackTargetSelect": "原对象已处理，请重新选择成员",
+    "feedbackTargetUnavailable": "该成员安排已由他人处理或不再支持提交，请重新选择成员或关闭刷新。",
     "sideWatchTitle": "AI 帮你盯",
     "sideWatchExpand": "打开 AI 帮你盯",
     "sideWatchPlaceholder": "比如：林雾请假了",

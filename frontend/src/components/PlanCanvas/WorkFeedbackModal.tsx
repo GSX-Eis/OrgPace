@@ -43,8 +43,10 @@ export function WorkFeedbackModal({
   const [selectedCid, setSelectedCid] = useState(() => commitments[0]?.id ?? "")
   const [completedIds, setCompletedIds] = useState<Set<string>>(() => new Set())
   const [formErr, setFormErr] = useState<string | null>(null)
-  const cmt =
-    commitments.find((c) => c.id === selectedCid) ?? commitments[0] ?? null
+  const cmt = commitments.find((c) => c.id === selectedCid) ?? null
+  const canAct = Boolean(
+    cmt?.id && (cmt.can_complete || cmt.can_submit_feedback),
+  )
   const defaultCaps = (work.required_capabilities ?? [])
     .map((r) => (typeof r.key === "string" ? r.key : ""))
     .filter(Boolean)
@@ -94,7 +96,8 @@ export function WorkFeedbackModal({
 
   const onSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
-    if (!cmt?.id) return
+    if (!cmt?.id || !canAct)
+      return setFormErr(t("collab.planCanvas.feedbackTargetUnavailable"))
     const fd = new FormData(e.currentTarget)
     const text = String(fd.get("feedback") ?? "").trim()
     const keys = fd.getAll("capability").map(String)
@@ -128,9 +131,17 @@ export function WorkFeedbackModal({
               <select
                 value={cmt?.id ?? ""}
                 data-testid="work-feedback-member-select"
-                onChange={(e) => setSelectedCid(e.target.value)}
+                onChange={(e) => {
+                  setSelectedCid(e.target.value)
+                  setFormErr(null)
+                }}
                 className="h-8 w-full rounded border bg-background px-2 text-xs"
               >
+                {!cmt && (
+                  <option value="" disabled>
+                    {t("collab.planCanvas.feedbackTargetSelect")}
+                  </option>
+                )}
                 {commitments.map((c) => (
                   <option key={c.id} value={c.id ?? ""}>
                     {c.employee_name || t("collab.redactedPerson")}
@@ -138,15 +149,22 @@ export function WorkFeedbackModal({
                 ))}
               </select>
             </label>
+          ) : cmt ? (
+            <p className="text-muted-foreground">
+              {t("collab.planCanvas.feedbackTargetMember")}：
+              <span className="font-medium text-foreground">
+                {cmt.employee_name || t("collab.redactedPerson")}
+              </span>
+            </p>
           ) : (
-            cmt && (
-              <p className="text-muted-foreground">
-                {t("collab.planCanvas.feedbackTargetMember")}：
-                <span className="font-medium text-foreground">
-                  {cmt.employee_name || t("collab.redactedPerson")}
-                </span>
-              </p>
-            )
+            <p className="text-destructive">
+              {t("collab.planCanvas.feedbackTargetUnavailable")}
+            </p>
+          )}
+          {!canAct && cmt && !formErr && (
+            <p className="text-destructive">
+              {t("collab.planCanvas.feedbackTargetUnavailable")}
+            </p>
           )}
           <label className="block space-y-1">
             <span>{t("collab.feedbackLabel")}</span>
@@ -193,7 +211,7 @@ export function WorkFeedbackModal({
               type="submit"
               size="sm"
               data-testid="work-feedback-submit-btn"
-              disabled={!dictQ.isSuccess || mut.isPending}
+              disabled={!dictQ.isSuccess || mut.isPending || !canAct}
             >
               {t("collab.feedbackSubmitBtn")}
             </Button>

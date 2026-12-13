@@ -695,6 +695,7 @@ EN: dict[str, str] = {
     "{before} + {name}（{days}）": "{before} + {name} ({days})",
     "{names}（{days}）": "{names} ({days})",
     "已生成改动确认卡，点击确认后才生效。": "Change confirmation card generated; click Confirm to apply.",
+    "已确认并应用修改": "Changes confirmed and applied",
     "仅进行中计划支持卡住快速处理": "Quick stuck-item actions are only available for active plans",
     "当前没有可推后的后续阶段": "No subsequent stage is available to delay",
     "后续阶段": "next stage",

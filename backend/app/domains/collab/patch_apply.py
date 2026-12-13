@@ -354,6 +354,13 @@ def apply_patch_to_db(
         else:
             raise PatchInvalid("Unsupported patch operation")
     meta = extract_patch_meta(patch_row.ops)
+    if isinstance(raw_te := meta.get("goal_target_end"), str):
+        te = date.fromisoformat(raw_te)
+        _ok(te >= goal.target_start, "Goal target_end before target_start")
+        # Never roll back a later committed goal deadline while approving an older patch.
+        if te > goal.target_end:
+            goal.target_end = te
+            session.add(goal)
     if isinstance(raw_w := meta.get("work_windows"), list):
         for item in raw_w:
             if isinstance(item, Mapping):
@@ -362,14 +369,12 @@ def apply_patch_to_db(
                     date.fromisoformat(str(item["window_start"])),
                     date.fromisoformat(str(item["window_end"])),
                 )
-                _ok(w_e >= w_s, "Invalid work date window")
+                _ok(
+                    goal.target_start <= w_s <= w_e <= goal.target_end,
+                    "Invalid work date window",
+                )
                 work.window_start, work.window_end = w_s, w_e
                 session.add(work)
-    if isinstance(raw_te := meta.get("goal_target_end"), str):
-        te = date.fromisoformat(raw_te)
-        _ok(te >= goal.target_start, "Goal target_end before target_start")
-        goal.target_end = te
-        session.add(goal)
     if isinstance(raw_c := meta.get("cancel_commitments"), list):
         for ci in raw_c:
             cid = _lookup(str(ci["commitment_id"] if isinstance(ci, Mapping) else ci))

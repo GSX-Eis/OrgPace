@@ -2829,18 +2829,8 @@ def apply_active_plan_changes(
         if UUID(str(r)) in cmts
     ]
     c_ids = {r.id for r in c_rows}
-    p_cancels: dict[UUID, list[dict[str, JsonValue]]] = {}
-    if c_rows and add_c:
-        for cr in c_rows:
-            wt = works[cr.work_id].title if cr.work_id in works else goal.title
-            p_cancels.setdefault(cr.work_id, []).append(
-                {
-                    "commitment_id": str(cr.id),
-                    "employee_id": str(cr.employee_id),
-                    "work_title": wt,
-                }
-            )
-    else:
+    c_by_id = {r.id: r for r in c_rows}
+    if not (c_rows and add_c):
         for cr in c_rows:
             cr.status, cr.closed_at, direct_dirty = (
                 cm.CommitmentStatus.CANCELLED,
@@ -2859,6 +2849,34 @@ def apply_active_plan_changes(
     )
     enames = dict(session.exec(e_q).all()) if eids else {}
     v_add = [ac for ac in add_c if works.get(UUID(str(ac["work_id"]))) is not None]
+
+    # Bind each cancellation 1-to-1 to a replacement patch (explicit first, then positional per work).
+    explicit_c: dict[int, cm.CollabCommitment] = {}
+    claimed_c: set[UUID] = set()
+    if c_rows and v_add:
+        for i, ac in enumerate(v_add):
+            if (raw_rep := ac.get("replaces_commitment_id")) is None:
+                continue
+            if (rcid := UUID(str(raw_rep))) in c_by_id and rcid not in claimed_c:
+                explicit_c[i] = c_by_id[rcid]
+                claimed_c.add(rcid)
+    rem_by_w: dict[UUID, list[cm.CollabCommitment]] = {}
+    if c_rows and v_add:
+        for cr in c_rows:
+            if cr.id not in claimed_c:
+                rem_by_w.setdefault(cr.work_id, []).append(cr)
+    rem_adds_per_w: dict[UUID, int] = {}
+    for i, ac in enumerate(v_add):
+        if i not in explicit_c:
+            wid_k = UUID(str(ac["work_id"]))
+            rem_adds_per_w[wid_k] = rem_adds_per_w.get(wid_k, 0) + 1
+    orphan_c = [
+        cr
+        for wid_k in list(rem_by_w)
+        if wid_k not in rem_adds_per_w
+        for cr in rem_by_w.pop(wid_k)
+    ]
+
     for i, ac in enumerate(v_add):
         wid, eid = UUID(str(ac["work_id"])), UUID(str(ac["employee_id"]))
         wr = works[wid]
@@ -2867,11 +2885,31 @@ def apply_active_plan_changes(
             _d(ac.get("start_date"), wr.window_start),
             _d(ac.get("end_date"), wr.window_end),
         )
-        sc_list = p_cancels.pop(wid, [])
-        if i == len(v_add) - 1 and p_cancels:
-            for rem_list in p_cancels.values():
-                sc_list.extend(rem_list)
-            p_cancels.clear()
+        bound_cs: list[cm.CollabCommitment] = []
+        if i in explicit_c:
+            bound_cs.append(explicit_c[i])
+        else:
+            left_adds = rem_adds_per_w.get(wid, 1)
+            rem_adds_per_w[wid] = max(0, left_adds - 1)
+            w_rem = rem_by_w.get(wid) or []
+            if left_adds > 1:
+                if w_rem:
+                    bound_cs.append(w_rem.pop(0))
+            elif w_rem:
+                bound_cs.extend(rem_by_w.pop(wid, []))
+        if i == len(v_add) - 1 and orphan_c:
+            bound_cs.extend(orphan_c)
+            orphan_c.clear()
+        sc_list: list[dict[str, JsonValue]] = [
+            {
+                "commitment_id": str(cr.id),
+                "employee_id": str(cr.employee_id),
+                "work_title": works[cr.work_id].title
+                if cr.work_id in works
+                else goal.title,
+            }
+            for cr in bound_cs
+        ]
         edge = sc.CommitmentEdge(
             str(uuid4()),
             str(eid),

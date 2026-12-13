@@ -2671,6 +2671,7 @@ def test_nere2536_c4_active_side_chat_preview_cancel_confirm_and_authz(
         assert r_pv.status_code == 200
         card, ea_emp = r_pv.json(), db.get_one(om.Employee, ea_id)
         assert card["before_end_date"] == card["after_end_date"] is None
+        assert card["stuck_action"] == "add_person"
         assert (
             card["consent_people"] and ea_emp.display_name in card["notice_only_people"]
         )
@@ -2752,10 +2753,19 @@ def test_nere2536_c4_active_side_chat_preview_cancel_confirm_and_authz(
             er = tc(ec, [{"title": "QA", "allocation_percent": 20}])
             c0 = next(c for c in ec if isinstance(c, schemas.PlanChangeCard))
             assert (
-                c0.diffs[0].before == "None"
+                c0.stuck_action is None
+                and c0.diffs[0].before == "None"
                 and "d/wk" in c0.diffs[0].after
                 and "card" in er["message"].lower()
             )
+            reopen_msgs = store.list_messages(db, own, sess.id)
+            conf = next(
+                m
+                for e in reopen_msgs
+                for m in (e.payload.get("messages") or [])
+                if isinstance(m, dict) and m.get("card_id") == cid2
+            )
+            assert conf["result"] == "Changes confirmed and applied"
 
         msgs = store.list_messages(db, own, sess.id)
         assert not any(

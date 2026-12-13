@@ -2141,7 +2141,7 @@ def test_active_extension_preserves_start_and_applies_both_changes(
     for o in (g, w1, c1):
         tx_db.refresh(o)
     assert (w1.window_start, w1.window_end, g.target_end) == (W1, ne, ne)
-    assert (c1.allocation_percent, c1.end_date) == (60, ne)
+    assert (c1.start_date, c1.allocation_percent, c1.end_date) == (W1, 60, ne)
 
 
 def test_active_replacement_rejection_keeps_current_assignment(tx_db: Session) -> None:
@@ -2175,3 +2175,97 @@ def test_active_replacement_rejection_keeps_current_assignment(tx_db: Session) -
     tx_db.refresh(c_old)
     assert c_old.status == cm.CommitmentStatus.CANCELLED
     assert len(_q(tx_db, InboxItem, recipient_user_id=ua)) == 1
+
+
+def test_two_replacements_keep_the_assignment_whose_successor_declines(
+    tx_db: Session,
+) -> None:
+    """Commit 5 #1 & #5: 1-to-1 binding keeps B active when D declines; patch_meta strips internal keys."""
+    from app.domains.collab import queries as cq
+
+    env, po, g, w, people = _b_env(tx_db, "N2536TwoSwaps")
+    (_, ea, _), (_, eb, _), (_, ec, pc) = people
+    ud, ed, pd = env.emp("D", env.da)
+    env.week(ed, 0, ud)
+    old = [
+        env.mk(
+            CC,
+            goal_id=g.id,
+            work_id=w.id,
+            employee_id=eid,
+            allocation_percent=20,
+            start_date=W1,
+            end_date=W1_END,
+        )
+        for eid in (ea, eb)
+    ]
+    _, patches, _ = cg.apply_active_plan_changes(
+        po,
+        tx_db,
+        g.id,
+        {
+            "cancel_commitment_ids": [str(c.id) for c in old],
+            "add_commitments": [
+                {
+                    "work_id": str(w.id),
+                    "employee_id": str(eid),
+                    "allocation_percent": 20,
+                }
+                for eid in (ec, ed)
+            ],
+        },
+        now=NOW,
+    )
+    # Commit 5 #5: verify internal cancel_commitments/work_windows/goal_target_end stripped even for proposer.
+    for viewer in (po, pc):
+        for p_out in cq.list_patches(viewer, tx_db, goal_id=g.id):
+            for op in p_out.ops:
+                if op.get("op") == "patch_meta":
+                    assert not (
+                        {"cancel_commitments", "work_windows", "goal_target_end"}
+                        & set(op)
+                    )
+    _dp(pc, tx_db, patches[0].id)
+    _dp(pd, tx_db, patches[-1].id, AD.REJECTED)
+    tx_db.refresh(old[0])
+    tx_db.refresh(old[1])
+    assert old[0].status == cm.CommitmentStatus.CANCELLED
+    assert old[1].status == cm.CommitmentStatus.ACTIVE
+
+
+def test_pending_extension_preserves_later_committed_goal_end(tx_db: Session) -> None:
+    """Commit 5 #2: approving older pending extension must never shrink later goal.target_end."""
+    env, po, g, w, people = _b_env(tx_db, "N2536PendingEnd")
+    _, eid, employee = people[0]
+    env.mk(
+        CC,
+        goal_id=g.id,
+        work_id=w.id,
+        employee_id=eid,
+        allocation_percent=20,
+        start_date=W1,
+        end_date=W1_END,
+    )
+    old_proposal_end = W1_END + timedelta(days=2)
+    later_end = W1_END + timedelta(days=5)
+    _, [pending], _ = cg.apply_active_plan_changes(
+        po,
+        tx_db,
+        g.id,
+        {
+            "work_updates": [
+                {"id": str(w.id), "window_end": old_proposal_end.isoformat()}
+            ]
+        },
+        now=NOW,
+    )
+    assert pending.status == PS.PENDING
+    cg.apply_active_plan_changes(
+        po, tx_db, g.id, {"target_end": later_end.isoformat()}, now=NOW
+    )
+    try:
+        _dp(employee, tx_db, pending.id)
+    except cg.PatchConflict:
+        pass
+    tx_db.refresh(g)
+    assert g.target_end == later_end
