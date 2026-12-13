@@ -2708,10 +2708,21 @@ def apply_active_plan_changes(
     defer_ops: list[Any] = []
     win_ovr: list[dict[str, JsonValue]] = []
     def_msgs: list[tuple[str, str]] = []
+    exp_def_cmts: dict[UUID, cm.CollabCommitment] = {}
+
+    def _snap_c(cr: cm.CollabCommitment) -> dict[str, JsonValue]:
+        return {
+            "commitment_id": str(cr.id),
+            "status": cr.status.value,
+            "start_date": cr.start_date.isoformat(),
+            "end_date": cr.end_date.isoformat(),
+            "allocation_percent": cr.allocation_percent,
+        }
 
     def _push_def(
         cr: cm.CollabCommitment, npct: int, ns: date, ne: date, wt: str
     ) -> None:
+        exp_def_cmts[cr.id] = cr
         edge = sc.CommitmentEdge(
             str(cr.id),
             str(cr.employee_id),
@@ -2751,6 +2762,8 @@ def apply_active_plan_changes(
                 )
                 if not is_st:
                     shifted_wids.add(r.id)
+                    for c_sh in cmts_by_w.get(r.id, ()):
+                        exp_def_cmts[c_sh.id] = c_sh
                     def_msgs.append(
                         bilingual(
                             "「{title}」有排期调整，请确认新时间。", title=goal.title
@@ -2763,6 +2776,8 @@ def apply_active_plan_changes(
                             "work_id": str(r.id),
                             "window_start": ns.isoformat(),
                             "window_end": ne.isoformat(),
+                            "expected_window_start": r.window_start.isoformat(),
+                            "expected_window_end": r.window_end.isoformat(),
                         }
                     )
                 for cr, npct, cs, ce in def_w.get(r.id, ()):
@@ -2798,6 +2813,10 @@ def apply_active_plan_changes(
         meta: dict[str, JsonValue] = {}
         if win_ovr:
             meta["work_windows"] = cast(JsonValue, win_ovr)
+        if exp_def_cmts:
+            meta["expected_commitments"] = cast(
+                JsonValue, [_snap_c(c) for c in exp_def_cmts.values()]
+            )
         if defer_shift and target_te != goal.target_end:
             meta["goal_target_end"] = target_te.isoformat()
         fb_m = bilingual("「{title}」有排期调整，请确认新时间。", title=goal.title)
@@ -2830,8 +2849,59 @@ def apply_active_plan_changes(
     ]
     c_ids = {r.id for r in c_rows}
     c_by_id = {r.id: r for r in c_rows}
-    if not (c_rows and add_c):
-        for cr in c_rows:
+
+    eids = set(notices) | add_eids | {cr.employee_id for cr in c_rows}
+    e_q = select(om.Employee.id, om.Employee.display_name).where(
+        om.Employee.org_id == oid, col(om.Employee.id).in_(eids)
+    )
+    enames = dict(session.exec(e_q).all()) if eids else {}
+    v_add = [ac for ac in add_c if works.get(UUID(str(ac["work_id"]))) is not None]
+
+    # Bind replacements explicitly (add_only / replaces_commitment_ids), then 1-to-1 per work; unbound cancel immediately.
+    explicit_c: dict[int, list[cm.CollabCommitment]] = {}
+    claimed_c: set[UUID] = set()
+    skip_pos: set[int] = set()
+    for i, ac in enumerate(v_add):
+        if ac.get("add_only") is True:
+            skip_pos.add(i)
+            continue
+        if "replaces_commitment_ids" in ac or "replaces_commitment_id" in ac:
+            skip_pos.add(i)
+            raw_list = ac.get("replaces_commitment_ids")
+            rep_raw = (
+                list(raw_list)
+                if isinstance(raw_list, Sequence) and not isinstance(raw_list, str)
+                else []
+            )
+            if (single := ac.get("replaces_commitment_id")) is not None:
+                rep_raw.append(single)
+            for rr in rep_raw:
+                if (rcid := UUID(str(rr))) in c_by_id and rcid not in claimed_c:
+                    explicit_c.setdefault(i, []).append(c_by_id[rcid])
+                    claimed_c.add(rcid)
+    unclaimed_by_w: dict[UUID, list[cm.CollabCommitment]] = {}
+    for cr in c_rows:
+        if cr.id not in claimed_c:
+            unclaimed_by_w.setdefault(cr.work_id, []).append(cr)
+    eligible_by_w: dict[UUID, list[int]] = {}
+    for i, ac in enumerate(v_add):
+        if i not in skip_pos:
+            eligible_by_w.setdefault(UUID(str(ac["work_id"])), []).append(i)
+    for wid_k, idxs in eligible_by_w.items():
+        rems = unclaimed_by_w.get(wid_k, [])
+        for pos, i in enumerate(idxs):
+            if not rems:
+                break
+            if pos < len(idxs) - 1:
+                cr = rems.pop(0)
+                explicit_c.setdefault(i, []).append(cr)
+                claimed_c.add(cr.id)
+            else:
+                explicit_c.setdefault(i, []).extend(rems)
+                claimed_c.update(cr.id for cr in rems)
+                rems.clear()
+    for cr in c_rows:
+        if cr.id not in claimed_c:
             cr.status, cr.closed_at, direct_dirty = (
                 cm.CommitmentStatus.CANCELLED,
                 eff_now,
@@ -2843,40 +2913,6 @@ def apply_active_plan_changes(
                 "你已从「{title}」中的「{work}」移除安排。", title=goal.title, work=wt
             )
 
-    eids = set(notices) | add_eids
-    e_q = select(om.Employee.id, om.Employee.display_name).where(
-        om.Employee.org_id == oid, col(om.Employee.id).in_(eids)
-    )
-    enames = dict(session.exec(e_q).all()) if eids else {}
-    v_add = [ac for ac in add_c if works.get(UUID(str(ac["work_id"]))) is not None]
-
-    # Bind each cancellation 1-to-1 to a replacement patch (explicit first, then positional per work).
-    explicit_c: dict[int, cm.CollabCommitment] = {}
-    claimed_c: set[UUID] = set()
-    if c_rows and v_add:
-        for i, ac in enumerate(v_add):
-            if (raw_rep := ac.get("replaces_commitment_id")) is None:
-                continue
-            if (rcid := UUID(str(raw_rep))) in c_by_id and rcid not in claimed_c:
-                explicit_c[i] = c_by_id[rcid]
-                claimed_c.add(rcid)
-    rem_by_w: dict[UUID, list[cm.CollabCommitment]] = {}
-    if c_rows and v_add:
-        for cr in c_rows:
-            if cr.id not in claimed_c:
-                rem_by_w.setdefault(cr.work_id, []).append(cr)
-    rem_adds_per_w: dict[UUID, int] = {}
-    for i, ac in enumerate(v_add):
-        if i not in explicit_c:
-            wid_k = UUID(str(ac["work_id"]))
-            rem_adds_per_w[wid_k] = rem_adds_per_w.get(wid_k, 0) + 1
-    orphan_c = [
-        cr
-        for wid_k in list(rem_by_w)
-        if wid_k not in rem_adds_per_w
-        for cr in rem_by_w.pop(wid_k)
-    ]
-
     for i, ac in enumerate(v_add):
         wid, eid = UUID(str(ac["work_id"])), UUID(str(ac["employee_id"]))
         wr = works[wid]
@@ -2885,21 +2921,7 @@ def apply_active_plan_changes(
             _d(ac.get("start_date"), wr.window_start),
             _d(ac.get("end_date"), wr.window_end),
         )
-        bound_cs: list[cm.CollabCommitment] = []
-        if i in explicit_c:
-            bound_cs.append(explicit_c[i])
-        else:
-            left_adds = rem_adds_per_w.get(wid, 1)
-            rem_adds_per_w[wid] = max(0, left_adds - 1)
-            w_rem = rem_by_w.get(wid) or []
-            if left_adds > 1:
-                if w_rem:
-                    bound_cs.append(w_rem.pop(0))
-            elif w_rem:
-                bound_cs.extend(rem_by_w.pop(wid, []))
-        if i == len(v_add) - 1 and orphan_c:
-            bound_cs.extend(orphan_c)
-            orphan_c.clear()
+        bound_cs = explicit_c.get(i, ())
         sc_list: list[dict[str, JsonValue]] = [
             {
                 "commitment_id": str(cr.id),
@@ -2910,6 +2932,12 @@ def apply_active_plan_changes(
             }
             for cr in bound_cs
         ]
+        p_meta: dict[str, JsonValue] = {}
+        if sc_list:
+            p_meta["cancel_commitments"] = cast(JsonValue, sc_list)
+            p_meta["expected_commitments"] = cast(
+                JsonValue, [_snap_c(cr) for cr in bound_cs]
+            )
         edge = sc.CommitmentEdge(
             str(uuid4()),
             str(eid),
@@ -2924,11 +2952,7 @@ def apply_active_plan_changes(
             title=goal.title,
             work=wr.title,
         )
-        _adj(
-            (sc.UpsertCommitment(edge),),
-            imsg,
-            {"cancel_commitments": cast(JsonValue, sc_list)} if sc_list else None,
-        )
+        _adj((sc.UpsertCommitment(edge),), imsg, p_meta or None)
         for ex_c in cmts_by_w.get(wid, ()):
             if (
                 ex_c.id not in c_ids

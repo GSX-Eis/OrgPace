@@ -264,7 +264,7 @@ export function PlanSideChat({
     m: {
       stuck_action?: "add_person" | "delay_next_stage" | null
       candidate_ids?: string[]
-      diffs: { label: string }[]
+      diffs: { label: string; before?: string | null; after?: string | null }[]
     },
   ) => {
     if (applyMut.isPending || stream.isPending || stuckMut.isPending) return
@@ -292,6 +292,11 @@ export function PlanSideChat({
         .catch(() => {})
     }
     const ttl = m.diffs[0]?.label ?? detail.title
+    const oldBefore = m.diffs[0]?.before
+    const oldAfter = m.diffs[0]?.after
+    const isReplaceCard = Boolean(
+      oldBefore && oldAfter && !oldAfter.startsWith(`${oldBefore} + `),
+    )
     void sendPrompt(
       t("collab.planCanvas.sideChatSwapPrompt", {
         title: ttl,
@@ -299,7 +304,39 @@ export function PlanSideChat({
         workId: wid ?? "new",
       }),
     ).then((resp) => {
-      if (resp?.messages?.some((x) => x.type === "plan_change_card")) {
+      const matched = resp?.messages?.some((x) => {
+        if (
+          x.type !== "plan_change_card" ||
+          x.card_id === oldCid ||
+          x.goal_id !== detail.id
+        ) {
+          return false
+        }
+        const workOk = wid
+          ? x.target_work_id === wid
+          : x.diffs?.[0]?.label === ttl
+        if (
+          !workOk ||
+          x.stuck_action === "add_person" ||
+          x.stuck_action === "delay_next_stage"
+        ) {
+          return false
+        }
+        if (isReplaceCard) {
+          const nextDiff = x.diffs?.[0]
+          if (
+            !nextDiff ||
+            nextDiff.before !== oldBefore ||
+            !nextDiff.after ||
+            nextDiff.after.startsWith(`${oldBefore} +`) ||
+            nextDiff.after === oldAfter
+          ) {
+            return false
+          }
+        }
+        return true
+      })
+      if (matched) {
         void applyMut.mutateAsync({ cardId: oldCid, action: "cancel" })
       }
     })

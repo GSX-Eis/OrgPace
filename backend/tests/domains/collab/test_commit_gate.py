@@ -2222,7 +2222,12 @@ def test_two_replacements_keep_the_assignment_whose_successor_declines(
             for op in p_out.ops:
                 if op.get("op") == "patch_meta":
                     assert not (
-                        {"cancel_commitments", "work_windows", "goal_target_end"}
+                        {
+                            "cancel_commitments",
+                            "expected_commitments",
+                            "work_windows",
+                            "goal_target_end",
+                        }
                         & set(op)
                     )
     _dp(pc, tx_db, patches[0].id)
@@ -2269,3 +2274,139 @@ def test_pending_extension_preserves_later_committed_goal_end(tx_db: Session) ->
         pass
     tx_db.refresh(g)
     assert g.target_end == later_end
+
+
+def test_adding_helper_does_not_remove_assignee_waiting_for_replacement(
+    tx_db: Session,
+) -> None:
+    """Commit 6 #1: add_only never steals replacement cancel; cross-work cancel stays immediate."""
+    from app.domains.bot import plan_tools as pt
+    from app.domains.collab import queries as cq
+
+    env, po, g, w, emps = _b_env(tx_db, "N2536R3A")
+    (_, ea, _), (_, ec, pc), (_, ed, pd) = emps
+    a = env.mk(
+        CC,
+        goal_id=g.id,
+        work_id=w.id,
+        employee_id=ea,
+        allocation_percent=30,
+        start_date=W1,
+        end_date=W1_END,
+    )
+    detail = cq.get_goal_detail(po, tx_db, g.id, plan_scope=True)
+    cards: list[Any] = []
+    res = pt._propose_active_plan_changes(
+        tx_db,
+        po,
+        detail,
+        pt.ProposePlanChangesInput(
+            action="propose_plan_changes",
+            goal_id=g.id,
+            summary="add+replace",
+            upsert_works=[
+                pt.PlanWorkChangeInput(
+                    id=w.id,
+                    add_assignee=True,
+                    candidate_id=ec,
+                    allocation_percent=30,
+                ),
+                pt.PlanWorkChangeInput(
+                    id=w.id,
+                    replace_employee_id=ea,
+                    candidate_id=ed,
+                    allocation_percent=30,
+                ),
+            ],
+        ),
+        cards,
+        None,
+    )
+    assert isinstance(res, dict) and res.get("card_id") and len(cards) == 1
+    payload = cast(dict[str, Any], cards[0]._plan_patch_payload)
+    ps_ar = cg.apply_active_plan_changes(
+        po, tx_db, g.id, payload["active_ops"], now=NOW
+    )[1]
+    by_eid = {
+        next(
+            op["commitment"]["person_id"]
+            for op in p.ops
+            if op.get("op") == "upsert_commitment"
+        ): p.id
+        for p in ps_ar
+    }
+    _dp(pc, tx_db, by_eid[str(ec)], AD.APPROVED)
+    tx_db.refresh(a)
+    assert a.status == cm.CommitmentStatus.ACTIVE
+    _dp(pd, tx_db, by_eid[str(ed)], AD.REJECTED)
+    tx_db.refresh(a)
+    assert a.status == cm.CommitmentStatus.ACTIVE
+    w2 = env.mk(CW, goal_id=g.id, title="W2", window_start=W1, window_end=W1_END)
+    ps_cross = cg.apply_active_plan_changes(
+        po,
+        tx_db,
+        g.id,
+        {
+            "cancel_commitment_ids": [str(a.id)],
+            "add_commitments": [
+                {
+                    "work_id": str(w2.id),
+                    "employee_id": str(ed),
+                    "allocation_percent": 30,
+                    "add_only": True,
+                }
+            ],
+        },
+        now=NOW,
+    )[1]
+    tx_db.refresh(a)
+    assert a.status == cm.CommitmentStatus.CANCELLED
+    assert not any(
+        isinstance(op, dict)
+        and op.get("op") == "patch_meta"
+        and op.get("cancel_commitments")
+        for p in ps_cross
+        for op in p.ops
+    )
+
+
+def test_older_approval_preserves_newer_work_and_commitment_dates(
+    tx_db: Session,
+) -> None:
+    """Commit 6 #2: fine-grained work/commitment CAS blocks older end date from overwriting newer."""
+    env, po, g, w, emps = _b_env(tx_db, "N2536R3B")
+    _, ea, emp_p = emps[0]
+    c = env.mk(
+        CC,
+        goal_id=g.id,
+        work_id=w.id,
+        employee_id=ea,
+        allocation_percent=30,
+        start_date=W1,
+        end_date=W1_END,
+    )
+    older_end = W1_END + timedelta(days=2)
+    newer_end = W1_END + timedelta(days=5)
+
+    def _prop(end: date) -> CP:
+        return cg.apply_active_plan_changes(
+            po,
+            tx_db,
+            g.id,
+            {
+                "target_end": end.isoformat(),
+                "work_updates": [{"id": str(w.id), "window_end": end.isoformat()}],
+                "commitment_updates": [
+                    {"commitment_id": str(c.id), "end_date": end.isoformat()}
+                ],
+            },
+            now=NOW,
+        )[1][0]
+
+    older, newer = _prop(older_end), _prop(newer_end)
+    _dp(emp_p, tx_db, newer.id, AD.APPROVED)
+    with pytest.raises(cg.PatchConflict):
+        _dp(emp_p, tx_db, older.id, AD.APPROVED)
+    for row in (g, w, c):
+        tx_db.refresh(row)
+    assert (g.target_end, w.window_end, c.end_date) == (newer_end,) * 3

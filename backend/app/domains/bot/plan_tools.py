@@ -497,7 +497,9 @@ def _propose_active_plan_changes(
         if nm and nm not in lst:
             lst.append(nm)
 
-    def _push_c(wid: UUID, eid: UUID, pct: int, ws: date, we: date) -> None:
+    def _push_c(
+        wid: UUID, eid: UUID, pct: int, ws: date, we: date, **extra: JsonValue
+    ) -> None:
         add_c.append(
             {
                 "work_id": str(wid),
@@ -505,6 +507,7 @@ def _propose_active_plan_changes(
                 "allocation_percent": pct,
                 "start_date": ws.isoformat(),
                 "end_date": we.isoformat(),
+                **extra,
             }
         )
 
@@ -681,7 +684,7 @@ def _propose_active_plan_changes(
             if wc.add_assignee:
                 if chosen is None:
                     raise HTTPException(422, tr("当前没有其他可增派的候选人"))
-                _push_c(ex_w.id, chosen.employee_id, pct, ws, we)
+                _push_c(ex_w.id, chosen.employee_id, pct, ws, we, add_only=True)
                 _u(consent, chosen.display_name)
                 read_ids.add(str(chosen.employee_id))
                 for c in ex_cs:
@@ -697,12 +700,15 @@ def _propose_active_plan_changes(
                 )
             else:
                 kept_nms: list[str] = []
+                removed_ids: list[str] = []
                 for c in ex_cs:
                     if c.id and (
                         wc.replace_employee_id is None
                         or c.employee_id == wc.replace_employee_id
                     ):
-                        del_c.append(str(c.id))
+                        cid_s = str(c.id)
+                        del_c.append(cid_s)
+                        removed_ids.append(cid_s)
                         _u(notice, c.employee_name)
                         if not c.person_redacted and c.employee_id:
                             read_ids.add(str(c.employee_id))
@@ -711,7 +717,14 @@ def _propose_active_plan_changes(
                         if c.employee_id:
                             read_ids.add(str(c.employee_id))
                 if chosen:
-                    _push_c(ex_w.id, chosen.employee_id, pct, ws, we)
+                    _push_c(
+                        ex_w.id,
+                        chosen.employee_id,
+                        pct,
+                        ws,
+                        we,
+                        replaces_commitment_ids=cast(JsonValue, removed_ids),
+                    )
                     _u(consent, chosen.display_name)
                     read_ids.add(str(chosen.employee_id))
                     kept_nms.append(chosen.display_name)

@@ -258,7 +258,7 @@ let dSide = expandAll(renderDraft());
 equal(Boolean(byId(dSide, "plan-side-chat") && byId(dSide, "plan-side-quick-fastest") && byId(dSide, "plan-diff-card-diff-1") && byId(dSide, "plan-compare-card-cmp-1")), true);
 await byId(dSide, "plan-diff-swap-diff-1").props.onClick(); await tick();
 equal(calls.applyAi.some((c) => c.card_id === "diff-1" && c.action === "cancel"), false);
-botTurnHandler = () => new Response(JSON.stringify({ type: "final", response: { messages: [{ type: "plan_change_card", card_id: "diff-2", goal_id: "g-draft", title: "Draft Goal", diffs: [], status: "pending" }], steps: [] } }) + "\\n", { status: 200 });
+botTurnHandler = () => new Response(JSON.stringify({ type: "final", response: { messages: [{ type: "plan_change_card", card_id: "diff-2", goal_id: "g-draft", target_work_id: "dw-ai-test", title: "Draft Goal", diffs: [], status: "pending" }], steps: [] } }) + "\\n", { status: 200 });
 await byId(expandAll(renderDraft()), "plan-diff-swap-diff-1").props.onClick(); await tick();
 equal(calls.applyAi.some((c) => c.card_id === "diff-1" && c.action === "cancel"), true);
 botTurnHandler = null;
@@ -355,7 +355,45 @@ mock.module("@/components/Profile/QueryState", () => ({ ProfileError: () => null
 mock.module("@/components/ui/dialog", () => ({ Dialog: ({ open, children }) => (open ? children : null), DialogContent: ({ children, ...p }) => R.createElement("div", p, children), DialogHeader: ({ children }) => R.createElement("div", null, children), DialogTitle: ({ children }) => R.createElement("h2", null, children), DialogDescription: ({ children }) => R.createElement("p", null, children), DialogFooter: ({ children }) => R.createElement("div", null, children) }));
 mock.module("@/components/Chat/ChatComposer", () => ({ ChatComposer: ({ placeholder }) => R.createElement("div", { "data-testid": "chat-composer" }, placeholder) }));
 mock.module("@/components/Chat/ChatMessages", () => ({ ChatMessages: ({ messages, renderMessage }) => R.createElement("div", null, messages.map((m, i) => R.createElement("div", { key: i }, renderMessage(m)))) }));
-mock.module("@/components/Chat/useStreamingTurn", () => ({ useStreamingTurn: () => ({ text: "", tools: [], stopped: false, isPending: false, run: async () => {}, stop: () => {} }) }));
+mock.module("@/components/Chat/useStreamingTurn", () => ({
+	useStreamingTurn: (opts?: {
+		onComplete?: (
+			id: string,
+			user: unknown,
+			res: unknown,
+		) => void;
+	}) => ({
+		text: "",
+		tools: [],
+		stopped: false,
+		isPending: false,
+		run: async (_req: unknown, user: unknown) => {
+			opts?.onComplete?.("sess-act-1", { role: "user", payload: user }, {
+				messages: [
+					{
+						type: "plan_change_card",
+						card_id: "unrelated-card",
+						goal_id: "g-act",
+						target_work_id: "w4",
+						status: "pending",
+						candidate_ids: ["e9"],
+						diffs: [
+							{
+								label: "上线保障",
+								kind: "summary",
+								change_type: "updated",
+								before: "吴棠",
+								after: "吴棠 + 新人",
+							},
+						],
+					},
+				],
+				steps: [],
+			});
+		},
+		stop: () => {},
+	}),
+}));
 const msgCache = new Map();
 const activeDetail = {
   id: "g-act", title: "采购协作试点", description: "", target_start: "2026-12-14", target_end: "2027-01-15",

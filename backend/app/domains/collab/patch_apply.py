@@ -302,6 +302,42 @@ def apply_patch_to_db(
         for c in nc:
             _upsert_cmt(c)
 
+    meta = extract_patch_meta(patch_row.ops)
+    if isinstance(raw_ec := meta.get("expected_commitments"), list):
+        for ec in raw_ec:
+            if not isinstance(ec, Mapping):
+                continue
+            cid = _lookup(str(ec["commitment_id"]))
+            cmt = _by_id(session, CC, oid, cid) if cid is not None else None
+            _ok(
+                cmt is not None
+                and cmt.goal_id == gid
+                and cmt.status.value == ec["status"]
+                and cmt.start_date.isoformat() == ec["start_date"]
+                and cmt.end_date.isoformat() == ec["end_date"]
+                and cmt.allocation_percent == ec["allocation_percent"],
+                "Target commitment changed before approval",
+            )
+    if isinstance(raw_w_chk := meta.get("work_windows"), list):
+        for item in raw_w_chk:
+            if not isinstance(item, Mapping):
+                continue
+            if "expected_window_start" in item or "expected_window_end" in item:
+                work = _by_id(session, CW, oid, _work_id(str(item["work_id"])))
+                _ok(
+                    work is not None
+                    and (
+                        "expected_window_start" not in item
+                        or work.window_start.isoformat()
+                        == item["expected_window_start"]
+                    )
+                    and (
+                        "expected_window_end" not in item
+                        or work.window_end.isoformat() == item["expected_window_end"]
+                    ),
+                    "Target work window changed before approval",
+                )
+
     for op in patch.ops:
         if isinstance(op, sp.AddWork):
             _add_work(op.work)
@@ -353,7 +389,6 @@ def apply_patch_to_db(
             _shift(op.work_id, op.delay_days, op.shift_commitments)
         else:
             raise PatchInvalid("Unsupported patch operation")
-    meta = extract_patch_meta(patch_row.ops)
     if isinstance(raw_te := meta.get("goal_target_end"), str):
         te = date.fromisoformat(raw_te)
         _ok(te >= goal.target_start, "Goal target_end before target_start")

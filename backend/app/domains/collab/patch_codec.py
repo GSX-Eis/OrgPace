@@ -363,7 +363,12 @@ def _to_json(value: object) -> JsonValue:
     return cast(JsonValue, value)
 
 
-_PATCH_META_EXTRAS = ("work_windows", "goal_target_end", "cancel_commitments")
+_PATCH_META_EXTRAS = (
+    "work_windows",
+    "goal_target_end",
+    "cancel_commitments",
+    "expected_commitments",
+)
 
 
 def encode_patch(
@@ -434,12 +439,41 @@ def decode_patch(raw_ops: object) -> sp.GraphPatch:
             _require_date(meta["goal_target_end"])
         for w in _require_list(meta["work_windows"]) if "work_windows" in meta else ():
             wm = _require_mapping(
-                w, frozenset({"work_id", "window_start", "window_end"})
+                w,
+                frozenset({"work_id", "window_start", "window_end"}),
+                frozenset({"expected_window_start", "expected_window_end"}),
             )
             if parse_collab_uuid(_require_str(wm["work_id"])) is None or _require_date(
                 wm["window_end"]
             ) < _require_date(wm["window_start"]):
                 _fail("Invalid work_windows entry")
+            for ek in ("expected_window_start", "expected_window_end"):
+                if ek in wm:
+                    _require_date(wm[ek])
+        for ec in (
+            _require_list(meta["expected_commitments"])
+            if "expected_commitments" in meta
+            else ()
+        ):
+            em_i = _require_mapping(
+                ec,
+                frozenset(
+                    {
+                        "commitment_id",
+                        "status",
+                        "start_date",
+                        "end_date",
+                        "allocation_percent",
+                    }
+                ),
+            )
+            if parse_collab_uuid(_require_str(em_i["commitment_id"])) is None:
+                _fail("Invalid expected_commitments commitment_id")
+            _require_str(em_i["status"], min_len=1)
+            _require_date(em_i["start_date"])
+            _require_date(em_i["end_date"])
+            if not 1 <= _require_int(em_i["allocation_percent"]) <= 100:
+                _fail("Invalid expected_commitments allocation_percent")
         for c in (
             _require_list(meta["cancel_commitments"])
             if "cancel_commitments" in meta
