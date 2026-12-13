@@ -99,10 +99,41 @@ const created = { id: "my-new-stage", title: "新阶段", window_start: base.tar
 const withOtherWork = { ...latest, stages: [...base.stages, created], works: [...base.works, { ...w0, id: "other-editor-added", parent_work_id: created.id }] };
 equal((H.buildGoalUndoPatch(withOtherWork, localAdd)?.delete_stage_ids ?? []).includes(created.id), false);
 
-// Reviewer R2 #6: adding stage on implicit-stage goal materializes stage 1 + doesn't auto-extend + followStage dirty
-activeGoalDetail = { ...mockData.draftDetail, stages: [] }; states = []; refs = [];
+// Reviewer R3 #1: OOB addStage defers request & prompts 一键延长项目; materialization preserves nested child
+const nestedChild = { ...mockData.draftDetail.works[1], id: "nested-c", parent_work_id: "dw1" };
+const nestedRoot = { ...mockData.draftDetail.works[0], parent_work_id: null };
+const implicitDraft = { ...mockData.draftDetail, stages: [], works: [nestedRoot, nestedChild] };
+activeGoalDetail = implicitDraft; states = []; refs = [];
+const updatesBeforeAdd = calls.update.length;
 byId(expandAll(renderDraft()), "plan-add-stage-btn").props.onClick(); await tick();
-const add = calls.update.at(-1); equal(add?.extend_project_dates === true, false); if (add?.upsert_stages?.length) equal(add.upsert_stages.length, 2);
+equal(calls.update.length, updatesBeforeAdd);
+equal(renderToStaticMarkup(renderDraft()).includes("一键延长项目"), true);
+byId(expandAll(renderDraft()), "plan-add-stage-extend-project-btn").props.onClick(); await tick();
+const addExt = calls.update.at(-1);
+equal([addExt?.extend_project_dates, addExt?.upsert_stages?.length, addExt?.upsert_works?.length, addExt?.upsert_works?.[0]?.id].join(","), "true,2,1,dw1");
+activeGoalDetail = mockData.draftDetail; states = []; refs = [];
+byId(expandAll(renderDraft()), "plan-add-stage-btn").props.onClick(); await tick();
+equal([calls.update.at(-1)?.extend_project_dates, calls.update.at(-1)?.upsert_stages?.[0]?.window_start].join(","), "false,2027-01-02");
+
+// Reviewer R3 #2: undo materialized stage deletes stage atomically and restores root parent_work_id=null
+const prevImpl = { ...mockData.draftDetail, stages: [], revision: 1 }, rootW = { ...prevImpl.works[0], parent_work_id: null }; prevImpl.works = [rootW];
+const matSt = { id: "materialized", title: "改了标题", window_start: prevImpl.target_start, window_end: prevImpl.target_end }, movedW = { ...rootW, parent_work_id: matSt.id };
+const undoMatEntry = H.buildUndoEntry(prevImpl, { upsert_stages: [matSt], upsert_works: [movedW] }); undoMatEntry.afterRevision = 2;
+const savedMat = { ...prevImpl, revision: 2, stages: [matSt], works: [movedW] }, undoMatBody = H.buildGoalUndoPatch(savedMat, undoMatEntry);
+deepEqual(undoMatBody?.delete_stage_ids, [matSt.id]); equal(undoMatBody?.upsert_works?.[0].parent_work_id, null);
+
+// Consecutive undo refreshes next stack top's afterRevision to server's new revision
+activeGoalDetail = { ...mockData.draftDetail, revision: 1 }; states = []; refs = [];
+let cu = expandAll(renderDraft()); byId(cu, "plan-work-mentor-toggle-dw1").props.onChange({ target: { checked: false } }); await tick();
+activeGoalDetail = { ...mockData.draftDetail, revision: 2 };
+cu = expandAll(renderDraft()); byId(cu, "plan-work-select-dw2").props.onClick(); cu = expandAll(renderDraft()); byId(cu, "plan-pool-person-e-cheng").props.onClick(); await tick();
+activeGoalDetail = { ...mockData.draftDetail, revision: 4 };
+cu = expandAll(renderDraft()); byId(cu, "plan-undo-btn").props.onClick(); await tick();
+equal(calls.update.at(-1).expected_revision, 2);
+cu = expandAll(renderDraft()); byId(cu, "plan-undo-btn").props.onClick(); await tick();
+equal(calls.update.at(-1).expected_revision, 4);
+
+// Reviewer R2 #6 followStage dirty check
 activeGoalDetail = { ...mockData.draftDetail, works: [mockData.draftDetail.works[0], { ...mockData.draftDetail.works[1], window_start: "2026-12-21", window_end: "2027-01-01", draft_spec: { candidate_id: "e-zheng", follow_stage: false } }] };
 states = []; refs = []; byId(expandAll(renderDraft()), "plan-work-select-dw2").props.onClick(); byId(expandAll(renderDraft()), "plan-drawer-follow-stage").props.onClick();
 equal(Boolean(byId(expandAll(renderDraft()), "plan-drawer-apply-schedule")), true);

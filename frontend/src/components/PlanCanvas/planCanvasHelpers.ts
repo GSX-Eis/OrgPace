@@ -450,12 +450,20 @@ export function buildGoalUndoPatch(
   const sAllow = e ? new Set(e.sIds) : null
   const wAllow = e ? new Set(e.wIds) : null
   const hasK = (k: GoalScalarKey) => !e || e.goalKeys.includes(k)
+  const snapParentById = new Map(
+    (snap.works ?? [])
+      .filter((w) => !w.is_stage)
+      .map((w) => [w.id, w.parent_work_id ?? null]),
+  )
   const delete_stage_ids = e
     ? e.createdS.filter(
         (sid) =>
           curS.has(sid) &&
           !curWList.some(
-            (w) => w.parent_work_id === sid && !createdWSet.has(w.id),
+            (w) =>
+              w.parent_work_id === sid &&
+              !createdWSet.has(w.id) &&
+              !(wAllow?.has(w.id) && snapParentById.get(w.id) !== sid),
           ),
       )
     : []

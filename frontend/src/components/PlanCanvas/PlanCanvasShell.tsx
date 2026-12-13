@@ -6,7 +6,9 @@ import {
   Check,
   Plus,
   Sparkles,
+  TriangleAlert,
   Undo2,
+  X,
 } from "lucide-react"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -84,6 +86,11 @@ export function PlanCanvasShell({
   const qc = useQueryClient()
   const [selectedWorkId, setSelectedWorkId] = useState<string | null>(null)
   const [undoStack, setUndoStack] = useState<H.UndoEntry[]>([])
+  const [pendingNewStage, setPendingNewStage] = useState<{
+    start: string
+    end: string
+    body: GoalPatchInput
+  } | null>(null)
   const [editMode, setEditMode] = useState<"title" | "dates" | null>(null)
   const [titleVal, setTitleVal] = useState("")
   const [startVal, setStartVal] = useState("")
@@ -127,8 +134,18 @@ export function PlanCanvasShell({
         body,
       }).then((r) => r.data),
     onSuccess: async (updated, v) => {
-      if (v.isUndo) setUndoStack((s) => s.slice(0, -1))
-      else if (v.undoEntry) {
+      setPendingNewStage(null)
+      if (v.isUndo) {
+        setUndoStack((s) => {
+          const next = s.slice(0, -1)
+          if (next.length)
+            next[next.length - 1] = {
+              ...next[next.length - 1]!,
+              afterRevision: updated.revision,
+            }
+          return next
+        })
+      } else if (v.undoEntry) {
         const gk = new Set(v.undoEntry.goalKeys)
         if (updated.target_start !== v.undoEntry.prev.target_start)
           gk.add("target_start")
@@ -383,9 +400,11 @@ export function PlanCanvasShell({
         : []
     const reparent =
       imp && impId
-        ? imp.works.map((w) => H.toWorkUpsert(w, { parent_work_id: impId }))
+        ? imp.works
+            .filter((w) => !w.parent_work_id)
+            .map((w) => H.toWorkUpsert(w, { parent_work_id: impId }))
         : []
-    mutateWithUndo({
+    const body: GoalPatchInput = {
       extend_project_dates: false,
       upsert_stages: [
         ...impUpserts,
@@ -399,7 +418,13 @@ export function PlanCanvasShell({
         },
       ],
       ...(reparent.length ? { upsert_works: reparent } : {}),
-    })
+    }
+    if (window_start < detail.target_start || window_end > detail.target_end) {
+      setPendingNewStage({ start: window_start, end: window_end, body })
+      return
+    }
+    setPendingNewStage(null)
+    mutateWithUndo(body)
   }
 
   const saveTitle = () => {
@@ -588,6 +613,49 @@ export function PlanCanvasShell({
       )}
       <div className="flex flex-col gap-3 lg:flex-row lg:items-start">
         <div className="min-w-0 flex-1 space-y-3">
+          {editable && pendingNewStage && (
+            <div
+              data-testid="plan-add-stage-oob-alert"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <TriangleAlert
+                  aria-hidden="true"
+                  className="size-3.5 shrink-0"
+                />
+                {t("collab.planCanvas.stageOutOfBounds", {
+                  start: detail.target_start.slice(5),
+                  end: detail.target_end.slice(5),
+                })}
+                {` (${H.formatPlanDateRange(pendingNewStage.start, pendingNewStage.end)})`}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="plan-add-stage-extend-project-btn"
+                  onClick={() => {
+                    const b = {
+                      ...pendingNewStage.body,
+                      extend_project_dates: true,
+                    }
+                    setPendingNewStage(null)
+                    mutateWithUndo(b)
+                  }}
+                  className="rounded border border-amber-400 bg-white px-2.5 py-1 text-xs font-medium hover:bg-amber-100/60"
+                >
+                  {t("collab.planCanvas.extendProjectBtn")}
+                </button>
+                <button
+                  type="button"
+                  data-testid="plan-add-stage-cancel-btn"
+                  onClick={() => setPendingNewStage(null)}
+                  className="rounded p-1 hover:bg-amber-100"
+                >
+                  <X aria-hidden="true" className="size-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
           {(() => {
             const addLbl = t("collab.planCanvas.addStageBtn").replace(
               /^＋\s*/,
