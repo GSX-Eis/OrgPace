@@ -1908,7 +1908,7 @@ def test_nere2534_c1_c5_propose_diff_compare_confirm_and_undo(
             assert compare()["fastest"]["duration_days"] == 5
             savepoint.rollback()
 
-        # B5 #2: balanced never falls back to 85% / needs_sprint_quota candidate
+        # B5 #2: balanced never falls back to 85% / needs_sprint_quota candidate or >70% same-week stacking
         with monkeypatch.context() as m:
             person = queries.WorkCandidateOut(
                 employee_id=env.users["emp_a"][1],
@@ -1922,6 +1922,29 @@ def test_nere2534_c1_c5_propose_diff_compare_confirm_and_undo(
                 queries, "list_work_candidates", lambda *a, **k: NS(candidates=[person])
             )
             assert compare()["balanced"]["unassigned_count"] == 1
+        with db.begin_nested() as savepoint, monkeypatch.context() as m:
+            _ins(
+                db,
+                env.oid,
+                cm.CollabWork,
+                "id goal_id is_stage parent_work_id sort_order title deliverable window_start window_end allocation_percent",
+                (u(), gid, False, s1, 1, "同周协作", "", W1, W1_E, 20),
+            )
+            p_stack = queries.WorkCandidateOut(
+                employee_id=env.users["emp_a"][1],
+                display_name="A",
+                capability_status="confirmed",
+                baseline_load_percent=35,
+                projected_load_percent=55,
+                needs_sprint_quota=False,
+            )
+            m.setattr(
+                queries,
+                "list_work_candidates",
+                lambda *a, **k: NS(candidates=[p_stack]),
+            )
+            assert compare()["balanced"]["unassigned_count"] == 1
+            savepoint.rollback()
 
         cards: list[schemas.Message] = []
         # C1: propose_plan_changes & compare_plan_schedules must NOT write DB before Confirm

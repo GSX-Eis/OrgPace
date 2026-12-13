@@ -761,7 +761,7 @@ def _pick_compare_cand(
         extra = max((weekly_booked[c.employee_id].get(wk, 0) for wk in wks), default=0)
         return c.projected_load_percent + extra <= max_cap
 
-    max_cap = 80 if key == "balanced" else 100
+    max_cap = 70 if key == "balanced" else 100
     req_daily = key == "balanced"
     if hint_pid is not None:
         if hit := next(
