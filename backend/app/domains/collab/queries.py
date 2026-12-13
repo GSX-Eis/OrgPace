@@ -1581,6 +1581,17 @@ def _require_goal_creator(p: Principal) -> None:
         raise cp.CollabForbidden("仅企业管理员或部门经理可创建或编辑计划")
 
 
+def require_goal_plan_access(
+    principal: Principal, session: Session, goal_id: UUID
+) -> GoalDetail:
+    """Verify principal can view and manage the target plan."""
+    _require_goal_creator(principal)
+    detail = get_goal_detail(principal, session, goal_id, plan_scope=True)
+    if not detail.can_manage:
+        raise cp.CollabForbidden("无权操作该计划")
+    return detail
+
+
 def create_goal(
     principal: Principal,
     session: Session,

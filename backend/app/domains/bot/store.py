@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Any, Literal, cast
 from uuid import UUID
 
+from fastapi import HTTPException
 from pydantic import JsonValue
 from sqlalchemy import false, func, update
 from sqlmodel import Session, col, select
@@ -129,6 +130,31 @@ def create_session(
     return row
 
 
+def get_or_create_goal_session(
+    db: Session, principal: Principal, goal_id: UUID
+) -> BotSession:
+    if principal.employee_id is None:
+        raise BotSessionNotFound()
+    visible_employee(db, principal, principal.employee_id)
+    from app.domains.collab.queries import require_goal_plan_access
+
+    require_goal_plan_access(principal, db, goal_id)
+    row = db.exec(
+        select(BotSession)
+        .where(
+            BotSession.org_id == principal.org_id,
+            col(BotSession.employee_id) == principal.employee_id,
+            col(BotSession.channel) == "web",
+            BotSession.goal_id == goal_id,
+        )
+        .order_by(col(BotSession.last_activity_at).desc(), col(BotSession.id).desc())
+        .limit(1)
+    ).first()
+    if row is not None:
+        return row
+    return create_session(db, principal, channel="web", goal_id=goal_id)
+
+
 def get_session(
     db: Session, principal: Principal, session_id: UUID, *, lock: bool = False
 ) -> BotSession:
@@ -145,6 +171,10 @@ def get_session(
     if row is None:
         raise BotSessionNotFound()
     visible_employee(db, principal, row.employee_id)
+    if row.goal_id is not None:
+        from app.domains.collab.queries import require_goal_plan_access
+
+        require_goal_plan_access(principal, db, row.goal_id)
     return row
 
 
@@ -300,6 +330,8 @@ def list_messages(
     # when a legacy scope can actually depend on it.
     legacy_sensitive = _session_legacy_sensitive(db, session, messages, current)
     confirmed_card_ids: set[str] = set()
+    cancelled_card_ids: set[str] = set()
+    selected_plan_options: dict[str, str] = {}
     for message in messages:
         if message.role != "assistant" or not isinstance(message.payload, dict):
             continue
@@ -309,11 +341,69 @@ def list_messages(
         else:
             message.payload.pop("scope", None)
             message.payload.pop("collab_draft_payloads", None)
+            message.payload.pop("plan_patch_payloads", None)
             confirmed_id = message.payload.pop("confirmed_card_id", None)
             if isinstance(confirmed_id, str):
                 confirmed_card_ids.add(confirmed_id)
-    _refresh_request_cards(db, principal, messages, confirmed_card_ids)
+                opt_key = message.payload.pop("confirmed_option_key", None)
+                if isinstance(opt_key, str):
+                    selected_plan_options[confirmed_id] = opt_key
+            else:
+                message.payload.pop("confirmed_option_key", None)
+            cancelled_id = message.payload.pop("cancelled_card_id", None)
+            if isinstance(cancelled_id, str):
+                cancelled_card_ids.add(cancelled_id)
+    _refresh_request_cards(
+        db,
+        principal,
+        messages,
+        confirmed_card_ids,
+        cancelled_card_ids,
+        selected_plan_options,
+    )
     return messages
+
+
+def resolve_plan_patch_card(
+    db: Session,
+    principal: Principal,
+    session_id: UUID,
+    card_id: UUID,
+    *,
+    goal_id: UUID,
+) -> tuple[BotSession, dict[str, Any]]:
+    session = get_session(db, principal, session_id, lock=True)
+    if session.channel != "web":
+        raise HTTPException(
+            403, tr("计划起草与局部修改确认仅限网页端操作，请前往网页处理。")
+        )
+    if session.goal_id is not None and session.goal_id != goal_id:
+        raise HTTPException(403, tr("会话与当前计划不匹配"))
+    messages = messages_for(db, session)
+    current = session_scope(db, principal)
+    legacy_sensitive = _session_legacy_sensitive(db, session, messages, current)
+    cid_str = str(card_id)
+    target_pl: dict[str, Any] | None = None
+    for message in reversed(messages):
+        if message.role != "assistant" or not isinstance(message.payload, dict):
+            continue
+        if message.payload.get("confirmed_card_id") == cid_str or (
+            message.payload.get("cancelled_card_id") == cid_str
+        ):
+            raise HTTPException(409, tr("该确认卡已处理，请勿重复操作"))
+        if scope_shrank(
+            message.payload.get("scope"), current, legacy_sensitive=legacy_sensitive
+        ):
+            continue
+        raw_pl = message.payload.get("plan_patch_payloads")
+        if isinstance(raw_pl, dict):
+            raw_card_pl = raw_pl.get(cid_str)
+            if isinstance(raw_card_pl, dict):
+                target_pl = dict(raw_card_pl)
+                break
+    if target_pl is None:
+        raise HTTPException(404, tr("未找到该计划修改确认卡"))
+    return session, target_pl
 
 
 def _refresh_request_cards(
@@ -321,11 +411,16 @@ def _refresh_request_cards(
     principal: Principal,
     messages: list[MessagePublic],
     confirmed_card_ids: set[str] | None = None,
+    cancelled_card_ids: set[str] | None = None,
+    selected_plan_options: dict[str, str] | None = None,
 ) -> None:
     confirmed = confirmed_card_ids or set()
+    cancelled = cancelled_card_ids or set()
+    sel_opts = selected_plan_options or {}
     cards: list[tuple[UUID, dict[str, JsonValue]]] = []
     review_cards: list[tuple[UUID, dict[str, JsonValue]]] = []
     edit_cards: list[tuple[UUID, dict[str, JsonValue]]] = []
+    plan_cards: list[dict[str, JsonValue]] = []
     for message in messages:
         if message.role != "assistant" or not isinstance(message.payload, dict):
             continue
@@ -352,6 +447,8 @@ def _refresh_request_cards(
                     id_value = card.get("employee_id")
                     if isinstance(id_value, str):
                         edit_cards.append((UUID(id_value), card))
+                case "plan_change_card" | "plan_compare_card":
+                    plan_cards.append(card)
                 case _:
                     continue
     if cards:
@@ -518,6 +615,16 @@ def _refresh_request_cards(
             else:
                 seen_edit.add(emp_id)
                 card.setdefault("status", "pending")
+    for card in plan_cards:
+        cid = str(card.get("card_id", ""))
+        if cid in confirmed:
+            card["status"] = "confirmed"
+            if cid in sel_opts and card.get("type") == "plan_compare_card":
+                card["selected_key"] = sel_opts[cid]
+            card["result"] = tr("已应用到计划草稿")
+        elif cid in cancelled:
+            card["status"] = "cancelled"
+            card["result"] = tr("已取消本次修改")
 
 
 def session_scope(db: Session, principal: Principal) -> dict[str, JsonValue]:

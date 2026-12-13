@@ -23,8 +23,15 @@ def list_sessions(principal: OrgPrincipalDep, session: SessionDep) -> store.Sess
 
 
 @router.post("", status_code=201)
-def create_session(principal: OrgPrincipalDep, session: SessionDep) -> SessionCreated:
-    return SessionCreated(session_id=store.create_session(session, principal).id)
+def create_session(
+    principal: OrgPrincipalDep, session: SessionDep, goal_id: UUID | None = None
+) -> SessionCreated:
+    row = (
+        store.get_or_create_goal_session(session, principal, goal_id)
+        if goal_id is not None
+        else store.create_session(session, principal)
+    )
+    return SessionCreated(session_id=row.id)
 
 
 @router.get("/{session_id}/messages", response_model_exclude_unset=True)

@@ -15,6 +15,7 @@ from app.authz.principal import Principal
 from app.domains.bot import (
     attachments,
     collab_tools,
+    plan_tools,
     reviews,
     team_workload,
 )
@@ -103,6 +104,7 @@ TITLES = {t.name: t.description for t in TOOLS.values()} | {
 }
 COORDINATION_TITLES = {
     "coordination": "调查并模拟部门协调方案",
+    "plan_canvas_ai": "画布计划协助",
 }
 PROJECTIONS: dict[str, type[s.Projection]] = {
     "get_my_profile": s.Profile,
@@ -355,6 +357,21 @@ def definitions(
         channel == "slack" and on,
     )
     can_manage_forecast = bool(p and (p.is_org_admin or p.managed_department_ids))
+    plan_ai_tool = (
+        [
+            ToolDefinition(
+                name="plan_canvas_ai",
+                description=(
+                    "仅限网页端管理员或部门经理使用：1. draft_staged_plan 按阶段起草新计划草稿并保存；"
+                    "2. propose_plan_changes 为当前计划生成改动前后确认卡（不直接改数据库）；"
+                    "3. compare_plan_schedules 对比最快交付、不让人超负荷、多带新人三种排法。"
+                ),
+                parameters=plan_tools.PlanCanvasAiSchema.model_json_schema(),
+            )
+        ]
+        if channel == "web" and on and can_manage_forecast
+        else []
+    )
     bot_coord_functions = {
         k: v
         for k, v in BOT_COORDINATION_FUNCTIONS.items()
@@ -387,6 +404,7 @@ def definitions(
     return (
         (capacity.definitions(db, p) if db is not None and p and cap_ch else [])
         + team
+        + plan_ai_tool
         + (
             [
                 ToolDefinition(
@@ -796,6 +814,30 @@ def _call(
     refreshed_forecast: list[bool] | None = None,
 ) -> JsonValue:
     del refreshed_forecast
+    if name == "plan_canvas_ai":
+        if session.channel != "web":
+            return {
+                "error": tr("计划起草与局部修改确认仅限网页端操作，请前往网页处理。")
+            }
+        if not read_capacity_settings(p, db).enabled:
+            return {"error": tr("规划与负荷功能未开启")}
+        try:
+            return redact(
+                plan_tools.call_plan_canvas_ai(
+                    db,
+                    p,
+                    session,
+                    arguments,
+                    cards=cards,
+                    on_read=on_collab_read if on_collab_read is not None else on_read,
+                )
+            )
+        except ValidationError as exc:
+            return {"error": validation_message(exc, "工具参数不正确")}
+        except HTTPException as exc:
+            if 400 <= exc.status_code < 500:
+                return {"error": str(exc.detail)}
+            raise ModelUnavailable(code="plan_canvas_ai") from None
     if name in _LEGACY_TOP_LEVEL_TOOL_NAMES:
         if session.channel not in ("web", "feishu", "slack") or not (
             read_capacity_settings(p, db).enabled

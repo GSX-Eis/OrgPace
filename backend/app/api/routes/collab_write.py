@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Literal
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 import pydantic
@@ -20,6 +21,7 @@ from app.api.deps import SessionDep
 from app.api.routes.collab_goals import resolve_collab_draft_card
 from app.authz.deps import OrgPrincipalDep
 from app.domains import scheduling_core as sc
+from app.domains.bot import store as bot_store
 from app.domains.change_request.assignment_feedback import FeedbackInput
 from app.domains.collab import (
     commit_gate,
@@ -343,3 +345,72 @@ def put_collab_settings(
     result = collab_settings.save_collab_settings(principal, session, body)
     session.commit()
     return result
+
+
+class PlanAiApplyInput(BaseModel):
+    """Web-only confirmation or cancellation for an AI plan diff/compare card."""
+
+    model_config = ConfigDict(extra="forbid")
+    session_id: UUID
+    card_id: UUID
+    action: Literal["confirm", "cancel"] = "confirm"
+    option_key: Literal["fastest", "balanced", "mentoring"] | None = None
+    expected_revision: int | None = Field(default=None, strict=True, ge=1)
+
+
+class PlanAiApplyOut(BaseModel):
+    status: Literal["confirmed", "cancelled"]
+    goal: queries.GoalDetail | None = None
+    highlighted_work_ids: list[UUID] = Field(default_factory=list)
+
+
+@router.post("/goals/{goal_id}/ai-changes/apply")
+def apply_plan_ai_changes(
+    principal: OrgPrincipalDep,
+    session: SessionDep,
+    goal_id: UUID,
+    body: PlanAiApplyInput,
+) -> PlanAiApplyOut:
+    collab_settings.require_enabled(principal, session)
+    queries.require_goal_plan_access(principal, session, goal_id)
+    bot_sess, raw_pl = bot_store.resolve_plan_patch_card(
+        session, principal, body.session_id, body.card_id, goal_id=goal_id
+    )
+    if body.action == "cancel":
+        bot_store.append_message(
+            session,
+            bot_sess,
+            "assistant",
+            {"messages": [], "cancelled_card_id": str(body.card_id)},
+        )
+        session.commit()
+        return PlanAiApplyOut(status="cancelled")
+    if isinstance(raw_patch := raw_pl.get("patch"), dict):
+        patch_dict = dict(raw_patch)
+    elif isinstance(raw_opts := raw_pl.get("options"), dict):
+        if body.option_key is None or not isinstance(
+            sel := raw_opts.get(body.option_key), dict
+        ):
+            raise HTTPException(422, tr("请选择有效的排法方案后再确认"))
+        patch_dict = dict(sel)
+    else:
+        raise HTTPException(404, tr("未找到可应用的计划修改数据"))
+    patch_in = queries.GoalPatchInput.model_validate(patch_dict)
+    if (
+        body.expected_revision is not None
+        and patch_in.expected_revision is not None
+        and body.expected_revision != patch_in.expected_revision
+    ):
+        raise HTTPException(409, tr("计划已被更新，请让 AI 重新生成修改确认卡"))
+    updated = queries.update_goal(principal, session, goal_id, patch_in)
+    confirm_payload: dict[str, JsonValue] = {
+        "messages": [],
+        "confirmed_card_id": str(body.card_id),
+    }
+    if body.option_key is not None:
+        confirm_payload["confirmed_option_key"] = body.option_key
+    bot_store.append_message(session, bot_sess, "assistant", confirm_payload)
+    session.commit()
+    raw_hl = raw_pl.get("highlighted_work_ids")
+    hl_ids = [UUID(str(x)) for x in raw_hl] if isinstance(raw_hl, list) else []
+    return PlanAiApplyOut(status="confirmed", goal=updated, highlighted_work_ids=hl_ids)

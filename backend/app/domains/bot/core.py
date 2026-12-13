@@ -59,6 +59,14 @@ def _save(
     }
     if draft_payloads:
         payload["collab_draft_payloads"] = draft_payloads
+    plan_payloads: dict[str, JsonValue] = {
+        str(m.card_id): m._plan_patch_payload
+        for m in messages
+        if isinstance(m, (s.PlanChangeCard, s.PlanCompareCard))
+        and m._plan_patch_payload is not None
+    }
+    if plan_payloads:
+        payload["plan_patch_payloads"] = plan_payloads
     if scope is None and principal is not None:
         scope = store.session_scope(db, principal)
     if scope is not None:

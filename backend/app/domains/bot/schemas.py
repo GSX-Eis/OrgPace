@@ -355,6 +355,51 @@ class QuestionCard(Question):
     actions: list[Literal["answer_question"]]
 
 
+class PlanDiffItem(BaseModel):
+    label: str
+    before: str
+    after: str
+    work_id: UUID | None = None
+
+
+class PlanChangeCard(BaseModel):
+    type: Literal["plan_change_card"] = "plan_change_card"
+    card_id: UUID = Field(default_factory=uuid4)
+    goal_id: UUID
+    title: str
+    diffs: list[PlanDiffItem]
+    before_end_date: date | None = None
+    after_end_date: date | None = None
+    affected_people: list[str] = Field(default_factory=list)
+    target_work_id: UUID | None = None
+    status: Literal["pending", "confirmed", "cancelled", "stale"] = "pending"
+    result: str | None = None
+    _plan_patch_payload: dict[str, JsonValue] | None = PrivateAttr(default=None)
+
+
+class PlanCompareOption(BaseModel):
+    key: Literal["fastest", "balanced", "mentoring"]
+    label: str
+    duration_days: int
+    peak_load_percent: int | None = None
+    mentor_pair_count: int = 0
+    unassigned_count: int = 0
+    summary: str
+    differences: list[str] = Field(default_factory=list)
+
+
+class PlanCompareCard(BaseModel):
+    type: Literal["plan_compare_card"] = "plan_compare_card"
+    card_id: UUID = Field(default_factory=uuid4)
+    goal_id: UUID
+    title: str
+    options: list[PlanCompareOption]
+    selected_key: Literal["fastest", "balanced", "mentoring"] | None = None
+    status: Literal["pending", "confirmed", "cancelled", "stale"] = "pending"
+    result: str | None = None
+    _plan_patch_payload: dict[str, JsonValue] | None = PrivateAttr(default=None)
+
+
 Message = Annotated[
     TextMessage
     | PreviewCard
@@ -364,7 +409,9 @@ Message = Annotated[
     | ProfileEditCard
     | CapacityCard
     | FeasibilityCard
-    | PlanCard,
+    | PlanCard
+    | PlanChangeCard
+    | PlanCompareCard,
     Field(discriminator="type"),
 ]
 
