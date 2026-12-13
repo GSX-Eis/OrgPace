@@ -221,7 +221,7 @@ equal(txt(find(tree, (e) => e.props?.role === "alert")).includes(i18n.t("collab.
     const frontendDir = path.resolve(import.meta.dirname, "../../..")
     const script = `import { mock } from "bun:test"; import { deepEqual, equal } from "node:assert/strict";
 const [realReact, realRq] = await Promise.all([import("react"), import("@tanstack/react-query")]);
-let states = [], si = 0, detailKeyLog = [], detailQueryFn = null;
+let states = [], si = 0, detailKeyLog = [], detailQueryFn = null, planScopeState = undefined;
 mock.module("react", () => ({ ...realReact, useState: (init) => { const i = si++; if (!(i in states)) states[i] = typeof init === "function" ? init() : init; return [states[i], (v) => { states[i] = typeof v === "function" ? v(states[i]) : v }]; }, useId: () => "id", useRef: (v) => ({ current: v }) }));
 const st = { sched: null, dep: null, goals: [{ id: "g1", title: "Q4 Goal", status: "active", can_manage: true, target_start: "2026-12-01", target_end: "2026-12-14", plan_goal_id: "pg1" }], pendingPatches: [{ id: "p1" }], ganttPending: false, ganttErr: false, failDetailsFor: new Set() };
 const detail = { id: "g1", title: "Q4 Goal", status: "active", can_manage: true, target_start: "2026-12-01", target_end: "2026-12-14", plan_goal_id: "pg1", works: [{ id: "w1", title: "Core API", work_kind: "execution", window_start: "2026-12-01", window_end: "2026-12-10", status: "open" }], commitments: [], relations: [] };
@@ -240,7 +240,10 @@ mock.module("@tanstack/react-query", () => ({ ...realRq, useQueryClient: () => (
   if (k[2] === "gantt" && k[3] === "schedule") return { isPending: Boolean(st.ganttPending), isError: Boolean(st.ganttErr), data: st.sched, refetch: () => {} };
   if (k[2] === "gantt" && k[3] === "dependency") return { isPending: Boolean(st.ganttPending), isError: Boolean(st.ganttErr), data: st.dep, refetch: () => {} };
   if (k[2] === "patches") return { isPending: false, isError: false, isSuccess: true, data: k[4] ? st.pendingPatches : [] };
-  if (k[2] === "goals") return { isPending: false, isError: false, data: st.goals, refetch: () => {} };
+  if (k[2] === "goals") {
+    if (k[3] === "plan-scope" && planScopeState) return planScopeState;
+    return { isPending: false, isError: false, status: "success", isFetching: false, data: st.goals, refetch: () => {} };
+  }
   if (k[2] === "dispatch-overview") return { isPending: false, isError: false, data: { project_loads: [], suggestions: [] }, refetch: () => {} };
   if (k[2] === "dispatch-audits") return { isPending: false, isError: false, data: { items: [], count: 0 }, refetch: () => {} };
   return { isPending: false, isError: false, data: [] };
@@ -315,6 +318,13 @@ const wg = find(legWb, (e) => e.type === WeeklyGantt);
 find(wg.props.toolbarFilterSlot, (e) => e.props?.["aria-label"] === i18n.t("collab.commandCenter.clearContext")).props.onClick();
 find(legWb, (e) => e.type === BlockerDetailDrawer).props.onGoToPlanGoal("g1", "p1");
 deepEqual([navLog[0]?.to, navLog[0]?.search, navLog[1]?.to], ["/plan/schedule", undefined, "/plan/goal/$goalId"]);
+for (const [status, isFetching, expected] of [["success", false, true], ["success", true, false], ["error", false, false]]) {
+  planScopeState = { data: [{ id: "p1" }], status, isFetching, isPending: false, isSuccess: status === "success", isError: status === "error" };
+  si = 0; states = [];
+  const tree = CollabWorkbench({ orgId: "o1", focusedProjectId: "p1", onSearchChange: () => {} });
+  equal(find(tree, (e) => e.type === BlockerDetailDrawer).props.visibleCanvasProjectIds.has("p1"), expected);
+}
+planScopeState = undefined;
 
 // B1: same-route deep-link overrides open local drawer, resets list mode, syncs requestedSubpanel, opens standalone workId & prevents stale row from hijacking focused project
 states = []; si = 0;

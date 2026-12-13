@@ -658,9 +658,10 @@ export function CollabWorkbench({
         })
       ).data,
   })
-  const visibleCanvasProjectIds = new Set(
-    (planScopeGoalsQ.data ?? []).map((g) => g.id),
-  )
+  const visibleCanvasProjectIds =
+    planScopeGoalsQ.status === "success" && !planScopeGoalsQ.isFetching
+      ? new Set((planScopeGoalsQ.data ?? []).map((g) => g.id))
+      : new Set<string>()
   const planGoalsQuery = useQuery({
     queryKey: planKeys.tree(orgId),
     queryFn: async () => (await CollabService.listPlanGoals({ path })).data,
