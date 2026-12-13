@@ -1824,7 +1824,7 @@ def test_plan_candidates_available_pool_and_mentoring(
         db.flush()
         for wid, gid, ttl, wend, pct, kw in (
             (sec_wid, sec_gid, "秘密跨部门核心任务", W2_E, 20, {}),
-            (st_id, pg, "阶段1", W2_E, 0, {"is_stage": True, "stage_goal": "验证"}),
+            (st_id, pg, "阶段1", W2_E, None, {"is_stage": True, "stage_goal": "验证"}),
         ):
             db.add(
                 W(
