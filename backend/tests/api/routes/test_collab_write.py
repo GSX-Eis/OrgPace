@@ -23,6 +23,7 @@ from app.domains.change_request.models import ProfileChangeRequest
 from app.domains.collab import models as cm
 from app.domains.collab.tracking import refresh_tracking_for_org
 from app.domains.evidence import models as em
+from app.domains.inbox.models import InboxItem, InboxTargetType
 from app.domains.org import models as om
 from app.domains.profile.models import ProfileVersion
 from app.domains.work.models import Task
@@ -984,4 +985,331 @@ def test_b2_patch_group_routes_and_privacy(
         for gid in gids:
             if gid not in (env.gm, env.gr, env.gr2):
                 db.exec(cm.CollabGoal.__table__.delete().where(cm.CollabGoal.id == gid))  # type: ignore[attr-defined]
+        db.commit()
+
+
+def test_publish_plan_c1_to_c6_and_inbox_invitation(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    _mode(db, env.oid, "direct_consent")
+    r_set = _q(db, CS, org_id=env.oid)[0]
+    r_set.visibility_mode = cap.VisibilityMode.OPEN
+    db.add(r_set)
+    db.commit()
+
+    b1, b2, b3, ea = (env.eid[k] for k in ("emp_b1", "emp_b2", "emp_b3", "emp_a"))
+    gids, pids = list[UUID](), list[UUID]()
+    w2_s, w2_e = W2.isoformat(), W2_E.isoformat()
+
+    def post(r: str, p: str, js: object = None):
+        return _call(client, env, r, "post", p, js)
+
+    def get(r: str, p: str):
+        return _call(client, env, r, "get", p)
+
+    def ib_of(r: str):
+        return client.get(f"/api/v1/orgs/{env.oid}/me/inbox", headers=env.h[r]).json()[
+            "data"
+        ]
+
+    def ib_det(r: str, iid: str):
+        return client.get(
+            f"/api/v1/orgs/{env.oid}/me/inbox/{iid}", headers=env.h[r]
+        ).json()
+
+    def c_goal(role: str, ttl: str) -> str:
+        r = post(
+            role,
+            "/goals",
+            {
+                "title": ttl,
+                "description": "目标说明",
+                "target_start": w2_s,
+                "target_end": w2_e,
+            },
+        )
+        assert r.status_code == 201
+        gid = str(r.json()["id"])
+        gids.append(UUID(gid))
+        return gid
+
+    def p_goal(role: str, gid: str, body: dict[str, Any]) -> None:
+        assert (
+            _call(client, env, role, "patch", f"/goals/{gid}", body).status_code == 200
+        )
+
+    def wk(
+        wid: str,
+        ttl: str,
+        pct: int = 20,
+        pid: str | None = None,
+        eid: UUID | None = None,
+        **extra: Any,
+    ) -> dict[str, Any]:
+        d: dict[str, Any] = {
+            "id": wid,
+            "title": ttl,
+            "window_start": w2_s,
+            "window_end": w2_e,
+            "allocation_percent": pct,
+        }
+        if pid:
+            d["parent_work_id"] = pid
+        if eid:
+            d["draft_spec"] = {"candidate_id": str(eid), **extra}
+        return d
+
+    def dec(role: str, pid: str, d: str, **kw: Any):
+        return post(role, f"/patches/{pid}/decide", {"decision": d, **kw})
+
+    try:
+        # 1. C5 + C6 + elastic gate + cross-dept badge + mentor
+        g1 = c_goal("mgr_b", "发布闭环测试")
+        s1_id, w_over_id, w_el_id, w_ok_id, w_gap_id = (str(u()) for _ in range(5))
+        p_goal(
+            "mgr_b",
+            g1,
+            {
+                "upsert_stages": [
+                    {
+                        "id": s1_id,
+                        "title": "做出小样",
+                        "stage_goal": "能给采购演示的小样",
+                        "window_start": w2_s,
+                        "window_end": w2_e,
+                        "sort_order": 0,
+                    }
+                ],
+                "upsert_works": [
+                    wk(w_over_id, "超负荷项", 90, s1_id, b1),
+                    wk(w_el_id, "赶工项", 60, s1_id, b2),
+                    wk(
+                        w_ok_id,
+                        "带教项",
+                        20,
+                        s1_id,
+                        b3,
+                        mentor_employee_id=str(ea),
+                        mentor_days_per_week=0.5,
+                        mentor_checked=True,
+                    ),
+                    wk(w_gap_id, "采购验收", 20, s1_id),
+                ],
+            },
+        )
+        pv1 = post("mgr_b", f"/goals/{g1}/publish-preview", {}).json()
+        assert (
+            pv1["can_publish"] is False
+            and pv1["blocked_over_100"] is True
+            and pv1["needs_elastic_confirm"] is True
+        )
+        assert [x["work_id"] for x in pv1["unassigned_works"]] == [w_gap_id]
+        mentor_inv = next(
+            x for x in pv1["invitations"] if x["role_in_work"] == "mentor"
+        )
+        assert (
+            mentor_inv["mentee_name"] == "B员工3"
+            and mentor_inv["cross_department"] is True
+        )
+        # C5: >100% hard blocked; then fix -> 71-100% blocked unless allow_elastic=True
+        assert post(
+            "mgr_b",
+            f"/goals/{g1}/publish",
+            {"rejection_mode": "vacate_one", "allow_elastic": True},
+        ).status_code in (409, 422)
+        assert get("mgr_b", f"/goals/{g1}").json()["status"] == "draft"
+        p_goal("mgr_b", g1, {"upsert_works": [wk(w_over_id, "常规项1", 40, s1_id, b1)]})
+        assert (
+            post(
+                "mgr_b",
+                f"/goals/{g1}/publish",
+                {"rejection_mode": "vacate_one", "allow_elastic": False},
+            ).status_code
+            == 422
+        )
+
+        # C6 + C3: vacate_one publish succeeds with unassigned w_gap + 4 invitees
+        pub_ok = post(
+            "mgr_b",
+            f"/goals/{g1}/publish",
+            {"rejection_mode": "vacate_one", "allow_elastic": True},
+        )
+        assert pub_ok.status_code == 200, pub_ok.text
+        pub_j = pub_ok.json()
+        assert pub_j["goal"]["status"] == "active" and pub_j["unassigned_work_ids"] == [
+            w_gap_id
+        ]
+        assert all(w["draft_spec"] is None for w in pub_j["goal"]["works"])
+        assert len(pub_j["patches"]) == 4 and all(
+            p["patch_group_id"] is None for p in pub_j["patches"]
+        )
+        pids.extend(UUID(p["id"]) for p in pub_j["patches"])
+        by_key = {
+            (c["work_id"], c.get("role_in_work") or "mentor"): p["id"]
+            for p in pub_j["patches"]
+            for o in p["ops"]
+            if o.get("op") == "upsert_commitment" and (c := o.get("commitment"))
+        }
+        p_b1, p_b2, p_b3, p_m = (
+            by_key[(w_over_id, "execution")],
+            by_key[(w_el_id, "execution")],
+            by_key[(w_ok_id, "execution")],
+            by_key[(w_ok_id, "mentor")],
+        )
+
+        # C1 + adjust-request
+        for r in ("mgr_b", "admin", "owner"):
+            assert dec(r, p_b1, "approved").status_code == 403
+        assert (
+            post(
+                "mgr_b", f"/patches/{p_b1}/adjust-request", {"message": "代发"}
+            ).status_code
+            == 403
+        )
+        adj = post(
+            "emp_b1",
+            f"/patches/{p_b1}/adjust-request",
+            {"message": "希望下周再开始", "suggested_days_per_week": 1.5},
+        )
+        assert adj.status_code == 200 and adj.json()["status"] == "pending"
+        assert any("希望下周再开始" in it["message"] for it in ib_of("mgr_b"))
+
+        # InboxDetail.collab_invitation projection
+        b1_ib = next(it for it in ib_of("emp_b1") if it.get("target_id") == p_b1)
+        inv = ib_det("emp_b1", b1_ib["id"])["collab_invitation"]
+        assert (
+            inv["goal_title"] == "发布闭环测试"
+            and inv["can_decide"]
+            and inv["items"][0]["stage_index"] == 1
+        )
+        assert (
+            inv["items"][0]["stage_goal"] == "能给采购演示的小样"
+            and inv["current_percent"] == 20
+            and inv["after_percent"] == 60
+        )
+        b3_ib = next(it for it in ib_of("emp_b3") if it.get("target_id") == p_b3)
+        assert (
+            ib_det("emp_b3", b3_ib["id"])["collab_invitation"]["items"][0][
+                "mentor_name"
+            ]
+            == "A员工"
+        )
+
+        # C2 + C3: private rejection
+        sec = "近期身体不适需就医_SECRET_2535"
+        assert (
+            dec("emp_b1", p_b1, "rejected", reason=sec).json()["fail_reason"]
+            == "not_reached"
+        )
+        assert (
+            ib_det("emp_b1", b1_ib["id"])["collab_invitation"]["my_rejection_reason"]
+            == sec
+        )
+        for r in ("mgr_b", "admin", "emp_b2"):
+            assert sec not in get(r, f"/patches/{p_b1}").text
+        assert all(
+            sec not in str(a.details)
+            for a in db.exec(
+                select(AuditEvent).where(
+                    AuditEvent.org_id == env.oid, AuditEvent.target_id == p_b1
+                )
+            ).all()
+        )
+        for rk, pid_x in (("emp_b2", p_b2), ("emp_b3", p_b3), ("emp_a", p_m)):
+            assert dec(rk, pid_x, "approved").json()["status"] == "committed"
+        assert (
+            len(_q(db, CC, goal_id=UUID(g1))) == 3
+            and _q(db, CC, work_id=UUID(w_over_id)) == []
+        )
+
+        # 2. C4: all_or_nothing rollback
+        g2 = c_goal("mgr_b", "全员同意才开始")
+        wa_id, wb_id, wc_id = (str(u()) for _ in range(3))
+        p_goal(
+            "mgr_b",
+            g2,
+            {
+                "upsert_works": [
+                    wk(wid, nm, 10, eid=eid)
+                    for wid, nm, eid in (
+                        (wa_id, "项A", b1),
+                        (wb_id, "项B", b2),
+                        (wc_id, "项C", b3),
+                    )
+                ]
+            },
+        )
+        aon_r = post(
+            "mgr_b",
+            f"/goals/{g2}/publish",
+            {"rejection_mode": "all_or_nothing", "allow_elastic": True},
+        )
+        assert aon_r.status_code == 200, aon_r.text
+        aon_j = aon_r.json()
+        assert aon_j["goal"]["status"] == "draft" and aon_j["patch_group_id"]
+        pids.extend(UUID(p["id"]) for p in aon_j["patches"])
+        aon_by_w = {
+            c["work_id"]: p["id"]
+            for p in aon_j["patches"]
+            for o in p["ops"]
+            if o.get("op") == "upsert_commitment" and (c := o.get("commitment"))
+        }
+        pa, pb = aon_by_w[wa_id], aon_by_w[wb_id]
+        r_pa = dec("emp_b1", pa, "approved")
+        assert r_pa.status_code == 200 and r_pa.json()["status"] == "pending"
+        r_pb = dec("emp_b2", pb, "rejected", reason="个人原因_AON")
+        assert r_pb.status_code == 200 and r_pb.json()["status"] == "failed"
+        grp = get("mgr_b", f"/patch-groups/{aon_j['patch_group_id']}").json()
+        assert grp["status"] == "failed" and all(
+            p["status"] == "failed" and p["fail_reason"] == "not_reached"
+            for p in grp["patches"]
+        )
+        assert "个人原因_AON" not in str(grp) and _q(db, CC, goal_id=UUID(g2)) == []
+
+        # 3. Unknown workload self-fill on approval
+        g3 = c_goal("admin", "忙闲未知补填")
+        p_goal("admin", g3, {"upsert_works": [wk(str(u()), "未知忙闲项", 40, eid=ea)]})
+        pu_id = post(
+            "admin", f"/goals/{g3}/publish", {"rejection_mode": "vacate_one"}
+        ).json()["patches"][0]["id"]
+        pids.append(UUID(pu_id))
+        ea_ib = next(it for it in ib_of("emp_a") if it.get("target_id") == pu_id)
+        assert (
+            ib_det("emp_a", ea_ib["id"])["collab_invitation"]["workload_unknown"]
+            is True
+        )
+        assert (
+            dec("emp_a", pu_id, "approved", self_workload_percent=50).status_code == 409
+        )
+        assert (
+            dec("emp_a", pu_id, "approved", self_workload_percent=20).json()["status"]
+            == "committed"
+        )
+        assert (
+            _q(db, CWk, org_id=env.oid, employee_id=ea, week_start=W2)[0].other_percent
+            == 20
+        )
+    finally:
+        db.exec(
+            CWk.__table__.delete().where(CWk.org_id == env.oid, CWk.employee_id == ea)
+        )  # type: ignore[attr-defined]
+        if pids:
+            db.exec(
+                InboxItem.__table__.delete().where(
+                    InboxItem.org_id == env.oid,
+                    InboxItem.target_type == InboxTargetType.COLLAB_PATCH,
+                    InboxItem.target_id.in_(pids),
+                )
+            )  # type: ignore[attr-defined]
+            for tbl, col_f in (
+                (CC, CC.source_patch_id),
+                (cm.CollabPatchApproval, cm.CollabPatchApproval.patch_id),
+                (CP, CP.id),
+            ):
+                db.exec(tbl.__table__.delete().where(col_f.in_(pids)))  # type: ignore[attr-defined]
+        for gid in gids:
+            for m in (CC, cm.CollabRelation, cm.CollabWork):
+                db.exec(m.__table__.delete().where(m.goal_id == gid))  # type: ignore[attr-defined]
+            db.exec(cm.CollabGoal.__table__.delete().where(cm.CollabGoal.id == gid))  # type: ignore[attr-defined]
+        _mode(db, env.oid, "manager_routed")
         db.commit()
