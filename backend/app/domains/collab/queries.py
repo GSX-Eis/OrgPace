@@ -6,7 +6,7 @@ import re
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from hashlib import sha256
 from typing import Any, Literal, cast
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
@@ -23,6 +23,11 @@ from app.domains import scheduling_core as sc
 from app.domains.audit.models import ActorKind
 from app.domains.audit.service import record_audit
 from app.domains.base import utc_now
+from app.domains.capability.models import (
+    CapabilityDefinition,
+    CapabilitySchemaVersion,
+    SchemaStatus,
+)
 from app.domains.capacity.models import CapacitySetting
 from app.domains.capacity.settings import require_enabled
 from app.domains.collab import commit_gate, feedback, graph_store, outputs, patch_codec
@@ -176,6 +181,7 @@ class GoalPatchInput(BaseModel):
     target_start: date | None = None
     target_end: date | None = None
     rejection_mode: Literal["vacate_one", "all_or_nothing"] | None = None
+    expected_revision: int | None = Field(default=None, strict=True, ge=1)
     extend_project_dates: bool = False
     upsert_stages: list[StageUpsertInput] = []
     delete_stage_ids: list[UUID] = []
@@ -444,6 +450,91 @@ class DraftCardOut(_Out):
     submittable: bool = True
     is_group: bool = False
     members: tuple[DraftCardMemberOut, ...] = ()
+
+
+class MentorRecommendationOut(_Out):
+    mentor_employee_id: UUID
+    mentor_name: str
+    mentor_days_per_week: float = 0.5
+    mentor_checked: bool = True
+    cross_department: bool = False
+
+
+class WorkCandidateOut(_Out):
+    employee_id: UUID
+    display_name: str
+    department_id: UUID | None = None
+    department_name: str | None = None
+    cross_department: bool = False
+    requires_manager_approval: bool = False
+    approver_manager_name: str | None = None
+    capability_status: Literal["confirmed", "tentative", "unverified", "none"]
+    capability_level: str | None = None
+    evidence_count: int = 0
+    no_recent_record: bool = False
+    needs_mentoring: bool = False
+    default_mentor: MentorRecommendationOut | None = None
+    availability_unknown: bool = False
+    baseline_load_percent: int | None = None
+    projected_load_percent: int | None = None
+    regular_cap_percent: int | None = None
+    elastic_cap_percent: int | None = None
+    free_days_per_week: float | None = None
+    needs_sprint_quota: bool = False
+    blocked_over_100: bool = False
+    overload_reason: str | None = None
+    reason_summary: str = ""
+    recommended: bool = False
+
+
+class WorkCandidatesOut(_Out):
+    work_id: UUID
+    work_title: str
+    stage_title: str | None = None
+    window_start: date
+    window_end: date
+    allocation_percent: int
+    required_capability_names: tuple[str, ...] = ()
+    recommended: tuple[WorkCandidateOut, ...] = ()
+    candidates: tuple[WorkCandidateOut, ...] = ()
+
+
+class AvailablePersonOut(_Out):
+    employee_id: UUID
+    display_name: str
+    department_id: UUID | None = None
+    department_name: str | None = None
+    cross_department: bool = False
+    requires_manager_approval: bool = False
+    approver_manager_name: str | None = None
+    free_percent: int
+    free_days_per_week: float
+    baseline_load_percent: int | None = None
+    regular_cap_percent: int | None = None
+
+
+class WorkDraftAssessmentOut(_Out):
+    work_id: UUID
+    candidate_id: UUID | None = None
+    candidate_name: str | None = None
+    availability_unknown: bool = False
+    baseline_load_percent: int | None = None
+    projected_load_percent: int | None = None
+    needs_sprint_quota: bool = False
+    blocked_over_100: bool = False
+    overload_reason: str | None = None
+    cross_department: bool = False
+    approver_manager_name: str | None = None
+    needs_mentoring: bool = False
+    default_mentor: MentorRecommendationOut | None = None
+
+
+class AvailablePeopleOut(_Out):
+    goal_id: UUID
+    window_start: date
+    window_end: date
+    people: tuple[AvailablePersonOut, ...] = ()
+    work_assessments: dict[UUID, WorkDraftAssessmentOut] = Field(default_factory=dict)
 
 
 def _setup(p: Principal, db: Session, oid: UUID | None) -> cp.VisibilityMode:
@@ -1551,7 +1642,7 @@ def _upsert_node(
     gid: UUID,
     w_map: dict[UUID, cm.CollabWork],
     item: StageUpsertInput | WorkUpsertInput,
-) -> None:
+) -> cm.CollabWork:
     is_st = isinstance(item, StageUpsertInput)
     if item.window_end < item.window_start or not (ttl := item.title.strip()):
         raise HTTPException(status_code=422, detail="名称或起止日期无效")
@@ -1581,6 +1672,7 @@ def _upsert_node(
         row = ex
     w_map[row.id] = row
     db.add(row)
+    return row
 
 
 def _delete_work_subtree(
@@ -1675,6 +1767,8 @@ def update_goal(
             status_code=409,
             detail="该计划已存在正式提交或协作承诺，不可作为草稿直接修改或删除",
         )
+    if body.expected_revision is not None and goal.revision != body.expected_revision:
+        raise HTTPException(status_code=409, detail="计划已被其他人更新，请刷新后重试")
     if body.title is not None:
         if not (t := body.title.strip()):
             raise HTTPException(status_code=422, detail="计划名称不能为空")
@@ -1687,17 +1781,53 @@ def update_goal(
         raise HTTPException(status_code=422, detail="结束日期不能早于开始日期")
     wq = select(CW).where(CW.org_id == oid, CW.goal_id == goal_id).with_for_update()
     w_map = {w.id: w for w in session.exec(wq).all()}
-    _delete_work_subtree(
-        session, oid, w_map, set(body.delete_stage_ids), set(body.delete_work_ids)
-    )
+    del_sids, del_wids = set(body.delete_stage_ids), set(body.delete_work_ids)
+    gone_ids = del_sids | del_wids
+    if gone_ids:
+        detached = False
+        for uw in body.upsert_works:
+            if (
+                uw.id is not None
+                and uw.id not in gone_ids
+                and uw.parent_work_id not in gone_ids
+                and uw.parent_work_id != uw.id
+                and (ex_w := w_map.get(uw.id)) is not None
+                and ex_w.parent_work_id != uw.parent_work_id
+            ):
+                # Detach moved works temporarily before subtree delete; _upsert_node sets final parent.
+                ex_w.parent_work_id = None
+                session.add(ex_w)
+                detached = True
+        if detached:
+            session.flush()
+    _delete_work_subtree(session, oid, w_map, del_sids, del_wids)
     nodes: Sequence[StageUpsertInput | WorkUpsertInput] = [
         *body.upsert_stages,
         *body.upsert_works,
     ]
+    spec_rows: list[cm.CollabWork] = []
     with session.no_autoflush:
         for item in nodes:
-            _upsert_node(session, oid, goal_id, w_map, item)
+            row = _upsert_node(session, oid, goal_id, w_map, item)
+            if (
+                isinstance(item, WorkUpsertInput)
+                and "draft_spec" in item.model_fields_set
+                and item.draft_spec is not None
+            ):
+                spec_rows.append(row)
         _validate_work_tree(w_map)
+    if new_ids := {w.id for w in w_map.values() if w in session.new}:
+        if deferred := [
+            (w, w.parent_work_id) for w in w_map.values() if w.parent_work_id in new_ids
+        ]:
+            # Insert newly created parent stages/works before linking child rows to them.
+            for w, _ in deferred:
+                w.parent_work_id = None
+            session.flush()
+            for w, pid in deferred:
+                w.parent_work_id = pid
+    if spec_rows:
+        _sync_draft_mentors(principal, session, vis, emps, w_map, spec_rows)
     stages = [s for s in w_map.values() if s.is_stage]
     bad = [
         {
@@ -2866,24 +2996,21 @@ def get_draft_card(
             mg.title if mg is not None else (mng.title if mng is not None else "")
         )
         mrn = rm.get("note")
+        m_note = sanitize_collab_display(
+            mrn if isinstance(mrn, str) else _decode_note(mraw)
+        )
         m_outs.append(
             DraftCardMemberOut(
                 goal_id=mg.id if mg else None,
                 goal_title=mt,
                 new_goal=sanitize_new_goal(mng) if mng is not None else None,
                 ops=sanitize_public_ops(m_ops),
-                note=sanitize_collab_display(
-                    mrn if isinstance(mrn, str) else _decode_note(mraw)
-                ),
+                note=m_note,
             )
         )
 
-    ls, rn, rel, ct = (
-        [sanitize_collab_display(s) for s in _card_summary_lines(card, args)],
-        args.get("note"),
-        args.get("allow_elastic"),
-        card.get("title"),
-    )
+    ls = [sanitize_collab_display(s) for s in _card_summary_lines(card, args)]
+    rn, rel, ct = args.get("note"), args.get("allow_elastic"), card.get("title")
     el = rel if type(rel) is bool else any_el
     m0 = m_outs[0]
     g_title = sanitize_collab_display(
@@ -2910,4 +3037,954 @@ def get_draft_card(
         submittable=submittable,
         is_group=is_grp,
         members=tuple(m_outs) if is_grp else (),
+    )
+
+
+def _opt_str_uuid(raw: object) -> UUID | None:
+    return commit_gate._opt_uuid(raw) if isinstance(raw, str) else None
+
+
+def _opt_date(raw: object, default: date) -> date:
+    if isinstance(raw, date) and not isinstance(raw, datetime):
+        return raw
+    try:
+        return date.fromisoformat(raw) if isinstance(raw, str) else default
+    except ValueError:
+        return default
+
+
+def _spec_assignment_rows(
+    w: cm.CollabWork,
+) -> list[tuple[UUID, int, date, date, str]]:
+    sp = w.draft_spec if isinstance(w.draft_spec, Mapping) else {}
+    asgs = sp.get("assignments")
+    if not isinstance(asgs, list):
+        return []
+    def_pct = w.allocation_percent if w.allocation_percent is not None else 20
+    rows: list[tuple[UUID, int, date, date, str]] = []
+    for it in asgs:
+        if (
+            not isinstance(it, Mapping)
+            or (eid := _opt_str_uuid(it.get("employee_id"))) is None
+        ):
+            continue
+        rp = it.get("allocation_percent")
+        pct = (
+            rp
+            if isinstance(rp, int) and not isinstance(rp, bool) and 1 <= rp <= 100
+            else def_pct
+        )
+        sd = _opt_date(it.get("start_date"), w.window_start)
+        ed = max(sd, _opt_date(it.get("end_date"), w.window_end))
+        rows.append((eid, pct, sd, ed, str(it.get("role_in_work") or "execution")))
+    return rows
+
+
+def _spec_candidate_id(w: cm.CollabWork) -> UUID | None:
+    if not isinstance(sp := w.draft_spec, Mapping):
+        return None
+    if (cid := _opt_str_uuid(sp.get("candidate_id"))) is not None:
+        return cid
+    rows = _spec_assignment_rows(w)
+    return next(
+        (eid for eid, _, _, _, role in rows if role == "execution"),
+        rows[0][0] if rows else None,
+    )
+
+
+def _work_reqs(w: cm.CollabWork) -> list[sc.CapabilityRequirement]:
+    raw = [
+        sc.CapabilityRequirement(
+            str(r["key"]),
+            str(r.get("minimum_level") or ""),
+            bool(r.get("required", True)),
+        )
+        for r in (w.required_capabilities or ())
+        if isinstance(r, Mapping) and r.get("key")
+    ]
+    req = [r for r in raw if r.required]
+    return req or raw
+
+
+def _emp_window_load(
+    g: sc.WorldGraph,
+    eid: UUID,
+    ws_d: date,
+    we_d: date,
+    req_alloc: int,
+    exclude_wid: UUID | None,
+    draft_loads: Mapping[tuple[UUID, UUID, date], int],
+    *,
+    req_wk_loads: Mapping[date, int] | None = None,
+    extra_base_wks: Mapping[date, int] | None = None,
+) -> tuple[bool, int | None, int | None, int, int, int, bool, bool, float | None]:
+    wks = (
+        tuple(sorted(req_wk_loads))
+        if req_wk_loads
+        else (sc.iter_weeks(ws_d, we_d) or (sc.week_start(ws_d),))
+    )
+    pnode = g.person(str(eid))
+    avail = {wa.week_start: wa for wa in pnode.weekly_availability} if pnode else {}
+    cmt_wk: dict[date, int] = defaultdict(int)
+    ex_s = str(exclude_wid) if exclude_wid else None
+    for c in g.all_commitments(str(eid)):
+        if (
+            c.end_date >= c.start_date
+            and c.allocation_percent > 0
+            and c.work_id != ex_s
+        ):
+            for wk in sc.iter_weeks(c.start_date, c.end_date):
+                cmt_wk[wk] += c.allocation_percent
+    for (deid, dwid, dwk), dpct in draft_loads.items():
+        if deid == eid and dwid != exclude_wid:
+            cmt_wk[dwk] += dpct
+    unk, blk, need_sp = False, False, False
+    known_base, known_proj, regs, els, frees = [], [], [], [], []
+    for wk in wks:
+        wa = avail.get(wk)
+        other, _ = wa.effective_other() if wa is not None else (None, False)
+        ext = wa.external_committed_percent if wa is not None else 0
+        extra = extra_base_wks.get(wk, 0) if extra_base_wks else 0
+        req_wk = req_wk_loads.get(wk, req_alloc) if req_wk_loads else req_alloc
+        reg = wa.effective_regular_cap() if wa is not None else 70
+        el = wa.effective_elastic_cap() if wa is not None else 100
+        regs.append(reg)
+        els.append(el)
+        if wa is None or other is None:
+            unk = True
+            known_wk = cmt_wk.get(wk, 0) + ext + extra + req_wk
+            blk = blk or known_wk > el
+            need_sp = need_sp or (known_wk <= el and known_wk > reg)
+            continue
+        base = other + ext + cmt_wk.get(wk, 0) + extra
+        proj = base + req_wk
+        blk = blk or proj > el
+        need_sp = need_sp or (proj <= el and proj > reg)
+        known_base.append(base)
+        known_proj.append(proj)
+        frees.append(max(0, reg - base))
+    need_sp = need_sp and not blk
+    min_reg, min_el = min(regs), min(els)
+    if unk:
+        return True, None, None, min_reg, min_el, 0, need_sp, blk, None
+    min_free = min(frees)
+    return (
+        False,
+        max(known_base),
+        max(known_proj),
+        min_reg,
+        min_el,
+        min_free,
+        need_sp,
+        blk,
+        round(min_free / 20, 1),
+    )
+
+
+def _is_recent_ev(c: sc.CapabilityRecord, cutoff: date) -> bool:
+    if c.evidence_count <= 0:
+        return False
+    if (lat := c.latest_evidence_at) is None:
+        return False
+    return (lat.date() if isinstance(lat, datetime) else lat) >= cutoff
+
+
+def _cap_eval(
+    g: sc.WorldGraph,
+    pnode: sc.PersonNode | None,
+    reqs: Sequence[sc.CapabilityRequirement],
+    now_d: date | None = None,
+) -> tuple[
+    int,
+    Literal["confirmed", "tentative", "unverified", "none"],
+    str | None,
+    int,
+    bool,
+    bool,
+]:
+    cutoff = (now_d or utc_now().date()) - timedelta(days=180)
+    caps = {c.key: c for c in (pnode.capabilities if pnode else ())}
+    if not reqs:
+        if not caps:
+            return 3, "none", None, 0, True, False
+        best = max(
+            caps.values(),
+            key=lambda c: (
+                c.status == "confirmed",
+                c.status == "tentative",
+                _is_recent_ev(c, cutoff),
+                c.evidence_count,
+                g.capability_rank(c.level),
+            ),
+        )
+        rec = _is_recent_ev(best, cutoff)
+        no_rec = best.status == "unverified" or not rec
+        t_map = {"confirmed": 0, "tentative": 1}
+        need_m = best.status == "tentative" or best.level == "needs_support"
+        ev_n = best.evidence_count if rec else 0
+        return (
+            t_map.get(best.status, 2),
+            best.status,
+            best.level or None,
+            ev_n,
+            no_rec,
+            need_m,
+        )
+    matched = [caps[r.key] for r in reqs if r.key in caps]
+    if len(matched) < len(reqs):
+        bm = max(
+            matched,
+            key=lambda c: (
+                c.status == "confirmed",
+                _is_recent_ev(c, cutoff),
+                c.evidence_count,
+            ),
+            default=None,
+        )
+        r_sum = sum(c.evidence_count for c in matched if _is_recent_ev(c, cutoff))
+        return (
+            (3 if not matched else 2),
+            bm.status if bm else "none",
+            bm.level if bm else None,
+            r_sum,
+            True,
+            True,
+        )
+    ok_lvls = [
+        c.level != "needs_support"
+        and (
+            g.capability_rank(c.level) >= rk
+            if (rk := g.requirement_min_rank(r.minimum_level) or 0) > 0
+            else g.capability_rank(c.level) >= 0 or not r.minimum_level
+        )
+        for r in reqs
+        for c in (caps[r.key],)
+    ]
+    rec_list = [caps[r.key] for r in reqs if _is_recent_ev(caps[r.key], cutoff)]
+    sts = [caps[r.key].status for r in reqs]
+    st: Literal["confirmed", "tentative", "unverified", "none"] = (
+        "confirmed"
+        if all(s == "confirmed" for s in sts)
+        else "tentative"
+        if any(s in ("confirmed", "tentative") for s in sts)
+        else "unverified"
+    )
+    all_ok = st == "confirmed" and all(ok_lvls)
+    tier = (
+        0
+        if all_ok
+        else 1
+        if (st == "confirmed" or (st == "tentative" and all(ok_lvls)))
+        else 2
+    )
+    return (
+        tier,
+        st,
+        caps[reqs[0].key].level or None,
+        sum(c.evidence_count for c in rec_list),
+        st == "unverified" or len(rec_list) < len(reqs),
+        not all_ok,
+    )
+
+
+def _pick_mentor(
+    principal: Principal,
+    g: sc.WorldGraph,
+    reqs: Sequence[sc.CapabilityRequirement],
+    cand_id: UUID,
+    ws_d: date,
+    we_d: date,
+    vis_emps: Sequence[om.Employee],
+    draft_loads: Mapping[tuple[UUID, UUID, date], int],
+    exclude_wid: UUID | None,
+    *,
+    other_work_loads: Mapping[UUID, Mapping[date, int]] | None = None,
+) -> MentorRecommendationOut | None:
+    target_reqs = list(reqs)
+    if not target_reqs and (pnode := g.person(str(cand_id))) is not None:
+        target_reqs = [
+            sc.CapabilityRequirement(c.key, "", True)
+            for c in pnode.capabilities
+            if c.status == "tentative" or c.level == "needs_support"
+        ]
+    if not target_reqs:
+        return None
+    best: tuple[tuple[Any, ...], MentorRecommendationOut] | None = None
+    for m in vis_emps:
+        if m.id == cand_id or (mp := g.person(str(m.id))) is None:
+            continue
+        mcaps = {c.key: c for c in mp.capabilities}
+        rks = [
+            g.capability_rank(c.level)
+            for r in target_reqs
+            if (c := mcaps.get(r.key)) is not None
+            and c.status == "confirmed"
+            and c.level != "needs_support"
+            and g.capability_rank(c.level)
+            >= (g.requirement_min_rank(r.minimum_level) or 0)
+        ]
+        if len(rks) < len(target_reqs):
+            continue
+        unk, _, _, _, _, free_pct, need_sp, blk, _ = _emp_window_load(
+            g,
+            m.id,
+            ws_d,
+            we_d,
+            10,
+            exclude_wid,
+            draft_loads,
+            extra_base_wks=other_work_loads.get(m.id) if other_work_loads else None,
+        )
+        if blk or need_sp:
+            continue
+        cross = m.id != principal.employee_id and not manages_department(
+            principal, m.department_id
+        )
+        key = (unk, cross, -sum(rks), -free_pct, m.display_name, str(m.id))
+        cand_m = MentorRecommendationOut(
+            mentor_employee_id=m.id,
+            mentor_name=m.display_name,
+            mentor_days_per_week=0.5,
+            mentor_checked=True,
+            cross_department=cross,
+        )
+        if best is None or key < best[0]:
+            best = (key, cand_m)
+    return best[1] if best else None
+
+
+def _norm_mentor_pct(raw: object) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return 10
+    return max(1, min(100, round(float(raw) * 20))) if raw > 0 else 0
+
+
+def _work_role_entries(w: cm.CollabWork) -> list[tuple[UUID, int, date, date, str]]:
+    sp = w.draft_spec if isinstance(w.draft_spec, Mapping) else {}
+    rows = _spec_assignment_rows(w)
+    if (cid := _opt_str_uuid(sp.get("candidate_id"))) is not None and not any(
+        e == cid and role == "execution" for e, _, _, _, role in rows
+    ):
+        pct = w.allocation_percent if w.allocation_percent is not None else 20
+        rows.append((cid, pct, w.window_start, w.window_end, "execution"))
+    if (
+        sp.get("mentor_checked") is True
+        and (mid := _opt_str_uuid(sp.get("mentor_employee_id"))) is not None
+        and (mpct := _norm_mentor_pct(sp.get("mentor_days_per_week"))) > 0
+    ):
+        rows.append((mid, mpct, w.window_start, w.window_end, "mentor"))
+    return rows
+
+
+def _work_role_wk_map(
+    w: cm.CollabWork, exclude_roles: Collection[str] = ()
+) -> dict[UUID, dict[date, int]]:
+    out: dict[UUID, dict[date, int]] = defaultdict(lambda: defaultdict(int))
+    for eid, pct, sd, ed, role in _work_role_entries(w):
+        if role not in exclude_roles:
+            for wk in sc.iter_weeks(sd, ed) or (sc.week_start(sd),):
+                out[eid][wk] += pct
+    return out
+
+
+def _draft_loads_for_works(
+    works: Sequence[cm.CollabWork],
+) -> dict[tuple[UUID, UUID, date], int]:
+    loads: dict[tuple[UUID, UUID, date], int] = defaultdict(int)
+    for w in works:
+        if w.is_stage:
+            continue
+        for eid, pct, sd, ed, _ in _work_role_entries(w):
+            for wk in sc.iter_weeks(sd, ed) or (sc.week_start(sd),):
+                loads[(eid, w.id, wk)] += pct
+    return loads
+
+
+def _sync_draft_mentors(
+    principal: Principal,
+    session: Session,
+    vis: cp.VisibilityMode,
+    emps: Mapping[UUID, om.Employee],
+    w_map: Mapping[UUID, cm.CollabWork],
+    spec_rows: Sequence[cm.CollabWork],
+) -> None:
+    need_rows: list[tuple[cm.CollabWork, UUID]] = []
+    for w in spec_rows:
+        if w.is_stage or not isinstance(sp := w.draft_spec, Mapping):
+            continue
+        sp_d = dict(sp)
+        cid = _spec_candidate_id(w)
+        if cid is None:
+            for k in (
+                "mentor_employee_id",
+                "mentor_name",
+                "mentor_days_per_week",
+                "mentor_checked",
+            ):
+                sp_d.pop(k, None)
+            w.draft_spec = sp_d or None
+            session.add(w)
+            continue
+        if (
+            (cid_emp := emps.get(cid)) is None
+            or not _can(principal, vis, cid_emp, False)
+            or not can_view_employee(principal, cid_emp)
+        ):
+            continue
+        if sp_d.get("mentor_checked") is False:
+            for k in ("mentor_employee_id", "mentor_name", "mentor_days_per_week"):
+                sp_d.pop(k, None)
+            w.draft_spec = sp_d
+            session.add(w)
+            continue
+        if sp_d.get("mentor_employee_id") is not None:
+            mid = _opt_str_uuid(sp_d.get("mentor_employee_id"))
+            if (
+                mid
+                and (me := emps.get(mid)) is not None
+                and _can(principal, vis, me, False)
+            ):
+                sp_d.setdefault("mentor_name", me.display_name)
+                sp_d.setdefault("mentor_days_per_week", 0.5)
+                sp_d["mentor_checked"] = True
+                w.draft_spec = sp_d
+                session.add(w)
+            continue
+        need_rows.append((w, cid))
+    if not need_rows:
+        return
+    ws_min = min(w.window_start for w, _ in need_rows)
+    we_max = max(w.window_end for w, _ in need_rows)
+    g = graph_store.load_world_graph(
+        session,
+        principal.org_id,
+        window_start=ws_min,
+        window_end=we_max,
+        include_pending_holds=True,
+        include_draft_goals=False,
+    )
+    vis_emps = [
+        e
+        for e in emps.values()
+        if e.employment_status == om.EmploymentStatus.ACTIVE
+        and _can(principal, vis, e, False)
+    ]
+    d_loads = _draft_loads_for_works(list(w_map.values()))
+    for w, cid in need_rows:
+        reqs = _work_reqs(w)
+        if (
+            _cap_eval(g, g.person(str(cid)), reqs)[5]
+            and (
+                m := _pick_mentor(
+                    principal,
+                    g,
+                    reqs,
+                    cid,
+                    w.window_start,
+                    w.window_end,
+                    vis_emps,
+                    d_loads,
+                    w.id,
+                    other_work_loads=_work_role_wk_map(w, ("mentor",)),
+                )
+            )
+            is not None
+        ):
+            w.draft_spec = dict(w.draft_spec or {}) | {
+                "mentor_employee_id": str(m.mentor_employee_id),
+                "mentor_name": m.mentor_name,
+                "mentor_days_per_week": m.mentor_days_per_week,
+                "mentor_checked": True,
+            }
+            session.add(w)
+            mpct = _norm_mentor_pct(m.mentor_days_per_week)
+            for wk in sc.iter_weeks(w.window_start, w.window_end) or (
+                sc.week_start(w.window_start),
+            ):
+                d_loads[(m.mentor_employee_id, w.id, wk)] += mpct
+
+
+def _cand_env(
+    principal: Principal,
+    session: Session,
+    goal_id: UUID,
+    ws_d: date | None,
+    we_d: date | None,
+    *,
+    gp: bool = False,
+    org_id: UUID | None = None,
+) -> tuple[
+    cp.VisibilityMode,
+    cp.ApprovalMode,
+    cm.CollabGoal,
+    list[cm.CollabWork],
+    dict[UUID, om.Employee],
+    list[om.Employee],
+    dict[UUID, str],
+    dict[UUID, str],
+    sc.WorldGraph,
+    dict[tuple[UUID, UUID, date], int],
+]:
+    if ws_d is not None and we_d is not None and we_d < ws_d:
+        raise HTTPException(status_code=422, detail="结束日期不能早于开始日期")
+    vis, oid = _setup(principal, session, org_id), principal.org_id
+    if (
+        goal := session.exec(
+            select(cm.CollabGoal).where(
+                cm.CollabGoal.org_id == oid, cm.CollabGoal.id == goal_id
+            )
+        ).one_or_none()
+    ) is None:
+        raise commit_gate.CollabNotFound()
+    emps, u_map = _people(session, oid)
+    is_pub = goal.status == cm.GoalStatus.DRAFT and graph_store.has_published_records(
+        session, oid, goal_id
+    )
+    if not gp and not _can_edit_goal_target(
+        principal, goal, vis, emps, u_map, published=is_pub
+    ):
+        raise cp.CollabForbidden("无权查看或排定该计划候选人")
+    cs = session.exec(
+        select(CapacitySetting).where(CapacitySetting.org_id == oid)
+    ).one_or_none()
+    app_mode = (
+        cp.ApprovalMode(cs.approval_mode) if cs else cp.ApprovalMode.MANAGER_ROUTED
+    )
+    works = _grows(
+        session,
+        cm.CollabWork,
+        oid,
+        goal_id,
+        col(cm.CollabWork.sort_order),
+        col(cm.CollabWork.window_start),
+        col(cm.CollabWork.id),
+    )
+    vis_emps = [
+        e
+        for e in emps.values()
+        if e.employment_status == om.EmploymentStatus.ACTIVE
+        and _can(principal, vis, e, gp)
+    ]
+    depts = {
+        d.id: d.name
+        for d in session.exec(
+            select(om.Department).where(om.Department.org_id == oid)
+        ).all()
+    }
+    cross_ids = [
+        e.id
+        for e in vis_emps
+        if e.id != principal.employee_id
+        and not manages_department(principal, e.department_id)
+    ]
+    mgr_names = {
+        eid: emp.display_name
+        for eid, (uids, _, _) in (
+            routing._review_assignments(session, oid, cross_ids).items()
+            if cross_ids
+            else ()
+        )
+        if (
+            emp := next(
+                (u_map.get(uid) for uid in uids if u_map.get(uid) is not None), None
+            )
+        )
+        is not None
+    }
+    leaf = [w for w in works if not w.is_stage]
+    g_ws = min([ws_d or goal.target_start, *(w.window_start for w in leaf)])
+    g_we = max([we_d or goal.target_end, *(w.window_end for w in leaf)])
+    g = graph_store.load_world_graph(
+        session,
+        oid,
+        window_start=g_ws,
+        window_end=g_we,
+        include_pending_holds=True,
+        include_draft_goals=False,
+    )
+    return (
+        vis,
+        app_mode,
+        goal,
+        works,
+        emps,
+        vis_emps,
+        depts,
+        mgr_names,
+        g,
+        _draft_loads_for_works(works),
+    )
+
+
+def _overload_text(
+    base: int | None,
+    proj: int | None,
+    alloc: int,
+    need_sp: bool,
+    blk: bool,
+    *,
+    redact: bool = False,
+) -> str | None:
+    days = f"{round(alloc / 20, 1):g}"
+    if redact:
+        if blk:
+            return tr("负荷已超 100%，不能发出")
+        return tr("需明确勾选「用赶工额度」") if need_sp else None
+    if base is None or proj is None:
+        return (
+            tr("已知排期叠加每周 {days} 天将超过 100%，不能发出", days=days)
+            if blk
+            else None
+        )
+    if blk:
+        return tr(
+            "已排 {base}%，再加每周 {days} 天会到 {proj}%，不能发出",
+            base=base,
+            days=days,
+            proj=proj,
+        )
+    return (
+        tr("加上后到 {proj}%，需明确勾选「用赶工额度」", proj=proj) if need_sp else None
+    )
+
+
+def _cross_info(
+    p: Principal,
+    emp: om.Employee,
+    app_mode: cp.ApprovalMode,
+    mgr_names: Mapping[UUID, str],
+) -> tuple[bool, bool, bool, str | None]:
+    cross = emp.id != p.employee_id and not manages_department(p, emp.department_id)
+    req_mgr = cross and app_mode == cp.ApprovalMode.MANAGER_ROUTED
+    mgr_nm = mgr_names.get(emp.id) if cross else None
+    return cross, can_view_employee(p, emp), req_mgr, mgr_nm
+
+
+def list_work_candidates(
+    principal: Principal,
+    session: Session,
+    goal_id: UUID,
+    work_id: UUID,
+    *,
+    allocation_percent: int | None = None,
+    window_start: date | None = None,
+    window_end: date | None = None,
+    is_authorized_global_planner: bool = False,
+    org_id: UUID | None = None,
+) -> WorkCandidatesOut:
+    """List ranked read-only candidate recommendations for a work item."""
+    if allocation_percent is not None and not 1 <= allocation_percent <= 100:
+        raise HTTPException(status_code=422, detail="每周投入比例需在 1% 到 100% 之间")
+    _, app_mode, _, works, _, vis_emps, depts, mgr_names, g, d_loads = _cand_env(
+        principal,
+        session,
+        goal_id,
+        window_start,
+        window_end,
+        gp=is_authorized_global_planner,
+        org_id=org_id,
+    )
+    w_map = {w.id: w for w in works}
+    if (work := w_map.get(work_id)) is None or work.is_stage:
+        raise commit_gate.CollabNotFound("未找到工作项")
+    ws_d, we_d = window_start or work.window_start, window_end or work.window_end
+    if we_d < ws_d:
+        raise HTTPException(status_code=422, detail="结束日期不能早于开始日期")
+    req_alloc = (
+        allocation_percent
+        if allocation_percent is not None
+        else (work.allocation_percent or 20)
+    )
+    CS, CD, oid = CapabilitySchemaVersion, CapabilityDefinition, principal.org_id
+    sid = (
+        session.exec(
+            select(CS.id).where(CS.org_id == oid, CS.status == SchemaStatus.ACTIVE)
+        ).first()
+        or session.exec(
+            select(CS.id).where(CS.org_id == oid).order_by(col(CS.version).desc())
+        ).first()
+    )
+    cap_q = select(CD.key, CD.name).where(CD.org_id == oid)
+    cap_names = dict(
+        session.exec(cap_q.where(CD.schema_version_id == sid) if sid else cap_q).all()
+    )
+    reqs = _work_reqs(work)
+    req_names = tuple(cap_names.get(r.key, r.key) for r in reqs)
+    cap_lbl = req_names[0] if req_names else None
+    cand_other_wks = _work_role_wk_map(work, ("execution", "mentor"))
+    mentor_other_wks = _work_role_wk_map(work, ("mentor",))
+    ranked: list[tuple[tuple[Any, ...], bool, WorkCandidateOut]] = []
+    for emp in vis_emps:
+        tier, cap_st, cap_lvl, ev_cnt, no_rec, need_m = _cap_eval(
+            g, g.person(str(emp.id)), reqs
+        )
+        unk, base, proj, reg, el, free_pct, need_sp, blk, free_days = _emp_window_load(
+            g,
+            emp.id,
+            ws_d,
+            we_d,
+            req_alloc,
+            work.id,
+            d_loads,
+            extra_base_wks=cand_other_wks.get(emp.id),
+        )
+        cross, can_prof, req_mgr, mgr_name = _cross_info(
+            principal, emp, app_mode, mgr_names
+        )
+        mentor = (
+            _pick_mentor(
+                principal,
+                g,
+                reqs,
+                emp.id,
+                ws_d,
+                we_d,
+                vis_emps,
+                d_loads,
+                work.id,
+                other_work_loads=mentor_other_wks,
+            )
+            if need_m and can_prof
+            else None
+        )
+        cross_msg = (
+            (
+                tr("其他部门，还需他的经理 {name} 同意", name=mgr_name)
+                if req_mgr and mgr_name
+                else tr("其他部门，还需他的经理同意")
+                if req_mgr
+                else tr("其他部门")
+            )
+            if cross
+            else None
+        )
+        st_lbl = tr(
+            "已确认"
+            if cap_st == "confirmed"
+            else "暂定"
+            if cap_st == "tentative"
+            else "未核实"
+        )
+        rec_msg = (
+            tr("没有近期记录（不等于不会）")
+            if no_rec
+            else (tr("有近期记录") if ev_cnt > 0 else None)
+        )
+        parts = [
+            f"{cap_lbl} · {st_lbl}"
+            if can_prof
+            and cap_lbl
+            and cap_st in ("confirmed", "tentative", "unverified")
+            else None,
+            rec_msg if can_prof else None,
+            tr("忙闲未知") if unk else None,
+            cross_msg,
+        ]
+        has_profile_basis = cap_st in ("confirmed", "tentative")
+        rec_eligible = has_profile_basis and not no_rec and not blk
+        out = WorkCandidateOut(
+            employee_id=emp.id,
+            display_name=emp.display_name,
+            department_id=emp.department_id if can_prof else None,
+            department_name=depts.get(emp.department_id)
+            if can_prof and emp.department_id
+            else None,
+            cross_department=cross,
+            requires_manager_approval=req_mgr,
+            approver_manager_name=mgr_name,
+            capability_status=cap_st if can_prof else "none",
+            capability_level=cap_lvl if can_prof else None,
+            evidence_count=ev_cnt if can_prof else 0,
+            no_recent_record=no_rec if can_prof else False,
+            needs_mentoring=need_m if can_prof else False,
+            default_mentor=mentor,
+            availability_unknown=unk,
+            baseline_load_percent=base if can_prof else None,
+            projected_load_percent=proj if can_prof else None,
+            regular_cap_percent=reg if can_prof else None,
+            elastic_cap_percent=el if can_prof else None,
+            free_days_per_week=free_days,
+            needs_sprint_quota=need_sp,
+            blocked_over_100=blk,
+            overload_reason=_overload_text(
+                base, proj, req_alloc, need_sp, blk, redact=not can_prof
+            ),
+            reason_summary=" · ".join(p for p in parts if p),
+        )
+        ranked.append(
+            (
+                (
+                    not has_profile_basis,
+                    blk,
+                    tier,
+                    unk,
+                    need_sp,
+                    cross,
+                    -free_pct,
+                    emp.display_name,
+                    str(emp.id),
+                ),
+                rec_eligible,
+                out,
+            )
+        )
+    ranked.sort(key=lambda x: x[0])
+    rec_top: list[WorkCandidateOut] = []
+    cands: list[WorkCandidateOut] = []
+    for _, elig, cand_out in ranked:
+        is_rec = elig and len(rec_top) < 3
+        upd = cand_out.model_copy(update={"recommended": is_rec})
+        cands.append(upd)
+        if is_rec:
+            rec_top.append(upd)
+    stage = w_map.get(work.parent_work_id) if work.parent_work_id else None
+    return WorkCandidatesOut(
+        work_id=work.id,
+        work_title=work.title,
+        stage_title=stage.title if stage else None,
+        window_start=ws_d,
+        window_end=we_d,
+        allocation_percent=req_alloc,
+        required_capability_names=req_names,
+        recommended=tuple(rec_top),
+        candidates=tuple(cands),
+    )
+
+
+def list_available_people(
+    principal: Principal,
+    session: Session,
+    goal_id: UUID,
+    *,
+    window_start: date | None = None,
+    window_end: date | None = None,
+    is_authorized_global_planner: bool = False,
+    org_id: UUID | None = None,
+) -> AvailablePeopleOut:
+    """List draggable available people (excluding unknown availability) and per-work draft load alerts."""
+    _, app_mode, goal, works, emps, vis_emps, depts, mgr_names, g, d_loads = _cand_env(
+        principal,
+        session,
+        goal_id,
+        window_start,
+        window_end,
+        gp=is_authorized_global_planner,
+        org_id=org_id,
+    )
+    ws_d, we_d = window_start or goal.target_start, window_end or goal.target_end
+    pool: list[tuple[tuple[Any, ...], AvailablePersonOut]] = []
+    for emp in vis_emps:
+        unk, base, _, reg, _, free_pct, _, _, free_days = _emp_window_load(
+            g, emp.id, ws_d, we_d, 0, None, d_loads
+        )
+        if unk or free_pct <= 0 or base is None or free_days is None:
+            continue
+        cross, can_prof, req_mgr, mgr_name = _cross_info(
+            principal, emp, app_mode, mgr_names
+        )
+        pool.append(
+            (
+                (cross, -free_pct, emp.display_name, str(emp.id)),
+                AvailablePersonOut(
+                    employee_id=emp.id,
+                    display_name=emp.display_name,
+                    department_id=emp.department_id if can_prof else None,
+                    department_name=(
+                        depts.get(emp.department_id)
+                        if can_prof and emp.department_id
+                        else None
+                    ),
+                    cross_department=cross,
+                    requires_manager_approval=req_mgr,
+                    approver_manager_name=mgr_name,
+                    free_percent=free_pct,
+                    free_days_per_week=free_days,
+                    baseline_load_percent=base if can_prof else None,
+                    regular_cap_percent=reg if can_prof else None,
+                ),
+            )
+        )
+    pool.sort(key=lambda x: x[0])
+    vis_set, work_assessments = {e.id for e in vis_emps}, {}
+    for w in (x for x in works if not x.is_stage):
+        cid = _spec_candidate_id(w)
+        wk_by_emp = {
+            eid: wks for eid, wks in _work_role_wk_map(w).items() if eid in vis_set
+        }
+        if not wk_by_emp or cid is None or cid not in vis_set:
+            work_assessments[w.id] = WorkDraftAssessmentOut(work_id=w.id)
+            continue
+        emp, reqs = emps[cid], _work_reqs(w)
+        can_prof = can_view_employee(principal, emp)
+        p_unk, p_base, p_proj = False, None, None
+        any_unk, any_sp, any_blk, ov_msgs = False, False, False, []
+        ordered_emps = [cid, *(eid for eid in wk_by_emp if eid != cid)]
+        for teid in ordered_emps:
+            if (emp_wks := wk_by_emp.get(teid)) is None:
+                continue
+            t_req = max(emp_wks.values())
+            t_unk, t_base, t_proj, _, _, _, t_sp, t_blk, _ = _emp_window_load(
+                g,
+                teid,
+                w.window_start,
+                w.window_end,
+                t_req,
+                w.id,
+                d_loads,
+                req_wk_loads=emp_wks,
+            )
+            t_can = can_view_employee(principal, emps[teid])
+            if teid == cid:
+                p_unk, p_base, p_proj = t_unk, t_base, t_proj
+            any_unk, any_sp, any_blk = (
+                any_unk or t_unk,
+                any_sp or t_sp,
+                any_blk or t_blk,
+            )
+            if msg := _overload_text(
+                t_base, t_proj, t_req, t_sp, t_blk, redact=not t_can
+            ):
+                ov_msgs.append(
+                    msg if teid == cid else f"{emps[teid].display_name}：{msg}"
+                )
+        any_sp = any_sp and not any_blk
+        cross, can_prof, _, mgr_nm = _cross_info(principal, emp, app_mode, mgr_names)
+        need_m = can_prof and _cap_eval(g, g.person(str(cid)), reqs)[5]
+        mentor = (
+            _pick_mentor(
+                principal,
+                g,
+                reqs,
+                cid,
+                w.window_start,
+                w.window_end,
+                vis_emps,
+                d_loads,
+                w.id,
+                other_work_loads=_work_role_wk_map(w, ("mentor",)),
+            )
+            if need_m
+            else None
+        )
+        work_assessments[w.id] = WorkDraftAssessmentOut(
+            work_id=w.id,
+            candidate_id=cid,
+            candidate_name=emp.display_name,
+            availability_unknown=p_unk,
+            baseline_load_percent=p_base if can_prof else None,
+            projected_load_percent=p_proj if can_prof else None,
+            needs_sprint_quota=any_sp,
+            blocked_over_100=any_blk,
+            overload_reason="；".join(ov_msgs) if ov_msgs else None,
+            cross_department=cross,
+            approver_manager_name=mgr_nm,
+            needs_mentoring=need_m,
+            default_mentor=mentor,
+        )
+    return AvailablePeopleOut(
+        goal_id=goal_id,
+        window_start=ws_d,
+        window_end=we_d,
+        people=tuple(p[1] for p in pool),
+        work_assessments=work_assessments,
     )

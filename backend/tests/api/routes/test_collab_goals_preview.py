@@ -1716,3 +1716,562 @@ def test_plan_scope_visibility_and_pending_approver_count(
         for tbl, cond in [*qs, (W, W.goal_id == pg), (G, G.id == pg), (WK, wk_c)]:
             db.exec(tbl.__table__.delete().where(cond))  # type: ignore[attr-defined]
         db.commit()
+
+
+def test_plan_candidates_available_pool_and_mentoring(
+    client: TestClient, db: Session, env: _Env
+) -> None:
+    """Verify C1-C5: cross-dept redaction, no-profile rank, unknown load, sprint/over-100, and default mentoring."""
+    from app.domains.evidence import models as em
+    from app.domains.profile import models as pm
+
+    def cs() -> cap.CapacitySetting:
+        return db.exec(
+            select(cap.CapacitySetting).where(cap.CapacitySetting.org_id == env.oid)
+        ).one()
+
+    prev = (cs().visibility_mode, cs().approval_mode)
+    W3, W3_E = date(2026, 12, 21), date(2026, 12, 25)
+    oid = env.oid
+    ea, es, eb1, eb2 = (
+        env.refs[k].eid for k in ("emp_a", "emp_asub", "emp_b1", "emp_b2")
+    )
+    PV, EV = pm.ProfileVersion, em.Evidence
+    CS_M, CD_M = capm.CapabilitySchemaVersion, capm.CapabilityDefinition
+    WK, CF = cap.CapacityWeek, cap.CapacityWeekForecast
+    G, W, CC = cm.CollabGoal, cm.CollabWork, cm.CollabCommitment
+    pg, st_id, wk_id, sec_gid, sec_wid, cd_id, ev_id, pv_b1, pv_a = (
+        u() for _ in range(9)
+    )
+    act_st = capm.SchemaStatus.ACTIVE
+    sv_row = db.exec(
+        select(CS_M).where(CS_M.org_id == oid, CS_M.status == act_st)
+    ).first()
+    created_sv, sv_id = sv_row is None, (u() if sv_row is None else sv_row.id)
+    created_cmts: list[UUID] = []
+    try:
+        now_t = datetime.now(UTC)
+        if created_sv:
+            db.add(
+                CS_M(
+                    id=sv_id, org_id=oid, version=99, status=act_st, activated_at=now_t
+                )
+            )
+            db.flush()
+        rub = {"levels": [{"key": k} for k in ("junior", "mid", "senior")]}
+        cd_kw = {"schema_version_id": sv_id, "key": "be_plan", "level_rubric": rub}
+        db.add(CD_M(id=cd_id, org_id=oid, name="后端开发", **cd_kw))
+        ev_kw: dict[str, Any] = {
+            "org_id": oid,
+            "subject_employee_id": eb1,
+            "kind": em.EvidenceKind.WORK_RECORD,
+            "source": "jira",
+            "occurred_at": now_t,
+            "visibility": em.Visibility.RESTRICTED,
+            "provenance": {},
+            "status": em.EvidenceStatus.ACTIVE,
+        }
+        ev_t, ev_c = "秘密跨部门任务明细", {"note": "秘密经理私有备注"}
+        db.add(
+            EV(
+                id=ev_id,
+                source_ref=f"r-{ev_id.hex[:8]}",
+                title=ev_t,
+                content=ev_c,
+                content_hash=ev_id.hex,
+                **ev_kw,
+            )
+        )
+        db.flush()
+        for pv_id, eid, lvl, st_c, evs in (
+            (pv_b1, eb1, "senior", "confirmed", [{"id": str(ev_id)}]),
+            (pv_a, ea, "junior", "tentative", []),
+        ):
+            cl = {
+                "id": str(u()),
+                "capability_definition_id": str(cd_id),
+                "level": lvl,
+                "assessment_status": st_c,
+                "evidence": evs,
+            }
+            db.add(
+                PV(
+                    id=pv_id,
+                    org_id=oid,
+                    subject_employee_id=eid,
+                    revision=99,
+                    schema_version_id=sv_id,
+                    published_at=now_t,
+                    published_by={},
+                    snapshot={"claims": [cl]},
+                )
+            )
+        for gid, ttl, ts, st_g, ok in (
+            (sec_gid, "秘密跨部门项目", W1, cm.GoalStatus.ACTIVE, "emp_b1"),
+            (pg, "画布候选验证计划", W2, cm.GoalStatus.DRAFT, "owner"),
+        ):
+            db.add(
+                G(
+                    id=gid,
+                    org_id=oid,
+                    title=ttl,
+                    target_start=ts,
+                    target_end=W3_E,
+                    status=st_g,
+                    owner_user_id=env.refs[ok].uid,
+                )
+            )
+        db.flush()
+        for wid, gid, ttl, wend, pct, kw in (
+            (sec_wid, sec_gid, "秘密跨部门核心任务", W2_E, 20, {}),
+            (st_id, pg, "阶段1", W2_E, None, {"is_stage": True, "stage_goal": "验证"}),
+        ):
+            db.add(
+                W(
+                    id=wid,
+                    org_id=oid,
+                    goal_id=gid,
+                    title=ttl,
+                    window_start=W2,
+                    window_end=wend,
+                    allocation_percent=pct,
+                    **kw,
+                )
+            )
+        db.flush()
+        c_sec = u()
+        created_cmts.append(c_sec)
+        db.add(
+            CC(
+                id=c_sec,
+                org_id=oid,
+                goal_id=sec_gid,
+                work_id=sec_wid,
+                employee_id=eb1,
+                allocation_percent=20,
+                start_date=W2,
+                end_date=W2_E,
+            )
+        )
+        for emp_id, ws, pct in (
+            (eb1, W2, 70),
+            (ea, W2, 30),
+            (es, W2, 0),
+            (eb1, W3, 0),
+            (ea, W3, 0),
+        ):
+            wk_r = {"org_id": oid, "employee_id": emp_id, "week_start": ws}
+            db.add(
+                WK(
+                    other_percent=pct,
+                    confirmed_by_user_id=env.refs["admin"].uid,
+                    **wk_r,
+                )
+            )
+        req_c = [{"key": "be_plan", "minimum_level": "mid", "required": True}]
+        w_kw: dict[str, Any] = {
+            "parent_work_id": st_id,
+            "required_capabilities": req_c,
+            "draft_spec": {"candidate_id": str(eb2)},
+        }
+        db.add(
+            W(
+                id=wk_id,
+                org_id=oid,
+                goal_id=pg,
+                title="接口开发",
+                window_start=W2,
+                window_end=W2_E,
+                allocation_percent=40,
+                **w_kw,
+            )
+        )
+        db.commit()
+
+        _set_mode(db, oid, enabled=True, vis="department_scoped")
+        c_url = f"/goals/{pg}/works/{wk_id}/candidates"
+        sc_res = _get(client, env, "owner", c_url)
+        assert sc_res.status_code == 200
+        assert {c["employee_id"] for c in sc_res.json()["candidates"]}.isdisjoint(
+            {str(eb1), str(eb2)}
+        )
+        assert _get(client, env, "emp_a", c_url).status_code == 403
+        assert (
+            _get(client, env, "foreign", f"/goals/{pg}/available-people").status_code
+            == 404
+        )
+
+        # C1 + C2 + C3 + C4 under open mode
+        _set_mode(db, oid, enabled=True, vis="open")
+
+        def gc(w: str, **kw: Any) -> Any:
+            return _get(client, env, w, c_url, **kw)
+
+        def cand_of(w: str, e: UUID, **kw: Any) -> Any:
+            return next(
+                c
+                for c in gc(w, **kw).json()["candidates"]
+                if c["employee_id"] == str(e)
+            )
+
+        def pg_patch(js: Any) -> Any:
+            return client.patch(
+                f"{env.url}/goals/{pg}", headers=env.refs["owner"].hdr, json=js
+            )
+
+        cand_res = gc("owner")
+        assert cand_res.status_code == 200
+        for sec in (
+            "秘密跨部门项目",
+            "秘密跨部门任务明细",
+            "秘密跨部门核心任务",
+            "秘密经理私有备注",
+        ):
+            assert sec not in cand_res.text
+        cands = cand_res.json()["candidates"]
+        by_id = {c["employee_id"]: c for c in cands}
+        assert len(cand_res.json()["recommended"]) <= 3
+        b1o = by_id[str(eb1)]
+        assert (
+            b1o["cross_department"] is True
+            and b1o["approver_manager_name"] == "管理员甲"
+            and b1o["blocked_over_100"] is True
+        )
+        assert (
+            b1o["baseline_load_percent"],
+            b1o["projected_load_percent"],
+            b1o["regular_cap_percent"],
+            b1o["elastic_cap_percent"],
+            b1o["capability_level"],
+            b1o["evidence_count"],
+            b1o["department_name"],
+        ) == (None, None, None, None, None, 0, None)
+        adm_b1 = cand_of("admin", eb1)
+        assert (
+            adm_b1["baseline_load_percent"],
+            adm_b1["projected_load_percent"],
+            adm_b1["regular_cap_percent"],
+            adm_b1["elastic_cap_percent"],
+            adm_b1["capability_status"],
+            adm_b1["evidence_count"],
+        ) == (90, 130, 70, 100, "confirmed", 1)
+        assert (
+            by_id[str(es)]["no_recent_record"] is True
+            and "没有近期记录（不等于不会）" in by_id[str(es)]["reason_summary"]
+        )
+        assert (
+            by_id[str(eb2)]["availability_unknown"] is True
+            and "忙闲未知" in by_id[str(eb2)]["reason_summary"]
+        )
+        ids_order = [c["employee_id"] for c in cands]
+        assert (
+            ids_order[0] != str(es)
+            and ids_order.index(str(ea)) < ids_order.index(str(es))
+            and ids_order.index(str(eb1)) < ids_order.index(str(es))
+        )
+
+        b1_sp = cand_of("admin", eb1, allocation_percent=10)
+        assert (
+            b1_sp["projected_load_percent"],
+            b1_sp["blocked_over_100"],
+            b1_sp["needs_sprint_quota"],
+        ) == (100, False, True)
+        b1_w3 = cand_of(
+            "admin", eb1, window_start=W3.isoformat(), window_end=W3_E.isoformat()
+        )
+        assert (
+            b1_w3["baseline_load_percent"],
+            b1_w3["projected_load_percent"],
+            b1_w3["blocked_over_100"],
+        ) == (0, 40, False)
+
+        # Reviewer R2/R3 #7: >180d expired evidence stays ranked before unprofiled even when blocked (W2), never in recommended
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(queries, "utc_now", lambda: now_t + timedelta(days=181))
+            data = gc(
+                "admin", window_start=W3.isoformat(), window_end=W3_E.isoformat()
+            ).json()
+            w2 = gc(
+                "admin", window_start=W2.isoformat(), window_end=W2_E.isoformat()
+            ).json()
+        old = next(c for c in data["candidates"] if c["employee_id"] == str(eb1))
+        assert (
+            old["no_recent_record"] is True and old["capability_status"] == "confirmed"
+        )
+        assert str(eb1) not in {c["employee_id"] for c in data["recommended"]}
+        ids_w2 = [c["employee_id"] for c in w2["candidates"]]
+        assert ids_w2.index(str(eb1)) < ids_w2.index(str(es))
+        assert str(eb1) not in {c["employee_id"] for c in w2["recommended"]}
+
+        pool_res = _get(
+            client,
+            env,
+            "owner",
+            f"/goals/{pg}/available-people",
+            window_start=W2.isoformat(),
+            window_end=W2_E.isoformat(),
+        )
+        assert pool_res.status_code == 200
+        pool_ids = {p["employee_id"] for p in pool_res.json()["people"]}
+        assert str(eb2) not in pool_ids and str(ea) in pool_ids and str(es) in pool_ids
+        assert (
+            pool_res.json()["work_assessments"][str(wk_id)]["availability_unknown"]
+            is True
+        )
+
+        c_b2 = u()
+        created_cmts.append(c_b2)
+        db.add(
+            CC(
+                id=c_b2,
+                org_id=oid,
+                goal_id=sec_gid,
+                work_id=sec_wid,
+                employee_id=eb2,
+                allocation_percent=80,
+                start_date=W2,
+                end_date=W2_E,
+            )
+        )
+        db.commit()
+        b2_ov = cand_of("owner", eb2)
+        assert (
+            b2_ov["availability_unknown"] is True
+            and b2_ov["blocked_over_100"] is True
+            and b2_ov["overload_reason"]
+        )
+
+        w_body = {
+            "id": str(wk_id),
+            "parent_work_id": str(st_id),
+            "title": "接口开发",
+            "window_start": W3.isoformat(),
+            "window_end": W3_E.isoformat(),
+            "allocation_percent": 40,
+        }
+        m_on = pg_patch(
+            {
+                "expected_revision": 1,
+                "upsert_works": [w_body | {"draft_spec": {"candidate_id": str(ea)}}],
+            }
+        )
+        assert m_on.status_code == 200
+        ds_on = next(
+            x["draft_spec"] for x in m_on.json()["works"] if x["id"] == str(wk_id)
+        )
+        assert (
+            ds_on["mentor_employee_id"],
+            ds_on["mentor_days_per_week"],
+            ds_on["mentor_checked"],
+        ) == (str(eb1), 0.5, True)
+        assert (
+            pg_patch({"expected_revision": 1, "title": "过期修订"}).status_code == 409
+        )
+        m_off = pg_patch(
+            {
+                "upsert_works": [
+                    w_body
+                    | {"draft_spec": {"candidate_id": str(ea), "mentor_checked": False}}
+                ]
+            }
+        )
+        assert m_off.status_code == 200
+        ds_off = next(
+            x["draft_spec"] for x in m_off.json()["works"] if x["id"] == str(wk_id)
+        )
+        assert "mentor_employee_id" not in ds_off and ds_off["mentor_checked"] is False
+        row = cs()
+        row.approval_mode = cap.ApprovalMode.DIRECT_CONSENT
+        db.add(row)
+        db.commit()
+        dc_b1 = cand_of("owner", eb1)
+        assert (
+            dc_b1["requires_manager_approval"] is False
+            and "同意" not in dc_b1["reason_summary"]
+        )
+        # Reviewer R2 #3: multi-role on same work sums load per (employee, week)
+        review = {
+            "employee_id": str(ea),
+            "role_in_work": "reviewer",
+            "allocation_percent": 40,
+            "start_date": W2.isoformat(),
+            "end_date": W2_E.isoformat(),
+        }
+        work_body = {
+            "id": str(wk_id),
+            "parent_work_id": str(st_id),
+            "title": "接口开发",
+            "window_start": W2.isoformat(),
+            "window_end": W2_E.isoformat(),
+            "allocation_percent": 40,
+            "draft_spec": {"candidate_id": str(ea), "assignments": [review]},
+        }
+        assert pg_patch({"upsert_works": [work_body]}).status_code == 200
+        r_multi = _get(client, env, "owner", f"/goals/{pg}/available-people")
+        a_multi = r_multi.json()["work_assessments"][str(wk_id)]
+        assert (
+            a_multi["projected_load_percent"] == 110
+            and a_multi["blocked_over_100"] is True
+        )
+        # Reviewer R3 #2 atomic undo: delete materialized stage while preserving root + nested child work
+        mat_s, ch_id = u(), u()
+        db.add(
+            W(
+                id=ch_id,
+                org_id=oid,
+                goal_id=pg,
+                parent_work_id=wk_id,
+                title="嵌套子工作",
+                window_start=W2,
+                window_end=W2_E,
+                allocation_percent=20,
+            )
+        )
+        db.commit()
+        w_root = {
+            "id": str(wk_id),
+            "title": "接口开发",
+            "window_start": W2.isoformat(),
+            "window_end": W2_E.isoformat(),
+            "allocation_percent": 40,
+        }
+        assert (
+            pg_patch(
+                {
+                    "upsert_stages": [
+                        {
+                            "id": str(mat_s),
+                            "title": "物化阶段",
+                            "stage_goal": "",
+                            "window_start": W2.isoformat(),
+                            "window_end": W2_E.isoformat(),
+                            "sort_order": 1,
+                        }
+                    ],
+                    "upsert_works": [w_root | {"parent_work_id": str(mat_s)}],
+                }
+            ).status_code
+            == 200
+        )
+        undo_res = pg_patch(
+            {
+                "delete_stage_ids": [str(mat_s)],
+                "upsert_works": [w_root | {"parent_work_id": None}],
+            }
+        )
+        assert undo_res.status_code == 200
+        rj = undo_res.json()
+        assert str(mat_s) not in {s["id"] for s in rj["stages"]}
+        rw_map = {w["id"]: w["parent_work_id"] for w in rj["works"]}
+        assert rw_map[str(wk_id)] is None and rw_map[str(ch_id)] == str(wk_id)
+    finally:
+        db.rollback()
+        row = cs()
+        row.visibility_mode, row.approval_mode = prev
+        db.add(row)
+        eids = [ea, es, eb1, eb2]
+        wk_cond = (
+            (WK.org_id == oid)
+            & col(WK.employee_id).in_(eids)
+            & col(WK.week_start).in_([W2, W3])
+        )
+        dels: tuple[tuple[Any, Any], ...] = (
+            (CC, col(CC.id).in_(created_cmts) if created_cmts else False),
+            (W, col(W.goal_id).in_([pg, sec_gid])),
+            (G, col(G.id).in_([pg, sec_gid])),
+            (PV, col(PV.id).in_([pv_b1, pv_a])),
+            (CD_M, CD_M.id == cd_id),
+            (CS_M, CS_M.id == sv_id if created_sv else False),
+            (WK, wk_cond),
+            (CF, (CF.org_id == oid) & col(CF.employee_id).in_(eids)),
+        )
+        for tbl, cond in dels:
+            if cond is not False:
+                db.exec(tbl.__table__.delete().where(cond))
+        db.commit()
+
+
+def test_candidate_and_mentoring_invariants() -> None:
+    from types import SimpleNamespace
+
+    from app.domains import scheduling_core as sc
+
+    f, s = date(2026, 12, 14), date(2026, 12, 21)
+    eid, mid, lid, aid, bid, wid = (UUID(int=i) for i in range(101, 107))
+
+    def kw(d: date, ld: int, c: int = 100) -> sc.WeeklyAvailability:
+        return sc.WeeklyAvailability(d, c, other_percent=ld, source="confirmed")
+
+    def assess(*w: sc.WeeklyAvailability) -> tuple[Any, ...]:
+        g = sc.WorldGraph(people=(sc.PersonNode(str(eid), (), w),))
+        return queries._emp_window_load(g, eid, f, s, 40, None, {})
+
+    r0 = assess(kw(f, 90))
+    assert (
+        r0[0]
+        and r0[7]
+        and assess(kw(f, 50))[6]
+        and not assess(kw(f, 50), kw(s, 0, 60))[7]
+    )
+
+    cr, mr, vr, rq = (
+        sc.CapabilityRecord("writing", "senior", "confirmed", 1),
+        SimpleNamespace(id=mid, display_name="M", department_id=None),
+        SimpleNamespace(employee_id=None, managed_department_ids=frozenset()),
+        sc.CapabilityRequirement("writing", "mid"),
+    )
+    for load, other_w, exp in (
+        (60, None, True),
+        (70, None, False),
+        (50, {mid: {f: 20}}, False),
+    ):
+        g = sc.WorldGraph(people=(sc.PersonNode(str(mid), (cr,), (kw(f, load),)),))
+        assert (
+            queries._pick_mentor(
+                vr, g, [rq], lid, f, f, [mr], {}, None, other_work_loads=other_w
+            )
+            is not None
+        ) is exp  # type: ignore[arg-type]
+
+    def row(e: UUID, p: int, wk: date) -> dict[str, Any]:
+        return {
+            "employee_id": str(e),
+            "allocation_percent": p,
+            "start_date": str(wk),
+            "end_date": str(wk),
+            "role_in_work": "execution",
+        }
+
+    asgs = [row(aid, 10, f), row(bid, 30, s)]
+    wo: Any = SimpleNamespace(
+        id=wid,
+        is_stage=False,
+        window_start=f,
+        window_end=s,
+        allocation_percent=40,
+        draft_spec={"assignments": asgs},
+    )
+    assert queries._draft_loads_for_works([wo]) == {
+        (aid, wid, f): 10,
+        (bid, wid, s): 30,
+    }
+
+    undated = sc.CapabilityRecord("writing", "senior", "confirmed", 1)
+    ps_undated = sc.PersonNode("p", (undated,))
+    res_undated = queries._cap_eval(
+        sc.WorldGraph(people=(ps_undated,)), ps_undated, [rq]
+    )
+    assert res_undated[1] == "confirmed" and res_undated[4] is True
+    cr_old = sc.CapabilityRecord("writing", "senior", "confirmed", 1, date(2020, 1, 1))
+    cr_sup = sc.CapabilityRecord("writing", "needs_support", "confirmed", 1)
+    ev = queries._cap_eval(
+        sc.WorldGraph(people=(sc.PersonNode("p", (cr_old,)),)),
+        sc.PersonNode("p", (cr_old,)),
+        [rq],
+    )
+    ps = sc.PersonNode("ps", (cr_sup,))
+    assert (
+        ev[1] == "confirmed"
+        and ev[4] is True
+        and queries._cap_eval(sc.WorldGraph(people=(ps,)), ps, [])[5] is True
+    )
