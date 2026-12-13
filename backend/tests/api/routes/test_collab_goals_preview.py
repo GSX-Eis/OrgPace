@@ -1739,28 +1739,34 @@ def test_plan_candidates_available_pool_and_mentoring(
         env.refs["emp_b1"].eid,
         env.refs["emp_b2"].eid,
     )
-    pg, st_id, wk_id, sec_gid, sec_wid = u(), u(), u(), u(), u()
-    sv_id, cd_id, ev_id, pv_b1, pv_a = u(), u(), u(), u(), u()
-    created_cmts: list[UUID] = []
-    WK, CF = cap.CapacityWeek, cap.CapacityWeekForecast
     PV, EV, CS_M, CD_M = (
         pm.ProfileVersion,
         em.Evidence,
         capm.CapabilitySchemaVersion,
         capm.CapabilityDefinition,
     )
+    pg, st_id, wk_id, sec_gid, sec_wid = u(), u(), u(), u(), u()
+    sv_row = db.exec(
+        select(CS_M).where(CS_M.org_id == oid, CS_M.status == capm.SchemaStatus.ACTIVE)
+    ).first()
+    created_sv = sv_row is None
+    sv_id = u() if sv_row is None else sv_row.id
+    cd_id, ev_id, pv_b1, pv_a = u(), u(), u(), u()
+    created_cmts: list[UUID] = []
+    WK, CF = cap.CapacityWeek, cap.CapacityWeekForecast
     G, W, CC = cm.CollabGoal, cm.CollabWork, cm.CollabCommitment
     try:
-        db.add(
-            CS_M(
-                id=sv_id,
-                org_id=oid,
-                version=99,
-                status=capm.SchemaStatus.ACTIVE,
-                activated_at=datetime.now(UTC),
+        if created_sv:
+            db.add(
+                CS_M(
+                    id=sv_id,
+                    org_id=oid,
+                    version=99,
+                    status=capm.SchemaStatus.ACTIVE,
+                    activated_at=datetime.now(UTC),
+                )
             )
-        )
-        db.flush()
+            db.flush()
         db.add(
             CD_M(
                 id=cd_id,
@@ -2104,7 +2110,7 @@ def test_plan_candidates_available_pool_and_mentoring(
             (PV, col(PV.id).in_([pv_b1, pv_a])),
             (EV, EV.id == ev_id),
             (CD_M, CD_M.id == cd_id),
-            (CS_M, CS_M.id == sv_id),
+            (CS_M, CS_M.id == sv_id if created_sv else False),
             (
                 WK,
                 (WK.org_id == oid)
