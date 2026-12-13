@@ -4994,7 +4994,20 @@ def get_inbox_patch_invitation(
             g = replace(
                 g,
                 commitments=tuple(
-                    row for row in g.commitments if row.commitment_id not in own_cids
+                    r for r in g.commitments if r.commitment_id not in own_cids
+                ),
+                people=tuple(
+                    replace(
+                        p,
+                        active_commitments=tuple(
+                            r
+                            for r in p.active_commitments
+                            if r.commitment_id not in own_cids
+                        ),
+                    )
+                    if any(r.commitment_id in own_cids for r in p.active_commitments)
+                    else p
+                    for p in g.people
                 ),
             )
         req_peak = max(my_wks.values())
