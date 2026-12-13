@@ -735,7 +735,7 @@ export type AvailablePersonOut = {
   /**
    * Regular Cap Percent
    */
-  regular_cap_percent?: number
+  regular_cap_percent?: number | null
 }
 
 /**
@@ -9985,11 +9985,11 @@ export type WorkCandidateOut = {
   /**
    * Regular Cap Percent
    */
-  regular_cap_percent?: number
+  regular_cap_percent?: number | null
   /**
    * Elastic Cap Percent
    */
-  elastic_cap_percent?: number
+  elastic_cap_percent?: number | null
   /**
    * Free Days Per Week
    */
