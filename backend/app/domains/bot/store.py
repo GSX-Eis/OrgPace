@@ -110,6 +110,7 @@ def create_session(
     channel: Literal["web", "telegram", "feishu", "wecom", "slack"] = "web",
     external_chat_id: str | None = None,
     bot_identity: str | None = None,
+    goal_id: UUID | None = None,
 ) -> BotSession:
     if principal.employee_id is None:
         raise BotSessionNotFound()
@@ -117,6 +118,7 @@ def create_session(
     row = BotSession(
         org_id=principal.org_id,
         employee_id=principal.employee_id,
+        goal_id=goal_id,
         channel=channel,
         external_chat_id=external_chat_id,
         bot_identity=bot_identity,
@@ -167,24 +169,13 @@ def _session_legacy_sensitive(
     return False
 
 
-def _extract_collab_card(pl: object, cid: str) -> Mapping[str, Any] | None:
-    if not isinstance(pl, Mapping):
-        return None
-    raw, key = pl.get("messages"), ("capacity_card", "collab_patch", cid)
-    for m in reversed(raw if isinstance(raw, list) else [pl]):
-        if (
-            isinstance(m, Mapping)
-            and (m.get("type"), m.get("kind"), m.get("card_id")) == key
-        ):
-            return m
-    return None
-
-
-def resolve_collab_draft_card(
-    db: Session, principal: Principal, card_id: UUID
-) -> tuple[Mapping[str, Any], Mapping[str, Any] | None] | None:
+def _scoped_collab_cards(
+    db: Session, principal: Principal, card_id: UUID | None = None
+) -> list[
+    tuple[UUID, UUID, MessagePublic, Mapping[str, Any], Mapping[str, Any] | None]
+]:
     if principal.employee_id is None:
-        return None
+        return []
     od = (col(BotSession.last_activity_at).desc(), col(BotSession.id).desc())
     q = (
         select(BotSession.id)
@@ -195,32 +186,81 @@ def resolve_collab_draft_card(
         .order_by(*od)
     )
     current = session_scope(db, principal)
-    cid = str(card_id)
-    best: tuple[datetime, UUID, Mapping[str, Any], Mapping[str, Any] | None] | None = (
-        None
-    )
+    by_c: dict[
+        UUID,
+        tuple[UUID, UUID, MessagePublic, Mapping[str, Any], Mapping[str, Any] | None],
+    ] = {}
     for sid in db.exec(q).all():
         try:
             session = get_session(db, principal, sid)
             messages = messages_for(db, session)
-            legacy_sensitive = _session_legacy_sensitive(db, session, messages, current)
+            leg = _session_legacy_sensitive(db, session, messages, current)
         except SessionNotFound, SecretUnavailable, ValueError:
             continue
         for m in reversed(messages):
             if m.role != "assistant" or not isinstance(m.payload, dict):
                 continue
-            if scope_shrank(
-                m.payload.get("scope"), current, legacy_sensitive=legacy_sensitive
-            ):
+            if scope_shrank(m.payload.get("scope"), current, legacy_sensitive=leg):
                 continue
-            if (card := _extract_collab_card(m.payload, cid)) is not None:
-                raw_pl = m.payload.get("collab_draft_payloads")
-                d_pl = raw_pl.get(cid) if isinstance(raw_pl, Mapping) else None
-                draft_pl = d_pl if isinstance(d_pl, Mapping) else None
-                if best is None or (m.created_at, m.id) > best[:2]:
-                    best = (m.created_at, m.id, card, draft_pl)
-                break
-    return None if best is None else (best[2], best[3])
+            raw_pl, items = (
+                m.payload.get("collab_draft_payloads"),
+                m.payload.get("messages"),
+            )
+            for c in reversed(items if isinstance(items, list) else [m.payload]):
+                if not isinstance(c, Mapping) or (c.get("type"), c.get("kind")) != (
+                    "capacity_card",
+                    "collab_patch",
+                ):
+                    continue
+                try:
+                    cid = UUID(str(c.get("card_id")))
+                except ValueError:
+                    continue
+                if card_id is not None and cid != card_id:
+                    continue
+                d_pl = raw_pl.get(str(cid)) if isinstance(raw_pl, Mapping) else None
+                if (p := by_c.get(cid)) is None or (m.created_at, m.id) > (
+                    p[2].created_at,
+                    p[2].id,
+                ):
+                    by_c[cid] = (
+                        sid,
+                        cid,
+                        m,
+                        c,
+                        d_pl if isinstance(d_pl, Mapping) else None,
+                    )
+    return sorted(by_c.values(), key=lambda x: (x[2].created_at, x[2].id), reverse=True)
+
+
+def resolve_collab_draft_card(
+    db: Session, principal: Principal, card_id: UUID
+) -> tuple[Mapping[str, Any], Mapping[str, Any] | None] | None:
+    hits = _scoped_collab_cards(db, principal, card_id)
+    return (hits[0][3], hits[0][4]) if hits else None
+
+
+def list_unsubmitted_collab_drafts(
+    db: Session, principal: Principal
+) -> list[tuple[UUID, UUID, datetime, Mapping[str, Any], Mapping[str, Any]]]:
+    """Return latest scoped collab draft cards."""
+    return [
+        (sid, cid, m.created_at, c, d)
+        for sid, cid, m, c, d in _scoped_collab_cards(db, principal)
+        if d is not None
+    ]
+
+
+def bind_session_goal(
+    db: Session, principal: Principal, card_id: UUID, goal_id: UUID
+) -> UUID | None:
+    """Bind owning BotSession to materialized goal_id if unset."""
+    if not (hits := _scoped_collab_cards(db, principal, card_id)):
+        return None
+    if (sess := db.get(BotSession, hits[0][0])) is not None and sess.goal_id is None:
+        sess.goal_id = goal_id
+        db.add(sess)
+    return hits[0][0]
 
 
 def list_messages(

@@ -23,7 +23,12 @@ router = APIRouter(prefix="/orgs/{org_id}/collab", tags=["collab"])
 def list_collab_goals(
     principal: OrgPrincipalDep, session: SessionDep, status: cm.GoalStatus | None = None
 ) -> list[queries.GoalSummary]:
-    return queries.list_goals(principal, session, status=status)
+    bot_drafts = (
+        bot_store.list_unsubmitted_collab_drafts(session, principal)
+        if status is None or status == cm.GoalStatus.DRAFT
+        else ()
+    )
+    return queries.list_goals(principal, session, status=status, bot_drafts=bot_drafts)
 
 
 @router.get("/collaborator-candidates")
@@ -47,6 +52,29 @@ def get_collab_goal_detail(
     principal: OrgPrincipalDep, session: SessionDep, goal_id: UUID
 ) -> queries.GoalDetail:
     return queries.get_goal_detail(principal, session, goal_id)
+
+
+@router.patch("/goals/{goal_id}")
+def update_collab_goal(
+    principal: OrgPrincipalDep,
+    session: SessionDep,
+    goal_id: UUID,
+    body: queries.GoalPatchInput,
+) -> queries.GoalDetail:
+    res = queries.update_goal(principal, session, goal_id, body)
+    session.commit()
+    return res
+
+
+@router.post("/draft-cards/{card_id}/materialize")
+def materialize_collab_draft_card(
+    principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
+) -> queries.GoalSummary:
+    _, card, draft_pl = resolve_collab_draft_card(principal, session, card_id)
+    res = queries.materialize_bot_draft(principal, session, card_id, card, draft_pl)
+    sid = bot_store.bind_session_goal(session, principal, card_id, res.id)
+    session.commit()
+    return res.model_copy(update={"bot_session_id": sid}) if sid else res
 
 
 @router.get("/patches")
