@@ -631,4 +631,12 @@ EN: dict[str, str] = {
     "已排 {base}%，再加每周 {days} 天会到 {proj}%，不能发出": "{base}% already scheduled; adding {days}d/wk reaches {proj}% and cannot be sent",
     "已知排期叠加每周 {days} 天将超过 100%，不能发出": "Known schedule plus {days}d/wk exceeds 100% and cannot be sent",
     "加上后到 {proj}%，需明确勾选「用赶工额度」": "Reaches {proj}%; requires checking sprint quota",
+    "计划已被更新，请让 AI 重新生成修改确认卡": "The plan has been updated; please ask AI to generate a new confirmation card",
+    "未找到可应用的计划修改数据": "No applicable plan change data was found",
+    "请选择有效的排法方案后再确认": "Please select a valid schedule option before confirming",
+    "无权操作该计划": "You do not have permission to manage this plan",
+    "所选阶段或工作下存在受限跨部门排人或协作关系，不可在此删除": "This stage or work contains restricted cross-department assignments or relations and cannot be deleted here",
+    "工作依赖关系字段无效": "Invalid work dependency fields",
+    "人员协作关系字段无效": "Invalid collaboration relation fields",
+    "无权关联不可见或非在职成员关系": "You do not have permission to link hidden or inactive members",
 }
