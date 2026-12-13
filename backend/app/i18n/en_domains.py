@@ -622,5 +622,6 @@ EN: dict[str, str] = {
     "其他部门，还需他的经理 {name} 同意": "Other department; manager {name}'s approval needed",
     "其他部门，还需他的经理同意": "Other department; manager approval needed",
     "已排 {base}%，再加每周 {days} 天会到 {proj}%，不能发出": "{base}% already scheduled; adding {days}d/wk reaches {proj}% and cannot be sent",
+    "已知排期叠加每周 {days} 天将超过 100%，不能发出": "Known schedule plus {days}d/wk exceeds 100% and cannot be sent",
     "加上后到 {proj}%，需明确勾选「用赶工额度」": "Reaches {proj}%; requires checking sprint quota",
 }

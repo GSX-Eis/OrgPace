@@ -3077,8 +3077,12 @@ def _emp_window_load(
         other, _ = wa.effective_other() if wa is not None else (None, False)
         if wa is None or other is None:
             unk = True
-            if cmt_wk.get(wk, 0) + (wa.external_committed_percent if wa else 0) > 100:
-                known_ov = True
+            known_ov = known_ov or (
+                cmt_wk.get(wk, 0)
+                + req_alloc
+                + (wa.external_committed_percent if wa else 0)
+                > (wa.effective_elastic_cap() if wa else 100)
+            )
             continue
         base = other + wa.external_committed_percent + cmt_wk.get(wk, 0)
         reg, el = wa.effective_regular_cap(), wa.effective_elastic_cap()
@@ -3490,9 +3494,13 @@ def _cand_env(
 def _overload_text(
     base: int | None, proj: int | None, alloc: int, need_sp: bool, blk: bool
 ) -> str | None:
-    if base is None or proj is None:
-        return None
     days = f"{round(alloc / 20, 1):g}"
+    if base is None or proj is None:
+        return (
+            tr("已知排期叠加每周 {days} 天将超过 100%，不能发出", days=days)
+            if blk
+            else None
+        )
     if blk:
         return tr(
             "已排 {base}%，再加每周 {days} 天会到 {proj}%，不能发出",
@@ -3622,6 +3630,7 @@ def list_work_candidates(
         ranked.append(
             (
                 (
+                    cap_st not in ("confirmed", "tentative"),
                     blk,
                     tier,
                     unk,

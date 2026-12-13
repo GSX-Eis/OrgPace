@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import date
 from typing import Any
 from uuid import UUID
 
@@ -86,9 +87,17 @@ def list_work_candidates(
     goal_id: UUID,
     work_id: UUID,
     allocation_percent: int | None = None,
+    window_start: date | None = None,
+    window_end: date | None = None,
 ) -> queries.WorkCandidatesOut:
     return queries.list_work_candidates(
-        principal, session, goal_id, work_id, allocation_percent=allocation_percent
+        principal,
+        session,
+        goal_id,
+        work_id,
+        allocation_percent=allocation_percent,
+        window_start=window_start,
+        window_end=window_end,
     )
 
 
@@ -97,8 +106,16 @@ def list_available_people(
     principal: OrgPrincipalDep,
     session: SessionDep,
     goal_id: UUID,
+    window_start: date | None = None,
+    window_end: date | None = None,
 ) -> queries.AvailablePeopleOut:
-    return queries.list_available_people(principal, session, goal_id)
+    return queries.list_available_people(
+        principal,
+        session,
+        goal_id,
+        window_start=window_start,
+        window_end=window_end,
+    )
 
 
 @router.post("/draft-cards/{card_id}/materialize")
