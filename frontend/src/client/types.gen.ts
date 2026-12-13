@@ -7148,6 +7148,22 @@ export type PlanDiffItem = {
    */
   stage_title?: string | null
   /**
+   * Before Stage Title
+   */
+  before_stage_title?: string | null
+  /**
+   * After Stage Title
+   */
+  after_stage_title?: string | null
+  /**
+   * Before Title
+   */
+  before_title?: string | null
+  /**
+   * After Title
+   */
+  after_title?: string | null
+  /**
    * Before Window
    */
   before_window?: string | null
@@ -10414,6 +10430,10 @@ export type WorkDraftAssessmentOut = {
    * Availability Unknown
    */
   availability_unknown?: boolean
+  /**
+   * Participant Availability Unknown
+   */
+  participant_availability_unknown?: boolean
   /**
    * Baseline Load Percent
    */

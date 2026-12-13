@@ -79,20 +79,39 @@ export function PlanChangeDiffCard({
         after: d.after_window ?? d.after,
       }
     if (d.kind === "stage") {
-      const fmt = (win?: string | null, goal?: string | null) =>
-        goal
+      const rename =
+        d.change_type === "updated" &&
+        d.before_title &&
+        d.after_title &&
+        d.before_title !== d.after_title
+      const fmt = (
+        win?: string | null,
+        goal?: string | null,
+        ttl?: string | null,
+      ) => {
+        const body = goal
           ? `${win ?? ""} · ${t("collab.planCanvas.diffStageGoal", { goal })}`
           : (win ?? "")
+        return ttl ? (body ? `${ttl} · ${body}` : ttl) : body
+      }
       return {
         label: d.label,
         before:
           d.change_type === "added"
             ? t("collab.planCanvas.diffNone")
-            : fmt(d.before_window, d.before_stage_goal) || d.before,
+            : fmt(
+                d.before_window,
+                d.before_stage_goal,
+                rename ? d.before_title : null,
+              ) || d.before,
         after:
           d.change_type === "removed"
             ? t("collab.planCanvas.diffRemoved")
-            : fmt(d.after_window, d.after_stage_goal) || d.after,
+            : fmt(
+                d.after_window,
+                d.after_stage_goal,
+                rename ? d.after_title : null,
+              ) || d.after,
       }
     }
     if (d.kind === "work") {
@@ -107,10 +126,14 @@ export function PlanChangeDiffCard({
           px === "before"
             ? d.before_allocation_percent
             : d.after_allocation_percent
+        const stTitle =
+          px === "before"
+            ? (d.before_stage_title ?? d.stage_title)
+            : (d.after_stage_title ?? d.stage_title)
         const m = mn
           ? `, ${t("collab.planCanvas.mentorLabel", { name: mn })}`
           : ""
-        return `${d.stage_title ? `${d.stage_title} / ` : ""}${win ?? ""} · ${assigneeLabel(st, nm)}${m}, ${effortLabel(al)}`
+        return `${stTitle ? `${stTitle} / ` : ""}${win ?? ""} · ${assigneeLabel(st, nm)}${m}, ${effortLabel(al)}`
       }
       return {
         label: d.label,

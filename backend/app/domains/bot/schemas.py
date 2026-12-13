@@ -365,6 +365,10 @@ class PlanDiffItem(BaseModel):
     )
     change_type: Literal["added", "updated", "removed"] = "updated"
     stage_title: str | None = None
+    before_stage_title: str | None = None
+    after_stage_title: str | None = None
+    before_title: str | None = None
+    after_title: str | None = None
     before_window: str | None = None
     after_window: str | None = None
     before_stage_goal: str | None = None

@@ -2006,6 +2006,41 @@ def test_nere2534_c1_c5_propose_diff_compare_confirm_and_undo(
             assert compare()["balanced"]["unassigned_count"] == 1
             savepoint.rollback()
 
+        with monkeypatch.context() as m:
+            unknown_mentor = queries.MentorRecommendationOut(
+                mentor_employee_id=env.users["owner"][1],
+                mentor_name="Mentor",
+                mentor_days_per_week=0.5,
+                mentor_checked=True,
+            )
+            m.setattr(
+                queries,
+                "list_work_candidates",
+                lambda *a, **k: NS(candidates=[_wc(20, 40, dm=unknown_mentor)]),
+            )
+            balanced = compare()["balanced"]
+            assert balanced["unassigned_count"] == 0
+            assert balanced["mentor_pair_count"] == 0
+        with db.begin_nested() as savepoint, monkeypatch.context() as m:
+            row = db.get(cm.CollabWork, w_ex)
+            assert row is not None
+            row.allocation_percent = 60
+            row.draft_spec = {
+                "assignments": [
+                    {
+                        "employee_id": str(env.users["emp_a"][1]),
+                        "role_in_work": "execution",
+                    }
+                ]
+            }
+            db.flush()
+            m.setattr(
+                queries, "list_work_candidates", lambda *a, **k: NS(candidates=[])
+            )
+            peak = compare()["balanced"]["peak_load_percent"]
+            assert peak is None or peak <= 70
+            savepoint.rollback()
+
         # B5 #3: mentor 55% + two same-week works (+10% each = 75%) -> balanced refuses mentor overload & peak reflects full participants
         with db.begin_nested() as savepoint, monkeypatch.context() as m:
             from app.domains.capacity import models as cap
@@ -2328,6 +2363,9 @@ def test_nere2534_c2_c3_web_only_channel_mcp_and_principal_isolation(
         mix_sp = {
             "candidate_id": str(ea_id),
             "candidate_name": "合成甲员工",
+            "mentor_employee_id": str(b1_id),
+            "mentor_name": "合成乙一",
+            "mentor_checked": True,
             "assignments": [{"employee_id": str(b1_id), "role_in_work": "mentor"}],
         }
         _ins(
@@ -2361,6 +2399,8 @@ def test_nere2534_c2_c3_web_only_channel_mcp_and_principal_isolation(
             w_mix is not None
             and isinstance(w_mix.draft_spec, dict)
             and w_mix.draft_spec.get("candidate_id") is None
+            and w_mix.draft_spec.get("mentor_employee_id") == str(b1_id)
+            and w_mix.draft_spec.get("mentor_name") == "合成乙一"
             and w_mix.draft_spec.get("assignments", [{}])[0].get("employee_id")
             == str(b1_id)
         )

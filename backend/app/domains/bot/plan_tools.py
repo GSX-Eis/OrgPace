@@ -173,7 +173,12 @@ def _cand_spec_patch(
     c: queries.WorkCandidateOut | None, *, mentor_checked: bool = True
 ) -> dict[str, JsonValue]:
     if c is None:
-        return {"candidate_id": None, "candidate_name": None, **_CLEAR_MENTOR}
+        return {
+            "candidate_id": None,
+            "candidate_name": None,
+            **_CLEAR_MENTOR,
+            "assignments": [],
+        }
     out: dict[str, JsonValue] = {
         "candidate_id": str(c.employee_id),
         "candidate_name": c.display_name,
@@ -391,6 +396,9 @@ def _work_spec_info(
     sp = w.draft_spec or {}
     if isinstance(cname := sp.get("candidate_name"), str) and cname:
         st: Literal["assigned", "unassigned", "redacted"] = "assigned"
+    elif isinstance(asgs := sp.get("assignments"), list) and asgs:
+        enm = asgs[0].get("employee_name") if isinstance(asgs[0], dict) else None
+        st, cname = "assigned", enm if isinstance(enm, str) and enm else None
     elif sp.get("person_redacted"):
         st, cname = "redacted", None
     else:
@@ -635,7 +643,16 @@ def _propose_plan_changes(
         ow_i: queries.GoalWorkOut | None,
         nw_i: queries.GoalWorkOut | None,
     ) -> s.PlanDiffItem:
-        ref, st_m = nw_i or ow_i, (new_st_titles if nw_i else old_st_titles)
+        bst_t = (
+            old_st_titles.get(ow_i.parent_work_id)
+            if ow_i and ow_i.parent_work_id
+            else None
+        )
+        ast_t = (
+            new_st_titles.get(nw_i.parent_work_id)
+            if nw_i and nw_i.parent_work_id
+            else None
+        )
         bst, bcn, bmn = _work_spec_info(ow_i) if ow_i else (None, None, None)
         ast, a_name, amn = _work_spec_info(nw_i) if nw_i else (None, None, None)
         return s.PlanDiffItem(
@@ -645,9 +662,9 @@ def _propose_plan_changes(
             work_id=nw_i.id if nw_i else None,
             kind="work",
             change_type=ct,
-            stage_title=st_m.get(ref.parent_work_id)
-            if ref and ref.parent_work_id
-            else None,
+            stage_title=ast_t or bst_t,
+            before_stage_title=bst_t,
+            after_stage_title=ast_t,
             before_window=f"{ow_i.window_start}→{ow_i.window_end}" if ow_i else None,
             after_window=f"{nw_i.window_start}→{nw_i.window_end}" if nw_i else None,
             before_assignee_state=bst,
@@ -700,6 +717,8 @@ def _propose_plan_changes(
             after=_stage_summary(ns_i) if ns_i else "移除",
             kind="stage",
             change_type=ct,
+            before_title=os_i.title if os_i else None,
+            after_title=ns_i.title if ns_i else None,
             before_window=f"{os_i.window_start} → {os_i.window_end}" if os_i else None,
             after_window=f"{ns_i.window_start} → {ns_i.window_end}" if ns_i else None,
             before_stage_goal=(os_i.stage_goal or None) if os_i else None,
@@ -1138,6 +1157,7 @@ def _compare_plan_schedules(
                 return opt_key == "balanced" and (
                     wa.needs_sprint_quota
                     or wa.availability_unknown
+                    or wa.participant_availability_unknown
                     or (pk is not None and pk > 70)
                 )
 
@@ -1231,6 +1251,7 @@ def _compare_plan_schedules(
                 isinstance(w.draft_spec, dict)
                 and (
                     w.draft_spec.get("candidate_id")
+                    or w.draft_spec.get("assignments")
                     or w.draft_spec.get("person_redacted")
                 )
             )

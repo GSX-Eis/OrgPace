@@ -533,6 +533,7 @@ class WorkDraftAssessmentOut(_Out):
     candidate_id: UUID | None = None
     candidate_name: str | None = None
     availability_unknown: bool = False
+    participant_availability_unknown: bool = False
     baseline_load_percent: int | None = None
     projected_load_percent: int | None = None
     participant_peak_load_percent: int | None = None
@@ -1779,10 +1780,46 @@ def _merge_preserved_draft_spec(
     incoming: Mapping[str, Any] | None,
     *,
     is_patch: bool = False,
+    principal: Principal | None = None,
+    vis: cp.VisibilityMode | None = None,
+    emps: Mapping[UUID, om.Employee] | None = None,
 ) -> dict[str, Any] | None:
     if is_patch:
         base: dict[str, Any] = dict(ex_spec or {})
+
+        def _vis_uid(raw: object) -> bool:
+            uid = _opt_str_uuid(raw)
+            if uid is None:
+                return False
+            if principal is None or vis is None or emps is None:
+                return True
+            return _can(principal, vis, emps.get(uid), False)
+
+        cid_ex = _opt_str_uuid(base.get("candidate_id"))
+        mid_ex = _opt_str_uuid(base.get("mentor_employee_id"))
+        hide_cand = cid_ex is not None and not _vis_uid(cid_ex)
+        hide_mentor = mid_ex is not None and not _vis_uid(mid_ex)
         for k, v in (incoming or {}).items():
+            if hide_cand and (k == "candidate" or k.startswith("candidate_")):
+                continue
+            if hide_mentor and (k == "mentor" or k.startswith("mentor_")):
+                continue
+            if k == "assignments" and isinstance(v, list) and not v:
+                ex_asgs = base.get("assignments")
+                kept = (
+                    [
+                        r
+                        for r in ex_asgs
+                        if isinstance(r, Mapping) and not _vis_uid(r.get("employee_id"))
+                    ]
+                    if isinstance(ex_asgs, list)
+                    else []
+                )
+                if kept:
+                    base["assignments"] = kept
+                else:
+                    base.pop("assignments", None)
+                continue
             if v is None:
                 base.pop(k, None)
             else:
@@ -1824,6 +1861,10 @@ def _upsert_node(
     gid: UUID,
     w_map: dict[UUID, cm.CollabWork],
     item: StageUpsertInput | WorkUpsertInput,
+    *,
+    principal: Principal | None = None,
+    vis: cp.VisibilityMode | None = None,
+    emps: Mapping[UUID, om.Employee] | None = None,
 ) -> cm.CollabWork:
     is_st = isinstance(item, StageUpsertInput)
     if item.window_end < item.window_start or not (ttl := item.title.strip()):
@@ -1841,7 +1882,12 @@ def _upsert_node(
             spec_patch, Mapping
         ):
             data["draft_spec"] = _merge_preserved_draft_spec(
-                ex.draft_spec if ex else None, spec_patch, is_patch=True
+                ex.draft_spec if ex else None,
+                spec_patch,
+                is_patch=True,
+                principal=principal,
+                vis=vis,
+                emps=emps,
             )
         elif "draft_spec" not in item.model_fields_set:
             data.pop("draft_spec", None)
@@ -2010,7 +2056,16 @@ def update_goal(
     spec_rows: list[cm.CollabWork] = []
     with session.no_autoflush:
         for item in nodes:
-            row = _upsert_node(session, oid, goal_id, w_map, item)
+            row = _upsert_node(
+                session,
+                oid,
+                goal_id,
+                w_map,
+                item,
+                principal=principal,
+                vis=vis,
+                emps=emps,
+            )
             if (
                 isinstance(item, WorkUpsertInput)
                 and (
@@ -4225,6 +4280,7 @@ def list_available_people(
             candidate_id=cid,
             candidate_name=emp.display_name,
             availability_unknown=p_unk,
+            participant_availability_unknown=any_unk,
             baseline_load_percent=p_base if can_prof else None,
             projected_load_percent=p_proj if can_prof else None,
             participant_peak_load_percent=max_proj if can_prof else None,

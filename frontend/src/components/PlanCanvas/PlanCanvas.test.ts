@@ -277,6 +277,13 @@ const enDiffHtml = renderToStaticMarkup(expandAll(PlanChangeDiffCard({ card: { .
 const enCompareHtml = renderToStaticMarkup(expandAll(PlanChangeDiffCard({ card: enCompareCard, onConfirm: () => {}, onCancel: () => {} })));
 equal(enCompareHtml.includes("Balanced load") && enCompareHtml.includes("14d · Peak 90%") && enDiffHtml.includes("Project Timeline"), true);
 equal(/[一-鿿]/.test(enDiffHtml + enCompareHtml), false);
+const win = "2027-01-04 → 2027-01-08";
+const move = { ...enDiffCard, diffs: [
+  { kind: "work", change_type: "updated", label: "Test", before: "Stage A / " + win, after: "Stage B / " + win, stage_title: "Stage B", before_stage_title: "Stage A", after_stage_title: "Stage B", before_window: win, after_window: win, before_assignee_state: "assigned", after_assignee_state: "assigned", before_assignee_name: "Alex", after_assignee_name: "Alex", before_allocation_percent: 20, after_allocation_percent: 20 },
+  { kind: "stage", change_type: "updated", label: "Stage B", before: win, after: win, before_title: "Stage A", after_title: "Stage B", before_window: win, after_window: win },
+] };
+const moved = renderToStaticMarkup(expandAll(PlanChangeDiffCard({ card: move })));
+equal(moved.includes("Stage A / ") && moved.includes("Stage B / ") && moved.includes("Stage A · 2027") && moved.includes("Stage B · 2027"), true);
 await i18n.changeLanguage("zh-CN");
 byId(dSide, "plan-side-chat-collapse").props.onClick(); dSide = expandAll(renderDraft());
 equal(Boolean(byId(dSide, "plan-side-chat-expand")) && !byId(dSide, "plan-side-chat"), true);
