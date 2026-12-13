@@ -61,10 +61,16 @@ function renderWorkBody(
       : sp
         ? "border-amber-200 bg-amber-100/80 text-amber-900"
         : "border-border bg-muted text-muted-foreground"
-  const execCommitments = commitments.filter((c) => c.role_in_work !== "mentor")
-  const mentorCommitments = commitments.filter(
-    (c) => c.role_in_work === "mentor",
+  const visibleExec = commitments.filter(
+    (c) => !c.person_redacted && c.role_in_work !== "mentor",
   )
+  const redactedCmts = commitments.filter((c) => c.person_redacted)
+  const visibleMentors = commitments.filter(
+    (c) => !c.person_redacted && c.role_in_work === "mentor",
+  )
+  const hasExec = editable
+    ? Boolean(assignees.length || visibleExec.length)
+    : visibleExec.length > 0 || work.has_execution_commitment === true
   const chips = editable
     ? assignees.map((a, i) => ({
         k: a.employee_id ?? `${work.id}-a-${i}`,
@@ -72,17 +78,19 @@ function renderWorkBody(
         nm: a.display_name,
         d: undefined as string | undefined,
       }))
-    : execCommitments.map((c, i) => ({
+    : [...visibleExec, ...redactedCmts].map((c, i) => ({
         k: c.id ?? `${work.id}-${i}`,
         red: c.person_redacted,
         nm: c.employee_name || t("collab.planCanvas.workUnassigned"),
-        d: H.formatDaysPerWeek(c.allocation_percent),
+        d: c.person_redacted
+          ? undefined
+          : H.formatDaysPerWeek(c.allocation_percent),
       }))
   const mentorChips = editable
     ? []
-    : mentorCommitments.map((c, i) => ({
+    : visibleMentors.map((c, i) => ({
         k: c.id ?? `${work.id}-m-${i}`,
-        red: c.person_redacted,
+        red: false,
         nm: c.employee_name,
         d: H.formatDaysPerWeek(c.allocation_percent),
       }))
@@ -91,8 +99,7 @@ function renderWorkBody(
       ? "border-amber-400 bg-amber-50/80"
       : "border-border"
   return {
-    alert:
-      editable && (isOver || (!assignees.length && !execCommitments.length)),
+    alert: editable && (isOver || !hasExec),
     body: (
       <>
         <div className="flex items-start justify-between gap-2">
@@ -119,7 +126,7 @@ function renderWorkBody(
           )}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          {!chips.length ? (
+          {!hasExec && (
             <span
               className={cn(
                 "inline-flex items-center gap-1 rounded-full border border-dashed px-2 py-0.5 text-[11px]",
@@ -134,36 +141,31 @@ function renderWorkBody(
                   : "collab.planCanvas.workUnassigned",
               )}
             </span>
-          ) : (
-            <>
-              {chips.map((it) => (
-                <span
-                  key={it.k}
-                  className={cn(
-                    "inline-flex items-center gap-1 rounded-full border bg-background py-0.5 text-[11px]",
-                    it.red ? "border-border px-2" : "pr-2 pl-0.5",
-                    chipBg,
-                  )}
-                >
-                  {!it.red && editable && (
-                    <span className="flex size-4 items-center justify-center rounded-full bg-indigo-100 text-[10px] font-medium text-indigo-800">
-                      {(it.nm ?? "?").slice(0, 1)}
-                    </span>
-                  )}
-                  <span>{it.red ? t("collab.redactedPerson") : it.nm}</span>
-                  {it.d && (
-                    <span className="text-muted-foreground">
-                      {t("collab.planCanvas.daysPerWeek", { days: it.d })}
-                    </span>
-                  )}
-                </span>
-              ))}
-              {editable && days && (
-                <span className="text-[11px] text-muted-foreground">
-                  {effort}
+          )}
+          {chips.map((it) => (
+            <span
+              key={it.k}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-full border bg-background py-0.5 text-[11px]",
+                it.red ? "border-border px-2" : "pr-2 pl-0.5",
+                chipBg,
+              )}
+            >
+              {!it.red && editable && (
+                <span className="flex size-4 items-center justify-center rounded-full bg-indigo-100 text-[10px] font-medium text-indigo-800">
+                  {(it.nm ?? "?").slice(0, 1)}
                 </span>
               )}
-            </>
+              <span>{it.red ? t("collab.redactedPerson") : it.nm}</span>
+              {it.d && (
+                <span className="text-muted-foreground">
+                  {t("collab.planCanvas.daysPerWeek", { days: it.d })}
+                </span>
+              )}
+            </span>
+          ))}
+          {editable && days && hasExec && (
+            <span className="text-[11px] text-muted-foreground">{effort}</span>
           )}
           {mentorChips.map((m) => (
             <span

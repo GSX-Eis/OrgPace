@@ -263,6 +263,7 @@ class GoalWorkOut(_Out):
     stage_goal: str = ""
     sort_order: int = 0
     draft_spec: dict[str, JsonValue] | None = None
+    has_execution_commitment: bool = False
 
 
 class GoalStageOut(_Out):
@@ -1584,9 +1585,13 @@ def get_goal_detail(
             out["relations"] = r_rows
         return cast(dict[str, JsonValue], out)
 
+    exec_wids = {c.work_id for c in cmts if (c.role_in_work or "execution") != "mentor"}
     w_out = tuple(
         GoalWorkOut.model_validate(w).model_copy(
-            update={"draft_spec": _redact_spec(w.draft_spec)}
+            update={
+                "draft_spec": _redact_spec(w.draft_spec),
+                "has_execution_commitment": w.id in exec_wids,
+            }
         )
         for w in works
     )
@@ -2467,7 +2472,7 @@ def _visible_stage_titles(
     wids: set[str] = set()
 
     def _add(m: object) -> None:
-        if isinstance(m, Mapping):
+        if isinstance(m, Mapping) and not m.get("person_redacted"):
             wids.update(
                 v
                 for k in ("work_id", "id", "parent_work_id", "source_work_id")
@@ -2841,6 +2846,13 @@ def _query_patches(
         amap[a.patch_id].append(a)
     emps, u_map = _people(db, oid)
     work_titles, all_stage_titles = _stage_titles_map(db, oid, goals)
+    pub_drafts = (
+        graph_store.published_draft_goal_ids(
+            db, oid, [g.id for g in goals.values() if g.status == cm.GoalStatus.DRAFT]
+        )
+        if goals
+        else set()
+    )
     eff_now = commit_gate._utc(now) if now is not None else utc_now()
     out, NG = list[PatchOut](), commit_gate.NewGoalDraftInput
 
@@ -2895,6 +2907,24 @@ def _query_patches(
             p, db, r, goal, pa, eff_now, group_idx=grp_idx.get(r.id)
         )
         if not (pending_for_me and not roles):
+            can_st = True
+            if (
+                goal is not None
+                and goal.status == cm.GoalStatus.DRAFT
+                and goal.id not in pub_drafts
+            ):
+                emp_id = p.employee_id
+                can_st = bool(
+                    gp
+                    or _can_access_draft_goal(p, goal, vis, emps, u_map)
+                    or r.proposed_by_user_id == p.user_id
+                    or roles
+                    or any(
+                        a.approver_user_id == p.user_id
+                        or (emp_id is not None and a.subject_employee_id == emp_id)
+                        for a in pa
+                    )
+                )
             gms = (
                 tuple(grp_sums.get(r.patch_group_id, ()))
                 if r.patch_group_id is not None
@@ -2912,7 +2942,7 @@ def _query_patches(
                     gp,
                     roles,
                     work_titles,
-                    all_stage_titles,
+                    all_stage_titles if can_st else None,
                     ng,
                     gms,
                 )
@@ -5061,6 +5091,7 @@ def get_inbox_patch_invitation(
         can_decide=bool(my_roles) and pout.status == cm.PatchStatus.PENDING,
         is_self_consent=cm.ApprovalRole.SELF_CONSENT in my_roles,
         is_manager_approval=cm.ApprovalRole.MANAGER_OF_PERSON in my_roles,
+        is_group=pout.patch_group_id is not None,
         allow_elastic=pout.allow_elastic,
         my_decision=my_dec,
         my_rejection_reason=my_reason,

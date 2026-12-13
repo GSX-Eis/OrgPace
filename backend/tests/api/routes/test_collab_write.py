@@ -1233,6 +1233,7 @@ def test_publish_plan_c1_to_c6_and_inbox_invitation(
 
         b1_ib = next(it for it in ib_of("emp_b1") if it.get("target_id") == p_b1)
         inv = ib_det("emp_b1", b1_ib["id"])
+        assert inv["is_group"] is False
         assert (
             inv["goal_title"] == "发布闭环测试"
             and inv["can_decide"]
@@ -1331,6 +1332,10 @@ def test_publish_plan_c1_to_c6_and_inbox_invitation(
             )
         pids.extend(UUID(p["id"]) for p in aon_j["patches"])
         aon_by_w = by_w(aon_j["patches"])
+        aon_ib = next(
+            it for it in ib_of("emp_b1") if it.get("target_id") == aon_by_w[wa_id]
+        )
+        assert ib_det("emp_b1", aon_ib["id"])["is_group"] is True
         assert (
             dec("emp_b1", aon_by_w[wa_id], "approved").json()["status"] == "pending"
             and _q(db, CC, goal_id=UUID(g2)) == []
@@ -1418,5 +1423,218 @@ def test_publish_plan_c1_to_c6_and_inbox_invitation(
                         (m.id if m is cm.CollabGoal else m.goal_id) == gid
                     )
                 )  # type: ignore[attr-defined]
+        _mode(db, env.oid, "manager_routed")
+        db.commit()
+
+
+def test_nere2535_closing_redacted_mentor_and_draft_stage_titles(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    r_set = _q(db, CS, org_id=env.oid)[0]
+    prev_vis = r_set.visibility_mode
+    r_set.visibility_mode = cap.VisibilityMode.DEPARTMENT_SCOPED
+    _mode(db, env.oid, "manager_routed")
+    db.commit()
+
+    gids, pids = list[UUID](), list[UUID]()
+    w2_s, w2_e = W2.isoformat(), W2_E.isoformat()
+    b1, b2, ea = env.eid["emp_b1"], env.eid["emp_b2"], env.eid["emp_a"]
+
+    def post(r: str, p: str, js: object = None):
+        return _call(client, env, r, "post", p, js)
+
+    def get(r: str, p: str):
+        return _call(client, env, r, "get", p)
+
+    try:
+        # 1. Redacted mentor vs redacted execution work-level projection
+        gm = cm.CollabGoal(
+            org_id=env.oid,
+            title="脱敏带教空位测试",
+            target_start=W2,
+            target_end=W2_E,
+            owner_user_id=env.uid["owner"],
+            status=cm.GoalStatus.ACTIVE,
+        )
+        db.add(gm)
+        db.flush()
+        gids.append(gm.id)
+        wm = cm.CollabWork(
+            org_id=env.oid,
+            goal_id=gm.id,
+            title="仅脱敏带教项",
+            deliverable="d",
+            window_start=W2,
+            window_end=W2_E,
+            work_kind=cm.WorkKind.EXECUTION,
+        )
+        we = cm.CollabWork(
+            org_id=env.oid,
+            goal_id=gm.id,
+            title="脱敏执行项",
+            deliverable="d",
+            window_start=W2,
+            window_end=W2_E,
+            work_kind=cm.WorkKind.EXECUTION,
+        )
+        db.add_all([wm, we])
+        db.flush()
+        db.add_all(
+            [
+                CC(
+                    org_id=env.oid,
+                    goal_id=gm.id,
+                    work_id=wm.id,
+                    employee_id=b1,
+                    role_in_work="mentor",
+                    allocation_percent=10,
+                    start_date=W2,
+                    end_date=W2_E,
+                ),
+                CC(
+                    org_id=env.oid,
+                    goal_id=gm.id,
+                    work_id=we.id,
+                    employee_id=b2,
+                    role_in_work="execution",
+                    allocation_percent=20,
+                    start_date=W2,
+                    end_date=W2_E,
+                ),
+            ]
+        )
+        db.commit()
+
+        gd = get("owner", f"/goals/{gm.id}")
+        assert gd.status_code == 200
+        g_json = gd.json()
+        works_by_id = {w["id"]: w for w in g_json["works"]}
+        assert works_by_id[str(wm.id)]["has_execution_commitment"] is False
+        assert works_by_id[str(we.id)]["has_execution_commitment"] is True
+        cmts_m = [c for c in g_json["commitments"] if c["work_id"] == str(wm.id)]
+        assert len(cmts_m) == 1 and cmts_m[0]["person_redacted"] is True
+        assert (
+            cmts_m[0]["employee_id"] is None
+            and cmts_m[0]["role_in_work"] is None
+            and cmts_m[0]["allocation_percent"] is None
+        )
+
+        # 2. PatchOut.stage_titles draft & redaction guard under department_scoped
+        cg_r = post(
+            "owner",
+            "/goals",
+            {
+                "title": "部门A绝密草案",
+                "description": "d",
+                "target_start": w2_s,
+                "target_end": w2_e,
+            },
+        )
+        assert cg_r.status_code == 201
+        g_priv = str(cg_r.json()["id"])
+        gids.append(UUID(g_priv))
+        s_a, w_da, w_db = str(u()), str(u()), str(u())
+        assert (
+            _call(
+                client,
+                env,
+                "owner",
+                "patch",
+                f"/goals/{g_priv}",
+                {
+                    "upsert_stages": [
+                        {
+                            "id": s_a,
+                            "title": "部门A绝密阶段_STAGE",
+                            "window_start": w2_s,
+                            "window_end": w2_e,
+                            "sort_order": 0,
+                        }
+                    ],
+                    "upsert_works": [
+                        {
+                            "id": w_da,
+                            "title": "A部工作",
+                            "parent_work_id": s_a,
+                            "window_start": w2_s,
+                            "window_end": w2_e,
+                            "allocation_percent": 20,
+                            "draft_spec": {"candidate_id": str(ea)},
+                        },
+                        {
+                            "id": w_db,
+                            "title": "跨部门支援工作",
+                            "parent_work_id": s_a,
+                            "window_start": w2_s,
+                            "window_end": w2_e,
+                            "allocation_percent": 20,
+                            "draft_spec": {"candidate_id": str(b1)},
+                        },
+                    ],
+                },
+            ).status_code
+            == 200
+        )
+        pub_p = post(
+            "owner",
+            f"/goals/{g_priv}/publish",
+            {"rejection_mode": "all_or_nothing", "allow_elastic": True},
+        )
+        assert pub_p.status_code == 200
+        pids.extend(UUID(p["id"]) for p in pub_p.json()["patches"])
+
+        assert get("emp_b3", f"/goals/{g_priv}").status_code == 403
+        b3_priv = [
+            p for p in get("emp_b3", "/patches").json() if p["goal_id"] == g_priv
+        ]
+        assert b3_priv and all(p["stage_titles"] == {} for p in b3_priv)
+
+        owner_st = {
+            k: v
+            for p in get("owner", "/patches").json()
+            if p["goal_id"] == g_priv
+            for k, v in p["stage_titles"].items()
+        }
+        assert (
+            owner_st.get(w_da) == "部门A绝密阶段_STAGE"
+            and owner_st.get(w_db) == "部门A绝密阶段_STAGE"
+        )
+
+        for role in ("emp_b1", "mgr_b"):
+            ps_role = [
+                p for p in get(role, "/patches").json() if p["goal_id"] == g_priv
+            ]
+            by_wid = {
+                op["commitment"]["work_id"]: p["stage_titles"]
+                for p in ps_role
+                for op in p["ops"]
+                if op.get("op") == "upsert_commitment"
+            }
+            assert by_wid[w_db].get(w_db) == "部门A绝密阶段_STAGE"
+            assert by_wid[w_da] == {}
+    finally:
+        if pids:
+            pts = [InboxTargetType.COLLAB_PATCH, InboxTargetType.COLLAB_PATCH_ADJUST]
+            db.exec(
+                InboxItem.__table__.delete().where(
+                    InboxItem.org_id == env.oid,
+                    InboxItem.target_type.in_(pts),
+                    InboxItem.target_id.in_(pids),
+                )
+            )  # type: ignore[attr-defined]
+            for tbl, col_f in (
+                (CC, CC.source_patch_id),
+                (cm.CollabPatchApproval, cm.CollabPatchApproval.patch_id),
+                (CP, CP.id),
+            ):
+                db.exec(tbl.__table__.delete().where(col_f.in_(pids)))  # type: ignore[attr-defined]
+        for gid in gids:
+            for m in (CC, cm.CollabRelation, cm.CollabWork, cm.CollabGoal):
+                db.exec(
+                    m.__table__.delete().where(
+                        (m.id if m is cm.CollabGoal else m.goal_id) == gid
+                    )
+                )  # type: ignore[attr-defined]
+        r_set.visibility_mode = prev_vis
         _mode(db, env.oid, "manager_routed")
         db.commit()

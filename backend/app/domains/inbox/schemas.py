@@ -103,6 +103,7 @@ class InboxCollabInvitationDetail(SQLModel):
     can_decide: bool = False
     is_self_consent: bool = False
     is_manager_approval: bool = False
+    is_group: bool = False
     allow_elastic: bool = False
     my_decision: str | None = None
     my_rejection_reason: str | None = None

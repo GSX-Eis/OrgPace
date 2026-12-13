@@ -447,7 +447,9 @@ export function CollabInvitationCard({
                   <span>
                     {t(
                       inv.is_manager_approval && !inv.is_self_consent
-                        ? "inbox.collabInvitation.rejectPrivacyNoteManager"
+                        ? inv.is_group
+                          ? "inbox.collabInvitation.rejectPrivacyNoteGroupManager"
+                          : "inbox.collabInvitation.rejectPrivacyNoteManager"
                         : "inbox.collabInvitation.rejectPrivacyNote",
                     )}
                   </span>

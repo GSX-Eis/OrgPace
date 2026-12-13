@@ -48,10 +48,14 @@ await byId(renderCard(), "invitation-reject-form").props.onSubmit({ preventDefau
 deepEqual(calls.decide[2], { path: { org_id: "o1", patch_id: "p-1" }, body: { decision: "rejected", reason: "当周已有客户驻场", allow_elastic: true, self_workload_percent: undefined } });
 await new Promise((r) => setTimeout(r, 10));
 equal(calls.decidedCb, 4);
-invData = { ...invData, patch_id: "p-mgr", is_self_consent: false, is_manager_approval: true };
+invData = { ...invData, patch_id: "p-mgr", is_self_consent: false, is_manager_approval: true, is_group: false };
 fiberMap.clear();
 byId(renderCard(), "invitation-reject-toggle-btn").props.onClick();
-equal(renderToStaticMarkup(renderCard()).includes("审批拒绝说明"), true);
+equal(renderToStaticMarkup(renderCard()).includes("对计划及提议相关方可见"), true);
+invData = { ...invData, patch_id: "p-grp", is_self_consent: false, is_manager_approval: true, is_group: true };
+fiberMap.clear();
+byId(renderCard(), "invitation-reject-toggle-btn").props.onClick();
+equal(renderToStaticMarkup(renderCard()).includes("联动提议中拒绝理由仅本人可见"), true);
 invData = { patch_id: "p-2", goal_id: "g-1", goal_title: "采购试点", proposer_name: "陈墨", patch_status: "failed", fail_reason: "rejected", can_decide: false, is_self_consent: false, is_manager_approval: true, allow_elastic: false, my_decision: "rejected", my_rejection_reason: "当周另有交付", workload_unknown: false, current_percent: 40, current_days_per_week: 2, added_days_per_week: 2, after_percent: 80, after_days_per_week: 4, needs_sprint_quota: true, items: [{ work_id: "w1", work_title: "后端接口", subject_employee_name: "Secret", person_redacted: true }] };
 fiberMap.clear();
 await i18n.changeLanguage("en");

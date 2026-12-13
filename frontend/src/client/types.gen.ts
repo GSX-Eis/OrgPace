@@ -4750,6 +4750,10 @@ export type GoalWorkOut = {
   draft_spec?: {
     [key: string]: JsonValue
   } | null
+  /**
+   * Has Execution Commitment
+   */
+  has_execution_commitment?: boolean
 }
 
 /**
@@ -5162,6 +5166,10 @@ export type InboxCollabInvitationDetail = {
    * Is Manager Approval
    */
   is_manager_approval?: boolean
+  /**
+   * Is Group
+   */
+  is_group?: boolean
   /**
    * Allow Elastic
    */
