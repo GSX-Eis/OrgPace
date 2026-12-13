@@ -6,6 +6,7 @@ import { SectionCard } from "@/components/Common/WorkbenchPrimitives"
 import { dateLabel } from "@/components/Profile/fields"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+import { CollabInvitationCard } from "./CollabInvitationCard"
 import { InboxApprovalDetail } from "./InboxApprovalDetail"
 import { messageText, resolveInboxTarget } from "./inboxTarget"
 import { KindBadge } from "./KindBadge"
@@ -55,10 +56,17 @@ export function InboxDetailPane({
 }) {
   const { t } = useTranslation()
   const target = item ? resolveInboxTarget(item) : null
+  const isCollabPatch = Boolean(
+    item && item.target_type === "collab_patch" && item.target_id,
+  )
   const hasDetailBody =
     !!item &&
     Boolean(
-      item.question_id || item.request_id || item.workload_request_id || target,
+      item.question_id ||
+        item.request_id ||
+        item.workload_request_id ||
+        isCollabPatch ||
+        target,
     )
   return (
     <div
@@ -122,6 +130,14 @@ export function InboxDetailPane({
                     questionId={item.question_id}
                     onAnswerStart={onAnswerStart}
                     onAnswered={onAnswered}
+                  />
+                )}
+                {isCollabPatch && (
+                  <CollabInvitationCard
+                    key={item.id}
+                    orgId={orgId}
+                    item={item}
+                    onDecided={onAnswered}
                   />
                 )}
                 {target && (

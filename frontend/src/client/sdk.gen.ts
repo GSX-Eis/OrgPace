@@ -347,6 +347,9 @@ import type {
   collabPreviewCollabDraftCardData,
   collabPreviewCollabDraftCardErrors,
   collabPreviewCollabDraftCardResponses,
+  collabPreviewCollabGoalPublishData,
+  collabPreviewCollabGoalPublishErrors,
+  collabPreviewCollabGoalPublishResponses,
   collabPreviewCollabPatchData,
   collabPreviewCollabPatchErrors,
   collabPreviewCollabPatchGroupData,
@@ -359,6 +362,9 @@ import type {
   collabProposeCollabPatchGroupErrors,
   collabProposeCollabPatchGroupResponses,
   collabProposeCollabPatchResponses,
+  collabPublishCollabGoalData,
+  collabPublishCollabGoalErrors,
+  collabPublishCollabGoalResponses,
   collabPutCollabSettingsData,
   collabPutCollabSettingsErrors,
   collabPutCollabSettingsResponses,
@@ -371,6 +377,9 @@ import type {
   collabReadWorkloadOutputData,
   collabReadWorkloadOutputErrors,
   collabReadWorkloadOutputResponses,
+  collabRequestCollabPatchAdjustData,
+  collabRequestCollabPatchAdjustErrors,
+  collabRequestCollabPatchAdjustResponses,
   collabRestoreDispatchSuggestionData,
   collabRestoreDispatchSuggestionErrors,
   collabRestoreDispatchSuggestionResponses,
@@ -1513,6 +1522,28 @@ export class CollabService {
   }
 
   /**
+   * Preview Collab Goal Publish
+   */
+  public static previewCollabGoalPublish<ThrowOnError extends boolean = true>(
+    options: Options<collabPreviewCollabGoalPublishData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabPreviewCollabGoalPublishResponses,
+      collabPreviewCollabGoalPublishErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}/publish-preview",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
+    })
+  }
+
+  /**
    * List Work Candidates
    */
   public static listWorkCandidates<ThrowOnError extends boolean = true>(
@@ -1905,6 +1936,28 @@ export class CollabService {
   }
 
   /**
+   * Publish Collab Goal
+   */
+  public static publishCollabGoal<ThrowOnError extends boolean = true>(
+    options: Options<collabPublishCollabGoalData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabPublishCollabGoalResponses,
+      collabPublishCollabGoalErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}/publish",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
+    })
+  }
+
+  /**
    * Decide Collab Patch
    */
   public static decideCollabPatch<ThrowOnError extends boolean = true>(
@@ -1918,6 +1971,28 @@ export class CollabService {
       responseType: "json",
       security: [{ scheme: "bearer", type: "http" }],
       url: "/api/v1/orgs/{org_id}/collab/patches/{patch_id}/decide",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
+    })
+  }
+
+  /**
+   * Request Collab Patch Adjust
+   */
+  public static requestCollabPatchAdjust<ThrowOnError extends boolean = true>(
+    options: Options<collabRequestCollabPatchAdjustData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabRequestCollabPatchAdjustResponses,
+      collabRequestCollabPatchAdjustErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/patches/{patch_id}/adjust-request",
       ...options,
       headers: {
         "Content-Type": "application/json",

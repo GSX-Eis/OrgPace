@@ -5123,12 +5123,169 @@ export type InboxChangeItemDetail = {
 }
 
 /**
+ * InboxCollabInvitationDetail
+ */
+export type InboxCollabInvitationDetail = {
+  /**
+   * Patch Id
+   */
+  patch_id: string
+  /**
+   * Goal Id
+   */
+  goal_id?: string | null
+  /**
+   * Goal Title
+   */
+  goal_title: string
+  /**
+   * Proposer Name
+   */
+  proposer_name: string
+  /**
+   * Patch Status
+   */
+  patch_status: string
+  /**
+   * Fail Reason
+   */
+  fail_reason?: string | null
+  /**
+   * Can Decide
+   */
+  can_decide?: boolean
+  /**
+   * Is Self Consent
+   */
+  is_self_consent?: boolean
+  /**
+   * Is Manager Approval
+   */
+  is_manager_approval?: boolean
+  /**
+   * Allow Elastic
+   */
+  allow_elastic?: boolean
+  /**
+   * My Decision
+   */
+  my_decision?: string | null
+  /**
+   * My Rejection Reason
+   */
+  my_rejection_reason?: string | null
+  /**
+   * Items
+   */
+  items?: Array<InboxCollabInvitationItem>
+  /**
+   * Workload Unknown
+   */
+  workload_unknown?: boolean
+  /**
+   * Current Percent
+   */
+  current_percent?: number | null
+  /**
+   * Current Days Per Week
+   */
+  current_days_per_week?: number | null
+  /**
+   * Added Days Per Week
+   */
+  added_days_per_week?: number | null
+  /**
+   * After Percent
+   */
+  after_percent?: number | null
+  /**
+   * After Days Per Week
+   */
+  after_days_per_week?: number | null
+  /**
+   * Overloaded
+   */
+  overloaded?: boolean
+  /**
+   * Needs Sprint Quota
+   */
+  needs_sprint_quota?: boolean
+}
+
+/**
+ * InboxCollabInvitationItem
+ */
+export type InboxCollabInvitationItem = {
+  /**
+   * Work Id
+   */
+  work_id?: string | null
+  /**
+   * Work Title
+   */
+  work_title: string
+  /**
+   * Stage Index
+   */
+  stage_index?: number | null
+  /**
+   * Stage Title
+   */
+  stage_title?: string | null
+  /**
+   * Stage Goal
+   */
+  stage_goal?: string | null
+  /**
+   * Window Start
+   */
+  window_start?: string | null
+  /**
+   * Window End
+   */
+  window_end?: string | null
+  /**
+   * Role In Work
+   */
+  role_in_work?: string
+  /**
+   * Days Per Week
+   */
+  days_per_week?: number | null
+  /**
+   * Allocation Percent
+   */
+  allocation_percent?: number | null
+  /**
+   * Mentor Name
+   */
+  mentor_name?: string | null
+  /**
+   * Mentor Days Per Week
+   */
+  mentor_days_per_week?: number | null
+  /**
+   * Mentee Name
+   */
+  mentee_name?: string | null
+  /**
+   * Subject Employee Name
+   */
+  subject_employee_name?: string | null
+  /**
+   * Person Redacted
+   */
+  person_redacted?: boolean
+}
+
+/**
  * InboxDetail
  */
 export type InboxDetail = {
   item: InboxPublic
   profile_request?: InboxProfileRequestDetail | null
   workload_request?: InboxWorkloadRequestDetail | null
+  collab_invitation?: InboxCollabInvitationDetail | null
 }
 
 /**
@@ -6243,6 +6400,28 @@ export type PasswordOutput = {
 }
 
 /**
+ * PatchAdjustRequestInput
+ */
+export type PatchAdjustRequestInput = {
+  /**
+   * Message
+   */
+  message: string
+  /**
+   * Suggested Days Per Week
+   */
+  suggested_days_per_week?: number | null
+  /**
+   * Suggested Start
+   */
+  suggested_start?: string | null
+  /**
+   * Suggested End
+   */
+  suggested_end?: string | null
+}
+
+/**
  * PatchApprovalOut
  */
 export type PatchApprovalOut = {
@@ -6300,6 +6479,10 @@ export type PatchDecideInput = {
    * Allow Elastic
    */
   allow_elastic?: boolean
+  /**
+   * Self Workload Percent
+   */
+  self_workload_percent?: number | null
 }
 
 /**
@@ -8182,6 +8365,215 @@ export type ProjectMemberLoadDotOut = {
    * Load Percent
    */
   load_percent: number
+}
+
+/**
+ * PublishInviteItemOut
+ */
+export type PublishInviteItemOut = {
+  /**
+   * Work Id
+   */
+  work_id: string
+  /**
+   * Work Title
+   */
+  work_title: string
+  /**
+   * Stage Title
+   */
+  stage_title?: string | null
+  /**
+   * Stage Index
+   */
+  stage_index?: number | null
+  /**
+   * Employee Id
+   */
+  employee_id?: string | null
+  /**
+   * Employee Name
+   */
+  employee_name: string
+  /**
+   * Role In Work
+   */
+  role_in_work?: string
+  /**
+   * Mentee Name
+   */
+  mentee_name?: string | null
+  /**
+   * Allocation Percent
+   */
+  allocation_percent: number
+  /**
+   * Days Per Week
+   */
+  days_per_week: number
+  /**
+   * Window Start
+   */
+  window_start: string
+  /**
+   * Window End
+   */
+  window_end: string
+  /**
+   * Cross Department
+   */
+  cross_department?: boolean
+  /**
+   * Requires Manager Approval
+   */
+  requires_manager_approval?: boolean
+  /**
+   * Approver Manager Name
+   */
+  approver_manager_name?: string | null
+  /**
+   * Availability Unknown
+   */
+  availability_unknown?: boolean
+  /**
+   * Needs Sprint Quota
+   */
+  needs_sprint_quota?: boolean
+  /**
+   * Sprint Quota Confirmed
+   */
+  sprint_quota_confirmed?: boolean
+  /**
+   * Blocked Over 100
+   */
+  blocked_over_100?: boolean
+  /**
+   * Overload Reason
+   */
+  overload_reason?: string | null
+  /**
+   * Person Redacted
+   */
+  person_redacted?: boolean
+}
+
+/**
+ * PublishPlanInput
+ */
+export type PublishPlanInput = {
+  /**
+   * Rejection Mode
+   */
+  rejection_mode?: "vacate_one" | "all_or_nothing"
+  /**
+   * Allow Elastic
+   */
+  allow_elastic?: boolean
+  /**
+   * Expected Revision
+   */
+  expected_revision?: number | null
+}
+
+/**
+ * PublishPlanOut
+ */
+export type PublishPlanOut = {
+  goal: GoalDetail
+  /**
+   * Patches
+   */
+  patches?: Array<PatchOut>
+  /**
+   * Patch Group Id
+   */
+  patch_group_id?: string | null
+  /**
+   * Rejection Mode
+   */
+  rejection_mode: "vacate_one" | "all_or_nothing"
+  /**
+   * Unassigned Work Ids
+   */
+  unassigned_work_ids?: Array<string>
+}
+
+/**
+ * PublishPreviewInput
+ */
+export type PublishPreviewInput = {
+  /**
+   * Allow Elastic
+   */
+  allow_elastic?: boolean
+}
+
+/**
+ * PublishPreviewOut
+ */
+export type PublishPreviewOut = {
+  /**
+   * Goal Id
+   */
+  goal_id: string
+  /**
+   * Goal Title
+   */
+  goal_title: string
+  /**
+   * Rejection Mode
+   */
+  rejection_mode?: "vacate_one" | "all_or_nothing"
+  /**
+   * Can Publish
+   */
+  can_publish: boolean
+  /**
+   * Blocked Over 100
+   */
+  blocked_over_100?: boolean
+  /**
+   * Needs Elastic Confirm
+   */
+  needs_elastic_confirm?: boolean
+  /**
+   * Blocking Reasons
+   */
+  blocking_reasons?: Array<string>
+  /**
+   * Invitations
+   */
+  invitations?: Array<PublishInviteItemOut>
+  /**
+   * Unassigned Works
+   */
+  unassigned_works?: Array<PublishUnassignedWorkOut>
+  /**
+   * Has Redacted Cross Department
+   */
+  has_redacted_cross_department?: boolean
+}
+
+/**
+ * PublishUnassignedWorkOut
+ */
+export type PublishUnassignedWorkOut = {
+  /**
+   * Work Id
+   */
+  work_id: string
+  /**
+   * Work Title
+   */
+  work_title: string
+  /**
+   * Stage Title
+   */
+  stage_title?: string | null
+  /**
+   * Stage Index
+   */
+  stage_index?: number | null
 }
 
 /**
@@ -12998,6 +13390,45 @@ export type collabUpdateCollabGoalResponses = {
 export type collabUpdateCollabGoalResponse =
   collabUpdateCollabGoalResponses[keyof collabUpdateCollabGoalResponses]
 
+export type collabPreviewCollabGoalPublishData = {
+  /**
+   * Body
+   */
+  body?: PublishPreviewInput | null
+  path: {
+    /**
+     * Goal Id
+     */
+    goal_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}/publish-preview"
+}
+
+export type collabPreviewCollabGoalPublishErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabPreviewCollabGoalPublishError =
+  collabPreviewCollabGoalPublishErrors[keyof collabPreviewCollabGoalPublishErrors]
+
+export type collabPreviewCollabGoalPublishResponses = {
+  /**
+   * Successful Response
+   */
+  200: PublishPreviewOut
+}
+
+export type collabPreviewCollabGoalPublishResponse =
+  collabPreviewCollabGoalPublishResponses[keyof collabPreviewCollabGoalPublishResponses]
+
 export type collabListWorkCandidatesData = {
   body?: never
   path: {
@@ -13757,6 +14188,42 @@ export type collabSubmitCollabDraftCardResponses = {
 export type collabSubmitCollabDraftCardResponse =
   collabSubmitCollabDraftCardResponses[keyof collabSubmitCollabDraftCardResponses]
 
+export type collabPublishCollabGoalData = {
+  body: PublishPlanInput
+  path: {
+    /**
+     * Goal Id
+     */
+    goal_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}/publish"
+}
+
+export type collabPublishCollabGoalErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabPublishCollabGoalError =
+  collabPublishCollabGoalErrors[keyof collabPublishCollabGoalErrors]
+
+export type collabPublishCollabGoalResponses = {
+  /**
+   * Successful Response
+   */
+  200: PublishPlanOut
+}
+
+export type collabPublishCollabGoalResponse =
+  collabPublishCollabGoalResponses[keyof collabPublishCollabGoalResponses]
+
 export type collabDecideCollabPatchData = {
   body: PatchDecideInput
   path: {
@@ -13792,6 +14259,42 @@ export type collabDecideCollabPatchResponses = {
 
 export type collabDecideCollabPatchResponse =
   collabDecideCollabPatchResponses[keyof collabDecideCollabPatchResponses]
+
+export type collabRequestCollabPatchAdjustData = {
+  body: PatchAdjustRequestInput
+  path: {
+    /**
+     * Patch Id
+     */
+    patch_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/patches/{patch_id}/adjust-request"
+}
+
+export type collabRequestCollabPatchAdjustErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabRequestCollabPatchAdjustError =
+  collabRequestCollabPatchAdjustErrors[keyof collabRequestCollabPatchAdjustErrors]
+
+export type collabRequestCollabPatchAdjustResponses = {
+  /**
+   * Successful Response
+   */
+  200: PatchOut
+}
+
+export type collabRequestCollabPatchAdjustResponse =
+  collabRequestCollabPatchAdjustResponses[keyof collabRequestCollabPatchAdjustResponses]
 
 export type collabWithdrawCollabPatchData = {
   body?: never

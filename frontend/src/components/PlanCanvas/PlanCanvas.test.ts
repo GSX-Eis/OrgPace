@@ -298,4 +298,59 @@ equal(sideOnlyHtml.includes("AI 帮你排") && !sideOnlyHtml.includes("collab.")
     })
     equal(res.status, 0, res.stderr || res.stdout)
   })
+
+  test("NERE-2535 Screen 4: PublishPlanModal preview, gating, rejection_mode, and publish", () => {
+    const script = `import { mock } from "bun:test"; import { deepEqual, equal } from "node:assert/strict"; import { renderToStaticMarkup } from "react-dom/server";
+const [R, RQ, CL] = await Promise.all(["react", "@tanstack/react-query", "./src/client/index.ts"].map((p) => import(p)));
+const fiberMap = new Map(), calls = { preview: [], publish: [], toasts: [], inv: [], onPub: [] };
+let curKey = "root";
+const getF = (k) => { let f = fiberMap.get(k); if (!f) { f = { s: [], r: [], si: 0, ri: 0 }; fiberMap.set(k, f); } return f; };
+mock.module("react", () => ({ ...R, useId: () => "pm-id", useEffect: () => {}, useLayoutEffect: () => {}, useSyncExternalStore: (_s, g) => g(), useRef: (init) => { const f = getF(curKey); return (f.r[f.ri++] ??= { current: init }); }, useState: (init) => { const f = getF(curKey), i = f.si++; if (!(i in f.s)) f.s[i] = typeof init === "function" ? init() : init; return [f.s[i], (v) => { f.s[i] = typeof v === "function" ? v(f.s[i]) : v; }]; } }));
+const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
+mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
+mock.module("sonner", () => ({ toast: { error: (m) => calls.toasts.push(m), success: (m) => calls.toasts.push(m) } }));
+mock.module("@/components/ui/dialog", () => ({ Dialog: ({ open, children }) => (open ? children : null), DialogContent: ({ children, ...p }) => R.createElement("div", p, children), DialogHeader: ({ children }) => R.createElement("div", null, children), DialogTitle: ({ children }) => R.createElement("h2", null, children), DialogDescription: ({ children }) => R.createElement("p", null, children), DialogFooter: ({ children }) => R.createElement("div", null, children) }));
+let previewData = {
+  goal_id: "g1", goal_title: "采购试点", rejection_mode: "vacate_one", can_publish: false, blocked_over_100: true, needs_elastic_confirm: true,
+  blocking_reasons: ["郑岚在 2026-12-21 将达到 130%"],
+  invitations: [
+    { work_id: "w1", work_title: "后端接口", stage_title: "阶段1", stage_index: 1, employee_id: "e1", employee_name: "程野", role_in_work: "execution", allocation_percent: 40, days_per_week: 2, window_start: "2026-12-21", window_end: "2026-12-25", requires_manager_approval: true, approver_manager_name: "韩霁", needs_sprint_quota: true },
+    { work_id: "w1", work_title: "后端接口", stage_title: "阶段1", stage_index: 1, employee_id: "e2", employee_name: "郑岚", role_in_work: "mentor", mentee_name: "程野", allocation_percent: 10, days_per_week: 0.5, window_start: "2026-12-21", window_end: "2026-12-25", blocked_over_100: true, overload_reason: "超 100%" },
+  ],
+  unassigned_works: [{ work_id: "w2", work_title: "灰度发布", stage_title: "阶段2", stage_index: 2 }],
+};
+mock.module("@tanstack/react-query", () => ({
+  ...RQ,
+  useQueryClient: () => ({ invalidateQueries: async (arg) => calls.inv.push(arg) }),
+  useQuery: (o) => o.enabled ? (calls.preview.push(o.queryKey), { isPending: false, isError: false, data: previewData, refetch: async () => {} }) : { isPending: false, isError: false, data: undefined },
+  useMutation: (o) => ({ isPending: false, mutate: async (arg) => { const r = await o.mutationFn(arg); await o.onSuccess?.(r, arg); } }),
+}));
+mock.module("@/client", () => ({ ...CL, CollabService: { ...CL.CollabService, previewCollabGoalPublish: async () => ({ data: previewData }), publishCollabGoal: async (req) => (calls.publish.push(req), { data: { goal: { id: "g1", status: "active" }, patches: [{ id: "p1" }], rejection_mode: req.body.rejection_mode, unassigned_work_ids: ["w2"] } }) } }));
+const [{ PublishPlanModal }, zhCollab, enCollab] = await Promise.all([import("./src/components/PlanCanvas/PublishPlanModal.tsx"), import("./src/i18n/locales/zh-CN/collab.json"), import("./src/i18n/locales/en/collab.json")]);
+deepEqual(Object.keys(zhCollab.default.publishModal).sort(), Object.keys(enCollab.default.publishModal).sort());
+const walk = (n, fn) => { if (n && typeof n === "object") { if (Array.isArray(n)) n.forEach((c) => walk(c, fn)); else { fn(n); walk(n.props?.children, fn); } } };
+const byId = (n, id) => { let r = null; walk(n, (e) => { if (!r && e.props?.["data-testid"] === id) r = e; }); return r; };
+const expandAll = (n, path = "m") => { if (!n || typeof n !== "object") return n; if (Array.isArray(n)) return n.map((c, i) => expandAll(c, path + "[" + i + "]")); if (typeof n.type === "function") { const fk = path + ":" + (n.type.name || "f"); const prev = curKey; curKey = fk; const f = getF(fk); f.si = 0; f.ri = 0; const out = n.type(n.props); curKey = prev; return expandAll(out, fk); } return n.props?.children !== undefined ? { ...n, props: { ...n.props, children: expandAll(n.props.children, path) } } : n; };
+const renderModal = () => { curKey = "root"; const f = getF(curKey); f.si = 0; f.ri = 0; return expandAll(PublishPlanModal({ orgId: "o1", goalId: "g1", goalTitle: "采购试点", expectedRevision: 4, open: true, onOpenChange: () => {}, onPublished: (g) => calls.onPub.push(g) })); };
+let tree = renderModal();
+let html = renderToStaticMarkup(tree);
+equal(["发出「采购试点」？", "需 韩霁 同意", "带教", "灰度发布", "郑岚在 2026-12-21 将达到 130%", "collab."].every((s, idx) => idx < 5 ? html.includes(s) : !html.includes(s)), true);
+equal(byId(tree, "publish-plan-submit-btn").props.disabled, true);
+previewData = { ...previewData, can_publish: true, blocked_over_100: false, blocking_reasons: [] };
+tree = renderModal();
+equal(byId(tree, "publish-plan-submit-btn").props.disabled, true);
+byId(tree, "publish-plan-sprint-checkbox").props.onChange({ target: { checked: true } });
+byId(tree, "publish-mode-all-or-nothing").props.onChange();
+tree = renderModal();
+equal(byId(tree, "publish-plan-submit-btn").props.disabled, false);
+await byId(tree, "publish-plan-submit-btn").props.onClick();
+deepEqual(calls.publish[0], { path: { org_id: "o1", goal_id: "g1" }, body: { rejection_mode: "all_or_nothing", allow_elastic: true, expected_revision: 4 } });
+equal(calls.onPub[0]?.status, "active");
+`
+    const res = spawnSync(process.execPath, ["-e", script], {
+      cwd: frontendDir,
+      encoding: "utf8",
+    })
+    equal(res.status, 0, res.stderr || res.stdout)
+  })
 })
