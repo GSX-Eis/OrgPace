@@ -249,10 +249,21 @@ export function PlanChangeDiffCard({
               <span className="font-semibold text-emerald-700">{a}</span>
             </p>
           ))}
-        {(card.affected_people ?? []).length > 0 && (
+        {((card.consent_people?.length ?? 0) > 0 ||
+          (card.notice_only_people?.length ?? 0) > 0 ||
+          (card.affected_people ?? []).length > 0) && (
           <p className="text-[11px] text-muted-foreground">
             {t("collab.planCanvas.diffAffected", {
-              people: card.affected_people?.join("、"),
+              people:
+                (card.consent_people?.length ?? 0) > 0 ||
+                (card.notice_only_people?.length ?? 0) > 0
+                  ? [
+                      ...(card.consent_people ?? []).map((name) =>
+                        t("collab.planCanvas.diffConsentSuffix", { name }),
+                      ),
+                      ...(card.notice_only_people ?? []),
+                    ].join("、")
+                  : card.affected_people?.join("、"),
             })}
           </p>
         )}

@@ -356,6 +356,9 @@ import type {
   collabPreviewCollabPatchGroupErrors,
   collabPreviewCollabPatchGroupResponses,
   collabPreviewCollabPatchResponses,
+  collabPreviewStuckActionData,
+  collabPreviewStuckActionErrors,
+  collabPreviewStuckActionResponses,
   collabProposeCollabPatchData,
   collabProposeCollabPatchErrors,
   collabProposeCollabPatchGroupData,
@@ -2131,6 +2134,28 @@ export class CollabService {
       responseType: "json",
       security: [{ scheme: "bearer", type: "http" }],
       url: "/api/v1/orgs/{org_id}/collab/settings",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
+    })
+  }
+
+  /**
+   * Preview Stuck Action
+   */
+  public static previewStuckAction<ThrowOnError extends boolean = true>(
+    options: Options<collabPreviewStuckActionData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabPreviewStuckActionResponses,
+      collabPreviewStuckActionErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}/stuck-actions/preview",
       ...options,
       headers: {
         "Content-Type": "application/json",

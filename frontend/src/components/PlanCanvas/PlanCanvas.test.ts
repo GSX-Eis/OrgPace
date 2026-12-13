@@ -341,4 +341,122 @@ equal(calls.onPub[0]?.status === "active" && mHtml.includes("待指派") && mHtm
     })
     equal(r.status, 0, r.stderr || r.stdout)
   })
+
+  test("NERE-2536 Screen 5: active board/timeline toggle, 6 work states, feedback modal, and AI watch side chat", () => {
+    const script = `import { mock } from "bun:test"; import { deepEqual, equal } from "node:assert/strict"; import { renderToStaticMarkup } from "react-dom/server";
+const [R, RQ, CL] = await Promise.all(["react", "@tanstack/react-query", "./src/client/index.ts"].map((p) => import(p)));
+const fiberMap = new Map(), calls = { previewStuck: [], applyAi: [], complete: [], feedback: [], inv: [] }; let curKey = "root";
+const getF = (k) => { let f = fiberMap.get(k); if (!f) { f = { s: [], r: [], si: 0, ri: 0 }; fiberMap.set(k, f); } return f; };
+mock.module("react", () => ({ ...R, useId: () => "s5-id", useEffect: () => {}, useLayoutEffect: () => {}, useSyncExternalStore: (_s, g) => g(), useRef: (init) => { const f = getF(curKey); return (f.r[f.ri++] ??= { current: init }); }, useState: (init) => { const f = getF(curKey), i = f.si++; if (!(i in f.s)) f.s[i] = typeof init === "function" ? init() : init; return [f.s[i], (v) => { f.s[i] = typeof v === "function" ? v(f.s[i]) : v; }]; } }));
+const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
+mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
+mock.module("sonner", () => ({ toast: { error: () => {}, success: () => {}, info: () => {} } }));
+mock.module("@/components/Profile/QueryState", () => ({ ProfileError: () => null, ProfileLoading: () => null }));
+mock.module("@/components/ui/dialog", () => ({ Dialog: ({ open, children }) => (open ? children : null), DialogContent: ({ children, ...p }) => R.createElement("div", p, children), DialogHeader: ({ children }) => R.createElement("div", null, children), DialogTitle: ({ children }) => R.createElement("h2", null, children), DialogDescription: ({ children }) => R.createElement("p", null, children), DialogFooter: ({ children }) => R.createElement("div", null, children) }));
+mock.module("@/components/Chat/ChatComposer", () => ({ ChatComposer: ({ placeholder }) => R.createElement("div", { "data-testid": "chat-composer" }, placeholder) }));
+mock.module("@/components/Chat/ChatMessages", () => ({ ChatMessages: ({ messages, renderMessage }) => R.createElement("div", null, messages.map((m, i) => R.createElement("div", { key: i }, renderMessage(m)))) }));
+mock.module("@/components/Chat/useStreamingTurn", () => ({ useStreamingTurn: () => ({ text: "", tools: [], stopped: false, isPending: false, run: async () => {}, stop: () => {} }) }));
+const msgCache = new Map();
+const activeDetail = {
+  id: "g-act", title: "采购协作试点", description: "", target_start: "2026-12-14", target_end: "2027-01-15",
+  expected_end_date: "2027-01-17", delay_days: 2, status: "active", owner_name: "陈墨", can_manage: true, revision: 2,
+  stages: [
+    { id: "st1", title: "摸清需求", stage_goal: "确认最小流程", window_start: "2026-12-14", window_end: "2026-12-18", status: "completed", progress_percent: 100, work_ids: ["w1"] },
+    { id: "st2", title: "做出小样", stage_goal: "演示小样", window_start: "2026-12-21", window_end: "2027-01-01", status: "in_progress", progress_percent: 50, work_ids: ["w2", "w3"] },
+    { id: "st3", title: "上线验收", stage_goal: "正式上线", window_start: "2027-01-04", window_end: "2027-01-15", status: "not_started", progress_percent: 0, work_ids: ["w4", "w5", "w6"] },
+  ],
+  works: [
+    { id: "w1", parent_work_id: "st1", title: "采购访谈", window_start: "2026-12-14", window_end: "2026-12-18", status: "done", display_status: "completed", work_kind: "execution" },
+    { id: "w2", parent_work_id: "st2", title: "前端交互", window_start: "2026-12-21", window_end: "2027-01-01", status: "in_progress", display_status: "in_progress", work_kind: "execution", required_capabilities: [{ key: "fe" }] },
+    { id: "w3", parent_work_id: "st2", title: "后端接口", window_start: "2026-12-21", window_end: "2027-01-01", status: "in_progress", display_status: "stuck", delay_days: 2, work_kind: "execution" },
+    { id: "w4", parent_work_id: "st3", title: "上线保障", window_start: "2027-01-04", window_end: "2027-01-15", status: "open", display_status: "accepted", work_kind: "execution" },
+    { id: "w5", parent_work_id: "st3", title: "测试", window_start: "2027-01-04", window_end: "2027-01-15", status: "open", display_status: "waiting_confirm", pending_assignees: ["林雾"], work_kind: "execution" },
+    { id: "w6", parent_work_id: "st3", title: "采购验收", window_start: "2027-01-04", window_end: "2027-01-15", status: "open", display_status: "missing_person", work_kind: "execution" },
+  ],
+  commitments: [
+    { id: "c1", work_id: "w1", employee_id: "e1", employee_name: "周屿", allocation_percent: 40, status: "done", person_redacted: false },
+    { id: "c2", work_id: "w2", employee_id: "e2", employee_name: "Alex", allocation_percent: 40, status: "active", can_complete: true, can_submit_feedback: false, person_redacted: false },
+    { id: "c3", work_id: "w3", employee_id: "e3", employee_name: "程野", allocation_percent: 40, status: "active", person_redacted: false },
+    { id: "c4", work_id: "w4", employee_id: "e4", employee_name: "吴棠", allocation_percent: 20, status: "active", person_redacted: false },
+  ],
+  stuck_alerts: [{ work_id: "w3", work_title: "后端接口", delay_days: 2, next_stage_id: "st3", next_stage_title: "阶段 3", projected_next_stage_start: "2027-01-06", message: "后端接口晚 2 天，阶段 3 会推迟到 01-06 开始。怎么处理？" }],
+};
+mock.module("@tanstack/react-query", () => ({
+  ...RQ,
+  useQueryClient: () => ({
+    invalidateQueries: async (k) => calls.inv.push(k),
+    setQueryData: (k, u) => { const key = JSON.stringify(k); const next = typeof u === "function" ? u(msgCache.get(key)) : u; msgCache.set(key, next); },
+  }),
+  useQuery: (o) => {
+    const k = o.queryKey;
+    if (k[0] === "plan-side-chat-session") return { isPending: false, isError: false, data: "sess-act-1" };
+    if (k[0] === "plan-side-chat-messages") return { isPending: false, isError: false, data: msgCache.get(JSON.stringify(k)) ?? [] };
+    if (k[0] === "assignment-feedback-capabilities") return { isPending: false, isError: false, isSuccess: true, data: [{ key: "fe", name: "前端开发" }] };
+    if (k.includes("plan-scope")) return { isPending: false, isError: false, data: activeDetail };
+    return { isPending: false, isError: false, data: undefined };
+  },
+  useMutation: (o) => ({ isPending: false, mutate: async (v) => { const r = await o.mutationFn(v); await o.onSuccess?.(r, v); } }),
+}));
+mock.module("@/client", () => ({
+  ...CL,
+  CapabilitiesService: { readCapabilities: async () => ({ data: { data: [{ key: "fe", name: "前端开发" }] } }) },
+  CollabService: {
+    ...CL.CollabService,
+    getCollabGoalDetail: async () => ({ data: activeDetail }),
+    previewStuckAction: async (req) => (calls.previewStuck.push(req), { data: { type: "plan_change_card", card_id: req.body.action === "delay_next_stage" ? "card-del-1" : "card-add-1", goal_id: "g-act", title: "采购协作试点", before_end_date: "2027-01-17", after_end_date: "2027-01-15", target_work_id: req.body.action === "add_person" ? "w3" : null, diffs: [{ label: "后端接口", kind: "summary", change_type: "updated", before: "程野", after: "程野 + 苏禾（每周 2 天）" }], consent_people: ["苏禾"], notice_only_people: ["程野"], status: "pending" } }),
+    applyPlanAiChanges: async (req) => (calls.applyAi.push(req.body), { data: { status: "confirmed", goal: activeDetail, highlighted_work_ids: ["w3"] } }),
+    completeCollabCommitment: async (req) => (calls.complete.push(req.path.commitment_id), { data: {} }),
+    createCommitmentFeedback: async (req) => (calls.feedback.push(req), { data: "req-1" }),
+  },
+}));
+const [{ PlanCanvasShell }, zhCollab, enCollab] = await Promise.all([import("./src/components/PlanCanvas/PlanCanvasShell.tsx"), import("./src/i18n/locales/zh-CN/collab.json"), import("./src/i18n/locales/en/collab.json")]);
+deepEqual(Object.keys(zhCollab.default.planCanvas).sort(), Object.keys(enCollab.default.planCanvas).sort());
+const walk = (n, fn) => { if (n && typeof n === "object") { if (Array.isArray(n)) n.forEach((c) => walk(c, fn)); else { fn(n); walk(n.props?.children, fn); } } }, byId = (n, id) => { let r = null; walk(n, (e) => { if (!r && e.props?.["data-testid"] === id) r = e; }); return r; }, expandAll = (n, path = "s5") => { if (!n || typeof n !== "object") return n; if (Array.isArray(n)) return n.map((c, i) => expandAll(c, path + "[" + i + "]")); if (typeof n.type === "function") { const fk = path + ":" + (n.type.name || "f"); const prev = curKey; curKey = fk; const f = getF(fk); f.si = 0; f.ri = 0; const out = n.type(n.props); curKey = prev; return expandAll(out, fk); } return n.props?.children !== undefined ? { ...n, props: { ...n.props, children: expandAll(n.props.children, path) } } : n; };
+const renderShell = () => { curKey = "root"; const f = getF(curKey); f.si = 0; f.ri = 0; return expandAll(PlanCanvasShell({ orgId: "o1", goalId: "g-act", onNavigate: () => {} })); };
+
+let tree = renderShell(), html = renderToStaticMarkup(tree);
+equal(["预计 01-17 完成", "晚 2 天", "时间线视图", "正常", "卡住", "已同意", "等确认", "林雾", "缺人", "标记完成并写反馈", "AI 帮你盯", "后端接口晚 2 天"].every((s) => html.includes(s)), true);
+equal(["泳道", "关键路径", "临界虚线", "collab."].every((bad) => !html.includes(bad)), true);
+equal(Boolean(byId(tree, "plan-mini-stage-progress")) && Boolean(byId(tree, "plan-canvas-board")), true);
+
+// Toggle to timeline view
+byId(tree, "plan-view-toggle-btn").props.onClick();
+tree = renderShell(); html = renderToStaticMarkup(tree);
+equal(Boolean(byId(tree, "plan-timeline-view")) && !byId(tree, "plan-canvas-board") && html.includes("画布视图") && html.includes("标记完成并写反馈"), true);
+byId(tree, "plan-view-toggle-btn").props.onClick();
+tree = renderShell();
+
+// Delay card omits swap button; add-person card shows consent & notice-only -> confirm
+await byId(tree, "plan-side-stuck-delay").props.onClick();
+tree = renderShell();
+equal(!byId(tree, "plan-diff-swap-card-del-1"), true);
+await byId(tree, "plan-side-stuck-add").props.onClick();
+tree = renderShell(); html = renderToStaticMarkup(tree);
+equal(calls.previewStuck.length === 2 && Boolean(byId(tree, "plan-diff-swap-card-add-1")) && html.includes("苏禾（需本人同意）、程野") && html.includes("01-17") && html.includes("01-15"), true);
+await byId(tree, "plan-diff-confirm-card-add-1").props.onClick();
+equal(calls.applyAi[0]?.action === "confirm" && calls.applyAi[0]?.card_id === "card-add-1", true);
+
+// Feedback modal -> completeCollabCommitment + createCommitmentFeedback
+byId(tree, "plan-work-feedback-btn-w2").props.onClick();
+tree = renderShell();
+const modal = byId(tree, "work-feedback-modal");
+let form = null; walk(modal, (e) => { if (!form && e.type === "form") form = e; });
+const fdStub = { get: () => "Alex 独立完成前端交互页面与多状态联调交付验收。", getAll: () => ["fe"] };
+const origFD = globalThis.FormData; globalThis.FormData = function() { return fdStub; };
+await form.props.onSubmit({ preventDefault: () => {}, currentTarget: {} });
+globalThis.FormData = origFD;
+deepEqual(calls.complete, ["c2"]);
+deepEqual(calls.feedback[0]?.body, { text: "Alex 独立完成前端交互页面与多状态联调交付验收。", capability_keys: ["fe"] });
+
+// Ignore stuck alert locally
+byId(tree, "plan-side-stuck-ignore").props.onClick();
+tree = renderShell();
+equal(!byId(tree, "plan-side-stuck-add") && renderToStaticMarkup(tree).includes("暂不调整"), true);
+`
+    const r = spawnSync(process.execPath, ["-e", script], {
+      cwd: frontendDir,
+      encoding: "utf8",
+    })
+    equal(r.status, 0, r.stderr || r.stdout)
+  })
 })

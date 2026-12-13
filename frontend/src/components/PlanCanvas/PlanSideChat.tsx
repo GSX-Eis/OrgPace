@@ -55,7 +55,9 @@ export function PlanSideChat({
   const qc = useQueryClient()
   const [collapsed, setCollapsed] = useState(false)
   const [text, setText] = useState("")
+  const [ignoredWids, setIgnoredWids] = useState<string[]>([])
   const lastTurnRef = useRef<TurnResponse | null>(null)
+  const isWatch = detail.status === "active"
   const storageKey = `plan-side:${orgId}:${goalId}`
 
   const sessionQ = useQuery({
@@ -198,6 +200,29 @@ export function PlanSideChat({
     },
   })
 
+  const pushBotMsg = (msg: TurnResponse["messages"][number]) =>
+    sessionId &&
+    qc.setQueryData<ChatEntry[]>(msgKey(orgId, goalId, sessionId), (p = []) => [
+      ...p,
+      { role: "assistant", payload: { messages: [msg], steps: [] } },
+    ])
+
+  const stuckMut = useMutation({
+    mutationFn: async (v: {
+      workId: string
+      action: "delay_next_stage" | "add_person"
+    }) =>
+      (
+        await CollabService.previewStuckAction({
+          path: { org_id: orgId, goal_id: goalId },
+          body: { session_id: sessionId, work_id: v.workId, action: v.action },
+        })
+      ).data,
+    onSuccess: (card) => pushBotMsg({ ...card, type: "plan_change_card" }),
+    onError: (err) =>
+      toast.error(collabErrorMessage(err, t) ?? t("common.errors.fallback")),
+  })
+
   if (collapsed) {
     return (
       <div className="shrink-0">
@@ -212,7 +237,11 @@ export function PlanSideChat({
             aria-hidden="true"
             className="mr-1.5 size-3.5 text-violet-600"
           />
-          {t("collab.planCanvas.sideChatExpand")}
+          {t(
+            isWatch
+              ? "collab.planCanvas.sideWatchExpand"
+              : "collab.planCanvas.sideChatExpand",
+          )}
         </Button>
       </div>
     )
@@ -220,17 +249,28 @@ export function PlanSideChat({
 
   const stageCount = Math.max(detail.stages?.length ?? 0, 1)
   const workCount = (detail.works ?? []).filter((w) => !w.is_stage).length
+  const activeAlert = isWatch
+    ? (detail.stuck_alerts ?? []).find((a) => !ignoredWids.includes(a.work_id))
+    : undefined
 
   return (
     <aside
       data-testid="plan-side-chat"
-      aria-label={t("collab.planCanvas.sideChatTitle")}
+      aria-label={t(
+        isWatch
+          ? "collab.planCanvas.sideWatchTitle"
+          : "collab.planCanvas.sideChatTitle",
+      )}
       className="flex max-h-[680px] w-full shrink-0 flex-col gap-2.5 rounded-lg border border-surface-border bg-muted/20 p-3 lg:w-80"
     >
       <div className="flex items-center justify-between border-b pb-2">
         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-800 dark:text-violet-300">
           <Sparkles aria-hidden="true" className="size-3.5" />
-          {t("collab.planCanvas.sideChatTitle")}
+          {t(
+            isWatch
+              ? "collab.planCanvas.sideWatchTitle"
+              : "collab.planCanvas.sideChatTitle",
+          )}
         </span>
         <button
           type="button"
@@ -247,29 +287,91 @@ export function PlanSideChat({
           data-testid="plan-side-opening"
           className="space-y-2 rounded-lg border bg-background p-2.5"
         >
-          <p className="leading-5">
-            {t("collab.planCanvas.sideChatOpening", {
-              title: detail.title,
-              stages: stageCount,
-              works: workCount,
-            })}
-            {alertCount > 0 &&
-              ` ${t("collab.planCanvas.sideChatOpeningAlerts", { count: alertCount })}`}
-          </p>
-          <div className="flex flex-wrap gap-1.5">
-            {QUICK_COMPARE.map((q) => (
-              <button
-                key={q.key}
-                type="button"
-                disabled={!sessionId || stream.isPending}
-                data-testid={`plan-side-quick-${q.key}`}
-                onClick={() => void sendPrompt(t(q.i18n))}
-                className="rounded-full border border-violet-300 bg-background px-2.5 py-0.5 text-[11px] text-violet-800 hover:bg-violet-50 disabled:opacity-50"
-              >
-                {t(q.i18n)}
-              </button>
-            ))}
-          </div>
+          {isWatch ? (
+            activeAlert ? (
+              <>
+                <p className="leading-5">⚠ {activeAlert.message}</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {activeAlert.next_stage_id && (
+                    <button
+                      type="button"
+                      disabled={!sessionId || stuckMut.isPending}
+                      data-testid="plan-side-stuck-delay"
+                      onClick={() =>
+                        stuckMut.mutate({
+                          workId: activeAlert.work_id,
+                          action: "delay_next_stage",
+                        })
+                      }
+                      className="rounded-full border border-violet-300 bg-background px-2.5 py-0.5 text-[11px] text-violet-800 hover:bg-violet-50 disabled:opacity-50"
+                    >
+                      {t("collab.planCanvas.stuckDelayBtn", {
+                        stage: activeAlert.next_stage_title ?? "",
+                      })}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!sessionId || stuckMut.isPending}
+                    data-testid="plan-side-stuck-add"
+                    onClick={() =>
+                      stuckMut.mutate({
+                        workId: activeAlert.work_id,
+                        action: "add_person",
+                      })
+                    }
+                    className="rounded-full border border-violet-300 bg-background px-2.5 py-0.5 text-[11px] text-violet-800 hover:bg-violet-50 disabled:opacity-50"
+                  >
+                    {t("collab.planCanvas.stuckAddPersonBtn")}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="plan-side-stuck-ignore"
+                    onClick={() => {
+                      setIgnoredWids((p) => [...p, activeAlert.work_id])
+                      pushBotMsg({
+                        type: "text",
+                        text: t("collab.planCanvas.stuckIgnoredReply"),
+                      })
+                    }}
+                    className="rounded-full border border-border bg-background px-2.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted"
+                  >
+                    {t("collab.planCanvas.stuckIgnoreBtn")}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <p className="leading-5 text-muted-foreground">
+                {t("collab.planCanvas.sideWatchNoAlerts")}
+              </p>
+            )
+          ) : (
+            <>
+              <p className="leading-5">
+                {t("collab.planCanvas.sideChatOpening", {
+                  title: detail.title,
+                  stages: stageCount,
+                  works: workCount,
+                })}
+                {alertCount > 0 &&
+                  ` ${t("collab.planCanvas.sideChatOpeningAlerts", { count: alertCount })}`}
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {QUICK_COMPARE.map((q) => (
+                  <button
+                    key={q.key}
+                    type="button"
+                    disabled={!sessionId || stream.isPending}
+                    data-testid={`plan-side-quick-${q.key}`}
+                    onClick={() => void sendPrompt(t(q.i18n))}
+                    className="rounded-full border border-violet-300 bg-background px-2.5 py-0.5 text-[11px] text-violet-800 hover:bg-violet-50 disabled:opacity-50"
+                  >
+                    {t(q.i18n)}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
         </div>
 
         <ChatMessages
@@ -312,12 +414,13 @@ export function PlanSideChat({
                         })
                       }
                       onSwap={
-                        m.type === "plan_change_card"
+                        m.type === "plan_change_card" && m.target_work_id
                           ? (wid) => {
                               if (
                                 !m.card_id ||
                                 applyMut.isPending ||
-                                stream.isPending
+                                stream.isPending ||
+                                stuckMut.isPending
                               )
                                 return
                               const oldCid = m.card_id
@@ -362,8 +465,16 @@ export function PlanSideChat({
       <ChatComposer
         draftKey={storageKey}
         id={`plan-side-input-${goalId}`}
-        label={t("collab.planCanvas.sideChatTitle")}
-        placeholder={t("collab.planCanvas.sideChatPlaceholder")}
+        label={t(
+          isWatch
+            ? "collab.planCanvas.sideWatchTitle"
+            : "collab.planCanvas.sideChatTitle",
+        )}
+        placeholder={t(
+          isWatch
+            ? "collab.planCanvas.sideWatchPlaceholder"
+            : "collab.planCanvas.sideChatPlaceholder",
+        )}
         text={text}
         onChange={setText}
         busy={stream.isPending}
