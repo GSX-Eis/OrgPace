@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query"
+import { AxiosError } from "axios"
 import { ArrowLeft, CalendarRange } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { CollabService, type GoalSummary } from "@/client"
@@ -12,15 +13,9 @@ import { WorkspacePage } from "@/components/Common/WorkbenchPrimitives"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import {
-  deriveGoalStatusBadge,
-  formatDaysPerWeek,
-  formatPlanDateRange,
-  type PlanStatusBadge,
-  resolveCanvasStages,
-} from "./planCanvasHelpers"
+import * as H from "./planCanvasHelpers"
 
-const TONE_CLS: Record<PlanStatusBadge["tone"], string> = {
+const TONE_CLS: Record<H.PlanStatusBadge["tone"], string> = {
   neutral: "border-border bg-muted text-muted-foreground",
   amber: "border-amber-200 bg-amber-100/80 text-amber-900",
   green: "border-emerald-200 bg-emerald-100/80 text-emerald-900",
@@ -29,7 +24,7 @@ const TONE_CLS: Record<PlanStatusBadge["tone"], string> = {
 
 export function PlanStatusBadgeView({ goal }: { goal: GoalSummary }) {
   const { t } = useTranslation()
-  const b = deriveGoalStatusBadge(goal)
+  const b = H.deriveGoalStatusBadge(goal)
   return (
     <Badge
       variant="outline"
@@ -52,11 +47,12 @@ export function PlanCanvasShell({
 }) {
   const { t } = useTranslation()
   const detailQ = useQuery({
-    queryKey: collabKeys.goal(orgId, goalId),
+    queryKey: [...collabKeys.goal(orgId, goalId), "plan-scope"] as const,
     enabled: Boolean(goalId),
     queryFn: () =>
       CollabService.getCollabGoalDetail({
         path: { org_id: orgId, goal_id: goalId },
+        query: { plan_scope: true },
       }).then((r) => r.data),
   })
   const goBack = () => onNavigate({ to: "/plan", href: "/plan" })
@@ -67,44 +63,53 @@ export function PlanCanvasShell({
       href: buildHref("/plan/schedule", { project: goalId }),
     })
 
+  const backBtn = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      data-testid="plan-canvas-back-btn"
+      onClick={goBack}
+    >
+      <ArrowLeft aria-hidden="true" className="mr-1 size-3.5" />
+      {t("collab.planCanvas.backToList")}
+    </Button>
+  )
+
   if (detailQ.isPending) return <ProfileLoading />
   if (detailQ.isError || !detailQ.data) {
+    const forbidden =
+      detailQ.error instanceof AxiosError &&
+      detailQ.error.response?.status === 403
     return (
       <WorkspacePage className="space-y-4">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          data-testid="plan-canvas-back-btn"
-          onClick={goBack}
-        >
-          <ArrowLeft aria-hidden="true" className="mr-1 size-3.5" />
-          {t("collab.planCanvas.backToList")}
-        </Button>
-        <p className="text-xs text-destructive">
-          {t("collab.planCanvas.errProjectNotFound")}
-        </p>
-        <ProfileError retry={() => detailQ.refetch()} />
+        {backBtn}
+        {forbidden ? (
+          <p
+            data-testid="plan-canvas-forbidden"
+            className="rounded-lg border border-surface-border bg-surface p-6 text-center text-xs text-muted-foreground"
+          >
+            {t("collab.planCanvas.errProjectForbidden")}
+          </p>
+        ) : (
+          <>
+            <p className="text-xs text-destructive">
+              {t("collab.planCanvas.errProjectNotFound")}
+            </p>
+            <ProfileError retry={() => detailQ.refetch()} />
+          </>
+        )}
       </WorkspacePage>
     )
   }
 
   const detail = detailQ.data
-  const { stages, commitmentsByWorkId } = resolveCanvasStages(detail)
+  const { stages, commitmentsByWorkId } = H.resolveCanvasStages(detail)
 
   return (
     <WorkspacePage className="space-y-4" data-testid="plan-canvas-shell">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          data-testid="plan-canvas-back-btn"
-          onClick={goBack}
-        >
-          <ArrowLeft aria-hidden="true" className="mr-1 size-3.5" />
-          {t("collab.planCanvas.backToList")}
-        </Button>
+        {backBtn}
         <Button
           type="button"
           variant="outline"
@@ -121,7 +126,7 @@ export function PlanCanvasShell({
           <h1 className="text-lg font-semibold">{detail.title}</h1>
           <PlanStatusBadgeView goal={detail} />
           <span className="text-xs text-muted-foreground">
-            {formatPlanDateRange(detail.target_start, detail.target_end)}
+            {H.formatPlanDateRange(detail.target_start, detail.target_end)}
             {" · "}
             {detail.owner_name || t("collab.planCanvas.ownerUnassigned")}
           </span>
@@ -162,7 +167,10 @@ export function PlanCanvasShell({
                     )}
                   </div>
                   <p className="text-[11px] text-muted-foreground">
-                    {formatPlanDateRange(stage.window_start, stage.window_end)}
+                    {H.formatPlanDateRange(
+                      stage.window_start,
+                      stage.window_end,
+                    )}
                   </p>
                   {stage.stage_goal && (
                     <p className="rounded border border-surface-border bg-surface px-2 py-1 text-xs">
@@ -194,7 +202,7 @@ export function PlanCanvasShell({
                             </Badge>
                           </div>
                           <p className="text-[11px] text-muted-foreground">
-                            {formatPlanDateRange(
+                            {H.formatPlanDateRange(
                               work.window_start,
                               work.window_end,
                             )}
@@ -206,7 +214,7 @@ export function PlanCanvasShell({
                               </span>
                             ) : (
                               cmts.map((c, ci) => {
-                                const days = formatDaysPerWeek(
+                                const days = H.formatDaysPerWeek(
                                   c.allocation_percent,
                                 )
                                 const who = c.person_redacted

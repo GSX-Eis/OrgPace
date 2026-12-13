@@ -25,13 +25,20 @@ def list_collab_goals(
     session: SessionDep,
     status: cm.GoalStatus | None = None,
     include_bot_drafts: bool = False,
+    plan_scope: bool = False,
 ) -> list[queries.GoalSummary]:
     bot_drafts = (
         bot_store.list_unsubmitted_collab_drafts(session, principal)
         if include_bot_drafts and status in (None, cm.GoalStatus.DRAFT)
         else ()
     )
-    return queries.list_goals(principal, session, status=status, bot_drafts=bot_drafts)
+    return queries.list_goals(
+        principal,
+        session,
+        status=status,
+        bot_drafts=bot_drafts,
+        plan_scope=plan_scope,
+    )
 
 
 @router.get("/collaborator-candidates")
@@ -52,9 +59,12 @@ def create_collab_goal(
 
 @router.get("/goals/{goal_id}")
 def get_collab_goal_detail(
-    principal: OrgPrincipalDep, session: SessionDep, goal_id: UUID
+    principal: OrgPrincipalDep,
+    session: SessionDep,
+    goal_id: UUID,
+    plan_scope: bool = False,
 ) -> queries.GoalDetail:
-    return queries.get_goal_detail(principal, session, goal_id)
+    return queries.get_goal_detail(principal, session, goal_id, plan_scope=plan_scope)
 
 
 @router.patch("/goals/{goal_id}")

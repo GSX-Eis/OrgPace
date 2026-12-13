@@ -578,6 +578,7 @@
     "stageEmptyWorks": "No work items in this stage",
     "daysPerWeek": "{{days}}d / wk",
     "workUnassigned": "Unassigned",
-    "errProjectNotFound": "Project not found or you do not have access."
+    "errProjectNotFound": "Project not found or you do not have access.",
+    "errProjectForbidden": "You do not have permission to view this project plan."
   }
 }

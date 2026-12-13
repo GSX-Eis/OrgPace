@@ -593,6 +593,7 @@ EN: dict[str, str] = {
     # Collaboration Draft Materialization & Staged Goals
     "该草稿卡已物化为项目，请直接编辑并提交该项目": "This draft card has already been materialized as a project; please edit and submit that project directly",
     "无权查看该草稿计划": "You do not have permission to view this draft plan",
+    "无权查看该项目计划": "You do not have permission to view this project plan",
     "系统账号不可创建或编辑计划": "System accounts cannot create or edit plans",
     "仅企业管理员或部门经理可创建或编辑计划": "Only organization admins or department managers can create or edit plans",
     "无权在该部门创建计划": "You do not have permission to create a plan in this department",

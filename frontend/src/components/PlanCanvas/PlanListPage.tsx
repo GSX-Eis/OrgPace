@@ -25,15 +25,7 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { PlanStatusBadgeView } from "./PlanCanvasShell"
-import {
-  buildPromptFallbackDraft,
-  formatGoalStageSummary,
-  formatPlanDateRange,
-  getStagedMaterials,
-  type StagedMaterialFile,
-  setStagedMaterials,
-  validateManualPlanInput,
-} from "./planCanvasHelpers"
+import * as H from "./planCanvasHelpers"
 
 const COLS = [
   "colProject",
@@ -58,13 +50,14 @@ export function PlanListPage({
   const { t } = useTranslation()
   const qc = useQueryClient()
   const fileRef = useRef<HTMLInputElement | null>(null)
-  const [titleId, descId, startId, endId] = [useId(), useId(), useId(), useId()]
+  const fid = useId()
+  const [titleId, descId] = [`${fid}-t`, `${fid}-d`]
   const [promptText, setPromptText] = useState("")
-  const [files, setFiles] = useState<StagedMaterialFile[]>(() =>
-    getStagedMaterials(orgId, userId),
+  const [files, setFiles] = useState<H.StagedMaterialFile[]>(() =>
+    H.getStagedMaterials(orgId, userId),
   )
   useEffect(() => {
-    setFiles(getStagedMaterials(orgId, userId))
+    setFiles(H.getStagedMaterials(orgId, userId))
   }, [orgId, userId])
   const [dlg, setDlg] = useState<{
     open: boolean
@@ -84,11 +77,15 @@ export function PlanListPage({
   const [activeCardId, setActiveCardId] = useState<string | null>(null)
 
   const goalsQ = useQuery({
-    queryKey: [...collabKeys.goals(orgId), "with-bot-drafts"] as const,
+    queryKey: [
+      ...collabKeys.goals(orgId),
+      "with-bot-drafts",
+      "plan-scope",
+    ] as const,
     queryFn: () =>
       CollabService.listCollabGoals({
         path: { org_id: orgId },
-        query: { include_bot_drafts: true },
+        query: { include_bot_drafts: true, plan_scope: true },
       }).then((r) => r.data),
   })
   const goGoal = (goalId: string) =>
@@ -97,6 +94,12 @@ export function PlanListPage({
       params: { goalId },
       href: buildHref(`/plan/goal/${encodeURIComponent(goalId)}`),
     })
+
+  const finishOpen = async (goalId: string) => {
+    await qc.invalidateQueries({ queryKey: collabKeys.goals(orgId) })
+    setDlg((s) => ({ ...s, open: false, err: null }))
+    goGoal(goalId)
+  }
 
   const createMut = useMutation({
     mutationFn: () =>
@@ -112,11 +115,7 @@ export function PlanListPage({
           origin: "web",
         },
       }).then((r) => r.data),
-    onSuccess: async (created) => {
-      await qc.invalidateQueries({ queryKey: collabKeys.goals(orgId) })
-      setDlg((s) => ({ ...s, open: false, err: null }))
-      goGoal(created.id)
-    },
+    onSuccess: (created) => finishOpen(created.id),
     onError: (err) =>
       setDlg((s) => ({ ...s, err: collabErrorMessage(err, t) })),
   })
@@ -127,19 +126,15 @@ export function PlanListPage({
         path: { org_id: orgId, card_id: cardId },
       }).then((r) => r.data),
     onMutate: (cardId) => setActiveCardId(cardId),
-    onSuccess: async (goal) => {
-      await qc.invalidateQueries({ queryKey: collabKeys.goals(orgId) })
-      goGoal(goal.id)
-    },
-    onError: (err) => {
-      toast.error(collabErrorMessage(err, t) ?? t("common.errors.fallback"))
-    },
+    onSuccess: (goal) => finishOpen(goal.id),
+    onError: (err) =>
+      toast.error(collabErrorMessage(err, t) ?? t("common.errors.fallback")),
     onSettled: () => setActiveCardId(null),
   })
 
-  const updateFiles = (next: StagedMaterialFile[]) => {
+  const updateFiles = (next: H.StagedMaterialFile[]) => {
     setFiles(next)
-    setStagedMaterials(orgId, next, userId)
+    H.setStagedMaterials(orgId, next, userId)
   }
 
   const openCreateDialog = (mode: "manual" | "aiFallback") => {
@@ -149,7 +144,7 @@ export function PlanListPage({
     }
     const draft =
       mode === "aiFallback"
-        ? buildPromptFallbackDraft(promptText)
+        ? H.buildPromptFallbackDraft(promptText)
         : { title: "", description: "" }
     setForm({
       ...draft,
@@ -179,7 +174,7 @@ export function PlanListPage({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
-    const errKey = validateManualPlanInput(form)
+    const errKey = H.validateManualPlanInput(form)
     if (errKey) {
       setDlg((s) => ({ ...s, err: t(errKey) }))
       return
@@ -317,10 +312,12 @@ export function PlanListPage({
                 </tr>
               ) : (
                 goals.map((goal) => {
-                  const hideProgress =
+                  const hideProg =
                     goal.is_bot_draft ||
                     (goal.status === "draft" &&
-                      (goal.pending_approval_count ?? 0) === 0)
+                      (goal.pending_approver_count ??
+                        goal.pending_approval_count ??
+                        0) === 0)
                   const pct = Math.max(
                     0,
                     Math.min(100, goal.progress_percent ?? 0),
@@ -350,18 +347,18 @@ export function PlanListPage({
                           t("collab.planCanvas.ownerUnassigned")}
                       </td>
                       <td className="px-3 py-2.5 whitespace-nowrap text-muted-foreground">
-                        {formatPlanDateRange(
+                        {H.formatPlanDateRange(
                           goal.target_start,
                           goal.target_end,
                         )}
                       </td>
                       <td className="px-3 py-2.5">
-                        {formatGoalStageSummary(goal, (k, p) =>
+                        {H.formatGoalStageSummary(goal, (k, p) =>
                           p ? t(k, p) : t(k),
                         )}
                       </td>
                       <td className="px-3 py-2.5">
-                        {!hideProgress && (
+                        {!hideProg && (
                           <div
                             role="progressbar"
                             aria-valuenow={pct}
@@ -460,36 +457,33 @@ export function PlanListPage({
               />
             </div>
             <div className="grid grid-cols-2 gap-2 text-xs">
-              <div className="space-y-1">
-                <label htmlFor={startId} className="block font-medium">
-                  {t("collab.planCanvas.fieldStart")}
-                </label>
-                <Input
-                  id={startId}
-                  data-testid="plan-create-start"
-                  type="date"
-                  required
-                  value={form.targetStart}
-                  onChange={(e) =>
-                    setForm((f) => ({ ...f, targetStart: e.target.value }))
-                  }
-                />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor={endId} className="block font-medium">
-                  {t("collab.planCanvas.fieldEnd")}
-                </label>
-                <Input
-                  id={endId}
-                  data-testid="plan-create-end"
-                  type="date"
-                  required
-                  value={form.targetEnd}
-                  onChange={(e) =>
-                    setForm((f) => ({ ...f, targetEnd: e.target.value }))
-                  }
-                />
-              </div>
+              {(
+                [
+                  [
+                    "targetStart",
+                    `${fid}-s`,
+                    "fieldStart",
+                    "plan-create-start",
+                  ],
+                  ["targetEnd", `${fid}-e`, "fieldEnd", "plan-create-end"],
+                ] as const
+              ).map(([field, id, labelKey, testId]) => (
+                <div key={field} className="space-y-1">
+                  <label htmlFor={id} className="block font-medium">
+                    {t(`collab.planCanvas.${labelKey}`)}
+                  </label>
+                  <Input
+                    id={id}
+                    data-testid={testId}
+                    type="date"
+                    required
+                    value={form[field]}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, [field]: e.target.value }))
+                    }
+                  />
+                </div>
+              ))}
             </div>
             {dlg.err && (
               <p role="alert" className="text-xs text-destructive">

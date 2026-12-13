@@ -37,14 +37,14 @@ export const clearStagedMaterials = () => stagedByUserOrg.clear()
 
 export const canManagePlans = (
   roles?: readonly string[],
-  managedDepartmentIds?: readonly string[],
+  deptIds?: readonly string[],
 ) =>
-  !roles && !managedDepartmentIds
+  !roles && !deptIds
     ? true
     : Boolean(
         roles?.includes("org_admin") ||
           roles?.includes("dept_manager") ||
-          (managedDepartmentIds?.length ?? 0) > 0,
+          (deptIds?.length ?? 0) > 0,
       )
 
 export function formatPlanDateRange(
@@ -69,14 +69,13 @@ export function deriveGoalStatusBadge(g: GoalSummary): PlanStatusBadge {
   if (g.is_bot_draft)
     return { tone: "neutral", key: "collab.planCanvas.statusBotDraft" }
   if (g.status === "draft") {
-    const c = g.pending_approval_count ?? 0
-    if (c > 0) {
+    const c = g.pending_approver_count ?? g.pending_approval_count ?? 0
+    if (c > 0)
       return {
         tone: "amber",
         key: "collab.planCanvas.statusPendingConfirm",
         count: c,
       }
-    }
     return {
       tone: "neutral",
       key:
@@ -102,7 +101,7 @@ export function formatGoalStageSummary(
 ): string {
   if (g.is_bot_draft || g.status === "cancelled") return "—"
   if (g.status === "draft")
-    return (g.pending_approval_count ?? 0) > 0
+    return (g.pending_approver_count ?? g.pending_approval_count ?? 0) > 0
       ? t("collab.planCanvas.stageNotStarted")
       : "—"
   if (g.status === "completed") return t("collab.planCanvas.stageCompleted")

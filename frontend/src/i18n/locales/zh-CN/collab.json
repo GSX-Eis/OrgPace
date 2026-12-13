@@ -578,6 +578,7 @@
     "stageEmptyWorks": "该阶段暂无工作项",
     "daysPerWeek": "每周 {{days}} 天",
     "workUnassigned": "待指派",
-    "errProjectNotFound": "未找到该项目或你无权查看。"
+    "errProjectNotFound": "未找到该项目或你无权查看。",
+    "errProjectForbidden": "你没有权限查看该项目计划。"
   }
 }

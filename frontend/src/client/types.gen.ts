@@ -4243,6 +4243,10 @@ export type GoalDetail = {
    */
   pending_approval_count?: number
   /**
+   * Pending Approver Count
+   */
+  pending_approver_count?: number
+  /**
    * Is Bot Draft
    */
   is_bot_draft?: boolean
@@ -4576,6 +4580,10 @@ export type GoalSummary = {
    * Pending Approval Count
    */
   pending_approval_count?: number
+  /**
+   * Pending Approver Count
+   */
+  pending_approver_count?: number
   /**
    * Is Bot Draft
    */
@@ -12147,6 +12155,10 @@ export type collabListCollabGoalsData = {
      * Include Bot Drafts
      */
     include_bot_drafts?: boolean
+    /**
+     * Plan Scope
+     */
+    plan_scope?: boolean
   }
   url: "/api/v1/orgs/{org_id}/collab/goals"
 }
@@ -12251,7 +12263,12 @@ export type collabGetCollabGoalDetailData = {
      */
     org_id: string
   }
-  query?: never
+  query?: {
+    /**
+     * Plan Scope
+     */
+    plan_scope?: boolean
+  }
   url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}"
 }
 
