@@ -506,6 +506,7 @@ def test_e65_plan_stages_and_draft_spec_migration_roundtrip(
     assert (r := sd.get_revision("e65a1b2c3d4f")) and r.down_revision == "e64a1b2c3d4f"
     with Session(migration_engine) as db:
         s = _seed(db)
+        db.add(_cmt(s))
         pg = cm.CollabPlanGoal(
             org_id=s[0], kind=cm.PlanGoalKind.OBJECTIVE, title="PG", owner_user_id=s[1]
         )
@@ -519,14 +520,17 @@ def test_e65_plan_stages_and_draft_spec_migration_roundtrip(
         db.commit()
     cols = {"is_stage", "stage_goal", "sort_order", "draft_spec"}
     migrate(migration_engine, "downgrade", "e64a1b2c3d4f")
-    assert not (
-        cols
-        & {c["name"] for c in sa.inspect(migration_engine).get_columns("collab_work")}
-    )
+    idn = sa.inspect(migration_engine)
+    assert not (cols & {c["name"] for c in idn.get_columns("collab_work")})
+    assert "draft_source_scope" not in {
+        c["name"] for c in idn.get_columns("collab_goal")
+    }
     migrate(migration_engine, "upgrade", "head")
     insp = sa.inspect(migration_engine)
     assert cols <= {c["name"] for c in insp.get_columns("collab_work")}
-    assert "rejection_mode" in {c["name"] for c in insp.get_columns("collab_goal")}
+    assert {"rejection_mode", "draft_source_scope"} <= {
+        c["name"] for c in insp.get_columns("collab_goal")
+    }
     assert any(
         x["name"] == "ix_bot_session_org_emp_goal"
         for x in insp.get_indexes("bot_session")
@@ -547,6 +551,7 @@ def test_e65_plan_stages_and_draft_spec_migration_roundtrip(
             == []
         )
     with Session(migration_engine) as db:
+        assert db.get_one(cm.CollabGoal, s[4]).status == cm.GoalStatus.ACTIVE
         assert db.exec(
             select(cm.CollabPlanGoal).where(cm.CollabPlanGoal.title == "PG")
         ).one()

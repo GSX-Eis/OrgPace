@@ -1284,12 +1284,152 @@ def test_materialize_does_not_consume_mixed_patch_group(env: _Env, db: Session) 
             }
         ],
     }
+    from uuid import NAMESPACE_URL, uuid5
+
     try:
         with pytest.raises(HTTPException) as exc:
             queries.materialize_bot_draft(p, db, u(), {}, {"members": [old, new]})
         assert exc.value.status_code == 422
+        card_id = u()
+        group_id = uuid5(NAMESPACE_URL, f"orgpace-draft-card-group:{env.oid}:{card_id}")
+        for gid in (env.gid, env.gsub):
+            db.add(
+                cm.CollabPatch(
+                    org_id=env.oid,
+                    goal_id=gid,
+                    patch_group_id=group_id,
+                    proposed_by_user_id=ow.uid,
+                    kind=cm.PatchKind.PROPOSE,
+                    status=cm.PatchStatus.COMMITTED,
+                )
+            )
+        db.flush()
+        with pytest.raises(HTTPException) as exc2:
+            queries.materialize_bot_draft(p, db, card_id, {}, {"members": [old, new]})
+        assert exc2.value.status_code == 422
     finally:
         db.rollback()
+
+
+def test_legacy_published_plan_cannot_delete_a_commitment_as_draft(
+    env: _Env, db: Session
+) -> None:
+    from fastapi import HTTPException
+
+    goal = db.get_one(cm.CollabGoal, env.gid)
+    cc = db.exec(
+        select(cm.CollabCommitment).where(
+            cm.CollabCommitment.org_id == env.oid,
+            cm.CollabCommitment.work_id == env.w1,
+            cm.CollabCommitment.status == cm.CommitmentStatus.ACTIVE,
+        )
+    ).first()
+    assert cc is not None
+    ow = env.refs["owner"]
+    p = Principal(ActorKind.USER, env.oid, ow.uid, ow.eid, False, frozenset({env.da}))
+    try:
+        goal.status = cm.GoalStatus.DRAFT
+        source = cm.CollabPatch(
+            org_id=env.oid,
+            goal_id=goal.id,
+            proposed_by_user_id=ow.uid,
+            kind=cm.PatchKind.PROPOSE,
+            status=cm.PatchStatus.COMMITTED,
+        )
+        db.add(source)
+        db.flush()
+        cc.source_patch_id = source.id
+        db.flush()
+        with pytest.raises(HTTPException) as exc:
+            queries.update_goal(
+                p, db, env.gid, queries.GoalPatchInput(delete_work_ids=[env.w1])
+            )
+        assert exc.value.status_code == 409
+        assert db.get(cm.CollabCommitment, cc.id) is not None
+    finally:
+        db.rollback()
+
+
+def test_materialized_draft_inherits_source_scope_shrink(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    from app.domains.bot import models as bm
+    from app.domains.bot import store as bot_store
+
+    ow, cid, wid = env.refs["owner"], u(), str(u())
+    p_ow = Principal(
+        ActorKind.USER, env.oid, ow.uid, ow.eid, False, frozenset({env.da})
+    )
+    _set_mode(db, env.oid, enabled=True, vis="open")
+    bs = bot_store.create_session(db, p_ow)
+    dt = {"window_start": W1.isoformat(), "window_end": W1_E.isoformat()}
+    w_op = {
+        "op": "add_work",
+        "work": dt
+        | {"work_id": wid, "goal_id": "new", "title": "W", "deliverable": "D"},
+    }
+    r_op = {
+        "op": "add_relation",
+        "relation": {
+            "relation_id": str(u()),
+            "relation_type": "person_collaboration",
+            "source_id": str(ow.eid),
+            "target_id": str(env.refs["emp_b1"].eid),
+            "kind": "handoff",
+            "work_id": wid,
+        },
+    }
+    dpl = {
+        "new_goal": {
+            "title": "SB",
+            "target_start": W1.isoformat(),
+            "target_end": W1_E.isoformat(),
+            "context_department_id": str(env.da),
+        },
+        "ops": [w_op, r_op],
+    }
+    crd = {
+        "type": "capacity_card",
+        "kind": "collab_patch",
+        "card_id": str(cid),
+        "arguments": dpl,
+    }
+    bot_store.append_message(
+        db,
+        bs,
+        "assistant",
+        {
+            "messages": [crd],
+            "collab_draft_payloads": {str(cid): dpl},
+            "scope": bot_store.session_scope(db, p_ow),
+        },
+    )
+    db.commit()
+    dg = queries.bot_draft_goal_id(env.oid, cid)
+    try:
+        assert (
+            client.post(
+                f"{env.url}/draft-cards/{cid}/materialize", headers=ow.hdr
+            ).status_code
+            == 200
+        )
+        assert _get(client, env, "owner", f"/goals/{dg}").status_code == 200
+        _set_mode(db, env.oid, enabled=True, vis="department_scoped")
+        assert str(dg) not in {
+            x["id"] for x in _get(client, env, "owner", "/goals").json()
+        }
+        assert _get(client, env, "owner", f"/goals/{dg}").status_code == 403
+    finally:
+        _set_mode(db, env.oid, enabled=True, vis="department_scoped")
+        for t, c in (
+            (bm.BotMessage, bm.BotMessage.session_id == bs.id),
+            (bm.BotSession, bm.BotSession.id == bs.id),
+            (cm.CollabWork, cm.CollabWork.goal_id == dg),
+            (cm.CollabGoal, cm.CollabGoal.id == dg),
+            (AuditEvent, AuditEvent.target_id == str(dg)),
+        ):
+            db.exec(t.__table__.delete().where(c))  # type: ignore[attr-defined]
+        db.commit()
 
 
 def test_binding_does_not_report_session_still_linked_to_other_plan(

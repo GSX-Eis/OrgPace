@@ -1503,7 +1503,7 @@ def get_dispatch_overview(
     vis = queries._setup(principal, session, org_id)
     oid, gp, now = principal.org_id, is_authorized_global_planner, utc_now()
     CG = cm.CollabGoal
-    pq = select(CG.id).where(CG.org_id == oid, col(CG.status).not_in(_EXCL_OVERVIEW))
+    pq = select(CG.id).where(CG.org_id == oid, col(CG.status).not_in(_TERM_GOAL))
     if plan_goal_id is not None:
         pq = pq.where(CG.plan_goal_id == plan_goal_id)
     if project_id is not None:
@@ -1520,8 +1520,13 @@ def get_dispatch_overview(
             .with_for_update()
         ).all()
     )
+    pub_drafts = graph_store.published_draft_goal_ids(
+        session,
+        oid,
+        [p.id for p in locked if p.status == cm.GoalStatus.DRAFT],
+    )
     projs = sorted(
-        [p for p in locked if p.status not in _EXCL_OVERVIEW],
+        [p for p in locked if p.status not in _EXCL_OVERVIEW or p.id in pub_drafts],
         key=lambda p: (p.created_at, p.id),
         reverse=True,
     )

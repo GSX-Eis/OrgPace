@@ -2,7 +2,7 @@ import json
 import logging
 from collections.abc import Callable, Mapping
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from uuid import UUID
 
 from pydantic import JsonValue
@@ -169,11 +169,15 @@ def _session_legacy_sensitive(
     return False
 
 
-def _scoped_collab_cards(
+_CardEx = tuple[
+    UUID, UUID, MessagePublic, Mapping[str, Any], Mapping[str, Any] | None, bool
+]
+_CardHit = tuple[UUID, UUID, MessagePublic, Mapping[str, Any], Mapping[str, Any] | None]
+
+
+def _scoped_collab_cards_ex(
     db: Session, principal: Principal, card_id: UUID | None = None
-) -> list[
-    tuple[UUID, UUID, MessagePublic, Mapping[str, Any], Mapping[str, Any] | None]
-]:
+) -> list[_CardEx]:
     if principal.employee_id is None:
         return []
     od = (col(BotSession.last_activity_at).desc(), col(BotSession.id).desc())
@@ -185,11 +189,7 @@ def _scoped_collab_cards(
         )
         .order_by(*od)
     )
-    current = session_scope(db, principal)
-    by_c: dict[
-        UUID,
-        tuple[UUID, UUID, MessagePublic, Mapping[str, Any], Mapping[str, Any] | None],
-    ] = {}
+    current, by_c = session_scope(db, principal), dict[UUID, _CardEx]()
     for sid in db.exec(q).all():
         try:
             session = get_session(db, principal, sid)
@@ -202,10 +202,8 @@ def _scoped_collab_cards(
                 continue
             if scope_shrank(m.payload.get("scope"), current, legacy_sensitive=leg):
                 continue
-            raw_pl, items = (
-                m.payload.get("collab_draft_payloads"),
-                m.payload.get("messages"),
-            )
+            raw_pl = m.payload.get("collab_draft_payloads")
+            items = m.payload.get("messages")
             for c in reversed(items if isinstance(items, list) else [m.payload]):
                 if not isinstance(c, Mapping) or (c.get("type"), c.get("kind")) != (
                     "capacity_card",
@@ -223,14 +221,15 @@ def _scoped_collab_cards(
                     p[2].created_at,
                     p[2].id,
                 ):
-                    by_c[cid] = (
-                        sid,
-                        cid,
-                        m,
-                        c,
-                        d_pl if isinstance(d_pl, Mapping) else None,
-                    )
+                    pl = d_pl if isinstance(d_pl, Mapping) else None
+                    by_c[cid] = (sid, cid, m, c, pl, leg)
     return sorted(by_c.values(), key=lambda x: (x[2].created_at, x[2].id), reverse=True)
+
+
+def _scoped_collab_cards(
+    db: Session, principal: Principal, card_id: UUID | None = None
+) -> list[_CardHit]:
+    return [x[:5] for x in _scoped_collab_cards_ex(db, principal, card_id)]
 
 
 def resolve_collab_draft_card(
@@ -238,6 +237,26 @@ def resolve_collab_draft_card(
 ) -> tuple[Mapping[str, Any], Mapping[str, Any] | None] | None:
     hits = _scoped_collab_cards(db, principal, card_id)
     return (hits[0][3], hits[0][4]) if hits else None
+
+
+def resolve_collab_draft_card_with_scope(
+    db: Session, principal: Principal, card_id: UUID
+) -> (
+    tuple[Mapping[str, Any], Mapping[str, Any] | None, dict[str, JsonValue] | None]
+    | None
+):
+    if not (hits := _scoped_collab_cards_ex(db, principal, card_id)):
+        return None
+    _, _, m, c, d, leg = hits[0]
+    raw_s = m.payload.get("scope") if isinstance(m.payload, Mapping) else None
+    scp = (
+        dict(raw_s)
+        if isinstance(raw_s, Mapping)
+        else ({"legacy_sensitive": True} if leg else None)
+    )
+    if scp is not None and leg:
+        scp.setdefault("legacy_sensitive", True)
+    return (c, d, cast(dict[str, JsonValue] | None, scp))
 
 
 def list_unsubmitted_collab_drafts(

@@ -183,6 +183,9 @@ class CollabGoal(TenantRecord, table=True):
     plan_goal_id: UUID | None = None
     auto_execute_enabled: bool = False
     rejection_mode: str = "vacate_one"
+    draft_source_scope: dict[str, JsonValue] | None = Field(
+        default=None, sa_column=sa.Column(JSONB(none_as_null=True), nullable=True)
+    )
 
 
 class CollabPlanGoal(TenantRecord, table=True):

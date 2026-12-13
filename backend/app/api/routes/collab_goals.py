@@ -73,8 +73,12 @@ def update_collab_goal(
 def materialize_collab_draft_card(
     principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
 ) -> queries.GoalSummary:
-    _, card, draft_pl = resolve_collab_draft_card(principal, session, card_id)
-    res = queries.materialize_bot_draft(principal, session, card_id, card, draft_pl)
+    _, card, draft_pl, src_scope = resolve_collab_draft_card_with_scope(
+        principal, session, card_id
+    )
+    res = queries.materialize_bot_draft(
+        principal, session, card_id, card, draft_pl, source_scope=src_scope
+    )
     sid = bot_store.bind_session_goal(session, principal, card_id, res.id)
     session.commit()
     return res.model_copy(update={"bot_session_id": sid}) if sid else res
@@ -125,12 +129,19 @@ def preview_collab_patch_group(
     return queries.preview_goal_patch_group(principal, session, body)
 
 
-def resolve_collab_draft_card(
+def resolve_collab_draft_card_with_scope(
     principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
-) -> tuple[cp.VisibilityMode, Mapping[str, Any], Mapping[str, Any] | None]:
+) -> tuple[
+    cp.VisibilityMode,
+    Mapping[str, Any],
+    Mapping[str, Any] | None,
+    dict[str, Any] | None,
+]:
     vis = queries.require_draft_card_access(principal, session)
     try:
-        found = bot_store.resolve_collab_draft_card(session, principal, card_id)
+        found = bot_store.resolve_collab_draft_card_with_scope(
+            session, principal, card_id
+        )
     except (SecretUnavailable, ValueError) as exc:
         raise commit_gate.CollabNotFound("未找到该协作草稿卡") from exc
     except HTTPException as exc:
@@ -139,7 +150,16 @@ def resolve_collab_draft_card(
         raise
     if found is None:
         raise commit_gate.CollabNotFound("未找到该协作草稿卡")
-    return vis, found[0], found[1]
+    return vis, found[0], found[1], found[2]
+
+
+def resolve_collab_draft_card(
+    principal: OrgPrincipalDep, session: SessionDep, card_id: UUID
+) -> tuple[cp.VisibilityMode, Mapping[str, Any], Mapping[str, Any] | None]:
+    vis, card, draft_pl, _ = resolve_collab_draft_card_with_scope(
+        principal, session, card_id
+    )
+    return vis, card, draft_pl
 
 
 @router.get("/draft-cards/{card_id}")

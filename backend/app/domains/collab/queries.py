@@ -25,7 +25,7 @@ from app.domains.audit.service import record_audit
 from app.domains.base import utc_now
 from app.domains.capacity.models import CapacitySetting
 from app.domains.capacity.settings import require_enabled
-from app.domains.collab import commit_gate, feedback, outputs, patch_codec
+from app.domains.collab import commit_gate, feedback, graph_store, outputs, patch_codec
 from app.domains.collab import models as cm
 from app.domains.collab import policy as cp
 from app.domains.org import models as om
@@ -522,9 +522,13 @@ def can_manage_goal(
 
 
 def _can_access_draft_goal(
-    p: Principal, goal: cm.CollabGoal, u_map: Mapping[UUID, om.Employee | None]
+    p: Principal,
+    goal: cm.CollabGoal,
+    vis: cp.VisibilityMode,
+    emps: Mapping[UUID, om.Employee],
+    u_map: Mapping[UUID, om.Employee | None],
 ) -> bool:
-    """Enforce live admin/manager permission for DRAFT goals (resilient to demotion)."""
+    """Enforce live manager/admin permission and persisted source-scope checks for DRAFT goals."""
     if p.actor_type != ActorKind.USER or p.user_id is None or p.org_id != goal.org_id:
         return False
     if p.is_org_admin:
@@ -532,21 +536,66 @@ def _can_access_draft_goal(
     if not p.managed_department_ids:
         return False
     if goal.context_department_id is not None:
-        return manages_department(p, goal.context_department_id)
-    emp = u_map.get(goal.owner_user_id)
-    return p.user_id == goal.owner_user_id or (
-        emp is not None and manages_department(p, emp.department_id)
-    )
+        if not manages_department(p, goal.context_department_id):
+            return False
+    else:
+        emp = u_map.get(goal.owner_user_id)
+        if p.user_id != goal.owner_user_id and (
+            emp is None or not manages_department(p, emp.department_id)
+        ):
+            return False
+    if isinstance(ss := goal.draft_source_scope, Mapping):
+        if ss.get("is_org_admin") or (
+            ss.get("collab_visibility_mode") == cp.VisibilityMode.OPEN
+            and vis != cp.VisibilityMode.OPEN
+        ):
+            return False
+
+        def _uids(raw: Any) -> list[UUID | None] | None:
+            return (
+                [commit_gate._opt_uuid(str(x)) for x in raw]
+                if isinstance(raw, list)
+                else None
+            )
+
+        ds = _uids(ss.get("managed_department_ids"))
+        if ds is not None and any(
+            d is None or not manages_department(p, d) for d in ds
+        ):
+            return False
+        cs = _uids(ss.get("collab_read_employee_ids"))
+        if cs is not None and any(
+            e is None or not _can(p, vis, emps.get(e), False) for e in cs
+        ):
+            return False
+        rs = _uids(ss.get("read_employee_ids", ss.get("visible_employee_ids")))
+        if rs is not None:
+            if any(
+                (re := emps.get(e) if e is not None else None) is None
+                or (
+                    re.id != p.employee_id
+                    and not manages_department(p, re.department_id)
+                )
+                for e in rs
+            ):
+                return False
+        elif ss.get("legacy_sensitive"):
+            return False
+    return True
 
 
 def _can_edit_goal_target(
-    p: Principal, goal: cm.CollabGoal, u_map: Mapping[UUID, om.Employee | None]
+    p: Principal,
+    goal: cm.CollabGoal,
+    vis: cp.VisibilityMode,
+    emps: Mapping[UUID, om.Employee],
+    u_map: Mapping[UUID, om.Employee | None],
+    *,
+    published: bool = False,
 ) -> bool:
-    return (
-        _can_access_draft_goal(p, goal, u_map)
-        if goal.status == cm.GoalStatus.DRAFT
-        else can_manage_goal(p, goal, u_map)
-    )
+    if goal.status == cm.GoalStatus.DRAFT and not published:
+        return _can_access_draft_goal(p, goal, vis, emps, u_map)
+    return can_manage_goal(p, goal, u_map)
 
 
 def bot_draft_goal_id(org_id: UUID, card_id: UUID) -> UUID:
@@ -626,13 +675,18 @@ def _gsum(
     plan_titles: Mapping[UUID, str] | None = None,
     plan_quarters: Mapping[UUID, str | None] | None = None,
     metrics: Mapping[str, Any] | None = None,
+    *,
+    emps: Mapping[UUID, om.Employee] | None = None,
+    published: bool = False,
 ) -> tuple[GoalSummary, bool]:
     uid, uname, red = _vis_u(p, m, g.owner_user_id, u_map, gp)
     u: dict[str, Any] = {
         "owner_user_id": uid,
         "owner_name": uname,
         "is_owner": p.user_id == g.owner_user_id,
-        "can_manage": _can_edit_goal_target(p, g, u_map),
+        "can_manage": _can_edit_goal_target(
+            p, g, m, emps or {}, u_map, published=published
+        ),
         "plan_goal_title": (
             plan_titles.get(g.plan_goal_id)
             if g.plan_goal_id is not None and plan_titles is not None
@@ -773,17 +827,24 @@ def list_goals(
 ) -> list[GoalSummary]:
     """List collaboration goals for the caller's org with VisibilityPolicy redaction."""
     vis, oid = _setup(principal, session, org_id), principal.org_id
-    gp, (_, u_map) = is_authorized_global_planner, _people(session, oid)
+    gp, (emps, u_map) = is_authorized_global_planner, _people(session, oid)
     CG, CP = cm.CollabGoal, cm.CollabPatch
     q = select(CG).where(CG.org_id == oid)
     if status is not None:
         q = q.where(CG.status == status)
+    all_rows = list(
+        session.exec(q.order_by(col(CG.created_at).desc(), col(CG.id))).all()
+    )
+    pub_drafts = graph_store.published_draft_goal_ids(
+        session, oid, [g.id for g in all_rows if g.status == cm.GoalStatus.DRAFT]
+    )
     rows = [
         g
-        for g in session.exec(q.order_by(col(CG.created_at).desc(), col(CG.id))).all()
+        for g in all_rows
         if g.status != cm.GoalStatus.DRAFT
+        or g.id in pub_drafts
         or gp
-        or _can_access_draft_goal(principal, g, u_map)
+        or _can_access_draft_goal(principal, g, vis, emps, u_map)
     ]
     pt, pq = _plan_meta(session, oid, rows)
     wm, pc, ov = _load_goal_aux(session, oid, [g.id for g in rows])
@@ -800,6 +861,8 @@ def list_goals(
             _goal_metrics(
                 g, wm.get(g.id, ()), pc.get(g.id, 0), ov.get(g.id, set()), td
             ),
+            emps=emps,
+            published=g.id in pub_drafts,
         )[0]
         for g in rows
     ]
@@ -908,10 +971,14 @@ def get_goal_detail(
     if (goal := session.exec(gq).one_or_none()) is None:
         raise commit_gate.CollabNotFound()
     emps, u_map = _people(session, oid)
+    is_pub = goal.status == cm.GoalStatus.DRAFT and graph_store.has_published_records(
+        session, oid, goal_id
+    )
     if (
         goal.status == cm.GoalStatus.DRAFT
+        and not is_pub
         and not gp
-        and not _can_access_draft_goal(principal, goal, u_map)
+        and not _can_access_draft_goal(principal, goal, vis, emps, u_map)
     ):
         raise cp.CollabForbidden("无权查看该草稿计划")
     works = _grows(
@@ -930,7 +997,9 @@ def get_goal_detail(
         goal, works, p_cnt.get(goal_id, 0), ov_map.get(goal_id, set()), utc_now().date()
     )
     pt, pq = _plan_meta(session, oid, [goal])
-    summary, red = _gsum(goal, principal, vis, u_map, gp, pt, pq, metrics)
+    summary, red = _gsum(
+        goal, principal, vis, u_map, gp, pt, pq, metrics, emps=emps, published=is_pub
+    )
 
     rels_out, seen_r = [], set()
     for r in rels:
@@ -1077,6 +1146,7 @@ def create_goal(
     *,
     org_id: UUID | None = None,
     _goal_id: UUID | None = None,
+    _draft_source_scope: dict[str, JsonValue] | None = None,
 ) -> GoalSummary:
     """Create a manual CollabGoal (context_department_id may be None) and audit it."""
     vis = _setup(principal, session, org_id)
@@ -1101,6 +1171,8 @@ def create_goal(
     gk |= {"rejection_mode": body.rejection_mode}
     if _goal_id is not None:
         gk["id"] = _goal_id
+    if _draft_source_scope is not None:
+        gk["draft_source_scope"] = _draft_source_scope
     goal = cm.CollabGoal(**gk)
     session.add(goal)
     session.flush()
@@ -1118,8 +1190,8 @@ def create_goal(
         target_id=str(goal.id),
         details=det,
     )
-    _, u_map = _people(session, oid)
-    return _gsum(goal, principal, vis, u_map, False)[0]
+    emps, u_map = _people(session, oid)
+    return _gsum(goal, principal, vis, u_map, False, emps=emps)[0]
 
 
 def _upsert_node(
@@ -1188,10 +1260,18 @@ def _delete_work_subtree(
         w.parent_work_id = None
         db.add(w)
     CC, CR = cm.CollabCommitment, cm.CollabRelation
-    for cmt_row in db.exec(
-        select(CC).where(CC.org_id == oid, col(CC.work_id).in_(gone_ids))
-    ).all():
-        db.delete(cmt_row)
+    if (
+        db.exec(
+            select(CC.id)
+            .where(CC.org_id == oid, col(CC.work_id).in_(gone_ids))
+            .limit(1)
+        ).first()
+        is not None
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="该计划已存在正式提交或协作承诺，不可作为草稿直接修改或删除",
+        )
     rc = (
         col(CR.source_work_id).in_(gone_ids)
         | col(CR.target_work_id).in_(gone_ids)
@@ -1228,16 +1308,22 @@ def update_goal(
     org_id: UUID | None = None,
 ) -> GoalDetail:
     """Update a draft CollabGoal, stages, child works, and draft_spec."""
-    _setup(principal, session, org_id)
+    vis = _setup(principal, session, org_id)
     _require_goal_creator(principal)
     oid, CG, CW = principal.org_id, cm.CollabGoal, cm.CollabWork
     gq = select(CG).where(CG.org_id == oid, CG.id == goal_id).with_for_update()
     if (goal := session.exec(gq).one_or_none()) is None:
         raise commit_gate.CollabNotFound()
-    if not _can_edit_goal_target(principal, goal, _people(session, oid)[1]):
+    emps, u_map = _people(session, oid)
+    if not _can_edit_goal_target(principal, goal, vis, emps, u_map):
         raise cp.CollabForbidden("无权修改该计划")
     if goal.status != cm.GoalStatus.DRAFT:
         raise HTTPException(status_code=409, detail="仅草稿计划支持直接编辑")
+    if graph_store.has_published_records(session, oid, goal_id):
+        raise HTTPException(
+            status_code=409,
+            detail="该计划已存在正式提交或协作承诺，不可作为草稿直接修改或删除",
+        )
     if body.title is not None:
         if not (t := body.title.strip()):
             raise HTTPException(status_code=422, detail="计划名称不能为空")
@@ -1315,6 +1401,7 @@ def draft_card_lock(db: Session, oid: UUID, card_id: UUID) -> None:
 def find_materialized_draft_goal_id(
     principal: Principal, session: Session, card_id: UUID
 ) -> UUID | None:
+    vis = _setup(principal, session, None)
     oid = principal.org_id
     det_gid = bot_draft_goal_id(oid, card_id)
     ex = session.exec(
@@ -1324,9 +1411,41 @@ def find_materialized_draft_goal_id(
     ).one_or_none()
     if ex is None:
         return None
-    if not _can_edit_goal_target(principal, ex, _people(session, oid)[1]):
+    emps, u_map = _people(session, oid)
+    if not _can_edit_goal_target(principal, ex, vis, emps, u_map):
         raise cp.CollabForbidden("无权访问该草稿计划")
     return det_gid
+
+
+def _build_draft_source_scope(
+    vis: cp.VisibilityMode, src: Mapping[str, Any] | None, dec: sc.GraphPatch
+) -> dict[str, JsonValue]:
+    ks = (
+        "collab_visibility_mode collab_read_employee_ids read_employee_ids "
+        "visible_employee_ids managed_department_ids is_org_admin "
+        "legacy_sensitive read_scope_format"
+    ).split()
+    out: dict[str, JsonValue] = (
+        {k: cast(JsonValue, src[k]) for k in ks if k in src}
+        if isinstance(src, Mapping)
+        else {}
+    )
+    out.setdefault("collab_visibility_mode", str(vis))
+    raw_c = out.get("collab_read_employee_ids")
+    cids = [str(x) for x in raw_c] if isinstance(raw_c, list) else []
+    for op in dec.ops:
+        if isinstance(op, sc.UpsertCommitment) and op.commitment.person_id not in cids:
+            cids.append(op.commitment.person_id)
+        elif (
+            isinstance(op, sc.AddRelation)
+            and op.relation.relation_type != "work_dependency"
+        ):
+            for rid in (op.relation.source_id, op.relation.target_id):
+                if rid and rid not in cids:
+                    cids.append(rid)
+    if cids or "collab_read_employee_ids" in out:
+        out["collab_read_employee_ids"] = cast(list[JsonValue], cids)
+    return out
 
 
 def materialize_bot_draft(
@@ -1335,32 +1454,14 @@ def materialize_bot_draft(
     card_id: UUID,
     card: Mapping[str, Any],
     draft_pl: Mapping[str, Any] | None = None,
+    *,
+    source_scope: Mapping[str, Any] | None = None,
 ) -> GoalSummary:
     """Materialize an unsubmitted bot draft card into a DRAFT CollabGoal."""
     vis = _setup(principal, session, None)
     _require_goal_creator(principal)
     oid, CG, CW, CP = principal.org_id, cm.CollabGoal, cm.CollabWork, cm.CollabPatch
     draft_card_lock(session, oid, card_id)
-    fgid = uuid5(NAMESPACE_URL, f"orgpace-draft-card-group:{oid}:{card_id}")
-    fpid = commit_gate._draft_card_patch_uuid(oid, card_id)
-    _, u_map = _people(session, oid)
-    for p_row in session.exec(
-        select(CP).where(
-            CP.org_id == oid, (CP.id == fpid) | (CP.patch_group_id == fgid)
-        )
-    ).all():
-        if p_row.status == cm.PatchStatus.COMMITTED and p_row.goal_id is not None:
-            ex_g = session.exec(
-                select(CG).where(CG.org_id == oid, CG.id == p_row.goal_id)
-            ).one_or_none()
-            if ex_g is not None:
-                if not _can_edit_goal_target(principal, ex_g, u_map):
-                    raise cp.CollabForbidden("无权访问该草稿计划")
-                return _gsum(ex_g, principal, vis, u_map, False)[0]
-        if p_row.status in (cm.PatchStatus.PENDING, cm.PatchStatus.COMMITTED):
-            raise commit_gate.PatchConflict(
-                "Draft card patch has already been finalized"
-            )
     single, group = resolve_draft_card_request(principal, session, card, draft_pl)
     tgid, ng, ops = single[:3] if single else (None, None, [])
     if group is not None:
@@ -1371,14 +1472,34 @@ def materialize_bot_draft(
             )
         m = group.members[0]
         tgid, ng, ops = m.goal_id, m.new_goal, m.ops
+    fgid = uuid5(NAMESPACE_URL, f"orgpace-draft-card-group:{oid}:{card_id}")
+    fpid = commit_gate._draft_card_patch_uuid(oid, card_id)
+    emps, u_map = _people(session, oid)
+    for p_row in session.exec(
+        select(CP).where(
+            CP.org_id == oid, (CP.id == fpid) | (CP.patch_group_id == fgid)
+        )
+    ).all():
+        if p_row.status == cm.PatchStatus.COMMITTED and p_row.goal_id is not None:
+            ex_g = session.exec(
+                select(CG).where(CG.org_id == oid, CG.id == p_row.goal_id)
+            ).one_or_none()
+            if ex_g is not None:
+                if not _can_edit_goal_target(principal, ex_g, vis, emps, u_map):
+                    raise cp.CollabForbidden("无权访问该草稿计划")
+                return _gsum(ex_g, principal, vis, u_map, False, emps=emps)[0]
+        if p_row.status in (cm.PatchStatus.PENDING, cm.PatchStatus.COMMITTED):
+            raise commit_gate.PatchConflict(
+                "Draft card patch has already been finalized"
+            )
     det_gid = bot_draft_goal_id(oid, card_id)
     if (lk := det_gid if ng is not None else tgid) is None:
         raise commit_gate.CollabNotFound("未找到可物化的新建计划草稿")
     ex = session.exec(select(CG).where(CG.org_id == oid, CG.id == lk)).one_or_none()
     if ex is not None:
-        if not _can_edit_goal_target(principal, ex, u_map):
+        if not _can_edit_goal_target(principal, ex, vis, emps, u_map):
             raise cp.CollabForbidden("无权访问该草稿计划")
-        s = _gsum(ex, principal, vis, u_map, False)[0]
+        s = _gsum(ex, principal, vis, u_map, False, emps=emps)[0]
         return (
             s.model_copy(update={"is_bot_draft": True, "draft_card_id": card_id})
             if ng
@@ -1386,13 +1507,14 @@ def materialize_bot_draft(
         )
     if ng is None:
         raise commit_gate.CollabNotFound()
+    dec = patch_codec.decode_patch(ops)
     res = create_goal(
         principal,
         session,
         GoalCreateInput(**ng.model_dump(), origin="bot"),
         _goal_id=det_gid,
+        _draft_source_scope=_build_draft_source_scope(vis, source_scope, dec),
     )
-    dec = patch_codec.decode_patch(ops)
     aw: dict[str, list[dict[str, JsonValue]]] = defaultdict(list)
     ar: dict[str, list[dict[str, JsonValue]]] = defaultdict(list)
     wmap = {
