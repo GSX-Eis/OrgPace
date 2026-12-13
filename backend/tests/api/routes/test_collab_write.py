@@ -1521,7 +1521,7 @@ def test_nere2535_closing_redacted_mentor_and_draft_stage_titles(
 
         # 2. PatchOut.stage_titles draft & redaction guard under department_scoped
         cg_r = post(
-            "owner",
+            "admin",
             "/goals",
             {
                 "title": "部门A绝密草案",
@@ -1538,7 +1538,7 @@ def test_nere2535_closing_redacted_mentor_and_draft_stage_titles(
             _call(
                 client,
                 env,
-                "owner",
+                "admin",
                 "patch",
                 f"/goals/{g_priv}",
                 {
@@ -1576,7 +1576,7 @@ def test_nere2535_closing_redacted_mentor_and_draft_stage_titles(
             == 200
         )
         pub_p = post(
-            "owner",
+            "admin",
             f"/goals/{g_priv}/publish",
             {"rejection_mode": "all_or_nothing", "allow_elastic": True},
         )
@@ -1589,15 +1589,15 @@ def test_nere2535_closing_redacted_mentor_and_draft_stage_titles(
         ]
         assert b3_priv and all(p["stage_titles"] == {} for p in b3_priv)
 
-        owner_st = {
+        admin_st = {
             k: v
-            for p in get("owner", "/patches").json()
+            for p in get("admin", "/patches").json()
             if p["goal_id"] == g_priv
             for k, v in p["stage_titles"].items()
         }
         assert (
-            owner_st.get(w_da) == "部门A绝密阶段_STAGE"
-            and owner_st.get(w_db) == "部门A绝密阶段_STAGE"
+            admin_st.get(w_da) == "部门A绝密阶段_STAGE"
+            and admin_st.get(w_db) == "部门A绝密阶段_STAGE"
         )
 
         for role in ("emp_b1", "mgr_b"):
