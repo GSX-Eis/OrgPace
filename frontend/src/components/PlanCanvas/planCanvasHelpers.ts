@@ -6,9 +6,12 @@ import type {
   GoalSummary,
   GoalWorkOut,
   MentorRecommendationOut,
+  TurnInput,
+  TurnResponse,
   WorkDraftAssessmentOut,
   WorkUpsertInput,
 } from "@/client"
+import { buildClientRequest } from "@/lib/clientRequest"
 
 export type PlanStatusBadge = {
   tone: "neutral" | "amber" | "green" | "red"
@@ -510,6 +513,113 @@ export function buildGoalUndoPatch(
     upsert_stages,
     upsert_works,
   }
+}
+
+export function buildUndoEntryFromDiff(
+  prev: GoalDetail,
+  next: GoalDetail,
+): UndoEntry {
+  const ps = new Set(idList(prev.stages))
+  const pw = new Set(
+    (prev.works ?? []).filter((w) => !w.is_stage).map((w) => w.id),
+  )
+  const ns = new Set(idList(next.stages))
+  const nw = new Set(
+    (next.works ?? []).filter((w) => !w.is_stage).map((w) => w.id),
+  )
+  const prevSById = new Map(
+    (prev.stages ?? []).filter((s) => s.id).map((s) => [s.id!, s]),
+  )
+  const prevWById = new Map(
+    (prev.works ?? []).filter((w) => !w.is_stage).map((w) => [w.id, w]),
+  )
+  const goalKeys = (
+    ["title", "description", "target_start", "target_end"] as const
+  ).filter((k) => prev[k] !== next[k])
+  return {
+    prev,
+    afterRevision: next.revision,
+    goalKeys,
+    createdS: idList(next.stages).filter((i) => !ps.has(i)),
+    createdW: (next.works ?? [])
+      .filter((w) => !w.is_stage && !pw.has(w.id))
+      .map((w) => w.id),
+    sIds: idList(prev.stages).filter(
+      (i) =>
+        !ns.has(i) ||
+        JSON.stringify(prevSById.get(i)) !==
+          JSON.stringify((next.stages ?? []).find((x) => x.id === i)),
+    ),
+    wIds: (prev.works ?? [])
+      .filter(
+        (w) =>
+          !w.is_stage &&
+          (!nw.has(w.id) ||
+            JSON.stringify(prevWById.get(w.id)) !==
+              JSON.stringify((next.works ?? []).find((x) => x.id === w.id))),
+      )
+      .map((w) => w.id),
+  }
+}
+
+export function extractDraftGoalIdFromTurn(resp: TurnResponse): string | null {
+  for (const m of resp.messages ?? []) {
+    const href =
+      m.type === "plan_card"
+        ? m.link
+        : m.type === "capacity_card"
+          ? m.detail_link?.href
+          : undefined
+    const hit = href?.match(/\/plan\/goal\/([0-9a-f-]+)/i)?.[1]
+    if (hit) return hit
+  }
+  return null
+}
+
+export async function runOneShotBotTurn(
+  orgId: string,
+  sessionId: string,
+  body: TurnInput,
+  signal?: AbortSignal,
+): Promise<TurnResponse> {
+  const req = await buildClientRequest(
+    `/api/v1/bot/sessions/${encodeURIComponent(sessionId)}/turns?org_id=${encodeURIComponent(orgId)}`,
+    { "Content-Type": "application/json" },
+  )
+  const res = await fetch(req.url, {
+    method: "POST",
+    headers: req.headers,
+    body: JSON.stringify(body),
+    signal,
+  })
+  if (!res.ok || !res.body) throw new Error(`Turn failed: ${res.status}`)
+  const reader = res.body.getReader()
+  const dec = new TextDecoder()
+  let buf = ""
+  let final: TurnResponse | undefined
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      buf += dec.decode(value, { stream: !done })
+      const lines = buf.split("\n")
+      buf = lines.pop() ?? ""
+      for (const ln of lines) {
+        if (!ln.trim()) continue
+        const ev = JSON.parse(ln) as {
+          type: string
+          message?: string
+          response?: TurnResponse
+        }
+        if (ev.type === "error") throw new Error(ev.message || "Turn error")
+        if (ev.type === "final") final = ev.response
+      }
+      if (done) break
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+  }
+  if (!final) throw new Error("Missing final turn response")
+  return final
 }
 
 export function validateDraftSendReadiness(

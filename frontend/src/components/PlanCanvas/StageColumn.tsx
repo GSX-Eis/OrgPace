@@ -45,6 +45,7 @@ function renderWorkBody(
   assessment: WorkDraftAssessmentOut | undefined,
   editable: boolean,
   t: ReturnType<typeof useTranslation>["t"],
+  aiHighlighted = false,
 ) {
   const assignees = H.resolveDraftAssignees(work, assessment)
   const isOver = Boolean(assessment?.blocked_over_100)
@@ -82,7 +83,17 @@ function renderWorkBody(
     body: (
       <>
         <div className="flex items-start justify-between gap-2">
-          <span className="font-medium">{work.title}</span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-medium">{work.title}</span>
+            {aiHighlighted && (
+              <span
+                data-testid={`plan-work-ai-badge-${work.id}`}
+                className="inline-flex items-center rounded-full border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800"
+              >
+                {t("collab.planCanvas.aiAddedBadge")}
+              </span>
+            )}
+          </div>
           {!editable && (
             <span
               className={cn(
@@ -185,6 +196,7 @@ export function StageColumn(props: {
   projectEnd: string
   editable: boolean
   selectedWorkId: string | null
+  aiHighlightedIds?: ReadonlySet<string>
   onSaveStage: (
     s: StageUpsertInput & { rawId?: string | null },
     extendProjectDates?: boolean,
@@ -437,7 +449,15 @@ export function StageColumn(props: {
           works.map((w) => {
             const cmts = props.commitmentsByWorkId.get(w.id) ?? []
             const asmt = props.assessments[w.id]
-            const { alert, body } = renderWorkBody(w, cmts, asmt, editable, t)
+            const aiHl = Boolean(props.aiHighlightedIds?.has(w.id))
+            const { alert, body } = renderWorkBody(
+              w,
+              cmts,
+              asmt,
+              editable,
+              t,
+              aiHl,
+            )
             const sp = (w.draft_spec ?? {}) as Record<string, unknown>
             const mId =
               typeof sp.mentor_employee_id === "string"
@@ -465,6 +485,7 @@ export function StageColumn(props: {
               editable && "hover:border-blue-400",
               alert && "border-l-4 border-l-red-500",
               sel && "ring-2 ring-blue-600",
+              aiHl && "outline-2 outline-dashed outline-emerald-600",
               dragId === w.id && "bg-blue-50/80 ring-2 ring-blue-400",
             )
             return (

@@ -12,6 +12,7 @@ import type {
   ReviewAction,
   TurnResponse,
 } from "@/client"
+import { PlanChangeDiffCard } from "@/components/PlanCanvas/PlanChangeDiffCard"
 import { levelLabel } from "@/components/Profile/fields"
 import { RequestReviewers } from "@/components/Profile/RequestReviewers"
 import { StatusBadge } from "@/components/Profile/StatusBadge"
@@ -231,6 +232,11 @@ export function BotMessage({
       </section>
     )
   }
+  if (
+    message.type === "plan_change_card" ||
+    message.type === "plan_compare_card"
+  )
+    return <PlanChangeDiffCard card={message} />
   if (message.type === "plan_card")
     return (
       <section
