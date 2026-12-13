@@ -2587,16 +2587,15 @@ def test_nere2534_c2_c3_web_only_channel_mcp_and_principal_isolation(
 def test_nere2536_c4_active_side_chat_preview_cancel_confirm_and_authz(
     db: Session, env: _Env, client: Any
 ) -> None:
-    """C4: stuck-actions preview + cancel + propose_plan_changes on active goal have zero DB write side effects until confirm."""
+    """C4: stuck-actions preview + cancel + propose_plan_changes zero DB writes until confirm."""
     _mode(db, env.oid, True, "open")
     own = _p(db, env, "owner")
     ea_uid, ea_id, _ = env.users["emp_a"]
-    b1_id = env.users["emp_b1"][1]
-    ohdr = _auth_hdr(db, env.users["owner"][0])
-    ehdr = _auth_hdr(db, ea_uid)
+    b1_id = env.users["emp_b2"][1]
+    ohdr, ehdr = _auth_hdr(db, env.users["owner"][0]), _auth_hdr(db, ea_uid)
     today = datetime.now(UTC).date()
-    s1_s, s1_e = today - timedelta(days=8), today - timedelta(days=2)
-    s2_s, s2_e = today + timedelta(days=1), today + timedelta(days=7)
+    d = lambda k: today + timedelta(days=k)  # noqa: E731
+    s1_s, s1_e, s2_s, s2_e = d(-8), d(-2), d(1), d(7)
     gid, s1, s2, w1 = u(), u(), u(), u()
     _ins(
         db,
@@ -2617,11 +2616,12 @@ def test_nere2536_c4_active_side_chat_preview_cancel_confirm_and_authz(
             1,
         ),
     )
+    gw_cols = "id goal_id is_stage parent_work_id sort_order title deliverable window_start window_end allocation_percent status"
     _ins(
         db,
         env.oid,
         cm.CollabWork,
-        "id goal_id is_stage parent_work_id sort_order title deliverable window_start window_end allocation_percent status",
+        gw_cols,
         (s1, gid, True, None, 0, "阶段1", "", s1_s, s1_e, None, cm.WorkStatus.OPEN),
         (s2, gid, True, None, 1, "阶段2", "", s2_s, s2_e, None, cm.WorkStatus.OPEN),
         (
@@ -2649,161 +2649,85 @@ def test_nere2536_c4_active_side_chat_preview_cancel_confirm_and_authz(
     try:
         sess = store.create_session(db, own, channel="web", goal_id=gid)
         db.commit()
-        pv_u = f"{settings.API_V1_STR}/orgs/{env.oid}/collab/goals/{gid}/stuck-actions/preview"
-        ap_u = (
-            f"{settings.API_V1_STR}/orgs/{env.oid}/collab/goals/{gid}/ai-changes/apply"
-        )
+        base = f"{settings.API_V1_STR}/orgs/{env.oid}/collab/goals/{gid}"
+        pv_u, ap_u = f"{base}/stuck-actions/preview", f"{base}/ai-changes/apply"
+        cnt = lambda mdl: len(db.exec(select(mdl).where(mdl.goal_id == gid)).all())  # noqa: E731
+
+        def tc(lst: list[schemas.Message], uw: list[dict[str, Any]], **kw: Any) -> Any:
+            pl: dict[str, Any] = {
+                "action": "propose_plan_changes",
+                "goal_id": str(gid),
+                "summary": kw.get("summary", "X"),
+                "upsert_works": uw,
+            }
+            return tools.call(db, own, sess, lst, "plan_canvas_ai", pl)
 
         # 403 for non-manager participant
-        assert (
-            client.post(
-                pv_u,
-                json={
-                    "session_id": str(sess.id),
-                    "work_id": str(w1),
-                    "action": "add_person",
-                },
-                headers=ehdr,
-            ).status_code
-            == 403
-        )
+        pv_b = {"session_id": str(sess.id), "work_id": str(w1), "action": "add_person"}
+        assert client.post(pv_u, json=pv_b, headers=ehdr).status_code == 403
 
         # Preview add_person + cancel -> zero CollabPatch / CollabCommitment writes
-        r_pv = client.post(
-            pv_u,
-            json={
-                "session_id": str(sess.id),
-                "work_id": str(w1),
-                "action": "add_person",
-            },
-            headers=ohdr,
-        )
+        r_pv = client.post(pv_u, json=pv_b, headers=ohdr)
         assert r_pv.status_code == 200
-        card = r_pv.json()
-        ea_emp = db.get_one(om.Employee, ea_id)
+        card, ea_emp = r_pv.json(), db.get_one(om.Employee, ea_id)
+        assert card["before_end_date"] == card["after_end_date"] is None
         assert (
             card["consent_people"] and ea_emp.display_name in card["notice_only_people"]
         )
-        assert (
-            db.exec(select(cm.CollabPatch).where(cm.CollabPatch.goal_id == gid)).all()
-            == []
-        )
-        assert (
-            len(
-                db.exec(
-                    select(cm.CollabCommitment).where(
-                        cm.CollabCommitment.goal_id == gid
-                    )
-                ).all()
-            )
-            == 1
-        )
+        assert cnt(cm.CollabPatch) == 0 and cnt(cm.CollabCommitment) == 1
 
-        r_can = client.post(
-            ap_u,
-            json={
-                "session_id": str(sess.id),
-                "card_id": card["card_id"],
-                "action": "cancel",
-            },
-            headers=ohdr,
-        )
+        can_b = {
+            "session_id": str(sess.id),
+            "card_id": card["card_id"],
+            "action": "cancel",
+        }
+        r_can = client.post(ap_u, json=can_b, headers=ohdr)
         assert r_can.status_code == 200 and r_can.json()["status"] == "cancelled"
-        assert (
-            db.exec(select(cm.CollabPatch).where(cm.CollabPatch.goal_id == gid)).all()
-            == []
-        )
+        assert cnt(cm.CollabPatch) == 0
 
-        # Preview again with explicit candidate, verify stale revision 409, add_assignee 422, delay preview & scope redaction
-        err_add = tools.call(
-            db,
-            own,
-            sess,
-            [],
-            "plan_canvas_ai",
-            {
-                "action": "propose_plan_changes",
-                "goal_id": str(gid),
-                "summary": "无可增派",
-                "upsert_works": [
-                    {"id": str(w1), "candidate_id": str(ea_id), "add_assignee": True}
-                ],
-            },
+        # add_assignee duplicate -> error; delay preview; stale rev 409 -> valid 200
+        err_add = tc(
+            [], [{"id": str(w1), "candidate_id": str(ea_id), "add_assignee": True}]
         )
-        assert isinstance(err_add, dict) and "error" in err_add
         assert (
-            len(
-                db.exec(
-                    select(cm.CollabCommitment).where(
-                        cm.CollabCommitment.goal_id == gid,
-                        cm.CollabCommitment.status == cm.CommitmentStatus.ACTIVE,
-                    )
-                ).all()
-            )
-            == 1
+            isinstance(err_add, dict)
+            and "error" in err_add
+            and cnt(cm.CollabCommitment) == 1
         )
         r_del = client.post(
-            pv_u,
-            json={
-                "session_id": str(sess.id),
-                "work_id": str(w1),
-                "action": "delay_next_stage",
-            },
-            headers=ohdr,
+            pv_u, json={**pv_b, "action": "delay_next_stage"}, headers=ohdr
         )
         assert r_del.status_code == 200 and r_del.json()["target_work_id"] is None
 
         cards: list[schemas.Message] = []
-        tools.call(
-            db,
-            own,
-            sess,
+        tc(
             cards,
-            "plan_canvas_ai",
-            {
-                "action": "propose_plan_changes",
-                "goal_id": str(gid),
-                "summary": "加人",
-                "upsert_works": [
-                    {
-                        "id": str(w1),
-                        "candidate_id": str(b1_id),
-                        "add_assignee": True,
-                        "allocation_percent": 40,
-                    }
-                ],
-            },
+            [
+                {
+                    "id": str(w1),
+                    "candidate_id": str(b1_id),
+                    "add_assignee": True,
+                    "allocation_percent": 40,
+                }
+            ],
+            summary="加人",
         )
         core._save(db, sess, cards, None, own)
         db.commit()
-        assert (
-            db.exec(select(cm.CollabPatch).where(cm.CollabPatch.goal_id == gid)).all()
-            == []
+        assert cnt(cm.CollabPatch) == 0
+        cid2 = str(
+            next(c for c in cards if isinstance(c, schemas.PlanChangeCard)).card_id
         )
-        cid2 = next(c for c in cards if isinstance(c, schemas.PlanChangeCard)).card_id
+        cf_b = {"session_id": str(sess.id), "card_id": cid2, "action": "confirm"}
         assert (
             client.post(
-                ap_u,
-                json={
-                    "session_id": str(sess.id),
-                    "card_id": str(cid2),
-                    "action": "confirm",
-                    "expected_revision": 2,
-                },
-                headers=ohdr,
+                ap_u, json={**cf_b, "expected_revision": 2}, headers=ohdr
             ).status_code
             == 409
         )
         assert (
             client.post(
-                ap_u,
-                json={
-                    "session_id": str(sess.id),
-                    "card_id": str(cid2),
-                    "action": "confirm",
-                    "expected_revision": 1,
-                },
-                headers=ohdr,
+                ap_u, json={**cf_b, "expected_revision": 1}, headers=ohdr
             ).status_code
             == 200
         )
@@ -2811,7 +2735,28 @@ def test_nere2536_c4_active_side_chat_preview_cancel_confirm_and_authz(
             select(cm.CollabPatch).where(cm.CollabPatch.goal_id == gid)
         ).all()
         assert len(patches) == 1 and patches[0].status == cm.PatchStatus.PENDING
+
         _mode(db, env.oid, True, "department_scoped")
+        from app.i18n import use_locale
+
+        # #4 hidden candidate rejected; #8 EN locale card + notice
+        assert "error" in (
+            tc(
+                [],
+                [{"title": "H", "candidate_id": str(b1_id), "allocation_percent": 20}],
+            )
+            or {}
+        )
+        with use_locale("en"):
+            ec: list[schemas.Message] = []
+            er = tc(ec, [{"title": "QA", "allocation_percent": 20}])
+            c0 = next(c for c in ec if isinstance(c, schemas.PlanChangeCard))
+            assert (
+                c0.diffs[0].before == "None"
+                and "d/wk" in c0.diffs[0].after
+                and "card" in er["message"].lower()
+            )
+
         msgs = store.list_messages(db, own, sess.id)
         assert not any(
             m.get("card_id") == card["card_id"]
@@ -2820,10 +2765,7 @@ def test_nere2536_c4_active_side_chat_preview_cancel_confirm_and_authz(
             if isinstance(m, dict)
         )
     finally:
-        db.exec(delete(cm.CollabPatch).where(col(cm.CollabPatch.goal_id) == gid))
-        db.exec(
-            delete(cm.CollabCommitment).where(col(cm.CollabCommitment.goal_id) == gid)
-        )
-        db.exec(delete(cm.CollabWork).where(col(cm.CollabWork.goal_id) == gid))
+        for mdl in (cm.CollabPatch, cm.CollabCommitment, cm.CollabWork):
+            db.exec(delete(mdl).where(col(mdl.goal_id) == gid))
         db.exec(delete(cm.CollabGoal).where(col(cm.CollabGoal.id) == gid))
         db.commit()

@@ -701,6 +701,9 @@
     "stuckIgnoreBtn": "Ignore for now",
     "stuckIgnoredReply": "Got it, leaving it as is for now and keeping an eye on progress.",
     "diffConsentSuffix": "{{name}} (consent needed)",
+    "diffListSep": ", ",
+    "diffElasticCheckbox": "Use sprint quota",
+    "diffElasticPrompt": "Exceeds 70% regular load cap. Check 'Use sprint quota' and confirm again to proceed.",
     "timelineEmpty": "No timeline items to display"
   }
 }

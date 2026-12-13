@@ -811,7 +811,8 @@ def _active_progress(
     tuple[PlanStuckAlertOut, ...],
     int,
 ]:
-    raw_stages, by_id = _project_stages(goal, works), {w.id: w for w in works}
+    raw_stages = _project_stages(goal, works)
+    act_by_id = {w.id: w for w in works if w.status != cm.WorkStatus.CANCELLED}
     cmts_by_w: dict[UUID, list[cm.CollabCommitment]] = defaultdict(list)
     for c in cmts:
         if c.status != cm.CommitmentStatus.CANCELLED:
@@ -850,8 +851,8 @@ def _active_progress(
     for r in rels:
         if (
             r.relation_kind == cm.RelationKind.WORK_DEPENDENCY
-            and r.source_work_id
-            and r.target_work_id
+            and r.source_work_id in act_by_id
+            and r.target_work_id in act_by_id
         ):
             preds_by_w[r.target_work_id].append(r.source_work_id)
     st_of_w = {wid: i for i, st in enumerate(raw_stages) for wid in st.work_ids}
@@ -859,23 +860,37 @@ def _active_progress(
         (
             i
             for i, st in enumerate(raw_stages)
-            if any(not _done(by_id[k]) for k in st.work_ids if k in by_id)
+            if any(
+                not _done(act_by_id[k])
+                for k in st.work_ids
+                if k in act_by_id and not act_by_id[k].is_stage
+            )
         ),
-        max(0, len(raw_stages) - 1),
+        None,
     )
     stages_out, st_done = [], []
     for i, st in enumerate(raw_stages):
-        sw = [by_id[k] for k in st.work_ids if k in by_id]
+        sw = [
+            act_by_id[k]
+            for k in st.work_ids
+            if k in act_by_id and not act_by_id[k].is_stage
+        ]
         dn = sum(1 for w in sw if _done(w))
+        has_open = dn < len(sw)
         all_d = goal.status == cm.GoalStatus.COMPLETED or (bool(sw) and dn == len(sw))
-        st_done.append(all_d)
+        st_done.append(goal.status == cm.GoalStatus.COMPLETED or not has_open)
+        min_ws = min((w.window_start for w in sw), default=st.window_start)
         s_st: Literal["completed", "in_progress", "not_started"] = (
             "completed"
             if all_d
             else (
                 "in_progress"
                 if goal.status == cm.GoalStatus.ACTIVE
-                and (i == first_open or any(w.status != cm.WorkStatus.OPEN for w in sw))
+                and bool(sw)
+                and (
+                    any(w.status != cm.WorkStatus.OPEN or _done(w) for w in sw)
+                    or (i == first_open and today >= min_ws)
+                )
                 else "not_started"
             )
         )
@@ -884,9 +899,18 @@ def _active_progress(
             st.model_copy(update={"status": s_st, "progress_percent": prog})
         )
 
-    w_meta, max_d, max_end, alerts, stuck_cnt = {}, 0, goal.target_end, [], 0
+    w_meta: dict[UUID, dict[str, Any]] = {}
+    max_d, max_end, alerts, stuck_cnt = 0, goal.target_end, [], 0
     is_life = goal.status in (cm.GoalStatus.ACTIVE, cm.GoalStatus.COMPLETED)
     for w in (x for x in works if not x.is_stage):
+        if w.status == cm.WorkStatus.CANCELLED:
+            w_meta[w.id] = {
+                "display_status": None,
+                "delay_days": 0,
+                "stuck_reason": None,
+                "pending_assignees": (),
+            }
+            continue
         dw, wcs = _done(w), cmts_by_w.get(w.id, ())
         ex_cs = [c for c in wcs if (c.role_in_work or "execution") != "mentor"]
         p_nms, si = tuple(pend_by_w.get(w.id, ())), st_of_w.get(w.id)
@@ -896,51 +920,45 @@ def _active_progress(
             ov_d = max(0, (today - w.window_end).days)
             for c in ex_cs:
                 if c.status == cm.CommitmentStatus.ACTIVE:
-                    ov_d = max(
-                        ov_d,
-                        (today - c.end_date).days,
+                    ov = (
                         1
                         if c.tracking_state == cm.CommitmentTrackingState.OVERDUE
-                        else 0,
+                        else 0
                     )
+                    ov_d = max(ov_d, (today - c.end_date).days, ov)
             max_d = max(max_d, ov_d)
             max_end = max(max_end, w.window_end, today if ov_d > 0 else w.window_end)
         dep_b = any(
-            (pw := by_id.get(p))
+            (pw := act_by_id.get(p))
             and not _done(pw)
             and (today >= w.window_start or pw.window_end < today)
             for p in preds_by_w.get(w.id, ())
         )
         prev_b = bool(si and not st_done[si - 1] and cst and today >= cst.window_start)
-        rsn = (
-            (
-                tr("已晚 {days} 天", days=ov_d)
-                if ov_d > 0
-                else tr("前置工作尚未完成")
-                if dep_b
-                else tr("上一阶段尚未完成")
-                if prev_b
-                else None
-            )
-            if is_life and not dw
-            else None
-        )
-        ds = (
-            None
-            if not is_life
-            else "completed"
-            if dw
-            else "stuck"
-            if rsn
-            else "waiting_confirm"
-            if p_nms and not ex_cs
-            else "missing_person"
-            if not ex_cs
-            else "accepted"
-            if w.status == cm.WorkStatus.OPEN
-            and (today < w.window_start or (cst and cst.status == "not_started"))
-            else "in_progress"
-        )
+        rsn: str | None = None
+        if is_life and not dw:
+            if ov_d > 0:
+                rsn = tr("已晚 {days} 天", days=ov_d)
+            elif dep_b:
+                rsn = tr("前置工作尚未完成")
+            elif prev_b:
+                rsn = tr("上一阶段尚未完成")
+        if not is_life:
+            ds = None
+        elif dw:
+            ds = "completed"
+        elif rsn:
+            ds = "stuck"
+        elif p_nms and not ex_cs:
+            ds = "waiting_confirm"
+        elif not ex_cs:
+            ds = "missing_person"
+        elif w.status == cm.WorkStatus.OPEN and (
+            today < w.window_start or (cst and cst.status == "not_started")
+        ):
+            ds = "accepted"
+        else:
+            ds = "in_progress"
         stuck_cnt += ds == "stuck"
         w_meta[w.id] = {
             "display_status": ds,
@@ -955,25 +973,22 @@ def _active_progress(
                 else None
             )
             pns = nxt.window_start + timedelta(days=max(ov_d, 1)) if nxt else None
-            msg = (
-                tr(
+            if nxt and ov_d > 0 and pns:
+                msg = tr(
                     "{work} 晚 {days} 天，{next_stage} 会推迟到 {start} 开始。怎么处理？",
                     work=w.title,
                     days=ov_d,
                     next_stage=nxt.title,
                     start=pns.strftime("%m-%d"),
                 )
-                if nxt and ov_d > 0 and pns
-                else (
-                    tr(
-                        "{work} 已晚 {days} 天，预计影响项目按期完成。怎么处理？",
-                        work=w.title,
-                        days=ov_d,
-                    )
-                    if ov_d > 0
-                    else tr("{work} 因前置环节未完成已卡住。怎么处理？", work=w.title)
+            elif ov_d > 0:
+                msg = tr(
+                    "{work} 已晚 {days} 天，预计影响项目按期完成。怎么处理？",
+                    work=w.title,
+                    days=ov_d,
                 )
-            )
+            else:
+                msg = tr("{work} 因前置环节未完成已卡住。怎么处理？", work=w.title)
             alerts.append(
                 PlanStuckAlertOut(
                     work_id=w.id,
@@ -1010,7 +1025,7 @@ def _goal_metrics(
     cmt_done: Collection[UUID] = (),
 ) -> dict[str, Any]:
     stages, by_id = _project_stages(g, works), {w.id: w for w in works}
-    leaf = [w for w in works if not w.is_stage]
+    leaf = [w for w in works if not w.is_stage and w.status != cm.WorkStatus.CANCELLED]
 
     def _done(w: cm.CollabWork) -> bool:
         return (
@@ -1029,8 +1044,12 @@ def _goal_metrics(
     if stages and g.status == cm.GoalStatus.ACTIVE and p_cnt == 0:
         pick = len(stages) - 1
         for i, st in enumerate(stages):
-            sw = [by_id[k] for k in st.work_ids if k in by_id]
-            if not sw or any(not _done(w) for w in sw):
+            sw = [
+                by_id[k]
+                for k in st.work_ids
+                if k in by_id and by_id[k].status != cm.WorkStatus.CANCELLED
+            ]
+            if sw and any(not _done(w) for w in sw):
                 pick = i
                 break
         c_idx = pick + 1
@@ -4413,6 +4432,36 @@ def _cross_info(
     req_mgr = cross and app_mode == cp.ApprovalMode.MANAGER_ROUTED
     mgr_nm = mgr_names.get(emp.id) if cross else None
     return cross, can_view_employee(p, emp), req_mgr, mgr_nm
+
+
+def require_visible_candidate(
+    principal: Principal,
+    session: Session,
+    goal_id: UUID,
+    employee_id: UUID,
+    *,
+    is_authorized_global_planner: bool = False,
+) -> om.Employee:
+    """Verify an active org employee exists and is within principal's visible candidate scope."""
+    vis, oid = _setup(principal, session, None), principal.org_id
+    if not session.exec(
+        select(cm.CollabGoal.id).where(
+            cm.CollabGoal.org_id == oid, cm.CollabGoal.id == goal_id
+        )
+    ).one_or_none():
+        raise commit_gate.CollabNotFound()
+    emp = session.exec(
+        select(om.Employee).where(
+            om.Employee.org_id == oid, om.Employee.id == employee_id
+        )
+    ).one_or_none()
+    if (
+        emp is None
+        or emp.employment_status != om.EmploymentStatus.ACTIVE
+        or not _can(principal, vis, emp, is_authorized_global_planner)
+    ):
+        raise HTTPException(422, tr("存在不可见或已离职的成员，请重新选择"))
+    return emp
 
 
 def list_work_candidates(

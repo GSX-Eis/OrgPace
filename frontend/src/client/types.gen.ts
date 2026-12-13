@@ -7118,6 +7118,10 @@ export type PlanAiApplyInput = {
    * Expected Revision
    */
   expected_revision?: number | null
+  /**
+   * Allow Elastic
+   */
+  allow_elastic?: boolean
 }
 
 /**
@@ -7214,6 +7218,10 @@ export type PlanChangeCard = {
    * Notice Only People
    */
   notice_only_people?: Array<string>
+  /**
+   * Candidate Ids
+   */
+  candidate_ids?: Array<string>
   /**
    * Target Work Id
    */

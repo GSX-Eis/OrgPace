@@ -935,7 +935,13 @@ export function PlanCanvasShell({
             orgId={orgId}
             goalId={goalId}
             work={feedbackTarget.work}
-            commitments={feedbackTarget.commitments}
+            commitments={(detail.commitments ?? []).filter(
+              (c) =>
+                c.work_id === feedbackTarget.work.id &&
+                !c.person_redacted &&
+                (c.can_complete || c.can_submit_feedback) &&
+                Boolean(c.id),
+            )}
             open={Boolean(feedbackTarget)}
             onOpenChange={(o) => {
               if (!o) setFeedbackTarget(null)

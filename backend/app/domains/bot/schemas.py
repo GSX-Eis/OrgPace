@@ -396,6 +396,7 @@ class PlanChangeCard(BaseModel):
     affected_people: list[str] = Field(default_factory=list)
     consent_people: list[str] = Field(default_factory=list)
     notice_only_people: list[str] = Field(default_factory=list)
+    candidate_ids: list[UUID] = Field(default_factory=list)
     target_work_id: UUID | None = None
     status: Literal["pending", "confirmed", "cancelled", "stale"] = "pending"
     result: str | None = None

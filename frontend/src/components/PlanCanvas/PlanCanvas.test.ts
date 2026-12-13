@@ -395,17 +395,18 @@ mock.module("@tanstack/react-query", () => ({
     if (k.includes("plan-scope")) return { isPending: false, isError: false, data: activeDetail };
     return { isPending: false, isError: false, data: undefined };
   },
-  useMutation: (o) => ({ isPending: false, mutate: async (v) => { const r = await o.mutationFn(v); await o.onSuccess?.(r, v); } }),
+  useMutation: (o) => { const run = async (v) => { try { const r = await o.mutationFn(v); await o.onSuccess?.(r, v); return r; } catch (e) { o.onError?.(e, v); throw e; } }; return { isPending: false, mutateAsync: run, mutate: (v) => { void run(v).catch(() => {}); } }; },
 }));
+let completeAttempt = 0;
 mock.module("@/client", () => ({
   ...CL,
   CapabilitiesService: { readCapabilities: async () => ({ data: { data: [{ key: "fe", name: "前端开发" }] } }) },
   CollabService: {
     ...CL.CollabService,
     getCollabGoalDetail: async () => ({ data: activeDetail }),
-    previewStuckAction: async (req) => (calls.previewStuck.push(req), { data: { type: "plan_change_card", card_id: req.body.action === "delay_next_stage" ? "card-del-1" : "card-add-1", goal_id: "g-act", title: "采购协作试点", before_end_date: "2027-01-17", after_end_date: "2027-01-15", target_work_id: req.body.action === "add_person" ? "w3" : null, diffs: [{ label: "后端接口", kind: "summary", change_type: "updated", before: "程野", after: "程野 + 苏禾（每周 2 天）" }], consent_people: ["苏禾"], notice_only_people: ["程野"], status: "pending" } }),
+    previewStuckAction: async (req) => { calls.previewStuck.push(req); const d = req.body.action === "delay_next_stage", s = Boolean(req.body.exclude_candidate_ids?.length); return { data: { type: "plan_change_card", card_id: d ? "card-del-1" : s ? "card-add-2" : "card-add-1", goal_id: "g-act", title: "采购协作试点", before_end_date: d ? "2027-01-17" : null, after_end_date: d ? "2027-01-15" : null, target_work_id: d ? null : "w3", candidate_ids: d ? [] : s ? ["e-zhao"] : ["e-su"], diffs: [{ label: "后端接口", kind: "summary", change_type: "updated", before: "程野", after: s ? "程野 + 赵云（每周 2 天）" : "程野 + 苏禾（每周 2 天）" }], consent_people: [s ? "赵云" : "苏禾"], notice_only_people: ["程野"], status: "pending" } }; },
     applyPlanAiChanges: async (req) => (calls.applyAi.push(req.body), { data: { status: "confirmed", goal: activeDetail, highlighted_work_ids: ["w3"] } }),
-    completeCollabCommitment: async (req) => (calls.complete.push(req.path.commitment_id), { data: {} }),
+    completeCollabCommitment: async (req) => { calls.complete.push(req.path.commitment_id); if (++completeAttempt === 1) { activeDetail.commitments[1].can_complete = false; activeDetail.commitments[1].can_submit_feedback = true; throw new Error("409"); } return { data: {} }; },
     createCommitmentFeedback: async (req) => (calls.feedback.push(req), { data: "req-1" }),
   },
 }));
@@ -426,24 +427,34 @@ equal(Boolean(byId(tree, "plan-timeline-view")) && !byId(tree, "plan-canvas-boar
 byId(tree, "plan-view-toggle-btn").props.onClick();
 tree = renderShell();
 
-// Delay card omits swap button; add-person card shows consent & notice-only -> confirm
-await byId(tree, "plan-side-stuck-delay").props.onClick();
-tree = renderShell();
-equal(!byId(tree, "plan-diff-swap-card-del-1"), true);
-await byId(tree, "plan-side-stuck-add").props.onClick();
+// Delay date diff & swap add-person excluding previous candidate
+const tick = () => new Promise((r) => setTimeout(r, 0));
+byId(tree, "plan-side-stuck-delay").props.onClick(); await tick();
 tree = renderShell(); html = renderToStaticMarkup(tree);
-equal(calls.previewStuck.length === 2 && Boolean(byId(tree, "plan-diff-swap-card-add-1")) && html.includes("苏禾（需本人同意）、程野") && html.includes("01-17") && html.includes("01-15"), true);
-await byId(tree, "plan-diff-confirm-card-add-1").props.onClick();
-equal(calls.applyAi[0]?.action === "confirm" && calls.applyAi[0]?.card_id === "card-add-1", true);
+equal(!byId(tree, "plan-diff-swap-card-del-1") && html.includes("01-17") && html.includes("01-15"), true);
+byId(tree, "plan-side-stuck-add").props.onClick(); await tick();
+tree = renderShell(); html = renderToStaticMarkup(tree);
+equal(Boolean(byId(tree, "plan-diff-swap-card-add-1")) && html.includes("苏禾（需本人同意）、程野"), true);
+byId(tree, "plan-diff-swap-card-add-1").props.onClick(); await tick(); await tick();
+tree = renderShell();
+equal(calls.previewStuck.filter((r) => r.body.action === "add_person").length === 2, true);
+deepEqual(calls.previewStuck[2]?.body.exclude_candidate_ids, ["e-su"]);
+equal(calls.applyAi.some((b) => b.card_id === "card-add-1" && b.action === "cancel"), true);
+byId(tree, "plan-diff-confirm-card-add-2").props.onClick(); await tick();
+equal(calls.applyAi.some((b) => b.card_id === "card-add-2" && b.action === "confirm"), true);
 
-// Feedback modal -> completeCollabCommitment + createCommitmentFeedback
+// Feedback modal 409 retry keeps modal open & uses updated live commitment
 byId(tree, "plan-work-feedback-btn-w2").props.onClick();
 tree = renderShell();
-const modal = byId(tree, "work-feedback-modal");
-let form = null; walk(modal, (e) => { if (!form && e.type === "form") form = e; });
+const findForm = (n) => { let fm = null; walk(n, (e) => { if (!fm && e.type === "form") fm = e; }); return fm; };
 const fdStub = { get: () => "Alex 独立完成前端交互页面与多状态联调交付验收。", getAll: () => ["fe"] };
 const origFD = globalThis.FormData; globalThis.FormData = function() { return fdStub; };
-await form.props.onSubmit({ preventDefault: () => {}, currentTarget: {} });
+findForm(byId(tree, "work-feedback-modal")).props.onSubmit({ preventDefault: () => {}, currentTarget: {} }); await tick();
+equal(calls.complete.length === 1 && calls.feedback.length === 0, true);
+tree = renderShell();
+const modal2 = byId(tree, "work-feedback-modal");
+equal(Boolean(modal2), true);
+findForm(modal2).props.onSubmit({ preventDefault: () => {}, currentTarget: {} }); await tick();
 globalThis.FormData = origFD;
 deepEqual(calls.complete, ["c2"]);
 deepEqual(calls.feedback[0]?.body, { text: "Alex 独立完成前端交互页面与多状态联调交付验收。", capability_keys: ["fe"] });

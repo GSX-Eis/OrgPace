@@ -701,6 +701,9 @@
     "stuckIgnoreBtn": "先不管",
     "stuckIgnoredReply": "好的，暂不调整，我会继续帮你盯着进度。",
     "diffConsentSuffix": "{{name}}（需本人同意）",
+    "diffListSep": "、",
+    "diffElasticCheckbox": "用赶工额度",
+    "diffElasticPrompt": "已超常规 70% 负荷上限，如确定安排请勾选「用赶工额度」后再次确认。",
     "timelineEmpty": "暂无可展示的时间线工作项"
   }
 }

@@ -157,11 +157,11 @@ class PlanCanvasAiSchema(_Strict):
 
 def _days_label(pct: int | None) -> str:
     if pct is None or pct <= 0:
-        return "待定"
+        return tr("待定")
     if pct == 10:
-        return "每周半天"
+        return tr("每周半天")
     days = round(pct / 20, 1)
-    return f"每周 {int(days) if days.is_integer() else days} 天"
+    return tr("每周 {days} 天", days=int(days) if days.is_integer() else days)
 
 
 _CLEAR_MENTOR: dict[str, JsonValue] = {
@@ -321,7 +321,11 @@ def _draft_staged_plan(
                 s.CardField(label=tr("项目时间"), value=f"{ps} → {pe}"),
                 s.CardField(
                     label=tr("阶段与工作"),
-                    value=f"{len(b.stages)} 个阶段，{len(pairs)} 项工作",
+                    value=tr(
+                        "{stages} 个阶段，{works} 项工作",
+                        stages=len(b.stages),
+                        works=len(pairs),
+                    ),
                 ),
             ],
             link=link,
@@ -381,7 +385,7 @@ def _work_upsert(w: queries.GoalWorkOut, **over: object) -> queries.WorkUpsertIn
 
 
 def _stage_summary(st: queries.GoalStageOut) -> str:
-    sg = f" · 目标：{st.stage_goal}" if st.stage_goal else ""
+    sg = tr(" · 目标：{goal}", goal=st.stage_goal) if st.stage_goal else ""
     return f"{st.title}（{st.window_start} → {st.window_end}{sg}）"
 
 
@@ -390,10 +394,10 @@ def _work_summary(
 ) -> str:
     sp = w.draft_spec or {}
     who = sp.get("candidate_name") or (
-        "已隐藏成员" if sp.get("person_redacted") else "待指派"
+        tr("已隐藏成员") if sp.get("person_redacted") else tr("待指派")
     )
     m_txt = (
-        f"，{sp['mentor_name']}带"
+        tr("，{name}带", name=sp["mentor_name"])
         if sp.get("mentor_checked") and isinstance(sp.get("mentor_name"), str)
         else ""
     )
@@ -485,9 +489,9 @@ def _propose_active_plan_changes(
 
     st_upd, wk_upd, cm_upd, add_w, add_c = [], [], [], [], []
     del_c, diffs, hl, read_ids = [], [], [], set[str]()
-    consent: list[str] = []
-    notice: list[str] = []
+    consent, notice = list[str](), list[str]()
     target_wid, new_end = None, None
+    DI = s.PlanDiffItem
 
     def _u(lst: list[str], nm: str | None) -> None:
         if nm and nm not in lst:
@@ -504,6 +508,10 @@ def _propose_active_plan_changes(
             }
         )
 
+    def _p_lbl(who: str | None, pct: int) -> str:
+        dl = _days_label(pct)
+        return tr("{who}，{days}", who=who, days=dl) if who else dl
+
     for sc in b.upsert_stages:
         if not (ex_s := _st(sc.id, sc.stage_index)) or not ex_s.id:
             continue
@@ -512,22 +520,23 @@ def _propose_active_plan_changes(
         ne = sc.window_end or (
             ex_s.window_end + timedelta(days=(sc.extend_days or delta))
         )
-        st_upd.append(
-            {
-                "id": str(ex_s.id),
-                "window_start": ns.isoformat(),
-                "window_end": ne.isoformat(),
-                **({"title": sc.title} if sc.title else {}),
-                **({"stage_goal": sc.stage_goal} if sc.stage_goal is not None else {}),
-            }
-        )
+        su: dict[str, Any] = {
+            "id": str(ex_s.id),
+            "window_start": ns.isoformat(),
+            "window_end": ne.isoformat(),
+        }
+        if sc.title:
+            su["title"] = sc.title
+        if sc.stage_goal is not None:
+            su["stage_goal"] = sc.stage_goal
+        st_upd.append(su)
         if (ns, ne) == (ex_s.window_start, ex_s.window_end):
             continue
         dw = (ne - ex_s.window_end).days or (ns - ex_s.window_start).days
         new_end = max(new_end or detail.target_end, ne)
         bw, aw = f"{ex_s.window_start} → {ex_s.window_end}", f"{ns} → {ne}"
         diffs.append(
-            s.PlanDiffItem(
+            DI(
                 label=ex_s.title,
                 kind="stage",
                 change_type="updated",
@@ -578,44 +587,40 @@ def _propose_active_plan_changes(
                 stages[-1] if stages else None
             )
             wid, pct = wc.id or uuid4(), wc.allocation_percent or 20
-            ws, we = (
-                wc.window_start
-                or (st_ref.window_start if st_ref else detail.target_start),
-                wc.window_end or (st_ref.window_end if st_ref else detail.target_end),
+            ws = wc.window_start or (
+                st_ref.window_start if st_ref else detail.target_start
             )
+            we = wc.window_end or (st_ref.window_end if st_ref else detail.target_end)
+            pid_s = str(st_ref.id) if st_ref and st_ref.id else None
             add_w.append(
                 {
                     "id": str(wid),
-                    "parent_work_id": str(st_ref.id) if st_ref and st_ref.id else None,
-                    "title": wc.title or "新工作",
+                    "parent_work_id": pid_s,
+                    "title": wc.title or tr("新工作"),
                     "window_start": ws.isoformat(),
                     "window_end": we.isoformat(),
                     "allocation_percent": pct,
                 }
             )
             cnm = None
-            if wc.candidate_id and works:
-                cands = queries.list_work_candidates(p, db, b.goal_id, works[0].id)
-                read_ids.update(str(c.employee_id) for c in cands.candidates)
-                cnm = next(
-                    (
-                        c.display_name
-                        for c in cands.candidates
-                        if c.employee_id == wc.candidate_id
-                    ),
-                    "成员",
+            if wc.candidate_id:
+                emp = queries.require_visible_candidate(
+                    p, db, b.goal_id, wc.candidate_id
                 )
+                read_ids.add(str(emp.id))
+                cnm = emp.display_name
                 _push_c(wid, wc.candidate_id, pct, ws, we)
                 _u(consent, cnm)
             hl.append(str(wid))
             target_wid = target_wid or wid
+            a_str = _p_lbl(cnm or tr("待指派"), pct)
             diffs.append(
-                s.PlanDiffItem(
-                    label=wc.title or "新工作",
+                DI(
+                    label=wc.title or tr("新工作"),
                     kind="work",
                     change_type="added",
-                    before="无",
-                    after=f"{cnm or '待指派'}，{_days_label(pct)}",
+                    before=tr("无"),
+                    after=a_str,
                     after_window=f"{ws}→{we}",
                     after_assignee_state="assigned" if cnm else "unassigned",
                     after_assignee_name=cnm,
@@ -634,10 +639,11 @@ def _propose_active_plan_changes(
         ex_nms = [
             c.employee_name for c in ex_cs if c.employee_name and not c.person_redacted
         ]
+        red_any = any(c.person_redacted for c in ex_cs)
         blbl = (
             " + ".join(ex_nms)
             if ex_nms
-            else ("已隐藏成员" if any(c.person_redacted for c in ex_cs) else "缺人")
+            else (tr("已隐藏成员") if red_any else tr("缺人"))
         )
         if (
             wc.add_assignee
@@ -645,6 +651,8 @@ def _propose_active_plan_changes(
             or wc.candidate_id is not None
             or wc.clear_candidate
         ):
+            if wc.candidate_id is not None and not wc.clear_candidate:
+                queries.require_visible_candidate(p, db, b.goal_id, wc.candidate_id)
             cands = queries.list_work_candidates(p, db, b.goal_id, ex_w.id)
             read_ids.update(str(c.employee_id) for c in cands.candidates)
             taken = {c.employee_id for c in ex_cs if c.employee_id is not None}
@@ -656,20 +664,17 @@ def _propose_active_plan_changes(
                     if c.employee_id not in taken
                     or (not wc.add_assignee and c.employee_id == wc.candidate_id)
                 ]
-                chosen = (
-                    next((c for c in avail if c.employee_id == wc.candidate_id), None)
-                    if wc.candidate_id
-                    else (
-                        next(
-                            (c for c in avail if not c.blocked_over_100),
-                            avail[0] if avail else None,
-                        )
-                        if wc.auto_assign
-                        else None
+                if wc.candidate_id:
+                    chosen = next(
+                        (c for c in avail if c.employee_id == wc.candidate_id), None
                     )
-                )
-            pct, ws, we = (
-                wc.allocation_percent or ex_w.allocation_percent or 40,
+                elif wc.auto_assign:
+                    chosen = next(
+                        (c for c in avail if not c.blocked_over_100),
+                        avail[0] if avail else None,
+                    )
+            pct = wc.allocation_percent or ex_w.allocation_percent or 40
+            ws, we = (
                 wc.window_start or ex_w.window_start,
                 wc.window_end or ex_w.window_end,
             )
@@ -684,9 +689,11 @@ def _propose_active_plan_changes(
                         if c.employee_id:
                             read_ids.add(str(c.employee_id))
                         _u(notice, c.employee_name)
-                albl, new_end = (
-                    f"{blbl} + {chosen.display_name}（{_days_label(pct)}）",
-                    detail.target_end,
+                albl = tr(
+                    "{before} + {name}（{days}）",
+                    before=blbl,
+                    name=chosen.display_name,
+                    days=_days_label(pct),
                 )
             else:
                 kept_nms: list[str] = []
@@ -708,13 +715,18 @@ def _propose_active_plan_changes(
                     _u(consent, chosen.display_name)
                     read_ids.add(str(chosen.employee_id))
                     kept_nms.append(chosen.display_name)
+                jn = " + ".join(kept_nms)
                 albl = (
-                    " + ".join(kept_nms) + (f"（{_days_label(pct)}）" if chosen else "")
+                    (
+                        tr("{names}（{days}）", names=jn, days=_days_label(pct))
+                        if chosen
+                        else jn
+                    )
                     if kept_nms
-                    else "缺人"
+                    else tr("缺人")
                 )
             diffs.append(
-                s.PlanDiffItem(
+                DI(
                     label=ex_w.title,
                     work_id=ex_w.id,
                     kind="summary",
@@ -725,22 +737,25 @@ def _propose_active_plan_changes(
             )
             continue
 
-        wns = wc.window_start or ex_w.window_start
-        wne = wc.window_end or ex_w.window_end
+        wns, wne = (
+            wc.window_start or ex_w.window_start,
+            wc.window_end or ex_w.window_end,
+        )
         w_title_chg = bool(wc.title and wc.title != ex_w.title)
         w_win_chg = (wns, wne) != (ex_w.window_start, ex_w.window_end)
         if w_title_chg or w_win_chg:
-            wk_upd.append(
-                {
-                    "id": str(ex_w.id),
-                    "window_start": wns.isoformat(),
-                    "window_end": wne.isoformat(),
-                    **({"title": wc.title} if w_title_chg and wc.title else {}),
-                }
-            )
+            wu: dict[str, Any] = {
+                "id": str(ex_w.id),
+                "window_start": wns.isoformat(),
+                "window_end": wne.isoformat(),
+            }
+            if w_title_chg and wc.title:
+                wu["title"] = wc.title
+            wk_upd.append(wu)
             if wne > ex_w.window_end:
                 new_end = max(new_end or detail.target_end, wne)
         had_c_diff = False
+        _red_fn = commit_gate.is_commitment_reduction_or_shortening
         for c in ex_cs:
             if not (c.id and c.start_date and c.end_date and c.allocation_percent):
                 continue
@@ -761,20 +776,20 @@ def _propose_active_plan_changes(
                     "end_date": ne.isoformat(),
                 }
             )
-            is_red = commit_gate.is_commitment_reduction_or_shortening(
+            is_red = _red_fn(
                 c.allocation_percent, c.start_date, c.end_date, npct, ns, ne
             )
             _u(notice if is_red else consent, c.employee_name)
             if c.employee_id and not c.person_redacted:
                 read_ids.add(str(c.employee_id))
             diffs.append(
-                s.PlanDiffItem(
+                DI(
                     label=wc.title or ex_w.title,
                     work_id=ex_w.id,
                     kind="work",
                     change_type="updated",
-                    before=f"{c.employee_name or ''}，{_days_label(c.allocation_percent)}",
-                    after=f"{c.employee_name or ''}，{_days_label(npct)}",
+                    before=_p_lbl(c.employee_name, c.allocation_percent),
+                    after=_p_lbl(c.employee_name, npct),
                     before_window=f"{c.start_date}→{c.end_date}",
                     after_window=f"{ns}→{ne}",
                     before_assignee_state="assigned",
@@ -786,23 +801,22 @@ def _propose_active_plan_changes(
                 )
             )
         if not had_c_diff and (w_title_chg or w_win_chg):
+            ttl_n = wc.title or ex_w.title
             diffs.append(
-                s.PlanDiffItem(
-                    label=wc.title or ex_w.title,
+                DI(
+                    label=ttl_n,
                     work_id=ex_w.id,
                     kind="work",
                     change_type="updated",
                     before=f"{ex_w.title}（{ex_w.window_start}→{ex_w.window_end}）",
-                    after=f"{wc.title or ex_w.title}（{wns}→{wne}）",
+                    after=f"{ttl_n}（{wns}→{wne}）",
                     before_window=f"{ex_w.window_start}→{ex_w.window_end}",
                     after_window=f"{wns}→{wne}",
                 )
             )
 
     if not diffs:
-        diffs.append(
-            s.PlanDiffItem(label=detail.title, before=detail.title, after=b.summary)
-        )
+        diffs.append(DI(label=detail.title, before=detail.title, after=b.summary))
     if on_read:
         on_read(read_ids)
     b_end = detail.expected_end_date or detail.target_end
@@ -817,12 +831,12 @@ def _propose_active_plan_changes(
         affected_people=[*consent, *notice_only],
         consent_people=consent,
         notice_only_people=notice_only,
+        candidate_ids=[UUID(str(ac["employee_id"])) for ac in add_c],
         target_work_id=target_wid,
     )
+    te_iso = new_end.isoformat() if new_end and new_end > detail.target_end else None
     active_ops: dict[str, JsonValue] = {
-        "target_end": new_end.isoformat()
-        if new_end and new_end > detail.target_end
-        else None,
+        "target_end": te_iso,
         "stage_updates": cast(JsonValue, st_upd),
         "work_updates": cast(JsonValue, wk_upd),
         "commitment_updates": cast(JsonValue, cm_upd),
@@ -870,7 +884,7 @@ def preview_stuck_action(
         prop = ProposePlanChangesInput(
             action="propose_plan_changes",
             goal_id=goal_id,
-            summary=f"推后{alert.next_stage_title or '后续阶段'}",
+            summary=tr("推后{stage}", stage=alert.next_stage_title or tr("后续阶段")),
             upsert_stages=[
                 PlanStageChangeInput(
                     id=alert.next_stage_id, shift_days=max(alert.delay_days, 1)
@@ -899,18 +913,17 @@ def preview_stuck_action(
         )
         if chosen is None:
             raise HTTPException(422, tr("当前没有其他可增派的候选人"))
+        wk_i = PlanWorkChangeInput(
+            id=work_id,
+            candidate_id=chosen.employee_id,
+            add_assignee=True,
+            allocation_percent=w.allocation_percent or 40,
+        )
         prop = ProposePlanChangesInput(
             action="propose_plan_changes",
             goal_id=goal_id,
-            summary=f"为{w.title}加一个人",
-            upsert_works=[
-                PlanWorkChangeInput(
-                    id=work_id,
-                    candidate_id=chosen.employee_id,
-                    add_assignee=True,
-                    allocation_percent=w.allocation_percent or 40,
-                )
-            ],
+            summary=tr("为{title}加一个人", title=w.title),
+            upsert_works=[wk_i],
         )
     read_ids: set[str] = set()
     cards: list[s.Message] = []

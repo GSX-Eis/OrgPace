@@ -387,6 +387,7 @@ class PlanAiApplyInput(BaseModel):
     action: Literal["confirm", "cancel"] = "confirm"
     option_key: Literal["fastest", "balanced", "mentoring"] | None = None
     expected_revision: int | None = Field(default=None, strict=True, ge=1)
+    allow_elastic: StrictBool = False
 
 
 class PlanAiApplyOut(BaseModel):
@@ -461,7 +462,12 @@ def apply_plan_ai_changes(
             raise HTTPException(409, tr("计划已被更新，请让 AI 重新生成修改确认卡"))
         exp_rev = pl_rev if isinstance(pl_rev, int) else body.expected_revision
         commit_gate.apply_active_plan_changes(
-            principal, session, goal_id, raw_active, expected_revision=exp_rev
+            principal,
+            session,
+            goal_id,
+            raw_active,
+            expected_revision=exp_rev,
+            allow_elastic=body.allow_elastic,
         )
         updated = queries.get_goal_detail(principal, session, goal_id, plan_scope=True)
     else:

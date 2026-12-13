@@ -56,7 +56,12 @@ export function PlanSideChat({
   const [collapsed, setCollapsed] = useState(false)
   const [text, setText] = useState("")
   const [ignoredWids, setIgnoredWids] = useState<string[]>([])
+  const [elasticCardIds, setElasticCardIds] = useState<Set<string>>(
+    () => new Set(),
+  )
   const lastTurnRef = useRef<TurnResponse | null>(null)
+  const stuckAddCardsRef = useRef<Set<string>>(new Set())
+  const excludedByWorkRef = useRef<Map<string, string[]>>(new Map())
   const isWatch = detail.status === "active"
   const storageKey = `plan-side:${orgId}:${goalId}`
 
@@ -163,6 +168,7 @@ export function PlanSideChat({
       cardId: string
       action: "confirm" | "cancel"
       optionKey?: "fastest" | "balanced" | "mentoring"
+      allowElastic?: boolean
     }): Promise<PlanAiApplyOut> =>
       (
         await CollabService.applyPlanAiChanges({
@@ -173,6 +179,7 @@ export function PlanSideChat({
             action: vars.action,
             option_key: vars.optionKey ?? null,
             expected_revision: detail.revision,
+            allow_elastic: vars.allowElastic ?? false,
           },
         })
       ).data,
@@ -190,11 +197,20 @@ export function PlanSideChat({
         ])
       }
     },
-    onError: (err) => {
+    onError: (err, vars) => {
       if (err instanceof AxiosError && err.response?.status === 409) {
+        if (
+          (
+            err.response.data as { detail?: { codes?: string[] } } | undefined
+          )?.detail?.codes?.includes("over_regular_cap")
+        ) {
+          setElasticCardIds((prev) => new Set([...prev, vars.cardId]))
+          return void toast.error(t("collab.planCanvas.diffElasticPrompt"))
+        }
         toast.error(t("collab.planCanvas.sideChatApplyConflict"))
-        void qc.invalidateQueries({ queryKey: collabKeys.goal(orgId, goalId) })
-        return
+        return void qc.invalidateQueries({
+          queryKey: collabKeys.goal(orgId, goalId),
+        })
       }
       toast.error(collabErrorMessage(err, t) ?? t("common.errors.fallback"))
     },
@@ -211,17 +227,80 @@ export function PlanSideChat({
     mutationFn: async (v: {
       workId: string
       action: "delay_next_stage" | "add_person"
+      excludeCandidateIds?: string[]
     }) =>
       (
         await CollabService.previewStuckAction({
           path: { org_id: orgId, goal_id: goalId },
-          body: { session_id: sessionId, work_id: v.workId, action: v.action },
+          body: {
+            session_id: sessionId,
+            work_id: v.workId,
+            action: v.action,
+            ...(v.excludeCandidateIds?.length
+              ? { exclude_candidate_ids: v.excludeCandidateIds }
+              : {}),
+          },
         })
       ).data,
-    onSuccess: (card) => pushBotMsg({ ...card, type: "plan_change_card" }),
+    onSuccess: (card, v) => {
+      if (v.action === "add_person" && card.card_id) {
+        stuckAddCardsRef.current.add(card.card_id)
+        excludedByWorkRef.current.set(v.workId, [
+          ...new Set([
+            ...(excludedByWorkRef.current.get(v.workId) ?? []),
+            ...(card.candidate_ids ?? []),
+          ]),
+        ])
+      }
+      pushBotMsg({ ...card, type: "plan_change_card" })
+    },
     onError: (err) =>
       toast.error(collabErrorMessage(err, t) ?? t("common.errors.fallback")),
   })
+
+  const swapCard = (
+    oldCid: string,
+    wid: string | null | undefined,
+    m: { candidate_ids?: string[]; diffs: { label: string }[] },
+  ) => {
+    if (applyMut.isPending || stream.isPending || stuckMut.isPending) return
+    if (
+      wid &&
+      (stuckAddCardsRef.current.has(oldCid) ||
+        (isWatch && (m.candidate_ids?.length ?? 0) > 0))
+    ) {
+      const nextEx = [
+        ...new Set([
+          ...(excludedByWorkRef.current.get(wid) ?? []),
+          ...(m.candidate_ids ?? []),
+        ]),
+      ]
+      excludedByWorkRef.current.set(wid, nextEx)
+      return void stuckMut
+        .mutateAsync({
+          workId: wid,
+          action: "add_person",
+          excludeCandidateIds: nextEx,
+        })
+        .then((nc) => {
+          if (nc?.card_id)
+            void applyMut.mutateAsync({ cardId: oldCid, action: "cancel" })
+        })
+        .catch(() => {})
+    }
+    const ttl = m.diffs[0]?.label ?? detail.title
+    void sendPrompt(
+      t("collab.planCanvas.sideChatSwapPrompt", {
+        title: ttl,
+        cardId: oldCid,
+        workId: wid ?? "new",
+      }),
+    ).then((resp) => {
+      if (resp?.messages?.some((x) => x.type === "plan_change_card")) {
+        void applyMut.mutateAsync({ cardId: oldCid, action: "cancel" })
+      }
+    })
+  }
 
   if (collapsed) {
     return (
@@ -398,12 +477,16 @@ export function PlanSideChat({
                       key={m.card_id ?? idx}
                       card={m}
                       busy={applyMut.isPending}
-                      onConfirm={(opt) =>
+                      needsElastic={Boolean(
+                        m.card_id && elasticCardIds.has(m.card_id),
+                      )}
+                      onConfirm={(opt, allowElastic) =>
                         m.card_id &&
                         applyMut.mutate({
                           cardId: m.card_id,
                           action: "confirm",
                           optionKey: opt,
+                          allowElastic,
                         })
                       }
                       onCancel={() =>
@@ -414,36 +497,10 @@ export function PlanSideChat({
                         })
                       }
                       onSwap={
-                        m.type === "plan_change_card" && m.target_work_id
-                          ? (wid) => {
-                              if (
-                                !m.card_id ||
-                                applyMut.isPending ||
-                                stream.isPending ||
-                                stuckMut.isPending
-                              )
-                                return
-                              const oldCid = m.card_id
-                              const ttl = m.diffs[0]?.label ?? detail.title
-                              void sendPrompt(
-                                t("collab.planCanvas.sideChatSwapPrompt", {
-                                  title: ttl,
-                                  cardId: oldCid,
-                                  workId: wid ?? "new",
-                                }),
-                              ).then((resp) => {
-                                if (
-                                  resp?.messages?.some(
-                                    (x) => x.type === "plan_change_card",
-                                  )
-                                ) {
-                                  void applyMut.mutateAsync({
-                                    cardId: oldCid,
-                                    action: "cancel",
-                                  })
-                                }
-                              })
-                            }
+                        m.type === "plan_change_card" &&
+                        m.card_id &&
+                        m.target_work_id
+                          ? (wid) => swapCard(m.card_id!, wid, m)
                           : undefined
                       }
                     />
