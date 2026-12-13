@@ -2052,25 +2052,20 @@ def test_nere2534_c1_c5_propose_diff_compare_confirm_and_undo(
             savepoint.rollback()
 
         # B6: target_start-only change emits project_dates diff & start date fields
-        cards_ts: list[schemas.Message] = []
-        tools.call(
-            db,
-            own,
-            sa,
-            cards_ts,
-            "plan_canvas_ai",
-            {
-                "action": "propose_plan_changes",
-                "goal_id": str(gid),
-                "summary": "调整开始日期",
-                "target_start": (W1 - timedelta(days=1)).isoformat(),
-            },
-        )
+        cards_ts, d0_new = [], W1 - timedelta(days=1)
+        ts_args = {
+            "action": "propose_plan_changes",
+            "goal_id": str(gid),
+            "summary": "调开始日",
+            "target_start": d0_new.isoformat(),
+        }
+        tools.call(db, own, sa, cards_ts, "plan_canvas_ai", ts_args)
         c_ts = next(c for c in cards_ts if isinstance(c, schemas.PlanChangeCard))
-        assert c_ts.before_start_date == W1 and c_ts.after_start_date == W1 - timedelta(
-            days=1
+        assert (
+            c_ts.before_start_date == W1
+            and c_ts.after_start_date == d0_new
+            and any(d.kind == "project_dates" for d in c_ts.diffs)
         )
-        assert any(d.kind == "project_dates" for d in c_ts.diffs)
 
         cards: list[schemas.Message] = []
         # C1: propose_plan_changes & compare_plan_schedules must NOT write DB before Confirm
