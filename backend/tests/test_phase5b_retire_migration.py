@@ -837,8 +837,9 @@ def test_ce2_preserves_retained_capacity_and_collab_tables_across_roundtrip(
             kind=PatchKind.PROPOSE,
             proposed_by_user_id=user.id,
         )
-        db.add_all([carry_item, link, work1, work2, patch])
+        db.add_all([carry_item, link, patch])
         db.flush()
+        insert_historical_rows(db, work1, work2)
 
         relation = CollabRelation(
             org_id=org.id,

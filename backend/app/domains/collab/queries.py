@@ -1550,7 +1550,11 @@ def materialize_bot_draft(
                 )
         elif not isinstance(op, sc.AddWork):
             raise HTTPException(
-                status_code=422, detail=f"新建草稿物化暂不支持操作: {type(op).__name__}"
+                status_code=422,
+                detail=tr(
+                    "新建草稿物化暂不支持操作: {op_name}",
+                    op_name=type(op).__name__,
+                ),
             )
     for idx, op in enumerate(dec.ops):
         if isinstance(op, sc.AddWork):
