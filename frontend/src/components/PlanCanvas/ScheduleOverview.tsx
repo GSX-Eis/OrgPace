@@ -69,14 +69,14 @@ function cellAppearance(cell: PersonWeekLoad, unknownLabel: string) {
     }
   }
   const pct = cell.total_load_percent
-  if (pct >= (cell.elastic_cap_percent || 100)) {
+  if (pct >= 100) {
     return {
       cls: "border border-red-300 bg-red-100 font-semibold text-red-700",
       state: "full",
       text: `${pct}%`,
     }
   }
-  if (pct > (cell.regular_cap_percent || 70)) {
+  if (pct > 70) {
     return {
       cls: "border border-amber-200 bg-amber-100 font-medium text-amber-800",
       state: "elastic",
@@ -184,15 +184,7 @@ export function ScheduleOverview({
   })
 
   const invalidateOverview = async () => {
-    await Promise.all([
-      qc.invalidateQueries({ queryKey: collabKeys.goals(orgId) }),
-      qc.invalidateQueries({
-        queryKey: ["collab", orgId, "schedule-overview"],
-      }),
-      qc.invalidateQueries({
-        queryKey: ["collab", orgId, "workload-overview"],
-      }),
-    ])
+    await qc.invalidateQueries({ queryKey: collabKeys.all(orgId) })
   }
 
   const projects = useMemo(() => {

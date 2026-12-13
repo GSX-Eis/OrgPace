@@ -134,11 +134,19 @@ export function PlanCanvasShell({
       detail?.revision ?? null,
     ] as const,
     enabled: editable,
+    // Subscribe to fetchStatus changes during render so handleCheckAndSend never closes over a stale isFetching snapshot after structuralSharing keeps data unchanged.
+    notifyOnChangeProps: ["data", "isPending", "isFetching", "isError"],
     queryFn: () =>
       CollabService.listAvailablePeople({
         path: { org_id: orgId, goal_id: goalId },
       }).then((r) => r.data),
   })
+  const {
+    data: availData,
+    isPending: availPending,
+    isFetching: availFetching,
+    isError: availError,
+  } = availQ
   const patchMut = useMutation({
     mutationFn: ({
       body,
@@ -369,8 +377,9 @@ export function PlanCanvasShell({
   }
 
   const handleCheckAndSend = () => {
-    if (availQ.isPending || availQ.isFetching || availQ.isError || !availQ.data)
+    if (availPending || availFetching || availError || !availData) {
       return void toast.error(t("collab.planCanvas.checkMissingAssessmentsMsg"))
+    }
     setPublishOpen(true)
   }
 

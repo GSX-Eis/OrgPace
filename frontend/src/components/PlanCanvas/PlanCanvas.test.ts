@@ -620,7 +620,7 @@ describe("ScheduleOverview, SpacePanel & Section 4 Jargon Sweep", () => {
   test("renders timeline stage statuses, unknown/load heatmap, C3 redaction, conflict shift_week preview, and hides completed onboarding nav", () => {
     const script = `import { mock } from "bun:test"; import { deepEqual, equal } from "node:assert/strict"; import { renderToStaticMarkup } from "react-dom/server"; import fs from "node:fs"; import path from "node:path";
 const [R, RQ, CL] = await Promise.all(["react", "@tanstack/react-query", "./src/client/index.ts"].map((p) => import(p)));
-const fiberMap = new Map(), calls = { preview: [], nav: [], sess: [], submitDraft: [] }; let curKey = "root", sideMessages = [], setupDone = false;
+const fiberMap = new Map(), invalidations = [], calls = { preview: [], nav: [], sess: [], submitDraft: [] }; let curKey = "root", sideMessages = [], setupDone = false;
 const getF = (k) => { let f = fiberMap.get(k); if (!f) { f = { s: [], r: [], si: 0, ri: 0 }; fiberMap.set(k, f); } return f; };
 mock.module("react", () => ({ ...R, useId: () => "ov-id", useEffect: () => {}, useLayoutEffect: () => {}, useInsertionEffect: () => {}, useContext: (c) => c?._currentValue, useMemo: (fn) => fn(), useCallback: (fn) => fn, useSyncExternalStore: (_s, g) => g(), useRef: (init) => { const f = getF(curKey); return (f.r[f.ri++] ??= { current: init }); }, useState: (init) => { const f = getF(curKey), i = f.si++; if (!(i in f.s)) f.s[i] = typeof init === "function" ? init() : init; return [f.s[i], (v) => { f.s[i] = typeof v === "function" ? v(f.s[i]) : v; }]; } }));
 const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
@@ -649,7 +649,7 @@ const auditRec = { id: "11111111-1111-1111-1111-111111111111", event_action: "co
 const patchItem = { id: "p-no-goal", goal_id: "g1", patch_kind: "propose", status: "pending", proposer_user_id: "u2", ops: [], approvals: [] };
 mock.module("@tanstack/react-query", () => ({
   ...RQ,
-  useQueryClient: () => ({ invalidateQueries: async () => {}, setQueryData: (_k, u) => { sideMessages = typeof u === "function" ? u(sideMessages) : u; } }),
+  useQueryClient: () => ({ invalidateQueries: async (arg) => invalidations.push(arg?.queryKey ?? []), setQueryData: (_k, u) => { sideMessages = typeof u === "function" ? u(sideMessages) : u; } }),
   useQuery: (o) => {
     const k = o.queryKey;
     if (k[0] === "plan-side-chat-session") return { isPending: false, isError: false, data: "s-ov" };
@@ -691,13 +691,18 @@ await byId(tree, "schedule-conflict-preview").props.onClick();
 equal(calls.sess.at(-1)?.query?.goal_id, "g1");
 equal(calls.preview.at(-1)?.body?.action, "shift_week");
 
-// Blocker 3 regression: 71/85/99% render elastic even if is_overloaded is true
-for (const load of [71, 85, 99]) {
-  loadData.person_weeks[3].total_load_percent = load;
-  loadData.person_weeks[3].is_overloaded = true;
+// Fixed 70%/100% heatmap thresholds even when capacity caps narrow
+for (const [load, regular, elastic, expected] of [
+  [71, 70, 100, "elastic"],
+  [85, 70, 100, "elastic"],
+  [99, 70, 100, "elastic"],
+  [65, 60, 100, "normal"],
+  [85, 70, 80, "elastic"],
+]) {
+  Object.assign(loadData.person_weeks[3], { total_load_percent: load, regular_cap_percent: regular, elastic_cap_percent: elastic, is_overloaded: true });
   const markup = renderToStaticMarkup(renderOv());
   const cell = markup.match(new RegExp('data-load-state="([^"]+)"[^>]*>' + load + "%"));
-  equal(cell?.[1], "elastic");
+  equal(cell?.[1], expected);
 }
 // Blocker 4 regression: overlapping stages get distinct style.top offsets
 const first = schedData.goal_stages.g1[0];
@@ -717,6 +722,15 @@ const aTree = renderOv({ highlightedAuditId: auditRec.id });
 equal(Boolean(byId(aTree, "schedule-audit-drawer")) && renderToStaticMarkup(aTree).includes("采用 AI 建议的调整"), true);
 const pTree = renderOv({ activeTab: "approvals", selectedPatchId: "p-no-goal" });
 equal(renderToStaticMarkup(pTree).includes("收件箱"), true);
+curKey = "ov-refresh"; const fr = getF(curKey); fr.si = 0; fr.ri = 0;
+const view = ScheduleOverview({ orgId: "o1", activeTab: "approvals", selectedPatchId: "p-no-goal", onSearchChange() {}, onNavigateCommandCenter() {} });
+let panel;
+walk(view, (e) => { if (e.type?.name === "CollabApprovalPanel") panel = e; });
+invalidations.length = 0;
+await panel.props.onRefresh();
+for (const query of [["collab", "o1", "patches", "all", true], ["collab", "o1", "patch", "p-no-goal"], ["collab", "o1", "new-goal-patches", "g1"]]) {
+  equal(invalidations.some((prefix) => prefix.every((key, idx) => key === query[idx])), true);
+}
 
 const navBefore = useWorkspaceNavigation();
 equal(Boolean(navBefore.destinations.onboarding) && navBefore.destinations.plan?.to === "/plan", true);

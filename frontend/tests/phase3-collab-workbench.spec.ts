@@ -110,8 +110,9 @@ test("NERE-2530 golden flow 1: AI draft -> side-chat confirm & undo -> mentor to
       : String(uc ?? "")
     const tools = msgs.slice(li + 1).filter((m) => m.role === "tool")
     try {
-      const gidFromTool = JSON.parse(String(tools[0]?.content ?? "{}")).goal_id
-      if (gidFromTool && !capturedGoalId) capturedGoalId = gidFromTool
+      const toolOut = JSON.parse(String(tools[0]?.content ?? "{}"))
+      if (toolOut.goal_id && toolOut.title !== "助手联动草稿")
+        capturedGoalId = toolOut.goal_id
     } catch {}
     res.writeHead(200, { "Content-Type": "text/event-stream" })
     if (tools.length)
@@ -149,6 +150,23 @@ test("NERE-2530 golden flow 1: AI draft -> side-chat confirm & undo -> mentor to
       allocation_percent,
       ...extra,
     })
+    if (txt.includes("助手联动草稿")) {
+      return void sendTool("draft-bot-1", {
+        action: "draft_staged_plan",
+        title: "助手联动草稿",
+        description: "来自助手起草",
+        target_start: startIso,
+        target_end: endIso,
+        stages: [
+          {
+            title: "调研阶段",
+            window_start: startIso,
+            window_end: endIso,
+            works: [mkW("需求梳理", 20)],
+          },
+        ],
+      })
+    }
     if (txt.includes("起草")) {
       return void sendTool("draft-1", {
         action: "draft_staged_plan",
@@ -205,6 +223,25 @@ test("NERE-2530 golden flow 1: AI draft -> side-chat confirm & undo -> mentor to
       ["AI", "DOCX", "PPTX"],
       ["合成项目企业", "合成需求经理", "合"],
     )
+
+    // Parent acceptance #7: draft from /assistant appears as unsent bot draft in /plan and opens target canvas
+    await page.goto("/assistant")
+    const botPanel = page.getByRole("region", { name: "助手", exact: true })
+    await botPanel.getByLabel("发给助手的消息").fill("请起草 助手联动草稿")
+    await botPanel.getByRole("button", { name: "发送", exact: true }).click()
+    await expect(botPanel.getByText("1 个阶段，1 项工作")).toBeVisible({
+      timeout: 20_000,
+    })
+    await page.goto("/plan")
+    const draftRow = page.locator('[data-testid^="plan-list-row-"]', {
+      hasText: "助手联动草稿",
+    })
+    await expect(draftRow).toContainText("草稿 · 助手起草，未发出")
+    await draftRow.locator('[data-testid^="plan-list-open-"]').click()
+    await expect(page).toHaveURL(/\/plan\/goal\/[^/]+$/, { timeout: 20_000 })
+    await expect(page.getByText("调研阶段")).toBeVisible()
+    await page.getByTestId("plan-canvas-back-btn").click()
+    await expect(page).toHaveURL(/\/plan$/)
 
     await page.getByTestId("plan-ai-prompt-input").fill("请起草 AI采购协作试点")
     await page.getByTestId("plan-ai-draft-btn").click()

@@ -97,7 +97,6 @@ class PlanWorkChangeInput(_Strict):
     title: str | None = None
     window_start: IsoDate | None = None
     window_end: IsoDate | None = None
-    shift_days: int | None = Field(default=None, strict=True, ge=-180, le=180)
     allocation_percent: int | None = Field(default=None, strict=True, ge=1, le=100)
     candidate_id: UUID | None = None
     clear_candidate: StrictBool = False
@@ -471,6 +470,8 @@ def _propose_active_plan_changes(
     b: ProposePlanChangesInput,
     cards: list[s.Message],
     on_read: Callable[[set[str]], None] | None,
+    *,
+    work_shift_days: Mapping[UUID, int] | None = None,
 ) -> JsonValue:
     stages = list(detail.stages)
     works = [w for w in detail.works if not w.is_stage]
@@ -764,7 +765,11 @@ def _propose_active_plan_changes(
             )
             continue
 
-        w_delta = wc.shift_days
+        w_delta = (
+            work_shift_days.get(wc.id)
+            if work_shift_days and wc.id is not None
+            else None
+        )
         wns, wne = (
             (
                 ex_w.window_start + timedelta(days=w_delta),
@@ -923,6 +928,7 @@ def preview_stuck_action(
     if detail.status != cm.GoalStatus.ACTIVE:
         raise HTTPException(409, tr("仅进行中计划支持卡住快速处理"))
     alert = next((a for a in detail.stuck_alerts if a.work_id == work_id), None)
+    work_shifts: dict[UUID, int] | None = None
     if action == "delay_next_stage":
         if alert is None or alert.next_stage_id is None:
             raise HTTPException(422, tr("当前没有可推后的后续阶段"))
@@ -940,16 +946,12 @@ def preview_stuck_action(
         w = next((x for x in detail.works if x.id == work_id and not x.is_stage), None)
         if w is None:
             raise HTTPException(404, tr("未找到目标工作项"))
+        work_shifts = {work_id: 7}
         prop = ProposePlanChangesInput(
             action="propose_plan_changes",
             goal_id=goal_id,
             summary=tr("把「{title}」往后挪一周", title=w.title),
-            upsert_works=[
-                PlanWorkChangeInput(
-                    id=work_id,
-                    shift_days=7,
-                )
-            ],
+            upsert_works=[PlanWorkChangeInput(id=work_id)],
         )
     else:
         w = next((x for x in detail.works if x.id == work_id and not x.is_stage), None)
@@ -987,7 +989,9 @@ def preview_stuck_action(
         )
     read_ids: set[str] = set()
     cards: list[s.Message] = []
-    _propose_active_plan_changes(db, p, detail, prop, cards, read_ids.update)
+    _propose_active_plan_changes(
+        db, p, detail, prop, cards, read_ids.update, work_shift_days=work_shifts
+    )
     card = cast(s.PlanChangeCard, cards[0])
     card.stuck_action = action
     assert card._plan_patch_payload is not None

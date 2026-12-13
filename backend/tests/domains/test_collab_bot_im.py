@@ -2924,3 +2924,10 @@ def test_shift_week_preserves_commitment_span(
     assert card.diffs[0].after_window == "2026-12-16→2026-12-18"
     upd = card._plan_patch_payload["active_ops"]["commitment_updates"][0]  # type: ignore[index]
     assert (upd["start_date"], upd["end_date"]) == ("2026-12-16", "2026-12-18")
+
+
+def test_plan_work_change_rejects_internal_shift_days() -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="shift_days"):
+        plan_tools.PlanWorkChangeInput.model_validate({"id": str(u()), "shift_days": 7})
