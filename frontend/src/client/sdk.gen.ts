@@ -332,6 +332,9 @@ import type {
   collabListPlanGoalsData,
   collabListPlanGoalsErrors,
   collabListPlanGoalsResponses,
+  collabMaterializeCollabDraftCardData,
+  collabMaterializeCollabDraftCardErrors,
+  collabMaterializeCollabDraftCardResponses,
   collabPreviewCollabDraftCardData,
   collabPreviewCollabDraftCardErrors,
   collabPreviewCollabDraftCardResponses,
@@ -368,6 +371,9 @@ import type {
   collabToggleProjectAutoExecuteData,
   collabToggleProjectAutoExecuteErrors,
   collabToggleProjectAutoExecuteResponses,
+  collabUpdateCollabGoalData,
+  collabUpdateCollabGoalErrors,
+  collabUpdateCollabGoalResponses,
   collabUpdatePlanGoalData,
   collabUpdatePlanGoalErrors,
   collabUpdatePlanGoalResponses,
@@ -1471,6 +1477,46 @@ export class CollabService {
       responseType: "json",
       security: [{ scheme: "bearer", type: "http" }],
       url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}",
+      ...options,
+    })
+  }
+
+  /**
+   * Update Collab Goal
+   */
+  public static updateCollabGoal<ThrowOnError extends boolean = true>(
+    options: Options<collabUpdateCollabGoalData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).patch<
+      collabUpdateCollabGoalResponses,
+      collabUpdateCollabGoalErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
+    })
+  }
+
+  /**
+   * Materialize Collab Draft Card
+   */
+  public static materializeCollabDraftCard<ThrowOnError extends boolean = true>(
+    options: Options<collabMaterializeCollabDraftCardData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabMaterializeCollabDraftCardResponses,
+      collabMaterializeCollabDraftCardErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/draft-cards/{card_id}/materialize",
       ...options,
     })
   }

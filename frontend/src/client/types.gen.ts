@@ -4131,6 +4131,10 @@ export type GoalCreateInput = {
    * Origin
    */
   origin?: string
+  /**
+   * Rejection Mode
+   */
+  rejection_mode?: "vacate_one" | "all_or_nothing"
 }
 
 /**
@@ -4210,11 +4214,55 @@ export type GoalDetail = {
    * Can Manage
    */
   can_manage?: boolean
+  /**
+   * Rejection Mode
+   */
+  rejection_mode?: string
+  /**
+   * Stage Count
+   */
+  stage_count?: number
+  /**
+   * Current Stage Index
+   */
+  current_stage_index?: number | null
+  /**
+   * Current Stage Title
+   */
+  current_stage_title?: string | null
+  /**
+   * Progress Percent
+   */
+  progress_percent?: number
+  /**
+   * Blocked Count
+   */
+  blocked_count?: number
+  /**
+   * Pending Approval Count
+   */
+  pending_approval_count?: number
+  /**
+   * Is Bot Draft
+   */
+  is_bot_draft?: boolean
+  /**
+   * Draft Card Id
+   */
+  draft_card_id?: string | null
+  /**
+   * Bot Session Id
+   */
+  bot_session_id?: string | null
   visibility_mode: VisibilityMode
   /**
    * Has Redacted Cross Department
    */
   has_redacted_cross_department?: boolean
+  /**
+   * Stages
+   */
+  stages?: Array<GoalStageOut>
   /**
    * Works
    */
@@ -4249,6 +4297,52 @@ export type GoalImpact = {
    * Delay Days
    */
   delay_days: number
+}
+
+/**
+ * GoalPatchInput
+ */
+export type GoalPatchInput = {
+  /**
+   * Title
+   */
+  title?: string | null
+  /**
+   * Description
+   */
+  description?: string | null
+  /**
+   * Target Start
+   */
+  target_start?: string | null
+  /**
+   * Target End
+   */
+  target_end?: string | null
+  /**
+   * Rejection Mode
+   */
+  rejection_mode?: "vacate_one" | "all_or_nothing" | null
+  /**
+   * Extend Project Dates
+   */
+  extend_project_dates?: boolean
+  /**
+   * Upsert Stages
+   */
+  upsert_stages?: Array<StageUpsertInput>
+  /**
+   * Delete Stage Ids
+   */
+  delete_stage_ids?: Array<string>
+  /**
+   * Upsert Works
+   */
+  upsert_works?: Array<WorkUpsertInput>
+  /**
+   * Delete Work Ids
+   */
+  delete_work_ids?: Array<string>
 }
 
 /**
@@ -4328,6 +4422,44 @@ export type GoalSchedule = {
    * Works
    */
   works: Array<WorkSchedule>
+}
+
+/**
+ * GoalStageOut
+ */
+export type GoalStageOut = {
+  /**
+   * Id
+   */
+  id?: string | null
+  /**
+   * Title
+   */
+  title: string
+  /**
+   * Stage Goal
+   */
+  stage_goal?: string
+  /**
+   * Window Start
+   */
+  window_start: string
+  /**
+   * Window End
+   */
+  window_end: string
+  /**
+   * Sort Order
+   */
+  sort_order?: number
+  /**
+   * Is Implicit
+   */
+  is_implicit?: boolean
+  /**
+   * Work Ids
+   */
+  work_ids?: Array<string>
 }
 
 /**
@@ -4412,6 +4544,46 @@ export type GoalSummary = {
    * Can Manage
    */
   can_manage?: boolean
+  /**
+   * Rejection Mode
+   */
+  rejection_mode?: string
+  /**
+   * Stage Count
+   */
+  stage_count?: number
+  /**
+   * Current Stage Index
+   */
+  current_stage_index?: number | null
+  /**
+   * Current Stage Title
+   */
+  current_stage_title?: string | null
+  /**
+   * Progress Percent
+   */
+  progress_percent?: number
+  /**
+   * Blocked Count
+   */
+  blocked_count?: number
+  /**
+   * Pending Approval Count
+   */
+  pending_approval_count?: number
+  /**
+   * Is Bot Draft
+   */
+  is_bot_draft?: boolean
+  /**
+   * Draft Card Id
+   */
+  draft_card_id?: string | null
+  /**
+   * Bot Session Id
+   */
+  bot_session_id?: string | null
 }
 
 /**
@@ -4458,6 +4630,24 @@ export type GoalWorkOut = {
    */
   allocation_percent?: number | null
   status: WorkStatus
+  /**
+   * Is Stage
+   */
+  is_stage?: boolean
+  /**
+   * Stage Goal
+   */
+  stage_goal?: string
+  /**
+   * Sort Order
+   */
+  sort_order?: number
+  /**
+   * Draft Spec
+   */
+  draft_spec?: {
+    [key: string]: JsonValue
+  } | null
 }
 
 /**
@@ -8714,6 +8904,36 @@ export type SetupTokenResult = {
 }
 
 /**
+ * StageUpsertInput
+ */
+export type StageUpsertInput = {
+  /**
+   * Id
+   */
+  id?: string | null
+  /**
+   * Title
+   */
+  title: string
+  /**
+   * Window Start
+   */
+  window_start: string
+  /**
+   * Window End
+   */
+  window_end: string
+  /**
+   * Sort Order
+   */
+  sort_order?: number
+  /**
+   * Stage Goal
+   */
+  stage_goal?: string
+}
+
+/**
  * SubmissionVia
  */
 export type SubmissionVia = "web" | "mcp" | "import" | "bot" | "admin_handover"
@@ -9825,6 +10045,61 @@ export type WorkSchedule = {
  * WorkStatus
  */
 export type WorkStatus = "open" | "in_progress" | "done" | "cancelled"
+
+/**
+ * WorkUpsertInput
+ */
+export type WorkUpsertInput = {
+  /**
+   * Id
+   */
+  id?: string | null
+  /**
+   * Title
+   */
+  title: string
+  /**
+   * Window Start
+   */
+  window_start: string
+  /**
+   * Window End
+   */
+  window_end: string
+  /**
+   * Sort Order
+   */
+  sort_order?: number
+  /**
+   * Parent Work Id
+   */
+  parent_work_id?: string | null
+  /**
+   * Deliverable
+   */
+  deliverable?: string
+  work_kind?: WorkKind
+  /**
+   * Headcount
+   */
+  headcount?: number | null
+  /**
+   * Allocation Percent
+   */
+  allocation_percent?: number | null
+  /**
+   * Required Capabilities
+   */
+  required_capabilities?: Array<{
+    [key: string]: JsonValue
+  }> | null
+  /**
+   * Draft Spec
+   */
+  draft_spec?: {
+    [key: string]: JsonValue
+  } | null
+}
 
 /**
  * WorkloadAssignmentSegment
@@ -11987,6 +12262,78 @@ export type collabGetCollabGoalDetailResponses = {
 
 export type collabGetCollabGoalDetailResponse =
   collabGetCollabGoalDetailResponses[keyof collabGetCollabGoalDetailResponses]
+
+export type collabUpdateCollabGoalData = {
+  body: GoalPatchInput
+  path: {
+    /**
+     * Goal Id
+     */
+    goal_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}"
+}
+
+export type collabUpdateCollabGoalErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabUpdateCollabGoalError =
+  collabUpdateCollabGoalErrors[keyof collabUpdateCollabGoalErrors]
+
+export type collabUpdateCollabGoalResponses = {
+  /**
+   * Successful Response
+   */
+  200: GoalDetail
+}
+
+export type collabUpdateCollabGoalResponse =
+  collabUpdateCollabGoalResponses[keyof collabUpdateCollabGoalResponses]
+
+export type collabMaterializeCollabDraftCardData = {
+  body?: never
+  path: {
+    /**
+     * Card Id
+     */
+    card_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/draft-cards/{card_id}/materialize"
+}
+
+export type collabMaterializeCollabDraftCardErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabMaterializeCollabDraftCardError =
+  collabMaterializeCollabDraftCardErrors[keyof collabMaterializeCollabDraftCardErrors]
+
+export type collabMaterializeCollabDraftCardResponses = {
+  /**
+   * Successful Response
+   */
+  200: GoalSummary
+}
+
+export type collabMaterializeCollabDraftCardResponse =
+  collabMaterializeCollabDraftCardResponses[keyof collabMaterializeCollabDraftCardResponses]
 
 export type collabListCollabPatchesData = {
   body?: never
