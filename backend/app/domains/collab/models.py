@@ -163,6 +163,10 @@ class CollabGoal(TenantRecord, table=True):
         ),
         _ck("target_end >= target_start", "ck_collab_goal_dates"),
         _ck("revision >= 1", "ck_collab_goal_revision"),
+        _ck(
+            "rejection_mode IN ('vacate_one', 'all_or_nothing')",
+            "ck_collab_goal_rejection_mode",
+        ),
         _ix("ix_collab_goal_org_status", "org_id", "status"),
         _ix("ix_collab_goal_org_plan_goal", "org_id", "plan_goal_id"),
     )
@@ -178,6 +182,7 @@ class CollabGoal(TenantRecord, table=True):
     revision: int = 1
     plan_goal_id: UUID | None = None
     auto_execute_enabled: bool = False
+    rejection_mode: str = "vacate_one"
 
 
 class CollabPlanGoal(TenantRecord, table=True):
@@ -257,6 +262,12 @@ class CollabWork(TenantRecord, table=True):
     headcount: int | None = None
     allocation_percent: int | None = None
     status: WorkStatus = _ef(WorkStatus, WorkStatus.OPEN)
+    is_stage: bool = False
+    stage_goal: str = ""
+    sort_order: int = 0
+    draft_spec: dict[str, JsonValue] | None = Field(
+        default=None, sa_column=sa.Column(JSONB(none_as_null=True), nullable=True)
+    )
 
 
 class CollabRelation(TenantRecord, table=True):
