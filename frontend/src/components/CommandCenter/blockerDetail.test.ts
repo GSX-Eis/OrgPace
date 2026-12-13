@@ -243,6 +243,16 @@ describe("CommandCenter blockerDetail", () => {
     })
     equal(unbound.canGoToPlanGoal, true)
     equal(unbound.canArchiveDecision, false)
+    equal(
+      base.drv("work:w2", { visibleCanvasProjectIds: new Set(["other"]) })
+        .canGoToPlanGoal,
+      false,
+    )
+    equal(
+      base.drv("work:w2", { visibleCanvasProjectIds: new Set(["p1"]) })
+        .canGoToPlanGoal,
+      true,
+    )
     const rows =
       "work,open,1,pg1,111|work,in_progress,0,pg1,011|work,done,1,pg1,011|work,cancelled,1,,010|project,open,1,pg1,011"
     for (const r of rows.split("|")) {

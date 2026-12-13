@@ -29,6 +29,7 @@ from app.domains.collab import commit_gate, feedback, graph_store, outputs, patc
 from app.domains.collab import models as cm
 from app.domains.collab import policy as cp
 from app.domains.org import models as om
+from app.domains.review import routing
 from app.i18n import tr
 from app.models import User
 
@@ -735,58 +736,216 @@ def _grows(db: Session, m: type[Any], oid: UUID, gid: UUID, *ord_: Any) -> list[
     return list(db.exec(q).all())
 
 
-def _patch_state(
+def _bulk_user_principals(
+    db: Session, oid: UUID, uids: Collection[UUID], depts: Mapping[UUID, om.Department]
+) -> dict[UUID, Principal]:
+    if not uids:
+        return {}
+    OM, RG = om.OrgMembership, om.RoleGrant
+    m_rows = list(
+        db.exec(
+            select(OM)
+            .join(User, col(User.id) == OM.user_id)
+            .where(OM.org_id == oid, col(OM.user_id).in_(list(uids)), User.is_active)
+        ).all()
+    )
+    if not m_rows:
+        return {}
+    g_by_mid: dict[UUID, list[tuple[str, UUID | None]]] = defaultdict(list)
+    for mid, role, did in db.exec(
+        select(RG.membership_id, RG.role, RG.department_id).where(
+            RG.org_id == oid, col(RG.membership_id).in_([m.id for m in m_rows])
+        )
+    ).all():
+        g_by_mid[mid].append((role, did))
+    children: dict[UUID | None, list[UUID]] = defaultdict(list)
+    for did, d in depts.items():
+        children[d.parent_department_id].append(did)
+    out: dict[UUID, Principal] = {}
+    for m in m_rows:
+        gs = g_by_mid.get(m.id, ())
+        seeds = {did for r, did in gs if r == om.Role.DEPT_MANAGER and did is not None}
+        scope, stack = set(seeds), list(seeds)
+        while stack:
+            for ch in children.get(stack.pop(), ()):
+                if ch not in scope:
+                    scope.add(ch)
+                    stack.append(ch)
+        out[m.user_id] = Principal(
+            ActorKind.USER,
+            oid,
+            m.user_id,
+            m.employee_id,
+            any(r == om.Role.ORG_ADMIN for r, _ in gs),
+            frozenset(scope),
+        )
+    return out
+
+
+_PatchBundle = tuple[
+    list[cm.CollabPatch],
+    dict[UUID, tuple[cp.ApprovalPlan, set[tuple[str, UUID | None]], bool]],
+]
+
+
+def _load_patch_bundle(
     db: Session,
     oid: UUID,
-    goal: cm.CollabGoal,
-    pr: cm.CollabPatch,
-    apps: Sequence[cm.CollabPatchApproval],
+    gmap: Mapping[UUID, cm.CollabGoal],
     now: datetime,
-) -> tuple[cp.ApprovalPlan, set[tuple[str, UUID | None]]] | None:
-    if any(a.decision == cm.ApprovalDecision.REJECTED for a in apps):
-        return None
-    try:
-        dec = patch_codec.decode_patch(pr.ops)
-        patch_codec.validate_patch_scope(goal.id, dec)
-        return commit_gate._approval_state(db, oid, goal, pr, dec, now)[1:4:2]
-    except (
-        patch_codec.PatchInvalid,
-        sc.PatchError,
-        ValueError,
-        cp.CollabForbidden,
-        commit_gate.PatchConflict,
-    ):
-        return None
-
-
-def _pending_patches(
-    db: Session, oid: UUID, gids: Collection[UUID], now: datetime
-) -> tuple[list[cm.CollabPatch], dict[UUID, list[cm.CollabPatchApproval]]]:
+    *,
+    viewer: Principal | None = None,
+) -> _PatchBundle:
+    if not gmap:
+        return [], {}
     CP, CA = cm.CollabPatch, cm.CollabPatchApproval
     h_ok = col(CP.hold_expires_at).is_(None) | (col(CP.hold_expires_at) > now)
-    rows = list(
+    p_rows = list(
         db.exec(
             select(CP).where(
                 CP.org_id == oid,
-                col(CP.goal_id).in_(list(gids)),
+                col(CP.goal_id).in_(list(gmap)),
                 CP.status == cm.PatchStatus.PENDING,
                 h_ok,
             )
         ).all()
     )
+    if not p_rows:
+        return [], {}
     amap: dict[UUID, list[cm.CollabPatchApproval]] = defaultdict(list)
-    if rows:
-        for a in db.exec(
-            select(CA).where(
-                CA.org_id == oid, col(CA.patch_id).in_([p.id for p in rows])
+    for a in db.exec(
+        select(CA).where(CA.org_id == oid, col(CA.patch_id).in_([p.id for p in p_rows]))
+    ).all():
+        amap[a.patch_id].append(a)
+    cand: list[
+        tuple[
+            cm.CollabPatch, cm.CollabGoal, sc.GraphPatch, list[cm.CollabPatchApproval]
+        ]
+    ] = []
+    for pr in p_rows:
+        if (pgid := pr.goal_id) is None or (goal := gmap.get(pgid)) is None:
+            continue
+        apps = amap.get(pr.id, [])
+        if any(a.decision == cm.ApprovalDecision.REJECTED for a in apps):
+            continue
+        try:
+            dec = patch_codec.decode_patch(pr.ops)
+            patch_codec.validate_patch_scope(goal.id, dec)
+            cand.append((pr, goal, dec, apps))
+        except patch_codec.PatchInvalid, sc.PatchError, ValueError, cp.CollabForbidden:
+            continue
+    if not cand:
+        return p_rows, {}
+    _, mode = commit_gate._load_modes(db, oid)
+    graph = commit_gate._load_graph_multi(
+        db, oid, tuple({g.id for _, g, _, _ in cand}), now, holds=False
+    )
+    r_ctx = routing._load_org_review_context(db, oid)
+    ok_cand, touched_all, uids = [], set[UUID](), set[UUID]()
+    for pr, goal, dec, apps in cand:
+        try:
+            ts, _ = cp._analyze_patch(graph, dec, (goal.target_start, goal.target_end))
+        except ValueError, cp.CollabForbidden:
+            continue
+        ok_cand.append((pr, goal, dec, apps))
+        touched_all.update(ts)
+        uids.add(pr.proposed_by_user_id)
+        uids.update(
+            a.approver_user_id
+            for a in apps
+            if a.decision == cm.ApprovalDecision.APPROVED
+        )
+    if not ok_cand:
+        return p_rows, {}
+    t_list = sorted(touched_all)
+    p_by_uid = _bulk_user_principals(db, oid, uids, r_ctx.departments)
+    e_depts = cp._load_emp_depts(db, oid, t_list)
+    assigns = routing._review_assignments(db, oid, t_list, ctx=r_ctx) if t_list else {}
+    rev_map = {
+        eid: (pri, routing._auto_delegates_for_assignment(r_ctx, eid, pri, md)[0])
+        for eid, (pri, _, md) in assigns.items()
+    }
+    rev_cache: dict[UUID, set[UUID]] = {}
+
+    def _rev_eids(actor: Principal) -> set[UUID]:
+        if actor.user_id is None:
+            return set()
+        if (hit := rev_cache.get(actor.user_id)) is None:
+            hit = {
+                eid
+                for eid, uh in routing._reviewable_assignments(
+                    actor, r_ctx, assigns
+                ).items()
+                if uh is not None
+            }
+            rev_cache[actor.user_id] = hit
+        return hit
+
+    def _can_app(actor: Principal, req: cp.RequiredApproval, p_uid: UUID) -> bool:
+        try:
+            cp.ApprovalPolicy.verify_approver(
+                db,
+                actor,
+                req,
+                org_id=oid,
+                proposed_by_user_id=p_uid,
+                can_review_emp_ids=_rev_eids(actor),
             )
-        ).all():
-            amap[a.patch_id].append(a)
-    return rows, amap
+            return True
+        except commit_gate.PatchConflict, cp.CollabForbidden:
+            return False
+
+    states: dict[UUID, tuple[cp.ApprovalPlan, set[tuple[str, UUID | None]], bool]] = {}
+    for pr, goal, dec, apps in ok_cand:
+        if (prop := p_by_uid.get(pr.proposed_by_user_id)) is None:
+            continue
+        try:
+            plan = cp.ApprovalPolicy.resolve_required_approvals(
+                db,
+                org_id=oid,
+                mode=mode,
+                proposer=prop,
+                goal_owner_user_id=goal.owner_user_id,
+                goal_window=(goal.target_start, goal.target_end),
+                graph=graph,
+                patch=dec,
+                employee_user_map=r_ctx.active_user_by_emp_id,
+                employee_dept_map=e_depts,
+                review_participants_map=rev_map,
+            )
+        except ValueError, cp.CollabForbidden, commit_gate.PatchConflict:
+            continue
+        req_map = {commit_gate._rk(r): r for r in plan.required_approvals}
+        done: set[tuple[str, UUID | None]] = set()
+        for a in apps:
+            if a.decision == cm.ApprovalDecision.APPROVED:
+                key = (a.approval_role.value, a.subject_employee_id)
+                if (
+                    (req := req_map.get(key)) is not None
+                    and (ap := p_by_uid.get(a.approver_user_id)) is not None
+                    and _can_app(ap, req, pr.proposed_by_user_id)
+                ):
+                    done.add(key)
+        v_ok = bool(
+            viewer is not None
+            and viewer.actor_type == ActorKind.USER
+            and viewer.user_id is not None
+            and pr.proposed_by_user_id != viewer.user_id
+            and any(
+                _can_app(viewer, req, pr.proposed_by_user_id)
+                for req in plan.required_approvals
+                if commit_gate._rk(req) not in done
+            )
+        )
+        states[pr.id] = (plan, done, v_ok)
+    return p_rows, states
 
 
 def _load_goal_aux(
-    db: Session, oid: UUID, gmap: Mapping[UUID, cm.CollabGoal]
+    db: Session,
+    oid: UUID,
+    gmap: Mapping[UUID, cm.CollabGoal],
+    patch_bundle: _PatchBundle | None = None,
 ) -> tuple[
     dict[UUID, list[cm.CollabWork]],
     dict[UUID, int],
@@ -795,7 +954,7 @@ def _load_goal_aux(
 ]:
     if not gmap:
         return {}, {}, {}, {}
-    CW, CC, gl, now = cm.CollabWork, cm.CollabCommitment, list(gmap), utc_now()
+    CW, CP, CC, gl = cm.CollabWork, cm.CollabPatch, cm.CollabCommitment, list(gmap)
     wm: dict[UUID, list[cm.CollabWork]] = defaultdict(list)
     for w in db.exec(
         select(CW)
@@ -804,22 +963,33 @@ def _load_goal_aux(
     ).all():
         wm[w.goal_id].append(w)
     pc: dict[UUID, int] = defaultdict(int)
-    p_rows, amap = _pending_patches(db, oid, gl, now)
     akeys: dict[UUID, set[tuple[Any, ...]]] = defaultdict(set)
-    for pr in p_rows:
-        if (pgid := pr.goal_id) is None or (goal := gmap.get(pgid)) is None:
-            continue
-        pc[pgid] += 1
-        if (
-            st := _patch_state(db, oid, goal, pr, amap.get(pr.id, ()), now)
-        ) is not None:
-            akeys[pgid].update(
-                ("user", next(iter(e)))
-                if len(e := r.eligible_user_ids) == 1
-                else (("approver_group", e) if e else ("req", commit_gate._rk(r)))
-                for r in st[0].required_approvals
-                if commit_gate._rk(r) not in st[1]
+    if patch_bundle is not None:
+        p_rows, states = patch_bundle
+        for pr in p_rows:
+            if (pgid := pr.goal_id) is None or pgid not in gmap:
+                continue
+            pc[pgid] += 1
+            if (st := states.get(pr.id)) is not None:
+                akeys[pgid].update(
+                    ("user", next(iter(e)))
+                    if len(e := r.eligible_user_ids) == 1
+                    else (("approver_group", e) if e else ("req", commit_gate._rk(r)))
+                    for r in st[0].required_approvals
+                    if commit_gate._rk(r) not in st[1]
+                )
+    else:
+        h_ok = col(CP.hold_expires_at).is_(None) | (col(CP.hold_expires_at) > utc_now())
+        for g in db.exec(
+            select(CP.goal_id).where(
+                CP.org_id == oid,
+                col(CP.goal_id).in_(gl),
+                CP.status == cm.PatchStatus.PENDING,
+                h_ok,
             )
+        ).all():
+            if g is not None:
+                pc[g] += 1
     ov: dict[UUID, set[UUID]] = defaultdict(set)
     for g, wid in db.exec(
         select(CC.goal_id, CC.work_id).where(
@@ -841,6 +1011,7 @@ def _filter_plan_scope_goals(
     emps: Mapping[UUID, om.Employee],
     u_map: Mapping[UUID, om.Employee | None],
     gp: bool,
+    patch_bundle: _PatchBundle | None = None,
 ) -> list[cm.CollabGoal]:
     if not goals or p.actor_type != ActorKind.USER or p.user_id is None:
         return []
@@ -871,7 +1042,7 @@ def _filter_plan_scope_goals(
         ):
             vis_ids.add(g.id)
     if rids := [g.id for g in goals if g.id not in vis_ids]:
-        by_id, CC, CR = {g.id: g for g in goals}, cm.CollabCommitment, cm.CollabRelation
+        CC, CR = cm.CollabCommitment, cm.CollabRelation
         for gid, eid in db.exec(
             select(CC.goal_id, CC.employee_id).where(
                 CC.org_id == oid,
@@ -890,17 +1061,24 @@ def _filter_plan_scope_goals(
         ).all():
             if hit(se) or hit(te):
                 vis_ids.add(gid)
-        if still := [k for k in rids if k not in vis_ids]:
-            now = utc_now()
-            p_rows, amap = _pending_patches(db, oid, still, now)
+        if still := {k for k in rids if k not in vis_ids}:
+            p_rows, states = (
+                patch_bundle
+                if patch_bundle is not None
+                else _load_patch_bundle(
+                    db,
+                    oid,
+                    {g.id: g for g in goals if g.id in still},
+                    utc_now(),
+                    viewer=p,
+                )
+            )
             for pr in p_rows:
-                if (pgid := pr.goal_id) is None or pgid in vis_ids:
+                if (pgid := pr.goal_id) is None or pgid not in still or pgid in vis_ids:
                     continue
-                apps, goal = amap.get(pr.id, ()), by_id[pgid]
-                if _pending_roles_for(p, db, pr, goal, apps, now) or (
-                    mgr
-                    and (st := _patch_state(db, oid, goal, pr, apps, now)) is not None
-                    and any(hit(eid) for eid in st[0].touched_employee_ids)
+                if (st := states.get(pr.id)) is not None and (
+                    st[2]
+                    or (mgr and any(hit(eid) for eid in st[0].touched_employee_ids))
                 ):
                     vis_ids.add(pgid)
     return [g for g in goals if g.id in vis_ids]
@@ -984,12 +1162,16 @@ def list_goals(
         or gp
         or _can_access_draft_goal(principal, g, vis, emps, u_map)
     ]
+    pb: _PatchBundle | None = None
     if plan_scope:
+        pb = _load_patch_bundle(
+            session, oid, {g.id: g for g in rows}, utc_now(), viewer=principal
+        )
         rows = _filter_plan_scope_goals(
-            principal, session, rows, pub_drafts, emps, u_map, gp
+            principal, session, rows, pub_drafts, emps, u_map, gp, pb
         )
     pt, pq = _plan_meta(session, oid, rows)
-    wm, pc, pa_cnt, ov = _load_goal_aux(session, oid, {g.id: g for g in rows})
+    wm, pc, pa_cnt, ov = _load_goal_aux(session, oid, {g.id: g for g in rows}, pb)
     td = utc_now().date()
     out = [
         _gsum(
@@ -1129,10 +1311,22 @@ def get_goal_detail(
         and not _can_access_draft_goal(principal, goal, vis, emps, u_map)
     ):
         raise cp.CollabForbidden("无权查看该草稿计划")
-    if plan_scope and not _filter_plan_scope_goals(
-        principal, session, (goal,), {goal_id} if is_pub else set(), emps, u_map, gp
-    ):
-        raise cp.CollabForbidden("无权查看该项目计划")
+    pb: _PatchBundle | None = None
+    if plan_scope:
+        pb = _load_patch_bundle(
+            session, oid, {goal_id: goal}, utc_now(), viewer=principal
+        )
+        if not _filter_plan_scope_goals(
+            principal,
+            session,
+            (goal,),
+            {goal_id} if is_pub else set(),
+            emps,
+            u_map,
+            gp,
+            pb,
+        ):
+            raise cp.CollabForbidden("无权查看该项目计划")
     works = _grows(
         session,
         CW,
@@ -1144,7 +1338,7 @@ def get_goal_detail(
     )
     rels = _grows(session, CR, oid, goal_id, col(CR.id))
     cmts = _grows(session, CC, oid, goal_id, col(CC.start_date), col(CC.id))
-    _, p_cnt, pa_cnt, ov_map = _load_goal_aux(session, oid, {goal_id: goal})
+    _, p_cnt, pa_cnt, ov_map = _load_goal_aux(session, oid, {goal_id: goal}, pb)
     metrics = _goal_metrics(
         goal,
         works,

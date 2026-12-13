@@ -53,6 +53,8 @@ for (const [manage, bound] of [[false, false], [false, true], [true, false]]) {
   equal(Boolean(byId(tree, "blocker-go-plan-goal-btn")), true);
   equal(byId(tree, "blocker-archive-decision-btn").props.disabled, !bound);
 }
+equal(byId(ren({ visibleCanvasProjectIds: new Set(["other"]) }), "blocker-go-plan-goal-btn"), null);
+equal(Boolean(byId(ren({ visibleCanvasProjectIds: new Set(["p1"]) }), "blocker-go-plan-goal-btn")), true);
 for (const sid of ["work:w4", "work:w5"]) {
   const tt = ren({ selectedRowId: sid });
   equal(byId(tt, "blocker-mark-complete-btn") === null && byId(tt, "blocker-why-alert") === null && Boolean(byId(tt, "blocker-why-terminal")), true);

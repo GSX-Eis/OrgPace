@@ -648,6 +648,19 @@ export function CollabWorkbench({
     queryKey: collabKeys.goals(orgId),
     queryFn: async () => (await CollabService.listCollabGoals({ path })).data,
   })
+  const planScopeGoalsQ = useQuery({
+    queryKey: [...collabKeys.goals(orgId), "plan-scope"] as const,
+    queryFn: async () =>
+      (
+        await CollabService.listCollabGoals({
+          path,
+          query: { plan_scope: true },
+        })
+      ).data,
+  })
+  const visibleCanvasProjectIds = new Set(
+    (planScopeGoalsQ.data ?? []).map((g) => g.id),
+  )
   const planGoalsQuery = useQuery({
     queryKey: planKeys.tree(orgId),
     queryFn: async () => (await CollabService.listPlanGoals({ path })).data,
@@ -1508,6 +1521,7 @@ export function CollabWorkbench({
         dependencyOutput={dependencyOutput}
         projectLoads={projectLoads}
         suggestions={dispatchSuggestions}
+        visibleCanvasProjectIds={visibleCanvasProjectIds}
         onGoToPlanGoal={(_planGoalId, projectId) =>
           goCC({
             to: "/plan/goal/$goalId",

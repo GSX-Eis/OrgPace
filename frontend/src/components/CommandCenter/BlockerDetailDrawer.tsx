@@ -66,6 +66,7 @@ export type BlockerDetailDrawerProps = {
   projectLoads?: Parameters<typeof deriveBlockerDetail>[0]["projectLoads"]
   suggestions?: readonly DispatchSuggestionOut[]
   canManageOverride?: boolean
+  visibleCanvasProjectIds?: ReadonlySet<string>
   requestedSubpanel?: "delay" | "workload" | null
   requestedSubpanelKey?: string
   onMarkComplete?: (workId: string, projectId: string) => void
