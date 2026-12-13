@@ -731,7 +731,7 @@ export type AvailablePersonOut = {
   /**
    * Baseline Load Percent
    */
-  baseline_load_percent: number
+  baseline_load_percent?: number | null
   /**
    * Regular Cap Percent
    */
@@ -4409,6 +4409,10 @@ export type GoalPatchInput = {
    * Rejection Mode
    */
   rejection_mode?: "vacate_one" | "all_or_nothing" | null
+  /**
+   * Expected Revision
+   */
+  expected_revision?: number | null
   /**
    * Extend Project Dates
    */
