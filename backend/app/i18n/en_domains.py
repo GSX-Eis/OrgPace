@@ -617,7 +617,7 @@ EN: dict[str, str] = {
     "新建草稿物化暂不支持操作: {op_name}": "Unsupported operation for new draft materialization: {op_name}",
     "未核实": "Unverified",
     "没有近期记录（不等于不会）": "No recent record (does not mean unable)",
-    "有 {count} 条近期记录": "{count} recent record(s)",
+    "有近期记录": "Has recent record",
     "忙闲未知": "Availability unknown",
     "其他部门": "Other department",
     "其他部门，还需他的经理 {name} 同意": "Other department; manager {name}'s approval needed",

@@ -1940,17 +1940,21 @@ def test_plan_candidates_available_pool_and_mentoring(
         assert (
             b1o["baseline_load_percent"],
             b1o["projected_load_percent"],
+            b1o["regular_cap_percent"],
+            b1o["elastic_cap_percent"],
             b1o["capability_level"],
             b1o["evidence_count"],
             b1o["department_name"],
-        ) == (None, None, None, 0, None)
+        ) == (None, None, None, None, None, 0, None)
         adm_b1 = cand_of("admin", eb1)
         assert (
             adm_b1["baseline_load_percent"],
             adm_b1["projected_load_percent"],
+            adm_b1["regular_cap_percent"],
+            adm_b1["elastic_cap_percent"],
             adm_b1["capability_status"],
             adm_b1["evidence_count"],
-        ) == (90, 130, "confirmed", 1)
+        ) == (90, 130, 70, 100, "confirmed", 1)
         assert (
             by_id[str(es)]["no_recent_record"] is True
             and "没有近期记录（不等于不会）" in by_id[str(es)]["reason_summary"]
@@ -1980,6 +1984,18 @@ def test_plan_candidates_available_pool_and_mentoring(
             b1_w3["projected_load_percent"],
             b1_w3["blocked_over_100"],
         ) == (0, 40, False)
+
+        # Reviewer R2 #7: >180d expired evidence stays in candidates as confirmed but excluded from recommended
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(queries, "utc_now", lambda: now_t + timedelta(days=181))
+            data = gc(
+                "admin", window_start=W3.isoformat(), window_end=W3_E.isoformat()
+            ).json()
+        old = next(c for c in data["candidates"] if c["employee_id"] == str(eb1))
+        assert (
+            old["no_recent_record"] is True and old["capability_status"] == "confirmed"
+        )
+        assert str(eb1) not in {c["employee_id"] for c in data["recommended"]}
 
         pool_res = _get(
             client,
@@ -2067,6 +2083,30 @@ def test_plan_candidates_available_pool_and_mentoring(
             dc_b1["requires_manager_approval"] is False
             and "同意" not in dc_b1["reason_summary"]
         )
+        # Reviewer R2 #3: multi-role on same work sums load per (employee, week)
+        review = {
+            "employee_id": str(ea),
+            "role_in_work": "reviewer",
+            "allocation_percent": 40,
+            "start_date": W2.isoformat(),
+            "end_date": W2_E.isoformat(),
+        }
+        work_body = {
+            "id": str(wk_id),
+            "parent_work_id": str(st_id),
+            "title": "接口开发",
+            "window_start": W2.isoformat(),
+            "window_end": W2_E.isoformat(),
+            "allocation_percent": 40,
+            "draft_spec": {"candidate_id": str(ea), "assignments": [review]},
+        }
+        assert pg_patch({"upsert_works": [work_body]}).status_code == 200
+        r_multi = _get(client, env, "owner", f"/goals/{pg}/available-people")
+        a_multi = r_multi.json()["work_assessments"][str(wk_id)]
+        assert (
+            a_multi["projected_load_percent"] == 110
+            and a_multi["blocked_over_100"] is True
+        )
     finally:
         db.rollback()
         row = cs()
@@ -2123,10 +2163,17 @@ def test_candidate_and_mentoring_invariants() -> None:
         SimpleNamespace(employee_id=None, managed_department_ids=frozenset()),
         sc.CapabilityRequirement("writing", "mid"),
     )
-    for load, exp in ((60, True), (70, False)):
+    for load, other_w, exp in (
+        (60, None, True),
+        (70, None, False),
+        (50, {mid: {f: 20}}, False),
+    ):
         g = sc.WorldGraph(people=(sc.PersonNode(str(mid), (cr,), (kw(f, load),)),))
         assert (
-            queries._pick_mentor(vr, g, [rq], lid, f, f, [mr], {}, None) is not None
+            queries._pick_mentor(
+                vr, g, [rq], lid, f, f, [mr], {}, None, other_work_loads=other_w
+            )
+            is not None
         ) is exp  # type: ignore[arg-type]
 
     def row(e: UUID, p: int, wk: date) -> dict[str, Any]:
