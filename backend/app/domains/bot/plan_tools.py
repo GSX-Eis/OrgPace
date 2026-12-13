@@ -416,7 +416,7 @@ def _work_spec_info(
     has_red_asg = isinstance(asgs, list) and any(
         isinstance(a, dict) and a.get("person_redacted") for a in asgs
     )
-    if not sp.get("person_redacted") and (cname or sp.get("candidate_id")):
+    if cname or sp.get("candidate_id"):
         st: Literal["assigned", "unassigned", "redacted"] = "assigned"
     elif vis_asg is not None:
         enm = vis_asg.get("employee_name")

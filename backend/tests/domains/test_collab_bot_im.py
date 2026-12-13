@@ -1911,6 +1911,24 @@ def test_plan_schedule_keeps_hidden_assignment_state() -> None:
     assert plan_tools._work_spec_info(work) == ("redacted", None, None)
 
 
+def test_plan_schedule_keeps_visible_assignee_with_redacted_mentor() -> None:
+    from types import SimpleNamespace
+
+    before = SimpleNamespace(
+        draft_spec={
+            "candidate_id": "00000000-0000-4000-8000-000000000077",
+            "candidate_name": "Alex",
+            "mentor_employee_id": None,
+            "person_redacted": True,
+        }
+    )
+    after = SimpleNamespace(
+        draft_spec={"mentor_employee_id": None, "person_redacted": True}
+    )
+    assert plan_tools._work_spec_info(before) == ("assigned", "Alex", None)
+    assert plan_tools._work_spec_info(after) == ("redacted", None, None)
+
+
 def test_nere2534_c1_c5_propose_diff_compare_confirm_and_undo(
     db: Session, env: _Env, client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
