@@ -687,6 +687,8 @@ EN: dict[str, str] = {
     "{stages} 个阶段，{works} 项工作": "{stages} stages, {works} work items",
     "当前计划状态不支持通过侧边 AI 修改": "The current plan status does not support side AI edits",
     "仅项目负责人或管辖经理可修改计划": "Only the project owner or managing manager can edit the plan",
+    "仅项目负责人或管辖经理可处理进行中卡住项": "Only the project owner or managing manager can handle active blockers",
+    "仅项目负责人或管辖经理可修改进行中计划": "Only the project owner or managing manager can edit the active plan",
     " · 目标：{goal}": " · Goal: {goal}",
     "已隐藏成员": "Hidden member",
     "，{name}带": ", mentored by {name}",
