@@ -10,6 +10,7 @@ import {
   UsersService,
 } from "@/client"
 import { clearAssistantTurns } from "@/components/Chat/assistantTurnStore"
+import { clearStagedMaterials } from "@/components/PlanCanvas/planCanvasHelpers"
 import i18n, { syncUserLocale } from "@/i18n"
 import { handleError, safeNext } from "@/utils"
 
@@ -19,6 +20,7 @@ const isLoggedIn = () => {
 
 export function clearAuthToken() {
   clearAssistantTurns()
+  clearStagedMaterials()
   localStorage.removeItem("access_token")
 }
 
@@ -30,6 +32,7 @@ const useAuth = (next?: string) => {
     const syncAuth = (event: StorageEvent) => {
       if (event.key === "access_token" || event.key === null) {
         clearAssistantTurns()
+        clearStagedMaterials()
         queryClient.clear()
       }
     }
@@ -52,6 +55,7 @@ const useAuth = (next?: string) => {
       body: data,
     })
     clearAssistantTurns()
+    clearStagedMaterials()
     localStorage.setItem("access_token", response.data.access_token)
     queryClient.clear()
   }

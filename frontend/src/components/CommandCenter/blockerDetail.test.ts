@@ -232,9 +232,29 @@ describe("CommandCenter blockerDetail", () => {
       projectLoads: undefined,
       canManageOverride: false,
     })
-    no(dRes.canMarkComplete || dRes.canGoToPlanGoal || dRes.canArchiveDecision)
+    no(dRes.canMarkComplete || dRes.canArchiveDecision)
+    ok(dRes.canGoToPlanGoal)
+    const unbound = bd.deriveDrawerActionAvailability({
+      kind: "work",
+      workId: "w1",
+      status: "in_progress",
+      canManage: true,
+      planGoalId: null,
+    })
+    equal(unbound.canGoToPlanGoal, true)
+    equal(unbound.canArchiveDecision, false)
+    equal(
+      base.drv("work:w2", { visibleCanvasProjectIds: new Set(["other"]) })
+        .canGoToPlanGoal,
+      false,
+    )
+    equal(
+      base.drv("work:w2", { visibleCanvasProjectIds: new Set(["p1"]) })
+        .canGoToPlanGoal,
+      true,
+    )
     const rows =
-      "work,open,1,pg1,111|work,in_progress,0,pg1,011|work,done,1,pg1,011|work,cancelled,1,,000|project,open,1,pg1,011"
+      "work,open,1,pg1,111|work,in_progress,0,pg1,011|work,done,1,pg1,011|work,cancelled,1,,010|project,open,1,pg1,011"
     for (const r of rows.split("|")) {
       const [kind, status, cm, pg, exp] = r.split(",")
       const a = bd.deriveDrawerActionAvailability({

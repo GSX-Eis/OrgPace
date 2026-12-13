@@ -101,6 +101,7 @@ export function deriveDrawerActionAvailability(opts: {
   status?: string
   canManage: boolean
   planGoalId?: string | null
+  canViewPlanCanvas?: boolean
 }) {
   const hasGoal = Boolean(opts.planGoalId?.trim())
   return {
@@ -108,7 +109,7 @@ export function deriveDrawerActionAvailability(opts: {
       opts.kind !== "project" &&
       Boolean(opts.workId && opts.canManage) &&
       (opts.status === "open" || opts.status === "in_progress"),
-    canGoToPlanGoal: hasGoal,
+    canGoToPlanGoal: opts.canViewPlanCanvas ?? true,
     canArchiveDecision: hasGoal,
   }
 }
@@ -191,6 +192,7 @@ export function deriveBlockerDetail(opts: {
     | readonly ProjectLoadSummaryOut[]
   suggestions?: readonly DispatchSuggestionOut[]
   canManageOverride?: boolean
+  visibleCanvasProjectIds?: ReadonlySet<string>
   untitledWorkLabel?: string
   redactedWorkLabel?: string
 }): BlockerDetailContext | null {
@@ -332,6 +334,9 @@ export function deriveBlockerDetail(opts: {
     status,
     canManage,
     planGoalId,
+    canViewPlanCanvas: opts.visibleCanvasProjectIds
+      ? opts.visibleCanvasProjectIds.has(row.projectId)
+      : true,
   })
   return {
     rowId: row.id,

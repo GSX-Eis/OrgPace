@@ -33,12 +33,12 @@ import {
   type BlockerDrawerMode,
 } from "@/components/CommandCenter/BlockerDetailDrawer"
 import {
+  buildHref,
   COLLAB_TABS,
   type CollabSearchParams,
   type CollabTab,
   type CommandCenterDestination,
   clearContextTarget,
-  collabBackToPlanTarget,
   describeActiveContext,
   filterProjectsByContext,
   type ProjectRouteRef,
@@ -648,6 +648,20 @@ export function CollabWorkbench({
     queryKey: collabKeys.goals(orgId),
     queryFn: async () => (await CollabService.listCollabGoals({ path })).data,
   })
+  const planScopeGoalsQ = useQuery({
+    queryKey: [...collabKeys.goals(orgId), "plan-scope"] as const,
+    queryFn: async () =>
+      (
+        await CollabService.listCollabGoals({
+          path,
+          query: { plan_scope: true },
+        })
+      ).data,
+  })
+  const visibleCanvasProjectIds =
+    planScopeGoalsQ.status === "success" && !planScopeGoalsQ.isFetching
+      ? new Set((planScopeGoalsQ.data ?? []).map((g) => g.id))
+      : new Set<string>()
   const planGoalsQuery = useQuery({
     queryKey: planKeys.tree(orgId),
     queryFn: async () => (await CollabService.listPlanGoals({ path })).data,
@@ -1508,15 +1522,13 @@ export function CollabWorkbench({
         dependencyOutput={dependencyOutput}
         projectLoads={projectLoads}
         suggestions={dispatchSuggestions}
-        onGoToPlanGoal={(planGoalId, projectId) =>
-          goCC(
-            collabBackToPlanTarget({
-              focusedProjectId: projectId,
-              filterPlanGoalId: planGoalId,
-              projects: allGoals,
-              search: sharedSearch,
-            }),
-          )
+        visibleCanvasProjectIds={visibleCanvasProjectIds}
+        onGoToPlanGoal={(_planGoalId, projectId) =>
+          goCC({
+            to: "/plan/goal/$goalId",
+            params: { goalId: projectId },
+            href: buildHref(`/plan/goal/${encodeURIComponent(projectId)}`),
+          })
         }
         onAddWork={(projectId) => {
           setWorkProjectId(projectId)

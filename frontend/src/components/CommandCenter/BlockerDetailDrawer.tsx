@@ -66,6 +66,7 @@ export type BlockerDetailDrawerProps = {
   projectLoads?: Parameters<typeof deriveBlockerDetail>[0]["projectLoads"]
   suggestions?: readonly DispatchSuggestionOut[]
   canManageOverride?: boolean
+  visibleCanvasProjectIds?: ReadonlySet<string>
   requestedSubpanel?: "delay" | "workload" | null
   requestedSubpanelKey?: string
   onMarkComplete?: (workId: string, projectId: string) => void
@@ -667,8 +668,7 @@ export function BlockerDetailDrawer(props: BlockerDetailDrawerProps) {
     const onSw = () => onModeChange("list")
     const onAdd = () => props.onAddWork?.(projectId)
     const onInv = () => props.onInviteMember?.(projectId, workId)
-    const onGoal = () =>
-      planGoalId && props.onGoToPlanGoal?.(planGoalId, projectId)
+    const onGoal = () => props.onGoToPlanGoal?.(planGoalId ?? "", projectId)
     const onArc = () =>
       planGoalId &&
       props.onArchiveDecision?.(projectId, planGoalId, ctx.projectTitle)
@@ -717,7 +717,6 @@ export function BlockerDetailDrawer(props: BlockerDetailDrawerProps) {
             workId &&
             fb("mark-complete", cmpL, onCmp, CheckCircle2, cmpO)}
           {ctx.canGoToPlanGoal &&
-            planGoalId &&
             fb("go-plan-goal", gTxt, onGoal, ExternalLink, GOAL_O)}
           {fb("add-work", tr.c("addWorkBtn"), onAdd, Plus)}
           {fb("invite-member", tr.c("inviteBtn"), onInv, UserPlus)}

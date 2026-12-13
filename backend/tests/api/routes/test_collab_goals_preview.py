@@ -1508,3 +1508,211 @@ def test_binding_does_not_report_session_still_linked_to_other_plan(
         ):
             db.exec(t.__table__.delete().where(c))  # type: ignore[attr-defined]
         db.commit()
+
+
+def test_plan_scope_visibility_and_pending_approver_count(
+    env: _Env, client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    G, W, P, PA = cm.CollabGoal, cm.CollabWork, cm.CollabPatch, cm.CollabPatchApproval
+    CS, WK = cap.CapacitySetting, cap.CapacityWeek
+    pg, pw, pids, oid = u(), u(), list[UUID](), env.oid
+    ea, es = env.refs["emp_a"].eid, env.refs["emp_asub"].eid
+    cs = lambda: db.exec(select(CS).where(CS.org_id == oid)).one()  # noqa: E731
+    row = cs()
+    prev = (row.visibility_mode, row.approval_mode)
+    gg = lambda r, p="/goals", **kw: _get(client, env, r, p, **kw)  # noqa: E731
+    ps = lambda r: {UUID(x["id"]) for x in gg(r, plan_scope=True).json()}  # noqa: E731
+    st = lambda r, g: gg(r, f"/goals/{g}", plan_scope=True).status_code  # noqa: E731
+    cnt = lambda x: (x["pending_approval_count"], x["pending_approver_count"])  # noqa: E731
+    one = lambda r: next(x for x in gg(r, plan_scope=True).json() if x["id"] == str(pg))  # noqa: E731
+    try:
+        for vis in ("department_scoped", "open"):
+            _set_mode(db, oid, enabled=True, vis=vis)
+            assert {UUID(x["id"]) for x in gg("emp_a").json()} >= {
+                env.gid,
+                env.gsub,
+                env.gb,
+            }
+            assert ps("emp_a") == {env.gid} and (
+                st("emp_a", env.gid),
+                st("emp_a", env.gsub),
+                st("emp_a", env.gb),
+            ) == (200, 403, 403)
+            assert ps("owner") == {env.gid, env.gsub} and st("owner", env.gb) == 403
+            assert ps("emp_b1") == {env.gid, env.gb} and ps("admin") >= {
+                env.gid,
+                env.gsub,
+                env.gb,
+            }
+
+        row = cs()
+        row.approval_mode = cap.ApprovalMode.DIRECT_CONSENT
+        db.add(row)
+        au, ou = env.refs["admin"].uid, env.refs["owner"].uid
+        for e in (ea, es):
+            db.add(
+                WK(
+                    org_id=oid,
+                    employee_id=e,
+                    week_start=W1,
+                    other_percent=10,
+                    confirmed_by_user_id=au,
+                )
+            )
+        db.add(
+            G(
+                id=pg,
+                org_id=oid,
+                title="p",
+                target_start=W1,
+                target_end=W1_E,
+                status=cm.GoalStatus.DRAFT,
+                owner_user_id=ou,
+            )
+        )
+        db.flush()
+        db.add(
+            W(
+                id=pw,
+                org_id=oid,
+                goal_id=pg,
+                title="w",
+                window_start=W1,
+                window_end=W1_E,
+            )
+        )
+        db.commit()
+
+        def reject_graph_load(*_a: Any, **_kw: Any) -> Any:
+            raise AssertionError("No unnecessary graph load")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(commit_gate, "_load_graph_multi", reject_graph_load)
+            assert cnt(gg("owner", f"/goals/{pg}", plan_scope=True).json()) == (0, 0)
+
+        pr = _post(
+            client,
+            env,
+            "owner",
+            "/patches",
+            {
+                "goal_id": str(pg),
+                "kind": "propose",
+                "note": "two",
+                "ops": [
+                    {
+                        "op": "upsert_commitment",
+                        "commitment": {
+                            "commitment_id": str(u()),
+                            "person_id": str(e),
+                            "work_id": str(pw),
+                            "allocation_percent": 20,
+                            "start_date": W1.isoformat(),
+                            "end_date": W1_E.isoformat(),
+                            "role_in_work": "execution",
+                        },
+                    }
+                    for e in (ea, es)
+                ],
+            },
+        )
+        assert pr.status_code == 201, pr.text
+        pid = UUID(pr.json()["id"])
+        pids.append(pid)
+
+        def _count_load(fn: Any) -> Any:
+            calls = [0]
+
+            def wrap(*a: Any, **kw: Any) -> Any:
+                calls[0] += 1
+                return fn(*a, **kw)
+
+            return calls, wrap
+
+        with monkeypatch.context() as mp:
+            mp.setattr(commit_gate, "_load_graph_multi", reject_graph_load)
+            res = gg("owner")
+            assert res.status_code == 200
+            g_un = next(x for x in res.json() if x["id"] == str(pg))
+            assert (g_un["pending_approval_count"], g_un["pending_approver_count"]) == (
+                1,
+                0,
+            )
+
+        orig_load = commit_gate._load_graph_multi
+        c1, wrap1 = _count_load(orig_load)
+        with monkeypatch.context() as mp:
+            mp.setattr(commit_gate, "_load_graph_multi", wrap1)
+            for role in ("owner", "admin"):
+                assert cnt(one(role)) == (1, 2)
+            assert st("emp_b1", pg) == 403 and cnt(
+                gg("owner", f"/goals/{pg}", plan_scope=True).json()
+            ) == (1, 2)
+            assert c1 == [3]
+
+        pg_row = db.get_one(G, pg)
+        pg_row.status = cm.GoalStatus.ACTIVE
+        db.add(pg_row)
+        db.commit()
+        assert (
+            st("emp_a", pg) == 200
+            and st("emp_b1", pg) == 403
+            and cnt(one("emp_a")) == (1, 2)
+        )
+        assert (
+            _post(
+                client, env, "emp_a", f"/patches/{pid}/decide", {"decision": "approved"}
+            ).status_code
+            == 200
+        )
+        assert cnt(one("owner")) == (1, 1) and cnt(
+            gg("owner", f"/goals/{pg}", plan_scope=True).json()
+        ) == (1, 1)
+
+        for idx in range(4):
+            w_op = {
+                "op": "add_work",
+                "work": {
+                    "work_id": str(u()),
+                    "goal_id": str(pg),
+                    "title": f"extra-{idx}",
+                    "deliverable": f"d-{idx}",
+                    "window_start": W1.isoformat(),
+                    "window_end": W1_E.isoformat(),
+                    "work_kind": "execution",
+                },
+            }
+            ep = _post(
+                client,
+                env,
+                "emp_asub",
+                "/patches",
+                {
+                    "goal_id": str(pg),
+                    "kind": "propose",
+                    "note": f"n{idx}",
+                    "ops": [w_op],
+                },
+            )
+            assert ep.status_code == 201, ep.text
+            pids.append(UUID(ep.json()["id"]))
+        c5, wrap5 = _count_load(orig_load)
+        with monkeypatch.context() as mp:
+            mp.setattr(commit_gate, "_load_graph_multi", wrap5)
+            assert cnt(one("owner")) == (5, 2) and c5 == [1]
+    finally:
+        db.rollback()
+        row = cs()
+        row.visibility_mode, row.approval_mode = prev
+        db.add(row)
+        wk_c = (
+            (WK.org_id == oid)
+            & (WK.week_start == W1)
+            & col(WK.employee_id).in_([ea, es])
+        )
+        qs = (
+            [(PA, col(PA.patch_id).in_(pids)), (P, col(P.id).in_(pids))] if pids else []
+        )
+        for tbl, cond in [*qs, (W, W.goal_id == pg), (G, G.id == pg), (WK, wk_c)]:
+            db.exec(tbl.__table__.delete().where(cond))  # type: ignore[attr-defined]
+        db.commit()
