@@ -615,6 +615,7 @@
     "checkBlockedMsg": "{{count}} work item(s) exceed 100% load. Swap or reduce weekly days before sending.",
     "checkSprintMsg": "{{count}} work item(s) exceed 70%. Confirm \"Use sprint quota\" in the drawer first.",
     "checkReadyMsg": "Checks passed and ready to send (confirmation dialog coming next).",
-    "checkReadyWithGapMsg": "{{count}} work item(s) still unassigned; checks passed and ready to send."
+    "checkReadyWithGapMsg": "{{count}} work item(s) still unassigned; checks passed and ready to send.",
+    "checkMissingAssessmentsMsg": "Availability checks are still loading or failed; try again shortly."
   }
 }

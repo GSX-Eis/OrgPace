@@ -615,6 +615,7 @@
     "checkBlockedMsg": "有 {{count}} 项工作负荷超过 100%，请先换人或减少每周天数后再发出。",
     "checkSprintMsg": "有 {{count}} 项工作超过 70%，请在换人抽屉勾选「用赶工额度」后再发出。",
     "checkReadyMsg": "检查通过，可以发出（发出确认弹窗将在下一步接入）。",
-    "checkReadyWithGapMsg": "有 {{count}} 项工作暂缺人；检查通过，可以先发出。"
+    "checkReadyWithGapMsg": "有 {{count}} 项工作暂缺人；检查通过，可以先发出。",
+    "checkMissingAssessmentsMsg": "负荷数据仍在加载或获取失败，请稍后再检查。"
   }
 }

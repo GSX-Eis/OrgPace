@@ -14,7 +14,6 @@ import { toast } from "sonner"
 import {
   type AvailablePersonOut,
   CollabService,
-  type GoalDetail,
   type GoalPatchInput,
   type GoalStageOut,
   type GoalSummary,
@@ -34,11 +33,22 @@ import { WorkspacePage } from "@/components/Common/WorkbenchPrimitives"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { CandidateSwapDrawer } from "./CandidateSwapDrawer"
 import * as H from "./planCanvasHelpers"
 import { StageColumn } from "./StageColumn"
 
+const S = {
+  box: "space-y-2 rounded-lg border border-surface-border bg-surface p-4",
+  row: "flex flex-wrap items-center gap-2",
+  btn: "rounded border px-2 py-1 text-xs hover:bg-muted",
+  inSm: "h-7 w-32 rounded border px-1 text-xs",
+  pool: "space-y-1.5 rounded-lg border border-surface-border bg-surface p-3",
+  chip: "inline-flex cursor-grab items-center gap-1.5 rounded-full border border-border bg-background py-1 pr-2.5 pl-1 text-xs hover:border-blue-400 active:cursor-grabbing",
+  av: "flex size-4 items-center justify-center rounded-full bg-indigo-100 text-[10px] font-medium text-indigo-800",
+  hint: "flex items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50/70 px-3 py-2 text-xs text-violet-900",
+  emp: "space-y-3 rounded-lg border border-dashed border-surface-border bg-surface p-6 text-center text-xs text-muted-foreground",
+  addS: "flex shrink-0 items-center justify-center rounded-lg border border-dashed border-border px-3 py-4 text-xs text-muted-foreground hover:border-blue-400 hover:text-foreground lg:w-14 lg:flex-col",
+}
 const TONE_CLS: Record<H.PlanStatusBadge["tone"], string> = {
   neutral: "border-border bg-muted text-muted-foreground",
   amber: "border-amber-200 bg-amber-100/80 text-amber-900",
@@ -49,13 +59,14 @@ const TONE_CLS: Record<H.PlanStatusBadge["tone"], string> = {
 export function PlanStatusBadgeView({ goal }: { goal: GoalSummary }) {
   const { t } = useTranslation()
   const b = H.deriveGoalStatusBadge(goal)
+  const label = b.count != null ? t(b.key, { count: b.count }) : t(b.key)
   return (
     <Badge
       variant="outline"
       className={TONE_CLS[b.tone]}
       data-testid={`plan-status-badge-${goal.id}`}
     >
-      {b.count != null ? t(b.key, { count: b.count }) : t(b.key)}
+      {label}
     </Badge>
   )
 }
@@ -72,7 +83,7 @@ export function PlanCanvasShell({
   const { t } = useTranslation()
   const qc = useQueryClient()
   const [selectedWorkId, setSelectedWorkId] = useState<string | null>(null)
-  const [undoStack, setUndoStack] = useState<GoalDetail[]>([])
+  const [undoStack, setUndoStack] = useState<H.UndoEntry[]>([])
   const [editMode, setEditMode] = useState<"title" | "dates" | null>(null)
   const [titleVal, setTitleVal] = useState("")
   const [startVal, setStartVal] = useState("")
@@ -104,15 +115,16 @@ export function PlanCanvasShell({
       body,
     }: {
       body: GoalPatchInput
-      prevSnapshot?: GoalDetail
+      undoEntry?: H.UndoEntry
+      isUndo?: boolean
     }) =>
       CollabService.updateCollabGoal({
         path: { org_id: orgId, goal_id: goalId },
         body,
       }).then((r) => r.data),
     onSuccess: async (_u, v) => {
-      if (v.prevSnapshot)
-        setUndoStack((s) => [...s.slice(-19), v.prevSnapshot!])
+      if (v.isUndo) setUndoStack((s) => s.slice(0, -1))
+      else if (v.undoEntry) setUndoStack((s) => [...s.slice(-19), v.undoEntry!])
       await Promise.all([
         qc.invalidateQueries({ queryKey: collabKeys.goal(orgId, goalId) }),
         qc.invalidateQueries({ queryKey: collabKeys.goals(orgId) }),
@@ -180,7 +192,10 @@ export function PlanCanvasShell({
 
   const mutateWithUndo = (body: GoalPatchInput) => {
     if (editable && !patchMut.isPending)
-      patchMut.mutate({ body, prevSnapshot: detail })
+      patchMut.mutate({
+        body: { expected_revision: detail.revision, ...body },
+        undoEntry: H.buildUndoEntry(detail, body),
+      })
   }
 
   const materialize = (st: GoalStageOut, sid: string) => ({
@@ -203,11 +218,21 @@ export function PlanCanvasShell({
           .map((w) => H.toWorkUpsert(w, { parent_work_id: sid })),
   })
 
+  const patchWork = (
+    w: GoalWorkOut,
+    over: Parameters<typeof H.toWorkUpsert>[1],
+  ) => mutateWithUndo({ upsert_works: [H.toWorkUpsert(w, over)] })
+
   const handleSaveStage = (
     stIn: StageUpsertInput & { rawId?: string | null },
     extend = false,
   ) => {
     const sid = stIn.rawId || H.newLocalNodeId()
+    const old = stIn.rawId ? stages.find((s) => s.stage.id === sid) : undefined
+    const mv =
+      old &&
+      (old.stage.window_start !== stIn.window_start ||
+        old.stage.window_end !== stIn.window_end)
     mutateWithUndo({
       extend_project_dates: extend,
       upsert_stages: [
@@ -222,21 +247,26 @@ export function PlanCanvasShell({
       ],
       upsert_works: !stIn.rawId
         ? materialize(stIn as GoalStageOut, sid).reparent
-        : [],
+        : mv
+          ? old.works
+              .filter((w) => H.workFollowsStage(w, old.stage))
+              .map((w) =>
+                H.toWorkUpsert(w, {
+                  window_start: stIn.window_start,
+                  window_end: stIn.window_end,
+                }),
+              )
+          : [],
     })
   }
 
   const handleDropPerson = (w: GoalWorkOut, pid: string, pnm: string) =>
-    mutateWithUndo({
-      upsert_works: [
-        H.toWorkUpsert(w, {
-          allocation_percent: w.allocation_percent ?? 20,
-          draft_spec: H.buildAssigneeDraftSpec(w.draft_spec, {
-            employee_id: pid,
-            display_name: pnm,
-          }),
-        }),
-      ],
+    patchWork(w, {
+      allocation_percent: w.allocation_percent ?? 20,
+      draft_spec: H.buildAssigneeDraftSpec(w.draft_spec, {
+        employee_id: pid,
+        display_name: pnm,
+      }),
     })
 
   const handleSelectCandidate = (
@@ -247,22 +277,20 @@ export function PlanCanvasShell({
       windowStart: string
       windowEnd: string
       sprintConfirmed: boolean
+      followStage: boolean
     },
   ) =>
-    mutateWithUndo({
-      upsert_works: [
-        H.toWorkUpsert(w, {
-          allocation_percent: o.allocationPercent,
-          window_start: o.windowStart,
-          window_end: o.windowEnd,
-          draft_spec: H.buildAssigneeDraftSpec(w.draft_spec, {
-            employee_id: c.employee_id,
-            display_name: c.display_name,
-            default_mentor: c.default_mentor,
-            sprint_quota_confirmed: o.sprintConfirmed,
-          }),
-        }),
-      ],
+    patchWork(w, {
+      allocation_percent: o.allocationPercent,
+      window_start: o.windowStart,
+      window_end: o.windowEnd,
+      draft_spec: H.buildAssigneeDraftSpec(w.draft_spec, {
+        employee_id: c.employee_id,
+        display_name: c.display_name,
+        default_mentor: c.default_mentor,
+        sprint_quota_confirmed: o.sprintConfirmed,
+        follow_stage: o.followStage,
+      }),
     })
 
   const handleQuickAssignPool = (p: AvailablePersonOut) => {
@@ -270,10 +298,7 @@ export function PlanCanvasShell({
       selectedPair?.work ??
       stages
         .flatMap((s) => s.works)
-        .find(
-          (w) =>
-            !((w.draft_spec ?? {}) as Record<string, unknown>).candidate_id,
-        )
+        .find((w) => !H.resolveDraftAssignees(w).length)
     if (!target) {
       toast.info(t("collab.planCanvas.availablePoolAssignHint"))
       return
@@ -283,50 +308,91 @@ export function PlanCanvasShell({
   }
 
   const handleCheckAndSend = () => {
-    const r = H.validateDraftSendReadiness(detail.works ?? [], assessments)
+    const availReady =
+      !availQ.isPending && !availQ.isError && Boolean(availQ.data)
+    const r = H.validateDraftSendReadiness(
+      detail.works ?? [],
+      availQ.data?.work_assessments,
+      availReady,
+    )
+    if (r.missingAssessments.length)
+      return void toast.error(t("collab.planCanvas.checkMissingAssessmentsMsg"))
     const blk = r.blockedWorks[0] ?? r.unconfirmedSprintWorks[0]
     if (blk) {
+      const k = r.blockedWorks.length
+        ? "collab.planCanvas.checkBlockedMsg"
+        : "collab.planCanvas.checkSprintMsg"
       toast.error(
-        t(
-          r.blockedWorks.length
-            ? "collab.planCanvas.checkBlockedMsg"
-            : "collab.planCanvas.checkSprintMsg",
-          {
-            count: r.blockedWorks.length || r.unconfirmedSprintWorks.length,
-          },
-        ),
+        t(k, {
+          count: r.blockedWorks.length || r.unconfirmedSprintWorks.length,
+        }),
       )
-      setSelectedWorkId(blk.id)
-      return
+      return setSelectedWorkId(blk.id)
     }
-    toast.success(
-      r.unassignedWorks.length
-        ? t("collab.planCanvas.checkReadyWithGapMsg", {
-            count: r.unassignedWorks.length,
-          })
-        : t("collab.planCanvas.checkReadyMsg"),
-    )
+    const okMsg = r.unassignedWorks.length
+      ? t("collab.planCanvas.checkReadyWithGapMsg", {
+          count: r.unassignedWorks.length,
+        })
+      : t("collab.planCanvas.checkReadyMsg")
+    toast.success(okMsg)
   }
 
-  const addStage = () =>
+  const addStage = () => {
+    const { window_start, window_end } = H.nextStageDefaultDates(
+      stages,
+      detail.target_start,
+      detail.target_end,
+    )
     mutateWithUndo({
+      extend_project_dates: window_end > detail.target_end,
       upsert_stages: [
         {
           id: H.newLocalNodeId(),
           title: `${t("collab.planCanvas.newStageDefaultTitle")} ${stages.length + 1}`,
           stage_goal: "",
-          window_start: detail.target_start,
-          window_end: detail.target_end,
+          window_start,
+          window_end,
           sort_order: stages.length,
         },
       ],
     })
+  }
 
   const saveTitle = () => {
     if (!titleVal.trim()) return
     setEditMode(null)
     mutateWithUndo({ title: titleVal.trim() })
   }
+
+  const addWorkOnStage = (st: GoalStageOut, ttl: string) => {
+    const sid = st.id ?? H.newLocalNodeId()
+    const m = materialize(st, sid)
+    mutateWithUndo({
+      upsert_stages: m.upsert_stages,
+      upsert_works: [
+        ...m.reparent,
+        {
+          id: H.newLocalNodeId(),
+          parent_work_id: sid,
+          title: ttl,
+          deliverable: "",
+          window_start: st.window_start,
+          window_end: st.window_end,
+          sort_order: (detail.works ?? []).length,
+          allocation_percent: 20,
+        },
+      ],
+    })
+  }
+
+  const toggleMentor = (w: GoalWorkOut, chk: boolean) =>
+    patchWork(w, {
+      draft_spec: H.buildMentorToggleDraftSpec(
+        w.draft_spec,
+        chk,
+        assessments[w.id]?.default_mentor,
+      ),
+    })
 
   const pool = availQ.data?.people ?? []
 
@@ -345,22 +411,18 @@ export function PlanCanvasShell({
           {t("collab.planCanvas.openSchedule")}
         </Button>
       </div>
-      <header className="space-y-2 rounded-lg border border-surface-border bg-surface p-4">
-        <div className="flex flex-wrap items-center gap-2">
+      <header className={S.box}>
+        <div className={S.row}>
           {editMode === "title" && editable ? (
             <div className="flex items-center gap-1">
-              <Input
+              <input
                 value={titleVal}
                 data-testid="plan-title-input"
-                className="h-8 w-56 text-sm font-semibold"
+                className="h-8 w-56 rounded border px-2 text-sm font-semibold"
                 onChange={(e) => setTitleVal(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && saveTitle()}
               />
-              <button
-                type="button"
-                onClick={saveTitle}
-                className="rounded p-1 hover:bg-muted"
-              >
+              <button type="button" onClick={saveTitle} className={S.btn}>
                 <Check aria-hidden="true" className="size-3.5" />
               </button>
             </div>
@@ -370,11 +432,11 @@ export function PlanCanvasShell({
                 <button
                   type="button"
                   data-testid="plan-title-edit-btn"
+                  className="hover:text-blue-700"
                   onClick={() => {
                     setTitleVal(detail.title)
                     setEditMode("title")
                   }}
-                  className="hover:text-blue-700"
                 >
                   {detail.title}
                 </button>
@@ -386,29 +448,32 @@ export function PlanCanvasShell({
           <PlanStatusBadgeView goal={detail} />
           {editMode === "dates" && editable ? (
             <div className="flex items-center gap-1">
-              <Input
-                type="date"
-                value={startVal}
-                data-testid="plan-project-start-input"
-                className="h-7 w-32 text-xs"
-                onChange={(e) => setStartVal(e.target.value)}
-              />
-              <Input
-                type="date"
-                value={endVal}
-                data-testid="plan-project-end-input"
-                className="h-7 w-32 text-xs"
-                onChange={(e) => setEndVal(e.target.value)}
-              />
+              {[
+                { k: "start", v: startVal, s: setStartVal },
+                { k: "end", v: endVal, s: setEndVal },
+              ].map((d) => (
+                <input
+                  key={d.k}
+                  type="date"
+                  value={d.v}
+                  data-testid={`plan-project-${d.k}-input`}
+                  className={S.inSm}
+                  onChange={(e) => d.s(e.target.value)}
+                />
+              ))}
               <button
                 type="button"
                 data-testid="plan-project-dates-save"
+                className={S.btn}
                 onClick={() => {
-                  if (!startVal || !endVal || endVal < startVal) return
-                  setEditMode(null)
-                  mutateWithUndo({ target_start: startVal, target_end: endVal })
+                  if (startVal && endVal && endVal >= startVal) {
+                    setEditMode(null)
+                    mutateWithUndo({
+                      target_start: startVal,
+                      target_end: endVal,
+                    })
+                  }
                 }}
-                className="rounded border px-2 py-1 text-xs hover:bg-muted"
               >
                 <Check aria-hidden="true" className="size-3" />
               </button>
@@ -419,13 +484,14 @@ export function PlanCanvasShell({
                 type="button"
                 disabled={!editable}
                 data-testid="plan-project-dates-btn"
-                onClick={() => {
-                  if (!editable) return
-                  setStartVal(detail.target_start)
-                  setEndVal(detail.target_end)
-                  setEditMode("dates")
-                }}
                 className={editable ? "hover:underline" : undefined}
+                onClick={() => {
+                  if (editable) {
+                    setStartVal(detail.target_start)
+                    setEndVal(detail.target_end)
+                    setEditMode("dates")
+                  }
+                }}
               >
                 {H.formatPlanDateRange(detail.target_start, detail.target_end)}
               </button>
@@ -435,30 +501,31 @@ export function PlanCanvasShell({
           )}
           {editable && (
             <div className="ml-auto flex items-center gap-1.5">
-              <Button
+              <button
                 type="button"
-                size="sm"
-                variant="outline"
                 disabled={!undoStack.length || patchMut.isPending}
                 data-testid="plan-undo-btn"
+                className={`${S.btn} inline-flex items-center disabled:opacity-50`}
                 onClick={() => {
-                  const prev = undoStack[undoStack.length - 1]
-                  if (!prev || patchMut.isPending) return
-                  setUndoStack((s) => s.slice(0, -1))
-                  patchMut.mutate({ body: H.buildGoalUndoPatch(detail, prev) })
+                  const p = undoStack[undoStack.length - 1]
+                  if (p && !patchMut.isPending)
+                    patchMut.mutate({
+                      body: H.buildGoalUndoPatch(detail, p),
+                      isUndo: true,
+                    })
                 }}
               >
                 <Undo2 aria-hidden="true" className="mr-1 size-3.5" />
                 {t("collab.planCanvas.undoBtn")}
-              </Button>
-              <Button
+              </button>
+              <button
                 type="button"
-                size="sm"
                 data-testid="plan-check-send-btn"
                 onClick={handleCheckAndSend}
+                className="rounded bg-primary px-2.5 py-1 text-xs text-primary-foreground"
               >
                 {t("collab.planCanvas.checkAndSendBtn")}
-              </Button>
+              </button>
             </div>
           )}
         </div>
@@ -467,108 +534,67 @@ export function PlanCanvasShell({
         )}
       </header>
       {editable && (
-        <div className="flex items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50/70 px-3 py-2 text-xs text-violet-900">
+        <div className={S.hint}>
           <Sparkles aria-hidden="true" className="size-3.5 shrink-0" />
           <span>{t("collab.planCanvas.canvasHint")}</span>
         </div>
       )}
       <div className="flex flex-col gap-3 lg:flex-row lg:items-start">
         <div className="min-w-0 flex-1 space-y-3">
-          {stages.length === 0 ? (
-            <div
-              data-testid="plan-canvas-empty-stages"
-              className="space-y-3 rounded-lg border border-dashed border-surface-border bg-surface p-6 text-center text-xs text-muted-foreground"
-            >
-              <p>{t("collab.planCanvas.emptyStages")}</p>
-              {editable && (
+          {(() => {
+            const addLbl = t("collab.planCanvas.addStageBtn").replace(
+              /^＋\s*/,
+              "",
+            )
+            const addBtn = (cls: string, ic: string) =>
+              editable && (
                 <button
                   type="button"
                   data-testid="plan-add-stage-btn"
                   onClick={addStage}
-                  className="inline-flex items-center gap-1 rounded border px-2.5 py-1 text-xs hover:bg-muted"
+                  className={cls}
                 >
-                  <Plus aria-hidden="true" className="size-3.5" />
-                  {t("collab.planCanvas.addStageBtn").replace(/^＋\s*/, "")}
+                  <Plus aria-hidden="true" className={ic} />
+                  <span>{addLbl}</span>
                 </button>
-              )}
-            </div>
-          ) : (
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-stretch">
-              <div
-                data-testid="plan-canvas-board"
-                className="grid flex-1 grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3"
-              >
-                {stages.map(({ stage, works }, idx) => (
-                  <StageColumn
-                    key={stage.id ?? `implicit-${idx}`}
-                    stage={stage}
-                    stageIndex={idx}
-                    works={works}
-                    commitmentsByWorkId={commitmentsByWorkId}
-                    assessments={assessments}
-                    projectStart={detail.target_start}
-                    projectEnd={detail.target_end}
-                    editable={editable}
-                    selectedWorkId={selectedWorkId}
-                    onSaveStage={handleSaveStage}
-                    onSelectWork={setSelectedWorkId}
-                    onDropPerson={handleDropPerson}
-                    onToggleMentor={(w, chk) =>
-                      mutateWithUndo({
-                        upsert_works: [
-                          H.toWorkUpsert(w, {
-                            draft_spec: H.buildMentorToggleDraftSpec(
-                              w.draft_spec,
-                              chk,
-                              assessments[w.id]?.default_mentor,
-                            ),
-                          }),
-                        ],
-                      })
-                    }
-                    onAddWork={(st, ttl) => {
-                      const sid = st.id ?? H.newLocalNodeId()
-                      const m = materialize(st, sid)
-                      mutateWithUndo({
-                        upsert_stages: m.upsert_stages,
-                        upsert_works: [
-                          ...m.reparent,
-                          {
-                            id: H.newLocalNodeId(),
-                            parent_work_id: sid,
-                            title: ttl,
-                            deliverable: "",
-                            window_start: st.window_start,
-                            window_end: st.window_end,
-                            sort_order: (detail.works ?? []).length,
-                            allocation_percent: 20,
-                          },
-                        ],
-                      })
-                    }}
-                  />
-                ))}
+              )
+            return stages.length === 0 ? (
+              <div data-testid="plan-canvas-empty-stages" className={S.emp}>
+                <p>{t("collab.planCanvas.emptyStages")}</p>
+                {addBtn(`${S.btn} inline-flex items-center gap-1`, "size-3.5")}
               </div>
-              {editable && (
-                <button
-                  type="button"
-                  data-testid="plan-add-stage-btn"
-                  onClick={addStage}
-                  className="flex shrink-0 items-center justify-center rounded-lg border border-dashed border-border px-3 py-4 text-xs text-muted-foreground hover:border-blue-400 hover:text-foreground lg:w-14 lg:flex-col"
+            ) : (
+              <div className="flex flex-col gap-3 lg:flex-row lg:items-stretch">
+                <div
+                  data-testid="plan-canvas-board"
+                  className="grid flex-1 grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3"
                 >
-                  <Plus aria-hidden="true" className="size-4" />
-                  <span>
-                    {t("collab.planCanvas.addStageBtn").replace(/^＋\s*/, "")}
-                  </span>
-                </button>
-              )}
-            </div>
-          )}
+                  {stages.map(({ stage, works }, idx) => (
+                    <StageColumn
+                      key={stage.id ?? `implicit-${idx}`}
+                      stage={stage}
+                      stageIndex={idx}
+                      works={works}
+                      commitmentsByWorkId={commitmentsByWorkId}
+                      assessments={assessments}
+                      projectStart={detail.target_start}
+                      projectEnd={detail.target_end}
+                      editable={editable}
+                      selectedWorkId={selectedWorkId}
+                      onSaveStage={handleSaveStage}
+                      onSelectWork={setSelectedWorkId}
+                      onDropPerson={handleDropPerson}
+                      onToggleMentor={toggleMentor}
+                      onAddWork={addWorkOnStage}
+                    />
+                  ))}
+                </div>
+                {addBtn(S.addS, "size-4")}
+              </div>
+            )
+          })()}
           {editable && (
-            <section
-              data-testid="plan-available-pool"
-              className="space-y-1.5 rounded-lg border border-surface-border bg-surface p-3"
-            >
+            <section data-testid="plan-available-pool" className={S.pool}>
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="text-muted-foreground">
                   {t("collab.planCanvas.availablePoolTitle")}
@@ -586,16 +612,10 @@ export function PlanCanvasShell({
               ) : (
                 <div className="flex flex-wrap gap-1.5">
                   {pool.map((p) => {
+                    const cap = Math.max(1, p.regular_cap_percent ?? 70)
                     const pct = Math.min(
                       100,
-                      Math.max(
-                        10,
-                        Math.round(
-                          (p.free_percent /
-                            Math.max(1, p.regular_cap_percent ?? 70)) *
-                            100,
-                        ),
-                      ),
+                      Math.max(10, Math.round((p.free_percent / cap) * 100)),
                     )
                     const tip = [
                       t("collab.planCanvas.freeDaysBadge", {
@@ -609,6 +629,10 @@ export function PlanCanvasShell({
                     ]
                       .filter(Boolean)
                       .join(" · ")
+                    const pay = JSON.stringify({
+                      employee_id: p.employee_id,
+                      display_name: p.display_name,
+                    })
                     return (
                       <button
                         key={p.employee_id}
@@ -616,19 +640,16 @@ export function PlanCanvasShell({
                         draggable
                         title={tip}
                         data-testid={`plan-pool-person-${p.employee_id}`}
+                        className={S.chip}
+                        onClick={() => handleQuickAssignPool(p)}
                         onDragStart={(e) =>
                           e.dataTransfer.setData(
                             "application/x-orgpace-person",
-                            JSON.stringify({
-                              employee_id: p.employee_id,
-                              display_name: p.display_name,
-                            }),
+                            pay,
                           )
                         }
-                        onClick={() => handleQuickAssignPool(p)}
-                        className="inline-flex cursor-grab items-center gap-1.5 rounded-full border border-border bg-background py-1 pr-2.5 pl-1 text-xs hover:border-blue-400 active:cursor-grabbing"
                       >
-                        <span className="flex size-4 items-center justify-center rounded-full bg-indigo-100 text-[10px] font-medium text-indigo-800">
+                        <span className={S.av}>
                           {p.display_name.slice(0, 1)}
                         </span>
                         <span>{p.display_name}</span>
@@ -659,14 +680,14 @@ export function PlanCanvasShell({
               handleSelectCandidate(selectedPair.work, c, opts)
             }
             onUpdateWorkSchedule={(o) =>
-              mutateWithUndo({
-                upsert_works: [
-                  H.toWorkUpsert(selectedPair.work, {
-                    allocation_percent: o.allocationPercent,
-                    window_start: o.windowStart,
-                    window_end: o.windowEnd,
-                  }),
-                ],
+              patchWork(selectedPair.work, {
+                allocation_percent: o.allocationPercent,
+                window_start: o.windowStart,
+                window_end: o.windowEnd,
+                draft_spec: H.buildScheduleDraftSpec(
+                  selectedPair.work.draft_spec,
+                  o.followStage,
+                ),
               })
             }
           />

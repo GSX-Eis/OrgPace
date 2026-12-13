@@ -193,10 +193,91 @@ export const isStageOutOfBounds = (
   ps: string,
   pe: string,
 ) => s.window_start < ps || s.window_end > pe
-export const newLocalNodeId = () =>
-  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-    ? crypto.randomUUID()
-    : `${Date.now().toString(16).padStart(8, "0")}-0000-4000-8000-${Math.random().toString(16).slice(2, 14).padEnd(12, "0")}`
+export function newLocalNodeId(): string {
+  if (typeof crypto !== "undefined") {
+    if (typeof crypto.randomUUID === "function") return crypto.randomUUID()
+    if (typeof crypto.getRandomValues === "function") {
+      const b = crypto.getRandomValues(new Uint8Array(16))
+      b[6] = (b[6]! & 0x0f) | 0x40
+      b[8] = (b[8]! & 0x3f) | 0x80
+      const h = Array.from(b, (v) => v.toString(16).padStart(2, "0")).join("")
+      return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+    }
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0
+    return (c === "x" ? r : (r & 0x3) | 0x8).toString(16)
+  })
+}
+
+export function addDaysIso(iso: string, days: number): string {
+  const dt = new Date(`${iso}T00:00:00Z`)
+  dt.setUTCDate(dt.getUTCDate() + days)
+  return dt.toISOString().slice(0, 10)
+}
+
+export function nextStageDefaultDates(
+  stages: readonly { stage: GoalStageOut }[],
+  projectStart: string,
+  projectEnd: string,
+) {
+  if (!stages.length)
+    return { window_start: projectStart, window_end: projectEnd }
+  const start = addDaysIso(stages[stages.length - 1]!.stage.window_end, 1)
+  return {
+    window_start: start,
+    window_end: projectEnd >= start ? projectEnd : start,
+  }
+}
+
+export function workFollowsStage(w: GoalWorkOut, stage: GoalStageOut): boolean {
+  const sp = (w.draft_spec ?? {}) as Record<string, unknown>
+  if (typeof sp.follow_stage === "boolean") return sp.follow_stage
+  return (
+    w.window_start === stage.window_start && w.window_end === stage.window_end
+  )
+}
+
+export function resolveDraftAssignees(
+  w: GoalWorkOut,
+  assessment?: WorkDraftAssessmentOut,
+) {
+  const sp = (w.draft_spec ?? {}) as Record<string, unknown>
+  const out: {
+    employee_id?: string
+    display_name?: string
+    redacted?: boolean
+  }[] = []
+  const seen = new Set<string>()
+  const cid = typeof sp.candidate_id === "string" ? sp.candidate_id : null
+  const cname =
+    assessment?.candidate_name ??
+    (typeof sp.candidate_name === "string" ? sp.candidate_name : undefined)
+  if (cid && cname) {
+    out.push({ employee_id: cid, display_name: cname })
+    seen.add(cid)
+  }
+  for (const raw of Array.isArray(sp.assignments) ? sp.assignments : []) {
+    if (!raw || typeof raw !== "object") continue
+    const r = raw as Record<string, unknown>
+    const eid = typeof r.employee_id === "string" ? r.employee_id : undefined
+    if (eid && seen.has(eid)) continue
+    if (eid) seen.add(eid)
+    const fnm =
+      assessment?.candidate_id === eid || (cid === null && !out.length)
+        ? assessment?.candidate_name
+        : undefined
+    out.push({
+      employee_id: eid,
+      display_name:
+        (typeof r.employee_name === "string" ? r.employee_name : fnm) ??
+        eid?.slice(0, 6),
+      redacted: r.person_redacted === true,
+    })
+  }
+  if (!out.length && sp.person_redacted === true) out.push({ redacted: true })
+  return out
+}
 
 export const toWorkUpsert = (
   w: GoalWorkOut,
@@ -246,6 +327,7 @@ export function buildAssigneeDraftSpec(
     display_name: string
     default_mentor?: MentorRecommendationOut | null
     sprint_quota_confirmed?: boolean
+    follow_stage?: boolean
   },
 ): Record<string, unknown> {
   const next = stripKeys(prevSpec, [
@@ -254,14 +336,36 @@ export function buildAssigneeDraftSpec(
     "person_redacted",
     "sprint_quota_confirmed",
   ])
+  if (Array.isArray(next.assignments)) {
+    const kept = next.assignments.filter(
+      (r) =>
+        r &&
+        typeof r === "object" &&
+        typeof (r as Record<string, unknown>).role_in_work === "string" &&
+        (r as Record<string, unknown>).role_in_work !== "execution",
+    )
+    if (kept.length) next.assignments = kept
+    else delete next.assignments
+  }
   next.candidate_id = c.employee_id
   next.candidate_name = c.display_name
   if (c.sprint_quota_confirmed) next.sprint_quota_confirmed = true
+  if (typeof c.follow_stage === "boolean") next.follow_stage = c.follow_stage
   if (c.default_mentor)
     Object.assign(next, mentorPatch(c.default_mentor), {
       mentor_checked: c.default_mentor.mentor_checked ?? true,
     })
   return next
+}
+
+export function buildScheduleDraftSpec(
+  prevSpec: Record<string, unknown> | null | undefined,
+  followStage: boolean,
+): Record<string, unknown> {
+  return {
+    ...stripKeys(prevSpec, ["sprint_quota_confirmed"]),
+    follow_stage: followStage,
+  }
 }
 
 export function buildMentorToggleDraftSpec(
@@ -274,28 +378,62 @@ export function buildMentorToggleDraftSpec(
   return { ...(prevSpec ?? {}), ...mentorPatch(mentor), mentor_checked: true }
 }
 
+export interface UndoEntry {
+  prev: GoalDetail
+  createdS: string[]
+  createdW: string[]
+  sIds: string[]
+  wIds: string[]
+}
+
+const idList = (arr: readonly { id?: string | null }[] | undefined) =>
+  (arr ?? []).map((x) => x.id).filter((i): i is string => Boolean(i))
+
+export function buildUndoEntry(
+  prev: GoalDetail,
+  body: GoalPatchInput,
+): UndoEntry {
+  const ps = new Set(idList(prev.stages))
+  const pw = new Set(
+    (prev.works ?? []).filter((w) => !w.is_stage).map((w) => w.id),
+  )
+  const us = idList(body.upsert_stages)
+  const uw = idList(body.upsert_works)
+  return {
+    prev,
+    createdS: us.filter((i) => !ps.has(i)),
+    createdW: uw.filter((i) => !pw.has(i)),
+    sIds: us.filter((i) => ps.has(i)),
+    wIds: uw.filter((i) => pw.has(i)),
+  }
+}
+
 export function buildGoalUndoPatch(
   cur: GoalDetail,
-  snap: GoalDetail,
+  raw: GoalDetail | UndoEntry,
 ): GoalPatchInput {
-  const sIds = new Set((snap.stages ?? []).map((s) => s.id).filter(Boolean))
-  const wIds = new Set(
-    (snap.works ?? []).filter((w) => !w.is_stage).map((w) => w.id),
+  const e = "prev" in raw ? raw : null
+  const snap = e ? e.prev : (raw as GoalDetail)
+  const curS = new Set(idList(cur.stages))
+  const curW = new Set(
+    (cur.works ?? []).filter((w) => !w.is_stage).map((w) => w.id),
   )
+  const sAllow = e ? new Set(e.sIds) : null
+  const wAllow = e ? new Set(e.wIds) : null
   return {
     title: snap.title,
     description: snap.description,
     target_start: snap.target_start,
     target_end: snap.target_end,
+    expected_revision: cur.revision,
     extend_project_dates: true,
-    delete_stage_ids: (cur.stages ?? [])
-      .map((s) => s.id)
-      .filter((id): id is string => Boolean(id) && !sIds.has(id)),
-    delete_work_ids: (cur.works ?? [])
-      .filter((w) => !w.is_stage && !wIds.has(w.id))
-      .map((w) => w.id),
+    delete_stage_ids: e ? e.createdS.filter((i) => curS.has(i)) : [],
+    delete_work_ids: e ? e.createdW.filter((i) => curW.has(i)) : [],
     upsert_stages: (snap.stages ?? [])
-      .filter((s): s is GoalStageOut & { id: string } => Boolean(s.id))
+      .filter(
+        (s): s is GoalStageOut & { id: string } =>
+          Boolean(s.id) && (!sAllow || sAllow.has(s.id ?? "")),
+      )
       .map((s, idx) => ({
         id: s.id,
         title: s.title,
@@ -305,29 +443,37 @@ export function buildGoalUndoPatch(
         sort_order: s.sort_order ?? idx,
       })),
     upsert_works: (snap.works ?? [])
-      .filter((w) => !w.is_stage)
+      .filter((w) => !w.is_stage && (!wAllow || wAllow.has(w.id)))
       .map((w) => toWorkUpsert(w)),
   }
 }
 
 export function validateDraftSendReadiness(
   works: readonly GoalWorkOut[],
-  assessments: Record<string, WorkDraftAssessmentOut>,
+  assessments: Record<string, WorkDraftAssessmentOut> | undefined,
+  availReady = true,
 ) {
-  const blockedWorks: GoalWorkOut[] = [],
-    unconfirmedSprintWorks: GoalWorkOut[] = [],
-    unassignedWorks: GoalWorkOut[] = []
+  const blockedWorks: GoalWorkOut[] = []
+  const unconfirmedSprintWorks: GoalWorkOut[] = []
+  const unassignedWorks: GoalWorkOut[] = []
+  const missingAssessments: GoalWorkOut[] = []
+  const map = assessments ?? {}
   for (const w of works.filter((x) => !x.is_stage)) {
-    const a = assessments[w.id],
-      sp = (w.draft_spec ?? {}) as Record<string, unknown>
-    if (
-      !sp.candidate_id &&
-      !(Array.isArray(sp.assignments) && sp.assignments.length > 0)
-    )
-      unassignedWorks.push(w)
+    const a = map[w.id]
+    const sp = (w.draft_spec ?? {}) as Record<string, unknown>
+    const assigned =
+      Boolean(sp.candidate_id) ||
+      (Array.isArray(sp.assignments) && sp.assignments.length > 0)
+    if (!assigned) unassignedWorks.push(w)
+    else if (!availReady || !a) missingAssessments.push(w)
     if (a?.blocked_over_100) blockedWorks.push(w)
     else if (a?.needs_sprint_quota && sp.sprint_quota_confirmed !== true)
       unconfirmedSprintWorks.push(w)
   }
-  return { blockedWorks, unconfirmedSprintWorks, unassignedWorks }
+  return {
+    blockedWorks,
+    unconfirmedSprintWorks,
+    unassignedWorks,
+    missingAssessments,
+  }
 }

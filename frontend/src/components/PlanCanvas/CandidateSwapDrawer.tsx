@@ -11,11 +11,24 @@ import {
 } from "@/client"
 import { collabKeys } from "@/components/Collab/CollabWorkbench"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
-import { Badge } from "@/components/ui/badge"
-import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 import * as H from "./planCanvasHelpers"
 
+const BDG =
+  "inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px]"
+const DT_IN = "h-7 w-full rounded border px-1.5 text-[11px]"
+const C_CARD =
+  "w-full shrink-0 space-y-3 rounded-lg border border-surface-border bg-surface p-3.5 shadow-sm lg:w-80"
+const C_OV =
+  "flex items-start gap-1.5 rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900"
+const T_ON = "bg-primary text-primary-foreground disabled:opacity-50"
+
+type SchedOpts = {
+  allocationPercent: number
+  windowStart: string
+  windowEnd: string
+  followStage: boolean
+}
 export function CandidateSwapDrawer({
   orgId,
   goalId,
@@ -34,23 +47,17 @@ export function CandidateSwapDrawer({
   onClose: () => void
   onSelectCandidate: (
     c: WorkCandidateOut,
-    opts: {
-      allocationPercent: number
-      windowStart: string
-      windowEnd: string
-      sprintConfirmed: boolean
-    },
+    opts: SchedOpts & { sprintConfirmed: boolean },
   ) => void
-  onUpdateWorkSchedule: (opts: {
-    allocationPercent: number
-    windowStart: string
-    windowEnd: string
-  }) => void
+  onUpdateWorkSchedule: (opts: SchedOpts) => void
 }) {
   const { t } = useTranslation()
   const [allocPct, setAllocPct] = useState(work.allocation_percent ?? 20)
   const [winStart, setWinStart] = useState(work.window_start)
   const [winEnd, setWinEnd] = useState(work.window_end)
+  const [followStage, setFollowStage] = useState(
+    stage ? H.workFollowsStage(work, stage) : false,
+  )
   const [showAll, setShowAll] = useState(false)
   const [sprintMap, setSprintMap] = useState<Record<string, boolean>>({})
 
@@ -58,11 +65,18 @@ export function CandidateSwapDrawer({
     setAllocPct(work.allocation_percent ?? 20)
     setWinStart(work.window_start)
     setWinEnd(work.window_end)
+    setFollowStage(stage ? H.workFollowsStage(work, stage) : false)
     setShowAll(false)
     setSprintMap({})
-  }, [work.allocation_percent, work.window_start, work.window_end])
+  }, [work, stage])
 
   const valid = Boolean(winStart && winEnd && winEnd >= winStart)
+  const sched = {
+    allocationPercent: allocPct,
+    windowStart: winStart,
+    windowEnd: winEnd,
+    followStage,
+  }
   const candsQ = useQuery({
     queryKey: [
       ...collabKeys.goal(orgId, goalId),
@@ -92,10 +106,7 @@ export function CandidateSwapDrawer({
     winEnd !== work.window_end
 
   return (
-    <aside
-      data-testid="plan-candidate-drawer"
-      className="w-full shrink-0 space-y-3 rounded-lg border border-surface-border bg-surface p-3.5 shadow-sm lg:w-80"
-    >
+    <aside data-testid="plan-candidate-drawer" className={C_CARD}>
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <h3 className="truncate text-sm font-semibold">{work.title}</h3>
@@ -116,10 +127,7 @@ export function CandidateSwapDrawer({
         </button>
       </div>
       {assessment?.overload_reason && (
-        <div
-          data-testid="plan-drawer-overload-banner"
-          className="flex items-start gap-1.5 rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900"
-        >
+        <div data-testid="plan-drawer-overload-banner" className={C_OV}>
           <TriangleAlert
             aria-hidden="true"
             className="mt-0.5 size-3.5 shrink-0"
@@ -142,13 +150,20 @@ export function CandidateSwapDrawer({
               const spOn = Boolean(sprintMap[c.employee_id])
               const blk = Boolean(c.blocked_over_100)
               const needSp = Boolean(c.needs_sprint_quota) && !blk
-              const badgeCls = blk
+              const cls = blk
                 ? "border-red-200 bg-red-100/80 text-red-900"
                 : needSp
                   ? "border-amber-200 bg-amber-100/80 text-amber-900"
                   : c.availability_unknown
                     ? "border-border bg-muted text-muted-foreground"
                     : "border-emerald-200 bg-emerald-100/80 text-emerald-900"
+              const bTxt = c.availability_unknown
+                ? t("collab.planCanvas.availabilityUnknown")
+                : needSp
+                  ? t("collab.planCanvas.sprintQuotaBadge")
+                  : t("collab.planCanvas.freeDaysBadge", {
+                      days: c.free_days_per_week ?? 0,
+                    })
               return (
                 <div
                   key={c.employee_id}
@@ -162,18 +177,7 @@ export function CandidateSwapDrawer({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-medium">{c.display_name}</span>
-                    <Badge
-                      variant="outline"
-                      className={cn("text-[10px]", badgeCls)}
-                    >
-                      {c.availability_unknown
-                        ? t("collab.planCanvas.availabilityUnknown")
-                        : needSp
-                          ? t("collab.planCanvas.sprintQuotaBadge")
-                          : t("collab.planCanvas.freeDaysBadge", {
-                              days: c.free_days_per_week ?? 0,
-                            })}
-                    </Badge>
+                    <span className={cn(BDG, cls)}>{bTxt}</span>
                   </div>
                   {c.reason_summary && (
                     <p className="text-[11px] text-muted-foreground">
@@ -206,23 +210,20 @@ export function CandidateSwapDrawer({
                     disabled={blk || (needSp && !spOn)}
                     data-testid={`plan-candidate-select-${c.employee_id}`}
                     onClick={() =>
-                      onSelectCandidate(c, {
-                        allocationPercent: allocPct,
-                        windowStart: winStart,
-                        windowEnd: winEnd,
-                        sprintConfirmed: spOn,
-                      })
+                      onSelectCandidate(c, { ...sched, sprintConfirmed: spOn })
                     }
                     className={cn(
                       "rounded border px-2 py-1 text-xs",
                       blk
                         ? "border-border text-muted-foreground opacity-60"
-                        : "bg-primary text-primary-foreground disabled:opacity-50",
+                        : T_ON,
                     )}
                   >
-                    {blk
-                      ? t("collab.planCanvas.drawerCannotSend")
-                      : t("collab.planCanvas.drawerSelectBtn")}
+                    {t(
+                      blk
+                        ? "collab.planCanvas.drawerCannotSend"
+                        : "collab.planCanvas.drawerSelectBtn",
+                    )}
                   </button>
                 </div>
               )
@@ -249,22 +250,23 @@ export function CandidateSwapDrawer({
         <div className="flex flex-wrap gap-1">
           {H.DAYS_PER_WEEK_OPTIONS.map((d) => {
             const pct = H.daysToPercent(d)
+            const dCls =
+              allocPct === pct
+                ? "bg-primary text-primary-foreground"
+                : "border-border bg-background"
+            const dTxt =
+              d === 0.5
+                ? t("collab.planCanvas.halfDayPerWeek")
+                : t("collab.planCanvas.daysPerWeek", { days: d })
             return (
               <button
                 key={d}
                 type="button"
                 data-testid={`plan-drawer-days-${d}`}
                 onClick={() => setAllocPct(pct)}
-                className={cn(
-                  "rounded border px-2 py-1 text-xs",
-                  allocPct === pct
-                    ? "bg-primary text-primary-foreground"
-                    : "border-border bg-background",
-                )}
+                className={cn("rounded border px-2 py-1 text-xs", dCls)}
               >
-                {d === 0.5
-                  ? t("collab.planCanvas.halfDayPerWeek")
-                  : t("collab.planCanvas.daysPerWeek", { days: d })}
+                {dTxt}
               </button>
             )
           })}
@@ -280,6 +282,7 @@ export function CandidateSwapDrawer({
               onClick={() => {
                 setWinStart(stage.window_start)
                 setWinEnd(stage.window_end)
+                setFollowStage(true)
               }}
               className="text-[11px] text-blue-700 underline"
             >
@@ -288,32 +291,28 @@ export function CandidateSwapDrawer({
           )}
         </div>
         <div className="grid grid-cols-2 gap-1.5">
-          <Input
-            type="date"
-            value={winStart}
-            data-testid="plan-drawer-start"
-            className="h-7 text-[11px]"
-            onChange={(e) => setWinStart(e.target.value)}
-          />
-          <Input
-            type="date"
-            value={winEnd}
-            data-testid="plan-drawer-end"
-            className="h-7 text-[11px]"
-            onChange={(e) => setWinEnd(e.target.value)}
-          />
+          {[
+            { id: "start", val: winStart, set: setWinStart },
+            { id: "end", val: winEnd, set: setWinEnd },
+          ].map((x) => (
+            <input
+              key={x.id}
+              type="date"
+              value={x.val}
+              data-testid={`plan-drawer-${x.id}`}
+              className={DT_IN}
+              onChange={(e) => {
+                x.set(e.target.value)
+                setFollowStage(false)
+              }}
+            />
+          ))}
         </div>
         {dirty && valid && (
           <button
             type="button"
             data-testid="plan-drawer-apply-schedule"
-            onClick={() =>
-              onUpdateWorkSchedule({
-                allocationPercent: allocPct,
-                windowStart: winStart,
-                windowEnd: winEnd,
-              })
-            }
+            onClick={() => onUpdateWorkSchedule(sched)}
             className="rounded bg-secondary px-2.5 py-1 text-xs text-secondary-foreground"
           >
             {t("collab.planCanvas.drawerApplySchedule")}
