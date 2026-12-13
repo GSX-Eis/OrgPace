@@ -1816,6 +1816,16 @@ def update_goal(
             ):
                 spec_rows.append(row)
         _validate_work_tree(w_map)
+    if new_ids := {w.id for w in w_map.values() if w in session.new}:
+        if deferred := [
+            (w, w.parent_work_id) for w in w_map.values() if w.parent_work_id in new_ids
+        ]:
+            # Insert newly created parent stages/works before linking child rows to them.
+            for w, _ in deferred:
+                w.parent_work_id = None
+            session.flush()
+            for w, pid in deferred:
+                w.parent_work_id = pid
     if spec_rows:
         _sync_draft_mentors(principal, session, vis, emps, w_map, spec_rows)
     stages = [s for s in w_map.values() if s.is_stage]
