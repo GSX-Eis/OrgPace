@@ -620,12 +620,13 @@ describe("ScheduleOverview, SpacePanel & Section 4 Jargon Sweep", () => {
   test("renders timeline stage statuses, unknown/load heatmap, C3 redaction, conflict shift_week preview, and hides completed onboarding nav", () => {
     const script = `import { mock } from "bun:test"; import { deepEqual, equal } from "node:assert/strict"; import { renderToStaticMarkup } from "react-dom/server"; import fs from "node:fs"; import path from "node:path";
 const [R, RQ, CL] = await Promise.all(["react", "@tanstack/react-query", "./src/client/index.ts"].map((p) => import(p)));
-const fiberMap = new Map(), calls = { preview: [], nav: [], sess: [] }; let curKey = "root", sideMessages = [], setupDone = false;
+const fiberMap = new Map(), calls = { preview: [], nav: [], sess: [], submitDraft: [] }; let curKey = "root", sideMessages = [], setupDone = false;
 const getF = (k) => { let f = fiberMap.get(k); if (!f) { f = { s: [], r: [], si: 0, ri: 0 }; fiberMap.set(k, f); } return f; };
-mock.module("react", () => ({ ...R, useId: () => "ov-id", useEffect: () => {}, useLayoutEffect: () => {}, useMemo: (fn) => fn(), useCallback: (fn) => fn, useSyncExternalStore: (_s, g) => g(), useRef: (init) => { const f = getF(curKey); return (f.r[f.ri++] ??= { current: init }); }, useState: (init) => { const f = getF(curKey), i = f.si++; if (!(i in f.s)) f.s[i] = typeof init === "function" ? init() : init; return [f.s[i], (v) => { f.s[i] = typeof v === "function" ? v(f.s[i]) : v; }]; } }));
+mock.module("react", () => ({ ...R, useId: () => "ov-id", useEffect: () => {}, useLayoutEffect: () => {}, useInsertionEffect: () => {}, useContext: (c) => c?._currentValue, useMemo: (fn) => fn(), useCallback: (fn) => fn, useSyncExternalStore: (_s, g) => g(), useRef: (init) => { const f = getF(curKey); return (f.r[f.ri++] ??= { current: init }); }, useState: (init) => { const f = getF(curKey), i = f.si++; if (!(i in f.s)) f.s[i] = typeof init === "function" ? init() : init; return [f.s[i], (v) => { f.s[i] = typeof v === "function" ? v(f.s[i]) : v; }]; } }));
 const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
 mock.module("@tanstack/react-router", () => ({ Link: (p) => R.createElement("a", p, p.children), useLocation: () => ({ pathname: "/plan", search: {} }), useNavigate: () => () => {} }));
+mock.module("@/hooks/useAuth", () => ({ default: () => ({ user: { id: "u1" } }) }));
 const schedData = {
   visibility_mode: "department_scoped",
   goals: [{ goal_id: "g1", title: "采购试点", target_start: "2026-12-14", target_end: "2027-01-10", status: "active" }],
@@ -643,6 +644,9 @@ const loadData = {
     { ...wkBase, person_id: "p4", week_start: "2026-12-21", total_load_percent: 85, is_overloaded: false, is_insufficient_data: false },
   ],
 };
+const draftCard = { card_id: "card-group", title: "跨项目联动方案", goal_title: "采购试点", is_group: true, submittable: true, members: [{ goal_id: "g1", goal_title: "采购试点", note: "后端改期" }] };
+const auditRec = { id: "11111111-1111-1111-1111-111111111111", event_action: "collab.dispatch_adopted", action: "collab_dispatch_adopted", trigger: "wake_downstream", actor: "A", timestamp: "2026-12-13T00:00:00Z", mode: "suggest", affected_projects: [{ project_id: "g1", title: "采购试点" }], affected_people: [] };
+const patchItem = { id: "p-no-goal", goal_id: "g1", patch_kind: "propose", status: "pending", proposer_user_id: "u2", ops: [], approvals: [] };
 mock.module("@tanstack/react-query", () => ({
   ...RQ,
   useQueryClient: () => ({ invalidateQueries: async () => {}, setQueryData: (_k, u) => { sideMessages = typeof u === "function" ? u(sideMessages) : u; } }),
@@ -653,20 +657,30 @@ mock.module("@tanstack/react-query", () => ({
     if (k[2] === "goals") return { isPending: false, isError: false, data: [{ id: "g1", title: "采购试点", target_start: "2026-12-14", target_end: "2027-01-10", status: "active" }], refetch: async () => {} };
     if (k[2] === "schedule-overview") return { isPending: false, isError: false, data: schedData, refetch: async () => {} };
     if (k[2] === "workload-overview") return { isPending: false, isError: false, data: loadData, refetch: async () => {} };
+    if (k[2] === "draft-card") return { isPending: false, isError: false, data: draftCard };
+    if (k[2] === "draft-preview") return { isPending: false, isError: false, data: { committable: true, is_feasible: true, hard_findings: [], soft_risks: [], verdict: "feasible", feasibility: { withheld: false } } };
+    if (k[2] === "dispatch-audit" || k[2] === "dispatch-audits") return { isPending: false, isError: false, data: { items: [auditRec], count: 1 } };
+    if (k[2] === "patches") return { isPending: false, isError: false, isSuccess: true, data: [patchItem] };
+    if (k[2] === "patch") return { isPending: false, isError: false, data: patchItem };
     return { isPending: false, isError: false, data: undefined };
   },
   useMutation: (o) => { const run = async (v) => o.onSuccess?.(await o.mutationFn(v), v); return { isPending: false, mutateAsync: run, mutate: (v) => void run(v) }; },
 }));
-mock.module("@/client", () => ({ ...CL, BotService: { createSession: async (req) => (calls.sess.push(req), { data: { session_id: "s-ov" } }), listMessages: async () => ({ data: [] }) }, CollabService: { ...CL.CollabService, previewStuckAction: async (req) => (calls.preview.push(req), { data: { type: "plan_change_card", stuck_action: "shift_week", card_id: "c-sw", goal_id: "g1", title: "采购试点", target_work_id: "w2", diffs: [{ label: "后端接口", kind: "summary", change_type: "updated", before: "12-21", after: "12-28" }], consent_people: [], notice_only_people: ["郑岚"], status: "pending" } }) } }));
+mock.module("@/client", () => ({ ...CL, BotService: { createSession: async (req) => (calls.sess.push(req), { data: { session_id: "s-ov" } }), listMessages: async () => ({ data: [] }) }, CollabService: { ...CL.CollabService, submitCollabDraftCard: async (req) => (calls.submitDraft.push(req.path.card_id), { data: { patches: [{ id: "pat-1", goal_id: "g1" }] } }), previewStuckAction: async (req) => (calls.preview.push(req), { data: { type: "plan_change_card", stuck_action: "shift_week", card_id: "c-sw", goal_id: "g1", title: "采购试点", target_work_id: "w2", diffs: [{ label: "后端接口", kind: "summary", change_type: "updated", before: "12-21", after: "12-28" }], consent_people: [], notice_only_people: ["郑岚"], status: "pending" } }) } }));
 mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ org: { id: "o1" }, roles: ["org_admin"], employeeId: "e1" }) }));
 mock.module("@/hooks/useSetup", () => ({ useSetup: () => ({ data: { all_milestones_completed: setupDone } }) }));
 mock.module("@/hooks/useInbox", () => ({ useInbox: () => ({ data: { unread_count: 0 } }) }));
 mock.module("@/hooks/usePendingApprovals", () => ({ usePendingApprovals: () => ({ capacity: { data: { enabled: true } }, totalCount: 0 }) }));
 mock.module("@/hooks/useAssistantWorkspace", () => ({ useAssistantWorkspace: () => ({ searchMode: undefined }) }));
+mock.module("@/components/Common/WorkbenchPrimitives", () => ({
+  WorkspacePage: (p) => R.createElement("div", p, p.children),
+  SectionCard: (p) => R.createElement("section", p, p.children),
+  SideDrawer: (p) => R.createElement("aside", { "data-testid": "side-drawer" }, R.createElement("h2", null, p.title), p.children),
+}));
 
 const [{ ScheduleOverview }, { useWorkspaceNavigation }] = await Promise.all(["./src/components/PlanCanvas/ScheduleOverview.tsx", "./src/components/Sidebar/SpacePanel.tsx"].map((p) => import(p)));
 const walk = (n, fn) => { if (n && typeof n === "object") { if (Array.isArray(n)) n.forEach((c) => walk(c, fn)); else { fn(n); walk(n.props?.children, fn); } } }, byId = (n, id) => { let r = null; walk(n, (e) => { if (!r && e.props?.["data-testid"] === id) r = e; }); return r; }, expandAll = (n, path = "ov") => { if (!n || typeof n !== "object") return n; if (Array.isArray(n)) return n.map((c, i) => expandAll(c, path + "[" + i + "]")); if (typeof n.type === "function") { const fk = path + ":" + (n.type.name || "f"); const prev = curKey; curKey = fk; const f = getF(fk); f.si = 0; f.ri = 0; const out = n.type(n.props); curKey = prev; return expandAll(out, fk); } return n.props?.children !== undefined ? { ...n, props: { ...n.props, children: expandAll(n.props.children, path) } } : n; };
-const renderOv = () => { curKey = "ov-root"; const f = getF(curKey); f.si = 0; f.ri = 0; return expandAll(ScheduleOverview({ orgId: "o1", onSearchChange: () => {}, onNavigateCommandCenter: (d) => calls.nav.push(d) })); };
+const renderOv = (extra = {}) => { curKey = "ov-root"; const f = getF(curKey); f.si = 0; f.ri = 0; return expandAll(ScheduleOverview({ orgId: "o1", onSearchChange: () => {}, onNavigateCommandCenter: (d) => calls.nav.push(d), ...extra })); };
 const tree = renderOv(), html = renderToStaticMarkup(tree);
 equal(["排期总览", "阶段Done", "阶段卡住", "60%", "85%", "100%", "忙闲未知", "「忙闲未知」不算有空", "其他部门成员（细节已隐藏）", "AI 帮你看", "看改动", "SecretProject"].every((s, idx) => idx < 11 ? html.includes(s) : !html.includes(s)), true);
 equal(html.includes('data-load-state="unknown"') && !html.includes("bg-emerald-100 text-muted-foreground"), true);
@@ -676,6 +690,33 @@ equal(calls.nav.at(-1)?.params?.goalId, "g1");
 await byId(tree, "schedule-conflict-preview").props.onClick();
 equal(calls.sess.at(-1)?.query?.goal_id, "g1");
 equal(calls.preview.at(-1)?.body?.action, "shift_week");
+
+// Blocker 3 regression: 71/85/99% render elastic even if is_overloaded is true
+for (const load of [71, 85, 99]) {
+  loadData.person_weeks[3].total_load_percent = load;
+  loadData.person_weeks[3].is_overloaded = true;
+  const markup = renderToStaticMarkup(renderOv());
+  const cell = markup.match(new RegExp('data-load-state="([^"]+)"[^>]*>' + load + "%"));
+  equal(cell?.[1], "elastic");
+}
+// Blocker 4 regression: overlapping stages get distinct style.top offsets
+const first = schedData.goal_stages.g1[0];
+schedData.goal_stages.g1 = [first, { ...first, id: "s-overlap" }];
+const offsets = [];
+walk(byId(renderOv(), "schedule-project-timeline"), (e) => {
+  if (e.props?.["data-stage-status"]) offsets.push(e.props.style.top);
+});
+equal(offsets.length, 2);
+equal(new Set(offsets).size, 2);
+// Blocker 1 & 2 regressions: group draft drawer submit, audit drawer, and patch drawer without goalId
+const dTree = renderOv({ draftCardId: "card-group" });
+equal(Boolean(byId(dTree, "schedule-draft-drawer")) && renderToStaticMarkup(dTree).includes("跨项目联动方案"), true);
+await byId(dTree, "schedule-draft-submit-btn").props.onClick();
+equal(calls.submitDraft.includes("card-group"), true);
+const aTree = renderOv({ highlightedAuditId: auditRec.id });
+equal(Boolean(byId(aTree, "schedule-audit-drawer")) && renderToStaticMarkup(aTree).includes("采用 AI 建议的调整"), true);
+const pTree = renderOv({ activeTab: "approvals", selectedPatchId: "p-no-goal" });
+equal(renderToStaticMarkup(pTree).includes("收件箱"), true);
 
 const navBefore = useWorkspaceNavigation();
 equal(Boolean(navBefore.destinations.onboarding) && navBefore.destinations.plan?.to === "/plan", true);

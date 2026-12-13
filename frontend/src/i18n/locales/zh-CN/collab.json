@@ -333,6 +333,17 @@
     "scheduleConflictMsgGeneric": "{{name}} {{week}} 这周已被排到 {{load}}%。可以在左侧或项目画布里调整排期。",
     "scheduleSeeChangeBtn": "看改动",
     "scheduleNotNowBtn": "暂不",
-    "scheduleIgnoredReply": "好的，暂不调整。如果后面需要重新排，随时问我。"
+    "scheduleIgnoredReply": "好的，暂不调整。如果后面需要重新排，随时问我。",
+    "draftGroupTitle": "确认跨项目方案",
+    "draftSubmitBtn": "确认发出",
+    "draftNotFound": "未找到该草稿方案或无权限查看",
+    "draftPreviewFeasible": "预检可行，可以发出",
+    "draftPreviewSoftRisk": "有部分成员负荷偏高，发出前请注意",
+    "draftPreviewBlocked": "当前人员排期冲突，暂无法直接发出",
+    "draftSubmitted": "已发出确认邀请",
+    "auditDrawerTitle": "AI 协同记录",
+    "auditNotFound": "未找到对应协同记录",
+    "auditForbidden": "无权限查看该协同记录",
+    "auditEmpty": "暂无协同记录"
   }
 }

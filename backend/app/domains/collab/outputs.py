@@ -312,14 +312,14 @@ def _schedule_stages_and_conflicts(
     window_start: date | None,
     window_end: date | None,
     today: date,
+    *,
+    scope: sc.ProjectionScope | None = None,
+    goal_ids: Collection[UUID] | None = None,
 ) -> tuple[
     dict[str, tuple[ScheduleStageOut, ...]], tuple[ScheduleConflictAlertOut, ...]
 ]:
     from app.domains.collab import queries
 
-    gids = [uid for gs in goals_out if (uid := _opt_uuid(gs.goal_id)) is not None]
-    if not gids:
-        return {}, ()
     oid = principal.org_id
     CG, CW, CR, CC = (
         cm.CollabGoal,
@@ -327,19 +327,52 @@ def _schedule_stages_and_conflicts(
         cm.CollabRelation,
         cm.CollabCommitment,
     )
-    g_rows = list(
-        session.exec(select(CG).where(CG.org_id == oid, col(CG.id).in_(gids))).all()
+    gids = [uid for gs in goals_out if (uid := _opt_uuid(gs.goal_id)) is not None]
+    draft_q = select(CG).where(CG.org_id == oid, col(CG.status) == cm.GoalStatus.DRAFT)
+    if goal_ids is not None:
+        g_list = list(goal_ids)
+        if not g_list:
+            return {}, ()
+        draft_q = draft_q.where(col(CG.id).in_(g_list))
+    if window_start is not None:
+        draft_q = draft_q.where(col(CG.target_end) >= window_start)
+    if window_end is not None:
+        draft_q = draft_q.where(col(CG.target_start) <= window_end)
+    base_rows = (
+        list(
+            session.exec(select(CG).where(CG.org_id == oid, col(CG.id).in_(gids))).all()
+        )
+        if gids
+        else []
     )
+    draft_rows = list(session.exec(draft_q).all())
+    merged: dict[UUID, cm.CollabGoal] = {r.id: r for r in base_rows}
+    for r in draft_rows:
+        merged.setdefault(r.id, r)
+    g_rows = list(merged.values())
+    if not g_rows:
+        return {}, ()
     _, u_map = queries._people(session, oid)
     pub_drafts = graph_store.published_draft_goal_ids(
         session, oid, [r.id for r in g_rows if r.status == cm.GoalStatus.DRAFT]
     )
+    scoped_rows = [
+        r
+        for r in g_rows
+        if r.status != cm.GoalStatus.DRAFT
+        or r.id in pub_drafts
+        or gp
+        or queries._can_access_draft_goal(principal, r, vis, emps, u_map)
+    ]
+    pb = queries._load_patch_bundle(
+        session, oid, {r.id: r for r in scoped_rows}, utc_now(), viewer=principal
+    )
     vis_goals = (
         queries._filter_plan_scope_goals(
-            principal, session, g_rows, pub_drafts, emps, u_map, gp
+            principal, session, scoped_rows, pub_drafts, emps, u_map, gp, pb
         )
         if principal.actor_type == ActorKind.USER and principal.user_id is not None
-        else (g_rows if gp or principal.actor_type != ActorKind.USER else [])
+        else (scoped_rows if gp or principal.actor_type != ActorKind.USER else [])
     )
     vis_gids = [gr.id for gr in vis_goals]
     w_by_g: dict[UUID, list[cm.CollabWork]] = defaultdict(list)
@@ -411,7 +444,12 @@ def _schedule_stages_and_conflicts(
     vis_pids = frozenset(
         str(eid) for eid, emp in emps.items() if _can_view(principal, vis, emp, gp)
     )
-    if not vis_pids:
+    eff_pids = (
+        vis_pids & scope.person_ids
+        if scope is not None and scope.person_ids is not None
+        else vis_pids
+    )
+    if not eff_pids:
         return stages_map, ()
     w_goal_all = {w.work_id: w.goal_id for w in g.works}
     wk_s = window_start or today - timedelta(days=today.weekday())
@@ -419,26 +457,26 @@ def _schedule_stages_and_conflicts(
     wk_proj = sc.project_workload(
         g,
         sc.ProjectionScope(
-            person_ids=vis_pids, window_start=wk_s, window_end=wk_e, allow_elastic=True
+            person_ids=eff_pids, window_start=wk_s, window_end=wk_e, allow_elastic=True
         ),
     )
     alerts, seen_p = [], set[str]()
-    for r in sorted(wk_proj.person_weeks, key=lambda x: (x.week_start, x.person_id)):
-        if r.person_id in seen_p or r.is_insufficient_data:
+    for pw in sorted(wk_proj.person_weeks, key=lambda x: (x.week_start, x.person_id)):
+        if pw.person_id in seen_p or pw.is_insufficient_data:
             continue
         if (
-            r.total_load_percent < (r.elastic_cap_percent or 100)
-            and not r.is_overloaded
+            pw.total_load_percent < (pw.elastic_cap_percent or 100)
+            and not pw.is_overloaded
         ):
             continue
-        wids = [wid for wid, pct in r.work_loads if pct > 0]
+        wids = [wid for wid, pct in pw.work_loads if pct > 0]
         if len({w_goal_all[wid] for wid in wids if wid in w_goal_all}) < 2:
             continue
-        if (pid_u := _opt_uuid(r.person_id)) is None or (
+        if (pid_u := _opt_uuid(pw.person_id)) is None or (
             emp := emps.get(pid_u)
         ) is None:
             continue
-        seen_p.add(r.person_id)
+        seen_p.add(pw.person_id)
         hits = [vis_w_info[wid] for wid in wids if wid in vis_w_info]
         pick = next(
             (
@@ -450,10 +488,10 @@ def _schedule_stages_and_conflicts(
         )
         alerts.append(
             ScheduleConflictAlertOut(
-                person_id=r.person_id,
+                person_id=pw.person_id,
                 person_name=emp.display_name,
-                week_start=r.week_start,
-                total_load_percent=r.total_load_percent,
+                week_start=pw.week_start,
+                total_load_percent=pw.total_load_percent,
                 project_count=len({gr.id for gr, _, _ in hits}),
                 target_goal_id=str(pick[0].id) if pick else None,
                 target_goal_title=pick[0].title if pick else None,
@@ -521,6 +559,8 @@ def get_schedule_output(
         window_start,
         window_end,
         eff_today,
+        scope=scope,
+        goal_ids=goal_ids,
     )
     return ScheduleOutput(
         vis,

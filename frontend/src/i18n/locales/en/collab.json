@@ -333,6 +333,17 @@
     "scheduleConflictMsgGeneric": "{{name}} is booked to {{load}}% in the week of {{week}}. You can adjust the schedule on the left or in the project canvas.",
     "scheduleSeeChangeBtn": "See change",
     "scheduleNotNowBtn": "Not now",
-    "scheduleIgnoredReply": "Got it, leaving it for now. Ask anytime if you want to adjust later."
+    "scheduleIgnoredReply": "Got it, leaving it for now. Ask anytime if you want to adjust later.",
+    "draftGroupTitle": "Confirm Multi-Project Plan",
+    "draftSubmitBtn": "Submit Plan",
+    "draftNotFound": "Draft plan not found or you do not have access",
+    "draftPreviewFeasible": "Feasible to submit",
+    "draftPreviewSoftRisk": "Some members are near full load",
+    "draftPreviewBlocked": "Schedule conflict detected; cannot submit yet",
+    "draftSubmitted": "Confirmation invitations sent",
+    "auditDrawerTitle": "Collaboration Record",
+    "auditNotFound": "Collaboration record not found",
+    "auditForbidden": "You do not have permission to view this record",
+    "auditEmpty": "No collaboration records"
   }
 }

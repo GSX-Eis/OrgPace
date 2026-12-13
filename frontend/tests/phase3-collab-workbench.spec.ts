@@ -1,29 +1,55 @@
-import { expect, test } from "@playwright/test"
+import { createServer } from "node:http"
+import { networkInterfaces } from "node:os"
+import { expect, type Page, test } from "@playwright/test"
 import type { EmployeeAccount } from "../src/client"
+import { expectChineseCopy, expectEnglishCopy, RAW_KEY_RE } from "./utils/copy"
 import { setupProjectManagers } from "./utils/projects"
 
 test.use({ storageState: { cookies: [], origins: [] } })
 
-const nextMondayIso = () => {
-  const d = new Date()
-  d.setUTCHours(0, 0, 0, 0)
-  d.setUTCDate(d.getUTCDate() + ((8 - d.getUTCDay()) % 7 || 7))
-  return d.toISOString().slice(0, 10)
+const FORBIDDEN_RE =
+  /泳道|关键路径|临界虚线|调度指挥台|目标与协作|基线承诺|软预占|提交门|待确认补丁|脱敏|瓶颈识别|能力缺口|变更集|北极星|战略规划视角|swimlane|critical path|command center|soft reservation|commit gate|redacted|bottleneck|capability gap|changeset|north star/i
+
+const sseChunk = (delta: object, finish_reason: string) =>
+  `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] })}\n\ndata: [DONE]\n\n`
+
+async function checkBilingualClean(
+  page: Page,
+  allowZh: string[],
+  allowEn: string[],
+) {
+  const clean = async () => {
+    const txt = (await page.locator("body").textContent()) ?? ""
+    for (const re of [FORBIDDEN_RE, RAW_KEY_RE]) expect(txt).not.toMatch(re)
+  }
+  const sw = async (loc: "en" | "zh-CN") =>
+    Promise.all([
+      page.waitForResponse(
+        (r) => r.url().includes("/users/me/preferences") && r.status() === 200,
+      ),
+      page.getByTestId(`language-switch-${loc}`).click(),
+    ])
+  await expectChineseCopy(page, allowZh)
+  await clean()
+  await sw("en")
+  await expectEnglishCopy(page, { allow: allowEn })
+  await clean()
+  await sw("zh-CN")
+  await expect(page.getByTestId("language-switch-zh-CN")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  )
 }
 
-const addDaysIso = (iso: string, days: number) =>
-  new Date(Date.parse(`${iso}T00:00:00Z`) + days * 86_400_000)
-    .toISOString()
-    .slice(0, 10)
-
-test("NERE-2530 golden flow 1: /plan fallback create -> canvas edit/undo/assign -> publish -> /inbox accept -> C3 redaction", async ({
+test("NERE-2530 golden flow 1: AI draft -> side-chat confirm & undo -> mentor toggle -> vacate_one reject/accept -> C4 4 surfaces", async ({
   page,
   request,
+  baseURL,
 }) => {
-  test.setTimeout(150_000)
+  test.setTimeout(180_000)
   page.setDefaultTimeout(12_000)
   const setup = await setupProjectManagers(request)
-  const { base, adminToken, targetManagerToken, accounts, open } = setup
+  const { base, adminToken, accounts, open } = setup
   const api = async (
     method: string,
     path: string,
@@ -43,143 +69,246 @@ test("NERE-2530 golden flow 1: /plan fallback create -> canvas edit/undo/assign 
     visibility_mode: "open",
     approval_mode: "direct_consent",
   })
-
-  const empB = (accounts as EmployeeAccount[]).find(
-    (a) => a.employee_code === "B",
+  const [empA, empB, empC, empD] = ["A", "B", "C", "D"].map(
+    (c) => (accounts as EmployeeAccount[]).find((a) => a.employee_code === c)!,
   )
-  const empC = (accounts as EmployeeAccount[]).find(
-    (a) => a.employee_code === "C",
-  )
-  expect(empB && empC).toBeTruthy()
-  const startIso = nextMondayIso()
-  const endIso = addDaysIso(startIso, 11)
-
-  await open(page, "A", "/plan")
-  await expect(
-    page.getByRole("heading", { name: "项目计划", level: 1 }),
-  ).toBeVisible()
-
-  await page
-    .getByTestId("plan-ai-prompt-input")
-    .fill("采购协作试点\n安排跨部门联调")
-  await page.getByTestId("plan-ai-draft-btn").click()
-  await expect(page.getByTestId("plan-manual-create-dialog")).toBeVisible({
-    timeout: 20_000,
+  await api("POST", "/role-grants", adminToken, {
+    user_id: empA.account!.user_id,
+    role: "dept_manager",
+    department_id: setup.departments.C,
   })
-  await expect(page.getByTestId("plan-ai-fallback-notice")).toBeVisible()
-  await expect(page.getByTestId("plan-create-title")).toHaveValue(
-    "采购协作试点",
-  )
-  await page.getByTestId("plan-create-start").fill(startIso)
-  await page.getByTestId("plan-create-end").fill(endIso)
-  await page.getByRole("button", { name: "创建项目", exact: true }).click()
+  await api("POST", `/employees/${empD.id}/profile/direct-edits`, adminToken, {
+    base_revision: null,
+    items: [
+      {
+        op: "add",
+        capability_key: "delivery",
+        statement: "主导跨系统交付",
+        level: "routine",
+      },
+    ],
+  })
 
-  await expect(page).toHaveURL(/\/plan\/goal\/[^/]+$/)
-  const goalId = page.url().split("/").pop() ?? ""
-  expect(goalId).not.toEqual("")
-
-  await page.getByTestId("plan-add-stage-btn").click()
-  const addWorkBtn = page
-    .locator('[data-testid^="plan-stage-add-work-"]')
-    .first()
-  await expect(addWorkBtn).toBeVisible()
-  await addWorkBtn.click()
-  await page
-    .locator('[data-testid^="plan-stage-new-work-input-"]')
-    .first()
-    .fill("接口联调")
-  await page
-    .locator('[data-testid^="plan-stage-new-work-submit-"]')
-    .first()
-    .click()
-  await expect(page.getByText("接口联调", { exact: true })).toBeVisible()
-
-  await page.getByTestId("plan-undo-btn").click()
-  await expect(page.getByText("接口联调", { exact: true })).toHaveCount(0)
-
-  await page.locator('[data-testid^="plan-stage-add-work-"]').first().click()
-  await page
-    .locator('[data-testid^="plan-stage-new-work-input-"]')
-    .first()
-    .fill("接口联调")
-  await page
-    .locator('[data-testid^="plan-stage-new-work-submit-"]')
-    .first()
-    .click()
-  await expect(page.getByText("接口联调", { exact: true })).toBeVisible()
-
-  const workCard = page.locator('[data-testid^="plan-canvas-work-"]').first()
-  await expect(workCard).toContainText("缺人")
-  await page.locator('[data-testid^="plan-work-select-"]').first().click()
-  const drawer = page.getByTestId("plan-candidate-drawer")
-  await expect(drawer).toBeVisible()
-  await drawer.getByTestId("plan-drawer-toggle-all").click()
-  await drawer.getByTestId(`plan-candidate-select-${empC!.id}`).click()
-  await expect(workCard).toContainText("合成测试员工")
-  await drawer.getByTestId("plan-candidate-drawer-close").click()
-  await expect(drawer).toHaveCount(0)
-
-  await page.locator('[data-testid^="plan-stage-add-work-"]').first().click()
-  await page
-    .locator('[data-testid^="plan-stage-new-work-input-"]')
-    .first()
-    .fill("后端开发")
-  await page
-    .locator('[data-testid^="plan-stage-new-work-submit-"]')
-    .first()
-    .click()
-  await expect(page.getByText("后端开发", { exact: true })).toBeVisible()
-  await page.locator('[data-testid^="plan-work-select-"]').nth(1).click()
-  await drawer.getByTestId("plan-drawer-toggle-all").click()
-  const availAfterB = page.waitForResponse(
-    (r) => r.url().includes("/available-people") && r.status() === 200,
-  )
-  await drawer.getByTestId(`plan-candidate-select-${empB!.id}`).click()
-  await availAfterB
-  await expect(
-    page.locator('[data-testid^="plan-canvas-work-"]').nth(1),
-  ).toContainText("合成研发经理")
-  await drawer.getByTestId("plan-candidate-drawer-close").click()
-  await expect(drawer).toHaveCount(0)
-
-  await page.getByTestId("plan-check-send-btn").click()
-  const modal = page.getByTestId("publish-plan-modal")
-  await expect(modal).toBeVisible()
-  await expect(modal).toContainText("合成测试员工")
-  await modal.getByTestId("publish-plan-submit-btn").click()
-  await expect(modal).toHaveCount(0)
-
-  const bInbox = (await api("GET", "/me/inbox", targetManagerToken)) as {
-    data: { target_id: string | null }[]
-  }
-  for (const item of bInbox.data) {
-    if (item.target_id) {
-      await api(
-        "POST",
-        `/collab/patches/${item.target_id}/decide`,
-        targetManagerToken,
-        {
-          decision: "approved",
-          allow_elastic: true,
-        },
+  const d0 = new Date()
+  d0.setUTCDate(d0.getUTCDate() + ((8 - d0.getUTCDay()) % 7 || 7))
+  const startIso = d0.toISOString().slice(0, 10)
+  const endIso = new Date(d0.getTime() + 11 * 86_400_000)
+    .toISOString()
+    .slice(0, 10)
+  let capturedGoalId = ""
+  const llm = createServer(async (req, res) => {
+    let raw = ""
+    for await (const ch of req) raw += ch
+    const msgs = JSON.parse(raw).messages as {
+      role: string
+      content?: string | { text?: string }[]
+    }[]
+    const li = msgs.map((m) => m.role).lastIndexOf("user")
+    const uc = msgs[li]?.content
+    const txt = Array.isArray(uc)
+      ? uc.map((p) => p.text ?? "").join(" ")
+      : String(uc ?? "")
+    const tools = msgs.slice(li + 1).filter((m) => m.role === "tool")
+    try {
+      const gidFromTool = JSON.parse(String(tools[0]?.content ?? "{}")).goal_id
+      if (gidFromTool && !capturedGoalId) capturedGoalId = gidFromTool
+    } catch {}
+    res.writeHead(200, { "Content-Type": "text/event-stream" })
+    if (tools.length)
+      return void res.end(
+        sseChunk(
+          { role: "assistant", content: "已按要求生成或调整计划。" },
+          "stop",
+        ),
       )
+    const sendTool = (id: string, args: object) =>
+      res.end(
+        sseChunk(
+          {
+            role: "assistant",
+            content: null,
+            tool_calls: [
+              {
+                index: 0,
+                id,
+                type: "function",
+                function: {
+                  name: "plan_canvas_ai",
+                  arguments: JSON.stringify(args),
+                },
+              },
+            ],
+          },
+          "tool_calls",
+        ),
+      )
+    const mkW = (title: string, allocation_percent: number, extra = {}) => ({
+      title,
+      window_start: startIso,
+      window_end: endIso,
+      allocation_percent,
+      ...extra,
+    })
+    if (txt.includes("起草")) {
+      return void sendTool("draft-1", {
+        action: "draft_staged_plan",
+        title: "AI采购协作试点",
+        description: "跨部门试点",
+        target_start: startIso,
+        target_end: endIso,
+        stages: [
+          {
+            title: "阶段一",
+            window_start: startIso,
+            window_end: endIso,
+            works: [
+              mkW("接口联调", 40, {
+                required_capabilities: [{ key: "delivery" }],
+              }),
+              mkW("后端开发", 40),
+            ],
+          },
+        ],
+      })
     }
-  }
-
-  await open(page, "C", "/inbox")
-  const agreeBtn = page
-    .getByRole("button", { name: "同意", exact: true })
-    .first()
-  await expect(agreeBtn).toBeVisible()
-  await agreeBtn.click()
-  await expect(page.getByText("已同意", { exact: true }).first()).toBeVisible()
-
-  await api("PUT", "/collab/settings", adminToken, {
-    visibility_mode: "department_scoped",
-    approval_mode: "direct_consent",
+    const gid = capturedGoalId || (txt.match(/[0-9a-f-]{36}/i)?.[0] ?? "")
+    sendTool("chg-1", {
+      action: "propose_plan_changes",
+      goal_id: gid,
+      summary: "新增集成验证",
+      upsert_works: [{ stage_index: 1, ...mkW("集成验证", 20) }],
+    })
   })
-  await open(page, "B", `/plan/goal/${goalId}`)
-  await expect(page.getByTestId("plan-canvas-board")).toBeVisible()
-  await expect(page.locator("body")).toContainText("其他部门成员（细节已隐藏）")
-  await expect(page.locator("body")).not.toContainText("合成测试员工")
+  await new Promise<void>((r) => llm.listen(0, "0.0.0.0", r))
+  try {
+    const addr = llm.address() as { port: number }
+    const ip = Object.values(networkInterfaces())
+      .flat()
+      .find((n) => n?.family === "IPv4" && !n.internal)?.address
+    const h =
+      process.env.MODEL_TEST_HOST ??
+      (!baseURL || /localhost|127\.0\.0\.1/.test(baseURL)
+        ? "localhost"
+        : (ip ?? "playwright"))
+    await api("PUT", "/model-setting", adminToken, {
+      enabled: true,
+      kind: "openai_compatible",
+      provider: "openai-compatible",
+      model: "synthetic",
+      base_url: `http://${h}:${addr.port}/v1`,
+      api_key: "k",
+    })
+
+    await open(page, "A", "/plan")
+    await checkBilingualClean(
+      page,
+      ["AI", "DOCX", "PPTX"],
+      ["合成项目企业", "合成需求经理", "合"],
+    )
+
+    await page.getByTestId("plan-ai-prompt-input").fill("请起草 AI采购协作试点")
+    await page.getByTestId("plan-ai-draft-btn").click()
+    await expect(page).toHaveURL(/\/plan\/goal\/[^/]+$/, { timeout: 25_000 })
+    const goalId = page.url().split("/").pop() ?? ""
+    capturedGoalId = goalId
+    await expect(page.getByText("AI采购协作试点").first()).toBeVisible()
+
+    // Side-chat add work -> diff confirm -> AI highlight -> Undo
+    const side = page.getByTestId("plan-side-chat")
+    const sideInput = side.getByRole("textbox").first()
+    await sideInput.fill("加一个集成验证")
+    await sideInput.press("Enter")
+    const confirmBtn = side
+      .locator('[data-testid^="plan-diff-confirm-"]')
+      .first()
+    await expect(confirmBtn).toBeVisible({ timeout: 20_000 })
+    await confirmBtn.click()
+    await expect(page.getByText("集成验证", { exact: true })).toBeVisible()
+    await page.getByTestId("plan-undo-btn").click()
+    await expect(page.getByText("集成验证", { exact: true })).toHaveCount(0)
+
+    // Assign C (needs_mentoring -> default mentor B toggled off & back on) + assign B
+    const assignWork = async (idx: number, empId: string) => {
+      const drawer = page.getByTestId("plan-candidate-drawer")
+      await page.locator('[data-testid^="plan-work-select-"]').nth(idx).click()
+      await drawer.getByTestId("plan-drawer-toggle-all").click()
+      const waitAvail = page.waitForResponse(
+        (r) => r.url().includes("/available-people") && r.status() === 200,
+      )
+      await drawer.getByTestId(`plan-candidate-select-${empId}`).click()
+      await waitAvail
+      await drawer.getByTestId("plan-candidate-drawer-close").click()
+    }
+    await assignWork(0, empC.id)
+    const mentorChk = page
+      .locator('[data-testid^="plan-work-mentor-toggle-"]')
+      .first()
+    await expect(mentorChk).toBeChecked()
+    await mentorChk.click()
+    await expect(mentorChk).not.toBeChecked()
+    await mentorChk.click()
+    await expect(mentorChk).toBeChecked()
+    await assignWork(1, empB.id)
+
+    const c4 =
+      "AI采购协作试点 阶段一 接口联调 后端开发 合成研发经理 合成研发员工 合成测试员工 合成需求经理 合成项目企业 合".split(
+        " ",
+      )
+    const hist =
+      "跨部门试点 请起草 已按要求生成或调整计划 项目时间 阶段与工作 个阶段 项工作 加一个集成验证 集成验证".split(
+        " ",
+      )
+    await checkBilingualClean(page, ["AI"], [...c4, ...hist])
+
+    const modal = page.getByTestId("publish-plan-modal")
+    await expect(async () => {
+      await page.getByTestId("plan-check-send-btn").click()
+      await expect(modal).toBeVisible({ timeout: 1000 })
+    }).toPass()
+    await modal.getByTestId("publish-plan-submit-btn").click()
+    await expect(modal).toHaveCount(0)
+
+    const clk = (n: string) =>
+      page.getByRole("button", { name: n, exact: true }).first().click()
+    await open(page, "B", "/inbox")
+    await clk("拒绝")
+    await page
+      .getByPlaceholder("可填写不方便或不能参与的原因（选填）")
+      .first()
+      .fill("另有紧急任务")
+    await clk("确认拒绝")
+    await expect(page.getByText("已拒绝").first()).toBeVisible()
+
+    await open(page, "C", "/inbox")
+    await checkBilingualClean(page, ["AI"], c4)
+    await clk("同意")
+    await expect(
+      page.getByText("已同意", { exact: true }).first(),
+    ).toBeVisible()
+
+    // Verify independent survival under vacate_one and C3 department_scoped isolation
+    const detail = await api(
+      "GET",
+      `/collab/goals/${goalId}`,
+      setup.managerToken,
+    )
+    expect(detail.status).toBe("active")
+    expect(
+      (detail.commitments as { employee_id: string; status: string }[]).some(
+        (c) => c.employee_id === empC.id && c.status === "active",
+      ),
+    ).toBeTruthy()
+    await api("PUT", "/collab/settings", adminToken, {
+      visibility_mode: "department_scoped",
+      approval_mode: "direct_consent",
+    })
+    await open(page, "B", `/plan/goal/${goalId}`)
+    await expect(page.getByTestId("plan-canvas-board")).toBeVisible()
+    await expect(page.locator("body")).toContainText(
+      "其他部门成员（细节已隐藏）",
+    )
+    await expect(page.locator("body")).not.toContainText("合成测试员工")
+  } finally {
+    await new Promise<void>((r) => llm.close(() => r()))
+  }
 })

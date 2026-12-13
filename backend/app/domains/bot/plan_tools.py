@@ -86,8 +86,8 @@ class PlanStageChangeInput(_Strict):
     stage_goal: str | None = None
     window_start: IsoDate | None = None
     window_end: IsoDate | None = None
-    extend_days: int | None = Field(default=None, strict=True, ge=-180, le=180)
     shift_days: int | None = Field(default=None, strict=True, ge=-180, le=180)
+    extend_days: int | None = Field(default=None, strict=True, ge=-180, le=180)
 
 
 class PlanWorkChangeInput(_Strict):
@@ -97,6 +97,7 @@ class PlanWorkChangeInput(_Strict):
     title: str | None = None
     window_start: IsoDate | None = None
     window_end: IsoDate | None = None
+    shift_days: int | None = Field(default=None, strict=True, ge=-180, le=180)
     allocation_percent: int | None = Field(default=None, strict=True, ge=1, le=100)
     candidate_id: UUID | None = None
     clear_candidate: StrictBool = False
@@ -763,9 +764,17 @@ def _propose_active_plan_changes(
             )
             continue
 
+        w_delta = wc.shift_days
         wns, wne = (
-            wc.window_start or ex_w.window_start,
-            wc.window_end or ex_w.window_end,
+            (
+                ex_w.window_start + timedelta(days=w_delta),
+                ex_w.window_end + timedelta(days=w_delta),
+            )
+            if w_delta is not None
+            else (
+                wc.window_start or ex_w.window_start,
+                wc.window_end or ex_w.window_end,
+            )
         )
         w_title_chg = bool(wc.title and wc.title != ex_w.title)
         w_win_chg = (wns, wne) != (ex_w.window_start, ex_w.window_end)
@@ -790,7 +799,14 @@ def _propose_active_plan_changes(
                 if wc.allocation_percent is not None
                 else c.allocation_percent
             )
-            ns, ne = wc.window_start or c.start_date, wc.window_end or c.end_date
+            ns, ne = (
+                (
+                    c.start_date + timedelta(days=w_delta),
+                    c.end_date + timedelta(days=w_delta),
+                )
+                if w_delta is not None
+                else (wc.window_start or c.start_date, wc.window_end or c.end_date)
+            )
             if (npct, ns, ne) == (c.allocation_percent, c.start_date, c.end_date):
                 continue
             had_c_diff = True
@@ -931,8 +947,7 @@ def preview_stuck_action(
             upsert_works=[
                 PlanWorkChangeInput(
                     id=work_id,
-                    window_start=w.window_start + timedelta(days=7),
-                    window_end=w.window_end + timedelta(days=7),
+                    shift_days=7,
                 )
             ],
         )

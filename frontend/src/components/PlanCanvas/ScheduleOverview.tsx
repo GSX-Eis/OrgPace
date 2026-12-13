@@ -26,6 +26,7 @@ import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { PlanSideChat } from "./PlanSideChat"
+import { DispatchRecordDrawer, DraftGroupDrawer } from "./ScheduleRouteDrawers"
 
 type OverviewView = "all" | "projects" | "people"
 
@@ -39,6 +40,26 @@ const STAGE_CLS: Record<ScheduleStageOut["status"], string> = {
   not_started: "border border-blue-200 bg-blue-100 text-blue-800",
 }
 
+function assignStageLanes(stages: readonly ScheduleStageOut[]) {
+  const sorted = [...stages].sort(
+    (a, b) =>
+      a.window_start.localeCompare(b.window_start) ||
+      a.window_end.localeCompare(b.window_end),
+  )
+  const laneEnds: string[] = []
+  const placed = sorted.map((st) => {
+    let lane = laneEnds.findIndex((end) => end < st.window_start)
+    if (lane === -1) {
+      lane = laneEnds.length
+      laneEnds.push(st.window_end)
+    } else {
+      laneEnds[lane] = st.window_end
+    }
+    return { st, lane }
+  })
+  return { placed, laneCount: Math.max(1, laneEnds.length) }
+}
+
 function cellAppearance(cell: PersonWeekLoad, unknownLabel: string) {
   if (cell.is_insufficient_data) {
     return {
@@ -47,24 +68,25 @@ function cellAppearance(cell: PersonWeekLoad, unknownLabel: string) {
       text: unknownLabel,
     }
   }
-  if (cell.is_overloaded || cell.total_load_percent >= 100) {
+  const pct = cell.total_load_percent
+  if (pct >= (cell.elastic_cap_percent || 100)) {
     return {
       cls: "border border-red-300 bg-red-100 font-semibold text-red-700",
       state: "full",
-      text: `${cell.total_load_percent}%`,
+      text: `${pct}%`,
     }
   }
-  if (cell.total_load_percent > 70) {
+  if (pct > (cell.regular_cap_percent || 70)) {
     return {
       cls: "border border-amber-200 bg-amber-100 font-medium text-amber-800",
       state: "elastic",
-      text: `${cell.total_load_percent}%`,
+      text: `${pct}%`,
     }
   }
   return {
     cls: "border border-emerald-200 bg-emerald-100 text-emerald-800",
     state: "normal",
-    text: `${cell.total_load_percent}%`,
+    text: `${pct}%`,
   }
 }
 
@@ -73,6 +95,8 @@ export function ScheduleOverview({
   selectedGoalId = "",
   activeTab = "",
   selectedPatchId = "",
+  draftCardId = "",
+  highlightedAuditId = "",
   onSearchChange,
   onNavigateCommandCenter,
 }: {
@@ -80,6 +104,8 @@ export function ScheduleOverview({
   selectedGoalId?: string
   activeTab?: string
   selectedPatchId?: string
+  draftCardId?: string
+  highlightedAuditId?: string
   onSearchChange: (next: CollabSearchParams) => void
   onNavigateCommandCenter: (dest: CommandCenterDestination) => void
 }) {
@@ -91,13 +117,11 @@ export function ScheduleOverview({
 
   const goalsQ = useQuery({
     queryKey: collabKeys.goals(orgId),
-    queryFn: async () =>
-      (
-        await CollabService.listCollabGoals({
-          path: { org_id: orgId },
-          query: { plan_scope: true },
-        })
-      ).data,
+    queryFn: () =>
+      CollabService.listCollabGoals({
+        path: { org_id: orgId },
+        query: { plan_scope: true },
+      }).then((r) => r.data),
   })
 
   const { windowStart, windowEnd } = useMemo(() => {
@@ -106,9 +130,8 @@ export function ScheduleOverview({
     const activeGoals = (goalsQ.data ?? []).filter(
       (g) => g.status !== "cancelled",
     )
-    if (!activeGoals.length) {
+    if (!activeGoals.length)
       return { windowStart: defaultStart, windowEnd: defaultEnd }
-    }
     const sortedStarts = [
       defaultStart,
       ...activeGoals.map((g) => g.target_start),
@@ -126,13 +149,11 @@ export function ScheduleOverview({
   const scheduleQ = useQuery({
     queryKey: ["collab", orgId, "schedule-overview", windowStart, windowEnd],
     enabled: !goalsQ.isPending,
-    queryFn: async () =>
-      (
-        await CollabService.readScheduleOutput({
-          path: { org_id: orgId },
-          query: { window_start: windowStart, window_end: windowEnd },
-        })
-      ).data,
+    queryFn: () =>
+      CollabService.readScheduleOutput({
+        path: { org_id: orgId },
+        query: { window_start: windowStart, window_end: windowEnd },
+      }).then((r) => r.data),
   })
 
   const workloadStart = useMemo(() => localIsoDate(-7), [])
@@ -145,25 +166,21 @@ export function ScheduleOverview({
       workloadStart,
       workloadEnd,
     ],
-    queryFn: async () =>
-      (
-        await CollabService.readWorkloadOutput({
-          path: { org_id: orgId },
-          query: { window_start: workloadStart, window_end: workloadEnd },
-        })
-      ).data,
+    queryFn: () =>
+      CollabService.readWorkloadOutput({
+        path: { org_id: orgId },
+        query: { window_start: workloadStart, window_end: workloadEnd },
+      }).then((r) => r.data),
   })
 
   const approvalsOpen = activeTab === "approvals" || Boolean(selectedPatchId)
   const detailQ = useQuery({
     queryKey: collabKeys.goal(orgId, selectedGoalId),
     enabled: approvalsOpen && Boolean(selectedGoalId),
-    queryFn: async () =>
-      (
-        await CollabService.getCollabGoalDetail({
-          path: { org_id: orgId, goal_id: selectedGoalId },
-        })
-      ).data,
+    queryFn: () =>
+      CollabService.getCollabGoalDetail({
+        path: { org_id: orgId, goal_id: selectedGoalId },
+      }).then((r) => r.data),
   })
 
   const invalidateOverview = async () => {
@@ -194,21 +211,22 @@ export function ScheduleOverview({
 
   const axis = useMemo(() => {
     if (!projects.length) return null
-    const allStarts = projects.flatMap((p) => [
-      p.start,
-      ...p.stages.map((s) => s.window_start),
-    ])
-    const allEnds = projects.flatMap((p) => [
-      p.end,
-      ...p.stages.map((s) => s.window_end),
-    ])
-    const minMs = Math.min(...allStarts.map(toMs))
-    const maxMs = Math.max(...allEnds.map(toMs))
+    const minMs = Math.min(
+      ...projects
+        .flatMap((p) => [p.start, ...p.stages.map((s) => s.window_start)])
+        .map(toMs),
+    )
+    const maxMs = Math.max(
+      ...projects
+        .flatMap((p) => [p.end, ...p.stages.map((s) => s.window_end)])
+        .map(toMs),
+    )
     const spanDays = Math.max(1, Math.round((maxMs - minMs) / DAY_MS) + 1)
-    const ticks = Array.from({ length: 5 }, (_, i) => {
-      const d = new Date(minMs + Math.round((i * (spanDays - 1)) / 4) * DAY_MS)
-      return d.toISOString().slice(5, 10)
-    })
+    const ticks = Array.from({ length: 5 }, (_, i) =>
+      new Date(minMs + Math.round((i * (spanDays - 1)) / 4) * DAY_MS)
+        .toISOString()
+        .slice(5, 10),
+    )
     return { minMs, spanDays, ticks }
   }, [projects])
 
@@ -310,20 +328,17 @@ export function ScheduleOverview({
                     </div>
                   </div>
                   {projects.map((p) => {
-                    const bars: ScheduleStageOut[] = p.stages.length
-                      ? p.stages
-                      : [
-                          {
-                            id: null,
-                            title: p.title,
-                            window_start: p.start,
-                            window_end: p.end,
-                            status:
-                              p.status === "completed"
-                                ? "completed"
-                                : "not_started",
-                          },
-                        ]
+                    const fallback: ScheduleStageOut = {
+                      id: null,
+                      title: p.title,
+                      window_start: p.start,
+                      window_end: p.end,
+                      status:
+                        p.status === "completed" ? "completed" : "not_started",
+                    }
+                    const { placed, laneCount } = assignStageLanes(
+                      p.stages.length ? p.stages : [fallback],
+                    )
                     return (
                       <div
                         key={p.goalId}
@@ -336,8 +351,13 @@ export function ScheduleOverview({
                         >
                           {p.title}
                         </Link>
-                        <div className="relative h-7 flex-1 rounded bg-muted/40">
-                          {bars.map((st, idx) => (
+                        <div
+                          style={{
+                            height: `${Math.max(28, laneCount * 24 + 4)}px`,
+                          }}
+                          className="relative flex-1 rounded bg-muted/40"
+                        >
+                          {placed.map(({ st, lane }, idx) => (
                             <button
                               key={st.id ?? `${p.goalId}-${idx}`}
                               type="button"
@@ -352,9 +372,12 @@ export function ScheduleOverview({
                                   ),
                                 })
                               }
-                              style={posStyle(st.window_start, st.window_end)}
+                              style={{
+                                ...posStyle(st.window_start, st.window_end),
+                                top: `${lane * 24 + 4}px`,
+                              }}
                               className={cn(
-                                "absolute top-1 h-5 truncate rounded px-1.5 text-left text-[11px] leading-5",
+                                "absolute h-5 truncate rounded px-1.5 text-left text-[11px] leading-5",
                                 STAGE_CLS[st.status],
                               )}
                             >
@@ -408,31 +431,29 @@ export function ScheduleOverview({
                           </td>
                           {heatmap.weekCols.map((wk) => {
                             const cell = heatmap.cellMap.get(`${pid}:${wk}`)
-                            if (!cell) {
-                              return (
-                                <td
-                                  key={wk}
-                                  className="p-1 text-center text-muted-foreground"
-                                >
-                                  —
-                                </td>
-                              )
-                            }
-                            const { cls, state, text } = cellAppearance(
-                              cell,
-                              t("collab.planCanvas.scheduleUnknownCell"),
-                            )
+                            const info = cell
+                              ? cellAppearance(
+                                  cell,
+                                  t("collab.planCanvas.scheduleUnknownCell"),
+                                )
+                              : null
                             return (
                               <td key={wk} className="p-1 text-center">
-                                <span
-                                  data-load-state={state}
-                                  className={cn(
-                                    "inline-block min-w-14 rounded px-1.5 py-0.5 text-[11px]",
-                                    cls,
-                                  )}
-                                >
-                                  {text}
-                                </span>
+                                {info ? (
+                                  <span
+                                    data-load-state={info.state}
+                                    className={cn(
+                                      "inline-block min-w-14 rounded px-1.5 py-0.5 text-[11px]",
+                                      info.cls,
+                                    )}
+                                  >
+                                    {info.text}
+                                  </span>
+                                ) : (
+                                  <span className="text-muted-foreground">
+                                    —
+                                  </span>
+                                )}
                               </td>
                             )
                           })}
@@ -461,19 +482,41 @@ export function ScheduleOverview({
         />
       </div>
 
-      {approvalsOpen && selectedGoalId && (
+      {draftCardId ? (
+        <DraftGroupDrawer
+          orgId={orgId}
+          draftCardId={draftCardId}
+          onClose={() => onSearchChange({})}
+          onSubmitted={async (goal, patch) => {
+            await invalidateOverview()
+            onSearchChange(
+              goal || patch
+                ? {
+                    ...(goal ? { goal } : {}),
+                    tab: "approvals",
+                    ...(patch ? { patch } : {}),
+                  }
+                : {},
+            )
+          }}
+        />
+      ) : highlightedAuditId ? (
+        <DispatchRecordDrawer
+          orgId={orgId}
+          highlightedAuditId={highlightedAuditId}
+          onClose={() => onSearchChange({})}
+        />
+      ) : approvalsOpen ? (
         <SideDrawer
           open
           modal={false}
           showOverlay={false}
-          onOpenChange={(open) => {
-            if (!open) onSearchChange({})
-          }}
+          onOpenChange={(o) => !o && onSearchChange({})}
           title={t("inbox.heading")}
         >
           <CollabApprovalPanel
             orgId={orgId}
-            goalId={selectedGoalId}
+            goalId={selectedGoalId || undefined}
             highlightPatchId={selectedPatchId}
             goalDetail={detailQ.data}
             formatError={(err) =>
@@ -482,7 +525,7 @@ export function ScheduleOverview({
             onRefresh={invalidateOverview}
           />
         </SideDrawer>
-      )}
+      ) : null}
     </WorkspacePage>
   )
 }

@@ -2810,8 +2810,117 @@ def test_nere2536_c4_active_side_chat_preview_cancel_confirm_and_authz(
             for m in (e.payload.get("messages") or [])
             if isinstance(m, dict)
         )
+        w_sub, c_sub = u(), u()
+        ws_t = (
+            w_sub,
+            gid,
+            False,
+            s1,
+            2,
+            "子窗口",
+            "",
+            s1_s,
+            s1_e,
+            40,
+            cm.WorkStatus.IN_PROGRESS,
+        )
+        _ins(db, env.oid, cm.CollabWork, gw_cols, ws_t)
+        c_cols = "id goal_id work_id employee_id allocation_percent start_date end_date"
+        _ins(
+            db,
+            env.oid,
+            cm.CollabCommitment,
+            c_cols,
+            (
+                c_sub,
+                gid,
+                w_sub,
+                ea_id,
+                40,
+                s1_s + timedelta(days=1),
+                s1_e - timedelta(days=1),
+            ),
+        )
+        db.exec(delete(cm.CollabPatch).where(col(cm.CollabPatch.goal_id) == gid))
+        db.commit()
+        pv_req = {
+            "session_id": str(sess.id),
+            "work_id": str(w_sub),
+            "action": "shift_week",
+        }
+        sw_card = client.post(pv_u, json=pv_req, headers=ohdr).json()
+        assert (
+            sw_card["diffs"][0]["after_window"]
+            == f"{s1_s + timedelta(days=8)}→{s1_e + timedelta(days=6)}"
+        )
+        db.expire_all()
+        cf = {
+            "session_id": str(sess.id),
+            "card_id": sw_card["card_id"],
+            "action": "confirm",
+            "allow_elastic": True,
+            "expected_revision": db.get_one(cm.CollabGoal, gid).revision,
+        }
+        r_sw = client.post(ap_u, json=cf, headers=ohdr)
+        assert r_sw.status_code == 200, r_sw.text
+        q_sw = select(cm.CollabPatch).where(
+            cm.CollabPatch.goal_id == gid,
+            cm.CollabPatch.status == cm.PatchStatus.PENDING,
+        )
+        sw_ops = [op for p in db.exec(q_sw).all() for op in (p.ops or [])]
+        es, ee = (
+            (s1_s + timedelta(days=8)).isoformat(),
+            (s1_e + timedelta(days=6)).isoformat(),
+        )
+        assert any(
+            op.get("op") == "upsert_commitment"
+            and op.get("commitment", {}).get("start_date") == es
+            and op.get("commitment", {}).get("end_date") == ee
+            for op in sw_ops
+        )
     finally:
         for mdl in (cm.CollabPatch, cm.CollabCommitment, cm.CollabWork):
             db.exec(delete(mdl).where(col(mdl.goal_id) == gid))
         db.exec(delete(cm.CollabGoal).where(col(cm.CollabGoal.id) == gid))
         db.commit()
+
+
+def test_shift_week_preserves_commitment_span(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import date
+    from types import SimpleNamespace as NS
+
+    d = lambda day: date(2026, 12, day)  # noqa: E731
+    gid, wid, cid, eid = (u() for _ in range(4))
+    w_s, c_s = cm.WorkStatus.IN_PROGRESS, cm.CommitmentStatus.ACTIVE
+    w = NS(
+        id=wid,
+        title="W",
+        is_stage=False,
+        window_start=d(7),
+        window_end=d(18),
+        status=w_s,
+    )
+    cm_a = {"id": cid, "work_id": wid, "employee_id": eid, "employee_name": "A"}
+    cm_b = {
+        "role_in_work": "execution",
+        "person_redacted": False,
+        "allocation_percent": 40,
+    }
+    c = NS(**cm_a, **cm_b, start_date=d(9), end_date=d(11), status=c_s)
+    dtl_a = {"works": [w], "commitments": [c], "stages": [], "stuck_alerts": []}
+    dtl_b = {
+        "target_end": d(25),
+        "expected_end_date": None,
+        "revision": 1,
+        "title": "P",
+    }
+    dtl = NS(**dtl_a, **dtl_b, status=cm.GoalStatus.ACTIVE)
+    monkeypatch.setattr(plan_tools, "_check_session_goal", lambda *a, **kw: dtl)
+    monkeypatch.setattr(store, "session_scope", lambda *_: {})
+    monkeypatch.setattr(store, "append_message", lambda *_: None)
+    card = plan_tools.preview_stuck_action(None, None, None, gid, wid, "shift_week")  # type: ignore[arg-type]
+    assert card.diffs[0].after_window == "2026-12-16→2026-12-18"
+    upd = card._plan_patch_payload["active_ops"]["commitment_updates"][0]  # type: ignore[index]
+    assert (upd["start_date"], upd["end_date"]) == ("2026-12-16", "2026-12-18")

@@ -25,7 +25,9 @@ function PlanSchedulePage() {
   const { org } = useOrg()
   const settings = useCapacitySettings(org?.id)
   const disabled = useCapacityDisabled(org?.id)
-  const { goal, tab, patch } = validateCollabSearch(Route.useSearch())
+  const { goal, tab, patch, draft, audit } = validateCollabSearch(
+    Route.useSearch(),
+  )
   const navigate = useNavigate()
   if (!org) return <OrgState />
   if (disabled || settings.data?.enabled === false)
@@ -40,6 +42,8 @@ function PlanSchedulePage() {
       selectedGoalId={goal}
       activeTab={tab}
       selectedPatchId={patch}
+      draftCardId={draft}
+      highlightedAuditId={audit}
       onSearchChange={(next) =>
         void navigate({ to: "/plan/schedule", search: next })
       }
