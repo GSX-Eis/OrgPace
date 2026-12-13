@@ -1996,6 +1996,12 @@ def update_goal(
                 detached = True
         if detached:
             session.flush()
+    if (del_sids or del_wids) and has_redacted_work_relations(
+        principal, session, goal_id, del_sids | del_wids
+    ):
+        raise HTTPException(
+            409, "所选阶段或工作下存在受限跨部门排人或协作关系，不可在此删除"
+        )
     _delete_work_subtree(session, oid, w_map, del_sids, del_wids)
     nodes: Sequence[StageUpsertInput | WorkUpsertInput] = [
         *body.upsert_stages,

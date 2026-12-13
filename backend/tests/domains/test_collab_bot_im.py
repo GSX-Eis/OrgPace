@@ -2281,11 +2281,8 @@ def test_nere2534_c2_c3_web_only_channel_mcp_and_principal_isolation(
         assert "合成乙一" not in prompts.system_prompt(db, own, "web", web_sess)
 
         # B3 + B4: partial confirm preserves hidden spec; clear_candidate keeps hidden assignments; recursive delete -> 409; upsert_relations -> 403/422
-        ohdr = _auth_hdr(db, env.users["owner"][0])
-        ap_u = (
-            f"{settings.API_V1_STR}/orgs/{env.oid}/collab/goals/{gid}/ai-changes/apply"
-        )
         g_u = f"{settings.API_V1_STR}/orgs/{env.oid}/collab/goals/{gid}"
+        ohdr, ap_u = _auth_hdr(db, env.users["owner"][0]), f"{g_u}/ai-changes/apply"
 
         def _propose_confirm(rev: int, **kw: Any) -> None:
             cs: list[schemas.Message] = []
@@ -2300,19 +2297,13 @@ def test_nere2534_c2_c3_web_only_channel_mcp_and_principal_isolation(
             core._save(db, web_sess, cs, None, own)
             db.commit()
             cid = next(c for c in cs if isinstance(c, schemas.PlanChangeCard)).card_id
-            assert (
-                client.post(
-                    ap_u,
-                    json={
-                        "session_id": str(web_sess.id),
-                        "card_id": str(cid),
-                        "action": "confirm",
-                        "expected_revision": rev,
-                    },
-                    headers=ohdr,
-                ).status_code
-                == 200
-            )
+            pl = {
+                "session_id": str(web_sess.id),
+                "card_id": str(cid),
+                "action": "confirm",
+                "expected_revision": rev,
+            }
+            assert client.post(ap_u, json=pl, headers=ohdr).status_code == 200
             db.expire_all()
 
         _propose_confirm(1, summary="修改标题", title="甲部改名")
@@ -2378,6 +2369,13 @@ def test_nere2534_c2_c3_web_only_channel_mcp_and_principal_isolation(
             and w_mix.draft_spec.get("assignments", [{}])[0].get("employee_id")
             == str(b1_id)
         )
+        del_args = {
+            "action": "propose_plan_changes",
+            "goal_id": str(gid),
+            "summary": "删",
+            "delete_stage_ids": [str(s_nest)],
+        }
+        assert "error" in tools.call(db, own, web_sess, [], "plan_canvas_ai", del_args)
         for body, code in (
             ({"delete_stage_ids": [str(s_nest)]}, 409),
             (
