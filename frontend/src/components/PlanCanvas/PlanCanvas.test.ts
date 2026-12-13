@@ -355,6 +355,7 @@ mock.module("@/components/Profile/QueryState", () => ({ ProfileError: () => null
 mock.module("@/components/ui/dialog", () => ({ Dialog: ({ open, children }) => (open ? children : null), DialogContent: ({ children, ...p }) => R.createElement("div", p, children), DialogHeader: ({ children }) => R.createElement("div", null, children), DialogTitle: ({ children }) => R.createElement("h2", null, children), DialogDescription: ({ children }) => R.createElement("p", null, children), DialogFooter: ({ children }) => R.createElement("div", null, children) }));
 mock.module("@/components/Chat/ChatComposer", () => ({ ChatComposer: ({ placeholder }) => R.createElement("div", { "data-testid": "chat-composer" }, placeholder) }));
 mock.module("@/components/Chat/ChatMessages", () => ({ ChatMessages: ({ messages, renderMessage }) => R.createElement("div", null, messages.map((m, i) => R.createElement("div", { key: i }, renderMessage(m)))) }));
+let swapTurnIdx = 0;
 mock.module("@/components/Chat/useStreamingTurn", () => ({
 	useStreamingTurn: (opts?: {
 		onComplete?: (
@@ -368,45 +369,102 @@ mock.module("@/components/Chat/useStreamingTurn", () => ({
 		stopped: false,
 		isPending: false,
 		run: async (_req: unknown, user: unknown) => {
-			opts?.onComplete?.("sess-act-1", { role: "user", payload: user }, {
-				messages: [
-					{
-						type: "plan_change_card",
-						card_id: "unrelated-card",
-						goal_id: "g-act",
-						target_work_id: "w4",
-						status: "pending",
-						candidate_ids: ["e9"],
-						diffs: [
-							{
-								label: "上线保障",
-								kind: "summary",
-								change_type: "updated",
-								before: "吴棠",
-								after: "吴棠 + 新人",
-							},
-						],
-					},
-					{
-						type: "plan_change_card",
-						card_id: "remove-assignee",
-						goal_id: "g-act",
-						target_work_id: "w3",
-						status: "pending",
-						candidate_ids: [],
-						diffs: [
-							{
-								label: "后端接口",
-								kind: "summary",
-								change_type: "updated",
-								before: "程野",
-								after: "缺人",
-							},
-						],
-					},
-				],
-				steps: [],
-			});
+			const idx = swapTurnIdx++;
+			opts?.onComplete?.(
+				"sess-act-1",
+				{ role: "user", payload: user },
+				{
+					messages:
+						idx === 0
+							? [
+									{
+										type: "plan_change_card",
+										card_id: "unrelated-card",
+										goal_id: "g-act",
+										target_work_id: "w4",
+										status: "pending",
+										candidate_ids: ["e9"],
+										diffs: [
+											{
+												label: "上线保障",
+												kind: "summary",
+												change_type: "updated",
+												before: "吴棠",
+												after: "吴棠 + 新人",
+											},
+										],
+									},
+									{
+										type: "plan_change_card",
+										card_id: "remove-assignee",
+										goal_id: "g-act",
+										target_work_id: "w3",
+										status: "pending",
+										candidate_ids: [],
+										diffs: [
+											{
+												label: "后端接口",
+												kind: "summary",
+												change_type: "updated",
+												before: "程野",
+												after: "缺人",
+											},
+										],
+									},
+									{
+										type: "plan_change_card",
+										card_id: "mixed-removal-and-add",
+										goal_id: "g-act",
+										target_work_id: "w3",
+										status: "pending",
+										change_kind: null,
+										candidate_ids: ["e9"],
+										replace_employee_ids: ["e-cheng"],
+										diffs: [
+											{
+												label: "后端接口",
+												work_id: "w3",
+												kind: "summary",
+												change_type: "updated",
+												before: "程野",
+												after: "缺人",
+											},
+											{
+												label: "上线保障",
+												work_id: "w4",
+												kind: "summary",
+												change_type: "updated",
+												before: "吴棠",
+												after: "吴棠 + 新人",
+											},
+										],
+									},
+								]
+							: [
+									{
+										type: "plan_change_card",
+										card_id: "replace-2",
+										goal_id: "g-act",
+										target_work_id: "w3",
+										change_kind: "replace_person",
+										status: "pending",
+										candidate_ids: ["e-new"],
+										replace_employee_ids: ["e-cheng"],
+										diffs: [
+											{
+												label: "后端接口",
+												work_id: "w3",
+												kind: "summary",
+												change_type: "updated",
+												before: "程野",
+												after: "林雾（每周 2 天）",
+											},
+										],
+									},
+								],
+					steps: [],
+				},
+			);
 		},
 		stop: () => {},
 	}),
@@ -528,6 +586,9 @@ byId(tree, "plan-diff-swap-replace-1").props.onClick();
 await tick(); await tick();
 equal(calls.previewStuck.length, pvBeforeSwap);
 equal(calls.applyAi.some((b) => b.card_id === "replace-1" && b.action === "cancel"), false);
+byId(tree, "plan-diff-swap-replace-1").props.onClick();
+await tick(); await tick();
+equal(calls.applyAi.some((b) => b.card_id === "replace-1" && b.action === "cancel"), true);
 
 // Commit 5 #3: concurrent completion + feedback loss locks original selectedCid and never falls back to Robin (c5)
 calls.feedback.length = 0; completeAttempt = 0;

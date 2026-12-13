@@ -330,7 +330,13 @@ export function PlanSideChat({
           return false
         }
         if (isReplaceCard) {
-          if (x.change_kind && x.change_kind !== "replace_person") {
+          if (x.change_kind !== "replace_person") {
+            return false
+          }
+          if (
+            (x.diffs?.length ?? 0) !== (m.diffs.length || 1) ||
+            (wid && (x.diffs ?? []).some((d) => d.work_id && d.work_id !== wid))
+          ) {
             return false
           }
           const nextCands = x.candidate_ids ?? []
