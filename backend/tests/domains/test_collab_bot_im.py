@@ -2416,49 +2416,45 @@ def test_nere2534_c2_c3_web_only_channel_mcp_and_principal_isolation(
                 == code
             )
 
-        # C3: Unauthorized manager B, normal employee, and foreign tenant blocked
-        for role_uid, code in (
+        # C3 + C2: Unauthorized users (403/404) & IM channel session blocked (403)
+        for uid, code in (
             (mb_uid, 403),
             (env.users["emp_a"][0], 403),
             (env.users["foreign"][0], 404),
         ):
-            r_bind = client.post(
-                f"{settings.API_V1_STR}/bot/sessions",
-                params={"org_id": str(env.oid), "goal_id": str(gid)},
-                headers=_auth_hdr(db, role_uid),
+            assert (
+                client.post(
+                    f"{settings.API_V1_STR}/bot/sessions",
+                    params={"org_id": str(env.oid), "goal_id": str(gid)},
+                    headers=_auth_hdr(db, uid),
+                ).status_code
+                == code
             )
-            assert r_bind.status_code == code
-
-        # C2: IM channel session cannot call plan_canvas_ai or apply endpoint (403)
-        im_sess = store.create_session(db, own, channel="feishu", goal_id=gid)
-        cards: list[schemas.Message] = []
+        im_sess, cards = (
+            store.create_session(db, own, channel="feishu", goal_id=gid),
+            [],
+        )
+        cmp_args: dict[str, Any] = {
+            "action": "compare_plan_schedules",
+            "goal_id": str(gid),
+        }
         with pytest.raises(HTTPException) as exc403:
-            plan_tools.call_plan_canvas_ai(
-                db,
-                own,
-                im_sess,
-                {"action": "compare_plan_schedules", "goal_id": str(gid)},
-                cards=cards,
-            )
-        assert exc403.value.status_code == 403
-        assert "error" in tools.call(
-            db,
-            own,
-            im_sess,
-            cards,
-            "plan_canvas_ai",
-            {"action": "compare_plan_schedules", "goal_id": str(gid)},
+            plan_tools.call_plan_canvas_ai(db, own, im_sess, cmp_args, cards=cards)
+        assert exc403.value.status_code == 403 and "error" in tools.call(
+            db, own, im_sess, cards, "plan_canvas_ai", cmp_args
         )
-        r_im_apply = client.post(
-            f"{settings.API_V1_STR}/orgs/{env.oid}/collab/goals/{gid}/ai-changes/apply",
-            json={
-                "session_id": str(im_sess.id),
-                "card_id": str(u()),
-                "action": "confirm",
-            },
-            headers=_auth_hdr(db, env.users["owner"][0]),
+        assert (
+            client.post(
+                ap_u,
+                json={
+                    "session_id": str(im_sess.id),
+                    "card_id": str(u()),
+                    "action": "confirm",
+                },
+                headers=ohdr,
+            ).status_code
+            == 403
         )
-        assert r_im_apply.status_code == 403
     finally:
         db.exec(delete(cm.CollabWork).where(col(cm.CollabWork.goal_id) == gid))
         db.exec(delete(cm.CollabGoal).where(col(cm.CollabGoal.id) == gid))
