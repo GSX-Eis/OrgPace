@@ -33,9 +33,15 @@ from app.domains.capacity.settings import require_enabled
 from app.domains.collab import commit_gate, feedback, graph_store, outputs, patch_codec
 from app.domains.collab import models as cm
 from app.domains.collab import policy as cp
+from app.domains.inbox.models import InboxItem, InboxKind, InboxTargetType
+from app.domains.inbox.schemas import (
+    InboxCollabInvitationDetail,
+    InboxCollabInvitationItem,
+)
+from app.domains.inbox.service import add_item, register_collab_invitation_provider
 from app.domains.org import models as om
 from app.domains.review import routing
-from app.i18n import tr
+from app.i18n import bilingual, tr
 from app.models import User
 
 _RED = outputs.REDACTED_PERSON_ID
@@ -4308,3 +4314,738 @@ def list_available_people(
         people=tuple(p[1] for p in pool),
         work_assessments=work_assessments,
     )
+
+
+class PublishPreviewInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    allow_elastic: StrictBool = False
+
+
+class PublishInviteItemOut(_Out):
+    work_id: UUID
+    work_title: str
+    stage_title: str | None = None
+    stage_index: int | None = None
+    employee_id: UUID | None = None
+    employee_name: str
+    role_in_work: str = "execution"
+    mentee_name: str | None = None
+    allocation_percent: int
+    days_per_week: float
+    window_start: date
+    window_end: date
+    cross_department: bool = False
+    requires_manager_approval: bool = False
+    approver_manager_name: str | None = None
+    availability_unknown: bool = False
+    needs_sprint_quota: bool = False
+    sprint_quota_confirmed: bool = False
+    blocked_over_100: bool = False
+    overload_reason: str | None = None
+    person_redacted: bool = False
+
+
+class PublishUnassignedWorkOut(_Out):
+    work_id: UUID
+    work_title: str
+    stage_title: str | None = None
+    stage_index: int | None = None
+
+
+class PublishPreviewOut(_Out):
+    goal_id: UUID
+    goal_title: str
+    rejection_mode: Literal["vacate_one", "all_or_nothing"] = "vacate_one"
+    can_publish: bool
+    blocked_over_100: bool = False
+    needs_elastic_confirm: bool = False
+    blocking_reasons: tuple[str, ...] = ()
+    invitations: tuple[PublishInviteItemOut, ...] = ()
+    unassigned_works: tuple[PublishUnassignedWorkOut, ...] = ()
+    has_redacted_cross_department: bool = False
+
+
+class PublishPlanInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    rejection_mode: Literal["vacate_one", "all_or_nothing"] = "vacate_one"
+    allow_elastic: StrictBool = False
+    expected_revision: int | None = Field(default=None, strict=True, ge=1)
+
+
+class PublishPlanOut(_Out):
+    goal: GoalDetail
+    patches: tuple[PatchOut, ...] = ()
+    patch_group_id: UUID | None = None
+    rejection_mode: Literal["vacate_one", "all_or_nothing"]
+    unassigned_work_ids: tuple[UUID, ...] = ()
+
+
+class PatchAdjustRequestInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    message: str = Field(min_length=1, max_length=500)
+    suggested_days_per_week: float | None = Field(default=None, ge=0.5, le=5.0)
+    suggested_start: date | None = None
+    suggested_end: date | None = None
+
+    @pydantic.field_validator("message")
+    @classmethod
+    def _strip_message(cls, v: str) -> str:
+        if not (s := v.strip()):
+            raise ValueError(tr("请填写希望调整的说明"))
+        return s
+
+    @pydantic.model_validator(mode="after")
+    def _check_dates(self) -> PatchAdjustRequestInput:
+        if (
+            self.suggested_start is not None
+            and self.suggested_end is not None
+            and self.suggested_end < self.suggested_start
+        ):
+            raise ValueError(tr("结束日期不能早于开始日期"))
+        return self
+
+
+def _ensure_draft_publishable(
+    principal: Principal,
+    session: Session,
+    goal: cm.CollabGoal,
+    vis: cp.VisibilityMode,
+    emps: Mapping[UUID, om.Employee],
+    u_map: Mapping[UUID, om.Employee | None],
+) -> None:
+    _require_goal_creator(principal)
+    if not _can_edit_goal_target(principal, goal, vis, emps, u_map):
+        raise cp.CollabForbidden("无权发出该计划")
+    if goal.status != cm.GoalStatus.DRAFT:
+        raise HTTPException(status_code=409, detail="仅草稿计划支持检查并发出")
+    if graph_store.has_published_records(session, principal.org_id, goal.id):
+        raise HTTPException(status_code=409, detail="该计划已发出，不能重复发送")
+    has_pending = session.exec(
+        select(cm.CollabPatch.id).where(
+            cm.CollabPatch.org_id == principal.org_id,
+            cm.CollabPatch.goal_id == goal.id,
+            cm.CollabPatch.status == cm.PatchStatus.PENDING,
+        )
+    ).first()
+    if has_pending is not None:
+        raise HTTPException(
+            status_code=409, detail="当前已有待确认的邀请，请先撤回或等待处理后再发出"
+        )
+
+
+def _stage_lookup(
+    goal: cm.CollabGoal, works: Sequence[cm.CollabWork]
+) -> dict[UUID, tuple[int, str, str]]:
+    out: dict[UUID, tuple[int, str, str]] = {}
+    for idx, st in enumerate(_project_stages(goal, works), start=1):
+        for wid in st.work_ids:
+            out[wid] = (idx, st.title, st.stage_goal)
+    return out
+
+
+def _build_publish_plan(
+    principal: Principal,
+    session: Session,
+    goal_id: UUID,
+    *,
+    allow_elastic: bool = False,
+    org_id: UUID | None = None,
+) -> tuple[
+    cm.CollabGoal,
+    list[cm.CollabWork],
+    dict[UUID, om.Employee | None],
+    PublishPreviewOut,
+    list[tuple[UUID, UUID, int, date, date, str, bool]],
+]:
+    vis, app_mode, goal, works, emps, vis_emps, _, mgr_names, g, d_loads = _cand_env(
+        principal, session, goal_id, None, None, gp=False, org_id=org_id
+    )
+    _, u_map = _people(session, principal.org_id)
+    _ensure_draft_publishable(principal, session, goal, vis, emps, u_map)
+    vis_set = {e.id for e in vis_emps}
+    st_map = _stage_lookup(goal, works)
+    invitations: list[PublishInviteItemOut] = []
+    unassigned: list[PublishUnassignedWorkOut] = []
+    specs: list[tuple[UUID, UUID, int, date, date, str, bool]] = []
+    reasons: list[str] = []
+    any_blk, any_need_el, any_red = False, False, False
+
+    def _add_reason(msg: str) -> None:
+        if msg not in reasons:
+            reasons.append(msg)
+
+    for w in (x for x in works if not x.is_stage):
+        st_idx, st_ttl, _ = st_map.get(w.id, (1, goal.title, goal.description))
+        entries = _work_role_entries(w)
+        non_mentors = [r for r in entries if r[4] != "mentor"]
+        if not non_mentors:
+            unassigned.append(
+                PublishUnassignedWorkOut(
+                    work_id=w.id,
+                    work_title=w.title,
+                    stage_title=st_ttl,
+                    stage_index=st_idx,
+                )
+            )
+            continue
+        me = emps.get(non_mentors[0][0])
+        m_nm = (
+            me.display_name
+            if me is not None and _can(principal, vis, me, False)
+            else None
+        )
+        sp = w.draft_spec if isinstance(w.draft_spec, Mapping) else {}
+        sp_conf = sp.get("sprint_quota_confirmed") is True
+        wk_by_emp = _work_role_wk_map(w)
+        for eid, pct, sd, ed, role in entries:
+            emp = emps.get(eid)
+            base_kw: dict[str, Any] = {
+                "work_id": w.id,
+                "work_title": w.title,
+                "stage_title": st_ttl,
+                "stage_index": st_idx,
+                "role_in_work": role,
+                "mentee_name": m_nm if role == "mentor" else None,
+                "allocation_percent": pct,
+                "days_per_week": round(pct / 20, 1),
+                "window_start": sd,
+                "window_end": ed,
+            }
+            if (
+                emp is None
+                or emp.employment_status != om.EmploymentStatus.ACTIVE
+                or eid not in vis_set
+            ):
+                any_red = True
+                _add_reason(tr("存在不可见或已离职的成员，请重新选择后再发出"))
+                invitations.append(
+                    PublishInviteItemOut(
+                        **base_kw,
+                        employee_id=None,
+                        employee_name=tr("跨部门成员（已脱敏）"),
+                        person_redacted=True,
+                    )
+                )
+                continue
+            emp_wks = wk_by_emp.get(eid)
+            t_req = max(emp_wks.values()) if emp_wks else pct
+            unk, base, proj, _, _, _, need_sp, blk, _ = _emp_window_load(
+                g, eid, sd, ed, t_req, w.id, d_loads, req_wk_loads=emp_wks
+            )
+            cross, can_prof, req_mgr, mgr_nm = _cross_info(
+                principal, emp, app_mode, mgr_names
+            )
+            if eid == principal.employee_id:
+                pri, dlg = routing.review_participants(session, principal.org_id, eid)
+                non_prop = (set(pri) | set(dlg)) - (
+                    {principal.user_id} if principal.user_id else set()
+                )
+                if not non_prop:
+                    _add_reason(
+                        tr("你本人没有可审批的上级或管理员，无法替自己发出邀请")
+                    )
+                else:
+                    req_mgr = True
+                    mgr_nm = next(
+                        (
+                            me2.display_name
+                            for u in sorted(non_prop, key=str)
+                            if (me2 := u_map.get(u)) is not None
+                        ),
+                        None,
+                    )
+            ov_msg = _overload_text(
+                base, proj, t_req, need_sp, blk, redact=not can_prof
+            )
+            if blk:
+                any_blk = True
+                _add_reason(
+                    f"{emp.display_name} · {w.title}：{ov_msg or tr('负荷已超 100%，不能发出')}"
+                )
+            elif need_sp and not (allow_elastic or sp_conf):
+                any_need_el = True
+                _add_reason(
+                    f"{emp.display_name} · {w.title}：{ov_msg or tr('需明确勾选「用赶工额度」')}"
+                )
+            invitations.append(
+                PublishInviteItemOut(
+                    **base_kw,
+                    employee_id=eid,
+                    employee_name=emp.display_name,
+                    cross_department=cross,
+                    requires_manager_approval=req_mgr,
+                    approver_manager_name=mgr_nm,
+                    availability_unknown=unk,
+                    needs_sprint_quota=need_sp,
+                    sprint_quota_confirmed=sp_conf,
+                    blocked_over_100=blk,
+                    overload_reason=ov_msg,
+                )
+            )
+            specs.append((w.id, eid, pct, sd, ed, role, bool(need_sp or allow_elastic)))
+
+    rm_val: Literal["vacate_one", "all_or_nothing"] = (
+        "all_or_nothing" if goal.rejection_mode == "all_or_nothing" else "vacate_one"
+    )
+    preview = PublishPreviewOut(
+        goal_id=goal.id,
+        goal_title=goal.title,
+        rejection_mode=rm_val,
+        can_publish=not reasons and not any_blk and not any_need_el,
+        blocked_over_100=any_blk,
+        needs_elastic_confirm=any_need_el,
+        blocking_reasons=tuple(reasons),
+        invitations=tuple(invitations),
+        unassigned_works=tuple(unassigned),
+        has_redacted_cross_department=any_red,
+    )
+    return goal, works, u_map, preview, specs
+
+
+def publish_preview(
+    principal: Principal,
+    session: Session,
+    goal_id: UUID,
+    body: PublishPreviewInput | None = None,
+    *,
+    org_id: UUID | None = None,
+) -> PublishPreviewOut:
+    """Preview invitees, gap warnings, and overload gates before publishing a plan."""
+    _, _, _, preview, _ = _build_publish_plan(
+        principal,
+        session,
+        goal_id,
+        allow_elastic=body.allow_elastic if body else False,
+        org_id=org_id,
+    )
+    return preview
+
+
+def publish_goal(
+    principal: Principal,
+    session: Session,
+    goal_id: UUID,
+    body: PublishPlanInput,
+    *,
+    org_id: UUID | None = None,
+) -> PublishPlanOut:
+    """Publish a draft plan into independent (vacate_one) or grouped (all_or_nothing) patches."""
+    _setup(principal, session, org_id)
+    oid, CG = principal.org_id, cm.CollabGoal
+    locked = session.exec(
+        select(CG).where(CG.org_id == oid, CG.id == goal_id).with_for_update()
+    ).one_or_none()
+    if locked is None:
+        raise commit_gate.CollabNotFound()
+    if body.expected_revision is not None and locked.revision != body.expected_revision:
+        raise HTTPException(status_code=409, detail="计划已被其他人更新，请刷新后重试")
+    goal, works, u_map, preview, specs = _build_publish_plan(
+        principal, session, goal_id, allow_elastic=body.allow_elastic, org_id=org_id
+    )
+    if not preview.can_publish:
+        code = "over_capacity" if preview.blocked_over_100 else "needs_elastic_confirm"
+        msg = (
+            preview.blocking_reasons[0]
+            if preview.blocking_reasons
+            else tr("当前计划存在阻塞问题，暂无法发出")
+        )
+        raise HTTPException(status_code=422, detail={"code": code, "message": msg})
+    goal.rejection_mode = body.rejection_mode
+    for w in works:
+        if not w.is_stage and w.draft_spec is not None:
+            w.draft_spec = None
+            session.add(w)
+    proposer_emp = u_map.get(principal.user_id) if principal.user_id else None
+    prop_name = proposer_emp.display_name if proposer_emp else tr("项目负责人")
+    notice = bilingual(
+        "{name} 邀请你参加「{title}」，请在收件箱确认。",
+        name=prop_name,
+        title=goal.title,
+    )
+    patch_objs: list[cm.CollabPatch] = []
+    patches_in: list[tuple[sc.GraphPatch, bool]] = [
+        (
+            sc.GraphPatch(
+                ops=(
+                    sc.UpsertCommitment(
+                        sc.CommitmentEdge(
+                            str(uuid4()), str(eid), str(wid), pct, sd, ed, role
+                        )
+                    ),
+                ),
+                note=goal.title,
+            ),
+            el,
+        )
+        for wid, eid, pct, sd, ed, role, el in specs
+    ]
+    if body.rejection_mode == "vacate_one" or len(patches_in) <= 1:
+        if body.rejection_mode == "vacate_one" or not patches_in:
+            goal.status = cm.GoalStatus.ACTIVE
+            goal.revision += 1
+            session.add(goal)
+        session.flush()
+        for gp_patch, el in patches_in:
+            patch_objs.append(
+                commit_gate.propose_patch(
+                    principal,
+                    session,
+                    goal.id,
+                    gp_patch,
+                    allow_elastic=el,
+                    kind=cm.PatchKind.PROPOSE,
+                    custom_notice=notice,
+                    allow_unknown_workload=True,
+                )
+            )
+    else:
+        session.flush()
+        grp_specs = [
+            commit_gate.PatchGroupMemberSpec(patch=gp_patch, goal_id=goal.id)
+            for gp_patch, _ in patches_in
+        ]
+        patch_objs = commit_gate.propose_patch_group(
+            principal,
+            session,
+            grp_specs,
+            allow_elastic=any(el for _, el in patches_in),
+            allow_same_goal=True,
+            custom_notices=[notice] * len(grp_specs),
+            allow_unknown_workload=True,
+        )
+    record_audit(
+        session,
+        org_id=oid,
+        actor_type=principal.actor_type,
+        actor_id=str(principal.user_id) if principal.user_id else None,
+        action="collab.goal_published",
+        target_type="collab_goal",
+        target_id=str(goal.id),
+        details={
+            "rejection_mode": body.rejection_mode,
+            "invitation_count": len(patch_objs),
+            "unassigned_count": len(preview.unassigned_works),
+        },
+    )
+    patch_outs = tuple(get_patch_detail(principal, session, p.id) for p in patch_objs)
+    grp_id = patch_objs[0].patch_group_id if patch_objs else None
+    return PublishPlanOut(
+        goal=get_goal_detail(principal, session, goal.id, plan_scope=True),
+        patches=patch_outs,
+        patch_group_id=grp_id,
+        rejection_mode=body.rejection_mode,
+        unassigned_work_ids=tuple(u.work_id for u in preview.unassigned_works),
+    )
+
+
+def get_inbox_patch_invitation(
+    principal: Principal, session: Session, patch_id: UUID
+) -> InboxCollabInvitationDetail | None:
+    """Build structured invitation card projection for a collab_patch inbox item."""
+    try:
+        pout = get_patch_detail(principal, session, patch_id)
+    except commit_gate.CollabNotFound:
+        return None
+    oid, vis = principal.org_id, _setup(principal, session, None)
+    emps, _ = _people(session, oid)
+    goal = (
+        session.exec(
+            select(cm.CollabGoal).where(
+                cm.CollabGoal.org_id == oid, cm.CollabGoal.id == pout.goal_id
+            )
+        ).one_or_none()
+        if pout.goal_id
+        else None
+    )
+    works = (
+        _grows(
+            session,
+            cm.CollabWork,
+            oid,
+            goal.id,
+            col(cm.CollabWork.sort_order),
+            col(cm.CollabWork.id),
+        )
+        if goal
+        else []
+    )
+    w_map, st_map = (
+        {w.id: w for w in works},
+        (_stage_lookup(goal, works) if goal else {}),
+    )
+    mentors_by_w: dict[UUID, tuple[UUID, float]] = {}
+    mentees_by_w: dict[UUID, UUID] = {}
+    if goal is not None:
+        for c in _grows(
+            session, cm.CollabCommitment, oid, goal.id, col(cm.CollabCommitment.id)
+        ):
+            if c.status == cm.CommitmentStatus.ACTIVE:
+                (
+                    mentors_by_w.setdefault(
+                        c.work_id, (c.employee_id, round(c.allocation_percent / 20, 1))
+                    )
+                    if c.role_in_work == "mentor"
+                    else mentees_by_w.setdefault(c.work_id, c.employee_id)
+                )
+        for pp in session.exec(
+            select(cm.CollabPatch).where(
+                cm.CollabPatch.org_id == oid,
+                cm.CollabPatch.goal_id == goal.id,
+                cm.CollabPatch.status == cm.PatchStatus.PENDING,
+            )
+        ).all():
+            for op in pp.ops:
+                if op.get("op") != "upsert_commitment" or not isinstance(
+                    cm_d := op.get("commitment"), Mapping
+                ):
+                    continue
+                wid_u, pid_u, pct_v = (
+                    _opt_str_uuid(cm_d.get("work_id")),
+                    _opt_str_uuid(cm_d.get("person_id")),
+                    cm_d.get("allocation_percent"),
+                )
+                if wid_u and pid_u:
+                    if cm_d.get("role_in_work") == "mentor":
+                        mentors_by_w.setdefault(
+                            wid_u,
+                            (
+                                pid_u,
+                                round(int(pct_v) / 20, 1)
+                                if isinstance(pct_v, int)
+                                else 0.5,
+                            ),
+                        )
+                    else:
+                        mentees_by_w.setdefault(wid_u, pid_u)
+
+    def _vis_name(eid: UUID | None) -> str | None:
+        if eid is None or (e := emps.get(eid)) is None:
+            return None
+        return (
+            e.display_name
+            if _can(principal, vis, e, False)
+            else tr("跨部门成员（已脱敏）")
+        )
+
+    items: list[InboxCollabInvitationItem] = []
+    my_wks: dict[date, int] = defaultdict(int)
+    min_sd: date | None = None
+    max_ed: date | None = None
+    for op in pout.ops:
+        if op.get("op") != "upsert_commitment" or not isinstance(
+            c := op.get("commitment"), Mapping
+        ):
+            continue
+        red_p = c.get("person_redacted") is True
+        wid = _opt_str_uuid(c.get("work_id"))
+        wk_row = w_map.get(wid) if wid else None
+        st_idx, st_ttl, st_goal = (
+            st_map.get(wid, (None, None, None)) if wid else (None, None, None)
+        )
+        if st_ttl is None and goal is not None:
+            st_ttl, st_goal = goal.title, goal.description
+        raw_pct = c.get("allocation_percent")
+        pct = raw_pct if isinstance(raw_pct, int) else None
+        role = str(c.get("role_in_work") or "execution")
+        sd = _opt_date(
+            c.get("start_date"), wk_row.window_start if wk_row else date.today()
+        )
+        ed = _opt_date(c.get("end_date"), wk_row.window_end if wk_row else sd)
+        m_info = mentors_by_w.get(wid) if (wid and role != "mentor") else None
+        me_eid = mentees_by_w.get(wid) if (wid and role == "mentor") else None
+        items.append(
+            InboxCollabInvitationItem(
+                work_id=wid,
+                work_title=str(
+                    c.get("work_title") or (wk_row.title if wk_row else tr("协作工作"))
+                ),
+                stage_index=st_idx,
+                stage_title=st_ttl,
+                stage_goal=st_goal or None,
+                window_start=sd,
+                window_end=ed,
+                role_in_work=role,
+                days_per_week=round(pct / 20, 1) if pct is not None else None,
+                allocation_percent=pct,
+                mentor_name=_vis_name(m_info[0]) if m_info else None,
+                mentor_days_per_week=m_info[1] if m_info else None,
+                mentee_name=_vis_name(me_eid) if me_eid else None,
+                subject_employee_name=None
+                if red_p
+                else (str(c.get("person_name")) if c.get("person_name") else None),
+                person_redacted=red_p,
+            )
+        )
+        if (
+            principal.employee_id
+            and c.get("person_id") == str(principal.employee_id)
+            and pct is not None
+        ):
+            min_sd = sd if min_sd is None else min(min_sd, sd)
+            max_ed = ed if max_ed is None else max(max_ed, ed)
+            for wk in sc.iter_weeks(sd, ed) or (sc.week_start(sd),):
+                my_wks[wk] += pct
+
+    wl_unk, cur_pct, cur_days, add_days, aft_pct, aft_days, ov, need_sp = (
+        False,
+        None,
+        None,
+        None,
+        None,
+        None,
+        False,
+        False,
+    )
+    if principal.employee_id and my_wks and min_sd is not None and max_ed is not None:
+        g = graph_store.load_world_graph(
+            session,
+            oid,
+            goal_ids=(goal.id,) if goal else (),
+            window_start=min_sd,
+            window_end=max_ed,
+            include_pending_holds=False,
+        )
+        req_peak = max(my_wks.values())
+        add_days = round(req_peak / 20, 1)
+        wl_unk, cur_pct, aft_pct, _, _, _, need_sp, ov, _ = _emp_window_load(
+            g,
+            principal.employee_id,
+            min_sd,
+            max_ed,
+            req_peak,
+            None,
+            {},
+            req_wk_loads=my_wks,
+        )
+        if not wl_unk and cur_pct is not None and aft_pct is not None:
+            cur_days, aft_days = round(cur_pct / 20, 1), round(aft_pct / 20, 1)
+
+    my_dec, my_reason = None, None
+    for a in pout.approvals:
+        if not a.is_redacted and (
+            a.approver_user_id == principal.user_id
+            or (
+                a.approval_role == cm.ApprovalRole.SELF_CONSENT
+                and a.subject_employee_id == principal.employee_id
+            )
+        ):
+            my_dec, my_reason = a.decision, a.reason
+
+    my_roles = set(pout.my_pending_roles)
+    return InboxCollabInvitationDetail(
+        patch_id=pout.id,
+        goal_id=pout.goal_id,
+        goal_title=pout.goal_title or (pout.new_goal.title if pout.new_goal else ""),
+        proposer_name=pout.proposed_by_name or tr("同事"),
+        patch_status=pout.status.value,
+        fail_reason=pout.fail_reason,
+        can_decide=bool(my_roles) and pout.status == cm.PatchStatus.PENDING,
+        is_self_consent=cm.ApprovalRole.SELF_CONSENT in my_roles,
+        is_manager_approval=cm.ApprovalRole.MANAGER_OF_PERSON in my_roles,
+        allow_elastic=pout.allow_elastic,
+        my_decision=my_dec,
+        my_rejection_reason=my_reason,
+        items=items,
+        workload_unknown=wl_unk,
+        current_percent=cur_pct,
+        current_days_per_week=cur_days,
+        added_days_per_week=add_days,
+        after_percent=aft_pct,
+        after_days_per_week=aft_days,
+        overloaded=ov,
+        needs_sprint_quota=need_sp,
+    )
+
+
+def request_patch_adjust(
+    principal: Principal,
+    session: Session,
+    patch_id: UUID,
+    body: PatchAdjustRequestInput,
+) -> PatchOut:
+    """Send a non-binding schedule/effort adjustment suggestion from the invitee to the proposer."""
+    require_enabled(principal, session)
+    commit_gate._require_web_user(
+        principal, "web", "System accounts cannot request adjustments"
+    )
+    oid, CP_m, CG, PA = (
+        principal.org_id,
+        cm.CollabPatch,
+        cm.CollabGoal,
+        cm.CollabPatchApproval,
+    )
+    patch = session.exec(
+        select(CP_m).where(CP_m.org_id == oid, CP_m.id == patch_id)
+    ).one_or_none()
+    if patch is None:
+        raise commit_gate.CollabNotFound()
+    if patch.status != cm.PatchStatus.PENDING:
+        raise commit_gate.PatchConflict("仅待确认的邀请可发送时间调整建议")
+    goal = (
+        session.exec(
+            select(CG).where(CG.org_id == oid, CG.id == patch.goal_id)
+        ).one_or_none()
+        if patch.goal_id
+        else None
+    )
+    apps = list(
+        session.exec(select(PA).where(PA.org_id == oid, PA.patch_id == patch.id)).all()
+    )
+    if cm.ApprovalRole.SELF_CONSENT not in _pending_roles_for(
+        principal, session, patch, goal, apps, utc_now()
+    ):
+        raise cp.CollabForbidden("仅受邀本人可发起时间调整建议")
+    _, u_map = _people(session, oid)
+    sender = u_map.get(principal.user_id) if principal.user_id else None
+    sender_name = sender.display_name if sender else tr("受邀成员")
+    ng = patch.new_goal_payload
+    g_title = (
+        goal.title
+        if goal
+        else (
+            commit_gate.NewGoalDraftInput.model_validate(ng).title
+            if ng
+            else tr("协作计划")
+        )
+    )
+    extras = (
+        [tr("建议每周 {days:g} 天", days=body.suggested_days_per_week)]
+        if body.suggested_days_per_week is not None
+        else []
+    ) + (
+        [f"{body.suggested_start or ''} → {body.suggested_end or ''}".strip(" →")]
+        if body.suggested_start or body.suggested_end
+        else []
+    )
+    msg_zh, msg_en = bilingual(
+        "{sender} 希望调整「{title}」的时间或投入：{detail}",
+        sender=sender_name,
+        title=g_title,
+        detail=body.message + (f"（{'；'.join(extras)}）" if extras else ""),
+    )
+    add_item(
+        session,
+        InboxItem(
+            org_id=oid,
+            recipient_user_id=patch.proposed_by_user_id,
+            kind=InboxKind.CAPACITY,
+            target_type=InboxTargetType.COLLAB_PATCH,
+            target_id=patch.id,
+            message=msg_zh,
+            message_en=msg_en,
+        ),
+    )
+    record_audit(
+        session,
+        org_id=oid,
+        actor_type=principal.actor_type,
+        actor_id=str(principal.user_id) if principal.user_id else None,
+        action="collab.patch_adjust_requested",
+        target_type="collab_patch",
+        target_id=str(patch.id),
+        details={"goal_id": str(patch.goal_id) if patch.goal_id else None},
+    )
+    return get_patch_detail(principal, session, patch.id)
+
+
+register_collab_invitation_provider(get_inbox_patch_invitation)

@@ -64,6 +64,7 @@ class PatchDecideInput(BaseModel):
     decision: cm.ApprovalDecision
     reason: str | None = Field(default=None, max_length=500)
     allow_elastic: StrictBool = False
+    self_workload_percent: int | None = Field(default=None, strict=True, ge=0, le=100)
 
     @pydantic.field_validator("reason", mode="before")
     @classmethod
@@ -246,6 +247,19 @@ def submit_collab_draft_card(
     return _run_patch_mutation(principal, session, _act)
 
 
+@router.post("/goals/{goal_id}/publish")
+def publish_collab_goal(
+    principal: OrgPrincipalDep,
+    session: SessionDep,
+    goal_id: UUID,
+    body: queries.PublishPlanInput,
+) -> queries.PublishPlanOut:
+    collab_settings.require_enabled(principal, session)
+    res = queries.publish_goal(principal, session, goal_id, body)
+    session.commit()
+    return res
+
+
 @router.post("/patches/{patch_id}/decide")
 def decide_collab_patch(
     principal: OrgPrincipalDep,
@@ -263,8 +277,22 @@ def decide_collab_patch(
             decision=body.decision,
             reason=body.reason,
             allow_elastic=body.allow_elastic,
+            self_workload_percent=body.self_workload_percent,
         ),
     )
+
+
+@router.post("/patches/{patch_id}/adjust-request")
+def request_collab_patch_adjust(
+    principal: OrgPrincipalDep,
+    session: SessionDep,
+    patch_id: UUID,
+    body: queries.PatchAdjustRequestInput,
+) -> queries.PatchOut:
+    collab_settings.require_enabled(principal, session)
+    res = queries.request_patch_adjust(principal, session, patch_id, body)
+    session.commit()
+    return res
 
 
 @router.post("/patches/{patch_id}/withdraw")

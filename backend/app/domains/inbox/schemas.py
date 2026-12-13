@@ -73,10 +73,53 @@ class InboxWorkloadRequestDetail(SQLModel):
     reviewer_name: str | None = None
 
 
+class InboxCollabInvitationItem(SQLModel):
+    work_id: UUID | None = None
+    work_title: str
+    stage_index: int | None = None
+    stage_title: str | None = None
+    stage_goal: str | None = None
+    window_start: date | None = None
+    window_end: date | None = None
+    role_in_work: str = "execution"
+    days_per_week: float | None = None
+    allocation_percent: int | None = None
+    mentor_name: str | None = None
+    mentor_days_per_week: float | None = None
+    mentee_name: str | None = None
+    subject_employee_name: str | None = None
+    person_redacted: bool = False
+
+
+class InboxCollabInvitationDetail(SQLModel):
+    patch_id: UUID
+    goal_id: UUID | None = None
+    goal_title: str
+    proposer_name: str
+    patch_status: str
+    fail_reason: str | None = None
+    can_decide: bool = False
+    is_self_consent: bool = False
+    is_manager_approval: bool = False
+    allow_elastic: bool = False
+    my_decision: str | None = None
+    my_rejection_reason: str | None = None
+    items: list[InboxCollabInvitationItem] = Field(default_factory=list)
+    workload_unknown: bool = False
+    current_percent: int | None = None
+    current_days_per_week: float | None = None
+    added_days_per_week: float | None = None
+    after_percent: int | None = None
+    after_days_per_week: float | None = None
+    overloaded: bool = False
+    needs_sprint_quota: bool = False
+
+
 class InboxDetail(SQLModel):
     item: InboxPublic
     profile_request: InboxProfileRequestDetail | None = None
     workload_request: InboxWorkloadRequestDetail | None = None
+    collab_invitation: InboxCollabInvitationDetail | None = None
 
 
 class InboxList(SQLModel):

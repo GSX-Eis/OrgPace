@@ -34,6 +34,7 @@ from app.domains.inbox.schemas import (
     AnswerInput,
     InboxChangeClaimSnapshot,
     InboxChangeItemDetail,
+    InboxCollabInvitationDetail,
     InboxDetail,
     InboxList,
     InboxProfileRequestDetail,
@@ -90,8 +91,12 @@ REDACTED_EXTENSION_RECEIPT_MESSAGE = (
 )
 REDACTED_RT_FEEDBACK_MESSAGE = "一条协作排期预警受当前可见范围或权限限制，暂不展示详情"
 type RtFeedbackAuthorizer = Callable[[Principal, Session, InboxItem], bool]
+type CollabInvitationProvider = Callable[
+    [Principal, Session, UUID], InboxCollabInvitationDetail | None
+]
 _capacity_provider: InboxCapacityProvider | None = None
 _collab_rt_auth: RtFeedbackAuthorizer | None = None
+_collab_invitation_provider: CollabInvitationProvider | None = None
 _item_added_hook: ItemAddedHook | None = None
 
 
@@ -103,6 +108,11 @@ def register_capacity_provider(provider: InboxCapacityProvider) -> None:
 def register_collab_rt_projector(authorizer: RtFeedbackAuthorizer) -> None:
     global _collab_rt_auth
     _collab_rt_auth = authorizer
+
+
+def register_collab_invitation_provider(provider: CollabInvitationProvider) -> None:
+    global _collab_invitation_provider
+    _collab_invitation_provider = provider
 
 
 def on_item_added(hook: ItemAddedHook) -> None:
@@ -732,6 +742,15 @@ def read_inbox_detail(
     projected = _project_inbox_items(principal, session, [(item, workload_request_id)])[
         0
     ]
+    collab_invitation = (
+        _collab_invitation_provider(principal, session, projected.target_id)
+        if (
+            _collab_invitation_provider is not None
+            and projected.target_type == InboxTargetType.COLLAB_PATCH
+            and projected.target_id is not None
+        )
+        else None
+    )
     return InboxDetail(
         item=projected,
         profile_request=(
@@ -744,6 +763,7 @@ def read_inbox_detail(
             if (_capacity_provider is not None and workload_request_id is not None)
             else None
         ),
+        collab_invitation=collab_invitation,
     )
 
 
