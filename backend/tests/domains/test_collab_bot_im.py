@@ -25,7 +25,16 @@ from app.core.config import settings
 from app.core.db import engine
 from app.domains import scheduling_core as sc
 from app.domains.base import utc_now
-from app.domains.bot import collab_tools, core, delivery, prompts, schemas, store, tools
+from app.domains.bot import (
+    collab_tools,
+    core,
+    delivery,
+    plan_tools,
+    prompts,
+    schemas,
+    store,
+    tools,
+)
 from app.domains.capability import models as capm
 from app.domains.capacity import assistant as capacity_assistant
 from app.domains.capacity import models as cap
@@ -1725,3 +1734,851 @@ def test_nested_ops_schema_codec_agree_and_confirm_card(
     cards: list[schemas.Message] = []
     assert _sp(db, own, sa, cards, gid, ops=raw)["status"] == "pending"
     assert len(cards) == 1 and isinstance(cards[0], schemas.CapacityCard)
+
+
+def _auth_hdr(db: Session, uid: UUID) -> dict[str, str]:
+    from app.core.security import create_access_token
+
+    u_row = db.get(User, uid)
+    assert u_row is not None
+    tok = create_access_token(
+        uid, timedelta(minutes=30), password_changed_at=u_row.password_changed_at
+    )
+    return {"Authorization": f"Bearer {tok}"}
+
+
+def test_nere2534_staged_draft_and_c6_assistant_visible_in_plan(
+    db: Session, env: _Env, client: Any
+) -> None:
+    _mode(db, env.oid, True, "open")
+    own = _p(db, env, "owner")
+    sa = _s(db, own, "web")
+    assert sa.goal_id is None
+    st_in = [
+        {
+            "title": "摸清需求",
+            "stage_goal": "列出3个核心功能",
+            "window_start": W1.isoformat(),
+            "window_end": W1_E.isoformat(),
+            "works": [
+                {
+                    "title": "流程访谈",
+                    "window_start": W1.isoformat(),
+                    "window_end": W1_E.isoformat(),
+                    "allocation_percent": 20,
+                }
+            ],
+        },
+        {
+            "title": "做出小样",
+            "stage_goal": "完成可演示原型",
+            "window_start": W2.isoformat(),
+            "window_end": W2_E.isoformat(),
+            "works": [
+                {
+                    "title": "后端接口",
+                    "window_start": W2.isoformat(),
+                    "window_end": W2_E.isoformat(),
+                    "allocation_percent": 20,
+                    "required_capabilities": [{"key": "backend"}],
+                }
+            ],
+        },
+    ]
+    draft_args: dict[str, Any] = {
+        "action": "draft_staged_plan",
+        "title": "采购AI试点草稿",
+        "description": "C6 验证",
+        "target_start": W1.isoformat(),
+        "target_end": W2_E.isoformat(),
+        "context_department_id": str(env.da),
+        "stages": st_in,
+    }
+    res = tools.call(db, own, sa, [], "plan_canvas_ai", draft_args)
+    assert isinstance(res, dict) and "error" not in res
+    gid, gid_t = UUID(str(res["goal_id"])), None
+    db.commit()
+    db.refresh(sa)
+    assert sa.goal_id == gid
+    try:
+        hdr = _auth_hdr(db, env.users["owner"][0])
+        r_list = client.get(
+            f"{settings.API_V1_STR}/orgs/{env.oid}/collab/goals",
+            params={"include_bot_drafts": True, "plan_scope": True},
+            headers=hdr,
+        )
+        assert r_list.status_code == 200
+        hit = next(g for g in r_list.json() if g["id"] == str(gid))
+        assert hit["status"] == "draft" and hit["origin"] == "bot"
+        assert hit["stage_count"] == 2
+        r_sess = client.post(
+            f"{settings.API_V1_STR}/bot/sessions",
+            params={"org_id": str(env.oid), "goal_id": str(gid)},
+            headers=hdr,
+        )
+        assert r_sess.status_code == 201 and r_sess.json()["session_id"] == str(sa.id)
+        # B2: draft_source_scope enforces open -> department_scoped tightening
+        g_row = db.get(cm.CollabGoal, gid)
+        assert isinstance(g_row and g_row.draft_source_scope, dict)
+        assert g_row.draft_source_scope["collab_visibility_mode"] == "open"
+        _mode(db, env.oid, True, "department_scoped")
+        assert (
+            client.get(
+                f"{settings.API_V1_STR}/orgs/{env.oid}/collab/goals/{gid}", headers=hdr
+            ).status_code
+            == 403
+        )
+        # B2: turn_scope merges read_employee_ids from prior turns -> employee transfer out triggers 403
+        sa_t, ea_id = _s(db, own, "web"), env.users["emp_a"][1]
+        t_scp = {
+            "read_employee_ids": [str(ea_id)],
+            "is_org_admin": False,
+            "collab_visibility_mode": "department_scoped",
+            "managed_department_ids": [str(env.da)],
+        }
+        res_t = tools.call(
+            db,
+            own,
+            sa_t,
+            [],
+            "plan_canvas_ai",
+            {
+                **draft_args,
+                "title": "跨轮草稿",
+                "target_end": W1_E.isoformat(),
+                "stages": st_in[:1],
+            },
+            turn_scope=t_scp,
+        )
+        assert isinstance(res_t, dict) and "error" not in res_t
+        gid_t = UUID(str(res_t["goal_id"]))
+        emp_a = db.get(om.Employee, ea_id)
+        assert emp_a is not None
+        emp_a.department_id = env.db_
+        db.commit()
+        assert (
+            client.get(
+                f"{settings.API_V1_STR}/orgs/{env.oid}/collab/goals/{gid_t}",
+                headers=hdr,
+            ).status_code
+            == 403
+        )
+    finally:
+        if (emp_a := db.get(om.Employee, env.users["emp_a"][1])) is not None:
+            emp_a.department_id = env.da
+        gids = [x for x in (gid, gid_t) if x is not None]
+        db.exec(delete(cm.CollabWork).where(col(cm.CollabWork.goal_id).in_(gids)))
+        db.exec(delete(cm.CollabGoal).where(col(cm.CollabGoal.id).in_(gids)))
+        db.commit()
+
+
+def test_fastest_preserves_nested_finish_to_start() -> None:
+    from types import SimpleNamespace as NS
+
+    s1, s2, p1, c1, t2 = u(), u(), u(), u(), u()
+    d0 = date(2026, 12, 21)
+    detail = NS(
+        target_start=d0,
+        stages=[
+            NS(id=s1, window_start=d0, window_end=d0 + timedelta(days=4)),
+            NS(id=s2, window_start=d0, window_end=d0 + timedelta(days=2)),
+        ],
+        works=[
+            NS(id=p1, parent_work_id=s1),
+            NS(id=c1, parent_work_id=p1),
+            NS(id=t2, parent_work_id=s2),
+        ],
+        relations=[
+            NS(
+                relation_kind=cm.RelationKind.WORK_DEPENDENCY,
+                dependency_kind=cm.DependencyKind.FINISH_TO_START,
+                source_work_id=c1,
+                target_work_id=t2,
+            )
+        ],
+    )
+    out = plan_tools._fastest_stage_windows(detail)
+    assert out[s1] == (d0, d0 + timedelta(days=4))
+    assert out[s2] == (d0 + timedelta(days=5), d0 + timedelta(days=7))
+
+
+def test_plan_schedule_keeps_hidden_assignment_state() -> None:
+    from types import SimpleNamespace as NS
+
+    work = NS(
+        draft_spec={"assignments": [{"person_redacted": True}], "person_redacted": True}
+    )
+    assert plan_tools._work_spec_info(work) == ("redacted", None, None)
+
+
+def test_plan_schedule_keeps_visible_assignee_with_redacted_mentor() -> None:
+    from types import SimpleNamespace
+
+    before = SimpleNamespace(
+        draft_spec={
+            "candidate_id": "00000000-0000-4000-8000-000000000077",
+            "candidate_name": "Alex",
+            "mentor_employee_id": None,
+            "person_redacted": True,
+        }
+    )
+    after = SimpleNamespace(
+        draft_spec={"mentor_employee_id": None, "person_redacted": True}
+    )
+    assert plan_tools._work_spec_info(before) == ("assigned", "Alex", None)
+    assert plan_tools._work_spec_info(after) == ("redacted", None, None)
+
+
+def test_nere2534_c1_c5_propose_diff_compare_confirm_and_undo(
+    db: Session, env: _Env, client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace as NS
+
+    from app.domains.collab import queries
+
+    _mode(db, env.oid, True, "open")
+    own = _p(db, env, "owner")
+    hdr = _auth_hdr(db, env.users["owner"][0])
+    gid, gid2, s1, s2, w_ex = u(), u(), u(), u(), u()
+    _ins(
+        db,
+        env.oid,
+        cm.CollabGoal,
+        "id title target_start target_end status owner_user_id origin revision",
+        (gid, "AI局部修改测试", W1, W2_E, cm.GoalStatus.DRAFT, own.user_id, "web", 1),
+        (gid2, "无关草稿", W1, W2_E, cm.GoalStatus.DRAFT, own.user_id, "web", 1),
+    )
+    _ins(
+        db,
+        env.oid,
+        cm.CollabWork,
+        "id goal_id is_stage stage_goal parent_work_id sort_order title deliverable window_start window_end allocation_percent",
+        (s1, gid, True, "目标1", None, 0, "阶段一", "", W1, W1_E, 20),
+        (s2, gid, True, "目标2", None, 1, "阶段二", "", W2, W2_E, 20),
+        (w_ex, gid, False, "", s1, 0, "接口开发", "", W1, W1_E, 20),
+    )
+    db.commit()
+    try:
+        # B1: unbound session cannot propose changes for any draft
+        unbound = _s(db, own, "web")
+        assert "error" in tools.call(
+            db,
+            own,
+            unbound,
+            [],
+            "plan_canvas_ai",
+            {
+                "action": "propose_plan_changes",
+                "goal_id": str(gid),
+                "summary": "偷改",
+                "title": "偷改",
+            },
+        )
+        sa = store.get_or_create_goal_session(db, own, gid)
+
+        # B6: nested child moving from Stage 1 to Stage 2 preserves distinct before_stage_title & after_stage_title
+        with db.begin_nested() as savepoint:
+            child = u()
+            _ins(
+                db,
+                env.oid,
+                cm.CollabWork,
+                "id goal_id is_stage parent_work_id sort_order title deliverable window_start window_end allocation_percent",
+                (child, gid, False, w_ex, 0, "Nested work", "", W1, W1_E, 20),
+            )
+            res_mv = tools.call(
+                db,
+                own,
+                sa,
+                [],
+                "plan_canvas_ai",
+                {
+                    "action": "propose_plan_changes",
+                    "goal_id": str(gid),
+                    "summary": "Move",
+                    "upsert_works": [
+                        {
+                            "id": str(child),
+                            "stage_id": str(s2),
+                            "window_start": W2.isoformat(),
+                            "window_end": W2_E.isoformat(),
+                        }
+                    ],
+                },
+            )
+            assert isinstance(res_mv, dict) and "diffs" in res_mv
+            diff_mv = next(
+                d
+                for d in res_mv["diffs"]
+                if isinstance(d, dict) and d["work_id"] == str(child)
+            )
+            assert (diff_mv["before_stage_title"], diff_mv["after_stage_title"]) == (
+                "阶段一",
+                "阶段二",
+            )
+            savepoint.rollback()
+
+        def compare() -> dict[str, Any]:
+            result = tools.call(
+                db,
+                own,
+                sa,
+                [],
+                "plan_canvas_ai",
+                {"action": "compare_plan_schedules", "goal_id": str(gid)},
+            )
+            assert isinstance(result, dict) and "options" in result
+            return {o["key"]: o for o in result["options"]}
+
+        # B5 #1: independent overlapping stages keep parallel fastest duration_days == 5
+        with db.begin_nested() as savepoint:
+            goal_r, st_r = db.get(cm.CollabGoal, gid), db.get(cm.CollabWork, s2)
+            assert goal_r is not None and st_r is not None
+            goal_r.target_end = W1_E
+            st_r.window_start, st_r.window_end = W1, W1_E
+            db.flush()
+            assert compare()["fastest"]["duration_days"] == 5
+            savepoint.rollback()
+
+        def _wc(base: int, proj: int, *, sp: bool = False, dm: Any = None) -> Any:
+            return queries.WorkCandidateOut(
+                employee_id=env.users["emp_a"][1],
+                display_name="合成甲员工",
+                capability_status="confirmed",
+                baseline_load_percent=base,
+                projected_load_percent=proj,
+                needs_sprint_quota=sp,
+                default_mentor=dm,
+            )
+
+        # B5 #2: balanced never falls back to 85% / needs_sprint_quota candidate or >70% same-week stacking
+        with monkeypatch.context() as m:
+            m.setattr(
+                queries,
+                "list_work_candidates",
+                lambda *a, **k: NS(candidates=[_wc(65, 85, sp=True)]),
+            )
+            assert compare()["balanced"]["unassigned_count"] == 1
+        with db.begin_nested() as savepoint, monkeypatch.context() as m:
+            _ins(
+                db,
+                env.oid,
+                cm.CollabWork,
+                "id goal_id is_stage parent_work_id sort_order title deliverable window_start window_end allocation_percent",
+                (u(), gid, False, s1, 1, "同周协作", "", W1, W1_E, 20),
+            )
+            m.setattr(
+                queries,
+                "list_work_candidates",
+                lambda *a, **k: NS(candidates=[_wc(35, 55)]),
+            )
+            assert compare()["balanced"]["unassigned_count"] == 1
+            savepoint.rollback()
+
+        with monkeypatch.context() as m:
+            unknown_mentor = queries.MentorRecommendationOut(
+                mentor_employee_id=env.users["owner"][1],
+                mentor_name="Mentor",
+                mentor_days_per_week=0.5,
+                mentor_checked=True,
+            )
+            m.setattr(
+                queries,
+                "list_work_candidates",
+                lambda *a, **k: NS(candidates=[_wc(20, 40, dm=unknown_mentor)]),
+            )
+            balanced = compare()["balanced"]
+            assert balanced["unassigned_count"] == 0
+            assert balanced["mentor_pair_count"] == 0
+        with db.begin_nested() as savepoint, monkeypatch.context() as m:
+            row = db.get(cm.CollabWork, w_ex)
+            assert row is not None
+            row.allocation_percent = 60
+            row.draft_spec = {
+                "assignments": [
+                    {
+                        "employee_id": str(env.users["emp_a"][1]),
+                        "role_in_work": "execution",
+                    }
+                ]
+            }
+            db.flush()
+            m.setattr(
+                queries, "list_work_candidates", lambda *a, **k: NS(candidates=[])
+            )
+            peak = compare()["balanced"]["peak_load_percent"]
+            assert peak is None or peak <= 70
+            savepoint.rollback()
+
+        # B5 #3: mentor 55% + two same-week works (+10% each = 75%) -> balanced refuses mentor overload & peak reflects full participants
+        with db.begin_nested() as savepoint, monkeypatch.context() as m:
+            from app.domains.capacity import models as cap
+
+            own_eid = own.employee_id
+            _ins(
+                db,
+                env.oid,
+                cap.CapacityWeek,
+                "employee_id week_start other_percent confirmed_by_user_id",
+                (own_eid, W1, 55, env.users["admin"][0]),
+            )
+            w_ex_row = db.get(cm.CollabWork, w_ex)
+            assert w_ex_row is not None
+            w_ex_row.allocation_percent = 10
+            _ins(
+                db,
+                env.oid,
+                cm.CollabWork,
+                "id goal_id is_stage parent_work_id sort_order title deliverable window_start window_end allocation_percent",
+                (u(), gid, False, s1, 1, "同周带教", "", W1, W1_E, 10),
+            )
+            db.flush()
+            dm = queries.MentorRecommendationOut(
+                mentor_employee_id=own_eid,
+                mentor_name="合成负责人",
+                mentor_days_per_week=0.5,
+                mentor_checked=True,
+            )
+            m.setattr(
+                queries,
+                "list_work_candidates",
+                lambda *a, **k: NS(candidates=[_wc(20, 30, dm=dm)]),
+            )
+            opts_m = compare()
+            assert (
+                opts_m["mentoring"]["mentor_pair_count"] == 2
+                and opts_m["mentoring"]["peak_load_percent"] >= 75
+            )
+            assert (
+                opts_m["balanced"]["peak_load_percent"] <= 70
+                and opts_m["balanced"]["mentor_pair_count"] < 2
+            )
+            savepoint.rollback()
+
+        # B6: target_start-only change emits project_dates diff & start date fields
+        cards_ts, d0_new = [], W1 - timedelta(days=1)
+        ts_args = {
+            "action": "propose_plan_changes",
+            "goal_id": str(gid),
+            "summary": "调开始日",
+            "target_start": d0_new.isoformat(),
+        }
+        tools.call(db, own, sa, cards_ts, "plan_canvas_ai", ts_args)
+        c_ts = next(c for c in cards_ts if isinstance(c, schemas.PlanChangeCard))
+        assert (
+            c_ts.before_start_date == W1
+            and c_ts.after_start_date == d0_new
+            and any(d.kind == "project_dates" for d in c_ts.diffs)
+        )
+
+        cards: list[schemas.Message] = []
+        # C1: propose_plan_changes & compare_plan_schedules must NOT write DB before Confirm
+        diff_res = tools.call(
+            db,
+            own,
+            sa,
+            cards,
+            "plan_canvas_ai",
+            {
+                "action": "propose_plan_changes",
+                "goal_id": str(gid),
+                "summary": "阶段二再加一个测试",
+                "upsert_works": [{"stage_index": 2, "title": "测试"}],
+            },
+        )
+        assert isinstance(diff_res, dict) and diff_res["status"] == "pending"
+        cmp_res = tools.call(
+            db,
+            own,
+            sa,
+            cards,
+            "plan_canvas_ai",
+            {"action": "compare_plan_schedules", "goal_id": str(gid)},
+        )
+        assert isinstance(cmp_res, dict) and len(cmp_res["options"]) == 3
+        core._save(db, sa, cards, None, own)
+        db.commit()
+        works_before = db.exec(
+            select(cm.CollabWork).where(
+                cm.CollabWork.goal_id == gid, cm.CollabWork.is_stage.is_(False)
+            )
+        ).all()
+        assert [w.title for w in works_before] == ["接口开发"]
+
+        # Apply diff card -> B1 cross-goal confirm/cancel rejected (403); owner confirm persists "测试"
+        c_diff = next(c for c in cards if isinstance(c, schemas.PlanChangeCard))
+        c_cmp = next(c for c in cards if isinstance(c, schemas.PlanCompareCard))
+        ap_u = (
+            f"{settings.API_V1_STR}/orgs/{env.oid}/collab/goals/{gid}/ai-changes/apply"
+        )
+        ap2 = (
+            f"{settings.API_V1_STR}/orgs/{env.oid}/collab/goals/{gid2}/ai-changes/apply"
+        )
+
+        def ap(u_p: str, b: dict[str, Any]) -> Any:
+            return client.post(u_p, json={"session_id": str(sa.id), **b}, headers=hdr)
+
+        for act in ("confirm", "cancel"):
+            assert (
+                ap(
+                    ap2,
+                    {
+                        "card_id": str(c_diff.card_id),
+                        "action": act,
+                        "expected_revision": 1,
+                    },
+                ).status_code
+                == 403
+            )
+        r_ok = ap(
+            ap_u,
+            {
+                "card_id": str(c_diff.card_id),
+                "action": "confirm",
+                "expected_revision": 1,
+            },
+        )
+        assert r_ok.status_code == 200, r_ok.text
+        hl = r_ok.json()["highlighted_work_ids"]
+        assert len(hl) == 1 and r_ok.json()["goal"]["revision"] == 2
+        assert (
+            ap(ap_u, {"card_id": str(c_diff.card_id), "action": "confirm"}).status_code
+            == 409
+        )
+        assert (
+            ap(
+                ap_u,
+                {
+                    "card_id": str(c_cmp.card_id),
+                    "action": "confirm",
+                    "option_key": "balanced",
+                    "expected_revision": 2,
+                },
+            ).status_code
+            == 409
+        )
+        assert (
+            ap(ap_u, {"card_id": str(c_cmp.card_id), "action": "cancel"}).status_code
+            == 200
+        )
+
+        # C5: Undo removes only newly added "测试" and keeps existing stage/work intact
+        r_undo = client.patch(
+            f"{settings.API_V1_STR}/orgs/{env.oid}/collab/goals/{gid}",
+            json={"expected_revision": 2, "delete_work_ids": hl},
+            headers=hdr,
+        )
+        assert r_undo.status_code == 200
+        assert [w["title"] for w in r_undo.json()["works"] if not w["is_stage"]] == [
+            "接口开发"
+        ]
+    finally:
+        db.exec(
+            delete(cm.CollabWork).where(col(cm.CollabWork.goal_id).in_([gid, gid2]))
+        )
+        db.exec(delete(cm.CollabGoal).where(col(cm.CollabGoal.id).in_([gid, gid2])))
+        db.commit()
+
+
+def test_nere2534_c2_c3_web_only_channel_mcp_and_principal_isolation(
+    db: Session, env: _Env, client: Any
+) -> None:
+    from app.mcp import server as mcp_server
+
+    _mode(db, env.oid, True, "open")
+    own = _p(db, env, "owner")
+    ea = _p(db, env, "emp_a")
+    assert "plan_canvas_ai" in {
+        t.name for t in tools.definitions(own, db=db, channel="web")
+    }
+    assert "plan_canvas_ai" not in {
+        t.name for t in tools.definitions(ea, db=db, channel="web")
+    }
+    for im_ch in ("feishu", "wecom", "telegram", "slack"):
+        assert "plan_canvas_ai" not in {
+            t.name for t in tools.definitions(own, db=db, channel=im_ch)
+        }
+    assert "plan_canvas_ai" not in mcp_server.available_tools(own, db)
+
+    mb_uid, mb_eid, mb_ml = u(), u(), f"cbi-mb-{u().hex[:8]}@t.local"
+    db.add(User(id=mb_uid, username=mb_ml, email=mb_ml, hashed_password="x"))
+    db.flush()
+    _ins(
+        db,
+        env.oid,
+        om.Employee,
+        "id department_id display_name",
+        (mb_eid, env.db_, "乙部经理"),
+    )
+    mem_b = _ins(db, env.oid, om.OrgMembership, "user_id employee_id", (mb_uid, mb_eid))
+    _ins(
+        db,
+        env.oid,
+        om.RoleGrant,
+        "membership_id role department_id",
+        (mem_b.id, om.Role.DEPT_MANAGER, env.db_),
+    )
+
+    gid, wid = u(), u()
+    b1_id = env.users["emp_b1"][1]
+    _ins(
+        db,
+        env.oid,
+        cm.CollabGoal,
+        "id title target_start target_end status owner_user_id context_department_id origin revision",
+        (
+            gid,
+            "甲部私密计划",
+            W1,
+            W1_E,
+            cm.GoalStatus.DRAFT,
+            own.user_id,
+            env.da,
+            "web",
+            1,
+        ),
+    )
+    _ins(
+        db,
+        env.oid,
+        cm.CollabWork,
+        "id goal_id is_stage title deliverable window_start window_end draft_spec",
+        (
+            wid,
+            gid,
+            False,
+            "甲部任务",
+            "",
+            W1,
+            W1_E,
+            {
+                "candidate_id": str(b1_id),
+                "candidate_name": "合成乙一",
+                "assignments": [
+                    {"employee_id": str(b1_id), "role_in_work": "execution"}
+                ],
+            },
+        ),
+    )
+    db.commit()
+    try:
+        web_sess = store.get_or_create_goal_session(db, own, gid)
+        # B2: bound context under open collects collaborator IDs & visibility tightening invalidates state
+        open_reads: set[str] = set()
+        open_txt = prompts.system_prompt(
+            db, own, "web", web_sess, on_collab_read=open_reads.update
+        )
+        assert "合成乙一" in open_txt and str(b1_id) in open_reads
+        sc = store.session_scope(db, own) | {
+            "collab_read_employee_ids": sorted(open_reads),
+            "read_scope_format": store.READ_SCOPE_FORMAT,
+        }
+        store.save_scoped_state(db, own, web_sess, {"k": "v"}, scope=sc)
+        db.commit()
+        _mode(db, env.oid, True, "department_scoped")
+        assert store.state_for_turn(db, own, web_sess) is None
+        assert "合成乙一" not in prompts.system_prompt(db, own, "web", web_sess)
+
+        # B3 + B4: partial confirm preserves hidden spec; clear_candidate keeps hidden assignments; recursive delete -> 409; upsert_relations -> 403/422
+        g_u = f"{settings.API_V1_STR}/orgs/{env.oid}/collab/goals/{gid}"
+        ohdr, ap_u = _auth_hdr(db, env.users["owner"][0]), f"{g_u}/ai-changes/apply"
+
+        def _propose_confirm(rev: int, **kw: Any) -> None:
+            cs: list[schemas.Message] = []
+            tools.call(
+                db,
+                own,
+                web_sess,
+                cs,
+                "plan_canvas_ai",
+                {"action": "propose_plan_changes", "goal_id": str(gid), **kw},
+            )
+            core._save(db, web_sess, cs, None, own)
+            db.commit()
+            cid = next(c for c in cs if isinstance(c, schemas.PlanChangeCard)).card_id
+            pl = {
+                "session_id": str(web_sess.id),
+                "card_id": str(cid),
+                "action": "confirm",
+                "expected_revision": rev,
+            }
+            assert client.post(ap_u, json=pl, headers=ohdr).status_code == 200
+            db.expire_all()
+
+        _propose_confirm(1, summary="修改标题", title="甲部改名")
+        w_after = db.get(cm.CollabWork, wid)
+        assert w_after is not None and isinstance(w_after.draft_spec, dict)
+        assert w_after.draft_spec.get("candidate_id") == str(
+            b1_id
+        ) and w_after.draft_spec.get("assignments", [{}])[0].get("employee_id") == str(
+            b1_id
+        )
+
+        new_end = W1_E + timedelta(days=1)
+        _propose_confirm(
+            2,
+            summary="微调日期",
+            upsert_works=[{"id": str(wid), "window_end": new_end.isoformat()}],
+        )
+        w_after2 = db.get(cm.CollabWork, wid)
+        assert (
+            w_after2 is not None
+            and w_after2.window_end == new_end
+            and isinstance(w_after2.draft_spec, dict)
+            and w_after2.draft_spec.get("candidate_id") == str(b1_id)
+        )
+
+        s_nest, w_nest_p, w_nest_c, w_top_m, ea_id = (
+            u(),
+            u(),
+            u(),
+            u(),
+            env.users["emp_a"][1],
+        )
+        mix_sp = {
+            "candidate_id": str(ea_id),
+            "candidate_name": "合成甲员工",
+            "assignments": [{"employee_id": str(b1_id), "role_in_work": "mentor"}],
+        }
+        top_only_sp = {
+            "candidate_id": str(ea_id),
+            "candidate_name": "合成甲员工",
+            "mentor_employee_id": str(b1_id),
+            "mentor_name": "合成乙一",
+            "mentor_checked": True,
+        }
+        _ins(
+            db,
+            env.oid,
+            cm.CollabWork,
+            "id goal_id is_stage parent_work_id sort_order title deliverable window_start window_end draft_spec",
+            (s_nest, gid, True, None, 9, "嵌套", "交付", W1, W1_E, {}),
+            (w_nest_p, gid, False, s_nest, 0, "混合", "", W1, W1_E, mix_sp),
+            (
+                w_nest_c,
+                gid,
+                False,
+                w_nest_p,
+                0,
+                "隐孙",
+                "",
+                W1,
+                W1_E,
+                {"candidate_id": str(b1_id)},
+            ),
+            (w_top_m, gid, False, s_nest, 1, "顶层带教", "", W1, W1_E, top_only_sp),
+        )
+        db.commit()
+        _propose_confirm(
+            3,
+            summary="清空可见人选",
+            upsert_works=[
+                {"id": str(w_nest_p), "clear_candidate": True},
+                {"id": str(w_top_m), "clear_candidate": True},
+            ],
+        )
+        w_mix, w_top = db.get(cm.CollabWork, w_nest_p), db.get(cm.CollabWork, w_top_m)
+        assert (
+            w_mix is not None
+            and isinstance(w_mix.draft_spec, dict)
+            and w_mix.draft_spec.get("candidate_id") is None
+            and w_mix.draft_spec.get("assignments", [{}])[0].get("employee_id")
+            == str(b1_id)
+        )
+        assert (
+            w_top is not None
+            and isinstance(w_top.draft_spec, dict)
+            and w_top.draft_spec.get("candidate_id") is None
+            and w_top.draft_spec.get("mentor_employee_id") == str(b1_id)
+            and w_top.draft_spec.get("mentor_name") == "合成乙一"
+        )
+        del_args = {
+            "action": "propose_plan_changes",
+            "goal_id": str(gid),
+            "summary": "删",
+            "delete_stage_ids": [str(s_nest)],
+        }
+        assert "error" in tools.call(db, own, web_sess, [], "plan_canvas_ai", del_args)
+        for body, code in (
+            ({"delete_stage_ids": [str(s_nest)]}, 409),
+            (
+                {
+                    "upsert_relations": [
+                        {
+                            "id": str(u()),
+                            "relation_kind": "person_collaboration",
+                            "work_id": str(w_nest_p),
+                            "source_employee_id": str(ea_id),
+                            "target_employee_id": str(b1_id),
+                            "collaboration_kind": "co_create",
+                        }
+                    ]
+                },
+                403,
+            ),
+            (
+                {
+                    "upsert_relations": [
+                        {
+                            "id": str(u()),
+                            "relation_kind": "work_dependency",
+                            "source_work_id": str(wid),
+                            "target_work_id": str(w_nest_p),
+                            "source_employee_id": str(ea_id),
+                            "dependency_kind": "finish_to_start",
+                        }
+                    ]
+                },
+                422,
+            ),
+        ):
+            assert (
+                client.patch(
+                    g_u, json={"expected_revision": 4, **body}, headers=ohdr
+                ).status_code
+                == code
+            )
+
+        # C3 + C2: Unauthorized users (403/404) & IM channel session blocked (403)
+        for uid, code in (
+            (mb_uid, 403),
+            (env.users["emp_a"][0], 403),
+            (env.users["foreign"][0], 404),
+        ):
+            assert (
+                client.post(
+                    f"{settings.API_V1_STR}/bot/sessions",
+                    params={"org_id": str(env.oid), "goal_id": str(gid)},
+                    headers=_auth_hdr(db, uid),
+                ).status_code
+                == code
+            )
+        im_sess, cards = (
+            store.create_session(db, own, channel="feishu", goal_id=gid),
+            [],
+        )
+        cmp_args: dict[str, Any] = {
+            "action": "compare_plan_schedules",
+            "goal_id": str(gid),
+        }
+        with pytest.raises(HTTPException) as exc403:
+            plan_tools.call_plan_canvas_ai(db, own, im_sess, cmp_args, cards=cards)
+        assert exc403.value.status_code == 403 and "error" in tools.call(
+            db, own, im_sess, cards, "plan_canvas_ai", cmp_args
+        )
+        assert (
+            client.post(
+                ap_u,
+                json={
+                    "session_id": str(im_sess.id),
+                    "card_id": str(u()),
+                    "action": "confirm",
+                },
+                headers=ohdr,
+            ).status_code
+            == 403
+        )
+    finally:
+        db.exec(delete(cm.CollabWork).where(col(cm.CollabWork.goal_id) == gid))
+        db.exec(delete(cm.CollabGoal).where(col(cm.CollabGoal.id) == gid))
+        db.commit()

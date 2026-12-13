@@ -1,0 +1,387 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { AxiosError } from "axios"
+import { Sparkles } from "lucide-react"
+import { useRef, useState } from "react"
+import { useTranslation } from "react-i18next"
+import { toast } from "sonner"
+import {
+  type AttachmentPublic,
+  BotService,
+  CollabService,
+  type GoalDetail,
+  type PlanAiApplyOut,
+  type SessionMessage,
+  type TurnInput,
+  type TurnResponse,
+  type UserMessage,
+} from "@/client"
+import { BotMessage } from "@/components/Bot/BotMessage"
+import { ChatComposer } from "@/components/Chat/ChatComposer"
+import { ChatMessages } from "@/components/Chat/ChatMessages"
+import { useStreamingTurn } from "@/components/Chat/useStreamingTurn"
+import {
+  collabErrorMessage,
+  collabKeys,
+} from "@/components/Collab/CollabWorkbench"
+import { Button } from "@/components/ui/button"
+import { PlanChangeDiffCard } from "./PlanChangeDiffCard"
+
+type ChatEntry = Pick<SessionMessage, "role" | "payload"> &
+  Partial<Pick<SessionMessage, "created_at">>
+
+const QUICK_COMPARE = [
+  { key: "fastest", i18n: "collab.planCanvas.sideChatQuickFastest" },
+  { key: "balanced", i18n: "collab.planCanvas.sideChatQuickBalanced" },
+  { key: "mentoring", i18n: "collab.planCanvas.sideChatQuickMentoring" },
+] as const
+
+const msgKey = (orgId: string, goalId: string, sid: string) =>
+  ["plan-side-chat-messages", orgId, goalId, sid] as const
+
+export function PlanSideChat({
+  orgId,
+  goalId,
+  detail,
+  alertCount,
+  onApplied,
+}: {
+  orgId: string
+  goalId: string
+  detail: GoalDetail
+  alertCount: number
+  onApplied: (updated: GoalDetail, highlightedIds: string[]) => void
+}) {
+  const { t } = useTranslation()
+  const qc = useQueryClient()
+  const [collapsed, setCollapsed] = useState(false)
+  const [text, setText] = useState("")
+  const lastTurnRef = useRef<TurnResponse | null>(null)
+  const storageKey = `plan-side:${orgId}:${goalId}`
+
+  const sessionQ = useQuery({
+    queryKey: ["plan-side-chat-session", orgId, goalId] as const,
+    queryFn: async () => {
+      const s = (
+        await BotService.createSession({
+          query: { org_id: orgId, goal_id: goalId },
+        })
+      ).data
+      const msgs = (
+        await BotService.listMessages({
+          path: { session_id: s.session_id },
+          query: { org_id: orgId },
+        })
+      ).data
+      qc.setQueryData(msgKey(orgId, goalId, s.session_id), msgs)
+      return s.session_id
+    },
+  })
+  const sessionId = sessionQ.data ?? ""
+  const messagesQ = useQuery<ChatEntry[]>({
+    queryKey: msgKey(orgId, goalId, sessionId),
+    enabled: false,
+  })
+  const messages = messagesQ.data ?? []
+
+  const stream = useStreamingTurn<TurnInput, TurnResponse>({
+    storageKey,
+    sessionId: sessionId || undefined,
+    url: (id) => `/api/v1/bot/sessions/${id}/turns?org_id=${orgId}`,
+    onComplete: (id, user, response, created_at) => {
+      lastTurnRef.current = response
+      qc.setQueryData<ChatEntry[]>(msgKey(orgId, goalId, id), (prev = []) => [
+        ...prev,
+        user,
+        { role: "assistant", payload: response, created_at },
+      ])
+    },
+  })
+
+  const sendPrompt = async (
+    rawText: string,
+    attachments: AttachmentPublic[] = [],
+  ): Promise<TurnResponse | null> => {
+    if (!sessionId || stream.isPending) return null
+    const clean = rawText.trim()
+    if (!clean && !attachments.length) return null
+    lastTurnRef.current = null
+    try {
+      await stream.run(
+        {
+          text: clean,
+          attachment_ids: attachments.map((a) => a.id),
+        },
+        { text: clean, attachments } satisfies UserMessage,
+      )
+      return lastTurnRef.current
+    } catch (e) {
+      toast.error(collabErrorMessage(e, t) ?? t("common.errors.fallback"))
+      return null
+    }
+  }
+
+  const updateCardStatus = (
+    cardId: string,
+    status: "confirmed" | "cancelled",
+    selectedKey?: "fastest" | "balanced" | "mentoring",
+    resultText?: string,
+  ) => {
+    qc.setQueryData<ChatEntry[]>(
+      msgKey(orgId, goalId, sessionId),
+      (prev = []) =>
+        prev.map((entry) =>
+          "messages" in entry.payload
+            ? {
+                ...entry,
+                payload: {
+                  ...entry.payload,
+                  messages: entry.payload.messages.map((item) =>
+                    (item.type === "plan_change_card" ||
+                      item.type === "plan_compare_card") &&
+                    item.card_id === cardId
+                      ? {
+                          ...item,
+                          status,
+                          result: resultText ?? item.result,
+                          ...(item.type === "plan_compare_card" && selectedKey
+                            ? { selected_key: selectedKey }
+                            : {}),
+                        }
+                      : item,
+                  ),
+                },
+              }
+            : entry,
+        ),
+    )
+  }
+
+  const applyMut = useMutation({
+    mutationFn: async (vars: {
+      cardId: string
+      action: "confirm" | "cancel"
+      optionKey?: "fastest" | "balanced" | "mentoring"
+    }): Promise<PlanAiApplyOut> =>
+      (
+        await CollabService.applyPlanAiChanges({
+          path: { org_id: orgId, goal_id: goalId },
+          body: {
+            session_id: sessionId,
+            card_id: vars.cardId,
+            action: vars.action,
+            option_key: vars.optionKey ?? null,
+            expected_revision: detail.revision,
+          },
+        })
+      ).data,
+    onSuccess: async (res, vars) => {
+      updateCardStatus(
+        vars.cardId,
+        vars.action === "confirm" ? "confirmed" : "cancelled",
+        vars.optionKey,
+      )
+      if (vars.action === "confirm" && res.goal) {
+        onApplied(res.goal, res.highlighted_work_ids ?? [])
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: collabKeys.goal(orgId, goalId) }),
+          qc.invalidateQueries({ queryKey: collabKeys.goals(orgId) }),
+        ])
+      }
+    },
+    onError: (err) => {
+      if (err instanceof AxiosError && err.response?.status === 409) {
+        toast.error(t("collab.planCanvas.sideChatApplyConflict"))
+        void qc.invalidateQueries({ queryKey: collabKeys.goal(orgId, goalId) })
+        return
+      }
+      toast.error(collabErrorMessage(err, t) ?? t("common.errors.fallback"))
+    },
+  })
+
+  if (collapsed) {
+    return (
+      <div className="shrink-0">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          data-testid="plan-side-chat-expand"
+          onClick={() => setCollapsed(false)}
+        >
+          <Sparkles
+            aria-hidden="true"
+            className="mr-1.5 size-3.5 text-violet-600"
+          />
+          {t("collab.planCanvas.sideChatExpand")}
+        </Button>
+      </div>
+    )
+  }
+
+  const stageCount = Math.max(detail.stages?.length ?? 0, 1)
+  const workCount = (detail.works ?? []).filter((w) => !w.is_stage).length
+
+  return (
+    <aside
+      data-testid="plan-side-chat"
+      aria-label={t("collab.planCanvas.sideChatTitle")}
+      className="flex max-h-[680px] w-full shrink-0 flex-col gap-2.5 rounded-lg border border-surface-border bg-muted/20 p-3 lg:w-80"
+    >
+      <div className="flex items-center justify-between border-b pb-2">
+        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-800 dark:text-violet-300">
+          <Sparkles aria-hidden="true" className="size-3.5" />
+          {t("collab.planCanvas.sideChatTitle")}
+        </span>
+        <button
+          type="button"
+          data-testid="plan-side-chat-collapse"
+          onClick={() => setCollapsed(true)}
+          className="text-xs text-muted-foreground underline hover:text-foreground"
+        >
+          {t("collab.planCanvas.sideChatCollapse")}
+        </button>
+      </div>
+
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1 text-xs">
+        <div
+          data-testid="plan-side-opening"
+          className="space-y-2 rounded-lg border bg-background p-2.5"
+        >
+          <p className="leading-5">
+            {t("collab.planCanvas.sideChatOpening", {
+              title: detail.title,
+              stages: stageCount,
+              works: workCount,
+            })}
+            {alertCount > 0 &&
+              ` ${t("collab.planCanvas.sideChatOpeningAlerts", { count: alertCount })}`}
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {QUICK_COMPARE.map((q) => (
+              <button
+                key={q.key}
+                type="button"
+                disabled={!sessionId || stream.isPending}
+                data-testid={`plan-side-quick-${q.key}`}
+                onClick={() => void sendPrompt(t(q.i18n))}
+                className="rounded-full border border-violet-300 bg-background px-2.5 py-0.5 text-[11px] text-violet-800 hover:bg-violet-50 disabled:opacity-50"
+              >
+                {t(q.i18n)}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <ChatMessages
+          messages={messages}
+          text={stream.text}
+          tools={stream.tools}
+          stopped={stream.stopped}
+          onDownload={(id) =>
+            BotService.downloadAttachment({
+              path: { session_id: sessionId, attachment_id: id },
+              query: { org_id: orgId },
+            }).then((r) => r.data)
+          }
+          renderMessage={(entry) => {
+            if (!("messages" in entry.payload)) {
+              return <p className="whitespace-pre-wrap">{entry.payload.text}</p>
+            }
+            return (
+              <div className="space-y-2">
+                {entry.payload.messages.map((m, idx) =>
+                  m.type === "plan_change_card" ||
+                  m.type === "plan_compare_card" ? (
+                    <PlanChangeDiffCard
+                      key={m.card_id ?? idx}
+                      card={m}
+                      busy={applyMut.isPending}
+                      onConfirm={(opt) =>
+                        m.card_id &&
+                        applyMut.mutate({
+                          cardId: m.card_id,
+                          action: "confirm",
+                          optionKey: opt,
+                        })
+                      }
+                      onCancel={() =>
+                        m.card_id &&
+                        applyMut.mutate({
+                          cardId: m.card_id,
+                          action: "cancel",
+                        })
+                      }
+                      onSwap={
+                        m.type === "plan_change_card"
+                          ? (wid) => {
+                              if (
+                                !m.card_id ||
+                                applyMut.isPending ||
+                                stream.isPending
+                              )
+                                return
+                              const oldCid = m.card_id
+                              const ttl = m.diffs[0]?.label ?? detail.title
+                              void sendPrompt(
+                                t("collab.planCanvas.sideChatSwapPrompt", {
+                                  title: ttl,
+                                  cardId: oldCid,
+                                  workId: wid ?? "new",
+                                }),
+                              ).then((resp) => {
+                                if (
+                                  resp?.messages?.some(
+                                    (x) => x.type === "plan_change_card",
+                                  )
+                                ) {
+                                  void applyMut.mutateAsync({
+                                    cardId: oldCid,
+                                    action: "cancel",
+                                  })
+                                }
+                              })
+                            }
+                          : undefined
+                      }
+                    />
+                  ) : (
+                    <BotMessage
+                      key={idx}
+                      message={m}
+                      disabled={true}
+                      onAction={() => {}}
+                    />
+                  ),
+                )}
+              </div>
+            )
+          }}
+        />
+      </div>
+
+      <ChatComposer
+        draftKey={storageKey}
+        id={`plan-side-input-${goalId}`}
+        label={t("collab.planCanvas.sideChatTitle")}
+        placeholder={t("collab.planCanvas.sideChatPlaceholder")}
+        text={text}
+        onChange={setText}
+        busy={stream.isPending}
+        disabled={!sessionId || sessionQ.isError}
+        onStop={stream.stop}
+        onUpload={(file) =>
+          BotService.uploadAttachment({
+            path: { session_id: sessionId },
+            query: { org_id: orgId },
+            body: { file },
+          }).then((r) => r.data)
+        }
+        onSend={async (atts) => {
+          const ok = await sendPrompt(text, atts)
+          if (ok) setText("")
+          return Boolean(ok)
+        }}
+      />
+    </aside>
+  )
+}

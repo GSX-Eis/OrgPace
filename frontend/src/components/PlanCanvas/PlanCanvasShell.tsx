@@ -36,6 +36,7 @@ import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { CandidateSwapDrawer } from "./CandidateSwapDrawer"
+import { PlanSideChat } from "./PlanSideChat"
 import * as H from "./planCanvasHelpers"
 import { StageColumn } from "./StageColumn"
 
@@ -86,6 +87,9 @@ export function PlanCanvasShell({
   const qc = useQueryClient()
   const [selectedWorkId, setSelectedWorkId] = useState<string | null>(null)
   const [undoStack, setUndoStack] = useState<H.UndoEntry[]>([])
+  const [aiHighlightedIds, setAiHighlightedIds] = useState<Set<string>>(
+    () => new Set(),
+  )
   const [pendingNewStage, setPendingNewStage] = useState<{
     start: string
     end: string
@@ -137,6 +141,7 @@ export function PlanCanvasShell({
     onSuccess: async (updated, v) => {
       setPendingNewStage(null)
       if (v.isUndo) {
+        setAiHighlightedIds(new Set())
         setUndoStack((s) => {
           const popped = s[s.length - 1]
           const next = s.slice(0, -1)
@@ -712,6 +717,7 @@ export function PlanCanvasShell({
                       projectEnd={detail.target_end}
                       editable={editable}
                       selectedWorkId={selectedWorkId}
+                      aiHighlightedIds={aiHighlightedIds}
                       onSaveStage={handleSaveStage}
                       onSelectWork={setSelectedWorkId}
                       onDropPerson={handleDropPerson}
@@ -826,6 +832,32 @@ export function PlanCanvasShell({
                 ),
               })
             }
+          />
+        )}
+        {editable && (
+          <PlanSideChat
+            orgId={orgId}
+            goalId={goalId}
+            detail={detail}
+            alertCount={
+              (detail.works ?? []).filter(
+                (w) =>
+                  !w.is_stage &&
+                  (assessments[w.id]?.blocked_over_100 ||
+                    !H.resolveDraftAssignees(w, assessments[w.id]).length),
+              ).length
+            }
+            onApplied={(updated, hlIds) => {
+              setUndoStack((s) => [
+                ...s.slice(-19),
+                H.buildUndoEntryFromDiff(detail, updated),
+              ])
+              setAiHighlightedIds(new Set(hlIds))
+              qc.setQueryData(
+                [...collabKeys.goal(orgId, goalId), "plan-scope"],
+                updated,
+              )
+            }}
           />
         )}
       </div>

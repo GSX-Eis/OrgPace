@@ -3,7 +3,7 @@ import { Paperclip, X } from "lucide-react"
 import { useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
-import { CollabService, type GoalSummary } from "@/client"
+import { BotService, CollabService, type GoalSummary } from "@/client"
 import {
   collabErrorMessage,
   collabKeys,
@@ -75,6 +75,7 @@ export function PlanListPage({
     targetEnd: localIsoDate(14),
   }))
   const [activeCardId, setActiveCardId] = useState<string | null>(null)
+  const [drafting, setDrafting] = useState(false)
 
   const goalsQ = useQuery({
     queryKey: [
@@ -146,12 +147,91 @@ export function PlanListPage({
       mode === "aiFallback"
         ? H.buildPromptFallbackDraft(promptText)
         : { title: "", description: "" }
-    setForm({
+    setForm((prev) => ({
       ...draft,
-      targetStart: localIsoDate(0),
-      targetEnd: localIsoDate(14),
-    })
+      targetStart: prev.targetStart || localIsoDate(0),
+      targetEnd: prev.targetEnd || localIsoDate(14),
+    }))
     setDlg({ open: true, mode, err: null })
+  }
+
+  const handleAiDraft = async () => {
+    if (!canCreate) {
+      toast.info(t("collab.planCanvas.createPermissionHint"))
+      return
+    }
+    if (drafting) return
+    if (!promptText.trim() && files.length === 0) {
+      openCreateDialog("aiFallback")
+      return
+    }
+    setDrafting(true)
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), 90_000)
+    try {
+      const { data: sess } = await BotService.createSession({
+        query: { org_id: orgId },
+        signal: ac.signal,
+      })
+      const settled = await Promise.allSettled(
+        files.map(async (f) => {
+          const r = await BotService.uploadAttachment({
+            path: { session_id: sess.session_id },
+            query: { org_id: orgId },
+            body: { file: f.file },
+            signal: ac.signal,
+          })
+          return { name: f.name, id: r.data.id }
+        }),
+      )
+      const attIds: string[] = []
+      const failedNames = new Set<string>()
+      settled.forEach((res, idx) => {
+        const fName = files[idx]?.name ?? ""
+        if (res.status === "fulfilled") {
+          attIds.push(res.value.id)
+        } else {
+          failedNames.add(fName)
+          toast.error(
+            t("collab.planCanvas.uploadFileFailed", {
+              name: fName,
+              reason:
+                collabErrorMessage(res.reason, t) ??
+                t("common.errors.fallback"),
+            }),
+          )
+        }
+      })
+      if (!promptText.trim() && attIds.length === 0) {
+        return
+      }
+      const turn = await H.runOneShotBotTurn(
+        orgId,
+        sess.session_id,
+        {
+          text: promptText.trim() || t("collab.planCanvas.aiDraftBtn"),
+          attachment_ids: attIds,
+        },
+        ac.signal,
+      )
+      const gid = H.extractDraftGoalIdFromTurn(turn)
+      if (!gid) {
+        openCreateDialog("aiFallback")
+        return
+      }
+      if (failedNames.size === 0) {
+        setPromptText("")
+        updateFiles([])
+      } else {
+        updateFiles(files.filter((f) => failedNames.has(f.name)))
+      }
+      await finishOpen(gid)
+    } catch {
+      openCreateDialog("aiFallback")
+    } finally {
+      clearTimeout(timer)
+      setDrafting(false)
+    }
   }
 
   const handleOpenGoal = (goal: GoalSummary) => {
@@ -238,6 +318,7 @@ export function PlanListPage({
             ref={fileRef}
             type="file"
             multiple
+            accept=".docx,.pptx,.xlsx,.xls,.pdf,.txt,.md,.csv,.tsv,.json,.yaml,.yml,.log,.xml,.png,.jpg,.jpeg,.webp,.gif"
             className="hidden"
             data-testid="plan-upload-file-input"
             onChange={(e) => {
@@ -273,10 +354,15 @@ export function PlanListPage({
           <Button
             type="button"
             size="sm"
+            disabled={drafting}
             data-testid="plan-ai-draft-btn"
-            onClick={() => openCreateDialog("aiFallback")}
+            onClick={() => void handleAiDraft()}
           >
-            {t("collab.planCanvas.aiDraftBtn")}
+            {t(
+              drafting
+                ? "collab.planCanvas.aiDraftingBtn"
+                : "collab.planCanvas.aiDraftBtn",
+            )}
           </Button>
         </div>
       </section>

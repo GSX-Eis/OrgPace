@@ -141,8 +141,9 @@ class WorkUpsertInput(_NodeUpsertBase):
     allocation_percent: int | None = Field(default=None, strict=True, ge=1, le=100)
     required_capabilities: list[dict[str, JsonValue]] | None = None
     draft_spec: dict[str, JsonValue] | None = None
+    draft_spec_patch: dict[str, JsonValue] | None = None
 
-    @pydantic.field_validator("draft_spec")
+    @pydantic.field_validator("draft_spec", "draft_spec_patch")
     @classmethod
     def _validate_draft_spec(
         cls, v: dict[str, JsonValue] | None
@@ -174,6 +175,19 @@ class WorkUpsertInput(_NodeUpsertBase):
         return v
 
 
+class RelationUpsertInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    relation_kind: cm.RelationKind
+    source_work_id: UUID | None = None
+    target_work_id: UUID | None = None
+    dependency_kind: cm.DependencyKind | None = None
+    work_id: UUID | None = None
+    source_employee_id: UUID | None = None
+    target_employee_id: UUID | None = None
+    collaboration_kind: cm.CollaborationKind | None = None
+
+
 class GoalPatchInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     title: str | None = Field(default=None, min_length=1, max_length=200)
@@ -187,6 +201,7 @@ class GoalPatchInput(BaseModel):
     delete_stage_ids: list[UUID] = []
     upsert_works: list[WorkUpsertInput] = []
     delete_work_ids: list[UUID] = []
+    upsert_relations: list[RelationUpsertInput] = []
 
 
 class PatchPreviewInput(BaseModel):
@@ -518,8 +533,10 @@ class WorkDraftAssessmentOut(_Out):
     candidate_id: UUID | None = None
     candidate_name: str | None = None
     availability_unknown: bool = False
+    participant_availability_unknown: bool = False
     baseline_load_percent: int | None = None
     projected_load_percent: int | None = None
+    participant_peak_load_percent: int | None = None
     needs_sprint_quota: bool = False
     blocked_over_100: bool = False
     overload_reason: str | None = None
@@ -1581,6 +1598,128 @@ def _require_goal_creator(p: Principal) -> None:
         raise cp.CollabForbidden("仅企业管理员或部门经理可创建或编辑计划")
 
 
+def require_goal_plan_access(
+    principal: Principal, session: Session, goal_id: UUID
+) -> GoalDetail:
+    """Verify principal can view and manage the target plan."""
+    _require_goal_creator(principal)
+    detail = get_goal_detail(principal, session, goal_id, plan_scope=True)
+    if not detail.can_manage:
+        raise cp.CollabForbidden("无权操作该计划")
+    return detail
+
+
+def build_staged_draft_source_scope(
+    principal: Principal,
+    session: Session,
+    emp_ids: Collection[str | UUID],
+    *,
+    turn_scope: Mapping[str, Any] | None = None,
+) -> dict[str, JsonValue]:
+    """Build persisted source-scope metadata for AI-created draft plans."""
+    vis = _setup(principal, session, None)
+    ts = turn_scope if isinstance(turn_scope, Mapping) else {}
+    depts = {str(d) for d in principal.managed_department_ids}
+    if isinstance(ts_depts := ts.get("managed_department_ids"), list):
+        depts.update(str(d) for d in ts_depts)
+    c_ids = {str(e) for e in emp_ids}
+    if isinstance(ts_cids := ts.get("collab_read_employee_ids"), list):
+        c_ids.update(str(e) for e in ts_cids)
+    open_mode = str(vis) == "open" or ts.get("collab_visibility_mode") == "open"
+    out: dict[str, JsonValue] = {
+        "is_org_admin": bool(principal.is_org_admin or ts.get("is_org_admin")),
+        "managed_department_ids": cast(list[JsonValue], sorted(depts)),
+        "collab_visibility_mode": "open" if open_mode else str(vis),
+        "collab_read_employee_ids": cast(list[JsonValue], sorted(c_ids)),
+        "read_scope_format": "v2",
+    }
+    raw_r = ts.get("read_employee_ids", ts.get("visible_employee_ids"))
+    if isinstance(raw_r, list):
+        out["read_employee_ids"] = cast(
+            list[JsonValue], sorted({str(e) for e in raw_r})
+        )
+    return out
+
+
+def _hidden_spec_employee_ids(
+    p: Principal,
+    vis: cp.VisibilityMode,
+    emps: Mapping[UUID, om.Employee],
+    spec: Mapping[str, Any] | None,
+) -> bool:
+    if not spec:
+        return False
+    uids: list[UUID] = []
+    for k in ("candidate_id", "mentor_employee_id"):
+        if isinstance(raw := spec.get(k), str) and (uid := commit_gate._opt_uuid(raw)):
+            uids.append(uid)
+    if isinstance(arr := spec.get("assignments"), list):
+        for it in arr:
+            if isinstance(it, Mapping) and isinstance(
+                raw := it.get("employee_id"), str
+            ):
+                if uid := commit_gate._opt_uuid(raw):
+                    uids.append(uid)
+    if isinstance(arr := spec.get("relations"), list):
+        for it in arr:
+            if isinstance(it, Mapping):
+                for rk in ("source_id", "target_id"):
+                    if isinstance(raw := it.get(rk), str) and (
+                        uid := commit_gate._opt_uuid(raw)
+                    ):
+                        uids.append(uid)
+    return any(
+        (emp := emps.get(u)) is None
+        or emp.employment_status != om.EmploymentStatus.ACTIVE
+        or not _can(p, vis, emp, False)
+        for u in uids
+    )
+
+
+def has_redacted_work_relations(
+    principal: Principal, session: Session, goal_id: UUID, work_ids: set[UUID]
+) -> bool:
+    """Return True if recursive subtree deletion would drop hidden employees or relations."""
+    if not work_ids:
+        return False
+    vis, oid = _setup(principal, session, None), principal.org_id
+    CW, CR = cm.CollabWork, cm.CollabRelation
+    w_map = {
+        w.id: w
+        for w in session.exec(
+            select(CW).where(CW.org_id == oid, CW.goal_id == goal_id)
+        ).all()
+    }
+    gone = set(work_ids) & set(w_map)
+    while extra := {
+        k for k, v in w_map.items() if k not in gone and v.parent_work_id in gone
+    }:
+        gone |= extra
+    if not gone:
+        return False
+    emps = _people(session, oid)[0]
+    if any(
+        _hidden_spec_employee_ids(principal, vis, emps, w_map[wid].draft_spec)
+        for wid in gone
+    ):
+        return True
+    rc = (
+        col(CR.source_work_id).in_(gone)
+        | col(CR.target_work_id).in_(gone)
+        | col(CR.work_id).in_(gone)
+    )
+    for rel in session.exec(
+        select(CR).where(CR.org_id == oid, CR.goal_id == goal_id, rc)
+    ).all():
+        if rel.relation_kind == cm.RelationKind.WORK_DEPENDENCY:
+            continue
+        se = emps.get(rel.source_employee_id) if rel.source_employee_id else None
+        te = emps.get(rel.target_employee_id) if rel.target_employee_id else None
+        if not (_can(principal, vis, se, False) and _can(principal, vis, te, False)):
+            return True
+    return False
+
+
 def create_goal(
     principal: Principal,
     session: Session,
@@ -1636,12 +1775,96 @@ def create_goal(
     return _gsum(goal, principal, vis, u_map, False, emps=emps)[0]
 
 
+def _merge_preserved_draft_spec(
+    ex_spec: Mapping[str, Any] | None,
+    incoming: Mapping[str, Any] | None,
+    *,
+    is_patch: bool = False,
+    principal: Principal | None = None,
+    vis: cp.VisibilityMode | None = None,
+    emps: Mapping[UUID, om.Employee] | None = None,
+) -> dict[str, Any] | None:
+    if is_patch:
+        base: dict[str, Any] = dict(ex_spec or {})
+
+        def _vis_uid(raw: object) -> bool:
+            uid = raw if isinstance(raw, UUID) else _opt_str_uuid(raw)
+            if uid is None:
+                return False
+            if principal is None or vis is None or emps is None:
+                return True
+            return _can(principal, vis, emps.get(uid), False)
+
+        cid_ex = _opt_str_uuid(base.get("candidate_id"))
+        mid_ex = _opt_str_uuid(base.get("mentor_employee_id"))
+        hide_cand = cid_ex is not None and not _vis_uid(cid_ex)
+        hide_mentor = mid_ex is not None and not _vis_uid(mid_ex)
+        for k, v in (incoming or {}).items():
+            if hide_cand and (k == "candidate" or k.startswith("candidate_")):
+                continue
+            if hide_mentor and (k == "mentor" or k.startswith("mentor_")):
+                continue
+            if k == "assignments" and isinstance(v, list) and not v:
+                ex_asgs = base.get("assignments")
+                kept = (
+                    [
+                        r
+                        for r in ex_asgs
+                        if isinstance(r, Mapping) and not _vis_uid(r.get("employee_id"))
+                    ]
+                    if isinstance(ex_asgs, list)
+                    else []
+                )
+                if kept:
+                    base["assignments"] = kept
+                else:
+                    base.pop("assignments", None)
+                continue
+            if v is None:
+                base.pop(k, None)
+            else:
+                base[k] = v
+        base.pop("person_redacted", None)
+        return base or None
+    if incoming is None:
+        return None
+    out: dict[str, Any] = dict(incoming)
+    if ex_spec:
+        if out.get("person_redacted"):
+            for id_k, pfx in (
+                ("candidate_id", "candidate"),
+                ("mentor_employee_id", "mentor"),
+            ):
+                skip = (
+                    id_k == "mentor_employee_id" and out.get("mentor_checked") is False
+                )
+                if not skip and out.get(id_k) is None and ex_spec.get(id_k) is not None:
+                    for k, v in ex_spec.items():
+                        if k == pfx or k.startswith(f"{pfx}_"):
+                            out[k] = v
+        for arr_k in ("assignments", "relations"):
+            if (
+                isinstance(arr := out.get(arr_k), list)
+                and any(
+                    isinstance(x, Mapping) and x.get("person_redacted") for x in arr
+                )
+                and isinstance(ex_arr := ex_spec.get(arr_k), list)
+            ):
+                out[arr_k] = list(ex_arr)
+    out.pop("person_redacted", None)
+    return out
+
+
 def _upsert_node(
     db: Session,
     oid: UUID,
     gid: UUID,
     w_map: dict[UUID, cm.CollabWork],
     item: StageUpsertInput | WorkUpsertInput,
+    *,
+    principal: Principal | None = None,
+    vis: cp.VisibilityMode | None = None,
+    emps: Mapping[UUID, om.Employee] | None = None,
 ) -> cm.CollabWork:
     is_st = isinstance(item, StageUpsertInput)
     if item.window_end < item.window_start or not (ttl := item.title.strip()):
@@ -1654,8 +1877,27 @@ def _upsert_node(
         raise HTTPException(status_code=422, detail="阶段与工作项类型不可混改")
     data = item.model_dump(exclude={"id"}) | {"title": ttl}
     if not is_st:
-        if "draft_spec" not in item.model_fields_set:
+        spec_patch = data.pop("draft_spec_patch", None)
+        if "draft_spec_patch" in item.model_fields_set and isinstance(
+            spec_patch, Mapping
+        ):
+            data["draft_spec"] = _merge_preserved_draft_spec(
+                ex.draft_spec if ex else None,
+                spec_patch,
+                is_patch=True,
+                principal=principal,
+                vis=vis,
+                emps=emps,
+            )
+        elif "draft_spec" not in item.model_fields_set:
             data.pop("draft_spec", None)
+        else:
+            data["draft_spec"] = _merge_preserved_draft_spec(
+                ex.draft_spec if ex else None,
+                data.get("draft_spec")
+                if isinstance(data.get("draft_spec"), Mapping)
+                else None,
+            )
         if "required_capabilities" not in item.model_fields_set:
             data.pop("required_capabilities", None)
         elif data.get("required_capabilities") is None:
@@ -1682,10 +1924,6 @@ def _delete_work_subtree(
     del_sids: set[UUID],
     del_wids: set[UUID],
 ) -> None:
-    if any((s := w_map.get(i)) is not None and not s.is_stage for i in del_sids):
-        raise HTTPException(status_code=422, detail="指定删除的阶段标识无效")
-    if any((w := w_map.get(i)) is not None and w.is_stage for i in del_wids):
-        raise HTTPException(status_code=422, detail="请使用 delete_stage_ids 删除阶段")
     gone = del_sids | del_wids
     while extra := {
         k for k, v in w_map.items() if k not in gone and v.parent_work_id in gone
@@ -1784,6 +2022,12 @@ def update_goal(
     del_sids, del_wids = set(body.delete_stage_ids), set(body.delete_work_ids)
     gone_ids = del_sids | del_wids
     if gone_ids:
+        if any((s := w_map.get(i)) is not None and not s.is_stage for i in del_sids):
+            raise HTTPException(status_code=422, detail="指定删除的阶段标识无效")
+        if any((w := w_map.get(i)) is not None and w.is_stage for i in del_wids):
+            raise HTTPException(
+                status_code=422, detail="请使用 delete_stage_ids 删除阶段"
+            )
         detached = False
         for uw in body.upsert_works:
             if (
@@ -1800,6 +2044,10 @@ def update_goal(
                 detached = True
         if detached:
             session.flush()
+        if has_redacted_work_relations(principal, session, goal_id, gone_ids):
+            raise HTTPException(
+                409, "所选阶段或工作下存在受限跨部门排人或协作关系，不可在此删除"
+            )
     _delete_work_subtree(session, oid, w_map, del_sids, del_wids)
     nodes: Sequence[StageUpsertInput | WorkUpsertInput] = [
         *body.upsert_stages,
@@ -1808,14 +2056,73 @@ def update_goal(
     spec_rows: list[cm.CollabWork] = []
     with session.no_autoflush:
         for item in nodes:
-            row = _upsert_node(session, oid, goal_id, w_map, item)
+            row = _upsert_node(
+                session,
+                oid,
+                goal_id,
+                w_map,
+                item,
+                principal=principal,
+                vis=vis,
+                emps=emps,
+            )
             if (
                 isinstance(item, WorkUpsertInput)
-                and "draft_spec" in item.model_fields_set
-                and item.draft_spec is not None
+                and (
+                    "draft_spec" in item.model_fields_set
+                    or "draft_spec_patch" in item.model_fields_set
+                )
+                and row.draft_spec is not None
             ):
                 spec_rows.append(row)
         _validate_work_tree(w_map)
+    if body.upsert_relations:
+        CR = cm.CollabRelation
+        ex_rids = {
+            r.id
+            for r in session.exec(
+                select(CR).where(CR.org_id == oid, CR.goal_id == goal_id)
+            ).all()
+        }
+        for ur in body.upsert_relations:
+            if ur.id in ex_rids:
+                continue
+            if ur.relation_kind == cm.RelationKind.WORK_DEPENDENCY:
+                if (
+                    ur.source_work_id not in w_map
+                    or ur.target_work_id not in w_map
+                    or ur.source_work_id == ur.target_work_id
+                    or ur.dependency_kind is None
+                    or ur.work_id is not None
+                    or ur.source_employee_id is not None
+                    or ur.target_employee_id is not None
+                    or ur.collaboration_kind is not None
+                ):
+                    raise HTTPException(status_code=422, detail="工作依赖关系字段无效")
+            else:
+                if (
+                    ur.work_id not in w_map
+                    or ur.source_work_id is not None
+                    or ur.target_work_id is not None
+                    or ur.dependency_kind is not None
+                    or ur.collaboration_kind is None
+                    or ur.source_employee_id is None
+                    or ur.target_employee_id is None
+                    or ur.source_employee_id == ur.target_employee_id
+                ):
+                    raise HTTPException(status_code=422, detail="人员协作关系字段无效")
+                se = emps.get(ur.source_employee_id)
+                te = emps.get(ur.target_employee_id)
+                if (
+                    se is None
+                    or te is None
+                    or se.employment_status != om.EmploymentStatus.ACTIVE
+                    or te.employment_status != om.EmploymentStatus.ACTIVE
+                    or not _can(principal, vis, se, False)
+                    or not _can(principal, vis, te, False)
+                ):
+                    raise cp.CollabForbidden("无权关联不可见或非在职成员关系")
+            session.add(CR(org_id=oid, goal_id=goal_id, **ur.model_dump()))
     if new_ids := {w.id for w in w_map.values() if w in session.new}:
         if deferred := [
             (w, w.parent_work_id) for w in w_map.values() if w.parent_work_id in new_ids
@@ -3413,8 +3720,15 @@ def _sync_draft_mentors(
         if w.is_stage or not isinstance(sp := w.draft_spec, Mapping):
             continue
         sp_d = dict(sp)
+        mid_ex = _opt_str_uuid(sp_d.get("mentor_employee_id"))
+        hidden_mentor = mid_ex is not None and (
+            (me_ex := emps.get(mid_ex)) is None
+            or not _can(principal, vis, me_ex, False)
+        )
         cid = _spec_candidate_id(w)
         if cid is None:
+            if hidden_mentor:
+                continue
             for k in (
                 "mentor_employee_id",
                 "mentor_name",
@@ -3432,6 +3746,8 @@ def _sync_draft_mentors(
         ):
             continue
         if sp_d.get("mentor_checked") is False:
+            if hidden_mentor:
+                continue
             for k in ("mentor_employee_id", "mentor_name", "mentor_days_per_week"):
                 sp_d.pop(k, None)
             w.draft_spec = sp_d
@@ -3916,7 +4232,7 @@ def list_available_people(
             continue
         emp, reqs = emps[cid], _work_reqs(w)
         can_prof = can_view_employee(principal, emp)
-        p_unk, p_base, p_proj = False, None, None
+        p_unk, p_base, p_proj, max_proj = False, None, None, None
         any_unk, any_sp, any_blk, ov_msgs = False, False, False, []
         ordered_emps = [cid, *(eid for eid in wk_by_emp if eid != cid)]
         for teid in ordered_emps:
@@ -3936,6 +4252,8 @@ def list_available_people(
             t_can = can_view_employee(principal, emps[teid])
             if teid == cid:
                 p_unk, p_base, p_proj = t_unk, t_base, t_proj
+            if t_can and t_proj is not None:
+                max_proj = t_proj if max_proj is None else max(max_proj, t_proj)
             any_unk, any_sp, any_blk = (
                 any_unk or t_unk,
                 any_sp or t_sp,
@@ -3971,8 +4289,10 @@ def list_available_people(
             candidate_id=cid,
             candidate_name=emp.display_name,
             availability_unknown=p_unk,
+            participant_availability_unknown=any_unk,
             baseline_load_percent=p_base if can_prof else None,
             projected_load_percent=p_proj if can_prof else None,
+            participant_peak_load_percent=max_proj if can_prof else None,
             needs_sprint_quota=any_sp,
             blocked_over_100=any_blk,
             overload_reason="；".join(ov_msgs) if ov_msgs else None,

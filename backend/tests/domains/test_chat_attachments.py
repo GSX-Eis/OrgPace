@@ -151,6 +151,12 @@ def document(ext: str) -> bytes:
                 "word/document.xml",
                 '<w:document xmlns:w="urn:word"><w:p><w:r><w:t>合成材料</w:t></w:r></w:p></w:document>',
             )
+    elif ext == "pptx":
+        with ZipFile(output, "w") as archive:
+            archive.writestr(
+                "ppt/slides/slide1.xml",
+                '<p:sld xmlns:p="urn:p" xmlns:a="urn:a"><a:p><a:r><a:t>合成材料</a:t></a:r></a:p></p:sld>',
+            )
     else:
         writer = PdfWriter()
         writer.add_blank_page(100, 100)
@@ -282,6 +288,7 @@ def test_private_api_and_snapshots(
         "xls",
         "xlsx",
         "docx",
+        "pptx",
         "pdf",
         "png",
         "jpeg",
@@ -300,7 +307,7 @@ def test_types_and_extraction(minimal_demo: tuple, db: Session, ext: str) -> Non
     }
     data = (
         document(ext)
-        if ext in ("xls", "xlsx", "docx", "pdf")
+        if ext in ("xls", "xlsx", "docx", "pptx", "pdf")
         else images.get(
             ext, "合成材料".encode("gb18030" if ext in ("csv", "tsv") else "utf-8")
         )

@@ -263,6 +263,9 @@ import type {
   collabAdoptDispatchSuggestionData,
   collabAdoptDispatchSuggestionErrors,
   collabAdoptDispatchSuggestionResponses,
+  collabApplyPlanAiChangesData,
+  collabApplyPlanAiChangesErrors,
+  collabApplyPlanAiChangesResponses,
   collabCompleteCollabCommitmentData,
   collabCompleteCollabCommitmentErrors,
   collabCompleteCollabCommitmentResponses,
@@ -2053,6 +2056,28 @@ export class CollabService {
       responseType: "json",
       security: [{ scheme: "bearer", type: "http" }],
       url: "/api/v1/orgs/{org_id}/collab/settings",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
+    })
+  }
+
+  /**
+   * Apply Plan Ai Changes
+   */
+  public static applyPlanAiChanges<ThrowOnError extends boolean = true>(
+    options: Options<collabApplyPlanAiChangesData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      collabApplyPlanAiChangesResponses,
+      collabApplyPlanAiChangesErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}/ai-changes/apply",
       ...options,
       headers: {
         "Content-Type": "application/json",

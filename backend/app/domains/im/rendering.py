@@ -387,6 +387,8 @@ def render(message: s.Message) -> tuple[str, list[dict[str, JsonValue]]]:
             )
         if len(text) > 12000:
             return tr("预览内容较长，请在网页查看完整内容并确认提交。"), []
+    elif isinstance(message, (s.PlanChangeCard, s.PlanCompareCard)):
+        return tr("计划草稿调整仅限网页端查看与确认。"), []
     else:
         status = LABELS.get(message.status, message.status)
         text = (

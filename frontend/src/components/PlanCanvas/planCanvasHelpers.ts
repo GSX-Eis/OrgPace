@@ -6,9 +6,12 @@ import type {
   GoalSummary,
   GoalWorkOut,
   MentorRecommendationOut,
+  TurnInput,
+  TurnResponse,
   WorkDraftAssessmentOut,
   WorkUpsertInput,
 } from "@/client"
+import { buildClientRequest } from "@/lib/clientRequest"
 
 export type PlanStatusBadge = {
   tone: "neutral" | "amber" | "green" | "red"
@@ -120,10 +123,10 @@ export function formatGoalStageSummary(
 
 export function buildPromptFallbackDraft(promptText: string) {
   const trimmed = promptText.trim()
-  if (!trimmed) return { title: "", description: "" }
+  if (!trimmed) return { title: "", description: promptText }
   return {
     title: (trimmed.split(/[\n。；;]+/)[0] ?? "").trim().slice(0, 40),
-    description: trimmed,
+    description: promptText,
   }
 }
 
@@ -280,21 +283,26 @@ export function resolveDraftAssignees(
 export const toWorkUpsert = (
   w: GoalWorkOut,
   over: Partial<WorkUpsertInput> = {},
-): WorkUpsertInput => ({
-  id: w.id,
-  parent_work_id: w.parent_work_id ?? null,
-  title: w.title,
-  deliverable: w.deliverable ?? "",
-  window_start: w.window_start,
-  window_end: w.window_end,
-  sort_order: w.sort_order ?? 0,
-  work_kind: w.work_kind,
-  headcount: w.headcount ?? null,
-  allocation_percent: w.allocation_percent ?? null,
-  required_capabilities: w.required_capabilities ?? [],
-  draft_spec: w.draft_spec ?? null,
-  ...over,
-})
+  options?: { omitDraftSpec?: boolean },
+): WorkUpsertInput => {
+  const base: WorkUpsertInput = {
+    id: w.id,
+    parent_work_id: w.parent_work_id ?? null,
+    title: w.title,
+    deliverable: w.deliverable ?? "",
+    window_start: w.window_start,
+    window_end: w.window_end,
+    sort_order: w.sort_order ?? 0,
+    work_kind: w.work_kind,
+    headcount: w.headcount ?? null,
+    allocation_percent: w.allocation_percent ?? null,
+    required_capabilities: w.required_capabilities ?? [],
+  }
+  if (!options?.omitDraftSpec) {
+    base.draft_spec = w.draft_spec ?? null
+  }
+  return { ...base, ...over }
+}
 
 const MENTOR_FIELDS = [
   "mentor_employee_id",
@@ -470,12 +478,12 @@ export function buildGoalUndoPatch(
       )
     : []
   const delete_work_ids = e ? e.createdW.filter((i) => curW.has(i)) : []
+  const curWById = new Map(curWList.map((w) => [w.id, w]))
   const upsert_stages = (snap.stages ?? [])
     .filter(
       (s): s is GoalStageOut & { id: string } =>
         Boolean(s.id) &&
-        curS.has(s.id ?? "") &&
-        (!sAllow || sAllow.has(s.id ?? "")),
+        (!sAllow || sAllow.has(s.id ?? "") || !curS.has(s.id ?? "")),
     )
     .map((s, idx) => ({
       id: s.id,
@@ -486,8 +494,42 @@ export function buildGoalUndoPatch(
       sort_order: s.sort_order ?? idx,
     }))
   const upsert_works = (snap.works ?? [])
-    .filter((w) => !w.is_stage && (!wAllow || wAllow.has(w.id)))
-    .map((w) => toWorkUpsert(w))
+    .filter(
+      (w) => !w.is_stage && (!wAllow || wAllow.has(w.id) || !curW.has(w.id)),
+    )
+    .map((w) => {
+      const cw = curWById.get(w.id)
+      const specSame =
+        Boolean(cw) &&
+        JSON.stringify(w.draft_spec ?? null) ===
+          JSON.stringify(cw?.draft_spec ?? null)
+      return toWorkUpsert(w, {}, { omitDraftSpec: specSame })
+    })
+  const curRIds = new Set((cur.relations ?? []).map((r) => r.id))
+  const restoredIds = new Set([
+    ...upsert_stages.map((s) => s.id),
+    ...upsert_works.map((w) => w.id).filter((i): i is string => Boolean(i)),
+  ])
+  const upsert_relations = (snap.relations ?? [])
+    .filter(
+      (r): r is NonNullable<GoalDetail["relations"]>[number] & { id: string } =>
+        Boolean(r.id) &&
+        !curRIds.has(r.id ?? "") &&
+        [r.source_work_id, r.target_work_id, r.work_id].some(
+          (wid) => wid && restoredIds.has(wid),
+        ),
+    )
+    .map((r) => ({
+      id: r.id,
+      relation_kind: r.relation_kind,
+      source_work_id: r.source_work_id ?? null,
+      target_work_id: r.target_work_id ?? null,
+      dependency_kind: r.dependency_kind ?? null,
+      work_id: r.work_id ?? null,
+      source_employee_id: r.source_employee_id ?? null,
+      target_employee_id: r.target_employee_id ?? null,
+      collaboration_kind: r.collaboration_kind ?? null,
+    }))
   const scalars: Partial<GoalPatchInput> = {
     ...(hasK("title") ? { title: snap.title } : {}),
     ...(hasK("description") ? { description: snap.description } : {}),
@@ -499,7 +541,8 @@ export function buildGoalUndoPatch(
     delete_stage_ids.length > 0 ||
     delete_work_ids.length > 0 ||
     upsert_stages.length > 0 ||
-    upsert_works.length > 0
+    upsert_works.length > 0 ||
+    upsert_relations.length > 0
   if (e && !hasChange) return null
   return {
     ...scalars,
@@ -509,7 +552,115 @@ export function buildGoalUndoPatch(
     delete_work_ids,
     upsert_stages,
     upsert_works,
+    ...(upsert_relations.length > 0 ? { upsert_relations } : {}),
   }
+}
+
+export function buildUndoEntryFromDiff(
+  prev: GoalDetail,
+  next: GoalDetail,
+): UndoEntry {
+  const ps = new Set(idList(prev.stages))
+  const pw = new Set(
+    (prev.works ?? []).filter((w) => !w.is_stage).map((w) => w.id),
+  )
+  const ns = new Set(idList(next.stages))
+  const nw = new Set(
+    (next.works ?? []).filter((w) => !w.is_stage).map((w) => w.id),
+  )
+  const prevSById = new Map(
+    (prev.stages ?? []).filter((s) => s.id).map((s) => [s.id!, s]),
+  )
+  const prevWById = new Map(
+    (prev.works ?? []).filter((w) => !w.is_stage).map((w) => [w.id, w]),
+  )
+  const goalKeys = (
+    ["title", "description", "target_start", "target_end"] as const
+  ).filter((k) => prev[k] !== next[k])
+  return {
+    prev,
+    afterRevision: next.revision,
+    goalKeys,
+    createdS: idList(next.stages).filter((i) => !ps.has(i)),
+    createdW: (next.works ?? [])
+      .filter((w) => !w.is_stage && !pw.has(w.id))
+      .map((w) => w.id),
+    sIds: idList(prev.stages).filter(
+      (i) =>
+        !ns.has(i) ||
+        JSON.stringify(prevSById.get(i)) !==
+          JSON.stringify((next.stages ?? []).find((x) => x.id === i)),
+    ),
+    wIds: (prev.works ?? [])
+      .filter(
+        (w) =>
+          !w.is_stage &&
+          (!nw.has(w.id) ||
+            JSON.stringify(prevWById.get(w.id)) !==
+              JSON.stringify((next.works ?? []).find((x) => x.id === w.id))),
+      )
+      .map((w) => w.id),
+  }
+}
+
+export function extractDraftGoalIdFromTurn(resp: TurnResponse): string | null {
+  for (const m of resp.messages ?? []) {
+    const href =
+      m.type === "plan_card"
+        ? m.link
+        : m.type === "capacity_card"
+          ? m.detail_link?.href
+          : undefined
+    const hit = href?.match(/\/plan\/goal\/([0-9a-f-]+)/i)?.[1]
+    if (hit) return hit
+  }
+  return null
+}
+
+export async function runOneShotBotTurn(
+  orgId: string,
+  sessionId: string,
+  body: TurnInput,
+  signal?: AbortSignal,
+): Promise<TurnResponse> {
+  const req = await buildClientRequest(
+    `/api/v1/bot/sessions/${encodeURIComponent(sessionId)}/turns?org_id=${encodeURIComponent(orgId)}`,
+    { "Content-Type": "application/json" },
+  )
+  const res = await fetch(req.url, {
+    method: "POST",
+    headers: req.headers,
+    body: JSON.stringify(body),
+    signal,
+  })
+  if (!res.ok || !res.body) throw new Error(`Turn failed: ${res.status}`)
+  const reader = res.body.getReader()
+  const dec = new TextDecoder()
+  let buf = ""
+  let final: TurnResponse | undefined
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      buf += dec.decode(value, { stream: !done })
+      const lines = buf.split("\n")
+      buf = lines.pop() ?? ""
+      for (const ln of lines) {
+        if (!ln.trim()) continue
+        const ev = JSON.parse(ln) as {
+          type: string
+          message?: string
+          response?: TurnResponse
+        }
+        if (ev.type === "error") throw new Error(ev.message || "Turn error")
+        if (ev.type === "final") final = ev.response
+      }
+      if (done) break
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+  }
+  if (!final) throw new Error("Missing final turn response")
+  return final
 }
 
 export function validateDraftSendReadiness(

@@ -207,10 +207,12 @@ test("command center scheme C end-to-end golden loop", async ({
     "采购协同画布试点，支持任意日期",
   )
   await manualDlg.getByRole("button", { name: "取消" }).click()
+  await expect(manualDlg).toHaveCount(0)
   await expect(tid("plan-ai-prompt-input")).toHaveValue(
     "采购协同画布试点，支持任意日期",
   )
   await tid("plan-manual-create-link").click()
+  await expect(manualDlg).toBeVisible()
   await fillDlg(manualDlg, "创建项目", [
     ["项目名称", "采购协同画布试点"],
     ["开始日期", d.mon],

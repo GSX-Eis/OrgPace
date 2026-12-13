@@ -59,6 +59,14 @@ def _save(
     }
     if draft_payloads:
         payload["collab_draft_payloads"] = draft_payloads
+    plan_payloads: dict[str, JsonValue] = {
+        str(m.card_id): m._plan_patch_payload
+        for m in messages
+        if isinstance(m, (s.PlanChangeCard, s.PlanCompareCard))
+        and m._plan_patch_payload is not None
+    }
+    if plan_payloads:
+        payload["plan_patch_payloads"] = plan_payloads
     if scope is None and principal is not None:
         scope = store.session_scope(db, principal)
     if scope is not None:
@@ -159,6 +167,7 @@ def turn(
                 recorded_request_ids=recorded_request_ids,
                 turn_text=text,
                 refreshed_forecast=refreshed_forecast,
+                turn_scope=dict(scope),
             )
         except Exception:
             steps.append(s.ToolStep(name=title, ok=False))
@@ -244,7 +253,9 @@ def turn(
             config=config,
             images=images,
             session_state=session_state,
-            system_prompt=system_prompt(db, p, session.channel, session),
+            system_prompt=system_prompt(
+                db, p, session.channel, session, on_collab_read=report_collab_reads
+            ),
             input_text=tools.redact_text(model_input),
             tools=tools.definitions(p, db=db, channel=session.channel),
             on_tool_call=call,

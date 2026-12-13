@@ -4433,6 +4433,10 @@ export type GoalPatchInput = {
    * Delete Work Ids
    */
   delete_work_ids?: Array<string>
+  /**
+   * Upsert Relations
+   */
+  upsert_relations?: Array<RelationUpsertInput>
 }
 
 /**
@@ -6832,6 +6836,49 @@ export type PersonWorkloadSummary = {
 }
 
 /**
+ * PlanAiApplyInput
+ *
+ * Web-only confirmation or cancellation for an AI plan diff/compare card.
+ */
+export type PlanAiApplyInput = {
+  /**
+   * Session Id
+   */
+  session_id: string
+  /**
+   * Card Id
+   */
+  card_id: string
+  /**
+   * Action
+   */
+  action?: "confirm" | "cancel"
+  /**
+   * Option Key
+   */
+  option_key?: "fastest" | "balanced" | "mentoring" | null
+  /**
+   * Expected Revision
+   */
+  expected_revision?: number | null
+}
+
+/**
+ * PlanAiApplyOut
+ */
+export type PlanAiApplyOut = {
+  /**
+   * Status
+   */
+  status: "confirmed" | "cancelled"
+  goal?: GoalDetail | null
+  /**
+   * Highlighted Work Ids
+   */
+  highlighted_work_ids?: Array<string>
+}
+
+/**
  * PlanCard
  */
 export type PlanCard = {
@@ -6856,6 +6903,174 @@ export type PlanCard = {
    */
   link: string
   rule_fallback?: RulePlanFallback | null
+}
+
+/**
+ * PlanChangeCard
+ */
+export type PlanChangeCard = {
+  /**
+   * Type
+   */
+  type?: "plan_change_card"
+  /**
+   * Card Id
+   */
+  card_id?: string
+  /**
+   * Goal Id
+   */
+  goal_id: string
+  /**
+   * Title
+   */
+  title: string
+  /**
+   * Diffs
+   */
+  diffs: Array<PlanDiffItem>
+  /**
+   * Before Start Date
+   */
+  before_start_date?: string | null
+  /**
+   * After Start Date
+   */
+  after_start_date?: string | null
+  /**
+   * Before End Date
+   */
+  before_end_date?: string | null
+  /**
+   * After End Date
+   */
+  after_end_date?: string | null
+  /**
+   * Affected People
+   */
+  affected_people?: Array<string>
+  /**
+   * Target Work Id
+   */
+  target_work_id?: string | null
+  /**
+   * Status
+   */
+  status?: "pending" | "confirmed" | "cancelled" | "stale"
+  /**
+   * Result
+   */
+  result?: string | null
+}
+
+/**
+ * PlanCompareCard
+ */
+export type PlanCompareCard = {
+  /**
+   * Type
+   */
+  type?: "plan_compare_card"
+  /**
+   * Card Id
+   */
+  card_id?: string
+  /**
+   * Goal Id
+   */
+  goal_id: string
+  /**
+   * Title
+   */
+  title: string
+  /**
+   * Options
+   */
+  options: Array<PlanCompareOption>
+  /**
+   * Selected Key
+   */
+  selected_key?: "fastest" | "balanced" | "mentoring" | null
+  /**
+   * Status
+   */
+  status?: "pending" | "confirmed" | "cancelled" | "stale"
+  /**
+   * Result
+   */
+  result?: string | null
+}
+
+/**
+ * PlanCompareOption
+ */
+export type PlanCompareOption = {
+  /**
+   * Key
+   */
+  key: "fastest" | "balanced" | "mentoring"
+  /**
+   * Label
+   */
+  label: string
+  /**
+   * Duration Days
+   */
+  duration_days: number
+  /**
+   * Peak Load Percent
+   */
+  peak_load_percent?: number | null
+  /**
+   * Mentor Pair Count
+   */
+  mentor_pair_count?: number
+  /**
+   * Unassigned Count
+   */
+  unassigned_count?: number
+  /**
+   * Summary
+   */
+  summary: string
+  /**
+   * Differences
+   */
+  differences?: Array<string>
+  /**
+   * Work Diffs
+   */
+  work_diffs?: Array<PlanCompareWorkDiff>
+}
+
+/**
+ * PlanCompareWorkDiff
+ */
+export type PlanCompareWorkDiff = {
+  /**
+   * Work Title
+   */
+  work_title: string
+  /**
+   * Window Start
+   */
+  window_start: string
+  /**
+   * Window End
+   */
+  window_end: string
+  /**
+   * Assignee State
+   */
+  assignee_state: "assigned" | "unassigned" | "redacted"
+  /**
+   * Assignee Name
+   */
+  assignee_name?: string | null
+  /**
+   * Mentor Name
+   */
+  mentor_name?: string | null
 }
 
 /**
@@ -6898,6 +7113,104 @@ export type PlanDeriveProjectInput = {
    * Owner User Id
    */
   owner_user_id?: string | null
+}
+
+/**
+ * PlanDiffItem
+ */
+export type PlanDiffItem = {
+  /**
+   * Label
+   */
+  label: string
+  /**
+   * Before
+   */
+  before: string
+  /**
+   * After
+   */
+  after: string
+  /**
+   * Work Id
+   */
+  work_id?: string | null
+  /**
+   * Kind
+   */
+  kind?: "project_title" | "project_dates" | "stage" | "work" | "summary"
+  /**
+   * Change Type
+   */
+  change_type?: "added" | "updated" | "removed"
+  /**
+   * Stage Title
+   */
+  stage_title?: string | null
+  /**
+   * Before Stage Title
+   */
+  before_stage_title?: string | null
+  /**
+   * After Stage Title
+   */
+  after_stage_title?: string | null
+  /**
+   * Before Title
+   */
+  before_title?: string | null
+  /**
+   * After Title
+   */
+  after_title?: string | null
+  /**
+   * Before Window
+   */
+  before_window?: string | null
+  /**
+   * After Window
+   */
+  after_window?: string | null
+  /**
+   * Before Stage Goal
+   */
+  before_stage_goal?: string | null
+  /**
+   * After Stage Goal
+   */
+  after_stage_goal?: string | null
+  /**
+   * Before Assignee State
+   */
+  before_assignee_state?: "assigned" | "unassigned" | "redacted" | null
+  /**
+   * After Assignee State
+   */
+  after_assignee_state?: "assigned" | "unassigned" | "redacted" | null
+  /**
+   * Before Assignee Name
+   */
+  before_assignee_name?: string | null
+  /**
+   * After Assignee Name
+   */
+  after_assignee_name?: string | null
+  /**
+   * Before Mentor Name
+   */
+  before_mentor_name?: string | null
+  /**
+   * After Mentor Name
+   */
+  after_mentor_name?: string | null
+  /**
+   * Before Allocation Percent
+   */
+  before_allocation_percent?: number | null
+  /**
+   * After Allocation Percent
+   */
+  after_allocation_percent?: number | null
 }
 
 /**
@@ -8041,6 +8354,39 @@ export type RelationEdge = {
  * RelationKind
  */
 export type RelationKind = "work_dependency" | "person_collaboration"
+
+/**
+ * RelationUpsertInput
+ */
+export type RelationUpsertInput = {
+  /**
+   * Id
+   */
+  id: string
+  relation_kind: RelationKind
+  /**
+   * Source Work Id
+   */
+  source_work_id?: string | null
+  /**
+   * Target Work Id
+   */
+  target_work_id?: string | null
+  dependency_kind?: DependencyKind | null
+  /**
+   * Work Id
+   */
+  work_id?: string | null
+  /**
+   * Source Employee Id
+   */
+  source_employee_id?: string | null
+  /**
+   * Target Employee Id
+   */
+  target_employee_id?: string | null
+  collaboration_kind?: CollaborationKind | null
+}
 
 /**
  * RequestAction
@@ -9561,6 +9907,12 @@ export type TurnResponse = {
     | ({
         type: "plan_card"
       } & PlanCard)
+    | ({
+        type: "plan_change_card"
+      } & PlanChangeCard)
+    | ({
+        type: "plan_compare_card"
+      } & PlanCompareCard)
   >
   /**
    * Steps
@@ -10079,6 +10431,10 @@ export type WorkDraftAssessmentOut = {
    */
   availability_unknown?: boolean
   /**
+   * Participant Availability Unknown
+   */
+  participant_availability_unknown?: boolean
+  /**
    * Baseline Load Percent
    */
   baseline_load_percent?: number | null
@@ -10086,6 +10442,10 @@ export type WorkDraftAssessmentOut = {
    * Projected Load Percent
    */
   projected_load_percent?: number | null
+  /**
+   * Participant Peak Load Percent
+   */
+  participant_peak_load_percent?: number | null
   /**
    * Needs Sprint Quota
    */
@@ -10417,6 +10777,12 @@ export type WorkUpsertInput = {
    * Draft Spec
    */
   draft_spec?: {
+    [key: string]: JsonValue
+  } | null
+  /**
+   * Draft Spec Patch
+   */
+  draft_spec_patch?: {
     [key: string]: JsonValue
   } | null
 }
@@ -13673,6 +14039,42 @@ export type collabPutCollabSettingsResponses = {
 export type collabPutCollabSettingsResponse =
   collabPutCollabSettingsResponses[keyof collabPutCollabSettingsResponses]
 
+export type collabApplyPlanAiChangesData = {
+  body: PlanAiApplyInput
+  path: {
+    /**
+     * Goal Id
+     */
+    goal_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}/ai-changes/apply"
+}
+
+export type collabApplyPlanAiChangesErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabApplyPlanAiChangesError =
+  collabApplyPlanAiChangesErrors[keyof collabApplyPlanAiChangesErrors]
+
+export type collabApplyPlanAiChangesResponses = {
+  /**
+   * Successful Response
+   */
+  200: PlanAiApplyOut
+}
+
+export type collabApplyPlanAiChangesResponse =
+  collabApplyPlanAiChangesResponses[keyof collabApplyPlanAiChangesResponses]
+
 export type peopleSearchSearchPeopleData = {
   body?: never
   path: {
@@ -14695,6 +15097,10 @@ export type botCreateSessionData = {
   body?: never
   path?: never
   query: {
+    /**
+     * Goal Id
+     */
+    goal_id?: string | null
     /**
      * Org Id
      */
