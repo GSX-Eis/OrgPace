@@ -1754,12 +1754,12 @@ def test_legacy_invite_requires_known_load_at_commit(db: Session) -> None:
 
 
 def test_publish_goal_locks_all_employees_sorted_upfront(
-    tx_db: Session, monkeypatch: pytest.MonkeyPatch
+    db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Blocker #6: publish_goal vacate_one acquires employee FOR UPDATE locks in sorted order upfront."""
-    with _Env(tx_db, "N2535_B6", "direct_consent") as env:
+    with _Env(db, "N2535_B6", "direct_consent") as env:
         uo, _, po = env.emp("Owner", env.da, adm=True)
-        tx_db.exec(
+        db.exec(
             cap.CapacitySetting.__table__.update()
             .where(cap.CapacitySetting.org_id == env.oid)
             .values(enabled=True)
@@ -1790,14 +1790,15 @@ def test_publish_goal_locks_all_employees_sorted_upfront(
             window_end=W1_END,
             draft_spec={"candidate_id": str(min(eb, ep))},
         )
+        db.commit()
         events: list[tuple[str, Any]] = []
         orig_lock, orig_prop = cg._lock_emps, cg.propose_patch
         monkeypatch.setattr(
             cg,
             "_lock_emps",
-            lambda db, oid, eids: (
+            lambda s, oid, eids: (
                 events.append(("lock", sorted(eids, key=str))),
-                orig_lock(db, oid, eids),
+                orig_lock(s, oid, eids),
             )[1],
         )
         monkeypatch.setattr(
@@ -1809,10 +1810,11 @@ def test_publish_goal_locks_all_employees_sorted_upfront(
             )[1],
         )
         out = queries.publish_goal(
-            po, tx_db, g.id, queries.PublishPlanInput(rejection_mode="vacate_one")
+            po, db, g.id, queries.PublishPlanInput(rejection_mode="vacate_one")
         )
         assert (
             len(out.patches) == 2
             and events[0] == ("lock", sorted([eb, ep], key=str))
             and events[1][0] == "propose"
         )
+        db.commit()
