@@ -79,6 +79,28 @@ def update_collab_goal(
     return res
 
 
+@router.get("/goals/{goal_id}/works/{work_id}/candidates")
+def list_work_candidates(
+    principal: OrgPrincipalDep,
+    session: SessionDep,
+    goal_id: UUID,
+    work_id: UUID,
+    allocation_percent: int | None = None,
+) -> queries.WorkCandidatesOut:
+    return queries.list_work_candidates(
+        principal, session, goal_id, work_id, allocation_percent=allocation_percent
+    )
+
+
+@router.get("/goals/{goal_id}/available-people")
+def list_available_people(
+    principal: OrgPrincipalDep,
+    session: SessionDep,
+    goal_id: UUID,
+) -> queries.AvailablePeopleOut:
+    return queries.list_available_people(principal, session, goal_id)
+
+
 @router.post("/draft-cards/{card_id}/materialize")
 def materialize_collab_draft_card(
     principal: OrgPrincipalDep, session: SessionDep, card_id: UUID

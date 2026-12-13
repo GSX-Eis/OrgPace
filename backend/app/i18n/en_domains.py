@@ -615,4 +615,12 @@ EN: dict[str, str] = {
     "联动提议组请通过原整组确认入口提交，暂不支持拆单物化": "Linked proposal groups must be submitted via the original group confirmation flow; partial materialization is not supported",
     "未找到可物化的新建计划草稿": "New plan draft for materialization was not found",
     "新建草稿物化暂不支持操作: {op_name}": "Unsupported operation for new draft materialization: {op_name}",
+    "未核实": "Unverified",
+    "没有近期记录（不等于不会）": "No recent record (does not mean unable)",
+    "有 {count} 条近期记录": "{count} recent record(s)",
+    "忙闲未知": "Availability unknown",
+    "其他部门，还需他的经理 {name} 同意": "Other department; manager {name}'s approval needed",
+    "其他部门，还需他的经理同意": "Other department; manager approval needed",
+    "已排 {base}%，再加每周 {days} 天会到 {proj}%，不能发出": "{base}% already scheduled; adding {days}d/wk reaches {proj}% and cannot be sent",
+    "加上后到 {proj}%，需明确勾选「用赶工额度」": "Reaches {proj}%; requires checking sprint quota",
 }
