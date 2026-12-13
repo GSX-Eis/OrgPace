@@ -2114,7 +2114,6 @@ def test_plan_candidates_available_pool_and_mentoring(
             (W, col(W.goal_id).in_([pg, sec_gid])),
             (G, col(G.id).in_([pg, sec_gid])),
             (PV, col(PV.id).in_([pv_b1, pv_a])),
-            (EV, EV.id == ev_id),
             (CD_M, CD_M.id == cd_id),
             (CS_M, CS_M.id == sv_id if created_sv else False),
             (
