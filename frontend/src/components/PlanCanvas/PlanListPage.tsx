@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Paperclip, X } from "lucide-react"
-import { useId, useRef, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import { CollabService, type GoalSummary } from "@/client"
@@ -46,10 +46,12 @@ const COLS = [
 
 export function PlanListPage({
   orgId,
+  userId,
   canCreate = true,
   onNavigate,
 }: {
   orgId: string
+  userId?: string | null
   canCreate?: boolean
   onNavigate: (dest: CommandCenterDestination) => void
 }) {
@@ -59,8 +61,11 @@ export function PlanListPage({
   const [titleId, descId, startId, endId] = [useId(), useId(), useId(), useId()]
   const [promptText, setPromptText] = useState("")
   const [files, setFiles] = useState<StagedMaterialFile[]>(() =>
-    getStagedMaterials(orgId),
+    getStagedMaterials(orgId, userId),
   )
+  useEffect(() => {
+    setFiles(getStagedMaterials(orgId, userId))
+  }, [orgId, userId])
   const [dlg, setDlg] = useState<{
     open: boolean
     mode: "manual" | "aiFallback"
@@ -134,7 +139,7 @@ export function PlanListPage({
 
   const updateFiles = (next: StagedMaterialFile[]) => {
     setFiles(next)
-    setStagedMaterials(orgId, next)
+    setStagedMaterials(orgId, next, userId)
   }
 
   const openCreateDialog = (mode: "manual" | "aiFallback") => {

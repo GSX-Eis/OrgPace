@@ -16,10 +16,11 @@ const [R, RQ, CL] = await Promise.all([
   import("./src/client/index.ts"),
 ]);
 let states = [], refs = [], si = 0, ri = 0;
-const calls = { list: [], create: [], materialize: [], nav: [], toasts: [], inv: [] };
+const calls = { listQueries: [], listReq: [], create: [], materialize: [], nav: [], toasts: [], inv: [] };
 mock.module("react", () => ({
   ...R,
   useId: () => "pc-id",
+  useEffect: () => {},
   useRef: (init) => { const i = ri++; if (!(i in refs)) refs[i] = { current: init }; return refs[i]; },
   useState: (init) => { const i = si++; if (!(i in states)) states[i] = typeof init === "function" ? init() : init; return [states[i], (v) => { states[i] = typeof v === "function" ? v(states[i]) : v; }]; },
 }));
@@ -49,7 +50,7 @@ mock.module("@tanstack/react-query", () => ({
   useQueryClient: () => ({ invalidateQueries: async (arg) => calls.inv.push(arg) }),
   useQuery: (o) => {
     const k = o.queryKey;
-    if (k[2] === "goals") { calls.list.push(k); return { isPending: false, isError: false, data: mockData.goals, refetch: async () => {} }; }
+    if (k[2] === "goals") { calls.listQueries.push(o); return { isPending: false, isError: false, data: mockData.goals, refetch: async () => {} }; }
     if (k[2] === "goal") return { isPending: false, isError: false, data: mockData.detail, refetch: async () => {} };
     return { isPending: false, isError: false, data: undefined };
   },
@@ -67,7 +68,7 @@ mock.module("@tanstack/react-query", () => ({
 mock.module("@/client", () => ({
   ...CL,
   CollabService: {
-    listCollabGoals: async () => ({ data: mockData.goals }),
+    listCollabGoals: async (request) => { calls.listReq.push(request); return { data: mockData.goals }; },
     createCollabGoal: async ({ body }) => { calls.create.push(body); return { data: { ...body, id: "g-created", status: "draft", revision: 1, created_at: "2026-12-13" } }; },
     materializeCollabDraftCard: async ({ path }) => { calls.materialize.push(path.card_id); return { data: { id: "g-mat-1", status: "draft" } }; },
     getCollabGoalDetail: async () => ({ data: mockData.detail }),
@@ -95,12 +96,21 @@ equal(H.validateManualPlanInput({ title: "A", targetStart: "2027-03-01", targetE
 deepEqual(H.deriveGoalStatusBadge({ status: "draft", origin: "bot", pending_approval_count: 2 }), { tone: "amber", key: "collab.planCanvas.statusPendingConfirm", count: 2 });
 deepEqual(H.deriveGoalStatusBadge({ status: "draft", origin: "bot", pending_approval_count: 0 }), { tone: "neutral", key: "collab.planCanvas.statusBotDraft" });
 
+// 3. Staged materials cache isolated by (orgId, userId) and cleared on logout/login
+H.setStagedMaterials("o1", [{ name: "a.pdf", size: 1, type: "application/pdf", file: {} }], "u1");
+equal(H.getStagedMaterials("o1", "u1").length, 1);
+equal(H.getStagedMaterials("o1", "u2").length, 0);
+H.clearStagedMaterials();
+equal(H.getStagedMaterials("o1", "u1").length, 0);
+
 const walk = (n, fn) => { if (n && typeof n === "object") { if (Array.isArray(n)) n.forEach((c) => walk(c, fn)); else { fn(n); walk(n.props?.children, fn); } } };
 const byId = (n, id) => { let r = null; walk(n, (e) => { if (!r && e.props?.["data-testid"] === id) r = e; }); return r; };
-const renderList = () => { si = 0; ri = 0; return PlanListPage({ orgId: "o1", onNavigate: (d) => calls.nav.push(d) }); };
+const renderList = () => { si = 0; ri = 0; return PlanListPage({ orgId: "o1", userId: "u1", onNavigate: (d) => calls.nav.push(d) }); };
 
-// C1: Screen 1 renders list + zero legacy controls
+// C1: Screen 1 renders list + zero legacy controls + executes include_bot_drafts queryFn
 let tree = renderList();
+equal(await calls.listQueries[0].queryFn(), mockData.goals);
+deepEqual(calls.listReq.at(-1), { path: { org_id: "o1" }, query: { include_bot_drafts: true } });
 let html = renderToStaticMarkup(tree);
 for (const legacy of ["plan-goal-tree", "command-center-quarter-select", "plan-kr-card", "plan-docs-card", "北极星", "季度"]) {
   equal(html.includes(legacy), false, "must not expose legacy: " + legacy);

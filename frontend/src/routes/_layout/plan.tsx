@@ -18,6 +18,7 @@ import { PlanListPage } from "@/components/PlanCanvas/PlanListPage"
 import { canManagePlans } from "@/components/PlanCanvas/planCanvasHelpers"
 import { OrgState } from "@/components/Profile/OrgState"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
+import useAuth from "@/hooks/useAuth"
 import { useOrg } from "@/hooks/useOrg"
 import i18n from "@/i18n"
 
@@ -37,6 +38,7 @@ function PlanRouteLayout() {
 
 export function PlanShell({ goalId }: { goalId?: string }) {
   const { t } = useTranslation()
+  const { user } = useAuth()
   const { org, roles, managedDepartmentIds } = useOrg()
   const settings = useCapacitySettings(org?.id)
   const disabled = useCapacityDisabled(org?.id)
@@ -58,8 +60,9 @@ export function PlanShell({ goalId }: { goalId?: string }) {
     />
   ) : (
     <PlanListPage
-      key={org.id}
+      key={`${org.id}:${user?.id ?? ""}`}
       orgId={org.id}
+      userId={user?.id}
       canCreate={canManagePlans(roles, managedDepartmentIds)}
       onNavigate={go}
     />

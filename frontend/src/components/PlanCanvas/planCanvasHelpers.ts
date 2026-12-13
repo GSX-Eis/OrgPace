@@ -19,16 +19,21 @@ export type StagedMaterialFile = {
   file: File
 }
 
-const stagedByOrg = new Map<string, StagedMaterialFile[]>()
-export const getStagedMaterials = (orgId: string) =>
-  stagedByOrg.get(orgId) ?? []
+const stagedByUserOrg = new Map<string, StagedMaterialFile[]>()
+const stagedKey = (orgId: string, userId?: string | null) =>
+  `${orgId}:${userId ?? ""}`
+export const getStagedMaterials = (orgId: string, userId?: string | null) =>
+  stagedByUserOrg.get(stagedKey(orgId, userId)) ?? []
 export const setStagedMaterials = (
   orgId: string,
   files: StagedMaterialFile[],
+  userId?: string | null,
 ) => {
-  if (files.length === 0) stagedByOrg.delete(orgId)
-  else stagedByOrg.set(orgId, files)
+  const key = stagedKey(orgId, userId)
+  if (files.length === 0) stagedByUserOrg.delete(key)
+  else stagedByUserOrg.set(key, files)
 }
+export const clearStagedMaterials = () => stagedByUserOrg.clear()
 
 export const canManagePlans = (
   roles?: readonly string[],

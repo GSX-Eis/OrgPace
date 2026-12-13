@@ -108,7 +108,7 @@ export function deriveDrawerActionAvailability(opts: {
       opts.kind !== "project" &&
       Boolean(opts.workId && opts.canManage) &&
       (opts.status === "open" || opts.status === "in_progress"),
-    canGoToPlanGoal: hasGoal,
+    canGoToPlanGoal: true,
     canArchiveDecision: hasGoal,
   }
 }

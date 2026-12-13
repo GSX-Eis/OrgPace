@@ -417,9 +417,12 @@ test("command center scheme C end-to-end golden loop", async ({
     gantt.locator(`[data-testid="gantt-blocker-work:${wOtherChildId}"]`),
   ).toHaveCount(0)
   await tid(`gantt-bar-work:${wOtherChildId}`).click()
-  await expect(tid("blocker-go-plan-goal-btn")).toHaveCount(0)
   await expect(tid("blocker-archive-decision-btn")).toBeDisabled()
-  await page.getByRole("dialog").getByRole("button", { name: "关闭" }).click()
+  await tid("blocker-go-plan-goal-btn").click()
+  await expect(page).toHaveURL(new RegExp(`/plan/goal/${pOther.id}`))
+  await expect(tid("plan-canvas-shell")).toContainText("基座运维池")
+  await page.goBack()
+  await expect(page).toHaveURL(/\/plan\/schedule/)
 
   await page.goto("/plan")
   await expect(page).toHaveURL((u) => u.pathname === "/plan")
