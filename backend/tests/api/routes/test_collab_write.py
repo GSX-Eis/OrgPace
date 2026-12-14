@@ -994,18 +994,17 @@ def test_b2_patch_group_routes_and_privacy(
         db.commit()
 
 
-def test_publish_plan_c1_to_c6_and_inbox_invitation(
-    env: _Env, client: TestClient, db: Session
-) -> None:
+@contextmanager
+def _pub_ctx(env: _Env, client: TestClient, db: Session) -> Generator[tuple[Any, ...]]:
     _mode(db, env.oid, "direct_consent")
     r_set = _q(db, CS, org_id=env.oid)[0]
     r_set.visibility_mode = cap.VisibilityMode.OPEN
     db.add(r_set)
     db.commit()
 
-    b1, b2, b3, ea = (env.eid[k] for k in ("emp_b1", "emp_b2", "emp_b3", "emp_a"))
     gids, pids = list[UUID](), list[UUID]()
     w2_s, w2_e = W2.isoformat(), W2_E.isoformat()
+    ea = env.eid["emp_a"]
 
     def post(r: str, p: str, js: object = None):
         return _call(client, env, r, "post", p, js)
@@ -1084,7 +1083,68 @@ def test_publish_plan_c1_to_c6_and_inbox_invitation(
         return d
 
     try:
-        # 1. C5 + C6 + elastic gate + cross-dept badge + mentor
+        yield (
+            pids,
+            post,
+            get,
+            ib_of,
+            ib_det,
+            dec,
+            pub_aon,
+            by_w,
+            c_goal,
+            p_goal,
+            wk,
+        )
+    finally:
+        db.exec(
+            CWk.__table__.delete().where(CWk.org_id == env.oid, CWk.employee_id == ea)
+        )  # type: ignore[attr-defined]
+        if pids:
+            pts = [InboxTargetType.COLLAB_PATCH, InboxTargetType.COLLAB_PATCH_ADJUST]
+            db.exec(
+                InboxItem.__table__.delete().where(
+                    InboxItem.org_id == env.oid,
+                    InboxItem.target_type.in_(pts),
+                    InboxItem.target_id.in_(pids),
+                )
+            )  # type: ignore[attr-defined]
+            for tbl, col_f in (
+                (CC, CC.source_patch_id),
+                (cm.CollabPatchApproval, cm.CollabPatchApproval.patch_id),
+                (CP, CP.id),
+            ):
+                db.exec(tbl.__table__.delete().where(col_f.in_(pids)))  # type: ignore[attr-defined]
+        for gid in gids:
+            for m in (CC, cm.CollabRelation, cm.CollabWork, cm.CollabGoal):
+                db.exec(
+                    m.__table__.delete().where(
+                        (m.id if m is cm.CollabGoal else m.goal_id) == gid
+                    )
+                )  # type: ignore[attr-defined]
+        _mode(db, env.oid, "manager_routed")
+        db.commit()
+
+
+def test_publish_plan_preview_over_100_and_elastic_gate(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    b1, b2, b3, ea = (env.eid[k] for k in ("emp_b1", "emp_b2", "emp_b3", "emp_a"))
+    w2_s = W2.isoformat()
+    with _pub_ctx(env, client, db) as (
+        _pids,
+        post,
+        get,
+        _ib_of,
+        _ib_det,
+        _dec,
+        _pub_aon,
+        _by_w,
+        c_goal,
+        p_goal,
+        wk,
+    ):
+        # 1a. C5 + C6 + elastic gate + cross-dept badge + mentor preview checks
         g1 = c_goal("mgr_b", "发布闭环测试")
         w2_end_2w = (W2 + timedelta(days=13)).isoformat()
         s1_id, w_over_id, w_el_id, w_ok_id, w_gap_id = (str(u()) for _ in range(5))
@@ -1173,7 +1233,61 @@ def test_publish_plan_c1_to_c6_and_inbox_invitation(
             == 422
         )
 
-        # C6 + C3: vacate_one publish succeeds with unassigned w_gap + 4 invitees
+
+def test_publish_plan_vacate_one_mentor_adjust_and_rejection_privacy(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    b1, b2, b3, ea = (env.eid[k] for k in ("emp_b1", "emp_b2", "emp_b3", "emp_a"))
+    w2_s, w2_e = W2.isoformat(), W2_E.isoformat()
+    with _pub_ctx(env, client, db) as (
+        pids,
+        post,
+        get,
+        ib_of,
+        ib_det,
+        dec,
+        _pub_aon,
+        _by_w,
+        c_goal,
+        p_goal,
+        wk,
+    ):
+        # 1b. C6 + C3: vacate_one publish succeeds with unassigned w_gap + 4 invitees
+        g1 = c_goal("mgr_b", "发布闭环测试")
+        w2_end_2w = (W2 + timedelta(days=13)).isoformat()
+        s1_id, w_over_id, w_el_id, w_ok_id, w_gap_id = (str(u()) for _ in range(5))
+        p_goal(
+            "mgr_b",
+            g1,
+            {
+                "extend_project_dates": True,
+                "upsert_stages": [
+                    {
+                        "id": s1_id,
+                        "title": "做出小样",
+                        "stage_goal": "能给采购演示的小样",
+                        "window_start": w2_s,
+                        "window_end": w2_end_2w,
+                        "sort_order": 0,
+                    }
+                ],
+                "upsert_works": [
+                    wk(w_over_id, "常规项1", 40, s1_id, b1),
+                    wk(w_el_id, "赶工项", 60, s1_id, b2, sprint_quota_confirmed=True),
+                    wk(
+                        w_ok_id,
+                        "带教项",
+                        20,
+                        s1_id,
+                        b3,
+                        mentor_employee_id=str(ea),
+                        mentor_days_per_week=0.5,
+                        mentor_checked=True,
+                    ),
+                    wk(w_gap_id, "采购验收", 20, s1_id),
+                ],
+            },
+        )
         pub_ok = post(
             "mgr_b",
             f"/goals/{g1}/publish",
@@ -1296,12 +1410,27 @@ def test_publish_plan_c1_to_c6_and_inbox_invitation(
             and _q(db, CC, work_id=UUID(w_over_id)) == []
         )
 
-        # 2. C4: all_or_nothing rollback, revision bump & pending lock, and positive full commit
-        g2, g2_ok = (
-            c_goal("mgr_b", "全员同意才开始"),
-            c_goal("mgr_b", "全员同意正式激活"),
-        )
-        wa_id, wb_id, wc_id, wa2, wb2 = (str(u()) for _ in range(5))
+
+def test_publish_plan_all_or_nothing_rollback_and_pending_lock(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    b1, b2, b3 = (env.eid[k] for k in ("emp_b1", "emp_b2", "emp_b3"))
+    with _pub_ctx(env, client, db) as (
+        pids,
+        _post,
+        get,
+        ib_of,
+        ib_det,
+        dec,
+        pub_aon,
+        by_w,
+        c_goal,
+        p_goal,
+        wk,
+    ):
+        # 2a. C4: all_or_nothing rollback, revision bump & pending lock
+        g2 = c_goal("mgr_b", "全员同意才开始")
+        wa_id, wb_id, wc_id = (str(u()) for _ in range(3))
         p_goal(
             "mgr_b",
             g2,
@@ -1354,6 +1483,27 @@ def test_publish_plan_c1_to_c6_and_inbox_invitation(
         )
         assert "个人原因_AON" not in str(grp) and _q(db, CC, goal_id=UUID(g2)) == []
 
+
+def test_publish_plan_all_or_nothing_full_commit(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    b1, b2 = (env.eid[k] for k in ("emp_b1", "emp_b2"))
+    with _pub_ctx(env, client, db) as (
+        pids,
+        _post,
+        get,
+        _ib_of,
+        _ib_det,
+        dec,
+        pub_aon,
+        by_w,
+        c_goal,
+        p_goal,
+        wk,
+    ):
+        # 2b. C4: all_or_nothing positive full commit
+        g2_ok = c_goal("mgr_b", "全员同意正式激活")
+        wa2, wb2 = str(u()), str(u())
         p_goal(
             "mgr_b",
             g2_ok,
@@ -1378,6 +1528,24 @@ def test_publish_plan_c1_to_c6_and_inbox_invitation(
             and len(_q(db, CC, goal_id=UUID(g2_ok))) == 2
         )
 
+
+def test_publish_plan_unknown_workload_self_fill_on_approval(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    ea = env.eid["emp_a"]
+    with _pub_ctx(env, client, db) as (
+        pids,
+        post,
+        _get,
+        ib_of,
+        ib_det,
+        dec,
+        _pub_aon,
+        _by_w,
+        c_goal,
+        p_goal,
+        wk,
+    ):
         # 3. Unknown workload self-fill on approval
         g3 = c_goal("admin", "忙闲未知补填")
         p_goal("admin", g3, {"upsert_works": [wk(str(u()), "未知忙闲项", 40, eid=ea)]})
@@ -1398,34 +1566,6 @@ def test_publish_plan_c1_to_c6_and_inbox_invitation(
             _q(db, CWk, org_id=env.oid, employee_id=ea, week_start=W2)[0].other_percent
             == 20
         )
-    finally:
-        db.exec(
-            CWk.__table__.delete().where(CWk.org_id == env.oid, CWk.employee_id == ea)
-        )  # type: ignore[attr-defined]
-        if pids:
-            pts = [InboxTargetType.COLLAB_PATCH, InboxTargetType.COLLAB_PATCH_ADJUST]
-            db.exec(
-                InboxItem.__table__.delete().where(
-                    InboxItem.org_id == env.oid,
-                    InboxItem.target_type.in_(pts),
-                    InboxItem.target_id.in_(pids),
-                )
-            )  # type: ignore[attr-defined]
-            for tbl, col_f in (
-                (CC, CC.source_patch_id),
-                (cm.CollabPatchApproval, cm.CollabPatchApproval.patch_id),
-                (CP, CP.id),
-            ):
-                db.exec(tbl.__table__.delete().where(col_f.in_(pids)))  # type: ignore[attr-defined]
-        for gid in gids:
-            for m in (CC, cm.CollabRelation, cm.CollabWork, cm.CollabGoal):
-                db.exec(
-                    m.__table__.delete().where(
-                        (m.id if m is cm.CollabGoal else m.goal_id) == gid
-                    )
-                )  # type: ignore[attr-defined]
-        _mode(db, env.oid, "manager_routed")
-        db.commit()
 
 
 def test_nere2535_closing_redacted_mentor_and_draft_stage_titles(
