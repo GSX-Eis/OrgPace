@@ -1706,20 +1706,21 @@ def _inv_goal_ctx(
         )
         db.commit()
 
-        def ib_det_for(pid: str) -> dict[str, Any]:
-            items = client.get(
-                f"/api/v1/orgs/{env.oid}/me/inbox", headers=env.h["emp_b2"]
-            ).json()["data"]
+        def ib_det_for(pid: str, role: str = "emp_b2") -> dict[str, Any]:
+            url = f"/api/v1/orgs/{env.oid}/me/inbox"
+            items = client.get(url, headers=env.h[role]).json()["data"]
             iid = next(it for it in items if it.get("target_id") == pid)["id"]
-            return client.get(
-                f"/api/v1/orgs/{env.oid}/me/inbox/{iid}", headers=env.h["emp_b2"]
-            ).json()["collab_invitation"]
+            return client.get(f"{url}/{iid}", headers=env.h[role]).json()[
+                "collab_invitation"
+            ]
 
-        def mk_patch(ops: list[dict[str, Any]], note: str = "调整") -> str:
+        def mk_patch(
+            ops: list[dict[str, Any]], note: str = "调整", role: str = "mgr_b"
+        ) -> str:
             r = _call(
                 client,
                 env,
-                "mgr_b",
+                role,
                 "post",
                 "/patches",
                 {"goal_id": g_id, "kind": "adjust", "note": note, "ops": ops},
@@ -1756,28 +1757,35 @@ def _inv_goal_ctx(
         db.commit()
 
 
+def _reuse_op(cid: UUID, eid: UUID, wid: str, pct: int = 50) -> dict[str, Any]:
+    return {
+        "op": "upsert_commitment",
+        "commitment": {
+            "commitment_id": str(cid),
+            "person_id": str(eid),
+            "work_id": wid,
+            "allocation_percent": pct,
+            "start_date": W1.isoformat(),
+            "end_date": W1_E.isoformat(),
+            "role_in_work": "execution",
+        },
+    }
+
+
+def _sh_op(wid: str, delta: int = 7, shift_c: bool = True) -> dict[str, Any]:
+    return {
+        "op": "shift_work_window",
+        "work_id": wid,
+        "delta_days": delta,
+        "shift_commitments": shift_c,
+    }
+
+
 def test_cb6_reuse_commitment_id_no_double_count(
     env: _Env, client: TestClient, db: Session
 ) -> None:
-    b2, w1_s, w1_e = env.eid["emp_b2"], W1.isoformat(), W1_E.isoformat()
-    with _inv_goal_ctx(env, client, db) as (_g, w_id, c_id, _pids, mk_patch, ib_det):
-        pid = mk_patch(
-            [
-                {
-                    "op": "upsert_commitment",
-                    "commitment": {
-                        "commitment_id": str(c_id),
-                        "person_id": str(b2),
-                        "work_id": w_id,
-                        "allocation_percent": 50,
-                        "start_date": w1_s,
-                        "end_date": w1_e,
-                        "role_in_work": "execution",
-                    },
-                }
-            ],
-            note="加量不双计",
-        )
+    with _inv_goal_ctx(env, client, db) as (_g, w_id, c_id, _p, mk_patch, ib_det):
+        pid = mk_patch([_reuse_op(c_id, env.eid["emp_b2"], w_id)], note="加量不双计")
         d = ib_det(pid)
         assert (d["current_percent"], d["after_percent"], d["overloaded"]) == (
             60,
@@ -1792,25 +1800,8 @@ def test_cb5_shift_work_window_invitation_and_empty_items_lock(
     from app.authz.principal import Principal
     from app.domains.collab import queries as cq
 
-    w1_s, w1_e, w2_s, w2_e = (
-        W1.isoformat(),
-        W1_E.isoformat(),
-        W2.isoformat(),
-        W2_E.isoformat(),
-    )
     with _inv_goal_ctx(env, client, db) as (g_id, w_id, _c, pids, mk_patch, ib_det):
-        pid = mk_patch(
-            [
-                {
-                    "op": "shift_work_window",
-                    "work_id": w_id,
-                    "delta_days": 7,
-                    "shift_commitments": True,
-                }
-            ],
-            note="延后一周",
-        )
-        d = ib_det(pid)
+        d = ib_det(mk_patch([_sh_op(w_id, 7)], note="延后一周"))
         assert d["can_decide"] is True and len(d["items"]) == 1
         it = d["items"][0]
         assert (
@@ -1821,21 +1812,21 @@ def test_cb5_shift_work_window_invitation_and_empty_items_lock(
             it["stage_title"],
             it["stage_goal"],
             it["days_per_week"],
-        ) == (w1_s, w1_e, w2_s, w2_e, "联调阶段", "打通联调", 2.0)
-
+        ) == (
+            W1.isoformat(),
+            W1_E.isoformat(),
+            W2.isoformat(),
+            W2_E.isoformat(),
+            "联调阶段",
+            "打通联调",
+            2.0,
+        )
         empty_p = CP(
             org_id=env.oid,
             goal_id=UUID(g_id),
             proposed_by_user_id=env.uid["mgr_b"],
             kind=cm.PatchKind.ADJUST,
-            ops=[
-                {
-                    "op": "shift_work_window",
-                    "work_id": w_id,
-                    "delta_days": 7,
-                    "shift_commitments": False,
-                }
-            ],
+            ops=[_sh_op(w_id, 7, False)],
             status=cm.PatchStatus.PENDING,
         )
         db.add(empty_p)
@@ -1853,27 +1844,97 @@ def test_cb5_shift_work_window_invitation_and_empty_items_lock(
         assert inv is not None and inv.items == [] and inv.can_decide is False
 
 
+def test_cb6_two_shifts_project_one_final_commitment(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    with _inv_goal_ctx(env, client, db) as (_, wid, _, _, propose, read):
+        op = _sh_op(wid, 1)
+        card = read(propose([op, dict(op)]))
+        assert (card["current_percent"], card["after_percent"]) == (60, 60)
+        assert card["needs_sprint_quota"] is False
+        (row,) = card["items"]
+        assert (
+            row["previous_window_start"],
+            row["previous_window_end"],
+            row["window_start"],
+            row["window_end"],
+        ) == ("2026-12-07", "2026-12-11", "2026-12-09", "2026-12-13")
+
+
+def test_cb5_work_delay_invitation_has_actionable_details(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    with _inv_goal_ctx(env, client, db) as (_, wid, _, _, propose, read):
+        op = {
+            "op": "inject_rt_feedback",
+            "kind": "work_delay",
+            "work_id": wid,
+            "delay_days": 7,
+            "shift_commitments": True,
+        }
+        card = read(propose([op]))
+        assert card["is_self_consent"] and card["can_decide"]
+        (row,) = card["items"]
+        assert (row["previous_window_start"], row["window_start"]) == (
+            "2026-12-07",
+            "2026-12-14",
+        )
+
+
+def test_cb5_goal_owner_managed_shift_and_mentor_redaction(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    r_set = _q(db, CS, org_id=env.oid)[0]
+    prev_vis = r_set.visibility_mode
+    r_set.visibility_mode = cap.VisibilityMode.DEPARTMENT_SCOPED
+    db.commit()
+    try:
+        for ws in (W1, W2):
+            db.add(
+                CWk(
+                    org_id=env.oid,
+                    employee_id=env.eid["emp_a"],
+                    week_start=ws,
+                    other_percent=20,
+                    confirmed_by_user_id=env.uid["admin"],
+                )
+            )
+        with _inv_goal_ctx(env, client, db) as (gid, wid, _, _, mk_patch, ib_det):
+            db.add(
+                CC(
+                    org_id=env.oid,
+                    goal_id=UUID(gid),
+                    work_id=UUID(wid),
+                    employee_id=env.eid["emp_a"],
+                    role_in_work="mentor",
+                    allocation_percent=10,
+                    start_date=W1,
+                    end_date=W1_E,
+                    status=cm.CommitmentStatus.ACTIVE,
+                )
+            )
+            db.commit()
+            card = ib_det(mk_patch([_sh_op(wid, 7)], role="admin"), "mgr_b")
+            assert card["can_decide"] and len(card["items"]) == 1
+            assert card["items"][0]["mentor_days_per_week"] is None
+            assert card["items"][0]["mentor_name"] == "其他部门成员（细节已隐藏）"
+            c2 = ib_det(mk_patch([_sh_op(wid, 7, False)], role="admin"), "mgr_b")
+            assert c2["items"] == [] and c2["can_decide"] is False
+    finally:
+        db.exec(
+            CWk.__table__.delete().where(
+                CWk.org_id == env.oid, CWk.employee_id == env.eid["emp_a"]
+            )
+        )  # type: ignore[attr-defined]
+        r_set.visibility_mode = prev_vis
+        db.commit()
+
+
 def test_bilingual_patch_adjust_request_messages(
     env: _Env, client: TestClient, db: Session
 ) -> None:
-    b2, w1_s, w1_e = env.eid["emp_b2"], W1.isoformat(), W1_E.isoformat()
-    with _inv_goal_ctx(env, client, db) as (_g, w_id, c_id, _pids, mk_patch, _ib):
-        pid = mk_patch(
-            [
-                {
-                    "op": "upsert_commitment",
-                    "commitment": {
-                        "commitment_id": str(c_id),
-                        "person_id": str(b2),
-                        "work_id": w_id,
-                        "allocation_percent": 50,
-                        "start_date": w1_s,
-                        "end_date": w1_e,
-                        "role_in_work": "execution",
-                    },
-                }
-            ],
-        )
+    with _inv_goal_ctx(env, client, db) as (_g, w_id, c_id, _p, mk_patch, _ib):
+        pid = mk_patch([_reuse_op(c_id, env.eid["emp_b2"], w_id)])
         res = client.post(
             f"/api/v1/orgs/{env.oid}/collab/patches/{pid}/adjust-request",
             json={"message": "Need shift", "suggested_days_per_week": 1.5},
