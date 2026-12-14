@@ -1132,7 +1132,7 @@ def test_publish_plan_preview_over_100_and_elastic_gate(
     b1, b2, b3, ea = (env.eid[k] for k in ("emp_b1", "emp_b2", "emp_b3", "emp_a"))
     w2_s = W2.isoformat()
     with _pub_ctx(env, client, db) as (
-        _pids,
+        pids,
         post,
         get,
         _ib_of,
@@ -1232,6 +1232,15 @@ def test_publish_plan_preview_over_100_and_elastic_gate(
             ).status_code
             == 422
         )
+        retry = post(
+            "mgr_b",
+            f"/goals/{g1}/publish",
+            {"rejection_mode": "vacate_one", "allow_elastic": True},
+        )
+        assert retry.status_code == 200, retry.text
+        result = retry.json()
+        pids.extend(UUID(patch["id"]) for patch in result["patches"])
+        assert result["goal"]["status"] == "active"
 
 
 def test_publish_plan_vacate_one_mentor_adjust_and_rejection_privacy(

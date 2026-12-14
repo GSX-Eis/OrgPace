@@ -1933,63 +1933,81 @@ def test_plan_schedule_keeps_visible_assignee_with_redacted_mentor() -> None:
 
 @contextmanager
 def _canvas_ctx(db: Session, env: _Env) -> Generator[tuple[Any, ...]]:
+    from app.domains.bot.models import BotSession
     from app.domains.collab import queries
 
+    prev_cs = db.exec(
+        select(cap.CapacitySetting).where(cap.CapacitySetting.org_id == env.oid)
+    ).one()
+    prev_mode = (prev_cs.enabled, prev_cs.visibility_mode.value)
     _mode(db, env.oid, True, "open")
     own = _p(db, env, "owner")
     hdr = _auth_hdr(db, env.users["owner"][0])
     gid, gid2, s1, s2, w_ex = u(), u(), u(), u(), u()
-    _ins(
-        db,
-        env.oid,
-        cm.CollabGoal,
-        "id title target_start target_end status owner_user_id origin revision",
-        (gid, "AI局部修改测试", W1, W2_E, cm.GoalStatus.DRAFT, own.user_id, "web", 1),
-        (gid2, "无关草稿", W1, W2_E, cm.GoalStatus.DRAFT, own.user_id, "web", 1),
-    )
-    _ins(
-        db,
-        env.oid,
-        cm.CollabWork,
-        "id goal_id is_stage stage_goal parent_work_id sort_order title deliverable window_start window_end allocation_percent",
-        (s1, gid, True, "目标1", None, 0, "阶段一", "", W1, W1_E, 20),
-        (s2, gid, True, "目标2", None, 1, "阶段二", "", W2, W2_E, 20),
-        (w_ex, gid, False, "", s1, 0, "接口开发", "", W1, W1_E, 20),
-    )
-    db.commit()
-    sa = store.get_or_create_goal_session(db, own, gid)
-
-    def compare() -> dict[str, Any]:
-        result = tools.call(
-            db,
-            own,
-            sa,
-            [],
-            "plan_canvas_ai",
-            {"action": "compare_plan_schedules", "goal_id": str(gid)},
-        )
-        assert isinstance(result, dict) and "options" in result
-        return {o["key"]: o for o in result["options"]}
-
-    def wc(base: int, proj: int, *, sp: bool = False, dm: Any = None) -> Any:
-        return queries.WorkCandidateOut(
-            employee_id=env.users["emp_a"][1],
-            display_name="合成甲员工",
-            capability_status="confirmed",
-            baseline_load_percent=base,
-            projected_load_percent=proj,
-            needs_sprint_quota=sp,
-            default_mentor=dm,
-        )
-
+    sids: list[UUID] = []
     try:
+        _ins(
+            db,
+            env.oid,
+            cm.CollabGoal,
+            "id title target_start target_end status owner_user_id origin revision",
+            (
+                gid,
+                "AI局部修改测试",
+                W1,
+                W2_E,
+                cm.GoalStatus.DRAFT,
+                own.user_id,
+                "web",
+                1,
+            ),
+            (gid2, "无关草稿", W1, W2_E, cm.GoalStatus.DRAFT, own.user_id, "web", 1),
+        )
+        _ins(
+            db,
+            env.oid,
+            cm.CollabWork,
+            "id goal_id is_stage stage_goal parent_work_id sort_order title deliverable window_start window_end allocation_percent",
+            (s1, gid, True, "目标1", None, 0, "阶段一", "", W1, W1_E, 20),
+            (s2, gid, True, "目标2", None, 1, "阶段二", "", W2, W2_E, 20),
+            (w_ex, gid, False, "", s1, 0, "接口开发", "", W1, W1_E, 20),
+        )
+        db.commit()
+        sa = store.get_or_create_goal_session(db, own, gid)
+        sids.append(sa.id)
+
+        def compare() -> dict[str, Any]:
+            result = tools.call(
+                db,
+                own,
+                sa,
+                [],
+                "plan_canvas_ai",
+                {"action": "compare_plan_schedules", "goal_id": str(gid)},
+            )
+            assert isinstance(result, dict) and "options" in result
+            return {o["key"]: o for o in result["options"]}
+
+        def wc(base: int, proj: int, *, sp: bool = False, dm: Any = None) -> Any:
+            return queries.WorkCandidateOut(
+                employee_id=env.users["emp_a"][1],
+                display_name="合成甲员工",
+                capability_status="confirmed",
+                baseline_load_percent=base,
+                projected_load_percent=proj,
+                needs_sprint_quota=sp,
+                default_mentor=dm,
+            )
+
         yield gid, gid2, s1, s2, w_ex, own, hdr, sa, compare, wc, queries
     finally:
+        if sids:
+            db.exec(delete(BotSession).where(col(BotSession.id).in_(sids)))
         db.exec(
             delete(cm.CollabWork).where(col(cm.CollabWork.goal_id).in_([gid, gid2]))
         )
         db.exec(delete(cm.CollabGoal).where(col(cm.CollabGoal.id).in_([gid, gid2])))
-        db.commit()
+        _mode(db, env.oid, *prev_mode)
 
 
 def test_nere2534_unbound_session_stage_move_and_start_date_diff(
@@ -2009,20 +2027,26 @@ def test_nere2534_unbound_session_stage_move_and_start_date_diff(
         _queries,
     ):
         # B1: unbound session cannot propose changes for any draft
+        from app.domains.bot.models import BotSession
+
         unbound = _s(db, own, "web")
-        assert "error" in tools.call(
-            db,
-            own,
-            unbound,
-            [],
-            "plan_canvas_ai",
-            {
-                "action": "propose_plan_changes",
-                "goal_id": str(gid),
-                "summary": "偷改",
-                "title": "偷改",
-            },
-        )
+        try:
+            assert "error" in tools.call(
+                db,
+                own,
+                unbound,
+                [],
+                "plan_canvas_ai",
+                {
+                    "action": "propose_plan_changes",
+                    "goal_id": str(gid),
+                    "summary": "偷改",
+                    "title": "偷改",
+                },
+            )
+        finally:
+            db.exec(delete(BotSession).where(col(BotSession.id) == unbound.id))
+            db.commit()
 
         # B6: nested child moving from Stage 1 to Stage 2 preserves distinct before_stage_title & after_stage_title
         with db.begin_nested() as savepoint:
@@ -2352,6 +2376,18 @@ def test_nere2534_propose_diff_confirm_cross_goal_and_undo(
         assert [w["title"] for w in r_undo.json()["works"] if not w["is_stage"]] == [
             "接口开发"
         ]
+
+
+def test_canvas_context_cleans_up_its_session(db: Session, env: _Env) -> None:
+    from app.domains.bot.models import BotSession
+
+    with _canvas_ctx(db, env) as context:
+        _, _, _, _, _, _, _, session, _, _, _ = context
+        session_id = session.id
+        assert db.get(BotSession, session_id) is not None
+
+    db.expire_all()
+    assert db.get(BotSession, session_id) is None
 
 
 def test_nere2534_c2_c3_web_only_channel_mcp_and_principal_isolation(

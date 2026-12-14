@@ -1592,6 +1592,7 @@ def test_pending_approver_count_and_batch_graph_load(
     one = lambda r: next(x for x in gg(r, plan_scope=True).json() if x["id"] == str(pg))  # noqa: E731
     try:
         row = cs()
+        row.visibility_mode = cap.VisibilityMode.OPEN
         row.approval_mode = cap.ApprovalMode.DIRECT_CONSENT
         db.add(row)
         au, ou = env.refs["admin"].uid, env.refs["owner"].uid
