@@ -685,6 +685,7 @@ def _propose_active_plan_changes(
         )
         ttl_n = w_title or ex_w.title
         had_c_diff = False
+        removed_cids: set[UUID] = set()
         _red_fn = commit_gate.is_commitment_reduction_or_shortening
         for c in cmts_by_w.get(ex_w.id, ()):
             if not (c.id and c.start_date and c.end_date and c.allocation_percent):
@@ -714,6 +715,8 @@ def _propose_active_plan_changes(
                     {},
                 )
                 if tgt is None:
+                    if c.id is not None:
+                        removed_cids.add(c.id)
                     if not c.person_redacted and c.employee_name:
                         _u(notice, c.employee_name)
                     if c.employee_id and not c.person_redacted:
@@ -775,7 +778,7 @@ def _propose_active_plan_changes(
                         after_allocation_percent=npct,
                     )
                 )
-        if not had_c_diff and (w_title_chg or w_win_chg):
+        if not had_c_diff and (w_title_chg or w_win_chg or removed_cids):
             w_st: Literal["assigned", "unassigned", "redacted"] = (
                 "assigned" if ex_nms else ("redacted" if red_any else "unassigned")
             )
@@ -784,6 +787,22 @@ def _propose_active_plan_changes(
                 ex_cs[0].allocation_percent
                 if len(ex_cs) == 1 and ex_cs[0].allocation_percent
                 else getattr(ex_w, "allocation_percent", None)
+            )
+            kept_ex = [c for c in ex_cs if c.id not in removed_cids]
+            after_nms = [
+                c.employee_name
+                for c in kept_ex
+                if c.employee_name and not c.person_redacted
+            ]
+            after_red = any(c.person_redacted for c in kept_ex)
+            a_st: Literal["assigned", "unassigned", "redacted"] = (
+                "assigned" if after_nms else ("redacted" if after_red else "unassigned")
+            )
+            a_nm = " + ".join(after_nms) if after_nms else None
+            a_al = (
+                kept_ex[0].allocation_percent
+                if len(kept_ex) == 1 and kept_ex[0].allocation_percent
+                else (getattr(ex_w, "allocation_percent", None) if kept_ex else None)
             )
             diffs.append(
                 DI(
@@ -801,11 +820,11 @@ def _propose_active_plan_changes(
                     before_window=f"{ex_w.window_start}→{ex_w.window_end}",
                     after_window=f"{wns}→{wne}",
                     before_assignee_state=w_st,
-                    after_assignee_state=w_st,
+                    after_assignee_state=a_st,
                     before_assignee_name=w_nm,
-                    after_assignee_name=w_nm,
+                    after_assignee_name=a_nm,
                     before_allocation_percent=w_al,
-                    after_allocation_percent=w_al,
+                    after_allocation_percent=a_al,
                 )
             )
 

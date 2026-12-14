@@ -2473,7 +2473,7 @@ def _active_cmt_target(
             c.start_date + timedelta(days=ds),
             c.end_date + timedelta(days=de),
         )
-    if ns == ne and ne < wr.window_start and ne < wr.window_end and ce < cs:
+    if ns == ne and (ne < wr.window_start or ns > wr.window_end) and ce < cs:
         return None
     ts = ns if ns != wr.window_start else c.start_date
     te = (

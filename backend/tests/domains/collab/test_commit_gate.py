@@ -2059,7 +2059,7 @@ def test_nere2536_c2_differential_updates_and_c3_feedback_append_only(
     assert len(evs) == 2 and len(pvs) == 1 and pvs[0].id == pv0.id
     assert req.status == RequestStatus.PENDING_OWNER and pvs[0].snapshot == {}
     assert not _q(tx_db, ProfileClaim, subject_employee_id=ea)
-    # 5) Blockers #3a/#3b/#4: disjoint shrink -> SELF_CONSENT; allow_elastic=False; hidden 422
+    # 5) Blockers #3a/#3b/#4: disjoint shrink cancels w/ notice; explicit commitment_updates -> SELF_CONSENT; allow_elastic=False; hidden 422
     from fastapi import HTTPException
 
     w_b3 = env.mk(CW, goal_id=g.id, title="W3", window_start=W1, window_end=W1_END)
@@ -2077,10 +2077,35 @@ def test_nere2536_c2_differential_updates_and_c3_feedback_append_only(
         cg.apply_active_plan_changes,
     )
     dis = {"work_updates": [sh(w1, W1 + td(4), W1_END)]}
-    ps_d = ap(m_p, tx_db, g.id, dis, now=NOW)[1]
+    _, ps_d, dis_notified = ap(m_p, tx_db, g.id, dis, now=NOW)
     tx_db.refresh(c_d)
-    assert len(ps_d) == 1 and c_d.start_date == W1
-    _dp(pa, tx_db, ps_d[0].id, AD.REJECTED)
+    assert (
+        not ps_d
+        and ua in dis_notified
+        and c_d.status == cm.CommitmentStatus.CANCELLED
+        and (c_d.start_date, c_d.end_date) == (W1, W1 + timedelta(days=1))
+    )
+    c_m = cmk(w_b3, ea, 10, W1, W1 + td(1))
+    cu_dis = {
+        "commitment_updates": [
+            {
+                "commitment_id": str(c_m.id),
+                "start_date": (W1 + td(4)).isoformat(),
+                "end_date": W1_END.isoformat(),
+            }
+        ]
+    }
+    ps_cu = ap(m_p, tx_db, g.id, cu_dis, now=NOW)[1]
+    tx_db.refresh(c_m)
+    assert (
+        len(ps_cu) == 1
+        and ps_cu[0].status == PS.PENDING
+        and c_m.status == cm.CommitmentStatus.ACTIVE
+        and c_m.start_date == W1
+    )
+    _dp(pa, tx_db, ps_cu[0].id, AD.REJECTED)
+    tx_db.refresh(c_m)
+    assert c_m.status == cm.CommitmentStatus.ACTIVE and c_m.start_date == W1
     ov = ac_fn(ea, 70, w_b3)
     with pytest.raises(PatchValidationFailed) as re_:
         ap(m_p, tx_db, g.id, ov, now=NOW)

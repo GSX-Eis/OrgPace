@@ -3034,6 +3034,72 @@ def test_nere2622_cb1_cb4_active_extend_days_and_combo_diff() -> None:
         x.work_id == w2id and (x.after_window or "").endswith("2026-05-01")
         for x in card.diffs
     )
+    w_early = NS(
+        id=wid,
+        title="W1",
+        window_start=ss,
+        window_end=d(4, 18),
+        parent_work_id=sid,
+        is_stage=False,
+        allocation_percent=40,
+    )
+    c_early = NS(
+        id=cid,
+        work_id=wid,
+        employee_id=eid,
+        employee_name="Alice",
+        role_in_work="execution",
+        person_redacted=False,
+        allocation_percent=40,
+        start_date=ss,
+        end_date=d(4, 18),
+        status=cm.CommitmentStatus.ACTIVE,
+    )
+    dtl_l = NS(
+        id=gid,
+        title="P",
+        target_start=ss,
+        target_end=se,
+        expected_end_date=None,
+        revision=1,
+        stages=[
+            NS(
+                id=sid,
+                title="S2",
+                stage_goal="G1",
+                window_start=ss,
+                window_end=se,
+                work_ids=[wid],
+            )
+        ],
+        works=[w_early],
+        commitments=[c_early],
+        stuck_alerts=[],
+    )
+    cards_l: list[schemas.Message] = []
+    plan_tools._propose_active_plan_changes(
+        None,
+        pm,
+        dtl_l,
+        plan_tools.ProposePlanChangesInput(
+            action="propose_plan_changes",
+            goal_id=gid,
+            summary="left",
+            upsert_stages=[
+                plan_tools.PlanStageChangeInput(id=sid, window_start=d(4, 24))
+            ],
+        ),
+        cards_l,
+        None,
+    )  # type: ignore[arg-type]
+    cl = cast(schemas.PlanChangeCard, cards_l[0])
+    dwl = next(x for x in cl.diffs if x.work_id == wid)
+    assert (
+        cl.consent_people,
+        cl.notice_only_people,
+        dwl.after_assignee_state,
+        dwl.after_assignee_name,
+    ) == ([], ["Alice"], "unassigned", None)
 
 
 def test_compare_simulation_and_confirmation_agree_on_mentor() -> None:
