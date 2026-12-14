@@ -420,8 +420,8 @@ def apply_patch_to_db(
         for item in raw_aw:
             if not isinstance(item, Mapping):
                 continue
-            wid = _work_id(str(item["id"]))
-            if session.get(CW, wid) is not None:
+            wid = _resolve(str(item["id"]))
+            if _by_id(session, CW, oid, wid) is not None:
                 continue
             w_s = date.fromisoformat(str(item["window_start"]))
             w_e = date.fromisoformat(str(item["window_end"]))
