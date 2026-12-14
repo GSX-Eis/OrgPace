@@ -225,14 +225,21 @@ def test_retired_plan_goals_routes_unmounted_and_quarter_removed(
     ):
         assert _req(client, env, "mgr", mth, path, params=prm).status_code == 404
 
-    goals = _req(client, env, "admin", "GET", "/goals").json()
+    goals_res = _req(client, env, "admin", "GET", "/goals")
+    assert goals_res.status_code == 200, goals_res.text
+    goals = goals_res.json()
     matched = next(x for x in goals if x["id"] == str(g.id))
     assert "plan_goal_quarter" not in matched
     assert (
         matched["plan_goal_id"] == str(pg_id)
         and matched["plan_goal_title"] == "旧季度目标"
     )
-    det = _req(client, env, "admin", "GET", f"/goals/{g.id}").json()
+    res = _req(client, env, "admin", "GET", f"/goals/{g.id}")
+    assert res.status_code == 200, res.text
+    det = res.json()
+    assert det["id"] == str(g.id)
+    assert det["plan_goal_id"] == str(pg_id)
+    assert det["plan_goal_title"] == "旧季度目标"
     assert "plan_goal_quarter" not in det
 
 
