@@ -514,19 +514,22 @@ def _propose_active_plan_changes(
     del_c, diffs, hl, read_ids = [], [], [], set[str]()
     consent, notice = list[str](), list[str]()
     target_wid = None
-    eff_start = b.target_start or detail.target_start
-    eff_end = b.target_end or detail.target_end
-    if eff_end < eff_start:
+    orig_ts: date | None = getattr(detail, "target_start", None)
+    orig_te: date = detail.target_end
+    eff_start: date | None = b.target_start or orig_ts
+    eff_end: date = b.target_end or orig_te
+    if eff_start is not None and eff_end < eff_start:
         raise HTTPException(422, tr("结束日期不能早于开始日期"))
 
     def _check_bounds(ws_d: date, we_d: date) -> None:
         nonlocal eff_start, eff_end
         if we_d < ws_d:
             raise HTTPException(422, tr("结束日期不能早于开始日期"))
-        if ws_d < eff_start or we_d > eff_end:
+        if (eff_start is not None and ws_d < eff_start) or we_d > eff_end:
             if not b.extend_project_dates:
                 raise HTTPException(422, tr("阶段或工作起止日期超出项目起止范围"))
-            eff_start = min(eff_start, ws_d)
+            if eff_start is not None:
+                eff_start = min(eff_start, ws_d)
             eff_end = max(eff_end, we_d)
 
     ch_kinds: set[
@@ -970,9 +973,11 @@ def _propose_active_plan_changes(
                 )
             )
 
-    if (eff_start, eff_end) != (detail.target_start, detail.target_end):
-        bw_p = f"{detail.target_start} → {detail.target_end}"
-        aw_p = f"{eff_start} → {eff_end}"
+    ts_chg = orig_ts is not None and eff_start is not None and eff_start != orig_ts
+    te_chg = eff_end != orig_te
+    if ts_chg or te_chg:
+        bw_p = f"{orig_ts} → {orig_te}" if orig_ts is not None else str(orig_te)
+        aw_p = f"{eff_start} → {eff_end}" if eff_start is not None else str(eff_end)
         diffs.append(
             DI(
                 label=tr("项目时间"),
@@ -988,16 +993,15 @@ def _propose_active_plan_changes(
         diffs.append(DI(label=detail.title, before=detail.title, after=b.summary))
     if on_read:
         on_read(read_ids)
-    b_end = detail.expected_end_date or detail.target_end
-    a_end = eff_end if eff_end != detail.target_end and eff_end != b_end else None
-    ts_chg = eff_start != detail.target_start
+    b_end = detail.expected_end_date or orig_te
+    a_end = eff_end if te_chg and eff_end != b_end else None
     notice_only = [n for n in notice if n not in consent]
     ch_kind = next(iter(ch_kinds)) if len(ch_kinds) == 1 else None
     card = s.PlanChangeCard(
         goal_id=b.goal_id,
         title=detail.title,
         diffs=diffs,
-        before_start_date=detail.target_start if ts_chg else None,
+        before_start_date=orig_ts if ts_chg else None,
         after_start_date=eff_start if ts_chg else None,
         before_end_date=b_end if a_end else None,
         after_end_date=a_end,
@@ -1009,14 +1013,17 @@ def _propose_active_plan_changes(
         replace_employee_ids=rep_emp_ids,
         target_work_id=target_wid,
     )
-    te_iso = eff_end.isoformat() if eff_end != detail.target_end else None
-    ts_iso = eff_start.isoformat() if eff_start != detail.target_start else None
+    te_iso = eff_end.isoformat() if te_chg else None
+    ts_iso = eff_start.isoformat() if ts_chg and eff_start is not None else None
     active_ops: dict[str, JsonValue] = {
         "target_start": ts_iso,
         "target_end": te_iso,
         "extend_project_dates": bool(
             b.extend_project_dates
-            and (eff_start < detail.target_start or eff_end > detail.target_end)
+            and (
+                (orig_ts is not None and eff_start is not None and eff_start < orig_ts)
+                or eff_end > orig_te
+            )
         ),
         "stage_updates": cast(JsonValue, st_upd),
         "work_updates": cast(JsonValue, wk_upd),
