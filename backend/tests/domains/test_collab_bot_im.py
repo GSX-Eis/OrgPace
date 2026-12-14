@@ -3053,11 +3053,19 @@ def test_nere2622_cb2_cb3_materialized_draft_sync_and_compare_no_double_count(
             "employee_id week_start other_percent confirmed_by_user_id",
             (eb2, W3, 0, env.users["admin"][0]),
         )
-        sid_s, wid_1, wid_2 = str(u()), str(u()), str(u())
-        bw = {"window_start": w3s, "window_end": w3e}
+        wid_1, wid_2, gid_tmp = str(u()), str(u()), str(u())
+        bw = {
+            "goal_id": gid_tmp,
+            "deliverable": "",
+            "window_start": w3s,
+            "window_end": w3e,
+        }
 
-        def wk_op(k: str, t: str, **kw: Any) -> dict[str, Any]:
-            return {"op": "add_work", "work": {"work_id": k, "title": t, **bw, **kw}}
+        def wk_op(k: str, t: str, pct: int) -> dict[str, Any]:
+            return {
+                "op": "add_work",
+                "work": {"work_id": k, "title": t, "allocation_percent": pct, **bw},
+            }
 
         def cm_op(k: str, pid: UUID, p: int, rl: str) -> dict[str, Any]:
             c = {"commitment_id": str(u()), "work_id": k, "person_id": str(pid)}
@@ -3073,9 +3081,8 @@ def test_nere2622_cb2_cb3_materialized_draft_sync_and_compare_no_double_count(
             }
 
         ops = [
-            wk_op(sid_s, "S1", stage_goal="G", is_stage=True),
-            wk_op(wid_1, "主", parent_work_id=sid_s, allocation_percent=40),
-            wk_op(wid_2, "辅", parent_work_id=sid_s, allocation_percent=30),
+            wk_op(wid_1, "主", 40),
+            wk_op(wid_2, "辅", 30),
             cm_op(wid_1, eb2, 40, "execution"),
             cm_op(wid_1, ea, 10, "mentor"),
             cm_op(wid_2, eb2, 30, "execution"),
