@@ -874,9 +874,10 @@ def _propose_active_plan_changes(
             if w_title_chg and wc.title:
                 wu["title"] = wc.title
             wk_upd.append(wu)
+        pid_ex = getattr(ex_w, "parent_work_id", None)
         st_t = (
-            st_by_id[ex_w.parent_work_id].title
-            if ex_w.parent_work_id and ex_w.parent_work_id in st_by_id
+            st_by_id[pid_ex].title
+            if pid_ex is not None and pid_ex in st_by_id
             else None
         )
         had_c_diff = False
@@ -947,7 +948,7 @@ def _propose_active_plan_changes(
             w_al = (
                 ex_cs[0].allocation_percent
                 if len(ex_cs) == 1 and ex_cs[0].allocation_percent
-                else ex_w.allocation_percent
+                else getattr(ex_w, "allocation_percent", None)
             )
             diffs.append(
                 DI(
