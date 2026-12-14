@@ -367,6 +367,7 @@ _PATCH_META_EXTRAS = (
     "work_windows",
     "goal_target_start",
     "goal_target_end",
+    "add_works",
     "cancel_commitments",
     "expected_commitments",
 )
@@ -439,6 +440,26 @@ def decode_patch(raw_ops: object) -> sp.GraphPatch:
         for gk in ("goal_target_start", "goal_target_end"):
             if gk in meta:
                 _require_date(meta[gk])
+        for aw in _require_list(meta["add_works"]) if "add_works" in meta else ():
+            awm = _require_mapping(
+                aw,
+                frozenset({"id", "title", "window_start", "window_end"}),
+                frozenset({"parent_work_id", "allocation_percent"}),
+            )
+            _require_str(awm["title"], min_len=1)
+            pwid_aw = awm.get("parent_work_id")
+            if (
+                parse_collab_uuid(_require_str(awm["id"])) is None
+                or (
+                    pwid_aw is not None
+                    and parse_collab_uuid(_require_str(pwid_aw)) is None
+                )
+                or _require_date(awm["window_end"]) < _require_date(awm["window_start"])
+            ):
+                _fail("Invalid add_works entry")
+            if "allocation_percent" in awm and awm["allocation_percent"] is not None:
+                if not 1 <= _require_int(awm["allocation_percent"]) <= 100:
+                    _fail("Invalid add_works allocation_percent")
         for w in _require_list(meta["work_windows"]) if "work_windows" in meta else ():
             wm = _require_mapping(
                 w,

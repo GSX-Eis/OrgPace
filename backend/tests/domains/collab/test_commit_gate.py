@@ -2550,3 +2550,75 @@ def test_active_plan_boundary_validation_and_explicit_expansion(
         staffed.window_start,
         staffed.window_end,
     ) == (early_s, early_s, early_s, early_e)
+
+
+def test_stage_shortening_does_not_move_disjoint_commitment(tx_db: Session) -> None:
+    env, po, g, w, people = _b_env(tx_db, "N2622Disjoint")
+    _, eid, _ = people[0]
+    new_end = W1 + timedelta(days=2)
+    st = env.mk(
+        CW, goal_id=g.id, is_stage=True, title="S", window_start=W1, window_end=W1_END
+    )
+    w.parent_work_id = st.id
+    w.window_start = W1 + timedelta(days=4)
+    c = env.mk(
+        CC,
+        goal_id=g.id,
+        work_id=w.id,
+        employee_id=eid,
+        allocation_percent=40,
+        start_date=w.window_start,
+        end_date=W1_END,
+    )
+    body = {
+        "stage_updates": [{"id": str(st.id), "window_end": str(new_end)}],
+        "work_updates": [
+            {"id": str(w.id), "window_start": str(new_end), "window_end": str(new_end)}
+        ],
+    }
+    _, pending, notified = cg.apply_active_plan_changes(po, tx_db, g.id, body, now=NOW)
+    assert not pending and people[0][0] in notified
+    assert c.status != cm.CommitmentStatus.ACTIVE
+
+
+def test_added_work_respects_committed_window_while_extension_pending(
+    tx_db: Session,
+) -> None:
+    env, po, g, w, people = _b_env(tx_db, "N2622PendingAdd")
+    _, eid, emp_p = people[0]
+    st = env.mk(
+        CW, goal_id=g.id, is_stage=True, title="S", window_start=W1, window_end=W1_END
+    )
+    w.parent_work_id = st.id
+    env.mk(
+        CC,
+        goal_id=g.id,
+        work_id=w.id,
+        employee_id=eid,
+        allocation_percent=40,
+        start_date=W1,
+        end_date=W1_END,
+    )
+    extra, end = u(), W1_END + timedelta(days=2)
+    ops = {
+        "target_end": str(end),
+        "stage_updates": [{"id": str(st.id), "window_end": str(end)}],
+        "work_updates": [{"id": str(w.id), "window_end": str(end)}],
+        "add_works": [
+            {
+                "id": str(extra),
+                "parent_work_id": str(st.id),
+                "window_start": str(end - timedelta(days=1)),
+                "window_end": str(end),
+            }
+        ],
+    }
+    _, [patch_ext], _ = cg.apply_active_plan_changes(po, tx_db, g.id, ops, now=NOW)
+    tx_db.flush()
+    added = tx_db.get(CW, extra)
+    assert added is None or added.window_end <= min(g.target_end, st.window_end)
+    _dp(emp_p, tx_db, patch_ext.id, AD.APPROVED)
+    tx_db.flush()
+    assert (
+        added_after := tx_db.get(CW, extra)
+    ) is not None and added_after.window_end == end

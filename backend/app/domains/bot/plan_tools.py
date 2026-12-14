@@ -176,12 +176,7 @@ def _cand_spec_patch(
     c: queries.WorkCandidateOut | None, *, mentor_checked: bool = True
 ) -> dict[str, JsonValue]:
     if c is None:
-        return {
-            "candidate_id": None,
-            "candidate_name": None,
-            **_CLEAR_MENTOR,
-            "assignments": [],
-        }
+        return {"candidate_id": None, "candidate_name": None, **_CLEAR_MENTOR}
     out: dict[str, JsonValue] = {
         "candidate_id": str(c.employee_id),
         "candidate_name": c.display_name,
@@ -560,6 +555,8 @@ def _propose_active_plan_changes(
         dl = _days_label(pct)
         return tr("{who}，{days}", who=who, days=dl) if who else dl
 
+    st_work_wins: dict[UUID, tuple[date, date]] = {}
+    st_titles_new: dict[UUID, str] = {}
     for sc in b.upsert_stages:
         if not (ex_s := _st(sc.id, sc.stage_index)) or not ex_s.id:
             continue
@@ -584,6 +581,7 @@ def _propose_active_plan_changes(
         }
         if title_chg:
             su["title"] = new_title
+            st_titles_new[ex_s.id] = new_title
         if goal_chg:
             su["stage_goal"] = new_goal
         st_upd.append(su)
@@ -607,8 +605,7 @@ def _propose_active_plan_changes(
         )
         if not win_chg:
             continue
-        ds = (ns - ex_s.window_start).days
-        de = (ne - ex_s.window_end).days
+        ds, de = (ns - ex_s.window_start).days, (ne - ex_s.window_end).days
         if ds > 0 or de > 0:
             ch_kinds.add("delay_next_stage")
         for wid in ex_s.work_ids:
@@ -632,39 +629,187 @@ def _propose_active_plan_changes(
                 )
                 wns = min(wns, ne)
                 wne = max(wns, min(wne, ne))
-            if (wns, wne) == (w.window_start, w.window_end):
-                continue
-            _check_bounds(wns, wne)
-            wk_upd.append(
-                {
-                    "id": str(w.id),
-                    "window_start": wns.isoformat(),
-                    "window_end": wne.isoformat(),
-                }
+            if (wns, wne) != (w.window_start, w.window_end):
+                _check_bounds(wns, wne)
+                st_work_wins[w.id] = (wns, wne)
+
+    def _apply_ex_work(ex_w: Any, wc: PlanWorkChangeInput | None) -> None:
+        hl.append(str(ex_w.id))
+        ex_cs = [
+            c
+            for c in cmts_by_w.get(ex_w.id, ())
+            if getattr(c, "role_in_work", "execution") != "mentor"
+        ]
+        ex_nms = [
+            c.employee_name for c in ex_cs if c.employee_name and not c.person_redacted
+        ]
+        red_any = any(c.person_redacted for c in ex_cs)
+        w_delta = work_shift_days.get(ex_w.id) if work_shift_days else None
+        st_w = st_work_wins.get(ex_w.id)
+        if w_delta is not None:
+            wns, wne = (
+                ex_w.window_start + timedelta(days=w_delta),
+                ex_w.window_end + timedelta(days=w_delta),
             )
-            hl.append(str(w.id))
-            for c in cmts_by_w.get(w.id, ()):
-                if not c.person_redacted and c.employee_name:
-                    if c.start_date and c.end_date and c.allocation_percent:
-                        _, ts, te = commit_gate._active_cmt_target(
-                            cast(cm.CollabCommitment, c),
-                            cast(cm.CollabWork, w),
-                            wns,
-                            wne,
-                            {},
-                        )
-                        if (ts, te) != (c.start_date, c.end_date):
-                            is_red = commit_gate.is_commitment_reduction_or_shortening(
-                                c.allocation_percent,
-                                c.start_date,
-                                c.end_date,
-                                c.allocation_percent,
-                                ts,
-                                te,
-                            )
-                            _u(notice if is_red else consent, c.employee_name)
-                    if c.employee_id:
+        else:
+            wns = (
+                wc.window_start
+                if wc and wc.window_start is not None
+                else (st_w[0] if st_w else ex_w.window_start)
+            )
+            wne = (
+                wc.window_end
+                if wc and wc.window_end is not None
+                else (st_w[1] if st_w else ex_w.window_end)
+            )
+        w_title = wc.title if wc else None
+        w_pct = wc.allocation_percent if wc else None
+        w_title_chg = bool(w_title and w_title != ex_w.title)
+        w_win_chg = (wns, wne) != (ex_w.window_start, ex_w.window_end)
+        if w_win_chg:
+            _check_bounds(wns, wne)
+        if w_title_chg or w_win_chg:
+            wu: dict[str, Any] = {
+                "id": str(ex_w.id),
+                "window_start": wns.isoformat(),
+                "window_end": wne.isoformat(),
+            }
+            if w_title_chg and w_title:
+                wu["title"] = w_title
+            wk_upd.append(wu)
+        pid_ex = getattr(ex_w, "parent_work_id", None)
+        st_t = (
+            st_titles_new.get(pid_ex) or st_by_id[pid_ex].title
+            if isinstance(pid_ex, UUID) and pid_ex in st_by_id
+            else None
+        )
+        ttl_n = w_title or ex_w.title
+        had_c_diff = False
+        _red_fn = commit_gate.is_commitment_reduction_or_shortening
+        for c in cmts_by_w.get(ex_w.id, ()):
+            if not (c.id and c.start_date and c.end_date and c.allocation_percent):
+                continue
+            c_role = getattr(c, "role_in_work", "execution")
+            explicit_c = wc is not None and (
+                wc.window_start is not None
+                or wc.window_end is not None
+                or (w_pct is not None and c_role != "mentor")
+            )
+            if w_delta is not None:
+                npct = (
+                    w_pct
+                    if w_pct is not None and c_role != "mentor"
+                    else c.allocation_percent
+                )
+                ns, ne = (
+                    c.start_date + timedelta(days=w_delta),
+                    c.end_date + timedelta(days=w_delta),
+                )
+            elif explicit_c or w_win_chg:
+                tgt = commit_gate._active_cmt_target(
+                    cast(cm.CollabCommitment, c),
+                    cast(cm.CollabWork, ex_w),
+                    wns,
+                    wne,
+                    {},
+                )
+                if tgt is None:
+                    if not c.person_redacted and c.employee_name:
+                        _u(notice, c.employee_name)
+                    if c.employee_id and not c.person_redacted:
                         read_ids.add(str(c.employee_id))
+                    continue
+                npct = w_pct if w_pct is not None and c_role != "mentor" else tgt[0]
+                ns, ne = tgt[1], tgt[2]
+            else:
+                continue
+            if (npct, ns, ne) == (c.allocation_percent, c.start_date, c.end_date):
+                continue
+            _check_bounds(ns, ne)
+            if w_delta is not None or explicit_c:
+                cm_upd.append(
+                    {
+                        "commitment_id": str(c.id),
+                        "allocation_percent": npct,
+                        "start_date": ns.isoformat(),
+                        "end_date": ne.isoformat(),
+                    }
+                )
+            is_red = _red_fn(
+                c.allocation_percent, c.start_date, c.end_date, npct, ns, ne
+            )
+            if not c.person_redacted and c.employee_name:
+                _u(notice if is_red else consent, c.employee_name)
+            if c.employee_id and not c.person_redacted:
+                read_ids.add(str(c.employee_id))
+            if w_delta is not None or explicit_c:
+                had_c_diff = True
+                diffs.append(
+                    DI(
+                        label=ttl_n,
+                        work_id=ex_w.id,
+                        kind="work",
+                        change_type="updated",
+                        stage_title=st_t,
+                        before_stage_title=st_t,
+                        after_stage_title=st_t,
+                        before_title=ex_w.title,
+                        after_title=ttl_n,
+                        before=_p_lbl(c.employee_name, c.allocation_percent),
+                        after=_p_lbl(c.employee_name, npct),
+                        before_window=f"{c.start_date}→{c.end_date}",
+                        after_window=f"{ns}→{ne}",
+                        before_assignee_state="redacted"
+                        if c.person_redacted
+                        else "assigned",
+                        after_assignee_state="redacted"
+                        if c.person_redacted
+                        else "assigned",
+                        before_assignee_name=None
+                        if c.person_redacted
+                        else c.employee_name,
+                        after_assignee_name=None
+                        if c.person_redacted
+                        else c.employee_name,
+                        before_allocation_percent=c.allocation_percent,
+                        after_allocation_percent=npct,
+                    )
+                )
+        if not had_c_diff and (w_title_chg or w_win_chg):
+            w_st: Literal["assigned", "unassigned", "redacted"] = (
+                "assigned" if ex_nms else ("redacted" if red_any else "unassigned")
+            )
+            w_nm = " + ".join(ex_nms) if ex_nms else None
+            w_al = (
+                ex_cs[0].allocation_percent
+                if len(ex_cs) == 1 and ex_cs[0].allocation_percent
+                else getattr(ex_w, "allocation_percent", None)
+            )
+            diffs.append(
+                DI(
+                    label=ttl_n,
+                    work_id=ex_w.id,
+                    kind="work",
+                    change_type="updated",
+                    stage_title=st_t,
+                    before_stage_title=st_t,
+                    after_stage_title=st_t,
+                    before_title=ex_w.title,
+                    after_title=ttl_n,
+                    before=f"{ex_w.title}（{ex_w.window_start}→{ex_w.window_end}）",
+                    after=f"{ttl_n}（{wns}→{wne}）",
+                    before_window=f"{ex_w.window_start}→{ex_w.window_end}",
+                    after_window=f"{wns}→{wne}",
+                    before_assignee_state=w_st,
+                    after_assignee_state=w_st,
+                    before_assignee_name=w_nm,
+                    after_assignee_name=w_nm,
+                    before_allocation_percent=w_al,
+                    after_allocation_percent=w_al,
+                )
+            )
+
+    touched_wids: set[UUID] = set()
 
     for wc in b.upsert_works:
         ex_w = w_by_id.get(wc.id) if wc.id is not None else None
@@ -742,6 +887,7 @@ def _propose_active_plan_changes(
             or wc.candidate_id is not None
             or wc.clear_candidate
         ):
+            touched_wids.add(ex_w.id)
             if wc.candidate_id is not None and not wc.clear_candidate:
                 queries.require_visible_candidate(p, db, b.goal_id, wc.candidate_id)
             cands = queries.list_work_candidates(p, db, b.goal_id, ex_w.id)
@@ -845,134 +991,12 @@ def _propose_active_plan_changes(
             )
             continue
 
-        w_delta = (
-            work_shift_days.get(wc.id)
-            if work_shift_days and wc.id is not None
-            else None
-        )
-        wns, wne = (
-            (
-                ex_w.window_start + timedelta(days=w_delta),
-                ex_w.window_end + timedelta(days=w_delta),
-            )
-            if w_delta is not None
-            else (
-                wc.window_start or ex_w.window_start,
-                wc.window_end or ex_w.window_end,
-            )
-        )
-        w_title_chg = bool(wc.title and wc.title != ex_w.title)
-        w_win_chg = (wns, wne) != (ex_w.window_start, ex_w.window_end)
-        if w_win_chg:
-            _check_bounds(wns, wne)
-        if w_title_chg or w_win_chg:
-            wu: dict[str, Any] = {
-                "id": str(ex_w.id),
-                "window_start": wns.isoformat(),
-                "window_end": wne.isoformat(),
-            }
-            if w_title_chg and wc.title:
-                wu["title"] = wc.title
-            wk_upd.append(wu)
-        pid_ex = getattr(ex_w, "parent_work_id", None)
-        st_t = (
-            st_by_id[pid_ex].title
-            if pid_ex is not None and pid_ex in st_by_id
-            else None
-        )
-        had_c_diff = False
-        _red_fn = commit_gate.is_commitment_reduction_or_shortening
-        for c in ex_cs:
-            if not (c.id and c.start_date and c.end_date and c.allocation_percent):
-                continue
-            npct = (
-                wc.allocation_percent
-                if wc.allocation_percent is not None
-                else c.allocation_percent
-            )
-            ns, ne = (
-                (
-                    c.start_date + timedelta(days=w_delta),
-                    c.end_date + timedelta(days=w_delta),
-                )
-                if w_delta is not None
-                else (wc.window_start or c.start_date, wc.window_end or c.end_date)
-            )
-            if (npct, ns, ne) == (c.allocation_percent, c.start_date, c.end_date):
-                continue
-            _check_bounds(ns, ne)
-            had_c_diff = True
-            cm_upd.append(
-                {
-                    "commitment_id": str(c.id),
-                    "allocation_percent": npct,
-                    "start_date": ns.isoformat(),
-                    "end_date": ne.isoformat(),
-                }
-            )
-            is_red = _red_fn(
-                c.allocation_percent, c.start_date, c.end_date, npct, ns, ne
-            )
-            _u(notice if is_red else consent, c.employee_name)
-            if c.employee_id and not c.person_redacted:
-                read_ids.add(str(c.employee_id))
-            diffs.append(
-                DI(
-                    label=wc.title or ex_w.title,
-                    work_id=ex_w.id,
-                    kind="work",
-                    change_type="updated",
-                    stage_title=st_t,
-                    before_stage_title=st_t,
-                    after_stage_title=st_t,
-                    before_title=ex_w.title,
-                    after_title=wc.title or ex_w.title,
-                    before=_p_lbl(c.employee_name, c.allocation_percent),
-                    after=_p_lbl(c.employee_name, npct),
-                    before_window=f"{c.start_date}→{c.end_date}",
-                    after_window=f"{ns}→{ne}",
-                    before_assignee_state="assigned",
-                    after_assignee_state="assigned",
-                    before_assignee_name=c.employee_name,
-                    after_assignee_name=c.employee_name,
-                    before_allocation_percent=c.allocation_percent,
-                    after_allocation_percent=npct,
-                )
-            )
-        if not had_c_diff and (w_title_chg or w_win_chg):
-            ttl_n = wc.title or ex_w.title
-            w_st: Literal["assigned", "unassigned", "redacted"] = (
-                "assigned" if ex_nms else ("redacted" if red_any else "unassigned")
-            )
-            w_nm = " + ".join(ex_nms) if ex_nms else None
-            w_al = (
-                ex_cs[0].allocation_percent
-                if len(ex_cs) == 1 and ex_cs[0].allocation_percent
-                else getattr(ex_w, "allocation_percent", None)
-            )
-            diffs.append(
-                DI(
-                    label=ttl_n,
-                    work_id=ex_w.id,
-                    kind="work",
-                    change_type="updated",
-                    stage_title=st_t,
-                    before_stage_title=st_t,
-                    after_stage_title=st_t,
-                    before_title=ex_w.title,
-                    after_title=ttl_n,
-                    before=f"{ex_w.title}（{ex_w.window_start}→{ex_w.window_end}）",
-                    after=f"{ttl_n}（{wns}→{wne}）",
-                    before_window=f"{ex_w.window_start}→{ex_w.window_end}",
-                    after_window=f"{wns}→{wne}",
-                    before_assignee_state=w_st,
-                    after_assignee_state=w_st,
-                    before_assignee_name=w_nm,
-                    after_assignee_name=w_nm,
-                    before_allocation_percent=w_al,
-                    after_allocation_percent=w_al,
-                )
-            )
+        touched_wids.add(ex_w.id)
+        _apply_ex_work(ex_w, wc)
+
+    for wid_s in st_work_wins:
+        if wid_s not in touched_wids and (ex_w_s := w_by_id.get(wid_s)) is not None:
+            _apply_ex_work(ex_w_s, None)
 
     ts_chg = orig_ts is not None and eff_start is not None and eff_start != orig_ts
     te_chg = eff_end != orig_te
@@ -1830,23 +1854,34 @@ def _compare_plan_schedules(
                 if chosen is not None:
                     for wk in wks:
                         weekly_booked[chosen.employee_id][wk] += alloc
+                    pre_mentors: dict[UUID, int] = {}
+                    for e_id, e_pct, _, _, e_role in queries._work_role_entries(
+                        cast(cm.CollabWork, w)
+                    ):
+                        if e_role == "mentor":
+                            pre_mentors[e_id] = max(pre_mentors.get(e_id, 0), e_pct)
+                    for m_ex, m_ex_p in pre_mentors.items():
+                        for wk in wks:
+                            weekly_booked[m_ex][wk] += m_ex_p
                     mentor_ok = chosen.default_mentor is not None
                     if mentor_ok and chosen.default_mentor is not None:
                         mid = chosen.default_mentor.mentor_employee_id
                         mpct = round(
                             (chosen.default_mentor.mentor_days_per_week or 0.5) * 20
                         )
+                        extra_m = max(0, mpct - pre_mentors.get(mid, 0))
                         if (
-                            max(
+                            extra_m
+                            and max(
                                 (weekly_booked[mid].get(wk, 0) for wk in wks), default=0
                             )
-                            + mpct
+                            + extra_m
                             > max_cap
                         ):
                             mentor_ok = False
-                        else:
+                        elif extra_m:
                             for wk in wks:
-                                weekly_booked[mid][wk] += mpct
+                                weekly_booked[mid][wk] += extra_m
                     sp_patch: dict[str, JsonValue] | None = _cand_spec_patch(
                         chosen, mentor_checked=mentor_ok
                     )
@@ -1988,10 +2023,7 @@ def _compare_plan_schedules(
         mentor_cnt = sum(
             1
             for w in updated.works
-            if not w.is_stage
-            and isinstance(w.draft_spec, dict)
-            and w.draft_spec.get("mentor_checked") is True
-            and w.draft_spec.get("mentor_employee_id")
+            if not w.is_stage and _work_spec_info(w)[2] is not None
         )
         unassigned = sum(
             1

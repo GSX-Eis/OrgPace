@@ -2144,22 +2144,40 @@ def _merge_preserved_draft_spec(
     vis: cp.VisibilityMode | None = None,
     emps: Mapping[UUID, om.Employee] | None = None,
 ) -> dict[str, Any] | None:
+    def _vis_uid(raw: object) -> bool:
+        uid = raw if isinstance(raw, UUID) else _opt_str_uuid(raw)
+        if uid is None:
+            return False
+        if principal is None or vis is None or emps is None:
+            return True
+        return _can(principal, vis, emps.get(uid), False)
+
+    ex_d = ex_spec or {}
+    ex_asgs_list = ex_a if isinstance(ex_a := ex_d.get("assignments"), list) else ()
+    hidden_exec = any(
+        isinstance(r, Mapping)
+        and str(r.get("role_in_work") or "execution") != "mentor"
+        and (eid := _opt_str_uuid(r.get("employee_id"))) is not None
+        and not _vis_uid(eid)
+        for r in ex_asgs_list
+    )
+    hidden_mentor = any(
+        isinstance(r, Mapping)
+        and str(r.get("role_in_work") or "execution") == "mentor"
+        and (eid := _opt_str_uuid(r.get("employee_id"))) is not None
+        and not _vis_uid(eid)
+        for r in ex_asgs_list
+    )
+    cid_ex = _opt_str_uuid(ex_d.get("candidate_id"))
+    mid_ex = _opt_str_uuid(ex_d.get("mentor_employee_id"))
+    hide_cand = (cid_ex is not None and not _vis_uid(cid_ex)) or hidden_exec
+    hide_mentor = (mid_ex is not None and not _vis_uid(mid_ex)) or hidden_mentor
+
     if is_patch:
-        base: dict[str, Any] = dict(ex_spec or {})
-
-        def _vis_uid(raw: object) -> bool:
-            uid = raw if isinstance(raw, UUID) else _opt_str_uuid(raw)
-            if uid is None:
-                return False
-            if principal is None or vis is None or emps is None:
-                return True
-            return _can(principal, vis, emps.get(uid), False)
-
-        cid_ex = _opt_str_uuid(base.get("candidate_id"))
-        mid_ex = _opt_str_uuid(base.get("mentor_employee_id"))
-        hide_cand = cid_ex is not None and not _vis_uid(cid_ex)
-        hide_mentor = mid_ex is not None and not _vis_uid(mid_ex)
+        base: dict[str, Any] = dict(ex_d)
         inc = incoming or {}
+        if hide_cand and inc.get("candidate_id") is not None:
+            raise HTTPException(403, tr("无权查看或排定该计划候选人"))
         if (
             "candidate_id" in inc
             and "assignments" not in inc
@@ -2184,9 +2202,9 @@ def _merge_preserved_draft_spec(
                 continue
             if hide_mentor and (k == "mentor" or k.startswith("mentor_")):
                 continue
-            if k == "assignments" and isinstance(v, list) and not v:
+            if k == "assignments" and isinstance(v, list):
                 ex_asgs = base.get("assignments")
-                kept = (
+                kept_hid = (
                     [
                         r
                         for r in ex_asgs
@@ -2195,8 +2213,27 @@ def _merge_preserved_draft_spec(
                     if isinstance(ex_asgs, list)
                     else []
                 )
-                if kept:
-                    base["assignments"] = kept
+                merged_asgs = kept_hid + [
+                    r
+                    for r in v
+                    if not (
+                        isinstance(r, Mapping)
+                        and (
+                            (
+                                hide_cand
+                                and str(r.get("role_in_work") or "execution")
+                                != "mentor"
+                            )
+                            or (
+                                hide_mentor
+                                and str(r.get("role_in_work") or "execution")
+                                == "mentor"
+                            )
+                        )
+                    )
+                ]
+                if merged_asgs:
+                    base["assignments"] = merged_asgs
                 else:
                     base.pop("assignments", None)
                 continue
@@ -2210,6 +2247,12 @@ def _merge_preserved_draft_spec(
         return None
     out: dict[str, Any] = dict(incoming)
     if ex_spec:
+        if (
+            hide_cand
+            and not out.get("person_redacted")
+            and out.get("candidate_id") is not None
+        ):
+            raise HTTPException(403, tr("无权查看或排定该计划候选人"))
         if out.get("person_redacted"):
             for id_k, pfx in (
                 ("candidate_id", "candidate"),
@@ -2231,6 +2274,24 @@ def _merge_preserved_draft_spec(
                 and isinstance(ex_arr := ex_spec.get(arr_k), list)
             ):
                 out[arr_k] = list(ex_arr)
+        if (
+            hide_cand
+            and not out.get("person_redacted")
+            and isinstance(out.get("assignments"), list)
+        ):
+            kept_hid = [
+                r
+                for r in ex_asgs_list
+                if isinstance(r, Mapping) and not _vis_uid(r.get("employee_id"))
+            ]
+            out["assignments"] = kept_hid + [
+                r
+                for r in out["assignments"]
+                if not (
+                    isinstance(r, Mapping)
+                    and str(r.get("role_in_work") or "execution") != "mentor"
+                )
+            ]
     out.pop("person_redacted", None)
     return out
 
@@ -2277,6 +2338,9 @@ def _upsert_node(
                 data.get("draft_spec")
                 if isinstance(data.get("draft_spec"), Mapping)
                 else None,
+                principal=principal,
+                vis=vis,
+                emps=emps,
             )
         if ex is not None and isinstance(item, WorkUpsertInput):
             pct_chg = (
@@ -4220,8 +4284,12 @@ def _work_role_entries(w: cm.CollabWork) -> list[tuple[UUID, int, date, date, st
         and (mid := _opt_str_uuid(sp.get("mentor_employee_id"))) is not None
         and (mpct := _norm_mentor_pct(sp.get("mentor_days_per_week"))) > 0
     ):
+        rows = [r for r in rows if not (r[0] == mid and r[4] == "mentor")]
         rows.append((mid, mpct, w.window_start, w.window_end, "mentor"))
-    return rows
+    dedup: dict[tuple[UUID, str], tuple[UUID, int, date, date, str]] = {}
+    for r in rows:
+        dedup[(r[0], r[4])] = r
+    return list(dedup.values())
 
 
 def _work_role_wk_map(

@@ -3009,16 +3009,14 @@ def test_nere2622_cb1_cb4_active_extend_days_and_combo_diff() -> None:
         summary="combo",
         upsert_stages=[
             plan_tools.PlanStageChangeInput(
-                id=sid,
-                title="S2B",
-                stage_goal="G2",
-                extend_days=2,
+                id=sid, title="S2B", stage_goal="G2", extend_days=2
             )
         ],
         upsert_works=[plan_tools.PlanWorkChangeInput(id=wid, title="W1B")],
     )
     plan_tools._propose_active_plan_changes(None, pm, dtl, inp_c, cards_c, None)  # type: ignore[arg-type]
-    dc = cast(schemas.PlanChangeCard, cards_c[0]).diffs
+    card = cast(schemas.PlanChangeCard, cards_c[0])
+    dc = card.diffs
     sd = next(x for x in dc if x.kind == "stage")
     wd = next(x for x in dc if x.work_id == wid)
     assert (sd.before_title, sd.after_title) == ("S2", "S2B")
@@ -3028,6 +3026,66 @@ def test_nere2622_cb1_cb4_active_extend_days_and_combo_diff() -> None:
         "W1B",
         "Alice",
     )
+    ops = cast(dict[str, Any], card._plan_patch_payload)["active_ops"]
+    same_work = [x for x in ops["work_updates"] if x["id"] == str(wid)]
+    assert [(x["title"], x["window_end"]) for x in same_work] == [("W1B", "2026-05-01")]
+    assert wd.after_window and wd.after_window.endswith("2026-05-01")
+    assert any(
+        x.work_id == w2id and (x.after_window or "").endswith("2026-05-01")
+        for x in card.diffs
+    )
+
+
+def test_compare_simulation_and_confirmation_agree_on_mentor() -> None:
+    from types import SimpleNamespace as NS
+
+    from app.domains.collab import queries as cq
+
+    mentor, executor = u(), u()
+    day = date(2026, 12, 21)
+    old = {
+        "assignments": [
+            {
+                "employee_id": str(mentor),
+                "role_in_work": "mentor",
+                "allocation_percent": 10,
+            },
+            {
+                "employee_id": str(executor),
+                "role_in_work": "execution",
+                "allocation_percent": 40,
+            },
+        ]
+    }
+
+    def merge(spec: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any] | None:
+        return cq._merge_preserved_draft_spec(spec, patch, is_patch=True)
+
+    def roles(spec: dict[str, Any] | None) -> list[tuple[UUID, int, date, date, str]]:
+        return cq._work_role_entries(
+            cast(
+                cm.CollabWork,
+                NS(
+                    draft_spec=spec,
+                    allocation_percent=40,
+                    window_start=day,
+                    window_end=day,
+                ),
+            )
+        )
+
+    candidate = cast(
+        cq.WorkCandidateOut,
+        NS(employee_id=executor, display_name="Alice", default_mentor=None),
+    )
+    chosen = plan_tools._cand_spec_patch(candidate, mentor_checked=False)
+    sim = merge(merge(old, plan_tools._cand_spec_patch(None)) or {}, chosen)
+    assert roles(sim) == roles(merge(old, chosen))
+    candidate.default_mentor = NS(
+        mentor_employee_id=mentor, mentor_name="Mentor", mentor_days_per_week=0.5
+    )  # type: ignore[assignment]
+    confirmed = roles(merge(old, plan_tools._cand_spec_patch(candidate)))
+    assert sum(row[1] for row in confirmed if row[0] == mentor) == 10
 
 
 def test_nere2622_cb2_cb3_materialized_draft_sync_and_compare_no_double_count(
@@ -3043,7 +3101,12 @@ def test_nere2622_cb2_cb3_materialized_draft_sync_and_compare_no_double_count(
     w3s, w3e = W3.isoformat(), W3_E.isoformat()
     cw_cols = "employee_id week_start other_percent confirmed_by_user_id"
     cw = _ins(
-        db, env.oid, cap.CapacityWeek, cw_cols, (eb2, W3, 0, env.users["admin"][0])
+        db,
+        env.oid,
+        cap.CapacityWeek,
+        cw_cols,
+        (eb2, W3, 0, env.users["admin"][0]),
+        (ea, W3, 50, env.users["admin"][0]),
     )
     wid_1, wid_2, gid_tmp = str(u()), str(u()), str(u())
     bw = {"goal_id": gid_tmp, "deliverable": "", "window_start": w3s, "window_end": w3e}
@@ -3158,8 +3221,33 @@ def test_nere2622_cb2_cb3_materialized_draft_sync_and_compare_no_double_count(
             for i in pv2.invitations
             if i.work_id == w2.id
         ] == [(eb2, 20)]
+        from fastapi import HTTPException
+
+        from app.domains.collab import policy as cp
+
+        with pytest.raises(HTTPException) as hid_exc:
+            queries._merge_preserved_draft_spec(
+                {
+                    "assignments": [
+                        {"employee_id": str(eb2), "role_in_work": "execution"}
+                    ]
+                },
+                {"candidate_id": str(ea)},
+                is_patch=True,
+                principal=own,
+                vis=cp.VisibilityMode.DEPARTMENT_SCOPED,
+                emps={
+                    ea: db.get_one(om.Employee, ea),
+                    eb2: db.get_one(om.Employee, eb2),
+                },
+            )
+        assert hid_exc.value.status_code == 403
     finally:
         db.exec(delete(cm.CollabWork).where(col(cm.CollabWork.goal_id) == gid))
         db.exec(delete(cm.CollabGoal).where(col(cm.CollabGoal.id) == gid))
-        db.exec(delete(cap.CapacityWeek).where(col(cap.CapacityWeek.id) == cw.id))
+        db.exec(
+            delete(cap.CapacityWeek).where(
+                col(cap.CapacityWeek.id).in_([r.id for r in cw])
+            )
+        )
         db.commit()
