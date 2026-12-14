@@ -461,7 +461,8 @@ def _work_spec_info(
         if sp.get("mentor_checked") and isinstance(sp.get("mentor_name"), str)
         else (
             str(vis_mentor["employee_name"])
-            if vis_mentor is not None and sp.get("mentor_checked") is not False
+            if vis_mentor is not None
+            and isinstance(vis_mentor.get("employee_name"), str)
             else None
         )
     )
@@ -556,6 +557,7 @@ def _propose_active_plan_changes(
         return tr("{who}，{days}", who=who, days=dl) if who else dl
 
     st_work_wins: dict[UUID, tuple[date, date]] = {}
+    collapsed_wids: set[UUID] = set()
     st_titles_new: dict[UUID, str] = {}
     for sc in b.upsert_stages:
         if not (ex_s := _st(sc.id, sc.stage_index)) or not ex_s.id:
@@ -632,6 +634,54 @@ def _propose_active_plan_changes(
             if (wns, wne) != (w.window_start, w.window_end):
                 _check_bounds(wns, wne)
                 st_work_wins[w.id] = (wns, wne)
+                if ds != de and (w.window_start > ne or w.window_end < ns):
+                    collapsed_wids.add(w.id)
+
+    def _resolve_ex_win(
+        ex_w: Any, wc: PlanWorkChangeInput | None
+    ) -> tuple[date, date, int | None]:
+        w_delta = work_shift_days.get(ex_w.id) if work_shift_days else None
+        st_w = st_work_wins.get(ex_w.id)
+        if w_delta is not None:
+            return (
+                ex_w.window_start + timedelta(days=w_delta),
+                ex_w.window_end + timedelta(days=w_delta),
+                w_delta,
+            )
+        return (
+            wc.window_start
+            if wc and wc.window_start is not None
+            else (st_w[0] if st_w else ex_w.window_start),
+            wc.window_end
+            if wc and wc.window_end is not None
+            else (st_w[1] if st_w else ex_w.window_end),
+            None,
+        )
+
+    def _notify_kept_cmt(
+        c: Any, ex_w: Any, ws: date, we: date, w_win_chg: bool, default_notice: bool
+    ) -> None:
+        if not (not c.person_redacted and c.employee_name):
+            return
+        if c.employee_id:
+            read_ids.add(str(c.employee_id))
+        if w_win_chg and c.start_date and c.end_date and c.allocation_percent:
+            tgt_k = commit_gate._active_cmt_target(
+                cast(cm.CollabCommitment, c), cast(cm.CollabWork, ex_w), ws, we, {}
+            )
+            if tgt_k is not None and (tgt_k[1], tgt_k[2]) != (c.start_date, c.end_date):
+                is_r = commit_gate.is_commitment_reduction_or_shortening(
+                    c.allocation_percent,
+                    c.start_date,
+                    c.end_date,
+                    tgt_k[0],
+                    tgt_k[1],
+                    tgt_k[2],
+                )
+                _u(notice if is_r else consent, c.employee_name)
+                return
+        if default_notice:
+            _u(notice, c.employee_name)
 
     def _apply_ex_work(ex_w: Any, wc: PlanWorkChangeInput | None) -> None:
         hl.append(str(ex_w.id))
@@ -644,30 +694,19 @@ def _propose_active_plan_changes(
             c.employee_name for c in ex_cs if c.employee_name and not c.person_redacted
         ]
         red_any = any(c.person_redacted for c in ex_cs)
-        w_delta = work_shift_days.get(ex_w.id) if work_shift_days else None
-        st_w = st_work_wins.get(ex_w.id)
-        if w_delta is not None:
-            wns, wne = (
-                ex_w.window_start + timedelta(days=w_delta),
-                ex_w.window_end + timedelta(days=w_delta),
-            )
-        else:
-            wns = (
-                wc.window_start
-                if wc and wc.window_start is not None
-                else (st_w[0] if st_w else ex_w.window_start)
-            )
-            wne = (
-                wc.window_end
-                if wc and wc.window_end is not None
-                else (st_w[1] if st_w else ex_w.window_end)
-            )
+        wns, wne, w_delta = _resolve_ex_win(ex_w, wc)
         w_title = wc.title if wc else None
         w_pct = wc.allocation_percent if wc else None
         w_title_chg = bool(w_title and w_title != ex_w.title)
         w_win_chg = (wns, wne) != (ex_w.window_start, ex_w.window_end)
         if w_win_chg:
             _check_bounds(wns, wne)
+        explicit_win = wc is not None and (
+            wc.window_start is not None or wc.window_end is not None
+        )
+        is_collapsed = (
+            ex_w.id in collapsed_wids and w_delta is None and not explicit_win
+        )
         if w_title_chg or w_win_chg:
             wu: dict[str, Any] = {
                 "id": str(ex_w.id),
@@ -676,6 +715,8 @@ def _propose_active_plan_changes(
             }
             if w_title_chg and w_title:
                 wu["title"] = w_title
+            if is_collapsed:
+                wu["stage_collapsed"] = True
             wk_upd.append(wu)
         pid_ex = getattr(ex_w, "parent_work_id", None)
         st_t = (
@@ -713,6 +754,7 @@ def _propose_active_plan_changes(
                     wns,
                     wne,
                     {},
+                    stage_collapsed=is_collapsed,
                 )
                 if tgt is None:
                     if c.id is not None:
@@ -930,10 +972,20 @@ def _propose_active_plan_changes(
                         avail[0] if avail else None,
                     )
             pct = wc.allocation_percent or ex_w.allocation_percent or 40
-            ws, we = (
-                wc.window_start or ex_w.window_start,
-                wc.window_end or ex_w.window_end,
-            )
+            ws, we, _ = _resolve_ex_win(ex_w, wc)
+            w_title_chg = bool(wc.title and wc.title != ex_w.title)
+            w_win_chg = (ws, we) != (ex_w.window_start, ex_w.window_end)
+            if w_win_chg:
+                _check_bounds(ws, we)
+            if w_title_chg or w_win_chg:
+                wu_a: dict[str, Any] = {
+                    "id": str(ex_w.id),
+                    "window_start": ws.isoformat(),
+                    "window_end": we.isoformat(),
+                }
+                if w_title_chg and wc.title:
+                    wu_a["title"] = wc.title
+                wk_upd.append(wu_a)
             if wc.add_assignee:
                 if chosen is None:
                     raise HTTPException(422, tr("当前没有其他可增派的候选人"))
@@ -942,10 +994,7 @@ def _propose_active_plan_changes(
                 _u(consent, chosen.display_name)
                 read_ids.add(str(chosen.employee_id))
                 for c in ex_cs:
-                    if not c.person_redacted and c.employee_name:
-                        if c.employee_id:
-                            read_ids.add(str(c.employee_id))
-                        _u(notice, c.employee_name)
+                    _notify_kept_cmt(c, ex_w, ws, we, w_win_chg, True)
                 albl = tr(
                     "{before} + {name}（{days}）",
                     before=blbl,
@@ -970,8 +1019,7 @@ def _propose_active_plan_changes(
                                 rep_emp_ids.append(c.employee_id)
                     elif not c.person_redacted and c.employee_name:
                         kept_nms.append(c.employee_name)
-                        if c.employee_id:
-                            read_ids.add(str(c.employee_id))
+                        _notify_kept_cmt(c, ex_w, ws, we, w_win_chg, False)
                 if removed_ids:
                     ch_kinds.add("replace_person" if chosen else "remove_person")
                 elif chosen:
@@ -998,14 +1046,29 @@ def _propose_active_plan_changes(
                     if kept_nms
                     else tr("缺人")
                 )
+            pid_ex_a = getattr(ex_w, "parent_work_id", None)
+            st_t_a = (
+                st_titles_new.get(pid_ex_a) or st_by_id[pid_ex_a].title
+                if isinstance(pid_ex_a, UUID) and pid_ex_a in st_by_id
+                else None
+            )
             diffs.append(
                 DI(
-                    label=ex_w.title,
+                    label=wc.title or ex_w.title,
                     work_id=ex_w.id,
                     kind="summary",
                     change_type="updated",
+                    stage_title=st_t_a,
+                    before_stage_title=st_t_a,
+                    after_stage_title=st_t_a,
+                    before_title=ex_w.title if w_title_chg else None,
+                    after_title=wc.title if w_title_chg else None,
                     before=blbl,
                     after=albl,
+                    before_window=f"{ex_w.window_start}→{ex_w.window_end}"
+                    if w_win_chg
+                    else None,
+                    after_window=f"{ws}→{we}" if w_win_chg else None,
                 )
             )
             continue
@@ -1879,9 +1942,6 @@ def _compare_plan_schedules(
                     ):
                         if e_role == "mentor":
                             pre_mentors[e_id] = max(pre_mentors.get(e_id, 0), e_pct)
-                    for m_ex, m_ex_p in pre_mentors.items():
-                        for wk in wks:
-                            weekly_booked[m_ex][wk] += m_ex_p
                     mentor_ok = chosen.default_mentor is not None
                     if mentor_ok and chosen.default_mentor is not None:
                         mid = chosen.default_mentor.mentor_employee_id

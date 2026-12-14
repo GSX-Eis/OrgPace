@@ -2934,7 +2934,9 @@ def test_plan_work_change_rejects_internal_shift_days() -> None:
         plan_tools.PlanWorkChangeInput.model_validate({"id": str(u()), "shift_days": 7})
 
 
-def test_nere2622_cb1_cb4_active_extend_days_and_combo_diff() -> None:
+def test_nere2622_cb1_cb4_active_extend_days_and_combo_diff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """NERE-2622 CB1/CB4: extend_days keeps work start & notice; combo & rename diffs."""
     from types import SimpleNamespace as NS
 
@@ -3101,6 +3103,72 @@ def test_nere2622_cb1_cb4_active_extend_days_and_combo_diff() -> None:
         dwl.after_assignee_name,
     ) == ([], ["Alice"], "unassigned", None)
 
+    bob = NS(employee_id=u(), display_name="Bob", blocked_over_100=False)
+    monkeypatch.setattr(plan_tools.queries, "require_visible_candidate", lambda *_: bob)
+    monkeypatch.setattr(
+        plan_tools.queries, "list_work_candidates", lambda *_: NS(candidates=[bob])
+    )
+    cards_add: list[schemas.Message] = []
+    change_add = inp_c.model_copy(
+        update={
+            "upsert_works": [
+                plan_tools.PlanWorkChangeInput(
+                    id=wid, candidate_id=bob.employee_id, add_assignee=True
+                )
+            ]
+        }
+    )
+    plan_tools._propose_active_plan_changes(None, pm, dtl, change_add, cards_add, None)  # type: ignore[arg-type]
+    card_add = cast(schemas.PlanChangeCard, cards_add[0])
+    ops_add = cast(dict[str, Any], card_add._plan_patch_payload)["active_ops"]
+    assert [
+        x["window_end"] for x in ops_add["work_updates"] if x["id"] == str(wid)
+    ] == ["2026-05-01"]
+    assert any(
+        x.work_id == wid and (x.after_window or "").endswith("2026-05-01")
+        for x in card_add.diffs
+    )
+
+    w_early.window_end = c_early.end_date = ss
+    cards_one: list[schemas.Message] = []
+    change_one = inp_c.model_copy(
+        update={
+            "upsert_works": [],
+            "upsert_stages": [
+                plan_tools.PlanStageChangeInput(id=sid, window_start=d(4, 24))
+            ],
+        }
+    )
+    plan_tools._propose_active_plan_changes(
+        None, pm, dtl_l, change_one, cards_one, None
+    )  # type: ignore[arg-type]
+    card_one = cast(schemas.PlanChangeCard, cards_one[0])
+    diff_one = next(x for x in card_one.diffs if x.work_id == wid)
+    assert (card_one.consent_people, card_one.notice_only_people) == ([], ["Alice"])
+    assert (diff_one.after_assignee_state, diff_one.after_assignee_name) == (
+        "unassigned",
+        None,
+    )
+    cards_sh: list[schemas.Message] = []
+    plan_tools._propose_active_plan_changes(
+        None,
+        pm,
+        dtl_l,
+        plan_tools.ProposePlanChangesInput(
+            action="propose_plan_changes",
+            goal_id=gid,
+            summary="explicit1d",
+            upsert_works=[
+                plan_tools.PlanWorkChangeInput(
+                    id=wid, window_start=d(4, 24), window_end=d(4, 24)
+                )
+            ],
+        ),
+        cards_sh,
+        None,
+    )  # type: ignore[arg-type]
+    assert cast(schemas.PlanChangeCard, cards_sh[0]).consent_people == ["Alice"]
+
 
 def test_compare_simulation_and_confirmation_agree_on_mentor() -> None:
     from types import SimpleNamespace as NS
@@ -3155,7 +3223,7 @@ def test_compare_simulation_and_confirmation_agree_on_mentor() -> None:
 
 
 def test_nere2622_cb2_cb3_materialized_draft_sync_and_compare_no_double_count(
-    db: Session, env: _Env
+    db: Session, env: _Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """NERE-2622 CB2/CB3: single assignment truth & real DB compare no double-count."""
     from app.domains.collab import queries
@@ -3229,6 +3297,43 @@ def test_nere2622_cb2_cb3_materialized_draft_sync_and_compare_no_double_count(
             for o in cr["options"]
         )
 
+        original = queries.list_work_candidates
+
+        def only_candidate(
+            p: Any, session: Any, goal_id: Any, work_id: Any, **kw: Any
+        ) -> Any:
+            result = original(p, session, goal_id, work_id, **kw)
+            selected = {w1.id: eb2, w2.id: ea}[work_id]
+            return result.model_copy(
+                update={
+                    "candidates": [
+                        c for c in result.candidates if c.employee_id == selected
+                    ]
+                }
+            )
+
+        with db.begin_nested() as sp, monkeypatch.context() as mp:
+            row = db.get_one(cm.CollabWork, w2.id)
+            row.allocation_percent = 10
+            db.flush()
+            mp.setattr(queries, "list_work_candidates", only_candidate)
+            out = tools.call(
+                db,
+                adm,
+                store.get_or_create_goal_session(db, adm, gid),
+                [],
+                "plan_canvas_ai",
+                {"action": "compare_plan_schedules", "goal_id": str(gid)},
+            )
+            assert isinstance(out, dict)
+            balanced = next(o for o in out["options"] if o["key"] == "balanced")
+            assert (
+                balanced["unassigned_count"],
+                balanced["peak_load_percent"],
+            ) == (0, 70)
+            assert balanced["mentor_pair_count"] == 1
+            sp.rollback()
+
         cs: list[schemas.Message] = []
         up = {
             "id": str(w1.id),
@@ -3291,23 +3396,66 @@ def test_nere2622_cb2_cb3_materialized_draft_sync_and_compare_no_double_count(
 
         from app.domains.collab import policy as cp
 
-        with pytest.raises(HTTPException) as hid_exc:
-            queries._merge_preserved_draft_spec(
+        hid_spec = {
+            "candidate_id": str(eb2),
+            "mentor_employee_id": str(eb1),
+            "mentor_checked": True,
+            "assignments": [
+                {
+                    "employee_id": str(eb2),
+                    "role_in_work": "execution",
+                    "allocation_percent": 40,
+                },
+                {
+                    "employee_id": str(eb1),
+                    "role_in_work": "mentor",
+                    "allocation_percent": 10,
+                },
+            ],
+        }
+        emps_h = {
+            ea: db.get_one(om.Employee, ea),
+            eb1: db.get_one(om.Employee, eb1),
+            eb2: db.get_one(om.Employee, eb2),
+        }
+        for bad_inc, patch_flag in (
+            ({"candidate_id": str(ea)}, True),
+            ({"candidate_id": str(ea)}, False),
+            ({"mentor_employee_id": str(ea)}, False),
+            (
                 {
                     "assignments": [
-                        {"employee_id": str(eb2), "role_in_work": "execution"}
+                        {"employee_id": str(ea), "role_in_work": "execution"}
                     ]
                 },
-                {"candidate_id": str(ea)},
-                is_patch=True,
+                False,
+            ),
+        ):
+            with pytest.raises(HTTPException) as hid_exc:
+                queries._merge_preserved_draft_spec(
+                    hid_spec,
+                    bad_inc,
+                    is_patch=patch_flag,
+                    principal=own,
+                    vis=cp.VisibilityMode.DEPARTMENT_SCOPED,
+                    emps=emps_h,
+                )
+            assert hid_exc.value.status_code == 403
+        for keep_inc in (None, {}, {"note": "edit"}):
+            kept_res = queries._merge_preserved_draft_spec(
+                hid_spec,
+                keep_inc,
+                is_patch=False,
                 principal=own,
                 vis=cp.VisibilityMode.DEPARTMENT_SCOPED,
-                emps={
-                    ea: db.get_one(om.Employee, ea),
-                    eb2: db.get_one(om.Employee, eb2),
-                },
+                emps=emps_h,
             )
-        assert hid_exc.value.status_code == 403
+            assert kept_res is not None
+            assert kept_res.get("candidate_id") == str(eb2)
+            assert kept_res.get("mentor_employee_id") == str(eb1)
+            assert {
+                (r["employee_id"], r["role_in_work"]) for r in kept_res["assignments"]
+            } == {(str(eb2), "execution"), (str(eb1), "mentor")}
     finally:
         db.exec(delete(cm.CollabWork).where(col(cm.CollabWork.goal_id) == gid))
         db.exec(delete(cm.CollabGoal).where(col(cm.CollabGoal.id) == gid))

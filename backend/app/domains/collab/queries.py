@@ -2156,7 +2156,7 @@ def _merge_preserved_draft_spec(
     ex_asgs_list = ex_a if isinstance(ex_a := ex_d.get("assignments"), list) else ()
     cid_ex = _opt_str_uuid(ex_d.get("candidate_id"))
     mid_ex = _opt_str_uuid(ex_d.get("mentor_employee_id"))
-    hidden_exec_ids = {
+    orig_exec_ids = {
         eid
         for eid in (
             cid_ex,
@@ -2167,27 +2167,81 @@ def _merge_preserved_draft_spec(
                 and str(r.get("role_in_work") or "execution") != "mentor"
             ),
         )
-        if eid is not None and not _vis_uid(eid)
+        if eid is not None
     }
-    hidden_mentor = any(
-        isinstance(r, Mapping)
-        and str(r.get("role_in_work") or "execution") == "mentor"
-        and (eid := _opt_str_uuid(r.get("employee_id"))) is not None
-        and not _vis_uid(eid)
-        for r in ex_asgs_list
-    )
+    orig_mentor_ids = {
+        eid
+        for eid in (
+            mid_ex,
+            *(
+                _opt_str_uuid(r.get("employee_id"))
+                for r in ex_asgs_list
+                if isinstance(r, Mapping)
+                and str(r.get("role_in_work") or "execution") == "mentor"
+            ),
+        )
+        if eid is not None
+    }
+    hidden_exec_ids = {eid for eid in orig_exec_ids if not _vis_uid(eid)}
+    hidden_mentor_ids = {eid for eid in orig_mentor_ids if not _vis_uid(eid)}
     hide_cand = bool(hidden_exec_ids)
-    hide_mentor = (mid_ex is not None and not _vis_uid(mid_ex)) or hidden_mentor
+    hide_mentor = bool(hidden_mentor_ids)
+    kept_hid = [
+        dict(r)
+        for r in ex_asgs_list
+        if isinstance(r, Mapping)
+        and (
+            (
+                str(r.get("role_in_work") or "execution") != "mentor"
+                and (eid := _opt_str_uuid(r.get("employee_id"))) is not None
+                and eid in hidden_exec_ids
+            )
+            or (
+                str(r.get("role_in_work") or "execution") == "mentor"
+                and (eid := _opt_str_uuid(r.get("employee_id"))) is not None
+                and eid in hidden_mentor_ids
+            )
+        )
+    ]
+
+    if isinstance(incoming, Mapping) and not incoming.get("person_redacted"):
+        if (
+            hide_cand
+            and (inc_cid := _opt_str_uuid(incoming.get("candidate_id"))) is not None
+            and inc_cid not in orig_exec_ids
+        ):
+            raise HTTPException(403, tr("无权查看或排定该计划候选人"))
+        if (
+            hide_mentor
+            and (inc_mid := _opt_str_uuid(incoming.get("mentor_employee_id")))
+            is not None
+            and inc_mid not in orig_mentor_ids
+        ):
+            raise HTTPException(403, tr("无权查看或排定该计划候选人"))
+        if isinstance(inc_asgs := incoming.get("assignments"), list):
+            for r in inc_asgs:
+                if not isinstance(r, Mapping) or r.get("person_redacted"):
+                    continue
+                r_eid = _opt_str_uuid(r.get("employee_id"))
+                if r_eid is None:
+                    continue
+                is_m = str(r.get("role_in_work") or "execution") == "mentor"
+                if (not is_m and hide_cand and r_eid not in orig_exec_ids) or (
+                    is_m and hide_mentor and r_eid not in orig_mentor_ids
+                ):
+                    raise HTTPException(403, tr("无权查看或排定该计划候选人"))
+
+    def _drop_hidden_role(r: object, drop_red: bool = False) -> bool:
+        if not isinstance(r, Mapping):
+            return False
+        if drop_red and r.get("person_redacted"):
+            return True
+        is_m = str(r.get("role_in_work") or "execution") == "mentor"
+        return (hide_cand and not is_m) or (hide_mentor and is_m)
 
     if is_patch:
         base: dict[str, Any] = dict(ex_d)
         inc = incoming or {}
-        if (
-            hide_cand
-            and (inc_cid := _opt_str_uuid(inc.get("candidate_id"))) is not None
-            and inc_cid not in hidden_exec_ids
-        ):
-            raise HTTPException(403, tr("无权查看或排定该计划候选人"))
         if (
             "candidate_id" in inc
             and "assignments" not in inc
@@ -2213,34 +2267,8 @@ def _merge_preserved_draft_spec(
             if hide_mentor and (k == "mentor" or k.startswith("mentor_")):
                 continue
             if k == "assignments" and isinstance(v, list):
-                ex_asgs = base.get("assignments")
-                kept_hid = (
-                    [
-                        r
-                        for r in ex_asgs
-                        if isinstance(r, Mapping) and not _vis_uid(r.get("employee_id"))
-                    ]
-                    if isinstance(ex_asgs, list)
-                    else []
-                )
-                merged_asgs = kept_hid + [
-                    r
-                    for r in v
-                    if not (
-                        isinstance(r, Mapping)
-                        and (
-                            (
-                                hide_cand
-                                and str(r.get("role_in_work") or "execution")
-                                != "mentor"
-                            )
-                            or (
-                                hide_mentor
-                                and str(r.get("role_in_work") or "execution")
-                                == "mentor"
-                            )
-                        )
-                    )
+                merged_asgs = list(kept_hid) + [
+                    r for r in v if not _drop_hidden_role(r)
                 ]
                 if merged_asgs:
                     base["assignments"] = merged_asgs
@@ -2253,17 +2281,10 @@ def _merge_preserved_draft_spec(
                 base[k] = v
         base.pop("person_redacted", None)
         return base or None
-    if incoming is None:
+    if incoming is None and not (hide_cand or hide_mentor):
         return None
-    out: dict[str, Any] = dict(incoming)
+    out: dict[str, Any] = dict(incoming) if incoming is not None else {}
     if ex_spec:
-        if (
-            hide_cand
-            and not out.get("person_redacted")
-            and (out_cid := _opt_str_uuid(out.get("candidate_id"))) is not None
-            and out_cid not in hidden_exec_ids
-        ):
-            raise HTTPException(403, tr("无权查看或排定该计划候选人"))
         if out.get("person_redacted"):
             for id_k, pfx in (
                 ("candidate_id", "candidate"),
@@ -2285,24 +2306,22 @@ def _merge_preserved_draft_spec(
                 and isinstance(ex_arr := ex_spec.get(arr_k), list)
             ):
                 out[arr_k] = list(ex_arr)
-        if (
-            hide_cand
-            and not out.get("person_redacted")
-            and isinstance(out.get("assignments"), list)
-        ):
-            kept_hid = [
-                r
-                for r in ex_asgs_list
-                if isinstance(r, Mapping) and not _vis_uid(r.get("employee_id"))
-            ]
-            out["assignments"] = kept_hid + [
-                r
-                for r in out["assignments"]
-                if not (
-                    isinstance(r, Mapping)
-                    and str(r.get("role_in_work") or "execution") != "mentor"
-                )
-            ]
+        if hide_cand and cid_ex is not None and cid_ex in hidden_exec_ids:
+            for k, v in ex_d.items():
+                if k == "candidate" or k.startswith("candidate_"):
+                    out[k] = v
+        if hide_mentor and mid_ex is not None and mid_ex in hidden_mentor_ids:
+            for k, v in ex_d.items():
+                if k == "mentor" or k.startswith("mentor_"):
+                    out[k] = v
+        if kept_hid:
+            cur_a = out.get("assignments")
+            vis_tail = (
+                [r for r in cur_a if not _drop_hidden_role(r, drop_red=True)]
+                if isinstance(cur_a, list)
+                else []
+            )
+            out["assignments"] = list(kept_hid) + vis_tail
     out.pop("person_redacted", None)
     return out
 

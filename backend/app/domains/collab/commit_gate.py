@@ -2460,11 +2460,15 @@ def _active_cmt_target(
     ns: date,
     ne: date,
     cu_map: Mapping[UUID, tuple[int, date, date]],
+    *,
+    stage_collapsed: bool = False,
 ) -> tuple[int, date, date] | None:
     if c.id in cu_map:
         return cu_map[c.id]
     ds, de = (ns - wr.window_start).days, (ne - wr.window_end).days
     cs, ce = max(c.start_date, ns), min(c.end_date, ne)
+    if stage_collapsed and ce < cs:
+        return None
     if ns >= wr.window_start and ne <= wr.window_end:
         return (c.allocation_percent, cs, ce) if ce >= cs else None
     if ds == de:
@@ -2682,11 +2686,24 @@ def apply_active_plan_changes(
     red_w: dict[UUID, list[Any]] = {}
     def_w: dict[UUID, list[Any]] = {}
     _red_chk = is_commitment_reduction_or_shortening
-    for _, wr, ns, ne in wk_upds:
+    st_collapsed_wins = {
+        r.id: (ns, ne)
+        for _, r, ns, ne in st_upds
+        if (ns - r.window_start).days != (ne - r.window_end).days
+    }
+    for item_w, wr, ns, ne in wk_upds:
+        p_st = wr.parent_work_id
+        st_win = st_collapsed_wins.get(p_st) if p_st is not None else None
+        is_collapsed = bool(item_w.get("stage_collapsed")) or (
+            st_win is not None
+            and (wr.window_start > st_win[1] or wr.window_end < st_win[0])
+        )
         for c in cmts_by_w.get(wr.id, ()):
             if (ns, ne) == (wr.window_start, wr.window_end) and c.id not in cu_map:
                 continue
-            tgt = _active_cmt_target(c, wr, ns, ne, cu_map)
+            tgt = _active_cmt_target(
+                c, wr, ns, ne, cu_map, stage_collapsed=is_collapsed
+            )
             if tgt is None:
                 red_w.setdefault(wr.id, []).append((c, 0, c.start_date, c.end_date))
                 continue

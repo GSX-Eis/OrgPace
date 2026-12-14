@@ -1099,10 +1099,40 @@ def test_c1_to_c6_stage_patch_legacy_and_bot_drafts(
             == 422
         )
         assert pt({"delete_work_ids": [str(sid)]}).status_code == 422
-        clr = pt({"upsert_works": [wk | {"draft_spec": None}]})
+        clr_hid = pt({"upsert_works": [wk | {"draft_spec": None}]})
+        assert (
+            clr_hid.status_code == 200
+            and (
+                next(x for x in clr_hid.json()["works"] if x["id"] == str(wid))[
+                    "draft_spec"
+                ]
+                or {}
+            ).get("person_redacted")
+            is True
+        )
+        pt(
+            {
+                "upsert_works": [
+                    base
+                    | {
+                        "id": str(c_id),
+                        "parent_work_id": str(wid),
+                        "draft_spec": {"candidate_id": ea},
+                    }
+                ]
+            }
+        )
+        clr = pt(
+            {
+                "upsert_works": [
+                    base
+                    | {"id": str(c_id), "parent_work_id": str(wid), "draft_spec": None}
+                ]
+            }
+        )
         assert (
             clr.status_code == 200
-            and next(x for x in clr.json()["works"] if x["id"] == str(wid))[
+            and next(x for x in clr.json()["works"] if x["id"] == str(c_id))[
                 "draft_spec"
             ]
             is None
