@@ -5441,7 +5441,7 @@ def get_inbox_patch_invitation(
     except commit_gate.CollabNotFound:
         return None
     oid, vis = principal.org_id, _setup(principal, session, None)
-    emps, u_map = _people(session, oid)
+    emps, _ = _people(session, oid)
     goal = (
         session.exec(
             select(cm.CollabGoal).where(
@@ -5537,7 +5537,6 @@ def get_inbox_patch_invitation(
     is_self = cm.ApprovalRole.SELF_CONSENT in my_roles
     is_mgr = cm.ApprovalRole.MANAGER_OF_PERSON in my_roles
     is_goal_owner = cm.ApprovalRole.GOAL_OWNER in my_roles
-    gp_goal = goal is not None and can_manage_goal(principal, goal, u_map)
 
     items: list[InboxCollabInvitationItem] = []
     my_wks: dict[date, int] = defaultdict(int)
@@ -5685,6 +5684,7 @@ def get_inbox_patch_invitation(
             for r in diff_rows
         )
     )
+    seen_red_wids: set[str] = set()
     for row in diff_rows:
         cid_x = str(row.get("commitment_id") or "")
         eid_x = _opt_str_uuid(row.get("employee_id"))
@@ -5724,9 +5724,14 @@ def get_inbox_patch_invitation(
                     continue
             red_x, subj_x = False, _vis_name(eid_x)
         else:
-            can_u = emp_c is not None and _can(principal, vis, emp_c, gp_goal)
+            can_u = emp_c is not None and _can(principal, vis, emp_c, False)
             red_x = not can_u
             subj_x = emp_c.display_name if (can_u and emp_c is not None) else None
+        if red_x:
+            rk_w = str(wid_x or row.get("work_id") or "")
+            if rk_w in seen_red_wids:
+                continue
+            seen_red_wids.add(rk_w)
         wk_row = w_map.get(wid_x) if wid_x else None
         st_idx, st_ttl, st_goal, st_start, st_end = (
             st_map.get(wid_x, (None, None, None, None, None))
@@ -5740,6 +5745,24 @@ def get_inbox_patch_invitation(
                 goal.target_start,
                 goal.target_end,
             )
+        w_ttl = str(row.get("work_title") or "") or (
+            wk_row.title if wk_row else tr("协作工作")
+        )
+        if red_x:
+            items.append(
+                InboxCollabInvitationItem(
+                    work_id=wid_x,
+                    work_title=w_ttl,
+                    stage_index=st_idx,
+                    stage_title=st_ttl,
+                    stage_goal=st_goal or None,
+                    stage_start=st_start,
+                    stage_end=st_end,
+                    role_in_work="execution",
+                    person_redacted=True,
+                )
+            )
+            continue
         sd_x, ed_x, pct_x = a_snap
         m_info = mentors_by_w.get(wid_x) if (wid_x and role_x != "mentor") else None
         m_emp = emps.get(m_info[0]) if m_info else None
@@ -5749,8 +5772,7 @@ def get_inbox_patch_invitation(
         items.append(
             InboxCollabInvitationItem(
                 work_id=wid_x,
-                work_title=str(row.get("work_title") or "")
-                or (wk_row.title if wk_row else tr("协作工作")),
+                work_title=w_ttl,
                 stage_index=st_idx,
                 stage_title=st_ttl,
                 stage_goal=st_goal or None,
@@ -5768,8 +5790,8 @@ def get_inbox_patch_invitation(
                     m_info[1] if (m_info is not None and m_vis) else None
                 ),
                 mentee_name=_vis_name(me_eid) if me_eid else None,
-                subject_employee_name=None if red_x else subj_x,
-                person_redacted=red_x,
+                subject_employee_name=subj_x,
+                person_redacted=False,
             )
         )
         if is_own:

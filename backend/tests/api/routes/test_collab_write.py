@@ -2004,3 +2004,118 @@ def test_cb6_legacy_committed_without_diff_omits_unreliable_comparison(
             patch_codec.decode_patch(
                 [{"op": "patch_meta", "committed_diff": [bad_row]}]
             )
+
+
+def test_cb6_committed_replacement_keeps_cancelled_baseline(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    from app.authz.principal import Principal
+    from app.domains.collab import commit_gate
+
+    with _inv_goal_ctx(env, client, db) as (gid, wid, cid, pids, _, read):
+        goal = db.get(cm.CollabGoal, UUID(gid))
+        assert goal is not None
+        goal.status = cm.GoalStatus.ACTIVE
+        db.add(goal)
+        db.commit()
+        mgr = Principal(
+            ActorKind.USER,
+            env.oid,
+            env.uid["mgr_b"],
+            env.eid["mgr_b"],
+            False,
+            frozenset({env.db_}),
+        )
+        _, [patch], _ = commit_gate.apply_active_plan_changes(
+            mgr,
+            db,
+            goal.id,
+            {
+                "cancel_commitment_ids": [str(cid)],
+                "add_commitments": [
+                    {
+                        "work_id": wid,
+                        "employee_id": str(env.eid["emp_b2"]),
+                        "allocation_percent": 50,
+                        "replaces_commitment_id": str(cid),
+                    }
+                ],
+            },
+        )
+        pids.append(patch.id)
+        pid = str(patch.id)
+        db.commit()
+        before = read(pid)
+        _approve_b2(client, env, pid)
+        after = read(pid)
+        assert (before["current_percent"], before["after_percent"]) == (60, 70)
+        assert (after["current_percent"], after["after_percent"]) == (60, 70)
+
+
+def test_cb6_committed_temp_id_is_counted_once(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    with _inv_goal_ctx(env, client, db) as (gid, _, _, _, propose, read):
+        wid = str(u())
+        insert = {
+            "op": "add_work",
+            "work": {
+                "work_id": wid,
+                "goal_id": gid,
+                "title": "补充联调",
+                "deliverable": "",
+                "window_start": W1.isoformat(),
+                "window_end": W1_E.isoformat(),
+                "allocation_percent": 10,
+            },
+        }
+        assign = _reuse_op(u(), env.eid["emp_b2"], wid, 10)
+        assign["commitment"]["commitment_id"] = "tmp-c1"
+        pid = propose([insert, assign])
+        before = read(pid)
+        _approve_b2(client, env, pid)
+        after = read(pid)
+        assert (before["current_percent"], before["after_percent"]) == (60, 70)
+        assert (after["current_percent"], after["after_percent"]) == (60, 70)
+
+
+def test_cb5_redacted_participant_dedups_work_and_clears_personal_fields(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    r_set = _q(db, CS, org_id=env.oid)[0]
+    prev_vis = r_set.visibility_mode
+    r_set.visibility_mode = cap.VisibilityMode.DEPARTMENT_SCOPED
+    db.commit()
+    try:
+        for k in ("emp_a", "owner"):
+            db.add(
+                CWk(
+                    org_id=env.oid,
+                    employee_id=env.eid[k],
+                    week_start=W1,
+                    other_percent=20,
+                    confirmed_by_user_id=env.uid["admin"],
+                )
+            )
+        with _inv_goal_ctx(env, client, db) as (_g, wid, _, _, mk_patch, ib_det):
+            op1 = _reuse_op(u(), env.eid["emp_a"], wid, 20)
+            op2 = _reuse_op(u(), env.eid["owner"], wid, 10)
+            op2["commitment"]["role_in_work"] = "mentor"
+            card = ib_det(mk_patch([op1, op2], role="admin"), "mgr_b")
+            (row,) = card["items"]
+            assert row["person_redacted"] is True and row["role_in_work"] == "execution"
+            cleared = (
+                "previous_window_start previous_window_end window_start window_end "
+                "days_per_week allocation_percent mentor_name mentor_days_per_week "
+                "mentee_name subject_employee_name"
+            ).split()
+            assert all(row[fk] is None for fk in cleared)
+    finally:
+        db.exec(
+            CWk.__table__.delete().where(
+                CWk.org_id == env.oid,
+                CWk.employee_id.in_([env.eid["emp_a"], env.eid["owner"]]),
+            )
+        )  # type: ignore[attr-defined]
+        r_set.visibility_mode = prev_vis
+        db.commit()

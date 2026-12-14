@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, is_dataclass
 from datetime import date, datetime
 from typing import Any, NoReturn, cast
@@ -405,6 +405,36 @@ def _snap_edge(c: st.CommitmentEdge) -> dict[str, JsonValue]:
     }
 
 
+def diff_commitment_maps(
+    before_map: Mapping[str, st.CommitmentEdge],
+    after_map: Mapping[str, st.CommitmentEdge],
+    upserted_ids: Collection[str],
+    work_titles: Mapping[str, str],
+) -> list[dict[str, JsonValue]]:
+    """Build zero-PII commitment diff entries from before/after commitment maps."""
+    up_set = set(upserted_ids)
+    out: list[dict[str, JsonValue]] = []
+    for cid in dict.fromkeys((*after_map, *before_map)):
+        bc, ac = before_map.get(cid), after_map.get(cid)
+        if bc == ac and cid not in up_set:
+            continue
+        ref = ac or bc
+        assert ref is not None
+        row: dict[str, JsonValue] = {
+            "commitment_id": cid,
+            "employee_id": ref.person_id,
+            "work_id": ref.work_id,
+            "role_in_work": ref.role_in_work,
+            "from_upsert": cid in up_set,
+            "before": _snap_edge(bc) if bc is not None else None,
+            "after": _snap_edge(ac) if ac is not None else None,
+        }
+        if title := work_titles.get(ref.work_id):
+            row["work_title"] = title
+        out.append(row)
+    return out
+
+
 def diff_patch_commitments(
     before_graph: st.WorldGraph, gp: sp.GraphPatch
 ) -> tuple[list[dict[str, JsonValue]], st.WorldGraph]:
@@ -457,26 +487,7 @@ def diff_patch_commitments(
             upserted.add(op.commitment.commitment_id)
         elif isinstance(op, (sp.SplitWork, sp.MergeWorks)):
             upserted.update(c.commitment_id for c in op.new_commitments)
-    out: list[dict[str, JsonValue]] = []
-    for cid in dict.fromkeys((*a_map, *b_map)):
-        bc, ac = b_map.get(cid), a_map.get(cid)
-        if bc == ac and cid not in upserted:
-            continue
-        ref = ac or bc
-        assert ref is not None
-        row: dict[str, JsonValue] = {
-            "commitment_id": cid,
-            "employee_id": ref.person_id,
-            "work_id": ref.work_id,
-            "role_in_work": ref.role_in_work,
-            "from_upsert": cid in upserted,
-            "before": _snap_edge(bc) if bc is not None else None,
-            "after": _snap_edge(ac) if ac is not None else None,
-        }
-        if title := wt.get(ref.work_id):
-            row["work_title"] = title
-        out.append(row)
-    return out, after_graph
+    return diff_commitment_maps(b_map, a_map, upserted, wt), after_graph
 
 
 def with_committed_diff(

@@ -121,7 +121,7 @@ def apply_patch_to_db(
     patch_row: cm.CollabPatch,
     patch: sp.GraphPatch,
     now: datetime,
-) -> None:
+) -> dict[str, UUID]:
     """Persist all 10 GraphPatch primitives atomically inside caller tx."""
     _ok(
         goal.org_id == org_id and patch_row.org_id == org_id,
@@ -470,6 +470,7 @@ def apply_patch_to_db(
             session.add(cmt)
     if meta:
         session.flush()
+    return id_map
 
 
 def confirm_manager_forecasts(
