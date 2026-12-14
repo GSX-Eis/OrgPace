@@ -215,9 +215,12 @@ function renderWorkBody(
                 <TriangleAlert aria-hidden="true" className="mr-0.5 size-2.5" />
                 {(() => {
                   const mainPct = assessment?.projected_load_percent ?? null
+                  const rawPeak = assessment?.participant_peak_load_percent
                   const peakPct =
-                    assessment?.participant_peak_load_percent ??
-                    (mainPct != null && mainPct > 100 ? mainPct : null)
+                    rawPeak === null
+                      ? null
+                      : (rawPeak ??
+                        (mainPct != null && mainPct > 100 ? mainPct : null))
                   if (peakPct == null) {
                     return t("collab.planCanvas.overloadRedactedAlert")
                   }
@@ -230,8 +233,32 @@ function renderWorkBody(
                       (spec && spec.mentor_checked === true) ||
                         assessment?.default_mentor?.mentor_checked,
                     )
+                    const cid =
+                      (typeof spec?.candidate_id === "string"
+                        ? spec.candidate_id
+                        : null) ??
+                      assessment?.candidate_id ??
+                      null
+                    const mid =
+                      (typeof spec?.mentor_employee_id === "string"
+                        ? spec.mentor_employee_id
+                        : null) ??
+                      assessment?.default_mentor?.mentor_employee_id ??
+                      null
+                    const hasOtherParticipant =
+                      Array.isArray(spec?.assignments) &&
+                      spec.assignments.some((it) => {
+                        if (!it || typeof it !== "object") return false
+                        const rec = it as Record<string, unknown>
+                        if (rec.role_in_work === "mentor") return false
+                        const eid =
+                          typeof rec.employee_id === "string"
+                            ? rec.employee_id
+                            : null
+                        return eid !== cid && eid !== mid
+                      })
                     return t(
-                      hasMentor
+                      hasMentor && !hasOtherParticipant
                         ? "collab.planCanvas.mentorOverloadCardAlert"
                         : "collab.planCanvas.participantOverloadCardAlert",
                       { pct: peakPct },

@@ -2705,6 +2705,28 @@ def test_cb8_mentor_overload_peak_visible_and_redacted(
             and wa_red["projected_load_percent"] == 40
             and wa_red["participant_peak_load_percent"] is None
         )
+        # Mixed case: main executor also overloaded (110%) alongside redacted overloaded mentor -> peak stays None
+        main = db.exec(
+            select(WK).where(
+                WK.org_id == env.oid, WK.employee_id == ow, WK.week_start == w3_s
+            )
+        ).one()
+        main.other_percent = 70
+        db.add(main)
+        db.commit()
+        mixed = _get(
+            client,
+            env,
+            "owner",
+            f"/goals/{g_draft}/available-people",
+            window_start=w3_s.isoformat(),
+            window_end=w3_e.isoformat(),
+        ).json()["work_assessments"][str(w_ov2)]
+        assert (
+            mixed["blocked_over_100"] is True
+            and mixed["projected_load_percent"] == 110
+            and mixed["participant_peak_load_percent"] is None
+        )
     finally:
         _set_mode(db, env.oid, enabled=True, vis="department_scoped")
         db.exec(
@@ -2834,7 +2856,55 @@ def test_cb10_default_goal_queries_enforce_principal_scope_and_e8(
                 and sub_det["works"] == []
                 and sub_det["stuck_alerts"] == []
             )
+        # SYSTEM_WORKER: default read retains stages/works; explicit plan_scope=True stays forbidden
+        sys_p = Principal.system_worker(env.oid)
+        sys_det = queries.get_goal_detail(sys_p, db, g_sub)
+        assert len(sys_det.stages) == 1 and len(sys_det.works) == 2
+        with pytest.raises(CollabForbidden):
+            queries.get_goal_detail(sys_p, db, g_sub, plan_scope=True)
     finally:
         db.exec(W.__table__.delete().where(col(W.goal_id).in_([g_sub, g_par])))  # type: ignore[attr-defined]
         db.exec(G.__table__.delete().where(col(G.id).in_([g_sub, g_par])))  # type: ignore[attr-defined]
+        db.commit()
+
+
+def test_cb7_goal_list_survives_max_target_end(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    """CB7 (NERE-2631): target_end=date.max with overdue work must not raise OverflowError in list_goals."""
+    today = datetime.now(UTC).date()
+    gid = u()
+    try:
+        db.add(
+            cm.CollabGoal(
+                id=gid,
+                org_id=env.oid,
+                title="Long plan",
+                status=cm.GoalStatus.ACTIVE,
+                owner_user_id=env.refs["owner"].uid,
+                target_start=today - timedelta(days=2),
+                target_end=date.max,
+            )
+        )
+        db.flush()
+        db.add(
+            cm.CollabWork(
+                org_id=env.oid,
+                goal_id=gid,
+                title="Late work",
+                window_start=today - timedelta(days=2),
+                window_end=today - timedelta(days=1),
+            )
+        )
+        db.commit()
+        result = _get(client, env, "owner", "/goals")
+        assert result.status_code == 200
+        assert (
+            next(row for row in result.json() if row["id"] == str(gid))["blocked_count"]
+            == 1
+        )
+    finally:
+        db.rollback()
+        db.exec(cm.CollabWork.__table__.delete().where(cm.CollabWork.goal_id == gid))  # type: ignore[attr-defined]
+        db.exec(cm.CollabGoal.__table__.delete().where(cm.CollabGoal.id == gid))  # type: ignore[attr-defined]
         db.commit()

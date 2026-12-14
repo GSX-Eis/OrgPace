@@ -791,6 +791,12 @@ def _project_stages(
     )
 
 
+def _safe_add_days(base: date, days: int) -> date:
+    if days <= 0:
+        return base
+    return date.max if days >= (date.max - base).days else base + timedelta(days=days)
+
+
 def _active_progress(
     goal: cm.CollabGoal,
     works: Sequence[cm.CollabWork],
@@ -972,7 +978,7 @@ def _active_progress(
                 if si is not None and si + 1 < len(stages_out)
                 else None
             )
-            pns = nxt.window_start + timedelta(days=max(ov_d, 1)) if nxt else None
+            pns = _safe_add_days(nxt.window_start, max(ov_d, 1)) if nxt else None
             if nxt and ov_d > 0 and pns:
                 msg = tr(
                     "{work} 晚 {days} 天，{next_stage} 会推迟到 {start} 开始。怎么处理？",
@@ -1003,7 +1009,7 @@ def _active_progress(
                 )
             )
     exp_end = (
-        max(goal.target_end + timedelta(days=max_d), max_end)
+        max(_safe_add_days(goal.target_end, max_d), max_end)
         if goal.status == cm.GoalStatus.ACTIVE
         else goal.target_end
     )
@@ -1455,8 +1461,6 @@ def _filter_plan_scope_goals(
     u_map: Mapping[UUID, om.Employee | None],
     gp: bool,
     patch_bundle: _PatchBundle | None = None,
-    *,
-    load_patches: bool = True,
 ) -> list[cm.CollabGoal]:
     if not goals or p.actor_type != ActorKind.USER or p.user_id is None:
         return []
@@ -1507,88 +1511,25 @@ def _filter_plan_scope_goals(
             if hit(se) or hit(te):
                 vis_ids.add(gid)
         if still := {k for k in rids if k not in vis_ids}:
-            if patch_bundle is None and not load_patches:
-                CP, CA = cm.CollabPatch, cm.CollabPatchApproval
-                h_ok = col(CP.hold_expires_at).is_(None) | (
-                    col(CP.hold_expires_at) > utc_now()
+            p_rows, states = (
+                patch_bundle
+                if patch_bundle is not None
+                else _load_patch_bundle(
+                    db,
+                    oid,
+                    {g.id: g for g in goals if g.id in still},
+                    utc_now(),
+                    viewer=p,
                 )
-                pr_rows = list(
-                    db.exec(
-                        select(CP).where(
-                            CP.org_id == oid,
-                            col(CP.goal_id).in_(sorted(still)),
-                            CP.status == cm.PatchStatus.PENDING,
-                            h_ok,
-                        )
-                    ).all()
-                )
-                if pr_rows:
-                    ap_rows = db.exec(
-                        select(CA).where(
-                            CA.org_id == oid,
-                            col(CA.patch_id).in_([r.id for r in pr_rows]),
-                        )
-                    ).all()
-                    ap_pids = {
-                        a.patch_id
-                        for a in ap_rows
-                        if a.approver_user_id == p.user_id or hit(a.subject_employee_id)
-                    }
-                    for pr in pr_rows:
-                        if pr.goal_id and (
-                            pr.proposed_by_user_id == p.user_id
-                            or pr.id in ap_pids
-                            or any(
-                                isinstance(o, Mapping)
-                                and (
-                                    (
-                                        isinstance(c := o.get("commitment"), Mapping)
-                                        and hit(_opt_str_uuid(c.get("person_id")))
-                                    )
-                                    or (
-                                        isinstance(r := o.get("relation"), Mapping)
-                                        and (
-                                            hit(
-                                                _opt_str_uuid(
-                                                    r.get("source_employee_id")
-                                                )
-                                            )
-                                            or hit(
-                                                _opt_str_uuid(
-                                                    r.get("target_employee_id")
-                                                )
-                                            )
-                                        )
-                                    )
-                                )
-                                for o in pr.ops
-                            )
-                        ):
-                            vis_ids.add(pr.goal_id)
-            else:
-                p_rows, states = (
-                    patch_bundle
-                    if patch_bundle is not None
-                    else _load_patch_bundle(
-                        db,
-                        oid,
-                        {g.id: g for g in goals if g.id in still},
-                        utc_now(),
-                        viewer=p,
-                    )
-                )
-                for pr in p_rows:
-                    if (
-                        (pgid := pr.goal_id) is None
-                        or pgid not in still
-                        or pgid in vis_ids
-                    ):
-                        continue
-                    if (st := states.get(pr.id)) is not None and (
-                        st[2]
-                        or (mgr and any(hit(eid) for eid in st[0].touched_employee_ids))
-                    ):
-                        vis_ids.add(pgid)
+            )
+            for pr in p_rows:
+                if (pgid := pr.goal_id) is None or pgid not in still or pgid in vis_ids:
+                    continue
+                if (st := states.get(pr.id)) is not None and (
+                    st[2]
+                    or (mgr and any(hit(eid) for eid in st[0].touched_employee_ids))
+                ):
+                    vis_ids.add(pgid)
     return [g for g in goals if g.id in vis_ids]
 
 
@@ -1679,19 +1620,13 @@ def list_goals(
             principal, session, rows, pub_drafts, emps, u_map, gp, pb
         )
         scope_ids = {g.id for g in rows}
+    elif principal.actor_type != ActorKind.USER:
+        scope_ids = {g.id for g in rows}
     else:
         scope_ids = {
             g.id
             for g in _filter_plan_scope_goals(
-                principal,
-                session,
-                rows,
-                pub_drafts,
-                emps,
-                u_map,
-                gp,
-                None,
-                load_patches=False,
+                principal, session, rows, pub_drafts, emps, u_map, gp, None
             )
         }
     pt, pq = _plan_meta(session, oid, rows)
@@ -1859,12 +1794,25 @@ def get_goal_detail(
     ):
         raise cp.CollabForbidden("无权查看该草稿计划")
     pb: _PatchBundle | None = None
-    in_scope = False
-    if principal.actor_type == ActorKind.USER and principal.user_id is not None:
-        if plan_scope:
-            pb = _load_patch_bundle(
-                session, oid, {goal_id: goal}, utc_now(), viewer=principal
-            )
+    if plan_scope:
+        pb = _load_patch_bundle(
+            session, oid, {goal_id: goal}, utc_now(), viewer=principal
+        )
+        if not _filter_plan_scope_goals(
+            principal,
+            session,
+            (goal,),
+            {goal_id} if is_pub else set(),
+            emps,
+            u_map,
+            gp,
+            pb,
+        ):
+            raise cp.CollabForbidden("无权查看该项目计划")
+        in_scope = True
+    elif principal.actor_type != ActorKind.USER:
+        in_scope = True
+    else:
         in_scope = bool(
             _filter_plan_scope_goals(
                 principal,
@@ -1874,11 +1822,9 @@ def get_goal_detail(
                 emps,
                 u_map,
                 gp,
-                pb,
+                None,
             )
         )
-        if plan_scope and not in_scope:
-            raise cp.CollabForbidden("无权查看该项目计划")
     works = _grows(
         session,
         CW,
@@ -2040,15 +1986,6 @@ def get_goal_detail(
                     r_rows.append(it)
             out["relations"] = r_rows
         return cast(dict[str, JsonValue], out)
-
-    if not in_scope:
-        return GoalDetail(
-            **summary.model_dump(),
-            visibility_mode=vis,
-            has_redacted_cross_department=red or bool(works),
-            relations=tuple(rels_out),
-            commitments=tuple(cmts_out),
-        )
 
     exec_wids = {
         c.work_id
@@ -5132,7 +5069,7 @@ def list_available_people(
                 )
         any_sp = any_sp and not any_blk
         peak_out = (
-            (blk_peak if blk_peak is not None else (None if any_red_blk else max_proj))
+            (None if any_red_blk else (blk_peak if blk_peak is not None else max_proj))
             if any_blk
             else max_proj
         )

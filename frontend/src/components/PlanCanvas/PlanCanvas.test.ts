@@ -784,6 +784,18 @@ const redOvHtml = renderStage(
   { work_id: "w-r-ov", candidate_id: "e1", candidate_name: "李明", projected_load_percent: 40, participant_peak_load_percent: null, blocked_over_100: true },
 );
 equal(redOvHtml.includes("有人超负荷") && !redOvHtml.includes("100%") && !redOvHtml.includes("40%"), true);
+const mixedWork = {
+  id: "w-mixed", title: "共同设计", allocation_percent: 40,
+  window_start: "2026-12-14", window_end: "2026-12-18",
+  work_kind: "execution", status: "open", is_stage: false,
+  draft_spec: { candidate_id: "e1", mentor_employee_id: "m1", mentor_checked: true, assignments: [{ employee_id: "e2", role_in_work: "co_design" }] },
+};
+const mixedAssessment = { work_id: mixedWork.id, candidate_id: "e1", blocked_over_100: true };
+const visible = renderStage(mixedWork, { ...mixedAssessment, projected_load_percent: 40, participant_peak_load_percent: 130 });
+equal(visible.includes("参与人会到 130%"), true);
+equal(visible.includes("带教人会到 130%"), false);
+const redacted = renderStage({ ...mixedWork, draft_spec: { candidate_id: "e1" } }, { ...mixedAssessment, projected_load_percent: 110, participant_peak_load_percent: null });
+equal(redacted.includes("有人超负荷") && !redacted.includes("110%"), true);
 `
     const r = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,
