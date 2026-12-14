@@ -355,7 +355,6 @@ class GoalSummary(_Out):
     created_at: datetime
     plan_goal_id: UUID | None = None
     plan_goal_title: str | None = None
-    plan_goal_quarter: str | None = None
     auto_execute_enabled: bool = False
     can_manage: bool = False
     rejection_mode: str = "vacate_one"
@@ -640,20 +639,13 @@ def _vis_u(
 
 def _plan_meta(
     db: Session, oid: UUID, goals: Sequence[cm.CollabGoal]
-) -> tuple[dict[UUID, str], dict[UUID, str | None]]:
+) -> dict[UUID, str]:
     pids = {g.plan_goal_id for g in goals if g.plan_goal_id is not None}
     if not pids:
-        return {}, {}
+        return {}
     PG = cm.CollabPlanGoal
-    q = select(PG.id, PG.title, PG.quarter).where(
-        PG.org_id == oid, col(PG.id).in_(list(pids))
-    )
-    titles: dict[UUID, str] = {}
-    quarters: dict[UUID, str | None] = {}
-    for pid, title, quarter in db.exec(q).all():
-        titles[pid] = title
-        quarters[pid] = quarter
-    return titles, quarters
+    q = select(PG.id, PG.title).where(PG.org_id == oid, col(PG.id).in_(list(pids)))
+    return dict(db.exec(q).all())
 
 
 def can_manage_goal(
@@ -1084,7 +1076,6 @@ def _gsum(
     u_map: Mapping[UUID, om.Employee | None],
     gp: bool,
     plan_titles: Mapping[UUID, str] | None = None,
-    plan_quarters: Mapping[UUID, str | None] | None = None,
     metrics: Mapping[str, Any] | None = None,
     *,
     emps: Mapping[UUID, om.Employee] | None = None,
@@ -1101,11 +1092,6 @@ def _gsum(
         "plan_goal_title": (
             plan_titles.get(g.plan_goal_id)
             if g.plan_goal_id is not None and plan_titles is not None
-            else None
-        ),
-        "plan_goal_quarter": (
-            plan_quarters.get(g.plan_goal_id)
-            if g.plan_goal_id is not None and plan_quarters is not None
             else None
         ),
     }
@@ -1629,7 +1615,7 @@ def list_goals(
                 principal, session, rows, pub_drafts, emps, u_map, gp, None
             )
         }
-    pt, pq = _plan_meta(session, oid, rows)
+    pt = _plan_meta(session, oid, rows)
     wm, pc, pa_cnt, ov, cmt_done, cmts_by_g, rels_by_g = _load_goal_aux(
         session, oid, {g.id: g for g in rows if g.id in scope_ids}, pb
     )
@@ -1670,7 +1656,6 @@ def list_goals(
             u_map,
             gp,
             pt,
-            pq,
             _sum_metrics(g),
             emps=emps,
             published=g.id in pub_drafts,
@@ -1836,7 +1821,7 @@ def get_goal_detail(
     )
     rels = _grows(session, CR, oid, goal_id, col(CR.id))
     cmts = _grows(session, CC, oid, goal_id, col(CC.start_date), col(CC.id))
-    pt, pq = _plan_meta(session, oid, [goal])
+    pt = _plan_meta(session, oid, [goal])
     if in_scope:
         _, p_cnt, pa_cnt, ov_map, cmt_done, _, _ = _load_goal_aux(
             session, oid, {goal_id: goal}, pb
@@ -1853,7 +1838,7 @@ def get_goal_detail(
     else:
         metrics = None
     summary, red = _gsum(
-        goal, principal, vis, u_map, gp, pt, pq, metrics, emps=emps, published=is_pub
+        goal, principal, vis, u_map, gp, pt, metrics, emps=emps, published=is_pub
     )
     if not in_scope and principal.actor_type == ActorKind.USER:
         return GoalDetail(

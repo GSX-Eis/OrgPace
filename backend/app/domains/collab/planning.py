@@ -741,9 +741,7 @@ def derive_project_from_plan_goal(
         det,
     )
     _, u_map = queries._people(session, oid)
-    gs = queries._gsum(
-        goal, principal, vis, u_map, False, {pg.id: pg.title}, {pg.id: pg.quarter}
-    )[0]
+    gs = queries._gsum(goal, principal, vis, u_map, False, {pg.id: pg.title})[0]
     iw = queries.GoalWorkOut.model_validate(work) if work else None
     return DerivedProjectOut(project=gs, initial_work=iw)
 

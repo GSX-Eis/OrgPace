@@ -186,146 +186,54 @@ def _req(c: TestClient, env: _Env, r: str, m: str, p: str, **kw: Any) -> httpx.R
     return c.request(m, f"{env.url}{p}", headers=env.refs[r].hdr, **kw)
 
 
-def test_c1_c5_plan_tree_derive_docs_and_goal_summary(
+def test_retired_plan_goals_routes_unmounted_and_quarter_removed(
     env: _Env, client: TestClient, db: Session
 ) -> None:
     _vis(db, env.oid, "department_scoped")
-    d1, d2 = D1.isoformat(), D2.isoformat()
-
-    def pg(pl: dict[str, Any], r: str = "mgr") -> dict[str, Any]:
-        return _req(client, env, r, "POST", "/plan-goals", json=pl).json()
-
-    def gt(p: str = "/plan-goals", **prm: Any) -> Any:
-        return _req(client, env, "mgr", "GET", p, params=prm or None).json()
-
-    def drv(gid: str, ttl: str, r: str = "mgr", **kw: Any) -> httpx.Response:
-        pl = {"title": ttl, "target_start": d1, "target_end": d2, **kw}
-        return _req(
-            client, env, r, "POST", f"/plan-goals/{gid}/derive-project", json=pl
+    pg_id = uuid4()
+    db.add(
+        cm.CollabPlanGoal(
+            id=pg_id,
+            org_id=env.oid,
+            kind=cm.PlanGoalKind.OBJECTIVE,
+            quarter="2027 Q1",
+            title="旧季度目标",
+            owner_user_id=env.refs["mgr"].uid,
         )
-
-    ns = pg({"kind": "north_star", "title": "指挥台"})
-    ok, q4 = "objective", "2026 Q4"
-    obj = pg({"kind": ok, "parent_id": ns["id"], "quarter": q4, "title": "IA重构"})
-    q3 = pg({"kind": ok, "quarter": "2026 Q3", "title": "旧目标"})
-
-    t0 = gt()
-    assert set(t0["available_quarters"]) >= {q4, "2026 Q3"}
-    assert t0["items"][0]["children"][0]["progress_percent"] == 0
-
-    kr1 = pg({"kind": "key_result", "parent_id": obj["id"], "title": "深链可分享"})
-    kr2 = pg({"kind": "key_result", "parent_id": obj["id"], "title": "三栏可用"})
-    assert gt(quarter=q4, q="深链")["items"][0]["children"][0]["progress_percent"] == 0
-
-    pr = _req(
-        client, env, "mgr", "PATCH", f"/plan-goals/{kr1['id']}", json={"achieved": True}
     )
-    assert pr.json()["progress_percent"] == 100
-    assert gt(quarter=q4)["items"][0]["children"][0]["progress_percent"] == 50
-
-    oid = obj["id"]
-    pg_u, drv_u, doc_u = (
-        "/plan-goals",
-        f"/plan-goals/{oid}/derive-project",
-        f"/plan-goals/{oid}/docs",
+    db.flush()
+    g = cm.CollabGoal(
+        org_id=env.oid,
+        plan_goal_id=pg_id,
+        title="关联旧目标计划",
+        target_start=D1,
+        target_end=D2,
+        status=cm.GoalStatus.ACTIVE,
+        owner_user_id=env.refs["mgr"].uid,
     )
-    for path, pl, code in (
-        (pg_u, {"kind": "key_result", "parent_id": str(env.fpg), "title": "X"}, 404),
-        (pg_u, {"kind": "north_star", "parent_id": ns["id"], "title": "B"}, 422),
-        (drv_u, {"title": "Bad", "target_start": d2, "target_end": d1}, 422),
-        (
-            f"/plan-goals/{env.fpg}/derive-project",
-            {"title": "X", "target_start": d1, "target_end": d2},
-            404,
-        ),
-        (
-            doc_u,
-            {
-                "title": "XD",
-                "doc_kind": "decision",
-                "source_project_id": str(env.fproj),
-            },
-            404,
-        ),
+    db.add(g)
+    db.commit()
+
+    for mth, path, prm in (
+        ("GET", "/plan-goals", None),
+        ("GET", "/plan-goals", {"quarter": "2027 Q1"}),
+        ("POST", "/plan-goals", None),
+        ("PATCH", f"/plan-goals/{pg_id}", None),
+        ("GET", f"/plan-goals/{pg_id}", None),
+        ("POST", f"/plan-goals/{pg_id}/derive-project", None),
+        ("POST", f"/plan-goals/{pg_id}/docs", None),
     ):
-        assert _req(client, env, "mgr", "POST", path, json=pl).status_code == code
+        assert _req(client, env, "mgr", mth, path, params=prm).status_code == 404
 
-    dr = drv(
-        oid, "前端重构", r="eb", initial_work_title="骨架", auto_execute_enabled=True
-    )
-    assert dr.status_code == 201
-    dj = dr.json()
-    p = dj["project"]
-    pid = p["id"]
-    assert (p["plan_goal_id"], p["plan_goal_title"], p["auto_execute_enabled"]) == (
-        oid,
-        "IA重构",
-        True,
-    )
-    assert dj["initial_work"]["title"] == "骨架"
-
-    matched = next(g for g in gt("/goals") if g["id"] == pid)
-    assert matched["plan_goal_id"] == oid and matched["owner_name"] is None
-
-    dc = {
-        "title": "决策",
-        "doc_kind": "decision",
-        "content": "日",
-        "source_project_id": pid,
-    }
-    doc = _req(client, env, "eb", "POST", doc_u, json=dc)
-    assert doc.status_code == 201 and doc.json()["source_project_title"] == "前端重构"
-
-    wd = db.exec(select(cm.CollabWork).where(cm.CollabWork.goal_id == UUID(pid))).one()
-    cc_k = "org_id goal_id work_id employee_id allocation_percent start_date end_date".split()
-    for rk, pct in (("ea", 40), ("eb", 90)):
-        vals = (env.oid, UUID(pid), wd.id, env.refs[rk].eid, pct, D1, D2)
-        db.add(cm.CollabCommitment(**dict(zip(cc_k, vals, strict=True))))
-    db.commit()
-
-    det = gt(f"/plan-goals/{oid}")
-    assert (len(det["key_results"]), det["linked_project_count"], det["doc_count"]) == (
-        2,
-        1,
-        1,
-    )
-    assert det["has_redacted_cross_department"] is True
+    goals = _req(client, env, "admin", "GET", "/goals").json()
+    matched = next(x for x in goals if x["id"] == str(g.id))
+    assert "plan_goal_quarter" not in matched
     assert (
-        det["projects"][0]["owner_name"] is None
-        and det["docs"][0]["author_name"] is None
+        matched["plan_goal_id"] == str(pg_id)
+        and matched["plan_goal_title"] == "旧季度目标"
     )
-    ws = det["projects"][0]["workload_summary"]
-    assert (
-        ws["has_redacted_cross_department"],
-        ws["visible_member_count"],
-        ws["status"],
-    ) == (True, 1, "free")
-    assert kr2["id"] in {k["id"] for k in det["key_results"]}
-
-    _vis(db, env.oid, "open")
-    ws_o = gt(f"/plan-goals/{oid}")["projects"][0]["workload_summary"]
-    assert ws_o["visible_member_count"] == 2 and ws_o["status"] == "full"
-    _vis(db, env.oid, "department_scoped")
-
-    q3d = drv(q3["id"], "Q3", initial_work_title="W1").json()
-    w3 = db.exec(
-        select(cm.CollabWork).where(cm.CollabWork.goal_id == UUID(q3d["project"]["id"]))
-    ).one()
-    w3.status = cm.WorkStatus.DONE
-    db.add(w3)
-    db.commit()
-    assert gt(f"/plan-goals/{q3['id']}")["progress_percent"] == 100
-
-    acts = ["collab.plan_project_derived", "collab.plan_doc_archived"]
-    auds = db.exec(
-        select(AuditEvent).where(
-            AuditEvent.org_id == env.oid, col(AuditEvent.action).in_(acts)
-        )
-    ).all()
-    assert {(a.action, a.target_type) for a in auds} == {
-        ("collab.plan_project_derived", "collab_plan_goal"),
-        ("collab.plan_doc_archived", "collab_plan_doc"),
-    }
+    det = _req(client, env, "admin", "GET", f"/goals/{g.id}").json()
+    assert "plan_goal_quarter" not in det
 
 
 def test_c3_dispatch_audits_visibility_redaction(
@@ -523,98 +431,6 @@ def test_b1_audit_redaction_allowlist_and_unknown_identity(env: _Env) -> None:
         assert secret not in serialized
 
 
-def test_b2_plan_kr_parent_and_quarter_invariants(
-    env: _Env, client: TestClient
-) -> None:
-    def create(**body: Any) -> httpx.Response:
-        return _req(client, env, "mgr", "POST", "/plan-goals", json=body)
-
-    assert (
-        create(kind="north_star", title="BadNS", quarter="2027 Q1").status_code == 422
-    )
-    ns_res = create(kind="north_star", title="Hierarchy")
-    assert ns_res.status_code == 201 and ns_res.json()["quarter"] is None
-    ns = ns_res.json()
-    assert (
-        _req(
-            client,
-            env,
-            "mgr",
-            "PATCH",
-            f"/plan-goals/{ns['id']}",
-            json={"quarter": "2027 Q2"},
-        ).status_code
-        == 422
-    )
-    assert create(kind="key_result", title="RootKR").status_code == 422
-    assert (
-        create(kind="key_result", title="DirectKR", parent_id=ns["id"]).status_code
-        == 422
-    )
-
-    o1 = create(
-        kind="objective", parent_id=ns["id"], title="Q1", quarter="2027 Q1"
-    ).json()
-    o2 = create(
-        kind="objective", parent_id=ns["id"], title="Q2", quarter="2027 Q2"
-    ).json()
-    assert (
-        create(
-            kind="key_result", title="BadQ", parent_id=o1["id"], quarter="2027 Q2"
-        ).status_code
-        == 422
-    )
-
-    kr1 = create(
-        kind="key_result", title="GoodQ1", parent_id=o1["id"], achieved=True
-    ).json()
-    kr2 = create(
-        kind="key_result", title="GoodQ2", parent_id=o2["id"], achieved=False
-    ).json()
-    assert kr1["quarter"] == "2027 Q1" and kr2["quarter"] == "2027 Q2"
-    assert (
-        _req(
-            client,
-            env,
-            "mgr",
-            "PATCH",
-            f"/plan-goals/{kr1['id']}",
-            json={"quarter": "2027 Q2"},
-        ).status_code
-        == 422
-    )
-
-    def _q_items(qstr: str) -> list[dict[str, Any]]:
-        return _req(
-            client, env, "mgr", "GET", "/plan-goals", params={"quarter": qstr}
-        ).json()["items"]
-
-    ns_q1 = next(x for x in _q_items("2027 Q1") if x["id"] == ns["id"])
-    assert [c["id"] for c in ns_q1["children"]] == [o1["id"]]
-    assert ns_q1["progress_percent"] == 100
-    ns_q2 = next(x for x in _q_items("2027 Q2") if x["id"] == ns["id"])
-    assert [c["id"] for c in ns_q2["children"]] == [o2["id"]]
-    assert ns_q2["progress_percent"] == 0
-
-    assert (
-        _req(
-            client,
-            env,
-            "mgr",
-            "PATCH",
-            f"/plan-goals/{o1['id']}",
-            json={"quarter": "2027 Q3"},
-        ).status_code
-        == 200
-    )
-    det = _req(client, env, "mgr", "GET", f"/plan-goals/{o1['id']}").json()
-    assert det["quarter"] == "2027 Q3" and det["key_results"][0]["quarter"] == "2027 Q3"
-    assert not any(x["id"] == ns["id"] for x in _q_items("2027 Q1"))
-    ns_q3 = next(x for x in _q_items("2027 Q3") if x["id"] == ns["id"])
-    assert ns_q3["children"][0]["id"] == o1["id"]
-    assert ns_q3["children"][0]["children"][0]["id"] == kr1["id"]
-
-
 @pytest.mark.parametrize(
     ("offset_b", "exp_fc", "exp_frc", "exp_st"), [(7, 0, 1, "free"), (0, 1, 0, "full")]
 )
@@ -726,7 +542,7 @@ def test_b5_dispatch_suggestion_survives_remove_work_patch(
     )
 
 
-def test_r3_r4_owner_quarter_and_workload_consistency(
+def test_r3_r4_collaborator_candidates_and_dispatch_overview_consistency(
     env: _Env, client: TestClient, db: Session
 ) -> None:
     _vis(db, env.oid, "department_scoped")
@@ -736,15 +552,8 @@ def test_r3_r4_owner_quarter_and_workload_consistency(
         cm.CollabWork,
         cm.CollabCommitment,
     )
-    pg = PG(
-        org_id=env.oid,
-        kind=cm.PlanGoalKind.OBJECTIVE,
-        quarter="2027 Q1",
-        title="CB34",
-        owner_user_id=env.refs["mgr"].uid,
-    )
     no_u = om.Employee(org_id=env.oid, department_id=env.da, display_name="无账号")
-    db.add_all([pg, no_u])
+    db.add(no_u)
     db.commit()
 
     cands = {
@@ -754,49 +563,6 @@ def test_r3_r4_owner_quarter_and_workload_consistency(
     assert cands[str(env.refs["ea"].eid)]["user_id"] == str(env.refs["ea"].uid)
     assert (
         cands[str(no_u.id)]["user_id"] is None and str(env.refs["eb"].eid) not in cands
-    )
-
-    def drv(r: str, u: UUID, t: str) -> httpx.Response:
-        pl = {
-            "title": t,
-            "target_start": D1.isoformat(),
-            "target_end": D2.isoformat(),
-            "owner_user_id": str(u),
-        }
-        return _req(
-            client, env, r, "POST", f"/plan-goals/{pg.id}/derive-project", json=pl
-        )
-
-    assert drv("admin", env.refs["for"].uid, "X").status_code == 404
-    assert drv("ea", env.refs["mgr"].uid, "U").status_code == 403
-    assert drv("mgr", env.refs["eb"].uid, "O").status_code == 403
-    for r, tk, ttl in (("mgr", "ea", "MgrDel"), ("admin", "eb", "AdmDel")):
-        res = drv(r, env.refs[tk].uid, ttl)
-        pr = res.json()["project"]
-        assert (
-            res.status_code == 201
-            and pr["owner_user_id"] == str(env.refs[tk].uid)
-            and pr["plan_goal_quarter"] == "2027 Q1"
-        )
-        ev = db.exec(
-            select(AuditEvent)
-            .where(
-                AuditEvent.org_id == env.oid,
-                AuditEvent.action == "collab.plan_project_derived",
-                AuditEvent.target_id == str(pg.id),
-            )
-            .order_by(col(AuditEvent.created_at).desc())
-        ).first()
-        assert (
-            ev
-            and ev.details["owner_user_id"] == str(env.refs[tk].uid)
-            and ev.details["actor_id"] == str(env.refs[r].uid)
-        )
-
-    ttls = {g["title"]: g for g in _req(client, env, "admin", "GET", "/goals").json()}
-    assert (
-        ttls["MgrDel"]["plan_goal_quarter"] == "2027 Q1"
-        and ttls["调度引擎"]["plan_goal_quarter"] is None
     )
 
     _vis(db, env.oid, "open")
@@ -851,14 +617,11 @@ def test_r3_r4_owner_quarter_and_workload_consistency(
         pids.append(g.id)
     db.commit()
 
-    det = _req(client, env, "admin", "GET", f"/plan-goals/{pg2.id}").json()
     ov = _req(
         client, env, "admin", "GET", f"/dispatch-overview?plan_goal_id={pg2.id}"
     ).json()
-    p_by = {p["id"]: p["workload_summary"] for p in det["projects"]}
     o_by = {p["project_id"]: p for p in ov["project_loads"]}
     for pid in map(str, pids):
-        assert p_by[pid]["status"] == "full" and p_by[pid]["full_count"] == 1
         assert (
             o_by[pid]["full_percent"] == 100
             and o_by[pid]["member_dots"][0]["status"] == "full"
