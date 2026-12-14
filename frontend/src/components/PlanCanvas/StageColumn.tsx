@@ -229,36 +229,50 @@ function renderWorkBody(
                       | Record<string, unknown>
                       | null
                       | undefined
-                    const hasMentor = Boolean(
-                      (spec && spec.mentor_checked === true) ||
-                        assessment?.default_mentor?.mentor_checked,
-                    )
                     const cid =
-                      (typeof spec?.candidate_id === "string"
+                      typeof spec?.candidate_id === "string" &&
+                      spec.candidate_id.length > 0
                         ? spec.candidate_id
-                        : null) ??
-                      assessment?.candidate_id ??
-                      null
+                        : null
                     const mid =
-                      (typeof spec?.mentor_employee_id === "string"
+                      typeof spec?.mentor_employee_id === "string" &&
+                      spec.mentor_employee_id.length > 0
                         ? spec.mentor_employee_id
-                        : null) ??
-                      assessment?.default_mentor?.mentor_employee_id ??
-                      null
-                    const hasOtherParticipant =
-                      Array.isArray(spec?.assignments) &&
-                      spec.assignments.some((it) => {
-                        if (!it || typeof it !== "object") return false
+                        : null
+                    const days = spec?.mentor_days_per_week
+                    const topMentorActive =
+                      spec?.mentor_checked === true &&
+                      mid !== null &&
+                      mid !== cid &&
+                      (typeof days !== "number" ||
+                        (Number.isFinite(days) && days > 0))
+                    let hasMentorAssignment = false
+                    let hasNonMentorParticipant = false
+                    if (Array.isArray(spec?.assignments)) {
+                      for (const it of spec.assignments) {
+                        if (!it || typeof it !== "object") continue
                         const rec = it as Record<string, unknown>
-                        if (rec.role_in_work === "mentor") return false
                         const eid =
-                          typeof rec.employee_id === "string"
+                          typeof rec.employee_id === "string" &&
+                          rec.employee_id.length > 0
                             ? rec.employee_id
                             : null
-                        return eid !== cid && eid !== mid
-                      })
+                        if (!eid) continue
+                        const role =
+                          typeof rec.role_in_work === "string" &&
+                          rec.role_in_work.length > 0
+                            ? rec.role_in_work
+                            : "execution"
+                        if (eid !== cid && role === "mentor") {
+                          hasMentorAssignment = true
+                        } else if (!(eid === cid && role === "execution")) {
+                          hasNonMentorParticipant = true
+                        }
+                      }
+                    }
                     return t(
-                      hasMentor && !hasOtherParticipant
+                      (topMentorActive || hasMentorAssignment) &&
+                        !hasNonMentorParticipant
                         ? "collab.planCanvas.mentorOverloadCardAlert"
                         : "collab.planCanvas.participantOverloadCardAlert",
                       { pct: peakPct },

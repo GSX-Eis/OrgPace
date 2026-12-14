@@ -796,6 +796,50 @@ equal(visible.includes("参与人会到 130%"), true);
 equal(visible.includes("带教人会到 130%"), false);
 const redacted = renderStage({ ...mixedWork, draft_spec: { candidate_id: "e1" } }, { ...mixedAssessment, projected_load_percent: 110, participant_peak_load_percent: null });
 equal(redacted.includes("有人超负荷") && !redacted.includes("110%"), true);
+const coDesignOnly = {
+  ...mixedWork,
+  id: "w-co-design-only",
+  draft_spec: {
+    ...mixedWork.draft_spec,
+    mentor_days_per_week: 0,
+    assignments: [{ employee_id: "m1", role_in_work: "co_design", allocation_percent: 40 }],
+  },
+};
+const coDesignAlert = renderStage(coDesignOnly, {
+  ...mixedAssessment, work_id: coDesignOnly.id,
+  projected_load_percent: 40, participant_peak_load_percent: 130,
+});
+equal(coDesignAlert.includes("参与人会到 130%"), true);
+equal(coDesignAlert.includes("带教人会到 130%"), false);
+const dualRoleSamePerson = {
+  ...mixedWork,
+  id: "w-dual-role-same",
+  draft_spec: {
+    ...mixedWork.draft_spec,
+    mentor_days_per_week: 0.5,
+    assignments: [{ employee_id: "m1", role_in_work: "co_design", allocation_percent: 40 }],
+  },
+};
+const dualRoleAlert = renderStage(dualRoleSamePerson, {
+  ...mixedAssessment, work_id: dualRoleSamePerson.id,
+  projected_load_percent: 40, participant_peak_load_percent: 130,
+});
+equal(dualRoleAlert.includes("参与人会到 130%"), true);
+equal(dualRoleAlert.includes("带教人会到 130%"), false);
+const uncheckedDefaultMentor = {
+  ...mixedWork,
+  id: "w-unchecked-default-mentor",
+  draft_spec: { candidate_id: "e1", mentor_checked: false },
+};
+const uncheckedMentorAlert = renderStage(uncheckedDefaultMentor, {
+  ...mixedAssessment,
+  work_id: uncheckedDefaultMentor.id,
+  projected_load_percent: 40,
+  participant_peak_load_percent: 130,
+  default_mentor: { mentor_employee_id: "m1", mentor_name: "M1", mentor_checked: true },
+});
+equal(uncheckedMentorAlert.includes("参与人会到 130%"), true);
+equal(uncheckedMentorAlert.includes("带教人会到 130%"), false);
 `
     const r = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,
