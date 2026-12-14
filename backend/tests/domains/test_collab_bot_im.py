@@ -3045,30 +3045,25 @@ def test_nere2622_cb2_cb3_materialized_draft_sync_and_compare_no_double_count(
     )
     W3, W3_E = date(2026, 12, 21), date(2026, 12, 25)
     w3s, w3e = W3.isoformat(), W3_E.isoformat()
-    with db.begin_nested() as sp:
-        _ins(
-            db,
-            env.oid,
-            cap.CapacityWeek,
-            "employee_id week_start other_percent confirmed_by_user_id",
-            (eb2, W3, 0, env.users["admin"][0]),
-        )
-        wid_1, wid_2, gid_tmp = str(u()), str(u()), str(u())
-        bw = {
-            "goal_id": gid_tmp,
-            "deliverable": "",
-            "window_start": w3s,
-            "window_end": w3e,
+    cw = _ins(
+        db,
+        env.oid,
+        cap.CapacityWeek,
+        "employee_id week_start other_percent confirmed_by_user_id",
+        (eb2, W3, 0, env.users["admin"][0]),
+    )
+    wid_1, wid_2, gid_tmp = str(u()), str(u()), str(u())
+    bw = {"goal_id": gid_tmp, "deliverable": "", "window_start": w3s, "window_end": w3e}
+    ops = [
+        {
+            "op": "add_work",
+            "work": {"work_id": k, "title": t, "allocation_percent": p, **bw},
         }
-
-        def wk_op(k: str, t: str, pct: int) -> dict[str, Any]:
-            return {
-                "op": "add_work",
-                "work": {"work_id": k, "title": t, "allocation_percent": pct, **bw},
-            }
-
-        def cm_op(k: str, pid: UUID, p: int, rl: str) -> dict[str, Any]:
-            cm_d = {
+        for k, t, p in [(wid_1, "主", 40), (wid_2, "辅", 30)]
+    ] + [
+        {
+            "op": "upsert_commitment",
+            "commitment": {
                 "commitment_id": str(u()),
                 "work_id": k,
                 "person_id": str(pid),
@@ -3076,25 +3071,20 @@ def test_nere2622_cb2_cb3_materialized_draft_sync_and_compare_no_double_count(
                 "start_date": w3s,
                 "end_date": w3e,
                 "role_in_work": rl,
-            }
-            return {"op": "upsert_commitment", "commitment": cm_d}
-
-        ops = [
-            wk_op(wid_1, "主", 40),
-            wk_op(wid_2, "辅", 30),
-            cm_op(wid_1, eb2, 40, "execution"),
-            cm_op(wid_1, ea, 10, "mentor"),
-            cm_op(wid_2, eb2, 30, "execution"),
-        ]
-        ng = {
-            "title": "物化",
-            "description": "",
-            "target_start": w3s,
-            "target_end": w3e,
+            },
         }
-        gid = queries.materialize_bot_draft(
-            own, db, u(), {}, {"new_goal": ng, "ops": ops}
-        ).id
+        for k, pid, p, rl in [
+            (wid_1, eb2, 40, "execution"),
+            (wid_1, ea, 10, "mentor"),
+            (wid_2, eb2, 30, "execution"),
+        ]
+    ]
+    ng = {"title": "物化", "description": "", "target_start": w3s, "target_end": w3e}
+    gid = queries.materialize_bot_draft(
+        own, db, u(), {}, {"new_goal": ng, "ops": ops}
+    ).id
+    db.commit()
+    try:
         sa = store.get_or_create_goal_session(db, own, gid)
         det = queries.get_goal_detail(own, db, gid, plan_scope=True)
         w1 = next(x for x in det.works if not x.is_stage and x.title == "主")
@@ -3174,4 +3164,8 @@ def test_nere2622_cb2_cb3_materialized_draft_sync_and_compare_no_double_count(
             for i in pv2.invitations
             if i.work_id == w2.id
         ] == [(eb2, 20)]
-        sp.rollback()
+    finally:
+        db.exec(delete(cm.CollabWork).where(col(cm.CollabWork.goal_id) == gid))
+        db.exec(delete(cm.CollabGoal).where(col(cm.CollabGoal.id) == gid))
+        db.exec(delete(cap.CapacityWeek).where(col(cap.CapacityWeek.id) == cw.id))
+        db.commit()
