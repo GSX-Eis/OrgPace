@@ -79,6 +79,10 @@ function WorkRow({ row }: { row: InboxCollabInvitationItem }) {
       !row.person_redacted &&
       t("inbox.collabInvitation.mentee", { name: row.mentee_name }),
   ].filter(Boolean) as string[]
+  const prevWin =
+    row.previous_window_start && row.previous_window_end
+      ? formatPlanDateRange(row.previous_window_start, row.previous_window_end)
+      : ""
   const stWin =
     row.stage_start && row.stage_end
       ? formatPlanDateRange(row.stage_start, row.stage_end)
@@ -96,6 +100,17 @@ function WorkRow({ row }: { row: InboxCollabInvitationItem }) {
         </span>
         {wkWin && <span className="text-muted-foreground">{wkWin}</span>}
       </div>
+      {prevWin && wkWin && prevWin !== wkWin && (
+        <div
+          data-testid={`invitation-reschedule-window-${row.work_id ?? "item"}`}
+          className="font-medium text-amber-700 dark:text-amber-300"
+        >
+          {t("inbox.collabInvitation.rescheduleWindow", {
+            prev: prevWin,
+            next: wkWin,
+          })}
+        </div>
+      )}
       {stWin && stWin !== wkWin && (
         <div
           data-testid={`invitation-stage-window-${row.work_id ?? "item"}`}
@@ -217,6 +232,7 @@ export function CollabInvitationCard({
   if (!inv) return null
 
   const items = inv.items ?? [],
+    hasItems = items.length > 0,
     canAct = Boolean(inv.can_decide && inv.patch_status === "pending"),
     busy = decideMut.isPending || adjustMut.isPending,
     isAdj = form === "adjust"
@@ -375,6 +391,14 @@ export function CollabInvitationCard({
       )}
       {canAct && (
         <div className="space-y-2 pt-1">
+          {!hasItems && (
+            <p
+              data-testid="invitation-empty-details-hint"
+              className="text-xs text-muted-foreground"
+            >
+              {t("inbox.collabInvitation.emptyDetailsHint")}
+            </p>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             {actBtn(
               "invitation-approve-btn",
@@ -383,7 +407,7 @@ export function CollabInvitationCard({
                 {t("inbox.collabInvitation.approveBtn")}
               </>,
               approve,
-              busy,
+              busy || !hasItems,
               "default",
             )}
             {inv.is_self_consent &&
@@ -394,7 +418,7 @@ export function CollabInvitationCard({
                   {t("inbox.collabInvitation.adjustBtn")}
                 </>,
                 () => toggle("adjust"),
-                busy,
+                busy || !hasItems,
               )}
             {actBtn(
               "invitation-reject-toggle-btn",
@@ -403,7 +427,7 @@ export function CollabInvitationCard({
                 {t("inbox.collabInvitation.rejectBtn")}
               </>,
               () => toggle("reject"),
-              busy,
+              busy || !hasItems,
             )}
           </div>
           {form !== "none" && (

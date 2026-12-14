@@ -1540,21 +1540,16 @@ def test_binding_does_not_report_session_still_linked_to_other_plan(
         db.commit()
 
 
-def test_plan_scope_visibility_and_pending_approver_count(
-    env: _Env, client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+def test_plan_scope_visibility_matrix(
+    env: _Env, client: TestClient, db: Session
 ) -> None:
-    G, W, P, PA = cm.CollabGoal, cm.CollabWork, cm.CollabPatch, cm.CollabPatchApproval
-    CS, WK = cap.CapacitySetting, cap.CapacityWeek
-    pg, pw, pids, oid = u(), u(), list[UUID](), env.oid
-    ea, es = env.refs["emp_a"].eid, env.refs["emp_asub"].eid
-    cs = lambda: db.exec(select(CS).where(CS.org_id == oid)).one()  # noqa: E731
-    row = cs()
+    CS = cap.CapacitySetting
+    oid = env.oid
+    row = db.exec(select(CS).where(CS.org_id == oid)).one()
     prev = (row.visibility_mode, row.approval_mode)
     gg = lambda r, p="/goals", **kw: _get(client, env, r, p, **kw)  # noqa: E731
     ps = lambda r: {UUID(x["id"]) for x in gg(r, plan_scope=True).json()}  # noqa: E731
     st = lambda r, g: gg(r, f"/goals/{g}", plan_scope=True).status_code  # noqa: E731
-    cnt = lambda x: (x["pending_approval_count"], x["pending_approver_count"])  # noqa: E731
-    one = lambda r: next(x for x in gg(r, plan_scope=True).json() if x["id"] == str(pg))  # noqa: E731
     try:
         for vis in ("department_scoped", "open"):
             _set_mode(db, oid, enabled=True, vis=vis)
@@ -1574,7 +1569,28 @@ def test_plan_scope_visibility_and_pending_approver_count(
                 env.gsub,
                 env.gb,
             }
+    finally:
+        row = db.exec(select(CS).where(CS.org_id == oid)).one()
+        row.visibility_mode, row.approval_mode = prev
+        db.add(row)
+        db.commit()
 
+
+def test_pending_approver_count_and_batch_graph_load(
+    env: _Env, client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    G, W, P, PA = cm.CollabGoal, cm.CollabWork, cm.CollabPatch, cm.CollabPatchApproval
+    CS, WK = cap.CapacitySetting, cap.CapacityWeek
+    pg, pw, pids, oid = u(), u(), list[UUID](), env.oid
+    ea, es = env.refs["emp_a"].eid, env.refs["emp_asub"].eid
+    cs = lambda: db.exec(select(CS).where(CS.org_id == oid)).one()  # noqa: E731
+    row = cs()
+    prev = (row.visibility_mode, row.approval_mode)
+    gg = lambda r, p="/goals", **kw: _get(client, env, r, p, **kw)  # noqa: E731
+    st = lambda r, g: gg(r, f"/goals/{g}", plan_scope=True).status_code  # noqa: E731
+    cnt = lambda x: (x["pending_approval_count"], x["pending_approver_count"])  # noqa: E731
+    one = lambda r: next(x for x in gg(r, plan_scope=True).json() if x["id"] == str(pg))  # noqa: E731
+    try:
         row = cs()
         row.approval_mode = cap.ApprovalMode.DIRECT_CONSENT
         db.add(row)
@@ -2442,7 +2458,7 @@ def test_nere2536_c1_active_canvas_no_cascade_and_six_work_states(
         ).json()
         li = next(g for g in gl if g["id"] == str(gid))
         assert li["progress_percent"] == body["progress_percent"] > 0
-        assert li["blocked_count"] == 1 and body["blocked_count"] == 2
+        assert li["blocked_count"] == 2 and body["blocked_count"] == 2
         st_map = {s["id"]: s for s in body["stages"]}
         assert (st_map[str(s2)]["window_start"], st_map[str(s2)]["window_end"]) == (
             str(s2_s),
@@ -2531,3 +2547,210 @@ def test_empty_or_cancelled_stage_does_not_block_next(client: TestClient) -> Non
                 if db.get(om.Organization, oid) is not None:
                     delete_test_organization(db, oid)
                     db.commit()
+
+
+def test_cb7_cb8_cb10_overlap_stuck_mentor_peak_and_default_scope_redaction(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    """Verify CB7 list/detail parity on non-overdue overlap, CB8 mentor/redacted peak, and CB10 default scope."""
+    today = datetime.now(UTC).date()
+    d = lambda k: today + timedelta(days=k)  # noqa: E731
+    G, W, WK = cm.CollabGoal, cm.CollabWork, cap.CapacityWeek
+    g_sub, g_draft, s1, s2, w1, w2, w_ov, w_ov2 = (u() for _ in range(8))
+    ea, es, ow, eb1 = (
+        env.refs["emp_a"].eid,
+        env.refs["emp_asub"].eid,
+        env.refs["owner"].eid,
+        env.refs["emp_b1"].eid,
+    )
+    try:
+        # CB7 + CB10: sub-dept active goal with overlapping Stage 1 (not overdue yet) + Stage 2 (started today)
+        db.add_all(
+            [
+                G(
+                    id=g_sub,
+                    org_id=env.oid,
+                    title="子部门秘密计划",
+                    target_start=d(-2),
+                    target_end=d(10),
+                    status=cm.GoalStatus.ACTIVE,
+                    owner_user_id=env.refs["emp_asub"].uid,
+                    context_department_id=env.da_s,
+                ),
+                G(
+                    id=g_draft,
+                    org_id=env.oid,
+                    title="带教超载草稿",
+                    target_start=W1,
+                    target_end=W1_E,
+                    status=cm.GoalStatus.DRAFT,
+                    owner_user_id=env.refs["owner"].uid,
+                ),
+            ]
+        )
+        db.flush()
+        db.add_all(
+            [
+                W(
+                    id=s1,
+                    org_id=env.oid,
+                    goal_id=g_sub,
+                    is_stage=True,
+                    stage_goal="绝密阶段目标1",
+                    sort_order=0,
+                    title="阶段1",
+                    window_start=d(-2),
+                    window_end=d(4),
+                ),
+                W(
+                    id=s2,
+                    org_id=env.oid,
+                    goal_id=g_sub,
+                    is_stage=True,
+                    stage_goal="绝密阶段目标2",
+                    sort_order=1,
+                    title="阶段2",
+                    window_start=d(-1),
+                    window_end=d(10),
+                ),
+                W(
+                    id=w1,
+                    org_id=env.oid,
+                    goal_id=g_sub,
+                    parent_work_id=s1,
+                    title="未完非逾期前置工作",
+                    window_start=d(-2),
+                    window_end=d(4),
+                    allocation_percent=20,
+                    status=cm.WorkStatus.IN_PROGRESS,
+                ),
+                W(
+                    id=w2,
+                    org_id=env.oid,
+                    goal_id=g_sub,
+                    parent_work_id=s2,
+                    title="阶段2等待工作",
+                    window_start=d(-1),
+                    window_end=d(10),
+                    allocation_percent=20,
+                    status=cm.WorkStatus.OPEN,
+                ),
+            ]
+        )
+        # CB8: draft works with ea=40% + visible E8 mentor es=110% (w_ov) and cross-dept mentor eb1=110% (w_ov2)
+        w3_s, w3_e = W2 + timedelta(days=7), W2_E + timedelta(days=7)
+        for eid, pct in ((ea, 0), (ow, 0), (es, 100), (eb1, 100)):
+            db.add(
+                WK(
+                    org_id=env.oid,
+                    employee_id=eid,
+                    week_start=w3_s,
+                    other_percent=pct,
+                    confirmed_by_user_id=env.refs["admin"].uid,
+                )
+            )
+        db.add_all(
+            [
+                W(
+                    id=w_ov,
+                    org_id=env.oid,
+                    goal_id=g_draft,
+                    title="带教超载可见",
+                    window_start=w3_s,
+                    window_end=w3_e,
+                    allocation_percent=40,
+                    draft_spec={
+                        "candidate_id": str(ea),
+                        "mentor_employee_id": str(es),
+                        "mentor_checked": True,
+                    },
+                ),
+                W(
+                    id=w_ov2,
+                    org_id=env.oid,
+                    goal_id=g_draft,
+                    title="带教超载脱敏",
+                    window_start=w3_s,
+                    window_end=w3_e,
+                    allocation_percent=40,
+                    draft_spec={
+                        "candidate_id": str(ow),
+                        "mentor_employee_id": str(eb1),
+                        "mentor_checked": True,
+                    },
+                ),
+            ]
+        )
+        db.commit()
+
+        # CB7 + CB10 E8: parent-dept manager (owner) sees sub-dept plan details WITHOUT ?plan_scope=true
+        ow_list = {x["id"]: x for x in _get(client, env, "owner", "/goals").json()}[
+            str(g_sub)
+        ]
+        ow_det = _get(client, env, "owner", f"/goals/{g_sub}").json()
+        assert ow_list["blocked_count"] == 1 and ow_det["blocked_count"] == 1
+        assert len(ow_det["stages"]) == 2 and len(ow_det["stuck_alerts"]) == 1
+
+        # CB10: default no-param calls by cross-dept non-participant (emp_b1) and sub-dept non-participant (emp_a) must NOT leak stages/works/stuck_alerts
+        for outsider in ("emp_b1", "emp_a"):
+            o_list = {x["id"]: x for x in _get(client, env, outsider, "/goals").json()}[
+                str(g_sub)
+            ]
+            o_det_r = _get(client, env, outsider, f"/goals/{g_sub}")
+            assert o_det_r.status_code == 200
+            o_det = o_det_r.json()
+            assert (
+                o_list["stage_count"] == 0
+                and o_list["blocked_count"] == 0
+                and o_det["stages"] == []
+                and o_det["works"] == []
+                and o_det["stuck_alerts"] == []
+                and o_det["commitments"] == []
+                and o_det["relations"] == []
+            )
+            assert (
+                "绝密阶段目标" not in o_det_r.text
+                and "阶段2等待工作" not in o_det_r.text
+            )
+
+        # CB10 E8: sub-dept user (emp_asub) does NOT see parent-dept (env.gid) or sibling-dept (env.gb) plan details without plan_scope
+        sub_gb = _get(client, env, "emp_asub", f"/goals/{env.gb}").json()
+        assert (
+            sub_gb["stages"] == []
+            and sub_gb["works"] == []
+            and sub_gb["stuck_alerts"] == []
+        )
+
+        # CB8: open mode shows visible E8 mentor peak == 110 and cross-dept mentor peak redacted to None
+        _set_mode(db, env.oid, enabled=True, vis="open")
+        av_open = _get(
+            client,
+            env,
+            "owner",
+            f"/goals/{g_draft}/available-people",
+            window_start=w3_s.isoformat(),
+            window_end=w3_e.isoformat(),
+        ).json()["work_assessments"]
+        wa_vis, wa_red = av_open[str(w_ov)], av_open[str(w_ov2)]
+        assert (
+            wa_vis["blocked_over_100"] is True
+            and wa_vis["projected_load_percent"] == 40
+            and wa_vis["participant_peak_load_percent"] == 110
+        )
+        assert (
+            wa_red["blocked_over_100"] is True
+            and wa_red["projected_load_percent"] == 40
+            and wa_red["participant_peak_load_percent"] is None
+        )
+    finally:
+        _set_mode(db, env.oid, enabled=True, vis="department_scoped")
+        db.exec(
+            WK.__table__.delete().where(
+                WK.org_id == env.oid,
+                WK.week_start == w3_s,
+                col(WK.employee_id).in_([ea, ow, es, eb1]),
+            )
+        )  # type: ignore[attr-defined]
+        db.exec(W.__table__.delete().where(col(W.goal_id).in_([g_sub, g_draft])))  # type: ignore[attr-defined]
+        db.exec(G.__table__.delete().where(col(G.id).in_([g_sub, g_draft])))  # type: ignore[attr-defined]
+        db.commit()

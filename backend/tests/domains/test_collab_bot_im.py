@@ -7,6 +7,7 @@ import inspect
 import json
 import re
 from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
@@ -1930,11 +1931,8 @@ def test_plan_schedule_keeps_visible_assignee_with_redacted_mentor() -> None:
     assert plan_tools._work_spec_info(after) == ("redacted", None, None)
 
 
-def test_nere2534_c1_c5_propose_diff_compare_confirm_and_undo(
-    db: Session, env: _Env, client: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from types import SimpleNamespace as NS
-
+@contextmanager
+def _canvas_ctx(db: Session, env: _Env) -> Generator[tuple[Any, ...]]:
     from app.domains.collab import queries
 
     _mode(db, env.oid, True, "open")
@@ -1959,7 +1957,57 @@ def test_nere2534_c1_c5_propose_diff_compare_confirm_and_undo(
         (w_ex, gid, False, "", s1, 0, "接口开发", "", W1, W1_E, 20),
     )
     db.commit()
+    sa = store.get_or_create_goal_session(db, own, gid)
+
+    def compare() -> dict[str, Any]:
+        result = tools.call(
+            db,
+            own,
+            sa,
+            [],
+            "plan_canvas_ai",
+            {"action": "compare_plan_schedules", "goal_id": str(gid)},
+        )
+        assert isinstance(result, dict) and "options" in result
+        return {o["key"]: o for o in result["options"]}
+
+    def wc(base: int, proj: int, *, sp: bool = False, dm: Any = None) -> Any:
+        return queries.WorkCandidateOut(
+            employee_id=env.users["emp_a"][1],
+            display_name="合成甲员工",
+            capability_status="confirmed",
+            baseline_load_percent=base,
+            projected_load_percent=proj,
+            needs_sprint_quota=sp,
+            default_mentor=dm,
+        )
+
     try:
+        yield gid, gid2, s1, s2, w_ex, own, hdr, sa, compare, wc, queries
+    finally:
+        db.exec(
+            delete(cm.CollabWork).where(col(cm.CollabWork.goal_id).in_([gid, gid2]))
+        )
+        db.exec(delete(cm.CollabGoal).where(col(cm.CollabGoal.id).in_([gid, gid2])))
+        db.commit()
+
+
+def test_nere2534_unbound_session_stage_move_and_start_date_diff(
+    db: Session, env: _Env
+) -> None:
+    with _canvas_ctx(db, env) as (
+        gid,
+        _gid2,
+        _s1,
+        s2,
+        w_ex,
+        own,
+        _hdr,
+        sa,
+        _compare,
+        _wc,
+        _queries,
+    ):
         # B1: unbound session cannot propose changes for any draft
         unbound = _s(db, own, "web")
         assert "error" in tools.call(
@@ -1975,8 +2023,6 @@ def test_nere2534_c1_c5_propose_diff_compare_confirm_and_undo(
                 "title": "偷改",
             },
         )
-        sa = store.get_or_create_goal_session(db, own, gid)
-
         # B6: nested child moving from Stage 1 to Stage 2 preserves distinct before_stage_title & after_stage_title
         with db.begin_nested() as savepoint:
             child = u()
@@ -2019,18 +2065,41 @@ def test_nere2534_c1_c5_propose_diff_compare_confirm_and_undo(
             )
             savepoint.rollback()
 
-        def compare() -> dict[str, Any]:
-            result = tools.call(
-                db,
-                own,
-                sa,
-                [],
-                "plan_canvas_ai",
-                {"action": "compare_plan_schedules", "goal_id": str(gid)},
-            )
-            assert isinstance(result, dict) and "options" in result
-            return {o["key"]: o for o in result["options"]}
+        # B6: target_start-only change emits project_dates diff & start date fields
+        cards_ts, d0_new = [], W1 - timedelta(days=1)
+        ts_args = {
+            "action": "propose_plan_changes",
+            "goal_id": str(gid),
+            "summary": "调开始日",
+            "target_start": d0_new.isoformat(),
+        }
+        tools.call(db, own, sa, cards_ts, "plan_canvas_ai", ts_args)
+        c_ts = next(c for c in cards_ts if isinstance(c, schemas.PlanChangeCard))
+        assert (
+            c_ts.before_start_date == W1
+            and c_ts.after_start_date == d0_new
+            and any(d.kind == "project_dates" for d in c_ts.diffs)
+        )
 
+
+def test_nere2534_compare_plan_schedules_duration_and_balanced(
+    db: Session, env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace as NS
+
+    with _canvas_ctx(db, env) as (
+        gid,
+        _gid2,
+        s1,
+        s2,
+        w_ex,
+        _own,
+        _hdr,
+        _sa,
+        compare,
+        _wc,
+        queries,
+    ):
         # B5 #1: independent overlapping stages keep parallel fastest duration_days == 5
         with db.begin_nested() as savepoint:
             goal_r, st_r = db.get(cm.CollabGoal, gid), db.get(cm.CollabWork, s2)
@@ -2111,6 +2180,25 @@ def test_nere2534_c1_c5_propose_diff_compare_confirm_and_undo(
             assert peak is None or peak <= 70
             savepoint.rollback()
 
+
+def test_nere2534_compare_plan_schedules_mentor_overload(
+    db: Session, env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace as NS
+
+    with _canvas_ctx(db, env) as (
+        gid,
+        _gid2,
+        s1,
+        _s2,
+        w_ex,
+        own,
+        _hdr,
+        _sa,
+        compare,
+        _wc,
+        queries,
+    ):
         # B5 #3: mentor 55% + two same-week works (+10% each = 75%) -> balanced refuses mentor overload & peak reflects full participants
         with db.begin_nested() as savepoint, monkeypatch.context() as m:
             from app.domains.capacity import models as cap
@@ -2156,22 +2244,23 @@ def test_nere2534_c1_c5_propose_diff_compare_confirm_and_undo(
             )
             savepoint.rollback()
 
-        # B6: target_start-only change emits project_dates diff & start date fields
-        cards_ts, d0_new = [], W1 - timedelta(days=1)
-        ts_args = {
-            "action": "propose_plan_changes",
-            "goal_id": str(gid),
-            "summary": "调开始日",
-            "target_start": d0_new.isoformat(),
-        }
-        tools.call(db, own, sa, cards_ts, "plan_canvas_ai", ts_args)
-        c_ts = next(c for c in cards_ts if isinstance(c, schemas.PlanChangeCard))
-        assert (
-            c_ts.before_start_date == W1
-            and c_ts.after_start_date == d0_new
-            and any(d.kind == "project_dates" for d in c_ts.diffs)
-        )
 
+def test_nere2534_propose_diff_confirm_cross_goal_and_undo(
+    db: Session, env: _Env, client: Any
+) -> None:
+    with _canvas_ctx(db, env) as (
+        gid,
+        gid2,
+        _s1,
+        _s2,
+        _w_ex,
+        own,
+        hdr,
+        sa,
+        _compare,
+        _wc,
+        _queries,
+    ):
         cards: list[schemas.Message] = []
         # C1: propose_plan_changes & compare_plan_schedules must NOT write DB before Confirm
         diff_res = tools.call(
@@ -2273,12 +2362,6 @@ def test_nere2534_c1_c5_propose_diff_compare_confirm_and_undo(
         assert [w["title"] for w in r_undo.json()["works"] if not w["is_stage"]] == [
             "接口开发"
         ]
-    finally:
-        db.exec(
-            delete(cm.CollabWork).where(col(cm.CollabWork.goal_id).in_([gid, gid2]))
-        )
-        db.exec(delete(cm.CollabGoal).where(col(cm.CollabGoal.id).in_([gid, gid2])))
-        db.commit()
 
 
 def test_nere2534_c2_c3_web_only_channel_mcp_and_principal_isolation(

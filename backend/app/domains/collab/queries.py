@@ -355,7 +355,6 @@ class GoalSummary(_Out):
     created_at: datetime
     plan_goal_id: UUID | None = None
     plan_goal_title: str | None = None
-    plan_goal_quarter: str | None = None
     auto_execute_enabled: bool = False
     can_manage: bool = False
     rejection_mode: str = "vacate_one"
@@ -640,20 +639,16 @@ def _vis_u(
 
 def _plan_meta(
     db: Session, oid: UUID, goals: Sequence[cm.CollabGoal]
-) -> tuple[dict[UUID, str], dict[UUID, str | None]]:
+) -> dict[UUID, str]:
     pids = {g.plan_goal_id for g in goals if g.plan_goal_id is not None}
     if not pids:
-        return {}, {}
+        return {}
     PG = cm.CollabPlanGoal
-    q = select(PG.id, PG.title, PG.quarter).where(
-        PG.org_id == oid, col(PG.id).in_(list(pids))
+    return dict(
+        db.exec(
+            select(PG.id, PG.title).where(PG.org_id == oid, col(PG.id).in_(list(pids)))
+        ).all()
     )
-    titles: dict[UUID, str] = {}
-    quarters: dict[UUID, str | None] = {}
-    for pid, title, quarter in db.exec(q).all():
-        titles[pid] = title
-        quarters[pid] = quarter
-    return titles, quarters
 
 
 def can_manage_goal(
@@ -1023,6 +1018,8 @@ def _goal_metrics(
     today: date,
     pa_cnt: int = 0,
     cmt_done: Collection[UUID] = (),
+    *,
+    stuck_cnt: int | None = None,
 ) -> dict[str, Any]:
     stages, by_id = _project_stages(g, works), {w.id: w for w in works}
     leaf = [w for w in works if not w.is_stage and w.status != cm.WorkStatus.CANCELLED]
@@ -1036,9 +1033,13 @@ def _goal_metrics(
 
     done = sum(_done(w) for w in leaf)
     act = (cm.WorkStatus.OPEN, cm.WorkStatus.IN_PROGRESS)
-    blk = sum(
-        not _done(w) and w.status in act and (w.window_end < today or w.id in ov)
-        for w in leaf
+    blk = (
+        stuck_cnt
+        if stuck_cnt is not None
+        else sum(
+            not _done(w) and w.status in act and (w.window_end < today or w.id in ov)
+            for w in leaf
+        )
     )
     c_idx, c_ttl = None, None
     if stages and g.status == cm.GoalStatus.ACTIVE and p_cnt == 0:
@@ -1072,7 +1073,6 @@ def _gsum(
     u_map: Mapping[UUID, om.Employee | None],
     gp: bool,
     plan_titles: Mapping[UUID, str] | None = None,
-    plan_quarters: Mapping[UUID, str | None] | None = None,
     metrics: Mapping[str, Any] | None = None,
     *,
     emps: Mapping[UUID, om.Employee] | None = None,
@@ -1089,11 +1089,6 @@ def _gsum(
         "plan_goal_title": (
             plan_titles.get(g.plan_goal_id)
             if g.plan_goal_id is not None and plan_titles is not None
-            else None
-        ),
-        "plan_goal_quarter": (
-            plan_quarters.get(g.plan_goal_id)
-            if g.plan_goal_id is not None and plan_quarters is not None
             else None
         ),
     }
@@ -1347,10 +1342,18 @@ def _load_goal_aux(
     dict[UUID, int],
     dict[UUID, set[UUID]],
     dict[UUID, set[UUID]],
+    dict[UUID, list[cm.CollabCommitment]],
+    dict[UUID, list[cm.CollabRelation]],
 ]:
     if not gmap:
-        return {}, {}, {}, {}, {}
-    CW, CP, CC, gl = cm.CollabWork, cm.CollabPatch, cm.CollabCommitment, list(gmap)
+        return {}, {}, {}, {}, {}, {}, {}
+    CW, CP, CC, CR, gl = (
+        cm.CollabWork,
+        cm.CollabPatch,
+        cm.CollabCommitment,
+        cm.CollabRelation,
+        list(gmap),
+    )
     wm: dict[UUID, list[cm.CollabWork]] = defaultdict(list)
     for w in db.exec(
         select(CW)
@@ -1389,6 +1392,7 @@ def _load_goal_aux(
     ov: dict[UUID, set[UUID]] = defaultdict(set)
     ex_total: dict[tuple[UUID, UUID], int] = defaultdict(int)
     ex_done: dict[tuple[UUID, UUID], int] = defaultdict(int)
+    cmts_by_g: dict[UUID, list[cm.CollabCommitment]] = defaultdict(list)
     for c_row in db.exec(
         select(CC).where(
             CC.org_id == oid,
@@ -1397,6 +1401,7 @@ def _load_goal_aux(
         )
     ).all():
         g, wid = c_row.goal_id, c_row.work_id
+        cmts_by_g[g].append(c_row)
         if (
             c_row.status == cm.CommitmentStatus.ACTIVE
             and c_row.tracking_state == cm.CommitmentTrackingState.OVERDUE
@@ -1406,11 +1411,28 @@ def _load_goal_aux(
             ex_total[(g, wid)] += 1
             if c_row.status == cm.CommitmentStatus.DONE:
                 ex_done[(g, wid)] += 1
+    rels_by_g: dict[UUID, list[cm.CollabRelation]] = defaultdict(list)
+    for r_row in db.exec(
+        select(CR).where(
+            CR.org_id == oid,
+            col(CR.goal_id).in_(gl),
+            CR.relation_kind == cm.RelationKind.WORK_DEPENDENCY,
+        )
+    ).all():
+        rels_by_g[r_row.goal_id].append(r_row)
     cmt_done: dict[UUID, set[UUID]] = defaultdict(set)
     for (g, wid), cnt in ex_total.items():
         if cnt > 0 and ex_done[(g, wid)] == cnt:
             cmt_done[g].add(wid)
-    return wm, pc, {g: len(k) for g, k in akeys.items()}, ov, cmt_done
+    return (
+        wm,
+        pc,
+        {g: len(k) for g, k in akeys.items()},
+        ov,
+        cmt_done,
+        cmts_by_g,
+        rels_by_g,
+    )
 
 
 def _filter_plan_scope_goals(
@@ -1422,6 +1444,8 @@ def _filter_plan_scope_goals(
     u_map: Mapping[UUID, om.Employee | None],
     gp: bool,
     patch_bundle: _PatchBundle | None = None,
+    *,
+    load_patches: bool = True,
 ) -> list[cm.CollabGoal]:
     if not goals or p.actor_type != ActorKind.USER or p.user_id is None:
         return []
@@ -1472,25 +1496,69 @@ def _filter_plan_scope_goals(
             if hit(se) or hit(te):
                 vis_ids.add(gid)
         if still := {k for k in rids if k not in vis_ids}:
-            p_rows, states = (
-                patch_bundle
-                if patch_bundle is not None
-                else _load_patch_bundle(
-                    db,
-                    oid,
-                    {g.id: g for g in goals if g.id in still},
-                    utc_now(),
-                    viewer=p,
+            if patch_bundle is None and not load_patches:
+                CP, CA = cm.CollabPatch, cm.CollabPatchApproval
+                h_ok = col(CP.hold_expires_at).is_(None) | (
+                    col(CP.hold_expires_at) > utc_now()
                 )
-            )
-            for pr in p_rows:
-                if (pgid := pr.goal_id) is None or pgid not in still or pgid in vis_ids:
-                    continue
-                if (st := states.get(pr.id)) is not None and (
-                    st[2]
-                    or (mgr and any(hit(eid) for eid in st[0].touched_employee_ids))
-                ):
-                    vis_ids.add(pgid)
+                pr_rows = list(
+                    db.exec(
+                        select(CP).where(
+                            CP.org_id == oid,
+                            col(CP.goal_id).in_(sorted(still)),
+                            CP.status == cm.PatchStatus.PENDING,
+                            h_ok,
+                        )
+                    ).all()
+                )
+                if pr_rows:
+                    ap_rows = db.exec(
+                        select(CA).where(
+                            CA.org_id == oid,
+                            col(CA.patch_id).in_([r.id for r in pr_rows]),
+                        )
+                    ).all()
+                    ap_pids = {
+                        a.patch_id
+                        for a in ap_rows
+                        if a.approver_user_id == p.user_id or hit(a.subject_employee_id)
+                    }
+                    for pr in pr_rows:
+                        if pr.goal_id and (
+                            pr.proposed_by_user_id == p.user_id
+                            or pr.id in ap_pids
+                            or any(
+                                isinstance(o, Mapping)
+                                and isinstance(c := o.get("commitment"), Mapping)
+                                and hit(_opt_str_uuid(c.get("person_id")))
+                                for o in pr.ops
+                            )
+                        ):
+                            vis_ids.add(pr.goal_id)
+            else:
+                p_rows, states = (
+                    patch_bundle
+                    if patch_bundle is not None
+                    else _load_patch_bundle(
+                        db,
+                        oid,
+                        {g.id: g for g in goals if g.id in still},
+                        utc_now(),
+                        viewer=p,
+                    )
+                )
+                for pr in p_rows:
+                    if (
+                        (pgid := pr.goal_id) is None
+                        or pgid not in still
+                        or pgid in vis_ids
+                    ):
+                        continue
+                    if (st := states.get(pr.id)) is not None and (
+                        st[2]
+                        or (mgr and any(hit(eid) for eid in st[0].touched_employee_ids))
+                    ):
+                        vis_ids.add(pgid)
     return [g for g in goals if g.id in vis_ids]
 
 
@@ -1580,11 +1648,55 @@ def list_goals(
         rows = _filter_plan_scope_goals(
             principal, session, rows, pub_drafts, emps, u_map, gp, pb
         )
-    pt, pq = _plan_meta(session, oid, rows)
-    wm, pc, pa_cnt, ov, cmt_done = _load_goal_aux(
-        session, oid, {g.id: g for g in rows}, pb
+        scope_ids = {g.id for g in rows}
+    else:
+        scope_ids = {
+            g.id
+            for g in _filter_plan_scope_goals(
+                principal,
+                session,
+                rows,
+                pub_drafts,
+                emps,
+                u_map,
+                gp,
+                None,
+                load_patches=False,
+            )
+        }
+    pt = _plan_meta(session, oid, rows)
+    wm, pc, pa_cnt, ov, cmt_done, cmts_by_g, rels_by_g = _load_goal_aux(
+        session, oid, {g.id: g for g in rows if g.id in scope_ids}, pb
     )
     td = utc_now().date()
+
+    def _sum_metrics(g: cm.CollabGoal) -> dict[str, Any] | None:
+        if g.id not in scope_ids:
+            return None
+        ws = wm.get(g.id, ())
+        scnt = _active_progress(
+            g,
+            ws,
+            rels_by_g.get(g.id, ()),
+            cmts_by_g.get(g.id, ()),
+            (),
+            td,
+            principal=principal,
+            vis=vis,
+            emps=emps,
+            gp=gp,
+        )[5]
+        return _goal_metrics(
+            g,
+            ws,
+            pc.get(g.id, 0),
+            ov.get(g.id, set()),
+            td,
+            pa_cnt.get(g.id, 0),
+            cmt_done.get(g.id, ()),
+            stuck_cnt=scnt,
+        )
+
     out = [
         _gsum(
             g,
@@ -1593,16 +1705,7 @@ def list_goals(
             u_map,
             gp,
             pt,
-            pq,
-            _goal_metrics(
-                g,
-                wm.get(g.id, ()),
-                pc.get(g.id, 0),
-                ov.get(g.id, set()),
-                td,
-                pa_cnt.get(g.id, 0),
-                cmt_done.get(g.id, ()),
-            ),
+            _sum_metrics(g),
             emps=emps,
             published=g.id in pub_drafts,
         )[0]
@@ -1725,48 +1828,56 @@ def get_goal_detail(
     ):
         raise cp.CollabForbidden("无权查看该草稿计划")
     pb: _PatchBundle | None = None
-    if plan_scope:
-        pb = _load_patch_bundle(
-            session, oid, {goal_id: goal}, utc_now(), viewer=principal
+    in_scope = False
+    if principal.actor_type == ActorKind.USER and principal.user_id is not None:
+        if plan_scope:
+            pb = _load_patch_bundle(
+                session, oid, {goal_id: goal}, utc_now(), viewer=principal
+            )
+        in_scope = bool(
+            _filter_plan_scope_goals(
+                principal,
+                session,
+                (goal,),
+                {goal_id} if is_pub else set(),
+                emps,
+                u_map,
+                gp,
+                pb,
+            )
         )
-        if not _filter_plan_scope_goals(
-            principal,
-            session,
-            (goal,),
-            {goal_id} if is_pub else set(),
-            emps,
-            u_map,
-            gp,
-            pb,
-        ):
+        if plan_scope and not in_scope:
             raise cp.CollabForbidden("无权查看该项目计划")
     works = _grows(
-        session,
-        CW,
-        oid,
-        goal_id,
-        col(CW.sort_order),
-        col(CW.window_start),
-        col(CW.id),
+        session, CW, oid, goal_id, col(CW.sort_order), col(CW.window_start), col(CW.id)
     )
     rels = _grows(session, CR, oid, goal_id, col(CR.id))
     cmts = _grows(session, CC, oid, goal_id, col(CC.start_date), col(CC.id))
-    _, p_cnt, pa_cnt, ov_map, cmt_done = _load_goal_aux(
-        session, oid, {goal_id: goal}, pb
-    )
-    metrics = _goal_metrics(
-        goal,
-        works,
-        p_cnt.get(goal_id, 0),
-        ov_map.get(goal_id, set()),
-        utc_now().date(),
-        pa_cnt.get(goal_id, 0),
-        cmt_done.get(goal_id, ()),
-    )
-    pt, pq = _plan_meta(session, oid, [goal])
+    pt = _plan_meta(session, oid, [goal])
+    if in_scope:
+        _, p_cnt, pa_cnt, ov_map, cmt_done, _, _ = _load_goal_aux(
+            session, oid, {goal_id: goal}, pb
+        )
+        metrics = _goal_metrics(
+            goal,
+            works,
+            p_cnt.get(goal_id, 0),
+            ov_map.get(goal_id, set()),
+            utc_now().date(),
+            pa_cnt.get(goal_id, 0),
+            cmt_done.get(goal_id, ()),
+        )
+    else:
+        metrics = None
     summary, red = _gsum(
-        goal, principal, vis, u_map, gp, pt, pq, metrics, emps=emps, published=is_pub
+        goal, principal, vis, u_map, gp, pt, metrics, emps=emps, published=is_pub
     )
+    if not in_scope and principal.actor_type == ActorKind.USER:
+        return GoalDetail(
+            **summary.model_dump(),
+            visibility_mode=vis,
+            has_redacted_cross_department=red or bool(works or rels or cmts),
+        )
 
     rels_out, seen_r = [], set()
     for r in rels:
@@ -1892,6 +2003,15 @@ def get_goal_detail(
                     r_rows.append(it)
             out["relations"] = r_rows
         return cast(dict[str, JsonValue], out)
+
+    if not in_scope:
+        return GoalDetail(
+            **summary.model_dump(),
+            visibility_mode=vis,
+            has_redacted_cross_department=red or bool(works),
+            relations=tuple(rels_out),
+            commitments=tuple(cmts_out),
+        )
 
     exec_wids = {
         c.work_id
@@ -4935,6 +5055,7 @@ def list_available_people(
         emp, reqs = emps[cid], _work_reqs(w)
         can_prof = can_view_employee(principal, emp)
         p_unk, p_base, p_proj, max_proj = False, None, None, None
+        blk_peak, any_red_blk = None, False
         any_unk, any_sp, any_blk, ov_msgs = False, False, False, []
         ordered_emps = [cid, *(eid for eid in wk_by_emp if eid != cid)]
         for teid in ordered_emps:
@@ -4956,6 +5077,11 @@ def list_available_people(
                 p_unk, p_base, p_proj = t_unk, t_base, t_proj
             if t_can and t_proj is not None:
                 max_proj = t_proj if max_proj is None else max(max_proj, t_proj)
+            if t_blk:
+                if t_can and t_proj is not None:
+                    blk_peak = t_proj if blk_peak is None else max(blk_peak, t_proj)
+                else:
+                    any_red_blk = True
             any_unk, any_sp, any_blk = (
                 any_unk or t_unk,
                 any_sp or t_sp,
@@ -4968,6 +5094,11 @@ def list_available_people(
                     msg if teid == cid else f"{emps[teid].display_name}：{msg}"
                 )
         any_sp = any_sp and not any_blk
+        peak_out = (
+            (blk_peak if blk_peak is not None else (None if any_red_blk else max_proj))
+            if any_blk
+            else max_proj
+        )
         cross, can_prof, _, mgr_nm = _cross_info(principal, emp, app_mode, mgr_names)
         need_m = can_prof and _cap_eval(g, g.person(str(cid)), reqs)[5]
         mentor = (
@@ -4994,7 +5125,7 @@ def list_available_people(
             participant_availability_unknown=any_unk,
             baseline_load_percent=p_base if can_prof else None,
             projected_load_percent=p_proj if can_prof else None,
-            participant_peak_load_percent=max_proj if can_prof else None,
+            participant_peak_load_percent=peak_out,
             needs_sprint_quota=any_sp,
             blocked_over_100=any_blk,
             overload_reason="；".join(ov_msgs) if ov_msgs else None,
@@ -5469,6 +5600,7 @@ def get_inbox_patch_invitation(
     )
     mentors_by_w: dict[UUID, tuple[UUID, float]] = {}
     mentees_by_w: dict[UUID, UUID] = {}
+    active_cmts: list[cm.CollabCommitment] = []
     if goal is not None:
 
         def _reg_role(
@@ -5486,6 +5618,7 @@ def get_inbox_patch_invitation(
             session, cm.CollabCommitment, oid, goal.id, col(cm.CollabCommitment.id)
         ):
             if c.status == cm.CommitmentStatus.ACTIVE:
+                active_cmts.append(c)
                 _reg_role(
                     c.work_id, c.employee_id, c.role_in_work, c.allocation_percent
                 )
@@ -5519,24 +5652,67 @@ def get_inbox_patch_invitation(
             else tr("其他部门成员（细节已隐藏）")
         )
 
+    patch_row = session.exec(
+        select(cm.CollabPatch).where(
+            cm.CollabPatch.org_id == oid, cm.CollabPatch.id == patch_id
+        )
+    ).one_or_none()
+    raw_meta = patch_codec.extract_patch_meta(patch_row.ops) if patch_row else {}
+    raw_ec = raw_meta.get("expected_commitments")
+    exp_c_map: dict[str, tuple[date, date, int]] = {}
+    if isinstance(raw_ec, list):
+        for ec in raw_ec:
+            if (
+                isinstance(ec, Mapping)
+                and isinstance(cid_e := ec.get("commitment_id"), str)
+                and isinstance(pct_e := ec.get("allocation_percent"), int)
+            ):
+                exp_c_map[cid_e] = (
+                    date.fromisoformat(str(ec["start_date"])),
+                    date.fromisoformat(str(ec["end_date"])),
+                    pct_e,
+                )
+    my_roles = set(pout.my_pending_roles)
+    is_self = cm.ApprovalRole.SELF_CONSENT in my_roles
+    is_mgr = cm.ApprovalRole.MANAGER_OF_PERSON in my_roles
+
     items: list[InboxCollabInvitationItem] = []
     my_wks: dict[date, int] = defaultdict(int)
-    own_cids: set[str] = set()
+    raw_cc = raw_meta.get("cancel_commitments")
+    own_cids: set[str] = {
+        str(cc_d["commitment_id"])
+        for cc_d in (raw_cc if isinstance(raw_cc, list) else ())
+        if isinstance(cc_d, Mapping)
+        and cc_d.get("commitment_id")
+        and (
+            not principal.employee_id
+            or cc_d.get("employee_id") == str(principal.employee_id)
+        )
+    }
+    pre_cmts: dict[str, tuple[UUID, UUID, date, date, int, str]] = {}
     min_sd: date | None = None
     max_ed: date | None = None
-    for op in pout.ops:
-        if op.get("op") != "upsert_commitment" or not isinstance(
-            c := op.get("commitment"), Mapping
-        ):
-            continue
-        if isinstance(raw_cid := c.get("commitment_id"), str) and raw_cid:
-            own_cids.add(raw_cid)
-        red_p = c.get("person_redacted") is True
-        wid = _opt_str_uuid(c.get("work_id"))
-        wk_row = w_map.get(wid) if wid else None
+
+    def _add_inv_item(
+        wid_x: UUID | None,
+        title_x: str,
+        sd_x: date,
+        ed_x: date,
+        pct_x: int | None,
+        role_x: str,
+        subj_nm: str | None,
+        red_x: bool,
+        cid_x: str | None,
+        is_own_x: bool,
+        prev_sd_x: date | None = None,
+        prev_ed_x: date | None = None,
+        prev_pct_x: int | None = None,
+    ) -> None:
+        nonlocal min_sd, max_ed
+        wk_row = w_map.get(wid_x) if wid_x else None
         st_idx, st_ttl, st_goal, st_start, st_end = (
-            st_map.get(wid, (None, None, None, None, None))
-            if wid
+            st_map.get(wid_x, (None, None, None, None, None))
+            if wid_x
             else (None, None, None, None, None)
         )
         if st_ttl is None and goal is not None:
@@ -5546,49 +5722,167 @@ def get_inbox_patch_invitation(
                 goal.target_start,
                 goal.target_end,
             )
-        raw_pct = c.get("allocation_percent")
-        pct = raw_pct if isinstance(raw_pct, int) else None
-        role = str(c.get("role_in_work") or "execution")
-        sd = _opt_date(
-            c.get("start_date"), wk_row.window_start if wk_row else date.today()
+        m_info = mentors_by_w.get(wid_x) if (wid_x and role_x != "mentor") else None
+        me_eid = mentees_by_w.get(wid_x) if (wid_x and role_x == "mentor") else None
+        show_prev = (
+            prev_sd_x is not None
+            and prev_ed_x is not None
+            and (prev_sd_x, prev_ed_x) != (sd_x, ed_x)
         )
-        ed = _opt_date(c.get("end_date"), wk_row.window_end if wk_row else sd)
-        m_info = mentors_by_w.get(wid) if (wid and role != "mentor") else None
-        me_eid = mentees_by_w.get(wid) if (wid and role == "mentor") else None
         items.append(
             InboxCollabInvitationItem(
-                work_id=wid,
-                work_title=str(
-                    c.get("work_title") or (wk_row.title if wk_row else tr("协作工作"))
-                ),
+                work_id=wid_x,
+                work_title=title_x or (wk_row.title if wk_row else tr("协作工作")),
                 stage_index=st_idx,
                 stage_title=st_ttl,
                 stage_goal=st_goal or None,
                 stage_start=st_start,
                 stage_end=st_end,
-                window_start=sd,
-                window_end=ed,
-                role_in_work=role,
-                days_per_week=round(pct / 20, 1) if pct is not None else None,
-                allocation_percent=pct,
+                previous_window_start=prev_sd_x if show_prev else None,
+                previous_window_end=prev_ed_x if show_prev else None,
+                window_start=sd_x,
+                window_end=ed_x,
+                role_in_work=role_x,
+                days_per_week=round(pct_x / 20, 1) if pct_x is not None else None,
+                allocation_percent=pct_x,
                 mentor_name=_vis_name(m_info[0]) if m_info else None,
                 mentor_days_per_week=m_info[1] if m_info else None,
                 mentee_name=_vis_name(me_eid) if me_eid else None,
-                subject_employee_name=None
-                if red_p
-                else (str(c.get("person_name")) if c.get("person_name") else None),
-                person_redacted=red_p,
+                subject_employee_name=None if red_x else subj_nm,
+                person_redacted=red_x,
             )
         )
-        if (
-            principal.employee_id
-            and c.get("person_id") == str(principal.employee_id)
-            and pct is not None
+        if is_own_x and pct_x is not None:
+            if cid_x:
+                own_cids.add(cid_x)
+                if (
+                    prev_sd_x
+                    and prev_ed_x
+                    and prev_pct_x is not None
+                    and wid_x
+                    and principal.employee_id
+                ):
+                    pre_cmts[cid_x] = (
+                        principal.employee_id,
+                        wid_x,
+                        prev_sd_x,
+                        prev_ed_x,
+                        prev_pct_x,
+                        role_x,
+                    )
+            min_sd = sd_x if min_sd is None else min(min_sd, sd_x)
+            max_ed = ed_x if max_ed is None else max(max_ed, ed_x)
+            for wk in sc.iter_weeks(sd_x, ed_x) or (sc.week_start(sd_x),):
+                my_wks[wk] += pct_x
+
+    for op in pout.ops:
+        if op.get("op") == "shift_work_window":
+            wid_s = _opt_str_uuid(op.get("work_id"))
+            delta_d = op.get("delta_days")
+            shift_c = op.get("shift_commitments", True)
+            if (
+                wid_s is None
+                or not isinstance(delta_d, int)
+                or not shift_c
+                or delta_d == 0
+            ):
+                continue
+            w_cmts = [c_r for c_r in active_cmts if c_r.work_id == wid_s]
+            has_own = bool(
+                principal.employee_id
+                and any(c_r.employee_id == principal.employee_id for c_r in w_cmts)
+            )
+            allow_mgr = is_mgr or (
+                not my_roles
+                and not has_own
+                and (principal.is_org_admin or bool(principal.managed_department_ids))
+            )
+            for c_r in w_cmts:
+                is_own = (
+                    principal.employee_id is not None
+                    and c_r.employee_id == principal.employee_id
+                )
+                emp_c = emps.get(c_r.employee_id)
+                mgr_vis = (
+                    allow_mgr
+                    and emp_c is not None
+                    and (
+                        principal.is_org_admin
+                        or manages_department(principal, emp_c.department_id)
+                    )
+                )
+                if not (is_own if (is_self and not is_mgr) else (is_own or mgr_vis)):
+                    continue
+                if (ep_s := exp_c_map.get(str(c_r.id))) is not None:
+                    p_sd, p_ed, p_pct = ep_s
+                    n_sd = p_sd + timedelta(days=delta_d)
+                    n_ed = p_ed + timedelta(days=delta_d)
+                elif pout.status == cm.PatchStatus.COMMITTED:
+                    n_sd, n_ed, p_pct = (
+                        c_r.start_date,
+                        c_r.end_date,
+                        c_r.allocation_percent,
+                    )
+                    p_sd = n_sd - timedelta(days=delta_d)
+                    p_ed = n_ed - timedelta(days=delta_d)
+                else:
+                    p_sd, p_ed, p_pct = (
+                        c_r.start_date,
+                        c_r.end_date,
+                        c_r.allocation_percent,
+                    )
+                    n_sd = p_sd + timedelta(days=delta_d)
+                    n_ed = p_ed + timedelta(days=delta_d)
+                _add_inv_item(
+                    wid_s,
+                    str(op.get("work_title") or ""),
+                    n_sd,
+                    n_ed,
+                    c_r.allocation_percent,
+                    c_r.role_in_work or "execution",
+                    _vis_name(c_r.employee_id),
+                    False,
+                    str(c_r.id),
+                    is_own,
+                    p_sd,
+                    p_ed,
+                    p_pct,
+                )
+            continue
+        if op.get("op") != "upsert_commitment" or not isinstance(
+            c := op.get("commitment"), Mapping
         ):
-            min_sd = sd if min_sd is None else min(min_sd, sd)
-            max_ed = ed if max_ed is None else max(max_ed, ed)
-            for wk in sc.iter_weeks(sd, ed) or (sc.week_start(sd),):
-                my_wks[wk] += pct
+            continue
+        raw_cid = (
+            c.get("commitment_id") if isinstance(c.get("commitment_id"), str) else None
+        )
+        wid = _opt_str_uuid(c.get("work_id"))
+        wk_row = w_map.get(wid) if wid else None
+        raw_pct = c.get("allocation_percent")
+        pct = raw_pct if isinstance(raw_pct, int) else None
+        sd = _opt_date(
+            c.get("start_date"), wk_row.window_start if wk_row else date.today()
+        )
+        ed = _opt_date(c.get("end_date"), wk_row.window_end if wk_row else sd)
+        ep_u = exp_c_map.get(raw_cid) if raw_cid else None
+        _add_inv_item(
+            wid,
+            str(c.get("work_title") or ""),
+            sd,
+            ed,
+            pct,
+            str(c.get("role_in_work") or "execution"),
+            str(c.get("person_name")) if c.get("person_name") else None,
+            c.get("person_redacted") is True,
+            raw_cid,
+            bool(
+                principal.employee_id
+                and c.get("person_id") == str(principal.employee_id)
+            ),
+            ep_u[0] if ep_u else None,
+            ep_u[1] if ep_u else None,
+            ep_u[2] if ep_u else None,
+        )
 
     load_kw: dict[str, Any] = {
         "workload_unknown": False,
@@ -5604,8 +5898,8 @@ def get_inbox_patch_invitation(
             window_end=max_ed,
             include_pending_holds=False,
         )
-        if pout.status == cm.PatchStatus.COMMITTED and own_cids:
-            g = replace(
+        g_aft = (
+            replace(
                 g,
                 commitments=tuple(
                     r for r in g.commitments if r.commitment_id not in own_cids
@@ -5624,9 +5918,41 @@ def get_inbox_patch_invitation(
                     for p in g.people
                 ),
             )
+            if own_cids
+            else g
+        )
+        if pout.status != cm.PatchStatus.COMMITTED:
+            g_cur = g
+        elif pre_cmts:
+            rest = tuple(
+                sc.CommitmentEdge(ck, str(ek), str(wk_), pk, sk, ek_d, rk)
+                for ck, (ek, wk_, sk, ek_d, pk, rk) in pre_cmts.items()
+            )
+            g_cur = replace(
+                g_aft,
+                commitments=(*g_aft.commitments, *rest),
+                people=tuple(
+                    replace(p, active_commitments=(*p.active_commitments, *rest))
+                    if p.person_id == str(principal.employee_id)
+                    else p
+                    for p in g_aft.people
+                ),
+            )
+        else:
+            g_cur = g_aft
         req_peak = max(my_wks.values())
-        wl_unk, cur_pct, aft_pct, _, _, _, need_sp, ov, _ = _emp_window_load(
-            g,
+        cur_unk, cur_pct, *_ = _emp_window_load(
+            g_cur,
+            principal.employee_id,
+            min_sd,
+            max_ed,
+            0,
+            None,
+            {},
+            req_wk_loads=dict.fromkeys(my_wks, 0),
+        )
+        aft_unk, _, aft_pct, _, _, _, need_sp, ov, _ = _emp_window_load(
+            g_aft,
             principal.employee_id,
             min_sd,
             max_ed,
@@ -5635,14 +5961,15 @@ def get_inbox_patch_invitation(
             {},
             req_wk_loads=my_wks,
         )
+        wl_unk = cur_unk or aft_unk
         load_kw = {
             "workload_unknown": wl_unk,
-            "current_percent": cur_pct,
+            "current_percent": None if wl_unk else cur_pct,
             "current_days_per_week": None
             if wl_unk or cur_pct is None
             else round(cur_pct / 20, 1),
             "added_days_per_week": round(req_peak / 20, 1),
-            "after_percent": aft_pct,
+            "after_percent": None if wl_unk else aft_pct,
             "after_days_per_week": None
             if wl_unk or aft_pct is None
             else round(aft_pct / 20, 1),
@@ -5664,7 +5991,6 @@ def get_inbox_patch_invitation(
         ),
         (None, None),
     )
-    my_roles = set(pout.my_pending_roles)
     return InboxCollabInvitationDetail(
         patch_id=pout.id,
         goal_id=pout.goal_id,
@@ -5672,9 +5998,11 @@ def get_inbox_patch_invitation(
         proposer_name=pout.proposed_by_name or tr("同事"),
         patch_status=pout.status.value,
         fail_reason=pout.fail_reason,
-        can_decide=bool(my_roles) and pout.status == cm.PatchStatus.PENDING,
-        is_self_consent=cm.ApprovalRole.SELF_CONSENT in my_roles,
-        is_manager_approval=cm.ApprovalRole.MANAGER_OF_PERSON in my_roles,
+        can_decide=bool(my_roles)
+        and pout.status == cm.PatchStatus.PENDING
+        and bool(items),
+        is_self_consent=is_self,
+        is_manager_approval=is_mgr,
         is_group=pout.patch_group_id is not None,
         allow_elastic=pout.allow_elastic,
         my_decision=my_dec,
@@ -5735,20 +6063,30 @@ def request_patch_adjust(
             else tr("协作计划")
         )
     )
-    extras = (
-        [tr("建议每周 {days:g} 天", days=body.suggested_days_per_week)]
+    d_zh, d_en = (
+        bilingual("建议每周 {days:g} 天", days=body.suggested_days_per_week)
         if body.suggested_days_per_week is not None
-        else []
-    ) + (
-        [f"{body.suggested_start or ''} → {body.suggested_end or ''}".strip(" →")]
-        if body.suggested_start or body.suggested_end
-        else []
+        else ("", "")
     )
-    msg_zh, msg_en = bilingual(
-        "{sender} 希望调整「{title}」的时间或投入：{detail}",
+    rng = (
+        f"{body.suggested_start or ''} → {body.suggested_end or ''}".strip(" →")
+        if (body.suggested_start or body.suggested_end)
+        else ""
+    )
+    ex_zh = "；".join(x for x in (d_zh, rng) if x)
+    ex_en = "; ".join(x for x in (d_en, rng) if x)
+    tmpl = "{sender} 希望调整「{title}」的时间或投入：{detail}"
+    msg_zh, _ = bilingual(
+        tmpl,
         sender=sender_name,
         title=g_title,
-        detail=body.message + (f"（{'；'.join(extras)}）" if extras else ""),
+        detail=body.message + (f"（{ex_zh}）" if ex_zh else ""),
+    )
+    _, msg_en = bilingual(
+        tmpl,
+        sender=sender_name,
+        title=g_title,
+        detail=body.message + (f" ({ex_en})" if ex_en else ""),
     )
     add_item(
         session,

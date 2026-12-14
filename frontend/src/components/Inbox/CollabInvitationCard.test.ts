@@ -65,6 +65,19 @@ invData = { ...invData, patch_status: "committed", my_decision: "approved", my_r
 equal(renderToStaticMarkup(renderCard()).includes("Approved"), true);
 invData = { ...invData, patch_status: "withdrawn" };
 equal(renderToStaticMarkup(renderCard()).includes("Superseded"), true);
+await i18n.changeLanguage("zh-CN");
+invData = { patch_id: "p-shift", goal_id: "g-1", goal_title: "采购试点", proposer_name: "陈墨", patch_status: "pending", can_decide: true, is_self_consent: true, is_manager_approval: false, allow_elastic: false, workload_unknown: false, current_percent: 20, current_days_per_week: 1, after_percent: 60, after_days_per_week: 3, items: [{ work_id: "w-sh", work_title: "联调测试", stage_index: 2, stage_title: "联调阶段", stage_goal: "跑通联调", previous_window_start: "2026-12-14", previous_window_end: "2026-12-18", window_start: "2026-12-21", window_end: "2026-12-25", role_in_work: "execution", days_per_week: 2, allocation_percent: 40 }] };
+fiberMap.clear();
+const shiftTree = renderCard(), shiftHtml = renderToStaticMarkup(shiftTree);
+equal(["改期：12-14 → 12-18 → 12-21 → 12-25", "第 2 阶段 · 联调阶段", "阶段目标：跑通联调", "每周 2 天（40%）"].every((s) => shiftHtml.includes(s)), true);
+equal(byId(shiftTree, "invitation-approve-btn").props.disabled, false);
+invData = { ...invData, patch_id: "p-empty", items: [] };
+fiberMap.clear();
+const emptyTree = renderCard();
+equal(byId(emptyTree, "invitation-approve-btn").props.disabled, true);
+equal(byId(emptyTree, "invitation-reject-toggle-btn").props.disabled, true);
+equal(byId(emptyTree, "invitation-adjust-toggle-btn").props.disabled, true);
+equal(Boolean(byId(emptyTree, "invitation-empty-details-hint")), true);
 `
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,
