@@ -213,34 +213,9 @@ function renderWorkBody(
                 className={cn(BDG, badgCls(false, true))}
               >
                 <TriangleAlert aria-hidden="true" className="mr-0.5 size-2.5" />
-                {(() => {
-                  const mainPct = assessment?.projected_load_percent ?? null
-                  const peakPct =
-                    assessment?.participant_peak_load_percent ??
-                    (mainPct != null && mainPct > 100 ? mainPct : null)
-                  if (peakPct == null) {
-                    return t("collab.planCanvas.overloadRedactedAlert")
-                  }
-                  if (mainPct == null || peakPct > mainPct) {
-                    const spec = work.draft_spec as
-                      | Record<string, unknown>
-                      | null
-                      | undefined
-                    const hasMentor = Boolean(
-                      (spec && spec.mentor_checked === true) ||
-                        assessment?.default_mentor?.mentor_checked,
-                    )
-                    return t(
-                      hasMentor
-                        ? "collab.planCanvas.mentorOverloadCardAlert"
-                        : "collab.planCanvas.participantOverloadCardAlert",
-                      { pct: peakPct },
-                    )
-                  }
-                  return t("collab.planCanvas.overloadCardAlert", {
-                    pct: peakPct,
-                  })
-                })()}
+                {t("collab.planCanvas.overloadCardAlert", {
+                  pct: assessment?.projected_load_percent ?? 100,
+                })}
               </span>
             )}
           </div>

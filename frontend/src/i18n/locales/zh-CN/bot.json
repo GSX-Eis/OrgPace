@@ -125,6 +125,6 @@
   "collabCard": {
     "newGoalBadge": "新建目标与工作拆分",
     "patchGroupBadge": "跨目标联动置换 · {{count}} 项",
-    "groupAtomicSummary": "确认后将跨计划同步生效；只要有一人不通过或拒绝，整套调整就不会生效。"
+    "groupAtomicSummary": "确认后将跨目标同步生效；任一成员未通过或被拒绝将整组回滚。"
   }
 }

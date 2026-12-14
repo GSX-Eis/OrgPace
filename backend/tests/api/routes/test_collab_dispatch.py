@@ -1146,6 +1146,9 @@ def test_complete_work_manual_updates_progress_and_queues_wake(
     _rel(db, env.oid, g_id, w_up, w_dn)
     db.commit()
 
+    assert (
+        _js(client, env, "mgr", "GET", f"/plan-goals/{pg_id}")["progress_percent"] == 0
+    )
     res = _js(client, env, "mgr", "POST", f"/works/{w_up}/complete")
     assert res["id"] == str(w_up) and res["status"] == "done"
     assert (
@@ -1171,6 +1174,9 @@ def test_complete_work_manual_updates_progress_and_queues_wake(
         "previous_status": init_st.value,
         "status": "done",
     }
+    assert (
+        _js(client, env, "mgr", "GET", f"/plan-goals/{pg_id}")["progress_percent"] == 50
+    )
     ov = _ov(client, env, "mgr", g_id)
     assert any(
         s["work_id"] == str(w_dn)
