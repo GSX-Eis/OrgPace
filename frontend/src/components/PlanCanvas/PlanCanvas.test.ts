@@ -764,6 +764,82 @@ for (const ns of ["collab", "common", "inbox", "bot", "audit"]) {
   for (const w of badZh) equal(zhV.includes(w), false, "zh " + ns + ": " + w);
   for (const w of badEn) equal(enV.includes(w), false, "en " + ns + ": " + w);
 }
+const { StageColumn } = await import("./src/components/PlanCanvas/StageColumn.tsx");
+const renderStage = (work, assessment) => {
+  curKey = "st-cb8-" + work.id; const f = getF(curKey); f.si = 0; f.ri = 0;
+  return renderToStaticMarkup(expandAll(StageColumn({
+    stage: { id: "st-1", title: "阶段1", stage_goal: "目标", window_start: "2026-12-14", window_end: "2026-12-25", sort_order: 0, work_ids: [work.id] },
+    stageIndex: 0, works: [work], commitmentsByWorkId: new Map(), assessments: { [work.id]: assessment },
+    projectStart: "2026-12-14", projectEnd: "2026-12-25", editable: true, selectedWorkId: null,
+    onSaveStage: () => {}, onAddWork: () => {}, onSelectWork: () => {}, onDropPerson: () => {}, onToggleMentor: () => {},
+  })));
+};
+const mentorOvHtml = renderStage(
+  { id: "w-m-ov", title: "带教超载项", window_start: "2026-12-14", window_end: "2026-12-18", allocation_percent: 40, work_kind: "execution", status: "open", is_stage: false, draft_spec: { candidate_id: "e1", candidate_name: "李明", mentor_employee_id: "m1", mentor_checked: true } },
+  { work_id: "w-m-ov", candidate_id: "e1", candidate_name: "李明", projected_load_percent: 40, participant_peak_load_percent: 110, blocked_over_100: true },
+);
+equal(mentorOvHtml.includes("带教人会到 110%") && !mentorOvHtml.includes("会到 40%"), true);
+const redOvHtml = renderStage(
+  { id: "w-r-ov", title: "脱敏超载项", window_start: "2026-12-14", window_end: "2026-12-18", allocation_percent: 40, work_kind: "execution", status: "open", is_stage: false, draft_spec: { candidate_id: "e1", candidate_name: "李明", mentor_checked: true } },
+  { work_id: "w-r-ov", candidate_id: "e1", candidate_name: "李明", projected_load_percent: 40, participant_peak_load_percent: null, blocked_over_100: true },
+);
+equal(redOvHtml.includes("有人超负荷") && !redOvHtml.includes("100%") && !redOvHtml.includes("40%"), true);
+const mixedWork = {
+  id: "w-mixed", title: "共同设计", allocation_percent: 40,
+  window_start: "2026-12-14", window_end: "2026-12-18",
+  work_kind: "execution", status: "open", is_stage: false,
+  draft_spec: { candidate_id: "e1", mentor_employee_id: "m1", mentor_checked: true, assignments: [{ employee_id: "e2", role_in_work: "co_design" }] },
+};
+const mixedAssessment = { work_id: mixedWork.id, candidate_id: "e1", blocked_over_100: true };
+const visible = renderStage(mixedWork, { ...mixedAssessment, projected_load_percent: 40, participant_peak_load_percent: 130 });
+equal(visible.includes("参与人会到 130%"), true);
+equal(visible.includes("带教人会到 130%"), false);
+const redacted = renderStage({ ...mixedWork, draft_spec: { candidate_id: "e1" } }, { ...mixedAssessment, projected_load_percent: 110, participant_peak_load_percent: null });
+equal(redacted.includes("有人超负荷") && !redacted.includes("110%"), true);
+const coDesignOnly = {
+  ...mixedWork,
+  id: "w-co-design-only",
+  draft_spec: {
+    ...mixedWork.draft_spec,
+    mentor_days_per_week: 0,
+    assignments: [{ employee_id: "m1", role_in_work: "co_design", allocation_percent: 40 }],
+  },
+};
+const coDesignAlert = renderStage(coDesignOnly, {
+  ...mixedAssessment, work_id: coDesignOnly.id,
+  projected_load_percent: 40, participant_peak_load_percent: 130,
+});
+equal(coDesignAlert.includes("参与人会到 130%"), true);
+equal(coDesignAlert.includes("带教人会到 130%"), false);
+const dualRoleSamePerson = {
+  ...mixedWork,
+  id: "w-dual-role-same",
+  draft_spec: {
+    ...mixedWork.draft_spec,
+    mentor_days_per_week: 0.5,
+    assignments: [{ employee_id: "m1", role_in_work: "co_design", allocation_percent: 40 }],
+  },
+};
+const dualRoleAlert = renderStage(dualRoleSamePerson, {
+  ...mixedAssessment, work_id: dualRoleSamePerson.id,
+  projected_load_percent: 40, participant_peak_load_percent: 130,
+});
+equal(dualRoleAlert.includes("参与人会到 130%"), true);
+equal(dualRoleAlert.includes("带教人会到 130%"), false);
+const uncheckedDefaultMentor = {
+  ...mixedWork,
+  id: "w-unchecked-default-mentor",
+  draft_spec: { candidate_id: "e1", mentor_checked: false },
+};
+const uncheckedMentorAlert = renderStage(uncheckedDefaultMentor, {
+  ...mixedAssessment,
+  work_id: uncheckedDefaultMentor.id,
+  projected_load_percent: 40,
+  participant_peak_load_percent: 130,
+  default_mentor: { mentor_employee_id: "m1", mentor_name: "M1", mentor_checked: true },
+});
+equal(uncheckedMentorAlert.includes("参与人会到 130%"), true);
+equal(uncheckedMentorAlert.includes("带教人会到 130%"), false);
 `
     const r = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,

@@ -213,9 +213,75 @@ function renderWorkBody(
                 className={cn(BDG, badgCls(false, true))}
               >
                 <TriangleAlert aria-hidden="true" className="mr-0.5 size-2.5" />
-                {t("collab.planCanvas.overloadCardAlert", {
-                  pct: assessment?.projected_load_percent ?? 100,
-                })}
+                {(() => {
+                  const mainPct = assessment?.projected_load_percent ?? null
+                  const rawPeak = assessment?.participant_peak_load_percent
+                  const peakPct =
+                    rawPeak === null
+                      ? null
+                      : (rawPeak ??
+                        (mainPct != null && mainPct > 100 ? mainPct : null))
+                  if (peakPct == null) {
+                    return t("collab.planCanvas.overloadRedactedAlert")
+                  }
+                  if (mainPct == null || peakPct > mainPct) {
+                    const spec = work.draft_spec as
+                      | Record<string, unknown>
+                      | null
+                      | undefined
+                    const cid =
+                      typeof spec?.candidate_id === "string" &&
+                      spec.candidate_id.length > 0
+                        ? spec.candidate_id
+                        : null
+                    const mid =
+                      typeof spec?.mentor_employee_id === "string" &&
+                      spec.mentor_employee_id.length > 0
+                        ? spec.mentor_employee_id
+                        : null
+                    const days = spec?.mentor_days_per_week
+                    const topMentorActive =
+                      spec?.mentor_checked === true &&
+                      mid !== null &&
+                      mid !== cid &&
+                      (typeof days !== "number" ||
+                        (Number.isFinite(days) && days > 0))
+                    let hasMentorAssignment = false
+                    let hasNonMentorParticipant = false
+                    if (Array.isArray(spec?.assignments)) {
+                      for (const it of spec.assignments) {
+                        if (!it || typeof it !== "object") continue
+                        const rec = it as Record<string, unknown>
+                        const eid =
+                          typeof rec.employee_id === "string" &&
+                          rec.employee_id.length > 0
+                            ? rec.employee_id
+                            : null
+                        if (!eid) continue
+                        const role =
+                          typeof rec.role_in_work === "string" &&
+                          rec.role_in_work.length > 0
+                            ? rec.role_in_work
+                            : "execution"
+                        if (eid !== cid && role === "mentor") {
+                          hasMentorAssignment = true
+                        } else if (!(eid === cid && role === "execution")) {
+                          hasNonMentorParticipant = true
+                        }
+                      }
+                    }
+                    return t(
+                      (topMentorActive || hasMentorAssignment) &&
+                        !hasNonMentorParticipant
+                        ? "collab.planCanvas.mentorOverloadCardAlert"
+                        : "collab.planCanvas.participantOverloadCardAlert",
+                      { pct: peakPct },
+                    )
+                  }
+                  return t("collab.planCanvas.overloadCardAlert", {
+                    pct: peakPct,
+                  })
+                })()}
               </span>
             )}
           </div>
