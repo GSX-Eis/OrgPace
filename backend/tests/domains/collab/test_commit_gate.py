@@ -2647,3 +2647,71 @@ def test_added_work_respects_committed_window_while_extension_pending(
     assert (
         added_after := tx_db.get(CW, extra)
     ) is not None and added_after.window_end == end
+
+
+def test_stage_extension_and_add_assignee_can_be_confirmed(tx_db: Session) -> None:
+    end_d = W1_END + timedelta(days=2)
+    end = str(end_d)
+
+    def _setup(tag: str) -> tuple[Any, Any, Any, Any, list[Any], Any]:
+        env, po, g, w, ppl = _b_env(tx_db, tag)
+        st = env.mk(
+            CW,
+            goal_id=g.id,
+            is_stage=True,
+            title="S",
+            window_start=W1,
+            window_end=W1_END,
+        )
+        w.parent_work_id = st.id
+        env.mk(
+            CC,
+            goal_id=g.id,
+            work_id=w.id,
+            employee_id=ppl[0][1],
+            allocation_percent=40,
+            start_date=W1,
+            end_date=W1_END,
+        )
+        ops = {
+            "target_end": end,
+            "stage_updates": [{"id": str(st.id), "window_end": end}],
+            "work_updates": [{"id": str(w.id), "window_end": end}],
+            "add_commitments": [
+                {
+                    "work_id": str(w.id),
+                    "employee_id": str(ppl[1][1]),
+                    "start_date": str(W1),
+                    "end_date": end,
+                    "allocation_percent": 40,
+                    "add_only": True,
+                }
+            ],
+        }
+        _, pend, _ = cg.apply_active_plan_changes(po, tx_db, g.id, ops, now=NOW)
+        assert len(pend) == 1 and g.target_end == W1_END
+        return po, g, st, w, ppl, pend[0]
+
+    _, g, st, w, ppl, p_ok = _setup("N2622ExtendAdd")
+    _dp(ppl[0][2], tx_db, p_ok.id, AD.APPROVED)
+    tx_db.refresh(g)
+    assert g.target_end == W1_END
+    _dp(ppl[1][2], tx_db, p_ok.id, AD.APPROVED)
+    tx_db.flush()
+    for row in (g, st, w):
+        tx_db.refresh(row)
+    assert (g.target_end, st.window_end, w.window_end) == (end_d, end_d, end_d)
+    bob_c = tx_db.exec(
+        select(CC).where(
+            CC.goal_id == g.id,
+            CC.work_id == w.id,
+            CC.employee_id == ppl[1][1],
+            CC.status == cm.CommitmentStatus.ACTIVE,
+        )
+    ).one_or_none()
+    assert bob_c is not None and bob_c.end_date == end_d
+
+    _, g_r, _, _, ppl_r, p_rej = _setup("N2622ExtendRej")
+    _dp(ppl_r[1][2], tx_db, p_rej.id, AD.REJECTED)
+    tx_db.refresh(g_r)
+    assert g_r.target_end == W1_END

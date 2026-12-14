@@ -3149,6 +3149,18 @@ def test_nere2622_cb1_cb4_active_extend_days_and_combo_diff(
         "unassigned",
         None,
     )
+    cards_one_add: list[schemas.Message] = []
+    change_one_add = change_one.model_copy(
+        update={"upsert_works": change_add.upsert_works}
+    )
+    plan_tools._propose_active_plan_changes(
+        None, pm, dtl_l, change_one_add, cards_one_add, None
+    )  # type: ignore[arg-type]
+    card_one_add = cast(schemas.PlanChangeCard, cards_one_add[0])
+    assert card_one_add.consent_people == ["Bob"]
+    assert card_one_add.notice_only_people == ["Alice"]
+    wd = next(x for x in card_one_add.diffs if x.work_id == wid)
+    assert "Bob" in wd.after and "Alice" not in wd.after
     cards_sh: list[schemas.Message] = []
     plan_tools._propose_active_plan_changes(
         None,
@@ -3455,6 +3467,33 @@ def test_nere2622_cb2_cb3_materialized_draft_sync_and_compare_no_double_count(
             assert kept_res.get("mentor_employee_id") == str(eb1)
             assert {
                 (r["employee_id"], r["role_in_work"]) for r in kept_res["assignments"]
+            } == {(str(eb2), "execution"), (str(eb1), "mentor")}
+        hid_only_asg: dict[str, Any] = {
+            "assignments": [
+                {
+                    "employee_id": str(eb2),
+                    "role_in_work": "execution",
+                    "allocation_percent": 30,
+                },
+                {
+                    "employee_id": str(eb1),
+                    "role_in_work": "mentor",
+                    "allocation_percent": 10,
+                },
+            ]
+        }
+        for is_p, pay in ((True, {"assignments": None}), (False, None)):
+            kept_only = queries._merge_preserved_draft_spec(
+                hid_only_asg,
+                pay,
+                is_patch=is_p,
+                principal=own,
+                vis=cp.VisibilityMode.DEPARTMENT_SCOPED,
+                emps=emps_h,
+            )
+            assert kept_only is not None
+            assert {
+                (r["employee_id"], r["role_in_work"]) for r in kept_only["assignments"]
             } == {(str(eb2), "execution"), (str(eb1), "mentor")}
     finally:
         db.exec(delete(cm.CollabWork).where(col(cm.CollabWork.goal_id) == gid))

@@ -167,6 +167,34 @@ export function PlanChangeDiffCard({
             : side("after"),
       }
     }
+    if (d.kind === "summary") {
+      const rename =
+        d.change_type === "updated" &&
+        Boolean(
+          d.before_title && d.after_title && d.before_title !== d.after_title,
+        )
+      const side = (px: "before" | "after") => {
+        const ttl = px === "before" ? d.before_title : d.after_title
+        const win = px === "before" ? d.before_window : d.after_window
+        const sideText = (px === "before" ? d.before : d.after) ?? ""
+        return (
+          [rename ? ttl : null, win, sideText || null]
+            .filter(Boolean)
+            .join(" · ") || sideText
+        )
+      }
+      return {
+        label: d.label,
+        before:
+          d.change_type === "added"
+            ? t("collab.planCanvas.diffNone")
+            : side("before"),
+        after:
+          d.change_type === "removed"
+            ? t("collab.planCanvas.diffRemoved")
+            : side("after"),
+      }
+    }
     return { label: d.label, before: d.before, after: d.after }
   }
 

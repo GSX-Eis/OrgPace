@@ -659,29 +659,46 @@ def _propose_active_plan_changes(
         )
 
     def _notify_kept_cmt(
-        c: Any, ex_w: Any, ws: date, we: date, w_win_chg: bool, default_notice: bool
-    ) -> None:
-        if not (not c.person_redacted and c.employee_name):
-            return
-        if c.employee_id:
+        c: Any,
+        ex_w: Any,
+        ws: date,
+        we: date,
+        w_win_chg: bool,
+        default_notice: bool,
+        *,
+        stage_collapsed: bool = False,
+    ) -> bool:
+        vis_c = not c.person_redacted and bool(c.employee_name)
+        if vis_c and c.employee_id:
             read_ids.add(str(c.employee_id))
         if w_win_chg and c.start_date and c.end_date and c.allocation_percent:
             tgt_k = commit_gate._active_cmt_target(
-                cast(cm.CollabCommitment, c), cast(cm.CollabWork, ex_w), ws, we, {}
+                cast(cm.CollabCommitment, c),
+                cast(cm.CollabWork, ex_w),
+                ws,
+                we,
+                {},
+                stage_collapsed=stage_collapsed,
             )
-            if tgt_k is not None and (tgt_k[1], tgt_k[2]) != (c.start_date, c.end_date):
-                is_r = commit_gate.is_commitment_reduction_or_shortening(
-                    c.allocation_percent,
-                    c.start_date,
-                    c.end_date,
-                    tgt_k[0],
-                    tgt_k[1],
-                    tgt_k[2],
-                )
-                _u(notice if is_r else consent, c.employee_name)
-                return
-        if default_notice:
+            if tgt_k is None:
+                if vis_c:
+                    _u(notice, c.employee_name)
+                return False
+            if (tgt_k[1], tgt_k[2]) != (c.start_date, c.end_date):
+                if vis_c:
+                    is_r = commit_gate.is_commitment_reduction_or_shortening(
+                        c.allocation_percent,
+                        c.start_date,
+                        c.end_date,
+                        tgt_k[0],
+                        tgt_k[1],
+                        tgt_k[2],
+                    )
+                    _u(notice if is_r else consent, c.employee_name)
+                return True
+        if vis_c and default_notice:
             _u(notice, c.employee_name)
+        return True
 
     def _apply_ex_work(ex_w: Any, wc: PlanWorkChangeInput | None) -> None:
         hl.append(str(ex_w.id))
@@ -972,11 +989,15 @@ def _propose_active_plan_changes(
                         avail[0] if avail else None,
                     )
             pct = wc.allocation_percent or ex_w.allocation_percent or 40
-            ws, we, _ = _resolve_ex_win(ex_w, wc)
+            ws, we, w_delta = _resolve_ex_win(ex_w, wc)
             w_title_chg = bool(wc.title and wc.title != ex_w.title)
             w_win_chg = (ws, we) != (ex_w.window_start, ex_w.window_end)
             if w_win_chg:
                 _check_bounds(ws, we)
+            explicit_win = wc.window_start is not None or wc.window_end is not None
+            is_collapsed = (
+                ex_w.id in collapsed_wids and w_delta is None and not explicit_win
+            )
             if w_title_chg or w_win_chg:
                 wu_a: dict[str, Any] = {
                     "id": str(ex_w.id),
@@ -985,6 +1006,8 @@ def _propose_active_plan_changes(
                 }
                 if w_title_chg and wc.title:
                     wu_a["title"] = wc.title
+                if is_collapsed:
+                    wu_a["stage_collapsed"] = True
                 wk_upd.append(wu_a)
             if wc.add_assignee:
                 if chosen is None:
@@ -993,14 +1016,38 @@ def _propose_active_plan_changes(
                 _push_c(ex_w.id, chosen.employee_id, pct, ws, we, add_only=True)
                 _u(consent, chosen.display_name)
                 read_ids.add(str(chosen.employee_id))
+                surviving_nms: list[str] = []
+                surviving_red = False
                 for c in ex_cs:
-                    _notify_kept_cmt(c, ex_w, ws, we, w_win_chg, True)
-                albl = tr(
-                    "{before} + {name}（{days}）",
-                    before=blbl,
-                    name=chosen.display_name,
-                    days=_days_label(pct),
-                )
+                    if _notify_kept_cmt(
+                        c,
+                        ex_w,
+                        ws,
+                        we,
+                        w_win_chg,
+                        True,
+                        stage_collapsed=is_collapsed,
+                    ):
+                        if not c.person_redacted and c.employee_name:
+                            surviving_nms.append(c.employee_name)
+                        elif c.person_redacted:
+                            surviving_red = True
+                if surviving_nms or surviving_red:
+                    cur_blbl = (
+                        " + ".join(surviving_nms) if surviving_nms else tr("已隐藏成员")
+                    )
+                    albl = tr(
+                        "{before} + {name}（{days}）",
+                        before=cur_blbl,
+                        name=chosen.display_name,
+                        days=_days_label(pct),
+                    )
+                else:
+                    albl = tr(
+                        "{name}（{days}）",
+                        name=chosen.display_name,
+                        days=_days_label(pct),
+                    )
             else:
                 kept_nms: list[str] = []
                 removed_ids: list[str] = []
@@ -1018,8 +1065,16 @@ def _propose_active_plan_changes(
                             if c.employee_id not in rep_emp_ids:
                                 rep_emp_ids.append(c.employee_id)
                     elif not c.person_redacted and c.employee_name:
-                        kept_nms.append(c.employee_name)
-                        _notify_kept_cmt(c, ex_w, ws, we, w_win_chg, False)
+                        if _notify_kept_cmt(
+                            c,
+                            ex_w,
+                            ws,
+                            we,
+                            w_win_chg,
+                            False,
+                            stage_collapsed=is_collapsed,
+                        ):
+                            kept_nms.append(c.employee_name)
                 if removed_ids:
                     ch_kinds.add("replace_person" if chosen else "remove_person")
                 elif chosen:

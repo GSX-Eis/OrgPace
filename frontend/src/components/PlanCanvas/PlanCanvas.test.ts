@@ -292,6 +292,15 @@ const comboRename = { ...enDiffCard, diffs: [
 ] };
 const comboHtml = renderToStaticMarkup(expandAll(PlanChangeDiffCard({ card: comboRename })));
 equal(["Stage 2", "Stage Two", "Old Goal", "New Goal", "Old Task", "New Task", "Active Old", "Active New"].every((s) => comboHtml.includes(s)), true);
+const addAndExtend = { ...enDiffCard, diffs: [{
+  kind: "summary" as const, change_type: "updated" as const, label: "Renamed",
+  before: "Alice", after: "Alice + Bob",
+  before_title: "Original", after_title: "Renamed",
+  before_window: "2026-04-20→2026-04-29",
+  after_window: "2026-04-20→2026-05-01",
+}] };
+const shownAddAndExtend = renderToStaticMarkup(expandAll(PlanChangeDiffCard({ card: addAndExtend })));
+equal(["Original", "Renamed", "Alice + Bob", "2026-04-29", "2026-05-01"].every((value) => shownAddAndExtend.includes(value)), true);
 await i18n.changeLanguage("zh-CN");
 byId(dSide, "plan-side-chat-collapse").props.onClick(); dSide = expandAll(renderDraft());
 equal(Boolean(byId(dSide, "plan-side-chat-expand")) && !byId(dSide, "plan-side-chat"), true);

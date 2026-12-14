@@ -2933,23 +2933,6 @@ def apply_active_plan_changes(
         works[wid], direct_dirty = wr, True
     session.flush()
 
-    if defer_ops:
-        meta: dict[str, JsonValue] = {}
-        if win_ovr:
-            meta["work_windows"] = cast(JsonValue, win_ovr)
-        if exp_def_cmts:
-            meta["expected_commitments"] = cast(
-                JsonValue, [_snap_c(c) for c in exp_def_cmts.values()]
-            )
-        if defer_shift and target_ts != comm_ts:
-            meta["goal_target_start"] = target_ts.isoformat()
-        if defer_shift and target_te != comm_te:
-            meta["goal_target_end"] = target_te.isoformat()
-        if defer_aw:
-            meta["add_works"] = cast(JsonValue, defer_aw)
-        fb_m = bilingual("「{title}」有排期调整，请确认新时间。", title=goal.title)
-        _adj(tuple(defer_ops), def_msgs[0] if def_msgs else fb_m, meta or None)
-
     c_rows = [
         cmts[UUID(str(r))]
         for r in (ops_spec.get("cancel_commitment_ids") or ())
@@ -3011,6 +2994,101 @@ def apply_active_plan_changes(
                 explicit_c.setdefault(i, []).extend(rems)
                 claimed_c.update(cr.id for cr in rems)
                 rems.clear()
+
+    tgt_wk_wins = {r.id: (ns, ne) for _, r, ns, ne in wk_upds}
+    win_ovr_wids = {UUID(str(o["work_id"])) for o in win_ovr}
+    def_cancel_cmts: list[dict[str, JsonValue]] = []
+    imm_adds: list[
+        tuple[int, Mapping[str, Any], UUID, UUID, int, date, date, cm.CollabWork]
+    ] = []
+    invited_pairs: list[tuple[UUID, UUID]] = []
+
+    def _sc_entries(
+        bound_cs: Sequence[cm.CollabCommitment],
+    ) -> list[dict[str, JsonValue]]:
+        return [
+            {
+                "commitment_id": str(cr.id),
+                "employee_id": str(cr.employee_id),
+                "work_title": works[cr.work_id].title
+                if cr.work_id in works
+                else goal.title,
+            }
+            for cr in bound_cs
+        ]
+
+    for i, ac in enumerate(v_add):
+        wid, eid = UUID(str(ac["work_id"])), UUID(str(ac["employee_id"]))
+        wr = works[wid]
+        pct = int(ac.get("allocation_percent") or wr.allocation_percent or 20)
+        t_ws, t_we = tgt_wk_wins.get(wid, (wr.window_start, wr.window_end))
+        p_st = wr.parent_work_id
+        ps_t, pe_t = (
+            tgt_st_wins.get(p_st, (works[p_st].window_start, works[p_st].window_end))
+            if p_st is not None and p_st in works
+            else (target_ts, target_te)
+        )
+        sd, ed_dt = _d(ac.get("start_date"), t_ws), _d(ac.get("end_date"), t_we)
+        if ed_dt < sd:
+            raise HTTPException(422, tr("结束日期不能早于开始日期"))
+        if (
+            sd < target_ts
+            or ed_dt > target_te
+            or sd < t_ws
+            or ed_dt > t_we
+            or sd < ps_t
+            or ed_dt > pe_t
+        ):
+            raise HTTPException(422, tr("工作起止日期超出项目起止范围"))
+        p_row = works.get(p_st) if p_st is not None else None
+        needs_defer = defer_shift and (
+            sd < comm_ts
+            or ed_dt > comm_te
+            or (wid in win_ovr_wids and (sd < wr.window_start or ed_dt > wr.window_end))
+            or (
+                p_row is not None
+                and p_row.id in win_ovr_wids
+                and (sd < p_row.window_start or ed_dt > p_row.window_end)
+            )
+        )
+        invited_pairs.append((wid, eid))
+        if needs_defer:
+            edge = sc.CommitmentEdge(
+                str(uuid4()),
+                str(eid),
+                str(wid),
+                pct,
+                sd,
+                ed_dt,
+                str(ac.get("role_in_work") or "execution"),
+            )
+            defer_ops.append(sc.UpsertCommitment(edge))
+            bound_cs = explicit_c.get(i, ())
+            def_cancel_cmts.extend(_sc_entries(bound_cs))
+            for cr in bound_cs:
+                exp_def_cmts[cr.id] = cr
+        else:
+            imm_adds.append((i, ac, wid, eid, pct, sd, ed_dt, wr))
+
+    if defer_ops:
+        meta: dict[str, JsonValue] = {}
+        if win_ovr:
+            meta["work_windows"] = cast(JsonValue, win_ovr)
+        if def_cancel_cmts:
+            meta["cancel_commitments"] = cast(JsonValue, def_cancel_cmts)
+        if exp_def_cmts:
+            meta["expected_commitments"] = cast(
+                JsonValue, [_snap_c(c) for c in exp_def_cmts.values()]
+            )
+        if defer_shift and target_ts != comm_ts:
+            meta["goal_target_start"] = target_ts.isoformat()
+        if defer_shift and target_te != comm_te:
+            meta["goal_target_end"] = target_te.isoformat()
+        if defer_aw:
+            meta["add_works"] = cast(JsonValue, defer_aw)
+        fb_m = bilingual("「{title}」有排期调整，请确认新时间。", title=goal.title)
+        _adj(tuple(defer_ops), def_msgs[0] if def_msgs else fb_m, meta or None)
+
     for cr in c_rows:
         if cr.id not in claimed_c:
             cr.status, cr.closed_at, direct_dirty = (
@@ -3024,30 +3102,9 @@ def apply_active_plan_changes(
                 "你已从「{title}」中的「{work}」移除安排。", title=goal.title, work=wt
             )
 
-    for i, ac in enumerate(v_add):
-        wid, eid = UUID(str(ac["work_id"])), UUID(str(ac["employee_id"]))
-        wr = works[wid]
-        pct = int(ac.get("allocation_percent") or wr.allocation_percent or 20)
-        sd, ed_dt = (
-            _d(ac.get("start_date"), wr.window_start),
-            _d(ac.get("end_date"), wr.window_end),
-        )
-        if ed_dt < sd:
-            raise HTTPException(422, tr("结束日期不能早于开始日期"))
-        eff_ts, eff_te = (comm_ts, comm_te) if defer_shift else (target_ts, target_te)
-        if sd < eff_ts or ed_dt > eff_te:
-            raise HTTPException(422, tr("工作起止日期超出项目起止范围"))
+    for i, ac, wid, eid, pct, sd, ed_dt, wr in imm_adds:
         bound_cs = explicit_c.get(i, ())
-        sc_list: list[dict[str, JsonValue]] = [
-            {
-                "commitment_id": str(cr.id),
-                "employee_id": str(cr.employee_id),
-                "work_title": works[cr.work_id].title
-                if cr.work_id in works
-                else goal.title,
-            }
-            for cr in bound_cs
-        ]
+        sc_list = _sc_entries(bound_cs)
         p_meta: dict[str, JsonValue] = {}
         if sc_list:
             p_meta["cancel_commitments"] = cast(JsonValue, sc_list)
@@ -3069,6 +3126,9 @@ def apply_active_plan_changes(
             work=wr.title,
         )
         _adj((sc.UpsertCommitment(edge),), imsg, p_meta or None)
+
+    for wid, eid in invited_pairs:
+        wr = works[wid]
         for ex_c in cmts_by_w.get(wid, ()):
             if (
                 ex_c.id not in c_ids

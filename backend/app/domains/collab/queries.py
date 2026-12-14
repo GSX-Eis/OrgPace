@@ -2231,6 +2231,39 @@ def _merge_preserved_draft_spec(
                 ):
                     raise HTTPException(403, tr("无权查看或排定该计划候选人"))
 
+    def _hidden_effective_roles(sp: Mapping[str, Any] | None) -> set[tuple[UUID, str]]:
+        if not isinstance(sp, Mapping):
+            return set()
+        rows: list[tuple[UUID, str]] = []
+        if isinstance(asgs := sp.get("assignments"), list):
+            for r in asgs:
+                if (
+                    isinstance(r, Mapping)
+                    and (eid := _opt_str_uuid(r.get("employee_id"))) is not None
+                ):
+                    rows.append((eid, str(r.get("role_in_work") or "execution")))
+        if (cid := _opt_str_uuid(sp.get("candidate_id"))) is not None:
+            rows = [r for r in rows if r[1] != "execution" or r[0] == cid]
+            if (cid, "execution") not in rows:
+                rows.append((cid, "execution"))
+        if (
+            sp.get("mentor_checked") is True
+            and (mid := _opt_str_uuid(sp.get("mentor_employee_id"))) is not None
+            and _norm_mentor_pct(sp.get("mentor_days_per_week")) > 0
+        ):
+            rows = [r for r in rows if not (r[0] == mid and r[1] == "mentor")]
+            rows.append((mid, "mentor"))
+        return {r for r in rows if not _vis_uid(r[0])}
+
+    before_hid = _hidden_effective_roles(ex_spec)
+
+    def _finish(res: dict[str, Any] | None) -> dict[str, Any] | None:
+        if res is not None:
+            res.pop("person_redacted", None)
+        if before_hid and not before_hid.issubset(_hidden_effective_roles(res)):
+            raise HTTPException(403, tr("无权查看或排定该计划候选人"))
+        return res
+
     def _drop_hidden_role(r: object, drop_red: bool = False) -> bool:
         if not isinstance(r, Mapping):
             return False
@@ -2266,10 +2299,12 @@ def _merge_preserved_draft_spec(
                 continue
             if hide_mentor and (k == "mentor" or k.startswith("mentor_")):
                 continue
-            if k == "assignments" and isinstance(v, list):
-                merged_asgs = list(kept_hid) + [
-                    r for r in v if not _drop_hidden_role(r)
-                ]
+            if k == "assignments":
+                merged_asgs = list(kept_hid) + (
+                    [r for r in v if not _drop_hidden_role(r)]
+                    if isinstance(v, list)
+                    else []
+                )
                 if merged_asgs:
                     base["assignments"] = merged_asgs
                 else:
@@ -2279,10 +2314,9 @@ def _merge_preserved_draft_spec(
                 base.pop(k, None)
             else:
                 base[k] = v
-        base.pop("person_redacted", None)
-        return base or None
+        return _finish(base or None)
     if incoming is None and not (hide_cand or hide_mentor):
-        return None
+        return _finish(None)
     out: dict[str, Any] = dict(incoming) if incoming is not None else {}
     if ex_spec:
         if out.get("person_redacted"):
@@ -2322,8 +2356,7 @@ def _merge_preserved_draft_spec(
                 else []
             )
             out["assignments"] = list(kept_hid) + vis_tail
-    out.pop("person_redacted", None)
-    return out
+    return _finish(out)
 
 
 def _upsert_node(
