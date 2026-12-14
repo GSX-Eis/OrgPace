@@ -365,6 +365,7 @@ def _to_json(value: object) -> JsonValue:
 
 _PATCH_META_EXTRAS = (
     "work_windows",
+    "goal_target_start",
     "goal_target_end",
     "cancel_commitments",
     "expected_commitments",
@@ -435,8 +436,9 @@ def decode_patch(raw_ops: object) -> sp.GraphPatch:
         for bk in ("allow_elastic", "allow_unknown_workload"):
             if bk in meta:
                 _require_bool(meta[bk])
-        if "goal_target_end" in meta:
-            _require_date(meta["goal_target_end"])
+        for gk in ("goal_target_start", "goal_target_end"):
+            if gk in meta:
+                _require_date(meta[gk])
         for w in _require_list(meta["work_windows"]) if "work_windows" in meta else ():
             wm = _require_mapping(
                 w,
