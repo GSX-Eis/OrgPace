@@ -30,6 +30,7 @@ from app.domains.collab import policy as cp
 from app.domains.collab.patch_codec import PatchInvalid as PatchInvalid
 from app.domains.collab.patch_codec import (
     decode_patch,
+    diff_patch_commitments,
     encode_patch,
     extract_allow_elastic,
     extract_allow_unknown_workload,
@@ -37,6 +38,7 @@ from app.domains.collab.patch_codec import (
     non_committable_op_codes,
     parse_collab_uuid,
     validate_patch_scope,
+    with_committed_diff,
 )
 from app.domains.evidence import models as em
 from app.domains.inbox.models import InboxItem, InboxKind, InboxTargetType
@@ -1833,8 +1835,14 @@ def _commit_group_locked(
                 )
                 if ok:
                     assert live_a is not None
-                    cmf, PS = patch_apply.confirm_manager_forecasts, cm.PatchStatus
+                    cmf, PS, step_g = (
+                        patch_apply.confirm_manager_forecasts,
+                        cm.PatchStatus,
+                        live_b,
+                    )
                     for g, pr, pt in zip(gs, prs, pts, strict=True):
+                        cdiff, step_g = diff_patch_commitments(step_g, pt)
+                        pr.ops = with_committed_diff(pr.ops, cdiff)
                         cmf(db, p.org_id, g, pr, live_b, live_a, pt, actors, emps, via)
                         ccs = extract_patch_meta(pr.ops).get("cancel_commitments")
                         if isinstance(ccs, list):

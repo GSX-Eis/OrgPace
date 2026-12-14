@@ -370,7 +370,127 @@ _PATCH_META_EXTRAS = (
     "add_works",
     "cancel_commitments",
     "expected_commitments",
+    "committed_diff",
 )
+_DIFF_SNAP_KEYS = frozenset({"start_date", "end_date", "allocation_percent"})
+_DIFF_ITEM_REQ = frozenset(
+    {
+        "commitment_id",
+        "employee_id",
+        "work_id",
+        "role_in_work",
+        "from_upsert",
+        "before",
+        "after",
+    }
+)
+_DIFF_ITEM_OPT = frozenset({"work_title"})
+
+
+def _validate_diff_snap(raw: object) -> None:
+    if raw is None:
+        return
+    sm = _require_mapping(raw, _DIFF_SNAP_KEYS)
+    if _require_date(sm["end_date"]) < _require_date(sm["start_date"]):
+        _fail("Invalid committed_diff date window")
+    if not 1 <= _require_int(sm["allocation_percent"]) <= 100:
+        _fail("Invalid committed_diff allocation_percent")
+
+
+def _snap_edge(c: st.CommitmentEdge) -> dict[str, JsonValue]:
+    return {
+        "start_date": c.start_date.isoformat(),
+        "end_date": c.end_date.isoformat(),
+        "allocation_percent": c.allocation_percent,
+    }
+
+
+def diff_patch_commitments(
+    before_graph: st.WorldGraph, gp: sp.GraphPatch
+) -> tuple[list[dict[str, JsonValue]], st.WorldGraph]:
+    """Apply gp via scheduling_core and return zero-PII commitment diffs plus after_graph."""
+    from dataclasses import replace
+
+    have_g = {gn.goal_id for gn in before_graph.goals}
+    extra_g: list[st.GoalNode] = []
+    for op in gp.ops:
+        ws = (
+            (op.work,)
+            if isinstance(op, sp.AddWork)
+            else (
+                op.new_works
+                if isinstance(op, sp.SplitWork)
+                else ((op.merged_work,) if isinstance(op, sp.MergeWorks) else ())
+            )
+        )
+        for w in ws:
+            if w.goal_id not in have_g:
+                have_g.add(w.goal_id)
+                extra_g.append(st.GoalNode(w.goal_id, "", w.window_start, w.window_end))
+    bg = replace(
+        before_graph,
+        goals=(*before_graph.goals, *extra_g) if extra_g else before_graph.goals,
+        commitments=tuple(
+            c for c in before_graph.commitments if "::hold::" not in c.commitment_id
+        ),
+        people=tuple(
+            replace(
+                person,
+                active_commitments=tuple(
+                    c
+                    for c in person.active_commitments
+                    if "::hold::" not in c.commitment_id
+                ),
+            )
+            if any("::hold::" in c.commitment_id for c in person.active_commitments)
+            else person
+            for person in before_graph.people
+        ),
+    )
+    after_graph = sp.apply_patch(bg, gp)
+    b_map = {c.commitment_id: c for c in bg.commitments}
+    a_map = {c.commitment_id: c for c in after_graph.commitments}
+    wt = {w.work_id: w.title for w in (*bg.works, *after_graph.works)}
+    upserted: set[str] = set()
+    for op in gp.ops:
+        if isinstance(op, sp.UpsertCommitment):
+            upserted.add(op.commitment.commitment_id)
+        elif isinstance(op, (sp.SplitWork, sp.MergeWorks)):
+            upserted.update(c.commitment_id for c in op.new_commitments)
+    out: list[dict[str, JsonValue]] = []
+    for cid in dict.fromkeys((*a_map, *b_map)):
+        bc, ac = b_map.get(cid), a_map.get(cid)
+        if bc == ac and cid not in upserted:
+            continue
+        ref = ac or bc
+        assert ref is not None
+        row: dict[str, JsonValue] = {
+            "commitment_id": cid,
+            "employee_id": ref.person_id,
+            "work_id": ref.work_id,
+            "role_in_work": ref.role_in_work,
+            "from_upsert": cid in upserted,
+            "before": _snap_edge(bc) if bc is not None else None,
+            "after": _snap_edge(ac) if ac is not None else None,
+        }
+        if title := wt.get(ref.work_id):
+            row["work_title"] = title
+        out.append(row)
+    return out, after_graph
+
+
+def with_committed_diff(
+    raw_ops: Sequence[Mapping[str, JsonValue]],
+    diff: Sequence[Mapping[str, JsonValue]],
+) -> list[dict[str, JsonValue]]:
+    """Return a new JSONB ops list with patch_meta.committed_diff attached."""
+    ops_out = [dict(x) for x in raw_ops]
+    diff_val = cast(JsonValue, [dict(d) for d in diff])
+    if ops_out and ops_out[0].get("op") == "patch_meta":
+        ops_out[0] = {**ops_out[0], "committed_diff": diff_val}
+    else:
+        ops_out.insert(0, {"op": "patch_meta", "committed_diff": diff_val})
+    return ops_out
 
 
 def encode_patch(
@@ -513,6 +633,20 @@ def decode_patch(raw_ops: object) -> sp.GraphPatch:
             )
             if parse_collab_uuid(_require_str(cv)) is None:
                 _fail("Invalid cancel_commitments commitment_id")
+        for cd in (
+            _require_list(meta["committed_diff"]) if "committed_diff" in meta else ()
+        ):
+            cdm = _require_mapping(cd, _DIFF_ITEM_REQ, _DIFF_ITEM_OPT)
+            _require_str(cdm["commitment_id"], min_len=1)
+            if parse_collab_uuid(_require_str(cdm["employee_id"])) is None:
+                _fail("Invalid committed_diff employee_id")
+            _require_str(cdm["work_id"], min_len=1)
+            _require_str(cdm["role_in_work"], min_len=1)
+            _require_bool(cdm["from_upsert"])
+            if "work_title" in cdm and cdm["work_title"] is not None:
+                _require_str(cdm["work_title"], min_len=0)
+            _validate_diff_snap(cdm["before"])
+            _validate_diff_snap(cdm["after"])
         start = 1
     decoded: list[sp.PatchOp] = []
     for idx, item in enumerate(items[start:], start=start):

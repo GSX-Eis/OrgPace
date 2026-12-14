@@ -5441,7 +5441,7 @@ def get_inbox_patch_invitation(
     except commit_gate.CollabNotFound:
         return None
     oid, vis = principal.org_id, _setup(principal, session, None)
-    emps, _ = _people(session, oid)
+    emps, u_map = _people(session, oid)
     goal = (
         session.exec(
             select(cm.CollabGoal).where(
@@ -5528,23 +5528,16 @@ def get_inbox_patch_invitation(
     ).one_or_none()
     raw_meta = patch_codec.extract_patch_meta(patch_row.ops) if patch_row else {}
     raw_ec = raw_meta.get("expected_commitments")
-    exp_c_map: dict[str, tuple[date, date, int]] = {}
-    if isinstance(raw_ec, list):
-        for ec in raw_ec:
-            if (
-                isinstance(ec, Mapping)
-                and isinstance(cid_e := ec.get("commitment_id"), str)
-                and isinstance(pct_e := ec.get("allocation_percent"), int)
-            ):
-                exp_c_map[cid_e] = (
-                    date.fromisoformat(str(ec["start_date"])),
-                    date.fromisoformat(str(ec["end_date"])),
-                    pct_e,
-                )
+    exp_c_map = {
+        cid_e: ec
+        for ec in (raw_ec if isinstance(raw_ec, list) else ())
+        if isinstance(ec, Mapping) and isinstance(cid_e := ec.get("commitment_id"), str)
+    }
     my_roles = set(pout.my_pending_roles)
     is_self = cm.ApprovalRole.SELF_CONSENT in my_roles
     is_mgr = cm.ApprovalRole.MANAGER_OF_PERSON in my_roles
     is_goal_owner = cm.ApprovalRole.GOAL_OWNER in my_roles
+    gp_goal = goal is not None and can_manage_goal(principal, goal, u_map)
 
     items: list[InboxCollabInvitationItem] = []
     my_wks: dict[date, int] = defaultdict(int)
@@ -5562,143 +5555,163 @@ def get_inbox_patch_invitation(
     pre_cmts: dict[str, tuple[UUID, UUID, date, date, int, str]] = {}
     min_sd: date | None = None
     max_ed: date | None = None
+    omit_cur = False
 
-    def _shift_op(op_m: Mapping[str, Any]) -> tuple[UUID, int, str] | None:
-        k = op_m.get("op")
-        is_wd = k == "inject_rt_feedback" and op_m.get("kind") == "work_delay"
-        if k != "shift_work_window" and not is_wd:
-            return None
-        wid_s = _opt_str_uuid(op_m.get("work_id"))
-        d_raw = op_m.get("delay_days") if is_wd else op_m.get("delta_days")
-        if (
-            wid_s is None
-            or not isinstance(d_raw, int)
-            or isinstance(d_raw, bool)
-            or (d_raw <= 0 if is_wd else d_raw == 0)
-            or not op_m.get("shift_commitments", True)
+    def _parse_snap(raw: object) -> tuple[date, date, int] | None:
+        if isinstance(raw, tuple) and len(raw) == 3:
+            return cast(tuple[date, date, int], raw)
+        if not isinstance(raw, Mapping) or not isinstance(
+            pct_s := raw.get("allocation_percent"), int
         ):
             return None
-        return wid_s, d_raw, str(op_m.get("work_title") or "")
+        return (
+            date.fromisoformat(str(raw["start_date"])),
+            date.fromisoformat(str(raw["end_date"])),
+            pct_s,
+        )
 
-    rev_shift: dict[UUID, int] = defaultdict(int)
-    if pout.status == cm.PatchStatus.COMMITTED:
-        for op in pout.ops:
-            if (sh := _shift_op(op)) is not None:
-                rev_shift[sh[0]] += sh[1]
-
-    live_c: dict[str, dict[str, Any]] = {}
-    for c_r in active_cmts:
-        ck = str(c_r.id)
-        if (ep_b := exp_c_map.get(ck)) is not None:
-            p_sd, p_ed, p_pct = ep_b
-        elif pout.status == cm.PatchStatus.COMMITTED:
-            rd = rev_shift.get(c_r.work_id, 0)
-            p_sd, p_ed, p_pct = (
-                c_r.start_date - timedelta(days=rd),
-                c_r.end_date - timedelta(days=rd),
-                c_r.allocation_percent,
-            )
-        else:
-            p_sd, p_ed, p_pct = c_r.start_date, c_r.end_date, c_r.allocation_percent
-        live_c[ck] = {
-            "cid": ck,
-            "wid": c_r.work_id,
-            "eid": c_r.employee_id,
-            "sd": p_sd,
-            "ed": p_ed,
-            "pct": p_pct,
-            "role": c_r.role_in_work or "execution",
-            "title": "",
-            "subj": _vis_name(c_r.employee_id),
-            "red": False,
-            "prev_sd": p_sd,
-            "prev_ed": p_ed,
-            "prev_pct": p_pct,
-            "from_upsert": False,
+    def _fallback_rows(
+        raw_ops_src: Sequence[Mapping[str, Any]], *, legacy_committed: bool = False
+    ) -> list[dict[str, Any]]:
+        nonlocal omit_cur
+        out_r, shift_wids = list[dict[str, Any]](), set[UUID]()
+        mods = {
+            "shift_work_window",
+            "inject_rt_feedback",
+            "remove_commitment",
+            "remove_work",
+            "split_work",
+            "merge_works",
         }
-
-    proj: dict[str, dict[str, Any]] = {}
-    removed: set[str] = set()
-    for idx, op in enumerate(pout.ops):
-        if (sh := _shift_op(op)) is not None:
-            wid_s, d_days, sh_title = sh
-            for ck, st in live_c.items():
-                if ck not in removed and st["wid"] == wid_s:
-                    st["sd"] = st["sd"] + timedelta(days=d_days)
-                    st["ed"] = st["ed"] + timedelta(days=d_days)
-                    if sh_title and not st["title"]:
-                        st["title"] = sh_title
-                    proj.setdefault(ck, st)
-        elif op.get("op") == "upsert_commitment" and isinstance(
-            c := op.get("commitment"), Mapping
-        ):
-            raw_cid = (
-                c.get("commitment_id")
-                if isinstance(c.get("commitment_id"), str)
-                else None
+        has_mod = any(o.get("op") in mods for o in raw_ops_src)
+        is_adj = patch_row is not None and patch_row.kind == cm.PatchKind.ADJUST
+        for o in raw_ops_src:
+            ok_op = o.get("op")
+            is_sh = ok_op == "shift_work_window" or (
+                ok_op == "inject_rt_feedback" and o.get("kind") == "work_delay"
             )
-            key = raw_cid or f"__new_{idx}"
-            wid = _opt_str_uuid(c.get("work_id"))
-            wk_row = w_map.get(wid) if wid else None
-            raw_pct = c.get("allocation_percent")
-            pct = raw_pct if isinstance(raw_pct, int) else None
-            sd = _opt_date(
-                c.get("start_date"), wk_row.window_start if wk_row else date.today()
-            )
-            ed = _opt_date(c.get("end_date"), wk_row.window_end if wk_row else sd)
-            prev_e = proj.get(key) or (
-                live_c.get(raw_cid)
-                if raw_cid and pout.status != cm.PatchStatus.COMMITTED
-                else None
-            )
-            ep_u = exp_c_map.get(raw_cid) if raw_cid else None
-            if ep_u is None and prev_e is not None:
-                ep_u = (prev_e["prev_sd"], prev_e["prev_ed"], prev_e["prev_pct"])
-            st = {
-                "cid": raw_cid,
-                "wid": wid,
-                "eid": _opt_str_uuid(c.get("person_id")),
-                "sd": sd,
-                "ed": ed,
-                "pct": pct,
-                "role": str(c.get("role_in_work") or "execution"),
-                "title": str(c.get("work_title") or ""),
-                "subj": str(c.get("person_name")) if c.get("person_name") else None,
-                "red": c.get("person_redacted") is True,
-                "prev_sd": ep_u[0] if ep_u else None,
-                "prev_ed": ep_u[1] if ep_u else None,
-                "prev_pct": ep_u[2] if ep_u else None,
-                "from_upsert": True,
-            }
-            removed.discard(key)
-            live_c[key] = proj[key] = st
-        elif op.get("op") == "remove_commitment" and isinstance(
-            rm_cid := op.get("commitment_id"), str
-        ):
-            removed.add(rm_cid)
-            proj.pop(rm_id := rm_cid, None)
             if (
-                principal.employee_id
-                and (rm_st := live_c.get(rm_id)) is not None
-                and rm_st["eid"] == principal.employee_id
+                is_sh
+                and o.get("shift_commitments", True)
+                and (ws_id := _opt_str_uuid(o.get("work_id")))
             ):
-                own_cids.add(rm_id)
+                shift_wids.add(ws_id)
+            if ok_op != "upsert_commitment" or not isinstance(
+                cm_o := o.get("commitment"), Mapping
+            ):
+                continue
+            rcid = str(cm_o.get("commitment_id") or "")
+            wk_o = (
+                w_map.get(wid_o)
+                if (wid_o := _opt_str_uuid(cm_o.get("work_id")))
+                else None
+            )
+            sd_o = _opt_date(
+                cm_o.get("start_date"), wk_o.window_start if wk_o else date.today()
+            )
+            ed_o = _opt_date(cm_o.get("end_date"), wk_o.window_end if wk_o else sd_o)
+            ep_o = exp_c_map.get(rcid)
+            if legacy_committed and ep_o is None and (has_mod or is_adj):
+                omit_cur = True
+            a_v = (
+                (sd_o, ed_o, pct_o)
+                if isinstance(pct_o := cm_o.get("allocation_percent"), int)
+                else None
+            )
+            out_r.append(
+                {
+                    "commitment_id": rcid,
+                    "employee_id": str(cm_o.get("person_id") or ""),
+                    "work_id": str(cm_o.get("work_id") or ""),
+                    "role_in_work": str(cm_o.get("role_in_work") or "execution"),
+                    "work_title": str(cm_o.get("work_title") or ""),
+                    "from_upsert": True,
+                    "before": ep_o,
+                    "after": a_v,
+                }
+            )
+        if legacy_committed and shift_wids and not out_r:
+            omit_cur = True
+            for c_r in active_cmts:
+                if c_r.work_id in shift_wids:
+                    out_r.append(
+                        {
+                            "commitment_id": str(c_r.id),
+                            "employee_id": str(c_r.employee_id),
+                            "work_id": str(c_r.work_id),
+                            "role_in_work": c_r.role_in_work or "execution",
+                            "work_title": "",
+                            "from_upsert": False,
+                            "before": exp_c_map.get(str(c_r.id)),
+                            "after": (
+                                c_r.start_date,
+                                c_r.end_date,
+                                c_r.allocation_percent,
+                            ),
+                        }
+                    )
+        return out_r
+
+    diff_rows: Sequence[Mapping[str, Any]]
+    if pout.status == cm.PatchStatus.COMMITTED:
+        if isinstance(raw_cd := raw_meta.get("committed_diff"), list):
+            diff_rows = [r for r in raw_cd if isinstance(r, Mapping)]
+        else:
+            diff_rows = _fallback_rows(
+                patch_row.ops if patch_row is not None else pout.ops,
+                legacy_committed=True,
+            )
+    elif patch_row is not None:
+        try:
+            gp_dec = patch_codec.decode_patch(patch_row.ops)
+            bg = graph_store.load_world_graph(
+                session,
+                oid,
+                goal_ids=(goal.id,) if goal else (),
+                include_pending_holds=False,
+            )
+            diff_rows = patch_codec.diff_patch_commitments(bg, gp_dec)[0]
+        except patch_codec.PatchInvalid, sc.PatchError:
+            diff_rows = _fallback_rows(pout.ops)
+    else:
+        diff_rows = _fallback_rows(pout.ops)
 
     has_own_shift = bool(
         principal.employee_id
         and any(
-            not e["from_upsert"] and e["eid"] == principal.employee_id
-            for e in proj.values()
+            not r.get("from_upsert")
+            and r.get("after") is not None
+            and _opt_str_uuid(r.get("employee_id")) == principal.employee_id
+            for r in diff_rows
         )
     )
-    for e in proj.values():
-        is_own = principal.employee_id is not None and e["eid"] == principal.employee_id
-        if not e["from_upsert"]:
+    for row in diff_rows:
+        cid_x = str(row.get("commitment_id") or "")
+        eid_x = _opt_str_uuid(row.get("employee_id"))
+        wid_x = _opt_str_uuid(row.get("work_id"))
+        role_x = str(row.get("role_in_work") or "execution")
+        is_own = principal.employee_id is not None and eid_x == principal.employee_id
+        b_snap = _parse_snap(row.get("before"))
+        a_snap = _parse_snap(row.get("after"))
+        if a_snap is None:
+            if is_own and cid_x:
+                own_cids.add(cid_x)
+                if b_snap is not None and wid_x and principal.employee_id:
+                    pre_cmts[cid_x] = (
+                        principal.employee_id,
+                        wid_x,
+                        b_snap[0],
+                        b_snap[1],
+                        b_snap[2],
+                        role_x,
+                    )
+            continue
+        emp_c = emps.get(eid_x) if eid_x else None
+        if not row.get("from_upsert"):
             if is_self and not (is_mgr or is_goal_owner):
                 if not is_own:
                     continue
             else:
-                emp_c = emps.get(e["eid"]) if e["eid"] else None
                 mgr_or_owner = (
                     is_mgr or is_goal_owner or (not my_roles and not has_own_shift)
                 )
@@ -5709,7 +5722,11 @@ def get_inbox_patch_invitation(
                 )
                 if not (is_own or (mgr_or_owner and can_see)):
                     continue
-        wid_x = e["wid"]
+            red_x, subj_x = False, _vis_name(eid_x)
+        else:
+            can_u = emp_c is not None and _can(principal, vis, emp_c, gp_goal)
+            red_x = not can_u
+            subj_x = emp_c.display_name if (can_u and emp_c is not None) else None
         wk_row = w_map.get(wid_x) if wid_x else None
         st_idx, st_ttl, st_goal, st_start, st_end = (
             st_map.get(wid_x, (None, None, None, None, None))
@@ -5723,58 +5740,48 @@ def get_inbox_patch_invitation(
                 goal.target_start,
                 goal.target_end,
             )
-        role_x, sd_x, ed_x, pct_x = e["role"], e["sd"], e["ed"], e["pct"]
-        p_sd_x, p_ed_x, p_pct_x = e["prev_sd"], e["prev_ed"], e["prev_pct"]
+        sd_x, ed_x, pct_x = a_snap
         m_info = mentors_by_w.get(wid_x) if (wid_x and role_x != "mentor") else None
         m_emp = emps.get(m_info[0]) if m_info else None
         m_vis = m_emp is not None and _can(principal, vis, m_emp, False)
         me_eid = mentees_by_w.get(wid_x) if (wid_x and role_x == "mentor") else None
-        show_prev = (
-            p_sd_x is not None
-            and p_ed_x is not None
-            and (p_sd_x, p_ed_x) != (sd_x, ed_x)
-        )
+        show_prev = b_snap is not None and (b_snap[0], b_snap[1]) != (sd_x, ed_x)
         items.append(
             InboxCollabInvitationItem(
                 work_id=wid_x,
-                work_title=e["title"] or (wk_row.title if wk_row else tr("协作工作")),
+                work_title=str(row.get("work_title") or "")
+                or (wk_row.title if wk_row else tr("协作工作")),
                 stage_index=st_idx,
                 stage_title=st_ttl,
                 stage_goal=st_goal or None,
                 stage_start=st_start,
                 stage_end=st_end,
-                previous_window_start=p_sd_x if show_prev else None,
-                previous_window_end=p_ed_x if show_prev else None,
+                previous_window_start=b_snap[0] if (show_prev and b_snap) else None,
+                previous_window_end=b_snap[1] if (show_prev and b_snap) else None,
                 window_start=sd_x,
                 window_end=ed_x,
                 role_in_work=role_x,
-                days_per_week=round(pct_x / 20, 1) if pct_x is not None else None,
+                days_per_week=round(pct_x / 20, 1),
                 allocation_percent=pct_x,
                 mentor_name=_vis_name(m_info[0]) if m_info is not None else None,
                 mentor_days_per_week=(
                     m_info[1] if (m_info is not None and m_vis) else None
                 ),
                 mentee_name=_vis_name(me_eid) if me_eid else None,
-                subject_employee_name=None if e["red"] else e["subj"],
-                person_redacted=e["red"],
+                subject_employee_name=None if red_x else subj_x,
+                person_redacted=red_x,
             )
         )
-        if is_own and pct_x is not None:
-            if cid_x := e["cid"]:
+        if is_own:
+            if cid_x:
                 own_cids.add(cid_x)
-                if (
-                    p_sd_x
-                    and p_ed_x
-                    and p_pct_x is not None
-                    and wid_x
-                    and principal.employee_id
-                ):
+                if b_snap is not None and wid_x and principal.employee_id:
                     pre_cmts[cid_x] = (
                         principal.employee_id,
                         wid_x,
-                        p_sd_x,
-                        p_ed_x,
-                        p_pct_x,
+                        b_snap[0],
+                        b_snap[1],
+                        b_snap[2],
                         role_x,
                     )
             min_sd = sd_x if min_sd is None else min(min_sd, sd_x)
@@ -5862,15 +5869,17 @@ def get_inbox_patch_invitation(
         wl_unk = cur_unk or aft_unk
         load_kw = {
             "workload_unknown": wl_unk,
-            "current_percent": None if wl_unk else cur_pct,
-            "current_days_per_week": None
-            if wl_unk or cur_pct is None
-            else round(cur_pct / 20, 1),
+            "current_percent": None if (wl_unk or omit_cur) else cur_pct,
+            "current_days_per_week": (
+                None
+                if (wl_unk or omit_cur or cur_pct is None)
+                else round(cur_pct / 20, 1)
+            ),
             "added_days_per_week": round(req_peak / 20, 1),
             "after_percent": None if wl_unk else aft_pct,
-            "after_days_per_week": None
-            if wl_unk or aft_pct is None
-            else round(aft_pct / 20, 1),
+            "after_days_per_week": (
+                None if (wl_unk or aft_pct is None) else round(aft_pct / 20, 1)
+            ),
             "overloaded": ov,
             "needs_sprint_quota": need_sp,
         }

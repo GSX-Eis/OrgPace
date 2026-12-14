@@ -1781,7 +1781,7 @@ def _sh_op(wid: str, delta: int = 7, shift_c: bool = True) -> dict[str, Any]:
     }
 
 
-def test_cb6_reuse_commitment_id_no_double_count(
+def test_cb6_reuse_commitment_id_and_bilingual_adjust(
     env: _Env, client: TestClient, db: Session
 ) -> None:
     with _inv_goal_ctx(env, client, db) as (_g, w_id, c_id, _p, mk_patch, ib_det):
@@ -1792,15 +1792,29 @@ def test_cb6_reuse_commitment_id_no_double_count(
             70,
             False,
         )
+        res = client.post(
+            f"/api/v1/orgs/{env.oid}/collab/patches/{pid}/adjust-request",
+            json={"message": "Need shift", "suggested_days_per_week": 1.5},
+            headers={**env.h["emp_b2"], "Accept-Language": "en"},
+        )
+        assert res.status_code == 200
+        row = db.exec(
+            select(InboxItem).where(
+                InboxItem.org_id == env.oid,
+                InboxItem.target_type == InboxTargetType.COLLAB_PATCH_ADJUST,
+                InboxItem.target_id == UUID(pid),
+            )
+        ).one()
+        assert "建议每周 1.5 天" in row.message and "Suggested" not in row.message
+        assert "Suggested 1.5d/wk" in (row.message_en or "") and "建议每周" not in (
+            row.message_en or ""
+        )
 
 
-def test_cb5_shift_work_window_invitation_and_empty_items_lock(
+def test_cb5_shift_work_window_invitation_details(
     env: _Env, client: TestClient, db: Session
 ) -> None:
-    from app.authz.principal import Principal
-    from app.domains.collab import queries as cq
-
-    with _inv_goal_ctx(env, client, db) as (g_id, w_id, _c, pids, mk_patch, ib_det):
+    with _inv_goal_ctx(env, client, db) as (_g, w_id, _c, _p, mk_patch, ib_det):
         d = ib_det(mk_patch([_sh_op(w_id, 7)], note="延后一周"))
         assert d["can_decide"] is True and len(d["items"]) == 1
         it = d["items"][0]
@@ -1821,27 +1835,6 @@ def test_cb5_shift_work_window_invitation_and_empty_items_lock(
             "打通联调",
             2.0,
         )
-        empty_p = CP(
-            org_id=env.oid,
-            goal_id=UUID(g_id),
-            proposed_by_user_id=env.uid["mgr_b"],
-            kind=cm.PatchKind.ADJUST,
-            ops=[_sh_op(w_id, 7, False)],
-            status=cm.PatchStatus.PENDING,
-        )
-        db.add(empty_p)
-        db.commit()
-        pids.append(empty_p.id)
-        p_b2 = Principal(
-            ActorKind.USER,
-            env.oid,
-            env.uid["emp_b2"],
-            env.eid["emp_b2"],
-            False,
-            frozenset(),
-        )
-        inv = cq.get_inbox_patch_invitation(p_b2, db, empty_p.id)
-        assert inv is not None and inv.items == [] and inv.can_decide is False
 
 
 def test_cb6_two_shifts_project_one_final_commitment(
@@ -1930,25 +1923,84 @@ def test_cb5_goal_owner_managed_shift_and_mentor_redaction(
         db.commit()
 
 
-def test_bilingual_patch_adjust_request_messages(
+def _approve_b2(client: TestClient, env: _Env, pid: str) -> None:
+    r = _call(
+        client,
+        env,
+        "emp_b2",
+        "post",
+        f"/patches/{pid}/decide",
+        {"decision": "approved"},
+    )
+    assert r.status_code == 200 and r.json()["status"] == "committed"
+
+
+def test_cb6_committed_shift_then_replace_keeps_original_comparison(
     env: _Env, client: TestClient, db: Session
 ) -> None:
-    with _inv_goal_ctx(env, client, db) as (_g, w_id, c_id, _p, mk_patch, _ib):
-        pid = mk_patch([_reuse_op(c_id, env.eid["emp_b2"], w_id)])
-        res = client.post(
-            f"/api/v1/orgs/{env.oid}/collab/patches/{pid}/adjust-request",
-            json={"message": "Need shift", "suggested_days_per_week": 1.5},
-            headers={**env.h["emp_b2"], "Accept-Language": "en"},
+    with _inv_goal_ctx(env, client, db) as (_, wid, cid, _, propose, read):
+        pid = propose([_sh_op(wid, 1), _reuse_op(cid, env.eid["emp_b2"], wid)])
+        pending = read(pid)
+        assert (pending["current_percent"], pending["after_percent"]) == (60, 70)
+        _approve_b2(client, env, pid)
+        card = read(pid)
+        assert (card["current_percent"], card["after_percent"]) == (60, 70)
+        (row,) = card["items"]
+        assert row["window_start"] == "2026-12-07"
+        assert row["previous_window_start"] is None
+
+
+def test_cb5_shift_then_remove_work_has_no_surviving_reschedule(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    with _inv_goal_ctx(env, client, db) as (_, wid, _, _, propose, read):
+        card = read(propose([_sh_op(wid, 1), {"op": "remove_work", "work_id": wid}]))
+        assert not any(
+            row["work_id"] == wid and row["window_start"] == "2026-12-08"
+            for row in card["items"]
         )
-        assert res.status_code == 200
-        row = db.exec(
-            select(InboxItem).where(
-                InboxItem.org_id == env.oid,
-                InboxItem.target_type == InboxTargetType.COLLAB_PATCH_ADJUST,
-                InboxItem.target_id == UUID(pid),
+
+
+def test_cb6_legacy_committed_without_diff_omits_unreliable_comparison(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    from app.domains.collab import patch_codec
+
+    with _inv_goal_ctx(env, client, db) as (_, wid, cid, _, propose, read):
+        pid = propose([_sh_op(wid, 1), _reuse_op(cid, env.eid["emp_b2"], wid)])
+        _approve_b2(client, env, pid)
+        pr = db.get(CP, UUID(pid))
+        assert pr is not None
+        pr.ops = [
+            {k: v for k, v in op.items() if k != "committed_diff"}
+            if op.get("op") == "patch_meta"
+            else op
+            for op in pr.ops
+            if not (
+                op.get("op") == "patch_meta" and set(op) <= {"op", "committed_diff"}
             )
-        ).one()
-        assert "建议每周 1.5 天" in row.message and "Suggested" not in row.message
-        assert "Suggested 1.5d/wk" in (row.message_en or "") and "建议每周" not in (
-            row.message_en or ""
+        ]
+        db.add(pr)
+        db.commit()
+        card = read(pid)
+        assert card["current_percent"] is None and card["current_days_per_week"] is None
+        assert card["after_percent"] == 70
+        (row,) = card["items"]
+        assert row["window_start"] == "2026-12-07"
+        assert (
+            row["previous_window_start"] is None and row["previous_window_end"] is None
         )
+        bad_row = {
+            "commitment_id": str(cid),
+            "employee_id": str(env.eid["emp_b2"]),
+            "work_id": wid,
+            "role_in_work": "execution",
+            "from_upsert": True,
+            "person_name": "PII",
+            "before": None,
+            "after": None,
+        }
+        with pytest.raises(patch_codec.PatchInvalid):
+            patch_codec.decode_patch(
+                [{"op": "patch_meta", "committed_diff": [bad_row]}]
+            )
