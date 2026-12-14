@@ -389,6 +389,12 @@ def apply_patch_to_db(
             _shift(op.work_id, op.delay_days, op.shift_commitments)
         else:
             raise PatchInvalid("Unsupported patch operation")
+    if isinstance(raw_ts := meta.get("goal_target_start"), str):
+        ts = date.fromisoformat(raw_ts)
+        _ok(ts <= goal.target_end, "Goal target_start after target_end")
+        if ts < goal.target_start:
+            goal.target_start = ts
+            session.add(goal)
     if isinstance(raw_te := meta.get("goal_target_end"), str):
         te = date.fromisoformat(raw_te)
         _ok(te >= goal.target_start, "Goal target_end before target_start")
@@ -410,6 +416,43 @@ def apply_patch_to_db(
                 )
                 work.window_start, work.window_end = w_s, w_e
                 session.add(work)
+    if isinstance(raw_aw := meta.get("add_works"), list):
+        for item in raw_aw:
+            if not isinstance(item, Mapping):
+                continue
+            wid = _resolve(str(item["id"]))
+            if _by_id(session, CW, oid, wid) is not None:
+                continue
+            w_s = date.fromisoformat(str(item["window_start"]))
+            w_e = date.fromisoformat(str(item["window_end"]))
+            _ok(
+                goal.target_start <= w_s <= w_e <= goal.target_end,
+                "Invalid work date window",
+            )
+            pid_r = item.get("parent_work_id")
+            p_id = _work_id(str(pid_r)) if pid_r is not None else None
+            if p_id is not None:
+                p_row = _by_id(session, CW, oid, p_id)
+                _ok(
+                    p_row.goal_id == gid
+                    and p_row.window_start <= w_s <= w_e <= p_row.window_end,
+                    "Invalid work date window",
+                )
+            raw_pct = item.get("allocation_percent")
+            session.add(
+                CW(
+                    id=wid,
+                    org_id=oid,
+                    goal_id=gid,
+                    title=str(item["title"]),
+                    deliverable="",
+                    parent_work_id=p_id,
+                    window_start=w_s,
+                    window_end=w_e,
+                    allocation_percent=raw_pct if isinstance(raw_pct, int) else 20,
+                    status=cm.WorkStatus.OPEN,
+                )
+            )
     if isinstance(raw_c := meta.get("cancel_commitments"), list):
         for ci in raw_c:
             cid = _lookup(str(ci["commitment_id"] if isinstance(ci, Mapping) else ci))

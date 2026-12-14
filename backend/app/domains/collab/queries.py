@@ -1864,6 +1864,14 @@ def get_goal_detail(
                 if isinstance(it, Mapping) and _hide(it.get("employee_id")):
                     red = True
                     rows.append({"person_redacted": True})
+                elif isinstance(it, Mapping) and not it.get("employee_name"):
+                    eid_it = _opt_str_uuid(it.get("employee_id"))
+                    emp_r = emps.get(eid_it) if eid_it is not None else None
+                    rows.append(
+                        {**it, "employee_name": emp_r.display_name}
+                        if emp_r is not None
+                        else it
+                    )
                 else:
                     rows.append(it)
             out["assignments"] = rows
@@ -2136,39 +2144,169 @@ def _merge_preserved_draft_spec(
     vis: cp.VisibilityMode | None = None,
     emps: Mapping[UUID, om.Employee] | None = None,
 ) -> dict[str, Any] | None:
+    def _vis_uid(raw: object) -> bool:
+        uid = raw if isinstance(raw, UUID) else _opt_str_uuid(raw)
+        if uid is None:
+            return False
+        if principal is None or vis is None or emps is None:
+            return True
+        return _can(principal, vis, emps.get(uid), False)
+
+    ex_d = ex_spec or {}
+    ex_asgs_list = ex_a if isinstance(ex_a := ex_d.get("assignments"), list) else ()
+    cid_ex = _opt_str_uuid(ex_d.get("candidate_id"))
+    mid_ex = _opt_str_uuid(ex_d.get("mentor_employee_id"))
+    orig_exec_ids = {
+        eid
+        for eid in (
+            cid_ex,
+            *(
+                _opt_str_uuid(r.get("employee_id"))
+                for r in ex_asgs_list
+                if isinstance(r, Mapping)
+                and str(r.get("role_in_work") or "execution") != "mentor"
+            ),
+        )
+        if eid is not None
+    }
+    orig_mentor_ids = {
+        eid
+        for eid in (
+            mid_ex,
+            *(
+                _opt_str_uuid(r.get("employee_id"))
+                for r in ex_asgs_list
+                if isinstance(r, Mapping)
+                and str(r.get("role_in_work") or "execution") == "mentor"
+            ),
+        )
+        if eid is not None
+    }
+    hidden_exec_ids = {eid for eid in orig_exec_ids if not _vis_uid(eid)}
+    hidden_mentor_ids = {eid for eid in orig_mentor_ids if not _vis_uid(eid)}
+    hide_cand = bool(hidden_exec_ids)
+    hide_mentor = bool(hidden_mentor_ids)
+    kept_hid = [
+        dict(r)
+        for r in ex_asgs_list
+        if isinstance(r, Mapping)
+        and (
+            (
+                str(r.get("role_in_work") or "execution") != "mentor"
+                and (eid := _opt_str_uuid(r.get("employee_id"))) is not None
+                and eid in hidden_exec_ids
+            )
+            or (
+                str(r.get("role_in_work") or "execution") == "mentor"
+                and (eid := _opt_str_uuid(r.get("employee_id"))) is not None
+                and eid in hidden_mentor_ids
+            )
+        )
+    ]
+
+    if isinstance(incoming, Mapping) and not incoming.get("person_redacted"):
+        if (
+            hide_cand
+            and (inc_cid := _opt_str_uuid(incoming.get("candidate_id"))) is not None
+            and inc_cid not in orig_exec_ids
+        ):
+            raise HTTPException(403, tr("无权查看或排定该计划候选人"))
+        if (
+            hide_mentor
+            and (inc_mid := _opt_str_uuid(incoming.get("mentor_employee_id")))
+            is not None
+            and inc_mid not in orig_mentor_ids
+        ):
+            raise HTTPException(403, tr("无权查看或排定该计划候选人"))
+        if isinstance(inc_asgs := incoming.get("assignments"), list):
+            for r in inc_asgs:
+                if not isinstance(r, Mapping) or r.get("person_redacted"):
+                    continue
+                r_eid = _opt_str_uuid(r.get("employee_id"))
+                if r_eid is None:
+                    continue
+                is_m = str(r.get("role_in_work") or "execution") == "mentor"
+                if (not is_m and hide_cand and r_eid not in orig_exec_ids) or (
+                    is_m and hide_mentor and r_eid not in orig_mentor_ids
+                ):
+                    raise HTTPException(403, tr("无权查看或排定该计划候选人"))
+
+    def _hidden_effective_roles(sp: Mapping[str, Any] | None) -> set[tuple[UUID, str]]:
+        if not isinstance(sp, Mapping):
+            return set()
+        rows: list[tuple[UUID, str]] = []
+        if isinstance(asgs := sp.get("assignments"), list):
+            for r in asgs:
+                if (
+                    isinstance(r, Mapping)
+                    and (eid := _opt_str_uuid(r.get("employee_id"))) is not None
+                ):
+                    rows.append((eid, str(r.get("role_in_work") or "execution")))
+        if (cid := _opt_str_uuid(sp.get("candidate_id"))) is not None:
+            rows = [r for r in rows if r[1] != "execution" or r[0] == cid]
+            if (cid, "execution") not in rows:
+                rows.append((cid, "execution"))
+        if (
+            sp.get("mentor_checked") is True
+            and (mid := _opt_str_uuid(sp.get("mentor_employee_id"))) is not None
+            and _norm_mentor_pct(sp.get("mentor_days_per_week")) > 0
+        ):
+            rows = [r for r in rows if not (r[0] == mid and r[1] == "mentor")]
+            rows.append((mid, "mentor"))
+        return {r for r in rows if not _vis_uid(r[0])}
+
+    before_hid = _hidden_effective_roles(ex_spec)
+
+    def _finish(res: dict[str, Any] | None) -> dict[str, Any] | None:
+        if res is not None:
+            res.pop("person_redacted", None)
+        if before_hid and not before_hid.issubset(_hidden_effective_roles(res)):
+            raise HTTPException(403, tr("无权查看或排定该计划候选人"))
+        return res
+
+    def _drop_hidden_role(r: object, drop_red: bool = False) -> bool:
+        if not isinstance(r, Mapping):
+            return False
+        if drop_red and r.get("person_redacted"):
+            return True
+        is_m = str(r.get("role_in_work") or "execution") == "mentor"
+        return (hide_cand and not is_m) or (hide_mentor and is_m)
+
     if is_patch:
-        base: dict[str, Any] = dict(ex_spec or {})
-
-        def _vis_uid(raw: object) -> bool:
-            uid = raw if isinstance(raw, UUID) else _opt_str_uuid(raw)
-            if uid is None:
-                return False
-            if principal is None or vis is None or emps is None:
-                return True
-            return _can(principal, vis, emps.get(uid), False)
-
-        cid_ex = _opt_str_uuid(base.get("candidate_id"))
-        mid_ex = _opt_str_uuid(base.get("mentor_employee_id"))
-        hide_cand = cid_ex is not None and not _vis_uid(cid_ex)
-        hide_mentor = mid_ex is not None and not _vis_uid(mid_ex)
-        for k, v in (incoming or {}).items():
+        base: dict[str, Any] = dict(ex_d)
+        inc = incoming or {}
+        if (
+            "candidate_id" in inc
+            and "assignments" not in inc
+            and not hide_cand
+            and isinstance(ex_asgs := base.get("assignments"), list)
+        ):
+            kept_non_exec = [
+                r
+                for r in ex_asgs
+                if isinstance(r, Mapping)
+                and (
+                    not _vis_uid(r.get("employee_id"))
+                    or str(r.get("role_in_work") or "execution") != "execution"
+                )
+            ]
+            if kept_non_exec:
+                base["assignments"] = kept_non_exec
+            else:
+                base.pop("assignments", None)
+        for k, v in inc.items():
             if hide_cand and (k == "candidate" or k.startswith("candidate_")):
                 continue
             if hide_mentor and (k == "mentor" or k.startswith("mentor_")):
                 continue
-            if k == "assignments" and isinstance(v, list) and not v:
-                ex_asgs = base.get("assignments")
-                kept = (
-                    [
-                        r
-                        for r in ex_asgs
-                        if isinstance(r, Mapping) and not _vis_uid(r.get("employee_id"))
-                    ]
-                    if isinstance(ex_asgs, list)
+            if k == "assignments":
+                merged_asgs = list(kept_hid) + (
+                    [r for r in v if not _drop_hidden_role(r)]
+                    if isinstance(v, list)
                     else []
                 )
-                if kept:
-                    base["assignments"] = kept
+                if merged_asgs:
+                    base["assignments"] = merged_asgs
                 else:
                     base.pop("assignments", None)
                 continue
@@ -2176,11 +2314,10 @@ def _merge_preserved_draft_spec(
                 base.pop(k, None)
             else:
                 base[k] = v
-        base.pop("person_redacted", None)
-        return base or None
-    if incoming is None:
-        return None
-    out: dict[str, Any] = dict(incoming)
+        return _finish(base or None)
+    if incoming is None and not (hide_cand or hide_mentor):
+        return _finish(None)
+    out: dict[str, Any] = dict(incoming) if incoming is not None else {}
     if ex_spec:
         if out.get("person_redacted"):
             for id_k, pfx in (
@@ -2203,8 +2340,23 @@ def _merge_preserved_draft_spec(
                 and isinstance(ex_arr := ex_spec.get(arr_k), list)
             ):
                 out[arr_k] = list(ex_arr)
-    out.pop("person_redacted", None)
-    return out
+        if hide_cand and cid_ex is not None and cid_ex in hidden_exec_ids:
+            for k, v in ex_d.items():
+                if k == "candidate" or k.startswith("candidate_"):
+                    out[k] = v
+        if hide_mentor and mid_ex is not None and mid_ex in hidden_mentor_ids:
+            for k, v in ex_d.items():
+                if k == "mentor" or k.startswith("mentor_"):
+                    out[k] = v
+        if kept_hid:
+            cur_a = out.get("assignments")
+            vis_tail = (
+                [r for r in cur_a if not _drop_hidden_role(r, drop_red=True)]
+                if isinstance(cur_a, list)
+                else []
+            )
+            out["assignments"] = list(kept_hid) + vis_tail
+    return _finish(out)
 
 
 def _upsert_node(
@@ -2249,7 +2401,61 @@ def _upsert_node(
                 data.get("draft_spec")
                 if isinstance(data.get("draft_spec"), Mapping)
                 else None,
+                principal=principal,
+                vis=vis,
+                emps=emps,
             )
+        if ex is not None and isinstance(item, WorkUpsertInput):
+            pct_chg = (
+                item.allocation_percent is not None
+                and item.allocation_percent != ex.allocation_percent
+            )
+            win_chg = (
+                item.window_start != ex.window_start or item.window_end != ex.window_end
+            )
+            explicit_asg = (
+                "draft_spec" in item.model_fields_set
+                and isinstance(item.draft_spec, Mapping)
+                and "assignments" in item.draft_spec
+            )
+            cur_spec = data.get("draft_spec") if "draft_spec" in data else ex.draft_spec
+            if (
+                (pct_chg or win_chg)
+                and not explicit_asg
+                and isinstance(cur_spec, Mapping)
+                and isinstance(cur_asgs := cur_spec.get("assignments"), list)
+            ):
+                synced_asgs: list[Any] = []
+                asg_dirty = False
+                for r in cur_asgs:
+                    if (
+                        isinstance(r, Mapping)
+                        and str(r.get("role_in_work") or "execution") == "execution"
+                    ):
+                        eid_r = _opt_str_uuid(r.get("employee_id"))
+                        vis_ok = (
+                            principal is None
+                            or vis is None
+                            or emps is None
+                            or (
+                                eid_r is not None
+                                and _can(principal, vis, emps.get(eid_r), False)
+                            )
+                        )
+                        if vis_ok:
+                            nr = dict(r)
+                            if pct_chg and item.allocation_percent is not None:
+                                nr["allocation_percent"] = item.allocation_percent
+                            if item.window_start != ex.window_start:
+                                nr["start_date"] = item.window_start.isoformat()
+                            if item.window_end != ex.window_end:
+                                nr["end_date"] = item.window_end.isoformat()
+                            synced_asgs.append(nr)
+                            asg_dirty = True
+                            continue
+                    synced_asgs.append(r)
+                if asg_dirty:
+                    data["draft_spec"] = {**cur_spec, "assignments": synced_asgs}
         if "required_capabilities" not in item.model_fields_set:
             data.pop("required_capabilities", None)
         elif data.get("required_capabilities") is None:
@@ -2684,15 +2890,18 @@ def materialize_bot_draft(
     for op in dec.ops:
         if isinstance(op, sc.UpsertCommitment):
             c = op.commitment
-            aw[c.work_id].append(
-                {
-                    "employee_id": c.person_id,
-                    "allocation_percent": c.allocation_percent,
-                    "start_date": str(c.start_date),
-                    "end_date": str(c.end_date),
-                    "role_in_work": c.role_in_work,
-                }
-            )
+            cuid = commit_gate._opt_uuid(c.person_id) if c.person_id else None
+            emp_c = emps.get(cuid) if cuid is not None else None
+            entry: dict[str, JsonValue] = {
+                "employee_id": c.person_id,
+                "allocation_percent": c.allocation_percent,
+                "start_date": str(c.start_date),
+                "end_date": str(c.end_date),
+                "role_in_work": c.role_in_work,
+            }
+            if emp_c is not None:
+                entry["employee_name"] = emp_c.display_name
+            aw[c.work_id].append(entry)
         elif isinstance(op, sc.AddRelation):
             r = op.relation
             if r.relation_type == "work_dependency":
@@ -4128,18 +4337,22 @@ def _norm_mentor_pct(raw: object) -> int:
 def _work_role_entries(w: cm.CollabWork) -> list[tuple[UUID, int, date, date, str]]:
     sp = w.draft_spec if isinstance(w.draft_spec, Mapping) else {}
     rows = _spec_assignment_rows(w)
-    if (cid := _opt_str_uuid(sp.get("candidate_id"))) is not None and not any(
-        e == cid and role == "execution" for e, _, _, _, role in rows
-    ):
-        pct = w.allocation_percent if w.allocation_percent is not None else 20
-        rows.append((cid, pct, w.window_start, w.window_end, "execution"))
+    if (cid := _opt_str_uuid(sp.get("candidate_id"))) is not None:
+        rows = [r for r in rows if r[4] != "execution" or r[0] == cid]
+        if not any(e == cid and role == "execution" for e, _, _, _, role in rows):
+            pct = w.allocation_percent if w.allocation_percent is not None else 20
+            rows.append((cid, pct, w.window_start, w.window_end, "execution"))
     if (
         sp.get("mentor_checked") is True
         and (mid := _opt_str_uuid(sp.get("mentor_employee_id"))) is not None
         and (mpct := _norm_mentor_pct(sp.get("mentor_days_per_week"))) > 0
     ):
+        rows = [r for r in rows if not (r[0] == mid and r[4] == "mentor")]
         rows.append((mid, mpct, w.window_start, w.window_end, "mentor"))
-    return rows
+    dedup: dict[tuple[UUID, str], tuple[UUID, int, date, date, str]] = {}
+    for r in rows:
+        dedup[(r[0], r[4])] = r
+    return list(dedup.values())
 
 
 def _work_role_wk_map(

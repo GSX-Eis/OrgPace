@@ -2059,7 +2059,7 @@ def test_nere2536_c2_differential_updates_and_c3_feedback_append_only(
     assert len(evs) == 2 and len(pvs) == 1 and pvs[0].id == pv0.id
     assert req.status == RequestStatus.PENDING_OWNER and pvs[0].snapshot == {}
     assert not _q(tx_db, ProfileClaim, subject_employee_id=ea)
-    # 5) Blockers #3a/#3b/#4: disjoint shrink -> SELF_CONSENT; allow_elastic=False; hidden 422
+    # 5) Blockers #3a/#3b/#4: disjoint shrink cancels w/ notice; explicit commitment_updates -> SELF_CONSENT; allow_elastic=False; hidden 422
     from fastapi import HTTPException
 
     w_b3 = env.mk(CW, goal_id=g.id, title="W3", window_start=W1, window_end=W1_END)
@@ -2077,10 +2077,35 @@ def test_nere2536_c2_differential_updates_and_c3_feedback_append_only(
         cg.apply_active_plan_changes,
     )
     dis = {"work_updates": [sh(w1, W1 + td(4), W1_END)]}
-    ps_d = ap(m_p, tx_db, g.id, dis, now=NOW)[1]
+    _, ps_d, dis_notified = ap(m_p, tx_db, g.id, dis, now=NOW)
     tx_db.refresh(c_d)
-    assert len(ps_d) == 1 and c_d.start_date == W1
-    _dp(pa, tx_db, ps_d[0].id, AD.REJECTED)
+    assert (
+        not ps_d
+        and ua in dis_notified
+        and c_d.status == cm.CommitmentStatus.CANCELLED
+        and (c_d.start_date, c_d.end_date) == (W1, W1 + timedelta(days=1))
+    )
+    c_m = cmk(w_b3, ea, 10, W1, W1 + td(1))
+    cu_dis = {
+        "commitment_updates": [
+            {
+                "commitment_id": str(c_m.id),
+                "start_date": (W1 + td(4)).isoformat(),
+                "end_date": W1_END.isoformat(),
+            }
+        ]
+    }
+    ps_cu = ap(m_p, tx_db, g.id, cu_dis, now=NOW)[1]
+    tx_db.refresh(c_m)
+    assert (
+        len(ps_cu) == 1
+        and ps_cu[0].status == PS.PENDING
+        and c_m.status == cm.CommitmentStatus.ACTIVE
+        and c_m.start_date == W1
+    )
+    _dp(pa, tx_db, ps_cu[0].id, AD.REJECTED)
+    tx_db.refresh(c_m)
+    assert c_m.status == cm.CommitmentStatus.ACTIVE and c_m.start_date == W1
     ov = ac_fn(ea, 70, w_b3)
     with pytest.raises(PatchValidationFailed) as re_:
         ap(m_p, tx_db, g.id, ov, now=NOW)
@@ -2258,9 +2283,10 @@ def test_pending_extension_preserves_later_committed_goal_end(tx_db: Session) ->
         tx_db,
         g.id,
         {
+            "target_end": old_proposal_end.isoformat(),
             "work_updates": [
                 {"id": str(w.id), "window_end": old_proposal_end.isoformat()}
-            ]
+            ],
         },
         now=NOW,
     )
@@ -2472,3 +2498,259 @@ def test_pending_stage_shift_checks_unstaffed_work_window(tx_db: Session) -> Non
         W1 + t(days=1),
         W1_END + t(days=1),
     )
+
+
+def test_active_plan_boundary_validation_and_explicit_expansion(
+    tx_db: Session,
+) -> None:
+    """NERE-2622 CB1: direct & deferred branches reject out-of-bounds without explicit expand; support explicit target_start."""
+    from fastapi import HTTPException
+
+    env, po, g, staffed, people = _b_env(tx_db, "N2622CB1Bounds")
+    _, eid, emp_p = people[0]
+    t = timedelta
+    st = env.mk(
+        CW, goal_id=g.id, title="S1", is_stage=True, window_start=W1, window_end=W1_END
+    )
+    staffed.parent_work_id = st.id
+    unstaffed = env.mk(
+        CW,
+        goal_id=g.id,
+        parent_work_id=st.id,
+        title="Unstaffed",
+        window_start=W1,
+        window_end=W1_END,
+    )
+    env.mk(
+        CC,
+        goal_id=g.id,
+        work_id=staffed.id,
+        employee_id=eid,
+        allocation_percent=20,
+        start_date=W1,
+        end_date=W1_END,
+    )
+    tx_db.flush()
+
+    def win_up(row: Any, s: date, e: date) -> dict[str, str]:
+        return {
+            "id": str(row.id),
+            "window_start": s.isoformat(),
+            "window_end": e.isoformat(),
+        }
+
+    for bad_w, bad_ws, bad_we in (
+        (unstaffed, W1 - t(days=7), W1_END - t(days=7)),
+        (unstaffed, W1, W1_END + t(days=3)),
+        (staffed, W1, W1_END + t(days=3)),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            cg.apply_active_plan_changes(
+                po,
+                tx_db,
+                g.id,
+                {"work_updates": [win_up(bad_w, bad_ws, bad_we)]},
+                now=NOW,
+            )
+        assert exc.value.status_code == 422
+    tx_db.refresh(unstaffed)
+    assert (unstaffed.window_start, unstaffed.window_end) == (W1, W1_END)
+
+    early_s, early_e = W1 - t(days=2), W1_END - t(days=2)
+    early_body = {
+        "target_start": early_s.isoformat(),
+        "extend_project_dates": True,
+        "stage_updates": [win_up(st, early_s, W1_END)],
+        "work_updates": [win_up(staffed, early_s, early_e)],
+    }
+    _, [patch_early], _ = cg.apply_active_plan_changes(
+        po, tx_db, g.id, early_body, now=NOW
+    )
+    _dp(emp_p, tx_db, patch_early.id, AD.APPROVED)
+    for row in (g, st, staffed):
+        tx_db.refresh(row)
+    assert (
+        g.target_start,
+        st.window_start,
+        staffed.window_start,
+        staffed.window_end,
+    ) == (early_s, early_s, early_s, early_e)
+
+
+def test_stage_shortening_does_not_move_disjoint_commitment(tx_db: Session) -> None:
+    env, po, g, w, people = _b_env(tx_db, "N2622Disjoint")
+    _, eid, _ = people[0]
+    new_end = W1 + timedelta(days=2)
+    st = env.mk(
+        CW, goal_id=g.id, is_stage=True, title="S", window_start=W1, window_end=W1_END
+    )
+    w.parent_work_id = st.id
+    w.window_start = W1 + timedelta(days=4)
+    c = env.mk(
+        CC,
+        goal_id=g.id,
+        work_id=w.id,
+        employee_id=eid,
+        allocation_percent=40,
+        start_date=w.window_start,
+        end_date=W1_END,
+    )
+    body = {
+        "stage_updates": [{"id": str(st.id), "window_end": str(new_end)}],
+        "work_updates": [
+            {"id": str(w.id), "window_start": str(new_end), "window_end": str(new_end)}
+        ],
+    }
+    _, pending, notified = cg.apply_active_plan_changes(po, tx_db, g.id, body, now=NOW)
+    assert not pending and people[0][0] in notified
+    assert c.status != cm.CommitmentStatus.ACTIVE
+
+
+def test_added_work_respects_committed_window_while_extension_pending(
+    tx_db: Session,
+) -> None:
+    env, po, g, w, people = _b_env(tx_db, "N2622PendingAdd")
+    _, eid, emp_p = people[0]
+    st = env.mk(
+        CW, goal_id=g.id, is_stage=True, title="S", window_start=W1, window_end=W1_END
+    )
+    w.parent_work_id = st.id
+    env.mk(
+        CC,
+        goal_id=g.id,
+        work_id=w.id,
+        employee_id=eid,
+        allocation_percent=40,
+        start_date=W1,
+        end_date=W1_END,
+    )
+    extra, end = u(), W1_END + timedelta(days=2)
+    ops = {
+        "target_end": str(end),
+        "stage_updates": [{"id": str(st.id), "window_end": str(end)}],
+        "work_updates": [{"id": str(w.id), "window_end": str(end)}],
+        "add_works": [
+            {
+                "id": str(extra),
+                "parent_work_id": str(st.id),
+                "window_start": str(end - timedelta(days=1)),
+                "window_end": str(end),
+            }
+        ],
+    }
+    _, [patch_ext], _ = cg.apply_active_plan_changes(po, tx_db, g.id, ops, now=NOW)
+    tx_db.flush()
+    added = tx_db.get(CW, extra)
+    assert added is None or added.window_end <= min(g.target_end, st.window_end)
+    _dp(emp_p, tx_db, patch_ext.id, AD.APPROVED)
+    tx_db.flush()
+    assert (
+        added_after := tx_db.get(CW, extra)
+    ) is not None and added_after.window_end == end
+
+
+def test_stage_extension_and_add_assignee_can_be_confirmed(tx_db: Session) -> None:
+    end_d = W1_END + timedelta(days=2)
+    end = str(end_d)
+
+    def _setup(tag: str) -> tuple[Any, Any, Any, Any, list[Any], Any]:
+        env, po, g, w, ppl = _b_env(tx_db, tag)
+        st = env.mk(
+            CW,
+            goal_id=g.id,
+            is_stage=True,
+            title="S",
+            window_start=W1,
+            window_end=W1_END,
+        )
+        w.parent_work_id = st.id
+        env.mk(
+            CC,
+            goal_id=g.id,
+            work_id=w.id,
+            employee_id=ppl[0][1],
+            allocation_percent=40,
+            start_date=W1,
+            end_date=W1_END,
+        )
+        ops = {
+            "target_end": end,
+            "stage_updates": [{"id": str(st.id), "window_end": end}],
+            "work_updates": [{"id": str(w.id), "window_end": end}],
+            "add_commitments": [
+                {
+                    "work_id": str(w.id),
+                    "employee_id": str(ppl[1][1]),
+                    "start_date": str(W1),
+                    "end_date": end,
+                    "allocation_percent": 40,
+                    "add_only": True,
+                }
+            ],
+        }
+        _, pend, _ = cg.apply_active_plan_changes(po, tx_db, g.id, ops, now=NOW)
+        assert len(pend) == 1 and g.target_end == W1_END
+        return po, g, st, w, ppl, pend[0]
+
+    _, g, st, w, ppl, p_ok = _setup("N2622ExtendAdd")
+    _dp(ppl[0][2], tx_db, p_ok.id, AD.APPROVED)
+    tx_db.refresh(g)
+    assert g.target_end == W1_END
+    _dp(ppl[1][2], tx_db, p_ok.id, AD.APPROVED)
+    tx_db.flush()
+    for row in (g, st, w):
+        tx_db.refresh(row)
+    assert (g.target_end, st.window_end, w.window_end) == (end_d, end_d, end_d)
+    bob_c = tx_db.exec(
+        select(CC).where(
+            CC.goal_id == g.id,
+            CC.work_id == w.id,
+            CC.employee_id == ppl[1][1],
+            CC.status == cm.CommitmentStatus.ACTIVE,
+        )
+    ).one_or_none()
+    assert bob_c is not None and bob_c.end_date == end_d
+
+    _, g_r, _, _, ppl_r, p_rej = _setup("N2622ExtendRej")
+    _dp(ppl_r[1][2], tx_db, p_rej.id, AD.REJECTED)
+    tx_db.refresh(g_r)
+    assert g_r.target_end == W1_END
+
+
+def test_extension_with_replacement_only_needs_successor_consent(
+    tx_db: Session,
+) -> None:
+    env, po, g, w, people = _b_env(tx_db, "N2622ExtendReplace")
+    _, alice, _ = people[0]
+    _, bob, bob_p = people[1]
+    old = env.mk(
+        CC,
+        goal_id=g.id,
+        work_id=w.id,
+        employee_id=alice,
+        allocation_percent=40,
+        start_date=W1,
+        end_date=W1_END,
+    )
+    end = W1_END + timedelta(days=2)
+    ops = {
+        "target_end": str(end),
+        "work_updates": [{"id": str(w.id), "window_end": str(end)}],
+        "cancel_commitment_ids": [str(old.id)],
+        "add_commitments": [
+            {
+                "work_id": str(w.id),
+                "employee_id": str(bob),
+                "start_date": str(W1),
+                "end_date": str(end),
+                "allocation_percent": 40,
+                "replaces_commitment_ids": [str(old.id)],
+            }
+        ],
+    }
+    _, [pending], _ = cg.apply_active_plan_changes(po, tx_db, g.id, ops, now=NOW)
+    assert old.status == cm.CommitmentStatus.ACTIVE and g.target_end == W1_END
+    assert _dp(bob_p, tx_db, pending.id, AD.APPROVED).status == PS.COMMITTED
+    tx_db.refresh(g)
+    tx_db.refresh(old)
+    assert (g.target_end, old.status) == (end, cm.CommitmentStatus.CANCELLED)

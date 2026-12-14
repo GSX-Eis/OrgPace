@@ -285,6 +285,22 @@ const move = { ...enDiffCard, diffs: [
 ] };
 const moved = renderToStaticMarkup(expandAll(PlanChangeDiffCard({ card: move })));
 equal(moved.includes("Stage A / ") && moved.includes("Stage B / ") && moved.includes("Stage A · 2027") && moved.includes("Stage B · 2027"), true);
+const comboRename = { ...enDiffCard, diffs: [
+  { kind: "stage", change_type: "updated", label: "Stage Two", before: win, after: win, before_title: "Stage 2", after_title: "Stage Two", before_stage_goal: "Old Goal", after_stage_goal: "New Goal", before_window: win, after_window: win },
+  { kind: "work", change_type: "updated", label: "New Task", stage_title: "Stage Two", before: "Old Task", after: "New Task", before_title: "Old Task", after_title: "New Task", before_window: win, after_window: win, before_assignee_state: "unassigned", after_assignee_state: "unassigned", before_allocation_percent: 20, after_allocation_percent: 20 },
+  { kind: "work", change_type: "updated", label: "Active Rename", before: "Active Old", after: "Active New", before_title: "Active Old", after_title: "Active New", before_window: win, after_window: win },
+] };
+const comboHtml = renderToStaticMarkup(expandAll(PlanChangeDiffCard({ card: comboRename })));
+equal(["Stage 2", "Stage Two", "Old Goal", "New Goal", "Old Task", "New Task", "Active Old", "Active New"].every((s) => comboHtml.includes(s)), true);
+const addAndExtend = { ...enDiffCard, diffs: [{
+  kind: "summary" as const, change_type: "updated" as const, label: "Renamed",
+  before: "Alice", after: "Alice + Bob",
+  before_title: "Original", after_title: "Renamed",
+  before_window: "2026-04-20→2026-04-29",
+  after_window: "2026-04-20→2026-05-01",
+}] };
+const shownAddAndExtend = renderToStaticMarkup(expandAll(PlanChangeDiffCard({ card: addAndExtend })));
+equal(["Original", "Renamed", "Alice + Bob", "2026-04-29", "2026-05-01"].every((value) => shownAddAndExtend.includes(value)), true);
 await i18n.changeLanguage("zh-CN");
 byId(dSide, "plan-side-chat-collapse").props.onClick(); dSide = expandAll(renderDraft());
 equal(Boolean(byId(dSide, "plan-side-chat-expand")) && !byId(dSide, "plan-side-chat"), true);

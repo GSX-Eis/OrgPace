@@ -1099,16 +1099,46 @@ def test_c1_to_c6_stage_patch_legacy_and_bot_drafts(
             == 422
         )
         assert pt({"delete_work_ids": [str(sid)]}).status_code == 422
-        clr = pt({"upsert_works": [wk | {"draft_spec": None}]})
+        clr_hid = pt({"upsert_works": [wk | {"draft_spec": None}]})
+        assert (
+            clr_hid.status_code == 200
+            and (
+                next(x for x in clr_hid.json()["works"] if x["id"] == str(wid))[
+                    "draft_spec"
+                ]
+                or {}
+            ).get("person_redacted")
+            is True
+        )
+        s_vis, w_vis = str(u()), str(u())
+        pt(
+            {
+                "upsert_stages": [s1 | {"id": s_vis, "title": "SV", "sort_order": 1}],
+                "upsert_works": [
+                    base
+                    | {
+                        "id": w_vis,
+                        "parent_work_id": s_vis,
+                        "draft_spec": {"candidate_id": ea},
+                    },
+                ],
+            }
+        )
+        clr = pt(
+            {
+                "upsert_works": [
+                    base | {"id": w_vis, "parent_work_id": s_vis, "draft_spec": None}
+                ]
+            }
+        )
         assert (
             clr.status_code == 200
-            and next(x for x in clr.json()["works"] if x["id"] == str(wid))[
-                "draft_spec"
-            ]
+            and next(x for x in clr.json()["works"] if x["id"] == w_vis)["draft_spec"]
             is None
         )
-        rem = pt({"delete_stage_ids": [str(sid)]})
-        assert rem.status_code == 200 and {str(sid), str(wid), str(c_id)}.isdisjoint(
+        assert pt({"delete_stage_ids": [str(sid)]}).status_code == 409
+        rem = pt({"delete_stage_ids": [s_vis]})
+        assert rem.status_code == 200 and {s_vis, w_vis}.isdisjoint(
             {x["id"] for x in rem.json()["works"]}
         )
         bad = wk | {"draft_spec": {"candidate_id": 42}}

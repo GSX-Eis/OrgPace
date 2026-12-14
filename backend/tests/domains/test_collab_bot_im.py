@@ -24,6 +24,7 @@ from app.authz.principal import Principal
 from app.core.config import settings
 from app.core.db import engine
 from app.domains import scheduling_core as sc
+from app.domains.audit.models import ActorKind
 from app.domains.base import utc_now
 from app.domains.bot import (
     collab_tools,
@@ -2931,3 +2932,575 @@ def test_plan_work_change_rejects_internal_shift_days() -> None:
 
     with pytest.raises(ValidationError, match="shift_days"):
         plan_tools.PlanWorkChangeInput.model_validate({"id": str(u()), "shift_days": 7})
+
+
+def test_nere2622_cb1_cb4_active_extend_days_and_combo_diff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """NERE-2622 CB1/CB4: extend_days keeps work start & notice; combo & rename diffs."""
+    from types import SimpleNamespace as NS
+
+    d = lambda m, day: date(2026, m, day)  # noqa: E731
+    gid, sid, wid, w2id, cid, eid = (u() for _ in range(6))
+    ss, se = d(4, 15), d(4, 29)
+    st = NS(
+        id=sid,
+        title="S2",
+        stage_goal="G1",
+        window_start=ss,
+        window_end=se,
+        work_ids=[wid, w2id],
+    )
+    wb = {"parent_work_id": sid, "is_stage": False, "window_end": se}
+    w = NS(id=wid, title="W1", window_start=ss, allocation_percent=40, **wb)
+    w2 = NS(id=w2id, title="W2", window_start=d(4, 24), allocation_percent=20, **wb)
+    cmt = NS(
+        id=cid,
+        work_id=wid,
+        employee_id=eid,
+        employee_name="Alice",
+        role_in_work="execution",
+        person_redacted=False,
+        allocation_percent=40,
+        start_date=ss,
+        end_date=se,
+        status=cm.CommitmentStatus.ACTIVE,
+    )
+    dtl = NS(
+        id=gid,
+        title="P",
+        target_start=ss,
+        target_end=se,
+        expected_end_date=None,
+        revision=1,
+        stages=[st],
+        works=[w, w2],
+        commitments=[cmt],
+        stuck_alerts=[],
+    )
+    pm = Principal(ActorKind.USER, u(), u(), u(), True, frozenset())
+
+    for ext, exp_e, exp_l, exp_c, exp_n in [
+        (7, "2026-05-06", None, ["Alice"], []),
+        (-7, "2026-04-22", ("2026-04-22", "2026-04-22"), [], ["Alice"]),
+    ]:
+        cards: list[schemas.Message] = []
+        inp = plan_tools.ProposePlanChangesInput(
+            action="propose_plan_changes",
+            goal_id=gid,
+            summary="ext",
+            upsert_stages=[plan_tools.PlanStageChangeInput(id=sid, extend_days=ext)],
+        )
+        plan_tools._propose_active_plan_changes(None, pm, dtl, inp, cards, None)  # type: ignore[arg-type]
+        c0 = cast(schemas.PlanChangeCard, cards[0])
+        pl = cast(dict[str, Any], c0._plan_patch_payload)["active_ops"]
+        wu = {x["id"]: x for x in pl["work_updates"]}
+        assert (wu[str(wid)]["window_start"], wu[str(wid)]["window_end"]) == (
+            "2026-04-15",
+            exp_e,
+        )
+        if exp_l:
+            w2u = wu[str(w2id)]
+            assert (w2u["window_start"], w2u["window_end"]) == exp_l
+        assert (c0.consent_people, c0.notice_only_people) == (exp_c, exp_n)
+
+    cards_c: list[schemas.Message] = []
+    inp_c = plan_tools.ProposePlanChangesInput(
+        action="propose_plan_changes",
+        goal_id=gid,
+        summary="combo",
+        upsert_stages=[
+            plan_tools.PlanStageChangeInput(
+                id=sid, title="S2B", stage_goal="G2", extend_days=2
+            )
+        ],
+        upsert_works=[plan_tools.PlanWorkChangeInput(id=wid, title="W1B")],
+    )
+    plan_tools._propose_active_plan_changes(None, pm, dtl, inp_c, cards_c, None)  # type: ignore[arg-type]
+    card = cast(schemas.PlanChangeCard, cards_c[0])
+    dc = card.diffs
+    sd = next(x for x in dc if x.kind == "stage")
+    wd = next(x for x in dc if x.work_id == wid)
+    assert (sd.before_title, sd.after_title) == ("S2", "S2B")
+    assert (sd.before_stage_goal, sd.after_stage_goal) == ("G1", "G2")
+    assert (wd.before_title, wd.after_title, wd.before_assignee_name) == (
+        "W1",
+        "W1B",
+        "Alice",
+    )
+    ops = cast(dict[str, Any], card._plan_patch_payload)["active_ops"]
+    same_work = [x for x in ops["work_updates"] if x["id"] == str(wid)]
+    assert [(x["title"], x["window_end"]) for x in same_work] == [("W1B", "2026-05-01")]
+    assert wd.after_window and wd.after_window.endswith("2026-05-01")
+    assert any(
+        x.work_id == w2id and (x.after_window or "").endswith("2026-05-01")
+        for x in card.diffs
+    )
+    w_early = NS(
+        id=wid,
+        title="W1",
+        window_start=ss,
+        window_end=d(4, 18),
+        parent_work_id=sid,
+        is_stage=False,
+        allocation_percent=40,
+    )
+    c_early = NS(
+        id=cid,
+        work_id=wid,
+        employee_id=eid,
+        employee_name="Alice",
+        role_in_work="execution",
+        person_redacted=False,
+        allocation_percent=40,
+        start_date=ss,
+        end_date=d(4, 18),
+        status=cm.CommitmentStatus.ACTIVE,
+    )
+    dtl_l = NS(
+        id=gid,
+        title="P",
+        target_start=ss,
+        target_end=se,
+        expected_end_date=None,
+        revision=1,
+        stages=[
+            NS(
+                id=sid,
+                title="S2",
+                stage_goal="G1",
+                window_start=ss,
+                window_end=se,
+                work_ids=[wid],
+            )
+        ],
+        works=[w_early],
+        commitments=[c_early],
+        stuck_alerts=[],
+    )
+    cards_l: list[schemas.Message] = []
+    plan_tools._propose_active_plan_changes(
+        None,
+        pm,
+        dtl_l,
+        plan_tools.ProposePlanChangesInput(
+            action="propose_plan_changes",
+            goal_id=gid,
+            summary="left",
+            upsert_stages=[
+                plan_tools.PlanStageChangeInput(id=sid, window_start=d(4, 24))
+            ],
+        ),
+        cards_l,
+        None,
+    )  # type: ignore[arg-type]
+    cl = cast(schemas.PlanChangeCard, cards_l[0])
+    dwl = next(x for x in cl.diffs if x.work_id == wid)
+    assert (
+        cl.consent_people,
+        cl.notice_only_people,
+        dwl.after_assignee_state,
+        dwl.after_assignee_name,
+    ) == ([], ["Alice"], "unassigned", None)
+
+    bob = NS(employee_id=u(), display_name="Bob", blocked_over_100=False)
+    monkeypatch.setattr(plan_tools.queries, "require_visible_candidate", lambda *_: bob)
+    monkeypatch.setattr(
+        plan_tools.queries, "list_work_candidates", lambda *_: NS(candidates=[bob])
+    )
+    cards_add: list[schemas.Message] = []
+    change_add = inp_c.model_copy(
+        update={
+            "upsert_works": [
+                plan_tools.PlanWorkChangeInput(
+                    id=wid, candidate_id=bob.employee_id, add_assignee=True
+                )
+            ]
+        }
+    )
+    plan_tools._propose_active_plan_changes(None, pm, dtl, change_add, cards_add, None)  # type: ignore[arg-type]
+    card_add = cast(schemas.PlanChangeCard, cards_add[0])
+    ops_add = cast(dict[str, Any], card_add._plan_patch_payload)["active_ops"]
+    assert [
+        x["window_end"] for x in ops_add["work_updates"] if x["id"] == str(wid)
+    ] == ["2026-05-01"]
+    assert any(
+        x.work_id == wid and (x.after_window or "").endswith("2026-05-01")
+        for x in card_add.diffs
+    )
+
+    w_early.window_end = c_early.end_date = ss
+    cards_one: list[schemas.Message] = []
+    change_one = inp_c.model_copy(
+        update={
+            "upsert_works": [],
+            "upsert_stages": [
+                plan_tools.PlanStageChangeInput(id=sid, window_start=d(4, 24))
+            ],
+        }
+    )
+    plan_tools._propose_active_plan_changes(
+        None, pm, dtl_l, change_one, cards_one, None
+    )  # type: ignore[arg-type]
+    card_one = cast(schemas.PlanChangeCard, cards_one[0])
+    diff_one = next(x for x in card_one.diffs if x.work_id == wid)
+    assert (card_one.consent_people, card_one.notice_only_people) == ([], ["Alice"])
+    assert (diff_one.after_assignee_state, diff_one.after_assignee_name) == (
+        "unassigned",
+        None,
+    )
+    cards_one_add: list[schemas.Message] = []
+    change_one_add = change_one.model_copy(
+        update={"upsert_works": change_add.upsert_works}
+    )
+    plan_tools._propose_active_plan_changes(
+        None, pm, dtl_l, change_one_add, cards_one_add, None
+    )  # type: ignore[arg-type]
+    card_one_add = cast(schemas.PlanChangeCard, cards_one_add[0])
+    assert card_one_add.consent_people == ["Bob"]
+    assert card_one_add.notice_only_people == ["Alice"]
+    wd = next(x for x in card_one_add.diffs if x.work_id == wid)
+    assert "Bob" in wd.after and "Alice" not in wd.after
+    cards_sh: list[schemas.Message] = []
+    plan_tools._propose_active_plan_changes(
+        None,
+        pm,
+        dtl_l,
+        plan_tools.ProposePlanChangesInput(
+            action="propose_plan_changes",
+            goal_id=gid,
+            summary="explicit1d",
+            upsert_works=[
+                plan_tools.PlanWorkChangeInput(
+                    id=wid, window_start=d(4, 24), window_end=d(4, 24)
+                )
+            ],
+        ),
+        cards_sh,
+        None,
+    )  # type: ignore[arg-type]
+    assert cast(schemas.PlanChangeCard, cards_sh[0]).consent_people == ["Alice"]
+
+
+def test_compare_simulation_and_confirmation_agree_on_mentor() -> None:
+    from types import SimpleNamespace as NS
+
+    from app.domains.collab import queries as cq
+
+    mentor, executor = u(), u()
+    day = date(2026, 12, 21)
+    old = {
+        "assignments": [
+            {
+                "employee_id": str(mentor),
+                "role_in_work": "mentor",
+                "allocation_percent": 10,
+            },
+            {
+                "employee_id": str(executor),
+                "role_in_work": "execution",
+                "allocation_percent": 40,
+            },
+        ]
+    }
+
+    def merge(spec: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any] | None:
+        return cq._merge_preserved_draft_spec(spec, patch, is_patch=True)
+
+    def roles(spec: dict[str, Any] | None) -> list[tuple[UUID, int, date, date, str]]:
+        return cq._work_role_entries(
+            cast(
+                cm.CollabWork,
+                NS(
+                    draft_spec=spec,
+                    allocation_percent=40,
+                    window_start=day,
+                    window_end=day,
+                ),
+            )
+        )
+
+    candidate = cast(
+        cq.WorkCandidateOut,
+        NS(employee_id=executor, display_name="Alice", default_mentor=None),
+    )
+    chosen = plan_tools._cand_spec_patch(candidate, mentor_checked=False)
+    sim = merge(merge(old, plan_tools._cand_spec_patch(None)) or {}, chosen)
+    assert roles(sim) == roles(merge(old, chosen))
+    candidate.default_mentor = NS(
+        mentor_employee_id=mentor, mentor_name="Mentor", mentor_days_per_week=0.5
+    )  # type: ignore[assignment]
+    confirmed = roles(merge(old, plan_tools._cand_spec_patch(candidate)))
+    assert sum(row[1] for row in confirmed if row[0] == mentor) == 10
+
+
+def test_nere2622_cb2_cb3_materialized_draft_sync_and_compare_no_double_count(
+    db: Session, env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NERE-2622 CB2/CB3: single assignment truth & real DB compare no double-count."""
+    from app.domains.collab import queries
+
+    _mode(db, env.oid, True, "open")
+    own = _p(db, env, "owner")
+    ea, eb1, eb2 = env.users["emp_a"][1], env.users["emp_b1"][1], env.users["emp_b2"][1]
+    W3, W3_E = date(2026, 12, 21), date(2026, 12, 25)
+    w3s, w3e = W3.isoformat(), W3_E.isoformat()
+    cw_cols = "employee_id week_start other_percent confirmed_by_user_id"
+    cw = _ins(
+        db,
+        env.oid,
+        cap.CapacityWeek,
+        cw_cols,
+        (eb2, W3, 0, env.users["admin"][0]),
+        (ea, W3, 50, env.users["admin"][0]),
+    )
+    wid_1, wid_2, gid_tmp = str(u()), str(u()), str(u())
+    bw = {"goal_id": gid_tmp, "deliverable": "", "window_start": w3s, "window_end": w3e}
+    ops = [
+        {
+            "op": "add_work",
+            "work": {"work_id": k, "title": t, "allocation_percent": p, **bw},
+        }
+        for k, t, p in [(wid_1, "主", 40), (wid_2, "辅", 30)]
+    ] + [
+        {
+            "op": "upsert_commitment",
+            "commitment": {
+                "commitment_id": str(u()),
+                "work_id": k,
+                "person_id": str(pid),
+                "allocation_percent": p,
+                "start_date": w3s,
+                "end_date": w3e,
+                "role_in_work": rl,
+            },
+        }
+        for k, pid, p, rl in [
+            (wid_1, eb2, 40, "execution"),
+            (wid_1, ea, 10, "mentor"),
+            (wid_2, eb2, 30, "execution"),
+        ]
+    ]
+    ng = {"title": "物化", "description": "", "target_start": w3s, "target_end": w3e}
+    gid = queries.materialize_bot_draft(
+        own, db, u(), {}, {"new_goal": ng, "ops": ops}
+    ).id
+    db.commit()
+    try:
+        adm = _p(db, env, "admin")
+        sa = store.get_or_create_goal_session(db, own, gid)
+        det = queries.get_goal_detail(own, db, gid, plan_scope=True)
+        w1 = next(x for x in det.works if not x.is_stage and x.title == "主")
+        w2 = next(x for x in det.works if not x.is_stage and x.title == "辅")
+
+        cr = tools.call(
+            db,
+            adm,
+            store.get_or_create_goal_session(db, adm, gid),
+            [],
+            "plan_canvas_ai",
+            {"action": "compare_plan_schedules", "goal_id": str(gid)},
+        )
+        assert isinstance(cr, dict) and all(
+            o["unassigned_count"] == 0 for o in cr["options"]
+        )
+        assert any(
+            o["key"] == "balanced" and o["peak_load_percent"] == 70
+            for o in cr["options"]
+        )
+
+        original = queries.list_work_candidates
+
+        def only_candidate(
+            p: Any, session: Any, goal_id: Any, work_id: Any, **kw: Any
+        ) -> Any:
+            result = original(p, session, goal_id, work_id, **kw)
+            selected = {w1.id: eb2, w2.id: ea}[work_id]
+            return result.model_copy(
+                update={
+                    "candidates": [
+                        c for c in result.candidates if c.employee_id == selected
+                    ]
+                }
+            )
+
+        with db.begin_nested() as sp, monkeypatch.context() as mp:
+            row = db.get_one(cm.CollabWork, w2.id)
+            row.allocation_percent = 10
+            db.flush()
+            mp.setattr(queries, "list_work_candidates", only_candidate)
+            out = tools.call(
+                db,
+                adm,
+                store.get_or_create_goal_session(db, adm, gid),
+                [],
+                "plan_canvas_ai",
+                {"action": "compare_plan_schedules", "goal_id": str(gid)},
+            )
+            assert isinstance(out, dict)
+            balanced = next(o for o in out["options"] if o["key"] == "balanced")
+            assert (
+                balanced["unassigned_count"],
+                balanced["peak_load_percent"],
+            ) == (0, 70)
+            assert balanced["mentor_pair_count"] == 1
+            sp.rollback()
+
+        cs: list[schemas.Message] = []
+        up = {
+            "id": str(w1.id),
+            "candidate_id": str(eb1),
+            "allocation_percent": 20,
+            "mentor_checked": False,
+        }
+        tools.call(
+            db,
+            own,
+            sa,
+            cs,
+            "plan_canvas_ai",
+            {
+                "action": "propose_plan_changes",
+                "goal_id": str(gid),
+                "summary": "换",
+                "upsert_works": [up],
+            },
+        )
+        sc0 = next(c for c in cs if isinstance(c, schemas.PlanChangeCard))
+        sd0 = next(d for d in sc0.diffs if d.work_id == w1.id)
+        assert (sd0.before_assignee_name, sd0.after_assignee_name) == (
+            "合成乙二",
+            "合成乙一",
+        )
+        assert sc0._plan_patch_payload is not None
+        p_in = queries.GoalPatchInput.model_validate(sc0._plan_patch_payload["patch"])
+        queries.update_goal(own, db, gid, p_in)
+        pv = queries.publish_preview(own, db, gid)
+        w1_i = {
+            (i.employee_id, i.role_in_work, i.allocation_percent)
+            for i in pv.invitations
+            if i.work_id == w1.id
+        }
+        assert w1_i == {(eb1, "execution", 20), (ea, "mentor", 10)}
+
+        rev = queries.get_goal_detail(own, db, gid, plan_scope=True).revision
+        w2u = queries.WorkUpsertInput(
+            id=w2.id,
+            parent_work_id=w2.parent_work_id,
+            title=w2.title,
+            window_start=w2.window_start,
+            window_end=w2.window_end,
+            allocation_percent=20,
+        )
+        queries.update_goal(
+            own,
+            db,
+            gid,
+            queries.GoalPatchInput(expected_revision=rev, upsert_works=[w2u]),
+        )
+        pv2 = queries.publish_preview(own, db, gid)
+        assert [
+            (i.employee_id, i.allocation_percent)
+            for i in pv2.invitations
+            if i.work_id == w2.id
+        ] == [(eb2, 20)]
+        from fastapi import HTTPException
+
+        from app.domains.collab import policy as cp
+
+        hid_spec = {
+            "candidate_id": str(eb2),
+            "mentor_employee_id": str(eb1),
+            "mentor_checked": True,
+            "assignments": [
+                {
+                    "employee_id": str(eb2),
+                    "role_in_work": "execution",
+                    "allocation_percent": 40,
+                },
+                {
+                    "employee_id": str(eb1),
+                    "role_in_work": "mentor",
+                    "allocation_percent": 10,
+                },
+            ],
+        }
+        emps_h = {
+            ea: db.get_one(om.Employee, ea),
+            eb1: db.get_one(om.Employee, eb1),
+            eb2: db.get_one(om.Employee, eb2),
+        }
+        for bad_inc, patch_flag in (
+            ({"candidate_id": str(ea)}, True),
+            ({"candidate_id": str(ea)}, False),
+            ({"mentor_employee_id": str(ea)}, False),
+            (
+                {
+                    "assignments": [
+                        {"employee_id": str(ea), "role_in_work": "execution"}
+                    ]
+                },
+                False,
+            ),
+        ):
+            with pytest.raises(HTTPException) as hid_exc:
+                queries._merge_preserved_draft_spec(
+                    hid_spec,
+                    bad_inc,
+                    is_patch=patch_flag,
+                    principal=own,
+                    vis=cp.VisibilityMode.DEPARTMENT_SCOPED,
+                    emps=emps_h,
+                )
+            assert hid_exc.value.status_code == 403
+        for keep_inc in (None, {}, {"note": "edit"}):
+            kept_res = queries._merge_preserved_draft_spec(
+                hid_spec,
+                keep_inc,
+                is_patch=False,
+                principal=own,
+                vis=cp.VisibilityMode.DEPARTMENT_SCOPED,
+                emps=emps_h,
+            )
+            assert kept_res is not None
+            assert kept_res.get("candidate_id") == str(eb2)
+            assert kept_res.get("mentor_employee_id") == str(eb1)
+            assert {
+                (r["employee_id"], r["role_in_work"]) for r in kept_res["assignments"]
+            } == {(str(eb2), "execution"), (str(eb1), "mentor")}
+        hid_only_asg: dict[str, Any] = {
+            "assignments": [
+                {
+                    "employee_id": str(eb2),
+                    "role_in_work": "execution",
+                    "allocation_percent": 30,
+                },
+                {
+                    "employee_id": str(eb1),
+                    "role_in_work": "mentor",
+                    "allocation_percent": 10,
+                },
+            ]
+        }
+        for is_p, pay in ((True, {"assignments": None}), (False, None)):
+            kept_only = queries._merge_preserved_draft_spec(
+                hid_only_asg,
+                pay,
+                is_patch=is_p,
+                principal=own,
+                vis=cp.VisibilityMode.DEPARTMENT_SCOPED,
+                emps=emps_h,
+            )
+            assert kept_only is not None
+            assert {
+                (r["employee_id"], r["role_in_work"]) for r in kept_only["assignments"]
+            } == {(str(eb2), "execution"), (str(eb1), "mentor")}
+    finally:
+        db.exec(delete(cm.CollabWork).where(col(cm.CollabWork.goal_id) == gid))
+        db.exec(delete(cm.CollabGoal).where(col(cm.CollabGoal.id) == gid))
+        db.exec(
+            delete(cap.CapacityWeek).where(
+                col(cap.CapacityWeek.id).in_([r.id for r in cw])
+            )
+        )
+        db.commit()
