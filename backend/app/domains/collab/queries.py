@@ -2154,13 +2154,21 @@ def _merge_preserved_draft_spec(
 
     ex_d = ex_spec or {}
     ex_asgs_list = ex_a if isinstance(ex_a := ex_d.get("assignments"), list) else ()
-    hidden_exec = any(
-        isinstance(r, Mapping)
-        and str(r.get("role_in_work") or "execution") != "mentor"
-        and (eid := _opt_str_uuid(r.get("employee_id"))) is not None
-        and not _vis_uid(eid)
-        for r in ex_asgs_list
-    )
+    cid_ex = _opt_str_uuid(ex_d.get("candidate_id"))
+    mid_ex = _opt_str_uuid(ex_d.get("mentor_employee_id"))
+    hidden_exec_ids = {
+        eid
+        for eid in (
+            cid_ex,
+            *(
+                _opt_str_uuid(r.get("employee_id"))
+                for r in ex_asgs_list
+                if isinstance(r, Mapping)
+                and str(r.get("role_in_work") or "execution") != "mentor"
+            ),
+        )
+        if eid is not None and not _vis_uid(eid)
+    }
     hidden_mentor = any(
         isinstance(r, Mapping)
         and str(r.get("role_in_work") or "execution") == "mentor"
@@ -2168,15 +2176,17 @@ def _merge_preserved_draft_spec(
         and not _vis_uid(eid)
         for r in ex_asgs_list
     )
-    cid_ex = _opt_str_uuid(ex_d.get("candidate_id"))
-    mid_ex = _opt_str_uuid(ex_d.get("mentor_employee_id"))
-    hide_cand = (cid_ex is not None and not _vis_uid(cid_ex)) or hidden_exec
+    hide_cand = bool(hidden_exec_ids)
     hide_mentor = (mid_ex is not None and not _vis_uid(mid_ex)) or hidden_mentor
 
     if is_patch:
         base: dict[str, Any] = dict(ex_d)
         inc = incoming or {}
-        if hide_cand and inc.get("candidate_id") is not None:
+        if (
+            hide_cand
+            and (inc_cid := _opt_str_uuid(inc.get("candidate_id"))) is not None
+            and inc_cid not in hidden_exec_ids
+        ):
             raise HTTPException(403, tr("无权查看或排定该计划候选人"))
         if (
             "candidate_id" in inc
@@ -2250,7 +2260,8 @@ def _merge_preserved_draft_spec(
         if (
             hide_cand
             and not out.get("person_redacted")
-            and out.get("candidate_id") is not None
+            and (out_cid := _opt_str_uuid(out.get("candidate_id"))) is not None
+            and out_cid not in hidden_exec_ids
         ):
             raise HTTPException(403, tr("无权查看或排定该计划候选人"))
         if out.get("person_redacted"):
