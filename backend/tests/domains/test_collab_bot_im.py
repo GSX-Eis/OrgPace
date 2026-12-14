@@ -3085,6 +3085,7 @@ def test_nere2622_cb2_cb3_materialized_draft_sync_and_compare_no_double_count(
     ).id
     db.commit()
     try:
+        adm = _p(db, env, "admin")
         sa = store.get_or_create_goal_session(db, own, gid)
         det = queries.get_goal_detail(own, db, gid, plan_scope=True)
         w1 = next(x for x in det.works if not x.is_stage and x.title == "主")
@@ -3092,8 +3093,8 @@ def test_nere2622_cb2_cb3_materialized_draft_sync_and_compare_no_double_count(
 
         cr = tools.call(
             db,
-            own,
-            sa,
+            adm,
+            store.get_or_create_goal_session(db, adm, gid),
             [],
             "plan_canvas_ai",
             {"action": "compare_plan_schedules", "goal_id": str(gid)},
