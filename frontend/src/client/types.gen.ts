@@ -5304,6 +5304,14 @@ export type InboxCollabInvitationItem = {
    */
   stage_end?: string | null
   /**
+   * Previous Window Start
+   */
+  previous_window_start?: string | null
+  /**
+   * Previous Window End
+   */
+  previous_window_end?: string | null
+  /**
    * Window Start
    */
   window_start?: string | null

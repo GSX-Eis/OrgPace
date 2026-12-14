@@ -5469,6 +5469,7 @@ def get_inbox_patch_invitation(
     )
     mentors_by_w: dict[UUID, tuple[UUID, float]] = {}
     mentees_by_w: dict[UUID, UUID] = {}
+    active_cmts: list[cm.CollabCommitment] = []
     if goal is not None:
 
         def _reg_role(
@@ -5486,6 +5487,7 @@ def get_inbox_patch_invitation(
             session, cm.CollabCommitment, oid, goal.id, col(cm.CollabCommitment.id)
         ):
             if c.status == cm.CommitmentStatus.ACTIVE:
+                active_cmts.append(c)
                 _reg_role(
                     c.work_id, c.employee_id, c.role_in_work, c.allocation_percent
                 )
@@ -5519,24 +5521,221 @@ def get_inbox_patch_invitation(
             else tr("其他部门成员（细节已隐藏）")
         )
 
+    patch_row = session.exec(
+        select(cm.CollabPatch).where(
+            cm.CollabPatch.org_id == oid, cm.CollabPatch.id == patch_id
+        )
+    ).one_or_none()
+    raw_meta = patch_codec.extract_patch_meta(patch_row.ops) if patch_row else {}
+    raw_ec = raw_meta.get("expected_commitments")
+    exp_c_map = {
+        cid_e: ec
+        for ec in (raw_ec if isinstance(raw_ec, list) else ())
+        if isinstance(ec, Mapping) and isinstance(cid_e := ec.get("commitment_id"), str)
+    }
+    my_roles = set(pout.my_pending_roles)
+    is_self = cm.ApprovalRole.SELF_CONSENT in my_roles
+    is_mgr = cm.ApprovalRole.MANAGER_OF_PERSON in my_roles
+    is_goal_owner = cm.ApprovalRole.GOAL_OWNER in my_roles
+
     items: list[InboxCollabInvitationItem] = []
     my_wks: dict[date, int] = defaultdict(int)
-    own_cids: set[str] = set()
+    raw_cc = raw_meta.get("cancel_commitments")
+    own_cids: set[str] = {
+        str(cc_d["commitment_id"])
+        for cc_d in (raw_cc if isinstance(raw_cc, list) else ())
+        if isinstance(cc_d, Mapping)
+        and cc_d.get("commitment_id")
+        and (
+            not principal.employee_id
+            or cc_d.get("employee_id") == str(principal.employee_id)
+        )
+    }
+    pre_cmts: dict[str, tuple[UUID, UUID, date, date, int, str]] = {}
     min_sd: date | None = None
     max_ed: date | None = None
-    for op in pout.ops:
-        if op.get("op") != "upsert_commitment" or not isinstance(
-            c := op.get("commitment"), Mapping
+    omit_cur = False
+
+    def _parse_snap(raw: object) -> tuple[date, date, int] | None:
+        if isinstance(raw, tuple) and len(raw) == 3:
+            return cast(tuple[date, date, int], raw)
+        if not isinstance(raw, Mapping) or not isinstance(
+            pct_s := raw.get("allocation_percent"), int
         ):
+            return None
+        return (
+            date.fromisoformat(str(raw["start_date"])),
+            date.fromisoformat(str(raw["end_date"])),
+            pct_s,
+        )
+
+    def _fallback_rows(
+        raw_ops_src: Sequence[Mapping[str, Any]], *, legacy_committed: bool = False
+    ) -> list[dict[str, Any]]:
+        nonlocal omit_cur
+        out_r, shift_wids = list[dict[str, Any]](), set[UUID]()
+        mods = {
+            "shift_work_window",
+            "inject_rt_feedback",
+            "remove_commitment",
+            "remove_work",
+            "split_work",
+            "merge_works",
+        }
+        has_mod = any(o.get("op") in mods for o in raw_ops_src)
+        is_adj = patch_row is not None and patch_row.kind == cm.PatchKind.ADJUST
+        for o in raw_ops_src:
+            ok_op = o.get("op")
+            is_sh = ok_op == "shift_work_window" or (
+                ok_op == "inject_rt_feedback" and o.get("kind") == "work_delay"
+            )
+            if (
+                is_sh
+                and o.get("shift_commitments", True)
+                and (ws_id := _opt_str_uuid(o.get("work_id")))
+            ):
+                shift_wids.add(ws_id)
+            if ok_op != "upsert_commitment" or not isinstance(
+                cm_o := o.get("commitment"), Mapping
+            ):
+                continue
+            rcid = str(cm_o.get("commitment_id") or "")
+            wk_o = (
+                w_map.get(wid_o)
+                if (wid_o := _opt_str_uuid(cm_o.get("work_id")))
+                else None
+            )
+            sd_o = _opt_date(
+                cm_o.get("start_date"), wk_o.window_start if wk_o else date.today()
+            )
+            ed_o = _opt_date(cm_o.get("end_date"), wk_o.window_end if wk_o else sd_o)
+            ep_o = exp_c_map.get(rcid)
+            if legacy_committed and ep_o is None and (has_mod or is_adj):
+                omit_cur = True
+            a_v = (
+                (sd_o, ed_o, pct_o)
+                if isinstance(pct_o := cm_o.get("allocation_percent"), int)
+                else None
+            )
+            out_r.append(
+                {
+                    "commitment_id": rcid,
+                    "employee_id": str(cm_o.get("person_id") or ""),
+                    "work_id": str(cm_o.get("work_id") or ""),
+                    "role_in_work": str(cm_o.get("role_in_work") or "execution"),
+                    "work_title": str(cm_o.get("work_title") or ""),
+                    "from_upsert": True,
+                    "before": ep_o,
+                    "after": a_v,
+                }
+            )
+        if legacy_committed and shift_wids and not out_r:
+            omit_cur = True
+            for c_r in active_cmts:
+                if c_r.work_id in shift_wids:
+                    out_r.append(
+                        {
+                            "commitment_id": str(c_r.id),
+                            "employee_id": str(c_r.employee_id),
+                            "work_id": str(c_r.work_id),
+                            "role_in_work": c_r.role_in_work or "execution",
+                            "work_title": "",
+                            "from_upsert": False,
+                            "before": exp_c_map.get(str(c_r.id)),
+                            "after": (
+                                c_r.start_date,
+                                c_r.end_date,
+                                c_r.allocation_percent,
+                            ),
+                        }
+                    )
+        return out_r
+
+    diff_rows: Sequence[Mapping[str, Any]]
+    if pout.status == cm.PatchStatus.COMMITTED:
+        if isinstance(raw_cd := raw_meta.get("committed_diff"), list):
+            diff_rows = [r for r in raw_cd if isinstance(r, Mapping)]
+        else:
+            diff_rows = _fallback_rows(
+                patch_row.ops if patch_row is not None else pout.ops,
+                legacy_committed=True,
+            )
+    elif patch_row is not None:
+        try:
+            gp_dec = patch_codec.decode_patch(patch_row.ops)
+            bg = graph_store.load_world_graph(
+                session,
+                oid,
+                goal_ids=(goal.id,) if goal else (),
+                include_pending_holds=False,
+            )
+            diff_rows = patch_codec.diff_patch_commitments(bg, gp_dec)[0]
+        except patch_codec.PatchInvalid, sc.PatchError:
+            diff_rows = _fallback_rows(pout.ops)
+    else:
+        diff_rows = _fallback_rows(pout.ops)
+
+    has_own_shift = bool(
+        principal.employee_id
+        and any(
+            not r.get("from_upsert")
+            and r.get("after") is not None
+            and _opt_str_uuid(r.get("employee_id")) == principal.employee_id
+            for r in diff_rows
+        )
+    )
+    seen_red_wids: set[str] = set()
+    for row in diff_rows:
+        cid_x = str(row.get("commitment_id") or "")
+        eid_x = _opt_str_uuid(row.get("employee_id"))
+        wid_x = _opt_str_uuid(row.get("work_id"))
+        role_x = str(row.get("role_in_work") or "execution")
+        is_own = principal.employee_id is not None and eid_x == principal.employee_id
+        b_snap = _parse_snap(row.get("before"))
+        a_snap = _parse_snap(row.get("after"))
+        if a_snap is None:
+            if is_own and cid_x:
+                own_cids.add(cid_x)
+                if b_snap is not None and wid_x and principal.employee_id:
+                    pre_cmts[cid_x] = (
+                        principal.employee_id,
+                        wid_x,
+                        b_snap[0],
+                        b_snap[1],
+                        b_snap[2],
+                        role_x,
+                    )
             continue
-        if isinstance(raw_cid := c.get("commitment_id"), str) and raw_cid:
-            own_cids.add(raw_cid)
-        red_p = c.get("person_redacted") is True
-        wid = _opt_str_uuid(c.get("work_id"))
-        wk_row = w_map.get(wid) if wid else None
+        emp_c = emps.get(eid_x) if eid_x else None
+        if not row.get("from_upsert"):
+            if is_self and not (is_mgr or is_goal_owner):
+                if not is_own:
+                    continue
+            else:
+                mgr_or_owner = (
+                    is_mgr or is_goal_owner or (not my_roles and not has_own_shift)
+                )
+                can_see = emp_c is not None and (
+                    principal.is_org_admin
+                    or manages_department(principal, emp_c.department_id)
+                    or (is_goal_owner and _can(principal, vis, emp_c, False))
+                )
+                if not (is_own or (mgr_or_owner and can_see)):
+                    continue
+            red_x, subj_x = False, _vis_name(eid_x)
+        else:
+            can_u = emp_c is not None and _can(principal, vis, emp_c, False)
+            red_x = not can_u
+            subj_x = emp_c.display_name if (can_u and emp_c is not None) else None
+        if red_x:
+            rk_w = str(wid_x or row.get("work_id") or "")
+            if rk_w in seen_red_wids:
+                continue
+            seen_red_wids.add(rk_w)
+        wk_row = w_map.get(wid_x) if wid_x else None
         st_idx, st_ttl, st_goal, st_start, st_end = (
-            st_map.get(wid, (None, None, None, None, None))
-            if wid
+            st_map.get(wid_x, (None, None, None, None, None))
+            if wid_x
             else (None, None, None, None, None)
         )
         if st_ttl is None and goal is not None:
@@ -5546,49 +5745,71 @@ def get_inbox_patch_invitation(
                 goal.target_start,
                 goal.target_end,
             )
-        raw_pct = c.get("allocation_percent")
-        pct = raw_pct if isinstance(raw_pct, int) else None
-        role = str(c.get("role_in_work") or "execution")
-        sd = _opt_date(
-            c.get("start_date"), wk_row.window_start if wk_row else date.today()
+        w_ttl = str(row.get("work_title") or "") or (
+            wk_row.title if wk_row else tr("协作工作")
         )
-        ed = _opt_date(c.get("end_date"), wk_row.window_end if wk_row else sd)
-        m_info = mentors_by_w.get(wid) if (wid and role != "mentor") else None
-        me_eid = mentees_by_w.get(wid) if (wid and role == "mentor") else None
+        if red_x:
+            items.append(
+                InboxCollabInvitationItem(
+                    work_id=wid_x,
+                    work_title=w_ttl,
+                    stage_index=st_idx,
+                    stage_title=st_ttl,
+                    stage_goal=st_goal or None,
+                    stage_start=st_start,
+                    stage_end=st_end,
+                    role_in_work="execution",
+                    person_redacted=True,
+                )
+            )
+            continue
+        sd_x, ed_x, pct_x = a_snap
+        m_info = mentors_by_w.get(wid_x) if (wid_x and role_x != "mentor") else None
+        m_emp = emps.get(m_info[0]) if m_info else None
+        m_vis = m_emp is not None and _can(principal, vis, m_emp, False)
+        me_eid = mentees_by_w.get(wid_x) if (wid_x and role_x == "mentor") else None
+        show_prev = b_snap is not None and (b_snap[0], b_snap[1]) != (sd_x, ed_x)
         items.append(
             InboxCollabInvitationItem(
-                work_id=wid,
-                work_title=str(
-                    c.get("work_title") or (wk_row.title if wk_row else tr("协作工作"))
-                ),
+                work_id=wid_x,
+                work_title=w_ttl,
                 stage_index=st_idx,
                 stage_title=st_ttl,
                 stage_goal=st_goal or None,
                 stage_start=st_start,
                 stage_end=st_end,
-                window_start=sd,
-                window_end=ed,
-                role_in_work=role,
-                days_per_week=round(pct / 20, 1) if pct is not None else None,
-                allocation_percent=pct,
-                mentor_name=_vis_name(m_info[0]) if m_info else None,
-                mentor_days_per_week=m_info[1] if m_info else None,
+                previous_window_start=b_snap[0] if (show_prev and b_snap) else None,
+                previous_window_end=b_snap[1] if (show_prev and b_snap) else None,
+                window_start=sd_x,
+                window_end=ed_x,
+                role_in_work=role_x,
+                days_per_week=round(pct_x / 20, 1),
+                allocation_percent=pct_x,
+                mentor_name=_vis_name(m_info[0]) if m_info is not None else None,
+                mentor_days_per_week=(
+                    m_info[1] if (m_info is not None and m_vis) else None
+                ),
                 mentee_name=_vis_name(me_eid) if me_eid else None,
-                subject_employee_name=None
-                if red_p
-                else (str(c.get("person_name")) if c.get("person_name") else None),
-                person_redacted=red_p,
+                subject_employee_name=subj_x,
+                person_redacted=False,
             )
         )
-        if (
-            principal.employee_id
-            and c.get("person_id") == str(principal.employee_id)
-            and pct is not None
-        ):
-            min_sd = sd if min_sd is None else min(min_sd, sd)
-            max_ed = ed if max_ed is None else max(max_ed, ed)
-            for wk in sc.iter_weeks(sd, ed) or (sc.week_start(sd),):
-                my_wks[wk] += pct
+        if is_own:
+            if cid_x:
+                own_cids.add(cid_x)
+                if b_snap is not None and wid_x and principal.employee_id:
+                    pre_cmts[cid_x] = (
+                        principal.employee_id,
+                        wid_x,
+                        b_snap[0],
+                        b_snap[1],
+                        b_snap[2],
+                        role_x,
+                    )
+            min_sd = sd_x if min_sd is None else min(min_sd, sd_x)
+            max_ed = ed_x if max_ed is None else max(max_ed, ed_x)
+            for wk in sc.iter_weeks(sd_x, ed_x) or (sc.week_start(sd_x),):
+                my_wks[wk] += pct_x
 
     load_kw: dict[str, Any] = {
         "workload_unknown": False,
@@ -5604,8 +5825,8 @@ def get_inbox_patch_invitation(
             window_end=max_ed,
             include_pending_holds=False,
         )
-        if pout.status == cm.PatchStatus.COMMITTED and own_cids:
-            g = replace(
+        g_aft = (
+            replace(
                 g,
                 commitments=tuple(
                     r for r in g.commitments if r.commitment_id not in own_cids
@@ -5624,9 +5845,41 @@ def get_inbox_patch_invitation(
                     for p in g.people
                 ),
             )
+            if own_cids
+            else g
+        )
+        if pout.status != cm.PatchStatus.COMMITTED:
+            g_cur = g
+        elif pre_cmts:
+            rest = tuple(
+                sc.CommitmentEdge(ck, str(ek), str(wk_), pk, sk, ek_d, rk)
+                for ck, (ek, wk_, sk, ek_d, pk, rk) in pre_cmts.items()
+            )
+            g_cur = replace(
+                g_aft,
+                commitments=(*g_aft.commitments, *rest),
+                people=tuple(
+                    replace(p, active_commitments=(*p.active_commitments, *rest))
+                    if p.person_id == str(principal.employee_id)
+                    else p
+                    for p in g_aft.people
+                ),
+            )
+        else:
+            g_cur = g_aft
         req_peak = max(my_wks.values())
-        wl_unk, cur_pct, aft_pct, _, _, _, need_sp, ov, _ = _emp_window_load(
-            g,
+        cur_unk, cur_pct, *_ = _emp_window_load(
+            g_cur,
+            principal.employee_id,
+            min_sd,
+            max_ed,
+            0,
+            None,
+            {},
+            req_wk_loads=dict.fromkeys(my_wks, 0),
+        )
+        aft_unk, _, aft_pct, _, _, _, need_sp, ov, _ = _emp_window_load(
+            g_aft,
             principal.employee_id,
             min_sd,
             max_ed,
@@ -5635,17 +5888,20 @@ def get_inbox_patch_invitation(
             {},
             req_wk_loads=my_wks,
         )
+        wl_unk = cur_unk or aft_unk
         load_kw = {
             "workload_unknown": wl_unk,
-            "current_percent": cur_pct,
-            "current_days_per_week": None
-            if wl_unk or cur_pct is None
-            else round(cur_pct / 20, 1),
+            "current_percent": None if (wl_unk or omit_cur) else cur_pct,
+            "current_days_per_week": (
+                None
+                if (wl_unk or omit_cur or cur_pct is None)
+                else round(cur_pct / 20, 1)
+            ),
             "added_days_per_week": round(req_peak / 20, 1),
-            "after_percent": aft_pct,
-            "after_days_per_week": None
-            if wl_unk or aft_pct is None
-            else round(aft_pct / 20, 1),
+            "after_percent": None if wl_unk else aft_pct,
+            "after_days_per_week": (
+                None if (wl_unk or aft_pct is None) else round(aft_pct / 20, 1)
+            ),
             "overloaded": ov,
             "needs_sprint_quota": need_sp,
         }
@@ -5664,7 +5920,6 @@ def get_inbox_patch_invitation(
         ),
         (None, None),
     )
-    my_roles = set(pout.my_pending_roles)
     return InboxCollabInvitationDetail(
         patch_id=pout.id,
         goal_id=pout.goal_id,
@@ -5672,9 +5927,11 @@ def get_inbox_patch_invitation(
         proposer_name=pout.proposed_by_name or tr("同事"),
         patch_status=pout.status.value,
         fail_reason=pout.fail_reason,
-        can_decide=bool(my_roles) and pout.status == cm.PatchStatus.PENDING,
-        is_self_consent=cm.ApprovalRole.SELF_CONSENT in my_roles,
-        is_manager_approval=cm.ApprovalRole.MANAGER_OF_PERSON in my_roles,
+        can_decide=bool(my_roles)
+        and pout.status == cm.PatchStatus.PENDING
+        and bool(items),
+        is_self_consent=is_self,
+        is_manager_approval=is_mgr,
         is_group=pout.patch_group_id is not None,
         allow_elastic=pout.allow_elastic,
         my_decision=my_dec,
@@ -5735,20 +5992,30 @@ def request_patch_adjust(
             else tr("协作计划")
         )
     )
-    extras = (
-        [tr("建议每周 {days:g} 天", days=body.suggested_days_per_week)]
+    d_zh, d_en = (
+        bilingual("建议每周 {days:g} 天", days=body.suggested_days_per_week)
         if body.suggested_days_per_week is not None
-        else []
-    ) + (
-        [f"{body.suggested_start or ''} → {body.suggested_end or ''}".strip(" →")]
-        if body.suggested_start or body.suggested_end
-        else []
+        else ("", "")
     )
-    msg_zh, msg_en = bilingual(
-        "{sender} 希望调整「{title}」的时间或投入：{detail}",
+    rng = (
+        f"{body.suggested_start or ''} → {body.suggested_end or ''}".strip(" →")
+        if (body.suggested_start or body.suggested_end)
+        else ""
+    )
+    ex_zh = "；".join(x for x in (d_zh, rng) if x)
+    ex_en = "; ".join(x for x in (d_en, rng) if x)
+    tmpl = "{sender} 希望调整「{title}」的时间或投入：{detail}"
+    msg_zh, _ = bilingual(
+        tmpl,
         sender=sender_name,
         title=g_title,
-        detail=body.message + (f"（{'；'.join(extras)}）" if extras else ""),
+        detail=body.message + (f"（{ex_zh}）" if ex_zh else ""),
+    )
+    _, msg_en = bilingual(
+        tmpl,
+        sender=sender_name,
+        title=g_title,
+        detail=body.message + (f" ({ex_en})" if ex_en else ""),
     )
     add_item(
         session,

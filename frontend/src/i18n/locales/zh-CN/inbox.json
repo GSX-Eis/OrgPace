@@ -128,6 +128,8 @@
     "stageIndexed": "第 {{index}} 阶段 · {{title}}",
     "stageGoal": "阶段目标：{{goal}}",
     "stageWindow": "阶段周期：{{range}}",
+    "rescheduleWindow": "改期：{{prev}} → {{next}}",
+    "emptyDetailsHint": "暂无可展示的工作或改期明细，暂不可操作。",
     "subjectPerson": "涉及成员：{{name}}",
     "weeklyEffort": "每周 {{days}} 天（{{percent}}%）",
     "mentor": "带教老师：{{name}}",

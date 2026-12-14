@@ -30,6 +30,7 @@ from app.domains.collab import policy as cp
 from app.domains.collab.patch_codec import PatchInvalid as PatchInvalid
 from app.domains.collab.patch_codec import (
     decode_patch,
+    diff_commitment_maps,
     encode_patch,
     extract_allow_elastic,
     extract_allow_unknown_workload,
@@ -37,6 +38,7 @@ from app.domains.collab.patch_codec import (
     non_committable_op_codes,
     parse_collab_uuid,
     validate_patch_scope,
+    with_committed_diff,
 )
 from app.domains.evidence import models as em
 from app.domains.inbox.models import InboxItem, InboxKind, InboxTargetType
@@ -1621,6 +1623,40 @@ def _match_patch_err(exc: Exception) -> tuple[tuple[str, ...], str]:
     return matched
 
 
+def _snap_goal_active(
+    db: Session, oid: UUID, gid: UUID
+) -> tuple[dict[str, sc.CommitmentEdge], dict[str, str]]:
+    CC, CW = cm.CollabCommitment, cm.CollabWork
+    cmts = db.exec(
+        select(CC).where(
+            CC.org_id == oid,
+            CC.goal_id == gid,
+            CC.status == cm.CommitmentStatus.ACTIVE,
+        )
+    ).all()
+    wt = {
+        str(wid): ttl
+        for wid, ttl in db.exec(
+            select(CW.id, CW.title).where(CW.org_id == oid, CW.goal_id == gid)
+        ).all()
+    }
+    return (
+        {
+            str(c.id): sc.CommitmentEdge(
+                str(c.id),
+                str(c.employee_id),
+                str(c.work_id),
+                c.allocation_percent,
+                c.start_date,
+                c.end_date,
+                c.role_in_work or "execution",
+            )
+            for c in cmts
+        },
+        wt,
+    )
+
+
 def _try_apply_group(
     db: Session,
     oid: UUID,
@@ -1632,6 +1668,7 @@ def _try_apply_group(
     now: datetime,
     *,
     allow_unknown_workload: bool = False,
+    diffs_out: list[list[dict[str, JsonValue]]] | None = None,
 ) -> tuple[bool, sc.WorldGraph | None, tuple[str, ...], str]:
     try:
         bc, nw_s, nc_s, touched = (
@@ -1642,18 +1679,33 @@ def _try_apply_group(
         )
         for goal, pr, patch in zip(goals, prs, patches, strict=True):
             _validate_patch_object_ownership(db, oid, goal.id, patch)
-            patch_apply.apply_patch_to_db(db, oid, goal, pr, patch, now)
+            b_snap = (
+                _snap_goal_active(db, oid, goal.id) if diffs_out is not None else None
+            )
+            id_map = patch_apply.apply_patch_to_db(db, oid, goal, pr, patch, now)
+            up_ids: list[str] = []
             for op in patch.ops:
                 if isinstance(op, sc.AddWork):
                     nw_s.append(op.work.work_id)
                 elif isinstance(op, sc.UpsertCommitment):
                     nc_s.append(op.commitment.commitment_id)
+                    up_ids.append(op.commitment.commitment_id)
                 elif isinstance(op, sc.SplitWork):
                     nw_s.extend(w.work_id for w in op.new_works)
                     nc_s.extend(c.commitment_id for c in op.new_commitments)
+                    up_ids.extend(c.commitment_id for c in op.new_commitments)
                 elif isinstance(op, sc.MergeWorks):
                     nw_s.append(op.merged_work.work_id)
                     nc_s.extend(c.commitment_id for c in op.new_commitments)
+                    up_ids.extend(c.commitment_id for c in op.new_commitments)
+            if diffs_out is not None and b_snap is not None:
+                a_map, wt_a = _snap_goal_active(db, oid, goal.id)
+                mapped_up = [str(id_map.get(cid, cid)) for cid in up_ids]
+                diffs_out.append(
+                    diff_commitment_maps(
+                        b_snap[0], a_map, mapped_up, {**b_snap[1], **wt_a}
+                    )
+                )
             touched.update(
                 cp.ApprovalPolicy.extract_touched_employee_ids(live_b, patch)
             )
@@ -1820,6 +1872,7 @@ def _commit_group_locked(
                         )
                     gs.append(g)
                     pts.append(pt)
+                diffs_out: list[list[dict[str, JsonValue]]] = []
                 ok, live_a, codes, msg = _try_apply_group(
                     db,
                     p.org_id,
@@ -1830,11 +1883,13 @@ def _commit_group_locked(
                     allow_elastic,
                     now,
                     allow_unknown_workload=allow_unknown_workload,
+                    diffs_out=diffs_out,
                 )
                 if ok:
                     assert live_a is not None
                     cmf, PS = patch_apply.confirm_manager_forecasts, cm.PatchStatus
-                    for g, pr, pt in zip(gs, prs, pts, strict=True):
+                    for g, pr, pt, cdiff in zip(gs, prs, pts, diffs_out, strict=True):
+                        pr.ops = with_committed_diff(pr.ops, cdiff)
                         cmf(db, p.org_id, g, pr, live_b, live_a, pt, actors, emps, via)
                         ccs = extract_patch_meta(pr.ops).get("cancel_commitments")
                         if isinstance(ccs, list):

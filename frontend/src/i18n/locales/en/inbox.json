@@ -128,6 +128,8 @@
     "stageIndexed": "Stage {{index}} · {{title}}",
     "stageGoal": "Stage goal: {{goal}}",
     "stageWindow": "Stage window: {{range}}",
+    "rescheduleWindow": "Rescheduled: {{prev}} → {{next}}",
+    "emptyDetailsHint": "No work or schedule details to display; decision actions are disabled.",
     "subjectPerson": "Member: {{name}}",
     "weeklyEffort": "{{days}}d / wk ({{percent}}%)",
     "mentor": "Mentor: {{name}}",

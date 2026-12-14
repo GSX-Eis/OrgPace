@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from threading import Barrier
 from typing import Any, cast
@@ -1637,4 +1638,484 @@ def test_nere2535_closing_redacted_mentor_and_draft_stage_titles(
                 )  # type: ignore[attr-defined]
         r_set.visibility_mode = prev_vis
         _mode(db, env.oid, "manager_routed")
+        db.commit()
+
+
+@contextmanager
+def _inv_goal_ctx(
+    env: _Env, client: TestClient, db: Session
+) -> Generator[tuple[str, str, UUID, list[UUID], Any, Any]]:
+    _mode(db, env.oid, "direct_consent")
+    b2, g_id, s_id, w_id, pids = env.eid["emp_b2"], "", str(u()), str(u()), list[UUID]()
+    w1_s, w1_e, w2_e = W1.isoformat(), W1_E.isoformat(), W2_E.isoformat()
+    res = _call(
+        client,
+        env,
+        "mgr_b",
+        "post",
+        "/goals",
+        {"title": "邀请卡边界测试", "target_start": w1_s, "target_end": w2_e},
+    )
+    assert res.status_code == 201
+    g_id = str(res.json()["id"])
+    try:
+        pr = _call(
+            client,
+            env,
+            "mgr_b",
+            "patch",
+            f"/goals/{g_id}",
+            {
+                "upsert_stages": [
+                    {
+                        "id": s_id,
+                        "title": "联调阶段",
+                        "stage_goal": "打通联调",
+                        "window_start": w1_s,
+                        "window_end": w2_e,
+                        "sort_order": 0,
+                    }
+                ],
+                "upsert_works": [
+                    {
+                        "id": w_id,
+                        "title": "核心联调",
+                        "parent_work_id": s_id,
+                        "window_start": w1_s,
+                        "window_end": w1_e,
+                        "allocation_percent": 40,
+                    }
+                ],
+            },
+        )
+        assert pr.status_code == 200
+        c_id = u()
+        db.add(
+            CC(
+                id=c_id,
+                org_id=env.oid,
+                goal_id=UUID(g_id),
+                work_id=UUID(w_id),
+                employee_id=b2,
+                role_in_work="execution",
+                allocation_percent=40,
+                start_date=W1,
+                end_date=W1_E,
+                status=cm.CommitmentStatus.ACTIVE,
+            )
+        )
+        db.commit()
+
+        def ib_det_for(pid: str, role: str = "emp_b2") -> dict[str, Any]:
+            url = f"/api/v1/orgs/{env.oid}/me/inbox"
+            items = client.get(url, headers=env.h[role]).json()["data"]
+            iid = next(it for it in items if it.get("target_id") == pid)["id"]
+            return client.get(f"{url}/{iid}", headers=env.h[role]).json()[
+                "collab_invitation"
+            ]
+
+        def mk_patch(
+            ops: list[dict[str, Any]], note: str = "调整", role: str = "mgr_b"
+        ) -> str:
+            r = _call(
+                client,
+                env,
+                role,
+                "post",
+                "/patches",
+                {"goal_id": g_id, "kind": "adjust", "note": note, "ops": ops},
+            )
+            assert r.status_code == 201, r.text
+            pid = str(r.json()["id"])
+            pids.append(UUID(pid))
+            return pid
+
+        yield g_id, w_id, c_id, pids, mk_patch, ib_det_for
+    finally:
+        if pids:
+            pts = [InboxTargetType.COLLAB_PATCH, InboxTargetType.COLLAB_PATCH_ADJUST]
+            db.exec(
+                InboxItem.__table__.delete().where(
+                    InboxItem.org_id == env.oid,
+                    InboxItem.target_type.in_(pts),
+                    InboxItem.target_id.in_(pids),
+                )
+            )  # type: ignore[attr-defined]
+            for tbl, col_f in (
+                (CC, CC.source_patch_id),
+                (cm.CollabPatchApproval, cm.CollabPatchApproval.patch_id),
+                (CP, CP.id),
+            ):
+                db.exec(tbl.__table__.delete().where(col_f.in_(pids)))  # type: ignore[attr-defined]
+        for m in (CC, cm.CollabRelation, cm.CollabWork, cm.CollabGoal):
+            db.exec(
+                m.__table__.delete().where(
+                    (m.id if m is cm.CollabGoal else m.goal_id) == UUID(g_id)
+                )
+            )  # type: ignore[attr-defined]
+        _mode(db, env.oid, "manager_routed")
+        db.commit()
+
+
+def _reuse_op(cid: UUID, eid: UUID, wid: str, pct: int = 50) -> dict[str, Any]:
+    return {
+        "op": "upsert_commitment",
+        "commitment": {
+            "commitment_id": str(cid),
+            "person_id": str(eid),
+            "work_id": wid,
+            "allocation_percent": pct,
+            "start_date": W1.isoformat(),
+            "end_date": W1_E.isoformat(),
+            "role_in_work": "execution",
+        },
+    }
+
+
+def _sh_op(wid: str, delta: int = 7, shift_c: bool = True) -> dict[str, Any]:
+    return {
+        "op": "shift_work_window",
+        "work_id": wid,
+        "delta_days": delta,
+        "shift_commitments": shift_c,
+    }
+
+
+def test_cb6_reuse_commitment_id_and_bilingual_adjust(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    with _inv_goal_ctx(env, client, db) as (_g, w_id, c_id, _p, mk_patch, ib_det):
+        pid = mk_patch([_reuse_op(c_id, env.eid["emp_b2"], w_id)], note="加量不双计")
+        d = ib_det(pid)
+        assert (d["current_percent"], d["after_percent"], d["overloaded"]) == (
+            60,
+            70,
+            False,
+        )
+        res = client.post(
+            f"/api/v1/orgs/{env.oid}/collab/patches/{pid}/adjust-request",
+            json={"message": "Need shift", "suggested_days_per_week": 1.5},
+            headers={**env.h["emp_b2"], "Accept-Language": "en"},
+        )
+        assert res.status_code == 200
+        row = db.exec(
+            select(InboxItem).where(
+                InboxItem.org_id == env.oid,
+                InboxItem.target_type == InboxTargetType.COLLAB_PATCH_ADJUST,
+                InboxItem.target_id == UUID(pid),
+            )
+        ).one()
+        assert "建议每周 1.5 天" in row.message and "Suggested" not in row.message
+        assert "Suggested 1.5d/wk" in (row.message_en or "") and "建议每周" not in (
+            row.message_en or ""
+        )
+
+
+def test_cb5_shift_work_window_invitation_details(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    with _inv_goal_ctx(env, client, db) as (_g, w_id, _c, _p, mk_patch, ib_det):
+        d = ib_det(mk_patch([_sh_op(w_id, 7)], note="延后一周"))
+        assert d["can_decide"] is True and len(d["items"]) == 1
+        it = d["items"][0]
+        assert (
+            it["previous_window_start"],
+            it["previous_window_end"],
+            it["window_start"],
+            it["window_end"],
+            it["stage_title"],
+            it["stage_goal"],
+            it["days_per_week"],
+        ) == (
+            W1.isoformat(),
+            W1_E.isoformat(),
+            W2.isoformat(),
+            W2_E.isoformat(),
+            "联调阶段",
+            "打通联调",
+            2.0,
+        )
+
+
+def test_cb6_two_shifts_project_one_final_commitment(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    with _inv_goal_ctx(env, client, db) as (_, wid, _, _, propose, read):
+        op = _sh_op(wid, 1)
+        card = read(propose([op, dict(op)]))
+        assert (card["current_percent"], card["after_percent"]) == (60, 60)
+        assert card["needs_sprint_quota"] is False
+        (row,) = card["items"]
+        assert (
+            row["previous_window_start"],
+            row["previous_window_end"],
+            row["window_start"],
+            row["window_end"],
+        ) == ("2026-12-07", "2026-12-11", "2026-12-09", "2026-12-13")
+
+
+def test_cb5_work_delay_invitation_has_actionable_details(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    with _inv_goal_ctx(env, client, db) as (_, wid, _, _, propose, read):
+        op = {
+            "op": "inject_rt_feedback",
+            "kind": "work_delay",
+            "work_id": wid,
+            "delay_days": 7,
+            "shift_commitments": True,
+        }
+        card = read(propose([op]))
+        assert card["is_self_consent"] and card["can_decide"]
+        (row,) = card["items"]
+        assert (row["previous_window_start"], row["window_start"]) == (
+            "2026-12-07",
+            "2026-12-14",
+        )
+
+
+def test_cb5_goal_owner_managed_shift_and_mentor_redaction(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    r_set = _q(db, CS, org_id=env.oid)[0]
+    prev_vis = r_set.visibility_mode
+    r_set.visibility_mode = cap.VisibilityMode.DEPARTMENT_SCOPED
+    db.commit()
+    try:
+        for ws in (W1, W2):
+            db.add(
+                CWk(
+                    org_id=env.oid,
+                    employee_id=env.eid["emp_a"],
+                    week_start=ws,
+                    other_percent=20,
+                    confirmed_by_user_id=env.uid["admin"],
+                )
+            )
+        with _inv_goal_ctx(env, client, db) as (gid, wid, _, _, mk_patch, ib_det):
+            db.add(
+                CC(
+                    org_id=env.oid,
+                    goal_id=UUID(gid),
+                    work_id=UUID(wid),
+                    employee_id=env.eid["emp_a"],
+                    role_in_work="mentor",
+                    allocation_percent=10,
+                    start_date=W1,
+                    end_date=W1_E,
+                    status=cm.CommitmentStatus.ACTIVE,
+                )
+            )
+            db.commit()
+            card = ib_det(mk_patch([_sh_op(wid, 7)], role="admin"), "mgr_b")
+            assert card["can_decide"] and len(card["items"]) == 1
+            assert card["items"][0]["mentor_days_per_week"] is None
+            assert card["items"][0]["mentor_name"] == "其他部门成员（细节已隐藏）"
+            c2 = ib_det(mk_patch([_sh_op(wid, 7, False)], role="admin"), "mgr_b")
+            assert c2["items"] == [] and c2["can_decide"] is False
+    finally:
+        db.exec(
+            CWk.__table__.delete().where(
+                CWk.org_id == env.oid, CWk.employee_id == env.eid["emp_a"]
+            )
+        )  # type: ignore[attr-defined]
+        r_set.visibility_mode = prev_vis
+        db.commit()
+
+
+def _approve_b2(client: TestClient, env: _Env, pid: str) -> None:
+    r = _call(
+        client,
+        env,
+        "emp_b2",
+        "post",
+        f"/patches/{pid}/decide",
+        {"decision": "approved"},
+    )
+    assert r.status_code == 200 and r.json()["status"] == "committed"
+
+
+def test_cb6_committed_shift_then_replace_keeps_original_comparison(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    with _inv_goal_ctx(env, client, db) as (_, wid, cid, _, propose, read):
+        pid = propose([_sh_op(wid, 1), _reuse_op(cid, env.eid["emp_b2"], wid)])
+        pending = read(pid)
+        assert (pending["current_percent"], pending["after_percent"]) == (60, 70)
+        _approve_b2(client, env, pid)
+        card = read(pid)
+        assert (card["current_percent"], card["after_percent"]) == (60, 70)
+        (row,) = card["items"]
+        assert row["window_start"] == "2026-12-07"
+        assert row["previous_window_start"] is None
+
+
+def test_cb5_shift_then_remove_work_has_no_surviving_reschedule(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    with _inv_goal_ctx(env, client, db) as (_, wid, _, _, propose, read):
+        card = read(propose([_sh_op(wid, 1), {"op": "remove_work", "work_id": wid}]))
+        assert not any(
+            row["work_id"] == wid and row["window_start"] == "2026-12-08"
+            for row in card["items"]
+        )
+
+
+def test_cb6_legacy_committed_without_diff_omits_unreliable_comparison(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    from app.domains.collab import patch_codec
+
+    with _inv_goal_ctx(env, client, db) as (_, wid, cid, _, propose, read):
+        pid = propose([_sh_op(wid, 1), _reuse_op(cid, env.eid["emp_b2"], wid)])
+        _approve_b2(client, env, pid)
+        pr = db.get(CP, UUID(pid))
+        assert pr is not None
+        pr.ops = [
+            {k: v for k, v in op.items() if k != "committed_diff"}
+            if op.get("op") == "patch_meta"
+            else op
+            for op in pr.ops
+            if not (
+                op.get("op") == "patch_meta" and set(op) <= {"op", "committed_diff"}
+            )
+        ]
+        db.add(pr)
+        db.commit()
+        card = read(pid)
+        assert card["current_percent"] is None and card["current_days_per_week"] is None
+        assert card["after_percent"] == 70
+        (row,) = card["items"]
+        assert row["window_start"] == "2026-12-07"
+        assert (
+            row["previous_window_start"] is None and row["previous_window_end"] is None
+        )
+        bad_row = {
+            "commitment_id": str(cid),
+            "employee_id": str(env.eid["emp_b2"]),
+            "work_id": wid,
+            "role_in_work": "execution",
+            "from_upsert": True,
+            "person_name": "PII",
+            "before": None,
+            "after": None,
+        }
+        with pytest.raises(patch_codec.PatchInvalid):
+            patch_codec.decode_patch(
+                [{"op": "patch_meta", "committed_diff": [bad_row]}]
+            )
+
+
+def test_cb6_committed_replacement_keeps_cancelled_baseline(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    from app.authz.principal import Principal
+    from app.domains.collab import commit_gate
+
+    with _inv_goal_ctx(env, client, db) as (gid, wid, cid, pids, _, read):
+        goal = db.get(cm.CollabGoal, UUID(gid))
+        assert goal is not None
+        goal.status = cm.GoalStatus.ACTIVE
+        db.add(goal)
+        db.commit()
+        mgr = Principal(
+            ActorKind.USER,
+            env.oid,
+            env.uid["mgr_b"],
+            env.eid["mgr_b"],
+            False,
+            frozenset({env.db_}),
+        )
+        _, [patch], _ = commit_gate.apply_active_plan_changes(
+            mgr,
+            db,
+            goal.id,
+            {
+                "cancel_commitment_ids": [str(cid)],
+                "add_commitments": [
+                    {
+                        "work_id": wid,
+                        "employee_id": str(env.eid["emp_b2"]),
+                        "allocation_percent": 50,
+                        "replaces_commitment_id": str(cid),
+                    }
+                ],
+            },
+        )
+        pids.append(patch.id)
+        pid = str(patch.id)
+        db.commit()
+        before = read(pid)
+        _approve_b2(client, env, pid)
+        after = read(pid)
+        assert (before["current_percent"], before["after_percent"]) == (60, 70)
+        assert (after["current_percent"], after["after_percent"]) == (60, 70)
+
+
+def test_cb6_committed_temp_id_is_counted_once(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    with _inv_goal_ctx(env, client, db) as (gid, _, _, _, propose, read):
+        wid = str(u())
+        insert = {
+            "op": "add_work",
+            "work": {
+                "work_id": wid,
+                "goal_id": gid,
+                "title": "补充联调",
+                "deliverable": "",
+                "window_start": W1.isoformat(),
+                "window_end": W1_E.isoformat(),
+                "allocation_percent": 10,
+            },
+        }
+        assign = _reuse_op(u(), env.eid["emp_b2"], wid, 10)
+        assign["commitment"]["commitment_id"] = "tmp-c1"
+        pid = propose([insert, assign])
+        before = read(pid)
+        _approve_b2(client, env, pid)
+        after = read(pid)
+        assert (before["current_percent"], before["after_percent"]) == (60, 70)
+        assert (after["current_percent"], after["after_percent"]) == (60, 70)
+
+
+def test_cb5_redacted_participant_dedups_work_and_clears_personal_fields(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    r_set = _q(db, CS, org_id=env.oid)[0]
+    prev_vis = r_set.visibility_mode
+    r_set.visibility_mode = cap.VisibilityMode.DEPARTMENT_SCOPED
+    db.commit()
+    try:
+        for k in ("emp_a", "owner"):
+            db.add(
+                CWk(
+                    org_id=env.oid,
+                    employee_id=env.eid[k],
+                    week_start=W1,
+                    other_percent=20,
+                    confirmed_by_user_id=env.uid["admin"],
+                )
+            )
+        with _inv_goal_ctx(env, client, db) as (_g, wid, _, _, mk_patch, ib_det):
+            op1 = _reuse_op(u(), env.eid["emp_a"], wid, 20)
+            op2 = _reuse_op(u(), env.eid["owner"], wid, 10)
+            op2["commitment"]["role_in_work"] = "mentor"
+            card = ib_det(mk_patch([op1, op2], role="admin"), "mgr_b")
+            (row,) = card["items"]
+            assert row["person_redacted"] is True and row["role_in_work"] == "execution"
+            cleared = (
+                "previous_window_start previous_window_end window_start window_end "
+                "days_per_week allocation_percent mentor_name mentor_days_per_week "
+                "mentee_name subject_employee_name"
+            ).split()
+            assert all(row[fk] is None for fk in cleared)
+    finally:
+        db.exec(
+            CWk.__table__.delete().where(
+                CWk.org_id == env.oid,
+                CWk.employee_id.in_([env.eid["emp_a"], env.eid["owner"]]),
+            )
+        )  # type: ignore[attr-defined]
+        r_set.visibility_mode = prev_vis
         db.commit()
