@@ -3038,19 +3038,12 @@ def test_nere2622_cb2_cb3_materialized_draft_sync_and_compare_no_double_count(
 
     _mode(db, env.oid, True, "open")
     own = _p(db, env, "owner")
-    ea, eb1, eb2 = (
-        env.users["emp_a"][1],
-        env.users["emp_b1"][1],
-        env.users["emp_b2"][1],
-    )
+    ea, eb1, eb2 = env.users["emp_a"][1], env.users["emp_b1"][1], env.users["emp_b2"][1]
     W3, W3_E = date(2026, 12, 21), date(2026, 12, 25)
     w3s, w3e = W3.isoformat(), W3_E.isoformat()
+    cw_cols = "employee_id week_start other_percent confirmed_by_user_id"
     cw = _ins(
-        db,
-        env.oid,
-        cap.CapacityWeek,
-        "employee_id week_start other_percent confirmed_by_user_id",
-        (eb2, W3, 0, env.users["admin"][0]),
+        db, env.oid, cap.CapacityWeek, cw_cols, (eb2, W3, 0, env.users["admin"][0])
     )
     wid_1, wid_2, gid_tmp = str(u()), str(u()), str(u())
     bw = {"goal_id": gid_tmp, "deliverable": "", "window_start": w3s, "window_end": w3e}
