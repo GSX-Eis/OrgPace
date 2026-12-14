@@ -3068,17 +3068,16 @@ def test_nere2622_cb2_cb3_materialized_draft_sync_and_compare_no_double_count(
             }
 
         def cm_op(k: str, pid: UUID, p: int, rl: str) -> dict[str, Any]:
-            c = {"commitment_id": str(u()), "work_id": k, "person_id": str(pid)}
-            return {
-                "op": "upsert_commitment",
-                "commitment": {
-                    **c,
-                    "allocation_percent": p,
-                    "start_date": w3s,
-                    "end_date": w3e,
-                    "role_in_work": rl,
-                },
+            cm_d = {
+                "commitment_id": str(u()),
+                "work_id": k,
+                "person_id": str(pid),
+                "allocation_percent": p,
+                "start_date": w3s,
+                "end_date": w3e,
+                "role_in_work": rl,
             }
+            return {"op": "upsert_commitment", "commitment": cm_d}
 
         ops = [
             wk_op(wid_1, "主", 40),
