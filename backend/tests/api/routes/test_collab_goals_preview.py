@@ -1540,21 +1540,16 @@ def test_binding_does_not_report_session_still_linked_to_other_plan(
         db.commit()
 
 
-def test_plan_scope_visibility_and_pending_approver_count(
-    env: _Env, client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+def test_plan_scope_visibility_matrix(
+    env: _Env, client: TestClient, db: Session
 ) -> None:
-    G, W, P, PA = cm.CollabGoal, cm.CollabWork, cm.CollabPatch, cm.CollabPatchApproval
-    CS, WK = cap.CapacitySetting, cap.CapacityWeek
-    pg, pw, pids, oid = u(), u(), list[UUID](), env.oid
-    ea, es = env.refs["emp_a"].eid, env.refs["emp_asub"].eid
-    cs = lambda: db.exec(select(CS).where(CS.org_id == oid)).one()  # noqa: E731
-    row = cs()
+    CS = cap.CapacitySetting
+    oid = env.oid
+    row = db.exec(select(CS).where(CS.org_id == oid)).one()
     prev = (row.visibility_mode, row.approval_mode)
     gg = lambda r, p="/goals", **kw: _get(client, env, r, p, **kw)  # noqa: E731
     ps = lambda r: {UUID(x["id"]) for x in gg(r, plan_scope=True).json()}  # noqa: E731
     st = lambda r, g: gg(r, f"/goals/{g}", plan_scope=True).status_code  # noqa: E731
-    cnt = lambda x: (x["pending_approval_count"], x["pending_approver_count"])  # noqa: E731
-    one = lambda r: next(x for x in gg(r, plan_scope=True).json() if x["id"] == str(pg))  # noqa: E731
     try:
         for vis in ("department_scoped", "open"):
             _set_mode(db, oid, enabled=True, vis=vis)
@@ -1574,8 +1569,30 @@ def test_plan_scope_visibility_and_pending_approver_count(
                 env.gsub,
                 env.gb,
             }
+    finally:
+        row = db.exec(select(CS).where(CS.org_id == oid)).one()
+        row.visibility_mode, row.approval_mode = prev
+        db.add(row)
+        db.commit()
 
+
+def test_pending_approver_count_and_batch_graph_load(
+    env: _Env, client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    G, W, P, PA = cm.CollabGoal, cm.CollabWork, cm.CollabPatch, cm.CollabPatchApproval
+    CS, WK = cap.CapacitySetting, cap.CapacityWeek
+    pg, pw, pids, oid = u(), u(), list[UUID](), env.oid
+    ea, es = env.refs["emp_a"].eid, env.refs["emp_asub"].eid
+    cs = lambda: db.exec(select(CS).where(CS.org_id == oid)).one()  # noqa: E731
+    row = cs()
+    prev = (row.visibility_mode, row.approval_mode)
+    gg = lambda r, p="/goals", **kw: _get(client, env, r, p, **kw)  # noqa: E731
+    st = lambda r, g: gg(r, f"/goals/{g}", plan_scope=True).status_code  # noqa: E731
+    cnt = lambda x: (x["pending_approval_count"], x["pending_approver_count"])  # noqa: E731
+    one = lambda r: next(x for x in gg(r, plan_scope=True).json() if x["id"] == str(pg))  # noqa: E731
+    try:
         row = cs()
+        row.visibility_mode = cap.VisibilityMode.OPEN
         row.approval_mode = cap.ApprovalMode.DIRECT_CONSENT
         db.add(row)
         au, ou = env.refs["admin"].uid, env.refs["owner"].uid
