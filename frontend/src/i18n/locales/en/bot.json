@@ -125,6 +125,6 @@
   "collabCard": {
     "newGoalBadge": "New Goal & Work Breakdown",
     "patchGroupBadge": "Cross-Goal Linked Adjustment ({{count}})",
-    "groupAtomicSummary": "Changes take effect across linked goals together once confirmed; any rejection or conflict rolls back the entire group."
+    "groupAtomicSummary": "Changes take effect across plans together once confirmed; if anyone declines or a conflict occurs, none of the changes will apply."
   }
 }
