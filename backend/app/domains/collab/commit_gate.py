@@ -2682,6 +2682,67 @@ def apply_active_plan_changes(
         if ns < target_ts or ne > target_te:
             raise HTTPException(422, tr("工作起止日期超出项目起止范围"))
 
+    c_rows = [
+        cmts[UUID(str(r))]
+        for r in (ops_spec.get("cancel_commitment_ids") or ())
+        if UUID(str(r)) in cmts
+    ]
+    c_ids = {r.id for r in c_rows}
+    c_by_id = {r.id: r for r in c_rows}
+    eids = set(notices) | add_eids | {cr.employee_id for cr in c_rows}
+    e_q = select(om.Employee.id, om.Employee.display_name).where(
+        om.Employee.org_id == oid, col(om.Employee.id).in_(eids)
+    )
+    enames = dict(session.exec(e_q).all()) if eids else {}
+
+    comm_ts, comm_te = goal.target_start, goal.target_end
+    tgt_st_wins = {r.id: (ns, ne) for _, r, ns, ne in st_upds}
+    tgt_wk_wins = {r.id: (ns, ne) for _, r, ns, ne in wk_upds}
+
+    def _ac_dates_and_defer(
+        ac: Mapping[str, Any], wr: cm.CollabWork
+    ) -> tuple[int, date, date, bool]:
+        pct = int(ac.get("allocation_percent") or wr.allocation_percent or 20)
+        t_ws, t_we = tgt_wk_wins.get(wr.id, (wr.window_start, wr.window_end))
+        p_st = wr.parent_work_id
+        ps_t, pe_t = (
+            tgt_st_wins.get(p_st, (works[p_st].window_start, works[p_st].window_end))
+            if p_st is not None and p_st in works
+            else (target_ts, target_te)
+        )
+        sd, ed_dt = _d(ac.get("start_date"), t_ws), _d(ac.get("end_date"), t_we)
+        if ed_dt < sd:
+            raise HTTPException(422, tr("结束日期不能早于开始日期"))
+        if (
+            sd < target_ts
+            or ed_dt > target_te
+            or sd < t_ws
+            or ed_dt > t_we
+            or sd < ps_t
+            or ed_dt > pe_t
+        ):
+            raise HTTPException(422, tr("工作起止日期超出项目起止范围"))
+        p_row = works.get(p_st) if p_st is not None else None
+        needs_ext = (
+            sd < comm_ts
+            or ed_dt > comm_te
+            or (
+                wr.id in tgt_wk_wins and (sd < wr.window_start or ed_dt > wr.window_end)
+            )
+            or (
+                p_row is not None
+                and p_row.id in tgt_st_wins
+                and (sd < p_row.window_start or ed_dt > p_row.window_end)
+            )
+        )
+        return pct, sd, ed_dt, needs_ext
+
+    has_bound_ext = False
+    for ac in add_c:
+        if (wr_ex := works.get(UUID(str(ac["work_id"])))) is not None:
+            if _ac_dates_and_defer(ac, wr_ex)[3]:
+                has_bound_ext = True
+
     defer_wids: set[UUID] = set()
     red_w: dict[UUID, list[Any]] = {}
     def_w: dict[UUID, list[Any]] = {}
@@ -2699,6 +2760,8 @@ def apply_active_plan_changes(
             and (wr.window_start > st_win[1] or wr.window_end < st_win[0])
         )
         for c in cmts_by_w.get(wr.id, ()):
+            if c.id in c_ids:
+                continue
             if (ns, ne) == (wr.window_start, wr.window_end) and c.id not in cu_map:
                 continue
             tgt = _active_cmt_target(
@@ -2753,7 +2816,7 @@ def apply_active_plan_changes(
             k, title=goal.title, work=wt, pct=npct, sd=ns.isoformat(), ed=ne.isoformat()
         )
 
-    defer_shift = bool(defer_wids)
+    defer_shift = bool(defer_wids) or has_bound_ext
     defer_ops: list[Any] = []
     win_ovr: list[dict[str, JsonValue]] = []
     def_msgs: list[tuple[str, str]] = []
@@ -2809,7 +2872,7 @@ def apply_active_plan_changes(
         ds, de = (ns - r.window_start).days, (ne - r.window_end).days
         has_rc = not is_st and (
             bool(red_w.get(r.id))
-            or any(c.id in cu_map for c in cmts_by_w.get(r.id, ()))
+            or any(c.id in cu_map or c.id in c_ids for c in cmts_by_w.get(r.id, ()))
         )
         if defer_shift and (r.id in defer_wids or wchg):
             if wchg and ds == de and ds != 0 and not has_rc:
@@ -2861,7 +2924,7 @@ def apply_active_plan_changes(
 
     for cid, (npct, ns, ne) in cu_map.items():
         cr = cmts[cid]
-        if cr.work_id in shifted_wids or cid in handled_cids:
+        if cid in c_ids or cr.work_id in shifted_wids or cid in handled_cids:
             continue
         if (npct, ns, ne) != (cr.allocation_percent, cr.start_date, cr.end_date):
             wt = works[cr.work_id].title if cr.work_id in works else goal.title
@@ -2872,8 +2935,6 @@ def apply_active_plan_changes(
             else:
                 _push_def(cr, npct, ns, ne, wt)
 
-    comm_ts, comm_te = goal.target_start, goal.target_end
-    tgt_st_wins = {r.id: (ns, ne) for _, r, ns, ne in st_upds}
     defer_aw: list[dict[str, JsonValue]] = []
     defer_aw_ids: set[UUID] = set()
     for nw in ops_spec.get("add_works") or ():
@@ -2933,19 +2994,6 @@ def apply_active_plan_changes(
         works[wid], direct_dirty = wr, True
     session.flush()
 
-    c_rows = [
-        cmts[UUID(str(r))]
-        for r in (ops_spec.get("cancel_commitment_ids") or ())
-        if UUID(str(r)) in cmts
-    ]
-    c_ids = {r.id for r in c_rows}
-    c_by_id = {r.id: r for r in c_rows}
-
-    eids = set(notices) | add_eids | {cr.employee_id for cr in c_rows}
-    e_q = select(om.Employee.id, om.Employee.display_name).where(
-        om.Employee.org_id == oid, col(om.Employee.id).in_(eids)
-    )
-    enames = dict(session.exec(e_q).all()) if eids else {}
     for ac in add_c:
         if UUID(str(ac["work_id"])) in defer_aw_ids:
             raise HTTPException(422, tr("工作起止日期超出项目起止范围"))
@@ -2995,8 +3043,6 @@ def apply_active_plan_changes(
                 claimed_c.update(cr.id for cr in rems)
                 rems.clear()
 
-    tgt_wk_wins = {r.id: (ns, ne) for _, r, ns, ne in wk_upds}
-    win_ovr_wids = {UUID(str(o["work_id"])) for o in win_ovr}
     def_cancel_cmts: list[dict[str, JsonValue]] = []
     imm_adds: list[
         tuple[int, Mapping[str, Any], UUID, UUID, int, date, date, cm.CollabWork]
@@ -3020,37 +3066,8 @@ def apply_active_plan_changes(
     for i, ac in enumerate(v_add):
         wid, eid = UUID(str(ac["work_id"])), UUID(str(ac["employee_id"]))
         wr = works[wid]
-        pct = int(ac.get("allocation_percent") or wr.allocation_percent or 20)
-        t_ws, t_we = tgt_wk_wins.get(wid, (wr.window_start, wr.window_end))
-        p_st = wr.parent_work_id
-        ps_t, pe_t = (
-            tgt_st_wins.get(p_st, (works[p_st].window_start, works[p_st].window_end))
-            if p_st is not None and p_st in works
-            else (target_ts, target_te)
-        )
-        sd, ed_dt = _d(ac.get("start_date"), t_ws), _d(ac.get("end_date"), t_we)
-        if ed_dt < sd:
-            raise HTTPException(422, tr("结束日期不能早于开始日期"))
-        if (
-            sd < target_ts
-            or ed_dt > target_te
-            or sd < t_ws
-            or ed_dt > t_we
-            or sd < ps_t
-            or ed_dt > pe_t
-        ):
-            raise HTTPException(422, tr("工作起止日期超出项目起止范围"))
-        p_row = works.get(p_st) if p_st is not None else None
-        needs_defer = defer_shift and (
-            sd < comm_ts
-            or ed_dt > comm_te
-            or (wid in win_ovr_wids and (sd < wr.window_start or ed_dt > wr.window_end))
-            or (
-                p_row is not None
-                and p_row.id in win_ovr_wids
-                and (sd < p_row.window_start or ed_dt > p_row.window_end)
-            )
-        )
+        pct, sd, ed_dt, needs_ext = _ac_dates_and_defer(ac, wr)
+        needs_defer = defer_shift and needs_ext
         invited_pairs.append((wid, eid))
         if needs_defer:
             edge = sc.CommitmentEdge(

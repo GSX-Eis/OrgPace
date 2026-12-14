@@ -2715,3 +2715,42 @@ def test_stage_extension_and_add_assignee_can_be_confirmed(tx_db: Session) -> No
     _dp(ppl_r[1][2], tx_db, p_rej.id, AD.REJECTED)
     tx_db.refresh(g_r)
     assert g_r.target_end == W1_END
+
+
+def test_extension_with_replacement_only_needs_successor_consent(
+    tx_db: Session,
+) -> None:
+    env, po, g, w, people = _b_env(tx_db, "N2622ExtendReplace")
+    _, alice, _ = people[0]
+    _, bob, bob_p = people[1]
+    old = env.mk(
+        CC,
+        goal_id=g.id,
+        work_id=w.id,
+        employee_id=alice,
+        allocation_percent=40,
+        start_date=W1,
+        end_date=W1_END,
+    )
+    end = W1_END + timedelta(days=2)
+    ops = {
+        "target_end": str(end),
+        "work_updates": [{"id": str(w.id), "window_end": str(end)}],
+        "cancel_commitment_ids": [str(old.id)],
+        "add_commitments": [
+            {
+                "work_id": str(w.id),
+                "employee_id": str(bob),
+                "start_date": str(W1),
+                "end_date": str(end),
+                "allocation_percent": 40,
+                "replaces_commitment_ids": [str(old.id)],
+            }
+        ],
+    }
+    _, [pending], _ = cg.apply_active_plan_changes(po, tx_db, g.id, ops, now=NOW)
+    assert old.status == cm.CommitmentStatus.ACTIVE and g.target_end == W1_END
+    assert _dp(bob_p, tx_db, pending.id, AD.APPROVED).status == PS.COMMITTED
+    tx_db.refresh(g)
+    tx_db.refresh(old)
+    assert (g.target_end, old.status) == (end, cm.CommitmentStatus.CANCELLED)
