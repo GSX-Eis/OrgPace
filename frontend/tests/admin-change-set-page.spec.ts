@@ -52,10 +52,16 @@ test("page shows assistant reminder draft and can apply or discard it", async ({
     (await (await request.get(`${base}/update-settings`, { headers })).json())
       .reminder_schedule,
   ).toBe("quarterly")
-  await section.getByRole("button", { name: "确认生效" }).click()
+  const draft = section.getByRole("region", { name: "页面草稿确认" })
+  // Enterprise rules need the impact preview confirmation plus two clicks.
   await expect(
-    section.getByRole("region", { name: "页面草稿确认" }),
-  ).toHaveCount(0)
+    draft.getByRole("button", { name: "确认生效", exact: true }),
+  ).toBeDisabled()
+  await draft.getByTestId("policy-write-gate-confirm").check()
+  await draft.getByRole("button", { name: "确认生效", exact: true }).click()
+  await expect(draft.getByRole("status")).toHaveText("请再次确认")
+  await draft.getByRole("button", { name: "再次确认", exact: true }).click()
+  await expect(draft).toHaveCount(0)
   await expect(section.getByRole("combobox")).toHaveText("每年")
   expect(
     (await (await request.get(`${base}/update-settings`, { headers })).json())
@@ -127,6 +133,10 @@ test("approval page highlights assistant draft and requires both confirmations",
     form.getByRole("button", { name: "保存审批规则" }),
   ).toBeDisabled()
   const card = page.getByRole("region", { name: "页面草稿确认" })
+  await expect(
+    card.getByRole("button", { name: "确认生效", exact: true }),
+  ).toBeDisabled()
+  await card.getByTestId("policy-write-gate-confirm").check()
   await card.getByRole("button", { name: "确认生效", exact: true }).click()
   await expect(card.getByRole("status")).toHaveText("请再次确认")
   expect(
