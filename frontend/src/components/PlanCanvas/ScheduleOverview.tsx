@@ -94,6 +94,39 @@ function assignStageLanes(stages: readonly ScheduleStageOut[]) {
   return { placed, laneCount: Math.max(1, laneEnds.length) }
 }
 
+const OP_REQUIRED = [
+  "commitment_id",
+  "person_id",
+  "work_id",
+  "allocation_percent",
+  "start_date",
+  "end_date",
+]
+const hasRedaction = (o: unknown): boolean =>
+  Array.isArray(o)
+    ? o.some(hasRedaction)
+    : o !== null &&
+      typeof o === "object" &&
+      Object.entries(o).some(
+        ([k, v]) =>
+          (k === "person_redacted" && v === true) ||
+          (["person_id", "source_id", "target_id"].includes(k) &&
+            v === "redacted") ||
+          hasRedaction(v),
+      )
+// Pending patches whose display ops were redacted or trimmed cannot be re-previewed.
+const hasExecutableOps = (p: PatchOut) =>
+  !p.has_redacted_cross_department &&
+  Boolean(p.ops?.length) &&
+  !hasRedaction(p.ops) &&
+  (p.ops ?? []).every((op) => {
+    const c = op.commitment as Record<string, unknown> | undefined
+    return (
+      op.op !== "upsert_commitment" ||
+      (c && typeof c === "object" && OP_REQUIRED.every((k) => c[k] != null))
+    )
+  })
+
 function resolveCellLoadState(cell: PersonWeekLoad): WorkloadRingState {
   // The backend enum judges against each person's available cap, so a confirmed
   // 100% can come back as over_limit. The ring always judges the absolute 100%.
@@ -411,7 +444,7 @@ export function ScheduleOverview({
       else
         addAlts(
           p.safe_alternatives,
-          p.ops
+          hasExecutableOps(p)
             ? {
                 goalId: p.goal_id,
                 newGoal: p.new_goal,
@@ -423,7 +456,10 @@ export function ScheduleOverview({
         )
     }
     for (const g of groups.values()) {
-      const src: AltSource | null = g.every((p) => p.ops)
+      const src: AltSource | null = g.every(
+        (p) =>
+          hasExecutableOps(p) && (p.group_members?.length ?? 0) <= g.length,
+      )
         ? {
             members: g.map((p) => ({
               goal_id: p.goal_id,

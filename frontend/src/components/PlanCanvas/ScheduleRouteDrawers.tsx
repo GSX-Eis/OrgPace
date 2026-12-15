@@ -314,7 +314,8 @@ export function AltPreviewPanel({
   testId: string
 }) {
   const { t } = useTranslation()
-  const tt = (k: string) => t(`collab.planCanvas.${k}`)
+  const tt = (k: string, p?: Record<string, unknown>) =>
+    p ? t(`collab.planCanvas.${k}`, p) : t(`collab.planCanvas.${k}`)
   const req = useMemo<
     | { group: PatchGroupInput; single?: undefined }
     | { single: PatchPreviewInput; group?: undefined }
@@ -367,6 +368,12 @@ export function AltPreviewPanel({
     enabled: Boolean(req),
     retry: false,
   })
+  // Only a feasible preview with no remaining critical-path delay may claim zero impact.
+  const altFeasible = Boolean(q.data?.committable && q.data?.is_feasible)
+  const remaining = (q.data?.displaced_projects ?? []).filter(
+    (d) => d.is_critical_path || (d.delay_workdays ?? 0) > 0,
+  )
+  const zeroImpact = altFeasible && remaining.length === 0
   const rows = extractLoadRows(
     q.data,
     t("collab.unknownProposer"),
@@ -392,17 +399,31 @@ export function AltPreviewPanel({
       ) : (
         <>
           <p role="status">
-            {t("collab.planCanvas.scheduleSafeAltSwitched", {
-              label: altLabel(alt, t),
-            })}
-          </p>
-          <p>
-            {tt(
-              q.data?.committable && q.data.is_feasible
-                ? "draftPreviewFeasible"
-                : "draftPreviewBlocked",
+            {t(
+              zeroImpact
+                ? "collab.planCanvas.scheduleSafeAltSwitched"
+                : "collab.planCanvas.scheduleAltPreviewReady",
+              { label: altLabel(alt, t) },
             )}
           </p>
+          <p>
+            {tt(altFeasible ? "draftPreviewFeasible" : "draftPreviewBlocked")}
+          </p>
+          {remaining.map((d) => (
+            <p
+              key={d.goal_id}
+              role="alert"
+              className="font-medium text-red-800"
+            >
+              {tt("scheduleCriticalProjectLine", {
+                project: d.project_name,
+                days: d.delay_workdays ?? 0,
+              })}
+              {d.goal_owner_approval_missing !== false
+                ? ` · ${tt("scheduleCriticalMissingOwner", { owner: d.goal_owner_name ?? "" })}`
+                : ""}
+            </p>
+          ))}
           <ul className="tabular-nums">
             {rows.map((r) => (
               <li key={r.key} data-load-state={r.state}>

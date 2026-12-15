@@ -799,7 +799,7 @@ pendingPatchesData = [{ ...patchItem, displaced_projects: [dA, dB] }];
 const b5Banner = renderToStaticMarkup(byId(renderOv(), "schedule-critical-path-banner"));
 deepEqual([!!byId(b5Draft, "schedule-critical-path-banner"), !!byId(b5Draft, "schedule-critical-path-badge-p2"), b5Banner.includes("项目乙"), b5Banner.includes("5 个工作日"), b5Banner.includes("乙负责人"), b5Banner.includes("甲负责人")], [true, true, true, true, true, false]);
 // NERE-2695 B6: a visible alternative previews the original ops with the over-limit person swapped (read-only); a department alternative carries only the department id
-const swapOp = { op: "upsert_commitment", commitment: { person_id: "e-hot", person_name: "郑岚", allocation_percent: 20 } };
+const swapOp = { op: "upsert_commitment", commitment: { commitment_id: "c-hot", person_id: "e-hot", person_name: "郑岚", work_id: "w2", allocation_percent: 20, start_date: "2026-12-21", end_date: "2026-12-25" } };
 const safeAlts = [{ kind: "visible_employee", employee_id: "e-safe", employee_name: "陈安", available_percent: 40 }, { kind: "redacted_department_borrow", department_id: "d-qa", department_name: "测试部", available_borrow_count: 4 }];
 pendingPatchesData = [{ ...patchItem, ops: [swapOp], displaced_projects: [dB], safe_alternatives: safeAlts, load_impact: [{ employee_id: "e-hot", employee_name: "郑岚", week_start: "2026-12-21", exceeds_effective_cap: true }] }];
 byId(renderOv(), "schedule-critical-safe-alt-select-0").props.onClick();
@@ -843,7 +843,7 @@ const chatAlt = renderToStaticMarkup(renderOv());
 equal(chatAlt.includes("来自对话卡") && !chatAlt.includes("已切换至安全替代方案"), true);
 sideMessages = [];
 // B6: with nothing swappable (req === null) there is no switched message either
-pendingPatchesData = [{ ...patchItem, ops: [], displaced_projects: [dB], safe_alternatives: safeAlts }];
+pendingPatchesData = [{ ...patchItem, ops: [{ op: "upsert_commitment", commitment: { commitment_id: "cn", person_id: "p9", work_id: "w2", allocation_percent: 20, start_date: "2026-12-21", end_date: "2026-12-25" } }], displaced_projects: [dB], safe_alternatives: safeAlts, load_impact: [{ employee_id: "p2", week_start: "2026-12-21", exceeds_effective_cap: true }] }];
 byId(renderOv(), "schedule-critical-path-open-btn").props.onClick();
 byId(renderOv(), "schedule-critical-safe-alt-select-0").props.onClick();
 const noSwap = renderToStaticMarkup(renderOv());
@@ -870,6 +870,48 @@ byId(renderOv(), "schedule-critical-path-open-btn").props.onClick();
 byId(renderOv(), "schedule-critical-safe-alt-select-0").props.onClick();
 renderOv();
 deepEqual(altReq?.group?.members.map((m) => m.goal_id), ["g1", "g2"]);
+pendingPatchesData = [patchItem];
+// Final polish. B5: the chat-card warning names only projects that still lack goal_owner approval, the banner keeps every delay
+sideMessages = [{ role: "assistant", payload: { steps: [], messages: [{ type: "plan_change_card", card_id: "mixed-owner", goal_id: "g1", title: "调换", status: "pending", diffs: [], displaced_projects: [{ goal_id: "ga", project_name: "已签的甲项目", delay_workdays: 1, goal_owner_approval_missing: false }, { goal_id: "gb", project_name: "缺签的乙项目", delay_workdays: 5, goal_owner_approval_missing: true }] }] } }];
+const mixTree = renderOv(), mixWarn = renderToStaticMarkup(byId(mixTree, "plan-diff-owner-lock-mixed-owner"));
+equal(!mixWarn.includes("已签的甲项目") && mixWarn.includes("缺签的乙项目") && byId(mixTree, "plan-diff-confirm-mixed-owner").props.disabled === true && renderToStaticMarkup(byId(mixTree, "schedule-critical-path-banner")).includes("已签的甲项目"), true);
+sideMessages = [];
+// B6a: the alternative preview only claims zero impact when it is feasible and leaves no critical-path delay
+const riskE = { goal_id: "g-risk", project_name: "项目乙", is_critical_path: true, delay_workdays: 5, goal_owner_approval_missing: true };
+const opE = { op: "upsert_commitment", commitment: { commitment_id: "c1", person_id: "p2", work_id: "w2", allocation_percent: 20, start_date: "2026-12-21", end_date: "2026-12-25" } };
+const altV = { kind: "visible_employee", employee_id: "e-safe", employee_name: "陈安", available_percent: 40 };
+const impactV = [{ employee_id: "p2", week_start: "2026-12-21", exceeds_effective_cap: true }];
+pendingPatchesData = [{ ...patchItem, ops: [opE], displaced_projects: [riskE], safe_alternatives: [altV], load_impact: impactV }];
+byId(renderOv(), "schedule-critical-path-open-btn").props.onClick();
+byId(renderOv(), "schedule-critical-safe-alt-select-0").props.onClick();
+const altMarkup = () => renderToStaticMarkup(byId(renderOv(), "schedule-critical-alt-preview"));
+const prevAltPv = altPreviewData;
+altPreviewData = { ...prevAltPv, is_feasible: false, committable: true, displaced_projects: [] };
+const altBlocked = altMarkup();
+altPreviewData = { ...prevAltPv, is_feasible: true, committable: true, displaced_projects: [riskE] };
+const altDelayed = altMarkup();
+altPreviewData = { ...prevAltPv, is_feasible: true, committable: true, displaced_projects: [] };
+const altClean = altMarkup();
+deepEqual([altBlocked.includes("暂无法直接发出"), altBlocked.includes("原关键路径零变更"), altDelayed.includes("5 个工作日"), altDelayed.includes("原关键路径零变更"), altClean.includes("原关键路径零变更")], [true, false, true, false, true]);
+equal(byId(renderOv(), "schedule-critical-hard-lock-btn").props.disabled, true);
+altPreviewData = prevAltPv;
+// B6b: a redacted or trimmed pending group never sends a preview request and falls back to the read-only hint
+altReq = "untouched";
+const redOp = { op: "upsert_commitment", commitment: { person_id: "redacted", person_redacted: true } };
+const gr = { ...patchItem, patch_group_id: "grp2", displaced_projects: [riskE], safe_alternatives: [altV] };
+pendingPatchesData = [{ ...gr, id: "ra", goal_id: "g1", ops: [opE], load_impact: impactV }, { ...gr, id: "rb", goal_id: "g2", ops: [redOp] }];
+byId(renderOv(), "schedule-critical-path-open-btn").props.onClick();
+byId(renderOv(), "schedule-critical-safe-alt-select-0").props.onClick();
+const trimmed = renderToStaticMarkup(renderOv());
+equal(altReq === null && trimmed.includes("来自对话卡") && !trimmed.includes("已切换至安全替代方案"), true);
+const fullC = opE.commitment;
+for (const bad of [{ has_redacted_cross_department: true, ops: [opE] }, { ops: [{ op: "upsert_commitment", commitment: { ...fullC, person_redacted: true } }] }, { ops: [{ op: "upsert_commitment", commitment: { ...fullC, source_id: "redacted" } }] }, { ops: [{ op: "upsert_commitment", commitment: { ...fullC, allocation_percent: undefined } }] }, { ops: [] }]) {
+  altReq = "untouched";
+  pendingPatchesData = [{ ...gr, id: "ra", goal_id: "g1", ops: [opE], load_impact: impactV }, { ...gr, id: "rb", goal_id: "g2", ...bad }];
+  byId(renderOv(), "schedule-critical-safe-alt-select-0").props.onClick();
+  renderOv();
+  equal(altReq, null, JSON.stringify(bad));
+}
 pendingPatchesData = [patchItem];
 // Blocker 4 regression: overlapping stages get distinct style.top offsets
 const first = schedData.goal_stages.g1[0];

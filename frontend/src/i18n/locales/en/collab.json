@@ -355,6 +355,7 @@
     "diffOwnerLock": "Critical-path project(s) {{projects}} still lack goal_owner approval, so this cannot be confirmed directly. Swap the person or keep the status quo.",
     "scheduleBorrowPick": "Choose department to borrow from",
     "scheduleAltPreviewChatOnly": "This candidate comes from a chat card without a previewable proposal. Use Swap person or keep the status quo on the original card.",
+    "scheduleAltPreviewReady": "Read-only preview generated for {{label}}. The original proposal stays hard-locked.",
     "scheduleRedactedLockedNotice": "External departments stay privacy locked under department-scoped visibility and cannot be expanded.",
     "scheduleBorrowBtn": "Request cross-dept borrow",
     "scheduleBorrowDialogTitle": "Cross-dept borrow · {{dept}}",

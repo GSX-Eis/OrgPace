@@ -11,15 +11,17 @@ import { cn } from "@/lib/utils"
 import { formatDaysPerWeek } from "./planCanvasHelpers"
 
 /** A critical-path project still lacks its goal_owner approval: confirming is hard-locked. */
+const missingOwnerProjects = (card: PlanChangeCard | PlanCompareCard) =>
+  card.type === "plan_change_card"
+    ? (card.displaced_projects ?? []).filter(
+        (d) =>
+          (d.is_critical_path || (d.delay_workdays ?? 0) > 0) &&
+          d.goal_owner_approval_missing !== false,
+      )
+    : []
 export const isCriticalMissingOwner = (
   card: PlanChangeCard | PlanCompareCard,
-) =>
-  card.type === "plan_change_card" &&
-  (card.displaced_projects ?? []).some(
-    (d) =>
-      (d.is_critical_path || (d.delay_workdays ?? 0) > 0) &&
-      d.goal_owner_approval_missing !== false,
-  )
+) => missingOwnerProjects(card).length > 0
 
 export function PlanChangeDiffCard({
   card,
@@ -243,7 +245,7 @@ export function PlanChangeDiffCard({
         className="rounded border border-red-300 bg-red-50 p-1.5 text-[11px] font-medium text-red-800"
       >
         {t("collab.planCanvas.diffOwnerLock", {
-          projects: (card.displaced_projects ?? [])
+          projects: missingOwnerProjects(card)
             .map((d) => d.project_name)
             .join("、"),
         })}

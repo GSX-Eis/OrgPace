@@ -355,6 +355,7 @@
     "diffOwnerLock": "关键路径项目「{{projects}}」缺少项目负责人（goal_owner）审批，暂不能直接确认。请换人或保持原状。",
     "scheduleBorrowPick": "选择借调部门",
     "scheduleAltPreviewChatOnly": "该候选来自对话卡，暂无可预览的原提议。请在原卡上使用「换人」或「保持原状」。",
+    "scheduleAltPreviewReady": "已生成「{{label}}」的只读预览，原提议硬锁不变。",
     "scheduleRedactedLockedNotice": "外部部门按部门隔离规则保持隐私锁定，不可展开个体明细。",
     "scheduleBorrowBtn": "发起跨部门借调",
     "scheduleBorrowDialogTitle": "发起跨部门借调 · {{dept}}",
