@@ -1578,7 +1578,12 @@ def test_displaced_projects_and_goal_owner_gate_nere2693(
         "emp_a",
         "post",
         "/patches",
-        json={"goal_id": str(env.gid), "ops": [shift_op], "kind": "propose"},
+        json={
+            "goal_id": str(env.gid),
+            "ops": [shift_op],
+            "kind": "propose",
+            "allow_elastic": True,
+        },
     )
     assert pr.status_code == 201, pr.text
     p_body = pr.json()
