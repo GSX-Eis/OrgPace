@@ -234,7 +234,15 @@ test("employee legacy access returns to their allowed landing page", async ({
   )
   await expect(page.getByRole("link", { name: "人员" })).toHaveCount(0)
   await page.goto("/admin/accounts")
-  await expect(page).toHaveURL("/assistant")
+  // One hop to /employees keeps the migration banner; the page itself is a boundary card, not a list.
+  await expect(page).toHaveURL("/employees")
+  await expect(page.getByTestId("legacy-migration-banner")).toBeVisible()
+  const boundary = page.getByTestId("admin-permission-boundary")
+  await expect(boundary).toContainText("仅部门经理及以上可查看员工列表")
+  await expect(
+    boundary.getByRole("link", { name: "返回日常工作台" }),
+  ).toBeVisible()
+  await expect(page.getByRole("table")).toHaveCount(0)
   await expectChineseCopy(page)
 })
 
