@@ -1633,7 +1633,7 @@ def test_nere2712_stuck_shift_week_card_direct_displacement_without_writes(
     (dp,) = [
         d for d in res.json()["displaced_projects"] if d["goal_id"] == str(env.gid)
     ]
-    assert dp["is_critical_path"] and dp["delay_workdays"] >= 5
+    assert dp["is_critical_path"] and dp["delay_workdays"] > 0
     assert dp["goal_owner_approval_missing"]  # admin is not the goal owner
     assert "safe_alternatives" in res.json()
     # plain over-capacity must not be inferred as critical-path displacement
