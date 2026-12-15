@@ -110,6 +110,7 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
     page.getByRole("checkbox", { name: "启用规划与负荷功能" }),
   ).not.toBeChecked()
   await page.getByRole("checkbox", { name: "启用规划与负荷功能" }).check()
+  await page.getByTestId("policy-write-gate-confirm").check()
   await page.getByRole("button", { name: "保存设置", exact: true }).click()
   await expect(page.getByRole("status")).toContainText("负荷与需求规则已保存")
   await page.goto("/capacity?tab=team")
@@ -563,6 +564,7 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
   ).toHaveCount(0)
   await open(admin.access_token, "/admin/rules?tab=capacity")
   await page.getByRole("checkbox", { name: "启用规划与负荷功能" }).uncheck()
+  await page.getByTestId("policy-write-gate-confirm").check()
   await page.getByRole("button", { name: "保存设置", exact: true }).click()
   await expect(page.getByRole("status")).toContainText("负荷与需求规则已保存")
   for (const token of [

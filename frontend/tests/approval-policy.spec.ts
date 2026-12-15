@@ -50,7 +50,15 @@ test("admin saves approval policy versions and category overrides", async ({
     await expect(summary).toContainText(
       `${original.current.owner_review_days} 天`,
     )
-    await form.getByRole("button", { name: "保存审批规则" }).click()
+    const saveButton = form.getByRole("button", { name: "保存审批规则" })
+    await expect(saveButton).toBeDisabled()
+    await expect(form.getByTestId("policy-write-gate-impact")).toBeVisible()
+    await expect(
+      form.getByTestId("policy-write-gate-rollback-notice"),
+    ).toBeVisible()
+    await form.getByTestId("policy-write-gate-confirm").check()
+    await expect(saveButton).toBeEnabled()
+    await saveButton.click()
     await expect(summary).toContainText("7 天")
     await expect(summary).toContainText("员工确认后发布为暂定")
     await expect(page.getByRole("region", { name: "修改记录" })).toContainText(
@@ -76,7 +84,9 @@ test("admin saves approval policy versions and category overrides", async ({
     await form.getByLabel(original.categories[0], { exact: true }).click()
     await page.getByRole("option", { name: "跟随默认", exact: true }).click()
     await form.getByLabel("员工确认期限（天）").fill("9")
-    await form.getByRole("button", { name: "保存审批规则" }).click()
+    await expect(saveButton).toBeDisabled()
+    await form.getByTestId("policy-write-gate-confirm").check()
+    await saveButton.click()
     await expect(history).toContainText(`第 ${saved.current.version + 1} 版`)
     await expect(history).toContainText("员工确认期限：7 天")
     await page.reload()

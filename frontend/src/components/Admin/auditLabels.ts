@@ -67,6 +67,7 @@ export const auditLabels: Record<string, string> = localeRecord(
     "access_token.revoked": "",
     "mcp_setting.updated": "",
     "approval_policy.saved": "",
+    "policy.rolled_back": "",
     "review_delegation.created": "",
     "review_delegation.revoked": "",
     "change_request.policy_published": "",
