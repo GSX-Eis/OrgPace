@@ -37,14 +37,15 @@
   "nav": {
     "spaces": {
       "onboarding": "Launch",
-      "collab": "Collab",
-      "org": "Org",
+      "collab": "Mine",
+      "org": "Workbench",
       "plan": "Plan",
+      "admin": "Admin",
       "settings": "Settings"
     },
     "groups": {
-      "membersAndOrg": "People & Org",
-      "capabilitiesAndRules": "Skills & Rules",
+      "membersAndOrg": "Employees & Org",
+      "capabilitiesAndRules": "Capabilities & Rules",
       "goalsAndSchedule": "Plans",
       "workload": "Workload",
       "personal": "Personal",
@@ -80,7 +81,7 @@
     },
     "titles": {
       "employeeDetail": "Employee Details",
-      "capacityAndWorkload": "Collaboration & Workload",
+      "capacityAndWorkload": "Workload",
       "commandCenterPlan": "Project Plans",
       "scheduleOverview": "Schedule Overview",
       "findPeople": "Find People",

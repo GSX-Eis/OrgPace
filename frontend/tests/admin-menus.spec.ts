@@ -15,7 +15,7 @@ test.beforeEach(async ({ page }) => {
 
 const groups = [
   {
-    space: "组织",
+    space: "企业管理",
     path: "/admin/rules",
     tabs: [
       ["dictionary", "能力词典"],
@@ -25,7 +25,7 @@ const groups = [
     ],
   },
   {
-    space: "设置",
+    space: "企业管理",
     path: "/admin/data-ai",
     tabs: [
       ["sources", "数据来源"],
@@ -181,7 +181,7 @@ test("personal settings has three links and advanced options start collapsed", a
   await expect(
     page.getByRole("link", { name: "查看企业能力词典" }),
   ).toHaveCount(0)
-  await page.getByRole("link", { name: "组织", exact: true }).click()
+  await page.getByRole("link", { name: "企业管理", exact: true }).click()
   await navigation(page).getByRole("link", { name: "能力词典" }).click()
   await expect(page).toHaveURL("/admin/rules?tab=dictionary")
   await page.goto("/admin/data-ai?tab=bot")

@@ -186,7 +186,7 @@ test("团队负荷在手机横向滑动后仍显示姓名和设置", async ({ pa
     scroller.getByRole("button", { name: /^不可用：不可用日期/ }),
   ).toHaveCount(0)
   await scroller
-    .getByRole("button", { name: /^方案暂留：暂留 · 合成方案/ })
+    .getByRole("button", { name: /^方案预占：预占 · 合成方案/ })
     .click()
   const dialog = page.getByRole("dialog")
   await expect(dialog).toContainText("负荷明细 · A合成员工")
@@ -205,7 +205,7 @@ test("团队负荷在手机横向滑动后仍显示姓名和设置", async ({ pa
   await expect(
     dialog.getByRole("region", { name: "跨部门借调" }),
   ).toContainText("合成借调需求 · 25%")
-  await expect(dialog.getByRole("region", { name: "方案暂留" })).toContainText(
+  await expect(dialog.getByRole("region", { name: "方案预占" })).toContainText(
     "待确认，到期",
   )
   const weekLeave = dialog.getByRole("region", { name: "本周请假日期" })

@@ -269,7 +269,7 @@ test("employee reviews initial profile and updates on desktop and mobile", async
     .fill("synthetic-new-password-2026")
   await page.getByRole("button", { name: "保存密码" }).click()
   await expect(page).toHaveURL("/assistant")
-  await page.getByRole("link", { name: "组织", exact: true }).click()
+  await page.getByRole("link", { name: "我的画像", exact: true }).click()
   await page.locator("summary", { hasText: /待你确认：初始画像草稿/ }).click()
   await expect(
     page.getByRole("heading", { name: "待你确认：初始画像草稿" }),
@@ -696,7 +696,7 @@ test("no model shows configuration guidance and disables drafting", async ({
   )
   await expect(
     progress.getByRole("link", { name: "去配置模型" }),
-  ).toHaveAttribute("href", "/admin/model")
+  ).toHaveAttribute("href", "/admin/data-ai?tab=model")
   await expect(
     progress.getByRole("button", { name: "重新起草全部" }),
   ).toBeDisabled()

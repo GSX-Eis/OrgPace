@@ -14,7 +14,7 @@
   },
   "routes": {
     "dataAiPageTitle": "Organization Settings - OrgPace",
-    "rulesPageTitle": "Skills & Rules - OrgPace",
+    "rulesPageTitle": "Capabilities & Rules - OrgPace",
     "rulesTabs": {
       "dictionary": "Capability Dictionary",
       "approval": "Approval Rules",
@@ -84,7 +84,7 @@
   "employeesList": {
     "scopeTitle": "Scope",
     "scopes": {
-      "appeals": "Open disputes",
+      "appeals": "Open appeals",
       "roles": "Has admin role",
       "accountOnly": "Unlinked accounts"
     },
@@ -100,9 +100,9 @@
     "filterAllOption": "All {{title}}",
     "totalAndSelected": "{{total}} employees · {{selected}} selected",
     "departmentsError": "Failed to load department paths.",
-    "loadingAppeals": "Loading disputes...",
-    "appealsError": "Failed to load open disputes.",
-    "appealsHint": "Showing only employees on the current page with open disputes; paginate to see more.",
+    "loadingAppeals": "Loading appeals...",
+    "appealsError": "Failed to load open appeals.",
+    "appealsHint": "Showing only employees on the current page with open appeals; paginate to see more.",
     "loadingAccounts": "Loading employees and accounts..."
   },
   "unlinkedAccounts": {
@@ -303,7 +303,7 @@
     "empty": "No pending action items"
   },
   "disputes": {
-    "heading": "Appeals & Disputes",
+    "heading": "Appeals",
     "description": "Resolving an appeal does not edit the profile directly; if reopened, the employee's revised submission still goes through normal review.",
     "pendingCount": "{{count}} pending appeal(s)",
     "itemAriaLabel": "Pending appeal",

@@ -412,18 +412,18 @@
           },
           "pilotTeam": {
             "title": "Create Minimal Pilot Team",
-            "desc": "Draft a 4-person, 2-department pilot roster and issue initial accounts together",
-            "prompt": "Please draft a single propose_changes confirmation card containing, in order: 1) draft_roster_from_material for a minimal 4-person, 2-department pilot team (Engineering and Delivery, each with employee code, name, and work email); and 2) issue_accounts with employee_ids omitted so initial accounts are issued together. Do not call grant_role in this turn; mention it only as an optional follow-up after the pilot team is created."
+            "desc": "Draft a 4-employee, 2-department pilot roster and issue initial accounts together",
+            "prompt": "Please draft a single propose_changes confirmation card containing, in order: 1) draft_roster_from_material for a minimal 4-employee, 2-department pilot team (Engineering and Delivery, each with employee code, name, and work email); and 2) issue_accounts with employee_ids omitted so initial accounts are issued together. Do not call grant_role in this turn; mention it only as an optional follow-up after the pilot team is created."
           },
           "describeOrg": {
             "title": "Dictate Org Tree & Manager E8 Roles",
-            "desc": "Prefills a prompt for departments and members; grant E8 manager roles as a follow-up",
-            "prompt": "Please first use draft_roster_from_material in one confirmation card to create Engineering/Platform and Delivery with members and managers (employee code, name, work email), followed by issue_accounts (omitting employee_ids) to issue initial accounts; grant dept_manager (E8) roles in the next step after accounts take effect."
+            "desc": "Prefills a prompt for departments and employees; grant E8 manager roles as a follow-up",
+            "prompt": "Please first use draft_roster_from_material in one confirmation card to create Engineering/Platform and Delivery with employees and managers (employee code, name, work email), followed by issue_accounts (omitting employee_ids) to issue initial accounts; grant dept_manager (E8) roles in the next step after accounts take effect."
           },
           "fromJira": {
             "title": "Import Org & Roster from Jira",
-            "desc": "Inspect Jira groups, project roles, and active members; flags any members missing E16 work emails",
-            "prompt": "Please first call admin_read with inspect_jira_org_structure to inspect connected Jira user groups, project roles, and active members. If Jira is not connected yet (connected: false), draft an update_jira_connection change set and call request_secret_input(function=\"update_jira_connection\", field=\"secret\") so I can configure and test it here; if already connected, organize the department hierarchy and members into draft_roster_from_material (strictly enforce E16 required emails: if missing_email_members is non-empty, never invent placeholder emails—list them clearly so I can supply real work emails first), and optionally include issue_accounts (with employee_ids omitted) to issue initial accounts."
+            "desc": "Inspect Jira groups, project roles, and active employees; flags any employees missing E16 work emails",
+            "prompt": "Please first call admin_read with inspect_jira_org_structure to inspect connected Jira user groups, project roles, and active employees. If Jira is not connected yet (connected: false), draft an update_jira_connection change set and call request_secret_input(function=\"update_jira_connection\", field=\"secret\") so I can configure and test it here; if already connected, organize the department hierarchy and employees into draft_roster_from_material (strictly enforce E16 required emails: if missing_email_members is non-empty, never invent placeholder emails—list them clearly so I can supply real work emails first), and optionally include issue_accounts (with employee_ids omitted) to issue initial accounts."
           }
         }
       },

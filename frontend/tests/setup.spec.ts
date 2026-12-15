@@ -4,7 +4,7 @@ import { configureModel, expect, test } from "./utils/model"
 
 test.use({ storageState: { cookies: [], origins: [] } })
 test.describe.configure({ mode: "serial" })
-const invalidLink = "初始化链接无效或已过期，请联系部署人员重新获取。"
+const invalidLink = "初始化链接无效或已过期，请联系部署员工重新获取。"
 
 async function fillSetup(page: Page) {
   await page.getByLabel("企业名称", { exact: true }).fill("合成测试医院")
@@ -139,15 +139,13 @@ test("model re-edit clears stale test pass and governance capacity toggles works
     .getByRole("button", { name: "跳过剩余，先进入工作台", exact: true })
     .click()
   await expect(page).toHaveURL(/\/assistant\?mode=admin/)
+  const rail = page.getByTestId("app-rail")
+  const spaceNav = page.getByRole("navigation", { name: "空间导航" })
+  await rail.getByRole("link", { name: "日常工作台", exact: true }).click()
   await expect(
-    page
-      .getByTestId("app-rail")
-      .getByRole("link", { name: "计划", exact: true }),
+    spaceNav.getByRole("link", { name: "项目计划", exact: true }),
   ).toBeVisible()
-  await page
-    .getByTestId("app-rail")
-    .getByRole("link", { name: "启动", exact: true })
-    .click()
+  await rail.getByRole("link", { name: "启动", exact: true }).click()
   await govToggle.click()
   await page.getByLabel("启用规划与负荷功能", { exact: true }).uncheck()
   await page.getByRole("button", { name: "保存治理规则", exact: true }).click()
@@ -156,6 +154,10 @@ test("model re-edit clears stale test pass and governance capacity toggles works
     .getByRole("button", { name: "跳过剩余，先进入工作台", exact: true })
     .click()
   await expect(page).toHaveURL(/\/assistant\?mode=admin/)
+  await rail.getByRole("link", { name: "日常工作台", exact: true }).click()
+  await expect(
+    spaceNav.getByRole("link", { name: "项目计划", exact: true }),
+  ).toHaveCount(0)
 })
 
 test("setup session persists across reloads, forwards continue prompt, and guards org rename", async ({

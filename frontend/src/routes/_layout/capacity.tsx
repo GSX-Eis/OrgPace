@@ -10,6 +10,7 @@ import {
 import { TeamWorkload } from "@/components/Capacity/TeamWorkload"
 import { OrgState } from "@/components/Profile/OrgState"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
+import { resolveEffectiveCapacityTab } from "@/components/Sidebar/SpacePanel"
 import { useOrg } from "@/hooks/useOrg"
 import i18n from "@/i18n"
 
@@ -81,11 +82,12 @@ function CapacityWorkspace({
   let title = t("capacity.titles.plan")
   let isTeamView = false
   let view: ReactNode = null
-  if (manages && (tab === "team" || !hasEmployee)) {
+  const effectiveTab = resolveEffectiveCapacityTab(tab, manages, hasEmployee)
+  if (effectiveTab === "team") {
     title = t("capacity.titles.team")
     isTeamView = true
     view = <TeamWorkload orgId={orgId} />
-  } else if (hasEmployee) {
+  } else if (effectiveTab === "mine") {
     title = t("capacity.titles.mine")
     view = <MyWorkload orgId={orgId} />
   }

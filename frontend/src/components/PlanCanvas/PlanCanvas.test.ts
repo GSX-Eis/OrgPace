@@ -335,19 +335,32 @@ const walk = (n, fn) => { if (n && typeof n === "object") { if (Array.isArray(n)
 const renderModal = () => { curKey = "root"; const f = getF(curKey); f.si = 0; f.ri = 0; return expandAll(PublishPlanModal({ orgId: "o1", goalId: "g1", goalTitle: "采购试点", expectedRevision: 4, open: true, onOpenChange: () => {}, onPublished: (g) => calls.onPub.push(g) })); };
 let tree = renderModal(), html = renderToStaticMarkup(tree);
 equal(["发出「采购试点」？", "本人同意才算数", "需 韩霁 同意", "其他部门", "带教 程野", "灰度发布", "郑岚在 2026-12-21 将达到 130%", "collab."].every((s, idx) => idx < 7 ? html.includes(s) : !html.includes(s)) && byId(tree, "publish-plan-submit-btn").props.disabled, true);
+// Over-100% hard lock stays disabled even when can_publish is true and elastic is checked
 previewData = { ...previewData, can_publish: true, blocked_over_100: false, blocking_reasons: [] };
-equal(byId(renderModal(), "publish-plan-submit-btn").props.disabled, true);
 byId(renderModal(), "publish-plan-sprint-checkbox").props.onChange({ target: { checked: true } });
-previewData = { ...previewData, needs_elastic_confirm: false, has_sprint_quota: true, can_publish: true };
-equal(Boolean(byId(tree = renderModal(), "publish-plan-sprint-checkbox")) && byId(tree, "publish-plan-sprint-checkbox").props.checked, true);
-byId(tree, "publish-plan-sprint-checkbox").props.onChange({ target: { checked: false } });
+equal(byId(renderModal(), "publish-plan-submit-btn").props.disabled, true);
+byId(renderModal(), "publish-plan-sprint-checkbox").props.onChange({ target: { checked: false } });
+// Blocker 1: elastic quota requires both checkbox AND non-empty reason
+previewData = { ...previewData, invitations: previewData.invitations.map((it) => ({ ...it, needs_sprint_quota: true, blocked_over_100: false })), can_publish: true, blocked_over_100: false, has_sprint_quota: true, needs_elastic_confirm: false, blocking_reasons: [] };
+byId(renderModal(), "publish-plan-sprint-checkbox").props.onChange({ target: { checked: true } });
+equal(byId(renderModal(), "publish-plan-submit-btn").props.disabled, true);
+byId(renderModal(), "publish-plan-sprint-checkbox").props.onChange({ target: { checked: false } });
 previewData = { ...previewData, needs_elastic_confirm: true, has_sprint_quota: true, can_publish: true };
 equal(byId(renderModal(), "publish-plan-submit-btn").props.disabled, true);
 byId(renderModal(), "publish-plan-sprint-checkbox").props.onChange({ target: { checked: true } });
+byId(renderModal(), "publish-plan-elastic-reason").props.onChange({ target: { value: "保障关键里程碑交付" } });
 byId(renderModal(), "publish-mode-all-or-nothing").props.onChange();
 equal(byId(tree = renderModal(), "publish-plan-submit-btn").props.disabled, false);
 await byId(tree, "publish-plan-submit-btn").props.onClick();
 deepEqual(calls.publish[0], { path: { org_id: "o1", goal_id: "g1" }, body: { rejection_mode: "all_or_nothing", allow_elastic: true, expected_revision: 4 } });
+await i18n.changeLanguage("en");
+previewData = { ...previewData, can_publish: false, blocking_reasons: ["Includes hidden or departed members; please re-select before publishing"] };
+const english = renderToStaticMarkup(renderModal());
+equal(english.includes("hidden or departed employees"), true);
+equal(english.includes("departed members"), false);
+await i18n.changeLanguage("zh-CN");
+previewData = { ...previewData, blocking_reasons: ["林清 · 人员交接：负荷已超 100%，不能发出"] };
+equal(renderToStaticMarkup(renderModal()).includes("林清 · 人员交接"), true);
 const mHtml = renderToStaticMarkup(expandAll(StageColumn({ stage: { id: "st-1", title: "阶段1", stage_goal: "", window_start: "2026-12-14", window_end: "2026-12-25", sort_order: 0, work_ids: ["wm-1"] }, stageIndex: 0, works: [{ id: "wm-1", title: "接口开发", deliverable: "d", window_start: "2026-12-14", window_end: "2026-12-18", status: "planned", allocation_percent: 40, work_kind: "execution" }], commitmentsByWorkId: new Map([["wm-1", [{ id: "mc-1", work_id: "wm-1", employee_id: "e2", employee_name: "郑岚", role_in_work: "mentor", allocation_percent: 10, start_date: "2026-12-14", end_date: "2026-12-18", status: "active", person_redacted: false }]]]), assessments: {}, projectStart: "2026-12-14", projectEnd: "2026-12-25", editable: false, selectedWorkId: null, onSaveStage: () => {}, onAddWork: () => {}, onSelectWork: () => {}, onDropPerson: () => {}, onToggleMentor: () => {}, onExtendProject: () => {} })));
 equal(calls.onPub[0]?.status === "active" && mHtml.includes("待指派") && mHtml.includes("郑岚带") && mHtml.includes("0.5"), true);
 `
@@ -641,7 +654,8 @@ const getF = (k) => { let f = fiberMap.get(k); if (!f) { f = { s: [], r: [], si:
 mock.module("react", () => ({ ...R, useId: () => "ov-id", useEffect: () => {}, useLayoutEffect: () => {}, useInsertionEffect: () => {}, useContext: (c) => c?._currentValue, useMemo: (fn) => fn(), useCallback: (fn) => fn, useSyncExternalStore: (_s, g) => g(), useRef: (init) => { const f = getF(curKey); return (f.r[f.ri++] ??= { current: init }); }, useState: (init) => { const f = getF(curKey), i = f.si++; if (!(i in f.s)) f.s[i] = typeof init === "function" ? init() : init; return [f.s[i], (v) => { f.s[i] = typeof v === "function" ? v(f.s[i]) : v; }]; } }));
 const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
-mock.module("@tanstack/react-router", () => ({ Link: (p) => R.createElement("a", p, p.children), useLocation: () => ({ pathname: "/plan", search: {} }), useNavigate: () => () => {} }));
+let pathname = "/plan", search = {};
+mock.module("@tanstack/react-router", () => ({ Link: (p) => R.createElement("a", p, p.children), useLocation: () => ({ pathname, search }), useNavigate: () => () => {} }));
 mock.module("@/hooks/useAuth", () => ({ default: () => ({ user: { id: "u1" } }) }));
 const schedData = {
   visibility_mode: "department_scoped",
@@ -683,7 +697,8 @@ mock.module("@tanstack/react-query", () => ({
   useMutation: (o) => { const run = async (v) => o.onSuccess?.(await o.mutationFn(v), v); return { isPending: false, mutateAsync: run, mutate: (v) => void run(v) }; },
 }));
 mock.module("@/client", () => ({ ...CL, BotService: { createSession: async (req) => (calls.sess.push(req), { data: { session_id: "s-ov" } }), listMessages: async () => ({ data: [] }) }, CollabService: { ...CL.CollabService, submitCollabDraftCard: async (req) => (calls.submitDraft.push(req.path.card_id), { data: { patches: [{ id: "pat-1", goal_id: "g1" }] } }), previewStuckAction: async (req) => (calls.preview.push(req), { data: { type: "plan_change_card", stuck_action: "shift_week", card_id: "c-sw", goal_id: "g1", title: "采购试点", target_work_id: "w2", diffs: [{ label: "后端接口", kind: "summary", change_type: "updated", before: "12-21", after: "12-28" }], consent_people: [], notice_only_people: ["郑岚"], status: "pending" } }) } }));
-mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ org: { id: "o1" }, roles: ["org_admin"], employeeId: "e1" }) }));
+let roles = ["org_admin"], employeeId = "e1";
+mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ org: { id: "o1" }, roles, employeeId }) }));
 mock.module("@/hooks/useSetup", () => ({ useSetup: () => ({ data: { all_milestones_completed: setupDone } }) }));
 mock.module("@/hooks/useInbox", () => ({ useInbox: () => ({ data: { unread_count: 0 } }) }));
 mock.module("@/hooks/usePendingApprovals", () => ({ usePendingApprovals: () => ({ capacity: { data: { enabled: true } }, totalCount: 0 }) }));
@@ -749,8 +764,34 @@ for (const query of [["collab", "o1", "patches", "all", true], ["collab", "o1", 
 }
 
 const navBefore = useWorkspaceNavigation();
-equal(Boolean(navBefore.destinations.onboarding) && navBefore.destinations.plan?.to === "/plan", true);
-deepEqual(navBefore.groups[0].items.map((i) => i.title), ["项目计划", "排期总览"]);
+equal(Boolean(navBefore.destinations.onboarding) && navBefore.destinations.org?.to === "/employees", true);
+deepEqual(navBefore.groups[0].items.map((i) => i.title), ["项目计划", "排期总览", "团队负荷"]);
+equal(navBefore.destinations.admin.to, "/admin/rules");
+equal(navBefore.destinations.settings.to, "/settings");
+// Blocker 2 & 3: personal vs workbench space separation + /capacity pageTitle
+pathname = "/capacity"; search = {};
+for (const [locale, expected] of [["zh-CN", "负荷"], ["en", "Workload"]]) {
+  await i18n.changeLanguage(locale);
+  equal(useWorkspaceNavigation().pageTitle, expected);
+}
+await i18n.changeLanguage("zh-CN");
+search = { tab: "mine" };
+const navMine = useWorkspaceNavigation();
+equal(navMine.space, "collab");
+equal(navMine.groups[0].items.some((i) => i.title === "我的画像") && navMine.groups[0].items.some((i) => i.title === "我的负荷"), true);
+search = { tab: "team" };
+equal(useWorkspaceNavigation().space, "org");
+for (const [role, id, tab, expected] of [
+  ["dept_manager", null, "mine", "org"],
+  ["employee", "e1", "team", "collab"],
+]) {
+  roles = [role];
+  employeeId = id;
+  search = { tab };
+  equal(useWorkspaceNavigation().space, expected);
+}
+roles = ["org_admin"]; employeeId = "e1";
+pathname = "/plan"; search = {};
 setupDone = true;
 const navAfter = useWorkspaceNavigation();
 equal(navAfter.destinations.onboarding, undefined);
@@ -764,6 +805,13 @@ for (const ns of ["collab", "common", "inbox", "bot", "audit"]) {
   for (const w of badZh) equal(zhV.includes(w), false, "zh " + ns + ": " + w);
   for (const w of badEn) equal(enV.includes(w), false, "en " + ns + ": " + w);
 }
+const driftZh = [/(?<!生)成员/, /人员/, /同事/, /利用率/, /超载/, /排期冲突/, /冲刺额度/, /动用弹性/, /弹性空间/, /平时\\s*70%\\s*上限/, /暂留/, /组织(?!架构)/];
+for (const file of fs.readdirSync("./src/i18n/locales/zh-CN").filter((f) => f.endsWith(".json"))) {
+  const txt = walkV(JSON.parse(fs.readFileSync(path.join("./src/i18n/locales/zh-CN", file), "utf8"))).join("\\n");
+  for (const rx of driftZh) equal(rx.test(txt), false, "NERE-2692 drift in " + file + ": " + rx);
+}
+equal(i18n.t("common.nav.titles.capacityAndWorkload"), "负荷");
+equal(i18n.getFixedT("en")("common.nav.titles.capacityAndWorkload"), "Workload");
 const { StageColumn } = await import("./src/components/PlanCanvas/StageColumn.tsx");
 const renderStage = (work, assessment) => {
   curKey = "st-cb8-" + work.id; const f = getF(curKey); f.si = 0; f.ri = 0;

@@ -661,7 +661,7 @@ test("isolated synthetic org covers core EN pages, backend error, inbox notice, 
     await expectEnglishCopy(page)
 
     await page.goto("/capacity?tab=team")
-    await expect(page).toHaveTitle("Plan - OrgPace")
+    await expect(page).toHaveTitle("Workload - OrgPace")
     const gantt = page.getByRole("table", {
       name: "Team workload, sorted by department and name",
     })

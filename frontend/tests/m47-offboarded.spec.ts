@@ -191,5 +191,5 @@ test("departed employees leave the team and administrators see a read-only archi
     page.getByRole("button", { name: "直接修改", exact: true }),
   ).toHaveCount(0)
   await page.keyboard.press("Escape")
-  await expect(page.getByRole("region", { name: "人员操作" })).toHaveCount(0)
+  await expect(page.getByRole("region", { name: "员工操作" })).toHaveCount(0)
 })

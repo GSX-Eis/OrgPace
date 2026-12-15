@@ -47,7 +47,7 @@ export const spaceTitleKeys = {
   onboarding: "common.nav.spaces.onboarding",
   collab: "common.nav.spaces.collab",
   org: "common.nav.spaces.org",
-  plan: "common.nav.spaces.plan",
+  admin: "common.nav.spaces.admin",
   settings: "common.nav.spaces.settings",
 } as const
 
@@ -66,6 +66,15 @@ type Item = {
 
 type Group = { title?: string; items: Item[] }
 
+export function resolveEffectiveCapacityTab(
+  tab: unknown,
+  manages: boolean,
+  hasEmployee: boolean,
+): "team" | "mine" | null {
+  if (manages && (tab === "team" || !hasEmployee)) return "team"
+  return hasEmployee ? "mine" : null
+}
+
 function tabItem(to: string, tab: string, title: string, icon: LucideIcon) {
   return { to, title, icon, search: { tab } }
 }
@@ -82,7 +91,7 @@ export function useWorkspaceNavigation() {
   const isManager = roles.includes("dept_manager")
   const managesEmployees = isAdmin || isManager
   const assistant = "/assistant"
-  const isAssistant = [assistant, "/admin/assistant"].includes(path)
+  const isAssistant = path === assistant
   const { searchMode } = useAssistantWorkspace()
   const assistantSearch = searchMode ? { mode: searchMode } : undefined
   const ownProfile = employeeId ? `/employees/${employeeId}` : undefined
@@ -157,13 +166,6 @@ export function useWorkspaceNavigation() {
                 },
               ]
             : []),
-        ],
-      },
-    ],
-    org: [
-      {
-        title: t("common.nav.groups.membersAndOrg"),
-        items: [
           ...(ownProfile
             ? [
                 {
@@ -173,8 +175,36 @@ export function useWorkspaceNavigation() {
                 },
               ]
             : []),
-          ...(managesEmployees
-            ? [
+          ...(canPlan && employeeId ? [myLoad] : []),
+        ],
+      },
+    ],
+    org: [
+      ...(canPlan
+        ? [
+            {
+              title: t("common.nav.groups.goalsAndSchedule"),
+              items: [
+                {
+                  title: t("common.nav.items.goals"),
+                  icon: Target,
+                  to: "/plan",
+                },
+                {
+                  title: t("common.nav.items.schedule"),
+                  icon: ChartGantt,
+                  to: "/plan/schedule",
+                },
+                ...(managesEmployees ? [teamLoad] : []),
+              ],
+            },
+          ]
+        : []),
+      ...(managesEmployees
+        ? [
+            {
+              title: t("common.nav.groups.membersAndOrg"),
+              items: [
                 {
                   title: isAdmin
                     ? t("common.nav.items.employees")
@@ -187,10 +217,12 @@ export function useWorkspaceNavigation() {
                   icon: Network,
                   to: "/org-chart",
                 },
-              ]
-            : []),
-        ],
-      },
+              ],
+            },
+          ]
+        : []),
+    ],
+    admin: [
       {
         title: t("common.nav.groups.capabilitiesAndRules"),
         items: [
@@ -217,57 +249,6 @@ export function useWorkspaceNavigation() {
                 ),
               ]
             : []),
-        ],
-      },
-    ],
-    plan: canPlan
-      ? [
-          {
-            title: t("common.nav.groups.goalsAndSchedule"),
-            items: [
-              {
-                title: t("common.nav.items.goals"),
-                icon: Target,
-                to: "/plan",
-              },
-              {
-                title: t("common.nav.items.schedule"),
-                icon: ChartGantt,
-                to: "/plan/schedule",
-              },
-            ],
-          },
-          {
-            title: t("common.nav.groups.workload"),
-            items: [
-              ...(employeeId ? [myLoad] : []),
-              ...(managesEmployees ? [teamLoad] : []),
-            ],
-          },
-        ]
-      : [],
-    settings: [
-      {
-        title: t("common.nav.groups.personal"),
-        items: [
-          {
-            title: t("common.nav.items.accountSecurity"),
-            icon: UserRound,
-            to: "/settings",
-            search: { section: "account" },
-          },
-          {
-            title: t("common.nav.items.integrations"),
-            icon: Link2,
-            to: "/settings",
-            search: { section: "integrations" },
-          },
-          {
-            title: t("common.nav.items.preferences"),
-            icon: SlidersHorizontal,
-            to: "/settings",
-            search: { section: "preferences" },
-          },
         ],
       },
       ...(isAdmin
@@ -315,15 +296,50 @@ export function useWorkspaceNavigation() {
           ]
         : []),
     ],
+    settings: [
+      {
+        title: t("common.nav.groups.personal"),
+        items: [
+          {
+            title: t("common.nav.items.accountSecurity"),
+            icon: UserRound,
+            to: "/settings",
+            search: { section: "account" },
+          },
+          {
+            title: t("common.nav.items.integrations"),
+            icon: Link2,
+            to: "/settings",
+            search: { section: "integrations" },
+          },
+          {
+            title: t("common.nav.items.preferences"),
+            icon: SlidersHorizontal,
+            to: "/settings",
+            search: { section: "preferences" },
+          },
+        ],
+      },
+    ],
   }
+  const effectiveCapacityTab =
+    path === "/capacity"
+      ? resolveEffectiveCapacityTab(
+          search.tab,
+          managesEmployees,
+          Boolean(employeeId),
+        )
+      : null
   let space: Space = "org"
-  if (isAdmin && path === "/onboarding") {
+  if (showOnboarding && path === "/onboarding") {
     space = "onboarding"
   } else if (
     path === "/" ||
     isAssistant ||
     path === "/inbox" ||
-    /^\/reviews(?:\/|$)/.test(path)
+    /^\/reviews(?:\/|$)/.test(path) ||
+    (ownProfile && path === ownProfile) ||
+    effectiveCapacityTab === "mine"
   ) {
     space = "collab"
   } else if (
@@ -333,16 +349,14 @@ export function useWorkspaceNavigation() {
     path === "/collab" ||
     path.startsWith("/collab/")
   ) {
-    space = "plan"
+    space = "org"
   } else if (
-    [
-      "/settings",
-      "/admin/data-ai",
-      "/admin/work-records",
-      "/admin/audit",
-      "/oauth/consent",
-    ].includes(path)
+    ["/admin/rules", "/admin/data-ai", "/admin/audit", "/onboarding"].includes(
+      path,
+    )
   ) {
+    space = "admin"
+  } else if (["/settings", "/oauth/consent"].includes(path)) {
     space = "settings"
   }
 
@@ -372,22 +386,22 @@ export function useWorkspaceNavigation() {
     ) ?? candidates[0]
 
   const pageTitle =
-    active?.title ??
-    (path.startsWith("/employees/")
-      ? t("common.nav.titles.employeeDetail")
-      : path === "/capacity"
-        ? t("common.nav.titles.capacityAndWorkload")
-        : path === "/plan/schedule" ||
-            path === "/collab" ||
-            path.startsWith("/collab/")
-          ? t("common.nav.items.schedule")
-          : path === "/plan" || path.startsWith("/plan/")
-            ? t("common.nav.items.goals")
-            : path === "/find-people"
-              ? t("common.nav.titles.findPeople")
-              : path === "/oauth/consent"
-                ? t("common.nav.titles.oauthConsent")
-                : undefined)
+    path === "/capacity"
+      ? t("common.nav.titles.capacityAndWorkload")
+      : (active?.title ??
+        (path.startsWith("/employees/")
+          ? t("common.nav.titles.employeeDetail")
+          : path === "/plan/schedule" ||
+              path === "/collab" ||
+              path.startsWith("/collab/")
+            ? t("common.nav.items.schedule")
+            : path === "/plan" || path.startsWith("/plan/")
+              ? t("common.nav.items.goals")
+              : path === "/find-people"
+                ? t("common.nav.titles.findPeople")
+                : path === "/oauth/consent"
+                  ? t("common.nav.titles.oauthConsent")
+                  : undefined))
 
   return {
     space,
@@ -413,12 +427,12 @@ export function useWorkspaceNavigation() {
               to: org ? "/inbox" : "/reviews",
               badge: unread + pending,
             },
-      org: ownProfile
-        ? { to: ownProfile }
-        : managesEmployees
-          ? { to: "/employees" }
-          : dictionary,
-      plan: canPlan ? { to: "/plan" } : undefined,
+      org: managesEmployees
+        ? { to: "/employees" }
+        : canPlan
+          ? { to: "/plan" }
+          : undefined,
+      admin: { to: "/admin/rules", search: { tab: "dictionary" } },
       settings: { to: "/settings" },
     },
   }

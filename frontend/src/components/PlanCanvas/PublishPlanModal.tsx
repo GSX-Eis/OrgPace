@@ -25,6 +25,11 @@ import {
 } from "@/components/ui/dialog"
 import { formatPlanDateRange } from "./planCanvasHelpers"
 
+const LEGACY_HIDDEN_DEPARTED_REASONS = new Set([
+  "\u5b58\u5728\u4e0d\u53ef\u89c1\u6216\u5df2\u79bb\u804c\u7684\u6210\u5458\uff0c\u8bf7\u91cd\u65b0\u9009\u62e9\u540e\u518d\u53d1\u51fa", // i18n-ignore: match legacy backend blocking reason
+  "Includes hidden or departed members; please re-select before publishing",
+])
+
 const B = {
   base: "text-[11px]",
   ind: "border-indigo-500/30 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-[11px]",
@@ -150,9 +155,11 @@ export function PublishPlanModal({
   const { t } = useTranslation()
   const qc = useQueryClient()
   const [allowElastic, setAllowElastic] = useState(false)
+  const [elasticReason, setElasticReason] = useState("")
   const [mode, setMode] = useState<"vacate_one" | "all_or_nothing" | null>(null)
   const reset = () => {
     setAllowElastic(false)
+    setElasticReason("")
     setMode(null)
   }
 
@@ -202,9 +209,23 @@ export function PublishPlanModal({
   const invs = pv?.invitations ?? [],
     gaps = pv?.unassigned_works ?? [],
     blks = pv?.blocking_reasons ?? []
+  const formatBlockingReason = (r: string) =>
+    LEGACY_HIDDEN_DEPARTED_REASONS.has(r)
+      ? t("collab.publishModal.hiddenOrDepartedEmployees")
+      : r
+  const hasOver100 = Boolean(
+    pv?.blocked_over_100 || invs.some((it) => Boolean(it.blocked_over_100)),
+  )
+  const needsElasticConfirm = Boolean(
+    pv?.needs_elastic_confirm ||
+      pv?.has_sprint_quota ||
+      invs.some((it) => Boolean(it.needs_sprint_quota && !it.blocked_over_100)),
+  )
   const canSend = Boolean(
     pv?.can_publish &&
-      (!pv.needs_elastic_confirm || allowElastic) &&
+      !hasOver100 &&
+      (!needsElasticConfirm ||
+        (allowElastic && elasticReason.trim().length > 0)) &&
       !pubMut.isPending,
   )
 
@@ -234,7 +255,7 @@ export function PublishPlanModal({
         {pvQ.isError && <ProfileError retry={() => pvQ.refetch()} />}
         {pv && (
           <div className="space-y-4 text-sm">
-            {(!pv.can_publish || blks.length > 0) && (
+            {(!pv.can_publish || hasOver100 || blks.length > 0) && (
               <div
                 data-testid="publish-plan-blocking-banner"
                 className={BX.err}
@@ -245,8 +266,11 @@ export function PublishPlanModal({
                     {t("collab.publishModal.blockedBannerTitle")}
                   </div>
                   {blks.map((r, i) => (
-                    <div key={i}>{r}</div>
+                    <div key={i}>{formatBlockingReason(r)}</div>
                   ))}
+                  {hasOver100 && blks.length === 0 && (
+                    <div>{t("collab.publishModal.over100BlockedReason")}</div>
+                  )}
                 </div>
               </div>
             )}
@@ -294,22 +318,33 @@ export function PublishPlanModal({
                 </ul>
               </div>
             )}
-            {(pv.needs_elastic_confirm ||
-              pv.has_sprint_quota ||
-              allowElastic) && (
-              <label
-                data-testid="publish-plan-sprint-confirm-label"
-                className="flex cursor-pointer items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs"
-              >
+            {(needsElasticConfirm || allowElastic) && (
+              <div className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs">
+                <label
+                  data-testid="publish-plan-sprint-confirm-label"
+                  className="flex cursor-pointer items-start gap-2"
+                >
+                  <input
+                    type="checkbox"
+                    data-testid="publish-plan-sprint-checkbox"
+                    checked={allowElastic}
+                    onChange={(e) => setAllowElastic(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>{t("collab.publishModal.sprintConfirmLabel")}</span>
+                </label>
                 <input
-                  type="checkbox"
-                  data-testid="publish-plan-sprint-checkbox"
-                  checked={allowElastic}
-                  onChange={(e) => setAllowElastic(e.target.checked)}
-                  className="mt-0.5"
+                  type="text"
+                  data-testid="publish-plan-elastic-reason"
+                  aria-label={t("collab.publishModal.elasticReasonLabel")}
+                  placeholder={t(
+                    "collab.publishModal.elasticReasonPlaceholder",
+                  )}
+                  value={elasticReason}
+                  onChange={(e) => setElasticReason(e.target.value)}
+                  className="w-full rounded-md border border-amber-500/40 bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground"
                 />
-                <span>{t("collab.publishModal.sprintConfirmLabel")}</span>
-              </label>
+              </div>
             )}
             <div className={BX.mode}>
               <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">

@@ -118,6 +118,8 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
     "项目计划",
     "排期总览",
     "团队负荷",
+    "员工",
+    "组织架构",
   ])
   await expect(page.getByRole("tablist")).toHaveCount(0)
   const chart = page.getByRole("table", { name: "团队负荷，按部门、姓名排序" })
@@ -141,7 +143,7 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
   await readonlyDates.press("Escape")
   await open(tokens.get("E")!)
   await expect(
-    page.getByRole("link", { name: "计划", exact: true }),
+    page.getByRole("link", { name: "日常工作台", exact: true }),
   ).toBeVisible()
   await expect(
     page.getByRole("link", { name: "团队负荷", exact: true }),
@@ -204,7 +206,7 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
     ).toHaveCount(2)
     await open(tokens.get("M")!, "/capacity?tab=approvals")
     await expect(
-      page.getByRole("link", { name: "计划", exact: true }),
+      page.getByRole("link", { name: "日常工作台", exact: true }),
     ).toBeVisible()
     await page.reload()
     await expect(page.getByRole("link", { name: /^负荷调整/ })).toHaveAttribute(
@@ -500,7 +502,7 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
     "超负荷（>100% 或超可用）",
     "已分配任务",
     "跨部门借调",
-    "方案暂留",
+    "方案预占",
     "请假 / 不可用",
     "其他工作",
     "预测基线",
@@ -575,7 +577,10 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
       }),
     ).toBeVisible()
     await expect(
-      page.getByRole("link", { name: "计划", exact: true }),
+      page.getByRole("link", { name: "我的负荷", exact: true }),
+    ).toHaveCount(0)
+    await expect(
+      page.getByRole("link", { name: "团队负荷", exact: true }),
     ).toHaveCount(0)
   }
   await open(tokens.get("M")!, "/find-people")

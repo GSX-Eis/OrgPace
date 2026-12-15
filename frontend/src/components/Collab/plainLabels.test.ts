@@ -186,14 +186,14 @@ describe("plainLabels and bilingual collab dictionary", () => {
       assert.equal(
         safePersonName("redacted", names),
         loc === "zh-CN"
-          ? "其他部门成员（细节已隐藏）"
-          : "Other department member (details hidden)",
+          ? "其他部门员工（细节已隐藏）"
+          : "Other department employee (details hidden)",
       )
       assert.equal(
         safePersonName("u-hidden", names),
         loc === "zh-CN"
-          ? "其他部门成员（细节已隐藏）"
-          : "Other department member (details hidden)",
+          ? "其他部门员工（细节已隐藏）"
+          : "Other department employee (details hidden)",
       )
       assert.equal(
         roleInWorkLabel("execution"),

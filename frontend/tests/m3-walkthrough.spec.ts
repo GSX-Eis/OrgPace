@@ -125,7 +125,7 @@ test("M3: setup, mandatory model, mobile form and bot", async ({
     .fill("synthetic-new-password-2026")
   await page.getByRole("button", { name: "保存密码" }).click()
   await expect(page).toHaveURL("/assistant")
-  await page.getByRole("link", { name: "组织", exact: true }).click()
+  await page.getByRole("link", { name: "我的画像", exact: true }).click()
   await page.setViewportSize({ width: 390, height: 844 })
   await page.locator("summary", { hasText: /待你确认：初始画像草稿/ }).click()
   await expect(
@@ -195,7 +195,10 @@ test("M3: setup, mandatory model, mobile form and bot", async ({
   await expect(page.getByRole("region", { name: "已处理请求" })).toContainText(
     "已撤回",
   )
-  await page.getByRole("link", { name: /^协同/ }).click()
+  await page
+    .getByTestId("app-rail")
+    .getByRole("link", { name: /^我的(?: \d+)?$/ })
+    .click()
   const bot = page.getByRole("region", { name: "助手", exact: true })
   await bot.getByLabel("发给助手的消息").fill("补充一段合成项目经历")
   await bot.getByRole("button", { name: "发送", exact: true }).click()

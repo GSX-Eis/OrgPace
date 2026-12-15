@@ -187,7 +187,7 @@ for (const role of ["manager", "employee"])
       `${role}.platform@demo.example.com`,
       process.env.DEMO_USER_PASSWORD!,
     )
-    await page.getByRole("link", { name: "设置", exact: true }).click()
+    await page.getByRole("link", { name: "企业管理", exact: true }).click()
     await expect(
       page.getByRole("link", { name: "数据来源", exact: true }),
     ).toHaveCount(0)

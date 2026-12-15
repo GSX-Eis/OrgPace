@@ -342,7 +342,7 @@ test("NERE-2530 golden flow 1: AI draft -> side-chat confirm & undo -> mentor to
     await open(page, "B", `/plan/goal/${goalId}`)
     await expect(page.getByTestId("plan-canvas-board")).toBeVisible()
     await expect(page.locator("body")).toContainText(
-      "其他部门成员（细节已隐藏）",
+      "其他部门员工（细节已隐藏）",
     )
     await expect(page.locator("body")).not.toContainText("合成测试员工")
   } finally {

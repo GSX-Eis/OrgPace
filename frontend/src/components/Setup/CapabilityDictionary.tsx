@@ -151,8 +151,11 @@ function Dictionary({
                 asChild
               >
                 <Link
-                  to="/admin/assistant"
-                  search={{ prompt: t("setup.dictionary.importPrompt") }}
+                  to="/assistant"
+                  search={{
+                    mode: "admin",
+                    prompt: t("setup.dictionary.importPrompt"),
+                  }}
                   title={t("setup.dictionary.importWithAssistant")}
                 >
                   <Sparkles aria-hidden="true" />
