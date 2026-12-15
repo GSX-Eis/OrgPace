@@ -37,28 +37,33 @@
   "nav": {
     "spaces": {
       "onboarding": "启动",
+      "daily": "日常工作台",
       "collab": "我的",
-      "org": "日常工作台",
+      "org": "企业",
       "plan": "计划",
       "admin": "企业管理",
-      "settings": "个人设置"
+      "settings": "个人设置",
+      "personalScope": "个人设置 · 本人范围"
     },
     "groups": {
+      "assistantAndInbox": "助手与收件箱",
       "membersAndOrg": "员工与架构",
-      "capabilitiesAndRules": "能力与规则",
-      "goalsAndSchedule": "计划",
+      "capabilitiesAndRules": "规则与基础词典",
+      "dataAndAi": "数据与 AI",
+      "goalsAndSchedule": "项目与排期",
       "workload": "负荷",
       "personal": "个人",
       "orgAdmin": "企业管理"
     },
     "items": {
       "onboardingLaunchpad": "启动画布",
+      "onboardingGuide": "企业初始化引导",
       "aiAssistant": "AI 助手",
       "inbox": "收件箱",
       "reviews": "待审批",
       "schedule": "排期总览",
-      "goals": "项目计划",
-      "myProfile": "我的画像",
+      "goals": "项目",
+      "myProfile": "我的能力画像",
       "employees": "员工",
       "myTeam": "我的团队",
       "orgChart": "组织架构",
@@ -72,12 +77,27 @@
       "accountSecurity": "账号与安全",
       "integrations": "连接与集成",
       "preferences": "偏好与代理",
+      "dataAiCenter": "数据与 AI 中心",
       "sources": "数据来源",
       "workRecords": "工作记录",
       "model": "模型",
       "builtInBot": "内置助手",
       "imChannels": "IM 入口",
       "auditLogs": "审计日志"
+    },
+    "cmdkPlaceholder": "搜索或跳转…",
+    "selfBadge": "本人",
+    "readOnlyArchive": "只读归档",
+    "enterAdminSpace": "进入企业管理",
+    "exitAdminSpace": "返回日常工作台",
+    "nonAdminSpaceHint": "企业管理仅对企业管理员开放；只读能力词典位于「我的能力画像」内",
+    "adminContextTitle": "企业管理空间 · 低频配置",
+    "adminContextWarning": "当前处于「{{orgName}}」独立企业配置壳，规则修改将影响全企业范围",
+    "workloadTier": {
+      "regular": "常规",
+      "elastic": "赶工额度",
+      "overLimit": "超限",
+      "unconfirmed": "未确认"
     },
     "titles": {
       "employeeDetail": "员工详情",

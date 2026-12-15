@@ -1,12 +1,17 @@
-import { createFileRoute, Outlet, redirect } from "@tanstack/react-router"
+import { createFileRoute, Link, Outlet, redirect } from "@tanstack/react-router"
 import axios, { AxiosError } from "axios"
-import { ChevronRight, Menu, PanelLeft } from "lucide-react"
+import {
+  ArrowLeft,
+  ChevronRight,
+  Menu,
+  PanelLeft,
+  ShieldAlert,
+} from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { UsersService } from "@/client"
 import { AssistantHeader } from "@/components/Chat/AssistantHeader"
 import { LanguageSwitch } from "@/components/Common/LanguageSwitch"
 import { TOPBAR_ACTIONS_ID } from "@/components/Common/TopbarSlot"
-import AppSidebar from "@/components/Sidebar/AppSidebar"
 import {
   SpacePanel,
   spaceTitleKeys,
@@ -21,6 +26,7 @@ import {
 } from "@/components/ui/sheet"
 import { SidebarProvider, useSidebar } from "@/components/ui/sidebar"
 import { clearAuthToken, isLoggedIn } from "@/hooks/useAuth"
+import { useOrg } from "@/hooks/useOrg"
 import { getLocale, syncUserLocale } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { authReturnPath } from "@/utils"
@@ -78,21 +84,25 @@ function Layout() {
 
 function Workspace() {
   const { t } = useTranslation()
+  const { org } = useOrg()
   const { open, openMobile, setOpenMobile, toggleSidebar, isMobile } =
     useSidebar()
   const navigation = useWorkspaceNavigation()
-  const { space, pageTitle, isAssistant } = navigation
+  const { space, pageTitle, isAssistant, dailyHome } = navigation
+  const isAdminSpace = space === "admin"
+
   return (
     <>
-      <AppSidebar {...navigation} />
       {open && !isMobile && (
         <aside
           id="workspace-navigation"
           className={cn(
             "sticky top-0 hidden h-dvh shrink-0 flex-col border-r md:flex",
-            isAssistant
-              ? "w-64 bg-sidebar"
-              : "w-60 border-surface-border bg-workspace-panel",
+            isAdminSpace
+              ? "w-64 border-slate-800 bg-slate-950"
+              : isAssistant
+                ? "w-64 bg-sidebar"
+                : "w-60 border-surface-border bg-workspace-panel",
           )}
         >
           <SpacePanel {...navigation} />
@@ -101,6 +111,36 @@ function Workspace() {
       <div
         className={`flex min-w-0 flex-1 flex-col ${isAssistant ? "h-dvh" : ""}`}
       >
+        {isAdminSpace && (
+          <div
+            data-testid="admin-context-bar"
+            className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#f59e0b] bg-gradient-to-r from-[#0f172a] to-[#1e293b] px-3 py-2 text-xs text-slate-100 md:px-4"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <ShieldAlert
+                className="size-4 shrink-0 text-amber-400"
+                aria-hidden="true"
+              />
+              <span className="shrink-0 font-semibold text-amber-300">
+                {t("common.nav.adminContextTitle")}
+              </span>
+              <span className="hidden truncate text-slate-300 sm:inline">
+                {t("common.nav.adminContextWarning", {
+                  orgName: org?.name ?? t("common.appTitle"),
+                })}
+              </span>
+            </div>
+            <Link
+              to={dailyHome.to}
+              search={dailyHome.search}
+              data-testid="exit-admin-space"
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-600 bg-slate-800/80 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-700"
+            >
+              <ArrowLeft className="size-3.5" aria-hidden="true" />
+              {t("common.nav.exitAdminSpace")}
+            </Link>
+          </div>
+        )}
         <header
           className={cn(
             "sticky top-0 z-10 flex h-12 shrink-0 items-center gap-1 border-b px-1.5 sm:gap-2 sm:px-3 md:px-4",
@@ -123,10 +163,12 @@ function Workspace() {
                 side="left"
                 aria-describedby={undefined}
                 className={cn(
-                  "max-w-full gap-0",
-                  isAssistant
-                    ? "w-64 bg-sidebar"
-                    : "w-60 border-surface-border bg-workspace-panel",
+                  "max-w-full gap-0 p-0",
+                  isAdminSpace
+                    ? "w-64 border-slate-800 bg-slate-950"
+                    : isAssistant
+                      ? "w-64 bg-sidebar"
+                      : "w-60 border-surface-border bg-workspace-panel",
                 )}
               >
                 <SheetTitle className="sr-only">
@@ -165,14 +207,23 @@ function Workspace() {
                 aria-label={t("common.nav.aria.breadcrumb")}
                 className="flex min-w-0 shrink-0 items-center gap-1 whitespace-nowrap text-[13px] sm:shrink sm:gap-1.5"
               >
-                <span
-                  className={cn(
-                    "truncate text-muted-foreground",
-                    pageTitle && "hidden sm:inline",
-                  )}
-                >
-                  {t(spaceTitleKeys[space])}
-                </span>
+                {space === "settings" ? (
+                  <span
+                    data-testid="personal-scope-badge"
+                    className="inline-flex shrink-0 items-center rounded-full bg-blue-500/12 px-2 py-0.5 text-xs font-medium text-blue-700 dark:text-blue-300"
+                  >
+                    {t("common.nav.spaces.personalScope")}
+                  </span>
+                ) : (
+                  <span
+                    className={cn(
+                      "truncate text-muted-foreground",
+                      pageTitle && "hidden sm:inline",
+                    )}
+                  >
+                    {t(spaceTitleKeys[space])}
+                  </span>
+                )}
                 {pageTitle && (
                   <>
                     <ChevronRight

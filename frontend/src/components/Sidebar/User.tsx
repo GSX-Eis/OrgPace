@@ -70,15 +70,18 @@ export function User({ user }: { user: any }) {
           <DropdownMenuTrigger asChild>
             <SidebarMenuButton
               size="lg"
-              className="justify-center p-0 data-[state=open]:bg-sidebar-accent"
+              className="h-10 justify-start gap-2 px-2 data-[state=open]:bg-sidebar-accent"
               aria-label={t("common.nav.aria.userMenu")}
               data-testid="user-menu"
             >
-              <Avatar className="size-8">
-                <AvatarFallback className="bg-zinc-600 text-white">
+              <Avatar className="size-7 shrink-0">
+                <AvatarFallback className="bg-zinc-600 text-xs text-white">
                   {getInitials(user.full_name || t("common.nav.userFallback"))}
                 </AvatarFallback>
               </Avatar>
+              <span className="truncate text-xs font-medium">
+                {user.full_name || user.email || t("common.nav.userFallback")}
+              </span>
             </SidebarMenuButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent
