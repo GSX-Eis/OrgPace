@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, timedelta
 from uuid import UUID
 
@@ -15,12 +16,21 @@ from app.domains.audit.models import AuditEvent
 from app.domains.audit.schemas import AuditRollbackPublic
 from app.domains.audit.service import record_audit
 from app.domains.base import utc_now
-from app.domains.capacity import schemas as cap_s
-from app.domains.capacity import settings as cap_svc
-from app.domains.collab import settings as collab_svc
 from app.domains.drafting import update_settings as upd_svc
 from app.domains.org.service import lock_org
 from app.domains.review import policy as pol_svc
+
+PolicyRestorer = Callable[
+    [Session, Principal, dict[str, JsonValue]],
+    tuple[dict[str, JsonValue], dict[str, JsonValue]],
+]
+_RESTORERS: dict[str, PolicyRestorer] = {}
+
+
+def register_policy_restorer(action: str, restorer: PolicyRestorer) -> None:
+    """Register a domain-owned rollback handler without reversing domain import direction."""
+    _RESTORERS[action] = restorer
+
 
 ROLLBACKABLE_ACTIONS: frozenset[str] = frozenset(
     {
@@ -40,6 +50,8 @@ def _pick[T: BaseModel](model: type[T], raw: dict[str, JsonValue]) -> T:
 def _restore(
     s: Session, p: Principal, action: str, before: dict[str, JsonValue]
 ) -> tuple[dict[str, JsonValue], dict[str, JsonValue]]:
+    if action in _RESTORERS:
+        return _RESTORERS[action](s, p, before)
     if action == "approval_policy.saved":
         prev = pol_svc.read_policy(s, p.org_id).model_dump(
             mode="json", include=set(pol_svc.PolicyInput.model_fields)
@@ -47,12 +59,9 @@ def _restore(
         t = _pick(pol_svc.PolicyInput, before)
         pol_svc.save_policy(s, p, t, commit=False)
         return prev, t.model_dump(mode="json")
-    if action == "capacity.settings_updated":
-        prev = cap_svc.read_settings(p, s).model_dump(mode="json")
-        c = _pick(cap_s.CapacitySettingsInput, before)
-        cap_svc.save_settings(p, s, c)
-        return prev, c.model_dump(mode="json")
     if action == "collab.settings_updated":
+        from app.domains.collab import settings as collab_svc
+
         cur = collab_svc.read_collab_settings(p, s)
         prev = {
             "visibility_mode": cur.visibility_mode.value,
