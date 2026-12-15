@@ -7,7 +7,7 @@ from typing import Literal
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 import pydantic
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -269,6 +269,7 @@ def decide_collab_patch(
     session: SessionDep,
     patch_id: UUID,
     body: PatchDecideInput,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> queries.PatchOut:
     return _run_patch_mutation(
         principal,
@@ -281,6 +282,7 @@ def decide_collab_patch(
             reason=body.reason,
             allow_elastic=body.allow_elastic,
             self_workload_percent=body.self_workload_percent,
+            idempotency_key=idempotency_key,
         ),
     )
 

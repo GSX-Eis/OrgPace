@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import case, func, literal_column, true
 from sqlalchemy import select as sa_select
-from sqlmodel import Session, col, select
+from sqlmodel import Session, col, or_, select
 
 from app.domains.base import utc_now
 from app.domains.capability import models as capm
@@ -325,11 +325,22 @@ def _load_caps(
     }
 
 
-def _load_history(db: Session, oid: UUID) -> dict[UUID, frozenset[str]]:
+def _load_history(
+    db: Session, oid: UUID, *, employee_ids: Collection[UUID] | None = None
+) -> dict[UUID, frozenset[str]]:
+    if employee_ids is not None and not employee_ids:
+        return {}
     grps: dict[tuple[str, UUID], set[UUID]] = defaultdict(set)
     q_we = select(WorkEvent.task_id, WorkEvent.actor_employee_id).where(
         WorkEvent.org_id == oid, col(WorkEvent.task_id).is_not(None)
     )
+    if employee_ids is not None:
+        tids = select(WorkEvent.task_id).where(
+            WorkEvent.org_id == oid,
+            col(WorkEvent.actor_employee_id).in_(list(employee_ids)),
+            col(WorkEvent.task_id).is_not(None),
+        )
+        q_we = q_we.where(col(WorkEvent.task_id).in_(tids))
     for tid, aid in db.exec(q_we.distinct()).all():
         if tid is not None:
             grps[("t", tid)].add(aid)
@@ -337,6 +348,13 @@ def _load_history(db: Session, oid: UUID) -> dict[UUID, frozenset[str]]:
     q_cc = select(CC.goal_id, CC.work_id, CC.employee_id).where(
         CC.org_id == oid, CC.status != cm.CommitmentStatus.CANCELLED
     )
+    if employee_ids is not None:
+        gids_h = select(CC.goal_id).where(
+            CC.org_id == oid,
+            CC.status != cm.CommitmentStatus.CANCELLED,
+            col(CC.employee_id).in_(list(employee_ids)),
+        )
+        q_cc = q_cc.where(col(CC.goal_id).in_(gids_h))
     for gid, wid, eid in db.exec(q_cc.distinct()).all():
         grps[("g", gid)].add(eid)
         grps[("w", wid)].add(eid)
@@ -641,15 +659,11 @@ def load_world_graph(
     exclude_draft_work_ids: Collection[UUID] = (),
     exclude_draft_commitment_ids: Collection[UUID] = (),
     include_draft_goals: bool = True,
+    employee_ids: Collection[UUID] | None = None,
 ) -> sc.WorldGraph:
     """Assemble an immutable WorldGraph from tenant-scoped read-only queries."""
     CG, CW, CR = cm.CollabGoal, cm.CollabWork, cm.CollabRelation
     CC = cm.CollabCommitment
-    q_e = select(om.Employee).where(om.Employee.org_id == org_id)
-    emps = list(session.exec(q_e.order_by(col(om.Employee.id))).all())
-    eids = [e.id for e in emps]
-    cap_lvls, caps_emp = _load_caps(session, org_id, eids, sources_out=cap_sources_out)
-    hist = _load_history(session, org_id)
 
     g_rows: list[cm.CollabGoal] = []
     if goal_ids is None or len(goal_ids) > 0:
@@ -701,14 +715,62 @@ def load_world_graph(
                 g_cmts[edge.commitment_id] = edge
 
     cq = select(CC).where(CC.org_id == org_id, CC.status == cm.CommitmentStatus.ACTIVE)
-    loaded_cmts = list(
-        session.exec(
-            _win(cq, CC.start_date, CC.end_date, ws_f, we_c).order_by(col(CC.id))
-        ).all()
+    scoped_seed: set[UUID] | None = None
+    skip_cmts = False
+    if employee_ids is not None:
+        scoped_seed = set(employee_ids) | {
+            u
+            for rel in r_rows
+            for u in (rel.source_employee_id, rel.target_employee_id)
+            if u is not None
+        }
+        if scoped_seed and gids:
+            cq = cq.where(
+                or_(
+                    col(CC.employee_id).in_(sorted(scoped_seed)),
+                    col(CC.goal_id).in_(sorted(gids)),
+                )
+            )
+        elif scoped_seed:
+            cq = cq.where(col(CC.employee_id).in_(sorted(scoped_seed)))
+        elif gids:
+            cq = cq.where(col(CC.goal_id).in_(sorted(gids)))
+        else:
+            skip_cmts = True
+    loaded_cmts = (
+        []
+        if skip_cmts
+        else list(
+            session.exec(
+                _win(cq, CC.start_date, CC.end_date, ws_f, we_c).order_by(col(CC.id))
+            ).all()
+        )
     )
     for c in loaded_cmts:
         a = (str(c.id), str(c.employee_id), str(c.work_id), c.allocation_percent)
         _rec(sc.CommitmentEdge(*a, c.start_date, c.end_date, c.role_in_work), c.goal_id)
+
+    q_e = select(om.Employee).where(om.Employee.org_id == org_id)
+    if scoped_seed is not None:
+        s_eids = sorted(scoped_seed | {c.employee_id for c in loaded_cmts})
+        emps = (
+            list(
+                session.exec(
+                    q_e.where(col(om.Employee.id).in_(s_eids)).order_by(
+                        col(om.Employee.id)
+                    )
+                ).all()
+            )
+            if s_eids
+            else []
+        )
+    else:
+        emps = list(session.exec(q_e.order_by(col(om.Employee.id))).all())
+    eids = [e.id for e in emps]
+    cap_lvls, caps_emp = _load_caps(session, org_id, eids, sources_out=cap_sources_out)
+    hist = _load_history(
+        session, org_id, employee_ids=eids if employee_ids is not None else None
+    )
 
     if include_pending_holds:
         for entry in load_pending_holds(
