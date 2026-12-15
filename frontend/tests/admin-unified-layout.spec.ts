@@ -80,7 +80,7 @@ for (const size of [
     }
     const spacePanel = page.getByRole("navigation", { name: "空间导航" })
     await expect(
-      rail.getByRole("link", { name: "协同 5", exact: true }),
+      rail.getByRole("link", { name: "我的 5", exact: true }),
     ).toBeVisible()
     await expect(
       spacePanel.getByRole("link", { name: "收件箱 3", exact: true }),
