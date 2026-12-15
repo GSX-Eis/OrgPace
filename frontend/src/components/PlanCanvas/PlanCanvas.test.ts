@@ -535,6 +535,7 @@ mock.module("@tanstack/react-query", () => ({
     if (k[0] === "plan-side-chat-messages") return { isPending: false, isError: false, data: msgCache.get(JSON.stringify(k)) ?? [] };
     if (k[0] === "assignment-feedback-capabilities") return { isPending: false, isError: false, isSuccess: true, data: [{ key: "fe", name: "前端开发" }] };
     if (k.includes("plan-scope")) return { isPending: false, isError: false, data: activeDetail };
+    if (k[0] === "capabilities") return { isPending: false, isError: false, data: { schema_version: { id: "v1", version: 1, levels: ["L1", "L2"] }, data: [{ id: "cap1", code: "BE-01", name: "Go 服务开发", category: "后端工程", description: "高并发服务", rubric: {}, employee_count: 3 }] } };
     if (k[0] === "capacity" && k[1] === "o1" && k[2] === "me") return { isPending: false, isError: false, data: sidebarWeek ? { weeks: [sidebarWeek] } : undefined };
     return { isPending: false, isError: false, data: undefined };
   },
@@ -656,7 +657,7 @@ mock.module("react", () => ({ ...R, useId: () => "ov-id", useEffect: () => {}, u
 const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
 let pathname = "/plan", search = {};
-mock.module("@tanstack/react-router", () => ({ createFileRoute: () => (o) => ({ options: o, useSearch: () => search }), redirect: () => {}, Link: (p) => R.createElement("a", p, p.children), useLocation: () => ({ pathname, search }), useNavigate: () => () => {}, useSearch: () => search }));
+mock.module("@tanstack/react-router", () => ({ createFileRoute: () => (o) => ({ options: o, useSearch: () => search }), redirect: () => {}, Link: (p) => R.createElement("a", p, p.children), useLocation: (o) => { const loc = { pathname, search, hash: "" }; return o?.select ? o.select(loc) : loc; }, useNavigate: () => () => {}, useSearch: () => search }));
 mock.module("@/hooks/useAuth", () => ({ default: () => ({ user: { id: "u1" } }) }));
 const schedData = {
   visibility_mode: "department_scoped",
@@ -693,6 +694,7 @@ mock.module("@tanstack/react-query", () => ({
     if (k[2] === "dispatch-audit" || k[2] === "dispatch-audits") return { isPending: false, isError: false, data: { items: [auditRec], count: 1 } };
     if (k[2] === "patches") return { isPending: false, isError: false, isSuccess: true, data: [patchItem] };
     if (k[2] === "patch") return { isPending: false, isError: false, data: patchItem };
+    if (k[0] === "capabilities") return { isPending: false, isError: false, data: { schema_version: { id: "v1", version: 1, levels: ["L1", "L2"] }, data: [{ id: "cap1", code: "BE-01", name: "Go 服务开发", category: "后端工程", description: "高并发服务", rubric: {}, employee_count: 3 }] } };
     if (k[0] === "capacity" && k[1] === "o1" && k[2] === "me") return { isPending: false, isError: false, data: sidebarWeek ? { weeks: [sidebarWeek] } : undefined };
     return { isPending: false, isError: false, data: undefined };
   },
@@ -797,15 +799,26 @@ for (const [status, cap, expected] of [["confirmed", 60, "over_limit"], ["stale"
   equal(useWorkspaceNavigation().groups.flatMap((g) => g.items).find((i) => i.to === "/capacity" && i.search?.tab === "mine")?.workload?.state, expected);
 }
 sidebarWeek = null;
-const noProfileHome = resolveDailyHomeDestination({ isAdmin: false, managesEmployees: false, hasEmployee: false, hasOrg: true });
-equal(noProfileHome.to === "/assistant" || (noProfileHome.to === "/capacity" && noProfileHome.search?.tab === "mine"), true);
+for (const [eid, expectedTo] of [[null, "/inbox"], ["e1", "/assistant"]]) {
+  roles = ["employee"]; employeeId = eid; pathname = "/settings"; search = {};
+  let dailyHome;
+  function ReadDailyHome() { dailyHome = useWorkspaceNavigation().dailyHome; return null; }
+  renderToStaticMarkup(R.createElement(ReadDailyHome));
+  equal(dailyHome.to, expectedTo);
+}
+equal(resolveDailyHomeDestination({ isAdmin: false, managesEmployees: false, hasEmployee: false, hasOrg: false }).to, "/assistant");
 const [{ AdminPermissionBoundary }, { Route: RulesRoute }, { Route: AuditRoute }, { Route: DataAiRoute }] = await Promise.all(["./src/components/Admin/AdminTabs.tsx", "./src/routes/_layout/admin.rules.tsx", "./src/routes/_layout/admin.audit.tsx", "./src/routes/_layout/admin.data-ai.tsx"].map((p) => import(p)));
 roles = ["dept_manager"]; employeeId = "e1";
 for (const [p, s, comp] of [["/admin/audit", {}, AuditRoute.options.component], ["/admin/data-ai", { tab: "sources" }, DataAiRoute.options.component], ["/admin/rules", { tab: "approval" }, RulesRoute.options.component]]) {
   pathname = p; search = s; const h = renderToStaticMarkup(R.createElement(comp)); equal(h.includes('data-testid="admin-permission-boundary"') && h.includes("返回日常工作台"), true, p);
 }
-pathname = "/admin/rules"; search = { tab: "dictionary" };
-equal(!renderToStaticMarkup(R.createElement(RulesRoute.options.component)).includes('data-testid="admin-permission-boundary"') && renderToStaticMarkup(R.createElement(AdminPermissionBoundary)).includes("企业管理空间 · 低频配置"), true);
+for (const tabVal of [undefined, "dictionary"]) {
+  pathname = "/admin/rules"; search = tabVal ? { tab: tabVal } : {};
+  const dictHtml = renderToStaticMarkup(R.createElement(RulesRoute.options.component));
+  equal(dictHtml.includes("Go 服务开发") && !dictHtml.includes('data-testid="admin-permission-boundary"'), true, String(tabVal));
+  for (const forbidden of ["审批规则", "负荷与需求规则", "定期提醒", "编辑词典", "保存", "新增能力"]) equal(dictHtml.includes(forbidden), false, String(tabVal) + ":" + forbidden);
+}
+equal(renderToStaticMarkup(R.createElement(AdminPermissionBoundary)).includes("企业管理空间 · 低频配置"), true);
 roles = ["org_admin"]; pathname = "/plan"; search = {};
 
 const badZh = ["泳道", "关键路径", "临界虚线", "调度指挥台", "目标与协作", "基线承诺", "软预占", "提交门", "待确认补丁", "脱敏", "瓶颈识别", "能力缺口", "变更集", "北极星", "战略视角", "人周"];

@@ -134,7 +134,7 @@ export function resolveDailyHomeDestination(p: {
   if (p.isAdmin || p.hasEmployee)
     return { to: "/assistant", search: p.assistantSearch }
   if (p.managesEmployees) return { to: "/employees" }
-  return { to: "/assistant" }
+  return { to: p.hasOrg ? "/inbox" : "/assistant" }
 }
 
 const mk = (
