@@ -35,6 +35,7 @@ from app.domains.chat_runtime.schemas import (
 from app.domains.chat_runtime.schemas import (
     UserMessage as UserMessage,
 )
+from app.domains.collab.queries import DisplacedProjectOut, SafeAlternativeOut
 from app.domains.profile.models import AssessmentStatus
 from app.domains.review.direct import DirectEditInput
 from app.domains.review.schemas import DecisionInput
@@ -404,6 +405,8 @@ class PlanChangeCard(BaseModel):
     ) = None
     replace_employee_ids: list[UUID] = Field(default_factory=list)
     target_work_id: UUID | None = None
+    displaced_projects: list[DisplacedProjectOut] = Field(default_factory=list)
+    safe_alternatives: list[SafeAlternativeOut] = Field(default_factory=list)
     status: Literal["pending", "confirmed", "cancelled", "stale"] = "pending"
     result: str | None = None
     _plan_patch_payload: dict[str, JsonValue] | None = PrivateAttr(default=None)

@@ -2794,6 +2794,104 @@ def _active_cmt_target(
     )
 
 
+def active_plan_changes_patch(
+    session: Session, org_id: UUID, goal_id: UUID, ops_spec: Mapping[str, Any]
+) -> sc.GraphPatch:
+    """Build a read-only GraphPatch mirroring ``apply_active_plan_changes`` ops.
+
+    Window resizes have no GraphPatch op, so only whole-window shifts, commitment
+    updates/cancels and new works/commitments are modeled (same as pending ADJUST
+    patch previews). Never writes.
+    """
+    CW, CC = cm.CollabWork, cm.CollabCommitment
+    w_q = select(CW).where(CW.org_id == org_id, CW.goal_id == goal_id)
+    works = {w.id: w for w in session.exec(w_q).all()}
+    c_q = select(CC).where(
+        CC.org_id == org_id,
+        CC.goal_id == goal_id,
+        CC.status == cm.CommitmentStatus.ACTIVE,
+    )
+    cmts = {c.id: c for c in session.exec(c_q).all()}
+
+    def _d(v: Any, fb: date | None) -> date | None:
+        return date.fromisoformat(v) if isinstance(v, str) and len(v) == 10 else fb
+
+    cancel = {UUID(str(r)) for r in ops_spec.get("cancel_commitment_ids") or ()}
+    ops: list[Any] = []
+    for nw in ops_spec.get("add_works") or ():
+        if not (isinstance(nw, Mapping) and nw.get("id")):
+            continue
+        ws_n, we_n = _d(nw.get("window_start"), None), _d(nw.get("window_end"), None)
+        if ws_n is None or we_n is None:
+            continue
+        pid = nw.get("parent_work_id")
+        node = sc.WorkNode(
+            str(nw["id"]),
+            str(goal_id),
+            str(nw.get("title") or ""),
+            "",
+            ws_n,
+            we_n,
+            parent_work_id=str(pid) if pid else None,
+            allocation_percent=int(nw.get("allocation_percent") or 20),
+        )
+        ops.append(sc.AddWork(node))
+    for key in ("stage_updates", "work_updates"):
+        for it in ops_spec.get(key) or ():
+            w = (
+                works.get(UUID(str(it["id"])))
+                if isinstance(it, Mapping) and it.get("id")
+                else None
+            )
+            if w is None:
+                continue
+            ws_n = _d(it.get("window_start"), w.window_start) or w.window_start
+            we_n = _d(it.get("window_end"), w.window_end) or w.window_end
+            ds, de = (ws_n - w.window_start).days, (we_n - w.window_end).days
+            if ds == de and ds != 0:
+                ops.append(
+                    sc.ShiftWorkWindow(str(w.id), ds, shift_commitments=not w.is_stage)
+                )
+    for cu in ops_spec.get("commitment_updates") or ():
+        cr = (
+            cmts.get(UUID(str(cu["commitment_id"])))
+            if isinstance(cu, Mapping)
+            else None
+        )
+        if cr is None or cr.id in cancel:
+            continue
+        edge = sc.CommitmentEdge(
+            str(cr.id),
+            str(cr.employee_id),
+            str(cr.work_id),
+            int(cu.get("allocation_percent") or cr.allocation_percent),
+            _d(cu.get("start_date"), cr.start_date) or cr.start_date,
+            _d(cu.get("end_date"), cr.end_date) or cr.end_date,
+            cr.role_in_work,
+        )
+        ops.append(sc.UpsertCommitment(edge))
+    ops.extend(sc.RemoveCommitment(str(cid)) for cid in sorted(cancel) if cid in cmts)
+    for ac in ops_spec.get("add_commitments") or ():
+        if not (
+            isinstance(ac, Mapping) and ac.get("work_id") and ac.get("employee_id")
+        ):
+            continue
+        wr = works.get(UUID(str(ac["work_id"])))
+        sd = _d(ac.get("start_date"), wr.window_start if wr else None)
+        ed = _d(ac.get("end_date"), wr.window_end if wr else None)
+        if sd is None or ed is None:
+            continue
+        pct = int(
+            ac.get("allocation_percent") or (wr.allocation_percent if wr else 0) or 20
+        )
+        role = str(ac.get("role_in_work") or "execution")
+        edge = sc.CommitmentEdge(
+            str(uuid4()), str(ac["employee_id"]), str(ac["work_id"]), pct, sd, ed, role
+        )
+        ops.append(sc.UpsertCommitment(edge))
+    return sc.GraphPatch(ops=tuple(ops))
+
+
 def apply_active_plan_changes(
     principal: Principal,
     session: Session,

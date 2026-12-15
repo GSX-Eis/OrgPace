@@ -18,6 +18,7 @@ from app.authz.principal import Principal
 from app.core.db import engine
 from app.core.secrets import SecretUnavailable, decrypt_secret, encrypt_secret
 from app.core.security import create_access_token
+from app.domains import scheduling_core as sc
 from app.domains.audit.models import ActorKind, AuditEvent
 from app.domains.bot import collab_tools, core, store
 from app.domains.bot.models import BotMessage, BotSession
@@ -1531,6 +1532,127 @@ def test_nere1979_query_patches_skips_missing_holder_without_shifting_group_idx(
             cm.CollabPatch.__table__.delete().where(col(cm.CollabPatch.id).in_(created))  # type: ignore[attr-defined]
         )
         db.commit()
+
+
+def test_nere2712_preview_load_impact_matrix_group_and_redaction(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    _mode(db, env.oid, True)
+    ea, b1, b2 = (env.refs[k][1] for k in ("emp_a", "emp_b1", "emp_b2"))
+    gp, before = {"goal_id": str(env.gid)}, _freeze(db, env.oid)
+
+    def _pv(role: str, ops: list[Any]) -> httpx.Response:
+        r = _req(client, env, role, "post", "/patches/preview", json=gp | {"ops": ops})
+        assert r.status_code == 200, r.text
+        return r
+
+    # emp_a: 20% confirmed other load, no W2 commitment -> every row must be reported
+    matrix = (
+        (20, (20, 40, "regular", False, False)),
+        (50, (20, 70, "regular", False, False)),
+        (60, (20, 80, "elastic", True, False)),
+        (90, (20, 110, "over_limit", True, True)),
+    )
+    for pct, exp in matrix:
+        (li,) = _pv("admin", [_cm(ea, env.w2, pct)]).json()["load_impact"]
+        got = tuple(
+            li[k]
+            for k in ("before_percent", "after_percent", "load_state")
+            + ("exceeds_effective_cap", "exceeds_hard_cap")
+        )
+        assert got == exp, pct
+        assert li["employee_id"] == str(ea) and not li["is_redacted"]
+        assert li["week_start"] == W2.isoformat()
+
+    # department_scoped: cross-department subjects collapse into one redacted row
+    rd = _pv("emp_a", [_cm(b1, env.w2, 95), _cm(b2, env.w2, 95)])
+    (red,) = rd.json()["load_impact"]
+    assert red["is_redacted"] and red["load_state"] == "over_limit"
+    assert red["employee_id"] is None and red["employee_name"] is None
+    assert red["before_percent"] is None and red["after_percent"] is None
+    assert rd.json()["has_redacted_cross_department"]
+    _noleak(rd.text, env, ("emp_b1", "emp_b2"))
+
+    # group preview shares the same projection (two members touching one person-week)
+    gx, wx = u(), u()
+    gk = {"id": gx, "org_id": env.oid, "title": "ExtGrp", "target_start": W2}
+    gk |= {"target_end": W2_E, "owner_user_id": env.refs["owner"][0]}
+    wk = {
+        "id": wx,
+        "org_id": env.oid,
+        "goal_id": gx,
+        "title": "ExtW",
+        "deliverable": "D",
+    }
+    db.add(cm.CollabGoal(**gk, status=cm.GoalStatus.ACTIVE))
+    db.flush()
+    db.add(cm.CollabWork(**wk, window_start=W2, window_end=W2_E, allocation_percent=30))
+    db.commit()
+    try:
+        members = [
+            {"goal_id": str(env.gid), "ops": [_cm(ea, env.w2, 20)]},
+            {"goal_id": str(gx), "ops": [_cm(ea, wx, 30)]},
+        ]
+        rg = _req(
+            client,
+            env,
+            "admin",
+            "post",
+            "/patch-groups/preview",
+            json={"members": members},
+        )
+        assert rg.status_code == 200, rg.text
+        (gli,) = rg.json()["load_impact"]
+        assert (gli["employee_id"], gli["before_percent"], gli["after_percent"]) == (
+            str(ea),
+            20,
+            70,
+        )
+        assert gli["load_state"] == "regular" and not gli["is_redacted"]
+    finally:
+        db.exec(cm.CollabWork.__table__.delete().where(col(cm.CollabWork.id) == wx))  # type: ignore[attr-defined]
+        db.exec(cm.CollabGoal.__table__.delete().where(col(cm.CollabGoal.id) == gx))  # type: ignore[attr-defined]
+        db.commit()
+    assert _freeze(db, env.oid) == before
+
+
+def test_nere2712_stuck_shift_week_card_direct_displacement_without_writes(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    _mode(db, env.oid, True)
+    ea = env.refs["emp_a"][1]
+    adm_p = get_org_principal(env.oid, db.get_one(User, env.refs["admin"][0]), db)
+    bs = store.create_session(db, adm_p, "web", goal_id=env.gid)
+    db.commit()
+    before = _freeze(db, env.oid)
+    # w1 -> w2 finish-to-start: shifting w1 one week cascades into goal delivery
+    body = {"session_id": str(bs.id), "work_id": str(env.w1), "action": "shift_week"}
+    pv_u = f"/goals/{env.gid}/stuck-actions/preview"
+    res = _req(client, env, "admin", "post", pv_u, json=body)
+    assert res.status_code == 200, res.text
+    (dp,) = [
+        d for d in res.json()["displaced_projects"] if d["goal_id"] == str(env.gid)
+    ]
+    assert dp["is_critical_path"] and dp["delay_workdays"] >= 5
+    assert dp["goal_owner_approval_missing"]  # admin is not the goal owner
+    assert "safe_alternatives" in res.json()
+    # plain over-capacity must not be inferred as critical-path displacement
+    spec = {
+        "work_id": str(env.w2),
+        "employee_id": str(ea),
+        "allocation_percent": 90,
+        "start_date": W2.isoformat(),
+        "end_date": W2_E.isoformat(),
+    }
+    disp, _ = queries.preview_active_plan_displacement(
+        adm_p, db, env.gid, {"add_commitments": [spec]}
+    )
+    assert not any(d.is_critical_path for d in disp)
+    shift = {"work_updates": [{"id": str(env.w1), "window_start": W2.isoformat()}]}
+    shift["work_updates"][0]["window_end"] = W2_E.isoformat()
+    ops = commit_gate.active_plan_changes_patch(db, env.oid, env.gid, shift).ops
+    assert ops == (sc.ShiftWorkWindow(str(env.w1), 7, shift_commitments=True),)
+    assert _freeze(db, env.oid) == before
 
 
 def test_displaced_projects_and_goal_owner_gate_nere2693(

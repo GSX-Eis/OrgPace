@@ -881,7 +881,7 @@ def load_world_graph(
             goal_ids=gids,
             scoped_only=employee_ids is not None,
         ):
-            _rec(entry.edge, entry.patch.goal_id)
+            _rec(replace(entry.edge, is_hold=True), entry.patch.goal_id)
 
     gw = {w for g in g_rows for w in sc.iter_weeks(g.target_start, g.target_end)}
     gw |= {w for ws_d, we_d in extra_goal_windows for w in sc.iter_weeks(ws_d, we_d)}
