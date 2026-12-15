@@ -295,6 +295,12 @@ test("NERE-2530 golden flow 2: active stuck delay confirm + ScheduleOverview dra
     approval_mode: "direct_consent",
   })
   await open(page, "B", "/plan/schedule")
-  await expect(heatmap).toContainText("其他部门员工（细节已隐藏）")
+  const lockedRows = heatmap.locator(
+    '[data-testid^="schedule-redacted-dept-row-"]',
+  )
+  await expect(lockedRows).toHaveCount(2)
+  await expect(lockedRows.first()).toContainText("隐私锁定")
+  await expect(heatmap).not.toContainText("合成需求经理")
+  await expect(heatmap).not.toContainText("合成测试员工")
   await expect(page.locator("body")).not.toContainText("隐藏跨部门工作项")
 })
