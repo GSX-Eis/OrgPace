@@ -97,7 +97,9 @@ def _run_patch_mutation(
         # Persist FAILED status and audit record before returning HTTP 409.
         session.commit()
         raise
-    out = queries.get_patch_detail(principal, session, patch_row.id)
+    out = queries.get_patch_detail(
+        principal, session, patch_row.id, include_alternatives=False
+    )
     session.commit()
     return out
 

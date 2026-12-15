@@ -3467,6 +3467,7 @@ def _query_patches(
     gp: bool = False,
     org_id: UUID | None = None,
     now: datetime | None = None,
+    include_alternatives: bool = True,
 ) -> list[PatchOut]:
     vis, PS = _setup(p, db, org_id), cm.PatchStatus
     bad_p = p.actor_type != ActorKind.USER or p.user_id is None
@@ -3608,8 +3609,19 @@ def _query_patches(
             if r.status == cm.PatchStatus.PENDING and (
                 r.goal_id is not None or r.patch_group_id is not None
             ):
+                ia = include_alternatives
                 disp, alts = _patch_displaced_and_alternatives(
-                    p, db, r, grp_rows, amap, vis, emps, u_map, gp, eff_now
+                    p,
+                    db,
+                    r,
+                    grp_rows,
+                    amap,
+                    vis,
+                    emps,
+                    u_map,
+                    gp,
+                    eff_now,
+                    include_alternatives=ia,
                 )
                 if disp or alts:
                     po = po.model_copy(
@@ -3651,11 +3663,18 @@ def get_patch_detail(
     is_authorized_global_planner: bool = False,
     org_id: UUID | None = None,
     now: datetime | None = None,
+    include_alternatives: bool = True,
 ) -> PatchOut:
     """Fetch a single collaboration patch with redacted approvals and ops."""
     gp = is_authorized_global_planner
     rows = _query_patches(
-        principal, session, pid=patch_id, gp=gp, org_id=org_id, now=now
+        principal,
+        session,
+        pid=patch_id,
+        gp=gp,
+        org_id=org_id,
+        now=now,
+        include_alternatives=include_alternatives,
     )
     if not rows:
         raise commit_gate.CollabNotFound()
@@ -3775,6 +3794,7 @@ def _build_displaced_and_alternatives(
     approved_goal_owners: Collection[UUID] = (),
     proposer_user_id: UUID | None = None,
     now: datetime | None = None,
+    include_alternatives: bool = True,
 ) -> tuple[tuple[DisplacedProjectOut, ...], tuple[SafeAlternativeOut, ...]]:
     if redacted_diff is None:
         return (), ()
@@ -3844,8 +3864,8 @@ def _build_displaced_and_alternatives(
         for gid in disp_gids
         if (grow := g_rows.get(gid)) is not None
     )
-    if not disp:
-        return (), ()
+    if not disp or not include_alternatives:
+        return disp, ()
     imp_works = [
         w_by_id[wi.work_id]
         for wi in redacted_diff.work_impacts
@@ -3956,6 +3976,8 @@ def _patch_displaced_and_alternatives(
     u_map: Mapping[UUID, om.Employee | None],
     gp: bool,
     eff_now: datetime,
+    *,
+    include_alternatives: bool = True,
 ) -> tuple[tuple[DisplacedProjectOut, ...], tuple[SafeAlternativeOut, ...]]:
     from app.domains.collab import patch_apply
 
@@ -4021,19 +4043,14 @@ def _patch_displaced_and_alternatives(
         di, _ = outputs._redact_diff(raw_diff, p, vis, emps, gp, {}, db=db)
     except Exception:
         return (), ()
-    return _build_displaced_and_alternatives(
-        p,
-        db,
-        vis,
-        emps,
-        u_map,
-        gp,
-        di,
-        touched_by_goal=t_by_g,
-        approved_goal_owners=approved,
-        proposer_user_id=row.proposed_by_user_id,
-        now=eff_now,
-    )
+    kw_d: dict[str, Any] = {
+        "touched_by_goal": t_by_g,
+        "approved_goal_owners": approved,
+        "proposer_user_id": row.proposed_by_user_id,
+        "now": eff_now,
+        "include_alternatives": include_alternatives,
+    }
+    return _build_displaced_and_alternatives(p, db, vis, emps, u_map, gp, di, **kw_d)
 
 
 def preview_goal_patch(

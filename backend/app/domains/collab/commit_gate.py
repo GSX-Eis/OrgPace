@@ -744,13 +744,14 @@ def _resolve_target(
     if (gid is None) == (ng is None):
         raise PatchInvalid("Exactly one of goal_id or new_goal must be provided")
     oid, CG = p.org_id, cm.CollabGoal
+    touched = patch_apply.collect_touched_employee_ids(db, oid, patch)
     if gid is not None:
         gq = select(CG).where(CG.org_id == oid, CG.id == gid)
         g = _lock_opt(db, CG, oid, gid) if lock else db.exec(gq).one_or_none()
         if g is None:
             raise CollabNotFound()
         validate_patch_scope(g.id, patch)
-        fg = _load_graph_multi(db, oid, (g.id,), now, holds=False)
+        fg = _load_graph_multi(db, oid, (g.id,), now, holds=False, employee_ids=touched)
         return g, g.id, g.owner_user_id, (g.target_start, g.target_end), patch, fg
     assert ng is not None
     _check_new_goal(db, p, oid, ng)
@@ -759,7 +760,9 @@ def _resolve_target(
         _draft_goal_uuid(oid, ng, salt=_draft_goal_salt(False)),
         (ng.target_start, ng.target_end),
     )
-    fg = _load_graph_multi(db, oid, (), now, holds=False, ngs=((eg, ng),))
+    fg = _load_graph_multi(
+        db, oid, (), now, holds=False, ngs=((eg, ng),), employee_ids=touched
+    )
     return None, eg, p.user_id, win, _rebind_patch_goal(patch, eg), fg
 
 
@@ -1004,20 +1007,34 @@ def _simulate_preview(
     raw_diff: sc.ImpactDiff | None = None
     if include_diff and not feas.withheld:
         eff_set = set(eff_gids)
-        ext_gids = (
-            set(
-                session.exec(
-                    select(col(cm.CollabCommitment.goal_id)).where(
-                        cm.CollabCommitment.org_id == oid,
-                        cm.CollabCommitment.status == cm.CommitmentStatus.ACTIVE,
-                        col(cm.CollabCommitment.employee_id).in_(sorted(snap_eids)),
-                    )
-                ).all()
+        eff_wids = {w.work_id for g in (base_holds, after) for w in g.works}
+        snap_pstrs = {str(e) for e in snap_eids}
+        spans = [
+            (w.window_start, w.window_end) for g in (base_holds, after) for w in g.works
+        ] + [
+            (c.start_date, c.end_date)
+            for g in (base_holds, after)
+            for c in g.commitments
+            if c.person_id in snap_pstrs or c.work_id in eff_wids
+        ]
+        ext_gids: set[UUID] = set()
+        if snap_eids and spans:
+            ws_ov = sc.week_start(min(s for s, _ in spans))
+            we_ov = sc.week_start(max(e for _, e in spans)) + timedelta(days=6)
+            ext_gids = (
+                set(
+                    session.exec(
+                        select(col(cm.CollabCommitment.goal_id)).where(
+                            cm.CollabCommitment.org_id == oid,
+                            cm.CollabCommitment.status == cm.CommitmentStatus.ACTIVE,
+                            col(cm.CollabCommitment.employee_id).in_(sorted(snap_eids)),
+                            col(cm.CollabCommitment.start_date) <= we_ov,
+                            col(cm.CollabCommitment.end_date) >= ws_ov,
+                        )
+                    ).all()
+                )
+                - eff_set
             )
-            - eff_set
-            if snap_eids
-            else set()
-        )
         diff_b, diff_a = base_holds, after
         if ext_gids:
             ext_g = _load_graph_multi(
@@ -1192,7 +1209,12 @@ def _resolve_group_targets(
                     pk,
                 )
             )
-    return res, _load_graph_multi(db, oid, sorted(ex_gids), now, holds=False, ngs=ngs)
+    touched: set[UUID] = set()
+    for m in members:
+        touched.update(patch_apply.collect_touched_employee_ids(db, oid, m.patch))
+    return res, _load_graph_multi(
+        db, oid, sorted(ex_gids), now, holds=False, ngs=ngs, employee_ids=touched
+    )
 
 
 def preview_patch_group_with_impact(

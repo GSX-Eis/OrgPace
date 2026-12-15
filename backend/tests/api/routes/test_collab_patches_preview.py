@@ -1554,6 +1554,7 @@ def test_displaced_projects_and_goal_owner_gate_nere2693(
     assert "safe_alternatives" in b and "auto_execute" not in b
     pr = _p("admin", "/patches", {**pb, "kind": "propose"})
     pid = pr.json()["id"]
+    created_pids: list[UUID] = [UUID(pid)]
     assert pr.status_code == 201 and pr.json()["status"] == "pending"
     assert pr.json()["displaced_projects"][0]["goal_owner_approval_missing"]
     assert (
@@ -1576,11 +1577,12 @@ def test_displaced_projects_and_goal_owner_gate_nere2693(
     w_ext = _m(cm.CollabWork, wc, g_ext.id, "ExtWorkB", W2, W2_E, 50)
     db.flush()
     cc = "goal_id work_id employee_id allocation_percent start_date end_date"
-    _m(cm.CollabCommitment, cc, g_ext.id, w_ext.id, ea_e, 50, W2, W2_E)
+    c_ext = _m(cm.CollabCommitment, cc, g_ext.id, w_ext.id, ea_e, 50, W2, W2_E)
     w2_row = db.get(cm.CollabWork, env.w2)
     CD = capm.CapabilityDefinition
     cd = db.exec(select(CD).where(CD.org_id == env.oid)).first()
     assert w2_row is not None and cd is not None
+    orig_w2_s, orig_w2_e = w2_row.window_start, w2_row.window_end
     w2_row.required_capabilities = [
         {"key": "backend", "minimum_level": "routine", "required": True}
     ]
@@ -1613,9 +1615,31 @@ def test_displaced_projects_and_goal_owner_gate_nere2693(
         ]
         grp = _p("admin", "/patch-groups", {"members": g_ops, "allow_elastic": True})
         assert grp.status_code == 201 and grp.json()["status"] == "pending"
-        for mp in grp.json()["patches"]:
-            r_ok = _p("owner", f"/patches/{mp['id']}/decide", {"decision": "approved"})
-            assert r_ok.status_code == 200, r_ok.text
+        mps = grp.json()["patches"]
+        created_pids.extend(UUID(mp["id"]) for mp in mps)
+
+        def _assert_unchanged() -> None:
+            db.expire_all()
+            w2_cur = db.get(cm.CollabWork, env.w2)
+            we_cur = db.get(cm.CollabWork, w_ext.id)
+            ce_cur = db.get(cm.CollabCommitment, c_ext.id)
+            assert w2_cur is not None and w2_cur.window_start == orig_w2_s
+            assert we_cur is not None and we_cur.window_start == W2
+            assert ce_cur is not None and (ce_cur.start_date, ce_cur.end_date) == (
+                W2,
+                W2_E,
+            )
+
+        _assert_unchanged()
+        r_first = _p(
+            "owner", f"/patches/{mps[0]['id']}/decide", {"decision": "approved"}
+        )
+        assert r_first.status_code == 200 and r_first.json()["status"] == "pending"
+        _assert_unchanged()
+        r_second = _p(
+            "owner", f"/patches/{mps[1]['id']}/decide", {"decision": "approved"}
+        )
+        assert r_second.status_code == 200 and r_second.json()["status"] == "committed"
         db.expire_all()
         w_after = db.get(cm.CollabWork, w_ext.id)
         assert w_after is not None and w_after.window_start == W2 + timedelta(days=7)
@@ -1623,13 +1647,17 @@ def test_displaced_projects_and_goal_owner_gate_nere2693(
         db.rollback()
         try:
             if (w2_c := db.get(cm.CollabWork, env.w2)) is not None:
+                w2_c.window_start, w2_c.window_end = orig_w2_s, orig_w2_e
                 w2_c.required_capabilities = []
                 db.add(w2_c)
             for tbl, flt in (
                 (ProfileVersion, col(ProfileVersion.id).in_([p.id for p in pvs])),
                 (cap.CapacityWeek, col(cap.CapacityWeek.id).in_([c.id for c in cws])),
-                (cm.CollabPatchApproval, cm.CollabPatchApproval.org_id == env.oid),
-                (cm.CollabPatch, cm.CollabPatch.goal_id == g_ext.id),
+                (
+                    cm.CollabPatchApproval,
+                    col(cm.CollabPatchApproval.patch_id).in_(created_pids),
+                ),
+                (cm.CollabPatch, col(cm.CollabPatch.id).in_(created_pids)),
                 (cm.CollabCommitment, cm.CollabCommitment.goal_id == g_ext.id),
                 (cm.CollabWork, cm.CollabWork.goal_id == g_ext.id),
                 (cm.CollabGoal, cm.CollabGoal.id == g_ext.id),

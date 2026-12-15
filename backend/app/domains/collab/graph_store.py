@@ -503,6 +503,7 @@ def load_pending_holds(
     )
     if excl:
         pq = pq.where(col(CP.id).notin_(sorted(excl)))
+    rel_gids: set[UUID] = set()
     if scoped_only:
         rel_gids = set(goal_ids or ())
         if formal_commitments is not None:
@@ -524,10 +525,27 @@ def load_pending_holds(
         if not preds:
             return []
         pq = pq.where(or_(*preds))
+
+    def _ops_hit(ops: Sequence[dict[str, Any]]) -> bool:
+        for op in ops:
+            c_obj, r_obj = op.get("commitment"), op.get("relation")
+            vals = (
+                op.get("person_id"),
+                op.get("employee_id"),
+                c_obj.get("person_id") if isinstance(c_obj, dict) else None,
+                r_obj.get("source_id") if isinstance(r_obj, dict) else None,
+                r_obj.get("target_id") if isinstance(r_obj, dict) else None,
+            )
+            if any(isinstance(v, str) and v in vpids for v in vals):
+                return True
+        return False
+
     pending = [
         p
         for p in session.exec(pq.order_by(col(CP.created_at), col(CP.id))).all()
-        if p.hold_expires_at and _utc(p.hold_expires_at) > eff
+        if p.hold_expires_at
+        and _utc(p.hold_expires_at) > eff
+        and (not scoped_only or p.goal_id in rel_gids or _ops_hit(p.ops))
     ]
     if not pending:
         return []

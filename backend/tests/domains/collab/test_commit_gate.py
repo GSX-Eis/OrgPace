@@ -2805,3 +2805,39 @@ def test_decide_retry_preserves_over_capacity_conflict(tx_db: Session) -> None:
         tx_db.flush()
         assert len(_q(tx_db, CA, patch_id=pid)) == 1
         assert not _q(tx_db, CC, source_patch_id=pid)
+
+
+def test_preview_excludes_nonoverlapping_external_goal(tx_db: Session) -> None:
+    env = _Env(tx_db, "preview-overlap", "direct_consent")
+    owner, _, proposer = env.emp("Owner", env.da, adm=True)
+    uid, eid, _ = env.emp("Member", env.da)
+    env.week(eid, 10, uid)
+    goal, work = env.gw(owner)
+    far = W1 + timedelta(weeks=26)
+    end = far + timedelta(days=4)
+    ext = env.mk(
+        CG,
+        title="Later",
+        target_start=far,
+        target_end=end,
+        owner_user_id=owner,
+        status=cm.GoalStatus.ACTIVE,
+    )
+    ew = env.mk(
+        CW, goal_id=ext.id, title="Later work", window_start=far, window_end=end
+    )
+    env.mk(
+        CC,
+        goal_id=ext.id,
+        work_id=ew.id,
+        employee_id=eid,
+        allocation_percent=20,
+        start_date=far,
+        end_date=end,
+        status=cm.CommitmentStatus.ACTIVE,
+    )
+    _, impact = cg.preview_patch_with_impact(
+        proposer, tx_db, goal.id, _p(eid, work.id, 30), now=NOW
+    )
+    assert impact is not None
+    assert str(ext.id) not in {g.goal_id for g in impact.goal_impacts}

@@ -2273,12 +2273,10 @@ def test_cb5_redacted_participant_dedups_work_and_clears_personal_fields(
 def test_decide_idempotency_key_and_subgraph_differential_nere2693(
     env: _Env, client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from dataclasses import replace
 
     from sqlalchemy import insert
     from sqlmodel import col
 
-    from app.domains import scheduling_core as sc_mod
     from app.domains.collab import commit_gate, graph_store
     from app.domains.org.models import Department, Employee, EmploymentStatus
 
@@ -2358,49 +2356,127 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
     _ins(cm.CollabPatch, pc, pv, "id goal_id ops", pr)
     db.commit()
     try:
+        from app.authz.principal import Principal
+        from app.domains.audit.models import ActorKind, AuditEvent
+        from app.domains.collab import outputs as collab_outputs
+
         with _inv_goal_ctx(env, client, db) as (gid, wid, _, _, mk_patch, _):
-            op = _reuse_op(u(), env.eid["emp_b2"], wid, 10)
-            pid, eb2 = mk_patch([op], role="owner"), [env.eid["emp_b2"]]
+            op1 = _reuse_op(u(), env.eid["emp_b2"], wid, 10)
+            pid_diff = UUID(mk_patch([op1]))
+            p_b2 = Principal(
+                ActorKind.USER,
+                oid,
+                env.uid["emp_b2"],
+                env.eid["emp_b2"],
+                False,
+                frozenset(),
+            )
             lwg = graph_store.load_world_graph
-            g_sub = lwg(db, oid, goal_ids=(gid,), employee_ids=eb2)
-            g_full = lwg(db, oid, goal_ids=(gid,))
-            snap = commit_gate._load_pending_snapshot(
-                db, oid, (UUID(gid),), NOW, employee_ids=eb2
+
+            def _run_dec(force_full: bool) -> tuple[Any, ...]:
+                if force_full:
+                    monkeypatch.setattr(
+                        graph_store,
+                        "load_world_graph",
+                        lambda s, o, **kw: lwg(s, o, **{**kw, "employee_ids": None}),
+                    )
+                sp = db.begin_nested()
+                try:
+                    row = commit_gate.decide_patch(
+                        p_b2,
+                        db,
+                        pid_diff,
+                        decision=cm.ApprovalDecision.APPROVED,
+                        now=NOW,
+                    )
+                    db.flush()
+                    cs = _q(
+                        db, cm.CollabCommitment, org_id=oid, source_patch_id=pid_diff
+                    )
+                    cmts = sorted(
+                        (c.employee_id, c.work_id, c.allocation_percent, c.status)
+                        for c in cs
+                    )
+                    ap = _q(db, cm.CollabPatchApproval, org_id=oid, patch_id=pid_diff)
+                    apprs = sorted(
+                        (a.approver_user_id, a.approval_role, a.decision) for a in ap
+                    )
+                    auds = sorted(
+                        e.action
+                        for e in _q(db, AuditEvent, org_id=oid, target_id=pid_diff)
+                    )
+                    return row.status, cmts, apprs, auds
+                finally:
+                    sp.rollback()
+                    if force_full:
+                        monkeypatch.undo()
+
+            assert _run_dec(False) == _run_dec(True)
+            _call(client, env, "owner", "post", f"/patches/{pid_diff}/withdraw")
+            op2 = [
+                _reuse_op(u(), env.eid["emp_b3"], wid, 5),
+                _reuse_op(u(), env.eid["emp_b2"], wid, 5),
+            ]
+            pid2 = mk_patch(op2)
+            wg_s: list[tuple[int, set[str], set[str]]] = []
+            sn_p: list[set[UUID]] = []
+            wl_n = 0
+            o_snap, o_wl = (
+                commit_gate._load_pending_snapshot,
+                collab_outputs.get_workload_output,
             )
-            assert len(g_sub.people) < 20 and len(g_full.people) >= 500
-            sub_cids = {c.commitment_id for c in g_sub.all_commitments()}
-            assert not ({str(c) for c in c_ids} & sub_cids)
-            assert not (set(p_ids) & {r.id for r in snap[0]})
-            pv_b = {"goal_id": gid, "ops": [op]}
-            pv_sub = _call(client, env, "owner", "post", "/patches/preview", pv_b)
-            monkeypatch.setattr(
-                graph_store,
-                "load_world_graph",
-                lambda s, o, **kw: lwg(s, o, **{**kw, "employee_ids": None}),
+
+            def _spy_wg(s: Any, o: Any, **kw: Any) -> Any:
+                g = lwg(s, o, **kw)
+                wg_s.append(
+                    (
+                        len(g.people),
+                        {w.work_id for w in g.works},
+                        {c.commitment_id for c in g.all_commitments()},
+                    )
+                )
+                return g
+
+            def _spy_snap(s: Any, o: Any, ga: Any, eff: Any, **kw: Any) -> Any:
+                res = o_snap(s, o, ga, eff, **kw)
+                sn_p.append({r.id for r in res[0]})
+                return res
+
+            def _spy_wl(*a: Any, **kw: Any) -> Any:
+                nonlocal wl_n
+                wl_n += 1
+                return o_wl(*a, **kw)
+
+            monkeypatch.setattr(graph_store, "load_world_graph", _spy_wg)
+            monkeypatch.setattr(commit_gate, "_load_pending_snapshot", _spy_snap)
+            monkeypatch.setattr(collab_outputs, "get_workload_output", _spy_wl)
+            dec = f"{env.url}/patches/{pid2}/decide"
+            r_p = client.post(
+                dec, headers=env.h["emp_b3"], json={"decision": "approved"}
             )
-            pv_full = _call(client, env, "owner", "post", "/patches/preview", pv_b)
-            monkeypatch.undo()
-            assert pv_sub.status_code == 200 and pv_full.status_code == 200
-            for k in ("verdict", "is_feasible", "can_direct_commit", "committable"):
-                assert pv_sub.json()[k] == pv_full.json()[k]
-            sp = {x.person_id for x in g_sub.people}
-            gp = replace(
-                g_full, people=tuple(p for p in g_full.people if p.person_id in sp)
-            )
-            assert sc_mod.validate(g_sub).is_feasible == sc_mod.validate(gp).is_feasible
+            assert r_p.status_code == 200 and r_p.json()["status"] == "pending"
             hdrs = {**env.h["emp_b2"], "Idempotency-Key": "nere2693-idem-1"}
-            dec = f"{env.url}/patches/{pid}/decide"
             r1 = client.post(dec, headers=hdrs, json={"decision": "approved"})
             r2 = client.post(dec, headers=hdrs, json={"decision": "approved"})
             r3 = client.post(dec, headers=hdrs, json={"decision": "rejected"})
+            monkeypatch.undo()
             assert (r1.status_code, r2.status_code, r3.status_code) == (200, 200, 409)
-            assert r2.json()["id"] == r1.json()["id"]
-            apprs = _q(db, cm.CollabPatchApproval, org_id=oid, patch_id=UUID(pid))
+            assert (
+                r1.json()["status"] == "committed"
+                and r2.json()["id"] == r1.json()["id"]
+            )
+            assert wl_n == 0 and wg_s and sn_p
+            ws0, cs0 = {str(x) for x in w_ids}, {str(x) for x in c_ids}
+            assert all(
+                n < 20 and not (ws & ws0) and not (cs & cs0) for n, ws, cs in wg_s
+            )
+            assert all(not (ps & set(p_ids)) for ps in sn_p)
+            apprs = _q(db, cm.CollabPatchApproval, org_id=oid, patch_id=UUID(pid2))
             assert sum(1 for a in apprs if a.approver_user_id == env.uid["emp_b2"]) == 1
     finally:
         db.rollback()
         try:
-            dels: tuple[tuple[Any, list[UUID]], ...] = (
+            for tbl, ids in (
                 (cm.CollabPatch, p_ids),
                 (cm.CollabCommitment, c_ids),
                 (cm.CollabWork, w_ids),
@@ -2408,8 +2484,7 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
                 (cap.CapacityWeek, cw_ids),
                 (Employee, e_ids),
                 (Department, d_ids),
-            )
-            for tbl, ids in dels:
+            ):
                 db.exec(tbl.__table__.delete().where(col(tbl.id).in_(ids)))  # type: ignore[attr-defined]
             db.commit()
         except Exception:
