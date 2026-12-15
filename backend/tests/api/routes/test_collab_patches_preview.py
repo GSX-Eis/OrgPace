@@ -1541,10 +1541,21 @@ def test_displaced_projects_and_goal_owner_gate_nere2693(
         "work_id": str(env.w2),
         "delta_days": 7,
     }
-    pv = _req(
+    # Cross-department mgr_b under department_scoped must not see redacted goal details
+    pv_red = _req(
         client,
         env,
         "mgr_b",
+        "post",
+        "/patches/preview",
+        json={"goal_id": str(env.gid), "ops": [shift_op]},
+    )
+    assert pv_red.status_code == 200 and pv_red.json()["displaced_projects"] == []
+    # Visible non-owner (emp_a) sees displaced_projects and is blocked from direct commit without goal_owner
+    pv = _req(
+        client,
+        env,
+        "emp_a",
         "post",
         "/patches/preview",
         json={"goal_id": str(env.gid), "ops": [shift_op]},
@@ -1563,7 +1574,7 @@ def test_displaced_projects_and_goal_owner_gate_nere2693(
     dc = _req(
         client,
         env,
-        "mgr_b",
+        "emp_a",
         "post",
         "/patches",
         json={"goal_id": str(env.gid), "ops": [shift_op], "kind": "direct"},
@@ -1573,7 +1584,7 @@ def test_displaced_projects_and_goal_owner_gate_nere2693(
     pr = _req(
         client,
         env,
-        "mgr_b",
+        "emp_a",
         "post",
         "/patches",
         json={"goal_id": str(env.gid), "ops": [shift_op], "kind": "propose"},
@@ -1586,5 +1597,5 @@ def test_displaced_projects_and_goal_owner_gate_nere2693(
         and p_body["displaced_projects"][0]["goal_owner_approval_missing"] is True
     )
     # Clean up pending patch via withdraw
-    wd = _req(client, env, "mgr_b", "post", f"/patches/{p_body['id']}/withdraw")
+    wd = _req(client, env, "emp_a", "post", f"/patches/{p_body['id']}/withdraw")
     assert wd.status_code == 200
