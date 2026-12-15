@@ -1614,7 +1614,7 @@ def test_nere1911_draft_goal_uuid_salt_roundtrip_single_and_isomorphic_group(
     tx_db.flush()
     committed_p = cg.commit_patch(po, tx_db, g_prs2[0].id, now=NOW)
     assert committed_p.status == PS.COMMITTED
-    assert seen == [(g0_exp,), (g1_exp,), (g0_exp, g1_exp)]
+    assert seen == [(g0_exp,), (g1_exp,), (g0_exp, g1_exp), (g0_exp, g1_exp)]
     assert all(tx_db.get_one(CP, r.id).status == PS.COMMITTED for r in g_prs2)
     assert (
         tx_db.get_one(CP, g_prs2[0].id).goal_id

@@ -2520,7 +2520,7 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
         datetime(2099, 1, 1, tzinfo=UTC),
     )
     # background patch 0 holds 1% of the employee under test (overlap case)
-    bg = [(env.eid["emp_b2"], 1), *((e_ids[i], 10) for i in range(1, n_g))]
+    bg = [(env.eid["emp_b3"], 1), *((e_ids[i], 10) for i in range(1, n_g))]
     pr = [
         (p_ids[i], g_ids[i], [_reuse_op(u(), e, str(w_ids[i]), pct)])
         for i, (e, pct) in enumerate(bg)
@@ -2532,13 +2532,13 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
         from app.domains.collab import outputs as collab_outputs
 
         with _inv_goal_ctx(env, client, db) as (gid, wid, _, _, mk_patch, _):
-            op1 = _reuse_op(u(), env.eid["emp_b2"], wid, 10)
+            op1 = _reuse_op(u(), env.eid["emp_b3"], wid, 10)
             pid_diff = UUID(mk_patch([op1]))
-            p_b2 = Principal(
+            p_b3 = Principal(
                 ActorKind.USER,
                 oid,
-                env.uid["emp_b2"],
-                env.eid["emp_b2"],
+                env.uid["emp_b3"],
+                env.eid["emp_b3"],
                 False,
                 frozenset(),
             )
@@ -2554,7 +2554,7 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
                 sp = db.begin_nested()
                 try:
                     row = commit_gate.decide_patch(
-                        p_b2,
+                        p_b3,
                         db,
                         pid_diff,
                         decision=cm.ApprovalDecision.APPROVED,
