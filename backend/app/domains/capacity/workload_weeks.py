@@ -33,7 +33,7 @@ from app.domains.capacity.workload_views import views, workload_reviewers
 from app.domains.inbox.models import InboxItem, InboxKind, InboxTargetType
 from app.domains.inbox.service import add_item
 from app.domains.org.models import Employee
-from app.i18n import bilingual
+from app.i18n import bilingual, tr
 from app.worker.enqueue import defer_rt_feedback
 
 
@@ -356,7 +356,7 @@ def set_weeks(
             status_code=422,
             detail={
                 "code": "over_capacity",
-                "message": "周总负荷不能超过 100% 或当周可用上限",
+                "message": tr("周总负荷不能超过 100% 或当周可用上限"),
                 "violations": over_violations,
             },
         )
