@@ -336,30 +336,6 @@ def _displaced_goal_ids(payload: dict[str, Any]) -> set[UUID] | None:
     return out
 
 
-def _visible_goals(
-    db: Session,
-    principal: Principal,
-    goal_ids: set[UUID],
-    current: dict[str, JsonValue],
-) -> set[UUID]:
-    from app.domains.collab import outputs
-    from app.domains.collab.policy import VisibilityMode
-
-    vis = VisibilityMode(str(current["collab_visibility_mode"]))
-    return outputs.visible_goal_ids(principal, db, goal_ids, vis=vis)
-
-
-def _projects_lost(
-    db: Session,
-    principal: Principal,
-    payload: dict[str, Any],
-    current: dict[str, JsonValue],
-) -> bool:
-    """True when a stored plan card names a project the principal can no longer see."""
-    gids = _displaced_goal_ids(payload)
-    return gids is None or not gids <= _visible_goals(db, principal, gids, current)
-
-
 def _messages_with_lost_projects(
     db: Session,
     principal: Principal,
@@ -367,15 +343,22 @@ def _messages_with_lost_projects(
     current: dict[str, JsonValue],
     legacy_sensitive: bool,
 ) -> set[int]:
-    per_msg: dict[int, set[UUID] | None] = {}
-    for idx, m in enumerate(messages):
-        if m.role == "assistant" and isinstance(m.payload, dict):
-            if not scope_shrank(
-                m.payload.get("scope"), current, legacy_sensitive=legacy_sensitive
-            ):
-                per_msg[idx] = _displaced_goal_ids(m.payload)
+    """Indexes of stored plan cards naming a project the principal can no longer see."""
+    from app.domains.collab import outputs
+    from app.domains.collab.policy import VisibilityMode
+
+    per_msg: dict[int, set[UUID] | None] = {
+        i: _displaced_goal_ids(m.payload)
+        for i, m in enumerate(messages)
+        if m.role == "assistant"
+        and isinstance(m.payload, dict)
+        and not scope_shrank(
+            m.payload.get("scope"), current, legacy_sensitive=legacy_sensitive
+        )
+    }
     every = {g for gs in per_msg.values() if gs for g in gs}
-    seen = _visible_goals(db, principal, every, current) if every else set()
+    vis = VisibilityMode(str(current["collab_visibility_mode"]))
+    seen = outputs.visible_goal_ids(principal, db, every, vis=vis)
     return {i for i, gs in per_msg.items() if gs is None or not gs <= seen}
 
 
@@ -448,16 +431,23 @@ def resolve_plan_patch_card(
     legacy_sensitive = _session_legacy_sensitive(db, session, messages, current)
     cid_str, gid_str = str(card_id), str(goal_id)
     target_pl: dict[str, Any] | None = None
-    for message in reversed(messages):
+    lost = _messages_with_lost_projects(
+        db, principal, messages, current, legacy_sensitive
+    )
+    for idx in reversed(range(len(messages))):
+        message = messages[idx]
         if message.role != "assistant" or not isinstance(message.payload, dict):
             continue
         if message.payload.get("confirmed_card_id") == cid_str or (
             message.payload.get("cancelled_card_id") == cid_str
         ):
             raise HTTPException(409, tr("该确认卡已处理，请勿重复操作"))
-        if scope_shrank(
-            message.payload.get("scope"), current, legacy_sensitive=legacy_sensitive
-        ) or _projects_lost(db, principal, message.payload, current):
+        if (
+            scope_shrank(
+                message.payload.get("scope"), current, legacy_sensitive=legacy_sensitive
+            )
+            or idx in lost
+        ):
             continue
         raw_pl = message.payload.get("plan_patch_payloads")
         if isinstance(raw_pl, dict) and isinstance(
