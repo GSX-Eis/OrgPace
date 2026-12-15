@@ -92,18 +92,18 @@ def _cap(db: Session, oid: UUID, eid: UUID, s: str, pv: Any = None) -> None:
 
 
 @pytest.fixture(scope="module")
-def env(db: Session) -> Generator[_Env]:
+def env() -> Generator[_Env]:
     e = _Env()
-    with Session(engine) as seed_db:
-        ex_uids = set(seed_db.exec(select(User.id)).all())
+    with Session(engine) as db:
+        ex_uids = set(db.exec(select(User.id)).all())
         for oid, sl, nm in ((e.oid, "cp", "CollabPatch"), (e.foid, "pf", "Foreign")):
-            seed_db.add(om.Organization(id=oid, slug=f"{sl}-{oid.hex[:6]}", name=nm))
-        seed_db.flush()
+            db.add(om.Organization(id=oid, slug=f"{sl}-{oid.hex[:6]}", name=nm))
+        db.flush()
         D = om.Department
         for did, nm in ((e.da, "A"), (e.db_, "B")):
-            seed_db.add(D(org_id=e.oid, id=did, name=nm))
-        seed_db.add(df := D(org_id=e.foid, name="ForeignDept"))
-        seed_db.flush()
+            db.add(D(org_id=e.oid, id=did, name=nm))
+        db.add(df := D(org_id=e.foid, name="ForeignDept"))
+        db.flush()
         A, M = om.Role.ORG_ADMIN, om.Role.DEPT_MANAGER
         for k, oid, did, nm, rg in (
             ("admin", e.oid, e.da, "管理员甲", (A, None)),
@@ -114,14 +114,14 @@ def env(db: Session) -> Generator[_Env]:
             ("emp_b2", e.oid, e.db_, "跨部员工庚", None),
             ("foreign", e.foid, df.id, "外租户辛", (A, None)),
         ):
-            e.refs[k] = _emp(seed_db, oid, did, nm, rg)
+            e.refs[k] = _emp(db, oid, did, nm, rg)
         u0, uf = e.refs["admin"][0], e.refs["foreign"][0]
         for oid, uid in ((e.oid, u0), (e.foid, uf)):
-            seed_db.add(CS(org_id=oid, enabled=True, updated_by_user_id=uid))
+            db.add(CS(org_id=oid, enabled=True, updated_by_user_id=uid))
 
         def m(cls: type[Any], cols: str, *vals: Any) -> Any:
             row = cls(org_id=e.oid, **dict(zip(cols.split(), vals, strict=True)))
-            seed_db.add(row)
+            db.add(row)
             return row
 
         CSV, CD = capm.CapabilitySchemaVersion, capm.CapabilityDefinition
@@ -129,18 +129,18 @@ def env(db: Session) -> Generator[_Env]:
         ow_u, ea_u = e.refs["owner"][0], e.refs["emp_a"][0]
         gc = "id title target_start target_end status owner_user_id"
         m(cm.CollabGoal, gc, e.gid, "联调", W1, W2_E, cm.GoalStatus.ACTIVE, ow_u)
-        seed_db.flush()
+        db.flush()
         lv = [{"key": k, "label": k, "description": k} for k in ("junior", "routine")]
         cdc = "schema_version_id key name level_rubric"
         cd = m(CD, cdc, sv.id, "backend", "B", {"levels": lv})
         wc = "id goal_id title window_start window_end allocation_percent"
         m(cm.CollabWork, wc, e.w1, e.gid, "底座", W1, W1_E, 30)
         m(cm.CollabWork, wc, e.w2, e.gid, "联调", W2, W2_E, 40)
-        seed_db.flush()
+        db.flush()
         cwc = "employee_id week_start other_percent confirmed_by_user_id"
         for k in ("emp_a", "emp_b1", "emp_b2"):
             if k != "emp_a":
-                _cap(seed_db, e.oid, e.refs[k][1], "jira", (sv.id, cd.id))
+                _cap(db, e.oid, e.refs[k][1], "jira", (sv.id, cd.id))
             for ws in (W1, W2):
                 m(cap.CapacityWeek, cwc, e.refs[k][1], ws, 20, u0)
         rk, dk = cm.RelationKind.WORK_DEPENDENCY, cm.DependencyKind.FINISH_TO_START
@@ -170,20 +170,19 @@ def env(db: Session) -> Generator[_Env]:
             (e.p_exp, e.gid, PK.ADJUST, PS.PENDING, None, c10, ow_u, to),
         ):
             m(cm.CollabPatch, f"{p1} {p2} hold_expires_at", *row)
-        seed_db.flush()
+        db.flush()
         ac = "patch_id approver_user_id subject_employee_id approval_role decision reason"
         b1u, mbu = e.refs["emp_b1"][0], e.refs["mgr_b"][0]
         m(CPA, ac, e.p_rej, b1u, b1, AR.SELF_CONSENT, AD.REJECTED, "个人家庭原因")
         m(CPA, ac, e.p_mrej, mbu, b1, AR.MANAGER_OF_PERSON, AD.REJECTED, "排期冲突")
-        seed_db.commit()
+        db.commit()
     try:
         yield e
     finally:
-        db.rollback()  # release row locks held by the session-scoped db fixture
-        with Session(engine) as cleanup_db:
-            delete_test_organization(cleanup_db, e.oid, e.foid)
-            cleanup_new_users(cleanup_db, ex_uids)
-            cleanup_db.commit()
+        with Session(engine) as db:
+            delete_test_organization(db, e.oid, e.foid)
+            cleanup_new_users(db, ex_uids)
+            db.commit()
 
 
 @pytest.fixture(autouse=True)
