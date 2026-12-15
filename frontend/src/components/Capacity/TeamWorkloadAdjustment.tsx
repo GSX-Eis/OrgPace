@@ -12,6 +12,7 @@ import { formatDate } from "@/i18n/format"
 import { overlaps, parseIsoDateUtc, weekdaysIso, weekRange } from "./dateUtils"
 import { invalidateWorkloadMutation } from "./queries"
 import { weekLabel } from "./shared"
+import { computeAdjustmentOverLimit } from "./workloadMatrixHelpers"
 
 const WEEKDAY_KEYS = ["mon", "tue", "wed", "thu", "fri"] as const
 
@@ -112,6 +113,13 @@ export function Adjustment({
   )
   const sep = t("capacity.common.listSeparator")
   const semi = t("capacity.common.semicolonSeparator")
+  const overLimit = useMemo(
+    () =>
+      percent === ""
+        ? { overLimit: false, maxTotal: 0, overWeeks: [] as string[] }
+        : computeAdjustmentOverLimit(workload, start, end, Number(percent)),
+    [workload, start, end, percent],
+  )
   const save = useMutation({
     mutationFn: () =>
       CapacityService.setCapacityWeeks({
@@ -147,6 +155,7 @@ export function Adjustment({
       className="space-y-4"
       onSubmit={(event) => {
         event.preventDefault()
+        if (overLimit.overLimit) return
         if (!isSingleWeek && leaveModified) {
           setDateError(t("capacity.team.crossWeekError"))
           return
@@ -381,8 +390,22 @@ export function Adjustment({
             {dateError}
           </div>
         )}
+        {overLimit.overLimit && (
+          <div
+            role="alert"
+            data-testid="adjustment-over-limit-alert"
+            className="rounded-lg border border-red-500/50 bg-red-500/10 p-3 text-xs text-red-700 dark:text-red-300"
+          >
+            <p className="font-semibold">
+              {t("capacity.team.overLimitHardLockTitle", {
+                percent: Math.round(overLimit.maxTotal),
+              })}
+            </p>
+            <p className="mt-1">{t("capacity.team.overLimitHardLockHint")}</p>
+          </div>
+        )}
         <SetupError error={save.error} />
-        <Button type="submit">
+        <Button type="submit" disabled={overLimit.overLimit}>
           {save.isPending
             ? t("capacity.common.saving")
             : t("capacity.team.confirmSettingsBtn")}

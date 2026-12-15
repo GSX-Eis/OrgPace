@@ -4,19 +4,36 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query"
+import { Link } from "@tanstack/react-router"
 import {
   ChevronLeft,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Lock,
   RefreshCw,
   SlidersHorizontal,
 } from "lucide-react"
 import { useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { CapacityService, type WorkloadPublic } from "@/client"
+import {
+  CapacityService,
+  type RedactedDepartmentSummary,
+  type WorkloadPublic,
+} from "@/client"
 import { HelpTip, SideDrawer } from "@/components/Common/WorkbenchPrimitives"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import { SetupError } from "@/components/Setup/SetupError"
 import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
 import {
   Select,
@@ -43,11 +60,20 @@ import {
 } from "./TeamWorkloadCarryOver"
 import {
   TeamWorkloadGantt,
+  TeamWorkloadRingLegend,
   WorkloadDetails,
   WorkloadLegend,
   type WorkloadSelection,
 } from "./TeamWorkloadGantt"
 import { Unavailability } from "./UnavailabilityPanel"
+import {
+  buildDepartmentGroups,
+  filterDepartmentGroups,
+  formatDepartmentPath,
+  isWeekOverLimit,
+  resolveFocusWeek,
+  type TeamQuickFilter,
+} from "./workloadMatrixHelpers"
 
 type WorkloadDialog =
   | { mode: "details"; selection: WorkloadSelection }
@@ -68,6 +94,20 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
   const defaultAllocationCapPercent =
     settings.data?.default_allocation_cap_percent ?? 70
   const [department, setDepartment] = useState("all")
+  const [quickFilter, setQuickFilter] = useState<TeamQuickFilter>("all")
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
+    () => new Set(),
+  )
+  const [selectedEmployeeIds, setSelectedEmployeeIds] = useState<Set<string>>(
+    () => new Set(),
+  )
+  const [appliedCarryOver, setAppliedCarryOver] = useState<
+    Map<string, { week: string; percent: number }>
+  >(() => new Map())
+  const [redactedNoticeDept, setRedactedNoticeDept] =
+    useState<RedactedDepartmentSummary | null>(null)
+  const [borrowDept, setBorrowDept] =
+    useState<RedactedDepartmentSummary | null>(null)
   const [offset, setOffset] = useState(0)
   const [dialog, setDialog] = useState<WorkloadDialog | null>(null)
   const [carryMessage, setCarryMessage] = useState<string | null>(null)
@@ -80,7 +120,7 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
         path: { org_id: orgId },
         query: { from_week, weeks: 8 },
       })
-    ).data.data
+    ).data
   const current = useQuery({
     queryKey: capacityKeys.workloadTeam(orgId),
     queryFn: () => list(),
@@ -89,13 +129,27 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
   const canRefreshForecasts = isAdmin || !!managedDepartmentIds.length
   const isCarryOverMutating =
     useIsMutating({ mutationKey: carryOverMutationKey(orgId) }) > 0
-  const currentWeek = current.data?.[0]?.weeks[0]?.week_start
+  const currentRows = current.data?.data ?? []
+  const currentWeek = currentRows[0]?.weeks[0]?.week_start
   const fromWeek =
     currentWeek && offset ? addWeeks(currentWeek, offset) : undefined
   const shifted = useQuery({
     queryKey: capacityKeys.workloadTeam(orgId, fromWeek),
     queryFn: () => list(fromWeek),
     enabled: !!fromWeek,
+  })
+  const carryOverPreview = useQuery({
+    queryKey: capacityKeys.carryOverPreview(orgId, department),
+    enabled: canCarryOver,
+    queryFn: async () =>
+      (
+        await CapacityService.previewCapacityCarryOver({
+          path: { org_id: orgId },
+          query: {
+            department_id: department === "all" ? undefined : department,
+          },
+        })
+      ).data,
   })
 
   const refreshForecast = useMutation({
@@ -136,24 +190,63 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
   })
 
   const chart = fromWeek ? shifted : current
+  const chartRows = chart.data?.data ?? []
+  const redactedDepartments = chart.data?.redacted_department_summaries ?? []
+  const planItems = carryOverPreview.data?.items ?? []
+  const planByEmployee = useMemo(
+    () => new Map(planItems.map((item) => [item.employee_id, item])),
+    [planItems],
+  )
   const departments = useMemo(
     () =>
       new Map(
-        (current.data ?? []).flatMap((row) =>
+        currentRows.flatMap((row) =>
           row.department_id && row.department_name
             ? [[row.department_id, row.department_name] as const]
             : [],
         ),
       ),
-    [current.data],
+    [currentRows],
   )
   const visibleRows = useMemo(
     () =>
-      (chart.data ?? []).filter(
+      chartRows.filter(
         (row) => department === "all" || row.department_id === department,
       ),
-    [chart.data, department],
+    [chartRows, department],
   )
+  const focusWeek = useMemo(
+    () => resolveFocusWeek(visibleRows, planItems),
+    [visibleRows, planItems],
+  )
+  const allGroups = useMemo(
+    () =>
+      buildDepartmentGroups(visibleRows, {
+        focusWeek,
+        planByEmployee,
+        unassignedLabel: t("capacity.gantt.unassignedDept"),
+      }),
+    [visibleRows, focusWeek, planByEmployee, t],
+  )
+  const filteredGroups = useMemo(
+    () =>
+      filterDepartmentGroups(allGroups, quickFilter, {
+        focusWeek,
+        planByEmployee,
+      }),
+    [allGroups, quickFilter, focusWeek, planByEmployee],
+  )
+  const overloadTotal = useMemo(
+    () => allGroups.reduce((sum, g) => sum + g.overloadCount, 0),
+    [allGroups],
+  )
+  const selectedPlanItems = useMemo(
+    () => planItems.filter((item) => selectedEmployeeIds.has(item.employee_id)),
+    [planItems, selectedEmployeeIds],
+  )
+  const allCollapsed =
+    filteredGroups.length > 0 &&
+    filteredGroups.every((g) => collapsedGroups.has(g.key))
   const selected = dialog?.mode === "details" ? dialog.selection : dialog
   const selectedEmployeeId = selected?.row.employee_id
   const selectedRow = useMemo(
@@ -323,13 +416,93 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
             {canCarryOver && (
               <TeamWorkloadCarryOverControls
                 orgId={orgId}
-                department={department}
+                planItems={planItems}
+                selectedPlanItems={selectedPlanItems}
+                reversibleCount={carryOverPreview.data?.reversible_count ?? 0}
+                latestBatch={carryOverPreview.data?.latest_batch ?? null}
+                isFetching={carryOverPreview.isFetching}
+                onClearSelection={() => setSelectedEmployeeIds(new Set())}
+                onCommitted={(items) => {
+                  setSelectedEmployeeIds(new Set())
+                  setAppliedCarryOver((prev) => {
+                    const next = new Map(prev)
+                    for (const item of items) {
+                      next.set(item.employee_id, {
+                        week: item.target_week_start,
+                        percent: item.other_percent,
+                      })
+                    }
+                    return next
+                  })
+                }}
+                onReverted={() => setAppliedCarryOver(new Map())}
                 onBeforeOpen={() => setDialog(null)}
                 onMessage={setCarryMessage}
               />
             )}
           </div>
         )}
+      </div>
+      <div
+        data-testid="team-workload-filter-bar"
+        className="flex flex-wrap items-center justify-between gap-2 border-surface-border border-b bg-muted/20 px-3 py-2"
+      >
+        <fieldset
+          aria-label={t("capacity.team.quickFilterAria")}
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          {(
+            [
+              ["all", t("capacity.team.filterAllGroups")],
+              [
+                "overload",
+                t("capacity.team.filterOverload", { count: overloadTotal }),
+              ],
+              [
+                "carryover",
+                t("capacity.team.filterCarryOver", { count: planItems.length }),
+              ],
+            ] as const
+          ).map(([key, label]) => (
+            <Button
+              key={key}
+              type="button"
+              size="sm"
+              variant={quickFilter === key ? "default" : "outline"}
+              aria-pressed={quickFilter === key}
+              onClick={() => {
+                setQuickFilter(key)
+                if (key !== "all") setCollapsedGroups(new Set())
+              }}
+            >
+              {label}
+            </Button>
+          ))}
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() =>
+              setCollapsedGroups(
+                allCollapsed
+                  ? new Set()
+                  : new Set(filteredGroups.map((g) => g.key)),
+              )
+            }
+          >
+            {allCollapsed ? (
+              <ChevronsUpDown className="size-3.5" aria-hidden="true" />
+            ) : (
+              <ChevronsDownUp className="size-3.5" aria-hidden="true" />
+            )}
+            <span>
+              {allCollapsed
+                ? t("capacity.team.expandAllGroups")
+                : t("capacity.team.collapseAllGroups")}
+            </span>
+          </Button>
+        </fieldset>
+        <TeamWorkloadRingLegend />
       </div>
       {carryMessage && (
         <div className="border-surface-border border-b bg-muted/40 px-3 py-2 text-xs">
@@ -343,7 +516,32 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
           <ProfileError retry={() => chart.refetch()} />
         ) : (
           <TeamWorkloadGantt
-            rows={visibleRows}
+            groups={filteredGroups}
+            redactedDepartments={
+              department === "all" ? redactedDepartments : []
+            }
+            collapsedGroups={collapsedGroups}
+            onToggleGroup={(key) =>
+              setCollapsedGroups((prev) => {
+                const next = new Set(prev)
+                if (next.has(key)) next.delete(key)
+                else next.add(key)
+                return next
+              })
+            }
+            canEdit={canEdit}
+            planByEmployee={planByEmployee}
+            selectedEmployeeIds={selectedEmployeeIds}
+            onToggleEmployee={(id, checked) =>
+              setSelectedEmployeeIds((prev) => {
+                const next = new Set(prev)
+                if (checked) next.add(id)
+                else next.delete(id)
+                return next
+              })
+            }
+            appliedCarryOver={appliedCarryOver}
+            focusWeek={focusWeek}
             current={currentWeek ?? ""}
             actions={actions}
             activeEmployee={selectedRow?.employee_id}
@@ -352,6 +550,8 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
             onSelect={(selection, opener) =>
               openDialog({ mode: "details", selection }, opener)
             }
+            onOpenRedactedNotice={setRedactedNoticeDept}
+            onOpenCrossDeptBorrow={setBorrowDept}
           />
         )}
       </div>
@@ -385,6 +585,27 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
           >
             {dialog.mode === "details" && (
               <>
+                {(() => {
+                  const selectedWeekLoad = selectedRow.weeks.find(
+                    (w) => w.week_start === dialog.selection.week,
+                  )
+                  return (
+                    selectedWeekLoad &&
+                    isWeekOverLimit(selectedWeekLoad) && (
+                      <div
+                        role="alert"
+                        className="rounded-md border border-red-500/40 bg-red-500/10 p-2.5 text-xs text-red-700 dark:text-red-300"
+                      >
+                        <p className="font-semibold">
+                          {t("capacity.team.cellOverLimitAlertTitle")}
+                        </p>
+                        <p className="mt-1">
+                          {t("capacity.team.overLimitHardLockHint")}
+                        </p>
+                      </div>
+                    )
+                  )
+                })()}
                 <WorkloadDetails
                   selection={{ ...dialog.selection, row: selectedRow }}
                   defaultAllocationCapPercent={defaultAllocationCapPercent}
@@ -512,6 +733,81 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
           </div>
         )}
       </SideDrawer>
+      <Dialog
+        open={!!redactedNoticeDept}
+        onOpenChange={(open) => {
+          if (!open) setRedactedNoticeDept(null)
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Lock className="size-4" aria-hidden="true" />
+              {redactedNoticeDept &&
+                formatDepartmentPath(
+                  redactedNoticeDept.department_path,
+                  redactedNoticeDept.department_name,
+                  t("capacity.gantt.unassignedDept"),
+                )}
+            </DialogTitle>
+            <DialogDescription>
+              {t("capacity.team.redactedNoticeDesc")}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button variant="outline">{t("capacity.common.cancel")}</Button>
+            </DialogClose>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={!!borrowDept}
+        onOpenChange={(open) => {
+          if (!open) setBorrowDept(null)
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {t("capacity.team.borrowDialogTitle", {
+                dept: borrowDept
+                  ? formatDepartmentPath(
+                      borrowDept.department_path,
+                      borrowDept.department_name,
+                      t("capacity.gantt.unassignedDept"),
+                    )
+                  : "",
+              })}
+            </DialogTitle>
+            <DialogDescription>
+              {t("capacity.team.borrowDialogDesc")}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 rounded-md border bg-muted/30 p-3 text-xs">
+            <p className="font-semibold">
+              {t("capacity.team.borrowDualSignTitle")}
+            </p>
+            <ul className="list-disc space-y-1 pl-4 text-muted-foreground">
+              <li>{t("capacity.team.borrowDualSignManager")}</li>
+              <li>{t("capacity.team.borrowDualSignSelf")}</li>
+            </ul>
+            <p className="font-medium text-amber-800 dark:text-amber-300">
+              {t("capacity.team.borrowSingleSignBlocked")}
+            </p>
+          </div>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button variant="outline">{t("capacity.common.cancel")}</Button>
+            </DialogClose>
+            <Button asChild onClick={() => setBorrowDept(null)}>
+              <Link to="/plan/schedule">
+                {t("capacity.team.goToBorrowFlow")}
+              </Link>
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <SideDrawer
         open={policyDrawerOpen}
         onOpenChange={setPolicyDrawerOpen}

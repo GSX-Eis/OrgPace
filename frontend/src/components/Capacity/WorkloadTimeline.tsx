@@ -32,6 +32,8 @@ import {
   useTaskSegments,
   type WorkloadSelection,
 } from "./WorkloadGanttShared"
+import { WorkloadRingBadge } from "./WorkloadRingBadge"
+import { resolveWeekRingState } from "./workloadMatrixHelpers"
 
 function otherWork(week: WeekLoad) {
   return week.other_percent === null
@@ -61,29 +63,38 @@ export function CurrentWeekLine({
 export function WeekHeader({
   weeks,
   current,
+  targetWeek,
 }: {
   weeks: WeekLoad[]
   current: string
+  targetWeek?: string
 }) {
   const { t } = useTranslation()
   return (
     <div className="grid grid-cols-8 border-b bg-muted/60">
-      {weeks.map(({ week_start }) => (
-        <div
-          key={week_start}
-          className={cn(
-            "flex items-center justify-between gap-1 border-r px-2.5 py-2 text-xs font-medium last:border-r-0",
-            week_start === current && "bg-primary/10 text-primary",
-          )}
-        >
-          <time dateTime={week_start}>{weekLabel(week_start)}</time>
-          {week_start === current && (
-            <span className="font-semibold">
-              {t("capacity.gantt.thisWeek")}
-            </span>
-          )}
-        </div>
-      ))}
+      {weeks.map(({ week_start }) => {
+        const isCurrent = week_start === current
+        const isTarget = !!targetWeek && week_start === targetWeek
+        return (
+          <div
+            key={week_start}
+            className={cn(
+              "flex items-center justify-between gap-1 border-r px-2.5 py-2 text-xs font-medium last:border-r-0",
+              isTarget &&
+                !isCurrent &&
+                "bg-amber-50 text-amber-900 dark:bg-amber-950/40 dark:text-amber-200",
+              isCurrent && "bg-primary/10 text-primary",
+            )}
+          >
+            <time dateTime={week_start}>{weekLabel(week_start)}</time>
+            {isCurrent && (
+              <span className="font-semibold">
+                {t("capacity.gantt.thisWeek")}
+              </span>
+            )}
+          </div>
+        )
+      })}
     </div>
   )
 }
@@ -108,11 +119,15 @@ export function Timeline({
   row,
   activeWeek,
   defaultAllocationCapPercent = 70,
+  carryOverPreview,
+  carryOverApplied,
   onSelect,
 }: {
   row: WorkloadPublic
   activeWeek?: string
   defaultAllocationCapPercent?: number
+  carryOverPreview?: { week: string; percent: number }
+  carryOverApplied?: { week: string; percent: number }
   onSelect: (selection: WorkloadSelection, opener: HTMLButtonElement) => void
 }) {
   const { t } = useTranslation()
@@ -232,14 +247,56 @@ export function Timeline({
                 )
               }
             >
-              <span
-                className={cn(
-                  "block font-semibold tabular-nums",
-                  band === "overloaded" && "text-red-700 dark:text-red-300",
-                )}
-              >
-                {label}
-              </span>
+              <div className="flex flex-col items-center">
+                {(() => {
+                  const isPreview =
+                    !!carryOverPreview &&
+                    carryOverPreview.week === week.week_start &&
+                    week.status !== "confirmed"
+                  const isApplied =
+                    !!carryOverApplied &&
+                    carryOverApplied.week === week.week_start
+                  const previewTotal = isPreview
+                    ? carryOverPreview.percent + week.platform_percent
+                    : null
+                  const confirmedTotal =
+                    week.status === "confirmed" ? occupiedPercent(week) : null
+                  return (
+                    <WorkloadRingBadge
+                      size={38}
+                      percent={isPreview ? previewTotal : confirmedTotal}
+                      holdPercent={week.hold_percent ?? 0}
+                      loadState={
+                        isPreview ? "unconfirmed" : resolveWeekRingState(week)
+                      }
+                      previewLabel={
+                        isPreview && previewTotal != null
+                          ? t("capacity.team.ringPreviewLabel", {
+                              percent: Math.round(previewTotal),
+                            })
+                          : undefined
+                      }
+                      appliedLabel={
+                        isApplied && confirmedTotal != null
+                          ? t("capacity.team.ringAppliedLabel", {
+                              percent: Math.round(confirmedTotal),
+                            })
+                          : undefined
+                      }
+                    />
+                  )
+                })()}
+              </div>
+              {week.status !== "unconfirmed" && (
+                <span
+                  className={cn(
+                    "mt-0.5 block font-semibold tabular-nums",
+                    band === "overloaded" && "text-red-700 dark:text-red-300",
+                  )}
+                >
+                  {label}
+                </span>
+              )}
               {forecast && forecastTag && forecastTotal !== null && (
                 <>
                   <span className="mt-0.5 inline-block rounded border border-sky-500/40 bg-sky-500/10 px-1 text-[11px] font-medium text-sky-900 dark:text-sky-200">
