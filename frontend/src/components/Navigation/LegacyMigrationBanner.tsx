@@ -5,31 +5,33 @@ import { useTranslation } from "react-i18next"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard"
+import { useOrg } from "@/hooks/useOrg"
 import {
-  findLegacyAdminRedirect,
   LEGACY_ADMIN_SUNSET_DATE,
+  resolveLegacyMigrationLink,
 } from "@/lib/legacyAdminRedirects"
 
 export function LegacyMigrationBanner() {
   const { t } = useTranslation()
+  const { roles } = useOrg()
   const { pathname, searchStr, state } = useLocation()
   const migratedFrom = state.migratedFrom
-  const entry = migratedFrom ? findLegacyAdminRedirect(migratedFrom) : undefined
-  const canonicalPath = entry?.canonicalPath.includes("$")
-    ? entry.canonicalPath
-    : `${pathname}${searchStr}`
-  const key = migratedFrom ? `${migratedFrom}=>${canonicalPath}` : ""
   const [dismissedKey, setDismissedKey] = useState<string | null>(null)
   const [copiedText, copy] = useCopyToClipboard()
   const [copyFailedKey, setCopyFailedKey] = useState<string | null>(null)
-  if (!migratedFrom || dismissedKey === key) return null
+  if (!migratedFrom) return null
 
-  const isAdminSpace =
-    (entry?.space ?? (pathname.startsWith("/admin/") ? "admin" : "daily")) ===
-    "admin"
-  const href =
-    typeof window !== "undefined" ? window.location.href : canonicalPath
-  const copied = copiedText === href
+  const resolved = resolveLegacyMigrationLink({
+    migratedFrom,
+    pathname,
+    searchStr,
+    origin: typeof window !== "undefined" ? window.location.origin : "",
+    isAdmin: roles.includes("org_admin"),
+  })
+  const key = `${migratedFrom}=>${resolved.displayCanonicalPath}`
+  if (dismissedKey === key) return null
+
+  const copied = copiedText === resolved.copyHref
   const CopyIcon = copied ? Check : Copy
 
   return (
@@ -43,13 +45,13 @@ export function LegacyMigrationBanner() {
           variant="outline"
           data-testid="legacy-migration-space"
           className={
-            isAdminSpace
+            resolved.space === "admin"
               ? "border-amber-600/40 bg-amber-500/15 text-amber-800 dark:text-amber-200"
               : "border-primary/30 bg-primary/10 text-primary"
           }
         >
           {t(
-            isAdminSpace
+            resolved.space === "admin"
               ? "people.legacyMigration.spaceAdmin"
               : "people.legacyMigration.spaceDaily",
           )}
@@ -60,7 +62,7 @@ export function LegacyMigrationBanner() {
         >
           <span>{migratedFrom}</span>
           <ArrowRight className="size-3 shrink-0" aria-hidden="true" />
-          <span className="font-semibold">{canonicalPath}</span>
+          <span className="font-semibold">{resolved.displayCanonicalPath}</span>
         </span>
         <span className="text-muted-foreground">
           {t("people.legacyMigration.sunsetNotice", {
@@ -72,8 +74,16 @@ export function LegacyMigrationBanner() {
             data-testid="legacy-migration-copy-fallback"
             className="text-amber-800 dark:text-amber-200"
           >
-            {t("people.legacyMigration.copyFailed")}{" "}
-            <code className="font-mono underline">{href}</code>
+            {resolved.fallbackDisplayHref ? (
+              <>
+                {t("people.legacyMigration.copyFailed")}{" "}
+                <code className="font-mono underline">
+                  {resolved.fallbackDisplayHref}
+                </code>
+              </>
+            ) : (
+              t("people.legacyMigration.copyFailedAddressBar")
+            )}
           </span>
         )}
       </div>
@@ -84,7 +94,7 @@ export function LegacyMigrationBanner() {
           size="sm"
           className="h-7 gap-1 px-2 text-xs"
           onClick={async () =>
-            setCopyFailedKey((await copy(href)) ? null : key)
+            setCopyFailedKey((await copy(resolved.copyHref)) ? null : key)
           }
         >
           <CopyIcon className="size-3.5" aria-hidden="true" />

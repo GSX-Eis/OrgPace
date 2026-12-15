@@ -266,6 +266,7 @@
     "copyLink": "Copy new link",
     "copied": "Copied",
     "copyFailed": "Automatic copy is unavailable. Please copy manually:",
+    "copyFailedAddressBar": "Automatic copy is unavailable. Please copy the link from the browser address bar.",
     "sunsetNotice": "Legacy bookmark compatibility remains until {{date}}. Please update your bookmark.",
     "dismiss": "Dismiss migration notice"
   }

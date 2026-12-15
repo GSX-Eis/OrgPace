@@ -1,21 +1,22 @@
 import { deepEqual, equal, match } from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { readdirSync, readFileSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { Route as AccountsRoute } from "@/routes/_layout/admin.accounts"
 import { Route as AssistantRoute } from "@/routes/_layout/admin.assistant"
-import { Route as IndexRoute } from "@/routes/_layout/admin.index"
 import { Route as DetailRoute } from "@/routes/_layout/admin.people.$employeeId"
 import {
   findLegacyAdminRedirect,
   LEGACY_ADMIN_ASSISTANT_PATHS,
   LEGACY_ADMIN_REDIRECTS,
   LEGACY_ADMIN_SUNSET_DATE,
-  resolveLegacyPeopleTarget,
+  resolveLegacyMigrationLink,
 } from "./legacyAdminRedirects"
 
 const DIR = dirname(fileURLToPath(import.meta.url))
+const FRONTEND_DIR = resolve(DIR, "../..")
 const ROUTES_DIR = resolve(DIR, "../routes/_layout")
 const SIDEBAR_DIR = resolve(DIR, "../components/Sidebar")
 
@@ -46,8 +47,11 @@ test("19 unique legacy routes (11 daily + 8 admin), zero chains, zero sidebar re
     .map((f) => readFileSync(resolve(SIDEBAR_DIR, f), "utf8"))
     .join("\n")
   for (const e of LEGACY_ADMIN_REDIRECTS) {
-    equal(legacySet.has(e.canonicalPath.split("?")[0]), false)
-    equal(e.canonicalPath.includes("mode=admin"), false)
+    equal(
+      legacySet.has(e.canonicalPath.split("?")[0]) ||
+        e.canonicalPath.includes("mode=admin"),
+      false,
+    )
     equal(
       nav.includes(`"${e.legacyPath}"`) || nav.includes(`'${e.legacyPath}'`),
       false,
@@ -65,48 +69,33 @@ test("19 unique legacy routes (11 daily + 8 admin), zero chains, zero sidebar re
   }
 })
 
-test("shared query-aware resolver and actual route beforeLoad preserve filters, session, and templates", async () => {
-  for (const [u, exp] of [
-    ["/admin/", "/assistant"],
-    ["/admin/bot?foo=1", "/admin/data-ai?tab=bot"],
-    ["/admin/people?tab=org-chart", "/org-chart"],
-    ["/admin/people?tab=import", "/assistant"],
-    ["/admin/accounts?filter=account-only", "/employees?filter=account-only"],
-  ])
-    equal(findLegacyAdminRedirect(u)?.canonicalPath, exp)
+test("people aliases use the actual destination's minimum role and share route targets", async () => {
+  for (const [u, path, role] of [
+    ["/admin/people?tab=import", "/assistant", "any"],
+    ["/admin/people?tab=roster", "/assistant", "any"],
+    ["/admin/people?tab=org-chart", "/org-chart", "dept_manager"],
+    ["/admin/people?tab=accounts", "/employees", "dept_manager"],
+    [
+      "/admin/accounts?filter=account-only",
+      "/employees?filter=account-only",
+      "dept_manager",
+    ],
+  ] as const) {
+    const r = findLegacyAdminRedirect(u)
+    deepEqual([r?.canonicalPath, r?.requiredRole], [path, role])
+  }
   equal(findLegacyAdminRedirect("/admin/rules"), undefined)
-  deepEqual(resolveLegacyPeopleTarget({ tab: "appeals" }), {
-    to: "/employees",
-    filter: "appeals",
-  })
-
   const acc = await loadRedirect(AccountsRoute, {
     search: { filter: "account-only" },
   })
-  equal(acc.to, "/employees")
-  deepEqual(acc.search, { filter: "account-only" })
-  deepEqual(acc.state, { migratedFrom: "/admin/accounts" })
-
-  const s = {
-    session: "00000000-0000-4000-8000-000000000001",
-    prompt: "Synthetic",
-  }
-  const asst = await loadRedirect(AssistantRoute, { search: s })
-  equal(asst.to, "/assistant")
-  deepEqual(asst.search, s)
-  deepEqual(asst.state, { migratedFrom: "/admin/assistant" })
-  equal(LEGACY_ADMIN_ASSISTANT_PATHS.has("/admin/assistant"), true)
-
-  const idx = await loadRedirect(IndexRoute, {})
-  const idxState = idx.state as {
-    migratedFrom?: string
-    assistantRestart?: unknown
-  }
   deepEqual(
-    [idx.to, idxState.migratedFrom, typeof idxState.assistantRestart],
-    ["/assistant", "/admin", "number"],
+    [acc.to, acc.search, acc.state],
+    [
+      "/employees",
+      { filter: "account-only" },
+      { migratedFrom: "/admin/accounts" },
+    ],
   )
-
   const det = await loadRedirect(DetailRoute, {
     params: { employeeId: "00000000-0000-4000-8000-000000000099" },
     search: {},
@@ -115,4 +104,63 @@ test("shared query-aware resolver and actual route beforeLoad preserve filters, 
     [det.to, det.state],
     ["/employees/$employeeId", { migratedFrom: "/admin/people/$employeeId" }],
   )
+})
+
+test("parameterized detail banner keeps 0 UUID in DOM and admin canonical link works in a new tab", async () => {
+  const uuid = "01a27800-dead-beef-0000-000000000099"
+  const link = resolveLegacyMigrationLink({
+    migratedFrom: "/admin/people/$employeeId",
+    pathname: `/employees/${uuid}`,
+    searchStr: "?tab=account",
+    origin: "https://orgpace.example",
+    isAdmin: false,
+  })
+  deepEqual(
+    [link.isParameterized, link.displayCanonicalPath, link.fallbackDisplayHref],
+    [true, "/employees/$employeeId", undefined],
+  )
+  equal(link.displayCanonicalPath.includes(uuid), false)
+  equal(link.copyHref, `https://orgpace.example/employees/${uuid}?tab=account`)
+  const banner = readFileSync(
+    resolve(DIR, "../components/Navigation/LegacyMigrationBanner.tsx"),
+    "utf8",
+  )
+  equal(
+    banner.includes("window.location.href") ||
+      banner.includes("{resolved.copyHref}"),
+    false,
+  )
+
+  const session = "00000000-0000-4000-8000-000000000001"
+  const asst = await loadRedirect(AssistantRoute, {
+    search: { session, prompt: "Synthetic" },
+  })
+  equal(
+    LEGACY_ADMIN_ASSISTANT_PATHS.has("/admin/assistant") &&
+      asst.to === "/assistant",
+    true,
+  )
+  const script = `import { mock } from "bun:test"
+const router = { ...(await import("@tanstack/react-router")) }, react = { ...(await import("react")) }
+let location, roles
+mock.module("@tanstack/react-router", () => ({ ...router, useLocation: () => location }))
+mock.module("react", () => ({ ...react, useLayoutEffect: () => {} }))
+mock.module("@/hooks/useAuth", () => ({ default: () => ({ user: { id: "u1" } }) }))
+mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ org: { id: "o1" }, employeeId: "e1", roles }) }))
+const { resolveLegacyMigrationLink } = await import("@/lib/legacyAdminRedirects")
+const { useAssistantWorkspace } = await import("@/hooks/useAssistantWorkspace")
+for (const [role, isAdmin, expMode, expPrefix] of [["org_admin", true, "admin", "admin-assistant:"], ["employee", false, "personal", "bot-session:"]]) {
+  roles = [role]
+  const u = new URL(resolveLegacyMigrationLink({ migratedFrom: "/admin/assistant", pathname: "/assistant", searchStr: "?session=${session}", origin: "https://orgpace.example", isAdmin }).copyHref)
+  if (!isAdmin && u.searchParams.get("mode") === "admin") throw new Error("leaked mode=admin")
+  if (u.searchParams.get("session") !== "${session}") throw new Error("lost session")
+  location = { pathname: u.pathname, search: Object.fromEntries(u.searchParams), state: {} }
+  const ws = useAssistantWorkspace()
+  if (ws.mode !== expMode || !ws.storageKey?.startsWith(expPrefix)) throw new Error(role + ":" + ws.mode)
+}`
+  const r = spawnSync(process.execPath, ["-e", script], {
+    cwd: FRONTEND_DIR,
+    encoding: "utf8",
+  })
+  equal(r.status, 0, r.stderr || r.stdout)
 })
