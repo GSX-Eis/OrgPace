@@ -1669,23 +1669,47 @@ def test_publish_all_or_nothing_external_owner_gate_nere2750(
     b1, b2 = env.eid["emp_b1"], env.eid["emp_b2"]
     with _pub_ctx(env, client, db) as (
         pids,
-        _p,
+        post,
         get,
         _i,
         _d,
         dec,
-        pub_aon,
+        _pub_aon,
         by_w,
         c_goal,
         p_goal,
         wk,
     ):
         ext, g = c_goal("owner", "外部项目"), c_goal("mgr_b", "整组发布")
+        # active outside project sharing b1 in W2: 20 other + 40 + 20 > regular cap
+        ext_g = db.get_one(cm.CollabGoal, UUID(ext))
+        ext_g.status = cm.GoalStatus.ACTIVE
+        wk_ext = cm.CollabWork(
+            org_id=env.oid,
+            goal_id=ext_g.id,
+            title="外部工作",
+            window_start=W2,
+            window_end=W2_E,
+            allocation_percent=40,
+        )
+        db.add_all([ext_g, wk_ext])
+        db.flush()
+        ck = {"org_id": env.oid, "goal_id": ext_g.id, "work_id": wk_ext.id}
+        db.add(
+            CC(
+                **ck,
+                employee_id=b1,
+                allocation_percent=40,
+                start_date=W2,
+                end_date=W2_E,
+            )
+        )
+        db.commit()
         wa, wb = str(u()), str(u())
         p_goal(
             "mgr_b",
             g,
-            {"upsert_works": [wk(wa, "A", 10, eid=b1), wk(wb, "B", 10, eid=b2)]},
+            {"upsert_works": [wk(wa, "A", 20, eid=b1), wk(wb, "B", 10, eid=b2)]},
         )
         real = commit_gate.preview_patch_group_with_impact
 
@@ -1693,21 +1717,40 @@ def test_publish_all_or_nothing_external_owner_gate_nere2750(
             *a: Any, **kw: Any
         ) -> Any:  # real group resolution, injected delay
             pv, diff, bh, after = real(*a, **kw)
-            gi = sc.GoalImpact(ext, W2_E, W2_E + timedelta(days=delay), delay)
-            return pv, replace(diff, goal_impacts=(*diff.goal_impacts, gi)), bh, after
+            if delay:
+                gi = sc.GoalImpact(ext, W2_E, W2_E + timedelta(days=delay), delay)
+                diff = replace(diff, goal_impacts=(*diff.goal_impacts, gi))
+            return pv, diff, bh, after
 
         monkeypatch.setattr(commit_gate, "preview_patch_group_with_impact", _delayed)
-        ps = pub_aon(g)["patches"]
+        body = {"rejection_mode": "all_or_nothing", "allow_elastic": True}
+        body["elastic_reason"] = "整组赶工"
+        ps = post("mgr_b", f"/goals/{g}/publish", body).json()["patches"]
         pids.extend(UUID(x["id"]) for x in ps)
         by = by_w(ps)
         shown = get("admin", f"/patches/{by[wa]}").json()["displaced_projects"]
         gaps = {d["goal_id"]: d["goal_owner_approval_missing"] for d in shown}
-        assert gaps.get(ext, False) is (delay > 0) and (ext in gaps) is (delay > 0)
+        assert ext in gaps and gaps[ext] is (delay > 0)
         assert dec("emp_b1", by[wa], "approved").json()["status"] == "pending"
+
+        def _snap() -> tuple[tuple[str, ...], ...]:
+            db.expire_all()
+            ms = (cm.CollabGoal, cm.CollabWork, cm.CollabRelation, CC, CP)
+            ms += (cm.CollabPatchApproval, AuditEvent)
+            return tuple(
+                tuple(
+                    r.model_dump_json()
+                    for r in sorted(_q(db, m, org_id=env.oid), key=lambda r: r.id)
+                )
+                for m in ms
+            )
+
+        before = _snap()
         last = dec("emp_b2", by[wb], "approved")
         if delay:
             assert last.status_code == 409
             assert last.json()["detail"]["codes"] == ["goal_owner_approval_required"]
+            assert _snap() == before  # approvals, audit and commitments untouched
             assert all(
                 get("mgr_b", f"/patches/{x['id']}").json()["status"] == "pending"
                 for x in ps
