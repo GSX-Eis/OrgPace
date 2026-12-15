@@ -417,6 +417,12 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
     ).ok(),
   ).toBeTruthy()
 
+  await page.route(teamWorkloadPattern, async (route) => {
+    const response = await route.fetch()
+    const payload: WorkloadList = await response.json()
+    payload.redacted_department_summaries = [redactedDept]
+    await route.fulfill({ response, json: payload })
+  })
   await open(mgrToken, "/capacity?tab=team")
   const reuseBtn = page.getByRole("button", { name: "沿用上次配置" })
   const undoBtn = page.getByRole("button", { name: "回撤最近一次沿用" })

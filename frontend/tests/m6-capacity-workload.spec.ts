@@ -356,6 +356,8 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
   await expect(row.getByText("70% / 100%", { exact: true })).toHaveCount(1)
   await page.getByRole("button", { name: "下一期" }).click()
   await expect(row.getByText("未确认", { exact: true })).toHaveCount(8)
+  // 目标周须在已加载窗口内才能核验，沿用前先回到本周
+  await page.getByRole("button", { name: "回到本周" }).click()
   const writes: unknown[] = []
   page.on("request", (req) => {
     if (
@@ -400,7 +402,6 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
       ],
     },
   ])
-  await page.getByRole("button", { name: "回到本周" }).click()
   await expect(row.getByText("95% / 100%", { exact: true })).toHaveCount(1)
   await expect(row.getByText("70% / 100%", { exact: true })).toHaveCount(2)
   await expect(row.getByText("未确认", { exact: true })).toHaveCount(5)
