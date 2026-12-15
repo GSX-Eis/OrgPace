@@ -99,6 +99,9 @@ def public(row: AdminChangeSet) -> ChangeSetPublic:
         if item.function == "import_capability_dictionary":
             item.function = "update_capability_dictionary"
         entry = registry.FUNCTIONS.get(item.function)
+        if entry and entry.risk == "high":
+            # Drafts saved before a function became high risk follow the current rule.
+            item.risk = "high"
         item.title = tr(entry.description) if entry else tr("管理改动")
         item.testable = entry is not None and entry.test is not None
     return result
@@ -696,6 +699,11 @@ def undo(db: Session, principal: Principal, id: UUID) -> ChangeSetPublic:
     )
     reverse.undo_of_id = row.id
     db.add(reverse)
+    # Reverting an enterprise rule is itself an enterprise-wide write: show it first.
+    needs_review = any(
+        item["function"] in registry.ENTERPRISE_POLICY_FUNCTIONS
+        for item in reverse_items
+    )
     if secret_cards:
         items = public(reverse).items
         for item in items:
@@ -708,6 +716,7 @@ def undo(db: Session, principal: Principal, id: UUID) -> ChangeSetPublic:
     if (
         not unchanged
         or secret_cards
+        or needs_review
         or any(item.risk == "high" for item in public(reverse).items)
     ):
         messages.append_message(
@@ -731,7 +740,7 @@ def undo(db: Session, principal: Principal, id: UUID) -> ChangeSetPublic:
     db.commit()
     return (
         apply(db, principal, reverse.id, reverse.revision)
-        if unchanged and not secret_cards
+        if unchanged and not secret_cards and not needs_review
         else public(reverse)
     )
 

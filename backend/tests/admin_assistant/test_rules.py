@@ -310,6 +310,13 @@ def test_undo_and_stale(db: Session, demo: tuple, name: str) -> None:
         applied = c.apply(db, p, row.id, row.revision)
     assert applied.status == "applied"
     reverse = c.undo(db, p, row.id)
+    if name in registry.ENTERPRISE_POLICY_FUNCTIONS:
+        # NERE-2742: reverting an enterprise rule waits for the same contract-3 gate.
+        assert reverse.status == "draft" and c.get(db, p, row.id).status == "applied"
+        assert entry.snapshot(db, p, None).model_dump(mode="json") != before
+        reverse = c.apply(db, p, reverse.id, reverse.revision)
+        if reverse.status == "draft":
+            reverse = c.apply(db, p, reverse.id, reverse.revision)
     assert reverse.status == "applied" and c.get(db, p, row.id).status == "undone"
     restored = entry.snapshot(db, p, None).model_dump(mode="json")
     if entry.reverse:

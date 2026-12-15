@@ -245,6 +245,16 @@ def _f(
     )
 
 
+# Functions that rewrite enterprise-wide rules: contract 3 forbids applying them silently.
+ENTERPRISE_POLICY_FUNCTIONS = frozenset(
+    {
+        "update_approval_policy",
+        "update_capacity_settings",
+        "update_collab_settings",
+        "update_update_settings",
+    }
+)
+
 FUNCTIONS = {
     f.name: f
     for f in [

@@ -139,13 +139,17 @@ def test_draft_foreign_key_checked_at_commit(db: Session, demo: tuple) -> None:
             other.commit()
 
 
+@pytest.mark.parametrize("saved_risk", ["high", "normal"])
 def test_update_settings_requires_second_confirmation(
-    db: Session, demo: tuple, client: TestClient
+    db: Session, demo: tuple, client: TestClient, saved_risk: str
 ) -> None:
-    """NERE-2742 CB5: reminder rules are high risk like the other enterprise rules."""
+    """NERE-2742 CB5: reminder rules are high risk, also for drafts saved as normal."""
     p = principal(db, demo)
     before = read_update_settings(db, p.org_id)
     row = proposal(db, demo)
+    row.items = [{**row.items[0], "risk": saved_risk}]
+    db.add(row)
+    db.commit()
     url = f"{demo[0]}/admin-assistant/change-sets/{row.id}"
     headers = demo[2]["admin"]
     first = client.post(
@@ -202,8 +206,17 @@ def test_confirm_and_undo(db: Session, demo: tuple, client: TestClient) -> None:
     assert reversed.status_code == 200
     assert (
         reversed.json()["undo_of_id"] == str(row.id)
-        and reversed.json()["status"] == "applied"
+        and reversed.json()["status"] == "draft"
     )
+    # NERE-2742: undoing an enterprise rule is a draft until the admin confirms it.
+    db.expire_all()
+    assert read_update_settings(db, p.org_id).reminder_schedule == "yearly"
+    confirmed = client.post(
+        f"{demo[0]}/admin-assistant/change-sets/{reversed.json()['id']}/apply",
+        headers=headers,
+        json={"revision": reversed.json()["revision"]},
+    )
+    assert confirmed.json()["status"] == "applied"
     assert client.get(url, headers=headers).json()["status"] == "undone"
     db.expire_all()
     assert (
