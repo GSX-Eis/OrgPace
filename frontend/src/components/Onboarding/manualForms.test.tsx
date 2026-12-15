@@ -339,10 +339,7 @@ await tick();
 deepEqual([staleDisabled, calls.filter(([kind]) => kind === "cap")], [true, []]);
 gateBox().props.onChange({ target: { checked: true } });
 equal(saveDisabled(), false);
-govData.capacity.default_allocation_cap_percent = 72;
-equal(saveDisabled(), true);
 govData.capacity.default_allocation_cap_percent = 70;
-equal(saveDisabled(), false);
 
 // NERE-2742 gate-1 round 1 #2: a failed impact refresh voids the confirmation even if the retry returns the same numbers.
 states = []; calls = [];

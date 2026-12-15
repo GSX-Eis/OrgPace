@@ -4,8 +4,8 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from httpx import Response
-from sqlalchemy import event
-from sqlmodel import Session, select
+from sqlalchemy import delete, event
+from sqlmodel import Session, col, select
 
 from app.authz.deps import get_org_principal
 from app.authz.policies import OrgAdminRequired
@@ -622,14 +622,11 @@ def test_policy_rollback_rechecks_live_admin_grant(
     stale = get_org_principal(orgs[0].id, users[0], db)
     assert stale.is_org_admin
     before = len(db.exec(select(AuditEvent)).all())
-    for grant in db.exec(
-        select(RoleGrant).where(
-            RoleGrant.org_id == orgs[0].id, RoleGrant.role == Role.ORG_ADMIN
+    db.execute(
+        delete(RoleGrant).where(
+            col(RoleGrant.org_id) == orgs[0].id, col(RoleGrant.role) == Role.ORG_ADMIN
         )
-    ).all():
-        membership = db.get(OrgMembership, grant.membership_id)
-        if membership and membership.user_id == users[0].id:
-            db.delete(grant)
+    )
     db.commit()
     with pytest.raises(OrgAdminRequired):
         rollback_policy_event(db, stale, event_id)

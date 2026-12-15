@@ -56,37 +56,27 @@ export type GovernancePolicyBaseline = {
   approvalMode: ApprovalMode
 }
 
-const POLICY_STEPS: ReadonlySet<StepKey> = new Set([
-  "policy",
-  "capacity",
-  "collab",
-])
+const POLICY_STEPS = new Set<StepKey>(["policy", "capacity", "collab"])
+
+const policyOf = (d: GovernanceDraft): GovernancePolicyBaseline => ({
+  requireManager: d.requireManager,
+  ownerReviewDays: Number(d.ownerReviewDays.trim()),
+  capacityEnabled: d.capacityEnabled,
+  capacityCap: Number(d.capacityCap.trim()),
+  visibilityMode: d.visibilityMode,
+  approvalMode: d.approvalMode,
+})
 
 export const isGovernancePolicyChanged = (
   draft: GovernanceDraft,
   base: GovernancePolicyBaseline,
-) =>
-  draft.requireManager !== base.requireManager ||
-  Number(draft.ownerReviewDays.trim()) !== base.ownerReviewDays ||
-  draft.capacityEnabled !== base.capacityEnabled ||
-  Number(draft.capacityCap.trim()) !== base.capacityCap ||
-  draft.visibilityMode !== base.visibilityMode ||
-  draft.approvalMode !== base.approvalMode
+) => JSON.stringify(policyOf(draft)) !== JSON.stringify(base)
 
 /** Identifies one pending rule diff (draft values against the server values). */
 export const governancePolicyKey = (
   draft: GovernanceDraft,
   base: GovernancePolicyBaseline,
-) =>
-  JSON.stringify([
-    draft.requireManager,
-    draft.ownerReviewDays.trim(),
-    draft.capacityEnabled,
-    draft.capacityCap.trim(),
-    draft.visibilityMode,
-    draft.approvalMode,
-    base,
-  ])
+) => JSON.stringify([policyOf(draft), base])
 
 const inRange = (raw: string | number, min: number, max: number) => {
   const s = String(raw).trim()

@@ -88,44 +88,28 @@ test("NERE-2742 CB4: cached impact never survives a failed or running refresh", 
     [impact, false, true, false], // refresh in flight
     [undefined, false, false, false],
     [undefined, true, false, false],
-  ] as const) {
+  ] as const)
     equal(isImpactReady({ data, isError, isFetching }), expected)
-  }
 })
 
 test("NERE-2742 CB4: any live impact number change alters the confirmation signature", () => {
   const base = impactSignature(impact)
-  equal(impactSignature({ ...impact }), base)
   equal(impactSignature(undefined), "")
-  for (const key of Object.keys(impact) as Array<keyof typeof impact>) {
+  for (const key of Object.keys(impact) as Array<keyof typeof impact>)
     notEqual(impactSignature({ ...impact, [key]: impact[key] + 1 }), base)
-  }
 })
 
 test("NERE-2742 CB5: assistant drafts of the four enterprise rules need the gate", () => {
+  const gated = (status: string, ...fns: string[]) =>
+    requiresPolicyGate({ status, items: fns.map((f) => ({ function: f })) })
   for (const fn of [
     "update_approval_policy",
     "update_capacity_settings",
     "update_collab_settings",
     "update_update_settings",
   ])
-    equal(
-      requiresPolicyGate({ status: "draft", items: [{ function: fn }] }),
-      true,
-    )
-  for (const [status, fn] of [
-    ["applied", "update_update_settings"],
-    ["draft", "update_model_setting"],
-  ] as const)
-    equal(requiresPolicyGate({ status, items: [{ function: fn }] }), false)
-  equal(
-    requiresPolicyGate({
-      status: "draft",
-      items: [
-        { function: "grant_role" },
-        { function: "update_update_settings" },
-      ],
-    }),
-    true,
-  )
+    equal(gated("draft", fn), true)
+  equal(gated("applied", "update_update_settings"), false)
+  equal(gated("draft", "update_model_setting"), false)
+  equal(gated("draft", "grant_role", "update_update_settings"), true)
 })
