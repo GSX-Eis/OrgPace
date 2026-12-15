@@ -6782,6 +6782,56 @@ export type PatchGroupPreviewOut = {
 export type PatchKind = "propose" | "adjust" | "feedback_response" | "cancel"
 
 /**
+ * PatchLoadImpactOut
+ */
+export type PatchLoadImpactOut = {
+  /**
+   * Employee Id
+   */
+  employee_id?: string | null
+  /**
+   * Employee Name
+   */
+  employee_name?: string | null
+  /**
+   * Week Start
+   */
+  week_start: string
+  /**
+   * Before Percent
+   */
+  before_percent?: number | null
+  /**
+   * After Percent
+   */
+  after_percent?: number | null
+  /**
+   * Regular Cap
+   */
+  regular_cap?: number
+  /**
+   * Elastic Cap
+   */
+  elastic_cap?: number
+  /**
+   * Load State
+   */
+  load_state?: "unconfirmed" | "regular" | "elastic" | "over_limit"
+  /**
+   * Exceeds Effective Cap
+   */
+  exceeds_effective_cap?: boolean
+  /**
+   * Exceeds Hard Cap
+   */
+  exceeds_hard_cap?: boolean
+  /**
+   * Is Redacted
+   */
+  is_redacted?: boolean
+}
+
+/**
  * PatchOut
  */
 export type PatchOut = {
@@ -6873,6 +6923,14 @@ export type PatchOut = {
    * Safe Alternatives
    */
   safe_alternatives?: Array<SafeAlternativeOut>
+  /**
+   * Required Approvals
+   */
+  required_approvals?: Array<PatchRequiredApprovalOut>
+  /**
+   * Load Impact
+   */
+  load_impact?: Array<PatchLoadImpactOut>
 }
 
 /**
@@ -6987,6 +7045,33 @@ export type PatchProposeInput = {
    * Allow Elastic
    */
   allow_elastic?: boolean
+}
+
+/**
+ * PatchRequiredApprovalOut
+ */
+export type PatchRequiredApprovalOut = {
+  approval_role: ApprovalRole
+  /**
+   * Subject Employee Id
+   */
+  subject_employee_id?: string | null
+  /**
+   * Subject Employee Name
+   */
+  subject_employee_name?: string | null
+  /**
+   * Decision
+   */
+  decision: "pending" | "approved" | "rejected" | "not_reached"
+  /**
+   * Reason
+   */
+  reason?: string | null
+  /**
+   * Is Redacted
+   */
+  is_redacted?: boolean
 }
 
 /**

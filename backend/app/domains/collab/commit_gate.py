@@ -858,6 +858,8 @@ def _simulate_preview(
     tuple[str, ...],
     str,
     sc.ImpactDiff | None,
+    sc.WorldGraph,
+    sc.WorldGraph,
 ]:
     oid, VP = principal.org_id, cp.VisibilityPolicy
     vis_mode, _ = _load_modes(session, oid)
@@ -1068,6 +1070,8 @@ def _simulate_preview(
         non_comm,
         fp,
         raw_diff,
+        base_holds,
+        after,
     )
 
 
@@ -1083,8 +1087,12 @@ def preview_patch_with_impact(
     exclude_patch_id: UUID | None = None,
     now: datetime | None = None,
     include_diff: bool = True,
-) -> tuple[PatchPreview, sc.ImpactDiff | None]:
-    """Simulate a GraphPatch and optionally compute diff_impact from the same graphs."""
+) -> tuple[PatchPreview, sc.ImpactDiff | None, sc.WorldGraph, sc.WorldGraph]:
+    """Simulate a GraphPatch and optionally compute diff_impact from the same graphs.
+
+    Also returns the scoped before/after WorldGraph so callers (e.g. load_impact
+    projection) can reuse the same world-graph load instead of repeating it.
+    """
     eff_now = _utc(now) if now is not None else utc_now()
     goal, eff_gid, ouid, gwin, bp, formal = _resolve_target(
         session, principal, goal_id, new_goal, patch, eff_now, lock=False
@@ -1092,18 +1100,29 @@ def preview_patch_with_impact(
     resolved: list[_ResolvedMember] = [
         (goal, eff_gid, ouid, gwin, bp, new_goal, cm.PatchKind.PROPOSE)
     ]
-    report, feas, hard, soft, plans, exp_list, comm, non_comm, fp, raw_diff = (
-        _simulate_preview(
-            principal,
-            session,
-            resolved,
-            formal,
-            eff_now,
-            allow_elastic=allow_elastic,
-            include_diff=include_diff,
-            gp=is_authorized_global_planner,
-            exclude_patch_id=exclude_patch_id,
-        )
+    (
+        report,
+        feas,
+        hard,
+        soft,
+        plans,
+        exp_list,
+        comm,
+        non_comm,
+        fp,
+        raw_diff,
+        bh,
+        after,
+    ) = _simulate_preview(
+        principal,
+        session,
+        resolved,
+        formal,
+        eff_now,
+        allow_elastic=allow_elastic,
+        include_diff=include_diff,
+        gp=is_authorized_global_planner,
+        exclude_patch_id=exclude_patch_id,
     )
     pv = PatchPreview(
         goal_id=eff_gid,
@@ -1118,7 +1137,7 @@ def preview_patch_with_impact(
         committable=comm,
         non_committable_codes=non_comm,
     )
-    return pv, raw_diff
+    return pv, raw_diff, bh, after
 
 
 def _resolve_group_targets(
@@ -1207,24 +1226,38 @@ def preview_patch_group_with_impact(
     exclude_patch_ids: Collection[UUID] = (),
     now: datetime | None = None,
     include_diff: bool = True,
-) -> tuple[PatchGroupPreview, sc.ImpactDiff | None]:
-    """Simulate a multi-goal patch group on a joint WorldGraph with redaction."""
+) -> tuple[PatchGroupPreview, sc.ImpactDiff | None, sc.WorldGraph, sc.WorldGraph]:
+    """Simulate a multi-goal patch group on a joint WorldGraph with redaction.
+
+    Also returns the scoped before/after WorldGraph (see preview_patch_with_impact).
+    """
     eff_now = _utc(now) if now is not None else utc_now()
     resolved, formal = _resolve_group_targets(
         session, principal, members, eff_now, lock=False
     )
-    report, feas, hard, soft, plans, exp_list, comm, non_comm, fp, raw_diff = (
-        _simulate_preview(
-            principal,
-            session,
-            resolved,
-            formal,
-            eff_now,
-            allow_elastic=allow_elastic,
-            include_diff=include_diff,
-            gp=is_authorized_global_planner,
-            exclude_patch_ids=exclude_patch_ids,
-        )
+    (
+        report,
+        feas,
+        hard,
+        soft,
+        plans,
+        exp_list,
+        comm,
+        non_comm,
+        fp,
+        raw_diff,
+        bh,
+        after,
+    ) = _simulate_preview(
+        principal,
+        session,
+        resolved,
+        formal,
+        eff_now,
+        allow_elastic=allow_elastic,
+        include_diff=include_diff,
+        gp=is_authorized_global_planner,
+        exclude_patch_ids=exclude_patch_ids,
     )
     m_pvs = tuple(
         PatchGroupMemberPreview(
@@ -1249,7 +1282,7 @@ def preview_patch_group_with_impact(
         non_committable_codes=non_comm,
         members=m_pvs,
     )
-    return pv, raw_diff
+    return pv, raw_diff, bh, after
 
 
 def expire_patches(

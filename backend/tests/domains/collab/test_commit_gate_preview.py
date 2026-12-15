@@ -695,6 +695,6 @@ def test_cb5_same_pending_hold_consistent(tx_db: Session, exclude: bool) -> None
     row = env.mk(cm.CollabPatch, kw)
     ex = row.id if exclude else None
     fn = commit_gate.preview_patch_with_impact
-    pv, diff = fn(p, tx_db, g.id, patch, now=NOW, exclude_patch_id=ex)
+    pv, diff, _, _ = fn(p, tx_db, g.id, patch, now=NOW, exclude_patch_id=ex)
     assert pv.is_feasible and not pv.hard_findings and diff is not None
     assert diff.new_overloaded_weeks == ()
