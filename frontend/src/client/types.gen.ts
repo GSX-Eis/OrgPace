@@ -548,6 +548,10 @@ export type AuditEventPublic = {
   details: {
     [key: string]: JsonValue
   }
+  /**
+   * Rolled Back
+   */
+  rolled_back?: boolean
 }
 
 /**
@@ -562,6 +566,36 @@ export type AuditEventsPublic = {
    * Count
    */
   count: number
+}
+
+/**
+ * AuditRollbackPublic
+ */
+export type AuditRollbackPublic = {
+  /**
+   * Rollback Event Id
+   */
+  rollback_event_id: string
+  /**
+   * Rolled Back Event Id
+   */
+  rolled_back_event_id: string
+  /**
+   * Source Action
+   */
+  source_action: string
+  /**
+   * Restored
+   */
+  restored: {
+    [key: string]: JsonValue
+  }
+  /**
+   * Previous
+   */
+  previous: {
+    [key: string]: JsonValue
+  }
 }
 
 /**
@@ -1455,6 +1489,14 @@ export type CarryOverPlanItem = {
    * Employee Name
    */
   employee_name: string
+  /**
+   * Department Name
+   */
+  department_name?: string | null
+  /**
+   * Before State
+   */
+  before_state?: "unconfirmed" | "stale"
   /**
    * Baseline Week Start
    */
@@ -2924,6 +2966,40 @@ export type DispatchSuggestionStatus =
   | "adopted"
   | "auto_executed"
   | "ignored"
+
+/**
+ * DisplacedProjectOut
+ */
+export type DisplacedProjectOut = {
+  /**
+   * Goal Id
+   */
+  goal_id: string
+  /**
+   * Project Name
+   */
+  project_name: string
+  /**
+   * Is Critical Path
+   */
+  is_critical_path?: boolean
+  /**
+   * Delay Workdays
+   */
+  delay_workdays?: number
+  /**
+   * Goal Owner Name
+   */
+  goal_owner_name?: string | null
+  /**
+   * Goal Owner Approval Missing
+   */
+  goal_owner_approval_missing?: boolean
+  /**
+   * Affected Employee Names
+   */
+  affected_employee_names?: Array<string>
+}
 
 /**
  * DraftBody
@@ -6177,6 +6253,14 @@ export type MyWorkload = {
    */
   department_name: string | null
   /**
+   * Parent Department Id
+   */
+  parent_department_id?: string | null
+  /**
+   * Department Path
+   */
+  department_path?: Array<string>
+  /**
    * Jira Task Count
    */
   jira_task_count: number | null
@@ -6682,6 +6766,14 @@ export type PatchGroupPreviewOut = {
    * Members
    */
   members?: Array<PatchGroupMemberPreviewOut>
+  /**
+   * Displaced Projects
+   */
+  displaced_projects?: Array<DisplacedProjectOut>
+  /**
+   * Safe Alternatives
+   */
+  safe_alternatives?: Array<SafeAlternativeOut>
 }
 
 /**
@@ -6773,6 +6865,14 @@ export type PatchOut = {
    * Has Redacted Cross Department
    */
   has_redacted_cross_department?: boolean
+  /**
+   * Displaced Projects
+   */
+  displaced_projects?: Array<DisplacedProjectOut>
+  /**
+   * Safe Alternatives
+   */
+  safe_alternatives?: Array<SafeAlternativeOut>
 }
 
 /**
@@ -6853,6 +6953,14 @@ export type PatchPreviewOut = {
    * Has Redacted Cross Department
    */
   has_redacted_cross_department?: boolean
+  /**
+   * Displaced Projects
+   */
+  displaced_projects?: Array<DisplacedProjectOut>
+  /**
+   * Safe Alternatives
+   */
+  safe_alternatives?: Array<SafeAlternativeOut>
 }
 
 /**
@@ -7060,6 +7168,10 @@ export type PersonWeekLoad = {
    * Work Loads
    */
   work_loads: Array<[string, number]>
+  /**
+   * Load State
+   */
+  load_state?: "unconfirmed" | "regular" | "elastic" | "over_limit"
 }
 
 /**
@@ -7493,6 +7605,28 @@ export type PlanStuckAlertOut = {
    * Message
    */
   message: string
+}
+
+/**
+ * PolicyImpactPublic
+ */
+export type PolicyImpactPublic = {
+  /**
+   * Active Employees Count
+   */
+  active_employees_count: number
+  /**
+   * Department Count
+   */
+  department_count: number
+  /**
+   * Department Depth
+   */
+  department_depth: number
+  /**
+   * Active Projects Count
+   */
+  active_projects_count: number
 }
 
 /**
@@ -8222,6 +8356,10 @@ export type PublishPlanInput = {
    */
   allow_elastic?: boolean
   /**
+   * Elastic Reason
+   */
+  elastic_reason?: string | null
+  /**
    * Expected Revision
    */
   expected_revision?: number | null
@@ -8460,6 +8598,82 @@ export type QuestionsList = {
    * Count
    */
   count: number
+}
+
+/**
+ * RedactedDepartmentSummary
+ */
+export type RedactedDepartmentSummary = {
+  /**
+   * Department Id
+   */
+  department_id: string
+  /**
+   * Department Name
+   */
+  department_name: string
+  /**
+   * Department Path
+   */
+  department_path?: Array<string>
+  /**
+   * Employee Count
+   */
+  employee_count: number
+  /**
+   * Load Min Percent
+   */
+  load_min_percent?: number | null
+  /**
+   * Load Max Percent
+   */
+  load_max_percent?: number | null
+  /**
+   * Available Borrow Count
+   */
+  available_borrow_count?: number
+  /**
+   * Manager Approval Required
+   */
+  manager_approval_required?: boolean
+}
+
+/**
+ * RedactedDepartmentSummaryOut
+ */
+export type RedactedDepartmentSummaryOut = {
+  /**
+   * Department Id
+   */
+  department_id: string
+  /**
+   * Department Name
+   */
+  department_name: string
+  /**
+   * Department Path
+   */
+  department_path?: Array<string>
+  /**
+   * Employee Count
+   */
+  employee_count?: number
+  /**
+   * Load Min Percent
+   */
+  load_min_percent?: number | null
+  /**
+   * Load Max Percent
+   */
+  load_max_percent?: number | null
+  /**
+   * Available Borrow Count
+   */
+  available_borrow_count?: number
+  /**
+   * Manager Approval Required
+   */
+  manager_approval_required?: boolean
 }
 
 /**
@@ -9129,6 +9343,52 @@ export type RulePlanFallback = {
    * Link
    */
   link: string
+}
+
+/**
+ * SafeAlternativeOut
+ */
+export type SafeAlternativeOut = {
+  /**
+   * Kind
+   */
+  kind: "visible_employee" | "redacted_department_borrow"
+  /**
+   * Employee Id
+   */
+  employee_id?: string | null
+  /**
+   * Employee Name
+   */
+  employee_name?: string | null
+  /**
+   * Department Id
+   */
+  department_id?: string | null
+  /**
+   * Department Name
+   */
+  department_name?: string | null
+  /**
+   * Available Percent
+   */
+  available_percent?: number | null
+  /**
+   * Available Borrow Count
+   */
+  available_borrow_count?: number | null
+  /**
+   * Delay Workdays
+   */
+  delay_workdays?: number
+  /**
+   * Manager Approval Required
+   */
+  manager_approval_required?: boolean
+  /**
+   * Summary
+   */
+  summary?: string
 }
 
 /**
@@ -10488,6 +10748,10 @@ export type WeekLoad = {
    */
   status: "unconfirmed" | "confirmed" | "stale"
   /**
+   * Load State
+   */
+  load_state?: "unconfirmed" | "regular" | "elastic" | "over_limit"
+  /**
    * Confirmed At
    */
   confirmed_at: string | null
@@ -11153,6 +11417,10 @@ export type WorkloadList = {
    * Count
    */
   count: number
+  /**
+   * Redacted Department Summaries
+   */
+  redacted_department_summaries?: Array<RedactedDepartmentSummary>
 }
 
 /**
@@ -11198,6 +11466,28 @@ export type WorkloadOutput = {
    * Visible Idle People
    */
   visible_idle_people?: Array<IdleCapabilityPerson>
+  /**
+   * Person Department Ids
+   */
+  person_department_ids?: {
+    [key: string]: string
+  }
+  /**
+   * Person Department Paths
+   */
+  person_department_paths?: {
+    [key: string]: Array<string>
+  }
+  /**
+   * Department Parents
+   */
+  department_parents?: {
+    [key: string]: string | null
+  }
+  /**
+   * Redacted Department Summaries
+   */
+  redacted_department_summaries?: Array<RedactedDepartmentSummaryOut>
 }
 
 /**
@@ -11220,6 +11510,14 @@ export type WorkloadPublic = {
    * Department Name
    */
   department_name: string | null
+  /**
+   * Parent Department Id
+   */
+  parent_department_id?: string | null
+  /**
+   * Department Path
+   */
+  department_path?: Array<string>
   /**
    * Jira Task Count
    */
@@ -13865,6 +14163,12 @@ export type collabPublishCollabGoalResponse =
 
 export type collabDecideCollabPatchData = {
   body: PatchDecideInput
+  headers?: {
+    /**
+     * Idempotency-Key
+     */
+    "Idempotency-Key"?: string | null
+  }
   path: {
     /**
      * Patch Id
@@ -14699,6 +15003,38 @@ export type adminGetOverviewResponses = {
 
 export type adminGetOverviewResponse =
   adminGetOverviewResponses[keyof adminGetOverviewResponses]
+
+export type adminGetPolicyImpactData = {
+  body?: never
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/admin/policy-impact"
+}
+
+export type adminGetPolicyImpactErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type adminGetPolicyImpactError =
+  adminGetPolicyImpactErrors[keyof adminGetPolicyImpactErrors]
+
+export type adminGetPolicyImpactResponses = {
+  /**
+   * Successful Response
+   */
+  200: PolicyImpactPublic
+}
+
+export type adminGetPolicyImpactResponse =
+  adminGetPolicyImpactResponses[keyof adminGetPolicyImpactResponses]
 
 export type reviewDelegationsReadDelegationsData = {
   body?: never
@@ -19881,6 +20217,42 @@ export type auditReadAuditEventsResponses = {
 
 export type auditReadAuditEventsResponse =
   auditReadAuditEventsResponses[keyof auditReadAuditEventsResponses]
+
+export type auditRollbackAuditEventData = {
+  body?: never
+  path: {
+    /**
+     * Event Id
+     */
+    event_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/audit-events/{event_id}/rollback"
+}
+
+export type auditRollbackAuditEventErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type auditRollbackAuditEventError =
+  auditRollbackAuditEventErrors[keyof auditRollbackAuditEventErrors]
+
+export type auditRollbackAuditEventResponses = {
+  /**
+   * Successful Response
+   */
+  200: AuditRollbackPublic
+}
+
+export type auditRollbackAuditEventResponse =
+  auditRollbackAuditEventResponses[keyof auditRollbackAuditEventResponses]
 
 export type rolesReadRolesData = {
   body?: never

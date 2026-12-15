@@ -352,7 +352,7 @@ byId(renderModal(), "publish-plan-elastic-reason").props.onChange({ target: { va
 byId(renderModal(), "publish-mode-all-or-nothing").props.onChange();
 equal(byId(tree = renderModal(), "publish-plan-submit-btn").props.disabled, false);
 await byId(tree, "publish-plan-submit-btn").props.onClick();
-deepEqual(calls.publish[0], { path: { org_id: "o1", goal_id: "g1" }, body: { rejection_mode: "all_or_nothing", allow_elastic: true, expected_revision: 4 } });
+deepEqual(calls.publish[0], { path: { org_id: "o1", goal_id: "g1" }, body: { rejection_mode: "all_or_nothing", allow_elastic: true, elastic_reason: "保障关键里程碑交付", expected_revision: 4 } });
 await i18n.changeLanguage("en");
 previewData = { ...previewData, can_publish: false, blocking_reasons: ["Includes hidden or departed members; please re-select before publishing"] };
 const english = renderToStaticMarkup(renderModal());

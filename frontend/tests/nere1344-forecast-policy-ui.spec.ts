@@ -116,6 +116,7 @@ test("NERE-1347：预测策略与业务波动事件网页配置及排期表可�
   // 1. 管理员在 /admin/rules?tab=capacity 启用规划与负荷并配置预测策略与业务波动事件
   await open(admin.access_token, "/admin/rules?tab=capacity")
   await page.getByRole("checkbox", { name: "启用规划与负荷功能" }).check()
+  await page.getByTestId("policy-write-gate-confirm").check()
   await page.getByRole("button", { name: "保存设置", exact: true }).click()
   await expect(page.getByRole("status")).toContainText("负荷与需求规则已保存")
 

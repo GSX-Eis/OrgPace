@@ -154,6 +154,7 @@
     "pageLabel": "Page"
   },
   "errors": {
+    "reasonTooLong": "Reason must be at most {{max}} characters. Please shorten it before publishing.",
     "network": "Unable to connect to the server. Please check your network.",
     "validation": "Invalid input format. Please check and try again.",
     "http400": "Invalid input. Please check and try again.",

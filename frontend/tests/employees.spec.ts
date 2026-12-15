@@ -287,7 +287,7 @@ test("employee lands on own profile and cannot read a colleague", async ({
     page.getByRole("link", { name: "员工", exact: true }),
   ).toHaveCount(0)
   await page.goto(`/employees/${manager.employee_id}`)
-  await expect(page.getByText("未找到该员工或你没有权限查看")).toBeVisible()
+  await expect(page.getByText("部门隔离 · 无查看权限")).toBeVisible()
 })
 
 test("user without memberships sees the empty organization state", async ({
@@ -361,7 +361,7 @@ test("organization switch updates navigation and scopes requests", async ({
   await expect(ownProfile).toHaveAttribute("href", "/employees/own-employee")
   await ownProfile.click()
   await expect(page).toHaveURL(/\/employees\/own-employee$/)
-  await expect(page.getByText("未找到该员工或你没有权限查看")).toBeVisible()
+  await expect(page.getByText("员工不存在（404）")).toBeVisible()
   await expect(
     page.getByRole("link", { name: "员工", exact: true }),
   ).toHaveCount(0)

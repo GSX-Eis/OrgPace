@@ -53,9 +53,21 @@ def test_batch_is_atomic(capacity: tuple, db: Session, client: TestClient) -> No
     body["end_week"] = (
         this_week(db, employees["E02"].org_id) + timedelta(weeks=3)
     ).isoformat()
-    body["items"].append(
-        {"employee_id": str(employees["E03"].id), "other_percent": 200}
-    )
+    body["items"].append({"employee_id": str(employees["E03"].id), "other_percent": 80})
+    over = {
+        **body,
+        "items": [
+            {"employee_id": str(employees["E02"].id), "other_percent": 50},
+            {"employee_id": str(employees["E03"].id), "other_percent": 120},
+        ],
+    }
+    over_res = client.put(f"{url}/capacity/weeks", json=over, headers=auth["manager"])
+    assert over_res.status_code == 422
+    assert over_res.json()["detail"]["code"] == "over_capacity"
+    own_after_over = client.get(
+        f"{url}/capacity/workloads/me", headers=auth["employee"]
+    ).json()
+    assert all(w["other_percent"] is None for w in own_after_over["weeks"])
     bad = {
         **body,
         "items": [
@@ -194,3 +206,41 @@ def test_enterprise_week_uses_local_today(
         calendar, "utc_now", lambda: datetime(2026, 11, 16, 1, tzinfo=UTC)
     )
     assert calendar.this_week(db, org.id) == date(2026, 11, 9)
+
+
+@pytest.mark.parametrize(
+    ("total_pct", "expected_state"),
+    [(70, "regular"), (71, "elastic"), (100, "elastic"), (101, "over_limit")],
+)
+def test_load_state_boundaries_nere2693(
+    capacity: tuple,
+    db: Session,
+    client: TestClient,
+    total_pct: int,
+    expected_state: str,
+) -> None:
+    from app.domains.capacity.calendar import compute_load_state, loads
+    from app.domains.capacity.models import CapacityWeek
+    from tests.api.routes.test_m6_capacity_workload import user_id
+
+    url, people, auth = capacity
+    enable(client, capacity)
+    emp = people["E02"]
+    start = this_week(db, emp.org_id)
+    assert compute_load_state(total_pct) == expected_state
+    db.add(
+        CapacityWeek(
+            org_id=emp.org_id,
+            employee_id=emp.id,
+            week_start=start,
+            other_percent=total_pct,
+            confirmed_by_user_id=user_id(db, people["E01"]),
+        )
+    )
+    db.commit()
+    wl = loads(db, emp.org_id, [emp.id], start, 1)[emp.id][0]
+    assert wl.load_state == expected_state
+    api_week = client.get(
+        f"{url}/capacity/workloads/me", headers=auth["employee"]
+    ).json()["weeks"][0]
+    assert api_week["load_state"] == expected_state

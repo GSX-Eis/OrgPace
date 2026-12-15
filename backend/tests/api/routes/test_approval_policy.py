@@ -460,3 +460,33 @@ def test_owner_confirmation_keeps_policy_stable(
         ).current.version
         == 1
     )
+
+
+def test_policy_rollback_restores_override_after_dictionary_rename(
+    demo: tuple, client: TestClient
+) -> None:
+    url, _, roles = demo
+    auth = roles["admin"]
+    editor = client.get(f"{url}/capabilities/editor", headers=auth).json()
+    definitions = editor["definitions"]
+    original = next(d["category"] for d in definitions if d["category"])
+    save(client, demo, category_overrides={original: False})
+    for definition in definitions:
+        if definition["category"] == original:
+            definition["category"] = "归并后的分类"
+    result = client.post(
+        f"{url}/capabilities/versions",
+        headers=auth,
+        json={
+            "expected_version": editor["expected_version"],
+            "definitions": definitions,
+        },
+    )
+    assert result.status_code == 200, result.text
+    save(client, demo, category_overrides={})
+    events = client.get(
+        f"{url}/audit-events", headers=auth, params={"action": "approval_policy.saved"}
+    ).json()["data"]
+    rb = client.post(f"{url}/audit-events/{events[0]['id']}/rollback", headers=auth)
+    assert rb.status_code == 200, rb.text
+    assert rb.json()["restored"]["category_overrides"] == {original: False}

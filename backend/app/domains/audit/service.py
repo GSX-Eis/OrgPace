@@ -202,6 +202,28 @@ def list_events(
             )
         ).all()
     }
+    policy_actions = {
+        "approval_policy.saved",
+        "capacity.settings_updated",
+        "collab.settings_updated",
+        "update_settings.updated",
+    }
+    rollbackable_ids = [str(e.id) for e in events if e.action in policy_actions]
+    rolled_back_ids: set[str] = (
+        set(
+            session.exec(
+                select(col(AuditEvent.details)["rolled_back_event_id"].astext).where(
+                    AuditEvent.org_id == org_id,
+                    AuditEvent.action == "policy.rolled_back",
+                    col(AuditEvent.details)["rolled_back_event_id"].astext.in_(
+                        rollbackable_ids
+                    ),
+                )
+            ).all()
+        )
+        if rollbackable_ids
+        else set()
+    )
     templates = template_names or {}
     data = []
     for e in events:
@@ -259,6 +281,7 @@ def list_events(
                 if actor
                 else None,
                 target_label=label,
+                rolled_back=str(e.id) in rolled_back_ids,
             )
         )
     return AuditEventsPublic(data=data, count=count)

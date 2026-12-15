@@ -159,4 +159,5 @@ EN: dict[str, str] = {
     "前往协作工作台": "Go to Collaboration Workbench",
     "协作项目": "Collaboration project",
     "你有新的协作邀请待确认，请前往网页处理。": "You have a new collaboration invitation awaiting your confirmation on the web.",
+    "周总负荷不能超过 100% 或当周可用上限": "Weekly total workload cannot exceed 100% or the week's available capacity",
 }

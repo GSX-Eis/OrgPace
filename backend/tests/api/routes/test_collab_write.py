@@ -1235,12 +1235,113 @@ def test_publish_plan_preview_over_100_and_elastic_gate(
         retry = post(
             "mgr_b",
             f"/goals/{g1}/publish",
-            {"rejection_mode": "vacate_one", "allow_elastic": True},
+            {
+                "rejection_mode": "vacate_one",
+                "allow_elastic": True,
+                "elastic_reason": "大客户交付赶工",
+            },
         )
         assert retry.status_code == 200, retry.text
         result = retry.json()
         pids.extend(UUID(patch["id"]) for patch in result["patches"])
         assert result["goal"]["status"] == "active"
+
+
+@pytest.mark.parametrize(
+    ("sprint", "allow_el", "reason", "want_status"),
+    [
+        pytest.param(True, True, None, 422, id="sprint_missing_reason"),
+        pytest.param(True, True, "   ", 422, id="sprint_blank_reason"),
+        pytest.param(True, True, "  大客户交付赶工  ", 200, id="sprint_valid_reason"),
+        pytest.param(False, False, None, 200, id="regular_no_reason"),
+    ],
+)
+def test_publish_plan_elastic_reason_contract(
+    env: _Env,
+    client: TestClient,
+    db: Session,
+    sprint: bool,
+    allow_el: bool,
+    reason: str | None,
+    want_status: int,
+) -> None:
+    b1, b2 = env.eid["emp_b1"], env.eid["emp_b2"]
+    with _pub_ctx(env, client, db) as (
+        pids,
+        post,
+        _get,
+        ib_of,
+        _ib_det,
+        _dec,
+        _pub_aon,
+        _by_w,
+        c_goal,
+        p_goal,
+        wk,
+    ):
+        title = "赶工契约验证"
+        gid = c_goal("mgr_b", title)
+        works = [wk(str(u()), "常规项", 20, eid=b1)]
+        if sprint:
+            works.append(
+                wk(str(u()), "赶工项", 60, eid=b2, sprint_quota_confirmed=True)
+            )
+        p_goal("mgr_b", gid, {"upsert_works": works})
+        body: dict[str, Any] = {
+            "rejection_mode": "vacate_one",
+            "allow_elastic": allow_el,
+        }
+        if reason is not None:
+            body["elastic_reason"] = reason
+        res = post("mgr_b", f"/goals/{gid}/publish", body)
+        assert res.status_code == want_status, res.text
+        if want_status == 422:
+            if reason is None:
+                assert res.json()["detail"]["code"] == "needs_elastic_reason"
+            assert _q(db, CP, goal_id=UUID(gid)) == []
+            return
+        data = res.json()
+        pids.extend(UUID(p["id"]) for p in data["patches"])
+        db.expire_all()
+        ev = db.exec(
+            select(AuditEvent).where(
+                AuditEvent.org_id == env.oid,
+                AuditEvent.action == "collab.goal_published",
+                AuditEvent.target_id == gid,
+            )
+        ).one()
+        notes = [
+            next(
+                str(o.get("note", "")) for o in p["ops"] if o.get("op") == "patch_meta"
+            )
+            for p in data["patches"]
+        ]
+        if sprint:
+            trimmed = (reason or "").strip()
+            assert notes
+            assert all(n.startswith(title) and trimmed in n for n in notes)
+            assert ev.details.get("elastic_reason") == trimmed
+            # Approver-side: the invitee's inbox must surface the reason.
+            patch = next(
+                p
+                for p in data["patches"]
+                if any(
+                    o.get("op") == "upsert_commitment"
+                    and o["commitment"]["person_id"] == str(b2)
+                    for o in p["ops"]
+                )
+            )
+            item = next(i for i in ib_of("emp_b2") if i["target_id"] == patch["id"])
+            detail = client.get(
+                f"/api/v1/orgs/{env.oid}/me/inbox/{item['id']}", headers=env.h["emp_b2"]
+            )
+            assert detail.status_code == 200, detail.text
+            body_json = detail.json()
+            assert body_json["collab_invitation"]["can_decide"] is True
+            assert trimmed in (body_json["item"]["message"] or "")
+        else:
+            assert all(n == title for n in notes)
+            assert "elastic_reason" not in ev.details
 
 
 def test_publish_plan_vacate_one_mentor_adjust_and_rejection_privacy(
@@ -1300,7 +1401,11 @@ def test_publish_plan_vacate_one_mentor_adjust_and_rejection_privacy(
         pub_ok = post(
             "mgr_b",
             f"/goals/{g1}/publish",
-            {"rejection_mode": "vacate_one", "allow_elastic": True},
+            {
+                "rejection_mode": "vacate_one",
+                "allow_elastic": True,
+                "elastic_reason": "大客户交付赶工",
+            },
         )
         assert pub_ok.status_code == 200, pub_ok.text
         pub_j = pub_ok.json()
@@ -1575,6 +1680,62 @@ def test_publish_plan_unknown_workload_self_fill_on_approval(
             _q(db, CWk, org_id=env.oid, employee_id=ea, week_start=W2)[0].other_percent
             == 20
         )
+
+
+@pytest.mark.parametrize("mode", ["vacate_one", "all_or_nothing"])
+def test_publish_unknown_load_without_reason_stays_regular_quota(
+    env: _Env, client: TestClient, db: Session, mode: str
+) -> None:
+    ea, eo = env.eid["emp_a"], env.eid["owner"]
+    with _pub_ctx(env, client, db) as (
+        pids,
+        post,
+        _get,
+        _ib_of,
+        _ib_det,
+        dec,
+        _pub_aon,
+        _by_w,
+        c_goal,
+        p_goal,
+        wk,
+    ):
+        gid = c_goal("admin", "忙闲未知无理由")
+        p_goal(
+            "admin",
+            gid,
+            {
+                "upsert_works": [
+                    wk(str(u()), "核心联调", 40, eid=ea),
+                    wk(str(u()), "配合联调", 40, eid=eo),
+                ]
+            },
+        )
+        res = post(
+            "admin",
+            f"/goals/{gid}/publish",
+            {"rejection_mode": mode, "allow_elastic": True, "elastic_reason": None},
+        )
+        assert res.status_code == 200, res.text
+        patches = res.json()["patches"]
+        pids.extend(UUID(p["id"]) for p in patches)
+        assert len(patches) == 2
+        assert all(p["allow_elastic"] is False for p in patches)
+        mine = next(
+            p
+            for p in patches
+            if any(
+                o.get("op") == "upsert_commitment"
+                and o["commitment"]["person_id"] == str(ea)
+                for o in p["ops"]
+            )
+        )
+        # 40% + self-filled 50% = 90% would pass only with elastic quota.
+        assert (
+            dec("emp_a", mine["id"], "approved", self_workload_percent=50).status_code
+            == 409
+        )
+        assert _q(db, CC, goal_id=UUID(gid), employee_id=ea) == []
 
 
 def test_nere2535_closing_redacted_mentor_and_draft_stage_titles(
@@ -2268,3 +2429,239 @@ def test_cb5_redacted_participant_dedups_work_and_clears_personal_fields(
         )  # type: ignore[attr-defined]
         r_set.visibility_mode = prev_vis
         db.commit()
+
+
+def test_decide_idempotency_key_and_subgraph_differential_nere2693(
+    env: _Env, client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+
+    from sqlalchemy import insert
+    from sqlmodel import col
+
+    from app.domains.collab import commit_gate, graph_store
+    from app.domains.org.models import Department, Employee, EmploymentStatus
+
+    oid, ow = env.oid, env.uid["owner"]
+    d_ids, e_ids = [u() for _ in range(18)], [u() for _ in range(500)]
+    g_ids, w_ids, c_ids, p_ids, cw_ids = ([u() for _ in range(40)] for _ in range(5))
+
+    def _ins(tbl: Any, ck: str, cv: tuple[Any, ...], rk: str, rows: list[Any]) -> None:
+        base = {"org_id": oid, **dict(zip(ck.split(), cv, strict=True))}
+        ks = rk.split()
+        db.execute(
+            insert(tbl), [{**base, **dict(zip(ks, r, strict=True))} for r in rows]
+        )
+
+    _ins(Department, "", (), "id name", [(d, f"SD-{i}") for i, d in enumerate(d_ids)])
+    er = [
+        (e, f"S-{i:04d}", f"SE-{i}", f"s{i}@e.com", d_ids[i % 18])
+        for i, e in enumerate(e_ids)
+    ]
+    _ins(
+        Employee,
+        "employment_status",
+        (EmploymentStatus.ACTIVE,),
+        "id employee_number display_name email department_id",
+        er,
+    )
+    cwc = "week_start other_percent confirmed_by_user_id"
+    _ins(
+        cap.CapacityWeek,
+        cwc,
+        (W1, 20, ow),
+        "id employee_id",
+        [(cw_ids[i], e_ids[i]) for i in range(40)],
+    )
+    gc = "description target_start target_end priority owner_user_id origin status revision"
+    gv = ("", W1, W1_E, 0, ow, "web", cm.GoalStatus.ACTIVE, 1)
+    _ins(
+        cm.CollabGoal, gc, gv, "id title", [(g, f"SG-{i}") for i, g in enumerate(g_ids)]
+    )
+    wc = "deliverable window_start window_end work_kind status"
+    wv = ("", W1, W1_E, cm.WorkKind.EXECUTION, cm.WorkStatus.OPEN)
+    _ins(
+        cm.CollabWork,
+        wc,
+        wv,
+        "id goal_id title",
+        [(w_ids[i], g_ids[i], f"SW-{i}") for i in range(40)],
+    )
+    cc = "role_in_work allocation_percent start_date end_date status tracking_state"
+    cv = (
+        "execution",
+        20,
+        W1,
+        W1_E,
+        cm.CommitmentStatus.ACTIVE,
+        cm.CommitmentTrackingState.NO_TASKS,
+    )
+    _ins(
+        cm.CollabCommitment,
+        cc,
+        cv,
+        "id goal_id work_id employee_id",
+        [(c_ids[i], g_ids[i], w_ids[i], e_ids[i]) for i in range(40)],
+    )
+    pc = "kind status proposed_by_user_id base_revision hold_expires_at"
+    pv = (
+        cm.PatchKind.PROPOSE,
+        cm.PatchStatus.PENDING,
+        ow,
+        1,
+        datetime(2099, 1, 1, tzinfo=UTC),
+    )
+    pr = [
+        (p_ids[i], g_ids[i], [_reuse_op(u(), e_ids[i], str(w_ids[i]), 10)])
+        for i in range(40)
+    ]
+    _ins(cm.CollabPatch, pc, pv, "id goal_id ops", pr)
+    db.commit()
+    try:
+        from app.authz.principal import Principal
+        from app.domains.audit.models import ActorKind, AuditEvent
+        from app.domains.collab import outputs as collab_outputs
+
+        with _inv_goal_ctx(env, client, db) as (gid, wid, _, _, mk_patch, _):
+            op1 = _reuse_op(u(), env.eid["emp_b2"], wid, 10)
+            pid_diff = UUID(mk_patch([op1]))
+            p_b2 = Principal(
+                ActorKind.USER,
+                oid,
+                env.uid["emp_b2"],
+                env.eid["emp_b2"],
+                False,
+                frozenset(),
+            )
+            lwg = graph_store.load_world_graph
+
+            def _run_dec(force_full: bool) -> tuple[Any, ...]:
+                if force_full:
+                    monkeypatch.setattr(
+                        graph_store,
+                        "load_world_graph",
+                        lambda s, o, **kw: lwg(s, o, **{**kw, "employee_ids": None}),
+                    )
+                sp = db.begin_nested()
+                try:
+                    row = commit_gate.decide_patch(
+                        p_b2,
+                        db,
+                        pid_diff,
+                        decision=cm.ApprovalDecision.APPROVED,
+                        now=NOW,
+                    )
+                    db.flush()
+                    cs = _q(
+                        db, cm.CollabCommitment, org_id=oid, source_patch_id=pid_diff
+                    )
+                    cmts = sorted(
+                        (c.employee_id, c.work_id, c.allocation_percent, c.status)
+                        for c in cs
+                    )
+                    ap = _q(db, cm.CollabPatchApproval, org_id=oid, patch_id=pid_diff)
+                    apprs = sorted(
+                        (a.approver_user_id, a.approval_role, a.decision) for a in ap
+                    )
+                    auds = sorted(
+                        e.action
+                        for e in _q(db, AuditEvent, org_id=oid, target_id=pid_diff)
+                    )
+                    return row.status, cmts, apprs, auds
+                finally:
+                    sp.rollback()
+                    if force_full:
+                        monkeypatch.undo()
+
+            assert _run_dec(False) == _run_dec(True)
+            _call(client, env, "mgr_b", "post", f"/patches/{pid_diff}/withdraw")
+            op2 = [
+                _reuse_op(u(), env.eid["emp_b3"], wid, 5),
+                _reuse_op(u(), env.eid["emp_b2"], wid, 5),
+            ]
+            pid2 = mk_patch(op2)
+            wg_s: list[tuple[int, set[str], set[str]]] = []
+            sn_p: list[set[UUID]] = []
+            ppl_s: list[tuple[int, int]] = []
+            wl_n = 0
+            o_snap, o_wl = (
+                commit_gate._load_pending_snapshot,
+                collab_outputs.get_workload_output,
+            )
+            from app.domains.collab import queries as collab_queries
+
+            o_ppl = collab_queries._people
+
+            def _spy_wg(s: Any, o: Any, **kw: Any) -> Any:
+                g = lwg(s, o, **kw)
+                wg_s.append(
+                    (
+                        len(g.people),
+                        {w.work_id for w in g.works},
+                        {c.commitment_id for c in g.all_commitments()},
+                    )
+                )
+                return g
+
+            def _spy_snap(s: Any, o: Any, ga: Any, eff: Any, **kw: Any) -> Any:
+                res = o_snap(s, o, ga, eff, **kw)
+                sn_p.append({r.id for r in res[0]})
+                return res
+
+            def _spy_ppl(s: Any, o: Any, **kw: Any) -> Any:
+                es, um = o_ppl(s, o, **kw)
+                ppl_s.append((len(es), len(um)))
+                return es, um
+
+            def _spy_wl(*a: Any, **kw: Any) -> Any:
+                nonlocal wl_n
+                wl_n += 1
+                return o_wl(*a, **kw)
+
+            monkeypatch.setattr(graph_store, "load_world_graph", _spy_wg)
+            monkeypatch.setattr(commit_gate, "_load_pending_snapshot", _spy_snap)
+            monkeypatch.setattr(collab_queries, "_people", _spy_ppl)
+            monkeypatch.setattr(collab_outputs, "get_workload_output", _spy_wl)
+            dec = f"{env.url}/patches/{pid2}/decide"
+            r_p = client.post(
+                dec, headers=env.h["emp_b3"], json={"decision": "approved"}
+            )
+            assert r_p.status_code == 200 and r_p.json()["status"] == "pending"
+            pend_ppl = list(ppl_s)
+            hdrs = {**env.h["emp_b2"], "Idempotency-Key": "nere2693-idem-1"}
+            r1 = client.post(dec, headers=hdrs, json={"decision": "approved"})
+            r2 = client.post(dec, headers=hdrs, json={"decision": "approved"})
+            r3 = client.post(dec, headers=hdrs, json={"decision": "rejected"})
+            monkeypatch.undo()
+            assert (r1.status_code, r2.status_code, r3.status_code) == (200, 200, 409)
+            assert (
+                r1.json()["status"] == "committed"
+                and r2.json()["id"] == r1.json()["id"]
+            )
+            assert (
+                wl_n == 0 and wg_s and sn_p and pend_ppl and len(ppl_s) > len(pend_ppl)
+            )
+            assert all(ne < 20 and nu < 20 for ne, nu in ppl_s)
+            ws0, cs0 = {str(x) for x in w_ids}, {str(x) for x in c_ids}
+            assert all(
+                n < 20 and not (ws & ws0) and not (cs & cs0) for n, ws, cs in wg_s
+            )
+            assert all(not (ps & set(p_ids)) for ps in sn_p)
+            apprs = _q(db, cm.CollabPatchApproval, org_id=oid, patch_id=UUID(pid2))
+            assert sum(1 for a in apprs if a.approver_user_id == env.uid["emp_b2"]) == 1
+    finally:
+        db.rollback()
+        try:
+            for tbl, ids in (
+                (cm.CollabPatch, p_ids),
+                (cm.CollabCommitment, c_ids),
+                (cm.CollabWork, w_ids),
+                (cm.CollabGoal, g_ids),
+                (cap.CapacityWeek, cw_ids),
+                (Employee, e_ids),
+                (Department, d_ids),
+            ):
+                db.exec(tbl.__table__.delete().where(col(tbl.id).in_(ids)))  # type: ignore[attr-defined]
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise

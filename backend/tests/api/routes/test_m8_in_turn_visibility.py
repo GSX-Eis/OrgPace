@@ -146,7 +146,7 @@ def test_in_turn_visibility_loss_retains_data_scope(
         client.get(
             f"/api/v1/orgs/{p.org_id}/employees/{target.id}", headers=headers
         ).status_code
-        == 404
+        == 403
     )
     original = {
         m.id: m.ciphertext

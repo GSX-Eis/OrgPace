@@ -166,9 +166,7 @@ test("departed employees leave the team and administrators see a read-only archi
     page.getByRole("row").filter({ hasText: "合成归档员工" }),
   ).toHaveCount(0)
   await page.goto(`/employees/${employee.id}`)
-  await expect(page.getByRole("alert")).toContainText(
-    "未找到该员工或你没有权限查看",
-  )
+  await expect(page.getByRole("alert")).toContainText("部门隔离 · 无查看权限")
   await logOutUser(page)
   await logInUser(page, adminEmail, password)
   await page.goto(`/employees/${employee.id}`)

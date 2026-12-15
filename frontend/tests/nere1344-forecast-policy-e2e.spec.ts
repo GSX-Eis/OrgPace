@@ -203,6 +203,7 @@ test("NERE-1344：差异化预测策略、双向回归、助手业务波动事�
   await expect(
     page.getByText("预留赶工额度：30%（用于临时/紧急外部需求）"),
   ).toBeVisible()
+  await page.getByTestId("policy-write-gate-confirm").check()
   await page.getByRole("button", { name: "保存设置", exact: true }).click()
   await expect(page.getByRole("status")).toContainText("负荷与需求规则已保存")
   await expect(page.getByText("70% / 30%")).toBeVisible()

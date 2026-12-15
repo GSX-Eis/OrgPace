@@ -230,7 +230,6 @@ def test_archived_http_scope_and_rehire(
     assert not users["owner"].is_active
     assert not can_view_employee(principals["owner"], subject)
     for role in ("owner", "manager", "ancestor", "other", "foreign"):
-        expected = 403 if role == "owner" else 404
         for suffix in (
             "profile",
             "evidence",
@@ -238,10 +237,15 @@ def test_archived_http_scope_and_rehire(
             "profile-versions/1",
             "change-requests",
         ):
+            expected_status = (
+                403
+                if role == "owner" or (suffix == "profile" and role != "foreign")
+                else 404
+            )
             result = client.get(
                 f"{base}/employees/{subject.id}/{suffix}", headers=auth[role]
             )
-            assert result.status_code == expected, result.text
+            assert result.status_code == expected_status, result.text
         listing = client.get(f"{base}/employees", headers=auth[role])
         if role not in ("owner", "foreign"):
             assert str(subject.id) not in {row["id"] for row in listing.json()["data"]}
@@ -484,7 +488,7 @@ def test_assistant_team_and_employee_read_paths(
     assert denied.value.status_code == 404
     with pytest.raises(HTTPException) as own_denied:
         employee.my_profile(principals["owner"], db)
-    assert own_denied.value.status_code == 404
+    assert own_denied.value.status_code == 403
 
 
 @pytest.mark.usefixtures("enable_external_mcp")

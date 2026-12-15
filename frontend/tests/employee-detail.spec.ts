@@ -224,7 +224,7 @@ for (const username of ["manager.platform", "employee.platform"]) {
     )
     expect(outsider).toBeTruthy()
     await page.goto(`/employees/${outsider.id}`)
-    await expect(page.getByText("未找到该员工或你没有权限查看")).toBeVisible()
+    await expect(page.getByText("部门隔离 · 无查看权限")).toBeVisible()
   })
 }
 

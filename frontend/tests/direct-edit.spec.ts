@@ -498,7 +498,7 @@ for (const role of ["manager", "admin"] as const) {
         ).toHaveCount(0)
         await page.goto(`/employees/${company.outsider.id}`)
         await expect(page.getByRole("alert")).toContainText(
-          "未找到该员工或你没有权限查看",
+          "部门隔离 · 无查看权限",
         )
       }
       await logOutUser(page)

@@ -789,6 +789,14 @@ async def admin_read(
 NOT_FOR_ASSISTANT = {
     ("GET", "/accounts/unlinked"): "员工列表的仅账号筛选，助手沿用现有账号和角色查询",
     (
+        "GET",
+        "/admin/policy-impact",
+    ): "企业配置写门禁实时影响范围预览，仅用于网页管理端二次确认",
+    (
+        "POST",
+        "/audit-events/{event_id}/rollback",
+    ): "24 小时企业配置审计撤回，仅限管理员在网页审计日志抽屉确认执行",
+    (
         "POST",
         "/admin-assistant/change-sets/{id}/test",
     ): "由创建人在确认卡上测试草稿连接",

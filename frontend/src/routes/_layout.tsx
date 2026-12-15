@@ -12,6 +12,7 @@ import { UsersService } from "@/client"
 import { AssistantHeader } from "@/components/Chat/AssistantHeader"
 import { LanguageSwitch } from "@/components/Common/LanguageSwitch"
 import { TOPBAR_ACTIONS_ID } from "@/components/Common/TopbarSlot"
+import { LegacyMigrationBanner } from "@/components/Navigation/LegacyMigrationBanner"
 import {
   SpacePanel,
   spaceTitleKeys,
@@ -268,6 +269,7 @@ function Workspace() {
           }
         >
           <div className={isAssistant ? "h-full min-h-0" : undefined}>
+            <LegacyMigrationBanner />
             <Outlet />
           </div>
         </main>

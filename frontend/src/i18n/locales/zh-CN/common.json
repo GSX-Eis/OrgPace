@@ -154,6 +154,7 @@
     "pageLabel": "页码"
   },
   "errors": {
+    "reasonTooLong": "理由最多 {{max}} 字，请精简后再发出",
     "network": "无法连接服务器，请检查网络",
     "validation": "填写内容格式有误，请检查后重试",
     "http400": "填写内容有误，请检查后重试",

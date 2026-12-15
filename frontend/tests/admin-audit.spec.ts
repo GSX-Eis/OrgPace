@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { expect, test } from "@playwright/test"
 import { localMidnight } from "../src/components/Admin/auditLabels"
 import { expectChineseCopy } from "./utils/copy"
+import { setupProjectManagers } from "./utils/projects"
 import { logInUser } from "./utils/user"
 
 test.use({ storageState: { cookies: [], origins: [] } })
@@ -134,4 +135,42 @@ test("date filters use local calendar boundaries", () => {
   const end = new Date(localMidnight("2026-03-08", true)!)
   expect([start.getDate(), start.getHours()]).toEqual([8, 0])
   expect([end.getDate(), end.getHours()]).toEqual([9, 0])
+})
+
+test("rollback refreshes the mounted capacity settings query", async ({
+  page,
+  request,
+}) => {
+  const { base, adminToken, open } = await setupProjectManagers(request)
+  const path = `${base}/capacity-settings`
+  const changed = await request.put(path, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+    data: { enabled: false },
+  })
+  expect(changed.ok()).toBeTruthy()
+  const readSettings = () =>
+    page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === path &&
+        res.request().method() === "GET" &&
+        res.ok(),
+    )
+  const [initial] = await Promise.all([
+    readSettings(),
+    open(page, "admin", "/admin/audit"),
+  ])
+  expect((await initial.json()).enabled).toBe(false)
+  await page
+    .getByRole("row")
+    .filter({
+      has: page.getByRole("cell", { name: "修改负荷与需求规则", exact: true }),
+    })
+    .first()
+    .click()
+  await page.getByTestId("audit-rollback-trigger").click()
+  const [refreshed] = await Promise.all([
+    readSettings(),
+    page.getByTestId("audit-rollback-confirm").click(),
+  ])
+  expect((await refreshed.json()).enabled).toBe(true)
 })

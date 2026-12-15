@@ -22,8 +22,17 @@ class AuditEventPublic(BaseModel):
     target_id: str | None
     target_label: str | None
     details: dict[str, JsonValue]
+    rolled_back: bool = False
 
 
 class AuditEventsPublic(BaseModel):
     data: list[AuditEventPublic]
     count: int
+
+
+class AuditRollbackPublic(BaseModel):
+    rollback_event_id: UUID
+    rolled_back_event_id: UUID
+    source_action: str
+    restored: dict[str, JsonValue]
+    previous: dict[str, JsonValue]

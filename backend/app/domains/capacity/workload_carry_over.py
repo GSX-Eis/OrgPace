@@ -100,6 +100,16 @@ def _carry_over_plan(
         confirmed_weeks_by_emp[row.employee_id].add(row.week_start)
         if row.employee_id not in latest_by_emp:
             latest_by_emp[row.employee_id] = row
+    stale_weeks_by_emp: dict[UUID, set[date]] = defaultdict(set)
+    for emp_id, wk in session.exec(
+        select(col(CapacityWeek.employee_id), col(CapacityWeek.week_start)).where(
+            CapacityWeek.org_id == org_id,
+            col(CapacityWeek.employee_id).in_(ids),
+            CapacityWeek.confirmed_at < cutoff,
+        )
+    ).all():
+        stale_weeks_by_emp[emp_id].add(wk)
+    emp_depts = _department_names(session, org_id, employees)
     plan: list[CarryOverPlanItem] = []
     skipped = 0
     for emp in employees:
@@ -117,6 +127,10 @@ def _carry_over_plan(
             CarryOverPlanItem(
                 employee_id=emp.id,
                 employee_name=emp.display_name,
+                department_name=emp_depts.get(emp.id),
+                before_state="stale"
+                if target in stale_weeks_by_emp[emp.id]
+                else "unconfirmed",
                 baseline_week_start=baseline.week_start,
                 target_week_start=target,
                 other_percent=baseline.other_percent,

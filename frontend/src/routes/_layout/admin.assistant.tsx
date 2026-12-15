@@ -10,8 +10,10 @@ export const Route = createFileRoute("/_layout/admin/assistant")({
   beforeLoad: ({ search }) => {
     throw redirect({
       to: "/assistant",
-      search: { mode: "admin", ...search },
-      state: search.session ? undefined : { assistantRestart: Date.now() },
+      search: { prompt: search.prompt, session: search.session },
+      state: search.session
+        ? { migratedFrom: "/admin/assistant" }
+        : { migratedFrom: "/admin/assistant", assistantRestart: Date.now() },
       replace: true,
     })
   },

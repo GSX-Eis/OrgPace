@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute } from "@tanstack/react-router"
 import type { ColumnDef } from "@tanstack/react-table"
 import { useRef, useState } from "react"
@@ -12,6 +12,11 @@ import {
   localMidnight,
   targetLabels,
 } from "@/components/Admin/auditLabels"
+import {
+  isRollbackEligible,
+  ROLLBACKABLE_POLICY_ACTIONS,
+} from "@/components/Admin/EnterprisePolicyWriteGate"
+import { capacityKeys } from "@/components/Capacity/queries"
 import {
   DataTable,
   type DataTableFeatures,
@@ -292,14 +297,51 @@ function AuditList({ orgId }: { orgId: string }) {
           }
         }}
       >
-        {selected && <AuditDetails event={selected} />}
+        {selected && (
+          <AuditDetails key={selected.id} orgId={orgId} event={selected} />
+        )}
       </SideDrawer>
     </WorkspacePage>
   )
 }
 
-function AuditDetails({ event }: { event: AuditEventPublic }) {
+function AuditDetails({
+  orgId,
+  event,
+}: {
+  orgId: string
+  event: AuditEventPublic
+}) {
   const { t } = useTranslation()
+  const client = useQueryClient()
+  const [confirming, setConfirming] = useState(false)
+  const [rolledBackLocal, setRolledBackLocal] = useState(false)
+  const [rollbackError, setRollbackError] = useState("")
+  const rollback = useMutation({
+    mutationFn: () =>
+      AuditService.rollbackAuditEvent({
+        path: { org_id: orgId, event_id: event.id },
+      }),
+    onSuccess: () => {
+      setRolledBackLocal(true)
+      setConfirming(false)
+      setRollbackError("")
+      for (const key of [
+        "audit",
+        "approval-policy",
+        "capacity",
+        "collab",
+        "update-settings",
+      ])
+        client.invalidateQueries({ queryKey: [key, orgId] })
+      client.invalidateQueries({ queryKey: capacityKeys.settings(orgId) })
+      client.invalidateQueries({ queryKey: capacityKeys.all(orgId) })
+    },
+    onError: (err) => handleError.call(setRollbackError, err),
+  })
+  const isPolicyEvent = ROLLBACKABLE_POLICY_ACTIONS.has(event.action)
+  const alreadyRolledBack = Boolean(event.rolled_back) || rolledBackLocal
+  const canRollback = !alreadyRolledBack && isRollbackEligible(event)
   const metadata = {
     [t("audit.page.details.time")]: (
       <time dateTime={event.created_at} className="font-mono tabular-nums">
@@ -335,6 +377,76 @@ function AuditDetails({ event }: { event: AuditEventPublic }) {
           </div>
         ))}
       </dl>
+      {isPolicyEvent && (
+        <section
+          aria-labelledby="audit-rollback"
+          data-testid="audit-rollback-section"
+          className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3"
+        >
+          <h3 id="audit-rollback" className="font-semibold">
+            {t("audit.rollback.heading")}
+          </h3>
+          {rolledBackLocal ? (
+            <p
+              role="status"
+              className="text-xs text-emerald-700 dark:text-emerald-300"
+            >
+              {t("audit.rollback.success")}
+            </p>
+          ) : alreadyRolledBack || !canRollback ? (
+            <p className="text-xs text-muted-foreground">
+              {t(
+                alreadyRolledBack
+                  ? "audit.rollback.alreadyRolledBack"
+                  : "audit.rollback.expired",
+              )}
+            </p>
+          ) : confirming ? (
+            <div className="space-y-2">
+              <p className="text-xs text-muted-foreground">
+                {t("audit.rollback.confirmPrompt")}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  data-testid="audit-rollback-confirm"
+                  disabled={rollback.isPending}
+                  onClick={() => rollback.mutate()}
+                >
+                  {t(
+                    rollback.isPending
+                      ? "audit.rollback.rollingBack"
+                      : "audit.rollback.confirmButton",
+                  )}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={rollback.isPending}
+                  onClick={() => setConfirming(false)}
+                >
+                  {t("audit.rollback.cancelButton")}
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <Button
+              size="sm"
+              variant="outline"
+              data-testid="audit-rollback-trigger"
+              onClick={() => setConfirming(true)}
+            >
+              {t("audit.rollback.triggerButton")}
+            </Button>
+          )}
+          {rollbackError && (
+            <p role="alert" className="text-xs text-destructive">
+              {rollbackError}
+            </p>
+          )}
+        </section>
+      )}
       <section aria-labelledby="audit-payload">
         <h3 id="audit-payload" className="mb-2 font-semibold">
           {t("audit.page.details.payloadHeading")}
