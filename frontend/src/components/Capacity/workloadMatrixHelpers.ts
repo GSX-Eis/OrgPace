@@ -305,6 +305,8 @@ export function carryOverPreviewSignature(
     .join("|")
 }
 
+export const INVALIDATED_CARRY_OVER_SIGNATURE = "__invalidated__"
+
 /** A frozen preview is stale once the live selection, target-week load or fetch state differs. */
 export function deriveCarryOverPreviewState(opts: {
   previewItems: CarryOverPlanItem[] | null
@@ -330,7 +332,8 @@ export function deriveCarryOverPreviewState(opts: {
     previewItems.length === opts.selectedPlanItems.length &&
     frozen === live
   const matchesOpened =
-    opts.previewSignature == null || opts.previewSignature === frozen
+    opts.previewSignature !== INVALIDATED_CARRY_OVER_SIGNATURE &&
+    (opts.previewSignature == null || opts.previewSignature === frozen)
   const isPreviewStale = !matchesSelection || hasOverLimit || !matchesOpened
   return {
     isPreviewStale,

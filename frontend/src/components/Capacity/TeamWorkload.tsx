@@ -465,7 +465,7 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
                 platformByEmployee={platformByEmployee}
                 reversibleCount={carryOverPreview.data?.reversible_count ?? 0}
                 latestBatch={carryOverPreview.data?.latest_batch ?? null}
-                isFetching={carryOverPreview.isFetching}
+                isFetching={carryOverPreview.isFetching || chart.isFetching}
                 onClearSelection={() => setSelectedCarry(new Map())}
                 onCommitted={(items) => {
                   setSelectedCarry(new Map())

@@ -25,6 +25,7 @@ import {
   deriveCarryOverPreviewState,
   filterDepartmentGroups,
   getCarryOverEligibility,
+  INVALIDATED_CARRY_OVER_SIGNATURE,
   resolveFocusWeek,
 } from "./workloadMatrixHelpers"
 
@@ -575,6 +576,11 @@ test("an open carry-over preview is voided when selection or target-week load ch
     [
       "platform 20 -> 25 (still 100%) changes the delta",
       { ...opened(20), platformByEmployee: new Map([["a", 25]]) },
+      true,
+    ],
+    [
+      "latched: 20 -> 25 -> 20 stays voided",
+      { ...opened(20), previewSignature: INVALIDATED_CARRY_OVER_SIGNATURE },
       true,
     ],
     ["refetch in flight", { ...opened(20), isFetching: true }, true],

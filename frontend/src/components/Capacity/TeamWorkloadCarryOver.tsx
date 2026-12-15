@@ -30,6 +30,7 @@ import {
   CARRY_OVER_MAX_ROWS,
   carryOverPreviewSignature,
   deriveCarryOverPreviewState,
+  INVALIDATED_CARRY_OVER_SIGNATURE,
 } from "./workloadMatrixHelpers"
 
 export const carryOverMutationKey = (orgId: string) =>
@@ -157,6 +158,12 @@ export function TeamWorkloadCarryOverControls({
     isFetching,
     confirmChecked,
   })
+  // latch: once stale, stay voided until the user previews again
+  if (previewItems && isPreviewStale) {
+    if (confirmChecked) setConfirmChecked(false)
+    if (previewSignature !== INVALIDATED_CARRY_OVER_SIGNATURE)
+      setPreviewSignature(INVALIDATED_CARRY_OVER_SIGNATURE)
+  }
   const overLimitSelection = selectedPlanItems.length > CARRY_OVER_MAX_ROWS
   const totalOf = (item: CarryOverPlanItem) =>
     item.other_percent + (platformByEmployee?.get(item.employee_id) ?? 0)
