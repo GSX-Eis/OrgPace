@@ -20,6 +20,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DialogTrigger,
 } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
 import { invalidateWorkloadMutation } from "./queries"
@@ -155,28 +156,34 @@ export function TeamWorkloadCarryOverControls({
           if (!open) {
             setPreviewItems(null)
             setConfirmChecked(false)
-          }
-        }}
-      >
-        <Button
-          size="sm"
-          variant="outline"
-          aria-label={t("capacity.team.carryOverBtn")}
-          disabled={
-            !planItems.length ||
-            planItems.length > 200 ||
-            isFetching ||
-            confirm.isPending ||
-            revert.isPending
-          }
-          onClick={() =>
+          } else {
             openDiffModal(
               selectedPlanItems.length > 0 ? selectedPlanItems : planItems,
             )
           }
-        >
-          {t("capacity.team.carryOverBtn")}
-        </Button>
+        }}
+      >
+        <DialogTrigger asChild>
+          <Button
+            size="sm"
+            variant="outline"
+            aria-label={t("capacity.team.carryOverBtn")}
+            title={
+              planItems.length > 200
+                ? t("capacity.team.carryOverLimit")
+                : undefined
+            }
+            disabled={
+              !planItems.length ||
+              planItems.length > 200 ||
+              isFetching ||
+              confirm.isPending ||
+              revert.isPending
+            }
+          >
+            {t("capacity.team.carryOverBtn")}
+          </Button>
+        </DialogTrigger>
         {previewItems && (
           <DialogContent
             className="flex max-h-[90dvh] max-w-2xl flex-col"
