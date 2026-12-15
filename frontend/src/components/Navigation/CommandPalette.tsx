@@ -63,12 +63,15 @@ export function CommandPalette() {
     (href: string, migratedFrom?: string) => {
       setOpen(false)
       const [to, qs = ""] = href.split("?")
-      navigate({
-        to,
-        search: Object.fromEntries(new URLSearchParams(qs)),
-        // Same state the legacy route sets, so the admin assistant mode and migration banner carry over.
-        state: migratedFrom ? { migratedFrom } : undefined,
-      } as never)
+      const search = Object.fromEntries(new URLSearchParams(qs))
+      // Same state the legacy routes set: the migration banner and admin assistant mode carry over,
+      // and an assistant link without a session starts a fresh conversation.
+      const state = migratedFrom
+        ? to === "/assistant" && !search.session
+          ? { migratedFrom, assistantRestart: Date.now() }
+          : { migratedFrom }
+        : undefined
+      navigate({ to, search, state } as never)
     },
     [navigate],
   )

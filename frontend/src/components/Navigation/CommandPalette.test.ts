@@ -340,6 +340,56 @@ describe("NERE-2707 gate 1 round 2 regressions", () => {
     equal(noisy.href, "/assistant?session=a")
   })
 
+  test("legacy assistant links restart without a session and keep the session otherwise", () => {
+    const frontendDir = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      "..",
+      "..",
+      "..",
+    )
+    const script = `import { mock } from "bun:test"
+import { deepEqual } from "node:assert/strict"
+const destinations = []
+let query = "/admin/assistant?prompt=Check+status"
+const jsx = (type, props) => ({ type, props })
+mock.module("react", () => ({
+  useCallback: (fn) => fn, useEffect: () => {}, useMemo: (fn) => fn(),
+  useRef: () => ({}), useState: (v) => [v === "" ? query : v === false ? true : v, () => {}],
+}))
+mock.module("react/jsx-runtime", () => ({ jsx, jsxs: jsx }))
+mock.module("react/jsx-dev-runtime", () => ({ jsxDEV: jsx }))
+mock.module("@tanstack/react-query", () => ({ useQuery: () => ({}) }))
+mock.module("@tanstack/react-router", () => ({ useNavigate: () => (v) => destinations.push(v) }))
+mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (key) => key }) }))
+mock.module("lucide-react", () => ({ Search: "svg", ShieldAlert: "svg" }))
+mock.module("@/client", () => ({ CapacityService: {}, EmployeesService: {} }))
+mock.module("@/components/Capacity/shared", () => ({ useCapacitySettings: () => ({}) }))
+mock.module("@/components/Sidebar/SpacePanel", () => ({ CMDK_OPEN_EVENT: "open", resolveCanPlan: () => false }))
+mock.module("@/components/ui/dialog", () => ({ Dialog: "div", DialogContent: "div", DialogDescription: "p", DialogTitle: "h1" }))
+mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ roles: ["org_admin"], employeeId: "self", managedDepartmentIds: [] }) }))
+mock.module("@/lib/utils", () => ({ cn: () => "" }))
+const { CommandPalette } = await import("./src/components/Navigation/CommandPalette")
+const enter = () => CommandPalette().props.children.props.children[2].props.children[1].props.onKeyDown({ key: "Enter", preventDefault() {} })
+enter()
+deepEqual(
+  [destinations[0].to, destinations[0].search.prompt, destinations[0].state.migratedFrom, destinations[0].state.assistantRestart > 0],
+  ["/assistant", "Check status", "/admin/assistant", true],
+)
+query = "/admin/assistant?session=s-1"
+enter()
+deepEqual(
+  [destinations[1].search.session, destinations[1].state],
+  ["s-1", { migratedFrom: "/admin/assistant" }],
+)
+`
+    // A separate Bun process keeps the module stubs away from the other tests.
+    const res = spawnSync(process.execPath, ["-e", script], {
+      cwd: frontendDir,
+      encoding: "utf8",
+    })
+    equal(res.status, 0, res.stderr || res.stdout)
+  })
+
   test("cached department aggregates are not rendered once the planning module is off", () => {
     const frontendDir = resolve(
       dirname(fileURLToPath(import.meta.url)),
