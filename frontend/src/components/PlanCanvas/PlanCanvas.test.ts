@@ -803,31 +803,23 @@ pathname = "/onboarding"; search = {};
 equal(useWorkspaceNavigation().groups[1].items.find((i) => i.to === "/onboarding")?.dot, true);
 setupDone = true;
 equal(useWorkspaceNavigation().groups[1].items.find((i) => i.to === "/onboarding")?.dot, false);
-// Gate 1 Blocker 1: Inbox keeps G I shortcut alongside unread badge
+// Gate 1 Blockers 1-3 & Spec-First #4
 const { SpacePanel, resolveDailyHomeDestination } = await import("./src/components/Sidebar/SpacePanel.tsx");
 roles = ["employee"]; employeeId = "e1"; pathname = "/inbox"; search = {};
 for (const count of [0, 3]) {
   sidebarUnread = count;
-  const html = renderToStaticMarkup(R.createElement(SpacePanel, { ...useWorkspaceNavigation(), hideUser: true }));
-  const inbox = html.split("<a ").find((link) => link.includes('to="/inbox"'))?.split("</a>")[0] ?? "";
-  equal(inbox.includes("G I"), true);
-  equal(inbox.includes(">3</span>"), count === 3);
+  const inbox = renderToStaticMarkup(R.createElement(SpacePanel, { ...useWorkspaceNavigation(), hideUser: true })).split("<a ").find((l) => l.includes('to="/inbox"'))?.split("</a>")[0] ?? "";
+  equal(inbox.includes("G I") && inbox.includes(">3</span>") === (count === 3), true);
 }
 sidebarUnread = 0;
-// Gate 1 Blocker 2: Sidebar workload pill respects capacity_percent cap and week status
 for (const [status, cap, expected] of [["confirmed", 60, "over_limit"], ["stale", 100, "unconfirmed"]]) {
   sidebarWeek = { platform_percent: 40, other_percent: 25, capacity_percent: cap, status };
-  const mine = useWorkspaceNavigation().groups.flatMap((g) => g.items).find((i) => i.to === "/capacity" && i.search?.tab === "mine");
-  equal(mine?.workload?.state, expected);
+  equal(useWorkspaceNavigation().groups.flatMap((g) => g.items).find((i) => i.to === "/capacity" && i.search?.tab === "mine")?.workload?.state, expected);
 }
 sidebarWeek = null;
-// Gate 1 Blocker 3: Spec-First #2 daily home lands on /assistant or /capacity?tab=mine
 const noProfileHome = resolveDailyHomeDestination({ isAdmin: false, managesEmployees: false, hasEmployee: false, hasOrg: true });
 equal(noProfileHome.to === "/assistant" || (noProfileHome.to === "/capacity" && noProfileHome.search?.tab === "mine"), true);
-// Spec-First #4: Non-admin route guards render structured boundary card on write/admin pages and read-only dictionary on /admin/rules
-const [{ AdminPermissionBoundary }, { Route: RulesRoute }, { Route: AuditRoute }, { Route: DataAiRoute }] = await Promise.all([
-  "./src/components/Admin/AdminTabs.tsx", "./src/routes/_layout/admin.rules.tsx", "./src/routes/_layout/admin.audit.tsx", "./src/routes/_layout/admin.data-ai.tsx",
-].map((p) => import(p)));
+const [{ AdminPermissionBoundary }, { Route: RulesRoute }, { Route: AuditRoute }, { Route: DataAiRoute }] = await Promise.all(["./src/components/Admin/AdminTabs.tsx", "./src/routes/_layout/admin.rules.tsx", "./src/routes/_layout/admin.audit.tsx", "./src/routes/_layout/admin.data-ai.tsx"].map((p) => import(p)));
 roles = ["dept_manager"]; employeeId = "e1";
 for (const [p, s, comp] of [["/admin/audit", {}, AuditRoute.options.component], ["/admin/data-ai", { tab: "sources" }, DataAiRoute.options.component], ["/admin/rules", { tab: "approval" }, RulesRoute.options.component]]) {
   pathname = p; search = s;
