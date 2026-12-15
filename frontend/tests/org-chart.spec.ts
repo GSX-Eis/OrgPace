@@ -99,7 +99,7 @@ test("admin opens the member table, reporting chain and employee profile", async
   await expect(people).toContainText("共 3 人")
   await people.getByRole("button", { name: "查看张伟汇报关系" }).click()
   await expect(
-    page.getByRole("region", { name: "人员汇报关系" }),
+    page.getByRole("region", { name: "员工汇报关系" }),
   ).toContainText("张伟 · 上级与直接下属")
   await page.getByRole("link", { name: "查看详情", exact: true }).click()
   await expect(page).toHaveURL(/\/employees\/[^/]+$/)
@@ -170,7 +170,7 @@ test("department navigation preserves hierarchy across search, selection and mem
   await expect(tree.getByRole("button", { name: /^研发中心/ })).toHaveCount(0)
   await expect(tree.getByRole("button", { name: /^产品部/ })).toHaveCount(0)
   const selectedSection = page.getByRole("region", {
-    name: "选中部门汇报与成员",
+    name: "选中部门汇报与员工",
   })
   await expect(selectedSection).toContainText("林清")
   await expect(selectedSection).toContainText("周宁")
@@ -205,7 +205,7 @@ test("department navigation preserves hierarchy across search, selection and mem
     fullPage: true,
   })
   await page.getByRole("button", { name: "查看周宁汇报关系" }).click()
-  const personTree = page.getByRole("region", { name: "人员汇报关系" })
+  const personTree = page.getByRole("region", { name: "员工汇报关系" })
   for (const name of ["陈远", "林清", "周宁", "许言"])
     await expect(
       personTree.getByRole("button", { name: `查看${name}汇报关系` }),

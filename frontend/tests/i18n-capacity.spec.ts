@@ -318,7 +318,7 @@ test("capacity settings, forecast policies, team workload, my workload, legacy t
     .click()
   await expect(
     page.getByText(
-      "Shows effort reference for the next 8 weeks. Actual commitment is subject to the department manager's reply.",
+      "Shows effort reference for the next 8 weeks. Actual allocation is subject to the department manager's reply.",
     ),
   ).toBeVisible()
   await expectEnglishCopy(page)

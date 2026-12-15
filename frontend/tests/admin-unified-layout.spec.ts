@@ -220,8 +220,8 @@ test("unconfigured model allows history and every manual menu", async ({
   const rail = page.getByTestId("app-rail")
   const spacePanel = page.getByRole("navigation", { name: "空间导航" })
   for (const [space, name, route] of [
-    ["组织", "能力词典", "/admin/rules?tab=dictionary"],
-    ["设置", "数据来源", "/admin/data-ai?tab=sources"],
+    ["企业管理", "能力词典", "/admin/rules?tab=dictionary"],
+    ["企业管理", "数据来源", "/admin/data-ai?tab=sources"],
   ]) {
     await rail.getByRole("link", { name: space, exact: true }).click()
     await spacePanel.getByRole("link", { name, exact: true }).click()

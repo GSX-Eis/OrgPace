@@ -268,7 +268,7 @@ test("admin can search and load more employees and sync batches beyond first pag
   await page.goto("/admin/data-ai?tab=work-records")
 
   // Employee picker: load more + keyword search
-  await page.getByRole("button", { name: "人员筛选", exact: true }).click()
+  await page.getByRole("button", { name: "员工筛选", exact: true }).click()
   const empDialog = page.getByRole("dialog", { name: "选择筛选人员" })
   await expect(empDialog.getByText("共 105 条")).toBeVisible()
   await empDialog.getByRole("button", { name: "加载更多", exact: true }).click()
@@ -279,7 +279,7 @@ test("admin can search and load more employees and sync batches beyond first pag
     .getByRole("button", { name: "第一百零五号员工（EMP-105）" })
     .click()
   await expect(
-    page.getByRole("button", { name: "人员筛选", exact: true }),
+    page.getByRole("button", { name: "员工筛选", exact: true }),
   ).toContainText("第一百零五号员工")
 
   // Sync batch picker: load more + keyword search
