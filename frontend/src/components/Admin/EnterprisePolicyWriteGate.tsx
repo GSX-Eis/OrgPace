@@ -84,13 +84,19 @@ export function impactSignature(data?: PolicyImpactPublic): string {
     : ""
 }
 
-export function usePolicyGate<T>(orgId: string) {
-  const [changes, setChangesState] = useState<T | null>(null)
-  const [confirmed, setConfirmed] = useState(false)
-  const setChanges = useCallback((next: T | null) => {
-    setChangesState(next)
-    setConfirmed(false)
-  }, [])
+/**
+ * Gate state for one enterprise-rule form. Pass `controlled` when the pending
+ * change is derived from live data (its `key` must change with the diff);
+ * otherwise drive it with `setChanges`.
+ */
+export function usePolicyGate<T>(
+  orgId: string,
+  controlled?: { changes: T | null; key: string },
+) {
+  const [changesState, setChangesState] = useState<T | null>(null)
+  const [epoch, setEpoch] = useState(0)
+  const [acked, setAcked] = useState<string | null>(null)
+  const changes = controlled ? controlled.changes : changesState
   const impact = useQuery({
     queryKey: ["admin", "policy-impact", orgId],
     queryFn: async () =>
@@ -100,17 +106,26 @@ export function usePolicyGate<T>(orgId: string) {
     retry: false,
   })
   const impactReady = isImpactReady(impact)
-  const signature = impactSignature(impact.data)
-  const [seenSignature, setSeenSignature] = useState(signature)
-  if (seenSignature !== signature) {
-    setSeenSignature(signature)
-    setConfirmed(false)
-  }
+  // A confirmation belongs to one edit, one pending diff and one set of impact numbers.
+  const stamp = [
+    epoch,
+    controlled?.key ?? "",
+    impactSignature(impact.data),
+  ].join("|")
+  const confirmed = acked === stamp
+  // A failed refresh voids the confirmation even if the retry returns the same numbers.
+  if (impact.isError && acked !== null) setAcked(null)
+  const rearm = useCallback(() => setEpoch((n) => n + 1), [])
+  const setChanges = useCallback((next: T | null) => {
+    setChangesState(next)
+    setEpoch((n) => n + 1)
+  }, [])
   return {
     changes,
     setChanges,
+    rearm,
     confirmed,
-    setConfirmed,
+    setConfirmed: (value: boolean) => setAcked(value ? stamp : null),
     impact,
     impactReady,
     canSubmit: !isPolicyWriteBlocked(

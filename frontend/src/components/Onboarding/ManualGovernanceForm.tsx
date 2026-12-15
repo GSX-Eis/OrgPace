@@ -73,6 +73,21 @@ export const isGovernancePolicyChanged = (
   draft.visibilityMode !== base.visibilityMode ||
   draft.approvalMode !== base.approvalMode
 
+/** Identifies one pending rule diff (draft values against the server values). */
+export const governancePolicyKey = (
+  draft: GovernanceDraft,
+  base: GovernancePolicyBaseline,
+) =>
+  JSON.stringify([
+    draft.requireManager,
+    draft.ownerReviewDays.trim(),
+    draft.capacityEnabled,
+    draft.capacityCap.trim(),
+    draft.visibilityMode,
+    draft.approvalMode,
+    base,
+  ])
+
 const inRange = (raw: string | number, min: number, max: number) => {
   const s = String(raw).trim()
   const n = Number(s)
@@ -174,7 +189,6 @@ export function ManualGovernanceForm({
   const [savedSteps, setSavedSteps] = useState<Record<string, boolean>>({})
   const [err, setErr] = useState("")
   const [saved, setSaved] = useState(false)
-  const gate = usePolicyGate<GovernanceDraft>(orgId)
 
   const settings = useQuery({
     queryKey: ["onboarding-governance", orgId],
@@ -234,16 +248,19 @@ export function ManualGovernanceForm({
         approvalMode: d.collab.approval_mode ?? "manager_routed",
       }
     : null
+  // Derived on every render, so a refreshed server value re-opens the gate too.
+  const gate = usePolicyGate<GovernanceDraft>(orgId, {
+    changes:
+      baseline && isGovernancePolicyChanged(draft, baseline) ? draft : null,
+    key: baseline ? governancePolicyKey(draft, baseline) : "",
+  })
   const update = (patch: Partial<GovernanceDraft>, step?: StepKey) => {
     setSaved(false)
     setErr("")
     setOverrides((prev) => ({ ...prev, ...patch }))
     if (step) setSavedSteps((prev) => ({ ...prev, [step]: false }))
-    if (step && baseline && POLICY_STEPS.has(step)) {
-      const next = { ...draft, ...patch }
-      // Every rule edit re-arms the confirmation; unchanged rules need none.
-      gate.setChanges(isGovernancePolicyChanged(next, baseline) ? next : null)
-    }
+    // Every rule edit re-arms the confirmation.
+    if (step && POLICY_STEPS.has(step)) gate.rearm()
   }
   const policyBlocked = Boolean(gate.changes) && !gate.canSubmit
 
@@ -324,7 +341,7 @@ export function ManualGovernanceForm({
     onSuccess: async () => {
       setOverrides({})
       setSavedSteps({})
-      gate.setChanges(null)
+      gate.rearm()
       setSaved(true)
       onCompleted?.()
     },

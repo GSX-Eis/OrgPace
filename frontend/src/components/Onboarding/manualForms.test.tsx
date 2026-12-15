@@ -153,6 +153,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 const [R, RQ] = await Promise.all([import("react"), import("@tanstack/react-query")]);
 const qOk = (data) => ({ isPending: false, isSuccess: true, isError: false, error: null, data });
 const govData = { policy: { current: { require_manager: true, owner_review_days: 14, category_overrides: {}, no_approval_category_overrides: {} } }, timezone: { timezone: "Asia/Shanghai" }, capacity: { enabled: true, default_allocation_cap_percent: 70 }, collab: { visibility_mode: "department_scoped", approval_mode: "manager_routed" }, imSettings: [{ platform: "feishu", enabled: false, has_credentials: false, email_auto_bind: true }] };
+let impactState = { ...qOk({ active_employees_count: 500, department_count: 18, department_depth: 4, active_projects_count: 40 }), isFetching: false, refetch: () => {} };
 let states = [], si = 0, calls = [], completed = 0, changed = 0, accountsState = qOk(2), capabilitiesState = { isPending: false, isSuccess: false, isError: false, error: null, data: undefined }, failCollabOnce = false, mutErr = null;
 mock.module("react", () => ({ ...R, useCallback: (f) => f, useId: () => "t", useState: (i) => { const x = si++; if (!(x in states)) states[x] = typeof i === "function" ? i() : i; return [states[x], (v) => { states[x] = typeof v === "function" ? v(states[x]) : v; }]; } }));
 const i18n = (await import("./src/i18n/index.ts")).default;
@@ -163,7 +164,7 @@ mock.module("@tanstack/react-query", () => ({
   ...RQ,
   useQueryClient: () => ({ invalidateQueries: async () => {} }),
   useMutation: (o) => ({ isPending: false, error: mutErr, reset: () => { mutErr = null; }, mutate: (a) => { mutErr = null; Promise.resolve().then(() => o.mutationFn(a)).then((d) => o.onSuccess?.(d), (e) => { mutErr = e; o.onError?.(e); }).finally(() => o.onSettled?.()); } }),
-  useQuery: (o) => o.queryKey[1] === "policy-impact" ? qOk({ active_employees_count: 500, department_count: 18, department_depth: 4, active_projects_count: 40 }) : o.queryKey[0] === "capability-templates" ? qOk(templates) : o.queryKey[0] === "capabilities" ? capabilitiesState : o.queryKey[0] === "accounts" ? accountsState : o.queryKey[0] === "onboarding-governance" ? qOk(govData) : { isPending: false, isSuccess: false, isError: false, error: null, data: undefined },
+  useQuery: (o) => o.queryKey[1] === "policy-impact" ? impactState : o.queryKey[0] === "capability-templates" ? qOk(templates) : o.queryKey[0] === "capabilities" ? capabilitiesState : o.queryKey[0] === "accounts" ? accountsState : o.queryKey[0] === "onboarding-governance" ? qOk(govData) : { isPending: false, isSuccess: false, isError: false, error: null, data: undefined },
 }));
 mock.module("@/client", () => ({
   AdminService: {},
@@ -326,6 +327,33 @@ await tick();
 deepEqual(calls.map((c) => c[0]), ["policy", "tz", "cap", "collab"]);
 equal(completed, 2);
 equal(changed, 3);
+
+// NERE-2742 gate-1 round 1 #1: a refreshed server value re-opens the gate even when the local draft is unchanged.
+states = []; calls = [];
+setVal(render(ManualGovernanceForm), "t-cap", "80");
+setVal(render(ManualGovernanceForm), "t-cap", "70");
+govData.capacity.default_allocation_cap_percent = 75;
+const staleDisabled = saveDisabled();
+sub(ManualGovernanceForm);
+await tick();
+deepEqual([staleDisabled, calls.filter(([kind]) => kind === "cap")], [true, []]);
+gateBox().props.onChange({ target: { checked: true } });
+equal(saveDisabled(), false);
+govData.capacity.default_allocation_cap_percent = 72;
+equal(saveDisabled(), true);
+govData.capacity.default_allocation_cap_percent = 70;
+equal(saveDisabled(), false);
+
+// NERE-2742 gate-1 round 1 #2: a failed impact refresh voids the confirmation even if the retry returns the same numbers.
+states = []; calls = [];
+setVal(render(ManualGovernanceForm), "t-cap", "80");
+gateBox().props.onChange({ target: { checked: true } });
+equal(saveDisabled(), false);
+const ready = impactState;
+impactState = { ...ready, isError: true, isSuccess: false };
+equal(saveDisabled(), true);
+impactState = ready;
+deepEqual([gateBox().props.checked, saveDisabled()], [false, true]);
 process.exit(0);
 `
     const res = spawnSync(process.execPath, ["-e", script], {
