@@ -262,7 +262,12 @@ def test_employee_reads_only_manager_reference(
     assert listed["count"] == 1 and listed["data"][0]["manager"] == expected
     for other in (employees[0][0], employees[0][2], employees[1][0]):
         for suffix in ("", "/profile", "/change-requests"):
+            want = (
+                403
+                if other.org_id == orgs[0].id and suffix in ("", "/profile")
+                else 404
+            )
             assert (
                 client.get(f"{base}/{other.id}{suffix}", headers=auth).status_code
-                == 404
+                == want
             )

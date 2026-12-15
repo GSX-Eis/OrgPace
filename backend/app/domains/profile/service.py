@@ -24,7 +24,11 @@ from app.domains.drafting.models import UpdateSetting
 from app.domains.evidence.models import Evidence, EvidenceStatus, Visibility
 from app.domains.evidence.service import evidence_access, restricted_title
 from app.domains.org.models import Employee, OrgMembership
-from app.domains.org.service import employee_summary, visible_employee
+from app.domains.org.service import (
+    employee_summary,
+    visible_employee,
+    visible_employee_or_scoped,
+)
 from app.domains.profile.models import (
     AssessmentStatus,
     ClaimEvidence,
@@ -267,7 +271,7 @@ def _attach_candidate_states(
 def read_profile(
     session: Session, principal: Principal, employee_id: UUID
 ) -> ProfileView:
-    employee_row = visible_employee(session, principal, employee_id)
+    employee_row = visible_employee_or_scoped(session, principal, employee_id)
     employee = employee_summary(session, employee_row, principal)
     department_keys = (
         department_assignments(

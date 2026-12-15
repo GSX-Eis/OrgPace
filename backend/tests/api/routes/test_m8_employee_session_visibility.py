@@ -205,7 +205,7 @@ def test_employee_visibility_loss_clears_history_and_model_context(
     assert not can_view_employee(current, target)
     headers = _headers(db, p.org_id, people["E05"].id)
     assert (
-        client.get(f"{base}/employees/{target.id}", headers=headers).status_code == 404
+        client.get(f"{base}/employees/{target.id}", headers=headers).status_code == 403
     )
     assert store.get_session(db, current, row.id).id == row.id
     assert core.tools.call(

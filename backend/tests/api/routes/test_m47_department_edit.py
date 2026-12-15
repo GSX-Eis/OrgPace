@@ -220,10 +220,10 @@ def test_move_scope_and_confirmation(
     assert "不再管辖这些部门的 1 名" in item.impact.text
     path = demo[0] + f"/employees/{subject.id}/profile"
     assert client.get(path, headers=demo[2]["manager"]).status_code == 200
-    assert client.get(path, headers=demo[2]["employee"]).status_code == 404
+    assert client.get(path, headers=demo[2]["employee"]).status_code == 403
     assert c.apply(db, p, card.id, card.revision).status == "draft"
     assert c.apply(db, p, card.id, card.revision).status == "applied"
-    assert client.get(path, headers=demo[2]["manager"]).status_code == 404
+    assert client.get(path, headers=demo[2]["manager"]).status_code == 403
     assert client.get(path, headers=demo[2]["employee"]).status_code == 200
     reverse = c.undo(db, p, card.id)
     assert reverse.status == "draft"

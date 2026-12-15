@@ -5,6 +5,7 @@ export const Route = createFileRoute("/_layout/admin/model")({
     throw redirect({
       to: "/admin/data-ai",
       search: { tab: "model" },
+      state: { migratedFrom: "/admin/model" },
       replace: true,
     })
   },
