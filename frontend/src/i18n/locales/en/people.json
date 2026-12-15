@@ -84,6 +84,10 @@
     }
   },
   "list": {
+    "managerOnly": {
+      "title": "The employee list is for department managers and above",
+      "description": "The employee list is open to department managers and org admins only. Your own profile, inbox and workload in the daily workspace are not affected."
+    },
     "pageTitle": "Employees - OrgPace",
     "heading": "Employees",
     "columns": {

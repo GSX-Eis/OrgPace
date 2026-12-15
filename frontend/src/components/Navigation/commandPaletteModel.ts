@@ -1,4 +1,5 @@
-import type { RedactedDepartmentSummary } from "@/client"
+import type { RedactedDepartmentSummary, WeekLoad } from "@/client"
+import { resolveWorkloadRingState } from "@/components/Capacity/WorkloadRingBadge"
 import {
   findLegacyAdminRedirect,
   LEGACY_ADMIN_REDIRECTS,
@@ -54,13 +55,13 @@ const low = (
 })
 
 const ENTRIES: readonly PaletteEntry[] = [
-  q("assistant", "common.nav.items.aiAssistant", "/assistant", "org_admin"),
+  q("assistant", "common.nav.items.aiAssistant", "/assistant"),
   q("inbox", "common.nav.items.inbox", "/inbox"),
   q("capacity-mine", "common.nav.items.myWorkload", "/capacity?tab=mine"),
   q("schedule", "common.nav.items.schedule", "/plan/schedule"),
   q("goals", "common.nav.items.goals", "/plan"),
   q("settings", "common.nav.spaces.settings", "/settings"),
-  q("reviews", "common.nav.items.reviews", "/reviews", "dept_manager"),
+  q("reviews", "common.nav.items.reviews", "/reviews"),
   q(
     "capacity-team",
     "common.nav.items.teamWorkload",
@@ -115,11 +116,16 @@ const PLAN_ENTRY_IDS = new Set([
   "goals",
 ])
 
-/** `canPlan` mirrors the sidebar: planning and workload entries vanish when the module is off. */
+/**
+ * Mirrors the sidebar's visibility rules (`SpacePanel`): planning and workload entries vanish when the
+ * module is off, the assistant needs an admin or a bound employee, approvals need a manager or a pending item,
+ * and "my workload" needs a bound employee.
+ */
 export function visibleEntries(
   role: PaletteRole,
   ownEmployeeId: string | null | undefined,
   canPlan: boolean,
+  pendingApprovals = 0,
 ): PaletteEntry[] {
   const own: PaletteEntry[] = ownEmployeeId
     ? [
@@ -130,8 +136,17 @@ export function visibleEntries(
         ),
       ]
     : []
+  const manages = role !== "employee"
+  const extra: Record<string, boolean> = {
+    assistant: role === "org_admin" || Boolean(ownEmployeeId),
+    reviews: manages || pendingApprovals > 0,
+    "capacity-mine": Boolean(ownEmployeeId),
+  }
   return [...ENTRIES.slice(0, 5), ...own, ...ENTRIES.slice(5)].filter(
-    (e) => allows(role, e.minRole) && (canPlan || !PLAN_ENTRY_IDS.has(e.id)),
+    (e) =>
+      allows(role, e.minRole) &&
+      (canPlan || !PLAN_ENTRY_IDS.has(e.id)) &&
+      (extra[e.id] ?? true),
   )
 }
 
@@ -176,7 +191,7 @@ function keepAssistantParams(canonicalPath: string, qs: string): string {
   if (canonicalPath !== "/assistant") return canonicalPath
   const from = new URLSearchParams(qs)
   const kept = new URLSearchParams()
-  for (const k of ["session", "prompt"]) {
+  for (const k of ["prompt", "session"]) {
     const v = from.get(k)
     if (v) kept.set(k, v)
   }
@@ -184,8 +199,8 @@ function keepAssistantParams(canonicalPath: string, qs: string): string {
 }
 
 /** Resolves a typed legacy link (with query) or an exact alias such as `work-records`. */
-function legacyRows(raw: string): LegacyRow[] {
-  const [pathPart, qs = ""] = raw.split("?")
+function legacyRows(pathPart: string, qs: string): LegacyRow[] {
+  const raw = `${pathPart}${qs ? `?${qs}` : ""}`
   const path = pathPart.startsWith("/") ? pathPart : `/${pathPart}`
   const person = PEOPLE_RE.exec(path)
   if (person)
@@ -215,7 +230,7 @@ function legacyRows(raw: string): LegacyRow[] {
       ? LEGACY_ADMIN_REDIRECTS.filter(
           (e) => !e.legacyPath.includes("$") && e.legacyPath.includes(lower),
         ).slice(0, 6)
-      : raw.includes("/")
+      : pathPart.includes("/")
         ? []
         : LEGACY_ADMIN_REDIRECTS.filter(
             (e) => !e.legacyPath.includes("$") && e.legacyPath.endsWith(link),
@@ -228,9 +243,12 @@ function legacyRows(raw: string): LegacyRow[] {
 }
 
 export function matchLegacy(query: string, role: PaletteRole): LegacyHit[] {
-  const raw = query.trim().replace(/\/$/, "")
-  if (!raw) return []
-  return legacyRows(raw).map((e) => {
+  const typed = query.trim()
+  const cut = typed.indexOf("?")
+  // Only the path is normalised; the query keeps every `?` and trailing `/` untouched, like the legacy route.
+  const pathPart = (cut < 0 ? typed : typed.slice(0, cut)).replace(/\/$/, "")
+  if (!pathPart) return []
+  return legacyRows(pathPart, cut < 0 ? "" : typed.slice(cut + 1)).map((e) => {
     const blocked =
       (e.requiredRole === "org_admin" ||
         e.canonicalPath.startsWith("/admin/")) &&
@@ -268,6 +286,38 @@ export function isImeEvent(e: {
   )
 }
 
+/**
+ * Employee hits may be shown only for a fresh, successful lookup of the current query: while refreshing or
+ * after a failure nothing identifiable is left in the DOM, so a transferred-out person never lingers.
+ */
+export const isPeopleSettled = (
+  p: { isSuccess: boolean; isFetching: boolean; isError: boolean },
+  debounced: string,
+  query: string,
+) => p.isSuccess && !p.isFetching && !p.isError && debounced === query.trim()
+
+const TIER_KEYS = {
+  regular: "regular",
+  elastic: "elastic",
+  over_limit: "overLimit",
+  unconfirmed: "unconfirmed",
+} as const
+
+/** Same rule as the sidebar pill: a confirmed week gives `pct` plus a tier, anything else only the tier. */
+export function workloadBadge(week: WeekLoad | undefined) {
+  if (!week) return null
+  const unconfirmed = week.status !== "confirmed" || week.other_percent == null
+  const pct = unconfirmed
+    ? null
+    : Math.round((week.other_percent ?? 0) + week.platform_percent)
+  const state = unconfirmed
+    ? "unconfirmed"
+    : pct! > week.capacity_percent
+      ? "over_limit"
+      : resolveWorkloadRingState(pct, false)
+  return { pct, tierKey: TIER_KEYS[state] }
+}
+
 /** A pending or failed lookup counts as a hit so the isolation card never flashes. */
 export const employeeMatchCount = (settled: boolean, count: number) =>
   settled ? count : 1
@@ -287,11 +337,12 @@ interface TargetLike {
 }
 
 export const GOTO_WINDOW_MS = 800
-const GOTO: Record<string, [string, PaletteRole, boolean]> = {
-  i: ["/inbox", "employee", false],
-  l: ["/capacity?tab=mine", "employee", true],
-  s: ["/plan/schedule", "employee", true],
-  e: ["/employees", "dept_manager", false],
+/** Per key: target, minimum role, needs the planning module, needs a bound employee. */
+const GOTO: Record<string, [string, PaletteRole, boolean, boolean]> = {
+  i: ["/inbox", "employee", false, false],
+  l: ["/capacity?tab=mine", "employee", true, true],
+  s: ["/plan/schedule", "employee", true, false],
+  e: ["/employees", "dept_manager", false, false],
 }
 
 export function isTypingTarget(target: KeyEventLike["target"]): boolean {
@@ -314,13 +365,19 @@ export function gotoStep(
   now: number,
   role: PaletteRole,
   canPlan: boolean,
+  hasEmployee = true,
 ): { armedAt: number | null; href?: string } {
   if (e.ctrlKey || e.metaKey || e.altKey || isTypingTarget(e.target))
     return { armedAt: null }
   const key = e.key.toLowerCase()
   if (armedAt !== null && now - armedAt <= GOTO_WINDOW_MS) {
     const hit = GOTO[key]
-    if (hit && allows(role, hit[1]) && (canPlan || !hit[2]))
+    if (
+      hit &&
+      allows(role, hit[1]) &&
+      (canPlan || !hit[2]) &&
+      (hasEmployee || !hit[3])
+    )
       return { armedAt: null, href: hit[0] }
   }
   return { armedAt: key === "g" ? now : null }

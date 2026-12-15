@@ -146,6 +146,12 @@ test("employee: own name is found, out-of-scope names show only the isolation ca
     await expect(palette(page)).toContainText("能力词典（只读归档）")
     await expect(palette(page)).not.toContainText("进入企业管理空间")
   }
+  // Same visibility as the sidebar: a bound employee finds the assistant.
+  await input(page).fill("助手")
+  await expect(page.getByTestId("cmdk-option")).toHaveAttribute(
+    "data-href",
+    "/assistant",
+  )
   await input(page).fill("合成本人")
   await expect(page.getByTestId("cmdk-option")).toContainText("合成本人")
   await expect(page.getByTestId("cmdk-redacted-card")).toHaveCount(0)
@@ -173,6 +179,38 @@ test("employee: own name is found, out-of-scope names show only the isolation ca
   // A legacy bookmark to an out-of-scope person lands on the isolation state without PII.
   await page.goto(`/admin/people/${OUT_OF_SCOPE}`)
   await expectIsolatedDetail(page)
+})
+
+test("employee: employee-list bookmarks land once on /employees with the migration banner and a boundary card", async ({
+  page,
+}) => {
+  const navigations = watchNavigation(page)
+  const errors = watchErrors(page)
+  await signIn(page, "employee")
+  for (const [old, target] of [
+    ["accounts", /\/employees$/],
+    ["appeals", /\/employees\?filter=appeals$/],
+    ["identities", /\/employees\?filter=identities$/],
+    ["roles", /\/employees\?filter=roles$/],
+    ["people", /\/employees$/],
+  ] as const) {
+    navigations.length = 0
+    await page.goto(`/admin/${old}`)
+    await expect(page).toHaveURL(target)
+    await expect(page.getByTestId("legacy-migration-banner")).toBeVisible()
+    const boundary = page.getByTestId("admin-permission-boundary")
+    await expect(boundary).toContainText("仅部门经理及以上可查看员工列表")
+    await expect(
+      boundary.getByRole("link", { name: "返回日常工作台" }),
+    ).toBeVisible()
+    await expect(page.getByRole("table")).toHaveCount(0)
+    // No second hop away from /employees, so the banner is never wiped.
+    expect(navigations).not.toContain("/")
+  }
+  await expect(page.getByTestId("legacy-migration-banner")).toContainText(
+    "/admin/people",
+  )
+  expect(errors).toEqual([])
 })
 
 async function expectNoGhostInPalette(page: Page) {
@@ -271,17 +309,50 @@ test("dept_manager: cross-department search shows only server aggregates and G E
   await page.route("**/capacity/workloads?*", (route) =>
     route.fulfill({
       json: {
-        data: [{ employee_id: "ghost", employee_name: GHOST.display_name }],
-        count: 1,
+        data: [
+          {
+            employee_id: "ghost",
+            employee_name: GHOST.display_name,
+            weeks: [],
+          },
+          {
+            employee_id: "mate-1",
+            employee_name: "合成同事",
+            weeks: [
+              {
+                status: "confirmed",
+                other_percent: 40,
+                platform_percent: 25,
+                capacity_percent: 100,
+              },
+            ],
+          },
+        ],
+        count: 2,
         redacted_department_summaries: [summary],
       },
     }),
   )
-  await page.route("**/orgs/*/employees?*", (route) =>
-    new URL(route.request().url()).searchParams.get("q") === "E099"
+  await page.route("**/orgs/*/employees?*", (route) => {
+    const q = new URL(route.request().url()).searchParams.get("q")
+    return q === "E099"
       ? route.fulfill({ json: { data: [], count: 0 } })
-      : route.fallback(),
-  )
+      : q === "合成同事"
+        ? route.fulfill({
+            json: {
+              data: [
+                {
+                  id: "mate-1",
+                  display_name: "合成同事",
+                  employee_code: "E02",
+                  department: { name: "本部门" },
+                },
+              ],
+              count: 1,
+            },
+          })
+        : route.fallback()
+  })
   await signIn(page, "dept_manager", { capacity: true })
   await openPalette(page)
   await input(page).fill("测试部")
@@ -292,6 +363,12 @@ test("dept_manager: cross-department search shows only server aggregates and G E
   await input(page).fill("E099")
   await expect(card).toBeVisible()
   await expect(page.getByTestId("cmdk-option")).toHaveCount(0)
+  // A managed employee shows this week's load tier from the already-fetched workload table.
+  await input(page).fill("合成同事")
+  await expect(page.getByTestId("cmdk-option")).toContainText(
+    "E02 · 本部门 · 65% 常规",
+  )
+  await expectNoGhost(page)
   await input(page).fill("/admin/people/E099")
   const row = page.getByTestId("cmdk-option")
   await expect(row).toContainText("/employees/E099")
