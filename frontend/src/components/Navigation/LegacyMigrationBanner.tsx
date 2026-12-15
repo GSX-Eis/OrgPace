@@ -60,7 +60,10 @@ export function LegacyMigrationBanner() {
             ? t("people.legacyMigration.spaceAdmin")
             : t("people.legacyMigration.spaceDaily")}
         </Badge>
-        <span className="inline-flex flex-wrap items-center gap-1 font-mono">
+        <span
+          data-testid="legacy-migration-paths"
+          className="inline-flex flex-wrap items-center gap-1 font-mono"
+        >
           <span>{migratedFrom}</span>
           <ArrowRight className="size-3 shrink-0" aria-hidden="true" />
           <span className="font-semibold">{canonicalPath}</span>
