@@ -367,7 +367,7 @@ test("NERE-2710 approval card front-surfaces displaced impact, locks double-clic
   const decideHeaders: (string | undefined)[] = []
   let releaseDecide: () => void = () => {}
   let withdrawCount = 0
-  await page.route("**/collab/patches*", async (route) => {
+  await page.route("**/collab/patches**", async (route) => {
     const req = route.request()
     const json = (body: unknown) =>
       route.fulfill({
@@ -408,7 +408,7 @@ test("NERE-2710 approval card front-surfaces displaced impact, locks double-clic
   await expect(card.getByTestId(`approval-submitting-${patchId}`)).toBeVisible()
   await expect(rejectBtn).toBeDisabled()
   await expect(withdrawBtn).toBeDisabled()
-  expect(decideHeaders.length).toBe(1)
+  await expect.poll(() => decideHeaders.length).toBe(1)
   expect(decideHeaders[0]).toBeTruthy()
   releaseDecide()
   await expect(withdrawBtn).toBeEnabled()
