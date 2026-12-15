@@ -12,9 +12,15 @@
     "copyManual": "请手动复制",
     "all": "全部"
   },
+  "permissionBoundary": {
+    "spaceBadge": "企业管理空间 · 低频配置",
+    "description": "该页面归属「企业管理」低频配置空间，仅企业管理员可读写配置。你的日常高频协作与个人查看不受影响。",
+    "readOnlyDictionaryHint": "如需查阅只读能力词典，可前往能力词典归档或「我的能力画像」。",
+    "backToDaily": "返回日常工作台"
+  },
   "routes": {
     "dataAiPageTitle": "企业管理 - 知程",
-    "rulesPageTitle": "能力与规则 - 知程",
+    "rulesPageTitle": "规则与基础词典 - 知程",
     "rulesTabs": {
       "dictionary": "能力词典",
       "approval": "审批规则",

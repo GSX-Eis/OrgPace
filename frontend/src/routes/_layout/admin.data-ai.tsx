@@ -8,14 +8,6 @@ import { SourcesPage } from "@/components/Admin/pages/SourcesPage"
 import { WorkRecordsPage } from "@/components/Admin/pages/WorkRecordsPage"
 import { i18n } from "@/i18n"
 
-const sections = [
-  { value: "sources", component: SourcesPage },
-  { value: "work-records", component: WorkRecordsPage },
-  { value: "model", component: ModelPage },
-  { value: "bot", component: BotPage },
-  { value: "im", component: ImPage },
-]
-
 export const Route = createFileRoute("/_layout/admin/data-ai")({
   component: DataAi,
   validateSearch: (
@@ -41,10 +33,39 @@ export const Route = createFileRoute("/_layout/admin/data-ai")({
 function DataAi() {
   const { t } = useTranslation()
   const { tab } = Route.useSearch()
+  const sections = [
+    {
+      value: "sources",
+      title: t("common.nav.items.sources"),
+      component: SourcesPage,
+    },
+    {
+      value: "work-records",
+      title: t("common.nav.items.workRecords"),
+      component: WorkRecordsPage,
+    },
+    {
+      value: "model",
+      title: t("common.nav.items.model"),
+      component: ModelPage,
+    },
+    {
+      value: "bot",
+      title: t("common.nav.items.builtInBot"),
+      component: BotPage,
+    },
+    {
+      value: "im",
+      title: t("common.nav.items.imChannels"),
+      component: ImPage,
+    },
+  ]
   return (
     <AdminSection
       sections={sections}
       tab={tab}
+      navPath="/admin/data-ai"
+      navLabel={t("common.nav.items.dataAiCenter")}
       deniedMessage={t("admin.common.orgAdminRequired")}
     />
   )

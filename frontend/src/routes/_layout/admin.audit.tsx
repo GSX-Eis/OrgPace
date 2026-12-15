@@ -4,6 +4,7 @@ import type { ColumnDef } from "@tanstack/react-table"
 import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { type AuditEventPublic, AuditService } from "@/client"
+import { AdminPermissionBoundary } from "@/components/Admin/AdminTabs"
 import {
   actorLabels,
   auditLabels,
@@ -42,8 +43,10 @@ export const Route = createFileRoute("/_layout/admin/audit")({
 })
 
 function AuditPage() {
-  const { org } = useOrg()
-  return org ? <AuditList key={org.id} orgId={org.id} /> : <OrgState />
+  const { org, roles } = useOrg()
+  if (!org) return <OrgState />
+  if (!roles.includes("org_admin")) return <AdminPermissionBoundary />
+  return <AuditList key={org.id} orgId={org.id} />
 }
 
 function auditTime(date: string) {
