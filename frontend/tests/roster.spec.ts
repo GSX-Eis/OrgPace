@@ -124,6 +124,10 @@ test("deployer can add their existing administrator account to the roster", asyn
   )
   await dialog.getByRole("button", { name: "确认新增员工" }).click()
   await expect(dialog).toBeHidden()
+  await page
+    .getByTestId("app-rail")
+    .getByRole("link", { name: /^我的(?: \d+)?$/ })
+    .click()
   await page.getByRole("link", { name: "我的画像", exact: true }).click()
   await expect(page).toHaveURL(/\/employees\/[0-9a-f-]+$/)
   await expect(

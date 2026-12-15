@@ -575,7 +575,10 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
       }),
     ).toBeVisible()
     await expect(
-      page.getByRole("link", { name: "日常工作台", exact: true }),
+      page.getByRole("link", { name: "我的负荷", exact: true }),
+    ).toHaveCount(0)
+    await expect(
+      page.getByRole("link", { name: "团队负荷", exact: true }),
     ).toHaveCount(0)
   }
   await open(tokens.get("M")!, "/find-people")

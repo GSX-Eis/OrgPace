@@ -480,6 +480,10 @@ for (const viewport of [desktop, mobile]) {
         .getByRole("listitem"),
     ).toHaveCount(3)
 
+    await page
+      .getByTestId("app-rail")
+      .getByRole("link", { name: /^我的(?: \d+)?$/ })
+      .click()
     await page.getByRole("link", { name: "我的画像", exact: true }).click()
     await expect(
       page.getByRole("heading", { name: "张伟", exact: true, level: 1 }),

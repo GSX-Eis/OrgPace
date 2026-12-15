@@ -97,6 +97,10 @@ test("经理在团队负荷页看到当前参考和正式答复的口径说明",
     { token: changed.access_token, orgId: admin.org_id },
   )
   await page.goto("/capacity")
+  await page
+    .getByTestId("app-rail")
+    .getByRole("link", { name: "日常工作台", exact: true })
+    .click()
   await page.getByRole("link", { name: "团队负荷", exact: true }).click()
   const help = page.getByRole("button", { name: "团队负荷说明和图例" })
   await help.click()
