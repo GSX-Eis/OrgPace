@@ -192,7 +192,7 @@ test("department navigation preserves hierarchy across search, selection and mem
   await search.clear()
   await expect(nav.getByRole("button", { name: /^产品部/ })).toBeVisible()
   await page.getByRole("button", { name: "员工表", exact: true }).click()
-  await expect(page.getByText("本部门暂无在职人员")).toBeVisible()
+  await expect(page.getByText("本部门暂无在职员工")).toBeVisible()
   await nav.getByRole("button", { name: /^研发中心/ }).click()
   await expect(page.getByRole("table").getByRole("row")).toHaveCount(2)
   await page.getByRole("checkbox", { name: "含下级" }).check()
