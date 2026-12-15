@@ -2324,6 +2324,75 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
             for i, gid_i in enumerate(goal_ids)
         ],
     )
+    work_ids = [u() for _ in range(40)]
+    cmt_ids = [u() for _ in range(40)]
+    patch_ids = [u() for _ in range(40)]
+    db.execute(
+        insert(cm.CollabWork),
+        [
+            {
+                "id": wid_i,
+                "org_id": env.oid,
+                "goal_id": goal_ids[i],
+                "title": f"SynthW-{i}",
+                "deliverable": "",
+                "window_start": W1,
+                "window_end": W1_E,
+                "work_kind": cm.WorkKind.EXECUTION,
+                "status": cm.WorkStatus.PLANNED,
+            }
+            for i, wid_i in enumerate(work_ids)
+        ],
+    )
+    db.execute(
+        insert(cm.CollabCommitment),
+        [
+            {
+                "id": cid_i,
+                "org_id": env.oid,
+                "goal_id": goal_ids[i],
+                "work_id": work_ids[i],
+                "employee_id": emp_ids[i],
+                "role_in_work": "execution",
+                "allocation_percent": 20,
+                "start_date": W1,
+                "end_date": W1_E,
+                "status": cm.CommitmentStatus.ACTIVE,
+                "tracking_state": cm.CommitmentTrackingState.NO_TASKS,
+            }
+            for i, cid_i in enumerate(cmt_ids)
+        ],
+    )
+    db.execute(
+        insert(cm.CollabPatch),
+        [
+            {
+                "id": pid_i,
+                "org_id": env.oid,
+                "goal_id": goal_ids[i],
+                "kind": cm.PatchKind.PROPOSE,
+                "status": cm.PatchStatus.PENDING,
+                "ops": [
+                    {
+                        "op": "upsert_commitment",
+                        "commitment": {
+                            "commitment_id": str(u()),
+                            "person_id": str(emp_ids[i]),
+                            "work_id": str(work_ids[i]),
+                            "allocation_percent": 10,
+                            "start_date": W1.isoformat(),
+                            "end_date": W1_E.isoformat(),
+                            "role_in_work": "execution",
+                        },
+                    }
+                ],
+                "proposed_by_user_id": env.uid["owner"],
+                "base_revision": 1,
+                "hold_expires_at": datetime(2099, 1, 1, tzinfo=UTC),
+            }
+            for i, pid_i in enumerate(patch_ids)
+        ],
+    )
     db.commit()
     try:
         with _inv_goal_ctx(env, client, db) as (gid, wid, _, _, mk_patch, _):
@@ -2333,6 +2402,10 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
             )
             g_full = graph_store.load_world_graph(db, env.oid, goal_ids=(gid,))
             assert len(g_sub.people) < 20 and len(g_full.people) >= 500
+            assert not (
+                {str(cid) for cid in cmt_ids}
+                & {c.commitment_id for c in g_sub.all_commitments()}
+            )
             assert (
                 sc_mod.validate(g_sub).is_feasible
                 == sc_mod.validate(
@@ -2379,6 +2452,19 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
                 == 1
             )
     finally:
+        db.exec(
+            cm.CollabPatch.__table__.delete().where(
+                col(cm.CollabPatch.id).in_(patch_ids)
+            )
+        )  # type: ignore[attr-defined]
+        db.exec(
+            cm.CollabCommitment.__table__.delete().where(
+                col(cm.CollabCommitment.id).in_(cmt_ids)
+            )
+        )  # type: ignore[attr-defined]
+        db.exec(
+            cm.CollabWork.__table__.delete().where(col(cm.CollabWork.id).in_(work_ids))
+        )  # type: ignore[attr-defined]
         db.exec(
             cm.CollabGoal.__table__.delete().where(col(cm.CollabGoal.id).in_(goal_ids))
         )  # type: ignore[attr-defined]

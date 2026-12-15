@@ -1606,3 +1606,102 @@ def test_displaced_projects_and_goal_owner_gate_nere2693(
     # Clean up pending patch via withdraw
     wd = _req(client, env, "admin", "post", f"/patches/{p_body['id']}/withdraw")
     assert wd.status_code == 200
+    # Cross-project displacement: Goal A patch occupying emp_a on Goal B exposes external Goal B
+    g_ext = cm.CollabGoal(
+        org_id=env.oid,
+        title="ExtGoalB",
+        target_start=W1,
+        target_end=W1_E,
+        owner_user_id=env.refs["owner"][0],
+        status=cm.GoalStatus.ACTIVE,
+    )
+    db.add(g_ext)
+    db.flush()
+    w_ext = cm.CollabWork(
+        org_id=env.oid,
+        goal_id=g_ext.id,
+        title="ExtWorkB",
+        window_start=W1,
+        window_end=W1_E,
+        allocation_percent=30,
+        status=cm.WorkStatus.PLANNED,
+    )
+    db.add(w_ext)
+    db.flush()
+    db.add(
+        cm.CollabCommitment(
+            org_id=env.oid,
+            goal_id=g_ext.id,
+            work_id=w_ext.id,
+            employee_id=env.refs["emp_a"][1],
+            allocation_percent=30,
+            start_date=W1,
+            end_date=W1_E,
+            status=cm.CommitmentStatus.ACTIVE,
+        )
+    )
+    db.commit()
+    try:
+        op_a = _cm(env.refs["emp_a"][1], env.w1, 30)
+        pv_ext = _req(
+            client,
+            env,
+            "admin",
+            "post",
+            "/patches/preview",
+            json={"goal_id": str(env.gid), "ops": [op_a], "allow_elastic": True},
+        )
+        assert pv_ext.status_code == 200
+        assert str(g_ext.id) in {
+            d["goal_id"] for d in pv_ext.json()["displaced_projects"]
+        }
+        # Cross-project 2-goal patch group stays pending without goal_owner, commits once approved
+        grp = _req(
+            client,
+            env,
+            "admin",
+            "post",
+            "/patch-groups",
+            json={
+                "members": [
+                    {"goal_id": str(env.gid), "ops": [shift_op]},
+                    {
+                        "goal_id": str(g_ext.id),
+                        "ops": [
+                            {
+                                "op": "shift_work_window",
+                                "work_id": str(w_ext.id),
+                                "delta_days": 7,
+                                "shift_commitments": False,
+                            }
+                        ],
+                    },
+                ],
+                "allow_elastic": True,
+            },
+        )
+        assert grp.status_code == 201 and grp.json()["status"] == "pending"
+        for mp in grp.json()["patches"]:
+            assert (
+                _req(
+                    client,
+                    env,
+                    "owner",
+                    "post",
+                    f"/patches/{mp['id']}/decide",
+                    json={"decision": "approved"},
+                ).status_code
+                == 200
+            )
+        db.expire_all()
+        assert db.get(cm.CollabWork, w_ext.id).window_start == W1 + timedelta(days=7)  # type: ignore[union-attr]
+    finally:
+        for tbl, flt in (
+            (cm.CollabPatchApproval, cm.CollabPatchApproval.org_id == env.oid),
+            (cm.CollabPatch, col(cm.CollabPatch.goal_id).in_([g_ext.id])),
+            (cm.CollabCommitment, cm.CollabCommitment.goal_id == g_ext.id),
+            (cm.CollabWork, cm.CollabWork.goal_id == g_ext.id),
+            (cm.CollabGoal, cm.CollabGoal.id == g_ext.id),
+        ):
+            db.exec(tbl.__table__.delete().where(flt))  # type: ignore[attr-defined]
+        db.commit()

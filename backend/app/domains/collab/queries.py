@@ -3778,6 +3778,7 @@ def _build_displaced_and_alternatives(
 ) -> tuple[tuple[DisplacedProjectOut, ...], tuple[SafeAlternativeOut, ...]]:
     if redacted_diff is None:
         return (), ()
+    oid, CG, CW = p.org_id, cm.CollabGoal, cm.CollabWork
     gi_by_gid = {
         gid: gi
         for gi in redacted_diff.goal_impacts
@@ -3789,13 +3790,27 @@ def _build_displaced_and_alternatives(
         if (wi.direct_delay_days > 0 or wi.cascade_delay_days > 0)
         and (gid := commit_gate._opt_uuid(wi.goal_id)) is not None
     }
+    ch_wids = [
+        wu
+        for ch in redacted_diff.new_resource_conflict_chains
+        for wid in ch.work_ids
+        if (wu := commit_gate._opt_uuid(wid)) is not None
+    ]
+    ch_gids = (
+        set(
+            db.exec(
+                select(col(CW.goal_id)).where(CW.org_id == oid, col(CW.id).in_(ch_wids))
+            ).all()
+        )
+        if ch_wids
+        else set()
+    )
     disp_gids = sorted(
-        {gid for gid, gi in gi_by_gid.items() if gi.delay_days > 0} | wi_gids,
+        {gid for gid, gi in gi_by_gid.items() if gi.delay_days > 0} | wi_gids | ch_gids,
         key=str,
     )
     if not disp_gids:
         return (), ()
-    oid, CG, CW = p.org_id, cm.CollabGoal, cm.CollabWork
     g_rows = {
         g.id: g
         for g in db.exec(
@@ -3857,16 +3872,20 @@ def _build_displaced_and_alternatives(
         ws_t = min(w.window_start for w in imp_works)
         we_t = max(w.window_end for w in imp_works)
         req_alloc = max((w.allocation_percent or 1) for w in imp_works)
-        req_caps = {
-            str(r["key"])
+        req_cap_reqs = [
+            sc.CapabilityRequirement(
+                str(r["key"]), str(r.get("minimum_level") or ""), True
+            )
             for w in imp_works
             for r in (w.required_capabilities or ())
-            if isinstance(r, Mapping) and isinstance(r.get("key"), str)
-        }
+            if isinstance(r, Mapping)
+            and isinstance(r.get("key"), str)
+            and r.get("required", True)
+        ]
     else:
         ws_t = min(g.target_start for g in g_rows.values())
         we_t = max(g.target_end for g in g_rows.values())
-        req_alloc, req_caps = 1, set()
+        req_alloc, req_cap_reqs = 1, []
     req_wks = sc.iter_weeks(ws_t, we_t) or (sc.week_start(ws_t),)
     wl = outputs.get_workload_output(
         p,
@@ -3880,12 +3899,30 @@ def _build_displaced_and_alternatives(
     pw_map: dict[str, dict[date, sc.PersonWeekLoad]] = defaultdict(dict)
     for pw in wl.person_weeks:
         pw_map[pw.person_id][pw.week_start] = pw
+    cand_eids = [
+        eu
+        for ic in wl.visible_idle_people
+        if ic.person_id not in tset
+        and (eu := commit_gate._opt_uuid(ic.person_id)) is not None
+    ]
+    wg_cap: sc.WorldGraph | None = None
+    caps_emp: dict[UUID, Any] = {}
+    if req_cap_reqs and cand_eids:
+        cap_lvls, caps_emp = graph_store._load_caps(db, oid, cand_eids)
+        wg_cap = sc.WorldGraph(capability_levels=cap_lvls)
     cands: list[tuple[int, sc.IdleCapabilityPerson]] = []
     for ic in wl.visible_idle_people:
-        if ic.person_id in tset or (
-            req_caps and not req_caps.issubset(ic.capability_keys)
-        ):
+        if ic.person_id in tset:
             continue
+        if req_cap_reqs:
+            eu = commit_gate._opt_uuid(ic.person_id)
+            if eu is None or wg_cap is None:
+                continue
+            pnode = sc.PersonNode(ic.person_id, caps_emp.get(eu, ()))
+            if not all(
+                wg_cap.person_satisfies_requirement(pnode, req) for req in req_cap_reqs
+            ):
+                continue
         emp_wks = pw_map.get(ic.person_id, {})
         frees = [
             pw_wk.free_regular_percent

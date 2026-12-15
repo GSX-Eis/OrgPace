@@ -13,7 +13,8 @@ from typing import Any, Literal, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import case, func, literal_column, true
+from sqlalchemy import Text, case, func, literal_column, true
+from sqlalchemy import cast as sa_cast
 from sqlalchemy import select as sa_select
 from sqlmodel import Session, col, or_, select
 
@@ -486,11 +487,14 @@ def load_pending_holds(
     exclude_draft_work_ids: Collection[UUID] = (),
     exclude_draft_commitment_ids: Collection[UUID] = (),
     formal_commitments: Sequence[cm.CollabCommitment] | None = None,
+    goal_ids: Collection[UUID] | None = None,
+    scoped_only: bool = False,
 ) -> list[PendingHoldEntry]:
     """Resolve unexpired PENDING CollabPatch hold deltas overlapping the window."""
     CP, CW, CC = cm.CollabPatch, cm.CollabWork, cm.CollabCommitment
     eff = _utc(now) if now is not None else utc_now()
     excl = set(exclude_patch_ids) | ({exclude_patch_id} if exclude_patch_id else set())
+    vpids = {str(e) for e in valid_employee_ids}
     pq = select(CP).where(
         CP.org_id == org_id,
         CP.status == cm.PatchStatus.PENDING,
@@ -499,6 +503,27 @@ def load_pending_holds(
     )
     if excl:
         pq = pq.where(col(CP.id).notin_(sorted(excl)))
+    if scoped_only:
+        rel_gids = set(goal_ids or ())
+        if formal_commitments is not None:
+            rel_gids.update(c.goal_id for c in formal_commitments)
+        elif valid_employee_ids:
+            rel_gids.update(
+                session.exec(
+                    select(col(CC.goal_id)).where(
+                        CC.org_id == org_id,
+                        CC.status == cm.CommitmentStatus.ACTIVE,
+                        col(CC.employee_id).in_(sorted(set(valid_employee_ids))),
+                    )
+                ).all()
+            )
+        preds: list[Any] = []
+        if rel_gids:
+            preds.append(col(CP.goal_id).in_(sorted(rel_gids)))
+        preds.extend(sa_cast(col(CP.ops), Text).contains(es) for es in sorted(vpids))
+        if not preds:
+            return []
+        pq = pq.where(or_(*preds))
     pending = [
         p
         for p in session.exec(pq.order_by(col(CP.created_at), col(CP.id))).all()
@@ -507,7 +532,6 @@ def load_pending_holds(
     if not pending:
         return []
 
-    vpids = {str(e) for e in valid_employee_ids}
     ex_dw, ex_dc = set(exclude_draft_work_ids), set(exclude_draft_commitment_ids)
     pgids = {p.goal_id for p in pending if p.goal_id is not None}
     op_wids: set[UUID] = set()
@@ -819,6 +843,8 @@ def load_world_graph(
             exclude_draft_work_ids=exclude_draft_work_ids,
             exclude_draft_commitment_ids=exclude_draft_commitment_ids,
             formal_commitments=loaded_cmts if ws_f is None and we_c is None else None,
+            goal_ids=gids,
+            scoped_only=employee_ids is not None,
         ):
             _rec(entry.edge, entry.patch.goal_id)
 

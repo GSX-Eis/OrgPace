@@ -12,7 +12,8 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 import pydantic
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
-from sqlalchemy import func, or_, tuple_, update
+from sqlalchemy import Text, func, or_, tuple_, update
+from sqlalchemy import cast as sa_cast
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
@@ -505,6 +506,14 @@ def _load_pending_snapshot(
             ).all()
         )
     rel_goal_filter = gset | emp_gids
+    if emp_strs is not None:
+        preds: list[Any] = []
+        if rel_goal_filter:
+            preds.append(col(CP.goal_id).in_(sorted(rel_goal_filter)))
+        preds.extend(sa_cast(col(CP.ops), Text).contains(es) for es in sorted(emp_strs))
+        if not preds:
+            return [], {}, {}
+        pq = pq.where(or_(*preds))
     pending = [
         r
         for r in db.exec(pq).all()
@@ -992,14 +1001,65 @@ def _simulate_preview(
         for pl in plans
     ]
     fp = graph_store.compute_graph_fingerprint(base_holds)
-    scope = sc.ProjectionScope(
-        goal_ids=frozenset(str(g) for g in eff_gids), allow_elastic=allow_elastic
-    )
-    raw_diff = (
-        sc.diff_impact(base_holds, after, scope)
-        if (include_diff and not feas.withheld)
-        else None
-    )
+    raw_diff: sc.ImpactDiff | None = None
+    if include_diff and not feas.withheld:
+        eff_set = set(eff_gids)
+        ext_gids = (
+            set(
+                session.exec(
+                    select(col(cm.CollabCommitment.goal_id)).where(
+                        cm.CollabCommitment.org_id == oid,
+                        cm.CollabCommitment.status == cm.CommitmentStatus.ACTIVE,
+                        col(cm.CollabCommitment.employee_id).in_(sorted(snap_eids)),
+                    )
+                ).all()
+            )
+            - eff_set
+            if snap_eids
+            else set()
+        )
+        diff_b, diff_a = base_holds, after
+        if ext_gids:
+            ext_g = _load_graph_multi(
+                session,
+                oid,
+                sorted(ext_gids),
+                eff_now,
+                holds=False,
+                employee_ids=snap_eids,
+            )
+
+            def _merge(g0: sc.WorldGraph) -> sc.WorldGraph:
+                gids0 = {x.goal_id for x in g0.goals}
+                wids0 = {x.work_id for x in g0.works}
+                rids0 = {x.relation_id for x in g0.relations}
+                cids0 = {x.commitment_id for x in g0.commitments}
+                return replace(
+                    g0,
+                    goals=(
+                        *g0.goals,
+                        *(x for x in ext_g.goals if x.goal_id not in gids0),
+                    ),
+                    works=(
+                        *g0.works,
+                        *(x for x in ext_g.works if x.work_id not in wids0),
+                    ),
+                    relations=(
+                        *g0.relations,
+                        *(x for x in ext_g.relations if x.relation_id not in rids0),
+                    ),
+                    commitments=(
+                        *g0.commitments,
+                        *(x for x in ext_g.commitments if x.commitment_id not in cids0),
+                    ),
+                )
+
+            diff_b, diff_a = _merge(base_holds), _merge(after)
+        scope = sc.ProjectionScope(
+            goal_ids=frozenset(str(g) for g in (eff_set | ext_gids)),
+            allow_elastic=allow_elastic,
+        )
+        raw_diff = sc.diff_impact(diff_b, diff_a, scope)
     return (
         report,
         feas,
