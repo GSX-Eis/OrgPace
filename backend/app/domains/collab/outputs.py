@@ -718,10 +718,22 @@ def get_workload_output(
             )
     red_depts: list[RedactedDepartmentSummaryOut] = []
     if scoped and not principal.is_org_admin and not gp and person_ids is None:
-        pw_by_p: dict[str, list[sc.PersonWeekLoad]] = defaultdict(list)
-        for pw in proj.person_weeks:
-            if not pw.is_insufficient_data and not pw.used_forecast:
-                pw_by_p[pw.person_id].append(pw)
+        target_wk = (
+            sc.week_start(window_start)
+            if window_start is not None
+            else (
+                min(w.week_start for w in proj.person_weeks)
+                if proj.person_weeks
+                else sc.week_start((now or utc_now()).date())
+            )
+        )
+        pw_by_p: dict[str, sc.PersonWeekLoad] = {
+            pw.person_id: pw
+            for pw in proj.person_weeks
+            if pw.week_start == target_wk
+            and not pw.is_insufficient_data
+            and not pw.used_forecast
+        }
         by_dept: dict[UUID, list[om.Employee]] = defaultdict(list)
         for emp_item in emps.values():
             if (
@@ -734,20 +746,23 @@ def get_workload_output(
             by_dept.items(), key=lambda kv: (dhier[kv[0]][1], str(kv[0]))
         ):
             dept, path = dhier[did]
-            firsts = [
-                wks[0] for emp_item in demps if (wks := pw_by_p.get(str(emp_item.id)))
+            aligned = [
+                pw for emp_item in demps if (pw := pw_by_p.get(str(emp_item.id)))
             ]
-            tots = [w.total_load_percent for w in firsts]
+            tots = [w.total_load_percent for w in aligned]
+            safe = len(tots) >= 2
             red_depts.append(
                 RedactedDepartmentSummaryOut(
                     department_id=dept.id,
                     department_name=dept.name,
                     department_path=path,
                     employee_count=len(demps),
-                    load_min_percent=min(tots) if tots else None,
-                    load_max_percent=max(tots) if tots else None,
-                    available_borrow_count=sum(
-                        1 for w in firsts if w.free_regular_percent > 0
+                    load_min_percent=min(tots) if safe else None,
+                    load_max_percent=max(tots) if safe else None,
+                    available_borrow_count=(
+                        sum(1 for w in aligned if w.free_regular_percent > 0)
+                        if safe
+                        else 0
                     ),
                     manager_approval_required=True,
                 )

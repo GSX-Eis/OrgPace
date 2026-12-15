@@ -854,6 +854,7 @@ def _simulate_preview(
     include_diff: bool,
     gp: bool,
     exclude_patch_id: UUID | None = None,
+    exclude_patch_ids: Collection[UUID] = (),
 ) -> tuple[
     sc.ValidationReport,
     cp.FeasibilityProjection,
@@ -885,6 +886,7 @@ def _simulate_preview(
         eff_gids,
         eff_now,
         exclude_patch_id=exclude_patch_id,
+        exclude_patch_ids=exclude_patch_ids,
         employee_ids=snap_eids,
     )
     base_holds = _overlay_pending_holds(eff_gids, formal, pending, wg_other, cg)
@@ -1140,6 +1142,7 @@ def preview_patch_group_with_impact(
     *,
     allow_elastic: bool = False,
     is_authorized_global_planner: bool = False,
+    exclude_patch_ids: Collection[UUID] = (),
     now: datetime | None = None,
     include_diff: bool = True,
 ) -> tuple[PatchGroupPreview, sc.ImpactDiff | None]:
@@ -1158,6 +1161,7 @@ def preview_patch_group_with_impact(
             allow_elastic=allow_elastic,
             include_diff=include_diff,
             gp=is_authorized_global_planner,
+            exclude_patch_ids=exclude_patch_ids,
         )
     )
     m_pvs = tuple(
@@ -2364,6 +2368,16 @@ def decide_patch(
                     )
                 ).one_or_none()
                 if pr_done is not None:
+                    if pr_done.status == cm.PatchStatus.FAILED and dec == AD.APPROVED:
+                        fr = pr_done.fail_reason or "validation_failed"
+                        f_codes = tuple(c for c in fr.split(",") if c) or (
+                            "validation_failed",
+                        )
+                        raise PatchFailed(
+                            f"Patch validation failed: {fr}",
+                            codes=f_codes,
+                            fail_reason=fr,
+                        )
                     return pr_done
         raise
     pr, patch = prs[idx], patches[idx]

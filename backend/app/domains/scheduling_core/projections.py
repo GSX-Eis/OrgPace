@@ -311,7 +311,7 @@ def _week_load_rows(
             reg = rc if wa else 70
             lstate: Literal["unconfirmed", "regular", "elastic", "over_limit"] = (
                 "unconfirmed"
-                if ins
+                if (ins or ufc)
                 else "over_limit"
                 if tot > lim
                 else "elastic"

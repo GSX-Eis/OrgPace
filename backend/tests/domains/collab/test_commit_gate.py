@@ -2754,3 +2754,54 @@ def test_extension_with_replacement_only_needs_successor_consent(
     tx_db.refresh(g)
     tx_db.refresh(old)
     assert (g.target_end, old.status) == (end, cm.CommitmentStatus.CANCELLED)
+
+
+def test_final_decide_counts_external_load_for_existing_member(tx_db: Session) -> None:
+    env = _Env(tx_db, "subgraph-closure", "direct_consent")
+    owner, _, proposer = env.emp("Owner", env.da)
+    ua, ea, pa = env.emp("A", env.da)
+    ub, eb, _ = env.emp("B", env.da)
+    env.week(ea, 20, ua)
+    env.week(eb, 20, ub)
+    (g, w), (external, ew) = env.gw(owner), env.gw(owner)
+    dates = {"employee_id": eb, "start_date": W1, "end_date": W1_END}
+    env.mk(CC, goal_id=g.id, work_id=w.id, allocation_percent=40, **dates)
+    pending = cg.propose_patch(
+        proposer, tx_db, g.id, _p(ea, w.id, 20), allow_elastic=True, now=NOW
+    )
+    assert pending.status == PS.PENDING
+    env.mk(CC, goal_id=external.id, work_id=ew.id, allocation_percent=45, **dates)
+    with pytest.raises(cg.PatchFailed) as err:
+        _dp(pa, tx_db, pending.id)
+    assert err.value.status_code == 409
+    assert "over_capacity" in err.value.codes
+    assert not _q(tx_db, CC, source_patch_id=pending.id)
+
+
+def test_decide_retry_preserves_over_capacity_conflict(tx_db: Session) -> None:
+    env = _Env(tx_db, "decide-replay", "direct_consent")
+    owner, _, proposer = env.emp("Owner", env.da)
+    uid, eid, approver = env.emp("Approver", env.da)
+    week = env.week(eid, 20, uid)
+    g, w = env.gw(owner)
+    pending = cg.propose_patch(
+        proposer, tx_db, g.id, _p(eid, w.id, 20), allow_elastic=True, now=NOW
+    )
+    pid = pending.id
+    week.other_percent = 90
+    tx_db.add(week)
+    for _ in range(2):
+        with pytest.raises(cg.PatchFailed) as err:
+            cg.decide_patch(
+                approver,
+                tx_db,
+                pid,
+                decision=AD.APPROVED,
+                idempotency_key="same-request",
+                now=NOW,
+            )
+        assert err.value.status_code == 409
+        assert "over_capacity" in err.value.codes
+        tx_db.flush()
+        assert len(_q(tx_db, CA, patch_id=pid)) == 1
+        assert not _q(tx_db, CC, source_patch_id=pid)

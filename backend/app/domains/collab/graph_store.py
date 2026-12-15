@@ -509,21 +509,38 @@ def load_pending_holds(
 
     vpids = {str(e) for e in valid_employee_ids}
     ex_dw, ex_dc = set(exclude_draft_work_ids), set(exclude_draft_commitment_ids)
-    wgs = {
-        k: v
-        for k, v in session.exec(
-            select(CW.id, CW.goal_id).where(CW.org_id == org_id)
-        ).all()
-        if k not in ex_dw
-    }
-    cgs = {
-        k: v
-        for k, v in session.exec(
-            select(CC.id, CC.goal_id).where(CC.org_id == org_id)
-        ).all()
-        if k not in ex_dc
-    }
     pgids = {p.goal_id for p in pending if p.goal_id is not None}
+    wgs = (
+        {
+            k: v
+            for k, v in session.exec(
+                select(CW.id, CW.goal_id).where(
+                    CW.org_id == org_id, col(CW.goal_id).in_(sorted(pgids))
+                )
+            ).all()
+            if k not in ex_dw
+        }
+        if pgids
+        else {}
+    )
+    e_ids = sorted(set(valid_employee_ids))
+    cgs_q = select(CC.id, CC.goal_id).where(CC.org_id == org_id)
+    skip_cgs = False
+    if pgids and e_ids:
+        cgs_q = cgs_q.where(
+            or_(col(CC.goal_id).in_(sorted(pgids)), col(CC.employee_id).in_(e_ids))
+        )
+    elif pgids:
+        cgs_q = cgs_q.where(col(CC.goal_id).in_(sorted(pgids)))
+    elif e_ids:
+        cgs_q = cgs_q.where(col(CC.employee_id).in_(e_ids))
+    else:
+        skip_cgs = True
+    cgs = (
+        {}
+        if skip_cgs
+        else {k: v for k, v in session.exec(cgs_q).all() if k not in ex_dc}
+    )
     if formal_commitments is not None:
         raw_f = [c for c in formal_commitments if c.goal_id in pgids]
     elif pgids:
@@ -724,17 +741,18 @@ def load_world_graph(
             for u in (rel.source_employee_id, rel.target_employee_id)
             if u is not None
         }
-        if scoped_seed and gids:
-            cq = cq.where(
-                or_(
-                    col(CC.employee_id).in_(sorted(scoped_seed)),
-                    col(CC.goal_id).in_(sorted(gids)),
-                )
+        if gids:
+            scoped_seed.update(
+                session.exec(
+                    select(col(CC.employee_id)).where(
+                        CC.org_id == org_id,
+                        CC.status == cm.CommitmentStatus.ACTIVE,
+                        col(CC.goal_id).in_(sorted(gids)),
+                    )
+                ).all()
             )
-        elif scoped_seed:
+        if scoped_seed:
             cq = cq.where(col(CC.employee_id).in_(sorted(scoped_seed)))
-        elif gids:
-            cq = cq.where(col(CC.goal_id).in_(sorted(gids)))
         else:
             skip_cmts = True
     loaded_cmts = (

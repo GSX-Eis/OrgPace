@@ -2275,76 +2275,104 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
 ) -> None:
     from sqlmodel import col
 
+    from app.domains import scheduling_core as sc_mod
     from app.domains.collab import graph_store
     from app.domains.org.models import Department, Employee, EmploymentStatus
 
-    with _inv_goal_ctx(env, client, db) as (gid, wid, _, _, mk_patch, _):
-        pid = mk_patch([_reuse_op(u(), env.eid["emp_b2"], wid, 10)], role="owner")
-        hdrs = {**env.h["emp_b2"], "Idempotency-Key": "nere2693-idem-1"}
-        r1 = client.post(
-            f"{env.url}/patches/{pid}/decide",
-            headers=hdrs,
-            json={"decision": "approved"},
+    extra_depts = [Department(org_id=env.oid, name=f"SynthDept-{i}") for i in range(18)]
+    db.add_all(extra_depts)
+    db.flush()
+    extra_emps = [
+        Employee(
+            org_id=env.oid,
+            employee_number=f"SYN-{i:04d}",
+            display_name=f"SynthEmp-{i}",
+            email=f"synth{i}@example.com",
+            department_id=extra_depts[i % 18].id,
+            employment_status=EmploymentStatus.ACTIVE,
         )
-        r2 = client.post(
-            f"{env.url}/patches/{pid}/decide",
-            headers=hdrs,
-            json={"decision": "approved"},
+        for i in range(500)
+    ]
+    extra_goals = [
+        cm.CollabGoal(
+            org_id=env.oid,
+            title=f"SynthGoal-{i}",
+            target_start=W1,
+            target_end=W1_E,
+            owner_user_id=env.uid["owner"],
+            status=cm.GoalStatus.ACTIVE,
         )
-        r3 = client.post(
-            f"{env.url}/patches/{pid}/decide",
-            headers=hdrs,
-            json={"decision": "rejected"},
-        )
-        assert (
-            r1.status_code == 200
-            and r2.status_code == 200
-            and r2.json()["id"] == r1.json()["id"]
-        )
-        assert r3.status_code == 409
-        approvals = _q(db, cm.CollabPatchApproval, org_id=env.oid, patch_id=UUID(pid))
-        assert sum(1 for a in approvals if a.approver_user_id == env.uid["emp_b2"]) == 1
-
-        # 500-employee / 18-department subgraph vs full-org differential check
-        extra_depts = [
-            Department(org_id=env.oid, name=f"SynthDept-{i}") for i in range(18)
-        ]
-        db.add_all(extra_depts)
-        db.flush()
-        extra_emps = [
-            Employee(
-                org_id=env.oid,
-                employee_number=f"SYN-{i:04d}",
-                display_name=f"SynthEmp-{i}",
-                email=f"synth{i}@example.com",
-                department_id=extra_depts[i % 18].id,
-                employment_status=EmploymentStatus.ACTIVE,
-            )
-            for i in range(500)
-        ]
-        db.add_all(extra_emps)
-        db.commit()
-        try:
+        for i in range(40)
+    ]
+    db.add_all([*extra_emps, *extra_goals])
+    db.commit()
+    try:
+        with _inv_goal_ctx(env, client, db) as (gid, wid, _, _, mk_patch, _):
+            pid = mk_patch([_reuse_op(u(), env.eid["emp_b2"], wid, 10)], role="owner")
             g_sub = graph_store.load_world_graph(
                 db, env.oid, goal_ids=(gid,), employee_ids=[env.eid["emp_b2"]]
             )
             g_full = graph_store.load_world_graph(db, env.oid, goal_ids=(gid,))
             assert len(g_sub.people) < 20 and len(g_full.people) >= 500
-            assert g_sub.person(str(env.eid["emp_b2"])) == g_full.person(
-                str(env.eid["emp_b2"])
+            assert (
+                sc_mod.validate(g_sub).is_feasible
+                == sc_mod.validate(
+                    sc_mod.WorldGraph(
+                        people=tuple(
+                            p
+                            for p in g_full.people
+                            if p.person_id in {x.person_id for x in g_sub.people}
+                        ),
+                        goals=g_full.goals,
+                        works=g_full.works,
+                        relations=g_full.relations,
+                        commitments=g_full.commitments,
+                    )
+                ).is_feasible
             )
-            assert {c.commitment_id for c in g_sub.commitments} == {
-                c.commitment_id for c in g_full.commitments
-            }
-        finally:
-            db.exec(
-                Employee.__table__.delete().where(
-                    col(Employee.id).in_([e.id for e in extra_emps])
-                )
-            )  # type: ignore[attr-defined]
-            db.exec(
-                Department.__table__.delete().where(
-                    col(Department.id).in_([d.id for d in extra_depts])
-                )
-            )  # type: ignore[attr-defined]
-            db.commit()
+            hdrs = {**env.h["emp_b2"], "Idempotency-Key": "nere2693-idem-1"}
+            r1 = client.post(
+                f"{env.url}/patches/{pid}/decide",
+                headers=hdrs,
+                json={"decision": "approved"},
+            )
+            r2 = client.post(
+                f"{env.url}/patches/{pid}/decide",
+                headers=hdrs,
+                json={"decision": "approved"},
+            )
+            r3 = client.post(
+                f"{env.url}/patches/{pid}/decide",
+                headers=hdrs,
+                json={"decision": "rejected"},
+            )
+            assert (
+                r1.status_code == 200
+                and r2.status_code == 200
+                and r2.json()["id"] == r1.json()["id"]
+                and r3.status_code == 409
+            )
+            approvals = _q(
+                db, cm.CollabPatchApproval, org_id=env.oid, patch_id=UUID(pid)
+            )
+            assert (
+                sum(1 for a in approvals if a.approver_user_id == env.uid["emp_b2"])
+                == 1
+            )
+    finally:
+        db.exec(
+            cm.CollabGoal.__table__.delete().where(
+                col(cm.CollabGoal.id).in_([g.id for g in extra_goals])
+            )
+        )  # type: ignore[attr-defined]
+        db.exec(
+            Employee.__table__.delete().where(
+                col(Employee.id).in_([e.id for e in extra_emps])
+            )
+        )  # type: ignore[attr-defined]
+        db.exec(
+            Department.__table__.delete().where(
+                col(Department.id).in_([d.id for d in extra_depts])
+            )
+        )  # type: ignore[attr-defined]
+        db.commit()

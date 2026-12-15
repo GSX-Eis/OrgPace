@@ -124,15 +124,16 @@ def build_redacted_department_summaries(
             and wks[0].other_percent + wks[0].platform_percent
             < min(wks[0].capacity_percent, rcap)
         )
+        safe = len(tots) >= 2
         out.append(
             RedactedDepartmentSummary(
                 department_id=dept.id,
                 department_name=dept.name,
                 department_path=list(path),
                 employee_count=len(demps),
-                load_min_percent=min(tots) if tots else None,
-                load_max_percent=max(tots) if tots else None,
-                available_borrow_count=borrowable,
+                load_min_percent=min(tots) if safe else None,
+                load_max_percent=max(tots) if safe else None,
+                available_borrow_count=borrowable if safe else 0,
                 manager_approval_required=True,
             )
         )

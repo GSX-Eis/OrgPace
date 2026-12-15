@@ -1407,3 +1407,12 @@ def test_single_goal_external_block_readvances_same_pair_for_staggered_commitmen
         h, GP((RT("work_delay", work_id="a", delay_days=14, shift_commitments=True),))
     )
     assert not project_dependency(h_resolved, scope).resource_conflicts
+
+
+def test_forecast_only_week_is_unconfirmed() -> None:
+    week = WA(date(2026, 12, 7), 100, forecast_other_percent=80, source="agent_auto")
+    person = PersonNode("e", weekly_availability=(week,))
+    (row,) = project_workload(WorldGraph(people=(person,))).person_weeks
+    assert row.used_forecast is True
+    assert row.total_load_percent == 80
+    assert row.load_state == "unconfirmed"

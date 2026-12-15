@@ -3769,82 +3769,139 @@ def _build_displaced_and_alternatives(
     emps: Mapping[UUID, om.Employee],
     u_map: Mapping[UUID, om.Employee | None],
     gp: bool,
-    raw_diff: sc.ImpactDiff | None,
+    redacted_diff: outputs.ImpactDiffOut | None,
     *,
-    touched_eids: Collection[UUID] = (),
+    touched_by_goal: Mapping[UUID, set[UUID]] | None = None,
     approved_goal_owners: Collection[UUID] = (),
     proposer_user_id: UUID | None = None,
     now: datetime | None = None,
 ) -> tuple[tuple[DisplacedProjectOut, ...], tuple[SafeAlternativeOut, ...]]:
-    delayed = [
-        gi for gi in (raw_diff.goal_impacts if raw_diff else ()) if gi.delay_days > 0
-    ]
-    if not delayed:
+    if redacted_diff is None:
         return (), ()
-    oid, CG = p.org_id, cm.CollabGoal
-    gids = [u for gi in delayed if (u := commit_gate._opt_uuid(gi.goal_id))]
-    g_rows = (
-        {
-            g.id: g
-            for g in db.exec(
-                select(CG).where(CG.org_id == oid, col(CG.id).in_(gids))
-            ).all()
-        }
-        if gids
-        else {}
-    )
-    aff = set(touched_eids) | {
-        u
-        for ch in (raw_diff.new_resource_conflict_chains if raw_diff else ())
-        if (u := commit_gate._opt_uuid(ch.person_id))
+    gi_by_gid = {
+        gid: gi
+        for gi in redacted_diff.goal_impacts
+        if (gid := commit_gate._opt_uuid(gi.goal_id)) is not None
     }
-    vnames = tuple(
-        sorted(
-            {
-                emps[e].display_name
-                for e in aff
-                if e in emps and _can(p, vis, emps[e], gp)
-            }
-        )
+    wi_gids = {
+        gid
+        for wi in redacted_diff.work_impacts
+        if (wi.direct_delay_days > 0 or wi.cascade_delay_days > 0)
+        and (gid := commit_gate._opt_uuid(wi.goal_id)) is not None
+    }
+    disp_gids = sorted(
+        {gid for gid, gi in gi_by_gid.items() if gi.delay_days > 0} | wi_gids,
+        key=str,
     )
+    if not disp_gids:
+        return (), ()
+    oid, CG, CW = p.org_id, cm.CollabGoal, cm.CollabWork
+    g_rows = {
+        g.id: g
+        for g in db.exec(
+            select(CG).where(CG.org_id == oid, col(CG.id).in_(disp_gids))
+        ).all()
+    }
+    w_rows = list(
+        db.exec(
+            select(CW).where(CW.org_id == oid, col(CW.goal_id).in_(disp_gids))
+        ).all()
+    )
+    w_to_g = {str(w.id): w.goal_id for w in w_rows}
+    w_by_id = {str(w.id): w for w in w_rows}
+    aff_by_g: dict[UUID, set[UUID]] = defaultdict(set)
+    for gid, eids in (touched_by_goal or {}).items():
+        aff_by_g[gid].update(eids)
+    for ch in redacted_diff.new_resource_conflict_chains:
+        if (pid_u := commit_gate._opt_uuid(ch.person_id)) is not None:
+            for wid in ch.work_ids:
+                if (cgid := w_to_g.get(wid)) is not None:
+                    aff_by_g[cgid].add(pid_u)
     prop, aset = proposer_user_id or p.user_id, set(approved_goal_owners)
     disp = tuple(
         DisplacedProjectOut(
             goal_id=gid,
             project_name=g.title,
-            is_critical_path=True,
-            delay_workdays=_workdays_between(
-                gi.before_delivery_date, gi.after_effective_delivery_date
+            is_critical_path=bool((gi := gi_by_gid.get(gid)) and gi.delay_days > 0),
+            delay_workdays=(
+                _workdays_between(
+                    gi.before_delivery_date, gi.after_effective_delivery_date
+                )
+                if gi and gi.delay_days > 0
+                else 0
             ),
             goal_owner_name=_vis_u(p, vis, g.owner_user_id, u_map, gp)[1],
             goal_owner_approval_missing=(g.owner_user_id != prop and gid not in aset),
-            affected_employee_names=vnames,
+            affected_employee_names=tuple(
+                sorted(
+                    {
+                        emps[e].display_name
+                        for e in aff_by_g.get(gid, ())
+                        if e in emps and _can(p, vis, emps[e], gp)
+                    }
+                )
+            ),
         )
-        for gi in delayed
-        if (gid := commit_gate._opt_uuid(gi.goal_id)) and (g := g_rows.get(gid))
+        for gid in disp_gids
+        if (g := g_rows.get(gid)) is not None
     )
     if not disp:
         return (), ()
-    cur_wk = sc.week_start((now or utc_now()).date())
+    imp_works = [
+        w_by_id[wi.work_id]
+        for wi in redacted_diff.work_impacts
+        if (wi.direct_delay_days > 0 or wi.cascade_delay_days > 0)
+        and wi.work_id in w_by_id
+    ]
+    if imp_works:
+        ws_t = min(w.window_start for w in imp_works)
+        we_t = max(w.window_end for w in imp_works)
+        req_alloc = max((w.allocation_percent or 1) for w in imp_works)
+        req_caps = {
+            str(r["key"])
+            for w in imp_works
+            for r in (w.required_capabilities or ())
+            if isinstance(r, Mapping) and isinstance(r.get("key"), str)
+        }
+    else:
+        ws_t = min(g.target_start for g in g_rows.values())
+        we_t = max(g.target_end for g in g_rows.values())
+        req_alloc, req_caps = 1, set()
+    req_wks = sc.iter_weeks(ws_t, we_t) or (sc.week_start(ws_t),)
     wl = outputs.get_workload_output(
         p,
         db,
-        window_start=cur_wk,
-        window_end=cur_wk + timedelta(days=6),
+        window_start=ws_t,
+        window_end=we_t,
         is_authorized_global_planner=gp,
         now=now,
     )
-    tset = {str(e) for e in touched_eids}
+    tset = {str(e) for eids in (touched_by_goal or {}).values() for e in eids}
+    pw_map: dict[str, dict[date, sc.PersonWeekLoad]] = defaultdict(dict)
+    for pw in wl.person_weeks:
+        pw_map[pw.person_id][pw.week_start] = pw
+    cands: list[tuple[int, sc.IdleCapabilityPerson]] = []
+    for ic in wl.visible_idle_people:
+        if ic.person_id in tset or (
+            req_caps and not req_caps.issubset(ic.capability_keys)
+        ):
+            continue
+        emp_wks = pw_map.get(ic.person_id, {})
+        frees = [
+            pw_wk.free_regular_percent
+            for wk in req_wks
+            if (pw_wk := emp_wks.get(wk)) is not None
+            and not pw_wk.is_insufficient_data
+            and not pw_wk.used_forecast
+        ]
+        if len(frees) == len(req_wks) and min(frees) >= req_alloc:
+            cands.append((min(frees), ic))
     alts: list[SafeAlternativeOut] = []
-    for ic in sorted(
-        (x for x in wl.visible_idle_people if x.person_id not in tset),
-        key=lambda x: (-x.total_free_regular_percent_weeks, x.person_id),
-    )[:3]:
+    for free, ic in sorted(cands, key=lambda x: (-x[0], x[1].person_id))[:3]:
         eid = commit_gate._opt_uuid(ic.person_id)
         did = commit_gate._opt_uuid(wl.person_department_ids.get(ic.person_id, ""))
         dpath = wl.person_department_paths.get(ic.person_id, ())
         nm = wl.person_names.get(ic.person_id, "")
-        free = ic.total_free_regular_percent_weeks
         alts.append(
             SafeAlternativeOut(
                 kind="visible_employee",
@@ -3907,11 +3964,12 @@ def _patch_displaced_and_alternatives(
             )
         }
         decs = [patch_codec.decode_patch(mr.ops) for mr in mrows]
-        touched = {
-            e
-            for d in decs
-            for e in patch_apply.collect_touched_employee_ids(db, p.org_id, d)
-        }
+        touched_by_g: dict[UUID, set[UUID]] = defaultdict(set)
+        for mr, d in zip(mrows, decs, strict=True):
+            if mr.goal_id is not None:
+                touched_by_g[mr.goal_id].update(
+                    patch_apply.collect_touched_employee_ids(db, p.org_id, d)
+                )
         el = any(patch_codec.extract_allow_elastic(mr.ops) for mr in mrows)
         ngs = [
             commit_gate.NewGoalDraftInput.model_validate(mr.new_goal_payload)
@@ -3932,7 +3990,7 @@ def _patch_displaced_and_alternatives(
                 for mr, d, ng in zip(mrows, decs, ngs, strict=True)
             ]
             _, raw_diff = commit_gate.preview_patch_group_with_impact(
-                p, db, specs, **kw
+                p, db, specs, exclude_patch_ids=[mr.id for mr in mrows], **kw
             )
         else:
             _, raw_diff = commit_gate.preview_patch_with_impact(
@@ -3944,6 +4002,9 @@ def _patch_displaced_and_alternatives(
                 exclude_patch_id=row.id,
                 **kw,
             )
+        if raw_diff is None:
+            return (), ()
+        di, _ = outputs._redact_diff(raw_diff, p, vis, emps, gp, {}, db=db)
     except Exception:
         return (), ()
     return _build_displaced_and_alternatives(
@@ -3953,8 +4014,8 @@ def _patch_displaced_and_alternatives(
         emps,
         u_map,
         gp,
-        raw_diff,
-        touched_eids=touched,
+        di,
+        touched_by_goal=touched_by_g,
         approved_goal_owners=approved,
         proposer_user_id=row.proposed_by_user_id,
         now=eff_now,
@@ -4024,10 +4085,12 @@ def preview_goal_patch(
             emps,
             u_map,
             gp,
-            raw_diff,
-            touched_eids=patch_apply.collect_touched_employee_ids(
-                session, principal.org_id, dec
-            ),
+            di,
+            touched_by_goal={
+                pv.goal_id: patch_apply.collect_touched_employee_ids(
+                    session, principal.org_id, dec
+                )
+            },
             now=eff_now,
         )
     priv = vis == cp.VisibilityMode.OPEN or principal.is_org_admin or gp
@@ -4127,13 +4190,13 @@ def preview_goal_patch_group(
         )
         from app.domains.collab import patch_apply
 
-        touched = {
-            e
-            for sp in specs
-            for e in patch_apply.collect_touched_employee_ids(
-                session, principal.org_id, sp.patch
+        touched_by_g: dict[UUID, set[UUID]] = defaultdict(set)
+        for m_pv, sp in zip(pv.members, specs, strict=True):
+            touched_by_g[m_pv.goal_id].update(
+                patch_apply.collect_touched_employee_ids(
+                    session, principal.org_id, sp.patch
+                )
             )
-        }
         displaced, safe_alts = _build_displaced_and_alternatives(
             principal,
             session,
@@ -4141,8 +4204,8 @@ def preview_goal_patch_group(
             emps,
             u_map,
             gp,
-            raw_diff,
-            touched_eids=touched,
+            di,
+            touched_by_goal=touched_by_g,
             now=eff_now,
         )
     priv = vis == cp.VisibilityMode.OPEN or principal.is_org_admin or gp

@@ -1536,7 +1536,6 @@ def test_nere1979_query_patches_skips_missing_holder_without_shifting_group_idx(
 def test_displaced_projects_and_goal_owner_gate_nere2693(
     env: _Env, client: TestClient
 ) -> None:
-    # Shifting work on env.gid past its window by non-owner exposes displaced_projects and blocks direct_commit
     shift_op = {
         "op": "shift_work_window",
         "work_id": str(env.w2),
@@ -1559,15 +1558,33 @@ def test_displaced_projects_and_goal_owner_gate_nere2693(
     assert dp["is_critical_path"] is True
     assert dp["delay_workdays"] >= 5
     assert dp["goal_owner_approval_missing"] is True
-    assert "safe_alternatives" in body
-    assert "auto_execute" not in body
-    # Direct commit without goal_owner approval must be rejected
+    assert "safe_alternatives" in body and "auto_execute" not in body
+    # Valid PatchKind.DIRECT without goal_owner approval must be rejected (403)
     dc = _req(
         client,
         env,
         "mgr_b",
         "post",
         "/patches",
-        json={"goal_id": str(env.gid), "ops": [shift_op], "kind": "direct_commit"},
+        json={"goal_id": str(env.gid), "ops": [shift_op], "kind": "direct"},
     )
-    assert dc.status_code in (403, 409, 422)
+    assert dc.status_code == 403
+    # Propose pending patch -> PatchOut also exposes displaced_projects & missing goal_owner
+    pr = _req(
+        client,
+        env,
+        "mgr_b",
+        "post",
+        "/patches",
+        json={"goal_id": str(env.gid), "ops": [shift_op], "kind": "propose"},
+    )
+    assert pr.status_code == 201, pr.text
+    p_body = pr.json()
+    assert p_body["status"] == "pending"
+    assert (
+        p_body["displaced_projects"]
+        and p_body["displaced_projects"][0]["goal_owner_approval_missing"] is True
+    )
+    # Clean up pending patch via withdraw
+    wd = _req(client, env, "mgr_b", "post", f"/patches/{p_body['id']}/withdraw")
+    assert wd.status_code == 200
