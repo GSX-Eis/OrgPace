@@ -38,12 +38,13 @@
     "spaces": {
       "onboarding": "启动",
       "collab": "协同",
-      "org": "组织",
+      "org": "企业",
       "plan": "计划",
-      "settings": "设置"
+      "admin": "企业管理",
+      "settings": "个人设置"
     },
     "groups": {
-      "membersAndOrg": "成员与架构",
+      "membersAndOrg": "员工与架构",
       "capabilitiesAndRules": "能力与规则",
       "goalsAndSchedule": "计划",
       "workload": "负荷",
@@ -80,7 +81,7 @@
     },
     "titles": {
       "employeeDetail": "员工详情",
-      "capacityAndWorkload": "协作与负荷",
+      "capacityAndWorkload": "负荷",
       "commandCenterPlan": "项目计划",
       "scheduleOverview": "排期总览",
       "findPeople": "找人",

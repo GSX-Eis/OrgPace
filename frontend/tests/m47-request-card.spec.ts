@@ -44,7 +44,7 @@ for (const [decision, summary] of [
       },
     )
     await logInUser(page, "employee.platform@demo.example.com", password)
-    await page.getByRole("link", { name: "组织", exact: true }).click()
+    await page.getByRole("link", { name: "企业", exact: true }).click()
     await page.locator("summary", { hasText: /^已处理请求/ }).click()
     const processed = page.getByRole("region", { name: "已处理请求" })
     await expect(processed).toContainText(summary)
@@ -112,7 +112,7 @@ for (const role of ["employee", "manager"] as const) {
         .click()
       await page.getByRole("link", { name: "张伟", exact: true }).click()
     } else {
-      await page.getByRole("link", { name: "组织", exact: true }).click()
+      await page.getByRole("link", { name: "企业", exact: true }).click()
     }
     await expect(
       page.getByRole("heading", { name: "张伟", exact: true }),
@@ -225,7 +225,7 @@ test("old initial draft previews the current value and submits an edited proposa
     await route.fulfill({ json: { ...draft, status: "pending_review" } })
   })
   await logInUser(page, "employee.platform@demo.example.com", password)
-  await page.getByRole("link", { name: "组织", exact: true }).click()
+  await page.getByRole("link", { name: "企业", exact: true }).click()
   await page.locator("summary", { hasText: /待你确认：初始画像草稿/ }).click()
   await page.getByRole("button", { name: "直接提交", exact: true }).click()
   const dialog = page.getByRole("dialog")
@@ -421,7 +421,7 @@ test("compact grid, red rejected cards, read-only legacy appeal, and resubmit fl
   })
 
   await logInUser(page, "employee.platform@demo.example.com", password)
-  await page.getByRole("link", { name: "组织", exact: true }).click()
+  await page.getByRole("link", { name: "企业", exact: true }).click()
 
   await page.locator("summary", { hasText: /^其他待处理请求/ }).click()
   const pending = page.getByRole("region", { name: "其他待处理请求" })
@@ -700,7 +700,7 @@ test("resubmitted card shows 已重提, reuses manual draft, and navigates to la
   )
 
   await logInUser(page, "employee.platform@demo.example.com", password)
-  await page.getByRole("link", { name: "组织", exact: true }).click()
+  await page.getByRole("link", { name: "企业", exact: true }).click()
   await page.locator("summary", { hasText: /^已处理请求/ }).click()
 
   // 1. First manual save from rejected card creates linked draft; second click reuses it.

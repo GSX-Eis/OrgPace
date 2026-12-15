@@ -38,7 +38,7 @@ for (const [status, reason] of [
       route.fulfill({ json: { data: [], count: 0 } }),
     )
     await logInUser(page, "employee.platform@demo.example.com", password)
-    await page.getByRole("link", { name: "组织", exact: true }).click()
+    await page.getByRole("link", { name: "企业", exact: true }).click()
     const explanation = page.getByRole("region", { name: "画像说明" })
     await expect(explanation).toContainText(reason)
     await expect(explanation).toContainText("添加能力")
@@ -95,7 +95,7 @@ test("employee profile displays the returned direct manager reference", async ({
     })
   })
   await logInUser(page, "employee.platform@demo.example.com", password)
-  await page.getByRole("link", { name: "组织", exact: true }).click()
+  await page.getByRole("link", { name: "企业", exact: true }).click()
   await page.getByRole("tab", { name: "档案", exact: true }).click()
   const fields = page.getByRole("region", { name: "员工信息" })
   await expect(fields).toContainText("直属上级")

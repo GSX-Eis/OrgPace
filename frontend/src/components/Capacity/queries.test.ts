@@ -70,7 +70,7 @@ test("taskSegmentsFor updates borrow/hold copy when locale changes across identi
     const zhSegs = taskSegmentsFor(before, i18n.getFixedT("zh-CN"))
     equal(zhSegs[0].label, "借调 · Synthetic · 25%")
     equal(zhSegs[0].note, "开始日期未确认")
-    equal(zhSegs[1].label, "暂留 · Synthetic hold · 10%")
+    equal(zhSegs[1].label, "预占 · Synthetic hold · 10%")
     equal(zhSegs[1].note?.startsWith("待确认，到期："), true)
 
     await i18n.changeLanguage("en")
@@ -89,7 +89,7 @@ test("taskSegmentsFor updates borrow/hold copy when locale changes across identi
     equal(before === afterZh, true)
     const zhAgain = taskSegmentsFor(afterZh, i18n.getFixedT("zh-CN"))
     equal(zhAgain[0].label, "借调 · Synthetic · 25%")
-    equal(zhAgain[1].label, "暂留 · Synthetic hold · 10%")
+    equal(zhAgain[1].label, "预占 · Synthetic hold · 10%")
   } finally {
     await i18n.changeLanguage(previous)
     queryClient.clear()

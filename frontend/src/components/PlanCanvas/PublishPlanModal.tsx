@@ -202,9 +202,17 @@ export function PublishPlanModal({
   const invs = pv?.invitations ?? [],
     gaps = pv?.unassigned_works ?? [],
     blks = pv?.blocking_reasons ?? []
+  const hasOver100 = Boolean(
+    pv?.blocked_over_100 || invs.some((it) => Boolean(it.blocked_over_100)),
+  )
+  const needsElasticConfirm = Boolean(
+    pv?.needs_elastic_confirm ||
+      invs.some((it) => Boolean(it.needs_sprint_quota && !it.blocked_over_100)),
+  )
   const canSend = Boolean(
     pv?.can_publish &&
-      (!pv.needs_elastic_confirm || allowElastic) &&
+      !hasOver100 &&
+      (!needsElasticConfirm || allowElastic) &&
       !pubMut.isPending,
   )
 
@@ -234,7 +242,7 @@ export function PublishPlanModal({
         {pvQ.isError && <ProfileError retry={() => pvQ.refetch()} />}
         {pv && (
           <div className="space-y-4 text-sm">
-            {(!pv.can_publish || blks.length > 0) && (
+            {(!pv.can_publish || hasOver100 || blks.length > 0) && (
               <div
                 data-testid="publish-plan-blocking-banner"
                 className={BX.err}
@@ -247,6 +255,9 @@ export function PublishPlanModal({
                   {blks.map((r, i) => (
                     <div key={i}>{r}</div>
                   ))}
+                  {hasOver100 && blks.length === 0 && (
+                    <div>{t("collab.publishModal.over100BlockedReason")}</div>
+                  )}
                 </div>
               </div>
             )}

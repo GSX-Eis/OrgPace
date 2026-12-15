@@ -1,7 +1,7 @@
 {
   "page": {
     "title": "首次设置 - 知程",
-    "invalidLink": "初始化链接无效或已过期，请联系部署人员重新获取。",
+    "invalidLink": "初始化链接无效或已过期，请联系部署员工重新获取。",
     "heading": "初始化企业",
     "subtitle": "先创建企业和首个管理员账号。",
     "passwordMismatch": "两次输入的密码不一致",
@@ -403,7 +403,7 @@
       "organization": {
         "hint": "支持上传花名册、建立最小试点团队或一句话口述部门结构；自动校验 E16 邮箱并支持批量签发账号。",
         "placeholder": "描述部门结构与经理（E8 授权），或附加花名册后发送…",
-        "uploadFallbackPrompt": "请根据我上传的花名册附件，使用 draft_roster_from_material 起草组织与花名册确认卡（校验 E16 必填工作邮箱）。",
+        "uploadFallbackPrompt": "请根据我上传的花名册附件，使用 draft_roster_from_material 起草企业与花名册确认卡（校验 E16 必填工作邮箱）。",
         "starters": {
           "uploadRoster": {
             "title": "上传 CSV / Excel 花名册",
@@ -417,13 +417,13 @@
           },
           "describeOrg": {
             "title": "一句话口述部门与经理授权",
-            "desc": "填入模板后直接修改部门名称与成员，建成后再按需授予 E8 经理权限",
-            "prompt": "请先在同一张确认卡中用 draft_roster_from_material 创建「研发中心/平台工程部」和「产品交付部」并录入团队成员与部门经理（工号、姓名、工作邮箱），再用 issue_accounts（省略 employee_ids）签发首批账号；部门经理（E8）角色授权请在人员与账号生效后的下一步进行。"
+            "desc": "填入模板后直接修改部门名称与员工，建成后再按需授予 E8 经理权限",
+            "prompt": "请先在同一张确认卡中用 draft_roster_from_material 创建「研发中心/平台工程部」和「产品交付部」并录入团队员工与部门经理（工号、姓名、工作邮箱），再用 issue_accounts（省略 employee_ids）签发首批账号；部门经理（E8）角色授权请在员工与账号生效后的下一步进行。"
           },
           "fromJira": {
-            "title": "从 Jira 导入组织与花名册",
-            "desc": "读取 Jira 用户组、项目角色与活跃成员起草花名册；缺失邮箱的成员会列出待补齐（遵循 E16）",
-            "prompt": "请先调用 admin_read 的 inspect_jira_org_structure 查看已连接的 Jira 用户组、项目角色与活跃成员。如果尚未连接 Jira（connected: false），请先起草 update_jira_connection 确认卡并调用 request_secret_input(function=\"update_jira_connection\", field=\"secret\") 引导我填写凭据并连接测试；如果已连接，请整理部门层级与成员名单并用 draft_roster_from_material 起草确认卡（严格遵循 E16 必填邮箱：若 missing_email_members 非空，绝不伪造占位邮箱，请先列出缺邮箱成员请我补齐真实工作邮箱后再确认导入），可同卡附 issue_accounts（省略 employee_ids）签发首批账号。"
+            "title": "从 Jira 导入企业与花名册",
+            "desc": "读取 Jira 用户组、项目角色与活跃员工起草花名册；缺失邮箱的员工会列出待补齐（遵循 E16）",
+            "prompt": "请先调用 admin_read 的 inspect_jira_org_structure 查看已连接的 Jira 用户组、项目角色与活跃员工。如果尚未连接 Jira（connected: false），请先起草 update_jira_connection 确认卡并调用 request_secret_input(function=\"update_jira_connection\", field=\"secret\") 引导我填写凭据并连接测试；如果已连接，请整理部门层级与员工名单并用 draft_roster_from_material 起草确认卡（严格遵循 E16 必填邮箱：若 missing_email_members 非空，绝不伪造占位邮箱，请先列出缺邮箱员工请我补齐真实工作邮箱后再确认导入），可同卡附 issue_accounts（省略 employee_ids）签发首批账号。"
           }
         }
       },

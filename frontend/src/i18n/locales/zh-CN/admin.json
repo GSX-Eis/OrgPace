@@ -133,7 +133,7 @@
     "allIssued": "所有在职员工均已开通账号，无需发放。",
     "regenerateLabel": "为「待首次登录」账号重置初始密码（旧密码将失效）",
     "regenerateHint": "请勾选重新生成，或取消勾选这些人",
-    "conflictNotice": "以下人员存在冲突，本次未发放任何账号，请处理后重试：",
+    "conflictNotice": "以下员工存在冲突，本次未发放任何账号，请处理后重试：",
     "colReason": "原因",
     "generating": "正在生成…",
     "confirmGenerate": "确认生成并下载"

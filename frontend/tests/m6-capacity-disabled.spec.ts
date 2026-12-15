@@ -184,7 +184,7 @@ for (const trigger of ["focus", "operation", "query"] as const) {
       await openAdjustment()
     }
     if (trigger === "query")
-      await page.getByRole("link", { name: "设置", exact: true }).click()
+      await page.getByRole("link", { name: "个人设置", exact: true }).click()
     await setEnabled(false)
     if (trigger === "focus") {
       await page.evaluate(() =>

@@ -35,7 +35,7 @@ test("organization navigation wins while the post-login assistant is still loadi
     )
     await expect(page).toHaveURL("/assistant")
     await requested
-    await page.getByRole("link", { name: "组织", exact: true }).click()
+    await page.getByRole("link", { name: "企业", exact: true }).click()
     await expect(page).toHaveURL(/\/employees\/[^/]+$/)
     await expect(
       page.getByRole("heading", { name: "张伟", exact: true }),
@@ -65,7 +65,7 @@ test("admin unsent text returns with its conversation after leaving the page", a
   const input = page.getByLabel("发给管理助手的消息")
   await expect(input).toBeEnabled()
   await input.fill("尚未发送的合成管理说明")
-  await page.getByRole("link", { name: "组织", exact: true }).click()
+  await page.getByRole("link", { name: "企业", exact: true }).click()
   await expect(page).toHaveURL("/employees")
   await page.goBack()
   await expect(input).toHaveValue("尚未发送的合成管理说明")
@@ -129,7 +129,7 @@ test("mobile unsent text survives page navigation, stays in its session and clea
   await chooseSession()
   await expect(input).toBeEnabled()
   await input.fill("尚未发送的合成经历")
-  await page.getByRole("link", { name: "组织", exact: true }).click()
+  await page.getByRole("link", { name: "企业", exact: true }).click()
   await page.getByRole("link", { name: /^协同/ }).click()
   await expect(input).toHaveValue("尚未发送的合成经历")
   await page.getByRole("button", { name: "打开空间导航", exact: true }).click()
@@ -171,7 +171,7 @@ test("mobile unsent text survives page navigation, stays in its session and clea
   )
   await page.getByRole("button", { name: "发送", exact: true }).click()
   await expect(input).toHaveValue("")
-  await page.getByRole("link", { name: "组织", exact: true }).click()
+  await page.getByRole("link", { name: "企业", exact: true }).click()
   await page.getByRole("link", { name: /^协同/ }).click()
   await expect(input).toHaveValue("")
   await input.fill("刷新后不保留")
@@ -227,7 +227,7 @@ for (const manager of [false, true]) {
         `../../docs/screenshots/m4.3/assistant-${manager ? "manager" : "employee"}.png`,
       ),
     })
-    await rail.getByRole("link", { name: "组织", exact: true }).click()
+    await rail.getByRole("link", { name: "企业", exact: true }).click()
     await expect(page).toHaveURL(/\/employees\/[^/]+$/)
     await expect(
       page.getByRole("button", { name: "打开画像机器人" }),

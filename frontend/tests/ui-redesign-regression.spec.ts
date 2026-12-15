@@ -480,7 +480,7 @@ for (const viewport of [desktop, mobile]) {
         .getByRole("listitem"),
     ).toHaveCount(3)
 
-    await page.getByRole("link", { name: "组织", exact: true }).click()
+    await page.getByRole("link", { name: "企业", exact: true }).click()
     await expect(
       page.getByRole("heading", { name: "张伟", exact: true, level: 1 }),
     ).toBeVisible()

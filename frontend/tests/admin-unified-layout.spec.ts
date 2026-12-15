@@ -117,7 +117,7 @@ for (const size of [
       page.getByRole("navigation", { name: "面包屑" }),
     ).toContainText(entries[1].preview)
     const node = await rail.elementHandle()
-    await rail.getByRole("link", { name: "组织", exact: true }).click()
+    await rail.getByRole("link", { name: "企业", exact: true }).click()
     await spacePanel.getByRole("link", { name: "员工", exact: true }).click()
     await expect(
       page.getByRole("heading", { name: "员工", exact: true }),
@@ -376,7 +376,10 @@ test("mobile conversation sheet switches sessions and starts a new task", async 
   await expect(page.getByRole("navigation", { name: "面包屑" })).toContainText(
     "新对话",
   )
-  await page.getByTestId("app-rail").getByRole("link", { name: "设置" }).click()
+  await page
+    .getByTestId("app-rail")
+    .getByRole("link", { name: "企业管理", exact: true })
+    .click()
   await page.getByRole("button", { name: "打开空间导航" }).click()
   const navigation = page.getByRole("dialog", { name: "空间导航", exact: true })
   await navigation.getByRole("link", { name: "数据来源", exact: true }).click()
@@ -395,10 +398,14 @@ test("employees have assistant navigation without a floating bot", async ({
   const spacePanel = page.getByRole("navigation", { name: "空间导航" })
   await expect(spacePanel.getByRole("link", { name: /^收件箱/ })).toBeVisible()
   await expect(spacePanel.getByRole("link", { name: "AI 助手" })).toBeVisible()
-  await rail.getByRole("link", { name: "组织", exact: true }).click()
+  await rail.getByRole("link", { name: "企业", exact: true }).click()
   await expect(
     spacePanel.getByRole("link", { name: "我的画像", exact: true }),
   ).toBeVisible()
+  await expect(
+    spacePanel.getByRole("link", { name: "能力词典", exact: true }),
+  ).toHaveCount(0)
+  await rail.getByRole("link", { name: "企业管理", exact: true }).click()
   await expect(
     spacePanel.getByRole("link", { name: "能力词典", exact: true }),
   ).toBeVisible()

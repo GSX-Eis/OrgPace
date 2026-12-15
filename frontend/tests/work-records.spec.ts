@@ -86,7 +86,7 @@ test("demo admin views seeded Jira records and filters read-only work records", 
     "admin@demo.example.com",
     process.env.DEMO_USER_PASSWORD!,
   )
-  await page.getByRole("link", { name: "设置", exact: true }).click()
+  await page.getByRole("link", { name: "企业管理", exact: true }).click()
   await page
     .getByRole("navigation", { name: "空间导航" })
     .getByRole("link", { name: "工作记录", exact: true })

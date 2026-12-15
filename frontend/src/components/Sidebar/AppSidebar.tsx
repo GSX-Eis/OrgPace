@@ -101,7 +101,9 @@ export function AppSidebar({
               />
             )}
             <Main space="collab" active={space} {...destinations.collab} />
-            <Main space="org" active={space} {...destinations.org} />
+            {destinations.org && (
+              <Main space="org" active={space} {...destinations.org} />
+            )}
             {destinations.plan && (
               <Main space="plan" active={space} {...destinations.plan} />
             )}
@@ -111,6 +113,7 @@ export function AppSidebar({
       <SidebarFooter
         className={cn("shrink-0 gap-1 py-2", isAssistant ? "px-1" : "px-1.5")}
       >
+        <Main space="admin" active={space} {...destinations.admin} />
         <Main space="settings" active={space} {...destinations.settings} />
         <User user={user} />
       </SidebarFooter>

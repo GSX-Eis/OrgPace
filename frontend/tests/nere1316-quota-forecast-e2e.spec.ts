@@ -183,7 +183,7 @@ test("NERE-1316：配额设置 → 预测基线排期表 → 旧规划路由下�
   const capInput = page.getByLabel("员工默认建议分配上限（配额 %）")
   await expect(capInput).toHaveValue("70")
   await expect(
-    page.getByText("预留弹性空间：30%（用于临时/紧急外部需求）"),
+    page.getByText("预留赶工额度：30%（用于临时/紧急外部需求）"),
   ).toBeVisible()
   await page.getByRole("button", { name: "保存设置", exact: true }).click()
   await expect(page.getByRole("status")).toContainText("负荷与需求规则已保存")
@@ -225,9 +225,9 @@ test("NERE-1316：配额设置 → 预测基线排期表 → 旧规划路由下�
   await editDrawer.getByRole("button", { name: "确认设置" }).click()
   await expect(editDrawer).toBeHidden()
 
-  // B1 本周正式确认 80% / 100%（突破常规上限动用弹性 10%），第 1..7 周按系统默认周延续系数 0.65 逐周衰减：50%、35%、20%、15%...
+  // B1 本周正式确认 80% / 100%（突破常规上限赶工额度 10%），第 1..7 周按系统默认周延续系数 0.65 逐周衰减：50%、35%、20%、15%...
   await expect(b1Row.getByText("80% / 100%", { exact: true })).toHaveCount(1)
-  await expect(b1Row.getByText("动用弹性 10%", { exact: true })).toHaveCount(1)
+  await expect(b1Row.getByText("赶工额度 10%", { exact: true })).toHaveCount(1)
   await expect(b1Row.getByText("预测基线", { exact: true })).toHaveCount(7)
   await expect(b1Row.getByText("预计 50% / 70%", { exact: true })).toHaveCount(
     1,
@@ -270,7 +270,7 @@ test("NERE-1316：配额设置 → 预测基线排期表 → 旧规划路由下�
   )
 
   await b1Week4Cell.click()
-  await expect(detailsDrawer).toContainText("常规配额上限 70% · 弹性空间 30%")
+  await expect(detailsDrawer).toContainText("常规配额上限 70% · 赶工额度 30%")
   await expect(detailsDrawer).toContainText(
     "来源：周延续系数 0.65（系统默认）：基于近 1 周已确认均值 80%逐周衰减",
   )

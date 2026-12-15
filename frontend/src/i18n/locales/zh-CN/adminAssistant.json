@@ -13,11 +13,11 @@
     "syncDrafting": "查看同步与起草进度",
     "reminderSchedule": "修改提醒周期",
     "employeesAccounts": "查看员工名单和账号",
-    "inactiveEmployees": "查看离职人员",
+    "inactiveEmployees": "查看离职员工",
     "feishuConnection": "检查飞书连接",
     "troubleshootSync": "排查同步失败"
   },
-  "confirmNotice": "所有修改均需你点击确认卡后生效；备份与升级请联系运维/部署人员。",
+  "confirmNotice": "所有修改均需你点击确认卡后生效；备份与升级请联系运维/部署员工。",
   "continueSetupPrompt": "帮我完成首次设置",
   "continueSetupButton": "继续完成首次设置",
   "thinking": "正在思考…",

@@ -48,6 +48,7 @@ export const spaceTitleKeys = {
   collab: "common.nav.spaces.collab",
   org: "common.nav.spaces.org",
   plan: "common.nav.spaces.plan",
+  admin: "common.nav.spaces.admin",
   settings: "common.nav.spaces.settings",
 } as const
 
@@ -82,7 +83,7 @@ export function useWorkspaceNavigation() {
   const isManager = roles.includes("dept_manager")
   const managesEmployees = isAdmin || isManager
   const assistant = "/assistant"
-  const isAssistant = [assistant, "/admin/assistant"].includes(path)
+  const isAssistant = path === assistant
   const { searchMode } = useAssistantWorkspace()
   const assistantSearch = searchMode ? { mode: searchMode } : undefined
   const ownProfile = employeeId ? `/employees/${employeeId}` : undefined
@@ -191,34 +192,6 @@ export function useWorkspaceNavigation() {
             : []),
         ],
       },
-      {
-        title: t("common.nav.groups.capabilitiesAndRules"),
-        items: [
-          dictionary,
-          ...(isAdmin
-            ? [
-                tabItem(
-                  "/admin/rules",
-                  "approval",
-                  t("common.nav.items.approvalRules"),
-                  ShieldCheck,
-                ),
-                tabItem(
-                  "/admin/rules",
-                  "reminders",
-                  t("common.nav.items.reminders"),
-                  Bell,
-                ),
-                tabItem(
-                  "/admin/rules",
-                  "capacity",
-                  t("common.nav.items.capacityRules"),
-                  SlidersHorizontal,
-                ),
-              ]
-            : []),
-        ],
-      },
     ],
     plan: canPlan
       ? [
@@ -246,28 +219,33 @@ export function useWorkspaceNavigation() {
           },
         ]
       : [],
-    settings: [
+    admin: [
       {
-        title: t("common.nav.groups.personal"),
+        title: t("common.nav.groups.capabilitiesAndRules"),
         items: [
-          {
-            title: t("common.nav.items.accountSecurity"),
-            icon: UserRound,
-            to: "/settings",
-            search: { section: "account" },
-          },
-          {
-            title: t("common.nav.items.integrations"),
-            icon: Link2,
-            to: "/settings",
-            search: { section: "integrations" },
-          },
-          {
-            title: t("common.nav.items.preferences"),
-            icon: SlidersHorizontal,
-            to: "/settings",
-            search: { section: "preferences" },
-          },
+          dictionary,
+          ...(isAdmin
+            ? [
+                tabItem(
+                  "/admin/rules",
+                  "approval",
+                  t("common.nav.items.approvalRules"),
+                  ShieldCheck,
+                ),
+                tabItem(
+                  "/admin/rules",
+                  "reminders",
+                  t("common.nav.items.reminders"),
+                  Bell,
+                ),
+                tabItem(
+                  "/admin/rules",
+                  "capacity",
+                  t("common.nav.items.capacityRules"),
+                  SlidersHorizontal,
+                ),
+              ]
+            : []),
         ],
       },
       ...(isAdmin
@@ -315,9 +293,34 @@ export function useWorkspaceNavigation() {
           ]
         : []),
     ],
+    settings: [
+      {
+        title: t("common.nav.groups.personal"),
+        items: [
+          {
+            title: t("common.nav.items.accountSecurity"),
+            icon: UserRound,
+            to: "/settings",
+            search: { section: "account" },
+          },
+          {
+            title: t("common.nav.items.integrations"),
+            icon: Link2,
+            to: "/settings",
+            search: { section: "integrations" },
+          },
+          {
+            title: t("common.nav.items.preferences"),
+            icon: SlidersHorizontal,
+            to: "/settings",
+            search: { section: "preferences" },
+          },
+        ],
+      },
+    ],
   }
   let space: Space = "org"
-  if (isAdmin && path === "/onboarding") {
+  if (showOnboarding && path === "/onboarding") {
     space = "onboarding"
   } else if (
     path === "/" ||
@@ -335,14 +338,12 @@ export function useWorkspaceNavigation() {
   ) {
     space = "plan"
   } else if (
-    [
-      "/settings",
-      "/admin/data-ai",
-      "/admin/work-records",
-      "/admin/audit",
-      "/oauth/consent",
-    ].includes(path)
+    ["/admin/rules", "/admin/data-ai", "/admin/audit", "/onboarding"].includes(
+      path,
+    )
   ) {
+    space = "admin"
+  } else if (["/settings", "/oauth/consent"].includes(path)) {
     space = "settings"
   }
 
@@ -417,8 +418,9 @@ export function useWorkspaceNavigation() {
         ? { to: ownProfile }
         : managesEmployees
           ? { to: "/employees" }
-          : dictionary,
+          : undefined,
       plan: canPlan ? { to: "/plan" } : undefined,
+      admin: { to: "/admin/rules", search: { tab: "dictionary" } },
       settings: { to: "/settings" },
     },
   }

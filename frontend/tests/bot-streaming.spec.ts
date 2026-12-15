@@ -193,7 +193,7 @@ test("bot steps remain after leaving the assistant and reloading", async ({
   await expect(
     panel.getByText("查看请求进度：失败", { exact: true }),
   ).toBeVisible()
-  await page.getByRole("link", { name: "组织", exact: true }).click()
+  await page.getByRole("link", { name: "企业", exact: true }).click()
   await page.getByRole("link", { name: /^协同/ }).click()
   await expect(
     panel.getByText("已完成 2 步操作", { exact: true }),

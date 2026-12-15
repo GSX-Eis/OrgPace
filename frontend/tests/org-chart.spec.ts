@@ -94,8 +94,8 @@ test("admin opens the member table, reporting chain and employee profile", async
     path: testInfo.outputPath("org-chart-admin.png"),
     fullPage: true,
   })
-  await page.getByRole("button", { name: "成员表", exact: true }).click()
-  const people = page.getByRole("region", { name: "部门成员" })
+  await page.getByRole("button", { name: "员工表", exact: true }).click()
+  const people = page.getByRole("region", { name: "部门员工" })
   await expect(people).toContainText("共 3 人")
   await people.getByRole("button", { name: "查看张伟汇报关系" }).click()
   await expect(
@@ -191,7 +191,7 @@ test("department navigation preserves hierarchy across search, selection and mem
   )
   await search.clear()
   await expect(nav.getByRole("button", { name: /^产品部/ })).toBeVisible()
-  await page.getByRole("button", { name: "成员表", exact: true }).click()
+  await page.getByRole("button", { name: "员工表", exact: true }).click()
   await expect(page.getByText("本部门暂无在职人员")).toBeVisible()
   await nav.getByRole("button", { name: /^研发中心/ }).click()
   await expect(page.getByRole("table").getByRole("row")).toHaveCount(2)
@@ -257,7 +257,7 @@ test("department navigation preserves hierarchy across search, selection and mem
     "true",
   )
   await nav.getByRole("button", { name: /^研发中心/ }).click()
-  await page.getByRole("button", { name: "成员表", exact: true }).click()
+  await page.getByRole("button", { name: "员工表", exact: true }).click()
   await expect(page.getByRole("table")).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
     390,
@@ -286,7 +286,7 @@ test("reporting cycles become marked roots and person navigation terminates", as
   const nav = page.getByRole("navigation", { name: "部门导航" })
   await nav.getByRole("button", { name: "展开研发中心导航分支" }).click()
   await nav.getByRole("button", { name: /^平台部/ }).click()
-  await page.getByRole("button", { name: "成员表", exact: true }).click()
+  await page.getByRole("button", { name: "员工表", exact: true }).click()
   await page.getByRole("button", { name: "部门汇报图" }).click()
   await expect(page.getByText("汇报线有循环", { exact: true })).toHaveCount(2)
   await expect(page.locator(".org-tree > li")).toHaveCount(2)
@@ -319,8 +319,8 @@ test("manager chart excludes other departments", async ({ page }, testInfo) => {
   for (const name of ["算法与模型部", "交付与技术支持部", "边缘计算部"])
     await expect(tree).not.toContainText(name)
   await tree.getByRole("button", { name: /^平台研发部/ }).click()
-  await page.getByRole("button", { name: "成员表", exact: true }).click()
-  await expect(page.getByRole("region", { name: "部门成员" })).toContainText(
+  await page.getByRole("button", { name: "员工表", exact: true }).click()
+  await expect(page.getByRole("region", { name: "部门员工" })).toContainText(
     "共 3 人",
   )
   const capabilities = page.getByRole("region", {
@@ -347,7 +347,7 @@ test("employees cannot navigate to or open org chart", async ({ page }) => {
     "employee.platform@demo.example.com",
     process.env.DEMO_USER_PASSWORD!,
   )
-  await page.getByRole("link", { name: "组织", exact: true }).click()
+  await page.getByRole("link", { name: "企业", exact: true }).click()
   await expect(
     page
       .getByRole("navigation", { name: "空间导航", exact: true })

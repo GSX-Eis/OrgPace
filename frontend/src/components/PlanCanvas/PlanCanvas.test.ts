@@ -335,7 +335,12 @@ const walk = (n, fn) => { if (n && typeof n === "object") { if (Array.isArray(n)
 const renderModal = () => { curKey = "root"; const f = getF(curKey); f.si = 0; f.ri = 0; return expandAll(PublishPlanModal({ orgId: "o1", goalId: "g1", goalTitle: "采购试点", expectedRevision: 4, open: true, onOpenChange: () => {}, onPublished: (g) => calls.onPub.push(g) })); };
 let tree = renderModal(), html = renderToStaticMarkup(tree);
 equal(["发出「采购试点」？", "本人同意才算数", "需 韩霁 同意", "其他部门", "带教 程野", "灰度发布", "郑岚在 2026-12-21 将达到 130%", "collab."].every((s, idx) => idx < 7 ? html.includes(s) : !html.includes(s)) && byId(tree, "publish-plan-submit-btn").props.disabled, true);
+// Over-100% hard lock stays disabled even when can_publish is true and elastic is checked
 previewData = { ...previewData, can_publish: true, blocked_over_100: false, blocking_reasons: [] };
+byId(renderModal(), "publish-plan-sprint-checkbox").props.onChange({ target: { checked: true } });
+equal(byId(renderModal(), "publish-plan-submit-btn").props.disabled, true);
+byId(renderModal(), "publish-plan-sprint-checkbox").props.onChange({ target: { checked: false } });
+previewData = { ...previewData, invitations: previewData.invitations.map((it) => ({ ...it, blocked_over_100: false })), can_publish: true, blocked_over_100: false, blocking_reasons: [] };
 equal(byId(renderModal(), "publish-plan-submit-btn").props.disabled, true);
 byId(renderModal(), "publish-plan-sprint-checkbox").props.onChange({ target: { checked: true } });
 previewData = { ...previewData, needs_elastic_confirm: false, has_sprint_quota: true, can_publish: true };
@@ -751,6 +756,8 @@ for (const query of [["collab", "o1", "patches", "all", true], ["collab", "o1", 
 const navBefore = useWorkspaceNavigation();
 equal(Boolean(navBefore.destinations.onboarding) && navBefore.destinations.plan?.to === "/plan", true);
 deepEqual(navBefore.groups[0].items.map((i) => i.title), ["项目计划", "排期总览"]);
+equal(navBefore.destinations.admin.to, "/admin/rules");
+equal(navBefore.destinations.settings.to, "/settings");
 setupDone = true;
 const navAfter = useWorkspaceNavigation();
 equal(navAfter.destinations.onboarding, undefined);
@@ -764,6 +771,13 @@ for (const ns of ["collab", "common", "inbox", "bot", "audit"]) {
   for (const w of badZh) equal(zhV.includes(w), false, "zh " + ns + ": " + w);
   for (const w of badEn) equal(enV.includes(w), false, "en " + ns + ": " + w);
 }
+const driftZh = [/(?<!生)成员/, /人员/, /同事/, /利用率/, /超载/, /排期冲突/, /冲刺额度/, /动用弹性/, /弹性空间/, /平时\\s*70%\\s*上限/, /暂留/, /组织(?!架构)/];
+for (const file of fs.readdirSync("./src/i18n/locales/zh-CN").filter((f) => f.endsWith(".json"))) {
+  const txt = walkV(JSON.parse(fs.readFileSync(path.join("./src/i18n/locales/zh-CN", file), "utf8"))).join("\\n");
+  for (const rx of driftZh) equal(rx.test(txt), false, "NERE-2692 drift in " + file + ": " + rx);
+}
+equal(i18n.t("common.nav.titles.capacityAndWorkload"), "负荷");
+equal(i18n.getFixedT("en")("common.nav.titles.capacityAndWorkload"), "Workload");
 const { StageColumn } = await import("./src/components/PlanCanvas/StageColumn.tsx");
 const renderStage = (work, assessment) => {
   curKey = "st-cb8-" + work.id; const f = getF(curKey); f.si = 0; f.ri = 0;

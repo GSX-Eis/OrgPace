@@ -125,7 +125,7 @@ test("M3: setup, mandatory model, mobile form and bot", async ({
     .fill("synthetic-new-password-2026")
   await page.getByRole("button", { name: "保存密码" }).click()
   await expect(page).toHaveURL("/assistant")
-  await page.getByRole("link", { name: "组织", exact: true }).click()
+  await page.getByRole("link", { name: "企业", exact: true }).click()
   await page.setViewportSize({ width: 390, height: 844 })
   await page.locator("summary", { hasText: /待你确认：初始画像草稿/ }).click()
   await expect(

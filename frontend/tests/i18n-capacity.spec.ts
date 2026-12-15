@@ -571,7 +571,7 @@ test("team workload gantt timeline and details update borrow/hold labels on live
     name: "团队负荷，按部门、姓名排序",
   })
   await expect(ganttZh).toContainText("借调 · Synthetic · 25%")
-  await expect(ganttZh).toContainText("暂留 · Synthetic hold · 10%")
+  await expect(ganttZh).toContainText("预占 · Synthetic hold · 10%")
 
   await ganttZh.getByRole("button", { name: /借调 · Synthetic/ }).click()
   const drawerZh = page.getByRole("dialog", {
@@ -590,7 +590,7 @@ test("team workload gantt timeline and details update borrow/hold labels on live
   await expect(ganttEn).toContainText("Borrow · Synthetic · 25%")
   await expect(ganttEn).toContainText("Hold · Synthetic hold · 10%")
   await expect(ganttEn).not.toContainText("借调 ·")
-  await expect(ganttEn).not.toContainText("暂留 ·")
+  await expect(ganttEn).not.toContainText("预占 ·")
 
   const drawerEn = page.getByRole("dialog", {
     name: "Workload Details · Alice Lead",
@@ -604,7 +604,7 @@ test("team workload gantt timeline and details update borrow/hold labels on live
   await page.getByTestId("language-switch-zh-CN").click()
   await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN")
   await expect(ganttZh).toContainText("借调 · Synthetic · 25%")
-  await expect(ganttZh).toContainText("暂留 · Synthetic hold · 10%")
+  await expect(ganttZh).toContainText("预占 · Synthetic hold · 10%")
   await expect(drawerZh).toContainText("开始日期未确认")
   await expect(drawerZh).toContainText("待确认，到期：")
 })

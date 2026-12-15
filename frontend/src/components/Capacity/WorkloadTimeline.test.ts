@@ -4,6 +4,11 @@ import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import type { WorkloadPublic } from "@/client"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import i18n from "@/i18n"
+import {
+  resolveWorkloadRingState,
+  WorkloadRingBadge,
+} from "./WorkloadRingBadge"
 import { Timeline } from "./WorkloadTimeline"
 
 function makeWorkloadRow(overrides?: Partial<WorkloadPublic>): WorkloadPublic {
@@ -95,4 +100,43 @@ test("Timeline renders week buttons when weeks are present", () => {
     ),
   )
   equal(html.includes("<button"), true)
+})
+
+test("WorkloadRingBadge encodes 70%, 100%, 105%, hold=20%, and unconfirmed states per Option B", async () => {
+  const prev = i18n.language
+  try {
+    await i18n.changeLanguage("zh-CN")
+    const cases: [
+      Parameters<typeof WorkloadRingBadge>[0],
+      string,
+      string[],
+      string[],
+    ][] = [
+      [{ percent: 70 }, "regular", ["#0d9488", "常规配额"], ["不可保存"]],
+      [{ percent: 100 }, "elastic", ["#f59e0b", "赶工额度"], ["不可保存"]],
+      [{ percent: 105 }, "over_limit", ["#dc2626", "不可保存"], ["赶工额度"]],
+      [
+        { percent: 80, holdPercent: 20 },
+        "elastic",
+        ['stroke-dasharray="4 2"', "#0284c7", "60+20% 预占"],
+        [],
+      ],
+      [
+        { percent: null, previewLabel: "→ 预览 65%" },
+        "unconfirmed",
+        ["→ 预览 65%"],
+        [],
+      ],
+    ]
+    for (const [props, expectedState, mustHave, mustNotHave] of cases) {
+      equal(resolveWorkloadRingState(props.percent), expectedState)
+      const html = renderToStaticMarkup(createElement(WorkloadRingBadge, props))
+      equal(html.includes(`data-load-state="${expectedState}"`), true)
+      for (const s of mustHave) equal(html.includes(s), true, `missing ${s}`)
+      for (const s of mustNotHave)
+        equal(html.includes(s), false, `unexpected ${s}`)
+    }
+  } finally {
+    await i18n.changeLanguage(prev)
+  }
 })
