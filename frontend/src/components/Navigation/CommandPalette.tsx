@@ -9,6 +9,7 @@ import {
   employeeMatchCount,
   gotoStep,
   isImeEvent,
+  isPeopleSettled,
   type LegacyHit,
   matchEntries,
   matchLegacy,
@@ -17,6 +18,7 @@ import {
   resolvePaletteRole,
   shouldShowRedactedCard,
   visibleEntries,
+  workloadBadge,
 } from "@/components/Navigation/commandPaletteModel"
 import {
   CMDK_OPEN_EVENT,
@@ -29,6 +31,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { useOrg } from "@/hooks/useOrg"
+import { usePendingApprovals } from "@/hooks/usePendingApprovals"
 import { cn } from "@/lib/utils"
 
 type Row = {
@@ -51,6 +54,7 @@ export function CommandPalette() {
     employeeId,
     manages,
   )
+  const { totalCount: pending } = usePendingApprovals()
   // Cached results are keyed by the caller's scope, so a role or department change never reuses them.
   const scope = [org?.id, role, employeeId, [...managedDepartmentIds].sort()]
   const [open, setOpen] = useState(false)
@@ -62,8 +66,12 @@ export function CommandPalette() {
   const go = useCallback(
     (href: string, migratedFrom?: string) => {
       setOpen(false)
-      const [to, qs = ""] = href.split("?")
-      const search = Object.fromEntries(new URLSearchParams(qs))
+      // Split at the first `?` only: a parameter value may itself contain one.
+      const cut = href.indexOf("?")
+      const to = cut < 0 ? href : href.slice(0, cut)
+      const search = Object.fromEntries(
+        new URLSearchParams(cut < 0 ? "" : href.slice(cut + 1)),
+      )
       // Same state the legacy routes set: the migration banner and admin assistant mode carry over,
       // and an assistant link without a session starts a fresh conversation.
       const state = migratedFrom
@@ -89,7 +97,14 @@ export function CommandPalette() {
       }
       // The palette input is a typing target, so G-then-X is already inert while it has focus.
       if (e.repeat) return
-      const r = gotoStep(armed.current, e, Date.now(), role, canPlan)
+      const r = gotoStep(
+        armed.current,
+        e,
+        Date.now(),
+        role,
+        canPlan,
+        Boolean(employeeId),
+      )
       armed.current = r.armedAt
       if (r.href) go(r.href)
     }
@@ -100,7 +115,15 @@ export function CommandPalette() {
       window.removeEventListener("keydown", onKey)
       window.removeEventListener(CMDK_OPEN_EVENT, onOpen)
     }
-  }, [role, canPlan, go])
+  }, [role, canPlan, employeeId, go])
+
+  // Every close path (Esc, overlay, Ctrl+K) clears the query, so reopening never shows a held result.
+  useEffect(() => {
+    if (!open) {
+      setQuery("")
+      setCursor(0)
+    }
+  }, [open])
 
   useEffect(() => {
     const id = setTimeout(() => setDebounced(query.trim()), 250)
@@ -118,17 +141,20 @@ export function CommandPalette() {
       ).data,
     enabled: open && Boolean(org && debounced),
     retry: false,
-    staleTime: 30_000,
+    // Never reuse an earlier result: a person moved out of the caller's scope must vanish at once.
+    staleTime: 0,
+    gcTime: 0,
   })
-  const summaries = useQuery({
-    queryKey: ["cmdk", "redacted", ...scope],
+  // One request feeds both the server-redacted department cards and the managed employees' load tiers.
+  const workloads = useQuery({
+    queryKey: ["cmdk", "workloads", ...scope],
     queryFn: async () =>
       (
         await CapacityService.listWorkloads({
           path: { org_id: org!.id },
           query: { weeks: 1 },
         })
-      ).data.redacted_department_summaries ?? [],
+      ).data,
     enabled:
       open && canPlan && role === "dept_manager" && Boolean(org && debounced),
     retry: false,
@@ -136,8 +162,8 @@ export function CommandPalette() {
   })
 
   const entries = useMemo(
-    () => visibleEntries(role, employeeId, canPlan),
-    [role, employeeId, canPlan],
+    () => visibleEntries(role, employeeId, canPlan, pending),
+    [role, employeeId, canPlan, pending],
   )
   const labelOf = (e: PaletteEntry) =>
     e.id === "dictionary"
@@ -148,18 +174,27 @@ export function CommandPalette() {
     ...(e.keywordKeys ?? []).map((k) => t(k)),
   ])
   const legacy = matchLegacy(query, role)
-  const found = debounced === query.trim() ? (people.data?.data ?? []) : []
+  const settled = isPeopleSettled(people, debounced, query)
+  const found = settled ? (people.data?.data ?? []) : []
   // Gate on the live module state: a cached aggregate must not outlive the module being switched off.
-  const cards = canPlan ? matchRedactedSummaries(query, summaries.data) : []
+  const cards = canPlan
+    ? matchRedactedSummaries(
+        query,
+        workloads.data?.redacted_department_summaries,
+      )
+    : []
+  const weekOf = new Map(
+    (canPlan ? (workloads.data?.data ?? []) : []).map((w) => [
+      w.employee_id,
+      w.weeks[0],
+    ]),
+  )
   const showCard = shouldShowRedactedCard({
     role,
     query,
     summaryMatches: cards.length,
     entryMatches: matched.length + legacy.length,
-    employeeMatches: employeeMatchCount(
-      people.isSuccess && debounced === query.trim(),
-      found.length,
-    ),
+    employeeMatches: employeeMatchCount(settled, found.length),
   })
 
   const legacyRow = (h: LegacyHit): Row => ({
@@ -181,12 +216,22 @@ export function CommandPalette() {
     },
     {
       key: "employees",
-      rows: found.map((e) => ({
-        id: `emp:${e.id}`,
-        label: e.display_name,
-        sub: [e.employee_code, e.department?.name].filter(Boolean).join(" · "),
-        href: `/employees/${e.id}`,
-      })),
+      rows: found.map((e) => {
+        const load = workloadBadge(weekOf.get(e.id))
+        return {
+          id: `emp:${e.id}`,
+          label: e.display_name,
+          sub: [
+            e.employee_code,
+            e.department?.name,
+            load &&
+              `${load.pct == null ? "" : `${load.pct}% `}${t(`common.nav.workloadTier.${load.tierKey}`)}`,
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          href: `/employees/${e.id}`,
+        }
+      }),
     },
     { key: "legacy", rows: legacy.map(legacyRow) },
     {

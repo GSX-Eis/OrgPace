@@ -12,7 +12,14 @@ export function tabSearch(search: Record<string, unknown>): { tab?: string } {
   return { tab: typeof search.tab === "string" ? search.tab : undefined }
 }
 
-export function AdminPermissionBoundary({ message }: { message?: string }) {
+/** `copy` re-words the card for non-admin pages (e.g. the employee list) that reuse the same boundary layout. */
+export function AdminPermissionBoundary({
+  message,
+  copy,
+}: {
+  message?: string
+  copy?: { description: string }
+}) {
   const { t } = useTranslation()
   const { org, roles, employeeId } = useOrg()
   const { searchMode } = useAssistantWorkspace()
@@ -35,18 +42,22 @@ export function AdminPermissionBoundary({ message }: { message?: string }) {
         aria-hidden="true"
       />
       <div className="min-w-0 flex-1 space-y-2">
-        <span className="inline-flex rounded-full bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
-          {t("admin.permissionBoundary.spaceBadge")}
-        </span>
+        {!copy && (
+          <span className="inline-flex rounded-full bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+            {t("admin.permissionBoundary.spaceBadge")}
+          </span>
+        )}
         <h1 className="text-base font-semibold">
           {message ?? t("admin.common.orgAdminRequired")}
         </h1>
         <p className="text-sm text-muted-foreground">
-          {t("admin.permissionBoundary.description")}
+          {copy?.description ?? t("admin.permissionBoundary.description")}
         </p>
-        <p className="text-xs text-muted-foreground">
-          {t("admin.permissionBoundary.readOnlyDictionaryHint")}
-        </p>
+        {!copy && (
+          <p className="text-xs text-muted-foreground">
+            {t("admin.permissionBoundary.readOnlyDictionaryHint")}
+          </p>
+        )}
         <Button asChild size="sm" className="mt-1">
           <Link to={dailyHome.to} search={dailyHome.search}>
             <ArrowLeft className="size-3.5" aria-hidden="true" />

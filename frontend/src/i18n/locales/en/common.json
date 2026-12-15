@@ -99,7 +99,7 @@
       },
       "groups": {
         "quick": "Quick jumps",
-        "employees": "People",
+        "employees": "Employees",
         "legacy": "Legacy /admin/* path mapping",
         "lowFreq": "Low-frequency & org admin"
       },
