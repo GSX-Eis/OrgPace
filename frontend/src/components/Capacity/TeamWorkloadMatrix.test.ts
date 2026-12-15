@@ -1,5 +1,7 @@
 import { deepEqual, equal } from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { test } from "node:test"
+import { fileURLToPath } from "node:url"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
@@ -601,3 +603,68 @@ test("an open carry-over preview is voided when selection or target-week load ch
     equal(r.isPreviewStale || input.isFetching, voided, name)
   }
 })
+
+// Module mocks leak across files in bun, so these two regressions run in child processes.
+const MOCKS = `
+import { deepEqual, equal } from "node:assert/strict"
+import { mock } from "bun:test"
+import * as R from "react"
+import * as Q from "@tanstack/react-query"
+import * as I18n from "react-i18next"
+mock.module("react-i18next", () => ({ ...I18n, useTranslation: () => ({ t: (k) => k }) }))
+const find = (node, pred) => R.Children.toArray(node).flatMap((n) =>
+  !R.isValidElement(n) ? [] : [...(pred(n) ? [n] : []), ...find(n.props.children, pred)])
+`
+const PROBE_A = `${MOCKS}
+mock.module("react", () => ({ ...R, useCallback: (fn) => fn, useRef: (current) => ({ current }),
+  useMemo: (fn) => fn(), useState: (v) => [typeof v === "function" ? v() : v, () => {}] }))
+mock.module("@tanstack/react-query", () => ({ ...Q, useQueryClient: () => ({}), useIsMutating: () => 0,
+  useMutation: () => ({}), useQuery: ({ queryKey }) => ({ isFetching: queryKey[2] === "team" }) }))
+mock.module("@/hooks/useOrg", () => ({
+  useOrg: () => ({ employeeId: "manager", managedDepartmentIds: ["dept"], roles: [] }) }))
+const { TeamWorkload } = await import("./src/components/Capacity/TeamWorkload")
+const controls = find(TeamWorkload({ orgId: "org" }), (n) => Array.isArray(n.props.selectedPlanItems))
+equal(controls.length, 1)
+equal(controls[0].props.isFetching, true)
+`
+const PROBE_B = `${MOCKS}
+const item = { employee_id: "a", employee_name: "A", other_percent: 75, baseline_week_start: "2027-01-04",
+  target_week_start: "2027-01-11", before_state: "unconfirmed" }
+const state = [[item], true, false, null]
+let cursor = 0
+mock.module("react", () => ({ ...R, useState: () => { const i = cursor++; return [state[i], (v) => { state[i] = v }] } }))
+mock.module("@tanstack/react-query", () => ({ ...Q, useQueryClient: () => ({}),
+  useMutation: () => ({ isPending: false, reset() {} }) }))
+const { TeamWorkloadCarryOverControls: Controls } = await import("./src/components/Capacity/TeamWorkloadCarryOver")
+const { carryOverPreviewSignature } = await import("./src/components/Capacity/workloadMatrixHelpers")
+state.push(carryOverPreviewSignature([item], new Map([["a", 20]])))
+const render = (pct) => (cursor = 0, Controls({ orgId: "org", selectedPlanItems: [item],
+  platformByEmployee: new Map([["a", pct]]), reversibleCount: 0, latestBatch: null, isFetching: false,
+  onClearSelection() {}, onCommitted() {}, onReverted() {}, onBeforeOpen() {}, onMessage() {} }))
+const confirmOn = (tree) => find(tree, (n) => n.props.children === "capacity.team.confirmCarryOverCount").some((n) => !n.props.disabled)
+const seq = [confirmOn(render(20)), confirmOn(render(25))]
+let tree = render(20)
+seq.push(confirmOn(tree))
+find(tree, (n) => n.props.children === "capacity.team.carryOverRepreview")[0].props.onClick()
+tree = render(20)
+seq.push(confirmOn(tree))
+find(tree, (n) => n.props.id === "carry-over-confirm-checkbox")[0].props.onCheckedChange(true)
+seq.push(confirmOn(render(20)))
+deepEqual(seq, [true, false, false, false, true])
+`
+const frontendDir = fileURLToPath(new URL("../../../", import.meta.url))
+for (const [name, script] of [
+  ["waits for both carry-over queries", PROBE_A],
+  [
+    "keeps voided confirmation disabled until re-preview and confirmation",
+    PROBE_B,
+  ],
+] as const) {
+  test(name, () => {
+    const result = spawnSync(process.execPath, ["-e", script], {
+      cwd: frontendDir,
+      encoding: "utf8",
+    })
+    equal(result.status, 0, result.stderr || result.stdout)
+  })
+}
