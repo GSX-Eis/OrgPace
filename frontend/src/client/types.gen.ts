@@ -8356,6 +8356,10 @@ export type PublishPlanInput = {
    */
   allow_elastic?: boolean
   /**
+   * Elastic Reason
+   */
+  elastic_reason?: string | null
+  /**
    * Expected Revision
    */
   expected_revision?: number | null

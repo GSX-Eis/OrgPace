@@ -5634,7 +5634,18 @@ class PublishPlanInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     rejection_mode: Literal["vacate_one", "all_or_nothing"] = "vacate_one"
     allow_elastic: StrictBool = False
+    elastic_reason: str | None = Field(default=None, max_length=500)
     expected_revision: int | None = Field(default=None, strict=True, ge=1)
+
+    @pydantic.field_validator("elastic_reason")
+    @classmethod
+    def _strip_elastic_reason(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        s = v.strip()
+        if not s:
+            raise ValueError(tr("请填写使用赶工额度的理由"))
+        return s
 
 
 class PublishPlanOut(_Out):
@@ -5912,6 +5923,14 @@ def publish_goal(
             else tr("当前计划存在阻塞问题，暂无法发出")
         )
         raise HTTPException(status_code=422, detail={"code": code, "message": msg})
+    if preview.has_sprint_quota and body.allow_elastic and not body.elastic_reason:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "needs_elastic_reason",
+                "message": tr("使用赶工额度须先填写理由"),
+            },
+        )
     goal.rejection_mode = body.rejection_mode
     for w in works:
         if not w.is_stage and w.draft_spec is not None:
@@ -5920,10 +5939,23 @@ def publish_goal(
     commit_gate._lock_emps(session, oid, {eid for _, eid, _, _, _, _, _ in specs})
     proposer_emp = u_map.get(principal.user_id) if principal.user_id else None
     prop_name = proposer_emp.display_name if proposer_emp else tr("项目负责人")
-    notice = bilingual(
-        "{name} 邀请你参加「{title}」，请在收件箱确认。",
-        name=prop_name,
-        title=goal.title,
+    if body.elastic_reason:
+        notice = bilingual(
+            "{name} 邀请你参加「{title}」，请在收件箱确认。赶工额度理由：{reason}",
+            name=prop_name,
+            title=goal.title,
+            reason=body.elastic_reason,
+        )
+    else:
+        notice = bilingual(
+            "{name} 邀请你参加「{title}」，请在收件箱确认。",
+            name=prop_name,
+            title=goal.title,
+        )
+    patch_note = (
+        f"{goal.title} · {tr('赶工额度理由')}：{body.elastic_reason}"
+        if body.elastic_reason
+        else goal.title
     )
     patch_objs: list[cm.CollabPatch] = []
     patches_in: list[tuple[sc.GraphPatch, bool]] = [
@@ -5936,9 +5968,9 @@ def publish_goal(
                         )
                     ),
                 ),
-                note=goal.title,
+                note=patch_note,
             ),
-            el,
+            el and bool(body.elastic_reason),
         )
         for wid, eid, pct, sd, ed, role, el in specs
     ]
@@ -5976,6 +6008,13 @@ def publish_goal(
             custom_notices=[notice] * len(grp_specs),
             allow_unknown_workload=True,
         )
+    audit_details: dict[str, JsonValue] = {
+        "rejection_mode": body.rejection_mode,
+        "invitation_count": len(patch_objs),
+        "unassigned_count": len(preview.unassigned_works),
+    }
+    if body.elastic_reason:
+        audit_details["elastic_reason"] = body.elastic_reason
     record_audit(
         session,
         org_id=oid,
@@ -5984,11 +6023,7 @@ def publish_goal(
         action="collab.goal_published",
         target_type="collab_goal",
         target_id=str(goal.id),
-        details={
-            "rejection_mode": body.rejection_mode,
-            "invitation_count": len(patch_objs),
-            "unassigned_count": len(preview.unassigned_works),
-        },
+        details=audit_details,
     )
     grp_id = patch_objs[0].patch_group_id if patch_objs else None
     return PublishPlanOut(
