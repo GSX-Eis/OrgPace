@@ -1235,12 +1235,92 @@ def test_publish_plan_preview_over_100_and_elastic_gate(
         retry = post(
             "mgr_b",
             f"/goals/{g1}/publish",
-            {"rejection_mode": "vacate_one", "allow_elastic": True},
+            {
+                "rejection_mode": "vacate_one",
+                "allow_elastic": True,
+                "elastic_reason": "大客户交付赶工",
+            },
         )
         assert retry.status_code == 200, retry.text
         result = retry.json()
         pids.extend(UUID(patch["id"]) for patch in result["patches"])
         assert result["goal"]["status"] == "active"
+
+
+@pytest.mark.parametrize(
+    ("sprint", "allow_el", "reason", "want_status"),
+    [
+        pytest.param(True, True, None, 422, id="sprint_missing_reason"),
+        pytest.param(True, True, "   ", 422, id="sprint_blank_reason"),
+        pytest.param(True, True, "  大客户交付赶工  ", 200, id="sprint_valid_reason"),
+        pytest.param(False, False, None, 200, id="regular_no_reason"),
+    ],
+)
+def test_publish_plan_elastic_reason_contract(
+    env: _Env,
+    client: TestClient,
+    db: Session,
+    sprint: bool,
+    allow_el: bool,
+    reason: str | None,
+    want_status: int,
+) -> None:
+    b1, b2 = env.eid["emp_b1"], env.eid["emp_b2"]
+    with _pub_ctx(env, client, db) as (
+        pids,
+        post,
+        _get,
+        _ib_of,
+        _ib_det,
+        _dec,
+        _pub_aon,
+        _by_w,
+        c_goal,
+        p_goal,
+        wk,
+    ):
+        title = "赶工契约验证"
+        gid = c_goal("mgr_b", title)
+        works = [wk(str(u()), "常规项", 20, eid=b1)]
+        if sprint:
+            works.append(
+                wk(str(u()), "赶工项", 60, eid=b2, sprint_quota_confirmed=True)
+            )
+        p_goal("mgr_b", gid, {"upsert_works": works})
+        body: dict[str, Any] = {
+            "rejection_mode": "vacate_one",
+            "allow_elastic": allow_el,
+        }
+        if reason is not None:
+            body["elastic_reason"] = reason
+        res = post("mgr_b", f"/goals/{gid}/publish", body)
+        assert res.status_code == want_status, res.text
+        if want_status == 422:
+            if reason is None:
+                assert res.json()["detail"]["code"] == "needs_elastic_reason"
+            assert _q(db, CP, goal_id=UUID(gid)) == []
+            return
+        data = res.json()
+        pids.extend(UUID(p["id"]) for p in data["patches"])
+        db.expire_all()
+        ev = db.exec(
+            select(AuditEvent).where(
+                AuditEvent.org_id == env.oid,
+                AuditEvent.action == "collab.goal_published",
+                AuditEvent.target_id == gid,
+            )
+        ).one()
+        if sprint:
+            trimmed = (reason or "").strip()
+            assert data["patches"]
+            assert all(
+                p["note"].startswith(title) and trimmed in p["note"]
+                for p in data["patches"]
+            )
+            assert ev.details.get("elastic_reason") == trimmed
+        else:
+            assert all(p["note"] == title for p in data["patches"])
+            assert "elastic_reason" not in ev.details
 
 
 def test_publish_plan_vacate_one_mentor_adjust_and_rejection_privacy(
@@ -1300,7 +1380,11 @@ def test_publish_plan_vacate_one_mentor_adjust_and_rejection_privacy(
         pub_ok = post(
             "mgr_b",
             f"/goals/{g1}/publish",
-            {"rejection_mode": "vacate_one", "allow_elastic": True},
+            {
+                "rejection_mode": "vacate_one",
+                "allow_elastic": True,
+                "elastic_reason": "大客户交付赶工",
+            },
         )
         assert pub_ok.status_code == 200, pub_ok.text
         pub_j = pub_ok.json()

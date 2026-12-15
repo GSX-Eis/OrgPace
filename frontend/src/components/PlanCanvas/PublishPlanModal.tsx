@@ -187,6 +187,9 @@ export function PublishPlanModal({
         body: {
           rejection_mode: activeMode,
           allow_elastic: allowElastic,
+          ...(needsElasticConfirm
+            ? { elastic_reason: elasticReason.trim() }
+            : {}),
           expected_revision: expectedRevision,
         },
       }).then((r) => r.data),
