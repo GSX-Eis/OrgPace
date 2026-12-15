@@ -27,7 +27,8 @@
     "submitBtn": "发出邀请",
     "submittingBtn": "发送中...",
     "successToast": "已发出项目计划，已发送 {{count}} 份确认邀请",
-    "over100BlockedReason": "存在超过 100% 超负荷的员工，请先调整分配或日期后再发布。"
+    "over100BlockedReason": "存在超过 100% 超负荷的员工，请先调整分配或日期后再发布。",
+    "hiddenOrDepartedEmployees": "存在不可见或已离职的员工，请重新选择后再发出"
   },
   "disabled": "规划与协作功能未开启，如需使用请联系企业管理员。",
   "goalWindow": "项目周期：{{start}} 至 {{end}}",

@@ -134,7 +134,7 @@ for (const size of [
           "../../docs/screenshots/m4.2/admin-rail-people.png",
         ),
       })
-    await page.getByRole("link", { name: /^我的/ }).click()
+    await rail.getByRole("link", { name: /^我的(?: \d+)?$/ }).click()
     await sidebar
       .getByRole("link", { name: entries[0].preview, exact: true })
       .click()

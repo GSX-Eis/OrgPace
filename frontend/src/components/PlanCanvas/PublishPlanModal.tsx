@@ -25,6 +25,11 @@ import {
 } from "@/components/ui/dialog"
 import { formatPlanDateRange } from "./planCanvasHelpers"
 
+const LEGACY_HIDDEN_DEPARTED_REASONS = new Set([
+  "\u5b58\u5728\u4e0d\u53ef\u89c1\u6216\u5df2\u79bb\u804c\u7684\u6210\u5458\uff0c\u8bf7\u91cd\u65b0\u9009\u62e9\u540e\u518d\u53d1\u51fa",
+  "Includes hidden or departed members; please re-select before publishing",
+])
+
 const B = {
   base: "text-[11px]",
   ind: "border-indigo-500/30 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-[11px]",
@@ -204,12 +209,10 @@ export function PublishPlanModal({
   const invs = pv?.invitations ?? [],
     gaps = pv?.unassigned_works ?? [],
     blks = pv?.blocking_reasons ?? []
-  const normalizeCopy = (s: string) =>
-    s
-      .replace(/(?<!生)成员|人员|同事/g, t("common.nav.items.employees"))
-      .replace(/超载|排期冲突/g, t("capacity.gantt.overloadLabel"))
-      .replace(/冲刺额度|动用弹性|弹性空间/g, t("capacity.ring.elastic"))
-      .replace(/暂留/g, t("capacity.ring.hold"))
+  const formatBlockingReason = (r: string) =>
+    LEGACY_HIDDEN_DEPARTED_REASONS.has(r)
+      ? t("collab.publishModal.hiddenOrDepartedEmployees")
+      : r
   const hasOver100 = Boolean(
     pv?.blocked_over_100 || invs.some((it) => Boolean(it.blocked_over_100)),
   )
@@ -263,7 +266,7 @@ export function PublishPlanModal({
                     {t("collab.publishModal.blockedBannerTitle")}
                   </div>
                   {blks.map((r, i) => (
-                    <div key={i}>{normalizeCopy(r)}</div>
+                    <div key={i}>{formatBlockingReason(r)}</div>
                   ))}
                   {hasOver100 && blks.length === 0 && (
                     <div>{t("collab.publishModal.over100BlockedReason")}</div>

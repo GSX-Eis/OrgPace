@@ -27,7 +27,8 @@
     "submitBtn": "Send invitations",
     "submittingBtn": "Sending...",
     "successToast": "Plan published and {{count}} invitation(s) sent",
-    "over100BlockedReason": "One or more employees exceed 100% workload. Adjust allocations or dates before publishing."
+    "over100BlockedReason": "One or more employees exceed 100% workload. Adjust allocations or dates before publishing.",
+    "hiddenOrDepartedEmployees": "Includes hidden or departed employees; please re-select before publishing"
   },
   "disabled": "Planning and collaboration features are not enabled. Please contact your organization administrator.",
   "goalWindow": "Project window: {{start}} to {{end}}",

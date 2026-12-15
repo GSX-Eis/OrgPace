@@ -353,6 +353,14 @@ byId(renderModal(), "publish-mode-all-or-nothing").props.onChange();
 equal(byId(tree = renderModal(), "publish-plan-submit-btn").props.disabled, false);
 await byId(tree, "publish-plan-submit-btn").props.onClick();
 deepEqual(calls.publish[0], { path: { org_id: "o1", goal_id: "g1" }, body: { rejection_mode: "all_or_nothing", allow_elastic: true, expected_revision: 4 } });
+await i18n.changeLanguage("en");
+previewData = { ...previewData, can_publish: false, blocking_reasons: ["Includes hidden or departed members; please re-select before publishing"] };
+const english = renderToStaticMarkup(renderModal());
+equal(english.includes("hidden or departed employees"), true);
+equal(english.includes("departed members"), false);
+await i18n.changeLanguage("zh-CN");
+previewData = { ...previewData, blocking_reasons: ["林清 · 人员交接：负荷已超 100%，不能发出"] };
+equal(renderToStaticMarkup(renderModal()).includes("林清 · 人员交接"), true);
 const mHtml = renderToStaticMarkup(expandAll(StageColumn({ stage: { id: "st-1", title: "阶段1", stage_goal: "", window_start: "2026-12-14", window_end: "2026-12-25", sort_order: 0, work_ids: ["wm-1"] }, stageIndex: 0, works: [{ id: "wm-1", title: "接口开发", deliverable: "d", window_start: "2026-12-14", window_end: "2026-12-18", status: "planned", allocation_percent: 40, work_kind: "execution" }], commitmentsByWorkId: new Map([["wm-1", [{ id: "mc-1", work_id: "wm-1", employee_id: "e2", employee_name: "郑岚", role_in_work: "mentor", allocation_percent: 10, start_date: "2026-12-14", end_date: "2026-12-18", status: "active", person_redacted: false }]]]), assessments: {}, projectStart: "2026-12-14", projectEnd: "2026-12-25", editable: false, selectedWorkId: null, onSaveStage: () => {}, onAddWork: () => {}, onSelectWork: () => {}, onDropPerson: () => {}, onToggleMentor: () => {}, onExtendProject: () => {} })));
 equal(calls.onPub[0]?.status === "active" && mHtml.includes("待指派") && mHtml.includes("郑岚带") && mHtml.includes("0.5"), true);
 `
@@ -689,7 +697,8 @@ mock.module("@tanstack/react-query", () => ({
   useMutation: (o) => { const run = async (v) => o.onSuccess?.(await o.mutationFn(v), v); return { isPending: false, mutateAsync: run, mutate: (v) => void run(v) }; },
 }));
 mock.module("@/client", () => ({ ...CL, BotService: { createSession: async (req) => (calls.sess.push(req), { data: { session_id: "s-ov" } }), listMessages: async () => ({ data: [] }) }, CollabService: { ...CL.CollabService, submitCollabDraftCard: async (req) => (calls.submitDraft.push(req.path.card_id), { data: { patches: [{ id: "pat-1", goal_id: "g1" }] } }), previewStuckAction: async (req) => (calls.preview.push(req), { data: { type: "plan_change_card", stuck_action: "shift_week", card_id: "c-sw", goal_id: "g1", title: "采购试点", target_work_id: "w2", diffs: [{ label: "后端接口", kind: "summary", change_type: "updated", before: "12-21", after: "12-28" }], consent_people: [], notice_only_people: ["郑岚"], status: "pending" } }) } }));
-mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ org: { id: "o1" }, roles: ["org_admin"], employeeId: "e1" }) }));
+let roles = ["org_admin"], employeeId = "e1";
+mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ org: { id: "o1" }, roles, employeeId }) }));
 mock.module("@/hooks/useSetup", () => ({ useSetup: () => ({ data: { all_milestones_completed: setupDone } }) }));
 mock.module("@/hooks/useInbox", () => ({ useInbox: () => ({ data: { unread_count: 0 } }) }));
 mock.module("@/hooks/usePendingApprovals", () => ({ usePendingApprovals: () => ({ capacity: { data: { enabled: true } }, totalCount: 0 }) }));
@@ -772,6 +781,16 @@ equal(navMine.space, "collab");
 equal(navMine.groups[0].items.some((i) => i.title === "我的画像") && navMine.groups[0].items.some((i) => i.title === "我的负荷"), true);
 search = { tab: "team" };
 equal(useWorkspaceNavigation().space, "org");
+for (const [role, id, tab, expected] of [
+  ["dept_manager", null, "mine", "org"],
+  ["employee", "e1", "team", "collab"],
+]) {
+  roles = [role];
+  employeeId = id;
+  search = { tab };
+  equal(useWorkspaceNavigation().space, expected);
+}
+roles = ["org_admin"]; employeeId = "e1";
 pathname = "/plan"; search = {};
 setupDone = true;
 const navAfter = useWorkspaceNavigation();

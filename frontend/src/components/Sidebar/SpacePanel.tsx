@@ -66,6 +66,15 @@ type Item = {
 
 type Group = { title?: string; items: Item[] }
 
+export function resolveEffectiveCapacityTab(
+  tab: unknown,
+  manages: boolean,
+  hasEmployee: boolean,
+): "team" | "mine" | null {
+  if (manages && (tab === "team" || !hasEmployee)) return "team"
+  return hasEmployee ? "mine" : null
+}
+
 function tabItem(to: string, tab: string, title: string, icon: LucideIcon) {
   return { to, title, icon, search: { tab } }
 }
@@ -313,6 +322,14 @@ export function useWorkspaceNavigation() {
       },
     ],
   }
+  const effectiveCapacityTab =
+    path === "/capacity"
+      ? resolveEffectiveCapacityTab(
+          search.tab,
+          managesEmployees,
+          Boolean(employeeId),
+        )
+      : null
   let space: Space = "org"
   if (showOnboarding && path === "/onboarding") {
     space = "onboarding"
@@ -322,8 +339,7 @@ export function useWorkspaceNavigation() {
     path === "/inbox" ||
     /^\/reviews(?:\/|$)/.test(path) ||
     (ownProfile && path === ownProfile) ||
-    (path === "/capacity" &&
-      (search.tab === "mine" || (!search.tab && Boolean(employeeId))))
+    effectiveCapacityTab === "mine"
   ) {
     space = "collab"
   } else if (

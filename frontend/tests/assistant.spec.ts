@@ -130,7 +130,10 @@ test("mobile unsent text survives page navigation, stays in its session and clea
   await expect(input).toBeEnabled()
   await input.fill("尚未发送的合成经历")
   await page.getByRole("link", { name: "日常工作台", exact: true }).click()
-  await page.getByRole("link", { name: /^我的/ }).click()
+  await page
+    .getByTestId("app-rail")
+    .getByRole("link", { name: /^我的(?: \d+)?$/ })
+    .click()
   await expect(input).toHaveValue("尚未发送的合成经历")
   await page.getByRole("button", { name: "打开空间导航", exact: true }).click()
   await page
@@ -172,7 +175,10 @@ test("mobile unsent text survives page navigation, stays in its session and clea
   await page.getByRole("button", { name: "发送", exact: true }).click()
   await expect(input).toHaveValue("")
   await page.getByRole("link", { name: "日常工作台", exact: true }).click()
-  await page.getByRole("link", { name: /^我的/ }).click()
+  await page
+    .getByTestId("app-rail")
+    .getByRole("link", { name: /^我的(?: \d+)?$/ })
+    .click()
   await expect(input).toHaveValue("")
   await input.fill("刷新后不保留")
   await page.reload()
@@ -314,7 +320,10 @@ test("manager without employee identity keeps the team landing and cannot start 
     process.env.DEMO_USER_PASSWORD!,
   )
   await expect(page).toHaveURL("/employees")
-  await page.getByRole("link", { name: /^我的/ }).click()
+  await page
+    .getByTestId("app-rail")
+    .getByRole("link", { name: /^我的(?: \d+)?$/ })
+    .click()
   await expect(
     page
       .getByRole("navigation", { name: "空间导航" })
@@ -486,7 +495,10 @@ for (const admin of [false, true]) {
               .getByRole("link", { name: "日常工作台", exact: true })
               .click()
             await expect(page).toHaveURL(/\/employees/)
-            await page.getByRole("link", { name: /^我的/ }).click()
+            await page
+              .getByTestId("app-rail")
+              .getByRole("link", { name: /^我的(?: \d+)?$/ })
+              .click()
             await expect(page).toHaveURL(/\/assistant(?:\?|$)/)
             await expect(
               page.getByRole("link", { name: "企业管理", exact: true }),
