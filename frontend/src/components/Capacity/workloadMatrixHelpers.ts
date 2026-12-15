@@ -22,6 +22,16 @@ export type DepartmentGroup = {
 
 export const CARRY_OVER_MAX_ROWS = 200
 
+/** Tier of a weekly total against the person's cap and the org regular quota. */
+export function resolveCappedRingState(
+  total: number,
+  regularCap: number,
+  cap: number,
+): WorkloadRingState {
+  if (total > cap) return "over_limit"
+  return total > regularCap ? "elastic" : "regular"
+}
+
 /** Effective weekly ceiling: reduced availability (leave) can only lower the absolute 100%. */
 export const effectiveWeekCap = (capacityPercent?: number | null): number =>
   Math.min(100, capacityPercent ?? 100)
@@ -277,6 +287,7 @@ export function computeAdjustmentOverLimit(
     weeksToCheck.push(startWeek)
   }
   let maxTotal = 0
+  let maxOverTotal = 0
   const overWeeks: string[] = []
   const unverifiedWeeks: string[] = []
   for (const wk of weeksToCheck) {
@@ -287,12 +298,15 @@ export function computeAdjustmentOverLimit(
     }
     const total = otherPercent + loaded.platform_percent
     if (total > maxTotal) maxTotal = total
-    if (total > effectiveWeekCap(capOverride ?? loaded.capacity_percent))
+    if (total > effectiveWeekCap(capOverride ?? loaded.capacity_percent)) {
       overWeeks.push(wk)
+      if (total > maxOverTotal) maxOverTotal = total
+    }
   }
   return {
     overLimit: overWeeks.length > 0,
-    maxTotal,
+    // the warning quotes the weeks that actually break their cap
+    maxTotal: overWeeks.length > 0 ? maxOverTotal : maxTotal,
     overWeeks,
     unverifiedWeeks,
   }

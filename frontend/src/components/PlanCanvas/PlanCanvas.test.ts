@@ -263,6 +263,15 @@ await byId(expandAll(renderDraft()), "plan-diff-swap-diff-1").props.onClick(); a
 equal(calls.applyAi.some((c) => c.card_id === "diff-1" && c.action === "cancel"), true);
 botTurnHandler = null;
 sideMessages[0].payload.messages[0].status = "pending";
+// NERE-2751 CB4: an unverified card is shown (even read-only) and the side-chat fallback never submits it
+const unvCard = { type: "plan_change_card", card_id: "read-only", goal_id: "g1", title: "调换", status: "pending", diffs: [], displaced_projects: [], impact_unverified: true };
+equal(byId(expandAll(R.createElement(PlanChangeDiffCard, { card: unvCard })), "plan-diff-unverified-lock-read-only")?.props.role, "alert");
+equal(byId(expandAll(R.createElement(PlanChangeDiffCard, { card: { ...unvCard, status: "confirmed" } })), "plan-diff-unverified-lock-read-only"), null);
+sideMessages[0].payload.messages[0].impact_unverified = true;
+const appliedBefore = calls.applyAi.length;
+await byId(expandAll(renderDraft()), "plan-diff-confirm-diff-1").props.onClick(); await tick();
+equal(calls.applyAi.length, appliedBefore);
+delete sideMessages[0].payload.messages[0].impact_unverified;
 await byId(expandAll(renderDraft()), "plan-diff-confirm-diff-1").props.onClick(); await tick();
 dSide = expandAll(renderDraft());
 equal(Boolean(byId(dSide, "plan-work-ai-badge-dw-ai-test")) && !byId(dSide, "plan-undo-btn").props.disabled, true);
@@ -742,7 +751,7 @@ equal(calls.preview.at(-1)?.body?.action, "shift_week");
 
 // NERE-2695 #1: strict 100% (elastic) vs >100% (over_limit) + 3-level dept grouping & collapse
 for (const [load, regular, elastic, expected] of [
-  [65, 60, 100, "regular"],
+  [65, 60, 100, "elastic"],
   [71, 70, 100, "elastic"],
   [100, 70, 100, "elastic"],
   [105, 70, 100, "over_limit"],
@@ -757,6 +766,19 @@ for (const [pct, cap, state, locked] of [[90, 80, "over_limit", true], [100, 80,
   Object.assign(loadData.person_weeks[3], { total_load_percent: pct, elastic_cap_percent: cap, is_overloaded: pct > cap, load_state: state });
   equal(byId(renderOv(), "schedule-cell-p4-2026-12-21").props.disabled, !locked, "CB1 " + pct + "/" + cap);
 }
+// NERE-2751 CB1: ring tier follows the backend tier, else the person's cap and the org regular quota; the over-limit hint quotes the cap
+for (const [total, regular, cap, state, expected] of [[65, 60, 100, "elastic", "elastic"], [75, 80, 100, "regular", "regular"], [90, 70, 80, undefined, "over_limit"], [90, 70, 80, "over_limit", "over_limit"], [65, 60, 100, undefined, "elastic"], [75, 80, 100, undefined, "regular"]]) {
+  Object.assign(loadData.person_weeks[3], { total_load_percent: total, regular_cap_percent: regular, elastic_cap_percent: cap, load_state: state, is_overloaded: total > cap });
+  const cell = byId(renderOv(), "schedule-cell-p4-2026-12-21");
+  equal(renderToStaticMarkup(cell).match(/data-load-state="([^"]+)"/)?.[1], expected, "CB1 tier " + [total, regular, cap, state]);
+  if (expected === "over_limit") {
+    cell.props.onClick();
+    const modal = renderToStaticMarkup(byId(renderOv(), "schedule-over-limit-dialog"));
+    equal(modal.includes("总负荷超过 100% 的分配不可保存"), false);
+    equal(modal.includes("可用上限 " + cap + "%"), true);
+  }
+}
+Object.assign(loadData.person_weeks[3], { regular_cap_percent: 70, elastic_cap_percent: 100 });
 delete loadData.person_weeks[3].load_state;
 // NERE-2695 B2: a forecast-only week is not a hold; real hold_percent drives the dashed ring, group pill and over-limit click guidance
 Object.assign(loadData.person_weeks[0], { total_load_percent: 80, used_forecast: true, load_state: "unconfirmed" });
@@ -933,6 +955,19 @@ for (const bad of [{ has_redacted_cross_department: true, ops: [opE] }, { ops: [
   renderOv();
   equal(altReq, null, JSON.stringify(bad));
 }
+// NERE-2751 CB5: the same candidate under two proposals keeps one entry per proposal, so each preview opens its own source
+const candidate = { ...patchItem, ops: [opE], safe_alternatives: [altV], displaced_projects: [riskE], load_impact: impactV };
+pendingPatchesData = [{ ...candidate, id: "q", goal_id: "g2", has_redacted_cross_department: true }, { ...candidate, id: "p", goal_id: "g1" }];
+altReq = null;
+byId(renderOv(), "schedule-critical-path-open-btn").props.onClick();
+const previewed = [0, 1].map((index) => {
+  const option = byId(renderOv(), "schedule-critical-safe-alt-select-" + index);
+  if (!option) return undefined;
+  option.props.onClick();
+  renderOv();
+  return altReq?.single?.goal_id;
+});
+equal(previewed.includes("g1"), true, JSON.stringify(previewed));
 pendingPatchesData = [patchItem];
 // Blocker 4 regression: overlapping stages get distinct style.top offsets
 const first = schedData.goal_stages.g1[0];

@@ -1,3 +1,5 @@
+import { isMondayIso } from "../Capacity/dateUtils"
+
 export type CommandCenterView = "plan" | "collab"
 export type CollabTab = "schedule" | "workload" | "dependency" | "approvals"
 export const COLLAB_TABS = new Set<CollabTab>([
@@ -42,7 +44,6 @@ export type CommandCenterDestination =
     }
   | { to: "/plan/schedule"; search?: CollabSearchParams; href: string }
 
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
 const hasStr = (v: unknown): v is string =>
   typeof v === "string" && v.length > 0
 function clean<T extends Record<string, string | undefined>>(
@@ -88,7 +89,7 @@ export function validateCollabSearch(
     ...(hasStr(s.audit) ? { audit: s.audit } : {}),
     ...(hasStr(s.work) ? { work: s.work } : {}),
     ...(hasStr(s.borrowFrom) ? { borrowFrom: s.borrowFrom } : {}),
-    ...(typeof s.borrowWeek === "string" && ISO_DATE.test(s.borrowWeek)
+    ...(typeof s.borrowWeek === "string" && isMondayIso(s.borrowWeek)
       ? { borrowWeek: s.borrowWeek }
       : {}),
     ...validatePlanSearch(s),

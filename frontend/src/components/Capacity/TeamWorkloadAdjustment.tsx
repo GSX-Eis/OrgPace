@@ -423,6 +423,11 @@ export function Adjustment({
                 percent: Math.round(overLimit.maxTotal),
               })}
             </p>
+            <p className="mt-1">
+              {t("capacity.team.overLimitWeeksLine", {
+                weeks: overLimit.overWeeks.map(weekLabel).join(sep),
+              })}
+            </p>
             <p className="mt-1">{t("capacity.team.overLimitHardLockHint")}</p>
           </div>
         )}

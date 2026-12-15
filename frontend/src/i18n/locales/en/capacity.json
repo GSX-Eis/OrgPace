@@ -291,8 +291,9 @@
     "dockClearBtn": "Clear",
     "dockPreviewBtn": "Carry-over diff preview →",
     "overLimitHardLockTitle": "Weekly load {{percent}}% exceeds the weekly cap, cannot save",
+    "overLimitWeeksLine": "Weeks over the cap: {{weeks}}",
     "overLimitHardLockHint": "A weekly total over the person's weekly cap (at most 100%) is blocked; lower the allocation or use cross-department borrow.",
-    "cellOverLimitAlertTitle": "Weekly total load > 100% (cannot save)",
+    "cellOverLimitAlertTitle": "Weekly total load exceeds the weekly cap (cannot save)",
     "weekdays": {
       "mon": "Mon",
       "tue": "Tue",

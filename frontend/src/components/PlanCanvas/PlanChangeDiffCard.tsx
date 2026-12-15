@@ -56,7 +56,8 @@ export function PlanChangeDiffCard({
       : "fastest",
   )
   const [useElastic, setUseElastic] = useState(false)
-  const pending = card.status === "pending" && Boolean(onConfirm)
+  const isPending = card.status === "pending"
+  const pending = isPending && Boolean(onConfirm)
   const ownerLocked = isCriticalMissingOwner(card)
   const confirmLocked = isConfirmLocked(card)
 
@@ -245,7 +246,7 @@ export function PlanChangeDiffCard({
       </label>
     ) : null
   const lockNode =
-    pending && ownerLocked && card.type === "plan_change_card" ? (
+    isPending && ownerLocked && card.type === "plan_change_card" ? (
       <p
         role="alert"
         data-testid={`plan-diff-owner-lock-${card.card_id}`}
@@ -259,7 +260,9 @@ export function PlanChangeDiffCard({
       </p>
     ) : null
   const unverifiedNode =
-    pending && isImpactUnverified(card) && card.type === "plan_change_card" ? (
+    isPending &&
+    isImpactUnverified(card) &&
+    card.type === "plan_change_card" ? (
       <p
         role="alert"
         data-testid={`plan-diff-unverified-lock-${card.card_id}`}

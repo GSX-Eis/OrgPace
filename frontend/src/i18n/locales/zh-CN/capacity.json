@@ -291,8 +291,9 @@
     "dockClearBtn": "清空",
     "dockPreviewBtn": "批量结转预览 →",
     "overLimitHardLockTitle": "总周负荷 {{percent}}% 超过当周可用上限，不可保存",
+    "overLimitWeeksLine": "超限周：{{weeks}}",
     "overLimitHardLockHint": "单周总负荷超过本人当周可用上限（最高 100%）禁止落库；请调低分配或改用跨部门借调。",
-    "cellOverLimitAlertTitle": "当前周总负荷 > 100%（不可保存禁区）",
+    "cellOverLimitAlertTitle": "当前周总负荷超过可用上限（不可保存禁区）",
     "weekdays": {
       "mon": "周一",
       "tue": "周二",

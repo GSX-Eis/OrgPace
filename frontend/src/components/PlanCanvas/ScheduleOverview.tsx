@@ -14,10 +14,13 @@ import {
   type SessionMessage,
 } from "@/client"
 import {
-  resolveWorkloadRingState,
   WorkloadRingBadge,
   type WorkloadRingState,
 } from "@/components/Capacity/WorkloadRingBadge"
+import {
+  effectiveWeekCap,
+  resolveCappedRingState,
+} from "@/components/Capacity/workloadMatrixHelpers"
 import { CollabApprovalPanel } from "@/components/Collab/CollabApprovalPanel"
 import {
   collabErrorMessage,
@@ -128,13 +131,21 @@ const hasExecutableOps = (p: PatchOut) =>
   })
 
 function resolveCellLoadState(cell: PersonWeekLoad): WorkloadRingState {
-  // Backend over_limit already judges against the person's effective cap (leave
-  // shrinks it below 100). Otherwise the absolute rule applies: 100% is still
-  // elastic, only >100% is the hard lock.
+  // The backend tier already judges against the person's effective cap (leave
+  // shrinks it below 100) and the org regular quota. >100% stays an absolute
+  // lock; without a backend tier the same caps are applied here.
   if (cell.load_state === "unconfirmed" || cell.is_insufficient_data)
     return "unconfirmed"
-  if (cell.load_state === "over_limit") return "over_limit"
-  return resolveWorkloadRingState(cell.total_load_percent)
+  const total = cell.total_load_percent
+  if (total > 100 || cell.load_state === "over_limit") return "over_limit"
+  return (
+    cell.load_state ??
+    resolveCappedRingState(
+      total,
+      cell.regular_cap_percent,
+      effectiveWeekCap(cell.elastic_cap_percent),
+    )
+  )
 }
 
 export function ScheduleOverview({
@@ -176,6 +187,7 @@ export function ScheduleOverview({
   const [overCell, setOverCell] = useState<{
     name: string
     week: string
+    cap: number
   } | null>(null)
   const [pickedAlt, setPickedAlt] = useState<{
     alt: SafeAlternativeOut
@@ -431,11 +443,12 @@ export function ScheduleOverview({
     const addAlts = (
       list: readonly SafeAlternativeOut[] | undefined,
       src: AltSource | null,
+      scope: string,
     ) => {
       for (const alt of list ?? []) {
-        const k = `${alt.kind}:${alt.employee_id ?? ""}:${alt.department_id ?? ""}`
-        // First proposal keeps the candidate: a later, unrelated proposal must
-        // not take over its preview source.
+        // A candidate belongs to the proposal that recommends it: the same
+        // person under two proposals stays two entries, each with its own source.
+        const k = `${scope}|${alt.kind}:${alt.employee_id ?? ""}:${alt.department_id ?? ""}`
         if (!alts.has(k)) alts.set(k, { alt, src })
       }
     }
@@ -456,9 +469,10 @@ export function ScheduleOverview({
                 fromIds: proposalFromIds([p]),
               }
             : null,
+          `patch:${p.id}`,
         )
     }
-    for (const g of groups.values()) {
+    for (const [gid, g] of groups) {
       const src: AltSource | null = g.every(
         (p) =>
           hasExecutableOps(p) && (p.group_members?.length ?? 0) <= g.length,
@@ -473,15 +487,17 @@ export function ScheduleOverview({
             fromIds: proposalFromIds(g),
           }
         : null
-      for (const p of g) addAlts(p.safe_alternatives, src)
+      for (const p of g) addAlts(p.safe_alternatives, src, `group:${gid}`)
     }
     addAlts(
       draftPreview?.safe_alternatives,
       draftCardQ.data && draftPreview
         ? draftAltSource(draftCardQ.data, draftPreview)
         : null,
+      "draft",
     )
-    for (const c of cards) addAlts(c.safe_alternatives, null)
+    for (const [i, c] of cards.entries())
+      addAlts(c.safe_alternatives, null, `card:${c.card_id ?? i}`)
     return {
       displaced,
       alternatives: [...alts.values()],
@@ -917,6 +933,9 @@ export function ScheduleOverview({
                                                 setOverCell({
                                                   name: displayName,
                                                   week: wk,
+                                                  cap: effectiveWeekCap(
+                                                    cell.elastic_cap_percent,
+                                                  ),
                                                 })
                                               }
                                             >
@@ -1211,7 +1230,7 @@ export function ScheduleOverview({
               })}
             </DialogTitle>
           </DialogHeader>
-          <p>{tt("scheduleOverLimitBody")}</p>
+          <p>{tt("scheduleOverLimitBody", { cap: overCell?.cap ?? 100 })}</p>
           <DialogFooter>
             <Button
               type="button"

@@ -195,7 +195,6 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
 
   const chart = fromWeek ? shifted : current
   const chartRows = chart.data?.data ?? []
-  const redactedDepartments = chart.data?.redacted_department_summaries ?? []
   const canEdit = useCallback(
     (row: WorkloadPublic) =>
       !isAdmin &&
@@ -232,6 +231,18 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
     () => resolveFocusWeek(visibleRows, planItems),
     [visibleRows, planItems],
   )
+  // The backend summarises one week per request: the locked rows must describe
+  // the focus week, the same week the borrow banner will query.
+  const chartFirstWeek = chartRows[0]?.weeks[0]?.week_start
+  const focusIsFirstWeek = !focusWeek || focusWeek === chartFirstWeek
+  const focusSummary = useQuery({
+    queryKey: capacityKeys.workloadTeam(orgId, focusWeek),
+    queryFn: () => list(focusWeek),
+    enabled: !focusIsFirstWeek,
+  })
+  const redactedDepartments =
+    (focusIsFirstWeek ? chart.data : focusSummary.data)
+      ?.redacted_department_summaries ?? []
   const allGroups = useMemo(
     () =>
       buildDepartmentGroups(visibleRows, {
@@ -483,6 +494,7 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
                 selectedPlanItems={selectedPlanItems}
                 platformByEmployee={platformByEmployee}
                 capByEmployee={capByEmployee}
+                regularCapPercent={defaultAllocationCapPercent}
                 reversibleCount={carryOverPreview.data?.reversible_count ?? 0}
                 latestBatch={carryOverPreview.data?.latest_batch ?? null}
                 isFetching={carryOverPreview.isFetching || chart.isFetching}
