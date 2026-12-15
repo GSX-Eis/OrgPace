@@ -176,7 +176,9 @@ for (const size of VIEWPORTS) {
     await page.setViewportSize(size)
     const errors = watchErrors(page)
     await page.route(
-      new RegExp(`/api/v1/orgs/[^/]+/employees/${OUT_OF_SCOPE}(\\?.*)?$`),
+      new RegExp(
+        `/api/v1/orgs/[^/]+/employees/${OUT_OF_SCOPE}/profile(\\?.*)?$`,
+      ),
       (route) =>
         route.fulfill({
           status: 403,
