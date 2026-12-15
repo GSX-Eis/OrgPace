@@ -282,12 +282,14 @@ def test_cross_department_employee_delegate_evidence_is_request_scoped(
             ).status_code
             == 404
         )
-    for path in (
-        f"/evidence/{unrelated.id}",
-        f"/employees/{subject.id}/profile",
-        f"/employees/{subject.id}/evidence",
+    for path, expected_status in (
+        (f"/evidence/{unrelated.id}", 404),
+        (f"/employees/{subject.id}/profile", 403),
+        (f"/employees/{subject.id}/evidence", 404),
     ):
-        assert client.get(base + path, headers=web_headers).status_code == 404
+        assert (
+            client.get(base + path, headers=web_headers).status_code == expected_status
+        )
     if ending == "approved":
         status, result = invoke("decide_review_items")
         assert status == 200 and result["status"] == "approved", result

@@ -1,22 +1,35 @@
 import { createFileRoute, Outlet, redirect } from "@tanstack/react-router"
-import { tabSearch } from "@/components/Admin/AdminTabs"
+import { resolveLegacyPeopleTarget } from "@/lib/legacyAdminRedirects"
 
 export const Route = createFileRoute("/_layout/admin/people")({
   component: Outlet,
-  validateSearch: tabSearch,
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { tab?: string; filter?: string } => ({
+    tab: typeof search.tab === "string" ? search.tab : undefined,
+    filter: typeof search.filter === "string" ? search.filter : undefined,
+  }),
   beforeLoad: ({ search, location }) => {
     if (location.pathname.replace(/\/$/, "") !== "/admin/people") return
-    if (search.tab === "roster")
-      throw redirect({ to: "/admin/assistant", replace: true })
-    if (search.tab === "org-chart")
-      throw redirect({ to: "/org-chart", replace: true })
+    const target = resolveLegacyPeopleTarget(search)
+    if (target.to === "/org-chart") {
+      throw redirect({
+        to: "/org-chart",
+        state: { migratedFrom: "/admin/people" },
+        replace: true,
+      })
+    }
+    if (target.to === "/assistant") {
+      throw redirect({
+        to: "/assistant",
+        state: { migratedFrom: "/admin/people" },
+        replace: true,
+      })
+    }
     throw redirect({
       to: "/employees",
-      search: {
-        filter: ["roles", "identities", "appeals"].includes(search.tab ?? "")
-          ? search.tab
-          : undefined,
-      },
+      search: { filter: target.filter },
+      state: { migratedFrom: "/admin/people" },
       replace: true,
     })
   },

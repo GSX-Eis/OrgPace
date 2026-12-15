@@ -1,7 +1,19 @@
 {
   "detail": {
     "pageTitle": "员工详情 - 知程",
-    "notFound": "未找到该员工或你没有权限查看",
+    "notFound": "员工不存在（404）",
+    "viewCapabilityDictionary": "查看能力词典",
+    "departmentScoped": {
+      "title": "部门隔离 · 无查看权限",
+      "description": "当前受部门可见性隔离（department_scoped）限制，你无权查看非管辖部门员工的个人画像、工号明细或负荷信息。",
+      "loanHint": "如需跨部门协作借调，请通过合规双签借调通道发起申请（需所属部门经理审批 manager_of_person 与员工本人同意 self_consent）。",
+      "backToEmployees": "返回本部门员工列表",
+      "backToWorkspace": "返回日常工作台"
+    },
+    "notFoundCard": {
+      "title": "员工不存在（404）",
+      "description": "未找到该员工记录，请检查链接是否正确或返回列表重新选择。"
+    },
     "retry": "重试",
     "reviewerSeparator": "、",
     "reviewerItem": "{{name}}（{{role}}）",
@@ -247,5 +259,13 @@
       "addCapability": "添加能力",
       "save": "保存"
     }
+  },
+  "legacyMigration": {
+    "spaceDaily": "日常工作台",
+    "spaceAdmin": "企业管理",
+    "copyLink": "复制新链接",
+    "copied": "已复制",
+    "sunsetNotice": "旧地址兼容将保留至 {{date}}，请更新书签。",
+    "dismiss": "关闭迁移提示"
   }
 }

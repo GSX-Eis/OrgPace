@@ -129,12 +129,12 @@ test("legacy addresses redirect to their new locations", async ({ page }) => {
   test.setTimeout(90000)
   const aliases = [
     ["accounts", "/employees"],
-    ["roster", "/assistant?mode=admin"],
+    ["roster", "/assistant"],
     ["roles", "/employees?filter=roles"],
     ["identities", "/employees?filter=identities"],
     ["appeals", "/employees?filter=appeals"],
     ["drafting", "/admin/data-ai?tab=model"],
-    ["profile-imports", "/assistant?mode=admin"],
+    ["profile-imports", "/assistant"],
     ["sources", "/admin/data-ai?tab=sources"],
     ["work-records", "/admin/data-ai?tab=work-records"],
     ["model", "/admin/data-ai?tab=model"],
@@ -146,13 +146,14 @@ test("legacy addresses redirect to their new locations", async ({ page }) => {
     ["im", "/admin/data-ai?tab=im"],
     ["assistants", "/admin/data-ai?tab=sources"],
     ["data-ai?tab=mcp", "/admin/data-ai?tab=sources"],
-    ["progress", "/assistant?mode=admin"],
-    ["", "/assistant?mode=admin"],
+    ["progress", "/assistant"],
+    ["", "/assistant"],
   ]
   for (const [tab, target] of [
     ["", "/employees"],
     ["accounts", "/employees"],
-    ["roster", "/assistant?mode=admin"],
+    ["roster", "/assistant"],
+    ["import", "/assistant"],
     ["org-chart", "/org-chart"],
     ["roles", "/employees?filter=roles"],
     ["identities", "/employees?filter=identities"],
@@ -160,13 +161,19 @@ test("legacy addresses redirect to their new locations", async ({ page }) => {
   ]) {
     await page.goto(`/admin/people${tab ? `?tab=${tab}` : ""}`)
     await expect(page).toHaveURL(target)
+    await expect(page.getByTestId("legacy-migration-banner")).toBeVisible()
   }
   await page.goto("/admin/rules?tab=profile-import")
-  await expect(page).toHaveURL("/assistant?mode=admin")
+  await expect(page).toHaveURL("/assistant")
   for (const [old, target] of aliases) {
     await page.goto(`/admin/${old}`)
     await expect(page).toHaveURL(target)
+    if (!old.startsWith("data-ai")) {
+      await expect(page.getByTestId("legacy-migration-banner")).toBeVisible()
+    }
   }
+  await page.getByRole("button", { name: "关闭迁移提示" }).click()
+  await expect(page.getByTestId("legacy-migration-banner")).toHaveCount(0)
 })
 
 test("personal settings has three links and advanced options start collapsed", async ({

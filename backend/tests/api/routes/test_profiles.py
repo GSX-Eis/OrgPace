@@ -59,11 +59,12 @@ def test_role_visibility(shared_demo: tuple, client: TestClient, role: str) -> N
             "E05" if role == "manager" else "E03" if role == "employee" else "E02"
         ]
         for suffix in ("profile", "evidence", "profile-versions", "profile-versions/1"):
+            expected_denied = 403 if suffix == "profile" and role != "foreign" else 404
             assert (
                 client.get(
                     f"{url}/employees/{denied.id}/{suffix}", headers=auth[role]
                 ).status_code
-                == 404
+                == expected_denied
             )
         rows = client.get(
             f"{url}/employees/{denied.id}/evidence", headers=auth["admin"]
@@ -327,3 +328,55 @@ def test_new_employee_has_empty_profile(
             delete_test_organization(db, org_id)
         db.delete(account)
         db.commit()
+
+
+@pytest.mark.parametrize("suffix", ["", "/profile"])
+@pytest.mark.parametrize(
+    ("role", "target_code", "expected_status", "expected_code"),
+    [
+        ("manager", "E05", 403, "department_scoped"),
+        ("employee", "E03", 403, "department_scoped"),
+        ("foreign", "E02", 404, None),
+        ("admin", None, 404, "employee_not_found"),
+        ("manager", None, 404, "employee_not_found"),
+        ("employee", None, 404, "employee_not_found"),
+    ],
+)
+def test_employee_and_profile_department_scoped_vs_not_found(
+    shared_demo: tuple,
+    db: Session,
+    client: TestClient,
+    suffix: str,
+    role: str,
+    target_code: str | None,
+    expected_status: int,
+    expected_code: str | None,
+) -> None:
+    """NERE-2706: Distinguish department_scoped (403, 0 PII) from missing/foreign (404)."""
+    from app.domains.org.models import Department
+
+    url, employees, auth = shared_demo
+    target = employees[target_code] if target_code else None
+    target_id = target.id if target else uuid4()
+    response = client.get(f"{url}/employees/{target_id}{suffix}", headers=auth[role])
+    assert response.status_code == expected_status
+    detail = response.json()["detail"]
+    if expected_code is not None:
+        assert isinstance(detail, dict)
+        assert detail["code"] == expected_code
+        assert isinstance(detail["message"], str) and detail["message"]
+    if target is not None:
+        dept_name = (
+            db.get(Department, target.department_id).name
+            if target.department_id and db.get(Department, target.department_id)
+            else None
+        )
+        raw_surface = response.text + "\n" + "\n".join(response.headers.values())
+        for pii in (
+            target.display_name,
+            target.employee_code,
+            target.work_email,
+            dept_name,
+        ):
+            if pii:
+                assert pii not in raw_surface

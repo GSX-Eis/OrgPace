@@ -12,6 +12,8 @@ EN: dict[str, str] = {
     "请求的接口不存在": "Requested endpoint does not exist",
     "数据库暂时不可用": "Database is temporarily unavailable",
     "未找到该员工或你没有权限查看": "Employee not found or you do not have permission to view them",
+    "未找到该员工": "Employee not found",
+    "受部门可见性隔离限制，你暂无查看该员工画像的权限": "Restricted by department visibility isolation. You do not have permission to view this employee's profile.",
     "记录不存在": "Record not found",
     "账号不存在": "Account not found",
     "授权请求无效或已过期，请重新连接": "Authorization request is invalid or expired. Please reconnect.",

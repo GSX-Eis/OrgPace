@@ -325,14 +325,18 @@ for (const [email, title] of [
 
 test("another employee cannot read the initial draft", async ({ page }) => {
   await openE02(page, "employee.platform@demo.example.com")
+  await expect(
+    page.getByTestId("owner-capability-dictionary-link"),
+  ).toHaveAttribute("href", "/admin/rules?tab=dictionary")
   const url = page.url()
   await page.getByTestId("user-menu").click()
   await page.getByRole("menuitem", { name: "退出登录" }).click()
   await logInUser(page, "employee.algorithm@demo.example.com", password)
   await page.goto(url)
-  await expect(page.getByRole("alert")).toContainText(
-    "未找到该员工或你没有权限查看",
-  )
+  const scopedCard = page.getByTestId("employee-department-scoped-card")
+  await expect(scopedCard).toBeVisible()
+  await expect(scopedCard).toContainText("部门隔离 · 无查看权限")
+  await expect(scopedCard).not.toContainText("E02")
   await expect(
     page.getByRole("region", { name: "初始画像草稿", exact: true }),
   ).toHaveCount(0)

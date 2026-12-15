@@ -185,7 +185,7 @@ def test_employee_api(tenant_data: tuple, client: TestClient) -> None:
         assert client.get(f"{url}/departments", headers=auth).json()["count"] == 3
         for i, employee in enumerate(employees):
             detail = client.get(f"{url}/employees/{employee.id}", headers=auth)
-            assert detail.status_code == (200 if i in expected else 404)
+            assert detail.status_code == (200 if i in expected else 403)
         search = client.get(
             f"{url}/employees", headers=auth, params={"q": "Shared"}
         ).json()

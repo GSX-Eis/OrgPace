@@ -1,6 +1,7 @@
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute, Link } from "@tanstack/react-router"
 import { isAxiosError } from "axios"
+import { BookOpen, ShieldAlert, UserX } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
@@ -144,16 +145,100 @@ function EmployeeDetails() {
   if (!org) return <OrgState />
   if (query.isPending) return <ProfileLoading />
   if (query.isError) {
-    if (!(isAxiosError(query.error) && query.error.response?.status === 404))
-      return <ProfileError retry={() => query.refetch()} />
-    return (
-      <div role="alert">
-        {t("people.detail.notFound")}
-        <Button variant="outline" onClick={() => query.refetch()}>
-          {t("people.detail.retry")}
-        </Button>
-      </div>
-    )
+    const status = isAxiosError(query.error)
+      ? query.error.response?.status
+      : undefined
+    const detail = isAxiosError(query.error)
+      ? (query.error.response?.data as { detail?: unknown } | undefined)?.detail
+      : undefined
+    const code =
+      typeof detail === "object" &&
+      detail !== null &&
+      "code" in detail &&
+      typeof (detail as { code?: unknown }).code === "string"
+        ? (detail as { code: string }).code
+        : undefined
+    const canViewEmployees = isAdmin || managedDepartmentIds.length > 0
+
+    const isScoped = status === 403 && code === "department_scoped"
+    if (isScoped || status === 404) {
+      return (
+        <WorkspacePage>
+          <section
+            role="alert"
+            data-testid={
+              isScoped
+                ? "employee-department-scoped-card"
+                : "employee-not-found-card"
+            }
+            className={`mx-auto max-w-2xl space-y-4 rounded-xl border bg-surface p-6 ${
+              isScoped ? "border-amber-500/40" : "border-surface-border"
+            }`}
+          >
+            <div className="flex items-start gap-3">
+              <div
+                className={`mt-0.5 rounded-lg p-2 ${
+                  isScoped
+                    ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                    : "bg-muted text-muted-foreground"
+                }`}
+              >
+                {isScoped ? (
+                  <ShieldAlert className="size-5" aria-hidden="true" />
+                ) : (
+                  <UserX className="size-5" aria-hidden="true" />
+                )}
+              </div>
+              <div className="space-y-1.5">
+                <h1 className="text-base font-semibold">
+                  {t(
+                    isScoped
+                      ? "people.detail.departmentScoped.title"
+                      : "people.detail.notFoundCard.title",
+                  )}
+                </h1>
+                <p className="text-sm text-muted-foreground">
+                  {t(
+                    isScoped
+                      ? "people.detail.departmentScoped.description"
+                      : "people.detail.notFoundCard.description",
+                  )}
+                </p>
+              </div>
+            </div>
+            {isScoped && (
+              <div className="rounded-lg border border-surface-border bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground">
+                {t("people.detail.departmentScoped.loanHint")}
+              </div>
+            )}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {canViewEmployees && (
+                <Button asChild>
+                  <Link to="/employees">
+                    {t("people.detail.departmentScoped.backToEmployees")}
+                  </Link>
+                </Button>
+              )}
+              <Button
+                variant={canViewEmployees ? "outline" : "default"}
+                asChild
+              >
+                <Link to="/">
+                  {t("people.detail.departmentScoped.backToWorkspace")}
+                </Link>
+              </Button>
+              {!isScoped && (
+                <Button variant="ghost" onClick={() => query.refetch()}>
+                  {t("people.detail.retry")}
+                </Button>
+              )}
+            </div>
+          </section>
+        </WorkspacePage>
+      )
+    }
+
+    return <ProfileError retry={() => query.refetch()} />
   }
   const active = query.data.employee.employment_status === "active"
   const canEditOwn = active && ownEmployeeId === employeeId
@@ -214,6 +299,20 @@ function EmployeeDetails() {
     )
   return (
     <WorkspacePage>
+      {isOwner && (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button variant="outline" size="sm" asChild>
+            <Link
+              to="/admin/rules"
+              search={{ tab: "dictionary" }}
+              data-testid="owner-capability-dictionary-link"
+            >
+              <BookOpen className="size-4" aria-hidden="true" />
+              {t("people.detail.viewCapabilityDictionary")}
+            </Link>
+          </Button>
+        </div>
+      )}
       <EmployeeDetailTabs
         employee={query.data.employee}
         tab={detailTab}

@@ -238,10 +238,15 @@ def test_archived_http_scope_and_rehire(
             "profile-versions/1",
             "change-requests",
         ):
+            expected_status = (
+                403
+                if role == "owner" or (suffix == "profile" and role != "foreign")
+                else 404
+            )
             result = client.get(
                 f"{base}/employees/{subject.id}/{suffix}", headers=auth[role]
             )
-            assert result.status_code == expected, result.text
+            assert result.status_code == expected_status, result.text
         listing = client.get(f"{base}/employees", headers=auth[role])
         if role not in ("owner", "foreign"):
             assert str(subject.id) not in {row["id"] for row in listing.json()["data"]}

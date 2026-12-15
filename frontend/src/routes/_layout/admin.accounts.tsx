@@ -5,6 +5,7 @@ export const Route = createFileRoute("/_layout/admin/accounts")({
     throw redirect({
       to: "/employees",
       search: {},
+      state: { migratedFrom: "/admin/accounts" },
       replace: true,
     })
   },

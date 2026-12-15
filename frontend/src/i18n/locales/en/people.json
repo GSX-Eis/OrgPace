@@ -1,7 +1,19 @@
 {
   "detail": {
     "pageTitle": "Employee Details - OrgPace",
-    "notFound": "Employee not found or you do not have permission to view",
+    "notFound": "Employee not found (404)",
+    "viewCapabilityDictionary": "View capability dictionary",
+    "departmentScoped": {
+      "title": "Department Isolation · No Access",
+      "description": "Restricted by department visibility isolation (department_scoped). You do not have permission to view out-of-scope employees' profiles, employee IDs, or workload details.",
+      "loanHint": "For cross-department collaboration, use the compliant dual-approval loan workflow (requires manager_of_person approval and employee self_consent).",
+      "backToEmployees": "Back to department employees",
+      "backToWorkspace": "Back to daily workspace"
+    },
+    "notFoundCard": {
+      "title": "Employee not found (404)",
+      "description": "No employee record matches this link. Check the URL or return to your workspace."
+    },
     "retry": "Retry",
     "reviewerSeparator": ", ",
     "reviewerItem": "{{name}} ({{role}})",
@@ -247,5 +259,13 @@
       "addCapability": "Add capability",
       "save": "Save"
     }
+  },
+  "legacyMigration": {
+    "spaceDaily": "Daily Workspace",
+    "spaceAdmin": "Org Admin",
+    "copyLink": "Copy new link",
+    "copied": "Copied",
+    "sunsetNotice": "Legacy bookmark compatibility remains until {{date}}. Please update your bookmark.",
+    "dismiss": "Dismiss migration notice"
   }
 }
