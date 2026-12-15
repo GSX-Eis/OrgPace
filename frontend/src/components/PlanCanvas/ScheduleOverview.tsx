@@ -58,7 +58,7 @@ import {
   DraftGroupDrawer,
   draftAltSource,
   mergeDisplaced,
-  overloadedIds,
+  proposalFromIds,
 } from "./ScheduleRouteDrawers"
 
 type OverviewView = "all" | "projects" | "people"
@@ -128,10 +128,12 @@ const hasExecutableOps = (p: PatchOut) =>
   })
 
 function resolveCellLoadState(cell: PersonWeekLoad): WorkloadRingState {
-  // The backend enum judges against each person's available cap, so a confirmed
-  // 100% can come back as over_limit. The ring always judges the absolute 100%.
+  // Backend over_limit already judges against the person's effective cap (leave
+  // shrinks it below 100). Otherwise the absolute rule applies: 100% is still
+  // elastic, only >100% is the hard lock.
   if (cell.load_state === "unconfirmed" || cell.is_insufficient_data)
     return "unconfirmed"
+  if (cell.load_state === "over_limit") return "over_limit"
   return resolveWorkloadRingState(cell.total_load_percent)
 }
 
@@ -432,8 +434,9 @@ export function ScheduleOverview({
     ) => {
       for (const alt of list ?? []) {
         const k = `${alt.kind}:${alt.employee_id ?? ""}:${alt.department_id ?? ""}`
-        const prev = alts.get(k)
-        if (!prev || (!prev.src && src)) alts.set(k, { alt, src })
+        // First proposal keeps the candidate: a later, unrelated proposal must
+        // not take over its preview source.
+        if (!alts.has(k)) alts.set(k, { alt, src })
       }
     }
     // Linked patches preview as one group, standalone ones as a single patch.
@@ -450,7 +453,7 @@ export function ScheduleOverview({
                 newGoal: p.new_goal,
                 ops: p.ops,
                 allowElastic: p.allow_elastic,
-                fromIds: overloadedIds(p.load_impact, displaced),
+                fromIds: proposalFromIds([p]),
               }
             : null,
         )
@@ -467,10 +470,7 @@ export function ScheduleOverview({
               ops: p.ops ?? [],
             })),
             allowElastic: g.some((p) => p.allow_elastic),
-            fromIds: overloadedIds(
-              g.flatMap((p) => p.load_impact ?? []),
-              displaced,
-            ),
+            fromIds: proposalFromIds(g),
           }
         : null
       for (const p of g) addAlts(p.safe_alternatives, src)
@@ -1282,7 +1282,7 @@ export function ScheduleOverview({
               size="sm"
               variant="destructive"
               data-testid="schedule-critical-hard-lock-btn"
-              disabled={criticalLock.missingGoalOwner}
+              disabled
             >
               {tt("scheduleCriticalHardLockBtn")}
             </Button>

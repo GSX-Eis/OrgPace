@@ -10,20 +10,22 @@ import { formatDepartmentPath } from "./workloadMatrixHelpers"
 export function BorrowContextBanner({
   orgId,
   departmentId,
+  weekStart,
   onClear,
 }: {
   orgId: string
   departmentId: string
+  weekStart?: string
   onClear: () => void
 }) {
   const { t } = useTranslation()
   const workloads = useQuery({
-    queryKey: capacityKeys.workloadTeam(orgId),
+    queryKey: capacityKeys.workloadTeam(orgId, weekStart),
     queryFn: async () =>
       (
         await CapacityService.listWorkloads({
           path: { org_id: orgId },
-          query: { weeks: 8 },
+          query: { from_week: weekStart, weeks: 8 },
         })
       ).data,
   })

@@ -127,7 +127,7 @@ test("NERE-1317：默认配额设置与团队负荷预测基线展示及例外�
   const table = page.getByRole("table", { name: "团队负荷，按部门、姓名排序" })
   const e1Row = table.getByRole("row").filter({ hasText: "吴一" })
   await e1Row.getByRole("button", { name: "设置", exact: true }).click()
-  const editDrawer = page.getByRole("dialog", { name: "设置周投入 · 吴一" })
+  const editDrawer = page.getByRole("dialog", { name: "设置周负荷 · 吴一" })
   await editDrawer.getByLabel("其他工作占比（%）").fill("90")
   await editDrawer.getByRole("button", { name: "确认设置" }).click()
   await expect(editDrawer).toBeHidden()

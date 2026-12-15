@@ -25,10 +25,7 @@ import {
   collabKeys,
 } from "@/components/Collab/collabShared"
 import { Button } from "@/components/ui/button"
-import {
-  isCriticalMissingOwner,
-  PlanChangeDiffCard,
-} from "./PlanChangeDiffCard"
+import { isConfirmLocked, PlanChangeDiffCard } from "./PlanChangeDiffCard"
 
 type ChatEntry = Pick<SessionMessage, "role" | "payload"> &
   Partial<Pick<SessionMessage, "created_at">>
@@ -692,7 +689,7 @@ export function PlanSideChat({
                       )}
                       onConfirm={(opt, allowElastic) =>
                         m.card_id &&
-                        !isCriticalMissingOwner(m) &&
+                        !isConfirmLocked(m) &&
                         applyMut.mutate({
                           cardId: m.card_id,
                           action: "confirm",

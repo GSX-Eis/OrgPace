@@ -250,7 +250,7 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
   await expect(e1Row.getByRole("button", { name: "不可用日期" })).toHaveCount(0)
 
   await e1Row.getByRole("button", { name: "设置", exact: true }).click()
-  const editDrawer = page.getByRole("dialog", { name: "设置周投入 · 陈一" })
+  const editDrawer = page.getByRole("dialog", { name: "设置周负荷 · 陈一" })
   await editDrawer.getByLabel("其他工作占比（%）").fill("20")
   await editDrawer.getByLabel("可用上限（%）").fill("60")
   const leaveCheckbox = editDrawer.getByRole("checkbox", { name: "请假" })

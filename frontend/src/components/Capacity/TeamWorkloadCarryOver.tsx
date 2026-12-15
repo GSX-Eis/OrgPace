@@ -30,6 +30,7 @@ import {
   CARRY_OVER_MAX_ROWS,
   carryOverPreviewSignature,
   deriveCarryOverPreviewState,
+  effectiveWeekCap,
   INVALIDATED_CARRY_OVER_SIGNATURE,
 } from "./workloadMatrixHelpers"
 
@@ -40,6 +41,7 @@ export function TeamWorkloadCarryOverControls({
   orgId,
   selectedPlanItems,
   platformByEmployee,
+  capByEmployee,
   reversibleCount,
   latestBatch,
   isFetching,
@@ -52,6 +54,7 @@ export function TeamWorkloadCarryOverControls({
   orgId: string
   selectedPlanItems: CarryOverPlanItem[]
   platformByEmployee?: Map<string, number>
+  capByEmployee?: Map<string, number>
   reversibleCount: number
   latestBatch: CarryOverPreview["latest_batch"]
   isFetching: boolean
@@ -147,7 +150,9 @@ export function TeamWorkloadCarryOverControls({
     setConfirmChecked(false)
     onBeforeOpen()
     setPreviewItems(items)
-    setPreviewSignature(carryOverPreviewSignature(items, platformByEmployee))
+    setPreviewSignature(
+      carryOverPreviewSignature(items, platformByEmployee, capByEmployee),
+    )
   }
 
   const { isPreviewStale, effectiveConfirmed } = deriveCarryOverPreviewState({
@@ -155,6 +160,7 @@ export function TeamWorkloadCarryOverControls({
     previewSignature,
     selectedPlanItems,
     platformByEmployee,
+    capByEmployee,
     isFetching,
     confirmChecked,
   })
@@ -168,8 +174,12 @@ export function TeamWorkloadCarryOverControls({
   const totalOf = (item: CarryOverPlanItem) =>
     item.other_percent + (platformByEmployee?.get(item.employee_id) ?? 0)
 
-  const tierLabel = (pct: number) => {
-    const state = resolveWorkloadRingState(pct)
+  const tierLabel = (item: CarryOverPlanItem) => {
+    const pct = totalOf(item)
+    const state =
+      pct > effectiveWeekCap(capByEmployee?.get(item.employee_id))
+        ? "over_limit"
+        : resolveWorkloadRingState(pct)
     if (state === "over_limit") return t("capacity.ring.overLimit")
     if (state === "elastic") return t("capacity.ring.elastic")
     return t("capacity.ring.regular")
@@ -280,7 +290,7 @@ export function TeamWorkloadCarryOverControls({
                         →{" "}
                         <span className="font-semibold text-foreground">
                           {formatCapacityPercent(totalOf(item))}{" "}
-                          {tierLabel(totalOf(item))}
+                          {tierLabel(item)}
                         </span>
                         <span className="block text-[11px] text-muted-foreground">
                           {weekLabel(item.target_week_start)}（

@@ -251,6 +251,18 @@ export function draftAltSource(
   }
 }
 
+/** Swap targets of ONE proposal: only its own load impact and displaced projects count. */
+export const proposalFromIds = (
+  members: readonly {
+    load_impact?: readonly PatchLoadImpactOut[]
+    displaced_projects?: readonly DisplacedProjectOut[]
+  }[],
+): string[] =>
+  overloadedIds(
+    members.flatMap((m) => m.load_impact ?? []),
+    members.flatMap((m) => m.displaced_projects ?? []),
+  )
+
 /** Employees whose load breaks the cap, or who the displaced projects name. */
 export function overloadedIds(
   impact: readonly PatchLoadImpactOut[] | undefined,
@@ -270,7 +282,7 @@ export function overloadedIds(
     .map((r) => r.employee_id as string)
 }
 
-function swapAssignee(
+export function swapAssignee(
   ops: readonly JsonValue[],
   from: ReadonlySet<string>,
   alt: SafeAlternativeOut,

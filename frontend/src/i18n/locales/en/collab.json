@@ -352,6 +352,7 @@
     "scheduleAltPreviewTitle": "Alternative (read-only preview)",
     "scheduleAltPreviewNote": "Preview only, nothing is submitted. The original proposal stays hard-locked.",
     "scheduleAltPreviewNoop": "No over-capacity assignment can be swapped, so no alternative preview is available.",
+    "diffUnverifiedLock": "Cross-project impact cannot be verified (cross-department permissions may be withheld, or the pre-check failed). Pick an alternative or cancel.",
     "diffOwnerLock": "Critical-path project(s) {{projects}} still lack goal_owner approval, so this cannot be confirmed directly. Swap the person or keep the status quo.",
     "scheduleBorrowPick": "Choose department to borrow from",
     "scheduleAltPreviewChatOnly": "This candidate comes from a chat card, or its pending proposal contains hidden or trimmed assignments, so there is no previewable proposal. Use Swap person or keep the status quo on the original card.",

@@ -194,7 +194,9 @@ export function TeamWorkloadGantt({
   const renderGroupPills = (group: DepartmentGroup) => (
     <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
       <Badge variant="outline" className="tabular-nums">
-        {t("capacity.team.groupAvgLoad", { percent: group.avgLoad })}
+        {group.avgLoad === null
+          ? t("capacity.team.groupAvgLoadNone")
+          : t("capacity.team.groupAvgLoad", { percent: group.avgLoad })}
       </Badge>
       <Badge
         variant="outline"

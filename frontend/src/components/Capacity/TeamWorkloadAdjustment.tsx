@@ -122,8 +122,23 @@ export function Adjustment({
             overWeeks: [] as string[],
             unverifiedWeeks: [] as string[],
           }
-        : computeAdjustmentOverLimit(workload, start, end, Number(percent)),
-    [workload, start, end, percent],
+        : computeAdjustmentOverLimit(
+            workload,
+            start,
+            end,
+            Number(percent),
+            isSingleWeek && leaveModified && validCap ? parsedCap : undefined,
+          ),
+    [
+      workload,
+      start,
+      end,
+      percent,
+      isSingleWeek,
+      leaveModified,
+      validCap,
+      parsedCap,
+    ],
   )
   const saveBlocked =
     overLimit.overLimit || overLimit.unverifiedWeeks.length > 0

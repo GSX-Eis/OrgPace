@@ -12,7 +12,8 @@ export type DepartmentGroup = {
   key: string
   label: string
   rows: WorkloadPublic[]
-  avgLoad: number
+  /** Focus-week mean of confirmed rows only; null when nobody confirmed that week. */
+  avgLoad: number | null
   overloadCount: number
   elasticCount: number
   holdCount: number
@@ -20,6 +21,10 @@ export type DepartmentGroup = {
 }
 
 export const CARRY_OVER_MAX_ROWS = 200
+
+/** Effective weekly ceiling: reduced availability (leave) can only lower the absolute 100%. */
+export const effectiveWeekCap = (capacityPercent?: number | null): number =>
+  Math.min(100, capacityPercent ?? 100)
 
 export type CanManage = boolean | ((row: WorkloadPublic) => boolean)
 
@@ -135,7 +140,10 @@ export function getCarryOverEligibility(
   if ((target.hold_percent ?? 0) > 0 || (target.holds?.length ?? 0) > 0) {
     return { eligible: false, reasonKey: "capacity.team.excludeHoldConflict" }
   }
-  if (planItem.other_percent + target.platform_percent > 100) {
+  if (
+    planItem.other_percent + target.platform_percent >
+    effectiveWeekCap(target.capacity_percent)
+  ) {
     return { eligible: false, reasonKey: "capacity.team.excludeOverLimit" }
   }
   return { eligible: true, planItem }
@@ -176,15 +184,11 @@ export function buildDepartmentGroups(
         carryOverCount += 1
       }
       if (isRowOverloaded(row, opts.focusWeek)) overloadCount += 1
-      const focus =
-        (opts.focusWeek
-          ? row.weeks.find((w) => w.week_start === opts.focusWeek)
-          : undefined) ?? row.weeks[0]
+      const focus = opts.focusWeek
+        ? row.weeks.find((w) => w.week_start === opts.focusWeek)
+        : row.weeks[0]
       if (focus && focus.status === "confirmed") {
         sumLoad += occupiedPercent(focus)
-        confirmedCount += 1
-      } else if (row.confirmed_percent != null) {
-        sumLoad += row.confirmed_percent
         confirmedCount += 1
       }
       const weeks = focusWeeksOf(row, opts.focusWeek)
@@ -203,7 +207,7 @@ export function buildDepartmentGroups(
         opts.unassignedLabel,
       ),
       rows: groupRows,
-      avgLoad: confirmedCount > 0 ? Math.round(sumLoad / confirmedCount) : 0,
+      avgLoad: confirmedCount > 0 ? Math.round(sumLoad / confirmedCount) : null,
       overloadCount,
       elasticCount,
       holdCount,
@@ -247,6 +251,7 @@ export function computeAdjustmentOverLimit(
   startWeek: string,
   endWeek: string,
   otherPercent: number,
+  capOverride?: number,
 ): {
   overLimit: boolean
   maxTotal: number
@@ -282,7 +287,8 @@ export function computeAdjustmentOverLimit(
     }
     const total = otherPercent + loaded.platform_percent
     if (total > maxTotal) maxTotal = total
-    if (total > 100) overWeeks.push(wk)
+    if (total > effectiveWeekCap(capOverride ?? loaded.capacity_percent))
+      overWeeks.push(wk)
   }
   return {
     overLimit: overWeeks.length > 0,
@@ -295,12 +301,13 @@ export function computeAdjustmentOverLimit(
 export function carryOverPreviewSignature(
   items: CarryOverPlanItem[],
   platformByEmployee?: Map<string, number>,
+  capByEmployee?: Map<string, number>,
 ): string {
   return [...items]
     .sort((a, b) => a.employee_id.localeCompare(b.employee_id))
     .map(
       (i) =>
-        `${i.employee_id}:${i.target_week_start}:${i.baseline_week_start}:${i.other_percent}:${platformByEmployee?.get(i.employee_id) ?? 0}`,
+        `${i.employee_id}:${i.target_week_start}:${i.baseline_week_start}:${i.other_percent}:${platformByEmployee?.get(i.employee_id) ?? 0}:${capByEmployee?.get(i.employee_id) ?? 100}`,
     )
     .join("|")
 }
@@ -313,19 +320,26 @@ export function deriveCarryOverPreviewState(opts: {
   previewSignature: string | null
   selectedPlanItems: CarryOverPlanItem[]
   platformByEmployee?: Map<string, number>
+  capByEmployee?: Map<string, number>
   isFetching: boolean
   confirmChecked: boolean
 }): { isPreviewStale: boolean; effectiveConfirmed: boolean } {
-  const { previewItems, platformByEmployee } = opts
+  const { previewItems, platformByEmployee, capByEmployee } = opts
   if (!previewItems) return { isPreviewStale: false, effectiveConfirmed: false }
-  const frozen = carryOverPreviewSignature(previewItems, platformByEmployee)
+  const frozen = carryOverPreviewSignature(
+    previewItems,
+    platformByEmployee,
+    capByEmployee,
+  )
   const live = carryOverPreviewSignature(
     opts.selectedPlanItems,
     platformByEmployee,
+    capByEmployee,
   )
   const hasOverLimit = previewItems.some(
     (i) =>
-      i.other_percent + (platformByEmployee?.get(i.employee_id) ?? 0) > 100,
+      i.other_percent + (platformByEmployee?.get(i.employee_id) ?? 0) >
+      effectiveWeekCap(capByEmployee?.get(i.employee_id)),
   )
   const matchesSelection =
     previewItems.length > 0 &&

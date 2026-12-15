@@ -69,6 +69,7 @@ import { Unavailability } from "./UnavailabilityPanel"
 import {
   buildDepartmentGroups,
   CARRY_OVER_MAX_ROWS,
+  effectiveWeekCap,
   filterDepartmentGroups,
   formatDepartmentPath,
   getCarryOverEligibility,
@@ -276,6 +277,24 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
       ),
     [visibleRows, planByEmployee],
   )
+  const capByEmployee = useMemo(
+    () =>
+      new Map(
+        visibleRows.flatMap((row) => {
+          const target = planByEmployee.get(row.employee_id)?.target_week_start
+          const week = row.weeks.find((w) => w.week_start === target)
+          return week
+            ? [
+                [
+                  row.employee_id,
+                  effectiveWeekCap(week.capacity_percent),
+                ] as const,
+              ]
+            : []
+        }),
+      ),
+    [visibleRows, planByEmployee],
+  )
   const selectedPlanItems = useMemo(
     () =>
       eligibleItems.filter(
@@ -463,6 +482,7 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
                 orgId={orgId}
                 selectedPlanItems={selectedPlanItems}
                 platformByEmployee={platformByEmployee}
+                capByEmployee={capByEmployee}
                 reversibleCount={carryOverPreview.data?.reversible_count ?? 0}
                 latestBatch={carryOverPreview.data?.latest_batch ?? null}
                 isFetching={carryOverPreview.isFetching || chart.isFetching}
@@ -879,6 +899,7 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
                   search={{
                     tab: "workload",
                     borrowFrom: borrowDept.department_id,
+                    ...(focusWeek ? { borrowWeek: focusWeek } : {}),
                   }}
                 >
                   {t("capacity.team.goToBorrowFlow")}

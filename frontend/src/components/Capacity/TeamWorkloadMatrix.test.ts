@@ -14,6 +14,8 @@ import type {
 import { validateCollabSearch } from "@/components/CommandCenter/contextRouting"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import i18n from "@/i18n"
+import zhCapacity from "@/i18n/locales/zh-CN/capacity.json"
+import zhCollab from "@/i18n/locales/zh-CN/collab.json"
 import { BorrowContextBanner } from "./BorrowContextBanner"
 import { capacityKeys } from "./queries"
 import { Adjustment } from "./TeamWorkloadAdjustment"
@@ -25,6 +27,7 @@ import {
   carryOverPreviewSignature,
   computeAdjustmentOverLimit,
   deriveCarryOverPreviewState,
+  effectiveWeekCap,
   filterDepartmentGroups,
   getCarryOverEligibility,
   INVALIDATED_CARRY_OVER_SIGNATURE,
@@ -210,7 +213,7 @@ test("#4 adjustment hard lock: 100% saves, 105% is blocked", async () => {
     equal(/\sdisabled=""/.test(saveBtn(ok)), false)
     const over = render(75)
     equal(over.includes("adjustment-over-limit-alert"), true)
-    equal(over.includes("总周负荷 105% &gt; 100%，不可保存"), true)
+    equal(over.includes("总周负荷 105% 超过当周可用上限，不可保存"), true)
     equal(/\sdisabled=""/.test(saveBtn(over)), true)
   } finally {
     await i18n.changeLanguage(prev)
@@ -668,3 +671,185 @@ for (const [name, script] of [
     equal(result.status, 0, result.stderr || result.stdout)
   })
 }
+
+test("NERE-2751 CB1 leave cap lowers the effective ceiling for eligibility, adjustment and preview", () => {
+  const dept = { id: "d1", path: ["A"] }
+  // [capacity, other, platform, eligible, adjustment over limit]
+  for (const [cap, other, platform, ok] of [
+    [80, 60, 30, false], // leave week: 90% > cap 80%
+    [80, 50, 30, true], // exactly the cap
+    [100, 70, 30, true], // 100% stays elastic, not blocked
+    [100, 71, 30, false], // 101% blocked
+  ] as const) {
+    const w = row("a", dept, [
+      week(W5, other),
+      week(W6, null, { capacity_percent: cap, platform_percent: platform }),
+    ])
+    const item = { ...planItem("a"), other_percent: other }
+    const opts = { canManage: true, planByEmployee: new Map([["a", item]]) }
+    const elig = getCarryOverEligibility(w, opts)
+    equal(elig.eligible, ok, `eligibility cap=${cap} total=${other + platform}`)
+    if (!ok) equal(elig.reasonKey, "capacity.team.excludeOverLimit")
+    equal(
+      computeAdjustmentOverLimit(w, W6, W6, other).overLimit,
+      !ok,
+      `adjustment cap=${cap} total=${other + platform}`,
+    )
+    const preview = (capByEmployee?: Map<string, number>) =>
+      deriveCarryOverPreviewState({
+        previewItems: [item],
+        previewSignature: null,
+        selectedPlanItems: [item],
+        platformByEmployee: new Map([["a", platform]]),
+        capByEmployee,
+        isFetching: false,
+        confirmChecked: true,
+      }).isPreviewStale
+    equal(preview(new Map([["a", effectiveWeekCap(cap)]])), !ok)
+  }
+  // lowering the cap in the form (capOverride) triggers the lock without saved leave
+  const full = row("b", dept, [week(W6, 0, { platform_percent: 30 })])
+  equal(computeAdjustmentOverLimit(full, W6, W6, 60).overLimit, false)
+  equal(computeAdjustmentOverLimit(full, W6, W6, 60, 80).overLimit, true)
+  equal(computeAdjustmentOverLimit(full, W6, W6, 50, 80).overLimit, false)
+  // a different cap on the same selection voids an open preview
+  const item = { ...planItem("a"), other_percent: 60 }
+  equal(
+    carryOverPreviewSignature(
+      [item],
+      new Map([["a", 20]]),
+      new Map([["a", 100]]),
+    ) ===
+      carryOverPreviewSignature(
+        [item],
+        new Map([["a", 20]]),
+        new Map([["a", 80]]),
+      ),
+    false,
+  )
+})
+
+test("NERE-2751 CB6 group average counts only confirmed focus-week samples", async () => {
+  const dept = { id: "d1", path: ["A"] }
+  const opts = {
+    focusWeek: W6,
+    planByEmployee: new Map(),
+    unassignedLabel: "-",
+  }
+  const mixed = buildDepartmentGroups(
+    [
+      row("a", dept, [week(W5, 10), week(W6, null)], { confirmed_percent: 10 }),
+      row("b", dept, [week(W5, 50), week(W6, 90)], { confirmed_percent: 50 }),
+    ],
+    opts,
+  )
+  equal(mixed[0].avgLoad, 90)
+  const none = buildDepartmentGroups(
+    [
+      row("a", dept, [week(W5, 10), week(W6, null)], { confirmed_percent: 10 }),
+      row("b", dept, [week(W5, 50), week(W6, null)], { confirmed_percent: 50 }),
+    ],
+    opts,
+  )
+  equal(none[0].avgLoad, null)
+  const prev = i18n.language
+  try {
+    await i18n.changeLanguage("zh-CN")
+    const html = renderToStaticMarkup(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(TeamWorkloadGantt, {
+          groups: none,
+          redactedDepartments: [],
+          collapsedGroups: new Set<string>(),
+          onToggleGroup: () => {},
+          canEdit: () => false,
+          planByEmployee: new Map(),
+          selectedEmployeeIds: new Set<string>(),
+          onToggleEmployee: () => {},
+          appliedCarryOver: new Map(),
+          focusWeek: W6,
+          current: W5,
+          actions: () => null,
+          onSelect: () => {},
+          onOpenRedactedNotice: () => {},
+          onOpenCrossDeptBorrow: () => {},
+        }),
+      ),
+    )
+    equal(html.includes("均荷 —"), true)
+    equal(html.includes("均荷 0%") || html.includes("均荷 10%"), false)
+  } finally {
+    await i18n.changeLanguage(prev)
+  }
+})
+
+test("NERE-2751 CB6 borrowWeek is optional, validated, and drives the banner week", async () => {
+  deepEqual(validateCollabSearch({ borrowFrom: "d", borrowWeek: W6 }), {
+    borrowFrom: "d",
+    borrowWeek: W6,
+  })
+  deepEqual(validateCollabSearch({ borrowFrom: "d", borrowWeek: "x; drop" }), {
+    borrowFrom: "d",
+  })
+  const prev = i18n.language
+  try {
+    await i18n.changeLanguage("zh-CN")
+    const client = new QueryClient()
+    const summary = (min: number) => ({
+      data: [],
+      redacted_department_summaries: [
+        {
+          department_id: "ext",
+          department_name: "市场部",
+          department_path: ["市场部"],
+          employee_count: 12,
+          load_min_percent: min,
+          load_max_percent: 65,
+          available_borrow_count: 3,
+          manager_approval_required: true,
+        },
+      ],
+    })
+    client.setQueryData(capacityKeys.workloadTeam("org"), summary(10))
+    client.setQueryData(capacityKeys.workloadTeam("org", W6), summary(40))
+    const render = (weekStart?: string) =>
+      renderToStaticMarkup(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(BorrowContextBanner, {
+            orgId: "org",
+            departmentId: "ext",
+            weekStart,
+            onClear: () => {},
+          }),
+        ),
+      )
+    equal(render(W6).includes("区间 40%–65%"), true)
+    equal(render().includes("区间 10%–65%"), true)
+  } finally {
+    await i18n.changeLanguage(prev)
+  }
+})
+
+test("NERE-2751 CB7 retired D1/D6 phrases are gone from active copy and replaced by the frozen terms", () => {
+  const zh = JSON.stringify([zhCollab, zhCapacity])
+  for (const banned of [
+    "无指派计划",
+    "新建计划草稿",
+    "投入 {{percent}}%",
+    "设置周投入",
+  ]) {
+    equal(zh.includes(banned), false, banned)
+  }
+  for (const wanted of [
+    "无分配项目",
+    "新建项目草稿",
+    "分配 {{percent}}%",
+    "设置周负荷 · {{name}}",
+  ]) {
+    equal(zh.includes(wanted), true, wanted)
+  }
+})
