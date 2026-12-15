@@ -2412,7 +2412,7 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
                         monkeypatch.undo()
 
             assert _run_dec(False) == _run_dec(True)
-            _call(client, env, "owner", "post", f"/patches/{pid_diff}/withdraw")
+            _call(client, env, "mgr_b", "post", f"/patches/{pid_diff}/withdraw")
             op2 = [
                 _reuse_op(u(), env.eid["emp_b3"], wid, 5),
                 _reuse_op(u(), env.eid["emp_b2"], wid, 5),
