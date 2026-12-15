@@ -228,7 +228,7 @@ test("department navigation preserves hierarchy across search, selection and mem
     .getByRole("button", { name: "返回部门汇报图", exact: true })
     .click()
   await expect(page.getByRole("region", { name: "部门汇报关系" })).toBeVisible()
-  await page.getByRole("button", { name: "返回成员表", exact: true }).click()
+  await page.getByRole("button", { name: "返回员工表", exact: true }).click()
   await expect(
     page.getByRole("link", { name: "查看周宁画像" }),
   ).toHaveAttribute("href", "/employees/engineer")
