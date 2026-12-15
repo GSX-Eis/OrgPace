@@ -248,7 +248,7 @@
     "groupOverloadCount": "W6 overload {{count}}",
     "groupElasticCount": "Elastic {{count}}",
     "groupHoldCount": "Hold {{count}}",
-    "redactedDeptTitle": "External › {{name}} ({{count}} employees · department_scoped redacted)",
+    "redactedDeptTitle": "External › {{name}} ({{count}} employees · redacted and locked)",
     "redactedLoadRange": "Range {{min}}%–{{max}}%",
     "redactedLoadUnknown": "Range redacted",
     "redactedBorrowable": "{{count}} borrowable (dual-sign)",

@@ -248,7 +248,7 @@
     "groupOverloadCount": "W6 超负荷 {{count}} 人",
     "groupElasticCount": "赶工 {{count}} 人",
     "groupHoldCount": "预占 {{count}}",
-    "redactedDeptTitle": "外部部门 › {{name}}（{{count}} 员工 · department_scoped 脱敏）",
+    "redactedDeptTitle": "外部部门 › {{name}}（{{count}} 员工 · 脱敏锁定）",
     "redactedLoadRange": "区间 {{min}}%–{{max}}%",
     "redactedLoadUnknown": "区间 脱敏",
     "redactedBorrowable": "可借调 {{count}} 人（双签审批）",

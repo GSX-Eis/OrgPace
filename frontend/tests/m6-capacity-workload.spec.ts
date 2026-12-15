@@ -276,15 +276,13 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
     .getByLabel("结束周", { exact: true })
     .fill(nextWeek.toISOString().slice(0, 10))
   await page.getByLabel("其他工作占比（%）").fill("110")
-  const [overRes] = await Promise.all([
-    page.waitForResponse(
-      (res) =>
-        res.url().includes("/capacity/weeks") &&
-        res.request().method() === "PUT",
-    ),
-    page.getByRole("button", { name: "确认设置", exact: true }).click(),
-  ])
-  expect(overRes.status()).toBe(422)
+  // NERE-2694：>100% 前端硬锁，保存按钮禁用且提示不可保存（后端 422 兜底由后端测试覆盖）
+  await expect(page.getByTestId("adjustment-over-limit-alert")).toContainText(
+    "总周负荷 110% > 100%，不可保存",
+  )
+  await expect(
+    page.getByRole("button", { name: "确认设置", exact: true }),
+  ).toBeDisabled()
   const row = chart.getByRole("row").filter({ hasText: "合成员工" })
   await expect(row).toContainText("85%")
   await expect(row).not.toContainText("110%")
