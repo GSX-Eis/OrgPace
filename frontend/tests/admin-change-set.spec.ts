@@ -384,10 +384,12 @@ test("closing manager confirmation requires two clicks with impact", async ({
       .current.require_manager,
   ).toBe(true)
   await page.reload()
-  await expect(
-    card.getByRole("button", { name: "再次确认", exact: true }),
-  ).toBeVisible()
-  await card.getByRole("button", { name: "再次确认", exact: true }).click()
+  const again = card.getByRole("button", { name: "再次确认", exact: true })
+  await expect(again).toBeVisible()
+  // The server keeps the first click, but the impact acknowledgement is per page view.
+  await expect(again).toBeDisabled()
+  await card.getByTestId("policy-write-gate-confirm").check()
+  await again.click()
   await expect(card.getByRole("status")).toHaveText("已应用")
   expect(
     (await (await request.get(`${base}/approval-policy`, { headers })).json())
