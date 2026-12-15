@@ -372,7 +372,7 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
   await reuse.click()
   await expect(reusePreview).toContainText("每次向后多填 1 周")
   await expect(reusePreview).toContainText(third)
-  const people = reusePreview.getByRole("listitem")
+  const people = reusePreview.getByRole("table").locator("tbody tr")
   await expect(people).toHaveCount(1)
   await expect(people).toContainText("合成员工")
   await expect(people).toContainText("70%")
@@ -381,7 +381,12 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
   await expect(reuse).toBeFocused()
   expect(writes).toEqual([])
   await reuse.click()
-  await reusePreview.getByRole("button", { name: "确认沿用" }).click()
+  const confirmBatch = reusePreview.getByRole("button", {
+    name: "确认批量结转（1 行）",
+  })
+  await expect(confirmBatch).toBeDisabled()
+  await reusePreview.getByRole("checkbox").check()
+  await confirmBatch.click()
   await expect(reusePreview).toBeHidden()
   expect(writes).toEqual([
     {

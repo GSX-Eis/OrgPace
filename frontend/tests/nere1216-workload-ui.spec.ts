@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test"
+import { expect, type Request, test } from "@playwright/test"
 import type {
   EmployeeAccount,
   MyWorkload,
@@ -411,7 +411,12 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
         animations: "disabled",
       })
     }
-    await dlg.getByRole("button", { name: "确认沿用" }).click()
+    const confirmBatch = dlg.getByRole("button", {
+      name: /^确认批量结转（\d+ 行）$/,
+    })
+    await expect(confirmBatch).toBeDisabled()
+    await dlg.getByRole("checkbox").check()
+    await confirmBatch.click()
     await expect(dlg).toBeHidden()
   }
 
@@ -499,6 +504,60 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
     path: test.info().outputPath("carry-over-undo-mobile.png"),
     fullPage: true,
   })
+
+  // 4. 勾选子集结转（NERE-2694）：只勾选周二，Dock 声明原子范围，提交 payload 仅含周二，陈一不变
+  await page.setViewportSize({ width: 1440, height: 900 })
+  // 只读快筛与折叠：0 弹窗、0 写请求
+  const readOnlyWrites: string[] = []
+  const trackWrites = (req: Request) => {
+    if (!["GET", "HEAD", "OPTIONS"].includes(req.method()))
+      readOnlyWrites.push(`${req.method()} ${req.url()}`)
+  }
+  page.on("request", trackWrites)
+  for (const name of [/^W6 超负荷聚类/, /^本部门可结转/, /^全部可见分组/]) {
+    await page.getByRole("button", { name }).click()
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+  }
+  await page.getByRole("button", { name: "收起分组" }).click()
+  await page.getByRole("button", { name: "展开分组" }).click()
+  await expect(page.getByRole("dialog")).toHaveCount(0)
+  expect(readOnlyWrites).toEqual([])
+  page.off("request", trackWrites)
+  const subsetWrites: { items: { employee_id: string }[] }[] = []
+  page.on("request", (req) => {
+    if (
+      req.method() === "POST" &&
+      req.url().endsWith("/capacity/weeks/carry-over")
+    ) {
+      subsetWrites.push(req.postDataJSON())
+    }
+  })
+  await teamTable.getByRole("checkbox", { name: "勾选结转员工 周二" }).check()
+  const dock = page.getByTestId("carry-over-floating-dock")
+  await expect(dock).toContainText("已勾选 1 人")
+  await expect(dock).toContainText("仅变更已选 1 行 CapacityWeek")
+  await expect(dock).not.toContainText("陈一")
+  await dock.getByRole("button", { name: "批量结转预览 →" }).click()
+  const subsetDlg = page.getByRole("dialog", { name: "沿用上次配置" })
+  await expect(subsetDlg).toContainText("周二")
+  await expect(subsetDlg).not.toContainText("陈一")
+  const subsetConfirm = subsetDlg.getByRole("button", {
+    name: "确认批量结转（1 行）",
+  })
+  await expect(subsetConfirm).toBeDisabled()
+  await subsetDlg.getByRole("checkbox").check()
+  await subsetConfirm.click()
+  await expect(subsetDlg).toBeHidden()
+  await expect(dock).toBeHidden()
+  expect(subsetWrites.map((w) => w.items.map((i) => i.employee_id))).toEqual([
+    [emp2.id],
+  ])
+  await expect(
+    e1AfterCarry.getByText("75% / 100%", { exact: true }),
+  ).toHaveCount(2)
+  await expect(
+    e2AfterCarry.getByText("80% / 100%", { exact: true }),
+  ).toHaveCount(3)
 
   // 验证审计记录存在
   const auditRes = await (
