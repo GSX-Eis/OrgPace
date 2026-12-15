@@ -349,3 +349,69 @@ test("NERE-2530 golden flow 1: AI draft -> side-chat confirm & undo -> mentor to
     await new Promise<void>((r) => llm.close(() => r()))
   }
 })
+
+test("NERE-2710 approval card front-surfaces displaced impact, locks double-click with Idempotency-Key, redacts cross-dept, and keeps withdraw", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(90_000)
+  page.setDefaultTimeout(12_000)
+  const { accounts, open } = await setupProjectManagers(request)
+  const userId = (accounts as EmployeeAccount[]).find(
+    (a) => a.employee_code === "A",
+  )!.account!.user_id
+  const patchId = "00000000-0000-0000-0000-000000002710"
+  const mockPatch = JSON.parse(
+    `{"id":"${patchId}","goal_id":null,"goal_title":"跨项目借调试点","kind":"propose","status":"pending","allow_elastic":true,"proposed_by_user_id":"${userId}","proposed_by_name":"合成需求经理","base_revision":1,"created_at":"2026-12-15T00:00:00Z","my_pending_roles":["goal_owner"],"visibility_mode":"department_scoped","has_redacted_cross_department":true,"ops":[{"op":"add_work","work":{"title":"核心架构迁移","window_start":"2026-12-16","window_end":"2026-12-23"}}],"approvals":[{"id":"a-1","approval_role":"goal_owner","decision":"pending","is_redacted":false},{"id":"a-2","approval_role":"manager_of_person","decision":"not_reached","is_redacted":true,"subject_employee_name":"SecretCrossDeptEmp"},{"id":"a-3","approval_role":"self_consent","decision":"pending","is_redacted":false}],"displaced_projects":[{"goal_id":"00000000-0000-0000-0000-000000009999","project_name":"账单结算 v2","is_critical_path":true,"delay_workdays":5,"goal_owner_name":"SecretGoalOwner","goal_owner_approval_missing":true,"affected_employee_names":["SecretDisplacedEmp"]}],"safe_alternatives":[{"kind":"redacted_department_borrow","employee_name":"SecretBorrowEmp","department_name":"平台研发部","available_borrow_count":2,"delay_workdays":0,"manager_approval_required":true}]}`,
+  )
+  const decideHeaders: (string | undefined)[] = []
+  let releaseDecide: () => void = () => {}
+  let withdrawCount = 0
+  await page.route("**/collab/patches*", async (route) => {
+    const req = route.request()
+    const json = (body: unknown) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(body),
+      })
+    if (req.url().endsWith("/decide") && req.method() === "POST") {
+      decideHeaders.push(req.headers()["idempotency-key"])
+      await new Promise<void>((r) => {
+        releaseDecide = r
+      })
+      return json({ ...mockPatch, status: "committed" })
+    }
+    if (req.url().endsWith("/withdraw") && req.method() === "POST") {
+      withdrawCount += 1
+      return json({ ...mockPatch, status: "withdrawn" })
+    }
+    return req.method() === "GET" ? json([mockPatch]) : route.continue()
+  })
+  await open(page, "A", "/plan/schedule?tab=approvals")
+  const card = page.locator(`[data-patch-id="${patchId}"]`).first()
+  await expect(card).toBeVisible()
+  await expect(card.locator("details")).toHaveCount(0)
+  for (const s of "账单结算 v2|关键路径|预计延误 5 个工作日|审批链状态|平台研发部 可借调 2 名员工".split(
+    "|",
+  ))
+    await expect(card).toContainText(s)
+  for (const s of "SecretCrossDeptEmp|SecretGoalOwner|SecretDisplacedEmp|SecretBorrowEmp|auto-execute|自动执行".split(
+    "|",
+  ))
+    await expect(card).not.toContainText(s)
+  const [approveBtn, rejectBtn, withdrawBtn] = ["同意", "拒绝", "撤回"].map(
+    (n) => card.getByRole("button", { name: n, exact: true }),
+  )
+  await expect(withdrawBtn).toBeVisible()
+  await approveBtn.dblclick()
+  await expect(card.getByTestId(`approval-submitting-${patchId}`)).toBeVisible()
+  await expect(rejectBtn).toBeDisabled()
+  await expect(withdrawBtn).toBeDisabled()
+  expect(decideHeaders.length).toBe(1)
+  expect(decideHeaders[0]).toBeTruthy()
+  releaseDecide()
+  await expect(withdrawBtn).toBeEnabled()
+  await withdrawBtn.click()
+  await expect.poll(() => withdrawCount).toBe(1)
+})

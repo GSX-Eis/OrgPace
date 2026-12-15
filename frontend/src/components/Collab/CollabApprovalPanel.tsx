@@ -1,16 +1,19 @@
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { AxiosError } from "axios"
-import { useEffect, useState } from "react"
+import { Loader2 } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import {
   CapabilitiesService,
   CollabService,
+  type DisplacedProjectOut,
   type FeedbackInput,
   type GoalCommitmentOut,
   type GoalDetail,
   type GoalWorkOut,
   type PatchOut,
+  type SafeAlternativeOut,
 } from "@/client"
 import { SectionCard } from "@/components/Common/WorkbenchPrimitives"
 import {
@@ -42,6 +45,9 @@ const area = "block min-h-16 w-full rounded-md border bg-background p-2 text-sm"
 const rej = "space-y-2 rounded-md border border-surface-border bg-muted/30 p-3"
 const note =
   "rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-800 dark:text-emerald-200"
+const box = "space-y-1 rounded-md border px-2.5 py-2 text-xs"
+const dangerBox = `${box} border-destructive/40 bg-destructive/5`
+const subtleBox = `${box} border-surface-border/70 bg-muted/20`
 const errCls =
   "rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
 const b = (
@@ -109,6 +115,90 @@ export const isHighlightPatchInGoal = (
 
 const canActOn = (p: Pick<PatchOut, "status" | "my_pending_roles">) =>
   p.status === "pending" && (p.my_pending_roles?.length ?? 0) > 0
+
+export function getOrCreateIdempotencyKey(
+  store: Map<string, string>,
+  patchId: string,
+  decision: "approved" | "rejected",
+): string {
+  const k = `${patchId}:${decision}`
+  const existing = store.get(k)
+  if (existing) return existing
+  const next =
+    globalThis.crypto?.randomUUID?.() ??
+    `${patchId}-${decision}-${Date.now()}-${Math.random().toString(16).slice(2)}`
+  store.set(k, next)
+  return next
+}
+
+export function sanitizeDisplacedProject(
+  dp: DisplacedProjectOut,
+  redacted: boolean,
+) {
+  const isRed = (s: string) => s.toLowerCase() === "redacted"
+  const raw = (dp.affected_employee_names ?? [])
+    .map((n) => n.trim())
+    .filter(Boolean)
+  const owner = str(dp.goal_owner_name)
+  return {
+    goalId: dp.goal_id,
+    projectName: dp.project_name,
+    isCriticalPath: Boolean(dp.is_critical_path),
+    delayWorkdays: dp.delay_workdays ?? 0,
+    goalOwnerMissing: Boolean(dp.goal_owner_approval_missing),
+    goalOwnerName: redacted || !owner || isRed(owner) ? null : owner,
+    visibleNames: redacted ? [] : raw.filter((n) => !isRed(n)),
+    showRedactedAffected: (redacted && raw.length > 0) || raw.some(isRed),
+  }
+}
+
+export function sanitizeSafeAlternative(
+  alt: SafeAlternativeOut,
+  redacted: boolean,
+) {
+  const isBorrowPool =
+    alt.kind === "redacted_department_borrow" ||
+    (redacted && !str(alt.employee_name))
+  return {
+    isBorrowPool,
+    employeeName: isBorrowPool ? null : (str(alt.employee_name) ?? null),
+    departmentName: str(alt.department_name) ?? null,
+    availablePercent: alt.available_percent ?? null,
+    availableBorrowCount: alt.available_borrow_count ?? 0,
+    delayWorkdays: alt.delay_workdays ?? 0,
+    managerApprovalRequired: Boolean(alt.manager_approval_required),
+  }
+}
+
+export function formatSafeAltLine(
+  alt: ReturnType<typeof sanitizeSafeAlternative>,
+  t: (k: string, p?: Record<string, unknown>) => string,
+): string {
+  const dept = alt.departmentName
+  const key = alt.isBorrowPool
+    ? dept
+      ? "collabApproval.safeAltBorrow"
+      : "collabApproval.safeAltBorrowNoDept"
+    : dept
+      ? "collabApproval.safeAltVisible"
+      : "collabApproval.safeAltVisibleNoDept"
+  const base = t(key, {
+    name: alt.employeeName ?? t("collab.redactedPerson"),
+    dept,
+    percent: alt.availablePercent ?? 0,
+    count: alt.availableBorrowCount,
+  })
+  const delay = alt.delayWorkdays
+    ? t("collabApproval.delayWorkdays", { days: alt.delayWorkdays })
+    : t("collabApproval.safeAltZeroDelay")
+  return [
+    base,
+    delay,
+    alt.managerApprovalRequired && t("collabApproval.safeAltManagerApproval"),
+  ]
+    .filter(Boolean)
+    .join(" · ")
+}
 
 const str = (v: unknown): string | undefined =>
   typeof v === "string" && v.trim() ? v.trim() : undefined
@@ -220,6 +310,12 @@ export function CollabApprovalPanel({
   const { roles } = useOrg()
   const [rejId, setRejId] = useState<string | null>(null)
   const [reason, setReason] = useState("")
+  const [submitting, setSubmitting] = useState<{
+    id: string
+    decision: "approved" | "rejected"
+  } | null>(null)
+  const submittingRef = useRef<string | null>(null)
+  const idempotencyKeysRef = useRef<Map<string, string>>(new Map())
   const path = { org_id: orgId }
   const q = (m: boolean) => ({
     queryKey: ["collab", orgId, "patches", goalId ?? "all", m] as const,
@@ -301,22 +397,29 @@ export function CollabApprovalPanel({
       d: "approved" | "rejected"
       r?: string | null
       allowElastic?: boolean
+      idempotencyKey: string
     }) =>
       S.decideCollabPatch({
         path: { ...path, patch_id: v.id },
+        headers: { "Idempotency-Key": v.idempotencyKey },
         body: {
           decision: v.d,
           reason: v.r ?? null,
           allow_elastic: Boolean(v.allowElastic),
         },
       }),
-    onSuccess: async () => {
+    onSuccess: async (_data, v) => {
+      idempotencyKeysRef.current.delete(`${v.id}:${v.d}`)
       setRejId(null)
       setReason("")
       toast.success(t("collab.decidedToast"))
       await onRefresh()
     },
     onError,
+    onSettled: () => {
+      submittingRef.current = null
+      setSubmitting(null)
+    },
   })
   const withdraw = useMutation({
     mutationFn: (id: string) =>
@@ -363,17 +466,34 @@ export function CollabApprovalPanel({
       workTitles: patchWorkTitles(p.ops, workTitles),
       personNames: baseNames,
     }
+    const busy = () => submittingRef.current !== null || decide.isPending
     const act = (d: "approved" | "rejected", r?: string | null) => {
+      if (busy()) return
+      submittingRef.current = p.id
+      setSubmitting({ id: p.id, decision: d })
+      const idempotencyKey = getOrCreateIdempotencyKey(
+        idempotencyKeysRef.current,
+        p.id,
+        d,
+      )
       withdraw.reset()
-      decide.mutate({ id: p.id, d, r, allowElastic: Boolean(p.allow_elastic) })
+      decide.mutate({
+        id: p.id,
+        d,
+        r,
+        allowElastic: Boolean(p.allow_elastic),
+        idempotencyKey,
+      })
     }
     const openRej = () => {
+      if (busy()) return
       decide.reset()
       withdraw.reset()
       setRejId(isRej ? null : p.id)
       setReason("")
     }
     const wd = () => {
+      if (busy() || withdraw.isPending) return
       decide.reset()
       withdraw.mutate(p.id)
     }
@@ -381,7 +501,17 @@ export function CollabApprovalPanel({
     const refCb = hi
       ? (el: HTMLLIElement | null) => el?.scrollIntoView?.({ block: "nearest" })
       : undefined
-    const decP = decide.isPending
+    const isCardSubmitting = submitting?.id === p.id
+    const decP = decide.isPending || submitting !== null
+    const redactedCrossDept =
+      Boolean(p.has_redacted_cross_department) ||
+      (p.approvals ?? []).some((a) => Boolean(a.is_redacted))
+    const displacedList = (p.displaced_projects ?? []).map((dp) =>
+      sanitizeDisplacedProject(dp, redactedCrossDept),
+    )
+    const safeAltList = (p.safe_alternatives ?? []).map((alt) =>
+      sanitizeSafeAlternative(alt, redactedCrossDept),
+    )
     return (
       <li
         key={p.id}
@@ -441,6 +571,68 @@ export function CollabApprovalPanel({
             )}
           </div>
         )}
+        {p.fail_reason === "over_capacity" && (
+          <p
+            data-testid={`approval-over-capacity-${p.id}`}
+            className={`${dangerBox} font-medium text-destructive`}
+          >
+            {t("collabApproval.workloadOver100Blocked")}
+          </p>
+        )}
+        {displacedList.length > 0 && (
+          <div
+            data-testid={`approval-displaced-projects-${p.id}`}
+            className={dangerBox}
+          >
+            <p className="font-semibold text-destructive">
+              {t("collabApproval.impactHeading")}
+            </p>
+            <ul className="space-y-1">
+              {displacedList.map((dp) => (
+                <li
+                  key={dp.goalId}
+                  className="flex flex-wrap items-center gap-x-2 gap-y-1"
+                >
+                  <span className="font-medium">{dp.projectName}</span>
+                  {dp.isCriticalPath && (
+                    <Badge variant="destructive">
+                      {t("collabApproval.criticalPathBadge")}
+                    </Badge>
+                  )}
+                  <span className="tabular-nums text-destructive">
+                    {dp.delayWorkdays > 0
+                      ? t("collabApproval.delayWorkdays", {
+                          days: dp.delayWorkdays,
+                        })
+                      : t("collabApproval.noDelay")}
+                  </span>
+                  {dp.goalOwnerMissing && (
+                    <Badge variant="outline">
+                      {t(
+                        dp.goalOwnerName
+                          ? "collabApproval.goalOwnerMissingNamed"
+                          : "collabApproval.goalOwnerMissing",
+                        { name: dp.goalOwnerName ?? "" },
+                      )}
+                    </Badge>
+                  )}
+                  {dp.visibleNames.length > 0 && (
+                    <span className={muted}>
+                      {t("collabApproval.affectedEmployees", {
+                        names: dp.visibleNames.join("、"),
+                      })}
+                    </span>
+                  )}
+                  {dp.showRedactedAffected && (
+                    <span className={muted}>
+                      {t("collabApproval.redactedAffectedEmployees")}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {p.allow_elastic && (
           <p className={muted}>{t("collab.elasticNotice")}</p>
         )}
@@ -496,36 +688,65 @@ export function CollabApprovalPanel({
                     ))}
                   </div>
                 )}
-                <details className="text-xs">
-                  <summary className={`cursor-pointer ${muted}`}>
-                    {t("collab.opDetailsToggle")}
-                  </summary>
+                <div
+                  data-testid={`approval-op-details-${p.id}`}
+                  className={subtleBox}
+                >
+                  <p className="font-medium text-foreground">
+                    {t("collabApproval.opDetailsHeading")}
+                  </p>
                   <ul className={`mt-1 list-disc space-y-0.5 pl-4 ${muted}`}>
                     {patchSummaryLines(p.ops, opCtx).map((l, i) => (
                       <li key={i}>{l}</li>
                     ))}
                   </ul>
-                </details>
+                </div>
               </div>
             )
           })()}
         {!!p.approvals?.length && (
-          <div className="flex flex-wrap gap-1.5">
-            {p.approvals.map((a, i) => {
-              const rb = collabLabel(a.approval_role)
-              const red = a.is_redacted || a.decision === "not_reached"
-              const sub = a.subject_employee_name
-              const role =
-                !red && sub
-                  ? t("collab.approvalRoleFor", { role: rb, name: sub })
-                  : rb
-              const status = approvalDecisionLabel(a.decision, a.is_redacted)
-              return (
-                <Badge key={a.id ?? i} variant="secondary">
-                  {t("collab.approvalLine", { role, status })}
-                </Badge>
-              )
-            })}
+          <div data-testid={`approval-chain-${p.id}`} className={subtleBox}>
+            <p className="font-medium text-foreground">
+              {t("collabApproval.approvalChainHeading")}
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {p.approvals.map((a, i) => {
+                const rb = collabLabel(a.approval_role)
+                const red =
+                  Boolean(a.is_redacted) || a.decision === "not_reached"
+                const sub = a.subject_employee_name
+                const role =
+                  !red && sub
+                    ? t("collab.approvalRoleFor", { role: rb, name: sub })
+                    : rb
+                const status = approvalDecisionLabel(a.decision, a.is_redacted)
+                return (
+                  <Badge key={a.id ?? i} variant="secondary">
+                    {t("collab.approvalLine", { role, status })}
+                  </Badge>
+                )
+              })}
+            </div>
+            {redactedCrossDept && (
+              <p className={muted}>{t("collabApproval.redactedChainHint")}</p>
+            )}
+          </div>
+        )}
+        {safeAltList.length > 0 && (
+          <div
+            data-testid={`approval-safe-alternatives-${p.id}`}
+            className={`${box} border-emerald-500/40 bg-emerald-500/5`}
+          >
+            <p className="font-medium text-emerald-800 dark:text-emerald-200">
+              {t("collabApproval.safeAlternativesHeading")}
+            </p>
+            <ul className="list-disc space-y-0.5 pl-4">
+              {safeAltList.map((alt, idx) => (
+                <li key={idx}>
+                  {formatSafeAltLine(alt, (k, v) => (v ? t(k, v) : t(k)))}
+                </li>
+              ))}
+            </ul>
           </div>
         )}
         {reasons.map((e, i) => (
@@ -533,13 +754,54 @@ export function CollabApprovalPanel({
             {t(e.key, { reason: e.reason })}
           </p>
         ))}
+        {isCardSubmitting && (
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid={`approval-submitting-${p.id}`}
+            className={`${box} border-primary/30 bg-primary/5`}
+          >
+            <div className="flex items-center gap-2 font-medium">
+              <Loader2 className="size-3.5 animate-spin text-primary" />
+              {t("collabApproval.submittingTitle")}
+            </div>
+            <div className="h-1 w-full overflow-hidden rounded-full bg-primary/15">
+              <div className="h-full w-2/5 animate-pulse rounded-full bg-primary" />
+            </div>
+            <p className={muted}>{t("collabApproval.submittingEta")}</p>
+          </div>
+        )}
         {(canAct || canW) && (
           <div className="flex flex-wrap gap-2">
             {canAct &&
-              b(t("collab.approveBtn"), () => act("approved"), undefined, decP)}
-            {canAct && b(t("collab.rejectBtn"), openRej, "outline", decP)}
+              b(
+                t(
+                  isCardSubmitting && submitting?.decision === "approved"
+                    ? "collabApproval.approvingBtn"
+                    : "collab.approveBtn",
+                ),
+                () => act("approved"),
+                undefined,
+                decP,
+              )}
+            {canAct &&
+              b(
+                t(
+                  isCardSubmitting && submitting?.decision === "rejected"
+                    ? "collabApproval.rejectingBtn"
+                    : "collab.rejectBtn",
+                ),
+                openRej,
+                "outline",
+                decP,
+              )}
             {canW &&
-              b(t("collab.withdrawBtn"), wd, "ghost", withdraw.isPending)}
+              b(
+                t("collab.withdrawBtn"),
+                wd,
+                "ghost",
+                withdraw.isPending || decP,
+              )}
           </div>
         )}
         {isRej && (
