@@ -15,7 +15,7 @@ test.beforeEach(async ({ page }) => {
 
 const groups = [
   {
-    space: "组织",
+    space: "企业管理",
     path: "/admin/rules",
     tabs: [
       ["dictionary", "能力词典"],
@@ -25,7 +25,7 @@ const groups = [
     ],
   },
   {
-    space: "设置",
+    space: "企业管理",
     path: "/admin/data-ai",
     tabs: [
       ["sources", "数据来源"],

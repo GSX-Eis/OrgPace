@@ -276,7 +276,10 @@ test("employee lands on own profile and cannot read a colleague", async ({
   const [manager] = await memberships.json()
   await logInUser(page, "employee.platform@demo.example.com", password)
   await expect(page).toHaveURL("/assistant")
-  await page.getByRole("link", { name: "日常工作台", exact: true }).click()
+  await page
+    .getByRole("navigation", { name: "空间导航" })
+    .getByRole("link", { name: "我的画像", exact: true })
+    .click()
   await expect(page).toHaveURL(/\/employees\/[^/]+$/)
   await expect(
     page.getByRole("heading", { name: "张伟", exact: true }),
@@ -353,7 +356,11 @@ test("organization switch updates navigation and scopes requests", async ({
   await page.getByRole("combobox", { name: "切换企业" }).click()
   await page.getByRole("option", { name: "测试组织 2" }).click()
   await expect(page).toHaveURL("/assistant")
-  await page.getByRole("link", { name: "日常工作台", exact: true }).click()
+  const ownProfile = page
+    .getByRole("navigation", { name: "空间导航" })
+    .getByRole("link", { name: "我的画像", exact: true })
+  await expect(ownProfile).toHaveAttribute("href", "/employees/own-employee")
+  await ownProfile.click()
   await expect(page).toHaveURL(/\/employees\/own-employee$/)
   await expect(page.getByText("未找到该员工或你没有权限查看")).toBeVisible()
   await expect(
