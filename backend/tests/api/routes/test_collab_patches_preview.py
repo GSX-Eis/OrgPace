@@ -25,7 +25,7 @@ from app.domains.bot import collab_tools, core, store
 from app.domains.bot.models import BotMessage, BotSession
 from app.domains.capability import models as capm
 from app.domains.capacity import models as cap
-from app.domains.collab import commit_gate, outputs, patch_codec, queries
+from app.domains.collab import commit_gate, outputs, queries
 from app.domains.collab import models as cm
 from app.domains.collab.policy import CollabForbidden
 from app.domains.evidence import models as em
@@ -2251,13 +2251,22 @@ def test_external_gate_resolves_real_same_goal_group_nere2750(
         return pv, replace(diff, goal_impacts=(*diff.goal_impacts, gi)), bh, after
 
     monkeypatch.setattr(commit_gate, "preview_patch_group_with_impact", _delayed)
-    prs = [
-        cm.CollabPatch(
-            id=u(), org_id=env.oid, goal_id=env.gid, proposed_by_user_id=adm_u
+    pk: dict[str, Any] = {
+        "org_id": env.oid,
+        "goal_id": env.gid,
+        "kind": cm.PatchKind.PROPOSE,
+    }
+    prs = [cm.CollabPatch(id=u(), proposed_by_user_id=adm_u, **pk) for _ in range(2)]
+    pts = [
+        sc.GraphPatch(
+            ops=(
+                sc.UpsertCommitment(
+                    sc.CommitmentEdge(str(u()), str(ea), str(env.w2), 10, W2, W2_E)
+                ),
+            )
         )
-        for _ in range(2)
+        for _ in prs
     ]
-    pts = [patch_codec.decode_patch([_cm(ea, env.w2, 10)]) for _ in prs]
     gate = commit_gate._enforce_external_goal_owner_gate
     if delay:
         with pytest.raises(commit_gate.PatchValidationFailed) as ei:

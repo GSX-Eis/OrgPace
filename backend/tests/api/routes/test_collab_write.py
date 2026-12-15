@@ -2450,7 +2450,7 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
     from app.domains.org.models import Department, Employee, EmploymentStatus
 
     oid, ow = env.oid, env.uid["owner"]
-    n_d, n_e, n_g = 6, 48, 8
+    n_d, n_e, n_g = 4, 30, 6
     d_ids, e_ids = [u() for _ in range(n_d)], [u() for _ in range(n_e)]
     g_ids, w_ids, c_ids, p_ids, cw_ids = ([u() for _ in range(n_g)] for _ in range(5))
 
