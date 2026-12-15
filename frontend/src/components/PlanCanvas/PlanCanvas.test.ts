@@ -340,15 +340,15 @@ previewData = { ...previewData, can_publish: true, blocked_over_100: false, bloc
 byId(renderModal(), "publish-plan-sprint-checkbox").props.onChange({ target: { checked: true } });
 equal(byId(renderModal(), "publish-plan-submit-btn").props.disabled, true);
 byId(renderModal(), "publish-plan-sprint-checkbox").props.onChange({ target: { checked: false } });
-previewData = { ...previewData, invitations: previewData.invitations.map((it) => ({ ...it, blocked_over_100: false })), can_publish: true, blocked_over_100: false, blocking_reasons: [] };
-equal(byId(renderModal(), "publish-plan-submit-btn").props.disabled, true);
+// Blocker 1: elastic quota requires both checkbox AND non-empty reason
+previewData = { ...previewData, invitations: previewData.invitations.map((it) => ({ ...it, needs_sprint_quota: true, blocked_over_100: false })), can_publish: true, blocked_over_100: false, has_sprint_quota: true, needs_elastic_confirm: false, blocking_reasons: [] };
 byId(renderModal(), "publish-plan-sprint-checkbox").props.onChange({ target: { checked: true } });
-previewData = { ...previewData, needs_elastic_confirm: false, has_sprint_quota: true, can_publish: true };
-equal(Boolean(byId(tree = renderModal(), "publish-plan-sprint-checkbox")) && byId(tree, "publish-plan-sprint-checkbox").props.checked, true);
-byId(tree, "publish-plan-sprint-checkbox").props.onChange({ target: { checked: false } });
+equal(byId(renderModal(), "publish-plan-submit-btn").props.disabled, true);
+byId(renderModal(), "publish-plan-sprint-checkbox").props.onChange({ target: { checked: false } });
 previewData = { ...previewData, needs_elastic_confirm: true, has_sprint_quota: true, can_publish: true };
 equal(byId(renderModal(), "publish-plan-submit-btn").props.disabled, true);
 byId(renderModal(), "publish-plan-sprint-checkbox").props.onChange({ target: { checked: true } });
+byId(renderModal(), "publish-plan-elastic-reason").props.onChange({ target: { value: "保障关键里程碑交付" } });
 byId(renderModal(), "publish-mode-all-or-nothing").props.onChange();
 equal(byId(tree = renderModal(), "publish-plan-submit-btn").props.disabled, false);
 await byId(tree, "publish-plan-submit-btn").props.onClick();
@@ -646,7 +646,8 @@ const getF = (k) => { let f = fiberMap.get(k); if (!f) { f = { s: [], r: [], si:
 mock.module("react", () => ({ ...R, useId: () => "ov-id", useEffect: () => {}, useLayoutEffect: () => {}, useInsertionEffect: () => {}, useContext: (c) => c?._currentValue, useMemo: (fn) => fn(), useCallback: (fn) => fn, useSyncExternalStore: (_s, g) => g(), useRef: (init) => { const f = getF(curKey); return (f.r[f.ri++] ??= { current: init }); }, useState: (init) => { const f = getF(curKey), i = f.si++; if (!(i in f.s)) f.s[i] = typeof init === "function" ? init() : init; return [f.s[i], (v) => { f.s[i] = typeof v === "function" ? v(f.s[i]) : v; }]; } }));
 const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
-mock.module("@tanstack/react-router", () => ({ Link: (p) => R.createElement("a", p, p.children), useLocation: () => ({ pathname: "/plan", search: {} }), useNavigate: () => () => {} }));
+let pathname = "/plan", search = {};
+mock.module("@tanstack/react-router", () => ({ Link: (p) => R.createElement("a", p, p.children), useLocation: () => ({ pathname, search }), useNavigate: () => () => {} }));
 mock.module("@/hooks/useAuth", () => ({ default: () => ({ user: { id: "u1" } }) }));
 const schedData = {
   visibility_mode: "department_scoped",
@@ -754,10 +755,24 @@ for (const query of [["collab", "o1", "patches", "all", true], ["collab", "o1", 
 }
 
 const navBefore = useWorkspaceNavigation();
-equal(Boolean(navBefore.destinations.onboarding) && navBefore.destinations.plan?.to === "/plan", true);
-deepEqual(navBefore.groups[0].items.map((i) => i.title), ["项目计划", "排期总览"]);
+equal(Boolean(navBefore.destinations.onboarding) && navBefore.destinations.org?.to === "/employees", true);
+deepEqual(navBefore.groups[0].items.map((i) => i.title), ["项目计划", "排期总览", "团队负荷"]);
 equal(navBefore.destinations.admin.to, "/admin/rules");
 equal(navBefore.destinations.settings.to, "/settings");
+// Blocker 2 & 3: personal vs workbench space separation + /capacity pageTitle
+pathname = "/capacity"; search = {};
+for (const [locale, expected] of [["zh-CN", "负荷"], ["en", "Workload"]]) {
+  await i18n.changeLanguage(locale);
+  equal(useWorkspaceNavigation().pageTitle, expected);
+}
+await i18n.changeLanguage("zh-CN");
+search = { tab: "mine" };
+const navMine = useWorkspaceNavigation();
+equal(navMine.space, "collab");
+equal(navMine.groups[0].items.some((i) => i.title === "我的画像") && navMine.groups[0].items.some((i) => i.title === "我的负荷"), true);
+search = { tab: "team" };
+equal(useWorkspaceNavigation().space, "org");
+pathname = "/plan"; search = {};
 setupDone = true;
 const navAfter = useWorkspaceNavigation();
 equal(navAfter.destinations.onboarding, undefined);

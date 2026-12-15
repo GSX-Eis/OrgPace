@@ -136,6 +136,16 @@ test("WorkloadRingBadge encodes 70%, 100%, 105%, hold=20%, and unconfirmed state
       for (const s of mustNotHave)
         equal(html.includes(s), false, `unexpected ${s}`)
     }
+    const previewHtml = renderToStaticMarkup(
+      createElement(WorkloadRingBadge, {
+        percent: 40,
+        loadState: "unconfirmed",
+        previewLabel: "→ 预览 40%",
+      }),
+    )
+    equal(previewHtml.includes("#0d9488"), true)
+    equal(previewHtml.includes(">40%</span>"), true)
+    equal(previewHtml.includes("→ 预览 40%"), true)
   } finally {
     await i18n.changeLanguage(prev)
   }

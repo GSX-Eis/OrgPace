@@ -69,10 +69,15 @@ export function WorkloadRingBadge({
     percent != null && !Number.isNaN(percent) ? Math.round(percent) : null
   const hold = holdPercent > 0 ? Math.round(holdPercent) : 0
   const hasHold = hold > 0 && state !== "over_limit" && state !== "unconfirmed"
-  const [stroke, tone, labelKey] = VISUALS[hasHold ? "hold" : state]
-  const dashed = hasHold || state === "unconfirmed"
+  const isPreviewWithPct =
+    state === "unconfirmed" &&
+    Boolean(previewLabel || appliedLabel) &&
+    pct != null
+  const ringState = isPreviewWithPct ? resolveWorkloadRingState(pct) : state
+  const [stroke, tone, labelKey] = VISUALS[hasHold ? "hold" : ringState]
+  const dashed = hasHold || (state === "unconfirmed" && !isPreviewWithPct)
   const ratio =
-    state === "over_limit" ? 1 : Math.max(0, Math.min(100, pct ?? 0)) / 100
+    ringState === "over_limit" ? 1 : Math.max(0, Math.min(100, pct ?? 0)) / 100
   const base = pct != null ? Math.max(0, pct - hold) : 0
   const label =
     previewLabel ??
@@ -103,14 +108,18 @@ export function WorkloadRingBadge({
           <circle
             {...RING}
             stroke={stroke}
-            strokeWidth={state === "unconfirmed" ? "3" : "3.5"}
+            strokeWidth={
+              state === "unconfirmed" && !isPreviewWithPct ? "3" : "3.5"
+            }
             strokeLinecap={dashed ? "butt" : "round"}
             strokeDasharray={dashed ? "4 2" : `${CIRC}`}
             strokeDashoffset={dashed ? undefined : CIRC * (1 - ratio)}
           />
         </svg>
         <span className="absolute text-[11px] font-semibold tabular-nums leading-none text-foreground">
-          {state === "unconfirmed" || pct == null ? "—" : `${pct}%`}
+          {pct == null || (state === "unconfirmed" && !isPreviewWithPct)
+            ? "—"
+            : `${pct}%`}
         </span>
       </div>
       <span

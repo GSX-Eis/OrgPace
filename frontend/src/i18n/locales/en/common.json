@@ -37,8 +37,8 @@
   "nav": {
     "spaces": {
       "onboarding": "Launch",
-      "collab": "Collab",
-      "org": "Workspace",
+      "collab": "Mine",
+      "org": "Workbench",
       "plan": "Plan",
       "admin": "Admin",
       "settings": "Settings"

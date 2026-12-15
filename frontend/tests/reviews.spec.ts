@@ -490,7 +490,7 @@ for (const reviewer of ["manager", "admin", "delegate"]) {
     }
     if (reviewer === "admin") {
       await page.setViewportSize({ width: 1280, height: 900 })
-      await page.getByRole("link", { name: "企业", exact: true }).click()
+      await page.getByRole("link", { name: "日常工作台", exact: true }).click()
       await page.getByRole("link", { name: "员工", exact: true }).click()
       await page.getByRole("link", { name: "合成员工", exact: true }).click()
       await page.getByRole("tab", { name: "证据与历史", exact: true }).click()

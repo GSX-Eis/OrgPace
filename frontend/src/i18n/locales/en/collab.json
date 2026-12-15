@@ -18,6 +18,8 @@
     "noInvitees": "No invitations to send (ready to publish as open work items)",
     "unassignedWarning": "{{count}} work item(s) still need people. You can send anyway and assign them later.",
     "sprintConfirmLabel": "Confirm using elastic quota (71%–100% load) for selected employees",
+    "elasticReasonLabel": "Elastic quota reason",
+    "elasticReasonPlaceholder": "Enter business reason for using elastic quota (required)",
     "rejectionModeLabel": "What happens if someone declines?",
     "modeVacateOne": "Keep the spot open and continue with the rest (Recommended)",
     "modeAllOrNothing": "Require everyone's agreement before the project starts",

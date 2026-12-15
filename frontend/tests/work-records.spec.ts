@@ -269,11 +269,11 @@ test("admin can search and load more employees and sync batches beyond first pag
 
   // Employee picker: load more + keyword search
   await page.getByRole("button", { name: "员工筛选", exact: true }).click()
-  const empDialog = page.getByRole("dialog", { name: "选择筛选人员" })
+  const empDialog = page.getByRole("dialog", { name: "选择筛选员工" })
   await expect(empDialog.getByText("共 105 条")).toBeVisible()
   await empDialog.getByRole("button", { name: "加载更多", exact: true }).click()
   await empDialog
-    .getByRole("textbox", { name: "搜索人员姓名、工号或账号" })
+    .getByRole("textbox", { name: "搜索员工姓名、工号或账号" })
     .fill("第一百零五")
   await empDialog
     .getByRole("button", { name: "第一百零五号员工（EMP-105）" })

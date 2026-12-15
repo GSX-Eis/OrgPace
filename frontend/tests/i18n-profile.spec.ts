@@ -372,9 +372,9 @@ test("profile, people, org-chart, reviews, and inbox render complete English UI"
     page.getByRole("heading", { name: "Department Common Capabilities" }),
   ).toBeVisible()
   await expectEnglishCopy(page.locator("main"))
-  await page.getByRole("button", { name: "Members", exact: true }).click()
+  await page.getByRole("button", { name: "Employees", exact: true }).click()
   await expect(
-    page.getByRole("region", { name: "Department members" }),
+    page.getByRole("region", { name: "Department employees" }),
   ).toBeVisible()
   await expectEnglishCopy(page.locator("main"))
 

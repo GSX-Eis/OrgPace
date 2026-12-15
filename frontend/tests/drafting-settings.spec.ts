@@ -34,7 +34,9 @@ test("drafting settings and personal choice persist with role boundaries", async
   })
   await logInUser(employeePage, "employee.platform@demo.example.com", password)
   await expect(employeePage).toHaveURL("/assistant")
-  await employeePage.getByRole("link", { name: "企业", exact: true }).click()
+  await employeePage
+    .getByRole("link", { name: "我的画像", exact: true })
+    .click()
   const employeeProfileUrl = new URL(employeePage.url()).pathname
   await employeePage.goto("/settings")
   await employeePage

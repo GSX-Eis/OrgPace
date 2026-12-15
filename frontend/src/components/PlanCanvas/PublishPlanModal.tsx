@@ -150,9 +150,11 @@ export function PublishPlanModal({
   const { t } = useTranslation()
   const qc = useQueryClient()
   const [allowElastic, setAllowElastic] = useState(false)
+  const [elasticReason, setElasticReason] = useState("")
   const [mode, setMode] = useState<"vacate_one" | "all_or_nothing" | null>(null)
   const reset = () => {
     setAllowElastic(false)
+    setElasticReason("")
     setMode(null)
   }
 
@@ -202,17 +204,25 @@ export function PublishPlanModal({
   const invs = pv?.invitations ?? [],
     gaps = pv?.unassigned_works ?? [],
     blks = pv?.blocking_reasons ?? []
+  const normalizeCopy = (s: string) =>
+    s
+      .replace(/(?<!生)成员|人员|同事/g, "员工")
+      .replace(/超载|排期冲突/g, "超负荷")
+      .replace(/冲刺额度|动用弹性|弹性空间/g, "赶工额度")
+      .replace(/暂留/g, "预占")
   const hasOver100 = Boolean(
     pv?.blocked_over_100 || invs.some((it) => Boolean(it.blocked_over_100)),
   )
   const needsElasticConfirm = Boolean(
     pv?.needs_elastic_confirm ||
+      pv?.has_sprint_quota ||
       invs.some((it) => Boolean(it.needs_sprint_quota && !it.blocked_over_100)),
   )
   const canSend = Boolean(
     pv?.can_publish &&
       !hasOver100 &&
-      (!needsElasticConfirm || allowElastic) &&
+      (!needsElasticConfirm ||
+        (allowElastic && elasticReason.trim().length > 0)) &&
       !pubMut.isPending,
   )
 
@@ -253,7 +263,7 @@ export function PublishPlanModal({
                     {t("collab.publishModal.blockedBannerTitle")}
                   </div>
                   {blks.map((r, i) => (
-                    <div key={i}>{r}</div>
+                    <div key={i}>{normalizeCopy(r)}</div>
                   ))}
                   {hasOver100 && blks.length === 0 && (
                     <div>{t("collab.publishModal.over100BlockedReason")}</div>
@@ -305,22 +315,33 @@ export function PublishPlanModal({
                 </ul>
               </div>
             )}
-            {(pv.needs_elastic_confirm ||
-              pv.has_sprint_quota ||
-              allowElastic) && (
-              <label
-                data-testid="publish-plan-sprint-confirm-label"
-                className="flex cursor-pointer items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs"
-              >
+            {(needsElasticConfirm || allowElastic) && (
+              <div className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs">
+                <label
+                  data-testid="publish-plan-sprint-confirm-label"
+                  className="flex cursor-pointer items-start gap-2"
+                >
+                  <input
+                    type="checkbox"
+                    data-testid="publish-plan-sprint-checkbox"
+                    checked={allowElastic}
+                    onChange={(e) => setAllowElastic(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>{t("collab.publishModal.sprintConfirmLabel")}</span>
+                </label>
                 <input
-                  type="checkbox"
-                  data-testid="publish-plan-sprint-checkbox"
-                  checked={allowElastic}
-                  onChange={(e) => setAllowElastic(e.target.checked)}
-                  className="mt-0.5"
+                  type="text"
+                  data-testid="publish-plan-elastic-reason"
+                  aria-label={t("collab.publishModal.elasticReasonLabel")}
+                  placeholder={t(
+                    "collab.publishModal.elasticReasonPlaceholder",
+                  )}
+                  value={elasticReason}
+                  onChange={(e) => setElasticReason(e.target.value)}
+                  className="w-full rounded-md border border-amber-500/40 bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground"
                 />
-                <span>{t("collab.publishModal.sprintConfirmLabel")}</span>
-              </label>
+              </div>
             )}
             <div className={BX.mode}>
               <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">

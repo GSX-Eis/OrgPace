@@ -129,7 +129,7 @@ test("profile preview shows the current approval rule and exempt changes publish
     "质量",
   )
   await open(page, "A", "/assistant")
-  await page.getByRole("link", { name: "企业", exact: true }).click()
+  await page.getByRole("link", { name: "我的画像", exact: true }).click()
   await page.getByRole("button", { name: "添加能力", exact: true }).click()
   const editor = page.getByRole("dialog")
   await editor.getByRole("button", { name: "合成交付", exact: true }).click()

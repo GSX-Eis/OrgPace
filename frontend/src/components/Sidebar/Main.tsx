@@ -1,7 +1,6 @@
 import { Link } from "@tanstack/react-router"
 import {
   Building2,
-  CalendarRange,
   MessagesSquare,
   Network,
   Rocket,
@@ -15,7 +14,6 @@ const icons = {
   onboarding: Rocket,
   collab: MessagesSquare,
   org: Network,
-  plan: CalendarRange,
   admin: Building2,
   settings: Settings,
 }

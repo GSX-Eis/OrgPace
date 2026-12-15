@@ -47,7 +47,6 @@ export const spaceTitleKeys = {
   onboarding: "common.nav.spaces.onboarding",
   collab: "common.nav.spaces.collab",
   org: "common.nav.spaces.org",
-  plan: "common.nav.spaces.plan",
   admin: "common.nav.spaces.admin",
   settings: "common.nav.spaces.settings",
 } as const
@@ -158,13 +157,6 @@ export function useWorkspaceNavigation() {
                 },
               ]
             : []),
-        ],
-      },
-    ],
-    org: [
-      {
-        title: t("common.nav.groups.membersAndOrg"),
-        items: [
           ...(ownProfile
             ? [
                 {
@@ -174,8 +166,36 @@ export function useWorkspaceNavigation() {
                 },
               ]
             : []),
-          ...(managesEmployees
-            ? [
+          ...(canPlan && employeeId ? [myLoad] : []),
+        ],
+      },
+    ],
+    org: [
+      ...(canPlan
+        ? [
+            {
+              title: t("common.nav.groups.goalsAndSchedule"),
+              items: [
+                {
+                  title: t("common.nav.items.goals"),
+                  icon: Target,
+                  to: "/plan",
+                },
+                {
+                  title: t("common.nav.items.schedule"),
+                  icon: ChartGantt,
+                  to: "/plan/schedule",
+                },
+                ...(managesEmployees ? [teamLoad] : []),
+              ],
+            },
+          ]
+        : []),
+      ...(managesEmployees
+        ? [
+            {
+              title: t("common.nav.groups.membersAndOrg"),
+              items: [
                 {
                   title: isAdmin
                     ? t("common.nav.items.employees")
@@ -188,37 +208,11 @@ export function useWorkspaceNavigation() {
                   icon: Network,
                   to: "/org-chart",
                 },
-              ]
-            : []),
-        ],
-      },
+              ],
+            },
+          ]
+        : []),
     ],
-    plan: canPlan
-      ? [
-          {
-            title: t("common.nav.groups.goalsAndSchedule"),
-            items: [
-              {
-                title: t("common.nav.items.goals"),
-                icon: Target,
-                to: "/plan",
-              },
-              {
-                title: t("common.nav.items.schedule"),
-                icon: ChartGantt,
-                to: "/plan/schedule",
-              },
-            ],
-          },
-          {
-            title: t("common.nav.groups.workload"),
-            items: [
-              ...(employeeId ? [myLoad] : []),
-              ...(managesEmployees ? [teamLoad] : []),
-            ],
-          },
-        ]
-      : [],
     admin: [
       {
         title: t("common.nav.groups.capabilitiesAndRules"),
@@ -326,7 +320,10 @@ export function useWorkspaceNavigation() {
     path === "/" ||
     isAssistant ||
     path === "/inbox" ||
-    /^\/reviews(?:\/|$)/.test(path)
+    /^\/reviews(?:\/|$)/.test(path) ||
+    (ownProfile && path === ownProfile) ||
+    (path === "/capacity" &&
+      (search.tab === "mine" || (!search.tab && Boolean(employeeId))))
   ) {
     space = "collab"
   } else if (
@@ -336,7 +333,7 @@ export function useWorkspaceNavigation() {
     path === "/collab" ||
     path.startsWith("/collab/")
   ) {
-    space = "plan"
+    space = "org"
   } else if (
     ["/admin/rules", "/admin/data-ai", "/admin/audit", "/onboarding"].includes(
       path,
@@ -373,22 +370,22 @@ export function useWorkspaceNavigation() {
     ) ?? candidates[0]
 
   const pageTitle =
-    active?.title ??
-    (path.startsWith("/employees/")
-      ? t("common.nav.titles.employeeDetail")
-      : path === "/capacity"
-        ? t("common.nav.titles.capacityAndWorkload")
-        : path === "/plan/schedule" ||
-            path === "/collab" ||
-            path.startsWith("/collab/")
-          ? t("common.nav.items.schedule")
-          : path === "/plan" || path.startsWith("/plan/")
-            ? t("common.nav.items.goals")
-            : path === "/find-people"
-              ? t("common.nav.titles.findPeople")
-              : path === "/oauth/consent"
-                ? t("common.nav.titles.oauthConsent")
-                : undefined)
+    path === "/capacity"
+      ? t("common.nav.titles.capacityAndWorkload")
+      : (active?.title ??
+        (path.startsWith("/employees/")
+          ? t("common.nav.titles.employeeDetail")
+          : path === "/plan/schedule" ||
+              path === "/collab" ||
+              path.startsWith("/collab/")
+            ? t("common.nav.items.schedule")
+            : path === "/plan" || path.startsWith("/plan/")
+              ? t("common.nav.items.goals")
+              : path === "/find-people"
+                ? t("common.nav.titles.findPeople")
+                : path === "/oauth/consent"
+                  ? t("common.nav.titles.oauthConsent")
+                  : undefined))
 
   return {
     space,
@@ -414,12 +411,11 @@ export function useWorkspaceNavigation() {
               to: org ? "/inbox" : "/reviews",
               badge: unread + pending,
             },
-      org: ownProfile
-        ? { to: ownProfile }
-        : managesEmployees
-          ? { to: "/employees" }
+      org: managesEmployees
+        ? { to: "/employees" }
+        : canPlan
+          ? { to: "/plan" }
           : undefined,
-      plan: canPlan ? { to: "/plan" } : undefined,
       admin: { to: "/admin/rules", search: { tab: "dictionary" } },
       settings: { to: "/settings" },
     },

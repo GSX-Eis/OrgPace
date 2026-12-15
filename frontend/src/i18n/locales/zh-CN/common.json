@@ -37,8 +37,8 @@
   "nav": {
     "spaces": {
       "onboarding": "启动",
-      "collab": "协同",
-      "org": "企业",
+      "collab": "我的",
+      "org": "日常工作台",
       "plan": "计划",
       "admin": "企业管理",
       "settings": "个人设置"

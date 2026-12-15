@@ -4,7 +4,7 @@ import { configureModel, expect, test } from "./utils/model"
 
 test.use({ storageState: { cookies: [], origins: [] } })
 test.describe.configure({ mode: "serial" })
-const invalidLink = "初始化链接无效或已过期，请联系部署人员重新获取。"
+const invalidLink = "初始化链接无效或已过期，请联系部署员工重新获取。"
 
 async function fillSetup(page: Page) {
   await page.getByLabel("企业名称", { exact: true }).fill("合成测试医院")
@@ -142,7 +142,7 @@ test("model re-edit clears stale test pass and governance capacity toggles works
   await expect(
     page
       .getByTestId("app-rail")
-      .getByRole("link", { name: "计划", exact: true }),
+      .getByRole("link", { name: "日常工作台", exact: true }),
   ).toBeVisible()
   await page
     .getByTestId("app-rail")

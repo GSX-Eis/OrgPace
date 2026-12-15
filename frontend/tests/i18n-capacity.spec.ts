@@ -308,7 +308,7 @@ test("capacity settings, forecast policies, team workload, my workload, legacy t
 
   // Manager: Team Workload Gantt, legend, toolbar layout, drawers, borrows disabled, mobile view
   await fixture.open(fixture.tokens.get("M")!, "/capacity?tab=team")
-  await expect(page).toHaveTitle("Plan - OrgPace")
+  await expect(page).toHaveTitle("Workload - OrgPace")
   const gantt = page.getByRole("table", {
     name: "Team workload, sorted by department and name",
   })

@@ -117,7 +117,7 @@ for (const size of [
       page.getByRole("navigation", { name: "面包屑" }),
     ).toContainText(entries[1].preview)
     const node = await rail.elementHandle()
-    await rail.getByRole("link", { name: "企业", exact: true }).click()
+    await rail.getByRole("link", { name: "日常工作台", exact: true }).click()
     await spacePanel.getByRole("link", { name: "员工", exact: true }).click()
     await expect(
       page.getByRole("heading", { name: "员工", exact: true }),
@@ -134,7 +134,7 @@ for (const size of [
           "../../docs/screenshots/m4.2/admin-rail-people.png",
         ),
       })
-    await page.getByRole("link", { name: /^协同/ }).click()
+    await page.getByRole("link", { name: /^我的/ }).click()
     await sidebar
       .getByRole("link", { name: entries[0].preview, exact: true })
       .click()
@@ -398,7 +398,6 @@ test("employees have assistant navigation without a floating bot", async ({
   const spacePanel = page.getByRole("navigation", { name: "空间导航" })
   await expect(spacePanel.getByRole("link", { name: /^收件箱/ })).toBeVisible()
   await expect(spacePanel.getByRole("link", { name: "AI 助手" })).toBeVisible()
-  await rail.getByRole("link", { name: "企业", exact: true }).click()
   await expect(
     spacePanel.getByRole("link", { name: "我的画像", exact: true }),
   ).toBeVisible()

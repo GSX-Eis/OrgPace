@@ -152,7 +152,7 @@ for (const trigger of ["focus", "operation", "query"] as const) {
       { token, orgId: admin.org_id },
     )
     await page.goto("/capacity")
-    const menu = page.getByRole("link", { name: "计划", exact: true })
+    const menu = page.getByRole("link", { name: "我的负荷", exact: true })
     await expect(menu).toBeVisible()
     const adjustment = page.getByRole("dialog", { name: "申请调整" })
     const openAdjustment = async () => {

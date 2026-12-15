@@ -104,9 +104,6 @@ export function AppSidebar({
             {destinations.org && (
               <Main space="org" active={space} {...destinations.org} />
             )}
-            {destinations.plan && (
-              <Main space="plan" active={space} {...destinations.plan} />
-            )}
           </nav>
         )}
       </SidebarContent>

@@ -18,6 +18,8 @@
     "noInvitees": "当前没有待发送的邀请（可直接确认发布无指派计划）",
     "unassignedWarning": "还有 {{count}} 项工作暂未找到人，不影响发出：你可以先发出，后续再在工作卡片上点「＋ 缺人」",
     "sprintConfirmLabel": "我已确认部分员工在 71%–100% 负荷区间，使用赶工额度发出",
+    "elasticReasonLabel": "赶工额度使用理由",
+    "elasticReasonPlaceholder": "请填写动用赶工额度的业务理由（必填）",
     "rejectionModeLabel": "如果有人拒绝怎么处理？",
     "modeVacateOne": "先腾出空位，其余员工和阶段照常启动（推荐）",
     "modeAllOrNothing": "必须全部员工都同意后项目才正式开始",

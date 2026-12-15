@@ -269,7 +269,7 @@ test("我的画像：助手与表单提交后即时刷新、待审批卡权限�
 
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("link", { name: /^协同/ })
+    .getByRole("link", { name: /^我的/ })
     .click()
   await expect(page).toHaveURL(/\/assistant/)
   await page.route("**/bot/sessions/*/turns?*", (route) =>
