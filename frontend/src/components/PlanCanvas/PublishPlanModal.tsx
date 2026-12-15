@@ -206,10 +206,10 @@ export function PublishPlanModal({
     blks = pv?.blocking_reasons ?? []
   const normalizeCopy = (s: string) =>
     s
-      .replace(/(?<!生)成员|人员|同事/g, "员工")
-      .replace(/超载|排期冲突/g, "超负荷")
-      .replace(/冲刺额度|动用弹性|弹性空间/g, "赶工额度")
-      .replace(/暂留/g, "预占")
+      .replace(/(?<!生)成员|人员|同事/g, t("common.nav.items.employees"))
+      .replace(/超载|排期冲突/g, t("capacity.gantt.overloadLabel"))
+      .replace(/冲刺额度|动用弹性|弹性空间/g, t("capacity.ring.elastic"))
+      .replace(/暂留/g, t("capacity.ring.hold"))
   const hasOver100 = Boolean(
     pv?.blocked_over_100 || invs.some((it) => Boolean(it.blocked_over_100)),
   )
