@@ -461,7 +461,7 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
   ).toBeInViewport({ ratio: 1 })
   const crumb = page
     .getByRole("navigation", { name: "面包屑" })
-    .getByText("我的负荷", { exact: true })
+    .getByText("负荷", { exact: true })
   await expect(crumb).toBeVisible()
   await expect
     .poll(() =>

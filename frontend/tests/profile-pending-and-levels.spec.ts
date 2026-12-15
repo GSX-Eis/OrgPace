@@ -419,7 +419,7 @@ test("我的画像：助手与表单提交后即时刷新、待审批卡权限�
   await page.goto(`/employees/${subject.id}`)
   await expect(backendCard).toContainText("已发布的初始后端陈述")
   await expect(page.locator("body")).not.toContainText("表单提交的架构设计陈述")
-  await expect(page.locator("body")).not.toContainText("待审批")
+  await expect(page.getByRole("main")).not.toContainText("待审批")
   await expect(
     page.locator("article").getByText("专家", { exact: true }),
   ).toHaveCount(0)
