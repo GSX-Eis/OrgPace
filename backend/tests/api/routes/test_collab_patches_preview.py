@@ -1534,7 +1534,7 @@ def test_nere1979_query_patches_skips_missing_holder_without_shifting_group_idx(
 
 
 def test_displaced_projects_and_goal_owner_gate_nere2693(
-    env: _Env, client: TestClient
+    env: _Env, client: TestClient, db: Session
 ) -> None:
     shift_op = {
         "op": "shift_work_window",
@@ -1542,6 +1542,7 @@ def test_displaced_projects_and_goal_owner_gate_nere2693(
         "delta_days": 7,
         "shift_commitments": False,
     }
+    _mode(db, env.oid, True, "department_scoped")
     # Cross-department mgr_b under department_scoped must not see redacted goal details
     pv_red = _req(
         client,
@@ -1552,14 +1553,14 @@ def test_displaced_projects_and_goal_owner_gate_nere2693(
         json={"goal_id": str(env.gid), "ops": [shift_op]},
     )
     assert pv_red.status_code == 200 and pv_red.json()["displaced_projects"] == []
-    # Visible non-owner (emp_a) sees displaced_projects and is blocked from direct commit without goal_owner
+    # Visible non-owner (admin) sees displaced_projects and is blocked from direct commit without goal_owner
     pv = _req(
         client,
         env,
-        "emp_a",
+        "admin",
         "post",
         "/patches/preview",
-        json={"goal_id": str(env.gid), "ops": [shift_op]},
+        json={"goal_id": str(env.gid), "ops": [shift_op], "allow_elastic": True},
     )
     assert pv.status_code == 200, pv.text
     body = pv.json()
@@ -1575,7 +1576,7 @@ def test_displaced_projects_and_goal_owner_gate_nere2693(
     pr = _req(
         client,
         env,
-        "emp_a",
+        "admin",
         "post",
         "/patches",
         json={
@@ -1596,12 +1597,12 @@ def test_displaced_projects_and_goal_owner_gate_nere2693(
     bad_dec = _req(
         client,
         env,
-        "emp_a",
+        "admin",
         "post",
         f"/patches/{p_body['id']}/decide",
         json={"decision": "approved"},
     )
     assert bad_dec.status_code == 403
     # Clean up pending patch via withdraw
-    wd = _req(client, env, "emp_a", "post", f"/patches/{p_body['id']}/withdraw")
+    wd = _req(client, env, "admin", "post", f"/patches/{p_body['id']}/withdraw")
     assert wd.status_code == 200

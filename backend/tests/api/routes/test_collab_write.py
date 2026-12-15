@@ -2273,38 +2273,57 @@ def test_cb5_redacted_participant_dedups_work_and_clears_personal_fields(
 def test_decide_idempotency_key_and_subgraph_differential_nere2693(
     env: _Env, client: TestClient, db: Session
 ) -> None:
+    from sqlalchemy import insert
     from sqlmodel import col
 
     from app.domains import scheduling_core as sc_mod
     from app.domains.collab import graph_store
     from app.domains.org.models import Department, Employee, EmploymentStatus
 
-    extra_depts = [Department(org_id=env.oid, name=f"SynthDept-{i}") for i in range(18)]
-    db.add_all(extra_depts)
-    db.flush()
-    extra_emps = [
-        Employee(
-            org_id=env.oid,
-            employee_number=f"SYN-{i:04d}",
-            display_name=f"SynthEmp-{i}",
-            email=f"synth{i}@example.com",
-            department_id=extra_depts[i % 18].id,
-            employment_status=EmploymentStatus.ACTIVE,
-        )
-        for i in range(500)
-    ]
-    extra_goals = [
-        cm.CollabGoal(
-            org_id=env.oid,
-            title=f"SynthGoal-{i}",
-            target_start=W1,
-            target_end=W1_E,
-            owner_user_id=env.uid["owner"],
-            status=cm.GoalStatus.ACTIVE,
-        )
-        for i in range(40)
-    ]
-    db.add_all([*extra_emps, *extra_goals])
+    dept_ids = [u() for _ in range(18)]
+    emp_ids = [u() for _ in range(500)]
+    goal_ids = [u() for _ in range(40)]
+    db.execute(
+        insert(Department),
+        [
+            {"id": did, "org_id": env.oid, "name": f"SynthDept-{i}"}
+            for i, did in enumerate(dept_ids)
+        ],
+    )
+    db.execute(
+        insert(Employee),
+        [
+            {
+                "id": eid,
+                "org_id": env.oid,
+                "employee_number": f"SYN-{i:04d}",
+                "display_name": f"SynthEmp-{i}",
+                "email": f"synth{i}@example.com",
+                "department_id": dept_ids[i % 18],
+                "employment_status": EmploymentStatus.ACTIVE,
+            }
+            for i, eid in enumerate(emp_ids)
+        ],
+    )
+    db.execute(
+        insert(cm.CollabGoal),
+        [
+            {
+                "id": gid_i,
+                "org_id": env.oid,
+                "title": f"SynthGoal-{i}",
+                "description": "",
+                "target_start": W1,
+                "target_end": W1_E,
+                "priority": 0,
+                "owner_user_id": env.uid["owner"],
+                "origin": "web",
+                "status": cm.GoalStatus.ACTIVE,
+                "revision": 1,
+            }
+            for i, gid_i in enumerate(goal_ids)
+        ],
+    )
     db.commit()
     try:
         with _inv_goal_ctx(env, client, db) as (gid, wid, _, _, mk_patch, _):
@@ -2361,18 +2380,8 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
             )
     finally:
         db.exec(
-            cm.CollabGoal.__table__.delete().where(
-                col(cm.CollabGoal.id).in_([g.id for g in extra_goals])
-            )
+            cm.CollabGoal.__table__.delete().where(col(cm.CollabGoal.id).in_(goal_ids))
         )  # type: ignore[attr-defined]
-        db.exec(
-            Employee.__table__.delete().where(
-                col(Employee.id).in_([e.id for e in extra_emps])
-            )
-        )  # type: ignore[attr-defined]
-        db.exec(
-            Department.__table__.delete().where(
-                col(Department.id).in_([d.id for d in extra_depts])
-            )
-        )  # type: ignore[attr-defined]
+        db.exec(Employee.__table__.delete().where(col(Employee.id).in_(emp_ids)))  # type: ignore[attr-defined]
+        db.exec(Department.__table__.delete().where(col(Department.id).in_(dept_ids)))  # type: ignore[attr-defined]
         db.commit()
