@@ -2,10 +2,11 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 from sqlmodel import Session, col, select
 
 from app.authz.principal import Principal
+from app.domains.audit.rollback import register_policy_restorer
 from app.domains.audit.service import record_audit
 from app.domains.base import months_before as months_before
 from app.domains.base import utc_now
@@ -39,30 +40,39 @@ def read_update_settings(session: Session, org_id: UUID) -> UpdateSettingsPublic
     )
 
 
+_UNSET: object = object()
+
+
 def save_update_settings(
     session: Session,
     principal: Principal,
     body: UpdateSettingsInput,
     *,
     commit: bool = True,
+    next_reminder_at: datetime | None | object = _UNSET,
 ) -> UpdateSettingsPublic:
     lock_org(session, principal.org_id)
     old = read_update_settings(session, principal.org_id)
-    if body.model_dump() != old.model_dump(
-        include=set(UpdateSettingsInput.model_fields)
+    target_next = (
+        None
+        if body.reminder_schedule == "off"
+        else old.next_reminder_at
+        if body.reminder_schedule == old.reminder_schedule
+        else next_reminder_at
+        if isinstance(next_reminder_at, datetime)
+        else add_period(utc_now(), body.reminder_schedule)
+    )
+    if (
+        body.model_dump()
+        != old.model_dump(include=set(UpdateSettingsInput.model_fields))
+        or target_next != old.next_reminder_at
     ):
         setting = session.get(UpdateSetting, principal.org_id) or UpdateSetting(
             org_id=principal.org_id
         )
         setting.stale_after_months = body.stale_after_months
         setting.reminder_schedule = body.reminder_schedule
-        setting.next_reminder_at = (
-            None
-            if body.reminder_schedule == "off"
-            else add_period(utc_now(), body.reminder_schedule)
-            if body.reminder_schedule != old.reminder_schedule
-            else old.next_reminder_at
-        )
+        setting.next_reminder_at = target_next
         setting.updated_by_user_id = principal.user_id
         setting.updated_at = utc_now()
         session.add(setting)
@@ -84,3 +94,27 @@ def save_update_settings(
     else:
         session.flush()
     return read_update_settings(session, principal.org_id)
+
+
+def _restore_update_settings(
+    session: Session, principal: Principal, before: dict[str, JsonValue]
+) -> tuple[dict[str, JsonValue], dict[str, JsonValue]]:
+    keys = set(UpdateSettingsInput.model_fields) | {"next_reminder_at"}
+    previous = read_update_settings(session, principal.org_id).model_dump(
+        mode="json", include=keys
+    )
+    target = UpdateSettingsInput.model_validate(
+        {k: before[k] for k in UpdateSettingsInput.model_fields if k in before}
+    )
+    restored_next = (
+        TypeAdapter(datetime | None).validate_python(before.get("next_reminder_at"))
+        if "next_reminder_at" in before
+        else _UNSET
+    )
+    saved = save_update_settings(
+        session, principal, target, commit=False, next_reminder_at=restored_next
+    )
+    return previous, saved.model_dump(mode="json", include=keys)
+
+
+register_policy_restorer("update_settings.updated", _restore_update_settings)
