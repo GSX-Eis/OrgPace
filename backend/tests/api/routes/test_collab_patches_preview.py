@@ -1540,6 +1540,7 @@ def test_displaced_projects_and_goal_owner_gate_nere2693(
         "op": "shift_work_window",
         "work_id": str(env.w2),
         "delta_days": 7,
+        "shift_commitments": False,
     }
     # Cross-department mgr_b under department_scoped must not see redacted goal details
     pv_red = _req(
