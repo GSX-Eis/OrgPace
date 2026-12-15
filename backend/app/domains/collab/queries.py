@@ -633,12 +633,41 @@ def _setup(p: Principal, db: Session, oid: UUID | None) -> cp.VisibilityMode:
 
 
 def _people(
-    db: Session, oid: UUID
+    db: Session,
+    oid: UUID,
+    *,
+    employee_ids: Collection[UUID] | None = None,
+    user_ids: Collection[UUID] | None = None,
 ) -> tuple[dict[UUID, om.Employee], dict[UUID, om.Employee | None]]:
     E, OM = om.Employee, om.OrgMembership
-    emps = {e.id: e for e in db.exec(select(E).where(E.org_id == oid)).all()}
-    rows = db.exec(select(OM.user_id, OM.employee_id).where(OM.org_id == oid)).all()
-    return emps, {u: emps.get(e) if e else None for u, e in rows}
+    if employee_ids is None and user_ids is None:
+        emps = {e.id: e for e in db.exec(select(E).where(E.org_id == oid)).all()}
+        rows = db.exec(select(OM.user_id, OM.employee_id).where(OM.org_id == oid)).all()
+        return emps, {u: emps.get(e) if e else None for u, e in rows}
+    u_set, e_set = set(user_ids or ()), set(employee_ids or ())
+    om_rows = (
+        list(
+            db.exec(
+                select(OM.user_id, OM.employee_id).where(
+                    OM.org_id == oid, col(OM.user_id).in_(sorted(u_set))
+                )
+            ).all()
+        )
+        if u_set
+        else []
+    )
+    e_set.update(e for _, e in om_rows if e is not None)
+    emps = (
+        {
+            e.id: e
+            for e in db.exec(
+                select(E).where(E.org_id == oid, col(E.id).in_(sorted(e_set)))
+            ).all()
+        }
+        if e_set
+        else {}
+    )
+    return emps, {u: emps.get(e) if e else None for u, e in om_rows}
 
 
 def _can(p: Principal, m: cp.VisibilityMode, emp: om.Employee | None, gp: bool) -> bool:
@@ -3505,7 +3534,37 @@ def _query_patches(
     aq = select(CPA).where(CPA.org_id == oid, col(CPA.patch_id).in_(pids))
     for a in db.exec(aq.order_by(col(CPA.created_at), col(CPA.id))).all():
         amap[a.patch_id].append(a)
-    emps, u_map = _people(db, oid)
+    if pid is not None:
+        from app.domains.collab import patch_apply
+
+        all_r = (*rows, *grp_rows)
+        ref_u = {
+            u
+            for u in (
+                p.user_id,
+                *(r.proposed_by_user_id for r in all_r),
+                *(g.owner_user_id for g in goals.values()),
+                *(a.approver_user_id for ls in amap.values() for a in ls),
+            )
+            if u is not None
+        }
+        ref_e = {
+            e
+            for e in (
+                p.employee_id,
+                *(a.subject_employee_id for ls in amap.values() for a in ls),
+            )
+            if e is not None
+        }
+        for r in all_r:
+            ref_e.update(
+                patch_apply.collect_touched_employee_ids(
+                    db, oid, patch_codec.decode_patch(r.ops)
+                )
+            )
+        emps, u_map = _people(db, oid, employee_ids=ref_e, user_ids=ref_u)
+    else:
+        emps, u_map = _people(db, oid)
     work_titles, all_stage_titles = _stage_titles_map(db, oid, goals)
     pub_drafts = (
         graph_store.published_draft_goal_ids(
@@ -3832,6 +3891,11 @@ def _build_displaced_and_alternatives(
             for wid in ch.work_ids:
                 if (w_hit := w_by_id.get(wid)) is not None:
                     aff_by_g[w_hit.goal_id].add(pid_u)
+    miss_u = {g.owner_user_id for g in g_rows.values() if g.owner_user_id not in u_map}
+    miss_e = {e for es in aff_by_g.values() for e in es if e not in emps}
+    if miss_u or miss_e:
+        ex_e, ex_u = _people(db, oid, employee_ids=miss_e, user_ids=miss_u)
+        emps, u_map = {**emps, **ex_e}, {**u_map, **ex_u}
     prop, aset = proposer_user_id or p.user_id, set(approved_goal_owners)
 
     def _d_days(gi: Any) -> int:

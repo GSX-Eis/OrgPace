@@ -474,6 +474,33 @@ class PendingHoldEntry:
     edge: sc.CommitmentEdge
 
 
+def ops_touch_employees(
+    ops: Sequence[Mapping[str, Any]], emp_strs: Collection[str]
+) -> bool:
+    """Return True if any patch op references an employee ID in emp_strs."""
+    for op in ops:
+        for key in ("person_id", "employee_id", "source_id", "target_id"):
+            if isinstance(v := op.get(key), str) and v in emp_strs:
+                return True
+        if isinstance(c := op.get("commitment"), Mapping):
+            for key in ("person_id", "employee_id"):
+                if isinstance(v := c.get(key), str) and v in emp_strs:
+                    return True
+        if isinstance(r := op.get("relation"), Mapping):
+            for key in ("source_id", "target_id"):
+                if isinstance(v := r.get(key), str) and v in emp_strs:
+                    return True
+        for arr_key in ("new_commitments", "commitments"):
+            if isinstance(arr := op.get(arr_key), list):
+                for item in arr:
+                    if isinstance(item, Mapping) and any(
+                        isinstance(v := item.get(k), str) and v in emp_strs
+                        for k in ("person_id", "employee_id")
+                    ):
+                        return True
+    return False
+
+
 def load_pending_holds(
     session: Session,
     org_id: UUID,
@@ -526,26 +553,16 @@ def load_pending_holds(
             return []
         pq = pq.where(or_(*preds))
 
-    def _ops_hit(ops: Sequence[dict[str, Any]]) -> bool:
-        for op in ops:
-            c_obj, r_obj = op.get("commitment"), op.get("relation")
-            vals = (
-                op.get("person_id"),
-                op.get("employee_id"),
-                c_obj.get("person_id") if isinstance(c_obj, dict) else None,
-                r_obj.get("source_id") if isinstance(r_obj, dict) else None,
-                r_obj.get("target_id") if isinstance(r_obj, dict) else None,
-            )
-            if any(isinstance(v, str) and v in vpids for v in vals):
-                return True
-        return False
-
     pending = [
         p
         for p in session.exec(pq.order_by(col(CP.created_at), col(CP.id))).all()
         if p.hold_expires_at
         and _utc(p.hold_expires_at) > eff
-        and (not scoped_only or p.goal_id in rel_gids or _ops_hit(p.ops))
+        and (
+            not scoped_only
+            or p.goal_id in rel_gids
+            or ops_touch_employees(p.ops, vpids)
+        )
     ]
     if not pending:
         return []

@@ -2420,11 +2420,15 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
             pid2 = mk_patch(op2)
             wg_s: list[tuple[int, set[str], set[str]]] = []
             sn_p: list[set[UUID]] = []
+            ppl_s: list[tuple[int, int]] = []
             wl_n = 0
             o_snap, o_wl = (
                 commit_gate._load_pending_snapshot,
                 collab_outputs.get_workload_output,
             )
+            from app.domains.collab import queries as collab_queries
+
+            o_ppl = collab_queries._people
 
             def _spy_wg(s: Any, o: Any, **kw: Any) -> Any:
                 g = lwg(s, o, **kw)
@@ -2442,6 +2446,11 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
                 sn_p.append({r.id for r in res[0]})
                 return res
 
+            def _spy_ppl(s: Any, o: Any, **kw: Any) -> Any:
+                es, um = o_ppl(s, o, **kw)
+                ppl_s.append((len(es), len(um)))
+                return es, um
+
             def _spy_wl(*a: Any, **kw: Any) -> Any:
                 nonlocal wl_n
                 wl_n += 1
@@ -2449,12 +2458,14 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
 
             monkeypatch.setattr(graph_store, "load_world_graph", _spy_wg)
             monkeypatch.setattr(commit_gate, "_load_pending_snapshot", _spy_snap)
+            monkeypatch.setattr(collab_queries, "_people", _spy_ppl)
             monkeypatch.setattr(collab_outputs, "get_workload_output", _spy_wl)
             dec = f"{env.url}/patches/{pid2}/decide"
             r_p = client.post(
                 dec, headers=env.h["emp_b3"], json={"decision": "approved"}
             )
             assert r_p.status_code == 200 and r_p.json()["status"] == "pending"
+            pend_ppl = list(ppl_s)
             hdrs = {**env.h["emp_b2"], "Idempotency-Key": "nere2693-idem-1"}
             r1 = client.post(dec, headers=hdrs, json={"decision": "approved"})
             r2 = client.post(dec, headers=hdrs, json={"decision": "approved"})
@@ -2465,7 +2476,10 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
                 r1.json()["status"] == "committed"
                 and r2.json()["id"] == r1.json()["id"]
             )
-            assert wl_n == 0 and wg_s and sn_p
+            assert (
+                wl_n == 0 and wg_s and sn_p and pend_ppl and len(ppl_s) > len(pend_ppl)
+            )
+            assert all(ne < 20 and nu < 20 for ne, nu in ppl_s)
             ws0, cs0 = {str(x) for x in w_ids}, {str(x) for x in c_ids}
             assert all(
                 n < 20 and not (ws & ws0) and not (cs & cs0) for n, ws, cs in wg_s

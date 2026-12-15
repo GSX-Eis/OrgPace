@@ -454,26 +454,6 @@ def _scope_validation_graph(
     )
 
 
-def _ops_touch_employees(ops: Sequence[Mapping[str, Any]], emp_strs: set[str]) -> bool:
-    for op in ops:
-        for key in ("person_id", "employee_id", "source_id", "target_id"):
-            if isinstance(v := op.get(key), str) and v in emp_strs:
-                return True
-        if isinstance(c := op.get("commitment"), Mapping):
-            if isinstance(v := c.get("person_id"), str) and v in emp_strs:
-                return True
-        for arr_key in ("new_commitments", "commitments"):
-            if isinstance(arr := op.get(arr_key), list):
-                for item in arr:
-                    if (
-                        isinstance(item, Mapping)
-                        and isinstance(v := item.get("person_id"), str)
-                        and v in emp_strs
-                    ):
-                        return True
-    return False
-
-
 def _load_pending_snapshot(
     db: Session,
     oid: UUID,
@@ -522,7 +502,7 @@ def _load_pending_snapshot(
         and (
             emp_strs is None
             or r.goal_id in rel_goal_filter
-            or _ops_touch_employees(r.ops, emp_strs)
+            or graph_store.ops_touch_employees(r.ops, emp_strs)
         )
     ]
     if not pending:
