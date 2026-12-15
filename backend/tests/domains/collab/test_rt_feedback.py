@@ -320,7 +320,7 @@ def test_rt_feedback_noise_dedup_disabled_and_concurrent(db: Session) -> None:
         dis = _seed(db, en=False)
         r1.apply(db, dis.ap, r1.Offboard(employee_ids=[dis.eid]), commit=False)
         assert ev(db, dis.oid, **kw_o | {"employee_id": dis.eid}) == 0
-        for pct in (25, 55):
+        for pct in (25, 45):
             ww.set_weeks(s.mp, db, _wi(eid, pct))
         assert _drain(db, oid) == 2 and len(_alerts(db, oid)) == 4
         sp.rollback()

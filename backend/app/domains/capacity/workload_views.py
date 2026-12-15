@@ -33,6 +33,7 @@ from app.domains.capacity.models import (
 from app.domains.capacity.schemas import (
     LastConfirmed,
     MyWorkload,
+    RedactedDepartmentSummary,
     WorkloadAssignmentSegment,
     WorkloadHoldSegment,
     WorkloadList,
@@ -53,6 +54,90 @@ from app.i18n import tr
 from app.models import User
 
 AVAILABLE_BELOW = 80
+
+
+def department_hierarchy(
+    departments: Sequence[Department],
+) -> dict[UUID, tuple[Department, list[str]]]:
+    by_id = {d.id: d for d in departments}
+    out: dict[UUID, tuple[Department, list[str]]] = {}
+    for dept in departments:
+        path, seen = list[str](), set[UUID]()
+        cur: Department | None = dept
+        while cur is not None and cur.id not in seen:
+            seen.add(cur.id)
+            path.append(cur.name)
+            cur = (
+                by_id.get(cur.parent_department_id)
+                if cur.parent_department_id
+                else None
+            )
+        out[dept.id] = (dept, list(reversed(path)))
+    return out
+
+
+def build_redacted_department_summaries(
+    session: Session,
+    org_id: UUID,
+    hidden_employees: Sequence[Employee],
+    dept_hier: Mapping[UUID, tuple[Department, list[str]]],
+    *,
+    from_week: date | None = None,
+    now: datetime | None = None,
+) -> list[RedactedDepartmentSummary]:
+    by_dept: dict[UUID, list[Employee]] = defaultdict(list)
+    for emp in hidden_employees:
+        if emp.department_id is not None and emp.department_id in dept_hier:
+            by_dept[emp.department_id].append(emp)
+    if not by_dept:
+        return []
+    lmap = calendar.loads(
+        session,
+        org_id,
+        [e.id for emps in by_dept.values() for e in emps],
+        from_week or calendar.this_week(session, org_id),
+        1,
+        now=now or utc_now(),
+    )
+    sr = session.exec(
+        select(CapacitySetting).where(CapacitySetting.org_id == org_id)
+    ).one_or_none()
+    rcap = sr.default_allocation_cap_percent if sr else 70
+    out: list[RedactedDepartmentSummary] = []
+    for did, demps in sorted(
+        by_dept.items(), key=lambda kv: (dept_hier[kv[0]][1], str(kv[0]))
+    ):
+        dept, path = dept_hier[did]
+        tots = [
+            wks[0].other_percent + wks[0].platform_percent
+            for emp in demps
+            if (wks := lmap.get(emp.id))
+            and wks[0].status == "confirmed"
+            and wks[0].other_percent is not None
+        ]
+        borrowable = sum(
+            1
+            for emp in demps
+            if (wks := lmap.get(emp.id))
+            and wks[0].status == "confirmed"
+            and wks[0].other_percent is not None
+            and wks[0].other_percent + wks[0].platform_percent
+            < min(wks[0].capacity_percent, rcap)
+        )
+        safe = len(tots) >= 2
+        out.append(
+            RedactedDepartmentSummary(
+                department_id=dept.id,
+                department_name=dept.name,
+                department_path=list(path),
+                employee_count=len(demps),
+                load_min_percent=min(tots) if safe else None,
+                load_max_percent=max(tots) if safe else None,
+                available_borrow_count=borrowable if safe else 0,
+                manager_approval_required=True,
+            )
+        )
+    return out
 
 
 @dataclass
@@ -373,12 +458,10 @@ def views(
         ).all()
     }
     jira = open_jira_task_counts(session, org_id, ids)
-    departments = {
-        d.id: d.name
-        for d in session.exec(
-            select(Department).where(Department.org_id == org_id)
-        ).all()
-    }
+    all_depts = list(
+        session.exec(select(Department).where(Department.org_id == org_id)).all()
+    )
+    dept_hier = department_hierarchy(all_depts)
     result = []
     empty_segments = WorkloadSegments()
     for e in employees:
@@ -388,14 +471,17 @@ def views(
         last = latest.get(e.id)
         total = None if base is None else base + platform
         intervals = segments.get(e.id, empty_segments)
+        dept_info = dept_hier.get(e.department_id) if e.department_id else None
         result.append(
             WorkloadPublic(
                 employee_id=e.id,
                 employee_name=e.display_name,
                 department_id=e.department_id,
-                department_name=departments.get(e.department_id)
-                if e.department_id
+                department_name=dept_info[0].name if dept_info else None,
+                parent_department_id=dept_info[0].parent_department_id
+                if dept_info
                 else None,
+                department_path=list(dept_info[1]) if dept_info else [],
                 jira_task_count=jira.get(e.id),
                 base_percent=base,
                 platform_percent=platform,
@@ -541,4 +627,43 @@ def list_workloads(
         ).all()
     )
     data = views(principal, session, rows, from_week, weeks, include_segments=True)
-    return WorkloadList(data=data, count=len(data))
+    redacted: list[RedactedDepartmentSummary] = []
+    if not principal.is_org_admin and department_id is None and employee_name is None:
+        sr = session.exec(
+            select(CapacitySetting).where(CapacitySetting.org_id == principal.org_id)
+        ).one_or_none()
+        vis = (
+            VisibilityMode(sr.visibility_mode)
+            if sr
+            else VisibilityMode.DEPARTMENT_SCOPED
+        )
+        if vis == VisibilityMode.DEPARTMENT_SCOPED:
+            vis_ids = {e.id for e in rows}
+            hidden = [
+                e
+                for e in session.exec(
+                    select(Employee).where(
+                        Employee.org_id == principal.org_id,
+                        Employee.employment_status == EmploymentStatus.ACTIVE,
+                        col(Employee.department_id).is_not(None),
+                    )
+                ).all()
+                if e.id not in vis_ids
+                and e.department_id not in principal.managed_department_ids
+            ]
+            if hidden:
+                depts = list(
+                    session.exec(
+                        select(Department).where(Department.org_id == principal.org_id)
+                    ).all()
+                )
+                redacted = build_redacted_department_summaries(
+                    session,
+                    principal.org_id,
+                    hidden,
+                    department_hierarchy(depts),
+                    from_week=from_week,
+                )
+    return WorkloadList(
+        data=data, count=len(data), redacted_department_summaries=redacted
+    )
