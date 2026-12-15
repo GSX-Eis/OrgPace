@@ -13,7 +13,11 @@ from app.domains.audit.service import list_events
 from app.domains.base import utc_now
 from app.domains.capability.models import CapabilitySchemaVersion
 from app.domains.capability.templates import get_template
+from app.domains.collab.models import CollabGoal, GoalStatus
 from app.domains.org.models import (
+    Department,
+    Employee,
+    EmploymentStatus,
     ExternalIdentity,
     OrgMembership,
     Role,
@@ -429,4 +433,164 @@ def test_employee_history(
             },
         ).json()["count"]
         == 0
+    )
+
+
+def test_policy_impact_real_counts_and_authz(
+    audit_data: tuple, db: Session, client: TestClient
+) -> None:
+    orgs, depts, users, url, _, _ = audit_data
+    for idx, expected in ((1, 403), (2, 403), (3, 404)):
+        assert (
+            client.get(
+                f"{url}/admin/policy-impact", headers=headers(users[idx])
+            ).status_code
+            == expected
+        )
+    db.add_all(
+        [
+            Department(
+                org_id=orgs[0].id, name="子研发组", parent_department_id=depts[1].id
+            ),
+            Employee(
+                org_id=orgs[0].id,
+                display_name="离职员工",
+                employment_status=EmploymentStatus.INACTIVE,
+            ),
+            CollabGoal(
+                org_id=orgs[0].id,
+                title="活跃协作项目",
+                created_by_user_id=users[0].id,
+                status=GoalStatus.ACTIVE,
+            ),
+            CollabGoal(
+                org_id=orgs[0].id,
+                title="草稿协作项目",
+                created_by_user_id=users[0].id,
+                status=GoalStatus.DRAFT,
+            ),
+        ]
+    )
+    db.commit()
+    resp = client.get(f"{url}/admin/policy-impact", headers=headers(users[0]))
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "active_employees_count": 5,
+        "department_count": 4,
+        "department_depth": 3,
+        "active_projects_count": 1,
+    }
+
+
+@pytest.mark.parametrize(
+    ("action", "path", "payload", "check_key", "expected_before"),
+    [
+        (
+            "approval_policy.saved",
+            "/approval-policy",
+            {"require_manager": False, "owner_review_days": 7},
+            "owner_review_days",
+            14,
+        ),
+        (
+            "capacity.settings_updated",
+            "/capacity-settings",
+            {"enabled": True, "default_allocation_cap_percent": 80},
+            "default_allocation_cap_percent",
+            70,
+        ),
+        (
+            "collab.settings_updated",
+            "/collab/settings",
+            {"visibility_mode": "open", "approval_mode": "direct_consent"},
+            "visibility_mode",
+            "department_scoped",
+        ),
+        (
+            "update_settings.updated",
+            "/update-settings",
+            {"reminder_schedule": "yearly", "stale_after_months": 12},
+            "reminder_schedule",
+            "quarterly",
+        ),
+    ],
+)
+def test_policy_rollback_24h_lifecycle(
+    audit_data: tuple,
+    client: TestClient,
+    action: str,
+    path: str,
+    payload: dict[str, object],
+    check_key: str,
+    expected_before: object,
+) -> None:
+    _, _, users, url, _, get = audit_data
+    auth = headers(users[0])
+    assert client.put(f"{url}{path}", headers=auth, json=payload).status_code == 200
+    events = get(action=action).json()["data"]
+    assert events and {"before", "after"} <= events[0]["details"].keys()
+    event_id = events[0]["id"]
+    rb = client.post(f"{url}/audit-events/{event_id}/rollback", headers=auth)
+    assert rb.status_code == 200, rb.text
+    assert (
+        rb.json()["rolled_back_event_id"] == event_id
+        and rb.json()["source_action"] == action
+    )
+    current = client.get(f"{url}{path}", headers=auth).json()
+    assert (
+        current["current"][check_key] if "current" in current else current[check_key]
+    ) == expected_before
+    assert (
+        next(e for e in get(action=action).json()["data"] if e["id"] == event_id)[
+            "rolled_back"
+        ]
+        is True
+    )
+    dup = client.post(f"{url}/audit-events/{event_id}/rollback", headers=auth)
+    assert dup.status_code == 409 and dup.json()["detail"] == "already_rolled_back"
+
+
+def test_policy_rollback_guards(
+    audit_data: tuple, db: Session, client: TestClient
+) -> None:
+    orgs, _, users, url, add, get = audit_data
+    auth = headers(users[0])
+    assert (
+        client.put(
+            f"{url}/collab/settings",
+            headers=auth,
+            json={"visibility_mode": "open", "approval_mode": "manager_routed"},
+        ).status_code
+        == 200
+    )
+    event_id = get(action="collab.settings_updated").json()["data"][0]["id"]
+    for idx in (1, 2):
+        assert (
+            client.post(
+                f"{url}/audit-events/{event_id}/rollback", headers=headers(users[idx])
+            ).status_code
+            == 403
+        )
+    other = add("collab.settings_updated", org_id=orgs[1].id, details={"before": {}})
+    non_policy = add("account.issued", details={"before": {}})
+    db.commit()
+    assert (
+        client.post(f"{url}/audit-events/{other.id}/rollback", headers=auth).status_code
+        == 404
+    )
+    non_rb = client.post(f"{url}/audit-events/{non_policy.id}/rollback", headers=auth)
+    assert non_rb.status_code == 422 and non_rb.json()["detail"] == "not_rollbackable"
+    row = db.get(AuditEvent, UUID(event_id))
+    assert row is not None
+    row.created_at = utc_now() - timedelta(hours=25)
+    db.add(row)
+    db.commit()
+    expired = client.post(f"{url}/audit-events/{event_id}/rollback", headers=auth)
+    assert (
+        expired.status_code == 409
+        and expired.json()["detail"] == "rollback_window_expired"
+    )
+    assert (
+        client.get(f"{url}/collab/settings", headers=auth).json()["visibility_mode"]
+        == "open"
     )

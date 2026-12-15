@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, StrictBool
+from pydantic import BaseModel, ConfigDict, JsonValue, StrictBool
 from sqlmodel import Session, select
 
 from app.authz.deps import OrgAdminRequired
@@ -60,6 +60,18 @@ def save_collab_settings(
     row = session.exec(
         select(CS).where(CS.org_id == principal.org_id).with_for_update()
     ).one_or_none()
+    before: dict[str, JsonValue] = {
+        "visibility_mode": cp.VisibilityMode(row.visibility_mode).value
+        if row is not None
+        else cp.VisibilityMode.DEPARTMENT_SCOPED.value,
+        "approval_mode": cp.ApprovalMode(row.approval_mode).value
+        if row is not None
+        else cp.ApprovalMode.MANAGER_ROUTED.value,
+    }
+    after: dict[str, JsonValue] = {
+        "visibility_mode": body.visibility_mode.value,
+        "approval_mode": body.approval_mode.value,
+    }
     if row is None:
         row = CS(org_id=principal.org_id, updated_by_user_id=principal.user_id)
     row.visibility_mode = capm.VisibilityMode(body.visibility_mode.value)
@@ -77,8 +89,9 @@ def save_collab_settings(
         target_type="capacity_setting",
         target_id=str(row.id),
         details={
-            "visibility_mode": body.visibility_mode.value,
-            "approval_mode": body.approval_mode.value,
+            **after,
+            "before": before,
+            "after": after,
             "via": "web",
         },
     )

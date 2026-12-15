@@ -548,6 +548,10 @@ export type AuditEventPublic = {
   details: {
     [key: string]: JsonValue
   }
+  /**
+   * Rolled Back
+   */
+  rolled_back?: boolean
 }
 
 /**
@@ -562,6 +566,36 @@ export type AuditEventsPublic = {
    * Count
    */
   count: number
+}
+
+/**
+ * AuditRollbackPublic
+ */
+export type AuditRollbackPublic = {
+  /**
+   * Rollback Event Id
+   */
+  rollback_event_id: string
+  /**
+   * Rolled Back Event Id
+   */
+  rolled_back_event_id: string
+  /**
+   * Source Action
+   */
+  source_action: string
+  /**
+   * Restored
+   */
+  restored: {
+    [key: string]: JsonValue
+  }
+  /**
+   * Previous
+   */
+  previous: {
+    [key: string]: JsonValue
+  }
 }
 
 /**
@@ -7493,6 +7527,28 @@ export type PlanStuckAlertOut = {
    * Message
    */
   message: string
+}
+
+/**
+ * PolicyImpactPublic
+ */
+export type PolicyImpactPublic = {
+  /**
+   * Active Employees Count
+   */
+  active_employees_count: number
+  /**
+   * Department Count
+   */
+  department_count: number
+  /**
+   * Department Depth
+   */
+  department_depth: number
+  /**
+   * Active Projects Count
+   */
+  active_projects_count: number
 }
 
 /**
@@ -14700,6 +14756,38 @@ export type adminGetOverviewResponses = {
 export type adminGetOverviewResponse =
   adminGetOverviewResponses[keyof adminGetOverviewResponses]
 
+export type adminGetPolicyImpactData = {
+  body?: never
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/admin/policy-impact"
+}
+
+export type adminGetPolicyImpactErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type adminGetPolicyImpactError =
+  adminGetPolicyImpactErrors[keyof adminGetPolicyImpactErrors]
+
+export type adminGetPolicyImpactResponses = {
+  /**
+   * Successful Response
+   */
+  200: PolicyImpactPublic
+}
+
+export type adminGetPolicyImpactResponse =
+  adminGetPolicyImpactResponses[keyof adminGetPolicyImpactResponses]
+
 export type reviewDelegationsReadDelegationsData = {
   body?: never
   path: {
@@ -19881,6 +19969,42 @@ export type auditReadAuditEventsResponses = {
 
 export type auditReadAuditEventsResponse =
   auditReadAuditEventsResponses[keyof auditReadAuditEventsResponses]
+
+export type auditRollbackAuditEventData = {
+  body?: never
+  path: {
+    /**
+     * Event Id
+     */
+    event_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/audit-events/{event_id}/rollback"
+}
+
+export type auditRollbackAuditEventErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type auditRollbackAuditEventError =
+  auditRollbackAuditEventErrors[keyof auditRollbackAuditEventErrors]
+
+export type auditRollbackAuditEventResponses = {
+  /**
+   * Successful Response
+   */
+  200: AuditRollbackPublic
+}
+
+export type auditRollbackAuditEventResponse =
+  auditRollbackAuditEventResponses[keyof auditRollbackAuditEventResponses]
 
 export type rolesReadRolesData = {
   body?: never

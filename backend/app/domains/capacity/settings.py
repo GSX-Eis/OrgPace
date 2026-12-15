@@ -48,6 +48,12 @@ def save_settings(
         .with_for_update()
     ).one_or_none()
     was_enabled = row.enabled if row is not None else False
+    before = (
+        CapacitySettingsInput.model_validate(row)
+        if row is not None
+        else CapacitySettingsInput()
+    ).model_dump(mode="json")
+    after = body.model_dump(mode="json")
     if row is None:
         row = CapacitySetting(
             org_id=principal.org_id, updated_by_user_id=principal.user_id
@@ -65,7 +71,7 @@ def save_settings(
         row.id,
         via,
         client_name,
-        body.model_dump(mode="json"),
+        {**after, "before": before, "after": after},
     )
     if row.enabled and not was_enabled:
         refresh_org_forecasts(session, principal.org_id)
