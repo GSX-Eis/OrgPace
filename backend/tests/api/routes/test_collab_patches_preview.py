@@ -2235,47 +2235,6 @@ def test_external_goal_owner_gate_matrix_nere2750(
     assert ei.value.codes == ("goal_owner_approval_required",)
 
 
-@pytest.mark.parametrize("delay", [0, 3])
-def test_external_gate_resolves_real_same_goal_group_nere2750(
-    env: _Env, db: Session, monkeypatch: pytest.MonkeyPatch, delay: int
-) -> None:
-    """all_or_nothing publish makes same-goal groups; the gate must compute, not skip."""
-    g = _ext_goal(db, env, "mgr_b", load=False)
-    adm_u, ea = env.refs["admin"][0], env.refs["emp_a"][1]
-    proposer = get_org_principal(env.oid, db.get_one(User, adm_u), db)
-    real = commit_gate.preview_patch_group_with_impact
-
-    def _delayed(*a: Any, **kw: Any) -> Any:
-        pv, diff, bh, after = real(*a, **kw)
-        gi = sc.GoalImpact(str(g.id), W2_E, W2_E + timedelta(days=delay), delay)
-        return pv, replace(diff, goal_impacts=(*diff.goal_impacts, gi)), bh, after
-
-    monkeypatch.setattr(commit_gate, "preview_patch_group_with_impact", _delayed)
-    pk: dict[str, Any] = {
-        "org_id": env.oid,
-        "goal_id": env.gid,
-        "kind": cm.PatchKind.PROPOSE,
-    }
-    prs = [cm.CollabPatch(id=u(), proposed_by_user_id=adm_u, **pk) for _ in range(2)]
-    pts = [
-        sc.GraphPatch(
-            ops=(
-                sc.UpsertCommitment(
-                    sc.CommitmentEdge(str(u()), str(ea), str(env.w2), 10, W2, W2_E)
-                ),
-            )
-        )
-        for _ in prs
-    ]
-    gate = commit_gate._enforce_external_goal_owner_gate
-    if delay:
-        with pytest.raises(commit_gate.PatchValidationFailed) as ei:
-            gate(db, prs, pts, proposer, True, NOW)
-        assert ei.value.codes == ("goal_owner_approval_required",)
-    else:
-        gate(db, prs, pts, proposer, True, NOW)
-
-
 @pytest.mark.parametrize("approver,missing", [("emp_a", True), ("owner", False)])
 def test_goal_owner_gap_ignores_invalid_history_row_nere2750(
     env: _Env, client: TestClient, db: Session, approver: str, missing: bool

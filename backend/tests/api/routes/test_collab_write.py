@@ -1652,6 +1652,74 @@ def test_publish_plan_all_or_nothing_full_commit(
         )
 
 
+@pytest.mark.parametrize("delay", [0, 3])
+def test_publish_all_or_nothing_external_owner_gate_nere2750(
+    env: _Env,
+    client: TestClient,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    delay: int,
+) -> None:
+    """CB2: persisted same-goal group shows the gap on read and is gated on commit."""
+    from dataclasses import replace
+
+    from app.domains import scheduling_core as sc
+    from app.domains.collab import commit_gate
+
+    b1, b2 = env.eid["emp_b1"], env.eid["emp_b2"]
+    with _pub_ctx(env, client, db) as (
+        pids,
+        _p,
+        get,
+        _i,
+        _d,
+        dec,
+        pub_aon,
+        by_w,
+        c_goal,
+        p_goal,
+        wk,
+    ):
+        ext, g = c_goal("owner", "外部项目"), c_goal("mgr_b", "整组发布")
+        wa, wb = str(u()), str(u())
+        p_goal(
+            "mgr_b",
+            g,
+            {"upsert_works": [wk(wa, "A", 10, eid=b1), wk(wb, "B", 10, eid=b2)]},
+        )
+        real = commit_gate.preview_patch_group_with_impact
+
+        def _delayed(
+            *a: Any, **kw: Any
+        ) -> Any:  # real group resolution, injected delay
+            pv, diff, bh, after = real(*a, **kw)
+            gi = sc.GoalImpact(ext, W2_E, W2_E + timedelta(days=delay), delay)
+            return pv, replace(diff, goal_impacts=(*diff.goal_impacts, gi)), bh, after
+
+        monkeypatch.setattr(commit_gate, "preview_patch_group_with_impact", _delayed)
+        ps = pub_aon(g)["patches"]
+        pids.extend(UUID(x["id"]) for x in ps)
+        by = by_w(ps)
+        shown = get("admin", f"/patches/{by[wa]}").json()["displaced_projects"]
+        gaps = {d["goal_id"]: d["goal_owner_approval_missing"] for d in shown}
+        assert gaps.get(ext, False) is (delay > 0) and (ext in gaps) is (delay > 0)
+        assert dec("emp_b1", by[wa], "approved").json()["status"] == "pending"
+        last = dec("emp_b2", by[wb], "approved")
+        if delay:
+            assert last.status_code == 409
+            assert last.json()["detail"]["codes"] == ["goal_owner_approval_required"]
+            assert all(
+                get("mgr_b", f"/patches/{x['id']}").json()["status"] == "pending"
+                for x in ps
+            )
+            assert get("mgr_b", f"/goals/{g}").json()["status"] == "draft"
+            assert _q(db, CC, goal_id=UUID(g)) == []
+        else:
+            assert last.status_code == 200 and last.json()["status"] == "committed"
+            assert get("mgr_b", f"/goals/{g}").json()["status"] == "active"
+            assert len(_q(db, CC, goal_id=UUID(g))) == 2
+
+
 def test_publish_plan_unknown_workload_self_fill_on_approval(
     env: _Env, client: TestClient, db: Session
 ) -> None:

@@ -4435,7 +4435,12 @@ def _patch_displaced_and_alternatives(
                 for mr, d, ng in zip(mrows, decs, ngs, strict=True)
             ]
             _, raw_diff, bh, after = commit_gate.preview_patch_group_with_impact(
-                p, db, specs, exclude_patch_ids=[mr.id for mr in mrows], **kw
+                p,
+                db,
+                specs,
+                exclude_patch_ids=[mr.id for mr in mrows],
+                allow_same_goal=True,  # persisted all_or_nothing groups may share a goal
+                **kw,
             )
         else:
             _, raw_diff, bh, after = commit_gate.preview_patch_with_impact(
