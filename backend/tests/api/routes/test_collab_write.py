@@ -2665,3 +2665,250 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
         except Exception:
             db.rollback()
             raise
+
+
+def _cleanup_patches(db: Session, pids: list[UUID]) -> None:
+    if not pids:
+        return
+    db.exec(CC.__table__.delete().where(CC.source_patch_id.in_(pids)))  # type: ignore[attr-defined]
+    db.exec(
+        cm.CollabPatchApproval.__table__.delete().where(
+            cm.CollabPatchApproval.patch_id.in_(pids)
+        )
+    )  # type: ignore[attr-defined]
+    db.exec(CP.__table__.delete().where(CP.id.in_(pids)))  # type: ignore[attr-defined]
+    db.commit()
+
+
+def test_nere2711_required_approvals_full_chain_both_viewers(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    """Spec #1: full 3-role chain visible to both proposer and approver before first sign."""
+    b1 = env.eid["emp_b1"]
+    pids: list[UUID] = []
+    _mode(db, env.oid, "manager_routed")
+    try:
+        res = _call(
+            client,
+            env,
+            "admin",
+            "post",
+            "/patches",
+            {"goal_id": str(env.gr), "ops": [_op(b1, env.wr, 10)]},
+        )
+        assert res.status_code == 201, res.text
+        pid = res.json()["id"]
+        pids.append(UUID(pid))
+        for role in ("admin", "mgr_b"):
+            ra = _call(client, env, role, "get", f"/patches/{pid}").json()[
+                "required_approvals"
+            ]
+            roles = sorted(a["approval_role"] for a in ra)
+            assert roles == ["goal_owner", "manager_of_person", "self_consent"]
+            assert all(a["decision"] == "pending" for a in ra)
+            assert all(not a["is_redacted"] for a in ra)
+        appr = _call(
+            client,
+            env,
+            "mgr_b",
+            "post",
+            f"/patches/{pid}/decide",
+            {"decision": "approved"},
+        )
+        assert appr.status_code == 200
+        ra2 = appr.json()["required_approvals"]
+        by_role = {a["approval_role"]: a for a in ra2}
+        assert by_role["goal_owner"]["decision"] == "approved"
+        assert by_role["manager_of_person"]["decision"] == "pending"
+        assert by_role["self_consent"]["decision"] == "pending"
+    finally:
+        _cleanup_patches(db, pids)
+        _mode(db, env.oid)
+
+
+def test_nere2711_required_approvals_cross_department_redaction(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    """Spec #2: cross-department viewer sees required_approvals/load_impact redacted."""
+    b1 = env.eid["emp_b1"]
+    pids: list[UUID] = []
+    _mode(db, env.oid, "manager_routed")
+    try:
+        res = _call(
+            client,
+            env,
+            "admin",
+            "post",
+            "/patches",
+            {"goal_id": str(env.gr), "ops": [_op(b1, env.wr, 10)]},
+        )
+        assert res.status_code == 201, res.text
+        pid = res.json()["id"]
+        pids.append(UUID(pid))
+        owner_view = _call(client, env, "owner", "get", f"/patches/{pid}").json()
+        ra = owner_view["required_approvals"]
+        assert any(a["is_redacted"] for a in ra)
+        for a in ra:
+            if a["is_redacted"]:
+                assert a["subject_employee_id"] is None
+                assert a["subject_employee_name"] is None
+        assert owner_view["has_redacted_cross_department"] is True
+        li = owner_view["load_impact"]
+        if li:
+            for item in li:
+                if item["is_redacted"]:
+                    assert item["employee_id"] is None
+                    assert item["employee_name"] is None
+                    assert item["before_percent"] is None
+                    assert item["after_percent"] is None
+        text = owner_view
+        assert str(b1) not in str(text)
+    finally:
+        _cleanup_patches(db, pids)
+        _mode(db, env.oid)
+
+
+@pytest.mark.parametrize(
+    ("before_pct", "after_pct", "want_state", "want_hard"),
+    [
+        pytest.param(65, 85, "elastic", False, id="65_to_85_elastic"),
+        pytest.param(95, 100, "elastic", False, id="95_to_100_elastic"),
+        pytest.param(95, 105, "over_limit", True, id="95_to_105_over_limit"),
+    ],
+)
+def test_nere2711_load_impact_threshold_matrix(
+    env: _Env,
+    client: TestClient,
+    db: Session,
+    before_pct: int,
+    after_pct: int,
+    want_state: str,
+    want_hard: bool,
+) -> None:
+    """Spec #3: before/after percent and load_state/exceeds_hard_cap thresholds."""
+    b1 = env.eid["emp_b1"]
+    pids: list[UUID] = []
+    _mode(db, env.oid, "direct_consent")
+    try:
+        cw = _q(db, CWk, org_id=env.oid, employee_id=b1, week_start=W2)[0]
+        cw.other_percent = before_pct - 10
+        db.add(cw)
+        db.commit()
+        add_pct = after_pct - (before_pct - 10) - 10
+        res = _call(
+            client,
+            env,
+            "owner",
+            "post",
+            "/patches",
+            {"goal_id": str(env.gm), "ops": [_op(b1, env.w2, add_pct)]},
+        )
+        assert res.status_code == 201, res.text
+        pid = res.json()["id"]
+        pids.append(UUID(pid))
+        detail = _call(client, env, "owner", "get", f"/patches/{pid}").json()
+        li = {item["week_start"]: item for item in detail["load_impact"]}
+        row = li.get(W2.isoformat())
+        assert row is not None, detail["load_impact"]
+        assert row["after_percent"] == after_pct
+        assert row["load_state"] == want_state
+        assert row["exceeds_hard_cap"] is want_hard
+    finally:
+        _cleanup_patches(db, pids)
+        cw = _q(db, CWk, org_id=env.oid, employee_id=b1, week_start=W2)[0]
+        cw.other_percent = 20
+        db.add(cw)
+        db.commit()
+        _mode(db, env.oid)
+
+
+def test_nere2711_load_impact_allow_elastic_false_regular_overquota(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    """Spec #4: allow_elastic=False + 65->85 is elastic-quota-exceeded, not hard-capped."""
+    b1 = env.eid["emp_b1"]
+    pids: list[UUID] = []
+    _mode(db, env.oid, "direct_consent")
+    try:
+        cw = _q(db, CWk, org_id=env.oid, employee_id=b1, week_start=W2)[0]
+        cw.other_percent = 55
+        db.add(cw)
+        db.commit()
+        res = _call(
+            client,
+            env,
+            "owner",
+            "post",
+            "/patches",
+            {"goal_id": str(env.gm), "ops": [_op(b1, env.w2, 20)]},
+        )
+        assert res.status_code == 201, res.text
+        pid = res.json()["id"]
+        pids.append(UUID(pid))
+        detail = _call(client, env, "owner", "get", f"/patches/{pid}").json()
+        row = next(
+            x for x in detail["load_impact"] if x["week_start"] == W2.isoformat()
+        )
+        assert row["after_percent"] == 85
+        assert row["load_state"] == "elastic"
+        assert row["exceeds_effective_cap"] is True
+        assert row["exceeds_hard_cap"] is False
+    finally:
+        _cleanup_patches(db, pids)
+        cw = _q(db, CWk, org_id=env.oid, employee_id=b1, week_start=W2)[0]
+        cw.other_percent = 20
+        db.add(cw)
+        db.commit()
+        _mode(db, env.oid)
+
+
+@pytest.mark.parametrize(
+    ("add_pct", "want_state", "want_hard", "want_eff"),
+    [
+        pytest.param(20, "unconfirmed", False, False, id="unconfirmed_below_cap"),
+        pytest.param(70, "over_limit", True, True, id="unconfirmed_over_hard_cap"),
+    ],
+)
+def test_nere2711_load_impact_unconfirmed_other_percent_lower_bound(
+    env: _Env,
+    client: TestClient,
+    db: Session,
+    add_pct: int,
+    want_state: str,
+    want_hard: bool,
+    want_eff: bool,
+) -> None:
+    """Spec #5: other_percent=None (unconfirmed) uses known-load lower bound, never fabricated."""
+    ea = env.eid["emp_a"]
+    pids: list[UUID] = []
+    _mode(db, env.oid, "direct_consent")
+    try:
+        res = _call(
+            client,
+            env,
+            "owner",
+            "post",
+            "/patches",
+            {"goal_id": str(env.gm), "ops": [_op(ea, env.w2, add_pct)]},
+        )
+        assert res.status_code == 201, res.text
+        pid = res.json()["id"]
+        pids.append(UUID(pid))
+        detail = _call(client, env, "owner", "get", f"/patches/{pid}").json()
+        row = next(
+            (x for x in detail["load_impact"] if x["week_start"] == W2.isoformat()),
+            None,
+        )
+        if want_state == "unconfirmed" and not want_hard and not want_eff:
+            assert row is None or (
+                row["before_percent"] is None and row["after_percent"] is None
+            )
+        else:
+            assert row is not None, detail["load_impact"]
+            assert row["before_percent"] is None and row["after_percent"] is None
+            assert row["load_state"] == want_state
+            assert row["exceeds_hard_cap"] is want_hard
+            assert row["exceeds_effective_cap"] is want_eff
+    finally:
+        _cleanup_patches(db, pids)
+        _mode(db, env.oid)
