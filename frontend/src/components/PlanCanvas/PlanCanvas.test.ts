@@ -771,39 +771,24 @@ equal(navBefore.space, "daily");
 deepEqual(navBefore.groups.map((g) => g.title), ["助手与收件箱", "项目与排期", "负荷", "员工与架构"]);
 deepEqual(navBefore.groups[1].items.map((i) => i.title), ["项目", "排期总览"]);
 equal(navBefore.adminEntry?.to, "/admin/rules");
-// Spec-First #1 & #2: non-admins see 0 /admin/*, 0 /onboarding, 0 enter-admin-space, and never fall back to /admin/rules
 for (const [nr, eid] of [[["dept_manager"], "e1"], [["employee"], "e1"], [["employee"], null]]) {
   roles = nr; employeeId = eid; pathname = "/plan"; search = {};
-  const nav = useWorkspaceNavigation();
-  const urls = nav.groups.flatMap((g) => g.items).map((i) => i.to);
-  equal(nav.space, "daily");
-  equal(nav.adminEntry, undefined);
-  equal(urls.some((u) => u.startsWith("/admin") || u === "/onboarding"), false);
-  equal(nav.dailyHome.to.startsWith("/admin"), false);
+  const nav = useWorkspaceNavigation(), urls = nav.groups.flatMap((g) => g.items).map((i) => i.to);
+  equal(nav.space === "daily" && nav.adminEntry === undefined && !urls.some((u) => u.startsWith("/admin") || u === "/onboarding") && !nav.dailyHome.to.startsWith("/admin"), true);
 }
-// Spec-First #3: org_admin role downgrade immediately exits admin space
 roles = ["org_admin"]; employeeId = "e1"; pathname = "/admin/rules"; search = { tab: "approval" };
 equal(useWorkspaceNavigation().space, "admin");
 roles = ["dept_manager"];
-equal(useWorkspaceNavigation().space, "daily");
-equal(useWorkspaceNavigation().adminEntry, undefined);
-// /capacity pageTitle in both locales
+equal(useWorkspaceNavigation().space === "daily" && useWorkspaceNavigation().adminEntry === undefined, true);
 roles = ["org_admin"]; employeeId = "e1"; pathname = "/capacity"; search = {};
-for (const [locale, expected] of [["zh-CN", "负荷"], ["en", "Workload"]]) {
-  await i18n.changeLanguage(locale);
-  equal(useWorkspaceNavigation().pageTitle, expected);
-}
-await i18n.changeLanguage("zh-CN");
-search = { tab: "mine" };
+for (const [locale, expected] of [["zh-CN", "负荷"], ["en", "Workload"]]) { await i18n.changeLanguage(locale); equal(useWorkspaceNavigation().pageTitle, expected); }
+await i18n.changeLanguage("zh-CN"); search = { tab: "mine" };
 const navMine = useWorkspaceNavigation();
-equal(navMine.space, "daily");
-equal(navMine.groups[2].items.some((i) => i.title === "我的负荷") && navMine.groups[3].items.some((i) => i.title === "我的能力画像"), true);
-// Onboarding dot in admin space clears once all milestones complete
+equal(navMine.space === "daily" && navMine.groups[2].items.some((i) => i.title === "我的负荷") && navMine.groups[3].items.some((i) => i.title === "我的能力画像"), true);
 pathname = "/onboarding"; search = {};
 equal(useWorkspaceNavigation().groups[1].items.find((i) => i.to === "/onboarding")?.dot, true);
 setupDone = true;
 equal(useWorkspaceNavigation().groups[1].items.find((i) => i.to === "/onboarding")?.dot, false);
-// Gate 1 Blockers 1-3 & Spec-First #4
 const { SpacePanel, resolveDailyHomeDestination } = await import("./src/components/Sidebar/SpacePanel.tsx");
 roles = ["employee"]; employeeId = "e1"; pathname = "/inbox"; search = {};
 for (const count of [0, 3]) {
@@ -822,13 +807,11 @@ equal(noProfileHome.to === "/assistant" || (noProfileHome.to === "/capacity" && 
 const [{ AdminPermissionBoundary }, { Route: RulesRoute }, { Route: AuditRoute }, { Route: DataAiRoute }] = await Promise.all(["./src/components/Admin/AdminTabs.tsx", "./src/routes/_layout/admin.rules.tsx", "./src/routes/_layout/admin.audit.tsx", "./src/routes/_layout/admin.data-ai.tsx"].map((p) => import(p)));
 roles = ["dept_manager"]; employeeId = "e1";
 for (const [p, s, comp] of [["/admin/audit", {}, AuditRoute.options.component], ["/admin/data-ai", { tab: "sources" }, DataAiRoute.options.component], ["/admin/rules", { tab: "approval" }, RulesRoute.options.component]]) {
-  pathname = p; search = s;
-  const h = renderToStaticMarkup(R.createElement(comp));
+  pathname = p; search = s; const h = renderToStaticMarkup(R.createElement(comp));
   equal(h.includes('data-testid="admin-permission-boundary"') && h.includes("返回日常工作台"), true, p);
 }
 pathname = "/admin/rules"; search = { tab: "dictionary" };
-equal(renderToStaticMarkup(R.createElement(RulesRoute.options.component)).includes('data-testid="admin-permission-boundary"'), false);
-equal(renderToStaticMarkup(R.createElement(AdminPermissionBoundary)).includes("企业管理空间 · 低频配置"), true);
+equal(!renderToStaticMarkup(R.createElement(RulesRoute.options.component)).includes('data-testid="admin-permission-boundary"') && renderToStaticMarkup(R.createElement(AdminPermissionBoundary)).includes("企业管理空间 · 低频配置"), true);
 roles = ["org_admin"]; pathname = "/plan"; search = {};
 
 const badZh = ["泳道", "关键路径", "临界虚线", "调度指挥台", "目标与协作", "基线承诺", "软预占", "提交门", "待确认补丁", "脱敏", "瓶颈识别", "能力缺口", "变更集", "北极星", "战略视角", "人周"];
