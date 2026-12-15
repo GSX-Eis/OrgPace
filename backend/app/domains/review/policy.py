@@ -139,17 +139,34 @@ def policy_view(session: Session, org_id: UUID) -> PolicyView:
 
 
 def save_policy(
-    session: Session, principal: Principal, body: PolicyInput, *, commit: bool = True
+    session: Session,
+    principal: Principal,
+    body: PolicyInput,
+    *,
+    commit: bool = True,
+    allow_historical_categories: bool = False,
 ) -> PolicyView:
     if not principal.is_org_admin or principal.user_id is None:
         raise OrgAdminRequired()
     lock_org(session, principal.org_id)
     old = policy_view(session, principal.org_id)
-    if (body.category_overrides.keys() | body.no_approval_category_overrides.keys()) - (
+    allowed = (
         set(old.categories)
         | old.current.category_overrides.keys()
         | old.current.no_approval_category_overrides.keys()
-    ):
+    )
+    if allow_historical_categories:
+        allowed |= {
+            cat
+            for ver in old.history
+            for cat in (
+                ver.category_overrides.keys()
+                | ver.no_approval_category_overrides.keys()
+            )
+        }
+    if (
+        body.category_overrides.keys() | body.no_approval_category_overrides.keys()
+    ) - allowed:
         raise InvalidPolicy()
     row = ApprovalPolicy(
         org_id=principal.org_id,

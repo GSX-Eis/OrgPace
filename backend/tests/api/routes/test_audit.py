@@ -14,6 +14,7 @@ from app.domains.base import utc_now
 from app.domains.capability.models import CapabilitySchemaVersion
 from app.domains.capability.templates import get_template
 from app.domains.collab.models import CollabGoal, GoalStatus
+from app.domains.drafting.models import UpdateSetting
 from app.domains.org.models import (
     Department,
     Employee,
@@ -447,6 +448,7 @@ def test_policy_impact_real_counts_and_authz(
             ).status_code
             == expected
         )
+    d1, d2 = date(2026, 1, 1), date(2026, 6, 30)
     db.add_all(
         [
             Department(
@@ -461,24 +463,23 @@ def test_policy_impact_real_counts_and_authz(
                 org_id=orgs[0].id,
                 title="活跃协作项目",
                 owner_user_id=users[0].id,
-                target_start=date(2026, 1, 1),
-                target_end=date(2026, 6, 30),
+                target_start=d1,
+                target_end=d2,
                 status=GoalStatus.ACTIVE,
             ),
             CollabGoal(
                 org_id=orgs[0].id,
                 title="草稿协作项目",
                 owner_user_id=users[0].id,
-                target_start=date(2026, 1, 1),
-                target_end=date(2026, 6, 30),
+                target_start=d1,
+                target_end=d2,
                 status=GoalStatus.DRAFT,
             ),
         ]
     )
     db.commit()
     resp = client.get(f"{url}/admin/policy-impact", headers=headers(users[0]))
-    assert resp.status_code == 200
-    assert resp.json() == {
+    assert resp.status_code == 200 and resp.json() == {
         "active_employees_count": 5,
         "department_count": 4,
         "department_depth": 2,
@@ -487,35 +488,31 @@ def test_policy_impact_real_counts_and_authz(
 
 
 @pytest.mark.parametrize(
-    ("action", "path", "payload", "check_key", "expected_before"),
+    ("action", "path", "payload", "expected_before"),
     [
         (
             "approval_policy.saved",
             "/approval-policy",
             {"require_manager": False, "owner_review_days": 7},
-            "owner_review_days",
-            14,
+            {"require_manager": True, "owner_review_days": 14},
         ),
         (
             "capacity.settings_updated",
             "/capacity-settings",
             {"enabled": True, "default_allocation_cap_percent": 80},
-            "default_allocation_cap_percent",
-            70,
+            {"enabled": False, "default_allocation_cap_percent": 70},
         ),
         (
             "collab.settings_updated",
             "/collab/settings",
             {"visibility_mode": "open", "approval_mode": "direct_consent"},
-            "visibility_mode",
-            "department_scoped",
+            {"visibility_mode": "department_scoped", "approval_mode": "manager_routed"},
         ),
         (
             "update_settings.updated",
             "/update-settings",
             {"reminder_schedule": "yearly", "stale_after_months": 12},
-            "reminder_schedule",
-            "quarterly",
+            {"reminder_schedule": "quarterly", "stale_after_months": 24},
         ),
     ],
 )
@@ -525,8 +522,7 @@ def test_policy_rollback_24h_lifecycle(
     action: str,
     path: str,
     payload: dict[str, object],
-    check_key: str,
-    expected_before: object,
+    expected_before: dict[str, object],
 ) -> None:
     _, _, users, url, _, get = audit_data
     auth = headers(users[0])
@@ -535,15 +531,15 @@ def test_policy_rollback_24h_lifecycle(
     assert events and {"before", "after"} <= events[0]["details"].keys()
     event_id = events[0]["id"]
     rb = client.post(f"{url}/audit-events/{event_id}/rollback", headers=auth)
-    assert rb.status_code == 200, rb.text
     assert (
-        rb.json()["rolled_back_event_id"] == event_id
+        rb.status_code == 200
+        and rb.json()["rolled_back_event_id"] == event_id
         and rb.json()["source_action"] == action
     )
-    current = client.get(f"{url}{path}", headers=auth).json()
-    assert (
-        current["current"][check_key] if "current" in current else current[check_key]
-    ) == expected_before
+    cur = client.get(f"{url}{path}", headers=auth).json()
+    state = cur["current"] if "current" in cur else cur
+    for k, v in expected_before.items():
+        assert state[k] == v and rb.json()["restored"][k] == v
     assert (
         next(e for e in get(action=action).json()["data"] if e["id"] == event_id)[
             "rolled_back"
@@ -598,3 +594,30 @@ def test_policy_rollback_guards(
         client.get(f"{url}/collab/settings", headers=auth).json()["visibility_mode"]
         == "open"
     )
+
+
+def test_rollback_preserves_next_reminder(
+    audit_data: tuple, db: Session, client: TestClient
+) -> None:
+    orgs, _, users, url, _, get = audit_data
+    org_id, auth = orgs[0].id, headers(users[0])
+    row = db.get(UpdateSetting, org_id) or UpdateSetting(org_id=org_id)
+    row.reminder_schedule, row.next_reminder_at = (
+        "quarterly",
+        utc_now() + timedelta(days=1),
+    )
+    db.add(row)
+    db.commit()
+    path = f"{url}/update-settings"
+    before = client.get(path, headers=auth).json()["next_reminder_at"]
+    assert (
+        client.put(path, headers=auth, json={"reminder_schedule": "off"}).status_code
+        == 200
+    )
+    event_id = get(action="update_settings.updated").json()["data"][0]["id"]
+    resp = client.post(f"{url}/audit-events/{event_id}/rollback", headers=auth)
+    assert (
+        resp.status_code == 200
+        and resp.json()["restored"]["next_reminder_at"] == before
+    )
+    assert client.get(path, headers=auth).json()["next_reminder_at"] == before

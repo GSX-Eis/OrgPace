@@ -7,15 +7,19 @@ import {
   ROLLBACKABLE_POLICY_ACTIONS,
 } from "./EnterprisePolicyWriteGate"
 
-test("blocks policy submit until dirty and explicitly confirmed", () => {
-  for (const [dirty, confirmed, disabled, expected] of [
-    [false, false, false, true],
-    [false, true, false, true],
-    [true, false, false, true],
-    [true, true, false, false],
-    [true, true, true, true],
+test("blocks policy submit until dirty, impact-ready, and explicitly confirmed", () => {
+  for (const [dirty, confirmed, disabled, impactReady, expected] of [
+    [false, false, false, true, true],
+    [false, true, false, true, true],
+    [true, false, false, true, true],
+    [true, true, false, false, true],
+    [true, true, false, true, false],
+    [true, true, true, true, true],
   ] as const) {
-    equal(isPolicyWriteBlocked(dirty, confirmed, disabled), expected)
+    equal(
+      isPolicyWriteBlocked(dirty, confirmed, disabled, impactReady),
+      expected,
+    )
   }
 })
 

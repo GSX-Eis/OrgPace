@@ -5,7 +5,6 @@ import { ApprovalPolicyService, type PolicyInput } from "@/client"
 import { ChangeHistory } from "@/components/Admin/ChangeHistory"
 import {
   EnterprisePolicyWriteGate,
-  isPolicyWriteBlocked,
   type PolicyDiffRow,
   usePolicyGate,
 } from "@/components/Admin/EnterprisePolicyWriteGate"
@@ -42,12 +41,8 @@ const fieldLabels: Record<string, string> = localeRecord(
 export function ApprovalPolicy({ orgId }: { orgId: string }) {
   const { t } = useTranslation()
   const client = useQueryClient()
-  const {
-    changes,
-    setChanges: updateChanges,
-    confirmed,
-    setConfirmed,
-  } = usePolicyGate<PolicyInput>()
+  const gate = usePolicyGate<PolicyInput>(orgId)
+  const { changes, setChanges: updateChanges } = gate
   const suggestion = usePageDraft(
     orgId,
     "update_approval_policy",
@@ -84,20 +79,34 @@ export function ApprovalPolicy({ orgId }: { orgId: string }) {
       published.category_overrides?.[category] !== undefined ||
       published.no_approval_category_overrides?.[category] === true,
   ).length
-  const categoryValue = (category: string) => {
-    const noApprovalOverride =
-      current.no_approval_category_overrides?.[category]
-    const managerOverride = current.category_overrides?.[category]
-    if (noApprovalOverride === true) return "no_approval"
+  const categoryMode = (src: PolicyInput, category: string) => {
+    if (src.no_approval_category_overrides?.[category] === true)
+      return "no_approval"
+    const managerOverride = src.category_overrides?.[category]
     if (managerOverride !== undefined)
       return managerOverride ? "required" : "optional"
     return "inherit"
   }
-  const nextExceptionCount = policy.data.categories.filter(
-    (c) =>
-      current.category_overrides?.[c] !== undefined ||
-      current.no_approval_category_overrides?.[c] === true,
-  ).length
+  const categoryValue = (category: string) => categoryMode(current, category)
+  const modeLabel = (mode: string) =>
+    t(
+      mode === "no_approval"
+        ? "admin.approvalPolicy.selectNoApproval"
+        : mode === "required"
+          ? "admin.approvalPolicy.selectRequired"
+          : mode === "optional"
+            ? "admin.approvalPolicy.selectOptional"
+            : "admin.approvalPolicy.selectInherit",
+    )
+  const diffCategories = Array.from(
+    new Set([
+      ...policy.data.categories,
+      ...Object.keys(published.category_overrides ?? {}),
+      ...Object.keys(published.no_approval_category_overrides ?? {}),
+      ...Object.keys(current.category_overrides ?? {}),
+      ...Object.keys(current.no_approval_category_overrides ?? {}),
+    ]),
+  )
   const policyRows: PolicyDiffRow[] = changes
     ? [
         [
@@ -122,15 +131,13 @@ export function ApprovalPolicy({ orgId }: { orgId: string }) {
             days: current.owner_review_days,
           }),
         ],
-        [
-          fieldLabels.category_overrides,
-          t("admin.approvalPolicy.summary.exceptionsCount", {
-            count: exceptionCount,
-          }),
-          t("admin.approvalPolicy.summary.exceptionsCount", {
-            count: nextExceptionCount,
-          }),
-        ],
+        ...diffCategories.map(
+          (cat): PolicyDiffRow => [
+            cat,
+            modeLabel(categoryMode(published, cat)),
+            modeLabel(categoryMode(current, cat)),
+          ],
+        ),
       ]
     : []
   return (
@@ -250,7 +257,7 @@ export function ApprovalPolicy({ orgId }: { orgId: string }) {
         className="space-y-3"
         onSubmit={(event) => {
           event.preventDefault()
-          if (suggestion.blocked || !confirmed) return
+          if (suggestion.blocked || !gate.canSubmit) return
           save.mutate({
             require_manager: current.require_manager,
             category_overrides: current.category_overrides,
@@ -413,21 +420,14 @@ export function ApprovalPolicy({ orgId }: { orgId: string }) {
           </SectionCard>
           <SetupError error={save.error} />
           <EnterprisePolicyWriteGate
-            orgId={orgId}
-            dirty={Boolean(changes)}
-            confirmed={confirmed}
-            onConfirmedChange={setConfirmed}
+            gate={gate}
             rows={policyRows}
             disabled={save.isPending || suggestion.blocked}
           />
           <Button
             size="sm"
             type="submit"
-            disabled={isPolicyWriteBlocked(
-              Boolean(changes),
-              confirmed,
-              suggestion.blocked,
-            )}
+            disabled={suggestion.blocked || !gate.canSubmit}
           >
             {save.isPending
               ? t("admin.common.saving")

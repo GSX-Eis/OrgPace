@@ -5,7 +5,6 @@ import { DraftingSettingsService, type UpdateSettingsInput } from "@/client"
 import { ChangeHistory } from "@/components/Admin/ChangeHistory"
 import {
   EnterprisePolicyWriteGate,
-  isPolicyWriteBlocked,
   type PolicyDiffRow,
   usePolicyGate,
 } from "@/components/Admin/EnterprisePolicyWriteGate"
@@ -45,12 +44,8 @@ const schedules = localeRecord(
 export function UpdateSettings({ orgId }: { orgId: string }) {
   const { t } = useTranslation()
   const client = useQueryClient()
-  const {
-    changes,
-    setChanges: updateChanges,
-    confirmed,
-    setConfirmed,
-  } = usePolicyGate<UpdateSettingsInput>()
+  const gate = usePolicyGate<UpdateSettingsInput>(orgId)
+  const { changes, setChanges: updateChanges } = gate
   const suggestion = usePageDraft(
     orgId,
     "update_update_settings",
@@ -142,7 +137,7 @@ export function UpdateSettings({ orgId }: { orgId: string }) {
           className="space-y-3"
           onSubmit={(e) => {
             e.preventDefault()
-            if (suggestion.blocked || !confirmed) return
+            if (suggestion.blocked || !gate.canSubmit) return
             save.mutate({
               reminder_schedule: current.reminder_schedule,
               stale_after_months: current.stale_after_months,
@@ -211,20 +206,13 @@ export function UpdateSettings({ orgId }: { orgId: string }) {
           </div>
           {message && <p role={save.isError ? "alert" : "status"}>{message}</p>}
           <EnterprisePolicyWriteGate
-            orgId={orgId}
-            dirty={Boolean(changes)}
-            confirmed={confirmed}
-            onConfirmedChange={setConfirmed}
+            gate={gate}
             rows={reminderRows}
             disabled={save.isPending || suggestion.blocked}
           />
           <Button
             size="sm"
-            disabled={isPolicyWriteBlocked(
-              Boolean(changes),
-              confirmed,
-              save.isPending || suggestion.blocked,
-            )}
+            disabled={save.isPending || suggestion.blocked || !gate.canSubmit}
             type="submit"
           >
             {save.isPending

@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import HTTPException
-from pydantic import BaseModel, JsonValue, ValidationError
+from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 from sqlmodel import Session, col, select
 
 from app.authz.deps import OrgAdminRequired
@@ -57,7 +57,7 @@ def _restore(
             mode="json", include=set(pol_svc.PolicyInput.model_fields)
         )
         t = _pick(pol_svc.PolicyInput, before)
-        pol_svc.save_policy(s, p, t, commit=False)
+        pol_svc.save_policy(s, p, t, commit=False, allow_historical_categories=True)
         return prev, t.model_dump(mode="json")
     if action == "collab.settings_updated":
         from app.domains.collab import settings as collab_svc
@@ -70,12 +70,21 @@ def _restore(
         col_in = _pick(collab_svc.CollabSettingsInput, before)
         collab_svc.save_collab_settings(p, s, col_in)
         return prev, col_in.model_dump(mode="json")
+    upd_keys = set(upd_svc.UpdateSettingsInput.model_fields) | {"next_reminder_at"}
     prev = upd_svc.read_update_settings(s, p.org_id).model_dump(
-        mode="json", include=set(upd_svc.UpdateSettingsInput.model_fields)
+        mode="json", include=upd_keys
     )
     u = _pick(upd_svc.UpdateSettingsInput, before)
-    upd_svc.save_update_settings(s, p, u, commit=False)
-    return prev, u.model_dump(mode="json")
+    raw_next = before.get("next_reminder_at")
+    restored_next = (
+        TypeAdapter(datetime | None).validate_python(raw_next)
+        if "next_reminder_at" in before
+        else upd_svc._UNSET
+    )
+    saved = upd_svc.save_update_settings(
+        s, p, u, commit=False, next_reminder_at=restored_next
+    )
+    return prev, saved.model_dump(mode="json", include=upd_keys)
 
 
 def rollback_policy_event(

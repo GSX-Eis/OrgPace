@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query"
 import { useCallback, useId, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { AdminService, type AuditEventPublic } from "@/client"
+import { Button } from "@/components/ui/button"
 
 export type PolicyDiffRow = [label: string, before: string, after: string]
 
@@ -33,50 +34,71 @@ export function isPolicyWriteBlocked(
   dirty: boolean,
   confirmed: boolean,
   disabled = false,
+  impactReady = true,
 ): boolean {
-  return disabled || !dirty || !confirmed
+  return disabled || !dirty || !confirmed || !impactReady
 }
 
-export function usePolicyGate<T>() {
+export function usePolicyGate<T>(orgId: string) {
   const [changes, setChangesState] = useState<T | null>(null)
   const [confirmed, setConfirmed] = useState(false)
   const setChanges = useCallback((next: T | null) => {
     setChangesState(next)
     setConfirmed(false)
   }, [])
-  return { changes, setChanges, confirmed, setConfirmed }
+  const impact = useQuery({
+    queryKey: ["admin", "policy-impact", orgId],
+    queryFn: async () =>
+      (await AdminService.getPolicyImpact({ path: { org_id: orgId } })).data,
+    enabled: Boolean(changes),
+    staleTime: 60_000,
+    retry: false,
+  })
+  const impactReady = Boolean(impact.data)
+  return {
+    changes,
+    setChanges,
+    confirmed,
+    setConfirmed,
+    impact,
+    impactReady,
+    canSubmit: !isPolicyWriteBlocked(
+      Boolean(changes),
+      confirmed,
+      false,
+      impactReady,
+    ),
+  }
 }
 
-export function EnterprisePolicyWriteGate({
-  orgId,
-  dirty,
-  confirmed,
-  onConfirmedChange,
+export type PolicyGateState<T> = ReturnType<typeof usePolicyGate<T>>
+
+export function EnterprisePolicyWriteGate<T>({
+  gate,
   rows,
   disabled = false,
 }: {
-  orgId: string
-  dirty: boolean
-  confirmed: boolean
-  onConfirmedChange: (checked: boolean) => void
+  gate: PolicyGateState<T>
   rows: PolicyDiffRow[]
   disabled?: boolean
 }) {
   const { t } = useTranslation()
   const id = useId()
-  const impact = useQuery({
-    queryKey: ["admin", "policy-impact", orgId],
-    queryFn: async () =>
-      (await AdminService.getPolicyImpact({ path: { org_id: orgId } })).data,
-    enabled: dirty,
-    staleTime: 60_000,
-    retry: false,
-  })
-  if (!dirty) return null
-  const d = impact.data
+  if (!gate.changes) return null
+  const d = gate.impact.data
   const diffs = rows.filter(([, a, b]) => a !== b)
-  const pill =
-    "rounded-md border border-amber-500/30 bg-background px-2 py-0.5 font-medium tabular-nums"
+  const pills = d
+    ? [
+        t("audit.writeGate.impactEmployees", {
+          count: d.active_employees_count,
+        }),
+        t("audit.writeGate.impactDepartments", {
+          count: d.department_count,
+          depth: d.department_depth,
+        }),
+        t("audit.writeGate.impactProjects", { count: d.active_projects_count }),
+      ]
+    : []
   return (
     <section
       aria-label={t("audit.writeGate.ariaLabel")}
@@ -91,31 +113,35 @@ export function EnterprisePolicyWriteGate({
           data-testid="policy-write-gate-impact"
           className="flex flex-wrap gap-2"
         >
-          <span className={pill}>
-            {t("audit.writeGate.impactEmployees", {
-              count: d.active_employees_count,
-            })}
-          </span>
-          <span className={pill}>
-            {t("audit.writeGate.impactDepartments", {
-              count: d.department_count,
-              depth: d.department_depth,
-            })}
-          </span>
-          <span className={pill}>
-            {t("audit.writeGate.impactProjects", {
-              count: d.active_projects_count,
-            })}
-          </span>
+          {pills.map((text) => (
+            <span
+              key={text}
+              className="rounded-md border border-amber-500/30 bg-background px-2 py-0.5 font-medium tabular-nums"
+            >
+              {text}
+            </span>
+          ))}
         </div>
       ) : (
-        <p className="text-muted-foreground">
-          {t(
-            impact.isPending
-              ? "audit.writeGate.loadingImpact"
-              : "audit.writeGate.impactUnavailable",
+        <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
+          <span>
+            {t(
+              gate.impact.isPending
+                ? "audit.writeGate.loadingImpact"
+                : "audit.writeGate.impactUnavailable",
+            )}
+          </span>
+          {gate.impact.isError && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => gate.impact.refetch()}
+            >
+              {t("audit.page.retry")}
+            </Button>
           )}
-        </p>
+        </div>
       )}
       {diffs.length > 0 && (
         <ul className="space-y-0.5 text-muted-foreground">
@@ -137,9 +163,9 @@ export function EnterprisePolicyWriteGate({
           type="checkbox"
           data-testid="policy-write-gate-confirm"
           className="mt-0.5"
-          checked={confirmed}
-          disabled={disabled}
-          onChange={(e) => onConfirmedChange(e.target.checked)}
+          checked={gate.confirmed}
+          disabled={disabled || !gate.impactReady}
+          onChange={(e) => gate.setConfirmed(e.target.checked)}
         />
         <span>
           {d

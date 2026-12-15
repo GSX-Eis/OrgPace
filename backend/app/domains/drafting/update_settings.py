@@ -39,30 +39,39 @@ def read_update_settings(session: Session, org_id: UUID) -> UpdateSettingsPublic
     )
 
 
+_UNSET: object = object()
+
+
 def save_update_settings(
     session: Session,
     principal: Principal,
     body: UpdateSettingsInput,
     *,
     commit: bool = True,
+    next_reminder_at: datetime | None | object = _UNSET,
 ) -> UpdateSettingsPublic:
     lock_org(session, principal.org_id)
     old = read_update_settings(session, principal.org_id)
-    if body.model_dump() != old.model_dump(
-        include=set(UpdateSettingsInput.model_fields)
+    target_next = (
+        None
+        if body.reminder_schedule == "off"
+        else next_reminder_at
+        if isinstance(next_reminder_at, datetime)
+        else add_period(utc_now(), body.reminder_schedule)
+        if body.reminder_schedule != old.reminder_schedule
+        else old.next_reminder_at
+    )
+    if (
+        body.model_dump()
+        != old.model_dump(include=set(UpdateSettingsInput.model_fields))
+        or target_next != old.next_reminder_at
     ):
         setting = session.get(UpdateSetting, principal.org_id) or UpdateSetting(
             org_id=principal.org_id
         )
         setting.stale_after_months = body.stale_after_months
         setting.reminder_schedule = body.reminder_schedule
-        setting.next_reminder_at = (
-            None
-            if body.reminder_schedule == "off"
-            else add_period(utc_now(), body.reminder_schedule)
-            if body.reminder_schedule != old.reminder_schedule
-            else old.next_reminder_at
-        )
+        setting.next_reminder_at = target_next
         setting.updated_by_user_id = principal.user_id
         setting.updated_at = utc_now()
         session.add(setting)

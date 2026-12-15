@@ -9,7 +9,6 @@ import {
 } from "@/client"
 import {
   EnterprisePolicyWriteGate,
-  isPolicyWriteBlocked,
   type PolicyDiffRow,
   usePolicyGate,
 } from "@/components/Admin/EnterprisePolicyWriteGate"
@@ -48,19 +47,11 @@ function SettingsForm({ orgId }: { orgId: string }) {
       (await CollabService.getCollabSettings({ path: { org_id: orgId } })).data,
     retry: false,
   })
-  const {
-    changes,
-    setChanges,
-    confirmed: capacityConfirmed,
-    setConfirmed: setCapacityConfirmed,
-  } = usePolicyGate<CapacitySettingsInput>()
+  const capGate = usePolicyGate<CapacitySettingsInput>(orgId)
+  const { changes, setChanges } = capGate
   const [capInput, setCapInput] = useState<string | null>(null)
-  const {
-    changes: collabChanges,
-    setChanges: setCollabChanges,
-    confirmed: collabConfirmed,
-    setConfirmed: setCollabConfirmed,
-  } = usePolicyGate<CollabSettingsInput>()
+  const collabGate = usePolicyGate<CollabSettingsInput>(orgId)
+  const { changes: collabChanges, setChanges: setCollabChanges } = collabGate
   const save = useMutation({
     mutationFn: (body: CapacitySettingsInput) =>
       CapacityService.putCapacitySettings({ path: { org_id: orgId }, body }),
@@ -201,7 +192,7 @@ function SettingsForm({ orgId }: { orgId: string }) {
           className="space-y-3"
           onSubmit={(event) => {
             event.preventDefault()
-            if (!capacityConfirmed || !validCap) return
+            if (!capGate.canSubmit || !validCap) return
             save.mutate(current)
           }}
         >
@@ -251,21 +242,14 @@ function SettingsForm({ orgId }: { orgId: string }) {
             </div>
             <SetupError error={save.error} />
             <EnterprisePolicyWriteGate
-              orgId={orgId}
-              dirty={Boolean(changes)}
-              confirmed={capacityConfirmed}
-              onConfirmedChange={setCapacityConfirmed}
+              gate={capGate}
               rows={capacityRows}
               disabled={save.isPending}
             />
             <Button
               size="sm"
               type="submit"
-              disabled={isPolicyWriteBlocked(
-                Boolean(changes),
-                capacityConfirmed,
-                !validCap,
-              )}
+              disabled={!capGate.canSubmit || !validCap}
             >
               {save.isPending
                 ? t("capacity.common.saving")
@@ -281,7 +265,7 @@ function SettingsForm({ orgId }: { orgId: string }) {
           className="space-y-3 border-surface-border border-t pt-3"
           onSubmit={(event) => {
             event.preventDefault()
-            if (!collabConfirmed) return
+            if (!collabGate.canSubmit) return
             saveCollab.mutate(currentCollab)
           }}
         >
@@ -349,21 +333,14 @@ function SettingsForm({ orgId }: { orgId: string }) {
             ))}
             <SetupError error={collabSettings.error || saveCollab.error} />
             <EnterprisePolicyWriteGate
-              orgId={orgId}
-              dirty={Boolean(collabChanges)}
-              confirmed={collabConfirmed}
-              onConfirmedChange={setCollabConfirmed}
+              gate={collabGate}
               rows={collabRows}
               disabled={saveCollab.isPending}
             />
             <Button
               size="sm"
               type="submit"
-              disabled={isPolicyWriteBlocked(
-                Boolean(collabChanges),
-                collabConfirmed,
-                saveCollab.isPending,
-              )}
+              disabled={!collabGate.canSubmit || saveCollab.isPending}
             >
               {saveCollab.isPending
                 ? t("capacity.common.saving")

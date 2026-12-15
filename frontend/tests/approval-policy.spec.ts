@@ -262,3 +262,58 @@ test("profile preview shows the current approval rule and exempt changes publish
   await expect(editor).toBeHidden()
   expect((await readDelivery())?.status).toBe("unknown")
 })
+
+test("blocks saving while impact counts are unavailable", async ({
+  page,
+  request,
+}) => {
+  const { base, open } = await setupProjectManagers(request)
+  let writes = 0
+  await page.route(`${base}/approval-policy`, async (route) => {
+    if (route.request().method() !== "PUT") return route.continue()
+    writes++
+    await route.fulfill({ status: 503 })
+  })
+  await page.route(`${base}/admin/policy-impact`, (route) =>
+    route.fulfill({ status: 503 }),
+  )
+  await open(page, "admin", "/admin/rules?tab=approval")
+  const form = page.getByRole("form", { name: "审批规则", exact: true })
+  await form.getByLabel("员工确认期限（天）").fill("7")
+  await expect(form.getByText(/暂无法加载实时影响统计/)).toBeVisible()
+  const confirm = form.getByTestId("policy-write-gate-confirm")
+  await expect(confirm).toBeDisabled()
+  await expect(
+    form.getByRole("button", { name: "保存审批规则" }),
+  ).toBeDisabled()
+  await form.evaluate((element) =>
+    element.dispatchEvent(
+      new Event("submit", { bubbles: true, cancelable: true }),
+    ),
+  )
+  expect(writes).toBe(0)
+})
+
+test("previews a changed category when the exception count is unchanged", async ({
+  page,
+  request,
+}) => {
+  const { base, adminToken, open } = await setupProjectManagers(request)
+  const saved = await request.put(`${base}/approval-policy`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+    data: { category_overrides: { 工程: true } },
+  })
+  expect(saved.ok()).toBeTruthy()
+  await open(page, "admin", "/admin/rules?tab=approval")
+  const form = page.getByRole("form", { name: "审批规则", exact: true })
+  await form.getByLabel("工程", { exact: true }).click()
+  await page
+    .getByRole("option", { name: /无需审批（Pi 起草直接发布）/ })
+    .click()
+  const diff = form
+    .getByTestId("policy-write-gate")
+    .getByRole("listitem")
+    .filter({ hasText: "工程" })
+  await expect(diff).toContainText("经理审批")
+  await expect(diff).toContainText("无需审批")
+})

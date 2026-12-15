@@ -15,6 +15,7 @@ import {
   isRollbackEligible,
   ROLLBACKABLE_POLICY_ACTIONS,
 } from "@/components/Admin/EnterprisePolicyWriteGate"
+import { capacityKeys } from "@/components/Capacity/queries"
 import {
   DataTable,
   type DataTableFeatures,
@@ -330,6 +331,8 @@ function AuditDetails({
         "update-settings",
       ])
         client.invalidateQueries({ queryKey: [key, orgId] })
+      client.invalidateQueries({ queryKey: capacityKeys.settings(orgId) })
+      client.invalidateQueries({ queryKey: capacityKeys.all(orgId) })
     },
     onError: (err) => handleError.call(setRollbackError, err),
   })
@@ -387,52 +390,52 @@ function AuditDetails({
             >
               {t("audit.rollback.success")}
             </p>
-          ) : alreadyRolledBack ? (
+          ) : alreadyRolledBack || !canRollback ? (
             <p className="text-xs text-muted-foreground">
-              {t("audit.rollback.alreadyRolledBack")}
+              {t(
+                alreadyRolledBack
+                  ? "audit.rollback.alreadyRolledBack"
+                  : "audit.rollback.expired",
+              )}
             </p>
-          ) : canRollback ? (
-            confirming ? (
-              <div className="space-y-2">
-                <p className="text-xs text-muted-foreground">
-                  {t("audit.rollback.confirmPrompt")}
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    size="sm"
-                    variant="destructive"
-                    data-testid="audit-rollback-confirm"
-                    disabled={rollback.isPending}
-                    onClick={() => rollback.mutate()}
-                  >
-                    {rollback.isPending
-                      ? t("audit.rollback.rollingBack")
-                      : t("audit.rollback.confirmButton")}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={rollback.isPending}
-                    onClick={() => setConfirming(false)}
-                  >
-                    {t("audit.rollback.cancelButton")}
-                  </Button>
-                </div>
+          ) : confirming ? (
+            <div className="space-y-2">
+              <p className="text-xs text-muted-foreground">
+                {t("audit.rollback.confirmPrompt")}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  data-testid="audit-rollback-confirm"
+                  disabled={rollback.isPending}
+                  onClick={() => rollback.mutate()}
+                >
+                  {t(
+                    rollback.isPending
+                      ? "audit.rollback.rollingBack"
+                      : "audit.rollback.confirmButton",
+                  )}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={rollback.isPending}
+                  onClick={() => setConfirming(false)}
+                >
+                  {t("audit.rollback.cancelButton")}
+                </Button>
               </div>
-            ) : (
-              <Button
-                size="sm"
-                variant="outline"
-                data-testid="audit-rollback-trigger"
-                onClick={() => setConfirming(true)}
-              >
-                {t("audit.rollback.triggerButton")}
-              </Button>
-            )
+            </div>
           ) : (
-            <p className="text-xs text-muted-foreground">
-              {t("audit.rollback.expired")}
-            </p>
+            <Button
+              size="sm"
+              variant="outline"
+              data-testid="audit-rollback-trigger"
+              onClick={() => setConfirming(true)}
+            >
+              {t("audit.rollback.triggerButton")}
+            </Button>
           )}
           {rollbackError && (
             <p role="alert" className="text-xs text-destructive">
