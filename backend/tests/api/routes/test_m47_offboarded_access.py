@@ -230,7 +230,6 @@ def test_archived_http_scope_and_rehire(
     assert not users["owner"].is_active
     assert not can_view_employee(principals["owner"], subject)
     for role in ("owner", "manager", "ancestor", "other", "foreign"):
-        expected = 403 if role == "owner" else 404
         for suffix in (
             "profile",
             "evidence",
