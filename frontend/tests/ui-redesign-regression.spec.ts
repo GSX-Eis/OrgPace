@@ -479,24 +479,17 @@ for (const viewport of [desktop, mobile]) {
 
     const openNav = page.getByRole("button", { name: "打开空间导航" })
     const sheet = page.getByRole("dialog", { name: "空间导航", exact: true })
-    if (await openNav.isVisible()) {
-      await openNav.click()
-      await sheet
-        .getByRole("link", { name: "返回日常工作台", exact: true })
-        .click()
-      await expect(sheet).toBeHidden()
-      await openNav.click()
-      await sheet
-        .getByRole("link", { name: "我的能力画像", exact: true })
-        .click()
-    } else {
-      await page
-        .getByRole("link", { name: "返回日常工作台", exact: true })
-        .click()
-      await page
-        .getByRole("link", { name: "我的能力画像", exact: true })
-        .click()
+    const clickNav = async (name: string) => {
+      if (await openNav.isVisible()) {
+        await openNav.click()
+        await sheet.getByRole("link", { name, exact: true }).click()
+        await expect(sheet).toBeHidden()
+      } else {
+        await page.getByRole("link", { name, exact: true }).click()
+      }
     }
+    await clickNav("返回日常工作台")
+    await clickNav("我的能力画像")
     await expect(
       page.getByRole("heading", { name: "张伟", exact: true, level: 1 }),
     ).toBeVisible()
