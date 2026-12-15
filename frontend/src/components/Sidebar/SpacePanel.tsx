@@ -118,6 +118,12 @@ export function resolveEffectiveCapacityTab(
   return hasEmployee ? "mine" : null
 }
 
+export const resolveCanPlan = (
+  capacityEnabled: boolean | undefined,
+  employeeId: string | null | undefined,
+  manages: boolean,
+) => Boolean(capacityEnabled && (employeeId || manages))
+
 export function resolveNavSpace(pathname: string, isAdmin: boolean): Space {
   const path = pathname.replace(/\/$/, "") || "/"
   if (path === "/settings" || path === "/oauth/consent") return "settings"
@@ -164,7 +170,7 @@ export function useWorkspaceNavigation() {
   const assistantSearch = searchMode ? { mode: searchMode } : undefined
   const ownProfile = employeeId ? `/employees/${employeeId}` : undefined
   const unread = inbox.data?.unread_count ?? 0
-  const canPlan = Boolean(capacity.data?.enabled && (employeeId || manages))
+  const canPlan = resolveCanPlan(capacity.data?.enabled, employeeId, manages)
   const w0 = useQuery({
     queryKey: capacityKeys.workloadMe(org?.id ?? ""),
     queryFn: async () =>

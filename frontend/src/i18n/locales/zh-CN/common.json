@@ -86,6 +86,45 @@
       "auditLogs": "审计日志"
     },
     "cmdkPlaceholder": "搜索或跳转…",
+    "cmdk": {
+      "title": "命令面板",
+      "open": "打开命令面板",
+      "empty": "没有匹配的跳转项",
+      "readOnlyNotice": "严禁从命令面板直接执行高影响写操作",
+      "roleFilter": "权限感知过滤：{{role}} · 只读跳转零惩罚",
+      "roles": {
+        "employee": "员工",
+        "dept_manager": "部门经理 · department_scoped",
+        "org_admin": "企业管理员"
+      },
+      "groups": {
+        "quick": "高频快捷跳转",
+        "employees": "员工搜索",
+        "legacy": "旧 /admin/* 路径智能映射",
+        "lowFreq": "低频与企业管理入口"
+      },
+      "items": {
+        "dictionary": "能力词典",
+        "enterAdmin": "进入企业管理空间"
+      },
+      "redacted": {
+        "title": "跨部门搜索已隐藏明细（department_scoped）",
+        "body": "不披露其他部门员工姓名、工号、所属项目与个人负荷；仅返回部门级聚合负荷区间，可通过双签借调通道协同。",
+        "range": "负荷 {{range}}",
+        "borrow": "可借调 {{count}} 人"
+      },
+      "legacy": {
+        "space": "所属空间：{{space}}",
+        "spaces": {
+          "daily": "日常工作台",
+          "admin": "企业管理"
+        },
+        "isolated": "受 department_scoped 隔离",
+        "adminOnly": "仅企业管理员可写入",
+        "needManager": "需部门经理及以上权限",
+        "check": "隔离校验"
+      }
+    },
     "selfBadge": "本人",
     "readOnlyArchive": "只读归档",
     "enterAdminSpace": "进入企业管理",
@@ -93,6 +132,7 @@
     "nonAdminSpaceHint": "企业管理仅对企业管理员开放；只读能力词典位于「我的能力画像」内",
     "adminContextTitle": "企业管理空间 · 低频配置",
     "adminContextWarning": "当前处于「{{orgName}}」独立企业配置壳，规则修改将影响全企业范围",
+    "adminContextImpact": "当前处于「{{orgName}}」独立企业配置壳，规则修改将影响全企业 {{employees}} 名员工 · {{departments}} 个部门",
     "workloadTier": {
       "regular": "常规",
       "elastic": "赶工额度",
