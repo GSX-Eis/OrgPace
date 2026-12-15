@@ -1378,6 +1378,28 @@ def test_schedule_goal_stages_and_conflict_alerts_redaction(
             "DraftStage1",
             "DraftStage2",
         ]
+        res_wl = _get(
+            client,
+            e,
+            "manager",
+            "/outputs/workload",
+            window_start=W1.isoformat(),
+            window_end=W2_E.isoformat(),
+        )
+        assert res_wl.status_code == 200
+        wl_json = res_wl.json()
+        assert "redacted_department_summaries" in wl_json
+        assert all(
+            s["manager_approval_required"] is True
+            for s in wl_json["redacted_department_summaries"]
+        )
+        if wl_json["person_weeks"]:
+            assert wl_json["person_weeks"][0]["load_state"] in {
+                "unconfirmed",
+                "regular",
+                "elastic",
+                "over_limit",
+            }
     finally:
         _set_mode(db, e.oid, enabled=True, vis="department_scoped")
         for tbl, rid in reversed(created):

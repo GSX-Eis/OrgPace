@@ -194,6 +194,8 @@ class WorkloadPublic(BaseModel):
     employee_name: str
     department_id: UUID | None
     department_name: str | None
+    parent_department_id: UUID | None = None
+    department_path: list[str] = Field(default_factory=list)
     jira_task_count: int | None
     base_percent: int | None
     platform_percent: int
@@ -213,9 +215,23 @@ class MyWorkload(WorkloadPublic):
     reviewer_names: list[str]
 
 
+class RedactedDepartmentSummary(BaseModel):
+    department_id: UUID
+    department_name: str
+    department_path: list[str] = Field(default_factory=list)
+    employee_count: int
+    load_min_percent: int | None = None
+    load_max_percent: int | None = None
+    available_borrow_count: int = 0
+    manager_approval_required: bool = True
+
+
 class WorkloadList(BaseModel):
     data: list[WorkloadPublic]
     count: int
+    redacted_department_summaries: list[RedactedDepartmentSummary] = Field(
+        default_factory=list
+    )
 
 
 class WorkloadRequestList(BaseModel):
@@ -284,6 +300,8 @@ class UnavailabilityList(BaseModel):
 class CarryOverPlanItem(BaseModel):
     employee_id: UUID
     employee_name: str
+    department_name: str | None = None
+    before_state: Literal["unconfirmed", "stale"] = "unconfirmed"
     baseline_week_start: date
     target_week_start: date
     other_percent: int

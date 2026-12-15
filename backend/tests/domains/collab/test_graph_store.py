@@ -527,3 +527,42 @@ def test_cb4_uuid_draft_hold_has_patch_namespace(tx_db: Session) -> None:
         assert {c.commitment_id for c in person.active_commitments} == {
             f"{cid}::hold::{p.id}"
         }
+
+
+@pytest.mark.parametrize("kind", ["split_work", "merge_works"])
+def test_scoped_holds_keep_nested_allocations(tx_db: Session, kind: str) -> None:
+    env = _Env(tx_db, "nested-holds")
+    employee = env.emp("Member")
+    target, _ = env.gw("Target")
+    external, source = env.gw("External")
+    work = {
+        "goal_id": external,
+        "title": "Second",
+        "window_start": W1,
+        "window_end": W3,
+    }
+    other = env.mk(cm.CollabWork, work).id
+    new_id = u()
+    new_work = {
+        "goal_id": str(external),
+        "work_id": str(new_id),
+        "title": "New",
+        "deliverable": "",
+        "window_start": W1.isoformat(),
+        "window_end": W3.isoformat(),
+    }
+    if kind == "split_work":
+        op = {"source_work_id": str(source), "new_works": [new_work]}
+    else:
+        op = {"source_work_ids": [str(source), str(other)], "merged_work": new_work}
+    reserved = _up(u(), employee, new_id, 30, W1)["commitment"]
+    env.patch(
+        external,
+        [{"op": kind, **op, "new_commitments": [reserved]}],
+        NOW + timedelta(hours=1),
+    )
+    kw = {"valid_employee_ids": [employee], "goal_ids": [target], "now": NOW}
+    full = graph_store.load_pending_holds(tx_db, env.oid, **kw)
+    scoped = graph_store.load_pending_holds(tx_db, env.oid, scoped_only=True, **kw)
+    assert [h.edge.allocation_percent for h in full] == [30]
+    assert scoped == full
