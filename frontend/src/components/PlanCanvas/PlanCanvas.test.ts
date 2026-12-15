@@ -681,6 +681,8 @@ const auditRec = { id: "11111111-1111-1111-1111-111111111111", event_action: "co
 const patchItem = { id: "p-no-goal", goal_id: "g1", patch_kind: "propose", status: "pending", proposer_user_id: "u2", ops: [], approvals: [] };
 let draftPreviewData = { committable: true, is_feasible: true, hard_findings: [], soft_risks: [], verdict: "feasible", feasibility: { withheld: false }, displaced_projects: [], safe_alternatives: [] };
 let pendingPatchesData = [patchItem];
+let altPreviewData = { committable: true, is_feasible: true, load_impact: [{ employee_id: "e-safe", employee_name: "陈安", week_start: "2026-12-21", before_percent: 20, after_percent: 60, load_state: "regular" }] };
+let altReq = null;
 mock.module("@tanstack/react-query", () => ({
   ...RQ,
   useQueryClient: () => ({ invalidateQueries: async (arg) => invalidations.push(arg?.queryKey ?? []), setQueryData: (_k, u) => { sideMessages = typeof u === "function" ? u(sideMessages) : u; } }),
@@ -695,6 +697,7 @@ mock.module("@tanstack/react-query", () => ({
     if (k[2] === "draft-preview") return { isPending: false, isError: false, data: draftPreviewData };
     if (k[2] === "dispatch-audit" || k[2] === "dispatch-audits") return { isPending: false, isError: false, data: { items: [auditRec], count: 1 } };
     if (k[2] === "patches") return { isPending: false, isError: false, isSuccess: true, data: pendingPatchesData };
+    if (k[2] === "alt-preview") { altReq = k[4]; return { isPending: false, isError: false, data: altPreviewData }; }
     if (k[2] === "patch") return { isPending: false, isError: false, data: patchItem };
     if (k[0] === "capabilities") return { isPending: false, isError: false, data: { schema_version: { id: "v1", version: 1, levels: ["L1", "L2"] }, data: [{ id: "cap1", code: "BE-01", name: "Go 服务开发", category: "后端工程", description: "高并发服务", rubric: {}, employee_count: 3 }] } };
     if (k[0] === "capacity" && k[1] === "o1" && k[2] === "me") return { isPending: false, isError: false, data: sidebarWeek ? { weeks: [sidebarWeek] } : undefined };
@@ -714,6 +717,7 @@ mock.module("@/components/ui/dialog", () => ({
   DialogContent: (p) => R.createElement("div", p, p.children),
   DialogHeader: (p) => R.createElement("div", p, p.children),
   DialogTitle: (p) => R.createElement("h3", p, p.children),
+  DialogDescription: (p) => R.createElement("p", p, p.children),
   DialogFooter: (p) => R.createElement("div", p, p.children),
 }));
 mock.module("@/components/Common/WorkbenchPrimitives", () => ({
@@ -755,6 +759,22 @@ for (const [pct, cap, expected] of [[100, 80, "elastic"], [105, 100, "over_limit
   equal(m?.[1], expected, "B1 " + pct);
 }
 delete loadData.person_weeks[3].load_state;
+// NERE-2695 B2: a forecast-only week is not a hold; real hold_percent drives the dashed ring, group pill and over-limit click guidance
+Object.assign(loadData.person_weeks[0], { total_load_percent: 80, used_forecast: true, load_state: "unconfirmed" });
+equal(renderToStaticMarkup(renderOv()).includes("预占 1"), false);
+Object.assign(loadData.person_weeks[0], { total_load_percent: 80, used_forecast: false, hold_percent: 20 });
+delete loadData.person_weeks[0].load_state;
+const holdHtml = renderToStaticMarkup(renderOv());
+equal(holdHtml.includes("预占 1") && holdHtml.includes('stroke-dasharray="4 2"'), true);
+Object.assign(loadData.person_weeks[0], { total_load_percent: 60, hold_percent: 0 });
+Object.assign(loadData.person_weeks[3], { total_load_percent: 105, is_overloaded: true });
+equal(byId(renderOv(), "schedule-cell-p4-2026-12-21").props.disabled, false);
+byId(renderOv(), "schedule-cell-p4-2026-12-21").props.onClick();
+const overDlg = renderToStaticMarkup(renderOv());
+equal(overDlg.includes("schedule-over-limit-dialog") && overDlg.includes("周超负荷，不可保存") && overDlg.includes("发起跨部门借调"), true);
+Object.assign(loadData.person_weeks[3], { total_load_percent: 100 });
+equal(byId(renderOv(), "schedule-cell-p4-2026-12-21").props.disabled, true);
+Object.assign(loadData.person_weeks[3], { total_load_percent: 85, is_overloaded: false });
 loadData.person_department_paths = { p1: ["研发中心", "研发一部"], p2: ["研发中心", "研发二部"], p3: ["研发中心", "研发二部"], p4: ["研发中心", "研发二部"] };
 loadData.redacted_department_summaries = [{ department_id: "d-qa", department_name: "测试部", department_path: ["质量中心", "测试部"], employee_count: 50, load_min_percent: 40, load_max_percent: 65, available_borrow_count: 4, manager_approval_required: true }];
 const grpTree = renderOv(), grpHtml = renderToStaticMarkup(grpTree);
@@ -770,6 +790,27 @@ const s5ModalTree = renderOv(), s5ModalHtml = renderToStaticMarkup(s5ModalTree);
 equal(byId(s5ModalTree, "schedule-critical-hard-lock-btn").props.disabled, true);
 equal(s5ModalHtml.includes("陈安") && s5ModalHtml.includes("保持原状") && !s5ModalHtml.includes("<details") && !/auto-execute/i.test(s5ModalHtml), true);
 pendingPatchesData = [patchItem];
+// NERE-2695 B5: drafts feed the same S5 banner and each project keeps its own people, delay and owner approval
+const mkD = (id, name, days, owner, missing, emp) => ({ goal_id: id, project_name: name, is_critical_path: true, delay_workdays: days, goal_owner_name: owner, goal_owner_approval_missing: missing, affected_employee_names: [emp] });
+const dA = mkD("g-a", "项目甲", 1, "甲负责人", false, "程野"), dB = mkD("g-b", "项目乙", 5, "乙负责人", true, "郑岚");
+draftPreviewData = { ...draftPreviewData, displaced_projects: [dB] };
+const b5Draft = renderOv({ draftCardId: "card-group" });
+pendingPatchesData = [{ ...patchItem, displaced_projects: [dA, dB] }];
+const b5Banner = renderToStaticMarkup(byId(renderOv(), "schedule-critical-path-banner"));
+deepEqual([!!byId(b5Draft, "schedule-critical-path-banner"), !!byId(b5Draft, "schedule-critical-path-badge-p2"), b5Banner.includes("项目乙"), b5Banner.includes("5 个工作日"), b5Banner.includes("乙负责人"), b5Banner.includes("甲负责人")], [true, true, true, true, true, false]);
+// NERE-2695 B6: a visible alternative previews the original ops with the over-limit person swapped (read-only); a department alternative carries only the department id
+const swapOp = { op: "upsert_commitment", commitment: { person_id: "e-hot", person_name: "郑岚", allocation_percent: 20 } };
+const safeAlts = [{ kind: "visible_employee", employee_id: "e-safe", employee_name: "陈安", available_percent: 40 }, { kind: "redacted_department_borrow", department_id: "d-qa", department_name: "测试部", available_borrow_count: 4 }];
+pendingPatchesData = [{ ...patchItem, ops: [swapOp], displaced_projects: [dB], safe_alternatives: safeAlts, load_impact: [{ employee_id: "e-hot", employee_name: "郑岚", week_start: "2026-12-21", exceeds_effective_cap: true }] }];
+byId(renderOv(), "schedule-critical-safe-alt-select-0").props.onClick();
+const altHtml = renderToStaticMarkup(renderOv());
+deepEqual([altReq?.single?.ops[0].commitment.person_id, swapOp.commitment.person_id, altHtml.includes("schedule-critical-alt-preview") && altHtml.includes("20% → 60%"), altHtml.includes("陈安（空闲 40%")], ["e-safe", "e-hot", true, true]);
+equal(byId(renderOv(), "schedule-critical-hard-lock-btn").props.disabled, true);
+byId(renderOv(), "schedule-critical-safe-alt-select-1").props.onClick();
+const borrowNav = calls.nav.at(-1);
+deepEqual([borrowNav?.to, borrowNav?.search?.borrowFrom, borrowNav?.href], ["/plan/schedule", "d-qa", "/plan/schedule?tab=workload&borrowFrom=d-qa"]);
+pendingPatchesData = [patchItem];
+draftPreviewData = { ...draftPreviewData, displaced_projects: [] };
 // Blocker 4 regression: overlapping stages get distinct style.top offsets
 const first = schedData.goal_stages.g1[0];
 schedData.goal_stages.g1 = [first, { ...first, id: "s-overlap" }];
@@ -788,6 +829,11 @@ byId(dTree, "draft-confirm-checkbox").props.onChange({ target: { checked: true }
 const dCheckedTree = renderOv({ draftCardId: "card-group" });
 equal(byId(dCheckedTree, "schedule-draft-submit-btn").props.disabled, false);
 await byId(dCheckedTree, "schedule-draft-submit-btn").props.onClick();
+// NERE-2695 B3: the table shows real per-person before/after from load_impact, including a normal 40% -> 60% with no warnings
+draftPreviewData = { ...draftPreviewData, load_impact: [{ employee_id: "p2", employee_name: "郑岚", week_start: "2026-12-21", before_percent: 40, after_percent: 60, load_state: "regular" }, { employee_id: "p3", employee_name: "吴棠", week_start: "2026-12-21", before_percent: 80, after_percent: 100, load_state: "elastic" }, { is_redacted: true, week_start: "2026-12-21", load_state: "regular" }] };
+const liHtml = renderToStaticMarkup(byId(renderOv({ draftCardId: "card-group" }), "draft-load-impact-table"));
+equal(["40% → 60%", "80% → 100%", "郑岚", "吴棠", 'data-load-state="elastic"'].every((x) => liHtml.includes(x)) && !liHtml.includes("未检测到") && !liHtml.includes("undefined"), true);
+draftPreviewData = { ...draftPreviewData, load_impact: [] };
 // NERE-2695 B4: confirmation is bound to the previewed fingerprint
 const prevDraftPreview = draftPreviewData;
 draftPreviewData = { ...draftPreviewData, graph_fingerprint: "fp-1" };

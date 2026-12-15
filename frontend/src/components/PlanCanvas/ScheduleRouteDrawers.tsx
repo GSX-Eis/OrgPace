@@ -1,5 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { AxiosError } from "axios"
+import type { TFunction } from "i18next"
 import { ShieldAlert, Sparkles } from "lucide-react"
 import { type ReactNode, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -8,7 +9,12 @@ import {
   CollabService,
   type DisplacedProjectOut,
   type DraftCardOut,
+  type JsonValue,
+  type PatchGroupInput,
+  type PatchGroupMemberInput,
   type PatchGroupPreviewOut,
+  type PatchLoadImpactOut,
+  type PatchPreviewInput,
   type PatchPreviewOut,
   type PreviewFinding,
   type SafeAlternativeOut,
@@ -73,10 +79,29 @@ type DraftLoadRow = {
 function extractLoadRows(
   pv: PatchPreviewOut | PatchGroupPreviewOut | undefined,
   unknownPerson: string,
+  redactedPerson: string,
 ): DraftLoadRow[] {
   if (!pv) return []
   const rows: DraftLoadRow[] = []
   const seen = new Set<string>()
+  for (const li of pv.load_impact ?? []) {
+    const person = li.is_redacted
+      ? redactedPerson
+      : (li.employee_name ?? li.employee_id ?? unknownPerson)
+    const key = `${li.is_redacted ? "redacted" : (li.employee_id ?? person)}:${li.week_start}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    rows.push({
+      key,
+      person,
+      week: li.week_start,
+      change:
+        li.before_percent != null && li.after_percent != null
+          ? `${li.before_percent}% → ${li.after_percent}%`
+          : "—",
+      state: li.exceeds_hard_cap ? "over_limit" : (li.load_state ?? "regular"),
+    })
+  }
   const pushFinding = (f: PreviewFinding, fallbackState: WorkloadRingState) => {
     const d = (f.details ?? {}) as Record<string, unknown>
     const pid =
@@ -145,6 +170,223 @@ const STATE_RING_KEY: Record<WorkloadRingState, string> = {
   unconfirmed: "capacity.ring.unconfirmed",
 }
 
+export function mergeDisplaced(
+  lists: ReadonlyArray<readonly DisplacedProjectOut[] | undefined>,
+): DisplacedProjectOut[] {
+  const by = new Map<string, DisplacedProjectOut>()
+  for (const d of lists.flatMap((l) => l ?? [])) {
+    if (!d.is_critical_path && (d.delay_workdays ?? 0) <= 0) continue
+    const p = by.get(d.goal_id)
+    by.set(
+      d.goal_id,
+      p
+        ? {
+            ...p,
+            is_critical_path: p.is_critical_path || d.is_critical_path,
+            delay_workdays: Math.max(
+              p.delay_workdays ?? 0,
+              d.delay_workdays ?? 0,
+            ),
+            goal_owner_name: p.goal_owner_name ?? d.goal_owner_name,
+            goal_owner_approval_missing:
+              p.goal_owner_approval_missing !== false ||
+              d.goal_owner_approval_missing !== false,
+            affected_employee_names: [
+              ...new Set([
+                ...(p.affected_employee_names ?? []),
+                ...(d.affected_employee_names ?? []),
+              ]),
+            ],
+          }
+        : d,
+    )
+  }
+  return [...by.values()]
+}
+
+/** Original proposal an alternative can be previewed against (read-only). */
+export type AltSource = {
+  goalId?: string | null
+  newGoal?: PatchPreviewInput["new_goal"]
+  ops?: readonly JsonValue[]
+  members?: readonly PatchGroupMemberInput[]
+  allowElastic?: boolean
+  fromIds: readonly string[]
+}
+
+/** Employees whose load breaks the cap, or who the displaced projects name. */
+export function overloadedIds(
+  impact: readonly PatchLoadImpactOut[] | undefined,
+  displaced: readonly DisplacedProjectOut[],
+): string[] {
+  const names = new Set(
+    displaced.flatMap((d) => d.affected_employee_names ?? []),
+  )
+  return (impact ?? [])
+    .filter(
+      (r) =>
+        r.employee_id &&
+        (r.exceeds_effective_cap ||
+          r.exceeds_hard_cap ||
+          (r.employee_name && names.has(r.employee_name))),
+    )
+    .map((r) => r.employee_id as string)
+}
+
+function swapAssignee(
+  ops: readonly JsonValue[],
+  from: ReadonlySet<string>,
+  alt: SafeAlternativeOut,
+) {
+  let swapped = 0
+  const next = ops.map((op) => {
+    const o = op as { op?: string; commitment?: Record<string, JsonValue> }
+    const c = o?.commitment
+    if (
+      o?.op !== "upsert_commitment" ||
+      !c ||
+      typeof c.person_id !== "string" ||
+      !from.has(c.person_id)
+    )
+      return op
+    swapped += 1
+    return {
+      ...o,
+      commitment: {
+        ...c,
+        person_id: alt.employee_id as string,
+        ...("person_name" in c
+          ? { person_name: alt.employee_name ?? null }
+          : {}),
+      },
+    } as JsonValue
+  })
+  return { next, swapped }
+}
+
+/** Read-only preview of the original proposal with the overloaded employee swapped. */
+export function AltPreviewPanel({
+  orgId,
+  alt,
+  source,
+  testId,
+}: {
+  orgId: string
+  alt: SafeAlternativeOut
+  source: AltSource | null
+  testId: string
+}) {
+  const { t } = useTranslation()
+  const tt = (k: string) => t(`collab.planCanvas.${k}`)
+  const req = useMemo<
+    | { group: PatchGroupInput; single?: undefined }
+    | { single: PatchPreviewInput; group?: undefined }
+    | null
+  >(() => {
+    if (!source || !alt.employee_id) return null
+    const from = new Set(source.fromIds)
+    if (source.members) {
+      const mem = source.members.map((m) => swapAssignee(m.ops, from, alt))
+      return mem.some((m) => m.swapped)
+        ? {
+            group: {
+              members: source.members.map((m, i) => ({
+                ...m,
+                ops: mem[i].next,
+              })),
+              allow_elastic: source.allowElastic,
+            },
+          }
+        : null
+    }
+    const sw = swapAssignee(source.ops ?? [], from, alt)
+    return sw.swapped
+      ? {
+          single: {
+            goal_id: source.goalId,
+            new_goal: source.newGoal,
+            ops: sw.next,
+            allow_elastic: source.allowElastic,
+          },
+        }
+      : null
+  }, [alt, source])
+  const q = useQuery({
+    queryKey: ["collab", orgId, "alt-preview", alt.employee_id, req] as const,
+    queryFn: async () =>
+      req?.group
+        ? (
+            await CollabService.previewCollabPatchGroup({
+              path: { org_id: orgId },
+              body: req.group,
+            })
+          ).data
+        : (
+            await CollabService.previewCollabPatch({
+              path: { org_id: orgId },
+              body: req?.single as PatchPreviewInput,
+            })
+          ).data,
+    enabled: Boolean(req),
+    retry: false,
+  })
+  const rows = extractLoadRows(
+    q.data,
+    t("collab.unknownProposer"),
+    t("collab.redactedPerson"),
+  )
+  return (
+    <div
+      data-testid={testId}
+      className="space-y-1 rounded-md border border-emerald-300 bg-emerald-50/60 p-2 text-[11px] text-emerald-900"
+    >
+      <p className="font-semibold">
+        {tt("scheduleAltPreviewTitle")} · {alt.employee_name}
+      </p>
+      <p>{tt("scheduleAltPreviewNote")}</p>
+      {!req ? (
+        <p role="status">{tt("scheduleAltPreviewNoop")}</p>
+      ) : q.isPending ? (
+        <p>...</p>
+      ) : q.isError ? (
+        <p role="alert">{collabErrorMessage(q.error, t)}</p>
+      ) : (
+        <>
+          <p>
+            {tt(
+              q.data?.committable && q.data.is_feasible
+                ? "draftPreviewFeasible"
+                : "draftPreviewBlocked",
+            )}
+          </p>
+          <ul className="tabular-nums">
+            {rows.map((r) => (
+              <li key={r.key} data-load-state={r.state}>
+                {r.person} · {r.week} · {r.change} ·{" "}
+                {t(STATE_RING_KEY[r.state])}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
+  )
+}
+
+export function altLabel(alt: SafeAlternativeOut, t: TFunction) {
+  return alt.kind === "redacted_department_borrow"
+    ? t("collab.planCanvas.scheduleSafeAltBorrow", {
+        dept:
+          alt.department_name ??
+          t("collab.planCanvas.scheduleRedactedDeptPrefix"),
+        count: alt.available_borrow_count ?? 1,
+      })
+    : t("collab.planCanvas.scheduleSafeAltVisible", {
+        name: alt.employee_name ?? t("collab.unknownProposer"),
+        pct: alt.available_percent ?? 0,
+      })
+}
+
 export function CriticalPathRiskSection({
   displaced,
   alternatives,
@@ -155,7 +397,7 @@ export function CriticalPathRiskSection({
   displaced: readonly DisplacedProjectOut[]
   alternatives: readonly SafeAlternativeOut[]
   testIdPrefix: string
-  onSelectAlternative: (label: string) => void
+  onSelectAlternative: (alt: SafeAlternativeOut, index: number) => void
   selectedLabel?: string | null
 }) {
   const { t } = useTranslation()
@@ -193,39 +435,25 @@ export function CriticalPathRiskSection({
             <Sparkles className="size-3" />
             {tt("scheduleSafeAltHeading")}
           </p>
-          {alternatives.map((alt, idx) => {
-            const label =
-              alt.summary ||
-              (alt.kind === "redacted_department_borrow"
-                ? tt("scheduleSafeAltBorrow", {
-                    dept:
-                      alt.department_name ?? tt("scheduleRedactedDeptPrefix"),
-                    count: alt.available_borrow_count ?? 1,
-                  })
-                : tt("scheduleSafeAltVisible", {
-                    name: alt.employee_name ?? t("collab.unknownProposer"),
-                    pct: alt.available_percent ?? 0,
-                  }))
-            return (
-              <div
-                key={`${alt.kind}-${idx}`}
-                data-testid={`${testIdPrefix}-safe-alt-card-${idx}`}
-                className="flex flex-wrap items-center justify-between gap-1.5 rounded border border-emerald-300 bg-emerald-50 p-2 text-emerald-900"
+          {alternatives.map((alt, idx) => (
+            <div
+              key={`${alt.kind}-${idx}`}
+              data-testid={`${testIdPrefix}-safe-alt-card-${idx}`}
+              className="flex flex-wrap items-center justify-between gap-1.5 rounded border border-emerald-300 bg-emerald-50 p-2 text-emerald-900"
+            >
+              <span>{altLabel(alt, t)}</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid={`${testIdPrefix}-safe-alt-select-${idx}`}
+                className="h-6 border-emerald-400 bg-white px-2 text-[11px] text-emerald-800"
+                onClick={() => onSelectAlternative(alt, idx)}
               >
-                <span>{label}</span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  data-testid={`${testIdPrefix}-safe-alt-select-${idx}`}
-                  className="h-6 border-emerald-400 bg-white px-2 text-[11px] text-emerald-800"
-                  onClick={() => onSelectAlternative(label)}
-                >
-                  {tt("scheduleSafeAltSwitch")}
-                </Button>
-              </div>
-            )
-          })}
+                {tt("scheduleSafeAltSwitch")}
+              </Button>
+            </div>
+          ))}
           {selectedLabel && (
             <p role="status" className="text-[11px] text-emerald-800">
               {tt("scheduleSafeAltSwitched", { label: selectedLabel })}
@@ -242,11 +470,13 @@ export function DraftGroupDrawer({
   draftCardId,
   onClose,
   onSubmitted,
+  onBorrowDepartment,
 }: {
   orgId: string
   draftCardId: string
   onClose: () => void
   onSubmitted: (goalId?: string, patchId?: string) => Promise<void> | void
+  onBorrowDepartment?: (departmentId: string) => void
 }) {
   const { t } = useTranslation()
   const tt = (k: string, p?: Record<string, unknown>) =>
@@ -255,6 +485,7 @@ export function DraftGroupDrawer({
   const [selectedAlt, setSelectedAlt] = useState<{
     cardId: string
     label: string
+    alt: SafeAlternativeOut
   } | null>(null)
   const activeAltLabel =
     selectedAlt?.cardId === draftCardId ? selectedAlt.label : null
@@ -302,8 +533,34 @@ export function DraftGroupDrawer({
       ),
     [pv?.displaced_projects],
   )
+  const altSource = useMemo<AltSource | null>(
+    () =>
+      card
+        ? {
+            goalId: card.goal_id,
+            newGoal: card.new_goal,
+            ops: card.ops,
+            members: card.is_group
+              ? (card.members ?? []).map((m) => ({
+                  goal_id: m.goal_id,
+                  new_goal: m.new_goal,
+                  ops: m.ops ?? [],
+                  note: m.note,
+                }))
+              : undefined,
+            allowElastic: card.allow_elastic,
+            fromIds: overloadedIds(pv?.load_impact, displacedCritical),
+          }
+        : null,
+    [card, pv?.load_impact, displacedCritical],
+  )
   const loadRows = useMemo(
-    () => extractLoadRows(pv, t("collab.unknownProposer")),
+    () =>
+      extractLoadRows(
+        pv,
+        t("collab.unknownProposer"),
+        t("collab.redactedPerson"),
+      ),
     [pv, t],
   )
   const missingGoalOwner = displacedCritical.some(
@@ -311,7 +568,12 @@ export function DraftGroupDrawer({
   )
   const hasOverLimit =
     loadRows.some((r) => r.state === "over_limit") ||
-    Boolean(pv?.hard_findings?.some((f) => f.code === "over_capacity"))
+    Boolean(pv?.hard_findings?.some((f) => f.code === "over_capacity")) ||
+    Boolean(
+      pv?.load_impact?.some(
+        (r) => r.exceeds_hard_cap || r.load_state === "over_limit",
+      ),
+    )
   const bad = Boolean(
     pv &&
       (!pv.committable ||
@@ -416,11 +678,27 @@ export function DraftGroupDrawer({
                       alternatives={pv.safe_alternatives ?? []}
                       testIdPrefix="draft"
                       selectedLabel={activeAltLabel}
-                      onSelectAlternative={(label) => {
-                        setSelectedAlt({ cardId: draftCardId, label })
-                        toast.success(tt("scheduleSafeAltSwitched", { label }))
+                      onSelectAlternative={(alt) => {
+                        if (alt.kind === "redacted_department_borrow") {
+                          if (alt.department_id)
+                            onBorrowDepartment?.(alt.department_id)
+                          return
+                        }
+                        setSelectedAlt({
+                          cardId: draftCardId,
+                          label: altLabel(alt, t),
+                          alt,
+                        })
                       }}
                     />
+                    {selectedAlt?.cardId === draftCardId && (
+                      <AltPreviewPanel
+                        orgId={orgId}
+                        alt={selectedAlt.alt}
+                        testId="draft-alt-preview"
+                        source={altSource}
+                      />
+                    )}
                   </div>
                 )}
 

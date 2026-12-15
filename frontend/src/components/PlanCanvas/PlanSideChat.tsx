@@ -10,6 +10,7 @@ import {
   CollabService,
   type GoalDetail,
   type PlanAiApplyOut,
+  type PlanChangeCard,
   type ScheduleConflictAlertOut,
   type SessionMessage,
   type TurnInput,
@@ -47,6 +48,8 @@ export function PlanSideChat({
   conflictAlerts = [],
   onApplied,
   onScheduleMutated,
+  onChangeCardPreview,
+  onChangeCardSettled,
 }: {
   orgId: string
   goalId?: string
@@ -55,6 +58,8 @@ export function PlanSideChat({
   conflictAlerts?: readonly ScheduleConflictAlertOut[]
   onApplied?: (updated: GoalDetail, highlightedIds: string[]) => void
   onScheduleMutated?: () => void
+  onChangeCardPreview?: (card: PlanChangeCard) => void
+  onChangeCardSettled?: (cardId: string) => void
 }) {
   const { t } = useTranslation()
   const qc = useQueryClient()
@@ -207,6 +212,7 @@ export function PlanSideChat({
         vars.action === "confirm" ? "confirmed" : "cancelled",
         vars.optionKey,
       )
+      onChangeCardSettled?.(vars.cardId)
       const tgt = cardTargetRef.current.get(vars.cardId)
       const gid = tgt?.goalId ?? goalId
       if (vars.action === "confirm" && res.goal) {
@@ -277,6 +283,7 @@ export function PlanSideChat({
       if (card.card_id)
         cardTargetRef.current.set(card.card_id, { goalId: tg, sessionId: ts })
       pushBotMsg({ ...card, type: "plan_change_card" })
+      onChangeCardPreview?.(card)
     },
     onError: (err) =>
       toast.error(collabErrorMessage(err, t) ?? t("common.errors.fallback")),
@@ -314,6 +321,7 @@ export function PlanSideChat({
         ])
       }
       pushBotMsg({ ...card, type: "plan_change_card" })
+      onChangeCardPreview?.(card)
     },
     onError: (err) =>
       toast.error(collabErrorMessage(err, t) ?? t("common.errors.fallback")),

@@ -3,11 +3,10 @@ import { Link } from "@tanstack/react-router"
 import { ChevronDown, ChevronRight, Lock, ShieldAlert } from "lucide-react"
 import { Fragment, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { toast } from "sonner"
 import {
   CollabService,
-  type DisplacedProjectOut,
   type PersonWeekLoad,
+  type PlanChangeCard,
   type RedactedDepartmentSummaryOut,
   type SafeAlternativeOut,
   type ScheduleStageOut,
@@ -45,9 +44,14 @@ import {
 import { cn } from "@/lib/utils"
 import { PlanSideChat } from "./PlanSideChat"
 import {
+  AltPreviewPanel,
+  type AltSource,
+  altLabel,
   CriticalPathRiskSection,
   DispatchRecordDrawer,
   DraftGroupDrawer,
+  mergeDisplaced,
+  overloadedIds,
 } from "./ScheduleRouteDrawers"
 
 type OverviewView = "all" | "projects" | "people"
@@ -127,6 +131,15 @@ export function ScheduleOverview({
   const [borrowDept, setBorrowDept] =
     useState<RedactedDepartmentSummaryOut | null>(null)
   const [criticalModalOpen, setCriticalModalOpen] = useState(false)
+  const [overCell, setOverCell] = useState<{
+    name: string
+    week: string
+  } | null>(null)
+  const [pickedAlt, setPickedAlt] = useState<{
+    alt: SafeAlternativeOut
+    src: AltSource | null
+  } | null>(null)
+  const [chatCards, setChatCards] = useState<Record<string, PlanChangeCard>>({})
 
   const goalsQ = useQuery({
     queryKey: collabKeys.goals(orgId),
@@ -194,6 +207,17 @@ export function ScheduleOverview({
         query: { status: "pending" },
       }).then((r) => r.data),
   })
+
+  const draftPreviewQ = useQuery({
+    queryKey: ["collab", orgId, "draft-preview", draftCardId] as const,
+    queryFn: () =>
+      CollabService.previewCollabDraftCard({
+        path: { org_id: orgId, card_id: draftCardId },
+      }).then((r) => r.data),
+    enabled: Boolean(draftCardId),
+    retry: false,
+  })
+  const draftPreview = draftCardId ? draftPreviewQ.data : undefined
 
   const approvalsOpen = activeTab === "approvals" || Boolean(selectedPatchId)
   const detailQ = useQuery({
@@ -301,7 +325,7 @@ export function ScheduleOverview({
               pctSum += c.total_load_percent
               pctCount += 1
             }
-            if (c.used_forecast) holdCount += 1
+            if ((c.hold_percent ?? 0) > 0) holdCount += 1
           }
         }
         return {
@@ -327,36 +351,68 @@ export function ScheduleOverview({
   }, [workloadQ.data, matrixFilter, t])
 
   const criticalLock = useMemo(() => {
-    const displaced: DisplacedProjectOut[] = []
-    const alternatives: SafeAlternativeOut[] = []
-    const peopleNames = new Set<string>()
+    const patches = pendingPatchesQ.data ?? []
+    const cards = Object.values(chatCards)
+    const displaced = mergeDisplaced([
+      ...patches.map((p) => p.displaced_projects),
+      draftPreview?.displaced_projects,
+      ...cards.map((c) => c.displaced_projects),
+    ])
+    const alternatives: { alt: SafeAlternativeOut; src: AltSource | null }[] =
+      []
     const seenAlt = new Set<string>()
-    for (const p of pendingPatchesQ.data ?? []) {
-      const hits = (p.displaced_projects ?? []).filter(
-        (d) => d.is_critical_path || (d.delay_workdays ?? 0) > 0,
-      )
-      if (!hits.length) continue
-      for (const d of hits) {
-        displaced.push(d)
-        for (const nm of d.affected_employee_names ?? []) peopleNames.add(nm)
-      }
-      for (const alt of p.safe_alternatives ?? []) {
+    const addAlts = (
+      list: readonly SafeAlternativeOut[] | undefined,
+      src: AltSource | null,
+    ) => {
+      for (const alt of list ?? []) {
         const k = `${alt.kind}:${alt.employee_id ?? ""}:${alt.department_id ?? ""}`
-        if (!seenAlt.has(k)) {
-          seenAlt.add(k)
-          alternatives.push(alt)
-        }
+        if (seenAlt.has(k)) continue
+        seenAlt.add(k)
+        alternatives.push({ alt, src })
       }
     }
+    for (const p of patches) {
+      addAlts(
+        p.safe_alternatives,
+        p.ops
+          ? {
+              goalId: p.goal_id,
+              newGoal: p.new_goal,
+              ops: p.ops,
+              allowElastic: p.allow_elastic,
+              fromIds: overloadedIds(p.load_impact, displaced),
+            }
+          : null,
+      )
+    }
+    addAlts(draftPreview?.safe_alternatives, null)
+    for (const c of cards) addAlts(c.safe_alternatives, null)
     return {
       displaced,
       alternatives,
-      peopleNames,
+      peopleNames: new Set(
+        displaced.flatMap((d) => d.affected_employee_names ?? []),
+      ),
       missingGoalOwner: displaced.some(
         (d) => d.goal_owner_approval_missing !== false,
       ),
     }
-  }, [pendingPatchesQ.data])
+  }, [pendingPatchesQ.data, draftPreview, chatCards])
+
+  const gotoBorrow = (departmentId?: string | null) => {
+    if (!departmentId) return
+    const search = {
+      tab: "workload",
+      borrowFrom: departmentId,
+      draft: draftCardId || undefined,
+    }
+    onNavigateCommandCenter({
+      to: "/plan/schedule",
+      search: search as CollabSearchParams,
+      href: buildHref("/plan/schedule", search),
+    })
+  }
 
   const allCollapsed =
     heatmap.groups.length > 0 &&
@@ -437,23 +493,27 @@ export function ScheduleOverview({
             >
               <div className="flex min-w-0 items-start gap-2">
                 <ShieldAlert className="mt-0.5 size-4 shrink-0 text-red-600" />
-                <div className="space-y-0.5">
-                  <p className="font-semibold">
-                    {tt("scheduleCriticalBannerTitle", {
-                      people:
-                        Array.from(criticalLock.peopleNames).join("、") ||
-                        t("collab.unknownProposer"),
-                      project: criticalLock.displaced[0].project_name,
-                    })}
-                  </p>
-                  <p className="text-[11px]">
-                    {tt("scheduleCriticalDelay", {
-                      days: criticalLock.displaced[0].delay_workdays ?? 0,
-                    })}
-                    {criticalLock.missingGoalOwner
-                      ? ` · ${tt("scheduleCriticalMissingOwner", { owner: criticalLock.displaced[0].goal_owner_name ?? t("collab.labels.goal_owner") })}`
-                      : ""}
-                  </p>
+                <div className="space-y-1.5">
+                  {criticalLock.displaced.map((d) => (
+                    <div key={d.goal_id} className="space-y-0.5">
+                      <p className="font-semibold">
+                        {tt("scheduleCriticalBannerTitle", {
+                          people:
+                            (d.affected_employee_names ?? []).join("、") ||
+                            t("collab.unknownProposer"),
+                          project: d.project_name,
+                        })}
+                      </p>
+                      <p className="text-[11px]">
+                        {tt("scheduleCriticalDelay", {
+                          days: d.delay_workdays ?? 0,
+                        })}
+                        {d.goal_owner_approval_missing !== false
+                          ? ` · ${tt("scheduleCriticalMissingOwner", { owner: d.goal_owner_name ?? t("collab.labels.goal_owner") })}`
+                          : ""}
+                      </p>
+                    </div>
+                  ))}
                 </div>
               </div>
               <Button
@@ -747,17 +807,36 @@ export function ScheduleOverview({
                                           }
                                         >
                                           {cell ? (
-                                            <WorkloadRingBadge
-                                              percent={
-                                                cell.is_insufficient_data
-                                                  ? null
-                                                  : cell.total_load_percent
+                                            <button
+                                              type="button"
+                                              data-testid={`schedule-cell-${pid}-${wk}`}
+                                              disabled={
+                                                resolveCellLoadState(cell) !==
+                                                "over_limit"
                                               }
-                                              loadState={resolveCellLoadState(
-                                                cell,
-                                              )}
-                                              size={38}
-                                            />
+                                              className="disabled:cursor-default"
+                                              onClick={() =>
+                                                setOverCell({
+                                                  name: displayName,
+                                                  week: wk,
+                                                })
+                                              }
+                                            >
+                                              <WorkloadRingBadge
+                                                percent={
+                                                  cell.is_insufficient_data
+                                                    ? null
+                                                    : cell.total_load_percent
+                                                }
+                                                holdPercent={
+                                                  cell.hold_percent ?? 0
+                                                }
+                                                loadState={resolveCellLoadState(
+                                                  cell,
+                                                )}
+                                                size={38}
+                                              />
+                                            </button>
                                           ) : (
                                             <span className="text-muted-foreground">
                                               —
@@ -881,6 +960,13 @@ export function ScheduleOverview({
           orgId={orgId}
           conflictAlerts={scheduleQ.data?.conflict_alerts ?? []}
           onScheduleMutated={invalidateOverview}
+          onChangeCardPreview={(c) =>
+            c.card_id &&
+            setChatCards((p) => ({ ...p, [c.card_id as string]: c }))
+          }
+          onChangeCardSettled={(id) =>
+            setChatCards(({ [id]: _gone, ...rest }) => rest)
+          }
         />
       </div>
 
@@ -889,6 +975,7 @@ export function ScheduleOverview({
           orgId={orgId}
           draftCardId={draftCardId}
           onClose={() => onSearchChange({})}
+          onBorrowDepartment={gotoBorrow}
           onSubmitted={async (goal, patch) => {
             await invalidateOverview()
             onSearchChange(
@@ -980,14 +1067,60 @@ export function ScheduleOverview({
               type="button"
               size="sm"
               onClick={() => {
+                gotoBorrow(borrowDept?.department_id)
                 setBorrowDept(null)
+              }}
+            >
+              {tt("scheduleBorrowGotoPlan")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(overCell)}
+        onOpenChange={(o) => !o && setOverCell(null)}
+      >
+        <DialogContent
+          data-testid="schedule-over-limit-dialog"
+          className="text-xs"
+        >
+          <DialogHeader>
+            <DialogTitle className="text-sm text-red-700">
+              {tt("scheduleOverLimitTitle", {
+                name: overCell?.name ?? "",
+                week: overCell?.week ?? "",
+              })}
+            </DialogTitle>
+          </DialogHeader>
+          <p>{tt("scheduleOverLimitBody")}</p>
+          <DialogFooter>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="schedule-over-limit-adjust-btn"
+              onClick={() => {
+                setOverCell(null)
                 onNavigateCommandCenter({
                   to: "/plan",
                   href: buildHref("/plan"),
                 })
               }}
             >
-              {tt("scheduleBorrowGotoPlan")}
+              {tt("scheduleOverLimitAdjust")}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              data-testid="schedule-over-limit-borrow-btn"
+              disabled={heatmap.redactedSummaries.length === 0}
+              onClick={() => {
+                setOverCell(null)
+                setBorrowDept(heatmap.redactedSummaries[0] ?? null)
+              }}
+            >
+              {tt("scheduleBorrowBtn")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1006,13 +1139,26 @@ export function ScheduleOverview({
           </DialogHeader>
           <CriticalPathRiskSection
             displaced={criticalLock.displaced}
-            alternatives={criticalLock.alternatives}
+            alternatives={criticalLock.alternatives.map((a) => a.alt)}
             testIdPrefix="schedule-critical"
-            onSelectAlternative={(label) => {
-              toast.success(tt("scheduleSafeAltSwitched", { label }))
-              setCriticalModalOpen(false)
+            selectedLabel={pickedAlt ? altLabel(pickedAlt.alt, t) : null}
+            onSelectAlternative={(alt, idx) => {
+              if (alt.kind === "redacted_department_borrow") {
+                setCriticalModalOpen(false)
+                gotoBorrow(alt.department_id)
+                return
+              }
+              setPickedAlt({ alt, src: criticalLock.alternatives[idx].src })
             }}
           />
+          {pickedAlt && (
+            <AltPreviewPanel
+              orgId={orgId}
+              alt={pickedAlt.alt}
+              source={pickedAlt.src}
+              testId="schedule-critical-alt-preview"
+            />
+          )}
           <DialogFooter className="flex flex-wrap items-center justify-between gap-2">
             <Button
               type="button"
