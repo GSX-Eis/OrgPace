@@ -229,6 +229,25 @@ export type AltSource = {
   fromIds: readonly string[]
 }
 
+/** Visible proposal name for a draft card; groups list every member. */
+export function draftSourceLabel(
+  card: DraftCardOut | undefined,
+): string | undefined {
+  if (!card) return undefined
+  const title = (
+    m: DraftCardOut | NonNullable<DraftCardOut["members"]>[number],
+  ) => m.goal_title?.trim() || m.new_goal?.title?.trim()
+  if (card.is_group && card.members?.length) {
+    const names = [
+      ...new Set(
+        card.members.map((m) => title(m) || m.goal_id || "").filter(Boolean),
+      ),
+    ]
+    return names.join(" / ") || card.title?.trim() || undefined
+  }
+  return title(card) || card.title?.trim() || card.goal_id || undefined
+}
+
 /** Full draft (single or linked group) a candidate can be previewed against. */
 export function draftAltSource(
   card: DraftCardOut,
@@ -469,11 +488,14 @@ export function altLabel(alt: SafeAlternativeOut, t: TFunction) {
 export function CriticalPathRiskSection({
   displaced,
   alternatives,
+  alternativeLabels,
   testIdPrefix,
   onSelectAlternative,
 }: {
   displaced: readonly DisplacedProjectOut[]
   alternatives: readonly SafeAlternativeOut[]
+  /** Proposal each candidate belongs to, index-aligned with `alternatives`. */
+  alternativeLabels?: readonly (string | undefined)[]
   testIdPrefix: string
   onSelectAlternative: (alt: SafeAlternativeOut, index: number) => void
 }) {
@@ -518,7 +540,17 @@ export function CriticalPathRiskSection({
               data-testid={`${testIdPrefix}-safe-alt-card-${idx}`}
               className="flex flex-wrap items-center justify-between gap-1.5 rounded border border-emerald-300 bg-emerald-50 p-2 text-emerald-900"
             >
-              <span>{altLabel(alt, t)}</span>
+              <span>
+                {altLabel(alt, t)}
+                {alternativeLabels?.[idx]?.trim() && (
+                  <span
+                    data-testid={`${testIdPrefix}-safe-alt-source-${idx}`}
+                    className="ml-1.5 rounded bg-emerald-100 px-1 py-0.5 text-[10px]"
+                  >
+                    {alternativeLabels[idx]?.trim()}
+                  </span>
+                )}
+              </span>
               <Button
                 type="button"
                 size="sm"

@@ -968,6 +968,23 @@ const previewed = [0, 1].map((index) => {
   return altReq?.single?.goal_id;
 });
 equal(previewed.includes("g1"), true, JSON.stringify(previewed));
+// NERE-2751 CB5: the card names its proposal, bound one-to-one to the preview request it opens
+const pickEach = (field) => [0, 1].map((index) => {
+  altReq = null;
+  const card = byId(renderOv(), "schedule-critical-safe-alt-card-" + index);
+  const text = renderToStaticMarkup(card);
+  byId(card, "schedule-critical-safe-alt-select-" + index).props.onClick();
+  renderOv();
+  return [text, field(altReq)];
+});
+pendingPatchesData = [{ ...candidate, id: "p", goal_id: "g1", goal_title: "提案甲" }, { ...candidate, id: "q", goal_id: "g2", goal_title: "提案乙" }];
+byId(renderOv(), "schedule-critical-path-open-btn").props.onClick();
+deepEqual(pickEach((r) => r?.single?.goal_id).map(([t, g], i) => [t.includes(["提案甲", "提案乙"][i]), g]), [[true, "g1"], [true, "g2"]]);
+pendingPatchesData = [{ ...candidate, id: "a1", goal_id: "g1", goal_title: "联动甲", patch_group_id: "ga" }, { ...candidate, id: "b1", goal_id: "g2", goal_title: "联动乙", patch_group_id: "gb" }];
+byId(renderOv(), "schedule-critical-path-open-btn").props.onClick();
+deepEqual(pickEach((r) => r?.group?.members.map((m) => m.goal_id)).map(([t, g], i) => [t.includes(["联动甲", "联动乙"][i]), g]), [[true, ["g1"]], [true, ["g2"]]]);
+const { draftSourceLabel } = await import("./src/components/PlanCanvas/ScheduleRouteDrawers.tsx");
+deepEqual([draftSourceLabel(undefined), draftSourceLabel({ card_id: "c", goal_id: "g9", goal_title: " ", title: "草稿标题" }), draftSourceLabel({ card_id: "c", goal_title: "", title: "组", is_group: true, members: [{ goal_id: "g1", goal_title: "甲" }, { goal_id: "g2", goal_title: "甲" }, { goal_id: "g3", goal_title: "乙" }] })], [undefined, "草稿标题", "甲 / 乙"]);
 pendingPatchesData = [patchItem];
 // Blocker 4 regression: overlapping stages get distinct style.top offsets
 const first = schedData.goal_stages.g1[0];

@@ -60,6 +60,7 @@ import {
   DispatchRecordDrawer,
   DraftGroupDrawer,
   draftAltSource,
+  draftSourceLabel,
   mergeDisplaced,
   proposalFromIds,
 } from "./ScheduleRouteDrawers"
@@ -438,18 +439,24 @@ export function ScheduleOverview({
     ])
     const alts = new Map<
       string,
-      { alt: SafeAlternativeOut; src: AltSource | null }
+      { alt: SafeAlternativeOut; src: AltSource | null; sourceLabel?: string }
     >()
+    const uniq = (xs: readonly (string | undefined)[]) => [
+      ...new Set(xs.filter((x): x is string => Boolean(x))),
+    ]
+    const patchLabel = (p: PatchOut) =>
+      p.goal_title?.trim() || p.new_goal?.title?.trim() || p.goal_id || p.id
     const addAlts = (
       list: readonly SafeAlternativeOut[] | undefined,
       src: AltSource | null,
       scope: string,
+      sourceLabel?: string,
     ) => {
       for (const alt of list ?? []) {
         // A candidate belongs to the proposal that recommends it: the same
         // person under two proposals stays two entries, each with its own source.
         const k = `${scope}|${alt.kind}:${alt.employee_id ?? ""}:${alt.department_id ?? ""}`
-        if (!alts.has(k)) alts.set(k, { alt, src })
+        if (!alts.has(k)) alts.set(k, { alt, src, sourceLabel })
       }
     }
     // Linked patches preview as one group, standalone ones as a single patch.
@@ -470,6 +477,7 @@ export function ScheduleOverview({
               }
             : null,
           `patch:${p.id}`,
+          patchLabel(p),
         )
     }
     for (const [gid, g] of groups) {
@@ -487,7 +495,17 @@ export function ScheduleOverview({
             fromIds: proposalFromIds(g),
           }
         : null
-      for (const p of g) addAlts(p.safe_alternatives, src, `group:${gid}`)
+      const label =
+        uniq([
+          ...g.map((p) => p.goal_title?.trim() || p.new_goal?.title?.trim()),
+          ...g.flatMap((p) =>
+            (p.group_members ?? []).map((m) => m.goal_title?.trim()),
+          ),
+        ]).join(" / ") ||
+        uniq(g.map(patchLabel)).join(" / ") ||
+        gid
+      for (const p of g)
+        addAlts(p.safe_alternatives, src, `group:${gid}`, label)
     }
     addAlts(
       draftPreview?.safe_alternatives,
@@ -495,9 +513,15 @@ export function ScheduleOverview({
         ? draftAltSource(draftCardQ.data, draftPreview)
         : null,
       "draft",
+      draftSourceLabel(draftCardQ.data),
     )
     for (const [i, c] of cards.entries())
-      addAlts(c.safe_alternatives, null, `card:${c.card_id ?? i}`)
+      addAlts(
+        c.safe_alternatives,
+        null,
+        `card:${c.card_id ?? i}`,
+        c.title?.trim() || c.goal_id || undefined,
+      )
     return {
       displaced,
       alternatives: [...alts.values()],
@@ -1277,6 +1301,9 @@ export function ScheduleOverview({
           <CriticalPathRiskSection
             displaced={criticalLock.displaced}
             alternatives={criticalLock.alternatives.map((a) => a.alt)}
+            alternativeLabels={criticalLock.alternatives.map(
+              (a) => a.sourceLabel,
+            )}
             testIdPrefix="schedule-critical"
             onSelectAlternative={(alt, idx) => {
               if (alt.kind === "redacted_department_borrow") {
