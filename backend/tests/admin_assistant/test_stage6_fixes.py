@@ -18,10 +18,7 @@ from app.domains.drafting.update_settings import (
 )
 from app.domains.im.adapters.base import ImError
 from tests.admin_assistant.test_change_set import proposal
-from tests.admin_assistant.test_registry import (
-    normal_update_settings,  # noqa: F401
-    principal,
-)
+from tests.admin_assistant.test_registry import principal
 
 
 def test_unchanged_settings_return_tool_error_without_card(

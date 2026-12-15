@@ -250,22 +250,16 @@ for (const width of [1440, 390]) {
     await page.screenshot({
       path: testInfo.outputPath(`change-undone-${width}.png`),
     })
+    const undoneStatus = page
+      .getByRole("region", { name: "设置改动确认卡" })
+      .getByRole("status")
+      .first()
     await page.reload()
     await openAdminAssistant(page)
-    await expect(
-      page
-        .getByRole("region", { name: "设置改动确认卡" })
-        .getByRole("status")
-        .first(),
-    ).toHaveText("已撤销")
+    await expect(undoneStatus).toHaveText("已撤销")
     await page.reload()
     await expect(page).toHaveURL(/\/assistant\?mode=admin&session=/)
-    await expect(
-      page
-        .getByRole("region", { name: "设置改动确认卡" })
-        .getByRole("status")
-        .first(),
-    ).toHaveText("已撤销")
+    await expect(undoneStatus).toHaveText("已撤销")
 
     await page
       .getByRole("textbox", { name: "发给管理助手的消息" })

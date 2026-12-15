@@ -356,13 +356,10 @@ export function ChangeSetCard({
   })
   const current = query.data
   const policyGated = requiresPolicyGate(current)
-  const gate = usePolicyGate<true>(orgId)
-  const { setChanges: armPolicyGate } = gate
-  // A new draft revision re-arms the confirmation; non-policy drafts skip the gate.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: revision is the re-arm trigger
-  useEffect(() => {
-    armPolicyGate(policyGated ? true : null)
-  }, [policyGated, current.revision, armPolicyGate])
+  const gate = usePolicyGate<true>(orgId, {
+    changes: policyGated ? true : null,
+    key: `${current.id}:${current.revision}`,
+  })
   const confirmAgain =
     current.status === "draft" && Boolean(current.confirmed_once_at)
   const action = useMutation({

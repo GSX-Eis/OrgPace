@@ -30,9 +30,6 @@ from app.domains.org.roster.diff import compute_roster_diff
 from app.domains.org.roster.schemas import HEADERS
 from app.domains.org.service import EmployeeNotFound
 from app.models import User
-from tests.admin_assistant.test_registry import (
-    normal_update_settings,  # noqa: F401
-)
 from tests.api.routes.test_roster import apply, employees, link, upload
 from tests.api.routes.test_roster import client as client
 from tests.api.routes.test_setup_steps import SetupTenant

@@ -33,10 +33,7 @@ from app.domains.org.models import (
 )
 from app.models import User
 from tests.admin_assistant.test_personnel import principal as tenant_principal
-from tests.admin_assistant.test_registry import (
-    normal_update_settings,  # noqa: F401
-    principal,
-)
+from tests.admin_assistant.test_registry import principal
 from tests.api.routes.test_setup_steps import SetupTenant
 from tests.api.routes.test_setup_steps import tenant as tenant
 from tests.domains.test_bot_core import enable

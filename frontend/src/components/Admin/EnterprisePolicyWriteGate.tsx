@@ -107,8 +107,9 @@ export function usePolicyGate<T>(
     impactSignature(impact.data),
   ].join("|")
   const confirmed = acked === stamp
-  // A failed refresh voids the confirmation even if the retry returns the same numbers.
-  if (impact.isError && acked !== null) setAcked(null)
+  // Any observed change (or a failed refresh) voids the confirmation for good: a value
+  // that later returns to the confirmed one must be confirmed again.
+  if (acked !== null && (acked !== stamp || impact.isError)) setAcked(null)
   const rearm = useCallback(() => setEpoch((n) => n + 1), [])
   const setChanges = useCallback((next: T | null) => {
     setChangesState(next)

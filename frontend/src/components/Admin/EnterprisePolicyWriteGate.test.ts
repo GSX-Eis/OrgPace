@@ -1,7 +1,6 @@
-import { equal, notEqual } from "node:assert/strict"
+import { equal } from "node:assert/strict"
 import { test } from "node:test"
 import {
-  impactSignature,
   isImpactReady,
   isPolicyWriteBlocked,
   isRollbackEligible,
@@ -90,13 +89,6 @@ test("NERE-2742 CB4: cached impact never survives a failed or running refresh", 
     [undefined, true, false, false],
   ] as const)
     equal(isImpactReady({ data, isError, isFetching }), expected)
-})
-
-test("NERE-2742 CB4: any live impact number change alters the confirmation signature", () => {
-  const base = impactSignature(impact)
-  equal(impactSignature(undefined), "")
-  for (const key of Object.keys(impact) as Array<keyof typeof impact>)
-    notEqual(impactSignature({ ...impact, [key]: impact[key] + 1 }), base)
 })
 
 test("NERE-2742 CB5: assistant drafts of the four enterprise rules need the gate", () => {

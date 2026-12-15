@@ -22,16 +22,6 @@ from app.domains.org.models import Organization
 from app.models import User
 
 
-@pytest.fixture
-def normal_update_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Generic single-confirmation change; the real high-risk flow has its own test."""
-    monkeypatch.setitem(
-        r.FUNCTIONS,
-        "update_update_settings",
-        replace(r.FUNCTIONS["update_update_settings"], risk="normal"),
-    )
-
-
 def principal(db: Session, demo: tuple, role: str = "admin") -> Principal:
     user = db.exec(
         select(User).where(

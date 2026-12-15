@@ -327,7 +327,6 @@ await tick();
 deepEqual(calls.map((c) => c[0]), ["policy", "tz", "cap", "collab"]);
 equal(completed, 2);
 equal(changed, 3);
-
 // NERE-2742 gate-1 round 1 #1: a refreshed server value re-opens the gate even when the local draft is unchanged.
 states = []; calls = [];
 setVal(render(ManualGovernanceForm), "t-cap", "80");
@@ -338,7 +337,6 @@ sub(ManualGovernanceForm);
 await tick();
 deepEqual([staleDisabled, calls.filter(([kind]) => kind === "cap")], [true, []]);
 govData.capacity.default_allocation_cap_percent = 70;
-
 // NERE-2742 gate-1 round 1 #2: a failed impact refresh voids the confirmation even if the retry returns the same numbers.
 states = []; calls = [];
 setVal(render(ManualGovernanceForm), "t-cap", "80");
@@ -349,6 +347,27 @@ impactState = { ...ready, isError: true, isSuccess: false };
 equal(saveDisabled(), true);
 impactState = ready;
 deepEqual([gateBox().props.checked, saveDisabled()], [false, true]);
+// NERE-2742 gate-1 round 2 #1: a voided confirmation never revives when impact numbers or the server baseline return to the confirmed values.
+states = []; calls = [];
+setVal(render(ManualGovernanceForm), "t-cap", "80");
+const status = () => [gateBox().props.checked, saveDisabled()];
+const stable = impactState;
+gateBox().props.onChange({ target: { checked: true } });
+impactState = { ...stable, data: { ...stable.data, active_employees_count: 501 } };
+const changedImpact = status();
+impactState = stable;
+const restoredImpact = status();
+gateBox().props.onChange({ target: { checked: true } });
+govData.capacity.default_allocation_cap_percent = 75;
+const changedBase = status();
+govData.capacity.default_allocation_cap_percent = 70;
+deepEqual([changedImpact, restoredImpact, changedBase, status()], [[false, true], [false, true], [false, true], [false, true]]);
+// NERE-2742 gate-1 round 2 #2: a confirmation belongs to one draft id and revision, also when the card instance is reused.
+const { usePolicyGate } = await import("./src/components/Admin/EnterprisePolicyWriteGate.tsx");
+const hook = (key) => { si = 0; return usePolicyGate("o1", { changes: true, key }); };
+states = [];
+hook("a:1").setConfirmed(true);
+deepEqual([hook("a:1").confirmed, hook("b:1").confirmed, hook("a:1").confirmed], [true, false, false]);
 process.exit(0);
 `
     const res = spawnSync(process.execPath, ["-e", script], {
