@@ -60,10 +60,14 @@ async function signIn(
 function watchErrors(page: Page, ...allowed: RegExp[]) {
   const errors: string[] = []
   page.on("console", (m) => {
+    // The ghost fixture only ever answers 403; a real out-of-scope employee may also get a hiding 404.
+    const url = m.location().url
     const fixture =
-      m.text().includes("status of 403") &&
-      [ISOLATED_URL, ...allowed].some((re) => re.test(m.location().url))
-    if (m.type() === "error" && !fixture) errors.push(m.text())
+      (m.text().includes("status of 403") && ISOLATED_URL.test(url)) ||
+      (/status of (403|404)/.test(m.text()) &&
+        allowed.some((re) => re.test(url)))
+    if (m.type() === "error" && !fixture)
+      errors.push(`${m.text()} @ ${m.location().url}`)
   })
   page.on("pageerror", (e) => errors.push(e.message))
   return errors
