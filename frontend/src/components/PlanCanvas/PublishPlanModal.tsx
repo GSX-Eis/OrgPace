@@ -26,7 +26,7 @@ import {
 import { formatPlanDateRange } from "./planCanvasHelpers"
 
 const LEGACY_HIDDEN_DEPARTED_REASONS = new Set([
-  "\u5b58\u5728\u4e0d\u53ef\u89c1\u6216\u5df2\u79bb\u804c\u7684\u6210\u5458\uff0c\u8bf7\u91cd\u65b0\u9009\u62e9\u540e\u518d\u53d1\u51fa",
+  "\u5b58\u5728\u4e0d\u53ef\u89c1\u6216\u5df2\u79bb\u804c\u7684\u6210\u5458\uff0c\u8bf7\u91cd\u65b0\u9009\u62e9\u540e\u518d\u53d1\u51fa", // i18n-ignore: match legacy backend blocking reason
   "Includes hidden or departed members; please re-select before publishing",
 ])
 
