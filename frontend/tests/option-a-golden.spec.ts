@@ -140,6 +140,8 @@ test("dept_manager: cross-department search shows only server aggregates and G E
   await input.fill("企业管理")
   await expect(palette(page)).not.toContainText("进入企业管理空间")
   await page.keyboard.press("Escape")
+  // Radix restores focus only after the close animation; wait so G does not land in the input.
+  await expect(palette(page)).toBeHidden()
   await page.keyboard.press("g")
   await page.keyboard.press("e")
   await expect(page).toHaveURL(/\/employees$/)
@@ -173,11 +175,13 @@ for (const size of VIEWPORTS) {
   }) => {
     await page.setViewportSize(size)
     const errors = watchErrors(page)
-    await page.route(`**/api/v1/orgs/*/employees/${OUT_OF_SCOPE}`, (route) =>
-      route.fulfill({
-        status: 403,
-        json: { detail: { code: "department_scoped" } },
-      }),
+    await page.route(
+      new RegExp(`/api/v1/orgs/[^/]+/employees/${OUT_OF_SCOPE}(\\?.*)?$`),
+      (route) =>
+        route.fulfill({
+          status: 403,
+          json: { detail: { code: "department_scoped" } },
+        }),
     )
     await signIn(page, "org_admin")
     await noHorizontalOverflow(page)
