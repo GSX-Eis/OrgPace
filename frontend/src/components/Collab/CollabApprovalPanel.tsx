@@ -12,6 +12,7 @@ import {
   type GoalCommitmentOut,
   type GoalDetail,
   type GoalWorkOut,
+  type PatchLoadImpactOut,
   type PatchOut,
   type SafeAlternativeOut,
 } from "@/client"
@@ -158,6 +159,29 @@ export function chainStatusLabel(
         ? "ConfirmPending"
         : "ApprovalPending"
   return t(`collabApproval.chain${k}`)
+}
+
+export function loadImpactLine(
+  x: PatchLoadImpactOut,
+  t: (k: string, p?: Record<string, unknown>) => string,
+): string {
+  const state = t(
+    x.exceeds_hard_cap || x.load_state === "over_limit"
+      ? "collabApproval.loadStateOver"
+      : x.exceeds_effective_cap
+        ? "collabApproval.loadStateExceeds"
+        : `collabApproval.loadState_${x.load_state ?? "unconfirmed"}`,
+  )
+  const pct = (n?: number | null) => (n == null ? "—" : `${n}%`)
+  return x.is_redacted
+    ? t("collabApproval.loadImpactRedacted", { week: x.week_start, state })
+    : t("collabApproval.loadImpactLine", {
+        name: x.employee_name ?? t("collab.redactedPerson"),
+        week: x.week_start,
+        before: pct(x.before_percent),
+        after: pct(x.after_percent),
+        state,
+      })
 }
 
 export function sanitizeDisplacedProject(
@@ -530,16 +554,17 @@ export function CollabApprovalPanel({
     const redactedCrossDept =
       Boolean(p.has_redacted_cross_department) ||
       (p.approvals ?? []).some((a) => Boolean(a.is_redacted))
+    const required = p.required_approvals ?? []
     const decided = p.approvals ?? []
     const chain = [
-      ...decided.map((a, i) => ({
-        key: a.id ?? String(i),
+      ...(required.length ? required : decided).map((a, i) => ({
+        key: `${a.approval_role}-${i}`,
         role: a.approval_role,
         decision: a.decision as string,
         red: Boolean(a.is_redacted) || a.decision === "not_reached",
         subject: a.subject_employee_name,
       })),
-      ...(p.my_pending_roles ?? [])
+      ...(required.length ? [] : (p.my_pending_roles ?? []))
         .filter((r) => !decided.some((a) => a.approval_role === r))
         .map((r) => ({
           key: r,
@@ -549,6 +574,14 @@ export function CollabApprovalPanel({
           subject: null,
         })),
     ]
+    const impacts = p.load_impact ?? []
+    const hardOver = impacts.some(
+      (x) => x.exceeds_hard_cap || x.load_state === "over_limit",
+    )
+    const effOver = !hardOver && impacts.some((x) => x.exceeds_effective_cap)
+    const overCode = Boolean(
+      p.fail_reason?.split(",").includes("over_capacity"),
+    )
     const displacedList = (p.displaced_projects ?? []).map((dp) =>
       sanitizeDisplacedProject(dp, redactedCrossDept),
     )
@@ -614,13 +647,34 @@ export function CollabApprovalPanel({
             )}
           </div>
         )}
-        {p.fail_reason?.split(",").includes("over_capacity") && (
+        {(hardOver || effOver || (overCode && !impacts.length)) && (
           <p
             data-testid={`approval-over-capacity-${p.id}`}
             className={`${dangerBox} font-medium text-destructive`}
           >
-            {t("collabApproval.workloadOver100Blocked")}
+            {t(
+              effOver
+                ? "collabApproval.workloadOverRegularBlocked"
+                : "collabApproval.workloadOver100Blocked",
+            )}
           </p>
+        )}
+        {impacts.length > 0 && (
+          <div
+            data-testid={`approval-load-impact-${p.id}`}
+            className={subtleBox}
+          >
+            <p className="font-medium text-foreground">
+              {t("collabApproval.loadImpactHeading")}
+            </p>
+            <ul className="space-y-0.5 tabular-nums">
+              {impacts.map((x, i) => (
+                <li key={i}>
+                  {loadImpactLine(x, (k, v) => (v ? t(k, v) : t(k)))}
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
         {displacedList.length > 0 && (
           <div

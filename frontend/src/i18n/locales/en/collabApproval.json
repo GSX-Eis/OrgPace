@@ -24,5 +24,14 @@
   "rejectingBtn": "Rejecting...",
   "chainConfirmed": "Confirmed",
   "chainConfirmPending": "Awaiting confirmation",
-  "chainApprovalPending": "Awaiting approval"
+  "chainApprovalPending": "Awaiting approval",
+  "loadImpactHeading": "Weekly workload change for affected employees",
+  "loadImpactLine": "{{name}} · week of {{week}}: {{before}} → {{after}} ({{state}})",
+  "loadImpactRedacted": "Other-department employee · week of {{week}}: {{state}} (figures hidden)",
+  "loadState_unconfirmed": "Unconfirmed",
+  "loadState_regular": "Regular quota",
+  "loadState_elastic": "Rush quota",
+  "loadStateExceeds": "Exceeds this request's allowed limit",
+  "loadStateOver": "Over 100%, cannot be saved",
+  "workloadOverRegularBlocked": "Some weeks exceed the 70% regular quota. Confirm the rush quota first, or this request cannot take effect."
 }

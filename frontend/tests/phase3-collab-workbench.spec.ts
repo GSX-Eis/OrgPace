@@ -368,7 +368,7 @@ test("NERE-2710 approval card front-surfaces displaced impact, locks double-clic
     ) as Record<string, unknown>
   const theirs = mk(
     theirsId,
-    `"goal_title":"跨项目借调试点","proposed_by_user_id":"00000000-0000-0000-0000-0000000027a0","proposed_by_name":"合成需求经理","my_pending_roles":["goal_owner"],"has_redacted_cross_department":true,"ops":[{"op":"add_work","work":{"title":"核心架构迁移","window_start":"2026-12-16","window_end":"2026-12-23"}}],"displaced_projects":[{"goal_id":"00000000-0000-0000-0000-000000009999","project_name":"账单结算 v2","is_critical_path":true,"delay_workdays":5,"goal_owner_name":"SecretGoalOwner","goal_owner_approval_missing":true,"affected_employee_names":["SecretDisplacedEmp"]}],"safe_alternatives":[{"kind":"redacted_department_borrow","employee_name":"SecretBorrowEmp","department_name":"平台研发部","available_borrow_count":2,"delay_workdays":0,"manager_approval_required":true}]`,
+    `"goal_title":"跨项目借调试点","proposed_by_user_id":"00000000-0000-0000-0000-0000000027a0","proposed_by_name":"合成需求经理","my_pending_roles":["goal_owner"],"has_redacted_cross_department":true,"required_approvals":[{"approval_role":"goal_owner","decision":"pending"},{"approval_role":"manager_of_person","decision":"not_reached","is_redacted":true},{"approval_role":"self_consent","decision":"not_reached","is_redacted":true}],"load_impact":[{"employee_name":"合成员工甲","week_start":"2026-12-21","before_percent":95,"after_percent":100,"load_state":"elastic"},{"week_start":"2026-12-28","load_state":"over_limit","exceeds_hard_cap":true,"is_redacted":true}],"ops":[{"op":"add_work","work":{"title":"核心架构迁移","window_start":"2026-12-16","window_end":"2026-12-23"}}],"displaced_projects":[{"goal_id":"00000000-0000-0000-0000-000000009999","project_name":"账单结算 v2","is_critical_path":true,"delay_workdays":5,"goal_owner_name":"SecretGoalOwner","goal_owner_approval_missing":true,"affected_employee_names":["SecretDisplacedEmp"]}],"safe_alternatives":[{"kind":"redacted_department_borrow","employee_name":"SecretBorrowEmp","department_name":"平台研发部","available_borrow_count":2,"delay_workdays":0,"manager_approval_required":true}]`,
   )
   const mine = mk(
     mineId,
@@ -393,6 +393,8 @@ test("NERE-2710 approval card front-surfaces displaced impact, locks double-clic
       Object.assign(theirs, {
         status: "committed",
         my_pending_roles: [],
+        required_approvals: [],
+        load_impact: [],
         approvals: [
           { id: "a-1", approval_role: "goal_owner", decision: "approved" },
         ],
@@ -416,7 +418,7 @@ test("NERE-2710 approval card front-surfaces displaced impact, locks double-clic
   const myCard = page.locator(`[data-patch-id="${mineId}"]`).first()
   await expect(card).toBeVisible()
   await expect(card.locator("details")).toHaveCount(0)
-  for (const s of "账单结算 v2|关键路径|预计延误 5 个工作日|审批链状态|项目负责人：待审批|平台研发部 可借调 2 名员工".split(
+  for (const s of "账单结算 v2|关键路径|预计延误 5 个工作日|审批链状态|项目负责人：待审批|95% → 100%（赶工额度）|2026-12-28 起一周：超过 100%，不可保存（数值已隐藏）|存在超过 100% 超负荷阻断|平台研发部 可借调 2 名员工".split(
     "|",
   ))
     await expect(card).toContainText(s)

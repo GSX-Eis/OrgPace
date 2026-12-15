@@ -24,5 +24,14 @@
   "rejectingBtn": "提交拒绝中...",
   "chainConfirmed": "已确认",
   "chainConfirmPending": "待确认",
-  "chainApprovalPending": "待审批"
+  "chainApprovalPending": "待审批",
+  "loadImpactHeading": "受影响员工周负荷变化",
+  "loadImpactLine": "{{name}} · {{week}} 起一周：{{before}} → {{after}}（{{state}}）",
+  "loadImpactRedacted": "其他部门员工 · {{week}} 起一周：{{state}}（数值已隐藏）",
+  "loadState_unconfirmed": "未确认",
+  "loadState_regular": "常规配额",
+  "loadState_elastic": "赶工额度",
+  "loadStateExceeds": "超出本单可用上限",
+  "loadStateOver": "超过 100%，不可保存",
+  "workloadOverRegularBlocked": "存在超出 70% 常规配额的周负荷，需先确认赶工额度，否则无法生效"
 }
