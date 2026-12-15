@@ -2271,203 +2271,147 @@ def test_cb5_redacted_participant_dedups_work_and_clears_personal_fields(
 
 
 def test_decide_idempotency_key_and_subgraph_differential_nere2693(
-    env: _Env, client: TestClient, db: Session
+    env: _Env, client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from dataclasses import replace
+
     from sqlalchemy import insert
     from sqlmodel import col
 
     from app.domains import scheduling_core as sc_mod
-    from app.domains.collab import graph_store
+    from app.domains.collab import commit_gate, graph_store
     from app.domains.org.models import Department, Employee, EmploymentStatus
 
-    dept_ids = [u() for _ in range(18)]
-    emp_ids = [u() for _ in range(500)]
-    goal_ids = [u() for _ in range(40)]
-    db.execute(
-        insert(Department),
-        [
-            {"id": did, "org_id": env.oid, "name": f"SynthDept-{i}"}
-            for i, did in enumerate(dept_ids)
-        ],
+    oid, ow = env.oid, env.uid["owner"]
+    d_ids, e_ids = [u() for _ in range(18)], [u() for _ in range(500)]
+    g_ids, w_ids, c_ids, p_ids, cw_ids = ([u() for _ in range(40)] for _ in range(5))
+
+    def _ins(tbl: Any, ck: str, cv: tuple[Any, ...], rk: str, rows: list[Any]) -> None:
+        base = {"org_id": oid, **dict(zip(ck.split(), cv, strict=True))}
+        ks = rk.split()
+        db.execute(
+            insert(tbl), [{**base, **dict(zip(ks, r, strict=True))} for r in rows]
+        )
+
+    _ins(Department, "", (), "id name", [(d, f"SD-{i}") for i, d in enumerate(d_ids)])
+    er = [
+        (e, f"S-{i:04d}", f"SE-{i}", f"s{i}@e.com", d_ids[i % 18])
+        for i, e in enumerate(e_ids)
+    ]
+    _ins(
+        Employee,
+        "employment_status",
+        (EmploymentStatus.ACTIVE,),
+        "id employee_number display_name email department_id",
+        er,
     )
-    db.execute(
-        insert(Employee),
-        [
-            {
-                "id": eid,
-                "org_id": env.oid,
-                "employee_number": f"SYN-{i:04d}",
-                "display_name": f"SynthEmp-{i}",
-                "email": f"synth{i}@example.com",
-                "department_id": dept_ids[i % 18],
-                "employment_status": EmploymentStatus.ACTIVE,
-            }
-            for i, eid in enumerate(emp_ids)
-        ],
+    cwc = "week_start other_percent confirmed_by_user_id"
+    _ins(
+        cap.CapacityWeek,
+        cwc,
+        (W1, 20, ow),
+        "id employee_id",
+        [(cw_ids[i], e_ids[i]) for i in range(40)],
     )
-    db.execute(
-        insert(cm.CollabGoal),
-        [
-            {
-                "id": gid_i,
-                "org_id": env.oid,
-                "title": f"SynthGoal-{i}",
-                "description": "",
-                "target_start": W1,
-                "target_end": W1_E,
-                "priority": 0,
-                "owner_user_id": env.uid["owner"],
-                "origin": "web",
-                "status": cm.GoalStatus.ACTIVE,
-                "revision": 1,
-            }
-            for i, gid_i in enumerate(goal_ids)
-        ],
+    gc = "description target_start target_end priority owner_user_id origin status revision"
+    gv = ("", W1, W1_E, 0, ow, "web", cm.GoalStatus.ACTIVE, 1)
+    _ins(
+        cm.CollabGoal, gc, gv, "id title", [(g, f"SG-{i}") for i, g in enumerate(g_ids)]
     )
-    work_ids = [u() for _ in range(40)]
-    cmt_ids = [u() for _ in range(40)]
-    patch_ids = [u() for _ in range(40)]
-    db.execute(
-        insert(cm.CollabWork),
-        [
-            {
-                "id": wid_i,
-                "org_id": env.oid,
-                "goal_id": goal_ids[i],
-                "title": f"SynthW-{i}",
-                "deliverable": "",
-                "window_start": W1,
-                "window_end": W1_E,
-                "work_kind": cm.WorkKind.EXECUTION,
-                "status": cm.WorkStatus.PLANNED,
-            }
-            for i, wid_i in enumerate(work_ids)
-        ],
+    wc = "deliverable window_start window_end work_kind status"
+    wv = ("", W1, W1_E, cm.WorkKind.EXECUTION, cm.WorkStatus.OPEN)
+    _ins(
+        cm.CollabWork,
+        wc,
+        wv,
+        "id goal_id title",
+        [(w_ids[i], g_ids[i], f"SW-{i}") for i in range(40)],
     )
-    db.execute(
-        insert(cm.CollabCommitment),
-        [
-            {
-                "id": cid_i,
-                "org_id": env.oid,
-                "goal_id": goal_ids[i],
-                "work_id": work_ids[i],
-                "employee_id": emp_ids[i],
-                "role_in_work": "execution",
-                "allocation_percent": 20,
-                "start_date": W1,
-                "end_date": W1_E,
-                "status": cm.CommitmentStatus.ACTIVE,
-                "tracking_state": cm.CommitmentTrackingState.NO_TASKS,
-            }
-            for i, cid_i in enumerate(cmt_ids)
-        ],
+    cc = "role_in_work allocation_percent start_date end_date status tracking_state"
+    cv = (
+        "execution",
+        20,
+        W1,
+        W1_E,
+        cm.CommitmentStatus.ACTIVE,
+        cm.CommitmentTrackingState.NO_TASKS,
     )
-    db.execute(
-        insert(cm.CollabPatch),
-        [
-            {
-                "id": pid_i,
-                "org_id": env.oid,
-                "goal_id": goal_ids[i],
-                "kind": cm.PatchKind.PROPOSE,
-                "status": cm.PatchStatus.PENDING,
-                "ops": [
-                    {
-                        "op": "upsert_commitment",
-                        "commitment": {
-                            "commitment_id": str(u()),
-                            "person_id": str(emp_ids[i]),
-                            "work_id": str(work_ids[i]),
-                            "allocation_percent": 10,
-                            "start_date": W1.isoformat(),
-                            "end_date": W1_E.isoformat(),
-                            "role_in_work": "execution",
-                        },
-                    }
-                ],
-                "proposed_by_user_id": env.uid["owner"],
-                "base_revision": 1,
-                "hold_expires_at": datetime(2099, 1, 1, tzinfo=UTC),
-            }
-            for i, pid_i in enumerate(patch_ids)
-        ],
+    _ins(
+        cm.CollabCommitment,
+        cc,
+        cv,
+        "id goal_id work_id employee_id",
+        [(c_ids[i], g_ids[i], w_ids[i], e_ids[i]) for i in range(40)],
     )
+    pc = "kind status proposed_by_user_id base_revision hold_expires_at"
+    pv = (
+        cm.PatchKind.PROPOSE,
+        cm.PatchStatus.PENDING,
+        ow,
+        1,
+        datetime(2099, 1, 1, tzinfo=UTC),
+    )
+    pr = [
+        (p_ids[i], g_ids[i], [_reuse_op(u(), e_ids[i], str(w_ids[i]), 10)])
+        for i in range(40)
+    ]
+    _ins(cm.CollabPatch, pc, pv, "id goal_id ops", pr)
     db.commit()
     try:
         with _inv_goal_ctx(env, client, db) as (gid, wid, _, _, mk_patch, _):
-            pid = mk_patch([_reuse_op(u(), env.eid["emp_b2"], wid, 10)], role="owner")
-            g_sub = graph_store.load_world_graph(
-                db, env.oid, goal_ids=(gid,), employee_ids=[env.eid["emp_b2"]]
+            op = _reuse_op(u(), env.eid["emp_b2"], wid, 10)
+            pid, eb2 = mk_patch([op], role="owner"), [env.eid["emp_b2"]]
+            lwg = graph_store.load_world_graph
+            g_sub = lwg(db, oid, goal_ids=(gid,), employee_ids=eb2)
+            g_full = lwg(db, oid, goal_ids=(gid,))
+            snap = commit_gate._load_pending_snapshot(
+                db, oid, (UUID(gid),), NOW, employee_ids=eb2
             )
-            g_full = graph_store.load_world_graph(db, env.oid, goal_ids=(gid,))
             assert len(g_sub.people) < 20 and len(g_full.people) >= 500
-            assert not (
-                {str(cid) for cid in cmt_ids}
-                & {c.commitment_id for c in g_sub.all_commitments()}
+            sub_cids = {c.commitment_id for c in g_sub.all_commitments()}
+            assert not ({str(c) for c in c_ids} & sub_cids)
+            assert not (set(p_ids) & {r.id for r in snap[0]})
+            pv_b = {"goal_id": gid, "ops": [op]}
+            pv_sub = _call(client, env, "owner", "post", "/patches/preview", pv_b)
+            monkeypatch.setattr(
+                graph_store,
+                "load_world_graph",
+                lambda s, o, **kw: lwg(s, o, **{**kw, "employee_ids": None}),
             )
-            assert (
-                sc_mod.validate(g_sub).is_feasible
-                == sc_mod.validate(
-                    sc_mod.WorldGraph(
-                        people=tuple(
-                            p
-                            for p in g_full.people
-                            if p.person_id in {x.person_id for x in g_sub.people}
-                        ),
-                        goals=g_full.goals,
-                        works=g_full.works,
-                        relations=g_full.relations,
-                        commitments=g_full.commitments,
-                    )
-                ).is_feasible
+            pv_full = _call(client, env, "owner", "post", "/patches/preview", pv_b)
+            monkeypatch.undo()
+            assert pv_sub.status_code == 200 and pv_full.status_code == 200
+            for k in ("verdict", "is_feasible", "can_direct_commit", "committable"):
+                assert pv_sub.json()[k] == pv_full.json()[k]
+            sp = {x.person_id for x in g_sub.people}
+            gp = replace(
+                g_full, people=tuple(p for p in g_full.people if p.person_id in sp)
             )
+            assert sc_mod.validate(g_sub).is_feasible == sc_mod.validate(gp).is_feasible
             hdrs = {**env.h["emp_b2"], "Idempotency-Key": "nere2693-idem-1"}
-            r1 = client.post(
-                f"{env.url}/patches/{pid}/decide",
-                headers=hdrs,
-                json={"decision": "approved"},
-            )
-            r2 = client.post(
-                f"{env.url}/patches/{pid}/decide",
-                headers=hdrs,
-                json={"decision": "approved"},
-            )
-            r3 = client.post(
-                f"{env.url}/patches/{pid}/decide",
-                headers=hdrs,
-                json={"decision": "rejected"},
-            )
-            assert (
-                r1.status_code == 200
-                and r2.status_code == 200
-                and r2.json()["id"] == r1.json()["id"]
-                and r3.status_code == 409
-            )
-            approvals = _q(
-                db, cm.CollabPatchApproval, org_id=env.oid, patch_id=UUID(pid)
-            )
-            assert (
-                sum(1 for a in approvals if a.approver_user_id == env.uid["emp_b2"])
-                == 1
-            )
+            dec = f"{env.url}/patches/{pid}/decide"
+            r1 = client.post(dec, headers=hdrs, json={"decision": "approved"})
+            r2 = client.post(dec, headers=hdrs, json={"decision": "approved"})
+            r3 = client.post(dec, headers=hdrs, json={"decision": "rejected"})
+            assert (r1.status_code, r2.status_code, r3.status_code) == (200, 200, 409)
+            assert r2.json()["id"] == r1.json()["id"]
+            apprs = _q(db, cm.CollabPatchApproval, org_id=oid, patch_id=UUID(pid))
+            assert sum(1 for a in apprs if a.approver_user_id == env.uid["emp_b2"]) == 1
     finally:
-        db.exec(
-            cm.CollabPatch.__table__.delete().where(
-                col(cm.CollabPatch.id).in_(patch_ids)
+        db.rollback()
+        try:
+            dels: tuple[tuple[Any, list[UUID]], ...] = (
+                (cm.CollabPatch, p_ids),
+                (cm.CollabCommitment, c_ids),
+                (cm.CollabWork, w_ids),
+                (cm.CollabGoal, g_ids),
+                (cap.CapacityWeek, cw_ids),
+                (Employee, e_ids),
+                (Department, d_ids),
             )
-        )  # type: ignore[attr-defined]
-        db.exec(
-            cm.CollabCommitment.__table__.delete().where(
-                col(cm.CollabCommitment.id).in_(cmt_ids)
-            )
-        )  # type: ignore[attr-defined]
-        db.exec(
-            cm.CollabWork.__table__.delete().where(col(cm.CollabWork.id).in_(work_ids))
-        )  # type: ignore[attr-defined]
-        db.exec(
-            cm.CollabGoal.__table__.delete().where(col(cm.CollabGoal.id).in_(goal_ids))
-        )  # type: ignore[attr-defined]
-        db.exec(Employee.__table__.delete().where(col(Employee.id).in_(emp_ids)))  # type: ignore[attr-defined]
-        db.exec(Department.__table__.delete().where(col(Department.id).in_(dept_ids)))  # type: ignore[attr-defined]
-        db.commit()
+            for tbl, ids in dels:
+                db.exec(tbl.__table__.delete().where(col(tbl.id).in_(ids)))  # type: ignore[attr-defined]
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
