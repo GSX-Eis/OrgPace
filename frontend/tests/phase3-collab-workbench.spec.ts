@@ -368,7 +368,7 @@ test("NERE-2710 approval card front-surfaces displaced impact, locks double-clic
     JSON.parse(
       `{"id":"${id}","goal_id":null,"kind":"propose","allow_elastic":true,"base_revision":1,"created_at":"2026-12-15T00:00:00Z","visibility_mode":"department_scoped","approvals":[],"my_pending_roles":[],"status":"pending","proposed_by_user_id":"00000000-0000-0000-0000-0000000027a0","proposed_by_name":"合成需求经理",${extra}}`,
     ) as Record<string, unknown>
-  const chain = `[{"approval_role":"goal_owner","decision":"pending"},{"approval_role":"manager_of_person","decision":"not_reached","is_redacted":true},{"approval_role":"self_consent","decision":"not_reached","is_redacted":true}]`
+  const chain = `[{"approval_role":"goal_owner","decision":"pending"},{"approval_role":"manager_of_person","decision":"pending","is_redacted":true},{"approval_role":"self_consent","decision":"pending","is_redacted":true}]`
   const theirs = mk(
     theirsId,
     `"goal_title":"跨项目借调试点","my_pending_roles":["goal_owner"],"has_redacted_cross_department":true,"required_approvals":${chain},"load_impact":[{"employee_name":"合成员工甲","week_start":"2026-12-21","before_percent":95,"after_percent":100,"load_state":"elastic"}],"ops":[{"op":"add_work","work":{"title":"核心架构迁移","window_start":"2026-12-16","window_end":"2026-12-23"}}]`,
@@ -449,6 +449,11 @@ test("NERE-2710 approval card front-surfaces displaced impact, locks double-clic
     card.getByRole("button", { name: n, exact: true }),
   )
   await expect(card.getByRole("button", { name: "撤回" })).toHaveCount(0)
+  const decisions = () =>
+    (theirs.required_approvals as Array<{ decision: string }>).map(
+      (a) => a.decision,
+    )
+  expect(decisions()).toEqual(["pending", "pending", "pending"])
   await approveBtn.dblclick()
   await expect(
     card.getByTestId(`approval-submitting-${theirsId}`),
@@ -459,6 +464,8 @@ test("NERE-2710 approval card front-surfaces displaced impact, locks double-clic
   expect(decideHeaders[0]).toBeTruthy()
   releaseDecide()
   await expect(card).toContainText("项目负责人：已同意")
+  expect(theirs.status).toBe("pending")
+  expect(decisions()).toEqual(["approved", "pending", "pending"])
   await expect(card).toContainText("管辖经理：未达成")
   await expect(card.getByRole("button", { name: "撤回" })).toHaveCount(0)
   await myCard.getByRole("button", { name: "撤回" }).click()
