@@ -129,6 +129,7 @@ test("model re-edit clears stale test pass and governance capacity toggles works
   const govToggle = page.getByRole("button", { name: /确认审批规则/ })
   await govToggle.click()
   await page.getByLabel("启用规划与负荷功能", { exact: true }).check()
+  await page.getByTestId("policy-write-gate-confirm").check()
   await page.getByRole("button", { name: "保存治理规则", exact: true }).click()
   await expect(
     page
@@ -139,24 +140,25 @@ test("model re-edit clears stale test pass and governance capacity toggles works
     .getByRole("button", { name: "跳过剩余，先进入工作台", exact: true })
     .click()
   await expect(page).toHaveURL(/\/assistant\?mode=admin/)
-  const rail = page.getByTestId("app-rail")
   const spaceNav = page.getByRole("navigation", { name: "空间导航" })
-  await rail.getByRole("link", { name: "日常工作台", exact: true }).click()
   await expect(
-    spaceNav.getByRole("link", { name: "项目计划", exact: true }),
+    spaceNav.getByRole("link", { name: "项目", exact: true }),
   ).toBeVisible()
-  await rail.getByRole("link", { name: "启动", exact: true }).click()
+  await page.getByTestId("enter-admin-space").click()
+  await spaceNav
+    .getByRole("link", { name: "企业初始化引导", exact: true })
+    .click()
   await govToggle.click()
   await page.getByLabel("启用规划与负荷功能", { exact: true }).uncheck()
+  await page.getByTestId("policy-write-gate-confirm").check()
   await page.getByRole("button", { name: "保存治理规则", exact: true }).click()
   await expect(page.getByText("治理规则已保存。")).toBeVisible()
   await page
     .getByRole("button", { name: "跳过剩余，先进入工作台", exact: true })
     .click()
   await expect(page).toHaveURL(/\/assistant\?mode=admin/)
-  await rail.getByRole("link", { name: "日常工作台", exact: true }).click()
   await expect(
-    spaceNav.getByRole("link", { name: "项目计划", exact: true }),
+    spaceNav.getByRole("link", { name: "项目", exact: true }),
   ).toHaveCount(0)
 })
 

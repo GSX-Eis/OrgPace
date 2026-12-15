@@ -352,7 +352,7 @@ byId(renderModal(), "publish-plan-elastic-reason").props.onChange({ target: { va
 byId(renderModal(), "publish-mode-all-or-nothing").props.onChange();
 equal(byId(tree = renderModal(), "publish-plan-submit-btn").props.disabled, false);
 await byId(tree, "publish-plan-submit-btn").props.onClick();
-deepEqual(calls.publish[0], { path: { org_id: "o1", goal_id: "g1" }, body: { rejection_mode: "all_or_nothing", allow_elastic: true, expected_revision: 4 } });
+deepEqual(calls.publish[0], { path: { org_id: "o1", goal_id: "g1" }, body: { rejection_mode: "all_or_nothing", allow_elastic: true, elastic_reason: "保障关键里程碑交付", expected_revision: 4 } });
 await i18n.changeLanguage("en");
 previewData = { ...previewData, can_publish: false, blocking_reasons: ["Includes hidden or departed members; please re-select before publishing"] };
 const english = renderToStaticMarkup(renderModal());
@@ -535,6 +535,8 @@ mock.module("@tanstack/react-query", () => ({
     if (k[0] === "plan-side-chat-messages") return { isPending: false, isError: false, data: msgCache.get(JSON.stringify(k)) ?? [] };
     if (k[0] === "assignment-feedback-capabilities") return { isPending: false, isError: false, isSuccess: true, data: [{ key: "fe", name: "前端开发" }] };
     if (k.includes("plan-scope")) return { isPending: false, isError: false, data: activeDetail };
+    if (k[0] === "capabilities") return { isPending: false, isError: false, data: { schema_version: { id: "v1", version: 1, levels: ["L1", "L2"] }, data: [{ id: "cap1", code: "BE-01", name: "Go 服务开发", category: "后端工程", description: "高并发服务", rubric: {}, employee_count: 3 }] } };
+    if (k[0] === "capacity" && k[1] === "o1" && k[2] === "me") return { isPending: false, isError: false, data: sidebarWeek ? { weeks: [sidebarWeek] } : undefined };
     return { isPending: false, isError: false, data: undefined };
   },
   useMutation: (o) => { const run = async (v) => { try { const r = await o.mutationFn(v); await o.onSuccess?.(r, v); return r; } catch (e) { o.onError?.(e, v); throw e; } }; return { isPending: false, mutateAsync: run, mutate: (v) => { void run(v).catch(() => {}); } }; },
@@ -655,7 +657,7 @@ mock.module("react", () => ({ ...R, useId: () => "ov-id", useEffect: () => {}, u
 const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
 let pathname = "/plan", search = {};
-mock.module("@tanstack/react-router", () => ({ Link: (p) => R.createElement("a", p, p.children), useLocation: () => ({ pathname, search }), useNavigate: () => () => {} }));
+mock.module("@tanstack/react-router", () => ({ createFileRoute: () => (o) => ({ options: o, useSearch: () => search }), redirect: () => {}, Link: (p) => R.createElement("a", p, p.children), useLocation: (o) => { const loc = { pathname, search, hash: "" }; return o?.select ? o.select(loc) : loc; }, useNavigate: () => () => {}, useSearch: () => search }));
 mock.module("@/hooks/useAuth", () => ({ default: () => ({ user: { id: "u1" } }) }));
 const schedData = {
   visibility_mode: "department_scoped",
@@ -694,15 +696,17 @@ mock.module("@tanstack/react-query", () => ({
     if (k[2] === "dispatch-audit" || k[2] === "dispatch-audits") return { isPending: false, isError: false, data: { items: [auditRec], count: 1 } };
     if (k[2] === "patches") return { isPending: false, isError: false, isSuccess: true, data: pendingPatchesData };
     if (k[2] === "patch") return { isPending: false, isError: false, data: patchItem };
+    if (k[0] === "capabilities") return { isPending: false, isError: false, data: { schema_version: { id: "v1", version: 1, levels: ["L1", "L2"] }, data: [{ id: "cap1", code: "BE-01", name: "Go 服务开发", category: "后端工程", description: "高并发服务", rubric: {}, employee_count: 3 }] } };
+    if (k[0] === "capacity" && k[1] === "o1" && k[2] === "me") return { isPending: false, isError: false, data: sidebarWeek ? { weeks: [sidebarWeek] } : undefined };
     return { isPending: false, isError: false, data: undefined };
   },
   useMutation: (o) => { const run = async (v) => o.onSuccess?.(await o.mutationFn(v), v); return { isPending: false, mutateAsync: run, mutate: (v) => void run(v) }; },
 }));
 mock.module("@/client", () => ({ ...CL, BotService: { createSession: async (req) => (calls.sess.push(req), { data: { session_id: "s-ov" } }), listMessages: async () => ({ data: [] }) }, CollabService: { ...CL.CollabService, submitCollabDraftCard: async (req) => (calls.submitDraft.push(req.path.card_id), { data: { patches: [{ id: "pat-1", goal_id: "g1" }] } }), previewStuckAction: async (req) => (calls.preview.push(req), { data: { type: "plan_change_card", stuck_action: "shift_week", card_id: "c-sw", goal_id: "g1", title: "采购试点", target_work_id: "w2", diffs: [{ label: "后端接口", kind: "summary", change_type: "updated", before: "12-21", after: "12-28" }], consent_people: [], notice_only_people: ["郑岚"], status: "pending" } }) } }));
-let roles = ["org_admin"], employeeId = "e1";
-mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ org: { id: "o1" }, roles, employeeId }) }));
+let roles = ["org_admin"], employeeId = "e1", sidebarUnread = 0, sidebarWeek = null;
+mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ org: { id: "o1", name: "星澜科技" }, roles, employeeId, memberships: [], setOrg: () => {} }) }));
 mock.module("@/hooks/useSetup", () => ({ useSetup: () => ({ data: { all_milestones_completed: setupDone } }) }));
-mock.module("@/hooks/useInbox", () => ({ useInbox: () => ({ data: { unread_count: 0 } }) }));
+mock.module("@/hooks/useInbox", () => ({ useInbox: () => ({ data: { unread_count: sidebarUnread } }) }));
 mock.module("@/hooks/usePendingApprovals", () => ({ usePendingApprovals: () => ({ capacity: { data: { enabled: true } }, totalCount: 0 }) }));
 mock.module("@/hooks/useAssistantWorkspace", () => ({ useAssistantWorkspace: () => ({ searchMode: undefined }) }));
 mock.module("@/components/ui/dialog", () => ({
@@ -713,6 +717,7 @@ mock.module("@/components/ui/dialog", () => ({
   DialogFooter: (p) => R.createElement("div", p, p.children),
 }));
 mock.module("@/components/Common/WorkbenchPrimitives", () => ({
+  HelpTip: () => null,
   WorkspacePage: (p) => R.createElement("div", p, p.children),
   SectionCard: (p) => R.createElement("section", p, p.children),
   SideDrawer: (p) => R.createElement("aside", { "data-testid": "side-drawer" }, R.createElement("h2", null, p.title), p.children),
@@ -813,37 +818,57 @@ for (const query of [["collab", "o1", "patches", "all", true], ["collab", "o1", 
 }
 
 const navBefore = useWorkspaceNavigation();
-equal(Boolean(navBefore.destinations.onboarding) && navBefore.destinations.org?.to === "/employees", true);
-deepEqual(navBefore.groups[0].items.map((i) => i.title), ["项目计划", "排期总览", "团队负荷"]);
-equal(navBefore.destinations.admin.to, "/admin/rules");
-equal(navBefore.destinations.settings.to, "/settings");
-// Blocker 2 & 3: personal vs workbench space separation + /capacity pageTitle
-pathname = "/capacity"; search = {};
-for (const [locale, expected] of [["zh-CN", "负荷"], ["en", "Workload"]]) {
-  await i18n.changeLanguage(locale);
-  equal(useWorkspaceNavigation().pageTitle, expected);
+equal(navBefore.space === "daily" && navBefore.adminEntry?.to === "/admin/rules", true);
+deepEqual(navBefore.groups.map((g) => g.title), ["助手与收件箱", "项目与排期", "负荷", "员工与架构"]);
+deepEqual(navBefore.groups[1].items.map((i) => i.title), ["项目", "排期总览"]);
+for (const [nr, eid] of [[["dept_manager"], "e1"], [["employee"], "e1"], [["employee"], null]]) {
+  roles = nr; employeeId = eid; pathname = "/plan"; search = {};
+  const nav = useWorkspaceNavigation(), urls = nav.groups.flatMap((g) => g.items).map((i) => i.to);
+  equal(nav.space === "daily" && nav.adminEntry === undefined && !urls.some((u) => u.startsWith("/admin") || u === "/onboarding") && !nav.dailyHome.to.startsWith("/admin"), true);
 }
-await i18n.changeLanguage("zh-CN");
-search = { tab: "mine" };
+roles = ["org_admin"]; employeeId = "e1"; pathname = "/admin/rules"; search = { tab: "approval" }; equal(useWorkspaceNavigation().space, "admin");
+roles = ["dept_manager"]; equal(useWorkspaceNavigation().space === "daily" && useWorkspaceNavigation().adminEntry === undefined, true);
+roles = ["org_admin"]; employeeId = "e1"; pathname = "/capacity"; search = {};
+for (const [locale, expected] of [["zh-CN", "负荷"], ["en", "Workload"]]) { await i18n.changeLanguage(locale); equal(useWorkspaceNavigation().pageTitle, expected); }
+await i18n.changeLanguage("zh-CN"); search = { tab: "mine" };
 const navMine = useWorkspaceNavigation();
-equal(navMine.space, "collab");
-equal(navMine.groups[0].items.some((i) => i.title === "我的画像") && navMine.groups[0].items.some((i) => i.title === "我的负荷"), true);
-search = { tab: "team" };
-equal(useWorkspaceNavigation().space, "org");
-for (const [role, id, tab, expected] of [
-  ["dept_manager", null, "mine", "org"],
-  ["employee", "e1", "team", "collab"],
-]) {
-  roles = [role];
-  employeeId = id;
-  search = { tab };
-  equal(useWorkspaceNavigation().space, expected);
+equal(navMine.space === "daily" && navMine.groups[2].items.some((i) => i.title === "我的负荷") && navMine.groups[3].items.some((i) => i.title === "我的能力画像"), true);
+pathname = "/onboarding"; search = {}; equal(useWorkspaceNavigation().groups[1].items.find((i) => i.to === "/onboarding")?.dot, true);
+setupDone = true; equal(useWorkspaceNavigation().groups[1].items.find((i) => i.to === "/onboarding")?.dot, false);
+const { SpacePanel, resolveDailyHomeDestination } = await import("./src/components/Sidebar/SpacePanel.tsx");
+roles = ["employee"]; employeeId = "e1"; pathname = "/inbox"; search = {};
+for (const count of [0, 3]) {
+  sidebarUnread = count;
+  const inbox = renderToStaticMarkup(R.createElement(SpacePanel, { ...useWorkspaceNavigation(), hideUser: true })).split("<a ").find((l) => l.includes('to="/inbox"'))?.split("</a>")[0] ?? "";
+  equal(inbox.includes("G I") && inbox.includes(">3</span>") === (count === 3), true);
 }
-roles = ["org_admin"]; employeeId = "e1";
-pathname = "/plan"; search = {};
-setupDone = true;
-const navAfter = useWorkspaceNavigation();
-equal(navAfter.destinations.onboarding, undefined);
+sidebarUnread = 0;
+for (const [status, cap, expected] of [["confirmed", 60, "over_limit"], ["stale", 100, "unconfirmed"]]) {
+  sidebarWeek = { platform_percent: 40, other_percent: 25, capacity_percent: cap, status };
+  equal(useWorkspaceNavigation().groups.flatMap((g) => g.items).find((i) => i.to === "/capacity" && i.search?.tab === "mine")?.workload?.state, expected);
+}
+sidebarWeek = null;
+for (const [eid, expectedTo] of [[null, "/inbox"], ["e1", "/assistant"]]) {
+  roles = ["employee"]; employeeId = eid; pathname = "/settings"; search = {};
+  let dailyHome;
+  function ReadDailyHome() { dailyHome = useWorkspaceNavigation().dailyHome; return null; }
+  renderToStaticMarkup(R.createElement(ReadDailyHome));
+  equal(dailyHome.to, expectedTo);
+}
+equal(resolveDailyHomeDestination({ isAdmin: false, managesEmployees: false, hasEmployee: false, hasOrg: false }).to, "/assistant");
+const [{ AdminPermissionBoundary }, { Route: RulesRoute }, { Route: AuditRoute }, { Route: DataAiRoute }] = await Promise.all(["./src/components/Admin/AdminTabs.tsx", "./src/routes/_layout/admin.rules.tsx", "./src/routes/_layout/admin.audit.tsx", "./src/routes/_layout/admin.data-ai.tsx"].map((p) => import(p)));
+roles = ["dept_manager"]; employeeId = "e1";
+for (const [p, s, comp] of [["/admin/audit", {}, AuditRoute.options.component], ["/admin/data-ai", { tab: "sources" }, DataAiRoute.options.component], ["/admin/rules", { tab: "approval" }, RulesRoute.options.component]]) {
+  pathname = p; search = s; const h = renderToStaticMarkup(R.createElement(comp)); equal(h.includes('data-testid="admin-permission-boundary"') && h.includes("返回日常工作台"), true, p);
+}
+for (const tabVal of [undefined, "dictionary"]) {
+  pathname = "/admin/rules"; search = tabVal ? { tab: tabVal } : {};
+  const dictHtml = renderToStaticMarkup(R.createElement(RulesRoute.options.component));
+  equal(dictHtml.includes("Go 服务开发") && !dictHtml.includes('data-testid="admin-permission-boundary"'), true, String(tabVal));
+  for (const forbidden of ["审批规则", "负荷与需求规则", "定期提醒", "编辑词典", "保存", "新增能力"]) equal(dictHtml.includes(forbidden), false, String(tabVal) + ":" + forbidden);
+}
+equal(renderToStaticMarkup(R.createElement(AdminPermissionBoundary)).includes("企业管理空间 · 低频配置"), true);
+roles = ["org_admin"]; pathname = "/plan"; search = {};
 
 const badZh = ["泳道", "临界虚线", "调度指挥台", "目标与协作", "基线承诺", "软预占", "提交门", "待确认补丁", "脱敏", "瓶颈识别", "能力缺口", "变更集", "北极星", "战略视角", "人周"];
 const badEn = ["swimlane", "command center", "baseline commitment", "soft reservation", "commit gate", "redacted", "bottleneck", "capability gap", "changeset", "north star"];
@@ -859,8 +884,9 @@ for (const file of fs.readdirSync("./src/i18n/locales/zh-CN").filter((f) => f.en
   const txt = walkV(JSON.parse(fs.readFileSync(path.join("./src/i18n/locales/zh-CN", file), "utf8"))).join("\\n");
   for (const rx of driftZh) equal(rx.test(txt), false, "NERE-2692 drift in " + file + ": " + rx);
 }
-equal(i18n.t("common.nav.titles.capacityAndWorkload"), "负荷");
-equal(i18n.getFixedT("en")("common.nav.titles.capacityAndWorkload"), "Workload");
+equal([i18n.t("common.nav.spaces.org"), i18n.t("common.nav.groups.membersAndOrg"), i18n.t("common.nav.titles.capacityAndWorkload")].join("|"), "企业|员工与架构|负荷");
+const tEn = i18n.getFixedT("en");
+equal([tEn("common.nav.groups.membersAndOrg"), tEn("common.nav.groups.capabilitiesAndRules"), tEn("common.nav.items.reviews"), tEn("common.nav.items.capacityRules"), tEn("common.nav.titles.capacityAndWorkload")].join("|"), "Employees & Org|Rules & Capability Dictionary|Approvals|Workload & Demand Rules|Workload");
 const { StageColumn } = await import("./src/components/PlanCanvas/StageColumn.tsx");
 const renderStage = (work, assessment) => {
   curKey = "st-cb8-" + work.id; const f = getF(curKey); f.si = 0; f.ri = 0;

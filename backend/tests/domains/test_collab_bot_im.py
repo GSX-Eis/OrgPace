@@ -40,7 +40,7 @@ from app.domains.bot import (
 from app.domains.capability import models as capm
 from app.domains.capacity import assistant as capacity_assistant
 from app.domains.capacity import models as cap
-from app.domains.collab import commit_gate, patch_codec
+from app.domains.collab import commit_gate, patch_codec, queries
 from app.domains.collab import models as cm
 from app.domains.evidence import models as em
 from app.domains.im import actions, rendering
@@ -185,6 +185,19 @@ def env(db: Session) -> Generator[_Env]:
             delete_test_organization(cdb, org, e.foid)
             cleanup_new_users(cdb, ex_uids)
             cdb.commit()
+
+
+@pytest.fixture(autouse=True)
+def _displacement_skips_db_less_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stub-only plan card tests pass db=None; keep their DB-backed preview inert."""
+    real = queries.preview_active_plan_displacement
+    monkeypatch.setattr(
+        queries,
+        "preview_active_plan_displacement",
+        lambda p, db, *a, **kw: (
+            ((), (), set()) if db is None else real(p, db, *a, **kw)
+        ),
+    )
 
 
 def _p(db: Session, env: _Env, key: str) -> Principal:
@@ -2786,6 +2799,8 @@ def test_nere2536_c4_active_side_chat_preview_cancel_confirm_and_authz(
             card["consent_people"] and ea_emp.display_name in card["notice_only_people"]
         )
         assert cnt(cm.CollabPatch) == 0 and cnt(cm.CollabCommitment) == 1
+        # NERE-2712: a plain add_person card carries the (empty) direct displacement fields
+        assert card["displaced_projects"] == [] and card["safe_alternatives"] == []
 
         can_b = {
             "session_id": str(sess.id),

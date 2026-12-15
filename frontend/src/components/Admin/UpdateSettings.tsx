@@ -3,6 +3,11 @@ import { useCallback, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { DraftingSettingsService, type UpdateSettingsInput } from "@/client"
 import { ChangeHistory } from "@/components/Admin/ChangeHistory"
+import {
+  EnterprisePolicyWriteGate,
+  type PolicyDiffRow,
+  usePolicyGate,
+} from "@/components/Admin/EnterprisePolicyWriteGate"
 import { localeRecord } from "@/components/Admin/labels"
 import {
   OrganizationTimezoneSettings,
@@ -39,11 +44,12 @@ const schedules = localeRecord(
 export function UpdateSettings({ orgId }: { orgId: string }) {
   const { t } = useTranslation()
   const client = useQueryClient()
-  const [changes, setChanges] = useState<UpdateSettingsInput | null>(null)
+  const gate = usePolicyGate<UpdateSettingsInput>(orgId)
+  const { changes, setChanges: updateChanges } = gate
   const suggestion = usePageDraft(
     orgId,
     "update_update_settings",
-    useCallback(() => setChanges(null), []),
+    useCallback(() => updateChanges(null), [updateChanges]),
   )
   const [message, setMessage] = useState("")
   const settings = useQuery({
@@ -65,7 +71,8 @@ export function UpdateSettings({ orgId }: { orgId: string }) {
     onSuccess: ({ data }) => {
       client.setQueryData(["update-settings", orgId], data)
       client.invalidateQueries({ queryKey: ["profile", orgId] })
-      setChanges(null)
+      client.invalidateQueries({ queryKey: ["audit", orgId] })
+      updateChanges(null)
       setMessage(t("admin.updateSettings.savedMessage"))
     },
     onError: (error) => handleError.call(setMessage, error),
@@ -73,6 +80,24 @@ export function UpdateSettings({ orgId }: { orgId: string }) {
   if (settings.isPending) return <ProfileLoading />
   if (settings.isError) return <ProfileError retry={() => settings.refetch()} />
   const current = suggestion.values(changes ?? settings.data)
+  const reminderRows: PolicyDiffRow[] = changes
+    ? [
+        [
+          t("admin.updateSettings.scheduleLabel"),
+          schedules[settings.data.reminder_schedule ?? "quarterly"],
+          schedules[current.reminder_schedule ?? "quarterly"],
+        ],
+        [
+          t("admin.updateSettings.staleMonthsLabel"),
+          t("admin.updateSettings.summary.monthsCount", {
+            months: settings.data.stale_after_months ?? 24,
+          }),
+          t("admin.updateSettings.summary.monthsCount", {
+            months: current.stale_after_months ?? 24,
+          }),
+        ],
+      ]
+    : []
   return (
     <RulesLayout
       summary={[
@@ -112,7 +137,7 @@ export function UpdateSettings({ orgId }: { orgId: string }) {
           className="space-y-3"
           onSubmit={(e) => {
             e.preventDefault()
-            if (suggestion.blocked) return
+            if (suggestion.blocked || !gate.canSubmit) return
             save.mutate({
               reminder_schedule: current.reminder_schedule,
               stale_after_months: current.stale_after_months,
@@ -130,7 +155,7 @@ export function UpdateSettings({ orgId }: { orgId: string }) {
                 onValueChange={(
                   value: NonNullable<UpdateSettingsInput["reminder_schedule"]>,
                 ) => {
-                  setChanges({ ...current, reminder_schedule: value })
+                  updateChanges({ ...current, reminder_schedule: value })
                   setMessage("")
                 }}
               >
@@ -170,7 +195,7 @@ export function UpdateSettings({ orgId }: { orgId: string }) {
                 value={current.stale_after_months}
                 disabled={save.isPending || suggestion.blocked}
                 onChange={(e) => {
-                  setChanges({
+                  updateChanges({
                     ...current,
                     stale_after_months: Number(e.target.value),
                   })
@@ -180,9 +205,14 @@ export function UpdateSettings({ orgId }: { orgId: string }) {
             </DraftField>
           </div>
           {message && <p role={save.isError ? "alert" : "status"}>{message}</p>}
+          <EnterprisePolicyWriteGate
+            gate={gate}
+            rows={reminderRows}
+            disabled={save.isPending || suggestion.blocked}
+          />
           <Button
             size="sm"
-            disabled={save.isPending || suggestion.blocked || !changes}
+            disabled={save.isPending || suggestion.blocked || !gate.canSubmit}
             type="submit"
           >
             {save.isPending

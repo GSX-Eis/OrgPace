@@ -847,6 +847,7 @@ def _simulate_preview(
     gp: bool,
     exclude_patch_id: UUID | None = None,
     exclude_patch_ids: Collection[UUID] = (),
+    work_windows: Mapping[str, tuple[date, date]] | None = None,
 ) -> tuple[
     sc.ValidationReport,
     cp.FeasibilityProjection,
@@ -858,6 +859,8 @@ def _simulate_preview(
     tuple[str, ...],
     str,
     sc.ImpactDiff | None,
+    sc.WorldGraph,
+    sc.WorldGraph,
 ]:
     oid, VP = principal.org_id, cp.VisibilityPolicy
     vis_mode, _ = _load_modes(session, oid)
@@ -894,6 +897,16 @@ def _simulate_preview(
         raise PatchValidationFailed(
             "Patch could not be applied to current graph", codes=("patch_apply_failed",)
         ) from exc
+    if work_windows:
+        after_formal = replace(
+            after_formal,
+            works=tuple(
+                replace(w, window_start=win[0], window_end=win[1])
+                if (win := work_windows.get(w.work_id))
+                else w
+                for w in after_formal.works
+            ),
+        )
     after = _overlay_pending_holds(eff_gids, after_formal, pending, wg_other, cg)
     touched = {e for pl in plans for e in pl.touched_employee_ids}
     report = sc.validate(
@@ -1068,6 +1081,8 @@ def _simulate_preview(
         non_comm,
         fp,
         raw_diff,
+        base_holds,
+        after,
     )
 
 
@@ -1083,8 +1098,16 @@ def preview_patch_with_impact(
     exclude_patch_id: UUID | None = None,
     now: datetime | None = None,
     include_diff: bool = True,
-) -> tuple[PatchPreview, sc.ImpactDiff | None]:
-    """Simulate a GraphPatch and optionally compute diff_impact from the same graphs."""
+    work_windows: Mapping[str, tuple[date, date]] | None = None,
+) -> tuple[PatchPreview, sc.ImpactDiff | None, sc.WorldGraph, sc.WorldGraph]:
+    """Simulate a GraphPatch and optionally compute diff_impact from the same graphs.
+
+    ``work_windows`` overrides final work windows in the simulated after-state
+    (resizes have no GraphPatch op); it never reaches persisted ops.
+
+    Also returns the scoped before/after WorldGraph so callers (e.g. load_impact
+    projection) can reuse the same world-graph load instead of repeating it.
+    """
     eff_now = _utc(now) if now is not None else utc_now()
     goal, eff_gid, ouid, gwin, bp, formal = _resolve_target(
         session, principal, goal_id, new_goal, patch, eff_now, lock=False
@@ -1092,18 +1115,30 @@ def preview_patch_with_impact(
     resolved: list[_ResolvedMember] = [
         (goal, eff_gid, ouid, gwin, bp, new_goal, cm.PatchKind.PROPOSE)
     ]
-    report, feas, hard, soft, plans, exp_list, comm, non_comm, fp, raw_diff = (
-        _simulate_preview(
-            principal,
-            session,
-            resolved,
-            formal,
-            eff_now,
-            allow_elastic=allow_elastic,
-            include_diff=include_diff,
-            gp=is_authorized_global_planner,
-            exclude_patch_id=exclude_patch_id,
-        )
+    (
+        report,
+        feas,
+        hard,
+        soft,
+        plans,
+        exp_list,
+        comm,
+        non_comm,
+        fp,
+        raw_diff,
+        bh,
+        after,
+    ) = _simulate_preview(
+        principal,
+        session,
+        resolved,
+        formal,
+        eff_now,
+        allow_elastic=allow_elastic,
+        include_diff=include_diff,
+        gp=is_authorized_global_planner,
+        exclude_patch_id=exclude_patch_id,
+        work_windows=work_windows,
     )
     pv = PatchPreview(
         goal_id=eff_gid,
@@ -1118,7 +1153,7 @@ def preview_patch_with_impact(
         committable=comm,
         non_committable_codes=non_comm,
     )
-    return pv, raw_diff
+    return pv, raw_diff, bh, after
 
 
 def _resolve_group_targets(
@@ -1207,24 +1242,38 @@ def preview_patch_group_with_impact(
     exclude_patch_ids: Collection[UUID] = (),
     now: datetime | None = None,
     include_diff: bool = True,
-) -> tuple[PatchGroupPreview, sc.ImpactDiff | None]:
-    """Simulate a multi-goal patch group on a joint WorldGraph with redaction."""
+) -> tuple[PatchGroupPreview, sc.ImpactDiff | None, sc.WorldGraph, sc.WorldGraph]:
+    """Simulate a multi-goal patch group on a joint WorldGraph with redaction.
+
+    Also returns the scoped before/after WorldGraph (see preview_patch_with_impact).
+    """
     eff_now = _utc(now) if now is not None else utc_now()
     resolved, formal = _resolve_group_targets(
         session, principal, members, eff_now, lock=False
     )
-    report, feas, hard, soft, plans, exp_list, comm, non_comm, fp, raw_diff = (
-        _simulate_preview(
-            principal,
-            session,
-            resolved,
-            formal,
-            eff_now,
-            allow_elastic=allow_elastic,
-            include_diff=include_diff,
-            gp=is_authorized_global_planner,
-            exclude_patch_ids=exclude_patch_ids,
-        )
+    (
+        report,
+        feas,
+        hard,
+        soft,
+        plans,
+        exp_list,
+        comm,
+        non_comm,
+        fp,
+        raw_diff,
+        bh,
+        after,
+    ) = _simulate_preview(
+        principal,
+        session,
+        resolved,
+        formal,
+        eff_now,
+        allow_elastic=allow_elastic,
+        include_diff=include_diff,
+        gp=is_authorized_global_planner,
+        exclude_patch_ids=exclude_patch_ids,
     )
     m_pvs = tuple(
         PatchGroupMemberPreview(
@@ -1249,7 +1298,7 @@ def preview_patch_group_with_impact(
         non_committable_codes=non_comm,
         members=m_pvs,
     )
-    return pv, raw_diff
+    return pv, raw_diff, bh, after
 
 
 def expire_patches(
@@ -2759,6 +2808,172 @@ def _active_cmt_target(
     return (
         (c.allocation_percent, ts, te) if te >= ts else (c.allocation_percent, ns, ne)
     )
+
+
+def active_plan_changes_patch(
+    session: Session, org_id: UUID, goal_id: UUID, ops_spec: Mapping[str, Any]
+) -> tuple[sc.GraphPatch, dict[str, tuple[date, date]]]:
+    """Build a read-only (GraphPatch, resized work windows) pair for active-plan ops.
+
+    Mirrors ``apply_active_plan_changes``: whole-window shifts become
+    ``ShiftWorkWindow``; resizes (no GraphPatch op) become final-window overrides plus
+    the implicit commitment retargeting of ``_active_cmt_target``, with explicit
+    ``commitment_updates`` / cancels taking priority. Never writes.
+    """
+    CW, CC = cm.CollabWork, cm.CollabCommitment
+    w_q = select(CW).where(CW.org_id == org_id, CW.goal_id == goal_id)
+    works = {w.id: w for w in session.exec(w_q).all()}
+    c_q = select(CC).where(
+        CC.org_id == org_id,
+        CC.goal_id == goal_id,
+        CC.status == cm.CommitmentStatus.ACTIVE,
+    )
+    cmts = {c.id: c for c in session.exec(c_q).all()}
+    cmts_by_w: dict[UUID, list[cm.CollabCommitment]] = {}
+    for c in cmts.values():
+        cmts_by_w.setdefault(c.work_id, []).append(c)
+
+    def _d(v: Any, fb: date | None) -> date | None:
+        return date.fromisoformat(v) if isinstance(v, str) and len(v) == 10 else fb
+
+    cancel = {UUID(str(r)) for r in ops_spec.get("cancel_commitment_ids") or ()}
+    cu_map: dict[UUID, tuple[int, date, date]] = {}
+    for cu in ops_spec.get("commitment_updates") or ():
+        if not (isinstance(cu, Mapping) and cu.get("commitment_id")):
+            continue
+        if (cr := cmts.get(UUID(str(cu["commitment_id"])))) is None:
+            continue
+        p_raw = cu.get("allocation_percent")
+        npct = int(p_raw) if p_raw is not None else cr.allocation_percent
+        ns = _d(cu.get("start_date"), cr.start_date) or cr.start_date
+        ne = _d(cu.get("end_date"), cr.end_date) or cr.end_date
+        if not (1 <= npct <= 100) or ne < ns:
+            raise HTTPException(422, tr("工作投入或日期范围无效"))
+        cu_map[cr.id] = (npct, ns, ne)
+
+    def _win_list(
+        key: str,
+    ) -> list[tuple[Mapping[str, Any], cm.CollabWork, date, date]]:
+        merged: dict[UUID, tuple[dict[str, Any], cm.CollabWork, date, date]] = {}
+        for it in ops_spec.get(key) or ():
+            if not (isinstance(it, Mapping) and it.get("id")):
+                continue
+            if (r := works.get(UUID(str(it["id"])))) is None:
+                continue
+            prev = merged.get(r.id)
+            b_s, b_e = (prev[2], prev[3]) if prev else (r.window_start, r.window_end)
+            ns, ne = (
+                _d(it.get("window_start"), b_s) or b_s,
+                _d(it.get("window_end"), b_e) or b_e,
+            )
+            if ne < ns:
+                raise HTTPException(422, tr("结束日期不能早于开始日期"))
+            merged[r.id] = ({**(prev[0] if prev else {}), **it}, r, ns, ne)
+        return list(merged.values())
+
+    st_upds, wk_upds = _win_list("stage_updates"), _win_list("work_updates")
+    st_collapsed = {
+        r.id: (ns, ne)
+        for _, r, ns, ne in st_upds
+        if (ns - r.window_start).days != (ne - r.window_end).days
+    }
+    tgt_wins = {r.id: (ns, ne) for _, r, ns, ne in wk_upds}
+    ops: list[Any] = []
+    resized: dict[str, tuple[date, date]] = {}
+    new_works: dict[UUID, tuple[date, date, int]] = {}
+    for nw in ops_spec.get("add_works") or ():
+        if not (isinstance(nw, Mapping) and nw.get("id")):
+            continue
+        ws_n, we_n = _d(nw.get("window_start"), None), _d(nw.get("window_end"), None)
+        if ws_n is None or we_n is None:
+            continue
+        pid, pct_n = nw.get("parent_work_id"), int(nw.get("allocation_percent") or 20)
+        new_works[UUID(str(nw["id"]))] = (ws_n, we_n, pct_n)
+        node = sc.WorkNode(
+            str(nw["id"]),
+            str(goal_id),
+            str(nw.get("title") or ""),
+            "",
+            ws_n,
+            we_n,
+            parent_work_id=str(pid) if pid else None,
+            allocation_percent=pct_n,
+        )
+        ops.append(sc.AddWork(node))
+    implicit_rm: set[UUID] = set()
+    for item, w, ws_n, we_n in st_upds + wk_upds:
+        ds, de = (ws_n - w.window_start).days, (we_n - w.window_end).days
+        st_win = st_collapsed.get(w.parent_work_id) if w.parent_work_id else None
+        collapsed = bool(item.get("stage_collapsed")) or (
+            st_win is not None
+            and (w.window_start > st_win[1] or w.window_end < st_win[0])
+        )
+        if ds == de and ds != 0 and not collapsed:
+            ops.append(
+                sc.ShiftWorkWindow(str(w.id), ds, shift_commitments=not w.is_stage)
+            )
+        elif ds != de or (collapsed and (ws_n, we_n) != (w.window_start, w.window_end)):
+            resized[str(w.id)] = (ws_n, we_n)
+            for c in () if w.is_stage else cmts_by_w.get(w.id, ()):
+                if c.id in cancel or c.id in cu_map:
+                    continue
+                tgt = _active_cmt_target(
+                    c, w, ws_n, we_n, cu_map, stage_collapsed=collapsed
+                )
+                if tgt is None:
+                    implicit_rm.add(c.id)
+                elif tgt != (c.allocation_percent, c.start_date, c.end_date):
+                    ops.append(
+                        sc.UpsertCommitment(
+                            sc.CommitmentEdge(
+                                str(c.id),
+                                str(c.employee_id),
+                                str(c.work_id),
+                                *tgt,
+                                c.role_in_work,
+                            )
+                        )
+                    )
+    for cid, (npct, ns, ne) in cu_map.items():
+        if cid in cancel:
+            continue
+        cr = cmts[cid]
+        edge = sc.CommitmentEdge(
+            str(cr.id),
+            str(cr.employee_id),
+            str(cr.work_id),
+            npct,
+            ns,
+            ne,
+            cr.role_in_work,
+        )
+        ops.append(sc.UpsertCommitment(edge))
+    rm_ids = sorted((cancel | implicit_rm) & cmts.keys())
+    ops.extend(sc.RemoveCommitment(str(cid)) for cid in rm_ids)
+    for ac in ops_spec.get("add_commitments") or ():
+        if not (
+            isinstance(ac, Mapping) and ac.get("work_id") and ac.get("employee_id")
+        ):
+            continue
+        wid = UUID(str(ac["work_id"]))
+        wr = works.get(wid)
+        nwk = new_works.get(wid)
+        win: tuple[date | None, date | None] = tgt_wins.get(wid) or (
+            (wr.window_start, wr.window_end)
+            if wr
+            else (nwk[:2] if nwk else (None, None))
+        )
+        sd, ed = _d(ac.get("start_date"), win[0]), _d(ac.get("end_date"), win[1])
+        if sd is None or ed is None:
+            continue
+        dflt = wr.allocation_percent if wr else (nwk[2] if nwk else 0)
+        pct = int(ac.get("allocation_percent") or dflt or 20)
+        role = str(ac.get("role_in_work") or "execution")
+        edge = sc.CommitmentEdge(
+            str(uuid4()), str(ac["employee_id"]), str(wid), pct, sd, ed, role
+        )
+        ops.append(sc.UpsertCommitment(edge))
+    return sc.GraphPatch(ops=tuple(ops)), resized
 
 
 def apply_active_plan_changes(

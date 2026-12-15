@@ -51,6 +51,7 @@
     "department_deleted": "删除空部门",
     "profile_direct_edited": "直接修改员工画像",
     "profile_exported": "导出已发布画像",
+    "profile_cross_department_viewed": "查阅跨部门员工画像",
     "appeal_open": "提交申诉",
     "appeal_upheld": "申诉维持原决定",
     "appeal_reopened": "申诉允许重新提交",
@@ -63,6 +64,7 @@
     "access_token_revoked": "吊销个人令牌",
     "mcp_setting_updated": "修改外部 AI 工具设置",
     "approval_policy_saved": "保存审批规则",
+    "policy_rolled_back": "撤回企业配置变更",
     "review_delegation_created": "设置代理审批人",
     "review_delegation_revoked": "撤销代理审批人",
     "change_request_policy_published": "按审批规则发布",
@@ -249,5 +251,29 @@
     "recentLimit": "最近 20 条",
     "cardAriaLabel": "修改记录",
     "cardTitle": "修改记录"
+  },
+  "writeGate": {
+    "ariaLabel": "企业配置变更影响确认",
+    "title": "高影响企业配置变更 · 生效前确认",
+    "loadingImpact": "正在计算全企业影响范围…",
+    "impactUnavailable": "暂无法加载实时影响统计。请点击「重试」，加载成功后再勾选确认并保存。",
+    "impactEmployees": "{{count}} 名在职员工",
+    "impactDepartments": "{{count}} 个部门（{{depth}} 层架构）",
+    "impactProjects": "{{count}} 个活跃项目",
+    "diffHeading": "本次规则变更摘要",
+    "confirmLabel": "我已知悉该企业配置变更将影响全企业 {{employees}} 名员工与 {{departments}} 个部门，确认保存生效",
+    "confirmLabelFallback": "影响统计加载成功后才可勾选确认并保存；加载失败请先重试",
+    "rollbackNotice": "生效后 24 小时内可在「企业管理 → 审计日志」一键撤回并精确恢复上一版本规则。"
+  },
+  "rollback": {
+    "heading": "24 小时内撤回变更",
+    "triggerButton": "一键撤回此变更（24h 内）",
+    "confirmPrompt": "确认撤回此企业配置变更并精确恢复为变更前（before）规则？此操作会追加一条撤回审计记录。",
+    "confirmButton": "确认撤回并恢复",
+    "cancelButton": "取消",
+    "rollingBack": "正在撤回…",
+    "success": "已撤回此配置变更并恢复至上一版本规则。",
+    "alreadyRolledBack": "该配置变更已撤回，不可重复撤回。",
+    "expired": "已超过 24 小时撤回窗口，无法一键撤回。"
   }
 }

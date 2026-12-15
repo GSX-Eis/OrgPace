@@ -5,6 +5,7 @@ import { afterEach, describe, test } from "node:test"
 import i18n, { setLocale } from "@/i18n"
 import {
   type GovernanceDraft,
+  isGovernancePolicyChanged,
   isValidCapacityCap,
   isValidOwnerReviewDays,
   requiresCollabRiskConfirmation,
@@ -47,6 +48,39 @@ describe("Onboarding manual fallback forms", () => {
       ["14", true],
     ] as const)
       equal(isValidOwnerReviewDays(d), exp)
+    const server = {
+      requireManager: true,
+      ownerReviewDays: 14,
+      capacityEnabled: true,
+      capacityCap: 70,
+      visibilityMode: "department_scoped",
+      approvalMode: "manager_routed",
+    } as const
+    const same = {
+      requireManager: true,
+      ownerReviewDays: "14",
+      timezone: "Asia/Shanghai",
+      capacityEnabled: true,
+      capacityCap: "70",
+      visibilityMode: "department_scoped",
+      approvalMode: "manager_routed",
+      collabRiskAck: false,
+      feishuEnabled: false,
+      feishuAppId: "",
+      feishuAppSecret: "",
+      feishuRiskAck: false,
+    } as const
+    for (const [patch, expected] of [
+      [{}, false],
+      [{ timezone: "Asia/Tokyo" }, false],
+      [{ capacityCap: "80" }, true], // NERE-2742 CB5: 70 -> 80 needs the gate
+      [{ requireManager: false }, true],
+      [{ ownerReviewDays: "7" }, true],
+      [{ capacityEnabled: false }, true],
+      [{ visibilityMode: "open" }, true],
+      [{ approvalMode: "direct_consent" }, true],
+    ] as const)
+      equal(isGovernancePolicyChanged({ ...same, ...patch }, server), expected)
     for (const [v, a, exp] of [
       ["department_scoped", "manager_routed", false],
       ["open", "manager_routed", true],
@@ -119,8 +153,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 const [R, RQ] = await Promise.all([import("react"), import("@tanstack/react-query")]);
 const qOk = (data) => ({ isPending: false, isSuccess: true, isError: false, error: null, data });
 const govData = { policy: { current: { require_manager: true, owner_review_days: 14, category_overrides: {}, no_approval_category_overrides: {} } }, timezone: { timezone: "Asia/Shanghai" }, capacity: { enabled: true, default_allocation_cap_percent: 70 }, collab: { visibility_mode: "department_scoped", approval_mode: "manager_routed" }, imSettings: [{ platform: "feishu", enabled: false, has_credentials: false, email_auto_bind: true }] };
+let impactState = { ...qOk({ active_employees_count: 500, department_count: 18, department_depth: 4, active_projects_count: 40 }), isFetching: false, refetch: () => {} };
 let states = [], si = 0, calls = [], completed = 0, changed = 0, accountsState = qOk(2), capabilitiesState = { isPending: false, isSuccess: false, isError: false, error: null, data: undefined }, failCollabOnce = false, mutErr = null;
-mock.module("react", () => ({ ...R, useId: () => "t", useState: (i) => { const x = si++; if (!(x in states)) states[x] = typeof i === "function" ? i() : i; return [states[x], (v) => { states[x] = typeof v === "function" ? v(states[x]) : v; }]; } }));
+mock.module("react", () => ({ ...R, useCallback: (f) => f, useId: () => "t", useState: (i) => { const x = si++; if (!(x in states)) states[x] = typeof i === "function" ? i() : i; return [states[x], (v) => { states[x] = typeof v === "function" ? v(states[x]) : v; }]; } }));
 const i18n = (await import("./src/i18n/index.ts")).default;
 await i18n.changeLanguage("zh-CN");
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
@@ -129,9 +164,10 @@ mock.module("@tanstack/react-query", () => ({
   ...RQ,
   useQueryClient: () => ({ invalidateQueries: async () => {} }),
   useMutation: (o) => ({ isPending: false, error: mutErr, reset: () => { mutErr = null; }, mutate: (a) => { mutErr = null; Promise.resolve().then(() => o.mutationFn(a)).then((d) => o.onSuccess?.(d), (e) => { mutErr = e; o.onError?.(e); }).finally(() => o.onSettled?.()); } }),
-  useQuery: (o) => o.queryKey[0] === "capability-templates" ? qOk(templates) : o.queryKey[0] === "capabilities" ? capabilitiesState : o.queryKey[0] === "accounts" ? accountsState : o.queryKey[0] === "onboarding-governance" ? qOk(govData) : { isPending: false, isSuccess: false, isError: false, error: null, data: undefined },
+  useQuery: (o) => o.queryKey[1] === "policy-impact" ? impactState : o.queryKey[0] === "capability-templates" ? qOk(templates) : o.queryKey[0] === "capabilities" ? capabilitiesState : o.queryKey[0] === "accounts" ? accountsState : o.queryKey[0] === "onboarding-governance" ? qOk(govData) : { isPending: false, isSuccess: false, isError: false, error: null, data: undefined },
 }));
 mock.module("@/client", () => ({
+  AdminService: {},
   CapabilitiesService: { readCapabilities: async () => ({ data: capabilitiesState.data }) },
   CapabilityTemplatesService: { templatesReadTemplates: async () => ({ data: templates }), templatesActivateCapabilitySchema: async (p) => { calls.push(["activate", p.body.template_id]); return { data: {} }; } },
   OrgsService: { updateEmployeeFields: async (p) => { calls.push(["fields", p.body.fields]); return { data: {} }; } },
@@ -265,6 +301,23 @@ find(g, (e) => e.props?.id === "t-vis").props.onValueChange("open");
 g = sub(ManualGovernanceForm);
 equal(calls.length, 0);
 find(g, (e) => e.props?.id === "t-cack").props.onChange(true);
+// NERE-2742 CB5: changed enterprise rules stay blocked until the write gate is confirmed.
+const { EnterprisePolicyWriteGate: Gate } = await import("./src/components/Admin/EnterprisePolicyWriteGate.tsx");
+const saveDisabled = () => find(render(ManualGovernanceForm), (e) => e.props?.type === "submit").props.disabled;
+const gateBox = () => find(Gate(find(render(ManualGovernanceForm), (e) => e.type === Gate).props), (e) => e.props?.["data-testid"] === "policy-write-gate-confirm");
+g = sub(ManualGovernanceForm);
+await tick();
+equal(calls.length, 0);
+equal(saveDisabled(), true);
+equal(gateBox().props.checked, false);
+gateBox().props.onChange({ target: { checked: true } });
+equal(saveDisabled(), false);
+setVal(render(ManualGovernanceForm), "t-cap", "81");
+equal(saveDisabled(), true);
+setVal(render(ManualGovernanceForm), "t-cap", "80");
+equal(saveDisabled(), true);
+gateBox().props.onChange({ target: { checked: true } });
+equal(saveDisabled(), false);
 g = sub(ManualGovernanceForm);
 await tick();
 deepEqual(calls.map((c) => c[0]), ["policy", "tz", "cap"]);
@@ -274,6 +327,47 @@ await tick();
 deepEqual(calls.map((c) => c[0]), ["policy", "tz", "cap", "collab"]);
 equal(completed, 2);
 equal(changed, 3);
+// NERE-2742 gate-1 round 1 #1: a refreshed server value re-opens the gate even when the local draft is unchanged.
+states = []; calls = [];
+setVal(render(ManualGovernanceForm), "t-cap", "80");
+setVal(render(ManualGovernanceForm), "t-cap", "70");
+govData.capacity.default_allocation_cap_percent = 75;
+const staleDisabled = saveDisabled();
+sub(ManualGovernanceForm);
+await tick();
+deepEqual([staleDisabled, calls.filter(([kind]) => kind === "cap")], [true, []]);
+govData.capacity.default_allocation_cap_percent = 70;
+// NERE-2742 gate-1 round 1 #2: a failed impact refresh voids the confirmation even if the retry returns the same numbers.
+states = []; calls = [];
+setVal(render(ManualGovernanceForm), "t-cap", "80");
+gateBox().props.onChange({ target: { checked: true } });
+equal(saveDisabled(), false);
+const ready = impactState;
+impactState = { ...ready, isError: true, isSuccess: false };
+equal(saveDisabled(), true);
+impactState = ready;
+deepEqual([gateBox().props.checked, saveDisabled()], [false, true]);
+// NERE-2742 gate-1 round 2 #1: a voided confirmation never revives when impact numbers or the server baseline return to the confirmed values.
+states = []; calls = [];
+setVal(render(ManualGovernanceForm), "t-cap", "80");
+const status = () => [gateBox().props.checked, saveDisabled()];
+const stable = impactState;
+gateBox().props.onChange({ target: { checked: true } });
+impactState = { ...stable, data: { ...stable.data, active_employees_count: 501 } };
+const changedImpact = status();
+impactState = stable;
+const restoredImpact = status();
+gateBox().props.onChange({ target: { checked: true } });
+govData.capacity.default_allocation_cap_percent = 75;
+const changedBase = status();
+govData.capacity.default_allocation_cap_percent = 70;
+deepEqual([changedImpact, restoredImpact, changedBase, status()], [[false, true], [false, true], [false, true], [false, true]]);
+// NERE-2742 gate-1 round 2 #2: a confirmation belongs to one draft id and revision, also when the card instance is reused.
+const { usePolicyGate } = await import("./src/components/Admin/EnterprisePolicyWriteGate.tsx");
+const hook = (key) => { si = 0; return usePolicyGate("o1", { changes: true, key }); };
+states = [];
+hook("a:1").setConfirmed(true);
+deepEqual([hook("a:1").confirmed, hook("b:1").confirmed, hook("a:1").confirmed], [true, false, false]);
 process.exit(0);
 `
     const res = spawnSync(process.execPath, ["-e", script], {

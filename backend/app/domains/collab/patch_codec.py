@@ -357,7 +357,8 @@ def _to_json(value: object) -> JsonValue:
     if isinstance(value, date) and not isinstance(value, datetime):
         return value.isoformat()
     if isinstance(value, dict):
-        return {str(k): _to_json(val) for k, val in value.items()}
+        # ``is_hold`` is a runtime-only CommitmentEdge flag, never persisted in ops.
+        return {str(k): _to_json(val) for k, val in value.items() if k != "is_hold"}
     if isinstance(value, (list, tuple)):
         return [_to_json(item) for item in value]
     return cast(JsonValue, value)

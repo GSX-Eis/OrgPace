@@ -48,11 +48,10 @@ test("待审批角标汇总、分类与旧筛选项平滑回落", async ({ page,
   )
 
   await open(page, "B", "/reviews")
-  const rail = page.getByRole("navigation", { name: "主导航" })
   const sidebar = page.getByRole("navigation", { name: "空间导航" })
   const filters = page.getByRole("navigation", { name: "待审批类型" })
   await expect(
-    rail.getByRole("link", { name: "我的 4", exact: true }),
+    sidebar.getByRole("link", { name: "收件箱 2", exact: true }),
   ).toBeVisible()
   await expect(
     sidebar.getByRole("link", { name: "待审批 2", exact: true }),

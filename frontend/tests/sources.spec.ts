@@ -363,7 +363,7 @@ for (const account of ["manager.platform", "employee.platform"]) {
       `${account}@demo.example.com`,
       process.env.DEMO_USER_PASSWORD!,
     )
-    await page.getByRole("link", { name: "企业管理", exact: true }).click()
+    await expect(page.getByTestId("enter-admin-space")).toHaveCount(0)
     await expect(
       page.getByRole("link", { name: "数据来源", exact: true }),
     ).toHaveCount(0)

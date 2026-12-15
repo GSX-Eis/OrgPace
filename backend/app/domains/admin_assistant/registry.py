@@ -245,6 +245,16 @@ def _f(
     )
 
 
+# Functions that rewrite enterprise-wide rules: contract 3 forbids applying them silently.
+ENTERPRISE_POLICY_FUNCTIONS = frozenset(
+    {
+        "update_approval_policy",
+        "update_capacity_settings",
+        "update_collab_settings",
+        "update_update_settings",
+    }
+)
+
 FUNCTIONS = {
     f.name: f
     for f in [
@@ -599,7 +609,7 @@ FUNCTIONS["update_update_settings"] = AdminFunction(
     name="update_update_settings",
     area="rules",
     kind="change",
-    risk="normal",
+    risk="high",
     description="修改定期提醒周期和证据较旧期限",
     input_model=updates.UpdateSettingsInput,
     handler=updates.save_update_settings,
@@ -788,6 +798,14 @@ async def admin_read(
 
 NOT_FOR_ASSISTANT = {
     ("GET", "/accounts/unlinked"): "员工列表的仅账号筛选，助手沿用现有账号和角色查询",
+    (
+        "GET",
+        "/admin/policy-impact",
+    ): "企业配置写门禁实时影响范围预览，仅用于网页管理端二次确认",
+    (
+        "POST",
+        "/audit-events/{event_id}/rollback",
+    ): "24 小时企业配置审计撤回，仅限管理员在网页审计日志抽屉确认执行",
     (
         "POST",
         "/admin-assistant/change-sets/{id}/test",

@@ -310,6 +310,12 @@ def test_undo_and_stale(db: Session, demo: tuple, name: str) -> None:
         applied = c.apply(db, p, row.id, row.revision)
     assert applied.status == "applied"
     reverse = c.undo(db, p, row.id)
+    if name in registry.ENTERPRISE_POLICY_FUNCTIONS:
+        assert reverse.status == "draft" and c.get(db, p, row.id).status == "applied"
+        assert entry.snapshot(db, p, None).model_dump(mode="json") != before
+        reverse = c.apply(db, p, reverse.id, reverse.revision)
+        if reverse.status == "draft":
+            reverse = c.apply(db, p, reverse.id, reverse.revision)
     assert reverse.status == "applied" and c.get(db, p, row.id).status == "undone"
     restored = entry.snapshot(db, p, None).model_dump(mode="json")
     if entry.reverse:
@@ -645,7 +651,9 @@ def test_org_timezone_multi_item_transaction(db: Session, demo: tuple) -> None:
         "enabled": True,
         "default_allocation_cap_percent": 90,
     }
-    assert c.undo(db, p, multi.id).status == "applied"
+    reverse = c.undo(db, p, multi.id)
+    assert reverse.status == "draft"
+    assert c.apply(db, p, reverse.id, reverse.revision).status == "applied"
     assert read_timezone(db, p.org_id).timezone == "Asia/Shanghai"
     assert capacity_settings.read_settings(p, db).model_dump() == {
         "enabled": False,

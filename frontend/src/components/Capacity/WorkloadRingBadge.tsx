@@ -68,7 +68,7 @@ export function WorkloadRingBadge({
   const pct =
     percent != null && !Number.isNaN(percent) ? Math.round(percent) : null
   const hold = holdPercent > 0 ? Math.round(holdPercent) : 0
-  const hasHold = hold > 0 && state !== "over_limit" && state !== "unconfirmed"
+  const hasHold = hold > 0 && state !== "over_limit"
   const isPreviewWithPct =
     state === "unconfirmed" &&
     Boolean(previewLabel || appliedLabel) &&
@@ -109,7 +109,9 @@ export function WorkloadRingBadge({
             {...RING}
             stroke={stroke}
             strokeWidth={
-              state === "unconfirmed" && !isPreviewWithPct ? "3" : "3.5"
+              state === "unconfirmed" && !isPreviewWithPct && !hasHold
+                ? "3"
+                : "3.5"
             }
             strokeLinecap={dashed ? "butt" : "round"}
             strokeDasharray={dashed ? "4 2" : `${CIRC}`}
@@ -117,7 +119,8 @@ export function WorkloadRingBadge({
           />
         </svg>
         <span className="absolute text-[11px] font-semibold tabular-nums leading-none text-foreground">
-          {pct == null || (state === "unconfirmed" && !isPreviewWithPct)
+          {pct == null ||
+          (state === "unconfirmed" && !isPreviewWithPct && !hasHold)
             ? "—"
             : `${pct}%`}
         </span>

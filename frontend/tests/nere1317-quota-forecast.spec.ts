@@ -111,11 +111,13 @@ test("NERE-1317：默认配额设置与团队负荷预测基线展示及例外�
   await expect(
     page.getByText("预留赶工额度：35%（用于临时/紧急外部需求）"),
   ).toBeVisible()
+  await page.getByTestId("policy-write-gate-confirm").check()
   await page.getByRole("button", { name: "保存设置", exact: true }).click()
   await expect(page.getByRole("status")).toContainText("负荷与需求规则已保存")
   await expect(page.getByText("65% / 35%")).toBeVisible()
 
   await capInput.fill("70")
+  await page.getByTestId("policy-write-gate-confirm").check()
   await page.getByRole("button", { name: "保存设置", exact: true }).click()
   await expect(page.getByRole("status")).toContainText("负荷与需求规则已保存")
   await expect(page.getByText("70% / 30%")).toBeVisible()
