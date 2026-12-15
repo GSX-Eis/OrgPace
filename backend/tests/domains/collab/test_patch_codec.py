@@ -514,3 +514,17 @@ def test_k2_patch_invalid_diagnostics_redact_raw_values(
     assert all(
         s not in detail for s in ("张三", "李四", "王五", "secret", "秘密操作", "绝密")
     )
+
+
+def test_nere2712_is_hold_flag_is_runtime_only_for_codec_and_fingerprint() -> None:
+    from dataclasses import replace
+
+    from app.domains.collab.graph_store import compute_graph_fingerprint
+
+    edge = _comm("c1", "p1", "w1")
+    held = replace(edge, is_hold=True)
+    ops = encode_patch(sp.GraphPatch((sp.UpsertCommitment(held),)))
+    assert "is_hold" not in json.dumps(ops)
+    assert decode_patch(ops).ops[0].commitment.is_hold is False  # type: ignore[union-attr]
+    g = lambda e: st.WorldGraph(commitments=(e,))  # noqa: E731
+    assert compute_graph_fingerprint(g(edge)) == compute_graph_fingerprint(g(held))

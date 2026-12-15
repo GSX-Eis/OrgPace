@@ -932,7 +932,8 @@ def _canon(v: object) -> Any:
     if isinstance(v, date):
         return _utc(v).isoformat() if isinstance(v, datetime) else v.isoformat()
     if isinstance(v, Mapping):
-        return {str(k): _canon(val) for k, val in sorted(v.items())}
+        # runtime-only CommitmentEdge.is_hold must not perturb graph fingerprints
+        return {str(k): _canon(val) for k, val in sorted(v.items()) if k != "is_hold"}
     if isinstance(v, (frozenset, set, list, tuple)):
         return sorted(
             (_canon(x) for x in v), key=lambda x: json.dumps(x, sort_keys=True)
