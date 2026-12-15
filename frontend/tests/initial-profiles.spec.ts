@@ -696,7 +696,7 @@ test("no model shows configuration guidance and disables drafting", async ({
   )
   await expect(
     progress.getByRole("link", { name: "去配置模型" }),
-  ).toHaveAttribute("href", "/admin/model")
+  ).toHaveAttribute("href", "/admin/data-ai?tab=model")
   await expect(
     progress.getByRole("button", { name: "重新起草全部" }),
   ).toBeDisabled()
