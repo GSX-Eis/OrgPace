@@ -6,6 +6,7 @@ import json
 from collections.abc import Generator
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -2200,38 +2201,45 @@ def test_displaced_external_owner_gate_nere2750(
 
 
 @pytest.mark.parametrize(
-    "owner_role,delay,in_group",
+    "in_group,severity,unknown,raises",
     [
-        pytest.param("mgr_b", 3, False, id="outside_critical_owner_missing"),
-        pytest.param("mgr_b", 3, True, id="covered_as_group_member"),
+        pytest.param(False, None, False, True, id="outside_critical_owner_missing"),
+        pytest.param(True, None, False, False, id="covered_as_group_member"),
+        pytest.param(False, "hard", False, False, id="infeasible_left_to_apply_step"),
+        pytest.param(
+            False, "hard_insufficient_data", True, True, id="unknown_workload_gated"
+        ),
     ],
 )
 def test_external_goal_owner_gate_matrix_nere2750(
     env: _Env,
     db: Session,
     monkeypatch: pytest.MonkeyPatch,
-    owner_role: str,
-    delay: int,
     in_group: bool,
+    severity: str | None,
+    unknown: bool,
+    raises: bool,
 ) -> None:
-    g = _ext_goal(db, env, owner_role, load=False)
+    g = _ext_goal(db, env, "mgr_b", load=False)
     adm_u = env.refs["admin"][0]
     proposer = get_org_principal(env.oid, db.get_one(User, adm_u), db)
-    gi = sc.GoalImpact(str(g.id), W2_E, W2_E + timedelta(days=delay), delay)
+    gi = sc.GoalImpact(str(g.id), W2_E, W2_E + timedelta(days=3), 3)
     diff = sc.ImpactDiff((), (gi,), 0, (), (), (), (), ())
+    hard = (SimpleNamespace(severity=severity),) if severity else ()
+    res = (SimpleNamespace(hard_findings=hard), diff, None, None)
     for fn in ("preview_patch_with_impact", "preview_patch_group_with_impact"):
-        monkeypatch.setattr(commit_gate, fn, lambda *a, **k: (None, diff, None, None))
+        monkeypatch.setattr(commit_gate, fn, lambda *a, **k: res)
     prs = [
         cm.CollabPatch(id=u(), org_id=env.oid, goal_id=x, proposed_by_user_id=adm_u)
         for x in ([env.gid, g.id] if in_group else [env.gid])
     ]
     pts = [sc.GraphPatch(ops=()) for _ in prs]
-    gate = commit_gate._enforce_external_goal_owner_gate
-    if in_group:
-        gate(db, prs, pts, proposer, False, NOW)
+    args = (db, prs, pts, proposer, False, NOW, unknown)
+    if not raises:
+        commit_gate._enforce_external_goal_owner_gate(*args)
         return
     with pytest.raises(commit_gate.PatchValidationFailed) as ei:
-        gate(db, prs, pts, proposer, False, NOW)
+        commit_gate._enforce_external_goal_owner_gate(*args)
     assert ei.value.codes == ("goal_owner_approval_required",)
 
 
