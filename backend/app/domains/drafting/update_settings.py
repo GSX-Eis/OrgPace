@@ -56,11 +56,11 @@ def save_update_settings(
     target_next = (
         None
         if body.reminder_schedule == "off"
+        else old.next_reminder_at
+        if body.reminder_schedule == old.reminder_schedule
         else next_reminder_at
         if isinstance(next_reminder_at, datetime)
         else add_period(utc_now(), body.reminder_schedule)
-        if body.reminder_schedule != old.reminder_schedule
-        else old.next_reminder_at
     )
     if (
         body.model_dump()

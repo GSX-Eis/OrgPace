@@ -15,6 +15,7 @@ from app.domains.capability.models import CapabilitySchemaVersion
 from app.domains.capability.templates import get_template
 from app.domains.collab.models import CollabGoal, GoalStatus
 from app.domains.drafting.models import UpdateSetting
+from app.domains.drafting.reminders import dispatch_due_reminders
 from app.domains.org.models import (
     Department,
     Employee,
@@ -621,3 +622,42 @@ def test_rollback_preserves_next_reminder(
         and resp.json()["restored"]["next_reminder_at"] == before
     )
     assert client.get(path, headers=auth).json()["next_reminder_at"] == before
+
+
+def test_rollback_threshold_keeps_dispatched_period(
+    audit_data: tuple, db: Session, client: TestClient
+) -> None:
+    orgs, _, users, url, _, get = audit_data
+    org_id, auth = orgs[0].id, headers(users[0])
+    due = utc_now().replace(microsecond=0) + timedelta(minutes=1)
+    row = db.get(UpdateSetting, org_id) or UpdateSetting(org_id=org_id)
+    row.reminder_schedule, row.stale_after_months, row.next_reminder_at = (
+        "quarterly",
+        24,
+        due,
+    )
+    db.add(row)
+    db.commit()
+    path = f"{url}/update-settings"
+    assert (
+        client.put(path, headers=auth, json={"stale_after_months": 36}).status_code
+        == 200
+    )
+    event_id = get(action="update_settings.updated").json()["data"][0]["id"]
+    dispatch_due_reminders(db, due)
+    advanced = client.get(path, headers=auth).json()["next_reminder_at"]
+    updated_row = db.get(UpdateSetting, org_id)
+    assert (
+        updated_row is not None
+        and updated_row.next_reminder_at is not None
+        and updated_row.next_reminder_at > due
+    )
+    rb = client.post(f"{url}/audit-events/{event_id}/rollback", headers=auth)
+    assert rb.status_code == 200, rb.text
+    restored = client.get(path, headers=auth).json()
+    assert restored["stale_after_months"] == 24
+    assert (
+        restored["next_reminder_at"]
+        == rb.json()["restored"]["next_reminder_at"]
+        == advanced
+    )
