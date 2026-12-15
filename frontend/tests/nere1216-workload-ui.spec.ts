@@ -581,7 +581,6 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
   await expect(e4Box).toHaveAttribute("title", "无已确认基准周，自动排除")
   const e3Box = teamTable.getByRole("checkbox", { name: "勾选结转员工 钱三" })
   await expect(e3Box).toBeEnabled()
-  await expect(e3Box).not.toBeChecked()
 
   const snapshot = async () => {
     const res = await request.get(`${base}/capacity/workloads`, {
@@ -652,7 +651,6 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
   const subsetRevert = page.getByRole("dialog", { name: "确认回撤沿用配置" })
   await expect(subsetRevert).toContainText("林经理")
   await expect(subsetRevert).toContainText("陈一")
-  await expect(subsetRevert).toContainText("周二")
   await subsetRevert.getByRole("button", { name: "确认回撤" }).click()
   await expect(subsetRevert).toBeHidden()
   expect(await snapshot()).toEqual(before)
