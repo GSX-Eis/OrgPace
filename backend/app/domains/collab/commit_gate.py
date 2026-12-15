@@ -2815,8 +2815,10 @@ def active_plan_changes_patch(
 ) -> tuple[sc.GraphPatch, dict[str, tuple[date, date]]]:
     """Build a read-only (GraphPatch, resized work windows) pair for active-plan ops.
 
-    Whole-window shifts become ``ShiftWorkWindow``; resizes have no GraphPatch op and
-    are returned as final-window overrides for the simulated after-state. Never writes.
+    Mirrors ``apply_active_plan_changes``: whole-window shifts become
+    ``ShiftWorkWindow``; resizes (no GraphPatch op) become final-window overrides plus
+    the implicit commitment retargeting of ``_active_cmt_target``, with explicit
+    ``commitment_updates`` / cancels taking priority. Never writes.
     """
     CW, CC = cm.CollabWork, cm.CollabCommitment
     w_q = select(CW).where(CW.org_id == org_id, CW.goal_id == goal_id)
@@ -2827,20 +2829,66 @@ def active_plan_changes_patch(
         CC.status == cm.CommitmentStatus.ACTIVE,
     )
     cmts = {c.id: c for c in session.exec(c_q).all()}
+    cmts_by_w: dict[UUID, list[cm.CollabCommitment]] = {}
+    for c in cmts.values():
+        cmts_by_w.setdefault(c.work_id, []).append(c)
 
     def _d(v: Any, fb: date | None) -> date | None:
         return date.fromisoformat(v) if isinstance(v, str) and len(v) == 10 else fb
 
     cancel = {UUID(str(r)) for r in ops_spec.get("cancel_commitment_ids") or ()}
+    cu_map: dict[UUID, tuple[int, date, date]] = {}
+    for cu in ops_spec.get("commitment_updates") or ():
+        if not (isinstance(cu, Mapping) and cu.get("commitment_id")):
+            continue
+        if (cr := cmts.get(UUID(str(cu["commitment_id"])))) is None:
+            continue
+        p_raw = cu.get("allocation_percent")
+        npct = int(p_raw) if p_raw is not None else cr.allocation_percent
+        ns = _d(cu.get("start_date"), cr.start_date) or cr.start_date
+        ne = _d(cu.get("end_date"), cr.end_date) or cr.end_date
+        if not (1 <= npct <= 100) or ne < ns:
+            raise HTTPException(422, tr("工作投入或日期范围无效"))
+        cu_map[cr.id] = (npct, ns, ne)
+
+    def _win_list(
+        key: str,
+    ) -> list[tuple[Mapping[str, Any], cm.CollabWork, date, date]]:
+        merged: dict[UUID, tuple[dict[str, Any], cm.CollabWork, date, date]] = {}
+        for it in ops_spec.get(key) or ():
+            if not (isinstance(it, Mapping) and it.get("id")):
+                continue
+            if (r := works.get(UUID(str(it["id"])))) is None:
+                continue
+            prev = merged.get(r.id)
+            b_s, b_e = (prev[2], prev[3]) if prev else (r.window_start, r.window_end)
+            ns, ne = (
+                _d(it.get("window_start"), b_s) or b_s,
+                _d(it.get("window_end"), b_e) or b_e,
+            )
+            if ne < ns:
+                raise HTTPException(422, tr("结束日期不能早于开始日期"))
+            merged[r.id] = ({**(prev[0] if prev else {}), **it}, r, ns, ne)
+        return list(merged.values())
+
+    st_upds, wk_upds = _win_list("stage_updates"), _win_list("work_updates")
+    st_collapsed = {
+        r.id: (ns, ne)
+        for _, r, ns, ne in st_upds
+        if (ns - r.window_start).days != (ne - r.window_end).days
+    }
+    tgt_wins = {r.id: (ns, ne) for _, r, ns, ne in wk_upds}
     ops: list[Any] = []
     resized: dict[str, tuple[date, date]] = {}
+    new_works: dict[UUID, tuple[date, date, int]] = {}
     for nw in ops_spec.get("add_works") or ():
         if not (isinstance(nw, Mapping) and nw.get("id")):
             continue
         ws_n, we_n = _d(nw.get("window_start"), None), _d(nw.get("window_end"), None)
         if ws_n is None or we_n is None:
             continue
-        pid = nw.get("parent_work_id")
+        pid, pct_n = nw.get("parent_work_id"), int(nw.get("allocation_percent") or 20)
+        new_works[UUID(str(nw["id"]))] = (ws_n, we_n, pct_n)
         node = sc.WorkNode(
             str(nw["id"]),
             str(goal_id),
@@ -2849,62 +2897,79 @@ def active_plan_changes_patch(
             ws_n,
             we_n,
             parent_work_id=str(pid) if pid else None,
-            allocation_percent=int(nw.get("allocation_percent") or 20),
+            allocation_percent=pct_n,
         )
         ops.append(sc.AddWork(node))
-    for key in ("stage_updates", "work_updates"):
-        for it in ops_spec.get(key) or ():
-            w = (
-                works.get(UUID(str(it["id"])))
-                if isinstance(it, Mapping) and it.get("id")
-                else None
+    implicit_rm: set[UUID] = set()
+    for item, w, ws_n, we_n in st_upds + wk_upds:
+        ds, de = (ws_n - w.window_start).days, (we_n - w.window_end).days
+        if ds == de and ds != 0:
+            ops.append(
+                sc.ShiftWorkWindow(str(w.id), ds, shift_commitments=not w.is_stage)
             )
-            if w is None:
-                continue
-            ws_n = _d(it.get("window_start"), w.window_start) or w.window_start
-            we_n = _d(it.get("window_end"), w.window_end) or w.window_end
-            ds, de = (ws_n - w.window_start).days, (we_n - w.window_end).days
-            if ds == de and ds != 0:
-                ops.append(
-                    sc.ShiftWorkWindow(str(w.id), ds, shift_commitments=not w.is_stage)
+        elif ds != de:
+            resized[str(w.id)] = (ws_n, we_n)
+            st_win = st_collapsed.get(w.parent_work_id) if w.parent_work_id else None
+            collapsed = bool(item.get("stage_collapsed")) or (
+                st_win is not None
+                and (w.window_start > st_win[1] or w.window_end < st_win[0])
+            )
+            for c in () if w.is_stage else cmts_by_w.get(w.id, ()):
+                if c.id in cancel or c.id in cu_map:
+                    continue
+                tgt = _active_cmt_target(
+                    c, w, ws_n, we_n, cu_map, stage_collapsed=collapsed
                 )
-            elif ds != de:
-                resized[str(w.id)] = (ws_n, we_n)
-    for cu in ops_spec.get("commitment_updates") or ():
-        cr = (
-            cmts.get(UUID(str(cu["commitment_id"])))
-            if isinstance(cu, Mapping)
-            else None
-        )
-        if cr is None or cr.id in cancel:
+                if tgt is None:
+                    implicit_rm.add(c.id)
+                elif tgt != (c.allocation_percent, c.start_date, c.end_date):
+                    ops.append(
+                        sc.UpsertCommitment(
+                            sc.CommitmentEdge(
+                                str(c.id),
+                                str(c.employee_id),
+                                str(c.work_id),
+                                *tgt,
+                                c.role_in_work,
+                            )
+                        )
+                    )
+    for cid, (npct, ns, ne) in cu_map.items():
+        if cid in cancel:
             continue
+        cr = cmts[cid]
         edge = sc.CommitmentEdge(
             str(cr.id),
             str(cr.employee_id),
             str(cr.work_id),
-            int(cu.get("allocation_percent") or cr.allocation_percent),
-            _d(cu.get("start_date"), cr.start_date) or cr.start_date,
-            _d(cu.get("end_date"), cr.end_date) or cr.end_date,
+            npct,
+            ns,
+            ne,
             cr.role_in_work,
         )
         ops.append(sc.UpsertCommitment(edge))
-    ops.extend(sc.RemoveCommitment(str(cid)) for cid in sorted(cancel) if cid in cmts)
+    ops.extend(sc.RemoveCommitment(str(cid)) for cid in sorted(cancel | implicit_rm))
     for ac in ops_spec.get("add_commitments") or ():
         if not (
             isinstance(ac, Mapping) and ac.get("work_id") and ac.get("employee_id")
         ):
             continue
-        wr = works.get(UUID(str(ac["work_id"])))
-        sd = _d(ac.get("start_date"), wr.window_start if wr else None)
-        ed = _d(ac.get("end_date"), wr.window_end if wr else None)
+        wid = UUID(str(ac["work_id"]))
+        wr = works.get(wid)
+        nwk = new_works.get(wid)
+        win: tuple[date | None, date | None] = tgt_wins.get(wid) or (
+            (wr.window_start, wr.window_end)
+            if wr
+            else (nwk[:2] if nwk else (None, None))
+        )
+        sd, ed = _d(ac.get("start_date"), win[0]), _d(ac.get("end_date"), win[1])
         if sd is None or ed is None:
             continue
-        pct = int(
-            ac.get("allocation_percent") or (wr.allocation_percent if wr else 0) or 20
-        )
+        dflt = wr.allocation_percent if wr else (nwk[2] if nwk else 0)
+        pct = int(ac.get("allocation_percent") or dflt or 20)
         role = str(ac.get("role_in_work") or "execution")
         edge = sc.CommitmentEdge(
-            str(uuid4()), str(ac["employee_id"]), str(ac["work_id"]), pct, sd, ed, role
+            str(uuid4()), str(ac["employee_id"]), str(wid), pct, sd, ed, role
         )
         ops.append(sc.UpsertCommitment(edge))
     return sc.GraphPatch(ops=tuple(ops)), resized

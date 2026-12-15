@@ -4689,12 +4689,12 @@ def preview_active_plan_displacement(
 
     gp = is_authorized_global_planner
     eff_now = commit_gate._utc(now) if now is not None else utc_now()
-    patch, windows = commit_gate.active_plan_changes_patch(
-        session, principal.org_id, goal_id, ops_spec
-    )
-    if not patch.ops and not windows:
-        return (), (), set()
     try:
+        patch, windows = commit_gate.active_plan_changes_patch(
+            session, principal.org_id, goal_id, ops_spec
+        )
+        if not patch.ops and not windows:
+            return (), (), set()
         vis = _setup(principal, session, None)
         pv, raw_diff, _, _ = commit_gate.preview_patch_with_impact(
             principal,
@@ -4706,7 +4706,7 @@ def preview_active_plan_displacement(
             now=eff_now,
             work_windows=windows,
         )
-    except HTTPException:
+    except HTTPException, ValueError:
         return None
     if raw_diff is None:
         return None
@@ -4724,7 +4724,15 @@ def preview_active_plan_displacement(
         touched_by_goal={pv.goal_id: t_eids},
         now=eff_now,
     )
+    CG = cm.CollabGoal
+    owner_q = select(col(CG.owner_user_id)).where(
+        CG.org_id == principal.org_id,
+        col(CG.id).in_({d.goal_id for d in disp if d.goal_owner_name is not None}),
+    )
+    owner_uids = set(session.exec(owner_q).all()) if disp else set()
+    _, owner_map = _people(session, principal.org_id, user_ids=owner_uids)
     cand = {
+        *(e.id for e in owner_map.values() if e is not None),
         *t_eids,
         *(e for a in alts if (e := a.employee_id) is not None),
         *(

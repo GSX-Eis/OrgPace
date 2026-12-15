@@ -1663,7 +1663,26 @@ def test_nere2712_stuck_shift_week_card_direct_displacement_without_writes(
     # end-only extension has no GraphPatch op: it travels as a window override
     ext = {"work_updates": [{"id": str(env.w1), "window_end": W2_E.isoformat()}]}
     patch, wins = commit_gate.active_plan_changes_patch(db, env.oid, env.gid, ext)
-    assert patch.ops == () and wins == {str(env.w1): (W1, W2_E)}
+    assert wins == {str(env.w1): (W1, W2_E)}
+    (implicit,) = [
+        o.commitment for o in patch.ops if isinstance(o, sc.UpsertCommitment)
+    ]
+    assert (implicit.person_id, implicit.start_date, implicit.end_date) == (
+        str(env.refs["emp_a"][1]),
+        W1,
+        W2_E,
+    )
+    # an explicit commitment update takes priority over the implicit retargeting
+    cid = implicit.commitment_id
+    cu = {"commitment_id": cid, "allocation_percent": 20, "end_date": W1_E.isoformat()}
+    patch, _ = commit_gate.active_plan_changes_patch(
+        db, env.oid, env.gid, ext | {"commitment_updates": [cu]}
+    )
+    (explicit,) = [
+        o.commitment for o in patch.ops if isinstance(o, sc.UpsertCommitment)
+    ]
+    assert (explicit.commitment_id, explicit.allocation_percent) == (cid, 20)
+    assert (explicit.start_date, explicit.end_date) == (W1, W1_E)
     assert _freeze(db, env.oid) == before
 
 
@@ -1733,12 +1752,13 @@ def test_nere2712_shift_card_reports_five_days_and_safe_candidate(
     _mode(db, env.oid, True)
     uid, eid, _, _ = env.refs["admin"]
     p = get_org_principal(env.oid, db.get_one(User, uid), db)
+    bs = store.create_session(db, p, "web", goal_id=env.gid)  # commits: do it first
+    original_end = db.get_one(cm.CollabGoal, env.gid).target_end
     try:
         # room after the project end so shift_week on the last work passes the bounds check
         goal = db.get_one(cm.CollabGoal, env.gid)
         goal.target_end = W2_E + timedelta(days=14)
         db.add(goal)
-        bs = store.create_session(db, p, "web", goal_id=env.gid)
         cdf = capm.CapabilityDefinition
         cd = db.exec(
             select(cdf).where(cdf.org_id == env.oid, cdf.key == "backend")
@@ -1747,6 +1767,12 @@ def test_nere2712_shift_card_reports_five_days_and_safe_candidate(
         wk = {"org_id": env.oid, "employee_id": eid, "week_start": W2}
         db.add(cap.CapacityWeek(**wk, other_percent=10, confirmed_by_user_id=uid))
         db.flush()
+        with Session(
+            db.get_bind()
+        ) as independent:  # temporary date must stay uncommitted
+            assert (
+                independent.get_one(cm.CollabGoal, env.gid).target_end == original_end
+            )
         card = plan_tools.preview_stuck_action(db, p, bs, env.gid, env.w2, "shift_week")
         (impact,) = [d for d in card.displaced_projects if d.goal_id == env.gid]
         assert (impact.delay_workdays, impact.goal_owner_approval_missing) == (5, True)
@@ -1758,8 +1784,89 @@ def test_nere2712_shift_card_reports_five_days_and_safe_candidate(
         # the persisted card scope covers the disclosed alternative employee
         scope = store.messages_for(db, bs)[-1].payload["scope"]
         assert str(eid) in scope["collab_read_employee_ids"]
+        # the goal owner is disclosed only by name, yet is tracked in the read scope
+        assert str(env.refs["owner"][1]) in scope["collab_read_employee_ids"]
     finally:
         db.rollback()
+    with Session(db.get_bind()) as independent:
+        assert independent.get_one(cm.CollabGoal, env.gid).target_end == original_end
+
+
+def test_preview_resize_extends_implicit_commitment(env: _Env, db: Session) -> None:
+    """Gate 1 round 2 #1: a resized work retargets its implicit commitment in the after-state."""
+    uid = env.refs["admin"][0]
+    p = get_org_principal(env.oid, db.get_one(User, uid), db)
+    old = db.exec(
+        select(cm.CollabCommitment).where(
+            cm.CollabCommitment.org_id == env.oid,
+            cm.CollabCommitment.work_id == env.w1,
+            cm.CollabCommitment.employee_id == env.refs["emp_a"][1],
+        )
+    ).one()
+    patch, windows = commit_gate.active_plan_changes_patch(
+        db,
+        env.oid,
+        env.gid,
+        {"work_updates": [{"id": str(env.w1), "window_end": W2_E.isoformat()}]},
+    )
+    _, _, _, after = commit_gate.preview_patch_with_impact(
+        p, db, env.gid, patch, work_windows=windows
+    )
+    edge = after.commitment(str(old.id))
+    assert edge is not None
+    assert (edge.start_date, edge.end_date, edge.allocation_percent) == (W1, W2_E, 30)
+
+
+def test_nere2712_stored_card_hidden_when_displaced_project_loses_visibility(
+    env: _Env, db: Session
+) -> None:
+    """Gate 1 round 2 #2: role, managed departments and employees unchanged, project moves."""
+    from app.domains.bot.store import HIDDEN_REPLY
+    from app.i18n import tr
+
+    _mode(db, env.oid, True)
+    ow_u = env.refs["owner"][0]
+    p = get_org_principal(env.oid, db.get_one(User, ow_u), db)
+    gx = u()
+    gk = {"id": gx, "org_id": env.oid, "title": "MovesAway", "target_start": W2}
+    gk |= {"target_end": W2_E, "owner_user_id": env.refs["emp_a"][0]}
+    db.add(
+        cm.CollabGoal(**gk, context_department_id=env.da, status=cm.GoalStatus.ACTIVE)
+    )
+    db.commit()
+    try:
+        bs = store.create_session(db, p, "web", goal_id=env.gid)
+        card = {
+            "type": "plan_change_card",
+            "card_id": str(u()),
+            "goal_id": str(env.gid),
+        }
+        card |= {"title": "t", "diffs": []}
+        card["displaced_projects"] = [{"goal_id": str(gx), "project_name": "MovesAway"}]
+        store.append_message(
+            db,
+            bs,
+            "assistant",
+            {"messages": [card], "scope": store.session_scope(db, p)},
+        )
+        db.commit()
+
+        def _shown() -> bool:
+            last = store.list_messages(db, p, bs.id)[-1].payload
+            assert isinstance(last, dict)
+            return any(m.get("type") == "plan_change_card" for m in last["messages"])
+
+        assert _shown()  # visible: project belongs to the viewer's managed department
+        g = db.get_one(cm.CollabGoal, gx)
+        g.context_department_id = env.db_
+        db.add(g)
+        db.commit()
+        assert not _shown()
+        last = store.list_messages(db, p, bs.id)[-1].payload
+        assert isinstance(last, dict) and tr(HIDDEN_REPLY) in str(last["messages"])
+    finally:
+        db.exec(cm.CollabGoal.__table__.delete().where(col(cm.CollabGoal.id) == gx))  # type: ignore[attr-defined]
+        db.commit()
 
 
 def test_displaced_projects_and_goal_owner_gate_nere2693(

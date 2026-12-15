@@ -320,6 +320,65 @@ def bind_session_goal(
     return db.execute(stmt).scalar_one_or_none()
 
 
+def _displaced_goal_ids(payload: dict[str, Any]) -> set[UUID] | None:
+    """Goal IDs disclosed by plan cards in a payload; ``None`` if malformed (fail closed)."""
+    out: set[UUID] = set()
+    raw = payload.get("messages")
+    for card in raw if isinstance(raw, list) else ():
+        if not (isinstance(card, dict) and card.get("type") == "plan_change_card"):
+            continue
+        try:
+            out.update(
+                UUID(str(d["goal_id"])) for d in card.get("displaced_projects") or ()
+            )
+        except KeyError, TypeError, ValueError:
+            return None
+    return out
+
+
+def _visible_goals(
+    db: Session,
+    principal: Principal,
+    goal_ids: set[UUID],
+    current: dict[str, JsonValue],
+) -> set[UUID]:
+    from app.domains.collab import outputs
+    from app.domains.collab.policy import VisibilityMode
+
+    vis = VisibilityMode(str(current["collab_visibility_mode"]))
+    return outputs.visible_goal_ids(principal, db, goal_ids, vis=vis)
+
+
+def _projects_lost(
+    db: Session,
+    principal: Principal,
+    payload: dict[str, Any],
+    current: dict[str, JsonValue],
+) -> bool:
+    """True when a stored plan card names a project the principal can no longer see."""
+    gids = _displaced_goal_ids(payload)
+    return gids is None or not gids <= _visible_goals(db, principal, gids, current)
+
+
+def _messages_with_lost_projects(
+    db: Session,
+    principal: Principal,
+    messages: list[MessagePublic],
+    current: dict[str, JsonValue],
+    legacy_sensitive: bool,
+) -> set[int]:
+    per_msg: dict[int, set[UUID] | None] = {}
+    for idx, m in enumerate(messages):
+        if m.role == "assistant" and isinstance(m.payload, dict):
+            if not scope_shrank(
+                m.payload.get("scope"), current, legacy_sensitive=legacy_sensitive
+            ):
+                per_msg[idx] = _displaced_goal_ids(m.payload)
+    every = {g for gs in per_msg.values() if gs for g in gs}
+    seen = _visible_goals(db, principal, every, current) if every else set()
+    return {i for i, gs in per_msg.items() if gs is None or not gs <= seen}
+
+
 def list_messages(
     db: Session, principal: Principal, session_id: UUID
 ) -> list[MessagePublic]:
@@ -332,11 +391,16 @@ def list_messages(
     confirmed_card_ids: set[str] = set()
     cancelled_card_ids: set[str] = set()
     selected_plan_options: dict[str, str] = {}
-    for message in messages:
+    lost_projects = _messages_with_lost_projects(
+        db, principal, messages, current, legacy_sensitive
+    )
+    for idx, message in enumerate(messages):
         if message.role != "assistant" or not isinstance(message.payload, dict):
             continue
         previous = message.payload.get("scope")
-        if scope_shrank(previous, current, legacy_sensitive=legacy_sensitive):
+        if idx in lost_projects or scope_shrank(
+            previous, current, legacy_sensitive=legacy_sensitive
+        ):
             message.payload = {"messages": [{"type": "text", "text": tr(HIDDEN_REPLY)}]}
         else:
             message.payload.pop("scope", None)
@@ -393,7 +457,7 @@ def resolve_plan_patch_card(
             raise HTTPException(409, tr("该确认卡已处理，请勿重复操作"))
         if scope_shrank(
             message.payload.get("scope"), current, legacy_sensitive=legacy_sensitive
-        ):
+        ) or _projects_lost(db, principal, message.payload, current):
             continue
         raw_pl = message.payload.get("plan_patch_payloads")
         if isinstance(raw_pl, dict) and isinstance(

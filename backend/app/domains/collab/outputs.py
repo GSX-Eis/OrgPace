@@ -1009,12 +1009,15 @@ def _dep_vis(
     raw_diff: sc.ImpactDiff | None = None,
     draft_goals: Mapping[UUID, tuple[UUID | None, UUID | None]] | None = None,
     extra_rels: Mapping[str, tuple[str, str]] | None = None,
+    extra_goal_ids: Collection[UUID] = (),
 ) -> _DepVis:
     ws_all = (*(g.works if g else ()), *(after_g.works if after_g else ()))
     gs_all = (*(g.goals if g else ()), *(after_g.goals if after_g else ()))
     rs_all = (*(g.relations if g else ()), *(after_g.relations if after_g else ()))
     kw = {w.work_id: (w.goal_id, w.title) for w in ws_all}
     kg = {x.goal_id: x.title for x in gs_all}
+    for xg in extra_goal_ids:
+        kg.setdefault(str(xg), "")
     rels = {
         r.relation_id: (r.source_id, r.target_id)
         for r in rs_all
@@ -1154,6 +1157,24 @@ def _dep_vis(
         rels,
         red_m,
     )
+
+
+def visible_goal_ids(
+    p: Principal,
+    db: Session,
+    goal_ids: Collection[UUID],
+    *,
+    vis: cp.VisibilityMode,
+    gp: bool = False,
+) -> set[UUID]:
+    """Return the subset of ``goal_ids`` the principal can currently see (same rule as
+    ``_redact_diff``)."""
+    if not goal_ids:
+        return set()
+    dv = _dep_vis(p, db, vis, {}, gp, extra_goal_ids=goal_ids)
+    if dv.vis_g is None:
+        return set(goal_ids)
+    return {g for g in goal_ids if str(g) in dv.vis_g}
 
 
 def get_dependency_output(
