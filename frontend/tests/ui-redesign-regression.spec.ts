@@ -484,6 +484,9 @@ for (const viewport of [desktop, mobile]) {
       .getByTestId("app-rail")
       .getByRole("link", { name: /^我的(?: \d+)?$/ })
       .click()
+    if (size.width < 768) {
+      await page.getByRole("button", { name: "打开空间导航" }).click()
+    }
     await page.getByRole("link", { name: "我的画像", exact: true }).click()
     await expect(
       page.getByRole("heading", { name: "张伟", exact: true, level: 1 }),

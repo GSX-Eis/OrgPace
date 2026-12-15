@@ -118,6 +118,8 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
     "项目计划",
     "排期总览",
     "团队负荷",
+    "员工",
+    "组织架构",
   ])
   await expect(page.getByRole("tablist")).toHaveCount(0)
   const chart = page.getByRole("table", { name: "团队负荷，按部门、姓名排序" })
