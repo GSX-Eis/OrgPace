@@ -724,7 +724,7 @@ for (const [id, v] of Object.entries(csMap)) cacheMap.set("admin-change-set:o1:"
 let sessionMessages = [];
 mock.module("react", () => ({
   ...R,
-  useId: () => "id", useRef: (x) => ({ current: x }), useEffect: () => {}, useLayoutEffect: () => {}, useSyncExternalStore: (_sub, get) => get(),
+  useId: () => "id", useCallback: (f) => f, useRef: (x) => ({ current: x }), useEffect: () => {}, useLayoutEffect: () => {}, useSyncExternalStore: (_sub, get) => get(),
   useState: (x) => {
     const loc = (new Error().stack || "").split("\\n")[2] || String(rc.size);
     const n = (rc.get(loc) ?? 0) + 1; rc.set(loc, n);

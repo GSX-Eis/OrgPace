@@ -51,6 +51,7 @@
     "department_deleted": "Delete empty department",
     "profile_direct_edited": "Direct-edit employee profile",
     "profile_exported": "Export published profile",
+    "profile_cross_department_viewed": "View cross-department employee profile",
     "appeal_open": "Submit appeal",
     "appeal_upheld": "Uphold appeal decision",
     "appeal_reopened": "Reopen appeal for resubmission",
@@ -255,13 +256,13 @@
     "ariaLabel": "Enterprise policy change confirmation",
     "title": "High-impact enterprise policy change · Confirmation required",
     "loadingImpact": "Calculating organization-wide impact...",
-    "impactUnavailable": "Live impact counts unavailable; explicit confirmation is still required.",
+    "impactUnavailable": "Live impact counts could not be loaded. Retry first; you can confirm and save only after they load.",
     "impactEmployees": "{{count}} active employees",
     "impactDepartments": "{{count}} departments ({{depth}} levels)",
     "impactProjects": "{{count}} active projects",
     "diffHeading": "Planned rule changes",
     "confirmLabel": "I acknowledge this enterprise policy change affects {{employees}} employees and {{departments}} departments, and confirm saving.",
-    "confirmLabelFallback": "I acknowledge this enterprise policy change applies organization-wide, and confirm saving.",
+    "confirmLabelFallback": "Confirmation is available only after live impact counts load; retry if loading failed.",
     "rollbackNotice": "Within 24 hours of taking effect, you can roll back and restore the previous version in Admin → Audit Logs."
   },
   "rollback": {

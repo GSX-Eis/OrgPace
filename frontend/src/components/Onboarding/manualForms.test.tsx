@@ -5,6 +5,7 @@ import { afterEach, describe, test } from "node:test"
 import i18n, { setLocale } from "@/i18n"
 import {
   type GovernanceDraft,
+  isGovernancePolicyChanged,
   isValidCapacityCap,
   isValidOwnerReviewDays,
   requiresCollabRiskConfirmation,
@@ -47,6 +48,39 @@ describe("Onboarding manual fallback forms", () => {
       ["14", true],
     ] as const)
       equal(isValidOwnerReviewDays(d), exp)
+    const server = {
+      requireManager: true,
+      ownerReviewDays: 14,
+      capacityEnabled: true,
+      capacityCap: 70,
+      visibilityMode: "department_scoped",
+      approvalMode: "manager_routed",
+    } as const
+    const same = {
+      requireManager: true,
+      ownerReviewDays: "14",
+      timezone: "Asia/Shanghai",
+      capacityEnabled: true,
+      capacityCap: "70",
+      visibilityMode: "department_scoped",
+      approvalMode: "manager_routed",
+      collabRiskAck: false,
+      feishuEnabled: false,
+      feishuAppId: "",
+      feishuAppSecret: "",
+      feishuRiskAck: false,
+    } as const
+    for (const [patch, expected] of [
+      [{}, false],
+      [{ timezone: "Asia/Tokyo" }, false],
+      [{ capacityCap: "80" }, true], // NERE-2742 CB5: 70 -> 80 needs the gate
+      [{ requireManager: false }, true],
+      [{ ownerReviewDays: "7" }, true],
+      [{ capacityEnabled: false }, true],
+      [{ visibilityMode: "open" }, true],
+      [{ approvalMode: "direct_consent" }, true],
+    ] as const)
+      equal(isGovernancePolicyChanged({ ...same, ...patch }, server), expected)
     for (const [v, a, exp] of [
       ["department_scoped", "manager_routed", false],
       ["open", "manager_routed", true],
@@ -120,7 +154,7 @@ const [R, RQ] = await Promise.all([import("react"), import("@tanstack/react-quer
 const qOk = (data) => ({ isPending: false, isSuccess: true, isError: false, error: null, data });
 const govData = { policy: { current: { require_manager: true, owner_review_days: 14, category_overrides: {}, no_approval_category_overrides: {} } }, timezone: { timezone: "Asia/Shanghai" }, capacity: { enabled: true, default_allocation_cap_percent: 70 }, collab: { visibility_mode: "department_scoped", approval_mode: "manager_routed" }, imSettings: [{ platform: "feishu", enabled: false, has_credentials: false, email_auto_bind: true }] };
 let states = [], si = 0, calls = [], completed = 0, changed = 0, accountsState = qOk(2), capabilitiesState = { isPending: false, isSuccess: false, isError: false, error: null, data: undefined }, failCollabOnce = false, mutErr = null;
-mock.module("react", () => ({ ...R, useId: () => "t", useState: (i) => { const x = si++; if (!(x in states)) states[x] = typeof i === "function" ? i() : i; return [states[x], (v) => { states[x] = typeof v === "function" ? v(states[x]) : v; }]; } }));
+mock.module("react", () => ({ ...R, useCallback: (f) => f, useId: () => "t", useState: (i) => { const x = si++; if (!(x in states)) states[x] = typeof i === "function" ? i() : i; return [states[x], (v) => { states[x] = typeof v === "function" ? v(states[x]) : v; }]; } }));
 const i18n = (await import("./src/i18n/index.ts")).default;
 await i18n.changeLanguage("zh-CN");
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
@@ -129,9 +163,10 @@ mock.module("@tanstack/react-query", () => ({
   ...RQ,
   useQueryClient: () => ({ invalidateQueries: async () => {} }),
   useMutation: (o) => ({ isPending: false, error: mutErr, reset: () => { mutErr = null; }, mutate: (a) => { mutErr = null; Promise.resolve().then(() => o.mutationFn(a)).then((d) => o.onSuccess?.(d), (e) => { mutErr = e; o.onError?.(e); }).finally(() => o.onSettled?.()); } }),
-  useQuery: (o) => o.queryKey[0] === "capability-templates" ? qOk(templates) : o.queryKey[0] === "capabilities" ? capabilitiesState : o.queryKey[0] === "accounts" ? accountsState : o.queryKey[0] === "onboarding-governance" ? qOk(govData) : { isPending: false, isSuccess: false, isError: false, error: null, data: undefined },
+  useQuery: (o) => o.queryKey[1] === "policy-impact" ? qOk({ active_employees_count: 500, department_count: 18, department_depth: 4, active_projects_count: 40 }) : o.queryKey[0] === "capability-templates" ? qOk(templates) : o.queryKey[0] === "capabilities" ? capabilitiesState : o.queryKey[0] === "accounts" ? accountsState : o.queryKey[0] === "onboarding-governance" ? qOk(govData) : { isPending: false, isSuccess: false, isError: false, error: null, data: undefined },
 }));
 mock.module("@/client", () => ({
+  AdminService: {},
   CapabilitiesService: { readCapabilities: async () => ({ data: capabilitiesState.data }) },
   CapabilityTemplatesService: { templatesReadTemplates: async () => ({ data: templates }), templatesActivateCapabilitySchema: async (p) => { calls.push(["activate", p.body.template_id]); return { data: {} }; } },
   OrgsService: { updateEmployeeFields: async (p) => { calls.push(["fields", p.body.fields]); return { data: {} }; } },
@@ -265,6 +300,23 @@ find(g, (e) => e.props?.id === "t-vis").props.onValueChange("open");
 g = sub(ManualGovernanceForm);
 equal(calls.length, 0);
 find(g, (e) => e.props?.id === "t-cack").props.onChange(true);
+// NERE-2742 CB5: changed enterprise rules stay blocked until the write gate is confirmed.
+const { EnterprisePolicyWriteGate: Gate } = await import("./src/components/Admin/EnterprisePolicyWriteGate.tsx");
+const saveDisabled = () => find(render(ManualGovernanceForm), (e) => e.props?.type === "submit").props.disabled;
+const gateBox = () => find(Gate(find(render(ManualGovernanceForm), (e) => e.type === Gate).props), (e) => e.props?.["data-testid"] === "policy-write-gate-confirm");
+g = sub(ManualGovernanceForm);
+await tick();
+equal(calls.length, 0);
+equal(saveDisabled(), true);
+equal(gateBox().props.checked, false);
+gateBox().props.onChange({ target: { checked: true } });
+equal(saveDisabled(), false);
+setVal(render(ManualGovernanceForm), "t-cap", "81");
+equal(saveDisabled(), true);
+setVal(render(ManualGovernanceForm), "t-cap", "80");
+equal(saveDisabled(), true);
+gateBox().props.onChange({ target: { checked: true } });
+equal(saveDisabled(), false);
 g = sub(ManualGovernanceForm);
 await tick();
 deepEqual(calls.map((c) => c[0]), ["policy", "tz", "cap"]);

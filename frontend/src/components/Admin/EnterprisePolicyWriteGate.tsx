@@ -1,7 +1,11 @@
 import { useQuery } from "@tanstack/react-query"
 import { useCallback, useId, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { AdminService, type AuditEventPublic } from "@/client"
+import {
+  AdminService,
+  type AuditEventPublic,
+  type PolicyImpactPublic,
+} from "@/client"
 import { Button } from "@/components/ui/button"
 
 export type PolicyDiffRow = [label: string, before: string, after: string]
@@ -13,6 +17,26 @@ export const ROLLBACKABLE_POLICY_ACTIONS: ReadonlySet<string> = new Set([
   "update_settings.updated",
 ])
 export const ROLLBACK_WINDOW_MS = 24 * 60 * 60 * 1000
+
+/** Admin-assistant functions that rewrite enterprise-wide rules and need the write gate. */
+export const ENTERPRISE_POLICY_FUNCTIONS: ReadonlySet<string> = new Set([
+  "update_approval_policy",
+  "update_capacity_settings",
+  "update_collab_settings",
+  "update_update_settings",
+])
+
+export function requiresPolicyGate(changeSet: {
+  status: string
+  items: ReadonlyArray<{ function: string }>
+}): boolean {
+  return (
+    changeSet.status === "draft" &&
+    changeSet.items.some((item) =>
+      ENTERPRISE_POLICY_FUNCTIONS.has(item.function),
+    )
+  )
+}
 
 export function isRollbackEligible(
   event: Pick<
@@ -39,6 +63,27 @@ export function isPolicyWriteBlocked(
   return disabled || !dirty || !confirmed || !impactReady
 }
 
+/** Impact counts are usable only when fresh: a cached value never survives a failed or running refresh. */
+export function isImpactReady(impact: {
+  data?: PolicyImpactPublic
+  isError: boolean
+  isFetching: boolean
+}): boolean {
+  return Boolean(impact.data) && !impact.isError && !impact.isFetching
+}
+
+/** Changes whenever any live impact number moves, so a stale confirmation can be dropped. */
+export function impactSignature(data?: PolicyImpactPublic): string {
+  return data
+    ? [
+        data.active_employees_count,
+        data.department_count,
+        data.department_depth,
+        data.active_projects_count,
+      ].join("/")
+    : ""
+}
+
 export function usePolicyGate<T>(orgId: string) {
   const [changes, setChangesState] = useState<T | null>(null)
   const [confirmed, setConfirmed] = useState(false)
@@ -54,7 +99,13 @@ export function usePolicyGate<T>(orgId: string) {
     staleTime: 60_000,
     retry: false,
   })
-  const impactReady = Boolean(impact.data)
+  const impactReady = isImpactReady(impact)
+  const signature = impactSignature(impact.data)
+  const [seenSignature, setSeenSignature] = useState(signature)
+  if (seenSignature !== signature) {
+    setSeenSignature(signature)
+    setConfirmed(false)
+  }
   return {
     changes,
     setChanges,
@@ -85,7 +136,8 @@ export function EnterprisePolicyWriteGate<T>({
   const { t } = useTranslation()
   const id = useId()
   if (!gate.changes) return null
-  const d = gate.impact.data
+  const failed = gate.impact.isError
+  const d = failed ? undefined : gate.impact.data
   const diffs = rows.filter(([, a, b]) => a !== b)
   const pills = d
     ? [
@@ -126,12 +178,12 @@ export function EnterprisePolicyWriteGate<T>({
         <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
           <span>
             {t(
-              gate.impact.isPending
-                ? "audit.writeGate.loadingImpact"
-                : "audit.writeGate.impactUnavailable",
+              failed
+                ? "audit.writeGate.impactUnavailable"
+                : "audit.writeGate.loadingImpact",
             )}
           </span>
-          {gate.impact.isError && (
+          {failed && (
             <Button
               type="button"
               size="sm"

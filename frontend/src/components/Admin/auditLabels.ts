@@ -55,6 +55,7 @@ export const auditLabels: Record<string, string> = localeRecord(
     "department.deleted": "",
     "profile.direct_edited": "",
     "profile.exported": "",
+    "profile.cross_department_viewed": "",
     "appeal.open": "",
     "appeal.upheld": "",
     "appeal.reopened": "",

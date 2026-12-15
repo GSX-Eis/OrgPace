@@ -12,6 +12,11 @@ import {
   type ChangeSetPublic,
   type DictionaryChanges,
 } from "@/client"
+import {
+  EnterprisePolicyWriteGate,
+  requiresPolicyGate,
+  usePolicyGate,
+} from "@/components/Admin/EnterprisePolicyWriteGate"
 import { SetupError } from "@/components/Setup/SetupError"
 import { Button } from "@/components/ui/button"
 import { useCopyToClipboard } from "@/hooks/useCopyToClipboard"
@@ -350,6 +355,14 @@ export function ChangeSetCard({
       (await AdminAssistantService.assistantGetChangeSet({ path })).data,
   })
   const current = query.data
+  const policyGated = requiresPolicyGate(current)
+  const gate = usePolicyGate<true>(orgId)
+  const { setChanges: armPolicyGate } = gate
+  // A new draft revision re-arms the confirmation; non-policy drafts skip the gate.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: revision is the re-arm trigger
+  useEffect(() => {
+    armPolicyGate(policyGated ? true : null)
+  }, [policyGated, current.revision, armPolicyGate])
   const confirmAgain =
     current.status === "draft" && Boolean(current.confirmed_once_at)
   const action = useMutation({
@@ -575,9 +588,15 @@ export function ChangeSetCard({
             : (action.error ?? test.error)) ?? query.error
         }
       />
+      {policyGated && (
+        <EnterprisePolicyWriteGate gate={gate} rows={[]} disabled={busy} />
+      )}
       {current.status === "draft" && (
         <div className="flex gap-2">
-          <Button disabled={busy} onClick={() => action.mutate("apply")}>
+          <Button
+            disabled={busy || (policyGated && !gate.canSubmit)}
+            onClick={() => action.mutate("apply")}
+          >
             {confirmAgain
               ? t("adminAssistant.changeSet.reconfirmButton")
               : t("adminAssistant.changeSet.applyButton")}
