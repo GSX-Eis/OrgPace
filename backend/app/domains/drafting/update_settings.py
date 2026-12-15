@@ -2,10 +2,11 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 from sqlmodel import Session, col, select
 
 from app.authz.principal import Principal
+from app.domains.audit.rollback import register_policy_restorer
 from app.domains.audit.service import record_audit
 from app.domains.base import months_before as months_before
 from app.domains.base import utc_now
@@ -93,3 +94,27 @@ def save_update_settings(
     else:
         session.flush()
     return read_update_settings(session, principal.org_id)
+
+
+def _restore_update_settings(
+    session: Session, principal: Principal, before: dict[str, JsonValue]
+) -> tuple[dict[str, JsonValue], dict[str, JsonValue]]:
+    keys = set(UpdateSettingsInput.model_fields) | {"next_reminder_at"}
+    previous = read_update_settings(session, principal.org_id).model_dump(
+        mode="json", include=keys
+    )
+    target = UpdateSettingsInput.model_validate(
+        {k: before[k] for k in UpdateSettingsInput.model_fields if k in before}
+    )
+    restored_next = (
+        TypeAdapter(datetime | None).validate_python(before.get("next_reminder_at"))
+        if "next_reminder_at" in before
+        else _UNSET
+    )
+    saved = save_update_settings(
+        session, principal, target, commit=False, next_reminder_at=restored_next
+    )
+    return previous, saved.model_dump(mode="json", include=keys)
+
+
+register_policy_restorer("update_settings.updated", _restore_update_settings)
