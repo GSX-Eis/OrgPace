@@ -2021,7 +2021,6 @@ def _enforce_external_goal_owner_gate(
     proposer: Principal,
     allow_elastic: bool,
     now: datetime,
-    allow_unknown_workload: bool = False,
 ) -> None:
     """Refuse to commit while a critical-path-delayed project outside the group lacks its owner.
 
@@ -2029,8 +2028,8 @@ def _enforce_external_goal_owner_gate(
     the proposer must include it in the atomic group (its own GOAL_OWNER approval then
     applies) or own it. Uses an unredacted preview: the verdict must not depend on who
     pressed the last approval. Fail-closed: a preview or impact that cannot be computed
-    aborts the commit (patch errors reach the caller's FAILED handling). A patch that is
-    infeasible anyway is left to the apply step, which fails it with the real codes.
+    aborts the commit (patch errors reach the caller's FAILED handling). The caller
+    raises it only once the patch applies, so real validation failures keep priority.
     """
     specs = [
         PatchGroupMemberSpec(
@@ -2045,7 +2044,7 @@ def _enforce_external_goal_owner_gate(
     ]
     kw: dict[str, Any] = {"allow_elastic": allow_elastic, "now": now}
     if len(specs) > 1:
-        gpv, diff, _, _ = preview_patch_group_with_impact(
+        _, diff, _, _ = preview_patch_group_with_impact(
             proposer,
             db,
             specs,
@@ -2054,10 +2053,9 @@ def _enforce_external_goal_owner_gate(
             allow_same_goal=True,
             **kw,
         )
-        hard = gpv.hard_findings
     else:
         sp = specs[0]
-        pv, diff, _, _ = preview_patch_with_impact(
+        _, diff, _, _ = preview_patch_with_impact(
             proposer,
             db,
             sp.goal_id,
@@ -2067,12 +2065,6 @@ def _enforce_external_goal_owner_gate(
             exclude_patch_id=prs[0].id,
             **kw,
         )
-        hard = pv.hard_findings
-    if any(
-        not (allow_unknown_workload and f.severity == "hard_insufficient_data")
-        for f in hard
-    ):
-        return
     if diff is None:
         raise PatchValidationFailed(
             "Impact simulation unavailable for the critical-path owner gate",
@@ -2143,6 +2135,7 @@ def _commit_group_locked(
     )
     committed, msg = False, ""
     codes: tuple[str, ...] = ()
+    gate_err: PatchValidationFailed | None = None
     with db.begin_nested() as sp:
         try:
             if len(prs) > 1 and any(
@@ -2154,15 +2147,12 @@ def _commit_group_locked(
                     "Target goal revision conflicted with pending patch group",
                 )
             else:
-                _enforce_external_goal_owner_gate(
-                    db,
-                    prs,
-                    patches,
-                    actors[0],
-                    allow_elastic,
-                    now,
-                    allow_unknown_workload,
-                )
+                try:
+                    _enforce_external_goal_owner_gate(
+                        db, prs, patches, actors[0], allow_elastic, now
+                    )
+                except PatchValidationFailed as exc:
+                    gate_err = exc  # surfaced below only if the patch applies
                 gs, pts = [], []
                 for pr, patch in zip(prs, patches, strict=True):
                     if pr.goal_id is not None:
@@ -2193,6 +2183,8 @@ def _commit_group_locked(
                     diffs_out=diffs_out,
                 )
                 if ok:
+                    if gate_err is not None:
+                        raise gate_err
                     assert live_a is not None
                     cmf, PS = patch_apply.confirm_manager_forecasts, cm.PatchStatus
                     for g, pr, pt, cdiff in zip(gs, prs, pts, diffs_out, strict=True):

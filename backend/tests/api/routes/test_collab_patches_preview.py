@@ -6,7 +6,6 @@ import json
 from collections.abc import Generator
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
-from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -2142,11 +2141,15 @@ def _drop_patches(db: Session, gids: list[UUID], pids: list[UUID]) -> None:
 
 
 @pytest.mark.parametrize(
-    "owner_role,delay",
+    "owner_role,delay,twist",
     [
-        pytest.param("mgr_b", 0, id="non_critical_external_no_false_gap"),
-        pytest.param("mgr_b", 3, id="critical_external_owner_missing"),
-        pytest.param("admin", 3, id="critical_external_owned_by_proposer"),
+        pytest.param("mgr_b", 0, "", id="non_critical_external_no_false_gap"),
+        pytest.param("mgr_b", 3, "", id="critical_external_owner_missing"),
+        pytest.param("admin", 3, "", id="critical_external_owned_by_proposer"),
+        # preview and live apply disagree: an applying patch is never ungated
+        pytest.param("mgr_b", 3, "hard_preview", id="applies_despite_hard_preview"),
+        # a patch that really fails keeps its FAILED status and real codes
+        pytest.param("mgr_b", 3, "over_capacity", id="real_failure_keeps_priority"),
     ],
 )
 def test_displaced_external_owner_gate_nere2750(
@@ -2156,6 +2159,7 @@ def test_displaced_external_owner_gate_nere2750(
     monkeypatch: pytest.MonkeyPatch,
     owner_role: str,
     delay: int,
+    twist: str,
 ) -> None:
     """CB2: the preview flag and the server commit gate agree for outside projects."""
     _mode(db, env.oid, True, "department_scoped")
@@ -2168,13 +2172,26 @@ def test_displaced_external_owner_gate_nere2750(
         if diff is not None and delay:
             gi = sc.GoalImpact(str(g.id), W2_E, W2_E + timedelta(days=delay), delay)
             diff = replace(diff, goal_impacts=(*diff.goal_impacts, gi))
+        if twist == "hard_preview":
+            f = commit_gate.PreviewFinding(code="x", severity="hard", message="x")
+            pv = pv.model_copy(update={"hard_findings": (f,)})
         return pv, diff, bh, after
 
     monkeypatch.setattr(commit_gate, "preview_patch_with_impact", _delayed)
-    ops = [_cm(env.refs["emp_a"][1], env.w2, 20)]
-    body = {"goal_id": str(env.gid), "ops": ops, "allow_elastic": True}
+    ea = env.refs["emp_a"][1]
+    body = {
+        "goal_id": str(env.gid),
+        "ops": [_cm(ea, env.w2, 20)],
+        "allow_elastic": True,
+    }
     pids: list[UUID] = []
     gap = owner_role != "admin" and delay > 0
+    CW = cap.CapacityWeek
+    wkq = select(CW).where(
+        CW.org_id == env.oid, CW.employee_id == ea, CW.week_start == W2
+    )
+    cw = db.exec(wkq).one()
+    other = cw.other_percent
     try:
         pv = _req(client, env, "admin", "post", "/patches/preview", json=body)
         ext = [d for d in pv.json()["displaced_projects"] if d["goal_id"] == str(g.id)]
@@ -2188,9 +2205,18 @@ def test_displaced_external_owner_gate_nere2750(
         url, dec = f"/patches/{pid}/decide", {"decision": "approved"}
         first = _req(client, env, "owner", "post", url, json=dec)
         assert first.status_code == 200 and first.json()["status"] == "pending"
+        if twist == "over_capacity":  # 40 + 50 + 20 > 100 once the last approver acts
+            cw.other_percent = 40
+            db.add(cw)
+            db.commit()
         before = _freeze(db, env.oid)
         last = _req(client, env, "emp_a", "post", url, json=dec)
-        if gap:
+        if twist == "over_capacity":
+            codes = last.json()["detail"]["codes"]
+            assert last.status_code == 409 and "over_capacity" in codes
+            assert "goal_owner_approval_required" not in codes
+            assert db.get_one(cm.CollabPatch, UUID(pid)).status == cm.PatchStatus.FAILED
+        elif gap:
             assert last.status_code == 409
             assert last.json()["detail"]["codes"] == ["goal_owner_approval_required"]
             assert _freeze(db, env.oid) == before  # zero writes, patch stays pending
@@ -2198,44 +2224,30 @@ def test_displaced_external_owner_gate_nere2750(
             assert last.status_code == 200 and last.json()["status"] == "committed"
     finally:
         _drop_patches(db, [g.id], pids)
+        cw.other_percent = other
+        db.add(cw)
+        db.commit()
 
 
 @pytest.mark.parametrize(
-    "in_group,severity,unknown,raises",
-    [
-        pytest.param(False, None, False, True, id="outside_critical_owner_missing"),
-        pytest.param(True, None, False, False, id="covered_as_group_member"),
-        pytest.param(False, "hard", False, False, id="infeasible_left_to_apply_step"),
-        pytest.param(
-            False, "hard_insufficient_data", True, True, id="unknown_workload_gated"
-        ),
-    ],
+    "in_group", [False, True], ids=["outside", "covered_as_member"]
 )
 def test_external_goal_owner_gate_matrix_nere2750(
-    env: _Env,
-    db: Session,
-    monkeypatch: pytest.MonkeyPatch,
-    in_group: bool,
-    severity: str | None,
-    unknown: bool,
-    raises: bool,
+    env: _Env, db: Session, monkeypatch: pytest.MonkeyPatch, in_group: bool
 ) -> None:
     g = _ext_goal(db, env, "mgr_b", load=False)
     adm_u = env.refs["admin"][0]
     proposer = get_org_principal(env.oid, db.get_one(User, adm_u), db)
     gi = sc.GoalImpact(str(g.id), W2_E, W2_E + timedelta(days=3), 3)
-    diff = sc.ImpactDiff((), (gi,), 0, (), (), (), (), ())
-    hard = (SimpleNamespace(severity=severity),) if severity else ()
-    res = (SimpleNamespace(hard_findings=hard), diff, None, None)
+    res = (None, sc.ImpactDiff((), (gi,), 0, (), (), (), (), ()), None, None)
     for fn in ("preview_patch_with_impact", "preview_patch_group_with_impact"):
         monkeypatch.setattr(commit_gate, fn, lambda *a, **k: res)
     prs = [
         cm.CollabPatch(id=u(), org_id=env.oid, goal_id=x, proposed_by_user_id=adm_u)
         for x in ([env.gid, g.id] if in_group else [env.gid])
     ]
-    pts = [sc.GraphPatch(ops=()) for _ in prs]
-    args = (db, prs, pts, proposer, False, NOW, unknown)
-    if not raises:
+    args = (db, prs, [sc.GraphPatch(ops=()) for _ in prs], proposer, False, NOW)
+    if in_group:
         commit_gate._enforce_external_goal_owner_gate(*args)
         return
     with pytest.raises(commit_gate.PatchValidationFailed) as ei:
