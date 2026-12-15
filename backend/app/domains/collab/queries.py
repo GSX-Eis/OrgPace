@@ -5939,11 +5939,19 @@ def publish_goal(
     commit_gate._lock_emps(session, oid, {eid for _, eid, _, _, _, _, _ in specs})
     proposer_emp = u_map.get(principal.user_id) if principal.user_id else None
     prop_name = proposer_emp.display_name if proposer_emp else tr("项目负责人")
-    notice = bilingual(
-        "{name} 邀请你参加「{title}」，请在收件箱确认。",
-        name=prop_name,
-        title=goal.title,
-    )
+    if body.elastic_reason:
+        notice = bilingual(
+            "{name} 邀请你参加「{title}」，请在收件箱确认。赶工额度理由：{reason}",
+            name=prop_name,
+            title=goal.title,
+            reason=body.elastic_reason,
+        )
+    else:
+        notice = bilingual(
+            "{name} 邀请你参加「{title}」，请在收件箱确认。",
+            name=prop_name,
+            title=goal.title,
+        )
     patch_note = (
         f"{goal.title} · {tr('赶工额度理由')}：{body.elastic_reason}"
         if body.elastic_reason
@@ -5962,7 +5970,7 @@ def publish_goal(
                 ),
                 note=patch_note,
             ),
-            el,
+            el and bool(body.elastic_reason),
         )
         for wid, eid, pct, sd, ed, role, el in specs
     ]

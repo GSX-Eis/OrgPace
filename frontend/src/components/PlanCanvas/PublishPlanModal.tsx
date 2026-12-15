@@ -25,6 +25,9 @@ import {
 } from "@/components/ui/dialog"
 import { formatPlanDateRange } from "./planCanvasHelpers"
 
+// Mirrors PublishPlanInput.elastic_reason max_length on the backend.
+const ELASTIC_REASON_MAX_LENGTH = 500
+
 const LEGACY_HIDDEN_DEPARTED_REASONS = new Set([
   "\u5b58\u5728\u4e0d\u53ef\u89c1\u6216\u5df2\u79bb\u804c\u7684\u6210\u5458\uff0c\u8bf7\u91cd\u65b0\u9009\u62e9\u540e\u518d\u53d1\u51fa", // i18n-ignore: match legacy backend blocking reason
   "Includes hidden or departed members; please re-select before publishing",
@@ -224,11 +227,13 @@ export function PublishPlanModal({
       pv?.has_sprint_quota ||
       invs.some((it) => Boolean(it.needs_sprint_quota && !it.blocked_over_100)),
   )
+  const elasticReasonLength = Array.from(elasticReason.trim()).length
+  const elasticReasonTooLong = elasticReasonLength > ELASTIC_REASON_MAX_LENGTH
   const canSend = Boolean(
     pv?.can_publish &&
       !hasOver100 &&
       (!needsElasticConfirm ||
-        (allowElastic && elasticReason.trim().length > 0)) &&
+        (allowElastic && elasticReasonLength > 0 && !elasticReasonTooLong)) &&
       !pubMut.isPending,
   )
 
@@ -347,6 +352,17 @@ export function PublishPlanModal({
                   onChange={(e) => setElasticReason(e.target.value)}
                   className="w-full rounded-md border border-amber-500/40 bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground"
                 />
+                {elasticReasonTooLong && (
+                  <p
+                    role="alert"
+                    data-testid="publish-plan-elastic-reason-error"
+                    className="text-destructive"
+                  >
+                    {t("common.errors.reasonTooLong", {
+                      max: ELASTIC_REASON_MAX_LENGTH,
+                    })}
+                  </p>
+                )}
               </div>
             )}
             <div className={BX.mode}>

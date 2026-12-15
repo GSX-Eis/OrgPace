@@ -39,6 +39,17 @@ byId(renderModal(), "publish-plan-sprint-checkbox").props.onChange({ target: { c
 byId(renderModal(), "publish-plan-elastic-reason").props.onChange({ target: { value: "   " } });
 equal(byId(renderModal(), "publish-plan-submit-btn").props.disabled, true);
 
+// 1b. Backend caps elastic_reason at 500 characters after trimming
+const setReason = (value) => byId(renderModal(), "publish-plan-elastic-reason").props.onChange({ target: { value } });
+setReason("赶".repeat(500));
+equal(byId(renderModal(), "publish-plan-submit-btn").props.disabled, false);
+equal(byId(renderModal(), "publish-plan-elastic-reason-error"), null);
+setReason("赶".repeat(501));
+equal(byId(renderModal(), "publish-plan-submit-btn").props.disabled, true);
+equal(byId(renderModal(), "publish-plan-elastic-reason-error") !== null, true);
+setReason("  " + "赶".repeat(500) + "  ");
+equal(byId(renderModal(), "publish-plan-submit-btn").props.disabled, false);
+
 // 2. Spec-First #4: padded elastic reason is trimmed and forwarded in publishCollabGoal body
 byId(renderModal(), "publish-plan-elastic-reason").props.onChange({ target: { value: "  大客户交付赶工  " } });
 const readyTree = renderModal();

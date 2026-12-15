@@ -1270,7 +1270,7 @@ def test_publish_plan_elastic_reason_contract(
         pids,
         post,
         _get,
-        _ib_of,
+        ib_of,
         _ib_det,
         _dec,
         _pub_aon,
@@ -1321,6 +1321,24 @@ def test_publish_plan_elastic_reason_contract(
             assert notes
             assert all(n.startswith(title) and trimmed in n for n in notes)
             assert ev.details.get("elastic_reason") == trimmed
+            # Approver-side: the invitee's inbox must surface the reason.
+            patch = next(
+                p
+                for p in data["patches"]
+                if any(
+                    o.get("op") == "upsert_commitment"
+                    and o["commitment"]["person_id"] == str(b2)
+                    for o in p["ops"]
+                )
+            )
+            item = next(i for i in ib_of("emp_b2") if i["target_id"] == patch["id"])
+            detail = client.get(
+                f"/api/v1/orgs/{env.oid}/me/inbox/{item['id']}", headers=env.h["emp_b2"]
+            )
+            assert detail.status_code == 200, detail.text
+            body_json = detail.json()
+            assert body_json["collab_invitation"]["can_decide"] is True
+            assert trimmed in (body_json["item"]["message"] or "")
         else:
             assert all(n == title for n in notes)
             assert "elastic_reason" not in ev.details
@@ -1662,6 +1680,62 @@ def test_publish_plan_unknown_workload_self_fill_on_approval(
             _q(db, CWk, org_id=env.oid, employee_id=ea, week_start=W2)[0].other_percent
             == 20
         )
+
+
+@pytest.mark.parametrize("mode", ["vacate_one", "all_or_nothing"])
+def test_publish_unknown_load_without_reason_stays_regular_quota(
+    env: _Env, client: TestClient, db: Session, mode: str
+) -> None:
+    ea, eo = env.eid["emp_a"], env.eid["owner"]
+    with _pub_ctx(env, client, db) as (
+        pids,
+        post,
+        _get,
+        _ib_of,
+        _ib_det,
+        dec,
+        _pub_aon,
+        _by_w,
+        c_goal,
+        p_goal,
+        wk,
+    ):
+        gid = c_goal("admin", "忙闲未知无理由")
+        p_goal(
+            "admin",
+            gid,
+            {
+                "upsert_works": [
+                    wk(str(u()), "核心联调", 40, eid=ea),
+                    wk(str(u()), "配合联调", 40, eid=eo),
+                ]
+            },
+        )
+        res = post(
+            "admin",
+            f"/goals/{gid}/publish",
+            {"rejection_mode": mode, "allow_elastic": True, "elastic_reason": None},
+        )
+        assert res.status_code == 200, res.text
+        patches = res.json()["patches"]
+        pids.extend(UUID(p["id"]) for p in patches)
+        assert len(patches) == 2
+        assert all(p["allow_elastic"] is False for p in patches)
+        mine = next(
+            p
+            for p in patches
+            if any(
+                o.get("op") == "upsert_commitment"
+                and o["commitment"]["person_id"] == str(ea)
+                for o in p["ops"]
+            )
+        )
+        # 40% + self-filled 50% = 90% would pass only with elastic quota.
+        assert (
+            dec("emp_a", mine["id"], "approved", self_workload_percent=50).status_code
+            == 409
+        )
+        assert _q(db, CC, goal_id=UUID(gid), employee_id=ea) == []
 
 
 def test_nere2535_closing_redacted_mentor_and_draft_stage_titles(
