@@ -265,7 +265,6 @@ test("admin browses categories, levels, published counts and searches", async ({
     process.env.DEMO_USER_PASSWORD!,
   )
   await page.goto("/admin/rules?tab=dictionary")
-  await page.getByRole("link", { name: "能力词典", exact: true }).click()
   const browser = page.getByRole("region", { name: "浏览能力词典" })
   const rows = browser
     .getByRole("row")
@@ -328,7 +327,6 @@ test("employee browses and searches without requesting statistics", async ({
     process.env.DEMO_USER_PASSWORD!,
   )
   await page.goto("/admin/rules?tab=dictionary")
-  await page.getByRole("link", { name: "能力词典", exact: true }).click()
   const browser = page.getByRole("region", { name: "浏览能力词典" })
   const rows = browser
     .getByRole("row")

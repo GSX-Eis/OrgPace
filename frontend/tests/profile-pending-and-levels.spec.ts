@@ -267,10 +267,7 @@ test("我的画像：助手与表单提交后即时刷新、待审批卡权限�
     })
   ).json()
 
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("link", { name: /^我的(?: \d+)?$/ })
-    .click()
+  await page.getByRole("link", { name: "AI 助手", exact: true }).click()
   await expect(page).toHaveURL(/\/assistant/)
   await page.route("**/bot/sessions/*/turns?*", (route) =>
     route.fulfill({

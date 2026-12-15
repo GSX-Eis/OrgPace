@@ -115,10 +115,13 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
   await page.goto("/capacity?tab=team")
   const plan = page.getByRole("navigation", { name: "空间导航" })
   await expect(plan.getByRole("link")).toHaveText([
-    "项目计划",
-    "排期总览",
+    "AI 助手",
+    /^收件箱/,
+    /^待审批/,
+    "项目",
+    /^排期总览/,
     "团队负荷",
-    "员工",
+    /^员工/,
     "组织架构",
   ])
   await expect(page.getByRole("tablist")).toHaveCount(0)
