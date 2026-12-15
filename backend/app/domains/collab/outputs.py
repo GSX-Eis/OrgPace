@@ -1082,20 +1082,28 @@ def _dep_vis(
             rels,
             False,
         )
-    o_depts: dict[UUID, UUID | None] = {}
+    om_rows: list[tuple[UUID, UUID | None]] = []
     if ouids := {ouid for ouid, _ in g_rows.values() if ouid is not None}:
         OM = om.OrgMembership
-        for uid, eid in db.exec(
-            select(OM.user_id, OM.employee_id).where(
-                OM.org_id == p.org_id, col(OM.user_id).in_(ouids)
-            )
-        ).all():
-            o_depts[uid] = emps[eid].department_id if eid and eid in emps else None
-    v_dept = (
-        emps[p.employee_id].department_id
-        if p.employee_id and p.employee_id in emps
-        else None
+        q_om = select(OM.user_id, OM.employee_id).where(
+            OM.org_id == p.org_id, col(OM.user_id).in_(ouids)
+        )
+        om_rows = list(db.exec(q_om).all())
+    miss_e = {eid for _, eid in om_rows if eid and eid not in emps}
+    if p.employee_id and p.employee_id not in emps:
+        miss_e.add(p.employee_id)
+    q_ed = select(om.Employee.id, om.Employee.department_id).where(
+        om.Employee.org_id == p.org_id, col(om.Employee.id).in_(sorted(miss_e))
     )
+    ex_d: dict[UUID, UUID | None] = dict(db.exec(q_ed).all()) if miss_e else {}
+
+    def _dept(eid: UUID | None) -> UUID | None:
+        if not eid:
+            return None
+        return emps[eid].department_id if eid in emps else ex_d.get(eid)
+
+    o_depts: dict[UUID, UUID | None] = {uid: _dept(eid) for uid, eid in om_rows}
+    v_dept = _dept(p.employee_id)
     if g is not None and p.employee_id:
         v_cg = {
             c_gu

@@ -1667,3 +1667,67 @@ def test_displaced_projects_and_goal_owner_gate_nere2693(
         except Exception:
             db.rollback()
             raise
+
+
+def test_patch_detail_redacts_unloaded_external_owner_department_nere2693(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    _mode(db, env.oid, True, "department_scoped")
+    ow_u, mb_u = env.refs["owner"][0], env.refs["mgr_b"][0]
+    b1_e, b2_e = env.refs["emp_b1"][1], env.refs["emp_b2"][1]
+
+    def _m(cls: type[Any], cols: str, *vals: Any) -> Any:
+        row = cls(org_id=env.oid, **dict(zip(cols.split(), vals, strict=True)))
+        db.add(row)
+        return row
+
+    gc = "title target_start target_end owner_user_id"
+    g_b = _m(cm.CollabGoal, gc, "DeptBGoal", W2, W2_E, mb_u)
+    g_ext = _m(cm.CollabGoal, gc, "ExtSecretGoal", W2, W2_E, ow_u)
+    db.flush()
+    wc = "goal_id title window_start window_end allocation_percent"
+    w_b = _m(cm.CollabWork, wc, g_b.id, "DeptBWork", W2, W2_E, 20)
+    w_ext = _m(cm.CollabWork, wc, g_ext.id, "ExtSecretWork", W2, W2_E, 50)
+    db.flush()
+    cc = "goal_id work_id employee_id allocation_percent start_date end_date"
+    _m(cm.CollabCommitment, cc, g_ext.id, w_ext.id, b1_e, 50, W2, W2_E)
+    pc = "goal_id kind status ops proposed_by_user_id base_revision hold_expires_at"
+    ops = [_cm(b1_e, w_b.id, 50), _cm(b2_e, w_b.id, 10)]
+    p_row = _m(
+        cm.CollabPatch,
+        pc,
+        g_b.id,
+        cm.PatchKind.PROPOSE,
+        cm.PatchStatus.PENDING,
+        ops,
+        mb_u,
+        1,
+        NOW + timedelta(days=7),
+    )
+    db.commit()
+    try:
+        r_adm = _req(client, env, "admin", "get", f"/patches/{p_row.id}")
+        assert r_adm.status_code == 200
+        assert str(g_ext.id) in {
+            d["goal_id"] for d in r_adm.json()["displaced_projects"]
+        }
+        res = _req(client, env, "emp_b1", "get", f"/patches/{p_row.id}")
+        assert res.status_code == 200 and "ExtSecretGoal" not in res.text
+        assert str(g_ext.id) not in {
+            d["goal_id"] for d in res.json()["displaced_projects"]
+        }
+    finally:
+        db.rollback()
+        try:
+            gids = [g_b.id, g_ext.id]
+            for tbl, flt in (
+                (cm.CollabPatch, cm.CollabPatch.id == p_row.id),
+                (cm.CollabCommitment, cm.CollabCommitment.goal_id == g_ext.id),
+                (cm.CollabWork, col(cm.CollabWork.goal_id).in_(gids)),
+                (cm.CollabGoal, col(cm.CollabGoal.id).in_(gids)),
+            ):
+                db.exec(tbl.__table__.delete().where(flt))  # type: ignore[attr-defined]
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise

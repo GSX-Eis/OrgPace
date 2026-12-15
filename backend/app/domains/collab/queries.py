@@ -4104,6 +4104,33 @@ def _patch_displaced_and_alternatives(
             )
         if raw_diff is None:
             return (), ()
+        ou, CG = commit_gate._opt_uuid, cm.CollabGoal
+        d_gs = {
+            g
+            for s in (
+                *(x.goal_id for x in raw_diff.goal_impacts),
+                *(x.goal_id for x in raw_diff.work_impacts),
+            )
+            if (g := ou(s)) is not None
+        }
+        q_ou = select(col(CG.owner_user_id)).where(
+            CG.org_id == p.org_id, col(CG.id).in_(sorted(d_gs))
+        )
+        miss_u = (set(db.exec(q_ou).all()) if d_gs else set()) - set(u_map)
+        d_es = {
+            e
+            for s in (
+                *(c.person_id for c in raw_diff.new_resource_conflict_chains),
+                *(pid for pid, _ in raw_diff.new_overloaded_weeks),
+                *(pid for pid, _ in raw_diff.inactive_assigned_works),
+                *(pid for pid, _ in raw_diff.new_insufficient_data_weeks),
+            )
+            if (e := ou(s)) is not None
+        }
+        miss_e = d_es - set(emps)
+        if miss_u or miss_e:
+            ex_e, ex_u = _people(db, p.org_id, employee_ids=miss_e, user_ids=miss_u)
+            emps, u_map = {**emps, **ex_e}, {**u_map, **ex_u}
         di, _ = outputs._redact_diff(raw_diff, p, vis, emps, gp, {}, db=db)
     except Exception:
         return (), ()
