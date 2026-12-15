@@ -13,7 +13,7 @@ async function openE02(page: Page, email: string) {
   await logInUser(page, email, password)
   if (email === "employee.platform@demo.example.com") {
     await expect(page).toHaveURL("/assistant")
-    await page.getByRole("link", { name: "我的画像", exact: true }).click()
+    await page.getByRole("link", { name: "我的能力画像", exact: true }).click()
   }
   if (email !== "employee.platform@demo.example.com") {
     await page.goto("/employees")
@@ -181,7 +181,7 @@ for (const [role, email, restricted] of [
         await expect(
           page
             .getByRole("navigation", { name: "空间导航" })
-            .getByRole("link", { name: "我的团队", exact: true }),
+            .getByRole("link", { name: "员工", exact: true }),
         ).toHaveCount(0)
       }
       await page.screenshot({
@@ -225,7 +225,7 @@ test("profile recovers from errors", async ({ page }) => {
   )
   await logInUser(page, "employee.platform@demo.example.com", password)
   await expect(page).toHaveURL("/assistant")
-  await page.getByRole("link", { name: "我的画像", exact: true }).click()
+  await page.getByRole("link", { name: "我的能力画像", exact: true }).click()
   await expect(page.getByRole("alert")).toBeVisible()
   await page.unroute("**/employees/*/profile")
   await page.getByRole("button", { name: "重试" }).click()

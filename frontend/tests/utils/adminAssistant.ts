@@ -18,11 +18,24 @@ export async function openAdminAssistant(page: Page) {
       )?.[1],
   )
   if (id) await page.goto(`/admin/assistant?session=${id}`)
-  else
-    await page
-      .getByTestId("app-rail")
-      .getByRole("link", { name: /^我的(?: \d+)?$/ })
-      .click()
+  else {
+    // Leave the admin shell first; the daily sidebar (a drawer on mobile) holds the assistant link.
+    const exit = page.getByTestId("exit-admin-space").first()
+    const menu = page.getByRole("button", { name: "打开空间导航", exact: true })
+    const link = page
+      .getByRole("navigation", { name: "空间导航" })
+      .getByRole("link", { name: "AI 助手", exact: true })
+    // The header renders only after redirects settle, so the pathname is final here.
+    await page.getByRole("banner").first().waitFor()
+    if (/^\/(admin|onboarding)(\/|$)/.test(new URL(page.url()).pathname)) {
+      await exit.click()
+      await expect(page).toHaveURL(/\/assistant/)
+    }
+    if (new URL(page.url()).searchParams.get("mode") !== "admin") {
+      if (await menu.isVisible()) await menu.click()
+      await link.click()
+    }
+  }
   await expect(
     page.getByRole("heading", { name: "管理助手", exact: true }),
   ).toBeVisible()

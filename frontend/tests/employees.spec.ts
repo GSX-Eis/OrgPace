@@ -91,8 +91,7 @@ test("platform manager sees only their department", async ({ page }) => {
     const path = new URL(request.url()).pathname
     if (path.endsWith("/profile")) profileRequests.push(path)
   })
-  await page.getByRole("link", { name: "日常工作台", exact: true }).click()
-  await page.getByRole("link", { name: "我的团队", exact: true }).click()
+  await page.getByRole("link", { name: "员工", exact: true }).click()
   await expect(page.getByText("共 3 名员工")).toBeVisible()
   await expect(page.locator("tbody tr")).toHaveCount(3)
   await expect(
@@ -278,7 +277,7 @@ test("employee lands on own profile and cannot read a colleague", async ({
   await expect(page).toHaveURL("/assistant")
   await page
     .getByRole("navigation", { name: "空间导航" })
-    .getByRole("link", { name: "我的画像", exact: true })
+    .getByRole("link", { name: "我的能力画像", exact: true })
     .click()
   await expect(page).toHaveURL(/\/employees\/[^/]+$/)
   await expect(
@@ -358,7 +357,7 @@ test("organization switch updates navigation and scopes requests", async ({
   await expect(page).toHaveURL("/assistant")
   const ownProfile = page
     .getByRole("navigation", { name: "空间导航" })
-    .getByRole("link", { name: "我的画像", exact: true })
+    .getByRole("link", { name: "我的能力画像", exact: true })
   await expect(ownProfile).toHaveAttribute("href", "/employees/own-employee")
   await ownProfile.click()
   await expect(page).toHaveURL(/\/employees\/own-employee$/)

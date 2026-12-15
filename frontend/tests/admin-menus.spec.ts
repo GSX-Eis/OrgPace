@@ -15,17 +15,15 @@ test.beforeEach(async ({ page }) => {
 
 const groups = [
   {
-    space: "企业管理",
     path: "/admin/rules",
     tabs: [
-      ["dictionary", "能力词典"],
       ["approval", "审批规则"],
-      ["reminders", "定期提醒"],
       ["capacity", "负荷与需求规则"],
+      ["reminders", "定期提醒"],
+      ["dictionary", "能力词典"],
     ],
   },
   {
-    space: "企业管理",
     path: "/admin/data-ai",
     tabs: [
       ["sources", "数据来源"],
@@ -49,19 +47,24 @@ test("management sections and audit open from the space navigation", async ({
   await expect(
     page.getByRole("button", { name: "更多", exact: true }),
   ).toHaveCount(0)
+  const enterAdmin = page.getByTestId("enter-admin-space")
+  if (await enterAdmin.isVisible()) await enterAdmin.click()
+  await expect(page.getByTestId("admin-context-bar")).toBeVisible()
   for (const group of groups) {
-    await page
-      .getByTestId("app-rail")
-      .getByRole("link", { name: group.space, exact: true })
-      .click()
+    if (group.path === "/admin/data-ai")
+      await navigation(page)
+        .getByRole("link", { name: "数据与 AI 中心", exact: true })
+        .click()
     for (const [tab, name] of group.tabs) {
-      const link = navigation(page).getByRole("link", { name, exact: true })
+      const scope =
+        group.path === "/admin/data-ai"
+          ? page.getByRole("navigation", { name: "数据与 AI 中心" })
+          : navigation(page)
+      const link = scope.getByRole("link", { name, exact: true })
       await link.click()
       await expect(page).toHaveURL(`${group.path}?tab=${tab}`)
       await expect(link).toHaveAttribute("aria-current", "page")
-      await expect(
-        navigation(page).locator('[aria-current="page"]'),
-      ).toHaveCount(1)
+      await expect(scope.locator('[aria-current="page"]')).toHaveCount(1)
       const main = page.getByRole("main")
       await expect(main.getByRole("tablist")).toHaveCount(0)
       if (tab === "approval")
@@ -89,16 +92,22 @@ test("direct section links survive reload and history, invalid values use the fi
   page,
 }) => {
   test.setTimeout(90000)
-  const active = () => navigation(page).locator('[aria-current="page"]')
+  const active = (path: string) =>
+    (path === "/admin/data-ai"
+      ? page.getByRole("navigation", { name: "数据与 AI 中心" })
+      : navigation(page)
+    ).locator('[aria-current="page"]')
   for (const group of groups) {
     for (const [tab, name] of group.tabs) {
       await page.goto(`${group.path}?tab=${tab}`)
-      await expect(active()).toHaveText(name)
+      await expect(active(group.path)).toContainText(name)
     }
     await page.reload()
-    await expect(active()).toHaveText(group.tabs[group.tabs.length - 1][1])
+    await expect(active(group.path)).toContainText(
+      group.tabs[group.tabs.length - 1][1],
+    )
     await page.goto(`${group.path}?tab=unknown`)
-    await expect(active()).toHaveText(group.tabs[0][1])
+    await expect(active(group.path)).toContainText(group.tabs[0][1])
   }
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto("/admin/rules?tab=reminders")
@@ -113,7 +122,7 @@ test("direct section links survive reload and history, invalid values use the fi
   await page.goBack()
   await expect(page.getByRole("region", { name: "定期更新提醒" })).toBeVisible()
   await open.click()
-  await expect(active()).toHaveText("定期提醒")
+  await expect(active("/admin/rules")).toHaveText("定期提醒")
   await page.keyboard.press("Escape")
   await expect(open).toBeFocused()
   await expect(page.getByRole("heading", { name: "自动起草设置" })).toHaveCount(
@@ -188,7 +197,8 @@ test("personal settings has three links and advanced options start collapsed", a
   await expect(
     page.getByRole("link", { name: "查看企业能力词典" }),
   ).toHaveCount(0)
-  await page.getByRole("link", { name: "企业管理", exact: true }).click()
+  await page.getByRole("link", { name: "返回日常工作台", exact: true }).click()
+  await page.getByTestId("enter-admin-space").click()
   await navigation(page).getByRole("link", { name: "能力词典" }).click()
   await expect(page).toHaveURL("/admin/rules?tab=dictionary")
   await page.goto("/admin/data-ai?tab=bot")

@@ -187,11 +187,11 @@ for (const role of ["manager", "employee"])
       `${role}.platform@demo.example.com`,
       process.env.DEMO_USER_PASSWORD!,
     )
-    await page.getByRole("link", { name: "企业管理", exact: true }).click()
+    await expect(page.getByTestId("enter-admin-space")).toHaveCount(0)
     await expect(
       page.getByRole("link", { name: "数据来源", exact: true }),
     ).toHaveCount(0)
     await page.goto("/admin/model")
-    await expect(page.getByRole("alert")).toHaveText("需要企业管理员权限")
+    await expect(page.getByRole("alert")).toContainText("需要企业管理员权限")
     await expect(page.getByLabel("模型类型")).toHaveCount(0)
   })

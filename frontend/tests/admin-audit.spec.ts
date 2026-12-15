@@ -60,7 +60,8 @@ test("audit records show account and revoked role labels with filters", async ({
     headers,
   })
   expect(revoked.ok()).toBeTruthy()
-  await page.getByRole("link", { name: "企业管理", exact: true }).click()
+  const enterAdmin = page.getByTestId("enter-admin-space")
+  if (await enterAdmin.isVisible()) await enterAdmin.click()
   await page.getByRole("link", { name: "审计日志", exact: true }).click()
   const rows = page
     .getByRole("row")

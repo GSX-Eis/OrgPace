@@ -124,7 +124,7 @@ test("employee cannot see approval policy settings", async ({ page }) => {
   )
   await page.goto("/settings")
   await expect(page.getByRole("region", { name: "个人信息" })).toBeVisible()
-  await page.getByRole("link", { name: "企业管理", exact: true }).click()
+  await expect(page.getByTestId("enter-admin-space")).toHaveCount(0)
   await expect(
     page.getByRole("link", { name: "审批规则", exact: true }),
   ).toHaveCount(0)
@@ -139,7 +139,7 @@ test("profile preview shows the current approval rule and exempt changes publish
     "质量",
   )
   await open(page, "A", "/assistant")
-  await page.getByRole("link", { name: "我的画像", exact: true }).click()
+  await page.getByRole("link", { name: "我的能力画像", exact: true }).click()
   await page.getByRole("button", { name: "添加能力", exact: true }).click()
   const editor = page.getByRole("dialog")
   await editor.getByRole("button", { name: "合成交付", exact: true }).click()

@@ -269,7 +269,7 @@ test("employee reviews initial profile and updates on desktop and mobile", async
     .fill("synthetic-new-password-2026")
   await page.getByRole("button", { name: "保存密码" }).click()
   await expect(page).toHaveURL("/assistant")
-  await page.getByRole("link", { name: "我的画像", exact: true }).click()
+  await page.getByRole("link", { name: "我的能力画像", exact: true }).click()
   await page.locator("summary", { hasText: /待你确认：初始画像草稿/ }).click()
   await expect(
     page.getByRole("heading", { name: "待你确认：初始画像草稿" }),
@@ -659,12 +659,12 @@ for (const username of [
       page.getByRole("link", { name: "首页", exact: true }),
     ).toHaveCount(0)
     await page.goto("/admin/data-ai?tab=model")
-    await expect(page.getByRole("alert")).toHaveText("需要企业管理员权限")
+    await expect(page.getByRole("alert")).toContainText("需要企业管理员权限")
     await expect(
       page.getByRole("region", { name: "初始画像起草进度", exact: true }),
     ).toHaveCount(0)
     await page.goto("/admin/data-ai?tab=sources")
-    await expect(page.getByRole("alert")).toHaveText("需要企业管理员权限")
+    await expect(page.getByRole("alert")).toContainText("需要企业管理员权限")
     await expect(
       page.getByRole("region", { name: "同步记录", exact: true }),
     ).toHaveCount(0)
