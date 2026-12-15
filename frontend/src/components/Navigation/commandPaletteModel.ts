@@ -108,9 +108,18 @@ const ENTRIES: readonly PaletteEntry[] = [
   ),
 ]
 
+const PLAN_ENTRY_IDS = new Set([
+  "capacity-mine",
+  "capacity-team",
+  "schedule",
+  "goals",
+])
+
+/** `canPlan` mirrors the sidebar: planning and workload entries vanish when the module is off. */
 export function visibleEntries(
   role: PaletteRole,
-  ownEmployeeId?: string | null,
+  ownEmployeeId: string | null | undefined,
+  canPlan: boolean,
 ): PaletteEntry[] {
   const own: PaletteEntry[] = ownEmployeeId
     ? [
@@ -121,8 +130,8 @@ export function visibleEntries(
         ),
       ]
     : []
-  return [...ENTRIES.slice(0, 5), ...own, ...ENTRIES.slice(5)].filter((e) =>
-    allows(role, e.minRole),
+  return [...ENTRIES.slice(0, 5), ...own, ...ENTRIES.slice(5)].filter(
+    (e) => allows(role, e.minRole) && (canPlan || !PLAN_ENTRY_IDS.has(e.id)),
   )
 }
 
@@ -151,38 +160,56 @@ export interface LegacyHit {
 
 const PEOPLE_RE = /^\/admin\/people\/([^/?#\s]+)$/i
 
+interface LegacyRow {
+  legacyPath: string
+  canonicalPath: string
+  space: "daily" | "admin"
+  requiredRole: PaletteRole | "any"
+  isPerson: boolean
+}
+
+/** Resolves a typed legacy link (with query) or an exact alias such as `work-records`. */
+function legacyRows(raw: string): LegacyRow[] {
+  const [pathPart, qs = ""] = raw.split("?")
+  const path = pathPart.startsWith("/") ? pathPart : `/${pathPart}`
+  const person = PEOPLE_RE.exec(path)
+  if (person)
+    return [
+      {
+        legacyPath: raw,
+        canonicalPath: `/employees/${encodeURIComponent(person[1])}${qs ? `?${qs}` : ""}`,
+        space: "daily",
+        requiredRole: "any",
+        isPerson: true,
+      },
+    ]
+  const lower = path.toLowerCase()
+  const link = `${lower}${qs ? `?${qs}` : ""}`
+  const exact = findLegacyAdminRedirect(link)
+  const entries = exact
+    ? [{ ...exact, legacyPath: link }]
+    : lower.includes("admin")
+      ? LEGACY_ADMIN_REDIRECTS.filter(
+          (e) => !e.legacyPath.includes("$") && e.legacyPath.includes(lower),
+        ).slice(0, 6)
+      : raw.includes("/")
+        ? []
+        : LEGACY_ADMIN_REDIRECTS.filter(
+            (e) => !e.legacyPath.includes("$") && e.legacyPath.endsWith(link),
+          )
+  return entries.map((e) => ({ ...e, isPerson: false }))
+}
+
 export function matchLegacy(query: string, role: PaletteRole): LegacyHit[] {
-  const s = query.trim().toLowerCase().replace(/\/$/, "")
-  if (!s.includes("admin")) return []
   const raw = query.trim().replace(/\/$/, "")
-  const person = PEOPLE_RE.exec(raw.startsWith("/") ? raw : `/${raw}`)
-  const entries = person
-    ? [
-        {
-          legacyPath: `/admin/people/${person[1]}`,
-          canonicalPath: `/employees/${encodeURIComponent(person[1])}`,
-          space: "daily" as const,
-          isPerson: true,
-        },
-      ]
-    : LEGACY_ADMIN_REDIRECTS.filter(
-        (e) => !e.legacyPath.includes("$") && e.legacyPath.includes(s),
-      )
-        .slice(0, 6)
-        .map((e) => ({
-          legacyPath: e.legacyPath,
-          canonicalPath: (findLegacyAdminRedirect(e.legacyPath) ?? e)
-            .canonicalPath,
-          space: e.space,
-          isPerson: false,
-        }))
-  return entries.map((e) => {
-    const adminTarget = e.canonicalPath.startsWith("/admin/")
+  if (!raw) return []
+  return legacyRows(raw).map((e) => {
+    const blocked =
+      (e.requiredRole === "org_admin" ||
+        e.canonicalPath.startsWith("/admin/")) &&
+      role !== "org_admin"
     const needManager =
-      !e.isPerson &&
-      e.canonicalPath.startsWith("/employees") &&
-      !allows(role, "dept_manager")
-    const blocked = adminTarget && role !== "org_admin"
+      e.requiredRole === "dept_manager" && !allows(role, "dept_manager")
     const note: LegacyNote = blocked
       ? "adminOnly"
       : needManager
@@ -200,6 +227,23 @@ export function matchLegacy(query: string, role: PaletteRole): LegacyHit[] {
   })
 }
 
+/** True while an IME is composing; Enter/arrows then belong to the IME, not the palette. */
+export function isImeEvent(e: {
+  key: string
+  keyCode?: number
+  nativeEvent?: { isComposing?: boolean }
+}): boolean {
+  return (
+    Boolean(e.nativeEvent?.isComposing) ||
+    e.key === "Process" ||
+    e.keyCode === 229
+  )
+}
+
+/** A pending or failed lookup counts as a hit so the isolation card never flashes. */
+export const employeeMatchCount = (settled: boolean, count: number) =>
+  settled ? count : 1
+
 export interface KeyEventLike {
   key: string
   ctrlKey?: boolean
@@ -215,11 +259,11 @@ interface TargetLike {
 }
 
 export const GOTO_WINDOW_MS = 800
-const GOTO: Record<string, [string, PaletteRole]> = {
-  i: ["/inbox", "employee"],
-  l: ["/capacity?tab=mine", "employee"],
-  s: ["/plan/schedule", "employee"],
-  e: ["/employees", "dept_manager"],
+const GOTO: Record<string, [string, PaletteRole, boolean]> = {
+  i: ["/inbox", "employee", false],
+  l: ["/capacity?tab=mine", "employee", true],
+  s: ["/plan/schedule", "employee", true],
+  e: ["/employees", "dept_manager", false],
 }
 
 export function isTypingTarget(target: KeyEventLike["target"]): boolean {
@@ -241,13 +285,15 @@ export function gotoStep(
   e: KeyEventLike,
   now: number,
   role: PaletteRole,
+  canPlan: boolean,
 ): { armedAt: number | null; href?: string } {
   if (e.ctrlKey || e.metaKey || e.altKey || isTypingTarget(e.target))
     return { armedAt: null }
   const key = e.key.toLowerCase()
   if (armedAt !== null && now - armedAt <= GOTO_WINDOW_MS) {
     const hit = GOTO[key]
-    if (hit && allows(role, hit[1])) return { armedAt: null, href: hit[0] }
+    if (hit && allows(role, hit[1]) && (canPlan || !hit[2]))
+      return { armedAt: null, href: hit[0] }
   }
   return { armedAt: key === "g" ? now : null }
 }

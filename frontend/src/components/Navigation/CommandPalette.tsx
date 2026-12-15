@@ -4,8 +4,11 @@ import { Search, ShieldAlert } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { CapacityService, EmployeesService } from "@/client"
+import { useCapacitySettings } from "@/components/Capacity/shared"
 import {
+  employeeMatchCount,
   gotoStep,
+  isImeEvent,
   type LegacyHit,
   matchEntries,
   matchLegacy,
@@ -15,7 +18,10 @@ import {
   shouldShowRedactedCard,
   visibleEntries,
 } from "@/components/Navigation/commandPaletteModel"
-import { CMDK_OPEN_EVENT } from "@/components/Sidebar/SpacePanel"
+import {
+  CMDK_OPEN_EVENT,
+  resolveCanPlan,
+} from "@/components/Sidebar/SpacePanel"
 import {
   Dialog,
   DialogContent,
@@ -36,9 +42,16 @@ type Row = {
 export function CommandPalette() {
   const { t } = useTranslation()
   const navigate = useNavigate()
-  const { org, roles, employeeId } = useOrg()
+  const { org, roles, employeeId, managedDepartmentIds } = useOrg()
   const role = resolvePaletteRole(roles)
   const manages = role !== "employee"
+  const canPlan = resolveCanPlan(
+    useCapacitySettings(org?.id).data?.enabled,
+    employeeId,
+    manages,
+  )
+  // Cached results are keyed by the caller's scope, so a role or department change never reuses them.
+  const scope = [org?.id, role, employeeId, [...managedDepartmentIds].sort()]
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState("")
   const [debounced, setDebounced] = useState("")
@@ -70,7 +83,7 @@ export function CommandPalette() {
       }
       // The palette input is a typing target, so G-then-X is already inert while it has focus.
       if (e.repeat) return
-      const r = gotoStep(armed.current, e, Date.now(), role)
+      const r = gotoStep(armed.current, e, Date.now(), role, canPlan)
       armed.current = r.armedAt
       if (r.href) go(r.href)
     }
@@ -81,7 +94,7 @@ export function CommandPalette() {
       window.removeEventListener("keydown", onKey)
       window.removeEventListener(CMDK_OPEN_EVENT, onOpen)
     }
-  }, [role, go])
+  }, [role, canPlan, go])
 
   useEffect(() => {
     const id = setTimeout(() => setDebounced(query.trim()), 250)
@@ -89,7 +102,7 @@ export function CommandPalette() {
   }, [query])
 
   const people = useQuery({
-    queryKey: ["cmdk", "employees", org?.id, debounced],
+    queryKey: ["cmdk", "employees", ...scope, debounced],
     queryFn: async () =>
       (
         await EmployeesService.readEmployees({
@@ -97,12 +110,12 @@ export function CommandPalette() {
           query: { q: debounced, limit: 5 },
         })
       ).data,
-    enabled: open && manages && Boolean(org && debounced),
+    enabled: open && Boolean(org && debounced),
     retry: false,
     staleTime: 30_000,
   })
   const summaries = useQuery({
-    queryKey: ["cmdk", "redacted", org?.id],
+    queryKey: ["cmdk", "redacted", ...scope],
     queryFn: async () =>
       (
         await CapacityService.listWorkloads({
@@ -110,14 +123,15 @@ export function CommandPalette() {
           query: { weeks: 1 },
         })
       ).data.redacted_department_summaries ?? [],
-    enabled: open && role === "dept_manager" && Boolean(org && debounced),
+    enabled:
+      open && canPlan && role === "dept_manager" && Boolean(org && debounced),
     retry: false,
     staleTime: 60_000,
   })
 
   const entries = useMemo(
-    () => visibleEntries(role, employeeId),
-    [role, employeeId],
+    () => visibleEntries(role, employeeId, canPlan),
+    [role, employeeId, canPlan],
   )
   const labelOf = (e: PaletteEntry) =>
     e.id === "dictionary"
@@ -135,11 +149,10 @@ export function CommandPalette() {
     query,
     summaryMatches: cards.length,
     entryMatches: matched.length + legacy.length,
-    // While a manager's search is pending or failed, assume a hit so the card never flashes.
-    employeeMatches:
-      manages && !(people.isSuccess && debounced === query.trim())
-        ? 1
-        : found.length,
+    employeeMatches: employeeMatchCount(
+      people.isSuccess && debounced === query.trim(),
+      found.length,
+    ),
   })
 
   const legacyRow = (h: LegacyHit): Row => ({
@@ -220,6 +233,7 @@ export function CommandPalette() {
               setCursor(0)
             }}
             onKeyDown={(e) => {
+              if (isImeEvent(e)) return
               if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                 e.preventDefault()
                 const n = selectable.length

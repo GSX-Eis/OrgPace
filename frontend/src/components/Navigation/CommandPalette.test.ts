@@ -2,7 +2,9 @@ import { deepEqual, equal, ok } from "node:assert/strict"
 import { describe, test } from "node:test"
 import type { RedactedDepartmentSummary } from "@/client"
 import {
+  employeeMatchCount,
   gotoStep,
+  isImeEvent,
   isTypingTarget,
   matchEntries,
   matchLegacy,
@@ -18,7 +20,8 @@ const ZH: Record<string, string> = {
   "common.nav.groups.orgAdmin": "企业管理",
   "common.nav.items.approvalRules": "审批规则",
 }
-const ids = (role: PaletteRole) => visibleEntries(role, OWN).map((e) => e.id)
+const ids = (role: PaletteRole) =>
+  visibleEntries(role, OWN, true).map((e) => e.id)
 
 describe("role route matrix", () => {
   test("employee sees only own daily routes and the read-only dictionary", () => {
@@ -38,7 +41,11 @@ describe("role route matrix", () => {
       ok(r.includes(id), id)
     for (const id of ["enter-admin", "approval-rules", "data-ai", "audit"])
       ok(!r.includes(id), id)
-    ok(visibleEntries("dept_manager").every((e) => e.id !== "profile"))
+    ok(
+      visibleEntries("dept_manager", undefined, true).every(
+        (e) => e.id !== "profile",
+      ),
+    )
   })
   test("org_admin sees every daily route plus the admin shell entries", () => {
     const r = ids("org_admin")
@@ -55,7 +62,7 @@ describe("role route matrix", () => {
     for (const role of ["employee", "dept_manager"] as const)
       for (const q of ["企业管理", "审批规则", "data-ai", "audit"])
         deepEqual(
-          matchEntries(visibleEntries(role, OWN), q, (e) =>
+          matchEntries(visibleEntries(role, OWN, true), q, (e) =>
             (e.keywordKeys ?? []).map((k) => ZH[k]),
           ).map((e) => e.id),
           ["dictionary"],
@@ -85,18 +92,23 @@ describe("legacy /admin/* mapping", () => {
   })
 })
 
-describe("G-then-X", () => {
-  const key = (k: string, extra: object = {}) => ({ key: k, ...extra })
-  const run = (role: PaletteRole, seq: [string, number, object?][]) => {
-    let armed: number | null = null
-    let href: string | undefined
-    for (const [k, at, extra] of seq) {
-      const r = gotoStep(armed, key(k, extra), at, role)
-      armed = r.armedAt
-      href = r.href
-    }
-    return href
+const key = (k: string, extra: object = {}) => ({ key: k, ...extra })
+const run = (
+  role: PaletteRole,
+  seq: [string, number, object?][],
+  canPlan = true,
+) => {
+  let armed: number | null = null
+  let href: string | undefined
+  for (const [k, at, extra] of seq) {
+    const r = gotoStep(armed, key(k, extra), at, role, canPlan)
+    armed = r.armedAt
+    href = r.href
   }
+  return href
+}
+
+describe("G-then-X", () => {
   test("maps I/L/S/E inside the 800ms window", () => {
     equal(
       run("employee", [
@@ -214,5 +226,98 @@ describe("cross-department redaction", () => {
       "org_admin",
     )
     equal(resolvePaletteRole(["employee"]), "employee")
+  })
+})
+
+describe("NERE-2707 gate 1 round 1 regressions", () => {
+  test("legacy bookmarks keep parameters and alias keywords resolve", () => {
+    const id = "00000000-0000-0000-0000-000000000001"
+    for (const [query, href] of [
+      ["/admin/people?tab=org-chart", "/org-chart"],
+      ["/admin/accounts?filter=roles", "/employees?filter=roles"],
+      [`/admin/people/${id}?tab=account`, `/employees/${id}?tab=account`],
+      ["work-records", "/admin/data-ai?tab=work-records"],
+    ])
+      deepEqual(
+        matchLegacy(query, "org_admin").map((hit) => hit.href),
+        [href],
+      )
+    // A manager-only target stays unselectable for an employee.
+    const [hit] = matchLegacy("/admin/people?tab=org-chart", "employee")
+    deepEqual([hit.note, hit.selectable], ["needManager", false])
+  })
+  test("planning entries and L/S keys disappear when the module is off", () => {
+    for (const role of ["employee", "dept_manager", "org_admin"] as const) {
+      const off = visibleEntries(role, OWN, false).map((e) => e.id)
+      for (const id of ["capacity-mine", "capacity-team", "schedule", "goals"])
+        ok(!off.includes(id), `${role}:${id}`)
+      ok(off.includes("inbox"))
+    }
+    equal(
+      run(
+        "employee",
+        [
+          ["g", 0],
+          ["s", 10],
+        ],
+        false,
+      ),
+      undefined,
+    )
+    equal(
+      run(
+        "employee",
+        [
+          ["g", 0],
+          ["l", 10],
+        ],
+        false,
+      ),
+      undefined,
+    )
+    equal(
+      run(
+        "employee",
+        [
+          ["g", 0],
+          ["i", 10],
+        ],
+        false,
+      ),
+      "/inbox",
+    )
+  })
+  test("IME composition owns Enter and arrows", () => {
+    ok(isImeEvent({ key: "Enter", nativeEvent: { isComposing: true } }))
+    ok(isImeEvent({ key: "Process" }))
+    ok(isImeEvent({ key: "Enter", keyCode: 229 }))
+    ok(!isImeEvent({ key: "Enter", nativeEvent: { isComposing: false } }))
+  })
+  test("employee own-name hit hides the isolation card, out-of-scope shows it", () => {
+    const base = {
+      role: "employee" as const,
+      query: "自己",
+      summaryMatches: 0,
+      entryMatches: 0,
+    }
+    ok(
+      !shouldShowRedactedCard({
+        ...base,
+        employeeMatches: employeeMatchCount(true, 1),
+      }),
+    )
+    ok(
+      shouldShowRedactedCard({
+        ...base,
+        employeeMatches: employeeMatchCount(true, 0),
+      }),
+    )
+    // Pending lookups assume a hit so the card never flashes.
+    ok(
+      !shouldShowRedactedCard({
+        ...base,
+        employeeMatches: employeeMatchCount(false, 0),
+      }),
+    )
   })
 })
