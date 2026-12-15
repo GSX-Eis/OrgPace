@@ -1,0 +1,187 @@
+import { useQuery } from "@tanstack/react-query"
+import { useCallback, useId, useState } from "react"
+import { useTranslation } from "react-i18next"
+import { AdminService, type AuditEventPublic } from "@/client"
+import { Button } from "@/components/ui/button"
+
+export type PolicyDiffRow = [label: string, before: string, after: string]
+
+export const ROLLBACKABLE_POLICY_ACTIONS: ReadonlySet<string> = new Set([
+  "approval_policy.saved",
+  "capacity.settings_updated",
+  "collab.settings_updated",
+  "update_settings.updated",
+])
+export const ROLLBACK_WINDOW_MS = 24 * 60 * 60 * 1000
+
+export function isRollbackEligible(
+  event: Pick<
+    AuditEventPublic,
+    "action" | "created_at" | "details" | "rolled_back"
+  >,
+  nowMs = Date.now(),
+): boolean {
+  if (!ROLLBACKABLE_POLICY_ACTIONS.has(event.action) || event.rolled_back)
+    return false
+  const before = event.details?.before
+  if (!before || typeof before !== "object" || Array.isArray(before))
+    return false
+  const ms = Date.parse(event.created_at)
+  return Number.isFinite(ms) && nowMs - ms <= ROLLBACK_WINDOW_MS
+}
+
+export function isPolicyWriteBlocked(
+  dirty: boolean,
+  confirmed: boolean,
+  disabled = false,
+  impactReady = true,
+): boolean {
+  return disabled || !dirty || !confirmed || !impactReady
+}
+
+export function usePolicyGate<T>(orgId: string) {
+  const [changes, setChangesState] = useState<T | null>(null)
+  const [confirmed, setConfirmed] = useState(false)
+  const setChanges = useCallback((next: T | null) => {
+    setChangesState(next)
+    setConfirmed(false)
+  }, [])
+  const impact = useQuery({
+    queryKey: ["admin", "policy-impact", orgId],
+    queryFn: async () =>
+      (await AdminService.getPolicyImpact({ path: { org_id: orgId } })).data,
+    enabled: Boolean(changes),
+    staleTime: 60_000,
+    retry: false,
+  })
+  const impactReady = Boolean(impact.data)
+  return {
+    changes,
+    setChanges,
+    confirmed,
+    setConfirmed,
+    impact,
+    impactReady,
+    canSubmit: !isPolicyWriteBlocked(
+      Boolean(changes),
+      confirmed,
+      false,
+      impactReady,
+    ),
+  }
+}
+
+export type PolicyGateState<T> = ReturnType<typeof usePolicyGate<T>>
+
+export function EnterprisePolicyWriteGate<T>({
+  gate,
+  rows,
+  disabled = false,
+}: {
+  gate: PolicyGateState<T>
+  rows: PolicyDiffRow[]
+  disabled?: boolean
+}) {
+  const { t } = useTranslation()
+  const id = useId()
+  if (!gate.changes) return null
+  const d = gate.impact.data
+  const diffs = rows.filter(([, a, b]) => a !== b)
+  const pills = d
+    ? [
+        t("audit.writeGate.impactEmployees", {
+          count: d.active_employees_count,
+        }),
+        t("audit.writeGate.impactDepartments", {
+          count: d.department_count,
+          depth: d.department_depth,
+        }),
+        t("audit.writeGate.impactProjects", { count: d.active_projects_count }),
+      ]
+    : []
+  return (
+    <section
+      aria-label={t("audit.writeGate.ariaLabel")}
+      data-testid="policy-write-gate"
+      className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs"
+    >
+      <p className="font-semibold text-amber-900 dark:text-amber-200">
+        {t("audit.writeGate.title")}
+      </p>
+      {d ? (
+        <div
+          data-testid="policy-write-gate-impact"
+          className="flex flex-wrap gap-2"
+        >
+          {pills.map((text) => (
+            <span
+              key={text}
+              className="rounded-md border border-amber-500/30 bg-background px-2 py-0.5 font-medium tabular-nums"
+            >
+              {text}
+            </span>
+          ))}
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
+          <span>
+            {t(
+              gate.impact.isPending
+                ? "audit.writeGate.loadingImpact"
+                : "audit.writeGate.impactUnavailable",
+            )}
+          </span>
+          {gate.impact.isError && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => gate.impact.refetch()}
+            >
+              {t("audit.page.retry")}
+            </Button>
+          )}
+        </div>
+      )}
+      {diffs.length > 0 && (
+        <ul className="space-y-0.5 text-muted-foreground">
+          {diffs.map(([label, before, after]) => (
+            <li key={label} className="wrap-anywhere">
+              <strong className="font-medium text-foreground">{label}</strong>：
+              {before} →{" "}
+              <strong className="font-medium text-foreground">{after}</strong>
+            </li>
+          ))}
+        </ul>
+      )}
+      <label
+        htmlFor={id}
+        className="flex cursor-pointer items-start gap-2 rounded-md border border-amber-500/30 bg-background/80 p-2 font-medium text-foreground"
+      >
+        <input
+          id={id}
+          type="checkbox"
+          data-testid="policy-write-gate-confirm"
+          className="mt-0.5"
+          checked={gate.confirmed}
+          disabled={disabled || !gate.impactReady}
+          onChange={(e) => gate.setConfirmed(e.target.checked)}
+        />
+        <span>
+          {d
+            ? t("audit.writeGate.confirmLabel", {
+                employees: d.active_employees_count,
+                departments: d.department_count,
+              })
+            : t("audit.writeGate.confirmLabelFallback")}
+        </span>
+      </label>
+      <p
+        data-testid="policy-write-gate-rollback-notice"
+        className="text-muted-foreground"
+      >
+        {t("audit.writeGate.rollbackNotice")}
+      </p>
+    </section>
+  )
+}

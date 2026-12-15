@@ -27,6 +27,7 @@ EN: dict[str, str] = {
     "未标记请假时不能保留请假日期": "Cannot keep leave dates when not marked on leave",
     "修改具体请假日期请按单周操作": "Edit specific leave dates one week at a time",
     "部分周次已被确认或变更，请刷新后重试": "Some weeks have already been confirmed or modified. Please refresh and try again.",
+    "目标周存在待确认预占冲突，请刷新后重试": "The target week has a pending hold. Please refresh and try again.",
     "该沿用批次已被回撤或已变化，请刷新后重新核对": "This carry-forward batch has already been reverted or changed. Refresh and check again.",
     "没有可回撤的沿用记录": "No carry-forward record available to revert",
     "可回撤的沿用批次已变化，请刷新后重新核对": "The revertible carry-forward batch has changed. Refresh and check again.",

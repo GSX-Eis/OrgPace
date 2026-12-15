@@ -50,7 +50,15 @@ test("admin saves approval policy versions and category overrides", async ({
     await expect(summary).toContainText(
       `${original.current.owner_review_days} 天`,
     )
-    await form.getByRole("button", { name: "保存审批规则" }).click()
+    const saveButton = form.getByRole("button", { name: "保存审批规则" })
+    await expect(saveButton).toBeDisabled()
+    await expect(form.getByTestId("policy-write-gate-impact")).toBeVisible()
+    await expect(
+      form.getByTestId("policy-write-gate-rollback-notice"),
+    ).toBeVisible()
+    await form.getByTestId("policy-write-gate-confirm").check()
+    await expect(saveButton).toBeEnabled()
+    await saveButton.click()
     await expect(summary).toContainText("7 天")
     await expect(summary).toContainText("员工确认后发布为暂定")
     await expect(page.getByRole("region", { name: "修改记录" })).toContainText(
@@ -76,7 +84,9 @@ test("admin saves approval policy versions and category overrides", async ({
     await form.getByLabel(original.categories[0], { exact: true }).click()
     await page.getByRole("option", { name: "跟随默认", exact: true }).click()
     await form.getByLabel("员工确认期限（天）").fill("9")
-    await form.getByRole("button", { name: "保存审批规则" }).click()
+    await expect(saveButton).toBeDisabled()
+    await form.getByTestId("policy-write-gate-confirm").check()
+    await saveButton.click()
     await expect(history).toContainText(`第 ${saved.current.version + 1} 版`)
     await expect(history).toContainText("员工确认期限：7 天")
     await page.reload()
@@ -114,7 +124,7 @@ test("employee cannot see approval policy settings", async ({ page }) => {
   )
   await page.goto("/settings")
   await expect(page.getByRole("region", { name: "个人信息" })).toBeVisible()
-  await page.getByRole("link", { name: "企业管理", exact: true }).click()
+  await expect(page.getByTestId("enter-admin-space")).toHaveCount(0)
   await expect(
     page.getByRole("link", { name: "审批规则", exact: true }),
   ).toHaveCount(0)
@@ -129,7 +139,7 @@ test("profile preview shows the current approval rule and exempt changes publish
     "质量",
   )
   await open(page, "A", "/assistant")
-  await page.getByRole("link", { name: "我的画像", exact: true }).click()
+  await page.getByRole("link", { name: "我的能力画像", exact: true }).click()
   await page.getByRole("button", { name: "添加能力", exact: true }).click()
   const editor = page.getByRole("dialog")
   await editor.getByRole("button", { name: "合成交付", exact: true }).click()
@@ -251,4 +261,59 @@ test("profile preview shows the current approval rule and exempt changes publish
   await confirm.click()
   await expect(editor).toBeHidden()
   expect((await readDelivery())?.status).toBe("unknown")
+})
+
+test("blocks saving while impact counts are unavailable", async ({
+  page,
+  request,
+}) => {
+  const { base, open } = await setupProjectManagers(request)
+  let writes = 0
+  await page.route(`${base}/approval-policy`, async (route) => {
+    if (route.request().method() !== "PUT") return route.continue()
+    writes++
+    await route.fulfill({ status: 503 })
+  })
+  await page.route(`${base}/admin/policy-impact`, (route) =>
+    route.fulfill({ status: 503 }),
+  )
+  await open(page, "admin", "/admin/rules?tab=approval")
+  const form = page.getByRole("form", { name: "审批规则", exact: true })
+  await form.getByLabel("员工确认期限（天）").fill("7")
+  await expect(form.getByText(/暂无法加载实时影响统计/)).toBeVisible()
+  const confirm = form.getByTestId("policy-write-gate-confirm")
+  await expect(confirm).toBeDisabled()
+  await expect(
+    form.getByRole("button", { name: "保存审批规则" }),
+  ).toBeDisabled()
+  await form.evaluate((element) =>
+    element.dispatchEvent(
+      new Event("submit", { bubbles: true, cancelable: true }),
+    ),
+  )
+  expect(writes).toBe(0)
+})
+
+test("previews a changed category when the exception count is unchanged", async ({
+  page,
+  request,
+}) => {
+  const { base, adminToken, open } = await setupProjectManagers(request)
+  const saved = await request.put(`${base}/approval-policy`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+    data: { category_overrides: { 工程: true } },
+  })
+  expect(saved.ok()).toBeTruthy()
+  await open(page, "admin", "/admin/rules?tab=approval")
+  const form = page.getByRole("form", { name: "审批规则", exact: true })
+  await form.getByLabel("工程", { exact: true }).click()
+  await page
+    .getByRole("option", { name: /无需审批（Pi 起草直接发布）/ })
+    .click()
+  const diff = form
+    .getByTestId("policy-write-gate")
+    .getByRole("listitem")
+    .filter({ hasText: "工程" })
+  await expect(diff).toContainText("经理审批")
+  await expect(diff).toContainText("无需审批")
 })

@@ -772,12 +772,17 @@ def call(
         result = {"error": "；".join(tr(str(e["message"])) for e in error.errors)}
     except HTTPException as error:
         detail = error.detail
+        text = (
+            detail.get("message")
+            if isinstance(detail, dict) and isinstance(detail.get("message"), str)
+            else detail
+        )
         if (
             400 <= error.status_code < 500
-            and isinstance(detail, str)
-            and (detail in EN_CATALOG or detail in EN_CATALOG.values())
+            and isinstance(text, str)
+            and (text in EN_CATALOG or text in EN_CATALOG.values())
         ):
-            message = tr(detail)
+            message = tr(text)
         else:
             message = tr(
                 {

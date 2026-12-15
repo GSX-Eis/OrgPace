@@ -110,15 +110,19 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
     page.getByRole("checkbox", { name: "启用规划与负荷功能" }),
   ).not.toBeChecked()
   await page.getByRole("checkbox", { name: "启用规划与负荷功能" }).check()
+  await page.getByTestId("policy-write-gate-confirm").check()
   await page.getByRole("button", { name: "保存设置", exact: true }).click()
   await expect(page.getByRole("status")).toContainText("负荷与需求规则已保存")
   await page.goto("/capacity?tab=team")
   const plan = page.getByRole("navigation", { name: "空间导航" })
   await expect(plan.getByRole("link")).toHaveText([
-    "项目计划",
-    "排期总览",
+    "AI 助手",
+    /^收件箱/,
+    /^待审批/,
+    "项目",
+    /^排期总览/,
     "团队负荷",
-    "员工",
+    /^员工/,
     "组织架构",
   ])
   await expect(page.getByRole("tablist")).toHaveCount(0)
@@ -142,9 +146,7 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
   ).toHaveCount(0)
   await readonlyDates.press("Escape")
   await open(tokens.get("E")!)
-  await expect(
-    page.getByRole("link", { name: "日常工作台", exact: true }),
-  ).toBeVisible()
+  await expect(page.locator('[data-nav-space="daily"]')).toBeVisible()
   await expect(
     page.getByRole("link", { name: "团队负荷", exact: true }),
   ).toHaveCount(0)
@@ -205,9 +207,7 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
         .getByText("调整审批中", { exact: true }),
     ).toHaveCount(2)
     await open(tokens.get("M")!, "/capacity?tab=approvals")
-    await expect(
-      page.getByRole("link", { name: "日常工作台", exact: true }),
-    ).toBeVisible()
+    await expect(page.locator('[data-nav-space="daily"]')).toBeVisible()
     await page.reload()
     await expect(page.getByRole("link", { name: /^负荷调整/ })).toHaveAttribute(
       "aria-current",
@@ -276,15 +276,13 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
     .getByLabel("结束周", { exact: true })
     .fill(nextWeek.toISOString().slice(0, 10))
   await page.getByLabel("其他工作占比（%）").fill("110")
-  const [overRes] = await Promise.all([
-    page.waitForResponse(
-      (res) =>
-        res.url().includes("/capacity/weeks") &&
-        res.request().method() === "PUT",
-    ),
-    page.getByRole("button", { name: "确认设置", exact: true }).click(),
-  ])
-  expect(overRes.status()).toBe(422)
+  // NERE-2694：>100% 前端硬锁，保存按钮禁用且提示不可保存（后端 422 兜底由后端测试覆盖）
+  await expect(page.getByTestId("adjustment-over-limit-alert")).toContainText(
+    "总周负荷 110% > 100%，不可保存",
+  )
+  await expect(
+    page.getByRole("button", { name: "确认设置", exact: true }),
+  ).toBeDisabled()
   const row = chart.getByRole("row").filter({ hasText: "合成员工" })
   await expect(row).toContainText("85%")
   await expect(row).not.toContainText("110%")
@@ -358,6 +356,8 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
   await expect(row.getByText("70% / 100%", { exact: true })).toHaveCount(1)
   await page.getByRole("button", { name: "下一期" }).click()
   await expect(row.getByText("未确认", { exact: true })).toHaveCount(8)
+  // 目标周须在已加载窗口内才能核验，沿用前先回到本周
+  await page.getByRole("button", { name: "回到本周" }).click()
   const writes: unknown[] = []
   page.on("request", (req) => {
     if (
@@ -369,10 +369,12 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
   })
   const reuse = page.getByRole("button", { name: "沿用上次配置" })
   const reusePreview = page.getByRole("dialog", { name: "沿用上次配置" })
+  await expect(reuse).toBeDisabled()
+  await page.getByRole("button", { name: "勾选全部可结转" }).click()
   await reuse.click()
   await expect(reusePreview).toContainText("每次向后多填 1 周")
   await expect(reusePreview).toContainText(third)
-  const people = reusePreview.getByRole("listitem")
+  const people = reusePreview.getByRole("table").locator("tbody tr")
   await expect(people).toHaveCount(1)
   await expect(people).toContainText("合成员工")
   await expect(people).toContainText("70%")
@@ -381,7 +383,12 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
   await expect(reuse).toBeFocused()
   expect(writes).toEqual([])
   await reuse.click()
-  await reusePreview.getByRole("button", { name: "确认沿用" }).click()
+  const confirmBatch = reusePreview.getByRole("button", {
+    name: "确认批量结转（1 行）",
+  })
+  await expect(confirmBatch).toBeDisabled()
+  await reusePreview.getByRole("checkbox").check()
+  await confirmBatch.click()
   await expect(reusePreview).toBeHidden()
   expect(writes).toEqual([
     {
@@ -395,7 +402,6 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
       ],
     },
   ])
-  await page.getByRole("button", { name: "回到本周" }).click()
   await expect(row.getByText("95% / 100%", { exact: true })).toHaveCount(1)
   await expect(row.getByText("70% / 100%", { exact: true })).toHaveCount(2)
   await expect(row.getByText("未确认", { exact: true })).toHaveCount(5)
@@ -472,7 +478,7 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
   ).toBeInViewport({ ratio: 1 })
   const crumb = page
     .getByRole("navigation", { name: "面包屑" })
-    .getByText("我的负荷", { exact: true })
+    .getByText("负荷", { exact: true })
   await expect(crumb).toBeVisible()
   await expect
     .poll(() =>
@@ -573,6 +579,7 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
   ).toHaveCount(0)
   await open(admin.access_token, "/admin/rules?tab=capacity")
   await page.getByRole("checkbox", { name: "启用规划与负荷功能" }).uncheck()
+  await page.getByTestId("policy-write-gate-confirm").check()
   await page.getByRole("button", { name: "保存设置", exact: true }).click()
   await expect(page.getByRole("status")).toContainText("负荷与需求规则已保存")
   for (const token of [

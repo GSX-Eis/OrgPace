@@ -267,10 +267,7 @@ test("我的画像：助手与表单提交后即时刷新、待审批卡权限�
     })
   ).json()
 
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("link", { name: /^我的(?: \d+)?$/ })
-    .click()
+  await page.getByRole("link", { name: "AI 助手", exact: true }).click()
   await expect(page).toHaveURL(/\/assistant/)
   await page.route("**/bot/sessions/*/turns?*", (route) =>
     route.fulfill({
@@ -349,7 +346,7 @@ test("我的画像：助手与表单提交后即时刷新、待审批卡权限�
   await expect(panel.getByText("已提交审批，经理审批前可撤回。")).toBeVisible()
 
   // Navigate back to 我的画像 via sidebar without reload -> must immediately reflect pending changes.
-  await page.getByRole("link", { name: "我的画像", exact: true }).click()
+  await page.getByRole("link", { name: "我的能力画像", exact: true }).click()
   await expect(page).toHaveURL(new RegExp(`/employees/${subject.id}`))
 
   await expect(backendCard).toContainText("已发布的初始后端陈述")
@@ -422,7 +419,7 @@ test("我的画像：助手与表单提交后即时刷新、待审批卡权限�
   await page.goto(`/employees/${subject.id}`)
   await expect(backendCard).toContainText("已发布的初始后端陈述")
   await expect(page.locator("body")).not.toContainText("表单提交的架构设计陈述")
-  await expect(page.locator("body")).not.toContainText("待审批")
+  await expect(page.getByRole("main")).not.toContainText("待审批")
   await expect(
     page.locator("article").getByText("专家", { exact: true }),
   ).toHaveCount(0)

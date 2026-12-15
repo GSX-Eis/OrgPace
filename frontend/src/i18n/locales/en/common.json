@@ -37,27 +37,32 @@
   "nav": {
     "spaces": {
       "onboarding": "Launch",
+      "daily": "Daily Workbench",
       "collab": "Mine",
-      "org": "Workbench",
+      "org": "Organization",
       "plan": "Plan",
-      "admin": "Admin",
-      "settings": "Settings"
+      "admin": "Org Admin",
+      "settings": "Personal Settings",
+      "personalScope": "Personal Settings · Self Only"
     },
     "groups": {
+      "assistantAndInbox": "Assistant & Inbox",
       "membersAndOrg": "Employees & Org",
-      "capabilitiesAndRules": "Capabilities & Rules",
-      "goalsAndSchedule": "Plans",
+      "capabilitiesAndRules": "Rules & Capability Dictionary",
+      "dataAndAi": "Data & AI",
+      "goalsAndSchedule": "Projects & Schedule",
       "workload": "Workload",
       "personal": "Personal",
       "orgAdmin": "Org Admin"
     },
     "items": {
       "onboardingLaunchpad": "Launchpad",
+      "onboardingGuide": "Org Setup Guide",
       "aiAssistant": "AI Assistant",
       "inbox": "Inbox",
-      "reviews": "Reviews",
+      "reviews": "Approvals",
       "schedule": "Schedule Overview",
-      "goals": "Project Plans",
+      "goals": "Projects",
       "myProfile": "My Profile",
       "employees": "Employees",
       "myTeam": "My Team",
@@ -65,19 +70,74 @@
       "dictionary": "Capability Dictionary",
       "approvalRules": "Approval Rules",
       "reminders": "Reminders",
-      "capacityRules": "Capacity & Demand Rules",
+      "capacityRules": "Workload & Demand Rules",
       "myWorkload": "My Workload",
       "teamWorkload": "Team Workload",
       "borrowRequests": "Borrow Requests",
       "accountSecurity": "Account & Security",
       "integrations": "Connections & Integrations",
       "preferences": "Preferences & Delegation",
+      "dataAiCenter": "Data & AI Center",
       "sources": "Data Sources",
       "workRecords": "Work Records",
       "model": "Models",
       "builtInBot": "Built-in Assistant",
       "imChannels": "IM Channels",
       "auditLogs": "Audit Logs"
+    },
+    "cmdkPlaceholder": "Search or jump...",
+    "cmdk": {
+      "title": "Command palette",
+      "open": "Open command palette",
+      "empty": "No matching destinations",
+      "readOnlyNotice": "High-impact write actions can never be run from the command palette",
+      "roleFilter": "Permission-aware filter: {{role}} · read-only jumps, zero friction",
+      "roles": {
+        "employee": "Employee",
+        "dept_manager": "Department manager · department_scoped",
+        "org_admin": "Org admin"
+      },
+      "groups": {
+        "quick": "Quick jumps",
+        "employees": "People",
+        "legacy": "Legacy /admin/* path mapping",
+        "lowFreq": "Low-frequency & org admin"
+      },
+      "items": {
+        "dictionary": "Capability Dictionary",
+        "enterAdmin": "Enter Org Admin Space"
+      },
+      "redacted": {
+        "title": "Cross-department search details hidden (department_scoped)",
+        "body": "Other departments' employee names, codes, projects and personal load are never shown; only department-level aggregate load ranges are returned, and you can collaborate through dual-approval borrowing.",
+        "range": "Load {{range}}",
+        "borrow": "{{count}} available to borrow"
+      },
+      "legacy": {
+        "space": "Space: {{space}}",
+        "spaces": {
+          "daily": "Daily workspace",
+          "admin": "Org admin"
+        },
+        "isolated": "Isolated by department_scoped",
+        "adminOnly": "Only org admins can write",
+        "needManager": "Requires department manager or above",
+        "check": "Isolation check"
+      }
+    },
+    "selfBadge": "Self",
+    "readOnlyArchive": "Read-only Archive",
+    "enterAdminSpace": "Enter Org Admin",
+    "exitAdminSpace": "Back to Daily Workbench",
+    "nonAdminSpaceHint": "Org Admin is for organization administrators only; the read-only Capability Dictionary is inside My Profile.",
+    "adminContextTitle": "Org Admin Space · Low-Frequency Config",
+    "adminContextWarning": "In isolated enterprise config shell for {{orgName}}; rule changes affect the entire organization",
+    "adminContextImpact": "In isolated enterprise config shell for {{orgName}}; rule changes affect all {{employees}} employees · {{departments}} departments",
+    "workloadTier": {
+      "regular": "Regular",
+      "elastic": "Elastic",
+      "overLimit": "Over limit",
+      "unconfirmed": "Unconfirmed"
     },
     "titles": {
       "employeeDetail": "Employee Details",
@@ -134,6 +194,7 @@
     "pageLabel": "Page"
   },
   "errors": {
+    "reasonTooLong": "Reason must be at most {{max}} characters. Please shorten it before publishing.",
     "network": "Unable to connect to the server. Please check your network.",
     "validation": "Invalid input format. Please check and try again.",
     "http400": "Invalid input. Please check and try again.",

@@ -35,9 +35,7 @@ test("opt-in work attributes import and personnel tenure", async ({
     page.getByRole("textbox", { name: "发给管理助手的消息" }),
   ).toHaveValue("帮我按这份名单导入员工")
   await page.goto("/admin/people?tab=roster")
-  await expect(page).toHaveURL(
-    /\/assistant\?mode=admin(?:&session=[0-9a-f-]+)?$/,
-  )
+  await expect(page).toHaveURL(/\/assistant(?:\?session=[0-9a-f-]+)?$/)
   await page.goto("/admin/people?tab=accounts")
   await page.getByRole("button", { name: "档案字段", exact: true }).click()
   const switches = page.getByRole("region", { name: "员工档案字段" })
@@ -124,11 +122,7 @@ test("deployer can add their existing administrator account to the roster", asyn
   )
   await dialog.getByRole("button", { name: "确认新增员工" }).click()
   await expect(dialog).toBeHidden()
-  await page
-    .getByTestId("app-rail")
-    .getByRole("link", { name: /^我的(?: \d+)?$/ })
-    .click()
-  await page.getByRole("link", { name: "我的画像", exact: true }).click()
+  await page.getByRole("link", { name: "我的能力画像", exact: true }).click()
   await expect(page).toHaveURL(/\/employees\/[0-9a-f-]+$/)
   await expect(
     page.getByRole("heading", { name: "合成负责人", exact: true }),

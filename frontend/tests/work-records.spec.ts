@@ -13,7 +13,7 @@ test("admin navigates to work records from sidebar and sources, imports CSV and 
 }, testInfo) => {
   test.setTimeout(120000)
   await createSourcesOrg(page)
-  const nav = page.getByRole("navigation", { name: "空间导航" })
+  const nav = page.getByRole("navigation", { name: "数据与 AI 中心" })
   await expect(
     nav.getByRole("link", { name: "工作记录", exact: true }),
   ).toBeVisible()
@@ -86,11 +86,11 @@ test("demo admin views seeded Jira records and filters read-only work records", 
     "admin@demo.example.com",
     process.env.DEMO_USER_PASSWORD!,
   )
-  await page.getByRole("link", { name: "企业管理", exact: true }).click()
-  await page
-    .getByRole("navigation", { name: "空间导航" })
-    .getByRole("link", { name: "工作记录", exact: true })
-    .click()
+  await page.waitForURL((url) => url.pathname !== "/")
+  const enterAdmin = page.getByTestId("enter-admin-space")
+  if (await enterAdmin.isVisible()) await enterAdmin.click()
+  await page.getByRole("link", { name: "数据与 AI 中心", exact: true }).click()
+  await page.getByRole("link", { name: "工作记录", exact: true }).click()
   await expect(page).toHaveURL("/admin/data-ai?tab=work-records")
   await expect(
     page.getByRole("heading", { name: "工作记录", exact: true }),

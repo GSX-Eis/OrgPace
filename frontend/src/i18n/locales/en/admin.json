@@ -12,14 +12,20 @@
     "copyManual": "Please copy manually",
     "all": "All"
   },
+  "permissionBoundary": {
+    "spaceBadge": "Org Admin Space · Low-Frequency Config",
+    "description": "This page belongs to the Org Admin low-frequency configuration space and is restricted to organization administrators. Your daily workspace remains unaffected.",
+    "readOnlyDictionaryHint": "To view the read-only Capability Dictionary, open the dictionary archive or visit My Profile.",
+    "backToDaily": "Back to Daily Workbench"
+  },
   "routes": {
-    "dataAiPageTitle": "Organization Settings - OrgPace",
-    "rulesPageTitle": "Capabilities & Rules - OrgPace",
+    "dataAiPageTitle": "Org Admin - OrgPace",
+    "rulesPageTitle": "Rules & Capability Dictionary - OrgPace",
     "rulesTabs": {
       "dictionary": "Capability Dictionary",
       "approval": "Approval Rules",
       "reminders": "Reminders",
-      "capacity": "Capacity & Demand Rules"
+      "capacity": "Workload & Demand Rules"
     }
   },
   "labels": {

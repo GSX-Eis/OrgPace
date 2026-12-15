@@ -46,12 +46,13 @@ def test_employee_codes_do_not_expand_visibility(
     else:
         assert response.status_code == 200
         assert denied_id not in {row["id"] for row in response.json()["data"]}
+    expected_denied = 404 if role == "foreign" else 403
     for suffix in ("", "/profile"):
         assert (
             client.get(
                 f"{url}/employees/{denied_id}{suffix}", headers=auth[role]
             ).status_code
-            == 404
+            == expected_denied
         )
 
 

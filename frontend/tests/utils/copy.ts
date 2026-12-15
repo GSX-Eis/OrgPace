@@ -23,7 +23,13 @@ export async function expectChineseCopy(
 ) {
   const root = "mainFrame" in scope ? scope.locator("body") : scope
   // biome-ignore lint/performance/useDomNodeTextContent: This check must exclude hidden text.
-  const visibleText = await root.innerText()
+  let visibleText = await root.innerText()
+  const migrationPaths = await root
+    .locator('[data-testid="legacy-migration-paths"]')
+    .allInnerTexts()
+  for (const segment of migrationPaths) {
+    if (segment) visibleText = visibleText.replace(segment, " ")
+  }
   const text = fixtureValues
     .filter(Boolean)
     .reduce((copy, value) => copy.split(value).join(" "), visibleText)

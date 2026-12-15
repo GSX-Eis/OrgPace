@@ -28,6 +28,7 @@ from app.domains.capability.models import (
     CapabilitySchemaVersion,
     SchemaStatus,
 )
+from app.domains.capacity.calendar import LoadState, compute_load_state
 from app.domains.capacity.models import CapacitySetting
 from app.domains.capacity.settings import require_enabled
 from app.domains.collab import commit_gate, feedback, graph_store, outputs, patch_codec
@@ -412,6 +413,29 @@ class PatchGroupMemberSummary(_Out):
     fail_reason: str | None = None
 
 
+class PatchRequiredApprovalOut(_Out):
+    approval_role: cm.ApprovalRole
+    subject_employee_id: UUID | None = None
+    subject_employee_name: str | None = None
+    decision: Literal["pending", "approved", "rejected", "not_reached"]
+    reason: str | None = None
+    is_redacted: bool = False
+
+
+class PatchLoadImpactOut(_Out):
+    employee_id: UUID | None = None
+    employee_name: str | None = None
+    week_start: date
+    before_percent: int | None = None
+    after_percent: int | None = None
+    regular_cap: int = 70
+    elastic_cap: int = 100
+    load_state: LoadState = "unconfirmed"
+    exceeds_effective_cap: bool = False
+    exceeds_hard_cap: bool = False
+    is_redacted: bool = False
+
+
 class DisplacedProjectOut(_Out):
     goal_id: UUID
     project_name: str
@@ -460,6 +484,8 @@ class PatchOut(_Out):
     has_redacted_cross_department: bool = False
     displaced_projects: tuple[DisplacedProjectOut, ...] = ()
     safe_alternatives: tuple[SafeAlternativeOut, ...] = ()
+    required_approvals: tuple[PatchRequiredApprovalOut, ...] = ()
+    load_impact: tuple[PatchLoadImpactOut, ...] = ()
 
 
 class PatchPreviewOut(_Out):
@@ -3337,28 +3363,20 @@ def _redact_ops(
     return tuple(out), red
 
 
-def _pending_roles_for(
-    p: Principal,
+def _resolve_approval_plan(
     db: Session,
+    oid: UUID,
     patch: cm.CollabPatch,
     goal: cm.CollabGoal | None,
-    apps: Sequence[cm.CollabPatchApproval],
     now: datetime,
     *,
     group_idx: int | None = None,
-) -> tuple[cm.ApprovalRole, ...]:
-    if (
-        patch.status != cm.PatchStatus.PENDING
-        or p.actor_type != ActorKind.USER
-        or p.user_id is None
-        or patch.proposed_by_user_id == p.user_id
-    ):
-        return ()
-    if patch.hold_expires_at and commit_gate._utc(patch.hold_expires_at) <= now:
-        return ()
-    if any(a.decision == cm.ApprovalDecision.REJECTED for a in apps):
-        return ()
-    oid, uid = p.org_id, patch.proposed_by_user_id
+) -> tuple[cp.ApprovalPlan, set[tuple[str, UUID | None]]] | None:
+    """Resolve (plan, done) once; shared by pending-role check and full chain projection.
+
+    Independent of hold expiry: `required_approvals` stays populated for PENDING
+    rows even once the hold has expired (expiry only gates `my_pending_roles`).
+    """
     try:
         dec = patch_codec.decode_patch(patch.ops)
         patch_codec.validate_patch_scope(goal.id if goal is not None else None, dec)
@@ -3372,7 +3390,39 @@ def _pending_roles_for(
         cp.CollabForbidden,
         commit_gate.PatchConflict,
     ):
+        return None
+    return plan, done
+
+
+def _pending_roles_for(
+    p: Principal,
+    db: Session,
+    patch: cm.CollabPatch,
+    goal: cm.CollabGoal | None,
+    apps: Sequence[cm.CollabPatchApproval],
+    now: datetime,
+    *,
+    group_idx: int | None = None,
+    resolved: tuple[cp.ApprovalPlan, set[tuple[str, UUID | None]]] | None = None,
+) -> tuple[cm.ApprovalRole, ...]:
+    if (
+        patch.status != cm.PatchStatus.PENDING
+        or p.actor_type != ActorKind.USER
+        or p.user_id is None
+        or patch.proposed_by_user_id == p.user_id
+    ):
         return ()
+    if patch.hold_expires_at and commit_gate._utc(patch.hold_expires_at) <= now:
+        return ()
+    if any(a.decision == cm.ApprovalDecision.REJECTED for a in apps):
+        return ()
+    oid, uid = p.org_id, patch.proposed_by_user_id
+    st = resolved or _resolve_approval_plan(
+        db, oid, patch, goal, now, group_idx=group_idx
+    )
+    if st is None:
+        return ()
+    plan, done = st
     roles: set[cm.ApprovalRole] = set()
     for req in plan.required_approvals:
         if commit_gate._rk(req) in done:
@@ -3386,6 +3436,70 @@ def _pending_roles_for(
         roles.add(cm.ApprovalRole(req.approval_role.value))
     sc_role = cm.ApprovalRole.SELF_CONSENT
     return tuple(sorted(roles, key=lambda r: (r != sc_role, r.value)))
+
+
+def _full_required_approvals(
+    plan: cp.ApprovalPlan,
+    done: set[tuple[str, UUID | None]],
+    apps: Sequence[cm.CollabPatchApproval],
+    p: Principal,
+    vis: cp.VisibilityMode,
+    emps: Mapping[UUID, om.Employee],
+    gp: bool,
+    *,
+    is_group: bool,
+) -> tuple[PatchRequiredApprovalOut, ...]:
+    """Project the complete required-approval chain regardless of viewer's own role."""
+    by_key = {(a.approval_role.value, a.subject_employee_id): a for a in apps}
+    order = {cm.ApprovalRole.GOAL_OWNER: 0, cm.ApprovalRole.MANAGER_OF_PERSON: 1}
+    out: list[PatchRequiredApprovalOut] = []
+    seen: set[tuple[cm.ApprovalRole, str, bool]] = set()
+    for req in plan.required_approvals:
+        role = cm.ApprovalRole(req.approval_role.value)
+        sid = req.subject_employee_id
+        semp = emps.get(sid) if sid is not None else None
+        sok = sid is None or _can(p, vis, semp, gp)
+        rk_in_done = commit_gate._rk(req) in done
+        a = by_key.get((req.approval_role.value, sid))
+        if rk_in_done and a is not None and a.decision == cm.ApprovalDecision.APPROVED:
+            rad = _project_approval_decision(a, p, vis, is_group=is_group)
+            decision, reason, red = rad.decision, rad.reason, rad.is_redacted
+        elif rk_in_done:
+            decision, reason, red = "approved", None, False
+        elif a is not None and a.decision == cm.ApprovalDecision.REJECTED:
+            rad = _project_approval_decision(a, p, vis, is_group=is_group)
+            decision, reason, red = rad.decision, rad.reason, rad.is_redacted
+        else:
+            # Either no approval recorded yet, or a recorded APPROVED row whose
+            # approver has since lost eligibility (revalidated out of `done`):
+            # surface as pending and drop the stale reason.
+            decision, reason, red = "pending", None, False
+        red = red or not sok
+        if red:
+            if (k := (role, decision, True)) in seen:
+                continue
+            seen.add(k)
+        out.append(
+            PatchRequiredApprovalOut(
+                approval_role=role,
+                subject_employee_id=None if red else sid,
+                subject_employee_name=None if red or not semp else semp.display_name,
+                decision=cast(Any, decision),
+                reason=None if red else reason,
+                is_redacted=red,
+            )
+        )
+    return tuple(
+        sorted(
+            out,
+            key=lambda ra: (
+                order.get(ra.approval_role, 2),
+                ra.is_redacted,
+                ra.subject_employee_name or "",
+                str(ra.subject_employee_id),
+            ),
+        )
+    )
 
 
 def _project_approval_decision(
@@ -3438,6 +3552,7 @@ def _serialize_patch(
     stage_titles: Mapping[str, str] | None = None,
     new_goal: commit_gate.NewGoalDraftInput | None = None,
     group_members: tuple[PatchGroupMemberSummary, ...] = (),
+    required_approvals: tuple[PatchRequiredApprovalOut, ...] = (),
 ) -> PatchOut:
     pu = patch.proposed_by_user_id
     p_uid, p_name, p_red = _vis_u(p, vis, pu, u_map, gp)
@@ -3466,6 +3581,7 @@ def _serialize_patch(
             ak["subject_employee_name"] = semp.display_name if semp else None
         out.append(PatchApprovalOut(**ak))
     fr = _neutral_fail_reason(patch, r_rej, v_rej)
+    red = red or any(ra.is_redacted for ra in required_approvals)
     props = {
         "goal_title": g_title,
         "new_goal": new_goal,
@@ -3480,6 +3596,7 @@ def _serialize_patch(
         "group_members": group_members,
         "visibility_mode": vis,
         "has_redacted_cross_department": red,
+        "required_approvals": required_approvals,
     }
     return PatchOut.model_validate(patch).model_copy(update=props)
 
@@ -3617,14 +3734,43 @@ def _query_patches(
                         fail_reason=_neutral_fail_reason(mr, r_rej_g, v_rej_g),
                     )
                 )
+    impact_cache: dict[
+        tuple[UUID, bool],
+        tuple[
+            tuple[DisplacedProjectOut, ...],
+            tuple[SafeAlternativeOut, ...],
+            tuple[PatchLoadImpactOut, ...],
+        ],
+    ] = {}
     for r in rows:
         holder, ng = _holder(r)
         if holder is None:
             continue
         goal = goals.get(r.goal_id) if r.goal_id is not None else None
         pa = amap.get(r.id, ())
+        ares = (
+            _resolve_approval_plan(
+                db, oid, r, goal, eff_now, group_idx=grp_idx.get(r.id)
+            )
+            if r.status == cm.PatchStatus.PENDING
+            else None
+        )
         roles = _pending_roles_for(
-            p, db, r, goal, pa, eff_now, group_idx=grp_idx.get(r.id)
+            p, db, r, goal, pa, eff_now, group_idx=grp_idx.get(r.id), resolved=ares
+        )
+        req_apps = (
+            _full_required_approvals(
+                ares[0],
+                ares[1],
+                pa,
+                p,
+                vis,
+                emps,
+                gp,
+                is_group=r.patch_group_id is not None,
+            )
+            if ares is not None
+            else ()
         )
         if not (pending_for_me and not roles):
             can_st = True
@@ -3664,27 +3810,40 @@ def _query_patches(
                 all_stage_titles if can_st else None,
                 ng,
                 gms,
+                req_apps,
             )
-            if r.status == cm.PatchStatus.PENDING and (
-                r.goal_id is not None or r.patch_group_id is not None
-            ):
-                ia = include_alternatives
-                disp, alts = _patch_displaced_and_alternatives(
-                    p,
-                    db,
-                    r,
-                    grp_rows,
-                    amap,
-                    vis,
-                    emps,
-                    u_map,
-                    gp,
-                    eff_now,
-                    include_alternatives=ia,
-                )
-                if disp or alts:
+            is_fail_oc = r.status == cm.PatchStatus.FAILED and "over_capacity" in (
+                r.fail_reason or ""
+            ).split(",")
+            if r.status == cm.PatchStatus.PENDING or is_fail_oc:
+                cache_key = (r.patch_group_id or r.id, is_fail_oc)
+                if cache_key not in impact_cache:
+                    impact_cache[cache_key] = _patch_displaced_and_alternatives(
+                        p,
+                        db,
+                        r,
+                        grp_rows,
+                        amap,
+                        vis,
+                        emps,
+                        u_map,
+                        gp,
+                        eff_now,
+                        include_alternatives=include_alternatives,
+                        load_only=is_fail_oc,
+                    )
+                disp, alts, load_impact = impact_cache[cache_key]
+                if disp or alts or load_impact:
+                    li_red = any(li.is_redacted for li in load_impact)
                     po = po.model_copy(
-                        update={"displaced_projects": disp, "safe_alternatives": alts}
+                        update={
+                            "displaced_projects": disp,
+                            "safe_alternatives": alts,
+                            "load_impact": load_impact,
+                            "has_redacted_cross_department": (
+                                po.has_redacted_cross_department or li_red
+                            ),
+                        }
                     )
             out.append(po)
     return out
@@ -4029,6 +4188,141 @@ def _build_displaced_and_alternatives(
     return disp, tuple(alts)
 
 
+def _project_load_impact(
+    p: Principal,
+    vis: cp.VisibilityMode,
+    emps: Mapping[UUID, om.Employee],
+    gp: bool,
+    before: sc.WorldGraph,
+    after: sc.WorldGraph,
+    touched_eids: Collection[UUID],
+    allow_elastic: bool,
+) -> tuple[PatchLoadImpactOut, ...]:
+    """Project before/after weekly load for touched employees (scoped, no full-org reload)."""
+    if not touched_eids:
+        return ()
+
+    def displayable(r: sc.PersonWeekLoad | None) -> int | None:
+        if r is None or r.is_insufficient_data or r.used_forecast:
+            return None
+        return r.total_load_percent
+
+    pstrs = {str(e) for e in touched_eids}
+    eid_by_pstr = {str(e): e for e in touched_eids}
+    scope = sc.ProjectionScope(person_ids=frozenset(pstrs), allow_elastic=allow_elastic)
+    out: list[PatchLoadImpactOut] = []
+    red_keys: set[tuple[date, LoadState, bool, bool]] = set()
+    by_pw_b: dict[tuple[str, date], sc.PersonWeekLoad] = {
+        (r.person_id, r.week_start): r
+        for r in sc.project_workload(before, scope).person_weeks
+    }
+    by_pw_a: dict[tuple[str, date], sc.PersonWeekLoad] = {
+        (r.person_id, r.week_start): r
+        for r in sc.project_workload(after, scope).person_weeks
+    }
+    nom_caps: dict[tuple[str, date], tuple[int, int]] = {
+        (pid, wa.week_start): (wa.regular_cap_percent, wa.elastic_cap_percent)
+        for g in (before, after)
+        for p_node in g.people
+        if (pid := p_node.person_id) in pstrs
+        for wa in p_node.weekly_availability
+    }
+
+    def tot(
+        m: Mapping[tuple[str, date], sc.PersonWeekLoad], k: tuple[str, date]
+    ) -> int:
+        return r.total_load_percent if (r := m.get(k)) is not None else 0
+
+    affected_set: set[tuple[str, date]] = {
+        k
+        for k in {*by_pw_b, *by_pw_a}
+        if tot(by_pw_b, k) != tot(by_pw_a, k)
+        or (
+            (rb_k := by_pw_b.get(k)) is not None
+            and (ra_k := by_pw_a.get(k)) is not None
+            and (rb_k.regular_cap_percent, rb_k.elastic_cap_percent)
+            != (ra_k.regular_cap_percent, ra_k.elastic_cap_percent)
+        )
+    }
+    cb = {c.commitment_id: c for c in before.all_commitments()}
+    ca = {c.commitment_id: c for c in after.all_commitments()}
+    for cid in {*cb, *ca}:
+        eb, ea = cb.get(cid), ca.get(cid)
+        if eb != ea:
+            for c in (eb, ea):
+                if (
+                    c is not None
+                    and c.person_id in pstrs
+                    and c.end_date >= c.start_date
+                ):
+                    for wk in sc.iter_weeks(c.start_date, c.end_date):
+                        affected_set.add((c.person_id, wk))
+    affected = sorted(affected_set)
+    for pstr, wk_s in affected:
+        eid = eid_by_pstr.get(pstr)
+        if eid is None:
+            continue
+        emp = emps.get(eid)
+        sok = _can(p, vis, emp, gp)
+        rb, ra = by_pw_b.get((pstr, wk_s)), by_pw_a.get((pstr, wk_s))
+        if rb is None and ra is None:
+            continue
+        ref = ra if ra is not None else rb
+        assert ref is not None
+        has_wa = (pstr, wk_s) in nom_caps
+        reg_cap, el_cap = (
+            (ref.regular_cap_percent, ref.elastic_cap_percent) if has_wa else (70, 100)
+        )
+        bp, ap = displayable(rb), displayable(ra)
+        known_after = ra.total_load_percent if ra is not None else 0
+        eff_cap = 100 if not has_wa else (el_cap if allow_elastic else reg_cap)
+        exceeds_eff = known_after > eff_cap
+        exceeds_hard = known_after > el_cap
+        lstate = (
+            compute_load_state(
+                ap, regular_cap=reg_cap, elastic_cap=el_cap, confirmed=True
+            )
+            if ap is not None
+            else ("over_limit" if exceeds_hard else "unconfirmed")
+        )
+        if bp == ap and not exceeds_eff and not exceeds_hard:
+            continue
+        if sok:
+            out.append(
+                PatchLoadImpactOut(
+                    employee_id=eid,
+                    employee_name=emp.display_name if emp else None,
+                    week_start=wk_s,
+                    before_percent=bp,
+                    after_percent=ap,
+                    regular_cap=reg_cap,
+                    elastic_cap=el_cap,
+                    load_state=lstate,
+                    exceeds_effective_cap=exceeds_eff,
+                    exceeds_hard_cap=exceeds_hard,
+                    is_redacted=False,
+                )
+            )
+        else:
+            nom_reg, nom_el = nom_caps.get((pstr, wk_s), (reg_cap, el_cap))
+            rk = (wk_s, lstate, exceeds_eff, exceeds_hard)
+            if rk in red_keys:
+                continue
+            red_keys.add(rk)
+            out.append(
+                PatchLoadImpactOut(
+                    week_start=wk_s,
+                    regular_cap=nom_reg,
+                    elastic_cap=nom_el,
+                    load_state=lstate,
+                    exceeds_effective_cap=exceeds_eff,
+                    exceeds_hard_cap=exceeds_hard,
+                    is_redacted=True,
+                )
+            )
+    return tuple(out)
+
+
 def _patch_displaced_and_alternatives(
     p: Principal,
     db: Session,
@@ -4042,7 +4336,12 @@ def _patch_displaced_and_alternatives(
     eff_now: datetime,
     *,
     include_alternatives: bool = True,
-) -> tuple[tuple[DisplacedProjectOut, ...], tuple[SafeAlternativeOut, ...]]:
+    load_only: bool = False,
+) -> tuple[
+    tuple[DisplacedProjectOut, ...],
+    tuple[SafeAlternativeOut, ...],
+    tuple[PatchLoadImpactOut, ...],
+]:
     from app.domains.collab import patch_apply
 
     try:
@@ -4051,8 +4350,6 @@ def _patch_displaced_and_alternatives(
             if row.patch_group_id
             else [row]
         )
-        if all(mr.goal_id is None for mr in mrows):
-            return (), ()
         approved = {
             mr.goal_id
             for mr in mrows
@@ -4065,11 +4362,12 @@ def _patch_displaced_and_alternatives(
         }
         decs = [patch_codec.decode_patch(mr.ops) for mr in mrows]
         t_by_g: dict[UUID, set[UUID]] = defaultdict(set)
+        touched_eids: set[UUID] = set()
         for mr, d in zip(mrows, decs, strict=True):
+            te = patch_apply.collect_touched_employee_ids(db, p.org_id, d)
+            touched_eids.update(te)
             if mr.goal_id is not None:
-                t_by_g[mr.goal_id].update(
-                    patch_apply.collect_touched_employee_ids(db, p.org_id, d)
-                )
+                t_by_g[mr.goal_id].update(te)
         el = any(patch_codec.extract_allow_elastic(mr.ops) for mr in mrows)
         ngs = [
             commit_gate.NewGoalDraftInput.model_validate(mr.new_goal_payload)
@@ -4081,6 +4379,7 @@ def _patch_displaced_and_alternatives(
             "allow_elastic": el,
             "is_authorized_global_planner": gp,
             "now": eff_now,
+            "include_diff": not load_only,
         }
         if row.patch_group_id is not None:
             specs = [
@@ -4089,11 +4388,11 @@ def _patch_displaced_and_alternatives(
                 )
                 for mr, d, ng in zip(mrows, decs, ngs, strict=True)
             ]
-            _, raw_diff = commit_gate.preview_patch_group_with_impact(
+            _, raw_diff, bh, after = commit_gate.preview_patch_group_with_impact(
                 p, db, specs, exclude_patch_ids=[mr.id for mr in mrows], **kw
             )
         else:
-            _, raw_diff = commit_gate.preview_patch_with_impact(
+            _, raw_diff, bh, after = commit_gate.preview_patch_with_impact(
                 p,
                 db,
                 row.goal_id,
@@ -4102,8 +4401,11 @@ def _patch_displaced_and_alternatives(
                 exclude_patch_id=row.id,
                 **kw,
             )
-        if raw_diff is None:
-            return (), ()
+        load_impact = _project_load_impact(
+            p, vis, emps, gp, bh, after, touched_eids, el
+        )
+        if load_only or raw_diff is None:
+            return (), (), load_impact
         ou, CG = commit_gate._opt_uuid, cm.CollabGoal
         d_gs = {
             g
@@ -4133,7 +4435,7 @@ def _patch_displaced_and_alternatives(
             emps, u_map = {**emps, **ex_e}, {**u_map, **ex_u}
         di, _ = outputs._redact_diff(raw_diff, p, vis, emps, gp, {}, db=db)
     except Exception:
-        return (), ()
+        return (), (), ()
     kw_d: dict[str, Any] = {
         "touched_by_goal": t_by_g,
         "approved_goal_owners": approved,
@@ -4141,7 +4443,10 @@ def _patch_displaced_and_alternatives(
         "now": eff_now,
         "include_alternatives": include_alternatives,
     }
-    return _build_displaced_and_alternatives(p, db, vis, emps, u_map, gp, di, **kw_d)
+    disp, alts = _build_displaced_and_alternatives(
+        p, db, vis, emps, u_map, gp, di, **kw_d
+    )
+    return disp, alts, load_impact
 
 
 def preview_goal_patch(
@@ -4171,7 +4476,7 @@ def preview_goal_patch(
     }
     kw_p |= {"is_authorized_global_planner": gp, "exclude_patch_id": ex_id}
     try:
-        pv, raw_diff = commit_gate.preview_patch_with_impact(
+        pv, raw_diff, _, _ = commit_gate.preview_patch_with_impact(
             principal, session, body.goal_id, dec, **kw_p
         )
     except commit_gate.PatchValidationFailed as exc:
@@ -4268,7 +4573,7 @@ def preview_goal_patch_group(
     specs = [decode_group_member_spec(m) for m in body.members]
     eff_now = commit_gate._utc(now) if now is not None else utc_now()
     try:
-        pv, raw_diff = commit_gate.preview_patch_group_with_impact(
+        pv, raw_diff, _, _ = commit_gate.preview_patch_group_with_impact(
             principal,
             session,
             specs,
@@ -5634,7 +5939,18 @@ class PublishPlanInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     rejection_mode: Literal["vacate_one", "all_or_nothing"] = "vacate_one"
     allow_elastic: StrictBool = False
+    elastic_reason: str | None = Field(default=None, max_length=500)
     expected_revision: int | None = Field(default=None, strict=True, ge=1)
+
+    @pydantic.field_validator("elastic_reason")
+    @classmethod
+    def _strip_elastic_reason(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        s = v.strip()
+        if not s:
+            raise ValueError(tr("请填写使用赶工额度的理由"))
+        return s
 
 
 class PublishPlanOut(_Out):
@@ -5912,6 +6228,14 @@ def publish_goal(
             else tr("当前计划存在阻塞问题，暂无法发出")
         )
         raise HTTPException(status_code=422, detail={"code": code, "message": msg})
+    if preview.has_sprint_quota and body.allow_elastic and not body.elastic_reason:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "needs_elastic_reason",
+                "message": tr("使用赶工额度须先填写理由"),
+            },
+        )
     goal.rejection_mode = body.rejection_mode
     for w in works:
         if not w.is_stage and w.draft_spec is not None:
@@ -5920,10 +6244,23 @@ def publish_goal(
     commit_gate._lock_emps(session, oid, {eid for _, eid, _, _, _, _, _ in specs})
     proposer_emp = u_map.get(principal.user_id) if principal.user_id else None
     prop_name = proposer_emp.display_name if proposer_emp else tr("项目负责人")
-    notice = bilingual(
-        "{name} 邀请你参加「{title}」，请在收件箱确认。",
-        name=prop_name,
-        title=goal.title,
+    if body.elastic_reason:
+        notice = bilingual(
+            "{name} 邀请你参加「{title}」，请在收件箱确认。赶工额度理由：{reason}",
+            name=prop_name,
+            title=goal.title,
+            reason=body.elastic_reason,
+        )
+    else:
+        notice = bilingual(
+            "{name} 邀请你参加「{title}」，请在收件箱确认。",
+            name=prop_name,
+            title=goal.title,
+        )
+    patch_note = (
+        f"{goal.title} · {tr('赶工额度理由')}：{body.elastic_reason}"
+        if body.elastic_reason
+        else goal.title
     )
     patch_objs: list[cm.CollabPatch] = []
     patches_in: list[tuple[sc.GraphPatch, bool]] = [
@@ -5936,9 +6273,9 @@ def publish_goal(
                         )
                     ),
                 ),
-                note=goal.title,
+                note=patch_note,
             ),
-            el,
+            el and bool(body.elastic_reason),
         )
         for wid, eid, pct, sd, ed, role, el in specs
     ]
@@ -5976,6 +6313,13 @@ def publish_goal(
             custom_notices=[notice] * len(grp_specs),
             allow_unknown_workload=True,
         )
+    audit_details: dict[str, JsonValue] = {
+        "rejection_mode": body.rejection_mode,
+        "invitation_count": len(patch_objs),
+        "unassigned_count": len(preview.unassigned_works),
+    }
+    if body.elastic_reason:
+        audit_details["elastic_reason"] = body.elastic_reason
     record_audit(
         session,
         org_id=oid,
@@ -5984,11 +6328,7 @@ def publish_goal(
         action="collab.goal_published",
         target_type="collab_goal",
         target_id=str(goal.id),
-        details={
-            "rejection_mode": body.rejection_mode,
-            "invitation_count": len(patch_objs),
-            "unassigned_count": len(preview.unassigned_works),
-        },
+        details=audit_details,
     )
     grp_id = patch_objs[0].patch_group_id if patch_objs else None
     return PublishPlanOut(

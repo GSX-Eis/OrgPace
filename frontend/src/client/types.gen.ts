@@ -548,6 +548,10 @@ export type AuditEventPublic = {
   details: {
     [key: string]: JsonValue
   }
+  /**
+   * Rolled Back
+   */
+  rolled_back?: boolean
 }
 
 /**
@@ -562,6 +566,36 @@ export type AuditEventsPublic = {
    * Count
    */
   count: number
+}
+
+/**
+ * AuditRollbackPublic
+ */
+export type AuditRollbackPublic = {
+  /**
+   * Rollback Event Id
+   */
+  rollback_event_id: string
+  /**
+   * Rolled Back Event Id
+   */
+  rolled_back_event_id: string
+  /**
+   * Source Action
+   */
+  source_action: string
+  /**
+   * Restored
+   */
+  restored: {
+    [key: string]: JsonValue
+  }
+  /**
+   * Previous
+   */
+  previous: {
+    [key: string]: JsonValue
+  }
 }
 
 /**
@@ -6748,6 +6782,56 @@ export type PatchGroupPreviewOut = {
 export type PatchKind = "propose" | "adjust" | "feedback_response" | "cancel"
 
 /**
+ * PatchLoadImpactOut
+ */
+export type PatchLoadImpactOut = {
+  /**
+   * Employee Id
+   */
+  employee_id?: string | null
+  /**
+   * Employee Name
+   */
+  employee_name?: string | null
+  /**
+   * Week Start
+   */
+  week_start: string
+  /**
+   * Before Percent
+   */
+  before_percent?: number | null
+  /**
+   * After Percent
+   */
+  after_percent?: number | null
+  /**
+   * Regular Cap
+   */
+  regular_cap?: number
+  /**
+   * Elastic Cap
+   */
+  elastic_cap?: number
+  /**
+   * Load State
+   */
+  load_state?: "unconfirmed" | "regular" | "elastic" | "over_limit"
+  /**
+   * Exceeds Effective Cap
+   */
+  exceeds_effective_cap?: boolean
+  /**
+   * Exceeds Hard Cap
+   */
+  exceeds_hard_cap?: boolean
+  /**
+   * Is Redacted
+   */
+  is_redacted?: boolean
+}
+
+/**
  * PatchOut
  */
 export type PatchOut = {
@@ -6839,6 +6923,14 @@ export type PatchOut = {
    * Safe Alternatives
    */
   safe_alternatives?: Array<SafeAlternativeOut>
+  /**
+   * Required Approvals
+   */
+  required_approvals?: Array<PatchRequiredApprovalOut>
+  /**
+   * Load Impact
+   */
+  load_impact?: Array<PatchLoadImpactOut>
 }
 
 /**
@@ -6953,6 +7045,33 @@ export type PatchProposeInput = {
    * Allow Elastic
    */
   allow_elastic?: boolean
+}
+
+/**
+ * PatchRequiredApprovalOut
+ */
+export type PatchRequiredApprovalOut = {
+  approval_role: ApprovalRole
+  /**
+   * Subject Employee Id
+   */
+  subject_employee_id?: string | null
+  /**
+   * Subject Employee Name
+   */
+  subject_employee_name?: string | null
+  /**
+   * Decision
+   */
+  decision: "pending" | "approved" | "rejected" | "not_reached"
+  /**
+   * Reason
+   */
+  reason?: string | null
+  /**
+   * Is Redacted
+   */
+  is_redacted?: boolean
 }
 
 /**
@@ -7571,6 +7690,28 @@ export type PlanStuckAlertOut = {
    * Message
    */
   message: string
+}
+
+/**
+ * PolicyImpactPublic
+ */
+export type PolicyImpactPublic = {
+  /**
+   * Active Employees Count
+   */
+  active_employees_count: number
+  /**
+   * Department Count
+   */
+  department_count: number
+  /**
+   * Department Depth
+   */
+  department_depth: number
+  /**
+   * Active Projects Count
+   */
+  active_projects_count: number
 }
 
 /**
@@ -8299,6 +8440,10 @@ export type PublishPlanInput = {
    * Allow Elastic
    */
   allow_elastic?: boolean
+  /**
+   * Elastic Reason
+   */
+  elastic_reason?: string | null
   /**
    * Expected Revision
    */
@@ -14944,6 +15089,38 @@ export type adminGetOverviewResponses = {
 export type adminGetOverviewResponse =
   adminGetOverviewResponses[keyof adminGetOverviewResponses]
 
+export type adminGetPolicyImpactData = {
+  body?: never
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/admin/policy-impact"
+}
+
+export type adminGetPolicyImpactErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type adminGetPolicyImpactError =
+  adminGetPolicyImpactErrors[keyof adminGetPolicyImpactErrors]
+
+export type adminGetPolicyImpactResponses = {
+  /**
+   * Successful Response
+   */
+  200: PolicyImpactPublic
+}
+
+export type adminGetPolicyImpactResponse =
+  adminGetPolicyImpactResponses[keyof adminGetPolicyImpactResponses]
+
 export type reviewDelegationsReadDelegationsData = {
   body?: never
   path: {
@@ -20125,6 +20302,42 @@ export type auditReadAuditEventsResponses = {
 
 export type auditReadAuditEventsResponse =
   auditReadAuditEventsResponses[keyof auditReadAuditEventsResponses]
+
+export type auditRollbackAuditEventData = {
+  body?: never
+  path: {
+    /**
+     * Event Id
+     */
+    event_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/audit-events/{event_id}/rollback"
+}
+
+export type auditRollbackAuditEventErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type auditRollbackAuditEventError =
+  auditRollbackAuditEventErrors[keyof auditRollbackAuditEventErrors]
+
+export type auditRollbackAuditEventResponses = {
+  /**
+   * Successful Response
+   */
+  200: AuditRollbackPublic
+}
+
+export type auditRollbackAuditEventResponse =
+  auditRollbackAuditEventResponses[keyof auditRollbackAuditEventResponses]
 
 export type rolesReadRolesData = {
   body?: never

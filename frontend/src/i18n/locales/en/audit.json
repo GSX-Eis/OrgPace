@@ -63,6 +63,7 @@
     "access_token_revoked": "Revoke personal token",
     "mcp_setting_updated": "Update external AI tool settings",
     "approval_policy_saved": "Save approval rules",
+    "policy_rolled_back": "Rollback enterprise policy change",
     "review_delegation_created": "Create review delegation",
     "review_delegation_revoked": "Revoke review delegation",
     "change_request_policy_published": "Published by approval policy",
@@ -249,5 +250,29 @@
     "recentLimit": "Latest 20",
     "cardAriaLabel": "Change history",
     "cardTitle": "Change History"
+  },
+  "writeGate": {
+    "ariaLabel": "Enterprise policy change confirmation",
+    "title": "High-impact enterprise policy change · Confirmation required",
+    "loadingImpact": "Calculating organization-wide impact...",
+    "impactUnavailable": "Live impact counts unavailable; explicit confirmation is still required.",
+    "impactEmployees": "{{count}} active employees",
+    "impactDepartments": "{{count}} departments ({{depth}} levels)",
+    "impactProjects": "{{count}} active projects",
+    "diffHeading": "Planned rule changes",
+    "confirmLabel": "I acknowledge this enterprise policy change affects {{employees}} employees and {{departments}} departments, and confirm saving.",
+    "confirmLabelFallback": "I acknowledge this enterprise policy change applies organization-wide, and confirm saving.",
+    "rollbackNotice": "Within 24 hours of taking effect, you can roll back and restore the previous version in Admin → Audit Logs."
+  },
+  "rollback": {
+    "heading": "24-hour policy rollback",
+    "triggerButton": "Roll back this change (within 24h)",
+    "confirmPrompt": "Roll back this enterprise policy change and restore the previous snapshot? A new rollback audit record will be appended.",
+    "confirmButton": "Confirm rollback",
+    "cancelButton": "Cancel",
+    "rollingBack": "Rolling back...",
+    "success": "Policy change rolled back and previous rules restored.",
+    "alreadyRolledBack": "This policy change has already been rolled back.",
+    "expired": "The 24-hour rollback window has expired."
   }
 }

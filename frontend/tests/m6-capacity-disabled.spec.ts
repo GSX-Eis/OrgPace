@@ -112,6 +112,7 @@ for (const trigger of ["focus", "operation", "query"] as const) {
       ).toBeLessThanOrEqual(375)
       await form.getByRole("checkbox", { name: "启用规划与负荷功能" }).check()
       await expect(summary).toContainText("已关闭")
+      await form.getByTestId("policy-write-gate-confirm").check()
       await form.getByRole("button", { name: "保存设置" }).click()
       await expect(summary).toContainText("已启用")
       failCollabRead = false
@@ -122,6 +123,7 @@ for (const trigger of ["focus", "operation", "query"] as const) {
       await page.getByRole("option", { name: /开放透明/ }).click()
       await collabForm.getByLabel("协作确认方式").click()
       await page.getByRole("option", { name: /员工本人直签/ }).click()
+      await collabForm.getByTestId("policy-write-gate-confirm").check()
       await collabForm.getByRole("button", { name: "保存协作策略" }).click()
       await expect(collabForm.getByRole("status")).toContainText(
         "协作策略已保存",
@@ -130,6 +132,7 @@ for (const trigger of ["focus", "operation", "query"] as const) {
       await expect(summary).toContainText("开放透明")
       await expect(summary).toContainText("员工本人直签")
       await form.getByLabel("员工默认建议分配上限（配额 %）").fill("75")
+      await form.getByTestId("policy-write-gate-confirm").check()
       await form.getByRole("button", { name: "保存设置" }).click()
       await expect(form.getByRole("status")).toContainText(
         "负荷与需求规则已保存",
@@ -152,9 +155,7 @@ for (const trigger of ["focus", "operation", "query"] as const) {
       { token, orgId: admin.org_id },
     )
     await page.goto("/capacity")
-    const menu = page
-      .getByTestId("app-rail")
-      .getByRole("link", { name: "日常工作台", exact: true })
+    const menu = page.getByRole("link", { name: "项目", exact: true })
     await expect(menu).toBeVisible()
     const adjustment = page.getByRole("dialog", { name: "申请调整" })
     const openAdjustment = async () => {
@@ -186,7 +187,7 @@ for (const trigger of ["focus", "operation", "query"] as const) {
       await openAdjustment()
     }
     if (trigger === "query")
-      await page.getByRole("link", { name: "个人设置", exact: true }).click()
+      await page.getByRole("link", { name: /^收件箱/ }).click()
     await setEnabled(false)
     if (trigger === "focus") {
       await page.evaluate(() =>
@@ -243,10 +244,6 @@ for (const trigger of ["focus", "operation", "query"] as const) {
       await menu.click()
     }
     await expect(menu).toBeVisible()
-    await page
-      .getByTestId("app-rail")
-      .getByRole("link", { name: /^我的(?: \d+)?$/ })
-      .click()
     await page.getByRole("link", { name: "我的负荷", exact: true }).click()
     await openAdjustment()
   })

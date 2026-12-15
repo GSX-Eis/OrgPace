@@ -183,7 +183,7 @@ def test_overlap_cannot_read_employee_in_another_tenant(
         cards,
         "draft_update_request",
         {"items": [payload()]},
-    ) == {"error": "未找到该员工或你没有权限查看"}
+    ) == {"error": "未找到该员工"}
     assert cards == [] and session.request_ids == []
 
 

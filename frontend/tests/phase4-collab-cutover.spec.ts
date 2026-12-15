@@ -144,6 +144,7 @@ test("NERE-2530 golden flow 2: active stuck delay confirm + ScheduleOverview dra
       await api("POST", `/collab/goals/${g.id}/publish`, managerToken, {
         rejection_mode: "vacate_one",
         allow_elastic: true,
+        elastic_reason: "Milestone delivery",
         expected_revision: upd.revision,
       })
     }

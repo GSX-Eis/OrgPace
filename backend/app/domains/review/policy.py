@@ -2,12 +2,13 @@ from datetime import datetime
 from uuid import UUID
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool
 from sqlmodel import Session, col, select
 
 from app.authz.deps import OrgAdminRequired
 from app.authz.principal import Principal
 from app.domains.audit.models import ActorKind
+from app.domains.audit.rollback import register_policy_restorer
 from app.domains.audit.service import record_audit
 from app.domains.base import utc_now
 from app.domains.capability.models import CapabilityDefinition
@@ -139,17 +140,34 @@ def policy_view(session: Session, org_id: UUID) -> PolicyView:
 
 
 def save_policy(
-    session: Session, principal: Principal, body: PolicyInput, *, commit: bool = True
+    session: Session,
+    principal: Principal,
+    body: PolicyInput,
+    *,
+    commit: bool = True,
+    allow_historical_categories: bool = False,
 ) -> PolicyView:
     if not principal.is_org_admin or principal.user_id is None:
         raise OrgAdminRequired()
     lock_org(session, principal.org_id)
     old = policy_view(session, principal.org_id)
-    if (body.category_overrides.keys() | body.no_approval_category_overrides.keys()) - (
+    allowed = (
         set(old.categories)
         | old.current.category_overrides.keys()
         | old.current.no_approval_category_overrides.keys()
-    ):
+    )
+    if allow_historical_categories:
+        allowed |= {
+            cat
+            for ver in old.history
+            for cat in (
+                ver.category_overrides.keys()
+                | ver.no_approval_category_overrides.keys()
+            )
+        }
+    if (
+        body.category_overrides.keys() | body.no_approval_category_overrides.keys()
+    ) - allowed:
         raise InvalidPolicy()
     row = ApprovalPolicy(
         org_id=principal.org_id,
@@ -286,3 +304,20 @@ def publish_no_approval(
     )
     notify(session, request, InboxKind.DECIDED, message, message_en=message_en)
     return version
+
+
+def _restore_approval_policy(
+    session: Session, principal: Principal, before: dict[str, JsonValue]
+) -> tuple[dict[str, JsonValue], dict[str, JsonValue]]:
+    fields = set(PolicyInput.model_fields)
+    previous = read_policy(session, principal.org_id).model_dump(
+        mode="json", include=fields
+    )
+    target = PolicyInput.model_validate({k: before[k] for k in fields if k in before})
+    save_policy(
+        session, principal, target, commit=False, allow_historical_categories=True
+    )
+    return previous, target.model_dump(mode="json")
+
+
+register_policy_restorer("approval_policy.saved", _restore_approval_policy)

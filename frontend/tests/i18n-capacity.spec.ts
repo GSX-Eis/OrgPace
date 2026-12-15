@@ -264,6 +264,10 @@ test("capacity settings, forecast policies, team workload, my workload, legacy t
   await expect(settingsForm).toContainText("Reserved elastic buffer: 20%")
   await expect(
     settingsForm.getByRole("button", { name: "Save settings", exact: true }),
+  ).toBeDisabled()
+  await settingsForm.getByTestId("policy-write-gate-confirm").check()
+  await expect(
+    settingsForm.getByRole("button", { name: "Save settings", exact: true }),
   ).toBeEnabled()
   await settingsForm
     .getByRole("button", { name: "Save settings", exact: true })
@@ -381,6 +385,7 @@ test("capacity settings, forecast policies, team workload, my workload, legacy t
   await expect(editDrawer).toBeHidden()
   await expect(gantt).toContainText("50%")
 
+  await page.getByRole("button", { name: "Select all eligible" }).click()
   await page.getByRole("button", { name: "Carry Over", exact: true }).click()
   const carryDialog = page.getByRole("dialog", {
     name: "Carry Over Previous Configuration",

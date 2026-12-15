@@ -1,5 +1,6 @@
-import { createFileRoute, Navigate } from "@tanstack/react-router"
+import { createFileRoute } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
+import { AdminPermissionBoundary } from "@/components/Admin/AdminTabs"
 import { OnboardingLaunchpad } from "@/components/Onboarding/OnboardingLaunchpad"
 import { OrgState } from "@/components/Profile/OrgState"
 import { useOrg } from "@/hooks/useOrg"
@@ -17,7 +18,7 @@ function OnboardingPage() {
   const { org, roles, isPending } = useOrg()
   if (isPending) return <p role="status">{t("common.status.loading")}</p>
   if (!org) return <OrgState />
-  if (!roles.includes("org_admin")) return <Navigate to="/" replace />
+  if (!roles.includes("org_admin")) return <AdminPermissionBoundary />
   return (
     <OnboardingLaunchpad
       orgId={org.id}

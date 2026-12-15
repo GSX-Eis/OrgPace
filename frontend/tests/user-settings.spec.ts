@@ -159,7 +159,9 @@ test.describe("employee settings", () => {
       page,
     }) => {
       await logInUser(page, email, process.env.DEMO_USER_PASSWORD!)
-      await page.getByRole("link", { name: "我的画像", exact: true }).click()
+      await page
+        .getByRole("link", { name: "我的能力画像", exact: true })
+        .click()
       await page.getByRole("tab", { name: "档案", exact: true }).click()
       const fields = page.getByRole("region", { name: "员工信息" })
       for (const label of ["部门", "职位", "在职状态", "直属上级"])

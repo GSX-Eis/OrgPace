@@ -5,7 +5,8 @@ from pydantic import AwareDatetime
 
 from app.api.deps import SessionDep
 from app.authz.deps import OrgAdminDep
-from app.domains.audit.schemas import AuditEventsPublic
+from app.domains.audit.rollback import rollback_policy_event
+from app.domains.audit.schemas import AuditEventsPublic, AuditRollbackPublic
 from app.domains.audit.service import list_events
 from app.domains.capability.templates import template_names
 from app.domains.org.service import visible_employee
@@ -43,3 +44,12 @@ def read_audit_events(
         employee_id=employee_id,
         template_names=template_names(),
     )
+
+
+@router.post("/{event_id}/rollback", response_model=AuditRollbackPublic)
+def rollback_audit_event(
+    event_id: UUID,
+    session: SessionDep,
+    principal: OrgAdminDep,
+) -> AuditRollbackPublic:
+    return rollback_policy_event(session, principal, event_id)

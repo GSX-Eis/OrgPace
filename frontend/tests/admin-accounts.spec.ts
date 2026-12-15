@@ -17,7 +17,7 @@ test("account filtering, issuance, regeneration guard and atomic conflict", asyn
     process.env.DEMO_USER_PASSWORD!,
   )
   await expect(page).toHaveURL("/onboarding")
-  await page.getByRole("link", { name: "日常工作台", exact: true }).click()
+  await page.getByTestId("exit-admin-space").click()
   await page.getByRole("link", { name: "员工", exact: true }).click()
   const rows = page.getByRole("row")
   const row = (name: string) =>

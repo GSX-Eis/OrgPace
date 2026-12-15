@@ -309,7 +309,7 @@ const make = (m, rest = "pending", extra = {}) => ({
 mock.module("react", () => ({ ...R, useId: () => "id", useState: (x) => { const i = si++; if (!(i in st)) st[i] = typeof x === "function" ? x() : x; return [st[i], (v) => { st[i] = typeof v === "function" ? v(st[i]) : v; }]; } }));
 const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
-mock.module("@tanstack/react-router", () => ({ createFileRoute: () => (o) => ({ options: o }), Navigate: ({ to }) => R.createElement("div", { "data-redirect": to }), Link: ({ children, to, ...p }) => R.createElement("a", { href: to, ...p }, children), useLocation: () => ({ pathname: "/collab", search: {} }), useNavigate: () => async () => {} }));
+mock.module("@tanstack/react-router", () => ({ createFileRoute: () => (o) => ({ options: o }), Navigate: ({ to }) => R.createElement("div", { "data-redirect": to }), Link: ({ children, to, ...p }) => R.createElement("a", { href: to, ...p }, children), useLocation: () => ({ pathname: "/onboarding", search: {} }), useNavigate: () => async () => {} }));
 mock.module("@tanstack/react-query", () => ({ ...RQ, useQueryClient: () => ({ setQueryData: () => {}, invalidateQueries: async () => {} }), useMutation: (o) => ({ isPending: false, error: null, variables: undefined, mutate: (a) => { o?.onMutate?.(a); return Promise.resolve(o?.mutationFn?.(a)).then((d) => o?.onSuccess?.(d, a), () => {}); } }), useQuery: (o) => o.queryKey[0] === "admin-assistant-availability" ? avail : { isPending: false, isError: false, data: o.queryKey[0] === "setup" ? sd : { enabled: true }, refetch: async () => ({ data: sd }) } }));
 mock.module("@/client", () => ({ ...clientMod, ModelSettingService: { settingTestModelSetting: async () => ({ data: testResult }) }, SetupService: { completeStep: async ({ path: p }) => { if (p.key === "model") modelCompleteCalls++; return { data: make("completed") }; }, skipStep: async () => ({ data: make("skipped") }) } }));
 mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ org: { id: "o1", name: "星澜科技", employee_fields: [] }, roles, employeeId: "e1", memberships: [], isPending: false }) }));
@@ -327,15 +327,14 @@ const { MilestoneModelCard } = await import("./src/components/Onboarding/Milesto
 const { Route: OnboardingRoute } = await import("./src/routes/_layout/onboarding.tsx");
 const OnboardingPage = OnboardingRoute.options.component;
 const { useWorkspaceNavigation } = await import("./src/components/Sidebar/SpacePanel.tsx");
-const { Main } = await import("./src/components/Sidebar/Main.tsx");
 const find = (n, p) => (!n || typeof n !== "object") ? null : Array.isArray(n) ? n.reduce((a, c) => a ?? find(c, p), null) : p(n) ? n : find(n.props?.children, p);
 sd = make("completed", "skipped", { completed: true, all_milestones_completed: false });
-for (const nr of [["employee"], ["dept_manager"]]) { roles = nr; equal(useWorkspaceNavigation().destinations.onboarding, undefined); equal(r(OnboardingPage()).includes('data-redirect="/"'), true); }
+for (const nr of [["employee"], ["dept_manager"]]) { roles = nr; equal(useWorkspaceNavigation().adminEntry, undefined); equal(r(OnboardingPage()).includes('data-testid="admin-permission-boundary"'), true); }
 roles = ["org_admin"]; equal(r(OnboardingPage()).includes("欢迎配置「星澜科技」"), true);
-const navInc = useWorkspaceNavigation(); equal(navInc.destinations.onboarding?.dot, true);
-equal(r(Main({ space: "onboarding", active: "collab", ...navInc.destinations.onboarding })).includes("onboarding-progress-dot"), true);
+const navInc = useWorkspaceNavigation(); equal(navInc.space, "admin");
+equal(navInc.groups.flatMap((g) => g.items).find((i) => i.to === "/onboarding")?.dot, true);
 sd = make("completed", "completed", { completed: true, all_milestones_completed: true });
-equal(r(Main({ space: "onboarding", active: "collab", ...useWorkspaceNavigation().destinations.onboarding })).includes("onboarding-progress-dot"), false);
+equal(useWorkspaceNavigation().groups.flatMap((g) => g.items).find((i) => i.to === "/onboarding")?.dot, false);
 st = []; si = 0; sd = make("pending"); const h2 = r(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }));
 equal(h2.includes("已完成 0 / 4") && h2.includes("MODEL_FORM") && !h2.includes("ONBOARDING_COPILOT"), true);
 si = 0; equal(find(OnboardingLaunchpad({ orgId: "o1", orgName: "星澜科技" }), (e) => e.props?.children === i18n.t("setup.onboarding.launchpad.enterWorkspaceSkipRest")).props.disabled, true);

@@ -90,6 +90,9 @@ import type {
   adminGetOverviewData,
   adminGetOverviewErrors,
   adminGetOverviewResponses,
+  adminGetPolicyImpactData,
+  adminGetPolicyImpactErrors,
+  adminGetPolicyImpactResponses,
   appealsCreateAppealData,
   appealsCreateAppealErrors,
   appealsCreateAppealResponses,
@@ -111,6 +114,9 @@ import type {
   auditReadAuditEventsData,
   auditReadAuditEventsErrors,
   auditReadAuditEventsResponses,
+  auditRollbackAuditEventData,
+  auditRollbackAuditEventErrors,
+  auditRollbackAuditEventResponses,
   botActData,
   botActErrors,
   botActResponses,
@@ -2396,6 +2402,24 @@ export class AdminService {
       responseType: "json",
       security: [{ scheme: "bearer", type: "http" }],
       url: "/api/v1/orgs/{org_id}/admin/overview",
+      ...options,
+    })
+  }
+
+  /**
+   * Get Policy Impact
+   */
+  public static getPolicyImpact<ThrowOnError extends boolean = true>(
+    options: Options<adminGetPolicyImpactData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      adminGetPolicyImpactResponses,
+      adminGetPolicyImpactErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/admin/policy-impact",
       ...options,
     })
   }
@@ -5225,6 +5249,24 @@ export class AuditService {
       responseType: "json",
       security: [{ scheme: "bearer", type: "http" }],
       url: "/api/v1/orgs/{org_id}/audit-events",
+      ...options,
+    })
+  }
+
+  /**
+   * Rollback Audit Event
+   */
+  public static rollbackAuditEvent<ThrowOnError extends boolean = true>(
+    options: Options<auditRollbackAuditEventData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      auditRollbackAuditEventResponses,
+      auditRollbackAuditEventErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/audit-events/{event_id}/rollback",
       ...options,
     })
   }

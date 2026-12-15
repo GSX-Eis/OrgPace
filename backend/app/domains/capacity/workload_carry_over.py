@@ -1,6 +1,7 @@
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
+from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -28,6 +29,7 @@ from app.domains.capacity.schemas import (
     CarryOverBatchItemPublic,
     CarryOverBatchPublic,
     CarryOverCommitInput,
+    CarryOverCommitItem,
     CarryOverPlanItem,
     CarryOverPreview,
     CarryOverRevertPreview,
@@ -325,6 +327,48 @@ def preview_carry_over_revert(
     )
 
 
+def _guard_target_weeks(
+    session: Session, org_id: UUID, items: list[CarryOverCommitItem]
+) -> None:
+    """Re-check live target-week load in the commit transaction (stale previews)."""
+    start = min(item.week_start for item in items)
+    num_weeks = (max(item.week_start for item in items) - start).days // 7 + 1
+    live = calendar.loads(
+        session, org_id, [item.employee_id for item in items], start, num_weeks
+    )
+    by_key = {(emp, w.week_start): w for emp, weeks in live.items() for w in weeks}
+    violations: list[dict[str, Any]] = []
+    held = False
+    for item in items:
+        wl = by_key.get((item.employee_id, item.week_start))
+        platform = wl.platform_percent if wl is not None else 0
+        capacity = wl.capacity_percent if wl is not None else 100
+        total = item.other_percent + platform
+        if item.other_percent > 100 or total > min(100, capacity):
+            violations.append(
+                {
+                    "employee_id": str(item.employee_id),
+                    "week_start": item.week_start.isoformat(),
+                    "other_percent": item.other_percent,
+                    "platform_percent": platform,
+                    "total_percent": total,
+                    "capacity_percent": capacity,
+                }
+            )
+        held = held or (wl is not None and (wl.hold_percent > 0 or bool(wl.holds)))
+    if violations:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "over_capacity",
+                "message": tr("周总负荷不能超过 100% 或当周可用上限"),
+                "violations": violations,
+            },
+        )
+    if held:
+        raise HTTPException(409, "目标周存在待确认预占冲突，请刷新后重试")
+
+
 def commit_carry_over(
     principal: Principal,
     session: Session,
@@ -364,6 +408,7 @@ def commit_carry_over(
             or expected.other_percent != item.other_percent
         ):
             raise HTTPException(409, "部分周次已被确认或变更，请刷新后重试")
+    _guard_target_weeks(session, principal.org_id, body.items)
     batch = CapacityCarryOver(
         org_id=principal.org_id,
         created_by_user_id=principal.user_id,

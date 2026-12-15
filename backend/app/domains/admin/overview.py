@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 from typing import Literal
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
@@ -11,10 +12,12 @@ from app.domains.base import utc_now
 from app.domains.capability.models import CapabilityProposal, ProposalStatus
 from app.domains.change_request.handover import hand_over
 from app.domains.change_request.models import ProfileChangeRequest, RequestStatus
+from app.domains.collab.models import CollabGoal, GoalStatus
 from app.domains.drafting.service import read_progress
 from app.domains.drafting.settings import read_settings
 from app.domains.im.models import ImNotification, ImSetting
 from app.domains.model.models import ModelSetting
+from app.domains.org.models import Department, Employee, EmploymentStatus
 from app.domains.org.timezone import read_timezone
 from app.domains.review.appeal import list_disputes
 from app.domains.setup.wizard import read_setup
@@ -68,6 +71,65 @@ class AdminTodo(BaseModel):
 class AdminOverviewPublic(BaseModel):
     status_cards: list[StatusCard]
     todos: list[AdminTodo]
+
+
+class PolicyImpactPublic(BaseModel):
+    active_employees_count: int = Field(ge=0)
+    department_count: int = Field(ge=0)
+    department_depth: int = Field(ge=0)
+    active_projects_count: int = Field(ge=0)
+
+
+def _department_tree_depth(rows: list[tuple[UUID, UUID | None]]) -> int:
+    parents = dict(rows)
+    depths: dict[UUID, int] = {}
+    for dept_id in parents:
+        path: list[UUID] = []
+        curr: UUID | None = dept_id
+        seen: set[UUID] = set()
+        while (
+            curr is not None
+            and curr in parents
+            and curr not in seen
+            and curr not in depths
+        ):
+            seen.add(curr)
+            path.append(curr)
+            curr = parents[curr]
+        base = depths.get(curr, 0) if curr is not None else 0
+        for idx, node in enumerate(reversed(path), start=1):
+            depths[node] = base + idx
+    return max(depths.values(), default=0)
+
+
+def read_policy_impact(session: Session, principal: Principal) -> PolicyImpactPublic:
+    org_id = principal.org_id
+    employees = session.exec(
+        select(func.count())
+        .select_from(Employee)
+        .where(
+            Employee.org_id == org_id,
+            Employee.employment_status == EmploymentStatus.ACTIVE,
+        )
+    ).one()
+    dept_rows = list(
+        session.exec(
+            select(Department.id, Department.parent_department_id).where(
+                Department.org_id == org_id
+            )
+        ).all()
+    )
+    projects = session.exec(
+        select(func.count())
+        .select_from(CollabGoal)
+        .where(CollabGoal.org_id == org_id, CollabGoal.status == GoalStatus.ACTIVE)
+    ).one()
+    return PolicyImpactPublic(
+        active_employees_count=employees,
+        department_count=len(dept_rows),
+        department_depth=_department_tree_depth(dept_rows),
+        active_projects_count=projects,
+    )
 
 
 def build_overview(session: Session, principal: Principal) -> AdminOverviewPublic:
