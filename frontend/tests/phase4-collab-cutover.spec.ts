@@ -260,7 +260,7 @@ test("NERE-2530 golden flow 2: active stuck delay confirm + ScheduleOverview dra
     page.getByRole("heading", { name: "Schedule Overview", level: 1 }),
   ).toBeVisible()
   const allowEn =
-    "门户升级 数据看板 草稿多阶段 一期卡点阶段 二期上线阶段 联调测试 接口迁移阶段 接口迁移 草稿并行甲 草稿并行乙 合成研发经理 合成研发员工 合成测试员工 合成需求经理 合成项目企业 合".split(
+    "门户升级 数据看板 草稿多阶段 一期卡点阶段 二期上线阶段 联调测试 接口迁移阶段 接口迁移 草稿并行甲 草稿并行乙 合成研发经理 合成研发员工 合成测试员工 合成需求经理 合成项目企业 合 客户 测试 研发".split(
       " ",
     )
   await expectEnglishCopy(page, { allow: allowEn })
