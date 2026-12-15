@@ -18,6 +18,7 @@ steps:
   - {"type":"apply"}
   - {"type":"again"}
   - {"type":"undo"}
+  - {"type":"again"}
 expect: {"services":[{"function":"get_update_settings","args":{},"value":{"reminder_schedule":"quarterly"}},{"function":"get_approval_policy","args":{},"value":{"current":{"require_manager":true}}}]}
 fake_model:
   - {"calls":[{"name":"propose_changes","args":{"items":[{"function":"update_update_settings","args":{"reminder_schedule":"yearly"}}]}}]}
