@@ -84,10 +84,11 @@ function assignStageLanes(stages: readonly ScheduleStageOut[]) {
 }
 
 function resolveCellLoadState(cell: PersonWeekLoad): WorkloadRingState {
-  return (
-    cell.load_state ??
-    resolveWorkloadRingState(cell.total_load_percent, cell.is_insufficient_data)
-  )
+  // The backend enum judges against each person's available cap, so a confirmed
+  // 100% can come back as over_limit. The ring always judges the absolute 100%.
+  if (cell.load_state === "unconfirmed" || cell.is_insufficient_data)
+    return "unconfirmed"
+  return resolveWorkloadRingState(cell.total_load_percent)
 }
 
 export function ScheduleOverview({
@@ -738,6 +739,12 @@ export function ScheduleOverview({
                                         <td
                                           key={wk}
                                           className="p-1 text-center"
+                                          title={
+                                            cell?.is_overloaded &&
+                                            cell.total_load_percent <= 100
+                                              ? tt("scheduleOverCapHint")
+                                              : undefined
+                                          }
                                         >
                                           {cell ? (
                                             <WorkloadRingBadge

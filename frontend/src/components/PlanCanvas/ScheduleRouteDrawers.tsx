@@ -251,12 +251,11 @@ export function DraftGroupDrawer({
   const { t } = useTranslation()
   const tt = (k: string, p?: Record<string, unknown>) =>
     p ? t(`collab.planCanvas.${k}`, p) : t(`collab.planCanvas.${k}`)
-  const [confirmedCard, setConfirmedCard] = useState<string | null>(null)
+  const [confirmedKey, setConfirmedKey] = useState<string | null>(null)
   const [selectedAlt, setSelectedAlt] = useState<{
     cardId: string
     label: string
   } | null>(null)
-  const confirmed = confirmedCard === draftCardId
   const activeAltLabel =
     selectedAlt?.cardId === draftCardId ? selectedAlt.label : null
   const path = { org_id: orgId, card_id: draftCardId }
@@ -293,6 +292,9 @@ export function DraftGroupDrawer({
     },
   })
   const pv = pq.data
+  // Bind the confirmation to this exact preview so a refreshed preview must be re-reviewed.
+  const confirmKey = `${draftCardId}:${pv?.graph_fingerprint ?? ""}`
+  const confirmed = confirmedKey === confirmKey
   const displacedCritical = useMemo(
     () =>
       (pv?.displaced_projects ?? []).filter(
@@ -503,7 +505,7 @@ export function DraftGroupDrawer({
                     data-testid="draft-confirm-checkbox"
                     checked={confirmed}
                     onChange={(e) =>
-                      setConfirmedCard(e.target.checked ? draftCardId : null)
+                      setConfirmedKey(e.target.checked ? confirmKey : null)
                     }
                     className="mt-0.5"
                   />

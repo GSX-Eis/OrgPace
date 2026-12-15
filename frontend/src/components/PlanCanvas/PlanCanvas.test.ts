@@ -743,6 +743,13 @@ for (const [load, regular, elastic, expected] of [
   const cell = markup.match(new RegExp('data-load-state="([^"]+)"[\\\\s\\\\S]{0,700}?>' + load + "%<"));
   equal(cell?.[1], expected, "load " + load);
 }
+// NERE-2695 B1: a confirmed 100% stays elastic even when the backend enum judged it against a lower personal cap
+for (const [pct, cap, expected] of [[100, 80, "elastic"], [105, 100, "over_limit"]]) {
+  Object.assign(loadData.person_weeks[3], { total_load_percent: pct, elastic_cap_percent: cap, is_overloaded: true, load_state: "over_limit" });
+  const m = renderToStaticMarkup(renderOv()).match(new RegExp('data-load-state="([^"]+)"[\\\\s\\\\S]{0,700}?>' + pct + "%<"));
+  equal(m?.[1], expected, "B1 " + pct);
+}
+delete loadData.person_weeks[3].load_state;
 loadData.person_department_paths = { p1: ["研发中心", "研发一部"], p2: ["研发中心", "研发二部"], p3: ["研发中心", "研发二部"], p4: ["研发中心", "研发二部"] };
 loadData.redacted_department_summaries = [{ department_id: "d-qa", department_name: "测试部", department_path: ["质量中心", "测试部"], employee_count: 50, load_min_percent: 40, load_max_percent: 65, available_borrow_count: 4, manager_approval_required: true }];
 const grpTree = renderOv(), grpHtml = renderToStaticMarkup(grpTree);
@@ -776,6 +783,16 @@ byId(dTree, "draft-confirm-checkbox").props.onChange({ target: { checked: true }
 const dCheckedTree = renderOv({ draftCardId: "card-group" });
 equal(byId(dCheckedTree, "schedule-draft-submit-btn").props.disabled, false);
 await byId(dCheckedTree, "schedule-draft-submit-btn").props.onClick();
+// NERE-2695 B4: confirmation is bound to the previewed fingerprint
+const prevDraftPreview = draftPreviewData;
+draftPreviewData = { ...draftPreviewData, graph_fingerprint: "fp-1" };
+byId(renderOv({ draftCardId: "card-group" }), "draft-confirm-checkbox").props.onChange({ target: { checked: true } });
+equal(byId(renderOv({ draftCardId: "card-group" }), "draft-confirm-checkbox").props.checked, true);
+draftPreviewData = { ...draftPreviewData, graph_fingerprint: "fp-2", soft_risks: [{ code: "elastic_quota_used", person_id: "p2", week_start: "2026-12-21", message: "Elastic", details: { total_load: 85, regular_cap: 70, elastic_cap: 100 } }] };
+const dStaleTree = renderOv({ draftCardId: "card-group" });
+equal(byId(dStaleTree, "draft-confirm-checkbox").props.checked, false);
+equal(byId(dStaleTree, "schedule-draft-submit-btn").props.disabled, true);
+draftPreviewData = prevDraftPreview;
 equal(calls.submitDraft.includes("card-group"), true);
 draftPreviewData = { ...draftPreviewData, hard_findings: [{ code: "over_capacity", severity: "error", message: "over 100%", person_id: "p2", week_start: "2026-12-21", details: { person_name: "郑岚", before_percent: 80, after_percent: 110, load_state: "over_limit" } }], displaced_projects: [{ goal_id: "g-crit", project_name: "账单结算 v2", is_critical_path: true, delay_workdays: 5, goal_owner_name: "周总", goal_owner_approval_missing: true }] };
 const dBlkTree = renderOv({ draftCardId: "card-group" });

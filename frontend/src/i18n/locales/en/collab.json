@@ -345,6 +345,7 @@
     "scheduleRedactedDeptSuffix": "Privacy locked",
     "scheduleRedactedRange": "Range {{min}}%–{{max}}%",
     "scheduleRedactedBorrowCount": "{{count}} borrowable (dual approval)",
+    "scheduleOverCapHint": "Above this employee's available limit this week. Check leave or other commitments.",
     "scheduleRedactedLockedNotice": "External departments stay privacy locked under department-scoped visibility and cannot be expanded.",
     "scheduleBorrowBtn": "Request cross-dept borrow",
     "scheduleBorrowDialogTitle": "Cross-dept borrow · {{dept}}",

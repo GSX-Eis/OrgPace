@@ -345,6 +345,7 @@
     "scheduleRedactedDeptSuffix": "隐私锁定",
     "scheduleRedactedRange": "区间 {{min}}%–{{max}}%",
     "scheduleRedactedBorrowCount": "可借调 {{count}} 人（双签审批）",
+    "scheduleOverCapHint": "超出本人当周可用上限，请核对请假或其他占用。",
     "scheduleRedactedLockedNotice": "外部部门按部门隔离规则保持隐私锁定，不可展开个体明细。",
     "scheduleBorrowBtn": "发起跨部门借调",
     "scheduleBorrowDialogTitle": "发起跨部门借调 · {{dept}}",
