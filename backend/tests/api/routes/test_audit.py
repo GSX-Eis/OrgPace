@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import date, timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -460,13 +460,17 @@ def test_policy_impact_real_counts_and_authz(
             CollabGoal(
                 org_id=orgs[0].id,
                 title="活跃协作项目",
-                created_by_user_id=users[0].id,
+                owner_user_id=users[0].id,
+                target_start=date(2026, 1, 1),
+                target_end=date(2026, 6, 30),
                 status=GoalStatus.ACTIVE,
             ),
             CollabGoal(
                 org_id=orgs[0].id,
                 title="草稿协作项目",
-                created_by_user_id=users[0].id,
+                owner_user_id=users[0].id,
+                target_start=date(2026, 1, 1),
+                target_end=date(2026, 6, 30),
                 status=GoalStatus.DRAFT,
             ),
         ]
