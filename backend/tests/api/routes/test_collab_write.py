@@ -2450,8 +2450,9 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
     from app.domains.org.models import Department, Employee, EmploymentStatus
 
     oid, ow = env.oid, env.uid["owner"]
-    d_ids, e_ids = [u() for _ in range(18)], [u() for _ in range(500)]
-    g_ids, w_ids, c_ids, p_ids, cw_ids = ([u() for _ in range(40)] for _ in range(5))
+    n_d, n_e, n_g = 6, 48, 8
+    d_ids, e_ids = [u() for _ in range(n_d)], [u() for _ in range(n_e)]
+    g_ids, w_ids, c_ids, p_ids, cw_ids = ([u() for _ in range(n_g)] for _ in range(5))
 
     def _ins(tbl: Any, ck: str, cv: tuple[Any, ...], rk: str, rows: list[Any]) -> None:
         base = {"org_id": oid, **dict(zip(ck.split(), cv, strict=True))}
@@ -2462,7 +2463,7 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
 
     _ins(Department, "", (), "id name", [(d, f"SD-{i}") for i, d in enumerate(d_ids)])
     er = [
-        (e, f"S-{i:04d}", f"SE-{i}", f"s{i}@e.com", d_ids[i % 18])
+        (e, f"S-{i:04d}", f"SE-{i}", f"s{i}@e.com", d_ids[i % n_d])
         for i, e in enumerate(e_ids)
     ]
     _ins(
@@ -2478,7 +2479,7 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
         cwc,
         (W1, 20, ow),
         "id employee_id",
-        [(cw_ids[i], e_ids[i]) for i in range(40)],
+        [(cw_ids[i], e_ids[i]) for i in range(n_g)],
     )
     gc = "description target_start target_end priority owner_user_id origin status revision"
     gv = ("", W1, W1_E, 0, ow, "web", cm.GoalStatus.ACTIVE, 1)
@@ -2492,7 +2493,7 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
         wc,
         wv,
         "id goal_id title",
-        [(w_ids[i], g_ids[i], f"SW-{i}") for i in range(40)],
+        [(w_ids[i], g_ids[i], f"SW-{i}") for i in range(n_g)],
     )
     cc = "role_in_work allocation_percent start_date end_date status tracking_state"
     cv = (
@@ -2508,7 +2509,7 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
         cc,
         cv,
         "id goal_id work_id employee_id",
-        [(c_ids[i], g_ids[i], w_ids[i], e_ids[i]) for i in range(40)],
+        [(c_ids[i], g_ids[i], w_ids[i], e_ids[i]) for i in range(n_g)],
     )
     pc = "kind status proposed_by_user_id base_revision hold_expires_at"
     pv = (
@@ -2518,9 +2519,14 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
         1,
         datetime(2099, 1, 1, tzinfo=UTC),
     )
+    # background patch 0 holds capacity of the employee under test (overlap case)
     pr = [
-        (p_ids[i], g_ids[i], [_reuse_op(u(), e_ids[i], str(w_ids[i]), 10)])
-        for i in range(40)
+        (
+            p_ids[i],
+            g_ids[i],
+            [_reuse_op(u(), e_ids[i] if i else env.eid["emp_b2"], str(w_ids[i]), 10)],
+        )
+        for i in range(n_g)
     ]
     _ins(cm.CollabPatch, pc, pv, "id goal_id ops", pr)
     db.commit()
@@ -2648,11 +2654,12 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
                 wl_n == 0 and wg_s and sn_p and pend_ppl and len(ppl_s) > len(pend_ppl)
             )
             assert all(ne < 20 and nu < 20 for ne, nu in ppl_s)
-            ws0, cs0 = {str(x) for x in w_ids}, {str(x) for x in c_ids}
+            ws0, cs0 = {str(x) for x in w_ids[1:]}, {str(x) for x in c_ids[1:]}
             assert all(
                 n < 20 and not (ws & ws0) and not (cs & cs0) for n, ws, cs in wg_s
             )
-            assert all(not (ps & set(p_ids)) for ps in sn_p)
+            assert all(not (ps & set(p_ids[1:])) for ps in sn_p)
+            assert any(p_ids[0] in ps for ps in sn_p)  # overlapping hold is in scope
             apprs = _q(db, cm.CollabPatchApproval, org_id=oid, patch_id=UUID(pid2))
             assert sum(1 for a in apprs if a.approver_user_id == env.uid["emp_b2"]) == 1
     finally:

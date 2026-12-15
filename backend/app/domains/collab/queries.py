@@ -3825,12 +3825,12 @@ def _query_patches(
                         db,
                         r,
                         grp_rows,
-                        amap,
                         vis,
                         emps,
                         u_map,
                         gp,
                         eff_now,
+                        row_resolved=ares,
                         include_alternatives=include_alternatives,
                         load_only=is_fail_oc,
                     )
@@ -4058,6 +4058,14 @@ def _build_displaced_and_alternatives(
         ex_e, ex_u = _people(db, oid, employee_ids=miss_e, user_ids=miss_u)
         emps, u_map = {**emps, **ex_e}, {**u_map, **ex_u}
     prop, aset = proposer_user_id or p.user_id, set(approved_goal_owners)
+    members = set(touched_by_goal or ())
+
+    def _owner_gap(gid: UUID, owner: UUID, gi: Any) -> bool:
+        # Mirrors the commit gate: members need their own valid GOAL_OWNER approval,
+        # outside projects only when their critical path is delayed.
+        if owner == prop:
+            return False
+        return gid not in aset if gid in members else bool(gi and gi.delay_days > 0)
 
     def _d_days(gi: Any) -> int:
         if gi and gi.delay_days > 0:
@@ -4081,8 +4089,8 @@ def _build_displaced_and_alternatives(
             is_critical_path=bool((gi := gi_map.get(gid)) and gi.delay_days > 0),
             delay_workdays=_d_days(gi),
             goal_owner_name=_vis_u(p, vis, grow.owner_user_id, u_map, gp)[1],
-            goal_owner_approval_missing=(
-                grow.owner_user_id != prop and gid not in aset
+            goal_owner_approval_missing=_owner_gap(
+                gid, grow.owner_user_id, gi_map.get(gid)
             ),
             affected_employee_names=_a_names(gid),
         )
@@ -4100,7 +4108,6 @@ def _build_displaced_and_alternatives(
     if imp_works:
         ws_t = min(w.window_start for w in imp_works)
         we_t = max(w.window_end for w in imp_works)
-        req_alloc = max((w.allocation_percent or 1) for w in imp_works)
         req_caps = [
             sc.CapabilityRequirement(
                 str(r["key"]), str(r.get("minimum_level") or ""), True
@@ -4113,8 +4120,20 @@ def _build_displaced_and_alternatives(
         ]
     else:
         ws_t = min(g.target_start for g in g_rows.values())
-        we_t, req_alloc, req_caps = max(g.target_end for g in g_rows.values()), 1, []
+        we_t, req_caps = max(g.target_end for g in g_rows.values()), []
     req_wks = sc.iter_weeks(ws_t, we_t) or (sc.week_start(ws_t),)
+    week_demand = (
+        {
+            wk: sum(
+                (w.allocation_percent or 1)
+                for w in imp_works
+                if w.window_start <= wk + timedelta(days=6) and w.window_end >= wk
+            )
+            for wk in req_wks
+        }
+        if imp_works
+        else dict.fromkeys(req_wks, 1)
+    )
     wl_kw: dict[str, Any] = {"window_start": ws_t, "window_end": we_t, "now": now}
     wl = outputs.get_workload_output(p, db, is_authorized_global_planner=gp, **wl_kw)
     tset = {str(e) for eids in (touched_by_goal or {}).values() for e in eids}
@@ -4146,14 +4165,14 @@ def _build_displaced_and_alternatives(
                 continue
         ew = pw_map.get(ic.person_id, {})
         frees = [
-            x.free_regular_percent
+            (x.free_regular_percent, week_demand[wk])
             for wk in req_wks
             if (x := ew.get(wk)) is not None
             and not x.is_insufficient_data
             and not x.used_forecast
         ]
-        if len(frees) == len(req_wks) and min(frees) >= req_alloc:
-            cands.append((min(frees), ic))
+        if len(frees) == len(req_wks) and all(f >= d for f, d in frees):
+            cands.append((min(f for f, _ in frees), ic))
     alts: list[SafeAlternativeOut] = []
     for free, ic in sorted(cands, key=lambda x: (-x[0], x[1].person_id))[:3]:
         eid, did = ou(ic.person_id), ou(wl.person_department_ids.get(ic.person_id, ""))
@@ -4325,18 +4344,51 @@ def _project_load_impact(
     return tuple(out)
 
 
+def _valid_goal_owner_approvals(
+    db: Session,
+    oid: UUID,
+    mrows: Sequence[cm.CollabPatch],
+    now: datetime,
+    resolved: Mapping[
+        UUID, tuple[cp.ApprovalPlan, set[tuple[str, UUID | None]]] | None
+    ],
+) -> set[UUID]:
+    """Member goals whose GOAL_OWNER requirement is satisfied by a currently valid approver."""
+    CG = cm.CollabGoal
+    gids = [mr.goal_id for mr in mrows if mr.goal_id is not None]
+    goals = (
+        {
+            g.id: g
+            for g in db.exec(
+                select(CG).where(CG.org_id == oid, col(CG.id).in_(gids))
+            ).all()
+        }
+        if gids
+        else {}
+    )
+    key = (cm.ApprovalRole.GOAL_OWNER.value, None)
+    out: set[UUID] = set()
+    for mr in mrows:
+        if mr.goal_id is None or (g := goals.get(mr.goal_id)) is None:
+            continue
+        res = resolved.get(mr.id) or _resolve_approval_plan(db, oid, mr, g, now)
+        if res is not None and key in res[1]:
+            out.add(g.id)
+    return out
+
+
 def _patch_displaced_and_alternatives(
     p: Principal,
     db: Session,
     row: cm.CollabPatch,
     grp_rows: Sequence[cm.CollabPatch],
-    amap: Mapping[UUID, Sequence[cm.CollabPatchApproval]],
     vis: cp.VisibilityMode,
     emps: Mapping[UUID, om.Employee],
     u_map: Mapping[UUID, om.Employee | None],
     gp: bool,
     eff_now: datetime,
     *,
+    row_resolved: tuple[cp.ApprovalPlan, set[tuple[str, UUID | None]]] | None = None,
     include_alternatives: bool = True,
     load_only: bool = False,
 ) -> tuple[
@@ -4352,16 +4404,6 @@ def _patch_displaced_and_alternatives(
             if row.patch_group_id
             else [row]
         )
-        approved = {
-            mr.goal_id
-            for mr in mrows
-            if mr.goal_id
-            and any(
-                a.approval_role == cm.ApprovalRole.GOAL_OWNER
-                and a.decision == cm.ApprovalDecision.APPROVED
-                for a in amap.get(mr.id, ())
-            )
-        }
         decs = [patch_codec.decode_patch(mr.ops) for mr in mrows]
         t_by_g: dict[UUID, set[UUID]] = defaultdict(set)
         touched_eids: set[UUID] = set()
@@ -4409,6 +4451,9 @@ def _patch_displaced_and_alternatives(
         if load_only or raw_diff is None:
             return (), (), load_impact
         ou, CG = commit_gate._opt_uuid, cm.CollabGoal
+        approved = _valid_goal_owner_approvals(
+            db, p.org_id, mrows, eff_now, {row.id: row_resolved}
+        )
         d_gs = {
             g
             for s in (

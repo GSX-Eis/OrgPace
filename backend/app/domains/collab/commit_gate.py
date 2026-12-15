@@ -2008,6 +2008,84 @@ def _cap_inbox(
     )
 
 
+def _enforce_external_goal_owner_gate(
+    db: Session,
+    prs: Sequence[cm.CollabPatch],
+    patches: Sequence[sc.GraphPatch],
+    proposer: Principal,
+    allow_elastic: bool,
+    now: datetime,
+) -> None:
+    """Refuse to commit while a critical-path-delayed project outside the group lacks its owner.
+
+    Such a project is not in the approval plan, so its owner can never approve here;
+    the proposer must include it in the atomic group (its own GOAL_OWNER approval then
+    applies) or own it. Uses an unredacted preview: the verdict must not depend on who
+    pressed the last approval. A preview that cannot be built is left to the apply step.
+    """
+    specs = [
+        PatchGroupMemberSpec(
+            patch=pt,
+            goal_id=pr.goal_id,
+            new_goal=NewGoalDraftInput.model_validate(pr.new_goal_payload)
+            if pr.goal_id is None
+            else None,
+            kind=pr.kind,
+        )
+        for pr, pt in zip(prs, patches, strict=True)
+    ]
+    kw: dict[str, Any] = {"allow_elastic": allow_elastic, "now": now}
+    try:
+        if len(specs) > 1:
+            _, diff, _, _ = preview_patch_group_with_impact(
+                proposer,
+                db,
+                specs,
+                is_authorized_global_planner=True,
+                exclude_patch_ids=[pr.id for pr in prs],
+                **kw,
+            )
+        else:
+            sp = specs[0]
+            _, diff, _, _ = preview_patch_with_impact(
+                proposer,
+                db,
+                sp.goal_id,
+                sp.patch,
+                new_goal=sp.new_goal,
+                is_authorized_global_planner=True,
+                exclude_patch_id=prs[0].id,
+                **kw,
+            )
+    except HTTPException, sc.PatchError, ValueError:
+        return
+    if diff is None:
+        return
+    members = {pr.goal_id for pr in prs if pr.goal_id is not None}
+    outside = {
+        g
+        for gi in diff.goal_impacts
+        if gi.delay_days > 0
+        and (g := _opt_uuid(gi.goal_id)) is not None
+        and g not in members
+    }
+    CG = cm.CollabGoal
+    if (
+        outside
+        and db.exec(
+            select(CG.id).where(
+                CG.org_id == proposer.org_id,
+                col(CG.id).in_(sorted(outside, key=str)),
+                CG.owner_user_id != proposer.user_id,
+            )
+        ).first()
+    ):
+        raise PatchValidationFailed(
+            "Delayed critical-path project owner approval is required",
+            codes=("goal_owner_approval_required",),
+        )
+
+
 def _commit_group_locked(
     p: Principal,
     db: Session,
@@ -2059,6 +2137,9 @@ def _commit_group_locked(
                     "Target goal revision conflicted with pending patch group",
                 )
             else:
+                _enforce_external_goal_owner_gate(
+                    db, prs, patches, actors[0], allow_elastic, now
+                )
                 gs, pts = [], []
                 for pr, patch in zip(prs, patches, strict=True):
                     if pr.goal_id is not None:
