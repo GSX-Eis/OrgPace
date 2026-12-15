@@ -367,7 +367,7 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
   })
   const reuse = page.getByRole("button", { name: "沿用上次配置" })
   const reusePreview = page.getByRole("dialog", { name: "沿用上次配置" })
-  await expect(reuse).toBeDisabled() // 零勾选不可提交
+  await expect(reuse).toBeDisabled()
   await page.getByRole("button", { name: "勾选全部可结转" }).click()
   await reuse.click()
   await expect(reusePreview).toContainText("每次向后多填 1 周")

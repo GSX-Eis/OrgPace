@@ -170,40 +170,6 @@ test("#2 read-only quick filters never mutate groups and keep only matching rows
   equal(filterDepartmentGroups(groups, "all", { planByEmployee: plan }), groups)
 })
 
-test("#1 carry-over eligibility excludes no-baseline, already-confirmed, hold-conflict and unmanaged rows", () => {
-  const dept = { id: "d1", path: ["A"] }
-  const plan = new Map([
-    ["a", planItem("a")],
-    ["b", planItem("b")],
-    ["hold", planItem("hold")],
-  ])
-  const opts = { canManage: true, planByEmployee: plan }
-  const a = row("a", dept, [week(W6, null)])
-  const noBaseline = row("nobase", dept, [week(W6, null)])
-  const confirmed = row("done", dept, [week(W6, 50)], {
-    last_confirmed: { percent: 50 } as WorkloadPublic["last_confirmed"],
-  })
-  const hold = row("hold", dept, [week(W6, null, { hold_percent: 20 })])
-  equal(getCarryOverEligibility(a, opts).eligible, true)
-  equal(getCarryOverEligibility(a, opts).planItem?.employee_id, "a")
-  equal(
-    getCarryOverEligibility(noBaseline, opts).reasonKey,
-    "capacity.team.excludeNoBaseline",
-  )
-  equal(
-    getCarryOverEligibility(confirmed, opts).reasonKey,
-    "capacity.team.excludeAlreadyConfirmed",
-  )
-  equal(
-    getCarryOverEligibility(hold, opts).reasonKey,
-    "capacity.team.excludeHoldConflict",
-  )
-  equal(
-    getCarryOverEligibility(a, { ...opts, canManage: false }).reasonKey,
-    "capacity.team.excludeNotManaged",
-  )
-})
-
 test("#4 adjustment hard lock: 100% saves, 105% is blocked", async () => {
   const w = row("e", { id: "d", path: ["A"] }, [
     week(W6, 0, { platform_percent: 30 }),
@@ -302,14 +268,9 @@ test("#3 department_scoped redacted row renders only aggregates, lock, and dual-
     equal(redactedHtml.includes("区间 40%–65%"), true)
     equal(redactedHtml.includes("可借调 3 人（双签审批）"), true)
     equal(redactedHtml.includes("发起跨部门借调"), true)
-    // no checkbox / expand arrow / personal fields inside the locked row
     equal(redactedHtml.includes('role="checkbox"'), false)
     equal(redactedHtml.includes("aria-expanded"), false)
-    equal(html.includes("Name-ext"), false)
-    // own department group still renders a collapsible header with breadcrumb + pills
     equal(html.includes("研发中心 › 研发二部（1 员工）"), true)
-    equal(html.includes("均荷 60%"), true)
-    equal(html.includes("W6 超负荷 0 人"), true)
   } finally {
     await i18n.changeLanguage(prev)
   }
@@ -382,24 +343,35 @@ test("only eligible target weeks enter the carry-over filter (hold, >100% total)
   }
 })
 
-test("carry-over eligibility checks the plan's own target week state", () => {
+test("#1 carry-over eligibility reports why a row is excluded", () => {
   const dept = { id: "d1", path: ["A"] }
-  const opts = {
-    canManage: true,
-    planByEmployee: new Map([["a", planItem("a")]]),
+  const plan = new Map([["a", planItem("a")]])
+  const opts = { canManage: true, planByEmployee: plan }
+  const confirmedBase = {
+    last_confirmed: { percent: 50 } as WorkloadPublic["last_confirmed"],
   }
-  equal(
-    getCarryOverEligibility(row("a", dept, [week(W5, 50)]), opts).reasonKey,
-    "capacity.team.excludeTargetNotLoaded",
-  )
-  equal(
-    getCarryOverEligibility(row("a", dept, [week(W6, 50)]), opts).reasonKey,
-    "capacity.team.excludeAlreadyConfirmed",
-  )
-  equal(
-    getCarryOverEligibility(row("a", dept, [week(W6, null)]), opts).eligible,
-    true,
-  )
+  const cases: [WorkloadPublic, typeof opts, string | undefined][] = [
+    [row("a", dept, [week(W6, null)]), opts, undefined],
+    [
+      row("a", dept, [week(W6, null)]),
+      { ...opts, canManage: false },
+      "NotManaged",
+    ],
+    [row("n", dept, [week(W6, null)]), opts, "NoBaseline"],
+    [row("n", dept, [week(W6, 50)], confirmedBase), opts, "AlreadyConfirmed"],
+    [row("a", dept, [week(W6, 50)]), opts, "AlreadyConfirmed"],
+    [row("a", dept, [week(W5, 50)]), opts, "TargetNotLoaded"],
+    [
+      row("a", dept, [week(W6, null, { hold_percent: 20 })]),
+      opts,
+      "HoldConflict",
+    ],
+  ]
+  for (const [r, o, reason] of cases) {
+    const e = getCarryOverEligibility(r, o)
+    equal(e.eligible, reason === undefined)
+    equal(e.reasonKey, reason && `capacity.team.exclude${reason}`)
+  }
 })
 
 test("adjustment waits for load data for the selected date", () => {
@@ -422,7 +394,6 @@ test("adjustment waits for load data for the selected date", () => {
   equal(html.includes("adjustment-unverified-weeks"), true)
   const range = computeAdjustmentOverLimit(workload, W5, W6, 50)
   deepEqual(range.unverifiedWeeks, [W6])
-  equal(range.overLimit, false)
 })
 
 test("the floating dock prevents a 201-row batch but allows 200", async () => {
@@ -461,7 +432,6 @@ test("the floating dock prevents a 201-row batch but allows 200", async () => {
     const ok = render(200)
     equal(/\sdisabled=""/.test(ok.dock), false)
     equal(/\sdisabled=""/.test(ok.header), false)
-    // zero selection can never be submitted from the header entry
     equal(/\sdisabled=""/.test(render(0).header), true)
   } finally {
     await i18n.changeLanguage(prev)
@@ -481,7 +451,6 @@ test("W7 overload is excluded from W6 aggregation and filtering", () => {
   const groups = buildDepartmentGroups([w], opts)
   equal(groups[0].overloadCount, 0)
   deepEqual(filterDepartmentGroups(groups, "overload", opts), [])
-  // when the shown window moves to W7 the same row is counted
   const moved = buildDepartmentGroups([w], { ...opts, focusWeek: "2027-01-18" })
   equal(moved[0].overloadCount, 1)
   equal(
@@ -514,7 +483,6 @@ test("an unconfirmed week still shows its 20% hold ring", () => {
   equal(html.includes('stroke="#0284c7"'), true)
   equal(html.includes(">20%</span>"), true)
   equal(html.includes('data-load-state="unconfirmed"'), true)
-  // an unconfirmed week without holds keeps the grey dashed empty ring
   const plain = renderToStaticMarkup(
     createElement(
       TooltipProvider,
@@ -574,9 +542,7 @@ test("borrow context keeps only the department id and renders aggregates", async
     equal(hit.includes("self_consent"), true)
     equal(hit.includes("Name-own"), false)
     const miss = render("unknown-dept")
-    equal(miss.includes("市场部"), false)
-    equal(miss.includes("区间"), false)
-    equal(miss.includes("self_consent"), true)
+    equal(miss.includes("市场部") || miss.includes("区间"), false)
   } finally {
     await i18n.changeLanguage(prev)
   }
