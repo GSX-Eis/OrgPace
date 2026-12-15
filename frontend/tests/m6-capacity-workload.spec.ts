@@ -142,9 +142,7 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
   ).toHaveCount(0)
   await readonlyDates.press("Escape")
   await open(tokens.get("E")!)
-  await expect(
-    page.getByRole("link", { name: "日常工作台", exact: true }),
-  ).toBeVisible()
+  await expect(page.locator('[data-nav-space="daily"]')).toBeVisible()
   await expect(
     page.getByRole("link", { name: "团队负荷", exact: true }),
   ).toHaveCount(0)
@@ -205,9 +203,7 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
         .getByText("调整审批中", { exact: true }),
     ).toHaveCount(2)
     await open(tokens.get("M")!, "/capacity?tab=approvals")
-    await expect(
-      page.getByRole("link", { name: "日常工作台", exact: true }),
-    ).toBeVisible()
+    await expect(page.locator('[data-nav-space="daily"]')).toBeVisible()
     await page.reload()
     await expect(page.getByRole("link", { name: /^负荷调整/ })).toHaveAttribute(
       "aria-current",

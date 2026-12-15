@@ -77,7 +77,6 @@ for (const email of [
   test(`${email} can export but cannot edit`, async ({ page }) => {
     await logInUser(page, email, process.env.DEMO_USER_PASSWORD!)
     await page.goto("/admin/rules?tab=dictionary")
-    await page.getByRole("link", { name: "能力词典", exact: true }).click()
     await expect(
       page.getByRole("button", { name: "导出当前词典" }),
     ).toBeEnabled()

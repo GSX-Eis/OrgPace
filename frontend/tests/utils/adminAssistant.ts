@@ -20,8 +20,8 @@ export async function openAdminAssistant(page: Page) {
   if (id) await page.goto(`/admin/assistant?session=${id}`)
   else
     await page
-      .getByTestId("app-rail")
-      .getByRole("link", { name: /^我的(?: \d+)?$/ })
+      .getByRole("navigation", { name: "空间导航" })
+      .getByRole("link", { name: "AI 助手", exact: true })
       .click()
   await expect(
     page.getByRole("heading", { name: "管理助手", exact: true }),

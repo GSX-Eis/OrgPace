@@ -104,7 +104,7 @@ for (const role of [
     await expect(page.getByText(/共 1 名员工/)).toBeVisible()
     if (role.label === "我的团队") {
       await expect(
-        page.getByRole("link", { name: "我的团队", exact: true }),
+        page.getByRole("link", { name: "员工", exact: true }),
       ).toBeVisible()
       await expect(
         coverage.getByRole("button", { name: /算法与模型部/ }),

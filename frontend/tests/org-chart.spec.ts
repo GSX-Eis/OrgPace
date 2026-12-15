@@ -352,10 +352,6 @@ test("employees cannot navigate to or open org chart", async ({ page }) => {
     "employee.platform@demo.example.com",
     process.env.DEMO_USER_PASSWORD!,
   )
-  await page
-    .getByTestId("app-rail")
-    .getByRole("link", { name: "日常工作台", exact: true })
-    .click()
   await expect(
     page
       .getByRole("navigation", { name: "空间导航", exact: true })

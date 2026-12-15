@@ -17,7 +17,8 @@ test("IM settings require disclosure acknowledgement and never echo credentials"
   await expect(
     page.getByRole("heading", { name: /欢迎配置/, level: 1 }),
   ).toBeVisible()
-  await page.getByRole("link", { name: "企业管理", exact: true }).click()
+  await page.getByTestId("enter-admin-space").click()
+  await page.getByRole("link", { name: "数据与 AI 中心", exact: true }).click()
   await page.getByRole("link", { name: "IM 入口", exact: true }).click()
   await expect(page.getByRole("heading", { name: "IM 入口" })).toBeVisible()
   await expectChineseCopy(page, ["Telegram", "Slack"])
@@ -216,7 +217,7 @@ for (const [tab, message] of [
       "employee.platform@demo.example.com",
       process.env.DEMO_USER_PASSWORD!,
     )
-    await page.getByRole("link", { name: "企业管理", exact: true }).click()
+    await expect(page.getByTestId("enter-admin-space")).toHaveCount(0)
     await expect(
       page.getByRole("link", { name: "数据来源", exact: true }),
     ).toHaveCount(0)

@@ -43,7 +43,9 @@ for (const account of ["admin", "manager.platform", "employee.platform"]) {
     if (account === "employee.platform") {
       await expect(page).toHaveURL("/assistant")
       await expectChineseCopy(page)
-      await page.getByRole("link", { name: "我的画像", exact: true }).click()
+      await page
+        .getByRole("link", { name: "我的能力画像", exact: true })
+        .click()
     }
     if (account !== "employee.platform") {
       await page.goto("/employees")
@@ -121,7 +123,9 @@ for (const [account, own] of [
     await logInUser(page, `${account}@demo.example.com`, password)
     if (own) {
       await expect(page).toHaveURL("/assistant")
-      await page.getByRole("link", { name: "我的画像", exact: true }).click()
+      await page
+        .getByRole("link", { name: "我的能力画像", exact: true })
+        .click()
     }
     if (!own) await page.goto("/employees")
     if (!own)
@@ -161,7 +165,7 @@ test("new employee logs in to a real empty profile without a dictionary", async 
   await createUser({ email, password, withEmptyProfile: true })
   await logInUser(page, email, password)
   await expect(page).toHaveURL("/assistant")
-  await page.getByRole("link", { name: "我的画像", exact: true }).click()
+  await page.getByRole("link", { name: "我的能力画像", exact: true }).click()
   await expect(page.getByRole("heading", { name: "画像暂为空" })).toBeVisible()
   await expect(
     page.getByText("企业尚未配置能力词典，请联系管理员。"),

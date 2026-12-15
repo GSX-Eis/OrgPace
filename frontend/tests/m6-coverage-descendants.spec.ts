@@ -107,7 +107,7 @@ for (const role of [
     )
     await page.goto("/employees")
     await expect(
-      page.getByRole("link", { name: "我的团队", exact: true }),
+      page.getByRole("link", { name: "员工", exact: true }),
     ).toBeVisible()
     const coverage = page.getByRole("region", { name: "画像覆盖率" })
     await expect(

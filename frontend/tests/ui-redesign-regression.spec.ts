@@ -337,10 +337,7 @@ test("business action returns to its topbar slot after a working assistant conve
     slot.getByRole("button", { name: "申请调整", exact: true }),
   ).toBeEnabled()
   await expect(action).toHaveCount(1)
-  await page
-    .getByTestId("app-rail")
-    .getByRole("link", { name: "我的", exact: true })
-    .click()
+  await page.getByRole("link", { name: "AI 助手", exact: true }).click()
   await expect(page).toHaveURL(/\/assistant(?:\?|$)/)
   await expect(slot).toHaveCount(0)
   await expect(action).toHaveCount(0)
@@ -480,13 +477,13 @@ for (const viewport of [desktop, mobile]) {
         .getByRole("listitem"),
     ).toHaveCount(3)
 
-    await page
-      .getByTestId("app-rail")
-      .getByRole("link", { name: /^我的(?: \d+)?$/ })
-      .click()
     const openNav = page.getByRole("button", { name: "打开空间导航" })
     if (await openNav.isVisible()) await openNav.click()
-    await page.getByRole("link", { name: "我的画像", exact: true }).click()
+    await page
+      .getByRole("link", { name: "返回日常工作台", exact: true })
+      .click()
+    if (await openNav.isVisible()) await openNav.click()
+    await page.getByRole("link", { name: "我的能力画像", exact: true }).click()
     await expect(
       page.getByRole("heading", { name: "张伟", exact: true, level: 1 }),
     ).toBeVisible()
