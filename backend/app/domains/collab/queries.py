@@ -505,6 +505,7 @@ class PatchPreviewOut(_Out):
     has_redacted_cross_department: bool = False
     displaced_projects: tuple[DisplacedProjectOut, ...] = ()
     safe_alternatives: tuple[SafeAlternativeOut, ...] = ()
+    load_impact: tuple[PatchLoadImpactOut, ...] = ()
 
 
 class PatchGroupMemberPreviewOut(_Out):
@@ -529,6 +530,7 @@ class PatchGroupPreviewOut(_Out):
     members: tuple[PatchGroupMemberPreviewOut, ...] = ()
     displaced_projects: tuple[DisplacedProjectOut, ...] = ()
     safe_alternatives: tuple[SafeAlternativeOut, ...] = ()
+    load_impact: tuple[PatchLoadImpactOut, ...] = ()
 
 
 class PatchGroupOut(_Out):
@@ -4476,17 +4478,23 @@ def preview_goal_patch(
     }
     kw_p |= {"is_authorized_global_planner": gp, "exclude_patch_id": ex_id}
     try:
-        pv, raw_diff, _, _ = commit_gate.preview_patch_with_impact(
+        pv, raw_diff, bh, after = commit_gate.preview_patch_with_impact(
             principal, session, body.goal_id, dec, **kw_p
         )
     except commit_gate.PatchValidationFailed as exc:
         det = {"message": "沙盒变更无法应用，请核对后重试", "codes": list(exc.codes)}
         raise HTTPException(status_code=422, detail=det) from exc
+    from app.domains.collab import patch_apply
+
     pf, di, dep_red = pv.feasibility, None, False
     displaced: tuple[DisplacedProjectOut, ...] = ()
     safe_alts: tuple[SafeAlternativeOut, ...] = ()
+    emps, u_map = _people(session, principal.org_id)
+    t_eids = patch_apply.collect_touched_employee_ids(session, principal.org_id, dec)
+    load_impact = _project_load_impact(
+        principal, vis, emps, gp, bh, after, t_eids, body.allow_elastic
+    )
     if raw_diff is not None:
-        emps, u_map = _people(session, principal.org_id)
         dg = (
             {pv.goal_id: (principal.user_id, body.new_goal.context_department_id)}
             if body.new_goal is not None
@@ -4502,11 +4510,6 @@ def preview_goal_patch(
             db=session,
             draft_goals=dg,
             extra_rels=_patch_rels(dec) or None,
-        )
-        from app.domains.collab import patch_apply
-
-        t_eids = patch_apply.collect_touched_employee_ids(
-            session, principal.org_id, dec
         )
         displaced, safe_alts = _build_displaced_and_alternatives(
             principal,
@@ -4525,10 +4528,15 @@ def preview_goal_patch(
         "new_goal": body.new_goal,
         "displaced_projects": displaced,
         "safe_alternatives": safe_alts,
+        "load_impact": load_impact,
     }
     data["hard_findings"] = _agg_findings(pv.hard_findings, priv)
     data["soft_risks"] = _agg_findings(pv.soft_risks, priv)
-    data["has_redacted_cross_department"] = pf.has_redacted_cross_department or dep_red
+    data["has_redacted_cross_department"] = (
+        pf.has_redacted_cross_department
+        or dep_red
+        or any(x.is_redacted for x in load_impact)
+    )
     return PatchPreviewOut(**data)
 
 
@@ -4573,7 +4581,7 @@ def preview_goal_patch_group(
     specs = [decode_group_member_spec(m) for m in body.members]
     eff_now = commit_gate._utc(now) if now is not None else utc_now()
     try:
-        pv, raw_diff, _, _ = commit_gate.preview_patch_group_with_impact(
+        pv, raw_diff, bh, after = commit_gate.preview_patch_group_with_impact(
             principal,
             session,
             specs,
@@ -4584,11 +4592,30 @@ def preview_goal_patch_group(
     except commit_gate.PatchValidationFailed as exc:
         det = {"message": "沙盒变更无法应用，请核对后重试", "codes": list(exc.codes)}
         raise HTTPException(status_code=422, detail=det) from exc
+    from app.domains.collab import patch_apply
+
     pf, di, dep_red = pv.feasibility, None, False
     displaced: tuple[DisplacedProjectOut, ...] = ()
     safe_alts: tuple[SafeAlternativeOut, ...] = ()
+    emps, u_map = _people(session, principal.org_id)
+    t_by_g: dict[UUID, set[UUID]] = defaultdict(set)
+    for m_pv, sp in zip(pv.members, specs, strict=True):
+        t_by_g[m_pv.goal_id].update(
+            patch_apply.collect_touched_employee_ids(
+                session, principal.org_id, sp.patch
+            )
+        )
+    load_impact = _project_load_impact(
+        principal,
+        vis,
+        emps,
+        gp,
+        bh,
+        after,
+        {e for es in t_by_g.values() for e in es},
+        body.allow_elastic,
+    )
     if raw_diff is not None:
-        emps, u_map = _people(session, principal.org_id)
         dg = {
             m.goal_id: (principal.user_id, m.new_goal.context_department_id)
             for m in pv.members
@@ -4614,15 +4641,6 @@ def preview_goal_patch_group(
             draft_goals=dg or None,
             extra_rels=er or None,
         )
-        from app.domains.collab import patch_apply
-
-        t_by_g: dict[UUID, set[UUID]] = defaultdict(set)
-        for m_pv, sp in zip(pv.members, specs, strict=True):
-            t_by_g[m_pv.goal_id].update(
-                patch_apply.collect_touched_employee_ids(
-                    session, principal.org_id, sp.patch
-                )
-            )
         displaced, safe_alts = _build_displaced_and_alternatives(
             principal,
             session,
@@ -4639,11 +4657,94 @@ def preview_goal_patch_group(
         "diff_impact": di,
         "displaced_projects": displaced,
         "safe_alternatives": safe_alts,
+        "load_impact": load_impact,
     }
     data["hard_findings"] = _agg_findings(pv.hard_findings, priv)
     data["soft_risks"] = _agg_findings(pv.soft_risks, priv)
-    data["has_redacted_cross_department"] = pf.has_redacted_cross_department or dep_red
+    data["has_redacted_cross_department"] = (
+        pf.has_redacted_cross_department
+        or dep_red
+        or any(x.is_redacted for x in load_impact)
+    )
     return PatchGroupPreviewOut(**data)
+
+
+def preview_active_plan_displacement(
+    principal: Principal,
+    session: Session,
+    goal_id: UUID,
+    ops_spec: Mapping[str, Any],
+    *,
+    allow_elastic: bool = False,
+    is_authorized_global_planner: bool = False,
+    now: datetime | None = None,
+) -> (
+    tuple[tuple[DisplacedProjectOut, ...], tuple[SafeAlternativeOut, ...], set[str]]
+    | None
+):
+    """Read-only displaced projects, safe alternatives and the visible employee IDs
+    they disclose; ``None`` when the preview could not be computed (impact unverified).
+    """
+    from app.domains.collab import patch_apply
+
+    gp = is_authorized_global_planner
+    eff_now = commit_gate._utc(now) if now is not None else utc_now()
+    try:
+        patch, windows = commit_gate.active_plan_changes_patch(
+            session, principal.org_id, goal_id, ops_spec
+        )
+        if not patch.ops and not windows:
+            return (), (), set()
+        vis = _setup(principal, session, None)
+        pv, raw_diff, _, _ = commit_gate.preview_patch_with_impact(
+            principal,
+            session,
+            goal_id,
+            patch,
+            allow_elastic=allow_elastic,
+            is_authorized_global_planner=gp,
+            now=eff_now,
+            work_windows=windows,
+        )
+    except HTTPException, ValueError:
+        return None
+    if raw_diff is None:
+        return None
+    emps, u_map = _people(session, principal.org_id)
+    di, _ = outputs._redact_diff(raw_diff, principal, vis, emps, gp, {}, db=session)
+    t_eids = patch_apply.collect_touched_employee_ids(session, principal.org_id, patch)
+    disp, alts = _build_displaced_and_alternatives(
+        principal,
+        session,
+        vis,
+        emps,
+        u_map,
+        gp,
+        di,
+        touched_by_goal={pv.goal_id: t_eids},
+        now=eff_now,
+    )
+    CG = cm.CollabGoal
+    owner_q = select(col(CG.owner_user_id)).where(
+        CG.org_id == principal.org_id,
+        col(CG.id).in_({d.goal_id for d in disp if d.goal_owner_name is not None}),
+    )
+    owner_uids = set(session.exec(owner_q).all()) if disp else set()
+    _, owner_map = _people(session, principal.org_id, user_ids=owner_uids)
+    cand = {
+        *(e.id for e in owner_map.values() if e is not None),
+        *t_eids,
+        *(e for a in alts if (e := a.employee_id) is not None),
+        *(
+            e
+            for ch in (di.new_resource_conflict_chains if di else ())
+            if (e := commit_gate._opt_uuid(ch.person_id)) is not None
+        ),
+    }
+    seen = {
+        str(e) for e in cand if (emp := emps.get(e)) and _can(principal, vis, emp, gp)
+    }
+    return disp, alts, seen
 
 
 def require_draft_card_access(

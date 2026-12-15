@@ -88,6 +88,7 @@ class PersonWeekLoad:
     committed_work_percent: int
     work_loads: tuple[tuple[str, int], ...]
     load_state: Literal["unconfirmed", "regular", "elastic", "over_limit"] = "regular"
+    hold_percent: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,6 +243,7 @@ def _week_load_rows(
     )
     ext_pw: dict[tuple[str, date], int] = defaultdict(int)
     ext_works_pw: dict[tuple[str, date], set[str]] = defaultdict(set)
+    hold_pw: dict[tuple[str, date], int] = defaultdict(int)
     in_cids = {c.commitment_id for c in comms}
     for c in comms:
         full_wks = iter_weeks(c.start_date, c.end_date)
@@ -253,11 +255,14 @@ def _week_load_rows(
         pct = max(0, c.allocation_percent)
         for w in wks:
             in_pw[(c.person_id, w)][c.work_id] += pct
+            if c.is_hold:
+                hold_pw[(c.person_id, w)] += pct
         if include_clipped_ext and c.work_id not in unclipped_wids:
             wks_set = set(wks)
             for w in full_wks:
                 if w not in wks_set:
                     ext_pw[(c.person_id, w)] += pct
+                    hold_pw[(c.person_id, w)] += pct if c.is_hold else 0
                     if pct > 0:
                         ext_works_pw[(c.person_id, w)].add(c.work_id)
     for c in all_c:
@@ -265,6 +270,7 @@ def _week_load_rows(
             pct = max(0, c.allocation_percent)
             for w in iter_weeks(c.start_date, c.end_date):
                 ext_pw[(c.person_id, w)] += pct
+                hold_pw[(c.person_id, w)] += pct if c.is_hold else 0
                 if pct > 0:
                     ext_works_pw[(c.person_id, w)].add(c.work_id)
     sws = week_start(sc.window_start) if sc.window_start else None
@@ -318,8 +324,23 @@ def _week_load_rows(
                 if tot > reg
                 else "regular"
             )
+            hp = hold_pw.get((p.person_id, w), 0)
             row = PersonWeekLoad(
-                p.person_id, w, ru, eu, tot, rc, ec, fr, ov, ins, ufc, cw, wl, lstate
+                p.person_id,
+                w,
+                ru,
+                eu,
+                tot,
+                rc,
+                ec,
+                fr,
+                ov,
+                ins,
+                ufc,
+                cw,
+                wl,
+                lstate,
+                hp,
             )
             if wa and not ins and other is not None:
                 hroom[(p.person_id, w)] = max(0, rc - other - ext_a)

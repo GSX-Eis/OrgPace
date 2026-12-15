@@ -18,6 +18,7 @@ from app.authz.principal import Principal
 from app.core.db import engine
 from app.core.secrets import SecretUnavailable, decrypt_secret, encrypt_secret
 from app.core.security import create_access_token
+from app.domains import scheduling_core as sc
 from app.domains.audit.models import ActorKind, AuditEvent
 from app.domains.bot import collab_tools, core, store
 from app.domains.bot.models import BotMessage, BotSession
@@ -182,6 +183,13 @@ def env() -> Generator[_Env]:
             delete_test_organization(db, e.oid, e.foid)
             cleanup_new_users(db, ex_uids)
             db.commit()
+
+
+@pytest.fixture(autouse=True)
+def _release_db_locks(db: Session) -> Generator[None]:
+    """Read-only previews take FOR SHARE locks on capacity_setting; end every test clean."""
+    yield
+    db.rollback()
 
 
 def _mode(db: Session, oid: UUID, en: bool, *md: str) -> None:
@@ -1530,6 +1538,372 @@ def test_nere1979_query_patches_skips_missing_holder_without_shifting_group_idx(
         db.exec(
             cm.CollabPatch.__table__.delete().where(col(cm.CollabPatch.id).in_(created))  # type: ignore[attr-defined]
         )
+        db.commit()
+
+
+def test_nere2712_preview_load_impact_matrix_group_and_redaction(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    _mode(db, env.oid, True)
+    ea, b1, b2 = (env.refs[k][1] for k in ("emp_a", "emp_b1", "emp_b2"))
+    gp, before = {"goal_id": str(env.gid)}, _freeze(db, env.oid)
+
+    def _pv(role: str, ops: list[Any]) -> httpx.Response:
+        r = _req(client, env, role, "post", "/patches/preview", json=gp | {"ops": ops})
+        assert r.status_code == 200, r.text
+        return r
+
+    # emp_a: 20% confirmed other load, no W2 commitment -> every row must be reported
+    matrix = (
+        (20, (20, 40, "regular", False, False)),
+        (50, (20, 70, "regular", False, False)),
+        (60, (20, 80, "elastic", True, False)),
+        (90, (20, 110, "over_limit", True, True)),
+    )
+    for pct, exp in matrix:
+        (li,) = _pv("admin", [_cm(ea, env.w2, pct)]).json()["load_impact"]
+        got = tuple(
+            li[k]
+            for k in ("before_percent", "after_percent", "load_state")
+            + ("exceeds_effective_cap", "exceeds_hard_cap")
+        )
+        assert got == exp, pct
+        assert li["employee_id"] == str(ea) and not li["is_redacted"]
+        assert li["week_start"] == W2.isoformat()
+
+    # department_scoped: cross-department subjects collapse into one redacted row
+    rd = _pv("emp_a", [_cm(b1, env.w2, 95), _cm(b2, env.w2, 95)])
+    (red,) = rd.json()["load_impact"]
+    assert red["is_redacted"] and red["load_state"] == "over_limit"
+    assert red["employee_id"] is None and red["employee_name"] is None
+    assert red["before_percent"] is None and red["after_percent"] is None
+    assert rd.json()["has_redacted_cross_department"]
+    _noleak(rd.text, env, ("emp_b1", "emp_b2"))
+
+    # group preview shares the same projection (two members touching one person-week)
+    gx, wx, ow_u = u(), u(), env.refs["owner"][0]
+    gk = {"id": gx, "org_id": env.oid, "title": "ExtGrp", "owner_user_id": ow_u}
+    wk = {
+        "id": wx,
+        "org_id": env.oid,
+        "goal_id": gx,
+        "title": "ExtW",
+        "deliverable": "D",
+    }
+    db.add(
+        cm.CollabGoal(
+            **gk, target_start=W2, target_end=W2_E, status=cm.GoalStatus.ACTIVE
+        )
+    )
+    db.flush()
+    db.add(cm.CollabWork(**wk, window_start=W2, window_end=W2_E, allocation_percent=30))
+    db.commit()
+    try:
+        ms = [
+            {"goal_id": str(env.gid), "ops": [_cm(ea, env.w2, 20)]},
+            {"goal_id": str(gx), "ops": [_cm(ea, wx, 30)]},
+        ]
+        rg = _req(
+            client, env, "admin", "post", "/patch-groups/preview", json={"members": ms}
+        )
+        assert rg.status_code == 200, rg.text
+        (gli,) = rg.json()["load_impact"]
+        got = (gli["employee_id"], gli["before_percent"], gli["after_percent"])
+        assert got == (str(ea), 20, 70) and gli["load_state"] == "regular"
+    finally:
+        for tbl, rid in ((cm.CollabWork, wx), (cm.CollabGoal, gx)):
+            db.exec(tbl.__table__.delete().where(col(tbl.id) == rid))  # type: ignore[attr-defined]
+        db.commit()
+    assert _freeze(db, env.oid) == before
+
+
+def test_nere2712_card_preview_helpers_are_read_only(env: _Env, db: Session) -> None:
+    _mode(db, env.oid, True)
+    ea = env.refs["emp_a"][1]
+    adm_p = get_org_principal(env.oid, db.get_one(User, env.refs["admin"][0]), db)
+    before = _freeze(db, env.oid)
+    # plain over-capacity must not be inferred as critical-path displacement
+    spec = {
+        "work_id": str(env.w2),
+        "employee_id": str(ea),
+        "allocation_percent": 90,
+        "start_date": W2.isoformat(),
+        "end_date": W2_E.isoformat(),
+    }
+    imp = queries.preview_active_plan_displacement(
+        adm_p, db, env.gid, {"add_commitments": [spec]}
+    )
+    assert imp is not None and not any(d.is_critical_path for d in imp[0])
+    # an uncomputable preview is reported as None, never as an empty "verified" result
+    assert (
+        queries.preview_active_plan_displacement(
+            adm_p, db, u(), {"add_commitments": [spec]}
+        )
+        is None
+    )
+    shift = {"work_updates": [{"id": str(env.w1), "window_start": W2.isoformat()}]}
+    shift["work_updates"][0]["window_end"] = W2_E.isoformat()
+    patch, wins = commit_gate.active_plan_changes_patch(db, env.oid, env.gid, shift)
+    assert patch.ops == (sc.ShiftWorkWindow(str(env.w1), 7, shift_commitments=True),)
+    assert wins == {}
+    # end-only extension has no GraphPatch op: it travels as a window override
+    ext = {"work_updates": [{"id": str(env.w1), "window_end": W2_E.isoformat()}]}
+    patch, wins = commit_gate.active_plan_changes_patch(db, env.oid, env.gid, ext)
+    assert wins == {str(env.w1): (W1, W2_E)}
+    (implicit,) = [
+        o.commitment for o in patch.ops if isinstance(o, sc.UpsertCommitment)
+    ]
+    assert (implicit.person_id, implicit.start_date, implicit.end_date) == (
+        str(env.refs["emp_a"][1]),
+        W1,
+        W2_E,
+    )
+    # an explicit commitment update takes priority over the implicit retargeting
+    cid = implicit.commitment_id
+    cu = {"commitment_id": cid, "allocation_percent": 20, "end_date": W1_E.isoformat()}
+    patch, _ = commit_gate.active_plan_changes_patch(
+        db, env.oid, env.gid, ext | {"commitment_updates": [cu]}
+    )
+    (explicit,) = [
+        o.commitment for o in patch.ops if isinstance(o, sc.UpsertCommitment)
+    ]
+    assert (explicit.commitment_id, explicit.allocation_percent) == (cid, 20)
+    assert (explicit.start_date, explicit.end_date) == (W1, W1_E)
+    assert _freeze(db, env.oid) == before
+
+
+def test_nere2712_active_card_reports_end_only_resize_and_reads(
+    env: _Env, db: Session
+) -> None:
+    """Gate 1 #1/#2: end-only resize still reports critical path; disclosed ids are read scope."""
+    from app.domains.bot import plan_tools
+
+    uid, eid, _, _ = env.refs["admin"]
+    p = get_org_principal(env.oid, db.get_one(User, uid), db)
+    wid = u()
+    try:
+        db.add(
+            cm.CollabWork(
+                id=wid,
+                org_id=env.oid,
+                goal_id=env.gid,
+                title="Predecessor",
+                deliverable="D",
+                window_start=W1,
+                window_end=W1_E,
+            )
+        )
+        db.flush()
+        rk, dk = cm.RelationKind.WORK_DEPENDENCY, cm.DependencyKind.FINISH_TO_START
+        db.add(
+            cm.CollabRelation(
+                org_id=env.oid,
+                goal_id=env.gid,
+                relation_kind=rk,
+                source_work_id=wid,
+                target_work_id=env.w2,
+                dependency_kind=dk,
+            )
+        )
+        db.flush()
+        bs = BotSession(org_id=env.oid, employee_id=eid, goal_id=env.gid, channel="web")
+        cards: list[Any] = []
+        reads: set[str] = set()
+        args = {
+            "action": "propose_plan_changes",
+            "goal_id": str(env.gid),
+            "summary": "Extend predecessor",
+            "upsert_works": [{"id": str(wid), "window_end": W2_E.isoformat()}],
+        }
+        plan_tools.call_plan_canvas_ai(
+            db, p, bs, args, cards=cards, on_read=reads.update
+        )
+        (impact,) = [d for d in cards[0].displaced_projects if d.goal_id == env.gid]
+        assert (impact.is_critical_path, impact.delay_workdays) == (True, 3)
+        assert not cards[0].impact_unverified
+        # every disclosed safe-alternative employee is part of the persisted read scope
+        for a in cards[0].safe_alternatives:
+            if a.employee_id is not None:
+                assert str(a.employee_id) in reads
+    finally:
+        db.rollback()
+
+
+def test_nere2712_shift_card_reports_five_days_and_safe_candidate(
+    env: _Env, db: Session
+) -> None:
+    """Gate 1 #3: exact 5-workday delay, missing owner approval and a real safe candidate."""
+    from app.domains.bot import plan_tools
+
+    _mode(db, env.oid, True)
+    uid, eid, _, _ = env.refs["admin"]
+    p = get_org_principal(env.oid, db.get_one(User, uid), db)
+    bs = store.create_session(db, p, "web", goal_id=env.gid)  # commits: do it first
+    original_end = db.get_one(cm.CollabGoal, env.gid).target_end
+    try:
+        # room after the project end so shift_week on the last work passes the bounds check
+        goal = db.get_one(cm.CollabGoal, env.gid)
+        goal.target_end = W2_E + timedelta(days=14)
+        db.add(goal)
+        cdf = capm.CapabilityDefinition
+        cd = db.exec(
+            select(cdf).where(cdf.org_id == env.oid, cdf.key == "backend")
+        ).one()
+        _cap(db, env.oid, eid, "jira", (cd.schema_version_id, cd.id))
+        wk = {"org_id": env.oid, "employee_id": eid, "week_start": W2}
+        db.add(cap.CapacityWeek(**wk, other_percent=10, confirmed_by_user_id=uid))
+        db.flush()
+        with Session(
+            db.get_bind()
+        ) as independent:  # temporary date must stay uncommitted
+            assert (
+                independent.get_one(cm.CollabGoal, env.gid).target_end == original_end
+            )
+        card = plan_tools.preview_stuck_action(db, p, bs, env.gid, env.w2, "shift_week")
+        (impact,) = [d for d in card.displaced_projects if d.goal_id == env.gid]
+        assert (impact.delay_workdays, impact.goal_owner_approval_missing) == (5, True)
+        assert impact.is_critical_path and not card.impact_unverified
+        assert any(
+            a.employee_id == eid and a.available_percent == 60 and a.delay_workdays == 0
+            for a in card.safe_alternatives
+        )
+        # the persisted card scope covers the disclosed alternative employee
+        scope = store.messages_for(db, bs)[-1].payload["scope"]
+        assert str(eid) in scope["collab_read_employee_ids"]
+        # the goal owner is disclosed only by name, yet is tracked in the read scope
+        assert str(env.refs["owner"][1]) in scope["collab_read_employee_ids"]
+    finally:
+        db.rollback()
+    with Session(db.get_bind()) as independent:
+        assert independent.get_one(cm.CollabGoal, env.gid).target_end == original_end
+
+
+def test_preview_resize_extends_implicit_commitment(env: _Env, db: Session) -> None:
+    """Gate 1 round 2 #1: a resized work retargets its implicit commitment in the after-state."""
+    uid = env.refs["admin"][0]
+    p = get_org_principal(env.oid, db.get_one(User, uid), db)
+    old = db.exec(
+        select(cm.CollabCommitment).where(
+            cm.CollabCommitment.org_id == env.oid,
+            cm.CollabCommitment.work_id == env.w1,
+            cm.CollabCommitment.employee_id == env.refs["emp_a"][1],
+        )
+    ).one()
+    patch, windows = commit_gate.active_plan_changes_patch(
+        db,
+        env.oid,
+        env.gid,
+        {"work_updates": [{"id": str(env.w1), "window_end": W2_E.isoformat()}]},
+    )
+    _, _, _, after = commit_gate.preview_patch_with_impact(
+        p, db, env.gid, patch, work_windows=windows
+    )
+    edge = after.commitment(str(old.id))
+    assert edge is not None
+    assert (edge.start_date, edge.end_date, edge.allocation_percent) == (W1, W2_E, 30)
+
+
+def test_collapsed_one_day_work_drops_implicit_commitment(
+    env: _Env, db: Session
+) -> None:
+    """Gate 1 round 4: a collapsed one-day work must not be previewed as a plain shift."""
+    uid = env.refs["admin"][0]
+    p = get_org_principal(env.oid, db.get_one(User, uid), db)
+    try:
+        stage = cm.CollabWork(
+            org_id=env.oid,
+            goal_id=env.gid,
+            title="Stage",
+            deliverable="",
+            is_stage=True,
+            window_start=W1,
+            window_end=W2_E,
+        )
+        db.add(stage)
+        db.flush()
+        work = db.get_one(cm.CollabWork, env.w1)
+        cq = select(cm.CollabCommitment).where(
+            cm.CollabCommitment.org_id == env.oid,
+            cm.CollabCommitment.work_id == work.id,
+        )
+        old = db.exec(cq).one()
+        work.parent_work_id = stage.id
+        work.window_start = work.window_end = old.start_date = old.end_date = W2_E
+        db.add_all([work, old])
+        db.flush()
+        spec = {
+            "stage_updates": [{"id": str(stage.id), "window_end": W1_E.isoformat()}],
+            "work_updates": [
+                {
+                    "id": str(work.id),
+                    "window_start": W1_E.isoformat(),
+                    "window_end": W1_E.isoformat(),
+                    "stage_collapsed": True,
+                }
+            ],
+        }
+        patch, windows = commit_gate.active_plan_changes_patch(
+            db, env.oid, env.gid, spec
+        )
+        _, _, _, after = commit_gate.preview_patch_with_impact(
+            p, db, env.gid, patch, work_windows=windows
+        )
+        w_after = after.work(str(work.id))
+        assert w_after is not None and w_after.window_end == W1_E
+        assert after.commitment(str(old.id)) is None
+    finally:
+        db.rollback()
+
+
+def test_nere2712_stored_card_hidden_when_displaced_project_loses_visibility(
+    env: _Env, db: Session
+) -> None:
+    """Gate 1 round 2 #2: role, managed departments and employees unchanged, project moves."""
+    from app.domains.bot.store import HIDDEN_REPLY
+    from app.i18n import tr
+
+    _mode(db, env.oid, True)
+    ow_u = env.refs["owner"][0]
+    p = get_org_principal(env.oid, db.get_one(User, ow_u), db)
+    gx = u()
+    gk = {"id": gx, "org_id": env.oid, "title": "MovesAway", "target_start": W2}
+    gk |= {"target_end": W2_E, "owner_user_id": env.refs["emp_a"][0]}
+    db.add(
+        cm.CollabGoal(**gk, context_department_id=env.da, status=cm.GoalStatus.ACTIVE)
+    )
+    db.commit()
+    try:
+        bs = store.create_session(db, p, "web", goal_id=env.gid)
+        card = {
+            "type": "plan_change_card",
+            "card_id": str(u()),
+            "goal_id": str(env.gid),
+        }
+        card |= {"title": "t", "diffs": []}
+        card["displaced_projects"] = [{"goal_id": str(gx), "project_name": "MovesAway"}]
+        store.append_message(
+            db,
+            bs,
+            "assistant",
+            {"messages": [card], "scope": store.session_scope(db, p)},
+        )
+        db.commit()
+
+        def _shown() -> bool:
+            last = store.list_messages(db, p, bs.id)[-1].payload
+            assert isinstance(last, dict)
+            return any(m.get("type") == "plan_change_card" for m in last["messages"])
+
+        assert _shown()  # visible: project belongs to the viewer's managed department
+        g = db.get_one(cm.CollabGoal, gx)
+        g.context_department_id = env.db_
+        db.add(g)
+        db.commit()
+        assert not _shown()
+        last = store.list_messages(db, p, bs.id)[-1].payload
+        assert isinstance(last, dict) and tr(HIDDEN_REPLY) in str(last["messages"])
+    finally:
+        db.exec(cm.CollabGoal.__table__.delete().where(col(cm.CollabGoal.id) == gx))  # type: ignore[attr-defined]
         db.commit()
 
 

@@ -21,6 +21,7 @@ from app.domains.collab import models as cm
 from app.domains.evidence import models as em
 from app.domains.org import models as om
 from app.domains.profile.models import ProfileVersion
+from app.domains.scheduling_core import project_workload
 from app.domains.scheduling_core.types import WorldGraph
 from app.domains.work.models import Task, WorkEvent
 from app.models import User
@@ -302,6 +303,15 @@ def test_adjustment_hold_reserves_increment_and_migration(tx_db: Session) -> Non
         return sum(x.allocation_percent for x in g.all_commitments(str(pid)))
 
     assert _s(held, ea) == 50 and _s(plain, ea) == 20
+    # NERE-2712: only pending-hold delta edges are flagged and projected as hold_percent
+    assert sorted(x.is_hold for x in held.all_commitments(str(ea))) == [False, True]
+    assert not any(x.is_hold for x in plain.all_commitments(str(ea)))
+    rows = {(r.person_id, r.week_start): r for r in project_workload(held).person_weeks}
+    assert (
+        rows[(str(ea), W1)].hold_percent,
+        rows[(str(ea), W1)].committed_work_percent,
+    ) == (30, 50)
+    assert all(r.hold_percent == 0 for r in project_workload(plain).person_weeks)
     fp = graph_store.compute_graph_fingerprint
     assert fp(held) != fp(plain)
     env.patch(gid, [_up(c.id, eb, wid, 35, W2)], NOW + timedelta(hours=1))

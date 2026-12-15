@@ -1311,7 +1311,8 @@ def _solve_schedule(
             }
         )
         if ok:
-            cmt = asdict(c) | {"start_date": sd, "end_date": ed}
+            cmt = {k: v for k, v in asdict(c).items() if k != "is_hold"}
+            cmt |= {"start_date": sd, "end_date": ed}
             c_ops.append(
                 {
                     "op": "upsert_commitment",

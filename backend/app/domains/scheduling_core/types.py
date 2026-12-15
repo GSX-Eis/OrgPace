@@ -81,6 +81,7 @@ class CommitmentEdge:
     start_date: date
     end_date: date
     role_in_work: str = "execution"
+    is_hold: bool = False
 
 
 @dataclass(frozen=True, slots=True)

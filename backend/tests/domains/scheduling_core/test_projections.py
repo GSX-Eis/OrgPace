@@ -1416,3 +1416,53 @@ def test_forecast_only_week_is_unconfirmed() -> None:
     assert row.used_forecast is True
     assert row.total_load_percent == 80
     assert row.load_state == "unconfirmed"
+
+
+def _hold(cid: str, pct: int, wid: str = "w") -> CE:
+    return replace(_ce(cid, "e", wid, pct, W2, D13), is_hold=True)
+
+
+@pytest.mark.parametrize(
+    ("case", "edges", "forecast", "hold", "used_forecast", "total"),
+    [
+        ("forecast_only_no_hold", (), True, 0, True, 80),
+        ("forecast_week_with_hold", (_hold("h1", 20),), True, 20, True, 100),
+        (
+            "formal_not_counted",
+            (_ce("f", "e", "w", 30, W2, D13), _hold("h", 20)),
+            False,
+            20,
+            False,
+            60,
+        ),
+        ("two_holds_sum", (_hold("h1", 20), _hold("h2", 10)), False, 30, False, 40),
+        ("out_of_scope_work_hold", (_hold("hx", 25, "x"),), False, 25, False, 35),
+    ],
+)
+def test_nere2712_hold_percent_counts_only_pending_hold_edges(
+    case: str,
+    edges: tuple[CE, ...],
+    forecast: bool,
+    hold: int,
+    used_forecast: bool,
+    total: int,
+) -> None:
+    wa = (
+        WA(W2, 100, 70, 100, None, 80, "agent_auto")
+        if forecast
+        else WA(W2, 100, 70, 100, 10, None, "confirmed")
+    )
+    goals = (GoalNode("g1", "G", W2, D13, 1), GoalNode("g2", "X", W2, D13, 1))
+    works = (_w("w", W2, D13), WN("x", "g2", "x", "D", W2, D13))
+    # same commitment_id listed on the person AND the graph must count once
+    person = replace(
+        PersonNode("e", weekly_availability=(wa,)), active_commitments=edges[:1]
+    )
+    g = WorldGraph(people=(person,), goals=goals, works=works, commitments=edges)
+    scope = ProjectionScope(goal_ids=frozenset({"g1"}))
+    (row,) = [r for r in project_workload(g, scope).person_weeks if r.week_start == W2]
+    assert (row.hold_percent, row.used_forecast, row.total_load_percent) == (
+        hold,
+        used_forecast,
+        total,
+    ), case

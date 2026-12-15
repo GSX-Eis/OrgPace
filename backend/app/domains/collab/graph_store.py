@@ -881,7 +881,7 @@ def load_world_graph(
             goal_ids=gids,
             scoped_only=employee_ids is not None,
         ):
-            _rec(entry.edge, entry.patch.goal_id)
+            _rec(replace(entry.edge, is_hold=True), entry.patch.goal_id)
 
     gw = {w for g in g_rows for w in sc.iter_weeks(g.target_start, g.target_end)}
     gw |= {w for ws_d, we_d in extra_goal_windows for w in sc.iter_weeks(ws_d, we_d)}
@@ -932,7 +932,8 @@ def _canon(v: object) -> Any:
     if isinstance(v, date):
         return _utc(v).isoformat() if isinstance(v, datetime) else v.isoformat()
     if isinstance(v, Mapping):
-        return {str(k): _canon(val) for k, val in sorted(v.items())}
+        # runtime-only CommitmentEdge.is_hold must not perturb graph fingerprints
+        return {str(k): _canon(val) for k, val in sorted(v.items()) if k != "is_hold"}
     if isinstance(v, (frozenset, set, list, tuple)):
         return sorted(
             (_canon(x) for x in v), key=lambda x: json.dumps(x, sort_keys=True)
