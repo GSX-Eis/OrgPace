@@ -5,11 +5,13 @@ import { Fragment, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   CollabService,
+  type PatchOut,
   type PersonWeekLoad,
   type PlanChangeCard,
   type RedactedDepartmentSummaryOut,
   type SafeAlternativeOut,
   type ScheduleStageOut,
+  type SessionMessage,
 } from "@/client"
 import {
   resolveWorkloadRingState,
@@ -42,14 +44,19 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { cn } from "@/lib/utils"
-import { PlanSideChat } from "./PlanSideChat"
+import {
+  msgKey,
+  OVERVIEW_SCOPE,
+  PlanSideChat,
+  sessionKey,
+} from "./PlanSideChat"
 import {
   AltPreviewPanel,
   type AltSource,
-  altLabel,
   CriticalPathRiskSection,
   DispatchRecordDrawer,
   DraftGroupDrawer,
+  draftAltSource,
   mergeDisplaced,
   overloadedIds,
 } from "./ScheduleRouteDrawers"
@@ -139,7 +146,6 @@ export function ScheduleOverview({
     alt: SafeAlternativeOut
     src: AltSource | null
   } | null>(null)
-  const [chatCards, setChatCards] = useState<Record<string, PlanChangeCard>>({})
 
   const goalsQ = useQuery({
     queryKey: collabKeys.goals(orgId),
@@ -218,6 +224,24 @@ export function ScheduleOverview({
     retry: false,
   })
   const draftPreview = draftCardId ? draftPreviewQ.data : undefined
+  const draftCardQ = useQuery({
+    queryKey: ["collab", orgId, "draft-card", draftCardId] as const,
+    queryFn: () =>
+      CollabService.getCollabDraftCard({
+        path: { org_id: orgId, card_id: draftCardId },
+      }).then((r) => r.data),
+    enabled: Boolean(draftCardId),
+    retry: false,
+  })
+  // Read-only view of the side chat's own cache (no extra request).
+  const sideSessionQ = useQuery<string>({
+    queryKey: sessionKey(orgId, OVERVIEW_SCOPE),
+    enabled: false,
+  })
+  const sideMsgsQ = useQuery<Pick<SessionMessage, "role" | "payload">[]>({
+    queryKey: msgKey(orgId, OVERVIEW_SCOPE, sideSessionQ.data ?? ""),
+    enabled: false,
+  })
 
   const approvalsOpen = activeTab === "approvals" || Boolean(selectedPatchId)
   const detailQ = useQuery({
@@ -352,45 +376,79 @@ export function ScheduleOverview({
 
   const criticalLock = useMemo(() => {
     const patches = pendingPatchesQ.data ?? []
-    const cards = Object.values(chatCards)
+    // Pending cards in the shared side-chat cache (incl. plain AI replies).
+    const cards = (sideMsgsQ.data ?? [])
+      .flatMap((e) => ("messages" in e.payload ? e.payload.messages : []))
+      .filter(
+        (m): m is PlanChangeCard & { type: "plan_change_card" } =>
+          m.type === "plan_change_card" &&
+          (m.status ?? "pending") === "pending",
+      )
     const displaced = mergeDisplaced([
       ...patches.map((p) => p.displaced_projects),
       draftPreview?.displaced_projects,
       ...cards.map((c) => c.displaced_projects),
     ])
-    const alternatives: { alt: SafeAlternativeOut; src: AltSource | null }[] =
-      []
-    const seenAlt = new Set<string>()
+    const alts = new Map<
+      string,
+      { alt: SafeAlternativeOut; src: AltSource | null }
+    >()
     const addAlts = (
       list: readonly SafeAlternativeOut[] | undefined,
       src: AltSource | null,
     ) => {
       for (const alt of list ?? []) {
         const k = `${alt.kind}:${alt.employee_id ?? ""}:${alt.department_id ?? ""}`
-        if (seenAlt.has(k)) continue
-        seenAlt.add(k)
-        alternatives.push({ alt, src })
+        const prev = alts.get(k)
+        if (!prev || (!prev.src && src)) alts.set(k, { alt, src })
       }
     }
+    // Linked patches preview as one group, standalone ones as a single patch.
+    const groups = new Map<string, PatchOut[]>()
     for (const p of patches) {
-      addAlts(
-        p.safe_alternatives,
-        p.ops
-          ? {
-              goalId: p.goal_id,
-              newGoal: p.new_goal,
-              ops: p.ops,
-              allowElastic: p.allow_elastic,
-              fromIds: overloadedIds(p.load_impact, displaced),
-            }
-          : null,
-      )
+      const gid = p.patch_group_id
+      if (gid) groups.set(gid, [...(groups.get(gid) ?? []), p])
+      else
+        addAlts(
+          p.safe_alternatives,
+          p.ops
+            ? {
+                goalId: p.goal_id,
+                newGoal: p.new_goal,
+                ops: p.ops,
+                allowElastic: p.allow_elastic,
+                fromIds: overloadedIds(p.load_impact, displaced),
+              }
+            : null,
+        )
     }
-    addAlts(draftPreview?.safe_alternatives, null)
+    for (const g of groups.values()) {
+      const src: AltSource | null = g.every((p) => p.ops)
+        ? {
+            members: g.map((p) => ({
+              goal_id: p.goal_id,
+              new_goal: p.new_goal,
+              ops: p.ops ?? [],
+            })),
+            allowElastic: g.some((p) => p.allow_elastic),
+            fromIds: overloadedIds(
+              g.flatMap((p) => p.load_impact ?? []),
+              displaced,
+            ),
+          }
+        : null
+      for (const p of g) addAlts(p.safe_alternatives, src)
+    }
+    addAlts(
+      draftPreview?.safe_alternatives,
+      draftCardQ.data && draftPreview
+        ? draftAltSource(draftCardQ.data, draftPreview)
+        : null,
+    )
     for (const c of cards) addAlts(c.safe_alternatives, null)
     return {
       displaced,
-      alternatives,
+      alternatives: [...alts.values()],
       peopleNames: new Set(
         displaced.flatMap((d) => d.affected_employee_names ?? []),
       ),
@@ -398,7 +456,11 @@ export function ScheduleOverview({
         (d) => d.goal_owner_approval_missing !== false,
       ),
     }
-  }, [pendingPatchesQ.data, draftPreview, chatCards])
+  }, [pendingPatchesQ.data, draftPreview, draftCardQ.data, sideMsgsQ.data])
+
+  const borrowableDepts = heatmap.redactedSummaries.filter(
+    (d) => (d.available_borrow_count ?? 0) > 0,
+  )
 
   const gotoBorrow = (departmentId?: string | null) => {
     if (!departmentId) return
@@ -960,13 +1022,6 @@ export function ScheduleOverview({
           orgId={orgId}
           conflictAlerts={scheduleQ.data?.conflict_alerts ?? []}
           onScheduleMutated={invalidateOverview}
-          onChangeCardPreview={(c) =>
-            c.card_id &&
-            setChatCards((p) => ({ ...p, [c.card_id as string]: c }))
-          }
-          onChangeCardSettled={(id) =>
-            setChatCards(({ [id]: _gone, ...rest }) => rest)
-          }
         />
       </div>
 
@@ -1030,6 +1085,33 @@ export function ScheduleOverview({
           </DialogHeader>
           {borrowDept && (
             <div className="space-y-2.5">
+              {borrowableDepts.length > 1 &&
+                borrowableDepts.some(
+                  (d) => d.department_id === borrowDept.department_id,
+                ) && (
+                  <select
+                    data-testid="schedule-borrow-dept-select"
+                    aria-label={tt("scheduleBorrowPick")}
+                    value={borrowDept.department_id}
+                    className="w-full rounded-md border bg-background px-2 py-1"
+                    onChange={(e) =>
+                      setBorrowDept(
+                        borrowableDepts.find(
+                          (d) => d.department_id === e.target.value,
+                        ) ?? borrowDept,
+                      )
+                    }
+                  >
+                    {borrowableDepts.map((d) => (
+                      <option key={d.department_id} value={d.department_id}>
+                        {d.department_name} ·{" "}
+                        {tt("scheduleRedactedBorrowCount", {
+                          count: d.available_borrow_count ?? 0,
+                        })}
+                      </option>
+                    ))}
+                  </select>
+                )}
               <div className="flex flex-wrap gap-1.5 tabular-nums">
                 {borrowDept.load_min_percent != null &&
                   borrowDept.load_max_percent != null && (
@@ -1114,10 +1196,10 @@ export function ScheduleOverview({
               type="button"
               size="sm"
               data-testid="schedule-over-limit-borrow-btn"
-              disabled={heatmap.redactedSummaries.length === 0}
+              disabled={borrowableDepts.length === 0}
               onClick={() => {
                 setOverCell(null)
-                setBorrowDept(heatmap.redactedSummaries[0] ?? null)
+                setBorrowDept(borrowableDepts[0] ?? null)
               }}
             >
               {tt("scheduleBorrowBtn")}
@@ -1141,7 +1223,6 @@ export function ScheduleOverview({
             displaced={criticalLock.displaced}
             alternatives={criticalLock.alternatives.map((a) => a.alt)}
             testIdPrefix="schedule-critical"
-            selectedLabel={pickedAlt ? altLabel(pickedAlt.alt, t) : null}
             onSelectAlternative={(alt, idx) => {
               if (alt.kind === "redacted_department_borrow") {
                 setCriticalModalOpen(false)

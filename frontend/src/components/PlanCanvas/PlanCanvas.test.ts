@@ -811,6 +811,66 @@ const borrowNav = calls.nav.at(-1);
 deepEqual([borrowNav?.to, borrowNav?.search?.borrowFrom, borrowNav?.href], ["/plan/schedule", "d-qa", "/plan/schedule?tab=workload&borrowFrom=d-qa"]);
 pendingPatchesData = [patchItem];
 draftPreviewData = { ...draftPreviewData, displaced_projects: [] };
+// NERE-2695 final round. B2: the over-limit borrow entry skips departments with no slots and lets the user pick among the rest
+const prevSums = loadData.redacted_department_summaries;
+Object.assign(loadData.person_weeks[1], { total_load_percent: 105, is_overloaded: true });
+loadData.redacted_department_summaries = [{ department_id: "d-full", department_name: "测试部", available_borrow_count: 0 }];
+equal(byId(renderOv(), "schedule-over-limit-borrow-btn").props.disabled, true);
+loadData.redacted_department_summaries = [{ department_id: "d-full", department_name: "测试部", available_borrow_count: 0 }, { department_id: "d-free", department_name: "数据部", available_borrow_count: 4 }, { department_id: "d-two", department_name: "运维部", available_borrow_count: 2 }];
+byId(renderOv(), "schedule-cell-p2-2026-12-21").props.onClick();
+byId(renderOv(), "schedule-over-limit-borrow-btn").props.onClick();
+const borrowDlg = renderToStaticMarkup(byId(renderOv(), "schedule-borrow-dialog"));
+equal(borrowDlg.includes("发起跨部门借调 · 数据部") && borrowDlg.includes("schedule-borrow-dept-select") && borrowDlg.includes("运维部") && !borrowDlg.includes("测试部"), true);
+loadData.redacted_department_summaries = prevSums;
+Object.assign(loadData.person_weeks[1], { total_load_percent: 100 });
+// B3: redacted same-week rows merge and keep the highest tier, so the lock matches the table
+draftPreviewData = { ...draftPreviewData, load_impact: [{ is_redacted: true, week_start: "2026-12-21", load_state: "regular" }, { is_redacted: true, week_start: "2026-12-21", load_state: "over_limit", exceeds_hard_cap: true }] };
+const redTree = renderOv({ draftCardId: "card-group" });
+equal(renderToStaticMarkup(byId(redTree, "draft-load-impact-table")).includes('data-load-state="over_limit"'), true);
+equal(byId(redTree, "schedule-draft-submit-btn").props.disabled, true);
+draftPreviewData = { ...draftPreviewData, load_impact: [] };
+// B5: a pending card from the shared side-chat cache feeds the banner, and its own confirm is hard-locked until goal_owner approves
+const aiRisk = { goal_id: "g2", project_name: "关键项目", is_critical_path: true, delay_workdays: 5, goal_owner_approval_missing: true, affected_employee_names: ["郑岚"] };
+sideMessages = [{ role: "assistant", payload: { steps: [], messages: [{ type: "plan_change_card", card_id: "ai-replace", goal_id: "g1", title: "调换", status: "pending", diffs: [], displaced_projects: [aiRisk], safe_alternatives: [{ kind: "visible_employee", employee_id: "e-chat", employee_name: "周宁", available_percent: 30 }] }] } }];
+const aiTree = renderOv(), aiBanner = renderToStaticMarkup(byId(aiTree, "schedule-critical-path-banner"));
+equal(aiBanner.includes("关键项目") && aiBanner.includes("5 个工作日"), true);
+equal(byId(aiTree, "plan-diff-confirm-ai-replace").props.disabled, true);
+equal(Boolean(byId(aiTree, "plan-diff-owner-lock-ai-replace")) && Boolean(byId(aiTree, "plan-diff-cancel-ai-replace")), true);
+// B6: a chat-only candidate has no previewable proposal, so there is no switched message
+byId(renderOv(), "schedule-critical-path-open-btn").props.onClick();
+byId(renderOv(), "schedule-critical-safe-alt-select-0").props.onClick();
+const chatAlt = renderToStaticMarkup(renderOv());
+equal(chatAlt.includes("来自对话卡") && !chatAlt.includes("已切换至安全替代方案"), true);
+sideMessages = [];
+// B6: with nothing swappable (req === null) there is no switched message either
+pendingPatchesData = [{ ...patchItem, ops: [], displaced_projects: [dB], safe_alternatives: safeAlts }];
+byId(renderOv(), "schedule-critical-path-open-btn").props.onClick();
+byId(renderOv(), "schedule-critical-safe-alt-select-0").props.onClick();
+const noSwap = renderToStaticMarkup(renderOv());
+equal(noSwap.includes("没有可替换的超负荷员工分配") && !noSwap.includes("已切换至安全替代方案"), true);
+// B6: draft candidates preview the full linked draft (both members), not a null source
+const riskC = { goal_id: "g3", project_name: "项目丙", is_critical_path: true, delay_workdays: 5, goal_owner_approval_missing: true };
+const altE = { kind: "visible_employee", employee_id: "e-safe", employee_name: "陈安", available_percent: 40 };
+const opW = { op: "upsert_commitment", commitment: { commitment_id: "cw", person_id: "p2", work_id: "w2", allocation_percent: 20, start_date: "2026-12-21", end_date: "2026-12-25" } };
+const prevMembers = draftCard.members;
+draftCard.members = [{ goal_id: "g1", goal_title: "项目甲", ops: [opW] }, { goal_id: "g2", goal_title: "项目乙", ops: [{ op: "remove_commitment", commitment_id: "cx" }] }];
+pendingPatchesData = [patchItem];
+draftPreviewData = { ...draftPreviewData, load_impact: [{ employee_id: "p2", week_start: "2026-12-21", exceeds_effective_cap: true }], displaced_projects: [riskC], safe_alternatives: [altE] };
+const dProps = { draftCardId: "card-group" };
+byId(renderOv(dProps), "schedule-critical-path-open-btn").props.onClick();
+byId(renderOv(dProps), "schedule-critical-safe-alt-select-0").props.onClick();
+renderOv(dProps);
+deepEqual(altReq?.group?.members.map((m) => m.goal_id), ["g1", "g2"]);
+draftCard.members = prevMembers;
+draftPreviewData = { ...draftPreviewData, load_impact: [], displaced_projects: [], safe_alternatives: [] };
+// B6: linked pending patches preview as one group
+const gm = { ...patchItem, patch_group_id: "grp", displaced_projects: [riskC], safe_alternatives: [altE] };
+pendingPatchesData = [{ ...gm, id: "pa", goal_id: "g1", ops: [opW], load_impact: [{ employee_id: "p2", week_start: "2026-12-21", exceeds_effective_cap: true }] }, { ...gm, id: "pb", goal_id: "g2", ops: [{ op: "remove_commitment", commitment_id: "cx" }] }];
+byId(renderOv(), "schedule-critical-path-open-btn").props.onClick();
+byId(renderOv(), "schedule-critical-safe-alt-select-0").props.onClick();
+renderOv();
+deepEqual(altReq?.group?.members.map((m) => m.goal_id), ["g1", "g2"]);
+pendingPatchesData = [patchItem];
 // Blocker 4 regression: overlapping stages get distinct style.top offsets
 const first = schedData.goal_stages.g1[0];
 schedData.goal_stages.g1 = [first, { ...first, id: "s-overlap" }];

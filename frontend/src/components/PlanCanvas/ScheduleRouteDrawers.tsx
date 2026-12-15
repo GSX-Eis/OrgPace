@@ -76,6 +76,13 @@ type DraftLoadRow = {
   state: WorkloadRingState
 }
 
+const STATE_RANK: Record<WorkloadRingState, number> = {
+  unconfirmed: 0,
+  regular: 1,
+  elastic: 2,
+  over_limit: 3,
+}
+
 function extractLoadRows(
   pv: PatchPreviewOut | PatchGroupPreviewOut | undefined,
   unknownPerson: string,
@@ -89,7 +96,15 @@ function extractLoadRows(
       ? redactedPerson
       : (li.employee_name ?? li.employee_id ?? unknownPerson)
     const key = `${li.is_redacted ? "redacted" : (li.employee_id ?? person)}:${li.week_start}`
-    if (seen.has(key)) continue
+    const state: WorkloadRingState = li.exceeds_hard_cap
+      ? "over_limit"
+      : (li.load_state ?? "regular")
+    const prev = rows.find((r) => r.key === key)
+    if (prev) {
+      // Redacted rows merge per week and keep the highest risk tier.
+      if (STATE_RANK[state] > STATE_RANK[prev.state]) prev.state = state
+      continue
+    }
     seen.add(key)
     rows.push({
       key,
@@ -99,7 +114,7 @@ function extractLoadRows(
         li.before_percent != null && li.after_percent != null
           ? `${li.before_percent}% → ${li.after_percent}%`
           : "—",
-      state: li.exceeds_hard_cap ? "over_limit" : (li.load_state ?? "regular"),
+      state,
     })
   }
   const pushFinding = (f: PreviewFinding, fallbackState: WorkloadRingState) => {
@@ -212,6 +227,28 @@ export type AltSource = {
   members?: readonly PatchGroupMemberInput[]
   allowElastic?: boolean
   fromIds: readonly string[]
+}
+
+/** Full draft (single or linked group) a candidate can be previewed against. */
+export function draftAltSource(
+  card: DraftCardOut,
+  pv: PatchPreviewOut | PatchGroupPreviewOut | undefined,
+): AltSource {
+  return {
+    goalId: card.goal_id,
+    newGoal: card.new_goal,
+    ops: card.ops,
+    members: card.members?.length
+      ? card.members.map((m) => ({
+          goal_id: m.goal_id,
+          new_goal: m.new_goal,
+          ops: m.ops ?? [],
+          note: m.note,
+        }))
+      : undefined,
+    allowElastic: card.allow_elastic,
+    fromIds: overloadedIds(pv?.load_impact, pv?.displaced_projects ?? []),
+  }
 }
 
 /** Employees whose load breaks the cap, or who the displaced projects name. */
@@ -344,7 +381,9 @@ export function AltPreviewPanel({
         {tt("scheduleAltPreviewTitle")} · {alt.employee_name}
       </p>
       <p>{tt("scheduleAltPreviewNote")}</p>
-      {!req ? (
+      {!source ? (
+        <p role="status">{tt("scheduleAltPreviewChatOnly")}</p>
+      ) : !req ? (
         <p role="status">{tt("scheduleAltPreviewNoop")}</p>
       ) : q.isPending ? (
         <p>...</p>
@@ -352,6 +391,11 @@ export function AltPreviewPanel({
         <p role="alert">{collabErrorMessage(q.error, t)}</p>
       ) : (
         <>
+          <p role="status">
+            {t("collab.planCanvas.scheduleSafeAltSwitched", {
+              label: altLabel(alt, t),
+            })}
+          </p>
           <p>
             {tt(
               q.data?.committable && q.data.is_feasible
@@ -392,13 +436,11 @@ export function CriticalPathRiskSection({
   alternatives,
   testIdPrefix,
   onSelectAlternative,
-  selectedLabel,
 }: {
   displaced: readonly DisplacedProjectOut[]
   alternatives: readonly SafeAlternativeOut[]
   testIdPrefix: string
   onSelectAlternative: (alt: SafeAlternativeOut, index: number) => void
-  selectedLabel?: string | null
 }) {
   const { t } = useTranslation()
   const tt = (k: string, p?: Record<string, unknown>) =>
@@ -454,11 +496,6 @@ export function CriticalPathRiskSection({
               </Button>
             </div>
           ))}
-          {selectedLabel && (
-            <p role="status" className="text-[11px] text-emerald-800">
-              {tt("scheduleSafeAltSwitched", { label: selectedLabel })}
-            </p>
-          )}
         </div>
       )}
     </div>
@@ -484,11 +521,8 @@ export function DraftGroupDrawer({
   const [confirmedKey, setConfirmedKey] = useState<string | null>(null)
   const [selectedAlt, setSelectedAlt] = useState<{
     cardId: string
-    label: string
     alt: SafeAlternativeOut
   } | null>(null)
-  const activeAltLabel =
-    selectedAlt?.cardId === draftCardId ? selectedAlt.label : null
   const path = { org_id: orgId, card_id: draftCardId }
   const dq = useQuery({
     queryKey: ["collab", orgId, "draft-card", draftCardId] as const,
@@ -533,26 +567,9 @@ export function DraftGroupDrawer({
       ),
     [pv?.displaced_projects],
   )
-  const altSource = useMemo<AltSource | null>(
-    () =>
-      card
-        ? {
-            goalId: card.goal_id,
-            newGoal: card.new_goal,
-            ops: card.ops,
-            members: card.is_group
-              ? (card.members ?? []).map((m) => ({
-                  goal_id: m.goal_id,
-                  new_goal: m.new_goal,
-                  ops: m.ops ?? [],
-                  note: m.note,
-                }))
-              : undefined,
-            allowElastic: card.allow_elastic,
-            fromIds: overloadedIds(pv?.load_impact, displacedCritical),
-          }
-        : null,
-    [card, pv?.load_impact, displacedCritical],
+  const altSource = useMemo(
+    () => (card ? draftAltSource(card, pv) : null),
+    [card, pv],
   )
   const loadRows = useMemo(
     () =>
@@ -677,18 +694,13 @@ export function DraftGroupDrawer({
                       displaced={displacedCritical}
                       alternatives={pv.safe_alternatives ?? []}
                       testIdPrefix="draft"
-                      selectedLabel={activeAltLabel}
                       onSelectAlternative={(alt) => {
                         if (alt.kind === "redacted_department_borrow") {
                           if (alt.department_id)
                             onBorrowDepartment?.(alt.department_id)
                           return
                         }
-                        setSelectedAlt({
-                          cardId: draftCardId,
-                          label: altLabel(alt, t),
-                          alt,
-                        })
+                        setSelectedAlt({ cardId: draftCardId, alt })
                       }}
                     />
                     {selectedAlt?.cardId === draftCardId && (

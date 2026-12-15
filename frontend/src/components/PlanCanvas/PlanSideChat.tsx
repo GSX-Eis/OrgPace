@@ -10,7 +10,6 @@ import {
   CollabService,
   type GoalDetail,
   type PlanAiApplyOut,
-  type PlanChangeCard,
   type ScheduleConflictAlertOut,
   type SessionMessage,
   type TurnInput,
@@ -26,7 +25,10 @@ import {
   collabKeys,
 } from "@/components/Collab/collabShared"
 import { Button } from "@/components/ui/button"
-import { PlanChangeDiffCard } from "./PlanChangeDiffCard"
+import {
+  isCriticalMissingOwner,
+  PlanChangeDiffCard,
+} from "./PlanChangeDiffCard"
 
 type ChatEntry = Pick<SessionMessage, "role" | "payload"> &
   Partial<Pick<SessionMessage, "created_at">>
@@ -37,8 +39,11 @@ const QUICK_COMPARE = [
   { key: "mentoring", i18n: "collab.planCanvas.sideChatQuickMentoring" },
 ] as const
 
-const msgKey = (orgId: string, scopeId: string, sid: string) =>
+export const msgKey = (orgId: string, scopeId: string, sid: string) =>
   ["plan-side-chat-messages", orgId, scopeId, sid] as const
+export const sessionKey = (orgId: string, scopeId: string) =>
+  ["plan-side-chat-session", orgId, scopeId] as const
+export const OVERVIEW_SCOPE = "schedule-overview"
 
 export function PlanSideChat({
   orgId,
@@ -48,8 +53,6 @@ export function PlanSideChat({
   conflictAlerts = [],
   onApplied,
   onScheduleMutated,
-  onChangeCardPreview,
-  onChangeCardSettled,
 }: {
   orgId: string
   goalId?: string
@@ -58,8 +61,6 @@ export function PlanSideChat({
   conflictAlerts?: readonly ScheduleConflictAlertOut[]
   onApplied?: (updated: GoalDetail, highlightedIds: string[]) => void
   onScheduleMutated?: () => void
-  onChangeCardPreview?: (card: PlanChangeCard) => void
-  onChangeCardSettled?: (cardId: string) => void
 }) {
   const { t } = useTranslation()
   const qc = useQueryClient()
@@ -78,11 +79,11 @@ export function PlanSideChat({
   >(new Map())
   const isOverview = !goalId || !detail
   const isWatch = !isOverview && detail.status === "active"
-  const scopeId = goalId ?? "schedule-overview"
+  const scopeId = goalId ?? OVERVIEW_SCOPE
   const storageKey = `plan-side:${orgId}:${scopeId}`
 
   const sessionQ = useQuery({
-    queryKey: ["plan-side-chat-session", orgId, scopeId] as const,
+    queryKey: sessionKey(orgId, scopeId),
     queryFn: async () => {
       const s = (
         await BotService.createSession({
@@ -212,7 +213,6 @@ export function PlanSideChat({
         vars.action === "confirm" ? "confirmed" : "cancelled",
         vars.optionKey,
       )
-      onChangeCardSettled?.(vars.cardId)
       const tgt = cardTargetRef.current.get(vars.cardId)
       const gid = tgt?.goalId ?? goalId
       if (vars.action === "confirm" && res.goal) {
@@ -283,7 +283,6 @@ export function PlanSideChat({
       if (card.card_id)
         cardTargetRef.current.set(card.card_id, { goalId: tg, sessionId: ts })
       pushBotMsg({ ...card, type: "plan_change_card" })
-      onChangeCardPreview?.(card)
     },
     onError: (err) =>
       toast.error(collabErrorMessage(err, t) ?? t("common.errors.fallback")),
@@ -321,7 +320,6 @@ export function PlanSideChat({
         ])
       }
       pushBotMsg({ ...card, type: "plan_change_card" })
-      onChangeCardPreview?.(card)
     },
     onError: (err) =>
       toast.error(collabErrorMessage(err, t) ?? t("common.errors.fallback")),
@@ -694,6 +692,7 @@ export function PlanSideChat({
                       )}
                       onConfirm={(opt, allowElastic) =>
                         m.card_id &&
+                        !isCriticalMissingOwner(m) &&
                         applyMut.mutate({
                           cardId: m.card_id,
                           action: "confirm",
