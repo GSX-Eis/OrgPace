@@ -24,6 +24,7 @@ export type CollabSearchParams = PlanSearchParams & {
   draft?: string
   audit?: string
   work?: string
+  borrowFrom?: string
 }
 export type ResolvedCollabContext = {
   focusedProjectId?: string
@@ -84,6 +85,7 @@ export function validateCollabSearch(
     ...(hasStr(s.draft) ? { draft: s.draft } : {}),
     ...(hasStr(s.audit) ? { audit: s.audit } : {}),
     ...(hasStr(s.work) ? { work: s.work } : {}),
+    ...(hasStr(s.borrowFrom) ? { borrowFrom: s.borrowFrom } : {}),
     ...validatePlanSearch(s),
   }
 }

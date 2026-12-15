@@ -116,10 +116,17 @@ export function Adjustment({
   const overLimit = useMemo(
     () =>
       percent === ""
-        ? { overLimit: false, maxTotal: 0, overWeeks: [] as string[] }
+        ? {
+            overLimit: false,
+            maxTotal: 0,
+            overWeeks: [] as string[],
+            unverifiedWeeks: [] as string[],
+          }
         : computeAdjustmentOverLimit(workload, start, end, Number(percent)),
     [workload, start, end, percent],
   )
+  const saveBlocked =
+    overLimit.overLimit || overLimit.unverifiedWeeks.length > 0
   const save = useMutation({
     mutationFn: () =>
       CapacityService.setCapacityWeeks({
@@ -155,7 +162,7 @@ export function Adjustment({
       className="space-y-4"
       onSubmit={(event) => {
         event.preventDefault()
-        if (overLimit.overLimit) return
+        if (saveBlocked) return
         if (!isSingleWeek && leaveModified) {
           setDateError(t("capacity.team.crossWeekError"))
           return
@@ -404,8 +411,19 @@ export function Adjustment({
             <p className="mt-1">{t("capacity.team.overLimitHardLockHint")}</p>
           </div>
         )}
+        {overLimit.unverifiedWeeks.length > 0 && (
+          <p
+            role="status"
+            data-testid="adjustment-unverified-weeks"
+            className="rounded-lg border border-amber-500/50 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300"
+          >
+            {t("capacity.team.adjustWeeksNotLoaded", {
+              weeks: overLimit.unverifiedWeeks.map(weekLabel).join(sep),
+            })}
+          </p>
+        )}
         <SetupError error={save.error} />
-        <Button type="submit" disabled={overLimit.overLimit}>
+        <Button type="submit" disabled={saveBlocked}>
           {save.isPending
             ? t("capacity.common.saving")
             : t("capacity.team.confirmSettingsBtn")}

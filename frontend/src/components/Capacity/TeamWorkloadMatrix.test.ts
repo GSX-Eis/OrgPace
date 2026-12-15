@@ -9,16 +9,21 @@ import type {
   WeekLoad,
   WorkloadPublic,
 } from "@/client"
+import { validateCollabSearch } from "@/components/CommandCenter/contextRouting"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import i18n from "@/i18n"
+import { BorrowContextBanner } from "./BorrowContextBanner"
+import { capacityKeys } from "./queries"
 import { Adjustment } from "./TeamWorkloadAdjustment"
 import { TeamWorkloadCarryOverControls } from "./TeamWorkloadCarryOver"
 import { TeamWorkloadGantt } from "./TeamWorkloadGantt"
+import { Timeline } from "./WorkloadTimeline"
 import {
   buildDepartmentGroups,
   computeAdjustmentOverLimit,
   filterDepartmentGroups,
   getCarryOverEligibility,
+  resolveFocusWeek,
 } from "./workloadMatrixHelpers"
 
 const W5 = "2027-01-04"
@@ -133,22 +138,25 @@ test("#2 read-only quick filters never mutate groups and keep only matching rows
   const dept = { id: "d1", path: ["A", "B"] }
   const rows = [
     row("over", dept, [week(W6, 105)]),
-    row("ok", dept, [week(W6, 50)]),
+    row("ok", dept, [week(W6, null)]),
   ]
   const plan = new Map([["ok", planItem("ok")]])
   const groups = buildDepartmentGroups(rows, {
     focusWeek: W6,
     planByEmployee: plan,
+    canManage: true,
     unassignedLabel: "-",
   })
   const before = JSON.stringify(groups)
   const overload = filterDepartmentGroups(groups, "overload", {
     focusWeek: W6,
     planByEmployee: plan,
+    canManage: true,
   })
   const carry = filterDepartmentGroups(groups, "carryover", {
     focusWeek: W6,
     planByEmployee: plan,
+    canManage: true,
   })
   deepEqual(
     overload.map((g) => g.rows.map((r) => r.employee_id)),
@@ -204,6 +212,7 @@ test("#4 adjustment hard lock: 100% saves, 105% is blocked", async () => {
     overLimit: false,
     maxTotal: 100,
     overWeeks: [],
+    unverifiedWeeks: [],
   })
   const blocked = computeAdjustmentOverLimit(w, W6, W6, 75)
   equal(blocked.overLimit, true)
@@ -317,7 +326,6 @@ test("#1 Floating Action Dock lists only selected rows and states the atomic-sco
           { client: new QueryClient() },
           createElement(TeamWorkloadCarryOverControls, {
             orgId: "org",
-            planItems: ["a", "b", "c"].map(planItem),
             selectedPlanItems: selected,
             reversibleCount: 0,
             latestBatch: null,
@@ -344,6 +352,231 @@ test("#1 Floating Action Dock lists only selected rows and states the atomic-sco
     equal(html.includes("Name-b"), true)
     equal(html.includes("Name-c"), false)
     equal(html.includes("批量结转预览 →"), true)
+  } finally {
+    await i18n.changeLanguage(prev)
+  }
+})
+
+test("only eligible target weeks enter the carry-over filter (hold, >100% total)", () => {
+  const dept = { id: "d1", path: ["A"] }
+  for (const [base, platform, held] of [
+    [60, 20, 20],
+    [75, 30, 0],
+  ]) {
+    const w = row("a", dept, [
+      week(W5, base),
+      week(W6, null, { platform_percent: platform, hold_percent: held }),
+    ])
+    const opts = {
+      canManage: true,
+      focusWeek: W6,
+      unassignedLabel: "-",
+      planByEmployee: new Map([
+        ["a", { ...planItem("a"), other_percent: base }],
+      ]),
+    }
+    equal(getCarryOverEligibility(w, opts).eligible, false)
+    const groups = buildDepartmentGroups([w], opts)
+    deepEqual(filterDepartmentGroups(groups, "carryover", opts), [])
+    equal(groups[0].carryOverCount, 0)
+  }
+})
+
+test("carry-over eligibility checks the plan's own target week state", () => {
+  const dept = { id: "d1", path: ["A"] }
+  const opts = {
+    canManage: true,
+    planByEmployee: new Map([["a", planItem("a")]]),
+  }
+  equal(
+    getCarryOverEligibility(row("a", dept, [week(W5, 50)]), opts).reasonKey,
+    "capacity.team.excludeTargetNotLoaded",
+  )
+  equal(
+    getCarryOverEligibility(row("a", dept, [week(W6, 50)]), opts).reasonKey,
+    "capacity.team.excludeAlreadyConfirmed",
+  )
+  equal(
+    getCarryOverEligibility(row("a", dept, [week(W6, null)]), opts).eligible,
+    true,
+  )
+})
+
+test("adjustment waits for load data for the selected date", () => {
+  const workload = row("a", null, [week(W5, 60)])
+  const html = renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client: new QueryClient() },
+      createElement(Adjustment, {
+        orgId: "org",
+        workload,
+        week: W6,
+        initialPercent: 75,
+        close: () => {},
+      }),
+    ),
+  )
+  const save = html.match(/<button[^>]*type="submit"[^>]*>/)?.[0] ?? ""
+  equal(/\sdisabled=""/.test(save), true)
+  equal(html.includes("adjustment-unverified-weeks"), true)
+  const range = computeAdjustmentOverLimit(workload, W5, W6, 50)
+  deepEqual(range.unverifiedWeeks, [W6])
+  equal(range.overLimit, false)
+})
+
+test("the floating dock prevents a 201-row batch but allows 200", async () => {
+  const prev = i18n.language
+  try {
+    await i18n.changeLanguage("zh-CN")
+    const render = (count: number) => {
+      const items = Array.from({ length: count }, (_, i) => planItem(String(i)))
+      const html = renderToStaticMarkup(
+        createElement(
+          QueryClientProvider,
+          { client: new QueryClient() },
+          createElement(TeamWorkloadCarryOverControls, {
+            orgId: "org",
+            selectedPlanItems: items,
+            reversibleCount: 0,
+            latestBatch: null,
+            isFetching: false,
+            onClearSelection() {},
+            onCommitted() {},
+            onReverted() {},
+            onBeforeOpen() {},
+            onMessage() {},
+          }),
+        ),
+      )
+      return {
+        dock: html.match(/<button[^>]*>批量结转预览 →<\/button>/)?.[0] ?? "",
+        header:
+          html.match(/<button[^>]*aria-label="沿用上次配置"[^>]*>/)?.[0] ?? "",
+      }
+    }
+    const over = render(201)
+    equal(/\sdisabled=""/.test(over.dock), true)
+    equal(/\sdisabled=""/.test(over.header), true)
+    const ok = render(200)
+    equal(/\sdisabled=""/.test(ok.dock), false)
+    equal(/\sdisabled=""/.test(ok.header), false)
+    // zero selection can never be submitted from the header entry
+    equal(/\sdisabled=""/.test(render(0).header), true)
+  } finally {
+    await i18n.changeLanguage(prev)
+  }
+})
+
+test("W7 overload is excluded from W6 aggregation and filtering", () => {
+  const w = row("a", { id: "d1", path: ["A"] }, [
+    week(W6, 60),
+    week("2027-01-18", 105),
+  ])
+  const opts = {
+    focusWeek: W6,
+    planByEmployee: new Map<string, CarryOverPlanItem>(),
+    unassignedLabel: "-",
+  }
+  const groups = buildDepartmentGroups([w], opts)
+  equal(groups[0].overloadCount, 0)
+  deepEqual(filterDepartmentGroups(groups, "overload", opts), [])
+  // when the shown window moves to W7 the same row is counted
+  const moved = buildDepartmentGroups([w], { ...opts, focusWeek: "2027-01-18" })
+  equal(moved[0].overloadCount, 1)
+  equal(
+    resolveFocusWeek(
+      [w],
+      [{ ...planItem("a"), target_week_start: "2099-01-04" }],
+    ),
+    W6,
+  )
+})
+
+test("an unconfirmed week still shows its 20% hold ring", () => {
+  const w = row("a", null, [
+    week(W6, null, {
+      load_state: "unconfirmed",
+      platform_percent: 20,
+      hold_percent: 20,
+      holds: [
+        { allocation_percent: 20, expires_at: "2027-01-11T12:00:00Z" },
+      ] as WeekLoad["holds"],
+    }),
+  ])
+  const html = renderToStaticMarkup(
+    createElement(
+      TooltipProvider,
+      null,
+      createElement(Timeline, { row: w, onSelect: () => {} }),
+    ),
+  )
+  equal(html.includes('stroke="#0284c7"'), true)
+  equal(html.includes(">20%</span>"), true)
+  equal(html.includes('data-load-state="unconfirmed"'), true)
+  // an unconfirmed week without holds keeps the grey dashed empty ring
+  const plain = renderToStaticMarkup(
+    createElement(
+      TooltipProvider,
+      null,
+      createElement(Timeline, {
+        row: row("a", null, [week(W6, null)]),
+        onSelect: () => {},
+      }),
+    ),
+  )
+  equal(plain.includes('stroke="#0284c7"'), false)
+  equal(plain.includes(">—</span>"), true)
+})
+
+test("borrow context keeps only the department id and renders aggregates", async () => {
+  deepEqual(validateCollabSearch({ tab: "workload", borrowFrom: "dept-9" }), {
+    tab: "workload",
+    borrowFrom: "dept-9",
+  })
+  deepEqual(validateCollabSearch({ borrowFrom: "" }), {})
+  const prev = i18n.language
+  try {
+    await i18n.changeLanguage("zh-CN")
+    const client = new QueryClient()
+    client.setQueryData(capacityKeys.workloadTeam("org"), {
+      data: [row("own", { id: "own", path: ["研发中心"] }, [week(W6, 50)])],
+      redacted_department_summaries: [
+        {
+          department_id: "ext",
+          department_name: "市场部",
+          department_path: ["市场中心", "市场部"],
+          employee_count: 12,
+          load_min_percent: 40,
+          load_max_percent: 65,
+          available_borrow_count: 3,
+          manager_approval_required: true,
+        },
+      ],
+    })
+    const render = (departmentId: string) =>
+      renderToStaticMarkup(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(BorrowContextBanner, {
+            orgId: "org",
+            departmentId,
+            onClear: () => {},
+          }),
+        ),
+      )
+    const hit = render("ext")
+    equal(hit.includes("市场中心 › 市场部"), true)
+    equal(hit.includes("区间 40%–65%"), true)
+    equal(hit.includes("可借调 3 人（双签审批）"), true)
+    equal(hit.includes("manager_of_person"), true)
+    equal(hit.includes("self_consent"), true)
+    equal(hit.includes("Name-own"), false)
+    const miss = render("unknown-dept")
+    equal(miss.includes("市场部"), false)
+    equal(miss.includes("区间"), false)
+    equal(miss.includes("self_consent"), true)
   } finally {
     await i18n.changeLanguage(prev)
   }

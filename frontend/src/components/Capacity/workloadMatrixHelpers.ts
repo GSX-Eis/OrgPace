@@ -19,6 +19,10 @@ export type DepartmentGroup = {
   carryOverCount: number
 }
 
+export const CARRY_OVER_MAX_ROWS = 200
+
+export type CanManage = boolean | ((row: WorkloadPublic) => boolean)
+
 export type CarryOverEligibility = {
   eligible: boolean
   planItem?: CarryOverPlanItem
@@ -54,70 +58,87 @@ export function isWeekOverLimit(week: WeekLoad): boolean {
   return total > 100 || total > week.capacity_percent
 }
 
+function focusWeeksOf(row: WorkloadPublic, focusWeek?: string): WeekLoad[] {
+  if (!focusWeek) return row.weeks
+  const target = row.weeks.find((w) => w.week_start === focusWeek)
+  return target ? [target] : []
+}
+
 export function isRowOverloaded(
   row: WorkloadPublic,
   focusWeek?: string,
 ): boolean {
-  if (focusWeek) {
-    const target = row.weeks.find((w) => w.week_start === focusWeek)
-    if (target && isWeekOverLimit(target)) return true
-  }
-  return row.weeks.some(isWeekOverLimit)
+  return focusWeeksOf(row, focusWeek).some(isWeekOverLimit)
 }
 
 export function resolveFocusWeek(
   rows: WorkloadPublic[],
   planItems: CarryOverPlanItem[],
 ): string | undefined {
-  if (planItems.length > 0) {
-    const counts = new Map<string, number>()
-    for (const item of planItems) {
-      counts.set(
-        item.target_week_start,
-        (counts.get(item.target_week_start) ?? 0) + 1,
-      )
-    }
-    let bestWeek = planItems[0].target_week_start
-    let bestCount = 0
-    for (const [week, count] of counts) {
-      if (count > bestCount) {
-        bestWeek = week
-        bestCount = count
-      }
-    }
-    return bestWeek
+  const loaded = rows[0]?.weeks.map((w) => w.week_start) ?? []
+  const counts = new Map<string, number>()
+  for (const item of planItems) {
+    if (!loaded.includes(item.target_week_start)) continue
+    counts.set(
+      item.target_week_start,
+      (counts.get(item.target_week_start) ?? 0) + 1,
+    )
   }
-  return rows[0]?.weeks[0]?.week_start
+  let bestWeek = loaded[0]
+  let bestCount = 0
+  for (const [week, count] of counts) {
+    if (count > bestCount) {
+      bestWeek = week
+      bestCount = count
+    }
+  }
+  return bestWeek
 }
+
+const canManageRow = (canManage: CanManage | undefined, row: WorkloadPublic) =>
+  typeof canManage === "function" ? canManage(row) : !!canManage
 
 export function getCarryOverEligibility(
   row: WorkloadPublic,
   opts: {
-    canManage: boolean
+    canManage: CanManage
     planByEmployee: Map<string, CarryOverPlanItem>
   },
 ): CarryOverEligibility {
-  if (!opts.canManage) {
+  if (!canManageRow(opts.canManage, row)) {
     return { eligible: false, reasonKey: "capacity.team.excludeNotManaged" }
   }
   const planItem = opts.planByEmployee.get(row.employee_id)
-  if (planItem) {
-    const targetWeek = row.weeks.find(
-      (w) => w.week_start === planItem.target_week_start,
-    )
-    if (
-      targetWeek &&
-      ((targetWeek.hold_percent ?? 0) > 0 ||
-        (targetWeek.holds?.length ?? 0) > 0)
-    ) {
-      return { eligible: false, reasonKey: "capacity.team.excludeHoldConflict" }
+  if (!planItem) {
+    return {
+      eligible: false,
+      reasonKey: row.last_confirmed
+        ? "capacity.team.excludeAlreadyConfirmed"
+        : "capacity.team.excludeNoBaseline",
     }
-    return { eligible: true, planItem }
   }
-  if (!row.last_confirmed) {
-    return { eligible: false, reasonKey: "capacity.team.excludeNoBaseline" }
+  const target = row.weeks.find(
+    (w) => w.week_start === planItem.target_week_start,
+  )
+  if (!target) {
+    return {
+      eligible: false,
+      reasonKey: "capacity.team.excludeTargetNotLoaded",
+    }
   }
-  return { eligible: false, reasonKey: "capacity.team.excludeAlreadyConfirmed" }
+  if (target.status === "confirmed") {
+    return {
+      eligible: false,
+      reasonKey: "capacity.team.excludeAlreadyConfirmed",
+    }
+  }
+  if ((target.hold_percent ?? 0) > 0 || (target.holds?.length ?? 0) > 0) {
+    return { eligible: false, reasonKey: "capacity.team.excludeHoldConflict" }
+  }
+  if (planItem.other_percent + target.platform_percent > 100) {
+    return { eligible: false, reasonKey: "capacity.team.excludeOverLimit" }
+  }
+  return { eligible: true, planItem }
 }
 
 export function buildDepartmentGroups(
@@ -126,6 +147,7 @@ export function buildDepartmentGroups(
     focusWeek?: string
     planByEmployee: Map<string, CarryOverPlanItem>
     unassignedLabel: string
+    canManage?: CanManage
   },
 ): DepartmentGroup[] {
   const byKey = new Map<string, WorkloadPublic[]>()
@@ -145,7 +167,14 @@ export function buildDepartmentGroups(
     let holdCount = 0
     let carryOverCount = 0
     for (const row of groupRows) {
-      if (opts.planByEmployee.has(row.employee_id)) carryOverCount += 1
+      if (
+        getCarryOverEligibility(row, {
+          canManage: opts.canManage ?? false,
+          planByEmployee: opts.planByEmployee,
+        }).eligible
+      ) {
+        carryOverCount += 1
+      }
       if (isRowOverloaded(row, opts.focusWeek)) overloadCount += 1
       const focus =
         (opts.focusWeek
@@ -158,10 +187,11 @@ export function buildDepartmentGroups(
         sumLoad += row.confirmed_percent
         confirmedCount += 1
       }
-      if (row.weeks.some((w) => resolveWeekRingState(w) === "elastic")) {
+      const weeks = focusWeeksOf(row, opts.focusWeek)
+      if (weeks.some((w) => resolveWeekRingState(w) === "elastic")) {
         elasticCount += 1
       }
-      if (row.weeks.some((w) => (w.hold_percent ?? 0) > 0)) {
+      if (weeks.some((w) => (w.hold_percent ?? 0) > 0)) {
         holdCount += 1
       }
     }
@@ -189,6 +219,7 @@ export function filterDepartmentGroups(
   opts: {
     focusWeek?: string
     planByEmployee: Map<string, CarryOverPlanItem>
+    canManage?: CanManage
   },
 ): DepartmentGroup[] {
   if (filter === "all") return groups
@@ -197,7 +228,13 @@ export function filterDepartmentGroups(
     const rows =
       filter === "overload"
         ? group.rows.filter((r) => isRowOverloaded(r, opts.focusWeek))
-        : group.rows.filter((r) => opts.planByEmployee.has(r.employee_id))
+        : group.rows.filter(
+            (r) =>
+              getCarryOverEligibility(r, {
+                canManage: opts.canManage ?? false,
+                planByEmployee: opts.planByEmployee,
+              }).eligible,
+          )
     if (rows.length > 0) {
       filtered.push({ ...group, rows })
     }
@@ -210,9 +247,14 @@ export function computeAdjustmentOverLimit(
   startWeek: string,
   endWeek: string,
   otherPercent: number,
-): { overLimit: boolean; maxTotal: number; overWeeks: string[] } {
+): {
+  overLimit: boolean
+  maxTotal: number
+  overWeeks: string[]
+  unverifiedWeeks: string[]
+} {
   if (!Number.isFinite(otherPercent) || otherPercent < 0) {
-    return { overLimit: false, maxTotal: 0, overWeeks: [] }
+    return { overLimit: false, maxTotal: 0, overWeeks: [], unverifiedWeeks: [] }
   }
   const byWeek = new Map(workload.weeks.map((w) => [w.week_start, w]))
   const weeksToCheck: string[] = []
@@ -231,10 +273,21 @@ export function computeAdjustmentOverLimit(
   }
   let maxTotal = 0
   const overWeeks: string[] = []
+  const unverifiedWeeks: string[] = []
   for (const wk of weeksToCheck) {
-    const total = otherPercent + (byWeek.get(wk)?.platform_percent ?? 0)
+    const loaded = byWeek.get(wk)
+    if (!loaded) {
+      unverifiedWeeks.push(wk)
+      continue
+    }
+    const total = otherPercent + loaded.platform_percent
     if (total > maxTotal) maxTotal = total
     if (total > 100) overWeeks.push(wk)
   }
-  return { overLimit: overWeeks.length > 0, maxTotal, overWeeks }
+  return {
+    overLimit: overWeeks.length > 0,
+    maxTotal,
+    overWeeks,
+    unverifiedWeeks,
+  }
 }

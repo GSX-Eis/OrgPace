@@ -229,6 +229,42 @@ export function TeamWorkloadGantt({
         })
       : t("capacity.team.redactedLoadUnknown")
 
+  const rowSelection = (row: WorkloadPublic) => {
+    const eligibility = getCarryOverEligibility(row, {
+      canManage: canEdit(row),
+      planByEmployee,
+    })
+    const checked = selectedEmployeeIds.has(row.employee_id)
+    return {
+      eligibility,
+      checked,
+      preview:
+        checked && eligibility.planItem
+          ? {
+              week: eligibility.planItem.target_week_start,
+              percent: eligibility.planItem.other_percent,
+            }
+          : undefined,
+      checkbox: (
+        <Checkbox
+          aria-label={t("capacity.team.selectEmployeeAria", {
+            name: row.employee_name,
+          })}
+          checked={checked}
+          disabled={!eligibility.eligible}
+          title={
+            eligibility.reasonKey
+              ? t(eligibility.reasonKey)
+              : t("capacity.team.selectEmployeeHint")
+          }
+          onCheckedChange={(val) =>
+            onToggleEmployee(row.employee_id, val === true)
+          }
+        />
+      ),
+    }
+  }
+
   return !mobile ? (
     <div className="overflow-x-auto border-surface-border border-b bg-surface">
       <table className="w-full text-left">
@@ -300,18 +336,7 @@ export function TeamWorkloadGantt({
               </tr>
               {!collapsed &&
                 group.rows.map((row) => {
-                  const eligibility = getCarryOverEligibility(row, {
-                    canManage: canEdit(row),
-                    planByEmployee,
-                  })
-                  const checked = selectedEmployeeIds.has(row.employee_id)
-                  const preview =
-                    checked && eligibility.planItem
-                      ? {
-                          week: eligibility.planItem.target_week_start,
-                          percent: eligibility.planItem.other_percent,
-                        }
-                      : undefined
+                  const { checked, preview, checkbox } = rowSelection(row)
                   return (
                     <tr
                       key={row.employee_id}
@@ -321,21 +346,7 @@ export function TeamWorkloadGantt({
                       )}
                     >
                       <td className="sticky left-0 z-20 w-9 min-w-9 border-r bg-surface px-2 pt-3 text-center align-top">
-                        <Checkbox
-                          aria-label={t("capacity.team.selectEmployeeAria", {
-                            name: row.employee_name,
-                          })}
-                          checked={checked}
-                          disabled={!eligibility.eligible}
-                          title={
-                            eligibility.reasonKey
-                              ? t(eligibility.reasonKey)
-                              : t("capacity.team.selectEmployeeHint")
-                          }
-                          onCheckedChange={(val) =>
-                            onToggleEmployee(row.employee_id, val === true)
-                          }
-                        />
+                        {checkbox}
                       </td>
                       <th
                         scope="row"
@@ -457,56 +468,77 @@ export function TeamWorkloadGantt({
               {renderGroupPills(group)}
             </button>
             {!collapsed &&
-              group.rows.map((row) => (
-                <article
-                  key={row.employee_id}
-                  aria-label={row.employee_name}
-                  className="overflow-hidden rounded-lg border bg-surface"
-                >
-                  <div className="space-y-2 p-3">
-                    {identity(row)}
-                    <p className="text-xs text-muted-foreground">
-                      {t("capacity.gantt.mobileSwipeHint")}
-                    </p>
-                  </div>
-                  <div className="relative border-t">
-                    <section
-                      aria-label={t("capacity.gantt.mobileScheduleAria", {
-                        name: row.employee_name,
-                      })}
-                      className="overflow-x-auto"
-                    >
-                      <div className={cn(timelineWidth, "relative")}>
-                        <CurrentWeekLine weeks={row.weeks} current={current} />
-                        <WeekHeader
-                          weeks={row.weeks}
-                          current={current}
-                          targetWeek={focusWeek}
-                        />
-                        <Timeline
-                          row={row}
-                          defaultAllocationCapPercent={
-                            defaultAllocationCapPercent
-                          }
-                          carryOverApplied={appliedCarryOver.get(
-                            row.employee_id,
-                          )}
-                          activeWeek={
-                            row.employee_id === activeEmployee
-                              ? activeWeek
-                              : undefined
-                          }
-                          onSelect={onSelect}
-                        />
-                      </div>
-                    </section>
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-y-0 right-0 z-10 w-5 bg-linear-to-l from-background/85 to-transparent"
-                    />
-                  </div>
-                </article>
-              ))}
+              group.rows.map((row) => {
+                const { eligibility, checked, preview, checkbox } =
+                  rowSelection(row)
+                return (
+                  <article
+                    key={row.employee_id}
+                    aria-label={row.employee_name}
+                    className={cn(
+                      "overflow-hidden rounded-lg border bg-surface",
+                      checked && "border-teal-500/60 bg-teal-50/50",
+                    )}
+                  >
+                    <div className="space-y-2 p-3">
+                      {identity(row)}
+                      {canEdit(row) && (
+                        <div className="flex items-start gap-2 text-xs text-muted-foreground">
+                          {checkbox}
+                          <span>
+                            {eligibility.reasonKey
+                              ? t(eligibility.reasonKey)
+                              : t("capacity.team.selectEmployeeHint")}
+                          </span>
+                        </div>
+                      )}
+                      <p className="text-xs text-muted-foreground">
+                        {t("capacity.gantt.mobileSwipeHint")}
+                      </p>
+                    </div>
+                    <div className="relative border-t">
+                      <section
+                        aria-label={t("capacity.gantt.mobileScheduleAria", {
+                          name: row.employee_name,
+                        })}
+                        className="overflow-x-auto"
+                      >
+                        <div className={cn(timelineWidth, "relative")}>
+                          <CurrentWeekLine
+                            weeks={row.weeks}
+                            current={current}
+                          />
+                          <WeekHeader
+                            weeks={row.weeks}
+                            current={current}
+                            targetWeek={focusWeek}
+                          />
+                          <Timeline
+                            row={row}
+                            defaultAllocationCapPercent={
+                              defaultAllocationCapPercent
+                            }
+                            carryOverPreview={preview}
+                            carryOverApplied={appliedCarryOver.get(
+                              row.employee_id,
+                            )}
+                            activeWeek={
+                              row.employee_id === activeEmployee
+                                ? activeWeek
+                                : undefined
+                            }
+                            onSelect={onSelect}
+                          />
+                        </div>
+                      </section>
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-y-0 right-0 z-10 w-5 bg-linear-to-l from-background/85 to-transparent"
+                      />
+                    </div>
+                  </article>
+                )
+              })}
           </section>
         )
       })}

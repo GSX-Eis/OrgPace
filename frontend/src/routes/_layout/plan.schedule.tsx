@@ -1,5 +1,6 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
+import { BorrowContextBanner } from "@/components/Capacity/BorrowContextBanner"
 import {
   useCapacityDisabled,
   useCapacitySettings,
@@ -25,7 +26,7 @@ function PlanSchedulePage() {
   const { org } = useOrg()
   const settings = useCapacitySettings(org?.id)
   const disabled = useCapacityDisabled(org?.id)
-  const { goal, tab, patch, draft, audit } = validateCollabSearch(
+  const { goal, tab, patch, draft, audit, borrowFrom } = validateCollabSearch(
     Route.useSearch(),
   )
   const navigate = useNavigate()
@@ -36,20 +37,37 @@ function PlanSchedulePage() {
   if (settings.isError) return <ProfileError retry={() => settings.refetch()} />
 
   return (
-    <ScheduleOverview
-      key={org.id}
-      orgId={org.id}
-      selectedGoalId={goal}
-      activeTab={tab}
-      selectedPatchId={patch}
-      draftCardId={draft}
-      highlightedAuditId={audit}
-      onSearchChange={(next) =>
-        void navigate({ to: "/plan/schedule", search: next })
-      }
-      onNavigateCommandCenter={(dest: CommandCenterDestination) =>
-        void navigate(dest as Parameters<typeof navigate>[0])
-      }
-    />
+    <>
+      {borrowFrom && (
+        <BorrowContextBanner
+          orgId={org.id}
+          departmentId={borrowFrom}
+          onClear={() =>
+            void navigate({
+              to: "/plan/schedule",
+              search: { goal, tab, patch, draft, audit },
+            })
+          }
+        />
+      )}
+      <ScheduleOverview
+        key={org.id}
+        orgId={org.id}
+        selectedGoalId={goal}
+        activeTab={tab}
+        selectedPatchId={patch}
+        draftCardId={draft}
+        highlightedAuditId={audit}
+        onSearchChange={(next) =>
+          void navigate({
+            to: "/plan/schedule",
+            search: { ...next, ...(borrowFrom ? { borrowFrom } : {}) },
+          })
+        }
+        onNavigateCommandCenter={(dest: CommandCenterDestination) =>
+          void navigate(dest as Parameters<typeof navigate>[0])
+        }
+      />
+    </>
   )
 }

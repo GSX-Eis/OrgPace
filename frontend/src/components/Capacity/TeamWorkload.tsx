@@ -14,7 +14,7 @@ import {
   RefreshCw,
   SlidersHorizontal,
 } from "lucide-react"
-import { useMemo, useRef, useState } from "react"
+import { useCallback, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   CapacityService,
@@ -68,8 +68,10 @@ import {
 import { Unavailability } from "./UnavailabilityPanel"
 import {
   buildDepartmentGroups,
+  CARRY_OVER_MAX_ROWS,
   filterDepartmentGroups,
   formatDepartmentPath,
+  getCarryOverEligibility,
   isWeekOverLimit,
   resolveFocusWeek,
   type TeamQuickFilter,
@@ -98,8 +100,9 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
     () => new Set(),
   )
-  const [selectedEmployeeIds, setSelectedEmployeeIds] = useState<Set<string>>(
-    () => new Set(),
+  // employee_id -> target week the selection was made for
+  const [selectedCarry, setSelectedCarry] = useState<Map<string, string>>(
+    () => new Map(),
   )
   const [appliedCarryOver, setAppliedCarryOver] = useState<
     Map<string, { week: string; percent: number }>
@@ -192,7 +195,16 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
   const chart = fromWeek ? shifted : current
   const chartRows = chart.data?.data ?? []
   const redactedDepartments = chart.data?.redacted_department_summaries ?? []
+  const canEdit = useCallback(
+    (row: WorkloadPublic) =>
+      !isAdmin &&
+      row.employee_id !== employeeId &&
+      !!row.department_id &&
+      managedDepartmentIds.includes(row.department_id),
+    [isAdmin, employeeId, managedDepartmentIds],
+  )
   const planItems = carryOverPreview.data?.items ?? []
+  const hasReversibleBatch = (carryOverPreview.data?.reversible_count ?? 0) > 0
   const planByEmployee = useMemo(
     () => new Map(planItems.map((item) => [item.employee_id, item])),
     [planItems],
@@ -224,25 +236,57 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
       buildDepartmentGroups(visibleRows, {
         focusWeek,
         planByEmployee,
+        canManage: canEdit,
         unassignedLabel: t("capacity.gantt.unassignedDept"),
       }),
-    [visibleRows, focusWeek, planByEmployee, t],
+    [visibleRows, focusWeek, planByEmployee, canEdit, t],
   )
   const filteredGroups = useMemo(
     () =>
       filterDepartmentGroups(allGroups, quickFilter, {
         focusWeek,
         planByEmployee,
+        canManage: canEdit,
       }),
-    [allGroups, quickFilter, focusWeek, planByEmployee],
+    [allGroups, quickFilter, focusWeek, planByEmployee, canEdit],
   )
   const overloadTotal = useMemo(
     () => allGroups.reduce((sum, g) => sum + g.overloadCount, 0),
     [allGroups],
   )
+  const eligibleItems = useMemo(
+    () =>
+      visibleRows.flatMap((row) => {
+        const { eligible, planItem } = getCarryOverEligibility(row, {
+          canManage: canEdit,
+          planByEmployee,
+        })
+        return eligible && planItem ? [planItem] : []
+      }),
+    [visibleRows, canEdit, planByEmployee],
+  )
+  const platformByEmployee = useMemo(
+    () =>
+      new Map(
+        visibleRows.flatMap((row) => {
+          const target = planByEmployee.get(row.employee_id)?.target_week_start
+          const week = row.weeks.find((w) => w.week_start === target)
+          return week ? [[row.employee_id, week.platform_percent] as const] : []
+        }),
+      ),
+    [visibleRows, planByEmployee],
+  )
   const selectedPlanItems = useMemo(
-    () => planItems.filter((item) => selectedEmployeeIds.has(item.employee_id)),
-    [planItems, selectedEmployeeIds],
+    () =>
+      eligibleItems.filter(
+        (item) =>
+          selectedCarry.get(item.employee_id) === item.target_week_start,
+      ),
+    [eligibleItems, selectedCarry],
+  )
+  const selectedEmployeeIds = useMemo(
+    () => new Set(selectedPlanItems.map((item) => item.employee_id)),
+    [selectedPlanItems],
   )
   const allCollapsed =
     filteredGroups.length > 0 &&
@@ -257,11 +301,6 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
   if (current.isPending) return <ProfileLoading />
   if (current.isError) return <ProfileError retry={() => current.refetch()} />
 
-  const canEdit = (row: WorkloadPublic) =>
-    !isAdmin &&
-    row.employee_id !== employeeId &&
-    !!row.department_id &&
-    managedDepartmentIds.includes(row.department_id)
   const changeWindow = (weeks: number) => {
     setDialog(null)
     setOffset(weeks)
@@ -298,7 +337,13 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
 
   return (
     <div className="min-w-0">
-      <div className="flex min-h-11 flex-wrap items-center gap-x-2 gap-y-1 border-surface-border border-b bg-surface px-3 py-1.5">
+      <div
+        data-testid="team-workload-toolbar"
+        className={cn(
+          "flex min-h-11 flex-wrap items-center gap-x-2 gap-y-1 border-surface-border border-b bg-surface px-3 py-1.5",
+          hasReversibleBatch && "sticky top-0 z-30",
+        )}
+      >
         <div className="flex items-center gap-2">
           <Label htmlFor="capacity-department" className="sr-only">
             {t("capacity.team.deptFilterAria")}
@@ -416,14 +461,14 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
             {canCarryOver && (
               <TeamWorkloadCarryOverControls
                 orgId={orgId}
-                planItems={planItems}
                 selectedPlanItems={selectedPlanItems}
+                platformByEmployee={platformByEmployee}
                 reversibleCount={carryOverPreview.data?.reversible_count ?? 0}
                 latestBatch={carryOverPreview.data?.latest_batch ?? null}
                 isFetching={carryOverPreview.isFetching}
-                onClearSelection={() => setSelectedEmployeeIds(new Set())}
+                onClearSelection={() => setSelectedCarry(new Map())}
                 onCommitted={(items) => {
-                  setSelectedEmployeeIds(new Set())
+                  setSelectedCarry(new Map())
                   setAppliedCarryOver((prev) => {
                     const next = new Map(prev)
                     for (const item of items) {
@@ -460,7 +505,9 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
               ],
               [
                 "carryover",
-                t("capacity.team.filterCarryOver", { count: planItems.length }),
+                t("capacity.team.filterCarryOver", {
+                  count: eligibleItems.length,
+                }),
               ],
             ] as const
           ).map(([key, label]) => (
@@ -501,6 +548,30 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
                 : t("capacity.team.collapseAllGroups")}
             </span>
           </Button>
+          {canCarryOver && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={eligibleItems.length === 0}
+              title={
+                eligibleItems.length > CARRY_OVER_MAX_ROWS
+                  ? t("capacity.team.carryOverLimit")
+                  : undefined
+              }
+              onClick={() =>
+                setSelectedCarry(
+                  new Map(
+                    eligibleItems
+                      .slice(0, CARRY_OVER_MAX_ROWS)
+                      .map((i) => [i.employee_id, i.target_week_start]),
+                  ),
+                )
+              }
+            >
+              {t("capacity.team.selectAllEligible")}
+            </Button>
+          )}
         </fieldset>
         <TeamWorkloadRingLegend />
       </div>
@@ -533,9 +604,10 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
             planByEmployee={planByEmployee}
             selectedEmployeeIds={selectedEmployeeIds}
             onToggleEmployee={(id, checked) =>
-              setSelectedEmployeeIds((prev) => {
-                const next = new Set(prev)
-                if (checked) next.add(id)
+              setSelectedCarry((prev) => {
+                const next = new Map(prev)
+                const item = eligibleItems.find((i) => i.employee_id === id)
+                if (checked && item) next.set(id, item.target_week_start)
                 else next.delete(id)
                 return next
               })
@@ -800,11 +872,19 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
             <DialogClose asChild>
               <Button variant="outline">{t("capacity.common.cancel")}</Button>
             </DialogClose>
-            <Button asChild onClick={() => setBorrowDept(null)}>
-              <Link to="/plan/schedule">
-                {t("capacity.team.goToBorrowFlow")}
-              </Link>
-            </Button>
+            {borrowDept && (
+              <Button asChild onClick={() => setBorrowDept(null)}>
+                <Link
+                  to="/plan/schedule"
+                  search={{
+                    tab: "workload",
+                    borrowFrom: borrowDept.department_id,
+                  }}
+                >
+                  {t("capacity.team.goToBorrowFlow")}
+                </Link>
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -26,14 +26,15 @@ import { Label } from "@/components/ui/label"
 import { invalidateWorkloadMutation } from "./queries"
 import { formatCapacityPercent, formatDateOptional, weekLabel } from "./shared"
 import { resolveWorkloadRingState } from "./WorkloadRingBadge"
+import { CARRY_OVER_MAX_ROWS } from "./workloadMatrixHelpers"
 
 export const carryOverMutationKey = (orgId: string) =>
   ["capacity", orgId, "carry-over-mutation"] as const
 
 export function TeamWorkloadCarryOverControls({
   orgId,
-  planItems,
   selectedPlanItems,
+  platformByEmployee,
   reversibleCount,
   latestBatch,
   isFetching,
@@ -44,8 +45,8 @@ export function TeamWorkloadCarryOverControls({
   onMessage,
 }: {
   orgId: string
-  planItems: CarryOverPlanItem[]
   selectedPlanItems: CarryOverPlanItem[]
+  platformByEmployee?: Map<string, number>
   reversibleCount: number
   latestBatch: CarryOverPreview["latest_batch"]
   isFetching: boolean
@@ -133,12 +134,17 @@ export function TeamWorkloadCarryOverControls({
   })
 
   const openDiffModal = (items: CarryOverPlanItem[]) => {
-    if (!items.length || isFetching) return
+    if (!items.length || items.length > CARRY_OVER_MAX_ROWS || isFetching)
+      return
     confirm.reset()
     setConfirmChecked(false)
     onBeforeOpen()
     setPreviewItems(items)
   }
+
+  const overLimitSelection = selectedPlanItems.length > CARRY_OVER_MAX_ROWS
+  const totalOf = (item: CarryOverPlanItem) =>
+    item.other_percent + (platformByEmployee?.get(item.employee_id) ?? 0)
 
   const tierLabel = (pct: number) => {
     const state = resolveWorkloadRingState(pct)
@@ -157,9 +163,7 @@ export function TeamWorkloadCarryOverControls({
             setPreviewItems(null)
             setConfirmChecked(false)
           } else {
-            openDiffModal(
-              selectedPlanItems.length > 0 ? selectedPlanItems : planItems,
-            )
+            openDiffModal(selectedPlanItems)
           }
         }}
       >
@@ -169,13 +173,15 @@ export function TeamWorkloadCarryOverControls({
             variant="outline"
             aria-label={t("capacity.team.carryOverBtn")}
             title={
-              planItems.length > 200
+              overLimitSelection
                 ? t("capacity.team.carryOverLimit")
-                : undefined
+                : selectedPlanItems.length === 0
+                  ? t("capacity.team.carryOverNeedSelection")
+                  : undefined
             }
             disabled={
-              !planItems.length ||
-              planItems.length > 200 ||
+              selectedPlanItems.length === 0 ||
+              overLimitSelection ||
               isFetching ||
               confirm.isPending ||
               revert.isPending
@@ -250,8 +256,8 @@ export function TeamWorkloadCarryOverControls({
                         </span>{" "}
                         →{" "}
                         <span className="font-semibold text-foreground">
-                          {formatCapacityPercent(item.other_percent)}{" "}
-                          {tierLabel(item.other_percent)}
+                          {formatCapacityPercent(totalOf(item))}{" "}
+                          {tierLabel(totalOf(item))}
                         </span>
                         <span className="block text-[11px] text-muted-foreground">
                           {weekLabel(item.target_week_start)}（
@@ -291,7 +297,12 @@ export function TeamWorkloadCarryOverControls({
                 </Button>
               </DialogClose>
               <Button
-                disabled={!confirmChecked || confirm.isPending}
+                disabled={
+                  !confirmChecked ||
+                  confirm.isPending ||
+                  previewItems.length === 0 ||
+                  previewItems.length > CARRY_OVER_MAX_ROWS
+                }
                 onClick={() => confirm.mutate(previewItems)}
               >
                 {confirm.isPending
@@ -539,7 +550,12 @@ export function TeamWorkloadCarryOverControls({
               type="button"
               size="sm"
               className="bg-teal-600 text-white hover:bg-teal-500"
-              disabled={confirm.isPending || isFetching}
+              disabled={confirm.isPending || isFetching || overLimitSelection}
+              title={
+                overLimitSelection
+                  ? t("capacity.team.carryOverLimit")
+                  : undefined
+              }
               onClick={() => openDiffModal(selectedPlanItems)}
             >
               {t("capacity.team.dockPreviewBtn")}

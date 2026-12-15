@@ -261,10 +261,17 @@ export function Timeline({
                     : null
                   const confirmedTotal =
                     week.status === "confirmed" ? occupiedPercent(week) : null
+                  const heldOnly =
+                    week.status !== "confirmed" && (week.hold_percent ?? 0) > 0
+                  const ringTotal = isPreview
+                    ? previewTotal
+                    : heldOnly
+                      ? week.platform_percent
+                      : confirmedTotal
                   return (
                     <WorkloadRingBadge
                       size={38}
-                      percent={isPreview ? previewTotal : confirmedTotal}
+                      percent={ringTotal}
                       holdPercent={week.hold_percent ?? 0}
                       loadState={
                         isPreview ? "unconfirmed" : resolveWeekRingState(week)
@@ -297,6 +304,12 @@ export function Timeline({
                   {label}
                 </span>
               )}
+              {week.status === "unconfirmed" &&
+                (week.hold_percent ?? 0) > 0 && (
+                  <span className="block text-[11px] text-muted-foreground">
+                    {t("capacity.gantt.unconfirmed")}
+                  </span>
+                )}
               {forecast && forecastTag && forecastTotal !== null && (
                 <>
                   <span className="mt-0.5 inline-block rounded border border-sky-500/40 bg-sky-500/10 px-1 text-[11px] font-medium text-sky-900 dark:text-sky-200">
