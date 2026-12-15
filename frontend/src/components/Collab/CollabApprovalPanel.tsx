@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { AxiosError } from "axios"
 import { Loader2 } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import {
@@ -116,6 +116,17 @@ export const isHighlightPatchInGoal = (
 const canActOn = (p: Pick<PatchOut, "status" | "my_pending_roles">) =>
   p.status === "pending" && (p.my_pending_roles?.length ?? 0) > 0
 
+type Decision = "approved" | "rejected"
+// Held at module scope so the lock and key survive drawer close/reopen.
+const inflight = new Map<string, Decision>()
+const decisionKeys = new Map<string, string>()
+const subscribers = new Set<(n: number) => void>()
+let tick = 0
+const notifyInflight = () => {
+  tick += 1
+  for (const f of subscribers) f(tick)
+}
+
 export function getOrCreateIdempotencyKey(
   store: Map<string, string>,
   patchId: string,
@@ -129,6 +140,24 @@ export function getOrCreateIdempotencyKey(
     `${patchId}-${decision}-${Date.now()}-${Math.random().toString(16).slice(2)}`
   store.set(k, next)
   return next
+}
+
+export function chainStatusLabel(
+  role: string,
+  decision: string,
+  redacted: boolean,
+  t: (k: string) => string,
+): string {
+  const self = role === "self_consent"
+  if (redacted || decision === "rejected" || (decision === "approved" && !self))
+    return approvalDecisionLabel(decision, redacted)
+  const k =
+    decision === "approved"
+      ? "Confirmed"
+      : self
+        ? "ConfirmPending"
+        : "ApprovalPending"
+  return t(`collabApproval.chain${k}`)
 }
 
 export function sanitizeDisplacedProject(
@@ -310,12 +339,11 @@ export function CollabApprovalPanel({
   const { roles } = useOrg()
   const [rejId, setRejId] = useState<string | null>(null)
   const [reason, setReason] = useState("")
-  const [submitting, setSubmitting] = useState<{
-    id: string
-    decision: "approved" | "rejected"
-  } | null>(null)
-  const submittingRef = useRef<string | null>(null)
-  const idempotencyKeysRef = useRef<Map<string, string>>(new Map())
+  const [, rerender] = useState(0)
+  useEffect(() => {
+    subscribers.add(rerender)
+    return () => void subscribers.delete(rerender)
+  }, [])
   const path = { org_id: orgId }
   const q = (m: boolean) => ({
     queryKey: ["collab", orgId, "patches", goalId ?? "all", m] as const,
@@ -409,16 +437,16 @@ export function CollabApprovalPanel({
         },
       }),
     onSuccess: async (_data, v) => {
-      idempotencyKeysRef.current.delete(`${v.id}:${v.d}`)
+      decisionKeys.delete(`${v.id}:${v.d}`)
       setRejId(null)
       setReason("")
       toast.success(t("collab.decidedToast"))
       await onRefresh()
     },
     onError,
-    onSettled: () => {
-      submittingRef.current = null
-      setSubmitting(null)
+    onSettled: (_data, _err, v) => {
+      inflight.delete(v.id)
+      notifyInflight()
     },
   })
   const withdraw = useMutation({
@@ -466,16 +494,12 @@ export function CollabApprovalPanel({
       workTitles: patchWorkTitles(p.ops, workTitles),
       personNames: baseNames,
     }
-    const busy = () => submittingRef.current !== null || decide.isPending
-    const act = (d: "approved" | "rejected", r?: string | null) => {
+    const busy = () => inflight.size > 0
+    const act = (d: Decision, r?: string | null) => {
       if (busy()) return
-      submittingRef.current = p.id
-      setSubmitting({ id: p.id, decision: d })
-      const idempotencyKey = getOrCreateIdempotencyKey(
-        idempotencyKeysRef.current,
-        p.id,
-        d,
-      )
+      inflight.set(p.id, d)
+      notifyInflight()
+      const idempotencyKey = getOrCreateIdempotencyKey(decisionKeys, p.id, d)
       withdraw.reset()
       decide.mutate({
         id: p.id,
@@ -501,11 +525,30 @@ export function CollabApprovalPanel({
     const refCb = hi
       ? (el: HTMLLIElement | null) => el?.scrollIntoView?.({ block: "nearest" })
       : undefined
-    const isCardSubmitting = submitting?.id === p.id
-    const decP = decide.isPending || submitting !== null
+    const submitting = inflight.get(p.id)
+    const decP = busy()
     const redactedCrossDept =
       Boolean(p.has_redacted_cross_department) ||
       (p.approvals ?? []).some((a) => Boolean(a.is_redacted))
+    const decided = p.approvals ?? []
+    const chain = [
+      ...decided.map((a, i) => ({
+        key: a.id ?? String(i),
+        role: a.approval_role,
+        decision: a.decision as string,
+        red: Boolean(a.is_redacted) || a.decision === "not_reached",
+        subject: a.subject_employee_name,
+      })),
+      ...(p.my_pending_roles ?? [])
+        .filter((r) => !decided.some((a) => a.approval_role === r))
+        .map((r) => ({
+          key: r,
+          role: r,
+          decision: "pending",
+          red: false,
+          subject: null,
+        })),
+    ]
     const displacedList = (p.displaced_projects ?? []).map((dp) =>
       sanitizeDisplacedProject(dp, redactedCrossDept),
     )
@@ -571,7 +614,7 @@ export function CollabApprovalPanel({
             )}
           </div>
         )}
-        {p.fail_reason === "over_capacity" && (
+        {p.fail_reason?.split(",").includes("over_capacity") && (
           <p
             data-testid={`approval-over-capacity-${p.id}`}
             className={`${dangerBox} font-medium text-destructive`}
@@ -704,25 +747,24 @@ export function CollabApprovalPanel({
               </div>
             )
           })()}
-        {!!p.approvals?.length && (
+        {chain.length > 0 && (
           <div data-testid={`approval-chain-${p.id}`} className={subtleBox}>
             <p className="font-medium text-foreground">
               {t("collabApproval.approvalChainHeading")}
             </p>
             <div className="flex flex-wrap gap-1.5">
-              {p.approvals.map((a, i) => {
-                const rb = collabLabel(a.approval_role)
-                const red =
-                  Boolean(a.is_redacted) || a.decision === "not_reached"
-                const sub = a.subject_employee_name
+              {chain.map((a) => {
+                const rb = collabLabel(a.role)
                 const role =
-                  !red && sub
-                    ? t("collab.approvalRoleFor", { role: rb, name: sub })
+                  !a.red && a.subject
+                    ? t("collab.approvalRoleFor", { role: rb, name: a.subject })
                     : rb
-                const status = approvalDecisionLabel(a.decision, a.is_redacted)
                 return (
-                  <Badge key={a.id ?? i} variant="secondary">
-                    {t("collab.approvalLine", { role, status })}
+                  <Badge key={a.key} variant="secondary">
+                    {t("collab.approvalLine", {
+                      role,
+                      status: chainStatusLabel(a.role, a.decision, a.red, t),
+                    })}
                   </Badge>
                 )
               })}
@@ -754,7 +796,7 @@ export function CollabApprovalPanel({
             {t(e.key, { reason: e.reason })}
           </p>
         ))}
-        {isCardSubmitting && (
+        {submitting && (
           <div
             role="status"
             aria-live="polite"
@@ -776,7 +818,7 @@ export function CollabApprovalPanel({
             {canAct &&
               b(
                 t(
-                  isCardSubmitting && submitting?.decision === "approved"
+                  submitting === "approved"
                     ? "collabApproval.approvingBtn"
                     : "collab.approveBtn",
                 ),
@@ -787,7 +829,7 @@ export function CollabApprovalPanel({
             {canAct &&
               b(
                 t(
-                  isCardSubmitting && submitting?.decision === "rejected"
+                  submitting === "rejected"
                     ? "collabApproval.rejectingBtn"
                     : "collab.rejectBtn",
                 ),

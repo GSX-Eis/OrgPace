@@ -21,5 +21,8 @@
   "submittingTitle": "Submitting decision; actions locked to prevent duplicates...",
   "submittingEta": "Validation and submission may take 15–20 seconds at 500-employee scale. Please do not click again.",
   "approvingBtn": "Approving...",
-  "rejectingBtn": "Rejecting..."
+  "rejectingBtn": "Rejecting...",
+  "chainConfirmed": "Confirmed",
+  "chainConfirmPending": "Awaiting confirmation",
+  "chainApprovalPending": "Awaiting approval"
 }

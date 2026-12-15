@@ -21,5 +21,8 @@
   "submittingTitle": "正在提交审批决定，已锁定操作防止重复提交...",
   "submittingEta": "500 人规模下预计需要 15–20 秒完成校验与提交，请勿重复点击。",
   "approvingBtn": "提交同意中...",
-  "rejectingBtn": "提交拒绝中..."
+  "rejectingBtn": "提交拒绝中...",
+  "chainConfirmed": "已确认",
+  "chainConfirmPending": "待确认",
+  "chainApprovalPending": "待审批"
 }
