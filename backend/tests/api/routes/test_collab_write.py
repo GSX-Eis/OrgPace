@@ -1310,16 +1310,19 @@ def test_publish_plan_elastic_reason_contract(
                 AuditEvent.target_id == gid,
             )
         ).one()
+        notes = [
+            next(
+                str(o.get("note", "")) for o in p["ops"] if o.get("op") == "patch_meta"
+            )
+            for p in data["patches"]
+        ]
         if sprint:
             trimmed = (reason or "").strip()
-            assert data["patches"]
-            assert all(
-                p["note"].startswith(title) and trimmed in p["note"]
-                for p in data["patches"]
-            )
+            assert notes
+            assert all(n.startswith(title) and trimmed in n for n in notes)
             assert ev.details.get("elastic_reason") == trimmed
         else:
-            assert all(p["note"] == title for p in data["patches"])
+            assert all(n == title for n in notes)
             assert "elastic_reason" not in ev.details
 
 
