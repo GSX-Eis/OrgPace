@@ -23,6 +23,7 @@ from app.domains.capacity.common import (
     user_names,
 )
 from app.domains.capacity.models import (
+    ApprovalMode,
     CapacityRequestStatus,
     CapacitySetting,
     CapacityUnavailability,
@@ -103,6 +104,9 @@ def build_redacted_department_summaries(
         select(CapacitySetting).where(CapacitySetting.org_id == org_id)
     ).one_or_none()
     rcap = sr.default_allocation_cap_percent if sr else 70
+    needs_manager = (sr.approval_mode if sr else ApprovalMode.MANAGER_ROUTED) != (
+        ApprovalMode.DIRECT_CONSENT
+    )
     out: list[RedactedDepartmentSummary] = []
     for did, demps in sorted(
         by_dept.items(), key=lambda kv: (dept_hier[kv[0]][1], str(kv[0]))
@@ -134,7 +138,7 @@ def build_redacted_department_summaries(
                 load_min_percent=min(tots) if safe else None,
                 load_max_percent=max(tots) if safe else None,
                 available_borrow_count=borrowable if safe else 0,
-                manager_approval_required=True,
+                manager_approval_required=needs_manager,
             )
         )
     return out

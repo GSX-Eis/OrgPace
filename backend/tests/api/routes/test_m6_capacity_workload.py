@@ -14,6 +14,7 @@ from app.domains.audit.models import AuditEvent
 from app.domains.base import utc_now
 from app.domains.capacity.calendar import week_start
 from app.domains.capacity.models import (
+    ApprovalMode,
     CapacitySetting,
     CapacityWeek,
     CapacityWeekForecast,
@@ -873,13 +874,27 @@ def test_workload_request_names(
     assert client.get(listing, headers=auth["foreign"]).status_code == 404
 
 
+@pytest.mark.parametrize(
+    "mode,needs_manager",
+    [(ApprovalMode.MANAGER_ROUTED, True), (ApprovalMode.DIRECT_CONSENT, False)],
+)
 def test_department_scoped_redacted_summaries_zero_leak_nere2693(
-    capacity: tuple, client: TestClient
+    capacity: tuple,
+    client: TestClient,
+    db: Session,
+    mode: ApprovalMode,
+    needs_manager: bool,
 ) -> None:
     import json
 
     url, employees, auth = capacity
     enable(client, capacity)
+    setting = db.exec(
+        select(CapacitySetting).where(CapacitySetting.org_id == employees["E01"].org_id)
+    ).one()
+    setting.approval_mode = mode  # NERE-2750: follows the enterprise approval mode
+    db.add(setting)
+    db.commit()
     res = client.get(f"{url}/capacity/workloads", headers=auth["manager"])
     assert res.status_code == 200, res.text
     payload = res.json()
@@ -887,7 +902,8 @@ def test_department_scoped_redacted_summaries_zero_leak_nere2693(
         isinstance(row["department_path"], list) for row in payload["data"]
     )
     summaries = payload["redacted_department_summaries"]
-    assert summaries and all(s["manager_approval_required"] is True for s in summaries)
+    assert summaries
+    assert all(s["manager_approval_required"] is needs_manager for s in summaries)
     raw = json.dumps(payload, ensure_ascii=False)
     redacted_raw = json.dumps(summaries, ensure_ascii=False)
     vis_ids = {row["employee_id"] for row in payload["data"]}

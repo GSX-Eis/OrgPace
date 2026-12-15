@@ -1512,7 +1512,8 @@ def test_nere1911_draft_goal_uuid_salt_roundtrip_single_and_isomorphic_group(
         seen.clear()
     _dp(pb, tx_db, s_pr.id)
     assert tx_db.get_one(CP, s_pr.id).status == PS.COMMITTED
-    assert seen == [(expected_single,), (expected_single,)]
+    # approval state + live graph + NERE-2750 external goal-owner gate preview
+    assert seen == [(expected_single,)] * 3
     seen.clear()
 
     # 2. Group patch with 2 isomorphic NewGoalDraftInput members: distinct non-colliding salts
@@ -1559,7 +1560,7 @@ def test_nere1911_draft_goal_uuid_salt_roundtrip_single_and_isomorphic_group(
     assert seen == [(g1_exp,), (g0_exp,)]
     seen.clear()
     _dp(pa, tx_db, g_prs[0].id)
-    assert seen == [(g0_exp,), (g1_exp,), (g0_exp, g1_exp)]
+    assert seen == [(g0_exp,), (g1_exp,), (g0_exp, g1_exp), (g0_exp, g1_exp)]
     seen.clear()
     assert all(tx_db.get_one(CP, r.id).status == PS.COMMITTED for r in g_prs)
     g0_real, g1_real = (
@@ -1613,7 +1614,7 @@ def test_nere1911_draft_goal_uuid_salt_roundtrip_single_and_isomorphic_group(
     tx_db.flush()
     committed_p = cg.commit_patch(po, tx_db, g_prs2[0].id, now=NOW)
     assert committed_p.status == PS.COMMITTED
-    assert seen == [(g0_exp,), (g1_exp,), (g0_exp, g1_exp)]
+    assert seen == [(g0_exp,), (g1_exp,), (g0_exp, g1_exp), (g0_exp, g1_exp)]
     assert all(tx_db.get_one(CP, r.id).status == PS.COMMITTED for r in g_prs2)
     assert (
         tx_db.get_one(CP, g_prs2[0].id).goal_id

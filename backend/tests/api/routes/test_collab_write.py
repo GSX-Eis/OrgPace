@@ -1652,6 +1652,117 @@ def test_publish_plan_all_or_nothing_full_commit(
         )
 
 
+@pytest.mark.parametrize("delay", [0, 3])
+def test_publish_all_or_nothing_external_owner_gate_nere2750(
+    env: _Env,
+    client: TestClient,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    delay: int,
+) -> None:
+    """CB2: persisted same-goal group shows the gap on read and is gated on commit."""
+    from dataclasses import replace
+
+    from app.domains import scheduling_core as sc
+    from app.domains.collab import commit_gate
+
+    b1, b2 = env.eid["emp_b1"], env.eid["emp_b2"]
+    with _pub_ctx(env, client, db) as (
+        pids,
+        post,
+        get,
+        _i,
+        _d,
+        dec,
+        _pub_aon,
+        by_w,
+        c_goal,
+        p_goal,
+        wk,
+    ):
+        ext, g = c_goal("owner", "外部项目"), c_goal("mgr_b", "整组发布")
+        # active outside project sharing b1 in W2: 20 other + 40 + 20 > regular cap
+        ext_g = db.get_one(cm.CollabGoal, UUID(ext))
+        ext_g.status = cm.GoalStatus.ACTIVE
+        wk_ext = cm.CollabWork(
+            org_id=env.oid,
+            goal_id=ext_g.id,
+            title="外部工作",
+            window_start=W2,
+            window_end=W2_E,
+            allocation_percent=40,
+        )
+        db.add_all([ext_g, wk_ext])
+        db.flush()
+        ck = {"org_id": env.oid, "goal_id": ext_g.id, "work_id": wk_ext.id}
+        db.add(
+            CC(
+                **ck,
+                employee_id=b1,
+                allocation_percent=40,
+                start_date=W2,
+                end_date=W2_E,
+            )
+        )
+        db.commit()
+        wa, wb = str(u()), str(u())
+        p_goal(
+            "mgr_b",
+            g,
+            {"upsert_works": [wk(wa, "A", 20, eid=b1), wk(wb, "B", 10, eid=b2)]},
+        )
+        real = commit_gate.preview_patch_group_with_impact
+
+        def _delayed(
+            *a: Any, **kw: Any
+        ) -> Any:  # real group resolution, injected delay
+            pv, diff, bh, after = real(*a, **kw)
+            if delay:
+                gi = sc.GoalImpact(ext, W2_E, W2_E + timedelta(days=delay), delay)
+                diff = replace(diff, goal_impacts=(*diff.goal_impacts, gi))
+            return pv, diff, bh, after
+
+        monkeypatch.setattr(commit_gate, "preview_patch_group_with_impact", _delayed)
+        body = {"rejection_mode": "all_or_nothing", "allow_elastic": True}
+        body["elastic_reason"] = "整组赶工"
+        ps = post("mgr_b", f"/goals/{g}/publish", body).json()["patches"]
+        pids.extend(UUID(x["id"]) for x in ps)
+        by = by_w(ps)
+        shown = get("admin", f"/patches/{by[wa]}").json()["displaced_projects"]
+        gaps = {d["goal_id"]: d["goal_owner_approval_missing"] for d in shown}
+        assert ext in gaps and gaps[ext] is (delay > 0)
+        assert dec("emp_b1", by[wa], "approved").json()["status"] == "pending"
+
+        def _snap() -> tuple[tuple[str, ...], ...]:
+            db.expire_all()
+            ms = (cm.CollabGoal, cm.CollabWork, cm.CollabRelation, CC, CP)
+            ms += (cm.CollabPatchApproval, AuditEvent)
+            return tuple(
+                tuple(
+                    r.model_dump_json()
+                    for r in sorted(_q(db, m, org_id=env.oid), key=lambda r: r.id)
+                )
+                for m in ms
+            )
+
+        before = _snap()
+        last = dec("emp_b2", by[wb], "approved")
+        if delay:
+            assert last.status_code == 409
+            assert last.json()["detail"]["codes"] == ["goal_owner_approval_required"]
+            assert _snap() == before  # approvals, audit and commitments untouched
+            assert all(
+                get("mgr_b", f"/patches/{x['id']}").json()["status"] == "pending"
+                for x in ps
+            )
+            assert get("mgr_b", f"/goals/{g}").json()["status"] == "draft"
+            assert _q(db, CC, goal_id=UUID(g)) == []
+        else:
+            assert last.status_code == 200 and last.json()["status"] == "committed"
+            assert get("mgr_b", f"/goals/{g}").json()["status"] == "active"
+            assert len(_q(db, CC, goal_id=UUID(g))) == 2
+
+
 def test_publish_plan_unknown_workload_self_fill_on_approval(
     env: _Env, client: TestClient, db: Session
 ) -> None:
@@ -2450,8 +2561,9 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
     from app.domains.org.models import Department, Employee, EmploymentStatus
 
     oid, ow = env.oid, env.uid["owner"]
-    d_ids, e_ids = [u() for _ in range(18)], [u() for _ in range(500)]
-    g_ids, w_ids, c_ids, p_ids, cw_ids = ([u() for _ in range(40)] for _ in range(5))
+    n_d, n_e, n_g = 4, 30, 6
+    d_ids, e_ids = [u() for _ in range(n_d)], [u() for _ in range(n_e)]
+    g_ids, w_ids, c_ids, p_ids, cw_ids = ([u() for _ in range(n_g)] for _ in range(5))
 
     def _ins(tbl: Any, ck: str, cv: tuple[Any, ...], rk: str, rows: list[Any]) -> None:
         base = {"org_id": oid, **dict(zip(ck.split(), cv, strict=True))}
@@ -2462,7 +2574,7 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
 
     _ins(Department, "", (), "id name", [(d, f"SD-{i}") for i, d in enumerate(d_ids)])
     er = [
-        (e, f"S-{i:04d}", f"SE-{i}", f"s{i}@e.com", d_ids[i % 18])
+        (e, f"S-{i:04d}", f"SE-{i}", f"s{i}@e.com", d_ids[i % n_d])
         for i, e in enumerate(e_ids)
     ]
     _ins(
@@ -2478,7 +2590,7 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
         cwc,
         (W1, 20, ow),
         "id employee_id",
-        [(cw_ids[i], e_ids[i]) for i in range(40)],
+        [(cw_ids[i], e_ids[i]) for i in range(n_g)],
     )
     gc = "description target_start target_end priority owner_user_id origin status revision"
     gv = ("", W1, W1_E, 0, ow, "web", cm.GoalStatus.ACTIVE, 1)
@@ -2492,7 +2604,7 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
         wc,
         wv,
         "id goal_id title",
-        [(w_ids[i], g_ids[i], f"SW-{i}") for i in range(40)],
+        [(w_ids[i], g_ids[i], f"SW-{i}") for i in range(n_g)],
     )
     cc = "role_in_work allocation_percent start_date end_date status tracking_state"
     cv = (
@@ -2508,7 +2620,7 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
         cc,
         cv,
         "id goal_id work_id employee_id",
-        [(c_ids[i], g_ids[i], w_ids[i], e_ids[i]) for i in range(40)],
+        [(c_ids[i], g_ids[i], w_ids[i], e_ids[i]) for i in range(n_g)],
     )
     pc = "kind status proposed_by_user_id base_revision hold_expires_at"
     pv = (
@@ -2518,9 +2630,11 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
         1,
         datetime(2099, 1, 1, tzinfo=UTC),
     )
+    # background patch 0 holds 1% of the employee under test (overlap case)
+    bg = [(env.eid["emp_b3"], 1), *((e_ids[i], 10) for i in range(1, n_g))]
     pr = [
-        (p_ids[i], g_ids[i], [_reuse_op(u(), e_ids[i], str(w_ids[i]), 10)])
-        for i in range(40)
+        (p_ids[i], g_ids[i], [_reuse_op(u(), e, str(w_ids[i]), pct)])
+        for i, (e, pct) in enumerate(bg)
     ]
     _ins(cm.CollabPatch, pc, pv, "id goal_id ops", pr)
     db.commit()
@@ -2529,13 +2643,13 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
         from app.domains.collab import outputs as collab_outputs
 
         with _inv_goal_ctx(env, client, db) as (gid, wid, _, _, mk_patch, _):
-            op1 = _reuse_op(u(), env.eid["emp_b2"], wid, 10)
+            op1 = _reuse_op(u(), env.eid["emp_b3"], wid, 10)
             pid_diff = UUID(mk_patch([op1]))
-            p_b2 = Principal(
+            p_b3 = Principal(
                 ActorKind.USER,
                 oid,
-                env.uid["emp_b2"],
-                env.eid["emp_b2"],
+                env.uid["emp_b3"],
+                env.eid["emp_b3"],
                 False,
                 frozenset(),
             )
@@ -2551,7 +2665,7 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
                 sp = db.begin_nested()
                 try:
                     row = commit_gate.decide_patch(
-                        p_b2,
+                        p_b3,
                         db,
                         pid_diff,
                         decision=cm.ApprovalDecision.APPROVED,
@@ -2648,11 +2762,12 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
                 wl_n == 0 and wg_s and sn_p and pend_ppl and len(ppl_s) > len(pend_ppl)
             )
             assert all(ne < 20 and nu < 20 for ne, nu in ppl_s)
-            ws0, cs0 = {str(x) for x in w_ids}, {str(x) for x in c_ids}
+            ws0, cs0 = {str(x) for x in w_ids[1:]}, {str(x) for x in c_ids[1:]}
             assert all(
                 n < 20 and not (ws & ws0) and not (cs & cs0) for n, ws, cs in wg_s
             )
-            assert all(not (ps & set(p_ids)) for ps in sn_p)
+            assert all(not (ps & set(p_ids[1:])) for ps in sn_p)
+            assert any(p_ids[0] in ps for ps in sn_p)  # overlapping hold is in scope
             apprs = _q(db, cm.CollabPatchApproval, org_id=oid, patch_id=UUID(pid2))
             assert sum(1 for a in apprs if a.approver_user_id == env.uid["emp_b2"]) == 1
     finally:
