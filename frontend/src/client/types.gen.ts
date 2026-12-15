@@ -6774,6 +6774,10 @@ export type PatchGroupPreviewOut = {
    * Safe Alternatives
    */
   safe_alternatives?: Array<SafeAlternativeOut>
+  /**
+   * Load Impact
+   */
+  load_impact?: Array<PatchLoadImpactOut>
 }
 
 /**
@@ -7019,6 +7023,10 @@ export type PatchPreviewOut = {
    * Safe Alternatives
    */
   safe_alternatives?: Array<SafeAlternativeOut>
+  /**
+   * Load Impact
+   */
+  load_impact?: Array<PatchLoadImpactOut>
 }
 
 /**
@@ -7257,6 +7265,10 @@ export type PersonWeekLoad = {
    * Load State
    */
   load_state?: "unconfirmed" | "regular" | "elastic" | "over_limit"
+  /**
+   * Hold Percent
+   */
+  hold_percent?: number
 }
 
 /**
@@ -7432,6 +7444,14 @@ export type PlanChangeCard = {
    * Target Work Id
    */
   target_work_id?: string | null
+  /**
+   * Displaced Projects
+   */
+  displaced_projects?: Array<DisplacedProjectOut>
+  /**
+   * Safe Alternatives
+   */
+  safe_alternatives?: Array<SafeAlternativeOut>
   /**
    * Status
    */
