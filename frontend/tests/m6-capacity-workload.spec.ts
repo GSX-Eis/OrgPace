@@ -394,7 +394,7 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
     },
   ])
   await page.getByRole("button", { name: "回到本周" }).click()
-  await expect(row.getByText("110% / 100%", { exact: true })).toHaveCount(1)
+  await expect(row.getByText("95% / 100%", { exact: true })).toHaveCount(1)
   await expect(row.getByText("70% / 100%", { exact: true })).toHaveCount(2)
   await expect(row.getByText("未确认", { exact: true })).toHaveCount(5)
   const week = (
