@@ -4205,12 +4205,16 @@ def _project_load_impact(
                 None if ra is None or ra.is_insufficient_data else ra.total_load_percent
             )
             known_after = ra.total_load_percent if ra is not None else 0
-            lstate = compute_load_state(
-                ap, regular_cap=reg_cap, elastic_cap=el_cap, confirmed=ap is not None
-            )
             eff_cap = el_cap if allow_elastic else reg_cap
             exceeds_eff = known_after > eff_cap
             exceeds_hard = known_after > el_cap
+            lstate = (
+                compute_load_state(
+                    ap, regular_cap=reg_cap, elastic_cap=el_cap, confirmed=True
+                )
+                if ap is not None
+                else ("over_limit" if exceeds_hard else "unconfirmed")
+            )
             if bp == ap and not exceeds_eff and not exceeds_hard:
                 continue
             if sok:

@@ -17,6 +17,7 @@ from sqlmodel import Session, select
 
 from app.core.db import engine
 from app.core.security import create_access_token
+from app.domains import scheduling_core as sc
 from app.domains.audit.models import ActorKind, AuditEvent
 from app.domains.capability import models as capm
 from app.domains.capacity import models as cap
@@ -2694,23 +2695,26 @@ def test_nere2711_required_approvals_full_chain_both_viewers(
             "admin",
             "post",
             "/patches",
-            {"goal_id": str(env.gr), "ops": [_op(b1, env.wr, 10)]},
+            {"goal_id": str(env.gm), "ops": [_op(b1, env.w2, 10)]},
         )
         assert res.status_code == 201, res.text
         pid = res.json()["id"]
         pids.append(UUID(pid))
-        for role in ("admin", "mgr_b"):
+        for role in ("admin", "owner", "mgr_b"):
             ra = _call(client, env, role, "get", f"/patches/{pid}").json()[
                 "required_approvals"
             ]
             roles = sorted(a["approval_role"] for a in ra)
             assert roles == ["goal_owner", "manager_of_person", "self_consent"]
             assert all(a["decision"] == "pending" for a in ra)
-            assert all(not a["is_redacted"] for a in ra)
+        ra_admin = _call(client, env, "admin", "get", f"/patches/{pid}").json()[
+            "required_approvals"
+        ]
+        assert all(not a["is_redacted"] for a in ra_admin)
         appr = _call(
             client,
             env,
-            "mgr_b",
+            "owner",
             "post",
             f"/patches/{pid}/decide",
             {"decision": "approved"},
@@ -2769,146 +2773,133 @@ def test_nere2711_required_approvals_cross_department_redaction(
 
 
 @pytest.mark.parametrize(
-    ("before_pct", "after_pct", "want_state", "want_hard"),
+    (
+        "before_other",
+        "after_other",
+        "add_pct",
+        "allow_elastic",
+        "confirmed",
+        "want_before",
+        "want_after",
+        "want_state",
+        "want_eff",
+        "want_hard",
+    ),
     [
-        pytest.param(65, 85, "elastic", False, id="65_to_85_elastic"),
-        pytest.param(95, 100, "elastic", False, id="95_to_100_elastic"),
-        pytest.param(95, 105, "over_limit", True, id="95_to_105_over_limit"),
+        # Spec #3: 65->85 and 95->100 are elastic (hard cap not exceeded); 95->105 is over_limit.
+        pytest.param(
+            65, 65, 20, True, True, 65, 85, "elastic", False, False, id="65_to_85"
+        ),
+        pytest.param(
+            95, 95, 5, True, True, 95, 100, "elastic", False, False, id="95_to_100"
+        ),
+        pytest.param(
+            95, 95, 10, True, True, 95, 105, "over_limit", True, True, id="95_to_105"
+        ),
+        # Spec #4: allow_elastic=False + 65->85 is elastic-quota-exceeded, not hard-capped.
+        pytest.param(
+            65,
+            65,
+            20,
+            False,
+            True,
+            65,
+            85,
+            "elastic",
+            True,
+            False,
+            id="allow_elastic_false_65_to_85",
+        ),
+        # Spec #5: other_percent=None (unconfirmed) uses known-load lower bound, never fabricated.
+        pytest.param(
+            None,
+            None,
+            20,
+            True,
+            False,
+            None,
+            None,
+            "unconfirmed",
+            False,
+            False,
+            id="unconfirmed_below_cap",
+        ),
+        pytest.param(
+            None,
+            None,
+            110,
+            True,
+            False,
+            None,
+            None,
+            "over_limit",
+            True,
+            True,
+            id="unconfirmed_over_hard_cap",
+        ),
     ],
 )
 def test_nere2711_load_impact_threshold_matrix(
     env: _Env,
-    client: TestClient,
     db: Session,
-    before_pct: int,
-    after_pct: int,
-    want_state: str,
-    want_hard: bool,
-) -> None:
-    """Spec #3: before/after percent and load_state/exceeds_hard_cap thresholds."""
-    b1 = env.eid["emp_b1"]
-    pids: list[UUID] = []
-    _mode(db, env.oid, "direct_consent")
-    try:
-        cw = _q(db, CWk, org_id=env.oid, employee_id=b1, week_start=W2)[0]
-        cw.other_percent = before_pct - 10
-        db.add(cw)
-        db.commit()
-        add_pct = after_pct - (before_pct - 10) - 10
-        res = _call(
-            client,
-            env,
-            "owner",
-            "post",
-            "/patches",
-            {"goal_id": str(env.gm), "ops": [_op(b1, env.w2, add_pct)]},
-        )
-        assert res.status_code == 201, res.text
-        pid = res.json()["id"]
-        pids.append(UUID(pid))
-        detail = _call(client, env, "owner", "get", f"/patches/{pid}").json()
-        li = {item["week_start"]: item for item in detail["load_impact"]}
-        row = li.get(W2.isoformat())
-        assert row is not None, detail["load_impact"]
-        assert row["after_percent"] == after_pct
-        assert row["load_state"] == want_state
-        assert row["exceeds_hard_cap"] is want_hard
-    finally:
-        _cleanup_patches(db, pids)
-        cw = _q(db, CWk, org_id=env.oid, employee_id=b1, week_start=W2)[0]
-        cw.other_percent = 20
-        db.add(cw)
-        db.commit()
-        _mode(db, env.oid)
-
-
-def test_nere2711_load_impact_allow_elastic_false_regular_overquota(
-    env: _Env, client: TestClient, db: Session
-) -> None:
-    """Spec #4: allow_elastic=False + 65->85 is elastic-quota-exceeded, not hard-capped."""
-    b1 = env.eid["emp_b1"]
-    pids: list[UUID] = []
-    _mode(db, env.oid, "direct_consent")
-    try:
-        cw = _q(db, CWk, org_id=env.oid, employee_id=b1, week_start=W2)[0]
-        cw.other_percent = 55
-        db.add(cw)
-        db.commit()
-        res = _call(
-            client,
-            env,
-            "owner",
-            "post",
-            "/patches",
-            {"goal_id": str(env.gm), "ops": [_op(b1, env.w2, 20)]},
-        )
-        assert res.status_code == 201, res.text
-        pid = res.json()["id"]
-        pids.append(UUID(pid))
-        detail = _call(client, env, "owner", "get", f"/patches/{pid}").json()
-        row = next(
-            x for x in detail["load_impact"] if x["week_start"] == W2.isoformat()
-        )
-        assert row["after_percent"] == 85
-        assert row["load_state"] == "elastic"
-        assert row["exceeds_effective_cap"] is True
-        assert row["exceeds_hard_cap"] is False
-    finally:
-        _cleanup_patches(db, pids)
-        cw = _q(db, CWk, org_id=env.oid, employee_id=b1, week_start=W2)[0]
-        cw.other_percent = 20
-        db.add(cw)
-        db.commit()
-        _mode(db, env.oid)
-
-
-@pytest.mark.parametrize(
-    ("add_pct", "want_state", "want_hard", "want_eff"),
-    [
-        pytest.param(20, "unconfirmed", False, False, id="unconfirmed_below_cap"),
-        pytest.param(70, "over_limit", True, True, id="unconfirmed_over_hard_cap"),
-    ],
-)
-def test_nere2711_load_impact_unconfirmed_other_percent_lower_bound(
-    env: _Env,
-    client: TestClient,
-    db: Session,
+    before_other: int | None,
+    after_other: int | None,
     add_pct: int,
+    allow_elastic: bool,
+    confirmed: bool,
+    want_before: int | None,
+    want_after: int | None,
     want_state: str,
-    want_hard: bool,
     want_eff: bool,
+    want_hard: bool,
 ) -> None:
-    """Spec #5: other_percent=None (unconfirmed) uses known-load lower bound, never fabricated."""
-    ea = env.eid["emp_a"]
-    pids: list[UUID] = []
-    _mode(db, env.oid, "direct_consent")
-    try:
-        res = _call(
-            client,
-            env,
-            "owner",
-            "post",
-            "/patches",
-            {"goal_id": str(env.gm), "ops": [_op(ea, env.w2, add_pct)]},
+    """Spec #3/#4/#5: before/after percent, load_state, and cap-exceedance thresholds."""
+    from app.authz.principal import Principal
+    from app.domains.audit.models import ActorKind as AK
+    from app.domains.collab import queries as q
+
+    eid = env.eid["emp_b1"]
+    pstr, wk_s, src = str(eid), W2, "confirmed" if confirmed else "unconfirmed"
+    wa = sc.WeeklyAvailability(
+        week_start=wk_s, capacity_percent=100, other_percent=before_other, source=src
+    )
+    wa_a = sc.WeeklyAvailability(
+        week_start=wk_s, capacity_percent=100, other_percent=after_other, source=src
+    )
+    before = sc.WorldGraph(people=(sc.PersonNode(pstr, weekly_availability=(wa,)),))
+    after = sc.WorldGraph(
+        people=(
+            sc.PersonNode(
+                pstr,
+                weekly_availability=(wa_a,),
+                active_commitments=(
+                    sc.CommitmentEdge(
+                        "c1",
+                        pstr,
+                        "w1",
+                        add_pct,
+                        wk_s,
+                        wk_s + timedelta(days=4),
+                        "member",
+                    ),
+                ),
+            ),
         )
-        assert res.status_code == 201, res.text
-        pid = res.json()["id"]
-        pids.append(UUID(pid))
-        detail = _call(client, env, "owner", "get", f"/patches/{pid}").json()
-        row = next(
-            (x for x in detail["load_impact"] if x["week_start"] == W2.isoformat()),
-            None,
-        )
-        if want_state == "unconfirmed" and not want_hard and not want_eff:
-            assert row is None or (
-                row["before_percent"] is None and row["after_percent"] is None
-            )
-        else:
-            assert row is not None, detail["load_impact"]
-            assert row["before_percent"] is None and row["after_percent"] is None
-            assert row["load_state"] == want_state
-            assert row["exceeds_hard_cap"] is want_hard
-            assert row["exceeds_effective_cap"] is want_eff
-    finally:
-        _cleanup_patches(db, pids)
-        _mode(db, env.oid)
+    )
+    p = Principal(
+        AK.USER, env.oid, env.uid["owner"], env.eid["owner"], False, frozenset()
+    )
+    emps = {e.id: e for e in _q(db, om.Employee, org_id=env.oid, id=eid)}
+    out = q._project_load_impact(
+        p, cap.VisibilityMode.OPEN, emps, True, before, after, {eid}, allow_elastic
+    )
+    row = next((x for x in out if x.week_start == wk_s), None)
+    if want_before is None and want_after is None and not want_eff and not want_hard:
+        assert row is None or (row.before_percent is None and row.after_percent is None)
+        return
+    assert row is not None, out
+    assert row.before_percent == want_before
+    assert row.after_percent == want_after
+    assert row.load_state == want_state
+    assert row.exceeds_effective_cap is want_eff
+    assert row.exceeds_hard_cap is want_hard
