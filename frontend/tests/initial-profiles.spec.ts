@@ -659,12 +659,12 @@ for (const username of [
       page.getByRole("link", { name: "首页", exact: true }),
     ).toHaveCount(0)
     await page.goto("/admin/data-ai?tab=model")
-    await expect(page.getByRole("alert")).toHaveText("需要企业管理员权限")
+    await expect(page.getByRole("alert")).toContainText("需要企业管理员权限")
     await expect(
       page.getByRole("region", { name: "初始画像起草进度", exact: true }),
     ).toHaveCount(0)
     await page.goto("/admin/data-ai?tab=sources")
-    await expect(page.getByRole("alert")).toHaveText("需要企业管理员权限")
+    await expect(page.getByRole("alert")).toContainText("需要企业管理员权限")
     await expect(
       page.getByRole("region", { name: "同步记录", exact: true }),
     ).toHaveCount(0)

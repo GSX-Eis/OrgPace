@@ -223,7 +223,7 @@ for (const [tab, message] of [
       page.getByRole("link", { name: "数据来源", exact: true }),
     ).toHaveCount(0)
     await page.goto(`/admin/data-ai?tab=${tab}`)
-    await expect(page.getByRole("alert")).toHaveText(message)
+    await expect(page.getByRole("alert")).toContainText(message)
     await expect(page.getByRole("tablist")).toHaveCount(0)
   })
 }

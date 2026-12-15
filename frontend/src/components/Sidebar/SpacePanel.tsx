@@ -384,7 +384,11 @@ export function SpacePanel({
     pathname === "/assistant" && typeof search.session === "string"
       ? search.session
       : undefined
-  const showHistory = space === "daily" && isAssistant && org && storageKey
+  const showHistory =
+    space === "daily" &&
+    (isAssistant || pathname === "/inbox") &&
+    org &&
+    storageKey
   const admin = space === "admin"
   const orgBadge = (
     <span
@@ -487,6 +491,8 @@ export function SpacePanel({
           <div
             className="flex min-w-0 flex-1 items-center gap-2"
             title={org?.name}
+            role="img"
+            aria-label={org?.name || t("common.nav.aria.organization")}
           >
             {orgBadge}
             <span className="truncate text-sm font-semibold">

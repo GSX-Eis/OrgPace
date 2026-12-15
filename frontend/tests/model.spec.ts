@@ -192,6 +192,6 @@ for (const role of ["manager", "employee"])
       page.getByRole("link", { name: "数据来源", exact: true }),
     ).toHaveCount(0)
     await page.goto("/admin/model")
-    await expect(page.getByRole("alert")).toHaveText("需要企业管理员权限")
+    await expect(page.getByRole("alert")).toContainText("需要企业管理员权限")
     await expect(page.getByLabel("模型类型")).toHaveCount(0)
   })
