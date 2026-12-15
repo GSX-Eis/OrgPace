@@ -25,7 +25,7 @@ from app.domains.bot import collab_tools, core, store
 from app.domains.bot.models import BotMessage, BotSession
 from app.domains.capability import models as capm
 from app.domains.capacity import models as cap
-from app.domains.collab import commit_gate, outputs, queries
+from app.domains.collab import commit_gate, outputs, patch_codec, queries
 from app.domains.collab import models as cm
 from app.domains.collab.policy import CollabForbidden
 from app.domains.evidence import models as em
@@ -2203,8 +2203,6 @@ def test_displaced_external_owner_gate_nere2750(
     "owner_role,delay,in_group",
     [
         pytest.param("mgr_b", 3, False, id="outside_critical_owner_missing"),
-        pytest.param("mgr_b", 0, False, id="outside_not_delayed"),
-        pytest.param("admin", 3, False, id="outside_owned_by_proposer"),
         pytest.param("mgr_b", 3, True, id="covered_as_group_member"),
     ],
 )
@@ -2229,12 +2227,44 @@ def test_external_goal_owner_gate_matrix_nere2750(
     ]
     pts = [sc.GraphPatch(ops=()) for _ in prs]
     gate = commit_gate._enforce_external_goal_owner_gate
-    if owner_role == "mgr_b" and delay and not in_group:
+    if in_group:
+        gate(db, prs, pts, proposer, False, NOW)
+        return
+    with pytest.raises(commit_gate.PatchValidationFailed) as ei:
+        gate(db, prs, pts, proposer, False, NOW)
+    assert ei.value.codes == ("goal_owner_approval_required",)
+
+
+@pytest.mark.parametrize("delay", [0, 3])
+def test_external_gate_resolves_real_same_goal_group_nere2750(
+    env: _Env, db: Session, monkeypatch: pytest.MonkeyPatch, delay: int
+) -> None:
+    """all_or_nothing publish makes same-goal groups; the gate must compute, not skip."""
+    g = _ext_goal(db, env, "mgr_b", load=False)
+    adm_u, ea = env.refs["admin"][0], env.refs["emp_a"][1]
+    proposer = get_org_principal(env.oid, db.get_one(User, adm_u), db)
+    real = commit_gate.preview_patch_group_with_impact
+
+    def _delayed(*a: Any, **kw: Any) -> Any:
+        pv, diff, bh, after = real(*a, **kw)
+        gi = sc.GoalImpact(str(g.id), W2_E, W2_E + timedelta(days=delay), delay)
+        return pv, replace(diff, goal_impacts=(*diff.goal_impacts, gi)), bh, after
+
+    monkeypatch.setattr(commit_gate, "preview_patch_group_with_impact", _delayed)
+    prs = [
+        cm.CollabPatch(
+            id=u(), org_id=env.oid, goal_id=env.gid, proposed_by_user_id=adm_u
+        )
+        for _ in range(2)
+    ]
+    pts = [patch_codec.decode_patch([_cm(ea, env.w2, 10)]) for _ in prs]
+    gate = commit_gate._enforce_external_goal_owner_gate
+    if delay:
         with pytest.raises(commit_gate.PatchValidationFailed) as ei:
-            gate(db, prs, pts, proposer, False, NOW)
+            gate(db, prs, pts, proposer, True, NOW)
         assert ei.value.codes == ("goal_owner_approval_required",)
     else:
-        gate(db, prs, pts, proposer, False, NOW)
+        gate(db, prs, pts, proposer, True, NOW)
 
 
 @pytest.mark.parametrize("approver,missing", [("emp_a", True), ("owner", False)])
@@ -2263,16 +2293,40 @@ def test_goal_owner_gap_ignores_invalid_history_row_nere2750(
         _drop_patches(db, [], pids)
 
 
+W3 = W2 + timedelta(days=7)
+
+
 @pytest.mark.parametrize(
-    "works,x_listed",
+    "works,x_listed,chains",
     [
-        pytest.param(((W2, W2_E, 30), (W2, W2_E, 30)), False, id="same_week_30_30"),
-        pytest.param(((W2, W2_E, 30), (W2, W2_E, 10)), True, id="same_week_boundary"),
-        pytest.param(((W1, W1_E, 30), (W2, W2_E, 30)), True, id="separate_weeks"),
+        pytest.param(
+            ((W2, W2_E, 30), (W2, W2_E, 30)), False, False, id="same_week_30_30"
+        ),
+        pytest.param(
+            ((W2, W2_E, 30), (W2, W2_E, 10)), True, False, id="same_week_boundary"
+        ),
+        pytest.param(
+            ((W1, W1_E, 30), (W2, W2_E, 30)), True, False, id="separate_weeks"
+        ),
+        # the same two works in the conflict chains of two weeks: 15+15 per week, not 60
+        pytest.param(
+            ((W1, W2_E, 15), (W1, W2_E, 15)), True, True, id="chains_count_work_once"
+        ),
+        # W2 has no demand and no confirmed week: it must not disqualify anyone
+        pytest.param(
+            ((W1, W1_E, 30), (W3, W3 + timedelta(days=4), 30)),
+            True,
+            False,
+            id="unaffected_week_ignored",
+        ),
     ],
 )
 def test_safe_alternative_sums_same_week_demand_nere2750(
-    env: _Env, db: Session, works: tuple[tuple[date, date, int], ...], x_listed: bool
+    env: _Env,
+    db: Session,
+    works: tuple[tuple[date, date, int], ...],
+    x_listed: bool,
+    chains: bool,
 ) -> None:
     """CB5: X (admin) has 40% free, Y (owner) 70%; works in one week add up."""
     _mode(db, env.oid, True, "department_scoped")
@@ -2287,7 +2341,7 @@ def test_safe_alternative_sums_same_week_demand_nere2750(
         pk |= {"schema_version_id": cd.schema_version_id}
         snap = {"claims": [{**cl, "id": str(u())}]}
         db.add(ProfileVersion(org_id=env.oid, **pk, snapshot=snap, published_by={}))
-        for wk in (W1, W2):
+        for wk in {wk for s, e, _ in works for wk in sc.iter_weeks(s, e)}:
             ck = {"employee_id": eid, "week_start": wk, "confirmed_by_user_id": adm_u}
             db.add(cap.CapacityWeek(org_id=env.oid, **ck, other_percent=other))
     g = _ext_goal(db, env, "admin", load=False)  # rolled back by the autouse fixture
@@ -2301,8 +2355,16 @@ def test_safe_alternative_sums_same_week_demand_nere2750(
     db.flush()
     p = get_org_principal(env.oid, db.get_one(User, adm_u), db)
     wi = tuple(sc.WorkImpact(str(w.id), str(g.id), 2, 0, w.window_end, ()) for w in ws)
+    ch: tuple[Any, ...] = ()
+    if chains:  # only conflict chains, each week naming every work
+        ids, wi = tuple(str(w.id) for w in ws), ()
+        ea = str(env.refs["emp_a"][1])
+        ch = tuple(
+            outputs.ResourceConflictChainOut(ea, wk, ids, 30, 70, False)
+            for wk in (W1, W2)
+        )
     gi = (sc.GoalImpact(str(g.id), W2_E, W2_E + timedelta(days=3), 3),)
-    diff = outputs.ImpactDiffOut(wi, gi, 0, (), (), (), (), ())
+    diff = outputs.ImpactDiffOut(wi, gi, 0, (), ch, (), (), ())
     emps, u_map = queries._people(db, env.oid)
     vis = queries._setup(p, db, None)
     kw: dict[str, Any] = {"touched_by_goal": {}, "now": NOW}

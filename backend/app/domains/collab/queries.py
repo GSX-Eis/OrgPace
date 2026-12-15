@@ -4099,12 +4099,13 @@ def _build_displaced_and_alternatives(
     )
     if not disp or not include_alternatives:
         return disp, ()
-    imp_works = [
-        w_by_id[wi.work_id]
+    imp_wids = [
+        wi.work_id
         for wi in redacted_diff.work_impacts
-        if (wi.direct_delay_days > 0 or wi.cascade_delay_days > 0)
-        and wi.work_id in w_by_id
-    ] or [w_by_id[str(wu)] for wu in ch_wids if str(wu) in w_by_id]
+        if wi.direct_delay_days > 0 or wi.cascade_delay_days > 0
+    ] or [str(wu) for wu in ch_wids]
+    # each work counts once, however many conflict chains or weeks mention it
+    imp_works = [w_by_id[wid] for wid in dict.fromkeys(imp_wids) if wid in w_by_id]
     if imp_works:
         ws_t = min(w.window_start for w in imp_works)
         we_t = max(w.window_end for w in imp_works)
@@ -4122,18 +4123,19 @@ def _build_displaced_and_alternatives(
         ws_t = min(g.target_start for g in g_rows.values())
         we_t, req_caps = max(g.target_end for g in g_rows.values()), []
     req_wks = sc.iter_weeks(ws_t, we_t) or (sc.week_start(ws_t),)
-    week_demand = (
-        {
-            wk: sum(
+    week_demand = {
+        wk: d
+        for wk in req_wks
+        if (
+            d := sum(
                 (w.allocation_percent or 1)
                 for w in imp_works
                 if w.window_start <= wk + timedelta(days=6) and w.window_end >= wk
             )
-            for wk in req_wks
-        }
-        if imp_works
-        else dict.fromkeys(req_wks, 1)
-    )
+            if imp_works
+            else 1
+        )
+    }  # only weeks with real demand are checked
     wl_kw: dict[str, Any] = {"window_start": ws_t, "window_end": we_t, "now": now}
     wl = outputs.get_workload_output(p, db, is_authorized_global_planner=gp, **wl_kw)
     tset = {str(e) for eids in (touched_by_goal or {}).values() for e in eids}
@@ -4165,13 +4167,13 @@ def _build_displaced_and_alternatives(
                 continue
         ew = pw_map.get(ic.person_id, {})
         frees = [
-            (x.free_regular_percent, week_demand[wk])
-            for wk in req_wks
+            (x.free_regular_percent, d)
+            for wk, d in week_demand.items()
             if (x := ew.get(wk)) is not None
             and not x.is_insufficient_data
             and not x.used_forecast
         ]
-        if len(frees) == len(req_wks) and all(f >= d for f, d in frees):
+        if frees and len(frees) == len(week_demand) and all(f >= d for f, d in frees):
             cands.append((min(f for f, _ in frees), ic))
     alts: list[SafeAlternativeOut] = []
     for free, ic in sorted(cands, key=lambda x: (-x[0], x[1].person_id))[:3]:

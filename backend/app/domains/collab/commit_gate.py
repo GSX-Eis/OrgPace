@@ -1242,6 +1242,7 @@ def preview_patch_group_with_impact(
     exclude_patch_ids: Collection[UUID] = (),
     now: datetime | None = None,
     include_diff: bool = True,
+    allow_same_goal: bool = False,
 ) -> tuple[PatchGroupPreview, sc.ImpactDiff | None, sc.WorldGraph, sc.WorldGraph]:
     """Simulate a multi-goal patch group on a joint WorldGraph with redaction.
 
@@ -1249,7 +1250,12 @@ def preview_patch_group_with_impact(
     """
     eff_now = _utc(now) if now is not None else utc_now()
     resolved, formal = _resolve_group_targets(
-        session, principal, members, eff_now, lock=False
+        session,
+        principal,
+        members,
+        eff_now,
+        lock=False,
+        allow_same_goal=allow_same_goal,
     )
     (
         report,
@@ -2021,7 +2027,8 @@ def _enforce_external_goal_owner_gate(
     Such a project is not in the approval plan, so its owner can never approve here;
     the proposer must include it in the atomic group (its own GOAL_OWNER approval then
     applies) or own it. Uses an unredacted preview: the verdict must not depend on who
-    pressed the last approval. A preview that cannot be built is left to the apply step.
+    pressed the last approval. Fail-closed: a preview or impact that cannot be computed
+    aborts the commit (patch errors reach the caller's FAILED handling).
     """
     specs = [
         PatchGroupMemberSpec(
@@ -2035,32 +2042,33 @@ def _enforce_external_goal_owner_gate(
         for pr, pt in zip(prs, patches, strict=True)
     ]
     kw: dict[str, Any] = {"allow_elastic": allow_elastic, "now": now}
-    try:
-        if len(specs) > 1:
-            _, diff, _, _ = preview_patch_group_with_impact(
-                proposer,
-                db,
-                specs,
-                is_authorized_global_planner=True,
-                exclude_patch_ids=[pr.id for pr in prs],
-                **kw,
-            )
-        else:
-            sp = specs[0]
-            _, diff, _, _ = preview_patch_with_impact(
-                proposer,
-                db,
-                sp.goal_id,
-                sp.patch,
-                new_goal=sp.new_goal,
-                is_authorized_global_planner=True,
-                exclude_patch_id=prs[0].id,
-                **kw,
-            )
-    except HTTPException, sc.PatchError, ValueError:
-        return
+    if len(specs) > 1:
+        _, diff, _, _ = preview_patch_group_with_impact(
+            proposer,
+            db,
+            specs,
+            is_authorized_global_planner=True,
+            exclude_patch_ids=[pr.id for pr in prs],
+            allow_same_goal=True,
+            **kw,
+        )
+    else:
+        sp = specs[0]
+        _, diff, _, _ = preview_patch_with_impact(
+            proposer,
+            db,
+            sp.goal_id,
+            sp.patch,
+            new_goal=sp.new_goal,
+            is_authorized_global_planner=True,
+            exclude_patch_id=prs[0].id,
+            **kw,
+        )
     if diff is None:
-        return
+        raise PatchValidationFailed(
+            "Impact simulation unavailable for the critical-path owner gate",
+            codes=("impact_unverified",),
+        )
     members = {pr.goal_id for pr in prs if pr.goal_id is not None}
     outside = {
         g
