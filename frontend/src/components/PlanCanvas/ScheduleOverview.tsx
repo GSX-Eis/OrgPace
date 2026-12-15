@@ -1,12 +1,22 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { useMemo, useState } from "react"
+import { ChevronDown, ChevronRight, Lock, ShieldAlert } from "lucide-react"
+import { Fragment, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
+import { toast } from "sonner"
 import {
   CollabService,
+  type DisplacedProjectOut,
   type PersonWeekLoad,
+  type RedactedDepartmentSummaryOut,
+  type SafeAlternativeOut,
   type ScheduleStageOut,
 } from "@/client"
+import {
+  resolveWorkloadRingState,
+  WorkloadRingBadge,
+  type WorkloadRingState,
+} from "@/components/Capacity/WorkloadRingBadge"
 import { CollabApprovalPanel } from "@/components/Collab/CollabApprovalPanel"
 import {
   collabErrorMessage,
@@ -23,12 +33,25 @@ import {
   WorkspacePage,
 } from "@/components/Common/WorkbenchPrimitives"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { cn } from "@/lib/utils"
 import { PlanSideChat } from "./PlanSideChat"
-import { DispatchRecordDrawer, DraftGroupDrawer } from "./ScheduleRouteDrawers"
+import {
+  CriticalPathRiskSection,
+  DispatchRecordDrawer,
+  DraftGroupDrawer,
+} from "./ScheduleRouteDrawers"
 
 type OverviewView = "all" | "projects" | "people"
+type MatrixFilter = "all" | "over_limit" | "elastic"
 
 const DAY_MS = 86_400_000
 const toMs = (iso: string) => new Date(`${iso}T00:00:00Z`).getTime()
@@ -60,34 +83,11 @@ function assignStageLanes(stages: readonly ScheduleStageOut[]) {
   return { placed, laneCount: Math.max(1, laneEnds.length) }
 }
 
-function cellAppearance(cell: PersonWeekLoad, unknownLabel: string) {
-  if (cell.is_insufficient_data) {
-    return {
-      cls: "border border-dashed border-border bg-muted/60 text-muted-foreground",
-      state: "unknown",
-      text: unknownLabel,
-    }
-  }
-  const pct = cell.total_load_percent
-  if (pct >= 100) {
-    return {
-      cls: "border border-red-300 bg-red-100 font-semibold text-red-700",
-      state: "full",
-      text: `${pct}%`,
-    }
-  }
-  if (pct > 70) {
-    return {
-      cls: "border border-amber-200 bg-amber-100 font-medium text-amber-800",
-      state: "elastic",
-      text: `${pct}%`,
-    }
-  }
-  return {
-    cls: "border border-emerald-200 bg-emerald-100 text-emerald-800",
-    state: "normal",
-    text: `${pct}%`,
-  }
+function resolveCellLoadState(cell: PersonWeekLoad): WorkloadRingState {
+  return (
+    cell.load_state ??
+    resolveWorkloadRingState(cell.total_load_percent, cell.is_insufficient_data)
+  )
 }
 
 export function ScheduleOverview({
@@ -110,10 +110,22 @@ export function ScheduleOverview({
   onNavigateCommandCenter: (dest: CommandCenterDestination) => void
 }) {
   const { t } = useTranslation()
+  const tt = (k: string, p?: Record<string, unknown>) =>
+    p ? t(`collab.planCanvas.${k}`, p) : t(`collab.planCanvas.${k}`)
   const qc = useQueryClient()
   const [view, setView] = useState<OverviewView>(
     activeTab === "workload" ? "people" : "all",
   )
+  const [matrixFilter, setMatrixFilter] = useState<MatrixFilter>("all")
+  const [collapsedDepts, setCollapsedDepts] = useState<Record<string, boolean>>(
+    {},
+  )
+  const [redactedNoticeDept, setRedactedNoticeDept] = useState<string | null>(
+    null,
+  )
+  const [borrowDept, setBorrowDept] =
+    useState<RedactedDepartmentSummaryOut | null>(null)
+  const [criticalModalOpen, setCriticalModalOpen] = useState(false)
 
   const goalsQ = useQuery({
     queryKey: collabKeys.goals(orgId),
@@ -173,6 +185,15 @@ export function ScheduleOverview({
       }).then((r) => r.data),
   })
 
+  const pendingPatchesQ = useQuery({
+    queryKey: ["collab", orgId, "patches", "pending"],
+    queryFn: () =>
+      CollabService.listCollabPatches({
+        path: { org_id: orgId },
+        query: { status: "pending" },
+      }).then((r) => r.data),
+  })
+
   const approvalsOpen = activeTab === "approvals" || Boolean(selectedPatchId)
   const detailQ = useQuery({
     queryKey: collabKeys.goal(orgId, selectedGoalId),
@@ -225,6 +246,8 @@ export function ScheduleOverview({
   const heatmap = useMemo(() => {
     const weeks = workloadQ.data?.person_weeks ?? []
     const names = workloadQ.data?.person_names ?? {}
+    const deptPaths = workloadQ.data?.person_department_paths ?? {}
+    const deptIds = workloadQ.data?.person_department_ids ?? {}
     const weekCols = Array.from(new Set(weeks.map((w) => w.week_start)))
       .sort()
       .slice(0, 8)
@@ -233,8 +256,115 @@ export function ScheduleOverview({
     )
     const cellMap = new Map<string, PersonWeekLoad>()
     for (const w of weeks) cellMap.set(`${w.person_id}:${w.week_start}`, w)
-    return { weekCols, peopleIds, names, cellMap }
-  }, [workloadQ.data])
+    const fallbackDept = t("collab.planCanvas.scheduleDeptUnassigned")
+    const groupMap = new Map<string, { label: string; people: string[] }>()
+    const pStates = new Map<string, Set<WorkloadRingState>>()
+    let totalOverloadPeople = 0
+    let totalElasticPeople = 0
+    for (const pid of peopleIds) {
+      const st = new Set<WorkloadRingState>()
+      for (const wk of weekCols) {
+        const c = cellMap.get(`${pid}:${wk}`)
+        if (c) st.add(resolveCellLoadState(c))
+      }
+      pStates.set(pid, st)
+      if (st.has("over_limit")) totalOverloadPeople += 1
+      if (st.has("elastic")) totalElasticPeople += 1
+      const label = deptPaths[pid]?.length
+        ? deptPaths[pid].join(" › ")
+        : (deptIds[pid] ?? fallbackDept)
+      const g = groupMap.get(label) ?? { label, people: [] }
+      g.people.push(pid)
+      groupMap.set(label, g)
+    }
+    const groups = Array.from(groupMap.values())
+      .sort((a, b) => a.label.localeCompare(b.label))
+      .map((g) => {
+        const visiblePeople =
+          matrixFilter === "all"
+            ? g.people
+            : g.people.filter((pid) => pStates.get(pid)?.has(matrixFilter))
+        let pctSum = 0,
+          pctCount = 0,
+          overloadCount = 0,
+          elasticCount = 0,
+          holdCount = 0
+        for (const pid of g.people) {
+          const st = pStates.get(pid)
+          if (st?.has("over_limit")) overloadCount += 1
+          else if (st?.has("elastic")) elasticCount += 1
+          for (const wk of weekCols) {
+            const c = cellMap.get(`${pid}:${wk}`)
+            if (!c) continue
+            if (!c.is_insufficient_data) {
+              pctSum += c.total_load_percent
+              pctCount += 1
+            }
+            if (c.used_forecast) holdCount += 1
+          }
+        }
+        return {
+          ...g,
+          visiblePeople,
+          avgPct: pctCount ? Math.round(pctSum / pctCount) : 0,
+          overloadCount,
+          elasticCount,
+          holdCount,
+        }
+      })
+      .filter((g) => g.visiblePeople.length > 0)
+    return {
+      weekCols,
+      peopleIds,
+      names,
+      cellMap,
+      groups,
+      totalOverloadPeople,
+      totalElasticPeople,
+      redactedSummaries: workloadQ.data?.redacted_department_summaries ?? [],
+    }
+  }, [workloadQ.data, matrixFilter, t])
+
+  const criticalLock = useMemo(() => {
+    const displaced: DisplacedProjectOut[] = []
+    const alternatives: SafeAlternativeOut[] = []
+    const peopleNames = new Set<string>()
+    const seenAlt = new Set<string>()
+    for (const p of pendingPatchesQ.data ?? []) {
+      const hits = (p.displaced_projects ?? []).filter(
+        (d) => d.is_critical_path || (d.delay_workdays ?? 0) > 0,
+      )
+      if (!hits.length) continue
+      for (const d of hits) {
+        displaced.push(d)
+        for (const nm of d.affected_employee_names ?? []) peopleNames.add(nm)
+      }
+      for (const alt of p.safe_alternatives ?? []) {
+        const k = `${alt.kind}:${alt.employee_id ?? ""}:${alt.department_id ?? ""}`
+        if (!seenAlt.has(k)) {
+          seenAlt.add(k)
+          alternatives.push(alt)
+        }
+      }
+    }
+    return {
+      displaced,
+      alternatives,
+      peopleNames,
+      missingGoalOwner: displaced.some(
+        (d) => d.goal_owner_approval_missing !== false,
+      ),
+    }
+  }, [pendingPatchesQ.data])
+
+  const allCollapsed =
+    heatmap.groups.length > 0 &&
+    heatmap.groups.every((g) => Boolean(collapsedDepts[g.label]))
+  const toggleAllGroups = () => {
+    const next: Record<string, boolean> = {}
+    for (const g of heatmap.groups) next[g.label] = !allCollapsed
+    setCollapsedDepts(next)
+  }
 
   const posStyle = (start: string, end: string) => {
     if (!axis) return { left: "0%", width: "100%" }
@@ -296,6 +426,46 @@ export function ScheduleOverview({
                 void workloadQ.refetch()
               }}
             />
+          )}
+
+          {criticalLock.displaced.length > 0 && (
+            <div
+              role="alert"
+              data-testid="schedule-critical-path-banner"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border-2 border-red-500/70 bg-red-50 px-3 py-2.5 text-xs text-red-900 dark:bg-red-950/40 dark:text-red-100"
+            >
+              <div className="flex min-w-0 items-start gap-2">
+                <ShieldAlert className="mt-0.5 size-4 shrink-0 text-red-600" />
+                <div className="space-y-0.5">
+                  <p className="font-semibold">
+                    {tt("scheduleCriticalBannerTitle", {
+                      people:
+                        Array.from(criticalLock.peopleNames).join("、") ||
+                        t("collab.unknownProposer"),
+                      project: criticalLock.displaced[0].project_name,
+                    })}
+                  </p>
+                  <p className="text-[11px]">
+                    {tt("scheduleCriticalDelay", {
+                      days: criticalLock.displaced[0].delay_workdays ?? 0,
+                    })}
+                    {criticalLock.missingGoalOwner
+                      ? ` · ${tt("scheduleCriticalMissingOwner", { owner: criticalLock.displaced[0].goal_owner_name ?? t("collab.labels.goal_owner") })}`
+                      : ""}
+                  </p>
+                </div>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="destructive"
+                data-testid="schedule-critical-path-open-btn"
+                className="h-7 px-2.5 text-xs"
+                onClick={() => setCriticalModalOpen(true)}
+              >
+                {tt("scheduleCriticalOpenBtn")}
+              </Button>
+            </div>
           )}
 
           {view !== "people" && !goalsQ.isPending && !scheduleQ.isPending && (
@@ -390,12 +560,60 @@ export function ScheduleOverview({
               data-testid="schedule-person-heatmap"
               className="space-y-2.5 rounded-lg border border-surface-border bg-surface p-3 text-xs"
             >
-              <h2 className="font-semibold text-foreground text-xs">
-                {t("collab.planCanvas.scheduleByPersonHeading")}
-              </h2>
-              {heatmap.peopleIds.length === 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-semibold text-foreground text-xs">
+                  {tt("scheduleByPersonHeading")}
+                </h2>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      ["all", tt("scheduleFilterAll")],
+                      [
+                        "over_limit",
+                        tt("scheduleFilterOverload", {
+                          count: heatmap.totalOverloadPeople,
+                        }),
+                      ],
+                      [
+                        "elastic",
+                        tt("scheduleFilterElastic", {
+                          count: heatmap.totalElasticPeople,
+                        }),
+                      ],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <Button
+                      key={key}
+                      type="button"
+                      size="sm"
+                      variant={matrixFilter === key ? "default" : "outline"}
+                      data-testid={`schedule-filter-${key}`}
+                      className="h-6 px-2 text-[11px]"
+                      onClick={() => setMatrixFilter(key)}
+                    >
+                      {label}
+                    </Button>
+                  ))}
+                  {heatmap.groups.length > 0 && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      data-testid="schedule-toggle-collapse-all"
+                      className="h-6 px-2 text-[11px]"
+                      onClick={toggleAllGroups}
+                    >
+                      {allCollapsed
+                        ? tt("scheduleExpandAll")
+                        : tt("scheduleCollapseAll")}
+                    </Button>
+                  )}
+                </div>
+              </div>
+              {heatmap.peopleIds.length === 0 &&
+              heatmap.redactedSummaries.length === 0 ? (
                 <p className="py-4 text-center text-muted-foreground">
-                  {t("collab.planCanvas.scheduleEmptyPeople")}
+                  {tt("scheduleEmptyPeople")}
                 </p>
               ) : (
                 <div className="overflow-x-auto">
@@ -403,12 +621,12 @@ export function ScheduleOverview({
                     <thead>
                       <tr className="border-b text-muted-foreground">
                         <th className="py-1.5 pr-3 text-left font-medium">
-                          {t("collab.planCanvas.scheduleTabByPerson")}
+                          {tt("scheduleTabByPerson")}
                         </th>
                         {heatmap.weekCols.map((wk) => (
                           <th
                             key={wk}
-                            className="px-1.5 py-1.5 text-center font-medium"
+                            className="px-1.5 py-1.5 text-center font-medium tabular-nums"
                           >
                             {wk.slice(5)}
                           </th>
@@ -416,53 +634,238 @@ export function ScheduleOverview({
                       </tr>
                     </thead>
                     <tbody>
-                      {heatmap.peopleIds.map((pid) => (
-                        <tr key={pid} className="border-b last:border-b-0">
-                          <td className="whitespace-nowrap py-1.5 pr-3 font-medium text-foreground">
-                            {heatmap.names[pid] ?? pid}
-                          </td>
-                          {heatmap.weekCols.map((wk) => {
-                            const cell = heatmap.cellMap.get(`${pid}:${wk}`)
-                            const info = cell
-                              ? cellAppearance(
-                                  cell,
-                                  t("collab.planCanvas.scheduleUnknownCell"),
-                                )
-                              : null
-                            return (
-                              <td key={wk} className="p-1 text-center">
-                                {info ? (
-                                  <span
-                                    data-load-state={info.state}
-                                    className={cn(
-                                      "inline-block min-w-14 rounded px-1.5 py-0.5 text-[11px]",
-                                      info.cls,
-                                    )}
+                      {heatmap.groups.map((grp) => {
+                        const isCollapsed = Boolean(collapsedDepts[grp.label])
+                        return (
+                          <Fragment key={grp.label}>
+                            <tr
+                              data-testid={`schedule-dept-group-${grp.label}`}
+                              className="border-b bg-muted/40"
+                            >
+                              <td
+                                colSpan={heatmap.weekCols.length + 1}
+                                className="px-2 py-1.5"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <button
+                                    type="button"
+                                    data-testid={`schedule-dept-toggle-${grp.label}`}
+                                    className="inline-flex items-center gap-1 font-semibold text-foreground"
+                                    onClick={() =>
+                                      setCollapsedDepts((p) => ({
+                                        ...p,
+                                        [grp.label]: !p[grp.label],
+                                      }))
+                                    }
                                   >
-                                    {info.text}
-                                  </span>
-                                ) : (
-                                  <span className="text-muted-foreground">
-                                    —
-                                  </span>
-                                )}
+                                    {isCollapsed ? (
+                                      <ChevronRight className="size-3.5" />
+                                    ) : (
+                                      <ChevronDown className="size-3.5" />
+                                    )}
+                                    <span>{grp.label}</span>
+                                    <span className="font-normal text-[11px] text-muted-foreground">
+                                      (
+                                      {tt("scheduleDeptEmployees", {
+                                        count: grp.people.length,
+                                      })}
+                                      )
+                                    </span>
+                                  </button>
+                                  <div className="flex flex-wrap items-center gap-1 text-[11px] tabular-nums">
+                                    <Badge variant="secondary">
+                                      {tt("scheduleDeptAvg", {
+                                        pct: grp.avgPct,
+                                      })}
+                                    </Badge>
+                                    {grp.overloadCount > 0 && (
+                                      <Badge variant="destructive">
+                                        {tt("scheduleDeptOverload", {
+                                          count: grp.overloadCount,
+                                        })}
+                                      </Badge>
+                                    )}
+                                    {grp.elasticCount > 0 && (
+                                      <Badge className="bg-amber-100 text-amber-800 hover:bg-amber-100">
+                                        {tt("scheduleDeptElastic", {
+                                          count: grp.elasticCount,
+                                        })}
+                                      </Badge>
+                                    )}
+                                    {grp.holdCount > 0 && (
+                                      <Badge className="bg-sky-100 text-sky-800 hover:bg-sky-100">
+                                        {tt("scheduleDeptHold", {
+                                          count: grp.holdCount,
+                                        })}
+                                      </Badge>
+                                    )}
+                                  </div>
+                                </div>
                               </td>
-                            )
-                          })}
+                            </tr>
+                            {!isCollapsed &&
+                              grp.visiblePeople.map((pid) => {
+                                const displayName = heatmap.names[pid] ?? pid
+                                return (
+                                  <tr
+                                    key={pid}
+                                    className="border-b last:border-b-0"
+                                  >
+                                    <td className="whitespace-nowrap py-1.5 pr-3 font-medium text-foreground">
+                                      <div className="inline-flex items-center gap-1.5">
+                                        <span>{displayName}</span>
+                                        {criticalLock.peopleNames.has(
+                                          displayName,
+                                        ) && (
+                                          <button
+                                            type="button"
+                                            data-testid={`schedule-critical-path-badge-${pid}`}
+                                            className="rounded border border-red-300 bg-red-50 px-1.5 py-0.5 font-medium text-[10px] text-red-700 hover:bg-red-100"
+                                            onClick={() =>
+                                              setCriticalModalOpen(true)
+                                            }
+                                          >
+                                            {tt("scheduleCriticalTag")}
+                                          </button>
+                                        )}
+                                      </div>
+                                    </td>
+                                    {heatmap.weekCols.map((wk) => {
+                                      const cell = heatmap.cellMap.get(
+                                        `${pid}:${wk}`,
+                                      )
+                                      return (
+                                        <td
+                                          key={wk}
+                                          className="p-1 text-center"
+                                        >
+                                          {cell ? (
+                                            <WorkloadRingBadge
+                                              percent={
+                                                cell.is_insufficient_data
+                                                  ? null
+                                                  : cell.total_load_percent
+                                              }
+                                              loadState={resolveCellLoadState(
+                                                cell,
+                                              )}
+                                              size={38}
+                                            />
+                                          ) : (
+                                            <span className="text-muted-foreground">
+                                              —
+                                            </span>
+                                          )}
+                                        </td>
+                                      )
+                                    })}
+                                  </tr>
+                                )
+                              })}
+                          </Fragment>
+                        )
+                      })}
+                      {heatmap.redactedSummaries.map((s) => (
+                        <tr
+                          key={s.department_id}
+                          data-testid={`schedule-redacted-dept-row-${s.department_id}`}
+                          className="border-b bg-slate-50/80 dark:bg-slate-900/40"
+                        >
+                          <td
+                            colSpan={heatmap.weekCols.length + 1}
+                            className="px-2 py-2"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                data-testid={`schedule-redacted-lock-${s.department_id}`}
+                                className="inline-flex items-center gap-1.5 text-left text-muted-foreground hover:text-foreground"
+                                onClick={() =>
+                                  setRedactedNoticeDept((p) =>
+                                    p === s.department_id
+                                      ? null
+                                      : s.department_id,
+                                  )
+                                }
+                              >
+                                <Lock className="size-3.5 shrink-0" />
+                                <span className="font-medium text-foreground">
+                                  {tt("scheduleRedactedDeptPrefix")} ›{" "}
+                                  {s.department_path?.length
+                                    ? s.department_path.join(" › ")
+                                    : s.department_name}
+                                </span>
+                                <span className="text-[11px]">
+                                  (
+                                  {tt("scheduleDeptEmployees", {
+                                    count: s.employee_count ?? 0,
+                                  })}{" "}
+                                  · {tt("scheduleRedactedDeptSuffix")})
+                                </span>
+                              </button>
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
+                                {s.load_min_percent != null &&
+                                  s.load_max_percent != null && (
+                                    <Badge variant="outline">
+                                      {tt("scheduleRedactedRange", {
+                                        min: s.load_min_percent,
+                                        max: s.load_max_percent,
+                                      })}
+                                    </Badge>
+                                  )}
+                                <Badge variant="secondary">
+                                  {tt("scheduleRedactedBorrowCount", {
+                                    count: s.available_borrow_count ?? 0,
+                                  })}
+                                </Badge>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  data-testid={`schedule-borrow-btn-${s.department_id}`}
+                                  className="h-6 px-2 text-[11px]"
+                                  onClick={() => setBorrowDept(s)}
+                                >
+                                  {tt("scheduleBorrowBtn")}
+                                </Button>
+                              </div>
+                            </div>
+                            {redactedNoticeDept === s.department_id && (
+                              <p
+                                role="status"
+                                data-testid="schedule-redacted-notice"
+                                className="mt-1 text-[11px] text-muted-foreground"
+                              >
+                                {tt("scheduleRedactedLockedNotice")}
+                              </p>
+                            )}
+                          </td>
                         </tr>
                       ))}
+                      {workloadQ.data?.has_redacted_cross_department &&
+                        heatmap.redactedSummaries.length === 0 && (
+                          <tr
+                            data-testid="schedule-redacted-fallback-row"
+                            className="border-b bg-slate-50/80 dark:bg-slate-900/40"
+                          >
+                            <td
+                              colSpan={heatmap.weekCols.length + 1}
+                              className="px-2 py-2 text-[11px] text-muted-foreground"
+                            >
+                              <span className="inline-flex items-center gap-1.5">
+                                <Lock className="size-3.5 shrink-0" />
+                                {t("collab.redactedPerson")}
+                              </span>
+                            </td>
+                          </tr>
+                        )}
                     </tbody>
                   </table>
                 </div>
               )}
               <p className="text-[11px] text-muted-foreground">
-                {t("collab.planCanvas.scheduleHeatmapLegend")}
+                {tt("scheduleHeatmapLegend")}
               </p>
-              {workloadQ.data?.has_redacted_cross_department && (
-                <p className="text-[11px] text-muted-foreground">
-                  {t("collab.redactedPerson")}
-                </p>
-              )}
             </section>
           )}
         </div>
@@ -518,6 +921,113 @@ export function ScheduleOverview({
           />
         </SideDrawer>
       ) : null}
+
+      <Dialog
+        open={Boolean(borrowDept)}
+        onOpenChange={(o) => !o && setBorrowDept(null)}
+      >
+        <DialogContent data-testid="schedule-borrow-dialog" className="text-xs">
+          <DialogHeader>
+            <DialogTitle className="text-sm">
+              {tt("scheduleBorrowDialogTitle", {
+                dept: borrowDept?.department_name ?? "",
+              })}
+            </DialogTitle>
+          </DialogHeader>
+          {borrowDept && (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap gap-1.5 tabular-nums">
+                {borrowDept.load_min_percent != null &&
+                  borrowDept.load_max_percent != null && (
+                    <Badge variant="outline">
+                      {tt("scheduleRedactedRange", {
+                        min: borrowDept.load_min_percent,
+                        max: borrowDept.load_max_percent,
+                      })}
+                    </Badge>
+                  )}
+                <Badge variant="secondary">
+                  {tt("scheduleRedactedBorrowCount", {
+                    count: borrowDept.available_borrow_count ?? 0,
+                  })}
+                </Badge>
+              </div>
+              <p className="rounded-md border border-amber-200 bg-amber-50 p-2.5 text-amber-900">
+                {tt("scheduleBorrowDualSign")}
+              </p>
+              <p className="text-muted-foreground">
+                {tt("scheduleRedactedLockedNotice")}
+              </p>
+            </div>
+          )}
+          <DialogFooter>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => setBorrowDept(null)}
+            >
+              {t("common.actions.cancel")}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => {
+                setBorrowDept(null)
+                onNavigateCommandCenter({
+                  to: "/plan",
+                  href: buildHref("/plan"),
+                })
+              }}
+            >
+              {tt("scheduleBorrowGotoPlan")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={criticalModalOpen} onOpenChange={setCriticalModalOpen}>
+        <DialogContent
+          data-testid="schedule-critical-path-modal"
+          className="max-w-lg text-xs"
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-1.5 text-sm text-red-700">
+              <ShieldAlert className="size-4" />
+              {tt("scheduleCriticalModalTitle")}
+            </DialogTitle>
+          </DialogHeader>
+          <CriticalPathRiskSection
+            displaced={criticalLock.displaced}
+            alternatives={criticalLock.alternatives}
+            testIdPrefix="schedule-critical"
+            onSelectAlternative={(label) => {
+              toast.success(tt("scheduleSafeAltSwitched", { label }))
+              setCriticalModalOpen(false)
+            }}
+          />
+          <DialogFooter className="flex flex-wrap items-center justify-between gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive"
+              data-testid="schedule-critical-hard-lock-btn"
+              disabled={criticalLock.missingGoalOwner}
+            >
+              {tt("scheduleCriticalHardLockBtn")}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="schedule-keep-status-quo-btn"
+              onClick={() => setCriticalModalOpen(false)}
+            >
+              {tt("scheduleKeepStatusQuo")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </WorkspacePage>
   )
 }
