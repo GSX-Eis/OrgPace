@@ -1,10 +1,12 @@
 import { equal } from "node:assert/strict"
 import { test } from "node:test"
 import {
+  isImpactReady,
   isPolicyWriteBlocked,
   isRollbackEligible,
   ROLLBACK_WINDOW_MS,
   ROLLBACKABLE_POLICY_ACTIONS,
+  requiresPolicyGate,
 } from "./EnterprisePolicyWriteGate"
 
 test("blocks policy submit until dirty, impact-ready, and explicitly confirmed", () => {
@@ -69,4 +71,36 @@ test("enforces 24h window, before snapshot, allowlist, and single-use rollback",
   ]) {
     equal(isRollbackEligible(event, now), false)
   }
+})
+
+const impact = {
+  active_employees_count: 500,
+  department_count: 18,
+  department_depth: 4,
+  active_projects_count: 40,
+}
+
+test("NERE-2742 CB4: cached impact never survives a failed or running refresh", () => {
+  for (const [data, isError, isFetching, expected] of [
+    [impact, false, false, true],
+    [impact, true, false, false], // stale cache + failed refresh
+    [impact, false, true, false], // refresh in flight
+    [undefined, false, false, false],
+    [undefined, true, false, false],
+  ] as const)
+    equal(isImpactReady({ data, isError, isFetching }), expected)
+})
+
+test("NERE-2742 CB5: assistant drafts of the four enterprise rules need the gate", () => {
+  const gated = (status: string, ...fns: string[]) =>
+    requiresPolicyGate({ status, items: fns.map((f) => ({ function: f })) })
+  for (const fn of [
+    "update_approval_policy",
+    "update_capacity_settings",
+    "update_collab_settings",
+    "update_update_settings",
+  ])
+    equal(gated("draft", fn), true)
+  equal(gated("applied", "update_update_settings"), false)
+  equal(gated("draft", "update_model_setting"), false)
 })

@@ -4,16 +4,20 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from httpx import Response
-from sqlalchemy import event
-from sqlmodel import Session, select
+from sqlalchemy import delete, event
+from sqlmodel import Session, col, select
 
+from app.authz.deps import get_org_principal
+from app.authz.policies import OrgAdminRequired
 from app.core.db import engine
 from app.domains.audit.models import ActorKind, AuditEvent
+from app.domains.audit.rollback import rollback_policy_event
 from app.domains.audit.service import list_events
 from app.domains.base import utc_now
 from app.domains.capability.models import CapabilitySchemaVersion
 from app.domains.capability.templates import get_template
 from app.domains.collab.models import CollabGoal, GoalStatus
+from app.domains.collab.settings import read_collab_settings
 from app.domains.drafting.models import UpdateSetting
 from app.domains.drafting.reminders import dispatch_due_reminders
 from app.domains.org.models import (
@@ -548,7 +552,8 @@ def test_policy_rollback_24h_lifecycle(
         is True
     )
     dup = client.post(f"{url}/audit-events/{event_id}/rollback", headers=auth)
-    assert dup.status_code == 409 and dup.json()["detail"] == "already_rolled_back"
+    assert dup.status_code == 409
+    assert dup.json()["detail"] == "该配置变更已撤回，不可重复撤回"
 
 
 def test_policy_rollback_guards(
@@ -580,7 +585,8 @@ def test_policy_rollback_guards(
         == 404
     )
     non_rb = client.post(f"{url}/audit-events/{non_policy.id}/rollback", headers=auth)
-    assert non_rb.status_code == 422 and non_rb.json()["detail"] == "not_rollbackable"
+    assert non_rb.status_code == 422
+    assert non_rb.json()["detail"] == "该事件不支持撤回"
     row = db.get(AuditEvent, UUID(event_id))
     assert row is not None
     row.created_at = utc_now() - timedelta(hours=25)
@@ -589,12 +595,44 @@ def test_policy_rollback_guards(
     expired = client.post(f"{url}/audit-events/{event_id}/rollback", headers=auth)
     assert (
         expired.status_code == 409
-        and expired.json()["detail"] == "rollback_window_expired"
+        and expired.json()["detail"] == "已超过 24 小时撤回窗口，无法撤回"
     )
+    english = client.post(
+        f"{url}/audit-events/{event_id}/rollback",
+        headers={**auth, "Accept-Language": "en"},
+    )
+    assert english.json()["detail"] == "The 24-hour rollback window has expired"
     assert (
         client.get(f"{url}/collab/settings", headers=auth).json()["visibility_mode"]
         == "open"
     )
+
+
+def test_policy_rollback_rechecks_live_admin_grant(
+    audit_data: tuple, db: Session, client: TestClient
+) -> None:
+    """NERE-2742 CB6: a stale admin snapshot cannot roll back after revocation."""
+    orgs, _, users, url, _, get = audit_data
+    auth = headers(users[0])
+    body = {"visibility_mode": "open", "approval_mode": "manager_routed"}
+    assert (
+        client.put(f"{url}/collab/settings", headers=auth, json=body).status_code == 200
+    )
+    event_id = UUID(get(action="collab.settings_updated").json()["data"][0]["id"])
+    stale = get_org_principal(orgs[0].id, users[0], db)
+    assert stale.is_org_admin
+    before = len(db.exec(select(AuditEvent)).all())
+    db.execute(
+        delete(RoleGrant).where(
+            col(RoleGrant.org_id) == orgs[0].id, col(RoleGrant.role) == Role.ORG_ADMIN
+        )
+    )
+    db.commit()
+    with pytest.raises(OrgAdminRequired):
+        rollback_policy_event(db, stale, event_id)
+    db.rollback()
+    assert len(db.exec(select(AuditEvent)).all()) == before
+    assert read_collab_settings(stale, db).visibility_mode == "open"
 
 
 def test_rollback_preserves_next_reminder(

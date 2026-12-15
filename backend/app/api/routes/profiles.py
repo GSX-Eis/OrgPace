@@ -46,7 +46,7 @@ def direct_edit(
 def read_profile(
     employee_id: UUID, session: SessionDep, principal: OrgPrincipalDep
 ) -> ProfileView:
-    return service.read_profile(session, principal, employee_id)
+    return service.read_profile(session, principal, employee_id, via="web")
 
 
 @router.get("/profile-versions", response_model=ProfileVersionsPublic)

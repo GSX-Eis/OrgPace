@@ -100,6 +100,7 @@ def test_offboard_cannot_disable_protected_account(
     assert employees(db, tenant)["B"].employment_status == EmploymentStatus.ACTIVE
 
 
+@pytest.mark.usefixtures("normal_update_settings")
 def test_personnel_rolls_back_with_later_failure(
     db: Session, tenant: SetupTenant, roster: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:

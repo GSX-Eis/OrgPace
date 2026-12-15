@@ -219,7 +219,11 @@ for (const width of [1440, 390]) {
       (await (await request.get(`${base}/update-settings`, { headers })).json())
         .reminder_schedule,
     ).toBe("quarterly")
+    await expect(card.getByRole("button", { name: "确认生效" })).toBeDisabled()
+    await card.getByTestId("policy-write-gate-confirm").check()
     await card.getByRole("button", { name: "确认生效" }).click()
+    await expect(card.getByRole("status")).toHaveText("请再次确认")
+    await card.getByRole("button", { name: "再次确认", exact: true }).click()
     await expect(card.getByRole("status")).toHaveText("已应用")
     expect(
       (await (await request.get(`${base}/update-settings`, { headers })).json())
@@ -229,7 +233,15 @@ for (const width of [1440, 390]) {
       path: testInfo.outputPath(`change-applied-${width}.png`),
     })
     await card.getByRole("button", { name: "撤销", exact: true }).click()
-    await expect(card.getByRole("status")).toHaveText("已撤销")
+    // The high-risk undo is a nested draft that needs its own two confirmations.
+    await expect(card).toHaveCount(2)
+    const undoCard = card.nth(1)
+    await expect(undoCard.getByRole("status")).toHaveText("请再次确认")
+    await undoCard.getByTestId("policy-write-gate-confirm").check()
+    await undoCard
+      .getByRole("button", { name: "再次确认", exact: true })
+      .click()
+    await expect(undoCard.getByRole("status")).toHaveText("已应用")
     expect(
       (await (await request.get(`${base}/update-settings`, { headers })).json())
         .reminder_schedule,
@@ -238,23 +250,26 @@ for (const width of [1440, 390]) {
     await page.screenshot({
       path: testInfo.outputPath(`change-undone-${width}.png`),
     })
+    const undoneStatus = page
+      .getByRole("region", { name: "设置改动确认卡" })
+      .getByRole("status")
+      .first()
     await page.reload()
     await openAdminAssistant(page)
-    await expect(
-      page.getByRole("region", { name: "设置改动确认卡" }).getByRole("status"),
-    ).toHaveText("已撤销")
+    await expect(undoneStatus).toHaveText("已撤销")
     await page.reload()
     await expect(page).toHaveURL(/\/assistant\?mode=admin&session=/)
-    await expect(
-      page.getByRole("region", { name: "设置改动确认卡" }).getByRole("status"),
-    ).toHaveText("已撤销")
+    await expect(undoneStatus).toHaveText("已撤销")
 
     await page
       .getByRole("textbox", { name: "发给管理助手的消息" })
       .fill("把提醒改成每年一次，证据期限改为36个月")
     await page.getByRole("button", { name: "发送", exact: true }).click()
     const latest = page.getByRole("region", { name: "设置改动确认卡" }).last()
+    await latest.getByTestId("policy-write-gate-confirm").check()
     await latest.getByRole("button", { name: "确认生效" }).click()
+    await expect(latest.getByRole("status")).toHaveText("请再次确认")
+    await latest.getByRole("button", { name: "再次确认", exact: true }).click()
     await expect(latest.getByRole("status")).toHaveText("已应用")
     expect(
       (
@@ -278,7 +293,10 @@ for (const width of [1440, 390]) {
       (await (await request.get(`${base}/update-settings`, { headers })).json())
         .reminder_schedule,
     ).toBe("off")
+    await reverse.getByTestId("policy-write-gate-confirm").check()
     await reverse.getByRole("button", { name: "确认生效" }).click()
+    await expect(reverse.getByRole("status")).toHaveText("请再次确认")
+    await reverse.getByRole("button", { name: "再次确认", exact: true }).click()
     await expect(reverse.getByRole("status")).toHaveText("已应用")
     expect(
       (await (await request.get(`${base}/update-settings`, { headers })).json())
@@ -350,6 +368,7 @@ test("closing manager confirmation requires two clicks with impact", async ({
   await page.getByRole("button", { name: "发送", exact: true }).click()
   const card = page.getByRole("region", { name: "设置改动确认卡" })
   await expect(card).toBeVisible({ timeout: 30000 })
+  await card.getByTestId("policy-write-gate-confirm").check()
   await card.getByRole("button", { name: "确认生效" }).click()
   await expect(card.getByRole("status")).toHaveText("请再次确认")
   await expect(card.getByRole("alert")).toContainText("影响全体在职员工")
@@ -358,10 +377,12 @@ test("closing manager confirmation requires two clicks with impact", async ({
       .current.require_manager,
   ).toBe(true)
   await page.reload()
-  await expect(
-    card.getByRole("button", { name: "再次确认", exact: true }),
-  ).toBeVisible()
-  await card.getByRole("button", { name: "再次确认", exact: true }).click()
+  const again = card.getByRole("button", { name: "再次确认", exact: true })
+  await expect(again).toBeVisible()
+  // The server keeps the first click, but the impact acknowledgement is per page view.
+  await expect(again).toBeDisabled()
+  await card.getByTestId("policy-write-gate-confirm").check()
+  await again.click()
   await expect(card.getByRole("status")).toHaveText("已应用")
   expect(
     (await (await request.get(`${base}/approval-policy`, { headers })).json())

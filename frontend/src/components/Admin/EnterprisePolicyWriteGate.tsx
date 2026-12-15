@@ -1,7 +1,11 @@
 import { useQuery } from "@tanstack/react-query"
 import { useCallback, useId, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { AdminService, type AuditEventPublic } from "@/client"
+import {
+  AdminService,
+  type AuditEventPublic,
+  type PolicyImpactPublic,
+} from "@/client"
 import { Button } from "@/components/ui/button"
 
 export type PolicyDiffRow = [label: string, before: string, after: string]
@@ -13,6 +17,26 @@ export const ROLLBACKABLE_POLICY_ACTIONS: ReadonlySet<string> = new Set([
   "update_settings.updated",
 ])
 export const ROLLBACK_WINDOW_MS = 24 * 60 * 60 * 1000
+
+/** Admin-assistant functions that rewrite enterprise-wide rules and need the write gate. */
+export const ENTERPRISE_POLICY_FUNCTIONS: ReadonlySet<string> = new Set([
+  "update_approval_policy",
+  "update_capacity_settings",
+  "update_collab_settings",
+  "update_update_settings",
+])
+
+export function requiresPolicyGate(changeSet: {
+  status: string
+  items: ReadonlyArray<{ function: string }>
+}): boolean {
+  return (
+    changeSet.status === "draft" &&
+    changeSet.items.some((item) =>
+      ENTERPRISE_POLICY_FUNCTIONS.has(item.function),
+    )
+  )
+}
 
 export function isRollbackEligible(
   event: Pick<
@@ -39,13 +63,34 @@ export function isPolicyWriteBlocked(
   return disabled || !dirty || !confirmed || !impactReady
 }
 
-export function usePolicyGate<T>(orgId: string) {
-  const [changes, setChangesState] = useState<T | null>(null)
-  const [confirmed, setConfirmed] = useState(false)
-  const setChanges = useCallback((next: T | null) => {
-    setChangesState(next)
-    setConfirmed(false)
-  }, [])
+export function isImpactReady(impact: {
+  data?: PolicyImpactPublic
+  isError: boolean
+  isFetching: boolean
+}): boolean {
+  return Boolean(impact.data) && !impact.isError && !impact.isFetching
+}
+
+export function impactSignature(data?: PolicyImpactPublic): string {
+  return data
+    ? [
+        data.active_employees_count,
+        data.department_count,
+        data.department_depth,
+        data.active_projects_count,
+      ].join("/")
+    : ""
+}
+
+/** Pass `controlled` when the pending change is derived from live data; its `key` must change with the diff. */
+export function usePolicyGate<T>(
+  orgId: string,
+  controlled?: { changes: T | null; key: string },
+) {
+  const [changesState, setChangesState] = useState<T | null>(null)
+  const [epoch, setEpoch] = useState(0)
+  const [acked, setAcked] = useState<string | null>(null)
+  const changes = controlled ? controlled.changes : changesState
   const impact = useQuery({
     queryKey: ["admin", "policy-impact", orgId],
     queryFn: async () =>
@@ -54,12 +99,28 @@ export function usePolicyGate<T>(orgId: string) {
     staleTime: 60_000,
     retry: false,
   })
-  const impactReady = Boolean(impact.data)
+  const impactReady = isImpactReady(impact)
+  // A confirmation belongs to one edit, one pending diff and one set of impact numbers.
+  const stamp = [
+    epoch,
+    controlled?.key ?? "",
+    impactSignature(impact.data),
+  ].join("|")
+  const confirmed = acked === stamp
+  // Any observed change (or a failed refresh) voids the confirmation for good: a value
+  // that later returns to the confirmed one must be confirmed again.
+  if (acked !== null && (acked !== stamp || impact.isError)) setAcked(null)
+  const rearm = useCallback(() => setEpoch((n) => n + 1), [])
+  const setChanges = useCallback((next: T | null) => {
+    setChangesState(next)
+    setEpoch((n) => n + 1)
+  }, [])
   return {
     changes,
     setChanges,
+    rearm,
     confirmed,
-    setConfirmed,
+    setConfirmed: (value: boolean) => setAcked(value ? stamp : null),
     impact,
     impactReady,
     canSubmit: !isPolicyWriteBlocked(
@@ -85,7 +146,8 @@ export function EnterprisePolicyWriteGate<T>({
   const { t } = useTranslation()
   const id = useId()
   if (!gate.changes) return null
-  const d = gate.impact.data
+  const failed = gate.impact.isError
+  const d = failed ? undefined : gate.impact.data
   const diffs = rows.filter(([, a, b]) => a !== b)
   const pills = d
     ? [
@@ -126,12 +188,12 @@ export function EnterprisePolicyWriteGate<T>({
         <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
           <span>
             {t(
-              gate.impact.isPending
-                ? "audit.writeGate.loadingImpact"
-                : "audit.writeGate.impactUnavailable",
+              failed
+                ? "audit.writeGate.impactUnavailable"
+                : "audit.writeGate.loadingImpact",
             )}
           </span>
-          {gate.impact.isError && (
+          {failed && (
             <Button
               type="button"
               size="sm"

@@ -80,9 +80,11 @@ def test_double_confirmation_and_expiry(
         )
     ).one()
     assert audit.details["via"] == "admin_assistant"
-    # The reverse enables confirmation and needs only one click.
+    # The reverse enables confirmation: it waits for the write gate, then one click.
     reverse = c.undo(db, p, row.id)
-    assert reverse.status == "applied" and reverse.items[0].risk == "normal"
+    assert reverse.status == "draft" and reverse.items[0].risk == "normal"
+    reverse = c.apply(db, p, reverse.id, reverse.revision)
+    assert reverse.status == "applied"
     assert read_policy(db, p.org_id).require_manager
     save_policy(db, p, PolicyInput())
     manual = db.exec(
@@ -151,6 +153,7 @@ def secret_function(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         replace(
             registry.FUNCTIONS["update_update_settings"],
             name="test_secret",
+            risk="normal",
             input_model=Args,
             secret_fields=("api_key",),
             snapshot=None,

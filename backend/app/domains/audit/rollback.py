@@ -10,13 +10,12 @@ from fastapi import HTTPException
 from pydantic import JsonValue, ValidationError
 from sqlmodel import Session, col, select
 
-from app.authz.deps import OrgAdminRequired
 from app.authz.principal import Principal
 from app.domains.audit.models import AuditEvent
 from app.domains.audit.schemas import AuditRollbackPublic
 from app.domains.audit.service import record_audit
 from app.domains.base import utc_now
-from app.domains.org.service import lock_org
+from app.domains.org.service import lock_admin_org
 
 PolicyRestorer = Callable[
     [Session, Principal, dict[str, JsonValue]],
@@ -44,16 +43,14 @@ def rollback_policy_event(
     session: Session, principal: Principal, event_id: UUID
 ) -> AuditRollbackPublic:
     """Restore the `before` snapshot of an enterprise policy audit event within 24h."""
-    if not principal.is_org_admin or principal.user_id is None:
-        raise OrgAdminRequired()
-    lock_org(session, principal.org_id)
+    lock_admin_org(session, principal)
     ev = session.exec(
         select(AuditEvent).where(
             AuditEvent.org_id == principal.org_id, AuditEvent.id == event_id
         )
     ).one_or_none()
     if ev is None:
-        raise HTTPException(status_code=404, detail="audit_event_not_found")
+        raise HTTPException(status_code=404, detail="审计事件不存在")
     before = ev.details.get("before")
     restorer = _RESTORERS.get(ev.action)
     if (
@@ -61,12 +58,12 @@ def rollback_policy_event(
         or restorer is None
         or not isinstance(before, dict)
     ):
-        raise HTTPException(status_code=422, detail="not_rollbackable")
+        raise HTTPException(status_code=422, detail="该事件不支持撤回")
     created = (
         ev.created_at if ev.created_at.tzinfo else ev.created_at.replace(tzinfo=UTC)
     )
     if utc_now() - created > ROLLBACK_WINDOW:
-        raise HTTPException(status_code=409, detail="rollback_window_expired")
+        raise HTTPException(status_code=409, detail="已超过 24 小时撤回窗口，无法撤回")
     if session.exec(
         select(AuditEvent.id).where(
             AuditEvent.org_id == principal.org_id,
@@ -74,11 +71,11 @@ def rollback_policy_event(
             col(AuditEvent.details)["rolled_back_event_id"].astext == str(ev.id),
         )
     ).first():
-        raise HTTPException(status_code=409, detail="already_rolled_back")
+        raise HTTPException(status_code=409, detail="该配置变更已撤回，不可重复撤回")
     try:
         previous, restored = restorer(session, principal, before)
     except ValidationError as exc:
-        raise HTTPException(status_code=422, detail="not_rollbackable") from exc
+        raise HTTPException(status_code=422, detail="该事件不支持撤回") from exc
     rb = record_audit(
         session,
         org_id=principal.org_id,

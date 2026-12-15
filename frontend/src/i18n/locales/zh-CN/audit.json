@@ -51,6 +51,7 @@
     "department_deleted": "删除空部门",
     "profile_direct_edited": "直接修改员工画像",
     "profile_exported": "导出已发布画像",
+    "profile_cross_department_viewed": "查阅跨部门员工画像",
     "appeal_open": "提交申诉",
     "appeal_upheld": "申诉维持原决定",
     "appeal_reopened": "申诉允许重新提交",
@@ -255,13 +256,13 @@
     "ariaLabel": "企业配置变更影响确认",
     "title": "高影响企业配置变更 · 生效前确认",
     "loadingImpact": "正在计算全企业影响范围…",
-    "impactUnavailable": "暂无法加载实时影响统计，保存仍需二次确认。",
+    "impactUnavailable": "暂无法加载实时影响统计。请点击「重试」，加载成功后再勾选确认并保存。",
     "impactEmployees": "{{count}} 名在职员工",
     "impactDepartments": "{{count}} 个部门（{{depth}} 层架构）",
     "impactProjects": "{{count}} 个活跃项目",
     "diffHeading": "本次规则变更摘要",
     "confirmLabel": "我已知悉该企业配置变更将影响全企业 {{employees}} 名员工与 {{departments}} 个部门，确认保存生效",
-    "confirmLabelFallback": "我已知悉该企业配置变更将影响全企业范围，确认保存生效",
+    "confirmLabelFallback": "影响统计加载成功后才可勾选确认并保存；加载失败请先重试",
     "rollbackNotice": "生效后 24 小时内可在「企业管理 → 审计日志」一键撤回并精确恢复上一版本规则。"
   },
   "rollback": {

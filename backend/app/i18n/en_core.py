@@ -50,4 +50,8 @@ EN: dict[str, str] = {
     "请先初始化 MCP 会话": "Please initialize the MCP session first",
     "初始化参数无效，请重新连接": "Invalid initialization parameters. Please reconnect.",
     "企业未允许此客户端": "This client is not allowed by the organization",
+    "审计事件不存在": "Audit event not found",
+    "该事件不支持撤回": "This event cannot be rolled back",
+    "已超过 24 小时撤回窗口，无法撤回": "The 24-hour rollback window has expired",
+    "该配置变更已撤回，不可重复撤回": "This change was already rolled back",
 }

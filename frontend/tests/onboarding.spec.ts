@@ -188,6 +188,7 @@ test("path 1: AI primary onboarding loop from model setup through copilot and wo
   await m4.getByRole("button", { name: /轻量敏捷协作/ }).click()
   const govCard = m4.getByRole("region", { name: "设置改动确认卡" })
   await expect(govCard).toBeVisible({ timeout: 30000 })
+  await govCard.getByTestId("policy-write-gate-confirm").check()
   await govCard.getByRole("button", { name: "确认生效", exact: true }).click()
   await expect(govCard.getByRole("status")).toHaveText("请再次确认")
   await govCard.getByRole("button", { name: "再次确认", exact: true }).click()
@@ -317,7 +318,14 @@ test("path 2: skip model degraded fallback, manual completion, and re-enabling A
   await m4
     .getByLabel("我已了解并确认放宽跨部门协作策略的影响", { exact: true })
     .check()
-  await m4.getByRole("button", { name: "保存治理规则", exact: true }).click()
+  const saveGovernance = m4.getByRole("button", {
+    name: "保存治理规则",
+    exact: true,
+  })
+  // Changed enterprise rules stay unsaveable until the write gate is confirmed.
+  await expect(saveGovernance).toBeDisabled()
+  await m4.getByTestId("policy-write-gate-confirm").check()
+  await saveGovernance.click()
   await expect(page.getByText("已完成 3 / 4", { exact: true })).toBeVisible()
   await expect(m4.getByText("已完成", { exact: true })).toBeVisible()
 

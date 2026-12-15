@@ -245,6 +245,16 @@ def _f(
     )
 
 
+# Functions that rewrite enterprise-wide rules: contract 3 forbids applying them silently.
+ENTERPRISE_POLICY_FUNCTIONS = frozenset(
+    {
+        "update_approval_policy",
+        "update_capacity_settings",
+        "update_collab_settings",
+        "update_update_settings",
+    }
+)
+
 FUNCTIONS = {
     f.name: f
     for f in [
@@ -599,7 +609,7 @@ FUNCTIONS["update_update_settings"] = AdminFunction(
     name="update_update_settings",
     area="rules",
     kind="change",
-    risk="normal",
+    risk="high",
     description="修改定期提醒周期和证据较旧期限",
     input_model=updates.UpdateSettingsInput,
     handler=updates.save_update_settings,

@@ -12,10 +12,16 @@ import {
   type VisibilityMode,
 } from "@/client"
 import {
+  EnterprisePolicyWriteGate,
+  type PolicyDiffRow,
+  usePolicyGate,
+} from "@/components/Admin/EnterprisePolicyWriteGate"
+import {
   timezoneIds,
   timezoneLabel,
 } from "@/components/Admin/OrganizationTimezoneSettings"
 import { capacityKeys } from "@/components/Capacity/queries"
+import { formatCapacityPercent } from "@/components/Capacity/shared"
 import { SectionCard } from "@/components/Common/WorkbenchPrimitives"
 import { SetupError } from "@/components/Setup/SetupError"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -39,6 +45,38 @@ export type GovernanceDraft = {
 }
 
 type StepKey = "policy" | "timezone" | "capacity" | "collab" | "feishu"
+
+/** Server-side values of the enterprise rules guarded by the contract-3 write gate. */
+export type GovernancePolicyBaseline = {
+  requireManager: boolean
+  ownerReviewDays: number
+  capacityEnabled: boolean
+  capacityCap: number
+  visibilityMode: VisibilityMode
+  approvalMode: ApprovalMode
+}
+
+const POLICY_STEPS = new Set<StepKey>(["policy", "capacity", "collab"])
+
+const policyOf = (d: GovernanceDraft): GovernancePolicyBaseline => ({
+  requireManager: d.requireManager,
+  ownerReviewDays: Number(d.ownerReviewDays.trim()),
+  capacityEnabled: d.capacityEnabled,
+  capacityCap: Number(d.capacityCap.trim()),
+  visibilityMode: d.visibilityMode,
+  approvalMode: d.approvalMode,
+})
+
+export const isGovernancePolicyChanged = (
+  draft: GovernanceDraft,
+  base: GovernancePolicyBaseline,
+) => JSON.stringify(policyOf(draft)) !== JSON.stringify(base)
+
+/** Identifies one pending rule diff (draft values against the server values). */
+export const governancePolicyKey = (
+  draft: GovernanceDraft,
+  base: GovernancePolicyBaseline,
+) => JSON.stringify([policyOf(draft), base])
 
 const inRange = (raw: string | number, min: number, max: number) => {
   const s = String(raw).trim()
@@ -190,12 +228,31 @@ export function ManualGovernanceForm({
     feishuAppSecret: overrides.feishuAppSecret ?? "",
     feishuRiskAck: overrides.feishuRiskAck ?? false,
   }
+  const baseline: GovernancePolicyBaseline | null = d
+    ? {
+        requireManager: d.policy.current.require_manager ?? true,
+        ownerReviewDays: d.policy.current.owner_review_days ?? 14,
+        capacityEnabled: d.capacity.enabled ?? true,
+        capacityCap: d.capacity.default_allocation_cap_percent ?? 70,
+        visibilityMode: d.collab.visibility_mode ?? "department_scoped",
+        approvalMode: d.collab.approval_mode ?? "manager_routed",
+      }
+    : null
+  // Derived on every render, so a refreshed server value re-opens the gate too.
+  const gate = usePolicyGate<GovernanceDraft>(orgId, {
+    changes:
+      baseline && isGovernancePolicyChanged(draft, baseline) ? draft : null,
+    key: baseline ? governancePolicyKey(draft, baseline) : "",
+  })
   const update = (patch: Partial<GovernanceDraft>, step?: StepKey) => {
     setSaved(false)
     setErr("")
     setOverrides((prev) => ({ ...prev, ...patch }))
     if (step) setSavedSteps((prev) => ({ ...prev, [step]: false }))
+    // Every rule edit re-arms the confirmation.
+    if (step && POLICY_STEPS.has(step)) gate.rearm()
   }
+  const policyBlocked = Boolean(gate.changes) && !gate.canSubmit
 
   const save = useMutation({
     mutationFn: async () => {
@@ -274,6 +331,7 @@ export function ManualGovernanceForm({
     onSuccess: async () => {
       setOverrides({})
       setSavedSteps({})
+      gate.rearm()
       setSaved(true)
       onCompleted?.()
     },
@@ -320,6 +378,73 @@ export function ManualGovernanceForm({
       "collab",
     )
 
+  const yesNo = (v: boolean, yes: string, no: string) => t(v ? yes : no)
+  const visibilityText = (v: VisibilityMode) =>
+    t(
+      v === "open"
+        ? "collab.settings.visibilityOpen"
+        : "collab.settings.visibilityDepartmentScoped",
+    )
+  const approvalText = (v: ApprovalMode) =>
+    t(
+      v === "direct_consent"
+        ? "collab.settings.approvalDirectConsent"
+        : "collab.settings.approvalManagerRouted",
+    )
+  const days = (n: number | string) =>
+    t("admin.approvalPolicy.summary.daysCount", { days: n })
+  const policyRows: PolicyDiffRow[] =
+    gate.changes && baseline
+      ? [
+          [
+            t("admin.approvalPolicy.requireManagerLabel"),
+            yesNo(
+              baseline.requireManager,
+              "admin.approvalPolicy.requiredYes",
+              "admin.approvalPolicy.requiredNo",
+            ),
+            yesNo(
+              draft.requireManager,
+              "admin.approvalPolicy.requiredYes",
+              "admin.approvalPolicy.requiredNo",
+            ),
+          ],
+          [
+            t("admin.approvalPolicy.ownerReviewDaysLabel"),
+            days(baseline.ownerReviewDays),
+            days(draft.ownerReviewDays.trim()),
+          ],
+          [
+            t("capacity.settings.featureLabel"),
+            yesNo(
+              baseline.capacityEnabled,
+              "capacity.settings.enabled",
+              "capacity.settings.disabled",
+            ),
+            yesNo(
+              draft.capacityEnabled,
+              "capacity.settings.enabled",
+              "capacity.settings.disabled",
+            ),
+          ],
+          [
+            t("capacity.settings.defaultCapLabel"),
+            formatCapacityPercent(baseline.capacityCap),
+            formatCapacityPercent(Number(draft.capacityCap.trim()) || 0),
+          ],
+          [
+            t("collab.settings.visibilityLabel"),
+            visibilityText(baseline.visibilityMode),
+            visibilityText(draft.visibilityMode),
+          ],
+          [
+            t("collab.settings.approvalLabel"),
+            approvalText(baseline.approvalMode),
+            approvalText(draft.approvalMode),
+          ],
+        ]
+      : []
+
   return (
     <SectionCard aria-label={gt("sectionAriaLabel")} className="space-y-4">
       {settings.isPending && (
@@ -340,6 +465,7 @@ export function ManualGovernanceForm({
           className="space-y-4"
           onSubmit={(e) => {
             e.preventDefault()
+            if (policyBlocked) return
             const key = validateGovernanceDraft(
               draft,
               feishu?.has_credentials ?? false,
@@ -540,6 +666,11 @@ export function ManualGovernanceForm({
               </div>
             )}
           </div>
+          <EnterprisePolicyWriteGate
+            gate={gate}
+            rows={policyRows}
+            disabled={save.isPending}
+          />
           {err && (
             <p role="alert" className="text-sm text-destructive">
               {err}
@@ -551,7 +682,12 @@ export function ManualGovernanceForm({
             </p>
           )}
           <div className="flex justify-end">
-            <LoadingButton type="submit" size="sm" loading={save.isPending}>
+            <LoadingButton
+              type="submit"
+              size="sm"
+              loading={save.isPending}
+              disabled={policyBlocked}
+            >
               {gt("saveButton")}
             </LoadingButton>
           </div>
