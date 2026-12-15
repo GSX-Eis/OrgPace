@@ -2903,17 +2903,17 @@ def active_plan_changes_patch(
     implicit_rm: set[UUID] = set()
     for item, w, ws_n, we_n in st_upds + wk_upds:
         ds, de = (ws_n - w.window_start).days, (we_n - w.window_end).days
-        if ds == de and ds != 0:
+        st_win = st_collapsed.get(w.parent_work_id) if w.parent_work_id else None
+        collapsed = bool(item.get("stage_collapsed")) or (
+            st_win is not None
+            and (w.window_start > st_win[1] or w.window_end < st_win[0])
+        )
+        if ds == de and ds != 0 and not collapsed:
             ops.append(
                 sc.ShiftWorkWindow(str(w.id), ds, shift_commitments=not w.is_stage)
             )
-        elif ds != de:
+        elif ds != de or (collapsed and (ws_n, we_n) != (w.window_start, w.window_end)):
             resized[str(w.id)] = (ws_n, we_n)
-            st_win = st_collapsed.get(w.parent_work_id) if w.parent_work_id else None
-            collapsed = bool(item.get("stage_collapsed")) or (
-                st_win is not None
-                and (w.window_start > st_win[1] or w.window_end < st_win[0])
-            )
             for c in () if w.is_stage else cmts_by_w.get(w.id, ()):
                 if c.id in cancel or c.id in cu_map:
                     continue
@@ -2948,7 +2948,8 @@ def active_plan_changes_patch(
             cr.role_in_work,
         )
         ops.append(sc.UpsertCommitment(edge))
-    ops.extend(sc.RemoveCommitment(str(cid)) for cid in sorted(cancel | implicit_rm))
+    rm_ids = sorted((cancel | implicit_rm) & cmts.keys())
+    ops.extend(sc.RemoveCommitment(str(cid)) for cid in rm_ids)
     for ac in ops_spec.get("add_commitments") or ():
         if not (
             isinstance(ac, Mapping) and ac.get("work_id") and ac.get("employee_id")

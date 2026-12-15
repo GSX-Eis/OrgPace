@@ -1796,6 +1796,58 @@ def test_preview_resize_extends_implicit_commitment(env: _Env, db: Session) -> N
     assert (edge.start_date, edge.end_date, edge.allocation_percent) == (W1, W2_E, 30)
 
 
+def test_collapsed_one_day_work_drops_implicit_commitment(
+    env: _Env, db: Session
+) -> None:
+    """Gate 1 round 4: a collapsed one-day work must not be previewed as a plain shift."""
+    uid = env.refs["admin"][0]
+    p = get_org_principal(env.oid, db.get_one(User, uid), db)
+    try:
+        stage = cm.CollabWork(
+            org_id=env.oid,
+            goal_id=env.gid,
+            title="Stage",
+            deliverable="",
+            is_stage=True,
+            window_start=W1,
+            window_end=W2_E,
+        )
+        db.add(stage)
+        db.flush()
+        work = db.get_one(cm.CollabWork, env.w1)
+        cq = select(cm.CollabCommitment).where(
+            cm.CollabCommitment.org_id == env.oid,
+            cm.CollabCommitment.work_id == work.id,
+        )
+        old = db.exec(cq).one()
+        work.parent_work_id = stage.id
+        work.window_start = work.window_end = old.start_date = old.end_date = W2_E
+        db.add_all([work, old])
+        db.flush()
+        spec = {
+            "stage_updates": [{"id": str(stage.id), "window_end": W1_E.isoformat()}],
+            "work_updates": [
+                {
+                    "id": str(work.id),
+                    "window_start": W1_E.isoformat(),
+                    "window_end": W1_E.isoformat(),
+                    "stage_collapsed": True,
+                }
+            ],
+        }
+        patch, windows = commit_gate.active_plan_changes_patch(
+            db, env.oid, env.gid, spec
+        )
+        _, _, _, after = commit_gate.preview_patch_with_impact(
+            p, db, env.gid, patch, work_windows=windows
+        )
+        w_after = after.work(str(work.id))
+        assert w_after is not None and w_after.window_end == W1_E
+        assert after.commitment(str(old.id)) is None
+    finally:
+        db.rollback()
+
+
 def test_nere2712_stored_card_hidden_when_displaced_project_loses_visibility(
     env: _Env, db: Session
 ) -> None:
