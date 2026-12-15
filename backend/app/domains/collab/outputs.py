@@ -85,6 +85,38 @@ class IdleCapabilitySummaryOut:
 
 
 @dataclass(frozen=True, slots=True)
+class RedactedDepartmentSummaryOut:
+    department_id: UUID
+    department_name: str
+    department_path: tuple[str, ...] = ()
+    employee_count: int = 0
+    load_min_percent: int | None = None
+    load_max_percent: int | None = None
+    available_borrow_count: int = 0
+    manager_approval_required: bool = True
+
+
+def _dept_hierarchy(
+    depts: Sequence[om.Department],
+) -> dict[UUID, tuple[om.Department, tuple[str, ...]]]:
+    by_id = {d.id: d for d in depts}
+    out: dict[UUID, tuple[om.Department, tuple[str, ...]]] = {}
+    for d in depts:
+        path, seen = list[str](), set[UUID]()
+        cur: om.Department | None = d
+        while cur is not None and cur.id not in seen:
+            seen.add(cur.id)
+            path.append(cur.name)
+            cur = (
+                by_id.get(cur.parent_department_id)
+                if cur.parent_department_id
+                else None
+            )
+        out[d.id] = (d, tuple(reversed(path)))
+    return out
+
+
+@dataclass(frozen=True, slots=True)
 class WorkloadOutput:
     visibility_mode: cp.VisibilityMode
     has_redacted_cross_department: bool = False
@@ -96,6 +128,10 @@ class WorkloadOutput:
     capability_bottlenecks: tuple[CapabilityBottleneckOut, ...] = ()
     idle_capabilities: tuple[IdleCapabilitySummaryOut, ...] = ()
     visible_idle_people: tuple[sc.IdleCapabilityPerson, ...] = ()
+    person_department_ids: dict[str, str] = field(default_factory=dict)
+    person_department_paths: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    department_parents: dict[str, str | None] = field(default_factory=dict)
+    redacted_department_summaries: tuple[RedactedDepartmentSummaryOut, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -657,8 +693,85 @@ def get_workload_output(
     tp = None if redacted else proj.total_platform_load_percent_weeks
     pws = tuple(r for r in proj.person_weeks if r.person_id in vis_pids)
     psums = tuple(s for s in proj.person_summaries if s.person_id in vis_pids)
+    dhier = _dept_hierarchy(
+        list(
+            session.exec(
+                select(om.Department).where(om.Department.org_id == principal.org_id)
+            ).all()
+        )
+    )
+    p_dids, p_dpaths, d_pars = (
+        dict[str, str](),
+        dict[str, tuple[str, ...]](),
+        dict[str, str | None](),
+    )
+    for ps in vis_pids:
+        if (
+            (pu := _opt_uuid(ps))
+            and (emp := emps.get(pu))
+            and emp.department_id in dhier
+        ):
+            dept, path = dhier[emp.department_id]
+            p_dids[ps], p_dpaths[ps] = str(dept.id), path
+            d_pars[str(dept.id)] = (
+                str(dept.parent_department_id) if dept.parent_department_id else None
+            )
+    red_depts: list[RedactedDepartmentSummaryOut] = []
+    if scoped and not principal.is_org_admin and not gp and person_ids is None:
+        pw_by_p: dict[str, list[sc.PersonWeekLoad]] = defaultdict(list)
+        for pw in proj.person_weeks:
+            if not pw.is_insufficient_data and not pw.used_forecast:
+                pw_by_p[pw.person_id].append(pw)
+        by_dept: dict[UUID, list[om.Employee]] = defaultdict(list)
+        for emp_item in emps.values():
+            if (
+                emp_item.employment_status == om.EmploymentStatus.ACTIVE
+                and emp_item.department_id in dhier
+                and str(emp_item.id) not in vis_pids
+            ):
+                by_dept[emp_item.department_id].append(emp_item)
+        for did, demps in sorted(
+            by_dept.items(), key=lambda kv: (dhier[kv[0]][1], str(kv[0]))
+        ):
+            dept, path = dhier[did]
+            firsts = [
+                wks[0] for emp_item in demps if (wks := pw_by_p.get(str(emp_item.id)))
+            ]
+            tots = [w.total_load_percent for w in firsts]
+            red_depts.append(
+                RedactedDepartmentSummaryOut(
+                    department_id=dept.id,
+                    department_name=dept.name,
+                    department_path=path,
+                    employee_count=len(demps),
+                    load_min_percent=min(tots) if tots else None,
+                    load_max_percent=max(tots) if tots else None,
+                    available_borrow_count=sum(
+                        1 for w in firsts if w.free_regular_percent > 0
+                    ),
+                    manager_approval_required=True,
+                )
+            )
+            d_pars[str(dept.id)] = (
+                str(dept.parent_department_id) if dept.parent_department_id else None
+            )
     WO, bt, it, vt = WorkloadOutput, tuple(bns), tuple(idle_sums), tuple(vis_idle)
-    return WO(vis, redacted, tc, tp, names, pws, psums, bt, it, vt)
+    return WO(
+        vis,
+        redacted,
+        tc,
+        tp,
+        names,
+        pws,
+        psums,
+        bt,
+        it,
+        vt,
+        p_dids,
+        p_dpaths,
+        d_pars,
+        tuple(red_depts),
+    )
 
 
 def _person_out(

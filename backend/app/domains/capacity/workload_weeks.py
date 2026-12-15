@@ -323,6 +323,43 @@ def set_weeks(
         subjects.append(subject)
         by_id[subject.id] = subject
     oid, sw, ew = principal.org_id, body.start_week, body.end_week
+    num_weeks = (ew - sw).days // 7 + 1
+    current_loads = calendar.loads(session, oid, list(by_id), sw, num_weeks)
+    over_violations: list[dict[str, Any]] = []
+    for item in body.items:
+        emp_weeks = {w.week_start: w for w in current_loads.get(item.employee_id, ())}
+        for offset in range(num_weeks):
+            week = sw + timedelta(weeks=offset)
+            wl = emp_weeks.get(week)
+            platform_pct = wl.platform_percent if wl is not None else 0
+            if item.capacity_percent is not None:
+                eff_cap = item.capacity_percent
+            elif item.leave_dates is not None:
+                eff_cap = max(0, 100 - len(set(item.leave_dates)) * 20)
+            else:
+                eff_cap = wl.capacity_percent if wl is not None else 100
+            limit = min(100, eff_cap)
+            total = item.other_percent + platform_pct
+            if item.other_percent > 100 or total > limit:
+                over_violations.append(
+                    {
+                        "employee_id": str(item.employee_id),
+                        "week_start": week.isoformat(),
+                        "other_percent": item.other_percent,
+                        "platform_percent": platform_pct,
+                        "total_percent": total,
+                        "capacity_percent": eff_cap,
+                    }
+                )
+    if over_violations:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "over_capacity",
+                "message": "周总负荷不能超过 100% 或当周可用上限",
+                "violations": over_violations,
+            },
+        )
     bs = {e: snapshot_employee_weeks(session, oid, e, sw, ew) for e in by_id}
     rt_kinds: dict[UUID, str] = {}
     for item in body.items:

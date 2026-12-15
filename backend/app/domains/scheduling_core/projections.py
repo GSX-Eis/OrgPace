@@ -87,6 +87,7 @@ class PersonWeekLoad:
     used_forecast: bool
     committed_work_percent: int
     work_loads: tuple[tuple[str, int], ...]
+    load_state: Literal["unconfirmed", "regular", "elastic", "over_limit"] = "regular"
 
 
 @dataclass(frozen=True, slots=True)
@@ -306,8 +307,19 @@ def _week_load_rows(
             fr, ins = max(0, rc - tot) if other is not None else 0, other is None
             ufc = fc if not ins else False
             ov = (tot > cap) if wa else (tot > 100)
+            lim = ec if wa else 100
+            reg = rc if wa else 70
+            lstate: Literal["unconfirmed", "regular", "elastic", "over_limit"] = (
+                "unconfirmed"
+                if ins
+                else "over_limit"
+                if tot > lim
+                else "elastic"
+                if tot > reg
+                else "regular"
+            )
             row = PersonWeekLoad(
-                p.person_id, w, ru, eu, tot, rc, ec, fr, ov, ins, ufc, cw, wl
+                p.person_id, w, ru, eu, tot, rc, ec, fr, ov, ins, ufc, cw, wl, lstate
             )
             if wa and not ins and other is not None:
                 hroom[(p.person_id, w)] = max(0, rc - other - ext_a)

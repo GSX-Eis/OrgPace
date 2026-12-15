@@ -10,6 +10,7 @@ from sqlmodel import Session, col, select
 
 from app.domains.base import utc_now
 from app.domains.capacity.models import (
+    CapacitySetting,
     CapacityUnavailability,
     CapacityWeek,
     CapacityWeekForecast,
@@ -33,6 +34,25 @@ def this_week(session: Session, org_id: UUID) -> date:
     )
 
 
+LoadState = Literal["unconfirmed", "regular", "elastic", "over_limit"]
+
+
+def compute_load_state(
+    total_percent: int | None,
+    *,
+    regular_cap: int = 70,
+    elastic_cap: int = 100,
+    confirmed: bool = True,
+) -> LoadState:
+    if not confirmed or total_percent is None:
+        return "unconfirmed"
+    if total_percent > elastic_cap:
+        return "over_limit"
+    if total_percent > regular_cap:
+        return "elastic"
+    return "regular"
+
+
 class HoldLoad(BaseModel):
     allocation_percent: int
     expires_at: datetime
@@ -46,6 +66,7 @@ class WeekLoad(BaseModel):
     hold_percent: int = 0
     holds: list[HoldLoad] = Field(default_factory=list)
     status: Literal["unconfirmed", "confirmed", "stale"]
+    load_state: LoadState = "unconfirmed"
     confirmed_at: datetime | None
     legacy_start: bool
     forecast_other_percent: int | None = None
@@ -152,6 +173,12 @@ def loads(
         now=eff_now,
     ):
         holds_by_emp[UUID(entry.edge.person_id)].append(entry)
+    setting = session.exec(
+        select(CapacitySetting).where(CapacitySetting.org_id == org_id)
+    ).one_or_none()
+    default_regular_cap = (
+        setting.default_allocation_cap_percent if setting is not None else 70
+    )
     cutoff = eff_now - timedelta(days=FRESH_DAYS)
     result: dict[UUID, list[WeekLoad]] = {}
     for employee_id in employee_ids:
@@ -214,15 +241,25 @@ def loads(
                 if forecast is not None
                 else []
             )
+            cap_pct = 100 * days // 5
+            platform_pct = committed + held
+            total_pct = None if record is None else record.other_percent + platform_pct
+            load_state = compute_load_state(
+                total_pct,
+                regular_cap=min(cap_pct, default_regular_cap),
+                elastic_cap=min(100, cap_pct),
+                confirmed=(status == "confirmed"),
+            )
             result[employee_id].append(
                 WeekLoad(
                     week_start=start,
-                    capacity_percent=100 * days // 5,
+                    capacity_percent=cap_pct,
                     other_percent=record.other_percent if record else None,
-                    platform_percent=committed + held,
+                    platform_percent=platform_pct,
                     hold_percent=held,
                     holds=details,
                     status=status,
+                    load_state=load_state,
                     confirmed_at=record.confirmed_at if record else None,
                     legacy_start=False,
                     forecast_other_percent=(
