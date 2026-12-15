@@ -991,7 +991,7 @@ def test_b2_1_linked_replacement_joint_feasible_and_commit(tx_db: Session) -> No
         cg.PatchGroupMemberSpec(goal_id=gb.id, patch=reduce_b),
         cg.PatchGroupMemberSpec(goal_id=ga.id, patch=pa_op),
     ]
-    pv, _ = cg.preview_patch_group_with_impact(
+    pv, _, _, _ = cg.preview_patch_group_with_impact(
         po, tx_db, specs, is_authorized_global_planner=True, now=NOW
     )
     assert pv.is_feasible and not pv.can_direct_commit and len(pv.members) == 2
@@ -1023,7 +1023,7 @@ def test_b2_2_direct_commit_member_waits_for_pending_sibling(tx_db: Session) -> 
         cg.PatchGroupMemberSpec(goal_id=g1.id, patch=zero_person_work),
         cg.PatchGroupMemberSpec(goal_id=g2.id, patch=_p(eb, w2.id, 30)),
     ]
-    pv, _ = cg.preview_patch_group_with_impact(po, tx_db, specs, now=NOW)
+    pv, _, _, _ = cg.preview_patch_group_with_impact(po, tx_db, specs, now=NOW)
     assert pv.members[0].can_direct_commit and not pv.members[1].can_direct_commit
     assert not pv.can_direct_commit
     prs = cg.propose_patch_group(po, tx_db, specs, now=NOW)
@@ -1324,7 +1324,7 @@ def test_b2_member_local_ids(tx_db: Session, pct: int) -> None:
             sc.UpsertCommitment(CE("tmp-c1", str(ee), "draft-work", pct, W1, W1_END)),
         )
         specs.append(cg.PatchGroupMemberSpec(goal_id=g.id, patch=GP(ops)))
-    pv, _ = cg.preview_patch_group_with_impact(
+    pv, _, _, _ = cg.preview_patch_group_with_impact(
         owner, tx_db, specs, is_authorized_global_planner=True, now=NOW
     )
     assert pv.is_feasible == (2 * pct <= 70)
@@ -1489,13 +1489,15 @@ def test_nere1911_draft_goal_uuid_salt_roundtrip_single_and_isomorphic_group(
     seen.clear()
     s_detail = queries.get_patch_detail(pb, tx_db, s_pr.id, now=NOW)
     assert s_detail.my_pending_roles == (cm.ApprovalRole.SELF_CONSENT,)
-    assert seen == [(expected_single,)]
+    # NERE-2711: get_patch_detail also previews load_impact for goal_id=None patches,
+    # adding one more _load_graph_multi(ngs=...) call -- still deterministic (same salt).
+    assert seen == [(expected_single,), (expected_single,)]
     seen.clear()
     # Deterministic clock boundary around 72h hold TTL (HOLD_DURATION)
     assert queries.get_patch_detail(
         pb, tx_db, s_pr.id, now=NOW + cg.HOLD_DURATION - timedelta(seconds=1)
     ).my_pending_roles == (cm.ApprovalRole.SELF_CONSENT,)
-    assert seen == [(expected_single,)]
+    assert seen == [(expected_single,), (expected_single,)]
     seen.clear()
     for expired_now in (NOW + cg.HOLD_DURATION, NOW + timedelta(hours=73)):
         assert (
@@ -1504,7 +1506,10 @@ def test_nere1911_draft_goal_uuid_salt_roundtrip_single_and_isomorphic_group(
             ).my_pending_roles
             == ()
         )
-    assert seen == []
+        # Still status=PENDING (not yet expired by the worker): required_approvals
+        # and load_impact stay populated for the still-genuinely-pending patch.
+        assert seen == [(expected_single,), (expected_single,)]
+        seen.clear()
     _dp(pb, tx_db, s_pr.id)
     assert tx_db.get_one(CP, s_pr.id).status == PS.COMMITTED
     assert seen == [(expected_single,), (expected_single,)]
@@ -1515,7 +1520,7 @@ def test_nere1911_draft_goal_uuid_salt_roundtrip_single_and_isomorphic_group(
         cg.PatchGroupMemberSpec(patch=mk_patch(ea, "wg-0", "cg-0"), new_goal=ng),
         cg.PatchGroupMemberSpec(patch=mk_patch(eb, "wg-1", "cg-1"), new_goal=ng),
     ]
-    g_pv, _ = cg.preview_patch_group_with_impact(po, tx_db, specs, now=NOW)
+    g_pv, _, _, _ = cg.preview_patch_group_with_impact(po, tx_db, specs, now=NOW)
     g0_exp = cg._draft_goal_uuid(env.oid, ng, salt="grp:0")
     g1_exp = cg._draft_goal_uuid(env.oid, ng, salt="grp:1")
     assert g0_exp != g1_exp and g0_exp != expected_single and g1_exp != expected_single
@@ -1533,7 +1538,7 @@ def test_nere1911_draft_goal_uuid_salt_roundtrip_single_and_isomorphic_group(
     assert queries.get_patch_detail(
         pa, tx_db, g_prs[0].id, now=NOW
     ).my_pending_roles == (cm.ApprovalRole.SELF_CONSENT,)
-    assert seen == [(g0_exp,)]
+    assert seen == [(g0_exp,), (g0_exp, g1_exp)]
     seen.clear()
     assert (
         queries.get_patch_detail(
@@ -1541,11 +1546,12 @@ def test_nere1911_draft_goal_uuid_salt_roundtrip_single_and_isomorphic_group(
         ).my_pending_roles
         == ()
     )
-    assert seen == []
+    assert seen == [(g0_exp,), (g0_exp, g1_exp)]
+    seen.clear()
     assert queries.get_patch_detail(
         pb, tx_db, g_prs[1].id, now=NOW
     ).my_pending_roles == (cm.ApprovalRole.SELF_CONSENT,)
-    assert seen == [(g1_exp,)]
+    assert seen == [(g1_exp,), (g0_exp, g1_exp)]
     seen.clear()
     # Decide member 1 first, then member 0 to commit
     _dp(pb, tx_db, g_prs[1].id)
@@ -2836,7 +2842,7 @@ def test_preview_excludes_nonoverlapping_external_goal(tx_db: Session) -> None:
         end_date=end,
         status=cm.CommitmentStatus.ACTIVE,
     )
-    _, impact = cg.preview_patch_with_impact(
+    _, impact, _, _ = cg.preview_patch_with_impact(
         proposer, tx_db, goal.id, _p(eid, work.id, 30), now=NOW
     )
     assert impact is not None

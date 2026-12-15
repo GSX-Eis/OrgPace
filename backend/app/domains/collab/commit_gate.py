@@ -1087,37 +1087,12 @@ def preview_patch_with_impact(
     exclude_patch_id: UUID | None = None,
     now: datetime | None = None,
     include_diff: bool = True,
-) -> tuple[PatchPreview, sc.ImpactDiff | None]:
-    """Simulate a GraphPatch and optionally compute diff_impact from the same graphs."""
-    pv, raw_diff, _, _ = _preview_patch_with_impact_full(
-        principal,
-        session,
-        goal_id,
-        patch,
-        new_goal=new_goal,
-        allow_elastic=allow_elastic,
-        is_authorized_global_planner=is_authorized_global_planner,
-        exclude_patch_id=exclude_patch_id,
-        now=now,
-        include_diff=include_diff,
-    )
-    return pv, raw_diff
-
-
-def _preview_patch_with_impact_full(
-    principal: Principal,
-    session: Session,
-    goal_id: UUID | None,
-    patch: sc.GraphPatch,
-    *,
-    new_goal: NewGoalDraftInput | None = None,
-    allow_elastic: bool = False,
-    is_authorized_global_planner: bool = False,
-    exclude_patch_id: UUID | None = None,
-    now: datetime | None = None,
-    include_diff: bool = True,
 ) -> tuple[PatchPreview, sc.ImpactDiff | None, sc.WorldGraph, sc.WorldGraph]:
-    """Same as preview_patch_with_impact but also exposes the scoped before/after graphs."""
+    """Simulate a GraphPatch and optionally compute diff_impact from the same graphs.
+
+    Also returns the scoped before/after WorldGraph so callers (e.g. load_impact
+    projection) can reuse the same world-graph load instead of repeating it.
+    """
     eff_now = _utc(now) if now is not None else utc_now()
     goal, eff_gid, ouid, gwin, bp, formal = _resolve_target(
         session, principal, goal_id, new_goal, patch, eff_now, lock=False
@@ -1251,33 +1226,11 @@ def preview_patch_group_with_impact(
     exclude_patch_ids: Collection[UUID] = (),
     now: datetime | None = None,
     include_diff: bool = True,
-) -> tuple[PatchGroupPreview, sc.ImpactDiff | None]:
-    """Simulate a multi-goal patch group on a joint WorldGraph with redaction."""
-    pv, raw_diff, _, _ = _preview_patch_group_with_impact_full(
-        principal,
-        session,
-        members,
-        allow_elastic=allow_elastic,
-        is_authorized_global_planner=is_authorized_global_planner,
-        exclude_patch_ids=exclude_patch_ids,
-        now=now,
-        include_diff=include_diff,
-    )
-    return pv, raw_diff
-
-
-def _preview_patch_group_with_impact_full(
-    principal: Principal,
-    session: Session,
-    members: Sequence[PatchGroupMemberSpec],
-    *,
-    allow_elastic: bool = False,
-    is_authorized_global_planner: bool = False,
-    exclude_patch_ids: Collection[UUID] = (),
-    now: datetime | None = None,
-    include_diff: bool = True,
 ) -> tuple[PatchGroupPreview, sc.ImpactDiff | None, sc.WorldGraph, sc.WorldGraph]:
-    """Same as preview_patch_group_with_impact but also exposes before/after graphs."""
+    """Simulate a multi-goal patch group on a joint WorldGraph with redaction.
+
+    Also returns the scoped before/after WorldGraph (see preview_patch_with_impact).
+    """
     eff_now = _utc(now) if now is not None else utc_now()
     resolved, formal = _resolve_group_targets(
         session, principal, members, eff_now, lock=False

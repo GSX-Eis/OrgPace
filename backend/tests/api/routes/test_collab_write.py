@@ -15,6 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session, select
 
+from app.authz.principal import Principal
 from app.core.db import engine
 from app.core.security import create_access_token
 from app.domains import scheduling_core as sc
@@ -23,6 +24,7 @@ from app.domains.capability import models as capm
 from app.domains.capacity import models as cap
 from app.domains.change_request.models import ProfileChangeRequest
 from app.domains.collab import models as cm
+from app.domains.collab import queries as q
 from app.domains.collab.tracking import refresh_tracking_for_org
 from app.domains.evidence import models as em
 from app.domains.inbox.models import InboxItem, InboxTargetType
@@ -758,6 +760,12 @@ def test_b1_new_goal_api_preview_draft_card_and_atomic_commit(
         db.expire_all()
         pfg = p("admin", f"/patches/{pf['id']}", m="get").json()
         assert pfg["status"] == "failed" and pfg["goal_id"] is None
+        assert "over_capacity" in pfg["fail_reason"].split(",")
+        (impact,) = pfg["load_impact"]
+        assert impact["week_start"] == W2.isoformat()
+        assert (impact["before_percent"], impact["after_percent"]) == (70, 95)
+        assert impact["load_state"] == "elastic"
+        assert impact["exceeds_effective_cap"] and not impact["exceeds_hard_cap"]
         assert cnt(cm.CollabGoal, cm.CollabWork, cm.CollabCommitment) == cnt0
     finally:
         _set_b1(20)
@@ -2320,7 +2328,6 @@ def test_cb6_legacy_committed_without_diff_omits_unreliable_comparison(
 def test_cb6_committed_replacement_keeps_cancelled_baseline(
     env: _Env, client: TestClient, db: Session
 ) -> None:
-    from app.authz.principal import Principal
     from app.domains.collab import commit_gate
 
     with _inv_goal_ctx(env, client, db) as (gid, wid, cid, pids, _, read):
@@ -2518,7 +2525,6 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
     _ins(cm.CollabPatch, pc, pv, "id goal_id ops", pr)
     db.commit()
     try:
-        from app.authz.principal import Principal
         from app.domains.audit.models import ActorKind, AuditEvent
         from app.domains.collab import outputs as collab_outputs
 
@@ -2688,10 +2694,12 @@ def test_nere2711_required_approvals_full_chain_both_viewers(
     b1 = env.eid["emp_b1"]
     pids: list[UUID] = []
     _mode(db, env.oid, "manager_routed")
+
+    def h(r: str, m: str, pt: str, js: Any = None) -> httpx.Response:
+        return _call(client, env, r, m, pt, js)
+
     try:
-        res = _call(
-            client,
-            env,
+        res = h(
             "admin",
             "post",
             "/patches",
@@ -2701,27 +2709,15 @@ def test_nere2711_required_approvals_full_chain_both_viewers(
         pid = res.json()["id"]
         pids.append(UUID(pid))
         for role in ("admin", "owner", "mgr_b"):
-            ra = _call(client, env, role, "get", f"/patches/{pid}").json()[
-                "required_approvals"
-            ]
+            ra = h(role, "get", f"/patches/{pid}").json()["required_approvals"]
             roles = sorted(a["approval_role"] for a in ra)
             assert roles == ["goal_owner", "manager_of_person", "self_consent"]
             assert all(a["decision"] == "pending" for a in ra)
-        ra_admin = _call(client, env, "admin", "get", f"/patches/{pid}").json()[
-            "required_approvals"
-        ]
+        ra_admin = h("admin", "get", f"/patches/{pid}").json()["required_approvals"]
         assert all(not a["is_redacted"] for a in ra_admin)
-        appr = _call(
-            client,
-            env,
-            "owner",
-            "post",
-            f"/patches/{pid}/decide",
-            {"decision": "approved"},
-        )
+        appr = h("owner", "post", f"/patches/{pid}/decide", {"decision": "approved"})
         assert appr.status_code == 200
-        ra2 = appr.json()["required_approvals"]
-        by_role = {a["approval_role"]: a for a in ra2}
+        by_role = {a["approval_role"]: a for a in appr.json()["required_approvals"]}
         assert by_role["goal_owner"]["decision"] == "approved"
         assert by_role["manager_of_person"]["decision"] == "pending"
         assert by_role["self_consent"]["decision"] == "pending"
@@ -2733,43 +2729,163 @@ def test_nere2711_required_approvals_full_chain_both_viewers(
 def test_nere2711_required_approvals_cross_department_redaction(
     env: _Env, client: TestClient, db: Session
 ) -> None:
-    """Spec #2: cross-department viewer sees required_approvals/load_impact redacted."""
-    b1 = env.eid["emp_b1"]
+    """Spec #2: cross-dept viewer gets real dedup (2 same-week same-state subjects
+    collapse to 1 redacted entry each) while a visible viewer sees real projections."""
+    b1, b2 = env.eid["emp_b1"], env.eid["emp_b2"]
     pids: list[UUID] = []
     _mode(db, env.oid, "manager_routed")
+
+    def h(r: str, m: str, pt: str, js: Any = None) -> httpx.Response:
+        return _call(client, env, r, m, pt, js)
+
     try:
-        res = _call(
-            client,
-            env,
-            "admin",
+        res = h(
+            "emp_b1",
             "post",
             "/patches",
-            {"goal_id": str(env.gr), "ops": [_op(b1, env.wr, 10)]},
+            {"goal_id": str(env.gr), "ops": [_op(b1, env.wr, 10), _op(b2, env.wr, 10)]},
         )
         assert res.status_code == 201, res.text
         pid = res.json()["id"]
         pids.append(UUID(pid))
-        owner_view = _call(client, env, "owner", "get", f"/patches/{pid}").json()
+
+        mgr_view = h("mgr_b", "get", f"/patches/{pid}").json()
+        ra_vis = mgr_view["required_approvals"]
+        assert not mgr_view["has_redacted_cross_department"]
+        assert any(a["approval_role"] == "manager_of_person" for a in ra_vis)
+        assert any(a["approval_role"] == "self_consent" for a in ra_vis)
+        assert any(a["subject_employee_id"] == str(b1) for a in ra_vis)
+        assert any(a["subject_employee_id"] == str(b2) for a in ra_vis)
+        assert mgr_view["load_impact"], "visible viewer must see real load_impact rows"
+
+        owner_view = h("owner", "get", f"/patches/{pid}").json()
         ra = owner_view["required_approvals"]
-        assert any(a["is_redacted"] for a in ra)
+        mgr_entries = [a for a in ra if a["approval_role"] == "manager_of_person"]
+        assert len(mgr_entries) == 1, "2 same-state subjects must dedup to 1 entry"
+        assert mgr_entries[0]["is_redacted"] is True
         for a in ra:
             if a["is_redacted"]:
                 assert a["subject_employee_id"] is None
                 assert a["subject_employee_name"] is None
         assert owner_view["has_redacted_cross_department"] is True
         li = owner_view["load_impact"]
-        if li:
-            for item in li:
-                if item["is_redacted"]:
-                    assert item["employee_id"] is None
-                    assert item["employee_name"] is None
-                    assert item["before_percent"] is None
-                    assert item["after_percent"] is None
-        text = owner_view
-        assert str(b1) not in str(text)
+        assert li, "cross-department viewer must still see redacted load_impact rows"
+        assert all(item["is_redacted"] for item in li)
+        assert len({(item["week_start"], item["load_state"]) for item in li}) == len(
+            li
+        ), "2 same-state subjects must dedup to 1 redacted load_impact row"
+        for item in li:
+            assert item["employee_id"] is None
+            assert item["employee_name"] is None
+            assert item["before_percent"] is None
+            assert item["after_percent"] is None
+        assert str(b1) not in str(owner_view) and str(b2) not in str(owner_view)
     finally:
         _cleanup_patches(db, pids)
         _mode(db, env.oid)
+
+
+def test_nere2711_failed_group_load_impact_computed_once_per_group(
+    env: _Env, client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spec #6: a failed linked group's before/after preview is computed once per
+    group, not once per failed member row, when listing all members."""
+
+    b1, b2 = env.eid["emp_b1"], env.eid["emp_b2"]
+    pids: list[UUID] = []
+    _mode(db, env.oid, "direct_consent")
+
+    def h(r: str, m: str, pt: str, js: Any = None) -> httpx.Response:
+        return _call(client, env, r, m, pt, js)
+
+    def bump(pct: int) -> None:
+        for cw in (b1, b2):
+            row = _q(db, CWk, org_id=env.oid, employee_id=cw, week_start=W2)[0]
+            row.other_percent = pct
+            db.add(row)
+        db.commit()
+
+    try:
+        res = h(
+            "admin",
+            "post",
+            "/patch-groups",
+            {
+                "members": [
+                    {"goal_id": str(env.gm), "ops": [_op(b1, env.w2, 10)]},
+                    {"goal_id": str(env.gr), "ops": [_op(b2, env.wr, 10)]},
+                ]
+            },
+        )
+        assert res.status_code == 201, res.text
+        grp = res.json()
+        pgid = grp["patch_group_id"]
+        pids.extend(UUID(m["id"]) for m in grp["patches"])
+        bump(95)
+        for m in grp["patches"]:
+            is_gm = m["goal_id"] == str(env.gm)
+            for role in ("emp_b1", "owner") if is_gm else ("emp_b2", "mgr_b"):
+                dres = h(
+                    role, "post", f"/patches/{m['id']}/decide", {"decision": "approved"}
+                )
+                assert dres.status_code in (200, 409), (m, dres.status_code, dres.text)
+        db.expire_all()
+
+        calls = 0
+        original = q._patch_displaced_and_alternatives
+
+        def spy(*args: Any, **kwargs: Any) -> Any:
+            nonlocal calls
+            calls += 1
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(q, "_patch_displaced_and_alternatives", spy)
+        lst = h("owner", "get", f"/patches?patch_group_id={pgid}").json()
+        assert len(lst) == 2
+        monkeypatch.undo()
+        assert any("over_capacity" in (m["fail_reason"] or "") for m in lst), [
+            (m["status"], m["fail_reason"]) for m in lst
+        ]
+        assert calls == 1, "same group must only preview once across its member rows"
+    finally:
+        _cleanup_patches(db, pids)
+        bump(20)
+        _mode(db, env.oid)
+
+
+def test_nere2711_required_approval_uses_revalidated_done() -> None:
+    """Regression: a stale APPROVED row whose approver lost eligibility (excluded
+    from the re-verified `done` set) must surface as pending, not approved."""
+    from app.domains.collab import policy as qcp
+
+    oid, viewer, subject = u(), u(), u()
+    p = Principal(ActorKind.USER, oid, viewer, viewer, True, frozenset())
+    req = qcp.RequiredApproval(qcp.ApprovalRole.MANAGER_OF_PERSON, subject, frozenset())
+    plan = qcp.ApprovalPlan(
+        qcp.ApprovalMode.MANAGER_ROUTED, (req,), False, frozenset({subject}), True
+    )
+    employee = om.Employee(id=subject, org_id=oid, display_name="Fixture")
+    approval = cm.CollabPatchApproval(
+        org_id=oid,
+        patch_id=u(),
+        approver_user_id=u(),
+        subject_employee_id=subject,
+        approval_role=cm.ApprovalRole.MANAGER_OF_PERSON,
+        decision=cm.ApprovalDecision.APPROVED,
+        reason="recorded",
+        via="web",
+    )
+    (row,) = q._full_required_approvals(
+        plan,
+        set(),
+        (approval,),
+        p,
+        qcp.VisibilityMode.OPEN,
+        {subject: employee},
+        False,
+        is_group=False,
+    )
+    assert (row.decision, row.reason) == ("pending", None)
 
 
 @pytest.mark.parametrize(
@@ -2814,7 +2930,7 @@ def test_nere2711_required_approvals_cross_department_redaction(
         pytest.param(
             None,
             None,
-            20,
+            60,
             True,
             False,
             None,
@@ -2854,9 +2970,6 @@ def test_nere2711_load_impact_threshold_matrix(
     want_hard: bool,
 ) -> None:
     """Spec #3/#4/#5: before/after percent, load_state, and cap-exceedance thresholds."""
-    from app.authz.principal import Principal
-    from app.domains.audit.models import ActorKind as AK
-    from app.domains.collab import queries as q
 
     eid = env.eid["emp_b1"]
     pstr, wk_s, src = str(eid), W2, "confirmed" if confirmed else "unconfirmed"
@@ -2887,7 +3000,7 @@ def test_nere2711_load_impact_threshold_matrix(
         )
     )
     p = Principal(
-        AK.USER, env.oid, env.uid["owner"], env.eid["owner"], False, frozenset()
+        ActorKind.USER, env.oid, env.uid["owner"], env.eid["owner"], False, frozenset()
     )
     emps = {e.id: e for e in _q(db, om.Employee, org_id=env.oid, id=eid)}
     out = q._project_load_impact(
@@ -2895,7 +3008,7 @@ def test_nere2711_load_impact_threshold_matrix(
     )
     row = next((x for x in out if x.week_start == wk_s), None)
     if want_before is None and want_after is None and not want_eff and not want_hard:
-        assert row is None or (row.before_percent is None and row.after_percent is None)
+        assert row is None, out
         return
     assert row is not None, out
     assert row.before_percent == want_before
@@ -2903,3 +3016,58 @@ def test_nere2711_load_impact_threshold_matrix(
     assert row.load_state == want_state
     assert row.exceeds_effective_cap is want_eff
     assert row.exceeds_hard_cap is want_hard
+
+
+@pytest.mark.parametrize(
+    ("availability", "added", "expected"),
+    [
+        pytest.param((), 20, [], id="no_availability_record_lower_bound"),
+        pytest.param(
+            (
+                sc.WeeklyAvailability(
+                    W2, 100, forecast_other_percent=45, source="manager_override"
+                ),
+            ),
+            20,
+            [],
+            id="forecast_not_shown_as_confirmed",
+        ),
+        pytest.param(
+            (
+                sc.WeeklyAvailability(W1, 100, other_percent=75, source="confirmed"),
+                sc.WeeklyAvailability(W2, 100, other_percent=60, source="confirmed"),
+            ),
+            5,
+            [(W2, 60, 65)],
+            id="only_affected_week_w2_reported",
+        ),
+    ],
+)
+def test_load_impact_uses_affected_weeks_and_confirmed_values(
+    availability: tuple[Any, ...],
+    added: int,
+    expected: list[tuple[date, int, int]],
+) -> None:
+    """Regression: only genuinely-affected weeks are reported, and forecast/unconfirmed
+    values are never displayed as confirmed before/after percents."""
+
+    oid, eid = u(), u()
+    p = Principal(ActorKind.USER, oid, u(), eid, True, frozenset())
+    emp = om.Employee(id=eid, org_id=oid, display_name="Fixture")
+    edge = sc.CommitmentEdge("c", str(eid), "w", added, W2, W2_E)
+    before = sc.WorldGraph(
+        people=(sc.PersonNode(str(eid), weekly_availability=availability),)
+    )
+    after = sc.WorldGraph(
+        people=(
+            sc.PersonNode(
+                str(eid), weekly_availability=availability, active_commitments=(edge,)
+            ),
+        )
+    )
+    rows = q._project_load_impact(
+        p, cap.VisibilityMode.OPEN, {eid: emp}, False, before, after, {eid}, False
+    )
+    assert [
+        (row.week_start, row.before_percent, row.after_percent) for row in rows
+    ] == expected
