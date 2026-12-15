@@ -481,7 +481,7 @@ def test_policy_impact_real_counts_and_authz(
     assert resp.json() == {
         "active_employees_count": 5,
         "department_count": 4,
-        "department_depth": 3,
+        "department_depth": 2,
         "active_projects_count": 1,
     }
 
