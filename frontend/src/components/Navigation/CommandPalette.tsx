@@ -117,6 +117,14 @@ export function CommandPalette() {
     }
   }, [role, canPlan, employeeId, go])
 
+  // Every close path (Esc, overlay, Ctrl+K) clears the query, so reopening never shows a held result.
+  useEffect(() => {
+    if (!open) {
+      setQuery("")
+      setCursor(0)
+    }
+  }, [open])
+
   useEffect(() => {
     const id = setTimeout(() => setDebounced(query.trim()), 250)
     return () => clearTimeout(id)

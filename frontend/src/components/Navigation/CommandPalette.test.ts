@@ -353,6 +353,7 @@ describe("NERE-2707 gate 1 round 2 regressions", () => {
       "..",
     )
     const script = `import { mock } from "bun:test"
+import { defaultParseSearch } from "@tanstack/react-router"
 import { deepEqual } from "node:assert/strict"
 const destinations = []
 let query = "/admin/assistant?prompt=Check+status"
@@ -364,7 +365,7 @@ mock.module("react", () => ({
 mock.module("react/jsx-runtime", () => ({ jsx, jsxs: jsx }))
 mock.module("react/jsx-dev-runtime", () => ({ jsxDEV: jsx }))
 mock.module("@tanstack/react-query", () => ({ useQuery: () => ({}) }))
-mock.module("@tanstack/react-router", () => ({ useNavigate: () => (v) => destinations.push(v) }))
+mock.module("@tanstack/react-router", () => ({ defaultParseSearch, useNavigate: () => (v) => destinations.push(v) }))
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (key) => key }) }))
 mock.module("lucide-react", () => ({ Search: "svg", ShieldAlert: "svg" }))
 mock.module("@/client", () => ({ CapacityService: {}, EmployeesService: {} }))
@@ -387,6 +388,10 @@ deepEqual(
   [destinations[1].search.session, destinations[1].state],
   ["s-1", { migratedFrom: "/admin/assistant" }],
 )
+// TanStack serialises strings as JSON: the quoted session must reach the route as a bare id, like a direct visit.
+query = "/admin/assistant?session=%22abc%22"
+enter()
+deepEqual(destinations[2].search.session, "abc")
 `
     // A separate Bun process keeps the module stubs away from the other tests.
     const res = spawnSync(process.execPath, ["-e", script], {
@@ -404,6 +409,7 @@ deepEqual(
       "..",
     )
     const script = `import { mock } from "bun:test"
+import { defaultParseSearch } from "@tanstack/react-router"
 import { equal } from "node:assert/strict"
 let enabled = true
 const cached = { redacted_department_summaries: [{ department_name: "Team B", load_min_percent: 60, load_max_percent: 75 }], data: [] }
@@ -415,7 +421,7 @@ const jsx = (type, props) => ({ type, props })
 mock.module("react/jsx-runtime", () => ({ jsx, jsxs: jsx }))
 mock.module("react/jsx-dev-runtime", () => ({ jsxDEV: jsx }))
 mock.module("@tanstack/react-query", () => ({ useQuery: ({ queryKey }) => queryKey[1] === "workloads" ? { data: cached } : { isSuccess: true } }))
-mock.module("@tanstack/react-router", () => ({ useNavigate: () => () => {} }))
+mock.module("@tanstack/react-router", () => ({ defaultParseSearch, useNavigate: () => () => {} }))
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (key) => key }) }))
 mock.module("lucide-react", () => ({ Search: "svg", ShieldAlert: "svg" }))
 mock.module("@/client", () => ({ CapacityService: {}, EmployeesService: {} }))
@@ -496,11 +502,46 @@ describe("NERE-2743 gate 2 round 1 fixes", () => {
     equal(matchLegacy("/admin/assistant/", "employee")[0].href, "/assistant")
   })
 
+  // Same fragment, empty-value and JSON-quoting semantics as visiting the legacy route directly.
+  for (const [input, expected] of [
+    ["/admin/assistant?prompt=report/#section", "report/"],
+    ["/admin/assistant?prompt=report/%23section", "report/#section"],
+    ["/admin/assistant?prompt=&session=abc", ""],
+  ] as const)
+    test(`preserves the direct legacy route prompt for ${input}`, () => {
+      const [hit] = matchLegacy(input, "employee")
+      const target = new URL(hit.href, "https://example.invalid")
+      equal(target.searchParams.get("prompt"), expected)
+    })
+  test("legacy assistant session follows the router's JSON-first parsing", () => {
+    const sessionOf = (q: string) =>
+      new URL(matchLegacy(q, "employee")[0].href, "https://example.invalid")
+        .searchParams
+    equal(sessionOf("/admin/assistant?session=%22abc%22").get("session"), "abc")
+    equal(
+      sessionOf("/admin/assistant?prompt=&session=abc").get("session"),
+      "abc",
+    )
+    // A numeric prompt is not a string to the router, so the direct route drops it too.
+    equal(
+      sessionOf("/admin/assistant?prompt=123&session=a").has("prompt"),
+      false,
+    )
+  })
+
   // CB7: nothing identifiable may stay on screen while the lookup refreshes, fails, or lags the input.
   test("employee hits show only for a fresh, successful lookup of the current query", () => {
-    const fresh = { isSuccess: true, isFetching: false, isError: false }
+    const fresh = { isSuccess: true, fetchStatus: "idle", isError: false }
     equal(isPeopleSettled(fresh, "Al", " Al "), true)
-    equal(isPeopleSettled({ ...fresh, isFetching: true }, "Al", "Al"), false)
+    equal(
+      isPeopleSettled({ ...fresh, fetchStatus: "fetching" }, "Al", "Al"),
+      false,
+    )
+    // A refresh paused by a lost connection keeps the old data but is not settled.
+    equal(
+      isPeopleSettled({ ...fresh, fetchStatus: "paused" }, "Al", "Al"),
+      false,
+    )
     equal(isPeopleSettled({ ...fresh, isError: true }, "Al", "Al"), false)
     equal(isPeopleSettled({ ...fresh, isSuccess: false }, "Al", "Al"), false)
     equal(isPeopleSettled(fresh, "A", "Al"), false)
@@ -549,12 +590,13 @@ describe("NERE-2743 gate 2 round 1 fixes", () => {
       "..",
     )
     const script = `import { mock } from "bun:test"
+import { defaultParseSearch } from "@tanstack/react-router"
 import { equal } from "node:assert/strict"
 let query = "Al"
 let people = {}
 let pending = 0
 const hit = { id: "e1", display_name: "Alice", employee_code: "E01", department: { name: "Dev" } }
-const ok = { isSuccess: true, isFetching: false, isError: false, data: { data: [hit] } }
+const ok = { isSuccess: true, fetchStatus: "idle", isError: false, data: { data: [hit] } }
 const workloads = { data: [{ employee_id: "e1", weeks: [{ status: "confirmed", other_percent: 40, platform_percent: 25, capacity_percent: 100 }] }], redacted_department_summaries: [] }
 mock.module("react", () => ({
   useCallback: (fn) => fn, useEffect: () => {}, useMemo: (fn) => fn(),
@@ -564,7 +606,7 @@ const jsx = (type, props) => ({ type, props })
 mock.module("react/jsx-runtime", () => ({ jsx, jsxs: jsx }))
 mock.module("react/jsx-dev-runtime", () => ({ jsxDEV: jsx }))
 mock.module("@tanstack/react-query", () => ({ useQuery: ({ queryKey }) => queryKey[1] === "workloads" ? { data: workloads } : people }))
-mock.module("@tanstack/react-router", () => ({ useNavigate: () => () => {} }))
+mock.module("@tanstack/react-router", () => ({ defaultParseSearch, useNavigate: () => () => {} }))
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (key) => key }) }))
 mock.module("lucide-react", () => ({ Search: "svg", ShieldAlert: "svg" }))
 mock.module("@/client", () => ({ CapacityService: {}, EmployeesService: {} }))
@@ -579,7 +621,7 @@ const html = () => JSON.stringify(CommandPalette())
 globalThis.role = "dept_manager"
 people = ok
 equal(html().includes("E01 · Dev · 65% common.nav.workloadTier.regular"), true)
-for (const stale of [{ ...ok, isFetching: true }, { ...ok, isError: true, isSuccess: false }]) {
+for (const stale of [{ ...ok, fetchStatus: "fetching" }, { ...ok, fetchStatus: "paused" }, { ...ok, isError: true, isSuccess: false }]) {
   people = stale
   equal(html().includes("Alice"), false)
   equal(html().includes("E01"), false)

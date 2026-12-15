@@ -1,8 +1,10 @@
+import { defaultParseSearch } from "@tanstack/react-router"
 import type { RedactedDepartmentSummary, WeekLoad } from "@/client"
 import { resolveWorkloadRingState } from "@/components/Capacity/WorkloadRingBadge"
 import {
   findLegacyAdminRedirect,
   LEGACY_ADMIN_REDIRECTS,
+  validateAssistantSearch,
 } from "@/lib/legacyAdminRedirects"
 
 export type PaletteRole = "employee" | "dept_manager" | "org_admin"
@@ -186,14 +188,14 @@ interface LegacyRow {
   isPerson: boolean
 }
 
-/** The legacy assistant route forwards `session` and `prompt`; keep that read-only locator. */
+/** The legacy assistant route forwards `session` and `prompt`; read them with the router's own parser and validator. */
 function keepAssistantParams(canonicalPath: string, qs: string): string {
   if (canonicalPath !== "/assistant") return canonicalPath
-  const from = new URLSearchParams(qs)
+  const from = validateAssistantSearch(defaultParseSearch(`?${qs}`))
   const kept = new URLSearchParams()
-  for (const k of ["prompt", "session"]) {
-    const v = from.get(k)
-    if (v) kept.set(k, v)
+  for (const k of ["prompt", "session"] as const) {
+    const v = from[k]
+    if (v !== undefined) kept.set(k, v)
   }
   return kept.size ? `/assistant?${kept}` : canonicalPath
 }
@@ -243,7 +245,8 @@ function legacyRows(pathPart: string, qs: string): LegacyRow[] {
 }
 
 export function matchLegacy(query: string, role: PaletteRole): LegacyHit[] {
-  const typed = query.trim()
+  // A URL fragment is never part of the path or the query.
+  const typed = query.trim().split("#")[0]
   const cut = typed.indexOf("?")
   // Only the path is normalised; the query keeps every `?` and trailing `/` untouched, like the legacy route.
   const pathPart = (cut < 0 ? typed : typed.slice(0, cut)).replace(/\/$/, "")
@@ -291,10 +294,15 @@ export function isImeEvent(e: {
  * after a failure nothing identifiable is left in the DOM, so a transferred-out person never lingers.
  */
 export const isPeopleSettled = (
-  p: { isSuccess: boolean; isFetching: boolean; isError: boolean },
+  p: { isSuccess: boolean; fetchStatus: string; isError: boolean },
   debounced: string,
   query: string,
-) => p.isSuccess && !p.isFetching && !p.isError && debounced === query.trim()
+) =>
+  // `idle` excludes both `fetching` and a refresh `paused` by a lost connection.
+  p.isSuccess &&
+  p.fetchStatus === "idle" &&
+  !p.isError &&
+  debounced === query.trim()
 
 const TIER_KEYS = {
   regular: "regular",

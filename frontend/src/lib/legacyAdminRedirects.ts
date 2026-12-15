@@ -161,3 +161,11 @@ export function resolveLegacyMigrationLink(input: {
     space,
   }
 }
+
+/** The legacy assistant route and the command palette must read `prompt` / `session` the same way. */
+export const validateAssistantSearch = (
+  search: Record<string, unknown>,
+): { prompt?: string; session?: string } => ({
+  prompt: typeof search.prompt === "string" ? search.prompt : undefined,
+  session: typeof search.session === "string" ? search.session : undefined,
+})
