@@ -531,12 +531,15 @@ def _seed_platform_load(
 
 
 @pytest.mark.parametrize(
-    ("a_base", "a_platform", "a_hold", "a_late", "status"),
+    ("a_base", "a_platform", "a_hold", "a_late", "status", "lang"),
     [
-        pytest.param(75, 30, 0, 0, 422, id="nere2716-105-over-capacity-atomic"),
-        pytest.param(70, 30, 0, 0, 200, id="nere2716-exactly-100-allowed"),
-        pytest.param(40, 0, 20, 0, 409, id="nere2716-active-hold-atomic"),
-        pytest.param(75, 20, 0, 10, 422, id="nere2716-stale-preview-over-capacity"),
+        pytest.param(
+            75, 30, 0, 0, 422, "zh-CN", id="nere2716-105-over-capacity-atomic"
+        ),
+        pytest.param(70, 30, 0, 0, 200, "zh-CN", id="nere2716-exactly-100-allowed"),
+        pytest.param(40, 0, 20, 0, 409, "zh-CN", id="nere2716-active-hold-atomic"),
+        pytest.param(40, 0, 20, 0, 409, "en", id="nere2716-active-hold-english"),
+        pytest.param(75, 20, 0, 10, 422, "zh-CN", id="nere2716-stale-preview-over"),
     ],
 )
 def test_carry_over_commit_rechecks_target_week_load_nere2716(
@@ -548,6 +551,7 @@ def test_carry_over_commit_rechecks_target_week_load_nere2716(
     a_hold: int,
     a_late: int,
     status: int,
+    lang: str,
 ) -> None:
     url, people, auth = capacity
     enable(client, capacity)
@@ -588,7 +592,7 @@ def test_carry_over_commit_rechecks_target_week_load_nere2716(
 
     response = client.post(
         f"{url}/capacity/weeks/carry-over",
-        headers=auth["manager"],
+        headers={**auth["manager"], "Accept-Language": lang},
         json={"items": payload},
     )
     assert response.status_code == status, response.text
@@ -612,3 +616,11 @@ def test_carry_over_commit_rechecks_target_week_load_nere2716(
         detail = response.json()["detail"]
         assert detail["code"] == "over_capacity"
         assert [v["employee_id"] for v in detail["violations"]] == [str(a.id)]
+    if status == 409:
+        assert (
+            response.json()["detail"]
+            == {
+                "zh-CN": "目标周存在待确认预占冲突，请刷新后重试",
+                "en": "The target week has a pending hold. Please refresh and try again.",
+            }[lang]
+        )
