@@ -510,18 +510,34 @@ def load_pending_holds(
     vpids = {str(e) for e in valid_employee_ids}
     ex_dw, ex_dc = set(exclude_draft_work_ids), set(exclude_draft_commitment_ids)
     pgids = {p.goal_id for p in pending if p.goal_id is not None}
+    op_wids: set[UUID] = set()
+    for p in pending:
+        for op in p.ops:
+            w_obj = op.get("work")
+            c_obj = op.get("commitment")
+            for raw in (
+                op.get("work_id"),
+                w_obj.get("work_id") if isinstance(w_obj, dict) else None,
+                c_obj.get("work_id") if isinstance(c_obj, dict) else None,
+            ):
+                if isinstance(raw, str) and (wu := _puuid(raw)) is not None:
+                    op_wids.add(wu)
+    wgs_q = select(CW.id, CW.goal_id).where(CW.org_id == org_id)
+    skip_wgs = False
+    if pgids and op_wids:
+        wgs_q = wgs_q.where(
+            or_(col(CW.goal_id).in_(sorted(pgids)), col(CW.id).in_(sorted(op_wids)))
+        )
+    elif pgids:
+        wgs_q = wgs_q.where(col(CW.goal_id).in_(sorted(pgids)))
+    elif op_wids:
+        wgs_q = wgs_q.where(col(CW.id).in_(sorted(op_wids)))
+    else:
+        skip_wgs = True
     wgs = (
-        {
-            k: v
-            for k, v in session.exec(
-                select(CW.id, CW.goal_id).where(
-                    CW.org_id == org_id, col(CW.goal_id).in_(sorted(pgids))
-                )
-            ).all()
-            if k not in ex_dw
-        }
-        if pgids
-        else {}
+        {}
+        if skip_wgs
+        else {k: v for k, v in session.exec(wgs_q).all() if k not in ex_dw}
     )
     e_ids = sorted(set(valid_employee_ids))
     cgs_q = select(CC.id, CC.goal_id).where(CC.org_id == org_id)
