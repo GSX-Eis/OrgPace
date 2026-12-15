@@ -3894,9 +3894,9 @@ def _build_displaced_and_alternatives(
             eu = ou(ic.person_id)
             if eu is None or wg_cap is None:
                 continue
-            pn = sc.PersonNode(ic.person_id, caps_emp.get(eu, ()))
+            pnode = sc.PersonNode(ic.person_id, caps_emp.get(eu, ()))
             if not all(
-                wg_cap.person_satisfies_requirement(pn, req) for req in req_caps
+                wg_cap.person_satisfies_requirement(pnode, req) for req in req_caps
             ):
                 continue
         ew = pw_map.get(ic.person_id, {})
