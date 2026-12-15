@@ -1,0 +1,334 @@
+import { useQuery } from "@tanstack/react-query"
+import { useNavigate } from "@tanstack/react-router"
+import { Search, ShieldAlert } from "lucide-react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useTranslation } from "react-i18next"
+import { CapacityService, EmployeesService } from "@/client"
+import {
+  gotoStep,
+  type LegacyHit,
+  matchEntries,
+  matchLegacy,
+  matchRedactedSummaries,
+  type PaletteEntry,
+  resolvePaletteRole,
+  shouldShowRedactedCard,
+  visibleEntries,
+} from "@/components/Navigation/commandPaletteModel"
+import { CMDK_OPEN_EVENT } from "@/components/Sidebar/SpacePanel"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { useOrg } from "@/hooks/useOrg"
+import { cn } from "@/lib/utils"
+
+type Row = {
+  id: string
+  label: string
+  sub?: string
+  href?: string
+  tag?: string
+}
+
+export function CommandPalette() {
+  const { t } = useTranslation()
+  const navigate = useNavigate()
+  const { org, roles, employeeId } = useOrg()
+  const role = resolvePaletteRole(roles)
+  const manages = role !== "employee"
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState("")
+  const [debounced, setDebounced] = useState("")
+  const [cursor, setCursor] = useState(0)
+  const armed = useRef<number | null>(null)
+
+  const go = useCallback(
+    (href: string) => {
+      setOpen(false)
+      const [to, qs = ""] = href.split("?")
+      navigate({
+        to,
+        search: Object.fromEntries(new URLSearchParams(qs)),
+      } as never)
+    },
+    [navigate],
+  )
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        e.key.toLowerCase() === "k"
+      ) {
+        e.preventDefault()
+        setOpen((v) => !v)
+        return
+      }
+      // The palette input is a typing target, so G-then-X is already inert while it has focus.
+      if (e.repeat) return
+      const r = gotoStep(armed.current, e, Date.now(), role)
+      armed.current = r.armedAt
+      if (r.href) go(r.href)
+    }
+    const onOpen = () => setOpen(true)
+    window.addEventListener("keydown", onKey)
+    window.addEventListener(CMDK_OPEN_EVENT, onOpen)
+    return () => {
+      window.removeEventListener("keydown", onKey)
+      window.removeEventListener(CMDK_OPEN_EVENT, onOpen)
+    }
+  }, [role, go])
+
+  useEffect(() => {
+    const id = setTimeout(() => setDebounced(query.trim()), 250)
+    return () => clearTimeout(id)
+  }, [query])
+
+  const people = useQuery({
+    queryKey: ["cmdk", "employees", org?.id, debounced],
+    queryFn: async () =>
+      (
+        await EmployeesService.readEmployees({
+          path: { org_id: org!.id },
+          query: { q: debounced, limit: 5 },
+        })
+      ).data,
+    enabled: open && manages && Boolean(org && debounced),
+    retry: false,
+    staleTime: 30_000,
+  })
+  const summaries = useQuery({
+    queryKey: ["cmdk", "redacted", org?.id],
+    queryFn: async () =>
+      (
+        await CapacityService.listWorkloads({
+          path: { org_id: org!.id },
+          query: { weeks: 1 },
+        })
+      ).data.redacted_department_summaries ?? [],
+    enabled: open && role === "dept_manager" && Boolean(org && debounced),
+    retry: false,
+    staleTime: 60_000,
+  })
+
+  const entries = useMemo(
+    () => visibleEntries(role, employeeId),
+    [role, employeeId],
+  )
+  const labelOf = (e: PaletteEntry) =>
+    e.id === "dictionary"
+      ? `${t(e.labelKey)}（${t("common.nav.readOnlyArchive")}）`
+      : t(e.labelKey)
+  const matched = matchEntries(entries, query, (e) => [
+    labelOf(e),
+    ...(e.keywordKeys ?? []).map((k) => t(k)),
+  ])
+  const legacy = matchLegacy(query, role)
+  const found = debounced === query.trim() ? (people.data?.data ?? []) : []
+  const cards = matchRedactedSummaries(query, summaries.data)
+  const showCard = shouldShowRedactedCard({
+    role,
+    query,
+    summaryMatches: cards.length,
+    entryMatches: matched.length + legacy.length,
+    // While a manager's search is pending or failed, assume a hit so the card never flashes.
+    employeeMatches:
+      manages && !(people.isSuccess && debounced === query.trim())
+        ? 1
+        : found.length,
+  })
+
+  const legacyRow = (h: LegacyHit): Row => ({
+    id: `legacy:${h.legacyPath}`,
+    label: `${h.legacyPath} → ${h.href}`,
+    sub: `${t("common.nav.cmdk.legacy.space", {
+      space: t(`common.nav.cmdk.legacy.spaces.${h.space}`),
+    })}${h.note ? ` · ${t(`common.nav.cmdk.legacy.${h.note}`)}` : ""}`,
+    href: h.selectable ? h.href : undefined,
+    tag: t("common.nav.cmdk.legacy.check"),
+  })
+  const groups: { key: string; rows: Row[] }[] = [
+    {
+      key: "quick",
+      rows: matched
+        .filter((e) => e.group === "quick")
+        .map((e) => ({ id: e.id, label: labelOf(e), href: e.href })),
+    },
+    {
+      key: "employees",
+      rows: found.map((e) => ({
+        id: `emp:${e.id}`,
+        label: e.display_name,
+        sub: [e.employee_code, e.department?.name].filter(Boolean).join(" · "),
+        href: `/employees/${e.id}`,
+      })),
+    },
+    { key: "legacy", rows: legacy.map(legacyRow) },
+    {
+      key: "lowFreq",
+      rows: matched
+        .filter((e) => e.group === "lowFreq")
+        .map((e) => ({ id: e.id, label: labelOf(e), href: e.href })),
+    },
+  ].filter((g) => g.rows.length)
+  const selectable = groups.flatMap((g) => g.rows).filter((r) => r.href)
+  const active = selectable[Math.min(cursor, selectable.length - 1)]
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(v) => {
+        setOpen(v)
+        if (!v) {
+          setQuery("")
+          setCursor(0)
+        }
+      }}
+    >
+      <DialogContent
+        showCloseButton={false}
+        data-testid="command-palette"
+        aria-describedby="cmdk-desc"
+        className="top-[15%] max-h-[70dvh] translate-y-0 grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-xl"
+      >
+        <DialogTitle className="sr-only">
+          {t("common.nav.cmdk.title")}
+        </DialogTitle>
+        <DialogDescription id="cmdk-desc" className="sr-only">
+          {t("common.nav.cmdk.readOnlyNotice")}
+        </DialogDescription>
+        <div className="flex items-center gap-2 border-b px-3">
+          <Search
+            className="size-4 shrink-0 text-muted-foreground"
+            aria-hidden
+          />
+          <input
+            autoFocus
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="cmdk-list"
+            aria-activedescendant={active ? `cmdk-${active.id}` : undefined}
+            data-testid="cmdk-input"
+            value={query}
+            placeholder={t("common.nav.cmdkPlaceholder")}
+            onChange={(e) => {
+              setQuery(e.target.value)
+              setCursor(0)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault()
+                const n = selectable.length
+                if (n)
+                  setCursor(
+                    (c) => (c + (e.key === "ArrowDown" ? 1 : n - 1)) % n,
+                  )
+              } else if (e.key === "Enter" && active?.href) {
+                e.preventDefault()
+                go(active.href)
+              }
+            }}
+            className="h-12 min-w-0 flex-1 bg-transparent text-sm outline-none"
+          />
+          <kbd className="rounded border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+            ESC
+          </kbd>
+        </div>
+        <div
+          id="cmdk-list"
+          role="listbox"
+          className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2"
+        >
+          {showCard && (
+            <section
+              data-testid="cmdk-redacted-card"
+              className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs"
+            >
+              <p className="flex items-center gap-1.5 font-semibold text-amber-900 dark:text-amber-200">
+                <ShieldAlert className="size-3.5" aria-hidden />
+                {t("common.nav.cmdk.redacted.title")}
+              </p>
+              <p className="mt-1 text-amber-900/80 dark:text-amber-200/80">
+                {t("common.nav.cmdk.redacted.body")}
+              </p>
+              {cards.map((c) => (
+                <p key={c.path} className="mt-1 font-medium">
+                  {c.path}
+                  {c.range &&
+                    ` · ${t("common.nav.cmdk.redacted.range", { range: c.range })}`}
+                  {c.borrowable > 0 &&
+                    ` · ${t("common.nav.cmdk.redacted.borrow", { count: c.borrowable })}`}
+                </p>
+              ))}
+            </section>
+          )}
+          {groups.map((g) => (
+            <div key={g.key}>
+              <p className="px-2 pb-1 text-[11px] font-medium text-muted-foreground">
+                {t(`common.nav.cmdk.groups.${g.key}`)}
+              </p>
+              {g.rows.map((r) => (
+                <div
+                  key={r.id}
+                  id={`cmdk-${r.id}`}
+                  role="option"
+                  tabIndex={-1}
+                  aria-selected={r === active}
+                  aria-disabled={!r.href}
+                  data-testid="cmdk-option"
+                  data-href={r.href}
+                  onClick={() => r.href && go(r.href)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && r.href) go(r.href)
+                  }}
+                  onMouseMove={() => {
+                    const i = selectable.indexOf(r)
+                    if (i >= 0) setCursor(i)
+                  }}
+                  className={cn(
+                    "flex items-center gap-2 rounded-md px-2 py-1.5 text-sm",
+                    r.href ? "cursor-pointer" : "cursor-default opacity-70",
+                    r === active && "bg-accent",
+                  )}
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate">{r.label}</p>
+                    {r.sub && (
+                      <p className="truncate text-xs text-muted-foreground">
+                        {r.sub}
+                      </p>
+                    )}
+                  </div>
+                  {r.tag && (
+                    <span className="shrink-0 rounded border px-1.5 text-[10px] text-muted-foreground">
+                      {r.tag}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          ))}
+          {!showCard && groups.length === 0 && (
+            <p className="px-2 py-4 text-center text-xs text-muted-foreground">
+              {t("common.nav.cmdk.empty")}
+            </p>
+          )}
+        </div>
+        <div className="space-y-0.5 border-t bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
+          <p data-testid="cmdk-role-filter">
+            {t("common.nav.cmdk.roleFilter", {
+              role: t(`common.nav.cmdk.roles.${role}`),
+            })}
+          </p>
+          <p data-testid="cmdk-readonly-notice">
+            {t("common.nav.cmdk.readOnlyNotice")}
+          </p>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}

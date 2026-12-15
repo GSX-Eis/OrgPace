@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query"
 import { createFileRoute, Link, Outlet, redirect } from "@tanstack/react-router"
 import axios, { AxiosError } from "axios"
 import {
@@ -5,15 +6,18 @@ import {
   ChevronRight,
   Menu,
   PanelLeft,
+  Search,
   ShieldAlert,
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
-import { UsersService } from "@/client"
+import { AdminService, UsersService } from "@/client"
 import { AssistantHeader } from "@/components/Chat/AssistantHeader"
 import { LanguageSwitch } from "@/components/Common/LanguageSwitch"
 import { TOPBAR_ACTIONS_ID } from "@/components/Common/TopbarSlot"
+import { CommandPalette } from "@/components/Navigation/CommandPalette"
 import { LegacyMigrationBanner } from "@/components/Navigation/LegacyMigrationBanner"
 import {
+  CMDK_OPEN_EVENT,
   SpacePanel,
   spaceTitleKeys,
   useWorkspaceNavigation,
@@ -93,9 +97,18 @@ function Workspace() {
   const navigation = useWorkspaceNavigation()
   const { space, pageTitle, isAssistant, dailyHome } = navigation
   const isAdminSpace = space === "admin"
+  const impact = useQuery({
+    queryKey: ["admin", "policy-impact", org?.id],
+    queryFn: async () =>
+      (await AdminService.getPolicyImpact({ path: { org_id: org!.id } })).data,
+    enabled: Boolean(isAdminSpace && org && navigation.isAdmin),
+    staleTime: 60_000,
+    retry: false,
+  }).data
 
   return (
     <>
+      <CommandPalette />
       {open && !isMobile && (
         <aside
           id="workspace-navigation"
@@ -129,9 +142,16 @@ function Workspace() {
                   {t("common.nav.adminContextTitle")}
                 </span>
                 <span className="min-w-0 text-[11px] text-slate-300 sm:text-xs">
-                  {t("common.nav.adminContextWarning", {
-                    orgName: org?.name ?? t("common.appTitle"),
-                  })}
+                  {t(
+                    impact
+                      ? "common.nav.adminContextImpact"
+                      : "common.nav.adminContextWarning",
+                    {
+                      orgName: org?.name ?? t("common.appTitle"),
+                      employees: impact?.active_employees_count,
+                      departments: impact?.department_count,
+                    },
+                  )}
                 </span>
               </div>
               <Link
@@ -203,6 +223,15 @@ function Workspace() {
                 <PanelLeft aria-hidden="true" />
               </Button>
             )}
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              data-testid="cmdk-topbar-trigger"
+              aria-label={t("common.nav.cmdk.open")}
+              onClick={() => window.dispatchEvent(new Event(CMDK_OPEN_EVENT))}
+            >
+              <Search aria-hidden="true" />
+            </Button>
             {isAssistant ? (
               <>
                 <AssistantHeader />
