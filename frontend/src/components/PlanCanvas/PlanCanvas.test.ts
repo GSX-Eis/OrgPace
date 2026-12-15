@@ -535,6 +535,7 @@ mock.module("@tanstack/react-query", () => ({
     if (k[0] === "plan-side-chat-messages") return { isPending: false, isError: false, data: msgCache.get(JSON.stringify(k)) ?? [] };
     if (k[0] === "assignment-feedback-capabilities") return { isPending: false, isError: false, isSuccess: true, data: [{ key: "fe", name: "前端开发" }] };
     if (k.includes("plan-scope")) return { isPending: false, isError: false, data: activeDetail };
+    if (k[0] === "capacity" && k[1] === "o1" && k[2] === "me") return { isPending: false, isError: false, data: sidebarWeek ? { weeks: [sidebarWeek] } : undefined };
     return { isPending: false, isError: false, data: undefined };
   },
   useMutation: (o) => { const run = async (v) => { try { const r = await o.mutationFn(v); await o.onSuccess?.(r, v); return r; } catch (e) { o.onError?.(e, v); throw e; } }; return { isPending: false, mutateAsync: run, mutate: (v) => { void run(v).catch(() => {}); } }; },
@@ -655,7 +656,7 @@ mock.module("react", () => ({ ...R, useId: () => "ov-id", useEffect: () => {}, u
 const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p) }) }));
 let pathname = "/plan", search = {};
-mock.module("@tanstack/react-router", () => ({ Link: (p) => R.createElement("a", p, p.children), useLocation: () => ({ pathname, search }), useNavigate: () => () => {} }));
+mock.module("@tanstack/react-router", () => ({ createFileRoute: () => (o) => ({ options: o, useSearch: () => search }), redirect: () => {}, Link: (p) => R.createElement("a", p, p.children), useLocation: () => ({ pathname, search }), useNavigate: () => () => {}, useSearch: () => search }));
 mock.module("@/hooks/useAuth", () => ({ default: () => ({ user: { id: "u1" } }) }));
 const schedData = {
   visibility_mode: "department_scoped",
@@ -692,18 +693,20 @@ mock.module("@tanstack/react-query", () => ({
     if (k[2] === "dispatch-audit" || k[2] === "dispatch-audits") return { isPending: false, isError: false, data: { items: [auditRec], count: 1 } };
     if (k[2] === "patches") return { isPending: false, isError: false, isSuccess: true, data: [patchItem] };
     if (k[2] === "patch") return { isPending: false, isError: false, data: patchItem };
+    if (k[0] === "capacity" && k[1] === "o1" && k[2] === "me") return { isPending: false, isError: false, data: sidebarWeek ? { weeks: [sidebarWeek] } : undefined };
     return { isPending: false, isError: false, data: undefined };
   },
   useMutation: (o) => { const run = async (v) => o.onSuccess?.(await o.mutationFn(v), v); return { isPending: false, mutateAsync: run, mutate: (v) => void run(v) }; },
 }));
 mock.module("@/client", () => ({ ...CL, BotService: { createSession: async (req) => (calls.sess.push(req), { data: { session_id: "s-ov" } }), listMessages: async () => ({ data: [] }) }, CollabService: { ...CL.CollabService, submitCollabDraftCard: async (req) => (calls.submitDraft.push(req.path.card_id), { data: { patches: [{ id: "pat-1", goal_id: "g1" }] } }), previewStuckAction: async (req) => (calls.preview.push(req), { data: { type: "plan_change_card", stuck_action: "shift_week", card_id: "c-sw", goal_id: "g1", title: "采购试点", target_work_id: "w2", diffs: [{ label: "后端接口", kind: "summary", change_type: "updated", before: "12-21", after: "12-28" }], consent_people: [], notice_only_people: ["郑岚"], status: "pending" } }) } }));
-let roles = ["org_admin"], employeeId = "e1";
-mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ org: { id: "o1" }, roles, employeeId }) }));
+let roles = ["org_admin"], employeeId = "e1", sidebarUnread = 0, sidebarWeek = null;
+mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ org: { id: "o1", name: "星澜科技" }, roles, employeeId, memberships: [], setOrg: () => {} }) }));
 mock.module("@/hooks/useSetup", () => ({ useSetup: () => ({ data: { all_milestones_completed: setupDone } }) }));
-mock.module("@/hooks/useInbox", () => ({ useInbox: () => ({ data: { unread_count: 0 } }) }));
+mock.module("@/hooks/useInbox", () => ({ useInbox: () => ({ data: { unread_count: sidebarUnread } }) }));
 mock.module("@/hooks/usePendingApprovals", () => ({ usePendingApprovals: () => ({ capacity: { data: { enabled: true } }, totalCount: 0 }) }));
 mock.module("@/hooks/useAssistantWorkspace", () => ({ useAssistantWorkspace: () => ({ searchMode: undefined }) }));
 mock.module("@/components/Common/WorkbenchPrimitives", () => ({
+  HelpTip: () => null,
   WorkspacePage: (p) => R.createElement("div", p, p.children),
   SectionCard: (p) => R.createElement("section", p, p.children),
   SideDrawer: (p) => R.createElement("aside", { "data-testid": "side-drawer" }, R.createElement("h2", null, p.title), p.children),
@@ -800,7 +803,41 @@ pathname = "/onboarding"; search = {};
 equal(useWorkspaceNavigation().groups[1].items.find((i) => i.to === "/onboarding")?.dot, true);
 setupDone = true;
 equal(useWorkspaceNavigation().groups[1].items.find((i) => i.to === "/onboarding")?.dot, false);
-pathname = "/plan"; search = {};
+// Gate 1 Blocker 1: Inbox keeps G I shortcut alongside unread badge
+const { SpacePanel, resolveDailyHomeDestination } = await import("./src/components/Sidebar/SpacePanel.tsx");
+roles = ["employee"]; employeeId = "e1"; pathname = "/inbox"; search = {};
+for (const count of [0, 3]) {
+  sidebarUnread = count;
+  const html = renderToStaticMarkup(R.createElement(SpacePanel, { ...useWorkspaceNavigation(), hideUser: true }));
+  const inbox = html.split("<a ").find((link) => link.includes('to="/inbox"'))?.split("</a>")[0] ?? "";
+  equal(inbox.includes("G I"), true);
+  equal(inbox.includes(">3</span>"), count === 3);
+}
+sidebarUnread = 0;
+// Gate 1 Blocker 2: Sidebar workload pill respects capacity_percent cap and week status
+for (const [status, cap, expected] of [["confirmed", 60, "over_limit"], ["stale", 100, "unconfirmed"]]) {
+  sidebarWeek = { platform_percent: 40, other_percent: 25, capacity_percent: cap, status };
+  const mine = useWorkspaceNavigation().groups.flatMap((g) => g.items).find((i) => i.to === "/capacity" && i.search?.tab === "mine");
+  equal(mine?.workload?.state, expected);
+}
+sidebarWeek = null;
+// Gate 1 Blocker 3: Spec-First #2 daily home lands on /assistant or /capacity?tab=mine
+const noProfileHome = resolveDailyHomeDestination({ isAdmin: false, managesEmployees: false, hasEmployee: false, hasOrg: true });
+equal(noProfileHome.to === "/assistant" || (noProfileHome.to === "/capacity" && noProfileHome.search?.tab === "mine"), true);
+// Spec-First #4: Non-admin route guards render structured boundary card on write/admin pages and read-only dictionary on /admin/rules
+const [{ AdminPermissionBoundary }, { Route: RulesRoute }, { Route: AuditRoute }, { Route: DataAiRoute }] = await Promise.all([
+  "./src/components/Admin/AdminTabs.tsx", "./src/routes/_layout/admin.rules.tsx", "./src/routes/_layout/admin.audit.tsx", "./src/routes/_layout/admin.data-ai.tsx",
+].map((p) => import(p)));
+roles = ["dept_manager"]; employeeId = "e1";
+for (const [p, s, comp] of [["/admin/audit", {}, AuditRoute.options.component], ["/admin/data-ai", { tab: "sources" }, DataAiRoute.options.component], ["/admin/rules", { tab: "approval" }, RulesRoute.options.component]]) {
+  pathname = p; search = s;
+  const h = renderToStaticMarkup(R.createElement(comp));
+  equal(h.includes('data-testid="admin-permission-boundary"') && h.includes("返回日常工作台"), true, p);
+}
+pathname = "/admin/rules"; search = { tab: "dictionary" };
+equal(renderToStaticMarkup(R.createElement(RulesRoute.options.component)).includes('data-testid="admin-permission-boundary"'), false);
+equal(renderToStaticMarkup(R.createElement(AdminPermissionBoundary)).includes("企业管理空间 · 低频配置"), true);
+roles = ["org_admin"]; pathname = "/plan"; search = {};
 
 const badZh = ["泳道", "关键路径", "临界虚线", "调度指挥台", "目标与协作", "基线承诺", "软预占", "提交门", "待确认补丁", "脱敏", "瓶颈识别", "能力缺口", "变更集", "北极星", "战略视角", "人周"];
 const badEn = ["swimlane", "critical path", "command center", "baseline commitment", "soft reservation", "commit gate", "redacted", "bottleneck", "capability gap", "changeset", "north star"];

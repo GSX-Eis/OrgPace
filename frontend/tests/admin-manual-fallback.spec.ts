@@ -161,7 +161,8 @@ test("manual console completes all fifteen tabs without a model", async ({
   })
 
   await test.step("rules / dictionary: publish through the web editor", async () => {
-    await page.getByTestId("enter-admin-space").click()
+    const enterAdmin = page.getByTestId("enter-admin-space")
+    if (await enterAdmin.isVisible()) await enterAdmin.click()
     await page.getByRole("link", { name: "能力词典", exact: true }).click()
     await page.getByRole("button", { name: "编辑词典", exact: true }).click()
     const editor = page.getByRole("region", { name: "网页编辑能力词典" })
@@ -222,7 +223,6 @@ test("manual console completes all fifteen tabs without a model", async ({
   })
 
   await test.step("data / sources: save Jira and import work records", async () => {
-    await page.getByTestId("enter-admin-space").click()
     await page
       .getByRole("link", { name: "数据与 AI 中心", exact: true })
       .click()
@@ -398,7 +398,6 @@ test("manual console completes all fifteen tabs without a model", async ({
   })
 
   await test.step("data / IM: save Feishu credentials without a live connection", async () => {
-    await page.getByTestId("enter-admin-space").click()
     await page
       .getByRole("link", { name: "数据与 AI 中心", exact: true })
       .click()
@@ -452,7 +451,6 @@ test("manual console completes all fifteen tabs without a model", async ({
       .getByRole("link", { name: "去处理", exact: true })
       .click()
     await expect(page).toHaveURL("/admin/data-ai?tab=model")
-    await page.getByTestId("enter-admin-space").click()
     await page.getByRole("link", { name: "审计日志", exact: true }).click()
     await page.getByRole("combobox", { name: "操作类型筛选" }).click()
     await page.getByRole("option", { name: "角色", exact: true }).click()

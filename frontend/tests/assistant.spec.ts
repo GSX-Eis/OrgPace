@@ -129,8 +129,16 @@ test("mobile unsent text survives page navigation, stays in its session and clea
   await chooseSession()
   await expect(input).toBeEnabled()
   await input.fill("尚未发送的合成经历")
-  await page.getByRole("link", { name: /^收件箱/ }).click()
-  await page.getByRole("link", { name: "AI 助手", exact: true }).click()
+  await page.getByRole("button", { name: "打开空间导航", exact: true }).click()
+  await page
+    .getByRole("dialog", { name: "空间导航", exact: true })
+    .getByRole("link", { name: /^收件箱/ })
+    .click()
+  await page.getByRole("button", { name: "打开空间导航", exact: true }).click()
+  await page
+    .getByRole("dialog", { name: "空间导航", exact: true })
+    .getByRole("link", { name: "AI 助手", exact: true })
+    .click()
   await expect(input).toHaveValue("尚未发送的合成经历")
   await page.getByRole("button", { name: "打开空间导航", exact: true }).click()
   await page
@@ -171,8 +179,16 @@ test("mobile unsent text survives page navigation, stays in its session and clea
   )
   await page.getByRole("button", { name: "发送", exact: true }).click()
   await expect(input).toHaveValue("")
-  await page.getByRole("link", { name: /^收件箱/ }).click()
-  await page.getByRole("link", { name: "AI 助手", exact: true }).click()
+  await page.getByRole("button", { name: "打开空间导航", exact: true }).click()
+  await page
+    .getByRole("dialog", { name: "空间导航", exact: true })
+    .getByRole("link", { name: /^收件箱/ })
+    .click()
+  await page.getByRole("button", { name: "打开空间导航", exact: true }).click()
+  await page
+    .getByRole("dialog", { name: "空间导航", exact: true })
+    .getByRole("link", { name: "AI 助手", exact: true })
+    .click()
   await expect(input).toHaveValue("")
   await input.fill("刷新后不保留")
   await page.reload()

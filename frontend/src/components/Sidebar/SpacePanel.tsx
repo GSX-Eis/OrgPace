@@ -134,7 +134,7 @@ export function resolveDailyHomeDestination(p: {
   if (p.isAdmin || p.hasEmployee)
     return { to: "/assistant", search: p.assistantSearch }
   if (p.managesEmployees) return { to: "/employees" }
-  return { to: p.hasOrg ? "/inbox" : "/assistant" }
+  return { to: "/assistant" }
 }
 
 const mk = (
@@ -176,11 +176,16 @@ export function useWorkspaceNavigation() {
 
   const pill: WorkloadPill | undefined = w0
     ? (() => {
-        const unconfirmed = w0.other_percent == null
+        const unconfirmed =
+          w0.status !== "confirmed" || w0.other_percent == null
         const pct = unconfirmed
           ? null
           : Math.round((w0.other_percent ?? 0) + w0.platform_percent)
-        const state = resolveWorkloadRingState(pct, unconfirmed)
+        const state: WorkloadRingState = unconfirmed
+          ? "unconfirmed"
+          : pct! > w0.capacity_percent
+            ? "over_limit"
+            : resolveWorkloadRingState(pct, false)
         const tier = t(`common.nav.workloadTier.${WORKLOAD_META[state][1]}`)
         return { state, label: pct == null ? tier : `${pct}% ${tier}` }
       })()
@@ -417,16 +422,21 @@ export function SpacePanel({
       >
         {item.workload.label}
       </span>
-    ) : item.badge ? (
-      <span className="ml-auto shrink-0 rounded-full bg-primary/10 px-1.5 text-xs tabular-nums text-primary">
-        {item.badge}
-      </span>
-    ) : item.shortcut ? (
-      <span
-        aria-hidden="true"
-        className="ml-auto shrink-0 font-mono text-[10px] text-muted-foreground/70"
-      >
-        {item.shortcut}
+    ) : item.badge || item.shortcut ? (
+      <span className="ml-auto flex shrink-0 items-center gap-1.5">
+        {!!item.badge && (
+          <span className="rounded-full bg-primary/10 px-1.5 text-xs tabular-nums text-primary">
+            {item.badge}
+          </span>
+        )}
+        {item.shortcut && (
+          <span
+            aria-hidden="true"
+            className="font-mono text-[10px] text-muted-foreground/70"
+          >
+            {item.shortcut}
+          </span>
+        )}
       </span>
     ) : null
 

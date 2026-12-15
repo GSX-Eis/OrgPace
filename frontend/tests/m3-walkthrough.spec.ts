@@ -195,7 +195,11 @@ test("M3: setup, mandatory model, mobile form and bot", async ({
   await expect(page.getByRole("region", { name: "已处理请求" })).toContainText(
     "已撤回",
   )
-  await page.getByRole("link", { name: "AI 助手", exact: true }).click()
+  await page.getByRole("button", { name: "打开空间导航", exact: true }).click()
+  await page
+    .getByRole("dialog", { name: "空间导航", exact: true })
+    .getByRole("link", { name: "AI 助手", exact: true })
+    .click()
   const bot = page.getByRole("region", { name: "助手", exact: true })
   await bot.getByLabel("发给助手的消息").fill("补充一段合成项目经历")
   await bot.getByRole("button", { name: "发送", exact: true }).click()
