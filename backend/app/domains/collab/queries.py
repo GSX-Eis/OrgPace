@@ -412,6 +412,29 @@ class PatchGroupMemberSummary(_Out):
     fail_reason: str | None = None
 
 
+class DisplacedProjectOut(_Out):
+    goal_id: UUID
+    project_name: str
+    is_critical_path: bool = False
+    delay_workdays: int = 0
+    goal_owner_name: str | None = None
+    goal_owner_approval_missing: bool = False
+    affected_employee_names: tuple[str, ...] = ()
+
+
+class SafeAlternativeOut(_Out):
+    kind: Literal["visible_employee", "redacted_department_borrow"]
+    employee_id: UUID | None = None
+    employee_name: str | None = None
+    department_id: UUID | None = None
+    department_name: str | None = None
+    available_percent: int | None = None
+    available_borrow_count: int | None = None
+    delay_workdays: int = 0
+    manager_approval_required: bool = False
+    summary: str = ""
+
+
 class PatchOut(_Out):
     id: UUID
     goal_id: UUID | None = None
@@ -435,6 +458,8 @@ class PatchOut(_Out):
     my_pending_roles: tuple[cm.ApprovalRole, ...] = ()
     visibility_mode: cp.VisibilityMode = cp.VisibilityMode.DEPARTMENT_SCOPED
     has_redacted_cross_department: bool = False
+    displaced_projects: tuple[DisplacedProjectOut, ...] = ()
+    safe_alternatives: tuple[SafeAlternativeOut, ...] = ()
 
 
 class PatchPreviewOut(_Out):
@@ -452,6 +477,8 @@ class PatchPreviewOut(_Out):
     non_committable_codes: tuple[str, ...] = ()
     diff_impact: outputs.ImpactDiffOut | None = None
     has_redacted_cross_department: bool = False
+    displaced_projects: tuple[DisplacedProjectOut, ...] = ()
+    safe_alternatives: tuple[SafeAlternativeOut, ...] = ()
 
 
 class PatchGroupMemberPreviewOut(_Out):
@@ -474,6 +501,8 @@ class PatchGroupPreviewOut(_Out):
     diff_impact: outputs.ImpactDiffOut | None = None
     has_redacted_cross_department: bool = False
     members: tuple[PatchGroupMemberPreviewOut, ...] = ()
+    displaced_projects: tuple[DisplacedProjectOut, ...] = ()
+    safe_alternatives: tuple[SafeAlternativeOut, ...] = ()
 
 
 class PatchGroupOut(_Out):
@@ -3561,23 +3590,32 @@ def _query_patches(
                 if r.patch_group_id is not None
                 else ()
             )
-            out.append(
-                _serialize_patch(
-                    r,
-                    holder.title,
-                    pa,
-                    p,
-                    vis,
-                    emps,
-                    u_map,
-                    gp,
-                    roles,
-                    work_titles,
-                    all_stage_titles if can_st else None,
-                    ng,
-                    gms,
-                )
+            po = _serialize_patch(
+                r,
+                holder.title,
+                pa,
+                p,
+                vis,
+                emps,
+                u_map,
+                gp,
+                roles,
+                work_titles,
+                all_stage_titles if can_st else None,
+                ng,
+                gms,
             )
+            if r.status == cm.PatchStatus.PENDING and (
+                r.goal_id is not None or r.patch_group_id is not None
+            ):
+                disp, alts = _patch_displaced_and_alternatives(
+                    p, db, r, grp_rows, amap, vis, emps, u_map, gp, eff_now
+                )
+                if disp or alts:
+                    po = po.model_copy(
+                        update={"displaced_projects": disp, "safe_alternatives": alts}
+                    )
+            out.append(po)
     return out
 
 
@@ -3715,6 +3753,214 @@ def _validate_exclude_patch(
         )
 
 
+def _workdays_between(start: date, end: date) -> int:
+    if end <= start:
+        return 0
+    w, r = divmod((end - start).days, 7)
+    return w * 5 + sum(
+        1 for i in range(1, r + 1) if (start + timedelta(days=i)).weekday() < 5
+    )
+
+
+def _build_displaced_and_alternatives(
+    p: Principal,
+    db: Session,
+    vis: cp.VisibilityMode,
+    emps: Mapping[UUID, om.Employee],
+    u_map: Mapping[UUID, om.Employee | None],
+    gp: bool,
+    raw_diff: sc.ImpactDiff | None,
+    *,
+    touched_eids: Collection[UUID] = (),
+    approved_goal_owners: Collection[UUID] = (),
+    proposer_user_id: UUID | None = None,
+    now: datetime | None = None,
+) -> tuple[tuple[DisplacedProjectOut, ...], tuple[SafeAlternativeOut, ...]]:
+    delayed = [
+        gi for gi in (raw_diff.goal_impacts if raw_diff else ()) if gi.delay_days > 0
+    ]
+    if not delayed:
+        return (), ()
+    oid, CG = p.org_id, cm.CollabGoal
+    gids = [u for gi in delayed if (u := commit_gate._opt_uuid(gi.goal_id))]
+    g_rows = (
+        {
+            g.id: g
+            for g in db.exec(
+                select(CG).where(CG.org_id == oid, col(CG.id).in_(gids))
+            ).all()
+        }
+        if gids
+        else {}
+    )
+    aff = set(touched_eids) | {
+        u
+        for ch in (raw_diff.new_resource_conflict_chains if raw_diff else ())
+        if (u := commit_gate._opt_uuid(ch.person_id))
+    }
+    vnames = tuple(
+        sorted(
+            {
+                emps[e].display_name
+                for e in aff
+                if e in emps and _can(p, vis, emps[e], gp)
+            }
+        )
+    )
+    prop, aset = proposer_user_id or p.user_id, set(approved_goal_owners)
+    disp = tuple(
+        DisplacedProjectOut(
+            goal_id=gid,
+            project_name=g.title,
+            is_critical_path=True,
+            delay_workdays=_workdays_between(
+                gi.before_delivery_date, gi.after_effective_delivery_date
+            ),
+            goal_owner_name=_vis_u(p, vis, g.owner_user_id, u_map, gp)[1],
+            goal_owner_approval_missing=(g.owner_user_id != prop and gid not in aset),
+            affected_employee_names=vnames,
+        )
+        for gi in delayed
+        if (gid := commit_gate._opt_uuid(gi.goal_id)) and (g := g_rows.get(gid))
+    )
+    if not disp:
+        return (), ()
+    cur_wk = sc.week_start((now or utc_now()).date())
+    wl = outputs.get_workload_output(
+        p,
+        db,
+        window_start=cur_wk,
+        window_end=cur_wk + timedelta(days=6),
+        is_authorized_global_planner=gp,
+        now=now,
+    )
+    tset = {str(e) for e in touched_eids}
+    alts: list[SafeAlternativeOut] = []
+    for ic in sorted(
+        (x for x in wl.visible_idle_people if x.person_id not in tset),
+        key=lambda x: (-x.total_free_regular_percent_weeks, x.person_id),
+    )[:3]:
+        eid = commit_gate._opt_uuid(ic.person_id)
+        did = commit_gate._opt_uuid(wl.person_department_ids.get(ic.person_id, ""))
+        dpath = wl.person_department_paths.get(ic.person_id, ())
+        nm = wl.person_names.get(ic.person_id, "")
+        free = ic.total_free_regular_percent_weeks
+        alts.append(
+            SafeAlternativeOut(
+                kind="visible_employee",
+                employee_id=eid,
+                employee_name=nm,
+                department_id=did,
+                department_name=dpath[-1] if dpath else None,
+                available_percent=free,
+                manager_approval_required=bool(
+                    did and did not in p.managed_department_ids
+                ),
+                summary=f"{nm}（可用 {free}%，0 天延误）",
+            )
+        )
+    for s in wl.redacted_department_summaries:
+        if s.available_borrow_count > 0 and len(alts) < 5:
+            alts.append(
+                SafeAlternativeOut(
+                    kind="redacted_department_borrow",
+                    department_id=s.department_id,
+                    department_name=s.department_name,
+                    available_borrow_count=s.available_borrow_count,
+                    manager_approval_required=True,
+                    summary=f"{s.department_name}（可借调 {s.available_borrow_count} 人，需部门经理双签）",
+                )
+            )
+    return disp, tuple(alts)
+
+
+def _patch_displaced_and_alternatives(
+    p: Principal,
+    db: Session,
+    row: cm.CollabPatch,
+    grp_rows: Sequence[cm.CollabPatch],
+    amap: Mapping[UUID, Sequence[cm.CollabPatchApproval]],
+    vis: cp.VisibilityMode,
+    emps: Mapping[UUID, om.Employee],
+    u_map: Mapping[UUID, om.Employee | None],
+    gp: bool,
+    eff_now: datetime,
+) -> tuple[tuple[DisplacedProjectOut, ...], tuple[SafeAlternativeOut, ...]]:
+    from app.domains.collab import patch_apply
+
+    try:
+        mrows = (
+            [mr for mr in grp_rows if mr.patch_group_id == row.patch_group_id]
+            if row.patch_group_id
+            else [row]
+        )
+        if all(mr.goal_id is None for mr in mrows):
+            return (), ()
+        approved = {
+            mr.goal_id
+            for mr in mrows
+            if mr.goal_id
+            and any(
+                a.approval_role == cm.ApprovalRole.GOAL_OWNER
+                and a.decision == cm.ApprovalDecision.APPROVED
+                for a in amap.get(mr.id, ())
+            )
+        }
+        decs = [patch_codec.decode_patch(mr.ops) for mr in mrows]
+        touched = {
+            e
+            for d in decs
+            for e in patch_apply.collect_touched_employee_ids(db, p.org_id, d)
+        }
+        el = any(patch_codec.extract_allow_elastic(mr.ops) for mr in mrows)
+        ngs = [
+            commit_gate.NewGoalDraftInput.model_validate(mr.new_goal_payload)
+            if mr.goal_id is None and mr.new_goal_payload
+            else None
+            for mr in mrows
+        ]
+        kw: dict[str, Any] = {
+            "allow_elastic": el,
+            "is_authorized_global_planner": gp,
+            "now": eff_now,
+        }
+        if row.patch_group_id is not None:
+            specs = [
+                commit_gate.PatchGroupMemberSpec(
+                    patch=d, goal_id=mr.goal_id, new_goal=ng, kind=mr.kind
+                )
+                for mr, d, ng in zip(mrows, decs, ngs, strict=True)
+            ]
+            _, raw_diff = commit_gate.preview_patch_group_with_impact(
+                p, db, specs, **kw
+            )
+        else:
+            _, raw_diff = commit_gate.preview_patch_with_impact(
+                p,
+                db,
+                row.goal_id,
+                decs[0],
+                new_goal=ngs[0],
+                exclude_patch_id=row.id,
+                **kw,
+            )
+    except Exception:
+        return (), ()
+    return _build_displaced_and_alternatives(
+        p,
+        db,
+        vis,
+        emps,
+        u_map,
+        gp,
+        raw_diff,
+        touched_eids=touched,
+        approved_goal_owners=approved,
+        proposer_user_id=row.proposed_by_user_id,
+        now=eff_now,
+    )
+
+
 def preview_goal_patch(
     principal: Principal,
     session: Session,
@@ -3749,8 +3995,10 @@ def preview_goal_patch(
         det = {"message": "沙盒变更无法应用，请核对后重试", "codes": list(exc.codes)}
         raise HTTPException(status_code=422, detail=det) from exc
     pf, di, dep_red = pv.feasibility, None, False
+    displaced: tuple[DisplacedProjectOut, ...] = ()
+    safe_alts: tuple[SafeAlternativeOut, ...] = ()
     if raw_diff is not None:
-        emps, _ = _people(session, principal.org_id)
+        emps, u_map = _people(session, principal.org_id)
         dg = (
             {pv.goal_id: (principal.user_id, body.new_goal.context_department_id)}
             if body.new_goal is not None
@@ -3767,8 +4015,28 @@ def preview_goal_patch(
             draft_goals=dg,
             extra_rels=_patch_rels(dec) or None,
         )
+        from app.domains.collab import patch_apply
+
+        displaced, safe_alts = _build_displaced_and_alternatives(
+            principal,
+            session,
+            vis,
+            emps,
+            u_map,
+            gp,
+            raw_diff,
+            touched_eids=patch_apply.collect_touched_employee_ids(
+                session, principal.org_id, dec
+            ),
+            now=eff_now,
+        )
     priv = vis == cp.VisibilityMode.OPEN or principal.is_org_admin or gp
-    data = pv.model_dump() | {"diff_impact": di, "new_goal": body.new_goal}
+    data = pv.model_dump() | {
+        "diff_impact": di,
+        "new_goal": body.new_goal,
+        "displaced_projects": displaced,
+        "safe_alternatives": safe_alts,
+    }
     data["hard_findings"] = _agg_findings(pv.hard_findings, priv)
     data["soft_risks"] = _agg_findings(pv.soft_risks, priv)
     data["has_redacted_cross_department"] = pf.has_redacted_cross_department or dep_red
@@ -3828,8 +4096,10 @@ def preview_goal_patch_group(
         det = {"message": "沙盒变更无法应用，请核对后重试", "codes": list(exc.codes)}
         raise HTTPException(status_code=422, detail=det) from exc
     pf, di, dep_red = pv.feasibility, None, False
+    displaced: tuple[DisplacedProjectOut, ...] = ()
+    safe_alts: tuple[SafeAlternativeOut, ...] = ()
     if raw_diff is not None:
-        emps, _ = _people(session, principal.org_id)
+        emps, u_map = _people(session, principal.org_id)
         dg = {
             m.goal_id: (principal.user_id, m.new_goal.context_department_id)
             for m in pv.members
@@ -3855,8 +4125,32 @@ def preview_goal_patch_group(
             draft_goals=dg or None,
             extra_rels=er or None,
         )
+        from app.domains.collab import patch_apply
+
+        touched = {
+            e
+            for sp in specs
+            for e in patch_apply.collect_touched_employee_ids(
+                session, principal.org_id, sp.patch
+            )
+        }
+        displaced, safe_alts = _build_displaced_and_alternatives(
+            principal,
+            session,
+            vis,
+            emps,
+            u_map,
+            gp,
+            raw_diff,
+            touched_eids=touched,
+            now=eff_now,
+        )
     priv = vis == cp.VisibilityMode.OPEN or principal.is_org_admin or gp
-    data = pv.model_dump() | {"diff_impact": di}
+    data = pv.model_dump() | {
+        "diff_impact": di,
+        "displaced_projects": displaced,
+        "safe_alternatives": safe_alts,
+    }
     data["hard_findings"] = _agg_findings(pv.hard_findings, priv)
     data["soft_risks"] = _agg_findings(pv.soft_risks, priv)
     data["has_redacted_cross_department"] = pf.has_redacted_cross_department or dep_red
