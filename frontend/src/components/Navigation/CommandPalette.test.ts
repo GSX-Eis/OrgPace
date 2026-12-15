@@ -1,5 +1,8 @@
 import { deepEqual, equal, ok } from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import { dirname, resolve } from "node:path"
 import { describe, test } from "node:test"
+import { fileURLToPath } from "node:url"
 import type { RedactedDepartmentSummary } from "@/client"
 import {
   employeeMatchCount,
@@ -319,5 +322,62 @@ describe("NERE-2707 gate 1 round 1 regressions", () => {
         employeeMatches: employeeMatchCount(false, 0),
       }),
     )
+  })
+})
+
+describe("NERE-2707 gate 1 round 2 regressions", () => {
+  test("legacy assistant bookmark preserves its session and migration state", () => {
+    const id = "00000000-0000-0000-0000-000000000001"
+    const [hit] = matchLegacy(`/admin/assistant?session=${id}`, "org_admin")
+    equal(hit.href, `/assistant?session=${id}`)
+    equal(hit.migratedFrom, "/admin/assistant")
+    const [plain] = matchLegacy("/admin/assistant", "org_admin")
+    equal(plain.href, "/assistant")
+    const [person] = matchLegacy(`/admin/people/${id}`, "dept_manager")
+    equal(person.migratedFrom, "/admin/people/$employeeId")
+    // Unrelated parameters never leak into the assistant target.
+    const [noisy] = matchLegacy("/admin/assistant?x=1&session=a", "org_admin")
+    equal(noisy.href, "/assistant?session=a")
+  })
+
+  test("cached department aggregates are not rendered once the planning module is off", () => {
+    const frontendDir = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      "..",
+      "..",
+      "..",
+    )
+    const script = `import { mock } from "bun:test"
+import { equal } from "node:assert/strict"
+let enabled = true
+const cached = [{ department_name: "Team B", load_min_percent: 60, load_max_percent: 75 }]
+mock.module("react", () => ({
+  useCallback: (fn) => fn, useEffect: () => {}, useMemo: (fn) => fn(),
+  useRef: () => ({}), useState: (v) => [v === "" ? "Team B" : v === false ? true : v, () => {}],
+}))
+const jsx = (type, props) => ({ type, props })
+mock.module("react/jsx-runtime", () => ({ jsx, jsxs: jsx }))
+mock.module("react/jsx-dev-runtime", () => ({ jsxDEV: jsx }))
+mock.module("@tanstack/react-query", () => ({ useQuery: ({ queryKey }) => queryKey[1] === "redacted" ? { data: cached } : { isSuccess: true } }))
+mock.module("@tanstack/react-router", () => ({ useNavigate: () => () => {} }))
+mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (key) => key }) }))
+mock.module("lucide-react", () => ({ Search: "svg", ShieldAlert: "svg" }))
+mock.module("@/client", () => ({ CapacityService: {}, EmployeesService: {} }))
+mock.module("@/components/Capacity/shared", () => ({ useCapacitySettings: () => ({ data: { enabled } }) }))
+mock.module("@/components/Sidebar/SpacePanel", () => ({ CMDK_OPEN_EVENT: "open", resolveCanPlan: (on) => on }))
+mock.module("@/components/ui/dialog", () => ({ Dialog: "div", DialogContent: "div", DialogDescription: "p", DialogTitle: "h1" }))
+mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ org: { id: "org" }, roles: ["dept_manager"], managedDepartmentIds: [] }) }))
+mock.module("@/lib/utils", () => ({ cn: () => "" }))
+const { CommandPalette } = await import("./src/components/Navigation/CommandPalette")
+equal(JSON.stringify(CommandPalette()).includes("common.nav.cmdk.redacted.range"), true)
+enabled = false
+equal(JSON.stringify(CommandPalette()).includes("common.nav.cmdk.redacted.range"), false)
+`
+    // A separate Bun process keeps the module stubs away from the other tests.
+    const res = spawnSync(process.execPath, ["-e", script], {
+      cwd: frontendDir,
+      encoding: "utf8",
+    })
+    equal(res.status, 0, res.stderr || res.stdout)
   })
 })

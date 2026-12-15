@@ -154,6 +154,8 @@ export interface LegacyHit {
   legacyPath: string
   href: string
   space: "daily" | "admin"
+  /** Value for the router `migratedFrom` state, as the legacy route itself would set it. */
+  migratedFrom: string
   note: LegacyNote
   selectable: boolean
 }
@@ -165,7 +167,20 @@ interface LegacyRow {
   canonicalPath: string
   space: "daily" | "admin"
   requiredRole: PaletteRole | "any"
+  migratedFrom: string
   isPerson: boolean
+}
+
+/** The legacy assistant route forwards `session` and `prompt`; keep that read-only locator. */
+function keepAssistantParams(canonicalPath: string, qs: string): string {
+  if (canonicalPath !== "/assistant") return canonicalPath
+  const from = new URLSearchParams(qs)
+  const kept = new URLSearchParams()
+  for (const k of ["session", "prompt"]) {
+    const v = from.get(k)
+    if (v) kept.set(k, v)
+  }
+  return kept.size ? `/assistant?${kept}` : canonicalPath
 }
 
 /** Resolves a typed legacy link (with query) or an exact alias such as `work-records`. */
@@ -180,6 +195,7 @@ function legacyRows(raw: string): LegacyRow[] {
         canonicalPath: `/employees/${encodeURIComponent(person[1])}${qs ? `?${qs}` : ""}`,
         space: "daily",
         requiredRole: "any",
+        migratedFrom: "/admin/people/$employeeId",
         isPerson: true,
       },
     ]
@@ -187,7 +203,14 @@ function legacyRows(raw: string): LegacyRow[] {
   const link = `${lower}${qs ? `?${qs}` : ""}`
   const exact = findLegacyAdminRedirect(link)
   const entries = exact
-    ? [{ ...exact, legacyPath: link }]
+    ? [
+        {
+          ...exact,
+          canonicalPath: keepAssistantParams(exact.canonicalPath, qs),
+          legacyPath: link,
+          migratedFrom: exact.legacyPath,
+        },
+      ]
     : lower.includes("admin")
       ? LEGACY_ADMIN_REDIRECTS.filter(
           (e) => !e.legacyPath.includes("$") && e.legacyPath.includes(lower),
@@ -197,7 +220,11 @@ function legacyRows(raw: string): LegacyRow[] {
         : LEGACY_ADMIN_REDIRECTS.filter(
             (e) => !e.legacyPath.includes("$") && e.legacyPath.endsWith(link),
           )
-  return entries.map((e) => ({ ...e, isPerson: false }))
+  return entries.map((e) => ({
+    ...e,
+    migratedFrom: "migratedFrom" in e ? e.migratedFrom : e.legacyPath,
+    isPerson: false,
+  }))
 }
 
 export function matchLegacy(query: string, role: PaletteRole): LegacyHit[] {
@@ -221,6 +248,7 @@ export function matchLegacy(query: string, role: PaletteRole): LegacyHit[] {
       legacyPath: e.legacyPath,
       href: e.canonicalPath,
       space: e.space,
+      migratedFrom: e.migratedFrom,
       note,
       selectable: !blocked && !needManager,
     }

@@ -20,10 +20,10 @@ const GHOST = {
   load: "88%",
 }
 const GHOST_TEXTS = Object.values(GHOST)
-// Every employee-scoped endpoint answers 403 for the out-of-scope fixture.
-const ISOLATED_URL = new RegExp(
-  `/api/v1/orgs/[^/]+/employees/${OUT_OF_SCOPE}(/[^?]*)?(\\?.*)?$`,
-)
+// Every employee-scoped endpoint answers 403 for an out-of-scope employee.
+const isolatedUrl = (id: string) =>
+  new RegExp(`/api/v1/orgs/[^/]+/employees/${id}(/[^?]*)?(\\?.*)?$`)
+const ISOLATED_URL = isolatedUrl(OUT_OF_SCOPE)
 
 async function signIn(
   page: Page,
@@ -57,11 +57,12 @@ async function signIn(
   await expect(page.getByTestId("cmdk-topbar-trigger")).toBeVisible()
 }
 
-function watchErrors(page: Page) {
+function watchErrors(page: Page, ...allowed: RegExp[]) {
   const errors: string[] = []
   page.on("console", (m) => {
     const fixture =
-      m.text().includes("status of 403") && ISOLATED_URL.test(m.location().url)
+      m.text().includes("status of 403") &&
+      [ISOLATED_URL, ...allowed].some((re) => re.test(m.location().url))
     if (m.type() === "error" && !fixture) errors.push(m.text())
   })
   page.on("pageerror", (e) => errors.push(e.message))
@@ -174,6 +175,77 @@ async function expectNoGhostInPalette(page: Page) {
   for (const text of GHOST_TEXTS)
     await expect(palette(page)).not.toContainText(text)
 }
+
+test("employee: real server scope isolates a real out-of-scope employee and still finds the caller", async ({
+  page,
+  request,
+}) => {
+  await signIn(page, "employee")
+  const token = await page.evaluate(() => localStorage.getItem("access_token"))
+  const memberships = await (
+    await request.get("/api/v1/me/memberships", {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+  ).json()
+  const { org, employee_id: ownId } = memberships[0]
+  // Ground truth comes from an admin read; the page under test is never mocked.
+  const adminLogin = await request.post("/api/v1/login/access-token", {
+    form: {
+      username: ACCOUNTS.org_admin,
+      password: process.env.DEMO_USER_PASSWORD!,
+    },
+  })
+  expect(adminLogin.ok()).toBeTruthy()
+  const roster = await request.get(
+    `/api/v1/orgs/${org.id}/employees?limit=100`,
+    {
+      headers: {
+        Authorization: `Bearer ${(await adminLogin.json()).access_token}`,
+      },
+    },
+  )
+  const people: {
+    id: string
+    display_name: string
+    employee_code: string | null
+    department: { id: string } | null
+  }[] = (await roster.json()).data
+  const own = people.find((p) => p.id === ownId)!
+  const other = people.find(
+    (p) =>
+      p.id !== own.id &&
+      p.department?.id !== own.department?.id &&
+      p.employee_code &&
+      !own.display_name.includes(p.display_name),
+  )!
+  expect(other).toBeTruthy()
+  const errors = watchErrors(page, isolatedUrl(other.id))
+
+  // Legacy bookmark -> real redirect -> real department_scoped answer with no identity details.
+  await page.goto(`/admin/people/${other.id}`)
+  const card = page.getByTestId("employee-department-scoped-card")
+  await expect(card).toBeVisible()
+  await expect(page.locator("body")).not.toContainText(other.display_name)
+  await expect(page.getByRole("main")).not.toContainText(other.employee_code!)
+
+  // Palette: the real employee search returns nothing for the out-of-scope person.
+  await openPalette(page)
+  await input(page).fill(other.display_name)
+  await expect(page.getByTestId("cmdk-redacted-card")).toContainText(
+    "department_scoped",
+  )
+  await expect(page.getByTestId("cmdk-option")).toHaveCount(0)
+  await expect(palette(page)).not.toContainText(other.display_name)
+  await expect(palette(page)).not.toContainText(other.employee_code!)
+
+  // Positive hit: the caller finds themselves by name and gets no isolation card.
+  await input(page).fill(own.display_name)
+  await expect(
+    page.getByTestId("cmdk-option").filter({ hasText: own.display_name }),
+  ).toBeVisible()
+  await expect(page.getByTestId("cmdk-redacted-card")).toHaveCount(0)
+  expect(errors).toEqual([])
+})
 
 test("dept_manager: cross-department search shows only server aggregates and G E works", async ({
   page,

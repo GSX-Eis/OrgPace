@@ -36,6 +36,7 @@ type Row = {
   label: string
   sub?: string
   href?: string
+  migratedFrom?: string
   tag?: string
 }
 
@@ -59,12 +60,14 @@ export function CommandPalette() {
   const armed = useRef<number | null>(null)
 
   const go = useCallback(
-    (href: string) => {
+    (href: string, migratedFrom?: string) => {
       setOpen(false)
       const [to, qs = ""] = href.split("?")
       navigate({
         to,
         search: Object.fromEntries(new URLSearchParams(qs)),
+        // Same state the legacy route sets, so the admin assistant mode and migration banner carry over.
+        state: migratedFrom ? { migratedFrom } : undefined,
       } as never)
     },
     [navigate],
@@ -143,7 +146,8 @@ export function CommandPalette() {
   ])
   const legacy = matchLegacy(query, role)
   const found = debounced === query.trim() ? (people.data?.data ?? []) : []
-  const cards = matchRedactedSummaries(query, summaries.data)
+  // Gate on the live module state: a cached aggregate must not outlive the module being switched off.
+  const cards = canPlan ? matchRedactedSummaries(query, summaries.data) : []
   const showCard = shouldShowRedactedCard({
     role,
     query,
@@ -162,6 +166,7 @@ export function CommandPalette() {
       space: t(`common.nav.cmdk.legacy.spaces.${h.space}`),
     })}${h.note ? ` · ${t(`common.nav.cmdk.legacy.${h.note}`)}` : ""}`,
     href: h.selectable ? h.href : undefined,
+    migratedFrom: h.migratedFrom,
     tag: t("common.nav.cmdk.legacy.check"),
   })
   const groups: { key: string; rows: Row[] }[] = [
@@ -243,7 +248,7 @@ export function CommandPalette() {
                   )
               } else if (e.key === "Enter" && active?.href) {
                 e.preventDefault()
-                go(active.href)
+                go(active.href, active.migratedFrom)
               }
             }}
             className="h-12 min-w-0 flex-1 bg-transparent text-sm outline-none"
@@ -295,9 +300,9 @@ export function CommandPalette() {
                   aria-disabled={!r.href}
                   data-testid="cmdk-option"
                   data-href={r.href}
-                  onClick={() => r.href && go(r.href)}
+                  onClick={() => r.href && go(r.href, r.migratedFrom)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && r.href) go(r.href)
+                    if (e.key === "Enter" && r.href) go(r.href, r.migratedFrom)
                   }}
                   onMouseMove={() => {
                     const i = selectable.indexOf(r)
