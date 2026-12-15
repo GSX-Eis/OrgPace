@@ -63,7 +63,6 @@ export function isPolicyWriteBlocked(
   return disabled || !dirty || !confirmed || !impactReady
 }
 
-/** Impact counts are usable only when fresh: a cached value never survives a failed or running refresh. */
 export function isImpactReady(impact: {
   data?: PolicyImpactPublic
   isError: boolean
@@ -72,7 +71,6 @@ export function isImpactReady(impact: {
   return Boolean(impact.data) && !impact.isError && !impact.isFetching
 }
 
-/** Changes whenever any live impact number moves, so a stale confirmation can be dropped. */
 export function impactSignature(data?: PolicyImpactPublic): string {
   return data
     ? [
@@ -84,11 +82,7 @@ export function impactSignature(data?: PolicyImpactPublic): string {
     : ""
 }
 
-/**
- * Gate state for one enterprise-rule form. Pass `controlled` when the pending
- * change is derived from live data (its `key` must change with the diff);
- * otherwise drive it with `setChanges`.
- */
+/** Pass `controlled` when the pending change is derived from live data; its `key` must change with the diff. */
 export function usePolicyGate<T>(
   orgId: string,
   controlled?: { changes: T | null; key: string },

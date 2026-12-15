@@ -219,7 +219,6 @@ for (const width of [1440, 390]) {
       (await (await request.get(`${base}/update-settings`, { headers })).json())
         .reminder_schedule,
     ).toBe("quarterly")
-    // Reminder rules are enterprise-wide: impact preview + two explicit clicks.
     await expect(card.getByRole("button", { name: "确认生效" })).toBeDisabled()
     await card.getByTestId("policy-write-gate-confirm").check()
     await card.getByRole("button", { name: "确认生效" }).click()

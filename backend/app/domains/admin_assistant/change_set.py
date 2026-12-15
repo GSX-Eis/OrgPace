@@ -699,11 +699,12 @@ def undo(db: Session, principal: Principal, id: UUID) -> ChangeSetPublic:
     )
     reverse.undo_of_id = row.id
     db.add(reverse)
-    # Reverting an enterprise rule is itself an enterprise-wide write: show it first.
-    needs_review = any(
+    # A normal-risk revert of an enterprise rule waits for the contract-3 gate.
+    gated = any(
         item["function"] in registry.ENTERPRISE_POLICY_FUNCTIONS
         for item in reverse_items
     )
+    high = any(item.risk == "high" for item in public(reverse).items)
     if secret_cards:
         items = public(reverse).items
         for item in items:
@@ -713,12 +714,7 @@ def undo(db: Session, principal: Principal, id: UUID) -> ChangeSetPublic:
                     text=tr("撤销会回到原来的站点，需要重新填写它的凭据；凭据不回滚"),
                 )
         reverse.items = [item.model_dump(mode="json") for item in items]
-    if (
-        not unchanged
-        or secret_cards
-        or needs_review
-        or any(item.risk == "high" for item in public(reverse).items)
-    ):
+    if not unchanged or secret_cards or gated or high:
         messages.append_message(
             db,
             store.get_session(db, principal, row.session_id),
@@ -740,7 +736,7 @@ def undo(db: Session, principal: Principal, id: UUID) -> ChangeSetPublic:
     db.commit()
     return (
         apply(db, principal, reverse.id, reverse.revision)
-        if unchanged and not secret_cards and not needs_review
+        if unchanged and not secret_cards and (high or not gated)
         else public(reverse)
     )
 

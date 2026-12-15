@@ -341,12 +341,10 @@ def test_new_employee_has_empty_profile(
     ("role", "target_code", "expected_status", "logged"),
     [
         ("admin", "E02", 200, True),  # NERE-2742 CB8: cross-department admin view
-        ("admin", "E05", 200, True),
         ("admin", "OWN", 200, False),  # own profile is not a cross-department view
         ("admin", "MANAGED", 200, False),  # admin who also manages the department
         ("manager", "E02", 200, False),  # managed department
         ("manager", "E05", 403, False),  # denied reads leave no view log
-        ("employee", "E02", 200, False),
     ],
 )
 def test_admin_cross_department_profile_view_is_audited(

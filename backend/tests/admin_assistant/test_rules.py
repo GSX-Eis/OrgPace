@@ -652,7 +652,9 @@ def test_org_timezone_multi_item_transaction(db: Session, demo: tuple) -> None:
         "enabled": True,
         "default_allocation_cap_percent": 90,
     }
-    assert c.undo(db, p, multi.id).status == "applied"
+    reverse = c.undo(db, p, multi.id)
+    assert reverse.status == "draft"
+    assert c.apply(db, p, reverse.id, reverse.revision).status == "applied"
     assert read_timezone(db, p.org_id).timezone == "Asia/Shanghai"
     assert capacity_settings.read_settings(p, db).model_dump() == {
         "enabled": False,

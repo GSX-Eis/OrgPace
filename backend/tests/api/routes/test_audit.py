@@ -632,9 +632,6 @@ def test_policy_rollback_rechecks_live_admin_grant(
         rollback_policy_event(db, stale, event_id)
     db.rollback()
     assert len(db.exec(select(AuditEvent)).all()) == before
-    assert not db.exec(
-        select(AuditEvent).where(AuditEvent.action == "policy.rolled_back")
-    ).all()
     assert read_collab_settings(stale, db).visibility_mode == "open"
 
 

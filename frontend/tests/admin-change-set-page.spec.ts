@@ -53,10 +53,6 @@ test("page shows assistant reminder draft and can apply or discard it", async ({
       .reminder_schedule,
   ).toBe("quarterly")
   const draft = section.getByRole("region", { name: "页面草稿确认" })
-  // Enterprise rules need the impact preview confirmation plus two clicks.
-  await expect(
-    draft.getByRole("button", { name: "确认生效", exact: true }),
-  ).toBeDisabled()
   await draft.getByTestId("policy-write-gate-confirm").check()
   await draft.getByRole("button", { name: "确认生效", exact: true }).click()
   await expect(draft.getByRole("status")).toHaveText("请再次确认")

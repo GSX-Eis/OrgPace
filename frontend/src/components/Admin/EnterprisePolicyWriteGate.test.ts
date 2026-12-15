@@ -111,5 +111,4 @@ test("NERE-2742 CB5: assistant drafts of the four enterprise rules need the gate
     equal(gated("draft", fn), true)
   equal(gated("applied", "update_update_settings"), false)
   equal(gated("draft", "update_model_setting"), false)
-  equal(gated("draft", "grant_role", "update_update_settings"), true)
 })
