@@ -4233,9 +4233,31 @@ def _project_load_impact(
     ) -> int:
         return r.total_load_percent if (r := m.get(k)) is not None else 0
 
-    affected = sorted(
-        k for k in {*by_pw_b, *by_pw_a} if tot(by_pw_b, k) != tot(by_pw_a, k)
-    )
+    affected_set: set[tuple[str, date]] = {
+        k
+        for k in {*by_pw_b, *by_pw_a}
+        if tot(by_pw_b, k) != tot(by_pw_a, k)
+        or (
+            (rb_k := by_pw_b.get(k)) is not None
+            and (ra_k := by_pw_a.get(k)) is not None
+            and (rb_k.regular_cap_percent, rb_k.elastic_cap_percent)
+            != (ra_k.regular_cap_percent, ra_k.elastic_cap_percent)
+        )
+    }
+    cb = {c.commitment_id: c for c in before.all_commitments()}
+    ca = {c.commitment_id: c for c in after.all_commitments()}
+    for cid in {*cb, *ca}:
+        eb, ea = cb.get(cid), ca.get(cid)
+        if eb != ea:
+            for c in (eb, ea):
+                if (
+                    c is not None
+                    and c.person_id in pstrs
+                    and c.end_date >= c.start_date
+                ):
+                    for wk in sc.iter_weeks(c.start_date, c.end_date):
+                        affected_set.add((c.person_id, wk))
+    affected = sorted(affected_set)
     for pstr, wk_s in affected:
         eid = eid_by_pstr.get(pstr)
         if eid is None:

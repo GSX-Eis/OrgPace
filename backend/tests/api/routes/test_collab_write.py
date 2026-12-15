@@ -3083,3 +3083,53 @@ def test_load_impact_uses_affected_weeks_and_confirmed_values(
     assert [
         (row.week_start, row.before_percent, row.after_percent) for row in rows
     ] == expected
+
+
+@pytest.mark.parametrize(
+    ("other", "elastic", "want"), [(65, False, "elastic"), (85, True, "over_limit")]
+)
+def test_over_capacity_week_survives_equal_load_transfer(
+    other: int, elastic: bool, want: str
+) -> None:
+    """Regression: a same-week equal-amount reassignment (total load unchanged)
+    must still surface over_capacity instead of being filtered as unaffected."""
+    oid, eid = u(), u()
+    p = Principal(ActorKind.USER, oid, u(), eid, True, frozenset())
+    employee = om.Employee(id=eid, org_id=oid, display_name="Fixture")
+    pid = str(eid)
+    wa = sc.WeeklyAvailability(W2, 100, other_percent=other, source="confirmed")
+    a = sc.CommitmentEdge("a", pid, "wa", 20, W2, W2_E)
+    b = sc.CommitmentEdge("b", pid, "wb", 20, W2, W2_E)
+    before = sc.WorldGraph(
+        people=(sc.PersonNode(pid, weekly_availability=(wa,)),),
+        goals=(sc.GoalNode("g", "Fixture", W2, W2_E),),
+        works=tuple(sc.WorkNode(w, "g", w, "", W2, W2_E) for w in ("wa", "wb")),
+        commitments=(a,),
+    )
+    after = sc.apply_patch(
+        before, sc.GraphPatch((sc.RemoveCommitment("a"), sc.UpsertCommitment(b)))
+    )
+    assert any(
+        f.code == "over_capacity"
+        for f in sc.validate(after, allow_elastic=elastic).hard_findings
+    )
+    (row,) = q._project_load_impact(
+        p,
+        cap.VisibilityMode.OPEN,
+        {eid: employee},
+        False,
+        before,
+        after,
+        {eid},
+        elastic,
+    )
+    assert (row.week_start, row.before_percent, row.after_percent) == (
+        W2,
+        other + 20,
+        other + 20,
+    )
+    assert (row.load_state, row.exceeds_effective_cap, row.exceeds_hard_cap) == (
+        want,
+        True,
+        elastic,
+    )
