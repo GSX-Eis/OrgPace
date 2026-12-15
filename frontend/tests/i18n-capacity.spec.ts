@@ -264,6 +264,10 @@ test("capacity settings, forecast policies, team workload, my workload, legacy t
   await expect(settingsForm).toContainText("Reserved elastic buffer: 20%")
   await expect(
     settingsForm.getByRole("button", { name: "Save settings", exact: true }),
+  ).toBeDisabled()
+  await settingsForm.getByTestId("policy-write-gate-confirm").check()
+  await expect(
+    settingsForm.getByRole("button", { name: "Save settings", exact: true }),
   ).toBeEnabled()
   await settingsForm
     .getByRole("button", { name: "Save settings", exact: true })
