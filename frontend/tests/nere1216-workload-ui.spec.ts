@@ -557,7 +557,10 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
       ),
     )
     .toBeGreaterThan(0)
-  const headerBox = (await page.locator("header.sticky").first().boundingBox())!
+  const headerBox = (await page
+    .locator("div.sticky:has(> header)")
+    .first()
+    .boundingBox())!
   const toolbarBox = (await page
     .getByTestId("team-workload-toolbar")
     .boundingBox())!
@@ -566,7 +569,9 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
   expect(toolbarBox.y).toBeGreaterThanOrEqual(
     headerBox.y + headerBox.height - 1,
   )
-  await expect(page.locator("header.sticky").first()).toBeInViewport()
+  await expect(
+    page.locator("div.sticky:has(> header)").first(),
+  ).toBeInViewport()
   await expect(undoBtn).toBeInViewport()
   await page.getByRole("checkbox", { name: "勾选结转员工 陈一" }).check()
   const mobileDock = page.getByTestId("carry-over-floating-dock")
