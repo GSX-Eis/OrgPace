@@ -488,7 +488,7 @@ def test_assistant_team_and_employee_read_paths(
     assert denied.value.status_code == 404
     with pytest.raises(HTTPException) as own_denied:
         employee.my_profile(principals["owner"], db)
-    assert own_denied.value.status_code == 404
+    assert own_denied.value.status_code == 403
 
 
 @pytest.mark.usefixtures("enable_external_mcp")
