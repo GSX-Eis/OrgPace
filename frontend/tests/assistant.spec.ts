@@ -129,7 +129,10 @@ test("mobile unsent text survives page navigation, stays in its session and clea
   await chooseSession()
   await expect(input).toBeEnabled()
   await input.fill("尚未发送的合成经历")
-  await page.getByRole("link", { name: "日常工作台", exact: true }).click()
+  await page
+    .getByTestId("app-rail")
+    .getByRole("link", { name: "企业管理", exact: true })
+    .click()
   await page
     .getByTestId("app-rail")
     .getByRole("link", { name: /^我的(?: \d+)?$/ })
@@ -174,7 +177,10 @@ test("mobile unsent text survives page navigation, stays in its session and clea
   )
   await page.getByRole("button", { name: "发送", exact: true }).click()
   await expect(input).toHaveValue("")
-  await page.getByRole("link", { name: "日常工作台", exact: true }).click()
+  await page
+    .getByTestId("app-rail")
+    .getByRole("link", { name: "企业管理", exact: true })
+    .click()
   await page
     .getByTestId("app-rail")
     .getByRole("link", { name: /^我的(?: \d+)?$/ })
@@ -199,9 +205,10 @@ for (const manager of [false, true]) {
     await expect(page).toHaveURL("/assistant")
     const rail = page.getByTestId("app-rail")
     await expect(rail.getByRole("link")).toHaveText(
-      ["协同", "组织", "设置"].map(
-        (name) => new RegExp(`^${name}(?:\\s*\\d+)?$`),
-      ),
+      (manager
+        ? ["我的", "日常工作台", "企业管理", "个人设置"]
+        : ["我的", "企业管理", "个人设置"]
+      ).map((name) => new RegExp(`^${name}(?:\\s*\\d+)?$`)),
     )
     const spacePanel = page.getByRole("navigation", { name: "空间导航" })
     await expect(
@@ -501,7 +508,9 @@ for (const admin of [false, true]) {
               .click()
             await expect(page).toHaveURL(/\/assistant(?:\?|$)/)
             await expect(
-              page.getByRole("link", { name: "企业管理", exact: true }),
+              page
+                .getByRole("navigation", { name: "助手模式" })
+                .getByRole("link", { name: "企业管理", exact: true }),
             ).toHaveAttribute("aria-current", "page")
           } else {
             await assistant.click()

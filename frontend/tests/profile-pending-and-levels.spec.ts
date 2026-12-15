@@ -349,10 +349,7 @@ test("我的画像：助手与表单提交后即时刷新、待审批卡权限�
   await expect(panel.getByText("已提交审批，经理审批前可撤回。")).toBeVisible()
 
   // Navigate back to 我的画像 via sidebar without reload -> must immediately reflect pending changes.
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("link", { name: /^组织/ })
-    .click()
+  await page.getByRole("link", { name: "我的画像", exact: true }).click()
   await expect(page).toHaveURL(new RegExp(`/employees/${subject.id}`))
 
   await expect(backendCard).toContainText("已发布的初始后端陈述")
