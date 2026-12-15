@@ -2519,14 +2519,11 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
         1,
         datetime(2099, 1, 1, tzinfo=UTC),
     )
-    # background patch 0 holds capacity of the employee under test (overlap case)
+    # background patch 0 holds 1% of the employee under test (overlap case)
+    bg = [(env.eid["emp_b2"], 1), *((e_ids[i], 10) for i in range(1, n_g))]
     pr = [
-        (
-            p_ids[i],
-            g_ids[i],
-            [_reuse_op(u(), e_ids[i] if i else env.eid["emp_b2"], str(w_ids[i]), 10)],
-        )
-        for i in range(n_g)
+        (p_ids[i], g_ids[i], [_reuse_op(u(), e, str(w_ids[i]), pct)])
+        for i, (e, pct) in enumerate(bg)
     ]
     _ins(cm.CollabPatch, pc, pv, "id goal_id ops", pr)
     db.commit()
