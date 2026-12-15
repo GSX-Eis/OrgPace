@@ -341,7 +341,7 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
         data-testid="team-workload-toolbar"
         className={cn(
           "flex min-h-11 flex-wrap items-center gap-x-2 gap-y-1 border-surface-border border-b bg-surface px-3 py-1.5",
-          hasReversibleBatch && "sticky top-0 z-30",
+          hasReversibleBatch && "sticky top-12 z-20",
         )}
       >
         <div className="flex items-center gap-2">

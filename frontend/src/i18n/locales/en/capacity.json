@@ -234,6 +234,8 @@
     "borrowBannerFallback": "This department stays redacted and locked under department_scoped rules; borrowing requires dual-sign approval only.",
     "borrowBannerGuide": "Start a cross-department borrow draft from the schedule assistant or project plan on this page.",
     "borrowBannerClear": "Clear borrow context",
+    "carryOverPreviewStale": "The carry-over list or target-week load has changed. Your confirmation was voided; preview again and re-confirm.",
+    "carryOverRepreview": "Preview again",
     "quickFilterAria": "Team workload read-only quick filters",
     "filterAllGroups": "All visible groups",
     "filterOverload": "W6 overload cluster ({{count}})",

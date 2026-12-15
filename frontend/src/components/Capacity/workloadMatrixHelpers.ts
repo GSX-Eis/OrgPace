@@ -291,3 +291,50 @@ export function computeAdjustmentOverLimit(
     unverifiedWeeks,
   }
 }
+
+export function carryOverPreviewSignature(
+  items: CarryOverPlanItem[],
+  platformByEmployee?: Map<string, number>,
+): string {
+  return [...items]
+    .sort((a, b) => a.employee_id.localeCompare(b.employee_id))
+    .map(
+      (i) =>
+        `${i.employee_id}:${i.target_week_start}:${i.baseline_week_start}:${i.other_percent}:${platformByEmployee?.get(i.employee_id) ?? 0}`,
+    )
+    .join("|")
+}
+
+/** A frozen preview is stale once the live selection, target-week load or fetch state differs. */
+export function deriveCarryOverPreviewState(opts: {
+  previewItems: CarryOverPlanItem[] | null
+  previewSignature: string | null
+  selectedPlanItems: CarryOverPlanItem[]
+  platformByEmployee?: Map<string, number>
+  isFetching: boolean
+  confirmChecked: boolean
+}): { isPreviewStale: boolean; effectiveConfirmed: boolean } {
+  const { previewItems, platformByEmployee } = opts
+  if (!previewItems) return { isPreviewStale: false, effectiveConfirmed: false }
+  const frozen = carryOverPreviewSignature(previewItems, platformByEmployee)
+  const live = carryOverPreviewSignature(
+    opts.selectedPlanItems,
+    platformByEmployee,
+  )
+  const hasOverLimit = previewItems.some(
+    (i) =>
+      i.other_percent + (platformByEmployee?.get(i.employee_id) ?? 0) > 100,
+  )
+  const matchesSelection =
+    previewItems.length > 0 &&
+    previewItems.length === opts.selectedPlanItems.length &&
+    frozen === live
+  const matchesOpened =
+    opts.previewSignature == null || opts.previewSignature === frozen
+  const isPreviewStale = !matchesSelection || hasOverLimit || !matchesOpened
+  return {
+    isPreviewStale,
+    effectiveConfirmed:
+      opts.confirmChecked && !isPreviewStale && !opts.isFetching,
+  }
+}

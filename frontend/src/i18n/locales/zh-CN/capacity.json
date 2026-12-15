@@ -234,6 +234,8 @@
     "borrowBannerFallback": "该部门按部门范围规则保持脱敏锁定，仅可按双签规则发起借调。",
     "borrowBannerGuide": "请在本页排期助手或项目计划中发起跨部门借调草稿。",
     "borrowBannerClear": "清除借调上下文",
+    "carryOverPreviewStale": "待结转名单或目标周负荷已变化，原二次确认已作废，请重新预览并重新确认。",
+    "carryOverRepreview": "重新预览",
     "quickFilterAria": "团队负荷只读快筛",
     "filterAllGroups": "全部可见分组",
     "filterOverload": "W6 超负荷聚类（{{count}}）",

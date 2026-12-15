@@ -20,7 +20,9 @@ import { TeamWorkloadGantt } from "./TeamWorkloadGantt"
 import { Timeline } from "./WorkloadTimeline"
 import {
   buildDepartmentGroups,
+  carryOverPreviewSignature,
   computeAdjustmentOverLimit,
+  deriveCarryOverPreviewState,
   filterDepartmentGroups,
   getCarryOverEligibility,
   resolveFocusWeek,
@@ -537,5 +539,59 @@ test("borrow context keeps only the department id and renders aggregates", async
     equal(miss.includes("市场部") || miss.includes("区间"), false)
   } finally {
     await i18n.changeLanguage(prev)
+  }
+})
+
+test("an open carry-over preview is voided when selection or target-week load changes", () => {
+  const item = { ...planItem("a"), other_percent: 75 }
+  const opened = (
+    platform: number,
+  ): Parameters<typeof deriveCarryOverPreviewState>[0] => ({
+    previewItems: [item],
+    previewSignature: carryOverPreviewSignature(
+      [item],
+      new Map([["a", platform]]),
+    ),
+    selectedPlanItems: [item],
+    platformByEmployee: new Map([["a", platform]]),
+    isFetching: false,
+    confirmChecked: true,
+  })
+  const cases: [
+    string,
+    Parameters<typeof deriveCarryOverPreviewState>[0],
+    boolean,
+  ][] = [
+    ["unchanged", opened(20), false],
+    [
+      "platform 20 -> 30 (105%) and selection cleared",
+      {
+        ...opened(20),
+        selectedPlanItems: [],
+        platformByEmployee: new Map([["a", 30]]),
+      },
+      true,
+    ],
+    [
+      "platform 20 -> 25 (still 100%) changes the delta",
+      { ...opened(20), platformByEmployee: new Map([["a", 25]]) },
+      true,
+    ],
+    ["refetch in flight", { ...opened(20), isFetching: true }, true],
+    [
+      "reviewer probe: opened at 95%, now 105% with empty selection",
+      {
+        ...opened(20),
+        previewSignature: null,
+        selectedPlanItems: [],
+        platformByEmployee: new Map([["a", 30]]),
+      },
+      true,
+    ],
+  ]
+  for (const [name, input, voided] of cases) {
+    const r = deriveCarryOverPreviewState(input)
+    equal(r.effectiveConfirmed, !voided, name)
+    equal(r.isPreviewStale || input.isFetching, voided, name)
   }
 })

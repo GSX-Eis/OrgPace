@@ -26,7 +26,11 @@ import { Label } from "@/components/ui/label"
 import { invalidateWorkloadMutation } from "./queries"
 import { formatCapacityPercent, formatDateOptional, weekLabel } from "./shared"
 import { resolveWorkloadRingState } from "./WorkloadRingBadge"
-import { CARRY_OVER_MAX_ROWS } from "./workloadMatrixHelpers"
+import {
+  CARRY_OVER_MAX_ROWS,
+  carryOverPreviewSignature,
+  deriveCarryOverPreviewState,
+} from "./workloadMatrixHelpers"
 
 export const carryOverMutationKey = (orgId: string) =>
   ["capacity", orgId, "carry-over-mutation"] as const
@@ -65,6 +69,7 @@ export function TeamWorkloadCarryOverControls({
   const [revertDialogOpen, setRevertDialogOpen] = useState(false)
   const [revertPreview, setRevertPreview] =
     useState<CarryOverRevertPreview | null>(null)
+  const [previewSignature, setPreviewSignature] = useState<string | null>(null)
 
   const sep = t("capacity.common.listSeparator")
 
@@ -84,6 +89,7 @@ export function TeamWorkloadCarryOverControls({
       }),
     onSuccess: (response, submittedItems) => {
       setPreviewItems(null)
+      setPreviewSignature(null)
       setConfirmChecked(false)
       onCommitted(submittedItems)
       onMessage(
@@ -140,8 +146,17 @@ export function TeamWorkloadCarryOverControls({
     setConfirmChecked(false)
     onBeforeOpen()
     setPreviewItems(items)
+    setPreviewSignature(carryOverPreviewSignature(items, platformByEmployee))
   }
 
+  const { isPreviewStale, effectiveConfirmed } = deriveCarryOverPreviewState({
+    previewItems,
+    previewSignature,
+    selectedPlanItems,
+    platformByEmployee,
+    isFetching,
+    confirmChecked,
+  })
   const overLimitSelection = selectedPlanItems.length > CARRY_OVER_MAX_ROWS
   const totalOf = (item: CarryOverPlanItem) =>
     item.other_percent + (platformByEmployee?.get(item.employee_id) ?? 0)
@@ -161,6 +176,7 @@ export function TeamWorkloadCarryOverControls({
           if (confirm.isPending) return
           if (!open) {
             setPreviewItems(null)
+            setPreviewSignature(null)
             setConfirmChecked(false)
           } else {
             openDiffModal(selectedPlanItems)
@@ -278,8 +294,8 @@ export function TeamWorkloadCarryOverControls({
             <div className="flex items-start gap-2 rounded-md border p-2.5">
               <Checkbox
                 id="carry-over-confirm-checkbox"
-                checked={confirmChecked}
-                disabled={confirm.isPending}
+                checked={effectiveConfirmed}
+                disabled={confirm.isPending || isFetching || isPreviewStale}
                 onCheckedChange={(val) => setConfirmChecked(val === true)}
               />
               <Label
@@ -289,6 +305,29 @@ export function TeamWorkloadCarryOverControls({
                 {t("capacity.team.carryOverConfirmCheckLabel")}
               </Label>
             </div>
+            {isPreviewStale && (
+              <div
+                role="alert"
+                data-testid="carry-over-preview-stale"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-2.5 text-xs text-amber-900 dark:text-amber-200"
+              >
+                <span>{t("capacity.team.carryOverPreviewStale")}</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={
+                    isFetching ||
+                    confirm.isPending ||
+                    selectedPlanItems.length === 0 ||
+                    overLimitSelection
+                  }
+                  onClick={() => openDiffModal(selectedPlanItems)}
+                >
+                  {t("capacity.team.carryOverRepreview")}
+                </Button>
+              </div>
+            )}
             <SetupError error={confirm.error} />
             <DialogFooter>
               <DialogClose asChild>
@@ -298,12 +337,24 @@ export function TeamWorkloadCarryOverControls({
               </DialogClose>
               <Button
                 disabled={
-                  !confirmChecked ||
+                  !effectiveConfirmed ||
                   confirm.isPending ||
+                  isFetching ||
+                  isPreviewStale ||
                   previewItems.length === 0 ||
                   previewItems.length > CARRY_OVER_MAX_ROWS
                 }
-                onClick={() => confirm.mutate(previewItems)}
+                onClick={() => {
+                  if (
+                    !effectiveConfirmed ||
+                    isPreviewStale ||
+                    isFetching ||
+                    !previewItems.length ||
+                    previewItems.length > CARRY_OVER_MAX_ROWS
+                  )
+                    return
+                  confirm.mutate(previewItems)
+                }}
               >
                 {confirm.isPending
                   ? t("capacity.team.confirming")

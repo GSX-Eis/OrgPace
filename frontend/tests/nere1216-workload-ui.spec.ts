@@ -545,6 +545,29 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
     "position",
     "sticky",
   )
+  await page.mouse.move(195, 500)
+  await page.mouse.wheel(0, 1500)
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        Math.max(
+          window.scrollY,
+          ...[...document.querySelectorAll("*")].map((e) => e.scrollTop),
+        ),
+      ),
+    )
+    .toBeGreaterThan(0)
+  const headerBox = (await page.locator("header.sticky").first().boundingBox())!
+  const toolbarBox = (await page
+    .getByTestId("team-workload-toolbar")
+    .boundingBox())!
+  expect(headerBox.height).toBeGreaterThanOrEqual(40)
+  expect(headerBox.y).toBeGreaterThanOrEqual(0)
+  expect(toolbarBox.y).toBeGreaterThanOrEqual(
+    headerBox.y + headerBox.height - 1,
+  )
+  await expect(page.locator("header.sticky").first()).toBeInViewport()
+  await expect(undoBtn).toBeInViewport()
   await page.getByRole("checkbox", { name: "勾选结转员工 陈一" }).check()
   const mobileDock = page.getByTestId("carry-over-floating-dock")
   await expect(mobileDock).toContainText("已勾选 1 人")
@@ -592,11 +615,18 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
     return Object.fromEntries(
       list.data.map((r) => [
         r.employee_id,
-        r.weeks.map((w) => `${w.week_start}:${w.status}:${w.other_percent}`),
+        Object.fromEntries(
+          r.weeks.map((w) => [
+            w.week_start,
+            `${w.status}:${w.other_percent}:${w.confirmed_at ?? ""}`,
+          ]),
+        ),
       ]),
     )
   }
-  const subsetWrites: { items: { employee_id: string }[] }[] = []
+  const subsetWrites: {
+    items: { employee_id: string; week_start: string }[]
+  }[] = []
   page.on("request", (req) => {
     if (
       req.method() === "POST" &&
@@ -629,15 +659,21 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
     subsetWrites.map((w) => w.items.map((i) => i.employee_id).sort()),
   ).toEqual([[emp1.id, emp2.id].sort()])
   const after = await snapshot()
-  for (const id of Object.keys(before)) {
-    if (id === emp1.id || id === emp2.id) {
-      expect(after[id]).not.toEqual(before[id])
-    } else {
-      expect(after[id]).toEqual(before[id]) // 未勾选、无基准与其他行零变更
+  const written = new Set(
+    subsetWrites[0].items.map((i) => `${i.employee_id}|${i.week_start}`),
+  )
+  expect(written.size).toBe(2)
+  expect(Object.keys(before[emp4.id])).not.toHaveLength(0)
+  for (const [id, weeks] of Object.entries(before)) {
+    for (const [week, value] of Object.entries(weeks)) {
+      if (written.has(`${id}|${week}`)) {
+        expect(after[id][week]).not.toEqual(value)
+        expect(after[id][week]).toMatch(/^confirmed:\d+:.+/)
+      } else {
+        expect(after[id][week]).toEqual(value) // 其余全部周含 confirmed_at 零重写
+      }
     }
   }
-  expect(after[emp4.id]).toEqual(before[emp4.id])
-  expect(after[emp3.id]).toEqual(before[emp3.id])
   await expect(
     e1AfterCarry.getByText("75% / 100%", { exact: true }),
   ).toHaveCount(3)
