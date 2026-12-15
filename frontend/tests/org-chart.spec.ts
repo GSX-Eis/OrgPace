@@ -342,7 +342,7 @@ test("manager chart excludes other departments", async ({ page }, testInfo) => {
 })
 
 test("employees cannot navigate to or open org chart", async ({ page }) => {
-  await page.route("**/capacity/settings", (route) =>
+  await page.route("**/capacity-settings", (route) =>
     route.fulfill({
       json: { enabled: true, default_regular_cap_percent: 70 },
     }),
