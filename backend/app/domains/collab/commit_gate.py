@@ -847,6 +847,7 @@ def _simulate_preview(
     gp: bool,
     exclude_patch_id: UUID | None = None,
     exclude_patch_ids: Collection[UUID] = (),
+    work_windows: Mapping[str, tuple[date, date]] | None = None,
 ) -> tuple[
     sc.ValidationReport,
     cp.FeasibilityProjection,
@@ -896,6 +897,16 @@ def _simulate_preview(
         raise PatchValidationFailed(
             "Patch could not be applied to current graph", codes=("patch_apply_failed",)
         ) from exc
+    if work_windows:
+        after_formal = replace(
+            after_formal,
+            works=tuple(
+                replace(w, window_start=win[0], window_end=win[1])
+                if (win := work_windows.get(w.work_id))
+                else w
+                for w in after_formal.works
+            ),
+        )
     after = _overlay_pending_holds(eff_gids, after_formal, pending, wg_other, cg)
     touched = {e for pl in plans for e in pl.touched_employee_ids}
     report = sc.validate(
@@ -1087,8 +1098,12 @@ def preview_patch_with_impact(
     exclude_patch_id: UUID | None = None,
     now: datetime | None = None,
     include_diff: bool = True,
+    work_windows: Mapping[str, tuple[date, date]] | None = None,
 ) -> tuple[PatchPreview, sc.ImpactDiff | None, sc.WorldGraph, sc.WorldGraph]:
     """Simulate a GraphPatch and optionally compute diff_impact from the same graphs.
+
+    ``work_windows`` overrides final work windows in the simulated after-state
+    (resizes have no GraphPatch op); it never reaches persisted ops.
 
     Also returns the scoped before/after WorldGraph so callers (e.g. load_impact
     projection) can reuse the same world-graph load instead of repeating it.
@@ -1123,6 +1138,7 @@ def preview_patch_with_impact(
         include_diff=include_diff,
         gp=is_authorized_global_planner,
         exclude_patch_id=exclude_patch_id,
+        work_windows=work_windows,
     )
     pv = PatchPreview(
         goal_id=eff_gid,
@@ -2796,12 +2812,11 @@ def _active_cmt_target(
 
 def active_plan_changes_patch(
     session: Session, org_id: UUID, goal_id: UUID, ops_spec: Mapping[str, Any]
-) -> sc.GraphPatch:
-    """Build a read-only GraphPatch mirroring ``apply_active_plan_changes`` ops.
+) -> tuple[sc.GraphPatch, dict[str, tuple[date, date]]]:
+    """Build a read-only (GraphPatch, resized work windows) pair for active-plan ops.
 
-    Window resizes have no GraphPatch op, so only whole-window shifts, commitment
-    updates/cancels and new works/commitments are modeled (same as pending ADJUST
-    patch previews). Never writes.
+    Whole-window shifts become ``ShiftWorkWindow``; resizes have no GraphPatch op and
+    are returned as final-window overrides for the simulated after-state. Never writes.
     """
     CW, CC = cm.CollabWork, cm.CollabCommitment
     w_q = select(CW).where(CW.org_id == org_id, CW.goal_id == goal_id)
@@ -2818,6 +2833,7 @@ def active_plan_changes_patch(
 
     cancel = {UUID(str(r)) for r in ops_spec.get("cancel_commitment_ids") or ()}
     ops: list[Any] = []
+    resized: dict[str, tuple[date, date]] = {}
     for nw in ops_spec.get("add_works") or ():
         if not (isinstance(nw, Mapping) and nw.get("id")):
             continue
@@ -2852,6 +2868,8 @@ def active_plan_changes_patch(
                 ops.append(
                     sc.ShiftWorkWindow(str(w.id), ds, shift_commitments=not w.is_stage)
                 )
+            elif ds != de:
+                resized[str(w.id)] = (ws_n, we_n)
     for cu in ops_spec.get("commitment_updates") or ():
         cr = (
             cmts.get(UUID(str(cu["commitment_id"])))
@@ -2889,7 +2907,7 @@ def active_plan_changes_patch(
             str(uuid4()), str(ac["employee_id"]), str(ac["work_id"]), pct, sd, ed, role
         )
         ops.append(sc.UpsertCommitment(edge))
-    return sc.GraphPatch(ops=tuple(ops))
+    return sc.GraphPatch(ops=tuple(ops)), resized
 
 
 def apply_active_plan_changes(

@@ -4678,18 +4678,24 @@ def preview_active_plan_displacement(
     allow_elastic: bool = False,
     is_authorized_global_planner: bool = False,
     now: datetime | None = None,
-) -> tuple[tuple[DisplacedProjectOut, ...], tuple[SafeAlternativeOut, ...]]:
-    """Read-only displaced projects and safe alternatives for pending active-plan ops."""
+) -> (
+    tuple[tuple[DisplacedProjectOut, ...], tuple[SafeAlternativeOut, ...], set[str]]
+    | None
+):
+    """Read-only displaced projects, safe alternatives and the visible employee IDs
+    they disclose; ``None`` when the preview could not be computed (impact unverified).
+    """
     from app.domains.collab import patch_apply
 
-    vis, gp = _setup(principal, session, None), is_authorized_global_planner
+    gp = is_authorized_global_planner
     eff_now = commit_gate._utc(now) if now is not None else utc_now()
-    patch = commit_gate.active_plan_changes_patch(
+    patch, windows = commit_gate.active_plan_changes_patch(
         session, principal.org_id, goal_id, ops_spec
     )
-    if not patch.ops:
-        return (), ()
+    if not patch.ops and not windows:
+        return (), (), set()
     try:
+        vis = _setup(principal, session, None)
         pv, raw_diff, _, _ = commit_gate.preview_patch_with_impact(
             principal,
             session,
@@ -4698,15 +4704,16 @@ def preview_active_plan_displacement(
             allow_elastic=allow_elastic,
             is_authorized_global_planner=gp,
             now=eff_now,
+            work_windows=windows,
         )
     except HTTPException:
-        return (), ()
+        return None
     if raw_diff is None:
-        return (), ()
+        return None
     emps, u_map = _people(session, principal.org_id)
     di, _ = outputs._redact_diff(raw_diff, principal, vis, emps, gp, {}, db=session)
     t_eids = patch_apply.collect_touched_employee_ids(session, principal.org_id, patch)
-    return _build_displaced_and_alternatives(
+    disp, alts = _build_displaced_and_alternatives(
         principal,
         session,
         vis,
@@ -4717,6 +4724,19 @@ def preview_active_plan_displacement(
         touched_by_goal={pv.goal_id: t_eids},
         now=eff_now,
     )
+    cand = {
+        *t_eids,
+        *(e for a in alts if (e := a.employee_id) is not None),
+        *(
+            e
+            for ch in (di.new_resource_conflict_chains if di else ())
+            if (e := commit_gate._opt_uuid(ch.person_id)) is not None
+        ),
+    }
+    seen = {
+        str(e) for e in cand if (emp := emps.get(e)) and _can(principal, vis, emp, gp)
+    }
+    return disp, alts, seen
 
 
 def require_draft_card_access(

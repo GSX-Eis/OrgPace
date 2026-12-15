@@ -1644,15 +1644,122 @@ def test_nere2712_stuck_shift_week_card_direct_displacement_without_writes(
         "start_date": W2.isoformat(),
         "end_date": W2_E.isoformat(),
     }
-    disp, _ = queries.preview_active_plan_displacement(
+    imp = queries.preview_active_plan_displacement(
         adm_p, db, env.gid, {"add_commitments": [spec]}
     )
-    assert not any(d.is_critical_path for d in disp)
+    assert imp is not None and not any(d.is_critical_path for d in imp[0])
+    # an uncomputable preview is reported as None, never as an empty "verified" result
+    assert (
+        queries.preview_active_plan_displacement(
+            adm_p, db, u(), {"add_commitments": [spec]}
+        )
+        is None
+    )
     shift = {"work_updates": [{"id": str(env.w1), "window_start": W2.isoformat()}]}
     shift["work_updates"][0]["window_end"] = W2_E.isoformat()
-    ops = commit_gate.active_plan_changes_patch(db, env.oid, env.gid, shift).ops
-    assert ops == (sc.ShiftWorkWindow(str(env.w1), 7, shift_commitments=True),)
+    patch, wins = commit_gate.active_plan_changes_patch(db, env.oid, env.gid, shift)
+    assert patch.ops == (sc.ShiftWorkWindow(str(env.w1), 7, shift_commitments=True),)
+    assert wins == {}
+    # end-only extension has no GraphPatch op: it travels as a window override
+    ext = {"work_updates": [{"id": str(env.w1), "window_end": W2_E.isoformat()}]}
+    patch, wins = commit_gate.active_plan_changes_patch(db, env.oid, env.gid, ext)
+    assert patch.ops == () and wins == {str(env.w1): (W1, W2_E)}
     assert _freeze(db, env.oid) == before
+
+
+def test_nere2712_active_card_reports_end_only_resize_and_reads(
+    env: _Env, db: Session
+) -> None:
+    """Gate 1 #1/#2: end-only resize still reports critical path; disclosed ids are read scope."""
+    from app.domains.bot import plan_tools
+
+    uid, eid, _, _ = env.refs["admin"]
+    p = get_org_principal(env.oid, db.get_one(User, uid), db)
+    wid = u()
+    try:
+        db.add(
+            cm.CollabWork(
+                id=wid,
+                org_id=env.oid,
+                goal_id=env.gid,
+                title="Predecessor",
+                deliverable="D",
+                window_start=W1,
+                window_end=W1_E,
+            )
+        )
+        db.flush()
+        rk, dk = cm.RelationKind.WORK_DEPENDENCY, cm.DependencyKind.FINISH_TO_START
+        db.add(
+            cm.CollabRelation(
+                org_id=env.oid,
+                goal_id=env.gid,
+                relation_kind=rk,
+                source_work_id=wid,
+                target_work_id=env.w2,
+                dependency_kind=dk,
+            )
+        )
+        db.flush()
+        bs = BotSession(org_id=env.oid, employee_id=eid, goal_id=env.gid, channel="web")
+        cards: list[Any] = []
+        reads: set[str] = set()
+        args = {
+            "action": "propose_plan_changes",
+            "goal_id": str(env.gid),
+            "summary": "Extend predecessor",
+            "upsert_works": [{"id": str(wid), "window_end": W2_E.isoformat()}],
+        }
+        plan_tools.call_plan_canvas_ai(
+            db, p, bs, args, cards=cards, on_read=reads.update
+        )
+        (impact,) = [d for d in cards[0].displaced_projects if d.goal_id == env.gid]
+        assert (impact.is_critical_path, impact.delay_workdays) == (True, 3)
+        assert not cards[0].impact_unverified
+        # every disclosed safe-alternative employee is part of the persisted read scope
+        for a in cards[0].safe_alternatives:
+            if a.employee_id is not None:
+                assert str(a.employee_id) in reads
+    finally:
+        db.rollback()
+
+
+def test_nere2712_shift_card_reports_five_days_and_safe_candidate(
+    env: _Env, db: Session
+) -> None:
+    """Gate 1 #3: exact 5-workday delay, missing owner approval and a real safe candidate."""
+    from app.domains.bot import plan_tools
+
+    _mode(db, env.oid, True)
+    uid, eid, _, _ = env.refs["admin"]
+    p = get_org_principal(env.oid, db.get_one(User, uid), db)
+    try:
+        # room after the project end so shift_week on the last work passes the bounds check
+        goal = db.get_one(cm.CollabGoal, env.gid)
+        goal.target_end = W2_E + timedelta(days=14)
+        db.add(goal)
+        bs = store.create_session(db, p, "web", goal_id=env.gid)
+        cdf = capm.CapabilityDefinition
+        cd = db.exec(
+            select(cdf).where(cdf.org_id == env.oid, cdf.key == "backend")
+        ).one()
+        _cap(db, env.oid, eid, "jira", (cd.schema_version_id, cd.id))
+        wk = {"org_id": env.oid, "employee_id": eid, "week_start": W2}
+        db.add(cap.CapacityWeek(**wk, other_percent=10, confirmed_by_user_id=uid))
+        db.flush()
+        card = plan_tools.preview_stuck_action(db, p, bs, env.gid, env.w2, "shift_week")
+        (impact,) = [d for d in card.displaced_projects if d.goal_id == env.gid]
+        assert (impact.delay_workdays, impact.goal_owner_approval_missing) == (5, True)
+        assert impact.is_critical_path and not card.impact_unverified
+        assert any(
+            a.employee_id == eid and a.available_percent == 60 and a.delay_workdays == 0
+            for a in card.safe_alternatives
+        )
+        # the persisted card scope covers the disclosed alternative employee
+        scope = store.messages_for(db, bs)[-1].payload["scope"]
+        assert str(eid) in scope["collab_read_employee_ids"]
+    finally:
+        db.rollback()
 
 
 def test_displaced_projects_and_goal_owner_gate_nere2693(

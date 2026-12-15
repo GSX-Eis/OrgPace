@@ -7453,6 +7453,10 @@ export type PlanChangeCard = {
    */
   safe_alternatives?: Array<SafeAlternativeOut>
   /**
+   * Impact Unverified
+   */
+  impact_unverified?: boolean
+  /**
    * Status
    */
   status?: "pending" | "confirmed" | "cancelled" | "stale"

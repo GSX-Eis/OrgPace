@@ -1194,8 +1194,13 @@ def _propose_active_plan_changes(
         "add_commitments": cast(JsonValue, add_c),
         "cancel_commitment_ids": cast(JsonValue, del_c),
     }
-    disp, alts = queries.preview_active_plan_displacement(p, db, b.goal_id, active_ops)
-    card.displaced_projects, card.safe_alternatives = list(disp), list(alts)
+    imp = queries.preview_active_plan_displacement(p, db, b.goal_id, active_ops)
+    if imp is None:
+        card.impact_unverified = True
+    else:
+        card.displaced_projects, card.safe_alternatives = list(imp[0]), list(imp[1])
+        if on_read:
+            on_read(imp[2])
     card._plan_patch_payload = {
         "goal_id": str(b.goal_id),
         "expected_revision": detail.revision,

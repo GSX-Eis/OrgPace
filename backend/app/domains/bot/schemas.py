@@ -407,6 +407,8 @@ class PlanChangeCard(BaseModel):
     target_work_id: UUID | None = None
     displaced_projects: list[DisplacedProjectOut] = Field(default_factory=list)
     safe_alternatives: list[SafeAlternativeOut] = Field(default_factory=list)
+    # True when the read-only impact preview could not be computed (not "no risk").
+    impact_unverified: bool = False
     status: Literal["pending", "confirmed", "cancelled", "stale"] = "pending"
     result: str | None = None
     _plan_patch_payload: dict[str, JsonValue] | None = PrivateAttr(default=None)

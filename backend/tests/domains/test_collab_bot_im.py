@@ -194,7 +194,9 @@ def _displacement_skips_db_less_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         queries,
         "preview_active_plan_displacement",
-        lambda p, db, *a, **kw: ((), ()) if db is None else real(p, db, *a, **kw),
+        lambda p, db, *a, **kw: (
+            ((), (), set()) if db is None else real(p, db, *a, **kw)
+        ),
     )
 
 
