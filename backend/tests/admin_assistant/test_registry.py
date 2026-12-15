@@ -22,6 +22,20 @@ from app.domains.org.models import Organization
 from app.models import User
 
 
+@pytest.fixture
+def normal_update_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use `update_update_settings` as a generic single-confirmation change.
+
+    The real function is high risk (NERE-2742); that two-step flow is covered by
+    `test_update_settings_requires_second_confirmation`.
+    """
+    monkeypatch.setitem(
+        r.FUNCTIONS,
+        "update_update_settings",
+        replace(r.FUNCTIONS["update_update_settings"], risk="normal"),
+    )
+
+
 def principal(db: Session, demo: tuple, role: str = "admin") -> Principal:
     user = db.exec(
         select(User).where(
@@ -717,3 +731,8 @@ def test_capacity_collab_timezone_boundaries_and_pages(
         "visibility_mode": "open",
         "approval_mode": "direct_consent",
     }
+
+
+def test_update_settings_is_high_risk_like_other_enterprise_policies() -> None:
+    """NERE-2742 CB5: reminder rules need the same strong confirmation."""
+    assert r.FUNCTIONS["update_update_settings"].risk == "high"

@@ -5,13 +5,20 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.core.db import engine
 from app.core.security import create_access_token
+from app.domains.audit.models import ActorKind, AuditEvent
 from app.domains.evidence.models import Evidence, EvidenceKind, EvidenceStatus
 from app.domains.evidence.service import append_evidence
-from app.domains.org.models import Employee, Organization, OrgMembership
+from app.domains.org.models import (
+    Employee,
+    Organization,
+    OrgMembership,
+    Role,
+    RoleGrant,
+)
 from app.domains.profile.models import ProfileClaim, ProfileVersion
 from app.models import User
 from tests.utils.org import delete_test_organization
@@ -328,6 +335,69 @@ def test_new_employee_has_empty_profile(
             delete_test_organization(db, org_id)
         db.delete(account)
         db.commit()
+
+
+@pytest.mark.parametrize(
+    ("role", "target_code", "expected_status", "logged"),
+    [
+        ("admin", "E02", 200, True),  # NERE-2742 CB8: cross-department admin view
+        ("admin", "E05", 200, True),
+        ("admin", "OWN", 200, False),  # own profile is not a cross-department view
+        ("admin", "MANAGED", 200, False),  # admin who also manages the department
+        ("manager", "E02", 200, False),  # managed department
+        ("manager", "E05", 403, False),  # denied reads leave no view log
+        ("employee", "E02", 200, False),
+    ],
+)
+def test_admin_cross_department_profile_view_is_audited(
+    demo: tuple,
+    client: TestClient,
+    db: Session,
+    role: str,
+    target_code: str,
+    expected_status: int,
+    logged: bool,
+) -> None:
+    url, employees, auth = demo
+    org_id = employees["E02"].org_id
+    target_id = employees[target_code].id if target_code in employees else None
+    if target_code in {"OWN", "MANAGED"}:
+        admin = db.exec(
+            select(OrgMembership)
+            .join(User, col(User.id) == OrgMembership.user_id)
+            .where(
+                OrgMembership.org_id == org_id,
+                User.email == "admin@demo.example.com",
+            )
+        ).one()
+        if target_code == "OWN":  # link the admin to an employee and read that one
+            admin.employee_id = target_id = employees["E12"].id
+            db.add(admin)
+        else:  # the admin also manages the target's department
+            target_id = employees["E02"].id
+            db.add(
+                RoleGrant(
+                    org_id=org_id,
+                    membership_id=admin.id,
+                    role=Role.DEPT_MANAGER,
+                    department_id=employees["E02"].department_id,
+                )
+            )
+        db.commit()
+    response = client.get(f"{url}/employees/{target_id}/profile", headers=auth[role])
+    assert response.status_code == expected_status
+    events = db.exec(
+        select(AuditEvent).where(
+            AuditEvent.org_id == org_id,
+            AuditEvent.action == "profile.cross_department_viewed",
+        )
+    ).all()
+    assert len(events) == int(logged)
+    for audit in events:
+        assert audit.target_type == "employee" and audit.target_id == str(target_id)
+        assert audit.actor_type == ActorKind.USER and audit.actor_id
+        assert audit.details == {"viewer_role": "org_admin", "via": "web"}
+        assert response.json()["employee"]["display_name"] not in str(audit.details)
 
 
 @pytest.mark.parametrize("suffix", ["", "/profile"])

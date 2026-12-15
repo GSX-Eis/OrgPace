@@ -18,7 +18,10 @@ from app.domains.drafting.update_settings import (
 )
 from app.domains.im.adapters.base import ImError
 from tests.admin_assistant.test_change_set import proposal
-from tests.admin_assistant.test_registry import principal
+from tests.admin_assistant.test_registry import (
+    normal_update_settings,  # noqa: F401
+    principal,
+)
 
 
 def test_unchanged_settings_return_tool_error_without_card(
@@ -59,6 +62,7 @@ def test_unchanged_settings_return_tool_error_without_card(
     assert row.items[0]["after"]["stale_after_months"] == 36
 
 
+@pytest.mark.usefixtures("normal_update_settings")
 def test_undo_after_manual_restore_still_creates_reverse(
     db: Session, demo: tuple
 ) -> None:

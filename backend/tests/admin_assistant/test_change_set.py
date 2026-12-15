@@ -33,7 +33,10 @@ from app.domains.org.models import (
 )
 from app.models import User
 from tests.admin_assistant.test_personnel import principal as tenant_principal
-from tests.admin_assistant.test_registry import principal
+from tests.admin_assistant.test_registry import (
+    normal_update_settings,  # noqa: F401
+    principal,
+)
 from tests.api.routes.test_setup_steps import SetupTenant
 from tests.api.routes.test_setup_steps import tenant as tenant
 from tests.domains.test_bot_core import enable
@@ -136,6 +139,32 @@ def test_draft_foreign_key_checked_at_commit(db: Session, demo: tuple) -> None:
             other.commit()
 
 
+def test_update_settings_requires_second_confirmation(
+    db: Session, demo: tuple, client: TestClient
+) -> None:
+    """NERE-2742 CB5: reminder rules are high risk like the other enterprise rules."""
+    p = principal(db, demo)
+    before = read_update_settings(db, p.org_id)
+    row = proposal(db, demo)
+    url = f"{demo[0]}/admin-assistant/change-sets/{row.id}"
+    headers = demo[2]["admin"]
+    first = client.post(
+        url + "/apply", headers=headers, json={"revision": row.revision}
+    )
+    assert first.status_code == 200 and first.json()["status"] == "draft"
+    assert first.json()["confirmed_once_at"]
+    assert first.json()["items"][0]["risk"] == "high"
+    db.expire_all()
+    assert read_update_settings(db, p.org_id) == before
+    second = client.post(
+        url + "/apply", headers=headers, json={"revision": first.json()["revision"]}
+    )
+    assert second.status_code == 200 and second.json()["status"] == "applied"
+    db.expire_all()
+    assert read_update_settings(db, p.org_id).reminder_schedule == "yearly"
+
+
+@pytest.mark.usefixtures("normal_update_settings")
 def test_confirm_and_undo(db: Session, demo: tuple, client: TestClient) -> None:
     p = principal(db, demo)
     before = read_update_settings(db, p.org_id)
@@ -212,6 +241,7 @@ def test_stale_and_discard(db: Session, demo: tuple, revision_changed: bool) -> 
     assert c.discard(db, p, row.id).status == "discarded"
 
 
+@pytest.mark.usefixtures("normal_update_settings")
 def test_undo_after_manual_change(db: Session, demo: tuple) -> None:
     p = principal(db, demo)
     row = proposal(db, demo)
@@ -240,6 +270,7 @@ def test_undo_after_manual_change(db: Session, demo: tuple) -> None:
     assert c.get(db, p, row.id).status == "undone"
 
 
+@pytest.mark.usefixtures("normal_update_settings")
 def test_atomic_failure_and_validation(
     db: Session, demo: tuple, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -30,6 +30,9 @@ from app.domains.org.roster.diff import compute_roster_diff
 from app.domains.org.roster.schemas import HEADERS
 from app.domains.org.service import EmployeeNotFound
 from app.models import User
+from tests.admin_assistant.test_registry import (
+    normal_update_settings,  # noqa: F401
+)
 from tests.api.routes.test_roster import apply, employees, link, upload
 from tests.api.routes.test_roster import client as client
 from tests.api.routes.test_setup_steps import SetupTenant
@@ -100,6 +103,7 @@ def test_offboard_cannot_disable_protected_account(
     assert employees(db, tenant)["B"].employment_status == EmploymentStatus.ACTIVE
 
 
+@pytest.mark.usefixtures("normal_update_settings")
 def test_personnel_rolls_back_with_later_failure(
     db: Session, tenant: SetupTenant, roster: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -151,6 +151,7 @@ def secret_function(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         replace(
             registry.FUNCTIONS["update_update_settings"],
             name="test_secret",
+            risk="normal",
             input_model=Args,
             secret_fields=("api_key",),
             snapshot=None,
