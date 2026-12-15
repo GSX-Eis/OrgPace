@@ -406,9 +406,11 @@ export function AltPreviewPanel({
               { label: altLabel(alt, t) },
             )}
           </p>
-          <p>
-            {tt(altFeasible ? "draftPreviewFeasible" : "draftPreviewBlocked")}
-          </p>
+          {zeroImpact ? (
+            <p>{tt("draftPreviewFeasible")}</p>
+          ) : !altFeasible ? (
+            <p>{tt("draftPreviewBlocked")}</p>
+          ) : null}
           {remaining.map((d) => (
             <p
               key={d.goal_id}

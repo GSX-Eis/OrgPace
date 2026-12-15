@@ -893,6 +893,7 @@ const altDelayed = altMarkup();
 altPreviewData = { ...prevAltPv, is_feasible: true, committable: true, displaced_projects: [] };
 const altClean = altMarkup();
 deepEqual([altBlocked.includes("暂无法直接发出"), altBlocked.includes("原关键路径零变更"), altDelayed.includes("5 个工作日"), altDelayed.includes("原关键路径零变更"), altClean.includes("原关键路径零变更")], [true, false, true, false, true]);
+deepEqual([altBlocked.includes("可以发出"), altDelayed.includes("可以发出"), altDelayed.includes("5 个工作日"), altDelayed.includes("缺少项目负责人"), altClean.includes("可以发出")], [false, false, true, true, true]);
 equal(byId(renderOv(), "schedule-critical-hard-lock-btn").props.disabled, true);
 altPreviewData = prevAltPv;
 // B6b: a redacted or trimmed pending group never sends a preview request and falls back to the read-only hint
