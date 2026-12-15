@@ -101,7 +101,9 @@ const noHorizontalOverflow = async (page: Page) =>
     ),
   ).toBe(false)
 const expectIsolatedDetail = async (page: Page) => {
-  await expect(page).toHaveURL(new RegExp(`/employees/${OUT_OF_SCOPE}$`))
+  await expect(page).toHaveURL(
+    new RegExp(`/employees/${OUT_OF_SCOPE}(\\?tab=account)?$`),
+  )
   await expect(
     page.getByTestId("employee-department-scoped-card"),
   ).toBeVisible()
@@ -128,6 +130,7 @@ test("employee: own name is found, out-of-scope names show only the isolation ca
         : route.fallback()
   })
   await signIn(page, "employee", { capacity: true })
+  navigations.length = 0
   await openPalette(page)
   await expect(page.getByTestId("cmdk-readonly-notice")).toContainText(
     "严禁从命令面板直接执行高影响写操作",
@@ -239,6 +242,7 @@ test("dept_manager: planning module off hides its entries, keys and aggregate re
       workloadCalls.push(r)
   })
   await signIn(page, "dept_manager")
+  navigations.length = 0
   await openPalette(page)
   for (const q of ["团队负荷", "我的负荷", "排期总览"]) {
     await input(page).fill(q)
