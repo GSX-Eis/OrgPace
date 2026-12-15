@@ -20,8 +20,9 @@ const GHOST = {
   load: "88%",
 }
 const GHOST_TEXTS = Object.values(GHOST)
-const PROFILE_URL = new RegExp(
-  `/api/v1/orgs/[^/]+/employees/${OUT_OF_SCOPE}/profile(\\?.*)?$`,
+// Every employee-scoped endpoint answers 403 for the out-of-scope fixture.
+const ISOLATED_URL = new RegExp(
+  `/api/v1/orgs/[^/]+/employees/${OUT_OF_SCOPE}(/[^?]*)?(\\?.*)?$`,
 )
 
 async function signIn(
@@ -44,8 +45,8 @@ async function signIn(
     await page.route("**/orgs/*/capacity-settings", (route) =>
       route.fulfill({ json: { enabled: true } }),
     )
-  // The only request allowed to fail: the server's department_scoped answer, carrying ghost data a leaky UI would render.
-  await page.route(PROFILE_URL, (route) =>
+  // The only requests allowed to fail: the server's department_scoped answer, carrying ghost data a leaky UI would render.
+  await page.route(ISOLATED_URL, (route) =>
     route.fulfill({
       status: 403,
       json: { detail: { code: "department_scoped", employee: GHOST } },
@@ -60,8 +61,7 @@ function watchErrors(page: Page) {
   const errors: string[] = []
   page.on("console", (m) => {
     const fixture =
-      m.text().startsWith("Failed to load resource") &&
-      PROFILE_URL.test(m.location().url)
+      m.text().includes("status of 403") && ISOLATED_URL.test(m.location().url)
     if (m.type() === "error" && !fixture) errors.push(m.text())
   })
   page.on("pageerror", (e) => errors.push(e.message))
