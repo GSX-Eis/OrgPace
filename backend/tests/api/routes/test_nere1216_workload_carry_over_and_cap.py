@@ -405,6 +405,8 @@ def test_carry_over_permissions_conflict_and_preserve_custom_dates(
         f"{url}/capacity/weeks/carry-over/preview", headers=auth["manager"]
     ).json()
     e2_item = next(i for i in plan["items"] if i["employee_id"] == str(e2.id))
+    assert e2_item["before_state"] == "unconfirmed"
+    assert isinstance(e2_item["department_name"], str) and e2_item["department_name"]
     assert (
         client.post(
             f"{url}/capacity/weeks/carry-over",

@@ -185,8 +185,6 @@ def test_scope_and_direct_adjustment(
         (79, "available"),
         (80, "full"),
         (100, "full"),
-        (101, "overloaded"),
-        (200, "overloaded"),
     ]:
         response = client.put(
             f"{url}/capacity/weeks",
@@ -196,6 +194,14 @@ def test_scope_and_direct_adjustment(
         assert response.status_code == 200, response.text
         assert response.json()["data"][0]["confirmed_percent"] == value
         assert response.json()["data"][0]["band"] == band
+    for value in [101, 200]:
+        over_resp = client.put(
+            f"{url}/capacity/weeks",
+            headers=auth["manager"],
+            json=week_body(employees["E02"].id, value),
+        )
+        assert over_resp.status_code == 422
+        assert over_resp.json()["detail"]["code"] == "over_capacity"
     for value in [-1, 201, True, 1.5]:
         assert (
             client.put(
@@ -353,16 +359,27 @@ def test_jira_reference_and_platform_percent(
         row["confirmed_percent"],
         row["band"],
     ) == (2, 0, None, "unconfirmed")
-    client.put(
-        f"{url}/capacity/weeks",
-        headers=auth["manager"],
-        json=week_body(e.id, 110),
+    assert (
+        client.put(
+            f"{url}/capacity/weeks",
+            headers=auth["manager"],
+            json=week_body(e.id, 110),
+        ).status_code
+        == 422
+    )
+    assert (
+        client.put(
+            f"{url}/capacity/weeks",
+            headers=auth["manager"],
+            json=week_body(e.id, 100),
+        ).status_code
+        == 200
     )
     row = client.get(mine, headers=auth["employee"]).json()
     assert (row["jira_task_count"], row["confirmed_percent"], row["band"]) == (
         2,
-        110,
-        "overloaded",
+        100,
+        "full",
     )
     assert client.get(mine, headers=auth["manager"]).json()["jira_task_count"] is None
     listing = client.get(f"{url}/capacity/workloads", headers=auth["manager"]).json()[
@@ -854,3 +871,31 @@ def test_workload_request_names(
         assert result.status_code == 200
         assert result.json() == {"data": [], "count": 0}
     assert client.get(listing, headers=auth["foreign"]).status_code == 404
+
+
+def test_department_scoped_redacted_summaries_zero_leak_nere2693(
+    capacity: tuple, client: TestClient
+) -> None:
+    import json
+
+    url, employees, auth = capacity
+    enable(client, capacity)
+    res = client.get(f"{url}/capacity/workloads", headers=auth["manager"])
+    assert res.status_code == 200, res.text
+    payload = res.json()
+    assert payload["data"] and all(
+        isinstance(row["department_path"], list) for row in payload["data"]
+    )
+    summaries = payload["redacted_department_summaries"]
+    assert summaries and all(s["manager_approval_required"] is True for s in summaries)
+    raw = json.dumps(payload, ensure_ascii=False)
+    redacted_raw = json.dumps(summaries, ensure_ascii=False)
+    vis_ids = {row["employee_id"] for row in payload["data"]}
+    vis_names = {row["employee_name"] for row in payload["data"]}
+    foreign_emps = [e for e in employees.values() if str(e.id) not in vis_ids]
+    assert foreign_emps
+    for emp in foreign_emps:
+        assert str(emp.id) not in raw
+        assert emp.display_name not in redacted_raw
+        if emp.display_name not in vis_names:
+            assert emp.display_name not in raw
