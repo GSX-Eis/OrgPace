@@ -33,5 +33,8 @@
   "loadState_elastic": "Rush quota",
   "loadStateExceeds": "Exceeds this request's allowed limit",
   "loadStateOver": "Over 100%, cannot be saved",
-  "workloadOverRegularBlocked": "Some weeks exceed the 70% regular quota. Confirm the rush quota first, or this request cannot take effect."
+  "workloadOverRegularBlocked": "Some weeks exceed the regular quota limit. Confirm the rush quota first, or this request cannot take effect.",
+  "loadStateOverLimit": "Over available limit, cannot be saved",
+  "workloadOverCapBlocked": "Blocked by exceeding available capacity limit; cannot take effect directly",
+  "workloadOverCapacityGeneric": "This request triggered a weekly workload capacity block and cannot take effect."
 }

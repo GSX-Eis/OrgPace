@@ -161,16 +161,39 @@ export function chainStatusLabel(
   return t(`collabApproval.chain${k}`)
 }
 
+const isAbsOver100 = (x: PatchLoadImpactOut) =>
+  !x.is_redacted && typeof x.after_percent === "number" && x.after_percent > 100
+const isHardOver = (x: PatchLoadImpactOut) =>
+  Boolean(x.exceeds_hard_cap || x.load_state === "over_limit")
+
+export function overCapacityKey(
+  impacts: readonly PatchLoadImpactOut[],
+  overCode: boolean,
+): string | null {
+  const k = impacts.some(isAbsOver100)
+    ? "workloadOver100Blocked"
+    : impacts.some(isHardOver)
+      ? "workloadOverCapBlocked"
+      : impacts.some((x) => x.exceeds_effective_cap)
+        ? "workloadOverRegularBlocked"
+        : overCode
+          ? "workloadOverCapacityGeneric"
+          : null
+  return k && `collabApproval.${k}`
+}
+
 export function loadImpactLine(
   x: PatchLoadImpactOut,
   t: (k: string, p?: Record<string, unknown>) => string,
 ): string {
   const state = t(
-    x.exceeds_hard_cap || x.load_state === "over_limit"
+    isAbsOver100(x)
       ? "collabApproval.loadStateOver"
-      : x.exceeds_effective_cap
-        ? "collabApproval.loadStateExceeds"
-        : `collabApproval.loadState_${x.load_state ?? "unconfirmed"}`,
+      : isHardOver(x)
+        ? "collabApproval.loadStateOverLimit"
+        : x.exceeds_effective_cap
+          ? "collabApproval.loadStateExceeds"
+          : `collabApproval.loadState_${x.load_state ?? "unconfirmed"}`,
   )
   const pct = (n?: number | null) => (n == null ? "—" : `${n}%`)
   return x.is_redacted
@@ -575,12 +598,9 @@ export function CollabApprovalPanel({
         })),
     ]
     const impacts = p.load_impact ?? []
-    const hardOver = impacts.some(
-      (x) => x.exceeds_hard_cap || x.load_state === "over_limit",
-    )
-    const effOver = !hardOver && impacts.some((x) => x.exceeds_effective_cap)
-    const overCode = Boolean(
-      p.fail_reason?.split(",").includes("over_capacity"),
+    const overKey = overCapacityKey(
+      impacts,
+      Boolean(p.fail_reason?.split(",").includes("over_capacity")),
     )
     const displacedList = (p.displaced_projects ?? []).map((dp) =>
       sanitizeDisplacedProject(dp, redactedCrossDept),
@@ -647,16 +667,12 @@ export function CollabApprovalPanel({
             )}
           </div>
         )}
-        {(hardOver || effOver || (overCode && !impacts.length)) && (
+        {overKey && (
           <p
             data-testid={`approval-over-capacity-${p.id}`}
             className={`${dangerBox} font-medium text-destructive`}
           >
-            {t(
-              effOver
-                ? "collabApproval.workloadOverRegularBlocked"
-                : "collabApproval.workloadOver100Blocked",
-            )}
+            {t(overKey)}
           </p>
         )}
         {impacts.length > 0 && (

@@ -33,5 +33,8 @@
   "loadState_elastic": "赶工额度",
   "loadStateExceeds": "超出本单可用上限",
   "loadStateOver": "超过 100%，不可保存",
-  "workloadOverRegularBlocked": "存在超出 70% 常规配额的周负荷，需先确认赶工额度，否则无法生效"
+  "workloadOverRegularBlocked": "存在超出常规配额上限的周负荷，需先确认赶工额度，否则无法生效",
+  "loadStateOverLimit": "超出个人可用上限，不可保存",
+  "workloadOverCapBlocked": "存在超出个人可用上限的超负荷阻断，无法直接生效",
+  "workloadOverCapacityGeneric": "该申请触发了周负荷超限阻断，无法直接生效"
 }

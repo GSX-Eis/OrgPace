@@ -52,8 +52,8 @@ const btns = (t) => { const out = []; const w = (n) => { if (!n || typeof n !== 
 const btn = (...labels) => btns(render()).find((b) => labels.includes(b.props.children));
 const h1 = renderToStaticMarkup(render());
 equal(h1.includes("<details"), false);
-for (const s of ["账单结算 v2", "关键路径", "预计延误 5 个工作日", "缺少项目负责人（周总）审批", "approval-over-capacity-p-crit", "approval-chain-p-crit", "项目负责人：待审批", "管辖经理：未达成", "项目负责人：已同意", "管辖经理（李工）：待审批", "本人确认（李工）：待确认", "管辖经理（王工）：待审批", "65% → 85%（赶工额度）", "95% → 100%（赶工额度）", "95% → 105%（超过 100%，不可保存）", "其他部门员工 · 2027-01-11 起一周：超过 100%，不可保存", "65% → 85%（超出本单可用上限）", "approval-over-capacity-p-eff", "超出 70% 常规配额", "approval-over-capacity-p-load", "推荐安全替代方案", "王工", "变更操作明细", "接口联调"]) equal(h1.includes(s), true, "missing: " + s);
-equal(h1.split("存在超过 100% 超负荷阻断").length - 1, 2); equal(h1.split("存在超出 70% 常规配额").length - 1, 1);
+for (const s of ["账单结算 v2", "关键路径", "预计延误 5 个工作日", "缺少项目负责人（周总）审批", "approval-over-capacity-p-crit", "approval-chain-p-crit", "项目负责人：待审批", "管辖经理：未达成", "项目负责人：已同意", "管辖经理（李工）：待审批", "本人确认（李工）：待确认", "管辖经理（王工）：待审批", "65% → 85%（赶工额度）", "95% → 100%（赶工额度）", "95% → 105%（超过 100%，不可保存）", "其他部门员工 · 2027-01-11 起一周：超出个人可用上限，不可保存", "65% → 85%（超出本单可用上限）", "approval-over-capacity-p-eff", "approval-over-capacity-p-load", "推荐安全替代方案", "王工", "变更操作明细", "接口联调"]) equal(h1.includes(s), true, "missing: " + s);
+for (const [txt, n] of [["存在超过 100% 超负荷阻断", 1], ["存在超出常规配额上限", 1], ["该申请触发了周负荷超限阻断", 1]]) equal(h1.split(txt).length - 1, n, txt);
 for (const s of ["SecretCrossName", "SecretOwnerName", "SecretCrossEmp", "SecretAltEmp", "SecretLoadName", "auto-execute", "自动执行"]) equal(h1.includes(s), false, "leaked: " + s);
 equal(btns(render()).filter((b) => b.props.children === "撤回").length, 1);
 const approve = btn("同意");
@@ -73,7 +73,14 @@ btn("同意").props.onClick();
 equal(decideCalls[1].headers["Idempotency-Key"], decideCalls[2].headers["Idempotency-Key"]);
 resolveDecide(); await wait();
 btn("撤回").props.onClick();
-equal(withdrawCalls.length, 1); equal(withdrawCalls[0].path.patch_id, "p-mine"); process.exit(0);`
+equal(withdrawCalls.length, 1); equal(withdrawCalls[0].path.patch_id, "p-mine");
+const probe = { ...base, id: "p-probe", status: "failed", fail_reason: "insufficient_data,over_capacity" }, wk = { employee_name: "员工甲", week_start: "2026-12-21" };
+const verify = (fields, text) => { patches.splice(0, patches.length, { ...probe, ...fields }); const html = renderToStaticMarkup(render()); equal(html.includes("approval-over-capacity-p-probe"), true); equal(html.includes(text), true, text); equal(html.includes("超过 100%"), false); equal(html.includes("超出 70%"), false); };
+verify({ load_impact: [] }, "该申请触发了周负荷超限阻断");
+verify({ load_impact: [{ ...wk, before_percent: 50, after_percent: 65, regular_cap: 70, elastic_cap: 100, load_state: "regular" }] }, "该申请触发了周负荷超限阻断");
+verify({ status: "pending", fail_reason: null, allow_elastic: true, load_impact: [{ ...wk, before_percent: 65, after_percent: 85, regular_cap: 70, elastic_cap: 80, load_state: "over_limit", exceeds_effective_cap: true, exceeds_hard_cap: true }] }, "存在超出个人可用上限的超负荷阻断");
+verify({ status: "pending", fail_reason: null, allow_elastic: false, load_impact: [{ ...wk, before_percent: 55, after_percent: 65, regular_cap: 60, elastic_cap: 100, load_state: "elastic", exceeds_effective_cap: true }] }, "存在超出常规配额上限");
+process.exit(0);`
     const run = spawnSync("bun", ["-e", script], {
       cwd: frontendDir,
       encoding: "utf8",
