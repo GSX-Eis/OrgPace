@@ -10,6 +10,19 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { formatDaysPerWeek } from "./planCanvasHelpers"
 
+/** A critical-path project still lacks its goal_owner approval: confirming is hard-locked. */
+const missingOwnerProjects = (card: PlanChangeCard | PlanCompareCard) =>
+  card.type === "plan_change_card"
+    ? (card.displaced_projects ?? []).filter(
+        (d) =>
+          (d.is_critical_path || (d.delay_workdays ?? 0) > 0) &&
+          d.goal_owner_approval_missing !== false,
+      )
+    : []
+export const isCriticalMissingOwner = (
+  card: PlanChangeCard | PlanCompareCard,
+) => missingOwnerProjects(card).length > 0
+
 export function PlanChangeDiffCard({
   card,
   busy = false,
@@ -38,6 +51,7 @@ export function PlanChangeDiffCard({
   )
   const [useElastic, setUseElastic] = useState(false)
   const pending = card.status === "pending" && Boolean(onConfirm)
+  const ownerLocked = isCriticalMissingOwner(card)
 
   const OPT_KEYS = {
     fastest: "collab.planCanvas.sideChatQuickFastest",
@@ -223,13 +237,27 @@ export function PlanChangeDiffCard({
         <span>{t("collab.planCanvas.diffElasticCheckbox")}</span>
       </label>
     ) : null
+  const lockNode =
+    pending && ownerLocked && card.type === "plan_change_card" ? (
+      <p
+        role="alert"
+        data-testid={`plan-diff-owner-lock-${card.card_id}`}
+        className="rounded border border-red-300 bg-red-50 p-1.5 text-[11px] font-medium text-red-800"
+      >
+        {t("collab.planCanvas.diffOwnerLock", {
+          projects: missingOwnerProjects(card)
+            .map((d) => d.project_name)
+            .join("、"),
+        })}
+      </p>
+    ) : null
   const footerNode = pending && (
     <div className="flex flex-wrap items-center gap-1.5 pt-1">
       <Button
         type="button"
         size="sm"
         className="h-7 px-2.5 text-xs"
-        disabled={busy}
+        disabled={busy || ownerLocked}
         data-testid={`plan-${isDiffCard ? "diff" : "compare"}-confirm-${card.card_id}`}
         onClick={() =>
           onConfirm?.(isDiffCard ? undefined : selectedKey, useElastic)
@@ -332,6 +360,7 @@ export function PlanChangeDiffCard({
           </p>
         )}
         {statusNode}
+        {lockNode}
         {elasticNode}
         {footerNode}
       </section>

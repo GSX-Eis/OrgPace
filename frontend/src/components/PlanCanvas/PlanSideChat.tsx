@@ -25,7 +25,10 @@ import {
   collabKeys,
 } from "@/components/Collab/collabShared"
 import { Button } from "@/components/ui/button"
-import { PlanChangeDiffCard } from "./PlanChangeDiffCard"
+import {
+  isCriticalMissingOwner,
+  PlanChangeDiffCard,
+} from "./PlanChangeDiffCard"
 
 type ChatEntry = Pick<SessionMessage, "role" | "payload"> &
   Partial<Pick<SessionMessage, "created_at">>
@@ -36,8 +39,11 @@ const QUICK_COMPARE = [
   { key: "mentoring", i18n: "collab.planCanvas.sideChatQuickMentoring" },
 ] as const
 
-const msgKey = (orgId: string, scopeId: string, sid: string) =>
+export const msgKey = (orgId: string, scopeId: string, sid: string) =>
   ["plan-side-chat-messages", orgId, scopeId, sid] as const
+export const sessionKey = (orgId: string, scopeId: string) =>
+  ["plan-side-chat-session", orgId, scopeId] as const
+export const OVERVIEW_SCOPE = "schedule-overview"
 
 export function PlanSideChat({
   orgId,
@@ -73,11 +79,11 @@ export function PlanSideChat({
   >(new Map())
   const isOverview = !goalId || !detail
   const isWatch = !isOverview && detail.status === "active"
-  const scopeId = goalId ?? "schedule-overview"
+  const scopeId = goalId ?? OVERVIEW_SCOPE
   const storageKey = `plan-side:${orgId}:${scopeId}`
 
   const sessionQ = useQuery({
-    queryKey: ["plan-side-chat-session", orgId, scopeId] as const,
+    queryKey: sessionKey(orgId, scopeId),
     queryFn: async () => {
       const s = (
         await BotService.createSession({
@@ -686,6 +692,7 @@ export function PlanSideChat({
                       )}
                       onConfirm={(opt, allowElastic) =>
                         m.card_id &&
+                        !isCriticalMissingOwner(m) &&
                         applyMut.mutate({
                           cardId: m.card_id,
                           action: "confirm",

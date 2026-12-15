@@ -679,6 +679,10 @@ const loadData = {
 const draftCard = { card_id: "card-group", title: "跨项目联动方案", goal_title: "采购试点", is_group: true, submittable: true, members: [{ goal_id: "g1", goal_title: "采购试点", note: "后端改期" }] };
 const auditRec = { id: "11111111-1111-1111-1111-111111111111", event_action: "collab.dispatch_adopted", action: "collab_dispatch_adopted", trigger: "wake_downstream", actor: "A", timestamp: "2026-12-13T00:00:00Z", mode: "suggest", affected_projects: [{ project_id: "g1", title: "采购试点" }], affected_people: [] };
 const patchItem = { id: "p-no-goal", goal_id: "g1", patch_kind: "propose", status: "pending", proposer_user_id: "u2", ops: [], approvals: [] };
+let draftPreviewData = { committable: true, is_feasible: true, hard_findings: [], soft_risks: [], verdict: "feasible", feasibility: { withheld: false }, displaced_projects: [], safe_alternatives: [] };
+let pendingPatchesData = [patchItem];
+let altPreviewData = { committable: true, is_feasible: true, load_impact: [{ employee_id: "e-safe", employee_name: "陈安", week_start: "2026-12-21", before_percent: 20, after_percent: 60, load_state: "regular" }] };
+let altReq = null;
 mock.module("@tanstack/react-query", () => ({
   ...RQ,
   useQueryClient: () => ({ invalidateQueries: async (arg) => invalidations.push(arg?.queryKey ?? []), setQueryData: (_k, u) => { sideMessages = typeof u === "function" ? u(sideMessages) : u; } }),
@@ -690,9 +694,10 @@ mock.module("@tanstack/react-query", () => ({
     if (k[2] === "schedule-overview") return { isPending: false, isError: false, data: schedData, refetch: async () => {} };
     if (k[2] === "workload-overview") return { isPending: false, isError: false, data: loadData, refetch: async () => {} };
     if (k[2] === "draft-card") return { isPending: false, isError: false, data: draftCard };
-    if (k[2] === "draft-preview") return { isPending: false, isError: false, data: { committable: true, is_feasible: true, hard_findings: [], soft_risks: [], verdict: "feasible", feasibility: { withheld: false } } };
+    if (k[2] === "draft-preview") return { isPending: false, isError: false, data: draftPreviewData };
     if (k[2] === "dispatch-audit" || k[2] === "dispatch-audits") return { isPending: false, isError: false, data: { items: [auditRec], count: 1 } };
-    if (k[2] === "patches") return { isPending: false, isError: false, isSuccess: true, data: [patchItem] };
+    if (k[2] === "patches") return { isPending: false, isError: false, isSuccess: true, data: pendingPatchesData };
+    if (k[2] === "alt-preview") { altReq = k[4]; return { isPending: false, isError: false, data: altPreviewData }; }
     if (k[2] === "patch") return { isPending: false, isError: false, data: patchItem };
     if (k[0] === "capabilities") return { isPending: false, isError: false, data: { schema_version: { id: "v1", version: 1, levels: ["L1", "L2"] }, data: [{ id: "cap1", code: "BE-01", name: "Go 服务开发", category: "后端工程", description: "高并发服务", rubric: {}, employee_count: 3 }] } };
     if (k[0] === "capacity" && k[1] === "o1" && k[2] === "me") return { isPending: false, isError: false, data: sidebarWeek ? { weeks: [sidebarWeek] } : undefined };
@@ -707,6 +712,14 @@ mock.module("@/hooks/useSetup", () => ({ useSetup: () => ({ data: { all_mileston
 mock.module("@/hooks/useInbox", () => ({ useInbox: () => ({ data: { unread_count: sidebarUnread } }) }));
 mock.module("@/hooks/usePendingApprovals", () => ({ usePendingApprovals: () => ({ capacity: { data: { enabled: true } }, totalCount: 0 }) }));
 mock.module("@/hooks/useAssistantWorkspace", () => ({ useAssistantWorkspace: () => ({ searchMode: undefined }) }));
+mock.module("@/components/ui/dialog", () => ({
+  Dialog: (p) => p.open ? R.createElement("div", { "data-dialog-open": "true" }, p.children) : null,
+  DialogContent: (p) => R.createElement("div", p, p.children),
+  DialogHeader: (p) => R.createElement("div", p, p.children),
+  DialogTitle: (p) => R.createElement("h3", p, p.children),
+  DialogDescription: (p) => R.createElement("p", p, p.children),
+  DialogFooter: (p) => R.createElement("div", p, p.children),
+}));
 mock.module("@/components/Common/WorkbenchPrimitives", () => ({
   HelpTip: () => null,
   WorkspacePage: (p) => R.createElement("div", p, p.children),
@@ -718,8 +731,8 @@ const [{ ScheduleOverview }, { useWorkspaceNavigation }] = await Promise.all([".
 const walk = (n, fn) => { if (n && typeof n === "object") { if (Array.isArray(n)) n.forEach((c) => walk(c, fn)); else { fn(n); walk(n.props?.children, fn); } } }, byId = (n, id) => { let r = null; walk(n, (e) => { if (!r && e.props?.["data-testid"] === id) r = e; }); return r; }, expandAll = (n, path = "ov") => { if (!n || typeof n !== "object") return n; if (Array.isArray(n)) return n.map((c, i) => expandAll(c, path + "[" + i + "]")); if (typeof n.type === "function") { const fk = path + ":" + (n.type.name || "f"); const prev = curKey; curKey = fk; const f = getF(fk); f.si = 0; f.ri = 0; const out = n.type(n.props); curKey = prev; return expandAll(out, fk); } return n.props?.children !== undefined ? { ...n, props: { ...n.props, children: expandAll(n.props.children, path) } } : n; };
 const renderOv = (extra = {}) => { curKey = "ov-root"; const f = getF(curKey); f.si = 0; f.ri = 0; return expandAll(ScheduleOverview({ orgId: "o1", onSearchChange: () => {}, onNavigateCommandCenter: (d) => calls.nav.push(d), ...extra })); };
 const tree = renderOv(), html = renderToStaticMarkup(tree);
-equal(["排期总览", "阶段Done", "阶段卡住", "60%", "85%", "100%", "忙闲未知", "「忙闲未知」不算有空", "其他部门成员（细节已隐藏）", "AI 帮你看", "看改动", "SecretProject"].every((s, idx) => idx < 11 ? html.includes(s) : !html.includes(s)), true);
-equal(html.includes('data-load-state="unknown"') && !html.includes("bg-emerald-100 text-muted-foreground"), true);
+equal(["排期总览", "阶段Done", "阶段卡住", "60%", "85%", "100%", "未确认", "「忙闲未知」不算有空", "其他部门员工（细节已隐藏）", "AI 帮你看", "看改动", "SecretProject"].every((s, idx) => idx < 11 ? html.includes(s) : !html.includes(s)), true);
+equal(html.includes('data-load-state="unconfirmed"') && !html.includes('data-load-state="full"'), true);
 let stageBtn = null; walk(byId(tree, "schedule-project-timeline"), (e) => { if (!stageBtn && e.type === "button" && e.props?.["data-stage-status"]) stageBtn = e; });
 stageBtn.props.onClick();
 equal(calls.nav.at(-1)?.params?.goalId, "g1");
@@ -727,19 +740,180 @@ await byId(tree, "schedule-conflict-preview").props.onClick();
 equal(calls.sess.at(-1)?.query?.goal_id, "g1");
 equal(calls.preview.at(-1)?.body?.action, "shift_week");
 
-// Fixed 70%/100% heatmap thresholds even when capacity caps narrow
+// NERE-2695 #1: strict 100% (elastic) vs >100% (over_limit) + 3-level dept grouping & collapse
 for (const [load, regular, elastic, expected] of [
+  [65, 60, 100, "regular"],
   [71, 70, 100, "elastic"],
-  [85, 70, 100, "elastic"],
-  [99, 70, 100, "elastic"],
-  [65, 60, 100, "normal"],
-  [85, 70, 80, "elastic"],
+  [100, 70, 100, "elastic"],
+  [105, 70, 100, "over_limit"],
 ]) {
-  Object.assign(loadData.person_weeks[3], { total_load_percent: load, regular_cap_percent: regular, elastic_cap_percent: elastic, is_overloaded: true });
+  Object.assign(loadData.person_weeks[3], { total_load_percent: load, regular_cap_percent: regular, elastic_cap_percent: elastic, is_overloaded: load > 100 });
   const markup = renderToStaticMarkup(renderOv());
-  const cell = markup.match(new RegExp('data-load-state="([^"]+)"[^>]*>' + load + "%"));
-  equal(cell?.[1], expected);
+  const cell = markup.match(new RegExp('data-load-state="([^"]+)"[\\\\s\\\\S]{0,700}?>' + load + "%<"));
+  equal(cell?.[1], expected, "load " + load);
 }
+// NERE-2695 B1: a confirmed 100% stays elastic even when the backend enum judged it against a lower personal cap
+for (const [pct, cap, expected] of [[100, 80, "elastic"], [105, 100, "over_limit"]]) {
+  Object.assign(loadData.person_weeks[3], { total_load_percent: pct, elastic_cap_percent: cap, is_overloaded: true, load_state: "over_limit" });
+  const m = renderToStaticMarkup(renderOv()).match(new RegExp('data-load-state="([^"]+)"[\\\\s\\\\S]{0,700}?>' + pct + "%<"));
+  equal(m?.[1], expected, "B1 " + pct);
+}
+delete loadData.person_weeks[3].load_state;
+// NERE-2695 B2: a forecast-only week is not a hold; real hold_percent drives the dashed ring, group pill and over-limit click guidance
+Object.assign(loadData.person_weeks[0], { total_load_percent: 80, used_forecast: true, load_state: "unconfirmed" });
+equal(renderToStaticMarkup(renderOv()).includes("预占 1"), false);
+Object.assign(loadData.person_weeks[0], { total_load_percent: 80, used_forecast: false, hold_percent: 20 });
+delete loadData.person_weeks[0].load_state;
+const holdHtml = renderToStaticMarkup(renderOv());
+equal(holdHtml.includes("预占 1") && holdHtml.includes('stroke-dasharray="4 2"'), true);
+Object.assign(loadData.person_weeks[0], { total_load_percent: 60, hold_percent: 0 });
+Object.assign(loadData.person_weeks[3], { total_load_percent: 105, is_overloaded: true });
+equal(byId(renderOv(), "schedule-cell-p4-2026-12-21").props.disabled, false);
+byId(renderOv(), "schedule-cell-p4-2026-12-21").props.onClick();
+const overDlg = renderToStaticMarkup(renderOv());
+equal(overDlg.includes("schedule-over-limit-dialog") && overDlg.includes("周超负荷，不可保存") && overDlg.includes("发起跨部门借调"), true);
+Object.assign(loadData.person_weeks[3], { total_load_percent: 100 });
+equal(byId(renderOv(), "schedule-cell-p4-2026-12-21").props.disabled, true);
+Object.assign(loadData.person_weeks[3], { total_load_percent: 85, is_overloaded: false });
+loadData.person_department_paths = { p1: ["研发中心", "研发一部"], p2: ["研发中心", "研发二部"], p3: ["研发中心", "研发二部"], p4: ["研发中心", "研发二部"] };
+loadData.redacted_department_summaries = [{ department_id: "d-qa", department_name: "测试部", department_path: ["质量中心", "测试部"], employee_count: 50, load_min_percent: 40, load_max_percent: 65, available_borrow_count: 4, manager_approval_required: true }];
+const grpTree = renderOv(), grpHtml = renderToStaticMarkup(grpTree);
+equal(grpHtml.includes("研发中心 › 研发二部") && grpHtml.includes("区间 40%–65%") && grpHtml.includes("可借调 4 人") && !grpHtml.includes("SecretExternalPerson"), true);
+byId(grpTree, "schedule-borrow-btn-d-qa").props.onClick();
+equal(renderToStaticMarkup(renderOv()).includes("manager_of_person") && renderToStaticMarkup(renderOv()).includes("self_consent"), true);
+// NERE-2695 #2: S5 critical path hard-lock banner & modal (no <details>, hard-locked disabled, 0 auto-execute)
+pendingPatchesData = [{ ...patchItem, displaced_projects: [{ goal_id: "g-crit", project_name: "账单结算 v2", is_critical_path: true, delay_workdays: 5, goal_owner_name: "周总", goal_owner_approval_missing: true, affected_employee_names: ["郑岚"] }], safe_alternatives: [{ kind: "visible_employee", employee_id: "e-safe", employee_name: "陈安", available_percent: 40, delay_workdays: 0 }] }];
+const s5Tree = renderOv(), s5Html = renderToStaticMarkup(s5Tree);
+equal(Boolean(byId(s5Tree, "schedule-critical-path-banner")) && s5Html.includes("账单结算 v2") && s5Html.includes("5 个工作日") && Boolean(byId(s5Tree, "schedule-critical-path-badge-p2")), true);
+byId(s5Tree, "schedule-critical-path-open-btn").props.onClick();
+const s5ModalTree = renderOv(), s5ModalHtml = renderToStaticMarkup(s5ModalTree);
+equal(byId(s5ModalTree, "schedule-critical-hard-lock-btn").props.disabled, true);
+equal(s5ModalHtml.includes("陈安") && s5ModalHtml.includes("保持原状") && !s5ModalHtml.includes("<details") && !/auto-execute/i.test(s5ModalHtml), true);
+pendingPatchesData = [patchItem];
+// NERE-2695 B5: drafts feed the same S5 banner and each project keeps its own people, delay and owner approval
+const mkD = (id, name, days, owner, missing, emp) => ({ goal_id: id, project_name: name, is_critical_path: true, delay_workdays: days, goal_owner_name: owner, goal_owner_approval_missing: missing, affected_employee_names: [emp] });
+const dA = mkD("g-a", "项目甲", 1, "甲负责人", false, "程野"), dB = mkD("g-b", "项目乙", 5, "乙负责人", true, "郑岚");
+draftPreviewData = { ...draftPreviewData, displaced_projects: [dB] };
+const b5Draft = renderOv({ draftCardId: "card-group" });
+pendingPatchesData = [{ ...patchItem, displaced_projects: [dA, dB] }];
+const b5Banner = renderToStaticMarkup(byId(renderOv(), "schedule-critical-path-banner"));
+deepEqual([!!byId(b5Draft, "schedule-critical-path-banner"), !!byId(b5Draft, "schedule-critical-path-badge-p2"), b5Banner.includes("项目乙"), b5Banner.includes("5 个工作日"), b5Banner.includes("乙负责人"), b5Banner.includes("甲负责人")], [true, true, true, true, true, false]);
+// NERE-2695 B6: a visible alternative previews the original ops with the over-limit person swapped (read-only); a department alternative carries only the department id
+const swapOp = { op: "upsert_commitment", commitment: { commitment_id: "c-hot", person_id: "e-hot", person_name: "郑岚", work_id: "w2", allocation_percent: 20, start_date: "2026-12-21", end_date: "2026-12-25" } };
+const safeAlts = [{ kind: "visible_employee", employee_id: "e-safe", employee_name: "陈安", available_percent: 40 }, { kind: "redacted_department_borrow", department_id: "d-qa", department_name: "测试部", available_borrow_count: 4 }];
+pendingPatchesData = [{ ...patchItem, ops: [swapOp], displaced_projects: [dB], safe_alternatives: safeAlts, load_impact: [{ employee_id: "e-hot", employee_name: "郑岚", week_start: "2026-12-21", exceeds_effective_cap: true }] }];
+byId(renderOv(), "schedule-critical-safe-alt-select-0").props.onClick();
+const altHtml = renderToStaticMarkup(renderOv());
+deepEqual([altReq?.single?.ops[0].commitment.person_id, swapOp.commitment.person_id, altHtml.includes("schedule-critical-alt-preview") && altHtml.includes("20% → 60%"), altHtml.includes("陈安（空闲 40%")], ["e-safe", "e-hot", true, true]);
+equal(byId(renderOv(), "schedule-critical-hard-lock-btn").props.disabled, true);
+byId(renderOv(), "schedule-critical-safe-alt-select-1").props.onClick();
+const borrowNav = calls.nav.at(-1);
+deepEqual([borrowNav?.to, borrowNav?.search?.borrowFrom, borrowNav?.href], ["/plan/schedule", "d-qa", "/plan/schedule?tab=workload&borrowFrom=d-qa"]);
+pendingPatchesData = [patchItem];
+draftPreviewData = { ...draftPreviewData, displaced_projects: [] };
+// NERE-2695 final round. B2: the over-limit borrow entry skips departments with no slots and lets the user pick among the rest
+const prevSums = loadData.redacted_department_summaries;
+Object.assign(loadData.person_weeks[1], { total_load_percent: 105, is_overloaded: true });
+loadData.redacted_department_summaries = [{ department_id: "d-full", department_name: "测试部", available_borrow_count: 0 }];
+equal(byId(renderOv(), "schedule-over-limit-borrow-btn").props.disabled, true);
+loadData.redacted_department_summaries = [{ department_id: "d-full", department_name: "测试部", available_borrow_count: 0 }, { department_id: "d-free", department_name: "数据部", available_borrow_count: 4 }, { department_id: "d-two", department_name: "运维部", available_borrow_count: 2 }];
+byId(renderOv(), "schedule-cell-p2-2026-12-21").props.onClick();
+byId(renderOv(), "schedule-over-limit-borrow-btn").props.onClick();
+const borrowDlg = renderToStaticMarkup(byId(renderOv(), "schedule-borrow-dialog"));
+equal(borrowDlg.includes("发起跨部门借调 · 数据部") && borrowDlg.includes("schedule-borrow-dept-select") && borrowDlg.includes("运维部") && !borrowDlg.includes("测试部"), true);
+loadData.redacted_department_summaries = prevSums;
+Object.assign(loadData.person_weeks[1], { total_load_percent: 100 });
+// B3: redacted same-week rows merge and keep the highest tier, so the lock matches the table
+draftPreviewData = { ...draftPreviewData, load_impact: [{ is_redacted: true, week_start: "2026-12-21", load_state: "regular" }, { is_redacted: true, week_start: "2026-12-21", load_state: "over_limit", exceeds_hard_cap: true }] };
+const redTree = renderOv({ draftCardId: "card-group" });
+equal(renderToStaticMarkup(byId(redTree, "draft-load-impact-table")).includes('data-load-state="over_limit"'), true);
+equal(byId(redTree, "schedule-draft-submit-btn").props.disabled, true);
+draftPreviewData = { ...draftPreviewData, load_impact: [] };
+// B5: a pending card from the shared side-chat cache feeds the banner, and its own confirm is hard-locked until goal_owner approves
+const aiRisk = { goal_id: "g2", project_name: "关键项目", is_critical_path: true, delay_workdays: 5, goal_owner_approval_missing: true, affected_employee_names: ["郑岚"] };
+sideMessages = [{ role: "assistant", payload: { steps: [], messages: [{ type: "plan_change_card", card_id: "ai-replace", goal_id: "g1", title: "调换", status: "pending", diffs: [], displaced_projects: [aiRisk], safe_alternatives: [{ kind: "visible_employee", employee_id: "e-chat", employee_name: "周宁", available_percent: 30 }] }] } }];
+const aiTree = renderOv(), aiBanner = renderToStaticMarkup(byId(aiTree, "schedule-critical-path-banner"));
+equal(aiBanner.includes("关键项目") && aiBanner.includes("5 个工作日"), true);
+equal(byId(aiTree, "plan-diff-confirm-ai-replace").props.disabled, true);
+equal(Boolean(byId(aiTree, "plan-diff-owner-lock-ai-replace")) && Boolean(byId(aiTree, "plan-diff-cancel-ai-replace")), true);
+// B6: a chat-only candidate has no previewable proposal, so there is no switched message
+byId(renderOv(), "schedule-critical-path-open-btn").props.onClick();
+byId(renderOv(), "schedule-critical-safe-alt-select-0").props.onClick();
+const chatAlt = renderToStaticMarkup(renderOv());
+equal(chatAlt.includes("来自对话卡") && !chatAlt.includes("已切换至安全替代方案"), true);
+sideMessages = [];
+// B6: with nothing swappable (req === null) there is no switched message either
+pendingPatchesData = [{ ...patchItem, ops: [{ op: "upsert_commitment", commitment: { commitment_id: "cn", person_id: "p9", work_id: "w2", allocation_percent: 20, start_date: "2026-12-21", end_date: "2026-12-25" } }], displaced_projects: [dB], safe_alternatives: safeAlts, load_impact: [{ employee_id: "p2", week_start: "2026-12-21", exceeds_effective_cap: true }] }];
+byId(renderOv(), "schedule-critical-path-open-btn").props.onClick();
+byId(renderOv(), "schedule-critical-safe-alt-select-0").props.onClick();
+const noSwap = renderToStaticMarkup(renderOv());
+equal(noSwap.includes("没有可替换的超负荷员工分配") && !noSwap.includes("已切换至安全替代方案"), true);
+// B6: draft candidates preview the full linked draft (both members), not a null source
+const riskC = { goal_id: "g3", project_name: "项目丙", is_critical_path: true, delay_workdays: 5, goal_owner_approval_missing: true };
+const altE = { kind: "visible_employee", employee_id: "e-safe", employee_name: "陈安", available_percent: 40 };
+const opW = { op: "upsert_commitment", commitment: { commitment_id: "cw", person_id: "p2", work_id: "w2", allocation_percent: 20, start_date: "2026-12-21", end_date: "2026-12-25" } };
+const prevMembers = draftCard.members;
+draftCard.members = [{ goal_id: "g1", goal_title: "项目甲", ops: [opW] }, { goal_id: "g2", goal_title: "项目乙", ops: [{ op: "remove_commitment", commitment_id: "cx" }] }];
+pendingPatchesData = [patchItem];
+draftPreviewData = { ...draftPreviewData, load_impact: [{ employee_id: "p2", week_start: "2026-12-21", exceeds_effective_cap: true }], displaced_projects: [riskC], safe_alternatives: [altE] };
+const dProps = { draftCardId: "card-group" };
+byId(renderOv(dProps), "schedule-critical-path-open-btn").props.onClick();
+byId(renderOv(dProps), "schedule-critical-safe-alt-select-0").props.onClick();
+renderOv(dProps);
+deepEqual(altReq?.group?.members.map((m) => m.goal_id), ["g1", "g2"]);
+draftCard.members = prevMembers;
+draftPreviewData = { ...draftPreviewData, load_impact: [], displaced_projects: [], safe_alternatives: [] };
+// B6: linked pending patches preview as one group
+const gm = { ...patchItem, patch_group_id: "grp", displaced_projects: [riskC], safe_alternatives: [altE] };
+pendingPatchesData = [{ ...gm, id: "pa", goal_id: "g1", ops: [opW], load_impact: [{ employee_id: "p2", week_start: "2026-12-21", exceeds_effective_cap: true }] }, { ...gm, id: "pb", goal_id: "g2", ops: [{ op: "remove_commitment", commitment_id: "cx" }] }];
+byId(renderOv(), "schedule-critical-path-open-btn").props.onClick();
+byId(renderOv(), "schedule-critical-safe-alt-select-0").props.onClick();
+renderOv();
+deepEqual(altReq?.group?.members.map((m) => m.goal_id), ["g1", "g2"]);
+pendingPatchesData = [patchItem];
+// Final polish. B5: the chat-card warning names only projects that still lack goal_owner approval, the banner keeps every delay
+sideMessages = [{ role: "assistant", payload: { steps: [], messages: [{ type: "plan_change_card", card_id: "mixed-owner", goal_id: "g1", title: "调换", status: "pending", diffs: [], displaced_projects: [{ goal_id: "ga", project_name: "已签的甲项目", delay_workdays: 1, goal_owner_approval_missing: false }, { goal_id: "gb", project_name: "缺签的乙项目", delay_workdays: 5, goal_owner_approval_missing: true }] }] } }];
+const mixTree = renderOv(), mixWarn = renderToStaticMarkup(byId(mixTree, "plan-diff-owner-lock-mixed-owner"));
+equal(!mixWarn.includes("已签的甲项目") && mixWarn.includes("缺签的乙项目") && byId(mixTree, "plan-diff-confirm-mixed-owner").props.disabled === true && renderToStaticMarkup(byId(mixTree, "schedule-critical-path-banner")).includes("已签的甲项目"), true);
+sideMessages = [];
+// B6a: the alternative preview only claims zero impact when it is feasible and leaves no critical-path delay
+const riskE = { goal_id: "g-risk", project_name: "项目乙", is_critical_path: true, delay_workdays: 5, goal_owner_approval_missing: true };
+const opE = { op: "upsert_commitment", commitment: { commitment_id: "c1", person_id: "p2", work_id: "w2", allocation_percent: 20, start_date: "2026-12-21", end_date: "2026-12-25" } };
+const altV = { kind: "visible_employee", employee_id: "e-safe", employee_name: "陈安", available_percent: 40 };
+const impactV = [{ employee_id: "p2", week_start: "2026-12-21", exceeds_effective_cap: true }];
+pendingPatchesData = [{ ...patchItem, ops: [opE], displaced_projects: [riskE], safe_alternatives: [altV], load_impact: impactV }];
+byId(renderOv(), "schedule-critical-path-open-btn").props.onClick();
+byId(renderOv(), "schedule-critical-safe-alt-select-0").props.onClick();
+const altMarkup = () => renderToStaticMarkup(byId(renderOv(), "schedule-critical-alt-preview"));
+const prevAltPv = altPreviewData;
+altPreviewData = { ...prevAltPv, is_feasible: false, committable: true, displaced_projects: [] };
+const altBlocked = altMarkup();
+altPreviewData = { ...prevAltPv, is_feasible: true, committable: true, displaced_projects: [riskE] };
+const altDelayed = altMarkup();
+altPreviewData = { ...prevAltPv, is_feasible: true, committable: true, displaced_projects: [] };
+const altClean = altMarkup();
+deepEqual([altBlocked.includes("暂无法直接发出"), altBlocked.includes("原关键路径零变更"), altDelayed.includes("5 个工作日"), altDelayed.includes("原关键路径零变更"), altClean.includes("原关键路径零变更")], [true, false, true, false, true]);
+deepEqual([altBlocked.includes("可以发出"), altDelayed.includes("可以发出"), altDelayed.includes("5 个工作日"), altDelayed.includes("缺少项目负责人"), altClean.includes("可以发出")], [false, false, true, true, true]);
+equal(byId(renderOv(), "schedule-critical-hard-lock-btn").props.disabled, true);
+altPreviewData = prevAltPv;
+// B6b: a redacted or trimmed pending group never sends a preview request and falls back to the read-only hint
+altReq = "untouched";
+const redOp = { op: "upsert_commitment", commitment: { person_id: "redacted", person_redacted: true } };
+const gr = { ...patchItem, patch_group_id: "grp2", displaced_projects: [riskE], safe_alternatives: [altV] };
+pendingPatchesData = [{ ...gr, id: "ra", goal_id: "g1", ops: [opE], load_impact: impactV }, { ...gr, id: "rb", goal_id: "g2", ops: [redOp] }];
+byId(renderOv(), "schedule-critical-path-open-btn").props.onClick();
+byId(renderOv(), "schedule-critical-safe-alt-select-0").props.onClick();
+const trimmed = renderToStaticMarkup(renderOv());
+equal(altReq === null && trimmed.includes("来自对话卡") && !trimmed.includes("已切换至安全替代方案"), true);
+const fullC = opE.commitment;
+for (const bad of [{ has_redacted_cross_department: true, ops: [opE] }, { ops: [{ op: "upsert_commitment", commitment: { ...fullC, person_redacted: true } }] }, { ops: [{ op: "upsert_commitment", commitment: { ...fullC, source_id: "redacted" } }] }, { ops: [{ op: "upsert_commitment", commitment: { ...fullC, allocation_percent: undefined } }] }, { ops: [] }]) {
+  altReq = "untouched";
+  pendingPatchesData = [{ ...gr, id: "ra", goal_id: "g1", ops: [opE], load_impact: impactV }, { ...gr, id: "rb", goal_id: "g2", ...bad }];
+  byId(renderOv(), "schedule-critical-safe-alt-select-0").props.onClick();
+  renderOv();
+  equal(altReq, null, JSON.stringify(bad));
+}
+pendingPatchesData = [patchItem];
 // Blocker 4 regression: overlapping stages get distinct style.top offsets
 const first = schedData.goal_stages.g1[0];
 schedData.goal_stages.g1 = [first, { ...first, id: "s-overlap" }];
@@ -749,11 +923,35 @@ walk(byId(renderOv(), "schedule-project-timeline"), (e) => {
 });
 equal(offsets.length, 2);
 equal(new Set(offsets).size, 2);
-// Blocker 1 & 2 regressions: group draft drawer submit, audit drawer, and patch drawer without goalId
-const dTree = renderOv({ draftCardId: "card-group" });
-equal(Boolean(byId(dTree, "schedule-draft-drawer")) && renderToStaticMarkup(dTree).includes("跨项目联动方案"), true);
-await byId(dTree, "schedule-draft-submit-btn").props.onClick();
+// Blocker 1 & 2 + NERE-2695 #3: DraftGroupDrawer default-unchecked checkbox, withdraw disclosure, hard-lock block
+const dTree = renderOv({ draftCardId: "card-group" }), dHtml = renderToStaticMarkup(dTree);
+equal(Boolean(byId(dTree, "schedule-draft-drawer")) && dHtml.includes("跨项目联动方案") && dHtml.includes("POST /patches/{id}/withdraw"), true);
+equal(byId(dTree, "draft-confirm-checkbox").props.checked, false);
+equal(byId(dTree, "schedule-draft-submit-btn").props.disabled, true);
+byId(dTree, "draft-confirm-checkbox").props.onChange({ target: { checked: true } });
+const dCheckedTree = renderOv({ draftCardId: "card-group" });
+equal(byId(dCheckedTree, "schedule-draft-submit-btn").props.disabled, false);
+await byId(dCheckedTree, "schedule-draft-submit-btn").props.onClick();
+// NERE-2695 B3: the table shows real per-person before/after from load_impact, including a normal 40% -> 60% with no warnings
+draftPreviewData = { ...draftPreviewData, load_impact: [{ employee_id: "p2", employee_name: "郑岚", week_start: "2026-12-21", before_percent: 40, after_percent: 60, load_state: "regular" }, { employee_id: "p3", employee_name: "吴棠", week_start: "2026-12-21", before_percent: 80, after_percent: 100, load_state: "elastic" }, { is_redacted: true, week_start: "2026-12-21", load_state: "regular" }] };
+const liHtml = renderToStaticMarkup(byId(renderOv({ draftCardId: "card-group" }), "draft-load-impact-table"));
+equal(["40% → 60%", "80% → 100%", "郑岚", "吴棠", 'data-load-state="elastic"'].every((x) => liHtml.includes(x)) && !liHtml.includes("未检测到") && !liHtml.includes("undefined"), true);
+draftPreviewData = { ...draftPreviewData, load_impact: [] };
+// NERE-2695 B4: confirmation is bound to the previewed fingerprint
+const prevDraftPreview = draftPreviewData;
+draftPreviewData = { ...draftPreviewData, graph_fingerprint: "fp-1" };
+byId(renderOv({ draftCardId: "card-group" }), "draft-confirm-checkbox").props.onChange({ target: { checked: true } });
+equal(byId(renderOv({ draftCardId: "card-group" }), "draft-confirm-checkbox").props.checked, true);
+draftPreviewData = { ...draftPreviewData, graph_fingerprint: "fp-2", soft_risks: [{ code: "elastic_quota_used", person_id: "p2", week_start: "2026-12-21", message: "Elastic", details: { total_load: 85, regular_cap: 70, elastic_cap: 100 } }] };
+const dStaleTree = renderOv({ draftCardId: "card-group" });
+equal(byId(dStaleTree, "draft-confirm-checkbox").props.checked, false);
+equal(byId(dStaleTree, "schedule-draft-submit-btn").props.disabled, true);
+draftPreviewData = prevDraftPreview;
 equal(calls.submitDraft.includes("card-group"), true);
+draftPreviewData = { ...draftPreviewData, hard_findings: [{ code: "over_capacity", severity: "error", message: "over 100%", person_id: "p2", week_start: "2026-12-21", details: { person_name: "郑岚", before_percent: 80, after_percent: 110, load_state: "over_limit" } }], displaced_projects: [{ goal_id: "g-crit", project_name: "账单结算 v2", is_critical_path: true, delay_workdays: 5, goal_owner_name: "周总", goal_owner_approval_missing: true }] };
+const dBlkTree = renderOv({ draftCardId: "card-group" });
+equal(byId(dBlkTree, "schedule-draft-submit-btn").props.disabled, true);
+equal(Boolean(byId(dBlkTree, "draft-critical-path-card")) && renderToStaticMarkup(dBlkTree).includes("80% → 110%"), true);
 const aTree = renderOv({ highlightedAuditId: auditRec.id });
 equal(Boolean(byId(aTree, "schedule-audit-drawer")) && renderToStaticMarkup(aTree).includes("采用 AI 建议的调整"), true);
 const pTree = renderOv({ activeTab: "approvals", selectedPatchId: "p-no-goal" });
@@ -821,8 +1019,8 @@ for (const tabVal of [undefined, "dictionary"]) {
 equal(renderToStaticMarkup(R.createElement(AdminPermissionBoundary)).includes("企业管理空间 · 低频配置"), true);
 roles = ["org_admin"]; pathname = "/plan"; search = {};
 
-const badZh = ["泳道", "关键路径", "临界虚线", "调度指挥台", "目标与协作", "基线承诺", "软预占", "提交门", "待确认补丁", "脱敏", "瓶颈识别", "能力缺口", "变更集", "北极星", "战略视角", "人周"];
-const badEn = ["swimlane", "critical path", "command center", "baseline commitment", "soft reservation", "commit gate", "redacted", "bottleneck", "capability gap", "changeset", "north star"];
+const badZh = ["泳道", "临界虚线", "调度指挥台", "目标与协作", "基线承诺", "软预占", "提交门", "待确认补丁", "脱敏", "瓶颈识别", "能力缺口", "变更集", "北极星", "战略视角", "人周"];
+const badEn = ["swimlane", "command center", "baseline commitment", "soft reservation", "commit gate", "redacted", "bottleneck", "capability gap", "changeset", "north star"];
 const walkV = (o) => typeof o === "string" ? [o] : Array.isArray(o) ? o.flatMap(walkV) : o && typeof o === "object" ? Object.values(o).flatMap(walkV) : [];
 for (const ns of ["collab", "common", "inbox", "bot", "audit"]) {
   const zhV = walkV(JSON.parse(fs.readFileSync(path.join("./src/i18n/locales/zh-CN", ns + ".json"), "utf8"))).join("\\n");

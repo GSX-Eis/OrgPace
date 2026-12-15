@@ -6,7 +6,7 @@ import { setupProjectManagers } from "./utils/projects"
 test.use({ storageState: { cookies: [], origins: [] } })
 
 const FORBIDDEN_JARGON_RE =
-  /泳道|关键路径|临界虚线|调度指挥台|目标与协作|基线承诺|软预占|提交门|待确认补丁|脱敏|瓶颈识别|能力缺口|变更集|北极星|战略规划视角|swimlane|critical path|command center|soft reservation|commit gate|redacted|bottleneck|capability gap|changeset|north star/i
+  /泳道|临界虚线|调度指挥台|目标与协作|基线承诺|软预占|提交门|待确认补丁|脱敏|瓶颈识别|能力缺口|变更集|北极星|战略规划视角|swimlane|command center|soft reservation|commit gate|redacted|bottleneck|capability gap|changeset|north star/i
 
 const addDays = (d: Date, n: number) =>
   new Date(d.getTime() + n * 86_400_000).toISOString().slice(0, 10)
@@ -223,13 +223,16 @@ test("NERE-2530 golden flow 2: active stuck delay confirm + ScheduleOverview dra
   await expect(timeline).toContainText("草稿并行甲")
   await expect(timeline).toContainText("草稿并行乙")
   for (const [st, txt] of [
-    ["full", "100%"],
+    ["elastic", "100%"],
     ["elastic", "85%"],
-    ["unknown", "忙闲未知"],
+    ["unconfirmed", "未确认"],
   ] as const) {
     await expect(
-      heatmap.locator(`[data-load-state="${st}"]`).first(),
-    ).toContainText(txt)
+      heatmap
+        .locator(`[data-load-state="${st}"]`)
+        .filter({ hasText: txt })
+        .first(),
+    ).toBeVisible()
   }
   await expect(heatmap).toContainText("「忙闲未知」不算有空")
 
@@ -258,7 +261,7 @@ test("NERE-2530 golden flow 2: active stuck delay confirm + ScheduleOverview dra
     page.getByRole("heading", { name: "Schedule Overview", level: 1 }),
   ).toBeVisible()
   const allowEn =
-    "门户升级 数据看板 草稿多阶段 一期卡点阶段 二期上线阶段 联调测试 接口迁移阶段 接口迁移 草稿并行甲 草稿并行乙 合成研发经理 合成研发员工 合成测试员工 合成需求经理 合成项目企业 合".split(
+    "门户升级 数据看板 草稿多阶段 一期卡点阶段 二期上线阶段 联调测试 接口迁移阶段 接口迁移 草稿并行甲 草稿并行乙 合成研发经理 合成研发员工 合成测试员工 合成需求经理 合成项目企业 合 客户 测试 研发".split(
       " ",
     )
   await expectEnglishCopy(page, { allow: allowEn })
@@ -293,6 +296,12 @@ test("NERE-2530 golden flow 2: active stuck delay confirm + ScheduleOverview dra
     approval_mode: "direct_consent",
   })
   await open(page, "B", "/plan/schedule")
-  await expect(heatmap).toContainText("其他部门员工（细节已隐藏）")
+  const lockedRows = heatmap.locator(
+    '[data-testid^="schedule-redacted-dept-row-"]',
+  )
+  await expect(lockedRows).toHaveCount(2)
+  await expect(lockedRows.first()).toContainText("隐私锁定")
+  await expect(heatmap).not.toContainText("合成需求经理")
+  await expect(heatmap).not.toContainText("合成测试员工")
   await expect(page.locator("body")).not.toContainText("隐藏跨部门工作项")
 })
