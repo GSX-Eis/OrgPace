@@ -274,30 +274,40 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
     .getByLabel("结束周", { exact: true })
     .fill(nextWeek.toISOString().slice(0, 10))
   await page.getByLabel("其他工作占比（%）").fill("110")
-  await page.getByRole("button", { name: "确认设置", exact: true }).click()
+  const [overRes] = await Promise.all([
+    page.waitForResponse(
+      (res) =>
+        res.url().includes("/capacity/weeks") &&
+        res.request().method() === "PUT",
+    ),
+    page.getByRole("button", { name: "确认设置", exact: true }).click(),
+  ])
+  expect(overRes.status()).toBe(422)
   const row = chart.getByRole("row").filter({ hasText: "合成员工" })
-  await expect(row).toContainText("110%")
-  await expect(row.getByText("110% / 100%", { exact: true })).toHaveCount(2)
-  await row
-    .getByRole("button", { name: /110% \/ 100%，超负荷，查看负荷明细/ })
-    .first()
-    .click()
+  await expect(row).toContainText("85%")
+  await expect(row).not.toContainText("110%")
+  await page.getByLabel("其他工作占比（%）").fill("95")
+  await page.getByRole("button", { name: "确认设置", exact: true }).click()
+  await expect(row).toContainText("95%")
+  await expect(row.getByText("95% / 100%", { exact: true })).toHaveCount(2)
+  const cell95 = row.getByRole("button", {
+    name: /95% \/ 100%，.*查看负荷明细/,
+  })
+  await cell95.first().click()
   const details = page.getByRole("dialog", { name: "负荷明细 · 合成员工" })
   await expect(details).toContainText("平台外工作")
-  await expect(details).toContainText("110%")
+  await expect(details).toContainText("95%")
   await expect(
     details.getByRole("button", { name: "设置周投入" }),
   ).toBeVisible()
-  const nextCell = row
-    .getByRole("button", { name: /110% \/ 100%，超负荷，查看负荷明细/ })
-    .nth(1)
+  const nextCell = cell95.nth(1)
   await details.getByRole("button", { name: "设置周投入" }).click()
   await page.getByLabel("其他工作占比（%）").fill("30")
   await nextCell.click()
   await expect(details).toContainText(nextWeek.toISOString().slice(0, 10))
   await expect(nextCell).toHaveAttribute("aria-pressed", "true")
   await details.getByRole("button", { name: "设置周投入" }).click()
-  await expect(page.getByLabel("其他工作占比（%）")).toHaveValue("110")
+  await expect(page.getByLabel("其他工作占比（%）")).toHaveValue("95")
   const selfCell = chart
     .getByRole("row")
     .filter({ hasText: "合成经理" })
