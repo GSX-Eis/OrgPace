@@ -3735,7 +3735,7 @@ def _query_patches(
                     )
                 )
     impact_cache: dict[
-        UUID,
+        tuple[UUID, bool],
         tuple[
             tuple[DisplacedProjectOut, ...],
             tuple[SafeAlternativeOut, ...],
@@ -3816,7 +3816,7 @@ def _query_patches(
                 r.fail_reason or ""
             ).split(",")
             if r.status == cm.PatchStatus.PENDING or is_fail_oc:
-                cache_key = r.patch_group_id or r.id
+                cache_key = (r.patch_group_id or r.id, is_fail_oc)
                 if cache_key not in impact_cache:
                     impact_cache[cache_key] = _patch_displaced_and_alternatives(
                         p,
@@ -3830,10 +3830,9 @@ def _query_patches(
                         gp,
                         eff_now,
                         include_alternatives=include_alternatives,
+                        load_only=is_fail_oc,
                     )
                 disp, alts, load_impact = impact_cache[cache_key]
-                if is_fail_oc:
-                    disp, alts = (), ()
                 if disp or alts or load_impact:
                     li_red = any(li.is_redacted for li in load_impact)
                     po = po.model_copy(
@@ -4248,15 +4247,13 @@ def _project_load_impact(
             continue
         ref = ra if ra is not None else rb
         assert ref is not None
-        no_avail = ref.regular_cap_percent == 0 and ref.elastic_cap_percent == 0
+        has_wa = (pstr, wk_s) in nom_caps
         reg_cap, el_cap = (
-            (70, 100)
-            if no_avail
-            else (ref.regular_cap_percent, ref.elastic_cap_percent)
+            (ref.regular_cap_percent, ref.elastic_cap_percent) if has_wa else (70, 100)
         )
         bp, ap = displayable(rb), displayable(ra)
         known_after = ra.total_load_percent if ra is not None else 0
-        eff_cap = el_cap if allow_elastic else reg_cap
+        eff_cap = 100 if not has_wa else (el_cap if allow_elastic else reg_cap)
         exceeds_eff = known_after > eff_cap
         exceeds_hard = known_after > el_cap
         lstate = (
@@ -4317,6 +4314,7 @@ def _patch_displaced_and_alternatives(
     eff_now: datetime,
     *,
     include_alternatives: bool = True,
+    load_only: bool = False,
 ) -> tuple[
     tuple[DisplacedProjectOut, ...],
     tuple[SafeAlternativeOut, ...],
@@ -4359,6 +4357,7 @@ def _patch_displaced_and_alternatives(
             "allow_elastic": el,
             "is_authorized_global_planner": gp,
             "now": eff_now,
+            "include_diff": not load_only,
         }
         if row.patch_group_id is not None:
             specs = [
@@ -4383,7 +4382,7 @@ def _patch_displaced_and_alternatives(
         load_impact = _project_load_impact(
             p, vis, emps, gp, bh, after, touched_eids, el
         )
-        if raw_diff is None:
+        if load_only or raw_diff is None:
             return (), (), load_impact
         ou, CG = commit_gate._opt_uuid, cm.CollabGoal
         d_gs = {

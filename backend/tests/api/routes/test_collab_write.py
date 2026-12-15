@@ -2839,7 +2839,16 @@ def test_nere2711_failed_group_load_impact_computed_once_per_group(
             calls += 1
             return original(*args, **kwargs)
 
+        build_calls = 0
+        orig_build = q._build_displaced_and_alternatives
+
+        def build_spy(*args: Any, **kwargs: Any) -> Any:
+            nonlocal build_calls
+            build_calls += 1
+            return orig_build(*args, **kwargs)
+
         monkeypatch.setattr(q, "_patch_displaced_and_alternatives", spy)
+        monkeypatch.setattr(q, "_build_displaced_and_alternatives", build_spy)
         lst = h("owner", "get", f"/patches?patch_group_id={pgid}").json()
         assert len(lst) == 2
         monkeypatch.undo()
@@ -2847,6 +2856,9 @@ def test_nere2711_failed_group_load_impact_computed_once_per_group(
             (m["status"], m["fail_reason"]) for m in lst
         ]
         assert calls == 1, "same group must only preview once across its member rows"
+        assert build_calls == 0, (
+            "failed branch must skip _build_displaced_and_alternatives"
+        )
     finally:
         _cleanup_patches(db, pids)
         bump(20)
