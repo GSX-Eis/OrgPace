@@ -677,6 +677,8 @@ const loadData = {
 const draftCard = { card_id: "card-group", title: "跨项目联动方案", goal_title: "采购试点", is_group: true, submittable: true, members: [{ goal_id: "g1", goal_title: "采购试点", note: "后端改期" }] };
 const auditRec = { id: "11111111-1111-1111-1111-111111111111", event_action: "collab.dispatch_adopted", action: "collab_dispatch_adopted", trigger: "wake_downstream", actor: "A", timestamp: "2026-12-13T00:00:00Z", mode: "suggest", affected_projects: [{ project_id: "g1", title: "采购试点" }], affected_people: [] };
 const patchItem = { id: "p-no-goal", goal_id: "g1", patch_kind: "propose", status: "pending", proposer_user_id: "u2", ops: [], approvals: [] };
+let draftPreviewData = { committable: true, is_feasible: true, hard_findings: [], soft_risks: [], verdict: "feasible", feasibility: { withheld: false }, displaced_projects: [], safe_alternatives: [] };
+let pendingPatchesData = [patchItem];
 mock.module("@tanstack/react-query", () => ({
   ...RQ,
   useQueryClient: () => ({ invalidateQueries: async (arg) => invalidations.push(arg?.queryKey ?? []), setQueryData: (_k, u) => { sideMessages = typeof u === "function" ? u(sideMessages) : u; } }),
@@ -688,9 +690,9 @@ mock.module("@tanstack/react-query", () => ({
     if (k[2] === "schedule-overview") return { isPending: false, isError: false, data: schedData, refetch: async () => {} };
     if (k[2] === "workload-overview") return { isPending: false, isError: false, data: loadData, refetch: async () => {} };
     if (k[2] === "draft-card") return { isPending: false, isError: false, data: draftCard };
-    if (k[2] === "draft-preview") return { isPending: false, isError: false, data: { committable: true, is_feasible: true, hard_findings: [], soft_risks: [], verdict: "feasible", feasibility: { withheld: false } } };
+    if (k[2] === "draft-preview") return { isPending: false, isError: false, data: draftPreviewData };
     if (k[2] === "dispatch-audit" || k[2] === "dispatch-audits") return { isPending: false, isError: false, data: { items: [auditRec], count: 1 } };
-    if (k[2] === "patches") return { isPending: false, isError: false, isSuccess: true, data: [patchItem] };
+    if (k[2] === "patches") return { isPending: false, isError: false, isSuccess: true, data: pendingPatchesData };
     if (k[2] === "patch") return { isPending: false, isError: false, data: patchItem };
     return { isPending: false, isError: false, data: undefined };
   },
@@ -703,6 +705,13 @@ mock.module("@/hooks/useSetup", () => ({ useSetup: () => ({ data: { all_mileston
 mock.module("@/hooks/useInbox", () => ({ useInbox: () => ({ data: { unread_count: 0 } }) }));
 mock.module("@/hooks/usePendingApprovals", () => ({ usePendingApprovals: () => ({ capacity: { data: { enabled: true } }, totalCount: 0 }) }));
 mock.module("@/hooks/useAssistantWorkspace", () => ({ useAssistantWorkspace: () => ({ searchMode: undefined }) }));
+mock.module("@/components/ui/dialog", () => ({
+  Dialog: (p) => p.open ? R.createElement("div", { "data-dialog-open": "true" }, p.children) : null,
+  DialogContent: (p) => R.createElement("div", p, p.children),
+  DialogHeader: (p) => R.createElement("div", p, p.children),
+  DialogTitle: (p) => R.createElement("h3", p, p.children),
+  DialogFooter: (p) => R.createElement("div", p, p.children),
+}));
 mock.module("@/components/Common/WorkbenchPrimitives", () => ({
   WorkspacePage: (p) => R.createElement("div", p, p.children),
   SectionCard: (p) => R.createElement("section", p, p.children),
@@ -713,8 +722,8 @@ const [{ ScheduleOverview }, { useWorkspaceNavigation }] = await Promise.all([".
 const walk = (n, fn) => { if (n && typeof n === "object") { if (Array.isArray(n)) n.forEach((c) => walk(c, fn)); else { fn(n); walk(n.props?.children, fn); } } }, byId = (n, id) => { let r = null; walk(n, (e) => { if (!r && e.props?.["data-testid"] === id) r = e; }); return r; }, expandAll = (n, path = "ov") => { if (!n || typeof n !== "object") return n; if (Array.isArray(n)) return n.map((c, i) => expandAll(c, path + "[" + i + "]")); if (typeof n.type === "function") { const fk = path + ":" + (n.type.name || "f"); const prev = curKey; curKey = fk; const f = getF(fk); f.si = 0; f.ri = 0; const out = n.type(n.props); curKey = prev; return expandAll(out, fk); } return n.props?.children !== undefined ? { ...n, props: { ...n.props, children: expandAll(n.props.children, path) } } : n; };
 const renderOv = (extra = {}) => { curKey = "ov-root"; const f = getF(curKey); f.si = 0; f.ri = 0; return expandAll(ScheduleOverview({ orgId: "o1", onSearchChange: () => {}, onNavigateCommandCenter: (d) => calls.nav.push(d), ...extra })); };
 const tree = renderOv(), html = renderToStaticMarkup(tree);
-equal(["排期总览", "阶段Done", "阶段卡住", "60%", "85%", "100%", "忙闲未知", "「忙闲未知」不算有空", "其他部门成员（细节已隐藏）", "AI 帮你看", "看改动", "SecretProject"].every((s, idx) => idx < 11 ? html.includes(s) : !html.includes(s)), true);
-equal(html.includes('data-load-state="unknown"') && !html.includes("bg-emerald-100 text-muted-foreground"), true);
+equal(["排期总览", "阶段Done", "阶段卡住", "60%", "85%", "100%", "未确认", "「忙闲未知」不算有空", "其他部门员工（细节已隐藏）", "AI 帮你看", "看改动", "SecretProject"].every((s, idx) => idx < 11 ? html.includes(s) : !html.includes(s)), true);
+equal(html.includes('data-load-state="unconfirmed"') && !html.includes('data-load-state="full"'), true);
 let stageBtn = null; walk(byId(tree, "schedule-project-timeline"), (e) => { if (!stageBtn && e.type === "button" && e.props?.["data-stage-status"]) stageBtn = e; });
 stageBtn.props.onClick();
 equal(calls.nav.at(-1)?.params?.goalId, "g1");
@@ -722,19 +731,33 @@ await byId(tree, "schedule-conflict-preview").props.onClick();
 equal(calls.sess.at(-1)?.query?.goal_id, "g1");
 equal(calls.preview.at(-1)?.body?.action, "shift_week");
 
-// Fixed 70%/100% heatmap thresholds even when capacity caps narrow
+// NERE-2695 #1: strict 100% (elastic) vs >100% (over_limit) + 3-level dept grouping & collapse
 for (const [load, regular, elastic, expected] of [
+  [65, 60, 100, "regular"],
   [71, 70, 100, "elastic"],
-  [85, 70, 100, "elastic"],
-  [99, 70, 100, "elastic"],
-  [65, 60, 100, "normal"],
-  [85, 70, 80, "elastic"],
+  [100, 70, 100, "elastic"],
+  [105, 70, 100, "over_limit"],
 ]) {
-  Object.assign(loadData.person_weeks[3], { total_load_percent: load, regular_cap_percent: regular, elastic_cap_percent: elastic, is_overloaded: true });
+  Object.assign(loadData.person_weeks[3], { total_load_percent: load, regular_cap_percent: regular, elastic_cap_percent: elastic, is_overloaded: load > 100 });
   const markup = renderToStaticMarkup(renderOv());
-  const cell = markup.match(new RegExp('data-load-state="([^"]+)"[^>]*>' + load + "%"));
-  equal(cell?.[1], expected);
+  const cell = markup.match(new RegExp('data-load-state="([^"]+)"[\\\\s\\\\S]{0,700}?>' + load + "%<"));
+  equal(cell?.[1], expected, "load " + load);
 }
+loadData.person_department_paths = { p1: ["研发中心", "研发一部"], p2: ["研发中心", "研发二部"], p3: ["研发中心", "研发二部"], p4: ["研发中心", "研发二部"] };
+loadData.redacted_department_summaries = [{ department_id: "d-qa", department_name: "测试部", department_path: ["质量中心", "测试部"], employee_count: 50, load_min_percent: 40, load_max_percent: 65, available_borrow_count: 4, manager_approval_required: true }];
+const grpTree = renderOv(), grpHtml = renderToStaticMarkup(grpTree);
+equal(grpHtml.includes("研发中心 › 研发二部") && grpHtml.includes("区间 40%–65%") && grpHtml.includes("可借调 4 人") && !grpHtml.includes("SecretExternalPerson"), true);
+byId(grpTree, "schedule-borrow-btn-d-qa").props.onClick();
+equal(renderToStaticMarkup(renderOv()).includes("manager_of_person") && renderToStaticMarkup(renderOv()).includes("self_consent"), true);
+// NERE-2695 #2: S5 critical path hard-lock banner & modal (no <details>, hard-locked disabled, 0 auto-execute)
+pendingPatchesData = [{ ...patchItem, displaced_projects: [{ goal_id: "g-crit", project_name: "账单结算 v2", is_critical_path: true, delay_workdays: 5, goal_owner_name: "周总", goal_owner_approval_missing: true, affected_employee_names: ["郑岚"] }], safe_alternatives: [{ kind: "visible_employee", employee_id: "e-safe", employee_name: "陈安", available_percent: 40, delay_workdays: 0 }] }];
+const s5Tree = renderOv(), s5Html = renderToStaticMarkup(s5Tree);
+equal(Boolean(byId(s5Tree, "schedule-critical-path-banner")) && s5Html.includes("账单结算 v2") && s5Html.includes("5 个工作日") && Boolean(byId(s5Tree, "schedule-critical-path-badge-p2")), true);
+byId(s5Tree, "schedule-critical-path-open-btn").props.onClick();
+const s5ModalTree = renderOv(), s5ModalHtml = renderToStaticMarkup(s5ModalTree);
+equal(byId(s5ModalTree, "schedule-critical-hard-lock-btn").props.disabled, true);
+equal(s5ModalHtml.includes("陈安") && s5ModalHtml.includes("保持原状") && !s5ModalHtml.includes("<details") && !/auto-execute/i.test(s5ModalHtml), true);
+pendingPatchesData = [patchItem];
 // Blocker 4 regression: overlapping stages get distinct style.top offsets
 const first = schedData.goal_stages.g1[0];
 schedData.goal_stages.g1 = [first, { ...first, id: "s-overlap" }];
@@ -744,11 +767,20 @@ walk(byId(renderOv(), "schedule-project-timeline"), (e) => {
 });
 equal(offsets.length, 2);
 equal(new Set(offsets).size, 2);
-// Blocker 1 & 2 regressions: group draft drawer submit, audit drawer, and patch drawer without goalId
-const dTree = renderOv({ draftCardId: "card-group" });
-equal(Boolean(byId(dTree, "schedule-draft-drawer")) && renderToStaticMarkup(dTree).includes("跨项目联动方案"), true);
-await byId(dTree, "schedule-draft-submit-btn").props.onClick();
+// Blocker 1 & 2 + NERE-2695 #3: DraftGroupDrawer default-unchecked checkbox, withdraw disclosure, hard-lock block
+const dTree = renderOv({ draftCardId: "card-group" }), dHtml = renderToStaticMarkup(dTree);
+equal(Boolean(byId(dTree, "schedule-draft-drawer")) && dHtml.includes("跨项目联动方案") && dHtml.includes("POST /patches/{id}/withdraw"), true);
+equal(byId(dTree, "draft-confirm-checkbox").props.checked, false);
+equal(byId(dTree, "schedule-draft-submit-btn").props.disabled, true);
+byId(dTree, "draft-confirm-checkbox").props.onChange({ target: { checked: true } });
+const dCheckedTree = renderOv({ draftCardId: "card-group" });
+equal(byId(dCheckedTree, "schedule-draft-submit-btn").props.disabled, false);
+await byId(dCheckedTree, "schedule-draft-submit-btn").props.onClick();
 equal(calls.submitDraft.includes("card-group"), true);
+draftPreviewData = { ...draftPreviewData, hard_findings: [{ code: "over_capacity", severity: "error", message: "over 100%", person_id: "p2", week_start: "2026-12-21", details: { person_name: "郑岚", before_percent: 80, after_percent: 110, load_state: "over_limit" } }], displaced_projects: [{ goal_id: "g-crit", project_name: "账单结算 v2", is_critical_path: true, delay_workdays: 5, goal_owner_name: "周总", goal_owner_approval_missing: true }] };
+const dBlkTree = renderOv({ draftCardId: "card-group" });
+equal(byId(dBlkTree, "schedule-draft-submit-btn").props.disabled, true);
+equal(Boolean(byId(dBlkTree, "draft-critical-path-card")) && renderToStaticMarkup(dBlkTree).includes("80% → 110%"), true);
 const aTree = renderOv({ highlightedAuditId: auditRec.id });
 equal(Boolean(byId(aTree, "schedule-audit-drawer")) && renderToStaticMarkup(aTree).includes("采用 AI 建议的调整"), true);
 const pTree = renderOv({ activeTab: "approvals", selectedPatchId: "p-no-goal" });
@@ -796,8 +828,8 @@ setupDone = true;
 const navAfter = useWorkspaceNavigation();
 equal(navAfter.destinations.onboarding, undefined);
 
-const badZh = ["泳道", "关键路径", "临界虚线", "调度指挥台", "目标与协作", "基线承诺", "软预占", "提交门", "待确认补丁", "脱敏", "瓶颈识别", "能力缺口", "变更集", "北极星", "战略视角", "人周"];
-const badEn = ["swimlane", "critical path", "command center", "baseline commitment", "soft reservation", "commit gate", "redacted", "bottleneck", "capability gap", "changeset", "north star"];
+const badZh = ["泳道", "临界虚线", "调度指挥台", "目标与协作", "基线承诺", "软预占", "提交门", "待确认补丁", "脱敏", "瓶颈识别", "能力缺口", "变更集", "北极星", "战略视角", "人周"];
+const badEn = ["swimlane", "command center", "baseline commitment", "soft reservation", "commit gate", "redacted", "bottleneck", "capability gap", "changeset", "north star"];
 const walkV = (o) => typeof o === "string" ? [o] : Array.isArray(o) ? o.flatMap(walkV) : o && typeof o === "object" ? Object.values(o).flatMap(walkV) : [];
 for (const ns of ["collab", "common", "inbox", "bot", "audit"]) {
   const zhV = walkV(JSON.parse(fs.readFileSync(path.join("./src/i18n/locales/zh-CN", ns + ".json"), "utf8"))).join("\\n");

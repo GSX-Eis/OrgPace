@@ -6,7 +6,7 @@ import { setupProjectManagers } from "./utils/projects"
 test.use({ storageState: { cookies: [], origins: [] } })
 
 const FORBIDDEN_JARGON_RE =
-  /泳道|关键路径|临界虚线|调度指挥台|目标与协作|基线承诺|软预占|提交门|待确认补丁|脱敏|瓶颈识别|能力缺口|变更集|北极星|战略规划视角|swimlane|critical path|command center|soft reservation|commit gate|redacted|bottleneck|capability gap|changeset|north star/i
+  /泳道|临界虚线|调度指挥台|目标与协作|基线承诺|软预占|提交门|待确认补丁|脱敏|瓶颈识别|能力缺口|变更集|北极星|战略规划视角|swimlane|command center|soft reservation|commit gate|redacted|bottleneck|capability gap|changeset|north star/i
 
 const addDays = (d: Date, n: number) =>
   new Date(d.getTime() + n * 86_400_000).toISOString().slice(0, 10)
@@ -222,13 +222,16 @@ test("NERE-2530 golden flow 2: active stuck delay confirm + ScheduleOverview dra
   await expect(timeline).toContainText("草稿并行甲")
   await expect(timeline).toContainText("草稿并行乙")
   for (const [st, txt] of [
-    ["full", "100%"],
+    ["elastic", "100%"],
     ["elastic", "85%"],
-    ["unknown", "忙闲未知"],
+    ["unconfirmed", "未确认"],
   ] as const) {
     await expect(
-      heatmap.locator(`[data-load-state="${st}"]`).first(),
-    ).toContainText(txt)
+      heatmap
+        .locator(`[data-load-state="${st}"]`)
+        .filter({ hasText: txt })
+        .first(),
+    ).toBeVisible()
   }
   await expect(heatmap).toContainText("「忙闲未知」不算有空")
 
