@@ -351,6 +351,7 @@ export function SpacePanel({
   isAssistant,
   dailyHome,
   adminEntry,
+  hideUser,
   onNavigate,
   onOpenCommandPalette,
 }: Pick<
@@ -363,6 +364,7 @@ export function SpacePanel({
   | "dailyHome"
   | "adminEntry"
 > & {
+  hideUser?: boolean
   onNavigate?: () => void
   onOpenCommandPalette?: () => void
 }) {
@@ -699,7 +701,7 @@ export function SpacePanel({
             )}
           </>
         )}
-        <User user={user} />
+        {!hideUser && <User user={user} />}
       </div>
     </div>
   )

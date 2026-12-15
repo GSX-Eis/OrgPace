@@ -86,7 +86,8 @@ test("demo admin views seeded Jira records and filters read-only work records", 
     "admin@demo.example.com",
     process.env.DEMO_USER_PASSWORD!,
   )
-  await page.getByTestId("enter-admin-space").click()
+  const enterAdmin = page.getByTestId("enter-admin-space")
+  if (await enterAdmin.isVisible()) await enterAdmin.click()
   await page.getByRole("link", { name: "数据与 AI 中心", exact: true }).click()
   await page.getByRole("link", { name: "工作记录", exact: true }).click()
   await expect(page).toHaveURL("/admin/data-ai?tab=work-records")

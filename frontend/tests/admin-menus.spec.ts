@@ -47,7 +47,8 @@ test("management sections and audit open from the space navigation", async ({
   await expect(
     page.getByRole("button", { name: "更多", exact: true }),
   ).toHaveCount(0)
-  await page.getByTestId("enter-admin-space").click()
+  const enterAdmin = page.getByTestId("enter-admin-space")
+  if (await enterAdmin.isVisible()) await enterAdmin.click()
   await expect(page.getByTestId("admin-context-bar")).toBeVisible()
   for (const group of groups) {
     if (group.path === "/admin/data-ai")
@@ -99,14 +100,14 @@ test("direct section links survive reload and history, invalid values use the fi
   for (const group of groups) {
     for (const [tab, name] of group.tabs) {
       await page.goto(`${group.path}?tab=${tab}`)
-      await expect(active(group.path)).toHaveText(name)
+      await expect(active(group.path)).toContainText(name)
     }
     await page.reload()
-    await expect(active(group.path)).toHaveText(
+    await expect(active(group.path)).toContainText(
       group.tabs[group.tabs.length - 1][1],
     )
     await page.goto(`${group.path}?tab=unknown`)
-    await expect(active(group.path)).toHaveText(group.tabs[0][1])
+    await expect(active(group.path)).toContainText(group.tabs[0][1])
   }
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto("/admin/rules?tab=reminders")

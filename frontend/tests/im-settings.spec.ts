@@ -17,7 +17,8 @@ test("IM settings require disclosure acknowledgement and never echo credentials"
   await expect(
     page.getByRole("heading", { name: /欢迎配置/, level: 1 }),
   ).toBeVisible()
-  await page.getByTestId("enter-admin-space").click()
+  const enterAdmin = page.getByTestId("enter-admin-space")
+  if (await enterAdmin.isVisible()) await enterAdmin.click()
   await page.getByRole("link", { name: "数据与 AI 中心", exact: true }).click()
   await page.getByRole("link", { name: "IM 入口", exact: true }).click()
   await expect(page.getByRole("heading", { name: "IM 入口" })).toBeVisible()

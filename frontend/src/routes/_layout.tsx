@@ -17,6 +17,7 @@ import {
   spaceTitleKeys,
   useWorkspaceNavigation,
 } from "@/components/Sidebar/SpacePanel"
+import { User } from "@/components/Sidebar/User"
 import { Button } from "@/components/ui/button"
 import {
   Sheet,
@@ -25,7 +26,7 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet"
 import { SidebarProvider, useSidebar } from "@/components/ui/sidebar"
-import { clearAuthToken, isLoggedIn } from "@/hooks/useAuth"
+import useAuth, { clearAuthToken, isLoggedIn } from "@/hooks/useAuth"
 import { useOrg } from "@/hooks/useOrg"
 import { getLocale, syncUserLocale } from "@/i18n"
 import { cn } from "@/lib/utils"
@@ -84,6 +85,7 @@ function Layout() {
 
 function Workspace() {
   const { t } = useTranslation()
+  const { user } = useAuth()
   const { org } = useOrg()
   const { open, openMobile, setOpenMobile, toggleSidebar, isMobile } =
     useSidebar()
@@ -176,6 +178,7 @@ function Workspace() {
                 </SheetTitle>
                 <SpacePanel
                   {...navigation}
+                  hideUser
                   onNavigate={() => setOpenMobile(false)}
                 />
               </SheetContent>
@@ -200,6 +203,7 @@ function Workspace() {
             <>
               <AssistantHeader />
               <LanguageSwitch />
+              {isMobile && <User user={user} compact />}
             </>
           ) : (
             <>
@@ -245,6 +249,7 @@ function Workspace() {
                   className="flex min-w-0 items-center gap-0.5 empty:hidden max-sm:overflow-x-auto max-sm:[&>*]:shrink-0 max-sm:[&>a:has(>svg:only-child)]:size-7 max-sm:[&>a:has(>svg:only-child)]:p-0 max-sm:[&>button:has(>svg+span.sr-only)]:size-7 max-sm:[&>button:has(>svg+span.sr-only)]:p-0 sm:gap-1 md:gap-2"
                 />
                 <LanguageSwitch />
+                {isMobile && <User user={user} compact />}
               </div>
             </>
           )}

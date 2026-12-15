@@ -46,7 +46,7 @@ function UserInfo({ fullName, email }: UserInfoProps) {
   )
 }
 
-export function User({ user }: { user: any }) {
+export function User({ user, compact }: { user: any; compact?: boolean }) {
   const { t } = useTranslation()
   const { logout } = useAuth()
   const { setTheme } = useTheme()
@@ -64,13 +64,17 @@ export function User({ user }: { user: any }) {
   }
 
   return (
-    <SidebarMenu>
+    <SidebarMenu className={compact ? "w-auto" : undefined}>
       <SidebarMenuItem>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <SidebarMenuButton
-              size="lg"
-              className="h-10 justify-start gap-2 px-2 data-[state=open]:bg-sidebar-accent"
+              size={compact ? "default" : "lg"}
+              className={
+                compact
+                  ? "size-8 justify-center p-0 data-[state=open]:bg-sidebar-accent"
+                  : "h-10 justify-start gap-2 px-2 data-[state=open]:bg-sidebar-accent"
+              }
               aria-label={t("common.nav.aria.userMenu")}
               data-testid="user-menu"
             >
@@ -79,9 +83,11 @@ export function User({ user }: { user: any }) {
                   {getInitials(user.full_name || t("common.nav.userFallback"))}
                 </AvatarFallback>
               </Avatar>
-              <span className="truncate text-xs font-medium">
-                {user.full_name || user.email || t("common.nav.userFallback")}
-              </span>
+              {!compact && (
+                <span className="truncate text-xs font-medium">
+                  {user.full_name || user.email || t("common.nav.userFallback")}
+                </span>
+              )}
             </SidebarMenuButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent
