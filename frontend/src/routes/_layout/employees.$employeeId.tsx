@@ -145,23 +145,16 @@ function EmployeeDetails() {
   if (!org) return <OrgState />
   if (query.isPending) return <ProfileLoading />
   if (query.isError) {
-    const status = isAxiosError(query.error)
-      ? query.error.response?.status
-      : undefined
-    const detail = isAxiosError(query.error)
-      ? (query.error.response?.data as { detail?: unknown } | undefined)?.detail
-      : undefined
-    const code =
-      typeof detail === "object" &&
-      detail !== null &&
-      "code" in detail &&
-      typeof (detail as { code?: unknown }).code === "string"
-        ? (detail as { code: string }).code
-        : undefined
-    const canViewEmployees = isAdmin || managedDepartmentIds.length > 0
-
-    const isScoped = status === 403 && code === "department_scoped"
-    if (isScoped || status === 404) {
+    const res = isAxiosError(query.error) ? query.error.response : undefined
+    const detail = (res?.data as { detail?: { code?: unknown } } | undefined)
+      ?.detail
+    const isScoped = res?.status === 403 && detail?.code === "department_scoped"
+    if (isScoped || res?.status === 404) {
+      const canView = isAdmin || managedDepartmentIds.length > 0
+      const Icon = isScoped ? ShieldAlert : UserX
+      const p = isScoped
+        ? "people.detail.departmentScoped"
+        : "people.detail.notFoundCard"
       return (
         <WorkspacePage>
           <section
@@ -171,38 +164,18 @@ function EmployeeDetails() {
                 ? "employee-department-scoped-card"
                 : "employee-not-found-card"
             }
-            className={`mx-auto max-w-2xl space-y-4 rounded-xl border bg-surface p-6 ${
-              isScoped ? "border-amber-500/40" : "border-surface-border"
-            }`}
+            className={`mx-auto max-w-2xl space-y-4 rounded-xl border bg-surface p-6 ${isScoped ? "border-amber-500/40" : "border-surface-border"}`}
           >
             <div className="flex items-start gap-3">
               <div
-                className={`mt-0.5 rounded-lg p-2 ${
-                  isScoped
-                    ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                    : "bg-muted text-muted-foreground"
-                }`}
+                className={`mt-0.5 rounded-lg p-2 ${isScoped ? "bg-amber-500/15 text-amber-700 dark:text-amber-300" : "bg-muted text-muted-foreground"}`}
               >
-                {isScoped ? (
-                  <ShieldAlert className="size-5" aria-hidden="true" />
-                ) : (
-                  <UserX className="size-5" aria-hidden="true" />
-                )}
+                <Icon className="size-5" aria-hidden="true" />
               </div>
               <div className="space-y-1.5">
-                <h1 className="text-base font-semibold">
-                  {t(
-                    isScoped
-                      ? "people.detail.departmentScoped.title"
-                      : "people.detail.notFoundCard.title",
-                  )}
-                </h1>
+                <h1 className="text-base font-semibold">{t(`${p}.title`)}</h1>
                 <p className="text-sm text-muted-foreground">
-                  {t(
-                    isScoped
-                      ? "people.detail.departmentScoped.description"
-                      : "people.detail.notFoundCard.description",
-                  )}
+                  {t(`${p}.description`)}
                 </p>
               </div>
             </div>
@@ -212,17 +185,14 @@ function EmployeeDetails() {
               </div>
             )}
             <div className="flex flex-wrap items-center gap-2 pt-1">
-              {canViewEmployees && (
+              {canView && (
                 <Button asChild>
                   <Link to="/employees">
                     {t("people.detail.departmentScoped.backToEmployees")}
                   </Link>
                 </Button>
               )}
-              <Button
-                variant={canViewEmployees ? "outline" : "default"}
-                asChild
-              >
+              <Button variant={canView ? "outline" : "default"} asChild>
                 <Link to="/">
                   {t("people.detail.departmentScoped.backToWorkspace")}
                 </Link>
@@ -237,7 +207,6 @@ function EmployeeDetails() {
         </WorkspacePage>
       )
     }
-
     return <ProfileError retry={() => query.refetch()} />
   }
   const active = query.data.employee.employment_status === "active"

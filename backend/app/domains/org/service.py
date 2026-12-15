@@ -296,25 +296,6 @@ class EmployeeNotFound(HTTPException):
         super().__init__(404, "未找到该员工或你没有权限查看")
 
 
-class EmployeeMissing(HTTPException):
-    def __init__(self) -> None:
-        super().__init__(
-            404,
-            {"code": "employee_not_found", "message": "未找到该员工"},
-        )
-
-
-class EmployeeDepartmentScoped(HTTPException):
-    def __init__(self) -> None:
-        super().__init__(
-            403,
-            {
-                "code": "department_scoped",
-                "message": "受部门可见性隔离限制，你暂无查看该员工画像的权限",
-            },
-        )
-
-
 def visible_employee(
     session: Session, principal: Principal, employee_id: UUID
 ) -> Employee:
@@ -328,6 +309,22 @@ def visible_employee(
     return employee
 
 
+class EmployeeMissing(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(404, {"code": "employee_not_found", "message": "未找到该员工"})
+
+
+class EmployeeDepartmentScoped(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(
+            403,
+            {
+                "code": "department_scoped",
+                "message": "受部门可见性隔离限制，你暂无查看该员工画像的权限",
+            },
+        )
+
+
 def visible_employee_or_scoped(
     session: Session, principal: Principal, employee_id: UUID
 ) -> Employee:
@@ -338,17 +335,12 @@ def visible_employee_or_scoped(
     ).first()
     if employee is not None:
         return employee
-    exists_in_org = (
-        session.exec(
-            select(Employee.id).where(
-                Employee.org_id == principal.org_id, Employee.id == employee_id
-            )
-        ).first()
-        is not None
-    )
-    if exists_in_org:
-        raise EmployeeDepartmentScoped()
-    raise EmployeeMissing()
+    exists = session.exec(
+        select(Employee.id).where(
+            Employee.org_id == principal.org_id, Employee.id == employee_id
+        )
+    ).first()
+    raise EmployeeDepartmentScoped() if exists is not None else EmployeeMissing()
 
 
 def employee_summary(

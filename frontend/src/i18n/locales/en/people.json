@@ -265,6 +265,7 @@
     "spaceAdmin": "Org Admin",
     "copyLink": "Copy new link",
     "copied": "Copied",
+    "copyFailed": "Automatic copy is unavailable. Please copy manually:",
     "sunsetNotice": "Legacy bookmark compatibility remains until {{date}}. Please update your bookmark.",
     "dismiss": "Dismiss migration notice"
   }

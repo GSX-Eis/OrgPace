@@ -1,100 +1,118 @@
 import { deepEqual, equal, match } from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
+import { Route as AccountsRoute } from "@/routes/_layout/admin.accounts"
+import { Route as AssistantRoute } from "@/routes/_layout/admin.assistant"
+import { Route as IndexRoute } from "@/routes/_layout/admin.index"
+import { Route as DetailRoute } from "@/routes/_layout/admin.people.$employeeId"
 import {
   findLegacyAdminRedirect,
+  LEGACY_ADMIN_ASSISTANT_PATHS,
   LEGACY_ADMIN_REDIRECTS,
   LEGACY_ADMIN_SUNSET_DATE,
   resolveLegacyPeopleTarget,
 } from "./legacyAdminRedirects"
 
-const CURRENT_DIR = dirname(fileURLToPath(import.meta.url))
-const ROUTES_DIR = resolve(CURRENT_DIR, "../routes/_layout")
-const SIDEBAR_DIR = resolve(CURRENT_DIR, "../components/Sidebar")
+const DIR = dirname(fileURLToPath(import.meta.url))
+const ROUTES_DIR = resolve(DIR, "../routes/_layout")
+const SIDEBAR_DIR = resolve(DIR, "../components/Sidebar")
 
-function legacyPathToRouteFile(legacyPath: string): string {
-  if (legacyPath === "/admin") return "admin.index.tsx"
-  const suffix = legacyPath.replace(/^\/admin\//, "").replace(/\//g, ".")
-  return `admin.${suffix}.tsx`
+async function loadRedirect(
+  route: { options: { beforeLoad?: (ctx: never) => unknown } },
+  ctx: object,
+) {
+  try {
+    await route.options.beforeLoad!(ctx as never)
+  } catch (e) {
+    return (e as { options: Record<string, unknown> }).options
+  }
+  throw new Error("Expected redirect")
 }
 
-test("legacyAdminRedirects defines all 19 unique legacy routes (11 daily + 8 admin)", () => {
+test("19 unique legacy routes (11 daily + 8 admin), zero chains, zero sidebar refs", () => {
   equal(LEGACY_ADMIN_REDIRECTS.length, 19)
   match(LEGACY_ADMIN_SUNSET_DATE, /^\d{4}-\d{2}-\d{2}$/)
-
-  const legacyPaths = LEGACY_ADMIN_REDIRECTS.map((entry) => entry.legacyPath)
-  equal(new Set(legacyPaths).size, 19)
-
-  const dailyCount = LEGACY_ADMIN_REDIRECTS.filter(
-    (entry) => entry.space === "daily",
-  ).length
-  const adminCount = LEGACY_ADMIN_REDIRECTS.filter(
-    (entry) => entry.space === "admin",
-  ).length
-  equal(dailyCount, 11)
-  equal(adminCount, 8)
-})
-
-test("legacyAdminRedirects has zero two-hop redirect chains and never leaks mode=admin", () => {
   const legacySet = new Set(LEGACY_ADMIN_REDIRECTS.map((e) => e.legacyPath))
-  for (const entry of LEGACY_ADMIN_REDIRECTS) {
-    const targetPathname = entry.canonicalPath.split("?")[0]
-    equal(legacySet.has(targetPathname), false)
-    equal(entry.canonicalPath.includes("mode=admin"), false)
-
-    const routeSource = readFileSync(
-      resolve(ROUTES_DIR, legacyPathToRouteFile(entry.legacyPath)),
-      "utf8",
-    )
-    equal(routeSource.includes('to: "/admin/assistant"'), false)
-    equal(routeSource.includes('mode: "admin"'), false)
-    equal(routeSource.includes("migratedFrom"), true)
-  }
-})
-
-test("none of the 19 legacy paths are referenced in sidebar navigation", () => {
-  const navFiles = ["SpacePanel.tsx", "AppSidebar.tsx", "Main.tsx"]
-  const navSource = navFiles
-    .map((file) => readFileSync(resolve(SIDEBAR_DIR, file), "utf8"))
-    .join("\n")
-  for (const entry of LEGACY_ADMIN_REDIRECTS) {
-    equal(navSource.includes(`"${entry.legacyPath}"`), false)
-    equal(navSource.includes(`'${entry.legacyPath}'`), false)
-  }
-})
-
-test("findLegacyAdminRedirect normalizes trailing slashes and query params", () => {
-  equal(findLegacyAdminRedirect("/admin/")?.canonicalPath, "/assistant")
-  equal(findLegacyAdminRedirect("/admin/bot?foo=1")?.space, "admin")
-  equal(
-    findLegacyAdminRedirect("/admin/appeals")?.canonicalPath,
-    "/employees?filter=appeals",
+  equal(legacySet.size, 19)
+  equal(LEGACY_ADMIN_REDIRECTS.filter((e) => e.space === "daily").length, 11)
+  equal(LEGACY_ADMIN_REDIRECTS.filter((e) => e.space === "admin").length, 8)
+  const files = readdirSync(SIDEBAR_DIR).filter(
+    (f) => f.endsWith(".tsx") && !f.endsWith(".test.tsx"),
   )
-  equal(findLegacyAdminRedirect("/admin/rules"), undefined)
+  equal(files.includes("SpacePanel.tsx"), true)
+  const nav = files
+    .map((f) => readFileSync(resolve(SIDEBAR_DIR, f), "utf8"))
+    .join("\n")
+  for (const e of LEGACY_ADMIN_REDIRECTS) {
+    equal(legacySet.has(e.canonicalPath.split("?")[0]), false)
+    equal(e.canonicalPath.includes("mode=admin"), false)
+    equal(
+      nav.includes(`"${e.legacyPath}"`) || nav.includes(`'${e.legacyPath}'`),
+      false,
+    )
+    const file =
+      e.legacyPath === "/admin"
+        ? "admin.index.tsx"
+        : `admin.${e.legacyPath.slice(7).replace(/\//g, ".")}.tsx`
+    const src = readFileSync(resolve(ROUTES_DIR, file), "utf8")
+    equal(
+      src.includes('to: "/admin/assistant"') || src.includes('mode: "admin"'),
+      false,
+    )
+    equal(src.includes("migratedFrom"), true)
+  }
 })
 
-test("resolveLegacyPeopleTarget preserves tab and filter semantics", () => {
-  deepEqual(resolveLegacyPeopleTarget({ tab: "org-chart" }), {
-    to: "/org-chart",
-  })
-  deepEqual(resolveLegacyPeopleTarget({ tab: "import" }), {
-    to: "/assistant",
-  })
-  deepEqual(resolveLegacyPeopleTarget({ tab: "roster" }), {
-    to: "/assistant",
-  })
+test("shared query-aware resolver and actual route beforeLoad preserve filters, session, and templates", async () => {
+  for (const [u, exp] of [
+    ["/admin/", "/assistant"],
+    ["/admin/bot?foo=1", "/admin/data-ai?tab=bot"],
+    ["/admin/people?tab=org-chart", "/org-chart"],
+    ["/admin/people?tab=import", "/assistant"],
+    ["/admin/accounts?filter=account-only", "/employees?filter=account-only"],
+  ])
+    equal(findLegacyAdminRedirect(u)?.canonicalPath, exp)
+  equal(findLegacyAdminRedirect("/admin/rules"), undefined)
   deepEqual(resolveLegacyPeopleTarget({ tab: "appeals" }), {
     to: "/employees",
     filter: "appeals",
   })
-  deepEqual(resolveLegacyPeopleTarget({ filter: "roles" }), {
-    to: "/employees",
-    filter: "roles",
+
+  const acc = await loadRedirect(AccountsRoute, {
+    search: { filter: "account-only" },
   })
-  deepEqual(resolveLegacyPeopleTarget({ tab: "accounts" }), {
-    to: "/employees",
-    filter: undefined,
+  equal(acc.to, "/employees")
+  deepEqual(acc.search, { filter: "account-only" })
+  deepEqual(acc.state, { migratedFrom: "/admin/accounts" })
+
+  const s = {
+    session: "00000000-0000-4000-8000-000000000001",
+    prompt: "Synthetic",
+  }
+  const asst = await loadRedirect(AssistantRoute, { search: s })
+  equal(asst.to, "/assistant")
+  deepEqual(asst.search, s)
+  deepEqual(asst.state, { migratedFrom: "/admin/assistant" })
+  equal(LEGACY_ADMIN_ASSISTANT_PATHS.has("/admin/assistant"), true)
+
+  const idx = await loadRedirect(IndexRoute, {})
+  const idxState = idx.state as {
+    migratedFrom?: string
+    assistantRestart?: unknown
+  }
+  deepEqual(
+    [idx.to, idxState.migratedFrom, typeof idxState.assistantRestart],
+    ["/assistant", "/admin", "number"],
+  )
+
+  const det = await loadRedirect(DetailRoute, {
+    params: { employeeId: "00000000-0000-4000-8000-000000000099" },
+    search: {},
   })
+  deepEqual(
+    [det.to, det.state],
+    ["/employees/$employeeId", { migratedFrom: "/admin/people/$employeeId" }],
+  )
 })

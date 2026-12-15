@@ -265,6 +265,7 @@
     "spaceAdmin": "企业管理",
     "copyLink": "复制新链接",
     "copied": "已复制",
+    "copyFailed": "当前环境不支持自动复制，请手动复制：",
     "sunsetNotice": "旧地址兼容将保留至 {{date}}，请更新书签。",
     "dismiss": "关闭迁移提示"
   }

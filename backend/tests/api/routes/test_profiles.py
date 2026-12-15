@@ -366,17 +366,14 @@ def test_employee_and_profile_department_scoped_vs_not_found(
         assert detail["code"] == expected_code
         assert isinstance(detail["message"], str) and detail["message"]
     if target is not None:
-        dept_name = (
-            db.get(Department, target.department_id).name
-            if target.department_id and db.get(Department, target.department_id)
-            else None
+        dept = (
+            db.get(Department, target.department_id) if target.department_id else None
         )
-        raw_surface = response.text + "\n" + "\n".join(response.headers.values())
+        surface = response.text + "\n" + "\n".join(response.headers.values())
         for pii in (
             target.display_name,
             target.employee_code,
             target.work_email,
-            dept_name,
+            dept.name if dept else None,
         ):
-            if pii:
-                assert pii not in raw_surface
+            assert not pii or pii not in surface

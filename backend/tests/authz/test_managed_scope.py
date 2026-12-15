@@ -188,14 +188,12 @@ def test_manager_hierarchy_read_scope(
         assert {e["id"] for e in data["data"]} == expected
     for tenant_index, staff in enumerate(employees):
         for index, employee in enumerate(staff):
-            in_scope = tenant_index == org_index and index in visible
-            same_org_denied = tenant_index == org_index and index not in visible
             for suffix in ("", "/profile", "/profile-versions", "/evidence"):
                 expected_status = (
                     200
-                    if in_scope
+                    if tenant_index == org_index and index in visible
                     else 403
-                    if same_org_denied and suffix in ("", "/profile")
+                    if tenant_index == org_index and suffix in ("", "/profile")
                     else 404
                 )
                 response = client.get(

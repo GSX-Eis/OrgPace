@@ -184,14 +184,14 @@ def test_employee_field_read_scope(
         for i, person in enumerate(people):
             for suffix in ("", "/profile"):
                 response = client.get(f"{url}/{person.id}{suffix}", headers=auth)
-                expected_status = (
+                want = (
                     200
                     if i in visible
                     else 403
                     if visible and person.org_id == orgs[0].id
                     else 404
                 )
-                assert response.status_code == expected_status
+                assert response.status_code == want
                 if i in visible:
                     data = response.json()["employee"] if suffix else response.json()
                     assert {f: data[f] for f in VALUES} == VALUES

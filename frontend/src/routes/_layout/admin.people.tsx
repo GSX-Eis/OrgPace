@@ -4,33 +4,22 @@ import { resolveLegacyPeopleTarget } from "@/lib/legacyAdminRedirects"
 export const Route = createFileRoute("/_layout/admin/people")({
   component: Outlet,
   validateSearch: (
-    search: Record<string, unknown>,
+    s: Record<string, unknown>,
   ): { tab?: string; filter?: string } => ({
-    tab: typeof search.tab === "string" ? search.tab : undefined,
-    filter: typeof search.filter === "string" ? search.filter : undefined,
+    tab: typeof s.tab === "string" ? s.tab : undefined,
+    filter: typeof s.filter === "string" ? s.filter : undefined,
   }),
   beforeLoad: ({ search, location }) => {
     if (location.pathname.replace(/\/$/, "") !== "/admin/people") return
-    const target = resolveLegacyPeopleTarget(search)
-    if (target.to === "/org-chart") {
-      throw redirect({
-        to: "/org-chart",
-        state: { migratedFrom: "/admin/people" },
-        replace: true,
-      })
-    }
-    if (target.to === "/assistant") {
-      throw redirect({
-        to: "/assistant",
-        state: { migratedFrom: "/admin/people" },
-        replace: true,
-      })
-    }
-    throw redirect({
-      to: "/employees",
-      search: { filter: target.filter },
-      state: { migratedFrom: "/admin/people" },
-      replace: true,
-    })
+    const t = resolveLegacyPeopleTarget(search)
+    const state =
+      t.to === "/assistant"
+        ? { migratedFrom: "/admin/people", assistantRestart: Date.now() }
+        : { migratedFrom: "/admin/people" }
+    throw redirect(
+      t.to === "/employees"
+        ? { to: t.to, search: { filter: t.filter }, state, replace: true }
+        : { to: t.to, state, replace: true },
+    )
   },
 })
