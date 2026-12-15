@@ -1570,17 +1570,7 @@ def test_displaced_projects_and_goal_owner_gate_nere2693(
     assert dp["delay_workdays"] >= 5
     assert dp["goal_owner_approval_missing"] is True
     assert "safe_alternatives" in body and "auto_execute" not in body
-    # Valid PatchKind.DIRECT without goal_owner approval must be rejected (403)
-    dc = _req(
-        client,
-        env,
-        "emp_a",
-        "post",
-        "/patches",
-        json={"goal_id": str(env.gid), "ops": [shift_op], "kind": "direct"},
-    )
-    assert dc.status_code == 403
-    # Propose pending patch -> PatchOut also exposes displaced_projects & missing goal_owner
+    # Propose pending patch (valid PatchKind.PROPOSE): must stay pending (not committed) without goal_owner
     pr = _req(
         client,
         env,
@@ -1596,6 +1586,16 @@ def test_displaced_projects_and_goal_owner_gate_nere2693(
         p_body["displaced_projects"]
         and p_body["displaced_projects"][0]["goal_owner_approval_missing"] is True
     )
+    # Non-owner trying to approve own proposal or bypass goal_owner must be rejected (403)
+    bad_dec = _req(
+        client,
+        env,
+        "emp_a",
+        "post",
+        f"/patches/{p_body['id']}/decide",
+        json={"decision": "approved"},
+    )
+    assert bad_dec.status_code == 403
     # Clean up pending patch via withdraw
     wd = _req(client, env, "emp_a", "post", f"/patches/{p_body['id']}/withdraw")
     assert wd.status_code == 200
