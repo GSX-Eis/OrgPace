@@ -291,14 +291,28 @@ export function CollabInvitationCard({
       patch?.displaced_projects,
       patch ? signableGoalIds(patch) : [],
     ),
+    // Everything the card shows as impact: the confirmation is only valid for it.
     previewKey = JSON.stringify([
+      inv.patch_id,
+      items,
       weeks,
+      [
+        inv.workload_unknown,
+        inv.current_percent,
+        inv.after_percent,
+        inv.current_days_per_week,
+        inv.after_days_per_week,
+        inv.overloaded,
+        inv.needs_sprint_quota,
+      ],
       patch?.displaced_projects,
       patch?.required_approvals,
+      patch?.has_redacted_cross_department,
+      inv.is_self_consent ? selfPct.trim() : null,
     ]),
     confirmed = confirmedKey === previewKey
   const approve = () => {
-    if (!ready) return
+    if (!ready || !hasItems || !canConfirmApprove(confirmed, lock)) return
     setErrMsg("")
     const s = selfPct.trim()
     let pct: number | null = null

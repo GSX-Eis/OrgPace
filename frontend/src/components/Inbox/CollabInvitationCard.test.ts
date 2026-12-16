@@ -102,6 +102,16 @@ withItems([pr(40, false)]); setSelf("90"); tick(); equal(off(), false);
 withItems([pr(40, true)]); setSelf("30"); tick(); equal(off(), false);
 setSelf("55"); equal(page().includes("55% → 95%"), true); equal(byId(renderCard(), "approve-confirm-check").props.checked, false); equal(off(), true);
 tick(); equal(off(), false);
+// The inbox load summary is part of the confirmed impact: when it refreshes first, the old confirmation is void.
+const wS = { ...wk("2026-12-21", 20, 60), employee_id: "me-emp" };
+withItems([pr(40, true)], [wS]);
+invData = { ...invData, workload_unknown: false, current_percent: 20, after_percent: 60 };
+tick(); equal(off(), false);
+invData = { ...invData, current_percent: 35, after_percent: 75 };
+const sumTree = renderCard(), summary = renderToStaticMarkup(byId(sumTree, "invitation-workload-comparison"));
+equal(summary.includes("35%") && summary.includes("75%"), true);
+equal(byId(sumTree, "approve-confirm-check").props.checked, false); equal(off(), true);
+const decided = calls.decide.length; await byId(renderCard(), "invitation-approve-btn").props.onClick(); equal(calls.decide.length, decided);
 // The server could not compute the projection: empty lists mean unknown, so approval stays locked.
 withItems([pr(40, true)]); patchResult = { ...okPatch, data: { load_impact: [], impact_available: false } }; setSelf("30"); tick(); equal(off(), true);
 equal(page().includes("无法读取签署链与负荷影响"), true); equal(byId(renderCard(), "approve-confirm-check").props.disabled, true); equal(Boolean(byId(renderCard(), "invitation-projection-retry")), true);

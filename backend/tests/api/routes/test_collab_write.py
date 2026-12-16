@@ -2395,68 +2395,31 @@ def test_nere2796_invitation_items_flag_only_the_viewers_own_commitments(
         assert mgr["items"] and not any(r["is_own"] for r in mgr["items"])
 
 
-def test_nere2796_own_item_spans_known_and_unknown_weeks(
+def test_nere2796_shift_invitation_spans_known_and_unknown_weeks(
     env: _Env, client: TestClient, db: Session
 ) -> None:
-    ea, eo = env.eid["emp_a"], env.eid["owner"]
-    db.add(
-        CWk(
-            org_id=env.oid,
-            employee_id=ea,
-            week_start=W2,
-            other_percent=20,
-            confirmed_by_user_id=env.uid["admin"],
-        )
-    )
-    db.commit()
-    try:
-        with _pub_ctx(env, client, db) as (
-            pids,
-            post,
-            _get,
-            ib_of,
-            ib_det,
-            _dec,
-            _pub_aon,
-            _by_w,
-            c_goal,
-            p_goal,
-            wk,
-        ):
-            gid = c_goal("admin", "已知未知周混排")
-            mine = wk(str(u()), "核心联调", 41, eid=ea) | {"window_end": "2026-12-25"}
-            p_goal(
-                "admin", gid, {"upsert_works": [mine, wk(str(u()), "配合", 40, eid=eo)]}
-            )
-            res = post(
-                "admin", f"/goals/{gid}/publish", {"rejection_mode": "vacate_one"}
-            )
-            assert res.status_code == 200, res.text
-            pids.extend(UUID(p["id"]) for p in res.json()["patches"])
-            ib = next(
-                it
-                for it in ib_of("emp_a")
-                if it.get("target_id") in {str(p) for p in pids}
-            )
-            card = ib_det("emp_a", ib["id"])
-            (own,) = [r for r in card["items"] if r["is_own"]]
-            # W2 has a confirmed load, the following week has none: both stay in the 41% window.
-            assert (
-                own["allocation_percent"],
-                own["window_start"],
-                own["window_end"],
-            ) == (
-                41,
-                W2.isoformat(),
-                "2026-12-25",
-            )
-    finally:
-        db.exec(
-            CWk.__table__.delete().where(  # type: ignore[attr-defined]
-                CWk.org_id == env.oid, CWk.employee_id == ea
-            )
-        )
+    b2 = env.eid["emp_b2"]
+    with _inv_goal_ctx(env, client, db) as (_g, wid, cid, _ps, propose, read):
+        # Propose while W1 and W2 both have a confirmed load, then lose W2's record.
+        pid = propose([_reuse_op(cid, b2, wid, 41), _sh_op(wid, 3)], role="admin")
+        (known,) = _q(db, CWk, org_id=env.oid, employee_id=b2, week_start=W2)
+        saved = known.model_dump()
+        db.delete(known)
         db.commit()
+        try:
+            card = read(pid)
+            assert card["workload_unknown"] is True
+            (row,) = [r for r in card["items"] if r["is_own"]]
+            assert (
+                row["allocation_percent"],
+                row["window_start"],
+                row["window_end"],
+            ) == (41, "2026-12-10", "2026-12-14")
+            mgr = read(pid, "mgr_b")
+            assert mgr["items"] and not any(r["is_own"] for r in mgr["items"])
+        finally:
+            db.add(CWk.model_validate(saved))
+            db.commit()
 
 
 def test_nere2796_projection_failure_is_explicit(
