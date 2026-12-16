@@ -8,12 +8,12 @@ import {
   type InboxKind,
   type InboxList,
   type InboxPublic,
-  type InboxReadAllInput,
 } from "@/client"
 import { TopbarActions } from "@/components/Common/TopbarSlot"
 import { WorkspacePage } from "@/components/Common/WorkbenchPrimitives"
 import { InboxDetailPane } from "@/components/Inbox/InboxDetailPane"
-import { InboxListPane } from "@/components/Inbox/InboxListPane"
+import { InboxListPane, type InboxView } from "@/components/Inbox/InboxListPane"
+import { inboxTrack } from "@/components/Inbox/inboxTarget"
 import { OrgState } from "@/components/Profile/OrgState"
 import { Button } from "@/components/ui/button"
 import { useInbox } from "@/hooks/useInbox"
@@ -51,11 +51,16 @@ function InboxContent({
     item: InboxPublic
     answered?: boolean
   } | null>(null)
-  const [pendingOnly, setPendingOnly] = useState(false)
+  const [view, setView] = useState<InboxView>("all")
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [kind, setKind] = useState<InboxKind>()
   const [error, setError] = useState("")
-  const query = useInbox({ skip, pendingOnly, unreadOnly, kind })
+  const query = useInbox({
+    skip,
+    pendingOnly: view === "pending",
+    unreadOnly,
+    kind,
+  })
   const cache = useQueryClient()
   const pendingReadIds = useRef(new Set<string>())
   const read = useMutation({
@@ -112,18 +117,23 @@ function InboxContent({
       cache.invalidateQueries({ queryKey: ["inbox", orgId] })
     },
   })
-  const readAll = useMutation({
-    mutationFn: (filters: InboxReadAllInput) =>
+  // Always notices only: approvals and self-confirmations stay pending.
+  const readNotices = useMutation({
+    mutationFn: () =>
       EmployeeRequestsService.readAllInbox({
         path: { org_id: orgId },
-        body: filters,
+        body: { notifications_only: true },
       }),
     onMutate: () => setError(""),
     onSuccess: () => cache.invalidateQueries({ queryKey: ["inbox", orgId] }),
     onError: (err) => handleError.call(setError, err),
   })
-  const rows = query.data?.data ?? []
-  if (skip > 0 && query.isSuccess && !query.isFetching && !rows.length) {
+  const pageRows = query.data?.data ?? []
+  const rows =
+    view === "notice"
+      ? pageRows.filter((row) => inboxTrack(row) === "notice")
+      : pageRows
+  if (skip > 0 && query.isSuccess && !query.isFetching && !pageRows.length) {
     setSkip(0)
     if (!selected?.answered) setSelected(null)
   }
@@ -131,8 +141,7 @@ function InboxContent({
     ? rows.find((row) => row.id === selected.item.id)
     : rows[0]
   const item = currentRow ?? selected?.item
-  const filtered = pendingOnly || unreadOnly || kind !== undefined
-  const reading = read.isPending || readAll.isPending
+  const reading = read.isPending || readNotices.isPending
   const markItemRead = (id: string) => {
     if (!pendingReadIds.current.has(id)) read.mutate(id)
   }
@@ -153,24 +162,12 @@ function InboxContent({
         <Button
           variant="outline"
           size="sm"
-          title={
-            filtered
-              ? t("inbox.toolbar.markFilteredTitle")
-              : t("inbox.toolbar.markAllTitle")
-          }
-          disabled={!query.data?.filtered_unread_count || reading}
-          onClick={() =>
-            readAll.mutate({
-              pending_only: pendingOnly,
-              unread_only: unreadOnly,
-              kind,
-            })
-          }
+          title={t("inbox.toolbar.markNoticesTitle")}
+          disabled={!query.data?.unread_count || reading}
+          onClick={() => readNotices.mutate()}
         >
           <CheckCheck aria-hidden="true" />
-          {filtered
-            ? t("inbox.toolbar.markFiltered")
-            : t("inbox.toolbar.markAll")}
+          {t("inbox.toolbar.markNotices")}
         </Button>
       </TopbarActions>
       <p role="status" className="sr-only">
@@ -195,12 +192,12 @@ function InboxContent({
         rows={rows}
         selectedId={item?.id}
         hasSelection={Boolean(item && selected)}
-        pendingOnly={pendingOnly}
+        view={view}
         unreadOnly={unreadOnly}
         kind={kind}
         skip={skip}
-        onPendingChange={(pending) => {
-          setPendingOnly(pending)
+        onViewChange={(next) => {
+          setView(next)
           setSelected(null)
           setSkip(0)
         }}

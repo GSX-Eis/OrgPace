@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test"
 import type { EmployeeAccount } from "../src/client"
 import { expectChineseCopy } from "./utils/copy"
+import { setupProjectManagers } from "./utils/projects"
 import { logInUser, logOutUser } from "./utils/user"
 
 test.use({ storageState: { cookies: [], origins: [] } })
@@ -198,13 +199,10 @@ test("inbox filters across pages, marks matching unread and keeps the last-page 
   })
   await page.route("**/me/inbox/read-all", (route) => {
     const filters = route.request().postDataJSON()
-    expect(filters).toEqual({
-      pending_only: false,
-      unread_only: true,
-      kind: "profile_edited",
-    })
+    expect(filters).toEqual({ notifications_only: true })
     for (const row of rows) {
-      if (row.kind === filters.kind) read.add(row.id)
+      if (row.kind !== "initial_review" && row.kind !== "question")
+        read.add(row.id)
     }
     return route.fulfill({ json: { updated_count: 24 } })
   })
@@ -240,13 +238,13 @@ test("inbox filters across pages, marks matching unread and keeps the last-page 
   const list = page.getByRole("complementary", { name: "消息列表" })
   await expect(list.getByRole("listitem")).toHaveCount(20)
   await expect(list.getByText("合成待确认通知")).toHaveCount(0)
-  await list.getByRole("button", { name: /^待办/ }).click()
+  await list.getByRole("button", { name: /^待审批 \/ 待本人确认/ }).click()
   const pagination = list.getByRole("navigation", { name: "收件箱分页" })
   await expect(pagination).toContainText("第 1 页 · 共 21 条")
   await expect(list.getByRole("listitem")).toHaveCount(20)
   await expect(list.getByRole("button", { name: /^全部/ })).toHaveText("全部46")
   await list.getByRole("button", { name: /^全部/ }).click()
-  await expect(page.getByRole("button", { name: "全部标为已读" })).toBeEnabled()
+  await expect(page.getByRole("button", { name: "仅标通知已读" })).toBeEnabled()
   await list.getByRole("button", { name: "筛选" }).click()
   await page.getByRole("menuitemradio", { name: "画像已更新" }).click()
   await expect(
@@ -267,20 +265,21 @@ test("inbox filters across pages, marks matching unread and keeps the last-page 
       url.searchParams.get("kind") === "profile_edited"
     )
   })
-  const markFiltered = page.getByRole("button", { name: "当前筛选标为已读" })
-  await expect(markFiltered).toHaveAttribute(
+  const markNotices = page.getByRole("button", { name: "仅标通知已读" })
+  await expect(markNotices).toHaveAttribute(
     "title",
-    "标记所有符合当前筛选条件的未读消息",
+    "只标记只读通知为已读，待审批与待本人确认事项保持待处理",
   )
-  await markFiltered.click()
+  await markNotices.click()
   await firstPage
   const counts = page.getByRole("status").filter({ hasText: "条未读" })
   await expect(counts).toHaveText("1 条未读 · 21 条待办")
   expect(read.has("task")).toBe(false)
-  await expect(markFiltered).toBeDisabled()
+  // The unanswered question is still unread, so the action stays available.
+  await expect(markNotices).toBeEnabled()
   await expect(list.getByRole("listitem")).toHaveCount(0)
   await page.reload()
-  await list.getByRole("button", { name: /^待办/ }).click()
+  await list.getByRole("button", { name: /^待审批 \/ 待本人确认/ }).click()
   await pagination.getByRole("button", { name: "下一页" }).click()
   await expect(pagination).toContainText("第 2 页 · 共 21 条")
   await expect(list.getByRole("listitem")).toHaveCount(1)
@@ -806,3 +805,172 @@ test("summary-only inbox detail renders notification summary and read state when
     ),
   ).toBeTruthy()
 })
+
+for (const viewport of [
+  { width: 1440, height: 900 },
+  { width: 1024, height: 768 },
+]) {
+  test(`inbox tracks, notices-only read and the in-screen 420px drawer fit ${viewport.width}×${viewport.height}`, async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(90_000)
+    await page.setViewportSize(viewport)
+    const errors: string[] = []
+    page.on("pageerror", (error) => errors.push(error.message))
+    const { base, open } = await setupProjectManagers(request)
+    const requestId = crypto.randomUUID()
+    const timestamp = "2026-12-16T00:00:00Z"
+    const rows = [
+      {
+        id: "rv-item",
+        kind: "review_requested",
+        request_id: requestId,
+        message: "合成画像待审批",
+      },
+      { id: "self-item", kind: "initial_review", message: "合成初始画像" },
+      { id: "n1", kind: "profile_edited", message: "合成画像通知一" },
+      { id: "n2", kind: "decided", message: "合成审批结果通知" },
+    ].map((row) => ({
+      request_id: null,
+      question_id: null,
+      created_at: timestamp,
+      done_at: null,
+      ...row,
+    }))
+    const pending = new Set(["rv-item", "self-item"])
+    const read = new Set<string>()
+    const view = (row: (typeof rows)[number]) => ({
+      ...row,
+      read_at: read.has(row.id) ? timestamp : null,
+    })
+    await page.route(`**${base}/me/inbox?*`, (route) => {
+      const only = new URL(route.request().url()).searchParams
+      const data = rows.filter(
+        (row) => only.get("pending_only") !== "true" || pending.has(row.id),
+      )
+      return route.fulfill({
+        json: {
+          data: data.map(view),
+          count: data.length,
+          total_count: rows.length,
+          unread_count: rows.length - read.size,
+          pending_count: pending.size,
+          filtered_unread_count: data.filter((row) => !read.has(row.id)).length,
+        },
+      })
+    })
+    let readAllBody: unknown
+    await page.route(`**${base}/me/inbox/read-all`, (route) => {
+      readAllBody = route.request().postDataJSON()
+      for (const row of rows) if (!pending.has(row.id)) read.add(row.id)
+      return route.fulfill({ json: { updated_count: 2 } })
+    })
+    await page.route(`**${base}/me/inbox/*/read`, (route) => {
+      const parts = route.request().url().split("/")
+      const id = parts[parts.length - 2]
+      read.add(id)
+      return route.fulfill({
+        json: view(rows.find((row) => row.id === id) ?? rows[0]),
+      })
+    })
+    await page.route(`**${base}/me/inbox/rv-item`, (route) =>
+      route.fulfill({
+        json: {
+          item: view(rows[0]),
+          profile_request: {
+            request_id: requestId,
+            status: "pending_review",
+            origin: "web",
+            items: [],
+          },
+        },
+      }),
+    )
+    await page.route(`**${base}/reviews`, (route) =>
+      route.fulfill({
+        json: {
+          count: 1,
+          data: [
+            {
+              id: requestId,
+              subject_employee_id: crypto.randomUUID(),
+              employee_name: "合成画像员工",
+              department_name: "研发",
+              submitted_at: timestamp,
+              submitted_via: "web",
+              client_name: null,
+              owner_reviewed: true,
+              item_count: 1,
+              can_decide: true,
+              revision: 1,
+              capability_preview: ["合成能力：新增"],
+            },
+          ],
+        },
+      }),
+    )
+    await open(page, "B", "/inbox")
+    const list = page.getByRole("complementary", { name: "消息列表" })
+    const item = (text: string) =>
+      list.getByRole("listitem").filter({ hasText: text })
+    const tab = (name: string | RegExp) => list.getByRole("button", { name })
+
+    // Workflow items carry a track badge, notices never do.
+    await expect(item("合成画像待审批").locator("[data-track]")).toHaveText(
+      "待审批",
+    )
+    await expect(item("合成初始画像").locator("[data-track]")).toHaveText(
+      "待本人确认",
+    )
+    await expect(list.locator("[data-track]")).toHaveCount(2)
+    await tab("只读通知").click()
+    await expect(list.getByRole("listitem")).toHaveText([
+      /合成画像通知一/,
+      /合成审批结果通知/,
+    ])
+    await expect(list.locator("[data-track]")).toHaveCount(0)
+    await tab(/^待审批 \/ 待本人确认/).click()
+    await expect(list.getByRole("listitem")).toHaveCount(2)
+    await tab(/^全部/).click()
+
+    // Marking notices read never touches approvals or self confirmation.
+    const summary = page.getByRole("status").filter({ hasText: "条未读" })
+    await expect(summary).toHaveText("4 条未读 · 2 条待办")
+    await page.getByRole("button", { name: "仅标通知已读" }).click()
+    await expect(summary).toHaveText("2 条未读 · 2 条待办")
+    expect(readAllBody).toEqual({ notifications_only: true })
+    await expect(item("合成画像待审批")).toContainText("未读")
+    await expect(item("合成初始画像")).toContainText("未读")
+    await expect(item("合成审批结果通知")).not.toContainText("未读")
+
+    // The manager decides on the spot: the shared 420px drawer slides over the inbox.
+    await item("合成画像待审批").getByRole("button").click()
+    const detail = page.getByRole("region", { name: "消息详情" })
+    await expect(
+      detail.getByRole("link", { name: "前往审批工作台" }),
+    ).toHaveAttribute("href", "/reviews")
+    await detail.getByRole("button", { name: "当屏审阅" }).click()
+    const drawer = page.getByRole("dialog")
+    await expect(drawer).toBeVisible()
+    await expect(drawer).toHaveAttribute("data-slot", "sheet-content")
+    await expect
+      .poll(async () => {
+        const { x, width } = (await drawer.boundingBox())!
+        return [Math.round(x + width), width <= 420]
+      })
+      .toEqual([viewport.width, true])
+    await expect(drawer).toContainText("合成画像员工")
+    await expect(
+      drawer.locator(`a[href="/reviews/${requestId}"]`),
+    ).toBeVisible()
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+    ).toBe(true)
+    await page.keyboard.press("Escape")
+    await expect(drawer).toHaveCount(0)
+    expect(errors).toEqual([])
+  })
+}

@@ -86,19 +86,20 @@
   "approvalDetail": {
     "summaryOnly": "当前权限仅显示通知摘要",
     "reviewAction": "查看并审批",
-    "viewDetails": "查看详情"
+    "viewDetails": "查看详情",
+    "openDrawer": "当屏审阅",
+    "openWorkbench": "前往审批工作台"
   },
   "toolbar": {
-    "markFilteredTitle": "标记所有符合当前筛选条件的未读消息",
-    "markAllTitle": "标记收件箱中所有未读消息",
-    "markFiltered": "当前筛选标为已读",
-    "markAll": "全部标为已读",
+    "markNoticesTitle": "只标记只读通知为已读，待审批与待本人确认事项保持待处理",
+    "markNotices": "仅标通知已读",
     "statusSummary": "{{unread}} 条未读 · {{pending}} 条待办"
   },
   "list": {
     "ariaLabel": "消息列表",
     "viewLegend": "收件箱视图",
-    "pendingTab": "待办",
+    "pendingTab": "待审批 / 待本人确认",
+    "noticeTab": "只读通知",
     "allTab": "全部",
     "filterButton": "筛选",
     "unreadOnly": "仅看未读",
@@ -164,5 +165,10 @@
     "approveSuccess": "已同意该协作邀请",
     "rejectSuccess": "已拒绝该协作邀请",
     "adjustSuccess": "已通知负责人调整时间"
+  },
+  "track": {
+    "approval": "待审批",
+    "self_consent": "待本人确认",
+    "collab": "协作待处理"
   }
 }

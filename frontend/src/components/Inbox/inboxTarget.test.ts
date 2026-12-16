@@ -1,7 +1,7 @@
 import { deepEqual, equal } from "node:assert/strict"
 import { test } from "node:test"
 import type { InboxTargetType } from "@/client"
-import { messageText, resolveInboxTarget } from "./inboxTarget"
+import { inboxTrack, messageText, resolveInboxTarget } from "./inboxTarget"
 
 const SAMPLE_ID = "00000000-0000-0000-0000-000000000123"
 const COLLAB_FALLBACK = {
@@ -219,4 +219,36 @@ test("messageText strips trailing capacity and RT feedback URLs without altering
     }),
     "You have 3 admin to-dos.",
   )
+})
+
+test("inboxTrack keeps approvals, self consent and collaboration apart from notices", () => {
+  const done = "2026-12-17T00:00:00Z"
+  const cases: Array<
+    [Parameters<typeof inboxTrack>[0], ReturnType<typeof inboxTrack>]
+  > = [
+    [{ kind: "review_requested", done_at: null }, "approval"],
+    [
+      { kind: "capacity", target_type: "reviews_workload", done_at: null },
+      "approval",
+    ],
+    [{ kind: "initial_review", done_at: null }, "self_consent"],
+    [{ kind: "question", done_at: null }, "self_consent"],
+    [
+      { kind: "capacity", target_type: "collab_patch", done_at: null },
+      "collab",
+    ],
+    [{ kind: "review_requested", done_at: done }, "notice"],
+    [{ kind: "initial_review", done_at: done }, "notice"],
+    [
+      { kind: "capacity", target_type: "collab_patch", done_at: done },
+      "notice",
+    ],
+    [{ kind: "decided", done_at: null }, "notice"],
+    [
+      { kind: "capacity", target_type: "reviews_demand", done_at: null },
+      "notice",
+    ],
+    [{ kind: "capacity", target_type: null, done_at: null }, "notice"],
+  ]
+  for (const [item, track] of cases) equal(inboxTrack(item), track)
 })

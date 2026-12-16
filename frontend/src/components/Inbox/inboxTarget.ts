@@ -125,3 +125,26 @@ export function resolveInboxTarget(
   if (item.kind === "admin_todos") return STATIC_TARGETS.assistant_admin!
   return null
 }
+
+export type InboxTrack = "approval" | "self_consent" | "collab" | "notice"
+
+/**
+ * Splits workflow items from read-only notices. Mirrors the server's open
+ * action rule (`_open_action`) for structured rows, so the notice track never
+ * holds an item that "mark notices read" would leave pending.
+ */
+export function inboxTrack(
+  item: Pick<InboxPublic, "kind" | "target_type" | "done_at">,
+): InboxTrack {
+  if (item.done_at) return "notice"
+  if (
+    item.kind === "review_requested" ||
+    item.target_type === "reviews_workload"
+  )
+    return "approval"
+  if (item.kind === "initial_review" || item.kind === "question")
+    return "self_consent"
+  if (item.kind === "capacity" && item.target_type === "collab_patch")
+    return "collab"
+  return "notice"
+}

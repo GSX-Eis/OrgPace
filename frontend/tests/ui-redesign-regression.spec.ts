@@ -507,3 +507,205 @@ for (const viewport of [desktop, mobile]) {
     await visit("/plan/schedule", "排期总览", ["AI"])
   })
 }
+
+const tablet = { width: 1024, height: 768 }
+
+for (const viewport of [desktop, tablet]) {
+  test(`approval workbench golden flow keeps gates and fits ${viewport.width}×${viewport.height}`, async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(120_000)
+    await page.setViewportSize(viewport)
+    const errors: string[] = []
+    page.on("pageerror", (error) => errors.push(error.message))
+    const { base, open } = await setupProjectManagers(request)
+    const ids = {
+      safe: crypto.randomUUID(),
+      feedback: crypto.randomUUID(),
+      acting: crypto.randomUUID(),
+    }
+    const profile = (id: string, name: string, extra: object = {}) => ({
+      id,
+      subject_employee_id: crypto.randomUUID(),
+      employee_name: name,
+      department_name: "研发",
+      submitted_at: "2026-12-10T00:00:00Z",
+      submitted_via: "web",
+      client_name: null,
+      owner_reviewed: true,
+      item_count: 1,
+      can_decide: true,
+      revision: 3,
+      safe_batch_eligible: true,
+      capability_preview: ["合成能力：新增"],
+      ...extra,
+    })
+    const reviews = [
+      profile(ids.safe, "合成安全员工"),
+      profile(ids.feedback, "合成反馈员工", { has_employee_feedback: true }),
+      profile(ids.acting, "合成代理员工", { acting_for_name: "合成上级" }),
+    ]
+    await page.route(`**${base}/reviews`, (route) =>
+      route.fulfill({ json: { count: reviews.length, data: reviews } }),
+    )
+    await page.route(`**${base}/capacity/workload-requests`, (route) =>
+      route.fulfill({
+        json: {
+          count: 1,
+          data: [
+            {
+              id: "wl",
+              status: "pending",
+              employee_name: "合成调整员工",
+              requested_percent: 90,
+            },
+          ],
+        },
+      }),
+    )
+    let batchBody: unknown
+    await page.route(`**${base}/reviews/batch-approve`, (route) => {
+      batchBody = route.request().postDataJSON()
+      return route.fulfill({ json: { approved_count: 2 } })
+    })
+    const row = (key: string) => page.getByTestId(`approval-row-${key}`)
+    const drawer = page.getByRole("dialog")
+    const expectDrawer420 = async () => {
+      await expect(drawer).toBeVisible()
+      await expectRightDrawer(page, drawer)
+      expect((await box(drawer)).width).toBeLessThanOrEqual(420)
+      await expectNoOverflow(page)
+    }
+
+    await open(page, "B", "/reviews")
+    await expect(row(`profile:${ids.safe}`)).toBeVisible()
+    await expectNoOverflow(page)
+
+    // Switching the read-only cards never asks for confirmation.
+    await page.getByTestId("summary-card-self_consent").click()
+    await expect(page).toHaveURL(/type=self_consent/)
+    await expect(drawer).toHaveCount(0)
+    await page.getByTestId("summary-card-all").click()
+    await expect(row(`profile:${ids.safe}`)).toBeVisible()
+
+    // Only server-eligible low-risk rows can be batched, with an explicit second confirmation.
+    const select = (id: string) =>
+      page.getByTestId(`batch-select-profile:${id}`)
+    await expect(select(ids.feedback)).toBeDisabled()
+    await expect(page.getByTestId("batch-select-workload:wl")).toBeDisabled()
+    await expect(
+      row(`profile:${ids.acting}`).getByTestId("acting-for-badge"),
+    ).toBeVisible()
+    await select(ids.safe).check()
+    await select(ids.acting).check()
+    const bar = page.getByTestId("safe-batch-bar")
+    await expect(bar).toContainText("已选 2 项低风险能力画像")
+    await expect(bar).toContainText(
+      "汇报线自动代理 · 代表 合成上级（actingFor）",
+    )
+    await expect(page.getByTestId("batch-excluded")).toContainText("2 项高风险")
+    await expect(page.getByTestId("batch-submit")).toBeDisabled()
+    await page.getByTestId("batch-confirm-check").check()
+    await page.getByTestId("batch-submit").click()
+    await expect(bar).toHaveCount(0)
+    const body = batchBody as {
+      confirmed: boolean
+      items: { request_id: string; revision: number }[]
+    }
+    expect(body.confirmed).toBe(true)
+    expect(body.items.map((item) => item.request_id).sort()).toEqual(
+      [ids.safe, ids.acting].sort(),
+    )
+    expect(body.items.every((item) => item.revision === 3)).toBe(true)
+
+    // A high-risk row opens the 420px drawer instead of a checkbox.
+    await row(`profile:${ids.feedback}`)
+      .getByRole("button", { name: /合成反馈员工/ })
+      .first()
+      .click()
+    await expectDrawer420()
+    await expect(
+      drawer.locator(`a[href="/reviews/${ids.feedback}"]`),
+    ).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(drawer).toHaveCount(0)
+
+    // A blank rejection reason stays locked and the privacy boundary is shown.
+    await row("workload:wl")
+      .getByRole("button", { name: /合成调整员工/ })
+      .first()
+      .click()
+    await expectDrawer420()
+    await drawer.getByTestId("drawer-reject-toggle").click()
+    const confirmReject = drawer.getByTestId("drawer-reject-confirm")
+    await expect(drawer.getByTestId("reject-privacy-note")).toBeVisible()
+    await expect(confirmReject).toBeDisabled()
+    await drawer.getByLabel("驳回理由（必填）").fill("   ")
+    await expect(confirmReject).toBeDisabled()
+    await drawer.getByLabel("驳回理由（必填）").fill("合成驳回理由")
+    await expect(confirmReject).toBeEnabled()
+    await page.keyboard.press("Escape")
+    await expect(drawer).toHaveCount(0)
+
+    // 403 without the self-approval code and 404 are told apart from the self lock.
+    for (const [status, headers, copy] of [
+      [
+        403,
+        { "x-error-code": "self_approval_forbidden" },
+        "SelfApprovalForbidden",
+      ],
+      [403, {}, "你没有审批该申请的权限"],
+      [404, {}, "该申请不存在或已撤回"],
+    ] as const) {
+      await page.route(
+        `**${base}/reviews/${ids.safe}`,
+        (route) =>
+          route.fulfill({ status, headers, json: { detail: "合成不可用" } }),
+        { times: 1 },
+      )
+      await page.goto(`/reviews/${ids.safe}`)
+      await expect(page.getByRole("alert")).toContainText(copy)
+      await expect(page.getByTestId("self-approval-forbidden")).toHaveCount(
+        copy === "SelfApprovalForbidden" ? 1 : 0,
+      )
+    }
+    expect(errors).toEqual([])
+  })
+
+  test(`inbox keeps the sidebar and the notices-only action in view at ${viewport.width}×${viewport.height}`, async ({
+    page,
+    request,
+  }) => {
+    await page.setViewportSize(viewport)
+    const errors: string[] = []
+    page.on("pageerror", (error) => errors.push(error.message))
+    const { base, open } = await setupProjectManagers(request)
+    await page.route(`**${base}/me/inbox?*`, (route) =>
+      route.fulfill({
+        json: {
+          data: [],
+          count: 0,
+          total_count: 0,
+          unread_count: 0,
+          pending_count: 0,
+          filtered_unread_count: 0,
+        },
+      }),
+    )
+    await open(page, "B", "/inbox")
+    await expect(
+      page.getByRole("heading", { name: "收件箱", level: 1 }),
+    ).toBeAttached()
+    await expect(page.getByText("暂无消息")).toBeVisible()
+    await expectNoOverflow(page)
+    // No history block on /inbox: the fourth sidebar group is fully visible.
+    if (viewport.height === desktop.height)
+      await expect(
+        page
+          .getByRole("navigation", { name: "空间导航" })
+          .getByRole("link", { name: "组织架构", exact: true }),
+      ).toBeInViewport({ ratio: 1 })
+    expect(errors).toEqual([])
+  })
+}
