@@ -204,12 +204,27 @@ def _pending_item() -> ColumnElement[bool]:
 
 
 def _open_action() -> ColumnElement[bool]:
-    """Pending work plus workload approvals, which never get a done_at."""
+    """Pending work plus workload approvals (structured or legacy), which have no done_at."""
+    legacy = next(
+        p for p, t in _LEGACY_CAPACITY_PREFIXES if t == InboxTargetType.REVIEWS_WORKLOAD
+    )
     return or_(
         _pending_item(),
         and_(
             col(InboxItem.done_at).is_(None),
-            col(InboxItem.target_type) == InboxTargetType.REVIEWS_WORKLOAD,
+            or_(
+                col(InboxItem.target_type) == InboxTargetType.REVIEWS_WORKLOAD,
+                and_(
+                    col(InboxItem.kind) == InboxKind.CAPACITY,
+                    col(InboxItem.target_type).is_(None),
+                    or_(
+                        *(
+                            col(InboxItem.message).startswith(x, autoescape=True)
+                            for x in legacy
+                        )
+                    ),
+                ),
+            ),
         ),
     )
 

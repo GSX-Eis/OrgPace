@@ -21,6 +21,7 @@ from app.domains.change_request.employee import (
 from app.domains.change_request.models import (
     ChangeItem,
     ChangeItemEvidence,
+    ChangeOp,
     ItemDecision,
     ProfileChangeRequest,
     RequestOrigin,
@@ -173,7 +174,11 @@ def _batch_facts(
         for item, definition in items:
             before = current.get(definition.key)
             level = before.level if before else None
-            after = (item.after or {}).get("level")
+            after = (
+                level
+                if item.op == ChangeOp.ATTACH_EVIDENCE
+                else (item.after or {}).get("level")
+            )
             preview.append(f"{definition.name}：{level or '—'} → {after or '—'}")
         reasons = [
             message

@@ -205,23 +205,21 @@ def test_inbox_filters_before_paging_and_marks_only_matching_unread(
 
 
 @pytest.mark.parametrize(
-    ("kind", "target"),
+    ("kind", "target", "message"),
     [
-        (InboxKind.CAPACITY, "reviews_workload"),
-        (InboxKind.CAPACITY, "collab_patch"),
-        (InboxKind.REVIEW_REQUESTED, None),
-        (InboxKind.INITIAL_REVIEW, None),
-        (InboxKind.QUESTION, None),
-        (InboxKind.CAPACITY, None),  # plain notice with a NULL target
+        (InboxKind.CAPACITY, "reviews_workload", "合成待办"),
+        (InboxKind.CAPACITY, "collab_patch", "合成待办"),
+        (InboxKind.CAPACITY, None, "有负荷调整申请等你审批（合成）"),  # legacy row
+        (InboxKind.REVIEW_REQUESTED, None, "合成待办"),
+        (InboxKind.INITIAL_REVIEW, None, "合成待办"),
+        (InboxKind.QUESTION, None, "合成待办"),
+        (InboxKind.CAPACITY, None, "合成通知"),  # plain notice with a NULL target
     ],
 )
 def test_read_all_notifications_only_nere2779(
-    minimal_demo: tuple,
-    client: TestClient,
-    db: Session,
-    kind: InboxKind,
-    target: str | None,
-) -> None:
+    minimal_demo, client, db, kind, target, message
+):  # noqa: ANN001, ANN202
+
     url, employees, auth = minimal_demo
     owner = employees["E02"]
     item = InboxItem(
@@ -229,7 +227,7 @@ def test_read_all_notifications_only_nere2779(
         recipient_employee_id=owner.id,
         kind=kind,
         target_type=target,
-        message="合成待办",
+        message=message,
     )
     db.add(item)
     db.commit()
@@ -241,8 +239,8 @@ def test_read_all_notifications_only_nere2779(
         == 200
     )
     db.refresh(item)
-    notice = kind == InboxKind.CAPACITY and target is None
-    assert (item.read_at is not None) is notice and item.done_at is None
+    assert (item.read_at is not None) is (message == "合成通知")
+    assert item.done_at is None
 
 
 def test_draft_preview_submit_and_withdraw(

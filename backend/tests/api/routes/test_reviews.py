@@ -577,6 +577,11 @@ def test_jira_only_and_retract_and_attach(demo: tuple, db: Session) -> None:
     attach_item.explanation = "经理过目后的补充解释"
     db.add(attach_item)
     db.flush()
+    row = next(
+        r for r in service.list_pending_reviews(reviewer, db).data if r.id == attach.id
+    )
+    level = original.level or "—"
+    assert row.capability_preview[0].endswith(f"{level} → {level}")
     service.decide(reviewer, db, attach.id, attach.revision, values(attach))
     db.commit()
     claim = current_claims(db, owner.org_id, owner.employee_id)["backend_api"]
@@ -1477,14 +1482,7 @@ def _approve(client: TestClient, demo: tuple, request: Any) -> dict:
 ITEM = {"statement": "合成新增", "owner_statement": "合成依据", "level": "routine"}
 
 
-def _batch(
-    c: TestClient,
-    demo: tuple,
-    rs: Any,
-    role: str = "manager",
-    bump: int = 0,
-    **body: Any,
-) -> Any:
+def _batch(c, demo, rs, role="manager", bump=0, **body):  # noqa: ANN001, ANN003, ANN202
     items = [{"request_id": str(r.id), "revision": r.revision + bump} for r in rs]
     json = {"items": items, "confirmed": True, **body}
     return c.post(f"{demo[0]}/reviews/batch-approve", headers=demo[2][role], json=json)
@@ -1521,7 +1519,7 @@ def test_batch_approve_server_whitelist_nere2779(
     if case.startswith("objection"):
         item.objection = "我不同意这条判断"
     if case == "objection_mixed":  # one unsafe request rejects the whole batch
-        batch.append(pending(db, demo, items=_add("technical_docs"))[1])
+        batch.insert(0, pending(db, demo, items=_add("technical_docs"))[1])
     if case == "appeal":
         db.add(
             ReviewAppeal(
@@ -1547,22 +1545,19 @@ def test_batch_approve_server_whitelist_nere2779(
         assert bool(row["batch_block_reasons"]) is (case != "clean")
         assert row["has_employee_feedback"] is (case == "objection")
         assert row["capability_preview"]
-    extra = (
-        {"confirmed": {"unconfirmed": False, "numeric_confirmed": 1}[case]}
-        if "confirmed" in case
-        else {}
-    )
-    response = _batch(
-        client,
-        demo,
-        batch,
-        "admin" if case.startswith("outsider") else "manager",
-        int(case.endswith("stale")),
-        **extra,
-    )
+    bad = {"unconfirmed": False, "numeric_confirmed": 1}
+    role = "admin" if case.startswith("outsider") else "manager"
+    stale = int(case.endswith("stale"))
+    extra = {"confirmed": bad[case]} if case in bad else {}
+    response = _batch(client, demo, batch, role, stale, **extra)
     assert response.status_code == status, response.text
     db.expire_all()
     assert _versions(db, owner.org_id) == before + (case == "clean")
+    if case != "clean":  # no partial commit may leave a decision row behind
+        ids = [r.id for r in batch]
+        assert not db.exec(
+            select(ReviewDecision.id).where(col(ReviewDecision.request_id).in_(ids))
+        ).first()
     for r in batch:
         assert db.get(ProfileChangeRequest, r.id).status == (
             RequestStatus.APPROVED if case == "clean" else RequestStatus.PENDING_REVIEW
