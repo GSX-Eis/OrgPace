@@ -254,3 +254,64 @@ test("ReviewsPage workload tab renders generic emptyAll when capacity is disable
   })
   equal(result.status, 0, result.stderr || result.stdout)
 })
+
+test("NERE-2782: useApprovalWorkbench gates appeals to org admins and only reads delegations", () => {
+  const frontendDir = path.resolve(import.meta.dirname, "../..")
+  const script = `
+    import { mock } from "bun:test"
+    import { deepEqual, equal } from "node:assert/strict"
+
+    mock.module("react", () => ({ useMemo: (factory) => factory() }))
+    const calls = []
+    const seen = []
+    const service = (name) =>
+      new Proxy({}, { get: (_t, fn) => async (args) => { calls.push(name + "." + String(fn)); return { data: Array.isArray(args?.query) ? [] : [] } } })
+    const realClient = await import("@/client")
+    mock.module("@/client", () => ({
+      ...realClient,
+      AppealsService: service("appeals"),
+      CapacityService: service("capacity"),
+      CollabService: service("collab"),
+      ReviewDelegationsService: service("delegations"),
+    }))
+    mock.module("@tanstack/react-query", () => ({
+      queryOptions: (o) => o,
+      useQuery: (opts) => {
+        seen.push(opts)
+        return { isPending: false, isError: false, isSuccess: true, data: undefined, refetch: async () => {} }
+      },
+    }))
+    const user = { roles: [], canReview: false }
+    mock.module("@/hooks/useOrg", () => ({
+      useOrg: () => ({ org: { id: "org-1" }, roles: user.roles, canReview: user.canReview, employeeId: "e1" }),
+    }))
+    mock.module("@/hooks/useReviews", () => ({
+      useReviews: () => ({ isPending: false, isError: false, isSuccess: true, data: undefined, refetch: async () => {} }),
+    }))
+    mock.module("@/components/Capacity/shared", () => ({
+      useCapacitySettings: () => ({ isPending: false, isError: false, isSuccess: true, data: { enabled: true }, refetch: async () => {} }),
+    }))
+    const { useApprovalWorkbench } = await import("./src/hooks/usePendingApprovals.ts")
+    const run = async (roles, canReview) => {
+      user.roles = roles
+      user.canReview = canReview
+      seen.length = 0
+      calls.length = 0
+      useApprovalWorkbench()
+      for (const o of seen) if (o.enabled) await o.queryFn({ signal: undefined })
+      return [...calls].sort()
+    }
+    const employee = await run([], false)
+    deepEqual(employee, ["collab.listCollabPatches"])
+    const manager = await run(["dept_manager"], true)
+    deepEqual(manager, ["capacity.listWorkloadRequests", "collab.listCollabPatches", "delegations.delegationsReadDelegations"])
+    const admin = await run(["org_admin"], true)
+    equal(admin.includes("appeals.listDisputes"), true)
+    equal(admin.some((c) => /create|delete|revoke/i.test(c)), false)
+  `
+  const result = spawnSync(process.execPath, ["-e", script], {
+    cwd: frontendDir,
+    encoding: "utf8",
+  })
+  equal(result.status, 0, result.stderr || result.stdout)
+})

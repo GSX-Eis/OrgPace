@@ -1,8 +1,18 @@
 import { useQuery } from "@tanstack/react-query"
 import { useMemo } from "react"
-import { CapacityService, type WorkloadRequestPublic } from "@/client"
+import {
+  AppealsService,
+  CapacityService,
+  CollabService,
+  ReviewDelegationsService,
+  type WorkloadRequestPublic,
+} from "@/client"
 import { capacityKeys } from "@/components/Capacity/queries"
 import { useCapacitySettings } from "@/components/Capacity/shared"
+import {
+  buildApprovalRows,
+  summarizeRows,
+} from "@/components/Reviews/approvalRows"
 import { useOrg } from "./useOrg"
 import { useReviews } from "./useReviews"
 
@@ -108,5 +118,93 @@ export function usePendingApprovals() {
     profileQueries,
     ...summary,
     workloadQueries,
+  }
+}
+
+/**
+ * Unified approval queue: profile, workload, collaboration and appeal items.
+ * Every source keeps its own permission gate. Delegations are read-only:
+ * `GET /me/review-delegations` is the only delegation call this page makes.
+ */
+export function useApprovalWorkbench() {
+  const pending = usePendingApprovals()
+  const { org, roles, canReview, employeeId } = useOrg()
+  const orgId = org?.id ?? ""
+  const patches = useQuery({
+    queryKey: ["collab", orgId, "pending-for-me", "workbench"],
+    queryFn: async ({ signal }) =>
+      (
+        await CollabService.listCollabPatches({
+          path: { org_id: orgId },
+          query: { pending_for_me: true },
+          signal,
+        })
+      ).data,
+    enabled: Boolean(orgId),
+    retry: false,
+    refetchInterval: 30000,
+  })
+  const isOrgAdmin = roles.includes("org_admin")
+  const appeals = useQuery({
+    queryKey: ["disputes", orgId, undefined],
+    queryFn: async ({ signal }) =>
+      (await AppealsService.listDisputes({ path: { org_id: orgId }, signal }))
+        .data,
+    enabled: Boolean(orgId) && isOrgAdmin,
+  })
+  const delegations = useQuery({
+    queryKey: ["review-delegations", orgId],
+    queryFn: async ({ signal }) =>
+      (
+        await ReviewDelegationsService.delegationsReadDelegations({
+          path: { org_id: orgId },
+          signal,
+        })
+      ).data,
+    enabled: Boolean(orgId) && canReview,
+    retry: false,
+  })
+  const patchState = useSectionQueryState(patches)
+  const appealState = useSectionQueryState(appeals)
+  const queries = useMemo(
+    () => [
+      pending.capacity,
+      ...pending.profileQueries,
+      ...pending.workloadQueries,
+      patchState,
+      ...(isOrgAdmin ? [appealState] : []),
+    ],
+    [
+      pending.capacity,
+      pending.profileQueries,
+      pending.workloadQueries,
+      patchState,
+      appealState,
+      isOrgAdmin,
+    ],
+  )
+  const rows = useMemo(
+    () =>
+      buildApprovalRows({
+        profiles: pending.profileData?.data,
+        workloads: pending.pendingWorkloads,
+        patches: patches.data,
+        appeals: isOrgAdmin ? appeals.data : undefined,
+        employeeId,
+      }),
+    [
+      pending.profileData?.data,
+      pending.pendingWorkloads,
+      patches.data,
+      appeals.data,
+      isOrgAdmin,
+      employeeId,
+    ],
+  )
+  return {
+    rows,
+    counts: useMemo(() => summarizeRows(rows), [rows]),
+    queries,
+    delegates: delegations.data?.auto_delegates ?? [],
   }
 }
