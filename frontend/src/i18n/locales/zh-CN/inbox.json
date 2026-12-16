@@ -121,6 +121,7 @@
     "inviteHeading": "{{proposer}} 邀请你参与「{{goal}}」",
     "proposerLabel": "发起人：{{name}}",
     "statusPending": "待审批",
+    "statusPendingSelf": "待本人确认",
     "statusApproved": "已同意",
     "statusRejected": "已拒绝",
     "statusSuperseded": "已失效",

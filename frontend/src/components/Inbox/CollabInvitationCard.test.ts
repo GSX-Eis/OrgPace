@@ -78,6 +78,16 @@ equal(byId(emptyTree, "invitation-approve-btn").props.disabled, true);
 equal(byId(emptyTree, "invitation-reject-toggle-btn").props.disabled, true);
 equal(byId(emptyTree, "invitation-adjust-toggle-btn").props.disabled, true);
 equal(Boolean(byId(emptyTree, "invitation-empty-details-hint")), true);
+for (const [self, expected, other] of [[true, "待本人确认", "待审批"], [false, "待审批", "待本人确认"]]) {
+  invData = { ...invData, patch_status: "pending", can_decide: true, is_self_consent: self, is_manager_approval: !self };
+  fiberMap.clear();
+  const pendingHtml = renderToStaticMarkup(renderCard());
+  equal(pendingHtml.includes(expected), true, "NERE-2780 pending badge " + expected);
+  equal(pendingHtml.includes(other), false, "NERE-2780 pending badge excludes " + other);
+}
+await i18n.changeLanguage("en");
+fiberMap.clear();
+equal(renderToStaticMarkup(renderCard()).includes("Pending approval"), true);
 `
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,

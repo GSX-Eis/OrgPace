@@ -583,7 +583,7 @@ test("team workload gantt timeline and details update borrow/hold labels on live
     name: "负荷明细 · Alice Lead",
   })
   await expect(drawerZh).toContainText("开始日期未确认")
-  await expect(drawerZh).toContainText("待审批，到期：")
+  await expect(drawerZh).toContainText("待处理，到期：")
 
   // Switch zh-CN -> en without page reload; backend returns the exact same JSON payload.
   await page.getByTestId("language-switch-en").click()
@@ -601,9 +601,9 @@ test("team workload gantt timeline and details update borrow/hold labels on live
     name: "Workload Details · Alice Lead",
   })
   await expect(drawerEn).toContainText("Start date unconfirmed")
-  await expect(drawerEn).toContainText("Pending confirmation, expires:")
+  await expect(drawerEn).toContainText("Pending, expires:")
   await expect(drawerEn).not.toContainText("开始日期未确认")
-  await expect(drawerEn).not.toContainText("待审批，到期：")
+  await expect(drawerEn).not.toContainText("待处理，到期：")
 
   // Switch en -> zh-CN without reload to verify bidirectional updates.
   await page.getByTestId("language-switch-zh-CN").click()
@@ -611,5 +611,5 @@ test("team workload gantt timeline and details update borrow/hold labels on live
   await expect(ganttZh).toContainText("借调 · Synthetic · 25%")
   await expect(ganttZh).toContainText("预占 · Synthetic hold · 10%")
   await expect(drawerZh).toContainText("开始日期未确认")
-  await expect(drawerZh).toContainText("待审批，到期：")
+  await expect(drawerZh).toContainText("待处理，到期：")
 })

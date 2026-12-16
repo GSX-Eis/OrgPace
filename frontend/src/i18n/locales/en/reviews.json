@@ -45,7 +45,7 @@
     "labelExplanation": "Drafting note",
     "labelUncertainty": "Open question",
     "labelOwnerStatement": "Employee note",
-    "labelObjection": "Employee objection",
+    "labelObjection": "Pre-approval employee feedback",
     "fieldColon": "{{label}}: ",
     "panelAria": "Review decision panel",
     "panelTitle": "Review Decisions",

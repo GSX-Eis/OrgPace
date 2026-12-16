@@ -104,7 +104,7 @@
     },
     "borrowPrefix": "Borrow · ",
     "holdPrefix": "Hold · ",
-    "holdPendingExpiry": "Pending confirmation, expires: {{date}}",
+    "holdPendingExpiry": "Pending, expires: {{date}}",
     "forecastTooltip": "{{tag}} {{percent}}",
     "forecastExpected": "Projected {{total}} / Regular quota {{cap}}",
     "forecastPolicy": "Policy: {{label}}",

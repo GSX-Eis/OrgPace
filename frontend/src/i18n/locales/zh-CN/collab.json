@@ -104,7 +104,7 @@
     "adjust": "负荷调整",
     "feedback_response": "延期影响提示",
     "cancel": "取消协作",
-    "pending": "待审批",
+    "pending": "待处理",
     "committed": "已生效",
     "failed": "未生效",
     "withdrawn": "已撤回",
