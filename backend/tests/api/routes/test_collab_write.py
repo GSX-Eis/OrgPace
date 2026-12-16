@@ -1787,12 +1787,17 @@ def test_publish_all_or_nothing_external_owner_gate_nere2750(
             assert len(_q(db, CC, goal_id=UUID(g))) == 2
 
 
+@pytest.mark.parametrize("size", [11, 201])
 def test_persisted_group_over_member_cap_previews_nere2756(
-    env: _Env, client: TestClient, db: Session
+    env: _Env,
+    client: TestClient,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    size: int,
 ) -> None:
     """A verified persisted group previews at its real size; ordinary groups stay capped at 10."""
     gid, pgid, b2 = env.gm, u(), env.eid["emp_b2"]
-    ops = [[_op(b2, env.w2, 1)] for _ in range(11)]
+    ops = [[_op(b2, env.w2, 1)] for _ in range(size)]
     rows = [
         CP(
             org_id=env.oid,
@@ -1810,15 +1815,28 @@ def test_persisted_group_over_member_cap_previews_nere2756(
     try:
         body = {"members": [{"goal_id": str(gid), "ops": o} for o in ops]}
         path = "/patch-groups/preview"
-        ok = _call(
-            client,
-            env,
-            "owner",
-            "post",
-            path,
-            {**body, "source_patch_group_id": str(pgid)},
-        )
-        assert ok.status_code == 200, ok.text
+        src = {**body, "source_patch_group_id": str(pgid)}
+        seen: dict[str, Any] = {}
+        if (
+            size > 11
+        ):  # keep the 201-member case cheap: assert the gate, stub the simulation
+            from app.domains.collab import commit_gate, queries
+
+            def _stub(*_a: Any, **kw: Any) -> Any:
+                seen.update(kw)
+                raise commit_gate.PatchValidationFailed(codes=("stub",))
+
+            monkeypatch.setattr(commit_gate, "preview_patch_group_with_impact", _stub)
+            queries.PatchGroupPreviewInput.model_validate(src)
+            with pytest.raises(ValueError, match="10"):
+                queries.PatchGroupPreviewInput.model_validate(body)
+        ok = _call(client, env, "owner", "post", path, src)
+        if size > 11:
+            assert ok.status_code == 422 and ok.json()["detail"]["codes"] == ["stub"]
+            assert seen["allow_same_goal"] is True
+            assert len(seen["exclude_patch_ids"]) == size
+        else:
+            assert ok.status_code == 200, ok.text
         for bad in ({}, {"source_patch_group_id": str(u())}):
             r = _call(client, env, "owner", "post", path, {**body, **bad})
             assert r.status_code == 422, r.text

@@ -14,7 +14,14 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 import pydantic
 import sqlalchemy as sa
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StrictBool,
+    model_validator,
+)
 from sqlmodel import Session, col, select
 
 from app.authz.policies import can_view_employee, manages_department
@@ -253,7 +260,13 @@ class PatchGroupInput(BaseModel):
 class PatchGroupPreviewInput(PatchGroupInput):
     """Preview request: a verified persisted group may exceed the ordinary member cap."""
 
-    members: list[PatchGroupMemberInput] = Field(min_length=2, max_length=200)
+    members: list[PatchGroupMemberInput] = Field(min_length=2)
+
+    @model_validator(mode="after")
+    def _cap_without_source(self) -> PatchGroupPreviewInput:
+        if self.source_patch_group_id is None and len(self.members) > 10:
+            raise ValueError(tr("一起调整最多包含 10 个项目计划"))
+        return self
 
 
 class PlanStuckAlertOut(_Out):
@@ -4638,8 +4651,6 @@ def preview_goal_patch_group(
 ) -> PatchGroupPreviewOut:
     """Pure read-only sandbox preview for a linked multi-goal patch group."""
     vis, gp = _setup(principal, session, org_id), is_authorized_global_planner
-    specs = [decode_group_member_spec(m) for m in body.members]
-    eff_now = commit_gate._utc(now) if now is not None else utc_now()
     persisted = (
         session.exec(
             select(cm.CollabPatch).where(
@@ -4654,14 +4665,18 @@ def preview_goal_patch_group(
     # Only a verified persisted group of existing projects (same member goals) may repeat a
     # goal; not-yet-created projects (goal_id None) are never matched by id.
     is_persisted = (
-        bool(persisted)
+        len(persisted) == len(body.members)
         and all(r.goal_id is not None for r in persisted)
         and all(m.goal_id is not None for m in body.members)
         and sorted(str(r.goal_id) for r in persisted)
         == sorted(str(m.goal_id) for m in body.members)
     )
     if len(body.members) > 10 and not is_persisted:
-        raise HTTPException(status_code=422, detail="一起调整最多包含 10 个项目计划")
+        raise HTTPException(
+            status_code=422, detail=tr("一起调整最多包含 10 个项目计划")
+        )
+    specs = [decode_group_member_spec(m) for m in body.members]
+    eff_now = commit_gate._utc(now) if now is not None else utc_now()
     try:
         pv, raw_diff, bh, after = commit_gate.preview_patch_group_with_impact(
             principal,
