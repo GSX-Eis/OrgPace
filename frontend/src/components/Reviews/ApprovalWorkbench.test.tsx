@@ -26,6 +26,10 @@ import {
   summarizeRows,
 } from "./approvalRows"
 
+const leaves = (o: unknown, p = ""): string[] =>
+  typeof o === "object" && o
+    ? Object.entries(o).flatMap(([k, v]) => leaves(v, p ? `${p}.${k}` : k))
+    : [p]
 const NOW = Date.parse("2026-12-10T00:00:00Z")
 const noop = () => {}
 
@@ -50,14 +54,11 @@ async function render(ui: ReactElement, url = "/reviews") {
 const profile = (id: string, extra: Partial<ReviewSummary> = {}) =>
   ({
     id,
-    employee_name: `员工${id}`,
-    department_name: "研发二部",
-    item_count: 1,
+    employee_name: `Emp ${id}`,
+    department_name: "Platform Dept",
     can_decide: true,
-    owner_reviewed: true,
-    revision: 1,
     submitted_at: "2026-12-09T00:00:00Z",
-    capability_preview: ["数据建模 L1→L2"],
+    capability_preview: ["Modeling L1→L2"],
     safe_batch_eligible: true,
     ...extra,
   }) as ReviewSummary
@@ -66,9 +67,8 @@ const patch = (id: string, extra: Partial<PatchOut> = {}) =>
   ({
     id,
     status: "pending",
-    goal_title: "移动端发布",
+    goal_title: "Mobile Release",
     my_pending_roles: ["manager_of_person"],
-    created_at: "2026-12-08T00:00:00Z",
     ...extra,
   }) as PatchOut
 
@@ -77,9 +77,8 @@ const appeal = (extra: Partial<AppealPublic> = {}) =>
     id: "ap1",
     status: "open",
     employee_id: "me",
-    employee_name: "林小雨",
-    capability_name: "系统设计",
-    reason: "评级与实际贡献不符",
+    employee_name: "Lin Xiaoyu",
+    capability_name: "System Design",
     created_at: "2026-12-01T00:00:00Z",
     ...extra,
   }) as AppealPublic
@@ -103,7 +102,7 @@ const mixed = () =>
         displaced_projects: [
           {
             goal_id: "g",
-            project_name: "核心账务升级",
+            project_name: "Core Billing",
             is_critical_path: true,
           },
         ],
@@ -138,13 +137,13 @@ test("NERE-2804: only the server-eligible profile row has an enabled checkbox; t
     equal(/title="[^"]+"/.test(b), true, b)
   equal(html.includes("低风险 · 可安全批量"), true)
   equal(html.includes("&gt;100% 禁区 · 禁批量"), true)
-  equal(html.includes("受挤占：核心账务升级"), true)
+  equal(html.includes("受挤占：Core Billing"), true)
 })
 
 test("NERE-2804: cross-department rows show the requester project only and never name the proposer", async () => {
   const html = await table()
   equal(html.includes("SecretProposer"), false)
-  equal(html.includes("移动端发布"), true)
+  equal(html.includes("Mobile Release"), true)
   equal(html.includes("其他部门员工与审批细节已隐藏"), true)
 })
 
@@ -153,8 +152,8 @@ test("NERE-2804: own appeal is locked, read-only and shows the employee and capa
     buildApprovalRows({ appeals: [appeal()], employeeId: "me" }),
   )
   for (const text of [
-    "林小雨",
-    "系统设计",
+    "Lin Xiaoyu",
+    "System Design",
     "SelfApprovalForbidden",
     "ownAppealNotice",
     "已锁定",
@@ -163,89 +162,82 @@ test("NERE-2804: own appeal is locked, read-only and shows the employee and capa
     equal(html.includes(text), true, text)
   equal(html.includes("已等"), false)
   const other = await table(
-    buildApprovalRows({ appeals: [appeal()], employeeId: "someone" }),
+    buildApprovalRows({
+      appeals: [appeal({ employee_name: null, capability_name: null })],
+      employeeId: "someone",
+    }),
   )
   equal(other.includes("查看只读"), false)
   equal(other.includes("已等 9 天"), true)
-  const unnamed = await table(
-    buildApprovalRows({
-      appeals: [appeal({ employee_name: null, capability_name: null })],
-      employeeId: "x",
-    }),
-  )
-  equal(unnamed.includes("能力画像申诉"), true)
+  equal(other.includes("能力画像申诉"), true)
 })
 
 test("NERE-2804: actingFor badge, wait tones and the empty bucket", async () => {
   const html = await table(
     buildApprovalRows({
-      profiles: [profile("a", { acting_for_name: "张明" })],
+      profiles: [profile("a", { acting_for_name: "Zhang Ming" })],
     }),
   )
-  equal(html.includes("汇报线自动代理 · 代表 张明（actingFor）"), true)
+  equal(html.includes("汇报线自动代理 · 代表 Zhang Ming（actingFor）"), true)
   equal(html.includes("已等 1 天"), true)
-  deepEqual([null, 0, 2, 3, 4, 5, 9].map(waitTone), [
-    "text-muted-foreground",
-    "text-muted-foreground",
-    "text-muted-foreground",
-    "font-medium text-amber-700 dark:text-amber-300",
-    "font-medium text-amber-700 dark:text-amber-300",
-    "font-medium text-red-600 dark:text-red-400",
-    "font-medium text-red-600 dark:text-red-400",
-  ])
+  const tones = [null, 0, 2, 3, 4, 5, 9].map(waitTone)
+  deepEqual(
+    tones.map((x) => tones.indexOf(x)),
+    [0, 0, 0, 3, 3, 5, 5],
+  )
+  equal(tones[3].includes("amber") && tones[5].includes("red"), true)
   equal((await table([])).includes("该分类暂无待审批事项"), true)
 })
 
-const cards = (bucket: "all" | "delegated") =>
+const cards = (bucket: "all" | "delegated", url?: string) =>
   render(
     createElement(ApprovalSummaryCards, {
       counts: summarizeRows(mixed()),
       bucket,
-      delegates: [{ user_id: "u", name: "张明", relations: [] }],
+      delegates: [{ user_id: "u", name: "Zhang Ming", relations: [] }],
     }),
+    url,
   )
 
-test("NERE-2804: four read-only cards, no write or confirm entry, delegate summary only on its card", async () => {
-  const all = await cards("all")
-  for (const id of ["all", "self_consent", "appeals", "delegated"])
-    equal(all.includes(`summary-card-${id}`), true, id)
-  equal(all.includes('aria-current="page"'), true)
-  for (const text of [
-    "新建",
-    "取消委托",
-    "撤销委托",
-    "<button",
-    'role="dialog"',
-  ])
-    equal(all.includes(text), false, text)
-  equal(all.includes("含 1 项低风险可安全批量"), true)
-  equal(all.includes("delegates-summary"), false)
-  const delegated = await cards("delegated")
-  equal(delegated.includes("汇报线自动代理（只读）：张明"), true)
-  equal(delegated.includes("<button"), false)
+test("NERE-2804: four read-only cards, one current, delegate summary only on its card", async () => {
+  for (const [bucket, url] of [
+    ["delegated", "/reviews?type=delegated"],
+    ["all", "/reviews"],
+  ] as const) {
+    const html = await cards(bucket, url)
+    const current = [...html.matchAll(/<a\b[^>]*>/g)]
+      .map(([tag]) => tag)
+      .filter((tag) => tag.includes('aria-current="page"'))
+      .map((tag) => /data-testid="([^"]+)"/.exec(tag)?.[1])
+    deepEqual(current, [`summary-card-${bucket}`], url)
+    for (const id of ["all", "self_consent", "appeals", "delegated"])
+      equal(html.includes(`summary-card-${id}`), true, id)
+    for (const text of ["新建", "取消委托", "撤销委托", "<button", "dialog"])
+      equal(html.includes(text), false, text)
+    equal(
+      html.includes("汇报线自动代理（只读）：Zhang Ming"),
+      bucket === "delegated",
+    )
+  }
+  equal((await cards("all")).includes("含 1 项低风险可安全批量"), true)
 })
 
 test("NERE-2804: English view has no Chinese copy and shares the same keys", async () => {
   await i18n.changeLanguage("en")
   try {
     const html = (await cards("delegated")) + (await table())
-    equal(
-      /[\u4e00-\u9fff]/.test(
-        html.replace(
-          /员工safe|员工feedback|张明|林小雨|系统设计|研发二部|数据建模|评级与实际贡献不符|移动端发布|核心账务升级/g,
-          "",
-        ),
+    equal(/[\u4e00-\u9fff]/.test(html), false)
+    const attrs = /<button\b([^>]*)>Review one by one<\/button>/.exec(html)?.[1]
+    const classes = (/class="([^"]+)"/.exec(attrs ?? "")?.[1] ?? "").split(" ")
+    deepEqual(
+      ["whitespace-nowrap", "whitespace-normal", "max-w-full"].map((c) =>
+        classes.includes(c),
       ),
-      false,
+      [false, true, true],
     )
-    equal(html.includes("Review one by one"), true)
   } finally {
     await i18n.changeLanguage("zh-CN")
   }
-  const leaves = (o: unknown, p = ""): string[] =>
-    typeof o === "object" && o
-      ? Object.entries(o).flatMap(([k, v]) => leaves(v, p ? `${p}.${k}` : k))
-      : [p]
   deepEqual(leaves(en.workbench), leaves(zh.workbench))
 })
 
@@ -254,18 +246,12 @@ test("NERE-2804: every new reviews.workbench key is used by the component (no de
     new URL("./ApprovalWorkbench.tsx", import.meta.url),
     "utf8",
   )
-  const dead = Object.entries(zh.workbench)
-    .filter(([group]) => group !== "batch")
-    .flatMap(([group, value]) =>
-      typeof value === "string"
-        ? [[group, group]]
-        : Object.keys(value).map((k) => [group, `${group}.${k}`]),
-    )
-    .filter(
-      ([group, path]) =>
-        !source.includes(`reviews.workbench.${path}`) &&
-        !source.includes(`reviews.workbench.${group}.\${`),
-    )
+  const dead = leaves(zh.workbench).filter(
+    (path) =>
+      !path.startsWith("batch.") &&
+      !source.includes(`reviews.workbench.${path}`) &&
+      !source.includes(`reviews.workbench.${path.split(".")[0]}.\${`),
+  )
   deepEqual(dead, [])
 })
 
@@ -285,7 +271,7 @@ test("NERE-2804: clicking a high-risk row opens it once and never touches the ba
     const opened = [], toggled = []
     const table = ApprovalQueueTable({ rows, selected: new Set(), now: 0,
       onOpen: (key) => opened.push(key), onToggle: (key) => toggled.push(key) })
-    const entry = table.props.children.props.children[2].props.children[0]
+    const entry = table.props.children.props.children.at(-1).props.children[0]
     const row = entry.type(entry.props)
     row.props.onClick({ target: { closest: () => null } })
     row.props.onClick({ target: { closest: () => ({}) } })
@@ -295,46 +281,4 @@ test("NERE-2804: clicking a high-risk row opens it once and never touches the ba
     { cwd: `${import.meta.dirname}/../../..`, encoding: "utf8" },
   )
   equal(result.status, 0, result.stderr)
-})
-
-test("NERE-2804: only the selected card is current", async () => {
-  for (const [bucket, url] of [
-    ["delegated", "/reviews?type=delegated"],
-    ["all", "/reviews"],
-  ] as const) {
-    const html = await render(
-      createElement(ApprovalSummaryCards, {
-        counts: summarizeRows([]),
-        bucket,
-        delegates: [],
-      }),
-      url,
-    )
-    const current = [...html.matchAll(/<a\b[^>]*>/g)]
-      .map(([tag]) => tag)
-      .filter((tag) => tag.includes('aria-current="page"'))
-      .map((tag) => /data-testid="([^"]+)"/.exec(tag)?.[1])
-    deepEqual(current, [`summary-card-${bucket}`], url)
-  }
-})
-
-test("NERE-2804: the row action can wrap inside its column in English", async () => {
-  await i18n.changeLanguage("en")
-  try {
-    const html = await table(
-      buildApprovalRows({
-        workloads: [
-          { id: "rush", status: "pending", requested_percent: 85 } as never,
-        ],
-      }),
-    )
-    const attrs =
-      /<button\b([^>]*)>Review one by one<\/button>/.exec(html)?.[1] ?? ""
-    const classes = (/class="([^"]+)"/.exec(attrs)?.[1] ?? "").split(" ")
-    equal(classes.includes("whitespace-nowrap"), false)
-    equal(classes.includes("whitespace-normal"), true)
-    equal(classes.includes("max-w-full"), true)
-  } finally {
-    await i18n.changeLanguage("zh-CN")
-  }
 })

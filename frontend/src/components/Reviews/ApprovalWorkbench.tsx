@@ -20,14 +20,12 @@ const CARDS: readonly ApprovalBucket[] = [
   "delegated",
 ]
 
-const tagTone: Record<ApprovalBucket, string> = {
-  all: "bg-primary/10 text-primary",
-  self_consent:
-    "bg-indigo-500/10 text-indigo-700 dark:bg-indigo-400/15 dark:text-indigo-300",
-  appeals: "bg-red-500/10 text-red-700 dark:bg-red-400/15 dark:text-red-300",
-  delegated:
-    "bg-amber-500/15 text-amber-800 dark:bg-amber-400/15 dark:text-amber-300",
-}
+const tagTone = (key: ApprovalBucket) =>
+  key === "appeals"
+    ? "bg-red-500/10 text-red-700 dark:text-red-300"
+    : key === "delegated"
+      ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+      : "bg-primary/10 text-primary"
 
 /** Four read-only filter cards. Switching a filter never asks for confirmation. */
 export function ApprovalSummaryCards({
@@ -68,7 +66,7 @@ export function ApprovalSummaryCards({
               <span
                 className={cn(
                   "rounded-full px-2 py-0.5 text-xs font-medium wrap-anywhere",
-                  tagTone[key],
+                  tagTone(key),
                 )}
               >
                 {t(`reviews.workbench.cards.${key}.tag`, {
@@ -202,6 +200,14 @@ function roleText(row: ApprovalRow, t: TFunction) {
   }
 }
 
+const COLUMNS = [
+  ["batch", "w-[7%]"],
+  ["item", "w-[25%]"],
+  ["impact", "w-[24%]"],
+  ["role", "w-[20%]"],
+  ["sla", "w-[10%]"],
+  ["action", "w-[14%]"],
+] as const
 const th = "px-2 py-2 text-left text-xs font-medium text-muted-foreground"
 const td = "min-w-0 px-2 py-2 align-top wrap-anywhere"
 
@@ -332,20 +338,10 @@ export function ApprovalQueueTable({
   return (
     <div className="overflow-hidden rounded-lg border border-surface-border bg-surface">
       <table className="w-full table-fixed text-sm">
-        <colgroup>
-          <col className="w-[7%]" />
-          <col className="w-[25%]" />
-          <col className="w-[24%]" />
-          <col className="w-[20%]" />
-          <col className="w-[10%]" />
-          <col className="w-[14%]" />
-        </colgroup>
         <thead>
           <tr>
-            {(
-              ["batch", "item", "impact", "role", "sla", "action"] as const
-            ).map((c) => (
-              <th key={c} scope="col" className={th}>
+            {COLUMNS.map(([c, width]) => (
+              <th key={c} scope="col" className={cn(th, width)}>
                 {t(`reviews.workbench.columns.${c}`)}
               </th>
             ))}
