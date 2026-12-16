@@ -25,17 +25,14 @@ export function approveHardLock(
 export const canConfirmApprove = (confirmed: boolean, lock: HardLock) =>
   confirmed && lock === null
 
-/** Splits self-approval 403 from plain 403 and 404 (header or detail text). */
+/** Splits self-approval 403 from plain 403 and 404 (`X-Error-Code` header). */
 export function classifyReviewError(error: unknown): ReviewErrorKind {
   if (!isAxiosError(error)) return "other"
   const status = error.response?.status
   if (status === 404) return "notFound"
   if (status !== 403) return "other"
   const headers = error.response?.headers as Record<string, unknown> | undefined
-  const detail = (error.response?.data as { detail?: unknown } | undefined)
-    ?.detail
-  return headers?.["x-error-code"] === "self_approval_forbidden" ||
-    (typeof detail === "string" && detail.includes("不能审批本人"))
+  return headers?.["x-error-code"] === "self_approval_forbidden"
     ? "self"
     : "forbidden"
 }

@@ -44,23 +44,10 @@ test("NERE-2781: >100% or missing goal_owner hard-locks approval even when confi
 })
 
 test("NERE-2781: self-approval 403 is split from plain 403 and 404", () => {
-  equal(
-    classifyReviewError(
-      err(403, { "x-error-code": "self_approval_forbidden" }),
-    ),
-    "self",
-  )
-  equal(
-    classifyReviewError(
-      err(403, {}, { detail: "不能审批本人的请求，请由汇报线上级处理" }),
-    ),
-    "self",
-  )
-  equal(
-    classifyReviewError(err(403, {}, { detail: "你不是当前审批人" })),
-    "forbidden",
-  )
-  equal(classifyReviewError(err(404)), "notFound")
+  const self = { "x-error-code": "self_approval_forbidden" }
+  equal(classifyReviewError(err(403, self)), "self")
+  equal(classifyReviewError(err(403, {}, { detail: "forbidden" })), "forbidden")
+  equal(classifyReviewError(err(404, self)), "notFound")
   equal(classifyReviewError(err(500)), "other")
   equal(classifyReviewError(new Error("net")), "other")
 })
