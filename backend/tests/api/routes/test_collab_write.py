@@ -230,12 +230,24 @@ def test_c1_c2_self_approval_and_rejection_isolation(
 
         for dec in ("approved", "rejected"):
             assert (
-                post("owner", f"/patches/{pid}/decide", {"decision": dec}).status_code
+                post(
+                    "owner",
+                    f"/patches/{pid}/decide",
+                    {"decision": dec, "reason": "合成"},
+                ).status_code
                 == 403
             )
         assert (
             pr := db.get(CP, UUID(pid))
         ) is not None and pr.status == cm.PatchStatus.PENDING
+
+        for bad in ({}, {"reason": None}, {"reason": ""}, {"reason": "   "}):
+            rj = post(
+                "emp_b1", f"/patches/{pid}/decide", {"decision": "rejected", **bad}
+            )
+            assert rj.status_code == 422  # NERE-2779: blank reason keeps the hold
+        db.expire_all()
+        assert db.get(CP, UUID(pid)).status == cm.PatchStatus.PENDING
 
         tbls = (em.Evidence, ProfileChangeRequest, ProfileVersion)
         before = tuple(len(_q(db, m, org_id=env.oid)) for m in tbls)
@@ -2838,7 +2850,9 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
             hdrs = {**env.h["emp_b2"], "Idempotency-Key": "nere2693-idem-1"}
             r1 = client.post(dec, headers=hdrs, json={"decision": "approved"})
             r2 = client.post(dec, headers=hdrs, json={"decision": "approved"})
-            r3 = client.post(dec, headers=hdrs, json={"decision": "rejected"})
+            r3 = client.post(
+                dec, headers=hdrs, json={"decision": "rejected", "reason": "x"}
+            )
             monkeypatch.undo()
             assert (r1.status_code, r2.status_code, r3.status_code) == (200, 200, 409)
             assert (

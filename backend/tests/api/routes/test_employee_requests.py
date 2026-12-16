@@ -195,8 +195,30 @@ def test_inbox_filters_before_paging_and_marks_only_matching_unread(
         str(notices[0].id),
         str(completed.id),
     }
+    # NERE-2779: notifications_only never touches pending work (even with NULL target).
+    unread_pending = InboxItem(
+        org_id=owner.org_id,
+        recipient_employee_id=owner.id,
+        kind=InboxKind.INITIAL_REVIEW,
+        message="待本人确认",
+    )
+    null_target = InboxItem(
+        org_id=owner.org_id,
+        recipient_employee_id=owner.id,
+        kind=InboxKind.CAPACITY,
+        message="负荷提示",
+    )
+    db.add_all([unread_pending, null_target])
+    db.commit()
+    only = {"notifications_only": True}
+    assert client.post(f"{path}/read-all", headers=headers, json=only).json() == {
+        "updated_count": 3
+    }
+    db.expire_all()
+    assert unread_pending.read_at is None and unread_pending.done_at is None
+    assert null_target.read_at is not None
     assert client.post(f"{path}/read-all", headers=headers, json={}).json() == {
-        "updated_count": 2
+        "updated_count": 1
     }
     db.expire_all()
     assert all(row.read_at is None for row in excluded)

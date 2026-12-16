@@ -3,7 +3,7 @@ from collections.abc import Callable, Sequence
 from typing import Protocol
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, and_, true
+from sqlalchemy import ColumnElement, and_, false, not_, true
 from sqlalchemy import select as select_columns
 from sqlmodel import Session, col, func, or_, select, update
 
@@ -206,6 +206,10 @@ def _pending_item() -> ColumnElement[bool]:
 def _inbox_filter(filters: InboxReadAllInput) -> ColumnElement[bool]:
     return and_(
         _pending_item() if filters.pending_only else true(),
+        # target_type may be NULL, so a bare NOT would drop those notices (NULL).
+        not_(func.coalesce(_pending_item(), false()))
+        if filters.notifications_only
+        else true(),
         col(InboxItem.read_at).is_(None) if filters.unread_only else true(),
         col(InboxItem.kind) == filters.kind if filters.kind is not None else true(),
     )

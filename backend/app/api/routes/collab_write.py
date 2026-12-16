@@ -77,6 +77,12 @@ class PatchDecideInput(BaseModel):
             return stripped or None
         return value
 
+    @pydantic.model_validator(mode="after")
+    def _require_reject_reason(self) -> PatchDecideInput:
+        if self.decision == cm.ApprovalDecision.REJECTED and not self.reason:
+            raise ValueError(tr("拒绝必须填写原因"))
+        return self
+
 
 class CommitmentTaskLinkInput(BaseModel):
     """Input payload for linking or unlinking a Task on a commitment."""

@@ -2544,6 +2544,8 @@ def decide_patch(
         dec = AD(decision)
     except ValueError as exc:
         raise PatchInvalid("Invalid approval decision") from exc
+    if dec == AD.REJECTED and not (reason or "").strip():
+        raise PatchInvalid("A rejection requires a non-empty reason")
     if self_workload_percent is not None and not 0 <= self_workload_percent <= 100:
         raise PatchInvalid("Current workload percent must be between 0 and 100")
     idem_key = (
