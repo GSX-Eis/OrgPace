@@ -5,8 +5,10 @@ import { useTranslation } from "react-i18next"
 import { CapacityService, type WorkloadRequestPublic } from "@/client"
 import {
   approveHardLock,
+  baseCoversRequest,
   canConfirmApprove,
   isBlankReason,
+  weeksBetween,
   workloadImpact,
 } from "@/components/Reviews/approvalGates"
 import {
@@ -61,24 +63,32 @@ function WorkloadDecision({
   const [note, setNote] = useState("")
   const [confirmed, setConfirmed] = useState(false)
   const { roles } = useOrg()
-  // Same key and call as the team matrix, so the cache is shared.
+  // Only the weeks this request touches, so a long request is never judged on
+  // a partial window. Missing, failed or partial data never unlocks approval.
   const team = useQuery({
-    queryKey: capacityKeys.workloadTeam(orgId),
+    queryKey: [...capacityKeys.workloadTeam(orgId), "request", request.id],
     queryFn: async () =>
       (
         await CapacityService.listWorkloads({
           path: { org_id: orgId },
-          query: { weeks: 8 },
+          query: {
+            from_week: request.start_week ?? undefined,
+            weeks: request.start_week
+              ? weeksBetween(request.start_week, request.end_week ?? undefined)
+                  .length
+              : 1,
+          },
         })
       ).data,
+    retry: false,
   })
   const weeks =
     team.data?.data.find((row) => row.employee_id === request.employee_id)
       ?.weeks ?? []
-  const impact = workloadImpact(weeks, request)
-  const lock = approveHardLock([
-    { after_percent: impact?.after_percent ?? request.requested_percent },
-  ])
+  const impact = baseCoversRequest(weeks, request)
+    ? workloadImpact(weeks, request)
+    : undefined
+  const lock = approveHardLock([{ after_percent: impact?.after_percent }])
   const decide = useMutation({
     mutationFn: (approve: boolean) =>
       CapacityService.decideWorkloadRequest({
@@ -137,10 +147,36 @@ function WorkloadDecision({
           </>
         )}
         <p className="whitespace-pre-wrap break-words">{request.reason}</p>
-        <LoadImpactBar
-          before={impact?.before_percent}
-          after={impact?.after_percent ?? request.requested_percent}
-        />
+        {impact ? (
+          <LoadImpactBar
+            before={impact.before_percent}
+            after={impact.after_percent}
+          />
+        ) : (
+          <p
+            role={team.isPending ? "status" : "alert"}
+            data-testid="workload-base-state"
+            className="text-xs text-muted-foreground"
+          >
+            {t(
+              team.isPending
+                ? "capacity.approvals.baseLoading"
+                : "capacity.approvals.baseUnavailable",
+            )}
+            {team.isError && (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  className="underline"
+                  onClick={() => team.refetch()}
+                >
+                  {t("common.actions.retry")}
+                </button>
+              </>
+            )}
+          </p>
+        )}
         <Label htmlFor={`decision-${request.id}`}>
           {t("capacity.approvals.decisionLabel")}
         </Label>
@@ -152,7 +188,7 @@ function WorkloadDecision({
           disabled={decide.isPending}
           onChange={(event) => setNote(event.target.value)}
         />
-        <RejectPrivacyNote />
+        <RejectPrivacyNote i18nKey="capacity.approvals.returnPrivacyNote" />
         <ConfirmApproveCheck
           checked={confirmed}
           onChange={setConfirmed}
@@ -165,7 +201,9 @@ function WorkloadDecision({
         )}
         <div className="flex gap-2">
           <Button
-            disabled={decide.isPending || !canConfirmApprove(confirmed, lock)}
+            disabled={
+              decide.isPending || !impact || !canConfirmApprove(confirmed, lock)
+            }
             onClick={() => decide.mutate(true)}
           >
             {t("capacity.approvals.approve")}

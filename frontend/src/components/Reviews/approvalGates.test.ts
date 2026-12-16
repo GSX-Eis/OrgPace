@@ -3,11 +3,15 @@ import { test } from "node:test"
 import { AxiosError, type AxiosResponse } from "axios"
 import {
   approveHardLock,
+  baseCoversRequest,
   canConfirmApprove,
   classifyReviewError,
   freshGate,
   gateFor,
+  invitationWeeks,
   isBlankReason,
+  signableGoalIds,
+  weeksBetween,
   workloadImpact,
 } from "./approvalGates"
 
@@ -113,5 +117,99 @@ test("NERE-2781: legacy approval uses the current week and preserves unknown loa
   equal(
     workloadImpact(weeks, { ...request, start_week: "2027-01-04" }),
     undefined,
+  )
+})
+
+test("NERE-2790: invitation weeks add overlapping allocations per week on the right base", () => {
+  const item = {
+    allocation_percent: 30,
+    window_start: "2026-12-21",
+    window_end: "2026-12-25",
+  }
+  const items = [item, { ...item, allocation_percent: 20 }]
+  // Two same-week allocations stack (30 + 20) on the self-reported 60.
+  deepEqual(
+    invitationWeeks(items, [], 60).map((w) => w.after_percent),
+    [110],
+  )
+  // A week with a known server load ignores the self-report and stays visible per week.
+  const known = [
+    { week_start: "2026-12-14", before_percent: 20, after_percent: 60 },
+    { week_start: "2026-12-21", before_percent: 30, after_percent: 70 },
+  ]
+  deepEqual(
+    invitationWeeks(items, known, 75).map((w) => [
+      w.week_start,
+      w.after_percent,
+    ]),
+    [
+      ["2026-12-14", 60],
+      ["2026-12-21", 70],
+    ],
+  )
+  // Redacted rows are never listed; a window spanning weeks covers each Monday.
+  equal(
+    invitationWeeks([], [{ week_start: "2026-12-21", is_redacted: true }], null)
+      .length,
+    0,
+  )
+  deepEqual(weeksBetween("2026-12-23", "2027-01-05"), [
+    "2026-12-21",
+    "2026-12-28",
+    "2027-01-04",
+  ])
+})
+
+test("NERE-2790: group goals are signable together, outside goals and over-cap stay locked", () => {
+  const patch = {
+    goal_id: "g1",
+    group_members: [{ goal_id: "g1" }, { goal_id: "g2" }],
+    my_pending_roles: ["goal_owner"],
+  }
+  const missing = (...ids: string[]) =>
+    ids.map((goal_id) => ({ goal_id, goal_owner_approval_missing: true }))
+  equal(
+    approveHardLock(
+      [{ after_percent: 60 }],
+      missing("g1", "g2"),
+      signableGoalIds(patch),
+    ),
+    null,
+  )
+  equal(
+    approveHardLock([], missing("g1", "g2", "g3"), signableGoalIds(patch)),
+    "goalOwnerMissing",
+  )
+  equal(
+    approveHardLock(
+      [{ after_percent: 101 }],
+      missing("g1"),
+      signableGoalIds(patch),
+    ),
+    "overCap",
+  )
+  deepEqual(
+    signableGoalIds({ ...patch, my_pending_roles: ["self_consent"] }),
+    [],
+  )
+})
+
+test("NERE-2790: workload base must cover every requested week", () => {
+  const request = { start_week: "2027-02-01", end_week: "2027-02-08" }
+  equal(baseCoversRequest([{ week_start: "2027-02-01" }], request), false)
+  equal(
+    baseCoversRequest(
+      [{ week_start: "2027-02-01" }, { week_start: "2027-02-08" }],
+      request,
+    ),
+    true,
+  )
+  equal(baseCoversRequest([], { start_week: null, end_week: null }), false)
+  equal(
+    baseCoversRequest([{ week_start: "2027-02-01" }], {
+      start_week: null,
+      end_week: null,
+    }),
+    true,
   )
 })

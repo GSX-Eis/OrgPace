@@ -68,6 +68,27 @@ patches[0].displaced_projects[0].goal_id = "g2";
 equal(btn("同意").props.disabled, true);
 patches[0].displaced_projects[0].goal_owner_approval_missing = false;
 equal(btn("同意").props.disabled, false);
+// NERE-2790 gate 1: in-group pending owners are not locked, outside ones are
+const orig = { ...patches[0] }, tag = (t, ty) => { const out = []; const w = (n) => { if (!n || typeof n !== "object") return; if (Array.isArray(n)) return n.forEach(w); if (n.type === ty) out.push(n); w(n.props?.children); }; w(t); return out; };
+const ownerRows = (...ids) => ids.map((goal_id) => ({ goal_id, project_name: goal_id, goal_owner_approval_missing: true }));
+Object.assign(patches[0], { fail_reason: null, patch_group_id: "group-ab", group_members: [{ patch_id: "p-crit", goal_id: "g1" }, { patch_id: "p-other", goal_id: "g2" }], load_impact: [{ before_percent: 45, after_percent: 60 }], displaced_projects: ownerRows("g1", "g2") });
+all(render(), "ConfirmApproveCheck").forEach((c) => c.props.onChange(true));
+equal(btn("同意").props.disabled, false);
+patches[0].group_members.pop(); equal(btn("同意").props.disabled, true);
+patches[0].group_members.push({ patch_id: "p-other", goal_id: "g2" }); patches[0].load_impact = [{ before_percent: 45, after_percent: 101 }];
+equal(btn("同意").props.disabled, true);
+// Rejection needs a real reason and tells the group-aware visibility.
+btn("拒绝").props.onClick();
+equal(renderToStaticMarkup(render()).includes("需要所有人都同意才会生效，拒绝理由仅本人可见"), true);
+equal(btn("确认拒绝").props.disabled, true);
+tag(render(), "textarea")[0].props.onChange({ target: { value: "  \\n\\t " } });
+equal(btn("确认拒绝").props.disabled, true);
+tag(render(), "form")[0].props.onSubmit({ preventDefault: () => {} });
+equal(decideCalls.length, 0);
+patches[0].patch_group_id = null;
+equal(renderToStaticMarkup(render()).includes("对计划及提议相关方可见"), true);
+btn("取消").props.onClick();
+Object.assign(patches[0], orig); for (const k of ["patch_group_id", "group_members", "load_impact"]) if (!(k in orig)) delete patches[0][k];
 const approve = btn("同意");
 approve.props.onClick(); approve.props.onClick();
 equal(decideCalls.length, 1); equal(Boolean(decideCalls[0].headers["Idempotency-Key"]), true);

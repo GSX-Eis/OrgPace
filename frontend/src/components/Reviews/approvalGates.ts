@@ -11,8 +11,8 @@ type Impact = { after_percent?: number | null; exceeds_hard_cap?: boolean }
 
 /**
  * Hard locks that stay in force even after the explicit confirmation is ticked.
- * A missing goal-owner sign on `signableGoalId` is the viewer's own pending
- * signature, so it does not lock the viewer out of signing it.
+ * A missing goal-owner sign on a `signable` goal is the viewer's own pending
+ * signature, or one the group still waits for, so it does not lock the viewer.
  */
 export function approveHardLock(
   impacts: ReadonlyArray<Impact> = [],
@@ -20,19 +20,112 @@ export function approveHardLock(
     goal_id?: string
     goal_owner_approval_missing?: boolean
   }> = [],
-  signableGoalId?: string | null,
+  signable?: string | null | ReadonlyArray<string>,
 ): HardLock {
   if (impacts.some((i) => i.exceeds_hard_cap || (i.after_percent ?? 0) > 100))
     return "overCap"
+  const ok = typeof signable === "string" ? [signable] : (signable ?? [])
   if (
     displaced.some(
       (d) =>
-        d.goal_owner_approval_missing &&
-        (!signableGoalId || d.goal_id !== signableGoalId),
+        d.goal_owner_approval_missing && !(d.goal_id && ok.includes(d.goal_id)),
     )
   )
     return "goalOwnerMissing"
   return null
+}
+
+/**
+ * Goals whose owner sign the viewer may add: only when the viewer's own
+ * goal_owner sign is pending, and then the patch goal plus every goal of its
+ * all-or-nothing group (the group commits once everyone has signed).
+ */
+export function signableGoalIds(patch: {
+  goal_id?: string | null
+  group_members?: ReadonlyArray<{ goal_id?: string | null }>
+  my_pending_roles?: ReadonlyArray<string>
+}): string[] {
+  if (!patch.my_pending_roles?.includes("goal_owner")) return []
+  return [
+    patch.goal_id,
+    ...(patch.group_members ?? []).map((m) => m.goal_id),
+  ].filter((g): g is string => Boolean(g))
+}
+
+const DAY = 86_400_000
+const mondayMs = (iso: string) => {
+  const ms = Date.parse(`${iso}T00:00:00Z`)
+  return ms - ((new Date(ms).getUTCDay() + 6) % 7) * DAY
+}
+
+/** Mondays of every week touched by `start`..`end` (ISO dates). */
+export function weeksBetween(start: string, end: string = start): string[] {
+  const out: string[] = []
+  for (
+    let ms = mondayMs(start);
+    ms <= mondayMs(end) && out.length < 53;
+    ms += 7 * DAY
+  )
+    out.push(new Date(ms).toISOString().slice(0, 10))
+  return out
+}
+
+type WeekRow = {
+  week_start: string
+  before_percent?: number | null
+  after_percent?: number | null
+  is_redacted?: boolean
+}
+
+/**
+ * Visible per-week load of an invitation. Every invited allocation covering the
+ * same week adds up, like the server does, and the self-reported current load
+ * is the base only for weeks where the server has no known load.
+ */
+export function invitationWeeks(
+  items: ReadonlyArray<{
+    allocation_percent?: number | null
+    window_start?: string | null
+    window_end?: string | null
+    stage_start?: string | null
+    stage_end?: string | null
+  }>,
+  projection: ReadonlyArray<WeekRow>,
+  selfPercent: number | null,
+): WeekRow[] {
+  const rows = new Map<string, WeekRow>(
+    projection.filter((r) => !r.is_redacted).map((r) => [r.week_start, r]),
+  )
+  if (selfPercent != null) {
+    const known = new Set(
+      projection
+        .filter((r) => r.before_percent != null)
+        .map((r) => r.week_start),
+    )
+    const invited = new Map<string, number>()
+    let undated = 0
+    for (const it of items) {
+      const start = it.window_start ?? it.stage_start
+      const pct = it.allocation_percent ?? 0
+      if (!start) undated += pct
+      for (const w of start
+        ? weeksBetween(start, it.window_end ?? it.stage_end ?? start)
+        : [])
+        invited.set(w, (invited.get(w) ?? 0) + pct)
+    }
+    for (const [week, pct] of invited.size ? invited : [["", 0] as const]) {
+      if (known.has(week)) continue
+      const after = selfPercent + pct + undated
+      rows.set(week, {
+        week_start: week,
+        before_percent: selfPercent,
+        after_percent: Math.max(after, rows.get(week)?.after_percent ?? 0),
+      })
+    }
+  }
+  return [...rows.values()].sort((a, b) =>
+    a.week_start.localeCompare(b.week_start),
+  )
 }
 
 /** The worst visible week of a load preview, for the before/after bar. */
@@ -95,6 +188,17 @@ export function workloadImpact(
         after_percent: request.requested_percent + w.platform_percent,
       })),
   )
+}
+
+/** The team load list holds every week the workload request touches. */
+export function baseCoversRequest(
+  weeks: ReadonlyArray<{ week_start: string }>,
+  request: { start_week: string | null; end_week: string | null },
+): boolean {
+  if (!request.start_week) return weeks.length > 0
+  const have = new Set(weeks.map((w) => w.week_start))
+  const need = weeksBetween(request.start_week, request.end_week ?? undefined)
+  return need.length > 0 && need.every((w) => have.has(w))
 }
 
 export const canConfirmApprove = (confirmed: boolean, lock: HardLock) =>

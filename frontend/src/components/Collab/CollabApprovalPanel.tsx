@@ -26,6 +26,7 @@ import {
   approveHardLock,
   canConfirmApprove,
   isBlankReason,
+  signableGoalIds,
 } from "@/components/Reviews/approvalGates"
 import {
   ConfirmApproveCheck,
@@ -541,7 +542,6 @@ export function CollabApprovalPanel({
       p.status === "pending" && (p.proposed_by_user_id === user?.id || isAdmin)
     const isRej = canAct && rejId === p.id
     const isSelf = (p.my_pending_roles ?? []).includes("self_consent")
-    const isOwnerPending = (p.my_pending_roles ?? []).includes("goal_owner")
     const fail = patchFailReasonText(p.fail_reason, t)
     const reasons = (p.approvals ?? [])
       .map((a) => rejectionReasonEntry(a, user?.id))
@@ -610,7 +610,7 @@ export function CollabApprovalPanel({
     const hardLock = approveHardLock(
       impacts,
       p.displaced_projects,
-      isOwnerPending ? p.goal_id : null,
+      signableGoalIds(p),
     )
     const overKey = overCapacityKey(
       impacts,
@@ -959,7 +959,9 @@ export function CollabApprovalPanel({
               i18nKey={
                 isSelf
                   ? "collab.rejectPrivacyNotice"
-                  : "collab.rejectManagerNotice"
+                  : p.patch_group_id
+                    ? "inbox.collabInvitation.rejectPrivacyNoteGroupManager"
+                    : "collab.rejectManagerNotice"
               }
             />
             <label className="block space-y-1 text-xs">

@@ -19,8 +19,9 @@ import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import {
   approveHardLock,
   canConfirmApprove,
+  invitationWeeks,
   isBlankReason,
-  worstImpact,
+  signableGoalIds,
 } from "@/components/Reviews/approvalGates"
 import {
   ConfirmApproveCheck,
@@ -263,31 +264,25 @@ export function CollabInvitationCard({
     busy = decideMut.isPending || adjustMut.isPending,
     isAdj = form === "adjust",
     patch = patchQ.data,
+    // Approving needs the authorized projection: signers, projects and weeks.
+    ready = Boolean(patch),
     selfPctNum = selfPct.trim() === "" ? null : Number(selfPct),
-    // A self-reported current load plus the largest invited allocation.
-    selfAfter =
-      selfPctNum == null || !Number.isFinite(selfPctNum)
-        ? null
-        : selfPctNum +
-          Math.max(0, ...items.map((r) => r.allocation_percent ?? 0)),
-    worst = worstImpact(patch?.load_impact ?? []),
-    shownAfter = Math.max(
-      selfAfter ?? 0,
-      inv.after_percent ?? 0,
-      worst?.after_percent ?? 0,
+    weeks = invitationWeeks(
+      items,
+      patch?.load_impact ?? [],
+      selfPctNum != null && Number.isFinite(selfPctNum) ? selfPctNum : null,
     ),
     lock = approveHardLock(
       [
         ...(patch?.load_impact ?? []),
+        ...weeks,
         { after_percent: inv.after_percent },
-        { after_percent: selfAfter },
       ],
       patch?.displaced_projects,
-      (patch?.my_pending_roles ?? []).includes("goal_owner")
-        ? patch?.goal_id
-        : null,
+      patch ? signableGoalIds(patch) : [],
     )
   const approve = () => {
+    if (!ready) return
     setErrMsg("")
     const s = selfPct.trim()
     let pct: number | null = null
@@ -445,26 +440,51 @@ export function CollabInvitationCard({
       )}
       {canAct && (
         <div className="space-y-2 pt-1">
-          {(shownAfter > 0 || Boolean(patch?.displaced_projects?.length)) && (
-            <ImpactPreview
-              load={{
-                before: worst?.before_percent ?? inv.current_percent,
-                after: shownAfter || null,
-              }}
-              displaced={patch?.displaced_projects}
-              redacted={patch?.has_redacted_cross_department}
-              requesterProject={inv.goal_title}
-              requestedPercent={Math.max(
-                0,
-                ...items.map((r) => r.allocation_percent ?? 0),
-              )}
-            />
+          {patchQ.isError && (
+            <p role="alert" className="text-xs text-destructive">
+              {t("collab.projectionError")}{" "}
+              <button
+                type="button"
+                className="underline"
+                data-testid="invitation-projection-retry"
+                onClick={() => patchQ.refetch()}
+              >
+                {t("common.actions.retry")}
+              </button>
+            </p>
           )}
-          <ApprovalChain chain={patch?.required_approvals ?? []} />
+          {!ready && !patchQ.isError && (
+            <p
+              role="status"
+              data-testid="invitation-projection-loading"
+              className="text-xs text-muted-foreground"
+            >
+              {t("collab.projectionLoading")}
+            </p>
+          )}
+          {ready && (
+            <>
+              <ImpactPreview
+                weeks={weeks}
+                displaced={patch?.displaced_projects}
+                redacted={patch?.has_redacted_cross_department}
+                requesterProject={inv.goal_title}
+                requestedPercent={Math.max(
+                  0,
+                  ...items.map((r) => r.allocation_percent ?? 0),
+                )}
+              />
+              <ApprovalChain chain={patch?.required_approvals ?? []} />
+            </>
+          )}
           <ConfirmApproveCheck checked={confirmed} onChange={setConfirmed} />
           {lock && (
             <p role="alert" className="text-xs text-destructive">
-              {t("reviews.gate.lockOverCap")}
+              {t(
+                lock === "overCap"
+                  ? "reviews.gate.lockOverCap"
+                  : "reviews.gate.lockGoalOwner",
+              )}
             </p>
           )}
           {!hasItems && (
@@ -483,7 +503,10 @@ export function CollabInvitationCard({
                 {t("inbox.collabInvitation.approveBtn")}
               </>,
               approve,
-              busy || !hasItems || !canConfirmApprove(confirmed, lock),
+              busy ||
+                !hasItems ||
+                !ready ||
+                !canConfirmApprove(confirmed, lock),
               "default",
             )}
             {inv.is_self_consent &&
