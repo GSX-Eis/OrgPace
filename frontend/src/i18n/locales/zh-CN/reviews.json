@@ -98,5 +98,15 @@
     },
     "revokeNoteRequest": "批准后 24 小时内如需撤回，请联系企业管理员在「企业管理 → 审计日志」处理。",
     "requestedPercent": "所需负荷 {{percent}}%"
+  },
+  "workbench": {
+    "batch": {
+      "title": "受限安全批量确认 · 已选 {{count}} 项低风险能力画像",
+      "excluded": "已自动排除 {{count}} 项高风险（借调/赶工/关键路径/本人申诉/含反馈）",
+      "line": "{{name}}（{{dept}}）：{{change}}",
+      "acting": "汇报线自动代理 · 代表 {{name}}（actingFor）· 记入审计日志",
+      "confirm": "我已逐条核对以上 {{count}} 项低风险变更清单；知悉生效后 24 小时内可在审计日志一键撤回并恢复原版本",
+      "submit": "确认安全批量通过 ({{count}})"
+    }
   }
 }

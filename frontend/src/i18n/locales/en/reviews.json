@@ -98,5 +98,15 @@
     },
     "revokeNoteRequest": "To revoke within 24 hours of approval, ask an organization admin to do it in Admin → Audit log.",
     "requestedPercent": "Requested load {{percent}}%"
+  },
+  "workbench": {
+    "batch": {
+      "title": "Restricted batch approval · {{count}} low-risk profiles selected",
+      "excluded": "{{count}} high-risk items excluded (loan, rush, critical path, own appeal, feedback)",
+      "line": "{{name}} ({{dept}}): {{change}}",
+      "acting": "Reporting-line delegation · acting for {{name}} (actingFor) · logged for audit",
+      "confirm": "I checked each of these {{count}} low-risk changes. I know they can be revoked in the audit log within 24 hours.",
+      "submit": "Confirm batch approval ({{count}})"
+    }
   }
 }
