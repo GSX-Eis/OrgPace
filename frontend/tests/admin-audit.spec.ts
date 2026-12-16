@@ -230,11 +230,7 @@ test("NERE-2781: real approvals revoke within 24h and restore state; a rejection
   await decide("rejected")
   await decide("approved")
   const week = (await load()).week_start
-  await admin("PUT", "/capacity/weeks", {
-    start_week: week,
-    end_week: week,
-    items: [{ employee_id: subject.id, other_percent: 25 }],
-  })
+  expect((await load()).status).toBe("unconfirmed")
   const requested = await owner("POST", "/capacity/workloads/me/requests", {
     requested_percent: 60,
     reason: "本周配合重点版本发布",
@@ -245,7 +241,7 @@ test("NERE-2781: real approvals revoke within 24h and restore state; a rejection
     approve: true,
   })
   expect(await claimStatus()).not.toBe("unknown")
-  expect((await load()).other_percent).toBe(60)
+  expect(await load()).toMatchObject({ status: "confirmed", other_percent: 60 })
 
   await open(page, "admin", "/admin/audit")
   const rows = page.getByRole("row")
@@ -269,6 +265,6 @@ test("NERE-2781: real approvals revoke within 24h and restore state; a rejection
     await expect(section.getByRole("status")).toContainText("已撤回此审批决定")
     await page.keyboard.press("Escape")
   }
-  expect((await load()).other_percent).toBe(25)
+  expect((await load()).status).toBe("unconfirmed")
   expect(await claimStatus()).toBe("unknown")
 })
