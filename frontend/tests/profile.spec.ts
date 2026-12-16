@@ -127,7 +127,7 @@ test("administrator reads capability, Jira evidence and earlier published snapsh
   await expect(detail).toBeVisible()
   await expect(detail.getByRole("button", viewVersions)).toHaveCount(0)
   await detail.getByRole("button", { name: "关闭", exact: true }).click()
-  await page.getByRole("tab", { name: "能力画像" }).click()
+  await page.getByRole("tab", { name: "能力画像", exact: true }).click()
   await expect(api.getByText("已确认", { exact: true })).toBeVisible()
 })
 
