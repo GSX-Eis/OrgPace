@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next"
 import { ReviewsService } from "@/client"
 import { SetupError } from "@/components/Setup/SetupError"
 import { Button } from "@/components/ui/button"
+import { localizePreview } from "./ApprovalWorkbench"
 import type { ApprovalRow } from "./approvalRows"
 
 /** The confirm button needs at least one item and the explicit tick for exactly this list. */
@@ -95,7 +96,9 @@ export function SafeBatchBar({
                 dept:
                   r.source.department_name ??
                   t("reviews.list.profile.deptEmpty"),
-                change: (r.source.capability_preview ?? []).join("、"),
+                change: (r.source.capability_preview ?? [])
+                  .map(localizePreview)
+                  .join("、"),
               })}
             {r.actingForName &&
               ` · ${t("reviews.workbench.batch.acting", { name: r.actingForName })}`}

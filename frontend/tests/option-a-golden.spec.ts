@@ -197,9 +197,9 @@ test("employee: employee-list bookmarks land once on /employees with the migrati
     "aria-current",
     "page",
   )
-  await expect(
-    page.getByText("该分类暂无待审批事项", { exact: true }),
-  ).toBeVisible()
+  await expect(page.getByTestId("appeals-admin-only")).toContainText(
+    "申诉复核仅企业管理员可处理",
+  )
   await expect(page.getByRole("table")).toHaveCount(0)
   expect(navigations).not.toContain("/")
   for (const [old, target] of [

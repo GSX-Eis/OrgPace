@@ -414,8 +414,7 @@ for (const viewport of [desktop, mobile]) {
     await logInUser(page, "admin@demo.example.com", demoPassword)
     for (const [path, title, terms] of [
       ["/inbox", "收件箱", ["AI"]],
-      // `routine` is the dictionary level key inside the server's change preview.
-      ["/reviews", "待审批", ["AI", "MCP", "self_consent", "routine"]],
+      ["/reviews", "待审批", ["AI", "MCP", "self_consent"]],
       ["/employees", "员工", ["AI"]],
       ["/org-chart", "组织架构", ["AI"]],
       ["/admin/rules?tab=dictionary", "能力词典", ["AI", "SQL", "Python"]],

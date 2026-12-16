@@ -3,6 +3,7 @@
     "pageTitle": "Reviews - OrgPace",
     "heading": "Pending Reviews",
     "filterNavAria": "Review categories",
+    "appealsAdminOnly": "Appeal review is limited to organization admins. Your role cannot view or handle appeals.",
     "emptyAll": "No pending reviews",
     "profile": {
       "countStatus": "{{count}} pending review(s)",

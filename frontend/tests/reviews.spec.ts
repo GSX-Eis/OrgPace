@@ -325,6 +325,15 @@ for (const reviewer of ["manager", "admin", "delegate"]) {
       await expect(
         page.getByRole("link", { name: "查看并审批", exact: true }),
       ).toHaveCount(0)
+      await queueRow(page, "profile", draft.id)
+        .getByRole("button")
+        .first()
+        .click()
+      await expect(page.getByRole("dialog")).toContainText("没有可用的审批人")
+      await expect(
+        page.getByRole("link", { name: "查看并审批", exact: true }),
+      ).toHaveCount(0)
+      await page.keyboard.press("Escape")
       await page.unroute(`**/orgs/${admin.org_id}/reviews`)
     }
     let nextId: string | undefined

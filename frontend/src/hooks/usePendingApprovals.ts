@@ -168,14 +168,14 @@ export function useApprovalWorkbench() {
   })
   const patchState = useSectionQueryState(patches)
   const appealState = useSectionQueryState(appeals)
+  // Each source keeps its own state, so one slow or failed source never hides the others.
   const queries = useMemo(
-    () => [
-      pending.capacity,
-      ...pending.profileQueries,
-      ...pending.workloadQueries,
-      ...(collabOn ? [patchState] : []),
-      ...(isOrgAdmin ? [appealState] : []),
-    ],
+    () => ({
+      profile: pending.profileQueries,
+      workload: [pending.capacity, ...pending.workloadQueries],
+      collab: collabOn ? [pending.capacity, patchState] : [pending.capacity],
+      appeal: isOrgAdmin ? [appealState] : EMPTY_QUERIES,
+    }),
     [
       pending.capacity,
       pending.profileQueries,

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test"
+import { queueRow } from "./utils/approvals"
 import { setupProjectManagers } from "./utils/projects"
 
 test.use({ storageState: { cookies: [], origins: [] } })
@@ -118,4 +119,65 @@ test("普通员工冷缓存打开待审批全部与画像页展示空态且不�
   ).toBeVisible()
   await expect(page.getByText("正在加载")).toHaveCount(0)
   expect(reviewRequests).toEqual([])
+})
+
+test("申诉深链：管理员进入复核，部门经理与普通员工受限且不请求申诉列表", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(90_000)
+  const { base, open } = await setupProjectManagers(request)
+  const appealId = crypto.randomUUID()
+  const appealRequests: string[] = []
+  await page.route(`**${base}/appeals`, (route) => {
+    appealRequests.push(route.request().url())
+    return route.fulfill({
+      json: [
+        {
+          id: appealId,
+          request_id: crypto.randomUUID(),
+          item_id: crypto.randomUUID(),
+          employee_id: crypto.randomUUID(),
+          reason: "合成申诉原因",
+          status: "open",
+          created_at: new Date().toISOString(),
+          resolved_at: null,
+          resolution_note: null,
+          employee_name: "合成申诉员工",
+          capability_name: "合成能力",
+        },
+      ],
+    })
+  })
+
+  await open(page, "admin", "/admin/appeals")
+  await expect(page).toHaveURL("/reviews?type=appeals")
+  await expect(page.getByTestId("summary-card-appeals")).toHaveAttribute(
+    "aria-current",
+    "page",
+  )
+  await expect(page.getByTestId("appeals-admin-only")).toHaveCount(0)
+  await queueRow(page, "appeal", appealId)
+    .getByRole("button", { name: "合成申诉员工", exact: false })
+    .first()
+    .click()
+  const drawer = page.getByRole("dialog")
+  await expect(drawer).toContainText("申诉原因：合成申诉原因")
+  await drawer.getByLabel("处理说明").fill("合成处理说明")
+  await expect(
+    drawer.getByRole("button", { name: "维持原决定", exact: true }),
+  ).toBeEnabled()
+  expect(appealRequests.length).toBeGreaterThan(0)
+
+  for (const code of ["A", "C"]) {
+    appealRequests.length = 0
+    await open(page, code, "/admin/appeals")
+    await expect(page).toHaveURL("/reviews?type=appeals")
+    await expect(page.getByTestId("appeals-admin-only")).toContainText(
+      "申诉复核仅企业管理员可处理",
+    )
+    await expect(queueRow(page, "appeal", appealId)).toHaveCount(0)
+    await expect(page.getByText("合成申诉原因")).toHaveCount(0)
+    expect(appealRequests).toEqual([])
+  }
 })

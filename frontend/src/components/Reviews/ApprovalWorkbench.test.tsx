@@ -282,3 +282,31 @@ test("NERE-2804: clicking a high-risk row opens it once and never touches the ba
   )
   equal(result.status, 0, result.stderr)
 })
+
+test("NERE-2805: Chinese review summary localizes the dictionary level keys", async () => {
+  await i18n.changeLanguage("zh-CN")
+  const rows = buildApprovalRows({
+    profiles: [
+      profile("p1", {
+        employee_name: "合成员工",
+        item_count: 1,
+        capability_preview: [
+          "系统设计：— → routine",
+          "协作：needs_support → independent_complex",
+        ],
+      }),
+    ],
+  })
+  const html = await render(
+    createElement(ApprovalQueueTable, {
+      rows,
+      selected: new Set<string>(),
+      now: NOW,
+      onOpen: noop,
+      onToggle: noop,
+    }),
+  )
+  equal(html.includes("系统设计"), true)
+  equal(html.includes("能完成常规任务"), true)
+  equal(/\b(routine|needs_support|independent_complex)\b/.test(html), false)
+})

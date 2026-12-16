@@ -201,8 +201,9 @@ test("NERE-2805: /reviews renders the 4 cards, 6 columns, locks high-risk batch 
       Link: ({ children }) => createElement("a", null, children),
     }))
     mock.module("@/hooks/useOrg", () => ({
-      useOrg: () => ({ org: { id: "org-1" }, roles: ["org_admin"], employeeId: "emp-1" }),
+      useOrg: () => ({ org: { id: "org-1" }, roles, employeeId: "emp-1" }),
     }))
+    let roles = ["org_admin"]
     const { buildApprovalRows, summarizeRows } = await import("./src/components/Reviews/approvalRows.ts")
     const profile = (id, extra = {}) => ({
       id, employee_name: "员工" + id, department_name: "研发二部", item_count: 1, can_decide: true,
@@ -219,11 +220,12 @@ test("NERE-2805: /reviews renders the 4 cards, 6 columns, locks high-risk batch 
       appeals: [{ id: "a1", status: "open", employee_id: "emp-1", reason: "本人申诉", created_at: "2026-12-04T00:00:00Z" }],
       employeeId: "emp-1",
     })
+    const query = (isPending, isError) => ({
+      isPending, isError, isSuccess: !isPending && !isError, refetch: async () => {},
+    })
+    const queries = { profile: [query(false, false)], workload: [query(false, false)], collab: [query(false, false)], appeal: [query(false, false)] }
     mock.module("@/hooks/usePendingApprovals", () => ({
-      useApprovalWorkbench: () => ({
-        rows, counts: summarizeRows(rows), delegates: [],
-        queries: [{ isPending: false, isError: false, isSuccess: true, refetch: async () => {} }],
-      }),
+      useApprovalWorkbench: () => ({ rows, counts: summarizeRows(rows), delegates: [], queries }),
     }))
     const i18n = (await import("./src/i18n/index.ts")).default
     await i18n.changeLanguage("zh-CN")
@@ -256,6 +258,39 @@ test("NERE-2805: /reviews renders the 4 cards, 6 columns, locks high-risk batch 
     equal(boxes(appeals).length, 1)
     equal(appeals.includes("查看只读"), true)
     equal(appeals.includes("负荷员工"), false)
+
+    // Only org admins may enter the appeals queue; others get an explicit notice and no row.
+    for (const other of [["dept_manager"], []]) {
+      roles = other
+      const denied = page()
+      equal(denied.includes('data-testid="appeals-admin-only"'), true)
+      equal(denied.includes("本人申诉"), false)
+      equal(boxes(denied).length, 0)
+    }
+    roles = ["org_admin"]
+    equal(page().includes("appeals-admin-only"), false)
+
+    // A pending or failed source only affects the filters that read it.
+    const row = (kind, id) => 'data-testid="approval-row-' + kind + ":" + id + '"'
+    for (const unrelated of [query(true, false), query(false, true)]) {
+      queries.workload = [unrelated]
+      queries.collab = [unrelated]
+      queries.appeal = [unrelated]
+      search = { type: "profile" }
+      equal(page().includes(row("profile", "safe")), true)
+      equal(page().includes('role="alert"'), false)
+      // The full view keeps rows of the sources that loaded.
+      search = {}
+      equal(page().includes(row("profile", "safe")), true)
+    }
+    queries.workload = [query(false, true)]
+    search = { type: "workload" }
+    const failedWorkload = page()
+    equal(failedWorkload.includes(row("workload", "w1")), true)
+    equal(failedWorkload.includes('role="alert"'), true)
+    queries.profile = [query(true, false)]
+    search = { type: "profile" }
+    equal(page().includes(row("profile", "safe")), true)
   `
   const result = spawnSync(process.execPath, ["-e", script], {
     cwd: frontendDir,
@@ -333,7 +368,7 @@ test("NERE-2782: useApprovalWorkbench gates appeals to org admins and only reads
     deepEqual(off, ["delegations.delegationsReadDelegations"])
     const result = useApprovalWorkbench()
     equal(seen.some((o) => o.queryKey[0] === "collab" && o.enabled), false)
-    equal(result.queries.some((q) => q.isError || q.isPending), false)
+    equal(Object.values(result.queries).flat().some((q) => q.isError || q.isPending), false)
     deepEqual(result.rows.map((r) => r.id), ["p"])
   `
   const result = spawnSync(process.execPath, ["-e", script], {

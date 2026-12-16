@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next"
 import type { AutoDelegatePublic } from "@/client"
 import { formatIsoDateRange } from "@/components/Capacity/shared"
 import { collabLabel } from "@/components/Collab/plainLabels"
+import { labels } from "@/components/Profile/labels"
 import {
   requestClientName,
   viaLabels,
@@ -103,6 +104,11 @@ export function ApprovalSummaryCards({
 
 const text = (v: string | null | undefined) => v?.trim() || null
 
+const LEVEL_KEY = /\b(needs_support|routine|independent_complex)\b/g
+/** The server writes the dictionary level keys into the change summary; show their names. */
+export const localizePreview = (line: string) =>
+  line.replace(LEVEL_KEY, (key) => labels.review_answer[key as "routine"].label)
+
 /** Title, subtitle, risk label and risk note shown for one row. Cross-department rows never name people. */
 export function rowSummary(row: ApprovalRow, t: TFunction) {
   const kind = (k: ApprovalRow["kind"]) => t(`reviews.workbench.kind.${k}`)
@@ -112,7 +118,9 @@ export function rowSummary(row: ApprovalRow, t: TFunction) {
   switch (row.kind) {
     case "profile": {
       const r = row.source
-      const preview = (r.capability_preview ?? []).join("、")
+      const preview = (r.capability_preview ?? [])
+        .map(localizePreview)
+        .join("、")
       const via = r.submitted_via
       const source =
         via === "mcp"
@@ -323,12 +331,12 @@ function QueueRow({
       <td className={td}>
         <Button
           size="sm"
-          variant={row.isOwnAppeal ? "secondary" : "outline"}
+          variant={row.decidable ? "outline" : "secondary"}
           className="h-auto max-w-full py-1 text-left whitespace-normal"
           onClick={() => onOpen(row.key)}
         >
           {t(
-            row.isOwnAppeal
+            !row.decidable
               ? "reviews.workbench.action.readonly"
               : row.safeBatchEligible
                 ? "reviews.workbench.action.review"

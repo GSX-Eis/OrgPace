@@ -12,6 +12,7 @@ import {
 } from "@/components/Reviews/ApprovalWorkbench"
 import {
   type ApprovalFilter,
+  type ApprovalRow,
   matchesBucket,
   parseApprovalFilter,
 } from "@/components/Reviews/approvalRows"
@@ -19,6 +20,16 @@ import { SafeBatchBar } from "@/components/Reviews/SafeBatchBar"
 import { useOrg } from "@/hooks/useOrg"
 import { useApprovalWorkbench } from "@/hooks/usePendingApprovals"
 import i18n from "@/i18n"
+
+/** Sources behind each filter; a deep link only waits for, and fails with, its own sources. */
+const SOURCES: Record<ApprovalFilter, readonly ApprovalRow["kind"][]> = {
+  all: ["profile", "workload", "collab", "appeal"],
+  delegated: ["profile", "workload", "collab"],
+  profile: ["profile"],
+  workload: ["workload"],
+  self_consent: ["collab"],
+  appeals: ["appeal"],
+}
 
 export const Route = createFileRoute("/_layout/reviews/")({
   component: ReviewsPage,
@@ -42,8 +53,10 @@ function ReviewsPage() {
   const batch = visible.filter(
     (r) => r.safeBatchEligible && selected.has(r.key),
   )
-  const loading = queue.queries.some((q) => q.isPending)
-  const failed = queue.queries.some((q) => q.isError)
+  const relevant = SOURCES[type].flatMap((kind) => queue.queries[kind])
+  const loading = relevant.some((q) => q.isPending)
+  const failed = relevant.some((q) => q.isError)
+  const adminOnly = type === "appeals" && !roles.includes("org_admin")
   const open = queue.rows.find((r) => r.key === openKey) ?? null
   const toggle = (key: string) =>
     setSelected((prev) => {
@@ -59,15 +72,27 @@ function ReviewsPage() {
         bucket={type}
         delegates={queue.delegates}
       />
-      {failed && (
+      {failed && !adminOnly && (
         <ProfileError
-          retry={() => queue.queries.forEach((q) => void q.refetch())}
+          retry={() =>
+            relevant.forEach((q) => {
+              if (q.isError) void q.refetch()
+            })
+          }
         />
       )}
-      {loading ? (
+      {adminOnly ? (
+        <p
+          role="status"
+          data-testid="appeals-admin-only"
+          className="rounded-lg border border-surface-border bg-surface p-3 text-sm text-muted-foreground"
+        >
+          {t("reviews.list.appealsAdminOnly")}
+        </p>
+      ) : loading && !visible.length ? (
         <ProfileLoading />
       ) : (
-        !failed && (
+        (visible.length > 0 || !failed) && (
           <ApprovalQueueTable
             rows={visible}
             selected={selected}

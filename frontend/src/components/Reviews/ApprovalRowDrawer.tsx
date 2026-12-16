@@ -15,6 +15,7 @@ import { formatCapacityPercent } from "@/components/Capacity/shared"
 import { getOrCreateIdempotencyKey } from "@/components/Collab/CollabApprovalPanel"
 import { SetupError } from "@/components/Setup/SetupError"
 import { ApprovalReviewDrawer } from "./ApprovalReviewDrawer"
+import { localizePreview } from "./ApprovalWorkbench"
 import { signableGoalIds, workloadImpact, worstImpact } from "./approvalGates"
 import type { ApprovalRow } from "./approvalRows"
 
@@ -104,18 +105,25 @@ function ProfileDrawer({ row, onClose }: Ctx & { row: RowOf<"profile"> }) {
       actingForName={row.actingForName}
       decision={null}
       footer={
-        <Link
-          className={linkClass}
-          to="/reviews/$requestId"
-          params={{ requestId: row.id }}
-        >
-          {t("reviews.list.profile.reviewAction")}
-        </Link>
+        row.decidable ? (
+          <Link
+            className={linkClass}
+            to="/reviews/$requestId"
+            params={{ requestId: row.id }}
+          >
+            {t("reviews.list.profile.reviewAction")}
+          </Link>
+        ) : (
+          <p role="status" className="text-xs text-muted-foreground">
+            {r.unavailable_reason?.trim() ||
+              t("reviews.workbench.role.readOnly")}
+          </p>
+        )
       }
       onApprove={noop}
       onReject={noop}
     >
-      <Notes items={r.capability_preview ?? []} />
+      <Notes items={(r.capability_preview ?? []).map(localizePreview)} />
       <Notes items={r.batch_block_reasons ?? []} />
     </ApprovalReviewDrawer>
   )
