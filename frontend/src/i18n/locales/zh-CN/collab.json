@@ -409,5 +409,7 @@
     "auditNotFound": "未找到对应协同记录",
     "auditForbidden": "无权限查看该协同记录",
     "auditEmpty": "暂无协同记录"
-  }
+  },
+  "projectionLoading": "正在读取签署链与负荷影响，读取完成后才能同意。",
+  "projectionError": "无法读取签署链与负荷影响，暂不能同意（仍可拒绝或申请调整）。"
 }

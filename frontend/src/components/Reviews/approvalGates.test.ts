@@ -7,8 +7,10 @@ import {
   classifyReviewError,
   freshGate,
   gateFor,
+  invitationWeeks,
   isBlankReason,
   signableGoalIds,
+  weeksBetween,
   workloadImpact,
 } from "./approvalGates"
 
@@ -149,4 +151,82 @@ test("NERE-2790: group goals are signable together, outside goals and over-cap s
     signableGoalIds({ ...patch, my_pending_roles: ["self_consent"] }),
     [],
   )
+})
+
+test("NERE-2796: only server-flagged own items stack on the self-reported load", () => {
+  const it = (pct: number, own: boolean, start = "2026-12-21", extra = {}) => ({
+    allocation_percent: pct,
+    window_start: start,
+    window_end: start,
+    is_own: own,
+    ...extra,
+  })
+  const after = (rows: { after_percent?: number | null }[]) =>
+    rows.map((r) => r.after_percent)
+  // Exact 41% is kept (no day rounding); the colleague's 40% is never charged: 60 + 41.
+  deepEqual(
+    after(invitationWeeks([it(41, true), it(40, false)], [], 60, "me")),
+    [101],
+  )
+  // Own rows add up per week; a colleague with the same name is only told apart by is_own.
+  deepEqual(
+    after(invitationWeeks([it(30, true), it(20, true), it(40, false)], [], 60)),
+    [110],
+  )
+  // Redacted own rows and rows without a window are skipped; with no own row nothing is added.
+  deepEqual(
+    invitationWeeks(
+      [it(9, true, "2026-12-21", { person_redacted: true })],
+      [],
+      60,
+    ),
+    [],
+  )
+  deepEqual(invitationWeeks([it(40, false)], [], 75), [])
+  deepEqual(
+    invitationWeeks([{ allocation_percent: 9, is_own: true }], [], 75),
+    [],
+  )
+  // A known week keeps the server's own row; an unknown week gets the self-reported base.
+  const known = [
+    {
+      employee_id: "me",
+      week_start: "2026-12-21",
+      before_percent: 20,
+      after_percent: 80,
+    },
+  ]
+  deepEqual(
+    invitationWeeks(
+      [it(60, true), it(10, true, "2026-12-28")],
+      known,
+      45,
+      "me",
+    ).map((r) => [r.week_start, r.before_percent, r.after_percent]),
+    [
+      ["2026-12-21", 20, 80],
+      ["2026-12-28", 45, 55],
+    ],
+  )
+  // Another employee's known load is not the viewer's base, and same-week rows stay apart.
+  const other = {
+    employee_id: "e-b",
+    week_start: "2026-12-21",
+    before_percent: 20,
+    after_percent: 60,
+  }
+  const rows = invitationWeeks([it(40, true)], [other], 75, "me")
+  deepEqual(
+    rows.map((r) => [r.employee_id, r.after_percent]),
+    [
+      ["e-b", 60],
+      ["me", 115],
+    ],
+  )
+  equal(approveHardLock(rows), "overCap")
+  deepEqual(weeksBetween("2026-12-23", "2027-01-05"), [
+    "2026-12-21",
+    "2026-12-28",
+    "2027-01-04",
+  ])
 })

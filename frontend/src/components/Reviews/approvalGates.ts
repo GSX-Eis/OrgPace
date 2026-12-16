@@ -52,6 +52,101 @@ export function signableGoalIds(patch: {
   ].filter((g): g is string => Boolean(g))
 }
 
+const DAY = 86_400_000
+const mondayMs = (iso: string) => {
+  const ms = Date.parse(`${iso}T00:00:00Z`)
+  return ms - ((new Date(ms).getUTCDay() + 6) % 7) * DAY
+}
+
+/** Mondays of every week touched by `start`..`end` (ISO dates). */
+export function weeksBetween(start: string, end: string = start): string[] {
+  const out: string[] = []
+  for (
+    let ms = mondayMs(start);
+    ms <= mondayMs(end) && out.length < 53;
+    ms += 7 * DAY
+  )
+    out.push(new Date(ms).toISOString().slice(0, 10))
+  return out
+}
+
+type WeekRow = {
+  employee_id?: string | null
+  employee_name?: string | null
+  week_start: string
+  before_percent?: number | null
+  after_percent?: number | null
+  is_redacted?: boolean
+}
+
+type InvitedItem = {
+  allocation_percent?: number | null
+  window_start?: string | null
+  window_end?: string | null
+  stage_start?: string | null
+  stage_end?: string | null
+  is_own?: boolean
+  person_redacted?: boolean
+}
+
+/**
+ * Visible per-week load of an invitation, one row per employee and week.
+ * Only the viewer's own invited allocations (`is_own`, set by the server)
+ * stack on the self-reported load, and only for weeks where the server has no
+ * known load for the viewer. Other people's rows are neither merged nor
+ * treated as the viewer's base.
+ */
+export function invitationWeeks(
+  items: ReadonlyArray<InvitedItem>,
+  projection: ReadonlyArray<WeekRow>,
+  selfPercent: number | null,
+  selfEmployeeId?: string | null,
+): WeekRow[] {
+  const key = (employee: string | null | undefined, week: string) =>
+    `${employee ?? ""}|${week}`
+  const rows = new Map<string, WeekRow>(
+    projection
+      .filter((r) => !r.is_redacted)
+      .map((r) => [key(r.employee_id, r.week_start), r]),
+  )
+  if (selfPercent != null) {
+    const known = new Set(
+      projection
+        .filter(
+          (r) =>
+            r.before_percent != null &&
+            (r.employee_id == null ||
+              (Boolean(selfEmployeeId) && r.employee_id === selfEmployeeId)),
+        )
+        .map((r) => r.week_start),
+    )
+    const invited = new Map<string, number>()
+    for (const it of items) {
+      const start = it.window_start ?? it.stage_start
+      if (!it.is_own || it.person_redacted || !start) continue
+      for (const w of weeksBetween(
+        start,
+        it.window_end ?? it.stage_end ?? start,
+      ))
+        invited.set(w, (invited.get(w) ?? 0) + (it.allocation_percent ?? 0))
+    }
+    for (const [week, pct] of invited) {
+      if (known.has(week)) continue
+      rows.set(key(selfEmployeeId, week), {
+        employee_id: selfEmployeeId,
+        week_start: week,
+        before_percent: selfPercent,
+        after_percent: selfPercent + pct,
+      })
+    }
+  }
+  return [...rows.values()].sort(
+    (a, b) =>
+      a.week_start.localeCompare(b.week_start) ||
+      (a.employee_id ?? "").localeCompare(b.employee_id ?? ""),
+  )
+}
+
 /** The worst visible week of a load preview, for the before/after bar. */
 export function worstImpact(
   impacts: ReadonlyArray<
