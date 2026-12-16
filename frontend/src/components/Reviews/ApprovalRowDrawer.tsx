@@ -213,9 +213,12 @@ function WorkloadDrawer({
         name: request.employee_name || t("capacity.approvals.employeeFallback"),
         percent: formatCapacityPercent(request.requested_percent),
       })}
+      requestKey={row.key}
       // The tick belongs to the exact reviewed preview.
-      requestKey={
-        ready ? JSON.stringify([row.key, request, preview.data]) : row.key
+      confirmKey={
+        ready
+          ? JSON.stringify([row.key, request, preview.data])
+          : `${row.key}:pending`
       }
       actingForName={row.actingForName}
       load={
@@ -281,20 +284,18 @@ function CollabDrawer({
     },
   })
   const worst = worstImpact(impacts)
-  // The employee's own signature needs the self-reported load check of the
-  // inbox card. Waiting only for it, this drawer never writes a decision. With
-  // a manager or owner signature pending too, the drawer keeps that review but
-  // cannot approve, since approving would also sign for the employee.
-  const roles = p.my_pending_roles ?? []
-  const inboxOnly = row.selfConsent && roles.every((r) => r === "self_consent")
-  const mixed = row.selfConsent && !inboxOnly
+  // Any pending self_consent (alone or with a manager/owner signature) is
+  // decided in the inbox: approving signs every matching role and needs the
+  // self-reported load check, and a rejection is recorded as the employee's own.
+  const inboxOnly = row.selfConsent
   return (
     <ApprovalReviewDrawer
       open
       onOpenChange={(open) => !open && onClose()}
       title={project ?? t("reviews.gate.impactHeading")}
       // The tick belongs to everything shown: impact, affected projects and chain.
-      requestKey={JSON.stringify([
+      requestKey={row.key}
+      confirmKey={JSON.stringify([
         row.key,
         p.base_revision,
         p.allow_elastic,
@@ -318,7 +319,7 @@ function CollabDrawer({
       displaced={p.displaced_projects}
       signableGoalId={signableGoalIds(p)}
       chain={p.required_approvals}
-      approveDisabled={p.impact_available === false || mixed}
+      approveDisabled={p.impact_available === false}
       // Collaboration decisions cannot be revoked from the audit log.
       rejectNoteKey={
         p.patch_group_id
@@ -328,14 +329,13 @@ function CollabDrawer({
       busy={decide.isPending}
       decision={inboxOnly ? null : undefined}
       footer={
-        <>
-          {row.selfConsent && (
-            <Link className={linkClass} to="/inbox">
-              {t("common.nav.items.inbox")}
-            </Link>
-          )}
-          {!inboxOnly && <SetupError error={decide.error} />}
-        </>
+        inboxOnly ? (
+          <Link className={linkClass} to="/inbox">
+            {t("common.nav.items.inbox")}
+          </Link>
+        ) : (
+          <SetupError error={decide.error} />
+        )
       }
       onApprove={() =>
         !inboxOnly && decide.mutate({ d: "approved", reason: null })

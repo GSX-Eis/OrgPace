@@ -159,18 +159,29 @@ export function worstImpact(
 /** Per-request confirmation state; switching the reviewed object resets it. */
 export type GateState = {
   key: string
+  /** What the confirmation was given for; a change clears only `confirmed`. */
+  confirmKey: string
   confirmed: boolean
   rejecting: boolean
   reason: string
 }
-export const freshGate = (key: string): GateState => ({
+export const freshGate = (key: string, confirmKey = key): GateState => ({
   key,
+  confirmKey,
   confirmed: false,
   rejecting: false,
   reason: "",
 })
-export const gateFor = (state: GateState, key: string): GateState =>
-  state.key === key ? state : freshGate(key)
+export const gateFor = (
+  state: GateState,
+  key: string,
+  confirmKey = key,
+): GateState =>
+  state.key !== key
+    ? freshGate(key, confirmKey)
+    : state.confirmKey === confirmKey
+      ? state
+      : { ...state, confirmed: false, confirmKey }
 
 /**
  * Total load before/after a workload request, taken at its worst week.

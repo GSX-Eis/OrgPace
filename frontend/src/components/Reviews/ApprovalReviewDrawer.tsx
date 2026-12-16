@@ -24,6 +24,11 @@ export type ApprovalDrawerProps = {
   title: ReactNode
   /** Identifies the reviewed object; confirmation and draft reset when it changes. */
   requestKey: string
+  /**
+   * What the confirmation covers (shown impact, chain). When it changes under
+   * the same `requestKey` only the confirmation resets, never a reject draft.
+   */
+  confirmKey?: string
   /** Reporting-line delegation: the original manager being acted for. */
   actingForName?: string | null
   /** The viewer is the subject of the request (own request or appeal). */
@@ -95,6 +100,7 @@ export function ApprovalReviewDrawer({
 
 export function DrawerBody({
   requestKey,
+  confirmKey,
   actingForName,
   ownRequest,
   ownNotice,
@@ -118,8 +124,8 @@ export function DrawerBody({
   children,
 }: Omit<ApprovalDrawerProps, "open" | "onOpenChange" | "title">) {
   const { t } = useTranslation()
-  const [raw, setRaw] = useState(() => freshGate(requestKey))
-  const gate = gateFor(raw, requestKey)
+  const [raw, setRaw] = useState(() => freshGate(requestKey, confirmKey))
+  const gate = gateFor(raw, requestKey, confirmKey)
   if (gate !== raw) setRaw(gate)
   const patch = (next: Partial<typeof gate>) => setRaw({ ...gate, ...next })
   const lock = approveHardLock(

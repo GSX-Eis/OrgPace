@@ -11,16 +11,17 @@ const frontendDir = path.resolve(import.meta.dirname, "../../..")
 // from a hard lock or `approveDisabled`, never from a missing tick.
 const script = `import { mock } from "bun:test"; import { equal } from "node:assert/strict"; import { createElement } from "react"; import { renderToStaticMarkup } from "react-dom/server";
 const [R, RQ, CL, AD] = await Promise.all(["react", "@tanstack/react-query", "./src/client/index.ts", "./src/components/Reviews/ApprovalReviewDrawer.tsx"].map((p) => import(p)));
-await import("./src/i18n/index.ts");
-let q = { isPending: true, isError: false, data: undefined }, lastDrawerKey, rejecting = false; const mutations = [], decides = [];
-mock.module("react", () => ({ ...R, useState: (init) => { const v = typeof init === "function" ? init() : init; return [v && typeof v === "object" && "confirmed" in v ? { ...v, confirmed: true, rejecting } : v, () => {}]; } }));
+const i18n = (await import("./src/i18n/index.ts")).default, RI = await import("react-i18next");
+mock.module("react-i18next", () => ({ ...RI, useTranslation: () => ({ t: (k, p) => i18n.t(k, p), i18n }) }));
+let q = { isPending: true, isError: false, data: undefined }, lastDrawerProps, rejecting = false, persist = false, si = 0; const st = []; const mutations = [], decides = [];
+mock.module("react", () => ({ ...R, useState: (init) => { const v = typeof init === "function" ? init() : init; if (persist) { const i = si++; if (!(i in st)) st[i] = v; return [st[i], (n) => { st[i] = typeof n === "function" ? n(st[i]) : n; }]; } return [v && typeof v === "object" && "confirmed" in v ? { ...v, confirmed: true, rejecting } : v, () => {}]; } }));
 mock.module("@tanstack/react-query", () => ({ ...RQ, useQuery: () => q, useQueryClient: () => ({ invalidateQueries: async () => {} }), useMutation: (o) => { const m = { opts: o, isPending: false, error: null, mutate: () => {} }; mutations.push(m); return m; } }));
 mock.module("@tanstack/react-router", () => ({ Link: (p) => createElement("a", { href: p.to.replace("$requestId", p.params?.requestId ?? ""), className: p.className }, p.children) }));
 mock.module("@/client", () => ({ ...CL, CollabService: { ...CL.CollabService, decideCollabPatch: async (r) => (decides.push(r), { data: {} }) } }));
-mock.module("@/components/Reviews/ApprovalReviewDrawer", () => ({ ...AD, ApprovalReviewDrawer: ({ open, onOpenChange, title, ...body }) => (lastDrawerKey = body.requestKey, createElement("div", null, createElement("h2", { "data-testid": "title" }, AD.drawerTitle({ title, ...body }, "FALLBACK")), createElement(AD.DrawerBody, body))) }));
+mock.module("@/components/Reviews/ApprovalReviewDrawer", () => ({ ...AD, ApprovalReviewDrawer: ({ open, onOpenChange, title, ...body }) => (lastDrawerProps = body, createElement("div", null, createElement("h2", { "data-testid": "title" }, AD.drawerTitle({ title, ...body }, "FALLBACK")), createElement(AD.DrawerBody, body))) }));
 const { ApprovalRowDrawer, collabHardImpacts } = await import("./src/components/Reviews/ApprovalRowDrawer.tsx");
 const base = { actingForName: null, safeBatchEligible: false, decidable: true, isOwnAppeal: false, selfConsent: false, createdAt: "2026-12-01T00:00:00Z" };
-const html = (row) => { mutations.length = 0; return renderToStaticMarkup(createElement(ApprovalRowDrawer, { row, orgId: "o1", revocable: "admin", onDecided() {}, onClose() {} })); };
+const html = (row) => { mutations.length = 0; si = 0; return renderToStaticMarkup(createElement(ApprovalRowDrawer, { row, orgId: "o1", revocable: "admin", onDecided() {}, onClose() {} })); };
 const approveOff = (h) => /<button[^>]*data-testid="drawer-approve-btn"[^>]*>/.exec(h)?.[0].includes('disabled=""');
 const LOCK_HARD = "批准后负荷将超过企业设定的负荷上限", LOCK_RESTRICTED = "涉及你无权查看的负荷或项目影响";
 
@@ -95,9 +96,27 @@ q = { ...ok(two), isFetching: true, fetchStatus: "fetching" }; h = html(workload
 equal(approveOff(h), true); equal(h.includes("正在读取该申请涉及周次的负荷基准"), true);
 equal(/<button[^>]*data-testid="drawer-reject-toggle"[^>]*>/.exec(h)?.[0].includes('disabled=""'), false);
 q = ok(two);
-// The tick follows what is shown: a longer critical-path delay needs a new tick.
+// The tick follows what is shown: a longer critical-path delay needs a new tick, a reject draft survives it.
+const find = (n, pred) => { if (!n || typeof n !== "object") return null; if (Array.isArray(n)) { for (const c of n) { const r = find(c, pred); if (r) return r; } return null; } if (pred(n)) return n; return find(n.props?.children, pred); };
+const body = () => { si = 0; return AD.DrawerBody(lastDrawerProps); };
+const byId = (id) => find(body(), (n) => n.props?.["data-testid"] === id);
+const reason = () => find(body(), (n) => n.type === "textarea");
+const tick = () => find(body(), (n) => n.type?.name === "ConfirmApproveCheck").props.onChange(true);
 const delayed = (days) => collab({ visibility_mode: "full", displaced_projects: [{ goal_id: "g2", project_name: "项目二", is_critical_path: true, delay_workdays: days, goal_owner_approval_missing: false }] });
-html(delayed(1)); const confirmedKey = lastDrawerKey; html(delayed(1)); equal(lastDrawerKey, confirmedKey); html(delayed(5)); equal(lastDrawerKey === confirmedKey, false);
+persist = true; st.length = 0;
+html(delayed(1)); equal(byId("drawer-approve-btn").props.disabled, true); tick(); equal(byId("drawer-approve-btn").props.disabled, false);
+html(delayed(1)); equal(byId("drawer-approve-btn").props.disabled, false);
+byId("drawer-reject-toggle").props.onClick(); reason().props.onChange({ target: { value: "草稿" } });
+html(delayed(5)); equal(byId("drawer-approve-btn").props.disabled, true); equal(reason().props.value, "草稿");
+// Another row resets everything, the reject draft included.
+html({ ...delayed(5), key: "collab:p2" }); equal(reason(), null);
+// A refresh of the same workload preview only clears the tick, never the reject draft.
+const draft = "客户交付排期已锁定"; st.length = 0; q = ok(two); html(workload);
+byId("drawer-reject-toggle").props.onClick(); reason().props.onChange({ target: { value: draft } }); equal(reason()?.props.value, draft);
+q = { ...ok(two), isFetching: true, fetchStatus: "fetching" }; html(workload);
+equal(byId("drawer-approve-btn").props.disabled, true); equal(reason()?.props.value, draft);
+q = ok(two); html(workload); equal(reason()?.props.value, draft);
+persist = false; st.length = 0;
 // Only the workload approval can be revoked from the audit log.
 equal(html(collab({ visibility_mode: "full" })).includes('data-testid="approve-revoke-note"'), false);
 equal(html(workload).includes('data-testid="approve-revoke-note"'), true);
@@ -109,10 +128,11 @@ equal(html(collab({ ops: [] })).includes("所需负荷"), false);
 // Own appeal: only an org admin can resolve appeals, so the notice must not point at the reporting line.
 h = html(row({}, true));
 equal(h.includes("请由另一位企业管理员处理"), true); equal(h.includes("汇报线上级"), false);
-// Mixed pending roles keep the manager review but cannot approve; the employee confirms in the inbox.
-const mixedRow = { ...collab({ visibility_mode: "full", my_pending_roles: ["self_consent", "manager_of_person"] }), selfConsent: true };
+// Any pending self_consent, mixed with a manager signature or not, is decided in the inbox; the review stays read-only.
+const mixedRow = { ...collab({ visibility_mode: "full", my_pending_roles: ["self_consent", "manager_of_person"], required_approvals: [{ approval_role: "manager_of_person", decision: "pending" }, { approval_role: "self_consent", decision: "pending" }], load_impact: [week({ employee_name: "李工" })] }), selfConsent: true };
 h = html(mixedRow);
-equal(approveOff(h), true); equal(h.includes('data-testid="drawer-reject-toggle"'), true); equal(h.includes('href="/inbox"'), true);
+for (const id of ["drawer-approve-btn", "drawer-reject-toggle", "approve-confirm-check"]) equal(h.includes(id), false, id);
+equal(h.includes('href="/inbox"'), true); equal(h.includes("chain-row"), true); equal(h.includes("load-impact-bar"), true);
 // Group rejection reasons are shown to the decider only.
 rejecting = true; const note = (o) => html(collab({ visibility_mode: "full", ...o }));
 equal(note({ patch_group_id: "g1" }).includes("其他人只会看到方案未达成"), true);
