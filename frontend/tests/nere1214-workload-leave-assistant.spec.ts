@@ -165,6 +165,7 @@ test("NERE-1214：下周负荷调整（网页与助手）、员工请假（网�
     .getByRole("checkbox", { name: "我已核对影响预览，确认批准" })
     .check()
   await approval.getByRole("button", { name: "确认批准", exact: true }).click()
+  await expect(approval).toHaveCount(0)
   await expect(pendingRow).toHaveCount(0)
 
   const mineAfterWeb = await (

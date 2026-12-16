@@ -468,7 +468,7 @@ test("capacity settings, forecast policies, team workload, my workload, legacy t
   await fixture.open(fixture.tokens.get("M")!, "/capacity?tab=approvals")
   await page.waitForURL(/\/reviews\?type=workload/)
   const approvalRow = page.getByRole("row").filter({ hasText: "Carol Dev" })
-  await expect(approvalRow).toContainText("Requested 75%")
+  await expect(approvalRow).toContainText("requested 75%")
   await expectEnglishCopy(approvalRow)
   await approvalRow.getByRole("button", { name: "Review one by one" }).click()
   const approvalDrawer = page.getByRole("dialog", {
