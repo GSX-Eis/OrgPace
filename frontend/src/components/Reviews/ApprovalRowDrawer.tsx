@@ -54,6 +54,22 @@ export const collabHardImpacts = (
     ),
   }))
 
+/** Largest per-person load the request asks for; redacted views may show it. */
+const requestedPercent = (ops: PatchOut["ops"]) => {
+  const pcts = (ops ?? []).flatMap((op) =>
+    [
+      op.commitment,
+      ...(Array.isArray(op.new_commitments) ? op.new_commitments : []),
+    ].map((c) =>
+      c && typeof c === "object" && !Array.isArray(c)
+        ? c.allocation_percent
+        : undefined,
+    ),
+  )
+  const nums = pcts.filter((n): n is number => typeof n === "number")
+  return nums.length ? Math.max(...nums) : undefined
+}
+
 // One key per patch and decision survives retries until the decision is saved.
 const decisionKeys = new Map<string, string>()
 
@@ -123,6 +139,7 @@ function AppealDrawer({
       title={subject || t("admin.disputes.heading")}
       requestKey={row.key}
       ownRequest={row.isOwnAppeal}
+      ownNotice={t("admin.disputes.ownAppealNotice")}
       childrenTitle={t("admin.disputes.heading")}
       decision={
         row.isOwnAppeal ? null : (
@@ -174,8 +191,9 @@ function WorkloadDrawer({
           end_week: preview.data.end_week,
         })
       : undefined
-  // Loading, a failed refresh (even over cached data) or a partial range never unlocks approval.
-  const ready = !preview.isPending && !preview.isError && Boolean(impact)
+  // Loading, a refresh in flight, a failed refresh (even over cached data) or a partial range never unlocks approval.
+  const loading = preview.isPending || preview.isFetching
+  const ready = !loading && !preview.isError && Boolean(impact)
   const decide = useMutation({
     mutationFn: (v: { approve: boolean; note: string | null }) =>
       CapacityService.decideWorkloadRequest({
@@ -217,12 +235,12 @@ function WorkloadDrawer({
       <p className="whitespace-pre-wrap break-words">{request.reason}</p>
       {!ready && (
         <p
-          role={preview.isPending ? "status" : "alert"}
+          role={loading ? "status" : "alert"}
           data-testid="workload-base-state"
           className="text-xs text-muted-foreground"
         >
           {t(
-            preview.isPending
+            loading
               ? "capacity.approvals.baseLoading"
               : "capacity.approvals.baseUnavailable",
           )}
@@ -235,7 +253,6 @@ function WorkloadDrawer({
 function CollabDrawer({
   row,
   orgId,
-  revocable,
   onDecided,
   onClose,
 }: Ctx & { row: RowOf<"collab"> }) {
@@ -264,18 +281,34 @@ function CollabDrawer({
     },
   })
   const worst = worstImpact(impacts)
-  // Waiting only for the employee's own confirmation: the self-reported load
-  // check lives in the inbox card, so this drawer never writes a decision.
-  const inboxOnly = row.selfConsent
+  // The employee's own signature needs the self-reported load check of the
+  // inbox card. Waiting only for it, this drawer never writes a decision. With
+  // a manager or owner signature pending too, the drawer keeps that review but
+  // cannot approve, since approving would also sign for the employee.
+  const roles = p.my_pending_roles ?? []
+  const inboxOnly = row.selfConsent && roles.every((r) => r === "self_consent")
+  const mixed = row.selfConsent && !inboxOnly
   return (
     <ApprovalReviewDrawer
       open
       onOpenChange={(open) => !open && onClose()}
       title={project ?? t("reviews.gate.impactHeading")}
-      requestKey={JSON.stringify([row.key, p.base_revision, impacts])}
+      // The tick belongs to everything shown: impact, affected projects and chain.
+      requestKey={JSON.stringify([
+        row.key,
+        p.base_revision,
+        p.allow_elastic,
+        p.visibility_mode,
+        p.impact_available,
+        p.my_pending_roles,
+        impacts,
+        p.displaced_projects,
+        p.required_approvals,
+      ])}
       actingForName={row.actingForName}
       redacted={p.visibility_mode === "department_scoped"}
       requesterProject={project}
+      requestedPercent={requestedPercent(p.ops)}
       load={
         worst
           ? { before: worst.before_percent, after: worst.after_percent }
@@ -285,19 +318,24 @@ function CollabDrawer({
       displaced={p.displaced_projects}
       signableGoalId={signableGoalIds(p)}
       chain={p.required_approvals}
-      approveDisabled={p.impact_available === false}
-      revocable={revocable}
-      rejectNoteKey="collab.rejectManagerNotice"
+      approveDisabled={p.impact_available === false || mixed}
+      // Collaboration decisions cannot be revoked from the audit log.
+      rejectNoteKey={
+        p.patch_group_id
+          ? "inbox.collabInvitation.rejectPrivacyNoteGroupManager"
+          : "collab.rejectManagerNotice"
+      }
       busy={decide.isPending}
       decision={inboxOnly ? null : undefined}
       footer={
-        inboxOnly ? (
-          <Link className={linkClass} to="/inbox">
-            {t("common.nav.items.inbox")}
-          </Link>
-        ) : (
-          <SetupError error={decide.error} />
-        )
+        <>
+          {row.selfConsent && (
+            <Link className={linkClass} to="/inbox">
+              {t("common.nav.items.inbox")}
+            </Link>
+          )}
+          {!inboxOnly && <SetupError error={decide.error} />}
+        </>
       }
       onApprove={() =>
         !inboxOnly && decide.mutate({ d: "approved", reason: null })

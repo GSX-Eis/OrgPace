@@ -28,6 +28,8 @@ export type ApprovalDrawerProps = {
   actingForName?: string | null
   /** The viewer is the subject of the request (own request or appeal). */
   ownRequest?: boolean
+  /** Replaces the default own-request explanation. */
+  ownNotice?: string
   load?: ImpactLoad & { exceedsHardCap?: boolean }
   displaced?: DisplacedProjectOut[]
   /** Goals whose missing owner sign is the viewer's own pending signature. */
@@ -95,6 +97,7 @@ export function DrawerBody({
   requestKey,
   actingForName,
   ownRequest,
+  ownNotice,
   load,
   displaced = [],
   signableGoalId,
@@ -159,7 +162,7 @@ export function DrawerBody({
           <p className="font-semibold">
             {t("reviews.gate.selfTitle")} · SelfApprovalForbidden
           </p>
-          <p>{t("reviews.gate.selfBody")}</p>
+          <p>{ownNotice ?? t("reviews.gate.selfBody")}</p>
         </div>
       )}
       {(load?.after != null || displaced.length > 0 || redacted) && (

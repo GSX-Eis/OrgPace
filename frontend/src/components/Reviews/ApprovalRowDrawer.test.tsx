@@ -12,12 +12,12 @@ const frontendDir = path.resolve(import.meta.dirname, "../../..")
 const script = `import { mock } from "bun:test"; import { equal } from "node:assert/strict"; import { createElement } from "react"; import { renderToStaticMarkup } from "react-dom/server";
 const [R, RQ, CL, AD] = await Promise.all(["react", "@tanstack/react-query", "./src/client/index.ts", "./src/components/Reviews/ApprovalReviewDrawer.tsx"].map((p) => import(p)));
 await import("./src/i18n/index.ts");
-let q = { isPending: true, isError: false, data: undefined }; const mutations = [], decides = [];
-mock.module("react", () => ({ ...R, useState: (init) => { const v = typeof init === "function" ? init() : init; return [v && typeof v === "object" && "confirmed" in v ? { ...v, confirmed: true } : v, () => {}]; } }));
+let q = { isPending: true, isError: false, data: undefined }, lastDrawerKey, rejecting = false; const mutations = [], decides = [];
+mock.module("react", () => ({ ...R, useState: (init) => { const v = typeof init === "function" ? init() : init; return [v && typeof v === "object" && "confirmed" in v ? { ...v, confirmed: true, rejecting } : v, () => {}]; } }));
 mock.module("@tanstack/react-query", () => ({ ...RQ, useQuery: () => q, useQueryClient: () => ({ invalidateQueries: async () => {} }), useMutation: (o) => { const m = { opts: o, isPending: false, error: null, mutate: () => {} }; mutations.push(m); return m; } }));
 mock.module("@tanstack/react-router", () => ({ Link: (p) => createElement("a", { href: p.to.replace("$requestId", p.params?.requestId ?? ""), className: p.className }, p.children) }));
 mock.module("@/client", () => ({ ...CL, CollabService: { ...CL.CollabService, decideCollabPatch: async (r) => (decides.push(r), { data: {} }) } }));
-mock.module("@/components/Reviews/ApprovalReviewDrawer", () => ({ ...AD, ApprovalReviewDrawer: ({ open, onOpenChange, title, ...body }) => createElement("div", null, createElement("h2", { "data-testid": "title" }, AD.drawerTitle({ title, ...body }, "FALLBACK")), createElement(AD.DrawerBody, body)) }));
+mock.module("@/components/Reviews/ApprovalReviewDrawer", () => ({ ...AD, ApprovalReviewDrawer: ({ open, onOpenChange, title, ...body }) => (lastDrawerKey = body.requestKey, createElement("div", null, createElement("h2", { "data-testid": "title" }, AD.drawerTitle({ title, ...body }, "FALLBACK")), createElement(AD.DrawerBody, body))) }));
 const { ApprovalRowDrawer, collabHardImpacts } = await import("./src/components/Reviews/ApprovalRowDrawer.tsx");
 const base = { actingForName: null, safeBatchEligible: false, decidable: true, isOwnAppeal: false, selfConsent: false, createdAt: "2026-12-01T00:00:00Z" };
 const html = (row) => { mutations.length = 0; return renderToStaticMarkup(createElement(ApprovalRowDrawer, { row, orgId: "o1", revocable: "admin", onDecided() {}, onClose() {} })); };
@@ -89,6 +89,34 @@ h = html(row({}, false));
 equal(h.includes("维持原决定"), true); equal(h.includes("允许重新提交"), true); equal(h.includes('data-testid="self-approval-forbidden"'), false); equal(h.includes("drawer-approve-btn"), false);
 h = html(row({ employee_name: null, capability_name: null }, false));
 equal(h.includes('<h2 data-testid="title">申诉复核</h2>'), true);
+
+// Round 2 (gate 1). A refresh over cached weeks is not a confirmed preview: approval locks, return stays usable.
+q = { ...ok(two), isFetching: true, fetchStatus: "fetching" }; h = html(workload);
+equal(approveOff(h), true); equal(h.includes("正在读取该申请涉及周次的负荷基准"), true);
+equal(/<button[^>]*data-testid="drawer-reject-toggle"[^>]*>/.exec(h)?.[0].includes('disabled=""'), false);
+q = ok(two);
+// The tick follows what is shown: a longer critical-path delay needs a new tick.
+const delayed = (days) => collab({ visibility_mode: "full", displaced_projects: [{ goal_id: "g2", project_name: "项目二", is_critical_path: true, delay_workdays: days, goal_owner_approval_missing: false }] });
+html(delayed(1)); const confirmedKey = lastDrawerKey; html(delayed(1)); equal(lastDrawerKey, confirmedKey); html(delayed(5)); equal(lastDrawerKey === confirmedKey, false);
+// Only the workload approval can be revoked from the audit log.
+equal(html(collab({ visibility_mode: "full" })).includes('data-testid="approve-revoke-note"'), false);
+equal(html(workload).includes('data-testid="approve-revoke-note"'), true);
+// A redacted view may show the requested percent of the request itself.
+const commit = (allocation_percent) => ({ op: "upsert_commitment", commitment: { work_id: "w1", person_id: "e2", allocation_percent, start_date: "2026-12-14", end_date: "2026-12-18" } });
+equal(html(collab({ ops: [commit(30)] })).includes("所需负荷 30%"), true);
+equal(html(collab({ ops: [commit(30), commit(50)] })).includes("所需负荷 50%"), true);
+equal(html(collab({ ops: [] })).includes("所需负荷"), false);
+// Own appeal: only an org admin can resolve appeals, so the notice must not point at the reporting line.
+h = html(row({}, true));
+equal(h.includes("请由另一位企业管理员处理"), true); equal(h.includes("汇报线上级"), false);
+// Mixed pending roles keep the manager review but cannot approve; the employee confirms in the inbox.
+const mixedRow = { ...collab({ visibility_mode: "full", my_pending_roles: ["self_consent", "manager_of_person"] }), selfConsent: true };
+h = html(mixedRow);
+equal(approveOff(h), true); equal(h.includes('data-testid="drawer-reject-toggle"'), true); equal(h.includes('href="/inbox"'), true);
+// Group rejection reasons are shown to the decider only.
+rejecting = true; const note = (o) => html(collab({ visibility_mode: "full", ...o }));
+equal(note({ patch_group_id: "g1" }).includes("其他人只会看到方案未达成"), true);
+equal(note({}).includes("其他人只会看到方案未达成"), false); equal(note({}).includes("计划及提议相关方可见"), true); rejecting = false;
 
 // Profile rows are only summarised; the item-by-item review stays on the detail page.
 const summary = { id: "r9", subject_employee_id: "e2", employee_name: "周宁", department_name: null, submitted_at: null, submitted_via: null, client_name: null, owner_reviewed: true, item_count: 2, can_decide: true, revision: 1, acting_for_name: "王总", has_employee_feedback: true, capability_preview: ["数据建模：L1 → L2"], batch_block_reasons: ["含审批前员工反馈，需逐条审阅"] };
