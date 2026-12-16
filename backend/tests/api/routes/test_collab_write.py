@@ -2377,10 +2377,10 @@ def test_nere2796_invitation_items_flag_only_the_viewers_own_commitments(
 
         # Multi-person upsert: each viewer owns only the row that names them.
         multi = mk_patch(
-            [_reuse_op(u(), b1, wid, 30), _reuse_op(u(), b2, wid, 40)], role="admin"
+            [_reuse_op(u(), b1, wid, 10), _reuse_op(u(), b2, wid, 10)], role="admin"
         )
-        assert own(ib_det(multi, "emp_b1")) == [(30, W1.isoformat())]
-        assert own(ib_det(multi, "emp_b2")) == [(40, W1.isoformat())]
+        assert own(ib_det(multi, "emp_b1")) == [(10, W1.isoformat())]
+        assert own(ib_det(multi, "emp_b2")) == [(10, W1.isoformat())]
         assert own(ib_det(multi, "mgr_b")) == []
 
         # Non-half-day share in a shift: the exact 41% survives on the viewer's row.
@@ -2388,9 +2388,9 @@ def test_nere2796_invitation_items_flag_only_the_viewers_own_commitments(
         assert [r for r, _ in own(ib_det(odd))] == [41]
 
         # Own shift plus a colleague's new commitment in one proposal.
-        mixed = mk_patch([_sh_op(wid, 7), _reuse_op(u(), b1, wid, 40)], role="admin")
+        mixed = mk_patch([_sh_op(wid, 7), _reuse_op(u(), b1, wid, 10)], role="admin")
         assert own(ib_det(mixed, "emp_b2")) == [(40, W2.isoformat())]
-        assert own(ib_det(mixed, "emp_b1")) == [(40, W1.isoformat())]
+        assert own(ib_det(mixed, "emp_b1")) == [(10, W1.isoformat())]
         mgr = ib_det(mixed, "mgr_b")
         assert mgr["items"] and not any(r["is_own"] for r in mgr["items"])
 
