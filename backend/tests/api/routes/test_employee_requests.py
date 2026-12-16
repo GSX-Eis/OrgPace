@@ -32,7 +32,7 @@ from app.domains.evidence.models import (
     Visibility,
 )
 from app.domains.evidence.service import append_evidence
-from app.domains.inbox.models import InboxItem, InboxKind
+from app.domains.inbox.models import InboxItem, InboxKind, InboxTargetType
 from app.domains.org.models import Employee, OrgMembership
 from app.domains.profile.models import EvidenceRelation, ProfileVersion
 from app.models import User
@@ -241,6 +241,77 @@ def test_read_all_notifications_only_nere2779(
     db.refresh(item)
     assert (item.read_at is not None) is (message == "合成通知")
     assert item.done_at is None
+
+
+def test_notifications_only_pages_in_database_nere2806(
+    minimal_demo: tuple, client: TestClient, db: Session
+) -> None:
+    url, employees, auth = minimal_demo
+    owner, now = employees["E02"], utc_now()
+    todos = [
+        InboxItem(
+            org_id=owner.org_id,
+            recipient_employee_id=owner.id,
+            kind=InboxKind.REVIEW_REQUESTED,
+            message=f"待审批 {index}",
+            created_at=now,
+        )
+        for index in range(20)
+    ]
+    notice = InboxItem(
+        org_id=owner.org_id,
+        recipient_employee_id=owner.id,
+        kind=InboxKind.DECIDED,
+        message="已决定",
+        created_at=now - timedelta(days=1),
+    )
+    db.add_all([*todos, notice])
+    db.commit()
+    got = client.get(
+        f"{url}/me/inbox",
+        headers=auth["employee"],
+        params={"notifications_only": True, "skip": 0, "limit": 20},
+    ).json()
+    assert [row["id"] for row in got["data"]] == [str(notice.id)]
+    assert got["count"] == 1 and got["filtered_unread_count"] == 1
+    assert got["total_count"] == 21 and got["pending_count"] == 20
+
+
+@pytest.mark.parametrize(
+    "archived_message",
+    [
+        "有延期申请等你审批（历史）",
+        "延期申请已同意（历史）",
+        "You have an extension request awaiting approval (archived)",
+    ],
+)
+def test_workload_todo_vs_archived_extension_tracks_nere2806(
+    minimal_demo: tuple, client: TestClient, db: Session, archived_message: str
+) -> None:
+    url, employees, auth = minimal_demo
+    owner = employees["E02"]
+    rows = {
+        name: InboxItem(
+            org_id=owner.org_id,
+            recipient_employee_id=owner.id,
+            kind=InboxKind.CAPACITY,
+            target_type=InboxTargetType.REVIEWS_WORKLOAD,
+            message=message,
+        )
+        for name, message in (
+            ("live", "有负荷调整申请等你审批（合成）"),
+            ("archived", archived_message),
+        )
+    }
+    db.add_all(rows.values())
+    db.commit()
+
+    def ids(**params: bool) -> set[str]:
+        got = client.get(f"{url}/me/inbox", headers=auth["employee"], params=params)
+        return {row["id"] for row in got.json()["data"]}
+
+    assert ids(pending_only=True) == {str(rows["live"].id)}
+    assert ids(notifications_only=True) == {str(rows["archived"].id)}
 
 
 def test_draft_preview_submit_and_withdraw(

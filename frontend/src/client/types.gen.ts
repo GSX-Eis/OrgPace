@@ -5607,6 +5607,14 @@ export type InboxPublic = {
    */
   goal_id?: string | null
   /**
+   * Is Self Consent
+   */
+  is_self_consent?: boolean
+  /**
+   * Is Manager Approval
+   */
+  is_manager_approval?: boolean
+  /**
    * Message
    */
   message: string
@@ -17500,6 +17508,10 @@ export type employeeRequestsReadInboxData = {
      * Kind
      */
     kind?: InboxKind | null
+    /**
+     * Notifications Only
+     */
+    notifications_only?: boolean
   }
   url: "/api/v1/orgs/{org_id}/me/inbox"
 }

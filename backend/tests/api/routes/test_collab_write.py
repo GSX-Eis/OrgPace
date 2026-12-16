@@ -3019,6 +3019,44 @@ def test_nere2711_required_approvals_full_chain_both_viewers(
         _mode(db, env.oid)
 
 
+def test_nere2806_inbox_projects_each_viewers_collab_roles(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    """Spec #5: one pending patch shows each recipient only their own open role."""
+    pids: list[UUID] = []
+    _mode(db, env.oid, "manager_routed")
+
+    def flags(role: str, pid: str) -> tuple[bool, bool]:
+        rows = client.get(
+            f"/api/v1/orgs/{env.oid}/me/inbox",
+            headers=env.h[role],
+            params={"pending_only": True},
+        ).json()["data"]
+        row = next(r for r in rows if r["target_id"] == pid)
+        return row["is_self_consent"], row["is_manager_approval"]
+
+    try:
+        res = _call(
+            client,
+            env,
+            "admin",
+            "post",
+            "/patches",
+            {"goal_id": str(env.gm), "ops": [_op(env.eid["emp_b1"], env.w2, 10)]},
+        )
+        assert res.status_code == 201, res.text
+        pid = res.json()["id"]
+        pids.append(UUID(pid))
+        assert {r: flags(r, pid) for r in ("emp_b1", "mgr_b", "owner")} == {
+            "emp_b1": (True, False),
+            "mgr_b": (False, True),
+            "owner": (False, True),
+        }
+    finally:
+        _cleanup_patches(db, pids)
+        _mode(db, env.oid)
+
+
 def test_nere2711_required_approvals_cross_department_redaction(
     env: _Env, client: TestClient, db: Session
 ) -> None:

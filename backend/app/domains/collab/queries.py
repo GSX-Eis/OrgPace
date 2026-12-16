@@ -46,7 +46,11 @@ from app.domains.inbox.schemas import (
     InboxCollabInvitationDetail,
     InboxCollabInvitationItem,
 )
-from app.domains.inbox.service import add_item, register_collab_invitation_provider
+from app.domains.inbox.service import (
+    add_item,
+    register_collab_invitation_provider,
+    register_collab_roles_provider,
+)
 from app.domains.org import models as om
 from app.domains.review import routing
 from app.i18n import bilingual, tr
@@ -7199,4 +7203,48 @@ def request_patch_adjust(
     return get_patch_detail(principal, session, patch.id)
 
 
+def get_inbox_patch_roles(
+    principal: Principal, session: Session, patch_ids: Collection[UUID]
+) -> dict[UUID, tuple[bool, bool]]:
+    """Viewer's open roles per pending patch as (self_consent, any other approval)."""
+    if not patch_ids or principal.actor_type != ActorKind.USER:
+        return {}
+    oid, CP, CG, CPA = (
+        principal.org_id,
+        cm.CollabPatch,
+        cm.CollabGoal,
+        cm.CollabPatchApproval,
+    )
+    ids = sorted(patch_ids)
+    patches = session.exec(
+        select(CP).where(CP.org_id == oid, col(CP.id).in_(ids))
+    ).all()
+    goal_ids = sorted({r.goal_id for r in patches if r.goal_id is not None})
+    goals = (
+        {
+            g.id: g
+            for g in session.exec(
+                select(CG).where(CG.org_id == oid, col(CG.id).in_(goal_ids))
+            ).all()
+        }
+        if goal_ids
+        else {}
+    )
+    amap: dict[UUID, list[cm.CollabPatchApproval]] = defaultdict(list)
+    for a in session.exec(
+        select(CPA)
+        .where(CPA.org_id == oid, col(CPA.patch_id).in_(ids))
+        .order_by(col(CPA.created_at), col(CPA.id))
+    ).all():
+        amap[a.patch_id].append(a)
+    now, sc_role = utc_now(), cm.ApprovalRole.SELF_CONSENT
+    out: dict[UUID, tuple[bool, bool]] = {}
+    for r in patches:
+        goal = goals.get(r.goal_id) if r.goal_id is not None else None
+        roles = _pending_roles_for(principal, session, r, goal, amap[r.id], now)
+        out[r.id] = (sc_role in roles, any(x != sc_role for x in roles))
+    return out
+
+
 register_collab_invitation_provider(get_inbox_patch_invitation)
+register_collab_roles_provider(get_inbox_patch_roles)

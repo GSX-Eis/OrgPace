@@ -1,5 +1,5 @@
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from typing import Protocol
 from uuid import UUID
 
@@ -94,9 +94,14 @@ type RtFeedbackAuthorizer = Callable[[Principal, Session, InboxItem], bool]
 type CollabInvitationProvider = Callable[
     [Principal, Session, UUID], InboxCollabInvitationDetail | None
 ]
+# Viewer roles per collab patch: (is_self_consent, is_manager_approval).
+type CollabRolesProvider = Callable[
+    [Principal, Session, Collection[UUID]], dict[UUID, tuple[bool, bool]]
+]
 _capacity_provider: InboxCapacityProvider | None = None
 _collab_rt_auth: RtFeedbackAuthorizer | None = None
 _collab_invitation_provider: CollabInvitationProvider | None = None
+_collab_roles_provider: CollabRolesProvider | None = None
 _item_added_hook: ItemAddedHook | None = None
 
 
@@ -113,6 +118,11 @@ def register_collab_rt_projector(authorizer: RtFeedbackAuthorizer) -> None:
 def register_collab_invitation_provider(provider: CollabInvitationProvider) -> None:
     global _collab_invitation_provider
     _collab_invitation_provider = provider
+
+
+def register_collab_roles_provider(provider: CollabRolesProvider) -> None:
+    global _collab_roles_provider
+    _collab_roles_provider = provider
 
 
 def on_item_added(hook: ItemAddedHook) -> None:
@@ -199,12 +209,25 @@ def _pending_item() -> ColumnElement[bool]:
                 col(InboxItem.kind) == InboxKind.CAPACITY,
                 col(InboxItem.target_type) == InboxTargetType.COLLAB_PATCH,
             ),
+            # Archived extension notices share this target type but are history.
+            and_(
+                col(InboxItem.kind) == InboxKind.CAPACITY,
+                col(InboxItem.target_type) == InboxTargetType.REVIEWS_WORKLOAD,
+                not_(
+                    or_(
+                        *(
+                            col(InboxItem.message).startswith(x, autoescape=True)
+                            for x in _ARCHIVED_EXTENSION_MESSAGE_PREFIXES
+                        )
+                    )
+                ),
+            ),
         ),
     )
 
 
 def _open_action() -> ColumnElement[bool]:
-    """Pending work plus workload approvals (structured or legacy), which have no done_at."""
+    """Pending work plus legacy workload approvals that carry no target_type."""
     legacy = next(
         p for p, t in _LEGACY_CAPACITY_PREFIXES if t == InboxTargetType.REVIEWS_WORKLOAD
     )
@@ -212,18 +235,10 @@ def _open_action() -> ColumnElement[bool]:
         _pending_item(),
         and_(
             col(InboxItem.done_at).is_(None),
+            col(InboxItem.kind) == InboxKind.CAPACITY,
+            col(InboxItem.target_type).is_(None),
             or_(
-                col(InboxItem.target_type) == InboxTargetType.REVIEWS_WORKLOAD,
-                and_(
-                    col(InboxItem.kind) == InboxKind.CAPACITY,
-                    col(InboxItem.target_type).is_(None),
-                    or_(
-                        *(
-                            col(InboxItem.message).startswith(x, autoescape=True)
-                            for x in legacy
-                        )
-                    ),
-                ),
+                *(col(InboxItem.message).startswith(x, autoescape=True) for x in legacy)
             ),
         ),
     )
@@ -371,6 +386,7 @@ def _to_inbox_public(
     redacted: bool = False,
     archived_extension: bool = False,
     rt_redacted: bool = False,
+    collab_roles: tuple[bool, bool] = (False, False),
 ) -> InboxPublic:
     displayed_message = (
         item.message_en
@@ -397,6 +413,8 @@ def _to_inbox_public(
             "target_type": target_type,
             "target_id": target_id,
             "goal_id": None if any_red else goal_id,
+            "is_self_consent": collab_roles[0],
+            "is_manager_approval": collab_roles[1],
         },
     )
 
@@ -428,6 +446,12 @@ def _collab_patch_goals(
     )
 
 
+def _open_patch_id(item: InboxItem) -> UUID | None:
+    if item.target_type == InboxTargetType.COLLAB_PATCH and item.done_at is None:
+        return item.target_id
+    return None
+
+
 def _project_inbox_items(
     principal: Principal,
     session: Session,
@@ -436,6 +460,12 @@ def _project_inbox_items(
     projected: list[InboxPublic] = []
     _ca = _collab_rt_auth
     patch_goals = _collab_patch_goals(principal, session, rows)
+    open_patch_ids = {pid for item, _ in rows if (pid := _open_patch_id(item))}
+    patch_roles = (
+        _collab_roles_provider(principal, session, open_patch_ids)
+        if open_patch_ids and _collab_roles_provider is not None
+        else {}
+    )
     for item, wl_id in rows:
         ok_rt = _ca is not None and _ca(principal, session, item)
         rt_red = item.target_type == "collab_rt_feedback" and not ok_rt
@@ -455,6 +485,9 @@ def _project_inbox_items(
             redacted=red,
             archived_extension=archived_ext,
             rt_redacted=rt_red,
+            collab_roles=patch_roles.get(open_pid, (False, False))
+            if (open_pid := _open_patch_id(item))
+            else (False, False),
         )
         projected.append(it)
     return projected
@@ -469,10 +502,16 @@ def my_inbox(
     pending_only: bool = False,
     unread_only: bool = False,
     kind: InboxKind | None = None,
+    notifications_only: bool = False,
 ) -> InboxList:
     scope = _recipient_scope(principal)
     matches = _inbox_filter(
-        InboxReadAllInput(pending_only=pending_only, unread_only=unread_only, kind=kind)
+        InboxReadAllInput(
+            pending_only=pending_only,
+            unread_only=unread_only,
+            kind=kind,
+            notifications_only=notifications_only,
+        )
     )
     rows = (
         _capacity_provider.fetch_rows(session, scope, matches, skip, limit)
