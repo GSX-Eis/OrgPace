@@ -47,22 +47,28 @@ export function requiresPolicyGate(changeSet: {
   )
 }
 
+type RollbackEvent = Pick<
+  AuditEventPublic,
+  "action" | "created_at" | "details" | "rolled_back"
+>
+
+/** True when the event carries the snapshot its action rolls back from. */
+export function hasRollbackSnapshot(event: RollbackEvent): boolean {
+  const key = ROLLBACKABLE_DECISION_KEYS[event.action]
+  const snapshot = event.details?.[key ?? "before"]
+  return key
+    ? Boolean(snapshot)
+    : Boolean(snapshot) &&
+        typeof snapshot === "object" &&
+        !Array.isArray(snapshot)
+}
+
 export function isRollbackEligible(
-  event: Pick<
-    AuditEventPublic,
-    "action" | "created_at" | "details" | "rolled_back"
-  >,
+  event: RollbackEvent,
   nowMs = Date.now(),
 ): boolean {
   if (!ROLLBACKABLE_ACTIONS.has(event.action) || event.rolled_back) return false
-  const key = ROLLBACKABLE_DECISION_KEYS[event.action]
-  const snapshot = event.details?.[key ?? "before"]
-  if (
-    key
-      ? !snapshot
-      : !snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)
-  )
-    return false
+  if (!hasRollbackSnapshot(event)) return false
   const ms = Date.parse(event.created_at)
   return Number.isFinite(ms) && nowMs - ms <= ROLLBACK_WINDOW_MS
 }

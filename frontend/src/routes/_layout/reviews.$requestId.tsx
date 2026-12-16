@@ -81,6 +81,7 @@ function ReviewForm({
   requestId: string
 }) {
   const { t } = useTranslation()
+  const { roles } = useOrg()
   const decisionOptions: [DecisionInput["decision"], string][] = [
     ["approved", t("reviews.detail.decisions.approved")],
     ["rejected", t("reviews.detail.decisions.rejected")],
@@ -549,7 +550,11 @@ function ReviewForm({
             </p>
           )}
           {hasApproval && (
-            <ConfirmApproveCheck checked={ack} onChange={setAck} revocable />
+            <ConfirmApproveCheck
+              checked={ack}
+              onChange={setAck}
+              revocable={roles.includes("org_admin") ? "admin" : "request"}
+            />
           )}
           <Button
             disabled={

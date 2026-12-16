@@ -174,3 +174,51 @@ test("rollback refreshes the mounted capacity settings query", async ({
   ])
   expect((await refreshed.json()).enabled).toBe(true)
 })
+
+test("NERE-2781: approved decisions get a 24h rollback entry, rejections do not", async ({
+  page,
+  request,
+}) => {
+  const { open } = await setupProjectManagers(request)
+  const now = new Date().toISOString()
+  const event = (id: string, action: string, details: object) => ({
+    id,
+    created_at: now,
+    actor_type: "user",
+    actor: null,
+    action,
+    target_type: "profile_change_request",
+    target_id: id,
+    target_label: null,
+    details,
+  })
+  const data = [
+    event("11111111-1111-4111-8111-111111111111", "change_request.decided", {
+      published_version_id: "22222222-2222-4222-8222-222222222222",
+    }),
+    event("33333333-3333-4333-8333-333333333333", "change_request.decided", {
+      published_version_id: null,
+    }),
+    event(
+      "44444444-4444-4444-8444-444444444444",
+      "capacity.workload_request_approved",
+      { before_weeks: { "2026-12-14": { other_percent: 20 } } },
+    ),
+  ]
+  await page.route(/\/audit-events(\?|$)/, (route) =>
+    route.request().method() === "GET"
+      ? route.fulfill({ json: { data, count: data.length } })
+      : route.fallback(),
+  )
+  await open(page, "admin", "/admin/audit")
+  const rows = page.getByRole("row")
+  await rows.filter({ hasText: "同意负荷调整申请" }).first().click()
+  await expect(page.getByTestId("audit-rollback-trigger")).toBeVisible()
+  await page.keyboard.press("Escape")
+  const decided = rows.filter({ hasText: "审批画像请求" })
+  await decided.nth(0).click()
+  await expect(page.getByTestId("audit-rollback-trigger")).toBeVisible()
+  await page.keyboard.press("Escape")
+  await decided.nth(1).click()
+  await expect(page.getByTestId("audit-rollback-section")).toHaveCount(0)
+})
