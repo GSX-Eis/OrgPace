@@ -11,26 +11,16 @@ export const sectionBox =
   "space-y-2 rounded-md border border-surface-border p-3 text-sm"
 
 export type ImpactLoad = { before?: number | null; after?: number | null }
-export type ImpactWeek = {
-  employee_id?: string | null
-  employee_name?: string | null
-  week_start: string
-  before_percent?: number | null
-  after_percent?: number | null
-}
 
 /** Load bar plus affected projects. Redacted views only show the requester's project and required percent. */
 export function ImpactPreview({
   load,
-  weeks = [],
   displaced = [],
   redacted,
   requesterProject,
   requestedPercent,
 }: {
   load?: ImpactLoad
-  /** Visible weeks, one bar each. */
-  weeks?: ImpactWeek[]
   displaced?: DisplacedProjectOut[]
   redacted?: boolean
   requesterProject?: string
@@ -60,22 +50,6 @@ export function ImpactPreview({
       ) : (
         <>
           <LoadImpactBar before={load?.before} after={load?.after} />
-          {weeks.map((w, i) => (
-            <div
-              key={`${w.employee_id ?? ""}-${w.week_start}-${i}`}
-              data-testid="week-impact"
-            >
-              {(w.week_start || w.employee_name) && (
-                <p className="text-xs text-muted-foreground">
-                  {[w.employee_name, w.week_start].filter(Boolean).join(" · ")}
-                </p>
-              )}
-              <LoadImpactBar
-                before={w.before_percent}
-                after={w.after_percent}
-              />
-            </div>
-          ))}
           <ul className="space-y-1 text-xs">
             {displaced
               .map((d) => sanitizeDisplacedProject(d, false))

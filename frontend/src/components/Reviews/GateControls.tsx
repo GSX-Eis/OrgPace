@@ -6,12 +6,9 @@ export function ConfirmApproveCheck({
   checked,
   onChange,
   revocable,
-  disabled,
 }: {
   checked: boolean
   onChange: (checked: boolean) => void
-  /** Locked until the impact under review is available. */
-  disabled?: boolean
   /** Only org admins can revoke from the audit log; others are told to ask one. */
   revocable?: "admin" | "request"
 }) {
@@ -25,7 +22,6 @@ export function ConfirmApproveCheck({
           type="checkbox"
           data-testid="approve-confirm-check"
           checked={checked}
-          disabled={disabled}
           onChange={(e) => onChange(e.target.checked)}
           className="mt-0.5"
         />

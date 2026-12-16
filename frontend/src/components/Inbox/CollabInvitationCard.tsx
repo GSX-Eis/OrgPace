@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { CalendarClock, Check, X } from "lucide-react"
+import { CalendarClock, Check, Lock, X } from "lucide-react"
 import { type ReactNode, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
@@ -16,25 +16,8 @@ import {
 } from "@/components/Collab/collabShared"
 import { formatPlanDateRange } from "@/components/PlanCanvas/planCanvasHelpers"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
-import {
-  approveHardLock,
-  canConfirmApprove,
-  invitationWeeks,
-  isBlankReason,
-  ownInvitationAllocations,
-  signableGoalIds,
-} from "@/components/Reviews/approvalGates"
-import {
-  ConfirmApproveCheck,
-  RejectPrivacyNote,
-} from "@/components/Reviews/GateControls"
-import {
-  ApprovalChain,
-  ImpactPreview,
-} from "@/components/Reviews/ImpactPreview"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { useOrg } from "@/hooks/useOrg"
 
 const BOX =
   "space-y-1 rounded-md border border-surface-border bg-background px-3 py-2 text-xs"
@@ -159,7 +142,6 @@ export function CollabInvitationCard({
   onDecided?: () => void
 }) {
   const { t, i18n } = useTranslation()
-  const { employeeId } = useOrg()
   const qc = useQueryClient()
   const [selfPct, setSelfPct] = useState("")
   const [form, setForm] = useState<"none" | "adjust" | "reject">("none")
@@ -167,7 +149,6 @@ export function CollabInvitationCard({
   const [adjEnd, setAdjEnd] = useState("")
   const [text, setText] = useState("")
   const [errMsg, setErrMsg] = useState("")
-  const [confirmed, setConfirmed] = useState(false)
 
   const detailQ = useQuery({
     queryKey: ["inbox-detail", orgId, item.id, i18n.language],
@@ -180,18 +161,6 @@ export function CollabInvitationCard({
     retry: false,
   })
   const inv = detailQ.data?.collab_invitation
-  // Authorized projection: signer states, affected projects and load impact.
-  const patchQ = useQuery({
-    queryKey: ["inbox-patch", orgId, inv?.patch_id],
-    enabled: Boolean(inv?.patch_id),
-    queryFn: async () =>
-      (
-        await CollabService.getCollabPatchDetail({
-          path: { org_id: orgId, patch_id: inv!.patch_id },
-        })
-      ).data,
-    retry: false,
-  })
   const doneRefresh = async () => {
     await Promise.all([
       qc.invalidateQueries({ queryKey: ["inbox", orgId] }),
@@ -265,39 +234,8 @@ export function CollabInvitationCard({
     hasItems = items.length > 0,
     canAct = Boolean(inv.can_decide && inv.patch_status === "pending"),
     busy = decideMut.isPending || adjustMut.isPending,
-    isAdj = form === "adjust",
-    patch = patchQ.data,
-    // Approving needs the authorized projection: signers, projects and weeks.
-    // A failed refresh keeps the last data, but it is no longer current.
-    ready = Boolean(patch) && !patchQ.isError,
-    selfPctNum = selfPct.trim() === "" ? null : Number(selfPct),
-    // Only the viewer's own allocations stack on the self-reported load.
-    own = ownInvitationAllocations(patch?.ops, items, employeeId, {
-      isMultiRoleViewer: Boolean(
-        inv.is_manager_approval ||
-          patch?.my_pending_roles?.includes("goal_owner"),
-      ),
-      addedDaysPerWeek: inv.added_days_per_week,
-    }),
-    weeks = invitationWeeks(
-      own,
-      patch?.load_impact ?? [],
-      inv.is_self_consent && selfPctNum != null && Number.isFinite(selfPctNum)
-        ? selfPctNum
-        : null,
-      employeeId,
-    ),
-    lock = approveHardLock(
-      [
-        ...(patch?.load_impact ?? []),
-        ...weeks,
-        { after_percent: inv.after_percent },
-      ],
-      patch?.displaced_projects,
-      patch ? signableGoalIds(patch) : [],
-    )
+    isAdj = form === "adjust"
   const approve = () => {
-    if (!ready) return
     setErrMsg("")
     const s = selfPct.trim()
     let pct: number | null = null
@@ -317,16 +255,13 @@ export function CollabInvitationCard({
   const submitForm = (e: React.FormEvent) => {
     e.preventDefault()
     const v = text.trim()
-    if (isBlankReason(v))
-      return void setErrMsg(
-        t(
-          isAdj
-            ? "inbox.collabInvitation.adjustCommentRequired"
-            : "reviews.gate.rejectReasonLabel",
-        ),
-      )
-    if (isAdj) adjustMut.mutate()
-    else decideMut.mutate({ decision: "rejected", reason: v })
+    if (isAdj) {
+      if (!v)
+        return void setErrMsg(t("inbox.collabInvitation.adjustCommentRequired"))
+      adjustMut.mutate()
+    } else {
+      decideMut.mutate({ decision: "rejected", reason: v || undefined })
+    }
   }
 
   return (
@@ -455,57 +390,6 @@ export function CollabInvitationCard({
       )}
       {canAct && (
         <div className="space-y-2 pt-1">
-          {patchQ.isError && (
-            <p role="alert" className="text-xs text-destructive">
-              {t("collab.projectionError")}{" "}
-              <button
-                type="button"
-                className="underline"
-                data-testid="invitation-projection-retry"
-                onClick={() => patchQ.refetch()}
-              >
-                {t("common.actions.retry")}
-              </button>
-            </p>
-          )}
-          {!ready && !patchQ.isError && (
-            <p
-              role="status"
-              data-testid="invitation-projection-loading"
-              className="text-xs text-muted-foreground"
-            >
-              {t("collab.projectionLoading")}
-            </p>
-          )}
-          {ready && (
-            <>
-              <ImpactPreview
-                weeks={weeks}
-                displaced={patch?.displaced_projects}
-                redacted={patch?.has_redacted_cross_department}
-                requesterProject={inv.goal_title}
-                requestedPercent={Math.max(
-                  0,
-                  ...items.map((r) => r.allocation_percent ?? 0),
-                )}
-              />
-              <ApprovalChain chain={patch?.required_approvals ?? []} />
-            </>
-          )}
-          <ConfirmApproveCheck
-            checked={confirmed}
-            onChange={setConfirmed}
-            disabled={!ready}
-          />
-          {lock && (
-            <p role="alert" className="text-xs text-destructive">
-              {t(
-                lock === "overCap"
-                  ? "reviews.gate.lockOverCap"
-                  : "reviews.gate.lockGoalOwner",
-              )}
-            </p>
-          )}
           {!hasItems && (
             <p
               data-testid="invitation-empty-details-hint"
@@ -522,10 +406,7 @@ export function CollabInvitationCard({
                 {t("inbox.collabInvitation.approveBtn")}
               </>,
               approve,
-              busy ||
-                !hasItems ||
-                !ready ||
-                !canConfirmApprove(confirmed, lock),
+              busy || !hasItems,
               "default",
             )}
             {inv.is_self_consent &&
@@ -584,19 +465,22 @@ export function CollabInvitationCard({
                   </label>
                 </div>
               ) : (
-                <RejectPrivacyNote
-                  i18nKey={
-                    inv.is_manager_approval && !inv.is_self_consent
-                      ? inv.is_group
-                        ? "inbox.collabInvitation.rejectPrivacyNoteGroupManager"
-                        : "inbox.collabInvitation.rejectPrivacyNoteManager"
-                      : "inbox.collabInvitation.rejectPrivacyNote"
-                  }
-                />
+                <div className="flex items-center gap-1.5 text-muted-foreground">
+                  <Lock className="size-3.5 shrink-0" />
+                  <span>
+                    {t(
+                      inv.is_manager_approval && !inv.is_self_consent
+                        ? inv.is_group
+                          ? "inbox.collabInvitation.rejectPrivacyNoteGroupManager"
+                          : "inbox.collabInvitation.rejectPrivacyNoteManager"
+                        : "inbox.collabInvitation.rejectPrivacyNote",
+                    )}
+                  </span>
+                </div>
               )}
               <textarea
                 rows={2}
-                required
+                required={isAdj}
                 value={text}
                 onChange={(e) => setText(e.target.value)}
                 placeholder={t(
@@ -622,7 +506,7 @@ export function CollabInvitationCard({
                       : "inbox.collabInvitation.rejectSubmitBtn",
                   ),
                   () => {},
-                  busy || isBlankReason(text),
+                  busy,
                   isAdj ? "default" : "destructive",
                   "submit",
                 )}

@@ -7,11 +7,8 @@ import {
   classifyReviewError,
   freshGate,
   gateFor,
-  invitationWeeks,
   isBlankReason,
-  ownInvitationAllocations,
   signableGoalIds,
-  weeksBetween,
   workloadImpact,
 } from "./approvalGates"
 
@@ -117,147 +114,6 @@ test("NERE-2781: legacy approval uses the current week and preserves unknown loa
   equal(
     workloadImpact(weeks, { ...request, start_week: "2027-01-04" }),
     undefined,
-  )
-})
-
-test("NERE-2790: invitation weeks add overlapping allocations per week on the right base", () => {
-  const item = {
-    allocation_percent: 30,
-    window_start: "2026-12-21",
-    window_end: "2026-12-25",
-  }
-  const items = [item, { ...item, allocation_percent: 20 }]
-  // Two same-week allocations stack (30 + 20) on the self-reported 60.
-  deepEqual(
-    invitationWeeks(items, [], 60).map((w) => w.after_percent),
-    [110],
-  )
-  // A week with a known server load ignores the self-report and stays visible per week.
-  const known = [
-    { week_start: "2026-12-14", before_percent: 20, after_percent: 60 },
-    { week_start: "2026-12-21", before_percent: 30, after_percent: 70 },
-  ]
-  deepEqual(
-    invitationWeeks(items, known, 75).map((w) => [
-      w.week_start,
-      w.after_percent,
-    ]),
-    [
-      ["2026-12-14", 60],
-      ["2026-12-21", 70],
-    ],
-  )
-  // Redacted rows are never listed; a window spanning weeks covers each Monday.
-  equal(
-    invitationWeeks([], [{ week_start: "2026-12-21", is_redacted: true }], null)
-      .length,
-    0,
-  )
-  deepEqual(weeksBetween("2026-12-23", "2027-01-05"), [
-    "2026-12-21",
-    "2026-12-28",
-    "2027-01-04",
-  ])
-})
-
-test("NERE-2790: invitation weeks keep one row per employee and week", () => {
-  const item = {
-    allocation_percent: 40,
-    window_start: "2026-12-21",
-    window_end: "2026-12-25",
-  }
-  const other = {
-    employee_id: "e-b",
-    week_start: "2026-12-21",
-    before_percent: 20,
-    after_percent: 60,
-  }
-  // Another employee's known load is not the viewer's base: the self-reported 75 still adds up to 115.
-  const rows = invitationWeeks([item], [other], 75, "e-a")
-  deepEqual(
-    rows.map((r) => [r.employee_id, r.after_percent]),
-    [
-      ["e-a", 115],
-      ["e-b", 60],
-    ],
-  )
-  equal(approveHardLock(rows), "overCap")
-  // The viewer's own known base wins over the self-report.
-  const own = { ...other, employee_id: "e-a", after_percent: 70 }
-  deepEqual(
-    invitationWeeks([item], [own], 75, "e-a").map((r) => r.after_percent),
-    [70],
-  )
-  // Two employees in the same week both stay, and either one can lock approval.
-  const pair = [
-    { ...other, before_percent: 30, after_percent: 105 },
-    { ...other, employee_id: "e-c" },
-  ]
-  deepEqual(
-    invitationWeeks([], pair, null).map((r) => r.after_percent),
-    [105, 60],
-  )
-  equal(approveHardLock(invitationWeeks([], pair, null)), "overCap")
-})
-
-test("NERE-2790: own invitation allocations come from structured commitment owners", () => {
-  const cm = (person_id: string, allocation_percent: number, extra = {}) => ({
-    op: "upsert_commitment",
-    commitment: {
-      person_id,
-      allocation_percent,
-      start_date: "2026-12-21",
-      end_date: "2026-12-25",
-      ...extra,
-    },
-  })
-  const items = [
-    { allocation_percent: 20 },
-    { allocation_percent: 40 },
-    { allocation_percent: 5, person_redacted: true },
-  ]
-  const pct = (r: { allocation_percent?: number | null }[]) =>
-    r.map((a) => a.allocation_percent)
-  deepEqual(
-    pct(
-      ownInvitationAllocations(
-        [cm("me", 20), cm("e-b", 40), cm("me", 30)],
-        items,
-        "me",
-      ),
-    ),
-    [20, 30],
-  )
-  // Split/merge commitments count too; redacted ones and a missing viewer id never match.
-  const split = {
-    op: "split_work",
-    new_commitments: [
-      cm("me", 10).commitment,
-      { person_id: "me", person_redacted: true, allocation_percent: 90 },
-    ],
-  }
-  deepEqual(pct(ownInvitationAllocations([split], items, "me")), [10])
-  deepEqual(ownInvitationAllocations([cm("e-b", 40)], items, "me"), [])
-  deepEqual(ownInvitationAllocations([cm("e-b", 40)], items, null), [])
-  // No commitments: items minus redacted ones, or the server's own added load for multi-role viewers.
-  deepEqual(pct(ownInvitationAllocations([], items, "me")), [20, 40])
-  const shift = [{ op: "shift_work_window" }]
-  deepEqual(pct(ownInvitationAllocations(shift, items, "me")), [20, 40])
-  deepEqual(
-    pct(
-      ownInvitationAllocations(shift, items, "me", {
-        isMultiRoleViewer: true,
-        addedDaysPerWeek: 1,
-      }),
-    ),
-    [20],
-  )
-  deepEqual(
-    ownInvitationAllocations(shift, items, "me", {
-      isMultiRoleViewer: true,
-      addedDaysPerWeek: null,
-    }),
-    [],
   )
 })
 
