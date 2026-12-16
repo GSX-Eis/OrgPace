@@ -5487,6 +5487,10 @@ export type InboxCollabInvitationItem = {
    * Person Redacted
    */
   person_redacted?: boolean
+  /**
+   * Is Own
+   */
+  is_own?: boolean
 }
 
 /**
@@ -7043,6 +7047,10 @@ export type PatchOut = {
    * Load Impact
    */
   load_impact?: Array<PatchLoadImpactOut>
+  /**
+   * Impact Available
+   */
+  impact_available?: boolean
 }
 
 /**

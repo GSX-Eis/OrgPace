@@ -409,5 +409,7 @@
     "auditNotFound": "Collaboration record not found",
     "auditForbidden": "You do not have permission to view this record",
     "auditEmpty": "No collaboration records"
-  }
+  },
+  "projectionLoading": "Loading the signer chain and load impact. You can approve once it has loaded.",
+  "projectionError": "Could not load the signer chain and load impact, so approval is unavailable (you can still reject or ask to adjust)."
 }

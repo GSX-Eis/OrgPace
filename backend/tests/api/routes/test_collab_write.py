@@ -2359,6 +2359,82 @@ def test_cb5_shift_work_window_invitation_details(
             "打通联调",
             2.0,
         )
+        assert it["is_own"] is True
+
+
+def test_nere2796_invitation_items_flag_only_the_viewers_own_commitments(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    b1, b2 = env.eid["emp_b1"], env.eid["emp_b2"]
+    with _inv_goal_ctx(env, client, db) as (_g, wid, cid, _p, mk_patch, ib_det):
+
+        def own(card: dict[str, Any]) -> list[tuple[Any, ...]]:
+            return [
+                (r["allocation_percent"], r["window_start"])
+                for r in card["items"]
+                if r["is_own"]
+            ]
+
+        # Multi-person upsert: each viewer owns only the row that names them.
+        multi = mk_patch(
+            [_reuse_op(u(), b1, wid, 10), _reuse_op(u(), b2, wid, 10)], role="admin"
+        )
+        assert own(ib_det(multi, "emp_b1")) == [(10, W1.isoformat())]
+        assert own(ib_det(multi, "emp_b2")) == [(10, W1.isoformat())]
+        assert own(ib_det(multi, "mgr_b")) == []
+
+        # Non-half-day share in a shift: the exact 41% survives on the viewer's row.
+        odd = mk_patch([_reuse_op(cid, b2, wid, 41), _sh_op(wid, 7)])
+        assert [r for r, _ in own(ib_det(odd))] == [41]
+
+        # Own shift plus a colleague's new commitment in one proposal.
+        mixed = mk_patch([_sh_op(wid, 7), _reuse_op(u(), b1, wid, 10)], role="admin")
+        assert own(ib_det(mixed, "emp_b2")) == [(40, W2.isoformat())]
+        assert own(ib_det(mixed, "emp_b1")) == [(10, W1.isoformat())]
+        mgr = ib_det(mixed, "mgr_b")
+        assert mgr["items"] and not any(r["is_own"] for r in mgr["items"])
+
+
+def test_nere2796_shift_invitation_spans_known_and_unknown_weeks(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    b2 = env.eid["emp_b2"]
+    with _inv_goal_ctx(env, client, db) as (_g, wid, cid, _ps, propose, read):
+        # Propose while W1 and W2 both have a confirmed load, then lose W2's record.
+        pid = propose([_reuse_op(cid, b2, wid, 41), _sh_op(wid, 3)], role="admin")
+        (known,) = _q(db, CWk, org_id=env.oid, employee_id=b2, week_start=W2)
+        saved = known.model_dump()
+        db.delete(known)
+        db.commit()
+        try:
+            card = read(pid)
+            assert card["workload_unknown"] is True
+            (row,) = [r for r in card["items"] if r["is_own"]]
+            assert (
+                row["allocation_percent"],
+                row["window_start"],
+                row["window_end"],
+            ) == (41, "2026-12-10", "2026-12-14")
+            mgr = read(pid, "mgr_b")
+            assert mgr["items"] and not any(r["is_own"] for r in mgr["items"])
+        finally:
+            db.add(CWk.model_validate(saved))
+            db.commit()
+
+
+def test_nere2796_projection_failure_is_explicit(
+    env: _Env, client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail_projection(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("synthetic projection failure")
+
+    with _inv_goal_ctx(env, client, db) as (_g, wid, _c, _ps, mk_patch, _ib):
+        pid = mk_patch([_sh_op(wid, 7)])
+        ok = _call(client, env, "emp_b2", "get", f"/patches/{pid}")
+        assert ok.status_code == 200 and ok.json()["impact_available"] is True
+        monkeypatch.setattr(q, "_project_load_impact", fail_projection)
+        res = _call(client, env, "emp_b2", "get", f"/patches/{pid}")
+        assert res.status_code >= 400 or res.json()["impact_available"] is False
 
 
 def test_cb6_two_shifts_project_one_final_commitment(
@@ -2627,6 +2703,7 @@ def test_cb5_redacted_participant_dedups_work_and_clears_personal_fields(
             card = ib_det(mk_patch([op1, op2], role="admin"), "mgr_b")
             (row,) = card["items"]
             assert row["person_redacted"] is True and row["role_in_work"] == "execution"
+            assert row["is_own"] is False
             cleared = (
                 "previous_window_start previous_window_end window_start window_end "
                 "days_per_week allocation_percent mentor_name mentor_days_per_week "

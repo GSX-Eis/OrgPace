@@ -508,6 +508,9 @@ class PatchOut(_Out):
     safe_alternatives: tuple[SafeAlternativeOut, ...] = ()
     required_approvals: tuple[PatchRequiredApprovalOut, ...] = ()
     load_impact: tuple[PatchLoadImpactOut, ...] = ()
+    # False when the projection of a pending patch failed, so empty impact lists
+    # mean "unknown", not "no impact".
+    impact_available: bool = True
 
 
 class PatchPreviewOut(_Out):
@@ -3796,7 +3799,8 @@ def _query_patches(
             tuple[DisplacedProjectOut, ...],
             tuple[SafeAlternativeOut, ...],
             tuple[PatchLoadImpactOut, ...],
-        ],
+        ]
+        | None,
     ] = {}
     for r in rows:
         holder, ng = _holder(r)
@@ -3892,7 +3896,11 @@ def _query_patches(
                         include_alternatives=include_alternatives,
                         load_only=is_fail_oc,
                     )
-                disp, alts, load_impact = impact_cache[cache_key]
+                if (impact := impact_cache[cache_key]) is None:
+                    po = po.model_copy(update={"impact_available": False})
+                    out.append(po)
+                    continue
+                disp, alts, load_impact = impact
                 if disp or alts or load_impact:
                     li_red = any(li.is_redacted for li in load_impact)
                     po = po.model_copy(
@@ -4451,11 +4459,14 @@ def _patch_displaced_and_alternatives(
     row_resolved: tuple[cp.ApprovalPlan, set[tuple[str, UUID | None]]] | None = None,
     include_alternatives: bool = True,
     load_only: bool = False,
-) -> tuple[
-    tuple[DisplacedProjectOut, ...],
-    tuple[SafeAlternativeOut, ...],
-    tuple[PatchLoadImpactOut, ...],
-]:
+) -> (
+    tuple[
+        tuple[DisplacedProjectOut, ...],
+        tuple[SafeAlternativeOut, ...],
+        tuple[PatchLoadImpactOut, ...],
+    ]
+    | None
+):
     from app.domains.collab import patch_apply
 
     try:
@@ -4547,7 +4558,7 @@ def _patch_displaced_and_alternatives(
             emps, u_map = {**emps, **ex_e}, {**u_map, **ex_u}
         di, _ = outputs._redact_diff(raw_diff, p, vis, emps, gp, {}, db=db)
     except Exception:
-        return (), (), ()
+        return None
     kw_d: dict[str, Any] = {
         "touched_by_goal": t_by_g,
         "approved_goal_owners": approved,
@@ -6937,6 +6948,7 @@ def get_inbox_patch_invitation(
                 mentee_name=_vis_name(me_eid) if me_eid else None,
                 subject_employee_name=subj_x,
                 person_redacted=False,
+                is_own=is_own,
             )
         )
         if is_own:
