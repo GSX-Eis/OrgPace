@@ -435,6 +435,25 @@ sub(ManualGovernanceForm);
 await tick();
 equal(calls.length, 0);
 feishuRow.enabled = false; feishuRow.has_credentials = false;
+// NERE-2760 gate-1 round 2: credentials typed under a Feishu toggle that was switched off again are hidden and never submitted.
+states = []; calls = [];
+const toggleFeishu = (on) => find(render(ManualGovernanceForm), (e) => e.props?.id === "t-fs").props.onChange(on);
+toggleFeishu(true);
+setVal(render(ManualGovernanceForm), "t-feishuAppId", "placeholder");
+toggleFeishu(false);
+find(render(ManualGovernanceForm), (e) => e.props?.id === "t-tz").props.onValueChange("Asia/Tokyo");
+sub(ManualGovernanceForm);
+await tick();
+deepEqual(kinds(), ["tz"]);
+// Disabling an enabled Feishu sends no hidden credential fields.
+feishuRow.enabled = true; feishuRow.has_credentials = true;
+states = []; calls = [];
+setVal(render(ManualGovernanceForm), "t-feishuAppId", "placeholder");
+toggleFeishu(false);
+sub(ManualGovernanceForm);
+await tick();
+deepEqual(calls, [["im", { enabled: false, email_auto_bind: true, credentials: {}, data_transfer_acknowledged: false }]]);
+feishuRow.enabled = false; feishuRow.has_credentials = false;
 // NERE-2760 gate-1 round 1 #1: a paused refresh voids the confirmation, so it is not revived once the refresh finishes with the same numbers.
 states = []; calls = [];
 setVal(render(ManualGovernanceForm), "t-cap", "80");

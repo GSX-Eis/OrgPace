@@ -282,8 +282,8 @@ export function ManualGovernanceForm({
   const timezoneChanged = draft.timezone !== d?.timezone.timezone
   const feishuEdited =
     draft.feishuEnabled !== (feishu?.enabled ?? false) ||
-    draft.feishuAppId.trim() !== "" ||
-    draft.feishuAppSecret.trim() !== ""
+    (draft.feishuEnabled &&
+      (draft.feishuAppId.trim() !== "" || draft.feishuAppSecret.trim() !== ""))
   // Derived on every render, so a refreshed server value re-opens the gate too.
   const gate = usePolicyGate<GovernanceDraft>(orgId, {
     changes: writes && hasGovernanceWrites(writes) ? draft : null,
@@ -372,8 +372,11 @@ export function ManualGovernanceForm({
         w.collab,
       )
       if (feishuEdited) {
-        const appId = draft.feishuAppId.trim()
-        const appSecret = draft.feishuAppSecret.trim()
+        // Credential inputs are hidden while Feishu is off; they never travel with a disable.
+        const appId = draft.feishuEnabled ? draft.feishuAppId.trim() : ""
+        const appSecret = draft.feishuEnabled
+          ? draft.feishuAppSecret.trim()
+          : ""
         await run("feishu", ["im-settings", orgId], () =>
           ImSettingsService.settingsPutImSetting({
             path: { org_id: orgId, platform: "feishu" },
