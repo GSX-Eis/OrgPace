@@ -541,8 +541,10 @@ for (const admin of [false, true]) {
         window.reply.emit({ type: "final", response })
         window.reply.finish()
       }, response)
-      await historyRefresh
+      // /inbox no longer mounts the history list, so the stale sessions query
+      // is only refetched once the assistant page remounts it.
       if (completeInBackground) await assistant.click()
+      await historyRefresh
       await expect(log.getByText(question, { exact: true })).toHaveCount(1)
       await expect(log.getByText(answer, { exact: true })).toBeVisible()
       const steps = log.getByText("已完成 1 步操作", { exact: true }).last()
