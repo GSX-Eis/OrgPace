@@ -16,6 +16,15 @@ export const ROLLBACKABLE_POLICY_ACTIONS: ReadonlySet<string> = new Set([
   "collab.settings_updated",
   "update_settings.updated",
 ])
+/** Decision events roll back from a payload key instead of a `before` snapshot. */
+export const ROLLBACKABLE_DECISION_KEYS: Readonly<Record<string, string>> = {
+  "change_request.decided": "published_version_id",
+  "capacity.workload_request_approved": "before_weeks",
+}
+export const ROLLBACKABLE_ACTIONS: ReadonlySet<string> = new Set([
+  ...ROLLBACKABLE_POLICY_ACTIONS,
+  ...Object.keys(ROLLBACKABLE_DECISION_KEYS),
+])
 export const ROLLBACK_WINDOW_MS = 24 * 60 * 60 * 1000
 
 /** Admin-assistant functions that rewrite enterprise-wide rules and need the write gate. */
@@ -45,10 +54,14 @@ export function isRollbackEligible(
   >,
   nowMs = Date.now(),
 ): boolean {
-  if (!ROLLBACKABLE_POLICY_ACTIONS.has(event.action) || event.rolled_back)
-    return false
-  const before = event.details?.before
-  if (!before || typeof before !== "object" || Array.isArray(before))
+  if (!ROLLBACKABLE_ACTIONS.has(event.action) || event.rolled_back) return false
+  const key = ROLLBACKABLE_DECISION_KEYS[event.action]
+  const snapshot = event.details?.[key ?? "before"]
+  if (
+    key
+      ? !snapshot
+      : !snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)
+  )
     return false
   const ms = Date.parse(event.created_at)
   return Number.isFinite(ms) && nowMs - ms <= ROLLBACK_WINDOW_MS

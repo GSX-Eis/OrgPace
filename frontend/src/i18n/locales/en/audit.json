@@ -274,6 +274,8 @@
     "rollingBack": "Rolling back...",
     "success": "Policy change rolled back and previous rules restored.",
     "alreadyRolledBack": "This policy change has already been rolled back.",
-    "expired": "The 24-hour rollback window has expired."
+    "expired": "The 24-hour rollback window has expired.",
+    "confirmPromptDecision": "Revoke this approval and restore the version from before it was approved? This appends a rollback audit record.",
+    "successDecision": "The approval was revoked and the previous version restored."
   }
 }
