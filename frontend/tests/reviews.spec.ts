@@ -283,8 +283,8 @@ for (const reviewer of ["manager", "admin", "delegate"]) {
       pendingCard.getByRole("button", { name: "收起" }),
     ).toBeVisible()
     await enter(ownerToken, `/reviews/${draft.id}`)
-    await expect(page.getByRole("alert")).toContainText(
-      /你没有审批该申请的权限|该申请不存在或已撤回/,
+    await expect(page.getByTestId("self-approval-forbidden")).toContainText(
+      "SelfApprovalForbidden",
     )
     await expect(page.getByRole("link", { name: /^待审批/ })).toHaveCount(0)
     const unpublished = await (
