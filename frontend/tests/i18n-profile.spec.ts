@@ -319,6 +319,11 @@ test("profile, people, org-chart, reviews, and inbox render complete English UI"
   await expect(confirmDialog).toBeVisible()
   await expectEnglishCopy(confirmDialog)
   await confirmDialog
+    .getByRole("checkbox", {
+      name: "I have reviewed the impact preview and confirm approval",
+    })
+    .check()
+  await confirmDialog
     .getByRole("button", { name: "Confirm & submit", exact: true })
     .click()
   await expect(

@@ -626,14 +626,22 @@ test("NERE-1424：紧凑卡片与红色被拒重提 + 组织架构多级上级�
     page.locator(`a[href="/reviews/${resubmitted!.id}"]`),
   ).toBeVisible()
   await page.locator(`a[href="/reviews/${pendingReq.id}"]`).click()
-  await expect(page.getByText("代王经理审批", { exact: true })).toBeVisible()
+  await expect(
+    page.getByText("汇报线自动代理 · 代表 王经理（actingFor）", {
+      exact: true,
+    }),
+  ).toBeVisible()
 
   await enter(ceoToken, "/reviews")
   await expect(
     page.locator(`a[href="/reviews/${pendingReq.id}"]`),
   ).toBeVisible()
   await page.locator(`a[href="/reviews/${pendingReq.id}"]`).click()
-  await expect(page.getByText("代王经理审批", { exact: true })).toBeVisible()
+  await expect(
+    page.getByText("汇报线自动代理 · 代表 王经理（actingFor）", {
+      exact: true,
+    }),
+  ).toBeVisible()
   await expectChineseCopy(page)
   await captureDesktop(page, testInfo, "03-superior-delegated-review")
 
@@ -643,6 +651,9 @@ test("NERE-1424：紧凑卡片与红色被拒重提 + 组织架构多级上级�
     .getByRole("button", { name: "批准", exact: true })
     .click()
   await page.getByRole("button", { name: "提交审批" }).click()
+  await page
+    .getByRole("checkbox", { name: "我已核对影响预览，确认批准" })
+    .check()
   await page.getByRole("button", { name: "确认提交" }).click()
   await expect(page.getByRole("status")).toContainText("审批已提交")
 
@@ -702,7 +713,7 @@ test("NERE-1424：紧凑卡片与红色被拒重提 + 组织架构多级上级�
   ).toHaveCount(0)
   await page.goto(`/reviews/${resubmitted!.id}`)
   await expect(page.getByRole("alert")).toContainText(
-    "该申请已处理、已撤回，或你没有审批权限",
+    /你没有审批该申请的权限|该申请不存在或已撤回/,
   )
 
   // Direct superior (李总监) retains delegated access, and 王经理's settings card updates immediately.
@@ -992,7 +1003,11 @@ test("NERE-1434 D-087：临时代审上级仅可见本单送审能力证据关�
 
   // 1. Pure reporting-line delegate (S01) sees only req1's capability in req1 drawer, and only req3's in req3 drawer.
   await enter(supToken, `/reviews/${req1.id}`)
-  await expect(page.getByText("代王经理审批", { exact: true })).toBeVisible()
+  await expect(
+    page.getByText("汇报线自动代理 · 代表 王经理（actingFor）", {
+      exact: true,
+    }),
+  ).toBeVisible()
   const changesRegion = page.getByRole("region", { name: "待审批变更项" })
   await changesRegion.getByRole("button", { name: sharedEv.title }).click()
   const drawer = page.getByRole("dialog")
@@ -1028,7 +1043,7 @@ test("NERE-1434 D-087：临时代审上级仅可见本单送审能力证据关�
   }
   await enter(supToken, `/reviews/${req1.id}`)
   await expect(page.getByRole("alert")).toContainText(
-    "该申请已处理、已撤回，或你没有审批权限",
+    /你没有审批该申请的权限|该申请不存在或已撤回/,
   )
   const evAfterDone = await request.get(`${base}/evidence/${sharedEv.id}`, {
     headers: { Authorization: `Bearer ${supToken}` },
@@ -1063,7 +1078,7 @@ test("NERE-1434 D-087：临时代审上级仅可见本单送审能力证据关�
   )
   await page.goto(`/reviews/${addReq.id}`)
   await expect(page.getByRole("alert")).toContainText(
-    "该申请已处理、已撤回，或你没有审批权限",
+    /你没有审批该申请的权限|该申请不存在或已撤回/,
   )
   const evAfterDetach = await request.get(`${base}/evidence/${sharedEv.id}`, {
     headers: { Authorization: `Bearer ${supToken}` },
