@@ -18,6 +18,7 @@ import { ApprovalReviewDrawer } from "./ApprovalReviewDrawer"
 import { localizePreview } from "./ApprovalWorkbench"
 import { signableGoalIds, workloadImpact, worstImpact } from "./approvalGates"
 import type { ApprovalRow } from "./approvalRows"
+import { ProfileDrawerDecision } from "./ProfileDrawerDecision"
 
 type RowOf<K extends ApprovalRow["kind"]> = Extract<ApprovalRow, { kind: K }>
 type Ctx = {
@@ -92,8 +93,14 @@ export function ApprovalRowDrawer({
   }
 }
 
-/** Profile changes are decided item by item on the detail page, never here. */
-function ProfileDrawer({ row, onClose }: Ctx & { row: RowOf<"profile"> }) {
+/** Profile changes are decided item by item right here; the detail page shows the evidence text. */
+function ProfileDrawer({
+  row,
+  orgId,
+  revocable,
+  onDecided,
+  onClose,
+}: Ctx & { row: RowOf<"profile"> }) {
   const { t } = useTranslation()
   const r = row.source
   return (
@@ -103,7 +110,17 @@ function ProfileDrawer({ row, onClose }: Ctx & { row: RowOf<"profile"> }) {
       title={r.employee_name}
       requestKey={row.key}
       actingForName={row.actingForName}
-      decision={null}
+      decision={
+        row.decidable ? (
+          <ProfileDrawerDecision
+            key={row.key}
+            orgId={orgId}
+            requestId={row.id}
+            revocable={revocable}
+            onDecided={onDecided}
+          />
+        ) : null
+      }
       footer={
         row.decidable ? (
           <Link
