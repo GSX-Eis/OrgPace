@@ -92,3 +92,26 @@ test("NERE-2781: workload impact takes the worst week inside the request range",
   })
   equal(workloadImpact([], request), undefined)
 })
+
+test("NERE-2781: legacy approval uses the current week and preserves unknown load", () => {
+  const weeks = [
+    { week_start: "2026-12-14", other_percent: 20, platform_percent: 5 },
+    { week_start: "2026-12-21", other_percent: 20, platform_percent: 60 },
+  ]
+  const request = { requested_percent: 70, start_week: null, end_week: null }
+  const impact = workloadImpact(weeks, request)
+  deepEqual(impact, { before_percent: 25, after_percent: 75 })
+  equal(approveHardLock(impact ? [impact] : []), null)
+  deepEqual(
+    workloadImpact([{ ...weeks[0], other_percent: null }], {
+      ...request,
+      start_week: "2026-12-14",
+      end_week: "2026-12-14",
+    }),
+    { before_percent: null, after_percent: 75 },
+  )
+  equal(
+    workloadImpact(weeks, { ...request, start_week: "2027-01-04" }),
+    undefined,
+  )
+})

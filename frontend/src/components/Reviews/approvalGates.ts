@@ -64,7 +64,12 @@ export const freshGate = (key: string): GateState => ({
 export const gateFor = (state: GateState, key: string): GateState =>
   state.key === key ? state : freshGate(key)
 
-/** Total load before/after a workload request, taken at its worst week. */
+/**
+ * Total load before/after a workload request, taken at its worst week.
+ * Like the server, a missing start means the org's current week (the first
+ * week of the team load list) and a missing end means the start week.
+ * An unknown outside load keeps the before-approval total unknown.
+ */
 export function workloadImpact(
   weeks: ReadonlyArray<{
     week_start: string
@@ -77,16 +82,18 @@ export function workloadImpact(
     end_week: string | null
   },
 ) {
-  const inRange = weeks.filter(
-    (w) =>
-      (!request.start_week || w.week_start >= request.start_week) &&
-      (!request.end_week || w.week_start <= request.end_week),
-  )
+  const start = request.start_week ?? weeks[0]?.week_start
+  const end = request.end_week ?? start
   return worstImpact(
-    inRange.map((w) => ({
-      before_percent: (w.other_percent ?? 0) + w.platform_percent,
-      after_percent: request.requested_percent + w.platform_percent,
-    })),
+    weeks
+      .filter(
+        (w) => start && w.week_start >= start && w.week_start <= (end ?? start),
+      )
+      .map((w) => ({
+        before_percent:
+          w.other_percent == null ? null : w.other_percent + w.platform_percent,
+        after_percent: request.requested_percent + w.platform_percent,
+      })),
   )
 }
 
