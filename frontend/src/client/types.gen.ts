@@ -5487,6 +5487,10 @@ export type InboxCollabInvitationItem = {
    * Person Redacted
    */
   person_redacted?: boolean
+  /**
+   * Is Own
+   */
+  is_own?: boolean
 }
 
 /**

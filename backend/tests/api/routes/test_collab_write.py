@@ -2359,6 +2359,40 @@ def test_cb5_shift_work_window_invitation_details(
             "打通联调",
             2.0,
         )
+        assert it["is_own"] is True
+
+
+def test_nere2796_invitation_items_flag_only_the_viewers_own_commitments(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    b1, b2 = env.eid["emp_b1"], env.eid["emp_b2"]
+    with _inv_goal_ctx(env, client, db) as (_g, wid, cid, _p, mk_patch, ib_det):
+
+        def own(card: dict[str, Any]) -> list[tuple[Any, ...]]:
+            return [
+                (r["allocation_percent"], r["window_start"])
+                for r in card["items"]
+                if r["is_own"]
+            ]
+
+        # Multi-person upsert: each viewer owns only the row that names them.
+        multi = mk_patch(
+            [_reuse_op(u(), b1, wid, 30), _reuse_op(u(), b2, wid, 40)], role="admin"
+        )
+        assert own(ib_det(multi, "emp_b1")) == [(30, W1.isoformat())]
+        assert own(ib_det(multi, "emp_b2")) == [(40, W1.isoformat())]
+        assert own(ib_det(multi, "mgr_b")) == []
+
+        # Non-half-day share in a shift: the exact 41% survives on the viewer's row.
+        odd = mk_patch([_reuse_op(cid, b2, wid, 41), _sh_op(wid, 7)])
+        assert [r for r, _ in own(ib_det(odd))] == [41]
+
+        # Own shift plus a colleague's new commitment in one proposal.
+        mixed = mk_patch([_sh_op(wid, 7), _reuse_op(u(), b1, wid, 40)], role="admin")
+        assert own(ib_det(mixed, "emp_b2")) == [(40, W2.isoformat())]
+        assert own(ib_det(mixed, "emp_b1")) == [(40, W1.isoformat())]
+        mgr = ib_det(mixed, "mgr_b")
+        assert mgr["items"] and not any(r["is_own"] for r in mgr["items"])
 
 
 def test_cb6_two_shifts_project_one_final_commitment(
@@ -2627,6 +2661,7 @@ def test_cb5_redacted_participant_dedups_work_and_clears_personal_fields(
             card = ib_det(mk_patch([op1, op2], role="admin"), "mgr_b")
             (row,) = card["items"]
             assert row["person_redacted"] is True and row["role_in_work"] == "execution"
+            assert row["is_own"] is False
             cleared = (
                 "previous_window_start previous_window_end window_start window_end "
                 "days_per_week allocation_percent mentor_name mentor_days_per_week "

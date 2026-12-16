@@ -6937,6 +6937,7 @@ def get_inbox_patch_invitation(
                 mentee_name=_vis_name(me_eid) if me_eid else None,
                 subject_employee_name=subj_x,
                 person_redacted=False,
+                is_own=is_own,
             )
         )
         if is_own:

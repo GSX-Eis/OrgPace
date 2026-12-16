@@ -93,6 +93,8 @@ class InboxCollabInvitationItem(SQLModel):
     mentee_name: str | None = None
     subject_employee_name: str | None = None
     person_redacted: bool = False
+    # True only for the viewer's own commitment; never carries another employee id.
+    is_own: bool = False
 
 
 class InboxCollabInvitationDetail(SQLModel):
