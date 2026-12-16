@@ -312,7 +312,7 @@ test("employee reviews initial profile and updates on desktop and mobile", async
     if (initial) {
       await page
         .getByRole("region", { name: "初始画像草稿", exact: true })
-        .getByRole("button", { name: "提异议", exact: true })
+        .getByRole("button", { name: "补充反馈", exact: true })
         .first()
         .click()
     } else {
@@ -330,7 +330,7 @@ test("employee reviews initial profile and updates on desktop and mobile", async
     let editor = page.getByRole("dialog")
     if (initial)
       await editor
-        .getByLabel("异议原因")
+        .getByLabel("审批前反馈原因")
         .first()
         .fill("系统判断的工作范围需要本人补充")
     if (initial) {
@@ -723,7 +723,9 @@ test("administrator previews and confirms overdue initial handover", async ({
     process.env.DEMO_USER_PASSWORD!,
   )
   await page.goto("/admin/data-ai?tab=model")
-  await expect(page.getByText("满 14 天未处理、可批量送审：2 人")).toBeVisible()
+  await expect(
+    page.getByText("满 14 天未处理、可批量提交审批：2 人"),
+  ).toBeVisible()
   page.once("dialog", async (dialog) => {
     expect(dialog.message()).toContain("2 名员工")
     await dialog.accept()
@@ -731,10 +733,10 @@ test("administrator previews and confirms overdue initial handover", async ({
   const posted = page.waitForRequest(
     (r) => r.url().endsWith("/hand-over") && r.method() === "POST",
   )
-  await page.getByRole("button", { name: "批量送审", exact: true }).click()
+  await page.getByRole("button", { name: "批量提交审批", exact: true }).click()
   await posted
-  await expect(page.getByText("已送审 2 人", { exact: true })).toBeVisible()
+  await expect(page.getByText("已提交审批 2 人", { exact: true })).toBeVisible()
   await expect(
-    page.getByRole("button", { name: "批量送审", exact: true }),
+    page.getByRole("button", { name: "批量提交审批", exact: true }),
   ).toBeDisabled()
 })

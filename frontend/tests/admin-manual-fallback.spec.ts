@@ -352,7 +352,7 @@ test("manual console completes all fifteen tabs without a model", async ({
     expect(seeded.ok(), await seeded.text()).toBeTruthy()
     const employeePath = `/employees/${accounts.data[0].id}`
     await page.goto(employeePath)
-    const banner = page.getByText("争议处理 · 1 项待处理", { exact: true })
+    const banner = page.getByText("申诉复核 · 1 项待处理", { exact: true })
     await expect(banner).toBeVisible()
     await expect(page.getByText("申诉原因：希望补充合成依据")).toBeHidden()
     await banner.click()

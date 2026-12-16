@@ -192,7 +192,7 @@ test("review detail hides empty fields, opens evidence and switches decision rea
   await expectChineseCopy(page)
   await expect(changes.getByText(/^(暂无说明|无)$/)).toHaveCount(0)
   await expect(
-    changes.getByText(/^(起草说明|待核实点|员工异议)：/),
+    changes.getByText(/^(起草说明|待核实点|审批前员工反馈)：/),
   ).toHaveCount(0)
   const evidenceChip = changes.getByRole("button")
   await expect(evidenceChip).toHaveCount(1)

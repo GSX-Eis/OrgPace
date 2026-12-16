@@ -191,7 +191,7 @@ test("assistant shows status and appeal todo through resubmission", async ({
   await page.reload()
   await expect(
     page.getByRole("article", { name: "合成能力", exact: true }),
-  ).toContainText("存在争议")
+  ).toContainText("申诉中")
   await page
     .getByRole("article", { name: "合成能力", exact: true })
     .getByRole("button", { name: "合成能力", exact: true })
@@ -284,7 +284,7 @@ test("assistant shows status and appeal todo through resubmission", async ({
   await expect(page.locator("tbody tr")).toHaveCount(1)
   await page.goto(`/employees/${subject.id}?tab=appeals`)
   await expect(
-    page.getByRole("heading", { name: "申诉与争议", exact: true }),
+    page.getByRole("heading", { name: "申诉复核", exact: true }),
   ).toBeVisible()
   await expect(
     page.getByText("申诉原因：本人希望补充独立完成的合成依据"),
@@ -327,7 +327,7 @@ test("assistant shows status and appeal todo through resubmission", async ({
   ).toBeVisible()
   await expect(
     page.getByRole("article", { name: "合成能力", exact: true }),
-  ).not.toContainText("存在争议")
+  ).not.toContainText("申诉中")
   await page.locator("summary", { hasText: /^其他待处理请求/ }).click()
   await page.getByRole("button", { name: "继续修改" }).first().click()
   await page

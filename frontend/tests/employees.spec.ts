@@ -36,11 +36,11 @@ test("demo admin sees all employees, filters, searches and paginates", async ({
   await expect(
     page.getByRole("link", { name: "人员", exact: true }),
   ).toHaveCount(0)
-  await page.getByRole("button", { name: "档案字段", exact: true }).click()
+  await page.getByRole("button", { name: "能力画像字段", exact: true }).click()
   await expect(
     page
       .getByRole("dialog")
-      .getByRole("heading", { name: "档案字段", exact: true }),
+      .getByRole("heading", { name: "能力画像字段", exact: true }),
   ).toBeVisible()
   await page
     .getByRole("dialog")
@@ -192,7 +192,7 @@ test("platform manager sees only their department", async ({ page }) => {
   await expect(ungraded.getByText("已确认", { exact: true })).toHaveCount(0)
   const disputed = capabilities.filter({ hasText: "故障排查" })
   await expect(disputed).toContainText("可独立完成")
-  await expect(disputed).toContainText("存在争议")
+  await expect(disputed).toContainText("申诉中")
   await expect(capabilities).toHaveCount(3)
   await expect(preview.getByText("历史能力", { exact: true })).toHaveCount(0)
   expect(subjectRequests()).toHaveLength(1)

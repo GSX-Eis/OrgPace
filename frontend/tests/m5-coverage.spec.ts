@@ -34,13 +34,7 @@ for (const role of [
     await expect(
       coverage.getByText(`范围内在职员工 ${role.total} 人`),
     ).toBeVisible()
-    for (const status of [
-      "已发布",
-      "存在争议",
-      "待本人确认",
-      "待审批",
-      "未知",
-    ]) {
+    for (const status of ["已发布", "申诉中", "待本人确认", "待审批", "未知"]) {
       await expect(
         coverage.getByText(status, { exact: true }).first(),
       ).toBeVisible()

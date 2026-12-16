@@ -91,7 +91,7 @@
       "confirmed": "已确认",
       "tentative": "暂定",
       "unknown": "未知",
-      "disputed": "存在争议"
+      "disputed": "申诉中"
     }
   },
   "editor": {
@@ -161,9 +161,9 @@
       "work_location": "工作地点",
       "hire_date": "入职日期"
     },
-    "sectionAriaLabel": "员工档案字段",
-    "heading": "员工档案字段",
-    "description": "仅用于员工档案展示，不参与画像起草；关闭后仅隐藏，原有数据会保留。",
+    "sectionAriaLabel": "员工能力画像字段",
+    "heading": "员工能力画像字段",
+    "description": "仅用于员工能力画像展示，不参与画像起草；关闭后仅隐藏，原有数据会保留。",
     "tenureLessThanYear": "不满 1 年",
     "tenureYears": "入职 {{years}} 年"
   },
@@ -349,7 +349,7 @@
           "title": "搭建能力词典与画像扩展字段",
           "subtitle": "11 套内置行业模板 + 画像扩展字段；支持 AI 导入或手动启用模板",
           "badge": "P1 · 首启推荐",
-          "prompt": "帮我配置能力词典和员工档案扩展字段"
+          "prompt": "帮我配置能力词典和员工能力画像扩展字段"
         },
         "organization": {
           "title": "导入组织架构、员工花名册与首批账号",

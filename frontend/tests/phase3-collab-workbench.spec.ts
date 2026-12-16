@@ -310,7 +310,7 @@ test("NERE-2530 golden flow 1: AI draft -> side-chat confirm & undo -> mentor to
     await open(page, "B", "/inbox")
     await clk("拒绝")
     await page
-      .getByPlaceholder("可填写不方便或不能参与的原因（选填）")
+      .getByPlaceholder("请填写拒绝理由（必填，留空无法提交）")
       .first()
       .fill("另有紧急任务")
     await clk("确认拒绝")

@@ -285,7 +285,7 @@ test("admin browses categories, levels, published counts and searches", async ({
   )
   await expect(
     drawer.getByRole("list", { name: "判断状态分布" }),
-  ).toContainText("存在争议")
+  ).toContainText("申诉中")
   await page.keyboard.press("Escape")
   await expect(trigger).toBeFocused()
   const navigation = browser.getByRole("navigation", { name: "能力分类" })

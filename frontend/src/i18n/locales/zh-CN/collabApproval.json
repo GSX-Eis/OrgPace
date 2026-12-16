@@ -23,7 +23,7 @@
   "approvingBtn": "提交同意中...",
   "rejectingBtn": "提交拒绝中...",
   "chainConfirmed": "已确认",
-  "chainConfirmPending": "待确认",
+  "chainConfirmPending": "待本人确认",
   "chainApprovalPending": "待审批",
   "loadImpactHeading": "受影响员工周负荷变化",
   "loadImpactLine": "{{name}} · {{week}} 起一周：{{before}} → {{after}}（{{state}}）",

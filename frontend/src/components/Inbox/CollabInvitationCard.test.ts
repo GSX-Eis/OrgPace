@@ -78,6 +78,27 @@ equal(byId(emptyTree, "invitation-approve-btn").props.disabled, true);
 equal(byId(emptyTree, "invitation-reject-toggle-btn").props.disabled, true);
 equal(byId(emptyTree, "invitation-adjust-toggle-btn").props.disabled, true);
 equal(Boolean(byId(emptyTree, "invitation-empty-details-hint")), true);
+for (const [self, expected, other] of [[true, "待本人确认", "待审批"], [false, "待审批", "待本人确认"]]) {
+  invData = { ...invData, patch_status: "pending", can_decide: true, is_self_consent: self, is_manager_approval: !self };
+  fiberMap.clear();
+  const pendingHtml = renderToStaticMarkup(renderCard());
+  equal(pendingHtml.includes(expected), true, "NERE-2780 pending badge " + expected);
+  equal(pendingHtml.includes(other), false, "NERE-2780 pending badge excludes " + other);
+}
+const beforeReadOnly = invData;
+for (const [lang, ownerOk, readOnlyOk, readOnlyNo] of [["zh-CN", "待审批", "待处理", "待审批"], ["en", "Pending approval", "Pending</", "Pending approval"]]) {
+  await i18n.changeLanguage(lang);
+  invData = { ...beforeReadOnly, patch_status: "pending", my_decision: "approved", can_decide: false, is_self_consent: false, is_manager_approval: false };
+  fiberMap.clear();
+  const readOnlyHtml = renderToStaticMarkup(renderCard());
+  equal(readOnlyHtml.includes(readOnlyNo), false, "NERE-2780 read-only pending excludes " + readOnlyNo + " " + lang);
+  equal(readOnlyHtml.includes(readOnlyOk), true, "NERE-2780 read-only pending shows " + readOnlyOk + " " + lang);
+  invData = { ...beforeReadOnly, patch_status: "pending", can_decide: true, is_self_consent: false, is_manager_approval: false };
+  fiberMap.clear();
+  const ownerHtml = renderToStaticMarkup(renderCard());
+  equal(ownerHtml.includes(ownerOk), true, "NERE-2780 goal-owner pending shows " + ownerOk + " " + lang);
+}
+invData = beforeReadOnly;
 `
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,

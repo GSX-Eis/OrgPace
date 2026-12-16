@@ -163,7 +163,7 @@ test("preview work records in chat, repair errors and confirm", async ({
   await expect(preview).toContainText("记录条数")
   await expect(preview.getByRole("heading", { name: "导入预览" })).toBeVisible()
   const card = page.getByRole("region", { name: "设置改动确认卡" })
-  await expect(card.getByRole("status")).toHaveText("待确认")
+  await expect(card.getByRole("status")).toHaveText("待核实")
   await page.reload()
   await expect(preview).toContainText("涉及人数")
   await card.getByRole("button", { name: "确认生效" }).click()

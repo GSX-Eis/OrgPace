@@ -52,7 +52,7 @@ const btns = (t) => { const out = []; const w = (n) => { if (!n || typeof n !== 
 const btn = (...labels) => btns(render()).find((b) => labels.includes(b.props.children));
 const h1 = renderToStaticMarkup(render());
 equal(h1.includes("<details"), false);
-for (const s of ["账单结算 v2", "关键路径", "预计延误 5 个工作日", "缺少项目负责人（周总）审批", "approval-over-capacity-p-crit", "approval-chain-p-crit", "项目负责人：待审批", "管辖经理：未达成", "项目负责人：已同意", "管辖经理（李工）：待审批", "本人确认（李工）：待确认", "管辖经理（王工）：待审批", "65% → 85%（赶工额度）", "95% → 100%（赶工额度）", "95% → 105%（超过 100%，不可保存）", "其他部门员工 · 2027-01-11 起一周：超出个人可用上限，不可保存", "65% → 85%（超出本单可用上限）", "approval-over-capacity-p-eff", "approval-over-capacity-p-load", "推荐安全替代方案", "王工", "变更操作明细", "接口联调"]) equal(h1.includes(s), true, "missing: " + s);
+for (const s of ["账单结算 v2", "关键路径", "预计延误 5 个工作日", "缺少项目负责人（周总）审批", "approval-over-capacity-p-crit", "approval-chain-p-crit", "项目负责人：待审批", "管辖经理：未达成", "项目负责人：已同意", "管辖经理（李工）：待审批", "本人确认（李工）：待本人确认", "管辖经理（王工）：待审批", "65% → 85%（赶工额度）", "95% → 100%（赶工额度）", "95% → 105%（超过 100%，不可保存）", "其他部门员工 · 2027-01-11 起一周：超出个人可用上限，不可保存", "65% → 85%（超出本单可用上限）", "approval-over-capacity-p-eff", "approval-over-capacity-p-load", "推荐安全替代方案", "王工", "变更操作明细", "接口联调"]) equal(h1.includes(s), true, "missing: " + s);
 for (const [txt, n] of [["存在超过 100% 超负荷阻断", 1], ["存在超出常规配额上限", 1], ["该申请触发了周负荷超限阻断", 1]]) equal(h1.split(txt).length - 1, n, txt);
 for (const s of ["SecretCrossName", "SecretOwnerName", "SecretCrossEmp", "SecretAltEmp", "SecretLoadName", "auto-execute", "自动执行"]) equal(h1.includes(s), false, "leaked: " + s);
 equal(btns(render()).filter((b) => b.props.children === "撤回").length, 1);

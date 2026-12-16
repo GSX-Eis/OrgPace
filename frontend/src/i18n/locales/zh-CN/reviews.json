@@ -45,7 +45,7 @@
     "labelExplanation": "起草说明",
     "labelUncertainty": "待核实点",
     "labelOwnerStatement": "员工补充",
-    "labelObjection": "员工异议",
+    "labelObjection": "审批前员工反馈",
     "fieldColon": "{{label}}：",
     "panelAria": "审批决策面板",
     "panelTitle": "审批决策面板",

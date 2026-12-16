@@ -22,12 +22,11 @@ import { Button } from "@/components/ui/button"
 const BOX =
   "space-y-1 rounded-md border border-surface-border bg-background px-3 py-2 text-xs"
 const K_ST: Record<string, string> = {
-  pending: "statusPending",
   committed: "statusApproved",
   withdrawn: "statusSuperseded",
 }
 const statusKey = (inv: InboxCollabInvitationDetail) =>
-  `inbox.collabInvitation.${K_ST[inv.patch_status] ?? (inv.my_decision === "rejected" || inv.fail_reason === "rejected" ? "statusRejected" : "statusFailed")}`
+  `inbox.collabInvitation.${inv.patch_status === "pending" ? (inv.is_self_consent ? "statusPendingSelf" : inv.is_manager_approval || inv.can_decide ? "statusPending" : "statusPendingNeutral") : (K_ST[inv.patch_status] ?? (inv.my_decision === "rejected" || inv.fail_reason === "rejected" ? "statusRejected" : "statusFailed"))}`
 const actBtn = (
   id: string,
   lbl: ReactNode,
