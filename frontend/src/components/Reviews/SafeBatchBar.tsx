@@ -10,6 +10,29 @@ import type { ApprovalRow } from "./approvalRows"
 export const canSubmitBatch = (selected: number, confirmedKey: boolean) =>
   selected > 0 && confirmedKey
 
+/** Identity of what the user confirmed: org, each request and revision, and the shown summary. */
+export const batchKey = (orgId: string, rows: readonly ApprovalRow[]) =>
+  JSON.stringify([
+    orgId,
+    rows.map((r) =>
+      r.kind === "profile"
+        ? [
+            r.key,
+            r.source.revision,
+            r.source.employee_name,
+            r.source.department_name,
+            r.source.capability_preview,
+            r.actingForName,
+          ]
+        : [r.key],
+    ),
+  ])
+
+type Tick = { key: string; on: boolean }
+/** A tick never outlives a change of the confirmed list, even if the old list comes back. */
+export const syncTick = (tick: Tick, key: string): Tick =>
+  tick.key === key ? tick : { key, on: false }
+
 /** Dark bottom bar for the restricted batch of low-risk, server-eligible profile approvals. */
 export function SafeBatchBar({
   orgId,
@@ -25,10 +48,11 @@ export function SafeBatchBar({
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
-  // The tick belongs to this exact list; any change of selection clears it.
-  const listKey = rows.map((r) => r.key).join("|")
-  const [ticked, setTicked] = useState({ key: "", on: false })
-  const confirmed = ticked.key === listKey && ticked.on
+  const listKey = batchKey(orgId, rows)
+  const [stored, setStored] = useState<Tick>({ key: "", on: false })
+  const tick = syncTick(stored, listKey)
+  if (tick !== stored) setStored(tick)
+  const confirmed = tick.on
   const submit = useMutation({
     mutationFn: () =>
       ReviewsService.batchApprove({
@@ -85,7 +109,7 @@ export function SafeBatchBar({
           className="mt-0.5"
           checked={confirmed}
           disabled={submit.isPending}
-          onChange={(e) => setTicked({ key: listKey, on: e.target.checked })}
+          onChange={(e) => setStored({ key: listKey, on: e.target.checked })}
         />
         {t("reviews.workbench.batch.confirm", { count: rows.length })}
       </label>

@@ -12,7 +12,12 @@ import {
   summarizeRows,
   waitedDays,
 } from "./approvalRows"
-import { canSubmitBatch, SafeBatchBar } from "./SafeBatchBar"
+import {
+  batchKey,
+  canSubmitBatch,
+  SafeBatchBar,
+  syncTick,
+} from "./SafeBatchBar"
 
 const profile = (id: string, extra: Partial<ReviewSummary> = {}) =>
   ({
@@ -158,4 +163,29 @@ test("NERE-2782: batch confirm stays disabled until the exact list is ticked, an
     equal(html.includes(text), true, text)
   equal(html.includes("E-a（研发二部）：数据建模 L1→L2"), true)
   equal(html.includes("{{"), false)
+})
+
+test("NERE-2782: a batch tick never survives a change of the confirmed list", () => {
+  const rowsOf = (...ps: ReviewSummary[]) => buildApprovalRows({ profiles: ps })
+  const [a, b] = [profile("a"), profile("b")]
+  const ab = batchKey("o", rowsOf(a, b))
+  const onlyA = batchKey("o", rowsOf(a))
+  const revised = batchKey("o", rowsOf(profile("a", { revision: 4 }), b))
+  const reworded = batchKey(
+    "o",
+    rowsOf(profile("a", { capability_preview: ["其他"] }), b),
+  )
+  equal(
+    new Set([ab, onlyA, revised, reworded, batchKey("p", rowsOf(a, b))]).size,
+    5,
+  )
+  // Tick A+B, drop B, bring B back: the old tick must not return.
+  let tick = syncTick({ key: ab, on: true }, ab)
+  equal(tick.on, true)
+  tick = syncTick(tick, onlyA)
+  equal(tick.on, false)
+  tick = syncTick(tick, ab)
+  equal(tick.on, false)
+  // A revision bump on a ticked list also clears it.
+  equal(syncTick({ key: ab, on: true }, revised).on, false)
 })

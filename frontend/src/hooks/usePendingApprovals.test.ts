@@ -288,8 +288,9 @@ test("NERE-2782: useApprovalWorkbench gates appeals to org admins and only reads
     mock.module("@/hooks/useReviews", () => ({
       useReviews: () => ({ isPending: false, isError: false, isSuccess: true, data: undefined, refetch: async () => {} }),
     }))
+    const capacity = { enabled: true }
     mock.module("@/components/Capacity/shared", () => ({
-      useCapacitySettings: () => ({ isPending: false, isError: false, isSuccess: true, data: { enabled: true }, refetch: async () => {} }),
+      useCapacitySettings: () => ({ isPending: false, isError: false, isSuccess: true, data: { enabled: capacity.enabled }, refetch: async () => {} }),
     }))
     const { useApprovalWorkbench } = await import("./src/hooks/usePendingApprovals.ts")
     const run = async (roles, canReview) => {
@@ -308,6 +309,13 @@ test("NERE-2782: useApprovalWorkbench gates appeals to org admins and only reads
     const admin = await run(["org_admin"], true)
     equal(admin.includes("appeals.listDisputes"), true)
     equal(admin.some((c) => /create|delete|revoke/i.test(c)), false)
+    // Planning and load off: the server 404s collaboration, so it is neither asked nor aggregated.
+    capacity.enabled = false
+    const off = await run(["dept_manager"], true)
+    deepEqual(off, ["delegations.delegationsReadDelegations"])
+    const result = useApprovalWorkbench()
+    equal(seen.some((o) => o.queryKey[0] === "collab" && o.enabled), false)
+    equal(result.queries.some((q) => q.isError || q.isPending), false)
   `
   const result = spawnSync(process.execPath, ["-e", script], {
     cwd: frontendDir,

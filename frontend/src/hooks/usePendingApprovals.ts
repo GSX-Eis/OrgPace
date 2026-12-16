@@ -130,6 +130,8 @@ export function useApprovalWorkbench() {
   const pending = usePendingApprovals()
   const { org, roles, canReview, employeeId } = useOrg()
   const orgId = org?.id ?? ""
+  // The server answers 404 for collaboration while planning and load are off.
+  const collabOn = Boolean(orgId) && pending.capacity.data?.enabled === true
   const patches = useQuery({
     queryKey: ["collab", orgId, "pending-for-me", "workbench"],
     queryFn: async ({ signal }) =>
@@ -140,7 +142,7 @@ export function useApprovalWorkbench() {
           signal,
         })
       ).data,
-    enabled: Boolean(orgId),
+    enabled: collabOn,
     retry: false,
     refetchInterval: 30000,
   })
@@ -171,7 +173,7 @@ export function useApprovalWorkbench() {
       pending.capacity,
       ...pending.profileQueries,
       ...pending.workloadQueries,
-      patchState,
+      ...(collabOn ? [patchState] : []),
       ...(isOrgAdmin ? [appealState] : []),
     ],
     [
@@ -179,6 +181,7 @@ export function useApprovalWorkbench() {
       pending.profileQueries,
       pending.workloadQueries,
       patchState,
+      collabOn,
       appealState,
       isOrgAdmin,
     ],
@@ -188,13 +191,14 @@ export function useApprovalWorkbench() {
       buildApprovalRows({
         profiles: pending.profileData?.data,
         workloads: pending.pendingWorkloads,
-        patches: patches.data,
+        patches: collabOn ? patches.data : undefined,
         appeals: isOrgAdmin ? appeals.data : undefined,
         employeeId,
       }),
     [
       pending.profileData?.data,
       pending.pendingWorkloads,
+      collabOn,
       patches.data,
       appeals.data,
       isOrgAdmin,
