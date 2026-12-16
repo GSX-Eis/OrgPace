@@ -226,6 +226,8 @@ export type AltSource = {
   ops?: readonly JsonValue[]
   members?: readonly PatchGroupMemberInput[]
   allowElastic?: boolean
+  /** Persisted PENDING group being re-simulated; lets the server accept a repeated goal. */
+  sourcePatchGroupId?: string
   fromIds: readonly string[]
 }
 
@@ -364,6 +366,7 @@ export function AltPreviewPanel({
                 ops: mem[i].next,
               })),
               allow_elastic: source.allowElastic,
+              source_patch_group_id: source.sourcePatchGroupId,
             },
           }
         : null

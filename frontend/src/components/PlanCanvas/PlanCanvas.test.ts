@@ -691,7 +691,7 @@ const patchItem = { id: "p-no-goal", goal_id: "g1", patch_kind: "propose", statu
 let draftPreviewData = { committable: true, is_feasible: true, hard_findings: [], soft_risks: [], verdict: "feasible", feasibility: { withheld: false }, displaced_projects: [], safe_alternatives: [] };
 let pendingPatchesData = [patchItem];
 let altPreviewData = { committable: true, is_feasible: true, load_impact: [{ employee_id: "e-safe", employee_name: "陈安", week_start: "2026-12-21", before_percent: 20, after_percent: 60, load_state: "regular" }] };
-let altReq = null;
+let altReq = null, workloadWindowStart = "";
 mock.module("@tanstack/react-query", () => ({
   ...RQ,
   useQueryClient: () => ({ invalidateQueries: async (arg) => invalidations.push(arg?.queryKey ?? []), setQueryData: (_k, u) => { sideMessages = typeof u === "function" ? u(sideMessages) : u; } }),
@@ -701,7 +701,7 @@ mock.module("@tanstack/react-query", () => ({
     if (k[0] === "plan-side-chat-messages") return { isPending: false, isError: false, data: sideMessages };
     if (k[2] === "goals") return { isPending: false, isError: false, data: [{ id: "g1", title: "采购试点", target_start: "2026-12-14", target_end: "2027-01-10", status: "active" }], refetch: async () => {} };
     if (k[2] === "schedule-overview") return { isPending: false, isError: false, data: schedData, refetch: async () => {} };
-    if (k[2] === "workload-overview") return { isPending: false, isError: false, data: loadData, refetch: async () => {} };
+    if (k[2] === "workload-overview") { workloadWindowStart = k[3]; } if (k[2] === "workload-overview") return { isPending: false, isError: false, data: loadData, refetch: async () => {} };
     if (k[2] === "draft-card") return { isPending: false, isError: false, data: draftCard };
     if (k[2] === "draft-preview") return { isPending: false, isError: false, data: draftPreviewData };
     if (k[2] === "dispatch-audit" || k[2] === "dispatch-audits") return { isPending: false, isError: false, data: { items: [auditRec], count: 1 } };
@@ -802,6 +802,16 @@ const grpTree = renderOv(), grpHtml = renderToStaticMarkup(grpTree);
 equal(grpHtml.includes("研发中心 › 研发二部") && grpHtml.includes("区间 40%–65%") && grpHtml.includes("可借调 4 人") && !grpHtml.includes("SecretExternalPerson"), true);
 byId(grpTree, "schedule-borrow-btn-d-qa").props.onClick();
 equal(renderToStaticMarkup(renderOv()).includes("manager_of_person") && renderToStaticMarkup(renderOv()).includes("self_consent"), true);
+// NERE-2756 CB6: the borrow dialog hands the summary week (Monday of the workload window start) to the plan page
+const dialog = byId(renderOv(), "schedule-borrow-dialog");
+let go;
+walk(dialog, (e) => {
+  if (e.type === "button" && e.props.children === i18n.t("collab.planCanvas.scheduleBorrowGotoPlan")) go = e;
+});
+go.props.onClick();
+const start = new Date(workloadWindowStart + "T00:00:00Z");
+start.setUTCDate(start.getUTCDate() - (start.getUTCDay() + 6) % 7);
+equal(calls.nav.at(-1)?.search?.borrowWeek, start.toISOString().slice(0, 10));
 // NERE-2695 #2: S5 critical path hard-lock banner & modal (no <details>, hard-locked disabled, 0 auto-execute)
 pendingPatchesData = [{ ...patchItem, displaced_projects: [{ goal_id: "g-crit", project_name: "账单结算 v2", is_critical_path: true, delay_workdays: 5, goal_owner_name: "周总", goal_owner_approval_missing: true, affected_employee_names: ["郑岚"] }], safe_alternatives: [{ kind: "visible_employee", employee_id: "e-safe", employee_name: "陈安", available_percent: 40, delay_workdays: 0 }] }];
 const s5Tree = renderOv(), s5Html = renderToStaticMarkup(s5Tree);
@@ -829,7 +839,7 @@ deepEqual([altReq?.single?.ops[0].commitment.person_id, swapOp.commitment.person
 equal(byId(renderOv(), "schedule-critical-hard-lock-btn").props.disabled, true);
 byId(renderOv(), "schedule-critical-safe-alt-select-1").props.onClick();
 const borrowNav = calls.nav.at(-1);
-deepEqual([borrowNav?.to, borrowNav?.search?.borrowFrom, borrowNav?.href], ["/plan/schedule", "d-qa", "/plan/schedule?tab=workload&borrowFrom=d-qa"]);
+deepEqual([borrowNav?.to, borrowNav?.search?.borrowFrom, borrowNav?.href], ["/plan/schedule", "d-qa", "/plan/schedule?tab=workload&borrowFrom=d-qa&borrowWeek=" + start.toISOString().slice(0, 10)]);
 // NERE-2751 CB5: a proposal's alternative only swaps people ITS OWN impact names, never another proposal's
 const opOf = (id) => ({ op: "upsert_commitment", commitment: { commitment_id: "c-" + id, person_id: id, person_name: id, work_id: "w2", allocation_percent: 20, start_date: "2026-12-21", end_date: "2026-12-25" } });
 const dE0 = mkD("g-p", "项目P", 2, "P负责人", true, "E0名"), dE1 = mkD("g-q", "项目Q", 3, "Q负责人", true, "E1名");
@@ -905,13 +915,17 @@ renderOv(dProps);
 deepEqual(altReq?.group?.members.map((m) => m.goal_id), ["g1", "g2"]);
 draftCard.members = prevMembers;
 draftPreviewData = { ...draftPreviewData, load_impact: [], displaced_projects: [], safe_alternatives: [] };
-// B6: linked pending patches preview as one group
+// B6: linked pending patches of one project preview as one group and carry the source group id
 const gm = { ...patchItem, patch_group_id: "grp", displaced_projects: [riskC], safe_alternatives: [altE] };
-pendingPatchesData = [{ ...gm, id: "pa", goal_id: "g1", ops: [opW], load_impact: [{ employee_id: "p2", week_start: "2026-12-21", exceeds_effective_cap: true }] }, { ...gm, id: "pb", goal_id: "g2", ops: [{ op: "remove_commitment", commitment_id: "cx" }] }];
+pendingPatchesData = [
+  { ...gm, id: "pa", goal_id: "g1", ops: [opW], load_impact: [{ employee_id: "p2", week_start: "2026-12-21", exceeds_effective_cap: true }] },
+  { ...gm, id: "pb", goal_id: "g1", ops: [{ op: "remove_commitment", commitment_id: "cx" }] },
+];
 byId(renderOv(), "schedule-critical-path-open-btn").props.onClick();
 byId(renderOv(), "schedule-critical-safe-alt-select-0").props.onClick();
 renderOv();
-deepEqual(altReq?.group?.members.map((m) => m.goal_id), ["g1", "g2"]);
+deepEqual(altReq?.group?.members.map((m) => m.goal_id), ["g1", "g1"]);
+equal(altReq?.group?.source_patch_group_id, "grp");
 pendingPatchesData = [patchItem];
 // Final polish. B5: the chat-card warning names only projects that still lack goal_owner approval, the banner keeps every delay
 sideMessages = [{ role: "assistant", payload: { steps: [], messages: [{ type: "plan_change_card", card_id: "mixed-owner", goal_id: "g1", title: "调换", status: "pending", diffs: [], displaced_projects: [{ goal_id: "ga", project_name: "已签的甲项目", delay_workdays: 1, goal_owner_approval_missing: false }, { goal_id: "gb", project_name: "缺签的乙项目", delay_workdays: 5, goal_owner_approval_missing: true }] }] } }];

@@ -903,6 +903,20 @@ def test_b2_patch_group_routes_and_privacy(
         pids.extend(UUID(p["id"]) for p in grp1["patches"])
         assert grp1["status"] == "pending" and len(grp1["patches"]) == 2
         assert len(grp1["patches"][0]["group_members"]) == 2
+        # NERE-2756: a source group with a not-yet-created project never matches by goal id
+        changed = {
+            "members": [
+                {"goal_id": str(env.gm), "ops": [_op(b2, env.w2, 30)]},
+                {**m_ng, "new_goal": {**ng, "title": "不同的新项目"}},
+            ]
+        }
+        path = "/patch-groups/preview"
+        normal = req("owner", "post", path, changed)
+        sourced = req(
+            "owner", "post", path, {**changed, "source_patch_group_id": pgid1}
+        )
+        assert normal.status_code == sourced.status_code == 200
+        assert sourced.json()["graph_fingerprint"] == normal.json()["graph_fingerprint"]
         assert (
             req("owner", "get", f"/patches?patch_group_id={pgid1}").status_code == 200
         )
@@ -1728,6 +1742,17 @@ def test_publish_all_or_nothing_external_owner_gate_nere2750(
         ps = post("mgr_b", f"/goals/{g}/publish", body).json()["patches"]
         pids.extend(UUID(x["id"]) for x in ps)
         by = by_w(ps)
+        # NERE-2756 CB5: a persisted same-goal group previews; an ordinary repeated goal is rejected
+        mem = [{"goal_id": g, "ops": x["ops"]} for x in ps]
+        pre = {"members": mem, "allow_elastic": True}
+        gid_src = ps[0]["patch_group_id"]
+        ok = post(
+            "mgr_b", "/patch-groups/preview", {**pre, "source_patch_group_id": gid_src}
+        )
+        assert ok.status_code == 200, ok.text
+        for bad in ({}, {"source_patch_group_id": str(u())}):
+            r_bad = post("mgr_b", "/patch-groups/preview", {**pre, **bad})
+            assert r_bad.status_code in (400, 422), r_bad.text
         shown = get("admin", f"/patches/{by[wa]}").json()["displaced_projects"]
         gaps = {d["goal_id"]: d["goal_owner_approval_missing"] for d in shown}
         assert ext in gaps and gaps[ext] is (delay > 0)
@@ -1751,16 +1776,73 @@ def test_publish_all_or_nothing_external_owner_gate_nere2750(
             assert last.status_code == 409
             assert last.json()["detail"]["codes"] == ["goal_owner_approval_required"]
             assert _snap() == before  # approvals, audit and commitments untouched
-            assert all(
-                get("mgr_b", f"/patches/{x['id']}").json()["status"] == "pending"
-                for x in ps
-            )
-            assert get("mgr_b", f"/goals/{g}").json()["status"] == "draft"
+            assert {r.status for r in _q(db, CP, goal_id=UUID(g))} == {
+                cm.PatchStatus.PENDING
+            }
+            assert _q(db, cm.CollabGoal, id=UUID(g))[0].status == cm.GoalStatus.DRAFT
             assert _q(db, CC, goal_id=UUID(g)) == []
         else:
             assert last.status_code == 200 and last.json()["status"] == "committed"
-            assert get("mgr_b", f"/goals/{g}").json()["status"] == "active"
+            assert _q(db, cm.CollabGoal, id=UUID(g))[0].status == cm.GoalStatus.ACTIVE
             assert len(_q(db, CC, goal_id=UUID(g))) == 2
+
+
+@pytest.mark.parametrize("size", [11, 201])
+def test_persisted_group_over_member_cap_previews_nere2756(
+    env: _Env,
+    client: TestClient,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    size: int,
+) -> None:
+    """A verified persisted group previews at its real size; ordinary groups stay capped at 10."""
+    gid, pgid, b2 = env.gm, u(), env.eid["emp_b2"]
+    ops = [[_op(b2, env.w2, 1)] for _ in range(size)]
+    rows = [
+        CP(
+            org_id=env.oid,
+            goal_id=gid,
+            kind=cm.PatchKind.PROPOSE,
+            status=cm.PatchStatus.PENDING,
+            ops=o,
+            proposed_by_user_id=env.uid["owner"],
+            patch_group_id=pgid,
+        )
+        for o in ops
+    ]
+    db.add_all(rows)
+    db.commit()
+    try:
+        body = {"members": [{"goal_id": str(gid), "ops": o} for o in ops]}
+        path = "/patch-groups/preview"
+        src = {**body, "source_patch_group_id": str(pgid)}
+        seen: dict[str, Any] = {}
+        if (
+            size > 11
+        ):  # keep the 201-member case cheap: assert the gate, stub the simulation
+            from app.domains.collab import commit_gate, queries
+
+            def _stub(*_a: Any, **kw: Any) -> Any:
+                seen.update(kw)
+                raise commit_gate.PatchValidationFailed(codes=("stub",))
+
+            monkeypatch.setattr(commit_gate, "preview_patch_group_with_impact", _stub)
+            queries.PatchGroupPreviewInput.model_validate(src)
+            with pytest.raises(ValueError, match="10"):
+                queries.PatchGroupPreviewInput.model_validate(body)
+        ok = _call(client, env, "owner", "post", path, src)
+        if size > 11:
+            assert ok.status_code == 422 and ok.json()["detail"]["codes"] == ["stub"]
+            assert seen["allow_same_goal"] is True
+            assert len(seen["exclude_patch_ids"]) == size
+        else:
+            assert ok.status_code == 200, ok.text
+        for bad in ({}, {"source_patch_group_id": str(u())}):
+            r = _call(client, env, "owner", "post", path, {**body, **bad})
+            assert r.status_code == 422, r.text
+    finally:
+        db.exec(CP.__table__.delete().where(CP.patch_group_id == pgid))  # type: ignore[attr-defined]
+        db.commit()
 
 
 def test_publish_plan_unknown_workload_self_fill_on_approval(
@@ -2561,7 +2643,7 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
     from app.domains.org.models import Department, Employee, EmploymentStatus
 
     oid, ow = env.oid, env.uid["owner"]
-    n_d, n_e, n_g = 4, 30, 6
+    n_d, n_e, n_g = 3, 12, 4
     d_ids, e_ids = [u() for _ in range(n_d)], [u() for _ in range(n_e)]
     g_ids, w_ids, c_ids, p_ids, cw_ids = ([u() for _ in range(n_g)] for _ in range(5))
 
@@ -2643,13 +2725,18 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
         from app.domains.collab import outputs as collab_outputs
 
         with _inv_goal_ctx(env, client, db) as (gid, wid, _, _, mk_patch, _):
-            op1 = _reuse_op(u(), env.eid["emp_b3"], wid, 10)
-            pid_diff = UUID(mk_patch([op1]))
-            p_b3 = Principal(
+            op2 = [
+                _reuse_op(u(), env.eid["emp_b3"], wid, 5),
+                _reuse_op(u(), env.eid["emp_b2"], wid, 5),
+            ]
+            pid2 = mk_patch(op2)
+            # NERE-2756: one two-approver patch serves both the differential (b2's final,
+            # committing approval) and the idempotency replay.
+            p_b2 = Principal(
                 ActorKind.USER,
                 oid,
-                env.uid["emp_b3"],
-                env.eid["emp_b3"],
+                env.uid["emp_b2"],
+                env.eid["emp_b2"],
                 False,
                 frozenset(),
             )
@@ -2662,30 +2749,31 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
                         "load_world_graph",
                         lambda s, o, **kw: lwg(s, o, **{**kw, "employee_ids": None}),
                     )
+                db.expire_all()
                 sp = db.begin_nested()
                 try:
                     row = commit_gate.decide_patch(
-                        p_b3,
+                        p_b2,
                         db,
-                        pid_diff,
+                        UUID(pid2),
                         decision=cm.ApprovalDecision.APPROVED,
                         now=NOW,
                     )
                     db.flush()
                     cs = _q(
-                        db, cm.CollabCommitment, org_id=oid, source_patch_id=pid_diff
+                        db, cm.CollabCommitment, org_id=oid, source_patch_id=UUID(pid2)
                     )
                     cmts = sorted(
                         (c.employee_id, c.work_id, c.allocation_percent, c.status)
                         for c in cs
                     )
-                    ap = _q(db, cm.CollabPatchApproval, org_id=oid, patch_id=pid_diff)
+                    ap = _q(db, cm.CollabPatchApproval, org_id=oid, patch_id=UUID(pid2))
                     apprs = sorted(
                         (a.approver_user_id, a.approval_role, a.decision) for a in ap
                     )
                     auds = sorted(
                         e.action
-                        for e in _q(db, AuditEvent, org_id=oid, target_id=pid_diff)
+                        for e in _q(db, AuditEvent, org_id=oid, target_id=UUID(pid2))
                     )
                     return row.status, cmts, apprs, auds
                 finally:
@@ -2693,13 +2781,6 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
                     if force_full:
                         monkeypatch.undo()
 
-            assert _run_dec(False) == _run_dec(True)
-            _call(client, env, "mgr_b", "post", f"/patches/{pid_diff}/withdraw")
-            op2 = [
-                _reuse_op(u(), env.eid["emp_b3"], wid, 5),
-                _reuse_op(u(), env.eid["emp_b2"], wid, 5),
-            ]
-            pid2 = mk_patch(op2)
             wg_s: list[tuple[int, set[str], set[str]]] = []
             sn_p: list[set[UUID]] = []
             ppl_s: list[tuple[int, int]] = []
@@ -2738,16 +2819,22 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
                 wl_n += 1
                 return o_wl(*a, **kw)
 
-            monkeypatch.setattr(graph_store, "load_world_graph", _spy_wg)
-            monkeypatch.setattr(commit_gate, "_load_pending_snapshot", _spy_snap)
-            monkeypatch.setattr(collab_queries, "_people", _spy_ppl)
-            monkeypatch.setattr(collab_outputs, "get_workload_output", _spy_wl)
+            def _spy_on() -> None:
+                monkeypatch.setattr(graph_store, "load_world_graph", _spy_wg)
+                monkeypatch.setattr(commit_gate, "_load_pending_snapshot", _spy_snap)
+                monkeypatch.setattr(collab_queries, "_people", _spy_ppl)
+                monkeypatch.setattr(collab_outputs, "get_workload_output", _spy_wl)
+
+            _spy_on()
             dec = f"{env.url}/patches/{pid2}/decide"
             r_p = client.post(
                 dec, headers=env.h["emp_b3"], json={"decision": "approved"}
             )
             assert r_p.status_code == 200 and r_p.json()["status"] == "pending"
             pend_ppl = list(ppl_s)
+            monkeypatch.undo()
+            assert _run_dec(False) == _run_dec(True)
+            _spy_on()
             hdrs = {**env.h["emp_b2"], "Idempotency-Key": "nere2693-idem-1"}
             r1 = client.post(dec, headers=hdrs, json={"decision": "approved"})
             r2 = client.post(dec, headers=hdrs, json={"decision": "approved"})
@@ -2761,10 +2848,10 @@ def test_decide_idempotency_key_and_subgraph_differential_nere2693(
             assert (
                 wl_n == 0 and wg_s and sn_p and pend_ppl and len(ppl_s) > len(pend_ppl)
             )
-            assert all(ne < 20 and nu < 20 for ne, nu in ppl_s)
+            assert all(ne < n_e and nu < n_e for ne, nu in ppl_s)
             ws0, cs0 = {str(x) for x in w_ids[1:]}, {str(x) for x in c_ids[1:]}
             assert all(
-                n < 20 and not (ws & ws0) and not (cs & cs0) for n, ws, cs in wg_s
+                n < n_e and not (ws & ws0) and not (cs & cs0) for n, ws, cs in wg_s
             )
             assert all(not (ps & set(p_ids[1:])) for ps in sn_p)
             assert any(p_ids[0] in ps for ps in sn_p)  # overlapping hold is in scope

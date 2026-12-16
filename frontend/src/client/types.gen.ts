@@ -6641,6 +6641,10 @@ export type PatchGroupInput = {
    * Allow Elastic
    */
   allow_elastic?: boolean
+  /**
+   * Source Patch Group Id
+   */
+  source_patch_group_id?: string | null
 }
 
 /**
@@ -6718,6 +6722,26 @@ export type PatchGroupOut = {
    * Patches
    */
   patches: Array<PatchOut>
+}
+
+/**
+ * PatchGroupPreviewInput
+ *
+ * Preview request: a verified persisted group may exceed the ordinary member cap.
+ */
+export type PatchGroupPreviewInput = {
+  /**
+   * Members
+   */
+  members: Array<PatchGroupMemberInput>
+  /**
+   * Allow Elastic
+   */
+  allow_elastic?: boolean
+  /**
+   * Source Patch Group Id
+   */
+  source_patch_group_id?: string | null
 }
 
 /**
@@ -14014,7 +14038,7 @@ export type collabPreviewCollabPatchResponse =
   collabPreviewCollabPatchResponses[keyof collabPreviewCollabPatchResponses]
 
 export type collabPreviewCollabPatchGroupData = {
-  body: PatchGroupInput
+  body: PatchGroupPreviewInput
   path: {
     /**
      * Org Id

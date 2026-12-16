@@ -534,6 +534,7 @@ EN: dict[str, str] = {
     "必须且只能提供已有计划或新建计划草稿": "Exactly one of an existing plan or a new plan draft must be provided",
     "一起调整至少需要 2 个项目": "Coordinated updates require at least 2 projects",
     "一起调整内不能重复包含同一项目计划": "Coordinated updates cannot target the same plan more than once",
+    "一起调整最多包含 10 个项目计划": "Coordinated updates can include at most 10 project plans",
     "未找到该协作调整方案": "Collaboration update plan not found",
     "必须且只能提供已有计划、新建计划草稿或一起调整的成员列表": "Exactly one of an existing plan, a new plan draft, or coordinated member list must be provided",
     "一起调整模式请在各成员内提供 ops": "Provide ops inside each member for coordinated updates",

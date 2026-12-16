@@ -238,6 +238,12 @@ export function ScheduleOverview({
 
   const workloadStart = useMemo(() => localIsoDate(-7), [])
   const workloadEnd = useMemo(() => localIsoDate(56), [])
+  // The server builds department summaries for the Monday of the window's first week.
+  const workloadWeek = useMemo(() => {
+    const d = new Date(`${workloadStart}T00:00:00Z`)
+    d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7))
+    return d.toISOString().slice(0, 10)
+  }, [workloadStart])
   const workloadQ = useQuery({
     queryKey: [
       "collab",
@@ -492,6 +498,7 @@ export function ScheduleOverview({
               ops: p.ops ?? [],
             })),
             allowElastic: g.some((p) => p.allow_elastic),
+            sourcePatchGroupId: gid,
             fromIds: proposalFromIds(g),
           }
         : null
@@ -543,6 +550,7 @@ export function ScheduleOverview({
     const search = {
       tab: "workload",
       borrowFrom: departmentId,
+      borrowWeek: workloadWeek,
       draft: draftCardId || undefined,
     }
     onNavigateCommandCenter({
