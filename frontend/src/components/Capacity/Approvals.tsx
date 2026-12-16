@@ -3,6 +3,16 @@ import { ChevronDown } from "lucide-react"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { CapacityService, type WorkloadRequestPublic } from "@/client"
+import {
+  approveHardLock,
+  canConfirmApprove,
+  isBlankReason,
+} from "@/components/Reviews/approvalGates"
+import {
+  ConfirmApproveCheck,
+  RejectPrivacyNote,
+} from "@/components/Reviews/GateControls"
+import { LoadImpactBar } from "@/components/Reviews/LoadImpactBar"
 import { SetupError } from "@/components/Setup/SetupError"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
@@ -47,6 +57,8 @@ function WorkloadDecision({
   const { t } = useTranslation()
   const client = useQueryClient()
   const [note, setNote] = useState("")
+  const [confirmed, setConfirmed] = useState(false)
+  const lock = approveHardLock([{ after_percent: request.requested_percent }])
   const decide = useMutation({
     mutationFn: (approve: boolean) =>
       CapacityService.decideWorkloadRequest({
@@ -88,13 +100,24 @@ function WorkloadDecision({
         className="space-y-3 border-surface-border border-t p-3"
       >
         {request.on_behalf_of_name && (
-          <p className="text-sm text-muted-foreground">
-            {t("capacity.approvals.delegatedNote", {
-              name: request.on_behalf_of_name,
-            })}
-          </p>
+          <>
+            <p
+              data-testid="acting-for-badge"
+              className="inline-block rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-xs text-amber-800 dark:text-amber-200"
+            >
+              {t("reviews.gate.actingBanner", {
+                name: request.on_behalf_of_name,
+              })}
+            </p>
+            <p className="text-sm text-muted-foreground">
+              {t("capacity.approvals.delegatedNote", {
+                name: request.on_behalf_of_name,
+              })}
+            </p>
+          </>
         )}
         <p className="whitespace-pre-wrap break-words">{request.reason}</p>
+        <LoadImpactBar after={request.requested_percent} />
         <Label htmlFor={`decision-${request.id}`}>
           {t("capacity.approvals.decisionLabel")}
         </Label>
@@ -106,16 +129,27 @@ function WorkloadDecision({
           disabled={decide.isPending}
           onChange={(event) => setNote(event.target.value)}
         />
+        <RejectPrivacyNote />
+        <ConfirmApproveCheck
+          checked={confirmed}
+          onChange={setConfirmed}
+          revocable
+        />
+        {lock && (
+          <p role="alert" className="text-xs text-destructive">
+            {t("reviews.gate.lockOverCap")}
+          </p>
+        )}
         <div className="flex gap-2">
           <Button
-            disabled={decide.isPending}
+            disabled={decide.isPending || !canConfirmApprove(confirmed, lock)}
             onClick={() => decide.mutate(true)}
           >
             {t("capacity.approvals.approve")}
           </Button>
           <Button
             variant="outline"
-            disabled={decide.isPending || !note.trim()}
+            disabled={decide.isPending || isBlankReason(note)}
             onClick={() => decide.mutate(false)}
           >
             {t("capacity.approvals.return")}

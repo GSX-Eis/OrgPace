@@ -60,8 +60,6 @@
   "withdrawBtn": "Withdraw",
   "confirmRejectBtn": "Confirm Rejection",
   "rejectReasonLabel": "Reason for rejection (optional)",
-  "rejectPrivacyNotice": "Your reason is visible only to you and will never be added to your profile or used for evaluation.",
-  "rejectManagerNotice": "Your decline note is visible to plan and proposal participants and will not be added to any capability profile.",
   "rejectManagerReasonLabel": "Reason for rejection (optional)",
   "myRejectionReason": "My rejection reason: {{reason}}",
   "otherRejectionReason": "Rejection note: {{reason}}",

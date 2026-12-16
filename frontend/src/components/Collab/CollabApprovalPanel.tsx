@@ -22,6 +22,15 @@ import {
   formatPlanDateRange,
 } from "@/components/PlanCanvas/planCanvasHelpers"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
+import {
+  approveHardLock,
+  canConfirmApprove,
+  isBlankReason,
+} from "@/components/Reviews/approvalGates"
+import {
+  ConfirmApproveCheck,
+  RejectPrivacyNote,
+} from "@/components/Reviews/GateControls"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import useAuth from "@/hooks/useAuth"
@@ -44,8 +53,6 @@ const card =
   "space-y-2 rounded-lg border border-surface-border bg-background p-3"
 const area = "block min-h-16 w-full rounded-md border bg-background p-2 text-sm"
 const rej = "space-y-2 rounded-md border border-surface-border bg-muted/30 p-3"
-const note =
-  "rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-800 dark:text-emerald-200"
 const box = "space-y-1 rounded-md border px-2.5 py-2 text-xs"
 const dangerBox = `${box} border-destructive/40 bg-destructive/5`
 const subtleBox = `${box} border-surface-border/70 bg-muted/20`
@@ -386,6 +393,7 @@ export function CollabApprovalPanel({
   const { roles } = useOrg()
   const [rejId, setRejId] = useState<string | null>(null)
   const [reason, setReason] = useState("")
+  const [ack, setAck] = useState<Record<string, boolean>>({})
   const [, rerender] = useState(0)
   useEffect(() => {
     subscribers.add(rerender)
@@ -598,6 +606,7 @@ export function CollabApprovalPanel({
         })),
     ]
     const impacts = p.load_impact ?? []
+    const hardLock = approveHardLock(impacts, p.displaced_projects)
     const overKey = overCapacityKey(
       impacts,
       Boolean(p.fail_reason?.split(",").includes("over_capacity")),
@@ -883,6 +892,23 @@ export function CollabApprovalPanel({
             <p className={muted}>{t("collabApproval.submittingEta")}</p>
           </div>
         )}
+        {canAct && (
+          <div className="space-y-1">
+            <ConfirmApproveCheck
+              checked={Boolean(ack[p.id])}
+              onChange={(v) => setAck((a) => ({ ...a, [p.id]: v }))}
+            />
+            {hardLock && (
+              <p role="alert" className="text-xs text-destructive">
+                {t(
+                  hardLock === "overCap"
+                    ? "reviews.gate.lockOverCap"
+                    : "reviews.gate.lockGoalOwner",
+                )}
+              </p>
+            )}
+          </div>
+        )}
         {(canAct || canW) && (
           <div className="flex flex-wrap gap-2">
             {canAct &&
@@ -894,7 +920,7 @@ export function CollabApprovalPanel({
                 ),
                 () => act("approved"),
                 undefined,
-                decP,
+                decP || !canConfirmApprove(Boolean(ack[p.id]), hardLock),
               )}
             {canAct &&
               b(
@@ -921,16 +947,10 @@ export function CollabApprovalPanel({
             className={rej}
             onSubmit={(e) => {
               e.preventDefault()
-              act("rejected", reason.trim() || null)
+              if (!isBlankReason(reason)) act("rejected", reason.trim())
             }}
           >
-            <p role="note" className={isSelf ? note : muted}>
-              {t(
-                isSelf
-                  ? "collab.rejectPrivacyNotice"
-                  : "collab.rejectManagerNotice",
-              )}
-            </p>
+            <RejectPrivacyNote />
             <label className="block space-y-1 text-xs">
               <span>
                 {t(
@@ -940,6 +960,7 @@ export function CollabApprovalPanel({
                 )}
               </span>
               <textarea
+                required
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
                 maxLength={500}
@@ -951,7 +972,7 @@ export function CollabApprovalPanel({
                 t("collab.confirmRejectBtn"),
                 undefined,
                 "destructive",
-                decP,
+                decP || isBlankReason(reason),
                 "submit",
               )}
               {b(t("common.actions.cancel"), () => setRejId(null), "ghost")}

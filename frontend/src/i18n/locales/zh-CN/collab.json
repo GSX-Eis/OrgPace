@@ -60,8 +60,6 @@
   "withdrawBtn": "撤回",
   "confirmRejectBtn": "确认拒绝",
   "rejectReasonLabel": "拒绝理由（选填）",
-  "rejectPrivacyNotice": "拒绝理由仅本人可见，不会写入画像或用于考核",
-  "rejectManagerNotice": "拒绝说明将对计划及提议相关方可见，不会写入员工个人能力画像。",
   "rejectManagerReasonLabel": "拒绝说明（选填）",
   "myRejectionReason": "我的拒绝理由：{{reason}}",
   "otherRejectionReason": "拒绝说明：{{reason}}",
