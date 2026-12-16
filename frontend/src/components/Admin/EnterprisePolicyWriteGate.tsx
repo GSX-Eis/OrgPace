@@ -63,12 +63,19 @@ export function isPolicyWriteBlocked(
   return disabled || !dirty || !confirmed || !impactReady
 }
 
+/** `paused` is an offline refresh that cannot run: the cached numbers are stale, not current. */
 export function isImpactReady(impact: {
   data?: PolicyImpactPublic
   isError: boolean
   isFetching: boolean
+  fetchStatus: "fetching" | "paused" | "idle"
 }): boolean {
-  return Boolean(impact.data) && !impact.isError && !impact.isFetching
+  return (
+    Boolean(impact.data) &&
+    !impact.isError &&
+    !impact.isFetching &&
+    impact.fetchStatus !== "paused"
+  )
 }
 
 export function impactSignature(data?: PolicyImpactPublic): string {
@@ -147,7 +154,8 @@ export function EnterprisePolicyWriteGate<T>({
   const id = useId()
   if (!gate.changes) return null
   const failed = gate.impact.isError
-  const d = failed ? undefined : gate.impact.data
+  const paused = gate.impact.fetchStatus === "paused"
+  const d = failed || paused ? undefined : gate.impact.data
   const diffs = rows.filter(([, a, b]) => a !== b)
   const pills = d
     ? [

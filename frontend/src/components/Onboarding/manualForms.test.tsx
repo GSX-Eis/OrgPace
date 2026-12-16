@@ -1,11 +1,11 @@
-import { equal } from "node:assert/strict"
+import { deepEqual, equal } from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import path from "node:path"
 import { afterEach, describe, test } from "node:test"
 import i18n, { setLocale } from "@/i18n"
 import {
   type GovernanceDraft,
-  isGovernancePolicyChanged,
+  governanceWrites,
   isValidCapacityCap,
   isValidOwnerReviewDays,
   requiresCollabRiskConfirmation,
@@ -70,17 +70,22 @@ describe("Onboarding manual fallback forms", () => {
       feishuAppSecret: "",
       feishuRiskAck: false,
     } as const
-    for (const [patch, expected] of [
-      [{}, false],
-      [{ timezone: "Asia/Tokyo" }, false],
-      [{ capacityCap: "80" }, true], // NERE-2742 CB5: 70 -> 80 needs the gate
-      [{ requireManager: false }, true],
-      [{ ownerReviewDays: "7" }, true],
-      [{ capacityEnabled: false }, true],
-      [{ visibilityMode: "open" }, true],
-      [{ approvalMode: "direct_consent" }, true],
+    const none = { policy: false, capacity: false, collab: false }
+    for (const [patch, version, expected] of [
+      [{}, 1, none],
+      [{ timezone: "Asia/Tokyo" }, 1, none],
+      [{}, 0, { ...none, policy: true }], // NERE-2760 CB5: first save initialises the policy
+      [{ capacityCap: "80" }, 1, { ...none, capacity: true }],
+      [{ requireManager: false }, 1, { ...none, policy: true }],
+      [{ ownerReviewDays: "7" }, 1, { ...none, policy: true }],
+      [{ capacityEnabled: false }, 1, { ...none, capacity: true }],
+      [{ visibilityMode: "open" }, 1, { ...none, collab: true }],
+      [{ approvalMode: "direct_consent" }, 1, { ...none, collab: true }],
     ] as const)
-      equal(isGovernancePolicyChanged({ ...same, ...patch }, server), expected)
+      deepEqual(
+        governanceWrites({ ...same, ...patch }, server, version),
+        expected,
+      )
     for (const [v, a, exp] of [
       ["department_scoped", "manager_routed", false],
       ["open", "manager_routed", true],
@@ -368,6 +373,38 @@ const hook = (key) => { si = 0; return usePolicyGate("o1", { changes: true, key 
 states = [];
 hook("a:1").setConfirmed(true);
 deepEqual([hook("a:1").confirmed, hook("b:1").confirmed, hook("a:1").confirmed], [true, false, false]);
+// NERE-2760 CB5: the gate and the writes cover exactly the rules this save edits.
+const submitBtn = () => find(render(ManualGovernanceForm), (e) => e.props?.type === "submit");
+const gateOn = () => Boolean(find(render(ManualGovernanceForm), (e) => e.type === Gate).props.gate.changes);
+const kinds = () => calls.map((c) => c[0]);
+govData.policy.current.version = 1;
+states = []; calls = [];
+find(render(ManualGovernanceForm), (e) => e.props?.id === "t-tz").props.onValueChange("Asia/Tokyo");
+deepEqual([gateOn(), submitBtn().props.disabled], [false, false]);
+sub(ManualGovernanceForm);
+await tick();
+deepEqual(calls, [["tz", "Asia/Tokyo"]]);
+states = []; calls = [];
+setVal(render(ManualGovernanceForm), "t-cap", "80");
+deepEqual([gateOn(), submitBtn().props.disabled], [true, true]);
+sub(ManualGovernanceForm);
+await tick();
+equal(calls.length, 0);
+gateBox().props.onChange({ target: { checked: true } });
+sub(ManualGovernanceForm);
+await tick();
+deepEqual(calls, [["tz", "Asia/Shanghai"], ["cap", 80]]);
+govData.policy.current.version = 0;
+states = []; calls = [];
+deepEqual([gateOn(), submitBtn().props.disabled], [true, true]);
+sub(ManualGovernanceForm);
+await tick();
+equal(calls.length, 0);
+gateBox().props.onChange({ target: { checked: true } });
+sub(ManualGovernanceForm);
+await tick();
+deepEqual(kinds(), ["policy", "tz"]);
+govData.policy.current.version = 1;
 process.exit(0);
 `
     const res = spawnSync(process.execPath, ["-e", script], {
