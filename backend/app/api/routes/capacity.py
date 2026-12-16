@@ -33,6 +33,7 @@ _LEGACY_ROUTE_ORDER = (
     "request_workload_change",
     "list_workload_requests",
     "decide_workload_request",
+    "preview_workload_request",
 )
 _ROUTE_RANK = {name: idx for idx, name in enumerate(_LEGACY_ROUTE_ORDER)}
 

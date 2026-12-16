@@ -233,6 +233,9 @@ import type {
   capacityPreviewCapacityCarryOverRevertData,
   capacityPreviewCapacityCarryOverRevertErrors,
   capacityPreviewCapacityCarryOverRevertResponses,
+  capacityPreviewWorkloadRequestData,
+  capacityPreviewWorkloadRequestErrors,
+  capacityPreviewWorkloadRequestResponses,
   capacityPutCapacitySettingsData,
   capacityPutCapacitySettingsErrors,
   capacityPutCapacitySettingsResponses,
@@ -1242,6 +1245,24 @@ export class CapacityService {
         "Content-Type": "application/json",
         ...options.headers,
       },
+    })
+  }
+
+  /**
+   * Preview Workload Request
+   */
+  public static previewWorkloadRequest<ThrowOnError extends boolean = true>(
+    options: Options<capacityPreviewWorkloadRequestData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      capacityPreviewWorkloadRequestResponses,
+      capacityPreviewWorkloadRequestErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/capacity/workload-requests/{request_id}/preview",
+      ...options,
     })
   }
 }

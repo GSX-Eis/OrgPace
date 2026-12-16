@@ -157,6 +157,22 @@ class WorkloadRequestPublic(BaseModel):
     decided_at: datetime | None
 
 
+class WorkloadRequestPreviewWeek(BaseModel):
+    week_start: date
+    other_percent: int | None
+    platform_percent: int
+
+
+class WorkloadRequestPreview(BaseModel):
+    """Per-week base load of one requester, scoped to the weeks the request covers."""
+
+    request_id: UUID
+    employee_id: UUID
+    start_week: date
+    end_week: date
+    weeks: list[WorkloadRequestPreviewWeek]
+
+
 class WorkloadAssignmentSegment(BaseModel):
     id: UUID
     demand_id: UUID

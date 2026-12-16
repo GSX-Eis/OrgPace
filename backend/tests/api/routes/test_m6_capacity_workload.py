@@ -124,6 +124,7 @@ def test_default_disabled_and_settings_permissions(
         ),
         ("get", "/workload-requests", None),
         ("post", f"/workload-requests/{uuid4()}/decision", {"approve": True}),
+        ("get", f"/workload-requests/{uuid4()}/preview", None),
     ]
     for method, path, body in calls:
         response = client.request(
@@ -724,6 +725,85 @@ def test_delegation_expiry_and_inactive_employee(
         ).status_code
         == 404
     )
+
+
+@pytest.mark.parametrize("span", [1, 10, None])  # None: legacy request without weeks
+def test_workload_request_preview_follows_decision_authority_nere2792(
+    capacity: tuple, db: Session, client: TestClient, span: int | None
+) -> None:
+    url, employees, auth = capacity
+    enable(client, capacity)
+    subject, delegate_employee = employees["E02"], employees["E05"]
+    first = date.fromisoformat(week_body(subject.id, 0)["start_week"])
+    count = span or 1
+    last = first + timedelta(weeks=count - 1)
+    created = client.post(
+        f"{url}/capacity/workloads/me/requests",
+        headers=auth["employee"],
+        json={
+            "start_week": first.isoformat(),
+            "end_week": last.isoformat(),
+            "requested_percent": 70,
+            "reason": "合成原因",
+        },
+    )
+    assert created.status_code == 200, created.text
+    request_id = created.json()["id"]
+    if span is None:
+        row = db.get(CapacityWorkloadRequest, UUID(request_id))
+        assert row is not None
+        row.start_week = row.end_week = None
+        db.add(row)
+        db.commit()
+    assert (
+        client.put(
+            f"{url}/capacity/weeks",
+            headers=auth["manager"],
+            json=week_body(subject.id, 30),
+        ).status_code
+        == 200
+    )
+    preview = f"{url}/capacity/workload-requests/{request_id}/preview"
+    delegate = headers(db, delegate_employee)
+    assert client.get(preview, headers=delegate).status_code == 404  # no authority yet
+    line = ReportingLine(
+        org_id=employees["E01"].org_id,
+        employee_id=employees["E01"].id,
+        manager_employee_id=delegate_employee.id,
+    )
+    db.add(line)
+    db.commit()
+    response = client.get(preview, headers=delegate)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body == {
+        "request_id": request_id,
+        "employee_id": str(subject.id),
+        "start_week": first.isoformat(),
+        "end_week": last.isoformat(),
+        "weeks": [
+            {
+                "week_start": (first + timedelta(weeks=i)).isoformat(),
+                "other_percent": 30 if i == 0 else None,
+                "platform_percent": 0,
+            }
+            for i in range(count)
+        ],
+    }
+    # The delegate may review this request but never opens the team matrix.
+    assert client.get(f"{url}/capacity/workloads", headers=delegate).status_code == 403
+    for actor, target in [
+        (auth["employee"], preview),  # the requester is never their own reviewer
+        (auth["foreign"], preview),
+        (delegate, f"{url}/capacity/workload-requests/{uuid4()}/preview"),
+    ]:
+        assert client.get(target, headers=actor).status_code == 404
+    line.valid_to = utc_now()
+    db.add(line)
+    db.commit()
+    assert (
+        client.get(preview, headers=delegate).status_code == 404
+    )  # delegation expired
 
 
 def test_tools_use_shared_services() -> None:

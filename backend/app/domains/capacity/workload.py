@@ -34,6 +34,9 @@ from app.domains.capacity.workload_requests import (
     list_workload_requests as list_workload_requests,
 )
 from app.domains.capacity.workload_requests import (
+    preview_workload_request as preview_workload_request,
+)
+from app.domains.capacity.workload_requests import (
     request_workload_change as request_workload_change,
 )
 from app.domains.capacity.workload_requests import (
@@ -99,6 +102,7 @@ __all__ = [
     "notify_employee",
     "preview_carry_over",
     "preview_carry_over_revert",
+    "preview_workload_request",
     "register_unavailability",
     "request_workload_change",
     "revert_carry_over",
