@@ -219,11 +219,14 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
     )
     await row.click()
     const application = page.getByRole("article", { name: "员工的调整申请" })
-    if (percent === "85")
+    if (percent === "85") {
+      await application
+        .getByRole("checkbox", { name: "我已核对影响预览，确认批准" })
+        .check()
       await application
         .getByRole("button", { name: "同意", exact: true })
         .click()
-    else {
+    } else {
       await expect(
         application.getByRole("button", { name: "退回", exact: true }),
       ).toBeDisabled()
@@ -609,4 +612,251 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
   await expect(
     page.getByRole("heading", { name: "合成员工", exact: true }),
   ).toBeVisible()
+})
+
+test("汇报线代理没有团队负荷矩阵权限，也能核对授权周次预览并在网页审批", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(120000)
+  const password = "synthetic-capacity-password-2026"
+  const post = async (url: string, data: object, token?: string) => {
+    const response = await request.post(url, {
+      data,
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+    expect(response.ok(), await response.text()).toBeTruthy()
+    return response.json()
+  }
+  const mail = (code: string) => `${code}-${crypto.randomUUID()}@example.com`
+  const setup = await post("/api/v1/private/setup-tokens", {
+    purpose: "new_org",
+  })
+  const admin = await post("/api/v1/setup/initialize", {
+    token: setup.token,
+    org_name: "合成代理审批企业",
+    admin_username: mail("delegate-admin"),
+    admin_password: password,
+  })
+  const base = `/api/v1/orgs/${admin.org_id}`
+  const headers = { Authorization: `Bearer ${admin.access_token}` }
+  const roster = await request.post(`${base}/roster/imports`, {
+    headers,
+    multipart: {
+      file: {
+        name: "roster.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from(
+          `工号,姓名,部门,上级工号,邮箱\nD,合成上级,研发,,${mail("d")}\nM,合成经理,研发,D,${mail("m")}\nE,合成员工,研发,M,${mail("e")}\n`,
+        ),
+      },
+    },
+  })
+  expect(roster.ok(), await roster.text()).toBeTruthy()
+  const preview = await roster.json()
+  await post(
+    `${base}/roster/imports/${preview.id}/apply`,
+    { base_revision: preview.base_revision },
+    admin.access_token,
+  )
+  expect(
+    (await request.post(`${base}/accounts/issue`, { headers, data: {} })).ok(),
+  ).toBeTruthy()
+  const accounts: EmployeeAccount[] = (
+    await (await request.get(`${base}/accounts`, { headers })).json()
+  ).data
+  const [delegate, manager, employee] = ["D", "M", "E"].map(
+    (code) => accounts.find((row) => row.employee_code === code)!,
+  )
+  // Only the direct manager holds a department role; the delegate has none.
+  await post(
+    `${base}/role-grants`,
+    {
+      user_id: manager.account!.user_id,
+      role: "dept_manager",
+      department_id: manager.department!.id,
+    },
+    admin.access_token,
+  )
+  expect(
+    (
+      await request.put(`${base}/capacity-settings`, {
+        headers,
+        data: { enabled: true },
+      })
+    ).ok(),
+  ).toBeTruthy()
+  const tokens = new Map<string, string>()
+  for (const account of [delegate, manager, employee]) {
+    const reset = await post(
+      `${base}/accounts/${account.account!.user_id}/reset-password`,
+      {},
+      admin.access_token,
+    )
+    const login = await request.post("/api/v1/login/access-token", {
+      form: { username: reset.username, password: reset.initial_password },
+    })
+    const changed = await request.patch("/api/v1/users/me/password", {
+      headers: { Authorization: `Bearer ${(await login.json()).access_token}` },
+      data: {
+        current_password: reset.initial_password,
+        new_password: password,
+      },
+    })
+    expect(changed.ok(), await changed.text()).toBeTruthy()
+    tokens.set(account.employee_code!, (await changed.json()).access_token)
+  }
+  const mine = await (
+    await request.get(`${base}/capacity/workloads/me`, {
+      headers: { Authorization: `Bearer ${tokens.get("E")}` },
+    })
+  ).json()
+  const week = mine.weeks[1].week_start as string
+  // A real 10% platform commitment on that week: the manager's published work
+  // item, consented by the employee, so the preview must carry it.
+  const asManager = { Authorization: `Bearer ${tokens.get("M")}` }
+  const collab = async (
+    method: string,
+    path: string,
+    data: object,
+    h = asManager,
+  ) => {
+    const response = await request.fetch(`${base}${path}`, {
+      method,
+      headers: h,
+      data,
+    })
+    expect(
+      response.ok(),
+      `${method} ${path}: ${await response.text()}`,
+    ).toBeTruthy()
+    return response.json()
+  }
+  await collab(
+    "PUT",
+    "/collab/settings",
+    { visibility_mode: "open", approval_mode: "direct_consent" },
+    headers,
+  )
+  await collab("PUT", "/capacity/weeks", {
+    items: [{ employee_id: employee.id, other_percent: 0 }],
+    start_week: week,
+    end_week: week,
+  })
+  const weekEnd = new Date(Date.parse(`${week}T00:00:00Z`) + 4 * 86_400_000)
+    .toISOString()
+    .slice(0, 10)
+  const stageId = crypto.randomUUID()
+  const goal = await collab("POST", "/collab/goals", {
+    title: "合成代理核对项目",
+    description: "",
+    target_start: week,
+    target_end: weekEnd,
+    priority: 0,
+    context_department_id: null,
+    origin: "web",
+  })
+  const drafted = await collab("PATCH", `/collab/goals/${goal.id}`, {
+    expected_revision: goal.revision,
+    upsert_stages: [
+      {
+        id: stageId,
+        title: "合成阶段",
+        window_start: week,
+        window_end: weekEnd,
+        sort_order: 0,
+      },
+    ],
+    upsert_works: [
+      {
+        id: crypto.randomUUID(),
+        parent_work_id: stageId,
+        title: "合成工作项",
+        window_start: week,
+        window_end: weekEnd,
+        work_kind: "execution",
+        allocation_percent: 10,
+        draft_spec: { candidate_id: employee.id },
+      },
+    ],
+  })
+  await collab("POST", `/collab/goals/${goal.id}/publish`, {
+    rejection_mode: "vacate_one",
+    allow_elastic: true,
+    elastic_reason: "合成核对",
+    expected_revision: drafted.revision,
+  })
+  const asEmployee = { Authorization: `Bearer ${tokens.get("E")}` }
+  const inbox = await (
+    await request.get(`${base}/me/inbox`, { headers: asEmployee })
+  ).json()
+  for (const { target_id } of inbox.data as { target_id: string | null }[])
+    if (target_id)
+      await request.fetch(`${base}/collab/patches/${target_id}/decide`, {
+        method: "POST",
+        headers: asEmployee,
+        data: { decision: "approved", allow_elastic: true },
+      })
+  const requested = await post(
+    `${base}/capacity/workloads/me/requests`,
+    {
+      requested_percent: 70,
+      reason: "合成代理核对",
+      start_week: week,
+      end_week: week,
+    },
+    tokens.get("E"),
+  )
+  const asDelegate = { Authorization: `Bearer ${tokens.get("D")}` }
+  const shown = await (
+    await request.get(
+      `${base}/capacity/workload-requests/${requested.id}/preview`,
+      { headers: asDelegate },
+    )
+  ).json()
+  expect(shown.weeks).toEqual([
+    { week_start: week, other_percent: 0, platform_percent: 10 },
+  ])
+  // The delegate may review the request but never read the team matrix.
+  expect(
+    (
+      await request.get(`${base}/capacity/workloads`, {
+        headers: { Authorization: `Bearer ${tokens.get("D")}` },
+      })
+    ).status(),
+  ).toBe(403)
+  await page.goto("/login")
+  await page.evaluate(
+    ({ token, orgId }) => {
+      localStorage.setItem("access_token", token)
+      localStorage.setItem("current_org_id", orgId)
+    },
+    { token: tokens.get("D")!, orgId: admin.org_id },
+  )
+  await page.goto("/reviews?type=workload")
+  await page.locator("summary").filter({ hasText: "申请 70%" }).click()
+  const application = page.getByRole("article", { name: "员工的调整申请" })
+  await expect(application.getByTestId("acting-for-badge")).toBeVisible()
+  // Real platform load 10% + requested 70% = 80% after approval.
+  await expect(application.getByTestId("load-impact-bar")).toContainText(
+    "10% → 80%",
+  )
+  const approve = application.getByRole("button", {
+    name: "同意",
+    exact: true,
+  })
+  await expect(approve).toBeDisabled()
+  await application
+    .getByRole("checkbox", { name: "我已核对影响预览，确认批准" })
+    .check()
+  await expect(approve).toBeEnabled()
+  await approve.click()
+  await expect(application).toHaveCount(0)
+  const after = await (
+    await request.get(`${base}/capacity/workloads/me`, {
+      headers: { Authorization: `Bearer ${tokens.get("E")}` },
+    })
+  ).json()
+  expect(after.weeks[1].other_percent).toBe(70)
+  expect(after.weeks[1].platform_percent).toBe(10)
 })

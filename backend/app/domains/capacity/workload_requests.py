@@ -34,6 +34,8 @@ from app.domains.capacity.schemas import (
     WorkloadDecisionInput,
     WorkloadRequestInput,
     WorkloadRequestList,
+    WorkloadRequestPreview,
+    WorkloadRequestPreviewWeek,
     WorkloadRequestPublic,
 )
 from app.domains.capacity.settings import require_enabled
@@ -192,6 +194,51 @@ def list_workload_requests(
         if (reviewer := reviewers.get(row.employee_id)) is not None
     ]
     return WorkloadRequestList(data=data, count=len(data))
+
+
+def preview_workload_request(
+    principal: Principal, session: Session, request_id: UUID
+) -> WorkloadRequestPreview:
+    """Base load of the requester for every week the request covers.
+
+    Uses the same authority as the decision (reviewer or reporting-line
+    delegate), so it never widens the team load matrix visibility.
+    """
+    require_enabled(principal, session)
+    row = session.exec(
+        select(CapacityWorkloadRequest).where(
+            CapacityWorkloadRequest.org_id == principal.org_id,
+            CapacityWorkloadRequest.id == request_id,
+        )
+    ).one_or_none()
+    if row is None:
+        raise CapacityNotFound()
+    employee(principal, session, row.employee_id)
+    if can_review(session, principal, row.employee_id) is None:
+        raise CapacityNotFound()
+    start = row.start_week or calendar.this_week(session, principal.org_id)
+    end = max(row.end_week or start, start)
+    loaded = calendar.loads(
+        session,
+        principal.org_id,
+        [row.employee_id],
+        start,
+        (end - start).days // 7 + 1,
+    )[row.employee_id]
+    return WorkloadRequestPreview(
+        request_id=row.id,
+        employee_id=row.employee_id,
+        start_week=start,
+        end_week=end,
+        weeks=[
+            WorkloadRequestPreviewWeek(
+                week_start=w.week_start,
+                other_percent=w.other_percent,
+                platform_percent=w.platform_percent,
+            )
+            for w in loaded
+        ],
+    )
 
 
 def decide_workload_request(

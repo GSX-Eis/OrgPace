@@ -11841,6 +11841,52 @@ export type WorkloadRequestList = {
 }
 
 /**
+ * WorkloadRequestPreview
+ *
+ * Per-week base load of one requester, scoped to the weeks the request covers.
+ */
+export type WorkloadRequestPreview = {
+  /**
+   * Request Id
+   */
+  request_id: string
+  /**
+   * Employee Id
+   */
+  employee_id: string
+  /**
+   * Start Week
+   */
+  start_week: string
+  /**
+   * End Week
+   */
+  end_week: string
+  /**
+   * Weeks
+   */
+  weeks: Array<WorkloadRequestPreviewWeek>
+}
+
+/**
+ * WorkloadRequestPreviewWeek
+ */
+export type WorkloadRequestPreviewWeek = {
+  /**
+   * Week Start
+   */
+  week_start: string
+  /**
+   * Other Percent
+   */
+  other_percent: number | null
+  /**
+   * Platform Percent
+   */
+  platform_percent: number
+}
+
+/**
  * WorkloadRequestPublic
  */
 export type WorkloadRequestPublic = {
@@ -13206,6 +13252,42 @@ export type capacityDecideWorkloadRequestResponses = {
 
 export type capacityDecideWorkloadRequestResponse =
   capacityDecideWorkloadRequestResponses[keyof capacityDecideWorkloadRequestResponses]
+
+export type capacityPreviewWorkloadRequestData = {
+  body?: never
+  path: {
+    /**
+     * Request Id
+     */
+    request_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/capacity/workload-requests/{request_id}/preview"
+}
+
+export type capacityPreviewWorkloadRequestErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type capacityPreviewWorkloadRequestError =
+  capacityPreviewWorkloadRequestErrors[keyof capacityPreviewWorkloadRequestErrors]
+
+export type capacityPreviewWorkloadRequestResponses = {
+  /**
+   * Successful Response
+   */
+  200: WorkloadRequestPreview
+}
+
+export type capacityPreviewWorkloadRequestResponse =
+  capacityPreviewWorkloadRequestResponses[keyof capacityPreviewWorkloadRequestResponses]
 
 export type collabGetDispatchOverviewData = {
   body?: never
