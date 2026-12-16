@@ -122,6 +122,7 @@
     "proposerLabel": "Proposed by: {{name}}",
     "statusPending": "Pending approval",
     "statusPendingSelf": "Awaiting your confirmation",
+    "statusPendingNeutral": "Pending",
     "statusApproved": "Approved",
     "statusRejected": "Declined",
     "statusSuperseded": "Superseded",

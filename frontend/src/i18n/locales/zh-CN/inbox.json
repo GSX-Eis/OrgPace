@@ -122,6 +122,7 @@
     "proposerLabel": "发起人：{{name}}",
     "statusPending": "待审批",
     "statusPendingSelf": "待本人确认",
+    "statusPendingNeutral": "待处理",
     "statusApproved": "已同意",
     "statusRejected": "已拒绝",
     "statusSuperseded": "已失效",

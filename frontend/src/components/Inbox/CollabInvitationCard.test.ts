@@ -85,9 +85,20 @@ for (const [self, expected, other] of [[true, "待本人确认", "待审批"], [
   equal(pendingHtml.includes(expected), true, "NERE-2780 pending badge " + expected);
   equal(pendingHtml.includes(other), false, "NERE-2780 pending badge excludes " + other);
 }
-await i18n.changeLanguage("en");
-fiberMap.clear();
-equal(renderToStaticMarkup(renderCard()).includes("Pending approval"), true);
+const beforeReadOnly = invData;
+for (const [lang, ownerOk, readOnlyOk, readOnlyNo] of [["zh-CN", "待审批", "待处理", "待审批"], ["en", "Pending approval", "Pending</", "Pending approval"]]) {
+  await i18n.changeLanguage(lang);
+  invData = { ...beforeReadOnly, patch_status: "pending", my_decision: "approved", can_decide: false, is_self_consent: false, is_manager_approval: false };
+  fiberMap.clear();
+  const readOnlyHtml = renderToStaticMarkup(renderCard());
+  equal(readOnlyHtml.includes(readOnlyNo), false, "NERE-2780 read-only pending excludes " + readOnlyNo + " " + lang);
+  equal(readOnlyHtml.includes(readOnlyOk), true, "NERE-2780 read-only pending shows " + readOnlyOk + " " + lang);
+  invData = { ...beforeReadOnly, patch_status: "pending", can_decide: true, is_self_consent: false, is_manager_approval: false };
+  fiberMap.clear();
+  const ownerHtml = renderToStaticMarkup(renderCard());
+  equal(ownerHtml.includes(ownerOk), true, "NERE-2780 goal-owner pending shows " + ownerOk + " " + lang);
+}
+invData = beforeReadOnly;
 `
     const res = spawnSync(process.execPath, ["-e", script], {
       cwd: frontendDir,
