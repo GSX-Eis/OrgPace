@@ -105,19 +105,20 @@ export function ApprovalSummaryCards({
 const text = (v: string | null | undefined) => v?.trim() || null
 
 const LEVELS = ["needs_support", "routine", "independent_complex"] as const
-const PREVIEW_LINE = /^([\s\S]*)：(\S+) → (\S+)$/
 /**
- * The server writes `name：before → after` with dictionary level keys. Only a
- * whole built-in key in a level position is translated; names and custom keys stay.
+ * The server joins free-text names and level keys as `name：before → after`
+ * without escaping. Only a line with exactly one `：` and one ` → ` splits
+ * unambiguously; anything else, and any non built-in key, stays as written.
  */
 export function localizePreview(line: string) {
-  const m = PREVIEW_LINE.exec(line)
-  if (!m) return line
+  const parts = line.split("：")
+  const levels = parts.length === 2 ? parts[1].split(" → ") : []
+  if (levels.length !== 2) return line
   const level = (key: string) =>
     (LEVELS as readonly string[]).includes(key)
       ? labels.review_answer[key as (typeof LEVELS)[number]].label
       : key
-  return `${m[1]}：${level(m[2])} → ${level(m[3])}`
+  return `${parts[0]}：${level(levels[0])} → ${level(levels[1])}`
 }
 
 /** Title, subtitle, risk label and risk note shown for one row. Cross-department rows never name people. */

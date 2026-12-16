@@ -323,4 +323,9 @@ test("NERE-2805: preview preserves capability names and custom levels", async ()
     "System Design：— → routine-plus",
   )
   equal(localizePreview("no level here routine"), "no level here routine")
+  for (const ambiguous of [
+    "System Design：advanced：routine → needs_support",
+    "System Design：a → routine → needs_support",
+  ])
+    equal(localizePreview(ambiguous), ambiguous)
 })
