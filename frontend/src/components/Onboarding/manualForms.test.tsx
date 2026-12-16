@@ -1,11 +1,11 @@
-import { equal } from "node:assert/strict"
+import { deepEqual, equal } from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import path from "node:path"
 import { afterEach, describe, test } from "node:test"
 import i18n, { setLocale } from "@/i18n"
 import {
   type GovernanceDraft,
-  isGovernancePolicyChanged,
+  governanceWrites,
   isValidCapacityCap,
   isValidOwnerReviewDays,
   requiresCollabRiskConfirmation,
@@ -70,17 +70,22 @@ describe("Onboarding manual fallback forms", () => {
       feishuAppSecret: "",
       feishuRiskAck: false,
     } as const
-    for (const [patch, expected] of [
-      [{}, false],
-      [{ timezone: "Asia/Tokyo" }, false],
-      [{ capacityCap: "80" }, true], // NERE-2742 CB5: 70 -> 80 needs the gate
-      [{ requireManager: false }, true],
-      [{ ownerReviewDays: "7" }, true],
-      [{ capacityEnabled: false }, true],
-      [{ visibilityMode: "open" }, true],
-      [{ approvalMode: "direct_consent" }, true],
+    const none = { policy: false, capacity: false, collab: false }
+    for (const [patch, version, expected] of [
+      [{}, 1, none],
+      [{ timezone: "Asia/Tokyo" }, 1, none],
+      [{}, 0, { ...none, policy: true }], // NERE-2760 CB5: first save initialises the policy
+      [{ capacityCap: "80" }, 1, { ...none, capacity: true }],
+      [{ requireManager: false }, 1, { ...none, policy: true }],
+      [{ ownerReviewDays: "7" }, 1, { ...none, policy: true }],
+      [{ capacityEnabled: false }, 1, { ...none, capacity: true }],
+      [{ visibilityMode: "open" }, 1, { ...none, collab: true }],
+      [{ approvalMode: "direct_consent" }, 1, { ...none, collab: true }],
     ] as const)
-      equal(isGovernancePolicyChanged({ ...same, ...patch }, server), expected)
+      deepEqual(
+        governanceWrites({ ...same, ...patch }, server, version),
+        expected,
+      )
     for (const [v, a, exp] of [
       ["department_scoped", "manager_routed", false],
       ["open", "manager_routed", true],
@@ -320,11 +325,11 @@ gateBox().props.onChange({ target: { checked: true } });
 equal(saveDisabled(), false);
 g = sub(ManualGovernanceForm);
 await tick();
-deepEqual(calls.map((c) => c[0]), ["policy", "tz", "cap"]);
+deepEqual(calls.map((c) => c[0]), ["policy", "cap"]);
 equal(renderToStaticMarkup(render(ManualGovernanceForm)).includes(i18n.t("setup.onboarding.governance.stepLabels.policy")), true);
 g = sub(ManualGovernanceForm);
 await tick();
-deepEqual(calls.map((c) => c[0]), ["policy", "tz", "cap", "collab"]);
+deepEqual(calls.map((c) => c[0]), ["policy", "cap", "collab"]);
 equal(completed, 2);
 equal(changed, 3);
 // NERE-2742 gate-1 round 1 #1: a refreshed server value re-opens the gate even when the local draft is unchanged.
@@ -368,6 +373,101 @@ const hook = (key) => { si = 0; return usePolicyGate("o1", { changes: true, key 
 states = [];
 hook("a:1").setConfirmed(true);
 deepEqual([hook("a:1").confirmed, hook("b:1").confirmed, hook("a:1").confirmed], [true, false, false]);
+// NERE-2760 CB5: the gate and the writes cover exactly the rules this save edits.
+const submitBtn = () => find(render(ManualGovernanceForm), (e) => e.props?.type === "submit");
+const gateOn = () => Boolean(find(render(ManualGovernanceForm), (e) => e.type === Gate).props.gate.changes);
+const kinds = () => calls.map((c) => c[0]);
+govData.policy.current.version = 1;
+states = []; calls = [];
+find(render(ManualGovernanceForm), (e) => e.props?.id === "t-tz").props.onValueChange("Asia/Tokyo");
+deepEqual([gateOn(), submitBtn().props.disabled], [false, false]);
+sub(ManualGovernanceForm);
+await tick();
+deepEqual(calls, [["tz", "Asia/Tokyo"]]);
+states = []; calls = [];
+setVal(render(ManualGovernanceForm), "t-cap", "80");
+deepEqual([gateOn(), submitBtn().props.disabled], [true, true]);
+sub(ManualGovernanceForm);
+await tick();
+equal(calls.length, 0);
+gateBox().props.onChange({ target: { checked: true } });
+sub(ManualGovernanceForm);
+await tick();
+deepEqual(calls, [["cap", 80]]);
+govData.policy.current.version = 0;
+states = []; calls = [];
+deepEqual([gateOn(), submitBtn().props.disabled], [true, true]);
+sub(ManualGovernanceForm);
+await tick();
+equal(calls.length, 0);
+gateBox().props.onChange({ target: { checked: true } });
+sub(ManualGovernanceForm);
+await tick();
+deepEqual(kinds(), ["policy"]);
+// NERE-2760 gate-1 round 1 #3: the first save shows the approval rules it is about to initialise.
+states = []; calls = [];
+const initialMarkup = renderToStaticMarkup(Gate(find(render(ManualGovernanceForm), (e) => e.type === Gate).props));
+equal(initialMarkup.includes(i18n.t("admin.approvalPolicy.requireManagerLabel")), true);
+equal(initialMarkup.includes(i18n.t("admin.approvalPolicy.ownerReviewDaysLabel")), true);
+equal(saveDisabled(), true);
+govData.policy.current.version = 1;
+// NERE-2760 gate-1 round 1 #2: an unedited time zone is never written back; Feishu is checked and written only when edited.
+const feishuRow = govData.imSettings[0];
+states = []; calls = [];
+govData.timezone.timezone = "Europe/Paris";
+setVal(render(ManualGovernanceForm), "t-cap", "80");
+gateBox().props.onChange({ target: { checked: true } });
+sub(ManualGovernanceForm);
+await tick();
+deepEqual(calls, [["cap", 80]]);
+govData.timezone.timezone = "Asia/Shanghai";
+feishuRow.enabled = true; feishuRow.has_credentials = true;
+states = []; calls = [];
+find(render(ManualGovernanceForm), (e) => e.props?.id === "t-tz").props.onValueChange("Asia/Tokyo");
+equal(saveDisabled(), false);
+sub(ManualGovernanceForm);
+await tick();
+deepEqual(calls, [["tz", "Asia/Tokyo"]]);
+states = []; calls = [];
+setVal(render(ManualGovernanceForm), "t-feishuAppId", "cli_new");
+setVal(render(ManualGovernanceForm), "t-feishuAppSecret", "s");
+sub(ManualGovernanceForm);
+await tick();
+equal(calls.length, 0);
+feishuRow.enabled = false; feishuRow.has_credentials = false;
+// NERE-2760 gate-1 round 2: credentials typed under a Feishu toggle that was switched off again are hidden and never submitted.
+states = []; calls = [];
+const toggleFeishu = (on) => find(render(ManualGovernanceForm), (e) => e.props?.id === "t-fs").props.onChange(on);
+toggleFeishu(true);
+setVal(render(ManualGovernanceForm), "t-feishuAppId", "placeholder");
+toggleFeishu(false);
+find(render(ManualGovernanceForm), (e) => e.props?.id === "t-tz").props.onValueChange("Asia/Tokyo");
+sub(ManualGovernanceForm);
+await tick();
+deepEqual(kinds(), ["tz"]);
+// Disabling an enabled Feishu sends no hidden credential fields.
+feishuRow.enabled = true; feishuRow.has_credentials = true;
+states = []; calls = [];
+setVal(render(ManualGovernanceForm), "t-feishuAppId", "placeholder");
+toggleFeishu(false);
+sub(ManualGovernanceForm);
+await tick();
+deepEqual(calls, [["im", { enabled: false, email_auto_bind: true, credentials: {}, data_transfer_acknowledged: false }]]);
+feishuRow.enabled = false; feishuRow.has_credentials = false;
+// NERE-2760 gate-1 round 1 #1: a paused refresh voids the confirmation, so it is not revived once the refresh finishes with the same numbers.
+states = []; calls = [];
+setVal(render(ManualGovernanceForm), "t-cap", "80");
+const ready500 = { ...impactState, fetchStatus: "idle", data: { ...impactState.data, active_employees_count: 500 } };
+impactState = ready500;
+gateBox().props.onChange({ target: { checked: true } });
+equal(saveDisabled(), false);
+impactState = { ...ready500, fetchStatus: "paused" };
+equal(saveDisabled(), true);
+impactState = { ...ready500, fetchStatus: "fetching", isFetching: true };
+equal(saveDisabled(), true);
+impactState = { ...ready500, data: { ...ready500.data } };
+deepEqual([gateBox().props.checked, saveDisabled()], [false, true]);
+impactState = ready500;
 process.exit(0);
 `
     const res = spawnSync(process.execPath, ["-e", script], {

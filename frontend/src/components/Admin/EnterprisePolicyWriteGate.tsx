@@ -63,12 +63,19 @@ export function isPolicyWriteBlocked(
   return disabled || !dirty || !confirmed || !impactReady
 }
 
+/** `paused` is an offline refresh that cannot run: the cached numbers are stale, not current. */
 export function isImpactReady(impact: {
   data?: PolicyImpactPublic
   isError: boolean
   isFetching: boolean
+  fetchStatus: "fetching" | "paused" | "idle"
 }): boolean {
-  return Boolean(impact.data) && !impact.isError && !impact.isFetching
+  return (
+    Boolean(impact.data) &&
+    !impact.isError &&
+    !impact.isFetching &&
+    impact.fetchStatus !== "paused"
+  )
 }
 
 export function impactSignature(data?: PolicyImpactPublic): string {
@@ -107,9 +114,13 @@ export function usePolicyGate<T>(
     impactSignature(impact.data),
   ].join("|")
   const confirmed = acked === stamp
-  // Any observed change (or a failed refresh) voids the confirmation for good: a value
-  // that later returns to the confirmed one must be confirmed again.
-  if (acked !== null && (acked !== stamp || impact.isError)) setAcked(null)
+  // Any observed change, a failed refresh or an offline-paused refresh voids the confirmation
+  // for good: a value that later returns to the confirmed one must be confirmed again.
+  if (
+    acked !== null &&
+    (acked !== stamp || impact.isError || impact.fetchStatus === "paused")
+  )
+    setAcked(null)
   const rearm = useCallback(() => setEpoch((n) => n + 1), [])
   const setChanges = useCallback((next: T | null) => {
     setChangesState(next)
@@ -147,7 +158,8 @@ export function EnterprisePolicyWriteGate<T>({
   const id = useId()
   if (!gate.changes) return null
   const failed = gate.impact.isError
-  const d = failed ? undefined : gate.impact.data
+  const paused = gate.impact.fetchStatus === "paused"
+  const d = failed || paused ? undefined : gate.impact.data
   const diffs = rows.filter(([, a, b]) => a !== b)
   const pills = d
     ? [

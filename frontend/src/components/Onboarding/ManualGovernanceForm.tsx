@@ -67,16 +67,51 @@ const policyOf = (d: GovernanceDraft): GovernancePolicyBaseline => ({
   approvalMode: d.approvalMode,
 })
 
-export const isGovernancePolicyChanged = (
+/** Which enterprise rule writes one save performs. Untouched configured rules are never rewritten. */
+export type GovernanceWrites = {
+  policy: boolean
+  capacity: boolean
+  collab: boolean
+}
+
+/** The first save of a never-initialised approval policy (`version` 0) writes it even when unedited. */
+export const governanceWrites = (
   draft: GovernanceDraft,
   base: GovernancePolicyBaseline,
-) => JSON.stringify(policyOf(draft)) !== JSON.stringify(base)
+  policyVersion: number,
+): GovernanceWrites => {
+  const p = policyOf(draft)
+  return {
+    policy:
+      policyVersion === 0 ||
+      p.requireManager !== base.requireManager ||
+      p.ownerReviewDays !== base.ownerReviewDays,
+    capacity:
+      p.capacityEnabled !== base.capacityEnabled ||
+      p.capacityCap !== base.capacityCap,
+    collab:
+      p.visibilityMode !== base.visibilityMode ||
+      p.approvalMode !== base.approvalMode,
+  }
+}
+
+const NOT_SET = "—"
+
+const NO_WRITES: GovernanceWrites = {
+  policy: false,
+  capacity: false,
+  collab: false,
+}
+
+export const hasGovernanceWrites = (w: GovernanceWrites) =>
+  w.policy || w.capacity || w.collab
 
 /** Identifies one pending rule diff (draft values against the server values). */
 export const governancePolicyKey = (
   draft: GovernanceDraft,
   base: GovernancePolicyBaseline,
-) => JSON.stringify([policyOf(draft), base])
+  writes: GovernanceWrites,
+) => JSON.stringify([policyOf(draft), base, writes])
 
 const inRange = (raw: string | number, min: number, max: number) => {
   const s = String(raw).trim()
@@ -95,6 +130,7 @@ export const requiresCollabRiskConfirmation = (
 export function validateGovernanceDraft(
   draft: GovernanceDraft,
   hasExistingFeishuCreds: boolean,
+  checkFeishu = true,
 ) {
   if (!isValidOwnerReviewDays(draft.ownerReviewDays))
     return "errOwnerDays" as const
@@ -104,7 +140,7 @@ export function validateGovernanceDraft(
     !draft.collabRiskAck
   )
     return "errCollabRiskAck" as const
-  if (draft.feishuEnabled) {
+  if (checkFeishu && draft.feishuEnabled) {
     if (!draft.feishuRiskAck) return "errFeishuAck" as const
     const hasId = draft.feishuAppId.trim() !== ""
     const hasSecret = draft.feishuAppSecret.trim() !== ""
@@ -238,11 +274,20 @@ export function ManualGovernanceForm({
         approvalMode: d.collab.approval_mode ?? "manager_routed",
       }
     : null
+  const policyVersion = d?.policy.current.version ?? 0
+  const writes = baseline
+    ? governanceWrites(draft, baseline, policyVersion)
+    : null
+  // Settings outside the enterprise rules are written only when actually edited.
+  const timezoneChanged = draft.timezone !== d?.timezone.timezone
+  const feishuEdited =
+    draft.feishuEnabled !== (feishu?.enabled ?? false) ||
+    (draft.feishuEnabled &&
+      (draft.feishuAppId.trim() !== "" || draft.feishuAppSecret.trim() !== ""))
   // Derived on every render, so a refreshed server value re-opens the gate too.
   const gate = usePolicyGate<GovernanceDraft>(orgId, {
-    changes:
-      baseline && isGovernancePolicyChanged(draft, baseline) ? draft : null,
-    key: baseline ? governancePolicyKey(draft, baseline) : "",
+    changes: writes && hasGovernanceWrites(writes) ? draft : null,
+    key: baseline && writes ? governancePolicyKey(draft, baseline, writes) : "",
   })
   const update = (patch: Partial<GovernanceDraft>, step?: StepKey) => {
     setSaved(false)
@@ -257,59 +302,81 @@ export function ManualGovernanceForm({
   const save = useMutation({
     mutationFn: async () => {
       const done = { ...savedSteps }
+      const w = writes ?? NO_WRITES
       const org = { org_id: orgId }
       const run = async (
         step: StepKey,
         key: readonly unknown[],
         fn: () => Promise<unknown>,
+        write = true,
       ) => {
-        if (done[step]) return
+        if (done[step] || !write) return
         await fn()
         done[step] = true
         setSavedSteps({ ...done })
         await client.invalidateQueries({ queryKey: key })
       }
-      await run("policy", ["approval-policy", orgId], () =>
-        ApprovalPolicyService.policyPutApprovalPolicy({
-          path: org,
-          body: {
-            require_manager: draft.requireManager,
-            owner_review_days: Number(draft.ownerReviewDays.trim()),
-            category_overrides: d?.policy.current.category_overrides ?? {},
-            no_approval_category_overrides:
-              d?.policy.current.no_approval_category_overrides ?? {},
-          },
-        }),
+      await run(
+        "policy",
+        ["approval-policy", orgId],
+        () =>
+          ApprovalPolicyService.policyPutApprovalPolicy({
+            path: org,
+            body: {
+              require_manager: draft.requireManager,
+              owner_review_days: Number(draft.ownerReviewDays.trim()),
+              category_overrides: d?.policy.current.category_overrides ?? {},
+              no_approval_category_overrides:
+                d?.policy.current.no_approval_category_overrides ?? {},
+            },
+          }),
+        w.policy,
       )
-      await run("timezone", ["org-timezone", orgId], () =>
-        DraftingSettingsService.settingsPutOrgTimezone({
-          path: org,
-          body: { timezone: draft.timezone },
-        }),
+      await run(
+        "timezone",
+        ["org-timezone", orgId],
+        () =>
+          DraftingSettingsService.settingsPutOrgTimezone({
+            path: org,
+            body: { timezone: draft.timezone },
+          }),
+        timezoneChanged,
       )
-      await run("capacity", capacityKeys.settings(orgId), async () => {
-        const { data } = await CapacityService.putCapacitySettings({
-          path: org,
-          body: {
-            enabled: draft.capacityEnabled,
-            default_allocation_cap_percent: Number(draft.capacityCap.trim()),
-          },
-        })
-        client.setQueryData?.(capacityKeys.settings(orgId), data)
-        client.removeQueries?.({ queryKey: capacityKeys.all(orgId) })
-      })
-      await run("collab", ["collab", orgId], () =>
-        CollabService.putCollabSettings({
-          path: org,
-          body: {
-            visibility_mode: draft.visibilityMode,
-            approval_mode: draft.approvalMode,
-          },
-        }),
+      await run(
+        "capacity",
+        capacityKeys.settings(orgId),
+        async () => {
+          const { data } = await CapacityService.putCapacitySettings({
+            path: org,
+            body: {
+              enabled: draft.capacityEnabled,
+              default_allocation_cap_percent: Number(draft.capacityCap.trim()),
+            },
+          })
+          client.setQueryData?.(capacityKeys.settings(orgId), data)
+          client.removeQueries?.({ queryKey: capacityKeys.all(orgId) })
+        },
+        w.capacity,
       )
-      if (draft.feishuEnabled || feishu?.enabled) {
-        const appId = draft.feishuAppId.trim()
-        const appSecret = draft.feishuAppSecret.trim()
+      await run(
+        "collab",
+        ["collab", orgId],
+        () =>
+          CollabService.putCollabSettings({
+            path: org,
+            body: {
+              visibility_mode: draft.visibilityMode,
+              approval_mode: draft.approvalMode,
+            },
+          }),
+        w.collab,
+      )
+      if (feishuEdited) {
+        // Credential inputs are hidden while Feishu is off; they never travel with a disable.
+        const appId = draft.feishuEnabled ? draft.feishuAppId.trim() : ""
+        const appSecret = draft.feishuEnabled
+          ? draft.feishuAppSecret.trim()
+          : ""
         await run("feishu", ["im-settings", orgId], () =>
           ImSettingsService.settingsPutImSetting({
             path: { org_id: orgId, platform: "feishu" },
@@ -393,16 +460,20 @@ export function ManualGovernanceForm({
     )
   const days = (n: number | string) =>
     t("admin.approvalPolicy.summary.daysCount", { days: n })
+  // A never-initialised approval policy has no earlier values; the gate shows what the first save sets.
+  const initialPolicy = policyVersion === 0
   const policyRows: PolicyDiffRow[] =
     gate.changes && baseline
       ? [
           [
             t("admin.approvalPolicy.requireManagerLabel"),
-            yesNo(
-              baseline.requireManager,
-              "admin.approvalPolicy.requiredYes",
-              "admin.approvalPolicy.requiredNo",
-            ),
+            initialPolicy
+              ? NOT_SET
+              : yesNo(
+                  baseline.requireManager,
+                  "admin.approvalPolicy.requiredYes",
+                  "admin.approvalPolicy.requiredNo",
+                ),
             yesNo(
               draft.requireManager,
               "admin.approvalPolicy.requiredYes",
@@ -411,7 +482,7 @@ export function ManualGovernanceForm({
           ],
           [
             t("admin.approvalPolicy.ownerReviewDaysLabel"),
-            days(baseline.ownerReviewDays),
+            initialPolicy ? NOT_SET : days(baseline.ownerReviewDays),
             days(draft.ownerReviewDays.trim()),
           ],
           [
@@ -469,6 +540,7 @@ export function ManualGovernanceForm({
             const key = validateGovernanceDraft(
               draft,
               feishu?.has_credentials ?? false,
+              feishuEdited,
             )
             if (key) {
               setErr(gt(key))
