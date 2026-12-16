@@ -274,10 +274,20 @@ test("NERE-2782: useApprovalWorkbench gates appeals to org admins and only reads
       CollabService: service("collab"),
       ReviewDelegationsService: service("delegations"),
     }))
+    // Like TanStack Query: a disabled query stays pending and may still hold cached data.
+    const capacity = { enabled: true }
     mock.module("@tanstack/react-query", () => ({
       queryOptions: (o) => o,
       useQuery: (opts) => {
         seen.push(opts)
+        if (opts.queryKey[0] === "collab")
+          return {
+            isPending: !opts.enabled,
+            isError: Boolean(opts.enabled && !capacity.enabled),
+            isSuccess: Boolean(opts.enabled && capacity.enabled),
+            data: opts.enabled ? [] : [{ id: "stale-collab", status: "pending" }],
+            refetch: async () => {},
+          }
         return { isPending: false, isError: false, isSuccess: true, data: undefined, refetch: async () => {} }
       },
     }))
@@ -286,9 +296,8 @@ test("NERE-2782: useApprovalWorkbench gates appeals to org admins and only reads
       useOrg: () => ({ org: { id: "org-1" }, roles: user.roles, canReview: user.canReview, employeeId: "e1" }),
     }))
     mock.module("@/hooks/useReviews", () => ({
-      useReviews: () => ({ isPending: false, isError: false, isSuccess: true, data: undefined, refetch: async () => {} }),
+      useReviews: () => ({ isPending: false, isError: false, isSuccess: true, data: { data: [{ id: "p", can_decide: true }], count: 1 }, refetch: async () => {} }),
     }))
-    const capacity = { enabled: true }
     mock.module("@/components/Capacity/shared", () => ({
       useCapacitySettings: () => ({ isPending: false, isError: false, isSuccess: true, data: { enabled: capacity.enabled }, refetch: async () => {} }),
     }))
@@ -316,6 +325,7 @@ test("NERE-2782: useApprovalWorkbench gates appeals to org admins and only reads
     const result = useApprovalWorkbench()
     equal(seen.some((o) => o.queryKey[0] === "collab" && o.enabled), false)
     equal(result.queries.some((q) => q.isError || q.isPending), false)
+    deepEqual(result.rows.map((r) => r.id), ["p"])
   `
   const result = spawnSync(process.execPath, ["-e", script], {
     cwd: frontendDir,

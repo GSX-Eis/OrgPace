@@ -1,4 +1,6 @@
 import { deepEqual, equal } from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import path from "node:path"
 import { test } from "node:test"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { createElement } from "react"
@@ -168,24 +170,43 @@ test("NERE-2782: batch confirm stays disabled until the exact list is ticked, an
 test("NERE-2782: a batch tick never survives a change of the confirmed list", () => {
   const rowsOf = (...ps: ReviewSummary[]) => buildApprovalRows({ profiles: ps })
   const [a, b] = [profile("a"), profile("b")]
-  const ab = batchKey("o", rowsOf(a, b))
-  const onlyA = batchKey("o", rowsOf(a))
-  const revised = batchKey("o", rowsOf(profile("a", { revision: 4 }), b))
-  const reworded = batchKey(
-    "o",
-    rowsOf(profile("a", { capability_preview: ["其他"] }), b),
-  )
-  equal(
-    new Set([ab, onlyA, revised, reworded, batchKey("p", rowsOf(a, b))]).size,
-    5,
-  )
-  // Tick A+B, drop B, bring B back: the old tick must not return.
-  let tick = syncTick({ key: ab, on: true }, ab)
-  equal(tick.on, true)
-  tick = syncTick(tick, onlyA)
-  equal(tick.on, false)
-  tick = syncTick(tick, ab)
-  equal(tick.on, false)
-  // A revision bump on a ticked list also clears it.
-  equal(syncTick({ key: ab, on: true }, revised).on, false)
+  const keys = [
+    batchKey("o", rowsOf(a, b)),
+    batchKey("o", rowsOf(a)),
+    batchKey("o", rowsOf(profile("a", { revision: 4 }), b)),
+    batchKey("o", rowsOf(profile("a", { capability_preview: ["其他"] }), b)),
+    batchKey("p", rowsOf(a, b)),
+  ]
+  equal(new Set(keys).size, 5)
+  equal(syncTick({ key: keys[0], on: true }, keys[2]).on, false)
+})
+
+// Drives the real component through renders with state kept across them.
+test("NERE-2782: SafeBatchBar drops the tick when a list returns or a revision changes", () => {
+  const script = `import { mock } from "bun:test"; import { deepEqual } from "node:assert/strict";
+const R = await import("react"); let si = 0; const st = [];
+mock.module("react", () => ({ ...R, useState: (v) => { const i = si++; if (!(i in st)) st[i] = typeof v === "function" ? v() : v; return [st[i], (n) => { st[i] = n; }]; } }));
+const RI = await import("react-i18next"); mock.module("react-i18next", () => ({ ...RI, useTranslation: () => ({ t: (k) => k }) }));
+const Q = await import("@tanstack/react-query");
+mock.module("@tanstack/react-query", () => ({ ...Q, useQueryClient: () => ({ invalidateQueries: async () => {} }), useMutation: () => ({ isPending: false, error: null, mutate: () => {} }) }));
+const { SafeBatchBar } = await import("./src/components/Reviews/SafeBatchBar.tsx");
+const { buildApprovalRows } = await import("./src/components/Reviews/approvalRows.ts");
+const p = (id, revision = 3) => ({ id, revision, can_decide: true, safe_batch_eligible: true, employee_name: id, capability_preview: ["L" + revision] });
+const find = (n, pred) => { if (!n || typeof n !== "object") return null; if (Array.isArray(n)) { for (const c of n) { const r = find(c, pred); if (r) return r; } return null; } if (pred(n)) return n; return find(n.props?.children, pred); };
+const byId = (t, id) => find(t, (n) => n.props?.["data-testid"] === id);
+const render = (...ps) => { si = 0; return SafeBatchBar({ orgId: "o", rows: buildApprovalRows({ profiles: ps }), excluded: 0, onDone: () => {} }); };
+const disabled = (...ps) => byId(render(...ps), "batch-submit").props.disabled;
+const tick = (...ps) => byId(render(...ps), "batch-confirm-check").props.onChange({ target: { checked: true } });
+const out = [];
+tick(p("a"), p("b")); out.push(disabled(p("a"), p("b")));
+out.push(disabled(p("a")));
+out.push(disabled(p("a"), p("b")));
+tick(p("a"), p("b")); out.push(disabled(p("a"), p("b")));
+out.push(disabled(p("a", 4), p("b")));
+deepEqual(out, [false, true, true, false, true]);`
+  const res = spawnSync(process.execPath, ["-e", script], {
+    cwd: path.resolve(import.meta.dirname, "../../.."),
+    encoding: "utf8",
+  })
+  equal(res.status, 0, res.stderr || res.stdout)
 })
