@@ -100,6 +100,80 @@
     "requestedPercent": "Requested load {{percent}}%"
   },
   "workbench": {
+    "cards": {
+      "all": {
+        "title": "All pending",
+        "tag": "{{count}} actionable",
+        "sub": "{{count}} low-risk items can be batched safely"
+      },
+      "self_consent": {
+        "title": "Awaiting employee",
+        "tag": "self_consent",
+        "sub": "Separate from manager approval"
+      },
+      "appeals": {
+        "title": "Appeal review",
+        "tag": "Own appeals locked",
+        "sub": "SelfApprovalForbidden"
+      },
+      "delegated": {
+        "title": "Delegated to you",
+        "tag": "actingFor",
+        "sub": "Automatic reporting-line delegation (no manual entry)"
+      }
+    },
+    "columns": {
+      "batch": "Batch",
+      "item": "Item and subject",
+      "impact": "Impact and risk",
+      "role": "Role and delegation",
+      "sla": "Waiting",
+      "action": "Action"
+    },
+    "risk": {
+      "safe": "Low risk · batch allowed",
+      "feedback": "Has pre-approval feedback · no batch",
+      "blocked": "Not eligible for batch",
+      "workload": "Workload change · no batch",
+      "elastic": "Rush quota · no batch",
+      "overCap": ">100% forbidden zone · no batch",
+      "collab": "Cross-department loan · no batch",
+      "critical": "Critical path lock · no batch",
+      "appeal": "Appeal review · no batch",
+      "ownAppeal": "SelfApprovalForbidden"
+    },
+    "riskSub": {
+      "safe": "No employee feedback · load unchanged",
+      "feedback": "Check the added evidence, then decide one by one",
+      "ownAppeal": "ownAppealNotice: you cannot review your own appeal",
+      "critical": "Displaced: {{projects}}"
+    },
+    "role": {
+      "manager": "Direct manager approval",
+      "readOnly": "No approval right",
+      "routedUp": "Routed to your manager",
+      "admin": "Org admin review"
+    },
+    "sla": {
+      "waited": "Waited {{count}}d",
+      "locked": "Locked"
+    },
+    "action": {
+      "review": "Review",
+      "reviewEach": "Review one by one",
+      "readonly": "View only"
+    },
+    "kind": {
+      "profile": "Regular capability profile",
+      "workload": "Workload change",
+      "collab": "Cross-department loan",
+      "appeal": "Capability profile appeal"
+    },
+    "delegates": "Reporting-line delegation (read-only): {{names}}",
+    "emptyBucket": "Nothing pending in this group",
+    "workloadSub": "Workload change · requested {{percent}}%",
+    "redactedSub": "Cross-department loan · other departments' people and approval details are hidden",
+    "batchSelect": "Add \"{{name}}\" to the safe batch",
     "batch": {
       "title": "Restricted batch approval · {{count}} low-risk profiles selected",
       "excluded": "{{count}} high-risk items excluded (loan, rush, critical path, own appeal, feedback)",
