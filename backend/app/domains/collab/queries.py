@@ -246,6 +246,8 @@ class PatchGroupInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     members: list[PatchGroupMemberInput] = Field(min_length=2, max_length=10)
     allow_elastic: StrictBool = False
+    # Preview-only: re-simulate an already persisted PENDING group (may share a goal).
+    source_patch_group_id: UUID | None = None
 
 
 class PlanStuckAlertOut(_Out):
@@ -4632,6 +4634,21 @@ def preview_goal_patch_group(
     vis, gp = _setup(principal, session, org_id), is_authorized_global_planner
     specs = [decode_group_member_spec(m) for m in body.members]
     eff_now = commit_gate._utc(now) if now is not None else utc_now()
+    persisted = (
+        session.exec(
+            select(cm.CollabPatch).where(
+                cm.CollabPatch.org_id == principal.org_id,
+                cm.CollabPatch.patch_group_id == body.source_patch_group_id,
+                cm.CollabPatch.status == cm.PatchStatus.PENDING,
+            )
+        ).all()
+        if body.source_patch_group_id is not None
+        else []
+    )
+    # Only a verified persisted group (same member goals) may repeat a goal.
+    is_persisted = bool(persisted) and sorted(
+        str(r.goal_id) for r in persisted
+    ) == sorted(str(m.goal_id) for m in body.members)
     try:
         pv, raw_diff, bh, after = commit_gate.preview_patch_group_with_impact(
             principal,
@@ -4640,6 +4657,8 @@ def preview_goal_patch_group(
             allow_elastic=body.allow_elastic,
             is_authorized_global_planner=gp,
             now=eff_now,
+            exclude_patch_ids=[r.id for r in persisted] if is_persisted else (),
+            allow_same_goal=is_persisted,
         )
     except commit_gate.PatchValidationFailed as exc:
         det = {"message": "沙盒变更无法应用，请核对后重试", "codes": list(exc.codes)}

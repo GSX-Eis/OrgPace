@@ -6641,6 +6641,10 @@ export type PatchGroupInput = {
    * Allow Elastic
    */
   allow_elastic?: boolean
+  /**
+   * Source Patch Group Id
+   */
+  source_patch_group_id?: string | null
 }
 
 /**
