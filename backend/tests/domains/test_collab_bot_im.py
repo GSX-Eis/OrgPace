@@ -2769,6 +2769,25 @@ def test_nere2536_c4_active_side_chat_preview_cancel_confirm_and_authz(
         (u(), gid, w1, ea_id, 40, s1_s, s1_e),
     )
     db.commit()
+    # NERE-2756: wall-clock windows can overlap the fixed W1/W2 fixture weeks, so park
+    # those fixed loads (restored below) and keep the outcome independent of today's date.
+    parked_w = db.exec(
+        select(cap.CapacityWeek).where(
+            col(cap.CapacityWeek.employee_id).in_([ea_id, b1_id])
+        )
+    ).all()
+    parked_c = db.exec(
+        select(cm.CollabCommitment).where(
+            cm.CollabCommitment.goal_id == env.gid,
+            cm.CollabCommitment.employee_id == ea_id,
+        )
+    ).all()
+    saved_w = [(r, r.other_percent) for r in parked_w]
+    for r in parked_w:
+        r.other_percent = 0
+    for c in parked_c:
+        c.status = cm.CommitmentStatus.CANCELLED
+    db.commit()
     try:
         sess = store.create_session(db, own, channel="web", goal_id=gid)
         db.commit()
@@ -3007,6 +3026,10 @@ def test_nere2536_c4_active_side_chat_preview_cancel_confirm_and_authz(
         for mdl in (cm.CollabPatch, cm.CollabCommitment, cm.CollabWork):
             db.exec(delete(mdl).where(col(mdl.goal_id) == gid))
         db.exec(delete(cm.CollabGoal).where(col(cm.CollabGoal.id) == gid))
+        for r, pct in saved_w:
+            r.other_percent = pct
+        for c in parked_c:
+            c.status = cm.CommitmentStatus.ACTIVE
         db.commit()
 
 
