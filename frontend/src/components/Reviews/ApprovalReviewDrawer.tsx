@@ -1,48 +1,51 @@
 import { type ReactNode, useState } from "react"
 import { useTranslation } from "react-i18next"
 import type { DisplacedProjectOut, PatchRequiredApprovalOut } from "@/client"
-import {
-  chainStatusLabel,
-  sanitizeDisplacedProject,
-} from "@/components/Collab/CollabApprovalPanel"
-import { collabLabel } from "@/components/Collab/plainLabels"
 import { SideDrawer } from "@/components/Common/WorkbenchPrimitives"
 import { Button } from "@/components/ui/button"
 import {
   approveHardLock,
   canConfirmApprove,
+  freshGate,
+  gateFor,
   isBlankReason,
 } from "./approvalGates"
 import { ConfirmApproveCheck, RejectPrivacyNote } from "./GateControls"
-import { LoadImpactBar } from "./LoadImpactBar"
+import {
+  ApprovalChain,
+  type ImpactLoad,
+  ImpactPreview,
+  sectionBox,
+} from "./ImpactPreview"
 
 export type ApprovalDrawerProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   title: ReactNode
+  /** Identifies the reviewed object; confirmation and draft reset when it changes. */
+  requestKey: string
   /** Reporting-line delegation: the original manager being acted for. */
   actingForName?: string | null
   /** The viewer is the subject of the request (own request or appeal). */
   ownRequest?: boolean
-  load?: {
-    before?: number | null
-    after?: number | null
-    exceedsHardCap?: boolean
-  }
+  load?: ImpactLoad & { exceedsHardCap?: boolean }
   displaced?: DisplacedProjectOut[]
+  /** The goal whose missing owner sign is the viewer's own pending signature. */
+  signableGoalId?: string | null
   /** Cross-department data is redacted (`department_scoped`). */
   redacted?: boolean
+  requesterProject?: string
+  requestedPercent?: number
   chain?: PatchRequiredApprovalOut[]
-  /** Approval can be revoked within 24h from the audit log. */
-  revocable?: boolean
+  /** Approval can be revoked within 24h from the audit log (by an org admin). */
+  revocable?: "admin" | "request"
+  rejectNoteKey?: string
   busy?: boolean
   onApprove: () => void
   onReject: (reason: string) => void
   /** Version diff and pre-approval employee feedback. */
   children?: ReactNode
 }
-
-const box = "space-y-2 rounded-md border border-surface-border p-3 text-sm"
 
 /** Shared 420px review drawer. Opening, scrolling and closing never mutate. */
 export function ApprovalReviewDrawer({
@@ -66,30 +69,34 @@ export function ApprovalReviewDrawer({
 }
 
 export function DrawerBody({
+  requestKey,
   actingForName,
   ownRequest,
   load,
   displaced = [],
+  signableGoalId,
   redacted,
+  requesterProject,
+  requestedPercent,
   chain = [],
   revocable,
+  rejectNoteKey,
   busy,
   onApprove,
   onReject,
   children,
 }: Omit<ApprovalDrawerProps, "open" | "onOpenChange" | "title">) {
   const { t } = useTranslation()
-  const [confirmed, setConfirmed] = useState(false)
-  const [rejecting, setRejecting] = useState(false)
-  const [reason, setReason] = useState("")
+  const [raw, setRaw] = useState(() => freshGate(requestKey))
+  const gate = gateFor(raw, requestKey)
+  if (gate !== raw) setRaw(gate)
+  const patch = (next: Partial<typeof gate>) => setRaw({ ...gate, ...next })
   const lock = approveHardLock(
     [{ after_percent: load?.after, exceeds_hard_cap: load?.exceedsHardCap }],
     displaced,
+    signableGoalId,
   )
   const locked = ownRequest || busy
-  const rows = displaced.map((d) =>
-    sanitizeDisplacedProject(d, Boolean(redacted)),
-  )
   return (
     <div className="space-y-3">
       {actingForName && !ownRequest && (
@@ -115,74 +122,29 @@ export function DrawerBody({
           <p>{t("reviews.gate.selfBody")}</p>
         </div>
       )}
-      {(load?.after != null || displaced.length > 0) && (
-        <section className={box} aria-label={t("reviews.gate.impactHeading")}>
-          <h3 className="font-semibold">{t("reviews.gate.impactHeading")}</h3>
-          <LoadImpactBar before={load?.before} after={load?.after} />
-          <ul className="space-y-1 text-xs">
-            {rows.map((d) => (
-              <li key={d.goalId} data-testid="displaced-project">
-                {d.projectName}
-                {!redacted && d.isCriticalPath && (
-                  <span className="ml-1 text-amber-700">
-                    {t("collabApproval.criticalPathBadge")}
-                  </span>
-                )}
-                {!redacted && d.delayWorkdays > 0 && (
-                  <span className="ml-1">
-                    {t("collabApproval.delayWorkdays", {
-                      days: d.delayWorkdays,
-                    })}
-                  </span>
-                )}
-                {d.goalOwnerMissing && (
-                  <span className="ml-1 text-destructive">
-                    {t("collabApproval.goalOwnerMissing")}
-                  </span>
-                )}
-              </li>
-            ))}
-          </ul>
-          {redacted && (
-            <p className="text-xs text-muted-foreground">
-              {t("collabApproval.redactedChainHint")}
-            </p>
-          )}
-        </section>
+      {(load?.after != null || displaced.length > 0 || redacted) && (
+        <ImpactPreview
+          load={load}
+          displaced={displaced}
+          redacted={redacted}
+          requesterProject={requesterProject}
+          requestedPercent={requestedPercent}
+        />
       )}
-      {chain.length > 0 && (
-        <section className={box} aria-label={t("reviews.gate.chainHeading")}>
-          <h3 className="font-semibold">{t("reviews.gate.chainHeading")}</h3>
-          <ul className="space-y-1 text-xs">
-            {chain.map((a, i) => (
-              <li key={`${a.approval_role}-${i}`} data-testid="chain-row">
-                {t("collab.approvalLine", {
-                  role: collabLabel(a.approval_role),
-                  status: chainStatusLabel(
-                    a.approval_role,
-                    a.decision,
-                    Boolean(a.is_redacted),
-                    t,
-                  ),
-                })}
-              </li>
-            ))}
-          </ul>
-          <p className="text-xs text-muted-foreground">
-            {t("reviews.gate.singleSign")}
-          </p>
-        </section>
-      )}
+      <ApprovalChain chain={chain} />
       {children && (
-        <section className={box} aria-label={t("reviews.gate.diffHeading")}>
+        <section
+          className={sectionBox}
+          aria-label={t("reviews.gate.diffHeading")}
+        >
           <h3 className="font-semibold">{t("reviews.gate.diffHeading")}</h3>
           {children}
         </section>
       )}
-      <section className={box}>
+      <section className={sectionBox}>
         <ConfirmApproveCheck
-          checked={confirmed}
-          onChange={setConfirmed}
+          checked={gate.confirmed}
+          onChange={(confirmed) => patch({ confirmed })}
           revocable={revocable}
         />
         {lock && (
@@ -194,7 +156,7 @@ export function DrawerBody({
         )}
         <Button
           data-testid="drawer-approve-btn"
-          disabled={locked || !canConfirmApprove(confirmed, lock)}
+          disabled={locked || !canConfirmApprove(gate.confirmed, lock)}
           onClick={onApprove}
         >
           {t("reviews.gate.approveBtn")}
@@ -203,17 +165,17 @@ export function DrawerBody({
           variant="outline"
           data-testid="drawer-reject-toggle"
           disabled={locked}
-          onClick={() => setRejecting((v) => !v)}
+          onClick={() => patch({ rejecting: !gate.rejecting })}
         >
           {t("reviews.gate.rejectToggle")}
         </Button>
-        {rejecting && (
+        {gate.rejecting && (
           <form
             data-testid="drawer-reject-form"
             className="space-y-2"
             onSubmit={(e) => {
               e.preventDefault()
-              if (!isBlankReason(reason)) onReject(reason.trim())
+              if (!isBlankReason(gate.reason)) onReject(gate.reason.trim())
             }}
           >
             <label className="block space-y-1 text-xs">
@@ -221,17 +183,17 @@ export function DrawerBody({
               <textarea
                 required
                 maxLength={500}
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
+                value={gate.reason}
+                onChange={(e) => patch({ reason: e.target.value })}
                 className="min-h-16 w-full rounded-md border bg-background p-2 text-sm"
               />
             </label>
-            <RejectPrivacyNote />
+            <RejectPrivacyNote i18nKey={rejectNoteKey} />
             <Button
               type="submit"
               variant="destructive"
               data-testid="drawer-reject-confirm"
-              disabled={locked || isBlankReason(reason)}
+              disabled={locked || isBlankReason(gate.reason)}
             >
               {t("reviews.gate.rejectConfirm")}
             </Button>

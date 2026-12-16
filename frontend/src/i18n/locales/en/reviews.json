@@ -92,6 +92,8 @@
       "regular": "Within regular quota",
       "elastic": "Sprint quota (71–100%)",
       "over": ">100% no-go zone (cannot save)"
-    }
+    },
+    "revokeNoteRequest": "To revoke within 24 hours of approval, ask an organization admin to do it in Admin → Audit log.",
+    "requestedPercent": "Requested load {{percent}}%"
   }
 }

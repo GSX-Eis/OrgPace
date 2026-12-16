@@ -8,7 +8,12 @@ import { DrawerBody } from "./ApprovalReviewDrawer"
 const noop = () => {}
 const render = (props: Record<string, unknown> = {}) =>
   renderToStaticMarkup(
-    createElement(DrawerBody, { onApprove: noop, onReject: noop, ...props }),
+    createElement(DrawerBody, {
+      requestKey: "a",
+      onApprove: noop,
+      onReject: noop,
+      ...props,
+    }),
   )
 const disabled = (html: string, testId: string) =>
   new RegExp(`<button[^>]*data-testid="${testId}"[^>]*>`)
@@ -25,7 +30,7 @@ test("NERE-2781: drawer locks approval until confirmed and hard-locks >100%", ()
         goal_owner_approval_missing: true,
       },
     ],
-    revocable: true,
+    revocable: "admin",
   })
   equal(disabled(html, "drawer-approve-btn"), true)
   for (const text of [
@@ -37,11 +42,16 @@ test("NERE-2781: drawer locks approval until confirmed and hard-locks >100%", ()
   ])
     equal(html.includes(text), true, text)
   equal(html.includes("drawer-reject-form"), false)
+  const asked = render({ revocable: "request" })
+  equal(asked.includes("联系企业管理员"), true)
+  equal(asked.includes("一键撤回"), false)
 })
 
 test("NERE-2781: drawer redacts cross-department details and shows the dual-sign chain", () => {
   const html = render({
     redacted: true,
+    requesterProject: "请求方项目",
+    requestedPercent: 30,
     load: { before: 50, after: 70 },
     displaced: [
       {
@@ -66,10 +76,18 @@ test("NERE-2781: drawer redacts cross-department details and shows the dual-sign
       },
     ],
   })
-  for (const leak of ["SecretOwner", "SecretEmp", "延误 9 天"])
+  for (const leak of [
+    "SecretOwner",
+    "SecretEmp",
+    "延误 9 天",
+    "load-impact-bar",
+    "账单结算",
+    "50%",
+  ])
     equal(html.includes(leak), false, leak)
   for (const text of [
     "请求方项目",
+    "所需负荷 30%",
     "管辖经理：未达成",
     "本人确认：待本人确认",
     "单签不生效",

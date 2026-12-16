@@ -92,6 +92,8 @@
       "regular": "常规配额内",
       "elastic": "赶工额度（71–100%）",
       "over": ">100% 禁区（不可保存）"
-    }
+    },
+    "revokeNoteRequest": "批准后 24 小时内如需撤回，请联系企业管理员在「企业管理 → 审计日志」处理。",
+    "requestedPercent": "所需负荷 {{percent}}%"
   }
 }

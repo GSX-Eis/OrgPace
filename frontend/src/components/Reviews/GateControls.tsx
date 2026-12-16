@@ -9,7 +9,8 @@ export function ConfirmApproveCheck({
 }: {
   checked: boolean
   onChange: (checked: boolean) => void
-  revocable?: boolean
+  /** Only org admins can revoke from the audit log; others are told to ask one. */
+  revocable?: "admin" | "request"
 }) {
   const { t } = useTranslation()
   const id = useId()
@@ -28,14 +29,22 @@ export function ConfirmApproveCheck({
       </label>
       {revocable && (
         <p data-testid="approve-revoke-note" className="text-muted-foreground">
-          {t("reviews.gate.revokeNote")}
+          {t(
+            revocable === "admin"
+              ? "reviews.gate.revokeNote"
+              : "reviews.gate.revokeNoteRequest",
+          )}
         </p>
       )}
     </div>
   )
 }
 
-export function RejectPrivacyNote() {
+export function RejectPrivacyNote({
+  i18nKey = "reviews.gate.rejectPrivacy",
+}: {
+  i18nKey?: string
+}) {
   const { t } = useTranslation()
   return (
     <p
@@ -43,7 +52,7 @@ export function RejectPrivacyNote() {
       data-testid="reject-privacy-note"
       className="text-xs text-muted-foreground"
     >
-      {t("reviews.gate.rejectPrivacy")}
+      {t(i18nKey)}
     </p>
   )
 }

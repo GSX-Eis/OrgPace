@@ -1,11 +1,14 @@
-import { equal } from "node:assert/strict"
+import { deepEqual, equal } from "node:assert/strict"
 import { test } from "node:test"
 import { AxiosError, type AxiosResponse } from "axios"
 import {
   approveHardLock,
   canConfirmApprove,
   classifyReviewError,
+  freshGate,
+  gateFor,
   isBlankReason,
+  workloadImpact,
 } from "./approvalGates"
 
 const err = (status: number, headers = {}, data = {}) =>
@@ -50,4 +53,42 @@ test("NERE-2781: self-approval 403 is split from plain 403 and 404", () => {
   equal(classifyReviewError(err(404, self)), "notFound")
   equal(classifyReviewError(err(500)), "other")
   equal(classifyReviewError(new Error("net")), "other")
+})
+
+test("NERE-2781: the viewer's own pending owner sign is not a hard lock, outside projects stay locked", () => {
+  const missing = (goal_id: string) => [
+    { goal_id, goal_owner_approval_missing: true },
+  ]
+  equal(approveHardLock([], missing("g1"), "g1"), null)
+  equal(approveHardLock([], missing("g2"), "g1"), "goalOwnerMissing")
+  equal(approveHardLock([], missing("g1"), null), "goalOwnerMissing")
+  equal(
+    approveHardLock([{ after_percent: 101 }], missing("g1"), "g1"),
+    "overCap",
+  )
+})
+
+test("NERE-2781: switching the reviewed object resets confirmation and draft", () => {
+  const ticked = { ...freshGate("a"), confirmed: true, reason: "x" }
+  equal(gateFor(ticked, "a"), ticked)
+  equal(gateFor(ticked, "b").confirmed, false)
+  equal(gateFor(ticked, "b").reason, "")
+})
+
+test("NERE-2781: workload impact takes the worst week inside the request range", () => {
+  const weeks = [
+    { week_start: "2026-12-14", other_percent: 20, platform_percent: 10 },
+    { week_start: "2026-12-21", other_percent: 40, platform_percent: 30 },
+    { week_start: "2026-12-28", other_percent: 90, platform_percent: 5 },
+  ]
+  const request = {
+    requested_percent: 55,
+    start_week: "2026-12-14",
+    end_week: "2026-12-21",
+  }
+  deepEqual(workloadImpact(weeks, request), {
+    before_percent: 70,
+    after_percent: 85,
+  })
+  equal(workloadImpact([], request), undefined)
 })
