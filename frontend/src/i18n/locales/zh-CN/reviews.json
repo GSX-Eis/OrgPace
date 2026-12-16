@@ -100,6 +100,80 @@
     "requestedPercent": "所需负荷 {{percent}}%"
   },
   "workbench": {
+    "cards": {
+      "all": {
+        "title": "全部待审批",
+        "tag": "{{count}} 项可决策",
+        "sub": "含 {{count}} 项低风险可安全批量"
+      },
+      "self_consent": {
+        "title": "待员工确认",
+        "tag": "self_consent",
+        "sub": "与经理审批严格分轨"
+      },
+      "appeals": {
+        "title": "申诉复核",
+        "tag": "本人硬锁",
+        "sub": "SelfApprovalForbidden"
+      },
+      "delegated": {
+        "title": "代理待办",
+        "tag": "actingFor",
+        "sub": "汇报线自动代理（无手动入口）"
+      }
+    },
+    "columns": {
+      "batch": "批量",
+      "item": "事项与对象",
+      "impact": "影响摘要与风控",
+      "role": "权限与代理",
+      "sla": "等待时长",
+      "action": "操作"
+    },
+    "risk": {
+      "safe": "低风险 · 可安全批量",
+      "feedback": "含审批前员工反馈 · 禁批量",
+      "blocked": "暂不可批量",
+      "workload": "负荷调整 · 禁批量",
+      "elastic": "赶工额度 · 禁批量",
+      "overCap": ">100% 禁区 · 禁批量",
+      "collab": "跨部门借调 · 禁批量",
+      "critical": "关键路径硬锁 · 禁批量",
+      "appeal": "申诉复核 · 禁批量",
+      "ownAppeal": "SelfApprovalForbidden"
+    },
+    "riskSub": {
+      "safe": "无员工反馈 · 负荷无变化",
+      "feedback": "须先核对补充依据后逐条决策",
+      "ownAppeal": "ownAppealNotice：本人不可自审",
+      "critical": "受挤占：{{projects}}"
+    },
+    "role": {
+      "manager": "直属经理审批",
+      "readOnly": "无审批权限",
+      "routedUp": "已路由至上级",
+      "admin": "企业管理员复核"
+    },
+    "sla": {
+      "waited": "已等 {{count}} 天",
+      "locked": "已锁定"
+    },
+    "action": {
+      "review": "审阅",
+      "reviewEach": "逐条审阅",
+      "readonly": "查看只读"
+    },
+    "kind": {
+      "profile": "常规能力画像",
+      "workload": "负荷调整",
+      "collab": "跨部门借调",
+      "appeal": "能力画像申诉"
+    },
+    "delegates": "汇报线自动代理（只读）：{{names}}",
+    "emptyBucket": "该分类暂无待审批事项",
+    "workloadSub": "负荷调整 · 申请 {{percent}}%",
+    "redactedSub": "跨部门借调 · 其他部门员工与审批细节已隐藏",
+    "batchSelect": "选择「{{name}}」加入安全批量",
     "batch": {
       "title": "受限安全批量确认 · 已选 {{count}} 项低风险能力画像",
       "excluded": "已自动排除 {{count}} 项高风险（借调/赶工/关键路径/本人申诉/含反馈）",
