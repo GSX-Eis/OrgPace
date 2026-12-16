@@ -321,6 +321,7 @@ def test_workload_split_has_no_delayed_cycle_imports_and_keeps_facade() -> None:
         "request_workload_change": workload_requests,
         "list_workload_requests": workload_requests,
         "decide_workload_request": workload_requests,
+        "preview_workload_request": workload_requests,
         "employee": common,
         "notify_employee": common,
         "WORKLOAD_REVIEW_NOTICE": common,
