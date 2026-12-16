@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test"
+import { queueRow } from "./utils/approvals"
 import { setupProjectManagers } from "./utils/projects"
 
 test.use({ storageState: { cookies: [], origins: [] } })
@@ -49,39 +50,48 @@ test("待审批角标汇总、分类与旧筛选项平滑回落", async ({ page,
 
   await open(page, "B", "/reviews")
   const sidebar = page.getByRole("navigation", { name: "空间导航" })
-  const filters = page.getByRole("navigation", { name: "待审批类型" })
+  const cards = page.getByRole("navigation", { name: "待审批类型" })
+  const profileRow = page.getByTestId(/^approval-row-profile:/)
+  const workloadRow = page.getByTestId("approval-row-workload:pending")
   await expect(
     sidebar.getByRole("link", { name: "收件箱 2", exact: true }),
   ).toBeVisible()
   await expect(
     sidebar.getByRole("link", { name: "待审批 2", exact: true }),
   ).toBeVisible()
-  await expect(filters.getByRole("link")).toHaveText([
-    "全部2",
-    "画像变更1",
-    "负荷调整1",
+  await expect(cards.getByRole("link")).toHaveText([
+    "全部待审批2 项可决策2含 0 项低风险可安全批量",
+    "待员工确认self_consent0与经理审批严格分轨",
+    "申诉复核本人硬锁0SelfApprovalForbidden",
+    "代理待办actingFor0汇报线自动代理（无手动入口）",
   ])
-  await expect(page.getByText("合成画像员工", { exact: false })).toBeVisible()
-  await expect(
-    page.getByText("外部 AI（MCP） · 合成外部客户端", { exact: true }),
-  ).toBeVisible()
-  await expect(page.getByText("合成调整员工", { exact: false })).toBeVisible()
+  await expect(page.getByTestId("summary-card-all")).toHaveAttribute(
+    "aria-current",
+    "page",
+  )
+  await expect(profileRow).toContainText("合成画像员工")
+  await expect(profileRow).toContainText("外部 AI（MCP） · 合成外部客户端")
+  await expect(workloadRow).toContainText("合成调整员工")
 
-  await filters.getByRole("link", { name: /^负荷调整/ }).click()
-  await expect(page).toHaveURL("/reviews?type=workload")
-  await expect(
-    filters.getByRole("link", { name: /^负荷调整/ }),
-  ).toHaveAttribute("aria-current", "page")
-  await expect(page.getByRole("region", { name: "画像变更" })).toHaveCount(0)
+  // 旧深链按类型精准过滤，不再有对应聚合卡。
+  for (const [type, shown, hidden] of [
+    ["workload", workloadRow, profileRow],
+    ["profile", profileRow, workloadRow],
+  ] as const) {
+    await page.goto(`/reviews?type=${type}`)
+    await expect(shown).toBeVisible()
+    await expect(hidden).toHaveCount(0)
+    await expect(cards.locator("[aria-current=page]")).toHaveCount(0)
+  }
 
   for (const legacyType of ["demand", "borrow"]) {
     await page.goto(`/reviews?type=${legacyType}`)
-    await expect(filters.getByRole("link", { name: /^全部/ })).toHaveAttribute(
+    await expect(page.getByTestId("summary-card-all")).toHaveAttribute(
       "aria-current",
       "page",
     )
-    await expect(page.getByText("合成画像员工", { exact: false })).toBeVisible()
-    await expect(page.getByText("合成调整员工", { exact: false })).toBeVisible()
+    await expect(profileRow).toContainText("合成画像员工")
+    await expect(workloadRow).toContainText("合成调整员工")
   }
 })
 
@@ -97,12 +107,77 @@ test("普通员工冷缓存打开待审批全部与画像页展示空态且不�
   })
 
   await open(page, "C", "/reviews")
-  await expect(page.getByText("暂无待审批事项", { exact: true })).toBeVisible()
+  await expect(
+    page.getByText("该分类暂无待审批事项", { exact: true }),
+  ).toBeVisible()
   await expect(page.getByText("正在加载")).toHaveCount(0)
   expect(reviewRequests).toEqual([])
 
   await open(page, "C", "/reviews?type=profile")
-  await expect(page.getByText("0 条待审批", { exact: true })).toBeVisible()
+  await expect(
+    page.getByText("该分类暂无待审批事项", { exact: true }),
+  ).toBeVisible()
   await expect(page.getByText("正在加载")).toHaveCount(0)
   expect(reviewRequests).toEqual([])
+})
+
+test("申诉深链：管理员进入复核，部门经理与普通员工受限且不请求申诉列表", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(90_000)
+  const { base, open } = await setupProjectManagers(request)
+  const appealId = crypto.randomUUID()
+  const appealRequests: string[] = []
+  await page.route(`**${base}/appeals`, (route) => {
+    appealRequests.push(route.request().url())
+    return route.fulfill({
+      json: [
+        {
+          id: appealId,
+          request_id: crypto.randomUUID(),
+          item_id: crypto.randomUUID(),
+          employee_id: crypto.randomUUID(),
+          reason: "合成申诉原因",
+          status: "open",
+          created_at: new Date().toISOString(),
+          resolved_at: null,
+          resolution_note: null,
+          employee_name: "合成申诉员工",
+          capability_name: "合成能力",
+        },
+      ],
+    })
+  })
+
+  await open(page, "admin", "/admin/appeals")
+  await expect(page).toHaveURL("/reviews?type=appeals")
+  await expect(page.getByTestId("summary-card-appeals")).toHaveAttribute(
+    "aria-current",
+    "page",
+  )
+  await expect(page.getByTestId("appeals-admin-only")).toHaveCount(0)
+  await queueRow(page, "appeal", appealId)
+    .getByRole("button", { name: "合成申诉员工", exact: false })
+    .first()
+    .click()
+  const drawer = page.getByRole("dialog")
+  await expect(drawer).toContainText("申诉原因：合成申诉原因")
+  await drawer.getByLabel("处理说明").fill("合成处理说明")
+  await expect(
+    drawer.getByRole("button", { name: "维持原决定", exact: true }),
+  ).toBeEnabled()
+  expect(appealRequests.length).toBeGreaterThan(0)
+
+  for (const code of ["A", "C"]) {
+    appealRequests.length = 0
+    await open(page, code, "/admin/appeals")
+    await expect(page).toHaveURL("/reviews?type=appeals")
+    await expect(page.getByTestId("appeals-admin-only")).toContainText(
+      "申诉复核仅企业管理员可处理",
+    )
+    await expect(queueRow(page, "appeal", appealId)).toHaveCount(0)
+    await expect(page.getByText("合成申诉原因")).toHaveCount(0)
+    expect(appealRequests).toEqual([])
+  }
 })

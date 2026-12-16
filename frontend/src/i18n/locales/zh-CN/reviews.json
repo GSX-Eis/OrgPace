@@ -3,11 +3,7 @@
     "pageTitle": "待审批 - 知程",
     "heading": "待审批",
     "filterNavAria": "待审批类型",
-    "filters": {
-      "all": "全部",
-      "profile": "画像变更",
-      "workload": "负荷调整"
-    },
+    "appealsAdminOnly": "申诉复核仅企业管理员可处理，你当前的角色没有权限查看或处理申诉。",
     "emptyAll": "暂无待审批事项",
     "profile": {
       "countStatus": "{{count}} 条待审批",

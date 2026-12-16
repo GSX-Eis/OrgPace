@@ -7,6 +7,7 @@ import type {
   EmployeeAccount,
   InboxList,
 } from "../src/client"
+import { openProfileReview, queueRow } from "./utils/approvals"
 import { expectChineseCopy } from "./utils/copy"
 
 test.use({
@@ -619,13 +620,9 @@ test("NERE-1424：紧凑卡片与红色被拒重提 + 组织架构多级上级�
 
   // Scenario 2d: Direct superior (李总监) & skip-level superior (张总) can see and act on 王经理's pending reviews.
   await enter(vpToken, "/reviews")
-  await expect(
-    page.locator(`a[href="/reviews/${pendingReq.id}"]`),
-  ).toBeVisible()
-  await expect(
-    page.locator(`a[href="/reviews/${resubmitted!.id}"]`),
-  ).toBeVisible()
-  await page.locator(`a[href="/reviews/${pendingReq.id}"]`).click()
+  await expect(queueRow(page, "profile", pendingReq.id)).toBeVisible()
+  await expect(queueRow(page, "profile", resubmitted!.id)).toBeVisible()
+  await openProfileReview(page, pendingReq.id)
   await expect(
     page.getByText("汇报线自动代理 · 代表 王经理（actingFor）", {
       exact: true,
@@ -633,10 +630,8 @@ test("NERE-1424：紧凑卡片与红色被拒重提 + 组织架构多级上级�
   ).toBeVisible()
 
   await enter(ceoToken, "/reviews")
-  await expect(
-    page.locator(`a[href="/reviews/${pendingReq.id}"]`),
-  ).toBeVisible()
-  await page.locator(`a[href="/reviews/${pendingReq.id}"]`).click()
+  await expect(queueRow(page, "profile", pendingReq.id)).toBeVisible()
+  await openProfileReview(page, pendingReq.id)
   await expect(
     page.getByText("汇报线自动代理 · 代表 王经理（actingFor）", {
       exact: true,
@@ -708,9 +703,7 @@ test("NERE-1424：紧凑卡片与红色被拒重提 + 组织架构多级上级�
   )
 
   await enter(ceoToken, "/reviews")
-  await expect(
-    page.locator(`a[href="/reviews/${resubmitted!.id}"]`),
-  ).toHaveCount(0)
+  await expect(queueRow(page, "profile", resubmitted!.id)).toHaveCount(0)
   await page.goto(`/reviews/${resubmitted!.id}`)
   await expect(page.getByRole("alert")).toContainText(
     /你没有审批该申请的权限|该申请不存在或已撤回/,
@@ -722,9 +715,7 @@ test("NERE-1424：紧凑卡片与红色被拒重提 + 组织架构多级上级�
   await expect(autoList).not.toContainText("张总")
 
   await enter(vpToken, "/reviews")
-  await expect(
-    page.locator(`a[href="/reviews/${resubmitted!.id}"]`),
-  ).toBeVisible()
+  await expect(queueRow(page, "profile", resubmitted!.id)).toBeVisible()
 })
 
 import type { APIRequestContext } from "@playwright/test"

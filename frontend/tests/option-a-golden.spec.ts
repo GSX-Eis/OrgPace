@@ -187,9 +187,23 @@ test("employee: employee-list bookmarks land once on /employees with the migrati
   const navigations = watchNavigation(page)
   const errors = watchErrors(page)
   await signIn(page, "employee")
+  // The appeals queue moved to /reviews; employees see an empty one, never a manager boundary.
+  navigations.length = 0
+  await page.goto("/admin/appeals")
+  await expect(page).toHaveURL(/\/reviews\?type=appeals$/)
+  await expect(page.getByTestId("legacy-migration-banner")).toBeVisible()
+  await expect(page.getByTestId("admin-permission-boundary")).toHaveCount(0)
+  await expect(page.getByTestId("summary-card-appeals")).toHaveAttribute(
+    "aria-current",
+    "page",
+  )
+  await expect(page.getByTestId("appeals-admin-only")).toContainText(
+    "申诉复核仅企业管理员可处理",
+  )
+  await expect(page.getByRole("table")).toHaveCount(0)
+  expect(navigations).not.toContain("/")
   for (const [old, target] of [
     ["accounts", /\/employees$/],
-    ["appeals", /\/employees\?filter=appeals$/],
     ["identities", /\/employees\?filter=identities$/],
     ["roles", /\/employees\?filter=roles$/],
     ["people", /\/employees$/],

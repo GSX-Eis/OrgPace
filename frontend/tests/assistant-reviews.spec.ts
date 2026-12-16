@@ -246,10 +246,7 @@ test("manager confirms a review from the assistant", async ({
       page.getByRole("heading", { name: "待审批", exact: true }),
     ).toBeVisible()
     await expect(
-      page
-        .getByRole("region", { name: "画像变更" })
-        .getByRole("listitem")
-        .filter({ hasText: "合成员工" }),
+      page.getByRole("row").filter({ hasText: "合成员工" }),
     ).toHaveCount(0)
     const processed = await (
       await request.get(`${base}/me/requests?status=all`, {

@@ -18,6 +18,7 @@ import zh from "@/i18n/locales/zh-CN/reviews.json"
 import {
   ApprovalQueueTable,
   ApprovalSummaryCards,
+  localizePreview,
   waitTone,
 } from "./ApprovalWorkbench"
 import {
@@ -281,4 +282,50 @@ test("NERE-2804: clicking a high-risk row opens it once and never touches the ba
     { cwd: `${import.meta.dirname}/../../..`, encoding: "utf8" },
   )
   equal(result.status, 0, result.stderr)
+})
+
+test("NERE-2805: Chinese review summary localizes the dictionary level keys", async () => {
+  await i18n.changeLanguage("zh-CN")
+  const rows = buildApprovalRows({
+    profiles: [
+      profile("p1", {
+        employee_name: "合成员工",
+        item_count: 1,
+        capability_preview: [
+          "系统设计：— → routine",
+          "协作：needs_support → independent_complex",
+        ],
+      }),
+    ],
+  })
+  const html = await render(
+    createElement(ApprovalQueueTable, {
+      rows,
+      selected: new Set<string>(),
+      now: NOW,
+      onOpen: noop,
+      onToggle: noop,
+    }),
+  )
+  equal(html.includes("系统设计"), true)
+  equal(html.includes("能完成常规任务"), true)
+  equal(/\b(routine|needs_support|independent_complex)\b/.test(html), false)
+})
+
+test("NERE-2805: preview preserves capability names and custom levels", async () => {
+  await i18n.changeLanguage("zh-CN")
+  equal(
+    localizePreview("Maintain routine operations：needs_support → routine"),
+    "Maintain routine operations：需要协助 → 能完成常规任务",
+  )
+  equal(
+    localizePreview("System Design：— → routine-plus"),
+    "System Design：— → routine-plus",
+  )
+  equal(localizePreview("no level here routine"), "no level here routine")
+  for (const ambiguous of [
+    "System Design：advanced：routine → needs_support",
+    "System Design：a → routine → needs_support",
+  ])
+    equal(localizePreview(ambiguous), ambiguous)
 })

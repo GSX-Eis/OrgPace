@@ -2,7 +2,13 @@ import { Link } from "@tanstack/react-router"
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import type { AutoDelegatePublic } from "@/client"
+import { formatIsoDateRange } from "@/components/Capacity/shared"
 import { collabLabel } from "@/components/Collab/plainLabels"
+import { labels } from "@/components/Profile/labels"
+import {
+  requestClientName,
+  viaLabels,
+} from "@/components/Profile/RequestTimeline"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import {
@@ -48,8 +54,7 @@ export function ApprovalSummaryCards({
           <Link
             key={key}
             to="/reviews"
-            // The route's search schema learns the new buckets when /reviews switches over.
-            search={{ type: key === "all" ? undefined : key } as never}
+            search={{ type: key === "all" ? undefined : key }}
             activeOptions={{
               exact: true,
               includeSearch: true,
@@ -99,6 +104,23 @@ export function ApprovalSummaryCards({
 
 const text = (v: string | null | undefined) => v?.trim() || null
 
+const LEVELS = ["needs_support", "routine", "independent_complex"] as const
+/**
+ * The server joins free-text names and level keys as `name：before → after`
+ * without escaping. Only a line with exactly one `：` and one ` → ` splits
+ * unambiguously; anything else, and any non built-in key, stays as written.
+ */
+export function localizePreview(line: string) {
+  const parts = line.split("：")
+  const levels = parts.length === 2 ? parts[1].split(" → ") : []
+  if (levels.length !== 2) return line
+  const level = (key: string) =>
+    (LEVELS as readonly string[]).includes(key)
+      ? labels.review_answer[key as (typeof LEVELS)[number]].label
+      : key
+  return `${parts[0]}：${level(levels[0])} → ${level(levels[1])}`
+}
+
 /** Title, subtitle, risk label and risk note shown for one row. Cross-department rows never name people. */
 export function rowSummary(row: ApprovalRow, t: TFunction) {
   const kind = (k: ApprovalRow["kind"]) => t(`reviews.workbench.kind.${k}`)
@@ -108,10 +130,27 @@ export function rowSummary(row: ApprovalRow, t: TFunction) {
   switch (row.kind) {
     case "profile": {
       const r = row.source
-      const preview = (r.capability_preview ?? []).join("、")
+      const preview = (r.capability_preview ?? [])
+        .map(localizePreview)
+        .join("、")
+      const via = r.submitted_via
+      const source =
+        via === "mcp"
+          ? t("reviews.list.profile.mcpSource")
+          : via === "web"
+            ? t("reviews.list.profile.webSource")
+            : via && viaLabels[via]
       return {
         title: `${r.employee_name} · ${r.department_name ?? t("reviews.list.profile.deptEmpty")}`,
-        sub: `${kind("profile")} · ${preview || t("reviews.list.profile.itemCount", { count: r.item_count })}`,
+        sub: [
+          kind("profile"),
+          t("reviews.list.profile.itemCount", { count: r.item_count }),
+          source &&
+            `${source}${r.client_name ? ` · ${requestClientName(r.client_name, via)}` : ""}`,
+          preview,
+        ]
+          .filter(Boolean)
+          .join(" · "),
         risk,
         note:
           row.risk === "safe" || row.risk === "feedback"
@@ -119,15 +158,22 @@ export function rowSummary(row: ApprovalRow, t: TFunction) {
             : null,
       }
     }
-    case "workload":
+    case "workload": {
+      const w = row.source
       return {
-        title: text(row.source.employee_name) ?? kind("workload"),
-        sub: t("reviews.workbench.workloadSub", {
-          percent: row.source.requested_percent,
-        }),
+        title: text(w.employee_name) ?? kind("workload"),
+        sub: [
+          t("reviews.workbench.workloadSub", { percent: w.requested_percent }),
+          w.start_week &&
+            w.end_week &&
+            formatIsoDateRange(w.start_week, w.end_week),
+        ]
+          .filter(Boolean)
+          .join(" · "),
         risk,
         note: null,
       }
+    }
     case "collab": {
       const p = row.source
       const redacted = p.visibility_mode === "department_scoped"
@@ -297,12 +343,12 @@ function QueueRow({
       <td className={td}>
         <Button
           size="sm"
-          variant={row.isOwnAppeal ? "secondary" : "outline"}
+          variant={row.decidable ? "outline" : "secondary"}
           className="h-auto max-w-full py-1 text-left whitespace-normal"
           onClick={() => onOpen(row.key)}
         >
           {t(
-            row.isOwnAppeal
+            !row.decidable
               ? "reviews.workbench.action.readonly"
               : row.safeBatchEligible
                 ? "reviews.workbench.action.review"

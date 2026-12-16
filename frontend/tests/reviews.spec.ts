@@ -4,6 +4,7 @@ import type {
   PendingReviews,
   ReviewDetail,
 } from "../src/client"
+import { openProfileReview, queueRow } from "./utils/approvals"
 import { expectChineseCopy } from "./utils/copy"
 import { logInUser } from "./utils/user"
 
@@ -293,7 +294,7 @@ for (const reviewer of ["manager", "admin", "delegate"]) {
     expect(unpublished.latest_published).toBeNull()
     if (reviewer === "delegate") {
       await enter(reviewerToken, "/reviews")
-      await page.locator(`a[href="/reviews/${draft.id}"]`).click()
+      await openProfileReview(page, draft.id)
     } else {
       await enter(reviewerToken, "/inbox")
       await page
@@ -324,6 +325,15 @@ for (const reviewer of ["manager", "admin", "delegate"]) {
       await expect(
         page.getByRole("link", { name: "查看并审批", exact: true }),
       ).toHaveCount(0)
+      await queueRow(page, "profile", draft.id)
+        .getByRole("button")
+        .first()
+        .click()
+      await expect(page.getByRole("dialog")).toContainText("没有可用的审批人")
+      await expect(
+        page.getByRole("link", { name: "查看并审批", exact: true }),
+      ).toHaveCount(0)
+      await page.keyboard.press("Escape")
       await page.unroute(`**/orgs/${admin.org_id}/reviews`)
     }
     let nextId: string | undefined
@@ -354,16 +364,12 @@ for (const reviewer of ["manager", "admin", "delegate"]) {
       nextId = nextDraft.id
     }
     await page.goto("/reviews")
-    await expect(
-      page
-        .getByRole("listitem")
-        .filter({ has: page.locator(`a[href="/reviews/${draft.id}"]`) }),
-    ).toContainText(
+    await expect(queueRow(page, "profile", draft.id)).toContainText(
       reviewer === "manager"
         ? /3 项改动.*外部 AI（MCP） · 合成客户端/
         : /3 项改动.*网页提交/,
     )
-    await page.locator(`a[href="/reviews/${draft.id}"]`).click()
+    await openProfileReview(page, draft.id)
     await page.setViewportSize({ width: 390, height: 844 })
     const changes = page.getByRole("region", { name: "待审批变更项" })
     const promotionHint = "批准后将由「暂定」发布为「已确认」"
@@ -485,11 +491,11 @@ for (const reviewer of ["manager", "admin", "delegate"]) {
         await page
           .getByRole("link", { name: "返回待审批", exact: true })
           .click()
-        await expect(page.locator(`a[href="/reviews/${nextId}"]`)).toBeVisible()
-        await expect(
-          page.locator(`a[href="/reviews/${draft.id}"]`),
-        ).toHaveCount(0, { timeout: 1000 })
-        await page.locator(`a[href="/reviews/${nextId}"]`).click()
+        await expect(queueRow(page, "profile", nextId)).toBeVisible()
+        await expect(queueRow(page, "profile", draft.id)).toHaveCount(0, {
+          timeout: 1000,
+        })
+        await openProfileReview(page, nextId)
         await expect(
           page.getByRole("heading", { name: "画像审批" }),
         ).toBeVisible()
@@ -740,7 +746,7 @@ test("historical mcp requests stay readable on review detail", async ({
   await page.goto("/reviews")
   await expect(page.getByText(/外部 AI（MCP）/)).toBeVisible()
   await expect(page.getByText(/合成历史客户端/)).toBeVisible()
-  await page.locator(`a[href="/reviews/${requestId}"]`).click()
+  await openProfileReview(page, requestId)
   await expect(page.getByText(/外部助手（MCP）/)).toBeVisible()
   await expect(page.getByText(/合成历史客户端/)).toBeVisible()
 })

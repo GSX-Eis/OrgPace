@@ -22,6 +22,8 @@ const EMPLOYEE_FILTERS = new Set([
   "account-only",
 ])
 
+const APPEALS_QUEUE = "/reviews?type=appeals"
+
 const MAP: Record<string, string> = {
   "/admin": "/assistant",
   "/admin/assistant": "/assistant",
@@ -29,7 +31,7 @@ const MAP: Record<string, string> = {
   "/admin/progress": "/assistant",
   "/admin/roster": "/assistant",
   "/admin/accounts": "/employees",
-  "/admin/appeals": "/employees?filter=appeals",
+  "/admin/appeals": APPEALS_QUEUE,
   "/admin/identities": "/employees?filter=identities",
   "/admin/people": "/employees",
   "/admin/roles": "/employees?filter=roles",
@@ -47,7 +49,8 @@ const MAP: Record<string, string> = {
 export function requiredRoleForCanonicalPath(
   canonicalPath: string,
 ): LegacyRedirectRole {
-  if (canonicalPath.startsWith("/admin/")) return "org_admin"
+  if (canonicalPath.startsWith("/admin/") || canonicalPath === APPEALS_QUEUE)
+    return "org_admin"
   if (
     (canonicalPath.startsWith("/employees") && !canonicalPath.includes("$")) ||
     canonicalPath.startsWith("/org-chart")

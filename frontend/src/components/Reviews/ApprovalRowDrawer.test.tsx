@@ -144,6 +144,9 @@ h = html({ ...base, kind: "profile", key: "profile:r9", id: "r9", risk: "feedbac
 equal(h.includes("数据建模：L1 → L2"), true); equal(h.includes("含审批前员工反馈，需逐条审阅"), true); equal(h.includes("王总"), true);
 equal(/<a href="\\/reviews\\/r9"[^>]*>查看并审批<\\/a>/.test(h), true);
 for (const id of ["drawer-approve-btn", "drawer-reject-toggle"]) equal(h.includes(id), false, id);
+// A request nobody can decide keeps its summary and reason but offers no approval entry.
+h = html({ ...base, kind: "profile", key: "profile:r8", id: "r8", risk: "blocked", decidable: false, source: { ...summary, id: "r8", can_decide: false, unavailable_reason: "没有可用的审批人", batch_block_reasons: [] } });
+equal(h.includes('href="/reviews/r8"'), false); equal(h.includes("没有可用的审批人"), true); equal(h.includes("数据建模：L1 → L2"), true);
 equal(renderToStaticMarkup(createElement(ApprovalRowDrawer, { row: null, orgId: "o1", revocable: "admin", onDecided() {}, onClose() {} })), "");
 process.exit(0);`
 
