@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from sqlmodel import SQLModel
 
 from app.domains.change_request.models import ItemDecision, RequestStatus, SubmissionVia
@@ -93,6 +93,14 @@ class BatchApproveItem(ToolInput):
 class BatchApproveInput(ToolInput):
     items: list[BatchApproveItem] = Field(min_length=1)
     confirmed: Literal[True]
+
+    @field_validator("confirmed", mode="before")
+    @classmethod
+    def strict_true(cls, value: object) -> object:
+        # Pydantic's lax Literal[True] also accepts 1 and 1.0.
+        if value is not True:
+            raise ValueError(tr("批量审批必须显式确认"))
+        return value
 
     @model_validator(mode="after")
     def unique_requests(self) -> BatchApproveInput:

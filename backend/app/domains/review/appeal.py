@@ -61,44 +61,31 @@ def _audit(session: Session, principal: Principal, row: ReviewAppeal) -> None:
     )
 
 
-def _public(
-    session: Session, principal: Principal, rows: list[ReviewAppeal]
+def with_names(
+    session: Session, principal: Principal, items: list[AppealPublic]
 ) -> list[AppealPublic]:
     """Attach display names so the admin queue needs no per-row lookups."""
+    org = principal.org_id
     names = {
         id_: (employee_name, capability_name)
         for id_, employee_name, capability_name in session.exec(
-            select(ReviewAppeal.id, Employee.display_name, CapabilityDefinition.name)
-            .join(
-                Employee,
-                (col(Employee.org_id) == ReviewAppeal.org_id)
-                & (col(Employee.id) == ReviewAppeal.employee_id),
-            )
-            .join(
-                ChangeItem,
-                (col(ChangeItem.org_id) == ReviewAppeal.org_id)
-                & (col(ChangeItem.id) == ReviewAppeal.item_id),
-            )
-            .join(
-                CapabilityDefinition,
-                (col(CapabilityDefinition.org_id) == ChangeItem.org_id)
-                & (col(CapabilityDefinition.id) == ChangeItem.capability_definition_id),
-            )
-            .where(
-                ReviewAppeal.org_id == principal.org_id,
-                col(ReviewAppeal.id).in_([r.id for r in rows]),
+            select(
+                ReviewAppeal.id, Employee.display_name, CapabilityDefinition.name
+            ).where(
+                ReviewAppeal.org_id == org,
+                col(ReviewAppeal.id).in_([i.id for i in items]),
+                Employee.org_id == org,
+                Employee.id == ReviewAppeal.employee_id,
+                ChangeItem.org_id == org,
+                ChangeItem.id == ReviewAppeal.item_id,
+                CapabilityDefinition.org_id == org,
+                CapabilityDefinition.id == ChangeItem.capability_definition_id,
             )
         ).all()
     }
-    return [
-        AppealPublic.model_validate(row).model_copy(
-            update={
-                "employee_name": names[row.id][0],
-                "capability_name": names[row.id][1],
-            }
-        )
-        for row in rows
-    ]
+    for item in items:
+        item.employee_name, item.capability_name = names[item.id]
+    return items
 
 
 def appeal_decision(
@@ -143,33 +130,37 @@ def read_appeal(
         in (decision.reviewer_user_id, decision.acting_for_user_id)
     ):
         raise employee.EmployeeRecordNotFound()
-    return _public(session, principal, [row])[0]
+    return with_names(session, principal, [AppealPublic.model_validate(row)])[0]
 
 
 def list_disputes(
     principal: Principal, session: Session, *, employee_id: UUID | None = None
 ) -> list[AppealPublic]:
+    rows = _open_disputes(principal, session, employee_id)
+    return with_names(session, principal, rows)
+
+
+def _open_disputes(
+    principal: Principal, session: Session, employee_id: UUID | None
+) -> list[AppealPublic]:
     if not principal.is_org_admin:
         raise OrgAdminRequired()
-    return _public(
-        session,
-        principal,
-        list(
-            session.exec(
-                select(ReviewAppeal)
-                .where(
-                    ReviewAppeal.org_id == principal.org_id,
-                    ReviewAppeal.status == AppealStatus.OPEN,
-                    *(
-                        [ReviewAppeal.employee_id == employee_id]
-                        if employee_id is not None
-                        else []
-                    ),
-                )
-                .order_by(col(ReviewAppeal.created_at), col(ReviewAppeal.id))
-            ).all()
-        ),
-    )
+    return [
+        AppealPublic.model_validate(row)
+        for row in session.exec(
+            select(ReviewAppeal)
+            .where(
+                ReviewAppeal.org_id == principal.org_id,
+                ReviewAppeal.status == AppealStatus.OPEN,
+                *(
+                    [ReviewAppeal.employee_id == employee_id]
+                    if employee_id is not None
+                    else []
+                ),
+            )
+            .order_by(col(ReviewAppeal.created_at), col(ReviewAppeal.id))
+        ).all()
+    ]
 
 
 def resolve_appeal(
@@ -270,6 +261,6 @@ def resolve_appeal(
     )
     session.flush()
     return AppealResolution(
-        appeal=_public(session, principal, [row])[0],
+        appeal=with_names(session, principal, [AppealPublic.model_validate(row)])[0],
         draft_request_id=draft.id if draft else None,
     )

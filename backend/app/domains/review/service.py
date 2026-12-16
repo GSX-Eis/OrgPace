@@ -21,7 +21,6 @@ from app.domains.change_request.employee import (
 from app.domains.change_request.models import (
     ChangeItem,
     ChangeItemEvidence,
-    ChangeOp,
     ItemDecision,
     ProfileChangeRequest,
     RequestOrigin,
@@ -82,12 +81,9 @@ class ReviewForbidden(HTTPException):
 
 class SelfApprovalForbidden(ReviewForbidden):
     def __init__(self) -> None:
-        HTTPException.__init__(
-            self,
-            403,
-            "不能审批本人的请求，请由汇报线上级处理",
-            headers={"X-Error-Code": "self_approval_forbidden"},
-        )
+        super().__init__()
+        self.detail = "不能审批本人的请求，请由汇报线上级处理"
+        self.headers = {"X-Error-Code": "self_approval_forbidden"}
 
 
 def _user_names(session: Session, user_ids: set[UUID]) -> dict[UUID, str]:
@@ -177,13 +173,7 @@ def _batch_facts(
         for item, definition in items:
             before = current.get(definition.key)
             level = before.level if before else None
-            after = (
-                level
-                if item.op == ChangeOp.ATTACH_EVIDENCE
-                else None
-                if item.op == ChangeOp.RETRACT
-                else (item.after or {}).get("level")
-            )
+            after = (item.after or {}).get("level")
             preview.append(f"{definition.name}：{level or '—'} → {after or '—'}")
         reasons = [
             message
@@ -680,17 +670,28 @@ def batch_approve(
     requests = [
         _request(principal, session, id_, lock=True) for id_ in sorted(revisions)
     ]
+    reviewers = reviewable_employees(
+        session, principal, {r.subject_employee_id for r in requests}
+    )
+    # Authority first, so a stranger cannot probe request state through 409s.
+    if any(reviewers.get(r.subject_employee_id) is None for r in requests):
+        raise ReviewForbidden()
     if any(
         r.revision != revisions[r.id] or r.status != RequestStatus.PENDING_REVIEW
         for r in requests
     ):
         raise RequestConflict("内容已更新，请刷新查看")
-    reviewers = reviewable_employees(
-        session, principal, {r.subject_employee_id for r in requests}
-    )
+    # decide() locks employees too; take them in id order so batches cannot deadlock.
+    session.exec(
+        select(Employee.id)
+        .where(
+            Employee.org_id == principal.org_id,
+            col(Employee.id).in_({r.subject_employee_id for r in requests}),
+        )
+        .order_by(col(Employee.id))
+        .with_for_update()
+    ).all()
     facts = _batch_facts(session, principal, requests, reviewers)
-    if any(reviewers.get(r.subject_employee_id) is None for r in requests):
-        raise ReviewForbidden()
     errors: list[dict[str, int | str]] = [
         {"index": index, "message": reason}
         for index, item in enumerate(body.items)

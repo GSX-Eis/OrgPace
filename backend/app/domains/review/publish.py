@@ -22,6 +22,8 @@ from app.domains.change_request.models import (
     ReviewVia,
 )
 from app.domains.evidence.models import Evidence
+from app.domains.inbox.models import InboxItem, InboxKind
+from app.domains.inbox.service import add_item
 from app.domains.org.models import Employee
 from app.domains.profile.models import (
     AssessmentStatus,
@@ -31,6 +33,7 @@ from app.domains.profile.models import (
     ProfileVersion,
 )
 from app.domains.profile.service import build_profile_snapshot
+from app.i18n import bilingual
 
 
 def current_claims_by_subject(
@@ -249,6 +252,8 @@ def _restore_decision(
     if not details.get("published_version_id") or not isinstance(entries, list):
         raise HTTPException(422, "该事件不支持撤回")
     subject = UUID(str(details["subject_employee_id"]))
+    if principal.employee_id == subject:
+        raise HTTPException(403, "不能撤回本人画像的审批，请由其他管理员处理")
     session.exec(
         select(Employee.id)
         .where(Employee.org_id == org_id, Employee.id == subject)
@@ -280,19 +285,23 @@ def _restore_decision(
             if entry["target_claim_id"]
             else None
         )
-        restored = ProfileClaim(
-            org_id=org_id,
-            subject_employee_id=subject,
-            capability_definition_id=published.capability_definition_id,
-            statement=(target or published).statement,
-            level=target.level if target else None,
-            assessment_status=target.assessment_status
+        data = (
+            target.model_dump(exclude={"id", "created_at"})
             if target
-            else AssessmentStatus.UNKNOWN,
-            confidence=target.confidence if target else None,
-            explanation=target.explanation if target else None,
-            generated_by=publisher,
-            supersedes_claim_id=published.id,
+            else {
+                "statement": published.statement,
+                "assessment_status": AssessmentStatus.UNKNOWN,
+            }
+        )
+        restored = ProfileClaim(
+            **{
+                **data,
+                "org_id": org_id,
+                "subject_employee_id": subject,
+                "capability_definition_id": published.capability_definition_id,
+                "generated_by": publisher,
+                "supersedes_claim_id": published.id,
+            }
         )
         session.add(restored)
         session.flush()
@@ -314,6 +323,19 @@ def _restore_decision(
         current[str(entry["capability_key"])] = restored
     version = _append_version(
         session, org_id, subject, get_schema(session, org_id).id, publisher, current
+    )
+    zh, en = bilingual(
+        "管理员撤回了一次画像审批，你的画像已恢复到审批前的判断，请在画像页查看"
+    )
+    add_item(
+        session,
+        InboxItem(
+            org_id=org_id,
+            recipient_employee_id=subject,
+            kind=InboxKind.PROFILE_EDITED,
+            message=zh,
+            message_en=en,
+        ),
     )
     return (
         {"version_id": str(latest.id), "revision": latest.revision},

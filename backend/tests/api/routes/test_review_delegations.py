@@ -50,7 +50,7 @@ from app.domains.review.routing import can_review, can_review_any, reviewable_em
 from app.models import User
 from tests.api.routes.test_mcp import call as mcp_call
 from tests.api.routes.test_mcp import initialize, token_for
-from tests.api.routes.test_reviews import actor, manager, pending, values
+from tests.api.routes.test_reviews import _batch, actor, manager, pending, values
 from tests.utils.migrations import migrate
 
 
@@ -207,25 +207,16 @@ def test_batch_approve_keeps_acting_for_trail_nere2779(
 ) -> None:
     setup_delegation(db, demo)
     mgr = manager(db, demo)
-    owner, request = pending(db, demo)
-    url, _, auth = demo
+    delegate = actor(db, mgr.org_id, "admin@demo.example.com")
+    _, request = pending(db, demo)
     row = next(
-        r
-        for r in client.get(f"{url}/reviews", headers=auth["admin"]).json()["data"]
-        if r["id"] == str(request.id)
+        r for r in service.list_pending_reviews(delegate, db).data if r.id == request.id
     )
-    assert row["safe_batch_eligible"] and row["acting_for_name"]
-    response = client.post(
-        f"{url}/reviews/batch-approve",
-        headers=auth["admin"],
-        json={
-            "items": [{"request_id": str(request.id), "revision": request.revision}],
-            "confirmed": True,
-        },
-    )
+    assert row.safe_batch_eligible and row.acting_for_name
+    response = _batch(client, demo, [request], "admin")
     assert response.status_code == 200, response.text
     result = response.json()["data"][0]
-    assert result["acting_for_name"] == row["acting_for_name"]
+    assert result["acting_for_name"] == row.acting_for_name
     decision = db.get(ReviewDecision, UUID(result["decision_id"]))
     assert decision.acting_for_user_id == mgr.user_id
     audit = db.get(AuditEvent, UUID(result["audit_event_id"]))

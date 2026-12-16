@@ -577,9 +577,9 @@ def test_requests_decisions_notifications_and_no_profile_change(
     )
 
 
-@pytest.mark.parametrize("prior", [40, None])
+@pytest.mark.parametrize(("prior", "later"), [(40, False), (None, False), (40, True)])
 def test_workload_approval_rollback_restores_weeks_nere2779(
-    capacity: tuple, db: Session, client: TestClient, prior: int | None
+    capacity: tuple, db: Session, client: TestClient, prior: int | None, later: bool
 ) -> None:
     url, employees, auth = capacity
     enable(client, capacity)
@@ -596,44 +596,58 @@ def test_workload_approval_rollback_restores_weeks_nere2779(
             )
         )
         db.commit()
-    row = client.post(
-        f"{url}/capacity/workloads/me/requests",
-        headers=auth["employee"],
-        json={
-            "start_week": start,
-            "end_week": start,
-            "requested_percent": 80,
-            "reason": "合成原因",
-        },
-    ).json()
-    decision = f"{url}/capacity/workload-requests/{row['id']}/decision"
-    assert (
-        client.post(
-            decision, headers=auth["manager"], json={"approve": True}
-        ).status_code
-        == 200
-    )
-    event = db.exec(
-        select(AuditEvent).where(
-            AuditEvent.action == "capacity.workload_request_approved",
-            AuditEvent.target_id == row["id"],
+
+    def approve(percent: int) -> str:
+        row = client.post(
+            f"{url}/capacity/workloads/me/requests",
+            headers=auth["employee"],
+            json={
+                "start_week": start,
+                "end_week": start,
+                "requested_percent": percent,
+                "reason": "合成原因",
+            },
+        ).json()
+        decision = f"{url}/capacity/workload-requests/{row['id']}/decision"
+        assert (
+            client.post(
+                decision, headers=auth["manager"], json={"approve": True}
+            ).status_code
+            == 200
         )
-    ).one()
-    assert event.details["employee_id"] == str(subject.id)
-    assert (event.details["start_week"], event.details["end_week"]) == (start, start)
-    path = f"{url}/audit-events/{event.id}/rollback"
-    assert client.post(path, headers=auth["admin"]).status_code == 200
-    db.expire_all()
-    assert (
-        db.exec(
+        return row["id"]
+
+    def week() -> int | None:
+        db.expire_all()
+        return db.exec(
             select(CapacityWeek.other_percent).where(
                 CapacityWeek.org_id == org_id,
                 CapacityWeek.employee_id == subject.id,
                 CapacityWeek.week_start == date.fromisoformat(start),
             )
         ).one_or_none()
-        == prior
+
+    event = db.exec(
+        select(AuditEvent).where(
+            AuditEvent.action == "capacity.workload_request_approved",
+            AuditEvent.target_id == approve(80),
+        )
+    ).one()
+    assert event.details["employee_id"] == str(subject.id)
+    if later:  # a newer confirmation of the same week must survive the rollback
+        approve(60)
+    path = f"{url}/audit-events/{event.id}/rollback"
+    assert client.post(path, headers=auth["admin"]).status_code == (
+        409 if later else 200
     )
+    assert week() == (60 if later else prior)
+    if not later:
+        listed = client.get(
+            f"{url}/audit-events",
+            headers=auth["admin"],
+            params={"action": event.action},
+        ).json()["data"]
+        assert next(e for e in listed if e["id"] == str(event.id))["rolled_back"]
     assert client.post(path, headers=auth["admin"]).status_code == 409
 
 
