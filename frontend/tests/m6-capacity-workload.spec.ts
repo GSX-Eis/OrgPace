@@ -687,7 +687,7 @@ test("汇报线代理没有团队负荷矩阵权限，也能核对授权周次�
     ).ok(),
   ).toBeTruthy()
   const tokens = new Map<string, string>()
-  for (const account of [delegate, employee]) {
+  for (const account of [delegate, manager, employee]) {
     const reset = await post(
       `${base}/accounts/${account.account!.user_id}/reset-password`,
       {},
@@ -712,7 +712,92 @@ test("汇报线代理没有团队负荷矩阵权限，也能核对授权周次�
     })
   ).json()
   const week = mine.weeks[1].week_start as string
-  await post(
+  // A real 10% platform commitment on that week: the manager's published work
+  // item, consented by the employee, so the preview must carry it.
+  const asManager = { Authorization: `Bearer ${tokens.get("M")}` }
+  const collab = async (
+    method: string,
+    path: string,
+    data: object,
+    h = asManager,
+  ) => {
+    const response = await request.fetch(`${base}${path}`, {
+      method,
+      headers: h,
+      data,
+    })
+    expect(
+      response.ok(),
+      `${method} ${path}: ${await response.text()}`,
+    ).toBeTruthy()
+    return response.json()
+  }
+  await collab(
+    "PUT",
+    "/collab/settings",
+    { visibility_mode: "open", approval_mode: "direct_consent" },
+    headers,
+  )
+  await collab("PUT", "/capacity/weeks", {
+    items: [{ employee_id: employee.id, other_percent: 0 }],
+    start_week: week,
+    end_week: week,
+  })
+  const weekEnd = new Date(Date.parse(`${week}T00:00:00Z`) + 4 * 86_400_000)
+    .toISOString()
+    .slice(0, 10)
+  const stageId = crypto.randomUUID()
+  const goal = await collab("POST", "/collab/goals", {
+    title: "合成代理核对项目",
+    description: "",
+    target_start: week,
+    target_end: weekEnd,
+    priority: 0,
+    context_department_id: null,
+    origin: "web",
+  })
+  const drafted = await collab("PATCH", `/collab/goals/${goal.id}`, {
+    expected_revision: goal.revision,
+    upsert_stages: [
+      {
+        id: stageId,
+        title: "合成阶段",
+        window_start: week,
+        window_end: weekEnd,
+        sort_order: 0,
+      },
+    ],
+    upsert_works: [
+      {
+        id: crypto.randomUUID(),
+        parent_work_id: stageId,
+        title: "合成工作项",
+        window_start: week,
+        window_end: weekEnd,
+        work_kind: "execution",
+        allocation_percent: 10,
+        draft_spec: { candidate_id: employee.id },
+      },
+    ],
+  })
+  await collab("POST", `/collab/goals/${goal.id}/publish`, {
+    rejection_mode: "vacate_one",
+    allow_elastic: true,
+    elastic_reason: "合成核对",
+    expected_revision: drafted.revision,
+  })
+  const asEmployee = { Authorization: `Bearer ${tokens.get("E")}` }
+  const inbox = await (
+    await request.get(`${base}/me/inbox`, { headers: asEmployee })
+  ).json()
+  for (const { target_id } of inbox.data as { target_id: string | null }[])
+    if (target_id)
+      await request.fetch(`${base}/collab/patches/${target_id}/decide`, {
+        method: "POST",
+        headers: asEmployee,
+        data: { decision: "approved", allow_elastic: true },
+      })
+  const requested = await post(
     `${base}/capacity/workloads/me/requests`,
     {
       requested_percent: 70,
@@ -722,6 +807,16 @@ test("汇报线代理没有团队负荷矩阵权限，也能核对授权周次�
     },
     tokens.get("E"),
   )
+  const asDelegate = { Authorization: `Bearer ${tokens.get("D")}` }
+  const shown = await (
+    await request.get(
+      `${base}/capacity/workload-requests/${requested.id}/preview`,
+      { headers: asDelegate },
+    )
+  ).json()
+  expect(shown.weeks).toEqual([
+    { week_start: week, other_percent: 0, platform_percent: 10 },
+  ])
   // The delegate may review the request but never read the team matrix.
   expect(
     (
@@ -742,7 +837,10 @@ test("汇报线代理没有团队负荷矩阵权限，也能核对授权周次�
   await page.locator("summary").filter({ hasText: "申请 70%" }).click()
   const application = page.getByRole("article", { name: "员工的调整申请" })
   await expect(application.getByTestId("acting-for-badge")).toBeVisible()
-  await expect(application.getByTestId("load-impact-bar")).toBeVisible()
+  // Real platform load 10% + requested 70% = 80% after approval.
+  await expect(application.getByTestId("load-impact-bar")).toContainText(
+    "10% → 80%",
+  )
   const approve = application.getByRole("button", {
     name: "同意",
     exact: true,
@@ -760,4 +858,5 @@ test("汇报线代理没有团队负荷矩阵权限，也能核对授权周次�
     })
   ).json()
   expect(after.weeks[1].other_percent).toBe(70)
+  expect(after.weeks[1].platform_percent).toBe(10)
 })

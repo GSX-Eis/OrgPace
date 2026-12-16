@@ -22,6 +22,7 @@ from app.domains.capacity.models import (
 )
 from app.domains.capacity.tools import CAPACITY_TOOLS
 from app.domains.capacity.workload import WORKLOAD_REVIEW_NOTICE
+from app.domains.collab.models import CollabCommitment, CollabGoal, CollabWork
 from app.domains.im.models import ImBinding, ImNotification
 from app.domains.inbox.models import InboxItem, InboxKind
 from app.domains.org.models import (
@@ -772,6 +773,39 @@ def test_workload_request_preview_follows_decision_authority_nere2792(
         manager_employee_id=delegate_employee.id,
     )
     db.add(line)
+    # A real platform commitment: 10% on the single week, 30% on week 9 of the 10-week request.
+    offset, percent = (8, 30) if count == 10 else (0, 10)
+    booked = first + timedelta(weeks=offset)
+    oid = subject.org_id
+    goal = CollabGoal(
+        org_id=oid,
+        title="Synthetic",
+        target_start=booked,
+        target_end=booked,
+        owner_user_id=user_id(db, employees["E01"]),
+    )
+    db.add(goal)
+    db.flush()
+    work = CollabWork(
+        org_id=oid,
+        goal_id=goal.id,
+        title="Synthetic",
+        window_start=booked,
+        window_end=booked,
+    )
+    db.add(work)
+    db.flush()
+    db.add(
+        CollabCommitment(
+            org_id=oid,
+            goal_id=goal.id,
+            work_id=work.id,
+            employee_id=subject.id,
+            start_date=booked,
+            end_date=booked,
+            allocation_percent=percent,
+        )
+    )
     db.commit()
     response = client.get(preview, headers=delegate)
     assert response.status_code == 200, response.text
@@ -785,7 +819,7 @@ def test_workload_request_preview_follows_decision_authority_nere2792(
             {
                 "week_start": (first + timedelta(weeks=i)).isoformat(),
                 "other_percent": 30 if i == 0 else None,
-                "platform_percent": 0,
+                "platform_percent": percent if i == offset else 0,
             }
             for i in range(count)
         ],
