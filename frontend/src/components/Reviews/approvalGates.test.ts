@@ -9,6 +9,7 @@ import {
   gateFor,
   invitationWeeks,
   isBlankReason,
+  ownInvitationAllocations,
   signableGoalIds,
   weeksBetween,
   workloadImpact,
@@ -197,6 +198,67 @@ test("NERE-2790: invitation weeks keep one row per employee and week", () => {
     [105, 60],
   )
   equal(approveHardLock(invitationWeeks([], pair, null)), "overCap")
+})
+
+test("NERE-2790: own invitation allocations come from structured commitment owners", () => {
+  const cm = (person_id: string, allocation_percent: number, extra = {}) => ({
+    op: "upsert_commitment",
+    commitment: {
+      person_id,
+      allocation_percent,
+      start_date: "2026-12-21",
+      end_date: "2026-12-25",
+      ...extra,
+    },
+  })
+  const items = [
+    { allocation_percent: 20 },
+    { allocation_percent: 40 },
+    { allocation_percent: 5, person_redacted: true },
+  ]
+  const pct = (r: { allocation_percent?: number | null }[]) =>
+    r.map((a) => a.allocation_percent)
+  deepEqual(
+    pct(
+      ownInvitationAllocations(
+        [cm("me", 20), cm("e-b", 40), cm("me", 30)],
+        items,
+        "me",
+      ),
+    ),
+    [20, 30],
+  )
+  // Split/merge commitments count too; redacted ones and a missing viewer id never match.
+  const split = {
+    op: "split_work",
+    new_commitments: [
+      cm("me", 10).commitment,
+      { person_id: "me", person_redacted: true, allocation_percent: 90 },
+    ],
+  }
+  deepEqual(pct(ownInvitationAllocations([split], items, "me")), [10])
+  deepEqual(ownInvitationAllocations([cm("e-b", 40)], items, "me"), [])
+  deepEqual(ownInvitationAllocations([cm("e-b", 40)], items, null), [])
+  // No commitments: items minus redacted ones, or the server's own added load for multi-role viewers.
+  deepEqual(pct(ownInvitationAllocations([], items, "me")), [20, 40])
+  const shift = [{ op: "shift_work_window" }]
+  deepEqual(pct(ownInvitationAllocations(shift, items, "me")), [20, 40])
+  deepEqual(
+    pct(
+      ownInvitationAllocations(shift, items, "me", {
+        isMultiRoleViewer: true,
+        addedDaysPerWeek: 1,
+      }),
+    ),
+    [20],
+  )
+  deepEqual(
+    ownInvitationAllocations(shift, items, "me", {
+      isMultiRoleViewer: true,
+      addedDaysPerWeek: null,
+    }),
+    [],
+  )
 })
 
 test("NERE-2790: group goals are signable together, outside goals and over-cap stay locked", () => {

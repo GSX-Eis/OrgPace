@@ -87,6 +87,23 @@ fiberMap.clear(); patchResult = { ...okPatch, data: { load_impact: [{ employee_i
 setSelf("75"); tick(); equal(off(), false); equal(page().includes("115%"), false);
 fiberMap.clear(); patchResult = { ...okPatch, data: { load_impact: [{ ...wk("2026-12-21", 30, 105), employee_id: "e-a" }, { ...wk("2026-12-21", 20, 60), employee_id: "e-b" }] } };
 tick(); equal(off(), true); const twoHtml = page(); equal(twoHtml.includes("105%") && twoHtml.includes("60%"), true);
+// Only the viewer's own structured commitments stack on the self-reported load.
+const cm = (person_id, allocation_percent, extra = {}) => ({ op: "upsert_commitment", commitment: { person_id, work_id: "w1", allocation_percent, start_date: "2026-12-21", end_date: "2026-12-25", ...extra } });
+const own = { ...base2790.items[0], subject_employee_name: "员工甲", allocation_percent: 20 }, mate = { ...own, work_id: "w2", subject_employee_name: "员工乙", allocation_percent: 40 };
+const withOps = (ops, extra = {}, items = [own, mate]) => { fiberMap.clear(); invData = { ...base2790, items, added_days_per_week: 1, after_percent: null, ...extra }; patchResult = { ...okPatch, data: { ops, load_impact: [{ ...wk("2026-12-21", 20, 60), employee_id: "e-b", employee_name: "员工乙" }] } }; };
+withOps([cm("me-emp", 20), cm("e-b", 40)]); setSelf("50"); tick(); equal(off(), false);
+const ownHtml = page(); equal(ownHtml.includes("50% → 70%") && ownHtml.includes("20% → 60%"), true);
+setSelf("85"); equal(off(), true);
+// A same-name colleague is never matched by name, only by person id.
+withOps([cm("me-emp", 20, { person_name: "员工甲" }), cm("e-b", 40, { person_name: "员工甲" })]); setSelf("50"); tick(); equal(off(), false); equal(page().includes("50% → 70%"), true);
+// Several own commitments in one week add up, a colleague's do not.
+withOps([cm("me-emp", 30), cm("me-emp", 20), cm("e-b", 40)]); setSelf("60"); tick(); equal(off(), true); equal(page().includes("110%"), true);
+// A redacted commitment is never the viewer's, even when it carries the viewer's id.
+withOps([cm("me-emp", 60, { person_redacted: true }), cm("e-b", 40)]); setSelf("50"); tick(); equal(off(), false);
+// A pure window shift: a manager/owner uses the server's own added load, never the mixed items.
+withOps([{ op: "shift_work_window", work_id: "w1", delta_days: 7 }], { is_manager_approval: true }); setSelf("50"); tick(); equal(off(), false); equal(page().includes("50% → 70%"), true);
+withOps([{ op: "shift_work_window", work_id: "w1", delta_days: 7 }], { is_manager_approval: false }, [own]); setSelf("85"); tick(); equal(off(), true);
+fiberMap.clear(); invData = base2790; patchResult = okPatch;
 const lockPatch = (pending, members) => ({ ...okPatch, data: { goal_id: "g-1", my_pending_roles: pending, group_members: members, displaced_projects: ["g-1", "g-9"].map((goal_id) => ({ goal_id, project_name: goal_id, goal_owner_approval_missing: true })), load_impact: [wk("2026-12-21", 45, 60)] } });
 fiberMap.clear(); patchResult = lockPatch([], []); setSelf("30"); tick(); equal(off(), true);
 equal(page().includes("受波及项目缺少项目负责人确认") && !page().includes("超过 100%"), true);

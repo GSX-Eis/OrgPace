@@ -21,6 +21,7 @@ import {
   canConfirmApprove,
   invitationWeeks,
   isBlankReason,
+  ownInvitationAllocations,
   signableGoalIds,
 } from "@/components/Reviews/approvalGates"
 import {
@@ -270,10 +271,20 @@ export function CollabInvitationCard({
     // A failed refresh keeps the last data, but it is no longer current.
     ready = Boolean(patch) && !patchQ.isError,
     selfPctNum = selfPct.trim() === "" ? null : Number(selfPct),
+    // Only the viewer's own allocations stack on the self-reported load.
+    own = ownInvitationAllocations(patch?.ops, items, employeeId, {
+      isMultiRoleViewer: Boolean(
+        inv.is_manager_approval ||
+          patch?.my_pending_roles?.includes("goal_owner"),
+      ),
+      addedDaysPerWeek: inv.added_days_per_week,
+    }),
     weeks = invitationWeeks(
-      items,
+      own,
       patch?.load_impact ?? [],
-      selfPctNum != null && Number.isFinite(selfPctNum) ? selfPctNum : null,
+      inv.is_self_consent && selfPctNum != null && Number.isFinite(selfPctNum)
+        ? selfPctNum
+        : null,
       employeeId,
     ),
     lock = approveHardLock(

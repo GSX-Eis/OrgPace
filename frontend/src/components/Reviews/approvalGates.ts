@@ -79,6 +79,69 @@ type WeekRow = {
   is_redacted?: boolean
 }
 
+type InvitedAllocation = {
+  allocation_percent?: number | null
+  window_start?: string | null
+  window_end?: string | null
+  stage_start?: string | null
+  stage_end?: string | null
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v)
+
+/**
+ * The viewer's own invited allocations. The authorized `ops` carry the
+ * structured owner of every commitment (`person_id`), the same data the server
+ * reads for the self-reported load, so a colleague's allocation in a shared
+ * proposal is never charged to the viewer. Without commitments (a pure window
+ * shift) the inbox items are the viewer's own, unless the viewer also manages
+ * or owns the goal; then the server's own `added_days_per_week` is used.
+ */
+export function ownInvitationAllocations(
+  ops: ReadonlyArray<Record<string, unknown>> | null | undefined,
+  items: ReadonlyArray<InvitedAllocation & { person_redacted?: boolean }>,
+  selfEmployeeId: string | null | undefined,
+  options: {
+    isMultiRoleViewer?: boolean
+    addedDaysPerWeek?: number | null
+  } = {},
+): InvitedAllocation[] {
+  const commitments = (ops ?? [])
+    .flatMap((op) =>
+      op.op === "upsert_commitment"
+        ? [op.commitment]
+        : op.op === "split_work" || op.op === "merge_works"
+          ? Array.isArray(op.new_commitments)
+            ? op.new_commitments
+            : []
+          : [],
+    )
+    .filter(isRecord)
+  if (commitments.length)
+    return commitments
+      .filter(
+        (c) =>
+          c.person_redacted !== true &&
+          Boolean(selfEmployeeId) &&
+          c.person_id === selfEmployeeId,
+      )
+      .map((c) => ({
+        allocation_percent: Number(c.allocation_percent) || 0,
+        window_start: typeof c.start_date === "string" ? c.start_date : null,
+        window_end: typeof c.end_date === "string" ? c.end_date : null,
+      }))
+  const visible = items.filter((it) => !it.person_redacted)
+  if (
+    !(ops ?? []).some((op) => op.op === "shift_work_window") ||
+    !options.isMultiRoleViewer
+  )
+    return visible
+  return options.addedDaysPerWeek == null
+    ? []
+    : [{ allocation_percent: Math.round(options.addedDaysPerWeek * 20) }]
+}
+
 /**
  * Visible per-week load of an invitation, one row per employee and week.
  * Every invited allocation covering the same week adds up, like the server
@@ -87,13 +150,7 @@ type WeekRow = {
  * neither merged nor treated as the viewer's base.
  */
 export function invitationWeeks(
-  items: ReadonlyArray<{
-    allocation_percent?: number | null
-    window_start?: string | null
-    window_end?: string | null
-    stage_start?: string | null
-    stage_end?: string | null
-  }>,
+  items: ReadonlyArray<InvitedAllocation>,
   projection: ReadonlyArray<WeekRow>,
   selfPercent: number | null,
   selfEmployeeId?: string | null,
