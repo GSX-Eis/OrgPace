@@ -250,6 +250,12 @@ class PatchGroupInput(BaseModel):
     source_patch_group_id: UUID | None = None
 
 
+class PatchGroupPreviewInput(PatchGroupInput):
+    """Preview request: a verified persisted group may exceed the ordinary member cap."""
+
+    members: list[PatchGroupMemberInput] = Field(min_length=2, max_length=200)
+
+
 class PlanStuckAlertOut(_Out):
     work_id: UUID
     work_title: str
@@ -4645,10 +4651,17 @@ def preview_goal_patch_group(
         if body.source_patch_group_id is not None
         else []
     )
-    # Only a verified persisted group (same member goals) may repeat a goal.
-    is_persisted = bool(persisted) and sorted(
-        str(r.goal_id) for r in persisted
-    ) == sorted(str(m.goal_id) for m in body.members)
+    # Only a verified persisted group of existing projects (same member goals) may repeat a
+    # goal; not-yet-created projects (goal_id None) are never matched by id.
+    is_persisted = (
+        bool(persisted)
+        and all(r.goal_id is not None for r in persisted)
+        and all(m.goal_id is not None for m in body.members)
+        and sorted(str(r.goal_id) for r in persisted)
+        == sorted(str(m.goal_id) for m in body.members)
+    )
+    if len(body.members) > 10 and not is_persisted:
+        raise HTTPException(status_code=422, detail="一起调整最多包含 10 个项目计划")
     try:
         pv, raw_diff, bh, after = commit_gate.preview_patch_group_with_impact(
             principal,

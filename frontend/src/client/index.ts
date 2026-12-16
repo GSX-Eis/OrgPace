@@ -1320,6 +1320,7 @@ export type {
   PatchGroupMemberPreviewOut,
   PatchGroupMemberSummary,
   PatchGroupOut,
+  PatchGroupPreviewInput,
   PatchGroupPreviewOut,
   PatchKind,
   PatchLoadImpactOut,

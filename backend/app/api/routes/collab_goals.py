@@ -183,7 +183,9 @@ def preview_collab_patch(
 
 @router.post("/patch-groups/preview")
 def preview_collab_patch_group(
-    principal: OrgPrincipalDep, session: SessionDep, body: queries.PatchGroupInput
+    principal: OrgPrincipalDep,
+    session: SessionDep,
+    body: queries.PatchGroupPreviewInput,
 ) -> queries.PatchGroupPreviewOut:
     return queries.preview_goal_patch_group(principal, session, body)
 

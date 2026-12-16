@@ -903,6 +903,20 @@ def test_b2_patch_group_routes_and_privacy(
         pids.extend(UUID(p["id"]) for p in grp1["patches"])
         assert grp1["status"] == "pending" and len(grp1["patches"]) == 2
         assert len(grp1["patches"][0]["group_members"]) == 2
+        # NERE-2756: a source group with a not-yet-created project never matches by goal id
+        changed = {
+            "members": [
+                {"goal_id": str(env.gm), "ops": [_op(b2, env.w2, 30)]},
+                {**m_ng, "new_goal": {**ng, "title": "不同的新项目"}},
+            ]
+        }
+        path = "/patch-groups/preview"
+        normal = req("owner", "post", path, changed)
+        sourced = req(
+            "owner", "post", path, {**changed, "source_patch_group_id": pgid1}
+        )
+        assert normal.status_code == sourced.status_code == 200
+        assert sourced.json()["graph_fingerprint"] == normal.json()["graph_fingerprint"]
         assert (
             req("owner", "get", f"/patches?patch_group_id={pgid1}").status_code == 200
         )
@@ -1771,6 +1785,46 @@ def test_publish_all_or_nothing_external_owner_gate_nere2750(
             assert last.status_code == 200 and last.json()["status"] == "committed"
             assert _q(db, cm.CollabGoal, id=UUID(g))[0].status == cm.GoalStatus.ACTIVE
             assert len(_q(db, CC, goal_id=UUID(g))) == 2
+
+
+def test_persisted_group_over_member_cap_previews_nere2756(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    """A verified persisted group previews at its real size; ordinary groups stay capped at 10."""
+    gid, pgid, b2 = env.gm, u(), env.eid["emp_b2"]
+    ops = [[_op(b2, env.w2, 1)] for _ in range(11)]
+    rows = [
+        CP(
+            org_id=env.oid,
+            goal_id=gid,
+            kind=cm.PatchKind.PROPOSE,
+            status=cm.PatchStatus.PENDING,
+            ops=o,
+            proposed_by_user_id=env.uid["owner"],
+            patch_group_id=pgid,
+        )
+        for o in ops
+    ]
+    db.add_all(rows)
+    db.commit()
+    try:
+        body = {"members": [{"goal_id": str(gid), "ops": o} for o in ops]}
+        path = "/patch-groups/preview"
+        ok = _call(
+            client,
+            env,
+            "owner",
+            "post",
+            path,
+            {**body, "source_patch_group_id": str(pgid)},
+        )
+        assert ok.status_code == 200, ok.text
+        for bad in ({}, {"source_patch_group_id": str(u())}):
+            r = _call(client, env, "owner", "post", path, {**body, **bad})
+            assert r.status_code == 422, r.text
+    finally:
+        db.exec(CP.__table__.delete().where(CP.patch_group_id == pgid))  # type: ignore[attr-defined]
+        db.commit()
 
 
 def test_publish_plan_unknown_workload_self_fill_on_approval(

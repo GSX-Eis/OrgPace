@@ -915,13 +915,17 @@ renderOv(dProps);
 deepEqual(altReq?.group?.members.map((m) => m.goal_id), ["g1", "g2"]);
 draftCard.members = prevMembers;
 draftPreviewData = { ...draftPreviewData, load_impact: [], displaced_projects: [], safe_alternatives: [] };
-// B6: linked pending patches preview as one group
+// B6: linked pending patches of one project preview as one group and carry the source group id
 const gm = { ...patchItem, patch_group_id: "grp", displaced_projects: [riskC], safe_alternatives: [altE] };
-pendingPatchesData = [{ ...gm, id: "pa", goal_id: "g1", ops: [opW], load_impact: [{ employee_id: "p2", week_start: "2026-12-21", exceeds_effective_cap: true }] }, { ...gm, id: "pb", goal_id: "g2", ops: [{ op: "remove_commitment", commitment_id: "cx" }] }];
+pendingPatchesData = [
+  { ...gm, id: "pa", goal_id: "g1", ops: [opW], load_impact: [{ employee_id: "p2", week_start: "2026-12-21", exceeds_effective_cap: true }] },
+  { ...gm, id: "pb", goal_id: "g1", ops: [{ op: "remove_commitment", commitment_id: "cx" }] },
+];
 byId(renderOv(), "schedule-critical-path-open-btn").props.onClick();
 byId(renderOv(), "schedule-critical-safe-alt-select-0").props.onClick();
 renderOv();
-deepEqual(altReq?.group?.members.map((m) => m.goal_id), ["g1", "g2"]);
+deepEqual(altReq?.group?.members.map((m) => m.goal_id), ["g1", "g1"]);
+equal(altReq?.group?.source_patch_group_id, "grp");
 pendingPatchesData = [patchItem];
 // Final polish. B5: the chat-card warning names only projects that still lack goal_owner approval, the banner keeps every delay
 sideMessages = [{ role: "assistant", payload: { steps: [], messages: [{ type: "plan_change_card", card_id: "mixed-owner", goal_id: "g1", title: "调换", status: "pending", diffs: [], displaced_projects: [{ goal_id: "ga", project_name: "已签的甲项目", delay_workdays: 1, goal_owner_approval_missing: false }, { goal_id: "gb", project_name: "缺签的乙项目", delay_workdays: 5, goal_owner_approval_missing: true }] }] } }];
