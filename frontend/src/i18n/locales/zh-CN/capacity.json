@@ -416,10 +416,7 @@
     "delegatedNote": "代 {{name}} 审批（原审批人：{{name}}）",
     "decisionLabel": "处理说明（退回必填）",
     "approve": "同意",
-    "return": "退回",
-    "baseLoading": "正在读取该申请涉及周次的负荷基准，读取完成后才能同意。",
-    "baseUnavailable": "无法取得该申请全部周次的授权负荷基准，暂不能同意（仍可退回）。",
-    "returnPrivacyNote": "退回说明将对申请人、有权审批该申请的主管及其汇报线代理可见，不会写入能力画像或用于考核。"
+    "return": "退回"
   },
   "ring": {
     "regular": "常规配额",

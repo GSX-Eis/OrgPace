@@ -14,6 +14,7 @@ const getF = (k) => { let f = fiberMap.get(k); if (!f) { f = { s: [], r: [], si:
 mock.module("react", () => ({ ...R, useId: () => "inv-id", useEffect: () => {}, useLayoutEffect: () => {}, useSyncExternalStore: (_s, g) => g(), useRef: (init) => { const f = getF(curKey); return (f.r[f.ri++] ??= { current: init }); }, useState: (init) => { const f = getF(curKey), i = f.si++; if (!(i in f.s)) f.s[i] = typeof init === "function" ? init() : init; return [f.s[i], (v) => { f.s[i] = typeof v === "function" ? v(f.s[i]) : v; }]; } }));
 const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (k, p) => i18n.t(k, p), i18n }) }));
+mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ employeeId: "me-emp" }) }));
 mock.module("sonner", () => ({ toast: { error: (m) => calls.toasts.push(m), success: (m) => calls.toasts.push(m) } }));
 const item = { id: "ib-1", kind: "capacity", target_type: "collab_patch", target_id: "p-1", title: "邀请", created_at: "2026-12-10T00:00:00Z" };
 let invData = { patch_id: "p-1", goal_id: "g-1", goal_title: "采购试点", proposer_name: "陈墨", patch_status: "pending", can_decide: true, is_self_consent: true, is_manager_approval: false, allow_elastic: true, workload_unknown: true, items: [{ work_id: "w1", work_title: "后端接口", stage_index: 1, stage_title: "做出小样", stage_goal: "跑通核心接口", stage_start: "2026-12-14", stage_end: "2026-12-25", window_start: "2026-12-21", window_end: "2026-12-25", role_in_work: "execution", days_per_week: 2, allocation_percent: 40, mentor_name: "郑岚", mentor_days_per_week: 0.5 }] };
@@ -65,6 +66,12 @@ for (const isError of [false, true]) {
   equal(page().includes(isError ? "无法读取签署链与负荷影响" : "正在读取签署链与负荷影响"), true);
 }
 byId(renderCard(), "invitation-projection-retry").props.onClick(); equal(calls.refetch, 1);
+// A failed refresh keeps the last data but is no longer current: approval and confirmation lock again.
+fiberMap.clear(); patchResult = okPatch; tick(); equal(off(), false);
+patchResult = { ...okPatch, isError: true };
+equal(page().includes("无法读取签署链与负荷影响"), true); equal(off(), true);
+equal(byId(renderCard(), "approve-confirm-check").props.disabled, true);
+patchResult = okPatch; equal(byId(renderCard(), "approve-confirm-check").props.disabled, false);
 const item30 = { ...base2790.items[0], allocation_percent: 30, window_start: "2026-12-21", window_end: "2026-12-25" };
 fiberMap.clear(); patchResult = okPatch; invData = { ...base2790, items: [item30, { ...item30, work_id: "w2", allocation_percent: 20 }] };
 setSelf("60"); tick(); equal(off(), true); equal(page().includes("110%"), true);
@@ -73,6 +80,13 @@ const wk = (week_start, before_percent, after_percent) => ({ week_start, before_
 fiberMap.clear(); invData = base2790; patchResult = { ...okPatch, data: { load_impact: [wk("2026-12-14", 20, 60), wk("2026-12-21", 30, 70)] } };
 setSelf("75"); tick(); equal(off(), false);
 const wkHtml = page(); equal(wkHtml.includes("2026-12-14") && wkHtml.includes("2026-12-21") && !wkHtml.includes("115%"), true);
+// Rows are kept per employee and week; another person's known load is never the viewer's base.
+fiberMap.clear(); patchResult = { ...okPatch, data: { load_impact: [{ employee_id: "another-employee", week_start: "2026-12-21", before_percent: 20, after_percent: 60 }] } };
+setSelf("75"); tick(); equal(off(), true); equal(page().includes("115%"), true);
+fiberMap.clear(); patchResult = { ...okPatch, data: { load_impact: [{ employee_id: "me-emp", week_start: "2026-12-21", before_percent: 30, after_percent: 70 }] } };
+setSelf("75"); tick(); equal(off(), false); equal(page().includes("115%"), false);
+fiberMap.clear(); patchResult = { ...okPatch, data: { load_impact: [{ ...wk("2026-12-21", 30, 105), employee_id: "e-a" }, { ...wk("2026-12-21", 20, 60), employee_id: "e-b" }] } };
+tick(); equal(off(), true); const twoHtml = page(); equal(twoHtml.includes("105%") && twoHtml.includes("60%"), true);
 const lockPatch = (pending, members) => ({ ...okPatch, data: { goal_id: "g-1", my_pending_roles: pending, group_members: members, displaced_projects: ["g-1", "g-9"].map((goal_id) => ({ goal_id, project_name: goal_id, goal_owner_approval_missing: true })), load_impact: [wk("2026-12-21", 45, 60)] } });
 fiberMap.clear(); patchResult = lockPatch([], []); setSelf("30"); tick(); equal(off(), true);
 equal(page().includes("受波及项目缺少项目负责人确认") && !page().includes("超过 100%"), true);

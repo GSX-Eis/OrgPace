@@ -3,7 +3,6 @@ import { test } from "node:test"
 import { AxiosError, type AxiosResponse } from "axios"
 import {
   approveHardLock,
-  baseCoversRequest,
   canConfirmApprove,
   classifyReviewError,
   freshGate,
@@ -160,6 +159,46 @@ test("NERE-2790: invitation weeks add overlapping allocations per week on the ri
   ])
 })
 
+test("NERE-2790: invitation weeks keep one row per employee and week", () => {
+  const item = {
+    allocation_percent: 40,
+    window_start: "2026-12-21",
+    window_end: "2026-12-25",
+  }
+  const other = {
+    employee_id: "e-b",
+    week_start: "2026-12-21",
+    before_percent: 20,
+    after_percent: 60,
+  }
+  // Another employee's known load is not the viewer's base: the self-reported 75 still adds up to 115.
+  const rows = invitationWeeks([item], [other], 75, "e-a")
+  deepEqual(
+    rows.map((r) => [r.employee_id, r.after_percent]),
+    [
+      ["e-a", 115],
+      ["e-b", 60],
+    ],
+  )
+  equal(approveHardLock(rows), "overCap")
+  // The viewer's own known base wins over the self-report.
+  const own = { ...other, employee_id: "e-a", after_percent: 70 }
+  deepEqual(
+    invitationWeeks([item], [own], 75, "e-a").map((r) => r.after_percent),
+    [70],
+  )
+  // Two employees in the same week both stay, and either one can lock approval.
+  const pair = [
+    { ...other, before_percent: 30, after_percent: 105 },
+    { ...other, employee_id: "e-c" },
+  ]
+  deepEqual(
+    invitationWeeks([], pair, null).map((r) => r.after_percent),
+    [105, 60],
+  )
+  equal(approveHardLock(invitationWeeks([], pair, null)), "overCap")
+})
+
 test("NERE-2790: group goals are signable together, outside goals and over-cap stay locked", () => {
   const patch = {
     goal_id: "g1",
@@ -191,25 +230,5 @@ test("NERE-2790: group goals are signable together, outside goals and over-cap s
   deepEqual(
     signableGoalIds({ ...patch, my_pending_roles: ["self_consent"] }),
     [],
-  )
-})
-
-test("NERE-2790: workload base must cover every requested week", () => {
-  const request = { start_week: "2027-02-01", end_week: "2027-02-08" }
-  equal(baseCoversRequest([{ week_start: "2027-02-01" }], request), false)
-  equal(
-    baseCoversRequest(
-      [{ week_start: "2027-02-01" }, { week_start: "2027-02-08" }],
-      request,
-    ),
-    true,
-  )
-  equal(baseCoversRequest([], { start_week: null, end_week: null }), false)
-  equal(
-    baseCoversRequest([{ week_start: "2027-02-01" }], {
-      start_week: null,
-      end_week: null,
-    }),
-    true,
   )
 })

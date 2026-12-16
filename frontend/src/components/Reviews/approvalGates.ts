@@ -71,6 +71,8 @@ export function weeksBetween(start: string, end: string = start): string[] {
 }
 
 type WeekRow = {
+  employee_id?: string | null
+  employee_name?: string | null
   week_start: string
   before_percent?: number | null
   after_percent?: number | null
@@ -78,9 +80,11 @@ type WeekRow = {
 }
 
 /**
- * Visible per-week load of an invitation. Every invited allocation covering the
- * same week adds up, like the server does, and the self-reported current load
- * is the base only for weeks where the server has no known load.
+ * Visible per-week load of an invitation, one row per employee and week.
+ * Every invited allocation covering the same week adds up, like the server
+ * does. The self-reported current load is the viewer's base only for weeks
+ * where the server has no known load for the viewer; other people's rows are
+ * neither merged nor treated as the viewer's base.
  */
 export function invitationWeeks(
   items: ReadonlyArray<{
@@ -92,14 +96,24 @@ export function invitationWeeks(
   }>,
   projection: ReadonlyArray<WeekRow>,
   selfPercent: number | null,
+  selfEmployeeId?: string | null,
 ): WeekRow[] {
+  const key = (employee: string | null | undefined, week: string) =>
+    `${employee ?? ""}|${week}`
   const rows = new Map<string, WeekRow>(
-    projection.filter((r) => !r.is_redacted).map((r) => [r.week_start, r]),
+    projection
+      .filter((r) => !r.is_redacted)
+      .map((r) => [key(r.employee_id, r.week_start), r]),
   )
   if (selfPercent != null) {
     const known = new Set(
       projection
-        .filter((r) => r.before_percent != null)
+        .filter(
+          (r) =>
+            r.before_percent != null &&
+            (r.employee_id == null ||
+              (Boolean(selfEmployeeId) && r.employee_id === selfEmployeeId)),
+        )
         .map((r) => r.week_start),
     )
     const invited = new Map<string, number>()
@@ -115,16 +129,22 @@ export function invitationWeeks(
     }
     for (const [week, pct] of invited.size ? invited : [["", 0] as const]) {
       if (known.has(week)) continue
-      const after = selfPercent + pct + undated
-      rows.set(week, {
+      const k = key(selfEmployeeId, week)
+      rows.set(k, {
+        employee_id: selfEmployeeId,
         week_start: week,
         before_percent: selfPercent,
-        after_percent: Math.max(after, rows.get(week)?.after_percent ?? 0),
+        after_percent: Math.max(
+          selfPercent + pct + undated,
+          rows.get(k)?.after_percent ?? 0,
+        ),
       })
     }
   }
-  return [...rows.values()].sort((a, b) =>
-    a.week_start.localeCompare(b.week_start),
+  return [...rows.values()].sort(
+    (a, b) =>
+      a.week_start.localeCompare(b.week_start) ||
+      (a.employee_id ?? "").localeCompare(b.employee_id ?? ""),
   )
 }
 
@@ -188,17 +208,6 @@ export function workloadImpact(
         after_percent: request.requested_percent + w.platform_percent,
       })),
   )
-}
-
-/** The team load list holds every week the workload request touches. */
-export function baseCoversRequest(
-  weeks: ReadonlyArray<{ week_start: string }>,
-  request: { start_week: string | null; end_week: string | null },
-): boolean {
-  if (!request.start_week) return weeks.length > 0
-  const have = new Set(weeks.map((w) => w.week_start))
-  const need = weeksBetween(request.start_week, request.end_week ?? undefined)
-  return need.length > 0 && need.every((w) => have.has(w))
 }
 
 export const canConfirmApprove = (confirmed: boolean, lock: HardLock) =>

@@ -12,6 +12,8 @@ export const sectionBox =
 
 export type ImpactLoad = { before?: number | null; after?: number | null }
 export type ImpactWeek = {
+  employee_id?: string | null
+  employee_name?: string | null
   week_start: string
   before_percent?: number | null
   after_percent?: number | null
@@ -58,10 +60,15 @@ export function ImpactPreview({
       ) : (
         <>
           <LoadImpactBar before={load?.before} after={load?.after} />
-          {weeks.map((w) => (
-            <div key={w.week_start} data-testid="week-impact">
-              {w.week_start && (
-                <p className="text-xs text-muted-foreground">{w.week_start}</p>
+          {weeks.map((w, i) => (
+            <div
+              key={`${w.employee_id ?? ""}-${w.week_start}-${i}`}
+              data-testid="week-impact"
+            >
+              {(w.week_start || w.employee_name) && (
+                <p className="text-xs text-muted-foreground">
+                  {[w.employee_name, w.week_start].filter(Boolean).join(" · ")}
+                </p>
               )}
               <LoadImpactBar
                 before={w.before_percent}

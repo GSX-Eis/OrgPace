@@ -416,10 +416,7 @@
     "delegatedNote": "Reviewing on behalf of {{name}} (primary reviewer: {{name}})",
     "decisionLabel": "Decision note (required when returning)",
     "approve": "Approve",
-    "return": "Return",
-    "baseLoading": "Loading the load baseline for the weeks this request covers. You can approve once it has loaded.",
-    "baseUnavailable": "The authorized load baseline for every week of this request is unavailable, so approval is blocked (you can still return it).",
-    "returnPrivacyNote": "The return note is visible to the requester, the managers authorized to review this request and their reporting-line delegates. It is not written to any capability profile or used for evaluation."
+    "return": "Return"
   },
   "ring": {
     "regular": "Regular quota",

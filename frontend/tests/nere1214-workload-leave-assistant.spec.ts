@@ -160,9 +160,6 @@ test("NERE-1214：下周负荷调整（网页与助手）、员工请假（网�
   const pendingRow = page.locator("summary").filter({ hasText: "合成员工陈" })
   await expect(pendingRow).toContainText(`${nextWeek} 至 ${nextWeek}`)
   await pendingRow.click()
-  await page
-    .getByRole("checkbox", { name: "我已核对影响预览，确认批准" })
-    .check()
   await page.getByRole("button", { name: "同意", exact: true }).click()
   await expect(pendingRow).toHaveCount(0)
 

@@ -219,14 +219,11 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
     )
     await row.click()
     const application = page.getByRole("article", { name: "员工的调整申请" })
-    if (percent === "85") {
-      await application
-        .getByRole("checkbox", { name: "我已核对影响预览，确认批准" })
-        .check()
+    if (percent === "85")
       await application
         .getByRole("button", { name: "同意", exact: true })
         .click()
-    } else {
+    else {
       await expect(
         application.getByRole("button", { name: "退回", exact: true }),
       ).toBeDisabled()

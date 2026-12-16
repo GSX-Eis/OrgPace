@@ -33,6 +33,7 @@ import {
 } from "@/components/Reviews/ImpactPreview"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { useOrg } from "@/hooks/useOrg"
 
 const BOX =
   "space-y-1 rounded-md border border-surface-border bg-background px-3 py-2 text-xs"
@@ -157,6 +158,7 @@ export function CollabInvitationCard({
   onDecided?: () => void
 }) {
   const { t, i18n } = useTranslation()
+  const { employeeId } = useOrg()
   const qc = useQueryClient()
   const [selfPct, setSelfPct] = useState("")
   const [form, setForm] = useState<"none" | "adjust" | "reject">("none")
@@ -265,12 +267,14 @@ export function CollabInvitationCard({
     isAdj = form === "adjust",
     patch = patchQ.data,
     // Approving needs the authorized projection: signers, projects and weeks.
-    ready = Boolean(patch),
+    // A failed refresh keeps the last data, but it is no longer current.
+    ready = Boolean(patch) && !patchQ.isError,
     selfPctNum = selfPct.trim() === "" ? null : Number(selfPct),
     weeks = invitationWeeks(
       items,
       patch?.load_impact ?? [],
       selfPctNum != null && Number.isFinite(selfPctNum) ? selfPctNum : null,
+      employeeId,
     ),
     lock = approveHardLock(
       [
@@ -477,7 +481,11 @@ export function CollabInvitationCard({
               <ApprovalChain chain={patch?.required_approvals ?? []} />
             </>
           )}
-          <ConfirmApproveCheck checked={confirmed} onChange={setConfirmed} />
+          <ConfirmApproveCheck
+            checked={confirmed}
+            onChange={setConfirmed}
+            disabled={!ready}
+          />
           {lock && (
             <p role="alert" className="text-xs text-destructive">
               {t(
