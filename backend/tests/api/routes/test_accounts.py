@@ -420,6 +420,7 @@ def test_employment_filter(accounts: tuple, client: TestClient, db: Session) -> 
     )
     assert set(cors.headers["access-control-expose-headers"].split(", ")) == {
         "Content-Disposition",
+        "X-Error-Code",
         "X-Issued-Count",
     }
 

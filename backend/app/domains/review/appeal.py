@@ -7,6 +7,7 @@ from app.authz.deps import OrgAdminRequired
 from app.authz.principal import Principal
 from app.domains.audit.service import record_audit
 from app.domains.base import utc_now
+from app.domains.capability.models import CapabilityDefinition
 from app.domains.change_request import employee
 from app.domains.change_request.models import (
     ChangeItem,
@@ -18,6 +19,7 @@ from app.domains.change_request.models import (
 )
 from app.domains.inbox.models import InboxKind
 from app.domains.inbox.service import notify
+from app.domains.org.models import Employee
 from app.domains.review.appeal_schemas import (
     AppealPublic,
     AppealResolution,
@@ -57,6 +59,33 @@ def _audit(session: Session, principal: Principal, row: ReviewAppeal) -> None:
         target_id=str(row.id),
         details={"request_id": str(row.request_id), "item_id": str(row.item_id)},
     )
+
+
+def with_names(
+    session: Session, principal: Principal, items: list[AppealPublic]
+) -> list[AppealPublic]:
+    """Attach display names so the admin queue needs no per-row lookups."""
+    org = principal.org_id
+    names = {
+        id_: (employee_name, capability_name)
+        for id_, employee_name, capability_name in session.exec(
+            select(
+                ReviewAppeal.id, Employee.display_name, CapabilityDefinition.name
+            ).where(
+                ReviewAppeal.org_id == org,
+                col(ReviewAppeal.id).in_([i.id for i in items]),
+                Employee.org_id == org,
+                Employee.id == ReviewAppeal.employee_id,
+                ChangeItem.org_id == org,
+                ChangeItem.id == ReviewAppeal.item_id,
+                CapabilityDefinition.org_id == org,
+                CapabilityDefinition.id == ChangeItem.capability_definition_id,
+            )
+        ).all()
+    }
+    for item in items:
+        item.employee_name, item.capability_name = names[item.id]
+    return items
 
 
 def appeal_decision(
@@ -101,11 +130,18 @@ def read_appeal(
         in (decision.reviewer_user_id, decision.acting_for_user_id)
     ):
         raise employee.EmployeeRecordNotFound()
-    return AppealPublic.model_validate(row)
+    return with_names(session, principal, [AppealPublic.model_validate(row)])[0]
 
 
 def list_disputes(
     principal: Principal, session: Session, *, employee_id: UUID | None = None
+) -> list[AppealPublic]:
+    rows = _open_disputes(principal, session, employee_id)
+    return with_names(session, principal, rows)
+
+
+def _open_disputes(
+    principal: Principal, session: Session, employee_id: UUID | None
 ) -> list[AppealPublic]:
     if not principal.is_org_admin:
         raise OrgAdminRequired()
@@ -225,6 +261,6 @@ def resolve_appeal(
     )
     session.flush()
     return AppealResolution(
-        appeal=AppealPublic.model_validate(row),
+        appeal=with_names(session, principal, [AppealPublic.model_validate(row)])[0],
         draft_request_id=draft.id if draft else None,
     )

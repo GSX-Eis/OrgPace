@@ -637,6 +637,9 @@ import type {
   reviewDelegationsReadDelegationsResponses,
   reviewDelegationsRevokeDelegationData,
   reviewDelegationsRevokeDelegationErrors,
+  reviewsBatchApproveData,
+  reviewsBatchApproveErrors,
+  reviewsBatchApproveResponses,
   reviewsDecideData,
   reviewsDecideErrors,
   reviewsDecideResponses,
@@ -4938,6 +4941,28 @@ export class ReviewsService {
       responseType: "json",
       security: [{ scheme: "bearer", type: "http" }],
       url: "/api/v1/orgs/{org_id}/reviews/{request_id}/decisions",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
+    })
+  }
+
+  /**
+   * Batch Approve
+   */
+  public static batchApprove<ThrowOnError extends boolean = true>(
+    options: Options<reviewsBatchApproveData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).post<
+      reviewsBatchApproveResponses,
+      reviewsBatchApproveErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/reviews/batch-approve",
       ...options,
       headers: {
         "Content-Type": "application/json",

@@ -501,6 +501,7 @@ class PatchOut(_Out):
     created_at: datetime
     approvals: tuple[PatchApprovalOut, ...] = ()
     my_pending_roles: tuple[cm.ApprovalRole, ...] = ()
+    acting_for_name: str | None = None
     visibility_mode: cp.VisibilityMode = cp.VisibilityMode.DEPARTMENT_SCOPED
     has_redacted_cross_department: bool = False
     displaced_projects: tuple[DisplacedProjectOut, ...] = ()
@@ -3461,6 +3462,38 @@ def _pending_roles_for(
     return tuple(sorted(roles, key=lambda r: (r != sc_role, r.value)))
 
 
+def _acting_managers(
+    p: Principal,
+    roles: tuple[cm.ApprovalRole, ...],
+    resolved: tuple[cp.ApprovalPlan, set[tuple[str, UUID | None]]] | None,
+) -> set[UUID]:
+    """Original managers behind the viewer's still-open delegated approvals."""
+    if resolved is None or cm.ApprovalRole.MANAGER_OF_PERSON not in roles:
+        return set()
+    plan, done = resolved
+    return {
+        uid
+        for req in plan.required_approvals
+        if commit_gate._rk(req) not in done
+        and p.user_id in req.delegated_user_ids
+        and p.user_id not in req.eligible_user_ids
+        for uid in req.eligible_user_ids
+    }
+
+
+def _acting_for_name(
+    p: Principal,
+    roles: tuple[cm.ApprovalRole, ...],
+    resolved: tuple[cp.ApprovalPlan, set[tuple[str, UUID | None]]] | None,
+    vis: cp.VisibilityMode,
+    u_map: Mapping[UUID, om.Employee | None],
+    gp: bool,
+) -> str | None:
+    """Name the manager a hierarchy delegate acts for (read-only, no manual delegation)."""
+    managers = _acting_managers(p, roles, resolved)
+    return _vis_u(p, vis, min(managers, key=str), u_map, gp)[1] if managers else None
+
+
 def _full_required_approvals(
     plan: cp.ApprovalPlan,
     done: set[tuple[str, UUID | None]],
@@ -3835,6 +3868,10 @@ def _query_patches(
                 gms,
                 req_apps,
             )
+            if missing := _acting_managers(p, roles, ares) - u_map.keys():
+                u_map.update(_people(db, oid, user_ids=missing)[1])
+            if acting := _acting_for_name(p, roles, ares, vis, u_map, gp):
+                po = po.model_copy(update={"acting_for_name": acting})
             is_fail_oc = r.status == cm.PatchStatus.FAILED and "over_capacity" in (
                 r.fail_reason or ""
             ).split(",")

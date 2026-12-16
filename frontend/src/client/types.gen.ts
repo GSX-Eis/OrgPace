@@ -398,6 +398,14 @@ export type AppealPublic = {
    * Resolution Note
    */
   resolution_note: string | null
+  /**
+   * Employee Name
+   */
+  employee_name?: string | null
+  /**
+   * Capability Name
+   */
+  capability_name?: string | null
 }
 
 /**
@@ -770,6 +778,70 @@ export type AvailablePersonOut = {
    * Regular Cap Percent
    */
   regular_cap_percent?: number | null
+}
+
+/**
+ * BatchApproveInput
+ */
+export type BatchApproveInput = {
+  /**
+   * Items
+   */
+  items: Array<BatchApproveItem>
+  /**
+   * Confirmed
+   */
+  confirmed: true
+}
+
+/**
+ * BatchApproveItem
+ */
+export type BatchApproveItem = {
+  /**
+   * Request Id
+   */
+  request_id: string
+  /**
+   * Revision
+   */
+  revision: number
+}
+
+/**
+ * BatchApproveResult
+ */
+export type BatchApproveResult = {
+  /**
+   * Data
+   */
+  data: Array<BatchApproveRow>
+}
+
+/**
+ * BatchApproveRow
+ */
+export type BatchApproveRow = {
+  /**
+   * Request Id
+   */
+  request_id: string
+  /**
+   * Decision Id
+   */
+  decision_id: string
+  /**
+   * Published Version Id
+   */
+  published_version_id: string | null
+  /**
+   * Audit Event Id
+   */
+  audit_event_id: string | null
+  /**
+   * Acting For Name
+   */
+  acting_for_name: string | null
 }
 
 /**
@@ -2264,6 +2336,10 @@ export type DecisionResult = {
    * Returned Request Id
    */
   returned_request_id: string | null
+  /**
+   * Audit Event Id
+   */
+  audit_event_id?: string | null
 }
 
 /**
@@ -5557,6 +5633,10 @@ export type InboxReadAllInput = {
    */
   unread_only?: boolean
   kind?: InboxKind | null
+  /**
+   * Notifications Only
+   */
+  notifications_only?: boolean
 }
 
 /**
@@ -6938,6 +7018,10 @@ export type PatchOut = {
    * My Pending Roles
    */
   my_pending_roles?: Array<ApprovalRole>
+  /**
+   * Acting For Name
+   */
+  acting_for_name?: string | null
   visibility_mode?: VisibilityMode
   /**
    * Has Redacted Cross Department
@@ -9241,6 +9325,30 @@ export type ReviewSummary = {
    * Unavailable Reason
    */
   unavailable_reason?: string | null
+  /**
+   * Revision
+   */
+  revision: number
+  /**
+   * Acting For Name
+   */
+  acting_for_name?: string | null
+  /**
+   * Has Employee Feedback
+   */
+  has_employee_feedback?: boolean
+  /**
+   * Capability Preview
+   */
+  capability_preview?: Array<string>
+  /**
+   * Safe Batch Eligible
+   */
+  safe_batch_eligible?: boolean
+  /**
+   * Batch Block Reasons
+   */
+  batch_block_reasons?: Array<string>
 }
 
 /**
@@ -19697,6 +19805,38 @@ export type reviewsDecideResponses = {
 
 export type reviewsDecideResponse =
   reviewsDecideResponses[keyof reviewsDecideResponses]
+
+export type reviewsBatchApproveData = {
+  body: BatchApproveInput
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/reviews/batch-approve"
+}
+
+export type reviewsBatchApproveErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type reviewsBatchApproveError =
+  reviewsBatchApproveErrors[keyof reviewsBatchApproveErrors]
+
+export type reviewsBatchApproveResponses = {
+  /**
+   * Successful Response
+   */
+  200: BatchApproveResult
+}
+
+export type reviewsBatchApproveResponse =
+  reviewsBatchApproveResponses[keyof reviewsBatchApproveResponses]
 
 export type profileImportDownloadImportFileData = {
   body?: never

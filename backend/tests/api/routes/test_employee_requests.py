@@ -204,6 +204,45 @@ def test_inbox_filters_before_paging_and_marks_only_matching_unread(
     assert completed.done_at == now and notices[1].read_at == now
 
 
+@pytest.mark.parametrize(
+    ("kind", "target", "message"),
+    [
+        (InboxKind.CAPACITY, "reviews_workload", "合成待办"),
+        (InboxKind.CAPACITY, "collab_patch", "合成待办"),
+        (InboxKind.CAPACITY, None, "有负荷调整申请等你审批（合成）"),  # legacy row
+        (InboxKind.REVIEW_REQUESTED, None, "合成待办"),
+        (InboxKind.INITIAL_REVIEW, None, "合成待办"),
+        (InboxKind.QUESTION, None, "合成待办"),
+        (InboxKind.CAPACITY, None, "合成通知"),  # plain notice with a NULL target
+    ],
+)
+def test_read_all_notifications_only_nere2779(
+    minimal_demo, client, db, kind, target, message
+):  # noqa: ANN001, ANN202
+
+    url, employees, auth = minimal_demo
+    owner = employees["E02"]
+    item = InboxItem(
+        org_id=owner.org_id,
+        recipient_employee_id=owner.id,
+        kind=kind,
+        target_type=target,
+        message=message,
+    )
+    db.add(item)
+    db.commit()
+    body = {"notifications_only": True}
+    assert (
+        client.post(
+            f"{url}/me/inbox/read-all", headers=auth["employee"], json=body
+        ).status_code
+        == 200
+    )
+    db.refresh(item)
+    assert (item.read_at is not None) is (message == "合成通知")
+    assert item.done_at is None
+
+
 def test_draft_preview_submit_and_withdraw(
     demo: tuple, client: TestClient, db: Session
 ) -> None:

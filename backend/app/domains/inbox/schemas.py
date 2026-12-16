@@ -140,6 +140,7 @@ class InboxReadAllInput(ToolInput):
     pending_only: bool = False
     unread_only: bool = False
     kind: InboxKind | None = None
+    notifications_only: bool = False
 
 
 class InboxReadAllResult(SQLModel):

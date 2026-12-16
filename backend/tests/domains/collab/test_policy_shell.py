@@ -614,3 +614,29 @@ def test_cb2_direct_consent_owner_self_patch_routes_to_manager(db: Session) -> N
         oid,
         u_own,
     )
+
+
+def test_completed_delegation_has_no_badge_nere2779() -> None:
+    from app.domains.collab import models as cm
+    from app.domains.collab import queries
+
+    org, actor, original, done, pending = (u() for _ in range(5))
+    role = AR.MANAGER_OF_PERSON
+    viewer = _p(org, uid=actor, adm=True)
+    plan = APL(
+        AM.MANAGER_ROUTED,
+        (
+            RA(role, done, frozenset({original}), frozenset({actor})),
+            RA(role, pending, frozenset({actor})),
+        ),
+        False,
+        frozenset({done, pending}),
+        True,
+    )
+    people = {original: Emp(org_id=org, display_name="合成原主管")}
+    roles = (cm.ApprovalRole.MANAGER_OF_PERSON,)
+    name = lambda done_keys: queries._acting_for_name(  # noqa: E731
+        viewer, roles, (plan, done_keys), VM.OPEN, people, False
+    )
+    # A completed delegation shows no badge; an open one names the original manager.
+    assert (name(set()), name({(role.value, done)})) == ("合成原主管", None)

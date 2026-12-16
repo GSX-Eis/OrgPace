@@ -3,7 +3,7 @@ from collections.abc import Callable, Sequence
 from typing import Protocol
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, and_, true
+from sqlalchemy import ColumnElement, and_, false, not_, true
 from sqlalchemy import select as select_columns
 from sqlmodel import Session, col, func, or_, select, update
 
@@ -203,9 +203,39 @@ def _pending_item() -> ColumnElement[bool]:
     )
 
 
+def _open_action() -> ColumnElement[bool]:
+    """Pending work plus workload approvals (structured or legacy), which have no done_at."""
+    legacy = next(
+        p for p, t in _LEGACY_CAPACITY_PREFIXES if t == InboxTargetType.REVIEWS_WORKLOAD
+    )
+    return or_(
+        _pending_item(),
+        and_(
+            col(InboxItem.done_at).is_(None),
+            or_(
+                col(InboxItem.target_type) == InboxTargetType.REVIEWS_WORKLOAD,
+                and_(
+                    col(InboxItem.kind) == InboxKind.CAPACITY,
+                    col(InboxItem.target_type).is_(None),
+                    or_(
+                        *(
+                            col(InboxItem.message).startswith(x, autoescape=True)
+                            for x in legacy
+                        )
+                    ),
+                ),
+            ),
+        ),
+    )
+
+
 def _inbox_filter(filters: InboxReadAllInput) -> ColumnElement[bool]:
     return and_(
         _pending_item() if filters.pending_only else true(),
+        # target_type may be NULL, so a bare NOT would drop those notices (NULL).
+        not_(func.coalesce(_open_action(), false()))
+        if filters.notifications_only
+        else true(),
         col(InboxItem.read_at).is_(None) if filters.unread_only else true(),
         col(InboxItem.kind) == filters.kind if filters.kind is not None else true(),
     )

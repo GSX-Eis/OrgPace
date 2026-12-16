@@ -125,7 +125,8 @@ def _dp(
     r: str | None = None,
     now: Any = NOW,
 ) -> CP:
-    return cg.decide_patch(p, s, pid, decision=d, reason=r, now=now)
+    reason = r if r is not None or d != AD.REJECTED else "合成拒绝理由"
+    return cg.decide_patch(p, s, pid, decision=d, reason=reason, now=now)
 
 
 def _race(fn1: Any, fn2: Any) -> list[str]:
@@ -256,6 +257,9 @@ def test_c4_rejection_releases_hold_and_redacts_private_reason(tx_db: Session) -
     assert ok and str(ee) not in json.dumps(pei.value.detail)
     assert _dp(po, tx_db, pr.id).status == PS.PENDING
     sec = "私人家庭事务"
+    for blank in ("", "   ", None):  # NERE-2779: rejection reason is mandatory
+        with pytest.raises(cg.PatchInvalid):
+            cg.decide_patch(pe, tx_db, pr.id, decision=AD.REJECTED, reason=blank)
     pr = _dp(pe, tx_db, pr.id, AD.REJECTED, sec)
     assert pr.status == PS.FAILED and pr.fail_reason == "not_reached"
     assert not (_q(tx_db, CC, org_id=env.oid) or _q(tx_db, em.Evidence, org_id=env.oid))
