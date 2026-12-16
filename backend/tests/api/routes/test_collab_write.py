@@ -3055,7 +3055,7 @@ def test_nere2806_inbox_projects_each_viewers_collab_roles(
             "owner": (False, True),
         }
 
-        # Role lookups must not query approvals once per patch.
+        # Role lookups must cost the same for one patch and for many.
         second = _call(
             client,
             env,
@@ -3069,23 +3069,76 @@ def test_nere2806_inbox_projects_each_viewers_collab_roles(
         manager = db.get(User, env.uid["mgr_b"])
         assert manager is not None
         principal = get_org_principal(env.oid, manager, db)
-        conn, statements = db.connection(), []
+        conn = db.connection()
+        seen: dict[str, list[str]] = {"all": [], "approvals": [], "settings": []}
 
         def record(*args: Any) -> None:
-            if "from collab_patch_approval" in args[2].lower():
-                statements.append(args[2])
+            sql = args[2].lower()
+            if sql.lstrip().startswith("select"):
+                seen["all"].append(sql)
+            for key, table in (
+                ("approvals", "from collab_patch_approval"),
+                ("settings", "from capacity_setting"),
+            ):
+                if table in sql:
+                    seen[key].append(sql)
+
+        def costs(ids: list[UUID]) -> dict[str, int]:
+            for v in seen.values():
+                v.clear()
+            got = q.get_inbox_patch_roles(principal, db, ids)
+            assert got == dict.fromkeys(ids, (False, True))
+            return {k: len(v) for k, v in seen.items()}
 
         event.listen(conn, "before_cursor_execute", record)
         try:
-            one = q.get_inbox_patch_roles(principal, db, pids[:1])
-            assert one == {pids[0]: (False, True)}
-            single = len(statements)
-            statements.clear()
-            both = q.get_inbox_patch_roles(principal, db, pids)
-            assert both == dict.fromkeys(pids, (False, True))
-            assert len(statements) == single
+            assert costs(pids[:1]) == costs(pids)
         finally:
             event.remove(conn, "before_cursor_execute", record)
+    finally:
+        _cleanup_patches(db, pids)
+        _mode(db, env.oid)
+
+
+def test_nere2806_batch_roles_match_patch_detail(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    """The page-level batch agrees with the per-patch `my_pending_roles` oracle."""
+    sw, ew = W2.isoformat(), W2_E.isoformat()
+    ng = {"title": "新目标", "target_start": sw, "target_end": ew, "priority": 10}
+    wk = {"work_id": "tw", "goal_id": "d", "title": "联调", "deliverable": "D"}
+    w_op = {"op": "add_work", "work": wk | {"window_start": sw, "window_end": ew}}
+    c_op = _op(env.eid["emp_b1"], env.w2, 20)["commitment"] | {"work_id": "tw"}
+    bodies = (
+        {"goal_id": str(env.gm), "ops": [_op(env.eid["emp_b1"], env.w2, 10)]},
+        {
+            "new_goal": ng,
+            "ops": [w_op, {"op": "upsert_commitment", "commitment": c_op}],
+        },
+    )
+    pids: list[UUID] = []
+    _mode(db, env.oid, "manager_routed")
+    try:
+        for body in bodies:
+            res = _call(client, env, "admin", "post", "/patches", body)
+            assert res.status_code == 201 and res.json()["status"] == "pending"
+            pids.append(UUID(res.json()["id"]))
+        sc_role, with_roles = "self_consent", set[UUID]()
+        for viewer in ("emp_b1", "mgr_b", "owner", "emp_a", "admin"):
+            user = db.get(User, env.uid[viewer])
+            assert user is not None
+            got = q.get_inbox_patch_roles(
+                get_org_principal(env.oid, user, db), db, pids
+            )
+            for pid in pids:
+                roles = _call(client, env, viewer, "get", f"/patches/{pid}").json()[
+                    "my_pending_roles"
+                ]
+                want = (sc_role in roles, any(r != sc_role for r in roles))
+                assert got.get(pid, (False, False)) == want, (viewer, pid, roles)
+                if roles:
+                    with_roles.add(pid)
+        assert with_roles == set(pids)  # both goal and draft-goal paths are non-trivial
     finally:
         _cleanup_patches(db, pids)
         _mode(db, env.oid)
