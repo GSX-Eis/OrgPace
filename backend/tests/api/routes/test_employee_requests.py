@@ -13,6 +13,7 @@ from app.core.db import engine
 from app.domains.audit.models import AuditEvent
 from app.domains.base import utc_now
 from app.domains.capability.service import get_schema, list_capabilities
+from app.domains.capacity.models import CapacityInboxLink, CapacityWorkloadRequest
 from app.domains.change_request import employee
 from app.domains.change_request.models import (
     ChangeItem,
@@ -290,6 +291,14 @@ def test_workload_todo_vs_archived_extension_tracks_nere2806(
 ) -> None:
     url, employees, auth = minimal_demo
     owner = employees["E02"]
+    request = CapacityWorkloadRequest(
+        org_id=owner.org_id,
+        employee_id=owner.id,
+        requested_percent=65,
+        reason="合成申请",
+    )
+    db.add(request)
+    db.flush()
     rows = {
         name: InboxItem(
             org_id=owner.org_id,
@@ -304,6 +313,14 @@ def test_workload_todo_vs_archived_extension_tracks_nere2806(
         )
     }
     db.add_all(rows.values())
+    db.flush()
+    db.add(
+        CapacityInboxLink(
+            org_id=owner.org_id,
+            inbox_item_id=rows["live"].id,
+            workload_request_id=request.id,
+        )
+    )
     db.commit()
 
     def ids(**params: bool) -> set[str]:
@@ -312,6 +329,32 @@ def test_workload_todo_vs_archived_extension_tracks_nere2806(
 
     assert ids(pending_only=True) == {str(rows["live"].id)}
     assert ids(notifications_only=True) == {str(rows["archived"].id)}
+
+
+def test_archived_extension_from_english_column_nere2806(
+    minimal_demo: tuple, client: TestClient, db: Session
+) -> None:
+    url, employees, auth = minimal_demo
+    owner = employees["E02"]
+    archived = InboxItem(
+        org_id=owner.org_id,
+        recipient_employee_id=owner.id,
+        kind=InboxKind.CAPACITY,
+        target_type=InboxTargetType.REVIEWS_WORKLOAD,
+        message="请前往网页处理。",
+        message_en="You have an extension request awaiting approval (archived)",
+    )
+    db.add(archived)
+    db.commit()
+
+    def page(**params: bool) -> dict:
+        got = client.get(f"{url}/me/inbox", headers=auth["employee"], params=params)
+        return got.json()
+
+    assert page(pending_only=True)["count"] == 0
+    notice = page(notifications_only=True)
+    assert (notice["count"], notice["filtered_unread_count"]) == (1, 1)
+    assert [row["id"] for row in notice["data"]] == [str(archived.id)]
 
 
 def test_draft_preview_submit_and_withdraw(

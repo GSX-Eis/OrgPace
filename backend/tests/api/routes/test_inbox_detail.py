@@ -379,6 +379,17 @@ def test_workload_todo_is_linked_then_closed_nere2806(
     assert detail["workload_request"]["request_id"] == wl_id
     assert detail["workload_request"]["status"] == "pending"
 
+    # A pre-upgrade reminder has no link: it must never join the pending track.
+    legacy = InboxItem(
+        org_id=e02.org_id,
+        recipient_user_id=mgr_user_id,
+        kind=InboxKind.CAPACITY,
+        target_type=InboxTargetType.REVIEWS_WORKLOAD,
+        message=f"有负荷调整申请等你审批（周次 {monday} 至 {monday}）。",
+    )
+    db.add(legacy)
+    db.commit()
+    assert [r["id"] for r in todos()] == [todo["id"]]
     decided = client.post(
         f"{url}/capacity/workload-requests/{wl_id}/decision",
         headers=auth["manager"],
@@ -386,6 +397,11 @@ def test_workload_todo_is_linked_then_closed_nere2806(
     )
     assert decided.status_code == 200, decided.text
     assert todos() == []
+    # ...yet it stays an open action, so notification-only bulk reads skip it.
+    notices = client.get(
+        f"{url}/me/inbox", headers=auth["manager"], params={"notifications_only": True}
+    ).json()["data"]
+    assert str(legacy.id) not in {r["id"] for r in notices}
     db.expire_all()
     closed = db.get(InboxItem, UUID(todo["id"]))
     assert closed is not None and closed.done_at is not None and closed.read_at

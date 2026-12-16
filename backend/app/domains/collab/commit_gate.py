@@ -1665,6 +1665,7 @@ def _approval_state(
     *,
     group_idx: int | None = None,
     employee_ids: Collection[UUID] | None = None,
+    approvals: Sequence[cm.CollabPatchApproval] | None = None,
 ) -> tuple[
     Principal,
     cp.ApprovalPlan,
@@ -1699,8 +1700,12 @@ def _approval_state(
         plan = _resolve_plan(
             db, oid, ref, proposer, formal, _rebind_patch_goal(patch, dg)
         )
-    existing = list(
-        db.exec(select(CA).where(CA.org_id == oid, CA.patch_id == pr.id)).all()
+    existing = (
+        list(approvals)
+        if approvals is not None
+        else list(
+            db.exec(select(CA).where(CA.org_id == oid, CA.patch_id == pr.id)).all()
+        )
     )
     req_map = {_rk(r): r for r in plan.required_approvals}
     done: set[tuple[str, UUID | None]] = set()

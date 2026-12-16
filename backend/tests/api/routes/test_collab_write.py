@@ -13,8 +13,10 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 from sqlmodel import Session, select
 
+from app.authz.deps import get_org_principal
 from app.authz.principal import Principal
 from app.core.db import engine
 from app.core.security import create_access_token
@@ -3052,6 +3054,38 @@ def test_nere2806_inbox_projects_each_viewers_collab_roles(
             "mgr_b": (False, True),
             "owner": (False, True),
         }
+
+        # Role lookups must not query approvals once per patch.
+        second = _call(
+            client,
+            env,
+            "admin",
+            "post",
+            "/patches",
+            {"goal_id": str(env.gm), "ops": [_op(env.eid["emp_b2"], env.w2, 10)]},
+        )
+        assert second.status_code == 201 and second.json()["status"] == "pending"
+        pids.append(UUID(second.json()["id"]))
+        manager = db.get(User, env.uid["mgr_b"])
+        assert manager is not None
+        principal = get_org_principal(env.oid, manager, db)
+        conn, statements = db.connection(), []
+
+        def record(*args: Any) -> None:
+            if "from collab_patch_approval" in args[2].lower():
+                statements.append(args[2])
+
+        event.listen(conn, "before_cursor_execute", record)
+        try:
+            one = q.get_inbox_patch_roles(principal, db, pids[:1])
+            assert one == {pids[0]: (False, True)}
+            single = len(statements)
+            statements.clear()
+            both = q.get_inbox_patch_roles(principal, db, pids)
+            assert both == dict.fromkeys(pids, (False, True))
+            assert len(statements) == single
+        finally:
+            event.remove(conn, "before_cursor_execute", record)
     finally:
         _cleanup_patches(db, pids)
         _mode(db, env.oid)

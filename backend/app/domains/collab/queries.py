@@ -3402,6 +3402,7 @@ def _resolve_approval_plan(
     now: datetime,
     *,
     group_idx: int | None = None,
+    approvals: Sequence[cm.CollabPatchApproval] | None = None,
 ) -> tuple[cp.ApprovalPlan, set[tuple[str, UUID | None]]] | None:
     """Resolve (plan, done) once; shared by pending-role check and full chain projection.
 
@@ -3412,7 +3413,7 @@ def _resolve_approval_plan(
         dec = patch_codec.decode_patch(patch.ops)
         patch_codec.validate_patch_scope(goal.id if goal is not None else None, dec)
         _, plan, _, done, _ = commit_gate._approval_state(
-            db, oid, goal, patch, dec, now, group_idx=group_idx
+            db, oid, goal, patch, dec, now, group_idx=group_idx, approvals=approvals
         )
     except (
         patch_codec.PatchInvalid,
@@ -3449,7 +3450,7 @@ def _pending_roles_for(
         return ()
     oid, uid = p.org_id, patch.proposed_by_user_id
     st = resolved or _resolve_approval_plan(
-        db, oid, patch, goal, now, group_idx=group_idx
+        db, oid, patch, goal, now, group_idx=group_idx, approvals=apps
     )
     if st is None:
         return ()
