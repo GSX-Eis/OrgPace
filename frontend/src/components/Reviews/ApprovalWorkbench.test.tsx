@@ -1,4 +1,5 @@
 import { deepEqual, equal } from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import {
@@ -19,18 +20,28 @@ import {
   ApprovalSummaryCards,
   waitTone,
 } from "./ApprovalWorkbench"
-import { buildApprovalRows, summarizeRows } from "./approvalRows"
+import {
+  buildApprovalRows,
+  parseApprovalFilter,
+  summarizeRows,
+} from "./approvalRows"
 
 const NOW = Date.parse("2026-12-10T00:00:00Z")
 const noop = () => {}
 
-async function render(ui: ReactElement) {
+async function render(ui: ReactElement, url = "/reviews") {
   const root = createRootRoute({ component: () => ui })
   const router = createRouter({
     routeTree: root.addChildren([
-      createRoute({ getParentRoute: () => root, path: "/reviews" }),
+      createRoute({
+        getParentRoute: () => root,
+        path: "/reviews",
+        validateSearch: (s: Record<string, unknown>) => ({
+          type: parseApprovalFilter(s.type),
+        }),
+      }),
     ]),
-    history: createMemoryHistory({ initialEntries: ["/reviews"] }),
+    history: createMemoryHistory({ initialEntries: [url] }),
   })
   await router.load()
   return renderToStaticMarkup(createElement(RouterProvider, { router }))
@@ -256,4 +267,74 @@ test("NERE-2804: every new reviews.workbench key is used by the component (no de
         !source.includes(`reviews.workbench.${group}.\${`),
     )
   deepEqual(dead, [])
+})
+
+test("NERE-2804: clicking a high-risk row opens it once and never touches the batch selection", () => {
+  const result = spawnSync(
+    process.execPath,
+    [
+      "-e",
+      `
+    import { mock } from "bun:test"
+    import { deepEqual } from "node:assert/strict"
+    const ri = await import("react-i18next")
+    mock.module("react-i18next", () => ({ ...ri, useTranslation: () => ({ t: (key) => key }) }))
+    const { ApprovalQueueTable } = await import("./src/components/Reviews/ApprovalWorkbench")
+    const { buildApprovalRows } = await import("./src/components/Reviews/approvalRows")
+    const rows = buildApprovalRows({ workloads: [{ id: "rush", status: "pending", requested_percent: 85 }] })
+    const opened = [], toggled = []
+    const table = ApprovalQueueTable({ rows, selected: new Set(), now: 0,
+      onOpen: (key) => opened.push(key), onToggle: (key) => toggled.push(key) })
+    const entry = table.props.children.props.children[2].props.children[0]
+    const row = entry.type(entry.props)
+    row.props.onClick({ target: { closest: () => null } })
+    row.props.onClick({ target: { closest: () => ({}) } })
+    deepEqual([opened, toggled], [["workload:rush"], []])
+  `,
+    ],
+    { cwd: `${import.meta.dirname}/../../..`, encoding: "utf8" },
+  )
+  equal(result.status, 0, result.stderr)
+})
+
+test("NERE-2804: only the selected card is current", async () => {
+  for (const [bucket, url] of [
+    ["delegated", "/reviews?type=delegated"],
+    ["all", "/reviews"],
+  ] as const) {
+    const html = await render(
+      createElement(ApprovalSummaryCards, {
+        counts: summarizeRows([]),
+        bucket,
+        delegates: [],
+      }),
+      url,
+    )
+    const current = [...html.matchAll(/<a\b[^>]*>/g)]
+      .map(([tag]) => tag)
+      .filter((tag) => tag.includes('aria-current="page"'))
+      .map((tag) => /data-testid="([^"]+)"/.exec(tag)?.[1])
+    deepEqual(current, [`summary-card-${bucket}`], url)
+  }
+})
+
+test("NERE-2804: the row action can wrap inside its column in English", async () => {
+  await i18n.changeLanguage("en")
+  try {
+    const html = await table(
+      buildApprovalRows({
+        workloads: [
+          { id: "rush", status: "pending", requested_percent: 85 } as never,
+        ],
+      }),
+    )
+    const attrs =
+      /<button\b([^>]*)>Review one by one<\/button>/.exec(html)?.[1] ?? ""
+    const classes = (/class="([^"]+)"/.exec(attrs)?.[1] ?? "").split(" ")
+    equal(classes.includes("whitespace-nowrap"), false)
+    equal(classes.includes("whitespace-normal"), true)
+    equal(classes.includes("max-w-full"), true)
+  } finally {
+    await i18n.changeLanguage("zh-CN")
+  }
 })

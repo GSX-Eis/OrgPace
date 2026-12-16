@@ -52,6 +52,11 @@ export function ApprovalSummaryCards({
             to="/reviews"
             // The route's search schema learns the new buckets when /reviews switches over.
             search={{ type: key === "all" ? undefined : key } as never}
+            activeOptions={{
+              exact: true,
+              includeSearch: true,
+              explicitUndefined: true,
+            }}
             aria-current={bucket === key ? "page" : undefined}
             data-testid={`summary-card-${key}`}
             className="min-w-0 rounded-lg border border-surface-border bg-surface p-3 text-sm hover:bg-muted aria-[current=page]:border-primary aria-[current=page]:ring-1 aria-[current=page]:ring-primary"
@@ -219,6 +224,10 @@ function QueueRow({
   return (
     <tr
       data-testid={`approval-row-${row.key}`}
+      onClick={(e) => {
+        if (!(e.target as HTMLElement).closest("button, input, a"))
+          onOpen(row.key)
+      }}
       className={cn(
         "border-t border-surface-border",
         row.isOwnAppeal && "bg-red-500/5",
@@ -283,6 +292,7 @@ function QueueRow({
         <Button
           size="sm"
           variant={row.isOwnAppeal ? "secondary" : "outline"}
+          className="h-auto max-w-full py-1 text-left whitespace-normal"
           onClick={() => onOpen(row.key)}
         >
           {t(
