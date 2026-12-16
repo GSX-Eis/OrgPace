@@ -75,7 +75,7 @@ patchResult = okPatch; equal(byId(renderCard(), "approve-confirm-check").props.d
 const item30 = { ...base2790.items[0], allocation_percent: 30, window_start: "2026-12-21", window_end: "2026-12-25" };
 fiberMap.clear(); patchResult = okPatch; invData = { ...base2790, items: [item30, { ...item30, work_id: "w2", allocation_percent: 20 }] };
 setSelf("60"); tick(); equal(off(), true); equal(page().includes("110%"), true);
-setSelf("40"); equal(off(), false);
+setSelf("40"); equal(off(), true); tick(); equal(off(), false);
 const wk = (week_start, before_percent, after_percent) => ({ week_start, before_percent, after_percent });
 fiberMap.clear(); invData = base2790; patchResult = { ...okPatch, data: { load_impact: [wk("2026-12-14", 20, 60), wk("2026-12-21", 30, 70)] } };
 setSelf("75"); tick(); equal(off(), false);
@@ -98,6 +98,13 @@ const mixedHtml = page(); equal(mixedHtml.includes("20% → 80%") && mixedHtml.i
 withItems([pr(40, true), pr(40, false)]); setSelf("75"); tick(); equal(off(), true); equal(page().includes("75% → 115%"), true);
 withItems([pr(20, true), pr(40, false)]); setSelf("50"); tick(); equal(off(), false); equal(page().includes("50% → 70%"), true);
 withItems([pr(40, false)]); setSelf("90"); tick(); equal(off(), false);
+// A confirmation belongs to the preview it was given for: changing the self-report voids it.
+withItems([pr(40, true)]); setSelf("30"); tick(); equal(off(), false);
+setSelf("55"); equal(page().includes("55% → 95%"), true); equal(byId(renderCard(), "approve-confirm-check").props.checked, false); equal(off(), true);
+tick(); equal(off(), false);
+// The server could not compute the projection: empty lists mean unknown, so approval stays locked.
+withItems([pr(40, true)]); patchResult = { ...okPatch, data: { load_impact: [], impact_available: false } }; setSelf("30"); tick(); equal(off(), true);
+equal(page().includes("无法读取签署链与负荷影响"), true); equal(byId(renderCard(), "approve-confirm-check").props.disabled, true); equal(Boolean(byId(renderCard(), "invitation-projection-retry")), true);
 fiberMap.clear(); invData = base2790; patchResult = okPatch;
 const lockPatch = (pending, members) => ({ ...okPatch, data: { goal_id: "g-1", my_pending_roles: pending, group_members: members, displaced_projects: ["g-1", "g-9"].map((goal_id) => ({ goal_id, project_name: goal_id, goal_owner_approval_missing: true })), load_impact: [wk("2026-12-21", 45, 60)] } });
 fiberMap.clear(); patchResult = lockPatch([], []); setSelf("30"); tick(); equal(off(), true);

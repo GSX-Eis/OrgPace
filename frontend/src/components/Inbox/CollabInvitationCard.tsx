@@ -166,7 +166,8 @@ export function CollabInvitationCard({
   const [adjEnd, setAdjEnd] = useState("")
   const [text, setText] = useState("")
   const [errMsg, setErrMsg] = useState("")
-  const [confirmed, setConfirmed] = useState(false)
+  // The preview the viewer confirmed; any change of the preview voids it.
+  const [confirmedKey, setConfirmedKey] = useState<string | null>(null)
 
   const detailQ = useQuery({
     queryKey: ["inbox-detail", orgId, item.id, i18n.language],
@@ -267,8 +268,10 @@ export function CollabInvitationCard({
     isAdj = form === "adjust",
     patch = patchQ.data,
     // Approving needs the authorized projection: signers, projects and weeks.
-    // A failed refresh keeps the last data, but it is no longer current.
-    ready = Boolean(patch) && !patchQ.isError,
+    // A failed refresh keeps the last data, and a projection the server could
+    // not compute is "unknown", not "no impact"; neither is current.
+    projectionFailed = patchQ.isError || patch?.impact_available === false,
+    ready = Boolean(patch) && !projectionFailed,
     selfPctNum = selfPct.trim() === "" ? null : Number(selfPct),
     // Only the server-flagged own allocations stack on the self-reported load.
     weeks = invitationWeeks(
@@ -287,7 +290,13 @@ export function CollabInvitationCard({
       ],
       patch?.displaced_projects,
       patch ? signableGoalIds(patch) : [],
-    )
+    ),
+    previewKey = JSON.stringify([
+      weeks,
+      patch?.displaced_projects,
+      patch?.required_approvals,
+    ]),
+    confirmed = confirmedKey === previewKey
   const approve = () => {
     if (!ready) return
     setErrMsg("")
@@ -447,7 +456,7 @@ export function CollabInvitationCard({
       )}
       {canAct && (
         <div className="space-y-2 pt-1">
-          {patchQ.isError && (
+          {projectionFailed && (
             <p role="alert" className="text-xs text-destructive">
               {t("collab.projectionError")}{" "}
               <button
@@ -460,7 +469,7 @@ export function CollabInvitationCard({
               </button>
             </p>
           )}
-          {!ready && !patchQ.isError && (
+          {!ready && !projectionFailed && (
             <p
               role="status"
               data-testid="invitation-projection-loading"
@@ -486,7 +495,7 @@ export function CollabInvitationCard({
           )}
           <ConfirmApproveCheck
             checked={confirmed}
-            onChange={setConfirmed}
+            onChange={(c) => setConfirmedKey(c ? previewKey : null)}
             disabled={!ready}
           />
           {lock && (

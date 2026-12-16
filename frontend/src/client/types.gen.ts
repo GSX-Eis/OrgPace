@@ -7047,6 +7047,10 @@ export type PatchOut = {
    * Load Impact
    */
   load_impact?: Array<PatchLoadImpactOut>
+  /**
+   * Impact Available
+   */
+  impact_available?: boolean
 }
 
 /**

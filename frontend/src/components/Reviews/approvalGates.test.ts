@@ -230,3 +230,17 @@ test("NERE-2796: only server-flagged own items stack on the self-reported load",
     "2027-01-04",
   ])
 })
+
+test("NERE-2796: weeks past the first 53 still add up and lock like the server", () => {
+  const long = {
+    is_own: true,
+    allocation_percent: 25,
+    window_start: "2026-12-21",
+    window_end: "2027-12-28",
+  }
+  const tail = { ...long, window_start: "2027-12-27" }
+  const rows = invitationWeeks([long, tail], [], 60, "me")
+  equal(rows.find((r) => r.week_start === "2027-12-27")?.after_percent, 110)
+  equal(approveHardLock(rows), "overCap")
+  equal(weeksBetween("2026-12-21", "2027-12-28").length, 54)
+})

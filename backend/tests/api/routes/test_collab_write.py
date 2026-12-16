@@ -2394,6 +2394,33 @@ def test_nere2796_invitation_items_flag_only_the_viewers_own_commitments(
         mgr = ib_det(mixed, "mgr_b")
         assert mgr["items"] and not any(r["is_own"] for r in mgr["items"])
 
+        # One employee's 41% reschedule spans a confirmed week (W2) and an unknown one.
+        span = _reuse_op(cid, b2, wid, 41)
+        span["commitment"] |= {"start_date": W2.isoformat(), "end_date": "2026-12-25"}
+        card = ib_det(mk_patch([span, _reuse_op(u(), b1, wid, 10)], role="admin"))
+        (mine,) = [r for r in card["items"] if r["is_own"]]
+        assert (
+            mine["allocation_percent"],
+            mine["previous_window_start"],
+            mine["window_start"],
+            mine["window_end"],
+        ) == (41, W1.isoformat(), W2.isoformat(), "2026-12-25")
+
+
+def test_nere2796_projection_failure_is_explicit(
+    env: _Env, client: TestClient, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail_projection(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("synthetic projection failure")
+
+    with _inv_goal_ctx(env, client, db) as (_g, wid, _c, _ps, mk_patch, _ib):
+        pid = mk_patch([_sh_op(wid, 7)])
+        ok = _call(client, env, "emp_b2", "get", f"/patches/{pid}")
+        assert ok.status_code == 200 and ok.json()["impact_available"] is True
+        monkeypatch.setattr(q, "_project_load_impact", fail_projection)
+        res = _call(client, env, "emp_b2", "get", f"/patches/{pid}")
+        assert res.status_code >= 400 or res.json()["impact_available"] is False
+
 
 def test_cb6_two_shifts_project_one_final_commitment(
     env: _Env, client: TestClient, db: Session

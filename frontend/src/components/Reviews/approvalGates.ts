@@ -58,14 +58,10 @@ const mondayMs = (iso: string) => {
   return ms - ((new Date(ms).getUTCDay() + 6) % 7) * DAY
 }
 
-/** Mondays of every week touched by `start`..`end` (ISO dates). */
+/** Mondays of every week touched by `start`..`end` (ISO dates), like the server. */
 export function weeksBetween(start: string, end: string = start): string[] {
   const out: string[] = []
-  for (
-    let ms = mondayMs(start);
-    ms <= mondayMs(end) && out.length < 53;
-    ms += 7 * DAY
-  )
+  for (let ms = mondayMs(start); ms <= mondayMs(end); ms += 7 * DAY)
     out.push(new Date(ms).toISOString().slice(0, 10))
   return out
 }
