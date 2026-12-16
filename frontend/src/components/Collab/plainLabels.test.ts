@@ -277,13 +277,13 @@ describe("plainLabels and bilingual collab dictionary", () => {
   test("privacy notice, redacted labels, and reason attribution match contract", async () => {
     const { default: i18n } = await import("@/i18n")
     const notice = {
-      "zh-CN": "拒绝理由仅对申请人/被邀请员工可见，不写入能力画像或考核",
-      en: "The reason is visible only to the requester or invited employee and is never written to a capability profile or evaluation.",
+      "zh-CN": "拒绝理由仅本人可见，不会写入画像或用于考核",
+      en: "Your reason is visible only to you and will never be added to your profile or used for evaluation.",
     } as const
     for (const loc of ["zh-CN", "en"] as const) {
       await setLocale(loc, { invalidate: false })
       const nr = loc === "zh-CN" ? "未达成" : "Not reached"
-      assert.equal(i18n.t("reviews.gate.rejectPrivacy"), notice[loc])
+      assert.equal(i18n.t("collab.rejectPrivacyNotice"), notice[loc])
       assert.equal(approvalDecisionLabel("not_reached", false), nr)
       assert.equal(approvalDecisionLabel("rejected", true), nr)
       assert.equal(

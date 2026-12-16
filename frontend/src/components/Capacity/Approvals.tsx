@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ChevronDown } from "lucide-react"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -7,6 +7,7 @@ import {
   approveHardLock,
   canConfirmApprove,
   isBlankReason,
+  workloadImpact,
 } from "@/components/Reviews/approvalGates"
 import {
   ConfirmApproveCheck,
@@ -16,7 +17,8 @@ import { LoadImpactBar } from "@/components/Reviews/LoadImpactBar"
 import { SetupError } from "@/components/Setup/SetupError"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
-import { invalidateWorkloadMutation } from "./queries"
+import { useOrg } from "@/hooks/useOrg"
+import { capacityKeys, invalidateWorkloadMutation } from "./queries"
 import { formatCapacityPercent, formatIsoDateRange } from "./shared"
 
 export function Approvals({
@@ -58,7 +60,25 @@ function WorkloadDecision({
   const client = useQueryClient()
   const [note, setNote] = useState("")
   const [confirmed, setConfirmed] = useState(false)
-  const lock = approveHardLock([{ after_percent: request.requested_percent }])
+  const { roles } = useOrg()
+  // Same key and call as the team matrix, so the cache is shared.
+  const team = useQuery({
+    queryKey: capacityKeys.workloadTeam(orgId),
+    queryFn: async () =>
+      (
+        await CapacityService.listWorkloads({
+          path: { org_id: orgId },
+          query: { weeks: 8 },
+        })
+      ).data,
+  })
+  const weeks =
+    team.data?.data.find((row) => row.employee_id === request.employee_id)
+      ?.weeks ?? []
+  const impact = workloadImpact(weeks, request)
+  const lock = approveHardLock([
+    { after_percent: impact?.after_percent ?? request.requested_percent },
+  ])
   const decide = useMutation({
     mutationFn: (approve: boolean) =>
       CapacityService.decideWorkloadRequest({
@@ -117,7 +137,10 @@ function WorkloadDecision({
           </>
         )}
         <p className="whitespace-pre-wrap break-words">{request.reason}</p>
-        <LoadImpactBar after={request.requested_percent} />
+        <LoadImpactBar
+          before={impact?.before_percent}
+          after={impact?.after_percent ?? request.requested_percent}
+        />
         <Label htmlFor={`decision-${request.id}`}>
           {t("capacity.approvals.decisionLabel")}
         </Label>
@@ -133,7 +156,7 @@ function WorkloadDecision({
         <ConfirmApproveCheck
           checked={confirmed}
           onChange={setConfirmed}
-          revocable
+          revocable={roles.includes("org_admin") ? "admin" : "request"}
         />
         {lock && (
           <p role="alert" className="text-xs text-destructive">
