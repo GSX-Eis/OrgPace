@@ -67,5 +67,35 @@
     "confirmOverallComment": "Overall comment: {{comment}}",
     "submitting": "Submitting...",
     "confirmSubmit": "Confirm & submit"
+  },
+  "gate": {
+    "confirmLabel": "I have reviewed the impact preview and confirm approval",
+    "revokeNote": "Within 24 hours of approval you can revoke it in Admin → Audit log and restore the previous version.",
+    "rejectToggle": "Reject (reason required)",
+    "rejectConfirm": "Confirm rejection",
+    "rejectPrivacy": "The reason is visible only to the requester or invited employee and is never written to a capability profile or evaluation.",
+    "rejectReasonLabel": "Rejection reason (required)",
+    "approveBtn": "Confirm approval",
+    "selfTitle": "You cannot approve your own request",
+    "selfBody": "Your own request or appeal must be handled by your reporting-line manager. You can only view it; approve and reject are locked.",
+    "forbiddenError": "You do not have permission to review this request",
+    "notFoundError": "This request does not exist or has been withdrawn",
+    "actingBanner": "Reporting-line delegation · acting for {{name}} (actingFor)",
+    "actingSource": "From read-only GET /me/review-delegations. The decision is recorded in the audit log.",
+    "lockOverCap": "Approval would push load above 100%, which is the no-go zone, so it cannot be approved.",
+    "lockGoalOwner": "An affected project is missing its goal owner's approval, so it cannot be approved.",
+    "impactHeading": "Load and affected-project impact",
+    "chainHeading": "Approval chain",
+    "singleSign": "A single signature does not take effect; every signer must approve.",
+    "diffHeading": "Version changes and employee feedback",
+    "load": {
+      "change": "{{before}}% → {{after}}%",
+      "marker": "70% regular quota",
+      "regular": "Within regular quota",
+      "elastic": "Sprint quota (71–100%)",
+      "over": ">100% no-go zone (cannot save)"
+    },
+    "revokeNoteRequest": "To revoke within 24 hours of approval, ask an organization admin to do it in Admin → Audit log.",
+    "requestedPercent": "Requested load {{percent}}%"
   }
 }

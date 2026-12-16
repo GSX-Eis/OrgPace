@@ -67,5 +67,35 @@
     "confirmOverallComment": "整体意见：{{comment}}",
     "submitting": "正在提交…",
     "confirmSubmit": "确认提交"
+  },
+  "gate": {
+    "confirmLabel": "我已核对影响预览，确认批准",
+    "revokeNote": "批准后 24 小时内可在「企业管理 → 审计日志」一键撤回并恢复原版本。",
+    "rejectToggle": "驳回（必填理由）",
+    "rejectConfirm": "确认驳回",
+    "rejectPrivacy": "拒绝理由仅对申请人/被邀请员工可见，不写入能力画像或考核",
+    "rejectReasonLabel": "驳回理由（必填）",
+    "approveBtn": "确认批准",
+    "selfTitle": "不能审批本人的请求",
+    "selfBody": "本人的申请或申诉须由汇报线上级处理，你只能查看，批准和驳回已锁定。",
+    "forbiddenError": "你没有审批该申请的权限",
+    "notFoundError": "该申请不存在或已撤回",
+    "actingBanner": "汇报线自动代理 · 代表 {{name}}（actingFor）",
+    "actingSource": "来自只读 GET /me/review-delegations，决策记入审计日志。",
+    "lockOverCap": "批准后负荷将超过 100%，属于禁区，不能批准。",
+    "lockGoalOwner": "受波及项目缺少项目负责人确认，不能批准。",
+    "impactHeading": "负荷与受波及项目影响",
+    "chainHeading": "审批链",
+    "singleSign": "单签不生效：需全部签核通过才会生效。",
+    "diffHeading": "版本前后变化与员工反馈",
+    "load": {
+      "change": "{{before}}% → {{after}}%",
+      "marker": "70% 常规配额",
+      "regular": "常规配额内",
+      "elastic": "赶工额度（71–100%）",
+      "over": ">100% 禁区（不可保存）"
+    },
+    "revokeNoteRequest": "批准后 24 小时内如需撤回，请联系企业管理员在「企业管理 → 审计日志」处理。",
+    "requestedPercent": "所需负荷 {{percent}}%"
   }
 }
