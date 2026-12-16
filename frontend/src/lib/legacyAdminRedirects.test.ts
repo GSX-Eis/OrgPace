@@ -75,6 +75,7 @@ test("people aliases use the actual destination's minimum role and share route t
     ["/admin/people?tab=roster", "/assistant", "any"],
     ["/admin/people?tab=org-chart", "/org-chart", "dept_manager"],
     ["/admin/people?tab=accounts", "/employees", "dept_manager"],
+    ["/admin/appeals", "/reviews?type=appeals", "org_admin"],
     [
       "/admin/accounts?filter=account-only",
       "/employees?filter=account-only",

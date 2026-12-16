@@ -28,7 +28,7 @@ import { formatCapacityPercent, formatIsoDateRange } from "./shared"
 const WEEK_MS = 7 * 86_400_000
 
 /** The preview belongs to this request and holds a row for every week it covers. */
-function previewCovers(
+export function previewCovers(
   preview: WorkloadRequestPreview,
   request: WorkloadRequestPublic,
 ): boolean {

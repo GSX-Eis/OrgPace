@@ -1,7 +1,8 @@
+import { useQueryClient } from "@tanstack/react-query"
 import { createFileRoute, Link } from "@tanstack/react-router"
+import type { TFunction } from "i18next"
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
-import type { PendingReviews } from "@/client"
-import { Approvals } from "@/components/Capacity/Approvals"
 import { WorkspacePage } from "@/components/Common/WorkbenchPrimitives"
 import { OrgState } from "@/components/Profile/OrgState"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
@@ -9,261 +10,382 @@ import {
   requestClientName,
   viaLabels,
 } from "@/components/Profile/RequestTimeline"
+import { ApprovalRowDrawer } from "@/components/Reviews/ApprovalRowDrawer"
+import {
+  type ApprovalFilter,
+  type ApprovalRow,
+  matchesBucket,
+  parseApprovalFilter,
+  type RiskKey,
+  waitedDays,
+} from "@/components/Reviews/approvalRows"
+import { SafeBatchBar } from "@/components/Reviews/SafeBatchBar"
 import { Button } from "@/components/ui/button"
 import { useOrg } from "@/hooks/useOrg"
-import { usePendingApprovals } from "@/hooks/usePendingApprovals"
+import { useApprovalWorkbench } from "@/hooks/usePendingApprovals"
 import i18n from "@/i18n"
-import { formatDate } from "@/i18n/format"
 import { cn } from "@/lib/utils"
 
-const filterKeys = ["all", "profile", "workload"] as const
+const CARDS = [
+  { bucket: "all", tag: null },
+  { bucket: "self_consent", tag: "self_consent" },
+  { bucket: "appeals", tag: "lock" },
+  { bucket: "delegated", tag: "actingFor" },
+] as const
 
-type ApprovalType = (typeof filterKeys)[number]
-
-const filterStyles = {
-  all: "aria-[current=page]:border-primary/40 aria-[current=page]:bg-primary/10 aria-[current=page]:text-primary",
-  profile:
-    "aria-[current=page]:border-primary/40 aria-[current=page]:bg-primary/10 aria-[current=page]:text-primary",
-  workload:
-    "aria-[current=page]:border-muted-foreground/40 aria-[current=page]:bg-muted",
+const badge = "rounded-full border px-2 py-0.5 text-xs font-medium"
+const tone = {
+  neutral: "border-surface-border bg-muted text-muted-foreground",
+  safe: "border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200",
+  warn: "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200",
+  danger: "border-destructive/40 bg-destructive/10 text-destructive",
 }
-
-const rowClass =
-  "flex min-h-11 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-sm"
-const badgeClass =
-  "rounded-full border border-surface-border bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground"
+const riskTone: Record<RiskKey, keyof typeof tone> = {
+  safe: "safe",
+  feedback: "warn",
+  blocked: "warn",
+  workload: "neutral",
+  elastic: "warn",
+  overCap: "danger",
+  collab: "warn",
+  critical: "danger",
+  appeal: "warn",
+  ownAppeal: "danger",
+}
 
 export const Route = createFileRoute("/_layout/reviews/")({
   component: ReviewsPage,
   validateSearch: (
     search: Record<string, unknown>,
-  ): { type?: ApprovalType } => ({
-    type:
-      typeof search.type === "string" &&
-      (filterKeys as readonly string[]).includes(search.type)
-        ? (search.type as ApprovalType)
-        : undefined,
-  }),
+  ): { type?: ApprovalFilter } => ({ type: parseApprovalFilter(search.type) }),
   head: () => ({ meta: [{ title: i18n.t("reviews.list.pageTitle") }] }),
 })
 
 function ReviewsPage() {
   const { t } = useTranslation()
-  const filters: Record<ApprovalType, string> = {
-    all: t("reviews.list.filters.all"),
-    profile: t("reviews.list.filters.profile"),
-    workload: t("reviews.list.filters.workload"),
-  }
   const { type = "all" } = Route.useSearch()
-  const { org } = useOrg()
-  const pending = usePendingApprovals()
+  const { org, roles } = useOrg()
+  const client = useQueryClient()
+  const queue = useApprovalWorkbench()
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
+  const [openKey, setOpenKey] = useState<string | null>(null)
+  const [now] = useState(() => Date.now())
   if (!org) return <OrgState />
-  const { capacity, profileData, profileQueries, counts, totalCount } = pending
-  const sections = [
-    {
-      type: "profile",
-      queries: profileQueries,
-      count: counts.profile,
-      content: <ProfileReviews data={profileData} />,
-    },
-    {
-      type: "workload",
-      queries: pending.workloadQueries,
-      count: counts.workload,
-      content: (
-        <Approvals orgId={org.id} pendingWorkloads={pending.pendingWorkloads} />
-      ),
-    },
-  ] as const
+  const visible = queue.rows.filter((r) => matchesBucket(r, type))
+  const batch = queue.rows.filter(
+    (r) => r.safeBatchEligible && selected.has(r.key),
+  )
+  const loading = queue.queries.some((q) => q.isPending)
+  const failed = queue.queries.some((q) => q.isError)
+  const open = queue.rows.find((r) => r.key === openKey) ?? null
+  const counts = queue.counts
+  const subtitle = {
+    all: t("reviews.workbench.cards.allSub", { count: counts.safe }),
+    self_consent: t("reviews.workbench.cards.selfConsentSub"),
+    appeals: "SelfApprovalForbidden",
+    delegated: t("reviews.workbench.cards.delegatedSub"),
+  }
+  const tags = {
+    self_consent: ["self_consent", tone.neutral],
+    lock: [t("reviews.workbench.cards.hardLock"), tone.danger],
+    actingFor: ["actingFor", tone.warn],
+  } as const
   return (
     <WorkspacePage className="space-y-3">
-      <header>
-        <h1 className="sr-only">{t("reviews.list.heading")}</h1>
-        <nav
-          aria-label={t("reviews.list.filterNavAria")}
-          className="flex flex-wrap gap-2"
-        >
-          {filterKeys.map((filter) => (
-            <Link
-              key={filter}
-              to="/reviews"
-              search={{ type: filter === "all" ? undefined : filter }}
-              activeOptions={{
-                exact: true,
-                includeSearch: true,
-                explicitUndefined: true,
-              }}
-              aria-current={type === filter ? "page" : undefined}
-              className={cn(
-                "flex items-center gap-1.5 rounded-full border border-surface-border bg-surface px-3 py-1 text-sm hover:bg-muted aria-[current=page]:font-medium",
-                filterStyles[filter],
+      <h1 className="sr-only">{t("reviews.list.heading")}</h1>
+      <nav
+        aria-label={t("reviews.list.filterNavAria")}
+        className="grid grid-cols-2 gap-3 lg:grid-cols-4"
+      >
+        {CARDS.map(({ bucket, tag }) => (
+          <Link
+            key={bucket}
+            to="/reviews"
+            search={{ type: bucket === "all" ? undefined : bucket }}
+            aria-current={type === bucket ? "page" : undefined}
+            className="min-w-0 space-y-1 rounded-lg border border-surface-border bg-surface p-3 hover:bg-muted aria-[current=page]:border-primary aria-[current=page]:bg-primary/5"
+          >
+            <span className="flex items-center justify-between gap-2 text-sm font-medium">
+              {t(`reviews.workbench.cards.${bucket}`)}
+              {tag && (
+                <span className={cn(badge, tags[tag][1])}>{tags[tag][0]}</span>
               )}
-            >
-              {filters[filter]}
-              <span className="tabular-nums">
-                {filter === "all" ? totalCount : counts[filter]}
-              </span>
-            </Link>
-          ))}
-        </nav>
-      </header>
-      {type !== "profile" && capacity.isLoading && <ProfileLoading />}
-      {type !== "profile" && capacity.isError && (
-        <ProfileError retry={() => capacity.refetch()} />
-      )}
-      {type === "all" &&
-        !totalCount &&
-        capacity.isSuccess &&
-        sections.every(({ queries }) =>
-          queries.every((query) => query.isSuccess),
-        ) && (
-          <p role="status" className="text-muted-foreground">
-            {t("reviews.list.emptyAll")}
-          </p>
-        )}
-      <div className="divide-y divide-surface-border rounded-lg border border-surface-border bg-surface empty:hidden">
-        {sections
-          .filter(
-            ({ type: sectionType }) =>
-              (type === "all" || sectionType === type) &&
-              (sectionType === "profile" || capacity.isSuccess),
-          )
-          .map((section) => {
-            const loading = section.queries.some((query) => query.isPending)
-            const failed = section.queries.some((query) => query.isError)
-            if (type === "all" && !section.count && !loading && !failed)
-              return null
-            return (
-              <section
-                key={section.type}
-                aria-label={filters[section.type]}
-                className="min-w-0"
-              >
-                <h2 className="sr-only">{filters[section.type]}</h2>
-                {loading ? (
-                  <ProfileLoading />
-                ) : failed ? (
-                  <ProfileError
-                    retry={() =>
-                      section.queries.forEach((query) => void query.refetch())
-                    }
-                  />
-                ) : section.type === "profile" ||
-                  (section.type === "workload" &&
-                    capacity.data?.enabled === true) ||
-                  section.count ? (
-                  section.content
-                ) : (
-                  <p
-                    role="status"
-                    className="p-3 text-sm text-muted-foreground"
-                  >
-                    {t("reviews.list.emptyAll")}
-                  </p>
-                )}
-              </section>
-            )
+              {bucket === "all" && (
+                <span className={cn(badge, tone.safe)}>
+                  {t("reviews.workbench.cards.decidable", {
+                    count: counts.decidable,
+                  })}
+                </span>
+              )}
+            </span>
+            <span className="block text-2xl font-semibold tabular-nums">
+              {counts[bucket]}
+            </span>
+            <span className="block text-xs text-muted-foreground">
+              {subtitle[bucket]}
+            </span>
+          </Link>
+        ))}
+      </nav>
+      {type === "delegated" && queue.delegates.length > 0 && (
+        <p className="text-xs text-muted-foreground">
+          {t("reviews.workbench.delegates", {
+            names: queue.delegates.map((d) => d.name).join("、"),
           })}
-      </div>
+        </p>
+      )}
+      {failed && (
+        <ProfileError
+          retry={() => queue.queries.forEach((q) => void q.refetch())}
+        />
+      )}
+      {loading ? (
+        <ProfileLoading />
+      ) : !visible.length ? (
+        !failed && (
+          <p role="status" className="p-3 text-sm text-muted-foreground">
+            {t(
+              type === "all"
+                ? "reviews.list.emptyAll"
+                : "reviews.workbench.emptyBucket",
+            )}
+          </p>
+        )
+      ) : (
+        <div className="overflow-hidden rounded-lg border border-surface-border bg-surface">
+          <table className="w-full table-fixed text-left text-sm">
+            <caption className="sr-only">{t("reviews.list.heading")}</caption>
+            <thead className="border-b border-surface-border text-xs text-muted-foreground">
+              <tr>
+                {[
+                  ["batch", "w-14"],
+                  ["subject", "w-[26%]"],
+                  ["risk", "w-[28%]"],
+                  ["role", "w-[17%]"],
+                  ["sla", "w-[11%]"],
+                  ["action", "w-[18%]"],
+                ].map(([col, w]) => (
+                  <th key={col} scope="col" className={cn("px-3 py-2", w)}>
+                    {t(`reviews.workbench.columns.${col}`)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-surface-border">
+              {visible.map((row) => (
+                <QueueRow
+                  key={row.key}
+                  row={row}
+                  now={now}
+                  checked={selected.has(row.key)}
+                  onToggle={() =>
+                    setSelected((prev) => {
+                      const next = new Set(prev)
+                      if (!next.delete(row.key)) next.add(row.key)
+                      return next
+                    })
+                  }
+                  onOpen={() => setOpenKey(row.key)}
+                />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <SafeBatchBar
+        orgId={org.id}
+        rows={batch}
+        excluded={queue.rows.length - counts.safe}
+        onDone={() => setSelected(new Set())}
+      />
+      <ApprovalRowDrawer
+        row={open}
+        onClose={() => setOpenKey(null)}
+        revocable={roles.includes("org_admin") ? "admin" : "request"}
+        onDecided={() => void client.invalidateQueries()}
+      />
     </WorkspacePage>
   )
 }
 
-function ProfileReviews({ data }: { data?: PendingReviews }) {
+function rowSummary(row: ApprovalRow, t: TFunction) {
+  switch (row.kind) {
+    case "profile": {
+      const via = row.source.submitted_via
+      const source =
+        via === "mcp"
+          ? t("reviews.list.profile.mcpSource")
+          : via === "web"
+            ? t("reviews.list.profile.webSource")
+            : via && viaLabels[via]
+      return {
+        name: row.source.employee_name,
+        sub: [
+          row.source.department_name ?? t("reviews.list.profile.deptEmpty"),
+          source &&
+            `${source}${row.source.client_name ? ` · ${requestClientName(row.source.client_name, via)}` : ""}`,
+          (row.source.capability_preview ?? []).join("、") ||
+            t("reviews.list.profile.itemCount", {
+              count: row.source.item_count,
+            }),
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      }
+    }
+    case "workload":
+      return {
+        name: row.source.employee_name ?? "",
+        sub: t("reviews.workbench.workloadSub", {
+          percent: row.source.requested_percent,
+        }),
+      }
+    case "collab":
+      // Cross-department items show the requester project only.
+      return {
+        name: row.source.goal_title ?? "",
+        sub:
+          row.source.visibility_mode === "department_scoped"
+            ? t("reviews.workbench.redactedSub")
+            : (row.source.proposed_by_name ?? ""),
+      }
+    case "appeal":
+      return {
+        name: t("reviews.workbench.kind.appeal"),
+        sub: row.source.reason.slice(0, 120),
+      }
+  }
+}
+
+function QueueRow({
+  row,
+  now,
+  checked,
+  onToggle,
+  onOpen,
+}: {
+  row: ApprovalRow
+  now: number
+  checked: boolean
+  onToggle: () => void
+  onOpen: () => void
+}) {
   const { t } = useTranslation()
+  const { name, sub } = rowSummary(row, t)
+  const days = waitedDays(row.createdAt, now)
+  const stop = (e: { stopPropagation: () => void }) => e.stopPropagation()
+  const roleLabel = row.isOwnAppeal
+    ? t("reviews.workbench.role.routedUp")
+    : row.kind === "collab"
+      ? (row.source.my_pending_roles ?? [])
+          .map((r) => t(`reviews.workbench.role.${r}`))
+          .join(" · ")
+      : t(
+          row.kind === "appeal"
+            ? "reviews.workbench.role.orgAdmin"
+            : "reviews.workbench.role.directManager",
+        )
   return (
-    <>
-      <p
-        role="status"
-        className={
-          data?.count ? "sr-only" : "p-3 text-sm text-muted-foreground"
-        }
+    <tr
+      data-testid="queue-row"
+      data-kind={row.kind}
+      data-safe={row.safeBatchEligible}
+      onClick={onOpen}
+      className={cn(
+        "cursor-pointer align-top hover:bg-muted/50",
+        row.isOwnAppeal && "bg-destructive/5",
+      )}
+    >
+      <td className="px-3 py-2">
+        <input
+          onClick={stop}
+          type="checkbox"
+          aria-label={t("reviews.workbench.batchSelect", { name })}
+          title={
+            row.safeBatchEligible
+              ? undefined
+              : [
+                  t(`reviews.workbench.risk.${row.risk}.hint`),
+                  ...(row.kind === "profile"
+                    ? (row.source.batch_block_reasons ?? [])
+                    : []),
+                ].join("；")
+          }
+          checked={checked && row.safeBatchEligible}
+          disabled={!row.safeBatchEligible}
+          onChange={onToggle}
+        />
+      </td>
+      <td className="min-w-0 px-3 py-2 wrap-anywhere">
+        {row.kind === "profile" ? (
+          <Link
+            to="/reviews/$requestId"
+            params={{ requestId: row.id }}
+            onClick={stop}
+            className="font-medium hover:underline"
+          >
+            {name}
+          </Link>
+        ) : (
+          <span className="font-medium">{name}</span>
+        )}
+        <p className="text-xs text-muted-foreground">{sub}</p>
+      </td>
+      <td className="px-3 py-2 wrap-anywhere">
+        <span className={cn(badge, tone[riskTone[row.risk]])}>
+          {t(`reviews.workbench.risk.${row.risk}.badge`)}
+        </span>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          {t(`reviews.workbench.risk.${row.risk}.desc`)}
+        </p>
+      </td>
+      <td className="px-3 py-2 wrap-anywhere">
+        <span className={cn(badge, tone.neutral)}>{roleLabel}</span>
+        {row.actingForName && (
+          <p
+            data-testid="acting-for-badge"
+            className={cn(badge, tone.warn, "mt-1 inline-block")}
+          >
+            {t("reviews.gate.actingBanner", { name: row.actingForName })}
+          </p>
+        )}
+      </td>
+      <td
+        className={cn(
+          "px-3 py-2 text-xs",
+          (days ?? 0) >= 5
+            ? "text-destructive"
+            : (days ?? 0) >= 3
+              ? "text-amber-700 dark:text-amber-300"
+              : "text-muted-foreground",
+        )}
       >
-        {t("reviews.list.profile.countStatus", { count: data?.count ?? 0 })}
-      </p>
-      <ul className="divide-y divide-surface-border">
-        {(data?.data ?? []).map((request) => {
-          const via = request.submitted_via
-          const source =
-            via === "mcp"
-              ? t("reviews.list.profile.mcpSource")
-              : via === "web"
-                ? t("reviews.list.profile.webSource")
-                : via && viaLabels[via]
-          return (
-            <li key={request.id} className={rowClass}>
-              <span className={cn(badgeClass, "bg-primary/10 text-primary")}>
-                {t("reviews.list.profile.badge")}
-              </span>
-              <h3 className="min-w-0 grow basis-40 wrap-anywhere font-medium">
-                {request.employee_name}
-                <span className="ml-2 font-normal text-muted-foreground">
-                  {request.department_name ??
-                    t("reviews.list.profile.deptEmpty")}
-                </span>
-              </h3>
-              <span>
-                {t("reviews.list.profile.itemCount", {
-                  count: request.item_count,
-                })}
-              </span>
-              {!request.owner_reviewed && (
-                <span className="text-xs text-amber-700 dark:text-amber-300">
-                  {t("reviews.list.profile.ownerUnreviewed")}
-                </span>
-              )}
-              {source && (
-                <span
-                  className={cn(
-                    badgeClass,
-                    "wrap-anywhere",
-                    via === "mcp" &&
-                      "border-violet-500/20 bg-violet-500/10 text-violet-700 dark:text-violet-300",
-                    via === "bot" && "bg-primary/10 text-primary",
-                  )}
-                >
-                  {source}
-                  {request.client_name &&
-                    ` · ${requestClientName(request.client_name, via)}`}
-                </span>
-              )}
-              {request.submitted_at && (
-                <time
-                  dateTime={request.submitted_at}
-                  className="text-xs whitespace-nowrap text-muted-foreground"
-                >
-                  {formatDate(request.submitted_at, {
-                    year: "numeric",
-                    month: "numeric",
-                    day: "numeric",
-                    hour: "2-digit",
-                    minute: "2-digit",
-                    second: "2-digit",
-                    hour12: false,
-                  })}
-                </time>
-              )}
-              {request.can_decide ? (
-                <Button size="sm" variant="outline" className="ml-auto" asChild>
-                  <Link
-                    to="/reviews/$requestId"
-                    params={{ requestId: request.id }}
-                  >
-                    {t("reviews.list.profile.reviewAction")}
-                  </Link>
-                </Button>
-              ) : (
-                <p
-                  role="status"
-                  className="ml-auto text-xs text-muted-foreground"
-                >
-                  {request.unavailable_reason}
-                </p>
-              )}
-            </li>
-          )
-        })}
-      </ul>
-    </>
+        {row.isOwnAppeal
+          ? t("reviews.workbench.sla.locked")
+          : days === null
+            ? "—"
+            : t("reviews.workbench.sla.waited", { count: days })}
+      </td>
+      <td className="px-3 py-2">
+        <Button
+          size="sm"
+          variant={
+            row.isOwnAppeal || row.safeBatchEligible ? "outline" : "default"
+          }
+          onClick={(e) => {
+            stop(e)
+            onOpen()
+          }}
+        >
+          {t(
+            row.isOwnAppeal
+              ? "reviews.workbench.action.readOnly"
+              : row.safeBatchEligible
+                ? "reviews.workbench.action.review"
+                : "reviews.workbench.action.reviewEach",
+          )}
+        </Button>
+      </td>
+    </tr>
   )
 }

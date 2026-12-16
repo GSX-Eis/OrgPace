@@ -3,11 +3,6 @@
     "pageTitle": "Reviews - OrgPace",
     "heading": "Pending Reviews",
     "filterNavAria": "Review categories",
-    "filters": {
-      "all": "All",
-      "profile": "Profile Changes",
-      "workload": "Workload"
-    },
     "emptyAll": "No pending reviews",
     "profile": {
       "countStatus": "{{count}} pending review(s)",
@@ -98,5 +93,114 @@
     },
     "revokeNoteRequest": "To revoke within 24 hours of approval, ask an organization admin to do it in Admin → Audit log.",
     "requestedPercent": "Requested load {{percent}}%"
+  },
+  "workbench": {
+    "cards": {
+      "all": "All pending",
+      "self_consent": "Awaiting employee",
+      "appeals": "Appeal review",
+      "delegated": "Delegated",
+      "allSub": "{{count}} low-risk items can be batch-approved",
+      "selfConsentSub": "Tracked apart from manager approval",
+      "delegatedSub": "Automatic reporting-line delegation (no manual entry)",
+      "hardLock": "Own appeal locked",
+      "decidable": "{{count}} actionable"
+    },
+    "columns": {
+      "batch": "Batch",
+      "subject": "Item",
+      "risk": "Impact and risk",
+      "role": "Role and delegation",
+      "sla": "Waiting",
+      "action": "Action"
+    },
+    "risk": {
+      "safe": {
+        "badge": "Low risk · batch-safe",
+        "desc": "No employee feedback · no load change",
+        "hint": "Low risk, safe to batch"
+      },
+      "feedback": {
+        "badge": "Employee feedback · no batch",
+        "desc": "Check the added evidence, then decide one by one",
+        "hint": "Has pre-approval employee feedback. Review it individually"
+      },
+      "blocked": {
+        "badge": "Review individually · no batch",
+        "desc": "Does not meet the low-risk batch rules",
+        "hint": "Does not meet the low-risk batch rules. Review it individually"
+      },
+      "workload": {
+        "badge": "Load change · no batch",
+        "desc": "Within the 70% regular quota; review individually",
+        "hint": "Load changes cannot be batched"
+      },
+      "elastic": {
+        "badge": "Rush quota (71–100%) · no batch",
+        "desc": "Above the 70% regular quota; review individually",
+        "hint": "Rush quota cannot be batched"
+      },
+      "overCap": {
+        "badge": ">100% blocked · no batch",
+        "desc": "Load above 100% cannot be saved",
+        "hint": "Load above 100% is blocked and cannot be batched"
+      },
+      "collab": {
+        "badge": "Cross-department · no batch",
+        "desc": "Takes effect only when every sign passes",
+        "hint": "Cross-department items cannot be batched"
+      },
+      "critical": {
+        "badge": "Critical path lock · no batch",
+        "desc": "Affects a critical-path project; review individually",
+        "hint": "Touches a critical path and cannot be batched"
+      },
+      "appeal": {
+        "badge": "Appeal review · no batch",
+        "desc": "Appeal of a decided item; resolve individually",
+        "hint": "Appeals cannot be batched"
+      },
+      "ownAppeal": {
+        "badge": "SelfApprovalForbidden",
+        "desc": "Your own appeal cannot be self-reviewed; routed up the reporting line",
+        "hint": "Your own appeal must be handled up the reporting line"
+      }
+    },
+    "role": {
+      "self_consent": "Employee consent",
+      "goal_owner": "Project owner",
+      "manager_of_person": "Direct manager",
+      "routedUp": "Routed up",
+      "orgAdmin": "Org admin",
+      "directManager": "Direct manager"
+    },
+    "sla": {
+      "locked": "Locked",
+      "waited": "Waiting {{count}} d"
+    },
+    "action": {
+      "readOnly": "View only",
+      "review": "Review",
+      "reviewEach": "Review item"
+    },
+    "batch": {
+      "title": "Restricted batch approval · {{count}} low-risk profiles selected",
+      "excluded": "{{count}} high-risk items excluded (loan, rush, critical path, own appeal, feedback)",
+      "line": "{{name}} ({{dept}}): {{change}}",
+      "acting": "Reporting-line delegation · logged for audit",
+      "confirm": "I checked each of these {{count}} low-risk changes. I know they can be revoked in the audit log within 24 hours.",
+      "submit": "Confirm batch approval ({{count}})"
+    },
+    "kind": {
+      "appeal": "Appeal review"
+    },
+    "openDetail": "Review item by item",
+    "capabilities": "Changes and batch limits",
+    "reason": "Request note",
+    "delegates": "Automatic reporting-line delegates: {{names}} (read-only, no manual add or remove)",
+    "emptyBucket": "Nothing pending in this category",
+    "workloadSub": "Load change · {{percent}}% requested",
+    "redactedSub": "Cross-department request, requester project only",
+    "batchSelect": "Add {{name}} to the safe batch"
   }
 }

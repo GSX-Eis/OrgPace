@@ -3,11 +3,6 @@
     "pageTitle": "待审批 - 知程",
     "heading": "待审批",
     "filterNavAria": "待审批类型",
-    "filters": {
-      "all": "全部",
-      "profile": "画像变更",
-      "workload": "负荷调整"
-    },
     "emptyAll": "暂无待审批事项",
     "profile": {
       "countStatus": "{{count}} 条待审批",
@@ -98,5 +93,114 @@
     },
     "revokeNoteRequest": "批准后 24 小时内如需撤回，请联系企业管理员在「企业管理 → 审计日志」处理。",
     "requestedPercent": "所需负荷 {{percent}}%"
+  },
+  "workbench": {
+    "cards": {
+      "all": "全部待审批",
+      "self_consent": "待员工确认",
+      "appeals": "申诉复核",
+      "delegated": "代理待办",
+      "allSub": "含 {{count}} 项低风险可安全批量",
+      "selfConsentSub": "与经理审批严格分轨",
+      "delegatedSub": "汇报线自动代理（无手动入口）",
+      "hardLock": "本人硬锁",
+      "decidable": "{{count}} 项可决策"
+    },
+    "columns": {
+      "batch": "批量",
+      "subject": "事项与对象",
+      "risk": "影响摘要与风控",
+      "role": "权限与代理",
+      "sla": "等待时长",
+      "action": "操作"
+    },
+    "risk": {
+      "safe": {
+        "badge": "低风险 · 可安全批量",
+        "desc": "无员工反馈 · 负荷无变化",
+        "hint": "低风险，可安全批量"
+      },
+      "feedback": {
+        "badge": "含审批前员工反馈 · 禁批量",
+        "desc": "须先核对补充依据后逐条决策",
+        "hint": "含审批前员工反馈，不能批量，请逐条审阅"
+      },
+      "blocked": {
+        "badge": "需逐条审阅 · 禁批量",
+        "desc": "未满足低风险批量条件",
+        "hint": "未满足低风险批量条件，请逐条审阅"
+      },
+      "workload": {
+        "badge": "负荷调整 · 禁批量",
+        "desc": "常规配额内，须逐条审阅",
+        "hint": "负荷调整不能批量，请逐条审阅"
+      },
+      "elastic": {
+        "badge": "赶工额度（71–100%）· 禁批量",
+        "desc": "超出 70% 常规配额，须逐条审阅",
+        "hint": "赶工额度不能批量，请逐条审阅"
+      },
+      "overCap": {
+        "badge": ">100% 禁区 · 禁批量",
+        "desc": "超过 100% 不可保存",
+        "hint": "超过 100% 属于禁区，不能批量"
+      },
+      "collab": {
+        "badge": "跨部门协作 · 禁批量",
+        "desc": "双签均通过才生效，单签不生效",
+        "hint": "跨部门协作不能批量，请逐条审阅"
+      },
+      "critical": {
+        "badge": "关键路径硬锁 · 禁批量",
+        "desc": "波及关键路径项目，须逐条审阅",
+        "hint": "涉及关键路径，不能批量"
+      },
+      "appeal": {
+        "badge": "申诉复核 · 禁批量",
+        "desc": "对已决定事项的申诉，须逐条处理",
+        "hint": "申诉复核不能批量，请逐条处理"
+      },
+      "ownAppeal": {
+        "badge": "SelfApprovalForbidden",
+        "desc": "本人申诉，不能自审，已路由至上级",
+        "hint": "本人申诉不能自审，请由汇报线上级处理"
+      }
+    },
+    "role": {
+      "self_consent": "员工本人确认",
+      "goal_owner": "项目负责人",
+      "manager_of_person": "直属经理审批",
+      "routedUp": "已路由至上级",
+      "orgAdmin": "企业管理员",
+      "directManager": "直属经理审批"
+    },
+    "sla": {
+      "locked": "已锁定",
+      "waited": "已等 {{count}} 天"
+    },
+    "action": {
+      "readOnly": "查看只读",
+      "review": "审阅",
+      "reviewEach": "逐条审阅"
+    },
+    "batch": {
+      "title": "受限安全批量确认 · 已选 {{count}} 项低风险能力画像",
+      "excluded": "已自动排除 {{count}} 项高风险（借调/赶工/关键路径/本人申诉/含反馈）",
+      "line": "{{name}}（{{dept}}）：{{change}}",
+      "acting": "汇报线自动代理 · 记入审计日志",
+      "confirm": "我已逐条核对以上 {{count}} 项低风险变更清单；知悉生效后 24 小时内可在审计日志一键撤回并恢复原版本",
+      "submit": "确认安全批量通过 ({{count}})"
+    },
+    "kind": {
+      "appeal": "申诉复核"
+    },
+    "openDetail": "进入逐条审阅",
+    "capabilities": "变更摘要与批量限制",
+    "reason": "申请说明",
+    "delegates": "汇报线自动代理人：{{names}}（只读，无手动新建或取消入口）",
+    "emptyBucket": "该分类下暂无待办",
+    "workloadSub": "负荷调整 · 申请 {{percent}}%",
+    "redactedSub": "跨部门请求，仅显示请求方项目",
+    "batchSelect": "选择 {{name}} 加入安全批量"
   }
 }
