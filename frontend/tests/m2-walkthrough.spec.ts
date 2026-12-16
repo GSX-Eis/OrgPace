@@ -269,7 +269,9 @@ test("M2: roster, Jira and PLM, identities, model, employee evidence", async ({
   )
   const notes = editor.getByRole("textbox", { name: /^补充说明/ })
   await expect(notes).toHaveValue("本人验证过分页边界")
-  await expect(editor.getByRole("textbox", { name: "异议原因" })).toBeVisible()
+  await expect(
+    editor.getByRole("textbox", { name: "审批前反馈原因" }),
+  ).toBeVisible()
   const selected = editor.getByRole("list", { name: "已选证据" })
   await expect(selected.getByRole("listitem")).toHaveCount(
     proposal.evidence!.length,

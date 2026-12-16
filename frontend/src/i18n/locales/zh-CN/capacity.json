@@ -104,7 +104,7 @@
     },
     "borrowPrefix": "借调 · ",
     "holdPrefix": "预占 · ",
-    "holdPendingExpiry": "待确认，到期：{{date}}",
+    "holdPendingExpiry": "待审批，到期：{{date}}",
     "forecastTooltip": "{{tag}} {{percent}}",
     "forecastExpected": "预计 {{total}} / 常规配额 {{cap}}",
     "forecastPolicy": "策略：{{label}}",
@@ -148,7 +148,7 @@
     "forecastPolicyBadge": "策略：{{label}}",
     "forecastEventBadge": "事件：{{label}}",
     "forecastSource": "来源：{{basis}}",
-    "hiddenLoad": "另有未展开或待确认负荷 {{percent}}",
+    "hiddenLoad": "另有未展开或待审批负荷 {{percent}}",
     "noPlatformTasks": "该时段暂无平台内分配任务。"
   },
   "team": {

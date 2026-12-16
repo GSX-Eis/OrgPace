@@ -71,7 +71,7 @@ test("taskSegmentsFor updates borrow/hold copy when locale changes across identi
     equal(zhSegs[0].label, "借调 · Synthetic · 25%")
     equal(zhSegs[0].note, "开始日期未确认")
     equal(zhSegs[1].label, "预占 · Synthetic hold · 10%")
-    equal(zhSegs[1].note?.startsWith("待确认，到期："), true)
+    equal(zhSegs[1].note?.startsWith("待审批，到期："), true)
 
     await i18n.changeLanguage("en")
     queryClient.setQueryData(key, makeRow())

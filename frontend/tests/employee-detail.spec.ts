@@ -47,14 +47,14 @@ test("admin manages account, roles and history from the unified employee detail"
     name: "员工详情",
     exact: true,
   })
-  for (const name of ["能力画像", "证据与历史", "档案与账号"]) {
+  for (const name of ["能力画像", "证据与历史", "能力画像与账号"]) {
     await expect(
       detailTabs.getByRole("tab", { name, exact: true }),
     ).toBeVisible()
   }
   await expect(detailTabs.getByRole("tab")).toHaveCount(3)
   await expect(page.getByRole("tablist")).toHaveCount(1)
-  await expect(page.getByText(/^争议处理/)).toHaveCount(0)
+  await expect(page.getByText(/^申诉复核/)).toHaveCount(0)
   await expect(page.getByRole("region", { name: "员工信息" })).toContainText(
     "E12",
   )
@@ -165,7 +165,7 @@ for (const username of ["manager.platform", "employee.platform"]) {
       exact: true,
     })
     await expect(detailTabs.getByRole("tab")).toHaveCount(2)
-    for (const tab of ["证据与历史", "档案与账号", "争议"])
+    for (const tab of ["证据与历史", "能力画像与账号", "争议"])
       await expect(
         detailTabs.getByRole("tab", { name: tab, exact: true }),
       ).toHaveCount(0)
@@ -179,7 +179,7 @@ for (const username of ["manager.platform", "employee.platform"]) {
     await page.reload()
     await expect(
       detailTabs.getByRole("tab", {
-        name: "档案",
+        name: "能力画像字段",
         exact: true,
         selected: true,
       }),

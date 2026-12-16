@@ -196,9 +196,9 @@ test("团队负荷在手机横向滑动后仍显示姓名和设置", async ({ pa
   )
   await expect(page.locator('[data-slot="sheet-overlay"]')).toHaveCount(0)
   await expect(
-    dialog.getByText("另有未展开或待确认负荷 20%", { exact: true }),
+    dialog.getByText("另有未展开或待审批负荷 20%", { exact: true }),
   ).toBeVisible()
-  await expect(dialog.getByText("另有未展开或待确认负荷")).toHaveCount(1)
+  await expect(dialog.getByText("另有未展开或待审批负荷")).toHaveCount(1)
   await expect(
     dialog.getByRole("region", { name: "已分配任务" }),
   ).toContainText("合成已承诺需求 · 25%")
@@ -206,7 +206,7 @@ test("团队负荷在手机横向滑动后仍显示姓名和设置", async ({ pa
     dialog.getByRole("region", { name: "跨部门借调" }),
   ).toContainText("合成借调需求 · 25%")
   await expect(dialog.getByRole("region", { name: "方案预占" })).toContainText(
-    "待确认，到期",
+    "待审批，到期",
   )
   const weekLeave = dialog.getByRole("region", { name: "本周请假日期" })
   await expect(weekLeave).toContainText(

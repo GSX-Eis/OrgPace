@@ -145,7 +145,7 @@ for (const [role, email, restricted] of [
       })
       await expect(api).toContainText("能独立完成复杂任务")
       await expect(api).toContainText("已确认")
-      for (const name of ["证据与历史", "档案与账号"])
+      for (const name of ["证据与历史", "能力画像与账号"])
         await expect(page.getByRole("tab", { name, exact: true })).toHaveCount(
           0,
         )
@@ -281,7 +281,7 @@ for (const [email, title] of [
     if (email !== "employee.platform@demo.example.com") {
       await expect(
         draft.getByRole("button", {
-          name: /^(修改|填写|提异议|直接提交|添加能力|移除此项)$/,
+          name: /^(修改|填写|补充反馈|直接提交|添加能力|移除此项)$/,
         }),
       ).toHaveCount(0)
     }
@@ -552,7 +552,7 @@ test("empty initial draft cannot submit and pending requests can be withdrawn", 
     editor.getByRole("textbox", { name: "能力说明", exact: true }),
   ).toBeVisible()
   await expect(
-    editor.getByRole("textbox", { name: "异议原因", exact: true }),
+    editor.getByRole("textbox", { name: "审批前反馈原因", exact: true }),
   ).toBeVisible()
 })
 

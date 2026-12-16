@@ -31,7 +31,7 @@ test("employee answers a real question on mobile and updates unread count", asyn
   await expect(
     page
       .getByRole("complementary", { name: "消息列表" })
-      .getByText("初始画像待确认", { exact: true }),
+      .getByText("初始画像待本人确认", { exact: true }),
   ).toBeVisible()
   await logOutUser(page)
   await logInUser(page, username, password)

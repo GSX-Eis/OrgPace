@@ -37,8 +37,8 @@ test("opt-in work attributes import and personnel tenure", async ({
   await page.goto("/admin/people?tab=roster")
   await expect(page).toHaveURL(/\/assistant(?:\?session=[0-9a-f-]+)?$/)
   await page.goto("/admin/people?tab=accounts")
-  await page.getByRole("button", { name: "档案字段", exact: true }).click()
-  const switches = page.getByRole("region", { name: "员工档案字段" })
+  await page.getByRole("button", { name: "能力画像字段", exact: true }).click()
+  const switches = page.getByRole("region", { name: "员工能力画像字段" })
   for (const label of ["岗位序列", "工作地点", "入职日期"]) {
     const toggle = switches.getByRole("switch", { name: label, exact: true })
     await expect(toggle).not.toBeChecked()

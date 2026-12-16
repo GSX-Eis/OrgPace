@@ -288,7 +288,7 @@ for (const width of [1440, 390]) {
     await expect(
       reverse.getByRole("heading", { name: "撤销前请确认" }),
     ).toBeVisible()
-    await expect(reverse.getByRole("status")).toHaveText("待确认")
+    await expect(reverse.getByRole("status")).toHaveText("待核实")
     expect(
       (await (await request.get(`${base}/update-settings`, { headers })).json())
         .reminder_schedule,

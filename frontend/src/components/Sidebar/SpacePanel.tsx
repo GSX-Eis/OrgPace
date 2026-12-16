@@ -36,6 +36,7 @@ import {
 } from "@/components/Capacity/WorkloadRingBadge"
 import { discardAssistantTurn } from "@/components/Chat/assistantTurnStore"
 import { AdminConversations } from "@/components/Sidebar/AdminConversations"
+import { shouldShowHistory } from "@/components/Sidebar/spaceHistory"
 import { User } from "@/components/Sidebar/User"
 import { Button } from "@/components/ui/button"
 import {
@@ -390,11 +391,7 @@ export function SpacePanel({
     pathname === "/assistant" && typeof search.session === "string"
       ? search.session
       : undefined
-  const showHistory =
-    space === "daily" &&
-    (isAssistant || pathname === "/inbox") &&
-    org &&
-    storageKey
+  const showHistory = shouldShowHistory(space, isAssistant) && org && storageKey
   const admin = space === "admin"
   const orgBadge = (
     <span

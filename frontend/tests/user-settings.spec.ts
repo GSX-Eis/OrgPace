@@ -162,7 +162,7 @@ test.describe("employee settings", () => {
       await page
         .getByRole("link", { name: "我的能力画像", exact: true })
         .click()
-      await page.getByRole("tab", { name: "档案", exact: true }).click()
+      await page.getByRole("tab", { name: "能力画像字段", exact: true }).click()
       const fields = page.getByRole("region", { name: "员工信息" })
       for (const label of ["部门", "职位", "在职状态", "直属上级"])
         await expect(fields.getByText(label, { exact: true })).toBeVisible()
