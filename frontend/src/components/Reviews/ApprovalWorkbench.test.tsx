@@ -18,6 +18,7 @@ import zh from "@/i18n/locales/zh-CN/reviews.json"
 import {
   ApprovalQueueTable,
   ApprovalSummaryCards,
+  localizePreview,
   waitTone,
 } from "./ApprovalWorkbench"
 import {
@@ -309,4 +310,17 @@ test("NERE-2805: Chinese review summary localizes the dictionary level keys", as
   equal(html.includes("系统设计"), true)
   equal(html.includes("能完成常规任务"), true)
   equal(/\b(routine|needs_support|independent_complex)\b/.test(html), false)
+})
+
+test("NERE-2805: preview preserves capability names and custom levels", async () => {
+  await i18n.changeLanguage("zh-CN")
+  equal(
+    localizePreview("Maintain routine operations：needs_support → routine"),
+    "Maintain routine operations：需要协助 → 能完成常规任务",
+  )
+  equal(
+    localizePreview("System Design：— → routine-plus"),
+    "System Design：— → routine-plus",
+  )
+  equal(localizePreview("no level here routine"), "no level here routine")
 })

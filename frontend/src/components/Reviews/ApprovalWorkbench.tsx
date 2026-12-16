@@ -104,10 +104,21 @@ export function ApprovalSummaryCards({
 
 const text = (v: string | null | undefined) => v?.trim() || null
 
-const LEVEL_KEY = /\b(needs_support|routine|independent_complex)\b/g
-/** The server writes the dictionary level keys into the change summary; show their names. */
-export const localizePreview = (line: string) =>
-  line.replace(LEVEL_KEY, (key) => labels.review_answer[key as "routine"].label)
+const LEVELS = ["needs_support", "routine", "independent_complex"] as const
+const PREVIEW_LINE = /^([\s\S]*)：(\S+) → (\S+)$/
+/**
+ * The server writes `name：before → after` with dictionary level keys. Only a
+ * whole built-in key in a level position is translated; names and custom keys stay.
+ */
+export function localizePreview(line: string) {
+  const m = PREVIEW_LINE.exec(line)
+  if (!m) return line
+  const level = (key: string) =>
+    (LEVELS as readonly string[]).includes(key)
+      ? labels.review_answer[key as (typeof LEVELS)[number]].label
+      : key
+  return `${m[1]}：${level(m[2])} → ${level(m[3])}`
+}
 
 /** Title, subtitle, risk label and risk note shown for one row. Cross-department rows never name people. */
 export function rowSummary(row: ApprovalRow, t: TFunction) {
