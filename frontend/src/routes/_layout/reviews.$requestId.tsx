@@ -21,6 +21,11 @@ import { LevelBadge } from "@/components/Profile/LevelBadge"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import { RequestSourceBadge } from "@/components/Profile/RequestTimeline"
 import { StatusBadge } from "@/components/Profile/StatusBadge"
+import { classifyReviewError } from "@/components/Reviews/approvalGates"
+import {
+  ConfirmApproveCheck,
+  RejectPrivacyNote,
+} from "@/components/Reviews/GateControls"
 import { SetupError } from "@/components/Setup/SetupError"
 import { Button } from "@/components/ui/button"
 import {
@@ -76,6 +81,7 @@ function ReviewForm({
   requestId: string
 }) {
   const { t } = useTranslation()
+  const { roles } = useOrg()
   const decisionOptions: [DecisionInput["decision"], string][] = [
     ["approved", t("reviews.detail.decisions.approved")],
     ["rejected", t("reviews.detail.decisions.rejected")],
@@ -87,6 +93,7 @@ function ReviewForm({
   const [decisions, setDecisions] = useState<Record<string, DecisionInput>>({})
   const [comment, setComment] = useState("")
   const [confirm, setConfirm] = useState(false)
+  const [ack, setAck] = useState(false)
   const [revision, setRevision] = useState(0)
   const [stale, setStale] = useState(false)
   const [evidenceId, setEvidenceId] = useState<string | null>(null)
@@ -143,16 +150,33 @@ function ReviewForm({
     )
   if (query.isPending) return <ProfileLoading />
   if (query.isError) {
-    if (
-      isAxiosError(query.error) &&
-      [403, 404].includes(query.error.response?.status ?? 0)
-    )
+    const kind = classifyReviewError(query.error)
+    if (kind !== "other")
       return (
-        <div role="alert" className="space-y-4">
+        <div
+          role="alert"
+          data-testid={kind === "self" ? "self-approval-forbidden" : undefined}
+          className={cn(
+            "space-y-4",
+            kind === "self" &&
+              "rounded-md border border-destructive/50 bg-destructive/10 p-4 text-destructive",
+          )}
+        >
+          {kind === "self" && (
+            <p className="font-semibold">
+              {t("reviews.gate.selfTitle")} · SelfApprovalForbidden
+            </p>
+          )}
           <p>
             {stale
               ? t("reviews.detail.staleError")
-              : t("reviews.detail.unavailableError")}
+              : t(
+                  {
+                    self: "reviews.gate.selfBody",
+                    forbidden: "reviews.gate.forbiddenError",
+                    notFound: "reviews.gate.notFoundError",
+                  }[kind],
+                )}
           </p>
           <Link className="text-primary underline" to="/reviews">
             {t("reviews.detail.backToReviews")}
@@ -175,6 +199,9 @@ function ReviewForm({
           : !!value.reason?.trim())
       )
     })
+  const hasApproval = Object.values(decisions).some(
+    (d) => d.decision === "approved",
+  )
   return (
     <WorkspacePage>
       <h1 className="sr-only">{t("reviews.detail.heading")}</h1>
@@ -198,6 +225,7 @@ function ReviewForm({
           event.preventDefault()
           if (!valid || mutation.isPending || query.isFetching) return
           setRevision(query.data.revision)
+          setAck(false)
           setConfirm(true)
         }}
       >
@@ -359,8 +387,11 @@ function ReviewForm({
                   </p>
                 )}
                 {query.data.acting_for_name && (
-                  <p className="font-medium text-primary">
-                    {t("reviews.detail.actingFor", {
+                  <p
+                    data-testid="acting-for-badge"
+                    className="font-medium text-amber-700 dark:text-amber-300"
+                  >
+                    {t("reviews.gate.actingBanner", {
                       name: query.data.acting_for_name,
                     })}
                   </p>
@@ -427,26 +458,29 @@ function ReviewForm({
                     </p>
                   )}
                   {value && value.decision !== "approved" && (
-                    <label className="block space-y-1 text-xs text-muted-foreground">
-                      <span>{t("reviews.detail.reasonRequired")}</span>
-                      <textarea
-                        aria-label={t("reviews.detail.reasonAria", {
-                          name: after.capability.name,
-                        })}
-                        className="min-h-16 w-full rounded-md border bg-background p-2 text-sm text-foreground"
-                        required
-                        value={value.reason ?? ""}
-                        onChange={(event) =>
-                          setDecisions({
-                            ...decisions,
-                            [after.id]: {
-                              ...value,
-                              reason: event.target.value,
-                            },
-                          })
-                        }
-                      />
-                    </label>
+                    <>
+                      <label className="block space-y-1 text-xs text-muted-foreground">
+                        <span>{t("reviews.detail.reasonRequired")}</span>
+                        <textarea
+                          aria-label={t("reviews.detail.reasonAria", {
+                            name: after.capability.name,
+                          })}
+                          className="min-h-16 w-full rounded-md border bg-background p-2 text-sm text-foreground"
+                          required
+                          value={value.reason ?? ""}
+                          onChange={(event) =>
+                            setDecisions({
+                              ...decisions,
+                              [after.id]: {
+                                ...value,
+                                reason: event.target.value,
+                              },
+                            })
+                          }
+                        />
+                      </label>
+                      <RejectPrivacyNote />
+                    </>
                   )}
                 </fieldset>
               )
@@ -515,8 +549,20 @@ function ReviewForm({
               {t("reviews.detail.confirmOverallComment", { comment })}
             </p>
           )}
+          {hasApproval && (
+            <ConfirmApproveCheck
+              checked={ack}
+              onChange={setAck}
+              revocable={roles.includes("org_admin") ? "admin" : "request"}
+            />
+          )}
           <Button
-            disabled={mutation.isPending || !valid || query.isFetching}
+            disabled={
+              mutation.isPending ||
+              !valid ||
+              query.isFetching ||
+              (hasApproval && !ack)
+            }
             onClick={() => mutation.mutate()}
           >
             {mutation.isPending

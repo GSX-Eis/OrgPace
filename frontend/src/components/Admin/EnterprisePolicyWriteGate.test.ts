@@ -6,6 +6,7 @@ import {
   QueryObserver,
 } from "@tanstack/react-query"
 import {
+  hasRollbackSnapshot,
   isImpactReady,
   isPolicyWriteBlocked,
   isRollbackEligible,
@@ -76,6 +77,42 @@ test("enforces 24h window, before snapshot, allowlist, and single-use rollback",
   ]) {
     equal(isRollbackEligible(event, now), false)
   }
+})
+
+test("NERE-2781: decision events are rollbackable only with their payload key", () => {
+  const now = Date.parse("2026-12-15T12:00:00Z")
+  const created_at = new Date(now - 60_000).toISOString()
+  const ev = (action: string, details: Record<string, unknown>) => ({
+    action,
+    created_at,
+    details,
+    rolled_back: false,
+  })
+  for (const [event, expected] of [
+    [ev("change_request.decided", { published_version_id: "v1" }), true],
+    [ev("change_request.decided", { published_version_id: null }), false],
+    [ev("capacity.workload_request_approved", { before_weeks: {} }), true],
+    [ev("capacity.workload_request_approved", { before_percent: 50 }), false],
+    [ev("capacity.workload_request_returned", { before_weeks: {} }), false],
+  ] as const)
+    equal(isRollbackEligible(event, now), expected)
+})
+
+test("NERE-2781: a rejection without a snapshot never offers rollback", () => {
+  const rejected = {
+    action: "change_request.decided",
+    created_at: "2026-12-15T11:59:00Z",
+    details: { published_version_id: null },
+    rolled_back: false,
+  }
+  equal(hasRollbackSnapshot(rejected), false)
+  equal(
+    hasRollbackSnapshot({
+      ...rejected,
+      details: { published_version_id: "v1" },
+    }),
+    true,
+  )
 })
 
 const impact = {

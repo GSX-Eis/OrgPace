@@ -13,8 +13,10 @@ import {
   targetLabels,
 } from "@/components/Admin/auditLabels"
 import {
+  hasRollbackSnapshot,
   isRollbackEligible,
-  ROLLBACKABLE_POLICY_ACTIONS,
+  ROLLBACKABLE_ACTIONS,
+  ROLLBACKABLE_DECISION_KEYS,
 } from "@/components/Admin/EnterprisePolicyWriteGate"
 import { capacityKeys } from "@/components/Capacity/queries"
 import {
@@ -339,9 +341,14 @@ function AuditDetails({
     },
     onError: (err) => handleError.call(setRollbackError, err),
   })
-  const isPolicyEvent = ROLLBACKABLE_POLICY_ACTIONS.has(event.action)
+  // Decisions without a snapshot (e.g. a rejection) were never revocable: no section.
+  const isPolicyEvent =
+    ROLLBACKABLE_ACTIONS.has(event.action) &&
+    (!(event.action in ROLLBACKABLE_DECISION_KEYS) ||
+      hasRollbackSnapshot(event))
   const alreadyRolledBack = Boolean(event.rolled_back) || rolledBackLocal
   const canRollback = !alreadyRolledBack && isRollbackEligible(event)
+  const sfx = event.action in ROLLBACKABLE_DECISION_KEYS ? "Decision" : ""
   const metadata = {
     [t("audit.page.details.time")]: (
       <time dateTime={event.created_at} className="font-mono tabular-nums">
@@ -391,7 +398,7 @@ function AuditDetails({
               role="status"
               className="text-xs text-emerald-700 dark:text-emerald-300"
             >
-              {t("audit.rollback.success")}
+              {t(`audit.rollback.success${sfx}`)}
             </p>
           ) : alreadyRolledBack || !canRollback ? (
             <p className="text-xs text-muted-foreground">
@@ -404,7 +411,7 @@ function AuditDetails({
           ) : confirming ? (
             <div className="space-y-2">
               <p className="text-xs text-muted-foreground">
-                {t("audit.rollback.confirmPrompt")}
+                {t(`audit.rollback.confirmPrompt${sfx}`)}
               </p>
               <div className="flex flex-wrap gap-2">
                 <Button

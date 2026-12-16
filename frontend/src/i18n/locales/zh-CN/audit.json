@@ -274,6 +274,8 @@
     "rollingBack": "正在撤回…",
     "success": "已撤回此配置变更并恢复至上一版本规则。",
     "alreadyRolledBack": "该配置变更已撤回，不可重复撤回。",
-    "expired": "已超过 24 小时撤回窗口，无法一键撤回。"
+    "expired": "已超过 24 小时撤回窗口，无法一键撤回。",
+    "confirmPromptDecision": "确认撤回此审批决定并恢复为批准前的版本？此操作会追加一条撤回审计记录。",
+    "successDecision": "已撤回此审批决定并恢复至批准前的版本。"
   }
 }
