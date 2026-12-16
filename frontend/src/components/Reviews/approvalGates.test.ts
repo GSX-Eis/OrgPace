@@ -78,6 +78,21 @@ test("NERE-2781: switching the reviewed object resets confirmation and draft", (
   equal(gateFor(ticked, "b").reason, "")
 })
 
+test("NERE-2803: a changed confirm key clears only the confirmation, not the reject draft", () => {
+  const open = {
+    ...freshGate("a", "v1"),
+    confirmed: true,
+    rejecting: true,
+    reason: "x",
+  }
+  equal(gateFor(open, "a", "v1"), open)
+  const next = gateFor(open, "a", "v2")
+  equal(next.confirmed, false)
+  equal(next.rejecting, true)
+  equal(next.reason, "x")
+  equal(next.confirmKey, "v2")
+})
+
 test("NERE-2781: workload impact takes the worst week inside the request range", () => {
   const weeks = [
     { week_start: "2026-12-14", other_percent: 20, platform_percent: 10 },

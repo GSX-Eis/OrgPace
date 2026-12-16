@@ -24,14 +24,37 @@ export type ApprovalDrawerProps = {
   title: ReactNode
   /** Identifies the reviewed object; confirmation and draft reset when it changes. */
   requestKey: string
+  /**
+   * What the confirmation covers (shown impact, chain). When it changes under
+   * the same `requestKey` only the confirmation resets, never a reject draft.
+   */
+  confirmKey?: string
   /** Reporting-line delegation: the original manager being acted for. */
   actingForName?: string | null
   /** The viewer is the subject of the request (own request or appeal). */
   ownRequest?: boolean
+  /** Replaces the default own-request explanation. */
+  ownNotice?: string
   load?: ImpactLoad & { exceedsHardCap?: boolean }
   displaced?: DisplacedProjectOut[]
-  /** The goal whose missing owner sign is the viewer's own pending signature. */
-  signableGoalId?: string | null
+  /** Goals whose missing owner sign is the viewer's own pending signature. */
+  signableGoalId?: string | null | readonly string[]
+  /**
+   * Every week of the object with the hard flags the host resolved (redacted
+   * weeks included), so no week can be dropped from the lock check.
+   */
+  loadImpacts?: ReadonlyArray<{
+    after_percent?: number | null
+    exceeds_hard_cap?: boolean
+  }>
+  /** Locks approval while the impact is loading, failed or unavailable. */
+  approveDisabled?: boolean
+  /** Heading of the `children` section. */
+  childrenTitle?: string
+  /** Replaces the confirm/approve/reject controls; `null` shows none. */
+  decision?: ReactNode
+  /** Rendered below the decision controls. */
+  footer?: ReactNode
   /** Cross-department data is redacted (`department_scoped`). */
   redacted?: boolean
   requesterProject?: string
@@ -77,11 +100,18 @@ export function ApprovalReviewDrawer({
 
 export function DrawerBody({
   requestKey,
+  confirmKey,
   actingForName,
   ownRequest,
+  ownNotice,
   load,
   displaced = [],
   signableGoalId,
+  loadImpacts = [],
+  approveDisabled,
+  childrenTitle,
+  decision,
+  footer,
   redacted,
   requesterProject,
   requestedPercent,
@@ -94,12 +124,15 @@ export function DrawerBody({
   children,
 }: Omit<ApprovalDrawerProps, "open" | "onOpenChange" | "title">) {
   const { t } = useTranslation()
-  const [raw, setRaw] = useState(() => freshGate(requestKey))
-  const gate = gateFor(raw, requestKey)
+  const [raw, setRaw] = useState(() => freshGate(requestKey, confirmKey))
+  const gate = gateFor(raw, requestKey, confirmKey)
   if (gate !== raw) setRaw(gate)
   const patch = (next: Partial<typeof gate>) => setRaw({ ...gate, ...next })
   const lock = approveHardLock(
-    [{ after_percent: load?.after, exceeds_hard_cap: load?.exceedsHardCap }],
+    [
+      { after_percent: load?.after, exceeds_hard_cap: load?.exceedsHardCap },
+      ...loadImpacts,
+    ],
     displaced,
     signableGoalId,
   )
@@ -135,7 +168,7 @@ export function DrawerBody({
           <p className="font-semibold">
             {t("reviews.gate.selfTitle")} · SelfApprovalForbidden
           </p>
-          <p>{t("reviews.gate.selfBody")}</p>
+          <p>{ownNotice ?? t("reviews.gate.selfBody")}</p>
         </div>
       )}
       {(load?.after != null || displaced.length > 0 || redacted) && (
@@ -151,69 +184,80 @@ export function DrawerBody({
       {shown && children && (
         <section
           className={sectionBox}
-          aria-label={t("reviews.gate.diffHeading")}
+          aria-label={childrenTitle ?? t("reviews.gate.diffHeading")}
         >
-          <h3 className="font-semibold">{t("reviews.gate.diffHeading")}</h3>
+          <h3 className="font-semibold">
+            {childrenTitle ?? t("reviews.gate.diffHeading")}
+          </h3>
           {children}
         </section>
       )}
-      <section className={sectionBox}>
-        <ConfirmApproveCheck
-          checked={gate.confirmed}
-          onChange={(confirmed) => patch({ confirmed })}
-          revocable={revocable}
-        />
-        {lock && (
-          <p role="alert" className="text-xs text-destructive">
-            {t(`reviews.gate.${lockKey}`)}
-          </p>
-        )}
-        <Button
-          data-testid="drawer-approve-btn"
-          disabled={locked || !canConfirmApprove(gate.confirmed, lock)}
-          onClick={onApprove}
-        >
-          {t("reviews.gate.approveBtn")}
-        </Button>
-        <Button
-          variant="outline"
-          data-testid="drawer-reject-toggle"
-          disabled={locked}
-          onClick={() => patch({ rejecting: !gate.rejecting })}
-        >
-          {t("reviews.gate.rejectToggle")}
-        </Button>
-        {gate.rejecting && (
-          <form
-            data-testid="drawer-reject-form"
-            className="space-y-2"
-            onSubmit={(e) => {
-              e.preventDefault()
-              if (!isBlankReason(gate.reason)) onReject(gate.reason.trim())
-            }}
+      {decision !== undefined ? (
+        decision
+      ) : (
+        <section className={sectionBox}>
+          <ConfirmApproveCheck
+            checked={gate.confirmed}
+            onChange={(confirmed) => patch({ confirmed })}
+            revocable={revocable}
+          />
+          {lock && (
+            <p role="alert" className="text-xs text-destructive">
+              {t(`reviews.gate.${lockKey}`)}
+            </p>
+          )}
+          <Button
+            data-testid="drawer-approve-btn"
+            disabled={
+              locked ||
+              approveDisabled ||
+              !canConfirmApprove(gate.confirmed, lock)
+            }
+            onClick={onApprove}
           >
-            <label className="block space-y-1 text-xs">
-              <span>{t("reviews.gate.rejectReasonLabel")}</span>
-              <textarea
-                required
-                maxLength={500}
-                value={gate.reason}
-                onChange={(e) => patch({ reason: e.target.value })}
-                className="min-h-16 w-full rounded-md border bg-background p-2 text-sm"
-              />
-            </label>
-            <RejectPrivacyNote i18nKey={rejectNoteKey} />
-            <Button
-              type="submit"
-              variant="destructive"
-              data-testid="drawer-reject-confirm"
-              disabled={locked || isBlankReason(gate.reason)}
+            {t("reviews.gate.approveBtn")}
+          </Button>
+          <Button
+            variant="outline"
+            data-testid="drawer-reject-toggle"
+            disabled={locked}
+            onClick={() => patch({ rejecting: !gate.rejecting })}
+          >
+            {t("reviews.gate.rejectToggle")}
+          </Button>
+          {gate.rejecting && (
+            <form
+              data-testid="drawer-reject-form"
+              className="space-y-2"
+              onSubmit={(e) => {
+                e.preventDefault()
+                if (!isBlankReason(gate.reason)) onReject(gate.reason.trim())
+              }}
             >
-              {t("reviews.gate.rejectConfirm")}
-            </Button>
-          </form>
-        )}
-      </section>
+              <label className="block space-y-1 text-xs">
+                <span>{t("reviews.gate.rejectReasonLabel")}</span>
+                <textarea
+                  required
+                  maxLength={500}
+                  value={gate.reason}
+                  onChange={(e) => patch({ reason: e.target.value })}
+                  className="min-h-16 w-full rounded-md border bg-background p-2 text-sm"
+                />
+              </label>
+              <RejectPrivacyNote i18nKey={rejectNoteKey} />
+              <Button
+                type="submit"
+                variant="destructive"
+                data-testid="drawer-reject-confirm"
+                disabled={locked || isBlankReason(gate.reason)}
+              >
+                {t("reviews.gate.rejectConfirm")}
+              </Button>
+            </form>
+          )}
+        </section>
+      )}
+      {footer}
     </div>
   )
 }

@@ -1,0 +1,156 @@
+import { equal } from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import path from "node:path"
+import { test } from "node:test"
+
+const frontendDir = path.resolve(import.meta.dirname, "../../..")
+
+// The drawer needs live hooks, so the cases run in a bun subprocess with the
+// query layer, router link and shared drawer frame replaced by recorders. The
+// confirmation tick is forced on, so a disabled approve button can only come
+// from a hard lock or `approveDisabled`, never from a missing tick.
+const script = `import { mock } from "bun:test"; import { equal } from "node:assert/strict"; import { createElement } from "react"; import { renderToStaticMarkup } from "react-dom/server";
+const [R, RQ, CL, AD] = await Promise.all(["react", "@tanstack/react-query", "./src/client/index.ts", "./src/components/Reviews/ApprovalReviewDrawer.tsx"].map((p) => import(p)));
+const i18n = (await import("./src/i18n/index.ts")).default, RI = await import("react-i18next");
+mock.module("react-i18next", () => ({ ...RI, useTranslation: () => ({ t: (k, p) => i18n.t(k, p), i18n }) }));
+let q = { isPending: true, isError: false, data: undefined }, lastDrawerProps, rejecting = false, persist = false, si = 0; const st = []; const mutations = [], decides = [];
+mock.module("react", () => ({ ...R, useState: (init) => { const v = typeof init === "function" ? init() : init; if (persist) { const i = si++; if (!(i in st)) st[i] = v; return [st[i], (n) => { st[i] = typeof n === "function" ? n(st[i]) : n; }]; } return [v && typeof v === "object" && "confirmed" in v ? { ...v, confirmed: true, rejecting } : v, () => {}]; } }));
+mock.module("@tanstack/react-query", () => ({ ...RQ, useQuery: () => q, useQueryClient: () => ({ invalidateQueries: async () => {} }), useMutation: (o) => { const m = { opts: o, isPending: false, error: null, mutate: () => {} }; mutations.push(m); return m; } }));
+mock.module("@tanstack/react-router", () => ({ Link: (p) => createElement("a", { href: p.to.replace("$requestId", p.params?.requestId ?? ""), className: p.className }, p.children) }));
+mock.module("@/client", () => ({ ...CL, CollabService: { ...CL.CollabService, decideCollabPatch: async (r) => (decides.push(r), { data: {} }) } }));
+mock.module("@/components/Reviews/ApprovalReviewDrawer", () => ({ ...AD, ApprovalReviewDrawer: ({ open, onOpenChange, title, ...body }) => (lastDrawerProps = body, createElement("div", null, createElement("h2", { "data-testid": "title" }, AD.drawerTitle({ title, ...body }, "FALLBACK")), createElement(AD.DrawerBody, body))) }));
+const { ApprovalRowDrawer, collabHardImpacts } = await import("./src/components/Reviews/ApprovalRowDrawer.tsx");
+const base = { actingForName: null, safeBatchEligible: false, decidable: true, isOwnAppeal: false, selfConsent: false, createdAt: "2026-12-01T00:00:00Z" };
+const html = (row) => { mutations.length = 0; si = 0; return renderToStaticMarkup(createElement(ApprovalRowDrawer, { row, orgId: "o1", revocable: "admin", onDecided() {}, onClose() {} })); };
+const approveOff = (h) => /<button[^>]*data-testid="drawer-approve-btn"[^>]*>/.exec(h)?.[0].includes('disabled=""');
+const LOCK_HARD = "批准后负荷将超过企业设定的负荷上限", LOCK_RESTRICTED = "涉及你无权查看的负荷或项目影响";
+
+// Spec-First 1: a redacted cross-department week over the hard cap locks approval and leaks nobody.
+const week = (o) => ({ week_start: "2026-12-14", before_percent: 60, after_percent: 85, ...o });
+const patch = (o = {}) => ({ id: "p1", kind: "goal_adjust", status: "pending", base_revision: 1, created_at: base.createdAt, goal_title: "请求方项目", visibility_mode: "department_scoped", allow_elastic: true, my_pending_roles: ["manager_of_person"], load_impact: [], ...o });
+const collab = (o) => ({ ...base, kind: "collab", key: "collab:p1", id: "p1", risk: "collab", source: patch(o) });
+let h = html(collab({ load_impact: [week({ employee_name: "SecretName", is_redacted: true, exceeds_hard_cap: true, after_percent: null })] }));
+equal(approveOff(h), true); equal(h.includes(LOCK_RESTRICTED), true); equal(h.includes("SecretName"), false); equal(h.includes("请求方项目"), true);
+h = html(collab({ load_impact: [week({ employee_name: "SecretName", is_redacted: true, after_percent: null })] }));
+equal(approveOff(h), false); equal(h.includes(LOCK_RESTRICTED), false);
+// Visible worst week must not hide a redacted week that is over the cap.
+h = html(collab({ visibility_mode: "full", load_impact: [week({ after_percent: 50 }), week({ is_redacted: true, exceeds_hard_cap: true, after_percent: null })] }));
+equal(approveOff(h), true);
+
+// Spec-First 2: without elastic load the regular cap is a hard cap; with it the same week is fine.
+const over = [week({ after_percent: 85, exceeds_effective_cap: true })];
+h = html(collab({ visibility_mode: "full", allow_elastic: false, load_impact: over }));
+equal(approveOff(h), true); equal(h.includes(LOCK_HARD), true);
+h = html(collab({ visibility_mode: "full", allow_elastic: true, load_impact: over }));
+equal(approveOff(h), false); equal(h.includes(LOCK_HARD), false);
+equal(JSON.stringify(collabHardImpacts([week({ load_state: "over_limit" })], true).map((i) => i.exceeds_hard_cap)), "[true]");
+// An unavailable impact never unlocks approval; reject stays usable.
+h = html(collab({ visibility_mode: "full", impact_available: false }));
+equal(approveOff(h), true); equal(h.includes('data-testid="drawer-reject-toggle"'), true);
+
+// Spec-First 3: a pure self_consent row has no decision controls, only the way to the inbox.
+h = html({ ...collab({ visibility_mode: "full", my_pending_roles: ["self_consent"] }), selfConsent: true });
+for (const id of ["drawer-approve-btn", "drawer-reject-toggle", "approve-confirm-check"]) equal(h.includes(id), false, id);
+equal(/<a href="\\/inbox"[^>]*>收件箱<\\/a>/.test(h), true);
+h = html(collab({ visibility_mode: "full" }));
+equal(approveOff(h), false);
+
+// A decision reuses its idempotency key until saved and carries the elastic flag.
+html(collab({ visibility_mode: "full", allow_elastic: false }));
+const { mutationFn, onSuccess } = mutations[0].opts;
+await mutationFn({ d: "approved", reason: null }); await mutationFn({ d: "approved", reason: null });
+equal(decides[0].headers["Idempotency-Key"], decides[1].headers["Idempotency-Key"]);
+equal(JSON.stringify(decides[0].body), JSON.stringify({ decision: "approved", reason: null, allow_elastic: false }));
+await onSuccess({}, { d: "approved", reason: null }); await mutationFn({ d: "approved", reason: null });
+equal(decides[2].headers["Idempotency-Key"] !== decides[0].headers["Idempotency-Key"], true);
+
+// Spec-First 4: workload approval waits for a preview covering every requested week.
+const req = { id: "w1", employee_id: "e1", employee_name: "李工", requested_percent: 85, reason: "UAT", start_week: "2027-02-01", end_week: "2027-02-08", status: "pending" };
+const workload = { ...base, kind: "workload", key: "workload:w1", id: "w1", risk: "elastic", source: req };
+const wk = (week_start, other_percent, platform_percent) => ({ week_start, other_percent, platform_percent });
+const ok = (weeks) => ({ isPending: false, isError: false, data: { request_id: "w1", employee_id: "e1", start_week: "2027-02-01", end_week: "2027-02-08", weeks } });
+const two = [wk("2027-02-01", 35, 10), wk("2027-02-08", 20, 10)];
+q = { isPending: true, isError: false, data: undefined }; h = html(workload);
+equal(approveOff(h), true); equal(h.includes("正在读取该申请涉及周次的负荷基准"), true); equal(h.includes('data-testid="drawer-reject-toggle"'), true);
+q = { ...ok(two), isError: true }; h = html(workload); equal(approveOff(h), true); equal(h.includes("无法取得该申请全部周次"), true);
+q = ok([two[0]]); h = html(workload); equal(approveOff(h), true); equal(h.includes("无法取得该申请全部周次"), true);
+q = ok(two); h = html(workload); equal(approveOff(h), false); equal(h.includes("load-impact-bar"), true); equal(h.includes("workload-base-state"), false);
+equal(h.includes("退回说明将对申请人"), false); equal(h.includes("UAT"), true);
+q = ok([wk("2027-02-01", 35, 30), wk("2027-02-08", 20, 30)]); h = html(workload); equal(approveOff(h), true);
+q = ok(two);
+equal(html({ ...workload, actingForName: "王总" }).includes("王总"), true);
+
+// Spec-First 5: an appeal shows who and what; the appellant's own appeal is read-only.
+const appeal = { id: "a1", request_id: "r1", item_id: "i1", employee_id: "e1", reason: "证据不足", status: "open", created_at: base.createdAt, resolved_at: null, resolution_note: null, employee_name: "林小雨", capability_name: "数据分析" };
+const row = (o, own) => ({ ...base, kind: "appeal", key: "appeal:a1", id: "a1", risk: own ? "ownAppeal" : "appeal", decidable: !own, isOwnAppeal: own, source: { ...appeal, ...o } });
+h = html(row({}, true));
+equal(h.includes("林小雨 · 数据分析"), true); equal(h.includes("证据不足"), true); equal(h.includes('data-testid="self-approval-forbidden"'), true); equal(h.includes("SelfApprovalForbidden"), true);
+for (const text of ["drawer-approve-btn", "drawer-reject-toggle", "维持原决定", "允许重新提交", "<textarea"]) equal(h.includes(text), false, text);
+h = html(row({}, false));
+equal(h.includes("维持原决定"), true); equal(h.includes("允许重新提交"), true); equal(h.includes('data-testid="self-approval-forbidden"'), false); equal(h.includes("drawer-approve-btn"), false);
+h = html(row({ employee_name: null, capability_name: null }, false));
+equal(h.includes('<h2 data-testid="title">申诉复核</h2>'), true);
+
+// Round 2 (gate 1). A refresh over cached weeks is not a confirmed preview: approval locks, return stays usable.
+q = { ...ok(two), isFetching: true, fetchStatus: "fetching" }; h = html(workload);
+equal(approveOff(h), true); equal(h.includes("正在读取该申请涉及周次的负荷基准"), true);
+equal(/<button[^>]*data-testid="drawer-reject-toggle"[^>]*>/.exec(h)?.[0].includes('disabled=""'), false);
+q = ok(two);
+// The tick follows what is shown: a longer critical-path delay needs a new tick, a reject draft survives it.
+const find = (n, pred) => { if (!n || typeof n !== "object") return null; if (Array.isArray(n)) { for (const c of n) { const r = find(c, pred); if (r) return r; } return null; } if (pred(n)) return n; return find(n.props?.children, pred); };
+const body = () => { si = 0; return AD.DrawerBody(lastDrawerProps); };
+const byId = (id) => find(body(), (n) => n.props?.["data-testid"] === id);
+const reason = () => find(body(), (n) => n.type === "textarea");
+const tick = () => find(body(), (n) => n.type?.name === "ConfirmApproveCheck").props.onChange(true);
+const delayed = (days) => collab({ visibility_mode: "full", displaced_projects: [{ goal_id: "g2", project_name: "项目二", is_critical_path: true, delay_workdays: days, goal_owner_approval_missing: false }] });
+persist = true; st.length = 0;
+html(delayed(1)); equal(byId("drawer-approve-btn").props.disabled, true); tick(); equal(byId("drawer-approve-btn").props.disabled, false);
+html(delayed(1)); equal(byId("drawer-approve-btn").props.disabled, false);
+byId("drawer-reject-toggle").props.onClick(); reason().props.onChange({ target: { value: "草稿" } });
+html(delayed(5)); equal(byId("drawer-approve-btn").props.disabled, true); equal(reason().props.value, "草稿");
+// Another row resets everything, the reject draft included.
+html({ ...delayed(5), key: "collab:p2" }); equal(reason(), null);
+// A refresh of the same workload preview only clears the tick, never the reject draft.
+const draft = "客户交付排期已锁定"; st.length = 0; q = ok(two); html(workload);
+byId("drawer-reject-toggle").props.onClick(); reason().props.onChange({ target: { value: draft } }); equal(reason()?.props.value, draft);
+q = { ...ok(two), isFetching: true, fetchStatus: "fetching" }; html(workload);
+equal(byId("drawer-approve-btn").props.disabled, true); equal(reason()?.props.value, draft);
+q = ok(two); html(workload); equal(reason()?.props.value, draft);
+persist = false; st.length = 0;
+// Only the workload approval can be revoked from the audit log.
+equal(html(collab({ visibility_mode: "full" })).includes('data-testid="approve-revoke-note"'), false);
+equal(html(workload).includes('data-testid="approve-revoke-note"'), true);
+// A redacted view may show the requested percent of the request itself.
+const commit = (allocation_percent) => ({ op: "upsert_commitment", commitment: { work_id: "w1", person_id: "e2", allocation_percent, start_date: "2026-12-14", end_date: "2026-12-18" } });
+equal(html(collab({ ops: [commit(30)] })).includes("所需负荷 30%"), true);
+equal(html(collab({ ops: [commit(30), commit(50)] })).includes("所需负荷 50%"), true);
+equal(html(collab({ ops: [] })).includes("所需负荷"), false);
+// Own appeal: only an org admin can resolve appeals, so the notice must not point at the reporting line.
+h = html(row({}, true));
+equal(h.includes("请由另一位企业管理员处理"), true); equal(h.includes("汇报线上级"), false);
+// Any pending self_consent, mixed with a manager signature or not, is decided in the inbox; the review stays read-only.
+const mixedRow = { ...collab({ visibility_mode: "full", my_pending_roles: ["self_consent", "manager_of_person"], required_approvals: [{ approval_role: "manager_of_person", decision: "pending" }, { approval_role: "self_consent", decision: "pending" }], load_impact: [week({ employee_name: "李工" })] }), selfConsent: true };
+h = html(mixedRow);
+for (const id of ["drawer-approve-btn", "drawer-reject-toggle", "approve-confirm-check"]) equal(h.includes(id), false, id);
+equal(h.includes('href="/inbox"'), true); equal(h.includes("chain-row"), true); equal(h.includes("load-impact-bar"), true);
+// Group rejection reasons are shown to the decider only.
+rejecting = true; const note = (o) => html(collab({ visibility_mode: "full", ...o }));
+equal(note({ patch_group_id: "g1" }).includes("其他人只会看到方案未达成"), true);
+equal(note({}).includes("其他人只会看到方案未达成"), false); equal(note({}).includes("计划及提议相关方可见"), true); rejecting = false;
+
+// Profile rows are only summarised; the item-by-item review stays on the detail page.
+const summary = { id: "r9", subject_employee_id: "e2", employee_name: "周宁", department_name: null, submitted_at: null, submitted_via: null, client_name: null, owner_reviewed: true, item_count: 2, can_decide: true, revision: 1, acting_for_name: "王总", has_employee_feedback: true, capability_preview: ["数据建模：L1 → L2"], batch_block_reasons: ["含审批前员工反馈，需逐条审阅"] };
+h = html({ ...base, kind: "profile", key: "profile:r9", id: "r9", risk: "feedback", actingForName: "王总", source: summary });
+equal(h.includes("数据建模：L1 → L2"), true); equal(h.includes("含审批前员工反馈，需逐条审阅"), true); equal(h.includes("王总"), true);
+equal(/<a href="\\/reviews\\/r9"[^>]*>查看并审批<\\/a>/.test(h), true);
+for (const id of ["drawer-approve-btn", "drawer-reject-toggle"]) equal(h.includes(id), false, id);
+equal(renderToStaticMarkup(createElement(ApprovalRowDrawer, { row: null, orgId: "o1", revocable: "admin", onDecided() {}, onClose() {} })), "");
+process.exit(0);`
+
+test("NERE-2803: row drawer keeps every write gate of the four row kinds", () => {
+  const run = spawnSync("bun", ["-e", script], {
+    cwd: frontendDir,
+    encoding: "utf8",
+  })
+  equal(run.status, 0, `${run.stdout}\n${run.stderr}`)
+})

@@ -42,7 +42,7 @@ export function Disputes({
         {t("admin.disputes.pendingCount", { count: query.data.length })}
       </p>
       {query.data.map((appeal) => (
-        <Resolve
+        <AppealResolve
           key={appeal.id}
           orgId={orgId}
           appeal={appeal}
@@ -52,14 +52,16 @@ export function Disputes({
     </div>
   )
 }
-function Resolve({
+export function AppealResolve({
   orgId,
   appeal,
   isOwn,
+  onResolved,
 }: {
   orgId: string
   appeal: AppealPublic
   isOwn: boolean
+  onResolved?: () => void
 }) {
   const { t } = useTranslation()
   const [reason, setReason] = useState("")
@@ -70,7 +72,10 @@ function Resolve({
         path: { org_id: orgId, appeal_id: appeal.id },
         body: { status, reason },
       }),
-    onSuccess: () => client.invalidateQueries(),
+    onSuccess: async () => {
+      await client.invalidateQueries()
+      onResolved?.()
+    },
   })
   return (
     <section
@@ -89,9 +94,17 @@ function Resolve({
       </p>
       <SetupError error={resolve.error} />
       {isOwn && (
-        <p id={`self-appeal-${appeal.id}`}>
-          {t("admin.disputes.ownAppealNotice")}
-        </p>
+        <div
+          id={`self-appeal-${appeal.id}`}
+          role="alert"
+          data-testid="self-approval-forbidden"
+          className="rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive"
+        >
+          <p className="font-semibold">
+            {t("reviews.gate.selfTitle")} · SelfApprovalForbidden
+          </p>
+          <p>{t("admin.disputes.ownAppealNotice")}</p>
+        </div>
       )}
       {!isOwn && (
         <>
