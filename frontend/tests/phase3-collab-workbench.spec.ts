@@ -318,6 +318,10 @@ test("NERE-2530 golden flow 1: AI draft -> side-chat confirm & undo -> mentor to
 
     await open(page, "C", "/inbox")
     await checkBilingualClean(page, ["AI"], c4)
+    await page
+      .getByRole("checkbox", { name: "我已核对影响预览，确认批准" })
+      .first()
+      .check()
     await clk("同意")
     await expect(
       page.getByText("已同意", { exact: true }).first(),
@@ -454,6 +458,9 @@ test("NERE-2710 approval card front-surfaces displaced impact, locks double-clic
       (a) => a.decision,
     )
   expect(decisions()).toEqual(["pending", "pending", "pending"])
+  await card
+    .getByRole("checkbox", { name: "我已核对影响预览，确认批准" })
+    .check()
   await approveBtn.dblclick()
   await expect(
     card.getByTestId(`approval-submitting-${theirsId}`),
