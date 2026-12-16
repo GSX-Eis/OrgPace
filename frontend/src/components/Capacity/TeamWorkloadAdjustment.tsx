@@ -122,8 +122,23 @@ export function Adjustment({
             overWeeks: [] as string[],
             unverifiedWeeks: [] as string[],
           }
-        : computeAdjustmentOverLimit(workload, start, end, Number(percent)),
-    [workload, start, end, percent],
+        : computeAdjustmentOverLimit(
+            workload,
+            start,
+            end,
+            Number(percent),
+            isSingleWeek && leaveModified && validCap ? parsedCap : undefined,
+          ),
+    [
+      workload,
+      start,
+      end,
+      percent,
+      isSingleWeek,
+      leaveModified,
+      validCap,
+      parsedCap,
+    ],
   )
   const saveBlocked =
     overLimit.overLimit || overLimit.unverifiedWeeks.length > 0
@@ -406,6 +421,11 @@ export function Adjustment({
             <p className="font-semibold">
               {t("capacity.team.overLimitHardLockTitle", {
                 percent: Math.round(overLimit.maxTotal),
+              })}
+            </p>
+            <p className="mt-1">
+              {t("capacity.team.overLimitWeeksLine", {
+                weeks: overLimit.overWeeks.map(weekLabel).join(sep),
               })}
             </p>
             <p className="mt-1">{t("capacity.team.overLimitHardLockHint")}</p>

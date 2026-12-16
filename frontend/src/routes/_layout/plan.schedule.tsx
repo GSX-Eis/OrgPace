@@ -26,9 +26,8 @@ function PlanSchedulePage() {
   const { org } = useOrg()
   const settings = useCapacitySettings(org?.id)
   const disabled = useCapacityDisabled(org?.id)
-  const { goal, tab, patch, draft, audit, borrowFrom } = validateCollabSearch(
-    Route.useSearch(),
-  )
+  const { goal, tab, patch, draft, audit, borrowFrom, borrowWeek } =
+    validateCollabSearch(Route.useSearch())
   const navigate = useNavigate()
   if (!org) return <OrgState />
   if (disabled || settings.data?.enabled === false)
@@ -42,6 +41,7 @@ function PlanSchedulePage() {
         <BorrowContextBanner
           orgId={org.id}
           departmentId={borrowFrom}
+          weekStart={borrowWeek}
           onClear={() =>
             void navigate({
               to: "/plan/schedule",
@@ -61,7 +61,11 @@ function PlanSchedulePage() {
         onSearchChange={(next) =>
           void navigate({
             to: "/plan/schedule",
-            search: { ...next, ...(borrowFrom ? { borrowFrom } : {}) },
+            search: {
+              ...next,
+              ...(borrowFrom ? { borrowFrom } : {}),
+              ...(borrowFrom && borrowWeek ? { borrowWeek } : {}),
+            },
           })
         }
         onNavigateCommandCenter={(dest: CommandCenterDestination) =>

@@ -350,7 +350,7 @@ test("NERE-1344：差异化预测策略、双向回归、助手业务波动事�
   })
   await w2DetailsDrawer.getByRole("button", { name: "转为正式确认" }).click()
   const w2EditDrawer = page.getByRole("dialog", {
-    name: "设置周投入 · 仓储闲员",
+    name: "设置周负荷 · 仓储闲员",
   })
   await w2EditDrawer.getByLabel("其他工作占比（%）").fill("25")
   await w2EditDrawer.getByRole("button", { name: "确认设置" }).click()

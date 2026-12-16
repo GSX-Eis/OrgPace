@@ -220,7 +220,7 @@ test("NERE-1316：配额设置 → 预测基线排期表 → 旧规划路由下�
 
   await b1Row.getByRole("button", { name: "设置", exact: true }).click()
   const editDrawer = page.getByRole("dialog", {
-    name: "设置周投入 · 合成研发甲",
+    name: "设置周负荷 · 合成研发甲",
   })
   await editDrawer.getByLabel("其他工作占比（%）").fill("80")
   await editDrawer.getByRole("button", { name: "确认设置" }).click()

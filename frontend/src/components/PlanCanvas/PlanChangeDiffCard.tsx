@@ -22,6 +22,12 @@ const missingOwnerProjects = (card: PlanChangeCard | PlanCompareCard) =>
 export const isCriticalMissingOwner = (
   card: PlanChangeCard | PlanCompareCard,
 ) => missingOwnerProjects(card).length > 0
+/** Cross-project impact could not be verified: fail closed, never confirmable. */
+export const isImpactUnverified = (card: PlanChangeCard | PlanCompareCard) =>
+  card.type === "plan_change_card" && Boolean(card.impact_unverified)
+/** Single source of truth for hard-locking the confirm action of a card. */
+export const isConfirmLocked = (card: PlanChangeCard | PlanCompareCard) =>
+  isCriticalMissingOwner(card) || isImpactUnverified(card)
 
 export function PlanChangeDiffCard({
   card,
@@ -50,8 +56,10 @@ export function PlanChangeDiffCard({
       : "fastest",
   )
   const [useElastic, setUseElastic] = useState(false)
-  const pending = card.status === "pending" && Boolean(onConfirm)
+  const isPending = card.status === "pending"
+  const pending = isPending && Boolean(onConfirm)
   const ownerLocked = isCriticalMissingOwner(card)
+  const confirmLocked = isConfirmLocked(card)
 
   const OPT_KEYS = {
     fastest: "collab.planCanvas.sideChatQuickFastest",
@@ -238,7 +246,7 @@ export function PlanChangeDiffCard({
       </label>
     ) : null
   const lockNode =
-    pending && ownerLocked && card.type === "plan_change_card" ? (
+    isPending && ownerLocked && card.type === "plan_change_card" ? (
       <p
         role="alert"
         data-testid={`plan-diff-owner-lock-${card.card_id}`}
@@ -251,13 +259,25 @@ export function PlanChangeDiffCard({
         })}
       </p>
     ) : null
+  const unverifiedNode =
+    isPending &&
+    isImpactUnverified(card) &&
+    card.type === "plan_change_card" ? (
+      <p
+        role="alert"
+        data-testid={`plan-diff-unverified-lock-${card.card_id}`}
+        className="rounded border border-red-300 bg-red-50 p-1.5 text-[11px] font-medium text-red-800"
+      >
+        {t("collab.planCanvas.diffUnverifiedLock")}
+      </p>
+    ) : null
   const footerNode = pending && (
     <div className="flex flex-wrap items-center gap-1.5 pt-1">
       <Button
         type="button"
         size="sm"
         className="h-7 px-2.5 text-xs"
-        disabled={busy || ownerLocked}
+        disabled={busy || confirmLocked}
         data-testid={`plan-${isDiffCard ? "diff" : "compare"}-confirm-${card.card_id}`}
         onClick={() =>
           onConfirm?.(isDiffCard ? undefined : selectedKey, useElastic)
@@ -361,6 +381,7 @@ export function PlanChangeDiffCard({
         )}
         {statusNode}
         {lockNode}
+        {unverifiedNode}
         {elasticNode}
         {footerNode}
       </section>

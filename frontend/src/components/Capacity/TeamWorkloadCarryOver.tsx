@@ -25,12 +25,13 @@ import {
 import { Label } from "@/components/ui/label"
 import { invalidateWorkloadMutation } from "./queries"
 import { formatCapacityPercent, formatDateOptional, weekLabel } from "./shared"
-import { resolveWorkloadRingState } from "./WorkloadRingBadge"
 import {
   CARRY_OVER_MAX_ROWS,
   carryOverPreviewSignature,
   deriveCarryOverPreviewState,
+  effectiveWeekCap,
   INVALIDATED_CARRY_OVER_SIGNATURE,
+  resolveCappedRingState,
 } from "./workloadMatrixHelpers"
 
 export const carryOverMutationKey = (orgId: string) =>
@@ -40,6 +41,8 @@ export function TeamWorkloadCarryOverControls({
   orgId,
   selectedPlanItems,
   platformByEmployee,
+  capByEmployee,
+  regularCapPercent = 70,
   reversibleCount,
   latestBatch,
   isFetching,
@@ -52,6 +55,8 @@ export function TeamWorkloadCarryOverControls({
   orgId: string
   selectedPlanItems: CarryOverPlanItem[]
   platformByEmployee?: Map<string, number>
+  capByEmployee?: Map<string, number>
+  regularCapPercent?: number
   reversibleCount: number
   latestBatch: CarryOverPreview["latest_batch"]
   isFetching: boolean
@@ -147,7 +152,9 @@ export function TeamWorkloadCarryOverControls({
     setConfirmChecked(false)
     onBeforeOpen()
     setPreviewItems(items)
-    setPreviewSignature(carryOverPreviewSignature(items, platformByEmployee))
+    setPreviewSignature(
+      carryOverPreviewSignature(items, platformByEmployee, capByEmployee),
+    )
   }
 
   const { isPreviewStale, effectiveConfirmed } = deriveCarryOverPreviewState({
@@ -155,6 +162,7 @@ export function TeamWorkloadCarryOverControls({
     previewSignature,
     selectedPlanItems,
     platformByEmployee,
+    capByEmployee,
     isFetching,
     confirmChecked,
   })
@@ -168,8 +176,13 @@ export function TeamWorkloadCarryOverControls({
   const totalOf = (item: CarryOverPlanItem) =>
     item.other_percent + (platformByEmployee?.get(item.employee_id) ?? 0)
 
-  const tierLabel = (pct: number) => {
-    const state = resolveWorkloadRingState(pct)
+  const tierLabel = (item: CarryOverPlanItem) => {
+    const cap = effectiveWeekCap(capByEmployee?.get(item.employee_id))
+    const state = resolveCappedRingState(
+      totalOf(item),
+      Math.min(cap, regularCapPercent),
+      cap,
+    )
     if (state === "over_limit") return t("capacity.ring.overLimit")
     if (state === "elastic") return t("capacity.ring.elastic")
     return t("capacity.ring.regular")
@@ -280,7 +293,7 @@ export function TeamWorkloadCarryOverControls({
                         →{" "}
                         <span className="font-semibold text-foreground">
                           {formatCapacityPercent(totalOf(item))}{" "}
-                          {tierLabel(totalOf(item))}
+                          {tierLabel(item)}
                         </span>
                         <span className="block text-[11px] text-muted-foreground">
                           {weekLabel(item.target_week_start)}（

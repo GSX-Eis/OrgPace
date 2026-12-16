@@ -69,6 +69,7 @@ import { Unavailability } from "./UnavailabilityPanel"
 import {
   buildDepartmentGroups,
   CARRY_OVER_MAX_ROWS,
+  effectiveWeekCap,
   filterDepartmentGroups,
   formatDepartmentPath,
   getCarryOverEligibility,
@@ -194,7 +195,6 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
 
   const chart = fromWeek ? shifted : current
   const chartRows = chart.data?.data ?? []
-  const redactedDepartments = chart.data?.redacted_department_summaries ?? []
   const canEdit = useCallback(
     (row: WorkloadPublic) =>
       !isAdmin &&
@@ -231,6 +231,18 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
     () => resolveFocusWeek(visibleRows, planItems),
     [visibleRows, planItems],
   )
+  // The backend summarises one week per request: the locked rows must describe
+  // the focus week, the same week the borrow banner will query.
+  const chartFirstWeek = chartRows[0]?.weeks[0]?.week_start
+  const focusIsFirstWeek = !focusWeek || focusWeek === chartFirstWeek
+  const focusSummary = useQuery({
+    queryKey: capacityKeys.workloadTeam(orgId, focusWeek),
+    queryFn: () => list(focusWeek),
+    enabled: !focusIsFirstWeek,
+  })
+  const redactedDepartments =
+    (focusIsFirstWeek ? chart.data : focusSummary.data)
+      ?.redacted_department_summaries ?? []
   const allGroups = useMemo(
     () =>
       buildDepartmentGroups(visibleRows, {
@@ -272,6 +284,24 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
           const target = planByEmployee.get(row.employee_id)?.target_week_start
           const week = row.weeks.find((w) => w.week_start === target)
           return week ? [[row.employee_id, week.platform_percent] as const] : []
+        }),
+      ),
+    [visibleRows, planByEmployee],
+  )
+  const capByEmployee = useMemo(
+    () =>
+      new Map(
+        visibleRows.flatMap((row) => {
+          const target = planByEmployee.get(row.employee_id)?.target_week_start
+          const week = row.weeks.find((w) => w.week_start === target)
+          return week
+            ? [
+                [
+                  row.employee_id,
+                  effectiveWeekCap(week.capacity_percent),
+                ] as const,
+              ]
+            : []
         }),
       ),
     [visibleRows, planByEmployee],
@@ -463,6 +493,8 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
                 orgId={orgId}
                 selectedPlanItems={selectedPlanItems}
                 platformByEmployee={platformByEmployee}
+                capByEmployee={capByEmployee}
+                regularCapPercent={defaultAllocationCapPercent}
                 reversibleCount={carryOverPreview.data?.reversible_count ?? 0}
                 latestBatch={carryOverPreview.data?.latest_batch ?? null}
                 isFetching={carryOverPreview.isFetching || chart.isFetching}
@@ -879,6 +911,7 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
                   search={{
                     tab: "workload",
                     borrowFrom: borrowDept.department_id,
+                    ...(focusWeek ? { borrowWeek: focusWeek } : {}),
                   }}
                 >
                   {t("capacity.team.goToBorrowFlow")}

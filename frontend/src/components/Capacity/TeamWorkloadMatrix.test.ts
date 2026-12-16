@@ -14,6 +14,8 @@ import type {
 import { validateCollabSearch } from "@/components/CommandCenter/contextRouting"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import i18n from "@/i18n"
+import zhCapacity from "@/i18n/locales/zh-CN/capacity.json"
+import zhCollab from "@/i18n/locales/zh-CN/collab.json"
 import { BorrowContextBanner } from "./BorrowContextBanner"
 import { capacityKeys } from "./queries"
 import { Adjustment } from "./TeamWorkloadAdjustment"
@@ -25,9 +27,11 @@ import {
   carryOverPreviewSignature,
   computeAdjustmentOverLimit,
   deriveCarryOverPreviewState,
+  effectiveWeekCap,
   filterDepartmentGroups,
   getCarryOverEligibility,
   INVALIDATED_CARRY_OVER_SIGNATURE,
+  resolveCappedRingState,
   resolveFocusWeek,
 } from "./workloadMatrixHelpers"
 
@@ -210,7 +214,7 @@ test("#4 adjustment hard lock: 100% saves, 105% is blocked", async () => {
     equal(/\sdisabled=""/.test(saveBtn(ok)), false)
     const over = render(75)
     equal(over.includes("adjustment-over-limit-alert"), true)
-    equal(over.includes("总周负荷 105% &gt; 100%，不可保存"), true)
+    equal(over.includes("总周负荷 105% 超过当周可用上限，不可保存"), true)
     equal(/\sdisabled=""/.test(saveBtn(over)), true)
   } finally {
     await i18n.changeLanguage(prev)
@@ -652,12 +656,38 @@ find(tree, (n) => n.props.id === "carry-over-confirm-checkbox")[0].props.onCheck
 seq.push(confirmOn(render(20)))
 deepEqual(seq, [true, false, false, false, true])
 `
+const PROBE_C = `${MOCKS}
+const W5 = "2027-01-04", W6 = "2027-01-11"
+const wk = (week_start) => ({ week_start, capacity_percent: 100, other_percent: null, platform_percent: 0, hold_percent: 0, holds: [], status: "unconfirmed" })
+const employee = { employee_id: "a", employee_name: "A", department_id: "d", department_name: "D", department_path: ["D"], weeks: [wk(W5), wk(W6)] }
+const summary = (min, count) => ({ department_id: "x", load_min_percent: min, load_max_percent: 65, available_borrow_count: count })
+const response = (week) => ({ data: [employee], redacted_department_summaries: [week === W6 ? summary(40, 2) : summary(10, 5)] })
+let bannerQuery, sent
+mock.module("react", () => ({ ...R, useCallback: (fn) => fn, useMemo: (fn) => fn(), useRef: (current) => ({ current }),
+  useState: (v) => [typeof v === "function" ? v() : v, () => {}] }))
+mock.module("@tanstack/react-query", () => ({ ...Q, useQueryClient: () => ({}), useIsMutating: () => 0, useMutation: () => ({}),
+  useQuery: (o) => o.queryKey[2] === "team" ? (bannerQuery = o, { data: response(o.queryKey[3]) })
+    : o.queryKey[2] === "carry-over-preview" ? { data: { items: [{ employee_id: "a", target_week_start: W6, baseline_week_start: W5, other_percent: 60 }] } } : {} }))
+mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ employeeId: "m", managedDepartmentIds: ["d"], roles: [] }) }))
+const client = await import("./src/client/index.ts")
+mock.module("@/client", () => ({ ...client, CapacityService: { listWorkloads: async ({ query }) => (sent = query.from_week, { data: response(sent) }) } }))
+const { TeamWorkload } = await import("./src/components/Capacity/TeamWorkload")
+const { BorrowContextBanner } = await import("./src/components/Capacity/BorrowContextBanner")
+const gantt = find(TeamWorkload({ orgId: "org" }), (n) => n.type.name === "TeamWorkloadGantt")[0].props
+equal(gantt.focusWeek, W6)
+BorrowContextBanner({ orgId: "org", departmentId: "x", weekStart: gantt.focusWeek, onClear() {} })
+deepEqual([(await bannerQuery.queryFn()).redacted_department_summaries[0], sent, gantt.redactedDepartments[0]], [summary(40, 2), W6, summary(40, 2)])
+`
 const frontendDir = fileURLToPath(new URL("../../../", import.meta.url))
 for (const [name, script] of [
   ["waits for both carry-over queries", PROBE_A],
   [
     "keeps voided confirmation disabled until re-preview and confirmation",
     PROBE_B,
+  ],
+  [
+    "NERE-2751 CB6 locked rows and the borrow banner request the same focus week",
+    PROBE_C,
   ],
 ] as const) {
   test(name, () => {
@@ -668,3 +698,210 @@ for (const [name, script] of [
     equal(result.status, 0, result.stderr || result.stdout)
   })
 }
+
+test("NERE-2751 CB1 leave cap lowers the effective ceiling for eligibility, adjustment and preview", () => {
+  const dept = { id: "d1", path: ["A"] }
+  // [capacity, other, platform, eligible, adjustment over limit]
+  for (const [cap, other, platform, ok] of [
+    [80, 60, 30, false], // leave week: 90% > cap 80%
+    [80, 50, 30, true], // exactly the cap
+    [100, 70, 30, true], // 100% stays elastic, not blocked
+    [100, 71, 30, false], // 101% blocked
+  ] as const) {
+    const w = row("a", dept, [
+      week(W5, other),
+      week(W6, null, { capacity_percent: cap, platform_percent: platform }),
+    ])
+    const item = { ...planItem("a"), other_percent: other }
+    const opts = { canManage: true, planByEmployee: new Map([["a", item]]) }
+    const elig = getCarryOverEligibility(w, opts)
+    equal(elig.eligible, ok, `eligibility cap=${cap} total=${other + platform}`)
+    if (!ok) equal(elig.reasonKey, "capacity.team.excludeOverLimit")
+    equal(
+      computeAdjustmentOverLimit(w, W6, W6, other).overLimit,
+      !ok,
+      `adjustment cap=${cap} total=${other + platform}`,
+    )
+    const preview = (capByEmployee?: Map<string, number>) =>
+      deriveCarryOverPreviewState({
+        previewItems: [item],
+        previewSignature: null,
+        selectedPlanItems: [item],
+        platformByEmployee: new Map([["a", platform]]),
+        capByEmployee,
+        isFetching: false,
+        confirmChecked: true,
+      }).isPreviewStale
+    equal(preview(new Map([["a", effectiveWeekCap(cap)]])), !ok)
+  }
+  // lowering the cap in the form (capOverride) triggers the lock without saved leave
+  const full = row("b", dept, [week(W6, 0, { platform_percent: 30 })])
+  equal(computeAdjustmentOverLimit(full, W6, W6, 60).overLimit, false)
+  equal(computeAdjustmentOverLimit(full, W6, W6, 60, 80).overLimit, true)
+  equal(computeAdjustmentOverLimit(full, W6, W6, 50, 80).overLimit, false)
+  // a different cap on the same selection voids an open preview
+  const item = { ...planItem("a"), other_percent: 60 }
+  equal(
+    carryOverPreviewSignature(
+      [item],
+      new Map([["a", 20]]),
+      new Map([["a", 100]]),
+    ) ===
+      carryOverPreviewSignature(
+        [item],
+        new Map([["a", 20]]),
+        new Map([["a", 80]]),
+      ),
+    false,
+  )
+})
+
+test("NERE-2751 CB6 group average counts only confirmed focus-week samples", async () => {
+  const dept = { id: "d1", path: ["A"] }
+  const opts = {
+    focusWeek: W6,
+    planByEmployee: new Map(),
+    unassignedLabel: "-",
+  }
+  const mixed = buildDepartmentGroups(
+    [
+      row("a", dept, [week(W5, 10), week(W6, null)], { confirmed_percent: 10 }),
+      row("b", dept, [week(W5, 50), week(W6, 90)], { confirmed_percent: 50 }),
+    ],
+    opts,
+  )
+  equal(mixed[0].avgLoad, 90)
+  const none = buildDepartmentGroups(
+    [
+      row("a", dept, [week(W5, 10), week(W6, null)], { confirmed_percent: 10 }),
+      row("b", dept, [week(W5, 50), week(W6, null)], { confirmed_percent: 50 }),
+    ],
+    opts,
+  )
+  equal(none[0].avgLoad, null)
+  const prev = i18n.language
+  try {
+    await i18n.changeLanguage("zh-CN")
+    const html = renderToStaticMarkup(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(TeamWorkloadGantt, {
+          groups: none,
+          redactedDepartments: [],
+          collapsedGroups: new Set<string>(),
+          onToggleGroup: () => {},
+          canEdit: () => false,
+          planByEmployee: new Map(),
+          selectedEmployeeIds: new Set<string>(),
+          onToggleEmployee: () => {},
+          appliedCarryOver: new Map(),
+          focusWeek: W6,
+          current: W5,
+          actions: () => null,
+          onSelect: () => {},
+          onOpenRedactedNotice: () => {},
+          onOpenCrossDeptBorrow: () => {},
+        }),
+      ),
+    )
+    equal(html.includes("均荷 —"), true)
+    equal(html.includes("均荷 0%") || html.includes("均荷 10%"), false)
+  } finally {
+    await i18n.changeLanguage(prev)
+  }
+})
+
+test("NERE-2751 CB6 borrowWeek is optional, validated, and drives the banner week", async () => {
+  deepEqual(validateCollabSearch({ borrowFrom: "d", borrowWeek: W6 }), {
+    borrowFrom: "d",
+    borrowWeek: W6,
+  })
+  for (const bad of ["x; drop", "2027-01-12", "2027-02-30"]) {
+    deepEqual(validateCollabSearch({ borrowFrom: "d", borrowWeek: bad }), {
+      borrowFrom: "d",
+    })
+  }
+  const prev = i18n.language
+  try {
+    await i18n.changeLanguage("zh-CN")
+    const client = new QueryClient()
+    const summary = (min: number) => ({
+      data: [],
+      redacted_department_summaries: [
+        {
+          department_id: "ext",
+          department_name: "市场部",
+          department_path: ["市场部"],
+          employee_count: 12,
+          load_min_percent: min,
+          load_max_percent: 65,
+          available_borrow_count: 3,
+          manager_approval_required: true,
+        },
+      ],
+    })
+    client.setQueryData(capacityKeys.workloadTeam("org"), summary(10))
+    client.setQueryData(capacityKeys.workloadTeam("org", W6), summary(40))
+    const render = (weekStart?: string) =>
+      renderToStaticMarkup(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(BorrowContextBanner, {
+            orgId: "org",
+            departmentId: "ext",
+            weekStart,
+            onClear: () => {},
+          }),
+        ),
+      )
+    equal(render(W6).includes("区间 40%–65%"), true)
+    equal(render().includes("区间 10%–65%"), true)
+  } finally {
+    await i18n.changeLanguage(prev)
+  }
+})
+
+test("NERE-2751 CB7 retired D1/D6 phrases are gone from active copy and replaced by the frozen terms", () => {
+  const zh = JSON.stringify([zhCollab, zhCapacity])
+  for (const banned of [
+    "无指派计划",
+    "新建计划草稿",
+    "投入 {{percent}}%",
+    "设置周投入",
+  ]) {
+    equal(zh.includes(banned), false, banned)
+  }
+  for (const wanted of [
+    "无分配项目",
+    "新建项目草稿",
+    "分配 {{percent}}%",
+    "设置周负荷 · {{name}}",
+  ]) {
+    equal(zh.includes(wanted), true, wanted)
+  }
+})
+
+test("NERE-2751 CB1 cross-week warning quotes the week that actually breaks its cap", () => {
+  const employee = row("a", { id: "d", path: ["A"] }, [
+    week(W5, 0, { capacity_percent: 100, platform_percent: 30 }),
+    week(W6, 0, { capacity_percent: 60, platform_percent: 10 }),
+  ])
+  const check = computeAdjustmentOverLimit(employee, W5, W6, 60)
+  deepEqual(check.overWeeks, [W6])
+  equal(check.maxTotal, 70)
+})
+
+test("NERE-2751 CB1 tier follows the org regular quota and the person's cap", () => {
+  // [total, regularCap, cap, expected]
+  for (const [total, regular, cap, expected] of [
+    [65, 60, 100, "elastic"],
+    [75, 80, 100, "regular"],
+    [100, 70, 100, "elastic"],
+    [90, 70, 80, "over_limit"],
+    [80, 70, 80, "elastic"],
+  ] as const) {
+    equal(resolveCappedRingState(total, regular, cap), expected, `${total}`)
+  }
+})

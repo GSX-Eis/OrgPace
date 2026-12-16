@@ -79,7 +79,7 @@ const OP_CASES: [Record<string, unknown>, string?, string?][] = [
   [{ op: "remove_relation" }],
   [
     { op: "upsert_commitment", commitment: { allocation_percent: 40 } },
-    "发起协作邀请（投入 40%）",
+    "发起协作邀请（分配 40%）",
     "Collaboration invitation (40% allocation)",
   ],
   [

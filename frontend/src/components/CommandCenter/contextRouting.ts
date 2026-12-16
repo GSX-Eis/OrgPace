@@ -1,3 +1,5 @@
+import { isMondayIso } from "../Capacity/dateUtils"
+
 export type CommandCenterView = "plan" | "collab"
 export type CollabTab = "schedule" | "workload" | "dependency" | "approvals"
 export const COLLAB_TABS = new Set<CollabTab>([
@@ -25,6 +27,7 @@ export type CollabSearchParams = PlanSearchParams & {
   audit?: string
   work?: string
   borrowFrom?: string
+  borrowWeek?: string
 }
 export type ResolvedCollabContext = {
   focusedProjectId?: string
@@ -86,6 +89,9 @@ export function validateCollabSearch(
     ...(hasStr(s.audit) ? { audit: s.audit } : {}),
     ...(hasStr(s.work) ? { work: s.work } : {}),
     ...(hasStr(s.borrowFrom) ? { borrowFrom: s.borrowFrom } : {}),
+    ...(typeof s.borrowWeek === "string" && isMondayIso(s.borrowWeek)
+      ? { borrowWeek: s.borrowWeek }
+      : {}),
     ...validatePlanSearch(s),
   }
 }

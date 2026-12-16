@@ -278,7 +278,7 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
   await page.getByLabel("其他工作占比（%）").fill("110")
   // NERE-2694：>100% 前端硬锁，保存按钮禁用且提示不可保存（后端 422 兜底由后端测试覆盖）
   await expect(page.getByTestId("adjustment-over-limit-alert")).toContainText(
-    "总周负荷 110% > 100%，不可保存",
+    "总周负荷 110% 超过当周可用上限，不可保存",
   )
   await expect(
     page.getByRole("button", { name: "确认设置", exact: true }),
@@ -298,15 +298,15 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
   await expect(details).toContainText("平台外工作")
   await expect(details).toContainText("95%")
   await expect(
-    details.getByRole("button", { name: "设置周投入" }),
+    details.getByRole("button", { name: "设置周负荷" }),
   ).toBeVisible()
   const nextCell = cell95.nth(1)
-  await details.getByRole("button", { name: "设置周投入" }).click()
+  await details.getByRole("button", { name: "设置周负荷" }).click()
   await page.getByLabel("其他工作占比（%）").fill("30")
   await nextCell.click()
   await expect(details).toContainText(nextWeek.toISOString().slice(0, 10))
   await expect(nextCell).toHaveAttribute("aria-pressed", "true")
-  await details.getByRole("button", { name: "设置周投入" }).click()
+  await details.getByRole("button", { name: "设置周负荷" }).click()
   await expect(page.getByLabel("其他工作占比（%）")).toHaveValue("95")
   const selfCell = chart
     .getByRole("row")
@@ -320,7 +320,7 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
   await expect(selfDetails).toBeVisible()
   await expect(selfCell).toHaveAttribute("data-state", "closed")
   await expect(
-    selfDetails.getByRole("button", { name: "设置周投入" }),
+    selfDetails.getByRole("button", { name: "设置周负荷" }),
   ).toHaveCount(0)
   await selfDetails.press("Escape")
   await expect(selfDetails).toBeHidden()

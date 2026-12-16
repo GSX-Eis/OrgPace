@@ -226,7 +226,7 @@ test("团队负荷在手机横向滑动后仍显示姓名和设置", async ({ pa
   await expect(name).toBeInViewport()
   await expect(setting).toBeInViewport()
   await setting.click()
-  await expect(dialog).toContainText("设置周投入 · A合成员工")
+  await expect(dialog).toContainText("设置周负荷 · A合成员工")
   const startWeek = dialog.getByLabel("开始周", { exact: true })
   await expect(startWeek).toBeFocused()
   await startWeek.press("Escape")

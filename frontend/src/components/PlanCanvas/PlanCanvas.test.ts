@@ -263,6 +263,15 @@ await byId(expandAll(renderDraft()), "plan-diff-swap-diff-1").props.onClick(); a
 equal(calls.applyAi.some((c) => c.card_id === "diff-1" && c.action === "cancel"), true);
 botTurnHandler = null;
 sideMessages[0].payload.messages[0].status = "pending";
+// NERE-2751 CB4: an unverified card is shown (even read-only) and the side-chat fallback never submits it
+const unvCard = { type: "plan_change_card", card_id: "read-only", goal_id: "g1", title: "调换", status: "pending", diffs: [], displaced_projects: [], impact_unverified: true };
+equal(byId(expandAll(R.createElement(PlanChangeDiffCard, { card: unvCard })), "plan-diff-unverified-lock-read-only")?.props.role, "alert");
+equal(byId(expandAll(R.createElement(PlanChangeDiffCard, { card: { ...unvCard, status: "confirmed" } })), "plan-diff-unverified-lock-read-only"), null);
+sideMessages[0].payload.messages[0].impact_unverified = true;
+const appliedBefore = calls.applyAi.length;
+await byId(expandAll(renderDraft()), "plan-diff-confirm-diff-1").props.onClick(); await tick();
+equal(calls.applyAi.length, appliedBefore);
+delete sideMessages[0].payload.messages[0].impact_unverified;
 await byId(expandAll(renderDraft()), "plan-diff-confirm-diff-1").props.onClick(); await tick();
 dSide = expandAll(renderDraft());
 equal(Boolean(byId(dSide, "plan-work-ai-badge-dw-ai-test")) && !byId(dSide, "plan-undo-btn").props.disabled, true);
@@ -742,7 +751,7 @@ equal(calls.preview.at(-1)?.body?.action, "shift_week");
 
 // NERE-2695 #1: strict 100% (elastic) vs >100% (over_limit) + 3-level dept grouping & collapse
 for (const [load, regular, elastic, expected] of [
-  [65, 60, 100, "regular"],
+  [65, 60, 100, "elastic"],
   [71, 70, 100, "elastic"],
   [100, 70, 100, "elastic"],
   [105, 70, 100, "over_limit"],
@@ -752,12 +761,24 @@ for (const [load, regular, elastic, expected] of [
   const cell = markup.match(new RegExp('data-load-state="([^"]+)"[\\\\s\\\\S]{0,700}?>' + load + "%<"));
   equal(cell?.[1], expected, "load " + load);
 }
-// NERE-2695 B1: a confirmed 100% stays elastic even when the backend enum judged it against a lower personal cap
-for (const [pct, cap, expected] of [[100, 80, "elastic"], [105, 100, "over_limit"]]) {
-  Object.assign(loadData.person_weeks[3], { total_load_percent: pct, elastic_cap_percent: cap, is_overloaded: true, load_state: "over_limit" });
-  const m = renderToStaticMarkup(renderOv()).match(new RegExp('data-load-state="([^"]+)"[\\\\s\\\\S]{0,700}?>' + pct + "%<"));
-  equal(m?.[1], expected, "B1 " + pct);
+// NERE-2751 CB1: backend over_limit (cap shrunk by leave) wins; 100% on a full cap stays elastic, only >100% is the absolute lock
+for (const [pct, cap, state, locked] of [[90, 80, "over_limit", true], [100, 80, "over_limit", true], [100, 100, "elastic", false], [105, 100, "over_limit", true]]) {
+  Object.assign(loadData.person_weeks[3], { total_load_percent: pct, elastic_cap_percent: cap, is_overloaded: pct > cap, load_state: state });
+  equal(byId(renderOv(), "schedule-cell-p4-2026-12-21").props.disabled, !locked, "CB1 " + pct + "/" + cap);
 }
+// NERE-2751 CB1: ring tier follows the backend tier, else the person's cap and the org regular quota; the over-limit hint quotes the cap
+for (const [total, regular, cap, state, expected] of [[65, 60, 100, "elastic", "elastic"], [75, 80, 100, "regular", "regular"], [90, 70, 80, undefined, "over_limit"], [90, 70, 80, "over_limit", "over_limit"], [65, 60, 100, undefined, "elastic"], [75, 80, 100, undefined, "regular"]]) {
+  Object.assign(loadData.person_weeks[3], { total_load_percent: total, regular_cap_percent: regular, elastic_cap_percent: cap, load_state: state, is_overloaded: total > cap });
+  const cell = byId(renderOv(), "schedule-cell-p4-2026-12-21");
+  equal(renderToStaticMarkup(cell).match(/data-load-state="([^"]+)"/)?.[1], expected, "CB1 tier " + [total, regular, cap, state]);
+  if (expected === "over_limit") {
+    cell.props.onClick();
+    const modal = renderToStaticMarkup(byId(renderOv(), "schedule-over-limit-dialog"));
+    equal(modal.includes("总负荷超过 100% 的分配不可保存"), false);
+    equal(modal.includes("可用上限 " + cap + "%"), true);
+  }
+}
+Object.assign(loadData.person_weeks[3], { regular_cap_percent: 70, elastic_cap_percent: 100 });
 delete loadData.person_weeks[3].load_state;
 // NERE-2695 B2: a forecast-only week is not a hold; real hold_percent drives the dashed ring, group pill and over-limit click guidance
 Object.assign(loadData.person_weeks[0], { total_load_percent: 80, used_forecast: true, load_state: "unconfirmed" });
@@ -809,6 +830,18 @@ equal(byId(renderOv(), "schedule-critical-hard-lock-btn").props.disabled, true);
 byId(renderOv(), "schedule-critical-safe-alt-select-1").props.onClick();
 const borrowNav = calls.nav.at(-1);
 deepEqual([borrowNav?.to, borrowNav?.search?.borrowFrom, borrowNav?.href], ["/plan/schedule", "d-qa", "/plan/schedule?tab=workload&borrowFrom=d-qa"]);
+// NERE-2751 CB5: a proposal's alternative only swaps people ITS OWN impact names, never another proposal's
+const opOf = (id) => ({ op: "upsert_commitment", commitment: { commitment_id: "c-" + id, person_id: id, person_name: id, work_id: "w2", allocation_percent: 20, start_date: "2026-12-21", end_date: "2026-12-25" } });
+const dE0 = mkD("g-p", "项目P", 2, "P负责人", true, "E0名"), dE1 = mkD("g-q", "项目Q", 3, "Q负责人", true, "E1名");
+pendingPatchesData = [
+  { ...patchItem, id: "p-p", ops: [opOf("e-0"), opOf("e-1")], displaced_projects: [dE0], safe_alternatives: safeAlts, load_impact: [{ employee_id: "e-0", employee_name: "E0名", week_start: "2026-12-21", exceeds_effective_cap: true }, { employee_id: "e-1", employee_name: "E1名", week_start: "2026-12-21", exceeds_effective_cap: false }] },
+  { ...patchItem, id: "p-q", goal_id: "g2", ops: [opOf("e-1")], displaced_projects: [dE1], load_impact: [{ employee_id: "e-1", employee_name: "E1名", week_start: "2026-12-21", exceeds_effective_cap: true }] },
+];
+byId(renderOv(), "schedule-critical-path-open-btn").props.onClick();
+byId(renderOv(), "schedule-critical-safe-alt-select-0").props.onClick();
+renderToStaticMarkup(renderOv());
+deepEqual(altReq?.single?.ops.map((o) => o.commitment.person_id), ["e-safe", "e-1"]);
+pendingPatchesData = [patchItem];
 pendingPatchesData = [patchItem];
 draftPreviewData = { ...draftPreviewData, displaced_projects: [] };
 // NERE-2695 final round. B2: the over-limit borrow entry skips departments with no slots and lets the user pick among the rest
@@ -836,6 +869,15 @@ const aiTree = renderOv(), aiBanner = renderToStaticMarkup(byId(aiTree, "schedul
 equal(aiBanner.includes("关键项目") && aiBanner.includes("5 个工作日"), true);
 equal(byId(aiTree, "plan-diff-confirm-ai-replace").props.disabled, true);
 equal(Boolean(byId(aiTree, "plan-diff-owner-lock-ai-replace")) && Boolean(byId(aiTree, "plan-diff-cancel-ai-replace")), true);
+// NERE-2751 CB4: impact_unverified fails closed even with no displaced project
+const keepSide = sideMessages;
+sideMessages = [{ role: "assistant", payload: { steps: [], messages: [{ type: "plan_change_card", card_id: "ai-unv", goal_id: "g1", title: "调换", status: "pending", diffs: [], displaced_projects: [], impact_unverified: true }] } }];
+const unvTree = renderOv();
+equal(byId(unvTree, "plan-diff-confirm-ai-unv").props.disabled, true);
+equal(Boolean(byId(unvTree, "plan-diff-unverified-lock-ai-unv")) && !byId(unvTree, "plan-diff-owner-lock-ai-unv") && Boolean(byId(unvTree, "plan-diff-cancel-ai-unv")), true);
+const { isConfirmLocked } = await import("./src/components/PlanCanvas/PlanChangeDiffCard.tsx");
+deepEqual([isConfirmLocked({ type: "plan_change_card", impact_unverified: false, displaced_projects: [] }), isConfirmLocked({ type: "plan_change_card", impact_unverified: true }), isConfirmLocked({ type: "plan_compare_card", options: [] })], [false, true, false]);
+sideMessages = keepSide;
 // B6: a chat-only candidate has no previewable proposal, so there is no switched message
 byId(renderOv(), "schedule-critical-path-open-btn").props.onClick();
 byId(renderOv(), "schedule-critical-safe-alt-select-0").props.onClick();
@@ -913,6 +955,36 @@ for (const bad of [{ has_redacted_cross_department: true, ops: [opE] }, { ops: [
   renderOv();
   equal(altReq, null, JSON.stringify(bad));
 }
+// NERE-2751 CB5: the same candidate under two proposals keeps one entry per proposal, so each preview opens its own source
+const candidate = { ...patchItem, ops: [opE], safe_alternatives: [altV], displaced_projects: [riskE], load_impact: impactV };
+pendingPatchesData = [{ ...candidate, id: "q", goal_id: "g2", has_redacted_cross_department: true }, { ...candidate, id: "p", goal_id: "g1" }];
+altReq = null;
+byId(renderOv(), "schedule-critical-path-open-btn").props.onClick();
+const previewed = [0, 1].map((index) => {
+  const option = byId(renderOv(), "schedule-critical-safe-alt-select-" + index);
+  if (!option) return undefined;
+  option.props.onClick();
+  renderOv();
+  return altReq?.single?.goal_id;
+});
+equal(previewed.includes("g1"), true, JSON.stringify(previewed));
+// NERE-2751 CB5: the card names its proposal, bound one-to-one to the preview request it opens
+const pickEach = (field) => [0, 1].map((index) => {
+  altReq = null;
+  const card = byId(renderOv(), "schedule-critical-safe-alt-card-" + index);
+  const text = renderToStaticMarkup(card);
+  byId(card, "schedule-critical-safe-alt-select-" + index).props.onClick();
+  renderOv();
+  return [text, field(altReq)];
+});
+pendingPatchesData = [{ ...candidate, id: "p", goal_id: "g1", goal_title: "提案甲" }, { ...candidate, id: "q", goal_id: "g2", goal_title: "提案乙" }];
+byId(renderOv(), "schedule-critical-path-open-btn").props.onClick();
+deepEqual(pickEach((r) => r?.single?.goal_id).map(([t, g], i) => [t.includes(["提案甲", "提案乙"][i]), g]), [[true, "g1"], [true, "g2"]]);
+pendingPatchesData = [{ ...candidate, id: "a1", goal_id: "g1", goal_title: "联动甲", patch_group_id: "ga" }, { ...candidate, id: "b1", goal_id: "g2", goal_title: "联动乙", patch_group_id: "gb" }];
+byId(renderOv(), "schedule-critical-path-open-btn").props.onClick();
+deepEqual(pickEach((r) => r?.group?.members.map((m) => m.goal_id)).map(([t, g], i) => [t.includes(["联动甲", "联动乙"][i]), g]), [[true, ["g1"]], [true, ["g2"]]]);
+const { draftSourceLabel } = await import("./src/components/PlanCanvas/ScheduleRouteDrawers.tsx");
+deepEqual([draftSourceLabel(undefined), draftSourceLabel({ card_id: "c", goal_id: "g9", goal_title: " ", title: "草稿标题" }), draftSourceLabel({ card_id: "c", goal_title: "", title: "组", is_group: true, members: [{ goal_id: "g1", goal_title: "甲" }, { goal_id: "g2", goal_title: "甲" }, { goal_id: "g3", goal_title: "乙" }] })], [undefined, "草稿标题", "甲 / 乙"]);
 pendingPatchesData = [patchItem];
 // Blocker 4 regression: overlapping stages get distinct style.top offsets
 const first = schedData.goal_stages.g1[0];

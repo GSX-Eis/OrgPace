@@ -14,10 +14,13 @@ import {
   type SessionMessage,
 } from "@/client"
 import {
-  resolveWorkloadRingState,
   WorkloadRingBadge,
   type WorkloadRingState,
 } from "@/components/Capacity/WorkloadRingBadge"
+import {
+  effectiveWeekCap,
+  resolveCappedRingState,
+} from "@/components/Capacity/workloadMatrixHelpers"
 import { CollabApprovalPanel } from "@/components/Collab/CollabApprovalPanel"
 import {
   collabErrorMessage,
@@ -57,8 +60,9 @@ import {
   DispatchRecordDrawer,
   DraftGroupDrawer,
   draftAltSource,
+  draftSourceLabel,
   mergeDisplaced,
-  overloadedIds,
+  proposalFromIds,
 } from "./ScheduleRouteDrawers"
 
 type OverviewView = "all" | "projects" | "people"
@@ -128,11 +132,21 @@ const hasExecutableOps = (p: PatchOut) =>
   })
 
 function resolveCellLoadState(cell: PersonWeekLoad): WorkloadRingState {
-  // The backend enum judges against each person's available cap, so a confirmed
-  // 100% can come back as over_limit. The ring always judges the absolute 100%.
+  // The backend tier already judges against the person's effective cap (leave
+  // shrinks it below 100) and the org regular quota. >100% stays an absolute
+  // lock; without a backend tier the same caps are applied here.
   if (cell.load_state === "unconfirmed" || cell.is_insufficient_data)
     return "unconfirmed"
-  return resolveWorkloadRingState(cell.total_load_percent)
+  const total = cell.total_load_percent
+  if (total > 100 || cell.load_state === "over_limit") return "over_limit"
+  return (
+    cell.load_state ??
+    resolveCappedRingState(
+      total,
+      cell.regular_cap_percent,
+      effectiveWeekCap(cell.elastic_cap_percent),
+    )
+  )
 }
 
 export function ScheduleOverview({
@@ -174,6 +188,7 @@ export function ScheduleOverview({
   const [overCell, setOverCell] = useState<{
     name: string
     week: string
+    cap: number
   } | null>(null)
   const [pickedAlt, setPickedAlt] = useState<{
     alt: SafeAlternativeOut
@@ -424,16 +439,24 @@ export function ScheduleOverview({
     ])
     const alts = new Map<
       string,
-      { alt: SafeAlternativeOut; src: AltSource | null }
+      { alt: SafeAlternativeOut; src: AltSource | null; sourceLabel?: string }
     >()
+    const uniq = (xs: readonly (string | undefined)[]) => [
+      ...new Set(xs.filter((x): x is string => Boolean(x))),
+    ]
+    const patchLabel = (p: PatchOut) =>
+      p.goal_title?.trim() || p.new_goal?.title?.trim() || p.goal_id || p.id
     const addAlts = (
       list: readonly SafeAlternativeOut[] | undefined,
       src: AltSource | null,
+      scope: string,
+      sourceLabel?: string,
     ) => {
       for (const alt of list ?? []) {
-        const k = `${alt.kind}:${alt.employee_id ?? ""}:${alt.department_id ?? ""}`
-        const prev = alts.get(k)
-        if (!prev || (!prev.src && src)) alts.set(k, { alt, src })
+        // A candidate belongs to the proposal that recommends it: the same
+        // person under two proposals stays two entries, each with its own source.
+        const k = `${scope}|${alt.kind}:${alt.employee_id ?? ""}:${alt.department_id ?? ""}`
+        if (!alts.has(k)) alts.set(k, { alt, src, sourceLabel })
       }
     }
     // Linked patches preview as one group, standalone ones as a single patch.
@@ -450,12 +473,14 @@ export function ScheduleOverview({
                 newGoal: p.new_goal,
                 ops: p.ops,
                 allowElastic: p.allow_elastic,
-                fromIds: overloadedIds(p.load_impact, displaced),
+                fromIds: proposalFromIds([p]),
               }
             : null,
+          `patch:${p.id}`,
+          patchLabel(p),
         )
     }
-    for (const g of groups.values()) {
+    for (const [gid, g] of groups) {
       const src: AltSource | null = g.every(
         (p) =>
           hasExecutableOps(p) && (p.group_members?.length ?? 0) <= g.length,
@@ -467,21 +492,36 @@ export function ScheduleOverview({
               ops: p.ops ?? [],
             })),
             allowElastic: g.some((p) => p.allow_elastic),
-            fromIds: overloadedIds(
-              g.flatMap((p) => p.load_impact ?? []),
-              displaced,
-            ),
+            fromIds: proposalFromIds(g),
           }
         : null
-      for (const p of g) addAlts(p.safe_alternatives, src)
+      const label =
+        uniq([
+          ...g.map((p) => p.goal_title?.trim() || p.new_goal?.title?.trim()),
+          ...g.flatMap((p) =>
+            (p.group_members ?? []).map((m) => m.goal_title?.trim()),
+          ),
+        ]).join(" / ") ||
+        uniq(g.map(patchLabel)).join(" / ") ||
+        gid
+      for (const p of g)
+        addAlts(p.safe_alternatives, src, `group:${gid}`, label)
     }
     addAlts(
       draftPreview?.safe_alternatives,
       draftCardQ.data && draftPreview
         ? draftAltSource(draftCardQ.data, draftPreview)
         : null,
+      "draft",
+      draftSourceLabel(draftCardQ.data),
     )
-    for (const c of cards) addAlts(c.safe_alternatives, null)
+    for (const [i, c] of cards.entries())
+      addAlts(
+        c.safe_alternatives,
+        null,
+        `card:${c.card_id ?? i}`,
+        c.title?.trim() || c.goal_id || undefined,
+      )
     return {
       displaced,
       alternatives: [...alts.values()],
@@ -917,6 +957,9 @@ export function ScheduleOverview({
                                                 setOverCell({
                                                   name: displayName,
                                                   week: wk,
+                                                  cap: effectiveWeekCap(
+                                                    cell.elastic_cap_percent,
+                                                  ),
                                                 })
                                               }
                                             >
@@ -1211,7 +1254,7 @@ export function ScheduleOverview({
               })}
             </DialogTitle>
           </DialogHeader>
-          <p>{tt("scheduleOverLimitBody")}</p>
+          <p>{tt("scheduleOverLimitBody", { cap: overCell?.cap ?? 100 })}</p>
           <DialogFooter>
             <Button
               type="button"
@@ -1258,6 +1301,9 @@ export function ScheduleOverview({
           <CriticalPathRiskSection
             displaced={criticalLock.displaced}
             alternatives={criticalLock.alternatives.map((a) => a.alt)}
+            alternativeLabels={criticalLock.alternatives.map(
+              (a) => a.sourceLabel,
+            )}
             testIdPrefix="schedule-critical"
             onSelectAlternative={(alt, idx) => {
               if (alt.kind === "redacted_department_borrow") {
@@ -1282,7 +1328,7 @@ export function ScheduleOverview({
               size="sm"
               variant="destructive"
               data-testid="schedule-critical-hard-lock-btn"
-              disabled={criticalLock.missingGoalOwner}
+              disabled
             >
               {tt("scheduleCriticalHardLockBtn")}
             </Button>
