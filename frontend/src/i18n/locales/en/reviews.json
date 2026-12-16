@@ -3,11 +3,6 @@
     "pageTitle": "Reviews - OrgPace",
     "heading": "Pending Reviews",
     "filterNavAria": "Review categories",
-    "filters": {
-      "all": "All",
-      "profile": "Profile Changes",
-      "workload": "Workload"
-    },
     "emptyAll": "No pending reviews",
     "profile": {
       "countStatus": "{{count}} pending review(s)",

@@ -141,7 +141,7 @@ test("legacy addresses redirect to their new locations", async ({ page }) => {
     ["roster", "/assistant"],
     ["roles", "/employees?filter=roles"],
     ["identities", "/employees?filter=identities"],
-    ["appeals", "/employees?filter=appeals"],
+    ["appeals", "/reviews?type=appeals"],
     ["drafting", "/admin/data-ai?tab=model"],
     ["profile-imports", "/assistant"],
     ["sources", "/admin/data-ai?tab=sources"],
@@ -180,6 +180,11 @@ test("legacy addresses redirect to their new locations", async ({ page }) => {
     if (!old.startsWith("data-ai")) {
       await expect(page.getByTestId("legacy-migration-banner")).toBeVisible()
     }
+    if (old === "appeals")
+      await expect(page.getByTestId("summary-card-appeals")).toHaveAttribute(
+        "aria-current",
+        "page",
+      )
   }
   await page.getByRole("button", { name: "关闭迁移提示" }).click()
   await expect(page.getByTestId("legacy-migration-banner")).toHaveCount(0)

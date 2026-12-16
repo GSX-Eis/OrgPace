@@ -157,13 +157,14 @@ test("NERE-1214：下周负荷调整（网页与助手）、员工请假（网�
   await open(mgrToken, "/inbox")
   await expect(page.getByText(/有负荷调整申请等你审批/).first()).toBeVisible()
   await page.goto("/reviews?type=workload")
-  const pendingRow = page.locator("summary").filter({ hasText: "合成员工陈" })
+  const pendingRow = page.getByRole("row").filter({ hasText: "合成员工陈" })
   await expect(pendingRow).toContainText(`${nextWeek} 至 ${nextWeek}`)
-  await pendingRow.click()
-  await page
+  await pendingRow.getByRole("button", { name: "逐条审阅" }).click()
+  const approval = page.getByRole("dialog")
+  await approval
     .getByRole("checkbox", { name: "我已核对影响预览，确认批准" })
     .check()
-  await page.getByRole("button", { name: "同意", exact: true }).click()
+  await approval.getByRole("button", { name: "确认批准", exact: true }).click()
   await expect(pendingRow).toHaveCount(0)
 
   const mineAfterWeb = await (

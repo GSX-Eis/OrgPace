@@ -467,20 +467,19 @@ test("capacity settings, forecast policies, team workload, my workload, legacy t
   // Manager: /capacity?tab=approvals redirects to /reviews?type=workload and handles adjustment approvals
   await fixture.open(fixture.tokens.get("M")!, "/capacity?tab=approvals")
   await page.waitForURL(/\/reviews\?type=workload/)
-  const approvalsRegion = page.getByRole("region", {
-    name: "Pending workload adjustment requests",
+  const approvalRow = page.getByRole("row").filter({ hasText: "Carol Dev" })
+  await expect(approvalRow).toContainText("Requested 75%")
+  await expectEnglishCopy(approvalRow)
+  await approvalRow.getByRole("button", { name: "Review one by one" }).click()
+  const approvalDrawer = page.getByRole("dialog", {
+    name: "Carol Dev · Requested 75%",
   })
-  await expect(approvalsRegion).toContainText("Carol Dev · Requested 75%")
-  await expectEnglishCopy(approvalsRegion)
-  await approvalsRegion.getByText("Review", { exact: true }).click()
-  await expectEnglishCopy(approvalsRegion)
-  await approvalsRegion.getByTestId("approve-confirm-check").check()
-  await approvalsRegion
-    .getByRole("button", { name: "Approve", exact: true })
+  await expectEnglishCopy(approvalDrawer)
+  await approvalDrawer.getByTestId("approve-confirm-check").check()
+  await approvalDrawer
+    .getByRole("button", { name: "Confirm approval", exact: true })
     .click()
-  await expect(
-    page.getByText("No pending workload adjustment approvals"),
-  ).toBeVisible()
+  await expect(page.getByText("Nothing pending in this group")).toBeVisible()
 })
 
 test("team workload gantt timeline and details update borrow/hold labels on live locale switch without remount", async ({

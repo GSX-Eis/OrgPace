@@ -2,7 +2,12 @@ import { Link } from "@tanstack/react-router"
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import type { AutoDelegatePublic } from "@/client"
+import { formatIsoDateRange } from "@/components/Capacity/shared"
 import { collabLabel } from "@/components/Collab/plainLabels"
+import {
+  requestClientName,
+  viaLabels,
+} from "@/components/Profile/RequestTimeline"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import {
@@ -48,8 +53,7 @@ export function ApprovalSummaryCards({
           <Link
             key={key}
             to="/reviews"
-            // The route's search schema learns the new buckets when /reviews switches over.
-            search={{ type: key === "all" ? undefined : key } as never}
+            search={{ type: key === "all" ? undefined : key }}
             activeOptions={{
               exact: true,
               includeSearch: true,
@@ -109,9 +113,24 @@ export function rowSummary(row: ApprovalRow, t: TFunction) {
     case "profile": {
       const r = row.source
       const preview = (r.capability_preview ?? []).join("、")
+      const via = r.submitted_via
+      const source =
+        via === "mcp"
+          ? t("reviews.list.profile.mcpSource")
+          : via === "web"
+            ? t("reviews.list.profile.webSource")
+            : via && viaLabels[via]
       return {
         title: `${r.employee_name} · ${r.department_name ?? t("reviews.list.profile.deptEmpty")}`,
-        sub: `${kind("profile")} · ${preview || t("reviews.list.profile.itemCount", { count: r.item_count })}`,
+        sub: [
+          kind("profile"),
+          t("reviews.list.profile.itemCount", { count: r.item_count }),
+          source &&
+            `${source}${r.client_name ? ` · ${requestClientName(r.client_name, via)}` : ""}`,
+          preview,
+        ]
+          .filter(Boolean)
+          .join(" · "),
         risk,
         note:
           row.risk === "safe" || row.risk === "feedback"
@@ -119,15 +138,22 @@ export function rowSummary(row: ApprovalRow, t: TFunction) {
             : null,
       }
     }
-    case "workload":
+    case "workload": {
+      const w = row.source
       return {
-        title: text(row.source.employee_name) ?? kind("workload"),
-        sub: t("reviews.workbench.workloadSub", {
-          percent: row.source.requested_percent,
-        }),
+        title: text(w.employee_name) ?? kind("workload"),
+        sub: [
+          t("reviews.workbench.workloadSub", { percent: w.requested_percent }),
+          w.start_week &&
+            w.end_week &&
+            formatIsoDateRange(w.start_week, w.end_week),
+        ]
+          .filter(Boolean)
+          .join(" · "),
         risk,
         note: null,
       }
+    }
     case "collab": {
       const p = row.source
       const redacted = p.visibility_mode === "department_scoped"

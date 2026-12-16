@@ -9,6 +9,7 @@ import type {
   EmployeeAccount,
   ProfileItem,
 } from "../src/client"
+import { queueRow } from "./utils/approvals"
 import { expectEnglishCopy } from "./utils/copy"
 
 test.use({
@@ -285,11 +286,14 @@ test("profile, people, org-chart, reviews, and inbox render complete English UI"
   await setEnglishSession(page, env.mgrToken)
   await page.goto("/reviews?type=profile")
   await expect(page).toHaveTitle("Reviews - OrgPace")
-  await expect(
-    page.getByRole("link", { name: "View & review", exact: true }),
-  ).toBeVisible()
+  await expect(queueRow(page, "profile", submitted.id)).toBeVisible()
   await expectEnglishCopy(page.locator("main"))
 
+  await queueRow(page, "profile", submitted.id)
+    .getByRole("button")
+    .first()
+    .click()
+  await expectEnglishCopy(page.getByRole("dialog"))
   await page.getByRole("link", { name: "View & review", exact: true }).click()
   await expect(page).toHaveURL(`/reviews/${submitted.id}`)
   await expect(page).toHaveTitle("Review Request - OrgPace")

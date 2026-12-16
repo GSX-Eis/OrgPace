@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test"
 import type { EmployeeAccount } from "../src/client"
+import { queueRow } from "./utils/approvals"
 
 test.use({
   storageState: { cookies: [], origins: [] },
@@ -209,32 +210,30 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
     await open(tokens.get("M")!, "/capacity?tab=approvals")
     await expect(page.locator('[data-nav-space="daily"]')).toBeVisible()
     await page.reload()
-    await expect(page.getByRole("link", { name: /^负荷调整/ })).toHaveAttribute(
-      "aria-current",
-      "page",
-    )
-    const row = page.locator("summary").filter({ hasText: `申请 ${percent}%` })
+    await expect(page).toHaveURL(/\/reviews\?type=workload$/)
+    const row = page.getByRole("row").filter({ hasText: `申请 ${percent}%` })
     await expect(row).toContainText(
       `${start} 至 ${end.toISOString().slice(0, 10)}`,
     )
-    await row.click()
-    const application = page.getByRole("article", { name: "员工的调整申请" })
+    await row.getByRole("button", { name: "逐条审阅" }).click()
+    const application = page.getByRole("dialog")
     if (percent === "85") {
       await application
         .getByRole("checkbox", { name: "我已核对影响预览，确认批准" })
         .check()
       await application
-        .getByRole("button", { name: "同意", exact: true })
+        .getByRole("button", { name: "确认批准", exact: true })
         .click()
     } else {
+      await application
+        .getByRole("button", { name: "驳回（必填理由）", exact: true })
+        .click()
       await expect(
-        application.getByRole("button", { name: "退回", exact: true }),
+        application.getByRole("button", { name: "确认驳回", exact: true }),
       ).toBeDisabled()
+      await application.getByLabel("驳回理由（必填）").fill("请补充项目范围")
       await application
-        .getByLabel("处理说明（退回必填）")
-        .fill("请补充项目范围")
-      await application
-        .getByRole("button", { name: "退回", exact: true })
+        .getByRole("button", { name: "确认驳回", exact: true })
         .click()
     }
     await expect(application).toHaveCount(0)
@@ -834,15 +833,17 @@ test("汇报线代理没有团队负荷矩阵权限，也能核对授权周次�
     { token: tokens.get("D")!, orgId: admin.org_id },
   )
   await page.goto("/reviews?type=workload")
-  await page.locator("summary").filter({ hasText: "申请 70%" }).click()
-  const application = page.getByRole("article", { name: "员工的调整申请" })
-  await expect(application.getByTestId("acting-for-badge")).toBeVisible()
+  await queueRow(page, "workload", requested.id)
+    .getByRole("button", { name: "逐条审阅" })
+    .click()
+  const application = page.getByRole("dialog")
+  await expect(application.getByTestId("acting-for-banner")).toBeVisible()
   // Real platform load 10% + requested 70% = 80% after approval.
   await expect(application.getByTestId("load-impact-bar")).toContainText(
     "10% → 80%",
   )
   const approve = application.getByRole("button", {
-    name: "同意",
+    name: "确认批准",
     exact: true,
   })
   await expect(approve).toBeDisabled()

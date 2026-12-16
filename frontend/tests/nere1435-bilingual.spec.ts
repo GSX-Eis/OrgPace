@@ -9,6 +9,7 @@ import {
   test,
 } from "@playwright/test"
 import type { EmployeeAccount } from "../src/client"
+import { queueRow } from "./utils/approvals"
 import { expectEnglishCopy } from "./utils/copy"
 import { createUser } from "./utils/privateApi"
 import { randomEmail, randomPassword } from "./utils/random"
@@ -648,11 +649,16 @@ test("isolated synthetic org covers core EN pages, backend error, inbox notice, 
     await page.goto("/reviews")
     await expect(page).toHaveTitle("Reviews - OrgPace")
     await expect(page.getByText("Taylor Engineer").first()).toBeVisible()
+    await expectEnglishCopy(page)
+    await saveScreenshot(page, "04-reviews-en.png")
+    await queueRow(page, "profile", submittedReq.id)
+      .getByRole("button")
+      .first()
+      .click()
     await expect(
       page.getByRole("link", { name: "View & review", exact: true }),
     ).toBeVisible()
     await expectEnglishCopy(page)
-    await saveScreenshot(page, "04-reviews-en.png")
 
     await page.goto(`/reviews/${submittedReq.id}`)
     await expect(

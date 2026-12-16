@@ -5,6 +5,7 @@ import { dirname, resolve } from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { Route as AccountsRoute } from "@/routes/_layout/admin.accounts"
+import { Route as AppealsRoute } from "@/routes/_layout/admin.appeals"
 import { Route as AssistantRoute } from "@/routes/_layout/admin.assistant"
 import { Route as DetailRoute } from "@/routes/_layout/admin.people.$employeeId"
 import {
@@ -75,6 +76,7 @@ test("people aliases use the actual destination's minimum role and share route t
     ["/admin/people?tab=roster", "/assistant", "any"],
     ["/admin/people?tab=org-chart", "/org-chart", "dept_manager"],
     ["/admin/people?tab=accounts", "/employees", "dept_manager"],
+    ["/admin/appeals", "/reviews?type=appeals", "org_admin"],
     [
       "/admin/accounts?filter=account-only",
       "/employees?filter=account-only",
@@ -95,6 +97,11 @@ test("people aliases use the actual destination's minimum role and share route t
       { filter: "account-only" },
       { migratedFrom: "/admin/accounts" },
     ],
+  )
+  const appeals = await loadRedirect(AppealsRoute, {})
+  deepEqual(
+    [appeals.to, appeals.search, appeals.state],
+    ["/reviews", { type: "appeals" }, { migratedFrom: "/admin/appeals" }],
   )
   const det = await loadRedirect(DetailRoute, {
     params: { employeeId: "00000000-0000-4000-8000-000000000099" },

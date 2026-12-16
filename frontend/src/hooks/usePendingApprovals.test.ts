@@ -184,69 +184,78 @@ test("usePendingApprovals keeps section query array references stable across fre
   equal(result.status, 0, result.stderr || result.stdout)
 })
 
-test("ReviewsPage workload tab renders generic emptyAll when capacity is disabled, specific empty states when enabled, and falls back legacy type params", () => {
+test("NERE-2805: /reviews renders the 4 cards, 6 columns, locks high-risk batch boxes and filters by type", () => {
   const frontendDir = path.resolve(import.meta.dirname, "../..")
   const script = `
     import { mock } from "bun:test"
     import { deepEqual, equal } from "node:assert/strict"
     import { createElement } from "react"
     import { renderToStaticMarkup } from "react-dom/server"
+    import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 
-    const state = { capacityEnabled: false }
-    const countOccurrences = (haystack, needle) =>
-      needle ? haystack.split(needle).length - 1 : 0
-
+    const real = await import("@tanstack/react-router")
+    let search = {}
     mock.module("@tanstack/react-router", () => ({
-      createFileRoute: () => (opts) => ({
-        options: opts,
-        useSearch: () => ({ type: "workload" }),
-      }),
+      ...real,
+      createFileRoute: () => (opts) => ({ options: opts, useSearch: () => search }),
       Link: ({ children }) => createElement("a", null, children),
     }))
     mock.module("@/hooks/useOrg", () => ({
-      useOrg: () => ({ org: { id: "org-1" }, employeeId: "emp-1" }),
+      useOrg: () => ({ org: { id: "org-1" }, roles: ["org_admin"], employeeId: "emp-1" }),
     }))
+    const { buildApprovalRows, summarizeRows } = await import("./src/components/Reviews/approvalRows.ts")
+    const profile = (id, extra = {}) => ({
+      id, employee_name: "员工" + id, department_name: "研发二部", item_count: 1, can_decide: true,
+      owner_reviewed: true, revision: 1, capability_preview: ["数据建模 L1→L2"], ...extra,
+    })
+    const rows = buildApprovalRows({
+      profiles: [
+        profile("safe", { safe_batch_eligible: true, acting_for_name: "张明", submitted_at: "2026-12-01T00:00:00Z" }),
+        profile("fb", { safe_batch_eligible: true, has_employee_feedback: true }),
+        profile("blocked", { safe_batch_eligible: false, batch_block_reasons: ["server-reason"] }),
+      ],
+      workloads: [{ id: "w1", status: "pending", employee_name: "负荷员工", requested_percent: 85, created_at: "2026-12-02T00:00:00Z" }],
+      patches: [{ id: "p1", status: "pending", goal_title: "请求方项目", visibility_mode: "department_scoped", my_pending_roles: ["self_consent"], displaced_projects: [{ goal_id: "g", project_name: "核心", is_critical_path: true }], created_at: "2026-12-03T00:00:00Z" }],
+      appeals: [{ id: "a1", status: "open", employee_id: "emp-1", reason: "本人申诉", created_at: "2026-12-04T00:00:00Z" }],
+      employeeId: "emp-1",
+    })
     mock.module("@/hooks/usePendingApprovals", () => ({
-      usePendingApprovals: () => ({
-        capacity: {
-          isLoading: false,
-          isError: false,
-          isSuccess: true,
-          data: { enabled: state.capacityEnabled },
-          refetch: async () => {},
-        },
-        profileData: undefined,
-        profileQueries: [],
-        pendingWorkloads: [],
-        counts: { profile: 0, workload: 0 },
-        totalCount: 0,
-        workloadQueries: state.capacityEnabled
-          ? [{ isPending: false, isError: false, isSuccess: true, refetch: async () => {} }]
-          : [],
+      useApprovalWorkbench: () => ({
+        rows, counts: summarizeRows(rows), delegates: [],
+        queries: [{ isPending: false, isError: false, isSuccess: true, refetch: async () => {} }],
       }),
     }))
-
     const i18n = (await import("./src/i18n/index.ts")).default
     await i18n.changeLanguage("zh-CN")
     const { Route } = await import("./src/routes/_layout/reviews.index.tsx")
-    const ReviewsPage = Route.options.component
-
     deepEqual(Route.options.validateSearch({ type: "demand" }), { type: undefined })
     deepEqual(Route.options.validateSearch({ type: "borrow" }), { type: undefined })
+    deepEqual(Route.options.validateSearch({ type: "appeals" }), { type: "appeals" })
+    deepEqual(Route.options.validateSearch({ type: "profile" }), { type: "profile" })
     deepEqual(Route.options.validateSearch({ type: "workload" }), { type: "workload" })
+    const page = () => renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(Route.options.component)))
+    const boxes = (h) => h.match(/<input[^>]*type="checkbox"[^>]*>/g) ?? []
 
-    const emptyAll = i18n.t("reviews.list.emptyAll")
-    const approvalsEmpty = i18n.t("capacity.approvals.empty")
+    const html = page()
+    for (const text of ["全部待审批", "待员工确认", "申诉复核", "代理待办", "批量", "事项与对象", "影响摘要与风控", "权限与代理", "等待时长", "操作",
+      "含 1 项低风险可安全批量", "SelfApprovalForbidden", "查看只读", "已锁定", "逐条审阅", "请求方项目"])
+      equal(html.includes(text), true, text)
+    // 6 rows: only the server-eligible, feedback-free profile has an enabled checkbox.
+    equal(boxes(html).length, 6)
+    equal(boxes(html).filter((b) => !b.includes('disabled=""')).length, 1)
+    equal(html.includes("safe-batch-bar"), false)
 
-    state.capacityEnabled = false
-    const disabledHtml = renderToStaticMarkup(createElement(ReviewsPage))
-    equal(countOccurrences(disabledHtml, emptyAll), 1)
-    equal(countOccurrences(disabledHtml, approvalsEmpty), 0)
-
-    state.capacityEnabled = true
-    const enabledHtml = renderToStaticMarkup(createElement(ReviewsPage))
-    equal(countOccurrences(enabledHtml, emptyAll), 0)
-    equal(countOccurrences(enabledHtml, approvalsEmpty), 1)
+    // Legacy deep links filter by kind; an own appeal stays visible but read-only.
+    search = { type: "workload" }
+    const workload = page()
+    equal(boxes(workload).length, 1)
+    equal(workload.includes("负荷员工"), true)
+    equal(workload.includes("员工safe"), false)
+    search = { type: "appeals" }
+    const appeals = page()
+    equal(boxes(appeals).length, 1)
+    equal(appeals.includes("查看只读"), true)
+    equal(appeals.includes("负荷员工"), false)
   `
   const result = spawnSync(process.execPath, ["-e", script], {
     cwd: frontendDir,
