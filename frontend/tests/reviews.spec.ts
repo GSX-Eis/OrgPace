@@ -673,6 +673,7 @@ test("historical mcp requests stay readable on review detail", async ({
         owner_reviewed: true,
         item_count: 1,
         can_decide: true,
+        revision: 1,
       },
     ],
   } satisfies PendingReviews
