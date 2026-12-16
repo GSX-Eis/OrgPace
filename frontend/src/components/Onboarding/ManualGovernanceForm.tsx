@@ -95,6 +95,8 @@ export const governanceWrites = (
   }
 }
 
+const NOT_SET = "—"
+
 const NO_WRITES: GovernanceWrites = {
   policy: false,
   capacity: false,
@@ -128,6 +130,7 @@ export const requiresCollabRiskConfirmation = (
 export function validateGovernanceDraft(
   draft: GovernanceDraft,
   hasExistingFeishuCreds: boolean,
+  checkFeishu = true,
 ) {
   if (!isValidOwnerReviewDays(draft.ownerReviewDays))
     return "errOwnerDays" as const
@@ -137,7 +140,7 @@ export function validateGovernanceDraft(
     !draft.collabRiskAck
   )
     return "errCollabRiskAck" as const
-  if (draft.feishuEnabled) {
+  if (checkFeishu && draft.feishuEnabled) {
     if (!draft.feishuRiskAck) return "errFeishuAck" as const
     const hasId = draft.feishuAppId.trim() !== ""
     const hasSecret = draft.feishuAppSecret.trim() !== ""
@@ -271,9 +274,16 @@ export function ManualGovernanceForm({
         approvalMode: d.collab.approval_mode ?? "manager_routed",
       }
     : null
+  const policyVersion = d?.policy.current.version ?? 0
   const writes = baseline
-    ? governanceWrites(draft, baseline, d?.policy.current.version ?? 0)
+    ? governanceWrites(draft, baseline, policyVersion)
     : null
+  // Settings outside the enterprise rules are written only when actually edited.
+  const timezoneChanged = draft.timezone !== d?.timezone.timezone
+  const feishuEdited =
+    draft.feishuEnabled !== (feishu?.enabled ?? false) ||
+    draft.feishuAppId.trim() !== "" ||
+    draft.feishuAppSecret.trim() !== ""
   // Derived on every render, so a refreshed server value re-opens the gate too.
   const gate = usePolicyGate<GovernanceDraft>(orgId, {
     changes: writes && hasGovernanceWrites(writes) ? draft : null,
@@ -322,11 +332,15 @@ export function ManualGovernanceForm({
           }),
         w.policy,
       )
-      await run("timezone", ["org-timezone", orgId], () =>
-        DraftingSettingsService.settingsPutOrgTimezone({
-          path: org,
-          body: { timezone: draft.timezone },
-        }),
+      await run(
+        "timezone",
+        ["org-timezone", orgId],
+        () =>
+          DraftingSettingsService.settingsPutOrgTimezone({
+            path: org,
+            body: { timezone: draft.timezone },
+          }),
+        timezoneChanged,
       )
       await run(
         "capacity",
@@ -357,7 +371,7 @@ export function ManualGovernanceForm({
           }),
         w.collab,
       )
-      if (draft.feishuEnabled || feishu?.enabled) {
+      if (feishuEdited) {
         const appId = draft.feishuAppId.trim()
         const appSecret = draft.feishuAppSecret.trim()
         await run("feishu", ["im-settings", orgId], () =>
@@ -443,16 +457,20 @@ export function ManualGovernanceForm({
     )
   const days = (n: number | string) =>
     t("admin.approvalPolicy.summary.daysCount", { days: n })
+  // A never-initialised approval policy has no earlier values; the gate shows what the first save sets.
+  const initialPolicy = policyVersion === 0
   const policyRows: PolicyDiffRow[] =
     gate.changes && baseline
       ? [
           [
             t("admin.approvalPolicy.requireManagerLabel"),
-            yesNo(
-              baseline.requireManager,
-              "admin.approvalPolicy.requiredYes",
-              "admin.approvalPolicy.requiredNo",
-            ),
+            initialPolicy
+              ? NOT_SET
+              : yesNo(
+                  baseline.requireManager,
+                  "admin.approvalPolicy.requiredYes",
+                  "admin.approvalPolicy.requiredNo",
+                ),
             yesNo(
               draft.requireManager,
               "admin.approvalPolicy.requiredYes",
@@ -461,7 +479,7 @@ export function ManualGovernanceForm({
           ],
           [
             t("admin.approvalPolicy.ownerReviewDaysLabel"),
-            days(baseline.ownerReviewDays),
+            initialPolicy ? NOT_SET : days(baseline.ownerReviewDays),
             days(draft.ownerReviewDays.trim()),
           ],
           [
@@ -519,6 +537,7 @@ export function ManualGovernanceForm({
             const key = validateGovernanceDraft(
               draft,
               feishu?.has_credentials ?? false,
+              feishuEdited,
             )
             if (key) {
               setErr(gt(key))

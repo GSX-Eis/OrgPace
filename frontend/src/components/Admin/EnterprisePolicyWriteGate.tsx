@@ -114,9 +114,13 @@ export function usePolicyGate<T>(
     impactSignature(impact.data),
   ].join("|")
   const confirmed = acked === stamp
-  // Any observed change (or a failed refresh) voids the confirmation for good: a value
-  // that later returns to the confirmed one must be confirmed again.
-  if (acked !== null && (acked !== stamp || impact.isError)) setAcked(null)
+  // Any observed change, a failed refresh or an offline-paused refresh voids the confirmation
+  // for good: a value that later returns to the confirmed one must be confirmed again.
+  if (
+    acked !== null &&
+    (acked !== stamp || impact.isError || impact.fetchStatus === "paused")
+  )
+    setAcked(null)
   const rearm = useCallback(() => setEpoch((n) => n + 1), [])
   const setChanges = useCallback((next: T | null) => {
     setChangesState(next)
