@@ -7,6 +7,7 @@ from app.authz.deps import OrgAdminRequired
 from app.authz.principal import Principal
 from app.domains.audit.service import record_audit
 from app.domains.base import utc_now
+from app.domains.capability.models import CapabilityDefinition
 from app.domains.change_request import employee
 from app.domains.change_request.models import (
     ChangeItem,
@@ -18,6 +19,7 @@ from app.domains.change_request.models import (
 )
 from app.domains.inbox.models import InboxKind
 from app.domains.inbox.service import notify
+from app.domains.org.models import Employee
 from app.domains.review.appeal_schemas import (
     AppealPublic,
     AppealResolution,
@@ -57,6 +59,46 @@ def _audit(session: Session, principal: Principal, row: ReviewAppeal) -> None:
         target_id=str(row.id),
         details={"request_id": str(row.request_id), "item_id": str(row.item_id)},
     )
+
+
+def _public(
+    session: Session, principal: Principal, rows: list[ReviewAppeal]
+) -> list[AppealPublic]:
+    """Attach display names so the admin queue needs no per-row lookups."""
+    names = {
+        id_: (employee_name, capability_name)
+        for id_, employee_name, capability_name in session.exec(
+            select(ReviewAppeal.id, Employee.display_name, CapabilityDefinition.name)
+            .join(
+                Employee,
+                (col(Employee.org_id) == ReviewAppeal.org_id)
+                & (col(Employee.id) == ReviewAppeal.employee_id),
+            )
+            .join(
+                ChangeItem,
+                (col(ChangeItem.org_id) == ReviewAppeal.org_id)
+                & (col(ChangeItem.id) == ReviewAppeal.item_id),
+            )
+            .join(
+                CapabilityDefinition,
+                (col(CapabilityDefinition.org_id) == ChangeItem.org_id)
+                & (col(CapabilityDefinition.id) == ChangeItem.capability_definition_id),
+            )
+            .where(
+                ReviewAppeal.org_id == principal.org_id,
+                col(ReviewAppeal.id).in_([r.id for r in rows]),
+            )
+        ).all()
+    }
+    return [
+        AppealPublic.model_validate(row).model_copy(
+            update={
+                "employee_name": names[row.id][0],
+                "capability_name": names[row.id][1],
+            }
+        )
+        for row in rows
+    ]
 
 
 def appeal_decision(
@@ -101,7 +143,7 @@ def read_appeal(
         in (decision.reviewer_user_id, decision.acting_for_user_id)
     ):
         raise employee.EmployeeRecordNotFound()
-    return AppealPublic.model_validate(row)
+    return _public(session, principal, [row])[0]
 
 
 def list_disputes(
@@ -109,22 +151,25 @@ def list_disputes(
 ) -> list[AppealPublic]:
     if not principal.is_org_admin:
         raise OrgAdminRequired()
-    return [
-        AppealPublic.model_validate(row)
-        for row in session.exec(
-            select(ReviewAppeal)
-            .where(
-                ReviewAppeal.org_id == principal.org_id,
-                ReviewAppeal.status == AppealStatus.OPEN,
-                *(
-                    [ReviewAppeal.employee_id == employee_id]
-                    if employee_id is not None
-                    else []
-                ),
-            )
-            .order_by(col(ReviewAppeal.created_at), col(ReviewAppeal.id))
-        ).all()
-    ]
+    return _public(
+        session,
+        principal,
+        list(
+            session.exec(
+                select(ReviewAppeal)
+                .where(
+                    ReviewAppeal.org_id == principal.org_id,
+                    ReviewAppeal.status == AppealStatus.OPEN,
+                    *(
+                        [ReviewAppeal.employee_id == employee_id]
+                        if employee_id is not None
+                        else []
+                    ),
+                )
+                .order_by(col(ReviewAppeal.created_at), col(ReviewAppeal.id))
+            ).all()
+        ),
+    )
 
 
 def resolve_appeal(
@@ -225,6 +270,6 @@ def resolve_appeal(
     )
     session.flush()
     return AppealResolution(
-        appeal=AppealPublic.model_validate(row),
+        appeal=_public(session, principal, [row])[0],
         draft_request_id=draft.id if draft else None,
     )

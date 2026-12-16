@@ -40,6 +40,8 @@ class AppealPublic(SQLModel):
     created_at: datetime
     resolved_at: datetime | None
     resolution_note: str | None
+    employee_name: str | None = None
+    capability_name: str | None = None
 
 
 class AppealResolution(SQLModel):

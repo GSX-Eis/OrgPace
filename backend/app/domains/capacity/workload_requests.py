@@ -1,10 +1,13 @@
 from datetime import date, timedelta
+from typing import cast
 from uuid import UUID
 
 from fastapi import HTTPException
+from pydantic import JsonValue
 from sqlmodel import Session, col, or_, select
 
 from app.authz.principal import Principal
+from app.domains.audit.rollback import register_policy_restorer
 from app.domains.base import utc_now
 from app.domains.capacity import calendar
 from app.domains.capacity import workload_weeks as ww
@@ -272,6 +275,16 @@ def decide_workload_request(
             "after_percent": row.requested_percent if body.approve else before,
             **(
                 {
+                    "employee_id": str(eid),
+                    "start_week": start.isoformat(),
+                    "end_week": end.isoformat(),
+                    "before_weeks": cast("JsonValue", bw),
+                }
+                if body.approve
+                else {}
+            ),
+            **(
+                {
                     "acting_for_user_id": str(row.decided_for_user_id),
                     "delegation_mode": "org_hierarchy",
                 }
@@ -340,3 +353,41 @@ def decide_workload_request(
         ex = {"request_id": str(row.id)}
         ww.defer_cap(session, oid, eid, (start, end), bw, "load_change", ex)
     return WorkloadRequestPublic.model_validate(row)
+
+
+def _restore_workload_weeks(
+    session: Session, principal: Principal, details: dict[str, JsonValue]
+) -> tuple[dict[str, JsonValue], dict[str, JsonValue]]:
+    """Put each approved week back to its pre-approval confirmed value (or none)."""
+    weeks = details.get("before_weeks")
+    if not isinstance(weeks, dict) or not details.get("employee_id"):
+        raise HTTPException(422, "该事件不支持撤回")
+    oid, eid = principal.org_id, UUID(str(details["employee_id"]))
+    employee(principal, session, eid, lock=True)
+    current = {
+        w.week_start: w
+        for w in session.exec(
+            select(CapacityWeek).where(
+                CapacityWeek.org_id == oid, CapacityWeek.employee_id == eid
+            )
+        ).all()
+    }
+    previous: dict[str, JsonValue] = {}
+    restored: dict[str, JsonValue] = {}
+    for key, snap in weeks.items():
+        week = date.fromisoformat(key)
+        percent = snap.get("other_percent") if isinstance(snap, dict) else None
+        previous[key] = current[week].other_percent if week in current else None
+        restored[key] = percent
+        if percent is None and week in current:
+            session.delete(current[week])
+        elif isinstance(percent, int):
+            ww.set_week(principal, session, eid, percent, week)
+    session.flush()
+    refresh_org_forecasts(session, oid, employee_ids=[eid])
+    return previous, restored
+
+
+register_policy_restorer(
+    "capacity.workload_request_approved", _restore_workload_weeks, uses_details=True
+)

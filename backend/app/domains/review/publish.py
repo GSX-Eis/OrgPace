@@ -1,8 +1,12 @@
+from collections.abc import Collection
 from uuid import UUID
 
+from fastapi import HTTPException
 from pydantic import JsonValue
 from sqlmodel import Session, col, select
 
+from app.authz.principal import Principal
+from app.domains.audit.rollback import register_policy_restorer
 from app.domains.base import utc_now
 from app.domains.capability.models import CapabilityDefinition
 from app.domains.capability.service import get_schema, list_capabilities
@@ -18,6 +22,7 @@ from app.domains.change_request.models import (
     ReviewVia,
 )
 from app.domains.evidence.models import Evidence
+from app.domains.org.models import Employee
 from app.domains.profile.models import (
     AssessmentStatus,
     ClaimEvidence,
@@ -28,9 +33,9 @@ from app.domains.profile.models import (
 from app.domains.profile.service import build_profile_snapshot
 
 
-def current_claims(
-    session: Session, org_id: UUID, employee_id: UUID
-) -> dict[str, ProfileClaim]:
+def current_claims_by_subject(
+    session: Session, org_id: UUID, employee_ids: Collection[UUID]
+) -> dict[UUID, dict[str, ProfileClaim]]:
     rows = session.exec(
         select(ProfileClaim, CapabilityDefinition.key)
         .join(
@@ -40,12 +45,22 @@ def current_claims(
         )
         .where(
             ProfileClaim.org_id == org_id,
-            ProfileClaim.subject_employee_id == employee_id,
+            col(ProfileClaim.subject_employee_id).in_(employee_ids),
         )
         .order_by(col(ProfileClaim.created_at), col(ProfileClaim.id))
     ).all()
     superseded = {c.supersedes_claim_id for c, _ in rows}
-    return {key: c for c, key in rows if c.id not in superseded}
+    result: dict[UUID, dict[str, ProfileClaim]] = {e: {} for e in employee_ids}
+    for claim, key in rows:
+        if claim.id not in superseded:
+            result[claim.subject_employee_id][key] = claim
+    return result
+
+
+def current_claims(
+    session: Session, org_id: UUID, employee_id: UUID
+) -> dict[str, ProfileClaim]:
+    return current_claims_by_subject(session, org_id, [employee_id])[employee_id]
 
 
 def item_evidence(
@@ -186,6 +201,17 @@ def publish(
         item.published_claim_id = claim.id
         current[original.key] = claim
     session.flush()
+    return _append_version(session, org_id, subject, schema.id, publisher, current)
+
+
+def _append_version(
+    session: Session,
+    org_id: UUID,
+    subject: UUID,
+    schema_id: UUID,
+    publisher: dict[str, JsonValue],
+    current: dict[str, ProfileClaim],
+) -> ProfileVersion:
     previous = session.exec(
         select(ProfileVersion)
         .where(
@@ -198,7 +224,7 @@ def publish(
         org_id=org_id,
         subject_employee_id=subject,
         revision=previous.revision + 1 if previous else 1,
-        schema_version_id=schema.id,
+        schema_version_id=schema_id,
         published_at=utc_now(),
         published_by=publisher,
         supersedes_version_id=previous.id if previous else None,
@@ -212,3 +238,87 @@ def publish(
     session.add(version)
     session.flush()
     return version
+
+
+def _restore_decision(
+    session: Session, principal: Principal, details: dict[str, JsonValue]
+) -> tuple[dict[str, JsonValue], dict[str, JsonValue]]:
+    """Append superseding claims and a new version; published rows are never edited."""
+    org_id = principal.org_id
+    entries = details.get("restorable_claims")
+    if not details.get("published_version_id") or not isinstance(entries, list):
+        raise HTTPException(422, "该事件不支持撤回")
+    subject = UUID(str(details["subject_employee_id"]))
+    session.exec(
+        select(Employee.id)
+        .where(Employee.org_id == org_id, Employee.id == subject)
+        .with_for_update()
+    ).one()
+    latest = session.exec(
+        select(ProfileVersion)
+        .where(
+            ProfileVersion.org_id == org_id,
+            ProfileVersion.subject_employee_id == subject,
+        )
+        .order_by(col(ProfileVersion.revision).desc())
+    ).first()
+    if latest is None or str(latest.id) != details["published_version_id"]:
+        raise HTTPException(409, "该员工画像已有更新版本，无法撤回")
+    current = current_claims(session, org_id, subject)
+    publisher: dict[str, JsonValue] = {
+        "actor_type": "user",
+        "user_id": str(principal.user_id),
+        "via": "rollback",
+    }
+    for entry in entries:
+        assert isinstance(entry, dict)
+        published = current.get(str(entry["capability_key"]))
+        if published is None or str(published.id) != entry["published_claim_id"]:
+            raise HTTPException(409, "该员工画像已有更新版本，无法撤回")
+        target = (
+            session.get(ProfileClaim, UUID(str(entry["target_claim_id"])))
+            if entry["target_claim_id"]
+            else None
+        )
+        restored = ProfileClaim(
+            org_id=org_id,
+            subject_employee_id=subject,
+            capability_definition_id=published.capability_definition_id,
+            statement=(target or published).statement,
+            level=target.level if target else None,
+            assessment_status=target.assessment_status
+            if target
+            else AssessmentStatus.UNKNOWN,
+            confidence=target.confidence if target else None,
+            explanation=target.explanation if target else None,
+            generated_by=publisher,
+            supersedes_claim_id=published.id,
+        )
+        session.add(restored)
+        session.flush()
+        if target is not None:
+            session.add_all(
+                ClaimEvidence(
+                    org_id=org_id,
+                    claim_id=restored.id,
+                    evidence_id=link.evidence_id,
+                    relation=link.relation,
+                )
+                for link in session.exec(
+                    select(ClaimEvidence).where(
+                        ClaimEvidence.org_id == org_id,
+                        ClaimEvidence.claim_id == target.id,
+                    )
+                ).all()
+            )
+        current[str(entry["capability_key"])] = restored
+    version = _append_version(
+        session, org_id, subject, get_schema(session, org_id).id, publisher, current
+    )
+    return (
+        {"version_id": str(latest.id), "revision": latest.revision},
+        {"version_id": str(version.id), "revision": version.revision},
+    )
+
+
+register_policy_restorer("change_request.decided", _restore_decision, uses_details=True)

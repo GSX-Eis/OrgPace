@@ -19,6 +19,17 @@ from app.domains.org.models import (
 from app.i18n import tr
 from app.models import User
 
+ROLLBACKABLE_ACTIONS: frozenset[str] = frozenset(
+    {
+        "approval_policy.saved",
+        "capacity.settings_updated",
+        "change_request.decided",
+        "capacity.workload_request_approved",
+        "collab.settings_updated",
+        "update_settings.updated",
+    }
+)
+
 
 def record_audit(
     session: Session,
@@ -202,13 +213,7 @@ def list_events(
             )
         ).all()
     }
-    policy_actions = {
-        "approval_policy.saved",
-        "capacity.settings_updated",
-        "collab.settings_updated",
-        "update_settings.updated",
-    }
-    rollbackable_ids = [str(e.id) for e in events if e.action in policy_actions]
+    rollbackable_ids = [str(e.id) for e in events if e.action in ROLLBACKABLE_ACTIONS]
     rolled_back_ids: set[str] = (
         set(
             session.exec(

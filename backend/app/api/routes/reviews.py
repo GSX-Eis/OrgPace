@@ -6,6 +6,8 @@ from app.api.deps import SessionDep
 from app.authz.deps import OrgPrincipalDep
 from app.domains.review import service
 from app.domains.review.schemas import (
+    BatchApproveInput,
+    BatchApproveResult,
     DecideInput,
     DecisionResult,
     PendingReviews,
@@ -36,5 +38,14 @@ def decide(
     result = service.decide(
         principal, session, request_id, body.revision, body.decisions, body.comment
     )
+    session.commit()
+    return result
+
+
+@router.post("/batch-approve")
+def batch_approve(
+    principal: OrgPrincipalDep, session: SessionDep, body: BatchApproveInput
+) -> BatchApproveResult:
+    result = service.batch_approve(principal, session, body)
     session.commit()
     return result

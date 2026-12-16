@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from threading import Barrier
 from typing import Any
 from uuid import UUID, uuid4
@@ -6,7 +7,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, event, text
+from sqlalchemy import delete, event, func, text
 from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, col, select
 
@@ -14,7 +15,9 @@ from app.authz.deps import get_org_principal
 from app.authz.principal import Principal
 from app.core.config import settings
 from app.core.db import engine
+from app.domains.audit.models import AuditEvent
 from app.domains.base import utc_now
+from app.domains.capability.models import CapabilityDefinition
 from app.domains.capability.schemas import DictionaryDefinition
 from app.domains.capability.service import get_schema, list_capabilities, save_version
 from app.domains.change_request import employee
@@ -43,8 +46,14 @@ from app.domains.org.models import (
     Role,
     RoleGrant,
 )
-from app.domains.profile.models import ClaimEvidence, EvidenceRelation, ProfileVersion
+from app.domains.profile.models import (
+    ClaimEvidence,
+    EvidenceRelation,
+    ProfileClaim,
+    ProfileVersion,
+)
 from app.domains.review import service
+from app.domains.review.models import ReviewAppeal
 from app.domains.review.publish import current_claims, publish
 from app.domains.review.routing import can_review, review_assignment, reviewers_for
 from app.domains.review.schemas import DecisionInput, PendingReviews, ReviewSummary
@@ -1020,7 +1029,11 @@ def test_decide_checks_authority_before_revision_and_status(
         },
     )
     assert response.status_code == 403
-    assert response.json()["detail"] == "你不是当前审批人，或不能审批本人的请求"
+    assert response.json()["detail"] == (
+        "你不是当前审批人，或不能审批本人的请求"
+        if role == "admin"
+        else "不能审批本人的请求，请由汇报线上级处理"
+    )
 
 
 @pytest.mark.parametrize("op", [ChangeOp.ATTACH_EVIDENCE, ChangeOp.RETRACT])
@@ -1291,11 +1304,60 @@ def test_pending_inbox_matches_reference_with_constant_queries(
     owner = actor(db, org_id, "employee.platform@demo.example.com")
     capability = list_capabilities(db, org_id, get_schema(db, org_id).id)[0]
     statements: list[str] = []
+    p_user: UUID | None = None
 
     def record(*args: Any) -> None:
         statements.append(args[2])
 
+    def facts(request: ProfileChangeRequest, rep: UUID | None) -> dict[str, Any]:
+        """Independent expectation from each item's own capability and live claim."""
+        rows = db.exec(
+            select(ChangeItem, CapabilityDefinition)
+            .join(
+                CapabilityDefinition,
+                col(CapabilityDefinition.id) == ChangeItem.capability_definition_id,
+            )
+            .where(
+                ChangeItem.org_id == org_id,
+                ChangeItem.request_id == request.id,
+                col(ChangeItem.decision).is_(None),
+            )
+            .order_by(col(ChangeItem.position))
+        ).all()
+        live = current_claims(db, org_id, request.subject_employee_id)
+        reasons = [
+            m
+            for bad, m in (
+                (rep is None, "你不是当前审批人，或不能审批本人的请求"),
+                (request.submitted_via == SubmissionVia.ADMIN_HANDOVER, "员工尚未过目"),
+                (
+                    not rows
+                    or any(
+                        i.target_claim_id != (live[d.key].id if d.key in live else None)
+                        for i, d in rows
+                    ),
+                    "含不可直接批准的改动，需逐条审阅",
+                ),
+            )
+            if bad
+        ]
+        acting = db.get(User, rep) if rep and rep != p_user else None
+        return {
+            "capability_preview": [
+                f"{d.name}：{(live[d.key].level if d.key in live else None) or '—'}"
+                f" → {(i.after or {}).get('level') or '—'}"
+                for i, d in rows
+            ],
+            "safe_batch_eligible": not reasons,
+            "batch_block_reasons": reasons,
+            "acting_for_name": (acting.full_name or acting.username)
+            if acting
+            else None,
+        }
+
     def reference(p: Principal) -> PendingReviews:
+        nonlocal p_user
+        p_user = p.user_id
         data = []
         for request, subject, dept in db.exec(
             select(ProfileChangeRequest, Employee, Department)
@@ -1318,7 +1380,8 @@ def test_pending_inbox_matches_reference_with_constant_queries(
             )
         ).all():
             reviewers = reviewers_for(db, org_id, subject.id)
-            allowed = can_review(db, p, subject.id) is not None
+            rep = can_review(db, p, subject.id)
+            allowed = rep is not None
             if not allowed and not (p.is_org_admin and not reviewers):
                 continue
             count = len(
@@ -1344,6 +1407,8 @@ def test_pending_inbox_matches_reference_with_constant_queries(
                     item_count=count,
                     can_decide=allowed,
                     unavailable_reason=None if reviewers else "没有可用的审批人",
+                    revision=request.revision,
+                    **facts(request, rep),
                 )
             )
         return PendingReviews(data=data, count=len(data))
@@ -1398,7 +1463,7 @@ def test_pending_inbox_matches_reference_with_constant_queries(
             actual = service.list_pending_reviews(p, db)
             new_count = len(statements)
             assert actual == expected
-            assert new_count <= 7 < old_count
+            assert new_count <= 12 < old_count
             if p == upper_p:
                 assert new_count == small_count
                 assert any(
@@ -1423,3 +1488,219 @@ def test_pending_inbox_matches_reference_with_constant_queries(
                 )
     finally:
         event.remove(bind, "before_cursor_execute", record)
+
+
+def _versions(db: Session, org_id: UUID) -> int:
+    return db.exec(
+        select(func.count())
+        .select_from(ProfileVersion)
+        .where(ProfileVersion.org_id == org_id)
+    ).one()
+
+
+def _approve(client: TestClient, demo: tuple, request: Any) -> dict:
+    response = client.post(
+        f"{demo[0]}/reviews/{request.id}/decisions",
+        headers=demo[2]["manager"],
+        json={
+            "revision": request.revision,
+            "decisions": [d.model_dump(mode="json") for d in values(request)],
+        },
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.mark.parametrize(
+    ("case", "status"),
+    [
+        ("clean", 200),
+        ("objection", 422),
+        ("appeal", 422),
+        ("handover", 422),
+        ("unconfirmed", 422),
+        ("stale", 409),
+        ("self", 403),
+        ("outsider", 403),
+    ],
+)
+def test_batch_approve_server_whitelist_nere2779(
+    demo: tuple, client: TestClient, db: Session, case: str, status: int
+) -> None:
+    owner, request = pending(
+        db, demo, role="manager.platform" if case == "self" else "employee.platform"
+    )
+    url, _, auth = demo
+    item = db.get(ChangeItem, request.items[0].id)
+    if case == "objection":
+        item.objection = "我不同意这条判断"
+    if case == "appeal":
+        db.add(
+            ReviewAppeal(
+                org_id=owner.org_id,
+                request_id=request.id,
+                item_id=item.id,
+                employee_id=owner.employee_id,
+                reason="合成申诉",
+            )
+        )
+    if case == "handover":
+        db.get(
+            ProfileChangeRequest, request.id
+        ).submitted_via = SubmissionVia.ADMIN_HANDOVER
+    db.commit()
+    before = _versions(db, owner.org_id)
+    summary = next(
+        (
+            r
+            for r in client.get(f"{url}/reviews", headers=auth["manager"]).json()[
+                "data"
+            ]
+            if r["id"] == str(request.id)
+        ),
+        None,
+    )
+    if case in ("clean", "objection", "appeal", "handover"):
+        assert summary["safe_batch_eligible"] is (case == "clean")
+        assert bool(summary["batch_block_reasons"]) is (case != "clean")
+        assert summary["has_employee_feedback"] is (case == "objection")
+        assert summary["revision"] == request.revision and summary["capability_preview"]
+    response = client.post(
+        f"{url}/reviews/batch-approve",
+        headers=auth["admin" if case == "outsider" else "manager"],
+        json={
+            "items": [
+                {
+                    "request_id": str(request.id),
+                    "revision": request.revision + (case == "stale"),
+                }
+            ],
+            "confirmed": case != "unconfirmed",
+        },
+    )
+    assert response.status_code == status, response.text
+    assert (response.headers.get("X-Error-Code") == "self_approval_forbidden") is (
+        case == "self"
+    )
+    db.expire_all()
+    assert db.get(ProfileChangeRequest, request.id).status == (
+        RequestStatus.APPROVED if case == "clean" else RequestStatus.PENDING_REVIEW
+    )
+    assert _versions(db, owner.org_id) == before + (case == "clean")
+    if case == "clean":
+        row = response.json()["data"][0]
+        audit = db.get(AuditEvent, UUID(row["audit_event_id"]))
+        assert (
+            audit.action == "change_request.decided"
+            and audit.details["decision_id"] == row["decision_id"]
+        )
+        assert (
+            row["published_version_id"] == audit.details["published_version_id"]
+            and row["acting_for_name"] is None
+        )
+
+
+@pytest.mark.parametrize(
+    ("who", "status", "coded"),
+    [("manager", 403, True), ("admin", 403, False), ("missing", 404, False)],
+)
+def test_get_review_separates_self_forbidden_and_missing_nere2779(
+    demo: tuple, client: TestClient, db: Session, who: str, status: int, coded: bool
+) -> None:
+    _, request = pending(
+        db, demo, role="manager.platform" if who == "manager" else "employee.platform"
+    )
+    rid = uuid4() if who == "missing" else request.id
+    response = client.get(
+        f"{demo[0]}/reviews/{rid}",
+        headers=demo[2]["admin" if who == "admin" else "manager"],
+    )
+    assert response.status_code == status
+    assert (response.headers.get("X-Error-Code") == "self_approval_forbidden") is coded
+
+
+@pytest.mark.parametrize("case", ["ok", "newer_version", "expired", "twice"])
+def test_rollback_decision_is_append_only_nere2779(
+    demo: tuple, client: TestClient, db: Session, case: str
+) -> None:
+    url, _, auth = demo
+    owner, request = pending(db, demo)
+    original = current_claims(db, owner.org_id, owner.employee_id)["backend_api"]
+    decided = _approve(client, demo, request)
+    published = current_claims(db, owner.org_id, owner.employee_id)["backend_api"]
+    event_row = db.exec(
+        select(AuditEvent).where(
+            AuditEvent.action == "change_request.decided",
+            AuditEvent.target_id == str(request.id),
+        )
+    ).one()
+    assert event_row.details["restorable_claims"] == [
+        {
+            "capability_key": "backend_api",
+            "published_claim_id": str(published.id),
+            "target_claim_id": str(original.id),
+        }
+    ]
+    if case == "newer_version":
+        _approve(
+            client,
+            demo,
+            pending(
+                db,
+                demo,
+                items=[
+                    {
+                        "op": "modify",
+                        "capability_key": "backend_api",
+                        "statement": "第二次判断",
+                        "owner_statement": "合成依据",
+                        "level": "routine",
+                    }
+                ],
+            )[1],
+        )
+    if case == "expired":
+        event_row.created_at = utc_now() - timedelta(hours=25)
+        db.commit()
+
+    def counts() -> tuple[int, ...]:
+        return tuple(
+            db.exec(
+                select(func.count()).select_from(m).where(m.org_id == owner.org_id)
+            ).one()
+            for m in (Evidence, ProfileClaim, ProfileVersion, ClaimEvidence)
+        )
+
+    def rollback() -> Any:
+        db.expire_all()
+        return client.post(
+            f"{url}/audit-events/{event_row.id}/rollback", headers=auth["admin"]
+        )
+
+    before = counts()
+    result = rollback()
+    if case == "twice":
+        assert result.status_code == 200
+        before, result = counts(), rollback()
+    assert result.status_code == (200 if case == "ok" else 409), result.text
+    after = counts()
+    if case != "ok":
+        assert after == before
+        return
+    assert (
+        after[0] == before[0]
+        and after[1] == before[1] + 1
+        and after[2] == before[2] + 1
+        and after[3] > before[3]
+    )
+    restored = current_claims(db, owner.org_id, owner.employee_id)["backend_api"]
+    assert (
+        restored.supersedes_claim_id == published.id
+        and restored.statement == original.statement
+    )
+    assert db.get(ProfileClaim, published.id).statement == published.statement
+    version = db.get(ProfileVersion, UUID(result.json()["restored"]["version_id"]))
+    assert (
+        version.revision
+        == db.get(ProfileVersion, UUID(decided["published_version_id"])).revision + 1
+    )

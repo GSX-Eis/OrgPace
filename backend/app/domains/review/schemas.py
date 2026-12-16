@@ -24,6 +24,12 @@ class ReviewSummary(SQLModel):
     item_count: int
     can_decide: bool
     unavailable_reason: str | None = None
+    revision: int
+    acting_for_name: str | None = None
+    has_employee_feedback: bool = False
+    capability_preview: list[str] = []
+    safe_batch_eligible: bool = False
+    batch_block_reasons: list[str] = []
 
 
 class PendingReviews(SQLModel):
@@ -76,3 +82,32 @@ class DecisionResult(SQLModel):
     revision: int
     published_version_id: UUID | None
     returned_request_id: UUID | None
+    audit_event_id: UUID | None = None
+
+
+class BatchApproveItem(ToolInput):
+    request_id: UUID
+    revision: int = Field(ge=1)
+
+
+class BatchApproveInput(ToolInput):
+    items: list[BatchApproveItem] = Field(min_length=1)
+    confirmed: Literal[True]
+
+    @model_validator(mode="after")
+    def unique_requests(self) -> BatchApproveInput:
+        if len({i.request_id for i in self.items}) != len(self.items):
+            raise ValueError(tr("同一请求不能重复批量审批"))
+        return self
+
+
+class BatchApproveRow(SQLModel):
+    request_id: UUID
+    decision_id: UUID
+    published_version_id: UUID | None
+    audit_event_id: UUID | None
+    acting_for_name: str | None
+
+
+class BatchApproveResult(SQLModel):
+    data: list[BatchApproveRow]

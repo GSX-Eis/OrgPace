@@ -13,7 +13,7 @@ from sqlmodel import Session, col, select
 from app.authz.principal import Principal
 from app.domains.audit.models import AuditEvent
 from app.domains.audit.schemas import AuditRollbackPublic
-from app.domains.audit.service import record_audit
+from app.domains.audit.service import ROLLBACKABLE_ACTIONS, record_audit
 from app.domains.base import utc_now
 from app.domains.org.service import lock_admin_org
 
@@ -23,20 +23,21 @@ PolicyRestorer = Callable[
 ]
 _RESTORERS: dict[str, PolicyRestorer] = {}
 
-ROLLBACKABLE_ACTIONS: frozenset[str] = frozenset(
-    {
-        "approval_policy.saved",
-        "capacity.settings_updated",
-        "collab.settings_updated",
-        "update_settings.updated",
-    }
-)
+_DETAIL_RESTORERS: set[str] = set()
 ROLLBACK_WINDOW = timedelta(hours=24)
 
 
-def register_policy_restorer(action: str, restorer: PolicyRestorer) -> None:
-    """Register a domain-owned rollback handler without reversing L0 import direction."""
+def register_policy_restorer(
+    action: str, restorer: PolicyRestorer, *, uses_details: bool = False
+) -> None:
+    """Register a domain-owned rollback handler without reversing L0 import direction.
+
+    Policy restorers receive the event's `before` snapshot; `uses_details` handlers
+    receive the whole `details` payload instead.
+    """
     _RESTORERS[action] = restorer
+    if uses_details:
+        _DETAIL_RESTORERS.add(action)
 
 
 def rollback_policy_event(
@@ -51,7 +52,7 @@ def rollback_policy_event(
     ).one_or_none()
     if ev is None:
         raise HTTPException(status_code=404, detail="审计事件不存在")
-    before = ev.details.get("before")
+    before = ev.details if ev.action in _DETAIL_RESTORERS else ev.details.get("before")
     restorer = _RESTORERS.get(ev.action)
     if (
         ev.action not in ROLLBACKABLE_ACTIONS

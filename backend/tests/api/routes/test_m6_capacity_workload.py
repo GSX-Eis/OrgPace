@@ -577,6 +577,66 @@ def test_requests_decisions_notifications_and_no_profile_change(
     )
 
 
+@pytest.mark.parametrize("prior", [40, None])
+def test_workload_approval_rollback_restores_weeks_nere2779(
+    capacity: tuple, db: Session, client: TestClient, prior: int | None
+) -> None:
+    url, employees, auth = capacity
+    enable(client, capacity)
+    org_id, subject = employees["E02"].org_id, employees["E02"]
+    start = week_body(subject.id, 0)["start_week"]
+    if prior is not None:
+        db.add(
+            CapacityWeek(
+                org_id=org_id,
+                employee_id=subject.id,
+                week_start=date.fromisoformat(start),
+                other_percent=prior,
+                confirmed_by_user_id=user_id(db, employees["E01"]),
+            )
+        )
+        db.commit()
+    row = client.post(
+        f"{url}/capacity/workloads/me/requests",
+        headers=auth["employee"],
+        json={
+            "start_week": start,
+            "end_week": start,
+            "requested_percent": 80,
+            "reason": "合成原因",
+        },
+    ).json()
+    decision = f"{url}/capacity/workload-requests/{row['id']}/decision"
+    assert (
+        client.post(
+            decision, headers=auth["manager"], json={"approve": True}
+        ).status_code
+        == 200
+    )
+    event = db.exec(
+        select(AuditEvent).where(
+            AuditEvent.action == "capacity.workload_request_approved",
+            AuditEvent.target_id == row["id"],
+        )
+    ).one()
+    assert event.details["employee_id"] == str(subject.id)
+    assert (event.details["start_week"], event.details["end_week"]) == (start, start)
+    path = f"{url}/audit-events/{event.id}/rollback"
+    assert client.post(path, headers=auth["admin"]).status_code == 200
+    db.expire_all()
+    assert (
+        db.exec(
+            select(CapacityWeek.other_percent).where(
+                CapacityWeek.org_id == org_id,
+                CapacityWeek.employee_id == subject.id,
+                CapacityWeek.week_start == date.fromisoformat(start),
+            )
+        ).one_or_none()
+        == prior
+    )
+    assert client.post(path, headers=auth["admin"]).status_code == 409
+
+
 def test_delegation_expiry_and_inactive_employee(
     capacity: tuple, db: Session, client: TestClient
 ) -> None:

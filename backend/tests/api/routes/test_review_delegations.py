@@ -202,6 +202,37 @@ def test_delegate_reads_decides_and_notifies_without_employee(
     }
 
 
+def test_batch_approve_keeps_acting_for_trail_nere2779(
+    demo: tuple, db: Session, client: TestClient
+) -> None:
+    setup_delegation(db, demo)
+    mgr = manager(db, demo)
+    owner, request = pending(db, demo)
+    url, _, auth = demo
+    row = next(
+        r
+        for r in client.get(f"{url}/reviews", headers=auth["admin"]).json()["data"]
+        if r["id"] == str(request.id)
+    )
+    assert row["safe_batch_eligible"] and row["acting_for_name"]
+    response = client.post(
+        f"{url}/reviews/batch-approve",
+        headers=auth["admin"],
+        json={
+            "items": [{"request_id": str(request.id), "revision": request.revision}],
+            "confirmed": True,
+        },
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()["data"][0]
+    assert result["acting_for_name"] == row["acting_for_name"]
+    decision = db.get(ReviewDecision, UUID(result["decision_id"]))
+    assert decision.acting_for_user_id == mgr.user_id
+    audit = db.get(AuditEvent, UUID(result["audit_event_id"]))
+    assert audit.details["acting_for_user_id"] == str(mgr.user_id)
+    assert audit.details["delegation_mode"] == "org_hierarchy"
+
+
 @pytest.mark.usefixtures("enable_external_mcp")
 @pytest.mark.parametrize("channel", ["web", "mcp"])
 @pytest.mark.parametrize("ending", ["approved", "revoked", "disabled"])
