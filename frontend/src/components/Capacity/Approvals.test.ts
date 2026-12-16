@@ -42,6 +42,13 @@ h = html(); equal(off(h, APPROVE), true); equal(h.includes("capacity.approvals.b
 q = ok(two(10, 10)); tick(); equal(off(html(), APPROVE), false);
 q = { ...q, isError: true }; h = html(); equal(off(h, APPROVE), true); equal(h.includes("common.actions.retry"), true); equal(h.includes("load-impact-bar"), false);
 q = ok(two(15, 15)); equal(off(html(), APPROVE), true); tick(); equal(off(html(), APPROVE), false);
+// A voided tick must not revive when the same preview comes back (failed refresh, changed preview, partial weeks).
+for (const interrupted of [{ ...ok(two(10, 10)), isError: true }, ok(two(15, 15)), ok([wk("2027-02-01", 35, 10)])]) {
+  fresh(); q = ok(two(10, 10)); tick(); equal(off(html(), APPROVE), false);
+  q = interrupted; equal(off(html(), APPROVE), true);
+  q = ok(two(10, 10)); equal(off(html(), APPROVE), true); equal(gate.checked, false);
+  tick(); equal(off(html(), APPROVE), false);
+}
 // Every week of a 10-week request is needed (the old 8-week cache would have let these through).
 const weeks = Array.from({ length: 10 }, (_, i) => wk(new Date(Date.UTC(2027, 1, 1 + 7 * i)).toISOString().slice(0, 10), 20, 10));
 const bounds = { end_week: weeks[9].week_start }, ten = { ...req, ...bounds };

@@ -91,7 +91,10 @@ function WorkloadDecision({
   const { t } = useTranslation()
   const client = useQueryClient()
   const [note, setNote] = useState("")
-  const [approvedPreview, setApprovedPreview] = useState<string | null>(null)
+  const [confirm, setConfirm] = useState<{
+    key: string | null
+    checked: boolean
+  }>({ key: null, checked: false })
   const { roles } = useOrg()
   // Authorized by the request itself, so a reporting-line delegate without the
   // team matrix permission still sees the base load of every requested week.
@@ -116,10 +119,23 @@ function WorkloadDecision({
   // Loading, a failed refresh (even over cached data) or a partial range never unlocks approval.
   const ready = !preview.isPending && !preview.isError && Boolean(impact)
   const lock = approveHardLock([{ after_percent: impact?.after_percent }])
-  // The tick belongs to the exact preview it was given on; a changed or
-  // unavailable preview voids it.
-  const previewKey = ready ? JSON.stringify(preview.data?.weeks) : null
-  const confirmed = previewKey !== null && approvedPreview === previewKey
+  // The tick belongs to the exact reviewed preview. Any other state (loading,
+  // failure, partial weeks, a changed preview) clears it, so it never revives
+  // when the earlier preview comes back.
+  const previewKey =
+    ready && preview.data
+      ? JSON.stringify([
+          request.id,
+          request.requested_percent,
+          preview.data.start_week,
+          preview.data.end_week,
+          preview.data.weeks,
+        ])
+      : null
+  if (confirm.key !== previewKey)
+    setConfirm({ key: previewKey, checked: false })
+  const confirmed =
+    previewKey !== null && confirm.key === previewKey && confirm.checked
   const canApprove = ready && canConfirmApprove(confirmed, lock)
   const revocable = roles.includes("org_admin") ? "admin" : "request"
   const decide = useMutation({
@@ -225,9 +241,7 @@ function WorkloadDecision({
         {previewKey !== null ? (
           <ConfirmApproveCheck
             checked={confirmed}
-            onChange={(checked) =>
-              setApprovedPreview(checked ? previewKey : null)
-            }
+            onChange={(checked) => setConfirm({ key: previewKey, checked })}
             revocable={revocable}
           />
         ) : (
