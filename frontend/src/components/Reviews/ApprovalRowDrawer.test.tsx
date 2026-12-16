@@ -13,9 +13,9 @@ const script = `import { mock } from "bun:test"; import { equal } from "node:ass
 const [R, RQ, CL, AD] = await Promise.all(["react", "@tanstack/react-query", "./src/client/index.ts", "./src/components/Reviews/ApprovalReviewDrawer.tsx"].map((p) => import(p)));
 const i18n = (await import("./src/i18n/index.ts")).default, RI = await import("react-i18next");
 mock.module("react-i18next", () => ({ ...RI, useTranslation: () => ({ t: (k, p) => i18n.t(k, p), i18n }) }));
-let q = { isPending: true, isError: false, data: undefined }, lastDrawerProps, rejecting = false, persist = false, si = 0; const st = []; const mutations = [], decides = [], queries = [], reviewCalls = []; let refetches = 0, pendingMutation = false;
+let q = { isPending: true, isError: false, data: undefined }, lastDrawerProps, rejecting = false, persist = false, si = 0; const st = []; const mutations = [], decides = [], queries = [], reviewCalls = []; let refetches = 0, pendingMutation = false, runInvalidation = async () => {};
 mock.module("react", () => ({ ...R, useState: (init) => { const v = typeof init === "function" ? init() : init; if (persist) { const i = si++; if (!(i in st)) st[i] = v; return [st[i], (n) => { st[i] = typeof n === "function" ? n(st[i]) : n; }]; } return [v && typeof v === "object" && "confirmed" in v ? { ...v, confirmed: true, rejecting } : v, () => {}]; } }));
-mock.module("@tanstack/react-query", () => ({ ...RQ, useQuery: (o) => (queries.push(o), q), useQueryClient: () => ({ invalidateQueries: async () => {} }), useMutation: (o) => { const m = { opts: o, isPending: pendingMutation, error: null, calls: [], mutate: (v) => { m.calls.push(v); } }; mutations.push(m); return m; } }));
+mock.module("@tanstack/react-query", () => ({ ...RQ, useQuery: (o) => (queries.push(o), q), useQueryClient: () => ({ invalidateQueries: (...a) => runInvalidation(...a) }), useMutation: (o) => { const m = { opts: o, isPending: pendingMutation, error: null, calls: [], mutate: (v) => { m.calls.push(v); } }; mutations.push(m); return m; } }));
 mock.module("@tanstack/react-router", () => ({ Link: (p) => createElement("a", { href: p.to.replace("$requestId", p.params?.requestId ?? ""), className: p.className }, p.children) }));
 mock.module("@/client", () => ({ ...CL, ReviewsService: { getReview: async (r) => (reviewCalls.push(["get", r]), { data: { id: "r9" } }), decide: async (r) => (reviewCalls.push(["decide", r]), { data: {} }) }, CollabService: { ...CL.CollabService, decideCollabPatch: async (r) => (decides.push(r), { data: {} }) } }));
 mock.module("@/components/Reviews/ApprovalReviewDrawer", () => ({ ...AD, ApprovalReviewDrawer: ({ open, onOpenChange, title, ...body }) => (lastDrawerProps = body, createElement("div", null, createElement("h2", { "data-testid": "title" }, AD.drawerTitle({ title, ...body }, "FALLBACK")), createElement(AD.DrawerBody, body))) }));
@@ -207,6 +207,25 @@ mutations.at(-1).opts.onError(conflict); equal(refetches, before + 1); t = D();
 equal(decided, 1); equal(submit(t), true); equal(bid(t, "item-approved").every((b) => b.props["aria-pressed"] === false), true);
 equal(all(t, (n) => n.props?.role === "alert").length, 1); equal(JSON.stringify(t).includes("内容已更新"), true);
 persist = false; st.length = 0;
+// Gate 1 round 1: before/after levels side by side, a 409 followed by a plain 403, and closing without waiting for refetches.
+q = loaded([item("i4", "系统设计", { before: { level: "L1", assessment_status: "tentative", statement: "旧判断" } })]);
+equal(/>L1<[\\s\\S]*>L2</.test(renderToStaticMarkup(createElement(ProfileDrawerDecision, { orgId: "o1", requestId: "r9", revocable: "admin", onDecided() {} }))), true);
+persist = true; st.length = 0; q = loaded([i1]);
+let reviewForm = D(); bid(reviewForm, "item-approved")[0].props.onClick();
+reviewForm = D(); typeOf(reviewForm, "ConfirmApproveCheck")[0].props.onChange(true);
+submitForm(D());
+const readsBeforeConflict = refetches;
+mutations.at(-1).opts.onError(conflict);
+equal(refetches, readsBeforeConflict + 1);
+for (const status of [403, 404]) { q = failed(status); const postConflict = D(); equal(JSON.stringify(postConflict).includes("内容已更新"), true); equal(bid(postConflict, "profile-decision-submit").length, 0); }
+q = failed(403, { "x-error-code": "self_approval_forbidden" }); equal(bid(D(), "self-approval-forbidden").length, 1);
+persist = false; st.length = 0;
+let finishRefetch; runInvalidation = () => new Promise((resolve) => { finishRefetch = resolve; });
+q = loaded([i1]); let closed = 0;
+renderToStaticMarkup(createElement(ProfileDrawerDecision, { orgId: "o1", requestId: "r9", revocable: "admin", onDecided: () => { closed++; } }));
+const success = mutations.at(-1).opts.onSuccess(); await Promise.resolve();
+const closedBeforeRefetch = closed; finishRefetch(); await success;
+equal(closedBeforeRefetch, 1); equal(closed, 1); runInvalidation = async () => {};
 equal(renderToStaticMarkup(createElement(ApprovalRowDrawer, { row: null, orgId: "o1", revocable: "admin", onDecided() {}, onClose() {} })), "");
 process.exit(0);`
 

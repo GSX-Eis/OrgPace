@@ -70,9 +70,10 @@ export function ProfileDrawerDecision({
           comment: comment.trim() || null,
         },
       }),
-    onSuccess: async () => {
-      // Reviews, inbox and the decided profile all change.
-      await client.invalidateQueries()
+    onSuccess: () => {
+      // Reviews, inbox and the decided profile all change. The decision is
+      // saved: close at once instead of waiting for every active refetch.
+      void client.invalidateQueries()
       onDecided()
     },
     onError: (error) => {
@@ -93,9 +94,17 @@ export function ProfileDrawerDecision({
     )
   if (query.isError) {
     const kind = classifyReviewError(query.error)
+    // After a 409 the request left the pending state: say so, stay read-only.
+    const staleNote = stale && (
+      <p role="alert" className="text-xs text-destructive">
+        {t("reviews.detail.staleError")}
+      </p>
+    )
+    if (stale && (kind === "forbidden" || kind === "notFound")) return staleNote
     if (kind === "other")
       return (
         <div role="alert" className="space-y-2 text-xs">
+          {staleNote}
           <Button variant="outline" size="sm" onClick={() => query.refetch()}>
             {t("profile.query.retry")}
           </Button>
@@ -159,10 +168,12 @@ export function ProfileDrawerDecision({
   }
   const claim = (
     c: ClaimPublic | ClaimAfter | null | undefined,
+    rubric: unknown,
     fallback: string,
   ) =>
     c ? (
       <span className="flex flex-wrap items-center gap-1">
+        <LevelBadge rubric={rubric} level={c.level} />
         <StatusBadge kind="assessment_status" value={c.assessment_status} />
         <span className="wrap-anywhere">{c.statement}</span>
       </span>
@@ -203,7 +214,11 @@ export function ProfileDrawerDecision({
                 {t("reviews.detail.fieldColon", {
                   label: t("reviews.detail.beforeTitle"),
                 })}
-                {claim(before, t("reviews.detail.beforeFallback"))}
+                {claim(
+                  before,
+                  after.capability.level_rubric,
+                  t("reviews.detail.beforeFallback"),
+                )}
               </p>
               <p>
                 {t("reviews.detail.fieldColon", {
@@ -211,6 +226,7 @@ export function ProfileDrawerDecision({
                 })}
                 {claim(
                   after.after,
+                  after.capability.level_rubric,
                   t(
                     after.op === "retract"
                       ? "reviews.detail.afterRetractFallback"
@@ -218,12 +234,6 @@ export function ProfileDrawerDecision({
                   ),
                 )}
               </p>
-              {after.after && (
-                <LevelBadge
-                  rubric={after.capability.level_rubric}
-                  level={after.after.level}
-                />
-              )}
             </div>
             {notes.map(
               ([label, text]) =>
