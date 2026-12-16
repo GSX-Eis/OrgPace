@@ -8,6 +8,7 @@ import {
   freshGate,
   gateFor,
   isBlankReason,
+  signableGoalIds,
   workloadImpact,
 } from "./approvalGates"
 
@@ -113,5 +114,39 @@ test("NERE-2781: legacy approval uses the current week and preserves unknown loa
   equal(
     workloadImpact(weeks, { ...request, start_week: "2027-01-04" }),
     undefined,
+  )
+})
+
+test("NERE-2790: group goals are signable together, outside goals and over-cap stay locked", () => {
+  const patch = {
+    goal_id: "g1",
+    group_members: [{ goal_id: "g1" }, { goal_id: "g2" }],
+    my_pending_roles: ["goal_owner"],
+  }
+  const missing = (...ids: string[]) =>
+    ids.map((goal_id) => ({ goal_id, goal_owner_approval_missing: true }))
+  equal(
+    approveHardLock(
+      [{ after_percent: 60 }],
+      missing("g1", "g2"),
+      signableGoalIds(patch),
+    ),
+    null,
+  )
+  equal(
+    approveHardLock([], missing("g1", "g2", "g3"), signableGoalIds(patch)),
+    "goalOwnerMissing",
+  )
+  equal(
+    approveHardLock(
+      [{ after_percent: 101 }],
+      missing("g1"),
+      signableGoalIds(patch),
+    ),
+    "overCap",
+  )
+  deepEqual(
+    signableGoalIds({ ...patch, my_pending_roles: ["self_consent"] }),
+    [],
   )
 })

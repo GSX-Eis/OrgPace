@@ -11,8 +11,8 @@ type Impact = { after_percent?: number | null; exceeds_hard_cap?: boolean }
 
 /**
  * Hard locks that stay in force even after the explicit confirmation is ticked.
- * A missing goal-owner sign on `signableGoalId` is the viewer's own pending
- * signature, so it does not lock the viewer out of signing it.
+ * A missing goal-owner sign on a `signable` goal is the viewer's own pending
+ * signature, or one the group still waits for, so it does not lock the viewer.
  */
 export function approveHardLock(
   impacts: ReadonlyArray<Impact> = [],
@@ -20,19 +20,36 @@ export function approveHardLock(
     goal_id?: string
     goal_owner_approval_missing?: boolean
   }> = [],
-  signableGoalId?: string | null,
+  signable?: string | null | ReadonlyArray<string>,
 ): HardLock {
   if (impacts.some((i) => i.exceeds_hard_cap || (i.after_percent ?? 0) > 100))
     return "overCap"
+  const ok = typeof signable === "string" ? [signable] : (signable ?? [])
   if (
     displaced.some(
       (d) =>
-        d.goal_owner_approval_missing &&
-        (!signableGoalId || d.goal_id !== signableGoalId),
+        d.goal_owner_approval_missing && !(d.goal_id && ok.includes(d.goal_id)),
     )
   )
     return "goalOwnerMissing"
   return null
+}
+
+/**
+ * Goals whose owner sign the viewer may add: only when the viewer's own
+ * goal_owner sign is pending, and then the patch goal plus every goal of its
+ * all-or-nothing group (the group commits once everyone has signed).
+ */
+export function signableGoalIds(patch: {
+  goal_id?: string | null
+  group_members?: ReadonlyArray<{ goal_id?: string | null }>
+  my_pending_roles?: ReadonlyArray<string>
+}): string[] {
+  if (!patch.my_pending_roles?.includes("goal_owner")) return []
+  return [
+    patch.goal_id,
+    ...(patch.group_members ?? []).map((m) => m.goal_id),
+  ].filter((g): g is string => Boolean(g))
 }
 
 /** The worst visible week of a load preview, for the before/after bar. */

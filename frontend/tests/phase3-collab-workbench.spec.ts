@@ -454,6 +454,9 @@ test("NERE-2710 approval card front-surfaces displaced impact, locks double-clic
       (a) => a.decision,
     )
   expect(decisions()).toEqual(["pending", "pending", "pending"])
+  await card
+    .getByRole("checkbox", { name: "我已核对影响预览，确认批准" })
+    .check()
   await approveBtn.dblclick()
   await expect(
     card.getByTestId(`approval-submitting-${theirsId}`),
