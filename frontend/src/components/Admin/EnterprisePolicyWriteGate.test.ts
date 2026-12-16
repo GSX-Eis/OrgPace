@@ -79,40 +79,42 @@ test("enforces 24h window, before snapshot, allowlist, and single-use rollback",
   }
 })
 
-test("NERE-2781: decision events are rollbackable only with their payload key", () => {
+test("NERE-2781: decision events are rollbackable only with the full restore payload", () => {
   const now = Date.parse("2026-12-15T12:00:00Z")
-  const created_at = new Date(now - 60_000).toISOString()
-  const ev = (action: string, details: Record<string, unknown>) => ({
+  const ev = (action: string, details: object, ago = 60_000) => ({
     action,
-    created_at,
-    details,
+    created_at: new Date(now - ago).toISOString(),
+    details: details as Record<string, unknown>,
     rolled_back: false,
   })
-  for (const [event, expected] of [
-    [ev("change_request.decided", { published_version_id: "v1" }), true],
-    [ev("change_request.decided", { published_version_id: null }), false],
-    [ev("capacity.workload_request_approved", { before_weeks: {} }), true],
-    [ev("capacity.workload_request_approved", { before_percent: 50 }), false],
-    [ev("capacity.workload_request_returned", { before_weeks: {} }), false],
-  ] as const)
-    equal(isRollbackEligible(event, now), expected)
-})
-
-test("NERE-2781: a rejection without a snapshot never offers rollback", () => {
-  const rejected = {
-    action: "change_request.decided",
-    created_at: "2026-12-15T11:59:00Z",
-    details: { published_version_id: null },
-    rolled_back: false,
+  const profile = {
+    published_version_id: "v1",
+    restorable_claims: [],
+    subject_employee_id: "e1",
   }
-  equal(hasRollbackSnapshot(rejected), false)
-  equal(
-    hasRollbackSnapshot({
-      ...rejected,
-      details: { published_version_id: "v1" },
-    }),
-    true,
-  )
+  const load = { before_weeks: {}, written_weeks: {}, employee_id: "e1" }
+  for (const [event, expected] of [
+    [ev("change_request.decided", profile), true],
+    [ev("change_request.decided", profile, ROLLBACK_WINDOW_MS + 1), false],
+    [
+      ev("change_request.decided", { ...profile, published_version_id: null }),
+      false,
+    ],
+    [ev("change_request.decided", { published_version_id: "v1" }), false],
+    [ev("capacity.workload_request_approved", load), true],
+    [
+      ev("capacity.workload_request_approved", load, ROLLBACK_WINDOW_MS + 1),
+      false,
+    ],
+    [
+      ev("capacity.workload_request_approved", { before_weeks: { w: null } }),
+      false,
+    ],
+    [ev("capacity.workload_request_approved", { before_percent: 50 }), false],
+  ] as const) {
+    equal(isRollbackEligible(event, now), expected)
+    if (expected) equal(hasRollbackSnapshot(event), true)
+  }
 })
 
 const impact = {

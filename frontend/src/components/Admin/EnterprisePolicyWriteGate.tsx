@@ -16,14 +16,14 @@ export const ROLLBACKABLE_POLICY_ACTIONS: ReadonlySet<string> = new Set([
   "collab.settings_updated",
   "update_settings.updated",
 ])
-/** Decision events roll back from a payload key instead of a `before` snapshot. */
-export const ROLLBACKABLE_DECISION_KEYS: Readonly<Record<string, string>> = {
-  "change_request.decided": "published_version_id",
-  "capacity.workload_request_approved": "before_weeks",
-}
+/** Decision events carry their own restore payload instead of a `before` snapshot. */
+export const ROLLBACKABLE_DECISION_ACTIONS: ReadonlySet<string> = new Set([
+  "change_request.decided",
+  "capacity.workload_request_approved",
+])
 export const ROLLBACKABLE_ACTIONS: ReadonlySet<string> = new Set([
   ...ROLLBACKABLE_POLICY_ACTIONS,
-  ...Object.keys(ROLLBACKABLE_DECISION_KEYS),
+  ...ROLLBACKABLE_DECISION_ACTIONS,
 ])
 export const ROLLBACK_WINDOW_MS = 24 * 60 * 60 * 1000
 
@@ -52,15 +52,25 @@ type RollbackEvent = Pick<
   "action" | "created_at" | "details" | "rolled_back"
 >
 
-/** True when the event carries the snapshot its action rolls back from. */
+const isRecord = (value: unknown) =>
+  Boolean(value) && typeof value === "object" && !Array.isArray(value)
+
+/** True only when the event carries every field its server-side restorer reads. */
 export function hasRollbackSnapshot(event: RollbackEvent): boolean {
-  const key = ROLLBACKABLE_DECISION_KEYS[event.action]
-  const snapshot = event.details?.[key ?? "before"]
-  return key
-    ? Boolean(snapshot)
-    : Boolean(snapshot) &&
-        typeof snapshot === "object" &&
-        !Array.isArray(snapshot)
+  const d = event.details ?? {}
+  if (event.action === "change_request.decided")
+    return (
+      Boolean(d.published_version_id) &&
+      Array.isArray(d.restorable_claims) &&
+      Boolean(d.subject_employee_id)
+    )
+  if (event.action === "capacity.workload_request_approved")
+    return (
+      isRecord(d.before_weeks) &&
+      isRecord(d.written_weeks) &&
+      Boolean(d.employee_id)
+    )
+  return isRecord(d.before)
 }
 
 export function isRollbackEligible(

@@ -175,50 +175,100 @@ test("rollback refreshes the mounted capacity settings query", async ({
   expect((await refreshed.json()).enabled).toBe(true)
 })
 
-test("NERE-2781: approved decisions get a 24h rollback entry, rejections do not", async ({
+test("NERE-2781: real approvals revoke within 24h and restore state; a rejection cannot", async ({
   page,
   request,
 }) => {
-  const { open } = await setupProjectManagers(request)
-  const now = new Date().toISOString()
-  const event = (id: string, action: string, details: object) => ({
-    id,
-    created_at: now,
-    actor_type: "user",
-    actor: null,
-    action,
-    target_type: "profile_change_request",
-    target_id: id,
-    target_label: null,
-    details,
+  const { base, adminToken, managerToken, accounts, open } =
+    await setupProjectManagers(request)
+  const as =
+    (token: string) => async (method: string, url: string, data?: object) => {
+      const headers = { Authorization: `Bearer ${token}` }
+      const res = await request.fetch(`${base}${url}`, {
+        method,
+        data,
+        headers,
+      })
+      expect(res.ok(), await res.text()).toBeTruthy()
+      return res.json()
+    }
+  const [admin, owner] = [as(adminToken), as(managerToken)]
+  const subject = accounts.find((row) => row.employee_code === "A")!
+  const decide = async (decision: "approved" | "rejected") => {
+    const draft = await owner("POST", "/me/requests", {
+      items: [
+        {
+          op: "add",
+          capability_key: "delivery",
+          statement: "合成交付陈述",
+          level: "routine",
+          owner_statement: "本人确认的合成依据",
+        },
+      ],
+    })
+    await owner("POST", `/me/requests/${draft.id}/submit`, {
+      revision: draft.revision,
+    })
+    const { revision, items } = await admin("GET", `/reviews/${draft.id}`)
+    await admin("POST", `/reviews/${draft.id}/decisions`, {
+      revision,
+      comment: null,
+      decisions: items.map(({ after }: { after: { id: string } }) => ({
+        item_id: after.id,
+        decision,
+        reason: decision === "rejected" ? "依据不足" : "",
+      })),
+    })
+  }
+  const claimStatus = async () =>
+    (await admin("GET", `/employees/${subject.id}/profile`)).items.find(
+      (item: { capability: { key: string } }) =>
+        item.capability.key === "delivery",
+    ).status
+  const load = async () =>
+    (await owner("GET", "/capacity/workloads/me")).weeks[0]
+  await decide("rejected")
+  await decide("approved")
+  const week = (await load()).week_start
+  await admin("PUT", "/capacity/weeks", {
+    start_week: week,
+    end_week: week,
+    items: [{ employee_id: subject.id, other_percent: 25 }],
   })
-  const data = [
-    event("11111111-1111-4111-8111-111111111111", "change_request.decided", {
-      published_version_id: "22222222-2222-4222-8222-222222222222",
-    }),
-    event("33333333-3333-4333-8333-333333333333", "change_request.decided", {
-      published_version_id: null,
-    }),
-    event(
-      "44444444-4444-4444-8444-444444444444",
-      "capacity.workload_request_approved",
-      { before_weeks: { "2026-12-14": { other_percent: 20 } } },
-    ),
-  ]
-  await page.route(/\/audit-events(\?|$)/, (route) =>
-    route.request().method() === "GET"
-      ? route.fulfill({ json: { data, count: data.length } })
-      : route.fallback(),
-  )
+  const requested = await owner("POST", "/capacity/workloads/me/requests", {
+    requested_percent: 60,
+    reason: "本周配合重点版本发布",
+    start_week: week,
+    end_week: week,
+  })
+  await admin("POST", `/capacity/workload-requests/${requested.id}/decision`, {
+    approve: true,
+  })
+  expect(await claimStatus()).not.toBe("unknown")
+  expect((await load()).other_percent).toBe(60)
+
   await open(page, "admin", "/admin/audit")
   const rows = page.getByRole("row")
-  await rows.filter({ hasText: "同意负荷调整申请" }).first().click()
-  await expect(page.getByTestId("audit-rollback-trigger")).toBeVisible()
+  const section = page.getByTestId("audit-rollback-section")
+  // The rejection (older row) never had a snapshot: no rollback section at all.
+  await rows.filter({ hasText: "审批画像请求" }).nth(1).click()
+  await expect(section).toHaveCount(0)
   await page.keyboard.press("Escape")
-  const decided = rows.filter({ hasText: "审批画像请求" })
-  await decided.nth(0).click()
-  await expect(page.getByTestId("audit-rollback-trigger")).toBeVisible()
-  await page.keyboard.press("Escape")
-  await decided.nth(1).click()
-  await expect(page.getByTestId("audit-rollback-section")).toHaveCount(0)
+  for (const label of ["同意负荷调整申请", "审批画像请求"]) {
+    await rows.filter({ hasText: label }).first().click()
+    await page.getByTestId("audit-rollback-trigger").click()
+    const [response] = await Promise.all([
+      page.waitForResponse(
+        (res) =>
+          /\/audit-events\/[^/]+\/rollback$/.test(res.url()) &&
+          res.request().method() === "POST",
+      ),
+      page.getByTestId("audit-rollback-confirm").click(),
+    ])
+    expect(response.ok(), await response.text()).toBeTruthy()
+    await expect(section.getByRole("status")).toContainText("已撤回此审批决定")
+    await page.keyboard.press("Escape")
+  }
+  expect((await load()).other_percent).toBe(25)
+  expect(await claimStatus()).toBe("unknown")
 })

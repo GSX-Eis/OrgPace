@@ -168,15 +168,13 @@ function ReviewForm({
             </p>
           )}
           <p>
-            {stale
-              ? t("reviews.detail.staleError")
-              : t(
-                  {
-                    self: "reviews.gate.selfBody",
-                    forbidden: "reviews.gate.forbiddenError",
-                    notFound: "reviews.gate.notFoundError",
-                  }[kind],
-                )}
+            {t(
+              {
+                self: "reviews.gate.selfBody",
+                forbidden: "reviews.gate.forbiddenError",
+                notFound: "reviews.gate.notFoundError",
+              }[kind],
+            )}
           </p>
           <Link className="text-primary underline" to="/reviews">
             {t("reviews.detail.backToReviews")}
@@ -458,29 +456,29 @@ function ReviewForm({
                     </p>
                   )}
                   {value && value.decision !== "approved" && (
-                    <>
-                      <label className="block space-y-1 text-xs text-muted-foreground">
-                        <span>{t("reviews.detail.reasonRequired")}</span>
-                        <textarea
-                          aria-label={t("reviews.detail.reasonAria", {
-                            name: after.capability.name,
-                          })}
-                          className="min-h-16 w-full rounded-md border bg-background p-2 text-sm text-foreground"
-                          required
-                          value={value.reason ?? ""}
-                          onChange={(event) =>
-                            setDecisions({
-                              ...decisions,
-                              [after.id]: {
-                                ...value,
-                                reason: event.target.value,
-                              },
-                            })
-                          }
-                        />
-                      </label>
-                      <RejectPrivacyNote />
-                    </>
+                    <label className="block space-y-1 text-xs text-muted-foreground">
+                      <span>{t("reviews.detail.reasonRequired")}</span>
+                      <textarea
+                        aria-label={t("reviews.detail.reasonAria", {
+                          name: after.capability.name,
+                        })}
+                        className="min-h-16 w-full rounded-md border bg-background p-2 text-sm text-foreground"
+                        required
+                        value={value.reason ?? ""}
+                        onChange={(event) =>
+                          setDecisions({
+                            ...decisions,
+                            [after.id]: {
+                              ...value,
+                              reason: event.target.value,
+                            },
+                          })
+                        }
+                      />
+                    </label>
+                  )}
+                  {value && value.decision !== "approved" && (
+                    <RejectPrivacyNote i18nKey="reviews.gate.rejectPrivacyProfile" />
                   )}
                 </fieldset>
               )

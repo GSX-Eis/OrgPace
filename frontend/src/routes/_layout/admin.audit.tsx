@@ -16,7 +16,7 @@ import {
   hasRollbackSnapshot,
   isRollbackEligible,
   ROLLBACKABLE_ACTIONS,
-  ROLLBACKABLE_DECISION_KEYS,
+  ROLLBACKABLE_DECISION_ACTIONS,
 } from "@/components/Admin/EnterprisePolicyWriteGate"
 import { capacityKeys } from "@/components/Capacity/queries"
 import {
@@ -344,11 +344,11 @@ function AuditDetails({
   // Decisions without a snapshot (e.g. a rejection) were never revocable: no section.
   const isPolicyEvent =
     ROLLBACKABLE_ACTIONS.has(event.action) &&
-    (!(event.action in ROLLBACKABLE_DECISION_KEYS) ||
+    (!ROLLBACKABLE_DECISION_ACTIONS.has(event.action) ||
       hasRollbackSnapshot(event))
   const alreadyRolledBack = Boolean(event.rolled_back) || rolledBackLocal
   const canRollback = !alreadyRolledBack && isRollbackEligible(event)
-  const sfx = event.action in ROLLBACKABLE_DECISION_KEYS ? "Decision" : ""
+  const sfx = ROLLBACKABLE_DECISION_ACTIONS.has(event.action) ? "Decision" : ""
   const metadata = {
     [t("audit.page.details.time")]: (
       <time dateTime={event.created_at} className="font-mono tabular-nums">

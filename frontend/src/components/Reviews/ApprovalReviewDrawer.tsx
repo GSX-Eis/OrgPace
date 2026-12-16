@@ -47,6 +47,12 @@ export type ApprovalDrawerProps = {
   children?: ReactNode
 }
 
+/** A redacted object's title can name other people: show the requester project only. */
+export const drawerTitle = (
+  p: Pick<ApprovalDrawerProps, "title" | "redacted" | "requesterProject">,
+  fallback: string,
+) => (p.redacted ? (p.requesterProject ?? fallback) : p.title)
+
 /** Shared 420px review drawer. Opening, scrolling and closing never mutate. */
 export function ApprovalReviewDrawer({
   open,
@@ -54,9 +60,10 @@ export function ApprovalReviewDrawer({
   title,
   ...body
 }: ApprovalDrawerProps) {
+  const { t } = useTranslation()
   return (
     <SideDrawer
-      title={title}
+      title={drawerTitle({ title, ...body }, t("reviews.gate.impactHeading"))}
       open={open}
       onOpenChange={onOpenChange}
       modal
@@ -97,9 +104,18 @@ export function DrawerBody({
     signableGoalId,
   )
   const locked = ownRequest || busy
+  // Redacted objects expose only the requester project, percent and flow state.
+  const shown = !redacted
+  const lockKey = redacted
+    ? "lockRestricted"
+    : lock === "overCap"
+      ? (load?.after ?? 0) > 100
+        ? "lockOverCap"
+        : "lockHardCap"
+      : "lockGoalOwner"
   return (
     <div className="space-y-3">
-      {actingForName && !ownRequest && (
+      {shown && actingForName && !ownRequest && (
         <div
           data-testid="acting-for-banner"
           className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200"
@@ -132,7 +148,7 @@ export function DrawerBody({
         />
       )}
       <ApprovalChain chain={chain} />
-      {children && (
+      {shown && children && (
         <section
           className={sectionBox}
           aria-label={t("reviews.gate.diffHeading")}
@@ -149,9 +165,7 @@ export function DrawerBody({
         />
         {lock && (
           <p role="alert" className="text-xs text-destructive">
-            {t(
-              `reviews.gate.${lock === "overCap" ? "lockOverCap" : "lockGoalOwner"}`,
-            )}
+            {t(`reviews.gate.${lockKey}`)}
           </p>
         )}
         <Button

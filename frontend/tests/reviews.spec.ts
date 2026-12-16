@@ -425,33 +425,42 @@ for (const reviewer of ["manager", "admin", "delegate"]) {
         .click()
     }
     if (reviewer === "manager") {
-      await page.route(
-        `**/reviews/${draft.id}/decisions`,
-        (route) =>
-          route.fulfill({
-            status: 409,
-            json: { detail: "内容已更新，请刷新查看" },
-          }),
-        { times: 1 },
-      )
-      await page.route(
-        `**/api/v1/orgs/${admin.org_id}/reviews/${draft.id}`,
-        (route) =>
-          route.fulfill({ status: 403, json: { detail: "你不是当前审批人" } }),
-        { times: 1 },
-      )
-      await page.getByRole("button", { name: "提交审批" }).click()
-      await page
-        .getByRole("checkbox", { name: "我已核对影响预览，确认批准" })
-        .check()
-      await page.getByRole("button", { name: "确认提交" }).click()
-      await expect(page.getByRole("alert")).toContainText(
-        "内容已更新，请刷新查看",
-      )
-      await expect(decision(1, "批准")).toHaveCount(0)
-      await page.reload()
-      await expect(decision(1, "批准")).toHaveAttribute("aria-pressed", "false")
-      await choose()
+      // A 409 followed by a failed re-read: the latest read decides the copy.
+      for (const [status, copy] of [
+        [403, "你没有审批该申请的权限"],
+        [404, "该申请不存在或已撤回"],
+      ] as const) {
+        await page.route(
+          `**/reviews/${draft.id}/decisions`,
+          (route) =>
+            route.fulfill({
+              status: 409,
+              json: { detail: "内容已更新，请刷新查看" },
+            }),
+          { times: 1 },
+        )
+        await page.route(
+          `**/api/v1/orgs/${admin.org_id}/reviews/${draft.id}`,
+          (route) => route.fulfill({ status, json: { detail: "不可用" } }),
+          { times: 1 },
+        )
+        await page.getByRole("button", { name: "提交审批" }).click()
+        await expect(
+          page.getByRole("button", { name: "确认提交" }),
+        ).toBeDisabled()
+        await page
+          .getByRole("checkbox", { name: "我已核对影响预览，确认批准" })
+          .check()
+        await page.getByRole("button", { name: "确认提交" }).click()
+        await expect(page.getByRole("alert")).toHaveText(new RegExp(`^${copy}`))
+        await expect(decision(1, "批准")).toHaveCount(0)
+        await page.reload()
+        await expect(decision(1, "批准")).toHaveAttribute(
+          "aria-pressed",
+          "false",
+        )
+        await choose()
+      }
     }
     await page.getByRole("button", { name: "提交审批" }).click()
     await expect(
@@ -470,6 +479,7 @@ for (const reviewer of ["manager", "admin", "delegate"]) {
         await listGate
         await route.fulfill({ response })
       })
+    await expect(page.getByRole("button", { name: "确认提交" })).toBeDisabled()
     await page
       .getByRole("checkbox", { name: "我已核对影响预览，确认批准" })
       .check()

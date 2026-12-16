@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import "@/i18n"
-import { DrawerBody } from "./ApprovalReviewDrawer"
+import { DrawerBody, drawerTitle } from "./ApprovalReviewDrawer"
 
 const noop = () => {}
 const render = (props: Record<string, unknown> = {}) =>
@@ -103,4 +103,49 @@ test("NERE-2781: own request and delegation banners", () => {
   const acting = render({ actingForName: "王经理" })
   equal(acting.includes("汇报线自动代理 · 代表 王经理（actingFor）"), true)
   equal(disabled(acting, "drawer-reject-toggle"), false)
+})
+
+test("NERE-2789: redacted drawer shows only the requester project, percent and a generic lock", () => {
+  const props = {
+    title: "李四的负荷申请",
+    redacted: true,
+    requesterProject: "请求方项目",
+    requestedPercent: 30,
+    actingForName: "SecretManager",
+    load: { before: 60, after: 110, exceedsHardCap: true },
+    displaced: [{ goal_id: "g1", goal_owner_approval_missing: true }],
+  }
+  equal(drawerTitle(props, "影响"), "请求方项目")
+  equal(drawerTitle({ ...props, redacted: false }, "影响"), "李四的负荷申请")
+  const html = render({
+    ...props,
+    children: createElement("p", null, "SecretDiff"),
+  })
+  for (const leak of [
+    "SecretManager",
+    "SecretDiff",
+    "批准后负荷将超过",
+    "缺少项目负责人",
+  ])
+    equal(html.includes(leak), false, leak)
+  equal(html.includes("你无权查看的负荷或项目影响"), true)
+  equal(disabled(html, "drawer-approve-btn"), true)
+  equal(render({ ...props, redacted: false }).includes("SecretManager"), true)
+})
+
+test("NERE-2789: a configured cap below 100% is not reported as exceeding 100%", () => {
+  for (const [load, cap, lock] of [
+    [
+      { before: 60, after: 85, exceedsHardCap: true },
+      "企业设定的负荷上限",
+      "超过 100%",
+    ],
+    [{ before: 60, after: 101 }, "超过 100%", "企业设定的负荷上限"],
+  ] as const) {
+    const html = render({ load })
+    equal(disabled(html, "drawer-approve-btn"), true)
+    equal(html.includes('role="alert"'), true)
+    equal(html.includes(cap), true, cap)
+    equal(html.includes(lock), false, lock)
+  }
 })
