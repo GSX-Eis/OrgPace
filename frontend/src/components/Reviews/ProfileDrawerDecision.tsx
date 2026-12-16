@@ -200,11 +200,15 @@ export function ProfileDrawerDecision({
             <h3 className="wrap-anywhere font-semibold">{name}</h3>
             <div className="space-y-1 text-xs">
               <p>
-                {t("reviews.detail.beforeTitle")}：
+                {t("reviews.detail.fieldColon", {
+                  label: t("reviews.detail.beforeTitle"),
+                })}
                 {claim(before, t("reviews.detail.beforeFallback"))}
               </p>
               <p>
-                {t("reviews.detail.afterTitle")}：
+                {t("reviews.detail.fieldColon", {
+                  label: t("reviews.detail.afterTitle"),
+                })}
                 {claim(
                   after.after,
                   t(
