@@ -474,6 +474,7 @@ test("capacity settings, forecast policies, team workload, my workload, legacy t
   await expectEnglishCopy(approvalsRegion)
   await approvalsRegion.getByText("Review", { exact: true }).click()
   await expectEnglishCopy(approvalsRegion)
+  await approvalsRegion.getByTestId("approve-confirm-check").check()
   await approvalsRegion
     .getByRole("button", { name: "Approve", exact: true })
     .click()
