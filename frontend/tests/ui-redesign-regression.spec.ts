@@ -909,7 +909,7 @@ for (const viewport of [desktop, tablet]) {
         "合成低风险甲（合成研发部）：合成交付：",
       )
       await expect(bar.getByRole("listitem").nth(1)).toContainText(
-        `${actingBanner} · 记入审计日志`,
+        `${actingBanner}· 记入审计日志`,
       )
       await expect(bar).toContainText("24 小时内可在审计日志一键撤回")
       const approve = page.getByTestId("batch-submit")
@@ -957,7 +957,7 @@ for (const viewport of [desktop, tablet]) {
       await page.getByTestId("batch-select-profile:p-safe-2").check()
       await expect(
         page.getByTestId("safe-batch-bar").getByRole("listitem"),
-      ).toContainText(`${actingBanner} · 记入审计日志`)
+      ).toContainText(`${actingBanner}· 记入审计日志`)
 
       await queueRow(page, "profile", "p-safe-2")
         .getByRole("button")
