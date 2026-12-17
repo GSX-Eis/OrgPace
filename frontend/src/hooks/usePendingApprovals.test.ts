@@ -291,6 +291,33 @@ test("NERE-2805: /reviews renders the 4 cards, 6 columns, locks high-risk batch 
     queries.profile = [query(true, false)]
     search = { type: "profile" }
     equal(page().includes(row("profile", "safe")), true)
+
+    // NERE-2821 CB-6: a pick that lost eligibility is dropped, and never comes back after a refresh.
+    const React = await import("react")
+    let slot = 0, state = []
+    mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (key) => key }) }))
+    mock.module("@tanstack/react-query", () => ({ useQueryClient: () => ({}) }))
+    mock.module("react", () => ({ ...React, useState(init) {
+      const i = slot++
+      if (!(i in state)) state[i] = typeof init === "function" ? init() : init
+      return [state[i], (next) => { state[i] = typeof next === "function" ? next(state[i]) : next }]
+    } }))
+    const { sharesBatchEmployee } = await import("./src/components/Reviews/approvalRows.ts")
+    const refresh = (eligible) => rows.splice(0, rows.length, ...buildApprovalRows({ profiles:
+      ["a", "b"].map((id) => profile(id, { subject_employee_id: "E", safe_batch_eligible: id === "b" || eligible })),
+    }))
+    search = {}
+    const renderQueue = () => { slot = 0; return Route.options.component().props.children }
+    const toggle = (id) => {
+      const { props } = renderQueue()[3]
+      const row = props.rows.find((r) => r.id === id)
+      if (!row.safeBatchEligible || sharesBatchEmployee(row, props.rows, props.selected)) throw Error("Cannot pick " + id)
+      props.onToggle(row.key)
+    }
+    refresh(true); toggle("a")
+    refresh(false); renderQueue(); toggle("b")
+    refresh(true)
+    deepEqual(renderQueue()[4].props.rows.map((r) => r.id), ["b"])
   `
   const result = spawnSync(process.execPath, ["-e", script], {
     cwd: frontendDir,
