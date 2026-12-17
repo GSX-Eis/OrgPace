@@ -50,15 +50,16 @@ function ReviewsPage() {
   const [openKey, setOpenKey] = useState<string | null>(null)
   const [now] = useState(() => Date.now())
   if (!org) return <OrgState />
-  // One validated selection feeds the ticks, the same-employee lock and the batch list.
-  // A pick that lost eligibility is dropped for good, so it cannot return after a refresh.
+  const visible = queue.rows.filter((r) => matchesBucket(r, type))
+  // One validated selection feeds the ticks, the same-employee lock, the 50-item limit
+  // and the batch list. A pick that lost eligibility or left the current filter is dropped
+  // for good, so a hidden pick can neither block the limit nor return after a refresh.
   const picked = new Set(
-    queue.rows
+    visible
       .filter((r) => r.safeBatchEligible && selected.has(r.key))
       .map((r) => r.key),
   )
   if (picked.size !== selected.size) setSelected(picked)
-  const visible = queue.rows.filter((r) => matchesBucket(r, type))
   const batch = visible.filter((r) => picked.has(r.key))
   const relevant = SOURCES[type].flatMap((kind) => queue.queries[kind])
   const loading = relevant.some((q) => q.isPending)
