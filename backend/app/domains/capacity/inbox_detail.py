@@ -3,6 +3,8 @@
 from uuid import UUID
 
 from sqlalchemy import ColumnElement
+from sqlalchemy import select as select_columns
+from sqlalchemy.orm import aliased
 from sqlmodel import Session, col, select
 
 from app.authz.policies import can_view_employee
@@ -79,6 +81,18 @@ class CapacityInboxProvider:
             )
         ).one_or_none()
         return link.workload_request_id if link else None
+
+    def pending_workload(self) -> ColumnElement[bool]:
+        link, req = aliased(CapacityInboxLink), aliased(CapacityWorkloadRequest)
+        return col(InboxItem.id).in_(
+            select_columns(col(link.inbox_item_id))
+            .join(
+                req,
+                (col(req.org_id) == col(link.org_id))
+                & (col(req.id) == col(link.workload_request_id)),
+            )
+            .where(col(req.status) == CapacityRequestStatus.PENDING)
+        )
 
     def workload_detail(
         self, principal: Principal, session: Session, workload_request_id: UUID

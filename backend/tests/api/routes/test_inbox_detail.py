@@ -328,6 +328,92 @@ def test_capacity_workload_inbox_details(
     )
 
 
+@pytest.mark.parametrize("approve", [True, False], ids=["approved", "returned"])
+def test_workload_todo_is_linked_then_closed_nere2806(
+    capacity_demo: tuple, db: Session, client: TestClient, approve: bool
+) -> None:
+    url, employees, auth = capacity_demo
+    e02 = employees["E02"]
+    mgr_user_id = db.exec(
+        select(OrgMembership.user_id).where(
+            OrgMembership.org_id == e02.org_id,
+            OrgMembership.employee_id == employees["E01"].id,
+        )
+    ).one()
+    monday = this_week(db, e02.org_id)
+    db.add(
+        CapacitySetting(org_id=e02.org_id, enabled=True, updated_by_user_id=mgr_user_id)
+    )
+    db.add(
+        CapacityWeek(
+            org_id=e02.org_id,
+            employee_id=e02.id,
+            week_start=monday,
+            other_percent=30,
+            confirmed_by_user_id=mgr_user_id,
+        )
+    )
+    db.commit()
+    created = client.post(
+        f"{url}/capacity/workloads/me/requests",
+        headers=auth["employee"],
+        json={
+            "requested_percent": 65,
+            "reason": "支撑临时专项评审",
+            "start_week": monday.isoformat(),
+            "end_week": monday.isoformat(),
+        },
+    )
+    assert created.status_code == 200, created.text
+    wl_id = created.json()["id"]
+
+    def todos() -> list[dict]:
+        got = client.get(
+            f"{url}/me/inbox", headers=auth["manager"], params={"pending_only": True}
+        ).json()["data"]
+        return [r for r in got if r["target_type"] == "reviews_workload"]
+
+    (todo,) = todos()
+    assert todo["workload_request_id"] == wl_id and todo["done_at"] is None
+    detail = client.get(f"{url}/me/inbox/{todo['id']}", headers=auth["manager"]).json()
+    assert detail["workload_request"]["request_id"] == wl_id
+    assert detail["workload_request"]["status"] == "pending"
+
+    # A pre-upgrade reminder has no link: it must never join the pending track.
+    legacy = InboxItem(
+        org_id=e02.org_id,
+        recipient_user_id=mgr_user_id,
+        kind=InboxKind.CAPACITY,
+        target_type=InboxTargetType.REVIEWS_WORKLOAD,
+        message=f"有负荷调整申请等你审批（周次 {monday} 至 {monday}）。",
+    )
+    db.add(legacy)
+    db.commit()
+    assert [r["id"] for r in todos()] == [todo["id"]]
+    decided = client.post(
+        f"{url}/capacity/workload-requests/{wl_id}/decision",
+        headers=auth["manager"],
+        json={"approve": approve, "note": "专项期调整"},
+    )
+    assert decided.status_code == 200, decided.text
+    assert todos() == []
+    # ...yet it stays an open action, so notification-only bulk reads skip it.
+    notices = client.get(
+        f"{url}/me/inbox", headers=auth["manager"], params={"notifications_only": True}
+    ).json()["data"]
+    assert str(legacy.id) not in {r["id"] for r in notices}
+    db.expire_all()
+    closed = db.get(InboxItem, UUID(todo["id"]))
+    assert closed is not None and closed.done_at is not None and closed.read_at
+    # The employee's result notice stays a plain notification, not a closed to-do.
+    result = [
+        r
+        for r in client.get(f"{url}/me/inbox", headers=auth["employee"]).json()["data"]
+        if r["workload_request_id"] == wl_id
+    ]
+    assert result and all(r["done_at"] is None for r in result)
+
+
 def test_d060_inbox_detail_revoked_permissions_and_isolation(
     db: Session, client: TestClient
 ) -> None:

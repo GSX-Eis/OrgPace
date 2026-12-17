@@ -73,6 +73,10 @@ class InboxCapacityProvider(Protocol):
         self, principal: Principal, session: Session, workload_request_id: UUID
     ) -> InboxWorkloadRequestDetail | None: ...
 
+    def pending_workload(self) -> ColumnElement[bool]:
+        """Match items linked to a workload request that is still pending."""
+        ...
+
 
 class ItemAddedHook(Protocol):
     def __call__(
@@ -199,12 +203,37 @@ def _pending_item() -> ColumnElement[bool]:
                 col(InboxItem.kind) == InboxKind.CAPACITY,
                 col(InboxItem.target_type) == InboxTargetType.COLLAB_PATCH,
             ),
+            # Unlinked legacy reminders stay in _open_action(): they cannot be closed.
+            and_(
+                col(InboxItem.kind) == InboxKind.CAPACITY,
+                col(InboxItem.target_type) == InboxTargetType.REVIEWS_WORKLOAD,
+                _not_archived_extension(),
+                _capacity_provider.pending_workload()
+                if _capacity_provider is not None
+                else false(),
+            ),
         ),
     )
 
 
+def _not_archived_extension() -> ColumnElement[bool]:
+    """SQL twin of _is_archived_extension_notice (either language column)."""
+    archived = or_(
+        *(
+            col(InboxItem.message).startswith(x, autoescape=True)
+            for x in _ARCHIVED_EXTENSION_MESSAGE_PREFIXES
+        ),
+        *(
+            col(InboxItem.message_en).startswith(x, autoescape=True)
+            for x in _ARCHIVED_EXTENSION_EN_PREFIXES
+        ),
+    )
+    # message_en may be NULL, which would turn the whole NOT into NULL.
+    return not_(func.coalesce(archived, false()))
+
+
 def _open_action() -> ColumnElement[bool]:
-    """Pending work plus workload approvals (structured or legacy), which have no done_at."""
+    """Pending work plus every open workload approval, linked or legacy."""
     legacy = next(
         p for p, t in _LEGACY_CAPACITY_PREFIXES if t == InboxTargetType.REVIEWS_WORKLOAD
     )
@@ -213,7 +242,10 @@ def _open_action() -> ColumnElement[bool]:
         and_(
             col(InboxItem.done_at).is_(None),
             or_(
-                col(InboxItem.target_type) == InboxTargetType.REVIEWS_WORKLOAD,
+                and_(
+                    col(InboxItem.target_type) == InboxTargetType.REVIEWS_WORKLOAD,
+                    _not_archived_extension(),
+                ),
                 and_(
                     col(InboxItem.kind) == InboxKind.CAPACITY,
                     col(InboxItem.target_type).is_(None),
@@ -469,10 +501,16 @@ def my_inbox(
     pending_only: bool = False,
     unread_only: bool = False,
     kind: InboxKind | None = None,
+    notifications_only: bool = False,
 ) -> InboxList:
     scope = _recipient_scope(principal)
     matches = _inbox_filter(
-        InboxReadAllInput(pending_only=pending_only, unread_only=unread_only, kind=kind)
+        InboxReadAllInput(
+            pending_only=pending_only,
+            unread_only=unread_only,
+            kind=kind,
+            notifications_only=notifications_only,
+        )
     )
     rows = (
         _capacity_provider.fetch_rows(session, scope, matches, skip, limit)

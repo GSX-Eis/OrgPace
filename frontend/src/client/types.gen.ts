@@ -17500,6 +17500,10 @@ export type employeeRequestsReadInboxData = {
      * Kind
      */
     kind?: InboxKind | null
+    /**
+     * Notifications Only
+     */
+    notifications_only?: boolean
   }
   url: "/api/v1/orgs/{org_id}/me/inbox"
 }
