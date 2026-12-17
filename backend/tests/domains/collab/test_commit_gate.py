@@ -407,7 +407,8 @@ def test_nere2819_delegate_approval_audits_acting_for(
     env.week(es, 10, um_hi)
     g, w = env.gw(um_hi)
     pr = _pp(pp, tx_db, g.id, _p(es, w.id, 20))
-    _q(tx_db, cap.CapacitySetting, org_id=env.oid)[0].enabled = True
+    setting = _q(tx_db, cap.CapacitySetting, org_id=env.oid)[0]
+    setting.enabled, setting.visibility_mode = True, cap.VisibilityMode.OPEN
     hi_name = _q(tx_db, om.Employee, id=em_hi)[0].display_name
 
     def badge(viewer: Principal, patch_id: UUID) -> str | None:
