@@ -39,12 +39,15 @@ export function SafeBatchBar({
   orgId,
   rows,
   excluded,
+  isOrgAdmin,
   onDone,
 }: {
   orgId: string
   rows: ApprovalRow[]
   /** High-risk items of the current queue that cannot be batched. */
   excluded: number
+  /** Only an org admin can revoke in the audit log; other approvers must ask one. */
+  isOrgAdmin: boolean
   onDone: () => void
 }) {
   const { t } = useTranslation()
@@ -114,7 +117,12 @@ export function SafeBatchBar({
           disabled={submit.isPending}
           onChange={(e) => setStored({ key: listKey, on: e.target.checked })}
         />
-        {t("reviews.workbench.batch.confirm", { count: rows.length })}
+        {t(
+          isOrgAdmin
+            ? "reviews.workbench.batch.confirmAdmin"
+            : "reviews.workbench.batch.confirmRequest",
+          { count: rows.length },
+        )}
       </label>
       <SetupError error={submit.error} />
       <div className="flex justify-end">

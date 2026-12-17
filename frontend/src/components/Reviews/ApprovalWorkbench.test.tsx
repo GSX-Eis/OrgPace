@@ -91,12 +91,23 @@ const mixed = () =>
       profile("feedback", { has_employee_feedback: true }),
     ],
     workloads: [
-      { id: "w85", status: "pending", requested_percent: 85 },
-      { id: "w105", status: "pending", requested_percent: 105 },
+      {
+        id: "w85",
+        status: "pending",
+        requested_percent: 85,
+        projected_max_total_percent: 85,
+      },
+      {
+        id: "w105",
+        status: "pending",
+        requested_percent: 105,
+        projected_max_total_percent: 105,
+      },
     ] as never,
     patches: [
       patch("loan", {
         visibility_mode: "department_scoped",
+        has_redacted_cross_department: true,
         proposed_by_name: "SecretProposer",
       }),
       patch("crit", {
@@ -146,6 +157,101 @@ test("NERE-2804: cross-department rows show the requester project only and never
   equal(html.includes("SecretProposer"), false)
   equal(html.includes("Mobile Release"), true)
   equal(html.includes("其他部门员工与审批细节已隐藏"), true)
+})
+
+const critical = (extra: Partial<PatchOut>) =>
+  patch("crit", {
+    displaced_projects: [
+      { goal_id: "g", project_name: "Core Billing", is_critical_path: true },
+    ],
+    ...extra,
+  })
+
+// NERE-2821 CB-2: the org-default department_scoped mode alone must not hide what the viewer may see.
+test("NERE-2821: only a really redacted cross-department row is masked, not every department_scoped one", async () => {
+  const visible = await table(
+    buildApprovalRows({
+      patches: [
+        critical({
+          visibility_mode: "department_scoped",
+          has_redacted_cross_department: false,
+          proposed_by_name: "Visible Proposer",
+        }),
+      ],
+    }),
+  )
+  equal(visible.includes("受挤占：Core Billing"), true)
+  equal(visible.includes("Visible Proposer"), true)
+  equal(visible.includes("其他部门员工与审批细节已隐藏"), false)
+  const masked = await table(
+    buildApprovalRows({
+      patches: [
+        critical({
+          visibility_mode: "department_scoped",
+          has_redacted_cross_department: true,
+          proposed_by_name: "Visible Proposer",
+        }),
+      ],
+    }),
+  )
+  equal(masked.includes("受挤占：Core Billing"), false)
+  equal(masked.includes("Visible Proposer"), false)
+  equal(masked.includes("其他部门员工与审批细节已隐藏"), true)
+})
+
+test("NERE-2821: a second row of a ticked employee is locked with the reason, the others stay tickable", async () => {
+  const rows = buildApprovalRows({
+    profiles: [
+      profile("a1", { subject_employee_id: "emp-a" }),
+      profile("a2", { subject_employee_id: "emp-a" }),
+      profile("b1", { subject_employee_id: "emp-b" }),
+    ],
+  })
+  const html = await render(
+    createElement(ApprovalQueueTable, {
+      rows,
+      selected: new Set(["profile:a1"]),
+      now: NOW,
+      onToggle: noop,
+      onOpen: noop,
+    }),
+  )
+  const state = Object.fromEntries(
+    checkboxes(html).map((b) => [
+      /batch-select-profile:(\w+)/.exec(b)?.[1],
+      b.includes('disabled=""'),
+    ]),
+  )
+  deepEqual(state, { a1: false, a2: true, b1: false })
+  equal(
+    html.split("同一员工每次安全批量仅限 1 项，保障 24 小时可撤回").length - 1,
+    2, // tooltip on the locked checkbox + the visible note, for a2 only
+  )
+  equal(html.includes('data-testid="same-employee-note"'), true)
+})
+
+test("NERE-2821: over 100% rows read as read-only and an unverified row has its own label", async () => {
+  const html = await table(
+    buildApprovalRows({
+      workloads: [
+        {
+          id: "x",
+          status: "pending",
+          requested_percent: 40,
+          projected_max_total_percent: 115,
+        },
+        {
+          id: "y",
+          status: "pending",
+          requested_percent: 40,
+          projected_max_total_percent: null,
+        },
+      ] as never,
+    }),
+  )
+  equal(html.includes("&gt;100% 禁区 · 禁批量"), true)
+  equal(html.includes("缺平台负荷基准 · 待核验"), true)
+  equal(html.split("查看只读").length - 1, 1)
 })
 
 test("NERE-2804: own appeal is locked, read-only and shows the employee and capability", async () => {
@@ -274,6 +380,9 @@ test("NERE-2804: clicking a high-risk row opens it once and never touches the ba
       onOpen: (key) => opened.push(key), onToggle: (key) => toggled.push(key) })
     const entry = table.props.children.props.children.at(-1).props.children[0]
     const row = entry.type(entry.props)
+    const box = row.props.children[0].props.children
+    // A disabled input would swallow the click; the pass-through class lets the cell open the drawer.
+    deepEqual([box.props.disabled, box.props.className.includes("pointer-events-none")], [true, true])
     row.props.onClick({ target: { closest: () => null } })
     row.props.onClick({ target: { closest: () => ({}) } })
     deepEqual([opened, toggled], [["workload:rush"], []])

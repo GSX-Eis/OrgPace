@@ -567,6 +567,8 @@ const workloadRow = (
   decided_for_user_id: null,
   decision_note: null,
   decided_at: null,
+  projected_max_total_percent: percent,
+  has_platform_baseline: true,
 })
 const patchRow = (
   id: string,
@@ -883,6 +885,12 @@ for (const viewport of [desktop, tablet]) {
       await expectNoOverflow(page)
 
       const drawer = page.getByRole("dialog")
+
+      // NERE-2821: a click on a disabled high-risk checkbox ticks nothing and opens the drawer.
+      await pick("workload:w-elastic").click({ force: true })
+      await expect420Drawer(page, drawer)
+      await expect(page.getByTestId("safe-batch-bar")).toHaveCount(0)
+      await closeDrawer(page, drawer)
 
       // Feedback row: drawer shows the feedback, a blank reason never submits.
       await queueRow(page, "profile", "p-feedback")

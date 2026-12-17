@@ -49,10 +49,16 @@ function ReviewsPage() {
   const [openKey, setOpenKey] = useState<string | null>(null)
   const [now] = useState(() => Date.now())
   if (!org) return <OrgState />
-  const visible = queue.rows.filter((r) => matchesBucket(r, type))
-  const batch = visible.filter(
-    (r) => r.safeBatchEligible && selected.has(r.key),
+  // One validated selection feeds the ticks, the same-employee lock and the batch list.
+  // A pick that lost eligibility is dropped for good, so it cannot return after a refresh.
+  const picked = new Set(
+    queue.rows
+      .filter((r) => r.safeBatchEligible && selected.has(r.key))
+      .map((r) => r.key),
   )
+  if (picked.size !== selected.size) setSelected(picked)
+  const visible = queue.rows.filter((r) => matchesBucket(r, type))
+  const batch = visible.filter((r) => picked.has(r.key))
   const relevant = SOURCES[type].flatMap((kind) => queue.queries[kind])
   const loading = relevant.some((q) => q.isPending)
   const failed = relevant.some((q) => q.isError)
@@ -95,7 +101,7 @@ function ReviewsPage() {
         (visible.length > 0 || !failed) && (
           <ApprovalQueueTable
             rows={visible}
-            selected={selected}
+            selected={picked}
             now={now}
             onToggle={toggle}
             onOpen={setOpenKey}
@@ -106,6 +112,7 @@ function ReviewsPage() {
         orgId={org.id}
         rows={batch}
         excluded={visible.filter((r) => !r.safeBatchEligible).length}
+        isOrgAdmin={roles.includes("org_admin")}
         onDone={() => setSelected(new Set())}
       />
       <ApprovalRowDrawer
