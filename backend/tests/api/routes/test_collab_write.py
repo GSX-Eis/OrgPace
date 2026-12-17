@@ -2318,6 +2318,7 @@ def test_cb6_reuse_commitment_id_and_bilingual_adjust(
             70,
             False,
         )
+        assert [i["is_shift"] for i in d["items"]] == [False]
         res = client.post(
             f"/api/v1/orgs/{env.oid}/collab/patches/{pid}/adjust-request",
             json={"message": "Need shift", "suggested_days_per_week": 1.5},
@@ -2361,7 +2362,7 @@ def test_cb5_shift_work_window_invitation_details(
             "打通联调",
             2.0,
         )
-        assert it["is_own"] is True
+        assert it["is_own"] is True and it["is_shift"] is True
 
 
 def test_nere2796_invitation_items_flag_only_the_viewers_own_commitments(

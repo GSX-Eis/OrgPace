@@ -223,6 +223,14 @@ withItems([pr(40, true)], [unconfirmedWeek()]); invData = { ...invData, allow_el
 setSelf("20"); equal(byId(renderCard(), "approve-confirm-check").props.disabled, false); tick(); equal(off(), false);
 setSelf("25"); tick(); equal(off(), true);
 settingsFails = false;
+// NERE-2824: a same-week reschedule only moves the 40% already in the week's known load; it is not stacked again, while an upsert still is.
+const moved = { previous_window_start: "2026-12-21", previous_window_end: "2026-12-25", window_start: "2026-12-22", window_end: "2026-12-26" };
+withItems([pr(40, true, moved)], [unconfirmedWeek({ self_report_base_percent: 40 })]); invData = { ...invData, allow_elastic: false, workload_unknown: true };
+setSelf("0"); tick(); equal(off(), false, "same-week reschedule stays at 40%");
+for (const [self, disabled] of [["20", false], ["21", true]]) {
+  withItems([pr(40, true, { ...moved, is_shift: false })], [unconfirmedWeek({ self_report_base_percent: 0 })]); invData = { ...invData, allow_elastic: false, workload_unknown: true };
+  setSelf(self); tick(); equal(off(), disabled, "upsert with a window change " + self);
+}
 // Gate 1 round 3: a tick given at 70% never comes back when the organization cap returns from 60% to 70%.
 withItems([pr(40, true)]); invData = { ...invData, allow_elastic: false, workload_unknown: true };
 capSetting = 70; setSelf("25"); tick(); equal(off(), false);

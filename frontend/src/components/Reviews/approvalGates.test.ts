@@ -380,3 +380,27 @@ test("NERE-2824: the known load of an unconfirmed week stacks like the write gat
   equal(needsDefaultCap([own], [{ ...week, employee_id: "e-b" }], "me"), true)
   equal(needsDefaultCap([{ ...own, is_own: false }], [], "me"), false)
 })
+
+test("NERE-2824: a pure shift adds no self-reported stack, an upsert does", () => {
+  const item = {
+    is_own: true,
+    allocation_percent: 40,
+    window_start: "2026-12-22",
+    previous_window_start: "2026-12-21",
+  }
+  const week = {
+    week_start: "2026-12-21",
+    employee_id: "me",
+    before_percent: null,
+    after_percent: null,
+    regular_cap: 60,
+    elastic_cap: 60,
+    self_report_base_percent: 40,
+  }
+  const lock = (it: object) =>
+    approveHardLock(invitationWeeks([it], [week], 0, "me", false, 70))
+  equal(lock(item), null)
+  equal(lock({ ...item, is_shift: true }), null)
+  equal(lock({ ...item, is_shift: false }), "overCap")
+  equal(needsDefaultCap([item], [], "me"), false)
+})

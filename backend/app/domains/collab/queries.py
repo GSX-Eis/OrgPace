@@ -7094,6 +7094,7 @@ def get_inbox_patch_invitation(
                 subject_employee_name=subj_x,
                 person_redacted=False,
                 is_own=is_own,
+                is_shift=not row.get("from_upsert"),
             )
         )
         if is_own:

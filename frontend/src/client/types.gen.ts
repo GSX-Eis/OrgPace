@@ -5519,6 +5519,10 @@ export type InboxCollabInvitationItem = {
    * Is Own
    */
   is_own?: boolean
+  /**
+   * Is Shift
+   */
+  is_shift?: boolean
 }
 
 /**

@@ -98,6 +98,9 @@ class InboxCollabInvitationItem(SQLModel):
     person_redacted: bool = False
     # True only for the viewer's own commitment; never carries another employee id.
     is_own: bool = False
+    # True for a commitment the patch only moves (shift); the write gate counts only
+    # upserted commitments against the self-reported load.
+    is_shift: bool = False
 
 
 class InboxCollabInvitationDetail(SQLModel):

@@ -105,7 +105,9 @@ type InvitedItem = {
   window_end?: string | null
   stage_start?: string | null
   stage_end?: string | null
+  previous_window_start?: string | null
   is_own?: boolean
+  is_shift?: boolean
   person_redacted?: boolean
 }
 
@@ -113,12 +115,19 @@ const isOwnWeekRow = (r: WeekRow, selfEmployeeId?: string | null) =>
   !r.is_redacted &&
   (selfEmployeeId ? r.employee_id === selfEmployeeId : r.employee_id == null)
 
-/** The viewer's own invited share per week: only server-flagged `is_own` rows count. */
+/**
+ * The viewer's own invited share per week: only server-flagged `is_own` rows
+ * count, and a pure shift of an existing commitment does not (it adds no load of
+ * its own: the week's known load already holds it, like the write gate that only
+ * counts upserted commitments). A row without the flag counts as a shift when it
+ * names a previous window.
+ */
 function ownInvitedByWeek(items: ReadonlyArray<InvitedItem>) {
   const invited = new Map<string, number>()
   for (const it of items) {
     const start = it.window_start ?? it.stage_start
-    if (!it.is_own || it.person_redacted || !start) continue
+    const shift = it.is_shift ?? Boolean(it.previous_window_start)
+    if (!it.is_own || it.person_redacted || shift || !start) continue
     for (const w of weeksBetween(start, it.window_end ?? it.stage_end ?? start))
       invited.set(w, (invited.get(w) ?? 0) + (it.allocation_percent ?? 0))
   }
