@@ -13,13 +13,15 @@ const script = `import { mock } from "bun:test"; import { equal } from "node:ass
 const [R, RQ, CL, AD] = await Promise.all(["react", "@tanstack/react-query", "./src/client/index.ts", "./src/components/Reviews/ApprovalReviewDrawer.tsx"].map((p) => import(p)));
 const i18n = (await import("./src/i18n/index.ts")).default, RI = await import("react-i18next");
 mock.module("react-i18next", () => ({ ...RI, useTranslation: () => ({ t: (k, p) => i18n.t(k, p), i18n }) }));
-let q = { isPending: true, isError: false, data: undefined }, lastDrawerProps, rejecting = false, persist = false, si = 0; const st = []; const mutations = [], decides = [];
+let q = { isPending: true, isError: false, data: undefined }, lastDrawerProps, rejecting = false, persist = false, si = 0; const st = []; const mutations = [], decides = [], queries = [], reviewCalls = []; let refetches = 0, pendingMutation = false, runInvalidation = async () => {};
 mock.module("react", () => ({ ...R, useState: (init) => { const v = typeof init === "function" ? init() : init; if (persist) { const i = si++; if (!(i in st)) st[i] = v; return [st[i], (n) => { st[i] = typeof n === "function" ? n(st[i]) : n; }]; } return [v && typeof v === "object" && "confirmed" in v ? { ...v, confirmed: true, rejecting } : v, () => {}]; } }));
-mock.module("@tanstack/react-query", () => ({ ...RQ, useQuery: () => q, useQueryClient: () => ({ invalidateQueries: async () => {} }), useMutation: (o) => { const m = { opts: o, isPending: false, error: null, mutate: () => {} }; mutations.push(m); return m; } }));
+mock.module("@tanstack/react-query", () => ({ ...RQ, useQuery: (o) => (queries.push(o), q), useQueryClient: () => ({ invalidateQueries: (...a) => runInvalidation(...a) }), useMutation: (o) => { const m = { opts: o, isPending: pendingMutation, error: null, calls: [], mutate: (v) => { m.calls.push(v); } }; mutations.push(m); return m; } }));
 mock.module("@tanstack/react-router", () => ({ Link: (p) => createElement("a", { href: p.to.replace("$requestId", p.params?.requestId ?? ""), className: p.className }, p.children) }));
-mock.module("@/client", () => ({ ...CL, CollabService: { ...CL.CollabService, decideCollabPatch: async (r) => (decides.push(r), { data: {} }) } }));
+mock.module("@/client", () => ({ ...CL, ReviewsService: { getReview: async (r) => (reviewCalls.push(["get", r]), { data: { id: "r9" } }), decide: async (r) => (reviewCalls.push(["decide", r]), { data: {} }) }, CollabService: { ...CL.CollabService, decideCollabPatch: async (r) => (decides.push(r), { data: {} }) } }));
 mock.module("@/components/Reviews/ApprovalReviewDrawer", () => ({ ...AD, ApprovalReviewDrawer: ({ open, onOpenChange, title, ...body }) => (lastDrawerProps = body, createElement("div", null, createElement("h2", { "data-testid": "title" }, AD.drawerTitle({ title, ...body }, "FALLBACK")), createElement(AD.DrawerBody, body))) }));
 const { ApprovalRowDrawer, collabHardImpacts } = await import("./src/components/Reviews/ApprovalRowDrawer.tsx");
+const { ProfileDrawerDecision } = await import("./src/components/Reviews/ProfileDrawerDecision.tsx");
+const { AxiosError } = await import("axios");
 const base = { actingForName: null, safeBatchEligible: false, decidable: true, isOwnAppeal: false, selfConsent: false, createdAt: "2026-12-01T00:00:00Z" };
 const html = (row) => { mutations.length = 0; si = 0; return renderToStaticMarkup(createElement(ApprovalRowDrawer, { row, orgId: "o1", revocable: "admin", onDecided() {}, onClose() {} })); };
 const approveOff = (h) => /<button[^>]*data-testid="drawer-approve-btn"[^>]*>/.exec(h)?.[0].includes('disabled=""');
@@ -138,15 +140,92 @@ rejecting = true; const note = (o) => html(collab({ visibility_mode: "full", ...
 equal(note({ patch_group_id: "g1" }).includes("其他人只会看到方案未达成"), true);
 equal(note({}).includes("其他人只会看到方案未达成"), false); equal(note({}).includes("计划及提议相关方可见"), true); rejecting = false;
 
-// Profile rows are only summarised; the item-by-item review stays on the detail page.
+// NERE-2807: profile rows are decided item by item inside the drawer.
 const summary = { id: "r9", subject_employee_id: "e2", employee_name: "周宁", department_name: null, submitted_at: null, submitted_via: null, client_name: null, owner_reviewed: true, item_count: 2, can_decide: true, revision: 1, acting_for_name: "王总", has_employee_feedback: true, capability_preview: ["数据建模：L1 → L2"], batch_block_reasons: ["含审批前员工反馈，需逐条审阅"] };
-h = html({ ...base, kind: "profile", key: "profile:r9", id: "r9", risk: "feedback", actingForName: "王总", source: summary });
-equal(h.includes("数据建模：L1 → L2"), true); equal(h.includes("含审批前员工反馈，需逐条审阅"), true); equal(h.includes("王总"), true);
+const profile = (o = {}) => ({ ...base, kind: "profile", key: "profile:r9", id: "r9", risk: "feedback", actingForName: "王总", source: summary, ...o });
+const item = (id, name, o = {}, after = {}) => ({ before: null, after: { id, op: "upsert", capability: { name, level_rubric: null }, after: { level: "L2", assessment_status: "confirmed", statement: name + "陈述" }, objection: null, owner_statement: null, decision: null, ...after }, evidence: [], jira_only: false, approvable: true, approval_blocked_reason: null, ...o });
+const loaded = (items, o = {}) => ({ isPending: false, isError: false, isFetching: false, refetch: () => { refetches++; }, data: { id: "r9", revision: 7, items }, ...o });
+const failed = (status, headers = {}) => ({ isPending: false, isError: true, isFetching: false, refetch: () => { refetches++; }, error: new AxiosError("x", "ERR", {}, {}, { status, headers, data: {}, statusText: "", config: {} }) });
+const SUBMIT = 'data-testid="profile-decision-submit"', FORM = 'data-testid="profile-drawer-decision"';
+const nothingWritable = (h) => { for (const id of [SUBMIT, "drawer-approve-btn", "drawer-reject-toggle", "approve-confirm-check", "item-approved", "item-rejected"]) equal(h.includes(id), false, id); };
+const i1 = item("i1", "数据建模", {}, { objection: "我已有两年经验", owner_statement: "做过三个项目" });
+const i2 = item("i2", "系统设计");
+const blocked = item("i3", "云架构", { approvable: false, approval_blocked_reason: "仅 Jira 来源" });
+queries.length = 0; q = loaded([i1, blocked]); h = html(profile());
+equal(h.includes(FORM), true); equal(h.includes("数据建模") && h.includes("云架构"), true);
+equal(h.includes("我已有两年经验") && h.includes("做过三个项目") && h.includes("不能批准：仅 Jira 来源"), true);
+equal(h.includes("数据建模：L1 → L2") && h.includes("含审批前员工反馈，需逐条审阅") && h.includes("王总"), true);
 equal(/<a href="\\/reviews\\/r9"[^>]*>查看并审批<\\/a>/.test(h), true);
-for (const id of ["drawer-approve-btn", "drawer-reject-toggle"]) equal(h.includes(id), false, id);
-// A request nobody can decide keeps its summary and reason but offers no approval entry.
-h = html({ ...base, kind: "profile", key: "profile:r8", id: "r8", risk: "blocked", decidable: false, source: { ...summary, id: "r8", can_decide: false, unavailable_reason: "没有可用的审批人", batch_block_reasons: [] } });
-equal(h.includes('href="/reviews/r8"'), false); equal(h.includes("没有可用的审批人"), true); equal(h.includes("数据建模：L1 → L2"), true);
+equal(/<button[^>]*data-testid="item-approved"[^>]*>/.exec(h.slice(h.indexOf("云架构")))?.[0].includes('disabled=""'), true);
+equal(queries.length, 1); equal(queries[0].gcTime, 0); equal(queries[0].retry, false); equal(queries[0].refetchOnWindowFocus, false);
+await queries[0].queryFn(); equal(JSON.stringify(reviewCalls.at(-1)), JSON.stringify(["get", { path: { org_id: "o1", request_id: "r9" } }]));
+// Loading and failures: no write control; a self request is told apart from a plain 403 and a 404.
+q = { isPending: true, isError: false, data: undefined }; h = html(profile()); equal(h.includes("正在加载"), true); nothingWritable(h);
+q = failed(403, { "x-error-code": "self_approval_forbidden" }); h = html(profile());
+equal(h.includes('data-testid="self-approval-forbidden"') && h.includes("SelfApprovalForbidden"), true); equal(h.includes("你没有审批该申请的权限"), false); nothingWritable(h);
+q = failed(403); h = html(profile()); equal(h.includes("你没有审批该申请的权限"), true); equal(h.includes("self-approval-forbidden"), false); nothingWritable(h);
+q = failed(404); h = html(profile()); equal(h.includes("该申请不存在或已撤回"), true); equal(h.includes("你没有审批该申请的权限"), false); nothingWritable(h);
+// A request nobody can decide keeps its summary and reason, mounts no decision form and never reads the request.
+queries.length = 0; q = loaded([i1]);
+h = html(profile({ key: "profile:r8", id: "r8", risk: "blocked", decidable: false, source: { ...summary, id: "r8", can_decide: false, unavailable_reason: "没有可用的审批人", batch_block_reasons: [] } }));
+equal(h.includes('href="/reviews/r8"'), false); equal(h.includes("没有可用的审批人"), true); equal(h.includes("数据建模：L1 → L2"), true); equal(queries.length, 0); equal(h.includes(FORM), false); nothingWritable(h);
+
+// Spec-First 1 / 2 / 5: drive the form the way a user does.
+persist = true; st.length = 0; q = loaded([i1, i2]);
+let decided = 0, invalidated = 0;
+const D = () => { si = 0; mutations.length = 0; return ProfileDrawerDecision({ orgId: "o1", requestId: "r9", revocable: "admin", onDecided: () => { decided++; } }); };
+const all = (n, pred, out = []) => { if (!n || typeof n !== "object") return out; if (Array.isArray(n)) { n.forEach((c) => all(c, pred, out)); return out; } if (pred(n)) out.push(n); return all(n.props?.children, pred, out); };
+const bid = (t, id) => all(t, (n) => n.props?.["data-testid"] === id);
+const submit = (t) => bid(t, "profile-decision-submit")[0].props.disabled;
+const typeOf = (t, name) => all(t, (n) => n.type?.name === name);
+const reasonBox = (t) => all(t, (n) => n.type === "textarea" && n.props.required)[0];
+const submitForm = (t) => all(t, (n) => n.type === "form")[0].props.onSubmit({ preventDefault() {} });
+let t = D(); equal(submit(t), true);
+bid(t, "item-rejected")[0].props.onClick(); bid(t, "item-approved")[1].props.onClick(); t = D();
+equal(reasonBox(t).props.value, ""); equal(typeOf(t, "RejectPrivacyNote").length, 1); equal(submit(t), true);
+// The tick is given, so only the reason can still lock the submit.
+equal(typeOf(t, "ConfirmApproveCheck").length, 1); equal(typeOf(t, "ConfirmApproveCheck")[0].props.revocable, "admin");
+typeOf(t, "ConfirmApproveCheck")[0].props.onChange(true); t = D();
+for (const blank of ["", "   ", "\\n\\t "]) { reasonBox(t).props.onChange({ target: { value: blank } }); t = D(); equal(submit(t), true, JSON.stringify(blank)); equal(typeOf(t, "RejectPrivacyNote").length, 1); submitForm(t); equal(mutations.at(-1).calls.length, 0); }
+reasonBox(t).props.onChange({ target: { value: " 证据不足 " } }); t = D(); equal(submit(t), false);
+q = loaded([i1, i2], { isFetching: true }); t = D(); equal(submit(t), true); // a refetch may carry a newer revision
+pendingMutation = true; q = loaded([i1, i2]); t = D(); equal(submit(t), true); pendingMutation = false; // no double submit
+q = loaded([i1, i2]); t = D(); submitForm(t);
+equal(JSON.stringify(mutations.at(-1).calls), "[7]");
+await mutations.at(-1).opts.mutationFn(7);
+equal(JSON.stringify(reviewCalls.at(-1)), JSON.stringify(["decide", { path: { org_id: "o1", request_id: "r9" }, body: { revision: 7, decisions: [{ item_id: "i1", decision: "rejected", reason: "证据不足" }, { item_id: "i2", decision: "approved", reason: null }], comment: null } }]));
+await mutations.at(-1).opts.onSuccess(); equal(decided, 1);
+// All approved: only the explicit tick unlocks submit; changing a choice drops the tick again.
+st.length = 0; t = D(); bid(t, "item-approved")[0].props.onClick(); bid(t, "item-approved")[1].props.onClick(); t = D();
+equal(submit(t), true); equal(typeOf(t, "RejectPrivacyNote").length, 0); submitForm(t); equal(mutations.at(-1).calls.length, 0); typeOf(t, "ConfirmApproveCheck")[0].props.onChange(true); t = D(); equal(submit(t), false);
+bid(t, "item-rejected")[0].props.onClick(); bid(t, "item-approved")[0].props.onClick(); t = D(); equal(submit(t), true);
+// Spec-First 5: a 409 keeps the drawer open, drops every choice and reads the request again.
+typeOf(t, "ConfirmApproveCheck")[0].props.onChange(true); t = D(); equal(submit(t), false);
+const conflict = new AxiosError("x", "ERR", {}, {}, { status: 409, headers: {}, data: {}, statusText: "", config: {} });
+const before = refetches; mutations.at(-1).opts.onError(new Error("boom")); equal(refetches, before);
+mutations.at(-1).opts.onError(conflict); equal(refetches, before + 1); t = D();
+equal(decided, 1); equal(submit(t), true); equal(bid(t, "item-approved").every((b) => b.props["aria-pressed"] === false), true);
+equal(all(t, (n) => n.props?.role === "alert").length, 1); equal(JSON.stringify(t).includes("内容已更新"), true);
+persist = false; st.length = 0;
+// Gate 1 round 1: before/after levels side by side, a 409 followed by a plain 403, and closing without waiting for refetches.
+q = loaded([item("i4", "系统设计", { before: { level: "L1", assessment_status: "tentative", statement: "旧判断" } })]);
+equal(/>L1<[\\s\\S]*>L2</.test(renderToStaticMarkup(createElement(ProfileDrawerDecision, { orgId: "o1", requestId: "r9", revocable: "admin", onDecided() {} }))), true);
+persist = true; st.length = 0; q = loaded([i1]);
+let reviewForm = D(); bid(reviewForm, "item-approved")[0].props.onClick();
+reviewForm = D(); typeOf(reviewForm, "ConfirmApproveCheck")[0].props.onChange(true);
+submitForm(D());
+const readsBeforeConflict = refetches;
+mutations.at(-1).opts.onError(conflict);
+equal(refetches, readsBeforeConflict + 1);
+for (const status of [403, 404]) { q = failed(status); const postConflict = D(); equal(JSON.stringify(postConflict).includes("内容已更新"), true); equal(bid(postConflict, "profile-decision-submit").length, 0); }
+q = failed(403, { "x-error-code": "self_approval_forbidden" }); equal(bid(D(), "self-approval-forbidden").length, 1);
+persist = false; st.length = 0;
+let finishRefetch; runInvalidation = () => new Promise((resolve) => { finishRefetch = resolve; });
+q = loaded([i1]); let closed = 0;
+renderToStaticMarkup(createElement(ProfileDrawerDecision, { orgId: "o1", requestId: "r9", revocable: "admin", onDecided: () => { closed++; } }));
+const success = mutations.at(-1).opts.onSuccess(); await Promise.resolve();
+const closedBeforeRefetch = closed; finishRefetch(); await success;
+equal(closedBeforeRefetch, 1); equal(closed, 1); runInvalidation = async () => {};
 equal(renderToStaticMarkup(createElement(ApprovalRowDrawer, { row: null, orgId: "o1", revocable: "admin", onDecided() {}, onClose() {} })), "");
 process.exit(0);`
 
