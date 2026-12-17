@@ -3559,9 +3559,6 @@ def test_nere2711_load_impact_threshold_matrix(
         p, cap.VisibilityMode.OPEN, emps, True, before, after, {eid}, allow_elastic
     )
     row = next((x for x in out if x.week_start == wk_s), None)
-    if want_before is None and want_after is None and not want_eff and not want_hard:
-        assert row is None, out
-        return
     assert row is not None, out
     assert row.before_percent == want_before
     assert row.after_percent == want_after
