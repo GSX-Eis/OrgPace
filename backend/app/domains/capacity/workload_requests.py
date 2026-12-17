@@ -145,21 +145,34 @@ def _projections(
     if not rows:
         return {}
     this = calendar.this_week(session, oid)
-    # One load call per distinct week span, so only the requested weeks are expanded.
-    groups: dict[tuple[date, date], list[CapacityWorkloadRequest]] = {}
+    spans: dict[UUID, tuple[date, int]] = {}
     for r in rows:
         first = r.start_week or this
-        groups.setdefault((first, max(r.end_week or first, first)), []).append(r)
-    result: dict[UUID, tuple[int | None, bool]] = {}
-    for (first, last), group in groups.items():
+        last = max(r.end_week or first, first)
         count = (last - first).days // 7 + 1
-        loaded = calendar.loads(
-            session, oid, list({r.employee_id for r in group}), first, count
+        # The employee's pending requests are merged into one covering span.
+        old_first, old_count = spans.get(r.employee_id, (first, count))
+        low = min(first, old_first)
+        high = max(
+            first + timedelta(weeks=count), old_first + timedelta(weeks=old_count)
         )
-        for r in group:
-            weeks = loaded[r.employee_id]
-            totals = [r.requested_percent + w.platform_percent for w in weeks]
-            result[r.id] = (max(totals, default=None), len(weeks) == count)
+        spans[r.employee_id] = (low, (high - low).days // 7)
+    loaded = calendar.loads(
+        session, oid, list(spans), min(f for f, _ in spans.values()), 1, spans=spans
+    )
+    by_week = {e: {w.week_start: w for w in weeks} for e, weeks in loaded.items()}
+    result: dict[UUID, tuple[int | None, bool]] = {}
+    for r in rows:
+        first = r.start_week or this
+        last = max(r.end_week or first, first)
+        wanted = [
+            first + timedelta(weeks=i) for i in range((last - first).days // 7 + 1)
+        ]
+        present = [
+            by_week[r.employee_id][d] for d in wanted if d in by_week[r.employee_id]
+        ]
+        totals = [r.requested_percent + w.platform_percent for w in present]
+        result[r.id] = (max(totals, default=None), len(present) == len(wanted))
     return result
 
 

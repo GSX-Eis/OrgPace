@@ -227,3 +227,46 @@ def test_team_workloads_exclude_inactive_employees(
         body = api("/workloads", role)
         assert str(people["w"].id) not in {r["employee_id"] for r in body["data"]}
         assert str(people["w2"].id) in {r["employee_id"] for r in body["data"]}
+
+
+def test_workload_list_batches_distinct_spans_nere2819(list_case, db):  # noqa: ANN001, ANN201
+    _, people, users, org = list_case
+    first = workload_requests.calendar.this_week(db, org.id)
+    principal = get_org_principal(org.id, users["bm"], db)
+    db.execute(
+        delete(RoleGrant).where(
+            RoleGrant.org_id == org.id,
+            RoleGrant.department_id == people["cm"].department_id,
+        )
+    )
+
+    def measure(codes):  # noqa: ANN001, ANN202
+        db.add_all(
+            [
+                CapacityWorkloadRequest(
+                    org_id=org.id,
+                    employee_id=people[code].id,
+                    requested_percent=50,
+                    reason="合成",
+                    start_week=first,
+                    end_week=first + timedelta(weeks=i),
+                )
+                for i, code in codes
+            ]
+        )
+        db.commit()
+        statements = []
+
+        def record(*args):  # noqa: ANN002, ANN202
+            statements.append(args[2])
+
+        event.listen(db.get_bind(), "before_cursor_execute", record)
+        try:
+            count = workload.list_workload_requests(principal, db).count
+        finally:
+            event.remove(db.get_bind(), "before_cursor_execute", record)
+        return count, len(statements)
+
+    one, query_count = measure([(0, "w")])
+    # 1, 2 and 3 week spans cost the same number of statements as a single request.
+    assert one == 1 and measure([(1, "w2"), (2, "cm")]) == (3, query_count)

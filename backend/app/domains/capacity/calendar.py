@@ -114,12 +114,21 @@ def loads(
     weeks: int,
     *,
     now: datetime | None = None,
+    spans: Mapping[UUID, tuple[date, int]] | None = None,
 ) -> dict[UUID, list[WeekLoad]]:
+    """Weekly loads per employee.
+
+    `spans` gives an employee its own `(first_week, weeks)`; the reads stay one
+    batch over the envelope of all spans, but only each span's weeks are built.
+    """
     if not employee_ids:
         return {}
-    if weeks <= 0:
+    effective = {e: (spans or {}).get(e, (from_week, weeks)) for e in employee_ids}
+    live = [(first, count) for first, count in effective.values() if count > 0]
+    if not live:
         return {employee_id: [] for employee_id in employee_ids}
-    end = from_week + timedelta(weeks=weeks)
+    from_week = min(first for first, _ in live)
+    end = max(first + timedelta(weeks=count) for first, count in live)
     end_inclusive = end - timedelta(days=1)
     records = {
         (r.employee_id, r.week_start): r
@@ -185,8 +194,9 @@ def loads(
         result[employee_id] = []
         emp_commitments = commitments_by_emp.get(employee_id, ())
         emp_holds = holds_by_emp.get(employee_id, ())
-        for offset in range(weeks):
-            start = from_week + timedelta(weeks=offset)
+        emp_first, emp_weeks = effective[employee_id]
+        for offset in range(max(emp_weeks, 0)):
+            start = emp_first + timedelta(weeks=offset)
             week_end = start + timedelta(days=6)
             record = records.get((employee_id, start))
             days = sum(
