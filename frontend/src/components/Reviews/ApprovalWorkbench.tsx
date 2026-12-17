@@ -15,6 +15,7 @@ import {
   type ApprovalBucket,
   type ApprovalFilter,
   type ApprovalRow,
+  sharesBatchEmployee,
   type summarizeRows,
   waitedDays,
 } from "./approvalRows"
@@ -176,7 +177,7 @@ export function rowSummary(row: ApprovalRow, t: TFunction) {
     }
     case "collab": {
       const p = row.source
-      const redacted = p.visibility_mode === "department_scoped"
+      const redacted = Boolean(p.has_redacted_cross_department)
       const projects = (p.displaced_projects ?? [])
         .filter((d) => d.is_critical_path)
         .map((d) => d.project_name)
@@ -260,12 +261,15 @@ const td = "min-w-0 px-2 py-2 align-top wrap-anywhere"
 function QueueRow({
   row,
   selected,
+  locked,
   now,
   onToggle,
   onOpen,
 }: {
   row: ApprovalRow
   selected: boolean
+  /** Another row of the same employee is already in the batch. */
+  locked: boolean
   now: number
   onToggle: (key: string) => void
   onOpen: (key: string) => void
@@ -273,6 +277,8 @@ function QueueRow({
   const { t } = useTranslation()
   const s = rowSummary(row, t)
   const days = waitedDays(row.createdAt, now)
+  const disabled = locked || !row.safeBatchEligible
+  const reason = locked ? t("reviews.workbench.batch.sameEmployee") : s.risk
   return (
     <tr
       data-testid={`approval-row-${row.key}`}
@@ -287,13 +293,15 @@ function QueueRow({
       )}
     >
       <td className={td}>
+        {/* A disabled input swallows the click; passing it through opens the drawer. */}
         <input
           type="checkbox"
           data-testid={`batch-select-${row.key}`}
           aria-label={t("reviews.workbench.batchSelect", { name: s.title })}
-          title={row.safeBatchEligible ? undefined : s.risk}
+          title={disabled ? reason : undefined}
+          className={cn(disabled && "pointer-events-none")}
           checked={selected && row.safeBatchEligible}
-          disabled={!row.safeBatchEligible}
+          disabled={disabled}
           onChange={() => onToggle(row.key)}
         />
       </td>
@@ -320,6 +328,14 @@ function QueueRow({
         </span>
         {s.note && (
           <span className="block text-xs text-muted-foreground">{s.note}</span>
+        )}
+        {locked && (
+          <span
+            data-testid="same-employee-note"
+            className="block text-xs text-amber-700 dark:text-amber-300"
+          >
+            {reason}
+          </span>
         )}
       </td>
       <td className={td}>
@@ -399,6 +415,7 @@ export function ApprovalQueueTable({
               key={row.key}
               row={row}
               selected={selected.has(row.key)}
+              locked={sharesBatchEmployee(row, rows, selected)}
               now={now}
               onToggle={onToggle}
               onOpen={onOpen}

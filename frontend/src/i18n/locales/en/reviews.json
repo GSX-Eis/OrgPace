@@ -134,6 +134,7 @@
       "workload": "Workload change · no batch",
       "elastic": "Rush quota · no batch",
       "overCap": ">100% forbidden zone · no batch",
+      "unverified": "Platform load baseline missing · to be verified",
       "collab": "Cross-department loan · no batch",
       "critical": "Critical path lock · no batch",
       "appeal": "Appeal review · no batch",
@@ -176,7 +177,9 @@
       "excluded": "{{count}} high-risk items excluded (loan, rush, critical path, own appeal, feedback)",
       "line": "{{name}} ({{dept}}): {{change}}",
       "acting": "Reporting-line delegation · acting for {{name}} (actingFor) · logged for audit",
-      "confirm": "I checked each of these {{count}} low-risk changes. I know they can be revoked in the audit log within 24 hours.",
+      "confirmAdmin": "I checked each of these {{count}} low-risk changes. I know they can be revoked in the audit log within 24 hours.",
+      "confirmRequest": "I checked each of these {{count}} low-risk changes. I know I can ask an org admin to revoke them in the audit log within 24 hours.",
+      "sameEmployee": "Only 1 item per employee per safe batch, so each stays revocable for 24 hours",
       "submit": "Confirm batch approval ({{count}})"
     }
   }

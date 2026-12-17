@@ -11,6 +11,7 @@ import {
   buildApprovalRows,
   matchesBucket,
   parseApprovalFilter,
+  sharesBatchEmployee,
   summarizeRows,
   waitedDays,
 } from "./approvalRows"
@@ -53,8 +54,18 @@ test("NERE-2782: only server-eligible profiles may enter the safe batch (6 high-
       profile("cannot", { can_decide: false }),
     ],
     workloads: [
-      { id: "w71", status: "pending", requested_percent: 71 },
-      { id: "w101", status: "pending", requested_percent: 101 },
+      {
+        id: "w71",
+        status: "pending",
+        requested_percent: 71,
+        projected_max_total_percent: 71,
+      },
+      {
+        id: "w101",
+        status: "pending",
+        requested_percent: 101,
+        projected_max_total_percent: 101,
+      },
       { id: "done", status: "approved", requested_percent: 10 },
     ] as never,
     patches: [
@@ -93,6 +104,68 @@ test("NERE-2782: only server-eligible profiles may enter the safe batch (6 high-
   equal(own?.decidable, false)
   equal(own?.isOwnAppeal, true)
   equal(rows.find((r) => r.id === "theirs")?.decidable, true)
+})
+
+// NERE-2821: tier by the worst-week total (requested + platform load), as the drawer does.
+test("NERE-2821: workload rows tier by projected total; over 100% is not decidable; no baseline is unverified", () => {
+  const w = (id: string, requested: number, extra: object) => ({
+    id,
+    status: "pending",
+    requested_percent: requested,
+    ...extra,
+  })
+  const rows = buildApprovalRows({
+    workloads: [
+      w("small-plus-platform", 40, { projected_max_total_percent: 115 }),
+      w("edge100", 40, { projected_max_total_percent: 100 }),
+      w("edge70", 70, { projected_max_total_percent: 70 }),
+      w("big-but-low", 85, { projected_max_total_percent: 60 }),
+      w("no-total", 40, { projected_max_total_percent: null }),
+      w("no-baseline", 40, {
+        projected_max_total_percent: 60,
+        has_platform_baseline: false,
+      }),
+      w("no-baseline-over", 40, {
+        projected_max_total_percent: 105,
+        has_platform_baseline: false,
+      }),
+    ] as never,
+  })
+  deepEqual(
+    rows.map((r) => [r.id, r.risk, r.decidable]),
+    [
+      ["small-plus-platform", "overCap", false],
+      ["edge100", "elastic", true],
+      ["edge70", "workload", true],
+      ["big-but-low", "workload", true],
+      ["no-total", "unverified", true],
+      ["no-baseline", "unverified", true],
+      ["no-baseline-over", "overCap", false],
+    ].sort(([a], [b]) => String(a).localeCompare(String(b))),
+  )
+})
+
+test("NERE-2821: a ticked employee locks that employee's other tickable rows only", () => {
+  const rows = buildApprovalRows({
+    profiles: [
+      profile("a1", { subject_employee_id: "emp-a" }),
+      profile("a2", { subject_employee_id: "emp-a" }),
+      profile("b1", { subject_employee_id: "emp-b" }),
+      profile("a3", {
+        subject_employee_id: "emp-a",
+        has_employee_feedback: true,
+      }),
+    ],
+  })
+  const locked = (...keys: string[]) =>
+    rows
+      .filter((r) => sharesBatchEmployee(r, rows, new Set(keys)))
+      .map((r) => r.id)
+  deepEqual(locked(), [])
+  deepEqual(locked("profile:a1"), ["a2"])
+  deepEqual(locked("profile:a2"), ["a1"])
+  deepEqual(locked("profile:b1"), [])
+  deepEqual(locked("profile:a1", "profile:b1"), ["a2"])
 })
 
 test("NERE-2782: bucket counts separate self_consent, appeals and reporting-line delegation", () => {
@@ -141,18 +214,25 @@ test("NERE-2782: batch confirm stays disabled until the exact list is ticked, an
   const rows = buildApprovalRows({
     profiles: [profile("a"), profile("b", { acting_for_name: "张明" })],
   })
-  const html = renderToStaticMarkup(
-    createElement(
-      QueryClientProvider,
-      { client: new QueryClient() },
-      createElement(SafeBatchBar, {
-        orgId: "o",
-        rows,
-        excluded: 4,
-        onDone: () => {},
-      }),
-    ),
-  )
+  const bar = (isOrgAdmin: boolean) =>
+    renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: new QueryClient() },
+        createElement(SafeBatchBar, {
+          orgId: "o",
+          rows,
+          excluded: 4,
+          isOrgAdmin,
+          onDone: () => {},
+        }),
+      ),
+    )
+  const html = bar(true)
+  const asked = bar(false)
+  equal(asked.includes("24 小时内可联系企业管理员在审计日志一键撤回"), true)
+  equal(asked.includes("24 小时内可在审计日志一键撤回"), false)
+  equal(html.includes("联系企业管理员"), false)
   equal(/data-testid="batch-submit"[^>]*disabled=""/.test(html), true)
   for (const text of [
     "已选 2 项低风险能力画像",
@@ -194,7 +274,7 @@ const { buildApprovalRows } = await import("./src/components/Reviews/approvalRow
 const p = (id, revision = 3) => ({ id, revision, can_decide: true, safe_batch_eligible: true, employee_name: id, capability_preview: ["L" + revision] });
 const find = (n, pred) => { if (!n || typeof n !== "object") return null; if (Array.isArray(n)) { for (const c of n) { const r = find(c, pred); if (r) return r; } return null; } if (pred(n)) return n; return find(n.props?.children, pred); };
 const byId = (t, id) => find(t, (n) => n.props?.["data-testid"] === id);
-const render = (...ps) => { si = 0; return SafeBatchBar({ orgId: "o", rows: buildApprovalRows({ profiles: ps }), excluded: 0, onDone: () => {} }); };
+const render = (...ps) => { si = 0; return SafeBatchBar({ orgId: "o", rows: buildApprovalRows({ profiles: ps }), excluded: 0, isOrgAdmin: true, onDone: () => {} }); };
 const disabled = (...ps) => byId(render(...ps), "batch-submit").props.disabled;
 const tick = (...ps) => byId(render(...ps), "batch-confirm-check").props.onChange({ target: { checked: true } });
 const out = [];

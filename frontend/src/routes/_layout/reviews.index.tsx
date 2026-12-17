@@ -106,6 +106,7 @@ function ReviewsPage() {
         orgId={org.id}
         rows={batch}
         excluded={visible.filter((r) => !r.safeBatchEligible).length}
+        isOrgAdmin={roles.includes("org_admin")}
         onDone={() => setSelected(new Set())}
       />
       <ApprovalRowDrawer
