@@ -3198,8 +3198,15 @@ def test_nere2809_batch_roles_match_patch_detail(
         _mode(db, env.oid)
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("person_id", "retired-person-key"),
+        ("work_id", "work::hold::legacy"),
+    ],
+)
 def test_nere2809_corrupt_patch_only_drops_its_own_roles(
-    env: _Env, client: TestClient, db: Session
+    env: _Env, client: TestClient, db: Session, field: str, value: str
 ) -> None:
     """Spec #6: a patch naming a non-UUID person must not fail the whole inbox page."""
     pids: list[UUID] = []
@@ -3221,7 +3228,7 @@ def test_nere2809_corrupt_patch_only_drops_its_own_roles(
         bad.ops = [
             {
                 "op": op["op"],
-                "commitment": op["commitment"] | {"person_id": "retired-person-key"},
+                "commitment": op["commitment"] | {field: value},
             }
             for op in bad.ops
         ]

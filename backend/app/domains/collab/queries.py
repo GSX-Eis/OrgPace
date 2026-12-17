@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import asdict, replace
+from dataclasses import asdict, fields, is_dataclass, replace
 from datetime import date, datetime, timedelta
 from hashlib import sha256
 from typing import Any, Literal, cast
@@ -1371,6 +1371,23 @@ type _PatchCand = tuple[
 ]
 
 
+def _has_hold_ref(node: object) -> bool:
+    """True when any ``*_id`` / ``*_ids`` field names a reserved ``::hold::`` id."""
+    if isinstance(node, tuple):
+        return any(_has_hold_ref(x) for x in node)
+    if not is_dataclass(node):
+        return False
+    for f in fields(node):
+        v = getattr(node, f.name)
+        if f.name.endswith(("_id", "_ids")):
+            ids = (v,) if isinstance(v, str) else v if isinstance(v, tuple) else ()
+            if any(isinstance(x, str) and "::hold::" in x for x in ids):
+                return True
+        elif _has_hold_ref(v):
+            return True
+    return False
+
+
 def _evaluate_patches(
     db: Session,
     oid: UUID,
@@ -1393,6 +1410,8 @@ def _evaluate_patches(
     eids, wids, cids, rids = set[UUID](), set[UUID](), set[UUID](), set[UUID]()
     for one in cand:
         try:
+            if _has_hold_ref(one[3]):  # the write path rejects these ids too
+                continue
             refs = patch_apply.extract_patch_refs(one[3])
         except ValueError, patch_codec.PatchInvalid, sc.PatchError, cp.CollabForbidden:
             continue  # a malformed id only drops this patch
