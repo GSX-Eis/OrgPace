@@ -7,11 +7,13 @@ export function useInbox({
   skip = 0,
   pendingOnly = false,
   unreadOnly = false,
+  notificationsOnly = false,
   kind,
 }: {
   skip?: number
   pendingOnly?: boolean
   unreadOnly?: boolean
+  notificationsOnly?: boolean
   kind?: InboxKind
 } = {}) {
   const { org, employeeId } = useOrg()
@@ -25,6 +27,7 @@ export function useInbox({
       skip,
       pendingOnly,
       unreadOnly,
+      notificationsOnly,
       kind,
     ],
     queryFn: async () =>
@@ -36,6 +39,7 @@ export function useInbox({
             limit: 20,
             pending_only: pendingOnly || undefined,
             unread_only: unreadOnly || undefined,
+            notifications_only: notificationsOnly || undefined,
             kind,
           },
         })

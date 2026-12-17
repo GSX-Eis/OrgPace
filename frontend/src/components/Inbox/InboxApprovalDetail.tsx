@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button"
 import i18n from "@/i18n"
 import { formatDate, formatDateRange, formatPercent } from "@/i18n/format"
 import { cn } from "@/lib/utils"
+import { InboxReviewDrawer } from "./InboxReviewDrawer"
 
 function dateTimeLabel(value: string | null | undefined) {
   return value
@@ -354,11 +355,13 @@ export function InboxApprovalDetail({
   item,
   employeeId,
   onActionClick,
+  onDecided,
 }: {
   orgId: string
   item: InboxPublic
   employeeId: string | null | undefined
   onActionClick: () => void
+  onDecided: (decidedId: string) => void
 }) {
   const { t, i18n: i18next } = useTranslation()
   const query = useQuery({
@@ -396,19 +399,38 @@ export function InboxApprovalDetail({
           fallbackCreatedAt={item.created_at}
         />
       )}
+      {detail.workload_request?.status === "pending" && (
+        <InboxReviewDrawer
+          orgId={orgId}
+          rowKey={`workload:${detail.workload_request.request_id}`}
+          onDecided={() => onDecided(item.id)}
+        />
+      )}
       {detail.profile_request &&
         item.request_id &&
         item.kind === "review_requested" &&
         !item.done_at && (
-          <Button variant="outline" size="sm" asChild>
-            <Link
-              to="/reviews/$requestId"
-              params={{ requestId: item.request_id }}
-              onClick={onActionClick}
-            >
-              {t("inbox.approvalDetail.reviewAction")}
-            </Link>
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <InboxReviewDrawer
+              orgId={orgId}
+              rowKey={`profile:${item.request_id}`}
+              onDecided={() => onDecided(item.id)}
+            />
+            <Button variant="outline" size="sm" asChild>
+              <Link
+                to="/reviews/$requestId"
+                params={{ requestId: item.request_id }}
+                onClick={onActionClick}
+              >
+                {t("inbox.approvalDetail.reviewAction")}
+              </Link>
+            </Button>
+            <Button variant="outline" size="sm" asChild>
+              <Link to="/reviews" onClick={onActionClick}>
+                {t("inbox.approvalDetail.openWorkbench")}
+              </Link>
+            </Button>
+          </div>
         )}
       {detail.profile_request &&
         item.request_id &&

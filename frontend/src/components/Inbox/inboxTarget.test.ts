@@ -1,7 +1,13 @@
 import { deepEqual, equal } from "node:assert/strict"
 import { test } from "node:test"
-import type { InboxTargetType } from "@/client"
-import { messageText, resolveInboxTarget } from "./inboxTarget"
+import type { InboxPublic, InboxTargetType } from "@/client"
+import {
+  clearDecidedInboxSelection,
+  inboxTrack,
+  messageText,
+  resolveInboxSelection,
+  resolveInboxTarget,
+} from "./inboxTarget"
 
 const SAMPLE_ID = "00000000-0000-0000-0000-000000000123"
 const COLLAB_FALLBACK = {
@@ -219,4 +225,72 @@ test("messageText strips trailing capacity and RT feedback URLs without altering
     }),
     "You have 3 admin to-dos.",
   )
+})
+
+test("inboxTrack keeps approvals, self consent and collaboration apart from notices", () => {
+  const done = "2026-12-17T00:00:00Z"
+  const collab = {
+    kind: "capacity",
+    target_type: "collab_patch",
+    done_at: null,
+  } as const
+  const cases: Array<
+    [Parameters<typeof inboxTrack>[0], ReturnType<typeof inboxTrack>]
+  > = [
+    [{ kind: "review_requested", done_at: null }, "approval"],
+    [
+      {
+        kind: "capacity",
+        target_type: "reviews_workload",
+        workload_request_id: "w1",
+        done_at: null,
+      },
+      "approval",
+    ],
+    [
+      { kind: "capacity", target_type: "reviews_workload", done_at: null },
+      "notice",
+    ],
+    [{ kind: "initial_review", done_at: null }, "self_consent"],
+    [{ kind: "question", done_at: null }, "self_consent"],
+    [{ ...collab, is_self_consent: true }, "self_consent"],
+    [{ ...collab, is_manager_approval: true }, "approval"],
+    [
+      { ...collab, is_self_consent: true, is_manager_approval: true },
+      "self_consent",
+    ],
+    [collab, "collab"],
+    [{ ...collab, done_at: done, is_self_consent: true }, "notice"],
+    [{ kind: "review_requested", done_at: done }, "notice"],
+    [{ kind: "initial_review", done_at: done }, "notice"],
+    [{ kind: "decided", done_at: null }, "notice"],
+    [
+      { kind: "capacity", target_type: "reviews_demand", done_at: null },
+      "notice",
+    ],
+    [{ kind: "capacity", target_type: null, done_at: null }, "notice"],
+  ]
+  for (const [item, track] of cases) equal(inboxTrack(item), track)
+})
+
+test("pending detail never falls back to a finished approval snapshot", () => {
+  const row = (id: string) => ({ id }) as InboxPublic
+  const [profile, workload] = [row("r1"), row("w1")]
+  equal(resolveInboxSelection([workload], null)?.id, "w1")
+  equal(resolveInboxSelection([], null), undefined)
+  equal(resolveInboxSelection([workload], { item: profile }), undefined)
+  equal(
+    resolveInboxSelection([profile, workload], { item: workload })?.id,
+    "w1",
+  )
+})
+
+test("a late approval cannot replace a newer inbox selection", () => {
+  const rows = ["r1", "w1", "w2"].map((id) => ({ id }) as InboxPublic)
+  const [approved, first, next] = rows
+  const current = { item: next }
+  const kept = clearDecidedInboxSelection(current, approved.id)
+  equal(kept, current)
+  equal(resolveInboxSelection([first, next], kept)?.id, "w2")
+  equal(clearDecidedInboxSelection({ item: approved }, approved.id), null)
 })

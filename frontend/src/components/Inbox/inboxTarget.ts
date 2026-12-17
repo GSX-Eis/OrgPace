@@ -125,3 +125,55 @@ export function resolveInboxTarget(
   if (item.kind === "admin_todos") return STATIC_TARGETS.assistant_admin!
   return null
 }
+
+export type InboxSelection = { item: InboxPublic; answered?: boolean } | null
+
+/**
+ * The row the detail pane follows: the selected row as the list now has it, or
+ * the first row when nothing is selected. A row that left the list (decided,
+ * answered, filtered) resolves to nothing, so the caller decides what to keep.
+ */
+export const resolveInboxSelection = (
+  rows: readonly InboxPublic[],
+  selected: InboxSelection,
+) => (selected ? rows.find((row) => row.id === selected.item.id) : rows[0])
+
+/** A late decision callback only clears the selection it was made for. */
+export const clearDecidedInboxSelection = (
+  selection: InboxSelection,
+  decidedId: string,
+) => (selection?.item.id === decidedId ? null : selection)
+
+export type InboxTrack = "approval" | "self_consent" | "collab" | "notice"
+
+/**
+ * Splits workflow items from read-only notices. Collaboration items follow the
+ * server's viewer-role projection: the same patch is "mine to confirm" for the
+ * invited employee and "to approve" for the manager. Open workload approvals
+ * count only when linked to their request, which is what the server tracks.
+ */
+export function inboxTrack(
+  item: Pick<
+    InboxPublic,
+    | "kind"
+    | "target_type"
+    | "done_at"
+    | "workload_request_id"
+    | "is_self_consent"
+    | "is_manager_approval"
+  >,
+): InboxTrack {
+  if (item.done_at) return "notice"
+  if (item.kind === "review_requested") return "approval"
+  if (item.kind === "capacity" && item.target_type === "reviews_workload")
+    return item.workload_request_id ? "approval" : "notice"
+  if (item.kind === "initial_review" || item.kind === "question")
+    return "self_consent"
+  if (item.kind === "capacity" && item.target_type === "collab_patch")
+    return item.is_self_consent
+      ? "self_consent"
+      : item.is_manager_approval
+        ? "approval"
+        : "collab"
+  return "notice"
+}

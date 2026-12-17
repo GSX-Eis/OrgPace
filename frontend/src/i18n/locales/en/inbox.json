@@ -86,19 +86,20 @@
   "approvalDetail": {
     "summaryOnly": "Only the notification summary is visible under your current permissions",
     "reviewAction": "View & review",
-    "viewDetails": "View details"
+    "viewDetails": "View details",
+    "openDrawer": "Review here",
+    "openWorkbench": "Open approval workbench"
   },
   "toolbar": {
-    "markFilteredTitle": "Mark all unread messages matching current filters as read",
-    "markAllTitle": "Mark all unread messages in inbox as read",
-    "markFiltered": "Mark filtered as read",
-    "markAll": "Mark all as read",
+    "markNoticesTitle": "Marks read-only notices as read; approvals and items awaiting your confirmation stay pending",
+    "markNotices": "Mark notices read",
     "statusSummary": "{{unread}} unread · {{pending}} to-do"
   },
   "list": {
     "ariaLabel": "Messages",
     "viewLegend": "Inbox view",
-    "pendingTab": "To-do",
+    "pendingTab": "Approvals / my confirmation",
+    "noticeTab": "Notices",
     "allTab": "All",
     "filterButton": "Filter",
     "unreadOnly": "Unread only",
@@ -164,5 +165,10 @@
     "approveSuccess": "Invitation approved",
     "rejectSuccess": "Invitation declined",
     "adjustSuccess": "Time adjustment request sent"
+  },
+  "track": {
+    "approval": "Awaiting approval",
+    "self_consent": "Awaiting my confirmation",
+    "collab": "Collaboration pending"
   }
 }

@@ -2,6 +2,7 @@ import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import type { InboxKind } from "@/client"
 import { cn } from "@/lib/utils"
+import { inboxTrack } from "./inboxTarget"
 
 export const inboxKinds: InboxKind[] = [
   "capacity",
@@ -32,6 +33,30 @@ export function KindBadge({ kind }: { kind: InboxKind }) {
       )}
     >
       {kindLabel(kind, t)}
+    </span>
+  )
+}
+
+/** Tells approvals, self confirmation and collaboration work from read-only notices. */
+export function TrackBadge({
+  item,
+}: {
+  item: Parameters<typeof inboxTrack>[0]
+}) {
+  const { t } = useTranslation()
+  const track = inboxTrack(item)
+  if (track === "notice") return null
+  return (
+    <span
+      data-track={track}
+      className={cn(
+        "rounded-full border px-2 py-0.5 text-xs leading-none",
+        track === "self_consent"
+          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+          : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+      )}
+    >
+      {t(`inbox.track.${track}`)}
     </span>
   )
 }
