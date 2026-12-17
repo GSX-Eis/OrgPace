@@ -66,6 +66,17 @@ def parse_id(value: object) -> UUID | None:
         return None
 
 
+def _acting_for_ids(details: Mapping[str, JsonValue]) -> list[str]:
+    """Every original manager an event was signed for, once each (smallest id first)."""
+    rows = details.get("acting_for")
+    ids = (
+        [r.get("acting_for_user_id") for r in rows if isinstance(r, dict)]
+        if isinstance(rows, list)
+        else []
+    )
+    return sorted({str(i) for i in (ids or [details.get("acting_for_user_id")]) if i})
+
+
 def user_label(user: User) -> str:
     return f"{user.full_name}（{user.username}）" if user.full_name else user.username
 
@@ -173,7 +184,7 @@ def list_events(
         parse_id(e.actor_id) for e in events if e.actor_type == ActorKind.USER
     }
     user_ids |= {parse_id(d.get("user_id")) for d in role_details.values()}
-    user_ids |= {parse_id(e.details.get("acting_for_user_id")) for e in events}
+    user_ids |= {parse_id(i) for e in events for i in _acting_for_ids(e.details)}
     users: dict[UUID | None, User] = {
         u.id: u
         for u in session.exec(
@@ -278,13 +289,17 @@ def list_events(
         actor = (
             users.get(parse_id(e.actor_id)) if e.actor_type == ActorKind.USER else None
         )
-        acting_for = users.get(parse_id(e.details.get("acting_for_user_id")))
+        acting_for = [
+            users[uid]
+            for i in _acting_for_ids(e.details)
+            if (uid := parse_id(i)) in users
+        ]
+        names = [a.full_name or a.username for a in acting_for]
         data.append(
             AuditEventPublic(
                 **e.model_dump(exclude={"org_id", "actor_id"}),
-                acting_for_name=(acting_for.full_name or acting_for.username)
-                if acting_for
-                else None,
+                acting_for_name=names[0] if names else None,
+                acting_for_names=names,
                 actor=AuditActor(
                     user_id=actor.id, username=actor.username, full_name=actor.full_name
                 )

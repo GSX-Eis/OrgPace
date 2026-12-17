@@ -2371,7 +2371,23 @@ def test_nere2796_invitation_items_flag_only_the_viewers_own_commitments(
     with _inv_goal_ctx(env, client, db) as (_g, wid, cid, _p, mk_patch, _ib):
         inbox = f"/api/v1/orgs/{env.oid}/me/inbox"
 
-        # Create both proposals first, then list each viewer's inbox only once.
+        # The viewer's inbox row id comes straight from the table; only the
+        # detail read under test goes through HTTP.
+        def card(role: str, pid: str) -> dict[str, Any]:
+            iid = db.exec(
+                select(InboxItem.id)
+                .where(
+                    InboxItem.org_id == env.oid,
+                    InboxItem.target_type == InboxTargetType.COLLAB_PATCH,
+                    InboxItem.target_id == UUID(pid),
+                    InboxItem.recipient_user_id == env.uid[role],
+                )
+                .limit(1)
+            ).one()
+            return client.get(f"{inbox}/{iid}", headers=env.h[role]).json()[
+                "collab_invitation"
+            ]
+
         multi = mk_patch(
             [_reuse_op(u(), b1, wid, 10), _reuse_op(u(), b2, wid, 10)], role="admin"
         )
@@ -2379,16 +2395,6 @@ def test_nere2796_invitation_items_flag_only_the_viewers_own_commitments(
             [_reuse_op(cid, b2, wid, 41), _sh_op(wid, 7), _reuse_op(u(), b1, wid, 10)],
             role="admin",
         )
-        lists = {
-            r: client.get(inbox, headers=env.h[r]).json()["data"]
-            for r in ("emp_b1", "emp_b2", "mgr_b")
-        }
-
-        def card(role: str, pid: str) -> dict[str, Any]:
-            iid = next(i for i in lists[role] if i.get("target_id") == pid)["id"]
-            return client.get(f"{inbox}/{iid}", headers=env.h[role]).json()[
-                "collab_invitation"
-            ]
 
         def own(role: str, pid: str) -> list[tuple[Any, ...]]:
             return [
@@ -3575,7 +3581,7 @@ def test_nere2711_load_impact_threshold_matrix(
                 ),
             ),
             20,
-            [],
+            [(W2, None, None)],
             id="forecast_not_shown_as_confirmed",
         ),
         pytest.param(
@@ -3617,6 +3623,43 @@ def test_load_impact_uses_affected_weeks_and_confirmed_values(
     assert [
         (row.week_start, row.before_percent, row.after_percent) for row in rows
     ] == expected
+
+
+@pytest.mark.parametrize(
+    ("availability", "expected"),
+    [
+        pytest.param(
+            (sc.WeeklyAvailability(W2, capacity_percent=60, regular_cap_percent=70),),
+            [(W2, 60)],
+            id="s1_unconfirmed_week_keeps_effective_cap",
+        ),
+        pytest.param((), [], id="s3_no_availability_record_falls_back_client_side"),
+    ],
+)
+def test_unconfirmed_invitation_projects_effective_week_cap(
+    availability: tuple[Any, ...], expected: list[tuple[date, int]]
+) -> None:
+    """NERE-2824 CB-1: an unknown load still reports the cap the write gate applies."""
+    oid, eid = u(), u()
+    principal = Principal(ActorKind.USER, oid, u(), eid, True, frozenset())
+    employee = om.Employee(id=eid, org_id=oid, display_name="Fixture")
+    people = (sc.PersonNode(str(eid), weekly_availability=availability),)
+    before = sc.WorldGraph(people=people)
+    edge = sc.CommitmentEdge("c", str(eid), "w", 40, W2, W2_E)
+    after = sc.WorldGraph(people=people, commitments=(edge,))
+    rows = q._project_load_impact(
+        principal,
+        cap.VisibilityMode.OPEN,
+        {eid: employee},
+        False,
+        before,
+        after,
+        {eid},
+        False,
+    )
+    assert [(r.week_start, r.regular_cap) for r in rows] == expected
+    assert all(r.before_percent is None and r.after_percent is None for r in rows)
+    assert all(r.load_state == "unconfirmed" for r in rows)
 
 
 @pytest.mark.parametrize(

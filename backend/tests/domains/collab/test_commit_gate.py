@@ -307,6 +307,43 @@ def test_c5_expired_hold_decide_marks_failed_and_releases_capacity(db: Session) 
             assert _pp(po, s2, g.id, _p(ee, w.id, 40), exp).status == PS.PENDING
 
 
+@pytest.mark.parametrize("self_pct", [25, 20])
+def test_nere2824_projected_week_cap_matches_the_write_gate(
+    tx_db: Session, self_pct: int
+) -> None:
+    """S1/S2: the cap the invitation card gates on is the one the write path enforces."""
+    env = _Env(tx_db, "CB1", "direct_consent")
+    uo, _, po = env.emp("Owner", env.da)
+    eu, ee, pe = env.emp("Emp", env.da)
+    # Two days of leave: a 60% week whose load the employee has not confirmed.
+    env.mk(
+        cap.CapacityUnavailability,
+        employee_id=ee,
+        start_date=W1,
+        end_date=W1 + timedelta(days=1),
+        created_by_user_id=eu,
+    )
+    g, w = env.gw(uo)
+    pr = _pp(po, tx_db, g.id, _p(ee, w.id, 40))
+    (out,) = [o for o in queries.list_patches(pe, tx_db, goal_id=g.id) if o.id == pr.id]
+    (row,) = [r for r in out.load_impact if r.employee_id == ee and r.week_start == W1]
+    assert (row.regular_cap, row.before_percent, row.load_state) == (
+        60,
+        None,
+        "unconfirmed",
+    )
+    # What the card computes from the projection: self-reported + invited > cap.
+    card_locks = self_pct + 40 > row.regular_cap
+    try:
+        cg.decide_patch(
+            pe, tx_db, pr.id, decision=AD.APPROVED, self_workload_percent=self_pct
+        )
+        gate_rejects = False
+    except PatchValidationFailed:
+        gate_rejects = True
+    assert gate_rejects is card_locks is (self_pct == 25)
+
+
 def test_c6_approval_commit_guards_and_dynamic_revalidation(tx_db: Session) -> None:
     env = _Env(tx_db, "C6")
     um, em_, pm = env.emp("Mgr", env.da, mgr=True)
@@ -361,6 +398,16 @@ def test_nere2819_delegate_approval_audits_acting_for(
     env.week(es, 10, um_hi)
     g, w = env.gw(um_hi)
     pr = _pp(pp, tx_db, g.id, _p(es, w.id, 20))
+    hi_name = _q(tx_db, om.Employee, id=em_hi)[0].display_name
+
+    def badge(viewer: Principal, patch_id: UUID) -> str | None:
+        outs = queries.list_patches(viewer, tx_db, goal_id=g.id, pending_for_me=True)
+        return next(o.acting_for_name for o in outs if o.id == patch_id)
+
+    # S4/S6: the read-only badge names the manager the audit will record, and a
+    # primary reviewer acts for nobody.
+    assert badge(pb, pr.id) == hi_name
+    assert badge(pm_lo, pr.id) is None
     real, calls = cg.reviewable_employees, []
 
     def once(*args: Any) -> dict[UUID, UUID | None]:
@@ -382,8 +429,45 @@ def test_nere2819_delegate_approval_audits_acting_for(
     assert delegated.details["acting_for_user_id"] == str(um_hi) != str(um_lo)
     assert delegated.details["delegation_mode"] == "org_hierarchy"
     assert delegated.acting_for_name == _q(tx_db, User, id=um_hi)[0].username
+    assert delegated.details["acting_for"] == [
+        {"subject_employee_id": str(es), "acting_for_user_id": str(um_hi)}
+    ]
+    assert delegated.acting_for_names == [delegated.acting_for_name]
     assert "acting_for_user_id" not in personal.details
-    assert personal.acting_for_name is None
+    assert "acting_for" not in personal.details
+    assert personal.acting_for_name is None and personal.acting_for_names == []
+
+
+def test_nere2824_one_signature_keeps_each_duty_original_manager(
+    tx_db: Session,
+) -> None:
+    env = _Env(tx_db, "CB9B")
+    um_a, em_a, _ = env.emp("MgrA", env.da, mgr=True)
+    um_b, em_b, _ = env.emp("MgrB", env.db_, mgr=True)
+    _, eb, pb = env.emp("Boss", env.da)
+    _, ex, _ = env.emp("SubX", env.da)
+    _, ey, _ = env.emp("SubY", env.db_)
+    _, _, pp = env.emp("Proposer", env.db_)
+    # One superior covers both managers, so one signature carries two duties.
+    for mgr in (em_a, em_b):
+        env.mk(om.ReportingLine, employee_id=mgr, manager_employee_id=eb)
+    for emp, uid in ((ex, um_a), (ey, um_b)):
+        env.week(emp, 10, uid)
+    g, w = env.gw(um_a)
+    ops = (_p(ex, w.id, 20).ops[0], _p(ey, w.id, 20).ops[0])
+    pr = _pp(pp, tx_db, g.id, GP(ops=ops))
+    _dp(pb, tx_db, pr.id)
+    (event,) = list_events(
+        tx_db, env.oid, action="collab.patch_decided", target_type="collab_patch"
+    ).data
+    owners = {str(ex): str(um_a), str(ey): str(um_b)}
+    assert sorted(
+        (r["subject_employee_id"], r["acting_for_user_id"])
+        for r in event.details["acting_for"]
+    ) == sorted(owners.items())
+    assert event.details["acting_for_user_id"] == min(owners.values())
+    names = {_q(tx_db, User, id=x)[0].username for x in (um_a, um_b)}
+    assert set(event.acting_for_names) == names and len(event.acting_for_names) == 2
 
 
 def test_c7_adr0046_confirms_only_managed_subordinate_forecast(tx_db: Session) -> None:

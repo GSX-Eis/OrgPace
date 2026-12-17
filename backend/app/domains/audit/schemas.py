@@ -23,6 +23,7 @@ class AuditEventPublic(BaseModel):
     target_label: str | None
     details: dict[str, JsonValue]
     acting_for_name: str | None = None
+    acting_for_names: list[str] = []
     rolled_back: bool = False
 
 

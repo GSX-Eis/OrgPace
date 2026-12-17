@@ -581,6 +581,10 @@ export type AuditEventPublic = {
    */
   acting_for_name?: string | null
   /**
+   * Acting For Names
+   */
+  acting_for_names?: Array<string>
+  /**
    * Rolled Back
    */
   rolled_back?: boolean

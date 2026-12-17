@@ -325,3 +325,31 @@ test("NERE-2820: with no own row the organization cap decides and an unknown cap
   equal(own60(45, true), "overCap")
   equal(own60(35, true), null)
 })
+
+test("NERE-2824: the effective week cap of an unconfirmed week decides the invitation gate", () => {
+  const own = {
+    is_own: true,
+    allocation_percent: 40,
+    window_start: "2026-12-21",
+  }
+  // The server reports the viewer's week with an unknown load and the 60% cap.
+  const week = {
+    week_start: "2026-12-21",
+    employee_id: "me",
+    before_percent: null,
+    after_percent: null,
+    regular_cap: 60,
+    elastic_cap: 60,
+  }
+  for (const elastic of [false, true]) {
+    const lock = (self: number, rows: (typeof week)[]) =>
+      approveHardLock(invitationWeeks([own], rows, self, "me", elastic, 70))
+    // 25% + 40% = 65% passes the 70% default but not this week's 60%.
+    equal(lock(25, [week]), "overCap")
+    equal(canConfirmApprove(true, lock(25, [week])), false)
+    equal(lock(20, [week]), null)
+    // Without any availability record the organization default decides.
+    equal(lock(25, []), null)
+    equal(lock(35, []), elastic ? null : "overCap")
+  }
+})
