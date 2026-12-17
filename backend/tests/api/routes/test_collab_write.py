@@ -13,8 +13,10 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 from sqlmodel import Session, select
 
+from app.authz.deps import get_org_principal
 from app.authz.principal import Principal
 from app.core.db import engine
 from app.core.security import create_access_token
@@ -3014,6 +3016,236 @@ def test_nere2711_required_approvals_full_chain_both_viewers(
         assert by_role["goal_owner"]["decision"] == "approved"
         assert by_role["manager_of_person"]["decision"] == "pending"
         assert by_role["self_consent"]["decision"] == "pending"
+    finally:
+        _cleanup_patches(db, pids)
+        _mode(db, env.oid)
+
+
+def test_nere2809_inbox_projects_each_viewers_collab_roles(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    """Spec #1/#3/#4/#5: per-viewer roles, flat query cost, scoped graph, degraded graph."""
+    pids: list[UUID] = []
+    _mode(db, env.oid, "manager_routed")
+
+    def flags(role: str, pid: str) -> tuple[bool, bool]:
+        rows = client.get(
+            f"/api/v1/orgs/{env.oid}/me/inbox",
+            headers=env.h[role],
+            params={"pending_only": True},
+        ).json()["data"]
+        row = next(r for r in rows if r["target_id"] == pid)
+        return row["is_self_consent"], row["is_manager_approval"]
+
+    try:
+        res = _call(
+            client,
+            env,
+            "admin",
+            "post",
+            "/patches",
+            {"goal_id": str(env.gm), "ops": [_op(env.eid["emp_b1"], env.w2, 10)]},
+        )
+        assert res.status_code == 201, res.text
+        pid = res.json()["id"]
+        pids.append(UUID(pid))
+        assert {r: flags(r, pid) for r in ("emp_b1", "mgr_b", "owner")} == {
+            "emp_b1": (True, False),
+            "mgr_b": (False, True),
+            "owner": (False, True),
+        }
+
+        # Role lookups must cost the same for one patch and for many.
+        second = _call(
+            client,
+            env,
+            "admin",
+            "post",
+            "/patches",
+            {"goal_id": str(env.gm), "ops": [_op(env.eid["emp_b2"], env.w2, 10)]},
+        )
+        assert second.status_code == 201 and second.json()["status"] == "pending"
+        pids.append(UUID(second.json()["id"]))
+        manager = db.get(User, env.uid["mgr_b"])
+        assert manager is not None
+        principal = get_org_principal(env.oid, manager, db)
+        conn = db.connection()
+        seen: dict[str, list[str]] = {"all": [], "approvals": [], "settings": []}
+
+        def record(*args: Any) -> None:
+            sql = args[2].lower()
+            if sql.lstrip().startswith("select"):
+                seen["all"].append(sql)
+            for key, table in (
+                ("approvals", "from collab_patch_approval"),
+                ("settings", "from capacity_setting"),
+            ):
+                if table in sql:
+                    seen[key].append(sql)
+
+        def costs(ids: list[UUID]) -> dict[str, int]:
+            for v in seen.values():
+                v.clear()
+            got = q.get_inbox_patch_roles(principal, db, ids)
+            assert got == dict.fromkeys(ids, (False, True))
+            return {k: len(v) for k, v in seen.items()}
+
+        event.listen(conn, "before_cursor_execute", record)
+        try:
+            assert costs(pids[:1]) == costs(pids)
+        finally:
+            event.remove(conn, "before_cursor_execute", record)
+
+        # The graph is scoped to the page's people, never the whole org's history.
+        from unittest.mock import patch as mock_patch
+
+        from app.domains.collab import graph_store
+
+        original = graph_store._load_history
+
+        def scoped_history(session: Session, org_id: UUID, *, employee_ids=None):
+            assert employee_ids is not None
+            return original(session, org_id, employee_ids=employee_ids)
+
+        with mock_patch.object(graph_store, "_load_history", scoped_history):
+            assert q.get_inbox_patch_roles(principal, db, pids[:1]) == {
+                pids[0]: (False, True)
+            }
+
+        # Clashing capability level orders must degrade the role flags, not the inbox.
+        sv = capm.CapabilitySchemaVersion
+        sid = db.exec(
+            select(sv.id).where(
+                sv.org_id == env.oid, sv.status == capm.SchemaStatus.ACTIVE
+            )
+        ).one()
+        rubrics = [
+            capm.CapabilityDefinition(
+                org_id=env.oid,
+                schema_version_id=sid,
+                key=f"cyclic_{i}",
+                name=f"Cycle {i}",
+                level_rubric={"levels": [{"key": k} for k in keys]},
+            )
+            for i, keys in enumerate((("low", "high"), ("high", "low")))
+        ]
+        db.add_all(rubrics)
+        db.commit()
+        try:
+            response = client.get(
+                f"/api/v1/orgs/{env.oid}/me/inbox",
+                headers=env.h["mgr_b"],
+                params={"pending_only": True},
+            )
+            assert response.status_code == 200
+            row = next(
+                r for r in response.json()["data"] if r["target_id"] == str(pids[0])
+            )
+            assert (row["is_self_consent"], row["is_manager_approval"]) == (
+                False,
+                False,
+            )
+        finally:
+            for rubric in rubrics:
+                db.delete(rubric)
+            db.commit()
+    finally:
+        _cleanup_patches(db, pids)
+        _mode(db, env.oid)
+
+
+def test_nere2809_batch_roles_match_patch_detail(
+    env: _Env, client: TestClient, db: Session
+) -> None:
+    """The page-level batch agrees with the per-patch `my_pending_roles` oracle."""
+    sw, ew = W2.isoformat(), W2_E.isoformat()
+    ng = {"title": "新目标", "target_start": sw, "target_end": ew, "priority": 10}
+    wk = {"work_id": "tw", "goal_id": "d", "title": "联调", "deliverable": "D"}
+    w_op = {"op": "add_work", "work": wk | {"window_start": sw, "window_end": ew}}
+    c_op = _op(env.eid["emp_b1"], env.w2, 20)["commitment"] | {"work_id": "tw"}
+    bodies = (
+        {"goal_id": str(env.gm), "ops": [_op(env.eid["emp_b1"], env.w2, 10)]},
+        {
+            "new_goal": ng,
+            "ops": [w_op, {"op": "upsert_commitment", "commitment": c_op}],
+        },
+    )
+    pids: list[UUID] = []
+    _mode(db, env.oid, "manager_routed")
+    try:
+        for body in bodies:
+            res = _call(client, env, "admin", "post", "/patches", body)
+            assert res.status_code == 201 and res.json()["status"] == "pending"
+            pids.append(UUID(res.json()["id"]))
+        sc_role, with_roles = "self_consent", set[UUID]()
+        for viewer in ("emp_b1", "mgr_b", "owner", "emp_a", "admin"):
+            user = db.get(User, env.uid[viewer])
+            assert user is not None
+            got = q.get_inbox_patch_roles(
+                get_org_principal(env.oid, user, db), db, pids
+            )
+            for pid in pids:
+                roles = _call(client, env, viewer, "get", f"/patches/{pid}").json()[
+                    "my_pending_roles"
+                ]
+                want = (sc_role in roles, any(r != sc_role for r in roles))
+                assert got.get(pid, (False, False)) == want, (viewer, pid, roles)
+                if roles:
+                    with_roles.add(pid)
+        assert with_roles == set(pids)  # both goal and draft-goal paths are non-trivial
+    finally:
+        _cleanup_patches(db, pids)
+        _mode(db, env.oid)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("person_id", "retired-person-key"),
+        ("work_id", "work::hold::legacy"),
+    ],
+)
+def test_nere2809_corrupt_patch_only_drops_its_own_roles(
+    env: _Env, client: TestClient, db: Session, field: str, value: str
+) -> None:
+    """Spec #6: a patch naming a non-UUID person must not fail the whole inbox page."""
+    pids: list[UUID] = []
+    _mode(db, env.oid, "manager_routed")
+    try:
+        for emp in ("emp_b1", "emp_b2"):
+            res = _call(
+                client,
+                env,
+                "admin",
+                "post",
+                "/patches",
+                {"goal_id": str(env.gm), "ops": [_op(env.eid[emp], env.w2, 10)]},
+            )
+            assert res.status_code == 201 and res.json()["status"] == "pending"
+            pids.append(UUID(res.json()["id"]))
+        bad = db.get(CP, pids[1])
+        assert bad is not None
+        bad.ops = [
+            {
+                "op": op["op"],
+                "commitment": op["commitment"] | {field: value},
+            }
+            for op in bad.ops
+        ]
+        db.add(bad)
+        db.commit()
+        response = client.get(
+            f"/api/v1/orgs/{env.oid}/me/inbox",
+            headers=env.h["mgr_b"],
+            params={"pending_only": True},
+        )
+        assert response.status_code == 200, response.text
+        flags = {
+            r["target_id"]: (r["is_self_consent"], r["is_manager_approval"])
+            for r in response.json()["data"]
+            if r["target_id"] in {str(p) for p in pids}
+        }
+        assert flags == {str(pids[0]): (False, True), str(pids[1]): (False, False)}
     finally:
         _cleanup_patches(db, pids)
         _mode(db, env.oid)

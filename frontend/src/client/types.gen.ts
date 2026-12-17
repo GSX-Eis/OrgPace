@@ -5607,6 +5607,14 @@ export type InboxPublic = {
    */
   goal_id?: string | null
   /**
+   * Is Self Consent
+   */
+  is_self_consent?: boolean
+  /**
+   * Is Manager Approval
+   */
+  is_manager_approval?: boolean
+  /**
    * Message
    */
   message: string
