@@ -1,7 +1,8 @@
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from threading import Barrier
+from threading import Barrier, Event
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -1751,17 +1752,23 @@ def test_reverse_batches_do_not_deadlock_nere2779(
         ]
     batches = [(ids["E02"][0], ids["E03"][0]), (ids["E03"][1], ids["E02"][1])]
     real, mgr, barrier = service.decide, manager(db, demo), Barrier(2)
+    reached, which = (Event(), Event()), threading.local()
 
     def slow(*args: Any, **kwargs: Any) -> Any:
         result = real(*args, **kwargs)
-        time.sleep(
-            0.02
-        )  # brief yield: enough for the other batch to reach its first lock
+        if not reached[which.index].is_set():
+            # First decide done: this batch now holds its first employee lock.
+            reached[which.index].set()
+            # Wait (bounded) until the other batch holds its own first lock too;
+            # with correct lock ordering it is blocked behind us and we just time out.
+            reached[1 - which.index].wait(timeout=0.15)
+            time.sleep(0.02)  # let the peer move on to the lock we hold
         return result
 
     monkeypatch.setattr(service, "decide", slow)
 
-    def run(batch: tuple) -> int:
+    def run(index: int, batch: tuple) -> int:
+        which.index = index
         body = BatchApproveInput(
             items=[{"request_id": r.id, "revision": r.revision} for r in batch],
             confirmed=True,
@@ -1773,4 +1780,4 @@ def test_reverse_batches_do_not_deadlock_nere2779(
             return published
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        assert list(pool.map(run, batches)) == [2, 2]
+        assert list(pool.map(run, range(2), batches)) == [2, 2]

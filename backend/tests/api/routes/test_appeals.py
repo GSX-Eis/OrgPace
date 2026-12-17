@@ -195,6 +195,39 @@ def test_appeal_lifecycle(db: Session, demo: tuple, status: str) -> None:
         )
 
 
+def test_evidence_only_appeal_preserves_claim_comparison_nere2819(
+    db: Session, demo: tuple
+) -> None:
+    owner, request = pending(
+        db,
+        demo,
+        items=[
+            {
+                "op": "attach_evidence",
+                "capability_key": "backend_api",
+                "statement": "补依据",
+                "owner_statement": "合成补充依据",
+            }
+        ],
+    )
+    service.decide(
+        manager(db, demo),
+        db,
+        request.id,
+        request.revision,
+        values(request, ItemDecision.REJECTED),
+    )
+    db.commit()
+    _seed_legacy_appeal(db, owner, request.id, request.items[0].id, "合成申诉")
+    item = db.get(ChangeItem, request.items[0].id)
+    claim = db.get(ProfileClaim, item.target_claim_id)
+    admin = actor(db, owner.org_id, "admin@demo.example.com")
+    [row] = appeal.list_disputes(admin, db, employee_id=owner.employee_id)
+    expected = (claim.level, claim.statement)
+    assert (row.before_level, row.before_statement) == expected
+    assert (row.after_level, row.after_statement) == expected
+
+
 @pytest.mark.usefixtures("enable_external_mcp")
 def test_appeal_api_permissions_and_mcp(
     db: Session, demo: tuple, client: TestClient

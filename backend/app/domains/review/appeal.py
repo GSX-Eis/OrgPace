@@ -12,6 +12,7 @@ from app.domains.change_request import employee
 from app.domains.change_request.models import (
     ChangeItem,
     ChangeItemEvidence,
+    ChangeOp,
     ProfileChangeRequest,
     RequestOrigin,
     RequestStatus,
@@ -118,8 +119,14 @@ def with_names(
         new = changed.after or {}
         item.before_level = old.level if old else None
         item.before_statement = old.statement if old else None
-        item.after_level = _text(new.get("level"))
-        item.after_statement = _text(new.get("statement"))
+        if changed.op == ChangeOp.ATTACH_EVIDENCE:  # judgment itself is unchanged
+            item.after_level, item.after_statement = (
+                item.before_level,
+                item.before_statement,
+            )
+        else:
+            item.after_level = _text(new.get("level"))
+            item.after_statement = _text(new.get("statement"))
         item.employee_feedback = changed.objection
     return items
 

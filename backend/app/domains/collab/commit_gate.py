@@ -45,6 +45,7 @@ from app.domains.evidence import models as em
 from app.domains.inbox.models import InboxItem, InboxKind, InboxTargetType
 from app.domains.inbox.service import add_item
 from app.domains.org import models as om
+from app.domains.review.routing import reviewable_employees
 from app.i18n import bilingual, tr
 from app.models import User
 
@@ -2750,14 +2751,21 @@ def decide_patch(
     }
     if pr.patch_group_id is not None:
         det["patch_group_id"] = str(pr.patch_group_id)
-    # Server-derived: who the hierarchy delegate signed for (never client input).
-    if managers := {
-        m
-        for req in to_rec
-        if uid in req.delegated_user_ids and uid not in req.eligible_user_ids
-        for m in req.eligible_user_ids
-    }:
-        det["acting_for_user_id"] = str(min(managers, key=str))
+    # Server-derived: the manager each signed subject's delegate stands in for.
+    subjects = {
+        r.subject_employee_id
+        for r in to_rec
+        if r.approval_role == cp.ApprovalRole.MANAGER_OF_PERSON
+        and r.subject_employee_id is not None
+    }
+    if subjects and (
+        represented := {
+            m
+            for m in reviewable_employees(session, principal, subjects).values()
+            if m is not None and m != uid
+        }
+    ):
+        det["acting_for_user_id"] = str(min(represented, key=str))
         det["delegation_mode"] = "org_hierarchy"
     _audit(actor, session, "collab.patch_decided", pr.id, {**det, "decision": out_dec})
     if dec == AD.REJECTED:

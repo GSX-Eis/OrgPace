@@ -145,31 +145,32 @@ def _projections(
     if not rows:
         return {}
     this = calendar.this_week(session, oid)
-    spans = {
-        r.id: (
-            r.start_week or this,
-            max(r.end_week or r.start_week or this, r.start_week or this),
-        )
-        for r in rows
-    }
-    first = min(start for start, _ in spans.values())
-    last = max(end for _, end in spans.values())
-    loaded = calendar.loads(
-        session,
-        oid,
-        list({r.employee_id for r in rows}),
-        first,
-        (last - first).days // 7 + 1,
-    )
-    result: dict[UUID, tuple[int | None, bool]] = {}
+    by_employee: dict[UUID, list[CapacityWorkloadRequest]] = {}
     for r in rows:
-        start, end = spans[r.id]
-        weeks = [w for w in loaded[r.employee_id] if start <= w.week_start <= end]
-        totals = [r.requested_percent + w.platform_percent for w in weeks]
-        result[r.id] = (
-            max(totals, default=None),
-            len(weeks) == (end - start).days // 7 + 1,
-        )
+        by_employee.setdefault(r.employee_id, []).append(r)
+    result: dict[UUID, tuple[int | None, bool]] = {}
+    for eid, mine in by_employee.items():
+        spans = {
+            r.id: (
+                r.start_week or this,
+                max(r.end_week or r.start_week or this, r.start_week or this),
+            )
+            for r in mine
+        }
+        # One call per employee, over that employee's own weeks only.
+        first = min(start for start, _ in spans.values())
+        last = max(end for _, end in spans.values())
+        loaded = calendar.loads(
+            session, oid, [eid], first, (last - first).days // 7 + 1
+        )[eid]
+        for r in mine:
+            start, end = spans[r.id]
+            weeks = [w for w in loaded if start <= w.week_start <= end]
+            totals = [r.requested_percent + w.platform_percent for w in weeks]
+            result[r.id] = (
+                max(totals, default=None),
+                len(weeks) == (end - start).days // 7 + 1,
+            )
     return result
 
 
@@ -223,7 +224,12 @@ def list_workload_requests(
     projected = _projections(
         session,
         principal.org_id,
-        [row for row, _ in rows if row.status == CapacityRequestStatus.PENDING],
+        [
+            row
+            for row, _ in rows
+            if row.status == CapacityRequestStatus.PENDING
+            and reviewers.get(row.employee_id) is not None
+        ],
     )
     data = [
         WorkloadRequestPublic(

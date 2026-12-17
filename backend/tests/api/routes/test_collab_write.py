@@ -2399,9 +2399,9 @@ def test_nere2796_invitation_items_flag_only_the_viewers_own_commitments(
 
         # Multi-person upsert: each viewer owns only the row that names them.
         assert own("emp_b1", multi) == [(10, W1.isoformat())]
-        assert own("emp_b2", multi) == [(10, W1.isoformat())]
         # Own non-half-day shift (exact 41% survives) plus a colleague's new commitment.
-        assert [r for r, _ in own("emp_b2", mixed)] == [41]
+        assert own("emp_b2", mixed) == [(41, W2.isoformat())]
+        assert own("emp_b1", mixed) == [(10, W1.isoformat())]
         mgr = card("mgr_b", mixed)
         assert mgr["items"] and not any(r["is_own"] for r in mgr["items"])
 

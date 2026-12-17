@@ -811,6 +811,38 @@ def test_workload_projection_blocks_total_over_100_nere2819(
             assert returned.status_code == 200, returned.text
 
 
+def test_projection_only_loads_requested_employee_weeks_nere2819(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace as NS
+
+    from app.domains.capacity import workload_requests as wr
+
+    first, last = date(2027, 1, 4), date(2027, 7, 5)
+    second = first + timedelta(weeks=1)
+    a, b = UUID(int=1), UUID(int=2)
+    seen: set[tuple[UUID, date]] = set()
+
+    def fake_loads(_db: object, _org: object, employees: list, start: date, count: int):
+        days = [start + timedelta(weeks=i) for i in range(count)]
+        seen.update((eid, day) for eid in employees for day in days)
+        return {
+            eid: [NS(week_start=day, platform_percent=0) for day in days]
+            for eid in employees
+        }
+
+    rows = [
+        NS(
+            id=a, employee_id=a, start_week=first, end_week=second, requested_percent=85
+        ),
+        NS(id=b, employee_id=b, start_week=last, end_week=last, requested_percent=20),
+    ]
+    monkeypatch.setattr(wr.calendar, "this_week", lambda *_: first)
+    monkeypatch.setattr(wr.calendar, "loads", fake_loads)
+    assert wr._projections(None, UUID(int=3), rows) == {a: (85, True), b: (20, True)}  # type: ignore[arg-type]
+    assert seen == {(a, first), (a, second), (b, last)}
+
+
 def test_delegation_expiry_and_inactive_employee(
     capacity: tuple, db: Session, client: TestClient
 ) -> None:
