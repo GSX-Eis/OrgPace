@@ -131,6 +131,13 @@ gate({ impact_available: true, load_impact: [] }); tickAll(); equal(btn("同意"
 gate({ load_impact: [{ ...wk, before_percent: 40, after_percent: 60 }] }); tickAll(); equal(btn("同意").props.disabled, false);
 patches[0].load_impact = [{ ...wk, before_percent: 40, after_percent: 65 }];
 equal(btn("同意").props.disabled, true); equal(all(render(), "ConfirmApproveCheck")[0].props.checked, false);
+// Reverting the numbers never brings the old tick back (gate 1 round 1).
+const atLoad = (after_percent) => [{ ...wk, before_percent: 40, after_percent }];
+gate({ load_impact: atLoad(60) }); tickAll(); equal(btn("同意").props.disabled, false);
+patches[0].load_impact = atLoad(65); equal(btn("同意").props.disabled, true);
+patches[0].load_impact = atLoad(60);
+equal(all(render(), "ConfirmApproveCheck")[0].props.checked, false); equal(btn("同意").props.disabled, true);
+tickAll(); equal(btn("同意").props.disabled, false);
 const delegated = renderToStaticMarkup((gate({ acting_for_name: "王总" }), render()));
 for (const s of ["acting-for-badge", "汇报线自动代理 · 代表 王总（actingFor）", "全员签核生效后不可一键撤回", "审计日志"]) equal(delegated.includes(s), true, s);
 for (const s of ["24 小时内可在", "一键撤回并恢复"]) equal(delegated.includes(s), false, s);

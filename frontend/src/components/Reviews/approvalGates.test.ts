@@ -259,3 +259,30 @@ test("NERE-2796: weeks past the first 53 still add up and lock like the server",
   equal(approveHardLock(rows), "overCap")
   equal(weeksBetween("2026-12-21", "2027-12-28").length, 54)
 })
+
+test("NERE-2820: a self-reported week is locked by the cap the server applies", () => {
+  const own = {
+    is_own: true,
+    allocation_percent: 40,
+    window_start: "2026-12-21",
+  }
+  const hard = (rows: ReturnType<typeof invitationWeeks>) =>
+    approveHardLock(rows)
+  // 45% + 40% = 85%: over the regular 70%, fine with elastic load.
+  equal(hard(invitationWeeks([own], [], 45, "me", false)), "overCap")
+  equal(hard(invitationWeeks([own], [], 45, "me", true)), null)
+  equal(hard(invitationWeeks([own], [], 45, "me")), null)
+  // 30% + 40% = 70% sits on the regular cap and passes without elastic load.
+  equal(hard(invitationWeeks([own], [], 30, "me", false)), null)
+  // The week's own cap wins over the default when the server sent one.
+  const capped = {
+    week_start: "2026-12-21",
+    employee_id: "me",
+    before_percent: null,
+    regular_cap: 60,
+    elastic_cap: 80,
+  }
+  equal(hard(invitationWeeks([own], [capped], 30, "me", false)), "overCap")
+  equal(hard(invitationWeeks([own], [capped], 45, "me", true)), "overCap")
+  equal(hard(invitationWeeks([own], [capped], 35, "me", true)), null)
+})

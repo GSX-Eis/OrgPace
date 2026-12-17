@@ -284,6 +284,7 @@ export function CollabInvitationCard({
         ? selfPctNum
         : null,
       employeeId,
+      Boolean(inv.allow_elastic),
     ),
     lock = approveHardLock(
       [

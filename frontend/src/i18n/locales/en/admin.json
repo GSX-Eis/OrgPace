@@ -324,7 +324,7 @@
     "before": "Before the decision",
     "after": "After the decision (appealed)",
     "feedback": "Employee feedback before approval: {{text}}",
-    "reasonPrivacyNote": "The resolution note is recorded in the appeal and audit log for appeal review only. It is never written to a capability profile or evaluation.",
+    "reasonPrivacyNote": "The resolution note is stored in the appeal record and can be read by the appealing employee, organization admins, the original reviewer and the manager they acted for. The audit log records only the resolution action, not the note text. The note is never written to a capability profile or evaluation.",
     "confirmLabel": "I have checked the before/after comparison and the appeal reason, and confirm this resolution"
   },
   "integrationCard": {

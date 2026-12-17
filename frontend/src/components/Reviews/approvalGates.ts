@@ -92,6 +92,9 @@ type WeekRow = {
   before_percent?: number | null
   after_percent?: number | null
   is_redacted?: boolean
+  regular_cap?: number
+  elastic_cap?: number
+  exceeds_hard_cap?: boolean
 }
 
 type InvitedItem = {
@@ -109,13 +112,16 @@ type InvitedItem = {
  * Only the viewer's own invited allocations (`is_own`, set by the server)
  * stack on the self-reported load, and only for weeks where the server has no
  * known load for the viewer. Other people's rows are neither merged nor
- * treated as the viewer's base.
+ * treated as the viewer's base. A stacked week is checked against the cap the
+ * server applies: the week's own cap when it is known, else 70% (100% with
+ * elastic load).
  */
 export function invitationWeeks(
   items: ReadonlyArray<InvitedItem>,
   projection: ReadonlyArray<WeekRow>,
   selfPercent: number | null,
   selfEmployeeId?: string | null,
+  allowElastic = true,
 ): WeekRow[] {
   const key = (employee: string | null | undefined, week: string) =>
     `${employee ?? ""}|${week}`
@@ -147,11 +153,20 @@ export function invitationWeeks(
     }
     for (const [week, pct] of invited) {
       if (known.has(week)) continue
+      const own = projection.find(
+        (r) =>
+          r.week_start === week &&
+          (r.employee_id == null || r.employee_id === selfEmployeeId),
+      )
+      const cap = allowElastic
+        ? (own?.elastic_cap ?? 100)
+        : (own?.regular_cap ?? 70)
       rows.set(key(selfEmployeeId, week), {
         employee_id: selfEmployeeId,
         week_start: week,
         before_percent: selfPercent,
         after_percent: selfPercent + pct,
+        exceeds_hard_cap: selfPercent + pct > cap,
       })
     }
   }

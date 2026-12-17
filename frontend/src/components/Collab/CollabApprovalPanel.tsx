@@ -630,7 +630,11 @@ export function CollabApprovalPanel({
       p.displaced_projects,
       p.required_approvals,
     ])
-    const confirmed = ack[p.id] === previewKey
+    // The first change of the preview voids the tick for good: reverting the
+    // numbers must not bring an old confirmation back.
+    const given = ack[p.id]
+    if (given && given !== previewKey) setAck((a) => ({ ...a, [p.id]: null }))
+    const confirmed = given === previewKey
     const overKey = overCapacityKey(
       impacts,
       Boolean(p.fail_reason?.split(",").includes("over_capacity")),

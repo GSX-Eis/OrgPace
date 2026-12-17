@@ -193,6 +193,12 @@ tick(); equal(off(), true); equal(page().includes("acting-for-badge"), false);
 // The tick is void once the projection of the load changes.
 fiberMap.clear(); patchResult = { ...okPatch, data: { load_impact: [wk("2026-12-21", 40, 60)] } }; tick(); equal(off(), false);
 patchResult = { ...okPatch, data: { load_impact: [wk("2026-12-21", 40, 65)] } }; equal(off(), true);
+// Gate 1 round 1: a self-reported week is locked by the server's cap (70%, 100% with elastic load).
+withItems([pr(40, true)]); invData = { ...invData, allow_elastic: false, workload_unknown: true }; setSelf("45"); tick();
+equal(page().includes("45% → 85%"), true); equal(off(), true);
+const decidedBefore = calls.decide.length; await byId(renderCard(), "invitation-approve-btn").props.onClick(); equal(calls.decide.length, decidedBefore);
+equal(page().includes("批准后负荷将超过企业设定的负荷上限"), true);
+withItems([pr(40, true)]); invData = { ...invData, allow_elastic: true, workload_unknown: true }; setSelf("45"); tick(); equal(off(), false);
 invData = beforeReadOnly;
 `
     const res = spawnSync(process.execPath, ["-e", script], {
