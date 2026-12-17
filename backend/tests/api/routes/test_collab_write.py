@@ -3630,6 +3630,15 @@ def test_load_impact_uses_affected_weeks_and_confirmed_values(
             [(W2, 60)],
             id="s1_unconfirmed_week_keeps_effective_cap",
         ),
+        pytest.param(
+            (
+                sc.WeeklyAvailability(
+                    W2, 100, forecast_other_percent=20, source="manager_override"
+                ),
+            ),
+            [(W2, 70)],
+            id="forecast_is_not_known_self_report_base",
+        ),
         pytest.param((), [], id="s3_no_availability_record_falls_back_client_side"),
     ],
 )
@@ -3656,6 +3665,7 @@ def test_unconfirmed_invitation_projects_effective_week_cap(
     )
     assert [(r.week_start, r.regular_cap) for r in rows] == expected
     assert all(r.before_percent is None and r.after_percent is None for r in rows)
+    assert all(r.self_report_base_percent == 0 for r in rows)
     assert all(r.load_state == "unconfirmed" for r in rows)
 
 

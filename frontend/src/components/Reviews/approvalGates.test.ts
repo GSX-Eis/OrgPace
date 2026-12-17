@@ -9,6 +9,7 @@ import {
   gateFor,
   invitationWeeks,
   isBlankReason,
+  needsDefaultCap,
   signableGoalIds,
   weeksBetween,
   workloadImpact,
@@ -352,4 +353,30 @@ test("NERE-2824: the effective week cap of an unconfirmed week decides the invit
     equal(lock(25, []), null)
     equal(lock(35, []), elastic ? null : "overCap")
   }
+})
+
+test("NERE-2824: the known load of an unconfirmed week stacks like the write gate", () => {
+  const own = {
+    is_own: true,
+    allocation_percent: 40,
+    window_start: "2026-12-21",
+  }
+  const week = {
+    week_start: "2026-12-21",
+    employee_id: "me",
+    before_percent: null,
+    after_percent: null,
+    regular_cap: 60,
+    elastic_cap: 60,
+    self_report_base_percent: 10,
+  }
+  const lock = (self: number) =>
+    approveHardLock(invitationWeeks([own], [week], self, "me", false, 70))
+  equal(lock(10), null)
+  equal(lock(11), "overCap")
+  // An own week row means no organization cap is needed; no row means it is.
+  equal(needsDefaultCap([own], [week], "me"), false)
+  equal(needsDefaultCap([own], [], "me"), true)
+  equal(needsDefaultCap([own], [{ ...week, employee_id: "e-b" }], "me"), true)
+  equal(needsDefaultCap([{ ...own, is_own: false }], [], "me"), false)
 })

@@ -211,6 +211,18 @@ settingsFails = true; withItems([pr(40, true)]); invData = { ...invData, allow_e
 equal(off(), true); equal(byId(renderCard(), "approve-confirm-check").props.disabled, true); equal(page().includes("无法读取签署链与负荷影响"), true);
 const readsBefore = calls.refetch; byId(renderCard(), "invitation-projection-retry").props.onClick(); equal(calls.refetch, readsBefore + 2);
 settingsFails = false; capSetting = 70;
+// NERE-2824: the write gate also counts the week's known load, so 10% known + 40% invited + 11% self-reported (61% > 60%) locks and 10% (60%) passes.
+const unconfirmedWeek = (extra = {}) => ({ ...wk("2026-12-21", null, null), employee_id: "me-emp", regular_cap: 60, elastic_cap: 60, load_state: "unconfirmed", ...extra });
+for (const [self, disabled] of [["10", false], ["11", true]]) {
+  withItems([pr(40, true)], [unconfirmedWeek({ self_report_base_percent: 10 })]); invData = { ...invData, allow_elastic: false, workload_unknown: true };
+  setSelf(self); tick(); equal(off(), disabled, "known load " + self);
+}
+// NERE-2824: a complete own-week cap needs no organization cap, so a failing settings read does not lock the card.
+settingsFails = true;
+withItems([pr(40, true)], [unconfirmedWeek()]); invData = { ...invData, allow_elastic: false, workload_unknown: true };
+setSelf("20"); equal(byId(renderCard(), "approve-confirm-check").props.disabled, false); tick(); equal(off(), false);
+setSelf("25"); tick(); equal(off(), true);
+settingsFails = false;
 // Gate 1 round 3: a tick given at 70% never comes back when the organization cap returns from 60% to 70%.
 withItems([pr(40, true)]); invData = { ...invData, allow_elastic: false, workload_unknown: true };
 capSetting = 70; setSelf("25"); tick(); equal(off(), false);

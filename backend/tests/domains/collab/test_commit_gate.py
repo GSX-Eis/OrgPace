@@ -307,11 +307,14 @@ def test_c5_expired_hold_decide_marks_failed_and_releases_capacity(db: Session) 
             assert _pp(po, s2, g.id, _p(ee, w.id, 40), exp).status == PS.PENDING
 
 
-@pytest.mark.parametrize("self_pct", [25, 20])
+@pytest.mark.parametrize(
+    ("known", "self_pct", "rejects"),
+    [(0, 25, True), (0, 20, False), (10, 11, True), (10, 10, False)],
+)
 def test_nere2824_projected_week_cap_matches_the_write_gate(
-    tx_db: Session, self_pct: int
+    tx_db: Session, known: int, self_pct: int, rejects: bool
 ) -> None:
-    """S1/S2: the cap the invitation card gates on is the one the write path enforces."""
+    """S1/S2 + known load: what the invitation card gates on is what the write path enforces."""
     env = _Env(tx_db, "CB1", "direct_consent")
     uo, _, po = env.emp("Owner", env.da)
     eu, ee, pe = env.emp("Emp", env.da)
@@ -325,6 +328,16 @@ def test_nere2824_projected_week_cap_matches_the_write_gate(
         created_by_user_id=eu,
     )
     g, w = env.gw(uo)
+    if known:
+        env.mk(
+            CC,
+            goal_id=g.id,
+            work_id=w.id,
+            employee_id=ee,
+            allocation_percent=known,
+            start_date=W1,
+            end_date=W1_END,
+        )
     pr = cg.propose_patch(
         po, tx_db, g.id, _p(ee, w.id, 40), now=NOW, allow_unknown_workload=True
     )
@@ -336,8 +349,9 @@ def test_nere2824_projected_week_cap_matches_the_write_gate(
         None,
         "unconfirmed",
     )
-    # What the card computes from the projection: self-reported + invited > cap.
-    card_locks = self_pct + 40 > row.regular_cap
+    assert row.self_report_base_percent == known
+    # What the card computes from the projection: self-reported + known + invited > cap.
+    card_locks = self_pct + (row.self_report_base_percent or 0) + 40 > row.regular_cap
     try:
         cg.decide_patch(
             pe,
@@ -348,9 +362,10 @@ def test_nere2824_projected_week_cap_matches_the_write_gate(
             now=NOW,
         )
         gate_rejects = False
-    except PatchValidationFailed:
+    except PatchValidationFailed as exc:
+        assert exc.codes == ("over_capacity",)
         gate_rejects = True
-    assert gate_rejects is card_locks is (self_pct == 25)
+    assert gate_rejects is card_locks is rejects
 
 
 def test_c6_approval_commit_guards_and_dynamic_revalidation(tx_db: Session) -> None:

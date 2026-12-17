@@ -95,6 +95,8 @@ type WeekRow = {
   regular_cap?: number
   elastic_cap?: number
   exceeds_hard_cap?: boolean
+  /** Known load the write gate adds to the self-reported load of an unconfirmed week. */
+  self_report_base_percent?: number | null
 }
 
 type InvitedItem = {
@@ -107,16 +109,50 @@ type InvitedItem = {
   person_redacted?: boolean
 }
 
+const isOwnWeekRow = (r: WeekRow, selfEmployeeId?: string | null) =>
+  !r.is_redacted &&
+  (selfEmployeeId ? r.employee_id === selfEmployeeId : r.employee_id == null)
+
+/** The viewer's own invited share per week: only server-flagged `is_own` rows count. */
+function ownInvitedByWeek(items: ReadonlyArray<InvitedItem>) {
+  const invited = new Map<string, number>()
+  for (const it of items) {
+    const start = it.window_start ?? it.stage_start
+    if (!it.is_own || it.person_redacted || !start) continue
+    for (const w of weeksBetween(start, it.window_end ?? it.stage_end ?? start))
+      invited.set(w, (invited.get(w) ?? 0) + (it.allocation_percent ?? 0))
+  }
+  return invited
+}
+
+/**
+ * Whether a week of the viewer's own invited share has no row of its own in the
+ * projection, so only the organization's regular cap can judge it.
+ */
+export const needsDefaultCap = (
+  items: ReadonlyArray<InvitedItem>,
+  projection: ReadonlyArray<WeekRow>,
+  selfEmployeeId?: string | null,
+) =>
+  [...ownInvitedByWeek(items).keys()].some(
+    (w) =>
+      !projection.some(
+        (r) => r.week_start === w && isOwnWeekRow(r, selfEmployeeId),
+      ),
+  )
+
 /**
  * Visible per-week load of an invitation, one row per employee and week.
  * Only the viewer's own invited allocations (`is_own`, set by the server)
  * stack on the self-reported load, and only for weeks where the server has no
- * known load for the viewer. Other people's rows are neither merged nor
- * treated as the viewer's base, redacted rows never count, and without the
- * viewer's id no row of a named person does. A stacked week is checked against
- * the cap the server applies: the viewer's own row cap when it is known, else
- * the organization's regular cap (100% with elastic load). An unknown
- * organization cap (`null`) locks the week.
+ * known load for the viewer. The stack is the self-reported load plus the known
+ * load the server reports for that week (`self_report_base_percent`, what the
+ * write gate counts) plus the invited share. Other people's rows are neither
+ * merged nor treated as the viewer's base, redacted rows never count, and
+ * without the viewer's id no row of a named person does. A stacked week is
+ * checked against the cap the server applies: the viewer's own row cap when it
+ * is known, else the organization's regular cap (100% with elastic load). An
+ * unknown organization cap (`null`) locks the week.
  */
 export function invitationWeeks(
   items: ReadonlyArray<InvitedItem>,
@@ -134,38 +170,28 @@ export function invitationWeeks(
       .map((r) => [key(r.employee_id, r.week_start), r]),
   )
   if (selfPercent != null) {
-    const isOwnRow = (r: WeekRow) =>
-      !r.is_redacted &&
-      (selfEmployeeId
-        ? r.employee_id === selfEmployeeId
-        : r.employee_id == null)
     const known = new Set(
       projection
-        .filter((r) => r.before_percent != null && isOwnRow(r))
+        .filter(
+          (r) => r.before_percent != null && isOwnWeekRow(r, selfEmployeeId),
+        )
         .map((r) => r.week_start),
     )
-    const invited = new Map<string, number>()
-    for (const it of items) {
-      const start = it.window_start ?? it.stage_start
-      if (!it.is_own || it.person_redacted || !start) continue
-      for (const w of weeksBetween(
-        start,
-        it.window_end ?? it.stage_end ?? start,
-      ))
-        invited.set(w, (invited.get(w) ?? 0) + (it.allocation_percent ?? 0))
-    }
-    for (const [week, pct] of invited) {
+    for (const [week, pct] of ownInvitedByWeek(items)) {
       if (known.has(week)) continue
-      const own = projection.find((r) => r.week_start === week && isOwnRow(r))
+      const own = projection.find(
+        (r) => r.week_start === week && isOwnWeekRow(r, selfEmployeeId),
+      )
       const cap = allowElastic
         ? (own?.elastic_cap ?? 100)
         : (own?.regular_cap ?? defaultRegularCap)
+      const base = selfPercent + (own?.self_report_base_percent ?? 0)
       rows.set(key(selfEmployeeId, week), {
         employee_id: selfEmployeeId,
         week_start: week,
-        before_percent: selfPercent,
-        after_percent: selfPercent + pct,
-        exceeds_hard_cap: cap == null || selfPercent + pct > cap,
+        before_percent: base,
+        after_percent: base + pct,
+        exceeds_hard_cap: cap == null || base + pct > cap,
       })
     }
   }

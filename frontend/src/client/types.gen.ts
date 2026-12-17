@@ -6977,6 +6977,10 @@ export type PatchLoadImpactOut = {
    * Is Redacted
    */
   is_redacted?: boolean
+  /**
+   * Self Report Base Percent
+   */
+  self_report_base_percent?: number | null
 }
 
 /**

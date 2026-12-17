@@ -459,6 +459,9 @@ class PatchLoadImpactOut(_Out):
     exceeds_effective_cap: bool = False
     exceeds_hard_cap: bool = False
     is_redacted: bool = False
+    # Known load of a week without a confirmed total (what the write gate adds to
+    # the self-reported load); `None` when the week's total load is known.
+    self_report_base_percent: int | None = None
 
 
 class DisplacedProjectOut(_Out):
@@ -4453,6 +4456,14 @@ def _project_load_impact(
             != (ra_k.regular_cap_percent, ra_k.elastic_cap_percent)
         )
     }
+    # The assumed "other" load inside a week total (confirmed or forecast) is not
+    # known work: the write gate adds only commitments to the self-reported load.
+    assumed_other: dict[tuple[str, date], int] = {
+        (pid, wa.week_start): wa.effective_other()[0] or 0
+        for p_node in before.people
+        if (pid := p_node.person_id) in pstrs
+        for wa in p_node.weekly_availability
+    }
     cb = {c.commitment_id: c for c in before.all_commitments()}
     ca = {c.commitment_id: c for c in after.all_commitments()}
     for cid in {*cb, *ca}:
@@ -4501,6 +4512,15 @@ def _project_load_impact(
         if bp == ap and not exceeds_eff and not exceeds_hard and not unknown_week:
             continue
         if sok:
+            self_base = (
+                max(
+                    0,
+                    (rb.total_load_percent if rb else 0)
+                    - assumed_other.get((pstr, wk_s), 0),
+                )
+                if bp is None
+                else None
+            )
             out.append(
                 PatchLoadImpactOut(
                     employee_id=eid,
@@ -4514,6 +4534,7 @@ def _project_load_impact(
                     exceeds_effective_cap=exceeds_eff,
                     exceeds_hard_cap=exceeds_hard,
                     is_redacted=False,
+                    self_report_base_percent=self_base,
                 )
             )
         else:
