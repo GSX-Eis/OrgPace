@@ -5,7 +5,17 @@ import {
   type Page,
   test,
 } from "@playwright/test"
-import type { ConsentInfo } from "../src/client"
+import type {
+  AppealPublic,
+  ApprovalRole,
+  AutoDelegatePublic,
+  ConsentInfo,
+  PatchOut,
+  ReviewDetail,
+  ReviewSummary,
+  WorkloadRequestPublic,
+} from "../src/client"
+import { queueRow } from "./utils/approvals"
 import { expectChineseCopy } from "./utils/copy"
 import { setupProjectManagers } from "./utils/projects"
 import { logInUser, logOutUser } from "./utils/user"
@@ -507,3 +517,591 @@ for (const viewport of [desktop, mobile]) {
     await visit("/plan/schedule", "排期总览", ["AI"])
   })
 }
+
+// Stage 3 option B approval workbench: golden E2E at both desktop viewports.
+// Queue data is mocked so every risk class is present; no real review is touched.
+const tablet = { width: 1024, height: 768 }
+const ownEmployeeId = "own-employee"
+const stamp = (day: number) =>
+  `2026-12-${String(day).padStart(2, "0")}T08:00:00Z`
+const profileRow = (
+  id: string,
+  name: string,
+  day: number,
+  extra: Partial<ReviewSummary> = {},
+): ReviewSummary => ({
+  id,
+  subject_employee_id: `employee-${id}`,
+  employee_name: name,
+  department_name: "合成研发部",
+  submitted_at: stamp(day),
+  submitted_via: "web",
+  client_name: null,
+  owner_reviewed: true,
+  item_count: 1,
+  can_decide: true,
+  revision: 3,
+  has_employee_feedback: false,
+  safe_batch_eligible: true,
+  capability_preview: ["合成交付：needs_support → routine"],
+  ...extra,
+})
+const workloadRow = (
+  id: string,
+  name: string,
+  percent: number,
+  day: number,
+  actingFor?: string,
+): WorkloadRequestPublic => ({
+  id,
+  employee_id: `employee-${id}`,
+  employee_name: name,
+  on_behalf_of_name: actingFor,
+  requested_percent: percent,
+  start_week: "2026-12-14",
+  end_week: "2026-12-20",
+  reason: "合成负荷原因",
+  status: "pending",
+  created_at: stamp(day),
+  decided_by_user_id: null,
+  decided_for_user_id: null,
+  decision_note: null,
+  decided_at: null,
+})
+const patchRow = (
+  id: string,
+  title: string,
+  day: number,
+  roles: ApprovalRole[],
+): PatchOut => ({
+  id,
+  kind: "propose",
+  status: "pending",
+  base_revision: 1,
+  created_at: stamp(day),
+  goal_title: title,
+  visibility_mode: "open",
+  proposed_by_name: "合成发起人",
+  my_pending_roles: roles,
+  impact_available: true,
+  load_impact: [],
+  required_approvals: [],
+  displaced_projects: [],
+})
+const appealRow = (
+  id: string,
+  employeeId: string,
+  name: string,
+  day: number,
+): AppealPublic => ({
+  id,
+  request_id: `request-${id}`,
+  item_id: `item-${id}`,
+  employee_id: employeeId,
+  reason: "合成申诉原因",
+  status: "open",
+  created_at: stamp(day),
+  resolved_at: null,
+  resolution_note: null,
+  employee_name: name,
+  capability_name: "合成交付",
+})
+const reviewDetail = (id: string): ReviewDetail => ({
+  id,
+  revision: 3,
+  items: [
+    {
+      before: null,
+      jira_only: false,
+      approvable: true,
+      approval_blocked_reason: null,
+      evidence: [],
+      after: {
+        id: `item-${id}`,
+        op: "add",
+        capability: {
+          id: "capability-delivery",
+          key: "delivery",
+          name: "合成交付",
+          category: null,
+          description: null,
+          level_rubric: {
+            levels: [
+              { key: "routine", label: "独立完成", description: "能独立完成" },
+            ],
+          },
+        },
+        target_claim_id: null,
+        after: {
+          statement: "合成交付陈述",
+          level: "routine",
+          assessment_status: "tentative",
+        },
+        explanation: null,
+        uncertainty: null,
+        owner_statement: null,
+        objection: id === "p-feedback" ? "合成员工反馈内容" : null,
+      },
+    },
+  ],
+})
+
+const queueIds = {
+  all: [
+    "profile:p-safe-1",
+    "profile:p-safe-2",
+    "profile:p-feedback",
+    "workload:w-regular",
+    "workload:w-elastic",
+    "collab:c-loan",
+    "collab:c-self",
+    "appeal:a-other",
+    "appeal:a-own",
+  ],
+  self_consent: ["collab:c-self"],
+  appeals: ["appeal:a-other", "appeal:a-own"],
+  delegated: ["profile:p-safe-2", "workload:w-elastic"],
+} as const
+const actingBanner = "汇报线自动代理 · 代表 合成原经理（actingFor）"
+
+async function mountWorkbench(page: Page, request: APIRequestContext) {
+  const { base, open } = await setupProjectManagers(request)
+  const writes: string[] = []
+  const delegationMethods: string[] = []
+  const errors: string[] = []
+  const dialogs: string[] = []
+  const batches: unknown[] = []
+  page.on("pageerror", (error) => errors.push(error.message))
+  page.on("dialog", (dialog) => {
+    dialogs.push(dialog.message())
+    void dialog.dismiss()
+  })
+  page.on("request", (sent) => {
+    const { pathname } = new URL(sent.url())
+    if (!pathname.startsWith("/api/")) return
+    if (sent.method() !== "GET") writes.push(`${sent.method()} ${pathname}`)
+    if (pathname.endsWith("/me/review-delegations"))
+      delegationMethods.push(sent.method())
+  })
+  const profiles = [
+    profileRow("p-safe-1", "合成低风险甲", 1),
+    profileRow("p-safe-2", "合成低风险乙", 2, {
+      acting_for_name: "合成原经理",
+    }),
+    // Even when the server calls it eligible, employee feedback locks batching.
+    profileRow("p-feedback", "合成反馈员工", 3, {
+      has_employee_feedback: true,
+    }),
+  ]
+  const workloads = [
+    workloadRow("w-regular", "合成负荷甲", 40, 4),
+    workloadRow("w-elastic", "合成赶工乙", 85, 5, "合成原经理"),
+  ]
+  const patches = [
+    {
+      ...patchRow("c-loan", "合成跨部门借调项目", 6, ["manager_of_person"]),
+      visibility_mode: "department_scoped",
+      has_redacted_cross_department: true,
+      ops: [
+        {
+          op: "upsert_commitment",
+          commitment: {
+            work_id: "loan-work",
+            person_id: "redacted",
+            person_redacted: true,
+          },
+        },
+      ],
+      required_approvals: [
+        { approval_role: "manager_of_person", decision: "pending" },
+        {
+          approval_role: "self_consent",
+          decision: "pending",
+          is_redacted: true,
+        },
+      ],
+    },
+    patchRow("c-self", "合成待确认借调", 7, ["self_consent"]),
+  ]
+  const appeals = [
+    appealRow("a-other", "other-employee", "合成申诉员工", 8),
+    appealRow("a-own", ownEmployeeId, "合成本人申诉", 9),
+  ]
+  const delegates: AutoDelegatePublic[] = [
+    {
+      user_id: "delegate-user",
+      name: "合成上级",
+      relations: ["reporting_line"],
+    },
+  ]
+  const at = (path: string) => (url: URL) => url.pathname === `${base}${path}`
+  await page.route(
+    (url) => url.pathname === "/api/v1/me/memberships",
+    async (route) => {
+      const rows: { employee_id: string | null }[] = await (
+        await route.fetch()
+      ).json()
+      await route.fulfill({
+        json: rows.map((row) => ({
+          ...row,
+          employee_id: row.employee_id ?? ownEmployeeId,
+        })),
+      })
+    },
+  )
+  await page.route(at("/reviews"), (route) =>
+    route.fulfill({ json: { count: profiles.length, data: profiles } }),
+  )
+  await page.route(at("/capacity/workload-requests"), (route) =>
+    route.fulfill({ json: { count: workloads.length, data: workloads } }),
+  )
+  await page.route(at("/collab/patches"), (route) =>
+    route.fulfill({ json: patches }),
+  )
+  await page.route(at("/appeals"), (route) => route.fulfill({ json: appeals }))
+  await page.route(at("/me/review-delegations"), (route) =>
+    route.fulfill({
+      json: { is_reviewer_role: true, auto_delegates: delegates },
+    }),
+  )
+  await page.route(
+    (url) => url.pathname.startsWith(`${base}/reviews/`),
+    (route) =>
+      route.fulfill({
+        json: reviewDetail(
+          new URL(route.request().url()).pathname.split("/").pop()!,
+        ),
+      }),
+  )
+  await page.route(at("/reviews/batch-approve"), (route) => {
+    batches.push(route.request().postDataJSON())
+    return route.fulfill({ json: { data: [] } })
+  })
+  await open(page, "admin", "/reviews")
+  await expect(page.getByTestId("summary-card-all")).toBeVisible()
+  await expect(page.getByTestId(/^approval-row-/)).toHaveCount(
+    queueIds.all.length,
+  )
+  writes.length = 0
+  return { base, open, writes, delegationMethods, errors, dialogs, batches }
+}
+
+async function expect420Drawer(page: Page, drawer: Locator) {
+  await expectRightDrawer(page, drawer)
+  const { width } = await box(drawer)
+  expect(Math.round(width)).toBeGreaterThanOrEqual(418)
+  expect(Math.round(width)).toBeLessThanOrEqual(422)
+  await expect(page.locator('[data-slot="sheet-overlay"]')).toHaveCount(1)
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true)
+}
+
+async function closeDrawer(page: Page, drawer: Locator) {
+  await page.keyboard.press("Escape")
+  await expect(drawer).toBeHidden()
+}
+
+for (const viewport of [desktop, tablet]) {
+  test.describe(`approval workbench ${viewport.width}×${viewport.height}`, () => {
+    test.use({ viewport })
+    test.describe.configure({ timeout: 120_000 })
+
+    // A membership refetch can still be in flight when a test ends.
+    test.afterEach(({ page }) => page.unrouteAll({ behavior: "ignoreErrors" }))
+
+    test("four summary cards switch read-only with no dialog and no write", async ({
+      page,
+      request,
+    }) => {
+      const { writes, errors, dialogs } = await mountWorkbench(page, request)
+      const cards = page.getByRole("navigation", { name: "待审批类型" })
+      await expect(cards.getByRole("link")).toHaveText([
+        "全部待审批8 项可决策9含 2 项低风险可安全批量",
+        "待员工确认self_consent1与经理审批严格分轨",
+        "申诉复核本人硬锁2SelfApprovalForbidden",
+        "代理待办actingFor2汇报线自动代理（无手动入口）",
+      ])
+      const shown = () =>
+        page
+          .getByTestId(/^approval-row-/)
+          .evaluateAll((rows) =>
+            rows.map((row) =>
+              row.getAttribute("data-testid")!.replace("approval-row-", ""),
+            ),
+          )
+      for (const key of [
+        "self_consent",
+        "appeals",
+        "delegated",
+        "all",
+      ] as const) {
+        await page.getByTestId(`summary-card-${key}`).click()
+        await expect(page.getByTestId(`summary-card-${key}`)).toHaveAttribute(
+          "aria-current",
+          "page",
+        )
+        await expect(page).toHaveURL(
+          key === "all" ? /\/reviews\/?$/ : new RegExp(`type=${key}$`),
+        )
+        await expect.poll(shown).toEqual(queueIds[key])
+        await expect(page.getByRole("dialog")).toHaveCount(0)
+        await expectNoOverflow(page)
+      }
+      await page.getByTestId("summary-card-delegated").click()
+      await expect(page.getByTestId("delegates-summary")).toContainText(
+        "合成上级",
+      )
+      expect(writes).toEqual([])
+      expect(dialogs).toEqual([])
+      expect(errors).toEqual([])
+    })
+
+    test("safe batch, hard-locked high risk rows and the exact 420px drawer", async ({
+      page,
+      request,
+    }) => {
+      const { base, writes, errors, batches } = await mountWorkbench(
+        page,
+        request,
+      )
+      const pick = (key: string) => page.getByTestId(`batch-select-${key}`)
+      for (const key of ["profile:p-safe-1", "profile:p-safe-2"])
+        await expect(pick(key)).toBeEnabled()
+      for (const key of [
+        "profile:p-feedback",
+        "workload:w-regular",
+        "workload:w-elastic",
+        "collab:c-loan",
+        "collab:c-self",
+        "appeal:a-other",
+        "appeal:a-own",
+      ])
+        await expect(pick(key)).toBeDisabled()
+      await expectNoOverflow(page)
+
+      const drawer = page.getByRole("dialog")
+
+      // Feedback row: drawer shows the feedback, a blank reason never submits.
+      await queueRow(page, "profile", "p-feedback")
+        .getByRole("button")
+        .first()
+        .click()
+      await expect420Drawer(page, drawer)
+      await expect(drawer).toContainText("审批前员工反馈：合成员工反馈内容")
+      await expect(drawer).toContainText("审批意见员工本人可见。")
+      const submit = drawer.getByTestId("profile-decision-submit")
+      await drawer.getByTestId("item-rejected").click()
+      const reason = drawer.getByRole("textbox", { name: "合成交付的原因" })
+      await expect(drawer.getByTestId("reject-privacy-note")).toBeVisible()
+      for (const blank of ["", "   ", "\n\t "]) {
+        await reason.fill(blank)
+        await expect(submit).toBeDisabled()
+      }
+      await reason.fill("合成驳回原因")
+      await expect(submit).toBeEnabled()
+      await closeDrawer(page, drawer)
+
+      // Cross-department loan row: reject needs a non-blank reason.
+      await queueRow(page, "collab", "c-loan")
+        .getByRole("button")
+        .first()
+        .click()
+      await expect420Drawer(page, drawer)
+      await expect(drawer.getByTestId("redacted-impact")).toContainText(
+        "合成跨部门借调项目",
+      )
+      await expect(drawer.getByTestId("chain-row")).toHaveCount(2)
+      await drawer.getByTestId("drawer-reject-toggle").click()
+      const confirm = drawer.getByTestId("drawer-reject-confirm")
+      await expect(drawer.getByTestId("reject-privacy-note")).toBeVisible()
+      for (const blank of ["", "   ", "\n\t "]) {
+        await drawer.getByRole("textbox").fill(blank)
+        await expect(confirm).toBeDisabled()
+      }
+      await drawer.getByRole("textbox").fill("合成借调驳回原因")
+      await expect(confirm).toBeEnabled()
+      await closeDrawer(page, drawer)
+
+      // Both low-risk rows form one batch that needs the explicit tick.
+      await pick("profile:p-safe-1").check()
+      await pick("profile:p-safe-2").check()
+      const bar = page.getByTestId("safe-batch-bar")
+      await expect(bar).toContainText("已选 2 项低风险能力画像")
+      await expect(page.getByTestId("batch-excluded")).toContainText(
+        "已自动排除 7 项高风险",
+      )
+      await expect(bar.getByRole("listitem")).toHaveCount(2)
+      await expect(bar.getByRole("listitem").first()).toContainText(
+        "合成低风险甲（合成研发部）：合成交付：",
+      )
+      await expect(bar.getByRole("listitem").nth(1)).toContainText(
+        `${actingBanner}· 记入审计日志`,
+      )
+      await expect(bar).toContainText("24 小时内可在审计日志一键撤回")
+      const approve = page.getByTestId("batch-submit")
+      await expect(approve).toBeDisabled()
+      await page.getByTestId("batch-confirm-check").check()
+      await expect(approve).toBeEnabled()
+      expect(writes).toEqual([])
+      await approve.click()
+      await expect(bar).toHaveCount(0)
+      expect(writes).toEqual([`POST ${base}/reviews/batch-approve`])
+      expect(batches).toEqual([
+        {
+          confirmed: true,
+          items: [
+            { request_id: "p-safe-1", revision: 3 },
+            { request_id: "p-safe-2", revision: 3 },
+          ],
+        },
+      ])
+      expect(errors).toEqual([])
+    })
+
+    test("read-only acting-for delegation shows in the row, the drawer and the batch list", async ({
+      page,
+      request,
+    }) => {
+      const { writes, delegationMethods, errors } = await mountWorkbench(
+        page,
+        request,
+      )
+      await expect.poll(() => delegationMethods.length).toBeGreaterThan(0)
+      expect(new Set(delegationMethods)).toEqual(new Set(["GET"]))
+      await expect(page.getByRole("button", { name: /委托/ })).toHaveCount(0)
+
+      for (const key of ["profile:p-safe-2", "workload:w-elastic"]) {
+        const [kind, id] = key.split(":") as ["profile" | "workload", string]
+        await expect(
+          queueRow(page, kind, id).getByTestId("acting-for-badge"),
+        ).toHaveText(actingBanner)
+      }
+      await expect(
+        queueRow(page, "profile", "p-safe-1").getByTestId("acting-for-badge"),
+      ).toHaveCount(0)
+
+      await page.getByTestId("batch-select-profile:p-safe-2").check()
+      await expect(
+        page.getByTestId("safe-batch-bar").getByRole("listitem"),
+      ).toContainText(`${actingBanner}· 记入审计日志`)
+
+      await queueRow(page, "profile", "p-safe-2")
+        .getByRole("button")
+        .first()
+        .click()
+      const drawer = page.getByRole("dialog")
+      await expect420Drawer(page, drawer)
+      await expect(drawer.getByTestId("acting-for-banner")).toContainText(
+        actingBanner,
+      )
+      await expect(drawer.getByTestId("acting-for-banner")).toContainText(
+        "来自只读 GET /me/review-delegations",
+      )
+      await closeDrawer(page, drawer)
+
+      await page.reload()
+      await expect(page.getByTestId("summary-card-all")).toBeVisible()
+      expect(new Set(delegationMethods)).toEqual(new Set(["GET"]))
+      expect(writes).toEqual([])
+      expect(errors).toEqual([])
+    })
+
+    test("self approval 403, plain 403 and 404 stay distinct and an own appeal is read-only", async ({
+      page,
+      request,
+    }) => {
+      const { base, writes, errors } = await mountWorkbench(page, request)
+      const copies = {
+        self: "本人的申请或申诉须由汇报线上级处理",
+        forbidden: "你没有审批该申请的权限",
+        notFound: "该申请不存在或已撤回",
+      }
+      for (const [id, status, headers, shownCopy] of [
+        [
+          "err-self",
+          403,
+          { "X-Error-Code": "self_approval_forbidden" },
+          copies.self,
+        ],
+        ["err-forbidden", 403, {}, copies.forbidden],
+        ["err-missing", 404, {}, copies.notFound],
+      ] as const) {
+        await page.route(`**${base}/reviews/${id}`, (route) =>
+          route.fulfill({
+            status,
+            headers: {
+              ...headers,
+              "Access-Control-Expose-Headers": "X-Error-Code",
+            },
+            json: { detail: "不可用" },
+          }),
+        )
+        await page.goto(`/reviews/${id}`)
+        await expect(page.getByText(shownCopy)).toBeVisible()
+        for (const other of Object.values(copies).filter(
+          (c) => c !== shownCopy,
+        ))
+          await expect(page.getByText(other)).toHaveCount(0)
+        await expect(page.getByTestId("self-approval-forbidden")).toHaveCount(
+          shownCopy === copies.self ? 1 : 0,
+        )
+        await expect(page.getByText("SelfApprovalForbidden")).toHaveCount(
+          shownCopy === copies.self ? 1 : 0,
+        )
+      }
+
+      await page.goto("/reviews?type=appeals")
+      await expect(page.getByTestId("appeals-admin-only")).toHaveCount(0)
+      const own = queueRow(page, "appeal", "a-own")
+      await expect(own).toContainText("SelfApprovalForbidden")
+      await expect(own).toContainText("ownAppealNotice：本人不可自审")
+      const drawer = page.getByRole("dialog")
+
+      await queueRow(page, "appeal", "a-other")
+        .getByRole("button")
+        .first()
+        .click()
+      await expect420Drawer(page, drawer)
+      await expect(
+        drawer.getByRole("button", { name: "维持原决定", exact: true }),
+      ).toBeVisible()
+      await expect(
+        drawer.getByRole("button", { name: "允许重新提交", exact: true }),
+      ).toBeVisible()
+      await expect(drawer.getByTestId("self-approval-forbidden")).toHaveCount(0)
+      await closeDrawer(page, drawer)
+
+      await own.getByRole("button").first().click()
+      await expect420Drawer(page, drawer)
+      const notice = drawer.getByTestId("self-approval-forbidden")
+      await expect(notice).toContainText("SelfApprovalForbidden")
+      await expect(notice).toContainText("不能处理自己提出的申诉")
+      await expect(drawer.getByRole("button")).toHaveText(["关闭"])
+      await expect(drawer.locator("textarea, input")).toHaveCount(0)
+      expect(writes).toEqual([])
+      expect(errors).toEqual([])
+    })
+  })
+}
+
+test("inbox keeps the employees and org chart sidebar links inside the 1440×900 first screen", async ({
+  page,
+  request,
+}) => {
+  const { open } = await setupProjectManagers(request)
+  expect(page.viewportSize()).toEqual(desktop)
+  await open(page, "admin", "/inbox")
+  const sidebar = page.getByRole("navigation", { name: "空间导航" })
+  await expect(sidebar.getByText("员工与架构", { exact: true })).toBeVisible()
+  for (const name of ["员工", "组织架构"]) {
+    const link = sidebar.getByRole("link", { name, exact: true })
+    const { y, height } = await box(link)
+    expect(y).toBeGreaterThanOrEqual(0)
+    expect(y + height).toBeLessThanOrEqual(desktop.height)
+    // A clipping scroll container keeps the box but hides the link.
+    await expect(link).toBeInViewport({ ratio: 1 })
+  }
+})
