@@ -179,6 +179,20 @@ for (const [lang, ownerOk, readOnlyOk, readOnlyNo] of [["zh-CN", "待审批", "�
   const ownerHtml = renderToStaticMarkup(renderCard());
   equal(ownerHtml.includes(ownerOk), true, "NERE-2780 goal-owner pending shows " + ownerOk + " " + lang);
 }
+// NERE-2820 CB-1: same hard locks as the drawer and the panel, the delegate badge and the honest revoke note.
+await i18n.changeLanguage("zh-CN");
+const cap85 = { ...wk("2026-12-21", 55, 85), exceeds_effective_cap: true };
+fiberMap.clear(); invData = { ...base2790, allow_elastic: false }; patchResult = { ...okPatch, data: { load_impact: [cap85], acting_for_name: "王总" } };
+tick(); equal(off(), true);
+const capHtml = page(); equal(capHtml.includes("批准后负荷将超过企业设定的负荷上限") && !capHtml.includes("属于禁区"), true);
+for (const s of ["acting-for-badge", "汇报线自动代理 · 代表 王总（actingFor）", "全员签核生效后不可一键撤回"]) equal(capHtml.includes(s), true, s);
+for (const s of ["24 小时内可在", "一键撤回并恢复"]) equal(capHtml.includes(s), false, s);
+fiberMap.clear(); invData = { ...base2790, allow_elastic: true }; tick(); equal(off(), false);
+fiberMap.clear(); invData = { ...base2790, allow_elastic: true }; patchResult = { ...okPatch, data: { load_impact: [{ week_start: "2026-12-21", is_redacted: true, after_percent: null, load_state: "over_limit" }] } };
+tick(); equal(off(), true); equal(page().includes("acting-for-badge"), false);
+// The tick is void once the projection of the load changes.
+fiberMap.clear(); patchResult = { ...okPatch, data: { load_impact: [wk("2026-12-21", 40, 60)] } }; tick(); equal(off(), false);
+patchResult = { ...okPatch, data: { load_impact: [wk("2026-12-21", 40, 65)] } }; equal(off(), true);
 invData = beforeReadOnly;
 `
     const res = spawnSync(process.execPath, ["-e", script], {

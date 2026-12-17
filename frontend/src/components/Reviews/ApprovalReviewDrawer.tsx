@@ -60,8 +60,8 @@ export type ApprovalDrawerProps = {
   requesterProject?: string
   requestedPercent?: number
   chain?: PatchRequiredApprovalOut[]
-  /** Approval can be revoked within 24h from the audit log (by an org admin). */
-  revocable?: "admin" | "request"
+  /** 24h audit-log revoke disclosure: by an org admin, on request, or "none" (not revocable in one click). */
+  revocable?: "admin" | "request" | "none"
   rejectNoteKey?: string
   busy?: boolean
   onApprove: () => void
@@ -137,18 +137,24 @@ export function DrawerBody({
     signableGoalId,
   )
   const locked = ownRequest || busy
-  // Redacted objects expose only the requester project, percent and flow state.
+  // Redacted objects keep their children hidden; the visible weeks and the
+  // reporting-line banner stay. Only a lock whose cause is hidden says so.
   const shown = !redacted
-  const lockKey = redacted
-    ? "lockRestricted"
-    : lock === "overCap"
-      ? (load?.after ?? 0) > 100
+  const over100 = [
+    load?.after,
+    ...loadImpacts.map((i) => i.after_percent),
+  ].some((n) => (n ?? 0) > 100)
+  const lockKey =
+    lock === "goalOwnerMissing"
+      ? "lockGoalOwner"
+      : over100
         ? "lockOverCap"
-        : "lockHardCap"
-      : "lockGoalOwner"
+        : redacted
+          ? "lockRestricted"
+          : "lockHardCap"
   return (
     <div className="space-y-3">
-      {shown && actingForName && !ownRequest && (
+      {actingForName && !ownRequest && (
         <div
           data-testid="acting-for-banner"
           className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200"

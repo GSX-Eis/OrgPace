@@ -67,6 +67,9 @@ equal(btn("同意").props.disabled, false);
 patches[0].displaced_projects[0].goal_id = "g2";
 equal(btn("同意").props.disabled, true);
 patches[0].displaced_projects[0].goal_owner_approval_missing = false;
+// NERE-2820: the impact changed since the tick, so the confirmation is void until it is given again.
+equal(btn("同意").props.disabled, true); equal(all(render(), "ConfirmApproveCheck")[0].props.checked, false);
+all(render(), "ConfirmApproveCheck").forEach((c) => c.props.onChange(true));
 equal(btn("同意").props.disabled, false);
 // NERE-2790 gate 1: in-group pending owners are not locked, outside ones are
 const orig = { ...patches[0] }, tag = (t, ty) => { const out = []; const w = (n) => { if (!n || typeof n !== "object") return; if (Array.isArray(n)) return n.forEach(w); if (n.type === ty) out.push(n); w(n.props?.children); }; w(t); return out; };
@@ -114,6 +117,24 @@ verify({ load_impact: [] }, "该申请触发了周负荷超限阻断");
 verify({ load_impact: [{ ...wk, before_percent: 50, after_percent: 65, regular_cap: 70, elastic_cap: 100, load_state: "regular" }] }, "该申请触发了周负荷超限阻断");
 verify({ status: "pending", fail_reason: null, allow_elastic: true, load_impact: [{ ...wk, before_percent: 65, after_percent: 85, regular_cap: 70, elastic_cap: 80, load_state: "over_limit", exceeds_effective_cap: true, exceeds_hard_cap: true }] }, "存在超出个人可用上限的超负荷阻断");
 verify({ status: "pending", fail_reason: null, allow_elastic: false, load_impact: [{ ...wk, before_percent: 55, after_percent: 65, regular_cap: 60, elastic_cap: 100, load_state: "elastic", exceeds_effective_cap: true }] }, "存在超出常规配额上限");
+// NERE-2820 CB-1: same hard locks as the drawer and the card, a tick bound to the shown impact, the delegate and the honest revoke note.
+const gate = (fields) => { patches.splice(0, patches.length, { ...base, id: "p-gate", status: "pending", allow_elastic: true, my_pending_roles: ["manager_of_person"], ...fields }); states.length = refs.length = 0; };
+const tickAll = () => all(render(), "ConfirmApproveCheck").forEach((c) => c.props.onChange(true));
+const w85 = { ...wk, before_percent: 55, after_percent: 85, exceeds_effective_cap: true };
+gate({ allow_elastic: false, load_impact: [w85] }); tickAll(); equal(btn("同意").props.disabled, true);
+equal(renderToStaticMarkup(render()).includes("批准后负荷将超过企业设定的负荷上限"), true);
+gate({ allow_elastic: true, load_impact: [w85] }); tickAll(); equal(btn("同意").props.disabled, false);
+gate({ load_impact: [{ week_start: "2026-12-21", is_redacted: true, after_percent: null, load_state: "over_limit" }] }); tickAll(); equal(btn("同意").props.disabled, true);
+gate({ impact_available: false, load_impact: [] }); tickAll(); equal(btn("同意").props.disabled, true);
+equal(renderToStaticMarkup(render()).includes("无法读取签署链与负荷影响"), true);
+gate({ impact_available: true, load_impact: [] }); tickAll(); equal(btn("同意").props.disabled, false);
+gate({ load_impact: [{ ...wk, before_percent: 40, after_percent: 60 }] }); tickAll(); equal(btn("同意").props.disabled, false);
+patches[0].load_impact = [{ ...wk, before_percent: 40, after_percent: 65 }];
+equal(btn("同意").props.disabled, true); equal(all(render(), "ConfirmApproveCheck")[0].props.checked, false);
+const delegated = renderToStaticMarkup((gate({ acting_for_name: "王总" }), render()));
+for (const s of ["acting-for-badge", "汇报线自动代理 · 代表 王总（actingFor）", "全员签核生效后不可一键撤回", "审计日志"]) equal(delegated.includes(s), true, s);
+for (const s of ["24 小时内可在", "一键撤回并恢复"]) equal(delegated.includes(s), false, s);
+equal(renderToStaticMarkup((gate({}), render())).includes("acting-for-badge"), false);
 process.exit(0);`
     const run = spawnSync("bun", ["-e", script], {
       cwd: frontendDir,

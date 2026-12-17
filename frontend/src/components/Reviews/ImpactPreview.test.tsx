@@ -34,7 +34,7 @@ test("NERE-2781: ImpactPreview shows load and affected projects when not redacte
   equal(html.includes("redacted-impact"), false)
 })
 
-test("NERE-2781: redacted ImpactPreview only shows requester project, required percent and the redaction hint", () => {
+test("NERE-2781: redacted ImpactPreview shows the requester project, required percent, hint and only the visible rows", () => {
   const html = render({
     load: { before: 55, after: 105 },
     displaced,
@@ -42,19 +42,26 @@ test("NERE-2781: redacted ImpactPreview only shows requester project, required p
     requesterProject: "请求方项目",
     requestedPercent: 30,
   })
-  for (const text of ["请求方项目", "所需负荷 30%", "跨部门隐私保护"])
-    equal(html.includes(text), true, text)
-  for (const leak of [
-    "load-impact-bar",
-    "55%",
-    "105%",
+  for (const text of [
+    "请求方项目",
+    "所需负荷 30%",
+    "跨部门隐私保护",
+    "55% → 105%",
     "账单结算",
     "关键路径",
-    "延误",
-    "SecretOwner",
-    "SecretEmp",
+    "预计延误 5 个工作日",
+    "缺少项目负责人审批",
   ])
+    equal(html.includes(text), true, text)
+  for (const leak of ["SecretOwner", "SecretEmp"])
     equal(html.includes(leak), false, leak)
+  // Without any visible load row no bar is drawn.
+  equal(
+    render({ redacted: true, requesterProject: "请求方项目" }).includes(
+      "load-impact-bar",
+    ),
+    false,
+  )
 })
 
 test("NERE-2781: ApprovalChain lists every signer and says a single signature is not enough", () => {

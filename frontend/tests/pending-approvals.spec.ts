@@ -145,6 +145,11 @@ test("申诉深链：管理员进入复核，部门经理与普通员工受限�
           resolution_note: null,
           employee_name: "合成申诉员工",
           capability_name: "合成能力",
+          before_level: "L1",
+          before_statement: "合成旧陈述",
+          after_level: "L3",
+          after_statement: "合成新陈述",
+          employee_feedback: "合成审批前反馈",
         },
       ],
     })
@@ -163,7 +168,16 @@ test("申诉深链：管理员进入复核，部门经理与普通员工受限�
     .click()
   const drawer = page.getByRole("dialog")
   await expect(drawer).toContainText("申诉原因：合成申诉原因")
+  // Version comparison, employee feedback and the privacy boundary; the reason shows once.
+  for (const text of ["合成旧陈述", "合成新陈述", "合成审批前反馈"])
+    await expect(drawer).toContainText(text)
+  await expect(drawer.getByTestId("appeal-privacy-note")).toBeVisible()
+  await expect(drawer.getByText("申诉原因：合成申诉原因")).toHaveCount(1)
   await drawer.getByLabel("处理说明").fill("合成处理说明")
+  await expect(
+    drawer.getByRole("button", { name: "维持原决定", exact: true }),
+  ).toBeDisabled()
+  await drawer.getByTestId("appeal-confirm-check").check()
   await expect(
     drawer.getByRole("button", { name: "维持原决定", exact: true }),
   ).toBeEnabled()

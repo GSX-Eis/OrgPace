@@ -19,11 +19,14 @@ import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import {
   approveHardLock,
   canConfirmApprove,
+  collabHardImpacts,
   invitationWeeks,
   isBlankReason,
+  lockMessageKey,
   signableGoalIds,
 } from "@/components/Reviews/approvalGates"
 import {
+  ActingForBadge,
   ConfirmApproveCheck,
   RejectPrivacyNote,
 } from "@/components/Reviews/GateControls"
@@ -284,7 +287,10 @@ export function CollabInvitationCard({
     ),
     lock = approveHardLock(
       [
-        ...(patch?.load_impact ?? []),
+        ...collabHardImpacts(
+          patch?.load_impact ?? [],
+          Boolean(inv.allow_elastic),
+        ),
         ...weeks,
         { after_percent: inv.after_percent },
       ],
@@ -305,6 +311,7 @@ export function CollabInvitationCard({
         inv.overloaded,
         inv.needs_sprint_quota,
       ],
+      patch?.load_impact,
       patch?.displaced_projects,
       patch?.required_approvals,
       patch?.has_redacted_cross_department,
@@ -507,17 +514,21 @@ export function CollabInvitationCard({
               <ApprovalChain chain={patch?.required_approvals ?? []} />
             </>
           )}
+          <ActingForBadge name={patch?.acting_for_name} />
           <ConfirmApproveCheck
             checked={confirmed}
             onChange={(c) => setConfirmedKey(c ? previewKey : null)}
             disabled={!ready}
+            revocable="none"
           />
           {lock && (
             <p role="alert" className="text-xs text-destructive">
               {t(
-                lock === "overCap"
-                  ? "reviews.gate.lockOverCap"
-                  : "reviews.gate.lockGoalOwner",
+                lockMessageKey(lock, [
+                  ...(patch?.load_impact ?? []).map((i) => i.after_percent),
+                  ...weeks.map((w) => w.after_percent),
+                  inv.after_percent,
+                ]),
               )}
             </p>
           )}

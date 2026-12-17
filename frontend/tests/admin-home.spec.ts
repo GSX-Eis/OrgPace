@@ -294,6 +294,10 @@ test("assistant shows status and appeal todo through resubmission", async ({
   ).toBeDisabled()
   await page.getByLabel("处理说明").fill("请在新草稿补充合成依据")
   await expectChineseCopy(page)
+  await expect(
+    page.getByRole("button", { name: "允许重新提交" }),
+  ).toBeDisabled()
+  await page.getByTestId("appeal-confirm-check").check()
   await page.getByRole("button", { name: "允许重新提交" }).click()
   await expect(
     page.getByRole("status").filter({ hasText: "待处理申诉" }),

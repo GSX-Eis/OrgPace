@@ -1,4 +1,5 @@
 import { isAxiosError } from "axios"
+import type { PatchLoadImpactOut } from "@/client"
 
 export type ReviewErrorKind = "self" | "forbidden" | "notFound" | "other"
 export type HardLock = "overCap" | "goalOwnerMissing" | null
@@ -34,6 +35,24 @@ export function approveHardLock(
     return "goalOwnerMissing"
   return null
 }
+
+/**
+ * Per-week hard flags of a collaboration request, shared by every approval
+ * entry. Every week counts, redacted ones too; without elastic load the
+ * regular cap is a hard cap as well.
+ */
+export const collabHardImpacts = (
+  impacts: readonly PatchLoadImpactOut[],
+  allowElastic: boolean,
+) =>
+  impacts.map((i) => ({
+    after_percent: i.after_percent,
+    exceeds_hard_cap: Boolean(
+      i.exceeds_hard_cap ||
+        i.load_state === "over_limit" ||
+        (!allowElastic && i.exceeds_effective_cap),
+    ),
+  }))
 
 /**
  * Goals whose owner sign the viewer may add: only when the viewer's own
@@ -155,6 +174,17 @@ export function worstImpact(
     undefined,
   )
 }
+
+/** Message key of a hard lock; a hard cap below 100% is not the >100% no-go zone. */
+export const lockMessageKey = (
+  lock: NonNullable<HardLock>,
+  afterPercents: ReadonlyArray<number | null | undefined>,
+) =>
+  lock === "goalOwnerMissing"
+    ? "reviews.gate.lockGoalOwner"
+    : afterPercents.some((n) => (n ?? 0) > 100)
+      ? "reviews.gate.lockOverCap"
+      : "reviews.gate.lockHardCap"
 
 /** Per-request confirmation state; switching the reviewed object resets it. */
 export type GateState = {

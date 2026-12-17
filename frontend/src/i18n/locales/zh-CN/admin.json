@@ -319,7 +319,13 @@
     "resolutionLabel": "处理说明",
     "resolutionAriaLabel": "处理说明",
     "uphold": "维持原决定",
-    "reopen": "允许重新提交"
+    "reopen": "允许重新提交",
+    "diffHeading": "被申诉项版本前后对照",
+    "before": "决定前",
+    "after": "决定后（被申诉）",
+    "feedback": "审批前员工反馈：{{text}}",
+    "reasonPrivacyNote": "处理说明会记入申诉记录和审计日志，仅用于申诉复核，不写入能力画像或考核。",
+    "confirmLabel": "我已核对前后对照与申诉原因，确认提交此处理结果"
   },
   "integrationCard": {
     "defaultAction": "配置",

@@ -19,7 +19,11 @@ export type ImpactWeek = {
   after_percent?: number | null
 }
 
-/** Load bar plus affected projects. Redacted views only show the requester's project and required percent. */
+/**
+ * Load bar plus affected projects. A redacted view adds the requester's
+ * project, required percent and a privacy hint, and shows only the visible
+ * rows the caller passes: no names of other people, ever.
+ */
 export function ImpactPreview({
   load,
   weeks = [],
@@ -43,7 +47,7 @@ export function ImpactPreview({
       aria-label={t("reviews.gate.impactHeading")}
     >
       <h3 className="font-semibold">{t("reviews.gate.impactHeading")}</h3>
-      {redacted ? (
+      {redacted && (
         <div className="space-y-1 text-xs" data-testid="redacted-impact">
           {requesterProject && <p>{requesterProject}</p>}
           {requestedPercent != null && (
@@ -57,53 +61,48 @@ export function ImpactPreview({
             {t("collabApproval.redactedChainHint")}
           </p>
         </div>
-      ) : (
-        <>
-          <LoadImpactBar before={load?.before} after={load?.after} />
-          {weeks.map((w, i) => (
-            <div
-              key={`${w.employee_id ?? ""}-${w.week_start}-${i}`}
-              data-testid="week-impact"
-            >
-              {(w.week_start || w.employee_name) && (
-                <p className="text-xs text-muted-foreground">
-                  {[w.employee_name, w.week_start].filter(Boolean).join(" · ")}
-                </p>
-              )}
-              <LoadImpactBar
-                before={w.before_percent}
-                after={w.after_percent}
-              />
-            </div>
-          ))}
-          <ul className="space-y-1 text-xs">
-            {displaced
-              .map((d) => sanitizeDisplacedProject(d, false))
-              .map((d) => (
-                <li key={d.goalId} data-testid="displaced-project">
-                  {d.projectName}
-                  {d.isCriticalPath && (
-                    <span className="ml-1 text-amber-700">
-                      {t("collabApproval.criticalPathBadge")}
-                    </span>
-                  )}
-                  {d.delayWorkdays > 0 && (
-                    <span className="ml-1">
-                      {t("collabApproval.delayWorkdays", {
-                        days: d.delayWorkdays,
-                      })}
-                    </span>
-                  )}
-                  {d.goalOwnerMissing && (
-                    <span className="ml-1 text-destructive">
-                      {t("collabApproval.goalOwnerMissing")}
-                    </span>
-                  )}
-                </li>
-              ))}
-          </ul>
-        </>
       )}
+      {/* Callers pass only what the viewer may see: redacted weeks never get here. */}
+      <LoadImpactBar before={load?.before} after={load?.after} />
+      {weeks.map((w, i) => (
+        <div
+          key={`${w.employee_id ?? ""}-${w.week_start}-${i}`}
+          data-testid="week-impact"
+        >
+          {(w.week_start || w.employee_name) && (
+            <p className="text-xs text-muted-foreground">
+              {[w.employee_name, w.week_start].filter(Boolean).join(" · ")}
+            </p>
+          )}
+          <LoadImpactBar before={w.before_percent} after={w.after_percent} />
+        </div>
+      ))}
+      <ul className="space-y-1 text-xs">
+        {displaced
+          .map((d) => sanitizeDisplacedProject(d, Boolean(redacted)))
+          .map((d) => (
+            <li key={d.goalId} data-testid="displaced-project">
+              {d.projectName}
+              {d.isCriticalPath && (
+                <span className="ml-1 text-amber-700">
+                  {t("collabApproval.criticalPathBadge")}
+                </span>
+              )}
+              {d.delayWorkdays > 0 && (
+                <span className="ml-1">
+                  {t("collabApproval.delayWorkdays", {
+                    days: d.delayWorkdays,
+                  })}
+                </span>
+              )}
+              {d.goalOwnerMissing && (
+                <span className="ml-1 text-destructive">
+                  {t("collabApproval.goalOwnerMissing")}
+                </span>
+              )}
+            </li>
+          ))}
+      </ul>
     </section>
   )
 }

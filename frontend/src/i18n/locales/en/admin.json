@@ -319,7 +319,13 @@
     "resolutionLabel": "Resolution Note",
     "resolutionAriaLabel": "Resolution note",
     "uphold": "Uphold Decision",
-    "reopen": "Allow Resubmission"
+    "reopen": "Allow Resubmission",
+    "diffHeading": "Appealed item before and after the decision",
+    "before": "Before the decision",
+    "after": "After the decision (appealed)",
+    "feedback": "Employee feedback before approval: {{text}}",
+    "reasonPrivacyNote": "The resolution note is recorded in the appeal and audit log for appeal review only. It is never written to a capability profile or evaluation.",
+    "confirmLabel": "I have checked the before/after comparison and the appeal reason, and confirm this resolution"
   },
   "integrationCard": {
     "defaultAction": "Configure",

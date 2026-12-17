@@ -360,6 +360,7 @@ test("manual console completes all fifteen tabs without a model", async ({
     await page.goto(`${employeePath}?tab=appeals`)
     await expect(page.getByText("申诉原因：希望补充合成依据")).toBeVisible()
     await page.getByLabel("处理说明").fill("请补充后重新提交")
+    await page.getByTestId("appeal-confirm-check").check()
     await page.getByRole("button", { name: "允许重新提交" }).click()
     await expect(
       page.getByRole("status").filter({ hasText: "待处理申诉" }),
