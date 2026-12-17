@@ -9,7 +9,7 @@ describe("CollabInvitationCard Screen 7", () => {
   test("renders stage/mentor/load details, submits self_workload_percent, adjust-request, and private reject reason cleanly", () => {
     const script = `import { mock } from "bun:test"; import { deepEqual, equal } from "node:assert/strict"; import { renderToStaticMarkup } from "react-dom/server";
 const [R, RQ, CL] = await Promise.all(["react", "@tanstack/react-query", "./src/client/index.ts"].map((p) => import(p)));
-const fiberMap = new Map(), calls = { decide: [], adjust: [], decidedCb: 0, refetch: 0, toasts: [] }; const okPatch = { isPending: false, isError: false, data: { load_impact: [] } }; let patchResult = okPatch; let curKey = "inv";
+const fiberMap = new Map(), calls = { decide: [], adjust: [], decidedCb: 0, refetch: 0, toasts: [] }; const okPatch = { isPending: false, isError: false, data: { load_impact: [] } }; let patchResult = okPatch; let capSetting = 70, settingsFails = false; const settingsResult = () => (settingsFails ? { isPending: false, isError: true, data: undefined } : { isPending: false, isError: false, data: { default_allocation_cap_percent: capSetting } }); let curKey = "inv";
 const getF = (k) => { let f = fiberMap.get(k); if (!f) { f = { s: [], r: [], si: 0, ri: 0 }; fiberMap.set(k, f); } return f; };
 mock.module("react", () => ({ ...R, useId: () => "inv-id", useEffect: () => {}, useLayoutEffect: () => {}, useSyncExternalStore: (_s, g) => g(), useRef: (init) => { const f = getF(curKey); return (f.r[f.ri++] ??= { current: init }); }, useState: (init) => { const f = getF(curKey), i = f.si++; if (!(i in f.s)) f.s[i] = typeof init === "function" ? init() : init; return [f.s[i], (v) => { f.s[i] = typeof v === "function" ? v(f.s[i]) : v; }]; } }));
 const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
@@ -18,7 +18,7 @@ mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ employeeId: "me-emp" }) 
 mock.module("sonner", () => ({ toast: { error: (m) => calls.toasts.push(m), success: (m) => calls.toasts.push(m) } }));
 const item = { id: "ib-1", kind: "capacity", target_type: "collab_patch", target_id: "p-1", title: "邀请", created_at: "2026-12-10T00:00:00Z" };
 let invData = { patch_id: "p-1", goal_id: "g-1", goal_title: "采购试点", proposer_name: "陈墨", patch_status: "pending", can_decide: true, is_self_consent: true, is_manager_approval: false, allow_elastic: true, workload_unknown: true, items: [{ work_id: "w1", work_title: "后端接口", stage_index: 1, stage_title: "做出小样", stage_goal: "跑通核心接口", stage_start: "2026-12-14", stage_end: "2026-12-25", window_start: "2026-12-21", window_end: "2026-12-25", role_in_work: "execution", days_per_week: 2, allocation_percent: 40, is_own: true, mentor_name: "郑岚", mentor_days_per_week: 0.5 }] };
-mock.module("@tanstack/react-query", () => ({ ...RQ, useQueryClient: () => ({ invalidateQueries: async () => {} }), useQuery: (o) => o.queryKey[0] === "inbox-patch" ? { ...patchResult, refetch: async () => { calls.refetch++; } } : { isPending: false, isError: false, data: { item, collab_invitation: invData }, refetch: async () => {} }, useMutation: (o) => ({ isPending: false, mutate: async (arg) => { const r = await o.mutationFn(arg); await o.onSuccess?.(r, arg); } }) }));
+mock.module("@tanstack/react-query", () => ({ ...RQ, useQueryClient: () => ({ invalidateQueries: async () => {} }), useQuery: (o) => o.queryKey[0] === "capacity-settings" ? { ...settingsResult(), refetch: async () => { calls.refetch++; } } : o.queryKey[0] === "inbox-patch" ? { ...patchResult, refetch: async () => { calls.refetch++; } } : { isPending: false, isError: false, data: { item, collab_invitation: invData }, refetch: async () => {} }, useMutation: (o) => ({ isPending: false, mutate: async (arg) => { const r = await o.mutationFn(arg); await o.onSuccess?.(r, arg); } }) }));
 mock.module("@/client", () => ({ ...CL, CollabService: { ...CL.CollabService, decideCollabPatch: async (req) => (calls.decide.push(req), { data: { id: "p-1" } }), requestCollabPatchAdjust: async (req) => (calls.adjust.push(req), { data: { id: "p-1" } }) } }));
 const [{ CollabInvitationCard }, zhInbox, enInbox] = await Promise.all([import("./src/components/Inbox/CollabInvitationCard.tsx"), import("./src/i18n/locales/zh-CN/inbox.json"), import("./src/i18n/locales/en/inbox.json")]);
 deepEqual(Object.keys(zhInbox.default.collabInvitation).sort(), Object.keys(enInbox.default.collabInvitation).sort());
@@ -77,7 +77,7 @@ fiberMap.clear(); patchResult = okPatch; invData = { ...base2790, items: [item30
 setSelf("60"); tick(); equal(off(), true); equal(page().includes("110%"), true);
 setSelf("40"); equal(off(), true); tick(); equal(off(), false);
 const wk = (week_start, before_percent, after_percent) => ({ week_start, before_percent, after_percent });
-fiberMap.clear(); invData = base2790; patchResult = { ...okPatch, data: { load_impact: [wk("2026-12-14", 20, 60), wk("2026-12-21", 30, 70)] } };
+fiberMap.clear(); invData = base2790; patchResult = { ...okPatch, data: { load_impact: [wk("2026-12-14", 20, 60), wk("2026-12-21", 30, 70)].map((r) => ({ ...r, employee_id: "me-emp" })) } };
 setSelf("75"); tick(); equal(off(), false);
 const wkHtml = page(); equal(wkHtml.includes("2026-12-14") && wkHtml.includes("2026-12-21") && !wkHtml.includes("115%"), true);
 // Rows are kept per employee and week; another person's known load is never the viewer's base.
@@ -199,6 +199,16 @@ equal(page().includes("45% → 85%"), true); equal(off(), true);
 const decidedBefore = calls.decide.length; await byId(renderCard(), "invitation-approve-btn").props.onClick(); equal(calls.decide.length, decidedBefore);
 equal(page().includes("批准后负荷将超过企业设定的负荷上限"), true);
 withItems([pr(40, true)]); invData = { ...invData, allow_elastic: true, workload_unknown: true }; setSelf("45"); tick(); equal(off(), false);
+// Gate 1 round 2: no own row for the week, so the organization's regular cap decides; an unknown cap locks.
+withItems([pr(40, true)]); capSetting = 60; invData = { ...invData, allow_elastic: false, workload_unknown: true }; setSelf("25"); tick();
+equal(page().includes("25% → 65%"), true); equal(off(), true);
+const decideBefore60 = calls.decide.length; await byId(renderCard(), "invitation-approve-btn").props.onClick(); equal(calls.decide.length, decideBefore60);
+capSetting = 70; withItems([pr(40, true)]); invData = { ...invData, allow_elastic: false, workload_unknown: true }; setSelf("25"); tick(); equal(off(), false);
+// The cap cannot be read: nothing can be confirmed or approved, and the retry reads it again.
+settingsFails = true; withItems([pr(40, true)]); invData = { ...invData, allow_elastic: false, workload_unknown: true }; setSelf("25"); tick();
+equal(off(), true); equal(byId(renderCard(), "approve-confirm-check").props.disabled, true); equal(page().includes("无法读取签署链与负荷影响"), true);
+const readsBefore = calls.refetch; byId(renderCard(), "invitation-projection-retry").props.onClick(); equal(calls.refetch, readsBefore + 2);
+settingsFails = false; capSetting = 70;
 invData = beforeReadOnly;
 `
     const res = spawnSync(process.execPath, ["-e", script], {

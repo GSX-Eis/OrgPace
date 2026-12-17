@@ -286,3 +286,56 @@ test("NERE-2820: a self-reported week is locked by the cap the server applies", 
   equal(hard(invitationWeeks([own], [capped], 45, "me", true)), "overCap")
   equal(hard(invitationWeeks([own], [capped], 35, "me", true)), null)
 })
+
+test("NERE-2820: self-reported load uses the owner's cap in either projection order", () => {
+  const week_start = "2026-12-21"
+  const own = { is_own: true, allocation_percent: 40, window_start: week_start }
+  const peer = {
+    week_start,
+    is_redacted: true,
+    regular_cap: 70,
+    elastic_cap: 100,
+  }
+  const self = {
+    week_start,
+    employee_id: "me",
+    regular_cap: 60,
+    elastic_cap: 60,
+    before_percent: null,
+    after_percent: null,
+  }
+  for (const rows of [
+    [peer, self],
+    [self, peer],
+  ])
+    equal(
+      approveHardLock(invitationWeeks([own], rows, 25, "me", false)),
+      "overCap",
+    )
+  // A named viewer never borrows the cap or the load of a row without an owner id.
+  const anon = { week_start, regular_cap: 70, before_percent: 10 }
+  equal(
+    approveHardLock(invitationWeeks([own], [anon, self], 25, "me", false)),
+    "overCap",
+  )
+  equal(
+    approveHardLock(invitationWeeks([own], [anon], 30, "me", false, 60)),
+    "overCap",
+  )
+})
+
+test("NERE-2820: with no own row the organization cap decides and an unknown cap locks", () => {
+  const own = {
+    is_own: true,
+    allocation_percent: 40,
+    window_start: "2026-12-21",
+  }
+  const lock = (self: number, cap: number | null, elastic = false) =>
+    approveHardLock(invitationWeeks([own], [], self, "me", elastic, cap))
+  equal(lock(25, 60), "overCap")
+  equal(lock(20, 60), null)
+  equal(lock(25, 70), null)
+  equal(lock(1, null), "overCap")
+  equal(lock(45, null, true), null)
+  equal(lock(65, null, true), "overCap")
+})

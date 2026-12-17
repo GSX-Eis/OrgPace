@@ -10,6 +10,7 @@ import {
   type InboxCollabInvitationItem,
   type InboxPublic,
 } from "@/client"
+import { useCapacitySettings } from "@/components/Capacity/shared"
 import {
   collabErrorMessage,
   collabKeys,
@@ -195,6 +196,17 @@ export function CollabInvitationCard({
       ).data,
     retry: false,
   })
+  // Without elastic load a self-reported week is capped by the organization's
+  // regular cap unless the server sent the viewer's own week.
+  const needsOrgCap = Boolean(
+    inv?.can_decide &&
+      inv.patch_status === "pending" &&
+      inv.is_self_consent &&
+      inv.workload_unknown &&
+      !inv.allow_elastic,
+  )
+  const settingsQ = useCapacitySettings(needsOrgCap ? orgId : undefined)
+  const orgRegularCap = settingsQ.data?.default_allocation_cap_percent ?? null
   const doneRefresh = async () => {
     await Promise.all([
       qc.invalidateQueries({ queryKey: ["inbox", orgId] }),
@@ -273,8 +285,14 @@ export function CollabInvitationCard({
     // Approving needs the authorized projection: signers, projects and weeks.
     // A failed refresh keeps the last data, and a projection the server could
     // not compute is "unknown", not "no impact"; neither is current.
-    projectionFailed = patchQ.isError || patch?.impact_available === false,
-    ready = Boolean(patch) && !projectionFailed,
+    projectionFailed =
+      patchQ.isError ||
+      patch?.impact_available === false ||
+      (needsOrgCap && settingsQ.isError),
+    ready =
+      Boolean(patch) &&
+      !projectionFailed &&
+      !(needsOrgCap && orgRegularCap == null),
     selfPctNum = selfPct.trim() === "" ? null : Number(selfPct),
     // Only the server-flagged own allocations stack on the self-reported load.
     weeks = invitationWeeks(
@@ -285,6 +303,7 @@ export function CollabInvitationCard({
         : null,
       employeeId,
       Boolean(inv.allow_elastic),
+      orgRegularCap,
     ),
     lock = approveHardLock(
       [
@@ -312,6 +331,7 @@ export function CollabInvitationCard({
         inv.overloaded,
         inv.needs_sprint_quota,
       ],
+      orgRegularCap,
       patch?.load_impact,
       patch?.displaced_projects,
       patch?.required_approvals,
@@ -485,7 +505,10 @@ export function CollabInvitationCard({
                 type="button"
                 className="underline"
                 data-testid="invitation-projection-retry"
-                onClick={() => patchQ.refetch()}
+                onClick={() => {
+                  patchQ.refetch()
+                  if (needsOrgCap) settingsQ.refetch()
+                }}
               >
                 {t("common.actions.retry")}
               </button>
@@ -522,7 +545,7 @@ export function CollabInvitationCard({
             disabled={!ready}
             revocable="none"
           />
-          {lock && (
+          {ready && lock && (
             <p role="alert" className="text-xs text-destructive">
               {t(
                 lockMessageKey(lock, [
