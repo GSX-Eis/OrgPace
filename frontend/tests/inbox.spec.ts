@@ -1002,7 +1002,14 @@ for (const viewport of viewports) {
         },
       ],
     })
-    await post(`/accounts/issue`, adminHeaders, {})
+    expect(
+      (
+        await request.post(`${base}/accounts/issue`, {
+          headers: adminHeaders,
+          data: {},
+        })
+      ).ok(),
+    ).toBeTruthy()
     await post(`/capacity-settings`, adminHeaders, { enabled: true }, "PUT")
     const accounts: EmployeeAccount[] = (
       await (
