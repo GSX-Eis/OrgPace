@@ -339,6 +339,8 @@ export function CollabInvitationCard({
       inv.is_self_consent ? selfPct.trim() : null,
     ]),
     confirmed = confirmedKey === previewKey
+  // The first change of what was confirmed voids the tick for good.
+  if (confirmedKey && confirmedKey !== previewKey) setConfirmedKey(null)
   const approve = () => {
     if (!ready || !hasItems || !canConfirmApprove(confirmed, lock)) return
     setErrMsg("")

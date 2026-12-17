@@ -37,6 +37,8 @@ deepEqual(calls.decide[0], { path: { org_id: "o1", patch_id: "p-1" }, body: { de
 byId(renderCard(), "invitation-self-workload-input").props.onChange({ target: { value: "75" } });
 equal(byId(renderCard(), "invitation-approve-btn").props.disabled, true);
 byId(renderCard(), "invitation-self-workload-input").props.onChange({ target: { value: "30" } });
+equal(byId(renderCard(), "invitation-approve-btn").props.disabled, true);
+byId(renderCard(), "approve-confirm-check").props.onChange({ target: { checked: true } });
 equal(byId(renderCard(), "invitation-approve-btn").props.disabled, false);
 byId(renderCard(), "invitation-adjust-toggle-btn").props.onClick();
 tree = renderCard();
@@ -209,6 +211,12 @@ settingsFails = true; withItems([pr(40, true)]); invData = { ...invData, allow_e
 equal(off(), true); equal(byId(renderCard(), "approve-confirm-check").props.disabled, true); equal(page().includes("无法读取签署链与负荷影响"), true);
 const readsBefore = calls.refetch; byId(renderCard(), "invitation-projection-retry").props.onClick(); equal(calls.refetch, readsBefore + 2);
 settingsFails = false; capSetting = 70;
+// Gate 1 round 3: a tick given at 70% never comes back when the organization cap returns from 60% to 70%.
+withItems([pr(40, true)]); invData = { ...invData, allow_elastic: false, workload_unknown: true };
+capSetting = 70; setSelf("25"); tick(); equal(off(), false);
+capSetting = 60; equal(off(), true); equal(byId(renderCard(), "approve-confirm-check").props.checked, false);
+capSetting = 70; equal(byId(renderCard(), "approve-confirm-check").props.checked, false); equal(off(), true);
+const decidedAt70 = calls.decide.length; await byId(renderCard(), "invitation-approve-btn").props.onClick(); equal(calls.decide.length, decidedAt70);
 invData = beforeReadOnly;
 `
     const res = spawnSync(process.execPath, ["-e", script], {
