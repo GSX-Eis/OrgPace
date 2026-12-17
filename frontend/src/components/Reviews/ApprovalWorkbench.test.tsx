@@ -230,6 +230,39 @@ test("NERE-2821: a second row of a ticked employee is locked with the reason, th
   equal(html.includes('data-testid="same-employee-note"'), true)
 })
 
+test("NERE-2825: at 50 ticked rows the other eligible rows lock with the limit note, and unticking one frees them", async () => {
+  const ids = Array.from({ length: 51 }, (_, i) => `p${i}`)
+  const rows = buildApprovalRows({
+    profiles: ids.map((id) =>
+      profile(id, { subject_employee_id: `emp-${id}` }),
+    ),
+  })
+  const state = async (count: number) => {
+    const html = await render(
+      createElement(ApprovalQueueTable, {
+        rows,
+        selected: new Set(ids.slice(0, count).map((id) => `profile:${id}`)),
+        now: NOW,
+        onToggle: noop,
+        onOpen: noop,
+      }),
+    )
+    return {
+      html,
+      disabled: checkboxes(html)
+        .filter((b) => b.includes('disabled=""'))
+        .map((b) => /batch-select-profile:(\w+)/.exec(b)?.[1]),
+    }
+  }
+  const limit = "单次安全批量最多 50 项，请先提交当前批次"
+  const full = await state(50) // B2
+  deepEqual(full.disabled, ["p50"])
+  equal(full.html.split(limit).length - 1, 2) // tooltip + visible note
+  const open = await state(49) // B1, B3
+  deepEqual(open.disabled, [])
+  equal(open.html.includes(limit), false)
+})
+
 test("NERE-2821: over 100% rows read as read-only and an unverified row has its own label", async () => {
   const html = await table(
     buildApprovalRows({
@@ -386,6 +419,108 @@ test("NERE-2804: clicking a high-risk row opens it once and never touches the ba
     row.props.onClick({ target: { closest: () => null } })
     row.props.onClick({ target: { closest: () => ({}) } })
     deepEqual([opened, toggled], [["workload:rush"], []])
+  `,
+    ],
+    { cwd: `${import.meta.dirname}/../../..`, encoding: "utf8" },
+  )
+  equal(result.status, 0, result.stderr)
+})
+
+test("NERE-2825: a full batch survives a filter change with its next action, and 51 items are never sent", () => {
+  const result = spawnSync(
+    process.execPath,
+    [
+      "-e",
+      `
+import { mock, spyOn } from "bun:test"
+import { deepEqual, equal } from "node:assert/strict"
+const react = await import("react")
+const router = await import("@tanstack/react-router")
+const translation = await import("react-i18next")
+const query = await import("@tanstack/react-query")
+const { ReviewsService } = await import("@/client")
+const { buildApprovalRows } = await import("./src/components/Reviews/approvalRows")
+const rows = buildApprovalRows({
+  profiles: Array.from({ length: 51 }, (_, i) => ({
+    id: "p" + i, subject_employee_id: "e" + i, employee_name: "Employee " + i,
+    can_decide: true, safe_batch_eligible: true, revision: 3,
+    acting_for_name: i === 50 ? "Manager A" : null,
+  })),
+})
+let filter = "all"
+let slot = 0
+const state = []
+const sent = []
+spyOn(ReviewsService, "batchApprove").mockImplementation((input) => {
+  sent.push(input.body.items.length)
+  return Promise.resolve({})
+})
+mock.module("react", () => ({
+  ...react,
+  useState: (initial) => {
+    const i = slot++
+    if (!(i in state)) state[i] = typeof initial === "function" ? initial() : initial
+    return [state[i], (next) => { state[i] = typeof next === "function" ? next(state[i]) : next }]
+  },
+}))
+mock.module("@tanstack/react-router", () => ({
+  ...router,
+  createFileRoute: () => (options) => ({ ...options, useSearch: () => ({ type: filter }) }),
+}))
+mock.module("react-i18next", () => ({ ...translation, useTranslation: () => ({ t: (key) => key }) }))
+mock.module("@tanstack/react-query", () => ({
+  ...query, useQueryClient: () => ({}),
+  useMutation: ({ mutationFn }) => ({ mutate: mutationFn, isPending: false, error: null }),
+}))
+mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ org: { id: "o" }, roles: [] }) }))
+mock.module("@/hooks/usePendingApprovals", () => ({
+  useApprovalWorkbench: () => ({ rows, queries: { profile: [], workload: [], collab: [], appeal: [] } }),
+}))
+mock.module("@/components/Reviews/ApprovalRowDrawer", () => ({ ApprovalRowDrawer: () => null }))
+const { Route } = await import("./src/routes/_layout/reviews.index")
+const { ApprovalQueueTable } = await import("./src/components/Reviews/ApprovalWorkbench")
+const { SafeBatchBar } = await import("./src/components/Reviews/SafeBatchBar")
+const find = (node, ok) => {
+  if (!node || typeof node !== "object") return null
+  if (Array.isArray(node)) return node.map((c) => find(c, ok)).find(Boolean) ?? null
+  return ok(node) ? node : find(node.props?.children, ok)
+}
+const byId = (tree, id) => find(tree, (n) => n.props?.["data-testid"] === id)
+const reviews = (bucket) => { slot = 0; filter = bucket; return Route.component() }
+const checkbox = (page, key) => {
+  const table = find(page, (n) => n.type === ApprovalQueueTable)
+  const entry = find(ApprovalQueueTable(table.props), (n) => n.props?.row?.key === key)
+  return byId(entry.type(entry.props), "batch-select-" + key).props
+}
+const batchBar = (page) => {
+  const bar = find(page, (n) => n.type === SafeBatchBar)
+  return bar ? SafeBatchBar(bar.props) : null
+}
+const confirmedButton = (count) => {
+  state.length = 0
+  const items = rows.slice(0, count)
+  const render = () => { slot = 0; return SafeBatchBar({ orgId: "o", rows: items, excluded: 0, isOrgAdmin: false, onDone() {} }) }
+  byId(render(), "batch-confirm-check").props.onChange({ target: { checked: true } })
+  return byId(render(), "batch-submit").props
+}
+// Filtering away a full batch must leave the next row tickable.
+for (let i = 0; i < 50; i++) {
+  const box = checkbox(reviews("all"), "profile:p" + i)
+  equal(box.disabled, false)
+  box.onChange()
+}
+equal(checkbox(reviews("all"), "profile:p50").disabled, true)
+const delegated = reviews("delegated")
+equal(checkbox(delegated, "profile:p50").disabled, false)
+checkbox(delegated, "profile:p50").onChange()
+equal(batchBar(reviews("delegated")) === null, false)
+// Confirming 50 sends 50 items, confirming 51 sends nothing.
+const atLimit = confirmedButton(50)
+equal(atLimit.disabled, false)
+atLimit.onClick()
+const overLimit = confirmedButton(51)
+overLimit.onClick()
+deepEqual({ disabled: overLimit.disabled, sent }, { disabled: true, sent: [50] })
   `,
     ],
     { cwd: `${import.meta.dirname}/../../..`, encoding: "utf8" },

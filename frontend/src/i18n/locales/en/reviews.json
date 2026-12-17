@@ -180,6 +180,7 @@
       "confirmAdmin": "I checked each of these {{count}} low-risk changes. I know they can be revoked in the audit log within 24 hours.",
       "confirmRequest": "I checked each of these {{count}} low-risk changes. I know I can ask an org admin to revoke them in the audit log within 24 hours.",
       "sameEmployee": "Only 1 item per employee per safe batch, so each stays revocable for 24 hours",
+      "limit": "A safe batch holds at most {{max}} items. Submit the current batch first",
       "submit": "Confirm batch approval ({{count}})"
     }
   }

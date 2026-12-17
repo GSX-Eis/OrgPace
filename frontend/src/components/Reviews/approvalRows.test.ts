@@ -11,6 +11,7 @@ import {
   buildApprovalRows,
   matchesBucket,
   parseApprovalFilter,
+  SAFE_BATCH_MAX,
   sharesBatchEmployee,
   summarizeRows,
   waitedDays,
@@ -205,6 +206,34 @@ test("NERE-2782: legacy or unknown type values fall back safely", () => {
     3,
   )
   equal(waitedDays(null, 0), null)
+})
+
+test("NERE-2825: safe batch can confirm up to 50 requests, never 51", () => {
+  equal(SAFE_BATCH_MAX, 50)
+  equal(canSubmitBatch(50, true), true)
+  equal(canSubmitBatch(51, true), false) // B4
+  equal(canSubmitBatch(51, false), false)
+  const rows = (n: number) =>
+    buildApprovalRows({
+      profiles: Array.from({ length: n }, (_, i) => profile(`r${i}`)),
+    })
+  const note = (n: number) =>
+    renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: new QueryClient() },
+        createElement(SafeBatchBar, {
+          orgId: "o",
+          rows: rows(n),
+          excluded: 0,
+          isOrgAdmin: true,
+          onDone: () => {},
+        }),
+      ),
+    )
+  equal(note(49).includes("batch-limit-note"), false)
+  equal(note(50).includes("单次安全批量最多 50 项"), true)
+  equal(note(51).includes("单次安全批量最多 50 项"), true)
 })
 
 test("NERE-2782: batch confirm stays disabled until the exact list is ticked, and lists actingFor", () => {
