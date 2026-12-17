@@ -787,6 +787,9 @@ for (const viewport of [desktop, tablet]) {
     test.use({ viewport })
     test.describe.configure({ timeout: 120_000 })
 
+    // A membership refetch can still be in flight when a test ends.
+    test.afterEach(({ page }) => page.unrouteAll({ behavior: "ignoreErrors" }))
+
     test("four summary cards switch read-only with no dialog and no write", async ({
       page,
       request,
