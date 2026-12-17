@@ -324,7 +324,9 @@ def test_nere2824_projected_week_cap_matches_the_write_gate(
         created_by_user_id=eu,
     )
     g, w = env.gw(uo)
-    pr = _pp(po, tx_db, g.id, _p(ee, w.id, 40))
+    pr = cg.propose_patch(
+        po, tx_db, g.id, _p(ee, w.id, 40), now=NOW, allow_unknown_workload=True
+    )
     (out,) = [o for o in queries.list_patches(pe, tx_db, goal_id=g.id) if o.id == pr.id]
     (row,) = [r for r in out.load_impact if r.employee_id == ee and r.week_start == W1]
     assert (row.regular_cap, row.before_percent, row.load_state) == (
