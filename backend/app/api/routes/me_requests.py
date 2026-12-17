@@ -194,6 +194,7 @@ def read_inbox(
     pending_only: bool = False,
     unread_only: bool = False,
     kind: InboxKind | None = None,
+    notifications_only: bool = False,
 ) -> InboxList:
     return my_inbox(
         principal,
@@ -203,6 +204,7 @@ def read_inbox(
         pending_only=pending_only,
         unread_only=unread_only,
         kind=kind,
+        notifications_only=notifications_only,
     )
 
 

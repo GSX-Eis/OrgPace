@@ -4,7 +4,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from pydantic import JsonValue
-from sqlmodel import Session, col, or_, select
+from sqlmodel import Session, col, func, or_, select, update
 
 from app.authz.principal import Principal
 from app.domains.audit.rollback import register_policy_restorer
@@ -25,6 +25,7 @@ from app.domains.capacity.common import (
 )
 from app.domains.capacity.forecast import refresh_org_forecasts
 from app.domains.capacity.models import (
+    CapacityInboxLink,
     CapacityRequestStatus,
     CapacityWeek,
     CapacityWorkloadRequest,
@@ -94,6 +95,7 @@ def request_workload_change(
         org_id=principal.org_id, employee_id=subject.id, **body.model_dump()
     )
     session.add(row)
+    session.flush()
     reviewers = workload_reviewers(principal, session, subject.id)
     primary_ids = set(reviewers_for(session, principal.org_id, subject.id))
     for user in reviewers:
@@ -104,17 +106,16 @@ def request_workload_change(
             start=body.start_week,
             end=body.end_week,
         )
-        add_item(
-            session,
-            InboxItem(
-                org_id=principal.org_id,
-                recipient_user_id=user.id,
-                kind=InboxKind.CAPACITY,
-                target_type=InboxTargetType.REVIEWS_WORKLOAD,
-                message=msg_zh,
-                message_en=msg_en,
-            ),
+        todo = InboxItem(
+            org_id=principal.org_id,
+            recipient_user_id=user.id,
+            kind=InboxKind.CAPACITY,
+            target_type=InboxTargetType.REVIEWS_WORKLOAD,
+            message=msg_zh,
+            message_en=msg_en,
         )
+        add_item(session, todo)
+        record_capacity_inbox_link(session, todo, workload_request_id=row.id)
     base = session.exec(
         select(CapacityWeek.other_percent).where(
             CapacityWeek.org_id == principal.org_id,
@@ -319,8 +320,25 @@ def decide_workload_request(
         principal.user_id,
         manager_id if manager_id != principal.user_id else None,
     )
-    row.decided_at, row.decision_note = utc_now(), body.note
+    now = utc_now()
+    row.decided_at, row.decision_note = now, body.note
     session.add(row)
+    # Close the reviewers' open to-dos so they leave the pending track once decided.
+    session.exec(
+        update(InboxItem)
+        .where(
+            col(InboxItem.org_id) == oid,
+            col(InboxItem.target_type) == InboxTargetType.REVIEWS_WORKLOAD,
+            col(InboxItem.done_at).is_(None),
+            col(InboxItem.id).in_(
+                select(CapacityInboxLink.inbox_item_id).where(
+                    CapacityInboxLink.org_id == oid,
+                    CapacityInboxLink.workload_request_id == row.id,
+                )
+            ),
+        )
+        .values(done_at=now, read_at=func.coalesce(InboxItem.read_at, now))
+    )
     audit(
         principal,
         session,
