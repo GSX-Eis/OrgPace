@@ -3095,6 +3095,60 @@ def test_nere2806_inbox_projects_each_viewers_collab_roles(
             assert costs(pids[:1]) == costs(pids)
         finally:
             event.remove(conn, "before_cursor_execute", record)
+
+        # The graph is scoped to the page's people, never the whole org's history.
+        from unittest.mock import patch as mock_patch
+
+        from app.domains.collab import graph_store
+
+        original = graph_store._load_history
+
+        def scoped_history(session: Session, org_id: UUID, *, employee_ids=None):
+            assert employee_ids is not None
+            return original(session, org_id, employee_ids=employee_ids)
+
+        with mock_patch.object(graph_store, "_load_history", scoped_history):
+            assert q.get_inbox_patch_roles(principal, db, pids[:1]) == {
+                pids[0]: (False, True)
+            }
+
+        # Clashing capability level orders must degrade the role flags, not the inbox.
+        sv = capm.CapabilitySchemaVersion
+        sid = db.exec(
+            select(sv.id).where(
+                sv.org_id == env.oid, sv.status == capm.SchemaStatus.ACTIVE
+            )
+        ).one()
+        rubrics = [
+            capm.CapabilityDefinition(
+                org_id=env.oid,
+                schema_version_id=sid,
+                key=f"cyclic_{i}",
+                name=f"Cycle {i}",
+                level_rubric={"levels": [{"key": k} for k in keys]},
+            )
+            for i, keys in enumerate((("low", "high"), ("high", "low")))
+        ]
+        db.add_all(rubrics)
+        db.commit()
+        try:
+            response = client.get(
+                f"/api/v1/orgs/{env.oid}/me/inbox",
+                headers=env.h["mgr_b"],
+                params={"pending_only": True},
+            )
+            assert response.status_code == 200
+            row = next(
+                r for r in response.json()["data"] if r["target_id"] == str(pids[0])
+            )
+            assert (row["is_self_consent"], row["is_manager_approval"]) == (
+                False,
+                False,
+            )
+        finally:
+            for rubric in rubrics:
+                db.delete(rubric)
+            db.commit()
     finally:
         _cleanup_patches(db, pids)
         _mode(db, env.oid)

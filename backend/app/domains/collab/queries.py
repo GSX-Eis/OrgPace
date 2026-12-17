@@ -1387,13 +1387,39 @@ def _evaluate_patches(
 
     Returns (plan, done approvals, viewer's open roles) per patch id.
     """
+    from app.domains.collab import patch_apply
+
+    scoped: list[_PatchCand] = []
+    eids, wids, cids, rids = set[UUID](), set[UUID](), set[UUID](), set[UUID]()
+    for one in cand:
+        try:
+            refs = patch_apply.extract_patch_refs(one[3])
+        except ValueError:  # a malformed id only drops this patch
+            continue
+        scoped.append(one)
+        for acc, found in zip((eids, wids, cids, rids), refs, strict=True):
+            acc.update(found)
+    if not scoped:
+        return {}
     _, mode = commit_gate._load_modes(db, oid)
-    graph = commit_gate._load_graph_multi(
-        db, oid, tuple(goal_ids), now, holds=False, ngs=tuple(ngs)
-    )
+    try:
+        # Scope the graph to the touched people, as the per-patch path does.
+        graph = commit_gate._load_graph_multi(
+            db,
+            oid,
+            tuple(goal_ids),
+            now,
+            holds=False,
+            ngs=tuple(ngs),
+            employee_ids=patch_apply.resolve_touched_employee_ids(
+                db, oid, eids, wids, cids, rids
+            ),
+        )
+    except ValueError, cp.CollabForbidden, commit_gate.PatchConflict:
+        return {}  # e.g. clashing capability level orders: degrade, do not fail
     r_ctx = routing._load_org_review_context(db, oid)
     ok_cand, touched_all, uids = [], set[UUID](), set[UUID]()
-    for pr, owner, window, dec, apps in cand:
+    for pr, owner, window, dec, apps in scoped:
         try:
             ts, _ = cp._analyze_patch(graph, dec, window)
         except ValueError, cp.CollabForbidden:
