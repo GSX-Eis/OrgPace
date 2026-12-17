@@ -13,7 +13,6 @@ import { TopbarActions } from "@/components/Common/TopbarSlot"
 import { WorkspacePage } from "@/components/Common/WorkbenchPrimitives"
 import { InboxDetailPane } from "@/components/Inbox/InboxDetailPane"
 import { InboxListPane, type InboxView } from "@/components/Inbox/InboxListPane"
-import { inboxTrack } from "@/components/Inbox/inboxTarget"
 import { OrgState } from "@/components/Profile/OrgState"
 import { Button } from "@/components/ui/button"
 import { useInbox } from "@/hooks/useInbox"
@@ -58,6 +57,7 @@ function InboxContent({
   const query = useInbox({
     skip,
     pendingOnly: view === "pending",
+    notificationsOnly: view === "notice",
     unreadOnly,
     kind,
   })
@@ -128,12 +128,8 @@ function InboxContent({
     onSuccess: () => cache.invalidateQueries({ queryKey: ["inbox", orgId] }),
     onError: (err) => handleError.call(setError, err),
   })
-  const pageRows = query.data?.data ?? []
-  const rows =
-    view === "notice"
-      ? pageRows.filter((row) => inboxTrack(row) === "notice")
-      : pageRows
-  if (skip > 0 && query.isSuccess && !query.isFetching && !pageRows.length) {
+  const rows = query.data?.data ?? []
+  if (skip > 0 && query.isSuccess && !query.isFetching && !rows.length) {
     setSkip(0)
     if (!selected?.answered) setSelected(null)
   }

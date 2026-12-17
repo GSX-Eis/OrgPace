@@ -129,22 +129,33 @@ export function resolveInboxTarget(
 export type InboxTrack = "approval" | "self_consent" | "collab" | "notice"
 
 /**
- * Splits workflow items from read-only notices. Mirrors the server's open
- * action rule (`_open_action`) for structured rows, so the notice track never
- * holds an item that "mark notices read" would leave pending.
+ * Splits workflow items from read-only notices. Collaboration items follow the
+ * server's viewer-role projection: the same patch is "mine to confirm" for the
+ * invited employee and "to approve" for the manager. Open workload approvals
+ * count only when linked to their request, which is what the server tracks.
  */
 export function inboxTrack(
-  item: Pick<InboxPublic, "kind" | "target_type" | "done_at">,
+  item: Pick<
+    InboxPublic,
+    | "kind"
+    | "target_type"
+    | "done_at"
+    | "workload_request_id"
+    | "is_self_consent"
+    | "is_manager_approval"
+  >,
 ): InboxTrack {
   if (item.done_at) return "notice"
-  if (
-    item.kind === "review_requested" ||
-    item.target_type === "reviews_workload"
-  )
-    return "approval"
+  if (item.kind === "review_requested") return "approval"
+  if (item.kind === "capacity" && item.target_type === "reviews_workload")
+    return item.workload_request_id ? "approval" : "notice"
   if (item.kind === "initial_review" || item.kind === "question")
     return "self_consent"
   if (item.kind === "capacity" && item.target_type === "collab_patch")
-    return "collab"
+    return item.is_self_consent
+      ? "self_consent"
+      : item.is_manager_approval
+        ? "approval"
+        : "collab"
   return "notice"
 }

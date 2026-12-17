@@ -1,6 +1,6 @@
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
-import type { InboxKind, InboxPublic } from "@/client"
+import type { InboxKind } from "@/client"
 import { cn } from "@/lib/utils"
 import { inboxTrack } from "./inboxTarget"
 
@@ -41,7 +41,7 @@ export function KindBadge({ kind }: { kind: InboxKind }) {
 export function TrackBadge({
   item,
 }: {
-  item: Pick<InboxPublic, "kind" | "target_type" | "done_at">
+  item: Parameters<typeof inboxTrack>[0]
 }) {
   const { t } = useTranslation()
   const track = inboxTrack(item)

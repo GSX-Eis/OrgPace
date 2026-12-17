@@ -223,26 +223,42 @@ test("messageText strips trailing capacity and RT feedback URLs without altering
 
 test("inboxTrack keeps approvals, self consent and collaboration apart from notices", () => {
   const done = "2026-12-17T00:00:00Z"
+  const collab = {
+    kind: "capacity",
+    target_type: "collab_patch",
+    done_at: null,
+  } as const
   const cases: Array<
     [Parameters<typeof inboxTrack>[0], ReturnType<typeof inboxTrack>]
   > = [
     [{ kind: "review_requested", done_at: null }, "approval"],
     [
-      { kind: "capacity", target_type: "reviews_workload", done_at: null },
+      {
+        kind: "capacity",
+        target_type: "reviews_workload",
+        workload_request_id: "w1",
+        done_at: null,
+      },
       "approval",
+    ],
+    // An unlinked reminder cannot be opened or closed, so it is no workflow item.
+    [
+      { kind: "capacity", target_type: "reviews_workload", done_at: null },
+      "notice",
     ],
     [{ kind: "initial_review", done_at: null }, "self_consent"],
     [{ kind: "question", done_at: null }, "self_consent"],
+    // The same pending patch follows the viewer's role projection.
+    [{ ...collab, is_self_consent: true }, "self_consent"],
+    [{ ...collab, is_manager_approval: true }, "approval"],
     [
-      { kind: "capacity", target_type: "collab_patch", done_at: null },
-      "collab",
+      { ...collab, is_self_consent: true, is_manager_approval: true },
+      "self_consent",
     ],
+    [collab, "collab"],
+    [{ ...collab, done_at: done, is_self_consent: true }, "notice"],
     [{ kind: "review_requested", done_at: done }, "notice"],
     [{ kind: "initial_review", done_at: done }, "notice"],
-    [
-      { kind: "capacity", target_type: "collab_patch", done_at: done },
-      "notice",
-    ],
     [{ kind: "decided", done_at: null }, "notice"],
     [
       { kind: "capacity", target_type: "reviews_demand", done_at: null },

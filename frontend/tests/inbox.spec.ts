@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test"
+import { expect, type Page, test } from "@playwright/test"
 import type { EmployeeAccount } from "../src/client"
 import { expectChineseCopy } from "./utils/copy"
 import { setupProjectManagers } from "./utils/projects"
@@ -806,11 +806,21 @@ test("summary-only inbox detail renders notification summary and read state when
   ).toBeTruthy()
 })
 
-for (const viewport of [
+const viewports = [
   { width: 1440, height: 900 },
   { width: 1024, height: 768 },
-]) {
-  test(`inbox tracks, notices-only read and the in-screen 420px drawer fit ${viewport.width}×${viewport.height}`, async ({
+]
+
+async function expectNoHorizontalOverflow(page: Page) {
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true)
+}
+
+for (const viewport of viewports) {
+  test(`inbox tracks, server-side notices and notices-only read fit ${viewport.width}×${viewport.height}`, async ({
     page,
     request,
   }) => {
@@ -819,43 +829,57 @@ for (const viewport of [
     const errors: string[] = []
     page.on("pageerror", (error) => errors.push(error.message))
     const { base, open } = await setupProjectManagers(request)
-    const requestId = crypto.randomUUID()
-    const timestamp = "2026-12-16T00:00:00Z"
-    const rows = [
-      {
-        id: "rv-item",
-        kind: "review_requested",
-        request_id: requestId,
-        message: "合成画像待审批",
-      },
-      { id: "self-item", kind: "initial_review", message: "合成初始画像" },
-      { id: "n1", kind: "profile_edited", message: "合成画像通知一" },
-      { id: "n2", kind: "decided", message: "合成审批结果通知" },
-    ].map((row) => ({
-      request_id: null,
-      question_id: null,
-      created_at: timestamp,
-      done_at: null,
-      ...row,
-    }))
-    const pending = new Set(["rv-item", "self-item"])
-    const read = new Set<string>()
-    const view = (row: (typeof rows)[number]) => ({
-      ...row,
-      read_at: read.has(row.id) ? timestamp : null,
+    const created = (index: number) =>
+      new Date(Date.UTC(2026, 11, 16, 12, 0, 30 - index)).toISOString()
+    let viewer: "invitee" | "manager" = "invitee"
+    const patchId = crypto.randomUUID()
+    const collab = () => ({
+      id: "collab-item",
+      kind: "capacity",
+      target_type: "collab_patch",
+      target_id: patchId,
+      message: "合成协作方案待处理",
+      is_self_consent: viewer === "invitee",
+      is_manager_approval: viewer === "manager",
     })
+    const reviews = Array.from({ length: 20 }, (_, index) => ({
+      id: `rv-${index}`,
+      kind: "review_requested",
+      request_id: crypto.randomUUID(),
+      message: `合成画像待审批 ${index}`,
+    }))
+    const notice = { id: "old", kind: "decided", message: "合成旧通知" }
+    const rows = () =>
+      [collab(), ...reviews, notice].map((row, index) => ({
+        request_id: null,
+        question_id: null,
+        done_at: null,
+        created_at: created(index),
+        ...row,
+      }))
+    const read = new Set<string>()
+    const listParams: URLSearchParams[] = []
+    const lastParams = () => listParams[listParams.length - 1]
     await page.route(`**${base}/me/inbox?*`, (route) => {
-      const only = new URL(route.request().url()).searchParams
-      const data = rows.filter(
-        (row) => only.get("pending_only") !== "true" || pending.has(row.id),
+      const params = new URL(route.request().url()).searchParams
+      listParams.push(params)
+      const all = rows()
+      const data = all.filter((row) =>
+        params.get("notifications_only") === "true"
+          ? row.id === "old"
+          : params.get("pending_only") !== "true" || row.id !== "old",
       )
+      const skip = Number(params.get("skip"))
       return route.fulfill({
         json: {
-          data: data.map(view),
+          data: data.slice(skip, skip + 20).map((row) => ({
+            ...row,
+            read_at: read.has(row.id) ? created(0) : null,
+          })),
           count: data.length,
-          total_count: rows.length,
-          unread_count: rows.length - read.size,
-          pending_count: pending.size,
+          total_count: all.length,
+          unread_count: all.length - read.size,
+          pending_count: all.length - 1,
           filtered_unread_count: data.filter((row) => !read.has(row.id)).length,
         },
       })
@@ -863,114 +887,262 @@ for (const viewport of [
     let readAllBody: unknown
     await page.route(`**${base}/me/inbox/read-all`, (route) => {
       readAllBody = route.request().postDataJSON()
-      for (const row of rows) if (!pending.has(row.id)) read.add(row.id)
-      return route.fulfill({ json: { updated_count: 2 } })
+      read.add("old")
+      return route.fulfill({ json: { updated_count: 1 } })
     })
-    await page.route(`**${base}/me/inbox/*/read`, (route) => {
-      const parts = route.request().url().split("/")
-      const id = parts[parts.length - 2]
-      read.add(id)
-      return route.fulfill({
-        json: view(rows.find((row) => row.id === id) ?? rows[0]),
-      })
-    })
-    await page.route(`**${base}/me/inbox/rv-item`, (route) =>
-      route.fulfill({
-        json: {
-          item: view(rows[0]),
-          profile_request: {
-            request_id: requestId,
-            status: "pending_review",
-            origin: "web",
-            items: [],
-          },
-        },
-      }),
-    )
-    await page.route(`**${base}/reviews`, (route) =>
-      route.fulfill({
-        json: {
-          count: 1,
-          data: [
-            {
-              id: requestId,
-              subject_employee_id: crypto.randomUUID(),
-              employee_name: "合成画像员工",
-              department_name: "研发",
-              submitted_at: timestamp,
-              submitted_via: "web",
-              client_name: null,
-              owner_reviewed: true,
-              item_count: 1,
-              can_decide: true,
-              revision: 1,
-              capability_preview: ["合成能力：新增"],
-            },
-          ],
-        },
-      }),
-    )
     await open(page, "B", "/inbox")
     const list = page.getByRole("complementary", { name: "消息列表" })
     const item = (text: string) =>
       list.getByRole("listitem").filter({ hasText: text })
     const tab = (name: string | RegExp) => list.getByRole("button", { name })
 
-    // Workflow items carry a track badge, notices never do.
-    await expect(item("合成画像待审批").locator("[data-track]")).toHaveText(
-      "待审批",
-    )
-    await expect(item("合成初始画像").locator("[data-track]")).toHaveText(
+    // The same pending collaboration patch follows the viewer's role.
+    await expect(item("合成协作方案待处理").locator("[data-track]")).toHaveText(
       "待本人确认",
     )
-    await expect(list.locator("[data-track]")).toHaveCount(2)
+    viewer = "manager"
+    await page.reload()
+    await expect(item("合成协作方案待处理").locator("[data-track]")).toHaveText(
+      "待审批",
+    )
+
+    // 20 newer to-dos push the old notice to page 2 of "all", yet the server
+    // filter shows it on the first notices page with an exact count.
+    await expect(list.getByRole("listitem")).toHaveCount(20)
+    await expect(item("合成旧通知")).toHaveCount(0)
     await tab("只读通知").click()
-    await expect(list.getByRole("listitem")).toHaveText([
-      /合成画像通知一/,
-      /合成审批结果通知/,
-    ])
+    await expect(list.getByRole("listitem")).toHaveText([/合成旧通知/])
+    await expect(tab(/^只读通知/)).toHaveText("只读通知1")
     await expect(list.locator("[data-track]")).toHaveCount(0)
+    expect(lastParams()?.get("notifications_only")).toBe("true")
+    expect(lastParams()?.get("pending_only")).toBeNull()
     await tab(/^待审批 \/ 待本人确认/).click()
-    await expect(list.getByRole("listitem")).toHaveCount(2)
-    await tab(/^全部/).click()
+    await expect(list.getByRole("listitem")).toHaveCount(20)
+    expect(lastParams()?.get("notifications_only")).toBeNull()
 
     // Marking notices read never touches approvals or self confirmation.
     const summary = page.getByRole("status").filter({ hasText: "条未读" })
-    await expect(summary).toHaveText("4 条未读 · 2 条待办")
+    await expect(summary).toHaveText("22 条未读 · 21 条待办")
     await page.getByRole("button", { name: "仅标通知已读" }).click()
-    await expect(summary).toHaveText("2 条未读 · 2 条待办")
+    await expect(summary).toHaveText("21 条未读 · 21 条待办")
     expect(readAllBody).toEqual({ notifications_only: true })
-    await expect(item("合成画像待审批")).toContainText("未读")
-    await expect(item("合成初始画像")).toContainText("未读")
-    await expect(item("合成审批结果通知")).not.toContainText("未读")
+    await expect(item("合成画像待审批 0")).toContainText("未读")
+    await expectNoHorizontalOverflow(page)
+    expect(errors).toEqual([])
+  })
 
-    // The manager decides on the spot: the shared 420px drawer slides over the inbox.
-    await item("合成画像待审批").getByRole("button").click()
-    const detail = page.getByRole("region", { name: "消息详情" })
-    await expect(
-      detail.getByRole("link", { name: "前往审批工作台" }),
-    ).toHaveAttribute("href", "/reviews")
-    await detail.getByRole("button", { name: "当屏审阅" }).click()
-    const drawer = page.getByRole("dialog")
-    await expect(drawer).toBeVisible()
-    await expect(drawer).toHaveAttribute("data-slot", "sheet-content")
-    await expect
-      .poll(async () => {
-        const { x, width } = (await drawer.boundingBox())!
-        return [Math.round(x + width), width <= 420]
+  test(`inbox decides a real profile request and a real workload request in the 420px drawer at ${viewport.width}×${viewport.height}`, async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(180_000)
+    await page.setViewportSize(viewport)
+    const errors: string[] = []
+    page.on("pageerror", (error) => errors.push(error.message))
+    const password = "synthetic-inbox-drawer-2026"
+    const setup = await request.post("/api/v1/private/setup-tokens", {
+      data: { purpose: "new_org" },
+    })
+    const mgrEmail = `drawer-mgr-${crypto.randomUUID()}@example.com`
+    const empEmail = `drawer-emp-${crypto.randomUUID()}@example.com`
+    const initialized = await request.post("/api/v1/setup/initialize", {
+      data: {
+        token: (await setup.json()).token,
+        org_name: "合成抽屉企业",
+        admin_username: `drawer-admin-${crypto.randomUUID()}@example.com`,
+        admin_password: password,
+        admin_full_name: "合成管理员",
+      },
+    })
+    expect(initialized.ok()).toBeTruthy()
+    const admin = await initialized.json()
+    const base = `/api/v1/orgs/${admin.org_id}`
+    const adminHeaders = { Authorization: `Bearer ${admin.access_token}` }
+    const post = async (
+      path: string,
+      headers: Record<string, string>,
+      data: object,
+      method: "POST" | "PUT" = "POST",
+    ) => {
+      const response = await request.fetch(`${base}${path}`, {
+        method,
+        headers,
+        data,
       })
-      .toEqual([viewport.width, true])
-    await expect(drawer).toContainText("合成画像员工")
-    await expect(
-      drawer.locator(`a[href="/reviews/${requestId}"]`),
-    ).toBeVisible()
-    expect(
-      await page.evaluate(
-        () => document.documentElement.scrollWidth <= window.innerWidth,
-      ),
-    ).toBe(true)
-    await page.keyboard.press("Escape")
+      expect(response.ok(), await response.text()).toBeTruthy()
+      return response.json()
+    }
+    const roster = await request.post(`${base}/roster/imports`, {
+      headers: adminHeaders,
+      multipart: {
+        file: {
+          name: "roster.csv",
+          mimeType: "text/csv",
+          buffer: Buffer.from(
+            `工号,姓名,部门,职位,上级工号,邮箱\nM,合成经理,研发部,经理,,${mgrEmail}\nE,合成员工,研发部,工程师,M,${empEmail}\n`,
+          ),
+        },
+      },
+    })
+    const preview = await roster.json()
+    await post(`/roster/imports/${preview.id}/apply`, adminHeaders, {
+      base_revision: preview.base_revision,
+    })
+    await post(`/capabilities/versions`, adminHeaders, {
+      expected_version: 0,
+      definitions: [
+        {
+          key: "skill_add",
+          name: "技术带教",
+          category: "协同",
+          description: "团队带教能力",
+          level_rubric: {
+            levels: [{ key: "l2", label: "L2 熟练", description: "主导带教" }],
+          },
+        },
+      ],
+    })
+    await post(`/accounts/issue`, adminHeaders, {})
+    await post(`/capacity-settings`, adminHeaders, { enabled: true }, "PUT")
+    const accounts: EmployeeAccount[] = (
+      await (
+        await request.get(`${base}/accounts`, { headers: adminHeaders })
+      ).json()
+    ).data
+    const empRow = accounts.find((row) => row.employee_code === "E")!
+    const mgrRow = accounts.find((row) => row.employee_code === "M")!
+    await post(`/role-grants`, adminHeaders, {
+      user_id: mgrRow.account!.user_id,
+      role: "dept_manager",
+      department_id: mgrRow.department!.id,
+    })
+    const activate = async (account: EmployeeAccount) => {
+      const reset = await post(
+        `/accounts/${account.account!.user_id}/reset-password`,
+        adminHeaders,
+        {},
+      )
+      const first = await request.post("/api/v1/login/access-token", {
+        form: { username: reset.username, password: reset.initial_password },
+      })
+      await request.patch("/api/v1/users/me/password", {
+        headers: {
+          Authorization: `Bearer ${(await first.json()).access_token}`,
+        },
+        data: {
+          current_password: reset.initial_password,
+          new_password: password,
+        },
+      })
+      const login = await request.post("/api/v1/login/access-token", {
+        form: { username: reset.username, password },
+      })
+      return { Authorization: `Bearer ${(await login.json()).access_token}` }
+    }
+    const empHeaders = await activate(empRow)
+    const mgrHeaders = await activate(mgrRow)
+
+    const mine = await (
+      await request.get(`${base}/capacity/workloads/me`, {
+        headers: empHeaders,
+      })
+    ).json()
+    const week: string = mine.weeks[0].week_start
+    const workload = await post(`/capacity/workloads/me/requests`, empHeaders, {
+      requested_percent: 60,
+      reason: "合成收件箱负荷申请",
+      start_week: week,
+      end_week: week,
+    })
+    const draft = await post(`/me/requests`, empHeaders, {
+      items: [
+        {
+          op: "add",
+          capability_key: "skill_add",
+          level: "l2",
+          statement: "合成带教陈述",
+        },
+      ],
+    })
+    const submitted = await post(
+      `/me/requests/${draft.id}/submit`,
+      empHeaders,
+      {
+        revision: draft.revision,
+      },
+    )
+
+    await logInUser(page, mgrEmail, password)
+    await page.goto("/inbox")
+    const list = page.getByRole("complementary", { name: "消息列表" })
+    await list.getByRole("button", { name: /^待审批 \/ 待本人确认/ }).click()
+    await expect(list.getByRole("listitem")).toHaveCount(2)
+    await expect(list.locator('[data-track="approval"]')).toHaveCount(2)
+    const detail = page.getByRole("region", { name: "消息详情" })
+    const drawer = page.getByRole("dialog")
+    const expectExact420 = async () => {
+      await expect(drawer).toBeVisible()
+      await expect
+        .poll(async () => {
+          const { x, width } = (await drawer.boundingBox())!
+          return [Math.round(x + width), Math.abs(width - 420) <= 2]
+        })
+        .toEqual([viewport.width, true])
+      await expectNoHorizontalOverflow(page)
+    }
+
+    // Profile request: decided item by item without leaving /inbox.
+    await list
+      .getByRole("listitem")
+      .filter({ hasText: "画像待审批" })
+      .getByRole("button")
+      .click()
+    await detail.getByRole("button", { name: "当屏审阅" }).click()
+    await expectExact420()
+    await drawer.getByTestId("item-approved").click()
+    await drawer.getByTestId("approve-confirm-check").check()
+    const profileDecision = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/reviews/${submitted.id}/decisions`) &&
+        response.request().method() === "POST",
+    )
+    await drawer.getByTestId("profile-decision-submit").click()
+    expect((await profileDecision).ok()).toBe(true)
     await expect(drawer).toHaveCount(0)
+    await expect(page).toHaveURL(/\/inbox$/)
+    await expect(list.getByRole("listitem")).toHaveCount(1)
+    expect(
+      (
+        await (
+          await request.get(`${base}/reviews`, { headers: mgrHeaders })
+        ).json()
+      ).count,
+    ).toBe(0)
+
+    // Workload request: opened from its own inbox row, decided and read back.
+    await detail.getByRole("button", { name: "当屏审阅" }).click()
+    await expectExact420()
+    await drawer.getByTestId("approve-confirm-check").check()
+    const workloadDecision = page.waitForResponse(
+      (response) =>
+        response
+          .url()
+          .endsWith(`/capacity/workload-requests/${workload.id}/decision`) &&
+        response.request().method() === "POST",
+    )
+    await drawer.getByTestId("drawer-approve-btn").click()
+    expect((await workloadDecision).ok()).toBe(true)
+    await expect(drawer).toHaveCount(0)
+    await expect(page).toHaveURL(/\/inbox$/)
+    await expect(list.getByRole("listitem")).toHaveCount(0)
+    const after = await (
+      await request.get(`${base}/capacity/workload-requests`, {
+        headers: mgrHeaders,
+      })
+    ).json()
+    expect(
+      after.data.find((row: { id: string }) => row.id === workload.id).status,
+    ).toBe("approved")
     expect(errors).toEqual([])
   })
 }

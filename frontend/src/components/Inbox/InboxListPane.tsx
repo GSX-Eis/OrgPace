@@ -74,7 +74,9 @@ export function InboxListPane({
                 ? data?.pending_count
                 : entry === "all"
                   ? data?.total_count
-                  : undefined
+                  : view === "notice"
+                    ? data?.count
+                    : undefined
             return (
               <Button
                 key={entry}
