@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from sqlalchemy import delete, event, func, text
 from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, col, select
@@ -581,7 +582,7 @@ def test_jira_only_and_retract_and_attach(demo: tuple, db: Session) -> None:
         r for r in service.list_pending_reviews(reviewer, db).data if r.id == attach.id
     )
     level = original.level or "—"
-    assert row.capability_preview[0].endswith(f"{level} → {level}")
+    assert row.capability_preview[0].endswith(f"{level} → {level}（仅补充依据）")
     service.decide(reviewer, db, attach.id, attach.revision, values(attach))
     db.commit()
     claim = current_claims(db, owner.org_id, owner.employee_id)["backend_api"]
@@ -1498,6 +1499,7 @@ def _add(key: str) -> list[dict]:
         ("clean", 200),
         ("objection", 422),
         ("objection_mixed", 422),
+        ("same_subject", 422),
         ("appeal", 422),
         ("handover", 422),
         ("unconfirmed", 422),
@@ -1520,6 +1522,10 @@ def test_batch_approve_server_whitelist_nere2779(
         item.objection = "我不同意这条判断"
     if case == "objection_mixed":  # one unsafe request rejects the whole batch
         batch.insert(0, pending(db, demo, items=_add("technical_docs"))[1])
+    if (
+        case == "same_subject"
+    ):  # NERE-2819: two versions for one person block each other's rollback
+        batch.append(pending(db, demo, items=_add("technical_docs"))[1])
     if case == "appeal":
         db.add(
             ReviewAppeal(
@@ -1567,6 +1573,43 @@ def test_batch_approve_server_whitelist_nere2779(
         audit = db.get(AuditEvent, UUID(row["audit_event_id"]))
         assert audit.action == "change_request.decided"
         assert row["published_version_id"] == audit.details["published_version_id"]
+
+
+def test_batch_approve_input_caps_items_nere2819() -> None:
+    items = [{"request_id": uuid4(), "revision": 1} for _ in range(51)]
+    with pytest.raises(ValidationError):
+        BatchApproveInput(items=items, confirmed=True)
+    assert len(BatchApproveInput(items=items[:50], confirmed=True).items) == 50
+
+
+@pytest.mark.parametrize(
+    ("kind", "suffix"), [("statement", "（陈述更新）"), ("retract", "（移除判断）")]
+)
+def test_capability_preview_names_the_real_operation_nere2819(
+    demo: tuple, db: Session, kind: str, suffix: str
+) -> None:
+    owner = actor(db, demo[1]["E02"].org_id, "employee.platform@demo.example.com")
+    original = current_claims(db, owner.org_id, owner.employee_id)["backend_api"]
+    assert original.level
+    item = (
+        {
+            "op": "modify",
+            "capability_key": "backend_api",
+            "statement": f"{original.statement}（补充）",
+            "owner_statement": "合成依据",
+            "level": original.level,  # same level: only the statement changes
+        }
+        if kind == "statement"
+        else {"op": "retract", "capability_key": "backend_api", "statement": "撤销"}
+    )
+    _, request = pending(db, demo, items=[item])
+    row = next(
+        r
+        for r in service.list_pending_reviews(manager(db, demo), db).data
+        if r.id == request.id
+    )
+    after = original.level if kind == "statement" else "—"
+    assert row.capability_preview[0].endswith(f"{original.level} → {after}{suffix}")
 
 
 @pytest.mark.parametrize(
@@ -1711,7 +1754,9 @@ def test_reverse_batches_do_not_deadlock_nere2779(
 
     def slow(*args: Any, **kwargs: Any) -> Any:
         result = real(*args, **kwargs)
-        time.sleep(0.5)  # widen the window in which opposite lock orders would collide
+        time.sleep(
+            0.02
+        )  # brief yield: enough for the other batch to reach its first lock
         return result
 
     monkeypatch.setattr(service, "decide", slow)

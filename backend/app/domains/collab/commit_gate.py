@@ -2750,6 +2750,15 @@ def decide_patch(
     }
     if pr.patch_group_id is not None:
         det["patch_group_id"] = str(pr.patch_group_id)
+    # Server-derived: who the hierarchy delegate signed for (never client input).
+    if managers := {
+        m
+        for req in to_rec
+        if uid in req.delegated_user_ids and uid not in req.eligible_user_ids
+        for m in req.eligible_user_ids
+    }:
+        det["acting_for_user_id"] = str(min(managers, key=str))
+        det["delegation_mode"] = "org_hierarchy"
     _audit(actor, session, "collab.patch_decided", pr.id, {**det, "decision": out_dec})
     if dec == AD.REJECTED:
         _fail_group_patches(

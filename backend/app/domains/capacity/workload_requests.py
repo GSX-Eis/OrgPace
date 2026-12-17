@@ -138,6 +138,41 @@ def request_workload_change(
     return result
 
 
+def _projections(
+    session: Session, oid: UUID, rows: list[CapacityWorkloadRequest]
+) -> dict[UUID, tuple[int | None, bool]]:
+    """Per request: worst week of requested + platform load, and baseline coverage."""
+    if not rows:
+        return {}
+    this = calendar.this_week(session, oid)
+    spans = {
+        r.id: (
+            r.start_week or this,
+            max(r.end_week or r.start_week or this, r.start_week or this),
+        )
+        for r in rows
+    }
+    first = min(start for start, _ in spans.values())
+    last = max(end for _, end in spans.values())
+    loaded = calendar.loads(
+        session,
+        oid,
+        list({r.employee_id for r in rows}),
+        first,
+        (last - first).days // 7 + 1,
+    )
+    result: dict[UUID, tuple[int | None, bool]] = {}
+    for r in rows:
+        start, end = spans[r.id]
+        weeks = [w for w in loaded[r.employee_id] if start <= w.week_start <= end]
+        totals = [r.requested_percent + w.platform_percent for w in weeks]
+        result[r.id] = (
+            max(totals, default=None),
+            len(weeks) == (end - start).days // 7 + 1,
+        )
+    return result
+
+
 def list_workload_requests(
     principal: Principal, session: Session
 ) -> WorkloadRequestList:
@@ -185,11 +220,18 @@ def list_workload_requests(
         if reviewer is not None and reviewer != principal.user_id
     }
     reviewer_names = user_names(session, principal.org_id, delegated)
+    projected = _projections(
+        session,
+        principal.org_id,
+        [row for row, _ in rows if row.status == CapacityRequestStatus.PENDING],
+    )
     data = [
         WorkloadRequestPublic(
             **row.model_dump(),
             employee_name=employee_name,
             on_behalf_of_name=reviewer_names.get(reviewer),
+            projected_max_total_percent=projected.get(row.id, (None, True))[0],
+            has_platform_baseline=projected.get(row.id, (None, True))[1],
         )
         for row, employee_name in rows
         if (reviewer := reviewers.get(row.employee_id)) is not None
@@ -275,6 +317,10 @@ def decide_workload_request(
     ).one()
     if row.status != CapacityRequestStatus.PENDING:
         raise CapacityConflict()
+    if body.approve:
+        peak, _ = _projections(session, principal.org_id, [row])[row.id]
+        if peak is not None and peak > 100:
+            raise HTTPException(422, "审批后总负荷将超过 100% 上限，不能批准")
     start = row.start_week or calendar.this_week(session, principal.org_id)
     end = row.end_week or start
     before = session.exec(
@@ -447,6 +493,8 @@ def _restore_workload_weeks(
     ):
         raise HTTPException(422, "该事件不支持撤回")
     oid, eid = principal.org_id, UUID(str(details["employee_id"]))
+    if principal.employee_id == eid:
+        raise HTTPException(403, "不能撤回本人负荷的审批，请由其他管理员处理")
     employee(principal, session, eid, lock=True)
     current = {
         w.week_start: w
@@ -471,10 +519,23 @@ def _restore_workload_weeks(
         percent = snap.get("other_percent") if isinstance(snap, dict) else None
         previous[key] = current[week].other_percent if week in current else None
         restored[key] = percent
+        confirmed_at, confirmed_by = (
+            (snap.get("confirmed_at"), snap.get("confirmed_by_user_id"))
+            if isinstance(snap, dict)
+            else (None, None)
+        )
         if percent is None and week in current:
             session.delete(current[week])
+        elif isinstance(percent, int) and isinstance(confirmed_at, str):
+            # Restore the original stamp; the rolling-back admin stays in the audit event.
+            row = current[week]
+            row.other_percent = percent
+            row.confirmed_at = datetime.fromisoformat(confirmed_at)
+            if isinstance(confirmed_by, str):
+                row.confirmed_by_user_id = UUID(confirmed_by)
+            session.add(row)
         elif isinstance(percent, int):
-            ww.set_week(principal, session, eid, percent, week)
+            ww.set_week(principal, session, eid, percent, week)  # pre-metadata events
     session.flush()
     refresh_org_forecasts(session, oid, employee_ids=[eid])
     return previous, restored

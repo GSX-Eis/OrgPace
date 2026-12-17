@@ -91,7 +91,7 @@ class BatchApproveItem(ToolInput):
 
 
 class BatchApproveInput(ToolInput):
-    items: list[BatchApproveItem] = Field(min_length=1)
+    items: list[BatchApproveItem] = Field(min_length=1, max_length=50)
     confirmed: Literal[True]
 
     @field_validator("confirmed", mode="before")

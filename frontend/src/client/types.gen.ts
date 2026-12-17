@@ -406,6 +406,26 @@ export type AppealPublic = {
    * Capability Name
    */
   capability_name?: string | null
+  /**
+   * Before Level
+   */
+  before_level?: string | null
+  /**
+   * Before Statement
+   */
+  before_statement?: string | null
+  /**
+   * After Level
+   */
+  after_level?: string | null
+  /**
+   * After Statement
+   */
+  after_statement?: string | null
+  /**
+   * Employee Feedback
+   */
+  employee_feedback?: string | null
 }
 
 /**
@@ -556,6 +576,10 @@ export type AuditEventPublic = {
   details: {
     [key: string]: JsonValue
   }
+  /**
+   * Acting For Name
+   */
+  acting_for_name?: string | null
   /**
    * Rolled Back
    */
@@ -11963,6 +11987,14 @@ export type WorkloadRequestPublic = {
    * Decided At
    */
   decided_at: string | null
+  /**
+   * Projected Max Total Percent
+   */
+  projected_max_total_percent?: number | null
+  /**
+   * Has Platform Baseline
+   */
+  has_platform_baseline?: boolean
 }
 
 /**

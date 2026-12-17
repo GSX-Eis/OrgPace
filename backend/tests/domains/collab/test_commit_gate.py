@@ -343,6 +343,31 @@ def test_c6_approval_commit_guards_and_dynamic_revalidation(tx_db: Session) -> N
     assert _dp(pm, tx_db, pr2.id).status == PS.COMMITTED
 
 
+def test_nere2819_delegate_approval_audits_acting_for(tx_db: Session) -> None:
+    env = _Env(tx_db, "CB9")
+    um, em_, pm = env.emp("Mgr", env.da, mgr=True)
+    _, eb, pb = env.emp("Boss", env.da)
+    _, es, ps = env.emp("Sub", env.da)
+    _, _, pp = env.emp("Proposer", env.db_)
+    env.mk(om.ReportingLine, employee_id=em_, manager_employee_id=eb)
+    env.week(es, 10, um)
+    g, w = env.gw(um)
+    pr = _pp(pp, tx_db, g.id, _p(es, w.id, 20))
+    _dp(pb, tx_db, pr.id)  # the manager's superior signs through the reporting line
+    pr2 = _pp(pp, tx_db, g.id, _p(es, w.id, 10), now=NOW + timedelta(minutes=1))
+    _dp(pm, tx_db, pr2.id)  # the manager signs personally
+    feed = list_events(
+        tx_db, env.oid, action="collab.patch_decided", target_type="collab_patch"
+    ).data
+    by_target = {e.target_id: e for e in feed}
+    delegated, personal = by_target[str(pr.id)], by_target[str(pr2.id)]
+    assert delegated.details["acting_for_user_id"] == str(um)
+    assert delegated.details["delegation_mode"] == "org_hierarchy"
+    assert delegated.acting_for_name == _q(tx_db, User, id=um)[0].username
+    assert "acting_for_user_id" not in personal.details
+    assert personal.acting_for_name is None
+
+
 def test_c7_adr0046_confirms_only_managed_subordinate_forecast(tx_db: Session) -> None:
     env = _Env(tx_db, "C7")
     um, em_, pm = env.emp("Mgr", env.da, mgr=True)
