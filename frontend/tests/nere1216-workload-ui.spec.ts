@@ -429,9 +429,20 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
   await expect(undoBtn).toBeDisabled()
 
   // 连续沿用 3 次
+  const teamTable = page.getByRole("table", {
+    name: "团队负荷，按部门、姓名排序",
+  })
   await expect(reuseBtn).toBeDisabled()
   for (let step = 0; step < 3; step++) {
+    // 等上一轮结转后的表格刷新完，再全选，避免选择被刷新清掉。
+    await expect(
+      teamTable
+        .getByRole("row")
+        .filter({ hasText: "陈一" })
+        .getByText("75% / 100%", { exact: true }),
+    ).toHaveCount(step + 1)
     await page.getByRole("button", { name: "勾选全部可结转" }).click()
+    await expect(reuseBtn).toBeEnabled()
     await reuseBtn.click()
     const dlg = page.getByRole("dialog", { name: "沿用上次配置" })
     await expect(dlg).toContainText("陈一")
@@ -457,9 +468,6 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
   }
 
   // 陈一应填出 W3/W4/W5=75%（连同原 W2 共 4 周），W1 仍未确认；周二 W1 仍为 80%（未覆盖），填出 W2/W3/W4=80%（共 4 周）
-  const teamTable = page.getByRole("table", {
-    name: "团队负荷，按部门、姓名排序",
-  })
   const e1AfterCarry = teamTable.getByRole("row").filter({ hasText: "陈一" })
   const e2AfterCarry = teamTable.getByRole("row").filter({ hasText: "周二" })
   await expect(
@@ -710,6 +718,8 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
   await expect(banner).toContainText("区间 40%–65%")
   await expect(banner).toContainText("manager_of_person")
   await expect(banner).not.toContainText(/陈一|周二|钱三|吴四/)
+  // 收尾前等在途的 route.fetch 结束，避免 "Test ended"。
+  await page.unrouteAll({ behavior: "wait" })
 
   // 验证审计记录存在
   const auditRes = await (
