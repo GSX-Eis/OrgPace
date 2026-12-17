@@ -19,7 +19,7 @@ mock.module("@tanstack/react-query", () => ({ ...RQ, useQuery: (o) => (queries.p
 mock.module("@tanstack/react-router", () => ({ Link: (p) => createElement("a", { href: p.to.replace("$requestId", p.params?.requestId ?? ""), className: p.className }, p.children) }));
 mock.module("@/client", () => ({ ...CL, ReviewsService: { getReview: async (r) => (reviewCalls.push(["get", r]), { data: { id: "r9" } }), decide: async (r) => (reviewCalls.push(["decide", r]), { data: {} }) }, CollabService: { ...CL.CollabService, decideCollabPatch: async (r) => (decides.push(r), { data: {} }) } }));
 mock.module("@/components/Reviews/ApprovalReviewDrawer", () => ({ ...AD, ApprovalReviewDrawer: ({ open, onOpenChange, title, ...body }) => (lastDrawerProps = body, createElement("div", null, createElement("h2", { "data-testid": "title" }, AD.drawerTitle({ title, ...body }, "FALLBACK")), createElement(AD.DrawerBody, body))) }));
-const { ApprovalRowDrawer, collabHardImpacts } = await import("./src/components/Reviews/ApprovalRowDrawer.tsx");
+const { ApprovalRowDrawer } = await import("./src/components/Reviews/ApprovalRowDrawer.tsx"), { collabHardImpacts } = await import("./src/components/Reviews/approvalGates.ts");
 const { ProfileDrawerDecision } = await import("./src/components/Reviews/ProfileDrawerDecision.tsx");
 const { AxiosError } = await import("axios");
 const base = { actingForName: null, safeBatchEligible: false, decidable: true, isOwnAppeal: false, selfConsent: false, createdAt: "2026-12-01T00:00:00Z" };
@@ -29,36 +29,36 @@ const LOCK_HARD = "批准后负荷将超过企业设定的负荷上限", LOCK_RE
 
 // Spec-First 1: a redacted cross-department week over the hard cap locks approval and leaks nobody.
 const week = (o) => ({ week_start: "2026-12-14", before_percent: 60, after_percent: 85, ...o });
-const patch = (o = {}) => ({ id: "p1", kind: "goal_adjust", status: "pending", base_revision: 1, created_at: base.createdAt, goal_title: "请求方项目", visibility_mode: "department_scoped", allow_elastic: true, my_pending_roles: ["manager_of_person"], load_impact: [], ...o });
+const patch = (o = {}) => ({ id: "p1", kind: "goal_adjust", status: "pending", base_revision: 1, created_at: base.createdAt, goal_title: "请求方项目", visibility_mode: "department_scoped", has_redacted_cross_department: true, allow_elastic: true, my_pending_roles: ["manager_of_person"], load_impact: [], ...o });
 const collab = (o) => ({ ...base, kind: "collab", key: "collab:p1", id: "p1", risk: "collab", source: patch(o) });
 let h = html(collab({ load_impact: [week({ employee_name: "SecretName", is_redacted: true, exceeds_hard_cap: true, after_percent: null })] }));
 equal(approveOff(h), true); equal(h.includes(LOCK_RESTRICTED), true); equal(h.includes("SecretName"), false); equal(h.includes("请求方项目"), true);
 h = html(collab({ load_impact: [week({ employee_name: "SecretName", is_redacted: true, after_percent: null })] }));
 equal(approveOff(h), false); equal(h.includes(LOCK_RESTRICTED), false);
 // Visible worst week must not hide a redacted week that is over the cap.
-h = html(collab({ visibility_mode: "full", load_impact: [week({ after_percent: 50 }), week({ is_redacted: true, exceeds_hard_cap: true, after_percent: null })] }));
+h = html(collab({ has_redacted_cross_department: false, load_impact: [week({ after_percent: 50 }), week({ is_redacted: true, exceeds_hard_cap: true, after_percent: null })] }));
 equal(approveOff(h), true);
 
 // Spec-First 2: without elastic load the regular cap is a hard cap; with it the same week is fine.
 const over = [week({ after_percent: 85, exceeds_effective_cap: true })];
-h = html(collab({ visibility_mode: "full", allow_elastic: false, load_impact: over }));
+h = html(collab({ has_redacted_cross_department: false, allow_elastic: false, load_impact: over }));
 equal(approveOff(h), true); equal(h.includes(LOCK_HARD), true);
-h = html(collab({ visibility_mode: "full", allow_elastic: true, load_impact: over }));
+h = html(collab({ has_redacted_cross_department: false, allow_elastic: true, load_impact: over }));
 equal(approveOff(h), false); equal(h.includes(LOCK_HARD), false);
 equal(JSON.stringify(collabHardImpacts([week({ load_state: "over_limit" })], true).map((i) => i.exceeds_hard_cap)), "[true]");
 // An unavailable impact never unlocks approval; reject stays usable.
-h = html(collab({ visibility_mode: "full", impact_available: false }));
+h = html(collab({ has_redacted_cross_department: false, impact_available: false }));
 equal(approveOff(h), true); equal(h.includes('data-testid="drawer-reject-toggle"'), true);
 
 // Spec-First 3: a pure self_consent row has no decision controls, only the way to the inbox.
-h = html({ ...collab({ visibility_mode: "full", my_pending_roles: ["self_consent"] }), selfConsent: true });
+h = html({ ...collab({ has_redacted_cross_department: false, my_pending_roles: ["self_consent"] }), selfConsent: true });
 for (const id of ["drawer-approve-btn", "drawer-reject-toggle", "approve-confirm-check"]) equal(h.includes(id), false, id);
 equal(/<a href="\\/inbox"[^>]*>收件箱<\\/a>/.test(h), true);
-h = html(collab({ visibility_mode: "full" }));
+h = html(collab({ has_redacted_cross_department: false }));
 equal(approveOff(h), false);
 
 // A decision reuses its idempotency key until saved and carries the elastic flag.
-html(collab({ visibility_mode: "full", allow_elastic: false }));
+html(collab({ has_redacted_cross_department: false, allow_elastic: false }));
 const { mutationFn, onSuccess } = mutations[0].opts;
 await mutationFn({ d: "approved", reason: null }); await mutationFn({ d: "approved", reason: null });
 equal(decides[0].headers["Idempotency-Key"], decides[1].headers["Idempotency-Key"]);
@@ -104,7 +104,7 @@ const body = () => { si = 0; return AD.DrawerBody(lastDrawerProps); };
 const byId = (id) => find(body(), (n) => n.props?.["data-testid"] === id);
 const reason = () => find(body(), (n) => n.type === "textarea");
 const tick = () => find(body(), (n) => n.type?.name === "ConfirmApproveCheck").props.onChange(true);
-const delayed = (days) => collab({ visibility_mode: "full", displaced_projects: [{ goal_id: "g2", project_name: "项目二", is_critical_path: true, delay_workdays: days, goal_owner_approval_missing: false }] });
+const delayed = (days) => collab({ has_redacted_cross_department: false, displaced_projects: [{ goal_id: "g2", project_name: "项目二", is_critical_path: true, delay_workdays: days, goal_owner_approval_missing: false }] });
 persist = true; st.length = 0;
 html(delayed(1)); equal(byId("drawer-approve-btn").props.disabled, true); tick(); equal(byId("drawer-approve-btn").props.disabled, false);
 html(delayed(1)); equal(byId("drawer-approve-btn").props.disabled, false);
@@ -119,8 +119,9 @@ q = { ...ok(two), isFetching: true, fetchStatus: "fetching" }; html(workload);
 equal(byId("drawer-approve-btn").props.disabled, true); equal(reason()?.props.value, draft);
 q = ok(two); html(workload); equal(reason()?.props.value, draft);
 persist = false; st.length = 0;
-// Only the workload approval can be revoked from the audit log.
-equal(html(collab({ visibility_mode: "full" })).includes('data-testid="approve-revoke-note"'), false);
+// Only the workload approval can be revoked from the audit log; a collaboration plan says it cannot be revoked in one click.
+h = html(collab({ has_redacted_cross_department: false }));
+equal(h.includes("全员签核生效后不可一键撤回"), true); equal(h.includes("一键撤回并恢复"), false); equal(h.includes("24 小时内可在"), false);
 equal(html(workload).includes('data-testid="approve-revoke-note"'), true);
 // A redacted view may show the requested percent of the request itself.
 const commit = (allocation_percent) => ({ op: "upsert_commitment", commitment: { work_id: "w1", person_id: "e2", allocation_percent, start_date: "2026-12-14", end_date: "2026-12-18" } });
@@ -131,12 +132,12 @@ equal(html(collab({ ops: [] })).includes("所需负荷"), false);
 h = html(row({}, true));
 equal(h.includes("请由另一位企业管理员处理"), true); equal(h.includes("汇报线上级"), false);
 // Any pending self_consent, mixed with a manager signature or not, is decided in the inbox; the review stays read-only.
-const mixedRow = { ...collab({ visibility_mode: "full", my_pending_roles: ["self_consent", "manager_of_person"], required_approvals: [{ approval_role: "manager_of_person", decision: "pending" }, { approval_role: "self_consent", decision: "pending" }], load_impact: [week({ employee_name: "李工" })] }), selfConsent: true };
+const mixedRow = { ...collab({ has_redacted_cross_department: false, my_pending_roles: ["self_consent", "manager_of_person"], required_approvals: [{ approval_role: "manager_of_person", decision: "pending" }, { approval_role: "self_consent", decision: "pending" }], load_impact: [week({ employee_name: "李工" })] }), selfConsent: true };
 h = html(mixedRow);
 for (const id of ["drawer-approve-btn", "drawer-reject-toggle", "approve-confirm-check"]) equal(h.includes(id), false, id);
 equal(h.includes('href="/inbox"'), true); equal(h.includes("chain-row"), true); equal(h.includes("load-impact-bar"), true);
 // Group rejection reasons are shown to the decider only.
-rejecting = true; const note = (o) => html(collab({ visibility_mode: "full", ...o }));
+rejecting = true; const note = (o) => html(collab({ has_redacted_cross_department: false, ...o }));
 equal(note({ patch_group_id: "g1" }).includes("其他人只会看到方案未达成"), true);
 equal(note({}).includes("其他人只会看到方案未达成"), false); equal(note({}).includes("计划及提议相关方可见"), true); rejecting = false;
 
@@ -226,6 +227,47 @@ renderToStaticMarkup(createElement(ProfileDrawerDecision, { orgId: "o1", request
 const success = mutations.at(-1).opts.onSuccess(); await Promise.resolve();
 const closedBeforeRefetch = closed; finishRefetch(); await success;
 equal(closedBeforeRefetch, 1); equal(closed, 1); runInvalidation = async () => {};
+// NERE-2820 CB-2: only has_redacted_cross_department redacts; department_scoped alone keeps the banner, bar and exact lock.
+const acting = (o) => ({ ...collab(o), actingForName: "王总" });
+const critical = (owner_missing) => [{ goal_id: "g9", project_name: "核心账务升级", is_critical_path: true, delay_workdays: 3, goal_owner_approval_missing: owner_missing }];
+const LOCK_OVER = "批准后负荷将超过 100%", LOCK_OWNER = "受波及项目缺少项目负责人确认";
+h = html(acting({ has_redacted_cross_department: false, load_impact: [week({ employee_name: "李工", before_percent: 55, after_percent: 115 })], displaced_projects: critical(false) }));
+equal(approveOff(h), true); equal(h.includes('data-testid="acting-for-banner"') && h.includes("王总"), true); equal(h.includes('data-testid="load-impact-bar"') && h.includes("115%"), true);
+equal(h.includes("核心账务升级") && h.includes("关键路径"), true); equal(h.includes(LOCK_OVER), true); equal(h.includes(LOCK_RESTRICTED), false); equal(h.includes("redacted-impact"), false);
+// Redacted cross-department weeks leak nobody, yet the visible week, the displaced project and the banner stay.
+const mixed = [week({ employee_name: "李工", before_percent: 55, after_percent: 85 }), week({ employee_name: "SecretName", is_redacted: true, after_percent: null })];
+h = html(acting({ has_redacted_cross_department: true, load_impact: mixed, displaced_projects: critical(false) }));
+equal(approveOff(h), false); equal(h.includes("王总"), true); equal(h.includes('data-testid="load-impact-bar"') && h.includes("85%"), true); equal(h.includes("核心账务升级"), true);
+equal(h.includes("redacted-impact"), true); equal(h.includes("SecretName"), false); equal(h.includes("李工"), false);
+h = html(acting({ has_redacted_cross_department: true, load_impact: [mixed[0], week({ employee_name: "SecretName", is_redacted: true, after_percent: 120 })].map((w, i) => i ? w : { ...w, after_percent: 105 }) }));
+equal(approveOff(h), true); equal(h.includes(LOCK_OVER), true); equal(h.includes(LOCK_RESTRICTED), false);
+h = html(acting({ has_redacted_cross_department: true, load_impact: mixed, displaced_projects: critical(true) }));
+equal(approveOff(h), true); equal(h.includes(LOCK_OWNER), true); equal(h.includes(LOCK_RESTRICTED), false);
+h = html(acting({ has_redacted_cross_department: true, load_impact: [mixed[1], { ...mixed[1], exceeds_hard_cap: true }] }));
+equal(approveOff(h), true); equal(h.includes(LOCK_RESTRICTED), true); equal(h.includes('data-testid="load-impact-bar"'), false); equal(h.includes("王总"), true); equal(h.includes("SecretName"), false);
+equal(JSON.stringify(collabHardImpacts([week({ is_redacted: true, load_state: "over_limit" })], true).map((i) => i.exceeds_hard_cap)), "[true]");
+
+// NERE-2820 CB-10: an appeal shows the before/after comparison and the employee feedback; the reason is shown once.
+const full = { ...appeal, before_level: "L1", before_statement: "旧陈述", after_level: "L3", after_statement: "新陈述", employee_feedback: "我做过三个项目" };
+h = html(row(full, false));
+for (const text of ["appeal-diff", "L1", "旧陈述", "L3", "新陈述", "我做过三个项目", "appeal-privacy-note", "appeal-confirm-check"]) equal(h.includes(text), true, text);
+equal(h.split("证据不足").length - 1, 1);
+h = html(row(full, true));
+for (const text of ["appeal-diff", "旧陈述", "新陈述", "我做过三个项目"]) equal(h.includes(text), true, text);
+equal(h.split("证据不足").length - 1, 1); equal(h.includes("appeal-confirm-check"), false);
+// Resolving needs the explicit tick for this very appeal as well as a reason.
+const { AppealResolve } = await import("./src/components/Admin/Disputes.tsx");
+persist = true; st.length = 0;
+const AR = (a = full) => { si = 0; return AppealResolve({ orgId: "o1", appeal: a, isOwn: false }); };
+const uphold = (t) => all(t, (n) => n.type?.name === "Button" && n.props.children === "维持原决定")[0].props.disabled;
+const typeReason = (t, value) => all(t, (n) => n.type === "textarea")[0].props.onChange({ target: { value } });
+const tickAppeal = (t, checked) => bid(t, "appeal-confirm-check")[0].props.onChange({ target: { checked } });
+equal(uphold(AR()), true); tickAppeal(AR(), true); equal(uphold(AR()), true);
+typeReason(AR(), "   "); equal(uphold(AR()), true);
+typeReason(AR(), "证据充分"); equal(uphold(AR()), false);
+equal(uphold(AR({ ...full, id: "a2" })), true);
+tickAppeal(AR(), false); equal(uphold(AR()), true);
+persist = false; st.length = 0;
 equal(renderToStaticMarkup(createElement(ApprovalRowDrawer, { row: null, orgId: "o1", revocable: "admin", onDecided() {}, onClose() {} })), "");
 process.exit(0);`
 

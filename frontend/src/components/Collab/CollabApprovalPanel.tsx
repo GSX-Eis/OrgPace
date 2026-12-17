@@ -25,10 +25,13 @@ import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import {
   approveHardLock,
   canConfirmApprove,
+  collabHardImpacts,
   isBlankReason,
+  lockMessageKey,
   signableGoalIds,
 } from "@/components/Reviews/approvalGates"
 import {
+  ActingForBadge,
   ConfirmApproveCheck,
   RejectPrivacyNote,
 } from "@/components/Reviews/GateControls"
@@ -394,7 +397,8 @@ export function CollabApprovalPanel({
   const { roles } = useOrg()
   const [rejId, setRejId] = useState<string | null>(null)
   const [reason, setReason] = useState("")
-  const [ack, setAck] = useState<Record<string, boolean>>({})
+  // Per patch, the preview the viewer confirmed; any change of it voids the tick.
+  const [ack, setAck] = useState<Record<string, string | null>>({})
   const [, rerender] = useState(0)
   useEffect(() => {
     subscribers.add(rerender)
@@ -608,10 +612,29 @@ export function CollabApprovalPanel({
     ]
     const impacts = p.load_impact ?? []
     const hardLock = approveHardLock(
-      impacts,
+      collabHardImpacts(impacts, Boolean(p.allow_elastic)),
       p.displaced_projects,
       signableGoalIds(p),
     )
+    // The server could not compute the impact: unknown is not "no impact".
+    const impactUnknown = p.impact_available === false
+    const previewKey = JSON.stringify([
+      p.id,
+      p.base_revision,
+      p.allow_elastic,
+      p.visibility_mode,
+      p.has_redacted_cross_department,
+      p.impact_available,
+      p.my_pending_roles,
+      impacts,
+      p.displaced_projects,
+      p.required_approvals,
+    ])
+    // The first change of the preview voids the tick for good: reverting the
+    // numbers must not bring an old confirmation back.
+    const given = ack[p.id]
+    if (given && given !== previewKey) setAck((a) => ({ ...a, [p.id]: null }))
+    const confirmed = given === previewKey
     const overKey = overCapacityKey(
       impacts,
       Boolean(p.fail_reason?.split(",").includes("over_capacity")),
@@ -899,16 +922,26 @@ export function CollabApprovalPanel({
         )}
         {canAct && (
           <div className="space-y-1">
+            <ActingForBadge name={p.acting_for_name} />
             <ConfirmApproveCheck
-              checked={Boolean(ack[p.id])}
-              onChange={(v) => setAck((a) => ({ ...a, [p.id]: v }))}
+              checked={confirmed}
+              onChange={(v) =>
+                setAck((a) => ({ ...a, [p.id]: v ? previewKey : null }))
+              }
+              revocable="none"
             />
+            {impactUnknown && (
+              <p role="alert" className="text-xs text-destructive">
+                {t("collab.projectionError")}
+              </p>
+            )}
             {hardLock && (
               <p role="alert" className="text-xs text-destructive">
                 {t(
-                  hardLock === "overCap"
-                    ? "reviews.gate.lockOverCap"
-                    : "reviews.gate.lockGoalOwner",
+                  lockMessageKey(
+                    hardLock,
+                    impacts.map((i) => i.after_percent),
+                  ),
                 )}
               </p>
             )}
@@ -925,7 +958,9 @@ export function CollabApprovalPanel({
                 ),
                 () => act("approved"),
                 undefined,
-                decP || !canConfirmApprove(Boolean(ack[p.id]), hardLock),
+                decP ||
+                  impactUnknown ||
+                  !canConfirmApprove(confirmed, hardLock),
               )}
             {canAct &&
               b(

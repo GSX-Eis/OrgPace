@@ -4,11 +4,10 @@ import { useTranslation } from "react-i18next"
 import {
   CapacityService,
   CollabService,
-  type PatchLoadImpactOut,
   type PatchOut,
   type WorkloadRequestPublic,
 } from "@/client"
-import { AppealResolve } from "@/components/Admin/Disputes"
+import { AppealDetails, AppealResolve } from "@/components/Admin/Disputes"
 import { previewCovers } from "@/components/Capacity/Approvals"
 import { capacityKeys } from "@/components/Capacity/queries"
 import { formatCapacityPercent } from "@/components/Capacity/shared"
@@ -16,7 +15,12 @@ import { getOrCreateIdempotencyKey } from "@/components/Collab/CollabApprovalPan
 import { SetupError } from "@/components/Setup/SetupError"
 import { ApprovalReviewDrawer } from "./ApprovalReviewDrawer"
 import { localizePreview } from "./ApprovalWorkbench"
-import { signableGoalIds, workloadImpact, worstImpact } from "./approvalGates"
+import {
+  collabHardImpacts,
+  signableGoalIds,
+  workloadImpact,
+  worstImpact,
+} from "./approvalGates"
 import type { ApprovalRow } from "./approvalRows"
 import { ProfileDrawerDecision } from "./ProfileDrawerDecision"
 
@@ -38,23 +42,6 @@ const Notes = ({ items }: { items: readonly string[] }) => (
     ))}
   </ul>
 )
-
-/**
- * Per-week hard flags of a collaboration request. Every week counts, redacted
- * ones too; without elastic load the regular cap is a hard cap as well.
- */
-export const collabHardImpacts = (
-  impacts: readonly PatchLoadImpactOut[],
-  allowElastic: boolean,
-) =>
-  impacts.map((i) => ({
-    after_percent: i.after_percent,
-    exceeds_hard_cap: Boolean(
-      i.exceeds_hard_cap ||
-        i.load_state === "over_limit" ||
-        (!allowElastic && i.exceeds_effective_cap),
-    ),
-  }))
 
 /** Largest per-person load the request asks for; redacted views may show it. */
 const requestedPercent = (ops: PatchOut["ops"]) => {
@@ -180,9 +167,8 @@ function AppealDrawer({
       onReject={noop}
     >
       {subject && <p className="font-medium">{subject}</p>}
-      <p className="whitespace-pre-wrap break-words">
-        {t("admin.disputes.appealReason", { reason: a.reason })}
-      </p>
+      {/* The resolve form shows the comparison and the reason itself. */}
+      {row.isOwnAppeal && <AppealDetails appeal={a} />}
     </ApprovalReviewDrawer>
   )
 }
@@ -325,6 +311,7 @@ function CollabDrawer({
         p.base_revision,
         p.allow_elastic,
         p.visibility_mode,
+        p.has_redacted_cross_department,
         p.impact_available,
         p.my_pending_roles,
         impacts,
@@ -332,7 +319,7 @@ function CollabDrawer({
         p.required_approvals,
       ])}
       actingForName={row.actingForName}
-      redacted={p.visibility_mode === "department_scoped"}
+      redacted={Boolean(p.has_redacted_cross_department)}
       requesterProject={project}
       requestedPercent={requestedPercent(p.ops)}
       load={
@@ -345,7 +332,7 @@ function CollabDrawer({
       signableGoalId={signableGoalIds(p)}
       chain={p.required_approvals}
       approveDisabled={p.impact_available === false}
-      // Collaboration decisions cannot be revoked from the audit log.
+      revocable="none"
       rejectNoteKey={
         p.patch_group_id
           ? "inbox.collabInvitation.rejectPrivacyNoteGroupManager"

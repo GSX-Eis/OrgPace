@@ -1,6 +1,26 @@
 import { useId } from "react"
 import { useTranslation } from "react-i18next"
 
+const REVOKE_NOTE = {
+  admin: "reviews.gate.revokeNote",
+  request: "reviews.gate.revokeNoteRequest",
+  none: "reviews.gate.revokeNoteNone",
+} as const
+
+/** Reporting-line delegation badge: the original manager being acted for. */
+export function ActingForBadge({ name }: { name?: string | null }) {
+  const { t } = useTranslation()
+  if (!name) return null
+  return (
+    <p
+      data-testid="acting-for-badge"
+      className="inline-block rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-xs text-amber-800 dark:text-amber-200"
+    >
+      {t("reviews.gate.actingBanner", { name })}
+    </p>
+  )
+}
+
 /** Explicit second confirmation, plus the 24h audit-revoke disclosure when revocable. */
 export function ConfirmApproveCheck({
   checked,
@@ -12,8 +32,11 @@ export function ConfirmApproveCheck({
   onChange: (checked: boolean) => void
   /** Locked until the impact under review is available. */
   disabled?: boolean
-  /** Only org admins can revoke from the audit log; others are told to ask one. */
-  revocable?: "admin" | "request"
+  /**
+   * Only org admins can revoke from the audit log; others are told to ask one.
+   * "none": the decision cannot be revoked in one click (collaboration plans).
+   */
+  revocable?: "admin" | "request" | "none"
 }) {
   const { t } = useTranslation()
   const id = useId()
@@ -33,11 +56,7 @@ export function ConfirmApproveCheck({
       </label>
       {revocable && (
         <p data-testid="approve-revoke-note" className="text-muted-foreground">
-          {t(
-            revocable === "admin"
-              ? "reviews.gate.revokeNote"
-              : "reviews.gate.revokeNoteRequest",
-          )}
+          {t(REVOKE_NOTE[revocable])}
         </p>
       )}
     </div>

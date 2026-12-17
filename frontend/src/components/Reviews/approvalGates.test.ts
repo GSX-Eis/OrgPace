@@ -259,3 +259,69 @@ test("NERE-2796: weeks past the first 53 still add up and lock like the server",
   equal(approveHardLock(rows), "overCap")
   equal(weeksBetween("2026-12-21", "2027-12-28").length, 54)
 })
+
+test("NERE-2820: self-reported load uses the owner's cap in either projection order", () => {
+  const week_start = "2026-12-21"
+  const own = { is_own: true, allocation_percent: 40, window_start: week_start }
+  const peer = {
+    week_start,
+    is_redacted: true,
+    regular_cap: 70,
+    elastic_cap: 100,
+  }
+  const self = {
+    week_start,
+    employee_id: "me",
+    regular_cap: 60,
+    elastic_cap: 60,
+    before_percent: null,
+    after_percent: null,
+  }
+  for (const rows of [
+    [peer, self],
+    [self, peer],
+  ])
+    equal(
+      approveHardLock(invitationWeeks([own], rows, 25, "me", false)),
+      "overCap",
+    )
+  // A named viewer never borrows the cap or the load of a row without an owner id.
+  const anon = { week_start, regular_cap: 70, before_percent: 10 }
+  equal(
+    approveHardLock(invitationWeeks([own], [anon, self], 25, "me", false)),
+    "overCap",
+  )
+  equal(
+    approveHardLock(invitationWeeks([own], [anon], 30, "me", false, 60)),
+    "overCap",
+  )
+})
+
+test("NERE-2820: with no own row the organization cap decides and an unknown cap locks", () => {
+  const own = {
+    is_own: true,
+    allocation_percent: 40,
+    window_start: "2026-12-21",
+  }
+  const lock = (self: number, cap: number | null, elastic = false) =>
+    approveHardLock(invitationWeeks([own], [], self, "me", elastic, cap))
+  equal(lock(25, 60), "overCap")
+  equal(lock(20, 60), null)
+  equal(lock(25, 70), null)
+  equal(lock(1, null), "overCap")
+  equal(lock(45, null, true), null)
+  equal(lock(65, null, true), "overCap")
+  // The owner's own row wins over the default, with and without elastic load.
+  const row = {
+    week_start: "2026-12-21",
+    employee_id: "me",
+    before_percent: null,
+    regular_cap: 60,
+    elastic_cap: 80,
+  }
+  const own60 = (self: number, elastic: boolean) =>
+    approveHardLock(invitationWeeks([own], [row], self, "me", elastic, 70))
+  equal(own60(30, false), "overCap")
+  equal(own60(45, true), "overCap")
+  equal(own60(35, true), null)
+})

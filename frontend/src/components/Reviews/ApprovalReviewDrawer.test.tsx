@@ -76,18 +76,15 @@ test("NERE-2781: drawer redacts cross-department details and shows the dual-sign
       },
     ],
   })
-  for (const leak of [
-    "SecretOwner",
-    "SecretEmp",
-    "延误 9 天",
-    "load-impact-bar",
-    "账单结算",
-    "50%",
-  ])
+  for (const leak of ["SecretOwner", "SecretEmp"])
     equal(html.includes(leak), false, leak)
+  // The visible load row the host passes stays; only names of others are hidden.
   for (const text of [
     "请求方项目",
     "所需负荷 30%",
+    "load-impact-bar",
+    "50% → 70%",
+    "预计延误 9 个工作日",
     "管辖经理：未达成",
     "本人确认：待本人确认",
     "单签不生效",
@@ -105,13 +102,13 @@ test("NERE-2781: own request and delegation banners", () => {
   equal(disabled(acting, "drawer-reject-toggle"), false)
 })
 
-test("NERE-2789: redacted drawer shows only the requester project, percent and a generic lock", () => {
+test("NERE-2789: redacted drawer hides children and names the exact lock when its cause is visible", () => {
   const props = {
     title: "李四的负荷申请",
     redacted: true,
     requesterProject: "请求方项目",
     requestedPercent: 30,
-    actingForName: "SecretManager",
+    actingForName: "王总",
     load: { before: 60, after: 110, exceedsHardCap: true },
     displaced: [{ goal_id: "g1", goal_owner_approval_missing: true }],
   }
@@ -121,16 +118,25 @@ test("NERE-2789: redacted drawer shows only the requester project, percent and a
     ...props,
     children: createElement("p", null, "SecretDiff"),
   })
-  for (const leak of [
-    "SecretManager",
-    "SecretDiff",
-    "批准后负荷将超过",
-    "缺少项目负责人",
-  ])
-    equal(html.includes(leak), false, leak)
-  equal(html.includes("你无权查看的负荷或项目影响"), true)
+  equal(html.includes("SecretDiff"), false)
+  // The reporting-line banner stays under redaction; the visible >100% week is named exactly.
+  equal(html.includes("汇报线自动代理 · 代表 王总（actingFor）"), true)
+  equal(html.includes("批准后负荷将超过 100%"), true)
+  equal(html.includes("你无权查看的负荷或项目影响"), false)
   equal(disabled(html, "drawer-approve-btn"), true)
-  equal(render({ ...props, redacted: false }).includes("SecretManager"), true)
+  equal(render({ ...props, redacted: false }).includes("王总"), true)
+  // A cap hit hidden from the viewer is the only case that says so generically.
+  const hidden = render({
+    ...props,
+    load: { before: 60, after: 85, exceedsHardCap: true },
+    displaced: [],
+  })
+  equal(hidden.includes("你无权查看的负荷或项目影响"), true)
+  equal(disabled(hidden, "drawer-approve-btn"), true)
+  // A missing goal owner is named exactly, redacted or not.
+  const owner = render({ ...props, load: { before: 60, after: 85 } })
+  equal(owner.includes("受波及项目缺少项目负责人确认"), true)
+  equal(owner.includes("你无权查看的负荷或项目影响"), false)
 })
 
 test("NERE-2789: a configured cap below 100% is not reported as exceeding 100%", () => {

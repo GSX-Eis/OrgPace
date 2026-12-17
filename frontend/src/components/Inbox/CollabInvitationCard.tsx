@@ -10,6 +10,7 @@ import {
   type InboxCollabInvitationItem,
   type InboxPublic,
 } from "@/client"
+import { useCapacitySettings } from "@/components/Capacity/shared"
 import {
   collabErrorMessage,
   collabKeys,
@@ -19,11 +20,14 @@ import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import {
   approveHardLock,
   canConfirmApprove,
+  collabHardImpacts,
   invitationWeeks,
   isBlankReason,
+  lockMessageKey,
   signableGoalIds,
 } from "@/components/Reviews/approvalGates"
 import {
+  ActingForBadge,
   ConfirmApproveCheck,
   RejectPrivacyNote,
 } from "@/components/Reviews/GateControls"
@@ -192,6 +196,17 @@ export function CollabInvitationCard({
       ).data,
     retry: false,
   })
+  // Without elastic load a self-reported week is capped by the organization's
+  // regular cap unless the server sent the viewer's own week.
+  const needsOrgCap = Boolean(
+    inv?.can_decide &&
+      inv.patch_status === "pending" &&
+      inv.is_self_consent &&
+      inv.workload_unknown &&
+      !inv.allow_elastic,
+  )
+  const settingsQ = useCapacitySettings(needsOrgCap ? orgId : undefined)
+  const orgRegularCap = settingsQ.data?.default_allocation_cap_percent ?? null
   const doneRefresh = async () => {
     await Promise.all([
       qc.invalidateQueries({ queryKey: ["inbox", orgId] }),
@@ -270,8 +285,14 @@ export function CollabInvitationCard({
     // Approving needs the authorized projection: signers, projects and weeks.
     // A failed refresh keeps the last data, and a projection the server could
     // not compute is "unknown", not "no impact"; neither is current.
-    projectionFailed = patchQ.isError || patch?.impact_available === false,
-    ready = Boolean(patch) && !projectionFailed,
+    projectionFailed =
+      patchQ.isError ||
+      patch?.impact_available === false ||
+      (needsOrgCap && settingsQ.isError),
+    ready =
+      Boolean(patch) &&
+      !projectionFailed &&
+      !(needsOrgCap && orgRegularCap == null),
     selfPctNum = selfPct.trim() === "" ? null : Number(selfPct),
     // Only the server-flagged own allocations stack on the self-reported load.
     weeks = invitationWeeks(
@@ -281,10 +302,15 @@ export function CollabInvitationCard({
         ? selfPctNum
         : null,
       employeeId,
+      Boolean(inv.allow_elastic),
+      orgRegularCap,
     ),
     lock = approveHardLock(
       [
-        ...(patch?.load_impact ?? []),
+        ...collabHardImpacts(
+          patch?.load_impact ?? [],
+          Boolean(inv.allow_elastic),
+        ),
         ...weeks,
         { after_percent: inv.after_percent },
       ],
@@ -305,12 +331,16 @@ export function CollabInvitationCard({
         inv.overloaded,
         inv.needs_sprint_quota,
       ],
+      orgRegularCap,
+      patch?.load_impact,
       patch?.displaced_projects,
       patch?.required_approvals,
       patch?.has_redacted_cross_department,
       inv.is_self_consent ? selfPct.trim() : null,
     ]),
     confirmed = confirmedKey === previewKey
+  // The first change of what was confirmed voids the tick for good.
+  if (confirmedKey && confirmedKey !== previewKey) setConfirmedKey(null)
   const approve = () => {
     if (!ready || !hasItems || !canConfirmApprove(confirmed, lock)) return
     setErrMsg("")
@@ -477,7 +507,10 @@ export function CollabInvitationCard({
                 type="button"
                 className="underline"
                 data-testid="invitation-projection-retry"
-                onClick={() => patchQ.refetch()}
+                onClick={() => {
+                  patchQ.refetch()
+                  if (needsOrgCap) settingsQ.refetch()
+                }}
               >
                 {t("common.actions.retry")}
               </button>
@@ -507,17 +540,21 @@ export function CollabInvitationCard({
               <ApprovalChain chain={patch?.required_approvals ?? []} />
             </>
           )}
+          <ActingForBadge name={patch?.acting_for_name} />
           <ConfirmApproveCheck
             checked={confirmed}
             onChange={(c) => setConfirmedKey(c ? previewKey : null)}
             disabled={!ready}
+            revocable="none"
           />
-          {lock && (
+          {ready && lock && (
             <p role="alert" className="text-xs text-destructive">
               {t(
-                lock === "overCap"
-                  ? "reviews.gate.lockOverCap"
-                  : "reviews.gate.lockGoalOwner",
+                lockMessageKey(lock, [
+                  ...(patch?.load_impact ?? []).map((i) => i.after_percent),
+                  ...weeks.map((w) => w.after_percent),
+                  inv.after_percent,
+                ]),
               )}
             </p>
           )}

@@ -268,3 +268,41 @@ test("NERE-2781: real approvals revoke within 24h and restore state; a rejection
   expect((await load()).status).toBe("unconfirmed")
   expect(await claimStatus()).toBe("unknown")
 })
+
+test("NERE-2820: an audit event decided by delegation shows the acting-for badge", async ({
+  page,
+  request,
+}) => {
+  const { base, open } = await setupProjectManagers(request)
+  const event = {
+    id: "00000000-0000-4000-8000-0000000028a1",
+    created_at: "2026-12-17T01:00:00Z",
+    actor_type: "user",
+    actor: { user_id: "u-delegate", username: "delegate", full_name: "李主管" },
+    action: "change_request.decided",
+    target_type: "change_request",
+    target_id: null,
+    target_label: "周宁",
+    details: { acting_for_user_id: "u-original" },
+    acting_for_name: "张明",
+    rolled_back: false,
+  }
+  const plain = {
+    ...event,
+    id: "00000000-0000-4000-8000-0000000028a2",
+    details: {},
+    acting_for_name: null,
+  }
+  await page.route(`**${base}/audit-events*`, (route) =>
+    route.fulfill({ json: { data: [event, plain], count: 2 } }),
+  )
+  await open(page, "admin", "/admin/audit")
+  const rows = page.getByRole("row")
+  await rows.nth(1).click()
+  await expect(page.getByTestId("audit-acting-for")).toHaveText(
+    "汇报线自动代理 · 代表 张明（actingFor）",
+  )
+  await page.keyboard.press("Escape")
+  await rows.nth(2).click()
+  await expect(page.getByTestId("audit-acting-for")).toHaveCount(0)
+})

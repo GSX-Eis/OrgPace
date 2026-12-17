@@ -52,6 +52,50 @@ export function Disputes({
     </div>
   )
 }
+const dash = "—"
+
+/** The appealed item before and after the decision, with the employee's pre-approval feedback. */
+export function AppealDetails({ appeal }: { appeal: AppealPublic }) {
+  const { t } = useTranslation()
+  const sides = [
+    ["before", appeal.before_level, appeal.before_statement],
+    ["after", appeal.after_level, appeal.after_statement],
+  ] as const
+  return (
+    <div className="space-y-3 text-sm">
+      <section
+        aria-label={t("admin.disputes.diffHeading")}
+        data-testid="appeal-diff"
+        className="space-y-2 rounded-md border border-surface-border p-3"
+      >
+        <h3 className="font-semibold">{t("admin.disputes.diffHeading")}</h3>
+        <div className="grid grid-cols-2 gap-2 text-xs">
+          {sides.map(([side, level, statement]) => (
+            <div key={side} data-testid={`appeal-${side}`} className="min-w-0">
+              <p className="font-medium">{t(`admin.disputes.${side}`)}</p>
+              <p className="font-mono">{level || dash}</p>
+              <p className="whitespace-pre-wrap break-words text-muted-foreground">
+                {statement || dash}
+              </p>
+            </div>
+          ))}
+        </div>
+      </section>
+      {appeal.employee_feedback && (
+        <p
+          data-testid="appeal-feedback"
+          className="whitespace-pre-wrap break-words"
+        >
+          {t("admin.disputes.feedback", { text: appeal.employee_feedback })}
+        </p>
+      )}
+      <p className="whitespace-pre-wrap break-words">
+        {t("admin.disputes.appealReason", { reason: appeal.reason })}
+      </p>
+    </div>
+  )
+}
+
 export function AppealResolve({
   orgId,
   appeal,
@@ -65,6 +109,9 @@ export function AppealResolve({
 }) {
   const { t } = useTranslation()
   const [reason, setReason] = useState("")
+  // The tick belongs to this appeal: another appeal starts unticked.
+  const [confirmedId, setConfirmedId] = useState<string | null>(null)
+  const confirmed = confirmedId === appeal.id
   const client = useQueryClient()
   const resolve = useMutation({
     mutationFn: (status: "upheld" | "reopened") =>
@@ -89,9 +136,7 @@ export function AppealResolve({
       >
         {t("admin.disputes.viewProfileLink")}
       </Link>
-      <p className="whitespace-pre-wrap break-words">
-        {t("admin.disputes.appealReason", { reason: appeal.reason })}
-      </p>
+      <AppealDetails appeal={appeal} />
       <SetupError error={resolve.error} />
       {isOwn && (
         <div
@@ -119,11 +164,30 @@ export function AppealResolve({
               onChange={(event) => setReason(event.target.value)}
             />
           </label>
+          <p
+            role="note"
+            data-testid="appeal-privacy-note"
+            className="text-xs text-muted-foreground"
+          >
+            {t("admin.disputes.reasonPrivacyNote")}
+          </p>
+          <label className="flex items-start gap-2 text-xs">
+            <input
+              type="checkbox"
+              data-testid="appeal-confirm-check"
+              className="mt-0.5"
+              checked={confirmed}
+              onChange={(e) =>
+                setConfirmedId(e.target.checked ? appeal.id : null)
+              }
+            />
+            <span>{t("admin.disputes.confirmLabel")}</span>
+          </label>
           <div className="flex flex-wrap gap-3">
             {(["upheld", "reopened"] as const).map((status) => (
               <Button
                 key={status}
-                disabled={!reason.trim() || resolve.isPending}
+                disabled={!reason.trim() || !confirmed || resolve.isPending}
                 onClick={() => resolve.mutate(status)}
               >
                 {status === "upheld"

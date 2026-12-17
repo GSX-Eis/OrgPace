@@ -235,7 +235,8 @@
       "action": "操作类型",
       "target": "对象",
       "targetId": "对象 ID",
-      "payloadHeading": "结构化载荷"
+      "payloadHeading": "结构化载荷",
+      "actingFor": "代理关系"
     }
   },
   "history": {

@@ -235,7 +235,8 @@
       "action": "Action",
       "target": "Target",
       "targetId": "Target ID",
-      "payloadHeading": "Structured Payload"
+      "payloadHeading": "Structured Payload",
+      "actingFor": "Delegation"
     }
   },
   "history": {

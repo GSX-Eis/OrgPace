@@ -349,6 +349,11 @@ function AuditDetails({
   const alreadyRolledBack = Boolean(event.rolled_back) || rolledBackLocal
   const canRollback = !alreadyRolledBack && isRollbackEligible(event)
   const sfx = ROLLBACKABLE_DECISION_ACTIONS.has(event.action) ? "Decision" : ""
+  // Reporting-line delegation: the decider acted for another manager.
+  const delegatorId = event.details?.acting_for_user_id
+  const actingFor =
+    event.acting_for_name ??
+    (typeof delegatorId === "string" ? delegatorId : null)
   const metadata = {
     [t("audit.page.details.time")]: (
       <time dateTime={event.created_at} className="font-mono tabular-nums">
@@ -370,6 +375,16 @@ function AuditDetails({
     [t("audit.page.details.targetId")]: (
       <span className="font-mono text-xs">{event.target_id ?? "—"}</span>
     ),
+    ...(actingFor && {
+      [t("audit.page.details.actingFor")]: (
+        <span
+          data-testid="audit-acting-for"
+          className="inline-block rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-xs text-amber-800 dark:text-amber-200"
+        >
+          {t("reviews.gate.actingBanner", { name: actingFor })}
+        </span>
+      ),
+    }),
   }
   return (
     <div className="space-y-4 text-sm">

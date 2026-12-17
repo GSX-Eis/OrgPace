@@ -1,4 +1,5 @@
 import { isAxiosError } from "axios"
+import type { PatchLoadImpactOut } from "@/client"
 
 export type ReviewErrorKind = "self" | "forbidden" | "notFound" | "other"
 export type HardLock = "overCap" | "goalOwnerMissing" | null
@@ -34,6 +35,24 @@ export function approveHardLock(
     return "goalOwnerMissing"
   return null
 }
+
+/**
+ * Per-week hard flags of a collaboration request, shared by every approval
+ * entry. Every week counts, redacted ones too; without elastic load the
+ * regular cap is a hard cap as well.
+ */
+export const collabHardImpacts = (
+  impacts: readonly PatchLoadImpactOut[],
+  allowElastic: boolean,
+) =>
+  impacts.map((i) => ({
+    after_percent: i.after_percent,
+    exceeds_hard_cap: Boolean(
+      i.exceeds_hard_cap ||
+        i.load_state === "over_limit" ||
+        (!allowElastic && i.exceeds_effective_cap),
+    ),
+  }))
 
 /**
  * Goals whose owner sign the viewer may add: only when the viewer's own
@@ -73,6 +92,9 @@ type WeekRow = {
   before_percent?: number | null
   after_percent?: number | null
   is_redacted?: boolean
+  regular_cap?: number
+  elastic_cap?: number
+  exceeds_hard_cap?: boolean
 }
 
 type InvitedItem = {
@@ -90,13 +112,19 @@ type InvitedItem = {
  * Only the viewer's own invited allocations (`is_own`, set by the server)
  * stack on the self-reported load, and only for weeks where the server has no
  * known load for the viewer. Other people's rows are neither merged nor
- * treated as the viewer's base.
+ * treated as the viewer's base, redacted rows never count, and without the
+ * viewer's id no row of a named person does. A stacked week is checked against
+ * the cap the server applies: the viewer's own row cap when it is known, else
+ * the organization's regular cap (100% with elastic load). An unknown
+ * organization cap (`null`) locks the week.
  */
 export function invitationWeeks(
   items: ReadonlyArray<InvitedItem>,
   projection: ReadonlyArray<WeekRow>,
   selfPercent: number | null,
   selfEmployeeId?: string | null,
+  allowElastic = true,
+  defaultRegularCap: number | null = 70,
 ): WeekRow[] {
   const key = (employee: string | null | undefined, week: string) =>
     `${employee ?? ""}|${week}`
@@ -106,14 +134,14 @@ export function invitationWeeks(
       .map((r) => [key(r.employee_id, r.week_start), r]),
   )
   if (selfPercent != null) {
+    const isOwnRow = (r: WeekRow) =>
+      !r.is_redacted &&
+      (selfEmployeeId
+        ? r.employee_id === selfEmployeeId
+        : r.employee_id == null)
     const known = new Set(
       projection
-        .filter(
-          (r) =>
-            r.before_percent != null &&
-            (r.employee_id == null ||
-              (Boolean(selfEmployeeId) && r.employee_id === selfEmployeeId)),
-        )
+        .filter((r) => r.before_percent != null && isOwnRow(r))
         .map((r) => r.week_start),
     )
     const invited = new Map<string, number>()
@@ -128,11 +156,16 @@ export function invitationWeeks(
     }
     for (const [week, pct] of invited) {
       if (known.has(week)) continue
+      const own = projection.find((r) => r.week_start === week && isOwnRow(r))
+      const cap = allowElastic
+        ? (own?.elastic_cap ?? 100)
+        : (own?.regular_cap ?? defaultRegularCap)
       rows.set(key(selfEmployeeId, week), {
         employee_id: selfEmployeeId,
         week_start: week,
         before_percent: selfPercent,
         after_percent: selfPercent + pct,
+        exceeds_hard_cap: cap == null || selfPercent + pct > cap,
       })
     }
   }
@@ -155,6 +188,17 @@ export function worstImpact(
     undefined,
   )
 }
+
+/** Message key of a hard lock; a hard cap below 100% is not the >100% no-go zone. */
+export const lockMessageKey = (
+  lock: NonNullable<HardLock>,
+  afterPercents: ReadonlyArray<number | null | undefined>,
+) =>
+  lock === "goalOwnerMissing"
+    ? "reviews.gate.lockGoalOwner"
+    : afterPercents.some((n) => (n ?? 0) > 100)
+      ? "reviews.gate.lockOverCap"
+      : "reviews.gate.lockHardCap"
 
 /** Per-request confirmation state; switching the reviewed object resets it. */
 export type GateState = {

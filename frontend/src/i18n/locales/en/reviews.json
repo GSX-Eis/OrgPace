@@ -93,7 +93,8 @@
       "over": ">100% no-go zone (cannot save)"
     },
     "revokeNoteRequest": "To revoke within 24 hours of approval, ask an organization admin to do it in Admin → Audit log.",
-    "requestedPercent": "Requested load {{percent}}%"
+    "requestedPercent": "Requested load {{percent}}%",
+    "revokeNoteNone": "While signatures are still pending, the proposer can withdraw. Once every signer has approved, it cannot be revoked in one click; to change it, start a new schedule change, which is recorded in the audit log."
   },
   "workbench": {
     "cards": {
