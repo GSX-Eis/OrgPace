@@ -27,9 +27,6 @@ class InboxPublic(SQLModel):
     target_type: InboxTargetType | None = None
     target_id: UUID | None = None
     goal_id: UUID | None = None
-    # Viewer's open approval roles on a pending collab_patch to-do (False elsewhere).
-    is_self_consent: bool = False
-    is_manager_approval: bool = False
     message: str
     created_at: datetime
     read_at: datetime | None

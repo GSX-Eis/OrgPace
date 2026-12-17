@@ -51,10 +51,10 @@ def _grows(db: Session, m: Any, oid: UUID, gid: UUID, cond: Any) -> list[Any]:
     return list(db.exec(select(m).where(m.org_id == oid, m.goal_id == gid, cond)).all())
 
 
-def extract_patch_refs(
-    patch: sp.GraphPatch,
-) -> tuple[set[UUID], set[UUID], set[UUID], set[UUID]]:
-    """Employee, work, commitment and relation ids a patch names (no DB access)."""
+def collect_touched_employee_ids(
+    session: Session, org_id: UUID, patch: sp.GraphPatch
+) -> set[UUID]:
+    """Collect directly and indirectly touched employee UUIDs for locking."""
     eids: set[UUID] = set()
     wids, cids, rids = set[UUID](), set[UUID](), set[UUID]()
 
@@ -96,19 +96,7 @@ def extract_patch_refs(
                 eids.add(require_employee_uuid(op.person_id))
             if op.work_id is not None and (wid := parse_collab_uuid(op.work_id)):
                 wids.add(wid)
-    return eids, wids, cids, rids
 
-
-def resolve_touched_employee_ids(
-    session: Session,
-    org_id: UUID,
-    eids: set[UUID],
-    wids: set[UUID],
-    cids: set[UUID],
-    rids: set[UUID],
-) -> set[UUID]:
-    """Add the employees behind the named works, commitments and relations."""
-    eids = set(eids)
     CC, CR = cm.CollabCommitment, cm.CollabRelation
     if wids or cids:
         cond = _or_in(CC.work_id, wids, CC.id, cids)
@@ -124,13 +112,6 @@ def resolve_touched_employee_ids(
         for se, te in session.exec(q_cr).all():
             eids.update(eid for eid in (se, te) if eid is not None)
     return eids
-
-
-def collect_touched_employee_ids(
-    session: Session, org_id: UUID, patch: sp.GraphPatch
-) -> set[UUID]:
-    """Collect directly and indirectly touched employee UUIDs for locking."""
-    return resolve_touched_employee_ids(session, org_id, *extract_patch_refs(patch))
 
 
 def apply_patch_to_db(

@@ -1335,7 +1335,3 @@ def test_collab_patch_inbox_goal_lookup_and_tenant_isolation(
     assert by_id[str(it_draft.id)]["target_id"] == str(p_draft.id)
     assert by_id[str(it_draft.id)]["goal_id"] is None
     assert by_id[str(it_cross.id)]["goal_id"] is None
-    # No role can be projected for a proposer's own patch, a draft goal or a foreign org.
-    for it in (it_goal, it_draft, it_cross):
-        row = by_id[str(it.id)]
-        assert (row["is_self_consent"], row["is_manager_approval"]) == (False, False)

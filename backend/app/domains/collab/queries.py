@@ -46,11 +46,7 @@ from app.domains.inbox.schemas import (
     InboxCollabInvitationDetail,
     InboxCollabInvitationItem,
 )
-from app.domains.inbox.service import (
-    add_item,
-    register_collab_invitation_provider,
-    register_collab_roles_provider,
-)
+from app.domains.inbox.service import add_item, register_collab_invitation_provider
 from app.domains.org import models as om
 from app.domains.review import routing
 from app.i18n import bilingual, tr
@@ -1344,87 +1340,18 @@ def _load_patch_bundle(
             continue
     if not cand:
         return p_rows, {}
-    states = _evaluate_patches(
-        db,
-        oid,
-        [
-            (pr, g.owner_user_id, (g.target_start, g.target_end), dec, apps)
-            for pr, g, dec, apps in cand
-        ],
-        {g.id for _, g, _, _ in cand},
-        (),
-        now,
-        viewer,
-    )
-    return p_rows, {
-        pid: (plan, done, bool(roles)) for pid, (plan, done, roles) in states.items()
-    }
-
-
-# (patch, goal owner user, goal window, patch bound to a goal, its approvals)
-type _PatchCand = tuple[
-    cm.CollabPatch,
-    UUID,
-    tuple[date, date],
-    sc.GraphPatch,
-    list[cm.CollabPatchApproval],
-]
-
-
-def _evaluate_patches(
-    db: Session,
-    oid: UUID,
-    cand: Sequence[_PatchCand],
-    goal_ids: Collection[UUID],
-    ngs: Sequence[tuple[UUID, commit_gate.NewGoalDraftInput]],
-    now: datetime,
-    viewer: Principal | None,
-) -> dict[
-    UUID,
-    tuple[cp.ApprovalPlan, set[tuple[str, UUID | None]], tuple[cm.ApprovalRole, ...]],
-]:
-    """Resolve plans for many patches with one batch of lookups.
-
-    Returns (plan, done approvals, viewer's open roles) per patch id.
-    """
-    from app.domains.collab import patch_apply
-
-    scoped: list[_PatchCand] = []
-    eids, wids, cids, rids = set[UUID](), set[UUID](), set[UUID](), set[UUID]()
-    for one in cand:
-        try:
-            refs = patch_apply.extract_patch_refs(one[3])
-        except ValueError:  # a malformed id only drops this patch
-            continue
-        scoped.append(one)
-        for acc, found in zip((eids, wids, cids, rids), refs, strict=True):
-            acc.update(found)
-    if not scoped:
-        return {}
     _, mode = commit_gate._load_modes(db, oid)
-    try:
-        # Scope the graph to the touched people, as the per-patch path does.
-        graph = commit_gate._load_graph_multi(
-            db,
-            oid,
-            tuple(goal_ids),
-            now,
-            holds=False,
-            ngs=tuple(ngs),
-            employee_ids=patch_apply.resolve_touched_employee_ids(
-                db, oid, eids, wids, cids, rids
-            ),
-        )
-    except ValueError, cp.CollabForbidden, commit_gate.PatchConflict:
-        return {}  # e.g. clashing capability level orders: degrade, do not fail
+    graph = commit_gate._load_graph_multi(
+        db, oid, tuple({g.id for _, g, _, _ in cand}), now, holds=False
+    )
     r_ctx = routing._load_org_review_context(db, oid)
     ok_cand, touched_all, uids = [], set[UUID](), set[UUID]()
-    for pr, owner, window, dec, apps in scoped:
+    for pr, goal, dec, apps in cand:
         try:
-            ts, _ = cp._analyze_patch(graph, dec, window)
+            ts, _ = cp._analyze_patch(graph, dec, (goal.target_start, goal.target_end))
         except ValueError, cp.CollabForbidden:
             continue
-        ok_cand.append((pr, owner, window, dec, apps))
+        ok_cand.append((pr, goal, dec, apps))
         touched_all.update(ts)
         uids.add(pr.proposed_by_user_id)
         uids.update(
@@ -1433,7 +1360,7 @@ def _evaluate_patches(
             if a.decision == cm.ApprovalDecision.APPROVED
         )
     if not ok_cand:
-        return {}
+        return p_rows, {}
     t_list = sorted(touched_all)
     p_by_uid = _bulk_user_principals(db, oid, uids, r_ctx.departments)
     e_depts = cp._load_emp_depts(db, oid, t_list)
@@ -1472,15 +1399,8 @@ def _evaluate_patches(
         except commit_gate.PatchConflict, cp.CollabForbidden:
             return False
 
-    states: dict[
-        UUID,
-        tuple[
-            cp.ApprovalPlan,
-            set[tuple[str, UUID | None]],
-            tuple[cm.ApprovalRole, ...],
-        ],
-    ] = {}
-    for pr, owner, window, dec, apps in ok_cand:
+    states: dict[UUID, tuple[cp.ApprovalPlan, set[tuple[str, UUID | None]], bool]] = {}
+    for pr, goal, dec, apps in ok_cand:
         if (prop := p_by_uid.get(pr.proposed_by_user_id)) is None:
             continue
         try:
@@ -1489,8 +1409,8 @@ def _evaluate_patches(
                 org_id=oid,
                 mode=mode,
                 proposer=prop,
-                goal_owner_user_id=owner,
-                goal_window=window,
+                goal_owner_user_id=goal.owner_user_id,
+                goal_window=(goal.target_start, goal.target_end),
                 graph=graph,
                 patch=dec,
                 employee_user_map=r_ctx.active_user_by_emp_id,
@@ -1510,26 +1430,19 @@ def _evaluate_patches(
                     and _can_app(ap, req, pr.proposed_by_user_id)
                 ):
                     done.add(key)
-        roles: set[cm.ApprovalRole] = set()
-        if (
+        v_ok = bool(
             viewer is not None
             and viewer.actor_type == ActorKind.USER
             and viewer.user_id is not None
             and pr.proposed_by_user_id != viewer.user_id
-        ):
-            roles = {
-                cm.ApprovalRole(req.approval_role.value)
+            and any(
+                _can_app(viewer, req, pr.proposed_by_user_id)
                 for req in plan.required_approvals
                 if commit_gate._rk(req) not in done
-                and _can_app(viewer, req, pr.proposed_by_user_id)
-            }
-        sc_role = cm.ApprovalRole.SELF_CONSENT
-        states[pr.id] = (
-            plan,
-            done,
-            tuple(sorted(roles, key=lambda r: (r != sc_role, r.value))),
+            )
         )
-    return states
+        states[pr.id] = (plan, done, v_ok)
+    return p_rows, states
 
 
 def _load_goal_aux(
@@ -7286,105 +7199,4 @@ def request_patch_adjust(
     return get_patch_detail(principal, session, patch.id)
 
 
-def get_inbox_patch_roles(
-    principal: Principal, session: Session, patch_ids: Collection[UUID]
-) -> dict[UUID, tuple[bool, bool]]:
-    """Viewer's open roles per pending patch as (self_consent, any other approval).
-
-    One batch of lookups for the whole page, however many patches it holds.
-    """
-    if (
-        not patch_ids
-        or principal.actor_type != ActorKind.USER
-        or principal.user_id is None
-    ):
-        return {}
-    oid, now, CP = principal.org_id, utc_now(), cm.CollabPatch
-    patches = session.exec(
-        select(CP).where(
-            CP.org_id == oid,
-            col(CP.id).in_(sorted(patch_ids)),
-            CP.status == cm.PatchStatus.PENDING,
-            CP.proposed_by_user_id != principal.user_id,
-            col(CP.hold_expires_at).is_(None) | (col(CP.hold_expires_at) > now),
-        )
-    ).all()
-    if not patches:
-        return {}
-    goal_ids = sorted({r.goal_id for r in patches if r.goal_id is not None})
-    goals = (
-        {
-            g.id: g
-            for g in session.exec(
-                select(cm.CollabGoal).where(
-                    cm.CollabGoal.org_id == oid, col(cm.CollabGoal.id).in_(goal_ids)
-                )
-            ).all()
-        }
-        if goal_ids
-        else {}
-    )
-    amap: dict[UUID, list[cm.CollabPatchApproval]] = defaultdict(list)
-    for a in session.exec(
-        select(cm.CollabPatchApproval).where(
-            cm.CollabPatchApproval.org_id == oid,
-            col(cm.CollabPatchApproval.patch_id).in_([r.id for r in patches]),
-        )
-    ).all():
-        amap[a.patch_id].append(a)
-    # Draft-goal ids depend on a patch's position inside its group.
-    group_ids = sorted({r.patch_group_id for r in patches if r.patch_group_id})
-    group_pos: dict[UUID, int] = {}
-    if group_ids:
-        per_group: dict[UUID, int] = defaultdict(int)
-        for pid, gid in session.exec(
-            select(CP.id, CP.patch_group_id)
-            .where(CP.org_id == oid, col(CP.patch_group_id).in_(group_ids))
-            .order_by(col(CP.created_at), col(CP.id))
-        ).all():
-            assert gid is not None
-            group_pos[pid] = per_group[gid]
-            per_group[gid] += 1
-    cand: list[_PatchCand] = []
-    drafts: dict[UUID, commit_gate.NewGoalDraftInput] = {}
-    for r in patches:
-        apps = amap.get(r.id, [])
-        if any(a.decision == cm.ApprovalDecision.REJECTED for a in apps):
-            continue
-        try:
-            dec = patch_codec.decode_patch(r.ops)
-            if r.goal_id is not None:
-                if (goal := goals.get(r.goal_id)) is None:
-                    continue
-                patch_codec.validate_patch_scope(goal.id, dec)
-                owner, window = goal.owner_user_id, (goal.target_start, goal.target_end)
-            else:
-                patch_codec.validate_patch_scope(None, dec)
-                ng = commit_gate.NewGoalDraftInput.model_validate(r.new_goal_payload)
-                dg = commit_gate._draft_goal_uuid(
-                    oid,
-                    ng,
-                    salt=commit_gate._draft_goal_salt(
-                        r.patch_group_id is not None, group_pos.get(r.id, 0)
-                    ),
-                )
-                drafts[dg] = ng
-                dec = commit_gate._rebind_patch_goal(dec, dg)
-                owner, window = r.proposed_by_user_id, (ng.target_start, ng.target_end)
-        except patch_codec.PatchInvalid, sc.PatchError, ValueError, cp.CollabForbidden:
-            continue
-        cand.append((r, owner, window, dec, apps))
-    if not cand:
-        return {}
-    states = _evaluate_patches(
-        session, oid, cand, goals, list(drafts.items()), now, principal
-    )
-    sc_role = cm.ApprovalRole.SELF_CONSENT
-    return {
-        pid: (sc_role in roles, any(x != sc_role for x in roles))
-        for pid, (_, _, roles) in states.items()
-    }
-
-
 register_collab_invitation_provider(get_inbox_patch_invitation)
-register_collab_roles_provider(get_inbox_patch_roles)
