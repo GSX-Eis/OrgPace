@@ -145,32 +145,21 @@ def _projections(
     if not rows:
         return {}
     this = calendar.this_week(session, oid)
-    by_employee: dict[UUID, list[CapacityWorkloadRequest]] = {}
+    # One load call per distinct week span, so only the requested weeks are expanded.
+    groups: dict[tuple[date, date], list[CapacityWorkloadRequest]] = {}
     for r in rows:
-        by_employee.setdefault(r.employee_id, []).append(r)
+        first = r.start_week or this
+        groups.setdefault((first, max(r.end_week or first, first)), []).append(r)
     result: dict[UUID, tuple[int | None, bool]] = {}
-    for eid, mine in by_employee.items():
-        spans = {
-            r.id: (
-                r.start_week or this,
-                max(r.end_week or r.start_week or this, r.start_week or this),
-            )
-            for r in mine
-        }
-        # One call per employee, over that employee's own weeks only.
-        first = min(start for start, _ in spans.values())
-        last = max(end for _, end in spans.values())
+    for (first, last), group in groups.items():
+        count = (last - first).days // 7 + 1
         loaded = calendar.loads(
-            session, oid, [eid], first, (last - first).days // 7 + 1
-        )[eid]
-        for r in mine:
-            start, end = spans[r.id]
-            weeks = [w for w in loaded if start <= w.week_start <= end]
+            session, oid, list({r.employee_id for r in group}), first, count
+        )
+        for r in group:
+            weeks = loaded[r.employee_id]
             totals = [r.requested_percent + w.platform_percent for w in weeks]
-            result[r.id] = (
-                max(totals, default=None),
-                len(weeks) == (end - start).days // 7 + 1,
-            )
+            result[r.id] = (max(totals, default=None), len(weeks) == count)
     return result
 
 
