@@ -459,6 +459,9 @@ class PatchLoadImpactOut(_Out):
     exceeds_effective_cap: bool = False
     exceeds_hard_cap: bool = False
     is_redacted: bool = False
+    # Known load of a week without a confirmed total (what the write gate adds to
+    # the self-reported load); `None` when the week's total load is known.
+    self_report_base_percent: int | None = None
 
 
 class DisplacedProjectOut(_Out):
@@ -3578,34 +3581,41 @@ def _pending_roles_for(
 
 
 def _acting_managers(
+    db: Session,
     p: Principal,
     roles: tuple[cm.ApprovalRole, ...],
     resolved: tuple[cp.ApprovalPlan, set[tuple[str, UUID | None]]] | None,
 ) -> set[UUID]:
-    """Original managers behind the viewer's still-open delegated approvals."""
+    """Original managers the viewer represents on still-open delegated approvals.
+
+    Uses the routing result the write path audits, so the badge and the audit
+    trail name the same manager even when several managers share a duty.
+    """
     if resolved is None or cm.ApprovalRole.MANAGER_OF_PERSON not in roles:
         return set()
     plan, done = resolved
-    return {
-        uid
-        for req in plan.required_approvals
-        if commit_gate._rk(req) not in done
+    if not any(
+        commit_gate._rk(req) not in done
         and p.user_id in req.delegated_user_ids
         and p.user_id not in req.eligible_user_ids
-        for uid in req.eligible_user_ids
+        for req in plan.required_approvals
+    ):
+        return set()
+    return {
+        m
+        for m in commit_gate.represented_managers(db, p, plan, done).values()
+        if m is not None and m != p.user_id
     }
 
 
 def _acting_for_name(
     p: Principal,
-    roles: tuple[cm.ApprovalRole, ...],
-    resolved: tuple[cp.ApprovalPlan, set[tuple[str, UUID | None]]] | None,
+    managers: set[UUID],
     vis: cp.VisibilityMode,
     u_map: Mapping[UUID, om.Employee | None],
     gp: bool,
 ) -> str | None:
     """Name the manager a hierarchy delegate acts for (read-only, no manual delegation)."""
-    managers = _acting_managers(p, roles, resolved)
     return _vis_u(p, vis, min(managers, key=str), u_map, gp)[1] if managers else None
 
 
@@ -3984,9 +3994,10 @@ def _query_patches(
                 gms,
                 req_apps,
             )
-            if missing := _acting_managers(p, roles, ares) - u_map.keys():
+            acting_ids = _acting_managers(db, p, roles, ares)
+            if missing := acting_ids - u_map.keys():
                 u_map.update(_people(db, oid, user_ids=missing)[1])
-            if acting := _acting_for_name(p, roles, ares, vis, u_map, gp):
+            if acting := _acting_for_name(p, acting_ids, vis, u_map, gp):
                 po = po.model_copy(update={"acting_for_name": acting})
             is_fail_oc = r.status == cm.PatchStatus.FAILED and "over_capacity" in (
                 r.fail_reason or ""
@@ -4445,6 +4456,14 @@ def _project_load_impact(
             != (ra_k.regular_cap_percent, ra_k.elastic_cap_percent)
         )
     }
+    # The assumed "other" load inside a week total (confirmed or forecast) is not
+    # known work: the write gate adds only commitments to the self-reported load.
+    assumed_other: dict[tuple[str, date], int] = {
+        (pid, wa.week_start): wa.effective_other()[0] or 0
+        for p_node in before.people
+        if (pid := p_node.person_id) in pstrs
+        for wa in p_node.weekly_availability
+    }
     cb = {c.commitment_id: c for c in before.all_commitments()}
     ca = {c.commitment_id: c for c in after.all_commitments()}
     for cid in {*cb, *ca}:
@@ -4486,9 +4505,22 @@ def _project_load_impact(
             if ap is not None
             else ("over_limit" if exceeds_hard else "unconfirmed")
         )
-        if bp == ap and not exceeds_eff and not exceeds_hard:
+        # A week whose load is unknown on both sides still carries the cap the
+        # write gate enforces for it, so a visible week with an availability
+        # record is reported rather than dropped.
+        unknown_week = bp is None and ap is None and has_wa and sok
+        if bp == ap and not exceeds_eff and not exceeds_hard and not unknown_week:
             continue
         if sok:
+            self_base = (
+                max(
+                    0,
+                    (rb.total_load_percent if rb else 0)
+                    - assumed_other.get((pstr, wk_s), 0),
+                )
+                if bp is None
+                else None
+            )
             out.append(
                 PatchLoadImpactOut(
                     employee_id=eid,
@@ -4502,6 +4534,7 @@ def _project_load_impact(
                     exceeds_effective_cap=exceeds_eff,
                     exceeds_hard_cap=exceeds_hard,
                     is_redacted=False,
+                    self_report_base_percent=self_base,
                 )
             )
         else:
@@ -7061,6 +7094,7 @@ def get_inbox_patch_invitation(
                 subject_employee_name=subj_x,
                 person_redacted=False,
                 is_own=is_own,
+                is_shift=not row.get("from_upsert"),
             )
         )
         if is_own:

@@ -24,6 +24,7 @@ import {
   invitationWeeks,
   isBlankReason,
   lockMessageKey,
+  needsDefaultCap,
   signableGoalIds,
 } from "@/components/Reviews/approvalGates"
 import {
@@ -203,7 +204,12 @@ export function CollabInvitationCard({
       inv.patch_status === "pending" &&
       inv.is_self_consent &&
       inv.workload_unknown &&
-      !inv.allow_elastic,
+      !inv.allow_elastic &&
+      needsDefaultCap(
+        inv.items ?? [],
+        patchQ.data?.load_impact ?? [],
+        employeeId,
+      ),
   )
   const settingsQ = useCapacitySettings(needsOrgCap ? orgId : undefined)
   const orgRegularCap = settingsQ.data?.default_allocation_cap_percent ?? null

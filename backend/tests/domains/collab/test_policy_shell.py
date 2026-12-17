@@ -633,10 +633,17 @@ def test_completed_delegation_has_no_badge_nere2779() -> None:
         frozenset({done, pending}),
         True,
     )
-    people = {original: Emp(org_id=org, display_name="合成原主管")}
     roles = (cm.ApprovalRole.MANAGER_OF_PERSON,)
-    name = lambda done_keys: queries._acting_for_name(  # noqa: E731
-        viewer, roles, (plan, done_keys), VM.OPEN, people, False
+    # A completed delegation names nobody and needs no routing lookup (no session).
+    # While it is open the badge comes from the audited routing result, which
+    # test_nere2819_delegate_approval_audits_acting_for covers with a real org.
+    session = _Dummy()
+    assert (
+        queries._acting_managers(
+            session,  # type: ignore[arg-type]
+            viewer,
+            roles,
+            (plan, {(role.value, done)}),
+        )
+        == set()
     )
-    # A completed delegation shows no badge; an open one names the original manager.
-    assert (name(set()), name({(role.value, done)})) == ("合成原主管", None)

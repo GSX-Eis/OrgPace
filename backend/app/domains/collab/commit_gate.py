@@ -2519,6 +2519,27 @@ def _rk(r: cp.RequiredApproval) -> tuple[str, UUID | None]:
     return (r.approval_role.value, r.subject_employee_id)
 
 
+def represented_managers(
+    session: Session,
+    principal: Principal,
+    plan: cp.ApprovalPlan,
+    done: set[tuple[str, UUID | None]],
+) -> dict[UUID, UUID | None]:
+    """Original manager the actor represents, per still-open manager_of_person subject.
+
+    The one routing result behind both the read-only acting-for badge and the
+    audit trail; ``None`` means the actor may not review that subject.
+    """
+    subjects = {
+        r.subject_employee_id
+        for r in plan.required_approvals
+        if r.approval_role == cp.ApprovalRole.MANAGER_OF_PERSON
+        and r.subject_employee_id is not None
+        and _rk(r) not in done
+    }
+    return reviewable_employees(session, principal, subjects) if subjects else {}
+
+
 def _all_done(plan: cp.ApprovalPlan, done: set[tuple[str, UUID | None]]) -> bool:
     return bool(plan.required_approvals) and all(
         _rk(r) in done for r in plan.required_approvals
@@ -2611,16 +2632,7 @@ def decide_patch(
     )
     matched, self_err = [], None
     # One routing resolution feeds both the authorization below and the audit trail.
-    open_subjects = {
-        r.subject_employee_id
-        for r in plan.required_approvals
-        if r.approval_role == cp.ApprovalRole.MANAGER_OF_PERSON
-        and r.subject_employee_id is not None
-        and _rk(r) not in done
-    }
-    represented_by = (
-        reviewable_employees(session, principal, open_subjects) if open_subjects else {}
-    )
+    represented_by = represented_managers(session, principal, plan, done)
     can_review_ids = {e for e, m in represented_by.items() if m is not None}
     for req in plan.required_approvals:
         if _rk(req) in done:
@@ -2772,14 +2784,19 @@ def decide_patch(
         det["patch_group_id"] = str(pr.patch_group_id)
     # Server-derived from the same routing result that authorized this signature.
     if represented := {
-        m
+        r.subject_employee_id: m
         for r in to_rec
         if r.approval_role == cp.ApprovalRole.MANAGER_OF_PERSON
         and r.subject_employee_id is not None
         and (m := represented_by.get(r.subject_employee_id)) is not None
         and m != uid
     }:
-        det["acting_for_user_id"] = str(min(represented, key=str))
+        # Single value kept for older readers; the list keeps every duty's owner.
+        det["acting_for_user_id"] = str(min(represented.values(), key=str))
+        det["acting_for"] = [
+            {"subject_employee_id": str(sid), "acting_for_user_id": str(m)}
+            for sid, m in sorted(represented.items(), key=lambda kv: str(kv[0]))
+        ]
         det["delegation_mode"] = "org_hierarchy"
     _audit(actor, session, "collab.patch_decided", pr.id, {**det, "decision": out_dec})
     if dec == AD.REJECTED:

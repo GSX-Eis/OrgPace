@@ -9,6 +9,7 @@ import {
   gateFor,
   invitationWeeks,
   isBlankReason,
+  needsDefaultCap,
   signableGoalIds,
   weeksBetween,
   workloadImpact,
@@ -324,4 +325,82 @@ test("NERE-2820: with no own row the organization cap decides and an unknown cap
   equal(own60(30, false), "overCap")
   equal(own60(45, true), "overCap")
   equal(own60(35, true), null)
+})
+
+test("NERE-2824: the effective week cap of an unconfirmed week decides the invitation gate", () => {
+  const own = {
+    is_own: true,
+    allocation_percent: 40,
+    window_start: "2026-12-21",
+  }
+  // The server reports the viewer's week with an unknown load and the 60% cap.
+  const week = {
+    week_start: "2026-12-21",
+    employee_id: "me",
+    before_percent: null,
+    after_percent: null,
+    regular_cap: 60,
+    elastic_cap: 60,
+  }
+  for (const elastic of [false, true]) {
+    const lock = (self: number, rows: (typeof week)[]) =>
+      approveHardLock(invitationWeeks([own], rows, self, "me", elastic, 70))
+    // 25% + 40% = 65% passes the 70% default but not this week's 60%.
+    equal(lock(25, [week]), "overCap")
+    equal(canConfirmApprove(true, lock(25, [week])), false)
+    equal(lock(20, [week]), null)
+    // Without any availability record the organization default decides.
+    equal(lock(25, []), null)
+    equal(lock(35, []), elastic ? null : "overCap")
+  }
+})
+
+test("NERE-2824: the known load of an unconfirmed week stacks like the write gate", () => {
+  const own = {
+    is_own: true,
+    allocation_percent: 40,
+    window_start: "2026-12-21",
+  }
+  const week = {
+    week_start: "2026-12-21",
+    employee_id: "me",
+    before_percent: null,
+    after_percent: null,
+    regular_cap: 60,
+    elastic_cap: 60,
+    self_report_base_percent: 10,
+  }
+  const lock = (self: number) =>
+    approveHardLock(invitationWeeks([own], [week], self, "me", false, 70))
+  equal(lock(10), null)
+  equal(lock(11), "overCap")
+  // An own week row means no organization cap is needed; no row means it is.
+  equal(needsDefaultCap([own], [week], "me"), false)
+  equal(needsDefaultCap([own], [], "me"), true)
+  equal(needsDefaultCap([own], [{ ...week, employee_id: "e-b" }], "me"), true)
+  equal(needsDefaultCap([{ ...own, is_own: false }], [], "me"), false)
+})
+
+test("NERE-2824: a pure shift adds no self-reported stack, an upsert does", () => {
+  const item = {
+    is_own: true,
+    allocation_percent: 40,
+    window_start: "2026-12-22",
+    previous_window_start: "2026-12-21",
+  }
+  const week = {
+    week_start: "2026-12-21",
+    employee_id: "me",
+    before_percent: null,
+    after_percent: null,
+    regular_cap: 60,
+    elastic_cap: 60,
+    self_report_base_percent: 40,
+  }
+  const lock = (it: object) =>
+    approveHardLock(invitationWeeks([it], [week], 0, "me", false, 70))
+  equal(lock(item), null)
+  equal(lock({ ...item, is_shift: true }), null)
+  equal(lock({ ...item, is_shift: false }), "overCap")
+  equal(needsDefaultCap([item], [], "me"), false)
 })

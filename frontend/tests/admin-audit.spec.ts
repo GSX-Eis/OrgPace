@@ -293,8 +293,15 @@ test("NERE-2820: an audit event decided by delegation shows the acting-for badge
     details: {},
     acting_for_name: null,
   }
+  // One signature covering duties of two original managers keeps both.
+  const several = {
+    ...event,
+    id: "00000000-0000-4000-8000-0000000028a3",
+    acting_for_name: "张明",
+    acting_for_names: ["张明", "王芳"],
+  }
   await page.route(`**${base}/audit-events*`, (route) =>
-    route.fulfill({ json: { data: [event, plain], count: 2 } }),
+    route.fulfill({ json: { data: [event, plain, several], count: 3 } }),
   )
   await open(page, "admin", "/admin/audit")
   const rows = page.getByRole("row")
@@ -305,4 +312,10 @@ test("NERE-2820: an audit event decided by delegation shows the acting-for badge
   await page.keyboard.press("Escape")
   await rows.nth(2).click()
   await expect(page.getByTestId("audit-acting-for")).toHaveCount(0)
+  await page.keyboard.press("Escape")
+  await rows.nth(3).click()
+  await expect(page.getByTestId("audit-acting-for")).toHaveText([
+    "汇报线自动代理 · 代表 张明（actingFor）",
+    "汇报线自动代理 · 代表 王芳（actingFor）",
+  ])
 })

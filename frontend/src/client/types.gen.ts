@@ -581,6 +581,10 @@ export type AuditEventPublic = {
    */
   acting_for_name?: string | null
   /**
+   * Acting For Names
+   */
+  acting_for_names?: Array<string>
+  /**
    * Rolled Back
    */
   rolled_back?: boolean
@@ -5515,6 +5519,10 @@ export type InboxCollabInvitationItem = {
    * Is Own
    */
   is_own?: boolean
+  /**
+   * Is Shift
+   */
+  is_shift?: boolean
 }
 
 /**
@@ -6973,6 +6981,10 @@ export type PatchLoadImpactOut = {
    * Is Redacted
    */
   is_redacted?: boolean
+  /**
+   * Self Report Base Percent
+   */
+  self_report_base_percent?: number | null
 }
 
 /**
