@@ -165,6 +165,9 @@ export function buildApprovalRows(input: {
   )
 }
 
+/** One safe batch holds at most this many requests. Same as `BatchApproveInput.items` max_length in the backend. */
+export const SAFE_BATCH_MAX = 50
+
 /**
  * The server allows one request per employee in a safe batch, so a 24h revoke
  * can restore the original version. A tickable row of an employee that already

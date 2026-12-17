@@ -5,11 +5,11 @@ import { ReviewsService } from "@/client"
 import { SetupError } from "@/components/Setup/SetupError"
 import { Button } from "@/components/ui/button"
 import { localizePreview } from "./ApprovalWorkbench"
-import type { ApprovalRow } from "./approvalRows"
+import { type ApprovalRow, SAFE_BATCH_MAX } from "./approvalRows"
 
-/** The confirm button needs at least one item and the explicit tick for exactly this list. */
+/** The confirm button needs 1..SAFE_BATCH_MAX items and the explicit tick for exactly this list. */
 export const canSubmitBatch = (selected: number, confirmedKey: boolean) =>
-  selected > 0 && confirmedKey
+  selected > 0 && selected <= SAFE_BATCH_MAX && confirmedKey
 
 /** Identity of what the user confirmed: org, each request and revision, and the shown summary. */
 export const batchKey = (orgId: string, rows: readonly ApprovalRow[]) =>
@@ -124,12 +124,23 @@ export function SafeBatchBar({
           { count: rows.length },
         )}
       </label>
+      {rows.length >= SAFE_BATCH_MAX && (
+        <p
+          role="status"
+          data-testid="batch-limit-note"
+          className="text-xs text-amber-300"
+        >
+          {t("reviews.workbench.batch.limit", { max: SAFE_BATCH_MAX })}
+        </p>
+      )}
       <SetupError error={submit.error} />
       <div className="flex justify-end">
         <Button
           data-testid="batch-submit"
           disabled={!canSubmitBatch(rows.length, confirmed) || submit.isPending}
-          onClick={() => confirmed && submit.mutate()}
+          onClick={() =>
+            canSubmitBatch(rows.length, confirmed) && submit.mutate()
+          }
         >
           {t("reviews.workbench.batch.submit", { count: rows.length })}
         </Button>

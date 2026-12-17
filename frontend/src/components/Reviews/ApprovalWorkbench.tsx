@@ -15,6 +15,7 @@ import {
   type ApprovalBucket,
   type ApprovalFilter,
   type ApprovalRow,
+  SAFE_BATCH_MAX,
   sharesBatchEmployee,
   type summarizeRows,
   waitedDays,
@@ -262,6 +263,7 @@ function QueueRow({
   row,
   selected,
   locked,
+  capped,
   now,
   onToggle,
   onOpen,
@@ -270,6 +272,8 @@ function QueueRow({
   selected: boolean
   /** Another row of the same employee is already in the batch. */
   locked: boolean
+  /** The batch already holds SAFE_BATCH_MAX rows and this one is not among them. */
+  capped: boolean
   now: number
   onToggle: (key: string) => void
   onOpen: (key: string) => void
@@ -277,8 +281,12 @@ function QueueRow({
   const { t } = useTranslation()
   const s = rowSummary(row, t)
   const days = waitedDays(row.createdAt, now)
-  const disabled = locked || !row.safeBatchEligible
-  const reason = locked ? t("reviews.workbench.batch.sameEmployee") : s.risk
+  const disabled = locked || capped || !row.safeBatchEligible
+  const reason = locked
+    ? t("reviews.workbench.batch.sameEmployee")
+    : capped
+      ? t("reviews.workbench.batch.limit", { max: SAFE_BATCH_MAX })
+      : s.risk
   return (
     <tr
       data-testid={`approval-row-${row.key}`}
@@ -329,9 +337,9 @@ function QueueRow({
         {s.note && (
           <span className="block text-xs text-muted-foreground">{s.note}</span>
         )}
-        {locked && (
+        {(locked || capped) && (
           <span
-            data-testid="same-employee-note"
+            data-testid={locked ? "same-employee-note" : "batch-limit-note"}
             className="block text-xs text-amber-700 dark:text-amber-300"
           >
             {reason}
@@ -416,6 +424,11 @@ export function ApprovalQueueTable({
               row={row}
               selected={selected.has(row.key)}
               locked={sharesBatchEmployee(row, rows, selected)}
+              capped={
+                selected.size >= SAFE_BATCH_MAX &&
+                !selected.has(row.key) &&
+                row.safeBatchEligible
+              }
               now={now}
               onToggle={onToggle}
               onOpen={onOpen}

@@ -15,6 +15,7 @@ import {
   type ApprovalRow,
   matchesBucket,
   parseApprovalFilter,
+  SAFE_BATCH_MAX,
 } from "@/components/Reviews/approvalRows"
 import { SafeBatchBar } from "@/components/Reviews/SafeBatchBar"
 import { useOrg } from "@/hooks/useOrg"
@@ -67,7 +68,7 @@ function ReviewsPage() {
   const toggle = (key: string) =>
     setSelected((prev) => {
       const next = new Set(prev)
-      if (!next.delete(key)) next.add(key)
+      if (!next.delete(key) && next.size < SAFE_BATCH_MAX) next.add(key)
       return next
     })
   return (

@@ -230,6 +230,39 @@ test("NERE-2821: a second row of a ticked employee is locked with the reason, th
   equal(html.includes('data-testid="same-employee-note"'), true)
 })
 
+test("NERE-2825: at 50 ticked rows the other eligible rows lock with the limit note, and unticking one frees them", async () => {
+  const ids = Array.from({ length: 51 }, (_, i) => `p${i}`)
+  const rows = buildApprovalRows({
+    profiles: ids.map((id) =>
+      profile(id, { subject_employee_id: `emp-${id}` }),
+    ),
+  })
+  const state = async (count: number) => {
+    const html = await render(
+      createElement(ApprovalQueueTable, {
+        rows,
+        selected: new Set(ids.slice(0, count).map((id) => `profile:${id}`)),
+        now: NOW,
+        onToggle: noop,
+        onOpen: noop,
+      }),
+    )
+    return {
+      html,
+      disabled: checkboxes(html)
+        .filter((b) => b.includes('disabled=""'))
+        .map((b) => /batch-select-profile:(\w+)/.exec(b)?.[1]),
+    }
+  }
+  const limit = "单次安全批量最多 50 项，请先提交当前批次"
+  const full = await state(50) // B2
+  deepEqual(full.disabled, ["p50"])
+  equal(full.html.split(limit).length - 1, 2) // tooltip + visible note
+  const open = await state(49) // B1, B3
+  deepEqual(open.disabled, [])
+  equal(open.html.includes(limit), false)
+})
+
 test("NERE-2821: over 100% rows read as read-only and an unverified row has its own label", async () => {
   const html = await table(
     buildApprovalRows({
