@@ -328,7 +328,8 @@ def test_nere2824_projected_week_cap_matches_the_write_gate(
     pr = cg.propose_patch(
         po, tx_db, g.id, _p(ee, w.id, 40), now=NOW, allow_unknown_workload=True
     )
-    (out,) = [o for o in queries.list_patches(pe, tx_db, goal_id=g.id) if o.id == pr.id]
+    outs = queries.list_patches(pe, tx_db, goal_id=g.id, now=NOW)
+    (out,) = [o for o in outs if o.id == pr.id]
     (row,) = [r for r in out.load_impact if r.employee_id == ee and r.week_start == W1]
     assert (row.regular_cap, row.before_percent, row.load_state) == (
         60,
@@ -339,7 +340,12 @@ def test_nere2824_projected_week_cap_matches_the_write_gate(
     card_locks = self_pct + 40 > row.regular_cap
     try:
         cg.decide_patch(
-            pe, tx_db, pr.id, decision=AD.APPROVED, self_workload_percent=self_pct
+            pe,
+            tx_db,
+            pr.id,
+            decision=AD.APPROVED,
+            self_workload_percent=self_pct,
+            now=NOW,
         )
         gate_rejects = False
     except PatchValidationFailed:
@@ -405,7 +411,9 @@ def test_nere2819_delegate_approval_audits_acting_for(
     hi_name = _q(tx_db, om.Employee, id=em_hi)[0].display_name
 
     def badge(viewer: Principal, patch_id: UUID) -> str | None:
-        outs = queries.list_patches(viewer, tx_db, goal_id=g.id, pending_for_me=True)
+        outs = queries.list_patches(
+            viewer, tx_db, goal_id=g.id, pending_for_me=True, now=NOW
+        )
         return next(o.acting_for_name for o in outs if o.id == patch_id)
 
     # S4/S6: the read-only badge names the manager the audit will record, and a
